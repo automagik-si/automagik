@@ -4,7 +4,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { runSupervisor as currentSupervisor } from '../../src/host/supervisor/main.js'
 import { updateContract } from '../../src/host/supervisor/rollback.js'
-import { healthReply } from './supervisor-health-wire.mjs'
+import { fixtureLoader, healthReply } from './supervisor-health-wire.mjs'
 
 const options = JSON.parse(process.env.SUPERVISOR_DRIVER)
 const tarballs = new Map(options.tarballs)
@@ -21,16 +21,18 @@ const read = path => JSON.parse(fs.readFileSync(path))
 const image = options.imageHost
 let healthProbe
 if (failVerdict || fakeTransport) {
+  let currentPid, loader
   healthProbe = async (url, { cookie, payload, signal } = {}) => {
     if (url.origin !== 'http://127.0.0.1:3080') throw new Error('Unexpected health endpoint')
     const pid = Number(fs.readFileSync(join(process.env.SUPERVISOR_FIXTURE, 'dsh-child-pid'), 'utf8'))
     process.kill(pid, 0)
     const profile = join(options.home, 'profiles', options.profile)
-    const plugins = Object.keys(read(join(profile, 'package.json')).dependencies).filter(name => name.startsWith('@automagik/'))
-      .map(name => ({ name, loaded: true, version: read(join(profile, 'node_modules', name, 'package.json')).version }))
+    if (currentPid !== pid) {
+      loader = fixtureLoader(profile)
+      currentPid = pid
+    }
     const state = read(join(options.home, 'update', options.profile, 'state.json'))
-    const version = plugins.find(plugin => plugin.name === '@automagik/bots-dsh').version
-    const candidate = version === '3.160.3'
+    const { candidate } = loader
     if (candidate && pauseTrial) await wait(10_000, undefined, { signal })
     const fault = candidate && mode?.startsWith('trial-') ? mode.slice('trial-'.length) : null
     if (fault === 'port' || (mode === 'rollback-unhealthy' && state.phase === 'rollingBack')) {
@@ -45,13 +47,19 @@ if (failVerdict || fakeTransport) {
     }
     const legacy = !updateContract(profile)
     const reply = healthReply({
-      url, headers: { cookie }, payload, plugins, run: state.runId, present, bots, legacy,
+      url, headers: { cookie }, payload, ...loader, run: state.runId, present, bots, legacy,
       fault: mode === 'unchanged-page-fails' || ['new-format', 'dsh-edit', 'dependency-edit', 'compatibility-edit'].includes(fault)
         ? 'page' : fault,
     })
+    const page = url.pathname === '/' && !url.search && reply.status === 200
+    const corrupt = process.env.SUPERVISOR_CORRUPT_DORMANT
+    if (page && ((candidate && corrupt === 'trial') || (state.phase === 'rollingBack' && corrupt === 'rollback'))) {
+      const manifest = join(profile, 'node_modules/@automagik/vault-dsh/package.json')
+      fs.writeFileSync(manifest, JSON.stringify({ ...read(manifest), version: '3.159.0' }))
+    }
     if (process.env.SUPERVISOR_RECORD_HEALTH) {
       fs.appendFileSync(join(process.env.SUPERVISOR_FIXTURE, 'events.jsonl'), JSON.stringify({
-        event: 'health-probe', candidate, endpoint: payload?.endpoint, status: reply.status,
+        event: 'health-probe', candidate, endpoint: payload?.endpoint ?? payload?.method, status: reply.status,
         page: url.pathname === '/' && !url.search, health: payload?.payload?.health,
       }) + '\n')
     }

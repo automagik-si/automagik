@@ -200,15 +200,22 @@ export function listenerUnknown(profileDir, env = process.env, readMountInfo) {
   return env?.[LISTENER_UNKNOWN] === '1'
 }
 
-export function pluginHealth(ctx, versions = new WeakMap()) {
+function pluginHealthSnapshot(ctx, versions) {
   const active = new Map()
+  const states = new Map()
   for (const entry of ctx.get?.('loader')?.entries?.() ?? []) {
     const name = entry.options?.name
-    if (!PLUGINS.includes(name) || entry.fiber?.state !== 2) continue
-    if (active.has(name)) active.set(name, null)
-    else active.set(name, entry)
+    if (!PLUGINS.includes(name) || entry.options.group) continue
+    const loaded = entry.fiber?.state === 2
+    let state = 'invalid'
+    try {
+      if (entry.disabled) state = loaded ? 'invalid' : 'disabled'
+      else if (loaded) state = 'active'
+    } catch {} // A broken disable expression cannot prove that this entry is dormant.
+    states.set(name, states.has(name) ? 'invalid' : state)
+    if (loaded) active.set(name, active.has(name) ? null : entry)
   }
-  return PLUGINS.map(name => {
+  const plugins = PLUGINS.map(name => {
     const entry = active.get(name)
     if (!entry) return { name, version: null, loaded: false }
     if (!versions.has(entry)) {
@@ -222,6 +229,11 @@ export function pluginHealth(ctx, versions = new WeakMap()) {
     }
     return { name, version: versions.get(entry), loaded: true }
   })
+  return { plugins, pluginStates: Object.fromEntries(PLUGINS.map(name => [name, states.get(name) ?? 'absent'])) }
+}
+
+export function pluginHealth(ctx, versions = new WeakMap()) {
+  return pluginHealthSnapshot(ctx, versions).plugins
 }
 
 // A supervisor that runs health and rollback names its own boot here. A pre-d6 supervisor copies the service's
@@ -260,5 +272,5 @@ export function install(rt) {
   const inDesktop = inDesktopApp()
   rt.selfUpdateStatus = () => statusOf(rt.ctx.get?.('profileContext')?.dir, env, inDesktop)
   const versions = new WeakMap()
-  rt.selfUpdateHealth = () => ({ plugins: pluginHealth(rt.ctx, versions), hold: rt.updateHold?.proof() ?? { state: 'unknown', run: null } })
+  rt.selfUpdateHealth = () => ({ ...pluginHealthSnapshot(rt.ctx, versions), hold: rt.updateHold?.proof() ?? { state: 'unknown', run: null } })
 }

@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import { join } from 'node:path'
+
 export const shell = '/assets/index-fixture.js'
 export const batch = '/plugin/??@automagik/bots-dsh/client.js&rev=abc'
 export const bootstrap = '/plugin/??@deepseek-ai/dsh-client-modules/client.js&rev=def'
@@ -29,8 +32,27 @@ export const applicationRow = healthPage.match(/<link rel="preload" as="script" 
 export const cookie = 'dsh_test=fixture-cookie'
 const unauthorized = 'dsh web authentication required; reopen the URL printed by dsh web.\n'
 
+// Capture runtime versions at boot, independently of the live manifests seen by the supervisor.
+export function fixtureLoader(profile) {
+  const read = file => JSON.parse(fs.readFileSync(file))
+  const manifest = read(join(profile, 'package.json'))
+  const candidate = read(join(profile, 'node_modules/@automagik/bots-dsh/package.json')).version === '3.160.3'
+  const settings = JSON.parse(process.env.SUPERVISOR_LOADER ?? '{}')
+  const overrides = candidate ? settings.candidate : settings.previous
+  const states = {}, plugins = [], entries = []
+  for (const name of Object.keys(manifest.dependencies).filter(name => name.startsWith('@automagik/'))) {
+    const state = overrides?.[name] ?? (manifest.dsh?.profile?.bundles?.includes(name) ? 'active' : 'absent')
+    states[name] = state
+    const loaded = state === 'active'
+    plugins.push({ name, loaded, version: loaded ? read(join(profile, 'node_modules', name, 'package.json')).version : null })
+    if (state !== 'absent') entries.push({ entryId: name, moduleName: name, enabled: state !== 'disabled',
+      fiberPhase: loaded ? 'active' : state === 'disabled' ? null : 'failed' })
+  }
+  return { candidate, plugins, pluginStates: candidate || !settings.legacyPrevious ? states : undefined, entries }
+}
+
 export function healthReply({
-  url, headers = {}, payload, plugins, run, present = true, bots = 1, legacy = false, fault,
+  url, headers = {}, payload, plugins, pluginStates, entries = [], run, present = true, bots = 1, legacy = false, fault,
   unauthorizedBody = unauthorized,
 }) {
   const reply = (status, headers, body = '') => ({ status, headers, body, size: Buffer.byteLength(body) })
@@ -45,6 +67,13 @@ export function healthReply({
   if (headers.cookie !== cookie) {
     return reply(401, { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' }, unauthorizedBody)
   }
+  if (url.pathname === '/api/pluginInventory/list') {
+    if (payload?.type !== 'client-request' || typeof payload.rpcId !== 'string' || payload.method !== 'pluginInventory/list'
+      || JSON.stringify(payload.payload) !== '{"args":{}}') return reply(400, {})
+    return reply(200, { 'content-type': 'application/json' }, JSON.stringify({
+      type: 'server-response', rpcId: payload.rpcId, result: { ok: true, value: { entries } },
+    }))
+  }
   if (url.pathname === '/api/omni-ui') {
     if (legacy) {
       return payload?.endpoint === 'list-bots' && payload.payload?.health !== true
@@ -52,7 +81,7 @@ export function healthReply({
     }
     if (payload?.payload?.health !== true) return reply(400, {})
     if (payload.endpoint === 'self-update-status') {
-      return ok({ plugins, hold: { state: fault === 'plugins' ? 'open' : 'closed', run } })
+      return ok({ plugins, pluginStates, hold: { state: fault === 'plugins' ? 'open' : 'closed', run } })
     }
     if (payload.endpoint === 'state' && fault !== 'roster') return ok({ present, revision: 3, bots })
     return reply(500, {})

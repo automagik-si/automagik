@@ -12,6 +12,7 @@ import { LISTENER_UNKNOWN, startChild } from './child.js'
 import { checkHealth, healthListener, listenerOf, verifyListener } from './health.js'
 import { copyVersion, executingReinstall, installCopy, refreshCopy, reinstallCopies, runningCopy, SELF_CHECK_OK, supervisorVersion } from './copy.js'
 import { checkRelinkConfig, installRegistry } from './pnpm.js'
+import { profileRequirements, profileVersionsMatch } from './profile-health.js'
 import { currentOf, isId, isVersion, REINSTALL_REFUSAL, reinstallRefusalReason, RUNNING, runOf, TERMINAL } from './records.js'
 import { inspectRelease, isLaneVersion, releaseSource } from './release.js'
 import { takeRequest } from './request.js'
@@ -222,12 +223,25 @@ export async function runSupervisor({
     try { sweepReinstallTrash(store) } catch { warn('reinstall trash could not be removed') }
   }
 
-  const health = (target, expect, options) => checkHealth(target, {
-    args, expect, runId: run.runId, signal, probe: healthProbe, since: target.startedAt,
-    verifiedListener: deadline => checked(target, deadline),
-    windows: typeof healthTimeout === 'number' ? { first: healthTimeout, second: healthTimeout } : healthTimeout,
-    ...options,
-  })
+  async function health(target, expect, { restoredVersions, ...options }) {
+    let requirements
+    if (!options.legacy) {
+      if (Object.values(expect).includes(null)) {
+        const installed = restoredVersions ?? baseline(profileDir)
+        expect = Object.fromEntries(Object.entries(expect).map(([name, version]) => [name, version ?? installed?.[name]]))
+      }
+      try { requirements = await profileRequirements(config, expect) } catch {
+        return { ok: false, failed: target.result ? 'exited' : 'plugins' }
+      }
+    }
+    const result = await checkHealth(target, {
+      args, expect, requirements, profileDir, runId: run.runId, signal, probe: healthProbe, since: target.startedAt,
+      verifiedListener: deadline => checked(target, deadline),
+      windows: typeof healthTimeout === 'number' ? { first: healthTimeout, second: healthTimeout } : healthTimeout,
+      ...options,
+    })
+    return result.ok && !options.legacy ? { ...result, versions: expect } : result
+  }
 
   async function giveBack(staging, reason, restart, { legacy = false } = {}) {
     signal.throwIfAborted()
@@ -238,9 +252,11 @@ export async function runSupervisor({
     const team = run.journal && (run.reinstall === true || identity(join(store, run.journal.keep, 'data.json')))
       ? teamSnapshot(config, run) : null
     const result = await health(unchanged, expect, { team, legacy, ...(!restart ? { since: Date.now() } : {}) })
-    const versionsMatch = !legacy || !run.fromVersions || isDeepStrictEqual(baseline(profileDir), run.fromVersions)
     signal.throwIfAborted()
-    if (!result.ok || unchanged.result || !versionsMatch) return manualRecovery(unchanged.result?.code)
+    const versions = legacy ? run.fromVersions : result.versions
+    if (!result.ok || unchanged.result || (versions && !profileVersionsMatch(profileDir, versions))) {
+      return manualRecovery(unchanged.result?.code)
+    }
     // Undo has finished and the candidate never served. Staging can go before the verdict is visible.
     try {
       discard(staging)
@@ -413,7 +429,8 @@ export async function runSupervisor({
     const beforeCommit = await takeProfileLock(profileDir, signal)
     try {
       signal.throwIfAborted()
-      failure = candidate.result ? 'exited' : !candidateMatches(config, staging, run) ? 'plugins' : null
+      failure = candidate.result ? 'exited'
+        : (!candidateMatches(config, staging, run) || !profileVersionsMatch(profileDir, expect)) ? 'plugins' : null
       if (!failure) {
         save({ journal: { ...run.journal, commitCurrent: true } })
         write('current.json', nextCurrent())

@@ -613,6 +613,12 @@ test('a legacy journal verifies by digests and probes the restored set without v
   const result = await rollback(f, { team: { version: 2, revision: 8, note: 'readable team' } })
   assert.equal(result.run.phase, 'rolledBack')
   assert.equal(result.run.rollback.unpinned, true)
+
+  const recovered = prepare(t, { legacy: true })
+  const terminal = await recoverThroughDriver(recovered)
+  assert.equal(terminal.rollback.unpinned, true)
+  assert.equal(terminal.fromVersions, undefined)
+  assert.equal(versionAt(recovered), FROM)
 })
 
 test('a legacy FROM without the hold contract is restored and stopped before restart', async t => {

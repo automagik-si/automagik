@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import { request } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { setTimeout as wait } from 'node:timers/promises'
 import { localListener, webOption } from './child.js'
+import { profileVersionsMatch } from './profile-health.js'
 import { liveTeamLineage } from './rollback.js'
 
 const WINDOW_MS = 60_000
@@ -194,18 +196,50 @@ function scriptsOf(html, listener) {
   return bots ? scripts : null
 }
 
-function pluginsMatch(value, expect, runId) {
-  if (!Array.isArray(value?.plugins) || value.hold?.state !== 'closed' || value.hold.run !== runId) return false
-  return Object.entries(expect).every(([name, version]) => {
+function provesDormant(state, requirement) {
+  return requirement !== 'enabled' && (state === 'disabled' || (state === 'absent' && requirement !== 'conditional'))
+}
+
+function pluginsNeedingInventory(value, expect, requirements, runId) {
+  if (!Array.isArray(value?.plugins) || value.hold?.state !== 'closed' || value.hold.run !== runId) return null
+  const hasStates = Object.hasOwn(value, 'pluginStates')
+  if (hasStates && (!value.pluginStates || typeof value.pluginStates !== 'object' || Array.isArray(value.pluginStates))) return null
+  const ambiguous = []
+  for (const [name, version] of Object.entries(expect)) {
     const rows = value.plugins.filter(row => row?.name === name)
-    return rows.length === 1 && rows[0].loaded === true && typeof rows[0].version === 'string'
-      && (version === null || rows[0].version === version)
+    if (rows.length !== 1) return null
+    const [row] = rows
+    const state = value.pluginStates?.[name]
+    const requirement = requirements ? requirements.get(name) ?? 'absent' : 'enabled'
+    if (row.loaded === true) {
+      if (typeof row.version !== 'string' || (version !== null && row.version !== version)
+        || (hasStates && state !== 'active')) return null
+    } else {
+      if (row.loaded !== false || row.version !== null || requirement === 'enabled') return null
+      if (!hasStates) ambiguous.push([name, requirement])
+      else if (!provesDormant(state, requirement)) return null
+    }
+  }
+  return ambiguous
+}
+
+function inventoryProvesDormant(reply, rpcId, ambiguous) {
+  if (reply.status !== 200) return false
+  const json = JSON.parse(reply.body)
+  const entries = json?.result?.value?.entries
+  if (json?.type !== 'server-response' || json.rpcId !== rpcId || json.result?.ok !== true || !Array.isArray(entries)
+    || !entries.every(row => typeof row?.moduleName === 'string' && typeof row.entryId === 'string'
+      && typeof row.enabled === 'boolean' && [null, 'pending', 'loading', 'active', 'failed', 'unloading'].includes(row.fiberPhase))) return false
+  return ambiguous.every(([name, requirement]) => {
+    const rows = entries.filter(row => row.moduleName === name)
+    if (!rows.length) return provesDormant('absent', requirement)
+    return rows.length === 1 && !rows[0].enabled && rows[0].fiberPhase !== 'active'
   })
 }
 
 export async function checkHealth(child, {
   args, expect, runId, signal, probe = localRequest, verifiedListener, dshHome, since = Date.now(), team,
-  legacy = false,
+  legacy = false, profileDir, requirements,
   windows = { first: WINDOW_MS, second: WINDOW_MS }, retryMs = 250,
 }) {
   const exit = new AbortController()
@@ -233,6 +267,12 @@ export async function checkHealth(child, {
   const rpc = (endpoint, window) => probe(new URL('api/omni-ui', listener), {
     signal: window, cookie, payload: { endpoint, payload: legacy ? {} : { health: true } },
   })
+  const lostCookie = reply => {
+    if (![401, 403].includes(reply.status)) return false
+    cookie = ''
+    step = 'sign-in'
+    return true
+  }
 
   const first = since + windows.first - Date.now()
   if (first <= 0) return failed(step)
@@ -251,11 +291,15 @@ export async function checkHealth(child, {
     if (legacy) return true
     step = 'plugins'
     const reply = await rpc('self-update-status', window)
-    if ([401, 403].includes(reply.status)) {
-      cookie = ''
-      step = 'sign-in'
-    }
-    return pluginsMatch(valueOf(reply), expect, runId)
+    if (lostCookie(reply)) return
+    const ambiguous = pluginsNeedingInventory(valueOf(reply), expect, requirements, runId)
+    if (!ambiguous || (profileDir && !profileVersionsMatch(profileDir, expect))) return
+    if (!ambiguous.length) return true
+    const rpcId = randomUUID()
+    const inventory = await probe(new URL('/api/pluginInventory/list', listener), {
+      signal: window, cookie, payload: { type: 'client-request', rpcId, method: 'pluginInventory/list', payload: { args: {} } },
+    })
+    return !lostCookie(inventory) && inventoryProvesDormant(inventory, rpcId, ambiguous)
   })
   if (!firstPassed) return failed(step)
 

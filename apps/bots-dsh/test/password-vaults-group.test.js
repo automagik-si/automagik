@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { runInThisContext } from 'node:vm'
 import { patchRuntime } from '../../desktop/scripts/runtime-patches.mjs'
+import { BOTS_PLUGIN, profileRequirements } from '../src/host/supervisor/profile-health.js'
 
 const vault = '@automagik/vault-dsh'
 const providerRows = [
@@ -185,6 +186,9 @@ test('Password vaults uses the shipped manager patch', async t => {
   })
   const { ui, act, element, draw, row } = await mountPage(t, root, readFileSync(join(tree, client), 'utf8'))
   const manager = ctx.get('pluginManager')
+  const requirements = () => profileRequirements({ home, profile: profileName, profileDir: profile,
+    command: [process.execPath, join(modules, '@deepseek-ai/dsh/lib/bin.js'), profileName], env: {} },
+    Object.fromEntries([BOTS_PLUGIN, ...group].map(name => [name, '3.178.5'])))
   const enables = []
   const installs = []
   let failedRefresh = false
@@ -301,7 +305,9 @@ test('Password vaults uses the shipped manager patch', async t => {
     }
   })
   await t.test('stale render cannot enable', async () => {
+    assert.equal((await requirements()).has(vault), false)
     await turnVaultOn()
+    assert.equal((await requirements()).get(vault), 'enabled')
     const healthy = await load()
     const name = providers[1]
     const saved = read(manifest)
@@ -325,6 +331,8 @@ test('Password vaults uses the shipped manager patch', async t => {
     await manager.setPluginEnabled(core.entryId, false)
     await waitFor(() => !available())
     try {
+      assert.ok(read(manifest).dsh.profile.bundles.includes(vault))
+      assert.equal((await requirements()).get(vault), 'disabled')
       const inactive = await load()
       assert.equal(inactive.packages.find(item => item.name === vault).enabled, true)
       draw(inactive)

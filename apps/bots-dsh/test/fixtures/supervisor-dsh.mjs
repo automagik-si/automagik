@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
-import { healthReply } from './supervisor-health-wire.mjs'
+import { fixtureLoader, healthReply } from './supervisor-health-wire.mjs'
 import { pnpmLock, verifyOfflineLock } from './supervisor-lock.mjs'
 
 const [action, ...args] = process.argv.slice(2)
@@ -45,7 +45,8 @@ if (action === 'plugin') {
       const pkg = packages[name]
       const dir = join(profile, 'node_modules', pkg.name)
       fs.mkdirSync(dir, { recursive: true })
-      write(join(dir, 'package.json'), pkg)
+      write(join(dir, 'package.json'), { ...pkg, dsh: { bundle: { patch: './cordis.patch.yml' } } })
+      fs.writeFileSync(join(dir, 'cordis.patch.yml'), `- insert:\n    - id: ${pkg.name.split('/')[1]}\n      name: '${pkg.name}'\n`)
       if (pkg.name === '@automagik/bots-dsh') fs.cpSync(process.env.SUPERVISOR_HOST_SOURCE, join(dir, 'src/host'), { recursive: true })
       manifest.dependencies[pkg.name] = spec
     }
@@ -203,6 +204,7 @@ if (action === 'plugin') {
         + home.trim().replace(/[\\/]+$/u, '') + '/launch-url.\n'
       : undefined
     let expectedRun = process.env.AUTOMAGIK_SUPERVISOR_RUN
+    const loader = fixtureLoader(profile)
     const server = createServer(async (req, res) => {
       const url = new URL(req.url, 'http://127.0.0.1')
       const chunks = []
@@ -212,9 +214,6 @@ if (action === 'plugin') {
         host: req.headers.host, authorization: req.headers.authorization, endpoint: payload?.endpoint,
         health: payload?.payload?.health })
       if (unhealthy) return req.socket.destroy()
-      const manifest = read(join(profile, 'package.json'))
-      const plugins = Object.keys(manifest.dependencies).filter(name => name.startsWith('@automagik/'))
-        .map(name => ({ name, loaded: true, version: read(join(profile, 'node_modules', name, 'package.json')).version }))
       const statePathOfRun = join(home, 'update/web/state.json')
       const update = fs.existsSync(statePathOfRun) ? read(statePathOfRun) : null
       const live = update?.bootId === process.env.AUTOMAGIK_SUPERVISOR_BOOT ? update : null
@@ -230,7 +229,7 @@ if (action === 'plugin') {
         return
       }
       const result = healthReply({
-        url, headers: req.headers, payload, plugins, run, present: rosterPresent, unauthorizedBody,
+        url, headers: req.headers, payload, ...loader, run, present: rosterPresent, unauthorizedBody,
         legacy: !fs.existsSync(join(profile, 'node_modules/@automagik/bots-dsh/src/host/update-contract.json')),
         bots: fs.existsSync(statePath) && read(statePath).note ? 1 : 0,
         fault: candidate && ['trial-new-format', 'trial-dsh-edit', 'trial-dependency-edit', 'trial-compatibility-edit'].includes(mode) ? 'page' : fault,

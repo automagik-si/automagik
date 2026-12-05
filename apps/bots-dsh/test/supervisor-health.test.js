@@ -17,9 +17,11 @@ const version = '4.0.0'
 const runId = 'health-run'
 const address = 'http://127.0.0.1:3080/'
 const plugins = [{ name, version, loaded: true }]
+const vault = '@automagik/vault-dsh'
 const defaultArgs = ['web', '--port', '3080']
 
-function fixture({ fault, args = defaultArgs, launch = address, reply = value => value } = {}) {
+function fixture({ fault, args = defaultArgs, launch = address, reply = value => value,
+  rows = plugins, pluginStates, entries } = {}) {
   const calls = []
   const child = { launchUrl: launch + '?token=stdout-secret', listener: localListener(args) }
   const options = {
@@ -27,7 +29,7 @@ function fixture({ fault, args = defaultArgs, launch = address, reply = value =>
     probe: async (url, { cookie, payload, stream }) => {
       calls.push({ url, cookie, payload, stream })
       if (fault === 'port') throw new Error('no listener')
-      return reply(healthReply({ url, headers: { cookie }, payload, plugins, run: runId, fault }), url, payload)
+      return reply(healthReply({ url, headers: { cookie }, payload, plugins: rows, pluginStates, entries, run: runId, fault }), url, payload)
     },
   }
   return { calls, child, options }
@@ -229,6 +231,82 @@ test('plugin health needs a complete versioned active inventory even for legacy 
   }
   const f = fixture({ reply: inventory('"other":[]') })
   assert.deepEqual(await checkHealth(f.child, { ...f.options, expect: { [name]: null } }), { ok: false, failed: 'plugins' })
+})
+
+const absentVault = { name: vault, loaded: false, version: null }
+const activeVault = { name: vault, loaded: true, version }
+const withVault = { [name]: version, [vault]: version }
+const inventoryPath = '/api/pluginInventory/list'
+const pluginFailure = { ok: false, failed: 'plugins' }
+
+test('runtime health distinguishes dormant, failed and ambiguous entries while checking their disk versions', async t => {
+  const profileDir = fs.mkdtempSync(join(tmpdir(), 'supervisor-health-disk-'))
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }))
+  const manifest = join(profileDir, 'package.json')
+  fs.writeFileSync(manifest, JSON.stringify({ dependencies: withVault }))
+  for (const plugin of [name, vault]) fs.mkdirSync(join(profileDir, 'node_modules', plugin), { recursive: true })
+  const installed = plugin => join(profileDir, 'node_modules', plugin, 'package.json')
+  fs.writeFileSync(installed(name), JSON.stringify({ version }))
+  const check = async ({ rows = [...plugins, absentVault], state = 'absent', requirement, disk = version } = {}) => {
+    if (disk) fs.writeFileSync(installed(vault), JSON.stringify({ version: disk }))
+    else fs.rmSync(installed(vault), { force: true })
+    const f = fixture({ rows, pluginStates: { [name]: 'active', [vault]: state } })
+    const requirements = new Map([[name, 'enabled']])
+    if (requirement) requirements.set(vault, requirement)
+    const result = await checkHealth(f.child, { ...f.options, expect: withVault, profileDir, requirements })
+    assert.ok(f.calls.every(call => call.url.pathname !== inventoryPath))
+    return result
+  }
+  assert.deepEqual(await check(), { ok: true })
+  assert.deepEqual(await check({ state: 'disabled', requirement: 'disabled' }), { ok: true })
+  assert.deepEqual(await check({ state: 'disabled', requirement: 'conditional' }), { ok: true })
+  assert.deepEqual(await check({ rows: [...plugins, activeVault], state: 'active' }), { ok: true })
+  assert.deepEqual(await check({ rows: [...plugins, activeVault], state: 'active', requirement: 'enabled' }), { ok: true })
+  for (const options of [
+    { disk: '3.0.0' }, { disk: null }, { requirement: 'enabled' }, { requirement: 'conditional' },
+    { state: 'invalid' }, { state: 'invalid', rows: [...plugins, activeVault] },
+    { state: 'active', rows: [...plugins, { ...activeVault, version: '3.0.0' }] },
+    { rows: [...plugins, absentVault, absentVault] }, { rows: [absentVault] }, { rows: [] },
+  ]) assert.deepEqual(await check(options), pluginFailure, JSON.stringify(options))
+  fs.writeFileSync(manifest, JSON.stringify({ dependencies: { [name]: version } }))
+  assert.deepEqual(await check(), pluginFailure)
+})
+
+test('old negative rows use the authenticated DSH inventory only for ambiguous dormant entries', async () => {
+  const run = async ({ entries, requirement, reply, expected = { ok: true } } = {}) => {
+    const f = fixture({ rows: [...plugins, absentVault], entries, reply })
+    const requirements = new Map([[name, 'enabled']])
+    if (requirement) requirements.set(vault, requirement)
+    assert.deepEqual(await checkHealth(f.child, { ...f.options, expect: withVault, requirements }), expected)
+    return f.calls.filter(call => call.url.pathname === inventoryPath)
+  }
+  const [probe] = await run()
+  assert.equal(probe.url.origin, 'http://127.0.0.1:3080')
+  assert.equal(probe.cookie, cookie)
+  assert.match(probe.payload.rpcId, /^[\da-f-]{36}$/)
+  assert.deepEqual(probe.payload, { type: 'client-request', rpcId: probe.payload.rpcId,
+    method: 'pluginInventory/list', payload: { args: {} } })
+
+  const disabled = { moduleName: vault, entryId: 'vault', enabled: false, fiberPhase: null }
+  await run({ entries: [disabled], requirement: 'conditional' })
+  assert.deepEqual(await run({ requirement: 'enabled', expected: pluginFailure }), [])
+  await run({ requirement: 'conditional', expected: pluginFailure })
+  for (const entries of [[{ ...disabled, enabled: true, fiberPhase: 'failed' }],
+    [{ ...disabled, fiberPhase: 'active' }], [disabled, { ...disabled, entryId: 'duplicate' }]]) {
+    await run({ entries, expected: pluginFailure })
+  }
+  await run({
+    expected: pluginFailure,
+    reply: (reply, url, payload) => url.pathname === inventoryPath
+      ? { ...reply, body: reply.body.replace(payload.rpcId, 'wrong-id') } : reply,
+  })
+  for (const status of [401, 403]) {
+    const f = fixture({ rows: [...plugins, absentVault], reply: (reply, url) => url.pathname === inventoryPath
+      ? { ...reply, status } : reply })
+    assert.deepEqual(await checkHealth(f.child, { ...f.options, expect: withVault, requirements: new Map([[name, 'enabled']]) }),
+      { ok: false, failed: 'sign-in' })
+    assert.ok(f.calls.filter(call => call.url.searchParams.has('token')).length > 1)
+  }
 })
 
 test('wildcard public binds probe the matching loopback and an unassigned IP is refused', async () => {
