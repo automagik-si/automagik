@@ -166,8 +166,18 @@ export function imageProfileFor(profileModes) {
   return { id, mode: `permission-profile:${id}` }
 }
 
-async function imageMode(run, profile, log, signal, { reason, stable, edit }) {
+async function imageMode(run, profile, log, signal, { reason, stable, edit, containerBoundary }) {
   if (signal?.aborted || run.disposed) throw stoppedCheck()
+  if (containerBoundary) {
+    try {
+      await run.setMode(IMAGE_MODE, { force: true, signal })
+    } catch (error) {
+      if (signal?.aborted || run.disposed) throw error
+      throw isolationRefusal(edit, log, 'read-only mode not confirmed')
+    }
+    if (run.modes?.currentModeId !== IMAGE_MODE || !stable()) throw isolationRefusal(edit, log, 'read-only mode not confirmed')
+    return false
+  }
   if (profile) reason = 'profile mode not offered'
   if (profile && run.modes?.availableModes?.some(mode => mode.id === profile.mode)) {
     try {
@@ -858,6 +868,7 @@ async function draw({
   const file = input ? `input.${{ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[input.mimeType]}` : undefined
   let profile = imageProfileFor(launch.profileModes)
   if (typeof launch.env?.CODEX_HOME !== 'string') profile = undefined
+  const containerBoundary = launch.containerBoundary === true && launch.profileModes === undefined
   let reason = 'profile unavailable'
   let fingerprint
   const configHash = () => {
@@ -883,8 +894,9 @@ async function draw({
   }
   try {
     const check = () => imageSetup(launch, { profile, timeoutMs: checkTimeoutMs, cwd: dir, signal, listServers: async (...args) => { const names = await listServers(...args); listed = true; return names } })
-    if (profile) {
+    if (profile || containerBoundary) {
       fingerprint = configHash()
+      if (containerBoundary && fingerprint === undefined) throw isolationRefusal(input !== undefined, log, 'config unreadable')
       if (fingerprint === undefined) { profile = undefined; reason = 'profile unavailable' }
     }
     for (let first = true; ; first = false) {
@@ -973,7 +985,7 @@ async function draw({
       if (model !== undefined && model !== 'default' && run.option('model')?.currentValue !== model) {
         throw new Error('the agent did not select the requested model')
       }
-      isolated = await imageMode(run, profile, log, modeSignal, { reason, stable, edit: input !== undefined })
+      isolated = await imageMode(run, profile, log, modeSignal, { reason, stable, edit: input !== undefined, containerBoundary })
     })
     started.catch(() => {})
     try {
@@ -986,7 +998,7 @@ async function draw({
       if (error?.code === UNAVAILABLE) throw editFallback(error, input)
       throw editFallback(imageRefusal(UNAVAILABLE, `Codex did not start: ${String(error?.message ?? error).slice(0, 200)}`), input)
     }
-    if (input && EDIT_NEEDS_ISOLATION && isolated !== true) {
+    if (input && EDIT_NEEDS_ISOLATION && isolated !== true && !containerBoundary) {
       throw isolationRefusal(true)
     }
     let said = ''

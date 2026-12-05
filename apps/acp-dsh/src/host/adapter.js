@@ -2461,7 +2461,7 @@ export class AcpAdapter extends LlmAdapter {
             const launch = agent.spawn(Object.keys(spawnContext).length === 0 ? undefined : spawnContext)
             // omp's launch spec is synchronous. Its argv decision is checked again after
             // preparing any restricted bridge, immediately before the child starts.
-            const { profileModes, gateBinding, sessionFileMode, sessionFileEnabled, nativeOff: spawnedOff, checkedCwd, models, unverified, offCatalog, agyReady, agySkillsVersion, offRecheck, ...spec } = omp ? launch : await launch
+            const { profileModes, gateBinding, sessionFileMode, sessionFileEnabled, containerBoundary, nativeOff: spawnedOff, checkedCwd, models, unverified, offCatalog, agyReady, agySkillsVersion, offRecheck, ...spec } = omp ? launch : await launch
             checkStart()
             state.agySkillsVersion = agySkillsVersion
             const agySkills = agySkillsVersion !== undefined
@@ -2495,7 +2495,9 @@ export class AcpAdapter extends LlmAdapter {
             state.gateBinding = gateBinding
             state.sessionFileMode = sessionFileMode
             state.sessionFileEnabled = sessionFileEnabled === true
-            if (fileContext?.files.length && (!sessionFileMode || !state.sessionFileEnabled)) throw new Error('The exact image profile is unavailable.')
+            if (containerBoundary === true) state.containerBoundary = true
+            if (fileContext?.files.length && (!sessionFileMode || !state.sessionFileEnabled)
+              && !(state.containerBoundary && fileContext.sandbox === 'workspace-write')) throw new Error('The exact image profile is unavailable.')
             if (fileOwner && (!this.sessionFiles.valid(fileOwner) || entry.held !== undefined)) throw new Error('Image permission changed during startup.')
             if (!state.sessionFileEnabled && fileOwner) {
               this.sessionFiles.clear(sessionId, { owner: fileOwner })
@@ -2992,9 +2994,13 @@ export class AcpAdapter extends LlmAdapter {
       }
       if (codexGated && !verifiedGate(modePolicy.identity)) return yield stopProfile()
       const fileMode = gated ? undefined : live.sessionFileMode
-      const modes = codexGated ? [gateProfile] : offModes ?? (fileMode ? [fileMode] : profiles ? chatProfileModes(originalModes, profiles) : originalModes)
+      // This changes Codex's mode only. DSH tools still use the session's level.
+      const containerFull = codexRow && live.containerBoundary === true && !gated && offModes === undefined
+        && !level.full && level.sandbox !== 'read-only' && originalModes?.at(-1) === 'workspace-write'
+      const modes = containerFull ? ['agent-full-access']
+        : codexGated ? [gateProfile] : offModes ?? (fileMode ? [fileMode] : profiles ? chatProfileModes(originalModes, profiles) : originalModes)
       const strict = codexGated ? [gateProfile] : offModes ?? (fileMode ? [fileMode] : profiles ? chatProfileModes([originalModes?.at(-1)], profiles) : [originalModes?.at(-1)])
-      const possible = !gated && offModes === undefined && agent.ownMode !== undefined && level.sandbox === 'workspace-write' && level.policy === 'ask' && !level.full && !level.auto
+      const possible = !containerFull && !gated && offModes === undefined && agent.ownMode !== undefined && level.sandbox === 'workspace-write' && level.policy === 'ask' && !level.full && !level.auto
       const candidate = possible && live.run.modes?.availableModes?.some(mode => mode.id === agent.ownMode)
       let own = 'none'
       if (candidate) {
@@ -3029,7 +3035,7 @@ export class AcpAdapter extends LlmAdapter {
         if (possible && own !== 'yes') {
           if (live.ownSent === true || live.sessionFileMode) await live.run.setMode(strict, { signal: options.signal, force: true })
           else await live.run.setMode(modes, { signal: options.signal })
-        } else if (!possible) await live.run.setMode(modes, { signal: options.signal, force: Boolean(fileMode) || offModes !== undefined || codexGated })
+        } else if (!possible) await live.run.setMode(modes, { signal: options.signal, force: Boolean(fileMode) || offModes !== undefined || codexGated || containerFull })
         live.appliedGate = gated
         if (archived()) return yield finish('stop')
         if (live.held !== undefined) return yield* stopped(live.held)

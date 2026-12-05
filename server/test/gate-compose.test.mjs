@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { devNull } from 'node:os'
-import { dirname } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -86,4 +86,20 @@ test('the caller key volume is writable only by the gate and both services share
   assert.equal(gate.environment.AUTOMAGIK_GATE_MULTIUSER, '1')
   assert.equal(dsh.environment.AUTOMAGIK_CALLER_KEYS, '/caller-keys/caller-keys.json')
   assert.equal(gate.environment.AUTOMAGIK_GATE_CALLER_PUBLIC, '/caller-keys')
+})
+
+test('only DSH uses the bubblewrap seccomp profile and neither service is privileged', () => {
+  const { services: { dsh, gate } } = parseCompose(readFileSync(FILE, 'utf8'))
+  assert.equal(dsh.privileged ?? false, false)
+  assert.equal(gate.privileged ?? false, false)
+  assert.deepEqual(dsh.cap_add ?? [], [])
+  assert.deepEqual(gate.security_opt, ['no-new-privileges:true'])
+  assert.equal(dsh.security_opt?.length, 1)
+  const [option] = dsh.security_opt
+  assert.match(option, /^seccomp=(?:.*\/)?seccomp-bwrap\.json$/)
+  const profile = JSON.parse(readFileSync(resolve(dirname(FILE), option.slice('seccomp='.length)), 'utf8'))
+  assert.equal(profile.defaultAction, 'SCMP_ACT_ERRNO')
+  assert.ok(profile.syscalls.some(rule => rule.names.includes('clone3') && rule.errnoRet === 38))
+  const additions = profile.syscalls.filter(rule => /Bubblewrap|clone flags/.test(rule.comment ?? ''))
+  assert.deepEqual(additions.map(rule => rule.names), [['clone'], ['clone'], ['unshare'], ['mount', 'umount2', 'pivot_root']])
 })

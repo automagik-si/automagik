@@ -63,6 +63,14 @@ test('the runtime delivers env and printenv for am launch paths and shebangs', (
   assert.match(dockerfile, /^COPY --from=tools \/out\/bin\/printenv \/usr\/bin\/printenv$/m)
 })
 
+test('the runtime ships both sandbox probe commands from the tools stage', () => {
+  for (const tool of ['true', 'cat']) {
+    assert.match(dockerfile, new RegExp(`for f in .* /usr/bin/${tool} `))
+    assert.match(dockerfile, new RegExp(`cp .* /usr/bin/${tool} .* /out/bin/`))
+    assert.match(dockerfile, new RegExp(`^COPY --from=tools /out/bin/${tool} /bin/${tool}$`, 'm'))
+  }
+})
+
 test('the final image carries both hc and herdr-core at literal paths', () => {
   assert.match(dockerfile, /^COPY --from=tools \/out\/bin\/herdr-core \/usr\/local\/bin\/herdr-core$/m)
   assert.match(dockerfile, /^COPY --from=tools \/out\/bin\/hc \/usr\/local\/bin\/hc$/m)

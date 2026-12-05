@@ -79,6 +79,27 @@ export function canRunProfile(codexPath, profile, { cwd, env, run = execFileSync
   return ok
 }
 
+const imageChecks = new Map()
+const namespaceFailure = /^bwrap: (?:No permissions to create a new namespace\b|Creating new namespace failed, likely because the kernel does not support user namespaces\.)/m
+const setupDenied = /^bwrap: (?:Creating new namespace failed|setting up [ug]id map|unshare (?:user|pid) ns|Failed to make \/ slave|Failed to mount tmpfs|pivot_root): (?:Operation not permitted|Permission denied)$/m
+
+// The image has both probe binaries. Only a known bubblewrap startup denial can select the
+// container boundary. A failed exec, bad profile, or interrupted probe proves nothing.
+export function probeImageProfile(codexPath, profile, { cwd, env, run = spawnSync } = {}) {
+  const key = JSON.stringify([codexPath, profile, cwd])
+  if (imageChecks.has(key)) return imageChecks.get(key)
+  const { status, signal, error, stderr } = run(codexPath, ['sandbox', '-P', profile, '-C', cwd, '--', 'true'], {
+    cwd, env, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: 15_000, maxBuffer: 64 * 1024,
+  })
+  if (error || signal) return undefined
+  const denied = status === 1 && !stderr?.includes('Failed to execvp')
+    && (namespaceFailure.test(stderr) || setupDenied.test(stderr))
+  if (status !== 0 && !denied) return undefined
+  const result = denied ? 'denied' : 'ready'
+  imageChecks.set(key, result)
+  return result
+}
+
 export function gateProfileHolds(codexPath, profile, { cwd, env, canary, control, run = spawnSync }) {
   try {
     const marker = readFileSync(canary, 'utf8')

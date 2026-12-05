@@ -4,6 +4,9 @@ services:
   dsh:
     image: ${AUTOMAGIK_SERVER_IMAGE:?set a server image digest}
     stop_grace_period: 90s
+    # Moby v28.5.2's default seccomp profile (Apache-2.0) plus the Bubblewrap setup calls.
+    security_opt:
+      - seccomp=./seccomp-bwrap.json
     environment:
       AUTOMAGIK_GATE_CLOUD_WORKSPACE: ${AUTOMAGIK_GATE_CLOUD_WORKSPACE:-}
       AUTOMAGIK_MULTIUSER: ${AUTOMAGIK_MULTIUSER:-0}

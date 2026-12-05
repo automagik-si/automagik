@@ -31,7 +31,7 @@ import { Catalog, cliStamp, DEFAULT_MODEL } from './src/host/catalog.js'
 import { CliStore, CLI_CHECK_EVERY_MS, cliVersion, clisHome } from './src/host/clis.js'
 import { continuityFor, qualificationPath, readQualification } from './src/host/qualification.js'
 import { CliHomes, HOME_ENV, runCount, stopRuns } from './src/host/cli-homes.js'
-import { canRunProfile, createGateBinding, ensureChatProfiles, gateProfileOf } from './src/host/codex-chat-profiles.js'
+import { canRunProfile, createGateBinding, ensureChatProfiles, gateProfileOf, probeImageProfile } from './src/host/codex-chat-profiles.js'
 import { NATIVE_OFF_UNAVAILABLE, nativeOffLaunch } from './src/host/codex-native.js'
 import { CONSENT_FILE, ConsentStore } from './src/host/consent.js'
 import { adaptersHome, AdapterStore, CHECK_TICK_MS, homeRelativeText, redactInstallerOutput } from './src/host/install.js'
@@ -205,11 +205,21 @@ export function apply(ctx, config = {}, {
   nativeSignInMs = 600_000, nativeLogoutMs = 30_000, nativeSignInLinkMs = 15_000,
   nativeSignInWindowMs = 240_000, nativeSignInCheckMs = 60_000,
 } = {}) {
-  // Windows has no Codex chat permission profiles (codex-chat-profiles.js). There, and only there,
-  // an OFF Codex takes its legacy `read-only` mode as the backstop instead: adapter.js forces that
-  // mode before every prompt and fails the turn when Codex does not offer it. Its own tools still
-  // go through the checked config and the bridge is still forced. Elsewhere OFF needs the profiles.
-  const offOnLegacyReadOnly = platform === 'win32'
+  // Desktop and WSLC set APP_BROWSER even if the launcher inherits the image marker.
+  const serverImage = platform === 'linux' && process.env.AUTOMAGIK_GATE_IMAGE === '1' && process.env.AUTOMAGIK_APP_BROWSER !== '1'
+  const codexProfiles = env => {
+    let probe
+    const profileModes = ensureChatProfiles(env.CODEX_HOME, {
+      platform, codexPath: env.CODEX_PATH, log: line => warn(ctx, line),
+      verify: profile => {
+        const options = { cwd: env.CODEX_HOME, env }
+        if (!serverImage) return profileCheck(env.CODEX_PATH, profile, options)
+        probe = probeImageProfile(env.CODEX_PATH, profile, options)
+        return probe === 'ready'
+      },
+    })
+    return { profileModes, containerBoundary: probe === 'denied' && profileModes === undefined }
+  }
   const identity = installationIdentity(installation)
   const cliHome = override === undefined && store.home ? defaultCliHome(ctx, store.home, identity) : override
   const consentFile = accountFile !== undefined ? accountFile
@@ -750,13 +760,10 @@ export function apply(ctx, config = {}, {
         return (async () => {
           const refused = reason => Object.assign(new Error(reason), { code: NATIVE_OFF_UNAVAILABLE, reason })
           const cwd = context.cwd ?? env.AUTOMAGIK_BOT_CLI_HOME ?? homedir()
-          const profileModes = homes && !isNative(spec) && typeof env.CODEX_HOME === 'string' && typeof env.CODEX_PATH === 'string'
-            ? ensureChatProfiles(env.CODEX_HOME, {
-                platform, codexPath: env.CODEX_PATH, log: line => warn(ctx, line),
-                verify: profile => profileCheck(env.CODEX_PATH, profile, { cwd: env.CODEX_HOME, env }),
-              })
-            : undefined
-          if (profileModes === undefined && !offOnLegacyReadOnly) {
+          const { profileModes, containerBoundary } = homes && !isNative(spec) && typeof env.CODEX_HOME === 'string' && typeof env.CODEX_PATH === 'string'
+            ? codexProfiles(env) : {}
+          // Windows and containers with a startup denial use the checked legacy read-only mode.
+          if (profileModes === undefined && platform !== 'win32' && !containerBoundary) {
             throw refused('its permission profiles are unavailable')
           }
           if (codexOffDir === undefined) throw refused('it has no settings folder')
@@ -770,17 +777,17 @@ export function apply(ctx, config = {}, {
       // The chat profiles of the Bot's isolated Codex home, for the session this process starts
       // (adapter.js keeps them with that session).
       if (homes && !isNative(spec) && spec.key === 'codex' && typeof env.CODEX_HOME === 'string' && typeof env.CODEX_PATH === 'string') {
-        const profileModes = ensureChatProfiles(env.CODEX_HOME, {
-          platform, codexPath: env.CODEX_PATH, log: line => warn(ctx, line),
-          verify: profile => profileCheck(env.CODEX_PATH, profile, { cwd: env.CODEX_HOME, env }),
-        })
+        const { profileModes, containerBoundary } = codexProfiles(env)
         if (profileModes !== undefined) return { command, args, env, version, key, profileModes,
           gateBinding: createGateBinding(env.CODEX_PATH, gateProfileOf(profileModes), env, cliHome, {
             managedClisHome: clisHome(), run: gateProbeRun,
           }),
           ...(context?.sessionFiles === undefined ? {} : sessionFileConfig(env, context.sessionFiles, profileModes)),
         }
-        if (context?.sessionFiles?.files?.length) throw new Error('The restricted image profile is unavailable; no image prompt was sent.')
+        if (context?.sessionFiles?.files?.length && !(containerBoundary && context.sessionFiles.sandbox === 'workspace-write')) {
+          throw new Error('The restricted image profile is unavailable; no image prompt was sent.')
+        }
+        if (containerBoundary) return { command, args, env, version, key, containerBoundary }
       }
       return { command, args, env, version, key }
     },
@@ -2210,7 +2217,9 @@ export function apply(ctx, config = {}, {
     // (the draw makes its own and says why).
     let support
     try {
-      support = await imageSupported(agent.spawn())
+      const launch = agent.spawn()
+      support = serverImage && launch.profileModes === undefined && launch.containerBoundary !== true
+        ? { ok: false, reason: 'unreadable' } : await imageSupported(launch)
     } catch {}
     if (changed()) return { ready: false, signedIn: false }
     return support?.ok === false
