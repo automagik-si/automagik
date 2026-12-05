@@ -4850,7 +4850,7 @@ test("worker scope: start and brief agree for git, worktree, opted-out and non-g
     const expected = mode === "git" || mode === "worktree";
     for (const text of [full.json().briefing, launch]) {
       assert.equal(text.includes(WORKER_LINE), expected, mode);
-      if (!expected) assert.doesNotMatch(text, /worker/i);
+      if (!expected) assert.doesNotMatch(text, /\bam workers?\b/);
     }
   }
 });
@@ -10691,18 +10691,31 @@ exit 1
   assert.equal(at(s.calls(), "kill"), -1);
 });
 
-for (const [state, refused] of [["live", "pane-live"], ["finished", "pane-exited"]]) {
-  test(`am rm --expect-no-pane refuses a ${state} pane still in hc ls --all`, (t) => {
-    const s = scene(t, { terminals: [term("t5", { bot: ID.dev, state })] });
-    s.seed(team());
-    const before = readFileSync(s.botsPath, "utf8");
-    const r = s.cli(["rm", "Dev", "--expect-no-pane", "--json"]);
-    assert.equal(r.code, 1, r.err);
-    assert.equal(r.json().refused, refused);
-    assert.equal(r.json().terminal, "t5");
-    assert.equal(readFileSync(s.botsPath, "utf8"), before);
-    assert.deepEqual(s.calls(), [["server", "status", "--json"], ["ls", "--all", "--label", `bot=${ID.dev}`, "--json"]]);
-  });
+const guardedRosterCommands = {
+  rm: ["rm", "Dev", "--expect-no-pane", "--json"],
+  edit: ["edit", "Dev", "--planned-wave", "2", "--expect-no-pane", "--json"],
+};
+
+for (const [command, args] of Object.entries(guardedRosterCommands)) {
+  for (const [state, label, refused] of [
+    ["live", "bot", "pane-live"], ["finished", "bot", "pane-exited"],
+    ["live", "worker.of", "worker-pane"], ["finished", "worker.of", "worker-pane"],
+  ]) {
+    test(`am ${command} --expect-no-pane refuses a ${state} ${label} pane`, (t) => {
+      const pane = { ...term("t5", { state }), labels: { [label]: ID.dev } };
+      const s = scene(t, { terminals: [pane] });
+      s.seed(team());
+      const before = readFileSync(s.botsPath, "utf8");
+      const r = s.cli(args);
+      assert.equal(r.code, 1, r.err);
+      assert.equal(r.json().refused, refused);
+      assert.equal(r.json().terminal, "t5");
+      assert.equal(readFileSync(s.botsPath, "utf8"), before);
+      const calls = [["server", "status", "--json"], ["ls", "--all", "--label", `bot=${ID.dev}`, "--json"]];
+      if (label === "worker.of") calls.push(["ls", "--all", "--label", `worker.of=${ID.dev}`, "--json"]);
+      assert.deepEqual(s.calls(), calls);
+    });
+  }
 }
 
 test("am rm --expect-no-pane refuses an open attachment even when hc lists no panes", (t) => {
@@ -10713,11 +10726,13 @@ test("am rm --expect-no-pane refuses an open attachment even when hc lists no pa
   mkdirSync(dirname(ledger), { recursive: true });
   renameSync(attachFile(s.app), ledger);
   const before = readFileSync(ledger, "utf8");
-  const r = s.cli(["rm", "Dev", "--expect-no-pane", "--json"]);
-  assert.equal(r.code, 1, r.err);
-  assert.equal(r.json().refused, "attached");
-  assert.equal(readFileSync(ledger, "utf8"), before);
-  assert.equal(readFileSync(s.botsPath, "utf8"), roster);
+  for (const args of Object.values(guardedRosterCommands)) {
+    const r = s.cli(args);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "attached");
+    assert.equal(readFileSync(ledger, "utf8"), before);
+    assert.equal(readFileSync(s.botsPath, "utf8"), roster);
+  }
 });
 
 test("am rm --expect-no-pane checks the local pane-env app home's ledger", (t) => {
@@ -10861,7 +10876,7 @@ test("am rm --expect-no-pane refuses a held attach-ledger lock", (t) => {
   assert.equal(readFileSync(lock, "utf8"), holder);
 });
 
-test("am rm --expect-no-pane holds the same attach-ledger lock during hc ls and the roster replacement", (t) => {
+function checkPaneGuardLock(t, args) {
   const s = scene(t);
   s.seed(team());
   const lock = `${attachFile(s.app)}.lock`;
@@ -10871,7 +10886,11 @@ test("am rm --expect-no-pane holds the same attach-ledger lock during hc ls and 
   renameSync(hc, `${hc}-base`);
   exe(hc, `#!/bin/sh
 if [ "$1" = ls ]; then
-  cat "${lock}" > "${observed}" || exit 1
+  if [ -e "${observed}" ]; then
+    cmp "${lock}" "${observed}" || exit 1
+  else
+    cat "${lock}" > "${observed}" || exit 1
+  fi
 fi
 exec "$0-base" "$@"
 `);
@@ -10891,11 +10910,22 @@ fs.renameSync = (source, destination) => {
 };
 syncBuiltinESMExports();
 `);
-  const r = s.cli(["rm", "Dev", "--expect-no-pane", "--json"], { env: { NODE_OPTIONS: `--import=${hook}` } });
+  const r = s.cli(args, { env: { NODE_OPTIONS: `--import=${hook}` } });
   assert.equal(r.code, 0, r.err);
-  assert.equal(r.json().removed, ID.dev);
-  assert.equal(s.bots().bots.some((b) => b.id === ID.dev), false);
   assert.equal(existsSync(lock), false);
+  return { s, result: r.json() };
+}
+
+test("am rm --expect-no-pane holds the same attach-ledger lock during both pane checks and the roster replacement", (t) => {
+  const { s, result } = checkPaneGuardLock(t, guardedRosterCommands.rm);
+  assert.equal(result.removed, ID.dev);
+  assert.equal(s.bots().bots.some((b) => b.id === ID.dev), false);
+});
+
+test("am edit --expect-no-pane holds the same attach-ledger lock during both pane checks and the roster replacement", (t) => {
+  const { s, result } = checkPaneGuardLock(t, guardedRosterCommands.edit);
+  assert.equal(result.id, ID.dev);
+  assert.equal(s.bots().bots.find((b) => b.id === ID.dev).planned.wave, 2);
 });
 
 test("am rm --expect-no-pane refuses an attach-ledger folder that appears during hc ls", (t) => {
@@ -10961,19 +10991,21 @@ test("am rm --expect-no-pane deletes only the selected row's bytes after the att
   }
 });
 
-test("am rm --expect-no-pane refuses to overwrite a roster edited during the pane check", (t) => {
-  const s = scene(t);
-  s.seed(team());
-  // hc answers the list after a concurrent edit to the roster.
-  const hc = join(s.root, "bin", "hc");
-  renameSync(hc, `${hc}-base`);
-  exe(hc, '#!/bin/sh\nif [ "$1" = ls ]; then printf "\\n" >> .herdr/bots.json; fi\nexec "$0-base" "$@"\n');
-  const before = readFileSync(s.botsPath, "utf8");
-  const r = s.cli(["rm", "Dev", "--expect-no-pane", "--json"]);
-  assert.equal(r.code, 1, r.err);
-  assert.equal(r.json().refused, "roster-changed");
-  assert.equal(readFileSync(s.botsPath, "utf8"), before + "\n");
-});
+for (const [command, args] of Object.entries(guardedRosterCommands)) {
+  test(`am ${command} --expect-no-pane refuses to overwrite a concurrent roster edit`, (t) => {
+    const s = scene(t);
+    s.seed(team());
+    // hc answers the worker list after a concurrent edit to the roster.
+    const hc = join(s.root, "bin", "hc");
+    renameSync(hc, `${hc}-base`);
+    exe(hc, '#!/bin/sh\ncase "$4" in worker.of=*) printf "\\n" >> .herdr/bots.json ;; esac\nexec "$0-base" "$@"\n');
+    const before = readFileSync(s.botsPath, "utf8");
+    const r = s.cli(args);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "roster-changed");
+    assert.equal(readFileSync(s.botsPath, "utf8"), before + "\n");
+  });
+}
 
 test("am rm --expect-no-pane can delete an extra Main Bot with missing ledgers", (t) => {
   const s = scene(t);
@@ -11007,6 +11039,32 @@ test("am rm --expect-no-pane rejects pane actions, reassignment and linked edits
   assert.deepEqual(s.calls(), []);
   assert.match(s.cli(["--help"]).out, /rm <bot> --expect-no-pane/);
   assert.match(s.cli(["brief", "Genie"]).out, /am rm .* --expect-no-pane --json/);
+});
+
+test("am edit --expect-no-pane rejects pane actions and linked edits before touching the roster", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const before = readFileSync(s.botsPath, "utf8");
+  for (const flags of [["--start"], ["--stop"], ["--detach"], ["--machine", "linked"]]) {
+    const r = s.cli([...guardedRosterCommands.edit, ...flags]);
+    assert.equal(r.code, 2, r.err);
+    assert.equal(r.json().refused, flags[0] === "--machine" ? "machine-unsupported" : "usage");
+  }
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  assert.deepEqual(s.calls(), []);
+  assert.match(s.cli(["--help"]).out, /edit <bot>[\s\S]+\[--expect-no-pane\]/);
+  assert.match(s.cli(["brief", "Genie"]).out, /am edit .* --expect-no-pane --json/);
+});
+
+test("am edit without the guard still saves while bot and worker panes are live", (t) => {
+  const worker = { ...term("t6"), labels: { "worker.of": ID.dev } };
+  const terminals = [term("t5", { bot: ID.dev }), worker];
+  const s = scene(t, { terminals });
+  s.seed(team());
+  const r = s.cli(["edit", "Dev", "--planned-wave", "2", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(s.bots().bots.find((b) => b.id === ID.dev).planned.wave, 2);
+  assert.deepEqual(s.hcState().terminals, terminals);
 });
 
 test("am stop ends a local attachment and preserves the roster and wake", (t) => {

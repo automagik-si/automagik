@@ -4288,7 +4288,7 @@ test("the briefing #1129: a member is told a plain hc run child is the main bot'
     for (const [mode, self, isGit] of [["outside git", member, false], ["opted out", { ...member, code: false }, true]]) {
       const text = render({ self, file, isGit });
       assert.ok(text.includes(cleanup), `${render.name}: ${mode}`);
-      assert.doesNotMatch(text, /worker/i, `${render.name}: ${mode}`);
+      assert.doesNotMatch(text, /\bam workers?\b/, `${render.name}: ${mode}`);
     }
     assert.doesNotMatch(render({ self: main, file }), /A plain `hc run`/, `${render.name}: the main bot`);
   }

@@ -680,7 +680,7 @@ test("linked worker scope: launch uses the linked project's git state and code s
       const words = agentPart(startedWith(s));
       const text = readFileSync(words[words.indexOf("--append-system-prompt-file") + 1], "utf8");
       assert.equal(text.includes(WORKER_LINE), mode === "git", mode);
-      if (mode !== "git") assert.doesNotMatch(text, /worker/i);
+      if (mode !== "git") assert.doesNotMatch(text, /\bam workers?\b/);
     });
   }
 });
