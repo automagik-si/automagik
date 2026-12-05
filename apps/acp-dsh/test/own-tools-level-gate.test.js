@@ -25,6 +25,7 @@ import { ACP_HELD_TEXT } from '../../bots-dsh/src/shared/held.js'
 import { AGENTS } from '../src/host/agents.js'
 import { Backchannel } from '../src/host/backchannel.js'
 import { TOOL_NAME } from '../src/host/tool.js'
+import { rootOf } from '../src/host/cordis-root.js'
 import { assertLoadable } from './support/bridge-host.js'
 
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
@@ -123,7 +124,7 @@ async function world(t, { level: startLevel = FULL, modes, modeFor, bridge = fal
     for (const pid of pids()) { try { process.kill(pid, 'SIGKILL') } catch {} }
     adapter.dispose()
     backchannel.dispose()
-    await ctx.root.fiber.dispose()
+    await rootOf(ctx, Context).fiber.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
 

@@ -14,6 +14,7 @@ import { AGENTS } from '../src/host/agents.js'
 import { chatProfileModesFor } from '../src/host/codex-chat-profiles.js'
 import { sessionFileConfig, FILE_ALLOW } from '../src/host/session-files.js'
 import { callArguments, TOOL_NAME } from '../src/host/tool.js'
+import { rootOf } from '../src/host/cordis-root.js'
 const PROVIDER = 'acp-codex'
 const said = text => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] })
 const collect = async stream => { const rows = []; for await (const row of stream) rows.push(row); return rows }
@@ -52,7 +53,7 @@ async function world(t, { env = {}, own = false, level = 'read-only' } = {}) {
   session.append('turn/start', { turn: 1 }); session.append('step/start', { turn: 1, step: 1 })
   const { name, description, parameters } = adapter.tool
   session.append('request/header', { header: { config: { provider: PROVIDER, model: 'default' }, tools: [{ name, description, parameters }] } })
-  t.after(async () => { adapter.dispose(); scope.dispose(); await ctx.root.fiber.dispose(); rmSync(root, { recursive: true, force: true }) })
+  t.after(async () => { adapter.dispose(); scope.dispose(); await rootOf(ctx, Context).fiber.dispose(); rmSync(root, { recursive: true, force: true }) })
   const events = () => existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
   const step = (messages, signal) => collect(adapter.stream(markAgentLoopRequest({ sessionId: 'chat', provider: PROVIDER, model: 'default', messages, signal })))
   const approveMirror = async () => {

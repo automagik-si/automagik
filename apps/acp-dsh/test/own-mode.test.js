@@ -28,6 +28,7 @@ import { apply, SERVICE } from '../index.js'
 import { Backchannel } from '../src/host/backchannel.js'
 import { isRemoteJsonValue } from '@deepseek-ai/dsh-typert-protocol'
 import { mirrorTool } from '../src/host/tool.js'
+import { rootOf } from '../src/host/cordis-root.js'
 
 // What DSH's gateway sends a remote approval card (dsh-api-gateway projectRemoteEventRequest): every own key but agent and signal, as lossless JSON.
 const remoteJson = request => isRemoteJsonValue(Object.fromEntries(Object.entries(request).filter(([key]) => key !== 'agent' && key !== 'signal')))
@@ -129,7 +130,7 @@ async function world(t, { level: startLevel = FULL, modes, modeFor, bridge = fal
     for (const pid of pids()) { try { process.kill(pid, 'SIGKILL') } catch {} }
     adapter.dispose()
     backchannel.dispose()
-    await ctx.root.fiber.dispose()
+    await rootOf(ctx, Context).fiber.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
 

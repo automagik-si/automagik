@@ -8,6 +8,7 @@ import { redactSshNames } from './hermes-ssh-names.js'
 import { HERMES_MINIMUM, hermesSshDestination } from './hermes-ssh.js'
 import { MISSING_TOOLS, RemoteChatAdapter } from './remote-chat-adapter.js'
 import { refusal } from './refusal.js'
+import { rootOf } from '../shared/cordis-root.js'
 
 export const HERMES_PROVIDER = 'hermes-remote'
 const CREDENTIAL_REF = 'HERMES_REMOTE_CREDENTIAL'
@@ -238,7 +239,7 @@ export function install(rt, { transport = options => new HermesTransport(options
     return waiting(task, startup).finally(() => { intents.delete(intent) })
   }
   async function deleteUnreferenced(name) {
-    if (!name || !rt.statePath || typeof rt.deleteSecretIfUnchanged !== 'function' || disposed || rt.readOnly?.() || ctx.fiber?.state === 2 || ctx.root?.fiber?.state === 2
+    if (!name || !rt.statePath || typeof rt.deleteSecretIfUnchanged !== 'function' || disposed || rt.readOnly?.() || ctx.fiber?.state === 2 || rootOf(ctx)?.fiber?.state === 2
       || !activeMutation || mutationScope.getStore() !== activeMutation) return
     const expected = rt.secretValue(name)
     if (!expected || record().credentialRef === name) return

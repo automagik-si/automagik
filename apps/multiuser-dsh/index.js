@@ -14,6 +14,7 @@ import { createPrincipalRecord } from './src/record.js'
 import { createPeerRegistry } from './src/peers.js'
 import { namespace, reservationOf, reserved } from './src/reservation.js'
 import { createScope } from './src/scope.js'
+import { rootOf } from './src/cordis-root.js'
 
 // Cordis exposes fiber.state. FiberState.ACTIVE is 2 in lib/types/fiber.d.ts (a TypeScript const enum).
 const ACTIVE = 2
@@ -328,8 +329,8 @@ export async function apply(ctx, config) {
       cleanups.push(wrapMethod(webServer, 'register', reserve))
       cleanups.push(wrapMethod(webServer, 'registerUpgrade', reserve))
       // Keep c's service scope with an independent fiber that stays active during teardown.
-      const Context = c.root.constructor
-      const provider = c.extend({ fiber: new Context().fiber })
+      const RootContext = (rootOf(c) ?? c).constructor
+      const provider = c.extend({ fiber: new RootContext().fiber })
       const removeCaller = provider.provide('automagikCaller', Object.freeze({
         version: 2, multiuser, current: scope.current, roleOf, provide,
         verify(request) {

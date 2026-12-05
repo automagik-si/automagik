@@ -16,6 +16,7 @@ import { AGENTS } from '../src/host/agents.js'
 import { canRunProfile, chatProfileModesFor, chatProfileModes, chatProfilesConfig, codexRuntimeRoot, ensureChatProfiles } from '../src/host/codex-chat-profiles.js'
 import * as profiles from '../src/host/codex-chat-profiles.js'
 import { PermissionDiagnostics } from '../src/host/permission-diagnostics.js'
+import { rootOf } from '../src/host/cordis-root.js'
 
 const HEX = '0123456789abcdef0123456789abcdef'
 const PROFILE_MODES = chatProfileModesFor(HEX)
@@ -433,7 +434,7 @@ async function world(t, { level, modes, ownMode, env = {} }) {
   t.after(async () => {
     for (const live of adapter.live.values()) { try { live.run.child?.kill('SIGKILL') } catch {} }
     adapter.dispose()
-    await ctx.root.fiber.dispose()
+    await rootOf(ctx, Context).fiber.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
   const id = 'chat'
