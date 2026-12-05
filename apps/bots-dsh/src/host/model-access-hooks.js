@@ -48,7 +48,7 @@ export function install(rt, reservationDeps) {
   if (check) rt.machineReservations = check
   ctx.on('llm/stream', (options, next) => {
     // Let DSH validate malformed calls; this guard only knows complete model routes.
-    if (typeof options?.provider !== 'string' || typeof options?.model !== 'string') return next()
+    if (rt.isCacheAffinityRewritten?.(options) || typeof options?.provider !== 'string' || typeof options?.model !== 'string') return next()
     const { provider, sessionId } = options
     if (routeOf(provider).connectedBy !== 'acp') return next()
     if (!rt.isBotSession?.(sessionId) || continuesTurn(options.messages)

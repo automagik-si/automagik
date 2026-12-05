@@ -9,8 +9,10 @@ import { randomUUID } from 'node:crypto'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { closesPart } from './caller-view.js'
-import { HANDOFF_ACK, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPLY_KIND, SOURCE_KIND, STEER_CUT, cutByUpdate, switchCutBy } from './constants.js'
+import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, cutByUpdate, switchCutBy } from './constants.js'
 import { cleanText } from './diagnostics.js'
+import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
+import { normalizeFailureCode } from './overload.js'
 import { absoluteLinks } from './links.js'
 import { rawTextOf, splitRef, textOf } from './text.js'
 import { viaOf } from '../shared/im-platforms.js'
@@ -88,6 +90,22 @@ export const opensTurn = message => {
     || (source?.kind === 'schedule' && !scheduleNotice(message)) || source?.kind === SOURCE_KIND || opensByItself(source)
 }
 
+// Pauses triggered by runaway tool/switch loop guards so the Bot stops safely
+// and surfaces a Resume action with guidance.
+export const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
+export const PAUSE_LOOP_CUT = 'ds-bot/pause-loop'
+
+const NON_RUNAWAY_TOOL_ERROR_CODES = new Set([
+  'APPROVAL_REJECTED',
+  'APPROVAL_CANCELLED',
+  'ABORTED',
+  'ABORTED_BEFORE_DISPATCH',
+  'CUA_USER_DENIED',
+  'CUA_SESSION_RESTARTED',
+  'CODE_RUN_FAILED',
+])
+const USER_DENIAL_TEXT = /The user did not allow\b|^User denied\b|approval rejected|(?:rejected|denied) by (?:the )?user|cancelled by (?:the )?user/i
+
 // Failures only the user can fix: a key, a sign-in, a balance. They block the Bot
 // until it is fixed (`bot.blocked`, for the repair card).
 export const BLOCKING_CODES = new Set(['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'QUOTA', 'ACCOUNT_QUOTA', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID', 'LOCAL_AGENT_MISSING', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_QUOTA', 'LOCAL_AGENT_EXIT'])
@@ -99,13 +117,14 @@ const SIGN_IN_CODES = new Set(['ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT',
 // A failed turn's `LlmFailure`, kept to what can be shown and logged. Like DSH's own
 // error row, an AUTH failure loses its message: providers may echo part of the key.
 export function turnFailure(error) {
-  const code = typeof error?.code === 'string' && error.code !== '' ? error.code : 'UNKNOWN'
+  const code = normalizeFailureCode(error)
   const message = code === 'AUTH' || typeof error?.message !== 'string' ? '' : error.message.trim().slice(0, 500)
   return {
     code,
     message,
     ...(typeof error?.status === 'number' ? { status: error.status } : {}),
     ...(typeof error?.requestId === 'string' ? { requestId: error.requestId } : {}),
+    ...(typeof error?.pauseNote === 'string' ? { pauseNote: error.pauseNote } : {}),
   }
 }
 
@@ -425,6 +444,160 @@ export function install(rt) {
     if (set.size > STOPPED_KEPT) set.delete(set.values().next().value)
   }
 
+  // Runaway loop protection (#2424, #3080): pause on N consecutive non-user-denial
+  // tool errors, identical repeated tool calls, or repeating 2-step cycles.
+  /** @type {Map<string, { consecutiveErrors: number, recentCalls: string[], paused?: any }>} */
+  const runawayGuards = new Map()
+  const nonRunawayCallCodes = new Map()
+  const noteNonRunawayToolCall = (callId, code) => {
+    if (typeof callId !== 'string' || callId === '' || typeof code !== 'string') return
+    nonRunawayCallCodes.set(callId, code)
+    if (nonRunawayCallCodes.size > 500) nonRunawayCallCodes.delete(nonRunawayCallCodes.keys().next().value)
+  }
+  const clearRunawayGuard = (id) => {
+    if (typeof id === 'string') runawayGuards.delete(id)
+  }
+  const guardOf = (id) => {
+    let guard = runawayGuards.get(id)
+    if (guard === undefined) runawayGuards.set(id, guard = { consecutiveErrors: 0, recentCalls: [] })
+    return guard
+  }
+  const canonicalArgs = (raw) => {
+    try {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw || '{}') : (raw ?? {})
+      return canonical(parsed)
+    } catch {
+      return String(raw ?? '')
+    }
+  }
+  const hasAlternatingCycle = (calls, cycles = REPEAT_TOOL_CYCLE_PAUSE) => {
+    const need = cycles * 2
+    if (calls.length < need) return false
+    const tail = calls.slice(-need)
+    const a = tail[0]
+    const b = tail[1]
+    if (a === b) return false
+    for (let i = 0; i < need; i += 2) {
+      if (tail[i] !== a || tail[i + 1] !== b) return false
+    }
+    return true
+  }
+  const triggerLoopPause = (id, entry, failure) => {
+    const guard = guardOf(id)
+    if (guard.paused !== undefined) return
+    if (entry.turn === undefined) {
+      // No turn is running (e.g. LOCAL_AGENT_SESSION_LOST observed after turn/end,
+      // or an idle switch failure): apply the pause block immediately instead of
+      // deferring entry.pauseFailure onto the next turn.
+      const session = ctx.get?.('agents')?.get?.(id)?.session ?? ctx.sessions?.get?.(id)
+      noteTurnFailure(id, failure)
+      recordSessionFailure(id, failure)
+      setFailed(id, failure)
+      blockBot(id, session, failure)
+      return
+    }
+    guard.paused = failure
+    entry.pauseFailure = failure
+    const liveAgent = ctx.get?.('agents')?.get?.(id)
+    if (liveAgent !== undefined && typeof liveAgent.cancel === 'function') {
+      try {
+        liveAgent.cancel({ kind: 'hook', reason: PAUSE_LOOP_CUT })
+      } catch { /* ignore cancel error */ }
+    }
+  }
+  const pauseBotLoop = (id, { code = 'TURN_PAUSED_LOOP', message, pauseNote } = {}) => {
+    const entry = liveOf(id)
+    triggerLoopPause(id, entry, {
+      code,
+      message: message ?? 'The Bot was paused because it appeared stuck in a loop.',
+      ...(pauseNote ? { pauseNote } : {}),
+    })
+  }
+  const recordToolCallForGuard = (id, entry, name, rawArgs) => {
+    if (!rt.isBotSession(id) && !rt.roomOf(id)) return
+    const sig = `${name}:${canonicalArgs(rawArgs)}`
+    const guard = guardOf(id)
+    guard.recentCalls.push(sig)
+    if (guard.recentCalls.length > 24) guard.recentCalls.splice(0, guard.recentCalls.length - 24)
+    if (guard.recentCalls.length >= REPEAT_TOOL_CALL_PAUSE) {
+      const lastN = guard.recentCalls.slice(-REPEAT_TOOL_CALL_PAUSE)
+      if (lastN.every(item => item === sig)) {
+        triggerLoopPause(id, entry, {
+          code: 'TURN_PAUSED_LOOP',
+          message: `Paused after calling ${name} ${REPEAT_TOOL_CALL_PAUSE} times in a row with the same arguments.`,
+          pauseNote: `You repeated "${name}" ${REPEAT_TOOL_CALL_PAUSE} times with identical arguments. Change your approach or report what is blocking you.`,
+        })
+        return
+      }
+    }
+    if (hasAlternatingCycle(guard.recentCalls, REPEAT_TOOL_CYCLE_PAUSE)) {
+      triggerLoopPause(id, entry, {
+        code: 'TURN_PAUSED_LOOP',
+        message: `Paused after repeating the same 2-tool sequence ${REPEAT_TOOL_CYCLE_PAUSE} times.`,
+        pauseNote: 'You repeated the same 2-step tool cycle without making progress. Try a different approach or explain the blocker.',
+      })
+    }
+  }
+  const recordToolResultForGuard = (id, entry, callId, event) => {
+    if (!rt.isBotSession(id) && !rt.roomOf(id)) return
+    const msg = event?.data?.message
+    const isError = msg?.isError === true || event?.data?.isError === true
+    const errorCode = msg?.errorCode ?? event?.data?.errorCode ?? (typeof callId === 'string' ? nonRunawayCallCodes.get(callId) : undefined)
+    if (typeof callId === 'string') nonRunawayCallCodes.delete(callId)
+    const guard = guardOf(id)
+    if (!isError) {
+      guard.consecutiveErrors = 0
+      return
+    }
+    const text = Array.isArray(msg?.content) ? msg.content.map(c => c?.text ?? '').join(' ') : String(event?.data?.error?.message ?? '')
+    const isUserDenial = (typeof errorCode === 'string' && NON_RUNAWAY_TOOL_ERROR_CODES.has(errorCode))
+      || USER_DENIAL_TEXT.test(text)
+    if (isUserDenial) {
+      // User approval denials are normal user decisions, never runaway loops.
+      // Pop the rejected call from repeat history so explicit user denials don't trip repeat-call pause either.
+      if (guard.recentCalls.length > 0) guard.recentCalls.pop()
+      return
+    }
+    guard.consecutiveErrors += 1
+    if (guard.consecutiveErrors >= CONSECUTIVE_TOOL_ERROR_PAUSE) {
+      triggerLoopPause(id, entry, {
+        code: 'TURN_PAUSED_LOOP',
+        message: `Paused after ${guard.consecutiveErrors} consecutive tool failures.`,
+        pauseNote: `Your last ${guard.consecutiveErrors} tool calls failed. Inspect the errors and try a different approach or ask the user.`,
+      })
+    }
+  }
+
+  // Consecutive failure tracking per session (`failures[id]`), for consecutive-failure recovery hint
+  // and memory-review skipping on failed runs.
+  /** @type {Map<string, { code: string, at: number, count: number }>} */
+  const failures = new Map()
+  const recordSessionFailure = (id, failure) => {
+    const code = normalizeFailureCode(failure)
+    const prev = failures.get(id)
+    const count = isConsecutiveRecoverableCode(code) && prev !== undefined && isConsecutiveRecoverableCode(prev.code)
+      ? prev.count + 1
+      : isConsecutiveRecoverableCode(code) ? 1 : 0
+    const next = { code, at: Date.now(), count }
+    failures.set(id, next)
+    return next
+  }
+  const clearSessionFailures = (id) => { failures.delete(id) }
+  const consecutiveFailureCount = id => failures.get(id)?.count ?? 0
+  const memoryReviewBlockedThrough = new Map()
+  const noteMemoryReviewBlocked = (id, seq) => {
+    if (typeof id === 'string' && Number.isSafeInteger(seq)) memoryReviewBlockedThrough.set(id, seq)
+  }
+  const forgetSessionTurn = (sessionId) => {
+    if (typeof sessionId !== 'string') return
+    live.delete(sessionId)
+    runawayGuards.delete(sessionId)
+    failures.delete(sessionId)
+    memoryReviewBlockedThrough.delete(sessionId)
+    setActivity(sessionId, undefined)
+  }
+  rt.onSessionReleased?.(forgetSessionTurn)
+
   const subagentLabelFromCall = (entry) => {
     const call = [...(entry?.calls?.values() ?? [])].findLast(item => item.name === 'subagent')
     if (call === undefined) return undefined
@@ -491,7 +664,7 @@ export function install(rt) {
         try { childAgent.cancel?.({ kind: 'user' }) } catch {}
       }
     }
-    const parent = await rt.resolveAgent(sessionId).catch(() => undefined)
+    const parent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
     for (const message of [...(parent?.inbox?.nextStep ?? []), ...(parent?.inbox?.nextTurn ?? [])]) {
       if (message?.source?.kind === 'subagent-settled' || stoppedSubagents.has(message?.source?.senderSessionId)) {
         parent.inbox.remove(message.id)
@@ -546,7 +719,7 @@ export function install(rt) {
   async function stopRoomTurn(sessionId, exchangeId) {
     rememberStopped(stoppedRoomTurns, exchangeId)
     await stopSubagents(sessionId)
-    const agent = await rt.resolveAgent(sessionId).catch(() => undefined)
+    const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
     if (agent === undefined) return
     const entry = live.get(sessionId)
     if (entry?.turn !== undefined && entry.info?.exchangeId === exchangeId) {
@@ -569,7 +742,7 @@ export function install(rt) {
     if (!turnRunning && !subRunning) return false
     await stopSubagents(sessionId)
     if (turnRunning) {
-      const agent = await rt.resolveAgent(sessionId).catch(() => undefined)
+      const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
       agent?.cancel?.({ kind: 'user' })
     }
     return true
@@ -695,7 +868,7 @@ export function install(rt) {
       const entry = live.get(id)
       const held = [entry?.info, entry?.pending, ...(entry?.joined ?? []).map(joined => joined.info)]
       if (entry?.turn !== undefined) {
-        const agent = await rt.resolveAgent(id).catch(() => undefined)
+        const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(id).catch(() => undefined)
         held.push(...[...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])].map(message => message.source))
       }
       for (const source of held) {
@@ -915,12 +1088,13 @@ export function install(rt) {
   // (roster.js). A provider may echo part of the key, so the block omits the message.
   const blockBot = (id, session, failure, endSeq, attemptedProvider) => {
     const bot = rt.botOf(rt.selfOf(id))
-    if (bot === undefined || !BLOCKING_CODES.has(failure.code)) return false
+    if (bot === undefined || (!BLOCKING_CODES.has(failure.code) && !PAUSED_CODES.has(failure.code))) return false
     const provider = attemptedProvider ?? session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel)?.provider
     bot.blocked = {
       code: failure.code,
       ...(failure.status === undefined ? {} : { status: failure.status }),
       ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
+      ...(typeof failure.pauseNote === 'string' ? { pauseNote: failure.pauseNote } : {}),
       ...(provider ? { provider } : {}),
       at: Date.now(),
       sessionId: id,
@@ -959,13 +1133,19 @@ export function install(rt) {
   // answers the user's last message, which is not sent again. A greeting on its way, or
   // a turn under way in the Bot's chat, answers already: a turn on top answers twice.
   async function resumeBot(bot) {
+    const sessionId = rt.chatOf(bot.id)
+    clearRunawayGuard(sessionId)
+    clearSessionFailures(sessionId)
     if (await rt.releaseKickoff(bot)) return
-    if (rt.greetingOut?.(bot.id) || live.get(rt.chatOf(bot.id))?.turn !== undefined) return
+    if (rt.greetingOut?.(bot.id) || live.get(sessionId)?.turn !== undefined) return
     const code = bot.blocked?.code
+    const pauseNote = typeof bot.blocked?.pauseNote === 'string' && bot.blocked.pauseNote !== ''
+      ? ` ${bot.blocked.pauseNote}`
+      : ''
     await rt.deliver({
       toId: bot.id,
       role: 'continue',
-      text: `Your last turn failed${code ? ` (${code})` : ''} and the user has fixed it. Answer the user's last unanswered message.`,
+      text: `Your last turn failed${code ? ` (${code})` : ''} and the user has fixed it.${pauseNote} Answer the user's last unanswered message.`,
     })
   }
   ctx.on?.('subagent/start', (info) => {
@@ -1061,21 +1241,25 @@ export function install(rt) {
       }
       case 'tool/call': {
         const name = String(event.data?.name ?? '')
-        startCall(id, entry, event.data?.callId, name, String(event.data?.arguments ?? ''), session, event)
+        const rawArgs = String(event.data?.arguments ?? '')
+        startCall(id, entry, event.data?.callId, name, rawArgs, session, event)
         recordRoomTool(id, entry, event, event.data?.turn)
         // A program is as quick as the tools it runs, so its sub-calls decide.
         if (name !== PROGRAM_TOOL) {
           entry.toolCount = (entry.toolCount ?? 0) + 1
           if (countsInRound(id)) rt.workRoomTurn?.(id, name)
+          recordToolCallForGuard(id, entry, name, rawArgs)
         }
         break
       }
       case 'tool/ptc-dispatch-start': {
         const name = String(event.data?.name ?? '')
+        const rawArgs = JSON.stringify(event.data?.arguments ?? {})
         recordRoomTool(id, entry, event, entry.calls?.get(event.data?.rootCallId)?.turn)
-        startCall(id, entry, event.data?.subCallId, name, JSON.stringify(event.data?.arguments ?? {}))
+        startCall(id, entry, event.data?.subCallId, name, rawArgs)
         entry.toolCount = (entry.toolCount ?? 0) + 1
         if (countsInRound(id)) rt.workRoomTurn?.(id, name)
+        recordToolCallForGuard(id, entry, name, rawArgs)
         break
       }
       case BRIDGE_ACTIVITY_RECORD: {
@@ -1091,6 +1275,7 @@ export function install(rt) {
         const callId = event.data?.message?.toolCallId ?? event.data?.callId
         endCall(id, entry, callId)
         rt.endSolverProgressCall?.(session, callId)
+        recordToolResultForGuard(id, entry, callId, event)
         break
       }
       case 'step/start':
@@ -1125,6 +1310,8 @@ export function install(rt) {
         rt.resetSolverProgressApprovals?.(session)
         setActivity(id, 'thinking')
         setFailed(id, undefined)
+        entry.pauseFailure = undefined
+        if (runawayGuards.has(id)) runawayGuards.get(id).paused = undefined
         entry.turn = event.data.turn
         entry.adoptedTurn = undefined
         entry.since = event.time ?? Date.now()
@@ -1202,7 +1389,7 @@ export function install(rt) {
           }
           if (stoppedSubagentParents.has(id) || (typeof source.senderSessionId === 'string' && stoppedSubagents.has(source.senderSessionId))) {
             entry.suppressedSubagent = true
-            void rt.resolveAgent(id).then(agent => agent?.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })).catch(() => {})
+            void (rt.resolveLiveAgent ?? rt.resolveAgent)(id).then(agent => agent?.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })).catch(() => {})
             break
           }
         } else if (source?.kind === 'user' || source?.kind === SOURCE_KIND) {
@@ -1416,7 +1603,7 @@ export function install(rt) {
         if (stoppedSubagentParents.has(id)) {
           for (const inserted of event.data?.inserted ?? []) {
             if (inserted?.source?.kind === 'subagent-settled' || stoppedSubagents.has(inserted?.source?.senderSessionId)) {
-              void rt.resolveAgent(id).then(agent => agent?.inbox?.remove(inserted.id)).catch(() => {})
+              void (rt.resolveLiveAgent ?? rt.resolveAgent)(id).then(agent => agent?.inbox?.remove(inserted.id)).catch(() => {})
             }
           }
         }
@@ -1548,12 +1735,24 @@ export function install(rt) {
         // No failure row, no failed state, no answer to a sender and no Pocket notice for it.
         if (noteTurn) break
         const reason = event.data?.reason
-        const failure = reason?.kind === 'error' && !switched ? turnFailure(reason.error) : undefined
+        const pauseFailure = entry.pauseFailure
+        entry.pauseFailure = undefined
+        if (runawayGuards.has(id)) {
+          const guard = runawayGuards.get(id)
+          guard.paused = undefined
+        }
+        const failure = pauseFailure ?? (reason?.kind === 'error' && !switched ? turnFailure(reason.error) : undefined)
         // A fresh part's failed first turn after an agent switch that stopped a reply: the switch
         // goes back and the stopped reply goes on (parts.js), which answers the sender instead.
         const goesOn = failure !== undefined && rt.switchResumes?.(id, reason) === true
-        if (failure !== undefined) noteTurnFailure(id, failure)
-        if (failure !== undefined) setFailed(id, failure)
+        if (failure !== undefined) {
+          noteTurnFailure(id, failure)
+          recordSessionFailure(id, failure)
+          setFailed(id, failure)
+        } else if (reason?.kind === 'completed') {
+          clearSessionFailures(id)
+          clearRunawayGuard(id)
+        }
         // A route that is not a model endpoint refuses every generation; the failed
         // Session's own request names it, so it is refused everywhere from now on.
         if (failure?.code === 'HOSTED_ENGINE_ROUTE') {
@@ -1587,6 +1786,7 @@ export function install(rt) {
           if (blockBot(id, session, failure, endSeq, provider) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
         } else if (reason?.kind === 'completed') {
           unblockBot(rt.selfOf(id))
+          rt.clearToolHistoryRecovery?.(id)
           // A turn the user opened, or the Retry that answers the user.
           if (owner !== undefined && (info === undefined || info.role === 'continue')) rt.userAnswered(owner)
         }
@@ -1848,5 +2048,5 @@ export function install(rt) {
     wrapMethod(controller, 'prompt', admitted, 'omni-ui: prompt rejection reasons')
   }
 
-  Object.assign(rt, { live, liveOf, roomWaiters, roomProgress, roomInbox, activityView, failedView, workView, roomWorkView, turnsView, steeredView, callDetail, callCapability, doingOf, stopRoomTurn, stopChat, releaseBot, unblockBots, resumeBot, markSteerCut, hasSubagents, stopSubagents, adoptLiveWork })
+  Object.assign(rt, { live, liveOf, roomWaiters, roomProgress, roomInbox, activityView, failedView, workView, roomWorkView, turnsView, steeredView, callDetail, callCapability, doingOf, stopRoomTurn, stopChat, releaseBot, unblockBots, resumeBot, markSteerCut, hasSubagents, stopSubagents, adoptLiveWork, noteNonRunawayToolCall, pauseBotLoop, clearRunawayGuard, consecutiveFailureCount, clearSessionFailures, memoryReviewBlockedThrough: id => memoryReviewBlockedThrough.get(id), noteMemoryReviewBlocked, failureCounts: () => Object.fromEntries([...failures].map(([k, v]) => [k, v.count])) })
 }

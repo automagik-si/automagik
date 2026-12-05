@@ -26,6 +26,9 @@ const HANDOFF_TOOL = 'computer_handoff'
 // The labels dsh-cua's consent question offers; "Always allow" (a profile-wide grant
 // that ignores Bots) is never returned — an "Always" card answer becomes a per-Bot
 // grant and the question is answered as a session allow instead.
+export const COMPUTER_USER_DENIED_INFO = Object.freeze({ errorCode: 'CUA_USER_DENIED' })
+export const COMPUTER_SESSION_RESTARTED_INFO = Object.freeze({ errorCode: 'CUA_SESSION_RESTARTED' })
+
 const ALLOW_LABEL = 'Allow for this session'
 const DENY_LABEL = 'Deny'
 const HANDOFF_REASONS = ['login', 'payment', 'captcha', 'confirm', 'other']
@@ -637,15 +640,23 @@ export function install(rt) {
     const app = { key: appKeyOf(identity), name: String(identity.name ?? 'app'), id: identity.id, path: identity.executablePath }
     // The handle record stays, so a retry on it names why it was refused —
     // protected or denied — instead of looking like a revoke.
-    const refuse = (reason) => ({ app: app.name, reason, envelope: { isError: true, content: [{ type: 'text', text: `Error: ${reason}` }] } })
+    const refuse = (reason, info) => ({ app: app.name, reason, envelope: { isError: true, ...(info ?? {}), content: [{ type: 'text', text: `Error: ${reason}` }] } })
     if (isProtectedApp({ name: app.name, id: app.id, path: app.path })) return refuse(`${bot.name} cannot use ${app.name}: that application is protected.`)
     const decisions = decisionsOf(bot.id, sessionId)
     const decision = decisions.get(app.key)?.get(undefined) ?? decisions.get(normName(app.name))?.get(undefined)
-    if (decision === 'deny') return refuse(`The user did not allow ${bot.name} to use ${app.name}.`)
+    if (decision === 'deny') return refuse(`The user did not allow ${bot.name} to use ${app.name}.`, COMPUTER_USER_DENIED_INFO)
     if (decision === 'once' || grantFor(bot, app) !== undefined) return undefined
     const verdict = await checkAccess(bot, sessionId, accessKind(call), app, exec.signal,
       access => consentForApp(exec, bot, access))
-    if (verdict !== 'allow') return refuse(verdict)
+    if (verdict !== 'allow') {
+      const userDenied = verdict === 'The user did not allow this app.'
+        || verdict.startsWith('The user did not allow ')
+        || /^User denied\b/i.test(verdict)
+      const info = userDenied ? COMPUTER_USER_DENIED_INFO
+        : verdict === 'DeepSeek Harness restarted while waiting for consent.' ? COMPUTER_SESSION_RESTARTED_INFO
+        : undefined
+      return refuse(verdict, info)
+    }
     return undefined
   }
   // ---- On-screen Bot cursor: where a just-finished action pointed ----
@@ -1078,7 +1089,12 @@ export function install(rt) {
     preparedCalls.delete(exec)
     if (prepared === undefined && !rt.isBotSession(sessionId) && !mountedByUs) return next()
     const botId = rt.selfOf(sessionId)
-    const deny = reason => ({ isError: true, content: [{ type: 'text', text: `Error: ${reason}` }] })
+    const deny = (reason, info) => {
+      const code = info?.errorCode ?? (/The user did not allow\b|^User denied\b/i.test(String(reason)) ? COMPUTER_USER_DENIED_INFO.errorCode
+        : /restarted while waiting/i.test(String(reason)) ? COMPUTER_SESSION_RESTARTED_INFO.errorCode : undefined)
+      if (code !== undefined && typeof exec.callId === 'string') rt.noteNonRunawayToolCall?.(exec.callId, code)
+      return { isError: true, ...(code !== undefined ? { errorCode: code } : {}), content: [{ type: 'text', text: `Error: ${reason}` }] }
+    }
     if (prepared === undefined) return deny('The computer call was not authorized. Try a fresh call.')
     const { access } = prepared
     if (access.sessionId !== sessionId || access.botId !== botId || prepared.call.provider !== call.provider
@@ -1105,6 +1121,12 @@ export function install(rt) {
         }
       }
       const result = await next()
+      if (result !== null && typeof result === 'object' && result.isError === true) {
+        const text = Array.isArray(result.content) ? result.content.map(c => c?.text ?? '').join(' ') : ''
+        if (/The user did not allow\b/i.test(text) && result.errorCode === undefined) {
+          result.errorCode = COMPUTER_USER_DENIED_INFO.errorCode
+        }
+      }
       // Tool results arrive as an envelope { isError, content, value } — the
       // recorded app identity and screenshot attachment live in `value`.
       const payload = result !== null && typeof result === 'object' && result.isError !== true
@@ -1121,6 +1143,9 @@ export function install(rt) {
       if (call.provider === 'cua' && call.method === 'getApp' && payload !== null && typeof payload === 'object') {
         const consent = await consentAfterGetApp(exec, call, payload)
         if (consent !== undefined) {
+          if (consent.envelope?.errorCode !== undefined && typeof exec.callId === 'string') {
+            rt.noteNonRunawayToolCall?.(exec.callId, consent.envelope.errorCode)
+          }
           noteStep(botId, { time: started, callId: exec.callId, app: consent.app, action: call.method ?? exec.name, kind: call.kind, ok: false, error: consent.reason })
           return consent.envelope
         }

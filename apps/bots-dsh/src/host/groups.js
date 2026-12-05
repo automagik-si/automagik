@@ -244,8 +244,8 @@ export function install(rt) {
   const currentRoom = (id, room, generation) => !openingStopped && room !== undefined
     && rt.readOnly() === undefined && rt.sameTeam(generation) && rt.teamCurrent()
     && rt.roomOf(id) === room && rt.sessionOfRoom(room) === id
-  const liveSession = id => ctx.sessions?.get(id)
-  const liveAgent = id => ctx.get?.('agents')?.get(id)
+  const liveSession = id => ctx.sessions?.get?.(id)
+  const liveAgent = id => ctx.get?.('agents')?.get?.(id)
 
   function warnOpening(id, error) {
     if (warnedOpening.has(id)) return
@@ -298,18 +298,24 @@ export function install(rt) {
     return repair
   }
 
+  const openColdRoom = (id, canAppend = true) => {
+    const persistence = ctx.get?.('sessionPersistence')
+    if (persistence === undefined || openingStopped || rt.readOnly() !== undefined) return undefined
+    const room = rt.roomOf(id)
+    const generation = rt.teamGeneration()
+    if (!currentRoom(id, room, generation) || room.opened !== undefined) return undefined
+    if (liveSession(id) !== undefined || liveAgent(id) !== undefined) return undefined
+    return openRoomCold(id, persistence, canAppend)
+  }
+
   ctx.effect(() => {
     // Roster loading calls group helpers during adoption. Let the rest of the
     // team finish registering those helpers before the startup pass loads it.
     void Promise.resolve().then(async () => {
       if (openingStopped) return
-      const persistence = ctx.get?.('sessionPersistence')
-      if (persistence === undefined || typeof ctx.sessionController?.list !== 'function') return
       await rt.load()
       if (openingStopped || rt.readOnly() !== undefined) return
       const generation = rt.teamGeneration()
-      const { items } = await ctx.sessionController.list({})
-      const summaries = new Map(items.map(item => [item.sessionId, item]))
       for (const room of Object.values(state.rooms)) {
         const id = rt.sessionOfRoom(room)
         if (!currentRoom(id, room, generation)) continue
@@ -320,13 +326,8 @@ export function install(rt) {
         }
         if (!currentRoom(id, room, generation)) continue
         const session = liveSession(id)
-        if (session !== undefined) {
+        if (typeof session?.snapshotEvents === 'function') {
           await publishOpening(id, room, generation, openingTurnOf(session.snapshotEvents())).catch(error => warnOpening(id, error))
-          continue
-        }
-        const item = summaries.get(id)
-        if (item !== undefined && !item.agentAvailable) {
-          await openRoomCold(id, persistence, item.blank || item.projections?.values?.sessionListMetadata === undefined)
         }
       }
     }).catch(error => rt.warn('omni-ui: reconciling room opening records failed: %s', error))
@@ -792,6 +793,7 @@ export function install(rt) {
             rt.endGrants?.(id, 'group')
             rt.groupOwners.delete(id)
             void ctx.workspaceRegistry.archiveSession(id, { stopActivity: true })
+              .then(() => rt.releaseSession?.(id, { reason: 'archived' }))
               .catch(failure => rt.warn('ds-bot: unused group Session of %s in %s not archived: %s', member.name, room.name, failure))
             throw refused
           }
@@ -1186,7 +1188,7 @@ export function install(rt) {
       signal.addEventListener('abort', () => finish(null), { once: true })
     })
     try {
-      await rt.deliver({ ...prompt, toId: member.id, sessionId, role: 'room', roomId: room.id, exchangeId, note, steer: busy, ...(by ? { askedBy: by } : {}) })
+      await rt.deliver({ ...prompt, toId: member.id, sessionId, role: 'room', roomId: room.id, exchangeId, note, steer: busy, userOriginated: round.userMessage === true, ...(by ? { askedBy: by } : {}) })
       // The prompt reached the member: its read position moves on.
       room.seen[member.id] = seenAt
       // Still held by an earlier request: this turn cannot start until the user answers.
@@ -2413,6 +2415,7 @@ export function install(rt) {
     await ctx.sessions.flush(agent.session)
   }
   rt.greetRoom = greetRoom
+  rt.openRoomCold = openColdRoom
 
   function reportText(round) {
     const lines = round.rows.filter(row => row.kind === undefined).map(row => `${row.name}: ${row.text}`)
@@ -2474,7 +2477,7 @@ export function install(rt) {
   // relay step is synthesized here. Auxiliary calls such as titles, and Omni's own
   // calls for the room such as image readings, still reach the model.
   ctx.on('llm/stream', (options, next) => {
-    if (options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest(options)) return next()
+    if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest(options)) return next()
     return (async function* relayOrPass() {
       await rt.load()
       const room = rt.roomOf(options.sessionId)

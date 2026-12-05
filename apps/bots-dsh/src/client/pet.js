@@ -97,31 +97,75 @@ export function useDrowsy(enabled = true) {
 
 const quiet = () => typeof document !== 'undefined' && (document.body?.dataset.btMotion === 'quiet' || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true)
 
-// The pointer's direction from the pet, while it moves; nothing once it rests a moment.
+function usePageVisible() {
+  const [visible, setVisible] = useState(() => (typeof document === 'undefined' ? true : !document.hidden))
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
+    const update = () => setVisible(!document.hidden)
+    document.addEventListener('visibilitychange', update)
+    return () => document.removeEventListener?.('visibilitychange', update)
+  }, [])
+  return visible
+}
+
+function useInView(ref, active) {
+  const [inView, setInView] = useState(true)
+  useEffect(() => {
+    const node = ref.current
+    if (!active || !node || typeof IntersectionObserver !== 'function') {
+      setInView(true)
+      return undefined
+    }
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries[entries.length - 1]
+      if (entry) setInView(entry.isIntersecting)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [active])
+  return inView
+}
+
+// The pointer's direction from the pet, while it moves and visible; nothing once hidden or at rest.
 function useLook(ref, enabled) {
   const [direction, setDirection] = useState(undefined)
   useEffect(() => {
-    if (!enabled) return undefined
+    if (!enabled) { setDirection(undefined); return undefined }
     let frame = 0
     let rest
     let point = null
     const place = () => {
       frame = 0
       const node = ref.current
-      if (!node || !point) return
+      if (!node || !point || (typeof document !== 'undefined' && document.hidden)) return
       const box = node.getBoundingClientRect()
       const dx = point.x - box.left - box.width / 2
       const dy = point.y - box.top - box.height / 2
       setDirection(Math.hypot(dx, dy) < box.width * 0.6 ? undefined : directionOf(dx, dy))
     }
     const onMove = (event) => {
+      if (typeof document !== 'undefined' && document.hidden) return
       point = { x: event.clientX, y: event.clientY }
       if (!frame) frame = requestAnimationFrame(place)
       clearTimeout(rest)
       rest = setTimeout(() => setDirection(undefined), 2400)
     }
+    const onHide = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        cancelAnimationFrame(frame)
+        frame = 0
+        clearTimeout(rest)
+        setDirection(undefined)
+      }
+    }
     window.addEventListener('pointermove', onMove, { passive: true })
-    return () => { cancelAnimationFrame(frame); clearTimeout(rest); window.removeEventListener('pointermove', onMove) }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', onHide)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(rest)
+      window.removeEventListener('pointermove', onMove)
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') document.removeEventListener('visibilitychange', onHide)
+    }
   }, [enabled])
   return direction
 }
@@ -141,14 +185,17 @@ export function PetSprite({ pet, size, state = 'idle', row: pinned, live = false
   const off = state === 'not-installed'
   const row = pinned !== undefined && Object.hasOwn(ROWS, pinned) ? pinned : petRowOf(state)
   const [frame, setFrame] = useState(0)
-  const look = useLook(ref, live && gaze && pet.version === 2)
+  const visible = usePageVisible()
+  const inView = useInView(ref, live && !off)
+  const active = live && visible && inView
+  const look = useLook(ref, active && gaze && pet.version === 2)
   const resting = row === 'idle' && !asleep && !off
   const direction = resting && look !== undefined ? look : undefined
   const onceRef = useRef(onOnce)
   onceRef.current = onOnce
   useEffect(() => { setFrame(0) }, [row, asleep])
   useEffect(() => {
-    if (!live || off || direction !== undefined) return undefined
+    if (!active || off || direction !== undefined) return undefined
     const { ms } = asleep ? SLEEP : ROWS[row]
     // Reduced motion shows one frame: a loop rests on its first cell. A row that plays once
     // holds its first cell for the row's length and then hands back, so the mark is not left
@@ -165,7 +212,7 @@ export function PetSprite({ pet, size, state = 'idle', row: pinned, live = false
       setFrame(next % ms.length)
     }, ms[frame % ms.length] * slow)
     return () => clearTimeout(timer)
-  }, [live, off, row, asleep, frame, direction, state])
+  }, [active, off, row, asleep, frame, direction, state])
   const scale = size / CELL.height
   const width = CELL.width * scale
   const cell = cellOf(row, frame, direction)

@@ -35,33 +35,60 @@ export const botState = (running, activity, alert, { failed = false, unread = fa
 export const toolState = name => (/^(message_bot|stop_bot|create_bot|update_bot|delete_bot|create_group|update_group|delete_group|post_to_group)$/.test(name) ? 'sending'
   : /search|fetch|browse|read|grep|glob|list|recall/i.test(name) ? 'searching' : 'working')
 
-// Eyes follow the pointer on large marks.
+// Eyes follow the pointer on large marks, pausing cleanly when hidden or offscreen.
 function useGaze(ref, enabled) {
   useEffect(() => {
     if (!enabled || reducedMotion()) return undefined
     let frame = 0
     let point = null
+    let visible = typeof document === 'undefined' ? true : !document.hidden
+    let inView = true
+    const reset = () => {
+      point = null
+      cancelAnimationFrame(frame)
+      frame = 0
+      ref.current?.style.setProperty('--bt-gx', '0')
+      ref.current?.style.setProperty('--bt-gy', '0')
+    }
     const place = () => {
       frame = 0
       const node = ref.current
-      if (!node || !point) return
+      if (!node || !point || !visible || !inView) return
       const box = node.getBoundingClientRect()
       const clamp = value => Math.max(-1, Math.min(1, value))
       node.style.setProperty('--bt-gx', clamp((point.x - box.left - box.width / 2) / 160).toFixed(2))
       node.style.setProperty('--bt-gy', clamp((point.y - box.top - box.height / 2) / 160).toFixed(2))
     }
     const onMove = (event) => {
-      if (document.body?.dataset.btMotion === 'quiet') return
+      if (!visible || !inView || document.body?.dataset.btMotion === 'quiet') return
       point = { x: event.clientX, y: event.clientY }
       if (!frame) frame = requestAnimationFrame(place)
     }
-    const onLeave = () => { point = null; ref.current?.style.setProperty('--bt-gx', '0'); ref.current?.style.setProperty('--bt-gy', '0') }
-    window.addEventListener('pointermove', onMove, { passive: true })
-    document.documentElement.addEventListener('pointerleave', onLeave)
+    const onLeave = () => reset()
+    const onVisibility = () => {
+      visible = !document.hidden
+      if (!visible) reset()
+    }
+    const node = ref.current
+    const observer = node && typeof IntersectionObserver === 'function'
+      ? new IntersectionObserver((entries) => {
+        const entry = entries[entries.length - 1]
+        if (entry) {
+          inView = entry.isIntersecting
+          if (!inView) reset()
+        }
+      })
+      : undefined
+    if (node) observer?.observe(node)
+    window?.addEventListener?.('pointermove', onMove, { passive: true })
+    document?.documentElement?.addEventListener?.('pointerleave', onLeave)
+    document?.addEventListener?.('visibilitychange', onVisibility)
     return () => {
       cancelAnimationFrame(frame)
-      window.removeEventListener('pointermove', onMove)
-      document.documentElement.removeEventListener('pointerleave', onLeave)
+      observer?.disconnect()
+      window?.removeEventListener?.('pointermove', onMove)
+      document?.documentElement?.removeEventListener?.('pointerleave', onLeave)
+      document?.removeEventListener?.('visibilitychange', onVisibility)
     }
   }, [enabled])
 }

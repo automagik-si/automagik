@@ -581,6 +581,7 @@ test('2083 native programmatic admission and the ACP bridge track child profile 
   const off = f.root.on('agent/pre-step', async ({ agent }, next) => {
     if (agent.session.header.origin === 'subagent' && !lifts.length) {
       lifts.push(agent.ctx.tools.restrict({ allow: ['fixture_delegate'] }))
+      await Promise.resolve()
       assert.deepEqual(offeredTools(f.root, agent, { skillOnly: true }), [])
       assert.equal(f.team.skillCalls.load(agent.id, marker.name), undefined)
     }

@@ -13,17 +13,24 @@
 import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdir } from 'node:fs/promises'
+import { availableParallelism, cpus } from 'node:os'
 import { join } from 'node:path'
 import { ACP_PART_PROVENANCE, normalizeUsage, buildUsageStatsIterated, scopeFromAggregates, usageStatsResult } from '../shared/usage-stats.js'
+import { stableCacheKey } from './cache-key.js'
+import { isPrefixReusableCompaction } from './cache-prefix.js'
+import { serviceOf } from './services.js'
 
 // 5: an ACP turn is one row with its prompt records' tokens (#2229), so every log is read again.
 const LEDGER_VERSION = 5
-const PAGE_MESSAGES = 400
+const PAGE_MESSAGES = 2_000
 const PAGE_TIMEOUT_MS = 20_000
 const SCAN_TIMEOUT_MS = 180_000
-const SCAN_PARALLEL = 4
+const DEFAULT_SCAN_PARALLEL = Math.max(4, Math.min(8, Math.floor((typeof availableParallelism === 'function' ? availableParallelism() : cpus().length) / 2) || 4))
+const SCAN_SLICE_MS = 12
+const COMMIT_BATCH_SIZE = 32
+const COMMIT_BATCH_MS = 200
 // A view waits this long for a scan, then answers with what it has.
-const VIEW_WAIT_MS = 6_000
+const VIEW_WAIT_MS = 2_000
 const RESCAN_AFTER_MS = 5_000
 // An ended part still gets a few events (a title, a late reply) just after it ends.
 const SEAL_AFTER_MS = 60_000
@@ -394,9 +401,41 @@ function addTo(groups, row) {
 }
 
 // A Session's seal, as the marks keep it. `seal` is undefined while the Session can
-// still grow; `{listed: null}` for an ended part; `{listed}` for a cold Session, at
-// the checkpoint watermark its listing showed.
-const sealFields = seal => ({ sealed: seal !== undefined, listed: seal?.listed ?? null })
+// still grow; `{ended: true, listed: null, revision}` for an ended part; `{listed, revision}`
+// for a cold Session, keyed by its persisted file revision and/or cached projection watermark.
+const sealFields = seal => ({ sealed: seal !== undefined, listed: seal?.listed ?? null, revision: seal?.revision ?? null })
+
+function sealChanged(mark, seal) {
+  const next = sealFields(seal)
+  return mark.sealed !== next.sealed || mark.listed !== next.listed || mark.revision !== next.revision
+}
+
+// Classifies whether a cached mark lets a scan skip reading this Session's log:
+// - 'hit': unchanged and mark already matches seal.
+// - 'backfill': unchanged via legacy cold watermark; persist the disk revision without reading the log.
+// - 'miss': must inspect the Session.
+function cacheState(mark, asOfSeq, seal) {
+  if (mark === undefined || mark.fold?.ledger !== LEDGER_VERSION) return 'miss'
+  if (seal !== undefined) {
+    if (!mark.sealed) return 'miss'
+    if (seal.ended === true && mark.listed === null) {
+      if (seal.revision !== null) {
+        if (mark.revision !== null) return mark.revision === seal.revision ? 'hit' : 'miss'
+        return 'miss'
+      }
+      return 'hit'
+    }
+    if (seal.revision !== null) {
+      if (mark.revision !== null) return mark.revision === seal.revision ? 'hit' : 'miss'
+      if (seal.listed !== null && mark.listed === seal.listed) return 'backfill'
+      return 'miss'
+    }
+    if (seal.listed !== null && mark.listed === seal.listed) return 'hit'
+    return 'miss'
+  }
+  if (!mark.sealed && Number.isSafeInteger(asOfSeq) && asOfSeq === mark.through) return 'hit'
+  return 'miss'
+}
 
 function memoryLedger() {
   const calls = new Map()
@@ -406,12 +445,28 @@ function memoryLedger() {
   return {
     durable: false,
     mark: session => marks.get(session),
+    marks: () => new Map(marks),
+    deleteMark: session => { marks.delete(session) },
+    pruneMarks(sessions) {
+      for (const session of sessions) marks.delete(session)
+    },
+    backfillMarks(entries) {
+      for (const [session, mark] of entries) marks.set(session, mark)
+    },
     // One process holds this ledger, so the mark it read is always the one it replaces.
     commit(session, { rows, reset, mark }) {
       if (reset) for (const [key, row] of calls) if (row.session === session && !row.live) calls.delete(key)
       for (const row of rows) calls.set(row.key, replaceSample(calls.get(row.key), row))
       marks.set(session, mark)
       return true
+    },
+    commitBatch(entries) {
+      for (const { session, rows, reset, mark } of entries) {
+        if (reset) for (const [key, row] of calls) if (row.session === session && !row.live) calls.delete(key)
+        for (const row of rows) calls.set(row.key, replaceSample(calls.get(row.key), row))
+        marks.set(session, mark)
+      }
+      return []
     },
     add: row => calls.set(row.key, { ...replaceSample(calls.get(row.key), row), live: true }),
     owners: () => new Map(owners),
@@ -504,6 +559,7 @@ function sqliteLedger(DatabaseSync, path) {
     // briefly, and the timeout must be armed before the WAL pragma can block.
     db.exec('PRAGMA busy_timeout = 5000')
     db.exec('PRAGMA journal_mode = WAL')
+    db.exec('PRAGMA synchronous = NORMAL')
     // Schema upgrades are additive. In particular, old live auxiliary rows cannot
     // be reconstructed from Session history and must never be rebuilt or erased.
     // Both prior products used version 3 with different columns. Upgrade by shape,
@@ -515,29 +571,31 @@ function sqliteLedger(DatabaseSync, path) {
       db.exec(`
         CREATE TABLE IF NOT EXISTS calls (key TEXT PRIMARY KEY, session TEXT NOT NULL, time INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, live INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS calls_session ON calls (session);
-        CREATE TABLE IF NOT EXISTS marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, fold TEXT NOT NULL, sealed INTEGER NOT NULL, listed INTEGER);
+        CREATE TABLE IF NOT EXISTS marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, fold TEXT NOT NULL, sealed INTEGER NOT NULL, listed INTEGER, revision TEXT);
         CREATE TABLE IF NOT EXISTS owners (session TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS kinds (session TEXT PRIMARY KEY, kind TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS usage_details (key TEXT PRIMARY KEY, session_id TEXT NOT NULL, request_id TEXT, turn_id TEXT, attempt_id TEXT, turn INTEGER, step INTEGER, retry_ordinal INTEGER, source_seq INTEGER, input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER, total_tokens INTEGER, provenance TEXT NOT NULL, cache_semantics TEXT, outcome TEXT);
         CREATE INDEX IF NOT EXISTS usage_request ON usage_details (session_id, request_id);
         CREATE INDEX IF NOT EXISTS usage_turn ON usage_details (session_id, turn_id);
         CREATE INDEX IF NOT EXISTS usage_latest ON usage_details (session_id, source_seq DESC) WHERE source_seq IS NOT NULL;`)
-      if (!db.prepare('PRAGMA table_info(marks)').all().some(column => column.name === 'listed')) {
-        db.exec('ALTER TABLE marks ADD COLUMN listed INTEGER')
-      }
+      const markCols = db.prepare('PRAGMA table_info(marks)').all().map(column => column.name)
+      if (!markCols.includes('listed')) db.exec('ALTER TABLE marks ADD COLUMN listed INTEGER')
+      if (!markCols.includes('revision')) db.exec('ALTER TABLE marks ADD COLUMN revision TEXT')
       // Replay enriches durable logged rows; all auxiliary rows and old amounts
       // remain intact. Unreadable history keeps legacy-unknown metadata.
       if (version < LEDGER_VERSION) db.exec("UPDATE marks SET through = -1, fold = '{}', sealed = 0")
       db.exec(`PRAGMA user_version = ${LEDGER_VERSION}`)
       db.exec('COMMIT')
     } catch (error) {
-      db.exec('ROLLBACK')
+      try { db.exec('ROLLBACK') } catch { /* ignore */ }
       throw error
     }
     const put = db.prepare('INSERT OR REPLACE INTO calls (key, session, time, provider, model, kind, live, input, cache_read, cache_write, output) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     const dropLogged = db.prepare('DELETE FROM calls WHERE session = ? AND live = 0')
-    const getMark = db.prepare('SELECT through, fold, sealed, listed FROM marks WHERE session = ?')
-    const setMark = db.prepare('INSERT OR REPLACE INTO marks (session, through, fold, sealed, listed) VALUES (?, ?, ?, ?, ?)')
+    const getMark = db.prepare('SELECT through, fold, sealed, listed, revision FROM marks WHERE session = ?')
+    const allMarks = db.prepare('SELECT session, through, fold, sealed, listed, revision FROM marks')
+    const setMark = db.prepare('INSERT OR REPLACE INTO marks (session, through, fold, sealed, listed, revision) VALUES (?, ?, ?, ?, ?, ?)')
+    const delMark = db.prepare('DELETE FROM marks WHERE session = ?')
     const allOwners = db.prepare('SELECT session, owner, name FROM owners')
     const putOwner = db.prepare('INSERT OR REPLACE INTO owners (session, owner, name) VALUES (?, ?, ?)')
     const allKinds = db.prepare('SELECT session, kind FROM kinds')
@@ -557,11 +615,43 @@ function sqliteLedger(DatabaseSync, path) {
       put.run(row.key, row.session, row.time, row.provider, row.model, row.kind, live ? 1 : 0, count(row.input), count(row.cacheRead), count(row.cacheWrite), count(row.output))
       putDetail.run(row.key, row.session, row.requestId ?? null, row.turnId ?? null, row.attemptId ?? null, row.turn ?? null, row.step ?? null, row.retryOrdinal ?? null, row.sourceSeq ?? null, row.input, row.output, row.cacheRead, row.cacheWrite, row.totalTokens ?? null, row.provenance ?? 'unknown', row.cacheSemantics ?? null, row.outcome ?? null)
     }
+    const decodeMark = row => ({ through: row.through, fold: JSON.parse(row.fold), sealed: row.sealed === 1, listed: row.listed ?? null, revision: row.revision ?? null })
+    const matchesExpected = (session, expected) => {
+      const current = getMark.get(session)
+      return current === undefined ? expected === undefined
+        : expected !== undefined && current.through === expected.through && current.fold === JSON.stringify(expected.fold)
+    }
     return {
       durable: true,
       mark(session) {
         const row = getMark.get(session)
-        return row === undefined ? undefined : { through: row.through, fold: JSON.parse(row.fold), sealed: row.sealed === 1, listed: row.listed ?? null }
+        return row === undefined ? undefined : decodeMark(row)
+      },
+      marks: () => new Map(allMarks.all().map(row => [row.session, decodeMark(row)])),
+      deleteMark: session => { delMark.run(session) },
+      pruneMarks(sessions) {
+        if (sessions.length === 0) return
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          for (const session of sessions) delMark.run(session)
+          db.exec('COMMIT')
+        } catch (error) {
+          try { db.exec('ROLLBACK') } catch { /* ignore */ }
+          throw error
+        }
+      },
+      backfillMarks(entries) {
+        if (entries.length === 0) return
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          for (const [session, mark] of entries) {
+            setMark.run(session, mark.through, JSON.stringify(mark.fold), mark.sealed ? 1 : 0, mark.listed ?? null, mark.revision ?? null)
+          }
+          db.exec('COMMIT')
+        } catch (error) {
+          try { db.exec('ROLLBACK') } catch { /* ignore */ }
+          throw error
+        }
       },
       // Another host on this file (a desktop beside a web host, or an older version through an
       // upgrade) may commit while a scan reads pages: the write lock is taken first, and the
@@ -570,10 +660,7 @@ function sqliteLedger(DatabaseSync, path) {
       commit(session, { rows, reset, mark, expected }) {
         db.exec('BEGIN IMMEDIATE')
         try {
-          const current = getMark.get(session)
-          const same = current === undefined ? expected === undefined
-            : expected !== undefined && current.through === expected.through && current.fold === JSON.stringify(expected.fold)
-          if (!same) {
+          if (!matchesExpected(session, expected)) {
             db.exec('ROLLBACK')
             return false
           }
@@ -582,11 +669,35 @@ function sqliteLedger(DatabaseSync, path) {
             dropLogged.run(session)
           }
           for (const row of rows) insert(row, false)
-          setMark.run(session, mark.through, JSON.stringify(mark.fold), mark.sealed ? 1 : 0, mark.listed ?? null)
+          setMark.run(session, mark.through, JSON.stringify(mark.fold), mark.sealed ? 1 : 0, mark.listed ?? null, mark.revision ?? null)
           db.exec('COMMIT')
           return true
         } catch (error) {
-          db.exec('ROLLBACK')
+          try { db.exec('ROLLBACK') } catch { /* ignore */ }
+          throw error
+        }
+      },
+      commitBatch(entries) {
+        if (entries.length === 0) return []
+        db.exec('BEGIN IMMEDIATE')
+        const conflicted = []
+        try {
+          for (const { session, rows, reset, mark, expected } of entries) {
+            if (!matchesExpected(session, expected)) {
+              conflicted.push(session)
+              continue
+            }
+            if (reset) {
+              dropDetails.run(session)
+              dropLogged.run(session)
+            }
+            for (const row of rows) insert(row, false)
+            setMark.run(session, mark.through, JSON.stringify(mark.fold), mark.sealed ? 1 : 0, mark.listed ?? null, mark.revision ?? null)
+          }
+          db.exec('COMMIT')
+          return conflicted
+        } catch (error) {
+          try { db.exec('ROLLBACK') } catch { /* ignore */ }
           throw error
         }
       },
@@ -646,10 +757,22 @@ export function hourKeys(timeZone) {
   }
 }
 
-async function eachLimited(items, limit, work) {
+const yieldToEventLoop = () => new Promise((resolve) => {
+  if (typeof setImmediate === 'function') setImmediate(resolve)
+  else setTimeout(resolve, 0)
+})
+
+async function eachLimited(items, limit, work, sliceMs = SCAN_SLICE_MS) {
   let next = 0
+  let sliceStart = performance.now()
   const lane = async () => {
-    while (next < items.length) {
+    for (;;) {
+      if (next >= items.length) return
+      if (performance.now() - sliceStart >= sliceMs) {
+        await yieldToEventLoop()
+        sliceStart = performance.now()
+      }
+      if (next >= items.length) return
       const item = items[next]
       next += 1
       await work(item)
@@ -773,19 +896,31 @@ export function install(rt) {
   // Sessions that already failed to read, so each one warns once, not every scan.
   const unreadable = new Set()
   const unresolved = new Set()
+  const corruptRevisions = new Map()
   let listingFailed = true
   let scanFailed = false
+  const optionalService = name => serviceOf(ctx, name)
+  const scanParallel = Math.max(1, Number.isSafeInteger(rt.config?.usageScanParallel) && rt.config.usageScanParallel > 0 ? rt.config.usageScanParallel : DEFAULT_SCAN_PARALLEL)
+  const scanTimeoutMs = Number.isSafeInteger(rt.config?.usageScanTimeoutMs) && rt.config.usageScanTimeoutMs > 0 ? rt.config.usageScanTimeoutMs : SCAN_TIMEOUT_MS
+  const scanSliceMs = Number.isSafeInteger(rt.config?.usageScanSliceMs) && rt.config.usageScanSliceMs > 0 ? rt.config.usageScanSliceMs : SCAN_SLICE_MS
+  const viewWaitMs = Number.isSafeInteger(rt.config?.usageViewWaitMs) && rt.config.usageViewWaitMs >= 0 ? rt.config.usageViewWaitMs : VIEW_WAIT_MS
+  const rescanAfterMs = Number.isSafeInteger(rt.config?.usageRescanAfterMs) && rt.config.usageRescanAfterMs >= 0 ? rt.config.usageRescanAfterMs : RESCAN_AFTER_MS
 
-  async function scanSession(ledger, address, asOfSeq, seal, signal) {
+  async function scanSession(ledger, address, asOfSeq, seal, signal, cachedMark, enqueue) {
     const sessionId = address.kind === 'session' ? address.sessionId : address.childSessionId
     // Each mark names the ledger version whose fold wrote it. A host of an older version still
     // open on this file (a desktop beside a web host, through an upgrade) moves marks this fold
     // cannot resume from: its Session is read again from its start, and its rows rebuilt.
-    const stored = ledger.mark(sessionId)
+    const stored = cachedMark ?? ledger.mark(sessionId)
     const mark = stored?.fold?.ledger === LEDGER_VERSION ? stored : undefined
-    // A seal stands only while the listing shows the watermark it was sealed at, so a
-    // cold Session whose log grew since is read again.
-    if (mark?.sealed && seal !== undefined && mark.listed === seal.listed) return true
+    if (cacheState(mark, asOfSeq, seal) === 'hit') return true
+    const write = (payload) => {
+      if (enqueue) {
+        enqueue({ session: sessionId, ...payload, expected: stored })
+        return true
+      }
+      return ledger.commit(sessionId, { ...payload, expected: stored })
+    }
     let through = asOfSeq
     if (through === undefined) {
       const projections = await ctx.sessionController.projections({ sessionId }, signal)
@@ -795,9 +930,10 @@ export function install(rt) {
     const from = mark?.through ?? -1
     if (!Number.isSafeInteger(through) || through < from) return false
     if (through === from) {
-      // Nothing new to read: a warm Session's seal is cleared, and a cold one is sealed again at its watermark.
-      // A refused write (another host moved the mark meanwhile) leaves the Session unresolved.
-      if (mark !== undefined && (seal !== undefined || mark.sealed)) return ledger.commit(sessionId, { rows: [], reset: false, mark: { ...mark, ...sealFields(seal) }, expected: stored })
+      // Nothing new to read: a warm Session's seal is cleared, and a cold one is sealed again at its watermark/revision.
+      if (mark !== undefined && (seal !== undefined || mark.sealed || sealChanged(mark, seal))) {
+        return write({ rows: [], reset: false, mark: { ...mark, ...sealFields(seal) } })
+      }
       return true
     }
     const events = []
@@ -826,37 +962,122 @@ export function install(rt) {
     const fold = foldCalls(events, mark?.fold)
     // A log read from its start rebuilds every logged row, so the rows an earlier fold kept
     // (an ACP turn's steps, before #2229) go in the same commit. Live rows always stay.
-    // False when another host moved the mark meanwhile: the next scan reads from that mark.
-    return ledger.commit(sessionId, {
+    return write({
       rows: fold.rows.map(row => ({
         ...row, key: `${sessionId}#${row.key}`, session: sessionId, kind: 'turn',
         requestId: identity('request', sessionId, row.turn, row.step),
         turnId: identity('turn', sessionId, row.turn),
-        // A part row is one more model's share of the turn's attempt, never an attempt of its own.
         attemptId: identity('attempt', sessionId, row.turn, row.step, row.retryOrdinal, ...(row.provenance === ACP_PART_PROVENANCE ? [row.promptId] : [])),
       })),
       reset: fold.reset || from === -1,
       mark: { through, fold: { ...fold.state, ledger: LEDGER_VERSION }, ...sealFields(seal) },
-      expected: stored,
     })
   }
 
-  // Catches every known Session up to its log. A part that ended a while ago is
-  // complete, so it is sealed and never read again.
+  // Catches every known Session up to its log. Unchanged cold Sessions are skipped in O(1)
+  // via persisted file revisions (from sessionPersistence) or cached projection watermarks,
+  // and scans yield cooperatively so startup and interactive RPCs are never blocked.
   function scan() {
     if (scanning !== undefined) return scanning
-    if (Date.now() - scannedAt < RESCAN_AFTER_MS) return Promise.resolve()
+    if (Date.now() - scannedAt < rescanAfterMs) return Promise.resolve()
     const job = (async () => {
       const ledger = await openLedger()
       await rt.load()
-      const signal = AbortSignal.timeout(SCAN_TIMEOUT_MS)
-      try {
-        listed = (await ctx.sessionController.list({}, signal)).items ?? []
-        listingFailed = false
-      } catch (error) {
-        listingFailed = true
-        rt.warn('ds-bot: usage could not list the Sessions: %s', error)
+      const signal = AbortSignal.timeout(scanTimeoutMs)
+      const persistence = optionalService('sessionPersistence')
+      const liveSessions = optionalService('sessions')
+      const projectionCache = optionalService('sessionProjectionCache')
+      const projectionRegistry = optionalService('sessionProjections')
+      let persistedSnapshots = []
+      let persistenceSucceeded = false
+      const canListDirectly = typeof persistence?.list === 'function' && typeof liveSessions?.list === 'function'
+      if (canListDirectly) {
+        try {
+          const snaps = await persistence.list({ signal })
+          persistedSnapshots = Array.isArray(snaps) ? snaps : []
+          persistenceSucceeded = true
+          let summaryKeys
+          try {
+            summaryKeys = typeof projectionRegistry?.summaryKeys === 'function' ? projectionRegistry.summaryKeys() : undefined
+          } catch { /* optional */ }
+          const byId = new Map()
+          for (const snap of persistedSnapshots) {
+            const header = snap?.header
+            const id = header?.id
+            if (typeof id !== 'string' || id === '') continue
+            let cached
+            if (typeof projectionCache?.cachedSnapshot === 'function') {
+              try { cached = projectionCache.cachedSnapshot(header, summaryKeys) } catch { /* ignore */ }
+            }
+            const metadata = cached?.values?.sessionListMetadata
+            const hasCached = cached !== undefined && Number.isSafeInteger(cached.asOfSeq) && Object.keys(cached.values ?? {}).length > 0
+            byId.set(id, {
+              sessionId: id,
+              updatedAt: Math.max(header.createdAt ?? 0, metadata?.lastPromptAt ?? 0),
+              agentAvailable: false,
+              running: false,
+              blank: metadata?.blank ?? false,
+              ...(header.parentSession === undefined ? {} : { parentSessionId: header.parentSession }),
+              ...(header.origin === undefined ? {} : { origin: header.origin }),
+              ...(hasCached ? { projections: { kind: 'cached', asOfSeq: cached.asOfSeq, values: cached.values } } : {}),
+            })
+          }
+          for (const session of liveSessions.list() ?? []) {
+            const id = session?.id
+            if (typeof id !== 'string' || id === '') continue
+            const header = session.header
+            const asOfSeq = Number.isSafeInteger(session.seq) ? session.seq - 1 : undefined
+            const prev = byId.get(id)
+            byId.set(id, {
+              sessionId: id,
+              updatedAt: Math.max(header?.createdAt ?? 0, prev?.updatedAt ?? 0),
+              agentAvailable: true,
+              running: false,
+              blank: false,
+              ...(header?.parentSession === undefined ? {} : { parentSessionId: header.parentSession }),
+              ...(header?.origin === undefined ? {} : { origin: header.origin }),
+              ...(asOfSeq !== undefined ? { projections: { kind: 'sequenced', asOfSeq, values: {} } } : {}),
+            })
+          }
+          listed = [...byId.values()]
+          listingFailed = false
+        } catch (error) {
+          try {
+            listed = (await ctx.sessionController.list({}, signal)).items ?? []
+            listingFailed = false
+          } catch (listError) {
+            listingFailed = true
+            rt.warn('ds-bot: usage could not list the Sessions: %s', listError ?? error)
+          }
+        }
+      } else {
+        const listTask = typeof ctx.sessionController?.list === 'function'
+          ? ctx.sessionController.list({}, signal).then((result) => {
+              listed = result?.items ?? []
+              listingFailed = false
+            }, (error) => {
+              listingFailed = true
+              rt.warn('ds-bot: usage could not list the Sessions: %s', error)
+            })
+          : Promise.resolve()
+        const persistenceTask = typeof persistence?.list === 'function'
+          ? persistence.list({ signal }).then((snaps) => {
+              persistedSnapshots = Array.isArray(snaps) ? snaps : []
+              persistenceSucceeded = true
+            }, () => {})
+          : Promise.resolve()
+        await Promise.all([listTask, persistenceTask])
       }
+
+      const persistedRevisions = new Map()
+      const persistedIds = new Set()
+      for (const snap of persistedSnapshots) {
+        const id = snap?.header?.id
+        if (typeof id !== 'string' || id === '') continue
+        persistedIds.add(id)
+        if (typeof snap.revision === 'string' && snap.revision !== '') persistedRevisions.set(id, snap.revision)
+      }
+
       const stored = ledger.owners()
       const owners = liveOwners(listed, stored)
       for (const [sessionId, owner] of owners) {
@@ -876,53 +1097,149 @@ export function install(rt) {
       for (const room of Object.values(state.rooms ?? {})) {
         for (const segments of Object.values(room.segments ?? {})) for (const segment of segments) if (segment.endedAt < longAgo) ended.add(segment.sessionId)
       }
-      // A listing row's projections are hints, not cursors. Only a 'sequenced'
-      // block shares the Session log's sequence space; a 'cached' block carries
-      // the persisted cache's own watermark, so it must not cut a page. The
-      // Session's exact cursor is read below when no hint is usable.
-      const listedCursor = item => (item.projections?.kind === 'sequenced' ? item.projections.asOfSeq : undefined)
-      // A Session with no Agent attached is cold. Its listing carries the watermark of its
-      // checkpoint, which DSH rewrites at each turn end and when the Session is detached, so
-      // the watermark moves when the log does. A cold Session seals at that watermark only:
-      // the watermark is compared with an earlier listing, never with a log sequence.
-      const coldWatermarks = new Map(listed
-        .filter(item => item.agentAvailable !== true && item.running !== true && item.projections?.kind === 'cached' && Number.isSafeInteger(item.projections.asOfSeq))
-        .map(item => [item.sessionId, item.projections.asOfSeq]))
-      // An ended part is complete, so it seals for good.
-      const sealOf = sessionId => (ended.has(sessionId) ? { listed: null } : coldWatermarks.has(sessionId) ? { listed: coldWatermarks.get(sessionId) } : undefined)
-      const targets = new Map()
-      for (const item of listed) if (item.blank !== true) targets.set(item.sessionId, listedCursor(item))
-      for (const sessionId of new Set([...stored.keys(), ...owners.keys()])) if (!targets.has(sessionId)) targets.set(sessionId, undefined)
-      const addresses = new Map(listed.map(item => [item.sessionId, addressOf(item)]))
-      let cut = 0
-      const failed = []
-      await eachLimited([...targets], SCAN_PARALLEL, async ([sessionId, asOfSeq]) => {
-        if (signal.aborted) {
-          cut += 1
-          return
+      const isLive = (item, sessionId) => item?.agentAvailable === true
+        || item?.running === true
+        || liveSessions?.get?.(sessionId) !== undefined
+      const listedCursor = item => (item?.projections?.kind === 'sequenced' && Number.isSafeInteger(item.projections.asOfSeq) ? item.projections.asOfSeq : undefined)
+      const coldWatermark = (item, sessionId) => (!isLive(item, sessionId)
+        && item?.projections?.kind === 'cached'
+        && Number.isSafeInteger(item.projections.asOfSeq)
+        ? item.projections.asOfSeq
+        : null)
+      const sealOf = (sessionId, item) => {
+        if (isLive(item, sessionId)) return undefined
+        const revision = persistedRevisions.get(sessionId) ?? null
+        if (ended.has(sessionId)) return { ended: true, listed: null, revision }
+        const listedSeq = item ? coldWatermark(item, sessionId) : null
+        return revision !== null || listedSeq !== null ? { listed: listedSeq, revision } : undefined
+      }
+
+      const itemById = new Map()
+      const targetOrder = []
+      const targetSet = new Set()
+      const sortedItems = [...listed].sort((left, right) => (right?.updatedAt ?? 0) - (left?.updatedAt ?? 0))
+      const liveTargets = []
+      const coldTargets = []
+      for (const item of sortedItems) {
+        if (!item?.sessionId || item.blank === true) continue
+        itemById.set(item.sessionId, item)
+        if (targetSet.has(item.sessionId)) continue
+        targetSet.add(item.sessionId)
+        if (isLive(item, item.sessionId)) liveTargets.push(item.sessionId)
+        else coldTargets.push(item.sessionId)
+      }
+      targetOrder.push(...liveTargets, ...coldTargets)
+      for (const sessionId of new Set([...stored.keys(), ...owners.keys()])) {
+        if (targetSet.has(sessionId)) continue
+        targetSet.add(sessionId)
+        targetOrder.push(sessionId)
+      }
+
+      const existingMarks = ledger.marks()
+      if (!signal.aborted && !listingFailed && (typeof persistence?.list !== 'function' || persistenceSucceeded)) {
+        const staleMarks = []
+        for (const sessionId of existingMarks.keys()) {
+          if (targetSet.has(sessionId)) continue
+          if (persistenceSucceeded && persistedIds.has(sessionId)) continue
+          if (liveSessions?.get?.(sessionId) !== undefined) continue
+          staleMarks.push(sessionId)
+          unreadable.delete(sessionId)
+          unresolved.delete(sessionId)
+          corruptRevisions.delete(sessionId)
         }
-        const address = addresses.has(sessionId) ? addresses.get(sessionId) : { kind: 'session', sessionId }
+        if (staleMarks.length > 0) ledger.pruneMarks(staleMarks)
+      }
+
+      const pending = []
+      const backfill = []
+      let sliceStart = performance.now()
+      for (const sessionId of targetOrder) {
+        if (signal.aborted) break
+        if (performance.now() - sliceStart >= scanSliceMs) {
+          await yieldToEventLoop()
+          sliceStart = performance.now()
+          if (signal.aborted) break
+        }
+        const item = itemById.get(sessionId)
+        const address = item !== undefined ? addressOf(item) : { kind: 'session', sessionId }
         if (address === undefined) {
           unresolved.add(sessionId)
-          return
+          continue
         }
-        try {
-          const complete = await scanSession(ledger, address, asOfSeq, sealOf(sessionId), signal)
-          if (complete) unresolved.delete(sessionId)
-          else unresolved.add(sessionId)
+        const asOfSeq = listedCursor(item)
+        const seal = sealOf(sessionId, item)
+        const mark = existingMarks.get(sessionId)
+        const stateHit = cacheState(mark, asOfSeq, seal)
+        if (stateHit === 'hit') {
+          unresolved.delete(sessionId)
           unreadable.delete(sessionId)
-        } catch (error) {
-          // The scan timeout cancels the reads still open. Those Sessions are not broken,
-          // so they are counted with the ones it never reached, not remembered as unreadable.
+          continue
+        }
+        if (stateHit === 'backfill') {
+          backfill.push([sessionId, { ...mark, ...sealFields(seal) }])
+          unresolved.delete(sessionId)
+          continue
+        }
+        if (seal?.revision !== null && seal?.revision !== undefined && corruptRevisions.get(sessionId) === seal.revision) {
+          continue
+        }
+        pending.push({ sessionId, address, asOfSeq, seal, mark })
+      }
+      if (backfill.length > 0) ledger.backfillMarks(backfill)
+
+      let cut = 0
+      const failed = []
+      const pendingCommits = []
+      let lastFlushAt = performance.now()
+      const flushCommits = () => {
+        if (pendingCommits.length === 0) return
+        const batch = pendingCommits.splice(0)
+        const conflicted = ledger.commitBatch(batch)
+        const conflictedSet = new Set(Array.isArray(conflicted) ? conflicted : [])
+        for (const entry of batch) {
+          if (conflictedSet.has(entry.session)) unresolved.add(entry.session)
+          else unresolved.delete(entry.session)
+        }
+        lastFlushAt = performance.now()
+      }
+      const enqueueCommit = (entry) => {
+        pendingCommits.push(entry)
+      }
+      const maybeFlushCommits = () => {
+        if (pendingCommits.length >= COMMIT_BATCH_SIZE || performance.now() - lastFlushAt >= COMMIT_BATCH_MS) {
+          flushCommits()
+        }
+      }
+      try {
+        await eachLimited(pending, scanParallel, async ({ sessionId, address, asOfSeq, seal, mark }) => {
           if (signal.aborted) {
             cut += 1
             return
           }
-          if (unreadable.has(sessionId)) return
-          unreadable.add(sessionId)
-          failed.push([sessionId, error])
-        }
-      })
+          try {
+            const complete = await scanSession(ledger, address, asOfSeq, seal, signal, mark, enqueueCommit)
+            if (!complete) unresolved.add(sessionId)
+            else unresolved.delete(sessionId)
+            unreadable.delete(sessionId)
+            corruptRevisions.delete(sessionId)
+          } catch (error) {
+            if (signal.aborted) {
+              cut += 1
+              return
+            }
+            if ((error?.code === 'SESSION_QUERY_CORRUPT_SESSION' || error?.name === 'SessionPersistenceCorruptionError') && seal?.revision) {
+              corruptRevisions.set(sessionId, seal.revision)
+            }
+            if (unreadable.has(sessionId)) return
+            unreadable.add(sessionId)
+            failed.push([sessionId, error])
+            return
+          }
+          maybeFlushCommits()
+        }, scanSliceMs)
+      } finally {
+        flushCommits()
+      }
       // One line for the whole scan, not one per Session it could not read.
       const missed = failed.length + cut
       if (missed > 0) {
@@ -946,7 +1263,7 @@ export function install(rt) {
   async function usageView({ timeZone } = {}) {
     const job = scan().catch(error => rt.warn('omni-ui: usage scan failed: %s', error))
     let timer
-    await Promise.race([job, new Promise((resolve) => { timer = setTimeout(resolve, VIEW_WAIT_MS) })])
+    await Promise.race([job, new Promise((resolve) => { timer = setTimeout(resolve, viewWaitMs) })])
     clearTimeout(timer)
     const ledger = await openLedger()
     const stored = ledger.owners()
@@ -1042,7 +1359,7 @@ export function install(rt) {
     const job = scan().catch(error => rt.warn('ds-bot: usage scan failed: %s', error))
     let timer
     try {
-      await Promise.race([job, new Promise(resolve => { timer = setTimeout(resolve, VIEW_WAIT_MS) })])
+      await Promise.race([job, new Promise(resolve => { timer = setTimeout(resolve, viewWaitMs) })])
     } finally {
       clearTimeout(timer)
     }
@@ -1063,7 +1380,7 @@ export function install(rt) {
     return book.stats({
       botId, sessionId: selected, owners, kinds, pending: early, scanning: busy,
       coverage: { status: busy ? 'scanning' : partial ? 'partial' : 'complete', unreadableSessionIds, unresolvedSessionIds },
-    }, AbortSignal.timeout(VIEW_WAIT_MS))
+    }, AbortSignal.timeout(viewWaitMs))
   }
 
   // DS Bot tags the requests it makes outside a Session with the Session they serve.
@@ -1153,11 +1470,42 @@ export function install(rt) {
       if (!done) await meterContext.run(scope, () => iterator.return?.())
     }
   }
+  const affinityOriginal = new WeakMap()
+  const isCacheAffinityRewritten = options => options !== null && typeof options === 'object' && affinityOriginal.has(options)
+  const originalSessionId = options => (options !== null && typeof options === 'object' ? affinityOriginal.get(options) : undefined)
+  ctx.on('llm/stream', function cacheAffinitySession(options, next) {
+    if (affinityOriginal.has(options)) return next()
+    if (typeof options.sessionId !== 'string' || options.sessionId === '') return next()
+    if (rt.ownRequest?.(options) && !['aside', 'compaction', 'handoff', 'steward'].includes(options.purpose)) return next()
+    const affinity = rt.cacheAffinityOf?.(options.sessionId) ?? options.sessionId
+    let cacheSessionId
+    if (options.purpose === 'session-title') {
+      cacheSessionId = stableCacheKey('title', options.sessionId)
+    } else if (options.purpose === 'aside' || (['compaction', 'handoff'].includes(options.purpose) && isPrefixReusableCompaction(options))) {
+      cacheSessionId = affinity
+    } else if (['compaction', 'handoff', 'steward'].includes(options.purpose)) {
+      cacheSessionId = stableCacheKey('compact', options.sessionId)
+    } else if (options.purpose !== undefined) {
+      return next()
+    } else {
+      cacheSessionId = affinity
+    }
+    if (cacheSessionId === undefined || cacheSessionId === options.sessionId) return next()
+    if (!Object.isFrozen(options)) {
+      affinityOriginal.set(options, options.sessionId)
+      options.sessionId = cacheSessionId
+      return next()
+    }
+    const rewritten = Object.freeze({ ...options, sessionId: cacheSessionId })
+    affinityOriginal.set(rewritten, options.sessionId)
+    return ctx.llm.stream(rewritten)
+  })
   // A Session's own requests are in its log; every other request is metered here.
   ctx.on('llm/stream', (options, next) => {
+    const logicalSessionId = originalSessionId(options) ?? options.sessionId
     const tag = tags.get(options.messages)
-    noteSession(tag?.sessionId ?? options.sessionId)
-    if (tag === undefined && options.sessionId !== undefined && options.purpose === undefined) return next()
+    noteSession(tag?.sessionId ?? logicalSessionId)
+    if (tag === undefined && logicalSessionId !== undefined && options.purpose === undefined) return next()
     return (async function* meter() {
       const parent = meterContext.getStore()
       if (parent) parent.delegated = true
@@ -1186,10 +1534,10 @@ export function install(rt) {
       } finally {
         // An outer rewritten stream sees the same usage objects, already owned
         // by the inner invocation. No usage at all is an observed unknown attempt.
-        if (!scope.delegated && (usage !== undefined || !sawUsage)) record({ sessionId: tag?.sessionId ?? options.sessionId, kind: tag?.kind ?? options.purpose ?? 'other', provider: options.provider, model: options.model, usage, response, tag, invocation, outcome })
+        if (!scope.delegated && (usage !== undefined || !sawUsage)) record({ sessionId: tag?.sessionId ?? logicalSessionId, kind: tag?.kind ?? options.purpose ?? 'other', provider: options.provider, model: options.model, usage, response, tag, invocation, outcome })
       }
     })()
   })
 
-  Object.assign(rt, { usageView, usageStats, tagUsage, carryUsageTag, ownRequest })
+  Object.assign(rt, { usageView, usageStats, tagUsage, carryUsageTag, ownRequest, isCacheAffinityRewritten, originalSessionId })
 }

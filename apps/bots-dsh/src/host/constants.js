@@ -153,3 +153,17 @@ export const switchCutBy = reason => reason?.kind === 'aborted' && reason.reason
 export const UPDATE_CUT = 'ds-bot/update'
 export const cutByUpdate = reason => reason?.kind === 'aborted' && reason.reason?.kind === 'hook'
   && reason.reason.reason === UPDATE_CUT
+
+// Idle session V8 eviction (SessionPool): dormant team Sessions unload after idle TTL,
+// keeping lightweight model/owner metadata cold and resuming transparently on next use.
+export const SESSION_IDLE_UNLOAD_MS = 10 * 60_000
+export const SESSION_IDLE_SWEEP_MS = 60_000
+
+// Runaway loop & retry guards (#2424, #3080): pause visible loops instead of looping silently.
+export const CONSECUTIVE_TOOL_ERROR_PAUSE = 8
+export const REPEAT_TOOL_CALL_PAUSE = 12
+export const REPEAT_TOOL_CYCLE_PAUSE = 6
+export const AUTO_SWITCH_RESUME_LIMIT = 3
+export const LOCAL_AGENT_SESSION_LOST_LIMIT = 3
+export const ALWAYS_RETRY_MAX = 3
+export const ALWAYS_AUX_RETRY_MAX = 2

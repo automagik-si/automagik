@@ -8,6 +8,7 @@ import { hostText, t } from './i18n.js'
 import { watchRoomOpeningBinding, withoutOpeningTurn } from './cells.js'
 import { routeOf } from '../shared/routes.js'
 import { TURN_FAILURE_RECORD, requestProviderOf } from '../shared/turn-failure.js'
+import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 
 // -------------------------------------------------------------------------
 // A failed turn in a Bot's chat: what went wrong and what the user can do about it,
@@ -50,13 +51,18 @@ export function failureText(code, { name, provider, status }) {
     case 'RATE_LIMIT': return t('Too many requests. Wait a moment, then try again.')
     case 'SERVER': return t('The model service failed.')
     case 'INTERRUPTED': return t('DeepSeek Harness stopped before this turn finished.')
+    case 'INPUT_CONTENT_BLOCKED': return t('The model service flagged part of the message context.')
+    case 'CONTENT_REFUSED':
+    case 'CONTENT_POLICY': return t('The model service refused part of the message context.')
+    case 'TURN_PAUSED_LOOP': return t('Paused: the Bot appeared stuck in a loop.')
+    case 'TURN_PAUSED_SWITCH_LIMIT': return t('Paused: automatic recovery switched parts too many times.')
     default: return knownFailure(code) ?? t('This turn failed.')
   }
 }
 
 // The fixes one failure offers, the one to try first leading. Each is offered only
 // where this window can carry it out.
-export function fixesFor(code, { canSignIn, canSwitch, official, topUp, onAccount = false, keyEligible = !onAccount }) {
+export function fixesFor(code, { canSignIn, canSwitch, canNewPart = false, official, topUp, onAccount = false, keyEligible = !onAccount }) {
   if (!keyEligible && KEY_CODES.has(code)) return []
   if (SIGNED_OUT.has(code)) return canSignIn ? ['sign-in-again'] : ['model']
   switch (code) {
@@ -67,6 +73,13 @@ export function fixesFor(code, { canSignIn, canSwitch, official, topUp, onAccoun
     case 'AUTH': return ['rekey', canSignIn ? 'use-account' : null, 'model'].filter(Boolean)
     case 'QUOTA': return official ? ['top-up'] : []
     case 'ACCOUNT_QUOTA': return topUp ? ['top-up'] : []
+    case 'INPUT_CONTENT_BLOCKED':
+    case 'CONTENT_REFUSED':
+    case 'CONTENT_POLICY':
+    case 'OVERFLOW':
+    case 'CONTEXT_OVERFLOW':
+    case 'TURN_PAUSED_LOOP':
+    case 'TURN_PAUSED_SWITCH_LIMIT': return canNewPart ? ['new-part'] : []
     default: return []
   }
 }
@@ -82,6 +95,7 @@ const FIX_LABELS = {
   'switch-account': () => t('Switch account'),
   model: () => t('Pick another model'),
   'top-up': () => t('Top up ↗'),
+  'new-part': () => t('Start clean part'),
 }
 
 const NO_SUBSCRIBE = () => () => {}
@@ -191,10 +205,11 @@ function TechnicalDetails({ facts }) {
 
 export const FailureCell = withoutOpeningTurn(TurnFailure, ({ node }) => node?.location?.turn?.turn ?? node?.data?.turn)
 
-function TurnFailure({ node, sessionId, openingSessions, useRoster, useTurnClock, actions }) {
+function TurnFailure({ node, sessionId, openingSessions, useRoster, useTurnClock, useWork, actions }) {
   const roster = useRoster(value => value)
   const data = node?.data ?? {}
   const bot = roster.byId?.[sessionId]
+  const consecutiveFailures = (typeof useWork === 'function' ? useWork(work => work?.failures?.[sessionId]) : undefined) ?? roster.failures?.[sessionId] ?? 0
   const subscribe = useMemo(() => openingSessions === undefined ? NO_SUBSCRIBE
     : notify => watchRoomOpeningBinding(openingSessions, () => sessionId, notify), [openingSessions, sessionId])
   const read = () => {
@@ -283,9 +298,19 @@ function TurnFailure({ node, sessionId, openingSessions, useRoster, useTurnClock
     'sign-in-again': () => actions.signIn(),
     'switch-account': () => { setError(''); setSwitching('confirm') },
     model: actions.showDetails ? () => actions.showDetails(sessionId) : undefined,
+    'new-part': typeof actions.newPartClean === 'function' && bot !== undefined
+      ? () => {
+        setRetry('busy')
+        setError('')
+        void Promise.resolve(actions.newPartClean(bot.id, sessionId))
+          .then(() => setRetry('sent'), (failure) => { setRetry('idle'); setError(hostText(failure?.message ?? String(failure))) })
+      }
+      : undefined,
   }
+  const canNewPart = current && bot !== undefined && bot.kind !== 'dsh' && bot.sessionPinned !== true && typeof actions.newPartClean === 'function'
+  const showRepeatHint = current && canNewPart && consecutiveFailures >= 2 && isConsecutiveRecoverableCode(data.code)
   const fixes = current
-    ? fixesFor(data.code, { canSignIn, canSwitch, official, topUp: topUp !== undefined, keyEligible }).filter(fix => fix === 'top-up' || runs[fix] !== undefined)
+    ? fixesFor(data.code, { canSignIn, canSwitch, canNewPart, official, topUp: topUp !== undefined, keyEligible }).filter(fix => fix === 'top-up' || runs[fix] !== undefined)
     : settledSwitch ? ['switch-account'] : []
   // A turn another Bot asked for answers that Bot, which was already told it failed.
   // Retry would answer the user's last message instead, so it is not offered.
@@ -316,6 +341,7 @@ function TurnFailure({ node, sessionId, openingSessions, useRoster, useTurnClock
   const confirmSwitch = switching !== 'idle' && fixes.includes('switch-account')
   return h('div', { className: 'bt-fail', 'data-settled': !current || !hasActions ? '' : undefined, role: 'status' },
     h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text)),
+    showRepeatHint ? h('div', { className: 'bt-fail-hint' }, t('This conversation has failed several times in a row. Try Start clean part or /new-part.')) : null,
     hasActions ? h('div', { className: 'bt-fail-actions' }, confirmSwitch ? [
       h('span', { key: 'confirm' }, t('This stops running Bot work for this account. Continue?')),
       h('button', { key: 'continue', type: 'button', className: current ? 'bt-send bt-fail-go' : 'bt-soft bt-soft-sm', disabled: switching === 'busy', onClick: switchAccount }, t('Continue')),
@@ -341,6 +367,7 @@ export const TURN_ERROR_CSS = `
 .bt-fail:has(.bt-model-key){width:min(480px,86%)}
 .bt-fail .bt-q.bt-model-key{margin:0 0 0 15px;width:auto;padding:0;background:none;box-shadow:none;border-radius:0;animation:none}
 .bt-fail-error{margin-left:15px;font-size:12px;line-height:17px;color:var(--st-bad-strong,var(--bt-danger));overflow-wrap:anywhere}
+.bt-fail-hint{margin-left:15px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-fail-tech{margin-left:15px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
 .bt-fail-tech summary{width:max-content;cursor:pointer;color:var(--bt-ink-3)}
 .bt-fail-tech summary:hover{color:var(--bt-ink-2)}
