@@ -400,63 +400,82 @@ func TestHistoryRemembersWhichSessionARunLivesIn(t *testing.T) {
 	}
 }
 
-// ── close_workspace (ADR 0012) ──────────────────────────────────────
+// ── close_workspace (ADRs 0012 and 0016) ─────────────────────────────
 
-func TestRunClosesADoneRunsWorkspaceOnlyAfterRecordingIt(t *testing.T) {
+func loadCloseAutomation(t *testing.T, options string) config.Automation {
+	t.Helper()
+	t.Setenv("HERDR_PLUGIN_CONFIG_DIR", t.TempDir())
 	t.Setenv("HERDR_PLUGIN_STATE_DIR", t.TempDir())
-	a := automation()
-	a.CloseWorkspace = config.CloseOnSuccess
-	var atClose []history.Status
-	h := &fakeHost{close: func(host.Session) error {
-		atClose = statuses(t, a.Name)
-		return nil
-	}}
+	yaml := `automations:
+  - name: triage
+    cron: "@daily"
+    repo: /repo
+    prompt: go
+` + options
+	if err := os.WriteFile(config.Path(), []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := cfg.Find("triage")
+	if a == nil {
+		t.Fatalf("automation did not load: %v", cfg.Invalid)
+	}
+	return *a
+}
+
+func TestRunClosesByDefaultAfterRecordingDone(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options string
+	}{
+		{name: "worktree"},
+		{name: "root", options: "    workspace: root\n"},
+		{name: "existing", options: "    workspace: existing\n    workspace_id: w1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := loadCloseAutomation(t, tc.options)
+			var atClose []history.Status
+			h := &fakeHost{close: func(host.Session) error {
+				atClose = statuses(t, a.Name)
+				return nil
+			}}
+			if err := New(h).Run(a, "cron"); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.closed) != 1 || h.closed[0] != "w1" {
+				t.Fatalf("closed %q, want w1 once", h.closed)
+			}
+			// Closing is also how a person cancels a run. Record done first.
+			if len(atClose) == 0 || atClose[len(atClose)-1] != history.StatusDone {
+				t.Fatalf("closed before done was recorded: %v", atClose)
+			}
+		})
+	}
+}
+
+func TestRunSkipsSuccessCloseAfterFailure(t *testing.T) {
+	a := loadCloseAutomation(t, "")
+	boom := errors.New("boom")
+	h := &fakeHost{do: func(host.Session, config.Automation, time.Duration) error { return boom }}
+	if err := New(h).Run(a, "cron"); !errors.Is(err, boom) {
+		t.Fatalf("run error = %v, want %v", err, boom)
+	}
+	if len(h.closed) != 0 {
+		t.Fatalf("ran success close for a failed run: %q", h.closed)
+	}
+}
+
+func TestRunLeavesWorkspaceWithExplicitNever(t *testing.T) {
+	a := loadCloseAutomation(t, "    close_workspace: never\n")
+	h := &fakeHost{}
 	if err := New(h).Run(a, "cron"); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.closed) != 1 || h.closed[0] != "w1" {
-		t.Fatalf("closed %q, want w1 once", h.closed)
-	}
-	// Closing is also how a person cancels a run: done must be on record first.
-	if len(atClose) == 0 || atClose[len(atClose)-1] != history.StatusDone {
-		t.Fatalf("closed before done was recorded: %v", atClose)
-	}
-}
-
-func TestRunLeavesTheWorkspaceOfARunThatDidNotSucceed(t *testing.T) {
-	t.Setenv("HERDR_PLUGIN_STATE_DIR", t.TempDir())
-	a := automation()
-	a.CloseWorkspace = config.CloseOnSuccess
-	h := &fakeHost{do: func(host.Session, config.Automation, time.Duration) error { return errors.New("boom") }}
-	_ = New(h).Run(a, "cron")
 	if len(h.closed) != 0 {
-		t.Fatalf("closed a failed run's workspace: %q", h.closed)
-	}
-}
-
-func TestRunLeavesTheWorkspaceByDefault(t *testing.T) {
-	t.Setenv("HERDR_PLUGIN_STATE_DIR", t.TempDir())
-	h := &fakeHost{}
-	if err := New(h).Run(automation(), "cron"); err != nil {
-		t.Fatal(err)
-	}
-	if len(h.closed) != 0 {
-		t.Fatalf("closed without close_workspace: %q", h.closed)
-	}
-}
-
-// Existing mode defaults to never too: a successful run leaves its tab open
-// like any other unread run.
-func TestRunLeavesAnExistingRunsTabByDefault(t *testing.T) {
-	t.Setenv("HERDR_PLUGIN_STATE_DIR", t.TempDir())
-	a := automation()
-	a.Workspace, a.WorkspaceID = config.WorkspaceExisting, "w7"
-	h := &fakeHost{}
-	if err := New(h).Run(a, "cron"); err != nil {
-		t.Fatal(err)
-	}
-	if len(h.closed) != 0 {
-		t.Fatalf("closed without close_workspace: %q", h.closed)
+		t.Fatalf("closed despite close_workspace: never: %q", h.closed)
 	}
 }
 

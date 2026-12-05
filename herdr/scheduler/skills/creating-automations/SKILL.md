@@ -39,7 +39,7 @@ automations:
     agent_args: ["--verbose"]               # optional, verbatim agent flags
     timeout_minutes: 60           # optional, default 60
     catch_up_minutes: 120         # optional: how late a sleep-delayed run may start; -1 never
-    # close_workspace: on-success # close a done run's workspace (not with existing); default never
+    # close_workspace: never      # leave a done run open for review. Agent default is on-success.
     # disabled: true              # keep the entry, stop scheduling it
 ```
 
@@ -48,6 +48,8 @@ Instead of `prompt`, an entry may delegate to a herdr-workflows workflow:
 ```yaml
     workflow: nightly-deps        # runs `hwf run nightly-deps` in the pane
 ```
+
+Workflow delegations default to `close_workspace: never`.
 
 Or run a plain command, with no agent and no model. The scheduler starts the
 program itself, as the user, and the run is `done` on exit 0 and `failed` on

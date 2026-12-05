@@ -87,15 +87,15 @@ func TestHistoryCarriesDurationAndSeen(t *testing.T) {
 	}
 }
 
-// The panel fills its close_workspace control from ls --json, so the listing carries the key for
-// every entry; an entry that never names it reads as never, the default the loader applies.
+// The panel fills its close_workspace control from ls --json. Agent entries
+// include the effective value whether it was set in YAML or defaulted.
 func TestListCarriesCloseWorkspace(t *testing.T) {
 	setup(t, `automations:
   - name: triage
     cron: "0 9 * * 1-5"
     repo: /x
     prompt: p
-    close_workspace: on-success
+    close_workspace: never
   - name: digest
     cron: "0 17 * * 5"
     repo: /x
@@ -118,7 +118,7 @@ func TestListCarriesCloseWorkspace(t *testing.T) {
 	if len(got.Automations) != 2 {
 		t.Fatalf("got %d automations in %s", len(got.Automations), raw)
 	}
-	want := map[string]string{"triage": "on-success", "digest": "never"}
+	want := map[string]string{"triage": "never", "digest": "on-success"}
 	for _, entry := range got.Automations {
 		name, _ := entry["name"].(string)
 		if close, _ := entry["close_workspace"].(string); close != want[name] {
