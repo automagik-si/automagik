@@ -82,6 +82,11 @@ test('mint takes the key from the environment only and refuses anything else', a
     [['mint', '--recover', ' account '], { ...env, ADMISSION_PRIVATE_KEY: secret }],
     [['mint', '--recover', '--other'], { ...env, ADMISSION_PRIVATE_KEY: secret }],
     [['mint', '--recover', 'account', 'extra'], { ...env, ADMISSION_PRIVATE_KEY: secret }],
+    [['mint', '--name'], { ...env, ADMISSION_PRIVATE_KEY: secret }],
+    [['mint', '--name', ''], { ...env, ADMISSION_PRIVATE_KEY: secret }],
+    [['mint', '--name', 'Ada "Bad"'], { ...env, ADMISSION_PRIVATE_KEY: secret }],
+    [['mint', '--name', '--recover'], { ...env, ADMISSION_PRIVATE_KEY: secret }],
+    [['mint', '--recover', 'account', '--name', 'Ada'], { ...env, ADMISSION_PRIVATE_KEY: secret }],
     [['mint'], env],
     [['mint'], { ...env, ADMISSION_PRIVATE_KEY: made.stdout }],
     [['mint'], { ADMISSION_PRIVATE_KEY: secret, ID_WORKER_ORIGIN: origin }],
@@ -113,4 +118,19 @@ test('mint --recover signs a recovery-only ticket for the supplied subject', asy
   expect(admission.expiresAt - Date.now()).toBeGreaterThan(14 * 60_000);
   expect(admission.expiresAt - Date.now()).toBeLessThanOrEqual(15 * 60_000);
   await expect(verifyAdmission(env, ticket, 'signup')).rejects.toMatchObject({ code: 'INVITATION_INVALID' });
+});
+
+test('mint --name signs a signup ticket carrying a validated display name', async () => {
+  const path = join(outside, 'named.jwk');
+  const made = run(['keygen', path]);
+  expect(made.status, made.stderr).toBe(0);
+  const key = await readFile(path, 'utf8');
+  const minted = run(['mint', '--name', '  Jos\u0065\u0301 Silva  '], {
+    ADMISSION_PRIVATE_KEY: key, ADMISSION_ISSUER: issuer, ID_WORKER_ORIGIN: origin,
+  });
+  expect(minted.status, minted.stderr).toBe(0);
+  expect(minted.stdout + minted.stderr).not.toContain(JSON.parse(key).d);
+  const env = { BETTER_AUTH_URL: origin, ADMISSION_KEYS: made.stdout, ADMISSION_ISSUER: issuer };
+  const admission = await verifyAdmission(env, minted.stdout.trim(), 'signup');
+  expect(admission.name).toBe('José Silva');
 });

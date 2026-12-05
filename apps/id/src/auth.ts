@@ -6,8 +6,8 @@ import { oauthProvider } from '@better-auth/oauth-provider';
 import { whatsappEnabled, whatsappPlugin } from './whatsapp';
 import { passkeySiteName } from './site';
 import { passkeyAccountPlugin } from './passkeys';
-import { admitSignup } from './gate';
-import { ADMISSION_HEADER } from './admission';
+import { admitSignup, setPendingSignupName } from './gate';
+import { ADMISSION_HEADER, DEFAULT_USER_NAME } from './admission';
 import type { checkRecovery } from './gate';
 import { oauthResourceOptions } from './oauth-resources';
 import { strictOAuthGrants } from './strict-oauth-grants';
@@ -88,22 +88,27 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
           // Invite only (RFC 0032, Decided 9): the ticket is checked, and reserved, before the
           // user row is written. Every ceremony on one ticket gets the same row.
           async resolveUser({ ctx: endpoint }) {
-            if (recovery) return { id: recovery.ticket.sub, name: recovery.name || 'Automagik user' };
-            const id = await admitSignup(env, endpoint.headers?.get(ADMISSION_HEADER));
+            if (recovery) return { id: recovery.ticket.sub, name: recovery.name || DEFAULT_USER_NAME };
+            const admitted = await admitSignup(env, endpoint.headers?.get(ADMISSION_HEADER));
             const adapter = endpoint.context.internalAdapter;
-            let user = await adapter.findUserById(id);
+            let user = await adapter.findUserById(admitted.id);
             if (!user) {
               try {
                 user = await adapter.createUser({
-                  id, name: 'Automagik user', email: `${crypto.randomUUID()}@id.invalid`, emailVerified: false,
+                  id: admitted.id, name: admitted.name ?? DEFAULT_USER_NAME,
+                  email: `${crypto.randomUUID()}@id.invalid`, emailVerified: false,
                 } as Parameters<typeof adapter.createUser>[0], { method: 'passkey' });
               } catch {
                 // A concurrent ceremony on the same ticket wrote the row first.
-                user = await adapter.findUserById(id);
+                user = await adapter.findUserById(admitted.id);
                 if (!user) throw new APIError('INTERNAL_SERVER_ERROR', { message: 'Please start again' });
               }
             }
-            return { id: user.id, name: 'Automagik user', displayName: 'Automagik user' };
+            let displayName = user.name || DEFAULT_USER_NAME;
+            if (admitted.name && user.name !== admitted.name) {
+              displayName = await setPendingSignupName(env.DB, user.id, admitted.jti, admitted.name);
+            }
+            return { id: user.id, name: displayName, displayName };
           },
           async afterVerification({ ctx: endpoint, user, verification, context }) {
             if (!authorizeRegistration) throw new APIError('FORBIDDEN');
@@ -118,6 +123,11 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         consentPage: '/consent',
         ...oauthResourceOptions,
         extensions: [sessionSignInMethod(env.DB)],
+        customIdTokenClaims({ user, scopes }) {
+          const name = typeof user?.name === 'string' && !user.name.toLowerCase().includes('@id.invalid')
+            ? user.name : undefined;
+          return scopes.includes('profile') && name ? { name } : {};
+        },
         grantTypes: ['authorization_code', 'refresh_token'],
         allowDynamicClientRegistration: false,
         allowUnauthenticatedClientRegistration: false,

@@ -12,7 +12,7 @@ import { ADD_PASSKEY_HEADER, ADD_PASSKEY_ROUTES, PASSKEY_ACCOUNT_ROUTES, RECOVER
 import { cleanupOrphanUsers } from './cleanup';
 import { authorizeCredential, checkRecovery, checkTicket, passkeyAdmissionFailure, recoveryRefusal,
   recoveryState, refusal } from './gate';
-import { ADMISSION_HEADER, ADMISSION_MESSAGES } from './admission';
+import { ADMISSION_HEADER, ADMISSION_MESSAGES, DEFAULT_USER_NAME } from './admission';
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from './strict-oauth-grants';
 
 function publicData(value: unknown, hidden: readonly string[] = ['email', 'emailVerified']): unknown {
@@ -20,7 +20,7 @@ function publicData(value: unknown, hidden: readonly string[] = ['email', 'email
   if (value && typeof value === 'object') return Object.fromEntries(
     Object.entries(value).filter(([key]) => !hidden.includes(key))
       .map(([key, entry]) => [key, publicData(entry, hidden)]));
-  if (typeof value === 'string' && value.endsWith('@id.invalid')) return 'Automagik user';
+  if (typeof value === 'string' && value.endsWith('@id.invalid')) return DEFAULT_USER_NAME;
   return value;
 }
 

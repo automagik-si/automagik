@@ -4,7 +4,7 @@ import { setSessionCookie } from 'better-auth/cookies';
 import type { BetterAuthPlugin } from 'better-auth';
 import type { User } from 'better-auth/types';
 import type { Env } from './auth';
-import { ADMISSION_HEADER, admissionExpired, admissionUnused, newUserId } from './admission';
+import { ADMISSION_HEADER, DEFAULT_USER_NAME, admissionExpired, admissionUnused, newUserId } from './admission';
 import { checkTicket, refusal } from './gate';
 
 const COOKIE = '__Host-automagik-id-whatsapp';
@@ -16,7 +16,7 @@ interface Challenge {
   codeHash: string; cookieHash: string; createdAt: number; expiresAt: number;
   oauthQuery: string | null; clientName: string; phoneNumber: string | null;
   state: 'pending' | 'verified' | 'used';
-  admissionJti: string | null; admissionExpiresAt: number | null;
+  admissionJti: string | null; admissionExpiresAt: number | null; admissionName: string | null;
 }
 
 export async function hash(value: string): Promise<string> {
@@ -78,9 +78,9 @@ export function whatsappPlugin(env: Env): BetterAuthPlugin {
           // 32 symbols divide 256 exactly, so masking introduces no sampling bias.
           const code = [...crypto.getRandomValues(new Uint8Array(6))].map(byte => ALPHABET[byte & 31]).join('');
           const inserted = await env.DB.prepare(`INSERT OR IGNORE INTO whatsapp_challenge
-            (codeHash, cookieHash, createdAt, expiresAt, oauthQuery, clientName, admissionJti, admissionExpiresAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(await hash(code), await hash(token), now, now + LIFE,
-              query || null, clientName, admission?.jti ?? null, admission?.expiresAt ?? null).run();
+            (codeHash, cookieHash, createdAt, expiresAt, oauthQuery, clientName, admissionJti, admissionExpiresAt, admissionName)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(await hash(code), await hash(token), now, now + LIFE,
+              query || null, clientName, admission?.jti ?? null, admission?.expiresAt ?? null, admission?.name ?? null).run();
           if (!inserted.meta.changes) continue;
           ctx.setCookie(COOKIE, token, { httpOnly: true, secure: true, sameSite: 'lax', path: '/', maxAge: 300 });
           const receiving = env.WHATSAPP_RECEIVING_NUMBER!.replace(/^\+/, '');
@@ -101,8 +101,8 @@ export function whatsappPlugin(env: Env): BetterAuthPlugin {
         const signupUserId = newUserId();
         const claimed = await env.DB.prepare(`UPDATE whatsapp_challenge SET state = 'used', signupUserId = ?
           WHERE cookieHash = ? AND state = 'verified' AND expiresAt > ?
-          RETURNING phoneNumber, admissionJti, admissionExpiresAt`).bind(signupUserId, challenge.cookieHash, Date.now())
-          .first<{ phoneNumber: string; admissionJti: string | null; admissionExpiresAt: number | null }>();
+          RETURNING phoneNumber, admissionJti, admissionExpiresAt, admissionName`).bind(signupUserId, challenge.cookieHash, Date.now())
+          .first<{ phoneNumber: string; admissionJti: string | null; admissionExpiresAt: number | null; admissionName: string | null }>();
         if (!claimed) return ctx.json({ status: 'expired' });
         const findPhoneUser = () => ctx.context.adapter.findOne<User>({
           model: 'user', where: [{ field: 'phoneNumber', value: claimed.phoneNumber }],
@@ -119,7 +119,7 @@ export function whatsappPlugin(env: Env): BetterAuthPlugin {
           try {
             // The user INSERT consumes the confirmed challenge's live invitation in D1.
             user = await ctx.context.internalAdapter.createUser({
-              id: signupUserId, name: 'Automagik user', email: `${crypto.randomUUID()}@id.invalid`,
+              id: signupUserId, name: claimed.admissionName || DEFAULT_USER_NAME, email: `${crypto.randomUUID()}@id.invalid`,
               emailVerified: false, phoneNumber: claimed.phoneNumber, phoneNumberVerified: true,
             }, { method: 'whatsapp' });
           } catch {

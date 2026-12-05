@@ -15,8 +15,15 @@ export const ADMISSION_MAX_LIFE = 15 * 60;
 export const ADMISSION_SKEW = 30;
 /** How many passkey ceremonies a signup ticket may start on its reserved user row. */
 export const ADMISSION_CEREMONIES = 10;
+/** The fallback display name when a signup ticket does not carry one. */
+export const DEFAULT_USER_NAME = 'Automagik user';
+/** Maximum display name length (Unicode scalar values) accepted in a signup ticket. */
+export const ADMISSION_NAME_MAX = 64;
 const MAX_KEYS = 8;
 const MAX_TICKET = 4096;
+const FORBIDDEN_NAME_CHAR = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+const DRAWN_NAME_CHAR = /[\p{L}\p{N}\p{P}\p{S}]/u;
+const IGNORABLE_NAME_CHAR = /\p{Default_Ignorable_Code_Point}/u;
 
 export type AdmissionCode = 'INVITATION_REQUIRED' | 'INVITATION_INVALID' | 'INVITATION_USED';
 export const ADMISSION_MESSAGES: Record<AdmissionCode, string> = {
@@ -38,7 +45,7 @@ export interface AdmissionEnv {
 }
 
 export interface AdmissionKey { kty: 'OKP'; crv: 'Ed25519'; x: string; kid: string; alg: 'EdDSA'; use: 'sig' }
-export interface Admission { jti: string; expiresAt: number }
+export interface Admission { jti: string; expiresAt: number; name?: string }
 
 /**
  * The listed public keys, or null when the value is absent or malformed in any way: fail closed.
@@ -83,6 +90,23 @@ export interface RecoveryAdmission extends Admission { sub: string }
 /** ID uses the account's user id as its public OIDC subject. */
 export function isRecoverySubject(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 255 && value.trim() === value;
+}
+
+/**
+ * Validates and normalizes an optional display name carried in a signup admission ticket.
+ * Rejects control/format/invisible-only strings, quotes, overlong names, and synthetic emails.
+ */
+export function parseAdmissionName(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 512 || FORBIDDEN_NAME_CHAR.test(value)) return null;
+  const name = value.trim().normalize('NFC');
+  if (!name || name.includes('"') || FORBIDDEN_NAME_CHAR.test(name)) return null;
+  if (name.toLowerCase().includes('@id.invalid')) return null;
+  const chars = [...name];
+  if (chars.length > ADMISSION_NAME_MAX) return null;
+  const visible = chars.some(
+    char => DRAWN_NAME_CHAR.test(char) && char !== '\u2800' && !IGNORABLE_NAME_CHAR.test(char),
+  );
+  return visible ? name : null;
 }
 
 function audienceMatches(aud: unknown, audience: string): boolean {
@@ -134,12 +158,17 @@ export async function verifyAdmission(env: AdmissionEnv, token: string | null | 
   if (nbf !== undefined && (!Number.isSafeInteger(nbf) || (nbf as number) > seconds + ADMISSION_SKEW)) throw invalid();
   if (typeof jti !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(jti)) throw invalid();
   if (payload.use !== use) throw invalid();
-  const admission = { jti, expiresAt: (exp as number) * 1000 };
+  const admission: Admission = { jti, expiresAt: (exp as number) * 1000 };
   if (use === 'recover') {
-    if (!isRecoverySubject(payload.sub)) throw invalid();
+    if (payload.name !== undefined || !isRecoverySubject(payload.sub)) throw invalid();
     return { ...admission, sub: payload.sub };
   }
   if (payload.sub !== undefined) throw invalid();
+  if (payload.name !== undefined) {
+    const name = parseAdmissionName(payload.name);
+    if (!name) throw invalid();
+    return { ...admission, name };
+  }
   return admission;
 }
 
