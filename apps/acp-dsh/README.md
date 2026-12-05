@@ -1226,6 +1226,23 @@ send). The agent's `initialize` answer is compared with the protocol version the
 speaks: an agent that answers another one does not start, and the failure says whether to
 update Automagik or the connector.
 
+**In-band SSE MCP bridge.** Ordinary bridged DSH tool calls arrive over the loopback Streamable HTTP
+SSE MCP server (`src/host/backchannel.js`, `/mcp`), are parked on `AcpAdapter`, and are
+yielded to DSH's own agent loop via `finish('tool-calls')`. Because DSH's own loop runs
+approvals, Auto review, persistence, and UI cards directly for those calls, they write no
+out-of-band synthetic bridge `tool/call` / `tool/result` rows into the Session log. Restricted
+bridges (`read_own_chat`, `use_secret`, `load_skill`), `omniTeam.skillCalls`, and the legacy
+route still write out-of-band through `Backchannel.call()`, so `write-guard.js` and the desktop
+`acp-bridge-tool-lifecycle.patch` runtime patch remain active until Phase 2.
+
+**Read-only refusal continuation.** In DSH's `read-only` sandbox, if a tool call is genuinely
+refused (an approval rejection or unavailability, a sandbox denial, or a mirror refusal before
+execution) and the agent then ends its turn (`end_turn`) without emitting any text, `AcpAdapter`
+sends one automatic continuation prompt (not written to the Session log) instructing the agent to
+finish using read-only tools or information already read instead of ending silently. Plain tool
+execution errors (such as missing files) do not trigger this continuation. If the agent still ends
+without text after that continuation, the adapter emits a short notice naming the blocked actions.
+
 **The write-time guard** (`src/host/write-guard.js`). DSH's Session reader refuses a whole
 conversation for one bad step, and the bridge writes its rows beside DSH's own loop. While a
 bridge serves a Session, every row written on it passes the guard first, which keeps the same

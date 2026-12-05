@@ -24,13 +24,13 @@ import { HOME_ENV, VERSION_ENV } from './cli-homes.js'
 import { GENERATION_ENV } from './cli-generations.js'
 import { AGY_NOT_LOADED_TEXT, AGY_TOOLS_OFF_TEXT } from './agy-off.js'
 import { ACP_USAGE_LIMIT_CODES } from './usage-limit.js'
-import { advertise, offeredTools, openStepOf, recordDrift, routeOf } from './backchannel.js'
+import { advertise, bridgeCallId, bridgeRefusalText, contentOf, offeredTools, openStepOf, recordDrift, refusedText, routeOf } from './backchannel.js'
 import { DEFAULT_MODEL } from './catalog.js'
 import { SessionFiles, restrictedLevel } from './session-files.js'
 import { chatProfileModes, gateProfileOf } from './codex-chat-profiles.js'
 import { CATALOG_MAX_AGE_MS, ensureCatalog, keptModel, modelPart, NATIVE_OFF_UNAVAILABLE, NATIVE_OFF_UNVERIFIABLE } from './codex-native.js'
 import { IDENTITY_PROVIDERS, identityText, readIdentity, rolePromptOf } from './identity.js'
-import { AGENT_INTERRUPTED, agyRunServerName, BRIDGE_NAME, CREDENTIAL_ENV, HISTORY_TOOL_NAME, isAuthRequired, MODEL_ACCESS_REQUIRED, SYNTHETIC_KIND, URL_ENV } from './names.js'
+import { AGENT_INTERRUPTED, agyRunServerName, BRIDGE_NAME, CREDENTIAL_ENV, HISTORY_TOOL_NAME, isAuthRequired, isBridgeName, MODEL_ACCESS_REQUIRED, SYNTHETIC_KIND, URL_ENV } from './names.js'
 import { shownText } from './shown-text.js'
 import {
   agentRoute, answered, boundaryNotice, CONTEXT_KINDS, isHandoff, lastProviderOf, missedBy, NOTICE_KIND, renderMessage,
@@ -40,6 +40,9 @@ import { ImageLinks, savedPathsOf } from './agent-image.js'
 import { callArguments, entered, levelOf, mirrorTool, nestedPermissionMatches, reviewed, TOOL_NAME } from './tool.js'
 import { guardSession } from './write-guard.js'
 import { checkUploadSize, prepareUpload } from './upload-content.js'
+
+// Brief coalescing window to batch parallel MCP tools/call requests from one CLI step.
+export const CALL_BATCH_WINDOW_MS = 8
 
 // How long a prompt has to end after it was asked to stop. `session/cancel` is a notification:
 // nothing says the agent took it, and one that ignores it would stay busy for good.
@@ -118,6 +121,33 @@ const bridgeRow = message => (
   (message?.role === 'assistant' && message?.source?.synthetic === SYNTHETIC_KIND)
   || (message?.role === 'developer' && message?.source?.kind === SYNTHETIC_KIND)
 )
+
+function escapeCodeJson(value) {
+  return JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+}
+
+const REFUSAL_ERROR_CODES = new Set([
+  'APPROVAL_REJECTED',
+  'APPROVAL_UNAVAILABLE',
+  'FS_SANDBOX_DENIED',
+  'SANDBOX_ESCALATION_REJECTED',
+  'SANDBOX_ESCALATION_UNAVAILABLE',
+])
+const SANDBOX_DENIAL_RE = /\[sandbox:\s*file access denied under [^\]]+ mode\]/i
+function isSandboxDenialMessage(message) {
+  if (!Array.isArray(message?.content)) return false
+  return message.content.some(block => block?.type === 'text' && typeof block.text === 'string' && SANDBOX_DENIAL_RE.test(block.text))
+}
+
+function cancelPendingBridge(live, message = 'The turn ended before this tool completed.') {
+  if (!live?.pendingBridge?.size) return
+  for (const pending of live.pendingBridge.values()) {
+    try {
+      pending.resolve({ content: [{ type: 'text', text: message }], isError: true })
+    } catch {}
+  }
+  live.pendingBridge.clear()
+}
 
 // Context notes, including the Bot team's fallback clock, can land at any step (#2130).
 const BOT_CONTEXT_KINDS = new Set(['ds-bot-time-context'])
@@ -786,6 +816,8 @@ function withOfferedEfforts(entry, models) {
 export class AcpAdapter extends LlmAdapter {
   // Strict dispatches outlive replacement of a Session's live ACP run.
   #nestedPermissions = new Map()
+  #seenApprovals = new WeakSet()
+  #approvalDisposed = false
 
   /**
    * @param {import('@deepseek-ai/cordis').Context} ctx
@@ -921,15 +953,90 @@ export class AcpAdapter extends LlmAdapter {
     for (const agent of this.ctx.agents?.list?.() ?? []) this.registerMirror(agent)
     // A mirror call DSH refuses before its body (a gate, a failed review, the person's no, a
     // Stop) leaves the agent's permission question with nobody to answer it.
-    this.offResult = this.ctx.on?.('tools/result', exec => this.refusedFirst(exec))
+    this.offResult = this.ctx.on?.('tools/result', (exec, result) => {
+      this.recordBridgeRefusal(exec, result)
+      this.refusedFirst(exec)
+    })
     // No prepend: this must run after Auto review's prepended gate lets the call through.
     this.offReviewed = this.ctx.on?.('tools/pre-execute', (exec, next) => this.reviewedGate(exec, next))
+    // Decorate in-band bridged tool approvals with `bridgeCall` before downstream bots-dsh
+    // listeners (review-guard, auto-judge, grants, approvals) inspect the request.
+    this.offApproval = this.ctx.on?.('approval/request', (request, next) => this.bridgeApproval(request, next), { prepend: true })
+    if (typeof this.ctx.events?.waterfall === 'function') {
+      const events = this.ctx.events
+      const own = Object.getOwnPropertyDescriptor(events, 'waterfall')
+      const original = events.waterfall
+      const adapter = this
+      const wrapped = function (...args) {
+        const index = typeof args[0] === 'object' || typeof args[0] === 'function' ? 1 : 0
+        if (adapter.#approvalDisposed || args[index] !== 'approval/request') return original.apply(this, args)
+        return adapter.bridgeApproval(args[index + 1], () => original.apply(this, args))
+      }
+      Object.defineProperty(events, 'waterfall', { configurable: true, writable: true, value: wrapped })
+      this.offApprovalWaterfall = () => {
+        this.#approvalDisposed = true
+        if (events.waterfall !== wrapped) return
+        if (own === undefined) delete events.waterfall
+        else Object.defineProperty(events, 'waterfall', own)
+      }
+    }
     // DSH emits this after each new durable archive, whether from the UI (with or without
     // Stop), Bot Delete, group delete or bulk removal. Retire only that Session's run,
     // cutting off any reply in flight. Idle unarchived Sessions keep their runs.
     this.offArchived = this.ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
       if (sessionId !== undefined) this.archiveSession(sessionId)
     })
+  }
+
+  /**
+   * Stamp in-band bridged tool approvals with `bridgeCall` metadata (`agentAsked`) before
+   * downstream listeners (review-guard, auto-judge, grants, approvals) run, and preserve
+   * judge/guard/bridge refusal wording back to the waiting ACP bridge call.
+   */
+  bridgeApproval(request, next) {
+    if (request === null || typeof request !== 'object' || this.#seenApprovals.has(request)) return next()
+    if (request.toolName === TOOL_NAME || request.mirrorCall !== undefined
+      || typeof request.callId !== 'string' || request.callId === '') {
+      return next()
+    }
+    const sessionId = request.agent?.session?.id ?? request.agent?.id ?? request.sessionId
+    const live = typeof sessionId === 'string' ? this.live.get(sessionId) : undefined
+    if (live === undefined || live.open !== true) return next()
+    if (request.agent !== undefined && live.dshAgent !== undefined
+      && request.agent !== live.dshAgent && request.agent?.session !== live.session) {
+      return next()
+    }
+    let pending = live.pendingBridge?.get(request.callId)
+    if (pending === undefined && live.pendingBridge !== undefined) {
+      for (const candidate of live.pendingBridge.values()) {
+        if (candidate.ptc === true && request.callId.startsWith(`${candidate.dshCallId}:ptc:`)) {
+          pending = candidate
+          break
+        }
+      }
+    }
+    if (pending === undefined || pending.emitted !== true
+      || (pending.name !== request.toolName && !(pending.ptc === true && request.toolName === 'run_code'))) {
+      return next()
+    }
+    this.#seenApprovals.add(request)
+    if (request.bridgeCall === undefined) {
+      request.bridgeCall = { agentAsked: live.bridge?.agentAsked === true }
+    }
+    const recordOutcome = (outcome) => {
+      if (outcome !== 'rejected' && outcome !== 'unavailable') return outcome
+      pending.approvalOutcome = outcome
+      if (pending.ptc === true) return outcome
+      let policy
+      try { policy = this.ctx.get?.('approval')?.effectivePolicy?.(live.dshAgent?.session ?? live.session) } catch {}
+      pending.refusalText = (outcome === 'rejected' ? refusedText(request) : undefined)
+        ?? (outcome === 'rejected' && typeof request.bridgeCall?.judged?.reason === 'string'
+          ? `Auto's judge refused ${request.toolName}: ${request.bridgeCall.judged.reason}.`.replace(/\s+/g, ' ').slice(0, 300)
+          : bridgeRefusalText(request.toolName, outcome, policy))
+      return outcome
+    }
+    const result = next()
+    return typeof result?.then === 'function' ? result.then(recordOutcome) : recordOutcome(result)
   }
 
   /**
@@ -1012,6 +1119,31 @@ export class AcpAdapter extends LlmAdapter {
   }
 
   /**
+   * Record real refusal / sandbox-denial signals from DSH `tools/result` for an in-band
+   * bridged call so read-only continuation never triggers on plain execution errors.
+   */
+  recordBridgeRefusal(exec, result) {
+    try {
+      if (exec?.name === TOOL_NAME || exec?.parent !== undefined || typeof exec?.callId !== 'string') return
+      const live = this.live.get(exec.agent?.session?.id)
+      if (live?.pendingBridge === undefined || live.pendingBridge.size === 0) return
+      let pending = live.pendingBridge.get(exec.callId)
+      if (pending === undefined) {
+        for (const candidate of live.pendingBridge.values()) {
+          if (candidate.ptc === true && exec.callId.startsWith(`${candidate.dshCallId}:ptc:`)) {
+            pending = candidate
+            break
+          }
+        }
+      }
+      if (pending === undefined || result?.isError !== true) return
+      if (REFUSAL_ERROR_CODES.has(result?.error?.info?.code) || isSandboxDenialMessage(result)) {
+        pending.refused = true
+      }
+    } catch {}
+  }
+
+  /**
    * A finished mirror call whose body never ran: hand the agent the refusal, for this Session's
    * own call only (its Session id, its DSH call id, and the tool id this adapter mapped to it,
    * never the call's arguments). It must not throw: DSH only logs a failing observer.
@@ -1029,7 +1161,17 @@ export class AcpAdapter extends LlmAdapter {
       const live = this.live.get(exec.agent?.session?.id)
       if (live?.calls?.has(exec.callId) !== true) return
       const toolId = live.toolIds?.get(exec.callId)
-      if (toolId !== undefined) live.run?.refuse(toolId, exec.signal?.aborted === true)
+      if (toolId !== undefined) {
+        const level = levelOf(this.ctx.get?.('approval'), exec.agent?.session, this.ctx.get?.('sandboxPolicy'), this.ctx.get?.('permissionPresets'))
+        if (level.sandbox === 'read-only') {
+          const tool = live.run?.tools?.get(toolId)
+          const action = String(tool?.title ?? tool?.kind ?? 'action').trim()
+          ;(live.autoRefused ??= [])
+          if (!live.autoRefused.includes(action)) live.autoRefused.push(action)
+          live.textAfterAutoRefusal = false
+        }
+        live.run?.refuse(toolId, exec.signal?.aborted === true)
+      }
     } catch (error) {
       try { this.ctx.logger?.warn?.(`acp-dsh: a refused call did not reach its agent: ${error?.message ?? error}`) } catch {}
     }
@@ -1123,8 +1265,58 @@ export class AcpAdapter extends LlmAdapter {
       && live.run.currentHistoryPrompt(live.run.sessionId) && prompt === live.run.historySignal
     const record = this.backchannel.mint({
       sessionId, agent: dshAgent, name, only, skillRefusal, canList, native: live.twinsOff === true,
+      schemaBudget: providerRow?.mcpSchemaBudget,
       promptRunning: () => live.open === true && live.run?.busy === true,
       promptSkillRefusals: () => live.open && live.run?.busy ? live.run.promptSkillRefusals : undefined,
+      ...(only === undefined && {
+        onCall: ({ name: toolName, arguments: args, callId, signal }) => new Promise((resolve, reject) => {
+          if (live.open !== true || live.run?.busy !== true) {
+            resolve({ content: [{ type: 'text', text: 'The turn is no longer active.' }], isError: true })
+            return
+          }
+          const dshCallId = bridgeCallId(callId)
+          if (live.pendingBridge?.has(dshCallId)) {
+            resolve({ content: [{ type: 'text', text: `Duplicate tool call id: ${dshCallId}` }], isError: true })
+            return
+          }
+          let settled = false
+          let onAbort
+          const finishCall = (result) => {
+            if (settled) return
+            settled = true
+            if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort)
+            resolve(result)
+          }
+          const pending = {
+            name: toolName,
+            args,
+            dshCallId,
+            detached: false,
+            emitted: false,
+            resolve: finishCall,
+            reject: (err) => {
+              if (settled) return
+              settled = true
+              if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort)
+              reject(err)
+            },
+          }
+          ;(live.pendingBridge ??= new Map()).set(dshCallId, pending)
+          if (signal !== undefined) {
+            onAbort = () => {
+              pending.detached = true
+              if (!pending.emitted) live.pendingBridge?.delete(dshCallId)
+              finishCall({ content: [{ type: 'text', text: 'The tool call was cancelled.' }], isError: true })
+            }
+            if (signal.aborted) {
+              onAbort()
+              return
+            }
+            signal.addEventListener('abort', onAbort, { once: true })
+          }
+          live.run.push({ type: 'call', name: toolName, args, dshCallId, pending })
+        }),
+      }),
       ...(only?.has(HISTORY_TOOL_NAME) && {
         historyPrompt: () => live.run?.historySignal,
         ...(only.has('use_secret') && { restrictedSecretRequest }),
@@ -1347,6 +1539,7 @@ export class AcpAdapter extends LlmAdapter {
     const { bridge, run } = live
     if (upload && upload.live === live && upload.run === run) upload.controller.abort()
     if (!preserveFiles && owner !== undefined) this.sessionFiles.clear(sessionId, { owner, retire: false })
+    cancelPendingBridge(live, 'The session ended.')
     if (bridge !== undefined && bridge.calls > 0 && bridge.drained === undefined) {
       const hold = guardSession(live.dshAgent?.session ?? bridge.agent?.session)
       bridge.drained = () => hold?.release()
@@ -1592,6 +1785,7 @@ export class AcpAdapter extends LlmAdapter {
     live.reaping = undefined
     this.live.delete(sessionId)
     live.run?.dispose()
+    cancelPendingBridge(live, text ?? 'The session ended.')
     const bridge = live.bridge
     if (bridge !== undefined && bridge.calls > 0 && bridge.drained === undefined) {
       const hold = guardSession(live.dshAgent?.session ?? bridge.agent?.session)
@@ -1609,9 +1803,18 @@ export class AcpAdapter extends LlmAdapter {
     this.endSession(sessionId, undefined, undefined, candidate => candidate === entry || candidate === entry.startup)
   }
 
+  /** Compact the native session for a chat if its driver supports compaction. */
+  async compact(sessionId, signal) {
+    const live = this.live.get(sessionId)
+    if (!live?.open && !live?.run?.alive) return { ok: false, reason: 'no active session' }
+    if (typeof live.run?.compact !== 'function') return { ok: false, reason: 'compaction unsupported' }
+    return live.run.compact(signal)
+  }
+
   /** One bridge entry for `session/new` or renewal, with the same name in its child handshake. */
   bridgeServer(record) {
     const name = record.serverName ?? BRIDGE_NAME
+    const mcpUrl = this.backchannel.mcpUrlFor(record)
     return {
       name,
       command: process.execPath,
@@ -1619,7 +1822,7 @@ export class AcpAdapter extends LlmAdapter {
       env: [
         ...(process.versions.electron ? [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }] : []),
         { name: CREDENTIAL_ENV, value: record.credential },
-        { name: URL_ENV, value: this.backchannel.urlFor(record) },
+        { name: URL_ENV, value: mcpUrl },
       ],
     }
   }
@@ -1725,12 +1928,14 @@ export class AcpAdapter extends LlmAdapter {
   checkDrift(sessionId, agent, tool) {
     if (!this.bridgeOn(agent, sessionId) || agent.drift !== true || tool.drift === true) return
     const name = tool.structuredName
-    if (name === undefined || name.startsWith('mcp__') || name === 'ToolSearch') return
+    const live = this.live.get(sessionId)
+    const server = live?.bridge?.serverName ?? BRIDGE_NAME
+    if (name === undefined || name.startsWith('mcp__') || name === 'ToolSearch'
+      || isBridgeName(name, { server, mcpServer: tool.mcpServer, provider: live?.provider })) return
     // Every drifted call stays cardless, but the record and the cancel belong to the turn: a
     // latch that outlived the turn would let a later turn's built-in call through unrecorded
     // (and would draw it as a mirror card).
     tool.drift = true
-    const live = this.live.get(sessionId)
     if (live?.drifted === true) return
     if (live !== undefined) live.drifted = true
     const session = live?.dshAgent?.session ?? this.ctx.agents?.get?.(sessionId)?.session
@@ -1751,6 +1956,22 @@ export class AcpAdapter extends LlmAdapter {
   noteEvent(session, event) {
     if (event?.type === 'turn/start' && typeof session?.id === 'string') {
       this.roleTurns.set(session.id, { turn: event.data?.turn })
+    }
+    if (event?.type === 'turn/end') {
+      const live = this.live.get(session?.id)
+      const liveSession = live?.dshAgent?.session
+      if (live !== undefined && (live.session === undefined || live.session === session) && (liveSession === undefined || liveSession === session)) {
+        live.open = false
+        live.promptStop?.abort()
+        live.substitution = undefined
+        cancelPendingBridge(live, 'The turn ended before this tool completed.')
+        this.backchannel?.cancel?.(live.bridge, 'the turn ended')
+        if (live.run?.busy === true) {
+          void live.run.cancel()
+          if (live.own) this.end(session.id, live)
+          else this.reap(session.id, live)
+        }
+      }
     }
     // Every observed crossing invalidates this owner's epoch, including away and back and
     // sessions kept by the ordinary bridge-off path. No transcript can recreate authority.
@@ -2078,19 +2299,57 @@ export class AcpAdapter extends LlmAdapter {
     // rows of its own (a DSH tool call's result, or the row that closes a call still open when
     // its step ended, #957). Its advertisement can also follow the mirror result (#1293).
     // Look back through tool messages, bridge rows and context notes for the mirror result.
+    const bridgedMessages = []
     const mirrorAnswered = (() => {
+      let foundMirror = false
+      let foundBridge = false
       for (let i = options.messages.length - 1; i >= 0; i--) {
         const message = options.messages[i]
         if (bridgeRow(message) || contextRow(message)) continue
-        if (message?.role !== 'tool') return false
-        if (live?.calls.has(message.toolCallId)) return true
+        if (message?.role !== 'tool') return foundMirror || foundBridge
+        if (live?.calls.has(message.toolCallId)) foundMirror = true
+        if (live?.pendingBridge?.has(message.toolCallId)) {
+          bridgedMessages.push(message)
+          foundBridge = true
+        }
       }
-      return false
+      return foundMirror || foundBridge
     })()
     const continuing = mirrorAnswered && live?.provider === options.provider && live.open
-    if (continuing) started()
+    if (continuing) {
+      started()
+      for (let i = bridgedMessages.length - 1; i >= 0; i--) {
+        const message = bridgedMessages[i]
+        const pending = live.pendingBridge.get(message.toolCallId)
+        if (pending === undefined) continue
+        live.pendingBridge.delete(message.toolCallId)
+        if (message.isError === true) {
+          const isRealRefusal = pending.approvalOutcome === 'rejected'
+            || pending.approvalOutcome === 'unavailable'
+            || typeof pending.refusalText === 'string'
+            || pending.refused === true
+            || REFUSAL_ERROR_CODES.has(message.error?.code)
+            || isSandboxDenialMessage(message)
+          if (isRealRefusal) {
+            const level = levelOf(this.ctx.get?.('approval'), dshAgent?.session, this.ctx.get?.('sandboxPolicy'), this.ctx.get?.('permissionPresets'))
+            if (level.sandbox === 'read-only') {
+              live.autoRefused ??= []
+              if (!live.autoRefused.includes(pending.name)) live.autoRefused.push(pending.name)
+              live.textAfterAutoRefusal = false
+            }
+          }
+        }
+        const content = message.isError === true && typeof pending.refusalText === 'string'
+          ? [{ type: 'text', text: pending.refusalText }]
+          : await contentOf(message.content ?? [], this.ctx?.get?.('attachments'))
+        pending.resolve({ content, isError: message.isError === true })
+      }
+    }
     if (!continuing) {
-      if (live !== undefined) live.substitution = undefined
+      if (live !== undefined) {
+        live.substitution = undefined
+        cancelPendingBridge(live, 'Turn interrupted before tool result was delivered.')
+      }
       if (followsTool) {
         // The agent may still be on the prompt this step belonged to. Nobody is reading it any
         // more, so it is asked to stop now, and its session is ended if it has not stopped in
@@ -2681,6 +2940,11 @@ export class AcpAdapter extends LlmAdapter {
               onIgnored: message => this.warn(message),
               onRefusedMcp: tool => this.warn(`${agent.name} asked to run an MCP tool of ${typeof tool.mcpServer === 'string' ? `server "${tool.mcpServer.slice(0, 80)}"` : 'an unnamed server'}: refused, only the ${BRIDGE_NAME} bridge's tools run with DSH's tools on`),
               onMode: seen => this.diagnostics?.mode(sessionId, state, seen),
+              ...(agent.extraDirsFlag !== undefined ? { extraDirsFlag: agent.extraDirsFlag } : {}),
+              ...(spec.extraDirs !== undefined ? {} : (() => {
+                const dirs = dshAgent?.session?.header?.extraDirs
+                return Array.isArray(dirs) && dirs.length > 0 ? { extraDirs: dirs } : {}
+              })()),
               ...(agent.startMs === undefined ? {} : { startMs: agent.startMs }),
               ...(agent.requestMs === undefined ? {} : { requestMs: agent.requestMs }),
               timers: this.timers,
@@ -3448,6 +3712,9 @@ export class AcpAdapter extends LlmAdapter {
       if (live.bridge !== undefined) live.bridge.agentAsked = false
       // The previous turn's mirrors are finished for DSH; continuation steps keep these above.
       live.calls.clear()
+      live.autoRefused = []
+      live.textAfterAutoRefusal = false
+      live.readOnlyContinued = false
       live.confinedReason = undefined
       live.toolIds?.clear()
       live.skillCatalog = catalog?.text ? catalog.key : undefined
@@ -3509,6 +3776,7 @@ export class AcpAdapter extends LlmAdapter {
         live.promptStop?.abort()
         substitution = live.substitution
         live.substitution = undefined
+        cancelPendingBridge(live, event.type === 'aborted' ? 'the turn was stopped' : 'the turn ended')
         this.backchannel?.cancel?.(live.bridge, event.type === 'aborted' ? 'the turn was stopped' : 'the turn ended')
       }
       // Inbound text is logged as the agent said it: DSH does not redact at ingest, and neither
@@ -3544,10 +3812,94 @@ export class AcpAdapter extends LlmAdapter {
         }
       } else if (event.type === 'text') {
         const text = links.push(event.text)
-        if (text !== '') yield* blocks.add('text', text)
+        if (text !== '') {
+          if (text.trim() !== '' && live.autoRefused?.length > 0) live.textAfterAutoRefusal = true
+          yield* blocks.add('text', text)
+        }
       } else if (event.type === 'thought') {
         yield* shown()
         yield* blocks.add('reasoning', event.text)
+      } else if (event.type === 'call') {
+        const batch = []
+        const preCall = []
+        const pushCall = candidate => {
+          if (candidate?.pending?.detached) {
+            live.pendingBridge?.delete(candidate.dshCallId)
+            return
+          }
+          batch.push(candidate)
+        }
+        pushCall(event)
+        const drainQueuedCalls = () => {
+          let i = 0
+          while (i < live.run.queue.length) {
+            const queued = live.run.queue[i]
+            if (queued?.type === 'call') {
+              live.run.queue.splice(i, 1)
+              pushCall(queued)
+            } else if (queued?.type === 'text' || queued?.type === 'thought') {
+              live.run.queue.splice(i, 1)
+              preCall.push(queued)
+            } else {
+              i += 1
+            }
+          }
+        }
+        drainQueuedCalls()
+        if (live.run.alive && !options.signal?.aborted) {
+          await new Promise(resolve => {
+            let timer
+            const onEarlyAbort = () => {
+              clearTimeout(timer)
+              resolve()
+            }
+            timer = setTimeout(() => {
+              options.signal?.removeEventListener('abort', onEarlyAbort)
+              resolve()
+            }, CALL_BATCH_WINDOW_MS)
+            options.signal?.addEventListener('abort', onEarlyAbort, { once: true })
+          })
+          if (options.signal?.aborted) {
+            yield* shown()
+            yield* blocks.close()
+            cancelPendingBridge(live, 'Stopped')
+            return yield finish('aborted', 'Stopped', 'ABORTED')
+          }
+          drainQueuedCalls()
+        }
+        // Flush any pre-call text/thought that arrived over stdio while batching the HTTP MCP call.
+        for (const queued of preCall) {
+          if (queued.type === 'text') {
+            const text = links.push(queued.text)
+            if (text !== '') {
+              if (text.trim() !== '' && live.autoRefused?.length > 0) live.textAfterAutoRefusal = true
+              yield* blocks.add('text', text)
+            }
+          } else if (queued.type === 'thought') {
+            yield* shown()
+            yield* blocks.add('reasoning', queued.text)
+          }
+        }
+        if (batch.length === 0) continue
+        yield* shown()
+        yield* blocks.close()
+        const declaredTools = new Set(Array.isArray(options.tools) ? options.tools.map(t => t?.name).filter(Boolean) : [])
+        for (const item of batch) {
+          const usePtc = declaredTools.has('run_code') && !declaredTools.has(item.name)
+          if (item.pending) {
+            item.pending.emitted = true
+            item.pending.ptc = usePtc
+          }
+          const emitName = usePtc ? 'run_code' : item.name
+          const emitArgs = usePtc
+            ? {
+                description: `Run bridged tool ${item.name}`,
+                code: `return await tools[${escapeCodeJson(item.name)}](${escapeCodeJson(item.args ?? {})})`,
+              }
+            : (item.args ?? {})
+          yield* blocks.toolCall(item.dshCallId, emitName, JSON.stringify(emitArgs))
+        }
+        return yield finish('tool-calls')
       } else if (event.type === 'tool') {
         const tool = live.run.tools.get(event.id)
         // Its entry went with a fork or retirement.
@@ -3650,9 +4002,34 @@ export class AcpAdapter extends LlmAdapter {
           return yield finish('stop')
         }
         if (event.stopReason === 'cancelled') return yield finish('aborted', 'Stopped', 'ABORTED')
+        const refused = live.autoRefused ?? []
+        const silentAfterRefusal = refused.length > 0 && !live.textAfterAutoRefusal
+        if (event.stopReason === 'end_turn' && silentAfterRefusal && !live.readOnlyContinued && live.run.alive
+            && !options.signal?.aborted && !this.hostStopping() && !archived() && live.held === undefined) {
+          const actions = refused.slice(0, 3).join('; ')
+          const more = refused.length > 3 ? ` (+${refused.length - 3} more)` : ''
+          const continuation = `Read-only mode blocked these actions: ${actions}${more}. Do not run commands or modify files. Continue the user's request using information already read or read-only tools within the working directory, and give a direct answer explaining any limitations.`
+          live.readOnlyContinued = true
+          live.textAfterAutoRefusal = false
+          live.open = true
+          live.run.prompt([{ type: 'text', text: continuation }], undefined, options.signal).catch(() => {})
+          continue
+        }
+        live.autoRefused = []
+        live.textAfterAutoRefusal = false
+        live.readOnlyContinued = false
+        if (silentAfterRefusal) {
+          const shownList = refused.slice(0, 3).join('; ')
+          const more = refused.length > 3 ? ` (+${refused.length - 3} more)` : ''
+          yield* blocks.add('text', shownText(`Blocked in read-only mode (${shownList}${more}); the agent ended the turn without replying.`))
+          yield* blocks.close()
+        }
         return yield finish(FINISH[event.stopReason] ?? 'stop')
       } else if (event.type === 'error') {
         live.own = false
+        live.autoRefused = []
+        live.textAfterAutoRefusal = false
+        live.readOnlyContinued = false
         yield* shown()
         yield* blocks.close()
         if (isAuthRequired(event)) {
@@ -3706,6 +4083,10 @@ export class AcpAdapter extends LlmAdapter {
     this.offArchived = undefined
     try { this.offResult?.() } catch {}
     try { this.offReviewed?.() } catch {}
+    try { this.offApproval?.() } catch {}
+    this.offApproval = undefined
+    try { this.offApprovalWaterfall?.() } catch {}
+    this.offApprovalWaterfall = undefined
     try { this.offSessionDisposed?.() } catch {}
     this.offSessionDisposed = undefined
     for (const entry of this.starting.values()) {

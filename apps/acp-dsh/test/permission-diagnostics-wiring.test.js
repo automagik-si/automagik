@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
 import { apply } from '../index.js'
 import { AcpAdapter, aside } from '../src/host/adapter.js'
@@ -70,8 +70,40 @@ async function step(adapter, messages) {
   return chunks
 }
 
-// A turn's chunks without what is random in them (the mirror call's own id).
-const shape = chunks => JSON.stringify(chunks).replace(/acp_[0-9a-f-]{36}/g, 'acp_ID')
+// A turn's chunks without what is random in them (the mirror/bridge call's own id).
+const shape = chunks => JSON.stringify(chunks).replace(/(?:(?:acp|mcp)_[0-9a-f-]{36}|bridge_[0-9a-f]{16})/g, 'call_ID')
+
+async function bridgeTurn(adapter, w, messages) {
+  const tools = w.ctx.get('tools')
+  const conv = [...messages]
+  const all = []
+  for (let i = 0; i < 6; i += 1) {
+    const chunks = await step(adapter, conv)
+    all.push(...chunks)
+    const content = chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block)
+    conv.push({ role: 'assistant', source: { kind: 'model', provider: 'acp-fake', model: 'default' }, content })
+    const calls = content.filter(block => block.type === 'tool-call')
+    if (calls.length === 0) return all
+    w.session.append('assistant/message', {
+      turn: 1,
+      step: 0,
+      stream: [],
+      message: createAssistantMessage({ content, source: { kind: 'model', provider: 'acp-fake', model: 'default' } }),
+    }, { surfaceOp: 'append' })
+    for (const call of calls) {
+      const exec = await tools.execute({ calls: [{ id: call.id, name: call.name, arguments: call.arguments }], agent: w.agent, signal: new AbortController().signal })
+      const res = exec?.results?.[0]?.result ?? { content: [{ type: 'text', text: '' }], isError: false }
+      w.session.append('tool/call', { turn: 1, step: 0, callId: call.id, name: call.name, arguments: call.arguments })
+      w.session.append('tool/result', {
+        turn: 1,
+        step: 0,
+        message: createToolResultMessage({ callId: call.id, content: res.content, isError: res.isError === true }),
+      }, { surfaceOp: 'append' })
+      conv.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: res.content, isError: res.isError === true })
+    }
+  }
+  return all
+}
 
 test('a bridged turn fills the record, the service reads it, and it goes with its Session', async () => {
   const w = wiring()
@@ -80,7 +112,7 @@ test('a bridged turn fills the record, the service reads it, and it goes with it
     const read = () => w.provided.acpAgents.permissionDiagnostics('s1')
     assert.equal(read(), undefined, 'no record before an agent ran')
     const before = Date.now()
-    const chunks = await step(w.registered['acp-fake'], said('bridge bash'))
+    const chunks = await bridgeTurn(w.registered['acp-fake'], w, said('bridge bash'))
     assert.match(JSON.stringify(chunks), /The bridge said: ran bash/)
     const record = read()
     assert.equal(record.version, 2)
@@ -125,7 +157,7 @@ test('the kill switch ends the agent session, and the record no longer says the 
   apply(w.ctx, { fakeAgent: FAKE, claude: false, codex: false, dshTools: { get: () => on } })
   try {
     const read = () => w.provided.acpAgents.permissionDiagnostics('s1')
-    await step(w.registered['acp-fake'], said('bridge bash'))
+    await bridgeTurn(w.registered['acp-fake'], w, said('bridge bash'))
     assert.deepEqual([read().active, read().bridge.on, read().bridge.open], [true, true, true])
     on = false
     w.emit('loader/volatile-update')

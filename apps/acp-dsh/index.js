@@ -23,12 +23,13 @@ import { accountEvidenceOf, accountOf, accountView } from './src/host/account.js
 import { AcpAdapter, aside, BRIDGE_PATH, choose, POLICY_UNAVAILABLE_TEXT, SIDE_MODEL } from './src/host/adapter.js'
 import { AgentRun, isUnanswered } from './src/host/acp.js'
 import { decodeImage } from './src/host/agent-image.js'
-import { AGENTS, cliIdOf, findCommand, isNative, isolatedSignInHintOf, isSignInUrl, launchOf, signedInOf, signInHintOf } from './src/host/agents.js'
+import { AGENTS, NATIVE_ACP_CLIS, cliIdOf, customAcpRoute, findCommand, findNativeAcpCommand, isNative, isolatedSignInHintOf, isSignInUrl, launchOf, nativeAcpAgentSpec, signedInOf, signInHintOf, validateCustomAcp } from './src/host/agents.js'
 import { answerAside, asideFailure, supportsAside, supportsReview } from './src/host/aside-run.js'
 import { Backchannel } from './src/host/backchannel.js'
 import { batchSafe } from './src/host/batch-spawn.js'
 import { Catalog, cliStamp, DEFAULT_MODEL } from './src/host/catalog.js'
 import { CliStore, CLI_CHECK_EVERY_MS, cliVersion, clisHome } from './src/host/clis.js'
+import { refreshSearchDirs } from './src/host/discover.js'
 import { continuityFor, qualificationPath, readQualification } from './src/host/qualification.js'
 import { CliHomes, HOME_ENV, runCount, stopRuns } from './src/host/cli-homes.js'
 import { canRunProfile, createGateBinding, ensureChatProfiles, gateProfileOf, probeImageProfile } from './src/host/codex-chat-profiles.js'
@@ -50,6 +51,7 @@ import { retiredLine } from './src/host/retired-home.js'
 import { callbackOf, checkCallback, deliverCallback } from './src/host/sign-in-callback.js'
 import { makeSignInOpener, readSignInLinks, removeSignInOpener, sweepSignInOpeners } from './src/host/sign-in-opener.js'
 import { enginesFor, PRESSURE_METHOD, pressureGuard } from './src/host/pressure.js'
+import { QuotaProbes, unsupportedQuota } from './src/host/quota.js'
 import { redactorFor } from './src/host/redact.js'
 import {
   reservationDigests, reservationOutcome, validReservationDigest, validReservationKey,
@@ -119,6 +121,8 @@ export const Config = z.object({
     "edits run in Claude Code, outside DSH's file sandbox.",
     "Ignored where the Bot team runs: there a Bot's own switch decides.",
   ].join(' ')),
+  nativeClis: z.boolean().default(false).volatile().hidden().description('Offer the declarative registry of built-in ACP CLIs when installed.'),
+  customAgents: z.array(z.any()).volatile().hidden().description('Custom ACP agent CLI definitions.'),
 })
 
 export const SERVICE = 'acpAgents'
@@ -447,9 +451,35 @@ export function apply(ctx, config = {}, {
       CODEX_MANAGED_PACKAGE_ROOT: undefined }
   }
 
+  const activeSpecs = () => {
+    const out = { ...AGENTS }
+    if (flagOf(config.nativeClis) === true) {
+      for (const [id, spec] of Object.entries(NATIVE_ACP_CLIS)) {
+        if (!Object.hasOwn(out, id)) out[id] = spec
+      }
+    }
+    const customList = flagOf(config.customAgents)
+    if (Array.isArray(customList)) {
+      for (const raw of customList) {
+        if (typeof raw?.id !== 'string' || raw.id.trim() === '') continue
+        try {
+          const clean = validateCustomAcp({ ...raw, id: raw.id })
+          const route = customAcpRoute(clean.id)
+          if (!Object.hasOwn(out, route)) {
+            out[route] = nativeAcpAgentSpec(route, [clean])
+          }
+        } catch {}
+      }
+    }
+    return out
+  }
+  const specFor = id => activeSpecs()[id] ?? AGENTS[id]
+
   // An absent switch is on for Claude Code and Codex, as it always was (a bare config in a
   // test, an older profile), and off for a native agent, whatever built the config.
-  const enabled = spec => (isNative(spec) ? flagOf(config[spec.key]) === true : flagOf(config[spec.key]) !== false)
+  const enabled = spec => (isNative(spec)
+    ? (flagOf(config[spec.key]) === true || (!Object.hasOwn(AGENTS, idOf(spec)) && (flagOf(config.nativeClis) === true || String(idOf(spec) ?? '').startsWith('acp-custom-'))))
+    : flagOf(config[spec.key]) !== false)
   // The routes DSH serves follow `agents`; each change is published as llm/adapters-updated.
   const publish = () => {
     if (disposed) return
@@ -647,6 +677,8 @@ export function apply(ctx, config = {}, {
     ...(spec.imageInput === true ? { imageInput: true } : {}),
     ...(spec.drift === true ? { drift: true } : {}),
     ...(spec.refresh === undefined ? {} : { refresh: spec.refresh }),
+    ...(spec.mcpSchemaBudget === undefined ? {} : { mcpSchemaBudget: spec.mcpSchemaBudget }),
+    ...(spec.extraDirsFlag === undefined ? {} : { extraDirsFlag: spec.extraDirsFlag }),
     // A native agent takes no bridge, names its own sign-in command when signed out, and says
     // so in the chat when it has no mode for DSH's level (adapter.js).
     ...(isNative(spec) ? { bridge: false } : {}),
@@ -677,6 +709,7 @@ export function apply(ctx, config = {}, {
       },
       home: homed(spec) ? join(cliHome, 'catalog') : catalogHome,
       log,
+      ...(spec.modelsArgs === undefined ? {} : { modelsArgs: spec.modelsArgs }),
       key: () => launch(spec, cli, id).key,
       spawn: () => { const { command, args, env } = launch(spec, cli, id); return { command, args, env } },
     }),
@@ -798,8 +831,9 @@ export function apply(ctx, config = {}, {
   const reconcile = ({ kick = true } = {}) => {
     let changed = false
     const added = []
-    for (const [id, spec] of Object.entries(AGENTS)) {
-      const external = find(spec.cli)
+    const registry = activeSpecs()
+    for (const [id, spec] of Object.entries(registry)) {
+      const external = spec.commands ? findNativeAcpCommand(spec, find) : find(spec.cli)
       // An install a hard quit left half done goes now, with no click (a manual CLI's folder).
       if (spec.cliInstall?.manual) cliStore?.sweep?.(spec)
       // Only a CLI Automagik installs itself (`cliPackage`, or a manual `cliInstall`) can have a
@@ -814,7 +848,7 @@ export function apply(ctx, config = {}, {
       if (want && have?.cli !== cli) {
         if (have?.sessionFiles) adapter.endProvider(id, 'The Codex provider changed. Send a new message to continue.')
         have?.catalog?.dispose()
-        agents.set(id, agentOf(spec, cli))
+        agents.set(id, agentOf(spec, cli, id))
         changed = true
         if (have === undefined) added.push(spec)
       } else if (!want && have !== undefined) {
@@ -822,6 +856,14 @@ export function apply(ctx, config = {}, {
         abortNativeSignIn(id)
         if (have.sessionFiles) adapter.endProvider(id, 'The Codex provider is no longer available.')
         have.catalog?.dispose()
+        agents.delete(id)
+        changed = true
+      }
+    }
+    for (const id of Array.from(agents.keys())) {
+      if (id !== 'acp-fake' && !Object.hasOwn(registry, id)) {
+        const have = agents.get(id)
+        have?.catalog?.dispose()
         agents.delete(id)
         changed = true
       }
@@ -834,8 +876,10 @@ export function apply(ctx, config = {}, {
   // A native agent's sign-in is what its own ACP session said (catalog.js `signedIn`): its CLI
   // has no status command. Only while it is offered: an agent that is off starts nothing.
   const nativeSignedIn = (id, fresh) => Promise.resolve(agents.get(id)?.catalog?.signedIn?.({ fresh })).catch(() => undefined)
+  const quotaProbes = new QuotaProbes()
   const probe = async (id, { fresh = false } = {}) => {
-    const spec = AGENTS[id]
+    const spec = specFor(id)
+    if (spec === undefined) return
     const version = authVersions.get(id)
     let env
     try {
@@ -907,7 +951,7 @@ export function apply(ctx, config = {}, {
     }
   }
   // One agent whose check throws never keeps the others' answers from the person.
-  const probeAll = options => Promise.all(Object.keys(AGENTS).map(id => probe(id, options).catch(() => {})))
+  const probeAll = options => Promise.all(Object.keys(activeSpecs()).map(id => probe(id, options).catch(() => {})))
   // One agent's status with a fresh sign-in check, for a Bot that is about to be put on it
   // (bots-dsh models.js). Read-only: it asks the CLI `auth status` and nothing else, never
   // installs, enables or starts a login. Only that sign-in check is shared and kept: checks a
@@ -966,7 +1010,7 @@ export function apply(ctx, config = {}, {
     return currentAccountRefusal(id)
   }
   const inspect = async (id) => {
-    if (!Object.hasOwn(AGENTS, id)) return undefined
+    if (specFor(id) === undefined) return undefined
     reconcile({ kick: false })
     const cli = clis.get(id)
     let entry = inspections.get(id)
@@ -1015,7 +1059,8 @@ export function apply(ctx, config = {}, {
   // What one agent has, without spawning anything: the CLI search ran in the last reconcile,
   // the sign-in in the last refresh (a settings page refreshes when it opens).
   const statusOf = async (id) => {
-    const spec = AGENTS[id]
+    const spec = specFor(id)
+    if (spec === undefined) return undefined
     const cli = clis.get(id)
     const on = enabled(spec)
     const native = isNative(spec)
@@ -1118,7 +1163,7 @@ export function apply(ctx, config = {}, {
       restartNeeded: connector === 'ready' && !listed,
     }
   }
-  const status = async () => ({ agents: await Promise.all(Object.keys(AGENTS).map(statusOf)) })
+  const status = async () => ({ agents: await Promise.all(Object.keys(activeSpecs()).map(statusOf)) })
   // The status fields of an in-app attempt at work (#2048, paste-back).
   function nativeSignInFields(attempt) {
     const pasting = typeof attempt.url === 'string' && attempt.callback !== undefined && !attempt.delivered
@@ -2880,6 +2925,7 @@ export function apply(ctx, config = {}, {
     /** Looks for the CLIs again (one installed since DSH started) and asks each whether it is signed in. */
     async refresh() {
       inspections.clear()
+      await refreshSearchDirs().catch(() => {})
       reconcile()
       // The person asked: a native agent that was not signed in is asked again.
       await probeAll({ fresh: true })
@@ -2887,6 +2933,37 @@ export function apply(ctx, config = {}, {
       await Promise.all(accountReads.values())
       return status()
     },
+    /** Probes quota usage on demand for an agent supporting usage telemetry (for instance agy). */
+    async quota(id, { refresh = false } = {}) {
+      const spec = specFor(id)
+      if (!spec?.quota?.probe) return unsupportedQuota('quota telemetry is not supported for this agent')
+      const cli = clis.get(id)
+      if (cli === undefined) return unsupportedQuota(`${spec.defaultName} CLI is not installed`)
+      const detail = cliDetails.get(id)
+      let env
+      try {
+        env = { ...process.env, ...cliEnvironment(spec, detail) }
+      } catch {
+        return unsupportedQuota(`${spec.defaultName} home is unavailable`)
+      }
+      const version = detail?.version ?? await cliVersion(cli, { env }).catch(() => undefined)
+      return quotaProbes.read(id, {
+        version,
+        minVersion: spec.quota.minVersion,
+        probe: signal => spec.quota.probe(cli, { env, signal }),
+        refresh,
+      })
+    },
+    /** Compacts context on an active agent session when supported. */
+    compact: (sessionId, signal) => adapter.compact(sessionId, signal),
+    /** Lists all declarative built-in ACP CLI definitions and whether each binary is discovered. */
+    nativeClis: () => Object.entries(NATIVE_ACP_CLIS).map(([id, spec]) => ({
+      id,
+      key: spec.key,
+      name: spec.defaultName,
+      cli: spec.cli,
+      found: findNativeAcpCommand(spec, find) !== undefined,
+    })),
     /**
      * Installs a manual CLI (Antigravity) on the person's click: only while its switch is on,
      * never one that is already here, and never an update. Answers at once, the install under
@@ -3025,7 +3102,9 @@ export function apply(ctx, config = {}, {
   }
 }
 
-const idOf = spec => Object.keys(AGENTS).find(id => AGENTS[id] === spec)
+const idOf = spec => spec?.id ?? Object.keys(AGENTS).find(id => AGENTS[id] === spec)
+
+export { NATIVE_ACP_CLIS, customAcpRoute, validateCustomAcp }
 
 function warn(ctx, message) {
   try {

@@ -1960,7 +1960,7 @@ for (const provider of [CLAUDE, 'acp-codex']) {
     if (provider !== CLAUDE) assert.equal(live.nativeOff, true)
     assert.deepEqual(w.executed, [HISTORY])
     assert.deepEqual(ask.mock.calls.map(({ arguments: [request] }) => request.toolName), [HISTORY])
-    assert.deepEqual(chat.history.flatMap(row => row.content ?? []).filter(block => block.type === 'tool-call'), [])
+    assert.deepEqual(chat.history.flatMap(row => row.content ?? []).filter(block => block.type === 'tool-call').map(block => block.name), [HISTORY])
     assert.deepEqual(chat.session.snapshotEvents().filter(row => row.type === 'tool/call').map(row => row.data.name), [HISTORY])
     assert.equal((await send('plain next prompt')).at(-1)?.reason.kind, 'stop')
     assert.equal(w.adapter.live.get(chat.session.id), live)

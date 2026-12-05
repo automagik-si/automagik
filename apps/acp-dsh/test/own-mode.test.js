@@ -27,7 +27,7 @@ import { PermissionDiagnostics } from '../src/host/permission-diagnostics.js'
 import { apply, SERVICE } from '../index.js'
 import { Backchannel } from '../src/host/backchannel.js'
 import { isRemoteJsonValue } from '@deepseek-ai/dsh-typert-protocol'
-import { mirrorTool } from '../src/host/tool.js'
+import { mirrorTool, TOOL_NAME } from '../src/host/tool.js'
 
 // What DSH's gateway sends a remote approval card (dsh-api-gateway projectRemoteEventRequest): every own key but agent and signal, as lossless JSON.
 const remoteJson = request => isRemoteJsonValue(Object.fromEntries(Object.entries(request).filter(([key]) => key !== 'agent' && key !== 'signal')))
@@ -85,7 +85,10 @@ async function world(t, { level: startLevel = FULL, modes, modeFor, bridge = fal
   ctx.provide('approval', {
     effectivePolicy: () => (level === FULL ? 'never' : 'ask'),
     overrideOf: () => 'ask',
-    request: async (request) => { asked.push(request); return typeof answer === 'function' ? answer(request) : answer },
+    request: request => ctx.waterfall(request.agent, 'approval/request', request, async () => {
+      asked.push(request)
+      return typeof answer === 'function' ? answer(request) : answer
+    }),
   })
   ctx.provide('permissionPresets', { current: () => level, set() {}, registerAuto: () => () => {} })
   ctx.provide('sandboxPolicy', { resolve: () => ({ mode: level }) })
@@ -164,16 +167,36 @@ async function world(t, { level: startLevel = FULL, modes, modeFor, bridge = fal
       const signal = new AbortController().signal
       const toolSet = await ctx.tools.resolve({ agent, modelSelection: { provider: PROVIDER, model: 'default' }, signal })
       try {
+        if (block.name !== TOOL_NAME && level !== FULL) {
+          const decision = await ctx.get('approval').request({ agent, toolName: block.name, callId: block.id, arguments: JSON.parse(block.arguments) })
+          if (decision !== 'allowed-once' && decision !== 'allowed') {
+            const result = { content: [{ type: 'text', text: 'Refused' }], isError: true }
+            session.append('tool/result', { turn: 1, step: 1, message: { role: 'tool', toolCallId: block.id, content: result.content, isError: true } }, { surfaceOp: 'append' })
+            messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content, isError: true })
+            return result
+          }
+        }
         const batch = await ctx.tools.execute({ calls: [{ id: block.id, name: block.name, arguments: block.arguments }], agent, signal, log: { turn: 1, step: 1 }, toolSet, maxParallelToolCalls: 1 })
         const result = batch.results[0].result
-        messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content })
+        messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content, isError: result.isError === true })
         return result
       } finally {
         toolSet.dispose()
       }
     })(), 'the tool call')
+    const runTurn = () => within((async () => {
+      let last
+      for (let i = 0; i < 6; i += 1) {
+        const chunks = await step()
+        last = chunks
+        const calls = chunks.filter(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call').map(chunk => chunk.block)
+        if (calls.length === 0) return last
+        for (const call of calls) await run(call)
+      }
+      return last
+    })(), 'the turn')
     const say = text => messages.push(said(text))
-    return { id, session, agent, messages, step, run, say }
+    return { id, session, agent, messages, step, run, turn: runTurn, say }
   }
   const trace = () => (existsSync(tracePath) ? readFileSync(tracePath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [])
   const events = name => trace().filter(entry => entry.event === name)
@@ -481,16 +504,23 @@ test('Claude own mode restores strict mode when its answer changes', async t => 
 })
 for (const prompt of ['bridge bash', 'bridge-permit bash']) test(`bridged own asks carry agentAsked: ${prompt}`, async t => {
   const w = await world(t, { level: WRITE, modes: MODES, bridge: true, modeFor: AGENTS['acp-codex'].modeFor, spec: { ownMode: 'agent' }, ownMode: () => true })
-  const c = w.chat('ada'); c.say(prompt); await c.step()
+  const c = w.chat('ada'); c.say(prompt); await c.turn()
   assert.equal(w.asked[0].bridgeCall.agentAsked, prompt.includes('permit'))
   assert.equal(remoteJson(w.asked[0]), true)
-  c.say('bridge bash'); await c.step()
+  c.say('bridge bash'); await c.turn()
   assert.equal(w.asked.at(-1).bridgeCall.agentAsked, false)
 })
 test('bridge judge refusals identify the judge', async t => {
   const w = await world(t, { level: WRITE, modes: MODES, bridge: true, modeFor: AGENTS['acp-codex'].modeFor, spec: { ownMode: 'agent' }, ownMode: () => true, answer: request => { request.bridgeCall.judged = { reason: 'not needed' }; return 'rejected' } })
-  const c = w.chat('ada'); c.say('bridge bash'); await c.step()
+  const c = w.chat('ada'); c.say('bridge bash'); await c.turn()
   assert.match(JSON.stringify(c.messages), /Auto's judge refused bash: not needed\./)
+})
+test('in-band bridged tool executes through DSH pipeline and surfaces result to agent', async t => {
+  const w = await world(t, { level: WRITE, modes: MODES, bridge: true, modeFor: AGENTS['acp-codex'].modeFor, spec: { ownMode: 'agent' }, ownMode: () => true })
+  const c = w.chat('ada'); c.say('bridge bash')
+  const chunks = await c.turn()
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  assert.match(JSON.stringify(c.messages), /The bridge said: ran bash/)
 })
 for (const own of [true, false]) test(`reviewer refusal stop notice only in own mode: ${own}`, async t => {
   const w = await world(t, { level: WRITE, modes: MODES, modeFor: AGENTS['acp-codex'].modeFor, spec: { ownMode: 'agent' }, ownMode: () => own })
@@ -542,7 +572,7 @@ test('a mirror question with only a lasting allow lets the fake agent report the
 
 for (const [answer, text] of [['rejected', 'The person rejected bash.'], ['unavailable', 'DSH could not approve bash: nobody could answer its approval request.']]) test(`plain bridge ${answer} keeps its existing text`, async t => {
   const w = await world(t, { level: WRITE, modes: MODES, bridge: true, modeFor: AGENTS['acp-codex'].modeFor, spec: { ownMode: 'agent' }, ownMode: () => true, answer })
-  const c = w.chat('ada'); c.say('bridge bash'); await c.step()
+  const c = w.chat('ada'); c.say('bridge bash'); await c.turn()
   assert.ok(JSON.stringify(c.messages).includes(text))
   assert.doesNotMatch(JSON.stringify(c.messages), /Auto's judge refused/)
   assert.equal(w.executed.length, 0)
@@ -962,8 +992,12 @@ test('acp archive 7 ignores a late tool update from the archived run', async t =
   const replacement = w.adapter.live.get(a.id).run
   assert.ok(child !== original, 'Undo reused the original child')
 
-  const answering = a.step({ input: [said('bridge bash')] })
-  const settled = Promise.allSettled([answering])
+  a.say('bridge bash')
+  const step1 = await a.step()
+  assert.equal(step1.at(-1).reason.kind, 'tool-calls')
+  const call = step1.find(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call').block
+  const running = a.run(call)
+  const settled = Promise.allSettled([running])
   try {
     await within(bridge.entered, 'the replacement bridge call')
     assert.equal(replacement.busy, true)
@@ -978,7 +1012,7 @@ test('acp archive 7 ignores a late tool update from the archived run', async t =
     await settled
   }
 
-  const rows = await answering
+  const rows = await a.step()
   assert.equal(rows.at(-1)?.reason?.kind, 'stop', JSON.stringify(rows))
   assert.ok(rows.some(row =>
     row.type === 'block-end' && row.block.type === 'text' && row.block.text.includes('The bridge said: ran bash'),

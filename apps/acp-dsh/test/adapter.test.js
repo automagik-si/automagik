@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { ToolNotFoundError } from '@deepseek-ai/dsh-tools'
-import { isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage, isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Session, pluginRecordOf } from '@deepseek-ai/dsh-session'
 import { apply } from '../index.js'
 import { USAGE_RECORD } from '../src/host/continuity.js'
@@ -1018,15 +1018,15 @@ function dshHost({
   return { adapter, spec, ctx, agent, session, definitions, asked, executed, backchannel, close }
 }
 
-test('with dshTools on, DSH approves a DSH tool call and the bridge writes its card, with no mirror call', async () => {
+test('with dshTools on, DSH approves a DSH tool call and executes it in-band with no mirror call', async () => {
   const h = dshHost()
   try {
     const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge bash' }] }]
-    const chunks = await step(h.adapter, messages)
+    const chunks = await wiringTurn(h, h.adapter, messages)
     assert.equal(chunks.at(-1).reason.kind, 'stop')
     assert.match(textIn(chunks), /The bridge said: ran bash/)
-    // No mirror tool call: the bridge's rows are the one card.
-    assert.equal(chunks.some(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call'), false)
+    // No mirror tool call (`acp_tool`); the bridged tool ran natively via DSH tool-calls.
+    assert.equal(chunks.some(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call' && chunk.block.name === TOOL_NAME), false)
     assert.equal(h.asked.length, 1)
     assert.equal(h.asked[0].toolName, 'bash')
     assert.deepEqual(h.executed, ['bash'])
@@ -1081,7 +1081,7 @@ test('a Genie on acp-codex keeps its whole DSH tool set, without DSH twins', asy
       role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }],
     }]
     const messages = ask('bridge grant_wish')
-    const chunks = await step(genie.adapter, messages, { provider: 'acp-codex' })
+    const chunks = await wiringTurn(genie, genie.adapter, messages, { provider: 'acp-codex' })
     const events = traceEvents(genieTrace)
     const opened = events.find(event => event.event === 'new-session')
     assert.deepEqual(opened.servers, ['dsh'], 'the bridge is offered to the agent')
@@ -1164,7 +1164,7 @@ for (const [setting, toolsOn, expectedTools, why] of [
 test('an allow-once rule answers the agent\'s own permission request and still cannot skip DSH\'s one dialog', async () => {
   const h = dshHost()
   try {
-    const chunks = await step(h.adapter, [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge-permit bash' }] }])
+    const chunks = await wiringTurn(h, h.adapter, [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge-permit bash' }] }])
     assert.match(textIn(chunks), /permit yes/)
     // Exactly one DSH dialog for the call: acp-dsh answers the ACP request itself.
     assert.equal(h.asked.length, 1)
@@ -1309,13 +1309,13 @@ test('probe (delivery 6): a fork continues the same conversation, closes the sou
   const h = dshHost({ trace, spec: { refresh: 'fork' } })
   try {
     const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge bash' }] }]
-    const first = await step(h.adapter, messages)
+    const first = await wiringTurn(h, h.adapter, messages)
     assert.match(textIn(first), /turn 1/)
     const oldRecord = [...h.backchannel.records.values()][0]
     const firstSession = traceEvents(trace).find(event => event.event === 'new-session')
     // The Session's preset now registers one more tool: a new signature.
     h.definitions.push({ name: 'extra', description: 'Extra', parameters: { type: 'object', properties: {} } })
-    const second = await step(h.adapter, messages)
+    const second = await wiringTurn(h, h.adapter, messages)
     assert.equal(second.at(-1).reason.kind, 'stop')
     assert.match(textIn(second), /turn 2/)
     assert.match(textIn(second), /The bridge said: ran bash/)
@@ -1415,16 +1415,16 @@ test('probe (delivery 6): a fork lists its bridge before the session answer, and
   const h = dshHost({ trace, spec: { refresh: 'fork' }, env: { FAKE_ACP_FORK_DELAY_MS: '2000' } })
   try {
     const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge bash' }] }]
-    await step(h.adapter, messages)
+    await wiringTurn(h, h.adapter, messages)
     const firstSession = traceEvents(trace).find(event => event.event === 'new-session')
     const oldBridge = h.adapter.live.get('s1').bridge
     h.definitions.push({ name: 'extra', description: 'Extra', parameters: { type: 'object', properties: {} } })
-    const running = step(h.adapter, messages)
-    // The refork mints the fork's bridge, the bridge lists and parks its long poll, and only
-    // then does the change land: still before session/fork answers.
+    const running = wiringTurn(h, h.adapter, messages)
+    // The refork mints the fork's bridge, the bridge lists and opens its GET /mcp SSE stream,
+    // and only then does the change land: still before session/fork answers.
     await waitFor(() => (h.adapter.live.get('s1')?.bridge ?? oldBridge) !== oldBridge)
     const next = h.adapter.live.get('s1').bridge
-    await waitFor(() => next.waiters.size > 0)
+    await waitFor(() => (next.sseStreams?.size ?? 0) > 0 || next.waiters.size > 0)
     h.definitions.push({ name: 'late', description: 'Late', parameters: { type: 'object', properties: {} } })
     assert.equal(h.backchannel.refresh(next), true)
     assert.equal(traceEvents(trace).some(event => event.event === 'fork-answer'), false, 'the change landed before the fork answered')
@@ -1458,7 +1458,7 @@ test('probe (delivery 6): a fork whose bridge never lists fails the turn instead
   const h = dshHost({ trace, spec: { refresh: 'fork', bridgeReadyMs: 250 }, env: { FAKE_ACP_FORK_SKIP_MCP: '1' } })
   try {
     const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge bash' }] }]
-    await step(h.adapter, messages)
+    await wiringTurn(h, h.adapter, messages)
     h.definitions.push({ name: 'extra', description: 'Extra', parameters: { type: 'object', properties: {} } })
     const second = await step(h.adapter, messages)
     assert.equal(second.at(-1).reason.kind, 'error')
@@ -1483,7 +1483,7 @@ test('probe (delivery 6): the shell tool runs through the bridge, and a bridge t
     // The Session's preset registers a shell tool (`bash`); the agent calls it over the bridge.
     const served = dshHost({ trace: join(dir, 'served.ndjson') })
     try {
-      const chunks = await step(served.adapter, [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge bash' }] }])
+      const chunks = await wiringTurn(served, served.adapter, [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge bash' }] }])
       assert.equal(chunks.at(-1).reason.kind, 'stop')
       assert.match(textIn(chunks), /The bridge said: ran bash/)
       const listed = traceEvents(join(dir, 'served.ndjson')).find(event => event.event === 'mcp-list' && event.server === 'dsh')
@@ -1532,7 +1532,7 @@ test('the bridge offers the Session preset: standard normally, cordis in creator
     assert.deepEqual(offeredTools(creator.ctx, creator.agent).map(tool => tool.name), ['bash', 'write', 'cordis_inspect_query'])
     // The real bridge serves that set, and the creator-only tool runs through DSH.
     await step(standard.adapter, [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'plain' }] }])
-    const chunks = await step(creator.adapter, [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge cordis_inspect_query' }] }])
+    const chunks = await wiringTurn(creator, creator.adapter, [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge cordis_inspect_query' }] }])
     assert.equal(chunks.at(-1).reason.kind, 'stop')
     assert.match(textIn(chunks), /The bridge said: ran cordis_inspect_query/)
     assert.deepEqual(creator.executed, ['cordis_inspect_query'])
@@ -1550,7 +1550,7 @@ test('a fork that fails after the session moved revokes both credentials and end
   const h = dshHost({ env: { FAKE_ACP_FORK_FAIL: '1' }, spec: { refresh: 'fork' } })
   try {
     const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge bash' }] }]
-    const first = await step(h.adapter, messages)
+    const first = await wiringTurn(h, h.adapter, messages)
     assert.match(textIn(first), /turn 1/)
     // A changed tool set triggers the fork, which the agent refuses.
     h.definitions.push({ name: 'extra', description: 'Extra', parameters: { type: 'object', properties: {} } })
@@ -1560,7 +1560,7 @@ test('a fork that fails after the session moved revokes both credentials and end
     // No half state: the run is gone, every credential revoked, and the next turn starts clean.
     assert.equal(h.adapter.live.size, 0)
     assert.equal(h.backchannel.records.size, 0)
-    const third = await step(h.adapter, messages)
+    const third = await wiringTurn(h, h.adapter, messages)
     assert.match(textIn(third), /turn 1/)
     assert.equal(h.backchannel.records.size, 1)
   } finally {
@@ -1583,7 +1583,7 @@ test('a Session moving to an agent carries its transcript redacted, and each cro
       synthetic,
       { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge bash' }] },
     ]
-    const chunks = await step(h.adapter, messages)
+    const chunks = await wiringTurn(h, h.adapter, messages)
     const said = textIn(chunks)
     assert.match(said, /The chat so far, moved from DSH to Fake agent/)
     assert.match(said, /earlier answer \[secret:TOKEN\]/)
@@ -1650,12 +1650,57 @@ function bridgeWiring() {
   return { ctx, registered, asked, agent, session, emit: ctx.emit }
 }
 
+async function wiringTurn(w, adapter, messages, choice = {}) {
+  const tools = w.ctx.get('tools')
+  const approval = w.ctx.get('approval')
+  const conv = [...messages]
+  const all = []
+  for (let i = 0; i < 6; i += 1) {
+    const chunks = await step(adapter, conv, choice)
+    all.push(...chunks)
+    const content = chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block)
+    conv.push({ role: 'assistant', source: { kind: 'model', provider: choice.provider ?? 'acp-fake', model: 'default' }, content })
+    const calls = content.filter(block => block.type === 'tool-call')
+    if (calls.length === 0) return all
+    w.session.append('assistant/message', {
+      turn: 1,
+      step: 0,
+      stream: [],
+      message: createAssistantMessage({
+        content,
+        source: { kind: 'model', provider: choice.provider ?? 'acp-fake', model: 'default' },
+      }),
+    }, { surfaceOp: 'append' })
+    for (const call of calls) {
+      if (call.name === TOOL_NAME) {
+        const result = await adapter.tool.execute(JSON.parse(call.arguments), { agent: w.agent, callId: call.id, signal: new AbortController().signal })
+        conv.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: [{ type: 'text', text: result.text }] })
+      } else {
+        const decision = await approval.request({ toolName: call.name, callId: call.id, arguments: JSON.parse(call.arguments) })
+        const allowed = decision === 'allowed-once' || decision === 'allowed'
+        const exec = allowed
+          ? await tools.execute({ calls: [{ id: call.id, name: call.name, arguments: call.arguments }], agent: w.agent, signal: new AbortController().signal })
+          : { results: [{ callId: call.id, result: { content: [{ type: 'text', text: 'Refused' }], isError: true } }] }
+        const res = exec?.results?.[0]?.result ?? { content: [{ type: 'text', text: '' }], isError: false }
+        w.session.append('tool/call', { turn: 1, step: 0, callId: call.id, name: call.name, arguments: call.arguments })
+        w.session.append('tool/result', {
+          turn: 1,
+          step: 0,
+          message: createToolResultMessage({ callId: call.id, content: res.content, isError: res.isError === true }),
+        }, { surfaceOp: 'append' })
+        conv.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: res.content, isError: res.isError === true })
+      }
+    }
+  }
+  return all
+}
+
 test('the plugin wiring hands the bridge to a Session by default (dshTools unset)', async () => {
   const w = bridgeWiring()
   apply(w.ctx, { fakeAgent: FAKE, claude: false, codex: false })
   try {
     const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'bridge bash' }] }]
-    const chunks = await step(w.registered['acp-fake'], messages)
+    const chunks = await wiringTurn(w, w.registered['acp-fake'], messages)
     assert.match(textIn(chunks), /The bridge said: ran bash/)
     assert.equal(w.asked.length, 1)
     assert.equal(w.asked[0].toolName, 'bash')
@@ -1673,7 +1718,7 @@ test('the kill switch is live: false ends the bridge now, true brings it back', 
     const ask = text => [{
       role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }],
     }]
-    const first = await step(adapter, ask('bridge bash'))
+    const first = await wiringTurn(w, adapter, ask('bridge bash'))
     assert.match(textIn(first), /The bridge said: ran bash/)
     assert.equal(adapter.backchannel.records.size, 1)
     // False is the kill switch: the plugin ends the agent session and revokes its bridge when
@@ -1689,7 +1734,7 @@ test('the kill switch is live: false ends the bridge now, true brings it back', 
     // On again: the next turn gets the bridge back.
     on = true
     w.emit('loader/volatile-update')
-    const third = await step(adapter, ask('bridge bash'))
+    const third = await wiringTurn(w, adapter, ask('bridge bash'))
     assert.match(textIn(third), /The bridge said: ran bash/)
     assert.equal(adapter.backchannel.records.size, 1)
   } finally {

@@ -7,6 +7,12 @@ import { execFile } from 'node:child_process'
 import { delimiter, dirname, join, posix, win32 } from 'node:path'
 import { AGY_OFF_NAME } from './agy-off.js'
 import { batchSafe } from './batch-spawn.js'
+import {
+  findExecutable, launchCommand, refreshSearchDirs, searchDirs,
+  windowsBundledClis, withProbeEnv,
+} from './discover.js'
+import { DEFAULT_SCHEMA_BUDGET } from './mcp-schema.js'
+import { probeAntigravityQuota } from './quota.js'
 
 // Efforts as DSH lists them, from least to most.
 const efforts = (...ids) => Object.freeze({ efforts: Object.freeze(ids.map(id => Object.freeze({ id, name: id.charAt(0).toUpperCase() + id.slice(1) }))) })
@@ -235,6 +241,12 @@ export const AGENTS = Object.freeze({
     cliInstall: Object.freeze({ kind: 'manifest', id: 'agy', manual: true }),
     // `agy acp` (its help: "Start the Agent Client Protocol (ACP) stdio server").
     launch: Object.freeze({ kind: 'native', args: Object.freeze(['acp']) }),
+    // First-class agy properties (Phase 1): 13.5 KiB progressive MCP disclosure,
+    // `agy models` merge, `--add-dir` extra directories, `agy -p /usage --output-format json` quota probe.
+    mcpSchemaBudget: DEFAULT_SCHEMA_BUDGET,
+    modelsArgs: Object.freeze(['models']),
+    extraDirsFlag: '--add-dir',
+    quota: Object.freeze({ minVersion: '1.5.20', probe: probeAntigravityQuota }),
     // The Bot team's native-tools switch (#1564), by launch args as omp's: OFF adds our own main
     // agent with no tools (`--agent`, "Agent for the ACP session") and our own settings folder
     // denying every tool action (`--cli_dir_name`, "Subdirectory under app_data_dir for CLI
@@ -433,7 +445,17 @@ export function launchOf(spec, cli, { store, node = { command: process.execPath,
   if (isNative(spec)) {
     // An agent with its own home: the home is in the key, so a catalog kept from another home
     // (or from before a Reset) never answers that it is signed in (catalog.js signedIn).
-    return { command: cli, args: [...spec.launch.args], env: { ...cliEnv, PATH: [dirname(cli), env.PATH].filter(Boolean).join(delimiter) }, ready: true, key: `native ${stamp(cli)}${cliEnv.HOME ? ` ${cliEnv.HOME}` : ''}` }
+    return {
+      command: cli,
+      args: [...spec.launch.args],
+      env: {
+        ...(spec.env && typeof spec.env === 'object' ? spec.env : {}),
+        ...cliEnv,
+        PATH: [dirname(cli), env.PATH].filter(Boolean).join(delimiter),
+      },
+      ready: true,
+      key: `native ${stamp(cli)}${cliEnv.HOME ? ` ${cliEnv.HOME}` : ''}`,
+    }
   }
   const bin = store?.binOf(spec.adapter, spec.bin)
   if (bin === undefined) return { ready: false }
@@ -487,15 +509,22 @@ export const isExecutable = (path) => {
   }
 }
 
-/** The first executable named `name` on the search path, or undefined. */
-export function findCommand(name, { env = process.env, home = homedir() } = {}) {
-  const names = process.platform === 'win32' ? [`${name}.exe`, `${name}.cmd`, name] : [name]
-  for (const dir of searchPath(env, home)) {
+/** The first executable named `name` on the search path (or Windows Desktop bundle), or undefined. */
+export function findCommand(name, { env = process.env, home = homedir(), platform = process.platform } = {}) {
+  if (typeof name === 'string' && (name.includes('/') || name.includes('\\'))) {
+    const path = name.startsWith('~') ? join(home, name.slice(1)) : name
+    return isExecutable(path) ? path : undefined
+  }
+  const pathJoin = platform === 'win32' ? win32.join : join
+  const names = platform === 'win32' ? [`${name}.exe`, `${name}.cmd`, `${name}.bat`, name] : [name]
+  const dirs = [...new Set([...searchPath(env, home, platform), ...searchDirs(env, home, platform)])]
+  for (const dir of dirs) {
     for (const file of names) {
-      const path = join(dir, file)
+      const path = pathJoin(dir, file)
       if (isExecutable(path)) return path
     }
   }
+  if (platform === 'win32') return findExecutable(name, { platform, env })
   return undefined
 }
 
@@ -503,36 +532,40 @@ export const SIGN_IN_TIMEOUT_MS = 8000
 
 /**
  * Whether the person is signed in to `spec`'s CLI, as the CLI itself says: true, false, or
- * undefined when it cannot tell (an old CLI, a timeout). Runs no agent turn. The CLI's own
- * folder leads PATH, so a CLI that is a Node script finds the Node it was installed with.
- * `onUnknown` is told why a check that ran could not tell (#971): `timeout` when Node ended the
- * CLI at SIGN_IN_TIMEOUT_MS (however the CLI then exited), `unreadable` when it could not be
- * run or its answer was not one this reads. It is not called when there was nothing to check
- * (no CLI, no status command). The answer itself is what it always was.
+ * undefined when it cannot tell (an old CLI, a timeout). Runs no agent turn.
  */
-export function signedInOf(spec, cli, { env = process.env, run = execFile, onUnknown } = {}) {
+export function signedInOf(spec, cli, { env = process.env, run = execFile, onUnknown, platform = process.platform } = {}) {
   if (spec.signIn === undefined || cli === undefined) return Promise.resolve(undefined)
   return new Promise((resolve) => {
     const done = (answer, why) => {
       if (answer === undefined) try { onUnknown?.(why) } catch {}
       resolve(answer)
     }
-    // The process as `run` hands it back: Node marks the one it ended (`killed`).
     let child
     try {
-      // A CLI npm installed on Windows is a batch file (codex.cmd): through cmd.exe (batch-spawn.js).
-      // DISABLE_UPDATES, as for --version (clis.js): a status check never updates the CLI itself.
-      child = run(...batchSafe(cli, spec.signIn.args, {
-        env: { ...env, PATH: [dirname(cli), env.PATH].filter(Boolean).join(delimiter),
-          NO_COLOR: '1', DISABLE_UPDATES: '1' },
+      const probeEnvVars = withProbeEnv({
+        ...env,
+        PATH: [dirname(cli), env.PATH].filter(Boolean).join(delimiter),
+        NO_COLOR: '1',
+        DISABLE_UPDATES: '1',
+      })
+      const baseOptions = {
+        env: probeEnvVars,
         cwd: env.AUTOMAGIK_BOT_CLI_HOME,
-        timeout: SIGN_IN_TIMEOUT_MS, maxBuffer: 1 << 20, windowsHide: true,
-      }), (error, stdout) => {
+        timeout: SIGN_IN_TIMEOUT_MS,
+        maxBuffer: 1 << 20,
+        windowsHide: true,
+      }
+      const launch = platform === 'win32'
+        ? launchCommand(cli, spec.signIn.args, { platform })
+        : undefined
+      const invocation = launch === undefined
+        ? [cli, spec.signIn.args, baseOptions]
+        : launch.options?.windowsVerbatimArguments
+          ? batchSafe(cli, spec.signIn.args, baseOptions, platform)
+          : [launch.file, launch.args, baseOptions]
+      child = run(...invocation, (error, stdout) => {
         const code = error ? (typeof error.code === 'number' ? error.code : undefined) : 0
-        // Node ends a CLI still running at the timeout and says so (`killed`): on the error
-        // when the CLI died of the signal or exited with a code of its own, and on the process
-        // alone when the CLI caught the signal and exited 0. It also ends one that wrote too
-        // much, which is not a timeout.
         const ended = error ? error.killed === true && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' : child?.killed === true
         const why = ended ? 'timeout' : 'unreadable'
         if (error && code === undefined) return done(undefined, why)
@@ -545,3 +578,114 @@ export function signedInOf(spec, cli, { env = process.env, run = execFile, onUnk
     }
   })
 }
+
+const QODER_CN_COMMANDS = Object.freeze(['qoderclicn', 'qodercn', 'qoder-cn'])
+
+function nativeSpec({ id, name, cli, commands, args = ['acp'], signIn, env, mcpSchemaBudget, modelsArgs, extraDirsFlag, quota, modes, installUrl }) {
+  return Object.freeze({
+    id: `acp-${id}`,
+    key: id,
+    name: `${name} (ACP)`,
+    defaultName: name,
+    fallback: Object.freeze([Object.freeze({ id: 'default', name })]),
+    cli,
+    ...(commands ? { commands: Object.freeze(commands) } : {}),
+    launch: Object.freeze({ kind: 'native', args: Object.freeze(args) }),
+    ...(signIn ? { signInHint: signIn } : {}),
+    ...(env ? { env: Object.freeze(env) } : {}),
+    ...(mcpSchemaBudget !== undefined ? { mcpSchemaBudget } : {}),
+    ...(modelsArgs ? { modelsArgs: Object.freeze(modelsArgs) } : {}),
+    ...(extraDirsFlag ? { extraDirsFlag } : {}),
+    ...(quota ? { quota } : {}),
+    ...(modes ? { modes } : {}),
+    ...(installUrl ? { installUrl } : {}),
+    modeFor: () => ['default'],
+  })
+}
+
+/**
+ * Declarative registry of native ACP CLIs supported alongside custom ACP agent definitions.
+ */
+export const NATIVE_ACP_CLIS = Object.freeze({
+  'acp-devin-cli': nativeSpec({ id: 'devin-cli', name: 'Devin CLI', cli: 'devin', args: ['acp'], signIn: 'devin auth login' }),
+  'acp-cursor-cli': nativeSpec({ id: 'cursor-cli', name: 'Cursor CLI', cli: 'cursor-agent', args: ['acp'], signIn: 'cursor-agent login' }),
+  'acp-copilot-cli': nativeSpec({ id: 'copilot-cli', name: 'GitHub Copilot', cli: 'copilot', args: ['--acp'], signIn: 'copilot' }),
+  'acp-gemini-cli': nativeSpec({ id: 'gemini-cli', name: 'Gemini CLI', cli: 'gemini', args: ['--acp'], signIn: 'gemini' }),
+  'acp-antigravity': AGENTS['acp-antigravity'],
+  'acp-hermes': AGENTS['acp-hermes'],
+  'acp-omp': AGENTS['acp-omp'],
+  'acp-opencode': nativeSpec({ id: 'opencode', name: 'OpenCode', cli: 'opencode', args: ['acp'], signIn: 'opencode auth login' }),
+  'acp-cline': nativeSpec({ id: 'cline', name: 'Cline', cli: 'cline', args: ['--acp'], signIn: 'cline auth', env: { CLINE_SESSION_BACKEND_MODE: 'local' } }),
+  'acp-kilo': nativeSpec({ id: 'kilo', name: 'Kilo CLI', cli: 'kilo', commands: ['kilo', 'kilocode'], args: ['acp'], signIn: 'kilo auth' }),
+  'acp-goose': nativeSpec({ id: 'goose', name: 'Goose', cli: 'goose', args: ['acp'], signIn: 'goose configure' }),
+  'acp-grok-cli': nativeSpec({ id: 'grok-cli', name: 'Grok CLI', cli: 'grok', args: ['agent', 'stdio'], signIn: 'grok' }),
+  'acp-kimi-cli': nativeSpec({ id: 'kimi-cli', name: 'Kimi CLI', cli: 'kimi', args: ['acp'], signIn: 'kimi login' }),
+  'acp-qwen-code': nativeSpec({ id: 'qwen-code', name: 'Qwen Code', cli: 'qwen', args: ['--acp'], signIn: 'qwen' }),
+  'acp-codebuddy': nativeSpec({ id: 'codebuddy', name: 'CodeBuddy Code', cli: 'codebuddy', commands: ['codebuddy', 'codebuddy-code'], args: ['--acp'], signIn: 'codebuddy' }),
+  'acp-qoder': nativeSpec({ id: 'qoder', name: 'Qoder CLI', cli: 'qodercli', commands: ['qodercli', 'qoder', ...QODER_CN_COMMANDS], args: ['--acp'], signIn: 'qodercli' }),
+  'acp-minimax-code': nativeSpec({ id: 'minimax-code', name: 'MiniMax Code', cli: 'mcode', args: ['acp'], signIn: 'mcode' }),
+  'acp-glm-cli': nativeSpec({ id: 'glm-cli', name: 'GLM Agent', cli: 'glm-acp-agent', args: [], signIn: 'glm-acp-agent --setup' }),
+  'acp-kiro-cli': nativeSpec({ id: 'kiro-cli', name: 'Kiro CLI', cli: 'kiro-cli', args: ['acp'], signIn: 'kiro-cli login' }),
+  'acp-factory-droid': nativeSpec({ id: 'factory-droid', name: 'Factory Droid', cli: 'droid', args: ['exec', '--output-format', 'acp-daemon'], signIn: 'droid' }),
+  'acp-auggie': nativeSpec({ id: 'auggie', name: 'Auggie CLI', cli: 'auggie', args: ['--acp'], signIn: 'auggie login' }),
+  'acp-mistral-vibe': nativeSpec({ id: 'mistral-vibe', name: 'Mistral Vibe', cli: 'vibe-acp', args: [], signIn: 'vibe' }),
+  'acp-junie': nativeSpec({ id: 'junie', name: 'Junie', cli: 'junie', args: ['--acp=true'], signIn: 'junie' }),
+  'acp-iflow': nativeSpec({ id: 'iflow', name: 'iFlow CLI', cli: 'iflow', args: ['--experimental-acp'], signIn: 'iflow' }),
+})
+
+export const CUSTOM_ACP_PREFIX = 'acp-custom-'
+export const customAcpRoute = id => `${CUSTOM_ACP_PREFIX}${id}`
+const CUSTOM_ACP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i
+
+export function validateCustomAcp({ id, name, command, args }) {
+  const cleanId = id === undefined ? undefined : String(id).trim()
+  if (cleanId !== undefined && !CUSTOM_ACP_ID_RE.test(cleanId)) {
+    throw new Error('ID must be 1-64 alphanumeric, dot, underscore, or hyphen characters')
+  }
+  const clean = {
+    ...(cleanId !== undefined ? { id: cleanId } : {}),
+    name: String(name ?? '').trim().slice(0, 40),
+    command: String(command ?? '').trim(),
+    args: (Array.isArray(args) ? args : String(args ?? '').split(' ')).map(arg => String(arg).trim()).filter(Boolean),
+  }
+  if (clean.name === '') throw new Error('Name is required')
+  if (clean.command === '' || /[\s]/.test(clean.command) || !(clean.command.startsWith('/') || clean.command.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(clean.command) || /^[\w.-]+$/.test(clean.command))) {
+    throw new Error('Command must be a program name, an absolute path, or a ~/path')
+  }
+  if (clean.args.some(arg => arg.includes('\0') || /[\r\n]/.test(arg))) throw new Error('Arguments must not contain newlines')
+  return clean
+}
+
+export function nativeAcpAgentSpec(route, custom = []) {
+  if (AGENTS[route] !== undefined) return AGENTS[route]
+  if (NATIVE_ACP_CLIS[route] !== undefined) return NATIVE_ACP_CLIS[route]
+  if (typeof route === 'string' && route.startsWith(CUSTOM_ACP_PREFIX)) {
+    const id = route.slice(CUSTOM_ACP_PREFIX.length)
+    if (!CUSTOM_ACP_ID_RE.test(id)) return undefined
+    const entry = (Array.isArray(custom) ? custom : []).find(item => typeof item?.id === 'string' && item.id.trim() === id)
+    if (entry !== undefined) {
+      try {
+        const clean = validateCustomAcp({ ...entry, id })
+        return nativeSpec({
+          id: `custom-${clean.id}`,
+          name: clean.name,
+          cli: clean.command,
+          args: clean.args,
+        })
+      } catch {
+        return undefined
+      }
+    }
+  }
+  return undefined
+}
+
+export function findNativeAcpCommand(spec, find = findCommand) {
+  for (const command of spec?.commands ?? [spec?.cli].filter(Boolean)) {
+    const path = find(command)
+    if (path !== undefined) return path
+  }
+  return undefined
+}
+
+export { findExecutable, launchCommand, refreshSearchDirs, windowsBundledClis, withProbeEnv }

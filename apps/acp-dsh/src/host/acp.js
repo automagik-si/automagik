@@ -10,6 +10,7 @@ import { Readable, Writable } from 'node:stream'
 // update it does not know, and the whole notification with it).
 import { PROTOCOL_VERSION, client, methods, ndJsonStream } from '@agentclientprotocol/sdk/unstable'
 import { batchSafe } from './batch-spawn.js'
+import { launchCommand, probeEnv, runProbeCommand } from './discover.js'
 import { HOME_ENV, releaseRun, trackRun } from './cli-homes.js'
 import { agyBridgeName, BRIDGE_NAME, HISTORY_TOOL_NAME, isBridgeName, mcpName, ompBridgeName } from './names.js'
 import { processBirth } from './process-identity.js'
@@ -283,9 +284,30 @@ export class AgentRun {
     // between prompts (commands right after session/new) waits for the next one.
     this.sessionRows = new SessionRows()
     this.rows = new Map()
+    this.availableCommands = []
+    this.nextConfigSeq = 0
+    this.configWholeGen = 0
+    this.configCatGens = new Map()
+    this.configThoughtModelGens = new Map()
     this.context = undefined
     this.prompts = 0
     this.runId = randomUUID()
+  }
+
+  captureConfigOrder() {
+    const startWhole = this.configWholeGen
+    const startCats = new Map(this.configCatGens)
+    const startThoughts = new Map(this.configThoughtModelGens)
+    const startModel = optionOf(this.options, 'model')?.currentValue
+    return () => {
+      const currentModel = optionOf(this.options, 'model')?.currentValue
+      return {
+        wholeStale: this.configWholeGen > startWhole,
+        isCategoryStale: category => (this.configCatGens.get(category) ?? 0) > (startCats.get(category) ?? 0),
+        modelChangedSinceSend: currentModel !== startModel,
+        isThoughtStaleForModel: model => (this.configThoughtModelGens.get(model ?? '') ?? 0) > (startThoughts.get(model ?? '') ?? 0),
+      }
+    }
   }
 
   /**
@@ -295,16 +317,25 @@ export class AgentRun {
    */
   async start({ signal, initializeOnly = false } = {}) {
     trackRun(this)
-    const { command, args = [], env, cwd, mcpServers = [], sessionMeta } = this.spec
-    // Its own process group, where the platform has them: what the agent starts (the CLI behind
-    // an adapter, the command behind a tool call) is ended with it, as one group (`endTree`).
-    // Through batchSafe: a native agent's CLI can be a Windows batch file (hermes.cmd), which
-    // Node refuses to spawn without a shell.
-    const child = spawn(...batchSafe(command, args, {
+    const { command, args = [], env, cwd, mcpServers = [], sessionMeta, extraDirs = [], extraDirsFlag } = this.spec
+    const extraDirArgs = Array.isArray(extraDirs) && extraDirs.length > 0 && typeof extraDirsFlag === 'string' && extraDirsFlag !== ''
+      ? extraDirs.flatMap(dir => [extraDirsFlag, dir])
+      : []
+    const spawnArgs = [...args, ...extraDirArgs]
+    const spawnOpts = {
       cwd, env: env?.[HOME_ENV] ? env : { ...process.env, ...env },
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       detached: process.platform !== 'win32',
-    }))
+    }
+    const launch = process.platform === 'win32'
+      ? launchCommand(command, spawnArgs, { platform: process.platform })
+      : undefined
+    const [spawnFile, resolvedArgs, resolvedOpts] = launch === undefined
+      ? [command, spawnArgs, spawnOpts]
+      : launch.options?.windowsVerbatimArguments
+        ? batchSafe(command, spawnArgs, spawnOpts)
+        : [launch.file, launch.args, spawnOpts]
+    const child = spawn(spawnFile, resolvedArgs, resolvedOpts)
     this.child = child
     this.grouped = process.platform !== 'win32'
     if (supportsTree(process.platform)) this.birth = processBirth(child.pid)
@@ -387,17 +418,25 @@ export class AgentRun {
         this.sessionPreamble = this.identityPreamble = identity
       }
       this.spec.onIdentity?.(this.identityDelivery)
-      const reattached = await this.reattach({ cwd, mcpServers })
+      const resolvedServers = serversFor(this.init, mcpServers)
+      const reattached = await this.reattach({ cwd, mcpServers: resolvedServers })
       if (reattached === undefined) {
+        const readOrder = this.captureConfigOrder()
+        const configSeq = ++this.nextConfigSeq
         const session = await this.conn.newSession({
           cwd,
-          mcpServers,
+          mcpServers: resolvedServers,
           ...(sessionMeta === undefined ? {} : { _meta: sessionMeta }),
           ...(this.systemPrompt === undefined ? {} : { systemPrompt: this.systemPrompt }),
         })
         this.sessionId = session.sessionId
+        this.modelProof = undefined
         this.modes = session.modes
-        this.takeOptions(session.configOptions ?? [], session.models)
+        const order = readOrder()
+        const rawConfig = session.configOptions ?? []
+        const applied = rawConfig.length > 0 ? applyReplyConfig(this.options, rawConfig, order) : undefined
+        const effectiveConfig = applied !== undefined ? applied.sessionConfig : rawConfig
+        this.takeOptions(effectiveConfig, session.models, undefined, { configSeq, configStale: order.wholeStale, mergedReply: true })
         // The model the agent started on: DSH's `default` model goes back to it.
         this.startModel = optionOf(this.options, 'model')?.currentValue
       } else {
@@ -504,8 +543,9 @@ export class AgentRun {
   async fork({ cwd, mcpServers }) {
     if (typeof this.conn.forkSession !== 'function') throw new Error('it cannot fork its session')
     const source = this.sessionId
+    const resolvedServers = serversFor(this.init, mcpServers)
     const answer = await this.held(() => this.conn.forkSession({
-      sessionId: source, cwd, mcpServers,
+      sessionId: source, cwd, mcpServers: resolvedServers,
       ...(this.systemPrompt === undefined ? {} : { systemPrompt: this.systemPrompt }),
     }))
     this.sessionId = answer.sessionId
@@ -525,8 +565,9 @@ export class AgentRun {
   async renew({ cwd, mcpServers }) {
     const source = this.sessionId
     const { sessionMeta } = this.spec
+    const resolvedServers = serversFor(this.init, mcpServers)
     const answer = await this.held(() => this.conn.newSession({
-      cwd, mcpServers,
+      cwd, mcpServers: resolvedServers,
       ...(sessionMeta === undefined ? {} : { _meta: sessionMeta }),
       ...(this.systemPrompt === undefined ? {} : { systemPrompt: this.systemPrompt }),
     }))
@@ -781,14 +822,25 @@ export class AgentRun {
     this.forceMode = false
   }
 
-  takeOptions(options, models, fallback) {
-    const option = optionOf(options, 'model')
+  takeOptions(options, models, fallback, { configSeq, configStale = false, mergedReply = false } = {}) {
+    if (configStale) return
+    if (!mergedReply && configSeq !== undefined && this.lastAppliedConfigSeq !== undefined && configSeq < this.lastAppliedConfigSeq) {
+      return
+    }
+    if (configSeq !== undefined) {
+      this.lastAppliedConfigSeq = Math.max(this.lastAppliedConfigSeq ?? 0, configSeq)
+    }
+    const incoming = Array.isArray(options) ? options : []
+    const nextOptions = incoming.length > 0 && Array.isArray(this.options) && !isCompleteConfigSnapshot(incoming)
+      ? mergeConfigOptions(this.options, incoming, { complete: false })
+      : incoming
+    const option = optionOf(nextOptions, 'model')
     const reported = option ?? optionOf(withModels([], models), 'model')
     // The legacy session model list can be separate from an effort option update.
     if (reported || models !== undefined || !fallback || this.reportedModel?.id !== MODEL_STATE) {
       this.reportedModel = reported
     }
-    this.options = withModels(options, models ?? fallback)
+    this.options = withModels(nextOptions, models ?? fallback)
     if (this.modelProof && !this.confirmsModel(this.modelProof)) this.modelProof = undefined
   }
 
@@ -856,13 +908,49 @@ export class AgentRun {
       }
       return
     }
+    const readOrder = this.captureConfigOrder()
+    const configSeq = ++this.nextConfigSeq
     const answer = await this.held(() => this.conn.setSessionConfigOption({ sessionId: this.sessionId, configId: option.id, value }), { signal, what: `taking its ${category}` })
     // The answer is the whole set: a new model may bring other efforts.
     if (Array.isArray(answer?.configOptions) || answer?.models) {
-      this.takeOptions(answer.configOptions ?? [], answer.models, modelStateOf(this.options))
+      const order = readOrder()
+      const rawConfig = answer.configOptions ?? []
+      const applied = rawConfig.length > 0 ? applyReplyConfig(this.options, rawConfig, order) : undefined
+      const effectiveConfig = applied !== undefined ? applied.sessionConfig : rawConfig
+      this.takeOptions(effectiveConfig, answer.models, modelStateOf(this.options), { configSeq, configStale: order.wholeStale, mergedReply: true })
     } else if (category !== 'model' || !this.reportedModel) {
       this.options = this.options.map(other => (other.id === option.id ? { ...other, currentValue: value } : other))
     }
+  }
+
+  /**
+   * Compact conversation history on the live ACP session when supported (`/compact` slash command
+   * or `agy conversations compact <sessionId>`). Returns `true` if compaction started/succeeded.
+   */
+  async compact(signal) {
+    if (!this.alive || this.sessionId === undefined || this.busy) return false
+    if (this.availableCommands.includes('compact')) {
+      try {
+        await this.held(() => this.conn.prompt({ sessionId: this.sessionId, prompt: [{ type: 'text', text: '/compact' }] }), { signal, what: 'compacting conversation' })
+        return true
+      } catch {
+        return false
+      }
+    }
+    if (this.spec.provider === 'acp-antigravity' || /(?:^|[/\\])agy(?:\.(?:exe|cmd|bat))?$/i.test(String(this.spec.command ?? ''))) {
+      const args = ['conversations', 'compact', this.sessionId]
+      const launch = process.platform === 'win32'
+        ? launchCommand(this.spec.command, args, { platform: process.platform })
+        : { file: this.spec.command, args }
+      const result = await runProbeCommand(launch.file, launch.args, {
+        signal,
+        env: probeEnv(this.spec.env),
+        cwd: this.spec.cwd,
+        spawnOptions: launch.options,
+      })
+      return result.ok
+    }
+    return false
   }
 
   async cancel() {
@@ -1096,7 +1184,19 @@ export class AgentRun {
       }
       case 'config_option_update':
         if (typeof sessionId === 'string' && sessionId === this.sessionId && (Array.isArray(update.configOptions) || update.models)) {
-          this.takeOptions(update.configOptions ?? [], update.models, modelStateOf(this.options))
+          const incoming = update.configOptions ?? []
+          const complete = isCompleteConfigSnapshot(incoming)
+          const seq = ++this.nextConfigSeq
+          if (complete) this.configWholeGen = seq
+          for (const opt of incoming) {
+            const cat = configOptionKey(opt)
+            if (cat !== undefined) this.configCatGens.set(cat, seq)
+            if (cat === 'thought_level') {
+              const model = currentModelOf(incoming) ?? optionOf(this.options, 'model')?.currentValue ?? ''
+              this.configThoughtModelGens.set(model, seq)
+            }
+          }
+          this.takeOptions(incoming, update.models, modelStateOf(this.options), { configSeq: seq })
         }
         break
       case 'current_mode_update':
@@ -1125,6 +1225,10 @@ export class AgentRun {
       case 'session_message':
       case 'session_message_chunk':
       case 'available_commands_update':
+        if (typeof sessionId === 'string' && sessionId === this.sessionId && Array.isArray(update.availableCommands)) {
+          this.availableCommands = update.availableCommands.map(cmd => cmd?.name).filter(Boolean)
+        }
+        // fallthrough to record session row
       case 'prompt_suggestions_update':
       case 'subagent_update': {
         if (typeof sessionId !== 'string' || sessionId !== this.sessionId) break
@@ -1256,10 +1360,26 @@ export class AgentRun {
     }
     const name = structuredNameOf(update)
     if (name !== undefined) tool.structuredName = name
-    if (typeof update?.rawInput?.server === 'string') tool.mcpServer = update.rawInput.server
-    if (update?._meta?.is_mcp_tool_call === true) tool.mcp = true
-    if (tool.structuredName !== undefined && tool.structuredName.startsWith('mcp__')) tool.mcp = true
-    if (isBridgeName(tool.structuredName)) tool.bridge = true
+    const rawServer = typeof update?.rawInput?.server === 'string'
+      ? update.rawInput.server
+      : typeof update?.rawInput?.serverName === 'string'
+        ? update.rawInput.serverName
+        : undefined
+    const server = this.spec.agyServer ?? BRIDGE_NAME
+    if (update?._meta?.is_mcp_tool_call === true) {
+      tool.mcp = true
+      if (rawServer !== undefined) tool.mcpServer = rawServer
+    }
+    if (tool.structuredName !== undefined && (tool.structuredName.startsWith('mcp__')
+      || (this.spec.provider === 'acp-antigravity' && tool.structuredName.startsWith(`mcp_${server}_`)))) {
+      tool.mcp = true
+    }
+    const rawMismatch = rawServer !== undefined && rawServer !== server
+    if (!rawMismatch && isBridgeName(tool.structuredName, { server, mcpServer: tool.mcpServer, provider: this.spec.provider })) {
+      tool.bridge = true
+    } else {
+      delete tool.bridge
+    }
     if (tool.noted !== true && (tool.structuredName !== undefined || tool.mcp === true)) {
       tool.noted = true
       try {
@@ -1473,6 +1593,21 @@ export class AgentRun {
     if (identity !== 'conflict' && params._meta?.is_mcp_tool_approval === true) {
       tool.mcp = true
       if (typeof params.toolCall?.rawInput?.serverName === 'string') tool.mcpServer = params.toolCall.rawInput.serverName
+      else if (typeof params.toolCall?.rawInput?.server === 'string') tool.mcpServer = params.toolCall.rawInput.server
+    }
+    const permServer = this.spec.agyServer ?? BRIDGE_NAME
+    const permRawServer = typeof params.toolCall?.rawInput?.server === 'string'
+      ? params.toolCall.rawInput.server
+      : typeof params.toolCall?.rawInput?.serverName === 'string'
+        ? params.toolCall.rawInput.serverName
+        : undefined
+    if (tool.bridge === true && (
+      (permRawServer !== undefined && permRawServer !== permServer)
+      || !isBridgeName(tool.structuredName, {
+        server: permServer, mcpServer: tool.mcpServer, provider: this.spec.provider,
+      })
+    )) {
+      delete tool.bridge
     }
     if (this.refuseUnavailableSkill(tool)) return Promise.resolve(refusal('rejected', params.options ?? []))
     if (tool.retired !== true) {
@@ -1633,3 +1768,157 @@ export const optionOf = (options, category) => (options ?? []).find(option => op
 export const valuesOf = option => (option?.options ?? []).flatMap(entry => (Array.isArray(entry?.options) ? entry.options : [entry])).filter(entry => typeof entry?.value === 'string')
 
 export const isTerminal = tool => TERMINAL.has(tool.status) || tool.ended === true
+
+/**
+ * Format MCP server specs for `session/new` / `session/load` / `session/fork`.
+ * Phase 1 routes all bridged MCP traffic through stdio (`bridge.js` -> `/mcp`) so
+ * `x-dsh-bridge-attachment` and process-scoped bearer credentials stay intact.
+ */
+export function serversFor(_init, mcpServers = []) {
+  return (Array.isArray(mcpServers) ? mcpServers : []).map((server) => {
+    const { httpUrl: _httpUrl, headers: _headers, ...stdio } = server ?? {}
+    return stdio
+  })
+}
+
+const configOptionKey = (option) => {
+  if (typeof option?.category === 'string' && option.category !== '') return option.category
+  if (option?.id === 'model' || option?.id === 'thought_level' || option?.id === 'mode' || option?.id === 'speed') return option.id
+  return undefined
+}
+const isCompleteConfigSnapshot = options => Array.isArray(options) && options.some(o => configOptionKey(o) === 'model')
+const currentModelOf = options => options?.find(o => configOptionKey(o) === 'model')?.currentValue
+
+/** Merge partial `config_option_update` notifications into previous session configOptions. */
+export function mergeConfigOptions(previous, incoming, { complete = isCompleteConfigSnapshot(incoming) } = {}) {
+  if (!Array.isArray(incoming) || incoming.length === 0) return previous
+  if (complete || !Array.isArray(previous) || previous.length === 0) return incoming
+  const replacements = new Map()
+  const anonymous = []
+  for (const option of incoming) {
+    const key = configOptionKey(option)
+    if (key === undefined) anonymous.push(option)
+    else replacements.set(key, option)
+  }
+  const prevModel = currentModelOf(previous)
+  const incomingModel = currentModelOf(incoming)
+  const dropPriorThought = incomingModel !== undefined && prevModel !== undefined && incomingModel !== prevModel && !replacements.has('thought_level')
+  const seen = new Set()
+  const merged = []
+  for (const option of previous) {
+    const key = configOptionKey(option)
+    if (dropPriorThought && key === 'thought_level') continue
+    if (key !== undefined && replacements.has(key)) {
+      if (!seen.has(key)) {
+        seen.add(key)
+        merged.push(replacements.get(key))
+      }
+    } else {
+      merged.push(option)
+    }
+  }
+  for (const [key, option] of replacements) {
+    if (!seen.has(key)) merged.push(option)
+  }
+  return [...merged, ...anonymous]
+}
+
+/** Merge reply configOptions while protecting against stale replies superseded by newer notifications. */
+export function applyReplyConfig(current, replyOptions, { wholeStale = false, isCategoryStale, modelChangedSinceSend = false, isThoughtStaleForModel } = {}) {
+  if (!Array.isArray(replyOptions) || replyOptions.length === 0) {
+    return { sessionConfig: current, replyConfig: replyOptions, rememberConfig: replyOptions, anyCategoryStale: false }
+  }
+  if (wholeStale) {
+    return { sessionConfig: current, replyConfig: Array.isArray(current) ? current : replyOptions, rememberConfig: replyOptions, anyCategoryStale: true }
+  }
+  const complete = isCompleteConfigSnapshot(replyOptions)
+  const currentModel = currentModelOf(current)
+  const replyModel = currentModelOf(replyOptions)
+  const modelStale = isCategoryStale?.('model') === true
+  const replyChangesModel = !modelStale && replyModel !== undefined && currentModel !== undefined && replyModel !== currentModel
+  const isOptionStale = (key) => {
+    if (key === undefined) return false
+    if (key === 'thought_level') {
+      if (replyChangesModel) return false
+      if (replyModel !== undefined) {
+        if (modelStale && currentModel !== undefined && replyModel !== currentModel) return true
+        if (isThoughtStaleForModel !== undefined) return isThoughtStaleForModel(replyModel) === true
+        return isCategoryStale?.('thought_level') === true
+      }
+      return isCategoryStale?.('thought_level') === true || modelChangedSinceSend === true
+    }
+    return isCategoryStale?.(key) === true
+  }
+  const fresh = []
+  const staleKeys = new Set()
+  for (const option of replyOptions) {
+    const key = configOptionKey(option)
+    if (isOptionStale(key)) staleKeys.add(key)
+    else fresh.push(option)
+  }
+  if (complete) {
+    const keptStale = []
+    for (const option of (Array.isArray(current) ? current : [])) {
+      const key = configOptionKey(option)
+      if (key !== undefined && isOptionStale(key)) keptStale.push(option)
+    }
+    if (keptStale.length === 0 && staleKeys.size === 0) {
+      return { sessionConfig: replyOptions, replyConfig: replyOptions, rememberConfig: replyOptions, anyCategoryStale: false }
+    }
+    const combined = [...fresh, ...keptStale]
+    const modelMismatched = modelStale && (replyModel === undefined || replyModel !== currentModel)
+    const rememberConfig = modelMismatched ? fresh : combined
+    return { sessionConfig: combined, replyConfig: combined, rememberConfig, anyCategoryStale: true }
+  }
+  const sessionConfig = fresh.length > 0 ? mergeConfigOptions(current, fresh, { complete: false }) : current
+  if (staleKeys.size === 0) {
+    return { sessionConfig, replyConfig: replyOptions, rememberConfig: replyOptions, anyCategoryStale: false }
+  }
+  const currentByKey = new Map()
+  for (const option of (Array.isArray(current) ? current : [])) {
+    const key = configOptionKey(option)
+    if (key !== undefined) currentByKey.set(key, option)
+  }
+  const replyConfig = [...fresh]
+  for (const key of staleKeys) {
+    const live = currentByKey.get(key)
+    if (live !== undefined) replyConfig.push(live)
+  }
+  const modelMismatched = modelStale && (replyModel === undefined || replyModel !== currentModel)
+  const rememberConfig = modelMismatched ? fresh : replyConfig
+  return { sessionConfig, replyConfig, rememberConfig, anyCategoryStale: true }
+}
+
+/**
+ * Parse plain model listing command output (`agy models` style).
+ */
+export function parseModelListing(stdout) {
+  const entries = []
+  const seen = new Set()
+  for (const raw of String(stdout ?? '').split(/\r?\n/u)) {
+    // eslint-disable-next-line no-control-regex
+    const trimmed = raw.replace(/\x1b\[[0-9;]*m/gu, '').trim()
+    if (trimmed === '') continue
+    const match = /^(\S+)(?:[\t ]{2,}|\t)(.+)$/u.exec(trimmed) ?? /^(\S+)$/u.exec(trimmed)
+    if (match === null) continue
+    const id = match[1]
+    if (!/^[\w][\w./-]*$/u.test(id) || !/[\d._-]/u.test(id) || seen.has(id)) continue
+    seen.add(id)
+    entries.push({ modelId: id, name: (match[2] ?? '').trim() || id })
+  }
+  return entries
+}
+
+/** Merge plain `agy models` listing entries into ACP `readCatalog` state. */
+export function mergeModelEvidence(models, listingEntries = []) {
+  if (!Array.isArray(listingEntries) || listingEntries.length === 0) return models
+  const out = [...models]
+  const seen = new Set(out.map(entry => entry.id))
+  for (const entry of listingEntries) {
+    const id = String(entry?.modelId ?? entry?.id ?? '')
+    if (id === '' || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, name: entry.name || id, probed: true })
+  }
+  return out
+}

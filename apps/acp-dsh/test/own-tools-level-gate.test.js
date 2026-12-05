@@ -160,7 +160,7 @@ async function world(t, { level: startLevel = FULL, modes, modeFor, bridge = fal
       try {
         const batch = await ctx.tools.execute({ calls: [{ id: block.id, name: block.name, arguments: block.arguments }], agent, signal, log: { turn: 1, step: 1 }, toolSet, maxParallelToolCalls: 1 })
         const result = batch.results[0].result
-        messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content })
+        messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content, isError: result.isError === true })
         return result
       } finally {
         toolSet.dispose()
@@ -245,10 +245,16 @@ test('fact: a DSH tool over the bridge passes tools/execute, so the guard refuse
   const c = w.chat('s1')
   w.marked.add('s1')
   c.say('bridge bash')
-  const chunks = await c.step()
-  assert.equal(chunks.at(-1).reason.kind, 'stop')
-  assert.deepEqual(callsIn(chunks), [], 'a bridge call has no mirror call')
-  assert.match(textIn(chunks), /The bridge said: .*could not be set on this conversation/)
+  const first = await c.step()
+  assert.equal(first.at(-1).reason.kind, 'tool-calls')
+  const calls = callsIn(first)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].name, 'bash', 'in-band bridged DSH tool call, never mirror')
+  const result = await c.run(calls[0])
+  assert.equal(result.isError, true)
+  const second = await c.step()
+  assert.equal(second.at(-1).reason.kind, 'stop')
+  assert.match(textIn(second), /The bridge said: .*could not be set on this conversation/)
   assert.deepEqual(w.guarded, ['bash'])
   assert.deepEqual(w.executed, [], 'the tool body never ran')
 })
@@ -257,7 +263,12 @@ test('fact: on a Session that is not marked the same calls run', async (t) => {
   const w = await world(t, { level: FULL, bridge: true })
   const c = w.chat('s1')
   c.say('bridge bash')
-  assert.match(textIn(await c.step()), /The bridge said: ran bash/)
+  const first = await c.step()
+  assert.equal(first.at(-1).reason.kind, 'tool-calls')
+  await c.run(callsIn(first)[0])
+  const second = await c.step()
+  assert.equal(second.at(-1).reason.kind, 'stop')
+  assert.match(textIn(second), /The bridge said: ran bash/)
   assert.deepEqual(w.executed, [{}])
   assert.deepEqual(w.guarded, [])
 })
@@ -434,38 +445,55 @@ test('a permission question pending when the Session is ended is withdrawn, and 
 })
 
 test('a bridge call outstanding when the Session is ended is revoked, and the log still loads', async (t) => {
+  // The call's body waits on this latch so it is still running after endSession closes the turn.
   let release
-  const waiting = new Promise((resolve) => { release = resolve })
-  let entered
-  const reached = new Promise((resolve) => { entered = resolve })
-  const w = await world(t, { level: FULL, bridge: true, bash: () => { entered(); return waiting } })
+  const w = await world(t, { level: FULL, bridge: true, env: { FAKE_ACP_IGNORE_CANCEL: '1' }, bash: () => new Promise((resolve) => { release = resolve }) })
   const c = w.chat('s1')
-  c.say('bridge bash')
+  c.say('hang')
   const stepping = c.step()
-  await within(reached, 'the bridge call reaching its tool')
+  await waitFor(() => w.events('prompt').length === 1)
   const record = w.adapter.live.get('s1').bridge
+  const answer = fetch(w.backchannel.urlFor(record), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${record.credential}` },
+    body: JSON.stringify({ op: 'call', name: 'bash', arguments: {}, callId: 'one-1' }),
+    signal: AbortSignal.timeout(15_000),
+  }).then(response => response.status, () => 'failed')
+  await waitFor(() => release !== undefined)
+  // End the Session while the call still runs.
   w.adapter.endSession('s1', SENTENCE)
   assert.equal(record.closed, true, 'the bridge credential is revoked: no new call is taken')
-  const chunks = await stepping
-  // What the agent had said stays; the sentence follows in a block of its own.
-  const texts = chunks.filter(chunk => chunk.type === 'block-end' && chunk.block.type === 'text').map(chunk => chunk.block.text)
-  assert.deepEqual(texts, ['Fake agent, turn 1: you said "bridge bash".', SENTENCE])
-  assert.equal(chunks.at(-1).reason.kind, 'stop')
-  assert.deepEqual(w.executed.length, 1, 'the call was already running: it is not interrupted')
-  // DSH closes the step and the turn while the tool's body is still running: the guard is
-  // still on the Session, so the open call is closed in its own step and the log loads.
-  assert.equal(record.calls, 1)
+  assert.match(textIn(await stepping), /could not be set on this conversation/)
   c.session.append('step/end', { turn: 1, step: 1 })
   c.session.append('turn/end', { turn: 1 })
-  assertLoadable(c.session, ' after the step closed over a running call')
-  const results = () => c.session.snapshotEvents().filter(event => event.type === 'tool/result').length
-  assert.equal(results(), 1, 'the open call got its result before the step ended')
-  // The body answers late: its result is not written outside the step, and the guard goes.
+  assertLoadable(c.session, ' after the step closed over a running bridge call')
+  // The call's late result does not write into the Session and does not throw.
   release()
-  await waitFor(() => record.calls === 0)
-  assert.equal(results(), 1)
-  assertLoadable(c.session, ' after the late result')
-  assert.equal(Object.hasOwn(c.session, 'append'), false, 'the write guard was released with the last call')
+  assert.equal(await within(answer, 'the bridge answer'), 401, 'ended while running -> 401')
+  assertLoadable(c.session, ' after the late bridge result landed')
+  assert.equal(c.session.snapshotEvents().filter(event => event.type === 'tool/result').length, 1, 'ended -> no late tool/result was appended')
+  // And a held Session's next turn mints no bridge.
+  w.gates.push(() => SENTENCE)
+  c.say('bridge bash')
+  onlySentence(await c.step())
+  assert.equal(w.adapter.live.has('s1'), false)
+})
+
+test('a parked SSE bridge call outstanding when the Session is ended is settled, and the log still loads', async (t) => {
+  const w = await world(t, { level: FULL, bridge: true })
+  const c = w.chat('s1')
+  c.say('bridge bash')
+  const first = await c.step()
+  assert.equal(first.at(-1).reason.kind, 'tool-calls')
+  const live = w.adapter.live.get('s1')
+  const record = live.bridge
+  assert.equal(live.pendingBridge.size, 1)
+  w.adapter.endSession('s1', SENTENCE)
+  assert.equal(record.closed, true, 'the bridge credential is revoked: no new call is taken')
+  assert.equal(live.pendingBridge.size, 0, 'parked SSE bridge call is settled cleanly on session end')
+  c.session.append('step/end', { turn: 1, step: 1 })
+  c.session.append('turn/end', { turn: 1 })
+  assertLoadable(c.session, ' after the step closed over an ended session')
   // And a held Session's next turn mints no bridge.
   w.gates.push(() => SENTENCE)
   c.say('bridge bash')
