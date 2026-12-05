@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { Script } from 'node:vm'
+import { CLAIM_ASSETS } from '../gate-claim-assets.mjs'
 import { CLAIM_MS, CHALLENGE_MS, CLAIM_PENALTY_LIMIT, CLAIM_PENALTY_MS, ClaimConfigurationError, SelfHostedClaim, passkeyOrigin } from '../gate-claim.mjs'
 import { controlServer, hostCommand } from '../gate-control.mjs'
 import { SessionStore, readOwner } from '../gate-store.mjs'
@@ -21,15 +22,22 @@ import { claimPage } from '../gate-claim-ui.mjs'
 const ORIGIN = 'http://localhost:4381'
 const listen = async server => { server.listen(0, DSH_HOST); await once(server, 'listening'); return server.address().port }
 
-// Mutant UI_LITERAL_NEWLINE emits invalid JavaScript inside the rendered HTML.
-test('every generated sign-in page contains browser-parseable JavaScript', () => {
-  for (const mode of ['claim', 'sign-in', 'recovery', 'settings']) {
-    const html = claimPage(mode, 'fixture-nonce')
-    const script = html.match(/<script nonce="fixture-nonce">([\s\S]*?)<\/script>/)?.[1]
-    assert.ok(script)
-    assert.doesNotThrow(() => new Script(script))
+test('embedded gate assets match the official brand files byte for byte', () => {
+  const files = {
+    'assets/automagik-lockup-ink-header.svg': 'docs/brand/logo/lockups/automagik-lockup-three-colours-ink-header.svg',
+    'assets/automagik-lockup-cream-header.svg': 'docs/brand/logo/lockups/automagik-lockup-three-colours-cream-header.svg',
+    'assets/favicon.svg': 'docs/brand/favicon/favicon.svg',
+    'assets/fredoka-latin.woff2': 'docs/brand/fonts/fredoka-latin.woff2',
+    'assets/dm-sans-latin.woff2': 'apps/landing/assets/brand/dm-sans-latin.woff2',
+  }
+  assert.deepEqual([...CLAIM_ASSETS.keys()].sort(), Object.keys(files).sort())
+  for (const [route, file] of Object.entries(files)) {
+    const asset = CLAIM_ASSETS.get(route)
+    assert.equal(asset.type, file.endsWith('.svg') ? 'image/svg+xml; charset=utf-8' : 'font/woff2', route)
+    assert.deepEqual(asset.body, readFileSync(new URL('../../' + file, import.meta.url)), route)
   }
 })
+
 async function fixture(t, { origin = ORIGIN, interactive = false, published = DSH_HOST, claimMode = 'local', clearOnSignIn = false } = {}) {
   let now = Date.now(), closed = false
   const dir = mkdtempSync(join(tmpdir(), 'automagik-claim-'))
@@ -66,8 +74,14 @@ function requestAt(port, origin, path, { data, cookie, headers = {}, method = da
   return new Promise((resolve, reject) => {
     const req = http.request({ hostname: DSH_HOST, port, path, method, headers: { host: new URL(origin).host,
       connection: 'close', ...(data === undefined ? {} : { origin, 'content-type': 'application/json' }), ...(cookie ? { cookie } : {}), ...headers } }, res => {
-      let text = ''; res.setEncoding('utf8'); res.on('data', value => { text += value })
-      res.on('end', () => { let body; try { body = JSON.parse(text) } catch { body = text } resolve({ status: res.statusCode, headers: res.headers, text, body }) })
+      const chunks = []
+      res.on('data', chunk => chunks.push(chunk))
+      res.on('end', () => {
+        const bytes = Buffer.concat(chunks), text = bytes.toString('utf8')
+        let body
+        try { body = JSON.parse(text) } catch { body = text }
+        resolve({ status: res.statusCode, headers: res.headers, bytes, text, body })
+      })
     })
     req.on('error', reject); req.setTimeout(8000, () => req.destroy(new Error('Test request timeout')))
     req.end(data === undefined ? undefined : JSON.stringify(data))
@@ -90,6 +104,108 @@ async function signIn(f, device) {
   assert.equal(completed.status, 200)
   return cookieOf(completed)
 }
+
+test('the main and bootstrap listeners serve only allowlisted gate assets to trusted GET and HEAD requests', async t => {
+  const f = await fixture(t)
+  for (const request of [f.browser(f.port), f.browser('bootstrap')]) {
+    for (const [route, asset] of CLAIM_ASSETS) {
+      for (const method of ['GET', 'HEAD']) {
+        const result = await request('/_gate/' + route, { method })
+        assert.equal(result.status, 200, method + ' ' + route)
+        assert.equal(result.headers['content-type'], asset.type)
+        assert.equal(result.headers['content-length'], String(asset.body.length))
+        assert.equal(result.headers['cache-control'], 'no-store')
+        assert.equal(result.headers['x-content-type-options'], 'nosniff')
+        assert.equal(result.headers['x-frame-options'], 'DENY')
+        assert.equal(result.headers['content-security-policy'], "default-src 'none'")
+        assert.equal(result.headers['set-cookie'], undefined)
+        assert.deepEqual(result.bytes, method === 'GET' ? asset.body : Buffer.alloc(0))
+      }
+    }
+    const path = '/_gate/assets/favicon.svg'
+    assert.equal((await request(path, { headers: { origin: f.origin, 'sec-fetch-site': 'same-origin' } })).status, 200)
+    assert.equal((await request(path, { data: {} })).status, 405)
+    assert.equal((await request('/_gate/assets/unknown.svg')).status, 401)
+    for (const headers of [{ host: 'localhost:4382' }, { origin: 'https://other.invalid' }, { 'sec-fetch-site': 'cross-site' }]) {
+      assert.equal((await request(path, { headers })).status, 403)
+    }
+    assert.equal((await request(path, { headers: { host: DSH_HOST } })).status, 400)
+    for (const alias of ['/_gate/assets/../assets/favicon.svg', '/_gate/assets/%2e/favicon.svg',
+      '/_gate/assets/%66avicon.svg', '/_gate//assets/favicon.svg', '/elsewhere/../_gate/assets/favicon.svg']) {
+      assert.equal((await request(alias)).status, 400, alias)
+    }
+  }
+  assert.equal(f.claim.preauth.size, 0)
+  assert.equal(f.claim.pending.size, 0)
+  assert.equal(f.sessions.list().length, 0)
+  assert.deepEqual(f.seen, [])
+})
+
+test('all four gate page responses use the strict first-party CSP and its rendering nonce', async t => {
+  const f = await fixture(t)
+  const claim = await f.request('/_gate/claim')
+  const { cookie } = await enroll(f)
+  const pages = [
+    [claim, 'claim'],
+    [await f.request('/_gate/sign-in'), 'sign-in'],
+    [await f.request('/_gate/recovery'), 'recovery'],
+    [await f.request('/_gate/settings', { cookie }), 'settings'],
+  ]
+  for (const [page, mode] of pages) {
+    assert.equal(page.status, 200, mode)
+    assert.equal(page.headers['x-frame-options'], 'DENY')
+    const csp = page.headers['content-security-policy']
+    const nonce = /script-src 'nonce-([A-Za-z0-9_-]+)'/.exec(csp)?.[1]
+    assert.ok(nonce, mode)
+    assert.equal(csp, "default-src 'none'; " +
+      "script-src 'nonce-" + nonce + "'; style-src 'nonce-" + nonce + "'; " +
+      "img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'")
+    assert.equal(page.text, claimPage(mode, nonce))
+  }
+})
+
+// Mutant UI_LITERAL_NEWLINE emits invalid JavaScript inside the rendered HTML.
+test('all four rendered views use the Stage Clay Card and contain browser-parseable JavaScript', () => {
+  const pages = [
+    ['claim', 'Claim this instance', 'claim'],
+    ['sign-in', 'Sign in', 'signin'],
+    ['recovery', 'Recover access', 'recovery'],
+    ['settings', 'Sign-in settings', 'settings'],
+  ]
+  const ids = ['intro', 'message', 'claim', 'claim-code', 'claim-button', 'signin', 'signin-button',
+    'recovery', 'recovery-code', 'recover-button', 'settings', 'add-button', 'keys', 'codes-button',
+    'trust', 'logout-button', 'backup', 'codes']
+  const labels = ['Claim with a passkey', 'Sign in with a passkey', 'Use a recovery code',
+    'Recover and add a passkey', 'Add a second passkey', 'Replace recovery codes', 'Sign out everywhere',
+    'Save these recovery codes', 'Copy all codes', 'Trust boundaries', 'recovery codes remaining',
+    'Open workspace', 'Sign-in settings']
+  const nonce = 'fixture-nonce'
+  for (const [mode, title, active] of pages) {
+    const html = claimPage(mode, nonce)
+    assert.match(html, new RegExp('<h1 id="page-title">' + title + '</h1>'))
+    for (const id of ids) assert.equal(html.split('id="' + id + '"').length - 1, 1, id + ' on ' + mode)
+    for (const label of labels) assert.ok(html.includes(label), label + ' on ' + mode)
+    for (const id of ['claim', 'signin', 'recovery', 'settings']) {
+      const tag = html.match(new RegExp('<(?:section|form|div) id="' + id + '"[^>]*>'))?.[0]
+      assert.ok(tag, id)
+      assert.equal(tag.endsWith(' hidden>'), id !== active, id + ' on ' + mode)
+    }
+    for (const route of CLAIM_ASSETS.keys()) assert.ok(html.includes('/_gate/' + route), route)
+    assert.doesNotMatch(html, /https?:\/\/|(?:href|src|srcset)="\/\//)
+    const styles = [...html.matchAll(/<style([^>]*)>([\s\S]*?)<\/style>/g)]
+    assert.equal(styles.length, 1)
+    assert.equal(styles[0][1], ' nonce="' + nonce + '"')
+    assert.match(styles[0][2], /--st-stage:/)
+    assert.match(styles[0][2], /max-width: 660px/)
+    assert.doesNotMatch(styles[0][2], /--triskle-/)
+    const scripts = [...html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)]
+    assert.equal(scripts.length, 1)
+    assert.equal(scripts[0][1], ' nonce="' + nonce + '"')
+    assert.doesNotThrow(() => new Script(scripts[0][2]))
+  }
+  assert.throws(() => claimPage('constructor', 'fixture-nonce'), /Unknown gate page/)
+  assert.throws(() => claimPage('claim', '"><script>'), /Invalid CSP nonce/)
+})
 
 // Mutants CLAIM_CODE_RESPONSE and CLAIM_NO_EXPIRY expose a secret or allow expired claims.
 test('claim code is 128-bit, private, hashed, absent from responses/logs and replaced only by the host', async t => {

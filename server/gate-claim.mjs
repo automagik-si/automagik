@@ -9,6 +9,7 @@ import { generateRegistrationOptions, verifyRegistrationResponse, generateAuthen
 import { decodeAttestationObject, decodeClientDataJSON } from '@simplewebauthn/server/helpers'
 import { createOwner, principalOf, readOwner, sessionCookie, LOCAL_TRUST_NOTICE } from './gate-store.mjs'
 import { CLEAR_SITE_DATA } from './gate-roles.mjs'
+import { CLAIM_ASSETS } from './gate-claim-assets.mjs'
 import { claimPage } from './gate-claim-ui.mjs'
 
 export const CLAIM_MS = 15 * 60 * 1000
@@ -355,19 +356,30 @@ export class SelfHostedClaim extends EventEmitter {
     if (claimRoute && bootstrap !== (this.claimMode === 'local')) {
       reply(res, 404, { error: 'Unknown gate route' }); return true
     }
-    if (!pages.has(route) && !actions.has(route) && route !== 'passkeys') return false
+    const asset = CLAIM_ASSETS.get(route)
+    if (!asset && !pages.has(route) && !actions.has(route) && route !== 'passkeys') return false
     try {
       let incoming
       try { incoming = new URL(`${this.origin.protocol}//${req.headers.host}`) } catch { throw fail(403, 'Origin must match the configured passkey origin') }
       if (isIP(incoming.hostname.replace(/^\[|\]$/g, ''))) throw fail(400, IP_REASON)
       if (req.headers.host !== this.origin.host || (req.headers.origin !== undefined && req.headers.origin !== this.origin.origin) ||
         req.headers['sec-fetch-site'] === 'cross-site' || (req.method === 'POST' && req.headers.origin !== this.origin.origin)) throw fail(403, 'Origin must match the configured passkey origin, including its port')
+      if (asset) {
+        if (req.method !== 'GET' && req.method !== 'HEAD') throw fail(405, 'Method not allowed')
+        res.writeHead(200, {
+          'content-type': asset.type, 'content-length': asset.body.length, 'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'none'",
+        })
+        if (req.method === 'HEAD') res.end()
+        else res.end(asset.body)
+        return true
+      }
       if (req.method === 'GET' && route === 'passkeys') { this.requireFamily(family); reply(res, 200, this.settings()); return true }
       if (req.method === 'GET' && pages.get(route)) {
         if (route === 'settings') this.requireFamily(family)
         const nonce = opaque()
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY',
-          'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'` })
+          'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'` })
         res.end(claimPage(route, nonce)); return true
       }
       if (req.method === 'GET' && route === 'settings') throw fail()
