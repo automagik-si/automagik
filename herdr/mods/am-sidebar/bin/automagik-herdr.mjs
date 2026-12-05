@@ -2431,6 +2431,7 @@ const OPTIONS = {
   self: { type: "boolean" }, handoff: { type: "string" },
   stop: { type: "boolean" }, detach: { type: "boolean" }, "confirm-helpers": { type: "boolean" }, "expect-helpers": { type: "string" },
   "expect-no-pane": { type: "boolean" },
+  "expect-ledger": { type: "boolean" },
   "reassign-to-main": { type: "boolean" },
   start: { type: "boolean" }, "idle-only": { type: "boolean" },
   fresh: { type: "boolean" }, force: { type: "boolean" }, save: { type: "boolean" }, tree: { type: "boolean" }, "fresh-shared": { type: "boolean" },
@@ -2664,8 +2665,12 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 starts, sessions (and the newest transcript) and workers. With
                                 --machine M --project <folder there>, the attach, detach and end
                                 events this computer recorded for that machine's project
-  workers <bot> [--json]        all recorded worker launches in this project, with parent and
+  workers <bot> [--expect-ledger] [--json]
+  workers --all [--branch <name>] [--expect-ledger] [--json]
+                                recorded launches for the project, with parent and
                                 open, done (report delivered), ended or unknown state
+                                --all includes former bots (--json: { ledger_exists, workers })
+                                --expect-ledger refuses a missing ledger
   brief <bot>                   print the bot's briefing with its team's live state, as it is now
   login --check <claude|codex>  the Bot login generation this computer resolves, and a folder
                                 name; read-only, never a path or an account
@@ -4608,25 +4613,32 @@ async function proveNoRmPane(bot) {
   }
 }
 
-async function saveRmWithoutPane(project, bot, raw, replacement) {
-  let paneHome;
+function localPaneAppHome(key, ledgerName) {
   try {
-    const bytes = accountsBytes(under(project.key, PANE_ENV_PATH), PANE_ENV_MAX_BYTES, { noFollow: true });
+    const bytes = accountsBytes(under(key, PANE_ENV_PATH), PANE_ENV_MAX_BYTES, { noFollow: true });
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     const env = paneEnvOf(text);
     if (env.error) throw new Error(env.error);
-    paneHome = env.appHome;
+    return env.appHome;
   } catch (e) {
-    if (e.code !== "ENOENT") {
-      const why = e.message || `expected a regular file of at most ${PANE_ENV_MAX_BYTES} bytes`;
-      throw rmRefusal("ledger-unreadable", `Couldn't read ${PANE_ENV_PATH} to locate the attach ledger: ${why}`);
-    }
+    if (e.code === "ENOENT") return null;
+    const why = e.message || `expected a regular file of at most ${PANE_ENV_MAX_BYTES} bytes`;
+    throw new CliError(`Couldn't read ${PANE_ENV_PATH} to locate the ${ledgerName} ledger: ${why}`,
+      1, { refused: "ledger-unreadable" });
   }
+}
+
+function localLedgerHomes(key, ledgerName) {
+  const paneHome = localPaneAppHome(key, ledgerName);
   const homes = [];
-  for (const home of [appHome(), appHome({}), projectAppHomeOf(project.key), paneHome]) {
+  for (const home of [appHome(), appHome({}), projectAppHomeOf(key), paneHome]) {
     if (home && !homes.some((other) => sameHome(home, other))) homes.push(home);
   }
-  const paths = homes.map(attachPath).sort();
+  return homes;
+}
+
+async function saveRmWithoutPane(project, bot, raw, replacement) {
+  const paths = localLedgerHomes(project.key, "attach").map(attachPath).sort();
   try { await pinIdentityCore(); }
   catch (e) { throw rmRefusal("hc-unavailable", `Couldn't reach herdr-core to check for ${bot.name}'s pane: ${e.message}`); }
 
@@ -13112,23 +13124,66 @@ function workerPaneMatches(row, pane, branch) {
 }
 
 async function cmdWorkers(opts, refs) {
-  if (refs.length !== 1) throw new CliError("Use am workers <bot> [--project <folder>] [--json].", 2);
+  if (refs.length !== (opts.all ? 0 : 1) || (opts.branch !== undefined && (!opts.all || !opts.branch.trim()))) {
+    throw new CliError("Use am workers <bot> or am workers --all [--branch <name>].", 2);
+  }
   const [ref] = refs;
   const project = await projectFor(opts);
-  // Keep reads by id available after the seat has been removed from the roster.
-  const botId = BOT_ID_SHAPE.test(ref) ? ref : findBot(project.file, ref).id;
-  let ledger;
-  try {
-    ledger = readLedger(readFileSync(ledgerPath(appHome()), "utf8"), { strict: true });
-  } catch (error) {
-    if (error.code !== "ENOENT") throw new CliError(`Couldn't read the workers ledger. ${error.message}`, 1, {});
-    ledger = [];
+  const byId = !opts.all && BOT_ID_SHAPE.test(ref);
+  const botId = opts.all ? null : byId ? ref : findBot(project.file, ref).id;
+  const rows = [];
+  const sourceHomes = new Map();
+  let ledgerExists = false;
+  for (const home of localLedgerHomes(project.key, "workers")) {
+    try {
+      const bytes = accountsBytes(ledgerPath(home), undefined, { noFollow: true });
+      ledgerExists = true;
+      for (const row of readLedger(bytes.toString("utf8"), { strict: true })) {
+        if (row.project != null && row.project !== project.key) continue;
+        const text = JSON.stringify(row);
+        // Retain the ledger's own event order when another home contains a copy.
+        if (!sourceHomes.has(text)) sourceHomes.set(text, home);
+        if (sourceHomes.get(text) === home) rows.push(row);
+      }
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw new CliError(`Couldn't read the workers ledger. ${error.message || "Expected a regular file."}`, 1,
+        { refused: "ledger-unreadable" });
+    }
   }
-  // Rows from before the task contract name the bot and worktree, with no project field.
-  const starts = ledger.filter((row) => row.event === "start" && row.kind === "worker"
-    && row.botId === botId && (row.project == null || row.project === project.key));
+  if (!ledgerExists && opts["expect-ledger"]) {
+    throw new CliError("No workers ledger in this project's app home.", 1,
+      { refused: "ledger-missing", ledger_exists: false });
+  }
+  const branchOf = (row) => ("branch" in row ? row.branch : row.task) ?? null;
+  const isWorkerStart = (row) => row.event === "start" && row.kind === "worker"
+    && typeof row.botId === "string" && row.botId;
+  let projectRows = rows.filter((row) => (row.project != null || (typeof row.worktree === "string" && isAbsolute(row.worktree)))
+    && (opts.all ? isWorkerStart(row) && (opts.branch === undefined || branchOf(row) === opts.branch) : row.botId === botId));
+  // Legacy rows have only a worktree to establish ownership. A removed worktree created by am
+  // can still be identified by its saved path under the project's worktree folder.
+  if (projectRows.some((row) => row.project == null)) {
+    const listed = await git(["worktree", "list", "--porcelain"], project.key);
+    if (listed === null) {
+      throw new CliError("Couldn't list the project's git worktrees to identify legacy workers.", 1,
+        { refused: "worktree-list-failed" });
+    }
+    const canonical = (dir) => realDir(dir) ?? resolvePath(dir);
+    const owned = new Set([canonical(project.key), ...parseWorktrees(listed).map(({ path }) => canonical(path))]);
+    const worktreeRoot = canonHere(join(project.key, ".claude/worktrees"));
+    projectRows = projectRows.filter((row) => {
+      if (row.project != null) return true;
+      const dir = resolvePath(row.worktree);
+      return owned.has(canonical(dir)) || (worktreeRoot && !existsSync(dir) && canonHere(dir)?.startsWith(`${worktreeRoot}${sep}`));
+    });
+  }
+  // An id remains usable after its bot is removed if this project still has its history.
+  if (byId && !project.file.bots.some((bot) => bot.id === botId) && !projectRows.length) {
+    throw new CliError(`No bot "${ref}" in this project or its workers ledger.`, 1, { refused: "unknown-bot" });
+  }
+  const starts = opts.all ? projectRows : projectRows.filter(isWorkerStart);
   const reports = new Map();
-  for (const row of ledger) {
+  for (const row of rows) {
     const key = launchKey(row);
     if (!key) continue;
     if (row.event === "report" && row.delivered === true && typeof row.report === "string" && row.report) {
@@ -13141,10 +13196,11 @@ async function cmdWorkers(opts, refs) {
   const panes = new Map();
   const workers = await Promise.all(starts.map(async (row) => {
     const delivery = reports.get(launchKey(row));
-    const branch = ("branch" in row ? row.branch : row.task) ?? null;
+    const branch = branchOf(row);
     const worker = { name: row.name ?? null, terminal: row.terminal ?? null, branch, agent: row.agent ?? null,
       model: row.model ?? null, template: row.template ?? null, parent: row.parent ?? null,
       core: row.core ?? null, created_ms: row.created_ms ?? null, report: delivery?.report ?? null };
+    if (opts.all) worker.botId = row.botId;
     if (delivery) worker.report_state = delivery.state === "blocked" ? "blocked" : "done";
     const closedState = delivery ? "done" : "ended";
     try {
@@ -13168,12 +13224,13 @@ async function cmdWorkers(opts, refs) {
     exitAfter.code = 1;
     report([`Couldn't determine the state of ${unknown} worker(s).`]);
   }
-  if (opts.json) return workers;
+  if (opts.json) return opts.all ? { ledger_exists: ledgerExists, workers } : workers;
+  if (opts.all && !ledgerExists) return "No workers ledger in this project's app home.";
   return workers.length ? workers.map((worker) => [
-    worker.terminal ?? "?", worker.name, worker.branch, worker.template ?? [worker.agent, worker.model].filter(Boolean).join(" "),
+    worker.terminal ?? "?", worker.botId, worker.name, worker.branch, worker.template ?? [worker.agent, worker.model].filter(Boolean).join(" "),
     worker.parent && `parent ${worker.parent}`, worker.state, worker.report_state === "blocked" && "report blocked",
     worker.report, worker.error,
-  ].filter(Boolean).join(" · ")).join("\n") : "No workers recorded for this bot in this project.";
+  ].filter(Boolean).join(" · ")).join("\n") : opts.all ? "No matching workers recorded in this project." : "No workers recorded for this bot in this project.";
 }
 
 async function cmdBrief(opts, [ref]) {
@@ -19352,6 +19409,10 @@ async function dispatch(argv, io) {
     report(["--expect-no-pane goes with am rm only."]);
     return 2;
   }
+  if (opts["expect-ledger"] && command !== "workers") {
+    report(["--expect-ledger goes with am workers only."]);
+    return 2;
+  }
   if (command !== "rm" && command !== "stop"
       && [opts.stop, opts.detach, opts["confirm-helpers"], opts["expect-helpers"], opts["reassign-to-main"]].some(Boolean)) {
     report(["Pane and lead removal options go with am rm only."]);
@@ -19450,7 +19511,7 @@ async function dispatch(argv, io) {
     if (command === "main") checkMainArgs(rest, tokens);
     const restartWithoutBot = command === "restart"
       && (opts.queued || opts["run-queued"] || opts.due || opts.self);
-    if (NEEDS_BOT.has(command) && !rest[0] && !restartWithoutBot) {
+    if (NEEDS_BOT.has(command) && !rest[0] && !restartWithoutBot && !(command === "workers" && opts.all)) {
       throw new CliError(`${command} needs a bot (its id or name).`, 2,
         opts["expect-no-pane"] ? { refused: "usage" } : null);
     }
