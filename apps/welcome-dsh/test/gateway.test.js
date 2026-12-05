@@ -99,7 +99,7 @@ test('seedGateway discovers /models, keeps key out of credentials file, sets def
   })
 })
 
-test('seedGateway uses explicit AUTOMAGIK_LLM_GATEWAY_MODELS with zero network calls and preserves existing user selection', async () => {
+test('configured gateway models re-enable without probing or changing the default', async () => {
   const savedDefaults = []
   const fake = fakeContext({
     entries: withPiAi({}, { connectAiDone: true }),
@@ -110,17 +110,24 @@ test('seedGateway uses explicit AUTOMAGIK_LLM_GATEWAY_MODELS with zero network c
       },
     },
   })
-  const gateway = fakeGateway({ body: MODELS })
+  const gateway = fakeGateway({ status: 404, body: 'Not Found' })
   const env = {
     AUTOMAGIK_LLM_GATEWAY_URL: 'https://gateway.example/v1',
     AUTOMAGIK_LLM_GATEWAY_KEY: KEY,
     AUTOMAGIK_LLM_GATEWAY_MODELS: 'gpt-5,claude-sonnet-4-5',
   }
-  const res = await seedGateway(fake.ctx, { env, fetch: gateway.fetch, retryDelays: [] })
-  assert.equal(res.seeded, true)
+  const { handle, gatewaySeed } = install(fake.ctx, {
+    env, fetch: gateway.fetch, gatewayRetryDelays: [],
+  })
+  assert.equal((await gatewaySeed()).seeded, true)
+  assert.equal(gateway.requests.length, 0)
+  assert.equal((await switchGateway(handle, false)).value?.on, false)
+  assert.equal(fake.valueOf('llm-pi-ai').providers.gateway, undefined)
+  assert.equal((await switchGateway(handle, true)).value?.on, true)
   assert.equal(gateway.requests.length, 0)
   assert.deepEqual(savedDefaults, [])
-  assert.deepEqual(fake.valueOf('llm-pi-ai').providers.gateway.models.map(m => m.id), ['gpt-5', 'claude-sonnet-4-5'])
+  const models = fake.valueOf('llm-pi-ai').providers.gateway.models
+  assert.deepEqual(models.map(m => m.id), ['gpt-5', 'claude-sonnet-4-5'])
 })
 
 test('seedGateway falls back to AUTOMAGIK_LLM_DEFAULT_MODEL when /models is unreachable and assigns waiting Bots on team done', async () => {
@@ -268,6 +275,7 @@ test('workspace gateway stays visible when switched off and can be restored with
   assert.equal(gateway.requests.length, 2)
   assert.equal(gateway.requests[1].url, 'https://gateway.example/v1/models')
   assert.equal(gateway.requests[1].init.headers.authorization === `Bearer ${KEY}`, true)
+  assert.equal(gateway.requests[1].init.redirect, 'error')
   assert.deepEqual(fake.valueOf('llm-pi-ai').providers, { anthropic: {}, gateway: route })
   assert.equal(route.apiKeyEnv, GATEWAY_KEY_REF)
   assert.equal(fake.secrets.has(GATEWAY_KEY_REF), false)
@@ -302,20 +310,19 @@ test('switching on after a failed boot accepts a resolvable key and leaves the e
   assert.equal(fake.valueOf('omni-ai').connectAiDone, undefined)
 })
 
-test('workspace gateway on fails closed after one model check, even with configured models', async () => {
+test('workspace gateway on fails closed after one model discovery attempt', async () => {
   const denied = fakeGateway({ status: 401 })
   const unreachable = async () => { throw new Error('ECONNREFUSED') }
-  for (const [probe, message, modelList] of [
-    [denied.fetch, /refused this key \(HTTP 401\)/, 'gpt-5'],
-    [unreachable, /Could not reach .*\/models/, undefined],
+  for (const [probe, message] of [
+    [denied.fetch, /refused this key \(HTTP 401\)/],
+    [unreachable, /Could not reach .*\/models/],
   ]) {
     const fake = fakeContext({ entries: withPiAi() })
-    const env = { ...gatewayEnv, AUTOMAGIK_LLM_GATEWAY_MODELS: modelList }
     const available = fakeGateway({ body: MODELS })
     let attempts = 0
     let fetch = available.fetch
     const { handle, gatewaySeed } = install(fake.ctx, {
-      env,
+      env: gatewayEnv,
       fetch: (...args) => {
         if (!args[0].endsWith('/models')) return new Response(null, { status: 404 })
         attempts++

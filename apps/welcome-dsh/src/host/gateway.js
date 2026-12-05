@@ -216,7 +216,7 @@ export async function resolveGatewayKey(ctx, env) {
  * Seeds `llm-pi-ai.providers.gateway` on boot when AUTOMAGIK_LLM_GATEWAY_URL and its key
  * are present. Never writes the key into DSH's credential store or settings; sets the initial
  * default model and marks `connectAiDone` on first boot so first chat works with zero clicks.
- * An interactive toggle checks the gateway once and only restores the route.
+ * An interactive toggle restores only the route, discovering models once when needed.
  */
 export async function seedGateway(ctx, {
   env,
@@ -240,13 +240,12 @@ export async function seedGateway(ctx, {
   }
 
   let models = [...parsed.models]
-  if (interactive || models.length === 0) {
+  if (models.length === 0) {
     const attempts = 1 + retryDelays.length
     for (let attempt = 0; attempt < attempts; attempt++) {
       if (signal?.aborted) return { seeded: false, reason: 'aborted' }
       try {
-        const listed = await listModels(fetchImpl, parsed.baseURL, apiKey, signal)
-        if (models.length === 0) models = listed
+        models = await listModels(fetchImpl, parsed.baseURL, apiKey, signal)
         break
       } catch (error) {
         if (signal?.aborted) return { seeded: false, reason: 'aborted' }
