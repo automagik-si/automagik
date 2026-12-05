@@ -320,13 +320,19 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on session/event',
     'on agent/inbox/discarded',
     'effect omni-ui: durable wake log',
-    'effect ds-bot: memory recovery',
+    // An active foreground turn preempts the Bot's hidden ACP memory answer (bot-shot.js).
+    'on agent/status',
+    'effect omni-ui: memory answers',
+    // Host-enforced memory seam & turn-tainting (memory-seam.js).
+    'on tools/execute (prepend)',
+    'on session/event',
+    'on agent/created',
     'effect ds-bot: memory section',
     'prompt bot-memory 645',
     'on agent/pre-step',
-    // An active foreground turn preempts the Bot's hidden ACP memory answer.
     'on agent/status',
-    'effect omni-ui: memory answers',
+    'effect omni-ui: memory seam turn-end',
+    'effect ds-bot: memory recovery',
     'on agent/status',
     'effect omni-ui: memory review',
     // The daily tidy's clock runs so a Bot whose own switch is on gets tidied; with no switch on it does nothing.
@@ -388,6 +394,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: scheduled native owners',
     'on schedule/resolve-agent',
     'on tools/pre-execute',
+    'on tools/execute',
     'on tools/execute',
     'effect ds-bot: browser channel',
     'effect ds-bot: browser holds',

@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 import { access, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { replaceFile } from './files.js'
-import { looksLikeKey, looksSecret, writtenIn } from './memory.js'
+import { looksLikeKey, looksSecret, writtenIn } from './text.js'
 import { validateCapabilityName } from './capabilities.js'
 import { credentialShapes } from './redact.js'
 import { refusal } from './refusal.js'
@@ -301,7 +301,7 @@ export function skillProblem(proposal, { skills, learned, limit = LEARNING.learn
 export function install(rt) {
   const { ctx, config, home, state } = rt
   const settings = { ...LEARNING, ...(config.learningTimes ?? {}) }
-  const on = config.learning !== false && config.memory !== false
+  const on = config.learning !== false
   const root = join(home, 'learning')
   const path = join(root, 'state.json')
   const privateOwner = id => id !== undefined && (rt.isPrivate(id) || (state.privateArchives ?? []).some(bot => bot.id === id))

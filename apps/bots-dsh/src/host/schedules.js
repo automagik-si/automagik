@@ -998,6 +998,18 @@ export function install(rt) {
     }
     try {
       await checkScheduledReadScope(sessionId, delivery.pending)
+      const pendingEntry = delivery.pending
+      if (pendingEntry?.id && (rt.isTaintedSchedule?.(pendingEntry.id) || pendingEntry.involvedSessionIds?.some(id => rt.isSessionTainted?.(id)))) {
+        rt.markTainted?.(sessionId, 'tainted-schedule')
+      } else if (service !== null) {
+        const entries = await service.catalog().catch(() => [])
+        const matched = entries.filter(entry =>
+          entry.target?.sessionId === sessionId
+          || entry.lastDelivery?.targetSessionId === sessionId)
+        if (matched.some(entry => rt.isTaintedSchedule?.(entry.id) || entry.involvedSessionIds?.some(id => rt.isSessionTainted?.(id)))) {
+          rt.markTainted?.(sessionId, 'tainted-schedule')
+        }
+      }
       return await openedLevel(sessionId, await next(), delivery.pending)
     } catch (error) {
       // A held delivery leaves no owner behind.
@@ -1046,6 +1058,7 @@ export function install(rt) {
       const entry = (await service.catalog()).find(task => task.id === body.id)
       if (entry === undefined || targetSessionOf(entry) !== body.sessionId) throw invalid('No such task')
       await service.edit({ id: body.id, action: 'delete' })
+      rt.markTaintedSchedule?.(body.id, false)
       return schedulesView()
     },
   }
@@ -1054,10 +1067,14 @@ export function install(rt) {
   // the fresh Session before the old one goes, so a failure leaves it where it was.
   async function moveSchedules(fromId, toId) {
     if (service === null) return
+    const fromTainted = rt.isSessionTainted?.(fromId) === true
     // A task changes its target in place and keeps its next firing; a paused one
     // moves too, so it resumes in the Bot's current part.
     for (const entry of await service.catalog()) {
       if (entry.status === 'ended' || targetSessionOf(entry) !== fromId) continue
+      if (fromTainted || entry.involvedSessionIds?.some(id => rt.isSessionTainted?.(id) === true)) {
+        rt.markTaintedSchedule?.(entry.id, true)
+      }
       await service.edit({ id: entry.id, action: 'update', patch: { target: { kind: 'session', sessionId: toId } } })
     }
   }
@@ -1077,6 +1094,24 @@ export function install(rt) {
     if (target !== undefined && sameOwner(ownerOf(caller), ownerOf(target))) return decision
     return { kind: 'deny', reason: OTHER_TASK_REFUSAL }
   })
+  ctx.on('tools/execute', async function trackTaintedSchedule(exec, next) {
+    const result = await next()
+    if ((exec.name === 'schedule_create' || exec.name === 'schedule_edit') && !result?.isError) {
+      const caller = exec.agent?.session?.id ?? exec.agent?.id
+      if (rt.isSessionTainted?.(caller)) {
+        const scheduleId = result?.value?.id ?? exec.arguments?.id
+        if (typeof scheduleId === 'string' && scheduleId !== '') rt.markTaintedSchedule?.(scheduleId, true)
+        else if (service !== null) {
+          const entries = await service.catalog().catch(() => [])
+          for (const entry of entries) {
+            if (entry.involvedSessionIds?.includes(caller)) rt.markTaintedSchedule?.(entry.id, true)
+          }
+        }
+      }
+    }
+    return result
+  })
+
   // schedule_list pages over every Host task and cannot filter by Session, and only the
   // tool formats its items. So the tool is asked for the Host range that holds the
   // caller's page (catalog() keeps list()'s order), and the other chats' tasks in that

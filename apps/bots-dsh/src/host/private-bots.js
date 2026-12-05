@@ -877,9 +877,11 @@ export function install(rt) {
   // user opens them again, one Bot at a time. The files stay where they are.
   async function releaseArchive(id) {
     const kept = state.privateArchives ?? []
-    if (!kept.some(entry => entry.id === id)) throw refusal('Nothing kept closed for this Bot')
+    const archived = kept.find(entry => entry.id === id)
+    if (!archived) throw refusal('Nothing kept closed for this Bot')
     state.privateArchives = kept.filter(entry => entry.id !== id)
     await rt.save()
+    for (const sessionId of archived.sessionIds ?? []) rt.purgeTaint?.(sessionId)
   }
 
   // What the settings list shows. Session ids stay on the host.

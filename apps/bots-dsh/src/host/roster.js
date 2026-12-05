@@ -2256,6 +2256,9 @@ export function install(rt) {
       .catch(error => rt.warn('omni-ui: group chat %s not archived: %s', room.name, error))
     for (const part of sweep) await rt.releaseSession?.(part, { reason: 'archived' })
     // Only once the deletion is saved: a failed save leaves the Bot or group on disk with its records.
+    if (failed === undefined) {
+      for (const part of sweep) rt.purgeTaint?.(part)
+    }
     if (failed === undefined) await forgetReadScopes(sweep, room.name)
     if (failed !== undefined) throw failed
   }
@@ -2509,7 +2512,12 @@ export function install(rt) {
       await rt.releaseSession?.(part, { reason: 'archived' })
     }
     // Only once the deletion is saved: a failed save leaves the Bot or group on disk with its records.
-    if (failed === undefined) await forgetReadScopes(sessions, bot.name)
+    if (failed === undefined) {
+      await forgetReadScopes(sessions, bot.name)
+      if (closedArchive === undefined) {
+        for (const sessionId of sessions) rt.purgeTaint?.(sessionId)
+      }
+    }
     if (failed !== undefined) throw failed
     // The page removes the composer state of these parts (channel.js `deletedParts`).
     return [...parts]

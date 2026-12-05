@@ -32,7 +32,7 @@ function start() {
 test('apply provides the runtime as omniTeam, with the hooks other Omni plugins add through', async (t) => {
   const { rt, stop } = start()
   t.after(stop)
-  assert.deepEqual(Object.keys(rt.hooks).sort(), ['around', 'botModels', 'endpoint', 'genui', 'groupCards', 'live', 'mainRules', 'media', 'role', 'rules', 'sessionOwner', 'view'])
+  assert.deepEqual(Object.keys(rt.hooks).sort(), ['around', 'botModels', 'endpoint', 'genui', 'groupCards', 'live', 'mainRules', 'media', 'memory', 'role', 'rules', 'sessionOwner', 'view'])
   for (const name of ['load', 'save', 'botOf', 'isMain', 'selfOf', 'createBot', 'createTaskSession', 'startTask', 'deliver', 'resolveAgent', 'readOnly', 'home', 'sendUser', 'answerQuestion', 'answerView', 'answerApproval']) assert.ok(name in rt, name)
 })
 
@@ -263,6 +263,21 @@ test('#1092 sendsOutside hooks register, ask on failure and dispose', () => {
   assert.equal(rt.sendsOutside(step), false)
   rt.stepHooks.sendsOutside(() => false)
   assert.equal(rt.sendsOutside(step), false)
+
+  assert.equal(rt.taintsTurn(step, 's1'), false)
+  let taintInput
+  const disposeTaint = rt.stepHooks.taintsTurn(input => {
+    taintInput = input
+    return true
+  })
+  assert.equal(rt.taintsTurn(step, 's1'), true)
+  assert.deepEqual(taintInput, { ...step, sessionId: 's1' })
+  disposeTaint(); disposeTaint()
+  assert.equal(rt.taintsTurn(step, 's1'), false)
+  const throwingTaint = rt.stepHooks.taintsTurn(() => { throw new Error('classifier down') })
+  assert.equal(rt.taintsTurn(step, 's1'), true)
+  throwingTaint()
+  assert.equal(rt.taintsTurn(step, 's1'), false)
 })
 
 test('hook registrars fail closed on invalid inputs and groupCards sanitizes channel origins', () => {
@@ -283,6 +298,44 @@ test('hook registrars fail closed on invalid inputs and groupCards sanitizes cha
   assert.throws(() => rt.hooks.rules({}, () => 'x', { order: Infinity }), /must be finite/)
   assert.throws(() => rt.hooks.groupCards(null), /needs a function/)
   assert.throws(() => rt.stepHooks.sendsOutside('nope'), /needs a function/)
+  assert.throws(() => rt.stepHooks.taintsTurn('nope'), /needs a function/)
+  assert.throws(() => rt.hooks.memory(null), /needs an object/)
+  assert.throws(() => rt.hooks.memory([]), /needs an object/)
+  assert.throws(() => rt.hooks.memory({}), /promptSection/)
+
+  const validMemoryProvider = () => ({
+    promptSection: async () => ({ entries: [] }),
+    onTurnEnd: async () => {},
+    reviews: () => 0,
+    reviewStatus: () => ({ enabled: true, allowed: true, pending: false, running: false, failure: null }),
+    remember: async () => 'ok',
+    forget: async () => 'ok',
+    recall: async () => ({ text: 'none', entries: [] }),
+    renew: async () => {},
+    archiveBot: async () => {},
+    archiveGroup: async () => {},
+    liftHolds: async () => {},
+    tidyNow: async () => {},
+    tidyStatus: () => ({ enabled: false, allowed: true, always: false }),
+    endpoint: async () => ({}),
+    edit: async () => ({}),
+    add: async () => ({}),
+    news: () => ({}),
+    pocketMemory: { read: async () => ({}), edit: async () => ({}), add: async () => ({}) },
+  })
+  assert.throws(() => rt.hooks.memory({ ...validMemoryProvider(), preStep: 'bad' }), /preStep/)
+  assert.throws(() => rt.hooks.memory({ ...validMemoryProvider(), enabled: 'yes' }), /boolean/)
+  assert.throws(() => rt.hooks.memory({ ...validMemoryProvider(), pocketMemory: null }), /pocketMemory/)
+  const providerOne = validMemoryProvider()
+  const offMem = rt.hooks.memory(providerOne)
+  assert.equal(rt.extended.memoryProvider(), providerOne)
+  assert.throws(() => rt.hooks.memory(validMemoryProvider()), /already registered/)
+  offMem(); offMem()
+  assert.equal(rt.extended.memoryProvider(), undefined)
+  const providerTwo = validMemoryProvider()
+  const offMemTwo = rt.hooks.memory(providerTwo)
+  assert.equal(rt.extended.memoryProvider(), providerTwo)
+  offMemTwo()
 
   const ctx = { kind: 'question', sessionId: 'g1', roomId: 'r1', botId: 'b1', roomSessionId: 'room-1' }
   assert.deepEqual(rt.extended.groupCardsFor(ctx), { allowed: false })

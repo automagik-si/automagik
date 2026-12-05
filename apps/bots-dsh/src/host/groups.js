@@ -17,6 +17,7 @@
 // turn keeps running in its group Session, and what it ends with is posted to the group,
 // where the member that asked for it answers.
 import { emptyAfterSkillCall, groupSkillRequests, projectGroupSkillText, requestedSkills } from './skill-library-call.js'
+import { lineTainted } from './memory-seam.js'
 import { SKILL_NOTICE } from './skill-message.js'
 import { SKILL_ACTIVITY } from '../shared/skill-activity.js'
 import { isBotGroupPost, NO_BOT_RUNNER, noBotRunner } from './bot-runner.js'
@@ -525,6 +526,15 @@ export function install(rt) {
     ensureRoomLog(room)
     room.seq += 1
     const record = { ...line, seq: room.seq, time: line.time ?? Date.now() }
+    if (record.tainted === undefined && memberLine(record)) {
+      if (record.botId !== undefined) {
+        const senderSessionId = record.senderSessionId ?? room.sessions?.[record.botId] ?? rt.chatOf?.(record.botId)
+        record.tainted = rt.isSessionTainted?.(senderSessionId) === true
+      } else if (record.who === 'User') {
+        record.tainted = rt.roomPostTainted?.(record) === true
+      }
+    }
+    delete record.senderSessionId
     rt.ledger.append(bookOf(room.id), record)
     if (humanSecretInput !== undefined) rt.humanSecretAdmission?.commitRoom(humanSecretInput, room, record)
     noteLine(room, record)
@@ -546,8 +556,9 @@ export function install(rt) {
     const who = { botId, name: bot?.name ?? (record.kind === 'notice' ? record.names?.[0] : record.who), color: bot?.color }
     const time = record.time
     if (record.kind === undefined) {
-      if (record.botId === undefined) return { kind: 'user', text: record.text, time, ...(record.via ? { via: record.via } : {}) }
-      return { ...who, text: record.text, time, ...(record.duration === undefined ? {} : { duration: record.duration }) }
+      const tainted = record.tainted !== undefined && record.tainted !== false ? { tainted: true } : {}
+      if (record.botId === undefined) return { kind: 'user', text: record.text, time, ...(record.via ? { via: record.via } : {}), ...tainted }
+      return { ...who, text: record.text, time, ...(record.duration === undefined ? {} : { duration: record.duration }), ...tainted }
     }
     if (record.kind === SKILL_NOTICE) return { kind: record.kind, ...who, text: record.text, time }
     if (record.kind === 'lookup') return { kind: 'lookup', ...who, text: record.text, time }
@@ -1120,7 +1131,7 @@ export function install(rt) {
 
   // A member's message in the round, for the members after it and the user.
   const postInRound = (room, member, text, duration) => {
-    say(room, { who: member.name, botId: member.id, text, ...(duration === undefined ? {} : { duration }) })
+    say(room, { who: member.name, botId: member.id, text, senderSessionId: room.sessions?.[member.id] ?? rt.chatOf?.(member.id), ...(duration === undefined ? {} : { duration }) })
     void rt.save().catch(() => {})
     return room.seq
   }
@@ -1339,9 +1350,16 @@ export function install(rt) {
       const content = Array.isArray(message.content) ? message.content : []
       const text = textOf(content)
       if (text === '' || content.some(block => block?.type !== 'text') || text.includes('dsh-session:')) break
+      const admitted = rt.admittedPrincipal?.(message.source)
       lines.push({ id: message.id, text, exchangeId: message.source?.exchangeId,
         humanSecretInput: rt.humanSecretAdmission?.witnessRoom(agent.session, message, true),
-        ...(viaOf(message.source) ? { via: viaOf(message.source) } : {}), ...(isPhoneRequest(message.source?.rpcId) ? { requestId: message.source.rpcId } : {}) })
+        ...(viaOf(message.source) ? { via: viaOf(message.source) } : {}),
+        ...(isPhoneRequest(message.source?.rpcId) ? { requestId: message.source.rpcId } : {}),
+        ...(message.source?.outside === true ? { outside: true } : {}),
+        ...(message.source?.principal !== undefined ? { principal: message.source.principal } : {}),
+        ...(message.source?.principalRole !== undefined ? { principalRole: message.source.principalRole }
+          : admitted?.role !== undefined ? { principalRole: admitted.role } : {}),
+        ...(message.source?.tainted === true ? { tainted: true } : {}) })
     }
     return lines
   })
@@ -1372,7 +1390,7 @@ export function install(rt) {
     const members = room.members.map(rt.botOf).filter(Boolean)
     for (const line of lines) {
       const skillRequests = requestedSkills([{ type: 'text', text: line.text }])
-      say(room, { who: 'User', text: line.text, ...(skillRequests.length ? { skillRequests } : {}), ...(line.via ? { via: line.via } : {}), ...(line.requestId ? { requestId: line.requestId } : {}) }, line.humanSecretInput)
+      say(room, { who: 'User', text: line.text, ...(skillRequests.length ? { skillRequests } : {}), ...(line.via ? { via: line.via } : {}), ...(line.requestId ? { requestId: line.requestId } : {}), ...(line.outside ? { outside: true } : {}), ...(line.principal !== undefined ? { principal: line.principal } : {}), ...(line.principalRole !== undefined ? { principalRole: line.principalRole } : {}), ...(line.tainted ? { tainted: true } : {}) }, line.humanSecretInput)
       const { all, found } = mentionsIn(line.text, members)
       const note = all || found.length > 0 ? 'the user mentioned you' : 'new message from the user'
       const { speakers, ordered } = openingCall(room, { text: line.text })
@@ -1539,7 +1557,11 @@ export function install(rt) {
       dropMemberFromBatch(room, member.id)
       return
     }
-    const prompt = roomPrompt(room, member, round, slot, await finishedLines(room, slot), session.brief)
+    const finished = await finishedLines(room, slot)
+    if (unseenLines(room, member.id).some(lineTainted) || finished.results?.some(item => item.line && lineTainted(item.line))) {
+      rt.markTainted?.(session.id, 'group-room-log')
+    }
+    const prompt = roomPrompt(room, member, round, slot, finished, session.brief)
     round.shown?.push(member.id)
     const said = []
     // The log lines this turn posted: its result for the Bot that called it.
@@ -1698,9 +1720,10 @@ export function install(rt) {
         if (post.failed !== undefined) round.failed.push(sender.name)
         else if (post.resumed || post.stopped || post.done) say(room, { who: sender.name, botId: sender.id,
           kind: post.done ? 'done' : post.stopped ? 'stopped' : post.again ? 'cut' : 'resumed', text: '',
+          ...(post.tainted === true ? { tainted: true } : {}),
           ...(post.resumedByUpdate ? { resumedByUpdate: true } : {}) })
         else {
-          say(room, { who: sender.name, botId: sender.id, text, ...(post.files === undefined ? {} : { files: post.files }), ...(post.files?.length ? captionOf(post) : {}), session: true })
+          say(room, { who: sender.name, botId: sender.id, ...(post.fromSessionId ? { senderSessionId: post.fromSessionId } : {}), ...(post.tainted === true ? { tainted: true } : {}), text, ...(post.files === undefined ? {} : { files: post.files }), ...(post.files?.length ? captionOf(post) : {}), session: true })
           if (post.batch !== undefined && text !== '') recordResult(post.batch, sender.name, room.seq)
         }
         callPost(room, round, sender, post.text ?? '', post)
@@ -1710,7 +1733,21 @@ export function install(rt) {
       if (post.botId !== undefined) continue
       // The user's message, as one the round takes in from the Session's inbox.
       const text = [post.text, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
-      say(room, { who: 'User', text, ...(post.skillRequests?.length ? { skillRequests: post.skillRequests } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(post.files?.length ? { caption: post.text ?? '' } : {}), ...(post.uploads === undefined ? {} : { uploads: post.uploads }), ...(post.via === undefined ? {} : { via: post.via }), ...(isPhoneRequest(post.requestId) ? { requestId: post.requestId } : {}), session: true }, post.humanSecretInput)
+      say(room, {
+        who: 'User',
+        text,
+        ...(post.skillRequests?.length ? { skillRequests: post.skillRequests } : {}),
+        ...(post.files === undefined ? {} : { files: post.files }),
+        ...(post.files?.length ? { caption: post.text ?? '' } : {}),
+        ...(post.uploads === undefined ? {} : { uploads: post.uploads }),
+        ...(post.via === undefined ? {} : { via: post.via }),
+        ...(isPhoneRequest(post.requestId) ? { requestId: post.requestId } : {}),
+        ...(post.outside === true ? { outside: true } : {}),
+        ...(post.principal !== undefined ? { principal: post.principal } : {}),
+        ...(post.principalRole !== undefined ? { principalRole: post.principalRole } : {}),
+        ...(post.tainted === true ? { tainted: true } : {}),
+        session: true,
+      }, post.humanSecretInput)
       unpauseRoomIdle(room)
       round.userMessage = true
       rt.goalUserMessage?.(room.id)
@@ -1781,7 +1818,7 @@ export function install(rt) {
       const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : 'User'
       say(room, {
         who,
-        ...(post.botId ? { botId: post.botId } : {}),
+        ...(post.botId ? { botId: post.botId, ...(post.fromSessionId ? { senderSessionId: post.fromSessionId } : {}) } : {}),
         ...(post.skillRequests?.length ? { skillRequests: post.skillRequests } : {}),
         text,
         ...(post.images === undefined ? {} : { images: post.images }),
@@ -1790,6 +1827,10 @@ export function install(rt) {
         ...(isPhoneRequest(post.requestId) ? { requestId: post.requestId } : {}),
         ...(post.uploads === undefined ? {} : { uploads: post.uploads }),
         ...(post.via === undefined ? {} : { via: post.via }),
+        ...(post.outside === true ? { outside: true } : {}),
+        ...(post.principal !== undefined ? { principal: post.principal } : {}),
+        ...(post.principalRole !== undefined ? { principalRole: post.principalRole } : {}),
+        ...(post.tainted === true ? { tainted: true } : {}),
         // The group's own Session shows the message; a goal draft's trigger it hides.
         ...(post.goal === 'draft' ? {} : { session: true }),
       }, post.humanSecretInput)
@@ -2092,6 +2133,14 @@ export function install(rt) {
         ? rt.partsOf(botId, targetRoomId)
         : (typeof rt.partsOfThread === 'function' ? rt.partsOfThread(botId, askingSession) : rt.partsOf(botId))
     const number = Number.isInteger(args.part) ? args.part : undefined
+    const refPartMatch = /^part\s+(\d+)\b/i.exec(around || before)
+    const refPart = number ?? (refPartMatch ? Number(refPartMatch[1]) : undefined)
+    const inspectedParts = refPart !== undefined
+      ? (parts[refPart - 1] ? [parts[refPart - 1]] : [])
+      : [...parts, ...(targetTask?.sessionId ? [{ sessionId: targetTask.sessionId }] : [])]
+    if (inspectedParts.some(item => item?.sessionId && rt.isSessionTainted?.(item.sessionId))) {
+      rt.markTainted?.(id, 'read_own_chat')
+    }
     const lookupRoomId = targetTask?.roomId ?? targetRoomId
     if (room !== undefined && member !== undefined && lookupRoomId !== room.id) {
       const text = callId !== '' ? `call ${callId}`
@@ -2320,18 +2369,24 @@ export function install(rt) {
       const read = memberText(room, active, refused)
       if (args.seq !== undefined) {
         const line = room.log.find(entry => entry.seq === Number(args.seq))
-        if (line !== undefined) return lineText(line, read(line))
+        if (line !== undefined) {
+          if (lineTainted(line)) rt.markTainted?.(exec.agent?.id, 'read_group_chat')
+          return lineText(line, read(line))
+        }
         const kept = await rt.groupLine(room.id, Number(args.seq)).catch(() => undefined)
+        if (kept !== undefined && lineTainted(kept)) rt.markTainted?.(exec.agent?.id, 'read_group_chat')
         return kept === undefined ? `"${room.name}" has no message ${args.seq}.` : lineText(kept, read(kept))
       }
       if (typeof args.query === 'string' && args.query.trim() !== '') {
         const projected = line => memberLine(line) ? projectGroupSkillText(line, line.text, active, refused.get(line.seq)) : undefined
         const found = await rt.searchGroupLog(room.id, args.query, projected).catch(() => [])
+        if (found.some(lineTainted)) rt.markTainted?.(exec.agent?.id, 'read_group_chat')
         return found.length === 0 ? `Nothing said in "${room.name}" has "${args.query}".` : `In "${room.name}" (newest first):\n${found.map(line => `#${line.seq} ${lineText(line, headOf(projected(line), TEXT_KEPT))}`).join('\n')}`
       }
       // Thirty whole lines could fill the context, so a long one shows its start.
       const short = memberText(room, active, refused, { limit: TEXT_KEPT, latest: true })
       const lines = room.log.slice(-ROOM_READ_MAX)
+      if (lines.some(lineTainted)) rt.markTainted?.(exec.agent?.id, 'read_group_chat')
       return lines.length === 0 ? `"${room.name}" has no messages yet.` : `Latest in "${room.name}" (oldest first):\n${transcript(lines, short)}`
     },
   }))
@@ -2405,6 +2460,8 @@ export function install(rt) {
   // the round ends and never sits in the group Session's QueueDock (#663).
   async function postToRoom(room, sender, text, extra = {}, files = [], ownsTeam = () => true) {
     if (!ownsTeam()) return
+    const senderSessionId = extra.fromSessionId ?? room.sessions?.[sender.id] ?? rt.chatOf?.(sender.id)
+    const postTainted = extra.tainted === true || rt.isSessionTainted?.(senderSessionId) === true
     const running = [...rt.roomProgress.values()].find(round => round.roomId === room.id && round.nudge !== undefined)
     if (running !== undefined) {
       if (extra.failed !== undefined) {
@@ -2412,10 +2469,10 @@ export function install(rt) {
         running.failed.push(sender.name)
       } else if (extra.resumed === true || extra.stopped === true || extra.done === true) {
         const kind = extra.done === true ? 'done' : extra.stopped === true ? 'stopped' : extra.again === true ? 'cut' : 'resumed'
-        say(room, { who: sender.name, botId: sender.id, kind, text: '', ...(extra.resumedByUpdate ? { resumedByUpdate: true } : {}) })
+        say(room, { who: sender.name, botId: sender.id, kind, text: '', ...(postTainted ? { tainted: true } : {}), ...(extra.resumedByUpdate ? { resumedByUpdate: true } : {}) })
       } else {
         const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
-        say(room, { who: sender.name, botId: sender.id, text: line, ...(files.length > 0 ? { files, ...captionOf({ text, excerpt: extra.excerpt }) } : {}) })
+        say(room, { who: sender.name, botId: sender.id, text: line, tainted: postTainted, ...(files.length > 0 ? { files, ...captionOf({ text, excerpt: extra.excerpt }) } : {}) })
         if (extra.batch !== undefined && line !== '') recordResult(extra.batch, sender.name, room.seq)
       }
       const postId = extra.postId ?? randomUUID()
@@ -2428,7 +2485,7 @@ export function install(rt) {
     if (!ownsTeam()) return
     agent.followup(createUserMessage({
       content: [{ type: 'text', text: `[Group post from ${sender.name}]\n${text}` }, ...files.map(attachment => ({ type: 'file', attachment }))],
-      source: { kind: SOURCE_KIND, form: 'relay', role: 'post', exchangeId: randomUUID(), senderName: sender.name, senderSessionId: sender.id, roomId: room.id, ...extra },
+      source: { kind: SOURCE_KIND, form: 'relay', role: 'post', exchangeId: randomUUID(), senderName: sender.name, senderSessionId: sender.id, roomId: room.id, ...(postTainted ? { tainted: true } : {}), ...extra },
     }))
     await ctx.sessions.flush(agent.session)
   }
@@ -2707,7 +2764,8 @@ export function install(rt) {
     const closed = sub === undefined ? undefined : rt.closeWork(sub, `Group "${room.name}"`, text, { externalNotice: true })
     if (closed === undefined && late) rt.abandonedWork?.(sub)
     if (closed !== work) rt.warn('omni-ui: group report %s closed %s, expected %s', id, closed, work)
-    return { id, written, post, sessionId, body, work, sub }
+    const tainted = rows.some(row => row.tainted === true)
+    return { id, written, post, sessionId, body, work, sub, tainted }
   }
 
   async function sendReport(room, p) {
@@ -2718,6 +2776,7 @@ export function install(rt) {
       if (p.written && sessionId !== p.sessionId && sessionId !== undefined) rt.wakeLog.moved(p.id, sessionId)
       await rt.deliver(
         { toId: p.post.botId, sessionId, role: 'report', roomId: room.id, text: p.body,
+          ...(p.tainted ? { tainted: true } : {}),
           ...(p.work ? { work: p.work, replyTo: p.sub } : {}), exchangeId: p.id, ...(p.written ? { wake: true } : {}) },
         options,
       )
