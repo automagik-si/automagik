@@ -4,7 +4,7 @@
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse } from 'yaml'
-import { externalPluginsOf, pluginsOf, vendorRelease } from './profile-state.mjs'
+import { externalPluginsOf, externalReleaseOrder, pluginsOf, vendorRelease } from './profile-state.mjs'
 
 export function readLock(profile) {
   const file = join(profile, 'pnpm-lock.yaml')
@@ -28,11 +28,10 @@ export function mergeImageProfile({ source, target, build, base = pluginsOf(buil
   const imageLock = readLock(source), currentLock = readLock(target)
   const names = pluginsOf(build)
   const externalNames = externalPluginsOf(build)
-  // Bundled external plugins upgrade only when the workspace still uses an image vendor archive;
-  // owner-installed specs (such as Welcome's git specs) stay intact, and existing workspaces that
-  // never had a bundled external plugin do not get it injected unexpectedly.
+  // Upgrade existing vendor pins only when the image release is newer.
   const upgradedExternal = externalNames.filter(name =>
-    Object.hasOwn(image.dependencies ?? {}, name) && vendorRelease(name, current.dependencies?.[name]) !== undefined)
+    Object.hasOwn(image.dependencies ?? {}, name) &&
+    externalReleaseOrder(target, name, current.dependencies?.[name], build.externalPlugins[name]) > 0)
   const skippedExternal = externalNames.filter(name => !upgradedExternal.includes(name))
   const skippedSpecs = skippedExternal
     .filter(name => typeof image.dependencies?.[name] === 'string')

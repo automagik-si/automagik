@@ -248,13 +248,13 @@ function assertInstallInputs(profile, names = PLUGINS) {
   }
 }
 
-test('follow upgrades image archives and locale while preserving a workspace-selected external plugin', async t => {
+for (const release of ['3.180.2', '3.181.0']) test(`follow upgrades a bundled external with core image ${release} while retaining workspace plugins`, async t => {
   const f = fixture(t)
   const [genie, canvas, channels] = EXTERNAL_PLUGINS
   const [locale] = OPTIONAL_BUNDLE_PLUGINS
   const names = [...PLUGINS, locale].sort()
   const old = image(join(f.dir, 'bundle-old'), '3.180.2', names, { [genie]: '1.2.0' })
-  const next = image(join(f.dir, 'bundle-next'), '3.181.0', names, {
+  const next = image(join(f.dir, 'bundle-next'), release, names, {
     [genie]: '1.3.0', [canvas]: '2.261110.1', [channels]: '2.261110.1',
   })
   assert.equal((await prepare(f, old)).result, 'seeded')
@@ -263,6 +263,11 @@ test('follow upgrades image archives and locale while preserving a workspace-sel
   const ownerPlugin = addPlugin(f.target, canvas)
   const ownerManifest = readFileSync(join(f.target, 'node_modules', canvas, 'package.json'))
   const result = await prepare(f, next, args => {
+    assert.notEqual(args.profile, f.target)
+    const backups = join(f.dshHome, 'backups')
+    const [stamp] = readdirSync(backups)
+    assert.equal(installedPlugins(join(backups, stamp, PROFILE), [genie])[genie], '1.2.0')
+    assert.equal(installedPlugins(f.target, [genie])[genie], '1.2.0')
     assertInstallInputs(args.profile, [...names, genie])
     const manifest = readJson(join(args.profile, 'package.json'))
     assert.equal(manifest.dependencies[canvas], ownerPlugin.spec)
@@ -273,19 +278,76 @@ test('follow upgrades image archives and locale while preserving a workspace-sel
   })
   assert.equal(result.result, 'updated')
   assert.equal(result.followsImage, true)
-  assert.equal(result.plugins[locale], next.build.automagik)
+  assert.deepEqual(result.plugins, next.build.plugins)
+  assert.equal(installedPlugins(f.target, [genie])[genie], '1.3.0')
+  assert.deepEqual(readFileSync(join(f.target, 'node_modules', canvas, 'package.json')), ownerManifest)
   const after = readJson(join(f.target, 'package.json'))
   assert.equal(after.dependencies[canvas], ownerPlugin.spec)
   assert.equal(after.dsh.profile.bundles.filter(name => name === canvas).length, 1)
   assert.equal(after.dsh.profile.bundles.filter(name => name === locale).length, 1)
   assert.equal(after.dsh.profile.bundles.includes(channels), false)
-  for (const name of [genie, locale]) {
+  for (const name of release === old.build.automagik ? [genie] : [genie, locale]) {
     assert.notEqual(after.dependencies[name], before.dependencies[name])
     assert.equal(existsSync(join(f.target, before.dependencies[name].slice(5))), false)
   }
   const restart = await prepare(f, next, () => assert.fail('matching image reinstalled'))
-  assert.equal(restart.reason, 'matching-image')
+  assert.equal(restart.result, 'matching-image')
   assert.equal(readJson(join(f.target, 'package.json')).dependencies[canvas], ownerPlugin.spec)
+})
+
+test('a matching image leaves an owner-pinned external and its lock entry intact', async t => {
+  const f = fixture(t), [genie] = EXTERNAL_PLUGINS
+  await prepare(f)
+  const { spec } = addPlugin(f.target, genie)
+  const next = image(join(f.dir, 'bundle-next'), f.old.build.automagik, PLUGINS, { [genie]: '1.3.0' })
+  const before = profileBytes(f.target)
+  assert.equal((await prepare(f, next, () => assert.fail('owner external reached installer'))).result, 'matching-image')
+  assert.deepEqual(profileBytes(f.target), before)
+  assert.equal(readJson(join(f.target, 'package.json')).dependencies[genie], spec)
+})
+
+test('matching and newer core images preserve a newer bundled external and its install inputs', async t => {
+  const f = fixture(t), [genie] = EXTERNAL_PLUGINS
+  const old = image(join(f.dir, 'bundle-old'), f.old.build.automagik, PLUGINS, { [genie]: '1.4.0' })
+  await prepare(f, old)
+  const { dependencies } = readJson(join(f.target, 'package.json'))
+  const archive = dependencies[genie].slice(5)
+  const bytes = readFileSync(join(f.target, archive))
+  const same = image(join(f.dir, 'bundle-same'), old.build.automagik, PLUGINS, { [genie]: '1.3.0' })
+  const next = image(join(f.dir, 'bundle-next'), f.next.build.automagik, PLUGINS, { [genie]: '1.3.0' })
+  assert.equal((await prepare(f, same, () => assert.fail('older external reached installer'))).result, 'matching-image')
+  const result = await prepare(f, next, args => {
+    assert.equal(readJson(join(args.profile, 'package.json')).dependencies[genie], dependencies[genie])
+    assertInstallInputs(args.profile, [...PLUGINS, genie])
+    successful(next.source)(args)
+    cpSync(join(f.target, 'node_modules', genie), join(args.profile, 'node_modules', genie), { recursive: true })
+  })
+  assert.equal(result.result, 'updated')
+  assert.deepEqual(result.plugins, next.build.plugins)
+  assert.equal(installedPlugins(f.target, [genie])[genie], '1.4.0')
+  assert.deepEqual(readFileSync(join(f.target, archive)), bytes)
+  assertInstallInputs(f.target, [...PLUGINS, genie])
+})
+
+test('matching-image repair preserves external install inputs when the installed version is newer than its pin', async t => {
+  const f = fixture(t), [genie] = EXTERNAL_PLUGINS
+  const img = image(join(f.dir, 'bundle'), f.old.build.automagik, PLUGINS, { [genie]: '1.3.0' })
+  await prepare(f, img)
+  const { dependencies } = readJson(join(f.target, 'package.json'))
+  const archive = join(f.target, dependencies[genie].slice(5))
+  const bytes = readFileSync(archive)
+  write(join(f.target, 'node_modules', genie, 'package.json'), JSON.stringify({ name: genie, version: '1.4.0' }))
+  write(join(img.source, 'node_modules', genie, 'main.js'), 'export default "rebuilt image"\n')
+  assert.equal((await prepare(f, img, () => assert.fail('older external reached installer'))).result, 'matching-image')
+  assert.equal(installedPlugins(f.target, [genie])[genie], '1.4.0')
+  assert.ok(readFileSync(archive).equals(bytes), 'matching-image repair rewrote the external archive')
+
+  const lockPath = join(f.target, 'pnpm-lock.yaml')
+  const brokenLock = 'packages: [\n'
+  write(lockPath, brokenLock)
+  assert.equal((await prepare(f, img)).result, 'update-rolled-back')
+  assert.equal(readFileSync(lockPath, 'utf8'), brokenLock)
+  assert.ok(readFileSync(archive).equals(bytes), 'image-lock fallback rewrote the external archive')
 })
 
 test('a provider image materializes its bundled archive on first seed and keeps it through a staged upgrade', async t => {
