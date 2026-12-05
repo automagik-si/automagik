@@ -36,8 +36,10 @@ export const GATE_VIEW_MOUNT = '/dsh-view'
 /** The DSH volume's mount point in the image; compose.gate.yml mounts its gate-view subpath. */
 export const DSH_VOLUME = '/data'
 export const DEFAULT_MODEL_KEY_FILE = '/data/secrets/deepseek-api-key'
+export const DEFAULT_LLM_GATEWAY_KEY_FILE = '/data/secrets/llm-gateway-api-key'
 export const RUN_SECRETS_DIR = '/run/secrets'
 export const RUN_SECRETS_MODEL_KEY_FILE = `${RUN_SECRETS_DIR}/deepseek_api_key`
+export const RUN_SECRETS_LLM_GATEWAY_KEY_FILE = `${RUN_SECRETS_DIR}/llm_gateway_api_key`
 export const MEASUREMENT_DIR = '.automagik-measurement'
 export const MEASUREMENT_MARKER = `${MEASUREMENT_DIR}/.automagik-server-profile`
 
@@ -233,14 +235,14 @@ export function prepareWorkspace(dir, { uid = process.getuid?.() ?? 1000 } = {})
   return true
 }
 
-const SECRET_FIELD = String.raw`(?:api[_-]?key|authorization|x-api-key|x-auth-token|x-amz-security-token|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|pwd|secret|token|_authToken|_auth|_password)`
+const SECRET_FIELD = String.raw`(?:api[_-]?key|gateway[_-]?key|authorization|x-api-key|x-auth-token|x-amz-security-token|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|pwd|secret|token|_authToken|_auth|_password)`
 const SECRET_PREFIX = String.raw`(?:[a-z0-9]+[-_.])*`
 export const SECRET_NAME = `${SECRET_PREFIX}${SECRET_FIELD}`
 const QUOTED_SECRET = new RegExp(
   String.raw`((?<![\w.\-])["']?${SECRET_NAME}["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`, 'gi',
 )
 const SIMPLE_SECRET = new RegExp(
-  String.raw`((?<![\w.\-])(?:token|${SECRET_PREFIX}(?:api[_-]?key|authorization|password|secret|npm_token|auth_token|_authToken|_auth|_password))\s*[=:]\s*)[^\s&"'<>]+`, 'gi',
+  String.raw`((?<![\w.\-])(?:token|${SECRET_PREFIX}(?:api[_-]?key|gateway[_-]?key|authorization|password|secret|npm_token|auth_token|_authToken|_auth|_password))\s*[=:]\s*)[^\s&"'<>]+`, 'gi',
 )
 const UNQUOTED_SECRET = new RegExp(
   String.raw`((?<![\w.\-])${SECRET_NAME}\s*[:=]\s*)[^\s&"'<>]{6,}`, 'gi',

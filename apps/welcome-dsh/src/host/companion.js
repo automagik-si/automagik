@@ -216,7 +216,7 @@ export function createCompanionActions(ctx, { fetch: fetchImpl = globalThis.fetc
   // A provider that Connect AI just turned on may register a moment later, so the models
   // are read again until one can run or `waitMs` passes. With none, the Bots keep waiting
   // and their chats offer the ways to set one up. Returns the names of the Bots it set.
-  async function assignModels(rt, { waitMs = 0, pauseMs = 1500 } = {}) {
+  async function assignModels(rt, { waitMs = 0, pauseMs = 1500, preferredModel } = {}) {
     await rt.load?.()
     const main = (rt.state?.mainBotIds ?? []).find(id => rt.botOf?.(id))
     // Omni's Bot, and Genie's and Unfold's (which their plugins make before Connect AI if they ran first).
@@ -226,8 +226,13 @@ export function createCompanionActions(ctx, { fetch: fetchImpl = globalThis.fetc
     const deadline = Date.now() + waitMs
     let ref
     for (;;) {
-      await rt.catalog?.({ fresh: true })
-      ref = await rt.defaultModel?.()
+      const entries = await rt.catalog?.({ fresh: true })
+      if (typeof preferredModel === 'string' && preferredModel !== ''
+        && Array.isArray(entries) && entries.some(entry => entry.ref === preferredModel && entry.needsKey !== true)) {
+        ref = preferredModel
+      } else {
+        ref = await rt.defaultModel?.()
+      }
       if (ref !== undefined || Date.now() >= deadline) break
       await new Promise(resolve => setTimeout(resolve, pauseMs))
     }
