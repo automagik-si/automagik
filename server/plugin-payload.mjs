@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { parse, stringify } from 'yaml'
 import { readLock } from './profile-lock.mjs'
-import { externalPluginsOf, pluginsOf } from './profile-state.mjs'
+import { externalPluginsOf, externalReleaseOrder, pluginsOf } from './profile-state.mjs'
 
 export { PLUGINS } from './profile-state.mjs'
 const sha512 = bytes => `sha512-${createHash('sha512').update(bytes).digest('base64')}`
@@ -112,7 +112,7 @@ function replaceInput(path, bytes, stat) {
   }
 }
 
-export function materializePlugins({ source, target, build, previousFiles = [], lock = parse(readFileSync(join(source, 'pnpm-lock.yaml'), 'utf8')) }) {
+export function materializePlugins({ source, target, build, previousFiles = [], lock }) {
   const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'))
   const targetManifestPath = join(target, 'package.json')
   const targetManifestStat = lstatSync(targetManifestPath, { throwIfNoEntry: false })
@@ -123,8 +123,12 @@ export function materializePlugins({ source, target, build, previousFiles = [], 
   if (lockStat && !lockStat.isFile()) throw new Error('Unsupported image profile lock file')
   const bundledExternals = externalPluginsOf(build).filter(name => {
     const spec = manifest.dependencies?.[name]
-    return typeof spec === 'string' && targetManifest.dependencies?.[name] === spec
+    const useImage = typeof spec === 'string' && targetManifest.dependencies?.[name] === spec &&
+      externalReleaseOrder(target, name, spec, build.externalPlugins[name]) >= 0
+    if (!useImage && lock === undefined) throw new Error('Cannot replace workspace external plugin lock')
+    return useImage
   })
+  if (lock === undefined) lock = parse(readFileSync(join(source, 'pnpm-lock.yaml'), 'utf8'))
   const archives = [...pluginsOf(build), ...bundledExternals].map(name => {
     const match = /^file:vendor\/([A-Za-z0-9._-]+\.tgz)$/.exec(manifest.dependencies?.[name] ?? '')
     if (!match) throw new Error('Unsupported image plugin source')

@@ -6,7 +6,9 @@ import { basename, dirname, join } from 'node:path'
 import * as yaml from 'yaml'
 import { hasReadScopeAdapters, mergePatch, replaceProfilePatch } from '../apps/desktop/src/profile-patch.mjs'
 import { pinStore, profileDirOf, PROFILE, seedProfile, workspaceFileStat } from './lib.mjs'
-import { ADAPTER, basePlugins, externalPluginsOf, FOLLOW_STATUS, installedPlugins, isPreVaultImage, LEGACY_PLUGINS, markSeed, ownership, packageHash, pluginsOf, profileState, compareRelease, signedProfileReason, validBuild, vendorRelease, withoutExternalPlugins, writeJson, readJson } from './profile-state.mjs'
+import { ADAPTER, basePlugins, externalPluginsOf, externalReleaseOrder, FOLLOW_STATUS, installedPlugins,
+  isPreVaultImage, LEGACY_PLUGINS, markSeed, ownership, packageHash, pluginsOf, profileState, compareRelease,
+  signedProfileReason, validBuild, vendorRelease, withoutExternalPlugins, writeJson, readJson } from './profile-state.mjs'
 import { updateRecovery, updateStoreOf } from './profile-update.mjs'
 import { materializePlugins, pruneImageArchives } from './plugin-payload.mjs'
 import { mergeImageProfile, readLock } from './profile-lock.mjs'
@@ -187,17 +189,20 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
   const oldSpecs = own.imagePackage.dependencies ?? {}
   const currentDeps = readJson(join(target, 'package.json'))?.dependencies ?? {}
   const externalNames = externalPluginsOf(build)
-  const upgradedExternal = externalNames.filter(name => vendorRelease(name, currentDeps[name]) !== undefined)
+  const upgradedExternal = externalNames.filter(name =>
+    externalReleaseOrder(target, name, currentDeps[name], build.externalPlugins[name]) > 0)
+  const upgradesExternal = upgradedExternal.length > 0
   const previousFiles = [
     ...base.filter(name => vendorRelease(name, oldSpecs[name])).map(name => basename(oldSpecs[name])),
-    ...upgradedExternal.map(name => basename(currentDeps[name])),
+    ...externalNames.filter(name => vendorRelease(name, currentDeps[name])).map(name => basename(currentDeps[name])),
   ]
-  if (!own.signed && base.length === names.length && names.every(name => base.includes(name) && plugins[name] === build.plugins[name])) {
+  if (!upgradesExternal && !own.signed && base.length === names.length &&
+      names.every(name => base.includes(name) && plugins[name] === build.plugins[name])) {
     // Repair seeds made by older images too. These inputs must survive every later
     // `dsh plugin install`, which resolves all direct dependencies again.
     // Rebuild the lock too: a stopped seed may have written the archives but not
     // yet their new integrity. The workspace's own lock keeps what the welcome added; one
-    // that cannot be read falls back to the image's, so a broken lock never stops the server.
+    // that cannot be read falls back to the image's if it can preserve the external pins.
     try {
       workspaceFileStat(join(target, 'pnpm-workspace.yaml'))
       let lock
@@ -215,7 +220,9 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
   const releaseOrder = compareRelease(build.automagik, own.release)
   const addsAdapter = !base.includes(ADAPTER) && base.every(name => plugins[name] === own.release)
   const addsVault = isPreVaultImage(own) && base.every(name => plugins[name] === own.release)
-  if (releaseOrder < 0 || (releaseOrder === 0 && !own.signed && !addsAdapter && !addsVault)) return done('update-required')
+  if (releaseOrder < 0 || (releaseOrder === 0 && !own.signed && !addsAdapter && !addsVault && !upgradesExternal)) {
+    return done('update-required')
+  }
 
   let staging
   const previous = `${target}.image-previous`
@@ -243,12 +250,13 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
       const stat = lstatSync(join(profile, dir), { throwIfNoEntry: false })
       if (stat && !stat.isDirectory()) throw new Error('Unsupported image profile plugin manager directory')
     }
-    rmSync(join(profile, 'node_modules'), { recursive: true, force: true })
+    // Keep the installed versions available while selecting external pins and archives.
     const lock = mergeImageProfile({ source, target: profile, build, base, signedEntries: own.signedEntries })
     const readScope = hasReadScopeAdapters(source)
     mergeReadScopePatch(source, profile, readScope)
     mergeImageRows(source, profile)
     materializePlugins({ source, target: profile, build, lock, previousFiles })
+    rmSync(join(profile, 'node_modules'), { recursive: true, force: true })
     pinStore(profile, dshHome)
     await overlayStore(store, join(dshHome, 'pnpm-store'))
     reuseInstalledIndexes(join(dshHome, 'pnpm-store'))

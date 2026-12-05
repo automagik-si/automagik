@@ -168,6 +168,15 @@ export function vendorRelease(name, spec) {
   return releaseVersion(version) ? version : undefined
 }
 
+/** Compare the image with the newer of the vendor pin and the installed release. */
+export function externalReleaseOrder(profile, name, spec, imageVersion) {
+  const pinned = vendorRelease(name, spec)
+  if (!pinned) return undefined
+  const order = compareRelease(imageVersion, pinned)
+  const installed = readJson(join(profile, 'node_modules', name, 'package.json'))?.version
+  return releaseVersion(installed) ? Math.min(order, compareRelease(imageVersion, installed)) : order
+}
+
 function manifestAt(manifest, names, release) {
   if (!manifest?.dependencies) return undefined
   const baseline = structuredClone(manifest)
