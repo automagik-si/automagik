@@ -52,16 +52,29 @@ export async function checkTicket(env: AdmissionEnv, token: string | null | unde
   }
 }
 
-/** A valid, unused ticket's reserved user id; refuses before any row is written otherwise. */
+/** A valid, unused ticket's reserved user id, jti and optional display name; refuses before any row is written otherwise. */
 export async function admitSignup(env: AdmissionEnv & { DB: D1Database },
-  token: string | null | undefined): Promise<string> {
+  token: string | null | undefined): Promise<{ id: string; jti: string; name?: string }> {
   const admission = await checkTicket(env, token);
   try {
-    return await reserveSignup(env.DB, admission);
+    const id = await reserveSignup(env.DB, admission);
+    return admission.name ? { id, jti: admission.jti, name: admission.name } : { id, jti: admission.jti };
   } catch (error) {
     if (error instanceof AdmissionRefused) throw refusal(error.code);
     throw error;
   }
+}
+
+/** Updates a pending signup user's display name atomically; refuses if the ticket was spent concurrently. */
+export async function setPendingSignupName(db: D1Database, userId: string, jti: string, name: string): Promise<string> {
+  const row = await db.prepare(`UPDATE "user" SET name = ?1, updatedAt = ?2
+    WHERE id = ?3
+      AND EXISTS (SELECT 1 FROM admission_ticket WHERE jti = ?4 AND userId = ?3 AND state = 'pending' AND purpose = 'signup')
+      AND NOT EXISTS (SELECT 1 FROM passkey WHERE userId = ?3)
+      AND phoneNumber IS NULL
+    RETURNING name`).bind(name, new Date().toISOString(), userId, jti).first<{ name: string }>();
+  if (!row) throw refusal('INVITATION_USED');
+  return row.name;
 }
 
 /** Inspect the reservation at verification. After a storage error, an already persisted

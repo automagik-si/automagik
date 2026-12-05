@@ -11,6 +11,7 @@ import { clientSeedSQL } from '../scripts/client-seed';
 import { SoftwareAuthenticator } from './authenticator';
 import { ADMISSION_HEADER, admissions, TEST_ISSUER, type Admissions } from './admission';
 import { ORPHAN_BATCH_LIMIT, ORPHAN_MIN_AGE_MS } from '../src/cleanup';
+import { setPendingSignupName } from '../src/gate';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
 
 // The service runs on a subdomain of the passkey site name, as it does for real.
@@ -1800,6 +1801,20 @@ describe('invite gate', () => {
     ['issued in the future', () => tickets.mint({ iat: Math.floor(Date.now() / 1000) + 120 })],
     ['unknown kid', () => tickets.mint({}, { kid: 'not-listed' })],
     ['names an account', () => tickets.mint({ sub: 'some-user' })],
+    ['empty display name', () => tickets.mint({ name: '' })],
+    ['whitespace display name', () => tickets.mint({ name: '   ' })],
+    ['non-string display name', () => tickets.mint({ name: 42 })],
+    ['overlong display name', () => tickets.mint({ name: 'a'.repeat(65) })],
+    ['quoted display name', () => tickets.mint({ name: 'Ada "Test" Lovelace' })],
+    ['control character in display name', () => tickets.mint({ name: 'Ada\nLovelace' })],
+    ['leading newline in display name', () => tickets.mint({ name: '\nAda' })],
+    ['trailing carriage return in display name', () => tickets.mint({ name: 'Ada\r\n' })],
+    ['leading BOM in display name', () => tickets.mint({ name: '\uFEFFAda' })],
+    ['leading line separator in display name', () => tickets.mint({ name: '\u2028Ada' })],
+    ['bidi format character in display name', () => tickets.mint({ name: 'Ada\u202ELovelace' })],
+    ['invisible-only display name', () => tickets.mint({ name: '\u2800' })],
+    ['synthetic email as display name', () => tickets.mint({ name: 'someone@id.invalid' })],
+    ['embedded synthetic email in display name', () => tickets.mint({ name: 'alice@id.invalid Smith' })],
     ['not a JWS', async () => 'not-a-ticket'],
   ] as [string, () => Promise<string>][])('a bad ticket is refused with no row: %s', async (_label, make) => {
     await refusedWith(await request(REGISTER, undefined, { headers: { [ADMISSION_HEADER]: await make() } }),
@@ -1836,6 +1851,81 @@ describe('invite gate', () => {
     const reserved = await db.prepare('SELECT userId, state FROM admission_ticket').first<any>();
     expect(reserved).toEqual({ userId: created.session.userId, state: 'used' });
     expect(await count('user')).toBe(1);
+  });
+
+  test('a signup ticket display name flows into passkey options, OIDC ID token and userinfo', async () => {
+    const ticket = await tickets.mint({ name: '  Jos\u0065\u0301 Silva  ' });
+    const started = await begin(ticket);
+    const options = await jsonOK(started.response);
+    expect(options.user.name).toBe('José Silva');
+    expect(options.user.displayName).toBe('José Silva');
+    const created = await request('/api/auth/passkey/verify-registration', {
+      response: new SoftwareAuthenticator().register(options, origin), createSession: true,
+    }, { cookie: started.jar });
+    expect(created.status).toBe(200);
+    const session = await jsonOK(await request('/api/auth/get-session'));
+    expect(session.user.name).toBe('José Silva');
+    const metadata = await jsonOK(await request('/.well-known/openid-configuration'));
+    const jwks = await jsonOK(await request(new URL(metadata.jwks_uri).pathname));
+    const tokens = await jsonOK(await exchange(await code()));
+    const verified = await jwtVerify(tokens.id_token, createLocalJWKSet(jwks), {
+      issuer: metadata.issuer, audience: 'automagik-desktop',
+    });
+    expect(verified.payload.name).toBe('José Silva');
+    expect(verified.payload.email).toBeUndefined();
+    const userinfo = await jsonOK(await request('/api/auth/oauth2/userinfo', undefined, {
+      headers: { authorization: `Bearer ${tokens.access_token}` }, cookie: '',
+    }));
+    expect(userinfo.name).toBe('José Silva');
+    const openidAuth = await authorizationResult({ scope: 'openid' });
+    const openidOnly = await jsonOK(await exchange(openidAuth.url.searchParams.get('code')!));
+    const minimal = await jwtVerify(openidOnly.id_token, createLocalJWKSet(jwks), {
+      issuer: metadata.issuer, audience: 'automagik-desktop',
+    });
+    expect(minimal.payload.name).toBeUndefined();
+  });
+
+  test('retrying a pending signup ticket adopts a later display name and keeps it on a nameless retry', async () => {
+    const jti = tickets.jti();
+    const first = await jsonOK((await begin(await tickets.mint({ jti }))).response);
+    expect(first.user.name).toBe('Automagik user');
+    const named = await jsonOK((await begin(await tickets.mint({ jti, name: 'Ada Lovelace' }))).response);
+    expect(named.user.name).toBe('Ada Lovelace');
+    expect(named.user.displayName).toBe('Ada Lovelace');
+    const namelessRetry = await begin(await tickets.mint({ jti }));
+    const retryOptions = await jsonOK(namelessRetry.response);
+    expect(retryOptions.user.name).toBe('Ada Lovelace');
+    const finished = await request('/api/auth/passkey/verify-registration', {
+      response: new SoftwareAuthenticator().register(retryOptions, origin), createSession: true,
+    }, { cookie: namelessRetry.jar });
+    expect(finished.status).toBe(200);
+    expect((await jsonOK(await request('/api/auth/get-session'))).user.name).toBe('Ada Lovelace');
+    expect(await count('user')).toBe(1);
+    const db = await runtime.getD1Database('DB');
+    const saved = await db.prepare('SELECT id, name FROM "user"').first<{ id: string; name: string }>();
+    await expect(setPendingSignupName(db, saved!.id, jti, 'Mutated Name'))
+      .rejects.toMatchObject({ statusCode: 403, body: { code: 'INVITATION_USED' } });
+    expect((await db.prepare('SELECT name FROM "user" WHERE id = ?').bind(saved!.id)
+      .first<{ name: string }>())?.name).toBe('Ada Lovelace');
+  });
+
+  test('a recovery ticket carrying a name claim is refused, while recovery keeps the stored user name', async () => {
+    const started = await begin(await tickets.mint({ name: 'Ada Lovelace' }));
+    const options = await jsonOK(started.response);
+    const created = await jsonOK(await request('/api/auth/passkey/verify-registration', {
+      response: new SoftwareAuthenticator().register(options, origin), createSession: true,
+    }, { cookie: started.jar }));
+    const userId = created.session.userId as string;
+    const badRecovery = await tickets.mint({ use: 'recover', sub: userId, name: 'Other Name' });
+    await refusedWith(await request('/api/auth/passkey/recover/generate-register-options', undefined, {
+      cookie: '', headers: { [ADMISSION_HEADER]: badRecovery },
+    }), 'RECOVERY_INVALID');
+    const goodRecovery = await tickets.mint({ use: 'recover', sub: userId });
+    const recoveryOptions = await jsonOK(await request('/api/auth/passkey/recover/generate-register-options', undefined, {
+      cookie: '', headers: { [ADMISSION_HEADER]: goodRecovery },
+    }));
+    expect(recoveryOptions.user.name).toBe('Ada Lovelace');
+    expect(recoveryOptions.user.displayName).toBe('Ada Lovelace');
   });
 
   test.each([[30, 403], [15, 200]])('a passkey finishes %d seconds after invitation expiry', async (age, status) => {
@@ -2086,6 +2176,27 @@ describe('invite gate', () => {
       mf, headers: { [ADMISSION_HEADER]: 'invalid-ticket' },
     }), 'INVITATION_INVALID');
     expect(await count('whatsapp_challenge', mf)).toBe(2);
+  });
+
+  test('WhatsApp: a signup ticket display name is saved on the new phone account', async () => {
+    const mf = await instance(true);
+    const ticket = await tickets.mint({ name: 'Ada Lovelace' });
+    const started = await startWhatsApp(mf, undefined, ticket);
+    const challengeCookie = cookie;
+    expect((await deliver(mf, started.code, { from: '15555550162' })).status).toBe(200);
+    const verified = await jsonOK(await request('/api/auth/whatsapp/status', undefined, { mf, cookie: challengeCookie }));
+    expect(verified).toMatchObject({ status: 'verified', user: { name: 'Ada Lovelace' } });
+    const db = await mf.getD1Database('DB');
+    const stored = await db.prepare('SELECT name FROM "user" WHERE id = ?').bind(verified.user.id)
+      .first<{ name: string }>();
+    expect(stored?.name).toBe('Ada Lovelace');
+    // An existing phone account signing in again with a different named ticket keeps its name.
+    cookie = '';
+    const second = await startWhatsApp(mf, undefined, await tickets.mint({ name: 'Other Name' }));
+    const secondCookie = cookie;
+    expect((await deliver(mf, second.code, { from: '15555550162' })).status).toBe(200);
+    const signedInAgain = await jsonOK(await request('/api/auth/whatsapp/status', undefined, { mf, cookie: secondCookie }));
+    expect(signedInAgain).toMatchObject({ status: 'verified', user: { id: verified.user.id, name: 'Ada Lovelace' } });
   });
 });
 
