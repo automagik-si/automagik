@@ -11,12 +11,15 @@ Agents other than DSH's own, as DeepSeek Harness models, over the
 - **The agent's own models and efforts.** They are read from the agent over ACP: its session
   config options of category `model` and `thought_level`. A probe starts the adapter, opens a
   session it never prompts (no turn, no tokens), reads the models, then picks each one to read
-  its efforts, since an agent rebuilds that list per model. The result is kept in
-  `$AUTOMAGIK_HOME/acp/catalog/<route>.json`, so the next start lists it at once while a new probe
-  runs; a new adapter release probes again. Before any probe has answered, a short list stands
-  in (Claude Code: `default`, `opus`, `sonnet`, `haiku` at low, medium or high effort; Codex:
-  `default`). The model `default` is always listed: it is whatever the agent's own settings
-  choose. An effort's default is the person's own setting for that model.
+  its efforts, since an agent rebuilds that list per model. Under `$AUTOMAGIK_HOME`, Claude Code,
+  Codex and Antigravity keep their results in `acp/cli-homes/catalog/<route>.json` for the
+  installation that owns the original CLI home, or in
+  `acp/installations/<id>/cli-homes/catalog/<route>.json` for an installation with its own root.
+  Hermes and omp use `acp/catalog/<route>.json`. The next start lists the saved results at once
+  while a new probe runs. A new adapter release probes again. Before any probe has answered, a
+  short list stands in (Claude Code: `default`, `opus`, `sonnet`, `haiku` at low, medium or high
+  effort; Codex: `default`). The model `default` is always listed: it is whatever the agent's own
+  settings choose. An effort's default is the person's own setting for that model.
 - **The Session's model and effort, before each prompt.** The agent's session is put on the
   Session's model, then its effort (the model first: the efforts are that model's). No effort
   leaves the agent's own. A model or effort the agent does not offer normally fails the turn,
@@ -355,8 +358,9 @@ policy or changing codex-acp needs a separate owner decision.
 | `acp-fake` | `dev/fake-agent.mjs`, set as `fakeAgent` | Node | none; tests only |
 
 An agent is offered when its managed CLI is ready, or an existing CLI is on PATH or where its
-installer puts it (`~/.local/bin`, `/opt/homebrew/bin`, …). The settings `claude: false` or `codex: false` take one away;
-`hermes`, `antigravity` and `omp` are off until set to `true` (below). They are
+installer puts it (`~/.local/bin`, `/opt/homebrew/bin`, `%APPDATA%\npm`,
+`%LOCALAPPDATA%\Microsoft\WinGet\Links`, …). The settings `claude: false` or `codex: false` take one
+away. `hermes`, `antigravity` and `omp` are off until set to `true` (below). They are
 live settings: switching one (from the welcome's Connect AI, its Settings page *Claude Code and
 Codex*, or the plugin's own settings form) offers or withdraws the agent at once, with no
 restart, and a connector that lands puts its model in the picker the same way

@@ -4,7 +4,7 @@
 import { accessSync, constants, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { execFile } from 'node:child_process'
-import { delimiter, dirname, join } from 'node:path'
+import { delimiter, dirname, join, posix, win32 } from 'node:path'
 import { AGY_OFF_NAME } from './agy-off.js'
 import { batchSafe } from './batch-spawn.js'
 
@@ -443,20 +443,37 @@ export function launchOf(spec, cli, { store, node = { command: process.execPath,
 }
 
 // Where the CLIs' own installers put them, for a DSH started from the desktop with a short PATH.
-export function searchPath(env = process.env, home = homedir()) {
-  const dirs = String(env.PATH ?? '').split(delimiter).filter(Boolean)
+export function searchPath(env = process.env, home = homedir(), platform = process.platform) {
+  const windows = platform === 'win32'
+  const path = windows ? win32 : posix
+  const inherited = env.PATH ?? (windows ? env.Path : undefined) ?? ''
+  const dirs = String(inherited).split(path.delimiter).filter(Boolean)
   const extra = [
-    join(home, '.local', 'bin'),
-    join(home, '.claude', 'local'),
-    join(home, '.npm-global', 'bin'),
-    join(home, '.bun', 'bin'),
-    join(home, '.volta', 'bin'),
-    join(home, '.cargo', 'bin'),
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.claude', 'local'),
+    path.join(home, '.npm-global', 'bin'),
+    path.join(home, '.bun', 'bin'),
+    path.join(home, '.volta', 'bin'),
+    path.join(home, '.cargo', 'bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',
     '/usr/bin',
   ]
-  return [...new Set([...dirs, ...extra])]
+  if (!windows) return [...new Set([...dirs, ...extra])]
+
+  const { APPDATA, LOCALAPPDATA } = env
+  if (typeof APPDATA === 'string' && APPDATA.trim() !== '') extra.push(win32.join(APPDATA, 'npm'))
+  if (typeof LOCALAPPDATA === 'string' && LOCALAPPDATA.trim() !== '') extra.push(win32.join(LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links'))
+
+  const seen = new Set()
+  return [...dirs, ...extra].filter(dir => {
+    const normalized = win32.normalize(dir)
+    const { root } = win32.parse(normalized)
+    const key = (normalized.length > root.length ? normalized.replace(/\\+$/, '') : normalized).toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 /** Whether `path` is a file this user can run. */
