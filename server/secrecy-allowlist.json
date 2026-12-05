@@ -471,6 +471,13 @@
     "reason": "Byte-identical offline cache of the already-reviewed jose 6.2.17 dist/webapi/key/import.js header literal; both the content-addressed cache path and module digest are pinned."
   },
   {
+    "file": "opt/automagik/offline-store/v10/files/6b/0cde2ece080088253c406cba2e4b80e4fbaeb73b2083c4766c6508b48b28daf1c3bf0f69138c20b36662782229b3bc8237c7a808fbb1531dbf33b4413c9e60",
+    "rule": "secret",
+    "sha256": "1849952b5a96a863de8a7d91a3b4edc5bd72c352fac04f59de563a6e5c712be5",
+    "fileSha256": "bc81b4854abd43d638b341c62218868da86db74f806e0975b4faeabc1870a4bd",
+    "reason": "Published jose 6.3.0 dist/webapi/key/import.js uses the reviewed PEM header literal to check the input prefix. The content-addressed cache path and complete module digest are pinned."
+  },
+  {
     "file": "opt/automagik/offline-store/v10/files/60/6ab220d3e9002ad79374bbeaa1d8822ebcb9de9a3dd2d31d1b2c181b193cf312d0dbc25d54677fe302900dd1dd4075bb340ca50ed4dd64845fc003a4775a1d",
     "rule": "home-path",
     "sha256": "9d7e91c98e2b6ffe9bf6204950899de263d279d8015f49f8a86c63f62ecc9995",

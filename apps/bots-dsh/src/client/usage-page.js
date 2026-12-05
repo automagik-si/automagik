@@ -415,7 +415,7 @@ function Heat({ view, keep, paint, index }) {
 
 function Skeleton() {
   return h('div', { className: 'bt-us', 'aria-busy': true },
-    h('div', { className: 'bt-us-skel', style: { height: 32, width: 320, borderRadius: 999 } }),
+    h('div', { className: 'bt-us-skel', style: { height: 32, width: 'min(320px, 100%)', borderRadius: 999 } }),
     h('div', { className: 'bt-us-sheet bt-us-skel-sheet' },
       h('div', { className: 'bt-us-skel', style: { height: 94 } }),
       h('div', { className: 'bt-us-skel', style: { height: 318 } }),
@@ -787,14 +787,23 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 /* Phone-width viewports: the page is full width but its fixed parts are not —
    stats take two columns, the calendar and heat map shrink or scroll. */
 @media (max-width:640px){
-  .bt-us-stats{grid-template-columns:repeat(2,1fr)}
+  .bt-us-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
   .bt-us-stat{padding:12px}
+  .bt-us-stat:nth-child(odd){border-left:0}
+  .bt-us-stat:nth-child(n+3){border-top:1px solid var(--bt-line)}
   .bt-us-stat-value{font-size:19px;line-height:24px;white-space:normal;flex-wrap:wrap}
   .bt-us-stat-main .bt-us-stat-value{font-size:26px;line-height:32px}
   .bt-us-month{width:min(252px,100%)}
+  .bt-us-pick-foot{flex-wrap:wrap;gap:6px 16px;white-space:normal}
+  .bt-us-ticks{font-size:10px}
+  .bt-us-ticks span{overflow:hidden;text-overflow:ellipsis}
   .bt-us-weekdays,.bt-us-days{grid-template-columns:repeat(7,minmax(0,1fr))}
   .bt-us-pair{grid-template-columns:1fr}
   .bt-us-heat{overflow-x:auto}
   .bt-us-heat-months,.bt-us-heat-grid{grid-template-columns:repeat(${HEAT_WEEKS},minmax(8px,1fr))}
+}
+@media (hover:none), (pointer:coarse){
+  .bt-us-tabs button,.bt-us-month-nav,.bt-us-month-head{min-height:40px}
+  .bt-us-tabs button,.bt-us-month-nav{min-width:40px}
 }
 `

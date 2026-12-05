@@ -502,8 +502,8 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
 }
 
 export const CHARACTER_SELECT_CSS = `
-.bt-cs-layer{position:fixed;inset:var(--dsh-frame-chrome-top,0px) 0 0;z-index:62;display:flex;align-items:center;justify-content:center;font-family:var(--bt-font)}
-.bt-cs{position:relative;display:grid;grid-template-columns:380px minmax(0,1fr);width:min(1080px,96vw);height:min(680px,92vh);border-radius:22px;overflow:hidden;background:var(--bt-main);color:var(--bt-ink);box-shadow:0 30px 80px -20px rgba(0,0,0,.55),0 0 0 1px var(--bt-line);animation:bt-cs-in .32s cubic-bezier(.2,.9,.3,1.2)}
+.bt-cs-layer{position:fixed;inset:var(--dsh-frame-chrome-top,0px) 0 0;z-index:75;display:flex;align-items:center;justify-content:center;font-family:var(--bt-font)}
+.bt-cs{position:relative;display:grid;grid-template-columns:380px minmax(0,1fr);width:min(1080px,96vw);height:min(680px,92vh);height:min(680px,92dvh);border-radius:22px;overflow:hidden;background:var(--bt-main);color:var(--bt-ink);box-shadow:0 30px 80px -20px rgba(0,0,0,.55),0 0 0 1px var(--bt-line);animation:bt-cs-in .32s cubic-bezier(.2,.9,.3,1.2)}
 .bt-cs-stage{position:relative;display:flex;flex-direction:column;align-items:center;gap:10px;padding:26px 24px 20px;overflow:hidden;color:var(--bt-arena-ink);background:radial-gradient(120% 70% at 50% 0%,var(--bt-arena-2),var(--bt-arena) 70%);isolation:isolate}
 .bt-cs-stage:before{content:"";position:absolute;inset:0;z-index:-1;background:repeating-linear-gradient(0deg,color-mix(in srgb,var(--bt-arena-ink) 4%,transparent) 0 1px,transparent 1px 4px);pointer-events:none}
 .bt-cs-spot{position:absolute;left:50%;top:-30%;width:150%;height:110%;transform:translateX(-50%);z-index:-1;background:radial-gradient(closest-side,color-mix(in srgb,var(--bt-magic-violet) 42%,transparent),transparent);filter:blur(6px);animation:bt-cs-spot 6s ease-in-out infinite alternate}
@@ -553,7 +553,13 @@ export const CHARACTER_SELECT_CSS = `
 @keyframes bt-cs-spot{from{transform:translateX(-54%)}to{transform:translateX(-46%)}}
 @keyframes bt-cs-cursor{50%{box-shadow:0 0 0 2px var(--bt-magic-cyan),0 8px 22px -6px color-mix(in srgb,var(--bt-magic-cyan) 60%,transparent)}}
 @keyframes bt-cs-flash{from{opacity:.55}to{opacity:0}}
-@media (max-width:760px){.bt-cs{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);height:94vh}.bt-cs-stage{padding:14px}.bt-cs-fighter{height:150px;margin-top:0}.bt-cs-floor{top:150px}}
+@media (max-width:760px){.bt-cs{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);height:94vh;height:94dvh}.bt-cs-stage{padding:14px}.bt-cs-fighter{height:150px;margin-top:0}.bt-cs-floor{top:150px}}
+@media (max-width:640px){
+  .bt-cs-layer{inset:0}
+  .bt-cs{width:100vw;max-width:100vw;height:100dvh;border-radius:0;border:0}
+  .bt-cs-plate{max-width:100%}
+  .bt-cs-name{font-size:clamp(22px,7vw,34px);line-height:1.12;overflow-wrap:anywhere}
+}
 @media (prefers-reduced-motion:reduce){.bt-cs,.bt-cs-spot,.bt-cs-tile[data-focus]{animation:none}.bt-cs-stage[data-picking]:after{display:none}}
 body[data-bt-motion=quiet] :is(.bt-cs-spot,.bt-cs-tile[data-focus]){animation:none}
 ${PET_STUDIO_CSS}

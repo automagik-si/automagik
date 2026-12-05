@@ -12,7 +12,8 @@ import { botChannels, botChannelSource, useEntries } from './extend.js'
 import { agentRowSessions } from './task-card.js'
 import { ProjectRail } from './left-bar-rail.js'
 import { TeamRows, channelFolds, drawBot, withChannel } from './left-bar-team.js'
-import { LEFT_BAR_SKIN } from './left-bar-css.js'
+import { LEFT_BAR_SKIN, TOUCH_INPUT } from './left-bar-css.js'
+import { useNarrow } from './narrow.js'
 import { roleTagOf } from '../shared/roles.js'
 
 // A channel's glyph in its kind's shape, in one colour: colour in the bar only ever means a
@@ -71,18 +72,18 @@ export function botStatus({ question, pending, approval, failed, running, away, 
 
 // The bar is narrow in the phone's drawer (DSH keeps it at 280): a status keeps its mark there,
 // with its word in the tooltip and the accessible name, so the name on the row keeps the room.
-const NARROW = 620
 const NO_WORDS = Object.freeze([])
-function useNarrow() {
-  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.innerWidth < NARROW)
+function useTouchMenus() {
+  const [touch, setTouch] = useState(false)
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
-    const read = () => setNarrow(window.innerWidth < NARROW)
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
+    const media = window.matchMedia(TOUCH_INPUT)
+    const read = () => setTouch(media.matches)
     read()
-    window.addEventListener('resize', read)
-    return () => window.removeEventListener('resize', read)
+    media.addEventListener?.('change', read)
+    return () => media.removeEventListener?.('change', read)
   }, [])
-  return narrow
+  return touch
 }
 
 function useTeamStatus({ roster, useSessionStatus, useWork }) {
@@ -273,6 +274,7 @@ export function LeftBar({ roster, order, marked, seats = [], front, useSessions,
     if (currentId && marked?.[currentId] === true) actions.clearUnread(currentId)
   }, [currentId, marked?.[currentId]])
   const narrow = useNarrow()
+  const touchMenus = useTouchMenus()
   const [note, setNote] = useState(null)
   // Sources may load after the bar is up (a plugin's shell installer); draw their rows then.
   useEntries(botChannels)
@@ -311,7 +313,7 @@ export function LeftBar({ roster, order, marked, seats = [], front, useSessions,
         sideSwitch ?? null,
         notice,
         codeList ?? (team.bots.length === 0 && empty ? empty
-          : h(TeamRows, { team, current, skin: LEFT_BAR_SKIN, renderArt, renderGlyph: channelGlyph, onOpen: press, onMenu: menu, renderAfter, renderEnd, folded: folds, loads, worded: narrow ? NO_WORDS : undefined, label: t('Bot list') })),
+          : h(TeamRows, { team, current, skin: LEFT_BAR_SKIN, renderArt, renderGlyph: channelGlyph, onOpen: press, onMenu: menu, touchMenus, renderAfter, renderEnd, folded: folds, loads, worded: narrow ? NO_WORDS : undefined, label: t('Bot list') })),
         h('div', { className: 'lb-foot' }, tools))),
     note ? h(SpaceNote, { anchor: note, onClose: () => setNote(null) }) : null)
 }

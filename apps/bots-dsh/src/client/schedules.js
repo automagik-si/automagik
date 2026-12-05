@@ -289,7 +289,8 @@ export const SCHEDULE_CSS = `
 /* Phone-width viewports: the form's fixed minimums would overflow; let the
    fields wrap and share the row. */
 @media (max-width:640px){
-  .bt-task-bot{min-width:0;width:100%}
+  .bt-task-bot{min-width:0;max-width:100%;width:100%}
+  .bt-task-days{flex-wrap:wrap}
   .bt-task-time{min-width:0;flex:1 1 110px}
   .bt-task-count{width:auto!important;flex:1 1 72px}
 }

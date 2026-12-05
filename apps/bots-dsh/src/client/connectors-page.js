@@ -565,6 +565,10 @@ export const CONNECTORS_PAGE_CSS = `
 .bt-app-search svg{flex:none;width:15px;height:15px}
 .bt-app-search input{flex:1;min-width:0;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-size:13px}
 .bt-app-search input::-webkit-search-cancel-button{display:none}
+@media (max-width:640px){
+  .bt-app-bar{flex-wrap:wrap}
+  .bt-app-search{flex-basis:12em}
+}
 .bt-app-pill,.bt-app-summary{flex:none;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border:1px solid var(--bt-line);border-radius:999px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease}
 .bt-app-pill:hover,.bt-app-summary:hover{background:var(--bt-hover)}
 .bt-app-pill svg{width:14px;height:14px}

@@ -285,7 +285,23 @@ html[data-automagik-desktop=darwin] .lb-head :is(a,button,input,[role=button],[a
 .bt-head-more-pop .os-head-count{flex:none;min-width:18px;padding:0 6px;box-sizing:border-box;border-radius:10px;background:var(--bt-hover);color:var(--bt-ink);font:600 11px/18px var(--bt-font);text-align:center}
 `
 
+export const TOUCH_INPUT = '(hover:none), (pointer:coarse)'
+
+const TOUCH = `
+.lb-row-with-menu{display:contents}
+.lb-row-menu{display:none}
+@media ${TOUCH_INPUT}{
+  .lb-bar{--lb-channel-h:38px;--lb-chat-h:38px}
+  .lb-head .bt-round{width:40px;height:40px}
+  .lb-face{min-height:40px}
+  .lb-row-with-menu{display:flex;flex:none;align-items:center;min-width:0}
+  .lb-row-with-menu>.lb-row{flex:1 1 auto}
+  .lb-row-menu{display:inline-flex;flex:none;align-items:center;justify-content:center;width:40px;height:40px;padding:0;border:0;border-radius:var(--lb-row-r);background:none;color:inherit;font:inherit;cursor:pointer}
+  .lb-row-menu:focus-visible{outline:3px solid var(--st-ring,var(--bt-accent));outline-offset:-3px}
+}
+`
+
 export const LEFT_BAR_CSS = `
 ${tokenCss('body', LEFT_BAR_TOKENS)}
 ${tokenCss('[data-lb-skin=flat]', LEFT_BAR_SKINS.flat)}
-${tokenCss('[data-lb-skin=stage]', LEFT_BAR_SKINS.stage)}${PANEL}${RAIL}${ROWS}${MARKS}${FACES}${HOST}`
+${tokenCss('[data-lb-skin=stage]', LEFT_BAR_SKINS.stage)}${PANEL}${RAIL}${ROWS}${MARKS}${FACES}${HOST}${TOUCH}`

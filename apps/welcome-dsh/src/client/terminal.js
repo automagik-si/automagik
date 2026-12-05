@@ -13,7 +13,7 @@ const THEME = {
 // Columns that fit the terminal's box, from the width of one character of its font.
 export function columnsFor(width, charWidth) {
   if (!(width > 0) || !(charWidth > 0)) return 80
-  return Math.max(30, Math.min(400, Math.floor((width - 24) / charWidth)))
+  return Math.max(2, Math.min(400, Math.floor((width - 24) / charWidth)))
 }
 let measured = 0
 function charWidth() {
@@ -32,19 +32,36 @@ export function InstallLog({ text, label }) {
   const box = useRef(null)
   const terminal = useRef(null)
   const written = useRef('')
+  const latest = useRef(text)
   useEffect(() => {
     let alive = true
     let term
+    let observer
     void (async () => {
       const { Terminal } = await import('@xterm/xterm')
-      if (!alive || box.current === null) return
-      term = new Terminal({ rows: LOG_ROWS, cols: columnsFor(box.current.clientWidth, charWidth() * 11.5 / 13), fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11.5, lineHeight: 1.15, disableStdin: true, cursorBlink: false, convertEol: true, scrollback: 4000, theme: { ...THEME, cursor: THEME.background } })
-      term.open(box.current)
+      const screen = box.current
+      if (!alive || screen === null) return
+      const cellWidth = charWidth() * 11.5 / 13
+      term = new Terminal({ rows: LOG_ROWS, cols: columnsFor(screen.clientWidth, cellWidth), fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11.5, lineHeight: 1.15, disableStdin: true, cursorBlink: false, convertEol: true, scrollback: 4000, theme: { ...THEME, cursor: THEME.background } })
+      term.open(screen)
       terminal.current = term
       written.current = ''
-      write(text)
+      write(latest.current)
+      if (typeof ResizeObserver === 'function') {
+        observer = new ResizeObserver(() => {
+          if (!alive || screen.clientWidth === 0) return
+          const cols = columnsFor(screen.clientWidth, cellWidth)
+          if (cols !== term.cols) term.resize(cols, LOG_ROWS)
+        })
+        observer.observe(screen)
+      }
     })()
-    return () => { alive = false; term?.dispose(); terminal.current = null }
+    return () => {
+      alive = false
+      observer?.disconnect()
+      term?.dispose()
+      terminal.current = null
+    }
   }, [])
   const write = (next = '') => {
     const term = terminal.current
@@ -57,7 +74,10 @@ export function InstallLog({ text, label }) {
     term.write(next.slice(written.current.length))
     written.current = next
   }
-  useEffect(() => { write(text) }, [text])
+  useEffect(() => {
+    latest.current = text
+    write(text)
+  }, [text])
   return h('div', { className: 'oai-term oai-mini-term', role: 'log', 'aria-label': label },
     h('div', { className: 'oai-term-screen', ref: box }))
 }

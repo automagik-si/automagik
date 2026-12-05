@@ -14,6 +14,7 @@ import { CREDENTIAL_UNAVAILABLE } from './credential-key.js'
 import { credentialParts } from './credential-fields.js'
 import * as oauth from './oauth.js'
 import { createGateway, parseConnectorUrl } from './gateway.js'
+import { sendCallbackPage } from './callback-page.js'
 import { install as installMail } from './mail/index.js'
 import { CONNECTOR_IDS } from '../capabilities.js'
 import { output } from '../tools.js'
@@ -326,8 +327,7 @@ export function install(rt) {
       let url
       try { url = new URL(req.url ?? '/', 'http://127.0.0.1') } catch { res.writeHead(400); res.end(); return }
       if (url.pathname !== '/callback') { res.writeHead(404); res.end(); return }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-      res.end('<!doctype html><title>Signed in</title><p style="font-family:sans-serif;margin:3em;text-align:center">Signed in — you can close this tab and go back to Omni.</p>')
+      sendCallbackPage(res, { kind: 'success', title: 'Signed in', message: 'Signed in — you can close this tab and go back to Omni.' })
       void ready({ code: url.searchParams.get('code'), state: url.searchParams.get('state'), iss: url.searchParams.get('iss'), error: url.searchParams.get('error'), errorDescription: url.searchParams.get('error_description') }).catch(error => rt.warn('omni-ui: connector sign-in callback failed: %s', reason(error)))
     })
     listener.on('error', error => {

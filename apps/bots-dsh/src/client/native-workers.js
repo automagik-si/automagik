@@ -8,6 +8,7 @@
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { t } from './i18n.js'
+import { useViewport } from './motion.js'
 
 /** Past this many, a Bot's workers fold into a count (as BotThreads). */
 export const WORKERS_SHOWN = 3
@@ -22,7 +23,7 @@ export const NATIVE_WORKERS_CSS = `
 .bt-thread-mark{flex:none;width:10px;height:10px;margin:0 1px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);box-sizing:border-box}
 .bt-thread[data-state=done] .bt-thread-mark{background:var(--bt-green)}
 .bt-thread[data-state=failed] .bt-thread-mark{background:var(--bt-danger)}
-.bt-worker-pop{width:288px;max-height:calc(100vh - 32px);overflow:auto;z-index:76}
+.bt-worker-pop{width:288px;min-width:0;max-width:calc(100vw - 24px);max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);overflow:auto;z-index:79}
 .bt-worker-head{display:flex;align-items:center;gap:8px;padding:2px 8px 4px;min-width:0}
 .bt-worker-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink);font-weight:600;font-size:13px;line-height:18px}
 .bt-worker-badge{flex:none;padding:1px 7px;border-radius:999px;background:var(--bt-accent-soft);color:var(--bt-accent);font-size:10px;line-height:16px;font-weight:700;letter-spacing:.04em}
@@ -66,16 +67,20 @@ const ordered = workers => workers.map((worker, index) => ({ worker, index }))
 function WorkerPopover({ worker, anchor, age, onClose, focusedOnUnmount }) {
   const pop = useRef(null)
   const [place, setPlace] = useState(() => ({ left: 340, top: 96 }))
+  const tick = useViewport()
   const closeAndFocus = useCallback(() => {
     onClose()
     if (anchor?.isConnected) anchor.focus()
   }, [anchor, onClose])
   useLayoutEffect(() => {
     const rect = anchor?.getBoundingClientRect?.()
-    const height = pop.current?.getBoundingClientRect?.().height ?? 0
+    const { offsetWidth, offsetHeight } = pop.current
     const viewport = globalThis.innerHeight ?? 800
-    if (rect && rect.width > 0) setPlace({ left: Math.round(rect.right + 12), top: Math.max(16, Math.min(Math.round(rect.top), viewport - Math.max(height, 120) - 16)) })
-  }, [anchor, worker.steps?.length])
+    if (rect && rect.width > 0) setPlace({
+      left: Math.max(12, Math.min(Math.round(rect.right + 12), window.innerWidth - offsetWidth - 12)),
+      top: Math.max(16, Math.min(Math.round(rect.top), viewport - Math.max(offsetHeight, 120) - 16)),
+    })
+  }, [anchor, worker.steps?.length, tick])
   useLayoutEffect(() => {
     const dialog = pop.current
     dialog.focus()

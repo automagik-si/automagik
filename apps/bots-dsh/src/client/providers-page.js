@@ -195,7 +195,7 @@ export const PROVIDERS_CSS = `
 .bt-provider-models{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .bt-provider-models .bt-tag{max-width:220px}
 .bt-provider-add{gap:12px;animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out backwards}
-.bt-provider-add .bt-seg{align-self:flex-start}
+.bt-provider-add .bt-seg{align-self:flex-start;box-sizing:border-box;max-width:100%;overflow-x:auto;scrollbar-width:none}
 .bt-provider-add .bt-seg button{flex:none;padding:0 14px;white-space:nowrap}
 .bt-provider-add .bt-seg button:disabled{opacity:.45;cursor:default}
 .bt-provider-form{display:flex;flex-direction:column;gap:10px}
@@ -206,5 +206,6 @@ export const PROVIDERS_CSS = `
 .bt-provider-found{max-height:180px;overflow-y:auto;scrollbar-width:thin;padding:3px;margin:-3px}
 .bt-provider-found code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}
 .bt-provider-found .bt-secret-bot{padding:0 10px}
+@media (max-width:640px){.bt-provider-pair{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.bt-provider-add{animation:none}}
 `
