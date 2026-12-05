@@ -84,7 +84,7 @@ export function ImageViewer({ id, url, alt, onAsk, onClose }) {
 // The viewer lets a click beside the image through to the scrim, which closes it.
 export const IMAGE_VIEWER_CSS = `
 .bt-img[data-state=done] .bt-img-final{cursor:zoom-in}
-.bt-imgv-layer{position:fixed;inset:var(--dsh-frame-chrome-top,0px) 0 0;z-index:61;display:flex;font-family:var(--bt-font)}
+.bt-imgv-layer{position:fixed;inset:var(--dsh-frame-chrome-top,0px) 0 0;z-index:74;display:flex;font-family:var(--bt-font)}
 .bt-imgv{position:relative;flex:1;min-width:0;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px;pointer-events:none;outline:none}
 .bt-imgv-bar{align-self:flex-end;flex:none;display:flex;gap:6px;pointer-events:auto}
 .bt-imgv-stage{position:relative;flex:1;min-height:0;align-self:stretch;display:grid;place-items:center}

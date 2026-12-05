@@ -8,6 +8,7 @@ import { agentMcpHeaders, callerHeaders, callerUpgradeHeaders, DSH_HOST, ownerAs
 import { MEMBER_UPGRADE_PATH, memberStatus, probeDsh } from './gate-mux.mjs'
 import { callerTarget, CLEAR_SITE_DATA, effectiveRole, ownerFamily } from './gate-roles.mjs'
 import { samePerson, SIGNATURE_HEADER } from './gate-cloud.mjs'
+import { cloudOpenPage } from './gate-claim-ui.mjs'
 
 export const CLOUD_OPEN_PATH = '/_gate/cloud/open'
 export const CLOUD_OPEN_FINISH_PATH = '/_gate/cloud/open/finish'
@@ -312,11 +313,10 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
     const nonce = randomUUID()
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'same-origin',
-      'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+      'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff',
+      'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
     })
-    res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Continue to Automagik</title>
-<form method="post" action="${CLOUD_OPEN_FINISH_PATH}"><input type="hidden" name="open" value="${id}">
-<button>Continue to Automagik</button></form><script nonce="${nonce}">document.forms[0].requestSubmit()</script></html>`)
+    res.end(cloudOpenPage(CLOUD_OPEN_FINISH_PATH, id, nonce))
   }
   async function finishCloudOpen(req, res) {
     if (req.url !== CLOUD_OPEN_FINISH_PATH || req.method !== 'POST' || !trustedRequest(req, origin, false) ||

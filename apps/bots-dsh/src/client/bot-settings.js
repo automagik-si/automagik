@@ -560,7 +560,7 @@ export const BOT_SETTINGS_CSS = ADVANCED_SETTINGS_CSS + `
 .bt-bs-who .bt-row-name{flex-wrap:wrap}
 .bt-bs-name{font-size:17px;line-height:24px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-bs-sub{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
-.bt-bs .bt-avedit{left:0;transform:none;width:min(284px,calc(100vw - 32px))}
+@media (width > 640px){.bt-bs .bt-avedit{left:0;transform:none;width:min(284px,calc(100vw - 32px))}}
 .bt-bs-row{min-height:48px}
 .bt-bs-shell-note{font-size:12px;line-height:16px;padding:0 16px 12px;color:color-mix(in srgb,var(--bt-ink-2) 50%,var(--bt-ink-3))}
 label.bt-bs-row{cursor:text}
@@ -572,6 +572,11 @@ label.bt-bs-row{cursor:text}
 .bt-bs-input:focus{background:var(--bt-main);border-color:var(--bt-line-2);text-align:left}
 .bt-bs-input::placeholder{color:var(--bt-ink-3)}
 .bt-bs-input.bt-bs-num{flex:0 0 72px;min-width:0}
+@media (max-width:640px){
+  .bt-bs-input{flex:none;width:100%;min-width:0;text-align:left}
+  .bt-bs-input.bt-bs-num{flex:none}
+  .bt-bs-row .bt-model-trigger{max-width:100%;width:100%}
+}
 .bt-bs-stack{flex-direction:column;align-items:stretch;gap:8px}
 .bt-bs-area{flex:none;width:auto;min-height:112px;height:auto;margin:0 -6px -4px;padding:8px;line-height:19px;text-align:left;resize:vertical;background:var(--bt-hover)}
 .bt-bs-area:hover{background:var(--bt-active)}

@@ -227,6 +227,18 @@ export const omni = Object.freeze({
 const DSH_SETTINGS = new Set(['general', 'account', 'models', 'agent-presets', 'plugins'])
 
 export function apply(ctx) {
+  if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+    const viewport = document.querySelector('meta[name="viewport"]')
+    if (viewport) {
+      const content = viewport.content.trim()
+      const fit = /(^|[,;])\s*viewport-fit\s*=\s*[^,;]*/i
+      if (!/(^|[,;])\s*viewport-fit\s*=\s*cover\s*(?=[,;]|$)/i.test(content)) {
+        viewport.content = fit.test(content)
+          ? content.replace(fit, (_, separator) => separator ? `${separator} viewport-fit=cover` : 'viewport-fit=cover')
+          : [content.replace(/[,;]\s*$/, ''), 'viewport-fit=cover'].filter(Boolean).join(', ')
+      }
+    }
+  }
   const boot = bootView()
   if (boot === undefined) return applyOwner(ctx)
   const lifetime = new AbortController()

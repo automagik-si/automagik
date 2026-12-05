@@ -1,6 +1,4 @@
-// The width below which the bar and the view header are a phone's: DSH's drawer takes over the
-// sidebar, and the header keeps only what a phone has room for. One number for both, and the
-// sheet's media query (left-bar-css.js) says the same.
+// At this width the sidebar leaves more room for row names and the header groups its actions.
 import { useEffect, useState } from 'react'
 
 export const NARROW = 620

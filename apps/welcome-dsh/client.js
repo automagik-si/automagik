@@ -9990,7 +9990,19 @@ path.oai-ghost{opacity:0}.oai-cyan{fill:#00f0ff}.oai-magenta{fill:#ff2bd6}
 .oai-actions{display:flex;align-items:center;gap:12px;margin-top:20px;padding-top:16px;border-top:2px solid color-mix(in srgb,var(--oai-line) 70%,transparent)}
 .oai-card .oai-actions button{width:auto;margin:0}.oai-actions .oai-quiet{margin-right:auto!important;padding-left:0}
 .oai-count{font-size:13px;color:var(--oai-ink2)}
-@media (max-width:520px){.oai-ai-setup,.oai-dupes{padding-left:14px}.oai-ai-problem{margin-left:14px!important}.oai-field{flex-direction:column}.oai-found{display:none}}
+@media (max-width:520px){
+  .oai-overlay{padding:calc(24px + env(safe-area-inset-top,0px)) calc(16px + env(safe-area-inset-right,0px)) calc(24px + env(safe-area-inset-bottom,0px)) calc(16px + env(safe-area-inset-left,0px))}
+  .oai-card{padding:18px 16px}
+  .oai-ai-setup,.oai-dupes{padding-left:14px}
+  .oai-ai-problem{margin-left:14px!important}
+  .oai-field{flex-direction:column}
+  .oai-found{display:none}
+  .oai-actions,.oai-code{flex-wrap:wrap}
+  .oai-code code{flex:1 1 auto;min-width:0;font-size:clamp(16px,5vw,24px);overflow-wrap:anywhere}
+}
+@media (max-width:640px) and (pointer:coarse){
+  .oai-card :is(input,textarea){font-size:16px!important}
+}
 @media (prefers-reduced-motion:reduce){.oai-overlay *,.oai-overlay::before,.oai-overlay::after{animation:none!important;transition:none!important}}
 `;
 
@@ -10713,7 +10725,7 @@ var THEME = {
 };
 function columnsFor(width, charWidth2) {
   if (!(width > 0) || !(charWidth2 > 0)) return 80;
-  return Math.max(30, Math.min(400, Math.floor((width - 24) / charWidth2)));
+  return Math.max(2, Math.min(400, Math.floor((width - 24) / charWidth2)));
 }
 var measured = 0;
 function charWidth() {
@@ -10729,20 +10741,33 @@ function InstallLog({ text, label }) {
   const box = (0, import_react5.useRef)(null);
   const terminal = (0, import_react5.useRef)(null);
   const written = (0, import_react5.useRef)("");
+  const latest = (0, import_react5.useRef)(text);
   (0, import_react5.useEffect)(() => {
     let alive = true;
     let term;
+    let observer;
     void (async () => {
       const { Terminal } = await Promise.resolve().then(() => (init_xterm(), xterm_exports));
-      if (!alive || box.current === null) return;
-      term = new Terminal({ rows: LOG_ROWS, cols: columnsFor(box.current.clientWidth, charWidth() * 11.5 / 13), fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 11.5, lineHeight: 1.15, disableStdin: true, cursorBlink: false, convertEol: true, scrollback: 4e3, theme: { ...THEME, cursor: THEME.background } });
-      term.open(box.current);
+      const screen = box.current;
+      if (!alive || screen === null) return;
+      const cellWidth = charWidth() * 11.5 / 13;
+      term = new Terminal({ rows: LOG_ROWS, cols: columnsFor(screen.clientWidth, cellWidth), fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 11.5, lineHeight: 1.15, disableStdin: true, cursorBlink: false, convertEol: true, scrollback: 4e3, theme: { ...THEME, cursor: THEME.background } });
+      term.open(screen);
       terminal.current = term;
       written.current = "";
-      write(text);
+      write(latest.current);
+      if (typeof ResizeObserver === "function") {
+        observer = new ResizeObserver(() => {
+          if (!alive || screen.clientWidth === 0) return;
+          const cols = columnsFor(screen.clientWidth, cellWidth);
+          if (cols !== term.cols) term.resize(cols, LOG_ROWS);
+        });
+        observer.observe(screen);
+      }
     })();
     return () => {
       alive = false;
+      observer?.disconnect();
       term?.dispose();
       terminal.current = null;
     };
@@ -10758,6 +10783,7 @@ function InstallLog({ text, label }) {
     written.current = next;
   };
   (0, import_react5.useEffect)(() => {
+    latest.current = text;
     write(text);
   }, [text]);
   return (0, import_react5.createElement)(
@@ -12446,6 +12472,18 @@ body[data-ds-dark-theme] .oai-box.oai-is-asleep{${recessed("var(--oai-niche)")}}
 .oai-version{flex:none;font:11px/1 ui-monospace,Menlo,monospace;color:var(--oai-ink2);padding:4px 8px;border-radius:999px;${recessed("var(--oai-niche)")}}
 .oai-version.oai-pending{opacity:.7}
 .oai-tick{flex:none;display:grid;place-items:center;color:var(--oai-ok)}
+@media (max-width:520px){
+  .oai-box{min-height:340px;height:auto;grid-template-rows:32px 136px minmax(24px,auto) 1fr;overflow:visible}
+  .oai-status{white-space:normal;overflow-wrap:anywhere}
+  .oai-inside{min-width:0;grid-template-columns:minmax(0,1fr);overflow:visible}
+  .oai-inside-note{display:block;overflow-wrap:anywhere}
+  .oai-install{flex-wrap:wrap}
+  .oai-remote-row{flex-direction:column}
+  .oai-remote input{flex:none}
+  .oai-card .oai-remote-row button{white-space:normal}
+  .oai-seg{max-width:100%;flex-wrap:wrap}
+  .oai-card .oai-seg button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+}
 @media (prefers-reduced-motion: reduce){.oai-hero,.oai-egg-shell,.oai-spark,.oai-octo-wrap .oai-octo,.oai-genie-pet,.oai-drawing,.oai-zzz i,.oai-scan i,.oai-power,.oai-eyes,.oai-light,.oai-box,.oai-fighter{animation:none!important;transition:none!important}.oai-scan i:nth-child(n+2){display:none}.oai-zzz i{opacity:.7}.oai-zzz i:nth-child(2){transform:translate(12px,-22px)}.oai-zzz i:nth-child(3){transform:translate(22px,-40px)}.oai-scan i{opacity:.6;transform:scale(2.2)}.oai-is-asleep .oai-octo-wrap .oai-octo{transform:translateY(6px) rotate(-7deg)}}
 `;
 

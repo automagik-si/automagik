@@ -24,8 +24,23 @@ export function useEscape(onClose) {
 export function usePaneLeft() {
   const [paneLeft, setPaneLeft] = useState(280)
   useLayoutEffect(() => {
-    const column = document.querySelector('[class*="_footArea"]')?.parentElement
-    if (column) setPaneLeft(Math.round(column.getBoundingClientRect().right))
+    const frame = document.querySelector('[class*="_frame"]')
+    const measure = () => {
+      if (window.innerWidth < 768 || frame?.hasAttribute('data-sidebar-drawer')) {
+        setPaneLeft(0)
+        return
+      }
+      const column = document.querySelector('[class*="_footArea"]')?.parentElement
+      setPaneLeft(column ? Math.round(column.getBoundingClientRect().right) : 280)
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    const observer = frame && typeof MutationObserver === 'function' ? new MutationObserver(measure) : null
+    observer?.observe(frame, { attributes: true, attributeFilter: ['data-sidebar-drawer'] })
+    return () => {
+      window.removeEventListener('resize', measure)
+      observer?.disconnect()
+    }
   }, [])
   return paneLeft
 }

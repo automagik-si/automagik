@@ -331,6 +331,10 @@ html body .bt-island:not([data-open]) .bt-goal-bar{border-radius:0 0 var(--bt-is
 .bt-pill-swap>.bt-pill-name{opacity:0;filter:blur(4px)}
 .bt-pill:hover .bt-pill-swap>.bt-pill-goal,.bt-pill:focus-visible .bt-pill-swap>.bt-pill-goal,.bt-pill[data-expanded=true] .bt-pill-swap>.bt-pill-goal{opacity:0;filter:blur(4px)}
 .bt-pill:hover .bt-pill-swap>.bt-pill-name,.bt-pill:focus-visible .bt-pill-swap>.bt-pill-name,.bt-pill[data-expanded=true] .bt-pill-swap>.bt-pill-name{opacity:1;filter:none}
+@media (hover:none){
+  .bt-pill:not([data-expanded=true]):not(:focus-visible) .bt-pill-swap>.bt-pill-goal{opacity:1;filter:none}
+  .bt-pill:not([data-expanded=true]):not(:focus-visible) .bt-pill-swap>.bt-pill-name{opacity:0;filter:blur(4px)}
+}
 .bt-pill-ico{flex:none;display:inline-flex;width:14px;height:14px;color:var(--bt-accent)}
 .bt-pill-ico svg{width:14px;height:14px}
 .bt-pill-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
@@ -365,7 +369,7 @@ html body .bt-island:not([data-open]) .bt-goal-bar{border-radius:0 0 var(--bt-is
 /* The bar's extras hand off to the open panel and give their room to the label. */
 .bt-island[data-open] .bt-goal-segs,.bt-island[data-open] .bt-goal-faces{display:none}
 .bt-island[data-open] .bt-goal-chev{margin-left:auto}
-.bt-goal-panel{display:flex;flex-direction:column;max-height:min(62vh,520px);overflow:hidden;border-radius:0 0 18px 18px;animation:bt-veil-in .22s ease-out backwards}
+.bt-goal-panel{display:flex;flex-direction:column;max-height:min(62vh,520px);max-height:min(62dvh,520px);overflow:hidden;border-radius:0 0 18px 18px;animation:bt-veil-in .22s ease-out backwards}
 .bt-goal-body{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden}
 /* The stepper: one shrinking node per stage on a hairline. */
 .bt-goal-steps{display:flex;align-items:center;gap:6px;padding:10px 14px 0}

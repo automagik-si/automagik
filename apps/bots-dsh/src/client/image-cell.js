@@ -270,6 +270,10 @@ export const IMAGE_CELL_CSS = `
 .bt-img:hover .bt-img-tools,.bt-img:focus-within .bt-img-tools{opacity:1}
 .bt-img-tool{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:0;border-radius:10px;background:color-mix(in srgb,var(--bt-card) 85%,transparent);backdrop-filter:blur(8px);color:var(--bt-ink);cursor:pointer}
 .bt-img-tool:hover{background:var(--bt-card)}
+@media (hover:none){
+  .bt-img-tools{opacity:1}
+  .bt-img-tool{min-width:40px;min-height:40px}
+}
 .bt-img-failed{padding:14px 16px;gap:4px;border-radius:18px;background:var(--bt-card);box-shadow:0 0 0 1px var(--bt-line)}
 .bt-img-failed-title{font:600 14px/20px var(--bt-font);color:var(--bt-ink)}
 .bt-img-failed-why{font:400 12px/16px var(--bt-font);color:var(--bt-ink-2)}

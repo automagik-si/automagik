@@ -3,7 +3,8 @@
 //   bun scripts/admission.ts keygen <path>   writes a new Ed25519 private JWK to <path> only
 //                                            (mode 0600, never inside a git checkout) and
 //                                            prints the public JWKS for ADMISSION_KEYS
-//   bun scripts/admission.ts mint            prints one sign-up ticket, signed with the
+//   bun scripts/admission.ts mint [--name <name>]
+//                                            prints one sign-up ticket, signed with the
 //                                            private JWK in ADMISSION_PRIVATE_KEY, for
 //                                            ADMISSION_ISSUER and the ID at ID_WORKER_ORIGIN
 //   bun scripts/admission.ts mint --recover <sub>   prints one staff recovery ticket
@@ -14,9 +15,9 @@ import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { chmod, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
-import { ADMISSION_MAX_LIFE, isRecoverySubject, parseAdmissionIssuer } from '../src/admission';
+import { ADMISSION_MAX_LIFE, isRecoverySubject, parseAdmissionIssuer, parseAdmissionName } from '../src/admission';
 
-const USAGE = 'usage: bun scripts/admission.ts keygen <path> | mint [--recover <sub>]';
+const USAGE = 'usage: bun scripts/admission.ts keygen <path> | mint [--name <name>] | mint --recover <sub>';
 
 function fail(message: string): never {
   process.stderr.write(`${message}\n`);
@@ -54,9 +55,19 @@ async function keygen(target: string | undefined) {
 }
 
 async function mint(extra: string[]) {
-  const sub = extra[1];
-  if (extra.length && (extra.length !== 2 || extra[0] !== '--recover' || !isRecoverySubject(sub) || sub.startsWith('-'))) {
-    fail(USAGE);
+  let sub: string | undefined;
+  let name: string | undefined;
+  if (extra.length) {
+    if (extra.length === 2 && extra[0] === '--recover') {
+      sub = extra[1];
+      if (!isRecoverySubject(sub) || sub.startsWith('-')) fail(USAGE);
+    } else if (extra.length === 2 && extra[0] === '--name') {
+      const parsed = !extra[1].startsWith('-') ? parseAdmissionName(extra[1]) : null;
+      if (!parsed) fail(USAGE);
+      name = parsed;
+    } else {
+      fail(USAGE);
+    }
   }
   let jwk: Record<string, unknown>;
   try { jwk = JSON.parse(process.env.ADMISSION_PRIVATE_KEY ?? ''); } catch { fail('Set ADMISSION_PRIVATE_KEY to the private JWK'); }
@@ -73,7 +84,7 @@ async function mint(extra: string[]) {
   try { key = await importJWK(jwk, 'EdDSA'); } catch { fail('ADMISSION_PRIVATE_KEY could not be read'); }
   const now = Math.floor(Date.now() / 1000);
   const jti = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString('base64url');
-  const ticket = await new SignJWT(sub ? { use: 'recover', sub } : { use: 'signup' })
+  const ticket = await new SignJWT(sub ? { use: 'recover', sub } : name ? { use: 'signup', name } : { use: 'signup' })
     .setProtectedHeader({ alg: 'EdDSA', kid: jwk.kid as string })
     .setIssuer(issuer).setAudience(audience).setJti(jti)
     .setIssuedAt(now).setExpirationTime(now + ADMISSION_MAX_LIFE)

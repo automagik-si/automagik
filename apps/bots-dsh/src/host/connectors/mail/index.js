@@ -11,6 +11,7 @@ import { PRESETS, presetOf, mailSecretName } from './presets.js'
 import { connectImap, connectGmail } from './transport.js'
 import { output } from '../../tools.js'
 import { refusal } from '../../refusal.js'
+import { sendCallbackPage } from '../callback-page.js'
 import { refreshTokens, invalidGrant, discover, beginBrowser, exchange } from '../oauth.js'
 
 const GOOGLE_SCOPES = 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.modify'
@@ -581,13 +582,12 @@ export function install(rt, host) {
       let url
       try { url = new URL(req.url ?? '/', 'http://127.0.0.1') } catch { res.writeHead(400); res.end(); return }
       if (url.pathname !== '/callback') { res.writeHead(404); res.end(); return }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       if (!url.searchParams.get('code')) {
-        res.end('<p style="font-family:sans-serif">Google sign-in did not finish — go back to Omni and try again.</p>')
+        sendCallbackPage(res, { kind: 'error', title: 'Sign-in incomplete', message: 'Google sign-in did not finish — go back to Omni and try again.' })
         rt.warn('omni-ui: mail Google sign-in failed: %s', url.searchParams.get('error') ?? 'no code')
         return
       }
-      res.end('<p style="font-family:sans-serif">Signed in — you can close this tab.</p>')
+      sendCallbackPage(res, { kind: 'success', title: 'Signed in', message: 'Signed in — you can close this tab.' })
       void googleCode({ address, input: url.toString() }).catch(error => rt.warn('omni-ui: mail Google sign-in failed: %s', host.reason(error)))
     })
     listener.on('error', error => {

@@ -211,4 +211,8 @@ export const SETTINGS_CARD_CSS = `
 .bt-propcard-new{overflow-wrap:anywhere}
 .bt-propcard-error{margin:0 14px 8px}
 .bt-propcard-actions{padding:0 14px 12px}
+@media (max-width:640px){
+  .bt-propcard-rows{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}
+  .bt-propcard-field{grid-column:1/-1;overflow-wrap:anywhere}
+}
 `

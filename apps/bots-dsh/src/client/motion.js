@@ -9,17 +9,17 @@ export const noHover = () => window.matchMedia?.('(hover: none)').matches === tr
 // innerHeight does not shrink for it.
 export const viewBottom = () => (window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight)
 
-// Re-renders whenever the visual viewport moves or resizes (keyboard opens, the
-// URL bar collapses), so anchored layers can re-read their anchor's rect.
+// Re-renders when the visible viewport moves or resizes so anchored layers can
+// re-read their anchor's rect, including when the on-screen keyboard opens.
 export function useViewport() {
   const [tick, setTick] = useState(0)
   useEffect(() => {
     const viewport = window.visualViewport
-    if (!viewport) return undefined
+    const resizeTarget = viewport ?? window
     const bump = () => setTick(value => value + 1)
-    viewport.addEventListener('resize', bump)
-    viewport.addEventListener('scroll', bump)
-    return () => { viewport.removeEventListener('resize', bump); viewport.removeEventListener('scroll', bump) }
+    resizeTarget.addEventListener('resize', bump)
+    viewport?.addEventListener('scroll', bump)
+    return () => { resizeTarget.removeEventListener('resize', bump); viewport?.removeEventListener('scroll', bump) }
   }, [])
   return tick
 }

@@ -188,9 +188,12 @@ with Ed25519 (`alg: EdDSA`, a `kid` in its header) that Cloud issues after it
 redeems an invitation. The ticket's claims are `iss` (exactly `ADMISSION_ISSUER`),
 `aud` (exactly this service's origin, `BETTER_AUTH_URL`), a random `jti` of 16 to
 128 base64url characters, `iat` and `exp` with a life of at most 15 minutes
-(30 seconds of clock skew allowed). A sign-up ticket has `use: "signup"` and no
-`sub`. A staff recovery ticket has `use: "recover"` and the subject (`sub`) of an
-existing Automagik ID account. Both forms share the same one-time ticket IDs.
+(30 seconds of clock skew allowed). A sign-up ticket has `use: "signup"`, no
+`sub`, and an optional `name` display name (at most 64 NFC characters, no
+quotes or control/format characters; defaults to `"Automagik user"` when
+omitted). A staff recovery ticket has `use: "recover"`, no `name`, and the
+subject (`sub`) of an existing Automagik ID account. Both forms share the same
+one-time ticket IDs.
 
 Two Worker variables configure it, both public:
 
@@ -203,8 +206,9 @@ With either missing, sign-up and recovery are unavailable. Passkey sign-in,
 WhatsApp sign-in of an existing number and OIDC keep working. Put both in the operator's
 private environment and rerun `bun scripts/configure.ts`, which validates them,
 keeps only the public fields of each key and writes them to `wrangler.local.toml`.
-Apply `0003_admission.sql`, `0004_session_sign_in_method.sql` and
-`0005_staff_recovery.sql` before
+Apply `0003_admission.sql`, `0004_session_sign_in_method.sql`,
+`0005_staff_recovery.sql`, `0006_strict_oauth_grants.sql` and
+`0007_whatsapp_admission_name.sql` before
 deploying this Worker. Migration 0003 records reservations and installs the
 triggers that spend them with the credential or phone account insert. Migration
 0004 supplies the session method checked when an existing user adds a passkey.
@@ -297,8 +301,9 @@ store; it does not change later.
 Test a real passkey, desktop loopback sign-in with S256 and Cloud confidential
 sign-in on `https://id.automagik.si`. Confirm D1 migrations and seed records, secure cookies, correct
 issuer/audience/nonce checks in each client, and WhatsApp-disabled behavior. Apply every migration, including
-`0002_whatsapp.sql`, `0003_admission.sql`, `0004_session_sign_in_method.sql` and
-`0005_staff_recovery.sql`, before enabling the new configuration.
+`0002_whatsapp.sql`, `0003_admission.sql`, `0004_session_sign_in_method.sql`,
+`0005_staff_recovery.sql`, `0006_strict_oauth_grants.sql` and
+`0007_whatsapp_admission_name.sql`, before enabling the new configuration.
 Sessions issued before `0004` carry no sign-in method, so they can never add or delete a passkey;
 a new passkey sign-in can. Existing phone-account
 fields remain intact; the service does not migrate or link identities automatically. Never
