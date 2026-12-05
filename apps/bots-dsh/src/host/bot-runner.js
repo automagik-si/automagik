@@ -317,7 +317,7 @@ export function installAhead(rt) {
     return next()
   }, ahead)
   const stream = ctx.on('llm/stream', (options, next) => {
-    rt.assertBotRunnerProvider(options?.provider, options?.sessionId)
+    rt.assertBotRunnerProvider(options?.provider, rt.originalSessionId?.(options) ?? options?.sessionId)
     return next()
   }, ahead)
   return () => {

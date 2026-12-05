@@ -95,20 +95,41 @@ export async function bakeBlobs(look, scale = 1) {
   return { sheet: sheetBlob, sleep: sleepBlob, version: 2 }
 }
 
-// Marks play a half-size atlas (96x104 cells), plenty for a mark of 88px or less; kept per
-// look for the page's life.
+// Marks play a half-size atlas (96x104 cells), plenty for a mark of 88px or less; kept in a
+// bounded LRU so object URLs are revoked cleanly on eviction or plugin teardown.
+const MAX_BAKED_PETS = 48
 const baked = new Map()
+const revokeBaked = (promise) => {
+  void Promise.resolve(promise).then((entry) => {
+    if (typeof URL?.revokeObjectURL !== 'function' || !entry) return
+    if (typeof entry.sheet === 'string' && entry.sheet.startsWith('blob:')) URL.revokeObjectURL(entry.sheet)
+    if (typeof entry.sleep === 'string' && entry.sleep.startsWith('blob:')) URL.revokeObjectURL(entry.sleep)
+  }).catch(() => {})
+}
+export function disposeBakedPets() {
+  for (const promise of baked.values()) revokeBaked(promise)
+  baked.clear()
+}
 export const canBake = () => typeof document !== 'undefined' && typeof Image !== 'undefined' && typeof URL?.createObjectURL === 'function'
 // The ink as it resolves now is in the key, so a theme that changes it bakes anew.
 export const bakeKey = look => (look.clay === 'omni' ? 'clay:omni' : `${look.shape}|${look.color}|${resolveVars(inkFill(look.color))}`)
-/** The pet for a look ({ sheet, sleep, version } with object URLs), baked once. */
+/** The pet for a look ({ sheet, sleep, version } with object URLs), baked once per LRU slot. */
 export function bakedPet(look) {
   const key = bakeKey(look)
   let pet = baked.get(key)
-  if (pet === undefined) {
-    pet = bakeBlobs(look, 0.5).then(({ sheet, sleep, version }) => ({ sheet: URL.createObjectURL(sheet), sleep: URL.createObjectURL(sleep), version }))
-    pet.catch(() => baked.delete(key))
+  if (pet !== undefined) {
+    baked.delete(key)
     baked.set(key, pet)
+    return pet
   }
+  while (baked.size >= MAX_BAKED_PETS) {
+    const oldest = baked.keys().next().value
+    const evicted = baked.get(oldest)
+    baked.delete(oldest)
+    revokeBaked(evicted)
+  }
+  pet = bakeBlobs(look, 0.5).then(({ sheet, sleep, version }) => ({ sheet: URL.createObjectURL(sheet), sleep: URL.createObjectURL(sleep), version }))
+  pet.catch(() => { if (baked.get(key) === pet) baked.delete(key) })
+  baked.set(key, pet)
   return pet
 }

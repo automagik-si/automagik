@@ -209,6 +209,7 @@
       "bot-fresh",
       "bot-new-part",
       "bot-open-part",
+      "new-part",
       "bot-session-adopt",
       "capability-approve",
       "capability-delete",

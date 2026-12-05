@@ -10,6 +10,8 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { selectorRoutePolicy } from './src/shared/routes.js'
 import { DEFAULT_ROUTE_POLICY } from './src/shared/route-policy.js'
 import * as diagnostics from './src/host/diagnostics.js'
+import * as sessionLifecycle from './src/host/session-lifecycle.js'
+import * as sessionPool from './src/host/session-pool.js'
 import * as extend from './src/host/extend.js'
 import * as store from './src/host/store.js'
 import { CONNECTOR_KEY, CONNECTOR_KEY_ORIGINS, connectorKeyOriginName, keyFileName, publishConnectorKey, readConnectorKey, readConnectorKeyOrigins } from './src/host/connectors/credential-key.js'
@@ -136,8 +138,8 @@ const instanceId = () => process.env.AUTOMAGIK_INSTANCE_ID
 // Upstream's uninstalled chat-app layer (src/host/im) and local agents (src/host/local-agents) have been
 // retired: channels belong to Omni, and a local CLI runs a Bot through `acp-dsh` routes only.
 const MODULES = [
-  diagnostics, extend, { install: installOrchestrator }, store, ledger, addressPolicy, models, acpAdoption, subscriptionMove, providers, permissions, auto, ladder, autoJudge, permissionDiagnostics,
-  turns, steer, handoffs, requests, delivery, roster, nativeTools, ownTools, installed, folders, agents, toolDeny, reviewMark, reviewGuard, botSessions, botRunner, readScope, privateBots, prompt, timeContext,
+  diagnostics, extend, sessionLifecycle, { install: installOrchestrator }, store, ledger, addressPolicy, models, acpAdoption, subscriptionMove, providers, permissions, auto, ladder, autoJudge, permissionDiagnostics,
+  turns, steer, handoffs, requests, delivery, sessionPool, roster, nativeTools, ownTools, installed, folders, agents, toolDeny, reviewMark, reviewGuard, botSessions, botRunner, readScope, privateBots, prompt, timeContext,
   tools, chatIndex, groups, goals, approvals, stops, whoRefused, subagentAsks, resume, wakeLog, memory,
   parts, callerAccess, callerView, callerFeed, callerRoutes, fallback, modelState,
   { install: rt => modelAccessHooks.install(rt, { machine: machineOf(rt), instanceId }) },

@@ -75,6 +75,8 @@ import { showSignInCodeNotice } from './cli-login-guard.js'
 import { createCliLogin } from './cli-login-state.js'
 import { cliLoginBotOf } from './cli-login-model.js'
 import { installLoginCommand } from './login-command.js'
+import { installNewPartCommand } from './new-part-command.js'
+import { disposeBakedPets } from './pet-bake.js'
 import { ConnectorDock, MailDock, CONNECTOR_CSS } from './connectors.js'
 import { CONNECTORS_PAGE_CSS } from './connectors-page.js'
 import { LearningDock, LearningTurnTail, LEARNING_CSS } from './learning-card.js'
@@ -1539,6 +1541,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => installMentions(),
     () => installAtMenu(),
     () => installLoginCommand(ctx, { roster, actions, t }),
+    () => installNewPartCommand(ctx, { roster, actions, t }),
     () => installAdvancedStyle(),
     installHeader,
     installNativeBotHeader,
@@ -1841,6 +1844,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     })
     selfUpdate = update
     return () => {
+      disposeBakedPets()
       update?.dispose()
       if (selfUpdate === update) selfUpdate = null
     }

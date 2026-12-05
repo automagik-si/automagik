@@ -13,6 +13,8 @@ import { install as installHostModels } from './host-models.js'
 import { PI_AI_CLAUDE, claudeFamilyOf, supersededClaude } from './claude-models.js'
 import { SettingsSelectionRejected } from './pocket-settings.js'
 import { readableRoute } from './session-route.js'
+import { ALWAYS_AUX_RETRY_MAX, ALWAYS_RETRY_MAX } from './constants.js'
+import { isContentBlockedFailure, normalizeFailureCode } from './overload.js'
 
 const CLAUDE_PIN_REFS = new Set([
   'acp-claude/claude-sonnet-5-5',
@@ -90,6 +92,12 @@ const ACCOUNT_RECORD = 'deepseek-account-platform/default'
 const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT'])
 export const QUOTA_CODES = new Set(['QUOTA', 'ACCOUNT_QUOTA', 'acp/aside-quota'])
 const QUOTA_HOLD_MS = 60 * 60_000
+const NON_RETRYABLE_ALWAYS_CODES = new Set([
+  'CONTEXT_OVERFLOW',
+  'INPUT_CONTENT_BLOCKED',
+  'CONTENT_REFUSED',
+  'CONTENT_POLICY',
+])
 
 function retryPolicyOf(ctx, provider) {
   try {
@@ -134,8 +142,8 @@ function abortedAssembler(failure) {
   return assembler
 }
 
-function canRetryPolicy(policy, code, retry) {
-  if (policy.mode === 'always') return true
+function canRetryPolicy(policy, code, retry, maxAlways = ALWAYS_AUX_RETRY_MAX) {
+  if (policy.mode === 'always') return !NON_RETRYABLE_ALWAYS_CODES.has(code) && retry <= maxAlways
   if (policy.mode !== 'normal') return false
   return Array.isArray(policy.retryableCodes) && policy.retryableCodes.includes(code) && retry <= policy.maxRetries
 }
@@ -222,11 +230,11 @@ export async function assembleLlmStream(ctx, options, {
     }
     if (thrown !== undefined) {
       await onFailedAttempt?.(assembler)
-      const code = thrown?.failure?.code ?? thrown?.code
+      const code = normalizeFailureCode(thrown?.failure ?? thrown)
       const failure = thrown?.failure ?? { code, message: thrown?.message || String(thrown) }
-      if (fused?.aborted || !TRANSIENT_LLM_CODES.has(code)) throw thrown
+      if (fused?.aborted || isContentBlockedFailure(failure) || !TRANSIENT_LLM_CODES.has(code)) throw thrown
       const policy = retryPolicyOf(ctx, options.provider)
-      if (!canRetryPolicy(policy, code, retry)) throw thrown
+      if (!canRetryPolicy(policy, code, retry, ALWAYS_AUX_RETRY_MAX)) throw thrown
       const delayMs = retryDelayMs(policy, failure, retry, backoff, random)
       if (delayMs === undefined) throw thrown
       if (!await waitRetryDelay(delayMs, fused)) throw fused?.reason ?? thrown
@@ -237,10 +245,10 @@ export async function assembleLlmStream(ctx, options, {
     if (finish.kind !== 'error') return assembler
     if (fused?.aborted) return assembler
     const failure = finish.failure
-    const code = failure?.code
-    if (!TRANSIENT_LLM_CODES.has(code)) return assembler
+    const code = normalizeFailureCode(failure)
+    if (isContentBlockedFailure(failure) || !TRANSIENT_LLM_CODES.has(code)) return assembler
     const policy = retryPolicyOf(ctx, options.provider)
-    if (!canRetryPolicy(policy, code, retry)) return assembler
+    if (!canRetryPolicy(policy, code, retry, ALWAYS_AUX_RETRY_MAX)) return assembler
     const delayMs = retryDelayMs(policy, failure, retry, backoff, random)
     if (delayMs === undefined) return assembler
     if (!await waitRetryDelay(delayMs, fused)) return abortedAssembler({ code: 'ABORTED', message: failure?.message ?? 'aborted' })
@@ -1115,7 +1123,37 @@ export function install(rt) {
   }
 
   const lifetime = new AbortController()
-  ctx.effect?.(() => () => lifetime.abort(), 'ds-bot: auxiliary llm retry')
+  const alwaysRetryCounts = new Map()
+  const forgetSessionModelRuntime = (sessionId) => {
+    sessionSelections.delete(sessionId)
+    stayed.delete(sessionId)
+    keptGroupRoutes.delete(sessionId)
+    alwaysRetryCounts.delete(sessionId)
+  }
+  rt.onSessionReleased?.(forgetSessionModelRuntime)
+  ctx.on?.('session/event', (session, event) => {
+    if (event?.type === 'turn/end' && session?.id) alwaysRetryCounts.delete(session.id)
+  })
+  ctx.on?.('agent/request-error', async (payload, next) => {
+    const failure = payload?.failure
+    const code = normalizeFailureCode(failure)
+    const provider = payload?.provider ?? readableRoute(payload?.agent?.session?.requestHeader?.())?.provider
+    const policy = provider ? retryPolicyOf(ctx, provider) : undefined
+    if (isContentBlockedFailure(failure) || NON_RETRYABLE_ALWAYS_CODES.has(code)) {
+      if (isContentBlockedFailure(failure) || policy?.mode === 'always') return undefined
+    }
+    const sessionId = payload?.agent?.session?.id ?? payload?.agent?.id
+    if (policy?.mode === 'always' && typeof sessionId === 'string' && sessionId !== '') {
+      const count = alwaysRetryCounts.get(sessionId) ?? 0
+      if (count >= ALWAYS_RETRY_MAX) return undefined
+      alwaysRetryCounts.set(sessionId, count + 1)
+    }
+    return next()
+  })
+  ctx.effect?.(() => () => {
+    alwaysRetryCounts.clear()
+    lifetime.abort()
+  }, 'ds-bot: auxiliary llm retry')
   const assembleLlm = async (options, { check, dispatch, onAttempt, onFailedAttempt, requireProviderFinish } = {}) => {
     rt.assertBotRunnerProvider?.(options.provider, options.sessionId)
     return assembleLlmStream(ctx, options, { signal: lifetime.signal, backoff: rt.config?.llmRetryBackoff,

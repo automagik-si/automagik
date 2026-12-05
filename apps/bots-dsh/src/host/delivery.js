@@ -7,7 +7,7 @@ import { headOf, textOf } from './text.js'
 export function install(rt) {
   const { ctx, state } = rt
 
-  const resolveAgent = async (sessionId, botId) => {
+  const fallbackResolveAgent = async (sessionId, botId) => {
     rt.assertShellChoice?.(sessionId, botId)
     const resolved = await ctx.sessionController.resolveAgent(sessionId)
     rt.assertShellChoice?.(sessionId, botId)
@@ -18,6 +18,7 @@ export function install(rt) {
     rt.hideBotUnusedTools(resolved.agent)
     return resolved.agent
   }
+  const resolveAgent = (sessionId, botId) => (rt.resolveAgent ?? fallbackResolveAgent)(sessionId, botId)
 
   const headerFor = (role, fromName, roomName, audience, note = 'new message', deferred = false, { resumed = false, resumedByUpdate = false, retried = false, resent = false, abandoned = false, asker, noReply = false, plural = false, hasSender = false } = {}) => {
     // What came back for work another Bot gave this one says where its answer goes.
@@ -239,7 +240,7 @@ export function install(rt) {
   // one its recipient had not read, under that one's exchange. `uploads`: the person's
   // uploads of a group turn, for a member over ACP.
   // `onReplyRecorded` runs at the ledger append and can return a callback for pre-inbox loss.
-  async function deliver({ fromId, fromName: senderName, toId, sessionId, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), steer = false, deferred = false, resumed = false, resumedByUpdate = false, retried = false, resent = false, merged = false, noReply = false, joined, abandoned = false, recordExchange = true, askedBy, fromRoomId, images = [], forwarded = false, files = [], uploads = [], skillRequests, skillRoom, skillRoomBlocks, length, work, taskSessionId, reviewReceipt, consumedResult, resultReview }, { enqueue, shouldSend, made, onReplyRecorded, closeReviewWork, confirmHandoff, onHandoffAccepted } = {}) {
+  async function deliver({ fromId, fromName: senderName, toId, sessionId, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), steer = false, deferred = false, resumed = false, resumedByUpdate = false, retried = false, resent = false, merged = false, noReply = false, userOriginated = false, joined, abandoned = false, recordExchange = true, askedBy, fromRoomId, images = [], forwarded = false, files = [], uploads = [], skillRequests, skillRoom, skillRoomBlocks, length, work, taskSessionId, reviewReceipt, consumedResult, resultReview }, { enqueue, shouldSend, made, onReplyRecorded, closeReviewWork, confirmHandoff, onHandoffAccepted } = {}) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw new Error(`Unknown Bot ${toId}`)
@@ -267,6 +268,7 @@ export function install(rt) {
       ...(audience === 'user' ? { audience } : {}),
       ...(deferred ? { deferred: true } : {}),
       ...(noReply ? { noReply: true } : {}),
+      ...(userOriginated ? { userOriginated: true } : {}),
       ...(joined && joined.length > 0 ? { joined } : {}),
       ...(resumed ? { resumed: true } : {}),
       ...(resumedByUpdate ? { resumedByUpdate: true } : {}),
@@ -452,5 +454,5 @@ export function install(rt) {
     return { ...record, ledger: true }
   }
 
-  Object.assign(rt, { resolveAgent, deliver, exchangeText, attachLong, fileText, exchangesOf, exchangeOf })
+  Object.assign(rt, { resolveAgent: rt.resolveAgent ?? fallbackResolveAgent, deliver, exchangeText, attachLong, fileText, exchangesOf, exchangeOf })
 }

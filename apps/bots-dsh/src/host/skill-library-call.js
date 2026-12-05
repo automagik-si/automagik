@@ -11,6 +11,7 @@ import { SKILL_ACTIVITY_RECORD } from '../shared/skill-activity.js'
 import { MAX_SESSION_LINEAGE_DEPTH } from './bot-sessions.js'
 import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE } from './memory-copy.js'
 import { freezeLoopRequest } from './secrets.js'
+import { carryPrefixReusableCompaction } from './cache-prefix.js'
 import { skillName } from './skill-library-rules.js'
 import { isTrustedToolRegistration } from './tool-registrations.js'
 
@@ -908,6 +909,7 @@ export function install(rt) {
   }, { prepend: true })
 
   ctx.on('llm/stream', (options, next) => {
+    if (rt.isCacheAffinityRewritten?.(options)) return next()
     const previous = options[SKILLS_PROJECTED]
     const auxiliary = previous?.auxiliary === true || auxiliaryRequest(options)
     if (previous?.provider === options.provider && previous?.auxiliary === auxiliary) return next()
@@ -917,7 +919,7 @@ export function install(rt) {
     const input = review && !previous?.review ? projectReview(options, sessionOf(options.sessionId)) : options
     const outgoing = project(input, { catalog: !alternate, auxiliary })
     if (outgoing === options) return next()
-    const request = { ...outgoing, [SKILLS_PROJECTED]: { provider: options.provider, auxiliary, review } }
+    const request = carryPrefixReusableCompaction(options, { ...outgoing, [SKILLS_PROJECTED]: { provider: options.provider, auxiliary, review } })
     rt.carryUsageTag?.(options.messages, request.messages)
     if (!isAgentLoopRequest(options)) return ctx.llm.stream(request)
     const stream = ctx.llm.stream(markAgentLoopRequest(freezeLoopRequest(request)))

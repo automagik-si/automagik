@@ -2167,6 +2167,20 @@ var ZH2 = {
   "The model service failed.": "模型服务出错了。",
   "DeepSeek Harness stopped before this turn finished.": "这一轮还没完成，DeepSeek Harness 就停下了。",
   "This turn failed.": "这一轮运行失败了。",
+  "The model service flagged part of the message context": "模型服务拦截了部分消息上下文",
+  "The model service refused part of the message context": "模型服务拒绝了部分消息上下文",
+  "The turn paused after repeating steps without progress": "在重复步骤且无进展后已暂停此轮",
+  "The turn paused after repeated automatic part switches": "多次自动切换部分后已暂停此轮",
+  "The model service flagged part of the message context.": "模型服务拦截了部分消息上下文。",
+  "The model service refused part of the message context.": "模型服务拒绝了部分消息上下文。",
+  "Paused: the Bot appeared stuck in a loop.": "已暂停：Bot 似乎陷入了循环。",
+  "Paused: automatic recovery switched parts too many times.": "已暂停：自动恢复切换部分次数过多。",
+  "Start clean part": "开始干净的新部分",
+  "This conversation has failed several times in a row. Try Start clean part or /new-part.": "此对话已连续失败多次。请尝试“开始干净的新部分”或输入 /new-part。",
+  "Start a clean conversation part without carrying failed history forward": "开启干净的对话新部分，不携带失败的历史记录",
+  "Your team is still loading. Try /new-part again in a moment.": "团队仍在加载中，请稍后再试 /new-part。",
+  "Clean part only works inside a Bot chat.": "干净的新部分仅可在 Bot 对话中使用。",
+  "Started a clean conversation part.": "已开启干净的对话新部分。",
   "The model service": "模型服务",
   "DeepSeek account": "DeepSeek 账号",
   "This Bot": "这个 Bot",
@@ -5503,6 +5517,11 @@ var FAILURES = {
   SERVER: "The model service failed",
   TIMEOUT: "The model took too long to answer",
   TRANSPORT: "Could not reach the model service",
+  INPUT_CONTENT_BLOCKED: "The model service flagged part of the message context",
+  CONTENT_REFUSED: "The model service refused part of the message context",
+  CONTENT_POLICY: "The model service refused part of the message context",
+  TURN_PAUSED_LOOP: "The turn paused after repeating steps without progress",
+  TURN_PAUSED_SWITCH_LIMIT: "The turn paused after repeated automatic part switches",
   SESSION: "Its group conversation could not open",
   SESSION_RESET: "Its group conversation could not open, so it starts a new one next time",
   PERMISSION: "Its permission level could not be set here, so it took no turn",
@@ -7996,33 +8015,74 @@ function useDrowsy(enabled2 = true) {
   return enabled2 && drowsy;
 }
 var quiet = () => typeof document !== "undefined" && (document.body?.dataset.btMotion === "quiet" || globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true);
+function usePageVisible() {
+  const [visible, setVisible] = (0, import_react7.useState)(() => typeof document === "undefined" ? true : !document.hidden);
+  (0, import_react7.useEffect)(() => {
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return void 0;
+    const update = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener?.("visibilitychange", update);
+  }, []);
+  return visible;
+}
+function useInView(ref, active2) {
+  const [inView, setInView] = (0, import_react7.useState)(true);
+  (0, import_react7.useEffect)(() => {
+    const node = ref.current;
+    if (!active2 || !node || typeof IntersectionObserver !== "function") {
+      setInView(true);
+      return void 0;
+    }
+    const observer = new IntersectionObserver((entries2) => {
+      const entry = entries2[entries2.length - 1];
+      if (entry) setInView(entry.isIntersecting);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [active2]);
+  return inView;
+}
 function useLook(ref, enabled2) {
   const [direction, setDirection] = (0, import_react7.useState)(void 0);
   (0, import_react7.useEffect)(() => {
-    if (!enabled2) return void 0;
+    if (!enabled2) {
+      setDirection(void 0);
+      return void 0;
+    }
     let frame = 0;
     let rest2;
     let point = null;
     const place = () => {
       frame = 0;
       const node = ref.current;
-      if (!node || !point) return;
+      if (!node || !point || typeof document !== "undefined" && document.hidden) return;
       const box = node.getBoundingClientRect();
       const dx = point.x - box.left - box.width / 2;
       const dy = point.y - box.top - box.height / 2;
       setDirection(Math.hypot(dx, dy) < box.width * 0.6 ? void 0 : directionOf(dx, dy));
     };
     const onMove = (event) => {
+      if (typeof document !== "undefined" && document.hidden) return;
       point = { x: event.clientX, y: event.clientY };
       if (!frame) frame = requestAnimationFrame(place);
       clearTimeout(rest2);
       rest2 = setTimeout(() => setDirection(void 0), 2400);
     };
+    const onHide = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        clearTimeout(rest2);
+        setDirection(void 0);
+      }
+    };
     window.addEventListener("pointermove", onMove, { passive: true });
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", onHide);
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(rest2);
       window.removeEventListener("pointermove", onMove);
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", onHide);
     };
   }, [enabled2]);
   return direction;
@@ -8033,7 +8093,10 @@ function PetSprite({ pet, size, state: state2 = "idle", row: pinned, live = fals
   const off = state2 === "not-installed";
   const row2 = pinned !== void 0 && Object.hasOwn(ROWS, pinned) ? pinned : petRowOf(state2);
   const [frame, setFrame] = (0, import_react7.useState)(0);
-  const look = useLook(ref, live && gaze && pet.version === 2);
+  const visible = usePageVisible();
+  const inView = useInView(ref, live && !off);
+  const active2 = live && visible && inView;
+  const look = useLook(ref, active2 && gaze && pet.version === 2);
   const resting = row2 === "idle" && !asleep && !off;
   const direction = resting && look !== void 0 ? look : void 0;
   const onceRef = (0, import_react7.useRef)(onOnce);
@@ -8042,7 +8105,7 @@ function PetSprite({ pet, size, state: state2 = "idle", row: pinned, live = fals
     setFrame(0);
   }, [row2, asleep]);
   (0, import_react7.useEffect)(() => {
-    if (!live || off || direction !== void 0) return void 0;
+    if (!active2 || off || direction !== void 0) return void 0;
     const { ms } = asleep ? SLEEP : ROWS[row2];
     if (quiet()) {
       if (asleep || !ONCE.includes(row2)) return void 0;
@@ -8059,7 +8122,7 @@ function PetSprite({ pet, size, state: state2 = "idle", row: pinned, live = fals
       setFrame(next % ms.length);
     }, ms[frame % ms.length] * slow);
     return () => clearTimeout(timer);
-  }, [live, off, row2, asleep, frame, direction, state2]);
+  }, [active2, off, row2, asleep, frame, direction, state2]);
   const scale = size / CELL.height;
   const width = CELL.width * scale;
   const cell = cellOf(row2, frame, direction);
@@ -8143,17 +8206,41 @@ async function bakeBlobs(look, scale = 1) {
   const [sheetBlob, sleepBlob] = await Promise.all([blobOf(sheet), blobOf(strip)]);
   return { sheet: sheetBlob, sleep: sleepBlob, version: 2 };
 }
+var MAX_BAKED_PETS = 48;
 var baked = /* @__PURE__ */ new Map();
+var revokeBaked = (promise) => {
+  void Promise.resolve(promise).then((entry) => {
+    if (typeof URL?.revokeObjectURL !== "function" || !entry) return;
+    if (typeof entry.sheet === "string" && entry.sheet.startsWith("blob:")) URL.revokeObjectURL(entry.sheet);
+    if (typeof entry.sleep === "string" && entry.sleep.startsWith("blob:")) URL.revokeObjectURL(entry.sleep);
+  }).catch(() => {
+  });
+};
+function disposeBakedPets() {
+  for (const promise of baked.values()) revokeBaked(promise);
+  baked.clear();
+}
 var canBake = () => typeof document !== "undefined" && typeof Image !== "undefined" && typeof URL?.createObjectURL === "function";
 var bakeKey = (look) => look.clay === "omni" ? "clay:omni" : `${look.shape}|${look.color}|${resolveVars(inkFill(look.color))}`;
 function bakedPet(look) {
   const key = bakeKey(look);
   let pet = baked.get(key);
-  if (pet === void 0) {
-    pet = bakeBlobs(look, 0.5).then(({ sheet, sleep: sleep2, version }) => ({ sheet: URL.createObjectURL(sheet), sleep: URL.createObjectURL(sleep2), version }));
-    pet.catch(() => baked.delete(key));
+  if (pet !== void 0) {
+    baked.delete(key);
     baked.set(key, pet);
+    return pet;
   }
+  while (baked.size >= MAX_BAKED_PETS) {
+    const oldest = baked.keys().next().value;
+    const evicted = baked.get(oldest);
+    baked.delete(oldest);
+    revokeBaked(evicted);
+  }
+  pet = bakeBlobs(look, 0.5).then(({ sheet, sleep: sleep2, version }) => ({ sheet: URL.createObjectURL(sheet), sleep: URL.createObjectURL(sleep2), version }));
+  pet.catch(() => {
+    if (baked.get(key) === pet) baked.delete(key);
+  });
+  baked.set(key, pet);
   return pet;
 }
 
@@ -9055,6 +9142,7 @@ function teamActions({
     removeProvider: (provider) => after(call2("provider-remove", { provider })),
     // After a failed turn: the Bot answers the user's last unanswered message, which is never sent again.
     resume: (botId) => after(call2("resume", { botId })),
+    newPartClean: (botId, sessionId) => after(call2("new-part", { botId, ...sessionId === void 0 ? {} : { sessionId } })),
     folders: () => call2("folders"),
     folderProbe: (path2) => call2("folder-probe", { path: path2 ?? "" }),
     folderPick: () => call2("folder-pick"),
@@ -9291,31 +9379,52 @@ function useGaze(ref, enabled2) {
     if (!enabled2 || reducedMotion()) return void 0;
     let frame = 0;
     let point = null;
-    const place = () => {
-      frame = 0;
-      const node = ref.current;
-      if (!node || !point) return;
-      const box = node.getBoundingClientRect();
-      const clamp = (value) => Math.max(-1, Math.min(1, value));
-      node.style.setProperty("--bt-gx", clamp((point.x - box.left - box.width / 2) / 160).toFixed(2));
-      node.style.setProperty("--bt-gy", clamp((point.y - box.top - box.height / 2) / 160).toFixed(2));
-    };
-    const onMove = (event) => {
-      if (document.body?.dataset.btMotion === "quiet") return;
-      point = { x: event.clientX, y: event.clientY };
-      if (!frame) frame = requestAnimationFrame(place);
-    };
-    const onLeave = () => {
+    let visible = typeof document === "undefined" ? true : !document.hidden;
+    let inView = true;
+    const reset = () => {
       point = null;
+      cancelAnimationFrame(frame);
+      frame = 0;
       ref.current?.style.setProperty("--bt-gx", "0");
       ref.current?.style.setProperty("--bt-gy", "0");
     };
-    window.addEventListener("pointermove", onMove, { passive: true });
-    document.documentElement.addEventListener("pointerleave", onLeave);
+    const place = () => {
+      frame = 0;
+      const node2 = ref.current;
+      if (!node2 || !point || !visible || !inView) return;
+      const box = node2.getBoundingClientRect();
+      const clamp = (value) => Math.max(-1, Math.min(1, value));
+      node2.style.setProperty("--bt-gx", clamp((point.x - box.left - box.width / 2) / 160).toFixed(2));
+      node2.style.setProperty("--bt-gy", clamp((point.y - box.top - box.height / 2) / 160).toFixed(2));
+    };
+    const onMove = (event) => {
+      if (!visible || !inView || document.body?.dataset.btMotion === "quiet") return;
+      point = { x: event.clientX, y: event.clientY };
+      if (!frame) frame = requestAnimationFrame(place);
+    };
+    const onLeave = () => reset();
+    const onVisibility = () => {
+      visible = !document.hidden;
+      if (!visible) reset();
+    };
+    const node = ref.current;
+    const observer = node && typeof IntersectionObserver === "function" ? new IntersectionObserver((entries2) => {
+      const entry = entries2[entries2.length - 1];
+      if (entry) {
+        inView = entry.isIntersecting;
+        if (!inView) reset();
+      }
+    }) : void 0;
+    if (node) observer?.observe(node);
+    window?.addEventListener?.("pointermove", onMove, { passive: true });
+    document?.documentElement?.addEventListener?.("pointerleave", onLeave);
+    document?.addEventListener?.("visibilitychange", onVisibility);
     return () => {
       cancelAnimationFrame(frame);
-      window.removeEventListener("pointermove", onMove);
-      document.documentElement.removeEventListener("pointerleave", onLeave);
+      observer?.disconnect();
+      window?.removeEventListener?.("pointermove", onMove);
+      document?.documentElement?.removeEventListener?.("pointerleave", onLeave);
+      document?.removeEventListener?.("visibilitychange", onVisibility);
     };
   }, [enabled2]);
 }
@@ -27927,7 +28036,13 @@ function MessageTools({ text: text2, name, sessionId, react, actions, open: tapp
     ), document.body) : null
   );
 }
+var MAX_THINKING_TIMES = 200;
 var thinkingTimes = /* @__PURE__ */ new Map();
+var setThinkingTime = (key, value) => {
+  thinkingTimes.delete(key);
+  if (thinkingTimes.size >= MAX_THINKING_TIMES) thinkingTimes.delete(thinkingTimes.keys().next().value);
+  thinkingTimes.set(key, value);
+};
 function useThinkingMs({ sessionId, turn, settledSteps, skip }) {
   const key = `${sessionId}:${turn}:${settledSteps}`;
   const [ms, setMs] = (0, import_react53.useState)(() => thinkingTimes.get(key));
@@ -27938,7 +28053,7 @@ function useThinkingMs({ sessionId, turn, settledSteps, skip }) {
     }
     const control2 = new AbortController();
     call("thinking", { sessionId, turn }, control2.signal).then((value) => {
-      thinkingTimes.set(key, value?.ms);
+      setThinkingTime(key, value?.ms);
       setMs(value?.ms);
     }).catch(() => {
     });
@@ -27946,6 +28061,7 @@ function useThinkingMs({ sessionId, turn, settledSteps, skip }) {
   }, [key, skip]);
   return ms;
 }
+var MAX_ROW_VIEWS = 200;
 var rowViews = /* @__PURE__ */ new Map();
 function ThinkingRow({ text: text2, live, at, ms, viewKey }) {
   const box = (0, import_react53.useRef)(null);
@@ -27954,7 +28070,11 @@ function ThinkingRow({ text: text2, live, at, ms, viewKey }) {
   const [open, setOpen] = (0, import_react53.useState)(view.current?.open ?? false);
   const [fade, setFade] = (0, import_react53.useState)(void 0);
   const remember = (patch) => {
-    if (viewKey !== void 0) rowViews.set(viewKey, { ...rowViews.get(viewKey), ...patch });
+    if (viewKey === void 0) return;
+    const next = { ...rowViews.get(viewKey), ...patch };
+    rowViews.delete(viewKey);
+    if (rowViews.size >= MAX_ROW_VIEWS) rowViews.delete(rowViews.keys().next().value);
+    rowViews.set(viewKey, next);
   };
   const measure = () => {
     const el = box.current;
@@ -29939,6 +30059,7 @@ ${roundButtonCss(".bt-round")}
 body{--bt-msg-w:.8;--bt-flat-w:1}
 body{--bt-qr-paper:#fff;--bt-qr-ink:#000}
 .bt-astack{display:flex;flex-direction:column;align-items:flex-start;gap:4px;margin:0}
+.bt-bubble,.bt-ububble{content-visibility:auto;contain-intrinsic-size:auto 160px}
 .bt-bubble{max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - 82px));background:var(--bt-bubble);color:var(--bt-ink);border-radius:18px;padding:7px 12px;font-size:var(--dsh-content-font-size,14px);line-height:calc(var(--dsh-content-font-size,14px) + 10px);box-sizing:border-box;overflow-wrap:anywhere;text-wrap:pretty;text-autospace:normal}
 .bt-msg:not(:first-child)>.bt-msg-line>.bt-bubble{border-start-start-radius:6px}
 .bt-msg:not(:last-child)>.bt-msg-line>.bt-bubble{border-end-start-radius:6px}
@@ -38105,6 +38226,27 @@ function requestProviderOf(event) {
   return typeof provider === "string" && provider !== "" ? provider : void 0;
 }
 
+// src/shared/failure-recovery.js
+var CONSECUTIVE_RECOVERABLE_CODES = /* @__PURE__ */ new Set([
+  "INPUT_CONTENT_BLOCKED",
+  "CONTENT_REFUSED",
+  "CONTENT_POLICY",
+  "OVERFLOW",
+  "CONTEXT_OVERFLOW",
+  "UNKNOWN"
+]);
+var CLEAN_PART_RECOVERY_CODES = /* @__PURE__ */ new Set([
+  "INPUT_CONTENT_BLOCKED",
+  "CONTENT_REFUSED",
+  "CONTENT_POLICY"
+]);
+function isConsecutiveRecoverableCode(code) {
+  return typeof code === "string" && CONSECUTIVE_RECOVERABLE_CODES.has(code);
+}
+function isCleanPartRecoveryCode(code) {
+  return typeof code === "string" && CLEAN_PART_RECOVERY_CODES.has(code);
+}
+
 // src/client/turn-error.js
 var import_react78 = require("react");
 var OFFICIAL = "deepseek-official";
@@ -38143,11 +38285,20 @@ function failureText2(code, { name, provider, status }) {
       return t("The model service failed.");
     case "INTERRUPTED":
       return t("DeepSeek Harness stopped before this turn finished.");
+    case "INPUT_CONTENT_BLOCKED":
+      return t("The model service flagged part of the message context.");
+    case "CONTENT_REFUSED":
+    case "CONTENT_POLICY":
+      return t("The model service refused part of the message context.");
+    case "TURN_PAUSED_LOOP":
+      return t("Paused: the Bot appeared stuck in a loop.");
+    case "TURN_PAUSED_SWITCH_LIMIT":
+      return t("Paused: automatic recovery switched parts too many times.");
     default:
       return knownFailure(code) ?? t("This turn failed.");
   }
 }
-function fixesFor(code, { canSignIn, canSwitch, official, topUp, onAccount = false, keyEligible = !onAccount }) {
+function fixesFor(code, { canSignIn, canSwitch, canNewPart = false, official, topUp, onAccount = false, keyEligible = !onAccount }) {
   if (!keyEligible && KEY_CODES.has(code)) return [];
   if (SIGNED_OUT.has(code)) return canSignIn ? ["sign-in-again"] : ["model"];
   switch (code) {
@@ -38164,6 +38315,14 @@ function fixesFor(code, { canSignIn, canSwitch, official, topUp, onAccount = fal
       return official ? ["top-up"] : [];
     case "ACCOUNT_QUOTA":
       return topUp ? ["top-up"] : [];
+    case "INPUT_CONTENT_BLOCKED":
+    case "CONTENT_REFUSED":
+    case "CONTENT_POLICY":
+    case "OVERFLOW":
+    case "CONTEXT_OVERFLOW":
+    case "TURN_PAUSED_LOOP":
+    case "TURN_PAUSED_SWITCH_LIMIT":
+      return canNewPart ? ["new-part"] : [];
     default:
       return [];
   }
@@ -38177,7 +38336,8 @@ var FIX_LABELS = {
   "sign-in-again": () => t("Sign in again"),
   "switch-account": () => t("Switch account"),
   model: () => t("Pick another model"),
-  "top-up": () => t("Top up ↗")
+  "top-up": () => t("Top up ↗"),
+  "new-part": () => t("Start clean part")
 };
 var NO_SUBSCRIBE2 = () => () => {
 };
@@ -38264,10 +38424,11 @@ function TechnicalDetails({ facts }) {
   );
 }
 var FailureCell = withoutOpeningTurn(TurnFailure, ({ node }) => node?.location?.turn?.turn ?? node?.data?.turn);
-function TurnFailure({ node, sessionId, openingSessions, useRoster, useTurnClock, actions }) {
+function TurnFailure({ node, sessionId, openingSessions, useRoster, useTurnClock, useWork, actions }) {
   const roster = useRoster((value) => value);
   const data = node?.data ?? {};
   const bot = roster.byId?.[sessionId];
+  const consecutiveFailures = (typeof useWork === "function" ? useWork((work) => work?.failures?.[sessionId]) : void 0) ?? roster.failures?.[sessionId] ?? 0;
   const subscribe = (0, import_react78.useMemo)(() => openingSessions === void 0 ? NO_SUBSCRIBE2 : (notify) => watchRoomOpeningBinding(openingSessions, () => sessionId, notify), [openingSessions, sessionId]);
   const read = () => {
     const binding = openingSessions?.binding?.(sessionId);
@@ -38365,9 +38526,19 @@ function TurnFailure({ node, sessionId, openingSessions, useRoster, useTurnClock
       setError("");
       setSwitching("confirm");
     },
-    model: actions.showDetails ? () => actions.showDetails(sessionId) : void 0
+    model: actions.showDetails ? () => actions.showDetails(sessionId) : void 0,
+    "new-part": typeof actions.newPartClean === "function" && bot !== void 0 ? () => {
+      setRetry("busy");
+      setError("");
+      void Promise.resolve(actions.newPartClean(bot.id, sessionId)).then(() => setRetry("sent"), (failure2) => {
+        setRetry("idle");
+        setError(hostText(failure2?.message ?? String(failure2)));
+      });
+    } : void 0
   };
-  const fixes = current ? fixesFor(data.code, { canSignIn, canSwitch, official, topUp: topUp !== void 0, keyEligible }).filter((fix) => fix === "top-up" || runs[fix] !== void 0) : settledSwitch ? ["switch-account"] : [];
+  const canNewPart = current && bot !== void 0 && bot.kind !== "dsh" && bot.sessionPinned !== true && typeof actions.newPartClean === "function";
+  const showRepeatHint = current && canNewPart && consecutiveFailures >= 2 && isConsecutiveRecoverableCode(data.code);
+  const fixes = current ? fixesFor(data.code, { canSignIn, canSwitch, canNewPart, official, topUp: topUp !== void 0, keyEligible }).filter((fix) => fix === "top-up" || runs[fix] !== void 0) : settledSwitch ? ["switch-account"] : [];
   const asked2 = current && isHiddenTurn(roster, sessionId, data.turn);
   const held = KEY_CODES.has(data.code) && !keyEligible ? void 0 : blocked;
   const retrying = current && !asked2 && typeof actions.resume === "function" && retryShown(data.code, held);
@@ -38396,6 +38567,7 @@ function TurnFailure({ node, sessionId, openingSessions, useRoster, useTurnClock
     "div",
     { className: "bt-fail", "data-settled": !current || !hasActions ? "" : void 0, role: "status" },
     (0, import_react78.createElement)("div", { className: "bt-fail-head" }, (0, import_react78.createElement)("span", { className: "bt-fail-dot", "aria-hidden": true }), (0, import_react78.createElement)("span", { className: "bt-fail-text" }, text2)),
+    showRepeatHint ? (0, import_react78.createElement)("div", { className: "bt-fail-hint" }, t("This conversation has failed several times in a row. Try Start clean part or /new-part.")) : null,
     hasActions ? (0, import_react78.createElement)("div", { className: "bt-fail-actions" }, confirmSwitch ? [
       (0, import_react78.createElement)("span", { key: "confirm" }, t("This stops running Bot work for this account. Continue?")),
       (0, import_react78.createElement)("button", { key: "continue", type: "button", className: current ? "bt-send bt-fail-go" : "bt-soft bt-soft-sm", disabled: switching === "busy", onClick: switchAccount }, t("Continue")),
@@ -38426,6 +38598,7 @@ var TURN_ERROR_CSS = `
 .bt-fail:has(.bt-model-key){width:min(480px,86%)}
 .bt-fail .bt-q.bt-model-key{margin:0 0 0 15px;width:auto;padding:0;background:none;box-shadow:none;border-radius:0;animation:none}
 .bt-fail-error{margin-left:15px;font-size:12px;line-height:17px;color:var(--st-bad-strong,var(--bt-danger));overflow-wrap:anywhere}
+.bt-fail-hint{margin-left:15px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-fail-tech{margin-left:15px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
 .bt-fail-tech summary{width:max-content;cursor:pointer;color:var(--bt-ink-3)}
 .bt-fail-tech summary:hover{color:var(--bt-ink-2)}
@@ -51877,8 +52050,51 @@ function installLoginCommand(ctx, options) {
   return () => fiber.dispose();
 }
 
+// src/client/new-part-command.js
+var isBotChat2 = (roster, sessionId) => {
+  const bot = roster.byId?.[sessionId];
+  return Boolean(bot) && bot.kind !== "dsh";
+};
+function newPartCommand({ roster, actions, t: t2 }) {
+  return {
+    name: "new-part",
+    label: () => t2("Start clean part"),
+    description: () => t2("Start a clean conversation part without carrying failed history forward"),
+    available({ sessionId }) {
+      const view = roster.getSnapshot();
+      return !view.ready || isBotChat2(view, sessionId);
+    },
+    ui: {
+      kind: "action",
+      run({ sessionId }) {
+        const view = roster.getSnapshot();
+        if (!view.ready) {
+          actions.showNotice(t2("Your team is still loading. Try /new-part again in a moment."));
+          return;
+        }
+        const bot = view.byId?.[sessionId];
+        if (!bot || bot.kind === "dsh") {
+          actions.showNotice(t2("Clean part only works inside a Bot chat."));
+          return;
+        }
+        void Promise.resolve(actions.newPartClean(bot.id, sessionId)).then(
+          () => actions.showNotice(t2("Started a clean conversation part.")),
+          (error) => actions.reportError(error, "new-part")
+        );
+      }
+    }
+  };
+}
+function installNewPartCommand(ctx, options) {
+  const fiber = ctx.inject(["commandUi"], (scope) => {
+    scope.effect(() => scope.commandUi.register(newPartCommand(options)), "ds-bot: /new-part command");
+  });
+  return () => fiber.dispose();
+}
+
 // src/client/learning-card.js
 var import_react112 = require("react");
+var MAX_FAILED_ANSWERS = 64;
 var failedAnswers = /* @__PURE__ */ new Map();
 function ProposalCard2({ proposal, initialError = "", onFailure, onResolved, actions }) {
   const outcome = proposal.outcome;
@@ -52038,6 +52254,8 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions }) {
   });
   if (cards2.length === 0) return null;
   const onFailure = (proposal, error) => {
+    failedAnswers.delete(proposal.id);
+    if (failedAnswers.size >= MAX_FAILED_ANSWERS) failedAnswers.delete(failedAnswers.keys().next().value);
     failedAnswers.set(proposal.id, { proposal, error });
     setFailed((current) => ({ ...current, [proposal.id]: { proposal, error } }));
   };
@@ -55927,6 +56145,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => installMentions(),
     () => installAtMenu(),
     () => installLoginCommand(ctx, { roster, actions, t }),
+    () => installNewPartCommand(ctx, { roster, actions, t }),
     () => installAdvancedStyle(),
     installHeader,
     installNativeBotHeader,
@@ -56212,6 +56431,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     });
     selfUpdate = update2;
     return () => {
+      disposeBakedPets();
       update2?.dispose();
       if (selfUpdate === update2) selfUpdate = null;
     };

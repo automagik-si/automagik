@@ -179,8 +179,11 @@ export function install(rt) {
       let selection
       if (agent != null) selection = agent.model?.current?.()
       else {
-        const session = ctx.sessions?.list?.().find(session => session.id === sessionId)
-        if (session !== undefined) selection = ctx.get?.('sessionProjections')?.snapshot(session, ['modelSelection']).values.modelSelection?.next
+        selection = rt.recordedModelSelection?.(sessionId)
+        if (selection === undefined) {
+          const session = ctx.sessions?.list?.().find(session => session.id === sessionId)
+          if (session !== undefined) selection = ctx.get?.('sessionProjections')?.snapshot(session, ['modelSelection']).values.modelSelection?.next
+        }
       }
       if (typeof selection?.provider !== 'string' || typeof selection?.model !== 'string') return {}
       // The attached serve answers on its one row whatever ref the chat carries
@@ -306,7 +309,7 @@ export function install(rt) {
       const nativeToolsBlock = rt.nativeToolsBlock(bot)
       const agyNotes = antigravityNotes(bot, nativeToolsBlock)
       return {
-        ...bot, chief: rt.isChief?.(bot.id) === true, teams: [], effectiveSwitches: rt.effectiveBotSwitches(bot), ...(rt.installationOf?.(bot) ?? { installed: true }), sessionId: rt.chatOf(bot.id), parts: (segments ?? []).map(segment => segment.sessionId), ...(kickoff ? { waiting: true } : {}),
+        ...bot, chief: rt.isChief?.(bot.id) === true, teams: [], effectiveSwitches: rt.effectiveBotSwitches(bot), ...(rt.installationOf?.(bot) ?? { installed: true }), sessionId: rt.chatOf(bot.id), parts: (segments ?? []).map(segment => segment.sessionId), cleanParts: (segments ?? []).filter(segment => segment.cleanPart === true).map(segment => segment.sessionId), ...(kickoff ? { waiting: true } : {}),
         ...(source.waitingRole?.id === SOLVER_ROLE_ID ? { canCancelSolverWait: true } : {}),
         ...(bot.dshAgentId === undefined ? {} : { adoptionHistoryMatches: rt.adoptionHistoryMatches(bot.id) }),
         ...rt.permissionFallbackOf('bot', bot),
@@ -405,7 +408,7 @@ export function install(rt) {
     roomActivity: rt.roomActivityView?.() ?? {},
     // The web self-update holds new work (update-hold.js): the composer says so.
     updateHold: rt.updateHoldView?.() === true,
-    work: { bots: rt.workView(), rooms: rt.roomWorkView(), approvals: rt.approvalsView(), grants: rt.grantsView?.() ?? [], withdrawn: rt.withdrawnView?.() ?? [], unanswered: rt.unansweredView?.() ?? [], stops: rt.stopsView?.() ?? [], waiting: rt.waitingView?.() ?? {}, turns: rt.turnsView?.() ?? {}, failed: rt.failedView?.() ?? {}, steered: rt.steeredView?.() ?? {}, noting: rt.notingView?.() ?? {}, models: rt.modelStateView?.() ?? {}, native: nativeWorkers() },
+    work: { bots: rt.workView(), rooms: rt.roomWorkView(), approvals: rt.approvalsView(), grants: rt.grantsView?.() ?? [], withdrawn: rt.withdrawnView?.() ?? [], unanswered: rt.unansweredView?.() ?? [], stops: rt.stopsView?.() ?? [], waiting: rt.waitingView?.() ?? {}, turns: rt.turnsView?.() ?? {}, failed: rt.failedView?.() ?? {}, failures: rt.failureCounts?.() ?? {}, steered: rt.steeredView?.() ?? {}, noting: rt.notingView?.() ?? {}, models: rt.modelStateView?.() ?? {}, native: nativeWorkers() },
     memoryNews: rt.memoryNews(),
     memoryReviews: rt.memoryReviews(),
     learning: rt.learningView(),
@@ -1250,7 +1253,12 @@ export function install(rt) {
           if (bot === undefined) return fail('Unknown Bot', 'bot/not-found')
           const projections = ctx.get?.('sessionProjections')
           if (projections === undefined) return ok(null)
-          const agent = await rt.resolveAgent(rt.chatOf(bot.id))
+          const chatId = rt.chatOf(bot.id)
+          const inspected = rt.inspectSession !== undefined
+            ? await rt.inspectSession(chatId, session => projections.snapshot(session, RUN_STATS).values).catch(() => undefined)
+            : undefined
+          if (inspected?.ok) return ok(inspected.value)
+          const agent = await rt.resolveAgent(chatId)
           return ok(projections.snapshot(agent.session, RUN_STATS).values)
         }
         case 'usage':
@@ -1954,8 +1962,8 @@ export function install(rt) {
           return await changeBrowser(botId, body, async holdView => {
             const sessionId = rt.chatOf(botId)
             if (sessionId && rt.live.get(sessionId)?.turn !== undefined) {
-              const agent = await rt.resolveAgent(sessionId)
-              agent.cancel({ kind: 'user' })
+              const agent = await rt.resolveAgent(sessionId).catch(() => undefined)
+              agent?.cancel({ kind: 'user' })
             }
             for (const room of Object.values(rt.state.rooms ?? {})) {
               if (room.members?.includes(botId)) await rt.stopMemberWork?.(room.id, botId)
@@ -1964,6 +1972,10 @@ export function install(rt) {
             await holdView?.(true)
             return ok(true)
           })
+        }
+        case 'new-part': {
+          await rt.load()
+          return ok(await rt.recoverNewPart(String(body.botId ?? ''), body.sessionId === undefined ? undefined : String(body.sessionId)))
         }
         // "New session" and "open an earlier session" on an abot's chat: ordinary
         // parts moves (parts.js), the same mechanism every Bot's chat uses.

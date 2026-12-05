@@ -245,11 +245,12 @@ export async function tornAdmission(t, { checkMarker = true, beforeResume } = {}
       return handle
     })
   } })
-  // The controller's cold list is also the base's control when no repair effect exists.
+  // Startup must NOT eagerly scan or replay cold group logs.
   await host.list(id)
   const timeout = new AbortController()
-  const startupRead = await Promise.race([scanned.promise, wait(2_000, false, { signal: timeout.signal })])
+  const startupRead = await Promise.race([scanned.promise, wait(80, false, { signal: timeout.signal })])
   timeout.abort()
+  assert.equal(startupRead, false, 'startup must not eagerly scan cold room logs')
   assert.equal(host.rt.roomOf(id).opened, undefined, 'startup found only the lone start')
   assert.deepEqual(boundary(await host.raw(id)), [turnStart(1)])
   await beforeResume?.(host, id)
@@ -257,7 +258,6 @@ export async function tornAdmission(t, { checkMarker = true, beforeResume } = {}
   assert.deepEqual(boundary(agent.session.snapshotEvents()), [turnStart(1), turnEnd(1, 'interrupted')])
   if (checkMarker) {
     assert.deepEqual(host.rt.roomOf(id).opened, { part: id, turn: 1 }, 'resume returned before publishing the display marker')
-    assert.ok(startupRead, 'the startup pass inspected the torn room before resume')
     assert.deepEqual(JSON.parse(await readFile(host.rt.statePath, 'utf8')).rooms[id].opened, { part: id, turn: 1 })
   }
   return { ...host, id, agent, startupRead }
@@ -296,7 +296,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     assert.deepEqual([host.prepared, host.streams, host.statuses, host.errors], [[], [], [], []])
   })
 
-  test('T1b startup scans a lone start, then resume repairs and marks it before the first post', async t => {
+  test('T1b startup skips cold group replay, then resume repairs and marks it before the first post', async t => {
     const host = await tornAdmission(t)
     await host.prompt(host.id, 'after the tear')
     await settleTurn(host, host.id)
@@ -444,6 +444,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
           return handle
         })
       } })
+      const coldOpen = host.rt.openRoomCold(id)
       assert.equal(await Promise.race([entered.promise.then(() => true), wait(500).then(() => false)]), true,
         'cold repair did not request a write lease')
       const room = host.rt.roomOf(id)
@@ -471,6 +472,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         proceed.resolve()
       }
       await closed.promise
+      await coldOpen
       assert.deepEqual(boundary(await host.raw(id)), [])
       assert.equal(host.rt.state.rooms[id].opened, undefined)
       if (replacement) {
@@ -494,12 +496,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         return handle
       })
     } })
+    const firstCold = first.rt.openRoomCold(id)
     assert.equal(await Promise.race([appended.promise, wait(500).then(() => false)]), true, 'cold append was never attempted')
+    await firstCold
     assert.deepEqual(boundary(await first.raw(id)), [])
     assert.equal(first.rt.roomOf(id).opened, undefined)
     await first.stop()
     const next = await mountHost(t, home)
-    await waitFor(() => next.rt.roomOf(id).opened, 'the next startup did not store the opening')
+    await next.rt.openRoomCold(id)
+    await waitFor(() => next.rt.roomOf(id).opened, 'the next open did not store the opening')
     assert.deepEqual(boundary(await next.raw(id)), pair())
     await next.stop()
     const cold = await mountHost(t, home)
@@ -529,6 +534,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         return handle
       })
     } })
+    const coldOpen = host.rt.openRoomCold(id)
     try {
       const mode = await inspecting.promise
       const agent = await host.resolve(id)
@@ -537,6 +543,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     } finally {
       proceed.resolve()
       await closed.promise
+      await coldOpen
     }
     assert.deepEqual(boundary(await host.raw(id)), pair())
     assert.deepEqual(host.rt.roomOf(id).opened, { part: id, turn: 1 })
@@ -558,6 +565,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         return open(part, mode, ...opts)
       })
     } })
+    const coldOpen = host.rt.openRoomCold(id)
     try {
       await acquiringWriter.promise
       const other = await open(id, 'write')
@@ -571,6 +579,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       assert.equal(host.root.sessions.get(id), undefined)
     } finally {
       proceed.resolve()
+      await coldOpen
     }
     await waitFor(() => host.rt.roomOf(id).opened, 'startup did not publish the opening marker')
     assert.deepEqual(boundary(await host.raw(id)), pair())
@@ -597,15 +606,19 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
           return handle ?? open(...args)
         })
       } })
+      const coldOpen = host.rt.openRoomCold(id)
       const didEnter = await Promise.race([entered.promise, wait(500).then(() => false)])
-      assert.equal(didEnter, true, 'the startup repair never tried to claim the room')
+      assert.equal(didEnter, true, 'the cold repair never tried to claim the room')
       try {
         const result = await host.controller.resolveAgent(id)
         if (repairWon) {
           assert.match(result.error?.code ?? '', /writer-held/)
           await assert.rejects(host.prompt(id, post, requestId), { code: 'session/writer-held' })
         } else assert.ok(result.agent)
-      } finally { proceed.resolve() }
+      } finally {
+        proceed.resolve()
+        await coldOpen
+      }
       if (repairWon) {
         await waitFor(() => host.rt.roomOf(id).opened, 'the writer did not publish the marker')
         assert.deepEqual(boundary((await host.resolve(id)).session.snapshotEvents()), pair())
@@ -614,12 +627,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         assert.deepEqual(starts(await host.raw(id)), [1, 2])
         assert.equal(host.rt.ledger.range(`group-${id}`, 1, host.rt.roomOf(id).seq).filter(line => line.text === post).length, 1)
       } else {
-        // A live blank agent must stay blank until the next startup.
+        // A live blank agent must stay blank until the next cold open.
         assert.deepEqual(boundary((await host.resolve(id)).session.snapshotEvents()), [])
         assert.equal(host.rt.roomOf(id).opened, undefined)
         await host.stop()
         const cold = await mountHost(t, home)
-        await waitFor(() => cold.rt.roomOf(id).opened, 'the next startup did not repair the cold room')
+        await cold.rt.openRoomCold(id)
+        await waitFor(() => cold.rt.roomOf(id).opened, 'the next open did not repair the cold room')
         assert.deepEqual(boundary(await cold.raw(id)), pair())
       }
     })
