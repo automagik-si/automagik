@@ -28,7 +28,7 @@ import { openTurnAt } from './btw.js'
 import { AUTO_SWITCH_RESUME_LIMIT, COMPUTER_HANDOFF_OFF, HANDOFF_ACK, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, SOURCE_KIND, SWITCH_CUT } from './constants.js'
 import { markPrefixReusableCompaction, unmarkPrefixReusableCompaction } from './cache-prefix.js'
 import { isContentBlockedFailure, normalizeFailureCode } from './overload.js'
-import { findMalformedToolHistory, isOrphanToolUseError } from './tool-history.js'
+import { isOrphanToolUseError } from './tool-history.js'
 import { isCleanPartRecoveryCode } from '../shared/failure-recovery.js'
 import { parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
 import { CHECKPOINT_PROMPT, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, linesFor, parseDecision, stewardRequest } from './steward.js'
@@ -1817,7 +1817,7 @@ export function install(rt) {
       const place = placeOf(agentId)
       if (place === undefined || switches.has(agentId) || checkpoints.has(agentId) || readOnly() || pinned(agentId)) return false
       const ownerKey = place.roomId === undefined ? place.botId : `${place.roomId}:${place.botId ?? 'room'}`
-      if (failed !== undefined && !clean) {
+      if (failed !== undefined) {
         const streak = (autoSwitchStreak.get(ownerKey) ?? 0) + 1
         autoSwitchStreak.set(ownerKey, streak)
         if (streak > AUTO_SWITCH_RESUME_LIMIT) {
@@ -3199,6 +3199,7 @@ export function install(rt) {
         delete state.views[agent.id]
       }
     }
+    if (job.failed !== undefined) rescued.set(freshId, job.bare ? 'bare' : 'carried')
     // The fresh part is the Bot's current Session now, so its Bot is known: the deny list
     // lands before the handoff starts a turn there, not on the next resolve.
     await rt.applyToolDeny(bot, [freshId])
@@ -3208,7 +3209,6 @@ export function install(rt) {
     // Bot's; from here on a change goes to the fresh one.
     const now = job.keepRoute !== undefined || noCommands ? picked : await freshRoute(bot, session, job.target)
     if (now !== undefined && (now.ref !== picked?.ref || now.effort !== picked?.effort)) await selectRoute(bot, freshId, now, name, { record: job.keepRoute === undefined })
-    if (job.failed !== undefined) rescued.set(freshId, job.bare ? 'bare' : 'carried')
     job.freshId = freshId
     job.expected = (now ?? picked)?.ref
     job.moved = true
@@ -3359,14 +3359,6 @@ export function install(rt) {
       if (fresh !== undefined) {
         freshParts.delete(agent.id)
         partBase.set(agent.id, (tokensOf(agent.session) ?? 0) + fresh)
-      }
-      if (!readOnly() && !pinned(agent.id) && !nativeDshSession(agent.id) && rt.isBotSession(agent.id)
-        && payload.step === 1 && !toolHistoryRecovered.get(agent.id)) {
-        const derived = agent.session?.deriveMessages?.() ?? []
-        if (findMalformedToolHistory(derived).malformed) {
-          toolHistoryRecovered.set(agent.id, true)
-          return switchBeforeStep(agent, payload, { failed: 'MALFORMED_TOOL_HISTORY', bare: true, clean: true })
-        }
       }
       // A group conversation that was busy when its Bot switched agents follows at this step:
       // the step's messages go with the switch, and a turn under way goes on on the new agent.
@@ -3537,7 +3529,7 @@ export function install(rt) {
         const { agent } = payload
         if (!nativeDshSession(agent.id) && !pinned(agent.id) && rt.isBotSession(agent.id) && !switches.has(agent.id) && !readOnly()) {
           if (orphanToolUse) {
-            if (!toolHistoryRecovered.get(agent.id)) {
+            if (!toolHistoryRecovered.get(agent.id) && rescued.get(agent.id) !== 'bare') {
               const entry = rt.liveOf(agent.id)
               if (startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], failed: 'ORPHAN_TOOL_USE', bare: true, clean: true })) {
                 toolHistoryRecovered.set(agent.id, true)
@@ -4858,6 +4850,8 @@ export function install(rt) {
       rt.clearRunawayGuard?.(targetId)
       rt.clearSessionFailures?.(targetId)
       toolHistoryRecovered.delete(targetId)
+      rescued.delete(targetId)
+      autoSwitchStreak.delete(botId)
       await rt.save().catch(() => {})
       return { id: botId, sessionId: targetId }
     } finally { leave() }

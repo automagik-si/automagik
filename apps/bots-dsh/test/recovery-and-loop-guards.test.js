@@ -9,7 +9,7 @@ import { BLOCKING_CODES, PAUSED_CODES, install as installTurns } from '../src/ho
 import { COMPUTER_SESSION_RESTARTED_INFO, COMPUTER_USER_DENIED_INFO } from '../src/host/computer/index.js'
 import { isPrefixReusableCompaction, markPrefixReusableCompaction, unmarkPrefixReusableCompaction, carryPrefixReusableCompaction } from '../src/host/cache-prefix.js'
 import { stableCacheKey } from '../src/host/cache-key.js'
-import { ALWAYS_RETRY_MAX, LOCAL_AGENT_SESSION_LOST_LIMIT } from '../src/host/constants.js'
+import { AUTO_SWITCH_RESUME_LIMIT, ALWAYS_RETRY_MAX, LOCAL_AGENT_SESSION_LOST_LIMIT } from '../src/host/constants.js'
 import { install as installModels } from '../src/host/models.js'
 import { install as installParts } from '../src/host/parts.js'
 import { install as installUsage } from '../src/host/usage.js'
@@ -125,11 +125,21 @@ test('KV-cache prefix reusable compaction marker marks and clears compactions', 
   assert.equal(isPrefixReusableCompaction(compaction), false)
 })
 
-test('lightweight tool-history detector catches orphan tool_use, orphan tool_result, and duplicate call ids without session-log-repair', () => {
+test('lightweight tool-history detector catches orphan tool_use and orphan tool_result without session-log-repair', () => {
   assert.deepEqual(findMalformedToolHistory([
     { role: 'user', content: [{ type: 'text', text: 'hi' }] },
     { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'read' }] },
     { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c1', result: 'ok' }] },
+  ]), { malformed: false })
+
+  // Reused toolCallIds across separate turns must NOT be flagged as duplicate-tool-use (F3).
+  assert.deepEqual(findMalformedToolHistory([
+    { role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call_0', toolName: 'read' }] },
+    { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'call_0', result: 'ok' }] },
+    { role: 'user', content: [{ type: 'text', text: 'turn 2' }] },
+    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call_0', toolName: 'grep' }] },
+    { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'call_0', result: 'ok' }] },
   ]), { malformed: false })
 
   assert.equal(findMalformedToolHistory([
@@ -143,6 +153,15 @@ test('lightweight tool-history detector catches orphan tool_use, orphan tool_res
 
   assert.equal(isOrphanToolUseError({ status: 400, message: 'unexpected `tool_use_id` found in `tool_result` blocks' }), true)
   assert.equal(isOrphanToolUseError({ status: 400, message: 'tool_use ids were found without tool_result blocks immediately after' }), true)
+  assert.equal(isOrphanToolUseError({ status: 400, message: "An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'." }), true)
+  assert.equal(isOrphanToolUseError({ status: 400, message: "Invalid parameter: messages with role 'tool' must be a response to a preceding message with 'tool_calls'." }), true)
+  assert.equal(isOrphanToolUseError({ status: 400, message: 'No tool call found for function call output with call_id call_123.' }), true)
+  assert.equal(isOrphanToolUseError({ status: 400, message: "tool_call_id 'call_123' not found in preceding assistant message" }), true)
+  assert.equal(isOrphanToolUseError({ status: 400, message: "unexpected tool_call_id 'call_123' in tool message" }), true)
+  // Unrelated 400 errors mentioning tool_call_id or tool call result must NOT match (F2).
+  assert.equal(isOrphanToolUseError({ status: 400, message: 'Invalid parameter: tool_call_id must be <= 40 characters' }), false)
+  assert.equal(isOrphanToolUseError({ status: 400, message: 'tool call result payload exceeded maximum allowed bytes' }), false)
+  assert.equal(isOrphanToolUseError({ status: 400, message: 'missing required field tool_call_id in schema' }), false)
   assert.equal(isOrphanToolUseError({ status: 500, message: 'tool_use without tool_result' }), false)
 
   // Verify no heavy session-log-repair module was added or imported.
@@ -299,6 +318,7 @@ test('parts clean-part recovery handles CONTENT_REFUSED, orphan tool_use 400, an
     services: {
       agents: { get: id => agentsMap.get(id), list: () => [...agentsMap.values()] },
       sessions: { get: id => sessionsMap.get(id), list: () => [...sessionsMap.values()], flush: async () => {} },
+      tokenMeter: { measure: () => ({ totalTokens: 100, baseline: { kind: 'usage', tokens: 100 }, surfaceDeltaTokens: 0 }) },
       workspaceRegistry: {
         archiveSession: async (id) => { archived.push(id) },
         unarchiveSession: async () => {},
@@ -328,7 +348,7 @@ test('parts clean-part recovery handles CONTENT_REFUSED, orphan tool_use 400, an
   ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] }]
   t.after(() => ctx.dispose())
 
-  const rt = createRuntime(ctx, { home: scratch(t), github: false })
+  const rt = createRuntime(ctx, { home: scratch(t), github: false, memory: false })
   await rt.load()
   const initialId = 'part-1'
   makeFakeAgent(initialId)
@@ -358,7 +378,7 @@ test('parts clean-part recovery handles CONTENT_REFUSED, orphan tool_use 400, an
       await new Promise(resolve => setTimeout(resolve, 10))
     }
   }
-  await waitFor(() => rt.state.bots.b1.sessionId === 'part-2' && archived.includes('part-1'))
+  await waitFor(() => rt.state.bots.b1.sessionId === 'part-2' && archived.includes('part-1') && [...rt.switchJobs()].length === 0)
   assert.equal(rt.state.bots.b1.blocked, undefined)
   assert.equal(rt.state.bots.b1.sessionId, 'part-2')
   assert.equal(rt.state.bots.b1.segments.at(-1).cleanPart, true)
@@ -377,16 +397,36 @@ test('parts clean-part recovery handles CONTENT_REFUSED, orphan tool_use 400, an
     return next()
   }
   await dispatchError({ agent: part2, failure: { code: 'CONTENT_REFUSED', message: 'content refused' } })
-  await waitFor(() => rt.state.bots.b1.sessionId === 'part-3')
+  await waitFor(() => rt.state.bots.b1.sessionId === 'part-3' && [...rt.switchJobs()].length === 0)
   assert.equal(rt.state.bots.b1.sessionId, 'part-3')
   assert.equal(rt.state.bots.b1.segments.at(-1).cleanPart, true)
 
-  // Test orphan tool_use HTTP 400 Layer 2 recovery on part-3 triggers once cleanly.
+  // F2: A bare rescued fresh part (part-3) must NOT loop into another clean switch on orphan tool_use 400.
   const part3 = agentsMap.get('part-3')
   await dispatchError({ agent: part3, failure: { status: 400, code: 'INVALID_REQUEST', message: 'tool_use ids were found without tool_result blocks' } })
-  await waitFor(() => rt.state.bots.b1.sessionId === 'part-4')
-  assert.equal(rt.state.bots.b1.sessionId, 'part-4')
-  assert.equal(rt.state.bots.b1.segments.at(-1).cleanPart, true)
+  assert.equal(rt.state.bots.b1.sessionId, 'part-3')
+
+  // Test orphan tool_use HTTP 400 Layer 2 recovery on a fresh non-bare bot triggers once cleanly,
+  // and a repeated orphan error on its bare fresh part stops cleanly.
+  makeFakeAgent('b2-part-1')
+  rt.state.bots.b2 = {
+    id: 'b2',
+    name: 'Helper2',
+    model: 'deepseek/deepseek-chat',
+    appliedModel: 'deepseek/deepseek-chat',
+    sessionId: 'b2-part-1',
+    createdAt: Date.now(),
+  }
+  rt.indexSessions()
+  const b2Part1 = agentsMap.get('b2-part-1')
+  await dispatchError({ agent: b2Part1, failure: { status: 400, code: 'INVALID_REQUEST', message: 'tool_use ids were found without tool_result blocks' } })
+  await waitFor(() => rt.state.bots.b2.sessionId === 'part-4' && [...rt.switchJobs()].length === 0)
+  assert.equal(rt.state.bots.b2.sessionId, 'part-4')
+  assert.equal(rt.state.bots.b2.segments.at(-1).cleanPart, true)
+
+  const part4 = agentsMap.get('part-4')
+  await dispatchError({ agent: part4, failure: { status: 400, code: 'INVALID_REQUEST', message: 'tool_use ids were found without tool_result blocks' } })
+  assert.equal(rt.state.bots.b2.sessionId, 'part-4')
 })
 
 test('client perf & clean-part recovery helpers: CSS offscreen, bounded baked LRU, /new-part, turn-error copy', async (t) => {
@@ -456,10 +496,11 @@ test('Cordis positional session/event resets models alwaysRetryCounts, parts aut
       providerRetryPolicy: () => ({ mode: 'always', maxRetries: 1, retryableCodes: ['OVERLOADED'] }),
     },
   }
-  const rt = { ctx, config: {}, state: { bots: {}, rooms: {} }, warn() {} }
+  const rt = { ctx, config: {}, state: { bots: {}, rooms: {} }, isBotSession: id => id === 's1', warn() {} }
   installModels(rt)
   const errHandlers = listeners.get('agent/request-error') ?? []
-  const runErr = () => errHandlers[0]({ agent: { id: 's1', session: { id: 's1' } }, provider: 'p', failure: { code: 'OVERLOADED' } }, () => 'next-called')
+  const runErr = (sessionId = 's1', failure = { code: 'OVERLOADED' }, next = () => 'next-called') =>
+    errHandlers[0]({ agent: { id: sessionId, session: { id: sessionId } }, provider: 'p', failure }, next)
   for (let i = 0; i < ALWAYS_RETRY_MAX; i += 1) {
     assert.equal(await runErr(), 'next-called')
   }
@@ -467,6 +508,36 @@ test('Cordis positional session/event resets models alwaysRetryCounts, parts aut
   // Positional (session, event) turn/end resets the counter.
   ctx.emit('session/event', { id: 's1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   assert.equal(await runErr(), 'next-called', 'positional turn/end resets alwaysRetryCounts')
+
+  // F6: 1) Successful assistant/message mid-turn resets counter (interrupted does NOT).
+  for (let i = 1; i < ALWAYS_RETRY_MAX; i += 1) {
+    assert.equal(await runErr(), 'next-called')
+  }
+  ctx.emit('session/event', { id: 's1' }, { type: 'assistant/message', data: { turn: 2, step: 1, interrupted: true } })
+  assert.equal(await runErr(), undefined, 'interrupted assistant/message must NOT reset alwaysRetryCounts')
+  ctx.emit('session/event', { id: 's1' }, { type: 'assistant/message', data: { turn: 2, step: 2 } })
+  for (let i = 0; i < ALWAYS_RETRY_MAX; i += 1) {
+    assert.equal(await runErr(), 'next-called', 'completed assistant/message resets alwaysRetryCounts mid-turn')
+  }
+
+  // F6: 2) Non-bot sessions are never capped or blocked by models.js.
+  for (let i = 0; i < ALWAYS_RETRY_MAX + 2; i += 1) {
+    assert.equal(await runErr('native-dsh', { code: 'OVERLOADED' }), 'next-called')
+  }
+  assert.equal(await runErr('native-dsh', { code: 'CONTENT_REFUSED' }, () => 'native-downstream'), 'native-downstream')
+
+  // F6: 3) Content-blocked failures propagate next() unless downstream returns { kind: 'retry' }.
+  let downstreamCalls = 0
+  assert.equal(
+    await runErr('s1', { code: 'CONTENT_REFUSED' }, () => { downstreamCalls += 1; return 'fallback-handled' }),
+    'fallback-handled',
+  )
+  assert.equal(downstreamCalls, 1)
+  assert.equal(
+    await runErr('s1', { status: 400, message: 'data_inspection_failed' }, () => { downstreamCalls += 1; return { kind: 'retry' } }),
+    undefined,
+  )
+  assert.equal(downstreamCalls, 2)
 
   // 2. parts.js LOCAL_AGENT_SESSION_LOST pause guard + completed turn/end reset on positional (session, event).
   const paused = []
@@ -534,6 +605,7 @@ test('parts.js agent/request-error propagates next() on ineligible/already-rescu
     services: {
       agents: { get: id => agentsMap.get(id), list: () => [...agentsMap.values()] },
       sessions: { get: id => sessionsMap.get(id), list: () => [...sessionsMap.values()], flush: async () => {} },
+      tokenMeter: { measure: () => ({ totalTokens: 100, baseline: { kind: 'usage', tokens: 100 }, surfaceDeltaTokens: 0 }) },
       workspaceRegistry: { archiveSession: async () => {}, unarchiveSession: async () => {}, resolveByPath: async () => undefined },
       sessionController: { resolveAgent: async id => ({ agent: agentsMap.get(id) ?? makeFakeAgent(id) }), selectModel: async () => ({}) },
     },
@@ -551,7 +623,7 @@ test('parts.js agent/request-error propagates next() on ineligible/already-rescu
   ctx.sessionController = ctx.get('sessionController')
   t.after(() => ctx.dispose())
 
-  const rt = createRuntime(ctx, { home: scratch(t), github: false })
+  const rt = createRuntime(ctx, { home: scratch(t), github: false, memory: false })
   await rt.load()
   const botAgent = makeFakeAgent('bot-1')
   const nativeAgent = makeFakeAgent('native-1')
@@ -718,4 +790,237 @@ test('KV-cache prefix affinity shares session key for aside & prefix-reusable co
   // 6. aside shares parent-root cache key.
   await runStream(Object.freeze({ provider: 'p', model: 'm', sessionId: 'fork-child', purpose: 'aside', messages: [{ role: 'user', content: [] }] }))
   assert.equal(seen.at(-1).sessionId, 'parent-root')
+})
+
+test('F2/F3: clean-part recovery bounds retries across fresh parts via autoSwitchStreak, skips pre-step deriveMessages scan, and ignores unrelated tool_call_id 400s', async (t) => {
+  const paused = []
+  let createdSeq = 1
+  const agentsMap = new Map()
+  const sessionsMap = new Map()
+  let deriveCalls = 0
+  const makeFakeAgent = (id) => {
+    const inbox = { nextStep: [], nextTurn: [], remove: () => true }
+    const session = {
+      id,
+      header: { cwd: '/tmp/work' },
+      requestHeader: () => ({ config: { provider: 'deepseek', model: 'deepseek-chat' } }),
+      deriveMessages: () => {
+        deriveCalls += 1
+        throw new Error('deriveMessages must not be called on pre-step')
+      },
+      eventAt: () => undefined,
+      seq: 0,
+    }
+    const agent = {
+      id,
+      status: 'idle',
+      session,
+      inbox,
+      whenIdle: async () => {},
+      runMaintenance: async fn => fn(AbortSignal.timeout(5000)),
+      followup: () => {},
+      steer: () => {},
+      model: { current: () => ({ provider: 'deepseek', model: 'deepseek-chat' }), select: async () => {} },
+    }
+    agentsMap.set(id, agent)
+    sessionsMap.set(id, session)
+    return agent
+  }
+
+  const ctx = fakeContext({
+    services: {
+      agents: { get: id => agentsMap.get(id), list: () => [...agentsMap.values()] },
+      sessions: { get: id => sessionsMap.get(id), list: () => [...sessionsMap.values()], flush: async () => {} },
+      tokenMeter: { measure: () => ({ totalTokens: 100, baseline: { kind: 'usage', tokens: 100 }, surfaceDeltaTokens: 0 }) },
+      workspaceRegistry: {
+        create: async (path) => ({ id: 'ws-1', path }),
+        get: id => (id === 'ws-1' ? { id: 'ws-1', path: '/tmp/work' } : undefined),
+        archiveSession: async () => {},
+        unarchiveSession: async () => {},
+        resolveByPath: async () => ({ id: 'ws-1', path: '/tmp/work' }),
+      },
+      sessionController: {
+        resolveAgent: async (id) => ({ agent: agentsMap.get(id) ?? makeFakeAgent(id) }),
+        selectModel: async () => ({}),
+      },
+    },
+  })
+  const origOn = ctx.on
+  ctx.on = (name, fn, opts) => {
+    if (opts?.prepend) {
+      ctx.listeners.set(name, [fn, ...(ctx.listeners.get(name) ?? [])])
+      return () => {}
+    }
+    return origOn(name, fn, opts)
+  }
+  ctx.sessions = ctx.get('sessions')
+  ctx.workspaceRegistry = ctx.get('workspaceRegistry')
+  ctx.sessionController = ctx.get('sessionController')
+  ctx.llm.stream = async function* () {}
+  ctx.llm.resolveModelInfo = async () => ({ context: { contextWindow: 128_000 }, defaultMaxTokens: 4096 })
+  ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] }]
+  t.after(() => ctx.dispose())
+
+  const rt = createRuntime(ctx, { home: scratch(t), github: false, memory: false })
+  await rt.load()
+  rt.teamFolder = () => '/tmp/work'
+  rt.isFolder = async () => true
+  const prevPause = rt.pauseBotLoop
+  rt.pauseBotLoop = (sid, detail) => {
+    paused.push({ sid, detail })
+    return prevPause?.(sid, detail)
+  }
+  makeFakeAgent('p-1')
+  rt.createSession = async () => {
+    const id = `p-${++createdSeq}`
+    makeFakeAgent(id)
+    return id
+  }
+  rt.state.bots.b1 = {
+    id: 'b1',
+    name: 'Helper',
+    model: 'deepseek/deepseek-chat',
+    appliedModel: 'deepseek/deepseek-chat',
+    sessionId: 'p-1',
+    createdAt: Date.now(),
+  }
+  rt.indexSessions()
+
+  // F3: parts.js agent/pre-step step 1 must NOT invoke deriveMessages() on normal Bot turns.
+  const preStepListeners = ctx.listeners.get('agent/pre-step') ?? []
+  const partsPreStep = preStepListeners.find(fn => fn.toString().includes('dropLoginCodes'))
+  assert.equal(typeof partsPreStep, 'function')
+  assert.equal(
+    await partsPreStep({
+      agent: agentsMap.get('p-1'), step: 1, messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], signal: { aborted: false },
+    }, async () => 'passed'),
+    'passed',
+  )
+  assert.equal(deriveCalls, 0)
+
+  // F2: Unrelated 400 mentioning tool_call_id must NOT trigger clean-part recovery.
+  const errorListeners = ctx.listeners.get('agent/request-error') ?? []
+  const dispatchError = async (payload) => {
+    let idx = 0
+    const next = async () => (idx < errorListeners.length ? errorListeners[idx++](payload, next) : 'downstream')
+    return next()
+  }
+  assert.equal(
+    await dispatchError({ agent: agentsMap.get('p-1'), failure: { status: 400, message: 'Invalid parameter: tool_call_id must be <= 40 characters' } }),
+    'downstream',
+  )
+  assert.equal(rt.state.bots.b1.sessionId, 'p-1')
+
+  // F2: Even across fresh parts where rescued is cleared (e.g. a handoff completed without a user turn completing),
+  // clean-part switches count in autoSwitchStreak per owner and pause at AUTO_SWITCH_RESUME_LIMIT.
+  const waitFor = async (pred, timeoutMs = 1500) => {
+    const deadline = Date.now() + timeoutMs
+    while (!pred()) {
+      if (Date.now() >= deadline) break
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+  for (let round = 1; round <= AUTO_SWITCH_RESUME_LIMIT; round += 1) {
+    const currentId = rt.state.bots.b1.sessionId
+    const nextExpected = `p-${round + 1}`
+    // Simulate rescued cleared on an error-free handoff status idle before the next failed turn,
+    // without emitting a completed turn/end to verify autoSwitchStreak bounds clean switches.
+    assert.equal(
+      await dispatchError({ agent: agentsMap.get(currentId), failure: { status: 400, message: 'tool_use ids were found without tool_result blocks' } }),
+      undefined,
+    )
+    await waitFor(() => rt.state.bots.b1.sessionId === nextExpected && [...rt.switchJobs()].length === 0)
+    assert.equal(rt.state.bots.b1.sessionId, nextExpected)
+    // Even if the new part completes a handoff-ack idle transition (clearing rescued),
+    // the next failure without a completed turn still hits autoSwitchStreak.
+    const nextAgent = agentsMap.get(nextExpected)
+    nextAgent.session.seq = 2
+    nextAgent.session.eventAt = seq => (seq === 1 ? { type: 'turn/end', data: { reason: { kind: 'completed' } } } : undefined)
+    for (const fn of ctx.listeners.get('agent/status') ?? []) fn({ agent: nextAgent, status: 'idle' })
+  }
+  assert.equal(paused.length, 0)
+  // Attempt #(AUTO_SWITCH_RESUME_LIMIT + 1) hits the per-owner cap and pauses with TURN_PAUSED_SWITCH_LIMIT.
+  assert.equal(
+    await dispatchError({ agent: agentsMap.get(rt.state.bots.b1.sessionId), failure: { status: 400, message: 'tool_use ids were found without tool_result blocks' } }),
+    'downstream',
+  )
+  assert.equal(paused.length, 1)
+  assert.equal(paused[0].detail.code, 'TURN_PAUSED_SWITCH_LIMIT')
+})
+
+test('F5: unstubbed LOCAL_AGENT_SESSION_LOST pause after turn/end blocks immediately and does not fail the next completed turn', async (t) => {
+  const ctx = fakeContext()
+  const origOn = ctx.on
+  ctx.on = (name, fn, opts) => {
+    if (opts?.prepend) {
+      ctx.listeners.set(name, [fn, ...(ctx.listeners.get(name) ?? [])])
+      return () => {}
+    }
+    return origOn(name, fn, opts)
+  }
+  t.after(() => ctx.dispose())
+
+  const bot = { id: 'b1', name: 'Helper', sessionId: 's1', createdAt: 1 }
+  let answeredCalls = 0
+  let savedCalls = 0
+  const delivered = []
+  const session = { id: 's1', requestHeader: () => ({ config: { provider: 'acp-claude', model: 'default' } }) }
+  const liveAgent = { id: 's1', session, cancel() {} }
+  ctx.provide('agents', { get: id => (id === 's1' ? liveAgent : undefined), list: () => [liveAgent] })
+  ctx.provide('sessions', { get: id => (id === 's1' ? session : undefined), list: () => [session] })
+
+  const rt = {
+    ctx,
+    config: {},
+    home: scratch(t),
+    state: { bots: { b1: bot }, rooms: {}, switching: {}, exchangeTurns: {}, tasks: {}, questions: {} },
+    chatOwners: new Map([['s1', 'b1']]),
+    groupOwners: new Map(),
+    roomOwners: new Map(),
+    pastOwners: new Map(),
+    botOf: id => rt.state.bots[id],
+    roomOf: () => undefined,
+    chatOf: id => rt.state.bots[id]?.sessionId,
+    selfOf: id => (id === 's1' ? 'b1' : undefined),
+    isBotSession: id => id === 's1',
+    readOnly: () => undefined,
+    load: async () => {},
+    save: async () => { savedCalls += 1 },
+    warn: () => {},
+    noteFailure: () => {},
+    userWrote: () => {},
+    userAnswered: () => { answeredCalls += 1 },
+    releaseKickoff: async () => false,
+    deliver: async payload => delivered.push(payload),
+  }
+  // Install in production order: lifecycle -> turns -> parts (unstubbed pauseBotLoop!).
+  installLifecycle(rt)
+  installTurns(rt)
+  installParts(rt)
+
+  const emit = event => {
+    for (const fn of ctx.listeners.get('session/event') ?? []) fn(session, event)
+  }
+
+  for (let i = 1; i <= LOCAL_AGENT_SESSION_LOST_LIMIT; i += 1) {
+    emit({ type: 'turn/start', data: { turn: i } })
+    emit({ type: 'turn/end', data: { turn: i, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_SESSION_LOST', message: 'lost' } } } })
+  }
+
+  // Must block immediately with TURN_PAUSED_SWITCH_LIMIT without leaving pauseFailure for the next turn.
+  assert.equal(bot.blocked?.code, 'TURN_PAUSED_SWITCH_LIMIT')
+  assert.equal(rt.liveOf('s1').pauseFailure, undefined)
+  assert.ok(savedCalls >= 1)
+
+  // Resume and run a completed turn: it must succeed, clear bot.blocked, and call userAnswered.
+  await rt.resumeBot(bot)
+  assert.equal(delivered.length, 1)
+  assert.match(delivered[0].text, /TURN_PAUSED_SWITCH_LIMIT/)
+
+  emit({ type: 'turn/start', data: { turn: LOCAL_AGENT_SESSION_LOST_LIMIT + 1 } })
+  emit({ type: 'turn/end', data: { turn: LOCAL_AGENT_SESSION_LOST_LIMIT + 1, reason: { kind: 'completed' } } })
+
+  assert.equal(bot.blocked, undefined)
+  assert.equal(answeredCalls, 1)
+  assert.equal(rt.failedView().b1, undefined)
 })

@@ -1132,18 +1132,25 @@ export function install(rt) {
   }
   rt.onSessionReleased?.(forgetSessionModelRuntime)
   ctx.on?.('session/event', (session, event) => {
-    if (event?.type === 'turn/end' && session?.id) alwaysRetryCounts.delete(session.id)
+    if (!session?.id) return
+    if (event?.type === 'turn/end'
+      || (event?.type === 'assistant/message' && event.data?.interrupted !== true)) {
+      alwaysRetryCounts.delete(session.id)
+    }
   })
   ctx.on?.('agent/request-error', async (payload, next) => {
+    const sessionId = payload?.agent?.session?.id ?? payload?.agent?.id
+    if (typeof sessionId !== 'string' || sessionId === '' || rt.isBotSession?.(sessionId) !== true) return next()
     const failure = payload?.failure
     const code = normalizeFailureCode(failure)
     const provider = payload?.provider ?? readableRoute(payload?.agent?.session?.requestHeader?.())?.provider
     const policy = provider ? retryPolicyOf(ctx, provider) : undefined
     if (isContentBlockedFailure(failure) || NON_RETRYABLE_ALWAYS_CODES.has(code)) {
-      if (isContentBlockedFailure(failure) || policy?.mode === 'always') return undefined
+      const decided = await next()
+      if (decided?.kind === 'retry' && (isContentBlockedFailure(failure) || policy?.mode === 'always')) return undefined
+      return decided
     }
-    const sessionId = payload?.agent?.session?.id ?? payload?.agent?.id
-    if (policy?.mode === 'always' && typeof sessionId === 'string' && sessionId !== '') {
+    if (policy?.mode === 'always') {
       const count = alwaysRetryCounts.get(sessionId) ?? 0
       if (count >= ALWAYS_RETRY_MAX) return undefined
       alwaysRetryCounts.set(sessionId, count + 1)

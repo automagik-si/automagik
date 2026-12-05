@@ -485,6 +485,17 @@ export function install(rt) {
   const triggerLoopPause = (id, entry, failure) => {
     const guard = guardOf(id)
     if (guard.paused !== undefined) return
+    if (entry.turn === undefined) {
+      // No turn is running (e.g. LOCAL_AGENT_SESSION_LOST observed after turn/end,
+      // or an idle switch failure): apply the pause block immediately instead of
+      // deferring entry.pauseFailure onto the next turn.
+      const session = ctx.get?.('agents')?.get?.(id)?.session ?? ctx.sessions?.get?.(id)
+      noteTurnFailure(id, failure)
+      recordSessionFailure(id, failure)
+      setFailed(id, failure)
+      blockBot(id, session, failure)
+      return
+    }
     guard.paused = failure
     entry.pauseFailure = failure
     const liveAgent = ctx.get?.('agents')?.get?.(id)
@@ -1299,6 +1310,8 @@ export function install(rt) {
         rt.resetSolverProgressApprovals?.(session)
         setActivity(id, 'thinking')
         setFailed(id, undefined)
+        entry.pauseFailure = undefined
+        if (runawayGuards.has(id)) runawayGuards.get(id).paused = undefined
         entry.turn = event.data.turn
         entry.adoptedTurn = undefined
         entry.since = event.time ?? Date.now()

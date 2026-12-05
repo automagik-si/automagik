@@ -669,9 +669,34 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     } })
     assert.ok(reader.rt.readOnly())
     await reader.list(id)
+    await reader.call('group-rows', { roomId: id, from: 1 })
     await wait(30)
     assert.deepEqual(boundary(await reader.raw(id)), [])
     assert.equal(reader.rt.roomOf(id).opened, undefined)
+  })
+
+  test('F4 viewing or messaging a cold room through channel.js lazily repairs it without scanning on startup', async t => {
+    const { home, id } = await makeColdRoom(t)
+    const host = await mountHost(t, home)
+    // Startup leaves the cold room untouched.
+    await host.list(id)
+    await wait(30)
+    assert.deepEqual(boundary(await host.raw(id)), [])
+    assert.equal(host.rt.roomOf(id).opened, undefined)
+
+    // Viewing the room via group-rows lazily triggers cold opening repair.
+    await host.call('group-rows', { roomId: id, from: 1 })
+    await waitFor(() => host.rt.roomOf(id).opened, 'group-rows did not lazily repair the cold room')
+    assert.deepEqual(host.rt.roomOf(id).opened, { part: id, turn: 1 })
+    assert.deepEqual(boundary(await host.raw(id)), pair())
+
+    // Messaging a fresh blank cold room via send also repairs its opening before turn 2.
+    const blank = await makeColdRoom(t)
+    const sender = await mountHost(t, blank.home)
+    await sender.call('send', { sessionId: blank.id, text: 'hello blank cold room' })
+    await settleTurn(sender, blank.id)
+    assert.deepEqual(sender.rt.roomOf(blank.id).opened, { part: blank.id, turn: 1 })
+    assert.deepEqual(starts(await sender.raw(blank.id)), [1, 2])
   })
 
   test('T4 opening is absent from the relay and provider prompts, room ledger and seen state', async t => {

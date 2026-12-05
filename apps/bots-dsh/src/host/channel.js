@@ -1125,8 +1125,11 @@ export function install(rt) {
           return ok(botConfig(rt.own(state.bots, body.id), state.mainBotIds, rt.chiefOf?.()))
         case 'list-rooms':
           return ok(Object.values(state.rooms).map(roomConfig))
-        case 'get-room':
-          return ok(roomConfig(rt.own(state.rooms, body.id)))
+        case 'get-room': {
+          const room = rt.own(state.rooms, body.id)
+          if (room !== undefined) void rt.openRoomCold?.(rt.sessionOfRoom(room))
+          return ok(roomConfig(room))
+        }
         case 'state': {
           if (typeof body.locale === 'string' && /^[a-z]{2,3}(-[\w-]+)?$/i.test(body.locale)) uiLocale = body.locale
           if (typeof body.allowPlace === 'string') {
@@ -1222,9 +1225,13 @@ export function install(rt) {
           const read = await rt.fileText(body.file)
           return read === undefined ? fail('This file cannot be read here', 'bot/unavailable') : ok(read)
         }
-        case 'earlier':
+        case 'earlier': {
           await rt.load()
-          return ok(await rt.earlierPage(String(body.sessionId ?? ''), body.cursor ?? undefined))
+          const sessionId = String(body.sessionId ?? '')
+          const room = rt.roomOf(sessionId) ?? rt.roomOf(rt.pastOwners.get(sessionId)?.roomId)
+          if (room !== undefined) void rt.openRoomCold?.(rt.sessionOfRoom(room))
+          return ok(await rt.earlierPage(sessionId, body.cursor ?? undefined))
+        }
         case 'chat':
           await rt.load()
           return ok(await rt.chatPage(String(body.botId ?? ''), body.cursor ?? undefined, body.steps === true))
@@ -1267,6 +1274,7 @@ export function install(rt) {
         case 'room-progress': {
           // Any part id of the group's own Session means the group itself.
           const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
+          if (room !== undefined) void rt.openRoomCold?.(rt.sessionOfRoom(room))
           return ok([...rt.roomProgress.entries()].filter(([, entry]) => entry.roomId === (room?.id ?? body.roomId)).map(([callId, entry]) => ({
             callId, replies: rt.groupRowsView(entry.roomId, entry.from, undefined, entry.relayAnchor, true, { live: true }).rows,
             speaking: entry.slots.filter(slot => slot.status === 'speaking').map(slot => slot.id),
@@ -1279,6 +1287,7 @@ export function install(rt) {
           const from = Number(body.from)
           const to = body.to === undefined ? undefined : Number(body.to)
           if (room === undefined || !Number.isInteger(from) || (to !== undefined && !Number.isInteger(to))) return ok({ rows: [], open: false, speaking: [] })
+          void rt.openRoomCold?.(rt.sessionOfRoom(room))
           const view = rt.groupRowsView(room.id, from, to, typeof body.anchor === 'string' ? body.anchor : undefined)
           // The newest call's rows grow while the group works; who is answering shows under them.
           const active = view.open && rt.roomActive(room.id)
@@ -2140,6 +2149,7 @@ export function install(rt) {
       : room !== undefined ? rt.sessionOfRoom(room)
         : past?.roomId === undefined && past !== undefined ? rt.chatOf(past.botId)
           : past !== undefined ? rt.sessionOfRoom(rt.roomOf(past.roomId)) : ref
+    if (room !== undefined || past?.roomId !== undefined) await rt.openRoomCold?.(sessionId)
     await rt.ensureCapabilities(sessionId)
     if (voicePane !== undefined && ref === sessionId) rt.roleRuntime.voice.originate(sessionId, voicePane, requestId)
     const signal = AbortSignal.timeout(30_000)

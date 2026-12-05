@@ -2,7 +2,7 @@
 // Detects unmatched tool_use / tool-call blocks or orphan tool_result blocks so clean-part
 // recovery can rotate out of a damaged Session without dragging in full log rewriting.
 
-const ORPHAN_TOOL_ERROR_TEXT = /(?:\btool_use(?:_id)?\b.*\btool_result\b|\btool_result\b.*\btool_use(?:_id)?\b|\btool_call_id\b|tool call result|unexpected\s+[`'"]?tool_(?:use|result)(?:_id)?|without\s+(?:a\s+corresponding\s+)?[`'"]?tool_(?:use|result)|orphan(?:ed)?\s+tool)/i
+const ORPHAN_TOOL_ERROR_TEXT = /(?:\btool_use(?:_id)?\b.*\btool_result\b|\btool_result\b.*\btool_use(?:_id)?\b|\btool_calls?\b.*\btool_call_id\b|\btool_call_id\b.*\btool_calls?\b|\btool_call_id\b[^.\n]{0,80}\b(?:not\s+found|missing|without\s+(?:a\s+)?(?:corresponding|preceding|matching)|has\s+no\s+(?:corresponding|matching)|did\s+not\s+have\s+response|must\s+(?:be\s+followed\s+by|have\s+a\s+(?:preceding|corresponding)))\b|\b(?:unmatched|orphan(?:ed)?|unexpected)\s+[`'"]?(?:tool_(?:use|result|call)(?:_id)?|tool_call_id)\b|\bwithout\s+(?:a\s+corresponding\s+)?[`'"]?tool_(?:use|result|call)\b|\borphan(?:ed)?\s+tool(?:_(?:use|result|call))?\b|no\s+tool\s+call\s+found\s+for\s+(?:function|tool)\s+call\s+output|messages\s+with\s+role\s+['"]?tool['"]?\s+must\s+be\s+a\s+response\s+to\s+a\s+preceding\s+message)/i
 
 export function isOrphanToolUseError(failure) {
   if (!failure || typeof failure !== 'object') return false
@@ -48,7 +48,6 @@ const toolResultIdsOf = (message) => {
 
 export function findMalformedToolHistory(messages) {
   if (!Array.isArray(messages) || messages.length === 0) return { malformed: false }
-  const seenCalls = new Set()
   let pending = new Set()
 
   for (const message of messages) {
@@ -58,13 +57,7 @@ export function findMalformedToolHistory(messages) {
         return { malformed: true, kind: 'orphan-tool-use', callIds: [...pending] }
       }
       const calls = toolCallIdsOf(message)
-      for (const id of calls) {
-        if (seenCalls.has(id)) {
-          return { malformed: true, kind: 'duplicate-tool-use', callIds: [id] }
-        }
-        seenCalls.add(id)
-        pending.add(id)
-      }
+      for (const id of calls) pending.add(id)
       continue
     }
 
