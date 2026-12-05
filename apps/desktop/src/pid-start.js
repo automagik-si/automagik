@@ -1,12 +1,13 @@
 // Process-start identity probes and lock verification to defeat PID reuse across POSIX
 // (/proc on Linux, ps lstart in UTC on macOS) and Windows (native kernel32 GetProcessTimes
 // via koffi with PowerShell fallback).
-import { execFileSync } from 'node:child_process'
+import { execFile as execFileCallback, execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync, fstatSync, ftruncateSync, linkSync, openSync, readdirSync,
   readFileSync, statSync, unlinkSync, utimesSync, writeSync,
 } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { hostname } from 'node:os'
 import { basename, dirname, join, win32 } from 'node:path'
@@ -113,36 +114,82 @@ export function createWinProcessTimeProbe(koffi) {
 }
 
 let winNativeProbe
-function nativeWinFileTime(pid) {
-  if (process.platform !== 'win32') return WIN_NATIVE_UNAVAILABLE
+let winNativeLoadWarned = false
+let winNativeCallWarned = false
+const defaultWarn = (...args) => console.warn(...args)
+
+export function nativeWinFileTime(pid, { onWarn = defaultWarn, loadKoffi } = {}) {
+  if (process.platform !== 'win32' && loadKoffi === undefined) return WIN_NATIVE_UNAVAILABLE
+  if (loadKoffi !== undefined) {
+    try {
+      const probe = createWinProcessTimeProbe(loadKoffi())
+      return probe(pid)
+    } catch (error) {
+      onWarn?.(
+        'automagik: native Windows kernel32 process-start probe unavailable (%s); falling back to PowerShell',
+        error?.message ?? error,
+      )
+      return WIN_NATIVE_UNAVAILABLE
+    }
+  }
   if (winNativeProbe === undefined) {
     try {
       winNativeProbe = createWinProcessTimeProbe(createRequire(import.meta.url)('koffi'))
-    } catch {
+    } catch (error) {
       winNativeProbe = null
+      if (!winNativeLoadWarned) {
+        winNativeLoadWarned = true
+        onWarn?.(
+          'automagik: native Windows kernel32 process-start probe unavailable (%s); falling back to PowerShell',
+          error?.message ?? error,
+        )
+      }
     }
   }
   if (winNativeProbe === null) return WIN_NATIVE_UNAVAILABLE
   try {
     return winNativeProbe(pid)
-  } catch {
+  } catch (error) {
+    if (!winNativeCallWarned) {
+      winNativeCallWarned = true
+      onWarn?.(
+        'automagik: native Windows kernel32 process-start probe failed (%s); falling back to PowerShell',
+        error?.message ?? error,
+      )
+    }
     return WIN_NATIVE_UNAVAILABLE
   }
 }
 
 const POWERSHELL_PROBE_MS = 20_000
-function powershellFileTime(pid, execFile = execFileSync) {
+const powershellArgs = (pid) => {
   const command = `try { $p = Get-Process -Id ${pid} -ErrorAction Stop; if ($p.HasExited) { 'EXITED' } else { $p.StartTime.ToFileTimeUtc() } } catch { $e = $_.Exception; while ($null -ne $e -and $null -ne $e.InnerException) { $e = $e.InnerException }; if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { 'EXITED' } elseif (($e -is [System.ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 5) -or $e -is [System.UnauthorizedAccessException]) { 'DENIED' } else { throw } }`
-  const options = { encoding: 'utf8', timeout: POWERSHELL_PROBE_MS, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+  return ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command]
+}
+const powershellOptions = () => ({
+  encoding: 'utf8',
+  timeout: POWERSHELL_PROBE_MS,
+  windowsHide: true,
+  stdio: ['ignore', 'pipe', 'ignore'],
+})
+const powershellCandidates = () => {
   const shell = process.env.SystemRoot
     ? win32.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     : 'powershell.exe'
-  const candidates = shell === 'powershell.exe' ? [shell] : [shell, 'powershell.exe']
-  for (const candidate of candidates) {
+  return shell === 'powershell.exe' ? [shell] : [shell, 'powershell.exe']
+}
+const parsePowershellOutput = (output) => {
+  const trimmed = String(output ?? '').trim()
+  if (trimmed === 'EXITED' || trimmed === 'DENIED') return null
+  return /^\d+$/.test(trimmed) ? trimmed : undefined
+}
+
+function powershellFileTime(pid, execFile = execFileSync) {
+  const args = powershellArgs(pid)
+  const options = powershellOptions()
+  for (const candidate of powershellCandidates()) {
     try {
-      const trimmed = execFile(candidate, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], options).trim()
-      if (trimmed === 'EXITED' || trimmed === 'DENIED') return null
-      return /^\d+$/.test(trimmed) ? trimmed : undefined
+      return parsePowershellOutput(execFile(candidate, args, options))
     } catch (error) {
       if (error?.code !== 'ENOENT' || candidate === 'powershell.exe') return undefined
     }
@@ -150,7 +197,35 @@ function powershellFileTime(pid, execFile = execFileSync) {
   return undefined
 }
 
-export function processStartDefault(platform, pid, { execFile, winNative } = {}) {
+function execFilePromise(file, args, options) {
+  return new Promise((resolve, reject) => {
+    execFileCallback(file, args, options, (error, stdout) => {
+      if (error) reject(error)
+      else resolve(stdout)
+    })
+  })
+}
+
+async function runExecAsync(execFile, file, args, options) {
+  if (execFile === undefined) return execFilePromise(file, args, options)
+  const result = await execFile(file, args, options)
+  return typeof result === 'string' ? result : result?.stdout ?? ''
+}
+
+async function powershellFileTimeAsync(pid, execFile) {
+  const args = powershellArgs(pid)
+  const options = powershellOptions()
+  for (const candidate of powershellCandidates()) {
+    try {
+      return parsePowershellOutput(await runExecAsync(execFile, candidate, args, options))
+    } catch (error) {
+      if (error?.code !== 'ENOENT' || candidate === 'powershell.exe') return undefined
+    }
+  }
+  return undefined
+}
+
+export function processStartDefault(platform, pid, { execFile, winNative, onWarn = defaultWarn } = {}) {
   if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return undefined
   try {
     if (platform === 'linux' || platform === 'android') {
@@ -167,10 +242,37 @@ export function processStartDefault(platform, pid, { execFile, winNative } = {})
     }
     if (platform === 'win32') {
       if (winNative !== undefined || execFile === undefined) {
-        const native = (winNative ?? nativeWinFileTime)(pid)
+        const native = winNative ? winNative(pid) : nativeWinFileTime(pid, { onWarn })
         if (native !== WIN_NATIVE_UNAVAILABLE) return typeof native === 'string' ? `win:${native}` : native
       }
       const start = powershellFileTime(pid, execFile ?? execFileSync)
+      return typeof start === 'string' ? `win:${start}` : start
+    }
+  } catch {}
+  return undefined
+}
+
+export async function processStartAsync(platform, pid, { execFile, winNative, onWarn = defaultWarn } = {}) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return undefined
+  try {
+    if (platform === 'linux' || platform === 'android') {
+      return procStatStart(await readFile(`/proc/${pid}/stat`, 'utf8'), pid)
+    }
+    if (platform === 'darwin') {
+      const output = await runExecAsync(execFile, 'ps', ['-o', 'state=,lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' },
+      })
+      return psLstart(output)
+    }
+    if (platform === 'win32') {
+      if (winNative !== undefined || execFile === undefined) {
+        const native = winNative ? await winNative(pid) : nativeWinFileTime(pid, { onWarn })
+        if (native !== WIN_NATIVE_UNAVAILABLE) return typeof native === 'string' ? `win:${native}` : native
+      }
+      const start = await powershellFileTimeAsync(pid, execFile)
       return typeof start === 'string' ? `win:${start}` : start
     }
   } catch {}
@@ -271,7 +373,20 @@ export function homeLock(path, {
   }
   const startOf = (target) => {
     try {
-      const start = processStart(platform, target)
+      const start = processStart === processStartDefault
+        ? processStartDefault(platform, target, { onWarn })
+        : processStart(platform, target)
+      if (start === null) return null
+      return typeof start === 'string' && start !== '' ? start : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const startOfAsync = async (target) => {
+    try {
+      const start = processStart === processStartDefault
+        ? await processStartAsync(platform, target, { onWarn })
+        : await processStart(platform, target)
       if (start === null) return null
       return typeof start === 'string' && start !== '' ? start : undefined
     } catch {
@@ -288,8 +403,18 @@ export function homeLock(path, {
     }
     return ownStart
   }
+  const ownProcessStartAsync = async () => {
+    if (!startKnown && (pid === process.pid || processStart !== processStartDefault)) {
+      const start = await startOfAsync(pid)
+      if (typeof start === 'string') {
+        ownStart = start
+        startKnown = true
+      }
+    }
+    return ownStart
+  }
 
-  const liveAt = (filePath, holder, { isGuard = false } = {}) => {
+  const liveAt = (filePath, holder, { isGuard = false, startFn = processStart } = {}) => {
     if (holder === undefined) return false
     if (holder === null || typeof holder !== 'object') return ageAt(filePath) < staleMs
     if (holder.released === true) return false
@@ -297,9 +422,12 @@ export function homeLock(path, {
     if (holder.pid === pid) return false
     if (!isAlive(holder.pid)) return false
     if (ageAt(filePath) < staleMs) return true
-    return verifyLockIdentity(holder, { isAlive, platform, processStart, isGuard })
+    const probe = startFn === processStartDefault
+      ? (p, target) => processStartDefault(p, target, { onWarn })
+      : startFn
+    return verifyLockIdentity(holder, { isAlive, platform, processStart: probe, isGuard })
   }
-  const live = holder => liveAt(path, holder)
+  const live = (holder, startFn = processStart) => liveAt(path, holder, { startFn })
   const owns = () => {
     const current = read()
     return current?.token === token && current?.released !== true
@@ -477,7 +605,7 @@ export function homeLock(path, {
     return found
   }
 
-  const tryReclaimStale = (holder, holderStat) => {
+  const tryReclaimStale = (holder, holderStat, startFn = processStart) => {
     const guardKey = reclaimGuardKey(holder, holderStat)
     const reclaimToken = randomUUID()
     const guardRecord = {
@@ -494,7 +622,7 @@ export function homeLock(path, {
     for (const entry of existing) {
       const guardHolder = readAt(entry.path)
       if (guardHolder === undefined) return 'retry'
-      if (liveAt(entry.path, guardHolder, { isGuard: true })) return guardHolder
+      if (liveAt(entry.path, guardHolder, { isGuard: true, startFn })) return guardHolder
       deadPriorGuards.push({ gen: entry.gen, path: entry.path, holder: guardHolder, stat: statAt(entry.path) })
     }
     const nextGen = existing.length === 0 ? 0 : existing[existing.length - 1].gen + 1
@@ -518,7 +646,7 @@ export function homeLock(path, {
         const currentPrior = readAt(prior.path)
         const currentPriorStat = statAt(prior.path)
         if (currentPrior === undefined
-          || liveAt(prior.path, currentPrior, { isGuard: true })
+          || liveAt(prior.path, currentPrior, { isGuard: true, startFn })
           || !sameLockTarget(prior.holder, currentPrior, prior.stat, currentPriorStat)) {
           return 'retry'
         }
@@ -532,7 +660,7 @@ export function homeLock(path, {
         return tryCreateLock() ? 'claimed' : 'retry'
       }
       const currentStat = holder === null ? statAt(path) : undefined
-      if (!live(current) && sameLockTarget(holder, current, holderStat, currentStat)) {
+      if (!live(current, startFn) && sameLockTarget(holder, current, holderStat, currentStat)) {
         try {
           unlinkSync(path)
         } catch (error) {
@@ -547,7 +675,7 @@ export function homeLock(path, {
           const currentPrior = readAt(prior.path)
           const currentPriorStat = statAt(prior.path)
           if (currentPrior !== undefined
-            && !liveAt(prior.path, currentPrior, { isGuard: true })
+            && !liveAt(prior.path, currentPrior, { isGuard: true, startFn })
             && sameLockTarget(prior.holder, currentPrior, prior.stat, currentPriorStat)) {
             try { unlinkSync(prior.path) } catch {}
           }
@@ -570,6 +698,40 @@ export function homeLock(path, {
       if (reclaimed === 'retry') continue
       const latest = read()
       return latest !== undefined && latest !== null && live(latest) ? latest : (reclaimed ?? latest ?? {})
+    }
+    return read() ?? {}
+  }
+
+  async function claimAsync() {
+    if (owns()) return undefined
+    await ownProcessStartAsync()
+    const resolvedStarts = new Map()
+    if (startKnown) resolvedStarts.set(pid, ownStart)
+    const warmStart = async (filePath, candidate) => {
+      if (!candidate || typeof candidate !== 'object' || candidate.released === true || candidate.host !== host || candidate.pid === pid) return
+      if (!isAlive(candidate.pid) || ageAt(filePath) < staleMs) return
+      if (!resolvedStarts.has(candidate.pid)) {
+        resolvedStarts.set(candidate.pid, await startOfAsync(candidate.pid))
+      }
+    }
+    const cachedStartFn = (p, target) => (resolvedStarts.has(target) ? resolvedStarts.get(target) : startOf(target))
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (tryCreateLock()) return undefined
+      const holder = read()
+      if (holder === undefined) continue
+      await warmStart(path, holder)
+      if (live(holder, cachedStartFn)) return holder ?? {}
+      const holderStat = holder === null ? statAt(path) : undefined
+      for (const entry of listGuardsFor(reclaimGuardKey(holder, holderStat))) {
+        await warmStart(entry.path, readAt(entry.path))
+      }
+      const reclaimed = tryReclaimStale(holder, holderStat, cachedStartFn)
+      if (reclaimed === 'claimed') return undefined
+      if (reclaimed === 'retry') continue
+      const latest = read()
+      await warmStart(path, latest)
+      return latest !== undefined && latest !== null && live(latest, cachedStartFn) ? latest : (reclaimed ?? latest ?? {})
     }
     return read() ?? {}
   }
@@ -630,5 +792,5 @@ export function homeLock(path, {
     return false
   }
 
-  return { claim, owns, release, read }
+  return { claim, claimAsync, owns, release, read }
 }

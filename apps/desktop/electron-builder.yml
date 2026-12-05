@@ -33,6 +33,9 @@ extraResources:
   - from: build/dsh-launch
     to: dsh-launch
 asar: true
+asarUnpack:
+  - node_modules/koffi/**
+  - node_modules/@koromix/koffi-*/**
 # automagik:// and omni:// links (src/deeplink.js) open this app: automagik:// is Automagik's
 # own (Herdr's Work button, RFC 0013), omni:// stays as its alias, and an Omni's "Open in the
 # app" links use it. macOS takes the schemes from Info.plist (CFBundleURLTypes); Linux from the

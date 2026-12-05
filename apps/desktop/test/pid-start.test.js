@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  createWinProcessTimeProbe, homeLock, pidAlive, processStartDefault,
-  procStatStart, psLstart, verifyLockIdentity, WIN_NATIVE_UNAVAILABLE,
+  createWinProcessTimeProbe, homeLock, nativeWinFileTime, pidAlive, processStartAsync,
+  processStartDefault, procStatStart, psLstart, verifyLockIdentity, WIN_NATIVE_UNAVAILABLE,
 } from '../src/pid-start.js'
 
 function tempHome(t) {
@@ -221,4 +222,98 @@ test('homeLock stays backward-compatible with legacy locks lacking pidStart', (t
   assert.equal(staleProbe.claim(), undefined)
   assert.equal(staleProbe.owns(), true)
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).pidStart, 'start-of-202')
+})
+
+test('koffi is declared in desktop dependencies, unpacked from asar, and loads native kernel32 probe on Windows', async () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(typeof pkg.dependencies?.koffi, 'string')
+  const builder = readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8')
+  assert.match(builder, /asarUnpack:[\s\S]*node_modules\/koffi\/\*\*[\s\S]*node_modules\/@koromix\/koffi-\*\/\*\*/)
+
+  const koffi = createRequire(import.meta.url)('koffi')
+  assert.equal(typeof koffi.load, 'function')
+
+  if (process.platform === 'win32') {
+    const probe = createWinProcessTimeProbe(koffi)
+    const raw = probe(process.pid)
+    assert.match(String(raw), /^\d+$/)
+    const syncStart = processStartDefault('win32', process.pid)
+    assert.equal(syncStart, `win:${raw}`)
+    const asyncStart = await processStartAsync('win32', process.pid)
+    assert.equal(asyncStart, syncStart)
+    assert.equal(processStartDefault('win32', 999_999_999), null)
+  }
+})
+
+test('nativeWinFileTime logs via onWarn when koffi is unavailable and falls back cleanly', () => {
+  const warnings = []
+  const warn = (fmt, ...args) => warnings.push([fmt, ...args])
+  assert.equal(
+    nativeWinFileTime(101, { loadKoffi: () => { throw new Error('missing koffi') }, onWarn: warn }),
+    WIN_NATIVE_UNAVAILABLE,
+  )
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0][0], /unavailable/)
+  assert.equal(warnings[0][1], 'missing koffi')
+
+  assert.equal(
+    nativeWinFileTime(101, {
+      loadKoffi: () => ({ load: () => { throw new Error('kernel32 load error') } }),
+      onWarn: warn,
+    }),
+    WIN_NATIVE_UNAVAILABLE,
+  )
+  assert.equal(warnings.length, 2)
+  assert.equal(warnings[1][1], 'kernel32 load error')
+})
+
+test('processStartAsync resolves Windows PowerShell fallback and macOS ps asynchronously', async () => {
+  const winCalls = []
+  const winStart = await processStartAsync('win32', 101, {
+    winNative: () => WIN_NATIVE_UNAVAILABLE,
+    execFile: async (file, args, options) => {
+      winCalls.push({ file, args, options })
+      return '133820577300000002\n'
+    },
+  })
+  assert.equal(winStart, 'win:133820577300000002')
+  assert.equal(winCalls.length, 1)
+
+  const macCalls = []
+  const macStart = await processStartAsync('darwin', 101, {
+    execFile: async (file, args, options) => {
+      macCalls.push({ file, args, options })
+      return 'Ss+  Wed Dec  3 10:20:30 2025\n'
+    },
+  })
+  assert.equal(macStart, 'Wed Dec  3 10:20:30 2025')
+  assert.equal(macCalls.length, 1)
+})
+
+test('homeLock.claimAsync protects stalled holders and defeats PID reuse asynchronously', async (t) => {
+  const path = join(tempHome(t), 'async.lock')
+  writeFileSync(path, JSON.stringify({ pid: 101, host: hostname(), token: 'crashed', pidStart: 'start-of-101' }))
+  const old = new Date(Date.now() - 120_000)
+  utimesSync(path, old, old)
+
+  const stalled = homeLock(path, {
+    pid: 202,
+    isAlive: () => true,
+    processStart: async (_p, target) => (target === 101 ? 'start-of-101' : 'start-of-202'),
+  })
+  t.after(() => stalled.release())
+  assert.equal((await stalled.claimAsync())?.pid, 101)
+  assert.equal(stalled.owns(), false)
+
+  const reused = homeLock(path, {
+    pid: 202,
+    isAlive: () => true,
+    processStart: async (_p, target) => (target === 101 ? 'start-of-reuser' : 'start-of-202'),
+  })
+  t.after(() => reused.release())
+  assert.equal(await reused.claimAsync(), undefined)
+  assert.equal(reused.owns(), true)
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).pidStart, 'start-of-202')
+  reused.release()
+  assert.equal(existsSync(path), false)
 })

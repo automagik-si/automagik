@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import {
-  createTray, readKeepRunningWhenClosed, readTraySnapshot, supportsTraySublabel,
-  traySettingsFileOf, writeKeepRunningWhenClosed,
+  canHideWindowToTray, createTray, detectLinuxTrayHost, readKeepRunningWhenClosed, readTraySnapshot,
+  supportsTraySublabel, traySettingsFileOf, writeKeepRunningWhenClosed,
 } from '../src/tray.js'
 
 function harness({ platform = 'win32', osRelease, withBots = false, withSettings = false } = {}) {
@@ -163,19 +163,77 @@ describe('the system tray', () => {
     assert.equal(/\p{Cs}/u.test(menu[2].label), false)
   })
 
-  test('readKeepRunningWhenClosed defaults on (opt-out) and persists atomically', (t) => {
+  test('readKeepRunningWhenClosed defaults off (opt-in) and persists atomically', (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'automagik-tray-settings-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     const file = traySettingsFileOf(dir)
-    assert.equal(readKeepRunningWhenClosed(file), true)
+    assert.equal(readKeepRunningWhenClosed(file), false)
 
     writeFileSync(file, JSON.stringify({ unrelated: 'kept' }))
-    assert.equal(writeKeepRunningWhenClosed(file, false), false)
-    assert.equal(readKeepRunningWhenClosed(file), false)
-    assert.equal(JSON.parse(readFileSync(file, 'utf8')).unrelated, 'kept')
-
     assert.equal(writeKeepRunningWhenClosed(file, true), true)
     assert.equal(readKeepRunningWhenClosed(file), true)
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).unrelated, 'kept')
+
+    assert.equal(writeKeepRunningWhenClosed(file, false), false)
+    assert.equal(readKeepRunningWhenClosed(file), false)
+  })
+
+  test('detectLinuxTrayHost checks StatusNotifierWatcher host registration and fails closed', async () => {
+    assert.equal(await detectLinuxTrayHost({ platform: 'darwin', execFile: () => assert.fail('non-Linux skipped') }), true)
+    assert.equal(await detectLinuxTrayHost({ platform: 'win32', execFile: () => assert.fail('non-Linux skipped') }), true)
+
+    assert.equal(await detectLinuxTrayHost({
+      platform: 'linux',
+      execFile: async (file) => {
+        assert.equal(file, 'gdbus')
+        return '(<true>,)\n'
+      },
+    }), true)
+
+    assert.equal(await detectLinuxTrayHost({
+      platform: 'linux',
+      execFile: async () => '(<false>,)\n',
+    }), false)
+
+    // Missing StatusNotifierWatcher service on D-Bus must return false without falling back.
+    const calls = []
+    assert.equal(await detectLinuxTrayHost({
+      platform: 'linux',
+      execFile: async (file) => {
+        calls.push(file)
+        throw Object.assign(new Error('org.freedesktop.DBus.Error.ServiceUnknown'), { code: 1 })
+      },
+    }), false)
+    assert.deepEqual(calls, ['gdbus'])
+
+    // Falls back to dbus-send when gdbus binary is absent.
+    const fallbackCalls = []
+    assert.equal(await detectLinuxTrayHost({
+      platform: 'linux',
+      execFile: async (file) => {
+        fallbackCalls.push(file)
+        if (file === 'gdbus') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        return 'method return time=1\n   variant       boolean true\n'
+      },
+    }), true)
+    assert.deepEqual(fallbackCalls, ['gdbus', 'dbus-send'])
+
+    // Fails closed when neither D-Bus probe tool is available.
+    assert.equal(await detectLinuxTrayHost({
+      platform: 'linux',
+      execFile: async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) },
+    }), false)
+  })
+
+  test('canHideWindowToTray refuses hiding when opt-in is off or Linux has no tray host', () => {
+    const liveWindow = { isDestroyed: () => false }
+    assert.equal(canHideWindowToTray({ tray: {}, trayHostAvailable: true, keepRunning: false, window: liveWindow }), false)
+    assert.equal(canHideWindowToTray({ tray: {}, trayHostAvailable: false, keepRunning: true, window: liveWindow }), false)
+    assert.equal(canHideWindowToTray({ tray: null, trayHostAvailable: true, keepRunning: true, window: liveWindow }), false)
+    assert.equal(canHideWindowToTray({ tray: {}, trayHostAvailable: true, keepRunning: true, closing: true, window: liveWindow }), false)
+    assert.equal(canHideWindowToTray({ tray: {}, trayHostAvailable: true, keepRunning: true, quitting: true, window: liveWindow }), false)
+    assert.equal(canHideWindowToTray({ tray: {}, trayHostAvailable: true, keepRunning: true, window: { isDestroyed: () => true } }), false)
+    assert.equal(canHideWindowToTray({ tray: {}, trayHostAvailable: true, keepRunning: true, window: liveWindow }), true)
   })
 
   test('readTraySnapshot derives waiting, working, idle bots and badge count from state.json and busy.json', (t) => {
@@ -220,8 +278,9 @@ describe('the system tray', () => {
     })
   })
 
-  test('keepRunning checkbox toggles keep-running-when-closed and relabels the menu', () => {
-    let keepRunning = true
+  test('keepRunning checkbox toggles keep-running-when-closed and respects visible()', () => {
+    let keepRunning = false
+    let visible = false
     const menus = []
     const Menu = { buildFromTemplate: template => template }
     const Tray = class extends EventEmitter {
@@ -230,28 +289,34 @@ describe('the system tray', () => {
       setContextMenu(menu) { menus.push(menu) }
       destroy() {}
     }
-    createTray({
+    const controller = createTray({
       Tray, Menu, platform: 'linux', image: { empty: false },
       open: { label: 'Show Window', run: () => {} },
-      keepRunning: { label: 'Keep Running When Closed', checked: () => keepRunning, run: next => { keepRunning = next } },
+      keepRunning: { label: 'Keep Running When Closed (~300 MB)', visible: () => visible, checked: () => keepRunning, run: next => { keepRunning = next } },
       quit: { label: 'Quit Automagik', run: () => {} },
     })
-    const initial = menus.at(-1).find(item => item.label === 'Keep Running When Closed')
+    assert.equal(menus.at(-1).find(item => item.label?.startsWith('Keep Running When Closed')), undefined)
+    visible = true
+    controller.relabel()
+    const initial = menus.at(-1).find(item => item.label === 'Keep Running When Closed (~300 MB)')
     assert.equal(initial.type, 'checkbox')
-    assert.equal(initial.checked, true)
+    assert.equal(initial.checked, false)
     initial.click()
-    assert.equal(keepRunning, false)
-    const updated = menus.at(-1).find(item => item.label === 'Keep Running When Closed')
-    assert.equal(updated.checked, false)
+    assert.equal(keepRunning, true)
+    const updated = menus.at(-1).find(item => item.label === 'Keep Running When Closed (~300 MB)')
+    assert.equal(updated.checked, true)
   })
 
-  test('main.js wires tray status, preserved token reload, botViews disposal, and keep-running opt-out', () => {
+  test('main.js wires tray status, preserved token reload, botViews disposal, and Linux tray-host guard', () => {
     const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
     assert.match(main, /installTray\(\)/)
     assert.match(main, /syncTrayStatus\(\)/)
     assert.match(main, /tray\.setBots\(bots\)/)
     assert.match(main, /tray\?\.setBadge\(n\)/)
-    assert.match(main, /Keep Running When Closed/)
+    assert.match(main, /Keep Running When Closed \(~300 MB\)/)
+    assert.match(main, /detectLinuxTrayHost\(\)/)
+    assert.match(main, /canHideWindowToTray\(/)
+    assert.match(main, /trayHostAvailable:\s*linuxTrayHost/)
     assert.match(main, /shouldKeepRunningWhenClosed\(\)/)
     assert.match(main, /hideWindowToTray\(event\)/)
     assert.match(main, /app\.on\('activate', \(\) => \{ if \(!quitting\) showWindow\(\) \}\)/)

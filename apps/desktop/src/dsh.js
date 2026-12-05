@@ -51,6 +51,14 @@ export function acquireDesktopLock(home, options = {}) {
   return { lock, holder, owns: () => lock.owns(), release: () => lock.release() }
 }
 
+/** Non-blocking desktop lock claim for Electron startup off the pre-window critical path. */
+export async function acquireDesktopLockAsync(home, options = {}) {
+  mkdirSync(home, { recursive: true })
+  const lock = homeLock(desktopLockFileOf(home), options)
+  const holder = await lock.claimAsync()
+  return { lock, holder, owns: () => lock.owns(), release: () => lock.release() }
+}
+
 // What the person chose to share (privacy.js), and the dsh overlay made from it at each launch.
 export const privacyFileOf = home => join(home, 'privacy.json')
 export const privacyPatchOf = home => join(home, 'privacy.patch.yml')

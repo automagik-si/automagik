@@ -50,7 +50,18 @@ export const paneCloseScript = (platform = process.platform, at = null) => {
     : 'window.dispatchEvent(event)'
   return `(() => {
     if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
-      const overlays = document.querySelectorAll('[aria-modal="true"], [role="dialog"], dialog[open]')
+      const visible = (el) => {
+        if (!el || el.hidden === true || el.hasAttribute?.('hidden') === true || el.getAttribute?.('aria-hidden') === 'true' || el.hasAttribute?.('inert') === true) return false
+        if (typeof getComputedStyle === 'function') {
+          try {
+            const style = getComputedStyle(el)
+            if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse')) return false
+          } catch {}
+        }
+        if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false
+        return true
+      }
+      const overlays = Array.from(document.querySelectorAll('[aria-modal="true"], dialog[open]') ?? []).filter(visible)
       const topOverlay = overlays.length > 0 ? overlays[overlays.length - 1] : null
       if (topOverlay) {
         const esc = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })

@@ -10,7 +10,7 @@ import { EventEmitter } from 'node:events'
 import { createServer } from 'node:net'
 import { test } from 'node:test'
 import {
-  acquireDesktopLock, appHome, automagikHome, backupSettings, backupSettingsOrLog, desktopLockFileOf, dshEnv, dshRun,
+  acquireDesktopLock, acquireDesktopLockAsync, appHome, automagikHome, backupSettings, backupSettingsOrLog, desktopLockFileOf, dshEnv, dshRun,
   forgetDshLogins, freePort, guardContents, installProfile, keepPort, LAUNCH_URL_FILE, launchPort, launchUrlFileOf,
   launchUrlFromFile, launchUrlOf, listenFailed, mergeProfilePackage, mergeProfilePatch,
   migrateRenamed, migrateRenamedRows, migrateRetired, navigationOf, pageUrlOf, pinProfileStore, PORT_WAIT_MS,
@@ -1692,4 +1692,30 @@ test('acquireDesktopLock writes pidStart identity, protects stalled holders, and
   assert.equal(JSON.parse(readFileSync(lockFile, 'utf8')).pidStart, 'start-202')
   reusedProbe.release()
   assert.equal(existsSync(lockFile), false)
+})
+
+test('acquireDesktopLockAsync claims desktop.lock asynchronously and main.js schedules it after openWindow', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'desktop-lock-async-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const lockFile = desktopLockFileOf(home)
+
+  const first = await acquireDesktopLockAsync(home, {
+    pid: 101,
+    isAlive: () => true,
+    processStart: async () => 'start-101',
+  })
+  t.after(() => first.release())
+  assert.equal(first.holder, undefined)
+  assert.equal(first.owns(), true)
+  assert.equal(JSON.parse(readFileSync(lockFile, 'utf8')).pidStart, 'start-101')
+  first.release()
+  assert.equal(existsSync(lockFile), false)
+
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
+  const launchBlock = main.slice(main.indexOf('async function launch()'), main.indexOf('function startAccount()'))
+  const openPos = launchBlock.indexOf('openWindow()')
+  const lockPos = launchBlock.indexOf('scheduleDesktopLock()')
+  assert.ok(openPos > -1 && lockPos > openPos, 'desktop lock must be scheduled after openWindow()')
+  assert.equal(launchBlock.includes('acquireDesktopLock('), false, 'sync acquireDesktopLock must not run in launch()')
+  assert.match(main, /acquireDesktopLockAsync/)
 })

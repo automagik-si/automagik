@@ -16,6 +16,7 @@ import { appendFileSync, createWriteStream, mkdirSync, readFileSync, rmSync } fr
 import { homedir, release } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { format } from 'node:util'
 import { linkInArgs, parseDeepLink, registerSchemes } from './deeplink.js'
 import { startAccount as beginAccount } from './account-wiring.js'
 import { readSignInSettings, settingsFileOf as signInFileOf } from './sign-in.js'
@@ -25,7 +26,7 @@ import { startUp } from './startup.js'
 import { dismissSplash, markSplashStep, showUpdateSplash } from './splash.js'
 import { PUBLISHERS, TRIAL_MS, beforeStart, checkLane, confirm as confirmLane, installedVersions, laneMemory, stage as stageLane, stagedOf, stagedVersion, trialFailed } from './lane.js'
 import {
-  ANONYMOUS_ID, acquireDesktopLock, appHome, automagikHome, backupSettingsOrLog, busyFileOf, dshEnv, dshRun,
+  ANONYMOUS_ID, acquireDesktopLockAsync, appHome, automagikHome, backupSettingsOrLog, busyFileOf, dshEnv, dshRun,
   dshWindowMarker, forgetDshLogins, launchUrlFileOf, privacyFileOf, privacyPatchOf, guardContents, installProfile,
   launchPort, pageUrlOf, pinProfileStore, portFileOf, preloadOf, reconcileSandboxRow, resourcesOf, serveDsh,
   servesOrigin, storeLayoutOf, writeTools,
@@ -43,7 +44,8 @@ import { appMenuTemplate } from './menu.js'
 import { sendPaneClose } from './pane-close.js'
 import { isNonDarwinCloseShortcut } from './shortcut-match.js'
 import {
-  createTray, readKeepRunningWhenClosed, readTraySnapshot, traySettingsFileOf, writeKeepRunningWhenClosed,
+  canHideWindowToTray, createTray, detectLinuxTrayHost, readKeepRunningWhenClosed, readTraySnapshot,
+  traySettingsFileOf, writeKeepRunningWhenClosed,
 } from './tray.js'
 import { closeAfterFade, createQuitGuard, liveBusy, quitPrompt, requestQuit, surfaceWindow } from './quit-guard.js'
 import { applyNow, applyStaged, appStopped, causeOf, changesOf, confirmationBudget, readAutoApply, settingsFileOf, writeAutoApply } from './auto-apply.js'
@@ -77,6 +79,7 @@ let window = null
 let page = null
 let tray = null
 let trayPollTimer = null
+let linuxTrayHost = process.platform !== 'linux'
 let pendingTrayHide = null
 let desktopLock = null
 let quitting = false
@@ -274,6 +277,35 @@ function closeFocusedPane() {
   else sendPaneClose(page.webContents)
 }
 
+function scheduleDesktopLock() {
+  if (quitting || desktopLock) return
+  let claimed = false
+  const runClaim = () => {
+    if (claimed || quitting) return
+    claimed = true
+    void acquireDesktopLockAsync(home, {
+      onWarn: (fmt, ...args) => startLog(`${new Date().toISOString()} ${format(fmt, ...args)}\n`),
+    }).then((lock) => {
+      if (quitting) {
+        lock.release()
+        return
+      }
+      desktopLock = lock
+      if (lock.holder !== undefined) {
+        startLog(`${new Date().toISOString()} lock: another desktop process (pid ${lock.holder.pid ?? 'unknown'}) holds ${home}\n`)
+      }
+    }).catch((error) => {
+      startLog(`${new Date().toISOString()} lock: desktop lock skipped (${error?.message ?? error})\n`)
+    })
+  }
+  if (window && !window.isDestroyed()) {
+    window.once('ready-to-show', runClaim)
+    setTimeout(runClaim, 2000).unref?.()
+  } else {
+    setImmediate(runClaim)
+  }
+}
+
 async function launch() {
   // No menu bar on Linux; macOS keeps its app menu for the usual shortcuts.
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
@@ -281,13 +313,10 @@ async function launch() {
     Menu.setApplicationMenu(appMenu())
   }
   mkdirSync(join(home, 'logs'), { recursive: true })
-  desktopLock = acquireDesktopLock(home)
-  if (desktopLock.holder !== undefined) {
-    startLog(`${new Date().toISOString()} lock: another desktop process (pid ${desktopLock.holder.pid ?? 'unknown'}) holds ${home}\n`)
-  }
   started.mark(`${app.getVersion()} ready`)
   installTray()
   openWindow()
+  scheduleDesktopLock()
   startAccount()
   nativeTheme.on('updated', followTheme)
   const resources = resourcesOf({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() })
@@ -1174,7 +1203,8 @@ function installTray() {
       tooltip: PRODUCT,
       open: { label: 'Show Window', run: () => showWindow() },
       keepRunning: {
-        label: 'Keep Running When Closed',
+        label: 'Keep Running When Closed (~300 MB)',
+        visible: () => linuxTrayHost,
         checked: () => shouldKeepRunningWhenClosed(),
         run: (next) => { writeKeepRunningWhenClosed(traySettingsFileOf(home), next) },
       },
@@ -1190,6 +1220,14 @@ function installTray() {
     syncTrayStatus()
     trayPollTimer = setInterval(syncTrayStatus, TRAY_POLL_MS)
     trayPollTimer.unref?.()
+    if (process.platform === 'linux') {
+      void detectLinuxTrayHost().then((available) => {
+        if (quitting) return
+        linuxTrayHost = available
+        if (!available) startLog(`${new Date().toISOString()} tray: no StatusNotifier host detected; close quits instead of hiding\n`)
+        tray?.relabel()
+      })
+    }
   } catch (error) {
     tray = null
     startLog(`${new Date().toISOString()} tray unavailable (${error?.message ?? error})\n`)
@@ -1203,7 +1241,14 @@ function clearPendingTrayHide(target) {
 }
 
 function hideWindowToTray(event) {
-  if (!tray || !shouldKeepRunningWhenClosed() || closing || quitting || !window || window.isDestroyed()) return false
+  if (!canHideWindowToTray({
+    tray,
+    trayHostAvailable: linuxTrayHost,
+    keepRunning: shouldKeepRunningWhenClosed(),
+    closing,
+    quitting,
+    window,
+  })) return false
   event.preventDefault()
   const target = window
   botViews.setWindowHidden(true)

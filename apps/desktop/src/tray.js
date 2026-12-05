@@ -1,4 +1,5 @@
 // The system tray: recent Bot status at a glance, the way back to a hidden window, and an explicit Quit entry.
+import { execFile as execFileCallback } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -10,12 +11,15 @@ const MAX_STATE_BYTES = 8 * 1024 * 1024
 /** Where the app keeps its tray / keep-running-when-closed preference (RFC 0007 slice 6). */
 export const traySettingsFileOf = home => join(home, 'tray.json')
 
-/** Whether closing the window keeps DSH running in the tray: on by default unless switched off. */
+/**
+ * Whether closing the window keeps DSH running in the tray: off by default (opt-in) until
+ * RFC 0007 idle shutdown and token rotation land.
+ */
 export function readKeepRunningWhenClosed(file, read = readFileSync) {
   try {
-    return JSON.parse(read(file, 'utf8'))?.keepRunningWhenClosed !== false
+    return JSON.parse(read(file, 'utf8'))?.keepRunningWhenClosed === true
   } catch {
-    return true
+    return false
   }
 }
 
@@ -31,6 +35,91 @@ export function writeKeepRunningWhenClosed(file, on) {
   writeFileSync(temporary, `${JSON.stringify({ ...settings, keepRunningWhenClosed: on === true }, null, 2)}\n`)
   renameSync(temporary, file)
   return on === true
+}
+
+function execFilePromise(file, args, options) {
+  return new Promise((resolve, reject) => {
+    execFileCallback(file, args, options, (error, stdout) => {
+      if (error) reject(error)
+      else resolve(stdout)
+    })
+  })
+}
+
+/**
+ * Detect whether a StatusNotifierWatcher tray host is registered on the Linux session D-Bus
+ * (e.g. KDE Plasma, GNOME with AppIndicator extension, Waybar). Non-Linux platforms always
+ * resolve true; missing D-Bus tools, headless sessions, or absent hosts resolve false so close
+ * never hides the window to an invisible tray.
+ */
+export async function detectLinuxTrayHost({
+  platform = process.platform,
+  execFile,
+  env = process.env,
+  timeoutMs = 1000,
+} = {}) {
+  if (platform !== 'linux') return true
+  const run = async (file, args) => {
+    const options = { encoding: 'utf8', timeout: timeoutMs, env }
+    if (execFile === undefined) return execFilePromise(file, args, options)
+    const result = await execFile(file, args, options)
+    return typeof result === 'string' ? result : result?.stdout ?? ''
+  }
+  const probes = [
+    {
+      file: 'gdbus',
+      args: [
+        'call', '--session',
+        '--dest', 'org.kde.StatusNotifierWatcher',
+        '--object-path', '/StatusNotifierWatcher',
+        '--method', 'org.freedesktop.DBus.Properties.Get',
+        'org.kde.StatusNotifierWatcher', 'IsStatusNotifierHostRegistered',
+      ],
+      match: output => /\btrue\b/i.test(output),
+    },
+    {
+      file: 'dbus-send',
+      args: [
+        '--session',
+        '--dest=org.kde.StatusNotifierWatcher',
+        '--print-reply',
+        '/StatusNotifierWatcher',
+        'org.freedesktop.DBus.Properties.Get',
+        'string:org.kde.StatusNotifierWatcher',
+        'string:IsStatusNotifierHostRegistered',
+      ],
+      match: output => /\bboolean\s+true\b/i.test(output),
+    },
+  ]
+  for (const probe of probes) {
+    try {
+      return probe.match(await run(probe.file, probe.args))
+    } catch (error) {
+      if (error?.code !== 'ENOENT') return false
+    }
+  }
+  return false
+}
+
+/**
+ * Whether closing the window may hide to tray instead of quitting: requires an active tray,
+ * a confirmed tray host on Linux, explicit keep-running opt-in, and a live non-closing window.
+ */
+export function canHideWindowToTray({
+  tray,
+  trayHostAvailable = true,
+  keepRunning,
+  closing = false,
+  quitting = false,
+  window,
+} = {}) {
+  return Boolean(tray)
+    && trayHostAvailable === true
+    && keepRunning === true
+    && !closing
+    && !quitting
+    && Boolean(window)
+    && (typeof window.isDestroyed !== 'function' || !window.isDestroyed())
 }
 
 /**
@@ -291,7 +380,7 @@ export function createTray({ Tray, Menu, platform, osRelease, image, tooltip = '
       if (settings.accelerator) settingsItem.accelerator = settings.accelerator
       appItems.push(settingsItem)
     }
-    if (keepRunning) {
+    if (keepRunning && (typeof keepRunning.visible !== 'function' || keepRunning.visible() === true)) {
       appItems.push({
         label: keepRunning.label,
         type: 'checkbox',
