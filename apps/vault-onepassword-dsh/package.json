@@ -1,6 +1,6 @@
 {
   "name": "@automagik/vault-onepassword-dsh",
-  "version": "3.186.5",
+  "version": "3.187.0",
   "description": "Connect a service account and import selected secrets.",
   "icon": "./icon.svg",
   "license": "Apache-2.0",
