@@ -511,5 +511,132 @@
     "match": "https://codecov.io/gh/xmldom/xmldom/branch/master/graph/badge.svg?token=NisDcchEOV)](https://codecov.io/gh/xmldom/xmldom)",
     "fileSha256": "5ee9af83f442f300bf14d6ba8a79a6708f4f721a68ce79ce6fb701bc9ccd2de7",
     "reason": "Byte-identical offline cache of the reviewed @xmldom/xmldom 0.9.12 README with its public Codecov coverage badge."
+  },
+  {
+    "file": "opt/omni/sandbox/autopg/3.3.0/autopg",
+    "rule": "home-path",
+    "sha256": "b1cbc5f347543a03701354923cd95344068142e4aa08c74d259fbfe7c62984fc",
+    "fileSha256": "1f2d56cb87033242b40c55b4fd44f3bedf1835efcf666883757a67cd62cd084b",
+    "reason": "autopg 3.3.0 compiled binary records its GitHub-hosted runner build account in embedded paths, not a host account; exact binary digest is pinned"
+  },
+  {
+    "file": "opt/omni/sandbox/autopg/3.3.0/console/dist/app.js",
+    "rule": "home-path",
+    "sha256": "0b34ca0d949feb1aa2f71a3d98b19bbfccd54dd64cb21c35330cffe7c1590f79",
+    "fileSha256": "9ed874cafabea8fc64faf4b4a4d86fdf166a54063a7ae0df09fde0afba063a61",
+    "reason": "autopg 3.3.0 console placeholder path example, not a host account"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@automagik/omni/dist/index.js",
+    "rule": "home-path",
+    "match": "/home/user",
+    "fileSha256": "4ec9dabb95a7a0bfaaf78a773f649745e7ddc57a5678229c52ed9c6e47584e7d",
+    "reason": "Omni CLI --project-path help example string, not a host account; exact pinned Omni 2.261204.4 digest"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@automagik/omni/dist/server/index.js",
+    "rule": "home-path",
+    "match": "/home/user",
+    "fileSha256": "e3115983390bb6b46c324a25d7ef70fefb3ad3b5ce6673e5b7e85e2fe1c69dd2",
+    "reason": "Omni server bundle CLI help example string, not a host account; exact pinned Omni 2.261204.4 digest"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@automagik/omni/dist/server/index.js",
+    "rule": "token-url",
+    "sha256": "d778bb06fad2ad2478e9de5877045b60397800495b3fdf2388d2400f161d3ec9",
+    "fileSha256": "e3115983390bb6b46c324a25d7ef70fefb3ad3b5ce6673e5b7e85e2fe1c69dd2",
+    "reason": "Bundled Baileys template literal for WhatsApp media upload URL construction, not a static credential; exact pinned Omni 2.261204.4 digest"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@automagik/omni/dist/server/index.js",
+    "rule": "git-credentials",
+    "match": "http://user:pass@",
+    "fileSha256": "e3115983390bb6b46c324a25d7ef70fefb3ad3b5ce6673e5b7e85e2fe1c69dd2",
+    "reason": "Bundled URL-parsing example string in Omni server bundle, not a credential; exact pinned Omni 2.261204.4 digest"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/experimental_attributes.cjs",
+    "rule": "home-path",
+    "match": "/home/user",
+    "reason": "an OpenTelemetry attribute example string in Omni's runtime dependencies, not a host account"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/experimental_attributes.cjs",
+    "rule": "home-path",
+    "match": "/home/alice",
+    "reason": "an OpenTelemetry attribute example string in Omni's runtime dependencies, not a host account"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/experimental_attributes.cjs",
+    "rule": "git-credentials",
+    "match": "https://username:password@",
+    "reason": "an OpenTelemetry URL example in Omni's runtime dependencies, not a credential"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/experimental_attributes.mjs",
+    "rule": "home-path",
+    "match": "/home/user",
+    "reason": "an OpenTelemetry attribute example string in Omni's runtime dependencies, not a host account"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/experimental_attributes.mjs",
+    "rule": "home-path",
+    "match": "/home/alice",
+    "reason": "an OpenTelemetry attribute example string in Omni's runtime dependencies, not a host account"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/experimental_attributes.mjs",
+    "rule": "git-credentials",
+    "match": "https://username:password@",
+    "reason": "an OpenTelemetry URL example in Omni's runtime dependencies, not a credential"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/stable_attributes.cjs",
+    "rule": "git-credentials",
+    "match": "https://username:password@",
+    "reason": "an OpenTelemetry URL example in Omni's runtime dependencies, not a credential"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/stable_attributes.cjs",
+    "rule": "git-credentials",
+    "match": "https://REDACTED:REDACTED@",
+    "reason": "an OpenTelemetry redaction example in Omni's runtime dependencies, not a credential"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/stable_attributes.mjs",
+    "rule": "git-credentials",
+    "match": "https://username:password@",
+    "reason": "an OpenTelemetry URL example in Omni's runtime dependencies, not a credential"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/stable_attributes.mjs",
+    "rule": "git-credentials",
+    "match": "https://REDACTED:REDACTED@",
+    "reason": "an OpenTelemetry redaction example in Omni's runtime dependencies, not a credential"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/trace/SemanticAttributes.cjs",
+    "rule": "git-credentials",
+    "match": "https://username:password@",
+    "reason": "an OpenTelemetry URL example in Omni's runtime dependencies, not a credential"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/trace/SemanticAttributes.mjs",
+    "rule": "git-credentials",
+    "match": "https://username:password@",
+    "reason": "an OpenTelemetry URL example in Omni's runtime dependencies, not a credential"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/@snazzah/davey-linux-x64-gnu/davey.linux-x64-gnu.node",
+    "rule": "home-path",
+    "sha256": "b1cbc5f347543a03701354923cd95344068142e4aa08c74d259fbfe7c62984fc",
+    "fileSha256": "f7c14fddb34b7e639542de4d851b7404dc3dfb125f498fb1e30223a72fde3095",
+    "reason": "@snazzah/davey-linux-x64-gnu native addon records its GitHub-hosted runner build account in embedded paths, not a host account; exact binary digest is pinned"
+  },
+  {
+    "file": "opt/omni/sandbox/runtime/node_modules/jose/dist/webapi/key/import.js",
+    "rule": "secret",
+    "match": "-----BEG…",
+    "reason": "JOSE's PEM parser source in Omni's runtime dependencies checks for this header literal"
   }
 ]

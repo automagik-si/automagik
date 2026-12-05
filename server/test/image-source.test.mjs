@@ -10,19 +10,20 @@ import { ADAPTER_SINCE, compareRelease, LEGACY_PLUGINS, PLUGINS } from '../profi
 
 const revision = 'a'.repeat(40), imageId = `sha256:${'c'.repeat(64)}`
 const provider = '@automagik/vault-onepassword-dsh'
+const locale = '@automagik/locale-pt-br-dsh'
 const owned = []
 afterEach(() => {
   for (const dir of owned.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 function fixture(kind = 'checkout', change = '', providerListed = false) {
   const version = '1.2.3'
-  let manifest = '', manifestPath
+  let manifest = '', manifestPath, checkoutPackages
   if (kind === 'checkout') {
     const dir = mkdtempSync(join(tmpdir(), 'image-source-test-'))
     owned.push(dir)
     const names = [...Object.keys(CHECKOUT_PACKAGES), ...(providerListed ? [provider] : [])].sort()
-    const packages = Object.fromEntries(names.map(name => [name, { version }]))
-    const bytes = `${JSON.stringify({ repository: CHECKOUT_REPOSITORY, version, commit: revision, packages }, null, 2)}\n`
+    checkoutPackages = Object.fromEntries(names.map(name => [name, { version }]))
+    const bytes = `${JSON.stringify({ repository: CHECKOUT_REPOSITORY, version, commit: revision, packages: checkoutPackages }, null, 2)}\n`
     manifest = sha256(bytes)
     manifestPath = join(dir, 'plugins.json')
     writeFileSync(manifestPath, bytes)
@@ -32,7 +33,9 @@ function fixture(kind = 'checkout', change = '', providerListed = false) {
   const source = { kind, ...(kind === 'checkout' ? { revision, manifest } : {}) }
   const labels = { 'ai.automagik.input.kind': kind, 'ai.automagik.input.manifest': options.manifest,
     'org.opencontainers.image.revision': revision, 'org.opencontainers.image.version': kind === 'checkout' ? `checkout-${revision}` : options.version }
-  const versions = { automagik: options.version, revision, source, plugins: Object.fromEntries(DEFAULT_PACKAGES.map((name) => [name, options.version])) }
+  const names = [...DEFAULT_PACKAGES, ...(checkoutPackages?.[locale] ? [locale] : [])]
+  const versions = { automagik: options.version, revision, source,
+    plugins: Object.fromEntries(names.map(name => [name, options.version])) }
   const calls = [], copies = []
   const run = (args) => {
     calls.push(args)
@@ -53,6 +56,7 @@ function fixture(kind = 'checkout', change = '', providerListed = false) {
       if (change === 'plugin-version') versions.plugins['@automagik/bots-dsh'] = '1.2.4'
       if (change === 'provider') versions.plugins[provider] = options.version
       if (change === 'provider-version') versions.plugins[provider] = '1.2.4'
+      if (change === 'missing-locale') delete versions.plugins[locale]
       if (change === 'unknown-plugin') versions.plugins['@automagik/unknown-dsh'] = options.version
       if (change === 'version') versions.automagik = '1.2.4'
       writeFileSync(args[2], args[1].endsWith('/versions.json') ? JSON.stringify(versions) : change === 'child' ? 'wrong child' : 'committed child')
@@ -107,11 +111,13 @@ test('image proof accepts the recorded provider only at the content version', ()
   }
 })
 
-test('checkout image inventory must match provider presence in the authenticated manifest', () => {
+test('checkout image inventory must match provider and locale presence in the authenticated manifest', () => {
   const held = fixture('checkout', 'provider')
   assert.throws(held.prove, /loaded image plugin inventory differs from checkout manifest/)
   const listed = fixture('checkout', '', true)
   assert.throws(listed.prove, /loaded image plugin inventory differs from checkout manifest/)
+  const missingLocale = fixture('checkout', 'missing-locale')
+  assert.throws(missingLocale.prove, /loaded image plugin inventory differs from checkout manifest/)
 })
 
 test('checkout image proof rejects a manifest that differs from the independent digest', () => {

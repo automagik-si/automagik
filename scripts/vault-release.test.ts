@@ -91,8 +91,10 @@ test('Vault ships an archive, appears in the desktop lane and is installed OFF a
     const options = { kind: 'checkout', event: 'pull_request', revision, version, manifest: digest, repository: CHECKOUT_REPOSITORY };
     const verified = verifyCheckoutDirectory(dir, options);
     expect(verified.assets.has(file)).toBe(true);
-    expect(Object.keys(verified.plugins).sort()).toEqual([...DEFAULT_PACKAGES].sort());
-    expect(Object.keys(verified.plugins)).toHaveLength(7);
+    expect(Object.keys(verified.plugins).sort()).toEqual(
+      [...DEFAULT_PACKAGES, '@automagik/locale-pt-br-dsh'].sort(),
+    );
+    expect(Object.keys(verified.plugins)).toHaveLength(8);
     expect(verified.plugins).toHaveProperty(vault);
     expect(JSON.parse(readFileSync(join(root, 'server/profile/package.json'), 'utf8')).dsh.profile.bundles).not.toContain(vault);
     writeFileSync(join(dir, file), Buffer.alloc(archive.length));

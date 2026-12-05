@@ -8,6 +8,8 @@
 !apps/desktop/scripts/prune-runtime.mjs
 !apps/desktop/scripts/runtime-patches.mjs
 !apps/desktop/src/profile-patch.mjs
+!apps/welcome-dsh/package.json
+!apps/welcome-dsh/src/host/publisher-keys.json
 !am/runner/locks.mjs
 !am/runner/proto.mjs
 server/node_modules

@@ -4,7 +4,7 @@
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse } from 'yaml'
-import { pluginsOf, vendorRelease } from './profile-state.mjs'
+import { externalPluginsOf, pluginsOf, vendorRelease } from './profile-state.mjs'
 
 export function readLock(profile) {
   const file = join(profile, 'pnpm-lock.yaml')
@@ -17,10 +17,32 @@ function manifest(profile) {
   return JSON.parse(readFileSync(file, 'utf8'))
 }
 
+function dropPackageKeys(record, skippedSpecs) {
+  if (!skippedSpecs.length) return record
+  return Object.fromEntries(Object.entries(record).filter(([key]) =>
+    !skippedSpecs.some(prefix => key === prefix || key.startsWith(`${prefix}(`))))
+}
+
 export function mergeImageProfile({ source, target, build, base = pluginsOf(build), signedEntries }) {
   const image = manifest(source), current = manifest(target)
   const imageLock = readLock(source), currentLock = readLock(target)
   const names = pluginsOf(build)
+  const externalNames = externalPluginsOf(build)
+  // Bundled external plugins upgrade only when the workspace still uses an image vendor archive;
+  // owner-installed specs (such as Welcome's git specs) stay intact, and existing workspaces that
+  // never had a bundled external plugin do not get it injected unexpectedly.
+  const upgradedExternal = externalNames.filter(name =>
+    Object.hasOwn(image.dependencies ?? {}, name) && vendorRelease(name, current.dependencies?.[name]) !== undefined)
+  const skippedExternal = externalNames.filter(name => !upgradedExternal.includes(name))
+  const skippedSpecs = skippedExternal
+    .filter(name => typeof image.dependencies?.[name] === 'string')
+    .map(name => `${name}@${image.dependencies[name]}`)
+  for (const name of skippedExternal) {
+    delete image.dependencies?.[name]
+    if (Array.isArray(image.dsh?.profile?.bundles)) {
+      image.dsh.profile.bundles = image.dsh.profile.bundles.filter(entry => entry !== name)
+    }
+  }
   for (const lock of [imageLock, currentLock]) {
     if (String(lock.lockfileVersion) !== '9.0' || Object.keys(lock.importers ?? {}).join() !== '.' || !lock.importers['.'].dependencies || !lock.packages || !lock.snapshots) {
       throw new Error('Unsupported image profile lock')
@@ -28,9 +50,12 @@ export function mergeImageProfile({ source, target, build, base = pluginsOf(buil
   }
   // Peer contexts encode the image package's file spec in both snapshot keys and
   // dependency values. Rewrite those references as well as the root importer.
-  const replacements = new Map(base.filter(name => names.includes(name) && (vendorRelease(name, current.dependencies[name]) ||
-      (signedEntries?.[name] !== undefined && current.dependencies[name] === signedEntries[name])))
-    .map(name => [current.dependencies[name], image.dependencies[name]]))
+  const replaced = [
+    ...base.filter(name => names.includes(name) && (vendorRelease(name, current.dependencies[name]) ||
+      (signedEntries?.[name] !== undefined && current.dependencies[name] === signedEntries[name]))),
+    ...upgradedExternal,
+  ]
+  const replacements = new Map(replaced.map(name => [current.dependencies[name], image.dependencies[name]]))
   const specs = [...replacements.keys()].map(RegExp.escape).join('|')
   const identities = new RegExp(`(^|(?:^|\\()(?:@[\\w.-]+/)?[\\w.-]+@)(${specs})(?=$|[()])`, 'g')
   const rewrite = value => {
@@ -41,12 +66,12 @@ export function mergeImageProfile({ source, target, build, base = pluginsOf(buil
     return value
   }
   const lock = rewrite(currentLock)
-  for (const name of names) {
+  for (const name of [...names, ...upgradedExternal]) {
     if (!imageLock.importers['.'].dependencies[name]) throw new Error('Missing image dependency lock')
     lock.importers['.'].dependencies[name] = imageLock.importers['.'].dependencies[name]
   }
-  lock.packages = { ...lock.packages, ...imageLock.packages }
-  lock.snapshots = { ...lock.snapshots, ...imageLock.snapshots }
+  lock.packages = { ...lock.packages, ...dropPackageKeys(imageLock.packages, skippedSpecs) }
+  lock.snapshots = { ...lock.snapshots, ...dropPackageKeys(imageLock.snapshots, skippedSpecs) }
   for (const [name, spec] of Object.entries(current.dependencies)) {
     if (!Object.hasOwn(image.dependencies, name)) image.dependencies[name] = spec
   }
