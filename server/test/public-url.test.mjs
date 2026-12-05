@@ -132,6 +132,7 @@ const harness = `
             console.log('SPAWN ' + JSON.stringify({
               command, args, shell: options.shell ?? false, socket: env.HC_TERMINAL_SOCKET,
               appHome: env.HERDR_APP_HOME, pnpm: env.AUTOMAGIK_PNPM,
+              gateOrigin: env.AUTOMAGIK_GATE_ORIGIN,
               modelKey: env.DEEPSEEK_API_KEY,
             }))
             const child = new EventEmitter()
@@ -370,6 +371,18 @@ for (const value of [undefined, 'https://example.invalid/', 'https://example.inv
     assert.match(result.stdout, /token=<redacted>/)
   })
 }
+
+test('the Gate origin reaches DSH without changing the loopback bind or Host arguments', t => {
+  for (const origin of ['https://workspace.invalid:8443', 'http://localhost:3082']) {
+    const dir = mkdtempSync(join(tmpdir(), 'automagik-gate-origin-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const result = run(undefined, dir, 'owner-managed', { AUTOMAGIK_GATE_ORIGIN: origin })
+    assert.equal(result.status, 0, result.stderr)
+    const call = spawnRecord(result, 'SPAWN ')
+    assert.equal(call.gateOrigin, origin)
+    assert.deepEqual(call.args.slice(1), BASE)
+  }
+})
 
 for (const value of [
   '', ' ', 'not a URL', 'http://example.invalid/', '//example.invalid/', 'https:example.invalid',

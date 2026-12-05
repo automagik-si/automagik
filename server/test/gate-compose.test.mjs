@@ -59,6 +59,12 @@ test('the gated Compose DSH service has no public URL, trusted host or published
   }
 })
 
+test('Compose supplies the exact Gate origin to DSH under the Gate setting', () => {
+  const { services: { dsh, gate } } = parseCompose(readFileSync(FILE, 'utf8'))
+  assert.equal(gate.environment.AUTOMAGIK_GATE_ORIGIN, 'https://workspace.invalid')
+  assert.equal(dsh.environment.AUTOMAGIK_GATE_ORIGIN, gate.environment.AUTOMAGIK_GATE_ORIGIN)
+})
+
 // The gate runs as the same uid as DSH. Its only mount of that volume is the published view.
 test('the gate mounts only the read-only view of the DSH volume', () => {
   const config = parseCompose(readFileSync(FILE, 'utf8'))

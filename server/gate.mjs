@@ -27,6 +27,7 @@ const MAX_PENDING_UPGRADES_PER_PERSON = 4
 const MAX_PENDING_UPGRADES = 64
 const CLOUD_BROWSER_COOKIE = '__Host-automagik-browser'
 const MEDIA_PATH = /^\/api\/omni-ui\/(?:image|pet|genui-media)\/?$/i
+const SLACK_CALLBACK_PATH = '/api/v2/slack/oauth/callback'
 
 export function pinOrigin(value) {
   const url = new URL(value)
@@ -62,6 +63,13 @@ function privatePath(rawUrl, origin) {
     const lower = path.toLowerCase()
     return lower === '/_automagik' || lower.startsWith('/_automagik/')
   })
+}
+
+function slackCallbackAlias(raw, origin) {
+  return explorePath(raw, origin, path => {
+    const lower = path.toLowerCase()
+    return lower === SLACK_CALLBACK_PATH || lower.startsWith(SLACK_CALLBACK_PATH + '/')
+  }, raw === SLACK_CALLBACK_PATH)
 }
 
 function explorePath(raw, origin, reserved, exemptRaw = false) {
@@ -139,7 +147,7 @@ function reuseProbe(probe) {
 // `connectDsh({ port, host, signal })` resolves a loopback socket on which the adapter answered
 // its readiness probe; a member's request is sent on that socket and nowhere else.
 export function createGate({ origin: value, sessions, credentials, access, cloud, selfHosted, bootstrap = false, multiuser = false, caller,
-  successors = new Map(),
+  successors = new Map(), callbackTimeoutMs = 50_000,
   connectDsh = options => probeDsh({ ...options, authority: credentials.authority }),
   auditAccess = record => process.stderr.write(`${JSON.stringify(record)}\n`) }) {
   if (multiuser && !caller) throw new Error('Multiuser requires a caller signer')
@@ -491,6 +499,9 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
     if (cloud && req.url === CLOUD_RENEW_PATH) { await cloudRenew(req, res); return }
     if (cloud && req.url.split('?', 1)[0] === CLOUD_OPEN_FINISH_PATH) { await finishCloudOpen(req, res); return }
     if (cloud && req.url.split('?', 1)[0] === CLOUD_OPEN_PATH) { await cloudOpen(req, res); return }
+    const rawPath = req.url.split('?', 1)[0]
+    if (slackCallbackAlias(rawPath, origin)) { answer(res, 400, { error: 'Non-canonical Slack callback path' }); return }
+    const slackCallback = !bootstrap && rawPath === SLACK_CALLBACK_PATH
     // The owner-only agent route uses a literal target. In multiuser mode also
     // refuse URLs DSH would match to that exact route before obtaining a credential.
     if (req.url === '/api/omni-mcp' || (multiuser && isMcpTarget(req.url))) {
@@ -523,7 +534,31 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
       } catch { answer(res, 502, { error: 'MCP unavailable' }) }
       return
     }
-    const authorization = await authorize(req)
+    let authorization
+    if (slackCallback) {
+      if (req.method !== 'GET') {
+        res.setHeader('allow', 'GET')
+        answer(res, 405, { error: 'Method not allowed' })
+        return
+      }
+      const length = req.headers['content-length']
+      if (req.headers['transfer-encoding'] !== undefined || (length !== undefined && length !== '0')) {
+        res.writeHead(400, { connection: 'close', 'cache-control': 'no-store' }).end()
+        return
+      }
+      const site = req.headers['sec-fetch-site']
+      const user = req.headers['sec-fetch-user']
+      if (!['cross-site', 'same-site', 'same-origin', 'none'].includes(site) ||
+          req.headers['sec-fetch-mode'] !== 'navigate' || req.headers['sec-fetch-dest'] !== 'document' ||
+          (user !== undefined && user !== '?1') || !trustedRequest(req, origin, false, true)) {
+        answer(res, 401, { error: 'Invalid Slack callback navigation' })
+        return
+      }
+      // Slack returns to an existing browser session. An Access assertion cannot start one here.
+      const family = sessions.authenticate(cookieSecret(req.headers.cookie), origin.origin)
+      if (!family) { sessionRequired(req, res); return }
+      authorization = { family }
+    } else authorization = await authorize(req)
     const family = authorization?.family
     const role = multiuser && family ? effectiveRole(family.principal.roles) : undefined
     if (multiuser && family && role === undefined) { answer(res, 403, { error: 'Not available' }); return }
@@ -563,7 +598,7 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
         return
       }
       const owner = ownerFamily(family, multiuser)
-      if (!owner && !multiuser) { answer(res, 403, { error: 'Owner access required' }); return }
+      if (!owner && (slackCallback || !multiuser)) { answer(res, 403, { error: 'Owner access required' }); return }
       if (!sessions.active(family)) { sessionRequired(req, res); return }
       let path = req.url, headers, cookie, probe, record
       if (owner) {
@@ -616,7 +651,9 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
       }
       // A member's request goes on the probed connection: with `agent` undefined, Node uses
       // createConnection; `agent: false` would open a new connection.
-      const options = { hostname: DSH_HOST, port: credentials.port, method: req.method, path, headers, timeout: 30_000 }
+      const options = { hostname: DSH_HOST, port: credentials.port, method: req.method, path, headers,
+        // Give DSH's 45-second relay deadline time to answer, even if its response trickles.
+        ...(slackCallback ? { signal: AbortSignal.timeout(callbackTimeoutMs) } : { timeout: 30_000 }) }
       if (probe) options.createConnection = reuseProbe(probe)
       const proxy = http.request(options, upstream => {
         if (record && (!httpRequests.has(record) || !sessions.active(family))) {
@@ -661,7 +698,7 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
   // Inspect the complete header block, still bounded by Node's header byte limit.
   server.maxHeadersCount = 0
   server.on('connect', (req, socket) => refuseSocket(socket, !hasSingleHost(req) || !validBodyFraming(req) ||
-    reservedPathAlias(req.url, origin) || privatePath(req.url, origin) ? 400 : 401))
+    reservedPathAlias(req.url, origin) || privatePath(req.url, origin) || slackCallbackAlias(req.url.split('?', 1)[0], origin) ? 400 : 401))
   server.on('upgrade', async (req, socket, head) => {
     socket.on('error', () => {})
     // Node hands bytes after upgrade headers to the tunnel. Only a bodyless
@@ -671,6 +708,9 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
       return
     }
     if (reservedPathAlias(req.url, origin) || privatePath(req.url, origin)) { refuseSocket(socket, 400); return }
+    const rawPath = req.url.split('?', 1)[0]
+    if (slackCallbackAlias(rawPath, origin)) { refuseSocket(socket, 400); return }
+    if (rawPath === SLACK_CALLBACK_PATH) { refuseSocket(socket); return }
     const authorization = await authorize(req, true)
     const family = authorization?.family
     if (!family) { refuseSocket(socket); return }

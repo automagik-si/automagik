@@ -12,6 +12,8 @@ const origin = 'https://workspace.invalid'
 const workspace = 'workspace'
 const issuer = 'https://id.invalid'
 const feed = '/api/omni-ui/feed?viewer=mounted.owner'
+const slackCallback = '/api/v2/slack/oauth/callback'
+const slackNavigation = { origin: undefined, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }
 
 function fixture(t, { upstreamStatus = 200, cookie: credential = async () => 'dsh=fixture', renew } = {}) {
   let now = 1000
@@ -343,6 +345,16 @@ test('G6 a rejected cross-site navigation carrying an active owner cookie leaves
   const rejected = await f.request('/', { cookie, headers: { origin: undefined, 'sec-fetch-mode': 'navigate', 'sec-fetch-site': 'cross-site' } })
   assert.equal(rejected.status, 401)
   assert.equal(rejected.headers['clear-site-data'], undefined)
+  for (const headers of [
+    { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' },
+    { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' },
+    { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe' },
+    { ...slackNavigation, origin: 'https://slack.test' },
+  ]) {
+    const denied = await f.request(slackCallback, { cookie, headers })
+    assert.equal(denied.status, 401)
+    assert.equal(denied.headers['clear-site-data'], undefined)
+  }
   assert.equal(f.sessions.active(family), true)
   assert.deepEqual(f.upstreams, [])
   const signedOut = await f.request('/_gate/sign-out-everywhere', { cookie, method: 'POST' })
@@ -350,4 +362,35 @@ test('G6 a rejected cross-site navigation carrying an active owner cookie leaves
   const stale = await f.request('/', { cookie })
   assert.equal(stale.status, 401)
   assert.equal(stale.headers['clear-site-data'], '"cache", "storage"')
+})
+
+test('only the Slack callback selects the 50-second absolute proxy deadline', async t => {
+  const deadline = new AbortController()
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => deadline.signal)
+  const f = fixture(t)
+  const { family, cookie } = f.issue('owner', 'owner')
+  const callback = await f.request(slackCallback, { cookie, headers: slackNavigation })
+  const ordinary = await f.request(feed, { cookie })
+  assert.equal(callback.status, 200)
+  assert.equal(ordinary.status, 200)
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[50_000]])
+  const [callbackProxy, ordinaryProxy] = f.upstreams
+  assert.equal(callbackProxy.options.signal, deadline.signal)
+  assert.equal(callbackProxy.options.timeout, undefined)
+  assert.equal(ordinaryProxy.options.signal, undefined)
+  assert.equal(ordinaryProxy.options.timeout, 30_000)
+  f.sessions.revoke(family)
+})
+
+test('revoking a Slack callback family while DSH credentials are pending prevents forwarding', { timeout: 5000 }, async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const f = fixture(t, { cookie() { entered.resolve(); return release.promise } })
+  const { family, cookie } = f.issue('admin', 'admin')
+  const pending = f.request(slackCallback, { cookie, headers: slackNavigation })
+  await entered.promise
+  f.sessions.revoke(family)
+  release.resolve('dsh=fixture')
+  const response = await pending
+  assert.equal(response.status, 401)
+  assert.deepEqual(f.upstreams, [])
 })
