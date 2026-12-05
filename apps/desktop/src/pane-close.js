@@ -49,6 +49,15 @@ export const paneCloseScript = (platform = process.platform, at = null) => {
     target.dispatchEvent(event)`
     : 'window.dispatchEvent(event)'
   return `(() => {
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      const overlays = document.querySelectorAll('[aria-modal="true"], [role="dialog"], dialog[open]')
+      const topOverlay = overlays.length > 0 ? overlays[overlays.length - 1] : null
+      if (topOverlay) {
+        const esc = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+        topOverlay.dispatchEvent(esc)
+        return true
+      }
+    }
     const event = new KeyboardEvent('keydown', {
       key: 'w', code: 'KeyW', ${primary}: true, altKey: true, bubbles: true, cancelable: true,
     })

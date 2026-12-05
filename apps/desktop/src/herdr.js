@@ -6,6 +6,7 @@ import { execFile as nodeExecFile, spawn as nodeSpawn } from 'node:child_process
 import { realpathSync, statSync } from 'node:fs'
 import { posix, win32 } from 'node:path'
 import { CLOSE_INHERITED, DETACH_CLEAN } from './child-paths.js'
+import { hasInjectedGitConfigEnv, scrubGitConfigEnv } from './git-config-env.js'
 
 export const OVERRIDE = 'AUTOMAGIK_HERDR_APP'
 export const BUNDLE_ID = 'dev.herdr.app'
@@ -101,8 +102,11 @@ function defaultResolve(file) {
 
 /** Runs `file args…` with no shell: `{ code, stdout, stderr }`, never a throw. */
 export function run(file, args, { env, timeout = LIMIT_MS, execFile = nodeExecFile } = {}) {
+  const childEnv = env === undefined
+    ? (hasInjectedGitConfigEnv(process.env) ? scrubGitConfigEnv(process.env) : undefined)
+    : scrubGitConfigEnv(env)
   return new Promise(done => {
-    execFile(file, args, { env, timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout = '', stderr = '') => {
+    execFile(file, args, { env: childEnv, timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout = '', stderr = '') => {
       const code = error ? (typeof error.code === 'number' ? error.code : null) : 0
       done({ code, stdout: String(stdout), stderr: String(stderr || (error && code === null ? error.message : '')) })
     })
@@ -141,14 +145,15 @@ export function launchOf({ platform, found, env = {} }) {
 export function startDetached(file, args, {
   env = process.env, spawn = nodeSpawn, node = process.execPath, platform = process.platform,
 } = {}) {
+  const childEnv = scrubGitConfigEnv(env)
   if (platform === 'linux') {
     return new Promise(done => {
       const failed = () => done({ code: null, stderr: 'herdr could not start' })
       try {
         const child = spawn(node, ['--require', CLOSE_INHERITED, DETACH_CLEAN, file, ...args], {
           env: {
-            ...env, ELECTRON_RUN_AS_NODE: '1',
-            AUTOMAGIK_HOP_RUN_AS_NODE: env.ELECTRON_RUN_AS_NODE ?? '',
+            ...childEnv, ELECTRON_RUN_AS_NODE: '1',
+            AUTOMAGIK_HOP_RUN_AS_NODE: childEnv.ELECTRON_RUN_AS_NODE ?? '',
           },
           detached: true, stdio: 'ignore', windowsHide: false,
         })
@@ -165,7 +170,7 @@ export function startDetached(file, args, {
   return new Promise(done => {
     let child
     try {
-      child = spawn(file, args, { env, detached: true, stdio: 'ignore', windowsHide: false })
+      child = spawn(file, args, { env: childEnv, detached: true, stdio: 'ignore', windowsHide: false })
     } catch (error) {
       return done({ code: null, stderr: error.message })
     }

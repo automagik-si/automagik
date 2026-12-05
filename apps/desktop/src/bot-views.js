@@ -69,8 +69,10 @@ export class BotViews {
   #page
   #devTools
   #onChange
+  #onInputShortcut
   #views = new Map()
   #held = new Set()
+  #windowHidden = false
   // The Bot partitions' sessions opened here: a webContents in one of them is a Bot view.
   #storages = new WeakSet()
   #configured = new Set()
@@ -84,7 +86,7 @@ export class BotViews {
    * `page` is where dsh's page sits in the window (null until it is laid in), since the panel
    * reports its rectangle in that page; a tab takes the page's corner radius.
    */
-  constructor({ window, WebContentsView, session, origin, page = () => null, devTools = false, onChange = () => {} }) {
+  constructor({ window, WebContentsView, session, origin, page = () => null, devTools = false, onChange = () => {}, onInputShortcut = () => false }) {
     this.#window = window
     this.#WebContentsView = WebContentsView
     this.#session = session
@@ -92,6 +94,7 @@ export class BotViews {
     this.#page = page
     this.#devTools = devTools
     this.#onChange = onChange
+    this.#onInputShortcut = onInputShortcut
   }
 
   /** Whether a webContents is a Bot view's: its session is a Bot partition opened here. */
@@ -143,11 +146,12 @@ export class BotViews {
       },
     })
     // The tab's contents, kept: once they are destroyed, `view.webContents` answers with others.
-    const entry = { tabId, botId, view, contents: view.webContents, createdByBot, openerId, requestedUrl: url, favicon: null, error: null, rect: null, shown: false }
+    const entry = { tabId, botId, view, contents: view.webContents, createdByBot, openerId, requestedUrl: url, favicon: null, error: null, rect: null, shown: false, visibleNow: false }
     this.#views.set(tabId, entry)
     this.#window()?.contentView.addChildView(view)
     this.#lay(entry)
     const contents = entry.contents
+    contents.setAudioMuted?.(true)
     const publish = () => this.#publish(entry)
     for (const name of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading']) contents.on(name, publish)
     // dsh's page draws the tab's icon: only a self-contained one, never an address it would fetch.
@@ -174,6 +178,9 @@ export class BotViews {
       return { action: 'deny' }
     })
     contents.on('will-attach-webview', event => event.preventDefault())
+    contents.on('before-input-event', (event, input) => {
+      if (this.#onInputShortcut(input) === true) event.preventDefault()
+    })
     // HTTP authentication is refused: the Bot signs in through the page, the owner through a handoff.
     contents.on('login', (event, _details, _auth, callback) => { event.preventDefault(); callback() })
     // A page that closes itself (a sign-in popup, say) is gone like a tab closed from the panel.
@@ -199,6 +206,12 @@ export class BotViews {
     entry.shown = visible === true
     this.#lay(entry)
     return true
+  }
+
+  /** Hide/mute views when the host window is hidden to the tray without losing tab state. */
+  setWindowHidden(hidden) {
+    this.#windowHidden = hidden === true
+    for (const entry of this.#views.values()) this.#lay(entry)
   }
 
   /** Every view off screen, as when dsh's page loads again and its panel is gone. */
@@ -230,8 +243,17 @@ export class BotViews {
     })
     entry.radius = page?.radius ?? 0
     entry.view.setBorderRadius(entry.radius)
-    if (entry.shown) this.#window()?.contentView.addChildView(entry.view)
-    entry.view.setVisible(entry.shown)
+    const visibleNow = entry.shown === true && !this.#windowHidden
+    const wasVisible = entry.visibleNow === true
+    const wasFocused = !entry.contents.isDestroyed() && (typeof entry.contents.isFocused === 'function' ? entry.contents.isFocused() : wasVisible)
+    entry.visibleNow = visibleNow
+    if (visibleNow) this.#window()?.contentView.addChildView(entry.view)
+    entry.view.setVisible(visibleNow)
+    entry.contents.setAudioMuted?.(!visibleNow)
+    if (wasVisible && !visibleNow && wasFocused && !this.#windowHidden) {
+      const win = this.#window()
+      if (win && !win.isDestroyed?.() && win.isVisible?.() !== false) win.webContents?.focus?.()
+    }
     this.cursor?.update()
   }
 
@@ -260,26 +282,34 @@ export class BotViews {
 
   async close(botId, tabId) {
     const entry = this.#owned(botId, tabId)
+    const wasVisible = entry.visibleNow === true
+    const wasFocused = !entry.contents.isDestroyed() && (typeof entry.contents.isFocused === 'function' ? entry.contents.isFocused() : wasVisible)
     this.#gone(entry)
-    if (!entry.contents.isDestroyed()) entry.contents.close()
+    if (!entry.contents.isDestroyed()) entry.contents.close({ waitForBeforeUnload: false })
+    if (wasVisible && wasFocused && !this.#windowHidden) {
+      const win = this.#window()
+      if (win && !win.isDestroyed?.() && win.isVisible?.() !== false) win.webContents?.focus?.()
+    }
     return true
   }
 
-  // A tab leaves: its Bot sessions end, and the view leaves the window too (closing only its
-  // contents would keep the child view).
+  // A tab leaves: its Bot sessions end, its downloads cancel, and the view leaves the window
+  // (closing only its contents would keep the child view).
   #gone(entry) {
     if (this.#views.get(entry.tabId) !== entry) return
+    for (const item of entry.downloads?.values() ?? []) { try { item.cancel?.() } catch {} }
+    entry.downloads?.clear()
     this.relay?.closing(entry)
     this.#views.delete(entry.tabId)
-    this.#window()?.contentView.removeChildView(entry.view)
+    try { this.#window()?.contentView.removeChildView(entry.view) } catch {}
     this.cursor?.update()
     this.#onChange({ type: 'closed', botId: entry.botId, tabId: entry.tabId })
   }
 
   /** A deleted Bot: its tabs close and its partition's storage (its sign-ins) is cleared. */
   async forget(botId) {
+    await this.relay?.drop(botId)
     for (const entry of [...this.#views.values()]) if (entry.botId === botId) await this.close(botId, entry.tabId)
-    this.relay?.drop(botId)
     this.#held.delete(botId)
     const { storage } = this.storageOf(botId)
     await storage.clearStorageData()
@@ -294,7 +324,7 @@ export class BotViews {
   async hold(botId, held) {
     if (held) {
       this.#held.add(botId)
-      this.relay?.drop(botId)
+      await this.relay?.drop(botId, { detachNative: true })
     } else this.#held.delete(botId)
     this.cursor?.update()
     return true
@@ -315,6 +345,15 @@ export class BotViews {
   /** The tabs on screen, over the panel. */
   shown() {
     return [...this.#views.values()].filter(entry => entry.shown)
+  }
+
+  hasFocusedView() {
+    for (const entry of this.#views.values()) {
+      try {
+        if (entry.visibleNow && !entry.contents.isDestroyed() && entry.contents.isFocused?.()) return true
+      } catch {}
+    }
+    return false
   }
 
   entry(tabId) {
@@ -344,9 +383,14 @@ export class BotViews {
     this.cursor?.update()
   }
 
+  /** Cleanly detach CDP debuggers and tear down every view (window close or quit). */
   dispose() {
-    for (const entry of this.#views.values()) if (!entry.contents.isDestroyed()) entry.contents.close()
+    for (const entry of [...this.#views.values()]) {
+      this.#gone(entry)
+      if (!entry.contents.isDestroyed()) entry.contents.close?.({ waitForBeforeUnload: false })
+    }
     this.#views.clear()
+    this.#held.clear()
   }
 
   #owned(botId, tabId) {

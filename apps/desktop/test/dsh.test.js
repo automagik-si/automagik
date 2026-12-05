@@ -3,15 +3,15 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import * as fs from 'node:fs'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir, hostname, tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:net'
 import { test } from 'node:test'
 import {
-  appHome, automagikHome, backupSettings, backupSettingsOrLog, dshEnv, dshRun, forgetDshLogins, freePort,
-  guardContents, installProfile, keepPort, LAUNCH_URL_FILE, launchPort, launchUrlFileOf,
+  acquireDesktopLock, appHome, automagikHome, backupSettings, backupSettingsOrLog, desktopLockFileOf, dshEnv, dshRun,
+  forgetDshLogins, freePort, guardContents, installProfile, keepPort, LAUNCH_URL_FILE, launchPort, launchUrlFileOf,
   launchUrlFromFile, launchUrlOf, listenFailed, mergeProfilePackage, mergeProfilePatch,
   migrateRenamed, migrateRenamedRows, migrateRetired, navigationOf, pageUrlOf, pinProfileStore, PORT_WAIT_MS,
   PORT_WAIT_STEP_MS, portFileOf, portFree, preloadAsked, preloadOf, RENAMED, RENAMED_ROWS, renamePatch, renameRowsPatch, resourcesOf, RETIRED, retirePatch, scrubBuildPaths,
@@ -1652,3 +1652,44 @@ for (const reason of ['invalid', 'unreadable', 'create-failed']) {
     else assert.equal(readFileSync(file, 'utf8'), bytes)
   })
 }
+
+test('acquireDesktopLock writes pidStart identity, protects stalled holders, and reclaims reused PIDs', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'desktop-lock-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const lockFile = desktopLockFileOf(home)
+
+  const first = acquireDesktopLock(home, {
+    pid: 101,
+    isAlive: () => true,
+    processStart: () => 'start-101',
+  })
+  t.after(() => first.release())
+  assert.equal(first.holder, undefined)
+  assert.equal(first.owns(), true)
+  assert.equal(JSON.parse(readFileSync(lockFile, 'utf8')).pidStart, 'start-101')
+
+  // Stale timestamp with matching pidStart protects the stalled live process.
+  const old = new Date(Date.now() - 120_000)
+  utimesSync(lockFile, old, old)
+  const stalledProbe = acquireDesktopLock(home, {
+    pid: 202,
+    isAlive: () => true,
+    processStart: (_p, target) => (target === 101 ? 'start-101' : 'start-202'),
+  })
+  t.after(() => stalledProbe.release())
+  assert.equal(stalledProbe.holder?.pid, 101)
+  assert.equal(stalledProbe.owns(), false)
+
+  // Stale timestamp with mismatched pidStart reclaims the lock from a reused PID.
+  const reusedProbe = acquireDesktopLock(home, {
+    pid: 202,
+    isAlive: () => true,
+    processStart: (_p, target) => (target === 101 ? 'start-other' : 'start-202'),
+  })
+  t.after(() => reusedProbe.release())
+  assert.equal(reusedProbe.holder, undefined)
+  assert.equal(reusedProbe.owns(), true)
+  assert.equal(JSON.parse(readFileSync(lockFile, 'utf8')).pidStart, 'start-202')
+  reusedProbe.release()
+  assert.equal(existsSync(lockFile), false)
+})

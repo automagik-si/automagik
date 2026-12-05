@@ -21,6 +21,8 @@ import { homedir } from 'node:os'
 import { delimiter, join, resolve, win32 } from 'node:path'
 import { DEFAULTS as PRIVACY_DEFAULTS, privacyEnv } from './privacy.js'
 import { CLOSE_INHERITED } from './child-paths.js'
+import { scrubGitConfigEnv } from './git-config-env.js'
+import { homeLock } from './pid-start.js'
 import { hasSandboxAdapter, mergePatch, parsePatch, reconcileSandboxPatch, replaceProfilePatch } from './profile-patch.mjs'
 
 export const PROFILE = 'omni'
@@ -37,6 +39,17 @@ export function automagikHome(env = process.env) {
 
 /** The app's own folder: desktop/ in Automagik's home. */
 export const appHome = (env = process.env) => join(automagikHome(env), 'desktop')
+
+/** The per-home desktop lock file, guarding against concurrent desktop hosts with pidStart identity. */
+export const desktopLockFileOf = home => join(home, 'desktop.lock')
+
+/** Claims `desktop.lock` in `home`, protecting stalled holders and reclaiming dead/reused PIDs. */
+export function acquireDesktopLock(home, options = {}) {
+  mkdirSync(home, { recursive: true })
+  const lock = homeLock(desktopLockFileOf(home), options)
+  const holder = lock.claim()
+  return { lock, holder, owns: () => lock.owns(), release: () => lock.release() }
+}
 
 // What the person chose to share (privacy.js), and the dsh overlay made from it at each launch.
 export const privacyFileOf = home => join(home, 'privacy.json')
@@ -901,7 +914,8 @@ export function dshEnv({ base = process.env, home, root = automagikHome(base), e
   const PATH = [...String(base.PATH ?? '').split(delimiter), ...toolDirs(userHome), ...(binDir ? [binDir] : [])]
     .filter((dir, index, all) => dir !== '' && all.indexOf(dir) === index)
     .join(delimiter)
-  const env = { ...base }
+  const scrubbed = scrubGitConfigEnv(base)
+  const env = { ...scrubbed }
   delete env.AUTOMAGIK_WINDOW_DIGEST
   // The launcher owns the instance id (RFC 0024 amendment (l)) and registry root. Drop
   // inherited aliases too on Windows, where the child sees case-insensitive names.
@@ -996,7 +1010,7 @@ export function startDsh({
     ...(privacy ? ['--patch', privacy] : []),
     '--no-open', '--host', '127.0.0.1', '--port', String(port),
   ]
-  const childEnv = typeof env === 'function' ? env() : env
+  const childEnv = scrubGitConfigEnv(typeof env === 'function' ? env() : env)
   const child = spawn(node, args, {
     cwd,
     env: bundledPnpm === undefined ? childEnv : {
