@@ -12,6 +12,7 @@ import { ToolsService } from '@deepseek-ai/dsh-tools'
 import { apply } from '../index.js'
 import { AcpAdapter, NOTICE_KIND } from '../src/host/adapter.js'
 import { AGENTS } from '../src/host/agents.js'
+import { rootOf } from '../src/host/cordis-root.js'
 
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
 const SESSION = 's1'
@@ -116,7 +117,7 @@ async function ownHost(t, stopReason, name = 'Fake agent') {
   t.after(async () => {
     adapter.dispose()
     await scope?.dispose()
-    await ctx.root.fiber.dispose()
+    await rootOf(ctx, Context).fiber.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
   ctx.provide('systemPrompt', { tools() {}, section() {} })

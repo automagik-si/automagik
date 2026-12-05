@@ -11,6 +11,7 @@ import { AgentRun } from '../src/host/acp.js'
 import { AGENTS } from '../src/host/agents.js'
 import { USAGE_RECORD } from '../src/host/continuity.js'
 import { Catalog } from '../src/host/catalog.js'
+import { rootOf } from '../src/host/cordis-root.js'
 
 const PROVIDER = 'acp-claude'
 const SESSION = 's1'
@@ -95,7 +96,7 @@ async function host(t, { env = {}, hostStopping } = {}) {
   t.after(async () => {
     adapter.dispose()
     catalog.dispose()
-    await ctx.root.fiber.dispose()
+    await rootOf(ctx, Context).fiber.dispose()
     rmSync(cwd, { recursive: true, force: true })
   })
   await ctx.plugin(LlmRuntime)
@@ -263,7 +264,7 @@ test('a default missing from the kept catalog keeps the fallback default efforts
   t.after(async () => {
     adapter.dispose()
     catalog.dispose()
-    await ctx.root.fiber.dispose()
+    await rootOf(ctx, Context).fiber.dispose()
   })
   assert.deepEqual(await catalog.models(), models)
   const entry = AGENT.fallback.find(item => item.id === 'default')
@@ -283,7 +284,7 @@ test('a missing stand-in merges one catalog snapshot, keeps first effort metadat
   let reads = 0
   const catalog = { spec: { fallback: [fallback] }, models: async () => { reads++; return models }, dispose() {} }
   const adapter = new AcpAdapter(ctx, new Map([[PROVIDER, { name: AGENT.name, catalog }]]))
-  t.after(async () => { adapter.dispose(); await ctx.root.fiber.dispose() })
+  t.after(async () => { adapter.dispose(); await rootOf(ctx, Context).fiber.dispose() })
   const found = await adapter.resolveModel(PROVIDER, ALIAS)
   assert.equal(reads, 1)
   assert.equal(found.description, 'Stand-in')

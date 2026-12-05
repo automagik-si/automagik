@@ -13,6 +13,7 @@ import { Backchannel, offeredTools, positionOf, recordDrift, signatureOf } from 
 import { SYNTHETIC_KIND } from '../src/host/names.js'
 import { credentialShapes } from '../src/host/redact.js'
 import { TOOL_NAME } from '../src/host/tool.js'
+import { rootOf } from '../src/host/cordis-root.js'
 
 const TOOLS = [
   { name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: { command: { type: 'string' } } } },
@@ -1153,7 +1154,7 @@ test('Auto review sees a bridge call over the real stack and allows it', async (
     assert.equal(session.surface.nodes.includes(synthetic.seq), false)
   } finally {
     backchannel.dispose()
-    await ctx.root.fiber.dispose()
+    await rootOf(ctx, Context).fiber.dispose()
   }
 })
 

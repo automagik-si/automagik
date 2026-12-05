@@ -25,6 +25,7 @@ import { AcpAdapter } from '../src/host/adapter.js'
 import { AGENTS } from '../src/host/agents.js'
 import { Backchannel, NATIVE_TWIN_TOOLS, offeredTools } from '../src/host/backchannel.js'
 import { TOOL_NAME } from '../src/host/tool.js'
+import { rootOf } from '../src/host/cordis-root.js'
 
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
 const PROVIDER = 'acp-fake'
@@ -198,7 +199,7 @@ async function world(t, { level = WRITE, nativeTools, dshTools, answer = 'allowe
     for (const pid of pids()) { try { process.kill(pid, 'SIGKILL') } catch {} }
     adapter.dispose()
     backchannel.dispose()
-    await ctx.root.fiber.dispose()
+    await rootOf(ctx, Context).fiber.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
 

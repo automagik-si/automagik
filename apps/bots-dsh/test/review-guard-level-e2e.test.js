@@ -17,6 +17,7 @@ import { apply as applyAcp } from '../../acp-dsh/index.js'
 import { AGENTS } from '../../acp-dsh/src/host/agents.js'
 import { apply as applyBots } from '../index.js'
 import { WHY_EN, stopLineEn } from '../src/host/stops.js'
+import { rootOf } from '../src/shared/cordis-root.js'
 import { fakeContext } from './fake-ctx.js'
 
 const PROVIDER = 'acp-claude'
@@ -112,7 +113,7 @@ async function world(t, { manual = false, guard = true, attempt, replaceSessionO
   t.after(async () => {
     adapter?.dispose()
     await scope.dispose()
-    await ctx.root.fiber.dispose()
+    await rootOf(ctx, Context).fiber.dispose()
     await team.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
