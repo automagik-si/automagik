@@ -231,7 +231,7 @@ async function world(t, { level = WRITE, nativeTools, dshTools, answer = 'allowe
       try {
         const batch = await ctx.tools.execute({ calls: [{ id: block.id, name: block.name, arguments: block.arguments }], agent, signal, log: { turn: 1, step: 1 }, toolSet, maxParallelToolCalls: 1 })
         const result = batch.results[0].result
-        messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content })
+        messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content, isError: result.isError === true })
         return result
       } finally {
         toolSet.dispose()
@@ -247,7 +247,10 @@ async function world(t, { level = WRITE, nativeTools, dshTools, answer = 'allowe
         const chunks = await step()
         const calls = callsIn(chunks)
         if (calls.length === 0) return { chunks, mirrors }
-        for (const call of calls) mirrors.push({ call, result: await run(call) })
+        for (const call of calls) {
+          const result = await run(call)
+          if (call.name === TOOL_NAME) mirrors.push({ call, result })
+        }
       }
       throw new Error('the turn did not end')
     }

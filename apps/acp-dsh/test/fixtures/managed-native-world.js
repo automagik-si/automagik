@@ -2,12 +2,13 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage, createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
 import { AcpAdapter } from '../../src/host/adapter.js'
 import { AGENTS } from '../../src/host/agents.js'
 import { Backchannel } from '../../src/host/backchannel.js'
 import { createIdentityReaders } from '../../src/host/identity.js'
+import { TOOL_NAME } from '../../src/host/tool.js'
 
 export const CLAUDE = 'acp-claude'
 export const CODEX = 'acp-codex'
@@ -99,11 +100,49 @@ export function nativeWorld(t, { identity, hidden, managed = true, env, policySt
         history.push({ role: 'assistant', source: { kind: 'model', provider, model: 'default' }, content })
         const calls = content.filter(block => block.type === 'tool-call')
         if (calls.length === 0) return chunks
+        const turnNo = session.snapshotEvents().findLast(e => e.type === 'turn/start')?.data.turn ?? 1
+        const stepNo = session.snapshotEvents().findLast(e => e.type === 'step/start')?.data.step ?? 1
+        if (calls.some(call => call.name !== TOOL_NAME)) {
+          session.append('assistant/message', {
+            turn: turnNo,
+            step: stepNo,
+            stream: [],
+            message: createAssistantMessage({ content, source: { kind: 'model', provider, model: 'default' } }),
+          }, { surfaceOp: 'append' })
+        }
         for (const call of calls) {
           const args = JSON.parse(call.arguments)
-          const exec = { agent, callId: call.id, arguments: args, signal: new AbortController().signal }
-          const result = await (runTool ? runTool(args, exec) : adapter.tool.execute(args, exec))
-          history.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: [{ type: 'text', text: result.text }] })
+          if (call.name === TOOL_NAME) {
+            const exec = { agent, callId: call.id, arguments: args, signal: new AbortController().signal }
+            const result = await (runTool ? runTool(args, exec) : adapter.tool.execute(args, exec))
+            history.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: [{ type: 'text', text: result.text }] })
+          } else {
+            session.append('tool/call', { turn: turnNo, step: stepNo, callId: call.id, name: call.name, arguments: call.arguments })
+            const level = services.permissionPresets?.current?.({ session })
+              ?? (services.approval.effectivePolicy() === 'never' ? 'full' : 'manual')
+            let allowed = level === 'full'
+            if (!allowed) {
+              const decision = await services.approval.request({
+                sessionId: id,
+                agent,
+                toolName: call.name,
+                callId: call.id,
+                arguments: args,
+                bridgeCall: { agentAsked: adapter.live.get(id)?.bridge?.agentAsked === true },
+              })
+              allowed = decision === 'allowed-once' || decision === 'allowed'
+            }
+            const exec = allowed
+              ? await services.tools.execute({ calls: [{ id: call.id, name: call.name, arguments: call.arguments }], agent, signal: new AbortController().signal })
+              : { results: [{ callId: call.id, result: { content: [{ type: 'text', text: 'Refused' }], isError: true } }] }
+            const res = exec?.results?.[0]?.result ?? { content: [{ type: 'text', text: exec?.text ?? '' }], isError: false }
+            session.append('tool/result', {
+              turn: turnNo,
+              step: stepNo,
+              message: createToolResultMessage({ callId: call.id, content: res.content, isError: res.isError === true }),
+            }, { surfaceOp: 'append' })
+            history.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: res.content, isError: res.isError === true })
+          }
         }
       }
       assert.fail('the fake agent did not finish its turn')

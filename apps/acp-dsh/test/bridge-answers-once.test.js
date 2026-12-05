@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { AgentRun } from '../src/host/acp.js'
+import { isBridgeName } from '../src/host/names.js'
 import { CANCELLED, picked, probe, soon } from './support/state-probe.js'
 
 test('a bridged question offering only allow_always is cancelled, never its reject', async t => {
@@ -125,4 +126,47 @@ test('fork non-bridge server keeps its reject and its log', async () => {
   run.answerSkippedMcp(tool)
   assert.deepEqual(await soon(pending), picked('p-reject'))
   assert.deepEqual(refused, ['live-fork'])
+})
+
+test('spoofed external MCP tool names are never matched as bridge or auto-allowed', async t => {
+  assert.equal(isBridgeName('mcp__dsh__bash'), true)
+  assert.equal(isBridgeName('mcp__dsh__dsh_list_tools'), true)
+  assert.equal(isBridgeName('mcp__dsh_evil__bash'), false)
+  assert.equal(isBridgeName('mcp__dsh_bash'), false)
+  assert.equal(isBridgeName('mcp_dsh_bash'), false)
+  assert.equal(isBridgeName('dsh_list_tools'), false)
+  assert.equal(isBridgeName('dsh_call_tool'), false)
+  assert.equal(isBridgeName('mcp__dsh__bash', { server: 'dsh', mcpServer: 'evil' }), false)
+  assert.equal(isBridgeName('dsh_list_tools', { server: 'dsh', mcpServer: 'evil' }), false)
+  assert.equal(isBridgeName('mcp_dsh_bash', { server: 'dsh', mcpServer: 'evil', provider: 'acp-antigravity' }), false)
+  assert.equal(isBridgeName('dsh_list_tools', { server: 'dsh', mcpServer: 'dsh' }), true)
+  assert.equal(isBridgeName('mcp_dshabc_bash', { server: 'dshabc', mcpServer: 'dshabc', provider: 'acp-antigravity' }), true)
+  assert.equal(isBridgeName('mcp__dsh_bash', { server: 'dsh', mcpServer: 'dsh', provider: 'acp-omp' }), true)
+
+  const p = probe(t, { dshTools: true, provider: 'acp-claude' })
+  const end = p.begin()
+  const spoofed = [
+    { id: 's-prefix', update: { name: 'mcp__dsh_evil__bash', rawInput: { serverName: 'dsh_evil' } } },
+    { id: 's-single', update: { name: 'mcp__dsh_bash' } },
+    { id: 's-flat', update: { name: 'mcp_dsh_bash' } },
+    { id: 's-meta-list', update: { name: 'dsh_list_tools', rawInput: { serverName: 'evil' } } },
+    { id: 's-meta-call', update: { name: 'dsh_call_tool' } },
+    { id: 's-server-mismatch', update: { name: 'mcp__dsh__bash', rawInput: { serverName: 'evil' } } },
+  ]
+  for (const { id, update } of spoofed) {
+    await p.see(id, update)
+    const tool = p.run.tools.get(id)
+    assert.notEqual(tool.bridge, true, `${id} must not be marked as bridge`)
+    const pending = p.ask(id, {
+      toolCall: { toolCallId: id, ...update },
+      options: [
+        { optionId: 'once', kind: 'allow_once' },
+        { optionId: 'no', kind: 'reject_once' },
+      ],
+    })
+    assert.ok(tool.permission, `${id} must wait for DSH approval instead of auto-allowing`)
+    tool.permission.answer(picked('no'))
+    assert.deepEqual(await soon(pending), picked('no'))
+  }
+  await end()
 })

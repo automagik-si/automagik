@@ -1226,33 +1226,14 @@ send). The agent's `initialize` answer is compared with the protocol version the
 speaks: an agent that answers another one does not start, and the failure says whether to
 update Automagik or the connector.
 
-**The write-time guard** (`src/host/write-guard.js`). DSH's Session reader refuses a whole
-conversation for one bad step, and the bridge writes its rows beside DSH's own loop. While a
-bridge serves a Session, every row written on it passes the guard first, which keeps the same
-books as the reader. A `step/end` or `turn/end` over a call with no result closes the call
-first (as superseded, or cancelled at a turn's end; DSH's own not-started repair for a call
-that never started) and hides its advertisement; a result for a call that is not open, or
-stamped with a step that has ended, is not written; a call with no advertisement is refused.
-At a step or turn's end the guard also hides an advertisement left by an earlier turn once
-all its calls have results, recording the repair as `advertisement-hidden`.
-Each repair leaves a log line and a `plugin:acp-dsh/write-guard` record in the Session.
-
-`test/sequence-fuzz.test.js` drives random interleavings of calls, results, cancellations,
-overlapping calls and step and turn ends through the real back-channel on a real Session, and
-loads the log with the pinned reader after every move. `FUZZ_SEED` and `FUZZ_RUNS` replay one
-seed or widen the search.
-
-**The read-time recovery for older sessions** lives in the desktop app, not in this plugin: the
-carried runtime patch (`apps/desktop/runtime/patches/acp-bridge-tool-lifecycle.patch`) over the
-pinned `dsh-session-format-v3-to-v4` bytes and the persistence worker tolerates a first
-`tool/call` with no advertisement, a bridged call a step or turn end left open, and one late
-bridge row. It reports each shape on stderr and never rewrites the session file. The recovery
-applies only where that patch is installed, pinned to the DSH version named in
-`apps/desktop/runtime/patches/patches.json`: a plain DSH CLI, or a DSH version the patch is not
-pinned to, still refuses such a session, and the file stays invalid for any reader without the
-patch. The upstream question (whether the loader should carry the advertisement forward, or the
-format should state the requirement) is recorded in issue #855; this recovery is a compatibility
-shim for sessions written before #842, not a runtime fix.
+**In-band SSE MCP bridge.** Ordinary bridged DSH tool calls arrive over the loopback Streamable HTTP
+SSE MCP server (`src/host/backchannel.js`, `/mcp`), are parked on `AcpAdapter`, and are
+yielded to DSH's own agent loop via `finish('tool-calls')`. Because DSH's own loop runs
+approvals, Auto review, persistence, and UI cards directly for those calls, they write no
+out-of-band synthetic bridge `tool/call` / `tool/result` rows into the Session log. Restricted
+bridges (`read_own_chat`, `use_secret`, `load_skill`), `omniTeam.skillCalls`, and the legacy
+route still write out-of-band through `Backchannel.call()`, so `write-guard.js` and the desktop
+`acp-bridge-tool-lifecycle.patch` runtime patch remain active until Phase 2.
 
 **Drift.** `node scripts/acp-drift.mjs` fails when the pin is more than one minor behind npm's
 latest, and names each adapter that moved past `dev/acp-compat.json`, the record of the SDK and

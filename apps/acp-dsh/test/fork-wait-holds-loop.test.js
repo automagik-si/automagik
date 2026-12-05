@@ -138,7 +138,26 @@ function forkHost({ trace, env = {}, spec: extra = {} }) {
   }
   const turn = async () => {
     if (closed) throw new Error('the row is over: no turn starts after its cleanup')
-    return step(adapter)
+    const conv = [...MESSAGES]
+    const tools = ctx.get('tools')
+    const approval = ctx.get('approval')
+    for (let i = 0; i < 6; i += 1) {
+      const chunks = await step(adapter, conv)
+      const content = chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block)
+      conv.push({ role: 'assistant', source: { kind: 'model', provider: 'acp-fake', model: 'default' }, content })
+      const calls = content.filter(block => block.type === 'tool-call')
+      if (calls.length === 0) return chunks
+      for (const call of calls) {
+        const decision = await approval.request({ toolName: call.name, callId: call.id })
+        const allowed = decision === 'allowed-once' || decision === 'allowed'
+        const exec = allowed
+          ? await tools.execute({ calls: [{ id: call.id, name: call.name, arguments: call.arguments }] })
+          : { results: [{ callId: call.id, result: { content: [{ type: 'text', text: 'Refused' }], isError: true } }] }
+        const res = exec?.results?.[0]?.result ?? { content: [{ type: 'text', text: '' }], isError: false }
+        conv.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: res.content, isError: res.isError === true })
+      }
+    }
+    return []
   }
   return { adapter, backchannel, definitions, waits, holding, turn, close }
 }
@@ -148,9 +167,9 @@ const LOOK_MS = 5
 // A wait as the rows compare it: its two ends and its outcome, without the looks in between.
 const endsOf = ({ heldAtStart, outcome, heldAtEnd }) => ({ heldAtStart, outcome, heldAtEnd })
 
-async function step(adapter) {
+async function step(adapter, messages = MESSAGES) {
   const chunks = []
-  for await (const chunk of adapter.stream(markAgentLoopRequest({ provider: 'acp-fake', model: 'default', sessionId: 's1', messages: MESSAGES }))) chunks.push(chunk)
+  for await (const chunk of adapter.stream(markAgentLoopRequest({ provider: 'acp-fake', model: 'default', sessionId: 's1', messages }))) chunks.push(chunk)
   return chunks
 }
 

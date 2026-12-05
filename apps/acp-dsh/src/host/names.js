@@ -23,8 +23,39 @@ export const SYNTHETIC_KIND = 'acp-bridge'
 /** The structured tool name an MCP server's tool gets in the agent. */
 export const mcpName = (server, tool) => `mcp__${server}__${tool}`
 
-/** Whether a structured tool name belongs to the bridge. */
-export const isBridgeName = (name, server = BRIDGE_NAME) => typeof name === 'string' && name.startsWith(`mcp__${server}__`)
+/**
+ * Whether a structured tool name belongs to the bridge.
+ * Without explicit server identity (`mcpServer`), only exact `mcp__<server>__*` matches;
+ * flat/single-underscore forms (`mcp__<server>_*`, `mcp_<server>_*`) and bare
+ * progressive-disclosure meta tools (`dsh_list_tools`, `dsh_call_tool`) require the wire
+ * update's `mcpServer` to equal the registered loopback server name.
+ */
+export function isBridgeName(name, serverOrOpts = BRIDGE_NAME) {
+  if (typeof name !== 'string' || name === '') return false
+  const opts = typeof serverOrOpts === 'string' ? { server: serverOrOpts } : (serverOrOpts ?? {})
+  const servers = Array.isArray(opts.servers)
+    ? opts.servers
+    : [typeof opts.server === 'string' && opts.server !== '' ? opts.server : BRIDGE_NAME]
+  const { mcpServer, provider } = opts
+  for (const server of servers) {
+    if (typeof server !== 'string' || server === '') continue
+    if (mcpServer !== undefined && mcpServer !== server) continue
+    const prefix = `mcp__${server}__`
+    if (name.startsWith(prefix) && name.length > prefix.length) return true
+    if (mcpServer === server) {
+      if (provider === 'acp-omp' && name.startsWith(`mcp__${server}_`) && !name.slice(`mcp__${server}_`.length).includes('__')) {
+        return true
+      }
+      if (provider === 'acp-antigravity' && name.startsWith(`mcp_${server}_`) && name.length > `mcp_${server}_`.length) {
+        return true
+      }
+      if (name === 'dsh_list_tools' || name === 'dsh_call_tool') {
+        return true
+      }
+    }
+  }
+  return false
+}
 
 // The failure code of a turn an agent refused because its CLI is not signed in (ACP's
 // `auth_required`). The Bot team reads it by name: such a turn never moves to a fallback model

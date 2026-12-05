@@ -11,15 +11,25 @@
 // use, minus the mirror tool. A preset, model or level change is a new signature, and the
 // bridge announces it (`notifications/tools/list_changed`) instead of the agent keeping a stale
 // list.
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { createAssistantMessage, createDeveloperMessage, createToolResultMessage, HarnessError } from '@deepseek-ai/dsh-llm'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { TOOL_ABORTED_BEFORE_DISPATCH } from '@deepseek-ai/dsh-tools'
 import { HISTORY_TOOL_NAME, SYNTHETIC_KIND } from './names.js'
 import { bridgeImages, nestedPlaceholder, readMsOf, readStoredImage, refMediaType } from './bridge-image.js'
+import {
+  DEFAULT_CORE_TOOLS, DEFAULT_SCHEMA_BUDGET, flattenSchema, handleMetaListTools,
+  isLoopbackHostHeader, isLoopbackOrigin, META_CALL_TOOL, META_LIST_TOOLS, META_TOOL_NAMES,
+  packMcpTools, resolveMetaCallTool,
+} from './mcp-schema.js'
 import { levelOf, TOOL_NAME } from './tool.js'
 import { guardSession } from './write-guard.js'
+
+export {
+  DEFAULT_CORE_TOOLS, DEFAULT_SCHEMA_BUDGET, flattenSchema, isLoopbackHostHeader, isLoopbackOrigin,
+  META_CALL_TOOL, META_LIST_TOOLS, META_TOOL_NAMES, packMcpTools,
+}
 
 export function bridgeRefusalText(name, outcome, policy) {
   if (outcome === 'rejected') return policy === 'never'
@@ -38,8 +48,9 @@ const refusedText = request => {
   return typeof reason === 'string' && reason.trim() !== '' ? reason.replace(/\s+/g, ' ').slice(0, 2000) : undefined
 }
 
-/** How long a bridge's long-poll waits before answering "nothing changed". */
+/** How long a bridge's long-poll and SSE keepalive wait before emitting a heartbeat. */
 export const WAIT_MS = 20_000
+export const KEEPALIVE_MS = 20_000
 const MAX_BODY = 16 * 1024 * 1024
 const MAX_RETIRED = 64
 const OUTPUT_LIMIT = 20_000
@@ -183,7 +194,7 @@ function unavailableText(image) {
 // A DSH tool result as MCP content: its text exactly as before (one joined, truncated block),
 // then each image as MCP image content. An image whose bytes cannot be recovered becomes a text
 // placeholder, so the agent sees that the result had one instead of only an empty line.
-async function contentOf(content, attachments) {
+export async function contentOf(content, attachments) {
   const text = textOf(content)
   const clipped = text.length > OUTPUT_LIMIT ? `${text.slice(0, OUTPUT_LIMIT)}…` : text
   const images = bridgeImages(content)
@@ -623,7 +634,11 @@ export class Backchannel {
       server.close()
       throw new Error('the back-channel is closed')
     }
+    server.requestTimeout = 0
+    server.headersTimeout = 60_000
+    server.keepAliveTimeout = 60_000
     server.unref?.()
+    this.port = bound.port
     this.url = `http://127.0.0.1:${bound.port}`
     this.server = server
     return this
@@ -641,19 +656,24 @@ export class Backchannel {
    *   restrictedSecretRequest?: (prompt?: AbortSignal) => boolean,
    *   restrictedClaim?: (callId: string, operation: string) => 'unknown' | 'retired' | 'conflict' | 'live',
    *   promptSkillRefusals?: () => Set<string> | undefined,
-   *   native?: boolean, only?: Set<string>, skillRefusal?: boolean, skillOnly?: boolean, canList?: () => boolean }} options
+   *   native?: boolean, only?: Set<string>, skillRefusal?: boolean, skillOnly?: boolean, canList?: () => boolean,
+   *   schemaBudget?: number, serverName?: string, onCall?: (call: { name: string, arguments: any, callId: string, signal: AbortSignal }) => Promise<any> | undefined,
+   *   onToolsListed?: (tools: any[]) => void, onStreamsEmpty?: () => void }} options
    */
   mint({ sessionId, agent, name, promptRunning, historyPrompt, restrictedCall, restrictedRequest, restrictedClaim,
-    promptSkillRefusals, native = false, only, skillRefusal = false, skillOnly = false, canList, restrictedSecretRequest }) {
+    promptSkillRefusals, native = false, only, skillRefusal = false, skillOnly = false, canList, restrictedSecretRequest,
+    schemaBudget, serverName, onCall, onToolsListed, onStreamsEmpty }) {
     if (only === undefined && skillOnly) only = new Set(['load_skill'])
     const credential = randomBytes(32).toString('hex')
     const record = {
+      id: randomUUID(),
       credential,
       sessionId,
       path: `/${encodeURIComponent(sessionId)}`,
       agent,
       session: agent?.session,
       name: name ?? 'agent',
+      serverName,
       promptRunning,
       historyPrompt,
       restrictedCall,
@@ -664,6 +684,10 @@ export class Backchannel {
       historyCallIds: restrictedRequest === undefined ? undefined : new Set(),
       promptSkillRefusals,
       canList,
+      schemaBudget: Number.isSafeInteger(schemaBudget) && schemaBudget > 0 ? schemaBudget : undefined,
+      onCall,
+      onToolsListed,
+      onStreamsEmpty,
       native: native === true,
       only: only === undefined ? undefined : new Set(only),
       skillRefusal,
@@ -678,11 +702,11 @@ export class Backchannel {
       retired: new Set(),
       disconnected: false,
       waiters: new Set(),
+      sseStreams: new Set(),
+      inflightMcp: new Map(),
       approvalCalls: new Set(),
       approvalWaiters: new Set(),
       abort: new AbortController(),
-      // The controller of every call in flight (#957): each call has its own, so Stop, the end
-      // of its turn or a caller that went away ends that call without revoking the bridge.
       controllers: new Set(),
     }
     this.records.set(credential, record)
@@ -692,14 +716,18 @@ export class Backchannel {
   }
 
   /**
-   * The URL one bridge posts to: its Session's own path, so a credential minted for another
-   * Session is refused there even when it is otherwise live. Only this record's Session matches.
+   * The legacy URL one bridge posts to: its Session's own path.
    */
   urlFor(record) {
     return `${this.url}${record.path}`
   }
 
-  /** Revoke one bridge's credential and wake whatever it left waiting. */
+  /** The loopback Streamable HTTP SSE MCP URL (`/mcp`). */
+  mcpUrlFor() {
+    return `${this.url}/mcp`
+  }
+
+  /** Revoke one bridge's credential, close SSE streams, and wake whatever it left waiting. */
   revoke(record) {
     if (record === undefined || record.closed) return
     record.closed = true
@@ -713,6 +741,12 @@ export class Backchannel {
     // The write guard stays while a call of this bridge is still in flight: its step can end
     // before its body does, and the guard is what closes it then (`leave` releases it).
     if (record.controllers.size === 0) record.guard?.release()
+    for (const ctrl of record.inflightMcp?.values() ?? []) {
+      try { ctrl.abort(new Error('the session closed')) } catch {}
+    }
+    record.inflightMcp?.clear()
+    for (const stream of Array.from(record.sseStreams ?? [])) stream.close()
+    record.sseStreams?.clear()
   }
 
   retire(record, id) {
@@ -729,6 +763,8 @@ export class Backchannel {
     record.disconnected = true
     record.listed = false
     attachmentAbort?.abort(new Error('the bridge process exited'))
+    for (const stream of Array.from(record.sseStreams ?? [])) stream.close()
+    record.sseStreams?.clear()
     this.wake(record)
   }
 
@@ -754,6 +790,28 @@ export class Backchannel {
         controller.abort(new Error(reason))
       } catch {}
     }
+    for (const ctrl of record.inflightMcp?.values() ?? []) {
+      try {
+        ctrl.abort(new Error(reason))
+      } catch {}
+    }
+    record.inflightMcp?.clear()
+  }
+
+  /** Push `notifications/tools/list_changed` to open Streamable HTTP GET SSE streams. */
+  notifyToolsChanged(record) {
+    if (record === undefined || record.closed || !record.announced) return 0
+    const payload = `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n\n`
+    let notified = 0
+    for (const stream of Array.from(record.sseStreams ?? [])) {
+      try {
+        stream.response.write(payload)
+        notified += 1
+      } catch {
+        stream.close()
+      }
+    }
+    return notified
   }
 
   /**
@@ -768,6 +826,7 @@ export class Backchannel {
     record.signature = signature
     record.generation++
     this.wake(record)
+    this.notifyToolsChanged(record)
     return true
   }
 
@@ -780,6 +839,7 @@ export class Backchannel {
     if (record === undefined || record.closed) return
     record.announced = true
     this.wake(record)
+    if (record.generation > 0) this.notifyToolsChanged(record)
   }
 
   wake(record) {
@@ -800,6 +860,311 @@ export class Backchannel {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'))
   }
 
+  serveSseStream(record, response, attachmentId) {
+    response.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+      'mcp-session-id': record.id,
+    })
+    response.setTimeout?.(0)
+    response.flushHeaders?.()
+    let closed = false
+    const stream = {
+      response,
+      close: () => {
+        if (closed) return
+        closed = true
+        clearInterval(timer)
+        record.sseStreams?.delete(stream)
+        if ((record.sseStreams?.size ?? 0) === 0) {
+          try { record.onStreamsEmpty?.() } catch {}
+        }
+        try { response.end() } catch {}
+      },
+    }
+    const timer = setInterval(() => {
+      try { response.write(': keepalive\n\n') } catch { stream.close() }
+    }, KEEPALIVE_MS)
+    timer.unref?.()
+    response.on('close', () => {
+      const peerClosed = !closed
+      stream.close()
+      if (peerClosed && attachmentId !== undefined && record.attachment === attachmentId && !record.closed && !record.disconnected) {
+        this.detach(record)
+      }
+    })
+    record.sseStreams?.add(stream)
+  }
+
+  async serveMcpCall(record, message, request, response, { attachmentId, historyPrompt } = {}) {
+    const { id, params } = message
+    const progressToken = params?._meta?.progressToken ?? `dsh_${id ?? randomUUID()}`
+    const offered = offeredTools(this.ctx, record.agent, record)
+    const send = value => {
+      try {
+        response.write(`event: message\ndata: ${JSON.stringify(value)}\n\n`)
+      } catch {}
+    }
+
+    let targetName = typeof params?.name === 'string' ? params.name : ''
+    let targetArgs = params?.arguments ?? {}
+
+    if (record.schemaBudget !== undefined && (targetName === META_LIST_TOOLS || targetName === META_CALL_TOOL)) {
+      const shadowed = offered.some(item => item?.name === targetName)
+      if (!shadowed) {
+        if (targetName === META_LIST_TOOLS) {
+          const res = handleMetaListTools(offered, targetArgs, { schemaBudget: record.schemaBudget })
+          response.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': record.id })
+          response.end(JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: res.text }], isError: res.isError === true } }))
+          return
+        }
+        const resolved = resolveMetaCallTool(offered, targetArgs)
+        if (resolved.isError) {
+          response.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': record.id })
+          response.end(JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: resolved.text }], isError: true } }))
+          return
+        }
+        targetName = resolved.name
+        targetArgs = resolved.arguments
+      }
+    }
+
+    const callId = typeof params?._meta?.callId === 'string' && params._meta.callId !== ''
+      ? params._meta.callId
+      : `mcp_${randomUUID()}`
+
+    if (record.only !== undefined && !record.only.has(targetName) && !(record.skillRefusal && targetName === 'load_skill')) {
+      if (record.only.has(HISTORY_TOOL_NAME) && typeof params?._meta?.callId === 'string' && targetName !== '') {
+        record.restrictedCall?.(params._meta.callId, targetName, historyPrompt, { refused: true })
+      }
+      response.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': record.id })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'Refused' }], isError: true } }))
+      return
+    }
+
+    response.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+      'mcp-session-id': record.id,
+    })
+    request.socket?.setTimeout?.(0)
+    response.setTimeout?.(0)
+    response.flushHeaders?.()
+
+    let progressTick = 0
+    const keepalive = setInterval(() => {
+      progressTick += 1
+      send({
+        jsonrpc: '2.0',
+        method: 'notifications/progress',
+        params: { progressToken, progress: progressTick, message: 'waiting' },
+      })
+    }, KEEPALIVE_MS)
+    keepalive.unref?.()
+
+    const attachmentSignal = record.attachmentAbort?.signal
+    const gone = new AbortController()
+    const abortCall = () => {
+      if (!response.writableFinished) gone.abort(new Error('the caller went away'))
+    }
+    response.once('close', abortCall)
+    if (response.destroyed) abortCall()
+    const inflightKey = id === undefined ? Symbol('mcp-call') : id
+    record.inflightMcp?.set(inflightKey, gone)
+
+    const authority = attachmentSignal === undefined ? record.abort.signal : AbortSignal.any([record.abort.signal, attachmentSignal])
+    const combinedSignal = AbortSignal.any([authority, gone.signal])
+
+    let result
+    let confirmSkill
+    let explicitCallId
+    record.calls = (record.calls ?? 0) + 1
+    try {
+      const hasSecretCallId = targetName === 'use_secret' && params?._meta != null && Object.hasOwn(params._meta, 'callId')
+      explicitCallId = hasSecretCallId || typeof params?._meta?.callId === 'string' ? params._meta.callId : undefined
+      const secretBody = {
+        name: targetName,
+        arguments: targetArgs,
+        requestId: id,
+        ...(hasSecretCallId ? { callId: explicitCallId } : {}),
+      }
+      const secretRequest = issueSecretRequest(record, secretBody, attachmentId, historyPrompt, attachmentSignal)
+
+      // In-band SSE MCP suspension for ordinary bridged tools during an open adapter step.
+      const skillBypass = targetName === 'load_skill' && this.ctx?.get?.('omniTeam')?.skillCalls !== undefined
+      const isOffered = offered.some(item => item?.name === targetName)
+      const inBandPromise = !skillBypass && isOffered && record.only === undefined && typeof record.onCall === 'function'
+        ? record.onCall({ name: targetName, arguments: targetArgs, callId, signal: combinedSignal })
+        : undefined
+      if (inBandPromise !== undefined) {
+        result = await inBandPromise
+      } else {
+        result = await this.call(record, {
+          name: targetName,
+          arguments: targetArgs,
+          callId: explicitCallId,
+          signal: gone.signal,
+          attachmentSignal,
+          historyRequest: { prompt: historyPrompt, secretRequest },
+          onSkillDelivered: confirm => { confirmSkill = confirm },
+        })
+      }
+    } catch (cause) {
+      result = { content: [{ type: 'text', text: `Error: ${thrownText(cause)}` }], isError: true }
+    } finally {
+      clearInterval(keepalive)
+      if (record.inflightMcp?.get(inflightKey) === gone) record.inflightMcp.delete(inflightKey)
+      response.off?.('close', abortCall)
+      record.calls -= 1
+      if (record.calls === 0) record.drained?.()
+    }
+    this.diagnostics?.bridgeCall(record, result)
+
+    if (response.destroyed || response.writableEnded) return
+    if (gone.signal.aborted) {
+      try { response.end() } catch {}
+      return
+    }
+    if (confirmSkill !== undefined && result?.isError === false) {
+      response.once('finish', () => {
+        if (!response.writableFinished || response.destroyed || gone.signal.aborted || record.closed || attachmentSignal?.aborted) return
+        const replay = typeof explicitCallId === 'undefined' && (typeof id === 'string' || Number.isFinite(id) || id === null)
+          ? createHash('sha256').update(JSON.stringify([record.credential, attachmentId, id])).digest('hex') : undefined
+        try { confirmSkill(replay) } catch {}
+      })
+    }
+    const content = Array.isArray(result?.content) ? result.content : [{ type: 'text', text: '' }]
+    const mcpResult = {
+      content: content.length > 0 ? content : [{ type: 'text', text: '' }],
+      isError: result?.isError === true,
+    }
+    send({ jsonrpc: '2.0', id, result: mcpResult })
+    response.end()
+  }
+
+  async serveMcp(request, response) {
+    const header = String(request.headers.authorization ?? '')
+    const credential = header.startsWith('Bearer ') ? header.slice(7) : ''
+    const record = this.records.get(credential)
+    if (record === undefined || record.closed) {
+      request.resume()
+      response.writeHead(401, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized' } }))
+      return
+    }
+    const attachmentId = request.headers['x-dsh-bridge-attachment']
+    if (attachmentId !== undefined && (typeof attachmentId !== 'string' || !/^[0-9a-f]{32}$/.test(attachmentId))) {
+      request.resume()
+      response.writeHead(400, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'invalid attachment' } }))
+      return
+    }
+    if (attachmentId !== undefined && record.retired.has(attachmentId)) {
+      request.resume()
+      response.writeHead(401, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized' } }))
+      return
+    }
+    if (request.method === 'GET') {
+      if (attachmentId !== undefined && attachmentId !== record.attachment && record.attachment === undefined) {
+        this.attach(record, attachmentId)
+      }
+      this.serveSseStream(record, response, attachmentId)
+      return
+    }
+    if (request.method === 'DELETE') {
+      for (const stream of Array.from(record.sseStreams ?? [])) stream.close()
+      if (attachmentId !== undefined && attachmentId === record.attachment && !record.closed) {
+        this.detach(record)
+      }
+      response.writeHead(204)
+      response.end()
+      return
+    }
+    if (request.method !== 'POST') {
+      response.writeHead(405)
+      response.end()
+      return
+    }
+    const historyPrompt = record.historyPrompt?.()
+    let body
+    try {
+      body = await this.body(request)
+    } catch {
+      response.writeHead(400, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }))
+      return
+    }
+    if (record.closed || (attachmentId !== undefined && record.retired.has(attachmentId))) {
+      response.writeHead(401, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized' } }))
+      return
+    }
+    const messages = Array.isArray(body) ? body : [body]
+    for (const item of messages) {
+      if (item?.method === 'notifications/cancelled' && item?.id === undefined) {
+        record.inflightMcp?.get(item.params?.requestId)?.abort(new Error('notifications/cancelled'))
+      }
+    }
+    const calls = messages.filter(item => item?.method !== undefined && item?.id !== undefined)
+    if (calls.length === 0) {
+      response.writeHead(202, { 'mcp-session-id': record.id })
+      response.end()
+      return
+    }
+    const toolsCall = calls.find(item => item.method === 'tools/call')
+    if (toolsCall !== undefined) {
+      if (attachmentId !== undefined && attachmentId !== record.attachment) {
+        if (record.attachment !== undefined) {
+          response.writeHead(401, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized' } }))
+          return
+        }
+        this.attach(record, attachmentId)
+      }
+      await this.serveMcpCall(record, toolsCall, request, response, { attachmentId, historyPrompt })
+      return
+    }
+
+    const replies = []
+    for (const item of calls) {
+      if (item.method === 'initialize') {
+        if (attachmentId !== undefined && attachmentId !== record.attachment) this.attach(record, attachmentId)
+        replies.push({
+          jsonrpc: '2.0',
+          id: item.id,
+          result: {
+            protocolVersion: typeof item.params?.protocolVersion === 'string' ? item.params.protocolVersion : '2025-06-18',
+            capabilities: { tools: { listChanged: true } },
+            serverInfo: { name: record.serverName ?? 'dsh', version: '1' },
+          },
+        })
+      } else if (item.method === 'ping') {
+        replies.push({ jsonrpc: '2.0', id: item.id, result: {} })
+      } else if (item.method === 'tools/list') {
+        if (attachmentId !== undefined && attachmentId !== record.attachment) this.attach(record, attachmentId)
+        if (record.canList?.() === false) {
+          replies.push({ jsonrpc: '2.0', id: item.id, result: { tools: [] } })
+        } else {
+          this.refresh(record)
+          record.listed = true
+          const rawTools = offeredTools(this.ctx, record.agent, record)
+          const { tools } = packMcpTools(rawTools, { schemaBudget: record.schemaBudget })
+          try { record.onToolsListed?.(rawTools) } catch {}
+          replies.push({ jsonrpc: '2.0', id: item.id, result: { tools } })
+        }
+      } else {
+        replies.push({ jsonrpc: '2.0', id: item.id, error: { code: -32601, message: `method not found: ${item.method}` } })
+      }
+    }
+    response.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': record.id })
+    response.end(JSON.stringify(Array.isArray(body) ? replies : replies[0]))
+  }
+
   async handle(request, response) {
     const reply = (status, value, onFinished) => {
       if (response.writableEnded || response.destroyed) return
@@ -808,10 +1173,14 @@ export class Backchannel {
       if (onFinished !== undefined) response.once('finish', onFinished)
       response.end(body)
     }
-    if (request.method !== 'POST') return reply(405, { error: 'method' })
-    const header = String(request.headers.authorization ?? '')
-    const credential = header.startsWith('Bearer ') ? header.slice(7) : ''
-    const record = this.records.get(credential)
+    // Transport-level DNS-rebinding & cross-origin guard runs BEFORE Bearer auth.
+    const hostHeader = request.headers?.host
+    const originHeader = request.headers?.origin
+    const requireHost = request.socket != null || hostHeader !== undefined
+    if ((requireHost && !isLoopbackHostHeader(hostHeader, this.port)) || !isLoopbackOrigin(originHeader)) {
+      request.resume?.()
+      return reply(403, { jsonrpc: '2.0', id: null, error: { code: -32003, message: 'forbidden' } })
+    }
     const path = (() => {
       try {
         return new URL(request.url, 'http://127.0.0.1').pathname
@@ -819,6 +1188,13 @@ export class Backchannel {
         return ''
       }
     })()
+    if (path === '/mcp') {
+      return this.serveMcp(request, response)
+    }
+    if (request.method !== 'POST') return reply(405, { error: 'method' })
+    const header = String(request.headers.authorization ?? '')
+    const credential = header.startsWith('Bearer ') ? header.slice(7) : ''
+    const record = this.records.get(credential)
     // A missing, another Session's, or a revoked credential is refused before the body is read:
     // the path names the Session, and this credential must be that Session's.
     if (record === undefined || record.closed || record.path !== path) {
@@ -1091,8 +1467,16 @@ export class Backchannel {
     const prompt = restricted ? historyRequest.prompt : undefined
     const requestScoped = restrictedHistory && requestHistory(record, name)
     const secretScoped = restricted && name === 'use_secret' && callId === undefined
-    const binding = typeof callId === 'string' && callId !== '' && prompt !== undefined
+    let binding = typeof callId === 'string' && callId !== '' && prompt !== undefined
       ? record.restrictedCall?.(callId, name, prompt) : undefined
+    if (restricted && !requestScoped && !secretScoped && binding === undefined && typeof callId === 'string' && callId !== '' && prompt !== undefined && !prompt.aborted && !ended()) {
+      for (const waitMs of [5, 15, 30]) {
+        await new Promise(resolve => setTimeout(resolve, waitMs))
+        if (ended() || prompt.aborted || callerGone?.aborted) break
+        binding = record.restrictedCall?.(callId, name, prompt)
+        if (binding !== undefined) break
+      }
+    }
     const claim = binding?.skillAbort?.signal
     const restrictedAllowed = () => !restricted || (
       prompt !== undefined && !prompt.aborted && !claim?.aborted && !callerGone?.aborted && !ended() &&
