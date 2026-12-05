@@ -10737,6 +10737,67 @@ test("am rm --expect-no-pane checks the local pane-env app home's ledger", (t) =
   assert.equal(readFileSync(ledger, "utf8"), attachment);
 });
 
+test("am rm --expect-no-pane refuses a pane-env syntax error even when its app home holds an open attachment", (t) => {
+  const s = removalScene(t);
+  changeRemovalScene(s, (state) => { state.terminals = []; });
+  const home = join(s.root, "pane app home");
+  const ledger = attachFile(home);
+  mkdirSync(dirname(ledger), { recursive: true });
+  renameSync(attachFile(s.app), ledger);
+  writeFileSync(join(s.project, ".herdr/pane-env"), `HERDR_APP_HOME=${home}\nnot a setting\n`);
+  const before = readFileSync(s.botsPath);
+  const r = s.cli(["rm", "Dev", "--expect-no-pane", "--json"], { env: { HERDR_APP_HOME: "" } });
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "ledger-unreadable");
+  assert.match(r.err, /line 2:.*isn't KEY=value/);
+  assert.deepEqual(readFileSync(s.botsPath), before);
+});
+
+for (const [name, prepare] of [
+  ["a relative app home in pane-env", (path) => writeFileSync(path, "HERDR_APP_HOME=relative/home\n")],
+  ["a dangling pane-env symlink", (path) => symlinkSync("missing", path)],
+  ["a pane-env symlink to a regular file", (path) => {
+    writeFileSync(`${path}.target`, "# valid settings\n");
+    symlinkSync(`${path}.target`, path);
+  }],
+  ["a pane-env directory", (path) => mkdirSync(path)],
+  ["invalid UTF-8 in a pane-env comment", (path) => writeFileSync(path, Buffer.from([0x23, 0xff, 0x0a]))],
+  ["a pane-env file larger than 4096 bytes", (path) => writeFileSync(path, "#" + "é".repeat(2048))],
+]) {
+  test(`am rm --expect-no-pane refuses ${name}`, (t) => {
+    const s = scene(t);
+    s.seed(team());
+    prepare(join(s.project, ".herdr/pane-env"));
+    const before = readFileSync(s.botsPath);
+    const r = s.cli(["rm", "Dev", "--expect-no-pane", "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "ledger-unreadable");
+    assert.deepEqual(readFileSync(s.botsPath), before);
+  });
+}
+
+test("am rm --expect-no-pane refuses ENOTDIR opening pane-env", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const hook = join(s.root, "pane-env-enotdir.mjs");
+  // Keep the roster reachable and make only the pane-env open encounter a non-directory parent.
+  writeFileSync(hook, `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const open = fs.openSync;
+fs.openSync = (path, ...args) => open(
+  path === ${JSON.stringify(join(s.project, ".herdr/pane-env"))} ? ${JSON.stringify(join(s.botsPath, "pane-env"))} : path,
+  ...args);
+syncBuiltinESMExports();
+`);
+  const before = readFileSync(s.botsPath);
+  const r = s.cli(["rm", "Dev", "--expect-no-pane", "--json"], { env: { NODE_OPTIONS: `--import=${hook}` } });
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "ledger-unreadable");
+  assert.match(r.err, /ENOTDIR/);
+  assert.deepEqual(readFileSync(s.botsPath), before);
+});
+
 test("am rm --expect-no-pane refuses the only Main Bot even when it is the last bot", (t) => {
   const s = scene(t);
   const roster = team();

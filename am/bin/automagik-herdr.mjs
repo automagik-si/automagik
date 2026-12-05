@@ -137,6 +137,7 @@ const exists = async (path) => { try { accessSync(path); return true; } catch { 
 /** Where a link points (its text, as readlink gives it), or null when `path` is not a link. */
 const readLink = (path) => { try { return readlinkSync(path); } catch { return null; } };
 const under = (key, rest) => `${key === "/" ? "" : key}/${rest}`;
+const PANE_ENV_MAX_BYTES = 4096;
 
 // At most this many programs at once: `ls --all` over many bots stays a handful of processes.
 const MAX_RUNNING = 8;
@@ -4607,8 +4608,18 @@ async function proveNoRmPane(bot) {
 
 async function saveRmWithoutPane(project, bot, raw, replacement) {
   let paneHome;
-  try { paneHome = paneEnvOf(readText(under(project.key, PANE_ENV_PATH))).appHome; }
-  catch (e) { throw rmRefusal("ledger-unreadable", `Couldn't read ${PANE_ENV_PATH} to locate the attach ledger: ${e.message}`); }
+  try {
+    const bytes = accountsBytes(under(project.key, PANE_ENV_PATH), PANE_ENV_MAX_BYTES, { noFollow: true });
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    const env = paneEnvOf(text);
+    if (env.error) throw new Error(env.error);
+    paneHome = env.appHome;
+  } catch (e) {
+    if (e.code !== "ENOENT") {
+      const why = e.message || `expected a regular file of at most ${PANE_ENV_MAX_BYTES} bytes`;
+      throw rmRefusal("ledger-unreadable", `Couldn't read ${PANE_ENV_PATH} to locate the attach ledger: ${why}`);
+    }
+  }
   const homes = [];
   for (const home of [appHome(), appHome({}), projectAppHomeOf(project.key), paneHome]) {
     if (home && !homes.some((other) => sameHome(home, other))) homes.push(home);
@@ -6433,7 +6444,7 @@ async function paneEnvOn(machine, key) {
   let text;
   try { text = await readRemoteText(remoteIo, machine, path); } catch (e) { return none(e?.message ?? String(e), true); }
   // The fleet read treats larger pane environments as unresolved. Keep the old launch intact.
-  const unread = text !== null && Buffer.byteLength(text) > 4096;
+  const unread = text !== null && Buffer.byteLength(text) > PANE_ENV_MAX_BYTES;
   const env = paneEnvOf(text);
   return env.error ? none(env.error, unread) : { prepend: env.prepend, appHome: env.appHome, refused: false, unread, warnings: [] };
 }
