@@ -23,7 +23,7 @@ and each part usable on its own once it ships; Cloud is still in design.</p>
 <p align="center">Cloud is coming; no date yet. <a href="https://automagik.si">Join the Cloud waitlist on automagik.si</a></p>
 
 <p align="center"><sub>This repository, <a href="https://github.com/automagik-si/genie">Genie</a> and <a href="https://github.com/automagik-si/omni">Omni</a> are free and open source, Apache-2.0. Cloud is a private, paid service.<br>
-Mac with Apple silicon, macOS 13 or newer · Linux on a 64-bit PC · Windows is not supported yet</sub></p>
+The Automagik desktop app runs on Mac with Apple silicon (macOS 13 or newer) and Linux on a 64-bit PC.</sub></p>
 
 ---
 
@@ -72,7 +72,7 @@ The current release is always at [Releases](https://github.com/automagik-si/auto
 2. Double-click it and choose **Install**, or run `sudo apt install ./Automagik-Linux.deb`.
 3. Open **Automagik** from your apps.
 
-On another Linux, use the [AppImage](https://github.com/automagik-si/automagik/releases/latest/download/Automagik-Linux.AppImage). Windows is not supported yet.
+On another Linux, use the [AppImage](https://github.com/automagik-si/automagik/releases/latest/download/Automagik-Linux.AppImage). On Windows, use [the plugins in your own DSH Desktop](#install-into-your-own-dsh).
 
 The app has two things to connect when you are ready: an Omni and an AI account. Both can wait. The full guide, updates, your data and uninstall are in [apps/desktop](apps/desktop/README.md). Code mode installs separately: [herdr](herdr/README.md#install). Pocket: [apps/pocket](apps/pocket/README.md#install). am alone on a host without the Herdr app (install, verify, update, roll back): [am/README.md](am/README.md).
 
@@ -100,13 +100,15 @@ Omni's own plugins (its channels and canvases) live with Omni, in [automagik-si/
 ### Install into your own DSH
 
 - **The desktop app**: download it from [Releases](https://github.com/automagik-si/automagik/releases/latest), or run `omni desktop`. See [apps/desktop](apps/desktop/README.md).
-- **Into your own DSH**: add the Automagik market to DSH's plugin market and install from there:
+- **Into your own DSH**: the plugins run in DSH Desktop on macOS, Linux and native Windows. Add the Automagik market to DSH's plugin market and install from there:
 
   ```
   https://raw.githubusercontent.com/automagik-si/dsh-marketplace/main/index.json
   ```
 
   Every Omni also serves a market at `https://<your-omni>/api/market/index.json` with the release of these plugins it was tested with.
+
+  Quit DSH Desktop completely before running `dsh plugin --profile desktop` commands. If the ACP adapter installer cannot find pnpm or npm, install Node.js with npm and restart DSH Desktop. To run your own Omni messaging server on Windows, use WSL.
 
 Nothing here is published to npm. The plugins install as git sources pinned to a release commit, or from the tarballs each release carries (`plugins.json` lists their integrity).
 
