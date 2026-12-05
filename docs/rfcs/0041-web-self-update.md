@@ -178,9 +178,10 @@ A version is healthy only when the served instance answers as itself again, chec
 supervisor, not by the page that dropped:
 
 1. the service is up: its own HTTP port answers;
-2. every plugin of the set is loaded and reports the **new version** (a small read-only
-   `self-update-status` answer on the team's usual route, owner-only; the supervisor signs in with the
-   launch URL DSH writes, as the image's gate does, `server/gate-upstream.mjs:32-34`);
+2. Bots and every enabled lane plugin are loaded at their expected versions, and every installed lane
+   package, including dormant ones, matches its expected version on disk. The supervisor uses the
+   owner-only `self-update-status` reply and signs in with the launch URL DSH writes, as the image's
+   gate does (`server/gate-upstream.mjs:32-34`);
 3. the team answers: the roster read (the endpoint the left bar already uses) returns without error;
 4. one page load succeeds: the app's HTML and its client bundle are served.
 

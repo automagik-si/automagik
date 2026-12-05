@@ -1003,7 +1003,16 @@ test('the status health form reports active loader entries and the matching clos
   writeFileSync(manifest, JSON.stringify({ version: '1.2.3' }))
   const parent = { tree: { ctx: { baseUrl: pathToFileURL(installAt + '/').href } } }
   const active = { options: { name }, fiber: { state: 2 }, parent }
-  const entries = [active, { options: { name }, fiber: { state: 3 } }]
+  const vault = '@automagik/vault-dsh'
+  const failed = '@automagik/vault-bitwarden-dsh'
+  const broken = '@automagik/vault-bitwarden-secrets-dsh'
+  const absent = '@automagik/vault-onepassword-dsh'
+  const entries = [active,
+    { options: { name: vault }, disabled: true },
+    { options: { name: failed }, disabled: false, fiber: { state: 4 } },
+    { options: { name: broken }, get disabled() { throw new Error('disable evaluation failed') } },
+    { options: { name: absent + '/subpath' }, fiber: { state: 2 }, parent },
+  ]
   const loader = { entries: () => entries.values() }
   const { post, dispose } = statusChannel(profileDir, join(home, 'team'), endpoint, { loader })
   t.after(dispose)
@@ -1012,17 +1021,25 @@ test('the status health form reports active loader entries and the matching clos
   assert.deepEqual(first.value.hold, { state: 'closed', run: run.runId })
   assert.deepEqual(first.value.plugins.find(row => row.name === name), { name, version: '1.2.3', loaded: true })
   assert.ok(first.value.plugins.filter(row => row.name !== name).every(row => row.loaded === false))
+  for (const [plugin, state] of [[name, 'active'], [vault, 'disabled'], [failed, 'invalid'], [broken, 'invalid'], [absent, 'absent']]) {
+    assert.equal(first.value.pluginStates[plugin], state)
+  }
   writeFileSync(manifest, JSON.stringify({ version: '9.9.9' }))
   const second = await post({ health: true })
   assert.deepEqual(second.value.plugins, first.value.plugins)
-  entries.push({ ...active })
+  entries.push({ options: { name } })
+  assert.equal((await post({ health: true })).value.pluginStates[name], 'invalid')
+  entries[entries.length - 1] = { ...active }
   assert.deepEqual(pluginHealth({ get: () => loader }).find(row => row.name === name), { name, version: null, loaded: false })
+  assert.equal((await post({ health: true })).value.pluginStates[name], 'invalid')
   entries.shift()
   const replaced = await post({ health: true })
   assert.deepEqual(replaced.value.plugins.find(row => row.name === name), { name, version: '9.9.9', loaded: true })
+  assert.equal(replaced.value.pluginStates[name], 'active')
   for (const payload of [undefined, { health: false }, { health: true, extra: true }]) {
     const ordinary = await post(payload)
     assert.equal(Object.hasOwn(ordinary.value, 'plugins'), false)
+    assert.equal(Object.hasOwn(ordinary.value, 'pluginStates'), false)
     assert.equal(Object.hasOwn(ordinary.value, 'hold'), false)
   }
 })

@@ -12,6 +12,7 @@
   "supervisor/health.js",
   "supervisor/main.js",
   "supervisor/pnpm.js",
+  "supervisor/profile-health.js",
   "supervisor/records.js",
   "supervisor/reinstall-intent.js",
   "supervisor/release.js",

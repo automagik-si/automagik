@@ -642,6 +642,83 @@ test('an image candidate that fails health rolls back in process and the previou
   assert.equal((await running.exit).code, 1)
 })
 
+const vault = '@automagik/vault-dsh'
+const onePassword = '@automagik/vault-onepassword-dsh'
+const acp = '@automagik/acp-dsh'
+const multiuser = '@automagik/multiuser-dsh'
+
+function vaultImage(t) {
+  const template = new URL('../../../server/profile/', import.meta.url)
+  const baseManifest = read(new URL('package.json', template))
+  baseManifest.dependencies[onePassword] = 'file:vendor/automagik-vault-onepassword-dsh.tgz'
+  const plugins = Object.keys(baseManifest.dependencies).filter(name => name !== multiuser)
+  const f = fixture(t, { plugins, baseManifest, fromVersions: { [vault]: '3.160.1', [acp]: '3.160.0' } })
+  fs.copyFileSync(new URL('cordis.patch.yml', template), join(f.profileDir, 'cordis.patch.yml'))
+  f.env.SUPERVISOR_RECORD_HEALTH = '1'
+  return f
+}
+
+for (const [scenario, phase, corrupt] of [
+  ['healthy signed trial', 'healthy'],
+  ['candidate-only ACP failure', 'rolledBack'],
+  ['dormant version changed during the trial page check', 'rolledBack', 'trial'],
+  ['dormant version changed during the rollback page check', 'manualRecovery', 'rollback'],
+  ['signed lane missing an installed vault', 'notUpdated'],
+]) {
+  test(`the server image keeps vaults dormant through a ${scenario}`, async t => {
+    const f = vaultImage(t)
+    const previous = Object.fromEntries(f.versions)
+    const current = join(f.store, 'current.json')
+    const roster = read(join(f.botsHome, 'state.json'))
+    const earlyRefusal = phase === 'notUpdated'
+    const failAcp = (!corrupt && phase === 'rolledBack') || corrupt === 'rollback'
+    f.env.SUPERVISOR_LOADER = JSON.stringify({ legacyPrevious: phase !== 'healthy',
+      ...(failAcp ? { candidate: { [acp]: 'invalid' } } : {}) })
+    if (corrupt) f.env.SUPERVISOR_CORRUPT_DORMANT = corrupt
+    if (earlyRefusal) f.signed = lane(f, pointer => { pointer.plugins = pointer.plugins.filter(plugin => plugin.name !== vault) })
+    const running = imageDriver(t, f)
+    await until(() => announced(running), 'the initial image child did not start')
+    request(f)
+    const statePath = join(f.store, 'state.json')
+    const state = await until(() => {
+      const state = fs.existsSync(statePath) && stateOf(f)
+      return ['healthy', 'rolledBack', 'manualRecovery', 'notUpdated'].includes(state?.phase) && state
+    }, 'the server image did not reach an update verdict')
+    assert.equal(state.phase, phase, running.stderr())
+    assert.deepEqual(state.fromVersions, previous)
+    assert.deepEqual(read(join(f.botsHome, 'state.json')), roster)
+    const manifest = read(join(f.profileDir, 'package.json'))
+    assert.deepEqual(manifest.dsh.profile.bundles, [
+      '@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', BOTS, WELCOME, acp,
+    ])
+    assert.equal(manifest.dependencies[multiuser], f.manifest.dependencies[multiuser])
+    const inventory = eventsOf(f).filter(event => event.endpoint === 'pluginInventory/list')
+    if (phase === 'healthy') {
+      assert.deepEqual(read(current).entries, pinsFor(f))
+      assert.deepEqual(read(current).base, Object.fromEntries([...f.versions.keys()].map(name => [name, f.manifest.dependencies[name]])))
+      assert.deepEqual(inventory, [])
+    } else {
+      assert.ok(inventory.some(event => !event.candidate && event.status === 200))
+      assert.ok(!inventory.some(event => event.candidate))
+      assert.equal(fs.existsSync(current), false)
+      if (earlyRefusal) {
+        assert.equal(state.reason, 'lane-invalid')
+        assert.equal(boots(f).length, 1)
+      } else {
+        assert.equal(state.rollback.failed, 'plugins')
+        assert.equal(state.rollback.previousFailed, corrupt === 'rollback' ? 'plugins' : undefined)
+        assert.equal(boots(f).length, 3)
+      }
+    }
+    for (const [name, version] of f.versions) {
+      const installed = read(join(f.profileDir, 'node_modules', name, 'package.json')).version
+      assert.equal(installed, phase === 'healthy' ? TO : (corrupt === 'rollback' && name === vault) ? '3.159.0' : version, name)
+    }
+    if (phase !== 'manualRecovery') running.child.kill('SIGINT')
+    assert.equal((await running.exit).code, 1)
+  })
+}
+
 test('the image host never announces same-version reinstall, even beside capable store copies (RFC 0041 R9)', async t => {
   const f = fixture(t)
   await setup(t, f)

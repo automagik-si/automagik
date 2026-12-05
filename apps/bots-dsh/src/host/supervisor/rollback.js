@@ -4,6 +4,7 @@ import { setTimeout } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { homeLock } from '../home-lock.js'
 import { activationIds, protectedStateFormat, STATE_ACTIVATIONS } from '../state-format.js'
+import { profileVersionsMatch } from './profile-health.js'
 import { installedPlugins, PLUGINS } from './release.js'
 import { assertRelinked, discardArchives, equalFile, PROFILE_INPUTS, takeProfileLock, VENDOR, withLaneEntries } from './stage.js'
 import { directory, identity, regularBytes, syncDirectory, writeBytesAtomic } from './store.js'
@@ -343,6 +344,7 @@ export async function runRollback({ config, staging, run, save, signal, stop, re
       advance('manifest', { trialTo: stamp() })
     }
 
+    let restoredVersions
     const release = await takeProfileLock(profileDir, signal)
     try {
       if (!run.rollback.manifestHash) {
@@ -369,7 +371,9 @@ export async function runRollback({ config, staging, run, save, signal, stop, re
       advance('verify')
       inputHashes = PROFILE_INPUTS.slice(1).map(file => [file, hashInput(staging.source, file)])
       verifyInputs()
-      if (!updateContract(profileDir) || (run.fromVersions && !isDeepStrictEqual(baseline(profileDir), run.fromVersions))) {
+      restoredVersions = baseline(profileDir)
+      if (!updateContract(profileDir) || !restoredVersions
+        || (run.fromVersions && !isDeepStrictEqual(restoredVersions, run.fromVersions))) {
         throw new Error('The renamed-back profile could not be verified')
       }
       assertRelinked(profileDir, staging)
@@ -386,7 +390,7 @@ export async function runRollback({ config, staging, run, save, signal, stop, re
     verifyHandoff()
     const previous = start(verifyHandoff)
     advance('health', { tried: tried(run, 'health') })
-    const result = await health(previous, expect, { team: proof.team })
+    const result = await health(previous, expect, { team: proof.team, restoredVersions })
     signal.throwIfAborted()
     const previousFailed = (failed = result.failed) => {
       set({ failures: (run.rollback.failures ?? 0) + 1, previousFailed: previous.result ? 'exited' : failed })
@@ -400,6 +404,7 @@ export async function runRollback({ config, staging, run, save, signal, stop, re
       signal.throwIfAborted()
       if (previous.result) return previousFailed()
       verifyInputs()
+      if (!profileVersionsMatch(profileDir, restoredVersions)) return previousFailed('plugins')
       if (proof.team && liveTeamLineage(proof.team) !== 'descended') return previousFailed('roster')
       const { undoReason: _reason, ...journal } = run.journal
       save({ phase: 'rolledBack', reason: 'health-failed', journal })
