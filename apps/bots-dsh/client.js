@@ -53823,50 +53823,120 @@ function SessionReadScope({ sessionId }) {
 // src/client/self-update.js
 var classic = 'html:not(:has(style[data-dsh-bot="shell"]))';
 var CSS2 = `
-/* The dialog and nod also appear in classic Agent mode, where the Bot shell sheet is absent. */
-${classic} body :is(.su-layer,.su-nod){${SHELL_LIGHT_PALETTE}}
-${classic} body[data-ds-dark-theme] :is(.su-layer,.su-nod){${SHELL_DARK_PALETTE}}
+/* The nod follows the footer palette even when the Bot shell sheet is absent. */
+${classic} body .su-nod{${SHELL_LIGHT_PALETTE}}
+${classic} body[data-ds-dark-theme] .su-nod{${SHELL_DARK_PALETTE}}
 ${roundButtonCss(`${classic} body .su-nod.bt-round`)}
 /* The nod is one of the bar's own round buttons (.bt-round), seated in the bottom row like the
    other footer entries, never a floating pill of its own: same 36px circle, same --bt-* colours. */
 .su-nod{position:relative}
 .su-nod .su-dot{position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:var(--bt-accent);box-shadow:0 0 0 2px var(--bt-main)}
-.su-layer{position:fixed;inset:0;z-index:80;display:flex;background:var(--bt-main);animation:su-veil .18s ease-out;font-family:var(--bt-font,system-ui)}
-.su-modal{width:100%;height:100%;display:flex;flex-direction:column;background:var(--bt-main);color:var(--bt-ink);animation:su-pop .22s cubic-bezier(.34,1.3,.64,1)}
-.su-head{display:flex;align-items:flex-start;gap:12px;padding:20px max(24px,calc((100vw - 760px)/2)) 0}
-.su-head h2{margin:0;font-size:17px;line-height:24px;font-weight:600}
-.su-close{margin-left:auto;border:0;background:transparent;color:var(--bt-ink-2);font:500 13px/18px var(--bt-font,system-ui);cursor:pointer;padding:2px 4px;border-radius:8px}
-.su-close:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.su-body{flex:1;overflow:auto;padding:18px max(24px,calc((100vw - 760px)/2)) 24px;display:flex;flex-direction:column;gap:14px}
-.su-body.su-fill{justify-content:safe center}
-.su-body.su-center{align-items:center;text-align:center}
-.su-line{margin:0;font-size:14px;line-height:21px;color:var(--bt-ink)}
-.su-versions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--bt-ink-2)}
-.su-version{padding:3px 8px;border-radius:8px;background:var(--bt-tag-bg);font-variant-numeric:tabular-nums;color:var(--bt-ink)}
-.su-changes{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:21px}
-.su-steps{display:flex;flex-direction:column;gap:2px}
-.su-step{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;font-size:14px;line-height:20px;color:var(--bt-ink-2)}
-.su-step[data-state=active]{background:var(--bt-accent-soft);color:var(--bt-ink)}
-.su-step[data-state=active] .su-mark{border-color:var(--bt-accent);background:var(--bt-accent-soft);color:var(--bt-accent)}
-.su-step[data-state=done]{color:var(--bt-ink)}
-.su-mark{width:20px;height:20px;flex:none;border-radius:50%;border:1.5px solid var(--bt-line-2);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700}
-.su-step[data-state=done] .su-mark{border-color:transparent;background:var(--bt-accent);color:var(--bt-accent-ink)}
-.su-note{margin:0;font-size:12px;line-height:18px;color:var(--bt-ink-2)}
-.su-caution{margin:0;padding:9px 11px;border-radius:10px;background:var(--bt-accent-soft);color:var(--bt-ink);font:500 13px/20px var(--bt-font,system-ui)}
-.su-foot{display:flex;gap:10px;align-items:center;padding:14px max(24px,calc((100vw - 760px)/2)) 18px;border-top:.5px solid var(--bt-line);background:var(--bt-main)}
+/* The document owns this sheet through shell teardown. Use docs/brand tokens here. */
+@font-face{font-family:"Fredoka";font-style:normal;font-weight:300 700;font-display:swap;size-adjust:105%;src:url("${fredokaLatin}") format("woff2")}
+@font-face{font-family:"DM Sans";font-style:normal;font-weight:100 1000;font-display:swap;src:url("${dmSansLatin}") format("woff2")}
+.su-layer{
+  color-scheme:light;
+  --bt-main:#f6eee2;--bt-ink:#3c3049;--muted:rgba(60,48,73,.72);--bt-accent:#007087;
+  --st-paper:#fffdf9;--st-raised:#fbf6ee;--st-sunk:#efe5d6;--st-ring:#a73d83;
+  --st-line:rgba(60,48,73,.13);--st-line-2:rgba(60,48,73,.24);--bt-hover:rgba(60,48,73,.06);--bt-active:rgba(60,48,73,.1);
+  --st-ok:#047960;--st-bad:#90040a;--st-warn:#945e06;--st-work:#00859d;
+  --st-clay:inset 2px 2px 3px rgba(255,255,255,.6),inset -2px -3px 5px rgba(91,59,34,.16),0 2px 0 rgba(91,59,34,.15),0 10px 22px -8px rgba(111,81,53,.36);
+  --st-hollow:inset 1px 2px 4px rgba(91,59,34,.12);
+  --shadow-window:0 1px 0 rgba(91,59,34,.06),0 30px 70px -28px rgba(60,48,73,.45);
+  --st-stage:linear-gradient(170deg,#d3eff4 0%,#e4dcf5 55%,#f7d9ea 100%);
+  --radius:28px;--st-r-menu:14px;--st-r-seg:9px;
+  --font-body:"DM Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --font-head:Fredoka,var(--font-body);
+  --weight-title:536;--weight-strong:469;--weight-label:402;
+  position:fixed;inset:0;z-index:80;isolation:isolate;display:flex;align-items:center;justify-content:center;
+  padding:clamp(12px,4vh,48px) clamp(16px,4vw,28px);background:var(--bt-main);color:var(--bt-ink);
+  font:400 15px/1.5 var(--font-body);animation:su-veil .18s ease-out
+}
+body[data-ds-dark-theme] .su-layer{
+  color-scheme:dark;
+  --bt-main:#1e1923;--bt-ink:#f3e9dd;--muted:rgba(243,233,221,.72);--bt-accent:#7fd8ea;
+  --st-paper:#2b2431;--st-raised:#262029;--st-sunk:#18141c;--st-ring:#f2a6dc;
+  --st-line:rgba(243,233,221,.12);--st-line-2:rgba(243,233,221,.22);--bt-hover:rgba(255,240,225,.07);--bt-active:rgba(255,240,225,.12);
+  --st-ok:#91f1be;--st-bad:#e8695f;--st-warn:#f4cc7e;--st-work:#3faec2;
+  --st-clay:inset 2px 2px 3px rgba(255,255,255,.25),inset -2px -3px 5px rgba(0,0,0,.35),0 2px 0 rgba(0,0,0,.35),0 10px 22px -8px rgba(0,0,0,.6);
+  --st-hollow:inset 1px 2px 4px rgba(0,0,0,.35);
+  --shadow-window:0 1px 0 rgba(0,0,0,.4),0 30px 70px -24px rgba(0,0,0,.75);
+  --st-stage:linear-gradient(170deg,#173840 0%,#2a2440 55%,#3d2234 100%)
+}
+.su-layer,.su-layer *{box-sizing:border-box}
+.su-layer::before{
+  content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:var(--st-stage);opacity:.72;
+  mask-image:radial-gradient(ellipse min(720px,104vw) min(670px,92vh) at 50% 9%,var(--bt-ink) 4%,transparent 100%)
+}
+.su-modal{
+  --su-padding:clamp(18px,4vw,36px);
+  display:flex;flex-direction:column;width:100%;max-width:660px;max-height:100%;min-width:0;
+  background:var(--st-paper);border:1px solid var(--st-line);border-radius:var(--radius);box-shadow:var(--shadow-window);
+  overflow-wrap:anywhere;animation:su-pop .22s cubic-bezier(.34,1.3,.64,1)
+}
+.su-head{flex:none;padding:var(--su-padding) var(--su-padding) 0}
+.su-brand{display:flex;align-items:center;flex-wrap:wrap;gap:18px 22px;margin-bottom:16px}
+.su-lockup{display:block;width:calc(36px * ${LOCKUP_RATIO});max-width:100%;height:auto;aspect-ratio:${LOCKUP_RATIO};object-fit:contain}
+.su-lockup-cream,body[data-ds-dark-theme] .su-lockup-ink{display:none}
+body[data-ds-dark-theme] .su-lockup-cream{display:block}
+.su-head h2{margin:0;font:var(--weight-title) clamp(26px,5vw,34px)/1.12 var(--font-head);letter-spacing:-.016em;text-wrap:balance}
+.su-body{display:flex;flex-direction:column;gap:14px;min-height:0;overflow:auto;padding:16px var(--su-padding) var(--su-padding)}
+.su-body > *{flex:none}
+.su-modal p{margin:0}
+.su-modal h3{margin:0;font:var(--weight-strong) 18px/1.25 var(--font-head);letter-spacing:-.01em}
+.su-note,.su-facts{color:var(--muted);font-size:14px}
+.su-versions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;color:var(--muted)}
+.su-version{padding:5px 10px;border-radius:999px;background:var(--st-sunk);color:var(--bt-ink);font:var(--weight-label) 14px/1.3 var(--font-head);font-variant-numeric:tabular-nums}
+.su-run-versions{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;align-items:center;gap:8px;color:var(--muted)}
+.su-run-versions[data-transition]{grid-template-columns:minmax(0,1.5fr) auto minmax(0,1fr)}
+.su-run-versions .su-version{padding:6px 12px;border-radius:var(--st-r-seg)}
+@media (max-width:440px){.su-run-versions[data-transition]{grid-template-columns:minmax(0,1fr);gap:6px}}
+.su-changes{margin:0;padding-inline-start:20px;display:grid;gap:6px;font-size:14px}
+.su-steps{display:grid;gap:3px;margin:0;padding:4px;list-style:none;border:1px solid var(--st-line);border-radius:var(--st-r-menu);background:var(--st-raised)}
+.su-step{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:var(--st-r-seg);color:var(--muted);font:var(--weight-label) 16px/1.25 var(--font-head)}
+.su-step[data-state=active]{background:var(--st-sunk);box-shadow:var(--st-hollow)}
+.su-step:is([data-state=active],[data-state=done]){color:var(--bt-ink)}
+.su-mark,.su-badge{display:grid;place-items:center;flex:none;border-radius:50%;line-height:1}
+.su-mark{width:24px;height:24px;border:1px solid var(--st-line-2);font-size:13px}
+.su-step[data-state=done] .su-mark{border-color:transparent;background:var(--st-ok);color:var(--st-paper)}
+.su-step[data-state=active] .su-mark{border-color:transparent;background:var(--st-work);color:var(--st-paper);font-size:24px;animation:su-mark .22s ease-out}
+.su-caution{padding:10px 12px;border:1px solid var(--st-line);border-radius:var(--st-r-seg);background:var(--st-raised);font-size:14px}
+.su-foot{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:10px;padding:12px var(--su-padding);border-top:1px solid var(--st-line);border-radius:0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);background:var(--st-raised)}
 .su-foot:empty{display:none}
-.su-primary{border:0;border-radius:10px;padding:10px 16px;background:var(--bt-accent);color:var(--bt-accent-ink);font:600 14px/18px var(--bt-font,system-ui);cursor:pointer}
-.su-primary:hover{filter:brightness(1.05)}
-.su-ghost{border:.5px solid var(--bt-line-2);border-radius:10px;padding:9px 14px;background:transparent;color:var(--bt-ink);font:500 14px/18px var(--bt-font,system-ui);cursor:pointer}
-.su-ghost:hover{background:var(--bt-hover)}
-.su-result{display:flex;flex-direction:column;align-items:center;gap:10px;padding:8vh 0 4px;text-align:center}
-.su-result .su-badge{width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:20px;color:var(--bt-accent-ink);background:var(--bt-accent)}
-.su-result[data-kind=rollback] .su-badge{background:var(--bt-danger)}
-.su-result h3{margin:0;font-size:16px;line-height:22px;font-weight:600}
-.su-result p{margin:0;max-width:52ch;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
+.su-layer :is(.su-close,.su-primary,.su-ghost,.su-guide){
+  display:inline-flex;align-items:center;justify-content:center;min-height:44px;max-width:100%;padding:8px 14px;
+  border:1px solid var(--st-line-2);border-radius:999px;background:var(--st-paper);color:var(--bt-ink);
+  font:var(--weight-strong) 15px/1.3 var(--font-head);text-align:center;cursor:pointer;transition:transform .15s ease
+}
+.su-close{margin-inline-start:auto}
+.su-layer .su-guide{justify-self:start;align-self:start;color:var(--bt-accent);text-decoration:underline;text-underline-offset:.16em}
+.su-layer .su-primary{border-color:var(--bt-ink);background:var(--bt-ink);color:var(--bt-main);box-shadow:var(--st-clay);text-decoration:none}
+.su-layer :is(.su-close,.su-ghost,.su-guide:not(.su-primary)):hover{background:var(--bt-hover)}
+.su-layer :is(.su-close,.su-ghost,.su-guide:not(.su-primary)):active{background:var(--bt-active)}
+.su-layer :is(button:not(:disabled),a):active{transform:translateY(1px);box-shadow:var(--st-hollow)}
+.su-layer :is(button,a):focus-visible{outline:3px solid var(--st-ring);outline-offset:3px}
+.su-primary:disabled{opacity:.6;cursor:default}
+.su-result,.su-facts{display:grid;gap:12px}
+.su-facts{gap:8px;padding:12px 14px;border:1px solid var(--st-line);border-radius:var(--st-r-menu);background:var(--st-raised)}
+.su-status{
+  display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--status-ink) 22%,var(--st-line));
+  border-radius:var(--st-r-menu);background:color-mix(in srgb,var(--status-ink) 6%,var(--st-paper))
+}
+.su-status[data-kind=success]{--status-ink:var(--st-ok)}
+.su-status[data-kind=warning]{--status-ink:var(--st-warn)}
+.su-status[data-kind=error]{--status-ink:var(--st-bad)}
+.su-badge{width:26px;height:26px;background:var(--status-ink);color:var(--st-paper);font-size:18px}
+.su-status h3{min-height:26px;align-content:center}
+.su-status p{margin-top:4px;font-size:14px}
 @keyframes su-veil{from{opacity:0}to{opacity:1}}
 @keyframes su-pop{from{opacity:0;transform:translateY(10px) scale(.99)}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion:reduce){.su-modal,.su-layer{animation:none}}
+@keyframes su-mark{from{transform:scale(.85)}to{transform:none}}
+@media (max-width:360px){.su-step{padding:5px 8px;font-size:15px}}
+@media (prefers-reduced-motion:reduce){
+  .su-modal,.su-layer,.su-step[data-state=active] .su-mark{animation:none}
+  .su-layer .su-modal :is(button,a){transition:none}
+  .su-layer :is(button:not(:disabled),a):active{transform:none}
+}
 `;
 var STEPS = [
   ["checking", "Checking the signed release"],
@@ -54204,17 +54274,35 @@ function announcement(body, check, rollback, el) {
   caution.setAttribute("role", "note");
   body.append(caution);
 }
+function runVersions(run3, el) {
+  if (!run3?.from && !run3?.to) return null;
+  const versions = el("div", "su-run-versions");
+  if (run3.from) {
+    const previous = run3.phase === "manualRecovery" ? t("Previous plugin version recorded for the update: {version}.", { version: run3.from }) : t("Oldest plugin version before the update: {version}.", { version: run3.from });
+    versions.append(el("span", "su-version", previous));
+  }
+  if (run3.from && run3.to) {
+    const arrow = el("span", null, "→");
+    arrow.setAttribute("aria-hidden", "true");
+    versions.dataset.transition = "";
+    versions.append(arrow);
+  }
+  if (run3.to) versions.append(el("span", "su-version", t("Update target {version}.", { version: run3.to })));
+  return versions;
+}
 function progress(body, run3, offline, connectionLost, el) {
-  body.classList.add("su-fill");
+  const versions = runVersions(run3, el);
   const confirmedStep = PHASE_STEP[run3?.phase];
   const phase = connectionLost && confirmedStep < PHASE_STEP.restarting ? PHASE_STEP.restarting : confirmedStep;
   if (run3?.phase === "rollingBack") {
-    body.append(el("p", "su-line", runMessage(run3)));
-    if (failedHealthCheck(run3.rollback?.failed)) body.append(el("p", "su-note", failedHealthCheck(run3.rollback.failed)));
+    body.append(statusCallout("warning", "↩", runMessage(run3), failedHealthCheck(run3.rollback?.failed), el));
+    if (versions) body.append(versions);
   } else {
-    const list = el("div", "su-steps");
+    if (versions) body.append(versions);
+    const list = el("ol", "su-steps");
+    list.setAttribute("role", "list");
     for (const [i, [key, label]] of STEPS.entries()) {
-      const row2 = el("div", "su-step");
+      const row2 = el("li", "su-step");
       row2.dataset.step = key;
       row2.dataset.state = i < phase ? "done" : i === phase ? "active" : "waiting";
       const mark3 = el("span", "su-mark", i < phase ? "✓" : i === phase ? "•" : String(i + 1));
@@ -54224,18 +54312,32 @@ function progress(body, run3, offline, connectionLost, el) {
       list.append(row2);
     }
     body.append(list);
-    body.append(el("p", "su-note", !run3 ? t("Waiting for the update supervisor to confirm the request.") : run3.phase === "switching" ? t("Switching versions…") : run3.phase === "health" ? t("Checking that it is healthy") : t("The previous version stays kept for the rollback.")));
+    if (!run3 || !offline) body.append(el("p", "su-detail", runMessage(run3) ?? t("Waiting for the update supervisor to confirm the request.")));
   }
-  if (offline) {
-    body.append(el("p", "su-note", t("The update status is unconfirmed.")), guideLink(el));
-  }
+  if (offline) body.append(el("p", "su-note", t("The update status is unconfirmed.")));
+  if (offline || run3?.phase === "rollingBack") body.append(guideLink(el));
 }
-function guideLink(el) {
-  const link = el("a", "su-note", t("In-app update recovery guide"));
+function guideLink(el, primary = false) {
+  const link = el("a", primary ? "su-guide su-primary" : "su-guide", t("In-app update recovery guide"));
   link.href = RECOVERY_GUIDE;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   return link;
+}
+function statusCallout(kind, symbol, label, description, el) {
+  const status = el("div", "su-status");
+  status.dataset.kind = kind;
+  const badge = el("span", "su-badge", symbol);
+  badge.setAttribute("aria-hidden", "true");
+  const copy2 = el("div");
+  copy2.append(el("h3", null, label));
+  if (description) copy2.append(el("p", null, description));
+  status.append(badge, copy2);
+  return status;
+}
+function refusalReason(reason, previousUnsupported = false) {
+  if (previousUnsupported) return t("This version of Automagik cannot roll an update back from the app; update it once by hand (docs/upgrade.md).");
+  return t("Cannot update: {reason}", { reason: selfUpdateReason(reason) });
 }
 var restoreReason = (why) => {
   switch (why) {
@@ -54304,49 +54406,45 @@ function recoveryFacts(body, run3, recovery, el) {
 }
 function verdict(body, run3, recovery, el) {
   const card = el("div", "su-result");
-  card.dataset.kind = run3.phase === "healthy" ? "success" : "rollback";
-  const badge = el("span", "su-badge", run3.phase === "healthy" ? "✓" : run3.phase === "rolledBack" ? "↩" : "!");
-  badge.setAttribute("aria-hidden", "true");
-  card.append(badge);
+  const versions = runVersions(run3, el);
+  const facts = el("div", "su-facts");
   const reason = failedHealthCheck(run3.rollback?.failed);
   switch (run3.phase) {
     case "healthy":
-      card.append(
-        el("h3", null, run3.reinstall === true ? t("Done: the same version is installed again.") : t("Done: you are on the new version.")),
-        el("p", null, runMessage(run3))
-      );
+      card.append(statusCallout(
+        "success",
+        "✓",
+        run3.reinstall === true ? t("Done: the same version is installed again.") : t("Done: you are on the new version."),
+        runMessage(run3),
+        el
+      ));
       break;
     case "rolledBack":
-      card.append(
-        el("h3", null, t("Back to the previous version")),
-        el("p", null, t("The previous plugin set passed its checks."))
-      );
-      if (run3.to) card.append(el("p", null, t("Update target {version}.", { version: run3.to })));
-      if (run3.from) card.append(el("p", null, t("Oldest plugin version before the update: {version}.", { version: run3.from })));
-      if (reason) card.append(el("p", null, reason));
-      rollbackFacts(card, run3.rollback, el);
+      card.append(statusCallout("warning", "↩", t("Back to the previous version"), t("The previous plugin set passed its checks."), el));
+      if (reason) facts.append(el("p", null, reason));
+      rollbackFacts(facts, run3.rollback, el);
       break;
     case "notUpdated":
-      card.append(el("h3", null, t("Automagik was not updated")), el("p", null, run3.detail === "previous-unsupported" ? t("This version of Automagik cannot roll an update back from the app; update it once by hand (docs/upgrade.md).") : run3.reason === "not-newer" ? t("The signed release did not offer a newer compatible plugin set.") : t("Cannot update: {reason}", { reason: selfUpdateReason(run3.reason) })));
-      if (run3.detail === "previous-unsupported") card.append(guideLink(el));
+      card.append(statusCallout("warning", "!", t("Automagik was not updated"), run3.reason === "not-newer" ? t("The signed release did not offer a newer compatible plugin set.") : refusalReason(run3.reason, run3.detail === "previous-unsupported"), el));
       break;
     case "manualRecovery": {
       const rollback = run3.rollback;
-      card.append(el("h3", null, t("Manual recovery required")), el(
-        "p",
-        null,
-        t("See the recovery guide and the supervisor’s state.json before moving any files.")
-      ));
-      if (run3.from) card.append(el("p", null, t("Previous plugin version recorded for the update: {version}.", { version: run3.from })));
+      card.append(statusCallout(
+        "error",
+        "!",
+        t("Manual recovery required"),
+        t("See the recovery guide and the supervisor’s state.json before moving any files."),
+        el
+      ), guideLink(el, true));
       if (run3.reason === "health-failed") {
-        card.append(el("p", null, t("The supervisor could not confirm a healthy running instance.")));
+        facts.append(el("p", null, t("The supervisor could not confirm a healthy running instance.")));
       } else if (run3.reason) {
-        card.append(el("p", null, t("Cannot update: {reason}", { reason: selfUpdateReason(run3.reason) })));
+        facts.append(el("p", null, t("Cannot update: {reason}", { reason: selfUpdateReason(run3.reason) })));
       }
-      if (reason) card.append(el("p", null, reason));
-      if (rollback?.previousFailed) card.append(el("p", null, t("Previous version check: {reason}", { reason: failedHealthCheck(rollback.previousFailed) })));
-      if (rollback?.step) card.append(el("p", null, t("Last rollback step: {step}.", { step: t(rollbackStep[rollback.step]) })));
-      if (rollback?.tried?.length) card.append(el("p", null, t("Rollback actions tried: {actions}.", {
+      if (reason) facts.append(el("p", null, reason));
+      if (rollback?.previousFailed) facts.append(el("p", null, t("Previous version check: {reason}", { reason: failedHealthCheck(rollback.previousFailed) })));
+      if (rollback?.step) facts.append(el("p", null, t("Last rollback step: {step}.", { step: t(rollbackStep[rollback.step]) })));
+      if (rollback?.tried?.length) facts.append(el("p", null, t("Rollback actions tried: {actions}.", {
         actions: rollback.tried.map((action) => t(rollbackAction[action])).join(", ")
       })));
       if (rollback?.location) {
@@ -54354,19 +54452,20 @@ function verdict(body, run3, recovery, el) {
           "node_modules/": rollback.location.modules,
           "pnpm-lock.yaml": rollback.location.lockfile
         })) {
-          card.append(el("p", null, t("{file}: previous — {previous}; candidate — {candidate}.", {
+          facts.append(el("p", null, t("{file}: previous — {previous}; candidate — {candidate}.", {
             file,
             previous: t(fileLocation[location2.previous]),
             candidate: t(fileLocation[location2.candidate])
           })));
         }
       }
-      if (rollback) rollbackFacts(card, rollback, el);
-      card.append(guideLink(el));
+      if (rollback) rollbackFacts(facts, rollback, el);
       break;
     }
   }
-  body.classList.add("su-fill", "su-center");
+  if (versions) card.append(versions);
+  if (facts.childElementCount) card.append(facts);
+  if (run3.phase === "rolledBack" || run3.detail === "previous-unsupported") card.append(guideLink(el));
   body.append(card);
   if (run3.phase !== "manualRecovery") recoveryFacts(body, run3, recovery, el);
 }
@@ -54428,7 +54527,15 @@ function createDocumentUpdate(doc, storage = (() => {
   const title = el("h2");
   title.id = "su-title";
   const close = makeButton("su-close", t("Close"), () => controller.close());
-  head.append(title, close);
+  const brand = el("div", "su-brand");
+  for (const tone of ["ink", "cream"]) {
+    const logo = el("img", `su-lockup su-lockup-${tone}`);
+    logo.src = LOCKUP_ART[tone];
+    logo.alt = "Automagik";
+    brand.append(logo);
+  }
+  brand.append(close);
+  head.append(brand, title);
   const body = el("div", "su-body");
   body.setAttribute("aria-live", "polite");
   const foot = el("div", "su-foot");
@@ -54485,7 +54592,6 @@ function createDocumentUpdate(doc, storage = (() => {
     const scroll = body.scrollTop;
     title.textContent = screen === "progress" ? t("Updating Automagik") : t("Update Automagik");
     close.textContent = t("Close");
-    body.className = "su-body";
     body.replaceChildren();
     foot.replaceChildren();
     if (screen === "offer") {
@@ -54502,7 +54608,9 @@ function createDocumentUpdate(doc, storage = (() => {
         foot.append(makeButton("su-ghost", t("See the announcement again"), () => controller.open()));
       }
     } else {
-      body.append(el("p", "su-line", refused2 === "unconfirmed" ? t("The supervisor has not confirmed the update request.") : t("Cannot update: {reason}", { reason: selfUpdateReason(refused2) })));
+      const previousUnsupported = refused2 === "previous-unsupported";
+      body.append(refused2 === "unconfirmed" ? statusCallout("warning", "!", t("The update status is unconfirmed."), t("The supervisor has not confirmed the update request."), el) : statusCallout("warning", "!", t("Automagik was not updated"), refusalReason(refused2, previousUnsupported), el));
+      if (previousUnsupported) body.append(guideLink(el));
     }
     placeLayer();
     body.scrollTop = scroll;

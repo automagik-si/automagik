@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { mkdir, readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -7,6 +8,7 @@ import { runInContext } from 'node:vm'
 import { build } from 'esbuild'
 import { armUpdateReopen, endUpdateReopen, rememberOpen, takeReopen } from '../src/client/reopen.js'
 import { createSource } from '../src/client/sources.js'
+import { browserGuard } from './browser-guard.js'
 
 const requireHarness = createRequire(join(process.env.DSH_HARNESS, 'package.json'))
 const { JSDOM } = requireHarness('jsdom')
@@ -15,6 +17,7 @@ const { outputFiles } = await build({
     contents: `
       export * from './src/client/self-update.js'
       export { AboutPage, SelfUpdateRecoveryDetail } from './src/client/about.js'
+      export { installLocale } from './src/client/i18n.js'
       export { updatePopoverPlacement } from './src/client/sidebar.js'
     `,
     resolveDir: new URL('..', import.meta.url).pathname,
@@ -39,6 +42,27 @@ const live = (phase, rest = {}) => ({
   run: { runId: 'new-run-id', requestId: 'new-request', from: '3.161.0', to: '3.162.0', phase, reason: null,
     startedAt: new Date(Date.now() - 1000).toISOString(), updatedAt: new Date().toISOString(), ...rest },
 })
+const rollbackDetails = {
+  failed: 'page', trialFrom: '2026-11-20T12:00:00.000Z', trialTo: '2026-11-20T12:00:05.000Z',
+  data: { restored: true, trialKept: true },
+}
+const manualDetails = {
+  ...rollbackDetails,
+  previousFailed: 'port', step: 'health', tried: ['rename-back', 'data-restore', 'restart', 'health'],
+  location: { modules: { previous: 'live', candidate: 'staging' }, lockfile: { previous: 'kept', candidate: 'missing' } },
+  data: { restored: true },
+}
+const guideUrl = 'https://github.com/automagik-si/automagik/blob/dev/docs/upgrade.md#in-app-updates-the-supervisor'
+function assertOneGuide(modal) {
+  const links = [...modal.querySelectorAll('a')]
+  assert.equal(links.length, 1)
+  const [guide] = links
+  assert.equal(guide.textContent, 'In-app update recovery guide')
+  assert.equal(guide.href, guideUrl)
+  assert.equal(guide.target, '_blank')
+  assert.equal(guide.rel, 'noopener noreferrer')
+  return guide
+}
 const btn = (document, text) => [...document.querySelectorAll('button')].find(button => button.textContent === text)
 const assertOneClose = modal => {
   const closes = [...modal.querySelectorAll('button')].filter(button => button.textContent === 'Close')
@@ -138,6 +162,8 @@ test('the offer names the verified changes, starts once and follows observed pha
   assert.equal(p.start.mock.callCount(), 1)
   assert.equal(p.start.mock.calls[0].arguments.length, 0)
   assert.equal(p.step(), undefined)
+  assert.equal(p.modal().querySelectorAll('ol.su-steps > li.su-step').length, 5)
+  assert.equal(p.modal().querySelectorAll('[aria-current=step]').length, 0)
 
   await p.set(live('healthy', { runId: 'old-run-id', requestId: 'old-request' }))
   assert.match(p.modal().textContent, /Waiting for/)
@@ -147,6 +173,9 @@ test('the offer names the verified changes, starts once and follows observed pha
   ]) {
     await p.set(live(phase))
     assert.equal(p.step(), step)
+    assert.equal(p.modal().querySelectorAll('ol.su-steps > li[aria-current=step]').length, 1)
+    if (phase === 'switching') assert.match(p.modal().querySelector('.su-detail').textContent, /switching versions/)
+    if (phase === 'health') assert.match(p.modal().querySelector('.su-detail').textContent, /checking that the new version answers/)
   }
   const healthy = { ...live('healthy'), current: { live: { version: '3.162.0' } }, check: { ...offer().check, newer: false } }
   await p.set(healthy)
@@ -174,35 +203,46 @@ test('the offer names the verified changes, starts once and follows observed pha
 })
 
 test('closing progress keeps it closed until a real rollback verdict', async t => {
-  const details = {
-    failed: 'page', trialFrom: '2026-11-20T12:00:00.000Z', trialTo: '2026-11-20T12:00:05.000Z',
-    data: { restored: true, trialKept: true },
-  }
   const p = page(t, live('health'))
   await tick()
   p.escape()
-  await p.set(live('rollingBack', { rollback: details }))
+  await p.set(live('rollingBack', { rollback: rollbackDetails }))
   assert.equal(p.modal(), null)
   assert.equal(p.nod().title, 'Updating Automagik')
   p.nod().click()
   assert.match(p.modal().textContent, /going back to the previous version/)
   assert.match(p.modal().textContent, /web page or its scripts did not load/)
-  await p.set(live('rolledBack', { rollback: details }))
+  assert.equal(p.modal().querySelector('.su-status').dataset.kind, 'warning')
+  assert.equal(p.modal().querySelector('.su-result'), null)
+  assertOneGuide(p.modal())
+  await p.connect('disconnected')
+  assert.match(p.modal().textContent, /status is unconfirmed/)
+  assert.match(p.modal().textContent, /going back to the previous version/)
+  assertOneGuide(p.modal())
+  const modal = p.modal()
+  await p.set(live('rolledBack', { rollback: rollbackDetails }))
+  await p.connect('connected')
+  assert.equal(p.modal(), modal)
+  assert.equal(p.modal().querySelector('.su-result .su-badge').textContent, '↩')
   assert.match(p.modal().textContent, /previous plugin set passed/)
   assertOneClose(p.modal())
   assert.match(p.modal().textContent, /snapshot was restored/)
   assert.match(p.modal().textContent, /A copy of the trial team data was kept/)
   assert.match(p.modal().textContent, /team change between .* may have been replaced/)
+  assertOneGuide(p.modal())
+  assert.deepEqual([...p.modal().querySelectorAll('.su-result .su-version')].map(node => node.textContent), [
+    'Oldest plugin version before the update: 3.161.0.', 'Update target 3.162.0.',
+  ])
   assert.equal(btn(p.document, 'See the announcement again'), undefined)
-  await p.set(live('rolledBack', { rollback: { ...details, data: { restored: true, trialKept: false } } }))
+  await p.set(live('rolledBack', { rollback: { ...rollbackDetails, data: { restored: true, trialKept: false } } }))
   assert.match(p.modal().textContent, /No copy of the trial team data was kept/)
-  await p.set(live('rolledBack', { rollback: { ...details, data: { restored: true } } }))
+  await p.set(live('rolledBack', { rollback: { ...rollbackDetails, data: { restored: true } } }))
   assert.match(p.modal().textContent, /did not record whether a copy of the trial team data was kept/)
-  await p.set(live('rolledBack', { rollback: { ...details, data: { restored: false, why: 'same-format' } } }))
+  await p.set(live('rolledBack', { rollback: { ...rollbackDetails, data: { restored: false, why: 'same-format' } } }))
   assert.match(p.modal().textContent, /snapshot was skipped.*previous version can read the team data format/)
-  await p.set(live('rolledBack', { rollback: { ...details, data: null } }))
+  await p.set(live('rolledBack', { rollback: { ...rollbackDetails, data: null } }))
   assert.match(p.modal().textContent, /no team snapshot outcome/)
-  await p.set({ ...offer(), run: live('rolledBack', { rollback: details }).run })
+  await p.set({ ...offer(), run: live('rolledBack', { rollback: rollbackDetails }).run })
   btn(p.document, 'See the announcement again').click()
   assert.match(p.modal().textContent, /What changes/)
   assert.equal(p.start.mock.callCount(), 0)
@@ -213,14 +253,14 @@ test('a terminal first read distinguishes ordinary refusal, the one-time upgrade
   await tick()
   assert.match(p.modal().textContent, /was not updated.*could not be installed beside/)
   assertOneClose(p.modal())
+  assert.equal(p.modal().querySelector('.su-status').dataset.kind, 'warning')
+  assert.equal(p.modal().querySelector('.su-guide'), null)
   await p.set(live('notUpdated', { runId: 'unsupported', reason: 'profile-invalid', detail: 'previous-unsupported' }))
   assert.match(p.modal().textContent, /update it once by hand/)
+  assertOneGuide(p.modal())
   await p.set(live('manualRecovery', {
     runId: 'manual-run', reason: 'rollback-failed',
-    rollback: {
-      failed: 'plugins', previousFailed: 'port', step: 'health', tried: ['rename-back', 'restart', 'health'],
-      location: { modules: { previous: 'live', candidate: 'staging' }, lockfile: { previous: 'kept', candidate: 'missing' } },
-    },
+    rollback: { ...manualDetails, failed: 'plugins' },
   }))
   assert.match(p.modal().textContent, /Manual recovery required/)
   assertOneClose(p.modal())
@@ -228,11 +268,19 @@ test('a terminal first read distinguishes ordinary refusal, the one-time upgrade
   assert.match(p.modal().textContent, /Last rollback step: Check health/)
   assert.match(p.modal().textContent, /pnpm-lock.yaml: previous — Kept version; candidate — Missing/)
   assert.match(p.modal().querySelector('a').href, /docs\/upgrade.md#in-app-updates/)
+  assert.match(p.modal().querySelector('.su-status').textContent, /state\.json/)
+  assert.equal(p.modal().querySelector('.su-status').dataset.kind, 'error')
+  assert.ok(assertOneGuide(p.modal()).classList.contains('su-primary'))
+  assert.match(p.modal().querySelector('.su-facts').textContent, /The expected plugins.*Rollback actions tried:.*The supervisor did not record whether/)
+  assert.deepEqual([...p.modal().querySelectorAll('.su-result .su-version')].map(node => node.textContent), [
+    'Previous plugin version recorded for the update: 3.161.0.', 'Update target 3.162.0.',
+  ])
   await p.set(live('manualRecovery', { runId: 'manual-without-rollback', reason: 'health-failed' }))
   assert.match(p.modal().textContent, /Manual recovery required/)
   assert.match(p.modal().textContent, /The supervisor could not confirm a healthy running instance\./)
   assert.doesNotMatch(p.modal().textContent, /the new version did not answer/)
   assert.doesNotMatch(p.modal().textContent, /Rollback actions tried/)
+  assertOneGuide(p.modal())
 })
 
 test('notUpdated with an all-equal signed release does not claim a downgrade', async t => {
@@ -240,6 +288,57 @@ test('notUpdated with an all-equal signed release does not claim a downgrade', a
   await tick()
   assert.match(p.modal().textContent, /The signed release did not offer a newer compatible plugin set\./)
   assert.doesNotMatch(p.modal().textContent, /downgrade/)
+})
+
+test('the version strip keeps each complete label, including when one version is unknown', async t => {
+  const p = page(t, live('checking'))
+  await tick()
+  for (const [from, to, expected] of [
+    ['3.161.0', '3.162.0', ['Oldest plugin version before the update: 3.161.0.', '→', 'Update target 3.162.0.']],
+    [null, '3.162.0', ['Update target 3.162.0.']],
+    ['3.161.0', null, ['Oldest plugin version before the update: 3.161.0.']],
+    [null, null, []],
+  ]) {
+    await p.set(live('checking', { from, to }))
+    const strip = p.modal().querySelector('.su-run-versions')
+    if (expected.length) assert.deepEqual([...strip.children].map(node => node.textContent), expected)
+    else assert.equal(strip, null)
+  }
+  await p.set(live('healthy', { from: '3.162.0', to: '3.162.0', reinstall: true }))
+  assert.match(p.modal().querySelector('.su-status[data-kind=success]').textContent, /the same version is installed again.*Reinstalled Automagik 3\.162\.0/)
+  assert.equal(p.modal().querySelectorAll('.su-run-versions .su-version').length, 2)
+})
+
+test('the shared dialog names itself, traps focus and presents the immediate refusal in place', async t => {
+  const p = page(t, offer(), { startUpdate: async () => ({ started: false, reason: 'team-home-custom' }) })
+  await tick()
+  p.nod().focus()
+  p.nod().click()
+  const modal = p.modal()
+  const close = modal.querySelector('.su-head .su-close')
+  const last = btn(p.document, 'Not now')
+  const tab = shiftKey => p.document.dispatchEvent(new p.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true }))
+  assert.equal(modal.getAttribute('role'), 'dialog')
+  assert.equal(modal.getAttribute('aria-modal'), 'true')
+  assert.equal(modal.querySelector(`#${modal.getAttribute('aria-labelledby')}`).textContent, 'Update Automagik')
+  assert.equal(modal.querySelector('.su-body').getAttribute('aria-live'), 'polite')
+  assert.equal(modal.querySelector('.su-body img'), null)
+  assert.equal(p.document.activeElement, close)
+  tab(true)
+  assert.equal(p.document.activeElement, last)
+  tab(false)
+  assert.equal(p.document.activeElement, close)
+  tab(false)
+  assert.equal(p.document.activeElement, btn(p.document, 'Update now'))
+  p.document.activeElement.click()
+  await tick()
+  assert.equal(p.modal(), modal)
+  assert.match(modal.querySelector('.su-status').textContent, /Cannot update: the team is kept in a custom folder/)
+  assert.equal(modal.querySelector('.su-result'), null)
+  assert.equal(p.document.activeElement, close)
+  p.escape()
+  assert.equal(p.modal(), null)
+  assert.equal(p.document.activeElement, p.nod())
 })
 
 test('unreadable recovery notes are unconfirmed in the verdict and Settings', async t => {
@@ -305,6 +404,8 @@ for (const [phase, step, verdict, message] of [
     assert.match(rows[4].textContent, /Restarting and checking health/)
     assert.match(p.modal().textContent, /The update status is unconfirmed\./)
     assert.equal(p.modal().querySelector('.su-result'), null)
+    assert.equal(p.modal().querySelector('.su-detail'), null)
+    assertOneGuide(p.modal())
 
     await p.connect('connected')
     assert.match(p.modal().textContent, message)
@@ -753,4 +854,230 @@ test('the cloud popover stays in view from the footer, rail and a short visual v
     width: 236, height: 560, left: 15, top: 120, bottom: 260,
   })
   assert.deepEqual({ ...drawer }, { left: 23, bottom: 345, maxHeight: 87, maxWidth: 220 })
+})
+
+test('self-update Chrome renders the branded states and keeps recovery reachable', async t => {
+  if (!process.env.CHROME_BIN) { t.skip('CHROME_BIN is unset'); return }
+  const guard = await browserGuard()
+  assert.ok(!guard.skip, guard.skip)
+  const shots = process.env.SELF_UPDATE_SHOTS
+  if (shots) await mkdir(shots, { recursive: true })
+
+  const art = new URL('../../../docs/brand/logo/lockups/', import.meta.url)
+  const [ink, cream] = await Promise.all(['ink', 'cream'].map(tone =>
+    readFile(new URL('automagik-lockup-three-colours-' + tone + '-header.svg', art))))
+  const browser = await guard.chromium.launch({ executablePath: guard.executablePath, headless: true })
+  t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const errors = []
+  context.on('weberror', error => errors.push(error.error().message))
+  await context.route('**/*', route => {
+    const url = route.request().url()
+    if (url === 'https://automagik.test/') {
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><style>body{--bt-main:#fcfcfc;--st-paper:#fcfcfc;--bt-ink:#141414}</style><div class="lb-foot"><button>Account</button></div>',
+      })
+    }
+    if (url.split('#')[0] === guideUrl.split('#')[0]) return route.fulfill({ body: 'Recovery guide fixture' })
+    return route.abort()
+  })
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5000)
+  const mount = async (initial, dictionary) => {
+    await tab.goto('https://automagik.test/')
+    await tab.evaluate(() => {
+      window.module = { exports: {} }
+      window.exports = window.module.exports
+      const react = { Component: class {}, createContext: value => ({ value }), createElement() {} }
+      window.require = name => name === 'react' ? react : {}
+      document.querySelector('.lb-foot button').focus()
+    })
+    await tab.addScriptTag({ content: outputFiles[0].text })
+    await tab.evaluate(({ initial, dictionary }) => {
+      const { installSelfUpdate, installLocale } = window.module.exports
+      if (dictionary) installLocale({
+        register: () => () => {},
+        getLocale: () => ({ active: 'pt-BR' }),
+        bind: () => (key, values) => (dictionary[key] ?? key).replace(/\{(\w+)\}/g, (match, name) => values?.[name] ?? match),
+      })
+      let status = initial
+      let connection = 'connected'
+      let connectionChanged
+      const control = installSelfUpdate({
+        readStatus: async () => status,
+        startUpdate: async () => ({ started: false, reason: 'team-home-custom' }),
+        connection: {
+          getSnapshot: () => connection,
+          subscribe(callback) { connectionChanged = callback; return () => {} },
+        },
+      })
+      window.updateFixture = {
+        setStatus(next) { status = next; return control.refresh({ force: true }) },
+        setConnection(next) { connection = next; connectionChanged() },
+      }
+    }, { initial, dictionary })
+  }
+  const setStatus = status => tab.evaluate(status => window.updateFixture.setStatus(status), status)
+  const setConnection = state => tab.evaluate(state => window.updateFixture.setConnection(state), state)
+  const modal = tab.locator('.su-modal')
+  const body = tab.locator('.su-body')
+  const close = tab.locator('.su-close')
+  const guide = tab.getByRole('link', { name: 'In-app update recovery guide' })
+  const theme = async dark => {
+    await tab.emulateMedia({ colorScheme: dark ? 'light' : 'dark', reducedMotion: 'reduce' })
+    await tab.evaluate(dark => document.body.toggleAttribute('data-ds-dark-theme', dark), dark)
+  }
+  const inspect = async dark => {
+    const logo = tab.getByRole('img', { name: 'Automagik', exact: true })
+    assert.equal(await logo.count(), 1)
+    const artwork = await logo.evaluate(async img => {
+      await img.decode()
+      await document.fonts.ready
+      return { src: img.src, width: img.width, height: img.height }
+    })
+    assert.match(artwork.src, /^data:image\/svg\+xml;base64,/)
+    assert.deepEqual(Buffer.from(artwork.src.split(',')[1], 'base64'), dark ? cream : ink)
+    assert.equal(artwork.height, 36)
+    assert.equal(artwork.width, Math.round(36 * 1632.34 / 264))
+    const measured = await modal.evaluate(box => {
+      const layer = box.parentElement
+      const { x, y, width, height } = box.getBoundingClientRect()
+      const paint = getComputedStyle(box)
+      const ground = getComputedStyle(layer)
+      const wash = getComputedStyle(layer, '::before')
+      const scroller = box.querySelector('.su-body')
+      return {
+        xGap: Math.abs((innerWidth - width) / 2 - x),
+        yGap: Math.abs((innerHeight - height) / 2 - y),
+        fits: y >= 0 && y + height <= innerHeight && width <= 660,
+        overflow: [document.documentElement, layer, box, scroller].map(node => node.scrollWidth - node.clientWidth),
+        paper: paint.backgroundColor, ink: paint.color, page: ground.backgroundColor, scheme: ground.colorScheme,
+        wash: [wash.zIndex, wash.pointerEvents, wash.maskImage !== 'none'],
+      }
+    })
+    assert.ok(measured.fits)
+    assert.ok(measured.xGap < 1 && measured.yGap < 1)
+    assert.deepEqual(measured.overflow, [0, 0, 0, 0])
+    assert.deepEqual(measured.wash, ['-1', 'none', true])
+    assert.equal(measured.paper, dark ? 'rgb(43, 36, 49)' : 'rgb(255, 253, 249)')
+    assert.equal(measured.ink, dark ? 'rgb(243, 233, 221)' : 'rgb(60, 48, 73)')
+    assert.equal(measured.page, dark ? 'rgb(30, 25, 35)' : 'rgb(246, 238, 226)')
+    assert.equal(measured.scheme, dark ? 'dark' : 'light')
+  }
+  const capture = async name => {
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await tab.setViewportSize({ width, height })
+      for (const dark of [false, true]) {
+        await theme(dark)
+        await inspect(dark)
+        if (shots) await tab.screenshot({ path: join(shots, [name, width, dark ? 'dark' : 'light'].join('-') + '.png') })
+      }
+    }
+  }
+
+  await mount(live('switching'))
+  await tab.getByRole('dialog', { name: 'Updating Automagik' }).waitFor()
+  const dialogNode = await modal.elementHandle()
+  const mark = tab.locator('.su-step[aria-current=step] .su-mark')
+  const animation = node => node.evaluate(el => getComputedStyle(el).animationName)
+  assert.equal(await animation(modal), 'su-pop')
+  assert.equal(await animation(mark), 'su-mark')
+  await theme(false)
+  assert.equal(await animation(tab.locator('.su-layer')), 'none')
+  assert.equal(await animation(modal), 'none')
+  assert.equal(await animation(mark), 'none')
+  assert.equal(await close.evaluate(el => getComputedStyle(el).transitionDuration), '0s')
+  const fonts = await tab.evaluate(async () => {
+    const faces = await Promise.all(['536 34px Fredoka', '469 18px Fredoka', '402 16px Fredoka', '400 14px "DM Sans"']
+      .map(font => document.fonts.load(font)))
+    return faces.map(entries => entries.map(face => face.status))
+  })
+  assert.deepEqual(fonts, [['loaded'], ['loaded'], ['loaded'], ['loaded']])
+  assert.equal(await modal.locator('h2').evaluate(el => getComputedStyle(el).fontWeight), '536')
+  assert.equal(await close.evaluate(el => getComputedStyle(el).fontWeight), '469')
+  assert.equal(await tab.locator('.su-step').first().evaluate(el => getComputedStyle(el).fontWeight), '402')
+  assert.equal(await tab.locator('.su-detail').evaluate(el => getComputedStyle(el).fontWeight), '400')
+  await capture('progress')
+  await tab.setViewportSize({ width: 320, height: 568 })
+  await inspect(true)
+  assert.ok(await close.evaluate(el => el.getBoundingClientRect().top - el.previousElementSibling.getBoundingClientRect().bottom >= 18))
+  if (shots) await tab.screenshot({ path: join(shots, 'progress-320-dark.png') })
+
+  await setConnection('disconnected')
+  await tab.getByText('The update status is unconfirmed.').waitFor()
+  assert.equal(await tab.locator('.su-step[aria-current=step]').getAttribute('data-step'), 'restarting')
+  await capture('offline')
+
+  await setStatus(live('rollingBack', { rollback: rollbackDetails }))
+  await setConnection('connected')
+  await tab.getByRole('heading', { name: /going back to the previous version/ }).waitFor()
+  assert.equal(await guide.count(), 1)
+  await capture('rolling-back')
+
+  await setStatus(live('rolledBack', { rollback: rollbackDetails }))
+  await tab.getByRole('heading', { name: 'Back to the previous version' }).waitFor()
+  assert.equal(await guide.count(), 1)
+  await capture('rolled-back')
+
+  const manual = live('manualRecovery', { runId: 'manual-chrome', reason: 'rollback-failed', rollback: manualDetails })
+  await setStatus(manual)
+  await tab.getByRole('heading', { name: 'Manual recovery required' }).waitFor()
+  assert.equal(await modal.evaluate((box, initial) => box === initial, dialogNode), true)
+  await capture('manual-recovery')
+  assert.equal(await guide.getAttribute('href'), guideUrl)
+  assert.equal(await guide.getAttribute('target'), '_blank')
+  assert.equal(await guide.getAttribute('rel'), 'noopener noreferrer')
+  assert.equal(await guide.evaluate(el => el.getBoundingClientRect().height >= 44), true)
+  assert.equal(await close.evaluate(el => document.activeElement === el && el.offsetHeight >= 44), true)
+  await tab.keyboard.press('Shift+Tab')
+  assert.equal(await guide.evaluate(el => document.activeElement === el), true)
+  await tab.keyboard.press('Tab')
+  assert.equal(await close.evaluate(el => document.activeElement === el), true)
+  assert.deepEqual(await close.evaluate(el => {
+    const css = getComputedStyle(el)
+    return [css.outlineWidth, css.outlineOffset, css.outlineColor]
+  }), ['3px', '3px', 'rgb(242, 166, 220)'])
+  await close.hover()
+  await tab.mouse.down()
+  assert.deepEqual(await close.evaluate(el => [el.matches(':active'), getComputedStyle(el).transform]), [true, 'none'])
+  await tab.mouse.move(0, 0)
+  await tab.mouse.up()
+  await tab.keyboard.press('Tab')
+  const [popup] = await Promise.all([tab.waitForEvent('popup'), tab.keyboard.press('Enter')])
+  await popup.waitForLoadState()
+  assert.equal(popup.url(), guideUrl)
+  assert.equal(await popup.evaluate(() => window.opener), null)
+  await popup.close()
+  await tab.keyboard.press('Escape')
+  assert.equal(await modal.count(), 0)
+  assert.equal(await tab.getByRole('button', { name: 'Account' }).evaluate(el => document.activeElement === el), true)
+
+  const dictionary = JSON.parse(await readFile(new URL('../../locale-pt-br-dsh/src/client/locales/pt-BR/omni-ui.json', import.meta.url)))
+  const portuguese = live('manualRecovery', { ...manual.run, runId: 'manual-portuguese' })
+  await tab.setViewportSize({ width: 320, height: 568 })
+  await mount(portuguese, dictionary)
+  await theme(false)
+  await tab.getByRole('dialog', { name: dictionary['Update Automagik'] }).waitFor()
+  await tab.getByRole('heading', { name: dictionary['Manual recovery required'] }).waitFor()
+  await tab.getByRole('link', { name: dictionary['In-app update recovery guide'] }).waitFor()
+  await inspect(false)
+  if (shots) await tab.screenshot({ path: join(shots, 'manual-recovery-320-pt-br-light.png') })
+  const lastFact = tab.locator('.su-facts p').last()
+  const finalMessage = 'The supervisor did not record whether a copy of the trial team data was kept.'
+  assert.equal(await lastFact.textContent(), dictionary[finalMessage])
+  const scroll = await body.evaluate(el => {
+    el.scrollTop = el.scrollHeight
+    return el.scrollTop
+  })
+  assert.ok(scroll > 0)
+  await setStatus({ ...portuguese, run: { ...portuguese.run, updatedAt: new Date().toISOString() } })
+  assert.equal(await body.evaluate(el => el.scrollTop), scroll)
+  assert.equal(await lastFact.evaluate(el => {
+    const bounds = el.getBoundingClientRect()
+    const viewport = el.closest('.su-body').getBoundingClientRect()
+    return bounds.top >= viewport.top && bounds.bottom <= viewport.bottom
+  }), true)
+  if (shots) await tab.screenshot({ path: join(shots, 'manual-recovery-320-pt-br-scrolled.png') })
+  assert.deepEqual(errors, [])
 })
