@@ -513,8 +513,6 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // Give up one wait the Bot has on a hand-off that will not come back.
     abandonWork: id => after(call('abandon-work', { id })),
     refreshModels: () => after(call('models')).catch(() => {}),
-    // One local agent's models: the first look starts its CLI, later ones read what it said.
-    agentModels: route => after(call('local-agent-models', { route })).catch(() => {}),
     efforts: ref => call('efforts', { ref }),
     speed: ref => call('speed', { ref }),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.
@@ -618,15 +616,6 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     mailRuleSet: payload => after(call('mail-rule-set', payload)),
     mailSendAnswer: (requestId, choice, extra = {}) => after(call('mail-send-answer', { requestId, choice, ...extra })),
     mailSignInCode: payload => after(call('mail-sign-in-code', payload)),
-    imAdd: payload => after(call('im-add', payload)),
-    imUpdate: (id, patch) => after(call('im-update', { id, ...patch })),
-    imRemove: id => after(call('im-remove', { id })),
-    imPair: (id, senderId, allow) => after(call('im-pair', { id, senderId, allow })),
-    imUnpair: (id, senderId) => after(call('im-unpair', { id, senderId })),
-    imChat: (id, body) => after(call('im-chat', { id, ...body })),
-    imRetry: id => after(call('im-retry', { id })),
-    imLoginStart: payload => call('im-login-start', payload),
-    imLoginWait: payload => call('im-login-wait', payload),
     skillLibrary: signal => call('skill-library', {}, signal),
     getSkill: (name, signal) => call('skill-library-get', { name }, signal),
     // The panel-scoped Check refreshes its own rows. Hand it the result before a team pull can delay delivery.

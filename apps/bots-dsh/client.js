@@ -9045,9 +9045,6 @@ function teamActions({
     abandonWork: (id) => after(call2("abandon-work", { id })),
     refreshModels: () => after(call2("models")).catch(() => {
     }),
-    // One local agent's models: the first look starts its CLI, later ones read what it said.
-    agentModels: (route) => after(call2("local-agent-models", { route })).catch(() => {
-    }),
     efforts: (ref) => call2("efforts", { ref }),
     speed: (ref) => call2("speed", { ref }),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.
@@ -9168,15 +9165,6 @@ function teamActions({
     mailRuleSet: (payload) => after(call2("mail-rule-set", payload)),
     mailSendAnswer: (requestId, choice, extra = {}) => after(call2("mail-send-answer", { requestId, choice, ...extra })),
     mailSignInCode: (payload) => after(call2("mail-sign-in-code", payload)),
-    imAdd: (payload) => after(call2("im-add", payload)),
-    imUpdate: (id, patch) => after(call2("im-update", { id, ...patch })),
-    imRemove: (id) => after(call2("im-remove", { id })),
-    imPair: (id, senderId, allow) => after(call2("im-pair", { id, senderId, allow })),
-    imUnpair: (id, senderId) => after(call2("im-unpair", { id, senderId })),
-    imChat: (id, body) => after(call2("im-chat", { id, ...body })),
-    imRetry: (id) => after(call2("im-retry", { id })),
-    imLoginStart: (payload) => call2("im-login-start", payload),
-    imLoginWait: (payload) => call2("im-login-wait", payload),
     skillLibrary: (signal) => call2("skill-library", {}, signal),
     getSkill: (name, signal) => call2("skill-library-get", { name }, signal),
     // The panel-scoped Check refreshes its own rows. Hand it the result before a team pull can delay delivery.

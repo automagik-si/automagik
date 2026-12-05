@@ -67,7 +67,7 @@ export function install(rt) {
     const people = bot.people
     if (people !== undefined && (people?.mode !== 'owners' || !Array.isArray(people.allow)
       || people.allow.length !== 0)) return 'shared'
-    if (rt.imBoundBot?.(bot.id) === true || liveShare()) return 'shared'
+    if (liveShare()) return 'shared'
   }
 
   // The one-time upgrade: a Bot that sat in the removed lock with the switch ON is turned off once,

@@ -80,16 +80,14 @@ const SHARED = { people: { mode: 'allowlist', allow: ['visitor'] } }
 
 test('(a) each removed lock: an ON Bot gets false once, with the marker, in one save', async t => {
   const cases = [
-    ['shared with people', on('x', SHARED), {}],
-    ['IM-bound', on('x'), { im: true }],
+    ['shared with people', on('x', SHARED)],
     ['omp kept ON', {
       id: 'x', model: 'acp-omp/default', nativeTools: true, nativeToolsKept: 'acp-omp', ...SHARED,
-    }, {}],
+    }],
   ]
-  for (const [label, bot, { im }] of cases) {
+  for (const [label, bot] of cases) {
     const other = on('free')
     const h = host(t, { bots: [bot, other] })
-    if (im) h.rt.imBoundBot = id => id === 'x'
     assert.equal(h.rt.nativeToolsBlock(other), undefined, label)
     assert.deepEqual(fieldsOf(bot), [false, undefined, undefined], label)
     assert.deepEqual(fieldsOf(other), [true, 'acp-claude', undefined], label)
@@ -283,10 +281,11 @@ test('(d) a throw in the check writes nothing, sets no marker, warns once and re
 
   // A throw at the second Bot of the check: the first is not written either.
   const partial = host(t, { bots: [on('first', SHARED), on('second')] })
-  partial.rt.imBoundBot = (id) => {
-    if (id === 'second') throw new Error('IM state unreadable')
-    return false
-  }
+  Object.defineProperty(partial.rt.botOf('second'), 'people', {
+    get() { throw new Error('people state unreadable') },
+    enumerable: true,
+    configurable: true,
+  })
   partial.rt.nativeToolsBlock(partial.rt.botOf('first'))
   assert.equal(partial.rt.botOf('first').nativeTools, true)
   assert.equal(partial.rt.state.nativeToolsLocksRetired, undefined)
@@ -297,18 +296,14 @@ test('(d) a throw in the check writes nothing, sets no marker, warns once and re
 test('(e) until the check runs where the team is written, the old locks stay', async t => {
   for (const options of [{ holds: false }, { loaded: false }]) {
     const h = host(t, { ...options, bots: [
-      on('im'), on('people', { people: { mode: 'allowlist', allow: [] } }),
+      on('people', { people: { mode: 'allowlist', allow: [] } }),
       { id: 'off', model: CLAUDE, ...SHARED }, on('free'),
     ] })
-    h.rt.imBoundBot = id => id === 'im'
-    assert.equal(h.rt.nativeToolsBlock(h.rt.botOf('im')), 'shared')
     assert.equal(h.rt.nativeToolsBlock(h.rt.botOf('people')), 'shared')
-    for (const id of ['im', 'people']) {
-      assert.equal(h.rt.nativeToolsFor('chat-' + id), false, id)
-      assert.equal(h.rt.nativeToolsEligible('chat-' + id), false, id)
-      assert.equal(h.rt.nativeToolsBotOn(id), false, id)
-      assert.equal(h.rt.botOf(id).nativeTools, true, id)
-    }
+    assert.equal(h.rt.nativeToolsFor('chat-people'), false)
+    assert.equal(h.rt.nativeToolsEligible('chat-people'), false)
+    assert.equal(h.rt.nativeToolsBotOn('people'), false)
+    assert.equal(h.rt.botOf('people').nativeTools, true)
     await assert.rejects(h.rt.setNativeTools('off', { nativeTools: true }),
       { message: NATIVE_TOOLS_BLOCK_TEXT.shared })
     assert.equal(h.rt.nativeToolsFor('chat-free'), true)

@@ -568,7 +568,7 @@ export function install(rt) {
         // takes its creator's: the DSH default may be a provider that has no key, and
         // then the new Bot fails on its first reply.
         const creator = rt.botOf(self)
-        const served = new Set((await rt.catalog()).filter(entry => entry.needsKey !== true && rt.isLocalAgentRef?.(entry.ref) !== true).map(entry => entry.ref))
+        const served = new Set((await rt.catalog()).filter(entry => entry.needsKey !== true).map(entry => entry.ref))
         const denyTools = args.deny_tools ?? args.denyTools
         // A new Bot that will deny acp_tool skips a fallback that runs its own tools (#2026).
         const deniesAcp = deniesAcpTool([...(Array.isArray(creator?.denyTools) ? creator.denyTools : []),
@@ -781,8 +781,7 @@ export function install(rt) {
       return models.map((entry) => {
         const levels = entry.reasoning?.efforts?.map(effort => effort.id) ?? []
         const thinking = levels.length > 0 ? `, thinking: ${levels.join(', ')}${entry.reasoning.defaultEffort === undefined ? '' : ` (default: ${entry.reasoning.defaultEffort})`}` : ''
-        const local = rt.isLocalAgentRef?.(entry.ref) === true ? `, runs on the local agent ${entry.providerName}` : ''
-        return `- ${entry.ref}${entry.name !== entry.id ? ` (${entry.name})` : ''}${local}${entry.input?.includes('image') ? ', reads images' : ''}${entry.ref === fallback ? ', default' : ''}${thinking}`
+        return `- ${entry.ref}${entry.name !== entry.id ? ` (${entry.name})` : ''}${entry.input?.includes('image') ? ', reads images' : ''}${entry.ref === fallback ? ', default' : ''}${thinking}`
       }).join('\n')
     },
   }))
@@ -1281,21 +1280,15 @@ export function install(rt) {
     const skillOnly = !owns && !relayOnly && rt.skillCalls?.workerAvailable?.(id, agent) === true
     const wanted = owns || relayOnly || skillOnly
     let held = scoped.get(id)
-    // The local-agent tools (the CLI permission bridge) join the scope only of
-    // a Bot whose route is a local agent; they are not in rt.teamTools. A Bot
-    // can move onto or off a local route after its Agent exists.
-    const self = owns ? rt.botOf(rt.selfOf(id)) : undefined
-    const localBot = rt.isLocalAgentRef?.(self?.model ?? self?.appliedModel) === true
-    // A Session that left the team, a scope of the wrong kind, a fresh Agent
-    // for one Session, or a Bot that changed between a local route and a model
-    // all start over; a wanted scope is registered again below.
+    // A Session that left the team, a scope of the wrong kind, or a fresh Agent
+    // for one Session starts over; a wanted scope is registered again below.
     if (held !== undefined && (!wanted || held.agent !== agent || held.relay !== relayOnly ||
-        (held.skill === true) !== skillOnly || (held.tools === true && held.local !== localBot))) {
+        (held.skill === true) !== skillOnly)) {
       unscope(id)
       held = undefined
     }
     if (!wanted) return
-    const definitions = [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]
+    const definitions = rt.teamTools
       .filter(def => (!relayOnly || def.name === 'group_relay') && (!skillOnly || def.name === SKILL_TOOL))
     // A live Agent can be scoped while the modules that add tools are still installing:
     // loading the plugin again walks the live Agents from the load the memory module
@@ -1358,7 +1351,6 @@ export function install(rt) {
     held.relay = relayOnly
     held.skill = skillOnly
     held.tools = true
-    held.local = localBot
     held.disposers.push(...disposers)
     held.added = new Set(registered)
     scoped.set(id, held)

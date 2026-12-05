@@ -98,8 +98,6 @@ async function switchPart({ replies, info = {}, fallback, route = {}, oldNote, r
     chatOf: () => 's1',
     sessionOfRoom: () => undefined,
     isBotSession: id => ['s1', 's2'].includes(id),
-    isLocalAgentRef: () => false,
-    isLocalAgentRoute: () => false,
     chatOwners: new Map([['s1', 'b1']]),
     groupOwners: new Map(),
     pastOwners: new Map(),

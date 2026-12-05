@@ -153,7 +153,6 @@ test('image OCR retries transient TRANSPORT failures instead of caching a 2-minu
     warn: () => {},
     catalog: async () => [{ ref: 'deepseek-account/deepseek-flash', name: 'DeepSeek-V4.1-Flash', input: ['text', 'image'] }],
     defaultRef: () => 'deepseek-account/deepseek-flash',
-    isLocalAgentRef: () => false,
     ownRequest: () => false,
     tagUsage: messages => messages,
   }
