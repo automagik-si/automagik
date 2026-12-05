@@ -12,6 +12,30 @@ import { dmSansLatin, fredokaLatin } from './art/inline.js'
 export const STAGE_LIGHT = Object.freeze({ bg: '#f6eee2', sidebar: '#fbf6ee', bubble: '#dcf0f3', card: '#fffdf9', text: '#3c3049', user: '#f6d8ec', userText: '#3c3049', accent: '#007087' })
 export const STAGE_DARK = Object.freeze({ bg: '#1e1923', sidebar: '#262029', bubble: '#22414a', card: '#2b2431', text: '#f3e9dd', user: '#5c3556', userText: '#fdf0f8', accent: '#7fd8ea' })
 
+// Standalone Stage Clay Card tokens for document-owned surfaces (e.g. self-update) that survive shell teardown.
+export const STAGE_LIGHT_TOKENS = `
+  color-scheme:light;
+  --bt-main:#f6eee2;--bt-ink:#3c3049;--muted:rgba(60,48,73,.72);--bt-accent:#007087;
+  --st-paper:#fffdf9;--st-raised:#fbf6ee;--st-sunk:#efe5d6;--st-ring:#a73d83;
+  --st-line:rgba(60,48,73,.13);--st-line-2:rgba(60,48,73,.24);--bt-hover:rgba(60,48,73,.06);--bt-active:rgba(60,48,73,.1);
+  --st-ok:#047960;--st-bad:#90040a;--st-warn:#945e06;--st-work:#00859d;
+  --st-clay:inset 2px 2px 3px rgba(255,255,255,.6),inset -2px -3px 5px rgba(91,59,34,.16),0 2px 0 rgba(91,59,34,.15),0 10px 22px -8px rgba(111,81,53,.36);
+  --st-hollow:inset 1px 2px 4px rgba(91,59,34,.12);
+  --shadow-window:0 1px 0 rgba(91,59,34,.06),0 30px 70px -28px rgba(60,48,73,.45);
+  --st-stage:linear-gradient(170deg,#d3eff4 0%,#e4dcf5 55%,#f7d9ea 100%)
+`
+export const STAGE_DARK_TOKENS = `
+  color-scheme:dark;
+  --bt-main:#1e1923;--bt-ink:#f3e9dd;--muted:rgba(243,233,221,.72);--bt-accent:#7fd8ea;
+  --st-paper:#2b2431;--st-raised:#262029;--st-sunk:#18141c;--st-ring:#f2a6dc;
+  --st-line:rgba(243,233,221,.12);--st-line-2:rgba(243,233,221,.22);--bt-hover:rgba(255,240,225,.07);--bt-active:rgba(255,240,225,.12);
+  --st-ok:#91f1be;--st-bad:#e8695f;--st-warn:#f4cc7e;--st-work:#3faec2;
+  --st-clay:inset 2px 2px 3px rgba(255,255,255,.25),inset -2px -3px 5px rgba(0,0,0,.35),0 2px 0 rgba(0,0,0,.35),0 10px 22px -8px rgba(0,0,0,.6);
+  --st-hollow:inset 1px 2px 4px rgba(0,0,0,.35);
+  --shadow-window:0 1px 0 rgba(0,0,0,.4),0 30px 70px -24px rgba(0,0,0,.75);
+  --st-stage:linear-gradient(170deg,#173840 0%,#2a2440 55%,#3d2234 100%)
+`
+
 const FONT = '"DM Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif'
 // The brand's title face and its three weights (docs/brand: tokens/tokens.json, fonts/). 536 is the
 // logo letters' weight; Fredoka is never set heavier.
