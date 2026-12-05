@@ -364,7 +364,13 @@ host opens the pre-switch roster. A snapshot taken after a stack was committed r
 if a separate migration backup contains its earlier single-pin state.
 
 The data snapshot excludes role settings in `roles/data`, `inflight.json`, connector keys, migration
-backup files, Sessions, memory and wishes. Profile modules, lockfile, dependencies and managed archives
+backup files, Sessions, memory and wishes. *(Proposed by [RFC 0051](0051-threads-and-the-orchestrator.md)
+redesign, #2335, pending owner approval: `coordination.sqlite` and any `-wal` / `-shm` sidecar files
+are likewise additive sidecars excluded from the `state.json`-only snapshot; one-time thread migration
+and first `coordination.sqlite` writes defer until supervisor trial commit (leaving `wake.jsonl` and
+`inflight.json` untouched during trials), a restored pre-thread predecessor ignores them, a
+`threadsLineageId` check archives any stale ledger on restore/re-upgrade mismatch, and manual
+backup/restore checkpoints or copies all sidecars together with `state.json`.)* Profile modules, lockfile, dependencies and managed archives
 are restored separately by the switch journal. An encrypted restore can recover the envelope bytes while
 the credentials remain unavailable if the matching key is missing. Keep a complete isolated pre-W1
 snapshot for a manual downgrade across these boundaries. Stop both writers, preserve the migrated home
