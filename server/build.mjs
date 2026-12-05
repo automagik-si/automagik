@@ -3,7 +3,7 @@
 // machine builds the same way.
 //
 //   node server/build.mjs [--tag automagik-server:local] [--version 3.160.6] [--image-version 3.160.6]
-//                         [--revision 91cf4862…] [--dsh 0.2.2-rc.2]
+//                         [--revision 91cf4862…] [--dsh 0.2.2-rc.5]
 //                         [--repository https://github.com/automagik-si/automagik] [--no-cache]
 //
 // `--version` is the release whose plugin tarballs are installed; `--image-version` is the
@@ -42,7 +42,7 @@ const event = args.event || ''
 const manifest = args['input-manifest'] || ''
 const imageVersion = args['image-version'] || (kind === 'checkout' ? `checkout-${args.revision}` : version)
 const revision = args.revision || 'unknown'
-const dsh = args.dsh || '0.2.2-rc.2'
+const dsh = args.dsh || '0.2.2-rc.5'
 const repository = args.repository || (kind === 'checkout' ? CHECKOUT_REPOSITORY : 'https://github.com/automagik-si/automagik')
 const input = { kind, event, revision, manifest, repository, version }
 validateInput(input)

@@ -65,7 +65,7 @@ test('refuses a listed provider missing from the checkout sums', () => {
 test('assembly records exactly the fetched profile packages in versions.json', async t => {
   const root = temp(), server = join(root, 'server')
   const version = '3.180.2'
-  const dsh = '0.2.2-rc.2', pnpm = '10.1.0'
+  const dsh = '0.2.2-rc.5', pnpm = '10.1.0'
   const write = (path, contents) => {
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, contents)

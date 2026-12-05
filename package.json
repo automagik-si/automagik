@@ -18,7 +18,7 @@
     "version:next": "bun scripts/version.ts next"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-plugin-market-index": "0.2.2-rc.2",
+    "@deepseek-ai/dsh-plugin-market-index": "0.2.2-rc.5",
     "playwright-core": "1.58.2"
   }
 }

@@ -27,7 +27,7 @@
     "harness": "bun install --cwd ../vault-dsh/dev/harness --frozen-lockfile --no-summary"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.2 <0.3.0-0",
+    "dsh": ">=0.2.2-rc.5 <0.3.0-0",
     "node": ">=24.9"
   },
   "peerDependencies": {

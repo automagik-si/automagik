@@ -168,7 +168,7 @@ export function readMessages(body) {
   }
   const sources = dedupe(results.flatMap(block => (Array.isArray(block.content) ? block.content : []))
     .filter(item => item?.type === 'web_search_result')
-    .map(item => sourceOf(item.url, item.title, excerpts.get(item.url) ?? (typeof item.content === 'string' ? item.content : undefined), item.page_age)))
+    .map(item => sourceOf(item.url, item.title, str(item.snippet) ?? excerpts.get(item.url) ?? (typeof item.content === 'string' ? item.content : undefined), item.page_age)))
   const failed = results.map(block => block.content).find(content => content?.type === 'web_search_tool_result_error')
   return {
     ran: results.length > 0 || blocks.some(block => block?.type === 'server_tool_use'),
@@ -597,7 +597,7 @@ export function createAutoSearchProvider(deps, config = {}) {
   async function runNative(request, signal) {
     if (!options.native) return { reason: 'native search is turned off (web-search-auto native: false)' }
     let route
-    try { route = deps.route() } catch (error) { return { reason: `the conversation's model route could not be read: ${reasonOf(error)}` } }
+    try { route = deps.route(request) } catch (error) { return { reason: `the conversation's model route could not be read: ${reasonOf(error)}` } }
     if (route === undefined) return { reason: 'no conversation model route is known for this search' }
     const plan = planNative(route, options.searchApis)
     if (plan.candidates.length === 0) return { reason: plan.reason }
@@ -732,10 +732,11 @@ const withConversation = (provider, headers, sessionId) => (!OPENCODE_ROUTES.has
   : { ...headers, [OPENCODE_SESSION]: sessionId })
 
 /** The route of the Session that started the current tool call: protocol, endpoint, key name, and headers. */
-export function routeOf(ctx) {
+export function routeOf(ctx, fallbackProvider) {
   const session = ctx.get('agents')?.currentInitiator()?.session
   const request = session?.requestContext()
-  const provider = str(request?.provider)
+  const requestProvider = str(request?.provider)
+  const provider = requestProvider ?? str(fallbackProvider)
   if (provider === undefined) return undefined
   let section
   try {
@@ -749,12 +750,12 @@ export function routeOf(ctx) {
   const account = provider === 'deepseek-account'
   return {
     provider,
-    model: str(request.model),
+    model: requestProvider !== undefined ? str(request?.model) : undefined,
     api: str(section?.api) ?? catalogApi,
     baseURL: str(section?.baseURL) ?? (DSH_DEEPSEEK_ROUTES.has(provider) ? str(envOf(ctx)('DEEPSEEK_BASE_URL')) : undefined) ?? catalogBase,
     apiKeyEnv: account ? undefined : str(section?.apiKeyEnv) ?? catalogKey,
     account,
-    headers: withConversation(provider, stringRecord(section?.headers), str(session.id)),
+    headers: withConversation(provider, stringRecord(section?.headers), str(session?.id)),
   }
 }
 
@@ -763,7 +764,7 @@ const envOf = ctx => name => ctx.get('launchEnvironment')?.get(name)?.value ?? p
 export function apply(ctx, config = {}) {
   const env = envOf(ctx)
   ctx.web.registerSearchProvider(createAutoSearchProvider({
-    route: () => routeOf(ctx),
+    route: request => routeOf(ctx, request?.llmProvider),
     resolveKey: async (ref) => {
       const credentials = ctx.get('credentials')
       // Without the seam the environment is the whole credential plane, as in dsh's own adapters.

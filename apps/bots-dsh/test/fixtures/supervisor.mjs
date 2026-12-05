@@ -38,7 +38,7 @@ export function fixture(t, { plugins = [BOTS], mode } = {}) {
   fs.mkdirSync(dirname(dshBin), { recursive: true })
   const yaml = createRequire(new URL('../../dev/harness/package.json', import.meta.url)).resolve('js-yaml/package.json')
   fs.symlinkSync(dirname(yaml), join(dshPackage, '../../js-yaml'))
-  write(join(dshPackage, 'package.json'), { type: 'module', version: '0.2.2-rc.2' })
+  write(join(dshPackage, 'package.json'), { type: 'module', version: '0.2.2-rc.5' })
   fs.copyFileSync(fileURLToPath(new URL('./supervisor-dsh.mjs', import.meta.url)), dshBin)
   for (const file of ['supervisor-lock.mjs', 'supervisor-health-wire.mjs']) {
     fs.copyFileSync(fileURLToPath(new URL(file, import.meta.url)), join(dirname(dshBin), file))

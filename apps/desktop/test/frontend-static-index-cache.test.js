@@ -1,6 +1,6 @@
 // The SPA index cache contract (issue #142), tested against the real pinned package rather
 // than a stand-in: fixtures/frontend-static-index-cache/index.js is the unmodified
-// lib/index.js of @deepseek-ai/dsh-host-frontend-static 0.2.2-rc.2 (MIT; LICENSE beside it).
+// lib/index.js of @deepseek-ai/dsh-host-frontend-static 0.2.2-rc.5 (MIT; LICENSE beside it).
 // Its sha256 must be the `before` hash in runtime/patches/patches.json, so these tests apply
 // the carried patch to the bytes npm actually installs and then run the patched code.
 //
@@ -24,9 +24,9 @@ const PACKAGE = '@deepseek-ai/dsh-host-frontend-static'
 const FILE = 'lib/index.js'
 const PATCH = 'frontend-static-index-cache.patch'
 // The release this patch is carried for, as the PR promises: dsh and the package are both
-// 0.2.2-rc.2. The runtime pins must agree, and the fixture must be the file they were made on.
-const DSH = '0.2.2-rc.2'
-const VERSION = '0.2.2-rc.2'
+// 0.2.2-rc.5. The runtime pins must agree, and the fixture must be the file they were made on.
+const DSH = '0.2.2-rc.5'
+const VERSION = '0.2.2-rc.5'
 
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'))
 const sha256 = text => createHash('sha256').update(text).digest('hex')
@@ -57,7 +57,7 @@ function makeRuntime(t) {
   return { root, modules, patches, file: join(pkg, FILE) }
 }
 
-test('patches.json pins the real 0.2.2-rc.2 file to the desktop runtime', () => {
+test('patches.json pins the real 0.2.2-rc.5 file to the desktop runtime', () => {
   const patch = entry()
   assert.equal(patch.dsh, DSH)
   assert.equal(readJson(join(APP, 'runtime', 'package.json')).dependencies['@deepseek-ai/dsh'], DSH)

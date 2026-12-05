@@ -17,6 +17,23 @@ test('a runtime already on that dsh is left alone', () => {
   assert.equal(pinRuntime(runtime, '0.2.1-rc.2'), null)
 })
 
+test('pinRuntime moves companion @deepseek-ai/dsh-* harness packages in lockstep', () => {
+  const harness = {
+    name: 'bots-dsh-harness',
+    private: true,
+    dependencies: {
+      '@deepseek-ai/dsh': '0.2.2-rc.5',
+      '@deepseek-ai/dsh-agent-loop-testkit': '0.2.2-rc.2',
+      esbuild: '0.25.0',
+    },
+  }
+  const next = pinRuntime(harness, '0.2.2-rc.5')
+  assert.equal(next.dependencies['@deepseek-ai/dsh'], '0.2.2-rc.5')
+  assert.equal(next.dependencies['@deepseek-ai/dsh-agent-loop-testkit'], '0.2.2-rc.5')
+  assert.equal(next.dependencies.esbuild, '0.25.0')
+  assert.equal(pinRuntime(next, '0.2.2-rc.5'), null)
+})
+
 test('anything but an exact version is refused', () => {
   for (const bad of ['', undefined, 'latest', '^0.2.1', '0.2.1-rc.3; rm -rf /', '>=0.2.1']) {
     assert.throws(() => pinRuntime(runtime, bad), /not a dsh version/)
@@ -139,12 +156,15 @@ test('all runtime patch version guards track the desktop DSH pin', () => {
 })
 
 test('all shipped plugin harnesses track the exact desktop DSH pin', () => {
-  assert.deepEqual([...PLUGINS].sort(), ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh', 'vault-dsh', 'vault-onepassword-dsh', 'welcome-dsh'])
+  assert.deepEqual([...PLUGINS].sort(), ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'multiuser-dsh', 'vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh', 'vault-dsh', 'vault-onepassword-dsh', 'welcome-dsh'])
   assert.ok(HARNESSLESS.includes('vault-onepassword-dsh'))
   const pinned = JSON.parse(readFileSync(new URL('../runtime/package.json', import.meta.url), 'utf8')).dependencies['@deepseek-ai/dsh']
   for (const name of PLUGINS) {
     const harness = HARNESSLESS.includes(name) ? 'vault-dsh' : name
-    const tested = JSON.parse(readFileSync(new URL(`../../${harness}/dev/harness/package.json`, import.meta.url), 'utf8')).dependencies['@deepseek-ai/dsh']
-    assert.equal(tested, pinned, name)
+    const deps = JSON.parse(readFileSync(new URL(`../../${harness}/dev/harness/package.json`, import.meta.url), 'utf8')).dependencies
+    assert.equal(deps['@deepseek-ai/dsh'], pinned, name)
+    for (const [dep, ver] of Object.entries(deps)) {
+      if (dep.startsWith('@deepseek-ai/dsh-')) assert.equal(ver, pinned, `${name}: ${dep}`)
+    }
   }
 })

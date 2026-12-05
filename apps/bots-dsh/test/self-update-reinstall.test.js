@@ -47,7 +47,7 @@ function signEqual(f) {
 
 function checkOptions(f, signed = signEqual(f), settings = {}) {
   return {
-    profileDir: f.profileDir, inDesktop: false, env, ...signed, getDshVersion: () => '0.2.2-rc.2',
+    profileDir: f.profileDir, inDesktop: false, env, ...signed, getDshVersion: () => '0.2.2-rc.5',
     fetch: async url => {
       if (url === REGISTRY + '-/ping') return new Response('{}')
       assert.ok(f.tarballs.has(url), url)

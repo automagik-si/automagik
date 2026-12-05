@@ -144,7 +144,7 @@
  //#region lib/types/facts.js
 --- a/@deepseek-ai/dsh-session-persistence-jsonl/lib/worker.cjs
 +++ b/@deepseek-ai/dsh-session-persistence-jsonl/lib/worker.cjs
-@@ -12309,6 +12309,16 @@
+@@ -12310,6 +12310,16 @@
  	protectedHead;
  	compaction;
  	tools = /* @__PURE__ */ new Map();
@@ -161,7 +161,7 @@
  	dispatches = /* @__PURE__ */ new Map();
  	retries = [];
  	startedRetries = /* @__PURE__ */ new Set();
-@@ -12335,8 +12345,45 @@
+@@ -12336,8 +12346,45 @@
  		if (this.turn === null || this.step === null || data["turn"] !== this.turn || data["step"] !== this.step) throw new SessionFormatError(`${event.type} does not match an open turn and step`);
  	}
  	closeTools(type) {
@@ -207,7 +207,7 @@
  	}
  	developer(event, data) {
  		if (data["headerSeq"] === void 0) return;
-@@ -12381,9 +12428,11 @@
+@@ -12382,9 +12429,11 @@
  			this.requireTurn(event.type);
  			return;
  		}
@@ -219,7 +219,7 @@
  			for (const value of array(message["content"], "assistant content")) {
  				const block = record(value, "assistant content block");
  				if (block["type"] !== "tool-call") continue;
-@@ -12392,20 +12441,45 @@
+@@ -12393,20 +12442,45 @@
  				this.tools.set(id, {
  					name: block["name"],
  					arguments: block["arguments"],
@@ -268,7 +268,7 @@
  			this.tools.delete(id);
  		}
  	}
-@@ -12500,7 +12574,7 @@
+@@ -12501,7 +12575,7 @@
  	accept(event) {
  		if (!this.knownEventTypes.has(event.type) || !RELATIONSHIP_TYPES.has(event.type)) return;
  		const data = record(event.data, event.type);
@@ -277,7 +277,7 @@
  		if (event.type.startsWith("turn/") && this.compaction !== void 0 && !this.orphanCompactions.has(this.compaction.seq)) throw new SessionFormatError(`${event.type} crosses an open compaction`);
  		this.foldSurface(event);
  		switch (event.type) {
-@@ -12619,6 +12693,8 @@
+@@ -12620,6 +12694,8 @@
  function assertV4LifecycleRelationships(artifact, knownEventTypes) {
  	const state = new Relationships(artifact, knownEventTypes);
  	for (const event of artifact.events) state.accept(event);

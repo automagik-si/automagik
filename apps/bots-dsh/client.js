@@ -5499,6 +5499,7 @@ var FAILURES = {
   ACP_CLAUDE_USAGE_LIMIT: "The coding agent reached its usage limit",
   ACP_CODEX_USAGE_LIMIT: "The coding agent reached its usage limit",
   CONTEXT_WINDOW_EXCEEDED: "The conversation is too long for the model",
+  CONTENT_REFUSED: "The model service refused the request",
   INVALID_REQUEST: "The model service refused the request",
   SERVER: "The model service failed",
   TIMEOUT: "The model took too long to answer",

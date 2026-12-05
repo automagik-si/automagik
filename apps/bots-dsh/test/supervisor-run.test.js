@@ -721,7 +721,7 @@ test('the supervised dry check and installer use the same private pnpm registry 
   const pings = []
   let resolved = privateRegistry
   const checkOptions = {
-    profileDir: f.profileDir, ...f.signed, inDesktop: false, getDshVersion: () => '0.2.2-rc.2',
+    profileDir: f.profileDir, ...f.signed, inDesktop: false, getDshVersion: () => '0.2.2-rc.5',
     env: { AUTOMAGIK_SUPERVISOR_BOOT: supervisorOf(f).bootId, AUTOMAGIK_SUPERVISOR_VERSION: FROM },
     ctx: { get: name => name === 'profileContext' ? { installAnchor: f.command[1] } : name === 'pluginManager' ? {
       profile: { dir: f.profileDir },
@@ -763,7 +763,7 @@ test('the dry check compares resolved-only registry answers from staging and ref
   let resolved = 'https://other.example.invalid/'
   let managerCwd
   const pings = []
-  const opts = { ...signed, profileDir: f.profileDir, inDesktop: false, getDshVersion: () => '0.2.2-rc.2',
+  const opts = { ...signed, profileDir: f.profileDir, inDesktop: false, getDshVersion: () => '0.2.2-rc.5',
     env: { AUTOMAGIK_SUPERVISOR_BOOT: 'sup_fixture', AUTOMAGIK_SUPERVISOR_VERSION: FROM },
     ctx: { get: name => name === 'profileContext' ? { installAnchor: f.command[1] } : name === 'pluginManager' ? {
       profile: { dir: f.profileDir },

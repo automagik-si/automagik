@@ -362,6 +362,7 @@ test('connection, rate and server failures retry; other codes keep a short line,
     ['RATE_LIMIT', 'Too many requests. Wait a moment, then try again.'],
     ['SERVER', 'The model service failed.'],
     ['CONTEXT_WINDOW_EXCEEDED', 'The conversation is too long for the model'],
+    ['CONTENT_REFUSED', 'The model service refused the request'],
     ['SOMETHING_NEW', 'This turn failed.'],
     [undefined, 'This turn failed.'],
   ]
@@ -375,7 +376,7 @@ test('connection, rate and server failures retry; other codes keep a short line,
 })
 
 test('every failure code a Bot chat can show offers at least one button', () => {
-  for (const code of ['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'QUOTA', 'ACCOUNT_QUOTA', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID', 'TRANSPORT', 'TIMEOUT', 'RATE_LIMIT', 'SERVER', 'INTERRUPTED', 'INVALID_REQUEST', 'OTHER']) {
+  for (const code of ['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'QUOTA', 'ACCOUNT_QUOTA', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID', 'TRANSPORT', 'TIMEOUT', 'RATE_LIMIT', 'SERVER', 'INTERRUPTED', 'CONTENT_REFUSED', 'INVALID_REQUEST', 'OTHER']) {
     for (const blocked of [undefined, { code, at: 1 }]) {
       const side = cell({ code, blocked })
       assert.ok(labels(side.buttons(side.render())).length > 0, `${code} ${blocked ? 'blocked' : 'free'}`)
