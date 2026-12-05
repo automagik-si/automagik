@@ -194,10 +194,23 @@ export function agentLines(agent, entry, { settings = false } = {}) {
     else if (isNative(agent)) lines.push({ tone: 'muted', text: t('Turning it on lets Automagik use the sign-in {name} already has on this computer.', { name }) })
     return lines
   }
-  const { state, version, error, diagnostic, logPath, unreachable } = agent.connector
+  const failure = connectorFailureLine(agent)
+  if (failure) return [...lines, failure]
+  const { state, version } = agent.connector
   if (state === 'installing') lines.push({ tone: 'wait', text: t('Installing its connector in the background. This takes a minute or two.') })
+  if (state === 'ready') {
+    if (!isNative(agent)) lines.push({ tone: 'ok', text: version ? t('Connector ready (version {version}).', { version }) : t('Connector ready.') })
+    if (agent.restartNeeded) lines.push({ tone: 'bad', text: t('Restart DSH to see {name} in the model picker.', { name }) })
+    else if (stateOf(agent) === 'ready') lines.push({ tone: 'ok', text: t('Ready: pick {name} in the model picker.', { name }), ready: true })
+  }
+  return lines
+}
+
+export function connectorFailureLine(agent) {
+  if (agent?.on !== true || agent.cli.found !== true || !agent.connector) return
+  const { state, error, diagnostic, logPath, unreachable, startError } = agent.connector
   if (state === 'failed') {
-    lines.push({
+    return {
       tone: 'bad',
       text: unreachable === true
         ? t('Could not reach the connector registry. Automagik tries again by itself, or press Retry.')
@@ -207,19 +220,12 @@ export function agentLines(agent, entry, { settings = false } = {}) {
       // The panel and its expander read this one value, so the shared table runs here too: a
       // diagnostic that arrived unredacted still draws masked.
       ...(diagnostic ? { details: { diagnostic: redactText(diagnostic), ...(logPath ? { logPath } : {}) } } : {}),
-    })
+    }
   }
-  if (state === 'ready' && typeof agent.connector.startError === 'string') {
+  if (state === 'ready' && typeof startError === 'string') {
     // Installed, but it did not start: Retry reinstalls the same release (acp-dsh).
-    lines.push({ tone: 'bad', text: t('The connector did not start: {error}', { error: redactText(agent.connector.startError) }), action: 'retry' })
-    return lines
+    return { tone: 'bad', text: t('The connector did not start: {error}', { error: redactText(startError) }), action: 'retry' }
   }
-  if (state === 'ready') {
-    if (!isNative(agent)) lines.push({ tone: 'ok', text: version ? t('Connector ready (version {version}).', { version }) : t('Connector ready.') })
-    if (agent.restartNeeded) lines.push({ tone: 'bad', text: t('Restart DSH to see {name} in the model picker.', { name }) })
-    else if (stateOf(agent) === 'ready') lines.push({ tone: 'ok', text: t('Ready: pick {name} in the model picker.', { name }), ready: true })
-  }
-  return lines
 }
 
 // Windows keeps Antigravity's sign-in in Credential Manager, shared with the person's own agy.

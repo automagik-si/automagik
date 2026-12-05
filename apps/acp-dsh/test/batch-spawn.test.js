@@ -24,6 +24,14 @@ test('only a Windows batch file goes through cmd.exe, with every argument quoted
   assert.equal(quoteForCmd('C:\\dir\\'), '"C:\\dir\\\\"')
 })
 
+test('DSH bundled Node and pnpm paths pass through Windows spawning as separate arguments', () => {
+  const root = 'C:\\Program Files (x86)\\DSH Runtime!%'
+  const node = root + '\\dependencies\\node\\bin\\node.exe'
+  const args = [root + '\\dependencies\\pnpm\\bin\\pnpm.mjs', 'add', '@test/adapter@latest']
+  const options = { cwd: 'C:\\adapter staging' }
+  assert.deepEqual(batchSafe(node, args, options, 'win32'), [node, args, options])
+})
+
 // A package manager and a CLI as npm lays them out on Windows: a .cmd that runs a Node script
 // beside it (%~dp0), in a folder with a space, as a person's user folder can have.
 function batchTool(t, name, script) {

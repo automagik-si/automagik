@@ -81,12 +81,13 @@ Every model entry gets a descriptor `{ harness, connectedBy }`, derived from its
   npm release: installed in the background at DSH's start and once a day after, into
   `$AUTOMAGIK_HOME/acp/adapters`, into a fresh folder renamed into place only when complete,
   without install scripts or optional dependencies (the CLIs the adapters bundle). The install
-  uses the desktop app's own pnpm 10 (`AUTOMAGIK_PNPM`), never a newer pnpm the person has
-  (pnpm 12 installs the bundled CLIs anyway: about 700 MB for the two), else npm; an install
-  that still pulls in a bundled CLI's platform package is refused. Nothing is downloaded when a
-  Session starts: no `npx`. An agent lists its model only once its adapter is installed, so
-  nothing can pick it before it can answer; a Session already on it says the adapter is being
-  installed, with the last install error when there is one.
+  uses Automagik Desktop's pnpm 10 (`AUTOMAGIK_PNPM`), then DSH Desktop's bundled Node and pnpm
+  11 (`DSH_PRIMARY_RUNTIME`), then npm. The staging workspace tells pnpm 11 to ignore all optional
+  dependencies. An install that pulls in a bundled CLI's platform package is refused. Nothing is
+  downloaded when a Session starts. An agent lists its model only once its adapter is installed, so
+  nothing can pick it before it can answer. A Session already on it reports a pending install
+  or its failure. If the first install has no usable package manager, it asks the user to install
+  Node.js with npm and restart DSH.
 - **The Session's level, as the agent's own mode.** Before each prompt the plugin sets the agent's
   ACP session mode from the Session's level (its sandbox as DSH's sandbox-policy service resolves
   it, the deployment default included): Claude Code in Manual is Claude Code's `default` mode,

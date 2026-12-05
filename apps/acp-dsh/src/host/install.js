@@ -18,9 +18,9 @@
 // lags its CLI breaks first. What is checked is what npm publishes: the exact package name, the
 // registry's integrity for every tarball, no install scripts, and no bundled CLI.
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { findCommand, isExecutable } from './agents.js'
 import { batchSafe } from './batch-spawn.js'
 
@@ -74,6 +74,7 @@ const retiredOf = (current, now) => (Array.isArray(current?.retired) ? current.r
   .filter(entry => localDir(entry?.dir) && Number.isFinite(entry.at) && now - entry.at < CHECK_EVERY_MS)
 const retiredField = retired => (retired.length > 0 ? { retired } : {})
 const lockfiles = { pnpm: 'pnpm-lock.yaml', npm: 'package-lock.json' }
+const NO_PACKAGE_MANAGER = 'DSH couldn’t find a usable package manager for this connector. Install Node.js with npm, then restart DSH.'
 // An install is of one named npm package. An agent that runs natively has none (agents.js
 // `isNative`), so a caller that passes its `adapter` on passes nothing: said here in words,
 // before any folder is derived from the name.
@@ -188,12 +189,34 @@ export function platformPackages(dir) {
   return found
 }
 
-// The package manager: the desktop app's own pnpm (AUTOMAGIK_PNPM, the pnpm 10 it bundles),
-// never the person's, whose newer pnpm installs the platform packages anyway (pnpm 12 pulled
-// about 700 MB for the two adapters); else npm, which skips optional dependencies itself.
-export function packageManagerOf(env = process.env) {
+function dshPackageManager(root, platform, arch) {
+  if (typeof root !== 'string' || !isAbsolute(root)) return undefined
+  const manifest = readJson(join(root, 'runtime.json'))
+  if (manifest?.platform !== platform || manifest?.arch !== arch) return undefined
+  const { components } = manifest
+  if (components !== undefined && ['python', 'node', 'pnpm'].some(key => Object.hasOwn(manifest, key))) return undefined
+  const { node, pnpm } = (components === undefined ? manifest : components) ?? {}
+  if (typeof node !== 'string' || !EXACT_SEMVER.test(node) ||
+    typeof pnpm !== 'string' || !/^11\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(pnpm)) return undefined
+  const command = join(root, 'dependencies', 'node', 'bin', platform === 'win32' ? 'node.exe' : 'node')
+  const pnpmScript = join(root, 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
+  if (!isExecutable(command)) return undefined
+  try {
+    if (!statSync(pnpmScript).isFile()) return undefined
+    accessSync(pnpmScript, constants.R_OK)
+  } catch {
+    return undefined
+  }
+  return { kind: 'pnpm', command, pnpmScript }
+}
+
+// The two desktop payloads have known ways to skip bundled CLIs. A pnpm found on PATH may
+// install them anyway (pnpm 12 pulled about 700 MB for the two adapters).
+export function packageManagerOf(env = process.env, { platform = process.platform, arch = process.arch, find = findCommand } = {}) {
   if (env.AUTOMAGIK_PNPM && isExecutable(env.AUTOMAGIK_PNPM)) return { kind: 'pnpm', command: env.AUTOMAGIK_PNPM }
-  const npm = findCommand('npm', { env })
+  const bundled = dshPackageManager(env.DSH_PRIMARY_RUNTIME, platform, arch)
+  if (bundled) return bundled
+  const npm = find('npm', { env })
   return npm ? { kind: 'npm', command: npm } : undefined
 }
 
@@ -212,12 +235,11 @@ export function killTree(pid) {
 
 // One install command: rejects with its last output when it fails, and kills its whole tree
 // when `signal` aborts or it runs past INSTALL_TIMEOUT_MS.
-export function runInstall(command, args, { cwd, env, signal: abort, timeoutMs = INSTALL_TIMEOUT_MS, kill = killTree, onSpawn, onStdout }) {
+export function runInstall(command, args, { cwd, env, prefix = [], signal: abort, timeoutMs = INSTALL_TIMEOUT_MS, kill = killTree, onSpawn, onStdout }) {
   return new Promise((resolve, reject) => {
     if (abort?.aborted) return reject(new Error('install stopped: DSH is quitting'))
-    // On Windows the package manager is a batch file (the app's pnpm.cmd, npm.cmd): through
-    // cmd.exe, whose tree killTree's taskkill /T ends with it.
-    const child = spawn(...batchSafe(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }))
+    // On Windows a package manager batch file runs through cmd.exe. DSH's node.exe runs directly.
+    const child = spawn(...batchSafe(command, [...prefix, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }))
     // The process at once, for a caller that must tell when it is gone: 'exit' says Node reaped
     // it, while 'close' can come after, when a grandchild holds its output open.
     onSpawn?.(child)
@@ -255,16 +277,33 @@ export function runInstall(command, args, { cwd, env, signal: abort, timeoutMs =
   })
 }
 
-export async function defaultInstall(dir, pkg, version, env, { signal, frozen = false } = {}) {
-  const manager = packageManagerOf(env)
-  if (!manager) throw new Error("neither the desktop app's pnpm nor npm is here to install the ACP adapter with")
+function runPackageManager(manager, args, options) {
+  if (manager.pnpmScript === undefined) return runInstall(manager.command, args, options)
+  const { env } = options
+  const pathKey = (process.platform === 'win32' && Object.keys(env).find(key => key.toUpperCase() === 'PATH')) || 'PATH'
+  const path = [dirname(manager.command), env[pathKey]].filter(Boolean).join(delimiter)
+  return runInstall(manager.command, args, {
+    ...options, prefix: [manager.pnpmScript], env: { ...env, [pathKey]: path, pnpm_config_update_notifier: 'false' },
+  })
+}
+
+export async function defaultInstall(dir, pkg, version, env, { signal, frozen = false, manager = packageManagerOf(env) } = {}) {
+  if (!manager) throw new Error(NO_PACKAGE_MANAGER)
   const options = { cwd: dir, env: { ...env, npm_config_update_notifier: 'false', npm_config_fund: 'false', npm_config_audit: 'false' }, signal }
-  // No optional dependencies: they are the CLIs the adapters bundle, which the person's own
-  // replace. pnpm skips them through package.json's supportedArchitectures (see updateNow):
-  // pnpm 10.34's --no-optional breaks on Codex's aliased platform packages
-  // (ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY). updateNow refuses an install that has one anyway.
-  if (manager.kind === 'pnpm') await runInstall(manager.command, ['install', '--prod', '--ignore-scripts', '--config.node-linker=hoisted', '--config.ignore-workspace=true', '--reporter=silent', ...(frozen ? ['--frozen-lockfile', '--prefer-offline'] : ['--no-frozen-lockfile'])], options)
-  else await runInstall(manager.command, [frozen ? 'ci' : 'install', '--omit=optional', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', ...(frozen ? ['--prefer-offline'] : [])], options)
+  if (manager.kind === 'pnpm') {
+    // pnpm 11 reads optional dependency rules from the workspace, including for aliased packages.
+    // pnpm 10 uses package.json's supportedArchitectures because its --no-optional breaks on
+    // Codex's aliases (ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY).
+    const workspaceArgs = []
+    if (manager.pnpmScript !== undefined) {
+      writeFileSync(join(dir, 'pnpm-workspace.yaml'), "ignoredOptionalDependencies: ['*']\nnodeLinker: hoisted\n")
+    } else {
+      workspaceArgs.push('--config.node-linker=hoisted', '--config.ignore-workspace=true')
+    }
+    await runPackageManager(manager, ['install', '--prod', '--ignore-scripts', ...workspaceArgs, '--reporter=silent', ...(frozen ? ['--frozen-lockfile', '--prefer-offline'] : ['--no-frozen-lockfile'])], options)
+  } else {
+    await runPackageManager(manager, [frozen ? 'ci' : 'install', '--omit=optional', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', ...(frozen ? ['--prefer-offline'] : [])], options)
+  }
 }
 
 const LOOKUP_TIMEOUT_MS = 30_000
@@ -342,12 +381,12 @@ function registryBase(output, scoped) {
 
 export class AdapterStore {
   /**
-   * @param {{ home?: string, env?: NodeJS.ProcessEnv, latest?: typeof latestVersion, install?: typeof defaultInstall, now?: () => number, log?: (message: string) => void, check?: (pkg: string, staged: { path: string, version: string }) => Promise<void> }} [options]
+   * @param {{ home?: string, env?: NodeJS.ProcessEnv, latest?: typeof latestVersion, install?: typeof defaultInstall, packageManager?: typeof packageManagerOf, now?: () => number, log?: (message: string) => void, check?: (pkg: string, staged: { path: string, version: string }) => Promise<void> }} [options]
    *   `check` starts a staged adapter and rejects when it does not answer; it may also be set
    *   later (`store.check = ...`), once the caller knows how to spawn each adapter.
    */
-  constructor({ home = adaptersHome(), env = process.env, latest, install = defaultInstall, now = Date.now, log = () => {}, check } = {}) {
-    Object.assign(this, { home, env, install, now, log, check })
+  constructor({ home = adaptersHome(), env = process.env, latest, install = defaultInstall, packageManager = packageManagerOf, now = Date.now, log = () => {}, check } = {}) {
+    Object.assign(this, { home, env, install, packageManager, now, log, check })
     this.latest = latest ?? ((pkg, options) => this.lookupLatest(pkg, options))
     this.running = new Map()
     this.repairing = new Set()
@@ -515,7 +554,7 @@ export class AdapterStore {
     let tmp
     let target
     try {
-      tmp = await this.stage(folder, pkg, bin, version, dirOf(current))
+      tmp = await this.stage(folder, pkg, bin, version, this.packageManager(this.env), dirOf(current))
       await this.check?.(pkg, { path: join(tmp, 'node_modules', ...pkg.split('/'), bin), version })
       if (signal.aborted) throw new Error('install stopped: DSH is quitting')
       const base = `${version}_r${this.now()}`
@@ -550,9 +589,9 @@ export class AdapterStore {
     }
   }
 
-  async stage(folder, pkg, bin, version, installed) {
+  async stage(folder, pkg, bin, version, manager, installed) {
     const { signal } = this.quit
-    const lock = lockfiles[packageManagerOf(this.env)?.kind]
+    const lock = lockfiles[manager?.kind]
     const archive = join(this.home, '.locks', folderOf(pkg), version)
     // The lockfile recorded for this version; else, for an install made before lockfiles were
     // recorded, the one its package manager left in the folder of that same version.
@@ -577,7 +616,9 @@ export class AdapterStore {
           }
         }
         try {
-          await this.install(tmp, pkg, version, this.env, { signal, ...(frozen ? { frozen: true } : {}) })
+          const options = { signal, ...(frozen ? { frozen: true } : {}) }
+          if (this.install === defaultInstall) options.manager = manager ?? null
+          await this.install(tmp, pkg, version, this.env, options)
         } catch (error) {
           if (!frozen || signal.aborted || /^install (?:stopped: DSH is quitting|timed out after \d+s)$/.test(String(error?.message ?? error))) throw error
           // An app update can make its pnpm unable to read an old lockfile. Resolve afresh once,
@@ -668,8 +709,7 @@ export class AdapterStore {
     return output.length > 65_536 ? null : registryBase(output, scoped)
   }
 
-  async lookupLatest(pkg, { signal }) {
-    const manager = packageManagerOf(this.env)
+  async lookupLatest(pkg, { signal = this.quit.signal, manager = this.packageManager(this.env) } = {}) {
     if (manager?.kind === 'npm') {
       const base = await this.npmRegistry(pkg, manager, { signal })
       if (signal?.aborted) throw new Error('install stopped: DSH is quitting')
@@ -696,7 +736,7 @@ export class AdapterStore {
       const env = { ...this.env, npm_config_update_notifier: 'false', npm_config_fund: 'false', npm_config_audit: 'false' }
       let output = ''
       try {
-        await runInstall(manager.command, args, {
+        await runPackageManager(manager, args, {
           cwd, env, signal, timeoutMs: LOOKUP_TIMEOUT_MS,
           onStdout: chunk => { output = (output + chunk).slice(-65_536) },
         })
@@ -723,7 +763,9 @@ export class AdapterStore {
     const have = this.binOf(pkg, bin)
     if (!force && have && current?.checkedAt && this.now() - current.checkedAt < CHECK_EVERY_MS) return have
     const { signal } = this.quit
-    const version = await this.latest(pkg, { signal })
+    const manager = this.packageManager(this.env) ?? null
+    if (!have && this.install === defaultInstall && !manager) throw new Error(NO_PACKAGE_MANAGER)
+    const version = await this.latest(pkg, { signal, manager })
     if (signal.aborted) throw new Error('install stopped: DSH is quitting')
     mkdirSync(folder, { recursive: true })
     this.dropStale(folder)
@@ -737,7 +779,7 @@ export class AdapterStore {
     }
     let installedNew = false
     if (have?.version !== version) {
-      const tmp = await this.stage(folder, pkg, bin, version)
+      const tmp = await this.stage(folder, pkg, bin, version, manager)
       try {
         // Start it before it replaces the one in use. With nothing in use there is no
         // last-known-good to keep: a first install is promoted either way, unproven.

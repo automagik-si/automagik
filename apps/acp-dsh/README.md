@@ -1120,20 +1120,22 @@ its downloads and removes incomplete staging folders. Official distribution refe
 [Codex CLI](https://developers.openai.com/codex/cli).
 
 The adapters are not pinned (RFC 0003, amended): an adapter that lags its CLI breaks first.
-They install in the background at DSH's start and once a day after,
-with the desktop app's own pnpm (`AUTOMAGIK_PNPM`, never the person's) or else npm, into
+They install in the background at DSH's start and once a day after. The installer uses
+Automagik Desktop's pnpm 10 (`AUTOMAGIK_PNPM`) first, then DSH Desktop's bundled Node and pnpm 11
+(`DSH_PRIMARY_RUNTIME`), then npm. Adapters live in
 `$AUTOMAGIK_HOME/acp/adapters/<package>/<version>`. An install goes to a fresh folder renamed into
 place when complete, without install scripts or optional dependencies (the CLIs the adapters
-bundle); an install that pulls in a bundled CLI's platform package anyway is refused. The
-version an install replaces stays on disk, for a Session still on it, until the next successful
+bundle). The staging workspace tells pnpm 11 to ignore all optional dependencies, including
+aliased platform packages. An install that pulls in a bundled CLI's platform package is refused.
+The version an install replaces stays on disk, for a Session still on it, until the next successful
 check (about a day), whether or not it finds something newer; while it is still the way back
 for an unproven release it stays longer (below). Nothing is downloaded when a Session starts.
 
 npm is asked for a newer release once the last check is 20 hours old, by a timer that runs
-every 4 hours: at least once a day. Without the desktop app's pnpm, the check first asks the
-registry npm is configured with for the connector's scope; when npm names none, or that
-registry does not answer with an exact version (one that needs a sign-in to read, for example),
-it asks the public registry, as before. A new release must start before it replaces the one in
+every 4 hours: at least once a day. Either bundled pnpm reads the latest tag from its configured
+registry. With npm, the check first asks the registry configured for the connector's scope.
+It asks the public registry when npm names none or the configured registry does not answer with
+an exact version. A new release must start before it replaces the one in
 use. In its fresh folder it is spawned the way a Session would spawn it and asked
 `initialize`, nothing more (`src/host/handshake.js`): it must answer within 20 seconds, on the
 protocol version the library speaks. One that fails is removed, the connector in use stays
@@ -1148,8 +1150,9 @@ and `status()` shows them while the failed version is held back. A first install
 to go back to: it is used even when its check fails, and the log says so.
 An install still running when DSH quits is killed with everything it started and its folder
 removed; one a killed DSH left behind is removed at the next start.
-Until the first install lands, the agent lists no model; a Session already on it says the
-adapter is being installed, with the last install error.
+Until the first install lands, the agent lists no model. A Session already on it reports a pending
+install or its failure. If the first install has no usable package manager, it asks the user to
+install Node.js with npm and restart DSH.
 
 **Repair (#970).** A connector folder can be damaged while its entry script is still there. Retry
 reinstalls the release in use (npm is not asked) into a fresh folder, asks it `initialize`, and

@@ -2,7 +2,7 @@ import { createElement as h, useCallback, useEffect, useMemo, useState } from 'r
 import { call } from './api.js'
 import { Stage, StepAside, useFinish, useGate, useGlitch } from './stage.js'
 import { SUBSCRIPTION_TILES, SubscriptionSignIn, signedInCount } from './subscriptions.js'
-import { AcpLine, agentLines, LOGO_OF, useAcp } from './acp-agents.js'
+import { AcpLine, agentLines, connectorFailureLine, LOGO_OF, useAcp } from './acp-agents.js'
 import { t } from './i18n.js'
 
 // Step omni-connect-ai (order -200): every AI is a row with a switch, and several can be on.
@@ -248,11 +248,13 @@ function CliSetup({ row, agent, acp, onSaved, onClose }) {
   if (way === 'key' || (agent === undefined && row.keyUrl)) return h(KeyForm, { row, provider: providerOf(row), onSaved })
   if (agent === undefined) return h('p', null, t('This DSH offers no {name} sign-in.', { name: row.name }))
   const busy = acpBusy(acp)
-  const lines = canSignIn(agent) ? [] : agentLines(agent)
+  const signIn = canSignIn(agent)
+  const failure = connectorFailureLine(agent)
+  const lines = signIn ? [failure].filter(Boolean) : agentLines(agent)
   const problem = acp?.problems?.[agent.id]
   return h('div', { className: 'oai-signin' },
     h('div', { className: 'oai-choices', role: 'group', 'aria-label': t('How to connect {name}', { name: row.name }) },
-      canSignIn(agent) ? h('button', { type: 'button', disabled: busy || !acp, onClick: () => acp?.login(agent) }, h('strong', null, t('Sign in to {name}', { name: agent.name })), h('span', null, t('With your plan, in a Bot\'s chat'))) : null,
+      signIn ? h('button', { type: 'button', disabled: busy || !acp, onClick: () => acp?.login(agent) }, h('strong', null, t('Sign in to {name}', { name: agent.name })), h('span', null, t('With your plan, in a Bot\'s chat'))) : null,
       row.keyUrl ? h('button', { type: 'button', onClick: () => setWay('key') }, h('strong', null, t('Use an API key')), h('span', null, t('Billed per use'))) : null),
     lines.length ? h('div', { className: 'oai-acp-lines' }, lines.map((line, i) => h(AcpLine, { key: i, line, agent, acp, busy }))) : null,
     problem ? h('p', { className: 'oai-error', role: 'alert' }, problem) : null,
@@ -295,6 +297,8 @@ export function Row({ row, acp, open, busy, problem, onFlip, onSaved, onClose, o
   const agent = cliAgentOf(row, acp)
   // Antigravity on but not signed in, with its setup closed (a reload): its lines, under the row.
   const settling = !row.on && !open && agent?.on === true && ((agent.signedIn === true && agent.cli.found === true) || appRow(agent))
+  const failure = !open && !settling ? connectorFailureLine(agent) : undefined
+  const lines = settling ? agentLines(agent) : [failure].filter(Boolean)
   const agentProblem = appRow(agent) && !open ? acp?.problems?.[agent.id] : null
   return h('div', { className: `oai-ai${row.on ? ' oai-ai-on' : ''}` },
     h('div', { className: 'oai-ai-row' },
@@ -305,7 +309,7 @@ export function Row({ row, acp, open, busy, problem, onFlip, onSaved, onClose, o
       row.found ? h('em', { className: 'oai-found' }, aiText(row.found)) : null,
       h('button', { type: 'button', role: 'switch', className: 'oai-switch', 'aria-checked': row.on ? 'true' : 'false', 'aria-label': row.name, disabled: busy, onClick: onFlip })),
     open && !row.on ? h('div', { className: 'oai-ai-setup' }, h(Setup, { row, acp, onSaved, onClose })) : null,
-    settling ? h('div', { className: 'oai-acp-lines' }, agentLines(agent).map((line, i) => h(AcpLine, { key: i, line, agent, acp, busy: busy || acpBusy(acp) }))) : null,
+    lines.length ? h('div', { className: 'oai-acp-lines' }, lines.map((line, i) => h(AcpLine, { key: i, line, agent, acp, busy: busy || acpBusy(acp) }))) : null,
     problem ? h('p', { className: 'oai-error oai-ai-problem', role: 'alert' }, problem) : null,
     agentProblem ? h('p', { className: 'oai-error oai-ai-problem', role: 'alert' }, agentProblem) : null,
     h(Duplicates, { row, onDedupe }))

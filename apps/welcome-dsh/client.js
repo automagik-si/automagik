@@ -12831,10 +12831,22 @@ function agentLines(agent, entry, { settings = false } = {}) {
     else if (isNative(agent)) lines.push({ tone: "muted", text: t("Turning it on lets Automagik use the sign-in {name} already has on this computer.", { name }) });
     return lines;
   }
-  const { state, version, error, diagnostic, logPath, unreachable } = agent.connector;
+  const failure = connectorFailureLine(agent);
+  if (failure) return [...lines, failure];
+  const { state, version } = agent.connector;
   if (state === "installing") lines.push({ tone: "wait", text: t("Installing its connector in the background. This takes a minute or two.") });
+  if (state === "ready") {
+    if (!isNative(agent)) lines.push({ tone: "ok", text: version ? t("Connector ready (version {version}).", { version }) : t("Connector ready.") });
+    if (agent.restartNeeded) lines.push({ tone: "bad", text: t("Restart DSH to see {name} in the model picker.", { name }) });
+    else if (stateOf(agent) === "ready") lines.push({ tone: "ok", text: t("Ready: pick {name} in the model picker.", { name }), ready: true });
+  }
+  return lines;
+}
+function connectorFailureLine(agent) {
+  if (agent?.on !== true || agent.cli.found !== true || !agent.connector) return;
+  const { state, error, diagnostic, logPath, unreachable, startError } = agent.connector;
   if (state === "failed") {
-    lines.push({
+    return {
       tone: "bad",
       text: unreachable === true ? t("Could not reach the connector registry. Automagik tries again by itself, or press Retry.") : error ? t("The connector did not install: {error}", { error: redactText(error) }) : t("The connector did not install."),
       action: "retry",
@@ -12842,18 +12854,11 @@ function agentLines(agent, entry, { settings = false } = {}) {
       // The panel and its expander read this one value, so the shared table runs here too: a
       // diagnostic that arrived unredacted still draws masked.
       ...diagnostic ? { details: { diagnostic: redactText(diagnostic), ...logPath ? { logPath } : {} } } : {}
-    });
+    };
   }
-  if (state === "ready" && typeof agent.connector.startError === "string") {
-    lines.push({ tone: "bad", text: t("The connector did not start: {error}", { error: redactText(agent.connector.startError) }), action: "retry" });
-    return lines;
+  if (state === "ready" && typeof startError === "string") {
+    return { tone: "bad", text: t("The connector did not start: {error}", { error: redactText(startError) }), action: "retry" };
   }
-  if (state === "ready") {
-    if (!isNative(agent)) lines.push({ tone: "ok", text: version ? t("Connector ready (version {version}).", { version }) : t("Connector ready.") });
-    if (agent.restartNeeded) lines.push({ tone: "bad", text: t("Restart DSH to see {name} in the model picker.", { name }) });
-    else if (stateOf(agent) === "ready") lines.push({ tone: "ok", text: t("Ready: pick {name} in the model picker.", { name }), ready: true });
-  }
-  return lines;
 }
 var sharedLine = (name) => ({ tone: "muted", text: t("On Windows, the {name} account is shared: Automagik and your own {name} on this computer use one sign-in, kept in Windows Credential Manager. Sign out is not available here: sign out in {name} itself.", { name }) });
 var timeOf = (at2) => new Date(at2).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -13452,7 +13457,9 @@ function CliSetup({ row, agent, acp, onSaved, onClose }) {
   if (way === "key" || agent === void 0 && row.keyUrl) return (0, import_react10.createElement)(KeyForm, { row, provider: providerOf(row), onSaved });
   if (agent === void 0) return (0, import_react10.createElement)("p", null, t("This DSH offers no {name} sign-in.", { name: row.name }));
   const busy = acpBusy(acp);
-  const lines = canSignIn(agent) ? [] : agentLines(agent);
+  const signIn = canSignIn(agent);
+  const failure = connectorFailureLine(agent);
+  const lines = signIn ? [failure].filter(Boolean) : agentLines(agent);
   const problem = acp?.problems?.[agent.id];
   return (0, import_react10.createElement)(
     "div",
@@ -13460,7 +13467,7 @@ function CliSetup({ row, agent, acp, onSaved, onClose }) {
     (0, import_react10.createElement)(
       "div",
       { className: "oai-choices", role: "group", "aria-label": t("How to connect {name}", { name: row.name }) },
-      canSignIn(agent) ? (0, import_react10.createElement)("button", { type: "button", disabled: busy || !acp, onClick: () => acp?.login(agent) }, (0, import_react10.createElement)("strong", null, t("Sign in to {name}", { name: agent.name })), (0, import_react10.createElement)("span", null, t("With your plan, in a Bot's chat"))) : null,
+      signIn ? (0, import_react10.createElement)("button", { type: "button", disabled: busy || !acp, onClick: () => acp?.login(agent) }, (0, import_react10.createElement)("strong", null, t("Sign in to {name}", { name: agent.name })), (0, import_react10.createElement)("span", null, t("With your plan, in a Bot's chat"))) : null,
       row.keyUrl ? (0, import_react10.createElement)("button", { type: "button", onClick: () => setWay("key") }, (0, import_react10.createElement)("strong", null, t("Use an API key")), (0, import_react10.createElement)("span", null, t("Billed per use"))) : null
     ),
     lines.length ? (0, import_react10.createElement)("div", { className: "oai-acp-lines" }, lines.map((line, i) => (0, import_react10.createElement)(AcpLine, { key: i, line, agent, acp, busy }))) : null,
@@ -13504,6 +13511,8 @@ function Row({ row, acp, open, busy, problem, onFlip, onSaved, onClose, onDedupe
   const logo = LOGOS[row.id] ?? row.name.slice(0, 1);
   const agent = cliAgentOf(row, acp);
   const settling = !row.on && !open && agent?.on === true && (agent.signedIn === true && agent.cli.found === true || appRow(agent));
+  const failure = !open && !settling ? connectorFailureLine(agent) : void 0;
+  const lines = settling ? agentLines(agent) : [failure].filter(Boolean);
   const agentProblem = appRow(agent) && !open ? acp?.problems?.[agent.id] : null;
   return (0, import_react10.createElement)(
     "div",
@@ -13522,7 +13531,7 @@ function Row({ row, acp, open, busy, problem, onFlip, onSaved, onClose, onDedupe
       (0, import_react10.createElement)("button", { type: "button", role: "switch", className: "oai-switch", "aria-checked": row.on ? "true" : "false", "aria-label": row.name, disabled: busy, onClick: onFlip })
     ),
     open && !row.on ? (0, import_react10.createElement)("div", { className: "oai-ai-setup" }, (0, import_react10.createElement)(Setup, { row, acp, onSaved, onClose })) : null,
-    settling ? (0, import_react10.createElement)("div", { className: "oai-acp-lines" }, agentLines(agent).map((line, i) => (0, import_react10.createElement)(AcpLine, { key: i, line, agent, acp, busy: busy || acpBusy(acp) }))) : null,
+    lines.length ? (0, import_react10.createElement)("div", { className: "oai-acp-lines" }, lines.map((line, i) => (0, import_react10.createElement)(AcpLine, { key: i, line, agent, acp, busy: busy || acpBusy(acp) }))) : null,
     problem ? (0, import_react10.createElement)("p", { className: "oai-error oai-ai-problem", role: "alert" }, problem) : null,
     agentProblem ? (0, import_react10.createElement)("p", { className: "oai-error oai-ai-problem", role: "alert" }, agentProblem) : null,
     (0, import_react10.createElement)(Duplicates, { row, onDedupe })
