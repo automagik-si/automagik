@@ -122,6 +122,18 @@ path.oai-ghost{opacity:0}.oai-cyan{fill:#00f0ff}.oai-magenta{fill:#ff2bd6}
 .oai-actions{display:flex;align-items:center;gap:12px;margin-top:20px;padding-top:16px;border-top:2px solid color-mix(in srgb,var(--oai-line) 70%,transparent)}
 .oai-card .oai-actions button{width:auto;margin:0}.oai-actions .oai-quiet{margin-right:auto!important;padding-left:0}
 .oai-count{font-size:13px;color:var(--oai-ink2)}
-@media (max-width:520px){.oai-ai-setup,.oai-dupes{padding-left:14px}.oai-ai-problem{margin-left:14px!important}.oai-field{flex-direction:column}.oai-found{display:none}}
+@media (max-width:520px){
+  .oai-overlay{padding:calc(24px + env(safe-area-inset-top,0px)) calc(16px + env(safe-area-inset-right,0px)) calc(24px + env(safe-area-inset-bottom,0px)) calc(16px + env(safe-area-inset-left,0px))}
+  .oai-card{padding:18px 16px}
+  .oai-ai-setup,.oai-dupes{padding-left:14px}
+  .oai-ai-problem{margin-left:14px!important}
+  .oai-field{flex-direction:column}
+  .oai-found{display:none}
+  .oai-actions,.oai-code{flex-wrap:wrap}
+  .oai-code code{flex:1 1 auto;min-width:0;font-size:clamp(16px,5vw,24px);overflow-wrap:anywhere}
+}
+@media (max-width:640px) and (pointer:coarse){
+  .oai-card :is(input,textarea){font-size:16px!important}
+}
 @media (prefers-reduced-motion:reduce){.oai-overlay *,.oai-overlay::before,.oai-overlay::after{animation:none!important;transition:none!important}}
 `

@@ -1367,6 +1367,12 @@ export const SECRET_CSS = `
 .bt-secret-bot svg{width:13px;height:13px}
 .bt-secret-inline{display:flex;gap:8px;align-items:center}
 .bt-secret-inline .bt-input{flex:1;height:34px}
+@media (max-width:640px){
+  .bt-secret-inline,.bt-secret-radios{flex-wrap:wrap}
+  .bt-secret-inline .bt-input{flex:1 1 12em;min-width:0}
+  .bt-secret-scope{box-sizing:border-box;max-width:100%;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .bt-secret-seg{height:auto;min-height:28px;white-space:normal;overflow-wrap:anywhere}
+}
 .bt-secret-row-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .bt-secret-row-actions .bt-set-hint{flex:1}
 .bt-secret-row-actions .bt-input{width:auto}

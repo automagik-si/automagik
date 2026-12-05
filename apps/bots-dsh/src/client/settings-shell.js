@@ -543,4 +543,8 @@ export const SETTINGS_SHELL_CSS = `
 .bt-release-faded{opacity:.5}
 .bt-release-line{position:relative;height:0;border-top:1px dashed currentColor;opacity:.5}
 .bt-release-line.bt-release-done{border-top-style:solid;color:var(--bt-green);opacity:1}
+@media (max-width:640px){
+  .bt-release-grid{grid-template-columns:minmax(0,1fr) 24px minmax(0,1fr)}
+  .bt-release-label{grid-column:1/-1}
+}
 `

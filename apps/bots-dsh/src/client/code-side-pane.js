@@ -635,7 +635,11 @@ export const CODE_SIDE_CSS = `
 .cs-screen .xterm-viewport{background:transparent!important}
 .cs-empty{margin:0;padding:14px 12px;color:var(--lb-muted,color-mix(in srgb,var(--bt-ink) 68%,transparent));font:400 13px/1.45 var(--bt-font)}
 .cs-empty-view{display:flex;align-items:center;justify-content:center;flex:1;padding:24px;text-align:center}
-@media (max-width:700px){.cs-body{flex-direction:column}.cs-tree{width:auto;max-width:none;max-height:38%;min-width:0;border-right:0;border-bottom:1px solid var(--lb-line,var(--bt-line))}}
+@media (max-width:700px){
+  .cs-body{flex-direction:column}
+  .cs-tree{width:auto;max-width:none;max-height:38%;min-width:0;border-right:0;border-bottom:1px solid var(--lb-line,var(--bt-line))}
+  .cs-panes:not([data-count='1']){grid-template-columns:minmax(0,1fr);grid-template-rows:none;grid-auto-rows:minmax(120px,1fr);overflow-y:auto}
+}
 `
 
 if (typeof document !== 'undefined') {

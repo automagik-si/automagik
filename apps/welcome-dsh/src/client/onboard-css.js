@@ -199,5 +199,17 @@ body[data-ds-dark-theme] .oai-box.oai-is-asleep{${recessed('var(--oai-niche)')}}
 .oai-version{flex:none;font:11px/1 ui-monospace,Menlo,monospace;color:var(--oai-ink2);padding:4px 8px;border-radius:999px;${recessed('var(--oai-niche)')}}
 .oai-version.oai-pending{opacity:.7}
 .oai-tick{flex:none;display:grid;place-items:center;color:var(--oai-ok)}
+@media (max-width:520px){
+  .oai-box{min-height:340px;height:auto;grid-template-rows:32px 136px minmax(24px,auto) 1fr;overflow:visible}
+  .oai-status{white-space:normal;overflow-wrap:anywhere}
+  .oai-inside{min-width:0;grid-template-columns:minmax(0,1fr);overflow:visible}
+  .oai-inside-note{display:block;overflow-wrap:anywhere}
+  .oai-install{flex-wrap:wrap}
+  .oai-remote-row{flex-direction:column}
+  .oai-remote input{flex:none}
+  .oai-card .oai-remote-row button{white-space:normal}
+  .oai-seg{max-width:100%;flex-wrap:wrap}
+  .oai-card .oai-seg button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+}
 @media (prefers-reduced-motion: reduce){.oai-hero,.oai-egg-shell,.oai-spark,.oai-octo-wrap .oai-octo,.oai-genie-pet,.oai-drawing,.oai-zzz i,.oai-scan i,.oai-power,.oai-eyes,.oai-light,.oai-box,.oai-fighter{animation:none!important;transition:none!important}.oai-scan i:nth-child(n+2){display:none}.oai-zzz i{opacity:.7}.oai-zzz i:nth-child(2){transform:translate(12px,-22px)}.oai-zzz i:nth-child(3){transform:translate(22px,-40px)}.oai-scan i{opacity:.6;transform:scale(2.2)}.oai-is-asleep .oai-octo-wrap .oai-octo{transform:translateY(6px) rotate(-7deg)}}
 `

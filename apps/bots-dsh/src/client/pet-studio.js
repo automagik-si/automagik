@@ -783,7 +783,7 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
 }
 
 export const PET_STUDIO_CSS = `
-.bt-cs-studio{z-index:63}
+.bt-cs-studio{z-index:76}
 .bt-cs-studio .bt-cs-stage{overflow:auto}
 .bt-cs-studio .bt-cs-fighter{flex:none}
 .bt-cs-studio .bt-cs-fighter img{display:block;width:min(256px,100%);height:100%;object-fit:contain}
