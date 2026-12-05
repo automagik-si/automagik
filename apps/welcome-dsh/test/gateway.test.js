@@ -7,6 +7,14 @@ import { fakeContext, fakeGateway } from './fake-ctx.js'
 const KEY = 'sk-gateway-test-secret-0123456789'
 const MODELS = { object: 'list', data: [{ id: 'gpt-5' }, { id: 'claude-sonnet-4-5' }] }
 const withPiAi = (providers = {}, own = {}) => ({ 'omni-ai': own, 'llm-pi-ai': { providers } })
+const gatewayEnv = {
+  AUTOMAGIK_LLM_GATEWAY_URL: 'https://gateway.example',
+  AUTOMAGIK_LLM_GATEWAY_NAME: 'Workspace AI',
+  AUTOMAGIK_LLM_DEFAULT_MODEL: 'gpt-5',
+  [GATEWAY_KEY_REF]: KEY,
+}
+const gatewayRow = async handle => (await handle('ais')).value.rows.find(row => row.id === GATEWAY_ROUTE_ID)
+const switchGateway = (handle, on) => handle('ai-switch', { id: GATEWAY_ROUTE_ID, on })
 
 test('parseGatewayEnv validates URL, parses CSV models, and normalizes default model', () => {
   assert.equal(parseGatewayEnv({}), null)
@@ -91,7 +99,7 @@ test('seedGateway discovers /models, keeps key out of credentials file, sets def
   })
 })
 
-test('seedGateway uses explicit AUTOMAGIK_LLM_GATEWAY_MODELS with zero network calls and preserves existing user selection', async () => {
+test('configured gateway models re-enable without probing or changing the default', async () => {
   const savedDefaults = []
   const fake = fakeContext({
     entries: withPiAi({}, { connectAiDone: true }),
@@ -102,17 +110,24 @@ test('seedGateway uses explicit AUTOMAGIK_LLM_GATEWAY_MODELS with zero network c
       },
     },
   })
-  const gateway = fakeGateway({ body: MODELS })
+  const gateway = fakeGateway({ status: 404, body: 'Not Found' })
   const env = {
     AUTOMAGIK_LLM_GATEWAY_URL: 'https://gateway.example/v1',
     AUTOMAGIK_LLM_GATEWAY_KEY: KEY,
     AUTOMAGIK_LLM_GATEWAY_MODELS: 'gpt-5,claude-sonnet-4-5',
   }
-  const res = await seedGateway(fake.ctx, { env, fetch: gateway.fetch, retryDelays: [] })
-  assert.equal(res.seeded, true)
+  const { handle, gatewaySeed } = install(fake.ctx, {
+    env, fetch: gateway.fetch, gatewayRetryDelays: [],
+  })
+  assert.equal((await gatewaySeed()).seeded, true)
+  assert.equal(gateway.requests.length, 0)
+  assert.equal((await switchGateway(handle, false)).value?.on, false)
+  assert.equal(fake.valueOf('llm-pi-ai').providers.gateway, undefined)
+  assert.equal((await switchGateway(handle, true)).value?.on, true)
   assert.equal(gateway.requests.length, 0)
   assert.deepEqual(savedDefaults, [])
-  assert.deepEqual(fake.valueOf('llm-pi-ai').providers.gateway.models.map(m => m.id), ['gpt-5', 'claude-sonnet-4-5'])
+  const models = fake.valueOf('llm-pi-ai').providers.gateway.models
+  assert.deepEqual(models.map(m => m.id), ['gpt-5', 'claude-sonnet-4-5'])
 })
 
 test('seedGateway falls back to AUTOMAGIK_LLM_DEFAULT_MODEL when /models is unreachable and assigns waiting Bots on team done', async () => {
@@ -213,6 +228,166 @@ test('seedGateway refuses HTTP 401 from /models without seeding route or skippin
   assert.equal(res.reason, 'auth-failed')
   assert.equal(fake.valueOf('llm-pi-ai').providers.gateway, undefined)
   assert.equal(fake.valueOf('omni-ai').connectAiDone, undefined)
+})
+
+test('workspace gateway stays visible when switched off and can be restored with the process key', async () => {
+  const gateway = fakeGateway({ body: MODELS })
+  const savedDefaults = []
+  let selection
+  const fake = fakeContext({
+    entries: withPiAi({ anthropic: {} }),
+    services: {
+      launchEnvironment: {
+        getFrom: (name, sources) => sources.includes('process') && Object.hasOwn(gatewayEnv, name)
+          ? { value: gatewayEnv[name], source: 'process' }
+          : undefined,
+      },
+      agentDefaultModel: {
+        currentSelection: () => selection,
+        saveSelection: async (next) => { selection = next; savedDefaults.push(next) },
+      },
+    },
+  })
+  const { handle, gatewaySeed } = install(fake.ctx, {
+    fetch: (...args) => args[0].endsWith('/models') ? gateway.fetch(...args) : new Response(null, { status: 404 }),
+    gatewayRetryDelays: [],
+  })
+  assert.equal((await gatewaySeed()).seeded, true)
+  const before = await gatewayRow(handle)
+  assert.deepEqual([before?.name, before?.ready, before?.on, before?.found], ['Workspace AI', true, true, 'Connected by workspace'])
+  const route = fake.valueOf('llm-pi-ai').providers.gateway
+  const explicit = { provider: 'anthropic', model: 'claude-opus-4' }
+  selection = explicit
+  savedDefaults.length = 0
+
+  const off = await switchGateway(handle, false)
+  assert.deepEqual(off, { ok: true, value: { ...before, on: false } })
+  assert.deepEqual(await gatewayRow(handle), off.value)
+  assert.equal((await handle('state')).value.aiConnected, false)
+  assert.equal(gateway.requests.length, 1)
+  assert.deepEqual(fake.valueOf('llm-pi-ai').providers, { anthropic: {} })
+
+  const on = await switchGateway(handle, true)
+  assert.deepEqual(on, { ok: true, value: before })
+  assert.deepEqual(await gatewayRow(handle), on.value)
+  assert.equal((await handle('state')).value.aiConnected, true)
+  assert.deepEqual(await switchGateway(handle, true), on)
+  assert.equal(gateway.requests.length, 2)
+  assert.equal(gateway.requests[1].url, 'https://gateway.example/v1/models')
+  assert.equal(gateway.requests[1].init.headers.authorization === `Bearer ${KEY}`, true)
+  assert.equal(gateway.requests[1].init.redirect, 'error')
+  assert.deepEqual(fake.valueOf('llm-pi-ai').providers, { anthropic: {}, gateway: route })
+  assert.equal(route.apiKeyEnv, GATEWAY_KEY_REF)
+  assert.equal(fake.secrets.has(GATEWAY_KEY_REF), false)
+  assert.equal(JSON.stringify([off, on, fake.updates, fake.logs]).includes(KEY), false)
+  assert.deepEqual(savedDefaults, [])
+  assert.deepEqual(selection, explicit)
+})
+
+test('switching on after a failed boot accepts a resolvable key and leaves the explicit default alone', async () => {
+  const savedDefaults = []
+  const fake = fakeContext({
+    entries: withPiAi(),
+    credentials: { [GATEWAY_KEY_REF]: KEY },
+    services: {
+      agentDefaultModel: {
+        currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-v4-pro' }),
+        saveSelection: async next => savedDefaults.push(next),
+      },
+    },
+  })
+  const env = { ...gatewayEnv, [GATEWAY_KEY_REF]: undefined }
+  const denied = fakeGateway({ status: 401 })
+  const available = fakeGateway({ body: MODELS })
+  let fetch = denied.fetch
+  const { handle, gatewaySeed } = install(fake.ctx, { env, fetch: (...args) => fetch(...args), gatewayRetryDelays: [] })
+  assert.equal((await gatewaySeed()).reason, 'auth-failed')
+  assert.equal((await gatewayRow(handle))?.ready, true)
+  fetch = available.fetch
+  const on = await switchGateway(handle, true)
+  assert.deepEqual([on.value?.ready, on.value?.on], [true, true])
+  assert.deepEqual(savedDefaults, [])
+  assert.equal(fake.valueOf('omni-ai').connectAiDone, undefined)
+})
+
+test('workspace gateway on fails closed after one model discovery attempt', async () => {
+  const denied = fakeGateway({ status: 401 })
+  const unreachable = async () => { throw new Error('ECONNREFUSED') }
+  for (const [probe, message] of [
+    [denied.fetch, /refused this key \(HTTP 401\)/],
+    [unreachable, /Could not reach .*\/models/],
+  ]) {
+    const fake = fakeContext({ entries: withPiAi() })
+    const available = fakeGateway({ body: MODELS })
+    let attempts = 0
+    let fetch = available.fetch
+    const { handle, gatewaySeed } = install(fake.ctx, {
+      env: gatewayEnv,
+      fetch: (...args) => {
+        if (!args[0].endsWith('/models')) return new Response(null, { status: 404 })
+        attempts++
+        return fetch(...args)
+      },
+      gatewayRetryDelays: [],
+    })
+    assert.equal((await gatewaySeed()).seeded, true)
+    await switchGateway(handle, false)
+    attempts = 0
+    fetch = probe
+    const reply = await switchGateway(handle, true)
+    assert.equal(reply.error?.code, 'omni-ai/refused')
+    assert.match(reply.error.message, message)
+    assert.equal(attempts, 1)
+    assert.equal(fake.valueOf('llm-pi-ai').providers.gateway, undefined)
+    const row = await gatewayRow(handle)
+    assert.deepEqual([row?.ready, row?.on], [true, false])
+    assert.equal(JSON.stringify([reply, fake.updates, fake.logs]).includes(KEY), false)
+  }
+})
+
+test('workspace gateway on refuses project-env configuration and refuses its key with a trusted URL', async () => {
+  for (const processUrl of [false, true]) {
+    const fake = fakeContext({
+      entries: withPiAi(),
+      services: {
+        launchEnvironment: {
+          getFrom(name, sources) {
+            if (processUrl && sources.includes('process') && name === 'AUTOMAGIK_LLM_GATEWAY_URL') {
+              return { value: gatewayEnv[name], source: 'process' }
+            }
+            if (sources.includes('project-env') && Object.hasOwn(gatewayEnv, name)) {
+              return { value: gatewayEnv[name], source: 'project-env' }
+            }
+          },
+        },
+      },
+    })
+    fake.ctx.credentials.describe = async ref => ref === GATEWAY_KEY_REF
+      ? { configured: true, source: 'project-env' } : { configured: false }
+    fake.ctx.credentials.resolve = async ref => ref === GATEWAY_KEY_REF ? { value: KEY, source: 'project-env' } : undefined
+    const gateway = fakeGateway({ body: MODELS })
+    const { handle, gatewaySeed } = install(fake.ctx, {
+      fetch: (...args) => args[0].endsWith('/models') ? gateway.fetch(...args) : new Response(null, { status: 404 }),
+      gatewayRetryDelays: [],
+    })
+    assert.equal((await gatewaySeed()).seeded, false)
+    assert.equal(await gatewayRow(handle), undefined)
+    assert.equal((await switchGateway(handle, true)).error?.code, 'omni-ai/refused')
+    assert.deepEqual(fake.updates, [])
+    assert.equal(gateway.requests.length, 0)
+  }
+})
+
+test('switching off a workspace gateway without environment configuration cannot restore it', async () => {
+  const fake = fakeContext({ entries: withPiAi({ gateway: { apiKeyEnv: GATEWAY_KEY_REF } }) })
+  const { handle } = install(fake.ctx, { env: {}, fetch: async () => new Response(null, { status: 404 }) })
+  const off = await switchGateway(handle, false)
+  assert.deepEqual([off.value?.ready, off.value?.on], [false, false])
+  assert.equal(await gatewayRow(handle), undefined)
+  assert.deepEqual((await switchGateway(handle, true)).error, {
+    code: 'omni-ai/refused', message: 'AI Gateway is not set up yet.',
+  })
+  assert.deepEqual(fake.valueOf('llm-pi-ai').providers, {})
 })
 
 test('seedGateway and done respect non-gateway user agentDefaultModel and never assign before Connect AI on normal installs', async () => {

@@ -36,7 +36,7 @@
 import { z } from 'zod'
 import { PI_AI, keyRefOf } from './providers.js'
 import { acpService, agentRunning, agentView, setAgent } from './acp.js'
-import { DEFAULT_GATEWAY_NAME, GATEWAY_KEY_REF, GATEWAY_ROUTE_ID, trustedGatewayEnv } from './gateway.js'
+import { DEFAULT_GATEWAY_NAME, GATEWAY_KEY_REF, GATEWAY_ROUTE_ID, parseGatewayEnv, resolveGatewayKey, seedGateway, trustedGatewayEnv } from './gateway.js'
 
 const RECORD_SCOPE = 'llm-pi-ai'
 export const DEEPSEEK_REF = 'DEEPSEEK_API_KEY'
@@ -160,24 +160,47 @@ export function createAiActions(ctx, { fetch: fetchImpl = globalThis.fetch, save
   const llm = () => service(ctx, 'llm')
   const authorization = () => service(ctx, 'authorization')
 
-  async function workspaceGatewayRow(seen) {
-    if (!Object.hasOwn(seen.routes, GATEWAY_ROUTE_ID)) return null
-    const route = seen.routes[GATEWAY_ROUTE_ID]
-    const ref = typeof route?.apiKeyEnv === 'string' && route.apiKeyEnv !== '' ? route.apiKeyEnv : GATEWAY_KEY_REF
-    const described = await quietly(() => ctx.credentials.describe(ref), {})
+  async function workspaceGatewayRow(routes, { includeUnavailable = false } = {}) {
+    const routed = Object.hasOwn(routes, GATEWAY_ROUTE_ID)
+    const route = routes[GATEWAY_ROUTE_ID]
     const trustedEnv = trustedGatewayEnv(ctx, env)
-    const keyed = (described?.configured === true && described?.source !== 'project-env')
-      || (typeof trustedEnv?.[ref] === 'string' && trustedEnv[ref].trim() !== '')
-    const name = typeof route?.displayName === 'string' && route.displayName.trim() !== '' ? route.displayName.trim() : DEFAULT_GATEWAY_NAME
+    const config = routed ? null : parseGatewayEnv(trustedEnv)
+    let ready = false
+    if (routed) {
+      const ref = typeof route?.apiKeyEnv === 'string' && route.apiKeyEnv !== '' ? route.apiKeyEnv : GATEWAY_KEY_REF
+      const described = await quietly(() => ctx.credentials.describe(ref), {})
+      ready = (described?.configured === true && described?.source !== 'project-env')
+        || (typeof trustedEnv?.[ref] === 'string' && trustedEnv[ref].trim() !== '')
+    } else if (config?.baseURL) {
+      ready = (await resolveGatewayKey(ctx, trustedEnv)) !== null
+    }
+    if (!routed && !ready && !includeUnavailable) return null
+    const name = typeof route?.displayName === 'string' && route.displayName.trim() !== ''
+      ? route.displayName.trim() : config?.name ?? DEFAULT_GATEWAY_NAME
     return {
       id: GATEWAY_ROUTE_ID,
       name,
       via: 'Workspace AI gateway',
       kind: 'workspace-gateway',
-      ready: keyed,
-      on: keyed,
-      found: keyed ? 'Connected by workspace' : null,
+      ready,
+      on: routed && ready,
+      found: ready ? 'Connected by workspace' : null,
     }
+  }
+
+  async function switchWorkspaceGateway(on, signal) {
+    if (!on) {
+      await unsetRoute(GATEWAY_ROUTE_ID)
+      return workspaceGatewayRow(routesOf(ctx), { includeUnavailable: true })
+    }
+    const current = await workspaceGatewayRow(routesOf(ctx))
+    if (!current?.ready) throw refused(DEFAULT_GATEWAY_NAME + ' is not set up yet.')
+    if (current.on) return current
+    const result = await seedGateway(ctx, { env, fetch: fetchImpl, signal, interactive: true })
+    if (!result.seeded) throw refused('DSH could not restore the AI Gateway route. Try again.')
+    const refreshed = await workspaceGatewayRow(routesOf(ctx))
+    if (!refreshed?.on) throw refused('The AI Gateway is still off. Check its configuration and try again.')
+    return refreshed
   }
 
   // One row's state, from what DSH and this computer have.
@@ -297,7 +320,7 @@ export function createAiActions(ctx, { fetch: fetchImpl = globalThis.fetch, save
   async function rows() {
     const seen = await look()
     const out = []
-    const gateway = await workspaceGatewayRow(seen)
+    const gateway = await workspaceGatewayRow(seen.routes)
     if (gateway !== null) out.push(gateway)
     for (const vendor of VENDORS) {
       // A row the app signs in to only in place: listed when acp-dsh offers that sign-in.
@@ -483,19 +506,10 @@ export function createAiActions(ctx, { fetch: fetchImpl = globalThis.fetch, save
       return { subscriptions: subscriptionView(await subscriptionAccounts(ctx)) }
     },
 
-    async 'ai-switch'(payload) {
+    async 'ai-switch'(payload, signal) {
       const parsed = Switch.safeParse(payload)
       if (!parsed.success) throw invalid('Say which AI to turn on or off.')
-      if (parsed.data.id === GATEWAY_ROUTE_ID) {
-        const seen = await look()
-        if (parsed.data.on) {
-          const current = await workspaceGatewayRow(seen)
-          if (!current?.ready) throw refused(`${DEFAULT_GATEWAY_NAME} is not set up yet.`)
-          return current
-        }
-        await unsetRoute(GATEWAY_ROUTE_ID)
-        return { id: GATEWAY_ROUTE_ID, name: DEFAULT_GATEWAY_NAME, via: 'Workspace AI gateway', kind: 'workspace-gateway', ready: false, on: false, found: null }
-      }
+      if (parsed.data.id === GATEWAY_ROUTE_ID) return switchWorkspaceGateway(parsed.data.on, signal)
       const vendor = vendorOf(parsed.data.id)
       const seen = await look()
       const row = await rowFor(vendor, seen)
