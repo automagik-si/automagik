@@ -201,7 +201,7 @@ const isConfigured = async (read) => {
   }
 }
 
-async function resolveGatewayKey(ctx, env) {
+export async function resolveGatewayKey(ctx, env) {
   const direct = typeof env?.[GATEWAY_KEY_REF] === 'string' ? env[GATEWAY_KEY_REF].trim() : ''
   if (direct !== '') return direct
   try {
@@ -216,12 +216,14 @@ async function resolveGatewayKey(ctx, env) {
  * Seeds `llm-pi-ai.providers.gateway` on boot when AUTOMAGIK_LLM_GATEWAY_URL and its key
  * are present. Never writes the key into DSH's credential store or settings; sets the initial
  * default model and marks `connectAiDone` on first boot so first chat works with zero clicks.
+ * An interactive toggle checks the gateway once and only restores the route.
  */
 export async function seedGateway(ctx, {
   env,
   fetch: fetchImpl = globalThis.fetch,
   signal,
-  retryDelays = DEFAULT_RETRY_DELAYS,
+  interactive = false,
+  retryDelays = interactive ? [] : DEFAULT_RETRY_DELAYS,
   onReady,
 } = {}) {
   const trustedEnv = trustedGatewayEnv(ctx, env)
@@ -238,15 +240,17 @@ export async function seedGateway(ctx, {
   }
 
   let models = [...parsed.models]
-  if (models.length === 0) {
+  if (interactive || models.length === 0) {
     const attempts = 1 + retryDelays.length
     for (let attempt = 0; attempt < attempts; attempt++) {
       if (signal?.aborted) return { seeded: false, reason: 'aborted' }
       try {
-        models = await listModels(fetchImpl, parsed.baseURL, apiKey, signal)
+        const listed = await listModels(fetchImpl, parsed.baseURL, apiKey, signal)
+        if (models.length === 0) models = listed
         break
       } catch (error) {
         if (signal?.aborted) return { seeded: false, reason: 'aborted' }
+        if (interactive) throw error
         if (error?.status === 401) {
           ctx.logger?.warn?.('omni-ai: gateway rejected the configured key (HTTP 401)')
           return { seeded: false, reason: 'auth-failed' }
@@ -301,6 +305,8 @@ export async function seedGateway(ctx, {
 
   const defaultModelId = parsed.defaultModel ?? models[0]
   const defaultModelRef = `${GATEWAY_ROUTE_ID}/${defaultModelId}`
+  const result = { seeded: true, route: GATEWAY_ROUTE_ID, baseURL: parsed.baseURL, models, defaultModel: defaultModelRef }
+  if (interactive) return result
   const own = describeEntry(ctx, ENTRY)?.value ?? {}
   let defaultSelected = false
   let currentSelection
@@ -333,5 +339,5 @@ export async function seedGateway(ctx, {
   }
 
   await onReady?.({ route: GATEWAY_ROUTE_ID, baseURL: parsed.baseURL, models, defaultModel: defaultModelRef, defaultSelected })
-  return { seeded: true, route: GATEWAY_ROUTE_ID, baseURL: parsed.baseURL, models, defaultModel: defaultModelRef, defaultSelected }
+  return { ...result, defaultSelected }
 }
