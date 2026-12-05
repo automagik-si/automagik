@@ -203,6 +203,24 @@ export function stripForbiddenFiles(root) {
   }
 }
 
+export function normalizeBundlePermissions(path) {
+  const stat = lstatSync(path)
+  if (stat.isDirectory()) {
+    chmodSync(path, 0o755)
+    for (const name of readdirSync(path)) normalizeBundlePermissions(join(path, name))
+  } else if (stat.isFile()) {
+    chmodSync(path, (stat.mode & 0o111) ? 0o755 : 0o644)
+  }
+}
+
+export function sandboxAutopgVersion(sandboxMeta) {
+  const version = sandboxMeta?.autopg
+  if (typeof version !== 'string' || !version.trim()) {
+    throw new Error('Omni sandbox metadata lacks an autopg version')
+  }
+  return version
+}
+
 export async function assembleOmni({
   out,
   laneUrl = OMNI_LANE_URL,
@@ -223,7 +241,7 @@ export async function assembleOmni({
   const lane = verifyChannelsLane(laneBytes, sigBytes.toString('utf8'), keys)
   const release = lane.releases.find((entry) => entry?.version === pin.version)
   if (!release) throw new Error(`omni-lane does not list pinned Omni ${pin.version}`)
-  if (release.commit && release.commit !== pin.commit) {
+  if (release.commit !== pin.commit) {
     throw new Error(`omni-lane commit ${release.commit} does not match pinned ${pin.commit}`)
   }
   const pkg = release.package
@@ -271,7 +289,7 @@ export async function assembleOmni({
     })
 
     const sandboxMeta = JSON.parse(readFileSync(join(buildSandbox, 'sandbox.json'), 'utf8'))
-    const autopgVersion = typeof sandboxMeta?.autopg === 'string' && sandboxMeta.autopg ? sandboxMeta.autopg : '3.3.0'
+    const autopgVersion = sandboxAutopgVersion(sandboxMeta)
 
     rmSync(out, { recursive: true, force: true })
     mkdirSync(join(out, 'bun'), { recursive: true })
@@ -286,7 +304,7 @@ export async function assembleOmni({
     // Vendor CLIs and nested archives never ship in the server image.
     rmSync(join(runtimeModules, '@anthropic-ai'), { recursive: true, force: true })
     rmSync(join(runtimeModules, '@automagik', 'omni', 'dist', 'market'), { recursive: true, force: true })
-    const pruned = pruneNodeModules(runtimeModules, { docs: false })
+    const pruned = pruneNodeModules(runtimeModules)
     const extras = pruneExtras(runtimeModules)
     stripForbiddenFiles(join(out, 'sandbox'))
     say(`pruned Omni runtime: ${pruned.files} package files, ${extras.files} test/example files`)
@@ -299,6 +317,7 @@ export async function assembleOmni({
       bun: { version: BUN_LINUX_X64.version, sha256: BUN_LINUX_X64.sha256 },
     }
     writeFileSync(join(out, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o644 })
+    normalizeBundlePermissions(out)
     say(`ready: Omni ${manifest.version}, autopg ${manifest.autopg}, Bun ${manifest.bun.version}`)
     return manifest
   } finally {

@@ -8,8 +8,8 @@
 // server/omni-supervisor.mjs starts Omni immediately.
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import {
-  chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync,
-  readFileSync, renameSync, rmSync, writeFileSync,
+  chmodSync, copyFileSync, cpSync, lstatSync, mkdirSync,
+  readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs'
 import net from 'node:net'
 import { dirname, join } from 'node:path'
@@ -24,7 +24,7 @@ const sha256File = (path) => createHash('sha256').update(readFileSync(path)).dig
 
 /** Whether embedded Omni pre-seeding is requested for this container boot. */
 export function shouldSeedBundledOmni(env = process.env) {
-  if (multiuserMode(env.AUTOMAGIK_MULTIUSER) === 'on') return false
+  if (multiuserMode(env.AUTOMAGIK_MULTIUSER) !== 'off') return false
   const autostart = String(env.AUTOMAGIK_OMNI_AUTOSTART ?? '').trim()
   if (autostart === '0') return false
   if (autostart === '1') return true
@@ -131,14 +131,16 @@ export async function seedBundledOmni({
   const bundle = readBundleManifest(bundleRoot)
   if (!bundle) return { seeded: false, reason: 'no-bundle' }
 
+  ensureOwnedDir(omniHome, 0o700)
   const sandbox = join(omniHome, 'sandbox')
-  for (const marker of ['sandbox.json', 'automagik-supervised.json', 'automagik-install.json']) {
-    if (lstatSync(join(sandbox, marker), { throwIfNoEntry: false })) {
-      return { seeded: false, reason: 'already-present' }
+  const sandboxStat = lstatSync(sandbox, { throwIfNoEntry: false })
+  if (sandboxStat) {
+    if (!sandboxStat.isDirectory() || sandboxStat.uid !== process.getuid()) {
+      throw new Error(`unexpected directory at ${sandbox}`)
     }
+    if (readdirSync(sandbox).length > 0) return { seeded: false, reason: 'already-present' }
   }
 
-  ensureOwnedDir(omniHome, 0o700)
   const bunDir = join(omniHome, 'automagik-bun', `${bundle.bun.version}-${bundle.bun.sha256.slice(0, 12)}`)
   ensureOwnedDir(dirname(bunDir), 0o700)
   ensureOwnedDir(bunDir, 0o700)
@@ -159,7 +161,7 @@ export async function seedBundledOmni({
     if (sha256File(bunPath) !== bundle.bun.sha256) throw new Error('existing Bun checksum mismatch')
   }
 
-  // Stage the sandbox copy beside sandbox/ and move into place when absent, or populate empty dir.
+  // Stage the complete copy beside sandbox/ before publishing it with one rename.
   const staging = join(omniHome, `.sandbox-seed-${process.pid}-${randomUUID()}`)
   try {
     mkdirSync(staging, { recursive: true, mode: 0o700 })
@@ -209,16 +211,8 @@ export async function seedBundledOmni({
     writeAtomicPrivate(join(staging, 'config', 'config.json'), `${JSON.stringify(configJson, null, 2)}\n`, 0o600)
     writeAtomicPrivate(join(staging, 'sandbox.json'), `${JSON.stringify(sandboxJson, null, 2)}\n`, 0o600)
 
-    if (!existsSync(sandbox)) {
-      renameSync(staging, sandbox)
-    } else {
-      ensureOwnedDir(sandbox, 0o700)
-      for (const entry of ['bin', 'autopg', 'runtime', 'config', 'data', 'logs', 'run', 'pgserve', 'sandbox.json']) {
-        const dest = join(sandbox, entry)
-        if (!existsSync(dest)) renameSync(join(staging, entry), dest)
-      }
-      rmSync(staging, { recursive: true, force: true })
-    }
+    if (sandboxStat) rmdirSync(sandbox)
+    renameSync(staging, sandbox)
 
     // Pre-pair bots-dsh / omni-channels-dsh with the local sandbox if omni.json is not already set.
     let linked = false

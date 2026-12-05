@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync,
+  rmSync, symlinkSync, writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { crc32, deflateRawSync } from 'node:zlib'
-import { extractZipFile, stripForbiddenFiles, verifyChannelsLane } from '../assemble-omni.mjs'
+import {
+  assembleOmni, extractZipFile, normalizeBundlePermissions, sandboxAutopgVersion,
+  stripForbiddenFiles, verifyChannelsLane,
+} from '../assemble-omni.mjs'
 import { symlinks, walk } from '../secrecy.mjs'
 
 test('verifies the Omni channels lane and rejects tampered bytes and a signed wrong publisher', () => {
@@ -63,6 +69,63 @@ function sandbox(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   return root
 }
+
+test('rejects signed Omni releases with omitted or empty commits', async t => {
+  const root = sandbox(t)
+  const welcomePkgPath = join(root, 'package.json'), keysPath = join(root, 'keys.json')
+  const pin = { version: '2.261109.2', commit: 'a'.repeat(40) }
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  const keys = [{ keyId: 'test-key', publicKey: publicKey.export({ format: 'pem', type: 'spki' }) }]
+  writeFileSync(welcomePkgPath, JSON.stringify({ automagik: { omni: pin } }))
+  writeFileSync(keysPath, JSON.stringify({ omni: keys }))
+
+  for (const commit of [undefined, '']) {
+    const body = Buffer.from(JSON.stringify({
+      schemaVersion: 1, kind: 'omni-channels', publisher: 'omni', keyId: 'test-key',
+      releases: [{ version: pin.version, commit }],
+    }))
+    const signature = sign(null, body, privateKey).toString('base64')
+    const laneUrl = 'https://example.invalid/channels.json'
+    const fetch = async (url) => {
+      assert.ok(url === laneUrl || url === `${laneUrl}.sig`)
+      return new Response(url === laneUrl ? body : signature)
+    }
+    await assert.rejects(
+      assembleOmni({ out: join(root, 'out'), laneUrl, welcomePkgPath, keysPath, fetch }),
+      /omni-lane commit .* does not match pinned/,
+    )
+  }
+})
+
+test('requires a non-empty autopg version in the installed sandbox metadata', () => {
+  for (const metadata of [{}, { autopg: '' }, { autopg: ' ' }, { autopg: 3 }]) {
+    assert.throws(() => sandboxAutopgVersion(metadata), /sandbox metadata lacks an autopg version/)
+  }
+  assert.equal(sandboxAutopgVersion({ autopg: '3.4.0' }), '3.4.0')
+})
+
+test('normalizes bundle permissions and leaves relative symlinks intact', t => {
+  const root = sandbox(t), dir = join(root, 'runtime')
+  const file = join(dir, 'config.json'), executable = join(dir, 'run')
+  const link = join(dir, 'run-link'), outside = join(root, 'outside')
+  const outsideLink = join(dir, 'outside-link')
+  mkdirSync(dir, { mode: 0o700 })
+  writeFileSync(file, '', { mode: 0o600 })
+  writeFileSync(executable, '', { mode: 0o700 })
+  writeFileSync(outside, '', { mode: 0o600 })
+  symlinkSync('run', link)
+  symlinkSync('../outside', outsideLink)
+
+  normalizeBundlePermissions(dir)
+
+  const mode = path => lstatSync(path).mode & 0o777
+  assert.equal(mode(dir), 0o755)
+  assert.equal(mode(file), 0o644)
+  assert.equal(mode(executable), 0o755)
+  assert.equal(mode(outside), 0o600)
+  assert.equal(readlinkSync(link), 'run')
+  assert.equal(readlinkSync(outsideLink), '../outside')
+})
 
 test('rejects absolute symlinks even when the target exists inside the bundle', t => {
   const root = sandbox(t), target = join(root, 'runtime.js'), link = join(root, 'absolute')

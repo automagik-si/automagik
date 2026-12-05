@@ -23,6 +23,8 @@ test('bundled Omni seeding respects multiuser, explicit autostart and exact CSV 
     {},
     { AUTOMAGIK_MULTIUSER: '1', ...autostart },
     { AUTOMAGIK_MULTIUSER: '1', AUTOMAGIK_PRELOAD: 'genie,omni' },
+    { AUTOMAGIK_MULTIUSER: 'invalid', ...autostart },
+    { AUTOMAGIK_MULTIUSER: 'true', AUTOMAGIK_PRELOAD: 'omni' },
     { AUTOMAGIK_OMNI_AUTOSTART: ' 0 ', AUTOMAGIK_PRELOAD: 'omni' },
     { AUTOMAGIK_OMNI_AUTOSTART: 'true' },
     { AUTOMAGIK_PRELOAD: 'omni-canvas,genie,some-omni,,' },
@@ -130,6 +132,40 @@ for (const name of ['sandbox.json', 'automagik-supervised.json', 'automagik-inst
     assert.equal(existsSync(f.botsHome), false)
   })
 }
+
+test('rejects a sandbox symlink before staging or reading markers through it', async t => {
+  const f = fixture(t), target = join(f.root, 'existing-sandbox')
+  mkdirSync(f.omniHome)
+  mkdirSync(target)
+  writeFileSync(join(target, 'sandbox.json'), 'existing state')
+  symlinkSync(target, f.sandbox)
+
+  await assert.rejects(f.run({ allocatePorts: assert.fail }), /unexpected directory at .*sandbox/)
+  assert.equal(readlinkSync(f.sandbox), target)
+  assert.deepEqual(readdirSync(f.omniHome), ['sandbox'])
+  assert.equal(existsSync(f.botsHome), false)
+})
+
+test('leaves a non-empty sandbox without markers alone', async t => {
+  const f = fixture(t), config = join(f.sandbox, 'config')
+  mkdirSync(config, { recursive: true })
+
+  const result = await f.run({ allocatePorts: assert.fail })
+  assert.deepEqual(result, { seeded: false, reason: 'already-present' })
+  assert.deepEqual(readdirSync(f.omniHome), ['sandbox'])
+  assert.deepEqual(readdirSync(f.sandbox), ['config'])
+  assert.deepEqual(readdirSync(config), [])
+  assert.equal(existsSync(join(f.botsHome, 'omni.json')), false)
+})
+
+test('publishes a complete staged sandbox over an empty owned directory', async t => {
+  const f = fixture(t)
+  mkdirSync(f.sandbox, { recursive: true })
+
+  assert.equal((await f.run()).seeded, true)
+  const config = readJson(join(f.sandbox, 'config', 'config.json'))
+  assert.equal(config.apiKey, readJson(join(f.botsHome, 'omni.json')).key)
+})
 
 for (const asSymlink of [false, true]) {
   test(`preserves an existing omni.json ${asSymlink ? 'symlink' : 'file'} when seeding`, async t => {

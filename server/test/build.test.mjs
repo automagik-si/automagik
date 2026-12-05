@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync, globSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, posix, resolve } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -10,6 +12,49 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const temps = []
 after(() => {
   for (const dir of temps) rmSync(dir, { recursive: true, force: true })
+})
+
+test('every Dockerfile COPY source from the build context is included by dockerignore', () => {
+  const dockerfile = readFileSync(join(ROOT, 'server/Dockerfile'), 'utf8').replace(/\\\r?\n/g, ' ')
+  const rules = readFileSync(join(ROOT, 'server/Dockerfile.dockerignore'), 'utf8')
+    .split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'))
+    .map(line => ({
+      include: line.startsWith('!'),
+      pattern: posix.normalize(line.replace(/^!?\/?/, '')).replace(/\/$/, ''),
+    }))
+  const isIncluded = (path) => {
+    let included = true
+    for (const { include, pattern } of rules) {
+      // A rule also applies to descendants of a matched directory. The last match wins.
+      for (let part = path; part !== '.'; part = posix.dirname(part)) {
+        if (pattern === '**' || posix.matchesGlob(part, pattern)) {
+          included = include
+          break
+        }
+      }
+    }
+    return included
+  }
+  const sources = []
+  for (const [, args] of dockerfile.matchAll(/^\s*COPY[ \t]+(.+)$/gim)) {
+    const flags = args.match(/^(?:--\S+\s+)*/)[0]
+    if (/(?:^|\s)--from=/.test(flags)) continue
+    const paths = args.slice(flags.length).trim()
+    sources.push(...(paths.startsWith('[') ? JSON.parse(paths) : paths.split(/\s+/)).slice(0, -1))
+  }
+  assert.ok(sources.length, 'expected local COPY sources')
+  const excluded = []
+  for (const source of sources) {
+    const matches = globSync(source, { cwd: ROOT })
+    assert.ok(matches.length, `COPY source ${source} does not exist`)
+    for (const path of matches) {
+      // A directory can be copied when an exception includes only its contents.
+      if (isIncluded(path) || (lstatSync(join(ROOT, path)).isDirectory()
+          && globSync(`${path}/**`, { cwd: ROOT }).some(isIncluded))) continue
+      excluded.push(path)
+    }
+  }
+  assert.deepEqual([...new Set(excluded)], [], 'COPY sources excluded by Dockerfile.dockerignore')
 })
 
 // The tag names the content release and the tree that built it; the version label is the
