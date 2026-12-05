@@ -935,7 +935,7 @@ test('T4 the installed Pocket listener opens ordinary cards, with Solver progres
   h.ctx.llm = {
     resolveModelInfo: async () => ({}),
     async *stream() {
-      yield { type: 'text-delta', index: 0, text: '{"decision":"ask","reason":"the person should decide"}' }
+      yield { type: 'text-delta', index: 0, text: '{"risk_level":"medium","user_authorization":{"level":"none","evidence":[]},"outcome":"ask","rationale":"the person should decide"}' }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   }

@@ -196,10 +196,12 @@ export function install(rt) {
   const admit = (id, entry) => {
     pending.set(id, entry)
     pendingRevision += 1
+    rt.inboxChanged?.()
   }
   const take = id => {
     if (!pending.delete(id)) return false
     pendingRevision += 1
+    rt.inboxChanged?.()
     return true
   }
   // RFC 0039 delivery 3: withdrawals live in memory for the team they happened in. Owners bind each ask

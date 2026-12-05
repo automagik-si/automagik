@@ -9765,6 +9765,7 @@ var storeProof = (roster) => {
 var reviewedKey = (roster, ...target) => JSON.stringify([storeProof(roster), ...target]);
 var requestKey = (roster, sessionId, request) => reviewedKey(roster, sessionId, request.id, request.name, request.status, request.purpose, request.askedAt);
 var fillRequest = (request) => request?.kind === "fill" && request.source !== "vault";
+var isGroupPrivate = (request) => request?.groupPrivate === true || request?.roomId !== void 0;
 var KeyIcon = () => (0, import_react11.createElement)(
   "svg",
   { width: 15, height: 15, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
@@ -9786,8 +9787,30 @@ var WarnIcon = () => (0, import_react11.createElement)(
 var MASK_BY_CSS = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("-webkit-text-security", "disc");
 var insecure = () => typeof location !== "undefined" && !/^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(location.hostname);
 var when = (time) => Number.isFinite(time) ? new Date(time).toLocaleString(dateLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
-function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = false, disabled = false, passwordType = false }) {
+function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = false, disabled = false, passwordType = false, multiline = false }) {
   const maskByCss = MASK_BY_CSS && !passwordType;
+  if (multiline) {
+    return (0, import_react11.createElement)("textarea", {
+      className: "bt-secret-input bt-secret-textarea",
+      disabled,
+      rows: 4,
+      "data-masked": maskByCss ? "" : void 0,
+      value,
+      ref: inputRef,
+      autoFocus,
+      autoComplete: "off",
+      autoCorrect: "off",
+      autoCapitalize: "off",
+      spellCheck: false,
+      "data-1p-ignore": "",
+      "data-lpignore": "true",
+      "data-bwignore": "",
+      "data-form-type": "other",
+      "aria-label": label,
+      placeholder: label ?? t("Paste or type the key"),
+      onChange: onChange === void 0 ? void 0 : (event) => onChange(event.target.value)
+    });
+  }
   return (0, import_react11.createElement)("input", {
     className: "bt-secret-input",
     type: maskByCss ? "text" : "password",
@@ -9892,7 +9915,7 @@ function SecretCard({ sessionId, bot, request, roster, actions, inline = false }
     (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-body" },
-      (0, import_react11.createElement)("label", { className: "bt-q-field bt-secret-field" }, (0, import_react11.createElement)(MaskedInput, { value, onChange: (next) => {
+      (0, import_react11.createElement)("label", { className: "bt-q-field bt-secret-field" }, (0, import_react11.createElement)(MaskedInput, { value, multiline: request.delivery === "file", onChange: (next) => {
         hold();
         setValue(next);
       }, onEnter: save, label: t("Value of {name}", { name: request.name }) }))
@@ -9937,6 +9960,7 @@ function SecretToolCell({ sessionId, callId, name, done, content, roster, action
   const bot = roster.byId[sessionId];
   if (!bot) return (0, import_react11.createElement)(CellEmpty);
   const request = (roster.secretRequests?.[bot.id] ?? []).find((entry) => entry.callId === callId && (entry.sessionId ?? sessionId) === sessionId);
+  if (isGroupPrivate(request)) return (0, import_react11.createElement)(CellEmpty);
   if (request?.status === "pending" && heldCards[heldCardKey("secret", request.id)] > 0) return (0, import_react11.createElement)(CellEmpty);
   if (fillRequest(request)) return (0, import_react11.createElement)("div", { className: "bt-q-inline" }, (0, import_react11.createElement)(RequestView, { sessionId, bot, request, roster, actions }));
   if (done && /already saved/.test(contentText(content))) {
@@ -9954,7 +9978,7 @@ function SecretDock({ sessionId, useRoster, useCards, useHeldCards, actions }) {
   const bot = roster.byId[sessionId];
   if (!bot || currentPart(bot) !== sessionId) return null;
   const drawn2 = (entry) => entry.callId && entry.sessionId === sessionId && shown2[entry.callId] > 0 && !(held[heldCardKey("secret", entry.id)] > 0);
-  const waiting = (roster.secretRequests?.[bot.id] ?? []).filter((entry) => fillRequest(entry) && entry.status === "pending" && !drawn2(entry));
+  const waiting = (roster.secretRequests?.[bot.id] ?? []).filter((entry) => fillRequest(entry) && !isGroupPrivate(entry) && entry.status === "pending" && !drawn2(entry));
   if (waiting.length === 0) return null;
   return (0, import_react11.createElement)("div", { className: "bt-q-dock bt-secret-dock" }, waiting.map((request) => (0, import_react11.createElement)(SecretCard, { key: requestKey(roster, sessionId, request), sessionId, bot, request, roster, actions })));
 }

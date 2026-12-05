@@ -650,22 +650,27 @@ test('a pasted name with spaces around it replaces the saved key it names, never
   assert.equal(rows.find(row => row.name === 'GITHUB')?.value === added, true)
 })
 
-test('cards stay in a Bot\'s own chat; canceling tells the Bot', async (t) => {
+test('group secret requests isolate to private owner Inbox; canceling tells the Bot', async (t) => {
   const bench = start()
   t.after(bench.stop)
-  const group = await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'x' }, 'g-b2')
-  assert.equal(group.concluded, false)
-  assert.match(group.text, /only work in your own chat/)
+  const group = await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'secret purpose' }, 'g-b2')
+  assert.equal(group.concluded, true)
+  assert.match(group.text, /Waiting for the user to answer a private request/)
+  assert.doesNotMatch(group.text, /DEMO_TOKEN|secret purpose/)
+  const groupReq = (await bench.view()).secretRequests.b2.at(-1)
+  assert.equal(groupReq.groupPrivate, true)
+  assert.equal(groupReq.status, 'pending')
+  await bench.call('secret-cancel', { requestId: groupReq.id })
   assert.match((await bench.tool('request_secret', { name: '9bad', purpose: 'x' }, 'b2')).text, /capitals, digits, and underscores/)
   assert.match((await bench.tool('request_secret', { name: 'X_KEY', purpose: 'x' }, 'stranger')).text, /Only Bots/)
 
   await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'first' }, 'b2')
   await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'second' }, 'b2')
-  const [first, second] = (await bench.view()).secretRequests.b2
+  const [first, second] = (await bench.view()).secretRequests.b2.slice(-2)
   assert.equal(first.status, 'canceled')
   assert.equal(second.status, 'pending')
   assert.equal((await bench.call('secret-cancel', { requestId: second.id })).ok, true)
-  assert.equal((await bench.view()).secretRequests.b2[1].status, 'canceled')
+  assert.equal((await bench.view()).secretRequests.b2.at(-1).status, 'canceled')
   assert.match(bench.delivered.at(-1).text, /^\[Secret card\]\nThe user canceled your request for DEMO_TOKEN\./)
   assert.equal((await bench.call('secret-allow', { requestId: 'gone' })).ok, false)
 })
