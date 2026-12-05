@@ -322,6 +322,12 @@ test("starts spread over the pool, and one holder's loss leaves the other's agen
     t.state = "finished";
     t.reason = "holder_lost";
   });
+  const ledgerBefore = readFileSync(attachPath(s.app));
+  const read = s.cli(["ls", "--read-only", "--json"]);
+  assert.equal(read.code, 0, read.err);
+  assert.equal(read.json().projects[0].bots.find((b) => b.id === MAIN).looksEnded, true);
+  assert.equal(existsSync(s.lossesFile), false);
+  assert.deepEqual(readFileSync(attachPath(s.app)), ledgerBefore);
   const counted = s.cli(["holders", "--json"]);
   assert.equal(counted.code, 0, counted.err);
   assert.deepEqual(counted.json().holders.map((h) => [h.name, h.count]), [["local", 0], ["h2", 1]]);

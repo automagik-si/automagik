@@ -243,6 +243,54 @@ test("NEGATIVE: a finished terminal reads as unattached at once, and the next ru
   assert.deepEqual(s.ledger().at(-1) && brief([s.ledger().at(-1)]), [["end", ID.main, "t2", "sweep", "finished"]]);
 });
 
+test("--read-only shows open bindings whose panes are gone and preserves the pane guard's evidence", (t) => {
+  const s = scene(t, (p) => [term("t1", { cwd: p }), term("t2", { cwd: p })]);
+  assert.equal(s.cli("attach", "Dev", "t1").code, 0);
+  assert.equal(s.cli("attach", "Genie", "t2").code, 0);
+  s.edit((st) => { st.terminals = []; });
+  const before = readFileSync(s.ledgerPath);
+  const cases = [
+    [["show", "Dev"], (out) => out],
+    [["whois", "--bot", ID.dev], (out) => out],
+    [["whois", "t1"], (out) => out],
+    [["whois", "--all"], (out) => out.bindings.find((b) => b.bot === ID.dev)],
+    [["ls"], (out) => out.projects[0].bots.find((b) => b.id === ID.dev)],
+  ];
+  for (const [args, pick] of cases) {
+    const r = s.cli(...args, "--read-only", "--json");
+    assert.equal(r.code, 0, r.err);
+    const { terminal, looksEnded } = pick(r.json());
+    assert.deepEqual({ terminal, looksEnded }, { terminal: "t1", looksEnded: true });
+    assert.deepEqual(readFileSync(s.ledgerPath), before, args.join(" "));
+    assert.equal(existsSync(`${s.ledgerPath}.lock`), false);
+  }
+  assert.match(s.cli("whois", "t1", "--read-only").out, /open attachment.*pane looks ended/);
+  for (const args of [["rm", "Dev"], ["edit", "Dev", "--planned-wave", "2"]]) {
+    const r = s.cli(...args, "--expect-no-pane", "--json");
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /attachment/i);
+  }
+  assert.equal(s.cli("show", "Dev", "--json").json().terminal, null);
+  assert.deepEqual(s.ledger().slice(-2).map((r) => r.event), ["end", "end"]);
+});
+
+test("--read-only refuses to initialize a missing ledger or trust an incomplete pane reply", (t) => {
+  const s = scene(t, (p) => [term("t1", { cwd: p, bot: ID.main })]);
+  for (const args of [["ls"], ["show", "Genie"], ["whois", "t1"]]) {
+    const r = s.cli(...args, "--read-only", "--json");
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "ledger-import-required");
+    assert.equal(existsSync(dirname(s.ledgerPath)), false);
+  }
+  assert.equal(s.cli("whois", "t1", "--json").json().bot, ID.main);
+  const before = readFileSync(s.ledgerPath);
+  s.edit((st) => { delete st.terminals[0].created_ms; });
+  const r = s.cli("show", "Genie", "--read-only", "--json");
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json().refused, "read-only-unavailable");
+  assert.deepEqual(readFileSync(s.ledgerPath), before);
+});
+
 test("NEGATIVE: a terminal id reused with a new created_ms reads as unattached (end row: replaced)", (t) => {
   const s = scene(t, (p) => [term("t1", { cwd: p, created: 1000 })]);
   assert.equal(s.cli("attach", "Genie", "t1").code, 0);
