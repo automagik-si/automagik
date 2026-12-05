@@ -56,6 +56,8 @@ export function createOmniSupervisor({
   const build = join(root, 'automagik-build')
   const runDir = join(sandbox, 'run')
   const markerPath = join(sandbox, 'automagik-supervised.json')
+  const statePath = join(sandbox, 'sandbox.json')
+  const intentPath = join(sandbox, 'automagik-install.json')
   const cliPath = join(sandbox, 'runtime', 'node_modules', '@automagik', 'omni', 'bin', 'omni')
   const childEnv = Object.fromEntries(ENV_KEYS.filter(key => env[key] !== undefined).map(key => [key, env[key]]))
   if (childEnv.OMNI_HOME !== undefined) childEnv.OMNI_HOME = root
@@ -106,7 +108,16 @@ export function createOmniSupervisor({
   async function readCommand() {
     if (!checkDirectory(sandbox)) return null
     const markerInfo = fs.lstatSync(markerPath, { throwIfNoEntry: false })
-    if (!markerInfo) return null
+    if (!markerInfo) {
+      const stateInfo = fs.lstatSync(statePath, { throwIfNoEntry: false })
+      if (!stateInfo) return null
+      if (!stateInfo.isFile() || stateInfo.uid !== process.getuid()) throw new Error('invalid sandbox state file')
+      const intentInfo = fs.lstatSync(intentPath, { throwIfNoEntry: false })
+      if (intentInfo && (!intentInfo.isFile() || intentInfo.uid !== process.getuid())) throw new Error('invalid install intent file')
+      const pending = intentInfo ? ' Welcome may still be installing Omni or may need to resume the installation.' : ''
+      warnOccasionally('unsupervised', `Found an unsupervised Omni sandbox at ${sandbox}. The supervisor is waiting for automagik-supervised.json before starting it.${pending}`)
+      return null
+    }
     if (!markerInfo.isFile()) throw new Error('invalid marker')
     const marker = JSON.parse(fs.readFileSync(markerPath, 'utf8'))
     const { version, bun } = marker ?? {}

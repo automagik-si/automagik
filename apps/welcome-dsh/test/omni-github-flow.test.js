@@ -925,11 +925,12 @@ test('explicit team mount and Omni preload each read plugins once and resume the
   }
 })
 
-async function clickInstallTile(answers) {
+async function clickInstallTile(answers, locale) {
   const c = client({
     ...terminalAnswers, state: { preload: null }, 'bot-type': {}, 'omni-overview': {},
     'genie-plugin': {}, 'unfold-plugin': {}, 'omni-plugins': { ready: true }, ...answers,
   })
+  if (locale) c.ui.installLocale(locale)
   c.ui.showPower('omni', 'none')
   const view = c.mount({ explicit: true })
   view.render()
@@ -938,7 +939,8 @@ async function clickInstallTile(answers) {
   const [box] = findAll(card.type(card.props), node => node.type === c.ui.Machine)
   const [inner] = findAll(box.type(box.props), node => node.type.name === 'Inside')
   const choice = inner.type(inner.props)
-  const [tile] = findAll(choice.type(choice.props), node => node.type === 'button' && node.children.some(child => child?.children?.includes('Install Omni here')))
+  const title = c.ui.t('Install Omni here')
+  const [tile] = findAll(choice.type(choice.props), node => node.type === 'button' && node.children.some(child => child?.children?.includes(title)))
   tile.props.onClick()
   await settle()
   return c
@@ -950,6 +952,29 @@ test('the real Install Omni tile sends the fallback capability with the terminal
     ['omni-terminal-open', { kind: 'install', cols: 72, rows: 8, via: 'welcome' }],
     ['omni-server-check', { version: V, fallback: true }], ['omni-terminal-close', { terminal }],
   ])
+})
+
+test('the Install Omni tile displays sandbox refusals without forwarding Enter or starting a job', async () => {
+  const locale = fakeLocale()
+  locale.addLanguage({ id: 'pt', fallback: 'en' })
+  locale.addLanguage({ id: 'pt-BR', fallback: 'pt' })
+  locale.setLocale('pt-BR')
+  const diagnostic = 'Unsafe Omni path: /data/.omni/sandbox'
+  for (const [reason, message, activeLocale, expected] of [
+    ['already-installed', 'Host diagnostic', undefined, 'An Omni installation already exists here. If it is running, connect to it. Otherwise, check the server logs.'],
+    ['already-installed', 'Host diagnostic', locale, 'Já existe uma instalação do Omni aqui. Se estiver rodando, faça a conexão. Caso contrário, verifique os logs do servidor.'],
+    ['sandbox-refused', diagnostic, undefined, diagnostic],
+    ['sandbox-refused', undefined, undefined, 'Omni could not be installed here.'],
+  ]) {
+    const c = await clickInstallTile({ 'omni-server-check': { ok: false, reason, message, fallback: null } }, activeLocale)
+    assert.deepEqual(c.requests.slice(c.names().indexOf('omni-terminal-open')), [
+      ['omni-terminal-open', { kind: 'install', cols: 72, rows: 8, via: 'welcome' }],
+      ['omni-server-check', { version: V, fallback: true }], ['omni-terminal-close', { terminal }],
+    ])
+    const { phase, detail } = c.ui.powerOf('omni')
+    assert.equal(phase, 'failed')
+    assert.deepEqual(paragraphs(inside(c.ui, phase, detail)), [expected])
+  }
 })
 
 test('an older host rejecting the fallback field gets one legacy check and its refusal prevents Enter', async () => {

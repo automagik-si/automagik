@@ -202,12 +202,14 @@ function newerOmniTag(github, npm) {
   return at !== -1 && left[at] > right[at]
 }
 
-function serverRefusal({ reason, version, npm, github }) {
+function serverRefusal({ reason, version, npm, github, message }) {
+  if (reason === 'already-installed') return t('An Omni installation already exists here. If it is running, connect to it. Otherwise, check the server logs.')
+  if (reason === 'sandbox-refused') return message || t('Omni could not be installed here.')
   if (reason === 'lane-invalid') return t('Omni\'s signed release lane did not pass its check, so nothing was installed. Try again later, or use an Omni on another computer.')
   if (reason === 'no-systemd') return t('Omni\'s installer needs systemd on this computer, and it has none (a container, for example). Use an Omni on another computer.')
-  const message = t('Omni {version} is not on npm, where Omni\'s installer gets it. The newest there is {npm}.', { version, npm: npm ?? t('unknown') })
+  const unpublished = t('Omni {version} is not on npm, where Omni\'s installer gets it. The newest there is {npm}.', { version, npm: npm ?? t('unknown') })
   const newer = newerOmniTag(github, npm) ? ` ${t('Omni {github} is out on GitHub and not on npm yet.', { github })}` : ''
-  return `${message}${newer} ${t('Power Omni off and on again to take the Omni plugins that work with it, or use an Omni on another computer.')}`
+  return `${unpublished}${newer} ${t('Power Omni off and on again to take the Omni plugins that work with it, or use an Omni on another computer.')}`
 }
 
 export async function sandboxInstall({ show, signal, omniAi = call, omniUi = callOmniUi, wait = sleep, poll = 400, check: checkVersion }) {

@@ -10,6 +10,7 @@ export const NAMESPACE = 'welcome.team'
 
 export const PT_BR = {
   // Installs and their errors
+  'An Omni installation already exists here. If it is running, connect to it. Otherwise, check the server logs.': 'Já existe uma instalação do Omni aqui. Se estiver rodando, faça a conexão. Caso contrário, verifique os logs do servidor.',
   'The install was cancelled.': 'A instalação foi cancelada.',
   'Viewer unavailable': 'Visualização indisponível',
   'Omni\'s installer stopped (exit code {code}). What it printed is above.': 'O instalador do Omni parou (código de saída {code}). A saída está acima.',
