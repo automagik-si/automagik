@@ -2183,6 +2183,47 @@ test("whois --machine reads the target ledger for a bot, terminal and --all", (t
   assert.equal(s.cli(["whois", "other/t8", ...s.on]).code, 2);
 });
 
+test("linked --read-only displays open target and caller attachments without writing either ledger", (t) => {
+  const s = scene(t);
+  const target = vmApp(s);
+  seedCallerLedger({ app: target }, [linkedRow(s, { machine: null })]);
+  seedCallerLedger(s, [linkedRow(s, { bot: HEDGE, terminal: "t9", created_ms: 9 })]);
+  const files = [attachPath(s.app), attachPath(target)];
+  const before = files.map((file) => readFileSync(file));
+  const cases = [
+    [["show", "Atlas"], (out) => out],
+    [["show", "Hedge"], (out) => out, "t9"],
+    [["whois", "--bot", ATLAS], (out) => out],
+    [["whois", "vm/t8"], (out) => out],
+    [["whois", "--all"], (out) => out.bindings[0]],
+    [["ls"], (out) => out.projects[0].bots.find((b) => b.id === ATLAS)],
+  ];
+  for (const [args, pick, expected = "t8"] of cases) {
+    const r = s.cli([...args, ...s.on, "--read-only", "--json"]);
+    assert.equal(r.code, 0, r.err);
+    const { terminal, looksEnded } = pick(r.json());
+    assert.deepEqual({ terminal, looksEnded }, { terminal: expected, looksEnded: true });
+    assert.deepEqual(files.map((file) => readFileSync(file)), before);
+  }
+  const addressed = s.cli(["whois", "vm/t9", "--read-only", "--json"]);
+  assert.equal(addressed.code, 0, addressed.err);
+  assert.equal(addressed.json().looksEnded, true);
+  assert.deepEqual(files.map((file) => readFileSync(file)), before);
+  assert.equal(s.cli(["show", "Atlas", ...s.on, "--json"]).json().terminal, null);
+  assert.deepEqual(files.map((file) => readFileSync(file)), before);
+});
+
+test("linked --read-only refuses when there is no ledger to inspect", (t) => {
+  const s = scene(t);
+  for (const args of [["show", "Atlas"], ["whois", "--bot", ATLAS], ["ls"]]) {
+    const r = s.cli([...args, ...s.on, "--read-only", "--json"]);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "ledger-import-required");
+    assert.equal(existsSync(attachPath(s.app)), false);
+    assert.equal(existsSync(attachPath(vmApp(s))), false);
+  }
+});
+
 test("rm --machine refuses a live binding in the target ledger until detach", (t) => {
   const s = scene(t, { terminals: [atlasPane()] });
   const path = join(s.project, ".herdr/bots.json");
