@@ -604,7 +604,7 @@ test('runtime installation captures the supervisor and polls the configured prof
 
 const endpoint = 'self-update-status'
 
-function statusChannel(profileDir, teamHome, routeEndpoint = endpoint, services = {}) {
+function statusChannel(profileDir, teamHome, routeEndpoint = endpoint, services = {}, config = {}) {
   const ctx = fakeContext({ services: { profileContext: { dir: profileDir }, ...services } })
   const register = ctx.connection.fetch.register
   let route
@@ -612,9 +612,9 @@ function statusChannel(profileDir, teamHome, routeEndpoint = endpoint, services 
     if (options.path === ROUTE) route = options
     return register(options)
   }
-  const rt = createRuntime(ctx, { home: teamHome, browser: false, memory: false, updateCheck: false })
-  const post = async (payload, name = routeEndpoint) => (await route.fetch(new Request('http://fixture.invalid' + ROUTE, {
-    method: 'POST', body: JSON.stringify({ endpoint: name, payload }),
+  const rt = createRuntime(ctx, { home: teamHome, browser: false, memory: false, updateCheck: false, ...config })
+  const post = async (payload, name = routeEndpoint, { headers, ...extra } = {}) => (await route.fetch(new Request('http://fixture.invalid' + ROUTE, {
+    method: 'POST', headers, body: JSON.stringify({ endpoint: name, payload, ...extra }),
   }))).json()
   const dispose = async () => {
     try { await ctx.dispose() } finally { rt.dispose() }
@@ -631,7 +631,8 @@ test('the channel answers self-update-status only while the host holds the team 
   const extension = t.mock.fn(() => ({ extension: true }))
   rt.hooks.endpoint(endpoint, extension, { read: true })
   try {
-    assert.deepEqual(await post(), { ok: true, value: { ...available, current } })
+    assert.deepEqual(await post(), { ok: true, value: { ...available, current, startEnabled: true,
+      startRefusal: 'check-stale', forceRefusal: 'rollback-missing' } })
     assert.equal(rt.holdsLock(), true)
 
     // A live peer now owns the team. The next poll must refresh ownership first.
@@ -664,11 +665,101 @@ test('the default channel status advertises rollback only for an explicit superv
     const { post, dispose } = statusChannel(profileDir, join(home, 'team'))
     try {
       const answer = await post()
-      assert.deepEqual(answer, { ok: true, value: { ...available, ...(value === bootId ? { rollback: true } : {}) } })
+      assert.deepEqual(answer, { ok: true, value: { ...available, ...(value === bootId ? { rollback: true } : {}),
+        startEnabled: true, startRefusal: 'check-stale', forceRefusal: value === bootId ? 'check-stale' : 'rollback-missing' } })
     } finally {
       await dispose()
     }
   }
+})
+
+const principal = role => ({ headers: { 'x-automagik-principal': Buffer.from(JSON.stringify({
+  issuer: 'fixture', subject: 'person', roles: [role],
+})).toString('base64url') } })
+
+test('web update controls and legacy installers enforce the owner and the operator setting', requiresStore, async t => {
+  const { home, profileDir } = fixture(t)
+  announceSupervisor(t, { DSH_HOME: home, AUTOMAGIK_SUPERVISOR_ROLLBACK: bootId })
+  const { rt, post, dispose } = statusChannel(profileDir, join(home, 'team'))
+  t.after(dispose)
+  const admin = principal('admin'), owner = principal('owner')
+  const installers = ['update-install', 'dsh-update-install']
+  for (const name of ['self-update-start', 'self-update-check', 'self-update-check-result', 'self-update-auto', ...installers]) {
+    assert.equal((await post({ auto: false, runId: 'fixture' }, name, admin)).error.code, 'bot/refused')
+    assert.equal(AGENT_TOOLS.some(tool => tool.endpoint === name), false)
+  }
+  assert.equal((await post(undefined, endpoint, admin)).value.startEnabled, undefined)
+  assert.deepEqual((await post(undefined, 'update-check', admin)).value.server, { updates: 'none' })
+  assert.equal((await post(undefined, 'app-versions', admin)).ok, true)
+  assert.equal((await post(undefined, 'app-versions', principal('member'))).error.code, 'bot/refused')
+  for (const viewer of [owner, undefined]) {
+    assert.equal((await post(undefined, endpoint, viewer)).value.startEnabled, true)
+    assert.deepEqual((await post(undefined, 'update-check', viewer)).value.server, { updates: 'owner', force: true })
+  }
+  assert.deepEqual((await post({ auto: false }, 'self-update-auto', owner)).value, { auto: false })
+  assert.equal((await post(undefined, 'app-versions', owner)).value.update.auto, false)
+  rt.config.selfUpdate = false
+  assert.deepEqual((await post(undefined, 'update-check', owner)).value.server, { updates: 'off' })
+  assert.deepEqual((await post(undefined, 'self-update-start', owner)).value, { started: false, reason: 'self-update-off' })
+  for (const name of ['self-update-check', 'self-update-auto', ...installers]) {
+    assert.equal((await post({ auto: true }, name, owner)).error.code, 'bot/refused')
+  }
+})
+
+test('multiuser admits only the exact principal-free supervisor health requests', requiresStore, async t => {
+  const { home, profileDir } = fixture(t)
+  announceSupervisor(t, { DSH_HOME: home, AUTOMAGIK_MULTIUSER: '1' })
+  const { post, dispose } = statusChannel(profileDir, join(home, 'team'), endpoint, {
+    automagikCaller: { version: 2, multiuser: true },
+  })
+  t.after(dispose)
+  const status = await post({ health: true })
+  assert.equal(status.ok, true)
+  assert.ok(Array.isArray(status.value.plugins))
+  assert.equal(status.value.startEnabled, undefined)
+  const state = await post({ health: true }, 'state')
+  assert.equal(state.ok, true)
+  for (const answer of [await post({ health: true, extra: 1 }), await post({ health: true }, endpoint, { viewer: 'x' }),
+    await post({ health: true }, 'app-versions'), await post({ health: true }, endpoint, principal('admin'))]) {
+    assert.equal(answer.error.code, 'bot/viewer-changed')
+  }
+})
+
+test('Desktop and Unfold keep their status and unknown endpoint paths', requiresStore, async t => {
+  const { home, profileDir } = fixture(t)
+  announceSupervisor(t, { DSH_HOME: home, AUTOMAGIK_HOST: '', AUTOMAGIK_SUPERVISOR_ROLLBACK: bootId })
+  for (const local of [{ OMNI_CLIENT_ID: 'omni-desktop' }, { OMNI_CLIENT_ID: '', AUTOMAGIK_HOST: 'unfold' }]) {
+    Object.assign(process.env, local)
+    const { rt, post, dispose } = statusChannel(profileDir, join(home, 'team'))
+    try {
+      assert.deepEqual((await post()).value, rt.selfUpdateStatus())
+      assert.equal((await post(undefined, 'update-check')).value.server, undefined)
+      assert.equal(rt.selfUpdateAutoSet, undefined)
+      for (const name of ['app-versions', 'self-update-auto']) {
+        assert.deepEqual((await post(undefined, name)).error, { code: 'bot/not-found', message: `Unknown endpoint ${name}`, details: {} })
+      }
+    } finally { await dispose() }
+  }
+})
+
+test('a plain DSH keeps its legacy owner update entry points', requiresStore, async t => {
+  const { home, profileDir } = fixture(t)
+  announceSupervisor(t, { DSH_HOME: home, AUTOMAGIK_IMAGE_BUILD: '' })
+  delete process.env.AUTOMAGIK_SUPERVISOR_BOOT
+  delete process.env.AUTOMAGIK_IMAGE_BUILD
+  const { rt, post, dispose } = statusChannel(profileDir, join(home, 'team'))
+  t.after(dispose)
+  rt.updateStart = () => ({ started: true })
+  rt.dshUpdateStart = () => ({ started: true })
+  assert.equal((await post(undefined, 'update-check')).value.server, undefined)
+  assert.equal((await post()).value.startEnabled, undefined)
+  assert.equal(rt.selfUpdateAutoSet, undefined)
+  for (const name of ['update-install', 'dsh-update-install']) {
+    assert.deepEqual(await post(undefined, name), { ok: true, value: { started: true } })
+  }
+  process.env.AUTOMAGIK_IMAGE_BUILD = '{"automagik":"3.187.2"}'
+  assert.deepEqual((await post(undefined, 'update-check')).value.server, { updates: 'none' })
+  assert.equal((await post(undefined, 'app-versions')).value.app, '3.187.2')
 })
 
 test('the channel refuses self-update-status after lock acquisition throws', requiresStore, async t => {

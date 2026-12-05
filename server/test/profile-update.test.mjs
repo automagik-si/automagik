@@ -5,7 +5,9 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { currentOf } from '../../apps/bots-dsh/src/host/supervisor/records.js'
 import { PROFILE, profileDirOf } from '../lib.mjs'
-import { markSeed, profileState } from '../profile-state.mjs'
+import { readProfileState, writeProfileState } from '../gate-view.mjs'
+import { followImage } from '../profile-follow.mjs'
+import { ADAPTER, markSeed, PLUGINS, profileState } from '../profile-state.mjs'
 import { readStoreJson, signedUpdate, updateRecovery, updateStoreOf } from '../profile-update.mjs'
 import { installSignedProfile } from './fixtures/signed-profile.mjs'
 
@@ -98,6 +100,28 @@ test('uses the image profile store even if a plain-host decoy looks terminal', t
 
 const BOTS = '@automagik/bots-dsh', ACP = '@automagik/acp-dsh'
 const V = '3.161.2'
+
+test('a signed same-version reinstall stays installed and is accepted by the existing gate view', async t => {
+  const { home, profile } = fixture(t)
+  const plugins = Object.fromEntries(PLUGINS.map(name => [name, V]))
+  const build = { automagik: V, plugins }
+  const source = join(home, 'image'), view = join(home, 'view')
+  for (const dir of [profile, source, view]) mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const manifest = JSON.stringify({ dependencies: Object.fromEntries(PLUGINS.map(name => [name, `file:vendor/${name.split('/')[1]}.tgz`])),
+    dsh: { profile: { bundles: PLUGINS } } })
+  for (const dir of [profile, source]) writeFileSync(join(dir, 'package.json'), manifest)
+  const adapter = join(profile, 'node_modules', ADAPTER, 'package.json')
+  mkdirSync(dirname(adapter), { recursive: true })
+  writeFileSync(adapter, JSON.stringify({ name: ADAPTER, version: V }))
+  markSeed(profile, V)
+  const { manifest: signed } = installSignedProfile(profile, V)
+  const state = await followImage({ dshHome: home, source, build, install: () => assert.fail('already reinstalled') })
+  assert.equal(state.result, 'matching-image')
+  assert.equal(state.followsImage, true)
+  assert.deepEqual(JSON.parse(readFileSync(join(profile, 'package.json'))), signed)
+  writeProfileState(view, state)
+  assert.equal(readProfileState(view, build).reason, 'matching-image')
+})
 for (const [name, mutate, expected] of [
   ['valid', () => {}, V],
   ['owner addition', ({ manifest }) => {

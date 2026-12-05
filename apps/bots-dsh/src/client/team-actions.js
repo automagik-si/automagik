@@ -7,6 +7,7 @@ import {
   attachedRoles, BUILTIN_ROLES, effectiveRoleIds, isRoleId, packageDeclarations, registryAttachment, rolesOn, sameRolePin,
 } from '../shared/roles.js'
 import { t } from './i18n.js'
+import { createServerUpdates } from './server-updates.js'
 
 export const ownRole = (table, id) => Object.hasOwn(table ?? {}, id) ? table[id] : undefined
 export const stackedRoles = roster => Object.hasOwn(roster ?? {}, 'roleRuntimeByRole')
@@ -98,6 +99,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   storage = (() => { try { return globalThis.localStorage } catch { return null } })(),
   skillStorage = (() => { try { return globalThis.sessionStorage } catch { return null } })() }) {
   const skillSaves = new Map()
+  const updateBridges = new Map()
   const skillScope = () => `automagik.skill-saves.${mountedViewer()?.id ?? 'local'}`
   function storedSaves(scope) {
     try {
@@ -680,6 +682,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     selfUpdateResult: runId => call('self-update-check-result', { runId }),
     selfUpdateStatus: signal => call('self-update-status', undefined, signal),
     startSelfUpdate: body => call('self-update-start', body),
+    serverUpdates: ({ updates, force: rollback }) => {
+      const key = `${updates}:${rollback === true}`
+      if (!updateBridges.has(key)) updateBridges.set(key, createServerUpdates({ call, updates, rollback, storage }))
+      return updateBridges.get(key)
+    },
     // A failed action away from any form (a menu, the palette) shows as a toast.
     reportError: (error, where = 'action') => {
       noteClientError(where, error)

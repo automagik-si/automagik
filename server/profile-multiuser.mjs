@@ -7,7 +7,7 @@ import { parseEnv } from 'node:util'
 import { checkFolderChain, checkProofFolder, checkSocketFile, checkSocketFolder } from '../am/runner/locks.mjs'
 import { DEFAULT_MODEL_KEY_FILE, gateViewDir, GATE_VIEW_MOUNT, PROFILE, RUN_SECRETS_DIR, RUN_SECRETS_MODEL_KEY_FILE } from './lib.mjs'
 import { packPlugin } from './plugin-payload.mjs'
-import { ADAPTER, ADAPTER_SINCE, BOTS_GUARD_SINCE, compareRelease, installedPlugins, validBuild } from './profile-state.mjs'
+import { ADAPTER, ADAPTER_SINCE, BOTS_GUARD_SINCE, compareRelease, installedPlugins, ownership, validBuild } from './profile-state.mjs'
 
 const BOTS = '@automagik/bots-dsh'
 const CONNECTION = '@deepseek-ai/dsh-client-connection'
@@ -482,11 +482,25 @@ export function multiuserConfigChecks(env, {
 export function multiuserReadiness({
   env, dshHome, profile, imageProfile, build, installAnchor, appBoot, fs = filesystem,
   uid = process.geteuid?.() ?? 1000, gid = process.getegid?.() ?? 1000, groups = process.getgroups?.() ?? [],
-  cwd = resolve(env.AUTOMAGIK_WORKSPACE || process.cwd()), wallPaths,
+  cwd = resolve(env.AUTOMAGIK_WORKSPACE || process.cwd()), wallPaths, pendingUpdate = false,
 }) {
   const checks = multiuserConfigChecks(env, { fs, cwd, dshHome, uid, gid }), warnings = []
   const runnerConfigOk = checks.find(check => check.code === 'bot-runner-config').ok
   const add = (code, ok, note) => checks.push({ code, ok, ...(note ? { note } : {}) })
+  const checkServices = () => {
+    if (checks[0].ok) {
+      let mount = { ok: false }
+      try { mount = checkMount(fs, env.AUTOMAGIK_CALLER_KEYS, { env, dshHome, cwd, uid }) } catch {}
+      add('caller-keys-mount', mount.ok, mount.note)
+    }
+    if (runnerConfigOk) add('bot-runner-socket', runnerUsable(fs, env, groups))
+  }
+
+  // The supervisor must recover the profile before checks can use its potentially mid-switch files.
+  if (pendingUpdate) {
+    checkServices()
+    return { ready: checks.every(check => check.ok), checks, warnings }
+  }
 
   let composed
   try {
@@ -527,17 +541,16 @@ export function multiuserReadiness({
   add('adapter-version', atLeast(versions[ADAPTER], ADAPTER_SINCE))
   add('bots-guard', atLeast(versions[BOTS], BOTS_GUARD_SINCE))
 
-  if (checks[0].ok) {
-    let mount = { ok: false }
-    try { mount = checkMount(fs, env.AUTOMAGIK_CALLER_KEYS, { env, dshHome, cwd, uid }) } catch {}
-    add('caller-keys-mount', mount.ok, mount.note)
-  }
-  if (runnerConfigOk) add('bot-runner-socket', runnerUsable(fs, env, groups))
+  checkServices()
 
   let integrity = false
   try {
-    integrity = validBuild(build) && [ADAPTER, BOTS].every(name => versions[name] === build.plugins[name] &&
-      digest(profile, name) === digest(imageProfile, name))
+    const seed = name => versions[name] === build.plugins[name] && digest(profile, name) === digest(imageProfile, name)
+    const signedBots = () => {
+      const { signed, signedNames } = ownership(profile, imageProfile)
+      return signed && signedNames.includes(BOTS) && versions[BOTS] === signed && compareRelease(signed, build.plugins[BOTS]) >= 0
+    }
+    integrity = validBuild(build) && seed(ADAPTER) && Boolean(seed(BOTS) || signedBots())
   } catch {}
   add('image-integrity', integrity)
   return { ready: checks.every(check => check.ok), checks, warnings }

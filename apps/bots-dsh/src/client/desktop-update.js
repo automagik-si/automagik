@@ -121,8 +121,8 @@ export function pluginPill(plugins) {
 export const appState = state => (splitsPlugins(state) ? state.app : state)
 
 /** The app's update bridge and its latest presentation; no bridge outside the app. */
-export function useDesktopUpdate() {
-  const bridge = globalThis.omniDesktop?.updates
+export function useDesktopUpdate(fallback) {
+  const bridge = globalThis.omniDesktop?.updates ?? fallback
   const [state, setState] = useState(null)
   useEffect(() => {
     if (!bridge) return undefined
@@ -140,8 +140,8 @@ export function useDesktopUpdate() {
  * src/frame.js versionsAnswer): { app, dsh, plugins: [{ name, version }], updates }. Null
  * outside the app, and in an app that does not say.
  */
-export function useDesktopVersions(presentation) {
-  const bridge = globalThis.omniDesktop?.updates
+export function useDesktopVersions(presentation, fallback) {
+  const bridge = globalThis.omniDesktop?.updates ?? fallback
   const [versions, setVersions] = useState(null)
   useEffect(() => {
     if (typeof bridge?.versions !== 'function') return undefined

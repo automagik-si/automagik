@@ -211,7 +211,15 @@ export function signedProfileReason(own, image, plugins) {
   if (!own.signed) return null
   if (compareRelease(image, own.release) < 0 ||
       (plugins[ADAPTER] !== null && compareRelease(plugins[ADAPTER], image) > 0)) return 'newer-than-image'
-  if (compareRelease(image, own.signed) >= 0) return null
+  const order = compareRelease(image, own.signed)
+  if (order > 0) return null
+  if (order === 0) {
+    // Keep a signed reinstall of this image. A profile from an older image still follows on catch-up.
+    const base = basePlugins(own)
+    return own.release === image && base.length === Object.keys(plugins).length &&
+      Object.entries(plugins).every(([name, version]) => base.includes(name) && version === image)
+      ? 'matching-image' : null
+  }
   const untouched = basePlugins(own).filter(name => Object.hasOwn(plugins, name) && !own.signedNames.includes(name))
   if (untouched.some(name => plugins[name] === null)) return 'missing-plugins'
   return untouched.every(name => plugins[name] === own.release) ? 'signed-update-ahead' : 'update-required'
@@ -228,12 +236,12 @@ export function profileState({ profile, source, build, dshHome, rolledBack = fal
   const own = ownership(profile, source, { updateStore })
   const base = basePlugins(own)
   const newerMarker = own.managed && compareRelease(own.release, build.automagik) > 0
-  const matchesImage = !own.signed && !newerMarker && base.length === names.length &&
-    names.every(name => base.includes(name) && plugins[name] === build.plugins[name])
+  const signedReason = own.managed ? signedProfileReason(own, build.automagik, plugins) : null
+  const matchesImage = signedReason === 'matching-image' || (!own.signed && !newerMarker && base.length === names.length &&
+    names.every(name => base.includes(name) && plugins[name] === build.plugins[name]))
   let reason = own.reason
   if (own.managed && rolledBack) reason = 'update-rolled-back'
   else if (own.managed) {
-    const signedReason = signedProfileReason(own, build.automagik, plugins)
     const path = join(dshHome, FOLLOW_STATUS)
     const stat = lstatSync(path, { throwIfNoEntry: false })
     const status = stat?.isFile() ? readJson(path) : undefined

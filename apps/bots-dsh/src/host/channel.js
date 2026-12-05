@@ -26,13 +26,16 @@ import { effectiveMarkOf } from '../shared/native-tools.js'
 import { normalizeAddressList } from './browser/address-policy.js'
 import { revokeWindowProof, windowProof } from './desktop-window.js'
 import { isWindowEndpoint } from './extend.js'
-import { appBrowserBridge, COLORS, EXTRA_COLORS, IMAGE_ROUTE, PET_CODEX_ROUTE, PET_ROUTE, ROUTE } from './constants.js'
+import { appBrowserBridge, COLORS, EXTRA_COLORS, IMAGE_ROUTE, inWebHost, PET_CODEX_ROUTE, PET_ROUTE, ROUTE } from './constants.js'
 import { nativeWorkersView } from './native-workers.js'
 import { installRoles } from './roles.js'
 import { ROLES_OFF_REASON } from '../shared/roles.js'
 import { SOLVER_ROLE_ID } from '../shared/solver-method.js'
 import { CHECK_READ_ONLY, newerCheckedCandidate, savedCheckSummary } from './self-update-check.js'
 import { readUpdateRecovery } from './self-update-recovery.js'
+import { rollbackCapable, supervisorOf } from './self-update.js'
+import { appVersions } from './app-versions.js'
+import { promptingEndpoint } from './caller-policy.js'
 import { callerService, multiuserMode } from './multiuser.js'
 import { callerJson } from './caller-routes.js'
 import { isSkillEndpoint, SKILL_PERSON_ONLY } from './skill-library.js'
@@ -1003,9 +1006,12 @@ export function install(rt) {
     'agent-adopt', 'bot-session-adopt', 'agent-bot-adopt', 'agent-bot-rollback', 'role-attach', 'role-detach',
     'role-install', 'role-uninstall', 'role-grant', 'role-settings', 'role-settings-set'])
   const spaceReads = rt.spaceReads ?? createSpaceReads(rt)
-  const handle = async (endpoint, payload, signal, windowSeen = false, ticket, caller) => {
+  const handle = async (endpoint, payload, signal, windowSeen = false, ticket, caller, updateRole) => {
     try {
       const body = payload ?? {}
+      const web = inWebHost()
+      const updateOwner = updateRole === 'owner'
+      const updatesOff = rt.config?.selfUpdate === false
       if (endpoint === 'update-bot' && Object.hasOwn(body, 'skills')) {
         await rt.skillLibrary?.refuse(endpoint, body, caller?.role ?? 'agent')
         return fail(SKILL_PERSON_ONLY, 'bot/refused')
@@ -1024,6 +1030,10 @@ export function install(rt) {
       // from memory before the refresh below, which may load the team or take its lock. It
       // takes no input.
       if (endpoint === 'diagnostics-permissions') return ok(rt.permissionDiagnostics())
+      if (web && endpoint === 'app-versions') {
+        if (!updateOwner && updateRole !== 'admin') return fail('This is not available to you.', 'bot/refused')
+        return ok(await appVersions(rt, { fresh: body.fresh === true }))
+      }
       if (endpoint === 'vault-unlock' || endpoint === 'vault-token-set'
         || (endpoint === 'vault-token-clear' && tokenProviders.has(body.provider))) {
         return ok(await rt.vaultEndpoint(endpoint, body, true))
@@ -1037,8 +1047,20 @@ export function install(rt) {
       await rt.refresh()
       // The web self-update (RFC 0041): owner routes of the window that holds the team, never READS, never a Bot tool.
       if (endpoint === 'self-update-status' || endpoint === 'self-update-check' || endpoint === 'self-update-check-result'
-        || endpoint === 'self-update-start') {
+        || endpoint === 'self-update-start' || (web && endpoint === 'self-update-auto')) {
         if (rt.holdsLock() !== true) return fail(CHECK_READ_ONLY, 'bot/read-only')
+        if (web && endpoint !== 'self-update-status' && !updateOwner) {
+          return fail('Only the owner can update Automagik.', 'bot/refused')
+        }
+        if (web && updatesOff && (endpoint === 'self-update-check' || endpoint === 'self-update-check-result')) {
+          return fail('Updates are off in this copy of Automagik.', 'bot/refused')
+        }
+        if (web && endpoint === 'self-update-auto') {
+          if (updatesOff || typeof rt.selfUpdateAutoSet !== 'function' || typeof body.auto !== 'boolean') {
+            return fail('Automatic updates cannot be changed here.', 'bot/refused')
+          }
+          return ok(rt.selfUpdateAutoSet(body.auto))
+        }
         if (endpoint === 'self-update-check-result' && (typeof body.runId !== 'string' || body.runId === '')) {
           return fail('An update check run ID is required.', 'bot/invalid')
         }
@@ -1051,7 +1073,7 @@ export function install(rt) {
           const reply = { ...status, ...(healthForm ? rt.selfUpdateHealth() : {}) }
           if (check !== null) reply.check = { ...check, newer: newerCheckedCandidate(check, status.current) }
           if (recovery !== null) reply.recovery = recovery
-          if (rt.config.selfUpdate === true) {
+          if (web ? updateOwner && !updatesOff && (supervisorOf() !== null || rt.config.selfUpdate === true) : rt.config.selfUpdate === true) {
             reply.startEnabled = true
             reply.startRefusal = rt.selfUpdateStartRefusal(status)
             reply.forceRefusal = rt.selfUpdateStartRefusal(status, true)
@@ -1068,6 +1090,9 @@ export function install(rt) {
             })
               : body.reinstall === true ? await rt.selfUpdateCheck(true) : await rt.selfUpdateCheck()
         return rt.sameTeam(generation) ? ok(result) : fail(CHECK_READ_ONLY, 'bot/read-only')
+      }
+      if (web && (endpoint === 'update-install' || endpoint === 'dsh-update-install') && (!updateOwner || updatesOff)) {
+        return fail('Updates are unavailable for this viewer.', 'bot/refused')
       }
       // A plugin install while the web self-update holds the team would race the supervisor's switch.
       if ((endpoint === 'update-install' || endpoint === 'dsh-update-install') && rt.updateHoldView?.() === true) {
@@ -1696,7 +1721,14 @@ export function install(rt) {
         }
         case 'update-check': {
           const fresh = body.fresh === true
-          return ok({ ...(await rt.updateCheck({ fresh })), dsh: (await rt.dshUpdateCheck?.({ fresh })) ?? null })
+          const reply = { ...(await rt.updateCheck({ fresh })), dsh: (await rt.dshUpdateCheck?.({ fresh })) ?? null }
+          if (web) {
+            if (!updateOwner) reply.server = { updates: 'none' }
+            else if (updatesOff) reply.server = { updates: 'off' }
+            else if (supervisorOf() !== null) reply.server = { updates: 'owner', force: rollbackCapable(process.env) }
+            else if (process.env.AUTOMAGIK_IMAGE_BUILD !== undefined) reply.server = { updates: 'none' }
+          }
+          return ok(reply)
         }
         case 'update-install':
           return ok(rt.updateStart())
@@ -2197,7 +2229,14 @@ export function install(rt) {
       const endpoint = String(body?.endpoint ?? '')
       const skillRequest = isSkillEndpoint(endpoint)
       let viewer
-      if (gatedOwner(request) || (endpoint === 'whoami' && callerService(ctx))) {
+      const web = inWebHost()
+      const payload = body?.payload
+      // DSH authenticates the launch cookie before this route. The supervisor has no gate principal.
+      const healthProbe = web && multiuserMode() && supervisorOf() !== null && !request.headers.has('x-automagik-principal') &&
+        (endpoint === 'state' || endpoint === 'self-update-status') && body.endpoint === endpoint &&
+        Object.keys(body).length === 2 && payload && typeof payload === 'object' && !Array.isArray(payload) &&
+        Object.keys(payload).length === 1 && payload.health === true
+      if (!healthProbe && (gatedOwner(request) || (endpoint === 'whoami' && callerService(ctx)))) {
         viewer = rt.ownerViewer(request)
         if (!viewer && skillRequest) await rt.skillLibrary?.refuse(endpoint, body?.payload, 'untrusted')
         if (!viewer || (!(endpoint === 'whoami' && body?.viewer === undefined) && body?.viewer !== viewer.id)) {
@@ -2207,6 +2246,8 @@ export function install(rt) {
         if (endpoint === 'whoami') return callerJson(ok({ role: 'owner', multiuser: true, viewer }))
       }
       if (skillRequest && viewer === undefined) viewer = rt.ownerViewer(request)
+      const updateRole = web && !healthProbe ? (viewer ?? rt.ownerViewer?.(request))?.role : undefined
+      if (updateRole !== undefined && promptingEndpoint(endpoint)) rt.lastPersonActivityAt = Date.now()
       // The proof goes only to endpoints; this route's own checks read it as a boolean.
       const proof = appBrowserBridge() ? windowProof(request) : false
       const desktopWindow = proof !== false
@@ -2236,7 +2277,7 @@ export function install(rt) {
             return fail(provider.reasons.get('cloud'), 'bot/refused')
           }
         }
-        return handle(endpoint, body?.payload, request.signal, proof, ticket, viewer)
+        return handle(endpoint, payload, request.signal, proof, ticket, viewer, updateRole)
       }
       const leave = enterRequestOwnership(endpoint, body?.payload)
       let result

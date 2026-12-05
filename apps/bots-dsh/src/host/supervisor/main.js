@@ -5,14 +5,15 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
+import { inWebHost } from '../constants.js'
 import { compareVersions } from '../lane-verify.js'
 import { ACTIVATION_COMPARE } from '../state-format.js'
 import { LISTENER_UNKNOWN, startChild } from './child.js'
 import { checkHealth, healthListener, listenerOf, verifyListener } from './health.js'
-import { copyVersion, installCopy, refreshCopy, reinstallCopies, runningCopy, SELF_CHECK_OK, supervisorVersion } from './copy.js'
+import { copyVersion, executingReinstall, installCopy, refreshCopy, reinstallCopies, runningCopy, SELF_CHECK_OK, supervisorVersion } from './copy.js'
 import { checkRelinkConfig, installRegistry } from './pnpm.js'
 import { currentOf, isId, isVersion, REINSTALL_REFUSAL, reinstallRefusalReason, RUNNING, runOf, TERMINAL } from './records.js'
-import { inspectRelease, releaseSource } from './release.js'
+import { inspectRelease, isLaneVersion, releaseSource } from './release.js'
 import { takeRequest } from './request.js'
 import { baseline, captureContract, comparesActivations, finishRolledBack, liveTeamLineage, rollbackLocation, runRollback, teamSnapshot, unpinnedPlugins, updateContract } from './rollback.js'
 import { assertRelinked, discardArchives, downloadPath, laneEntries, relink, stageInstall, stagePaths, takeProfileLock } from './stage.js'
@@ -53,6 +54,7 @@ function storeLock(store) {
 export async function runSupervisor({
   home, profile, command, version, env = process.env, laneUrl, keys, fetch = globalThis.fetch,
   healthTimeout, healthProbe, onChildStart, onLaunchUrl, onLine, onSave, signal: externalSignal, refreshCopy: refresh = true,
+  imageReinstall = false,
 }) {
   if (externalSignal?.aborted) return 1
   if (!isVersion(version)) throw new Error('Invalid supervisor copy version')
@@ -79,6 +81,7 @@ export async function runSupervisor({
   let recovering = false
   let verdictFailed = false
   let executingCopy
+  const reinstallReady = () => refresh ? reinstallCopies(store) : imageReinstall === true && inWebHost(env) && executingReinstall()
 
   function requireLock() {
     if (!lock.owns()) throw new Error('The update store lock changed')
@@ -97,6 +100,10 @@ export async function runSupervisor({
   const write = (file, value) => {
     requireLock()
     writeJsonAtomic(join(store, file), value, { profileDir, durable: true })
+  }
+  const rememberRollback = (release) => {
+    if (!inWebHost(env) || !isLaneVersion(release)) return
+    try { write('bad.json', { version: 1, release }) } catch { warn('could not record the release for automatic updates') }
   }
   const announce = () => write('supervisor.json', { version: 1, bootId, runId: run?.runId ?? null })
   const announceListener = listener => write('listener.json', { version: 1, bootId, listener })
@@ -119,6 +126,8 @@ export async function runSupervisor({
   }
   const save = (changes = {}, updatedAt = stamp()) => {
     const proposed = { ...run, ...changes, updatedAt }
+    // The terminal state also records the release if the separate skip record could not be written.
+    if (proposed.phase === 'rolledBack') rememberRollback(proposed.to)
     try {
       write('state.json', proposed)
     } catch (error) {
@@ -516,7 +525,7 @@ export async function runSupervisor({
       if (!listener || !await checked(child)) {
         return expectedReinstall ? refuseReinstall(staging, 'listener-unknown') : phase('notUpdated', 'listener-unknown')
       }
-      if (expectedReinstall && (bootEnv.AUTOMAGIK_SUPERVISOR_REINSTALL !== bootId || !reinstallCopies(store))) {
+      if (expectedReinstall && (bootEnv.AUTOMAGIK_SUPERVISOR_REINSTALL !== bootId || !reinstallReady())) {
         return refuseReinstall(staging, 'reinstall-unsupported')
       }
       const predecessor = captureContract(profileDir)
@@ -607,9 +616,8 @@ export async function runSupervisor({
   try {
     executingCopy = runningCopy(store)
     executingCopy.prune()
-    // Only a supervisor that runs the store's own copy announces same-version reinstall: the image host
-    // (refreshCopy false) never does until it handles a reinstall at the image's version (RFC 0041, R9).
-    if (refresh && reinstallCopies(store)) bootEnv.AUTOMAGIK_SUPERVISOR_REINSTALL = bootId
+    // The image runs its seed's supervisor directly. Other hosts need capable store copies.
+    if (reinstallReady()) bootEnv.AUTOMAGIK_SUPERVISOR_REINSTALL = bootId
     if (externalSignal) externalSignal.addEventListener('abort', abort, { once: true })
     else for (const [sig, handler] of Object.entries(forward)) process.on(sig, handler)
     const raw = read('state.json')
@@ -638,6 +646,7 @@ export async function runSupervisor({
       if (raw?.journal != null && !validTerminalJournal(raw)) {
         throw new Error('Invalid terminal journal in the update store')
       }
+      if (prior?.phase === 'rolledBack') rememberRollback(prior.to)
       start()
       if (prior?.phase === 'healthy' && read('current.json')?.live?.version === prior.to) {
         const staging = stagePaths(store, prior.runId, profile)

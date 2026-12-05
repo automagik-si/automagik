@@ -31,6 +31,7 @@ function supportsReinstall(path) {
 }
 
 const executingSupportsReinstall = supportsReinstall(CAPABILITIES)
+export const executingReinstall = () => executingSupportsReinstall
 
 export function reinstallCopies(store) {
   const root = join(store, 'supervisor')

@@ -275,6 +275,7 @@
       "update-bot"
     ],
     "settings": [
+      "app-versions",
       "skill-library",
       "skill-library-get",
       "skill-library-save",
@@ -315,6 +316,7 @@
       "provider-remove",
       "providers",
       "repo-stars",
+      "self-update-auto",
       "self-update-check",
       "self-update-check-result",
       "self-update-start",

@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto'
 import { CHECK_FRESH_MS } from '../shared/self-update.js'
 import { join, resolve } from 'node:path'
-import { UPDATE_CUT } from './constants.js'
+import { inWebHost, UPDATE_CUT } from './constants.js'
 import { teamHomeOf } from './folders.js'
 import { savedResult } from './self-update-check.js'
 import { reinstallCapable, rollbackCapable, supervisorOf, usableStore, writeJsonAtomic } from './self-update.js'
@@ -290,7 +290,9 @@ export function install(rt) {
     && typeof binding.reinstall === 'boolean' && (saved.reinstall === true) === binding.reinstall
 
   function startEligibility({ ownsTeam, status, force, binding } = {}) {
-    if (rt.config?.selfUpdate !== true) return { reason: 'self-update-off' }
+    if (inWebHost() && supervised() ? rt.config?.selfUpdate === false : rt.config?.selfUpdate !== true) {
+      return { reason: 'self-update-off' }
+    }
     if (force && binding && (typeof binding.runId !== 'string' || binding.runId === '')) {
       return { reason: 'page-outdated' }
     }
@@ -320,8 +322,8 @@ export function install(rt) {
   }
   rt.selfUpdateStartRefusal = (status, force = false) => startEligibility({ status, force }).reason
 
-  rt.selfUpdateStart = async (ownsTeam = () => rt.holdsLock?.() === true, { force, runId, reinstall } = {}) => {
-    const binding = force ? { runId, reinstall } : undefined
+  rt.selfUpdateStart = async (ownsTeam = () => rt.holdsLock?.() === true, { force, runId, reinstall, automatic } = {}) => {
+    const binding = force ? { runId, reinstall } : automatic ? { runId, reinstall: false } : undefined
     const { reason, profileDir, supervisor, path } = startEligibility({ ownsTeam, force, binding })
     if (reason !== null) return refuse(reason)
 

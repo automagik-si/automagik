@@ -4,6 +4,7 @@ const prompting = new Set([
   'send', 'stage-image', 'answer-question', 'view-reply', 'dismiss-question', 'dismiss-view',
   'resume', 'memory-ask', 'learning-answer', 'goal-draft',
 ])
+export const promptingEndpoint = endpoint => prompting.has(endpoint)
 
 export function callerEndpoint(role, endpoint) {
   if (role === 'member' || role === 'guest') {

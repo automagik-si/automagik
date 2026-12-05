@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import test from 'node:test'
 import {
-  bareDshEnv, dshArgs, imageSupervisorHost, loadImageSupervisor,
+  bareDshEnv, dshArgs, imageBuildEnv, imageSupervisorHost, loadImageSupervisor,
   prepareImageLaunch, prepareImageVolume, sameDirectory, refuseUnfinishedUpdate, superviseDsh,
 } from '../entrypoint.mjs'
 import { LAUNCH_FILE } from '../gate-view.mjs'
@@ -49,14 +49,14 @@ test('loads only an image supervisor with the image host capability and its pack
   assert.deepEqual(warnings, Array(4).fill("in-app update unavailable: this image's Bot team has no supervisor"))
 })
 
-test('only mode off can serve through the supervisor and unfinished updates require it', () => {
+test('both server modes host the supervisor and unfinished updates require it', () => {
   const loaded = {}
   assert.equal(imageSupervisorHost({}, loaded), loaded)
   assert.equal(imageSupervisorHost({ AUTOMAGIK_MULTIUSER: '0' }, loaded), loaded)
-  assert.equal(imageSupervisorHost({ AUTOMAGIK_MULTIUSER: '1' }, loaded), false)
+  assert.equal(imageSupervisorHost({ AUTOMAGIK_MULTIUSER: '1' }, loaded), loaded)
   assert.equal(imageSupervisorHost({}, null), null)
   for (const mode of [{ AUTOMAGIK_MULTIUSER: '1' }, {}]) {
-    const bare = imageSupervisorHost(mode, mode.AUTOMAGIK_MULTIUSER ? loaded : null)
+    const bare = imageSupervisorHost(mode, null)
     for (const reason of ['matching-image', 'signed-update-ahead', 'self-update-unfinished']) {
       const warnings = []
       assert.equal(refuseUnfinishedUpdate(bare, { reason, result: reason }, message => warnings.push(message)), reason === 'self-update-unfinished')
@@ -65,6 +65,15 @@ test('only mode off can serve through the supervisor and unfinished updates requ
     }
   }
   assert.equal(refuseUnfinishedUpdate(loaded, { reason: 'self-update-unfinished', result: 'self-update-unfinished' }), false)
+})
+
+test('the image exports only About version facts, including am and herdr-core from build objects', () => {
+  const facts = imageBuildEnv({ automagik: '3.187.2', am: { version: '3.187.2', path: '/private' },
+    herdrCore: { version: '1.2.3' }, revision: 'b'.repeat(40), dsh: '0.2.2-rc.5', plugins: {}, pnpm: '10' })
+  assert.deepEqual(JSON.parse(facts), { automagik: '3.187.2', revision: 'b'.repeat(40), dsh: '0.2.2-rc.5',
+    am: '3.187.2', herdrCore: '1.2.3' })
+  assert.equal(bareDshEnv({ AUTOMAGIK_IMAGE_BUILD: facts }).AUTOMAGIK_IMAGE_BUILD, facts)
+  assert.equal(imageBuildEnv({ am: { version: '/private' } }), '{}')
 })
 
 test('bare launch strips only inherited supervisor capabilities', () => {
@@ -280,6 +289,7 @@ test('hosts one supervisor, clears the launch files between children and publish
     assert.equal(options.env.DSH_HOME, f.dshHome)
     assert.equal(options.version, '3.161.1')
     assert.equal(options.refreshCopy, false)
+    assert.equal(options.imageReinstall, true)
     assert.equal(options.signal, f.abort.signal)
     for (const url of urls) {
       options.onChildStart()

@@ -3578,6 +3578,8 @@ const ZH = {
   'Apply plugin updates automatically': '自动应用插件更新',
   'A plugin update goes in once no agent is at work: DSH restarts for a few seconds and the window stays.': '插件更新会在没有智能体工作时安装：DSH 重启几秒钟，窗口保持打开。',
   'Plugin updates wait until you update them here or restart Automagik.': '插件更新会等到你在这里更新或重启 Automagik。',
+  'Plugin updates wait until you update them here.': '插件更新会等到你在这里更新。',
+  'Server image': '服务器镜像',
   '{from} wants to hand work to {to}': '{from} 想把工作交给 {to}',
   'another Bot': '另一个 Bot',
   '{to} works on it in its own chat and reports back.': '{to} 会在自己的对话里处理，然后汇报结果。',
