@@ -158,7 +158,11 @@ A kill in between leaves a finished task or round whose report never arrives.
 plugin already uses, beside `inflight.json` and `state.json`), created owner-only (0600), with
 the folder fsynced after the file is first made. One file per team, appended to, one JSON record
 per line, like `ledger/<book>.jsonl` and `memory/journal.jsonl`. No existing plugin id, route,
-storage prefix or file in the team's home is renamed or moved.
+storage prefix or file in the team's home is renamed or moved. *(Proposed by [RFC 0051](0051-threads-and-the-orchestrator.md)
+redesign, #2335, pending owner approval: once thread adoption lands, new thread and round-2+ task
+reports move to `coordination.sqlite`, while `wake.jsonl` remains in place and authoritative for
+`group-report`, Code-worker `worker-report`, RFC 0030 mailbox rows, and any pre-migration
+in-flight `task-report` intents.)*
 
 **What is recorded.** Every line has `v: 1`, `id` (the report's id), `at` (ms) and one `event`:
 
