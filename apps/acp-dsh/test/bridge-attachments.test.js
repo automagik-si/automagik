@@ -128,13 +128,14 @@ test('ready waits for the replacement list after its hello resets listed', { tim
   assert.equal(ready, true)
 })
 
-test('a Session credential stays bound to its path after detach and revocation clears it', async t => {
+test('a Session credential stays bound to its path after detach and revocation releases its guard', async t => {
   const h = host(t)
   const a = wire(h, A)
   await a.post('list')
   assert.equal((await wire(h).post('bye')).status, 200)
   assert.equal(h.record.disconnected, true)
   assert.equal((await a.post('list')).status, 401)
+  assert.notEqual(h.session.append, h.originalAppend)
   const other = h.backchannel.mint({ sessionId: 'other', agent: h.agent })
   assert.equal((await wire(h, B, { credential: other.credential }).post('list')).status, 401)
   assert.equal((await wire(h, B, { record: other, credential: h.record.credential }).post('list')).status, 401)

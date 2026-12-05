@@ -9,7 +9,9 @@ const HOST_HEADER_RE = /^(?:\[([^\]]+)\]|([^:\s/\\?#@]+))(?::([0-9]+))?$/
  * Rejects rebound external hostnames, userinfo smuggling, or wrong ports before auth runs.
  */
 export function isLoopbackHostHeader(host, exactPort) {
-  const clean = String(host ?? '').toLowerCase()
+  if (typeof host !== 'string') return false
+  const clean = host.trim().toLowerCase()
+  if (clean === '') return false
   if (clean === '::1') return true
   const match = HOST_HEADER_RE.exec(clean)
   if (!match || (match[3] !== undefined && Number(match[3]) > 65535)) return false
@@ -317,11 +319,14 @@ export const DEFAULT_CORE_TOOLS = [
 const jsonBytes = value => Buffer.byteLength(JSON.stringify(value), 'utf8')
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-export const formatMcpTool = tool => ({
-  name: tool.name,
-  description: tool.description ?? '',
-  inputSchema: flattenSchema(tool.inputSchema ?? tool.parameters ?? { type: 'object', properties: {} }),
-})
+export const formatMcpTool = (tool, { flatten = false } = {}) => {
+  const schema = tool.inputSchema ?? tool.parameters ?? { type: 'object', properties: {} }
+  return {
+    name: tool.name,
+    description: tool.description ?? '',
+    inputSchema: flatten ? flattenSchema(schema) : schema,
+  }
+}
 
 const summarizeDescription = (description) => {
   const oneLine = String(description ?? '').replace(/\s+/gu, ' ').trim()
@@ -375,8 +380,8 @@ function buildListMetaTool(deferredNames, maxToolBytes) {
  * Pack MCP tool definitions within `schemaBudget` bytes (13.5 KiB for Antigravity).
  * Tools that exceed the budget are deferred behind `dsh_list_tools` and `dsh_call_tool`.
  */
-export function packMcpTools(listed, { schemaBudget, coreTools = DEFAULT_CORE_TOOLS } = {}) {
-  const entries = (Array.isArray(listed) ? listed : []).map(formatMcpTool)
+export function packMcpTools(listed, { schemaBudget, flattenSchemas = schemaBudget > 0, coreTools = DEFAULT_CORE_TOOLS } = {}) {
+  const entries = (Array.isArray(listed) ? listed : []).map(tool => formatMcpTool(tool, { flatten: flattenSchemas }))
   if (!(schemaBudget > 0)) return { tools: entries, deferred: [], packed: false }
   const sizes = entries.map(jsonBytes)
   const totalBytes = sizes.reduce((sum, size) => sum + size, 0)
@@ -431,8 +436,8 @@ export function packMcpTools(listed, { schemaBudget, coreTools = DEFAULT_CORE_TO
   }
 }
 
-export function handleMetaListTools(listed, rawArgs, { schemaBudget, coreTools = DEFAULT_CORE_TOOLS } = {}) {
-  const { deferred } = packMcpTools(listed, { schemaBudget, coreTools })
+export function handleMetaListTools(listed, rawArgs, { schemaBudget, flattenSchemas = schemaBudget > 0, coreTools = DEFAULT_CORE_TOOLS } = {}) {
+  const { deferred } = packMcpTools(listed, { schemaBudget, flattenSchemas, coreTools })
   const deferredNames = new Set(deferred.map(tool => tool.name))
   const args = isPlainObject(rawArgs) ? rawArgs : {}
 
@@ -442,7 +447,7 @@ export function handleMetaListTools(listed, rawArgs, { schemaBudget, coreTools =
     if (tool === undefined) {
       return { isError: true, text: `Tool "${wantedName}" is not available in this session. Call ${META_LIST_TOOLS} without arguments to see available tools.` }
     }
-    return { isError: false, text: JSON.stringify(formatMcpTool(tool)) }
+    return { isError: false, text: JSON.stringify(formatMcpTool(tool, { flatten: flattenSchemas })) }
   }
 
   const query = typeof args.query === 'string' ? args.query.trim() : ''
@@ -458,7 +463,7 @@ export function handleMetaListTools(listed, rawArgs, { schemaBudget, coreTools =
       return {
         isError: false,
         text: JSON.stringify({
-          tools: matches.map(formatMcpTool),
+          tools: matches.map(tool => formatMcpTool(tool, { flatten: flattenSchemas })),
           note: `Invoke deferred tools with ${META_CALL_TOOL}({ name, arguments }).`,
         }),
       }

@@ -436,7 +436,7 @@ export class AgentRun {
         const rawConfig = session.configOptions ?? []
         const applied = rawConfig.length > 0 ? applyReplyConfig(this.options, rawConfig, order) : undefined
         const effectiveConfig = applied !== undefined ? applied.sessionConfig : rawConfig
-        this.takeOptions(effectiveConfig, session.models, undefined, { configSeq, configStale: order.wholeStale })
+        this.takeOptions(effectiveConfig, session.models, undefined, { configSeq, configStale: order.wholeStale, mergedReply: true })
         // The model the agent started on: DSH's `default` model goes back to it.
         this.startModel = optionOf(this.options, 'model')?.currentValue
       } else {
@@ -822,12 +822,14 @@ export class AgentRun {
     this.forceMode = false
   }
 
-  takeOptions(options, models, fallback, { configSeq, configStale = false } = {}) {
+  takeOptions(options, models, fallback, { configSeq, configStale = false, mergedReply = false } = {}) {
     if (configStale) return
-    if (configSeq !== undefined && this.lastAppliedConfigSeq !== undefined && configSeq < this.lastAppliedConfigSeq) {
+    if (!mergedReply && configSeq !== undefined && this.lastAppliedConfigSeq !== undefined && configSeq < this.lastAppliedConfigSeq) {
       return
     }
-    if (configSeq !== undefined) this.lastAppliedConfigSeq = configSeq
+    if (configSeq !== undefined) {
+      this.lastAppliedConfigSeq = Math.max(this.lastAppliedConfigSeq ?? 0, configSeq)
+    }
     const incoming = Array.isArray(options) ? options : []
     const nextOptions = incoming.length > 0 && Array.isArray(this.options) && !isCompleteConfigSnapshot(incoming)
       ? mergeConfigOptions(this.options, incoming, { complete: false })
@@ -915,7 +917,7 @@ export class AgentRun {
       const rawConfig = answer.configOptions ?? []
       const applied = rawConfig.length > 0 ? applyReplyConfig(this.options, rawConfig, order) : undefined
       const effectiveConfig = applied !== undefined ? applied.sessionConfig : rawConfig
-      this.takeOptions(effectiveConfig, answer.models, modelStateOf(this.options), { configSeq, configStale: order.wholeStale })
+      this.takeOptions(effectiveConfig, answer.models, modelStateOf(this.options), { configSeq, configStale: order.wholeStale, mergedReply: true })
     } else if (category !== 'model' || !this.reportedModel) {
       this.options = this.options.map(other => (other.id === option.id ? { ...other, currentValue: value } : other))
     }
@@ -1358,15 +1360,22 @@ export class AgentRun {
     }
     const name = structuredNameOf(update)
     if (name !== undefined) tool.structuredName = name
-    if (typeof update?.rawInput?.server === 'string') tool.mcpServer = update.rawInput.server
-    else if (typeof update?.rawInput?.serverName === 'string') tool.mcpServer = update.rawInput.serverName
+    const rawServer = typeof update?.rawInput?.server === 'string'
+      ? update.rawInput.server
+      : typeof update?.rawInput?.serverName === 'string'
+        ? update.rawInput.serverName
+        : undefined
     const server = this.spec.agyServer ?? BRIDGE_NAME
-    if (update?._meta?.is_mcp_tool_call === true) tool.mcp = true
+    if (update?._meta?.is_mcp_tool_call === true) {
+      tool.mcp = true
+      if (rawServer !== undefined) tool.mcpServer = rawServer
+    }
     if (tool.structuredName !== undefined && (tool.structuredName.startsWith('mcp__')
       || (this.spec.provider === 'acp-antigravity' && tool.structuredName.startsWith(`mcp_${server}_`)))) {
       tool.mcp = true
     }
-    if (isBridgeName(tool.structuredName, { server, mcpServer: tool.mcpServer, provider: this.spec.provider })) {
+    const rawMismatch = rawServer !== undefined && rawServer !== server
+    if (!rawMismatch && isBridgeName(tool.structuredName, { server, mcpServer: tool.mcpServer, provider: this.spec.provider })) {
       tool.bridge = true
     } else {
       delete tool.bridge
@@ -1584,10 +1593,20 @@ export class AgentRun {
     if (identity !== 'conflict' && params._meta?.is_mcp_tool_approval === true) {
       tool.mcp = true
       if (typeof params.toolCall?.rawInput?.serverName === 'string') tool.mcpServer = params.toolCall.rawInput.serverName
+      else if (typeof params.toolCall?.rawInput?.server === 'string') tool.mcpServer = params.toolCall.rawInput.server
     }
-    if (tool.bridge === true && !isBridgeName(tool.structuredName, {
-      server: this.spec.agyServer ?? BRIDGE_NAME, mcpServer: tool.mcpServer, provider: this.spec.provider,
-    })) {
+    const permServer = this.spec.agyServer ?? BRIDGE_NAME
+    const permRawServer = typeof params.toolCall?.rawInput?.server === 'string'
+      ? params.toolCall.rawInput.server
+      : typeof params.toolCall?.rawInput?.serverName === 'string'
+        ? params.toolCall.rawInput.serverName
+        : undefined
+    if (tool.bridge === true && (
+      (permRawServer !== undefined && permRawServer !== permServer)
+      || !isBridgeName(tool.structuredName, {
+        server: permServer, mcpServer: tool.mcpServer, provider: this.spec.provider,
+      })
+    )) {
       delete tool.bridge
     }
     if (this.refuseUnavailableSkill(tool)) return Promise.resolve(refusal('rejected', params.options ?? []))

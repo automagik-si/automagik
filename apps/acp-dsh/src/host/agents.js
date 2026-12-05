@@ -241,10 +241,8 @@ export const AGENTS = Object.freeze({
     cliInstall: Object.freeze({ kind: 'manifest', id: 'agy', manual: true }),
     // `agy acp` (its help: "Start the Agent Client Protocol (ACP) stdio server").
     launch: Object.freeze({ kind: 'native', args: Object.freeze(['acp']) }),
-    // First-class agy properties (Phase 1): per-session & per-cwd process isolation,
-    // 13.5 KiB progressive MCP disclosure, `agy models` merge, `agy usage --json` quota probe.
-    cwdPerProcess: true,
-    sessionPerProcess: true,
+    // First-class agy properties (Phase 1): 13.5 KiB progressive MCP disclosure,
+    // `agy models` merge, `--add-dir` extra directories, `agy usage --json` quota probe.
     mcpSchemaBudget: DEFAULT_SCHEMA_BUDGET,
     modelsArgs: Object.freeze(['models']),
     extraDirsFlag: '--add-dir',
@@ -583,7 +581,7 @@ export function signedInOf(spec, cli, { env = process.env, run = execFile, onUnk
 
 const QODER_CN_COMMANDS = Object.freeze(['qoderclicn', 'qodercn', 'qoder-cn'])
 
-function nativeSpec({ id, name, cli, commands, args = ['acp'], signIn, env, sessionPerProcess, cwdPerProcess, mcpSchemaBudget, modelsArgs, modelScopedThoughtLevels, extraDirsFlag, quota, modes, installUrl }) {
+function nativeSpec({ id, name, cli, commands, args = ['acp'], signIn, env, mcpSchemaBudget, modelsArgs, extraDirsFlag, quota, modes, installUrl }) {
   return Object.freeze({
     id: `acp-${id}`,
     key: id,
@@ -595,11 +593,8 @@ function nativeSpec({ id, name, cli, commands, args = ['acp'], signIn, env, sess
     launch: Object.freeze({ kind: 'native', args: Object.freeze(args) }),
     ...(signIn ? { signInHint: signIn } : {}),
     ...(env ? { env: Object.freeze(env) } : {}),
-    ...(sessionPerProcess ? { sessionPerProcess: true } : {}),
-    ...(cwdPerProcess ? { cwdPerProcess: true } : {}),
     ...(mcpSchemaBudget !== undefined ? { mcpSchemaBudget } : {}),
     ...(modelsArgs ? { modelsArgs: Object.freeze(modelsArgs) } : {}),
-    ...(modelScopedThoughtLevels ? { modelScopedThoughtLevels: true } : {}),
     ...(extraDirsFlag ? { extraDirsFlag } : {}),
     ...(quota ? { quota } : {}),
     ...(modes ? { modes } : {}),
@@ -612,14 +607,14 @@ function nativeSpec({ id, name, cli, commands, args = ['acp'], signIn, env, sess
  * Declarative registry of native ACP CLIs supported alongside custom ACP agent definitions.
  */
 export const NATIVE_ACP_CLIS = Object.freeze({
-  'acp-devin-cli': nativeSpec({ id: 'devin-cli', name: 'Devin CLI', cli: 'devin', args: ['acp'], signIn: 'devin auth login', sessionPerProcess: true }),
+  'acp-devin-cli': nativeSpec({ id: 'devin-cli', name: 'Devin CLI', cli: 'devin', args: ['acp'], signIn: 'devin auth login' }),
   'acp-cursor-cli': nativeSpec({ id: 'cursor-cli', name: 'Cursor CLI', cli: 'cursor-agent', args: ['acp'], signIn: 'cursor-agent login' }),
   'acp-copilot-cli': nativeSpec({ id: 'copilot-cli', name: 'GitHub Copilot', cli: 'copilot', args: ['--acp'], signIn: 'copilot' }),
   'acp-gemini-cli': nativeSpec({ id: 'gemini-cli', name: 'Gemini CLI', cli: 'gemini', args: ['--acp'], signIn: 'gemini' }),
   'acp-antigravity': AGENTS['acp-antigravity'],
   'acp-hermes': AGENTS['acp-hermes'],
   'acp-omp': AGENTS['acp-omp'],
-  'acp-opencode': nativeSpec({ id: 'opencode', name: 'OpenCode', cli: 'opencode', args: ['acp'], signIn: 'opencode auth login', modelScopedThoughtLevels: true }),
+  'acp-opencode': nativeSpec({ id: 'opencode', name: 'OpenCode', cli: 'opencode', args: ['acp'], signIn: 'opencode auth login' }),
   'acp-cline': nativeSpec({ id: 'cline', name: 'Cline', cli: 'cline', args: ['--acp'], signIn: 'cline auth', env: { CLINE_SESSION_BACKEND_MODE: 'local' } }),
   'acp-kilo': nativeSpec({ id: 'kilo', name: 'Kilo CLI', cli: 'kilo', commands: ['kilo', 'kilocode'], args: ['acp'], signIn: 'kilo auth' }),
   'acp-goose': nativeSpec({ id: 'goose', name: 'Goose', cli: 'goose', args: ['acp'], signIn: 'goose configure' }),
@@ -640,9 +635,15 @@ export const NATIVE_ACP_CLIS = Object.freeze({
 
 export const CUSTOM_ACP_PREFIX = 'acp-custom-'
 export const customAcpRoute = id => `${CUSTOM_ACP_PREFIX}${id}`
+const CUSTOM_ACP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i
 
-export function validateCustomAcp({ name, command, args }) {
+export function validateCustomAcp({ id, name, command, args }) {
+  const cleanId = id === undefined ? undefined : String(id).trim()
+  if (cleanId !== undefined && !CUSTOM_ACP_ID_RE.test(cleanId)) {
+    throw new Error('ID must be 1-64 alphanumeric, dot, underscore, or hyphen characters')
+  }
   const clean = {
+    ...(cleanId !== undefined ? { id: cleanId } : {}),
     name: String(name ?? '').trim().slice(0, 40),
     command: String(command ?? '').trim(),
     args: (Array.isArray(args) ? args : String(args ?? '').split(' ')).map(arg => String(arg).trim()).filter(Boolean),
@@ -659,14 +660,21 @@ export function nativeAcpAgentSpec(route, custom = []) {
   if (AGENTS[route] !== undefined) return AGENTS[route]
   if (NATIVE_ACP_CLIS[route] !== undefined) return NATIVE_ACP_CLIS[route]
   if (typeof route === 'string' && route.startsWith(CUSTOM_ACP_PREFIX)) {
-    const entry = (Array.isArray(custom) ? custom : []).find(item => item?.id === route.slice(CUSTOM_ACP_PREFIX.length))
+    const id = route.slice(CUSTOM_ACP_PREFIX.length)
+    if (!CUSTOM_ACP_ID_RE.test(id)) return undefined
+    const entry = (Array.isArray(custom) ? custom : []).find(item => typeof item?.id === 'string' && item.id.trim() === id)
     if (entry !== undefined) {
-      return nativeSpec({
-        id: `custom-${entry.id}`,
-        name: entry.name,
-        cli: entry.command,
-        args: Array.isArray(entry.args) ? entry.args : [],
-      })
+      try {
+        const clean = validateCustomAcp({ ...entry, id })
+        return nativeSpec({
+          id: `custom-${clean.id}`,
+          name: clean.name,
+          cli: clean.command,
+          args: clean.args,
+        })
+      } catch {
+        return undefined
+      }
     }
   }
   return undefined

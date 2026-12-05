@@ -8,9 +8,9 @@ import { randomBytes } from 'node:crypto'
 import { request } from 'node:http'
 import { createInterface } from 'node:readline'
 
-const CREDENTIAL = process.env.DSH_BRIDGE_CREDENTIAL || process.env.DSBOT_MCP_TOKEN
+const CREDENTIAL = process.env.DSH_BRIDGE_CREDENTIAL
 const ATTACHMENT = randomBytes(16).toString('hex')
-const URL_STR = process.env.DSH_BRIDGE_URL || process.env.DSBOT_MCP_URL
+const URL_STR = process.env.DSH_BRIDGE_URL
 const nameFlag = process.argv.indexOf('--server-name', 2)
 const serverName = nameFlag === -1 ? 'dsh' : process.argv[nameFlag + 1]
 if (serverName !== 'dsh' && (serverName?.length !== 13 || !/^dsh[a-z2-7]{10}$/.test(serverName))) {

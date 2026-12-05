@@ -252,6 +252,14 @@ test('#969 8b: a bridge child exit rejects its pending MCP call', async t => {
   await until(() => bridge.disconnected === true || bridge.closed === true, 'bridge detached on child exit')
   await drop
   assert.equal(bridge.disconnected, true)
+  const blocks = first.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block)
+  const call = blocks.find(block => block.type === 'tool-call')
+  const second = await h.step([
+    user('bridge bash'),
+    { role: 'assistant', source: { kind: 'model', provider: 'acp-fake', model: 'default' }, content: blocks },
+    { role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: [{ type: 'text', text: 'cancelled' }], isError: true },
+  ])
+  assert.match(textIn(second), /bridge failed: dsh exited/)
 })
 
 test('#969 8b: a bridge left detached is replaced on the next turn with replay', async (t) => {

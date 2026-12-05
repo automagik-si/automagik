@@ -177,14 +177,14 @@ export async function turnOn(w, chat, message, { provider = CODEX, model = 'defa
         const noAutoRoute = level === 'auto' && !chat.session.requestHeader?.()?.config?.provider
         let allowed = level === 'full'
         if (!allowed && !noAutoRoute) {
-          const decision = await w.services.approval.request({
+          const req = {
             sessionId: chat.session.id,
             agent,
             toolName: call.name,
             callId: call.id,
             arguments: args,
-            bridgeCall: { agentAsked: w.adapter.live.get(chat.session.id)?.bridge?.agentAsked === true },
-          })
+          }
+          const decision = await w.ctx.waterfall('approval/request', req, () => w.services.approval.request(req))
           allowed = decision === 'allowed-once' || decision === 'allowed'
         }
         const exec = allowed

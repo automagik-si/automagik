@@ -43,7 +43,7 @@ export function bridgeRefusalText(name, outcome, policy) {
  * The text an in-process approval listener left on a bridge ask it rejected (`bridgeCall.refused`,
  * the Solver's review guard, RFC 0048), so the agent reads why instead of "The person rejected".
  */
-const refusedText = request => {
+export const refusedText = request => {
   const reason = request?.bridgeCall?.refused?.reason
   return typeof reason === 'string' && reason.trim() !== '' ? reason.replace(/\s+/g, ' ').slice(0, 2000) : undefined
 }
@@ -1153,7 +1153,10 @@ export class Backchannel {
           this.refresh(record)
           record.listed = true
           const rawTools = offeredTools(this.ctx, record.agent, record)
-          const { tools } = packMcpTools(rawTools, { schemaBudget: record.schemaBudget })
+          const { tools } = packMcpTools(rawTools, {
+            schemaBudget: record.schemaBudget,
+            flattenSchemas: record.schemaBudget !== undefined,
+          })
           try { record.onToolsListed?.(rawTools) } catch {}
           replies.push({ jsonrpc: '2.0', id: item.id, result: { tools } })
         }
@@ -1174,13 +1177,6 @@ export class Backchannel {
       response.end(body)
     }
     // Transport-level DNS-rebinding & cross-origin guard runs BEFORE Bearer auth.
-    const hostHeader = request.headers?.host
-    const originHeader = request.headers?.origin
-    const requireHost = request.socket != null || hostHeader !== undefined
-    if ((requireHost && !isLoopbackHostHeader(hostHeader, this.port)) || !isLoopbackOrigin(originHeader)) {
-      request.resume?.()
-      return reply(403, { jsonrpc: '2.0', id: null, error: { code: -32003, message: 'forbidden' } })
-    }
     const path = (() => {
       try {
         return new URL(request.url, 'http://127.0.0.1').pathname
@@ -1188,6 +1184,13 @@ export class Backchannel {
         return ''
       }
     })()
+    const hostHeader = request.headers?.host
+    const originHeader = request.headers?.origin
+    const requireHost = request.socket != null || hostHeader !== undefined || path === '/mcp'
+    if ((requireHost && !isLoopbackHostHeader(hostHeader, this.port)) || !isLoopbackOrigin(originHeader)) {
+      request.resume?.()
+      return reply(403, { jsonrpc: '2.0', id: null, error: { code: -32003, message: 'forbidden' } })
+    }
     if (path === '/mcp') {
       return this.serveMcp(request, response)
     }

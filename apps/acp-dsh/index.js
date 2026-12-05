@@ -463,10 +463,10 @@ export function apply(ctx, config = {}, {
       for (const raw of customList) {
         if (typeof raw?.id !== 'string' || raw.id.trim() === '') continue
         try {
-          const clean = validateCustomAcp(raw)
-          const route = customAcpRoute(raw.id.trim())
+          const clean = validateCustomAcp({ ...raw, id: raw.id })
+          const route = customAcpRoute(clean.id)
           if (!Object.hasOwn(out, route)) {
-            out[route] = nativeAcpAgentSpec(route, [{ id: raw.id.trim(), ...clean }])
+            out[route] = nativeAcpAgentSpec(route, [clean])
           }
         } catch {}
       }
@@ -478,7 +478,7 @@ export function apply(ctx, config = {}, {
   // An absent switch is on for Claude Code and Codex, as it always was (a bare config in a
   // test, an older profile), and off for a native agent, whatever built the config.
   const enabled = spec => (isNative(spec)
-    ? (flagOf(config[spec.key]) === true || (AGENTS[spec.id] === undefined && (flagOf(config.nativeClis) === true || String(spec.id ?? '').startsWith('acp-custom-'))))
+    ? (flagOf(config[spec.key]) === true || (!Object.hasOwn(AGENTS, idOf(spec)) && (flagOf(config.nativeClis) === true || String(idOf(spec) ?? '').startsWith('acp-custom-'))))
     : flagOf(config[spec.key]) !== false)
   // The routes DSH serves follow `agents`; each change is published as llm/adapters-updated.
   const publish = () => {
@@ -679,8 +679,6 @@ export function apply(ctx, config = {}, {
     ...(spec.refresh === undefined ? {} : { refresh: spec.refresh }),
     ...(spec.mcpSchemaBudget === undefined ? {} : { mcpSchemaBudget: spec.mcpSchemaBudget }),
     ...(spec.extraDirsFlag === undefined ? {} : { extraDirsFlag: spec.extraDirsFlag }),
-    ...(spec.cwdPerProcess === true ? { cwdPerProcess: true } : {}),
-    ...(spec.sessionPerProcess === true ? { sessionPerProcess: true } : {}),
     // A native agent takes no bridge, names its own sign-in command when signed out, and says
     // so in the chat when it has no mode for DSH's level (adapter.js).
     ...(isNative(spec) ? { bridge: false } : {}),

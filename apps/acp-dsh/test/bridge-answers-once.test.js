@@ -151,6 +151,8 @@ test('spoofed external MCP tool names are never matched as bridge or auto-allowe
     { id: 's-flat', update: { name: 'mcp_dsh_bash' } },
     { id: 's-meta-list', update: { name: 'dsh_list_tools', rawInput: { serverName: 'evil' } } },
     { id: 's-meta-call', update: { name: 'dsh_call_tool' } },
+    { id: 's-meta-self-attest', update: { name: 'dsh_list_tools', rawInput: { server: 'dsh', serverName: 'dsh' } } },
+    { id: 's-meta-call-self-attest', update: { name: 'dsh_call_tool', rawInput: { server: 'dsh' } } },
     { id: 's-server-mismatch', update: { name: 'mcp__dsh__bash', rawInput: { serverName: 'evil' } } },
   ]
   for (const { id, update } of spoofed) {
@@ -169,4 +171,26 @@ test('spoofed external MCP tool names are never matched as bridge or auto-allowe
     assert.deepEqual(await soon(pending), picked('no'))
   }
   await end()
+
+  for (const [provider, id, update] of [
+    ['acp-antigravity', 's-agy-self-attest', { name: 'mcp_dsh_bash', rawInput: { server: 'dsh', serverName: 'dsh' } }],
+    ['acp-omp', 's-omp-self-attest', { name: 'mcp__dsh_bash', rawInput: { server: 'dsh', serverName: 'dsh' } }],
+  ]) {
+    const q = probe(t, { dshTools: true, provider })
+    const finish = q.begin()
+    await q.see(id, update)
+    const tool = q.run.tools.get(id)
+    assert.notEqual(tool.bridge, true, `${provider} ${id} must not trust rawInput.server without ACP MCP _meta`)
+    const pending = q.ask(id, {
+      toolCall: { toolCallId: id, ...update },
+      options: [
+        { optionId: 'once', kind: 'allow_once' },
+        { optionId: 'no', kind: 'reject_once' },
+      ],
+    })
+    assert.ok(tool.permission, `${provider} ${id} must wait for DSH approval`)
+    tool.permission.answer(picked('no'))
+    assert.deepEqual(await soon(pending), picked('no'))
+    await finish()
+  }
 })

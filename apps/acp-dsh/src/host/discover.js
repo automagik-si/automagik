@@ -422,7 +422,34 @@ export function findExecutable(name, { platform = process.platform, env = proces
 }
 
 const SHIM_PROGRAM = /SET "_prog=(?:%dp0%\\)?([^"\\]+?)(?:\.exe)?"/iu
-const CMD_SAFE = /^[\w\-.:/\\=@+,~ ]*$/u
+const CMD_UNSAFE = /["%!\0\p{Cc}]/u
+const CMD_PLAIN = /^[\w\-.:/\\=@+,~]+$/u
+const SHELL_META = /[&|<>^();]/u
+
+function tokenizeShimLine(line) {
+  const tokens = []
+  let i = 0
+  while (i < line.length) {
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1
+    if (i >= line.length) break
+    if (line[i] === '"') {
+      i += 1
+      const start = i
+      while (i < line.length && line[i] !== '"') i += 1
+      if (i >= line.length) return undefined
+      tokens.push({ value: line.slice(start, i), quoted: true })
+      i += 1
+    } else {
+      const start = i
+      while (i < line.length && line[i] !== ' ' && line[i] !== '\t') {
+        if (line[i] === '"' || SHELL_META.test(line[i])) return undefined
+        i += 1
+      }
+      tokens.push({ value: line.slice(start, i), quoted: false })
+    }
+  }
+  return tokens
+}
 
 /**
  * Unwrap an npm/pnpm `.cmd`/`.bat` shim on Windows into its target runner `.exe` + script
@@ -430,17 +457,60 @@ const CMD_SAFE = /^[\w\-.:/\\=@+,~ ]*$/u
  */
 export function shimLaunch(shim, dir, { exists = existsSync, find = name => findExecutable(name, { platform: 'win32' }) } = {}) {
   const line = String(shim ?? '').split(/\r?\n/u).filter(text => text.includes('%*')).at(-1) ?? ''
-  const paths = [...line.matchAll(/"([^"]+)"/gu)].map(match => match[1])
-  if (paths.length === 0) return undefined
+  const parsed = tokenizeShimLine(line.trim())
+  if (parsed === undefined || parsed.length < 2 || parsed.at(-1).value !== '%*' || parsed.at(-1).quoted) return undefined
+  const tokens = parsed.slice(0, -1).map(entry => entry.value)
+  if (tokens.some(token => token.includes('%*'))) return undefined
   const stripShimDir = path => path.replace(/^%~?dp0%?\\?/iu, '')
-  const script = stripShimDir(paths.at(-1))
+  if (tokens.slice(1).some(token => /%[^%\\/]+%/u.test(stripShimDir(token)))) return undefined
+
+  if (tokens.length === 1) {
+    const clean = stripShimDir(tokens[0])
+    if (/%[^%\\/]+%/u.test(clean)) return undefined
+    const target = win32.resolve(dir, clean)
+    return /\.exe$/iu.test(target) ? { file: target } : undefined
+  }
+
+  const first = tokens[0]
+  if (first !== '%_prog%' && (/[\\/]/u.test(first) || /\.exe$/iu.test(first))) {
+    const cleanFirst = stripShimDir(first)
+    if (/%[^%\\/]+%/u.test(cleanFirst)) return undefined
+    const exe = win32.resolve(dir, cleanFirst)
+    if (/\.exe$/iu.test(exe) && !/[/\\]node\.exe$/iu.test(exe)) {
+      const scriptIdx = tokens.findIndex((tok, idx) => idx > 0 && /\.(?:[cm]?js)$/iu.test(tok))
+      if (scriptIdx < 0) return { file: exe, args: tokens.slice(1).map(stripShimDir) }
+    }
+  }
+
+  let scriptIdx = tokens.findIndex((tok, idx) => idx > 0 && /\.(?:[cm]?js)$/iu.test(tok))
+  if (scriptIdx < 0 && tokens.length === 2 && !tokens[1].startsWith('-')) scriptIdx = 1
+  if (scriptIdx < 0) return undefined
+  const script = stripShimDir(tokens[scriptIdx])
   if (/%[^%\\/]+%/u.test(script)) return undefined
   const target = win32.resolve(dir, script)
-  if (paths.length === 1 && /\.exe$/iu.test(target)) return { file: target }
-  const named = paths.length > 1 && paths[0] !== '%_prog%' ? win32.resolve(dir, stripShimDir(paths[0])) : undefined
-  const program = SHIM_PROGRAM.exec(shim)?.[1] ?? 'node'
-  const runner = named !== undefined && exists(named) ? named : exists(win32.join(dir, `${program}.exe`)) ? win32.join(dir, `${program}.exe`) : find(program)
-  return runner !== undefined && /\.exe$/iu.test(runner) ? { file: runner, script: target } : undefined
+
+  let runner
+  if (first === '%_prog%') {
+    const program = SHIM_PROGRAM.exec(shim)?.[1] ?? 'node'
+    const localExe = win32.join(dir, `${program}.exe`)
+    runner = exists(localExe) ? localExe : find(program)
+  } else if (/[\\/]/u.test(first) || /\.exe$/iu.test(first)) {
+    const named = win32.resolve(dir, stripShimDir(first))
+    if (exists(named)) runner = named
+    else {
+      const program = SHIM_PROGRAM.exec(shim)?.[1] ?? 'node'
+      const localExe = win32.join(dir, `${program}.exe`)
+      runner = exists(localExe) ? localExe : find(program)
+    }
+  } else {
+    const localExe = win32.join(dir, `${first}.exe`)
+    runner = exists(localExe) ? localExe : find(first)
+  }
+  if (runner === undefined || !/\.exe$/iu.test(runner)) return undefined
+  const preArgs = tokens.slice(1, scriptIdx).map(stripShimDir)
+  const postArgs = tokens.slice(scriptIdx + 1).map(stripShimDir)
+  if (preArgs.length === 0 && postArgs.length === 0) return { file: runner, script: target }
+  return { file: runner, script: target, args: [...preArgs, target, ...postArgs] }
 }
 
 /**
@@ -453,12 +523,13 @@ export function launchCommand(executable, args = [], { platform = process.platfo
   try { shim = readFile(executable, 'utf8') } catch {}
   const shimmed = shimLaunch(shim, win32.dirname(executable), { exists, find })
   if (shimmed !== undefined) {
-    return { file: shimmed.file, args: shimmed.script === undefined ? args : [shimmed.script, ...args] }
+    const prefix = shimmed.args ?? (shimmed.script === undefined ? [] : [shimmed.script])
+    return { file: shimmed.file, args: [...prefix, ...args] }
   }
-  if (![executable, ...args].every(arg => CMD_SAFE.test(arg))) {
+  if (![executable, ...args].every(arg => !CMD_UNSAFE.test(String(arg ?? '')))) {
     throw new Error(`${win32.basename(executable)} is a batch file that cannot start with these arguments. Point the agent at its .exe or Node script instead.`)
   }
-  const line = [executable, ...args].map(arg => (arg === '' || arg.includes(' ') ? `"${arg}"` : arg)).join(' ')
+  const line = [executable, ...args].map(arg => (CMD_PLAIN.test(arg) ? arg : `"${arg}"`)).join(' ')
   return { file: process.env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], options: { windowsVerbatimArguments: true } }
 }
 

@@ -50,10 +50,24 @@ export function nativeWorld(t, { identity, hidden, managed = true, env, policySt
     }) },
     agentPresets: { presetForSession: () => 'standard' },
   }
+  const listeners = new Map()
+  const waterfall = (list, terminal, invoke) => [...list].reduceRight(
+    (next, listener) => () => invoke(listener, next), terminal)()
   const ctx = {
     agents: { get: id => agents.get(id), turnBoundaryOf: () => ({ lastTurn: 1 }) },
     sessions: { get: id => agents.get(id)?.session },
     get: name => services[name],
+    on: (name, listener, { prepend } = {}) => {
+      const registered = listeners.get(name) ?? []
+      if (prepend) registered.unshift(listener)
+      else registered.push(listener)
+      listeners.set(name, registered)
+      return () => {
+        const idx = registered.indexOf(listener)
+        if (idx !== -1) registered.splice(idx, 1)
+      }
+    },
+    waterfall: (name, req, inner) => waterfall(listeners.get(name) ?? [], inner, (listener, next) => listener(req, next)),
     logger: { warn() {}, info() {} },
   }
   const catalog = { models: async () => [{ id: 'default', name: 'Fake agent' }], model: async () => undefined, ownEffort: () => undefined, dispose() {} }
@@ -122,14 +136,14 @@ export function nativeWorld(t, { identity, hidden, managed = true, env, policySt
               ?? (services.approval.effectivePolicy() === 'never' ? 'full' : 'manual')
             let allowed = level === 'full'
             if (!allowed) {
-              const decision = await services.approval.request({
+              const req = {
                 sessionId: id,
                 agent,
                 toolName: call.name,
                 callId: call.id,
                 arguments: args,
-                bridgeCall: { agentAsked: adapter.live.get(id)?.bridge?.agentAsked === true },
-              })
+              }
+              const decision = await ctx.waterfall('approval/request', req, () => services.approval.request(req))
               allowed = decision === 'allowed-once' || decision === 'allowed'
             }
             const exec = allowed
@@ -157,5 +171,5 @@ export function nativeWorld(t, { identity, hidden, managed = true, env, policySt
     assert.equal(list.tools.includes('bash'), !expected)
     assert.equal(list.tools.includes('read'), !expected)
   }
-  return { dir, adapter, backchannel, claude, services, chat, events, assertToolset, executed, identityReaders }
+  return { dir, adapter, backchannel, claude, services, ctx, chat, events, assertToolset, executed, identityReaders }
 }

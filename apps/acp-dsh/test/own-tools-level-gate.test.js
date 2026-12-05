@@ -445,6 +445,41 @@ test('a permission question pending when the Session is ended is withdrawn, and 
 })
 
 test('a bridge call outstanding when the Session is ended is revoked, and the log still loads', async (t) => {
+  // The call's body waits on this latch so it is still running after endSession closes the turn.
+  let release
+  const w = await world(t, { level: FULL, bridge: true, env: { FAKE_ACP_IGNORE_CANCEL: '1' }, bash: () => new Promise((resolve) => { release = resolve }) })
+  const c = w.chat('s1')
+  c.say('hang')
+  const stepping = c.step()
+  await waitFor(() => w.events('prompt').length === 1)
+  const record = w.adapter.live.get('s1').bridge
+  const answer = fetch(w.backchannel.urlFor(record), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${record.credential}` },
+    body: JSON.stringify({ op: 'call', name: 'bash', arguments: {}, callId: 'one-1' }),
+    signal: AbortSignal.timeout(15_000),
+  }).then(response => response.status, () => 'failed')
+  await waitFor(() => release !== undefined)
+  // End the Session while the call still runs.
+  w.adapter.endSession('s1', SENTENCE)
+  assert.equal(record.closed, true, 'the bridge credential is revoked: no new call is taken')
+  assert.match(textIn(await stepping), /could not be set on this conversation/)
+  c.session.append('step/end', { turn: 1, step: 1 })
+  c.session.append('turn/end', { turn: 1 })
+  assertLoadable(c.session, ' after the step closed over a running bridge call')
+  // The call's late result does not write into the Session and does not throw.
+  release()
+  assert.equal(await within(answer, 'the bridge answer'), 401, 'ended while running -> 401')
+  assertLoadable(c.session, ' after the late bridge result landed')
+  assert.equal(c.session.snapshotEvents().filter(event => event.type === 'tool/result').length, 1, 'ended -> no late tool/result was appended')
+  // And a held Session's next turn mints no bridge.
+  w.gates.push(() => SENTENCE)
+  c.say('bridge bash')
+  onlySentence(await c.step())
+  assert.equal(w.adapter.live.has('s1'), false)
+})
+
+test('a parked SSE bridge call outstanding when the Session is ended is settled, and the log still loads', async (t) => {
   const w = await world(t, { level: FULL, bridge: true })
   const c = w.chat('s1')
   c.say('bridge bash')
@@ -642,6 +677,46 @@ test('ending a Session with nothing live or starting changes nothing, and a late
   c.say('plain')
   assert.match(textIn(await c.step()), /you said "plain"/)
   assert.equal(w.adapter.starting.has('s1'), false, 'the start is forgotten once its prompt is sent')
+})
+
+test('several bridge calls under way when the Session is ended: the write guard stays until the last one is back', async (t) => {
+  // Each call's body waits on its own latch.
+  const latches = []
+  const w = await world(t, { level: FULL, bridge: true, env: { FAKE_ACP_IGNORE_CANCEL: '1' }, bash: n => new Promise((resolve) => { latches[n - 1] = resolve }) })
+  const c = w.chat('s1')
+  c.say('hang')
+  const stepping = c.step()
+  await waitFor(() => w.events('prompt').length === 1)
+  const record = w.adapter.live.get('s1').bridge
+  const post = callId => fetch(w.backchannel.urlFor(record), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${record.credential}` },
+    body: JSON.stringify({ op: 'call', name: 'bash', arguments: {}, callId }),
+    signal: AbortSignal.timeout(15_000),
+  }).then(response => response.status, () => 'failed')
+  const answers = [post('two-1'), post('two-2')]
+  await waitFor(() => latches.filter(Boolean).length === 2)
+  assert.equal(record.calls, 2)
+  w.adapter.endSession('s1', SENTENCE)
+  assert.match(textIn(await stepping), /could not be set on this conversation/)
+  c.session.append('step/end', { turn: 1, step: 1 })
+  c.session.append('turn/end', { turn: 1 })
+  assertLoadable(c.session, ' after the step closed over two running calls')
+  const results = () => c.session.snapshotEvents().filter(event => event.type === 'tool/result').length
+  assert.equal(results(), 2)
+  // The first is back: the other still runs, so the guard stays.
+  latches[0]()
+  await waitFor(() => record.calls === 1)
+  assert.equal(Object.hasOwn(c.session, 'append'), true, 'the guard is still on the Session')
+  // A third call on the revoked bridge is refused and takes nothing.
+  assert.equal(await post('two-3'), 401)
+  assert.equal(record.calls, 1)
+  latches[1]()
+  await waitFor(() => record.calls === 0)
+  assert.equal(Object.hasOwn(c.session, 'append'), false, 'released with the last call')
+  assert.equal(results(), 2, 'no late result was written')
+  assertLoadable(c.session, ' after both late results')
+  assert.deepEqual(await within(Promise.all(answers), 'the bridge answers'), [401, 401])
 })
 
 test('a Session ended during the gate\'s own wait at the step\'s entry is refused, and nothing starts', async (t) => {

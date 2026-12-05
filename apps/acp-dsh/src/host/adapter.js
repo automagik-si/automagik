@@ -24,7 +24,7 @@ import { HOME_ENV, VERSION_ENV } from './cli-homes.js'
 import { GENERATION_ENV } from './cli-generations.js'
 import { AGY_NOT_LOADED_TEXT, AGY_TOOLS_OFF_TEXT } from './agy-off.js'
 import { ACP_USAGE_LIMIT_CODES } from './usage-limit.js'
-import { advertise, contentOf, offeredTools, openStepOf, recordDrift, routeOf } from './backchannel.js'
+import { advertise, bridgeRefusalText, contentOf, offeredTools, openStepOf, recordDrift, refusedText, routeOf } from './backchannel.js'
 import { DEFAULT_MODEL } from './catalog.js'
 import { SessionFiles, restrictedLevel } from './session-files.js'
 import { chatProfileModes, gateProfileOf } from './codex-chat-profiles.js'
@@ -803,6 +803,8 @@ function withOfferedEfforts(entry, models) {
 export class AcpAdapter extends LlmAdapter {
   // Strict dispatches outlive replacement of a Session's live ACP run.
   #nestedPermissions = new Map()
+  #seenApprovals = new WeakSet()
+  #approvalDisposed = false
 
   /**
    * @param {import('@deepseek-ai/cordis').Context} ctx
@@ -941,12 +943,82 @@ export class AcpAdapter extends LlmAdapter {
     this.offResult = this.ctx.on?.('tools/result', exec => this.refusedFirst(exec))
     // No prepend: this must run after Auto review's prepended gate lets the call through.
     this.offReviewed = this.ctx.on?.('tools/pre-execute', (exec, next) => this.reviewedGate(exec, next))
+    // Decorate in-band bridged tool approvals with `bridgeCall` before downstream bots-dsh
+    // listeners (review-guard, auto-judge, grants, approvals) inspect the request.
+    this.offApproval = this.ctx.on?.('approval/request', (request, next) => this.bridgeApproval(request, next), { prepend: true })
+    if (typeof this.ctx.events?.waterfall === 'function') {
+      const events = this.ctx.events
+      const own = Object.getOwnPropertyDescriptor(events, 'waterfall')
+      const original = events.waterfall
+      const adapter = this
+      const wrapped = function (...args) {
+        const index = typeof args[0] === 'object' || typeof args[0] === 'function' ? 1 : 0
+        if (adapter.#approvalDisposed || args[index] !== 'approval/request') return original.apply(this, args)
+        return adapter.bridgeApproval(args[index + 1], () => original.apply(this, args))
+      }
+      Object.defineProperty(events, 'waterfall', { configurable: true, writable: true, value: wrapped })
+      this.offApprovalWaterfall = () => {
+        this.#approvalDisposed = true
+        if (events.waterfall !== wrapped) return
+        if (own === undefined) delete events.waterfall
+        else Object.defineProperty(events, 'waterfall', own)
+      }
+    }
     // DSH emits this after each new durable archive, whether from the UI (with or without
     // Stop), Bot Delete, group delete or bulk removal. Retire only that Session's run,
     // cutting off any reply in flight. Idle unarchived Sessions keep their runs.
     this.offArchived = this.ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
       if (sessionId !== undefined) this.archiveSession(sessionId)
     })
+  }
+
+  /**
+   * Stamp in-band bridged tool approvals with `bridgeCall` metadata (`agentAsked`) before
+   * downstream listeners (review-guard, auto-judge, grants, approvals) run, and preserve
+   * judge/guard/bridge refusal wording back to the waiting ACP bridge call.
+   */
+  bridgeApproval(request, next) {
+    if (request === null || typeof request !== 'object' || this.#seenApprovals.has(request)) return next()
+    if (request.toolName === TOOL_NAME || request.mirrorCall !== undefined
+      || typeof request.callId !== 'string' || request.callId === '') {
+      return next()
+    }
+    const sessionId = request.agent?.session?.id ?? request.agent?.id ?? request.sessionId
+    const live = typeof sessionId === 'string' ? this.live.get(sessionId) : undefined
+    if (live === undefined || live.open !== true) return next()
+    if (request.agent !== undefined && live.dshAgent !== undefined
+      && request.agent !== live.dshAgent && request.agent?.session !== live.session) {
+      return next()
+    }
+    let pending = live.pendingBridge?.get(request.callId)
+    if (pending === undefined && live.pendingBridge !== undefined) {
+      for (const candidate of live.pendingBridge.values()) {
+        if (candidate.ptc === true && request.callId.startsWith(`${candidate.dshCallId}:ptc:`)) {
+          pending = candidate
+          break
+        }
+      }
+    }
+    if (pending === undefined || pending.emitted !== true
+      || (pending.name !== request.toolName && !(pending.ptc === true && request.toolName === 'run_code'))) {
+      return next()
+    }
+    this.#seenApprovals.add(request)
+    if (request.bridgeCall === undefined) {
+      request.bridgeCall = { agentAsked: live.bridge?.agentAsked === true }
+    }
+    const recordOutcome = (outcome) => {
+      if (pending.ptc === true || (outcome !== 'rejected' && outcome !== 'unavailable')) return outcome
+      let policy
+      try { policy = this.ctx.get?.('approval')?.effectivePolicy?.(live.dshAgent?.session ?? live.session) } catch {}
+      pending.refusalText = (outcome === 'rejected' ? refusedText(request) : undefined)
+        ?? (outcome === 'rejected' && typeof request.bridgeCall?.judged?.reason === 'string'
+          ? `Auto's judge refused ${request.toolName}: ${request.bridgeCall.judged.reason}.`.replace(/\s+/g, ' ').slice(0, 300)
+          : bridgeRefusalText(request.toolName, outcome, policy))
+      return outcome
+    }
+    const result = next()
+    return typeof result?.then === 'function' ? result.then(recordOutcome) : recordOutcome(result)
   }
 
   /**
@@ -2218,7 +2290,9 @@ export class AcpAdapter extends LlmAdapter {
             live.textAfterAutoRefusal = false
           }
         }
-        const content = await contentOf(message.content ?? [], this.ctx?.get?.('attachments'))
+        const content = message.isError === true && typeof pending.refusalText === 'string'
+          ? [{ type: 'text', text: pending.refusalText }]
+          : await contentOf(message.content ?? [], this.ctx?.get?.('attachments'))
         pending.resolve({ content, isError: message.isError === true })
       }
     }
@@ -3762,8 +3836,11 @@ export class AcpAdapter extends LlmAdapter {
         yield* blocks.close()
         const declaredTools = new Set(Array.isArray(options.tools) ? options.tools.map(t => t?.name).filter(Boolean) : [])
         for (const item of batch) {
-          if (item.pending) item.pending.emitted = true
           const usePtc = declaredTools.has('run_code') && !declaredTools.has(item.name)
+          if (item.pending) {
+            item.pending.emitted = true
+            item.pending.ptc = usePtc
+          }
           const emitName = usePtc ? 'run_code' : item.name
           const emitArgs = usePtc
             ? {
@@ -3957,6 +4034,10 @@ export class AcpAdapter extends LlmAdapter {
     this.offArchived = undefined
     try { this.offResult?.() } catch {}
     try { this.offReviewed?.() } catch {}
+    try { this.offApproval?.() } catch {}
+    this.offApproval = undefined
+    try { this.offApprovalWaterfall?.() } catch {}
+    this.offApprovalWaterfall = undefined
     try { this.offSessionDisposed?.() } catch {}
     this.offSessionDisposed = undefined
     for (const entry of this.starting.values()) {

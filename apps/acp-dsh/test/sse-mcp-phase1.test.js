@@ -1,8 +1,10 @@
 // Phase 1 tests: in-band loopback SSE MCP, 13.5 KiB progressive disclosure, DNS-rebinding guard,
 // declarative NATIVE_ACP_CLIS + custom ACP, first-class agy, and Windows shimLaunch/discovery.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { request as httpRequest } from 'node:http'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { connect as netConnect } from 'node:net'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -211,6 +213,27 @@ test('Host/Origin DNS-rebinding guard rejects evil hosts and origins BEFORE Bear
   })
   assert.equal(evilHostRes, 403)
 
+  // Missing or empty Host header on raw TCP /mcp request must return 403 before Bearer auth.
+  assert.equal(isLoopbackHostHeader('', backchannel.port), false)
+  assert.equal(isLoopbackHostHeader(undefined, backchannel.port), false)
+  for (const rawReq of [
+    'POST /mcp HTTP/1.0\r\nAuthorization: Bearer totally-wrong\r\nContent-Length: 2\r\n\r\n{}',
+    'POST /mcp HTTP/1.1\r\nHost: \r\nAuthorization: Bearer totally-wrong\r\nContent-Length: 2\r\n\r\n{}',
+  ]) {
+    const statusLine = await new Promise((resolve, reject) => {
+      const sock = netConnect({ host: '127.0.0.1', port: backchannel.port }, () => sock.write(rawReq))
+      let data = ''
+      sock.setEncoding('utf8')
+      sock.on('data', chunk => {
+        data += chunk
+        if (data.includes('\r\n')) sock.end()
+      })
+      sock.on('end', () => resolve(data.split('\r\n')[0]))
+      sock.on('error', reject)
+    })
+    assert.match(statusLine, /^HTTP\/1\.[01] 403\b/)
+  }
+
   const evilOriginRes = await fetch(backchannel.mcpUrlFor(record), {
     method: 'POST',
     headers: {
@@ -303,6 +326,41 @@ test('flattenSchema & packMcpTools enforce 13.5 KiB progressive disclosure budge
   }).then(r => r.json())
   assert.ok(listRes.result.tools.some(item => item.name === META_LIST_TOOLS))
   assert.ok(listRes.result.tools.some(item => item.name === META_CALL_TOOL))
+
+  // Unconstrained CLIs (no schemaBudget) must receive union/ref JSON schemas untouched.
+  const unionTools = [
+    {
+      name: 'union_tool',
+      description: 'Accepts union payloads',
+      parameters: {
+        $defs: { Item: { type: 'string' } },
+        type: 'object',
+        properties: {
+          choice: { oneOf: [{ type: 'string' }, { type: 'number' }] },
+          either: { anyOf: [{ $ref: '#/$defs/Item' }, { type: 'null' }] },
+          combo: { allOf: [{ type: 'object', properties: { a: { type: 'string' } } }] },
+        },
+        required: ['choice'],
+      },
+    },
+  ]
+  const unconstrained = packMcpTools(unionTools)
+  assert.equal(unconstrained.packed, false)
+  assert.deepEqual(unconstrained.tools[0].inputSchema, unionTools[0].parameters)
+
+  const unionSession = Session.create('pack-unconstrained')
+  const unionBc = new Backchannel({ ctx: {
+    get: name => name === 'tools' ? { definitions: () => unionTools } : undefined,
+  } })
+  t.after(() => unionBc.dispose())
+  await unionBc.listen()
+  const unionRecord = unionBc.mint({ sessionId: unionSession.id, agent: { session: unionSession } })
+  const unionList = await fetch(unionBc.mcpUrlFor(unionRecord), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${unionRecord.credential}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+  }).then(r => r.json())
+  assert.deepEqual(unionList.result.tools[0].inputSchema, unionTools[0].parameters)
 
   const metaRes = await fetch(backchannel.mcpUrlFor(record), {
     method: 'POST',
@@ -545,6 +603,10 @@ test('declarative NATIVE_ACP_CLIS registry, custom ACP validation, and dynamic a
   assert.throws(() => validateCustomAcp({ name: '', command: 'my-acp' }))
   assert.throws(() => validateCustomAcp({ name: 'Bad', command: 'relative/path' }))
   assert.throws(() => validateCustomAcp({ name: 'Bad', command: 'my-acp', args: ['a\nb'] }))
+  assert.throws(() => validateCustomAcp({ id: '../evil', name: 'Bad', command: 'my-acp' }))
+  assert.throws(() => validateCustomAcp({ id: 'bad/id', name: 'Bad', command: 'my-acp' }))
+  assert.throws(() => validateCustomAcp({ id: 'bad id', name: 'Bad', command: 'my-acp' }))
+  assert.throws(() => validateCustomAcp({ id: 'a'.repeat(65), name: 'Bad', command: 'my-acp' }))
 
   const customSpec = nativeAcpAgentSpec(customAcpRoute('demo'), [{ id: 'demo', ...clean }])
   assert.equal(customSpec.cli, '/usr/local/bin/my-acp')
@@ -566,15 +628,25 @@ test('declarative NATIVE_ACP_CLIS registry, custom ACP validation, and dynamic a
   apply(ctx, {
     claude: false,
     codex: false,
-    customAgents: [{ id: 'demo', name: 'Demo ACP', command: fakeCustom, args: [] }],
-  })
+    hermes: false,
+    antigravity: false,
+    omp: false,
+    nativeClis: true,
+    customAgents: [
+      { id: 'demo', name: 'Demo ACP', command: fakeCustom, args: [] },
+      { id: '../evil', name: 'Evil ACP', command: fakeCustom, args: [] },
+    ],
+  }, { find: () => fakeCustom })
   assert.ok(registered['acp-custom-demo'], 'custom ACP route registered when binary exists')
+  assert.equal(registered['acp-custom-../evil'], undefined, 'invalid custom ACP id rejected')
+  assert.ok(registered['acp-devin-cli'], 'nativeClis: true registers declarative native CLIs')
+  assert.equal(registered['acp-hermes'], undefined, 'nativeClis: true must not override hermes: false')
+  assert.equal(registered['acp-antigravity'], undefined, 'nativeClis: true must not override antigravity: false')
+  assert.equal(registered['acp-omp'], undefined, 'nativeClis: true must not override omp: false')
 })
 
 test('first-class agy: spec, quota probe (nested & flat, version gate, 60s TTL), models merge, configSeq, --add-dir, compact, read-only recovery', async t => {
   const agy = AGENTS['acp-antigravity']
-  assert.equal(agy.cwdPerProcess, true)
-  assert.equal(agy.sessionPerProcess, true)
   assert.equal(agy.mcpSchemaBudget, 13_500)
   assert.deepEqual(agy.modelsArgs, ['models'])
   assert.equal(agy.extraDirsFlag, '--add-dir')
@@ -685,9 +757,73 @@ test('first-class agy: spec, quota probe (nested & flat, version gate, 60s TTL),
   const mergedOpts = mergeConfigOptions(currentOpts, [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'plan', options: [] }], { complete: false })
   assert.equal(mergedOpts.find(o => o.id === 'model').currentValue, 'new-model')
   assert.equal(mergedOpts.find(o => o.id === 'mode').currentValue, 'plan')
-  const run = new AgentRun({ command: 'agy', cwd: process.cwd(), name: 'Antigravity', extraDirsFlag: '--add-dir', extraDirs: ['/tmp/extra-a', '/tmp/extra-b'] })
-  assert.deepEqual(run.spec.extraDirs, ['/tmp/extra-a', '/tmp/extra-b'])
-  assert.equal(run.spec.extraDirsFlag, '--add-dir')
+
+  // Behavioral F5 test: AgentRun.setOption preserves mid-flight config_option_update across reply.
+  const optRun = new AgentRun({ command: 'agy', cwd: process.cwd(), name: 'Antigravity' })
+  optRun.sessionId = 'opt-s1'
+  optRun.options = [
+    { id: 'model', category: 'model', type: 'select', currentValue: 'm1', options: [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }] },
+    { id: 'mode', category: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] },
+  ]
+  optRun.conn = {
+    setSessionConfigOption: async () => {
+      await optRun.onUpdate({
+        sessionUpdate: 'config_option_update',
+        configOptions: [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'plan', options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] }],
+      }, 'opt-s1')
+      return {
+        configOptions: [
+          { id: 'model', category: 'model', type: 'select', currentValue: 'm2', options: [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }] },
+          { id: 'mode', category: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] },
+        ],
+      }
+    },
+  }
+  await optRun.setOption('model', 'm2')
+  assert.equal(optRun.option('model').currentValue, 'm2')
+  assert.equal(optRun.option('mode').currentValue, 'plan')
+
+  // Behavioral --add-dir spawn argument & compact tests against a real spawned script.
+  const spawnDir = mkdtempSync(join(tmpdir(), 'acp-agy-spawn-'))
+  t.after(() => rmSync(spawnDir, { recursive: true, force: true }))
+  const argvLog = join(spawnDir, 'argv.json')
+  const compactLog = join(spawnDir, 'compact.json')
+  const spyBin = join(spawnDir, 'agy')
+  writeFileSync(spyBin, [
+    `#!${process.execPath}`,
+    "import { writeFileSync } from 'node:fs'",
+    "import { createInterface } from 'node:readline'",
+    `if (process.argv[2] === 'conversations' && process.argv[3] === 'compact') { writeFileSync(${JSON.stringify(compactLog)}, JSON.stringify(process.argv.slice(2))); process.exit(0) }`,
+    `writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)))`,
+    "const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })",
+    "for await (const line of rl) {",
+    "  if (!line.trim()) continue",
+    "  const msg = JSON.parse(line)",
+    "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }) + '\\n')",
+    "  else if (msg.method === 'session/new') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'spy-s1', configOptions: [], modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } } }) + '\\n')",
+    "}",
+  ].join('\n'))
+  chmodSync(spyBin, 0o755)
+  const spawnRun = new AgentRun({
+    provider: 'acp-antigravity',
+    command: spyBin,
+    args: ['acp'],
+    cwd: spawnDir,
+    name: 'Antigravity',
+    extraDirsFlag: '--add-dir',
+    extraDirs: ['/tmp/extra-a', '/tmp/extra-b'],
+  })
+  t.after(() => spawnRun.dispose())
+  await spawnRun.start()
+  assert.deepEqual(JSON.parse(readFileSync(argvLog, 'utf8')), ['acp', '--add-dir', '/tmp/extra-a', '--add-dir', '/tmp/extra-b'])
+  assert.equal(await spawnRun.compact(), true)
+  assert.deepEqual(JSON.parse(readFileSync(compactLog, 'utf8')), ['conversations', 'compact', 'spy-s1'])
+
+  const slashPrompts = []
+  spawnRun.availableCommands = ['compact']
+  spawnRun.conn.prompt = async (params) => { slashPrompts.push(params); return {} }
+  assert.equal(await spawnRun.compact(), true)
+  assert.equal(slashPrompts[0].prompt[0].text, '/compact')
 
   // Silent read-only refusal recovery on end_turn
   const h = createPhase1Host(t, {
@@ -760,6 +896,41 @@ test('Windows shimLaunch (no cmd.exe), Desktop-bundled discovery, searchDirs ref
   const posix = launchCommand('/usr/local/bin/agy', ['acp'], { platform: 'linux' })
   assert.equal(posix.file, '/usr/local/bin/agy')
   assert.deepEqual(posix.args, ['acp'])
+
+  // Unquoted flags/runners in .cmd shims and Windows paths with parentheses/accents
+  const flagShim = '@ECHO off\r\n"%_prog%" --no-warnings "%dp0%\\node_modules\\@example\\cli\\bin\\cli.js" acp %*\r\n'
+  const shimmedWithFlag = shimLaunch(flagShim, winDir, { exists: p => [winNode, winJs].includes(p) })
+  assert.equal(shimmedWithFlag.file, winNode)
+  assert.deepEqual(shimmedWithFlag.args, ['--no-warnings', winJs, 'acp'])
+
+  const exeShim = '"%dp0%\\bin\\agy.exe" --stdio %*\r\n'
+  const winExe = 'C:\\npm-bin\\bin\\agy.exe'
+  assert.deepEqual(shimLaunch(exeShim, winDir, { exists: p => p === winExe }), { file: winExe, args: ['--stdio'] })
+
+  assert.equal(shimLaunch('"evil.exe" & calc.exe %*\r\n', winDir, { exists: () => true }), undefined)
+  assert.equal(shimLaunch('"%UNKNOWN_VAR%\\cli.exe" %*\r\n', winDir, { exists: () => true }), undefined)
+
+  for (const parenOrUnicode of [
+    'C:\\Program Files (x86)\\Example\\cli.cmd',
+    'C:\\Users\\José\\AppData\\Roaming\\npm\\cli.cmd',
+  ]) {
+    const res = launchCommand(parenOrUnicode, ['acp', 'arg with space'], {
+      platform: 'win32',
+      readFile: () => 'echo fallback %*\r\n',
+      exists: () => false,
+    })
+    assert.equal(res.options.windowsVerbatimArguments, true)
+    assert.match(res.args.at(-1), /"C:\\(?:Program Files \(x86\)|Users\\José)/)
+  }
+
+  // F9: legacy DSBOT_MCP_* env vars are no longer accepted by bridge.js
+  const bridgePath = join(import.meta.dirname, '..', 'src', 'host', 'bridge.js')
+  const legacyEnv = { ...process.env, DSBOT_MCP_TOKEN: 'tok', DSBOT_MCP_URL: 'http://127.0.0.1:9999/mcp' }
+  delete legacyEnv.ACP_DSH_BRIDGE_TOKEN
+  delete legacyEnv.ACP_DSH_BRIDGE_URL
+  delete legacyEnv.ACP_DSH_TOOLS
+  const bridgeProc = spawnSync(process.execPath, [bridgePath], { env: legacyEnv, encoding: 'utf8' })
+  assert.notEqual(bridgeProc.status, 0)
 
   // Windows Desktop-bundled Claude + Codex discovery
   t.after(() => resetDiscoveredSearchStateForTests())
