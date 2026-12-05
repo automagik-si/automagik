@@ -723,6 +723,9 @@ test("worker kill succeeds and gives one manual rm line when hc refuses removal"
 
 function doneScene(t) {
   const s = scene(t);
+  // The retirement helper requires the core's durable bindings.
+  bindIn(s, "t1", ID.dev, s.project);
+  bindIn(s, "t4", ID.cap, s.project);
   const start = s.cli(["worker", "finish", "--branch", "fix/report", "--json"]);
   assert.equal(start.code, 0, start.err);
   const { terminal, worktree, branch } = start.json();
@@ -2711,6 +2714,7 @@ test("worker kill removes its cascading children and leaves already finished or 
 
 test("worker kill does not inspect grandchildren under an outliving child", (t) => {
   const s = scene(t);
+  bindIn(s, "t1", ID.dev, s.project);
   const w = s.cli(["worker", "one", "--branch", "fix/one", "--json"]);
   assert.equal(w.code, 0, w.err);
   const { terminal } = w.json();
@@ -2734,6 +2738,8 @@ test("worker kill does not inspect grandchildren under an outliving child", (t) 
 
 test("worker kill keeps cascading bot seats and another bot's workers listed", (t) => {
   const s = scene(t);
+  bindIn(s, "t1", ID.dev, s.project);
+  bindIn(s, "t4", ID.cap, s.project);
   const start = (task, from) => {
     const r = s.cli(["worker", task, "--branch", `fix/${task}`, "--json"], { from });
     assert.equal(r.code, 0, r.err);
@@ -4022,9 +4028,7 @@ test("worker refuses outside a bot's pane: no HC_TERMINAL_ID, a pane with no bot
   // t3's bot= label names a bot no project defines, so the import leaves it out; a ledger row
   // tying t3 to that bot (written by hand here) is refused as a bot of no project here.
   assert.match(s.cli(["worker", "x", "--branch", "feat/x"], { from: "t3" }).err, /t3 isn't a bot's pane \(the attach ledger ties no bot to it\)/);
-  const row = { v: 1, event: "attach", bot: ID.stray, project: s.project, terminal: "t3", core: "fakecore0000", created_ms: 1,
-    machine: null, at: new Date().toISOString(), by: "attach" };
-  appendFileSync(join(s.app, "automagik-herdr/attach.jsonl"), `${JSON.stringify(row)}\n`, { mode: LEDGER_MODE });
+  bindIn(s, "t3", ID.stray, s.project);
   const stray = s.cli(["worker", "x", "--branch", "feat/x"], { from: "t3" });
   assert.equal(stray.code, 1);
   assert.match(stray.err, /plays bot b-zzzzzzzzzz, which no project here defines \(looked in .*proj\)/);
@@ -4796,6 +4800,20 @@ function bindIn(s, terminal, botId, project) {
     machine: null, at: new Date().toISOString(), by: "attach" };
   appendFileSync(join(s.app, "automagik-herdr/attach.jsonl"), `${JSON.stringify(row)}\n`, { mode: LEDGER_MODE });
 }
+
+test("#2357 worker launch from a bound pane leaves another bot's open attachment alone", (t) => {
+  const s = scene(t);
+  bindIn(s, "t1", ID.dev, s.project);
+  bindIn(s, "t7", ID.main, s.project);
+  const ledger = join(s.app, "automagik-herdr/attach.jsonl");
+  const before = readFileSync(ledger);
+
+  const r = s.cli(["worker", "fix it", "--branch", "feat/x", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(labelsOf(s.runs()[0]).includes(`${WORKER_OF_LABEL}=${ID.dev}`));
+  assert.ok(readFileSync(ledger).equals(before), "worker launch must leave the attach ledger byte-identical");
+});
+
 const withoutDev = () => team({ bots: team().bots.filter((b) => b.id !== ID.dev) });
 const devOnly = () => team({ bots: team().bots.filter((b) => b.id === ID.dev) });
 
@@ -4871,25 +4889,25 @@ test("worker: a pre-ledger pane (bot= label only) working outside its project is
   assert.match(r.err, new RegExp(`t1 isn't a bot's pane \\(the attach ledger ties no bot to it\\)\\. Its bot=${ID.dev} label is from before `
     + `the ledger.*Tie it: am attach ${ID.dev} t1 --project <its project>\\..*am start ${ID.dev} --project`));
   assert.equal(s.runs().length, 0);
-  // The one-time import ran (and found nothing); the advice works.
+  assert.equal(existsSync(join(s.app, "automagik-herdr/attach.jsonl")), false);
+  // The advice works even though the lookup found no binding to import.
   assert.equal(s.cli(["attach", ID.dev, "t1", "--project", s.project], { from: null, cwd: s.root }).code, 0);
   const w = s.cli(["worker", "fix it", "--branch", "feat/x", "--json"], { cwd: s.root });
   assert.equal(w.code, 0, w.err);
   assert.equal(w.json().worktree, join(s.project, ".claude/worktrees/feat-x"));
 });
 
-test("worker: a pre-ledger pane's first run with --project imports its label there; a Claude pane outside is refused attach", (t) => {
+test("worker: --project locates a pre-ledger caller without importing; a Claude pane outside is refused attach", (t) => {
   const s = scene(t);
   moveForeground(s, "t1", s.root);
   const st = s.hcState();
   st.terminals.find((x) => x.address === "t1").cwd = s.root;
   writeFileSync(join(s.root, "hc.json"), JSON.stringify(st));
-  // No attach.jsonl yet: the one-time import looks in --project too, so the label is tied there.
+  // With no attach.jsonl, the read-only view can still resolve the caller in the named project.
   const w = s.cli(["worker", "fix it", "--branch", "feat/x", "--project", s.project, "--json"], { cwd: s.root });
   assert.equal(w.code, 0, w.err);
   assert.equal(w.json().worktree, join(s.project, ".claude/worktrees/feat-x"));
-  const rows = readFileSync(join(s.app, "automagik-herdr/attach.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  assert.deepEqual(rows.filter((r) => r.terminal === "t1").map((r) => [r.bot, r.project, r.by]), [[ID.dev, s.project, "import"]]);
+  assert.equal(existsSync(join(s.app, "automagik-herdr/attach.jsonl")), false);
   // A Claude session outside the project can't be attached (attachRefusal): start is the way.
   const attach = s.cli(["attach", ID.dev, "t1", "--project", s.project], { from: null, cwd: s.root });
   assert.equal(attach.code, 1);
@@ -7000,6 +7018,7 @@ test("#858: proxied worker CLI rows pass and exit cleanly when TMPDIR is over 80
 
 test("unproxied worker CLI stays on the guard path with switch off and forged env markers", async (t) => {
   const s = scene(t);
+  bindIn(s, "t1", ID.dev, s.project);
   const r = await s.cliAsync(["worker", "do the task", "--branch", "feat/plain", "--json"],
     { env: { PATH: `${GUARD_DIR}:${s.env.PATH}`, HC_SOCKET: "",
       AM_HC_PROXY: "1", AM_HC_PROXY_SOCKET: join(s.root, "missing.sock"), DSH_SANDBOX_MASK: "1" } });
@@ -7078,6 +7097,7 @@ test("worker done names the per-pane proxy's missing exec route", async (t) => {
 
 test("worker transport rejects a mismatched terminal for core id and routing", async (t) => {
   const s = scene(t);
+  bindIn(s, "t1", ID.dev, s.project);
   const dir = shortSocketDir(t, "hw-");
   const socketPath = join(dir, "wrong-terminal.sock");
   const srv = await startOneShotTransportServer(t, socketPath, { v: 1, terminal: "t999", core: { id: "wrong-core" } });
@@ -7514,6 +7534,7 @@ function assertSkewedShimRefuses(s, dirs, terminal, env) {
 
 /** Start a worker and let its turn finish before the #1728 kill checks. */
 function idleSkewWorker(s) {
+  bindIn(s, "t1", ID.dev, s.project);
   const started = s.cli(["worker", "fix it", "--branch", "feat/skew", "--json"]);
   assert.equal(started.code, 0, started.err);
   const { terminal } = started.json();

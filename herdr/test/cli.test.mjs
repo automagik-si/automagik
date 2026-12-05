@@ -10991,6 +10991,28 @@ test("am rm --expect-no-pane deletes only the selected row's bytes after the att
   }
 });
 
+for (const args of [["rm", "Dev"], ["edit", "Dev", "--lead", "Genie"]]) {
+  test(`#2357 guarded ${args[0]} leaves the former lead's open attachment alone during relabel`, (t) => {
+    const s = scene(t);
+    s.seed(team());
+    const ledger = attachFile(s.app);
+    mkdirSync(dirname(ledger), { recursive: true });
+    writeFileSync(ledger, JSON.stringify({ v: 1, event: "attach", bot: ID.cap, project: s.project,
+      terminal: "t7", core: "fakecore0000", created_ms: 1, at: new Date().toISOString(), by: "attach" }) + "\n", { mode: 0o600 });
+    const before = readFileSync(ledger);
+
+    const r = s.cli([...args, "--expect-no-pane", "--json"]);
+    assert.equal(r.code, 0, r.err);
+    assert.ok(s.calls().some(([verb, address]) => verb === "get" && address === "t7"));
+    assert.deepEqual(labelCalls(s.calls()), []);
+    assert.ok(readFileSync(ledger).equals(before), "relabel must leave the attach ledger byte-identical");
+
+    const next = s.cli(["edit", "Captain", "--role", "updated", "--expect-no-pane", "--json"]);
+    assert.equal(next.code, 1, next.err);
+    assert.equal(next.json().refused, "attached");
+  });
+}
+
 for (const [command, args] of Object.entries(guardedRosterCommands)) {
   test(`am ${command} --expect-no-pane refuses to overwrite a concurrent roster edit`, (t) => {
     const s = scene(t);
