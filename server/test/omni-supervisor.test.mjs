@@ -15,6 +15,8 @@ const home = join(fakeRoot, 'sandbox')
 const lockPath = join(fakeRoot, 'automagik-build', 'supervisor.lock')
 const pidPath = join(home, 'run', 'supervisor.pid')
 const markerPath = join(home, 'automagik-supervised.json')
+const statePath = join(home, 'sandbox.json')
+const intentPath = join(home, 'automagik-install.json')
 const cliPath = join(home, 'runtime', 'node_modules', '@automagik', 'omni', 'bin', 'omni')
 const bun = 'a fake Bun executable'
 const sha256 = createHash('sha256').update(bun).digest('hex')
@@ -30,6 +32,7 @@ function fixture(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
   const contents = new Map()
   const dirs = new Set()
+  const metadata = new Map()
   const opened = new Map()
   const groups = new Set()
   const effects = []
@@ -40,6 +43,7 @@ function fixture(t) {
   let nextFd = 12
   const fs = {
     lstatSync(path, { throwIfNoEntry = true } = {}) {
+      if (metadata.has(path)) return metadata.get(path)
       if (dirs.has(path)) return info(true)
       if (contents.has(path)) return info(false)
       if (throwIfNoEntry) throw missing()
@@ -60,6 +64,7 @@ function fixture(t) {
       effects.push(['close', fd])
     },
     readFileSync(path) {
+      effects.push(['read', path])
       if (!contents.has(path)) throw missing()
       return contents.get(path)
     },
@@ -118,7 +123,7 @@ function fixture(t) {
     await stopped
   })
   return {
-    controls, contents, effects, opened, children, groups, warnings, logs, supervisor,
+    controls, contents, dirs, metadata, effects, opened, children, groups, warnings, logs, supervisor,
     publish(value = marker) {
       dirs.add(home)
       dirs.add(join(home, 'run'))
@@ -137,6 +142,7 @@ test('holds the kernel lease while idle and starts only from a published marker 
   const f = fixture(t)
   await f.start()
   assert.equal(f.children.length, 0)
+  assert.deepEqual(f.warnings, [])
   assert.deepEqual(f.effects, [
     ['open', lockPath, 0o600], ['chmod', 12, 0o600],
     ['flock', ['--exclusive', '--nonblock', '3'], ['ignore', 'ignore', 'ignore', 12]],
@@ -160,6 +166,76 @@ test('holds the kernel lease while idle and starts only from a published marker 
   await f.supervisor.stop()
   assert.equal(f.opened.size, 0)
   assert.ok(f.contents.has(lockPath), 'the lock inode is kept for future holders')
+})
+
+test('warns once a minute for an unsupervised sandbox and starts it only after a marker is published', async t => {
+  const f = fixture(t)
+  f.dirs.add(home)
+  f.dirs.add(join(home, 'run'))
+  f.contents.set(statePath, '{}')
+  f.contents.set(pidPath, 'left by a previous Omni')
+  const warning = `[omni] Found an unsupervised Omni sandbox at ${home}. The supervisor is waiting for automagik-supervised.json before starting it.`
+  await f.start()
+  assert.deepEqual(f.warnings, [warning])
+  await f.tick(3000)
+  assert.deepEqual(f.warnings, [warning])
+  await f.tick(57_000)
+  assert.deepEqual(f.warnings, [warning, warning])
+  assert.equal(f.children.length, 0)
+  assert.equal(f.contents.get(pidPath), 'left by a previous Omni')
+  assert.deepEqual(f.effects.filter(([event]) => ['read', 'hash', 'unlink'].includes(event)), [])
+
+  f.publish()
+  await f.tick(3000)
+  assert.equal(f.children.length, 1)
+  assert.equal(f.children[0].file, bunPath)
+  assert.deepEqual(f.effects.filter(([event]) => event === 'hash' || event === 'unlink'), [['hash', bunPath], ['unlink', pidPath]])
+  assert.deepEqual(f.warnings, [warning, warning])
+})
+
+test('an empty sandbox or unrelated debris stays quiet until there is state', async t => {
+  const f = fixture(t)
+  f.dirs.add(home)
+  await f.start()
+  assert.deepEqual(f.warnings, [])
+  f.contents.set(join(home, 'unrelated'), 'debris')
+  await f.tick(3000)
+  assert.deepEqual(f.warnings, [])
+  assert.equal(f.children.length, 0)
+})
+
+test('an unsupervised sandbox with an install intent may still be installing or need to resume', async t => {
+  const f = fixture(t)
+  f.dirs.add(home)
+  f.contents.set(statePath, '')
+  f.contents.set(intentPath, '')
+  await f.start()
+  assert.equal(f.warnings.length, 1)
+  assert.match(f.warnings[0], /waiting for automagik-supervised\.json.*Welcome may still be installing Omni or may need to resume/)
+  assert.deepEqual(f.effects.filter(([event]) => ['read', 'hash', 'unlink'].includes(event)), [])
+  assert.equal(f.children.length, 0)
+})
+
+test('unsafe sandbox state or install intent goes through the throttled runtime warning', async t => {
+  for (const path of [statePath, intentPath]) {
+    for (const [kind, stat] of [
+      ['symlink', { ...info(false), isFile: () => false }],
+      ['directory', info(true)],
+      ['foreign owner', { ...info(false), uid: process.getuid() + 1 }],
+    ]) {
+      await t.test(`${path} with ${kind}`, async t => {
+        const f = fixture(t)
+        f.dirs.add(home)
+        f.contents.set(statePath, '{}')
+        f.metadata.set(path, stat)
+        await f.start()
+        await f.tick(3000)
+        assert.deepEqual(f.warnings, ['[omni] Could not read the installed Omni runtime. Waiting to retry.'])
+        assert.deepEqual(f.effects.filter(([event]) => ['read', 'hash', 'unlink'].includes(event)), [])
+        assert.equal(f.children.length, 0)
+      })
+    }
+  }
 })
 
 test('a competing lease blocks launch and stale PID removal with at most one warning per minute', async t => {
@@ -188,8 +264,10 @@ test('a competing lease blocks launch and stale PID removal with at most one war
 test('invalid marker names and a bad Bun checksum cannot spawn or remove the PID', async t => {
   const f = fixture(t)
   f.publish({ ...marker, bun: { ...marker.bun, version: '../ignored' } })
+  f.contents.set(statePath, '{}')
   await f.start()
   assert.equal(f.children.length, 0)
+  assert.deepEqual(f.warnings, ['[omni] Could not read the installed Omni runtime. Waiting to retry.'])
   assert.equal(f.contents.has(pidPath), true)
   assert.equal(f.effects.filter(([event]) => event === 'hash').length, 0)
   f.publish()

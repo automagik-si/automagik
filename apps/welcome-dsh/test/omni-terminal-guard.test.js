@@ -35,7 +35,7 @@ function fixture(t, options = {}) {
   let reply = { terminal, state: 'ready', command, data: 'prompt$', base: 0, step: null, ...options.pty }
   const sleeps = []
   const calls = []
-  const available = () => true
+  const available = () => ({ ok: true })
   const native = {
     open(body) {
       assert.ok(!Object.hasOwn(body, 'via'))
@@ -293,7 +293,7 @@ test('edits, control keys, a multiline paste, and a command without a version st
   }
 })
 
-test('all check refusals use the installer, whose job decides what source and release to show', async t => {
+test('release check refusals use the installer, whose job decides what source and release to show', async t => {
   for (const reason of ['behind', 'unpublished', 'no-systemd']) {
     const job = { ...running, reason, source: reason === 'no-systemd' ? 'npm' : 'github',
       release: { version: reason === 'no-systemd' ? V : P } }
@@ -319,6 +319,48 @@ test('all check refusals use the installer, whose job decides what source and re
   assert.match(output.data, /is not on npm[\s\S]*Stop the running Omni sandbox/)
   assert.deepEqual(f.events('start'), [{ version: V, reason: 'unpublished' }])
   assert.deepEqual(f.events('next-write'), [])
+})
+
+test('sandbox check refusals replace the terminal prompt without forwarding Enter or starting a job', async t => {
+  const diagnostic = 'Unsafe Omni path: /data/.omni/sandbox'
+  for (const [reason, message, language, expected] of [
+    ['already-installed', 'Host diagnostic', 'en', 'An Omni installation already exists here. If it is running, connect to it. Otherwise, check the server logs.'],
+    ['already-installed', 'Host diagnostic', 'pt-BR', 'Já existe uma instalação do Omni aqui. Se estiver rodando, faça a conexão. Caso contrário, verifique os logs do servidor.'],
+    ['sandbox-refused', diagnostic, 'en', diagnostic],
+    ['sandbox-refused', undefined, 'en', 'Omni could not be installed from GitHub.'],
+  ]) {
+    const f = fixture(t, { language, check: () => ({ ok: false, reason, message, fallback: null }) })
+    await f.open()
+    assert.deepEqual(await f.write(), { ok: true })
+    const output = await f.read()
+    assert.equal(output.state, 'failed')
+    assert.equal(output.error, expected)
+    assert.ok(output.data.includes(expected))
+    assert.deepEqual(f.events('check'), [V])
+    assert.deepEqual(f.events('omni-terminal-close'), [{ terminal }])
+    assert.deepEqual(f.events('next-write'), [])
+    assert.deepEqual(f.events('start'), [])
+  }
+})
+
+test('a team that becomes read-only during terminal cutover sees the read-only failure', async t => {
+  const closing = Promise.withResolvers()
+  const f = fixture(t, {
+    check: () => ({ ok: false, reason: 'already-installed', fallback: null }),
+    close: () => closing.promise,
+  })
+  await f.open()
+  const writing = f.write()
+  await settle()
+  assert.deepEqual(f.events('omni-terminal-close'), [{ terminal }])
+  f.readOnly()
+  closing.resolve({ ok: true })
+  assert.deepEqual(await writing, { ok: false })
+  const output = await f.read()
+  assert.equal(output.state, 'failed')
+  assert.match(output.error, /no longer controls the Bot team/)
+  assert.deepEqual(f.events('next-write'), [])
+  assert.deepEqual(f.events('start'), [])
 })
 
 test('only the authorized npm monitor can start fallback, even with zero readers', async t => {

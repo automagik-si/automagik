@@ -52,7 +52,6 @@ const MAX_BUN = 256 * 1024 * 1024
 const STEPS = ['check', 'download', 'build', 'install']
 const SANDBOX_DIRS = ['runtime', 'bin', 'autopg', 'pgserve', 'data', 'logs', 'run', 'config', 'cache']
 const NO_SUPERVISOR = 'This server image cannot keep Omni running; update the image.'
-const ALREADY_INSTALLED = 'Omni is already installed here. Connect to it or use an Omni on another computer.'
 const ANOTHER_INSTALL = 'Another Omni install is running.'
 const LIVE_OMNI = 'An Omni here is running: connect to it or stop it first.'
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -71,6 +70,10 @@ function diagnostic(error) {
 }
 
 export const omniRefusal = message => Object.assign(new Error(diagnostic(message)), { code: 'omni-ai/refused' })
+const alreadyInstalled = () => Object.assign(
+  omniRefusal('Omni is already installed here. Connect to it or use an Omni on another computer.'),
+  { reason: 'already-installed' },
+)
 export const omniRoot = (env = process.env) => env.OMNI_HOME || join(homedir(), '.omni')
 export const bunPathOf = (root, { version, sha256: digest }) => join(root, 'automagik-bun', version + '-' + digest.slice(0, 12), 'bun')
 
@@ -165,22 +168,27 @@ function restriction(env, platform, arch) {
 // when the route was to build it from GitHub: the same release, without the build.
 // `laneRelease` is the package the lane route installs; `laneFallback` the route a lane job
 // takes when that package cannot be downloaded: the one it would have had without the lane.
-export async function installationRoute({ V, npm, lane = null, pinLane = null, env, platform, arch, run, pin = PIN, available = () => true }) {
+export async function installationRoute({ V, npm, lane = null, pinLane = null, env, platform, arch, run, pin = PIN, available = () => ({ ok: true }) }) {
   const login = await atLoginUsable({ env, platform, run })
   const comparison = compareVersions(pin.version, V)
   const target = !login && npm === 'published' && comparison <= 0 ? V : pin.version
-  const usable = version => legalPin(pin) && !restriction(env, platform, arch) && available(login, version)
-  const allowed = usable(target)
+  const canInstall = legalPin(pin) && !restriction(env, platform, arch)
+  const usable = version => canInstall ? available(login, version) : { ok: false }
+  const targetAvailability = usable(target)
+  const allowed = targetAvailability.ok
   // A local npm install can take a newer version even when the GitHub pin cannot.
   const eligible = allowed && comparison >= 0
   const base = routeOf({ npm, V, P: pin.version, atLoginUsable: login, eligible, npmJobUsable: allowed })
   const pinFallback = eligible ? { version: pin.version, tag: 'v' + pin.version, commit: pin.commit } : null
-  // Where the welcome would build the pinned release, it takes that release's package, or builds
-  // it when the lane does not list it: never an older V the lane lists. Elsewhere, V's own
-  // package, when the job may install V here.
-  const laneRelease = base === 'github' ? pinLane
-    : lane && (target === V ? allowed : usable(V)) ? lane : null
-  if (!laneRelease) return { route: base, fallback: pinFallback, login, laneRelease: null, laneFallback: null, eligible }
+  // Where the welcome would build the pin, it takes the pin's package if listed. On a host
+  // without at-login support, a refusal to install the pin also rules out an older V.
+  const laneAvailability = base !== 'github' && lane && (login || comparison <= 0)
+    ? (target === V ? targetAvailability : usable(V)) : null
+  const laneRelease = base === 'github' ? pinLane : laneAvailability?.ok ? lane : null
+  if (!laneRelease) {
+    const refusal = laneAvailability?.reason ? laneAvailability : targetAvailability.reason ? targetAvailability : null
+    return { route: base, fallback: pinFallback, login, laneRelease: null, laneFallback: null, eligible, refusal }
+  }
   // Whether V is the pin or the route was to build it, the lane must name the pinned commit.
   if (laneRelease.version === pin.version && laneRelease.commit !== pin.commit) {
     throw laneRefusal("Omni's release lane names another commit for " + pin.version + ' than this Automagik release pins.')
@@ -274,7 +282,7 @@ function startsAtLogin(path) {
 function checkSandbox(layout, image, login, kill) {
   owned(layout.config, 'file')
   if (image) {
-    if (lstat(layout.marker)) throw omniRefusal(ALREADY_INSTALLED)
+    if (lstat(layout.marker)) throw alreadyInstalled()
     const intent = readRecord(layout.intent)
     if (intent) {
       if (typeof intent.version !== 'string' || !VERSION.test(intent.version)
@@ -282,7 +290,7 @@ function checkSandbox(layout, image, login, kill) {
         throw omniRefusal('Could not recognize the interrupted Omni install at ' + layout.home)
       }
     } else if (lstat(layout.home) && readdirSync(layout.home).length) {
-      throw omniRefusal(ALREADY_INSTALLED)
+      throw alreadyInstalled()
     }
     if (startsAtLogin(layout.state)) throw omniRefusal('This Omni is set to start at login. Use an Omni on another computer.')
     return intent
@@ -294,6 +302,10 @@ function checkSandbox(layout, image, login, kill) {
     throw omniRefusal('This Omni is set to start at login. Start your systemd user session and try again.')
   }
   return null
+}
+
+function checkIntentVersion(intent, version) {
+  if (intent && intent.version !== version) throw omniRefusal('Retry the interrupted Omni install at version ' + intent.version + '.')
 }
 
 function bootIdentity(read = readFileSync) {
@@ -989,12 +1001,18 @@ function legalPin(pin) {
 }
 
 export function omniInstallAvailable({ env, login, version, kill = process.kill }) {
-  const layout = layoutOf(env)
   try {
+    const layout = layoutOf(env)
     checkDirs(layout)
     const intent = checkSandbox(layout, env.AUTOMAGIK_GATE_IMAGE === '1', login, kill)
-    return !intent || intent.version === version
-  } catch { return false }
+    checkIntentVersion(intent, version)
+    return { ok: true }
+  } catch (error) {
+    if (error?.code === 'omni-ai/refused') {
+      return { ok: false, reason: error.reason ?? 'sandbox-refused', message: error.message }
+    }
+    return { ok: false, reason: 'sandbox-refused', message: 'Could not check the local Omni installation.' }
+  }
 }
 
 export function createOmniInstaller({
@@ -1022,7 +1040,7 @@ export function createOmniInstaller({
     mutationAllowed()
     checkDirs(layout)
     const intent = checkSandbox(layout, image, login, kill)
-    if (intent && intent.version !== job.release.version) throw omniRefusal('Retry the interrupted Omni install at version ' + intent.version + '.')
+    checkIntentVersion(intent, job.release.version)
     const flags = image ? ['--no-start'] : login ? ['--at-login'] : []
     // A GitHub build runs its own CLI. The lane's verified package runs as `bun x --package`, and
     // both are the runtime's package too, so @automagik/omni never comes from npm for them.
@@ -1164,7 +1182,7 @@ export function createOmniInstaller({
     checkDirs(layout)
     const validateSandbox = () => {
       const intent = checkSandbox(layout, image, login, kill)
-      if (intent && intent.version !== release.version) throw omniRefusal('Retry the interrupted Omni install at version ' + intent.version + '.')
+      checkIntentVersion(intent, release.version)
     }
     validateSandbox()
     mkdirSync(layout.root, { recursive: true, mode: 0o700 })

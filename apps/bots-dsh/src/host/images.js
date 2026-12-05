@@ -10,6 +10,7 @@ import { OCR_CACHE_MAX, OCR_PROMPT, OCR_RETRY_MS, OCR_TIMEOUT_MS } from './const
 import { replaceFile } from './files.js'
 import { splitRef } from './text.js'
 import { freezeLoopRequest } from './secrets.js'
+import { carryPrefixReusableCompaction } from './cache-prefix.js'
 import { pictureGrant } from './shared-uploads.js'
 
 export function offloadTargets(session, beforeSeq) {
@@ -231,7 +232,7 @@ export function install(rt) {
   }
 
   ctx.on('llm/stream', function resultPictureStream(options, next) {
-    if (options.sessionId === undefined || rt.ownRequest(options)) return next()
+    if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || rt.ownRequest(options)) return next()
     const stream = tracksNativeReview(options) ? () => reviewStream(options, next) : next
     if (!(options.messages ?? []).some(message => Array.isArray(message?.content) && message.content.some(block => block?.type === 'image'))) return stream()
     return (async function* imagesAsTextOrPass() {
@@ -255,10 +256,10 @@ export function install(rt) {
       }
       // `next` cannot take new messages, so the rewritten request starts over; it
       // already carries path prefixes and no live image needing OCR, so it passes.
-      const request = {
+      const request = carryPrefixReusableCompaction(options, {
         ...options,
         messages: textOnly ? await withImagesAsText(messages, options.sessionId) : messages,
-      }
+      })
       if (isAgentLoopRequest(options)) markAgentLoopRequest(freezeLoopRequest(request))
       yield* ctx.llm.stream(request)
     })()

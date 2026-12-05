@@ -396,10 +396,11 @@ function omniServerCheck({ get, npmLatest, registry, lane }, {
       if (error?.lane === 'invalid') return invalid(error)
       throw error
     }
-    const { route, login, fallback } = routing
+    const { route, login, fallback, refusal } = routing
     const notice = route === 'lane' || listed ? {} : { notice: 'lane-' + laneAnswer.lane }
     if (route === 'lane') return { ok: false, reason: 'lane', version, fallback }
     if (route === 'terminal') return { ok: true, fallback, ...notice, ...(state === 'unknown' ? { unchecked: true } : {}) }
+    if (refusal) return { ok: false, reason: refusal.reason, version, message: refusal.message, fallback: null }
     if (!login) return { ok: false, reason: 'no-systemd', version, npmHas: route === 'npm', fallback, ...notice }
     const [npm, github] = await releaseDetails()
     return { ok: false, reason: state === 'published' ? 'behind' : 'unpublished', version, npm, github, fallback, ...notice }

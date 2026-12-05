@@ -10839,6 +10839,20 @@ var ZH2 = {
   "The model service failed.": "模型服务出错了。",
   "DeepSeek Harness stopped before this turn finished.": "这一轮还没完成，DeepSeek Harness 就停下了。",
   "This turn failed.": "这一轮运行失败了。",
+  "The model service flagged part of the message context": "模型服务拦截了部分消息上下文",
+  "The model service refused part of the message context": "模型服务拒绝了部分消息上下文",
+  "The turn paused after repeating steps without progress": "在重复步骤且无进展后已暂停此轮",
+  "The turn paused after repeated automatic part switches": "多次自动切换部分后已暂停此轮",
+  "The model service flagged part of the message context.": "模型服务拦截了部分消息上下文。",
+  "The model service refused part of the message context.": "模型服务拒绝了部分消息上下文。",
+  "Paused: the Bot appeared stuck in a loop.": "已暂停：Bot 似乎陷入了循环。",
+  "Paused: automatic recovery switched parts too many times.": "已暂停：自动恢复切换部分次数过多。",
+  "Start clean part": "开始干净的新部分",
+  "This conversation has failed several times in a row. Try Start clean part or /new-part.": "此对话已连续失败多次。请尝试“开始干净的新部分”或输入 /new-part。",
+  "Start a clean conversation part without carrying failed history forward": "开启干净的对话新部分，不携带失败的历史记录",
+  "Your team is still loading. Try /new-part again in a moment.": "团队仍在加载中，请稍后再试 /new-part。",
+  "Clean part only works inside a Bot chat.": "干净的新部分仅可在 Bot 对话中使用。",
+  "Started a clean conversation part.": "已开启干净的对话新部分。",
   "The model service": "模型服务",
   "DeepSeek account": "DeepSeek 账号",
   "This Bot": "这个 Bot",
@@ -14845,6 +14859,7 @@ ${roundButtonCss(".bt-round")}
 body{--bt-msg-w:.8;--bt-flat-w:1}
 body{--bt-qr-paper:#fff;--bt-qr-ink:#000}
 .bt-astack{display:flex;flex-direction:column;align-items:flex-start;gap:4px;margin:0}
+.bt-bubble,.bt-ububble{content-visibility:auto;contain-intrinsic-size:auto 160px}
 .bt-bubble{max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - 82px));background:var(--bt-bubble);color:var(--bt-ink);border-radius:18px;padding:7px 12px;font-size:var(--dsh-content-font-size,14px);line-height:calc(var(--dsh-content-font-size,14px) + 10px);box-sizing:border-box;overflow-wrap:anywhere;text-wrap:pretty;text-autospace:normal}
 .bt-msg:not(:first-child)>.bt-msg-line>.bt-bubble{border-start-start-radius:6px}
 .bt-msg:not(:last-child)>.bt-msg-line>.bt-bubble{border-end-start-radius:6px}

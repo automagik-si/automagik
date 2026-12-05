@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { stableCacheKey } from '../src/host/cache-key.js'
 import { fakeContext } from './fake-ctx.js'
 
 // Some routes (OpenCode Go among them) turn down every model request that names no
@@ -120,7 +121,7 @@ for (const sessionId of ['b2', 'g3']) {
     const result = await preStep({ agent: { id: sessionId, session }, messages: [], step: 2, signal: new AbortController().signal }, () => next)
     assert.equal(result, next)
     assert.equal(bench.compacted, 1)
-    assert.deepEqual(bench.requests.map(request => [request.sessionId, request.purpose]), [[sessionId, 'compaction']])
+    assert.deepEqual(bench.requests.map(request => [request.sessionId, request.purpose]), [[stableCacheKey('compact', sessionId), 'compaction']])
   })
 }
 

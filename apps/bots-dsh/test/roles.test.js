@@ -147,6 +147,7 @@ test('the same Agent keeps or lifts the mask across tools/change, assemble and r
   await assemble(chat)
   assert.equal((await call('role-detach', { id: 'first' })).ok, true)
   registerWish()
+  await Promise.resolve()
   assert.equal(names(chat).includes(WISH), false, 'late registration was masked during tools/change')
   assert.equal((await assemble(chat)).includes(WISH), false)
   await call('role-attach', { id: 'first', role: 'genie' })

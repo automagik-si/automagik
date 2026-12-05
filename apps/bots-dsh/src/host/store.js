@@ -1766,6 +1766,25 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
   const roomOwners = new Map()
   /** @type {Map<string, {botId?:string, roomId?:string}>} */
   const pastOwners = new Map()
+  /** @type {Map<string, string>} */
+  const cacheAffinityRoots = new Map()
+  const sessionIdOf = value => (typeof value === 'string' && value !== '' ? value : undefined)
+  const cacheAffinityOf = (id) => {
+    const sid = sessionIdOf(id)
+    if (sid === undefined) return undefined
+    return cacheAffinityRoots.get(sid)
+  }
+  const setCacheAffinity = (id, rootId) => {
+    const sid = sessionIdOf(id)
+    if (sid === undefined) return
+    const resolved = cacheAffinityOf(rootId) ?? sessionIdOf(rootId)
+    if (resolved === undefined || resolved === sid) cacheAffinityRoots.delete(sid)
+    else cacheAffinityRoots.set(sid, resolved)
+  }
+  const forgetCacheAffinity = (id) => {
+    const sid = sessionIdOf(id)
+    if (sid !== undefined) cacheAffinityRoots.delete(sid)
+  }
   const chatOf = botId => botOf(botId)?.sessionId ?? botId
   const sessionOfRoom = room => (room === undefined ? undefined : room.sessionId ?? room.id)
   // DSH turns away every step of an archived Session and every task aimed at it, so a
@@ -1799,6 +1818,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     roomOwners.clear()
     pastOwners.clear()
     taskOwners.clear()
+    cacheAffinityRoots.clear()
     for (const run of state.subscriptionRuns ?? []) if (run.sessionId && run.botId && run.task) taskOwners.set(run.sessionId, { botId: run.botId, ...(run.shellOffCli === true ? { shellOffCli: true } : {}) })
     for (const bot of Object.values(state.bots)) {
       for (const segment of bot.segments ?? []) pastOwners.set(segment.sessionId, { botId: bot.id, ...(segment.shellOffCli === true ? { shellOffCli: true } : {}) })
@@ -1980,6 +2000,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     teamCurrent, own, onSaved, onLockGained, onAdopted, lockTerm: () => lockTerm, closeCard, assertShellChoice, refreshShellChoice,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession,
     chatOwners, groupOwners, roomOwners, pastOwners, taskOwners, indexSessions,
+    cacheAffinityOf, setCacheAffinity, forgetCacheAffinity,
     groupSessionsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,
     enterOwnership, ownershipBusy: () => ownershipRuns,
   })

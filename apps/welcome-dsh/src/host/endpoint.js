@@ -270,7 +270,8 @@ export function install(ctx, deps = {}) {
   const actions = { ...createActions(ctx, { ...deps, anyOn }), ...createProviderActions(ctx), ...aiEndpoints, ...createAcpActions(ctx), ...companion, ...botTypes }
   const checkOmniServer = deps.releases?.checkOmniServer ?? createOmniServerCheck(omniOptions)
   const available = (login, version) => readOnly() === undefined
-    && omniInstallAvailable({ env: omniOptions.env, kill: omniOptions.kill, login, version })
+    ? omniInstallAvailable({ env: omniOptions.env, kill: omniOptions.kill, login, version })
+    : { ok: false }
   if (typeof ctx.inject === 'function') {
     ctx.inject(['omniTeam', 'omniChannels'], (sub) => {
       const rt = sub.omniTeam

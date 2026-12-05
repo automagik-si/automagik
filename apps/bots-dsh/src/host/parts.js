@@ -25,7 +25,11 @@ import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
-import { COMPUTER_HANDOFF_OFF, HANDOFF_ACK, HISTORY_TIMEOUT_MS, REPLY_KIND, SOURCE_KIND, SWITCH_CUT } from './constants.js'
+import { AUTO_SWITCH_RESUME_LIMIT, COMPUTER_HANDOFF_OFF, HANDOFF_ACK, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, SOURCE_KIND, SWITCH_CUT } from './constants.js'
+import { markPrefixReusableCompaction, unmarkPrefixReusableCompaction } from './cache-prefix.js'
+import { isContentBlockedFailure, normalizeFailureCode } from './overload.js'
+import { isOrphanToolUseError } from './tool-history.js'
+import { isCleanPartRecoveryCode } from '../shared/failure-recovery.js'
 import { parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
 import { CHECKPOINT_PROMPT, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, linesFor, parseDecision, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
@@ -575,6 +579,24 @@ export function install(rt) {
     agents.clear()
   }, 'ds-bot: cancel explicit checkpoints')
 
+  const toolHistoryRecovered = new Map()
+  const autoSwitchStreak = new Map()
+  const localAgentLostStreak = new Map()
+  const forgetSessionParts = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    agents.delete(sessionId)
+    freshParts.delete(sessionId)
+    partBase.delete(sessionId)
+    noteFailures.delete(sessionId)
+    folderRetry.delete(sessionId)
+    condensing.delete(sessionId)
+    switchRanges.delete(sessionId)
+    rescued.delete(sessionId)
+    toolHistoryRecovered.delete(sessionId)
+    keptRoutes.delete(sessionId)
+  }
+  rt.onSessionReleased?.(forgetSessionParts)
+
   // A Bot's own chat, or its Session in one group, or the group's own Session
   // (`botId === undefined`), as numbered parts, oldest first; the last one is
   // current.
@@ -882,7 +904,14 @@ export function install(rt) {
         purpose: 'compaction',
         signal,
       }
-      const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+      const keepPrefix = attempt === 1
+      if (keepPrefix) markPrefixReusableCompaction(callOptions)
+      let assembler
+      try {
+        assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+      } finally {
+        if (keepPrefix) unmarkPrefixReusableCompaction(callOptions)
+      }
       const finish = assembler.finish
       if (finish.kind === 'error' || finish.kind === 'aborted') throw new Error(finish.failure?.message ?? finish.kind)
       const text = assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
@@ -970,6 +999,7 @@ export function install(rt) {
       if (job !== undefined) assertCheckpoint(job)
     }
     const written = await summaryThrough(session, route, { input, head, tail, prompt, maxTokens, signal, check })
+    const prefixPreserved = written !== undefined && written.provider === route.provider && written.model === route.model
     const place = placeOf(session.id)
     const lines = await contextLines(session).catch(() => undefined)
     const recentTokens = policyOf(session.id).recentTokens
@@ -992,6 +1022,7 @@ export function install(rt) {
       llmStreamCall: written !== undefined,
       provider: written?.provider ?? route.provider,
       model: written?.model ?? route.model,
+      prefixPreserved,
       ...(maxTokens !== undefined ? { maxTokens } : {}),
       ...(written?.usage === undefined ? {} : { usage: written.usage }),
     }
@@ -1026,9 +1057,16 @@ export function install(rt) {
           purpose: 'compaction',
           signal,
         }
-        const assembler = await (rt.assembleLlm
-          ? rt.assembleLlm(callOptions, { check })
-          : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff, check }))
+        const keepPrefix = one === routes[0]
+        if (keepPrefix) markPrefixReusableCompaction(callOptions)
+        let assembler
+        try {
+          assembler = await (rt.assembleLlm
+            ? rt.assembleLlm(callOptions, { check })
+            : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff, check }))
+        } finally {
+          if (keepPrefix) unmarkPrefixReusableCompaction(callOptions)
+        }
         const finish = assembler.finish
         if (finish.kind === 'error' || finish.kind === 'aborted') throw new Error(finish.failure?.message ?? finish.kind)
         if (finish.kind === 'max-tokens') throw new Error('the checkpoint was cut off at the output limit')
@@ -1106,10 +1144,11 @@ export function install(rt) {
     const before = tokensOf(agent.session)
     const sessionId = agent.session.id
     condensing.add(sessionId)
+    let result
     try {
       // Through the service itself, past Omni's own wrapper: only a call on the
       // service gives the engine its own context, with the services it injects.
-      const result = await runInternalCompaction(sessionId, () => inTurn
+      result = await runInternalCompaction(sessionId, () => inTurn
         ? engine.compactIfNeeded(agent, 'context-overflow', signal)
         : engine.compactNow(agent, AbortSignal.timeout(NOTE_TIMEOUT_MS)))
       if (result === null) return false
@@ -1121,7 +1160,7 @@ export function install(rt) {
     } finally {
       condensing.delete(sessionId)
     }
-    // The prefix cache starts over anyway, so the memory section catches up.
+    // The prefix cache starts over after checkpoint replacement, so the memory section catches up.
     rt.renewMemory(sessionId)
     const after = tokensOf(agent.session) ?? before
     partBase.set(agent.id, after)
@@ -1767,7 +1806,7 @@ export function install(rt) {
   // it only once it holds that handoff, and the old part stays until the first real answer.
   // `{ from, to, group: true, note }`: a group conversation of the Bot following that pick; its
   // record is the group's, and the Bot's own fields never change with it.
-  function startSwitch(agent, { resume = false, carry = [], info, joined, overflow = false, cutoff = false, failed, bare = false, folder = false, fresh = false, manual = false, noNote, target, threshold, shareId, crossing, hard = overflow || folder || fresh || cutoff || manual } = {}) {
+  function startSwitch(agent, { resume = false, carry = [], info, joined, overflow = false, cutoff = false, failed, bare = false, folder = false, fresh = false, manual = false, clean = false, noNote, target, threshold, shareId, crossing, hard = overflow || folder || fresh || cutoff || manual || clean } = {}) {
     const leave = rt.enterOwnership?.() ?? (() => {})
     let handedOff = false
     try {
@@ -1777,7 +1816,21 @@ export function install(rt) {
       try { rt.assertShellChoice?.(agentId) } catch { return false }
       const place = placeOf(agentId)
       if (place === undefined || switches.has(agentId) || checkpoints.has(agentId) || readOnly() || pinned(agentId)) return false
-      const job = { ...place, inputAgent: agent, carry: [...carry], info, joined, resume, overflow, cutoff, failed, bare: bare || fresh, folder, fresh, manual, hard, noNote, target, threshold, since: Date.now() }
+      const ownerKey = place.roomId === undefined ? place.botId : `${place.roomId}:${place.botId ?? 'room'}`
+      if (failed !== undefined) {
+        const streak = (autoSwitchStreak.get(ownerKey) ?? 0) + 1
+        autoSwitchStreak.set(ownerKey, streak)
+        if (streak > AUTO_SWITCH_RESUME_LIMIT) {
+          autoSwitchStreak.delete(ownerKey)
+          rt.pauseBotLoop?.(agentId, {
+            code: 'TURN_PAUSED_SWITCH_LIMIT',
+            message: `Paused after ${AUTO_SWITCH_RESUME_LIMIT} consecutive automatic part-switch recovery attempts.`,
+            pauseNote: 'Automatic part recovery reached its limit without completing a turn. Check the conversation or start a fresh part with /new-part.',
+          })
+          return false
+        }
+      }
+      const job = { ...place, inputAgent: agent, carry: [...carry], info, joined, resume, overflow, cutoff, failed, bare: bare || fresh || clean, folder, fresh: fresh || clean, manual, clean, hard, noNote, target, threshold, since: Date.now() }
       if (crossing !== undefined) {
         // A Bot's own chat crosses at the person's pick; a group conversation of the Bot follows
         // it with a switch of its own (`crossing.group`). The deadline counts from the job.
@@ -2271,6 +2324,7 @@ export function install(rt) {
       // So does a part an agent switch opened: until the new agent's first real answer.
       if (job.freshId !== undefined && (job.noNote !== undefined || job.crossing !== undefined)) return
       await ctx.workspaceRegistry.archiveSession(agent.id, { stopActivity: true })
+        .then(() => rt.releaseSession?.(agent.id, { reason: 'archived' }))
         .catch(error => rt.warn('omni-ui: earlier part %s not archived: %s', agent.id, error))
     }
   }
@@ -2307,6 +2361,7 @@ export function install(rt) {
         await rt.save().catch(error => rt.warn('ds-bot: %s could not be saved: %s', entry.oldId, error))
       }
       await ctx.workspaceRegistry.archiveSession(entry.oldId, { stopActivity: true })
+        .then(() => rt.releaseSession?.(entry.oldId, { reason: 'archived' }))
         .catch(error => rt.warn('ds-bot: earlier part %s not archived: %s', entry.oldId, error))
     } finally { leave() }
   }
@@ -2740,6 +2795,7 @@ export function install(rt) {
       }
       freshParts.delete(freshId)
       await ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true })
+        .then(() => rt.releaseSession?.(freshId, { reason: 'archived' }))
         .catch(error => rt.warn('ds-bot: unused fresh part of %s not archived: %s', name, error))
     }
     const selected = await selectRoute(bot, freshId, picked, name, { record: false })
@@ -3079,6 +3135,7 @@ export function install(rt) {
     const selected = picked === undefined || await selectRoute(bot, freshId, picked, name, { record: job.keepRoute === undefined })
     if (job.keepRoute !== undefined && !selected) {
       await ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true })
+        .then(() => rt.releaseSession?.(freshId, { reason: 'archived' }))
         .catch(error => rt.warn('ds-bot: unused fresh part of %s not archived: %s', name, error))
       job.noteFailed = true
       return
@@ -3114,7 +3171,7 @@ export function install(rt) {
         .catch(error => rt.warn('omni-ui: unused fresh part of %s not archived: %s', name, error))
       return
     }
-    const segment = { sessionId: agent.id, endedAt: Date.now(), ...(tokens !== undefined ? { tokens } : {}), ...noted, ...(job.noNote !== undefined ? { archivePending: true } : {}) }
+    const segment = { sessionId: agent.id, endedAt: Date.now(), ...(tokens !== undefined ? { tokens } : {}), ...noted, ...(job.noNote !== undefined ? { archivePending: true } : {}), ...(job.clean === true ? { cleanPart: true } : {}) }
     rt.endGrants?.(agent.id, 'part')
     if (bot === undefined) {
       ;(room.parts ??= []).push(segment)
@@ -3142,6 +3199,7 @@ export function install(rt) {
         delete state.views[agent.id]
       }
     }
+    if (job.failed !== undefined) rescued.set(freshId, job.bare ? 'bare' : 'carried')
     // The fresh part is the Bot's current Session now, so its Bot is known: the deny list
     // lands before the handoff starts a turn there, not on the next resolve.
     await rt.applyToolDeny(bot, [freshId])
@@ -3151,7 +3209,6 @@ export function install(rt) {
     // Bot's; from here on a change goes to the fresh one.
     const now = job.keepRoute !== undefined || noCommands ? picked : await freshRoute(bot, session, job.target)
     if (now !== undefined && (now.ref !== picked?.ref || now.effort !== picked?.effort)) await selectRoute(bot, freshId, now, name, { record: job.keepRoute === undefined })
-    if (job.failed !== undefined) rescued.set(freshId, job.bare ? 'bare' : 'carried')
     job.freshId = freshId
     job.expected = (now ?? picked)?.ref
     job.moved = true
@@ -3460,7 +3517,37 @@ export function install(rt) {
 
   ctx.on('agent/request-error', async (payload, next) => {
     const failure = payload.failure
-    if (!STUCK_CODES.includes(failure?.code)) return next()
+    const code = normalizeFailureCode(failure)
+    const cleanBlocked = isContentBlockedFailure(failure) || isCleanPartRecoveryCode(code)
+    const orphanToolUse = isOrphanToolUseError(failure)
+    if (!STUCK_CODES.includes(code) && !cleanBlocked && !orphanToolUse) return next()
+    if (cleanBlocked || orphanToolUse) {
+      if (payload.signal?.aborted) return next()
+      const leave = rt.enterOwnership?.() ?? (() => {})
+      try {
+        await rt.load()
+        const { agent } = payload
+        if (!nativeDshSession(agent.id) && !pinned(agent.id) && rt.isBotSession(agent.id) && !switches.has(agent.id) && !readOnly()) {
+          if (orphanToolUse) {
+            if (!toolHistoryRecovered.get(agent.id) && rescued.get(agent.id) !== 'bare') {
+              const entry = rt.liveOf(agent.id)
+              if (startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], failed: 'ORPHAN_TOOL_USE', bare: true, clean: true })) {
+                toolHistoryRecovered.set(agent.id, true)
+                entry.switched = true
+                return undefined
+              }
+            }
+          } else if (cleanBlocked && rescued.get(agent.id) !== 'bare') {
+            const entry = rt.liveOf(agent.id)
+            if (startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], failed: code, bare: true, clean: true })) {
+              entry.switched = true
+              return undefined
+            }
+          }
+        }
+      } finally { leave() }
+      return next()
+    }
     const decided = await next()
     if (decided !== undefined || payload.signal?.aborted) return decided
     const leave = rt.enterOwnership?.() ?? (() => {})
@@ -3469,12 +3556,37 @@ export function install(rt) {
       const { agent } = payload
       if (nativeDshSession(agent.id) || pinned(agent.id) || !rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || rescued.get(agent.id) === 'bare') return decided
       const entry = rt.liveOf(agent.id)
-      entry.switched = true
       // The latest messages carried into a rescued part may be what breaks the request.
-      startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], overflow: true, failed: failure.code, bare: rescued.has(agent.id) })
-      return undefined
+      if (startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], overflow: true, failed: code, bare: rescued.has(agent.id) })) {
+        entry.switched = true
+        return undefined
+      }
+      return decided
     } finally { leave() }
   }, { prepend: true })
+
+  ctx.on('session/event', (session, event) => {
+    if (session?.id && event?.type === 'turn/end') {
+      const reason = event.data?.reason
+      const place = placeOf(session.id)
+      const ownerKey = place === undefined ? undefined : (place.roomId === undefined ? place.botId : `${place.roomId}:${place.botId ?? 'room'}`)
+      if (reason?.kind === 'completed' && ownerKey !== undefined) {
+        autoSwitchStreak.delete(ownerKey)
+        localAgentLostStreak.delete(ownerKey)
+      } else if (reason?.kind === 'error' && normalizeFailureCode(reason.error) === 'LOCAL_AGENT_SESSION_LOST' && ownerKey !== undefined) {
+        const nextLost = (localAgentLostStreak.get(ownerKey) ?? 0) + 1
+        localAgentLostStreak.set(ownerKey, nextLost)
+        if (nextLost >= LOCAL_AGENT_SESSION_LOST_LIMIT) {
+          localAgentLostStreak.delete(ownerKey)
+          rt.pauseBotLoop?.(session.id, {
+            code: 'TURN_PAUSED_SWITCH_LIMIT',
+            message: `Paused after ${LOCAL_AGENT_SESSION_LOST_LIMIT} consecutive agent session losses.`,
+            pauseNote: 'The agent session kept disconnecting. Re-check the agent status or start a fresh part with /new-part.',
+          })
+        }
+      }
+    }
+  })
 
   ctx.on('agent/request-error', async (payload, next) => {
     if (payload.signal?.aborted) return next()
@@ -3491,9 +3603,11 @@ export function install(rt) {
       if (payload.failure?.code !== OVERFLOW) return pass()
       if (nativeDshSession(agent.id) || pinned(agent.id) || !rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || !await canMakeRoom(agent)) return pass()
       const entry = rt.liveOf(agent.id)
-      entry.switched = true
-      startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], overflow: true })
-      return undefined
+      if (startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], overflow: true })) {
+        entry.switched = true
+        return undefined
+      }
+      return pass()
     } finally { leave() }
   }, { prepend: true })
 
@@ -3591,6 +3705,7 @@ export function install(rt) {
 
   ctx.on('agent/status', ({ agent, status }) => {
     agents.set(agent.id, agent)
+    rt.touchSession?.(agent.id)
     if (status === 'idle' && rt.isBotSession(agent.id) && !nativeDshSession(agent.id)) {
       releaseRescued(agent)
       void checkContext(agent).catch(error => rt.warn('omni-ui: context check for %s failed: %s', agent.id, error))
@@ -3601,7 +3716,7 @@ export function install(rt) {
   // in the part's history. When nothing is left to do, that turn's reply is a fixed
   // line instead of a model call. A batch with another opener is a real step.
   ctx.on('llm/stream', (options, next) => {
-    if (options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest(options)) return next()
+    if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest(options)) return next()
     const messages = options.messages ?? []
     const since = messages.findLastIndex(message => message.role === 'assistant' || message.role === 'tool') + 1
     const batch = messages.slice(since).filter(message => message.role === 'user')
@@ -3816,7 +3931,7 @@ export function install(rt) {
     const address = { kind: 'session', sessionId: part.sessionId }
     // An archived earlier part may have no live agent left; its stored events
     // still page fine, so resolve failure only drops the live-session cap.
-    const agent = await rt.resolveAgent(part.sessionId).catch(() => undefined)
+    const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(part.sessionId).catch(() => undefined)
     const page = await ctx.sessionController.page({
       address,
       ...(agent ? { throughSeq: Number(agent.session.seq) - 1 } : {}),
@@ -4711,6 +4826,37 @@ export function install(rt) {
     } finally { leave() }
   }
 
+  // Starts a clean fresh part immediately (manual `/new-part` command or error recovery button):
+  // leaves poisoned history behind (`clean: true`, `fresh: true`), resets loop guards/failures/blocks.
+  async function recoverNewPart(botId, sessionId) {
+    const leave = rt.enterOwnership?.() ?? (() => {})
+    try {
+      await rt.load()
+      const bot = rt.botOf(botId)
+      if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
+      if (readOnly()) throw Object.assign(new Error(rt.readOnly()), { code: 'bot/read-only' })
+      if (bot.sessionPinned === true) throw refused('refused', pinnedText(bot, 'fresh'))
+      const targetId = sessionId ?? rt.chatOf(botId)
+      const place = placeOf(targetId)
+      if (place?.botId !== botId || place.roomId !== undefined) {
+        throw Object.assign(new Error('Only a Bot\'s own chat can start a fresh part'), { code: 'bot/invalid' })
+      }
+      const agent = await rt.resolveAgent(targetId)
+      if (agent.status !== 'idle') throw Object.assign(new Error('The Bot is working; wait for it to finish or stop it first'), { code: 'bot/busy' })
+      if (!startSwitch(agent, { manual: true, clean: true, fresh: true })) {
+        throw Object.assign(new Error(`${bot.name} is already moving to a new conversation.`), { code: 'bot/refused' })
+      }
+      delete bot.blocked
+      rt.clearRunawayGuard?.(targetId)
+      rt.clearSessionFailures?.(targetId)
+      toolHistoryRecovered.delete(targetId)
+      rescued.delete(targetId)
+      autoSwitchStreak.delete(botId)
+      await rt.save().catch(() => {})
+      return { id: botId, sessionId: targetId }
+    } finally { leave() }
+  }
+
   // Opening an earlier part again: it becomes the current one and the part that
   // was current joins the earlier ones where it sat.
   async function switchPart(botId, partId) {
@@ -4749,6 +4895,7 @@ export function install(rt) {
       try {
         await rt.moveSchedules?.(current, partId)
         await ctx.workspaceRegistry.archiveSession(current, { stopActivity: true })
+        await rt.releaseSession?.(current, { reason: 'archived' })
         delete state.switching[current]
         await rt.save()
       } catch (error) {
@@ -4770,7 +4917,9 @@ export function install(rt) {
     return true
   }
 
-  Object.assign(rt, { sessionTokens: session => tokensOf(session), clock, partsOf, historyEntry, partLines, noteText, earlierPage, chatPage, displayItems, applySteps, followFolder, heldBack, heldBackFor, newPart, switchPart, startFresh, freshPinnedText: bot => pinnedText(bot, 'fresh'), switchRoute, routeAttempt, assertRouteAllowed, routeUnavailable, keepAdoptedSession, contextStatus, checkpointBot, switchJobs: () => switches.values(), afterBotInputSwitch,
+  Object.assign(rt, { sessionTokens: session => tokensOf(session), clock, partsOf, historyEntry, partLines, noteText, earlierPage, chatPage, displayItems, applySteps, followFolder, heldBack, heldBackFor, newPart, recoverNewPart, switchPart, startFresh, freshPinnedText: bot => pinnedText(bot, 'fresh'), switchRoute, routeAttempt, assertRouteAllowed, routeUnavailable, keepAdoptedSession, contextStatus, checkpointBot, switchJobs: () => switches.values(), afterBotInputSwitch,
+    clearToolHistoryRecovery: id => toolHistoryRecovered.delete(id),
+    toolHistoryRecoveryArmed: id => toolHistoryRecovered.get(id) === true,
     carriesBotInput: id => switches.has(id) || checkpoints.has(id) || reverting.has(id),
     // A Bot's own chat moving to another route. `crossing: true` asks only about an agent
     // switch the person picked and answers its `{ to, since }` (the chat's lock), else false.

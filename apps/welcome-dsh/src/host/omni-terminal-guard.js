@@ -20,6 +20,7 @@ const WORDS = {
   older: ['The Omni release on npm is too old.', 'A versão do Omni no npm é antiga demais.'],
   unpublished: ['Omni {version} is not on npm (the newest there is {npm}).', 'O Omni {version} não está no npm (a versão mais recente lá é {npm}).'],
   'no-systemd': ["Omni's npm installer needs systemd, and this computer has none.", 'O instalador do Omni pelo npm precisa do systemd, que não está disponível neste computador.'],
+  'already-installed': ['An Omni installation already exists here. If it is running, connect to it. Otherwise, check the server logs.', 'Já existe uma instalação do Omni aqui. Se estiver rodando, faça a conexão. Caso contrário, verifique os logs do servidor.'],
   'npm-failed': ['Installing Omni from npm failed (exit code {code}).', 'A instalação do Omni pelo npm falhou (código de saída {code}).'],
   npmFailed: ['Installing Omni from npm failed.', 'A instalação do Omni pelo npm falhou.'],
   github: ['Installing Omni {version} from GitHub instead.', 'Instalando o Omni {version} pelo GitHub.'],
@@ -540,7 +541,12 @@ export function createOmniTerminalGuard({
           const answer = await until(entry.signal, ask(version))
           if (!canContinue(entry)) return { ok: false }
           if (answer?.ok === false) {
-            if (await switchTerminal(entry)) void driveJob(entry, { version, reason: answer.reason }, answer)
+            if (await switchTerminal(entry)) {
+              if (!canContinue(entry)) return { ok: false }
+              if (answer.reason === 'already-installed') fail(entry, words(entry, 'already-installed'))
+              else if (answer.reason === 'sandbox-refused') fail(entry, answer.message || words(entry, 'installFailed'))
+              else void driveJob(entry, { version, reason: answer.reason }, answer)
+            }
             return { ok: true }
           }
           entry.deciding = false

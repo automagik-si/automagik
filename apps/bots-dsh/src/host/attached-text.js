@@ -1,6 +1,7 @@
 import { isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { attachedTextProjector, hasTypedFiles, skipsAttachedText } from './attached-text-projector.js'
 import { freezeLoopRequest } from './freeze-loop-request.js'
+import { carryPrefixReusableCompaction } from './cache-prefix.js'
 
 const CROSSING_REDACTED = Symbol.for('automagik.acp-crossing-redactor')
 const PROJECTED = Symbol('projected attachment text')
@@ -12,7 +13,7 @@ export function install(rt) {
 
   ctx.on('llm/stream', function attachedTextStream(options, next) {
     const { provider, sessionId, messages } = options
-    if (!isAgentLoopRequest(options) || options[PROJECTED] ||
+    if (rt.isCacheAffinityRewritten?.(options) || !isAgentLoopRequest(options) || options[PROJECTED] ||
         skipsAttachedText(rt, options) || provider?.startsWith('acp-') ||
         !messages?.some(hasTypedFiles)) return next()
     return (async function* withAttachedText() {
@@ -29,7 +30,7 @@ export function install(rt) {
       })
       if (fresh === messages || ctx.get?.('agents')?.get?.(sessionId) !== agent) return yield* next()
       rt.carryUsageTag?.(messages, fresh)
-      yield* ctx.llm.stream(markAgentLoopRequest(freezeLoopRequest({ ...options, messages: fresh, [PROJECTED]: true })))
+      yield* ctx.llm.stream(markAgentLoopRequest(freezeLoopRequest(carryPrefixReusableCompaction(options, { ...options, messages: fresh, [PROJECTED]: true }))))
     })()
   })
 }

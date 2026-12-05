@@ -544,7 +544,7 @@ test('T6 post-scan resume renders no interrupted opening row and hides only the 
   assert.ok(ui.stage.querySelector('[data-chat-flow-kind="turn-error"] .bt-fail, .bt-turn-time, .bt-time-sep, .bt-new-sep') === null,
     'the first rendered view shows an interruption, time or divider for the opening')
   assert.deepEqual(host.rt.roomOf(host.id).opened, { part: host.id, turn: 1 })
-  assert.ok(host.startupRead)
+  assert.equal(host.startupRead, false)
   assert.equal(ui.noted.getSnapshot()[host.id]?.[1], undefined)
   await host.prompt(host.id, 'visible second turn')
   await settleTurn(host, host.id)

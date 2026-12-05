@@ -283,7 +283,13 @@ function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
 
 // A Turn's settled thinking time, fetched per count of settled steps: while a turn
 // runs each new settled step refetches; scrolling back to a loaded turn reuses it.
+const MAX_THINKING_TIMES = 200
 const thinkingTimes = new Map()
+const setThinkingTime = (key, value) => {
+  thinkingTimes.delete(key)
+  if (thinkingTimes.size >= MAX_THINKING_TIMES) thinkingTimes.delete(thinkingTimes.keys().next().value)
+  thinkingTimes.set(key, value)
+}
 function useThinkingMs({ sessionId, turn, settledSteps, skip }) {
   const key = `${sessionId}:${turn}:${settledSteps}`
   const [ms, setMs] = useState(() => thinkingTimes.get(key))
@@ -291,7 +297,7 @@ function useThinkingMs({ sessionId, turn, settledSteps, skip }) {
     if (skip || thinkingTimes.has(key)) { setMs(thinkingTimes.get(key)); return undefined }
     const control = new AbortController()
     call('thinking', { sessionId, turn }, control.signal)
-      .then(value => { thinkingTimes.set(key, value?.ms); setMs(value?.ms) })
+      .then(value => { setThinkingTime(key, value?.ms); setMs(value?.ms) })
       .catch(() => {})
     return () => control.abort()
   }, [key, skip])
@@ -305,6 +311,7 @@ function useThinkingMs({ sessionId, turn, settledSteps, skip }) {
 // the settled steps too); settled, it shows the turn's exact thinking time if known.
 // A live turn's row moves to the step that reasons now, so whether the reader opened it
 // and where they scrolled is kept per turn (`viewKey`), not per row.
+const MAX_ROW_VIEWS = 200
 const rowViews = new Map()
 export function ThinkingRow({ text, live, at, ms, viewKey }) {
   const box = useRef(null)
@@ -312,7 +319,13 @@ export function ThinkingRow({ text, live, at, ms, viewKey }) {
   const atEnd = useRef(view.current?.atEnd ?? true)
   const [open, setOpen] = useState(view.current?.open ?? false)
   const [fade, setFade] = useState(undefined)
-  const remember = patch => { if (viewKey !== undefined) rowViews.set(viewKey, { ...rowViews.get(viewKey), ...patch }) }
+  const remember = patch => {
+    if (viewKey === undefined) return
+    const next = { ...rowViews.get(viewKey), ...patch }
+    rowViews.delete(viewKey)
+    if (rowViews.size >= MAX_ROW_VIEWS) rowViews.delete(rowViews.keys().next().value)
+    rowViews.set(viewKey, next)
+  }
   const measure = () => {
     const el = box.current
     atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2

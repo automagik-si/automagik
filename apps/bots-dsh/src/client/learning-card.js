@@ -6,6 +6,7 @@ import { t } from './i18n.js'
 import { CheckIcon, MemoryIcon, PencilIcon } from './icons.js'
 import { spring, SPRING_TAP } from './motion.js'
 
+const MAX_FAILED_ANSWERS = 64
 const failedAnswers = new Map()
 
 // `proposal.outcome` set: an answered card, read-only and folded to one row (what
@@ -141,6 +142,8 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions }) {
   })
   if (cards.length === 0) return null
   const onFailure = (proposal, error) => {
+    failedAnswers.delete(proposal.id)
+    if (failedAnswers.size >= MAX_FAILED_ANSWERS) failedAnswers.delete(failedAnswers.keys().next().value)
     failedAnswers.set(proposal.id, { proposal, error })
     setFailed(current => ({ ...current, [proposal.id]: { proposal, error } }))
   }

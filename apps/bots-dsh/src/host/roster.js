@@ -702,7 +702,9 @@ export function install(rt) {
         }
         if (waitForSolver) rt.solverSettle?.armTimer()
       }
-      const scopeTools = () => rt.resolveAgent(id)
+      const scopeTools = () => (rt.resolveLiveAgent !== undefined
+        ? rt.resolveLiveAgent(id).then(agent => { if (agent !== undefined) rt.hideBotUnusedTools?.(agent) })
+        : rt.resolveAgent(id))
         .catch(error => rt.warn('omni-ui: scoped tools for %s not applied: %s', cleanName, error))
       // A host-owned conversation already has its own history and turn source. Adoption
       // adds only its team identity, never a greeting or a deferred model turn.
@@ -1850,7 +1852,8 @@ export function install(rt) {
       state.rooms[id] = room
       await rt.save()
       // The Session was resolved before the group owned it, so its relay tool lands now.
-      await rt.resolveAgent(id)
+      const roomAgent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(id)
+      if (roomAgent !== undefined) rt.hideBotUnusedTools?.(roomAgent)
       if (name !== title) await retitleRoom(room)
       return room
     } catch (error) {
@@ -2140,6 +2143,7 @@ export function install(rt) {
     // the deleted group; the session-stop that stopActivity runs removes them.
     await ctx.workspaceRegistry.archiveSession(rt.sessionOfRoom(room), { stopActivity: true })
       .catch(error => rt.warn('omni-ui: group chat %s not archived: %s', room.name, error))
+    for (const part of sweep) await rt.releaseSession?.(part, { reason: 'archived' })
     // Only once the deletion is saved: a failed save leaves the Bot or group on disk with its records.
     if (failed === undefined) await forgetReadScopes(sweep, room.name)
     if (failed !== undefined) throw failed
@@ -2390,6 +2394,7 @@ export function install(rt) {
     for (const part of parts) {
       await ctx.workspaceRegistry.archiveSession(part, { stopActivity: true })
         .catch(error => rt.warn('omni-ui: Bot %s not archived: %s', bot.name, error))
+      await rt.releaseSession?.(part, { reason: 'archived' })
     }
     // Only once the deletion is saved: a failed save leaves the Bot or group on disk with its records.
     if (failed === undefined) await forgetReadScopes(sessions, bot.name)

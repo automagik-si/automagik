@@ -4233,5 +4233,19 @@
   "Codex did not start in time. Try again.": "O Codex não iniciou a tempo. Tente de novo.",
   "Codex answered with something that is not a PNG image. Try again.": "O Codex respondeu com algo que não é uma imagem PNG. Tente de novo.",
   "Codex answered with an image too large to keep. Try again.": "O Codex respondeu com uma imagem grande demais para guardar. Tente de novo.",
-  "Codex ended without drawing an image. Try again.": "O Codex encerrou sem desenhar uma imagem. Tente de novo."
+  "Codex ended without drawing an image. Try again.": "O Codex encerrou sem desenhar uma imagem. Tente de novo.",
+  "The model service flagged part of the message context": "O serviço de modelo sinalizou parte do contexto da mensagem",
+  "The model service refused part of the message context": "O serviço de modelo recusou parte do contexto da mensagem",
+  "The turn paused after repeating steps without progress": "A resposta pausou após repetir etapas sem progresso",
+  "The turn paused after repeated automatic part switches": "A resposta pausou após trocas automáticas repetidas de parte",
+  "The model service flagged part of the message context.": "O serviço de modelo sinalizou parte do contexto da mensagem.",
+  "The model service refused part of the message context.": "O serviço de modelo recusou parte do contexto da mensagem.",
+  "Paused: the Bot appeared stuck in a loop.": "Pausado: o Bot parece preso em um loop.",
+  "Paused: automatic recovery switched parts too many times.": "Pausado: a recuperação automática trocou de parte vezes demais.",
+  "Start clean part": "Iniciar parte limpa",
+  "This conversation has failed several times in a row. Try Start clean part or /new-part.": "Esta conversa falhou várias vezes seguidas. Tente Iniciar parte limpa ou /new-part.",
+  "Start a clean conversation part without carrying failed history forward": "Iniciar uma parte limpa da conversa sem levar o histórico com falha",
+  "Your team is still loading. Try /new-part again in a moment.": "Sua equipe ainda está carregando. Tente /new-part novamente em um instante.",
+  "Clean part only works inside a Bot chat.": "Parte limpa funciona apenas na conversa de um Bot.",
+  "Started a clean conversation part.": "Uma parte limpa da conversa foi iniciada."
 }

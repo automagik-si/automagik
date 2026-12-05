@@ -21,7 +21,7 @@ export const digest = (algorithm, bytes, encoding = 'hex') => createHash(algorit
 export const read = path => JSON.parse(fs.readFileSync(path))
 export const write = (path, value) => fs.writeFileSync(path, JSON.stringify(value, null, 2) + '\n')
 
-export function fixture(t, { plugins = [BOTS], mode } = {}) {
+export function fixture(t, { plugins = [BOTS], bundles, baseManifest, fromVersions = {}, mode } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'bots-supervisor-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const home = join(root, 'dsh')
@@ -36,8 +36,11 @@ export function fixture(t, { plugins = [BOTS], mode } = {}) {
   const fakePnpm = fileURLToPath(new URL('./supervisor-pnpm.mjs', import.meta.url))
   fs.writeFileSync(join(bin, 'pnpm'), '#!/bin/sh\nexec "' + process.execPath + '" "' + fakePnpm + '" "$@"\n', { mode: 0o700 })
   fs.mkdirSync(dirname(dshBin), { recursive: true })
-  const yaml = createRequire(new URL('../../dev/harness/package.json', import.meta.url)).resolve('js-yaml/package.json')
+  const harness = createRequire(new URL('../../dev/harness/package.json', import.meta.url))
+  const yaml = harness.resolve('js-yaml/package.json')
   fs.symlinkSync(dirname(yaml), join(dshPackage, '../../js-yaml'))
+  const appBoot = join(dirname(harness.resolve('@deepseek-ai/dsh-app-boot')), '..')
+  fs.symlinkSync(appBoot, join(dshPackage, '../dsh-app-boot'))
   write(join(dshPackage, 'package.json'), { type: 'module', version: '0.2.2-rc.2' })
   fs.copyFileSync(fileURLToPath(new URL('./supervisor-dsh.mjs', import.meta.url)), dshBin)
   for (const file of ['supervisor-lock.mjs', 'supervisor-health-wire.mjs']) {
@@ -50,10 +53,13 @@ export function fixture(t, { plugins = [BOTS], mode } = {}) {
   const archive = join(profileDir, VENDOR, oldArchive)
   fs.writeFileSync(archive, 'an older updater-owned archive')
   fs.writeFileSync(join(profileDir, 'vendor/owner.tgz'), 'owner archive')
+  const versions = new Map(plugins.map(name => [name, fromVersions[name] ?? FROM]))
   const manifest = {
-    name: 'fixture', private: true,
-    dependencies: Object.fromEntries([...plugins.map(name => [name, `file:${VENDOR}/${oldArchive}`]), ['custom-plugin', '^1.0.0']]),
-    dsh: { profile: { bundles: ['@deepseek-ai/dsh-web-app', ...plugins, 'custom-plugin'] } },
+    name: 'fixture', private: true, ...baseManifest,
+    dependencies: { ...baseManifest?.dependencies,
+      ...Object.fromEntries(plugins.map(name => [name, `file:${VENDOR}/${oldArchive}`])),
+      ...(baseManifest ? {} : { 'custom-plugin': '^1.0.0' }) },
+    dsh: { profile: { bundles: bundles ?? baseManifest?.dsh.profile.bundles ?? ['@deepseek-ai/dsh-web-app', ...plugins, 'custom-plugin'] } },
   }
   write(join(profileDir, 'package.json'), manifest)
   fs.writeFileSync(join(profileDir, 'pnpm-lock.yaml'), `before: file:${VENDOR}/${oldArchive}\n`)
@@ -61,10 +67,11 @@ export function fixture(t, { plugins = [BOTS], mode } = {}) {
   write(join(profileDir, 'compatibility.json'), { version: 1, exemptions: [] })
   fs.writeFileSync(join(profileDir, 'cordis.patch.yml'), '- secret: owner-value\n')
   fs.writeFileSync(join(profileDir, '.npmrc'), `registry=${REGISTRY}\n`)
-  for (const name of plugins) {
+  for (const [name, version] of versions) {
     const dir = join(profileDir, 'node_modules', name)
     fs.mkdirSync(dir, { recursive: true })
-    write(join(dir, 'package.json'), { name, version: FROM })
+    write(join(dir, 'package.json'), { name, version, dsh: { bundle: { patch: './cordis.patch.yml' } } })
+    fs.writeFileSync(join(dir, 'cordis.patch.yml'), `- insert:\n    - id: ${name.split('/')[1]}\n      name: '${name}'\n`)
     if (name === BOTS) {
       fs.mkdirSync(join(dir, 'src/host'), { recursive: true })
       write(join(dir, 'src/host/update-contract.json'), { ...read(join(HOST, 'update-contract.json')), stateFormats: [0, 1, 2] })
@@ -94,7 +101,6 @@ export function fixture(t, { plugins = [BOTS], mode } = {}) {
   const store = prepareStore(profileDir)
   const config = { profileDir, profile, home, store, env, command }
   const staging = stagePaths(store, RUN_ID, profile)
-  const versions = new Map(plugins.map(name => [name, FROM]))
   return { ...config, config, staging, root, botsHome, events, release, tarballs, archive, manifest, versions }
 }
 

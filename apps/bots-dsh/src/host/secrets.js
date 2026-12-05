@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { types } from 'node:util'
 import { freezeLoopRequest } from './freeze-loop-request.js'
+import { carryPrefixReusableCompaction } from './cache-prefix.js'
 import { refusal } from './refusal.js'
 import { chmodSync, constants, copyFileSync, lstatSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { chmod, lstat, mkdir, open, unlink, writeFile } from 'node:fs/promises'
@@ -3429,13 +3430,13 @@ export function install(rt) {
   }
   const rewritten = new WeakSet()
   ctx.on('llm/stream', function redactModelRequest(options, next) {
-    if (rewritten.has(options.messages)) return next()
+    if (rt.isCacheAffinityRewritten?.(options) || rewritten.has(options.messages)) return next()
     const { messages, system } = redactModelFields(options)
     if (messages === options.messages && system === options.system) return next()
     const fresh = [...(messages ?? [])]
     rewritten.add(fresh)
     rt.carryUsageTag(options.messages, fresh)
-    const request = { ...options, messages: fresh, ...(system !== undefined ? { system } : {}) }
+    const request = carryPrefixReusableCompaction(options, { ...options, messages: fresh, ...(system !== undefined ? { system } : {}) })
     if (isAgentLoopRequest(options)) markAgentLoopRequest(freezeLoopRequest(request))
     return ctx.llm.stream(request)
   })

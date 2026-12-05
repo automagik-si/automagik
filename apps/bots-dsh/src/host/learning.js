@@ -697,8 +697,14 @@ export function install(rt) {
       const botId = ownBotOf(sessionId)
       if (!Number.isFinite(through) || botId === undefined || privateOwner(botId) || rt.botOf(botId) === undefined) continue
       try {
-        const { session } = await rt.resolveAgent(sessionId)
-        const reported = rt.reportedFolder(session)
+        const inspected = rt.inspectSession !== undefined
+          ? await rt.inspectSession(sessionId, session => rt.reportedFolder(session)).catch(() => undefined)
+          : undefined
+        const reported = inspected?.ok
+          ? inspected.value
+          : rt.readSessionHeader !== undefined
+            ? rt.reportedFolder({ id: sessionId, header: await rt.readSessionHeader(sessionId) })
+            : rt.reportedFolder((await rt.resolveAgent(sessionId)).session)
         if (!reported || await rt.real(reported) !== folder || privateOwner(botId)) continue
         const { work } = await linesSince(sessionId, { through, at: group.recoverAt })
         if (work.length > 0) read.push({ sessionId, botId, work })
@@ -756,8 +762,9 @@ export function install(rt) {
           if (config.agentsMd !== false) {
             for (const entry of read) {
               try {
-                const agent = await rt.resolveAgent(entry.sessionId)
-                const reported = rt.sessionFolder(agent.session)
+                const reported = rt.readSessionFolder !== undefined
+                  ? await rt.readSessionFolder(entry.sessionId)
+                  : rt.sessionFolder((await rt.resolveAgent(entry.sessionId)).session)
                 if (!reported) continue
                 const folder = await rt.real(reported)
                 try { await rt.workFolder(folder) } catch { continue }
