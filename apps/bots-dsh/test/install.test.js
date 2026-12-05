@@ -632,7 +632,8 @@ test('ordinary import preserves a roster created at publication', async t => {
   const ctx = fakeContext()
   let rt
   try {
-    rt = createRuntime(ctx, { home, importHome: source, github: false })
+    // Startup warnings can queue file writes that race the scratch cleanup.
+    rt = createRuntime(ctx, { home, importHome: source, github: false, diagnosticsFile: false })
     assert.equal(injected, true)
     assert.deepEqual(readFileSync(rt.statePath), winner)
     assert.deepEqual(readFileSync(join(source, 'state.json')), input)
