@@ -444,7 +444,11 @@ export function mirrorTool(host) {
               }
               if (auto && typeof host.runNested === 'function' && await host.runNested(live, nested, exec)) continue
               question.asked = true
-              const outcome = await ask(host, live, nested, exec, question, { review: false })
+              // The agent can take its question back (a cancelled request, a closed connection):
+              // its dialog closes with it, answered cancelled, never as the person's no.
+              const signal = question.signal === undefined || exec.signal === undefined
+                ? exec.signal ?? question.signal : AbortSignal.any([exec.signal, question.signal])
+              const outcome = await ask(host, live, nested, exec, question, { review: false, signal })
               if (live.policyManaged === true && outcome === 'allowed-once') captured.answer(outcome)
               else question.answer(optionFor(outcome, question.options))
               continue
@@ -619,8 +623,9 @@ function reviewHolds(host, live, tool, exec, permission, record) {
 }
 
 // `review: false` (a nested call's question, asked from another call's card): the Auto review
-// record of this execution belongs to that card's own call and is left for it.
-async function ask(host, live, tool, exec, permission, { review = true } = {}) {
+// record of this execution belongs to that card's own call and is left for it. `signal` ends
+// the dialog besides the card's own (a nested question the agent withdrew).
+async function ask(host, live, tool, exec, permission, { review = true, signal = exec.signal } = {}) {
   const record = review ? reviewed.get(exec) : undefined
   if (review) reviewed.delete(exec)
   tool.confinedReason = undefined
@@ -667,7 +672,7 @@ async function ask(host, live, tool, exec, permission, { review = true } = {}) {
   }
   try {
     const callId = review ? exec.callId : `${exec.callId}:child:${tool.id}`
-    const outcome = await approval.request({ agent: exec.agent, toolName: TOOL_NAME, callId, reason, displayReason: { en: reason }, signal: exec.signal, ...(mirrorCall === undefined ? {} : { mirrorCall }) })
+    const outcome = await approval.request({ agent: exec.agent, toolName: TOOL_NAME, callId, reason, displayReason: { en: reason }, signal, ...(mirrorCall === undefined ? {} : { mirrorCall }) })
     // Auto's judge refused it (bots-dsh auto-judge.js sets `mirrorCall.judged`): the call's result says so (section 4).
     tool.refusedReason = outcome === 'rejected' && typeof mirrorCall?.refused?.reason === 'string' ? mirrorCall.refused.reason : undefined
     tool.judgeReason = outcome === 'rejected' && typeof mirrorCall?.judged?.reason === 'string' ? mirrorCall.judged.reason : undefined
