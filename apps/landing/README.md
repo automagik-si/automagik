@@ -246,8 +246,9 @@ as an address.
 
 ## Motion
 
-Motion is CSS only and sits in one block of `styles.css`, for visitors who have not asked
-for reduced motion: sections and cards rise as they scroll into view, a card's picture
+Motion is CSS only and sits in one block of `styles.css` — with privacy page and toast
+motion in `privacy.css`'s matching reduced-motion block alongside it — for visitors who have
+not asked for reduced motion: sections and cards rise as they scroll into view, a card's picture
 moves a little within it, the home's cast pops up and peeks higher as the page leaves,
 pages cross-fade with a character
 travelling to its own page, and the menus ease in. The drawer's motion is the piece's own,

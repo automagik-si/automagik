@@ -1305,8 +1305,9 @@ test('privacy.css isolates privacy page and toast rules and follows brand typogr
   }
   const privacyCss = read('privacy.css')
   const headFonts = privacyCss.match(/font:[^;}]*var\(--head\)/g) ?? []
-  assert.ok(headFonts.length >= 3, 'privacy.css styles toast heading/actions in var(--head)')
+  assert.equal(headFonts.length, 3, 'privacy.css styles toast heading/actions in var(--head)')
   assert.deepEqual(headFonts.filter(rule => !/^font:var\(--weight-(?:title|strong|label)\) /.test(rule)), [])
+  assert.ok(privacyCss.includes('@media (max-width:700px){'))
   assert.match(privacyCss, /:focus-visible/)
   assert.match(privacyCss, /@media \(prefers-reduced-motion:no-preference\)\{/)
   assert.doesNotMatch(privacyCss, /overflow-x\s*:\s*hidden/i)

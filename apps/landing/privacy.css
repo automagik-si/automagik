@@ -39,7 +39,7 @@ html:has(.sheet:popover-open) .privacy-toast{interactivity:inert}
 .privacy-toast-ok:hover{background:color-mix(in srgb,var(--text) 88%,var(--ring))}
 .privacy-toast-close:focus-visible,.privacy-toast-ok:focus-visible{border-radius:999px}
 
-@media (max-width:860px){
+@media (max-width:700px){
   .privacy-banner{border-radius:28px;padding:28px 22px}
   .privacy-card{grid-template-columns:minmax(0,1fr);gap:14px}
 }
