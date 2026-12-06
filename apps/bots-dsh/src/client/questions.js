@@ -6,6 +6,7 @@ import { sendsOnEnter } from './enter-key.js'
 import { hostText, t } from './i18n.js'
 import { useDockHold } from './card-hold.js'
 import { createSource, heldCardKey } from './sources.js'
+import { wrapCellBoundary } from './error-boundary.js'
 
 // -------------------------------------------------------------------------
 // Question cards. `ask_user` cards sit in the transcript and never block the Bot;
@@ -231,7 +232,10 @@ export function QuestionDock({ sessionId, useRoster, useCards, useHeldCards, act
   const held = useHeldCards?.(state => state[sessionId]?.[heldCardKey('question', question?.id)] > 0) === true
   const inPart = (question?.callSessionId ?? sessionId) === sessionId
   if (question === undefined || (inPart && question.callId && drawn && !held)) return null
-  return h(PendingQuestion, { key: JSON.stringify([sessionId, question.id]), sessionId, question, actions, inline: false, enterToSend })
+  return wrapCellBoundary(
+    h(PendingQuestion, { key: JSON.stringify([sessionId, question.id]), sessionId, question, actions, inline: false, enterToSend }),
+    { name: 'question-dock', resetKey: `${sessionId ?? ''}:${question.id}`, raised: true, actions },
+  )
 }
 
 // An answered card in the transcript: the question stays where it was asked, with the

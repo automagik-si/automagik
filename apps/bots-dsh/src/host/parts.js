@@ -623,10 +623,10 @@ export function install(rt) {
   }
 
   // What was said in one part, newest first: the user, other Bots, and the Bot itself.
-  async function* partLines(sessionId, signal, { group = false, pages, projectInput } = {}) {
+  async function* partLines(sessionId, signal, { group = false, pages, projectInput, read, throughSeq } = {}) {
     // Read backwards, a Bot's answers come before the message they answer.
     let answers = []
-    for await (const event of rt.eventsBackwards(sessionId, signal, pages)) {
+    for await (const event of rt.eventsBackwards(sessionId, signal, pages, read, throughSeq)) {
       const entry = historyEntry(event, group, projectInput)
       if (entry === undefined) continue
       if (entry.answer) {

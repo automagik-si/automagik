@@ -824,6 +824,52 @@ export function install(rt) {
   // that fails while the default still reads as the user's lost nothing: inside DSH's
   // plugin reload every profile write is refused ("HMR transactions cannot be nested"),
   // DSH's own save of the selection included, so the default never moved.
+  // Select a Bot Session's model directly through the documented Agent model API
+  // (`agent.model.select`), matching DSH's validation without mutating the DSH
+  // profile's default model (`agentDefaultModel.saveSelection`). Falls back to
+  // `sessionController.selectModel` when `agent.model.select` / `resolveCallConfig`
+  // is unavailable.
+  async function selectOnAgent(sessionId, route) {
+    const service = ctx.llm
+    if (typeof service?.resolveCallConfig !== 'function') return undefined
+    const agent = typeof rt.resolveAgent === 'function'
+      ? await rt.resolveAgent(sessionId).catch(() => undefined)
+      : ctx.get?.('agents')?.get?.(sessionId)
+    if (typeof agent?.model?.select !== 'function') return undefined
+    if (typeof service.listProviders === 'function' && !service.listProviders().some(entry => entry.id === route.provider)) {
+      throw Object.assign(new Error('Select an available model before sending a message.'), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
+    }
+    if (typeof service.listModels === 'function') {
+      let models
+      try {
+        models = await service.listModels(route.provider)
+      } catch (error) {
+        throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
+      }
+      if (!Array.isArray(models) || !models.some(entry => entry.id === route.model)) {
+        throw Object.assign(new Error('Select an available model before sending a message.'), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
+      }
+    }
+    const selected = {
+      provider: route.provider,
+      model: route.model,
+      ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
+    }
+    try {
+      await service.resolveCallConfig(selected)
+    } catch (error) {
+      if (typeof error?.code === 'string' && error.code.startsWith('session/')) throw error
+      throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
+    }
+    if (rt.readOnly?.() !== undefined) return { selected: { ...selected } }
+    agent.model.select(selected)
+    const sessions = ctx.get?.('sessions') ?? ctx.sessions
+    if (agent.session !== undefined && typeof sessions?.flush === 'function') {
+      await sessions.flush(agent.session)
+    }
+    return { selected: { ...selected } }
+  }
+
   let selecting = Promise.resolve()
   // Recheck group Sessions after every restart: Bot-level applied fields cannot
   // prove that an older group Session received the member's thinking level.
@@ -839,22 +885,30 @@ export function install(rt) {
       rt.assertShellChoice?.(sessionId)
       const defaults = ctx.get?.('agentDefaultModel')
       const before = defaults?.currentSelection?.()
-      const controller = ctx.sessionController
-      const select = controller?.selectModel
-      if (pocket !== undefined && typeof select !== 'function') throw new Error('Model selection is unavailable.')
+      const route = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
       let result
+      let direct = false
       try {
-        result = await select.call(controller, {
-          sessionId, provider, model,
-          ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-        })
+        const applied = await selectOnAgent(sessionId, route)
+        if (applied !== undefined) {
+          direct = true
+          result = applied
+        } else {
+          const controller = ctx.sessionController
+          const select = controller?.selectModel
+          if (pocket !== undefined && typeof select !== 'function') throw new Error('Model selection is unavailable.')
+          result = await select.call(controller, {
+            sessionId, provider, model,
+            ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+          })
+        }
       } catch (error) {
         if (pocket !== undefined) throw new SettingsSelectionRejected()
         throw error
       }
       pocket?.selected?.()
-      const saved = result?.selected ?? { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
-      if (before?.provider && before?.model && !sameSelection(before, saved)) {
+      const saved = result?.selected ?? route
+      if (!direct && before?.provider && before?.model && !sameSelection(before, saved)) {
         await defaults.saveSelection(before).catch((error) => {
           if (!sameSelection(defaults.currentSelection(), before)) rt.warn('ds-bot: the default model was not restored: %s', error)
         })

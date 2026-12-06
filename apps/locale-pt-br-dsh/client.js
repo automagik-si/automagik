@@ -953,6 +953,8 @@ const pack = createPack({
     "Copy data": "Copiar os dados",
     "Download image": "Baixar a imagem",
     "This view tried to open a page and was stopped.": "Esta visualização tentou abrir uma página e foi bloqueada.",
+    "This view could not be shown.": "Não foi possível mostrar esta visualização.",
+    "This view closed because of an error.": "Esta visualização foi fechada por causa de um erro.",
     "Feedback": "Feedback",
     "Report a problem": "Relatar um problema",
     "What happened?": "O que aconteceu?",

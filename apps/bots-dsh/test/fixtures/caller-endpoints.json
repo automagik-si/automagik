@@ -108,6 +108,7 @@
     ],
     "agent": [
       "agent-access",
+      "agent-chat",
       "space-activity",
       "space-audit",
       "space-bot",

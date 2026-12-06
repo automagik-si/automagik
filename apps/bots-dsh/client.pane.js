@@ -11820,6 +11820,8 @@ var ZH2 = {
   "Copy data": "复制数据",
   "Download image": "下载图片",
   "This view tried to open a page and was stopped.": "这个视图想打开一个网页，已被拦下。",
+  "This view could not be shown.": "无法显示此视图。",
+  "This view closed because of an error.": "此视图因出错已关闭。",
   "Send to Bot": "发给 Bot",
   // Secrets
   "Vault is off. Your keys are kept but cannot be used until you turn Vault on.": "Vault 已关闭。你的密钥仍会保留，但需要开启 Vault 才能使用。",

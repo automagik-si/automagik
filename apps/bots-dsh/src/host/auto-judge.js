@@ -8,6 +8,7 @@ import { personParts, SKILL_TOOL } from './skill-message.js'
 import { personDecides, teamLookup, teamToolOf } from './approvals.js'
 import { changesWorkingFolder } from './folders.js'
 import { splitRef, textOf } from './text.js'
+import { agentAccessRecordOf } from './agent-access.js'
 
 export const REFUSALS_IN_ROW = 3
 export const REFUSALS_IN_TURN = 10
@@ -941,15 +942,33 @@ function personAnswerText(e) {
   return raw
 }
 
+const agentAccessRequestIdsOf = (events) => {
+  const ids = new Set()
+  for (const e of events) {
+    const rec = agentAccessRecordOf(e)
+    if (rec?.requestId !== undefined) ids.add(rec.requestId)
+  }
+  return ids
+}
+const isVerifiedOwnerUserMessage = (e, agentAccessIds) => {
+  if (e.type !== 'user/message' || e.data?.source?.kind !== 'user') return false
+  if (e.data.source.agentAccess !== undefined) return false
+  const rpcId = e.data.source.rpcId
+  if (typeof rpcId === 'string' && agentAccessIds.has(rpcId)) return false
+  return true
+}
+
 function payloadOf(rt, sessionId, session, step, hardAsked, parentSession) {
   const events = eventsOf(session)
   const extraRedact = text => rt.redactSecretsAnywhere?.(text) ?? rt.redactSecrets?.(text) ?? text
   const isTask = Boolean(rt.state?.tasks?.[sessionId])
   const parentVerified = []
   if (isTask && parentSession) {
+    const parentEvents = eventsOf(parentSession)
+    const parentAgentAccessIds = agentAccessRequestIdsOf(parentEvents)
     let pSeq = 0
-    for (const e of eventsOf(parentSession)) {
-      if (e.type === 'user/message' && e.data?.source?.kind === 'user') {
+    for (const e of parentEvents) {
+      if (isVerifiedOwnerUserMessage(e, parentAgentAccessIds)) {
         const seq = Number.isInteger(e.seq) ? e.seq : ++pSeq
         const text = textOf(personParts(e.data.content))
         const hasSecret = credentialText(text, true)
@@ -967,10 +986,11 @@ function payloadOf(rt, sessionId, session, step, hardAsked, parentSession) {
     }
   }
   const sessionVerified = []
+  const sessionAgentAccessIds = agentAccessRequestIdsOf(events)
   let uSeq = 0
   let qSeq = 0
   for (const e of events) {
-    if (e.type === 'user/message' && e.data?.source?.kind === 'user') {
+    if (isVerifiedOwnerUserMessage(e, sessionAgentAccessIds)) {
       const seq = Number.isInteger(e.seq) ? e.seq : ++uSeq
       const id = `u${seq}`
       const text = textOf(personParts(e.data.content))

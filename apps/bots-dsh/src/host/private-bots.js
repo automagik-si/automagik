@@ -4,8 +4,9 @@
 // tools Omni owns and checks the paths that the file tools and the shell are given;
 // a shell can still reach any file the account can (see docs/plans).
 import { homedir } from 'node:os'
-import { lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
+import { direntKindSync, readDirWithFallbackSync } from './dirent-kind.js'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { install as installPrivateForward } from './private-forward.js'
 import { CONNECTOR_KEY, CONNECTOR_KEY_ORIGINS, keyFileName, readConnectorKeyOrigins } from './connectors/credential-key.js'
@@ -254,7 +255,7 @@ export function install(rt) {
   // Deleting a private Bot does not make the files and memory it leaves behind public.
   const protectedBots = () => [...new Map([...(state.privateArchives ?? []), ...privateBots()].map(bot => [bot.id, bot])).values()]
   const sessionsOf = bot => [...new Set([bot.id, ...(bot.sessionIds ?? [rt.chatOf(bot.id), ...(bot.segments ?? []).map(segment => segment.sessionId), ...rt.groupSessionsOf(bot.id)])])]
-  const privatePathsKey = () => JSON.stringify(protectedBots().map(bot => [sessionsOf(bot), bot.workDir, bot.archivePath]))
+  const privatePathsKey = () => JSON.stringify(protectedBots().map(bot => [sessionsOf(bot), bot.workDir, bot.extraDirs, bot.archivePath]))
   const dataRoots = () => [rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
 
   // A path as it is and as the file system resolves it (segment-by-segment symlink
@@ -292,6 +293,7 @@ export function install(rt) {
   // Sessions and its id are in file names under DSH's and the team's data.
   const regionPaths = bot => [
     bot.workDir,
+    ...(bot.extraDirs ?? []),
     join(rt.home, 'memory', 'bots', bot.id),
     join(rt.home, 'browser-profiles', bot.id),
     join(rt.home, 'browser-downloads', bot.id),
@@ -412,11 +414,12 @@ export function install(rt) {
       if (depth > maxDepth || visited.has(dir)) continue
       visited.add(dir)
       let entries
-      try { entries = readdirSync(dir, { withFileTypes: true }) } catch { continue }
-      for (const entry of entries) {
+      try { entries = readDirWithFallbackSync(dir) } catch { continue }
+      for (const rawEntry of entries) {
         if (++count > MAX_GLOB_WALK) break
+        const entry = direntKindSync(dir, rawEntry)
         const full = join(dir, entry.name)
-        if (entry.isSymbolicLink()) {
+        if (entry.isSymbolicLink) {
           hits.push(full)
           try {
             const target = realpathSync(full)
@@ -427,7 +430,7 @@ export function install(rt) {
               hits.push(isAbsolute(link) ? link : resolve(dir, link))
             } catch {}
           }
-        } else if (entry.isDirectory() && depth < maxDepth) {
+        } else if (entry.isDirectory && depth < maxDepth) {
           queue.push({ dir: full, depth: depth + 1 })
         }
       }
@@ -813,38 +816,50 @@ export function install(rt) {
   async function privateClash(path, { except } = {}) {
     const keys = await spellings(path)
     for (const bot of protectedBots()) {
-      if (bot.id === except || bot.workDir === undefined) continue
-      const dirs = await spellings(bot.workDir)
-      if (keys.some(key => dirs.some(dir => overlap(key, dir)))) return bot
+      if (bot.id === except) continue
+      const dirs = [bot.workDir, ...(bot.extraDirs ?? [])].filter(Boolean)
+      if (dirs.length === 0) continue
+      const spelled = (await Promise.all(dirs.map(spellings))).flat()
+      if (keys.some(key => spelled.some(dir => overlap(key, dir)))) return bot
     }
     return undefined
   }
 
-  // Checks a change of `private` or of the folder of a Bot before it is written. A
+  // Checks a change of `private` or of the folder(s) of a Bot before it is written. A
   // private Bot's folder is no other Bot's, no group's and not the team workspace —
   // a member's own pick in a group counts as that member's folder — because DSH
   // cannot be told which files of a shared folder to hide.
-  async function checkChange(bot, { flag, moving, workDir }) {
+  async function checkChange(bot, { flag, moving, workDir, extraDirs }) {
     const makes = flag === undefined ? bot.private === true : flag
     const dir = moving ? workDir : bot.workDir
+    const extras = extraDirs !== undefined ? extraDirs : (bot.extraDirs ?? [])
+    const ownDirs = [dir, ...extras].filter(Boolean)
     if (!makes) {
-      const clash = moving && dir !== undefined ? await privateClash(dir, { except: bot.id }) : undefined
-      if (clash) throw refusal(`${dir} is in or around the folder of ${clash.name}, a private Bot, so ${bot.name} cannot work there`)
+      if (moving || extraDirs !== undefined) {
+        for (const candidate of ownDirs) {
+          const clash = await privateClash(candidate, { except: bot.id })
+          if (clash) throw refusal(`${candidate} is in or around the folder of ${clash.name}, a private Bot, so ${bot.name} cannot work there`)
+        }
+      }
       return
     }
     if (rt.isChief(bot.id) || (state.positions !== 1 && rt.isMain(bot.id))) throw refusal(`${bot.name} is the chief of staff, so it cannot be private`)
     if (dir === undefined) throw refusal(`${bot.name} needs a folder of its own to be private`)
     if (Object.values(state.rooms).some(room => room.members.includes(bot.id))) throw refusal(`${bot.name} is in a group chat, where every member reads what is said. Remove it from its groups first`)
-    const clash = await privateClash(dir, { except: bot.id })
-    if (clash) throw refusal(`${dir} is in or around the folder of ${clash.name}, a private Bot, so ${bot.name} cannot work there`)
-    const keys = await spellings(dir)
+    for (const candidate of ownDirs) {
+      const clash = await privateClash(candidate, { except: bot.id })
+      if (clash) throw refusal(`${candidate} is in or around the folder of ${clash.name}, a private Bot, so ${bot.name} cannot work there`)
+    }
+    const keys = (await Promise.all(ownDirs.map(spellings))).flat()
     const others = [
       ['the team workspace', teamFolder()],
-      ...Object.values(state.bots).filter(other => other.id !== bot.id && other.workDir).map(other => [`the folder of ${other.name}`, other.workDir]),
-      ...Object.values(state.rooms).filter(room => room.workDir).map(room => [`the folder of "${room.name}"`, room.workDir]),
+      ...Object.values(state.bots).filter(other => other.id !== bot.id).flatMap(other =>
+        [other.workDir, ...(other.extraDirs ?? [])].filter(Boolean).map(p => [`the folder of ${other.name}`, p])),
+      ...Object.values(state.rooms).flatMap(room =>
+        [room.workDir, ...(room.extraDirs ?? [])].filter(Boolean).map(p => [`the folder of "${room.name}"`, p])),
       ...Object.values(state.rooms).flatMap(room => Object.entries(room.memberDirs ?? {})
-        .filter(([member, dir]) => room.members.includes(member) && dir !== null)
-        .map(([member, dir]) => [`the folder of ${rt.botOf(member)?.name ?? 'a member'} in "${room.name}"`, dir])),
+        .filter(([member, memberDir]) => room.members.includes(member) && memberDir !== null)
+        .map(([member, memberDir]) => [`the folder of ${rt.botOf(member)?.name ?? 'a member'} in "${room.name}"`, memberDir])),
     ]
     for (const [what, path] of others) {
       const spelled = await spellings(path)

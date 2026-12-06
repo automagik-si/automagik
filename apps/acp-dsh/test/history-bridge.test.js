@@ -925,7 +925,7 @@ test('D2d Auto refusal reaches the reviewer and never invokes the history body',
 })
 
 const noCardCase = 'D2d no-card amendment'
-const productionOrder = ['review-guard', 'auto-judge', 'grants', 'pocket-chat', 'approvals']
+const productionOrder = ['review-guard', 'auto-judge', 'grants', 'pocket-chat', 'extra-folders', 'approvals']
 // dsh-experimental-auto-review's askUser result and localized presentation.
 const askOnDenial = {
   kind: 'ask', reason: 'Auto review denied tool "read_own_chat": fixture decision',

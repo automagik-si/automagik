@@ -39,6 +39,7 @@ import { ProposalCall, SettingsCall } from './settings-card.js'
 import { agentNameOf } from './model-menu.js'
 import { toolCards } from './extend.js'
 import { READ_SCOPE_CODE } from '../shared/read-scope.js'
+import { safeRenderCard, wrapCellBoundary } from './error-boundary.js'
 
 export { clockLabel }
 
@@ -400,7 +401,7 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
   const speaker = layoutOf(roster.prefs) === 'flat' ? roster.byId[sessionId] : undefined
   const head = speaker !== undefined && opensReply(steps, data, shown)
     && (reasoning !== '' || (texts.length > 0 && !(groupPart === 'response' && shown && turnReasoning(steps, data) !== '')))
-  return h(Fragment, null,
+  return wrapCellBoundary(h(Fragment, null,
     relays.map(relay => {
       const source = relay.source
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t('a Bot'), color: 'gray' }
@@ -421,7 +422,8 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
       // time makes one Elapsed show settled + running.
       ...(thinking !== undefined ? { at: typeof thinking.time === 'number' ? thinking.time - (ms ?? 0) : undefined } : { ms }),
     }) : null,
-    texts.length ? h(Bubbles, { texts, roster, selfId, actions, streaming: running, sessionId, msgKey: `${sessionId}:${data.turn}:${node.key ?? data.seq ?? ''}`, useUi, mentions, fold: FOLD_HUGE, time: speaker === undefined ? data.time : undefined }) : null)
+    texts.length ? h(Bubbles, { texts, roster, selfId, actions, streaming: running, sessionId, msgKey: `${sessionId}:${data.turn}:${node.key ?? data.seq ?? ''}`, useUi, mentions, fold: FOLD_HUGE, time: speaker === undefined ? data.time : undefined }) : null),
+  { name: 'assistant', resetKey: `${sessionId ?? ''}:${node.key ?? data.seq ?? data.turn ?? ''}`, actions })
 }
 
 // `code` in an activity line is the command or path the agent works on.
@@ -501,7 +503,7 @@ export function registerToolActivity(ctx) {
 export function ToolActivityCell({ node, sessionId, useRoster, ...props }) {
   const { turn, activity, root } = node.data
   const hidden = useRoster(roster => Boolean(roster.roomsById[sessionId]) || isHiddenTurn(roster, sessionId, turn))
-  if (root) return h(ToolCell, { ...props, node: { ...node, data: { root } }, sessionId, useRoster, activityDispatch: true })
+  if (root) return wrapCellBoundary(h(ToolCell, { ...props, node: { ...node, data: { root } }, sessionId, useRoster, activityDispatch: true }), { name: 'tool-activity', resetKey: `${sessionId ?? ''}:${node.key ?? root.callId ?? ''}`, actions: props.actions })
   return hidden || !activity ? h(CellEmpty) : h(ToolActivityRow, activity)
 }
 
@@ -834,6 +836,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi, clock = fal
 
 // `useUi` gives a block its reactions and its Reply tool.
 function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, onBtwDelete }) {
+  const cardBoundary = (name, element) => wrapCellBoundary(element, { key, name, resetKey: `${sessionId ?? ''}:${key}`, actions })
   switch (row.kind) {
     case 'divider': return h(PartLine, { key, time: row.time, switchedTo: row.switchedTo, roster })
     case GUARD_OFF_NOTICE: return h(UpgradeLine, { key: row.id, name: row.name, off: row.kind })
@@ -841,34 +844,34 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, onBtwDel
     case SKILL_NOTICE: return h(SkillNotice, { key, text: row.text })
     case SKILL_ACTIVITY: return h(SkillActivityRow, { key, name: row.name })
     case TOOL_ACTIVITY: return h(ToolActivityRow, { ...row, key })
-    case 'answer': return h(AnsweredReply, { key, node: { data: row } })
+    case 'answer': return cardBoundary('answer', h(AnsweredReply, { key, node: { data: row } }))
     // A question or view card closed without an answer on it.
-    case 'closed': return row.view === undefined
+    case 'closed': return cardBoundary('closed', row.view === undefined
       ? h('div', { key, className: 'bt-q-inline' }, h(SettledQuestion, { question: row.question, closed: row.closed }))
-      : h(ClosedView, { key, title: row.title, view: row.view, closed: row.closed })
+      : h(ClosedView, { key, title: row.title, view: row.view, closed: row.closed }))
     // A display-only view replays from the blueprint the host kept on the call.
-    case 'view': return h(WidgetCell, { key, sessionId, callId: row.callId, args: { text: name => name === 'title' ? row.title : undefined, value: name => name === 'view' ? row.view : undefined }, done: true, isError: false, roster, actions })
+    case 'view': return cardBoundary('view', h(WidgetCell, { key, sessionId, callId: row.callId, args: { text: name => name === 'title' ? row.title : undefined, value: name => name === 'view' ? row.view : undefined }, done: true, isError: false, roster, actions }))
     case 'bot': {
       const bubbles = h(Bubbles, { key, texts: row.texts, roster, selfId, actions, sessionId: useUi ? sessionId : undefined, msgKey: useUi ? `${sessionId}:${row.time}` : undefined, useUi, fold: FOLD_HUGE })
       const speaker = layoutOf(roster.prefs) === 'flat' ? roster.byId[selfId] : undefined
       return speaker ? h(Fragment, { key }, h(SpeakerHead, { bot: speaker, time: row.time }), bubbles) : bubbles
     }
-    case 'btw': return h(BtwCardView, { key, card: row.card, sessionId, actions, onDeleted: onBtwDelete })
+    case 'btw': return cardBoundary('btw', h(BtwCardView, { key, card: row.card, sessionId, actions, onDeleted: onBtwDelete }))
     case 'post': {
       // A member's message in a group's earlier part, as the live row shows it.
       const poster = roster.byId[row.botId] ?? { id: row.botId, name: row.name ?? t('a Bot'), color: 'gray' }
-      return h(GroupMessage, {
+      return cardBoundary('post', h(GroupMessage, {
         key, bot: poster, text: row.file ? stripLongNote(row.text) : row.text, texts: row.texts, room: roster.roomsById[sessionId], roster, actions,
         msgKey: `${sessionId}:post:${row.seq ?? row.time}`, time: row.time, duration: row.duration,
         whole: row.file ? { length: row.length, load: () => actions.fileText(row.file) } : undefined,
-      })
+      }))
     }
     case 'relay': {
       // A round notice from a group_relay result on an earlier part, the row the
       // live chat draws for it.
       const reply = row.reply
       const speaker = roster.byId[reply.botId] ?? { id: reply.botId, name: reply.name ?? t('a Bot'), color: reply.color ?? 'gray' }
-      return h(RelayEvent, { key, reply, bot: speaker, roster, sessionId, actions })
+      return cardBoundary('relay', h(RelayEvent, { key, reply, bot: speaker, roster, sessionId, actions }))
     }
     case 'event': {
       if (row.role === 'report') return h(GroupEvent, { key, prefix: t('Replies from'), room: roster.roomsById[row.roomId], name: t('a group chat'), roster, actions })
@@ -1659,22 +1662,25 @@ export function ToolCell({ node, sessionId, useRoster, useUi, useWork, useSessio
   if (atThisNode.length === 0) return h(CellEmpty)
   const env = { sessionId, roster, actions, useUi, useWork, useSessionStatus, findBot, heldCards, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } }
   return h(Fragment, null, atThisNode.map((call, index) => {
-    const stop = stops.get(call.callId)
-    if (guardOnly(call)) return h('div', { key: call.callId ?? index, className: 'bt-event bt-event-error', role: 'status', title: stop.why }, stop.line)
-    if (readRefused(call)) {
-      return h('div', { key: call.callId ?? index, className: 'bt-event bt-event-error', role: 'status' },
-        call.error.reason ?? contentText(call.content))
-    }
-    const name = toolName(call)
-    const keyed = name === 'use_secret' || name === 'mcp__dsh__use_secret'
-    const allowFallback = !hidden && !roster.roomsById[sessionId] && call.phase !== 'preparing' &&
-      !orderedDispatch && !CARDS.has(name) && !toolCards.asks(name) && !stop &&
-      !(keyed && !toolArgs(call).text('command')?.trim())
-    const activity = allowFallback ? toolActivityOf({ name: keyed ? 'bash' : name, arguments: call.argsRaw ?? call.call?.argsRaw }) : undefined
-    const fallback = activity && h(ToolActivityRow, activity)
-    const card = renderCall(call, env, fallback)
-    const content = fallback && (!card || card.type === CellEmpty) ? fallback : card ?? h(CellEmpty)
-    return h(Fragment, { key: call.callId ?? index }, content,
-      stop ? h('div', { className: 'bt-event bt-event-error', role: 'status', title: stop.why }, stop.line) : null)
+    const key = call.callId ?? index
+    const name = toolName(call) || 'tool'
+    return safeRenderCard(() => {
+      const stop = stops.get(call.callId)
+      if (guardOnly(call)) return h('div', { className: 'bt-event bt-event-error', role: 'status', title: stop.why }, stop.line)
+      if (readRefused(call)) {
+        return h('div', { className: 'bt-event bt-event-error', role: 'status' },
+          call.error.reason ?? contentText(call.content))
+      }
+      const keyed = name === 'use_secret' || name === 'mcp__dsh__use_secret'
+      const allowFallback = !hidden && !roster.roomsById[sessionId] && call.phase !== 'preparing' &&
+        !orderedDispatch && !CARDS.has(name) && !toolCards.asks(name) && !stop &&
+        !(keyed && !toolArgs(call).text('command')?.trim())
+      const activity = allowFallback ? toolActivityOf({ name: keyed ? 'bash' : name, arguments: call.argsRaw ?? call.call?.argsRaw }) : undefined
+      const fallback = activity && h(ToolActivityRow, activity)
+      const card = renderCall(call, env, fallback)
+      const content = fallback && (!card || card.type === CellEmpty) ? fallback : card ?? h(CellEmpty)
+      return h(Fragment, null, content,
+        stop ? h('div', { className: 'bt-event bt-event-error', role: 'status', title: stop.why }, stop.line) : null)
+    }, { key, name, resetKey: `${sessionId ?? ''}:${key}:${call.kind ?? call.phase ?? ''}`, actions })
   }))
 }

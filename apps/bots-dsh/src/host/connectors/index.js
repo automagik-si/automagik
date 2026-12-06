@@ -365,7 +365,7 @@ export function install(rt) {
       return
     }
     // Refresh needs to know which client signed in; DCR already persisted its result.
-    if (resolved.via !== 'dcr') await saveState(id, { client: { via: resolved.via, clientId: resolved.clientInformation.client_id } })
+    if (resolved.via !== 'dcr') await saveState(id, { client: { via: resolved.via, clientId: resolved.clientInformation.client_id, ...oauth.clientTrustScope(pending.discovery) } })
     const stateParam = randomBytes(16).toString('base64url')
     const { url, codeVerifier } = await oauth.beginBrowser(pending.discovery, resolved.clientInformation, redirectUri, { state: stateParam })
     pendings.set(id, {
@@ -451,7 +451,7 @@ export function install(rt) {
       if (insecure(remote)) throw refusal('Connector addresses must start with https://')
       const discovery = await oauth.discover(remote)
       if (discovery.metadata === undefined) throw refusal('This service does not publish OAuth sign-in metadata')
-      await saveState(id, { oauth: { authorizationServerUrl: discovery.authorizationServerUrl, resource: discovery.resource, scope: discovery.scope } })
+      await saveState(id, { oauth: { authorizationServerUrl: discovery.authorizationServerUrl, resource: discovery.resource, scope: discovery.scope, ...oauth.clientTrustScope(discovery) } })
       await startBrowserFlow(id, entry, { discovery })
     } catch (error) {
       await endPending(id)
@@ -493,10 +493,10 @@ export function install(rt) {
           rt.warn('omni-ui: connector %s token refresh failed (client: %s; no OAuth client)', id, path)
           return false
         }
-        const secret = rt.secretValue(clientSecretOf(id))
+        const secret = clientVia === 'cimd' ? undefined : rt.secretValue(clientSecretOf(id))
         const client = { client_id: clientId, ...(secret !== undefined ? { client_secret: secret } : {}) }
         if (rt.readOnly() !== undefined || !connectorWritable()) return false
-        const tokens = await oauth.refreshTokens(discovery, client, refresh, { scope: saved.oauth.scope })
+        const tokens = await oauth.refreshTokens(discovery, client, refresh, { scope: saved.oauth.scope, expectedTokenEndpointOrigin: discovery.tokenEndpointOrigin })
         const purpose = `${entryFor(id)?.name ?? id} connector`
         // The provider may have retired the old refresh token. Store its replacement
         // before the access token, even if a hold started after dispatch.
@@ -787,8 +787,8 @@ export function install(rt) {
       if (clientId === '') throw refusal('Enter the client ID')
       const clientSecret = typeof body.clientSecret === 'string' && body.clientSecret.trim() !== '' ? body.clientSecret.trim() : undefined
       if (clientSecret !== undefined) await writeSecret(clientSecretOf(entry.id), clientSecret, `${entry.name} connector`)
-      await saveState(entry.id, { client: { via: 'manual', clientId } })
       const pending = pendings.get(entry.id)
+      await saveState(entry.id, { client: { via: 'manual', clientId, ...(pending?.discovery ? oauth.clientTrustScope(pending.discovery) : {}) } })
       if (pending !== undefined && pending.discovery !== undefined) {
         await startBrowserFlow(entry.id, entry, pending)
       }
