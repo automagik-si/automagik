@@ -14,8 +14,11 @@ has a dark capture of the same view for the dark theme. Pages show WebP art from
 by `scripts/build-art.mjs` from Automagik's own art and crops of the captures, each recorded
 with its source digest in `assets/art/manifest.json`.
 
-The committed HTML needs no Pages build step. A page carries one script, the family drawer's
-own (see "The family drawer"); nothing else on a page runs script. The home
+The committed HTML needs no Pages build step. Each page loads two local deferred scripts:
+`assets/family/family.js` (the family drawer's own; see "The family drawer") and
+`privacy-toast.js` (the discreet cookie-free Privacy & AI notice, styled in `privacy.css` so
+`styles.css` and `docs/brand/components/bundle.css` stay untouched), with zero inline scripts and
+zero external scripts. The home
 has one small film slot: a real still with one quiet line until the film exists. Cloud is coming soon and carries intent, consent and removal
 forms, with email confirmation; inbound-first WhatsApp confirmation is paused
 (`WHATSAPP_SIGNUPS_OPEN`, see `waitlist/README.md`). No launch or marketing email.
@@ -26,6 +29,37 @@ removed, as RFC 0027 says. The deploy uploads this folder as it is, so a file at
 would be published beside Arca's page: `landing.test.mjs` holds that there is none. The
 installer's address answers with a shell script, so no link points at it; Get Arca on the
 home page and in the menus opens `/arca/`.
+
+## Alexandria
+
+Alexandria has five static pages with shared navigation, a footer, and a Historical Ptolemaic
+Alexandria visual identity inspired by the Mouseion and Great Library (papyrus, limestone,
+vellum, travertine, melan, lapis, rubric, olive, and bronze pigments). Typography is 100%
+self-hosted under `alexandria/fonts/` and `assets/brand/` — SIL OFL `Cinzel` and Latin + Greek
+`EB Garamond` (with `OFL-Cinzel.txt` and `OFL-EBGaramond.txt`), plus `DM Sans` and
+`IBM Plex Mono` — with zero external CDN or font requests. The overview hero frames the custom
+Digital Great Library of Alexandria WebP artwork (`alexandria/assets/alexandria-library-hero.webp`
+and `-960.webp`).
+
+| Route | What it covers |
+| --- | --- |
+| `/alexandria/` | Digital Great Library hero, live telemetry plinth, illustrative Knowledge Areas vs. Frontier preview, and four-chamber directory |
+| `/alexandria/models/` | 25 model cards with tier filters, search, pricing, and receipts |
+| `/alexandria/benchmarks/` | Canonical 3-pillar `alex-bench.json` (Realism Mark v2.0, Unfold Bench v0.1.3 upstream summary, Artificial Analysis), illustrative Knowledge Areas interactive ledger, Realism Mark shootout, and the hardware gate |
+| `/alexandria/calculator/` | RTX 5090 reference GPU rent, buy, and payback estimates (`rig_class === "standard_single_gpu"` default), with local Worthit import and an opt-in for specialty rigs |
+| `/alexandria/open/` | Fair Economics and Charter commitments, with raw feeds including `/alexandria/open.json` and `/alexandria/data/alex-bench.json` |
+
+Edit the page templates in `scripts/alexandria-pages.mjs` and regenerate them with
+`scripts/build-pages.mjs`. Each page loads the bundled canonical feeds (`model-cards.json`,
+`alex-bench.json`, `engine-quality-ranking.json`, `gpu-economics.json`, `recipes.json`, and
+`open.json`). The **Knowledge Areas We Evolved — Alexandria vs. Frontier** module
+(`alexandria/knowledge-areas.js`) is explicitly disclosed as an illustrative preview with mocked
+evolution targets; live composite Alex-Bench scores remain `null` until all three pillars hold
+verified receipts. On Models and Alex-Bench, **Refresh from GitHub** loads validated model cards
+or benchmark feeds from Alexandria's `main` branch for the current visit. `alexandria.test.mjs`
+checks the pages, snapshots, assets, OFL fonts, Knowledge Areas, and calculator, while
+`verify-alexandria.mjs` checks all five pages in Chrome at desktop and phone sizes through
+`verify-browser.mjs`.
 
 ## Navigation
 
@@ -86,7 +120,8 @@ author and arrives as a new issue, which is a file swap with new digests.
 - **The page**: everything from the skip link to the footer is inside one wrapper,
   `data-family-page`, which the open drawer pushes aside and puts out of reach (inert, and
   hidden from assistive technology). The drawer, its clear layer and the layer that opens
-  another product's world come after the wrapper; the script is the body's last thing.
+  another product's world come after the wrapper; the two deferred scripts
+  (`assets/family/family.js` and `privacy-toast.js`) are the body's last elements.
 - **The host's side of the styling** is one block in `styles.css`, and nothing in it
   changes what the piece shows or does. It gives the names the piece reads this site's
   values (colours from the theme's tokens, labels in the title face at its label weight);
@@ -242,8 +277,9 @@ as an address.
 
 ## Motion
 
-Motion is CSS only and sits in one block of `styles.css`, for visitors who have not asked
-for reduced motion: sections and cards rise as they scroll into view, a card's picture
+Motion is CSS only and sits in one block of `styles.css` — with privacy page and toast
+motion in `privacy.css`'s matching reduced-motion block alongside it — for visitors who have
+not asked for reduced motion: sections and cards rise as they scroll into view, a card's picture
 moves a little within it, the home's cast pops up and peeks higher as the page leaves,
 pages cross-fade with a character
 travelling to its own page, and the menus ease in. The drawer's motion is the piece's own,
@@ -254,7 +290,9 @@ a browser without scroll-driven animation, the page is whole and still.
 ## Source and checks
 
 Edit public page copy in `scripts/build-pages.mjs`; shared Cloud form/response copy in
-`waitlist/lib/ui.js`; layout/components in `styles.css`. `theme.css` derives directly from
+`waitlist/lib/ui.js`; layout/components in `styles.css`; privacy page and toast rules in
+`privacy.css` (kept separate from `styles.css` so `docs/brand/components/bundle.css` stays
+untouched). `theme.css` derives directly from
 `apps/bots-dsh/src/client/stage.js` and, for the title face, from `docs/brand`: the family, its
 three weights (`--weight-title`, `--weight-strong`, `--weight-label`) and the font file come
 from `docs/brand/tokens/tokens.json` and `docs/brand/fonts/`. In `styles.css`, set anything in
@@ -271,7 +309,7 @@ node apps/landing/scripts/build-art.mjs --check   # committed crops re-derive fr
 node apps/landing/scripts/build-pages.mjs
 node scripts/brand-bundle.mjs              # after a change to styles.css
 bun install --frozen-lockfile --ignore-scripts
-node --test apps/landing/landing.test.mjs apps/landing/waitlist.test.mjs
+node --test apps/landing/landing.test.mjs apps/landing/waitlist.test.mjs apps/landing/alexandria.test.mjs
 LANDING_CHROME=/path/to/chrome node apps/landing/verify-browser.mjs
 node herdr/scripts/privacy-check.mjs
 ```

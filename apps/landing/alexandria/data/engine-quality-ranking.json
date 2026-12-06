@@ -1,0 +1,457 @@
+{
+  "schema_version": "2.0",
+  "suite": "realism-mark-v2.0",
+  "updated_at_utc": "2026-12-06T12:00:24.133693+00:00",
+  "source_leaderboard_url": "https://realism.automagik.si/api/v1/leaderboard?suite=2.0",
+  "model_filter": "qwen",
+  "clean_baseline_policy": {
+    "min_run_timestamp": "20261206-080000",
+    "min_run_utc": "2026-12-06T08:00:00Z",
+    "excluded_judges": [
+      "claude",
+      "opus"
+    ],
+    "canonical_judge": "gemini-4-neon-medium",
+    "reason": "Full-Think reasoning replay + Gemini 4 Neon Medium visual judge clean baseline. All legacy pre-Full-Think and Opus-judged runs are purged."
+  },
+  "legacy_runs_filtered_out": 0,
+  "knowledge_loop_goal": "Rank every clean Full-Think 5/5 Qwen inference-engine run by Realism Mark v2.0 Neon Medium quality, KV precision, and Wh/1M so Alexandria continuously promotes the highest-quality, fastest open inference stacks.",
+  "full_runs_count": 2,
+  "partial_runs_count": 3,
+  "ranked_full_runs": [
+    {
+      "model": "Qwen/Qwen4-35B-A3B",
+      "endpoint_alias": "Qwen/Qwen4-35B-A3B",
+      "recipe_id": "qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k-vision-loop",
+      "engine": "Strata",
+      "engine_version": "v0.2.28 (evict-fix, STRATA_PIPED_MTP=0)",
+      "gpu": "1× NVIDIA GeForce RTX 5090 32GB",
+      "weights_quant": "UD-IQ4_XS",
+      "kv_quant": "q4_0",
+      "harness": "omp",
+      "effort": "high",
+      "judge_model": "gemini-4-neon-medium",
+      "scenes_completed": 5,
+      "scenes_passed": 5,
+      "scenes_total": 5,
+      "full_suite": true,
+      "score": 4241.0,
+      "avg_scene_score": 4241.0,
+      "avg_judge_score": 41.25,
+      "peak_scene_judge_score": 45.0,
+      "avg_fps": 274.5,
+      "effective_tok_per_s": 272.8,
+      "score_breakdown": {
+        "gate": 2000,
+        "perf": 1500,
+        "orch": 600,
+        "human": 0,
+        "craft": 0,
+        "turing": 0
+      },
+      "peak_decode_tps": null,
+      "wh_per_1m_out": null,
+      "score_per_wh_1m": null,
+      "scenes": [
+        {
+          "id": "r-rain-window",
+          "label": "R1",
+          "completed": true,
+          "passed": true,
+          "score": 4342,
+          "judge_score": 42,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "r-glass-counter",
+          "label": "R2",
+          "completed": true,
+          "passed": true,
+          "score": 4426,
+          "judge_score": 39,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "r-wet-lot",
+          "label": "R3",
+          "completed": true,
+          "passed": true,
+          "score": 4238,
+          "judge_score": 45,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "dusk-regatta",
+          "label": "C1",
+          "completed": true,
+          "passed": true,
+          "score": 4100,
+          "judge_score": 39,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "last-call",
+          "label": "C2",
+          "completed": true,
+          "passed": true,
+          "score": 4100,
+          "judge_score": null,
+          "judge_model": null,
+          "failure_reason": null
+        }
+      ],
+      "rank": 1
+    },
+    {
+      "model": "Qwen/Qwen4-35B-A3B",
+      "endpoint_alias": "Qwen/Qwen4-35B-A3B",
+      "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv",
+      "engine": "SGLang",
+      "engine_version": "1.0 + PR #55182 + SM80 FP8-PLE bit-exact patch (Marlin W4A16, Pure BF16 KV 859K)",
+      "gpu": "cmp-170hx-64gb",
+      "weights_quant": "NVFP4 (Marlin W4A16 on SM80)",
+      "kv_quant": "bf16",
+      "harness": "omp",
+      "effort": "high",
+      "judge_model": "gemini-4-neon-medium",
+      "scenes_completed": 5,
+      "scenes_passed": 5,
+      "scenes_total": 5,
+      "full_suite": true,
+      "score": 3994.0,
+      "avg_scene_score": 3994.0,
+      "avg_judge_score": 41.1,
+      "peak_scene_judge_score": 49.5,
+      "avg_fps": 107.6,
+      "effective_tok_per_s": 152.1,
+      "score_breakdown": {
+        "gate": 2000,
+        "perf": 1380,
+        "orch": 600,
+        "human": 0,
+        "craft": 0,
+        "turing": 0
+      },
+      "peak_decode_tps": 2669.1,
+      "wh_per_1m_out": 25.46,
+      "score_per_wh_1m": 156.87,
+      "scenes": [
+        {
+          "id": "r-rain-window",
+          "label": "R1",
+          "completed": true,
+          "passed": true,
+          "score": 4100,
+          "judge_score": 49.5,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "r-glass-counter",
+          "label": "R2",
+          "completed": true,
+          "passed": true,
+          "score": 3800,
+          "judge_score": 47,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "r-wet-lot",
+          "label": "R3",
+          "completed": true,
+          "passed": true,
+          "score": 4171,
+          "judge_score": 35.5,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "dusk-regatta",
+          "label": "C1",
+          "completed": true,
+          "passed": true,
+          "score": 4100,
+          "judge_score": 39.5,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "last-call",
+          "label": "C2",
+          "completed": true,
+          "passed": true,
+          "score": 3800,
+          "judge_score": 34,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        }
+      ],
+      "rank": 2
+    }
+  ],
+  "in_progress_partial_runs": [
+    {
+      "model": "Qwen/Qwen4-35B-A3B",
+      "endpoint_alias": "Qwen/Qwen4-35B-A3B",
+      "recipe_id": "qwen4-35b-a3b/rtx-pro-6000-96gb/strata-6x131k-fp16kv-vision-loop",
+      "engine": "Strata",
+      "engine_version": "v0.2.28 (STRATA_PIPED_MTP=0)",
+      "gpu": "1× RTX PRO 6000 Blackwell Server 96GB",
+      "weights_quant": "UD-IQ4_XS",
+      "kv_quant": "fp16",
+      "harness": "omp",
+      "effort": "high",
+      "judge_model": "gemini-4-neon-medium",
+      "scenes_completed": 2,
+      "scenes_passed": 2,
+      "scenes_total": 5,
+      "full_suite": false,
+      "score": 1527.0,
+      "avg_scene_score": 3819.0,
+      "avg_judge_score": 51.5,
+      "peak_scene_judge_score": 53.0,
+      "avg_fps": 65.4,
+      "effective_tok_per_s": 193.7,
+      "score_breakdown": {
+        "gate": 800,
+        "perf": 485,
+        "orch": 240,
+        "human": 0,
+        "craft": 0,
+        "turing": 0
+      },
+      "peak_decode_tps": null,
+      "wh_per_1m_out": null,
+      "score_per_wh_1m": null,
+      "scenes": [
+        {
+          "id": "r-rain-window",
+          "label": "R1",
+          "completed": true,
+          "passed": true,
+          "score": 3526,
+          "judge_score": 53,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "r-glass-counter",
+          "label": "R2",
+          "completed": true,
+          "passed": true,
+          "score": 4111,
+          "judge_score": 50,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "r-wet-lot",
+          "label": "R3",
+          "completed": false,
+          "passed": false,
+          "score": 0,
+          "judge_score": null,
+          "judge_model": null,
+          "failure_reason": null
+        },
+        {
+          "id": "dusk-regatta",
+          "label": "C1",
+          "completed": false,
+          "passed": false,
+          "score": 0,
+          "judge_score": null,
+          "judge_model": null,
+          "failure_reason": null
+        },
+        {
+          "id": "last-call",
+          "label": "C2",
+          "completed": false,
+          "passed": false,
+          "score": 0,
+          "judge_score": null,
+          "judge_model": null,
+          "failure_reason": null
+        }
+      ]
+    },
+    {
+      "model": "Qwen/Qwen4-35B-A3B",
+      "endpoint_alias": "Qwen/Qwen4-35B-A3B",
+      "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/strata-6x131k-fp16kv-vision-loop",
+      "engine": "Strata",
+      "engine_version": "v0.2.28 (STRATA_PIPED_MTP=0)",
+      "gpu": "1× NVIDIA CMP 170HX 64GB HBM2e",
+      "weights_quant": "UD-IQ4_XS",
+      "kv_quant": "fp16",
+      "harness": "omp",
+      "effort": "high",
+      "judge_model": "gemini-4-neon-medium",
+      "scenes_completed": 3,
+      "scenes_passed": 3,
+      "scenes_total": 5,
+      "full_suite": false,
+      "score": 2368.0,
+      "avg_scene_score": 3946.0,
+      "avg_judge_score": 36.0,
+      "peak_scene_judge_score": 43.5,
+      "avg_fps": 106.4,
+      "effective_tok_per_s": 149.6,
+      "score_breakdown": {
+        "gate": 1200,
+        "perf": 805,
+        "orch": 360,
+        "human": 0,
+        "craft": 0,
+        "turing": 0
+      },
+      "peak_decode_tps": null,
+      "wh_per_1m_out": null,
+      "score_per_wh_1m": null,
+      "scenes": [
+        {
+          "id": "r-rain-window",
+          "label": "R1",
+          "completed": true,
+          "passed": true,
+          "score": 4100,
+          "judge_score": 43.5,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "r-glass-counter",
+          "label": "R2",
+          "completed": true,
+          "passed": true,
+          "score": 4113,
+          "judge_score": 29.5,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "r-wet-lot",
+          "label": "R3",
+          "completed": true,
+          "passed": true,
+          "score": 3624,
+          "judge_score": 35,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "dusk-regatta",
+          "label": "C1",
+          "completed": false,
+          "passed": false,
+          "score": 0,
+          "judge_score": null,
+          "judge_model": null,
+          "failure_reason": null
+        },
+        {
+          "id": "last-call",
+          "label": "C2",
+          "completed": false,
+          "passed": false,
+          "score": 0,
+          "judge_score": null,
+          "judge_model": null,
+          "failure_reason": null
+        }
+      ]
+    },
+    {
+      "model": "Qwen/Qwen4-35B-A3B",
+      "endpoint_alias": "Qwen/Qwen4-35B-A3B",
+      "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv-xhigh-vision",
+      "engine": "SGLang",
+      "engine_version": "1.0 + PR #55182 + SM80/SM89 patches",
+      "gpu": "1× NVIDIA CMP 170HX 64GB HBM2e",
+      "weights_quant": "NVFP4 via Marlin W4A16 on SM80 + bit-exact FP8 PLE patch",
+      "kv_quant": "bf16",
+      "harness": "omp",
+      "effort": "xhigh",
+      "judge_model": "gemini-4-neon-medium",
+      "scenes_completed": 3,
+      "scenes_passed": 3,
+      "scenes_total": 5,
+      "full_suite": false,
+      "score": 2486.0,
+      "avg_scene_score": 4143.0,
+      "avg_judge_score": 34.67,
+      "peak_scene_judge_score": 38.5,
+      "avg_fps": 134.4,
+      "effective_tok_per_s": 154.8,
+      "score_breakdown": {
+        "gate": 1200,
+        "perf": 900,
+        "orch": 360,
+        "human": 0,
+        "craft": 0,
+        "turing": 0
+      },
+      "peak_decode_tps": null,
+      "wh_per_1m_out": null,
+      "score_per_wh_1m": null,
+      "scenes": [
+        {
+          "id": "r-rain-window",
+          "label": "R1",
+          "completed": true,
+          "passed": true,
+          "score": 4150,
+          "judge_score": 38.5,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "r-glass-counter",
+          "label": "R2",
+          "completed": true,
+          "passed": true,
+          "score": 4178,
+          "judge_score": 37,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "r-wet-lot",
+          "label": "R3",
+          "completed": false,
+          "passed": false,
+          "score": 0,
+          "judge_score": null,
+          "judge_model": null,
+          "failure_reason": null
+        },
+        {
+          "id": "dusk-regatta",
+          "label": "C1",
+          "completed": true,
+          "passed": true,
+          "score": 4100,
+          "judge_score": 28.5,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "last-call",
+          "label": "C2",
+          "completed": false,
+          "passed": false,
+          "score": 0,
+          "judge_score": null,
+          "judge_model": null,
+          "failure_reason": null
+        }
+      ]
+    }
+  ]
+}

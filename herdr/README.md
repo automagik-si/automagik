@@ -1577,7 +1577,7 @@ listeners; the namespace is the network boundary (#700, #743; `apps/dsh-sandbox/
 ## The Create form
 
 **New bot** at the foot of the sidebar opens the form: a live preview of the bot's character,
-its name, look, role and instructions (at most 4,000 characters), the agent it runs on, the
+its name, look, role and instructions (at most 5,000 characters), the agent it runs on, the
 model it uses, whom it reports to, its category, and whether it is planned for a later wave.
 The footer shows the matching `am create …` line, ready to copy. The form writes
 `.herdr/bots.json` in the project's main checkout, or, from a focused worktree space, in that
@@ -1735,7 +1735,7 @@ on this computer are labelled. The lead's pane is the one the attach ledger ties
   that isn't one (`Knowledge`, written by hand) keeps working, with a warning, and gives its
   bots no `category=` label.
 - `planned` marks a bot that is not started yet. It needs no `agent`.
-- `instructions` holds at most 4,000 characters.
+- `instructions` holds at most 5,000 characters.
 - `code` is an optional boolean, defaulting to `true`. Set `code: false` for a bot whose
   work is not code with the **Code bot** toggle in the bot editor or
   `am edit <bot> --code false`; `--code true` restores it.

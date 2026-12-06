@@ -241,12 +241,13 @@ test("schema: not a version-1 file throws", () => {
   assert.throws(() => parseBots(text({ version: 1 })), /bots/);
 });
 
-test("schema: instructions over 4,000 characters warn and fail the write check", () => {
+test("schema: instructions over the limit warn and fail the write check", () => {
   const long = "x".repeat(MAX_INSTRUCTIONS + 1);
   const { file, warnings } = parseBots(text(sample((f) => { f.bots[1].instructions = long; return f; })));
   assert.equal(file.bots.length, 5);
-  assert.ok(warnings.some((w) => w.startsWith(ID.cap) && /4000/.test(w)), warnings.join("\n"));
-  assert.ok(checkBots(file).some((e) => /4000/.test(e)));
+  const message = `instructions longer than ${MAX_INSTRUCTIONS} characters`;
+  assert.ok(warnings.some((w) => w.startsWith(ID.cap) && w.endsWith(message)), warnings.join("\n"));
+  assert.ok(checkBots(file).some((e) => e.endsWith(message)));
   const ok = parseBots(text(sample((f) => { f.bots[1].instructions = "x".repeat(MAX_INSTRUCTIONS); return f; })));
   assert.deepEqual(ok.warnings, []);
 });
@@ -421,9 +422,9 @@ test("characters: Automagik's 21, in its order", () => {
   assert.deepEqual(CHARACTERS.slice(9, 12), ["peanut", "saucer", "bunny"]);
 });
 
-test("label key", () => {
+test("label key and stored-instructions limit", () => {
   assert.equal(BOT_LABEL, "bot");
-  assert.equal(MAX_INSTRUCTIONS, 4000);
+  assert.equal(MAX_INSTRUCTIONS, 5000);
 });
 
 // ---- the Create form's write-back (applyBotEdit) ----
@@ -471,10 +472,10 @@ test("create: a new category is added with a unique id and used", () => {
   assert.deepEqual(checkBots(out), []);
 });
 
-test("create: instructions over 4,000 characters can't be written", () => {
+test("create: instructions over the limit can't be written", () => {
   const { raw } = parseBots(text(sample()));
   const out = applyBotEdit(raw, bot("b-ffffffffff", "member", { instructions: "x".repeat(MAX_INSTRUCTIONS + 1) }));
-  assert.ok(checkBots(out).some((e) => /4000/.test(e)));
+  assert.ok(checkBots(out).some((e) => e.endsWith(`instructions longer than ${MAX_INSTRUCTIONS} characters`)));
 });
 
 test("lead choices: a bot's descendants at any depth can't be its lead", async () => {
