@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { waitlistForm, waitlistIntro, privacyNote } from '../waitlist/lib/ui.js'
+import { waitlistForm, waitlistIntro, privacyNote, supportPrivacy } from '../waitlist/lib/ui.js'
 
 // The pages this site builds. /arca/ is not one of them: that address is Arca's own page,
 // served by Arca's Worker (RFC 0027). This site links to it and carries no file there.
-export const routes = ['/', '/desktop/', '/mobile/', '/omni/', '/genie/', '/cloud/', '/mykes/']
+export const routes = ['/', '/desktop/', '/mobile/', '/omni/', '/genie/', '/cloud/', '/mykes/', '/privacy/']
 const repo = 'https://github.com/automagik-si/automagik'
 const mac = `${repo}/releases/latest/download/Automagik-Mac.dmg`
 const linux = `${repo}/releases/latest/download/Automagik-Linux.deb`
@@ -153,7 +153,7 @@ const resources = [
 const company = [
   { href: weUnfold.url, name: weUnfold.name, glyph: 'globe', line: weUnfold.openIntelligence, external: true },
   { href: docs, name: 'Support', glyph: 'chat', line: 'Answers and guides, in the docs.', external: true },
-  { href: '/cloud/#privacy', name: 'Privacy', glyph: 'ask', line: 'What we keep, and how to remove your details.' },
+  { href: '/privacy/', name: 'Privacy', glyph: 'ask', line: 'Cookies, private chats, AI transparency and your rights.' },
 ]
 const blocks = products.slice(0, 5).map(({ href, name, image, line }) => [href, name, image, line])
 const partOf = () => {
@@ -299,7 +299,7 @@ export const familyArt = {
 export const familyHost = { name: 'Automagik', line: 'Open building blocks of superintelligence.', arcaLine: 'Be your own cloud. Infrastructure for AI agents.' }
 // This site's pages with no row in the drawer, for a window whose header has no room for
 // the menus. Docs is the drawer's own Support link; the phone app is on Mobile's page.
-export const familyLinks = [['/cloud/', 'Cloud'], ['/desktop/#install', 'Get the app'], ['/cloud/#privacy', 'Privacy']]
+export const familyLinks = [['/cloud/', 'Cloud'], ['/desktop/#install', 'Get the app'], ['/privacy/', 'Privacy']]
 const withoutComments = html => html.replace(/<!--[\s\S]*?-->\n?/g, '').trim()
 // The button: the piece's own markup. With script off it is a plain link, and on this site
 // that link goes to the page's own sitemap, the footer, where every page is listed.
@@ -348,15 +348,16 @@ export function family(route) {
 // on Escape or a click outside, and returns focus to the button. Hover opens the same panel
 // in CSS. Where the header has no room for the menus, the drawer carries the site's pages.
 function header(route) {
-  const here = products.find(({ href }) => href === route)
+  const hereProduct = products.find(({ href }) => href === route)
+  const hereCompany = company.find(({ href }) => href === route)
   const groups = [
     ['products', 'Products', products, `<span>Use one, or bring them together.</span><a href="/#blocks">All products ${arrow}</a>`],
     ['resources', 'Resources', resources, `<span>${licensing}</span>`],
     ['company', 'Company', company, `<span>${partOf()}</span>`],
   ]
   const menus = groups.map(([id, label, items, foot]) => {
-    const current = id === 'products' && here
-    return `<li class="menu"><button class="menu-button" type="button" popovertarget="menu-${id}"${current ? ' data-here' : ''}>${label}${current ? `<span class="menu-here"><span class="sr">, current page: </span>${here.name}</span>` : ''}${glyph('chevron', 'chev')}</button><div class="menu-panel" id="menu-${id}" popover><div class="menu-card"><ul class="menu-list">${items.map(entry(route)).join('')}</ul><p class="menu-foot">${foot}</p></div></div></li>`
+    const current = id === 'products' ? hereProduct : id === 'company' ? hereCompany : null
+    return `<li class="menu"><button class="menu-button" type="button" popovertarget="menu-${id}"${current ? ' data-here' : ''}>${label}${current ? `<span class="menu-here"><span class="sr">, current page: </span>${current.name}</span>` : ''}${glyph('chevron', 'chev')}</button><div class="menu-panel" id="menu-${id}" popover><div class="menu-card"><ul class="menu-list">${items.map(entry(route)).join('')}</ul><p class="menu-foot">${foot}</p></div></div></li>`
   }).join('')
   return `<header class="top topbar">${familyButton}<div class="wrap top-inner topbar-in">${brand}<nav class="main-nav" aria-label="Main navigation"><ul class="menus">${menus}</ul></nav><a class="button primary small top-cta" href="/desktop/#install">Get the app</a></div></header>`
 }
@@ -365,19 +366,22 @@ function footer(route) {
   // The one link to the repository on a page is the quiet one at the end of the footer.
   return `<footer class="site-footer"><div id="sitemap" class="wrap footer-grid"><div class="footer-brand">${brand}<p>Open building blocks of superintelligence.</p><p class="footer-part">${partOf()}</p></div>${column('Products', products)}${column('Resources', resources)}${column('Company', company)}<div class="footer-end"><p class="footer-license">${licensing} ${trademarks} <a href="${repo}">Source code ${out}</a></p><a class="oi-tag" href="${weUnfold.url}">${oiTag}</a></div></div></footer>`
 }
-// Every product page says where it is and leads back to all products.
+// Every subpage says where it is and leads back cleanly.
 function crumbs(route) {
   const here = products.find(({ href }) => href === route)
-  return `<nav class="crumbs wrap" aria-label="Breadcrumb"><ol><li><a href="/#blocks">All products</a></li><li><span aria-current="page">${here.name}</span></li></ol></nav>`
+  if (here) return `<nav class="crumbs wrap" aria-label="Breadcrumb"><ol><li><a href="/#blocks">All products</a></li><li><span aria-current="page">${here.name}</span></li></ol></nav>`
+  const page = company.find(({ href }) => href === route)
+  return `<nav class="crumbs wrap" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><span aria-current="page">${page.name}</span></li></ol></nav>`
 }
-function frame(route, title, body) {
+const defaultDescription = 'Automagik: open building blocks of superintelligence. Desktop, Mobile, Omni, Genie, Cloud, Arca and Mykes.'
+function frame(route, title, body, description = defaultDescription) {
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>${title} · Automagik</title><meta name="description" content="Automagik: open building blocks of superintelligence. Desktop, Mobile, Omni, Genie, Cloud, Arca and Mykes."><meta name="theme-color" content="#f6eee2" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1923" media="(prefers-color-scheme: dark)"><link rel="canonical" href="https://automagik.si${route}">${icons}<link rel="preload" href="/assets/brand/fredoka-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/assets/brand/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/assets/family/family.css"><link rel="stylesheet" href="/styles.css"></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>${title} · Automagik</title><meta name="description" content="${description}"><meta name="theme-color" content="#f6eee2" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1923" media="(prefers-color-scheme: dark)"><link rel="canonical" href="https://automagik.si${route}">${icons}<link rel="preload" href="/assets/brand/fredoka-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/assets/brand/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/assets/family/family.css"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/privacy.css"></head>
 <body><div class="page" data-family-page><a class="skip" href="#main">Skip to content</a>${header(route)}
 <main id="main">${route === '/' ? '' : crumbs(route)}${body}</main>
 ${footer(route)}</div>${getSheets(route) ? `\n${getSheets(route)}` : ''}
 ${family(route)}
-<script src="/assets/family/family.js" defer></script></body></html>\n`
+<script src="/assets/family/family.js" defer></script><script src="/privacy-toast.js" defer></script></body></html>\n`
 }
 // The other blocks, each with its own art: the way on from every page.
 function more(route) {
@@ -458,11 +462,23 @@ ${usedRow()}
 
   const coming = name => `<section class="hero coming"><div class="wrap"><div class="coming-card">${constellation()}<div class="hero-heading center">${heading('An Automagik building block', productLogo(name, { attrs: 'fetchpriority="high" decoding="async"' }), 'Coming soon.')}</div></div></div></section>${more('/mykes/')}`
 
+  const whatsappSupport = supportPrivacy().match(/<section lang="en"[\s\S]*?<\/section>/)[0]
+  const privacy = `<section class="hero privacy-hero"><div class="wrap"><div class="privacy-banner">${constellation()}<div class="hero-heading">${heading('Privacy &amp; AI', 'Privacy, in plain English.', 'No ad or tracking cookies, no data brokers, and no training on private chats. Here is what Automagik keeps, how AI is labeled, and how your GDPR, LGPD (Lei 13.709/2018), and EU AI Act Art. 50 rights work.')}<p class="privacy-meta">Data controller: Namastex Labs · Contact: <a href="mailto:privacy@automagik.si">privacy@automagik.si</a></p></div></div></div></section>
+<section class="wrap privacy-sections" aria-label="Privacy and AI practices">
+<article id="cookies" class="privacy-card"><span class="glyph-chip cyan">${glyph('secret')}</span><div class="privacy-card-body"><h2>Cookies &amp; browser storage</h2><p>We set zero advertising, analytics, or cross-site tracking cookies across <code>*.automagik.si</code>.</p><p>When you sign in through Automagik ID (<code>id.automagik.si</code>), we set only strictly necessary <code>HttpOnly; Secure; SameSite=Lax</code> sign-in cookies so your session stays signed in and protected.</p><p>To remember that you dismissed the privacy notice without setting a cookie, your browser stores a single local flag in <code>localStorage</code> under <code>automagik_privacy_notice_v1</code>. You can clear it anytime in your browser settings.</p></div></article>
+<article id="chats" class="privacy-card"><span class="glyph-chip lilac">${glyph('chat')}</span><div class="privacy-card-body"><h2>Private chats &amp; inference</h2><p>We never sell your data, profile you for advertising, or train models on your private conversations.</p><p>Hosted inference on <code>llm.automagik.si</code> is zero-retention by default (prompts and completions are not stored unless you opt in, and requests carrying <code>"store": false</code> are honored). Private workspaces and personal memory stay private and are never shared to the Open Intelligence Commons.</p><p>Status assistant conversations on <code>status.automagik.si</code> do not keep private transcripts — only anonymous helpfulness votes and outage reports you submit.</p><div class="privacy">${whatsappSupport}<p>For Cloud waitlist details and self-service removal, see <a href="/cloud/#privacy">Cloud waitlist privacy and removal</a>.</p></div></div></article>
+<article id="ai" class="privacy-card"><span class="glyph-chip pink">${glyph('ai')}</span><div class="privacy-card-body"><h2>AI transparency (EU AI Act Art. 50)</h2><p>In line with EU AI Act Article 50 transparency principles, AI assistants and AI-generated replies across <code>*.automagik.si</code> are clearly labeled as AI so you know when you are interacting with a model.</p><p>For open-weight models we host or benchmark, model provenance, licenses, and benchmark receipts are published openly in <a href="https://github.com/automagik-si/alexandria" rel="noopener noreferrer">Alexandria</a>.</p></div></article>
+<article id="voting" class="privacy-card"><span class="glyph-chip cream">${glyph('ask')}</span><div class="privacy-card-body"><h2>Verified human benchmark voting</h2><p>Optional passkey-verified votes on <code>realism.automagik.si</code> and Alexandria benchmarks publish only salted pseudonymous voter hashes — never your name, email, or account details.</p></div></article>
+<article id="infrastructure" class="privacy-card"><span class="glyph-chip cyan">${glyph('globe')}</span><div class="privacy-card-body"><h2>Sub-processors &amp; international transfers</h2><p>We keep our infrastructure boundary intentionally small and use zero ad brokers, data-enrichment vendors, or third-party tracking scripts. The services that process data when you use them are:</p><p><strong>Cloudflare</strong> provides edge routing, DNS, DDoS protection, and stores Cloud waitlist entries in an EU database. <strong>Resend</strong> sends waitlist and transactional emails when you opt in to email. <strong>WhatsApp / Meta</strong> and <strong>Omni</strong> deliver WhatsApp support and waitlist confirmations when you write to us. A <strong>payment processor</strong> applies only when paid billing is active. Hosted inference and workspaces run on <strong>sovereign Automagik compute</strong>.</p><p><strong>International data transfers:</strong> depending on the services you use (such as Cloudflare edge routing, Resend email delivery, or WhatsApp / Meta), data may be transferred across borders between Brazil, the European Union, and the United States in accordance with GDPR and LGPD safeguards.</p></div></article>
+<article id="rights" class="privacy-card"><span class="glyph-chip lilac">${glyph('files')}</span><div class="privacy-card-body"><h2>Your rights &amp; contact</h2><p>Namastex Labs is the data controller. Under the GDPR and Brazil’s LGPD (Lei 13.709/2018), you have the right to confirm processing, access and export your data, correct inaccurate details, request deletion, object to processing, restrict processing, and withdraw consent at any time.</p><p>You also have the right to lodge a complaint with Brazil’s ANPD or your EU supervisory authority. To exercise any right or ask a privacy question, write to <a href="mailto:privacy@automagik.si">privacy@automagik.si</a>.</p></div></article>
+</section>`
+
   return new Map([
     ['/', frame('/', 'Open building blocks of superintelligence', home)],
     ['/desktop/', frame('/desktop/', 'Desktop', desktop)], ['/mobile/', frame('/mobile/', 'Mobile', mobile)],
     ['/omni/', frame('/omni/', 'Omni', omni)], ['/genie/', frame('/genie/', 'Genie', genie)],
     ['/cloud/', frame('/cloud/', 'Cloud', cloud)], ['/mykes/', frame('/mykes/', 'Mykes', coming('Mykes'))],
+    ['/privacy/', frame('/privacy/', 'Privacy & AI', privacy, 'How Automagik handles cookies, private chats, AI transparency (EU AI Act Art. 50), verified benchmark voting, and your GDPR and LGPD rights.')],
   ])
 }
 export function rootFiles() {
@@ -490,6 +506,10 @@ ${arcaSitemap}
 - [Automagik Arca, the page](https://automagik.si/arca/)
 - [Automagik Arca, for an assistant](https://automagik.si/arca/llms.txt)
 - [Mykes](https://automagik.si/mykes/): coming soon.
+
+## Privacy
+
+- [Privacy & AI](https://automagik.si/privacy/): cookies, private chats, AI transparency (EU AI Act Art. 50), and GDPR/LGPD rights.
 
 ## Crawling
 

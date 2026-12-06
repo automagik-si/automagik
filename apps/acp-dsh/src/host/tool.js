@@ -188,7 +188,7 @@ async function imageResult(host, live, tool, exec) {
   }
 }
 
-// `run`: also wake on a question stored for any other call of that run (native-tools mode).
+// `run`: also wake on a question stored for any other call of that run (nestedQuestion).
 const changed = (tool, signal, run) => new Promise((resolve) => {
   const done = () => {
     tool.listeners.delete(done)
@@ -206,10 +206,15 @@ const changed = (tool, signal, run) => new Promise((resolve) => {
 // (Claude Code's Agent tool waits for its child, the child waits for the answer): its question
 // is asked here, through DSH's approval, naming that call, so it is never left unanswered and
 // a refusal reaches the agent before the call runs. Its own card follows, already answered.
+// Any other agent can do the same with a call it first names in its question (Hermes asks for
+// `edit-approval-N` while its edit runs): a call with no card of its own yet is asked here too,
+// or its question and this card wait on each other. A call that has its card keeps it.
 const nestedQuestion = (live, tool) => {
-  if (live?.native !== true) return undefined
+  if (live?.run === undefined) return undefined
+  const carded = live.native === true ? undefined : new Set(live.toolIds?.values() ?? [])
   for (const other of live.run.tools.values()) {
     if (other === tool || other.retired === true || other.mirrored === true || other.unanswerable === true) continue
+    if (carded?.has(other.id)) continue
     if (other.permission !== undefined && other.permission.asked !== true) return other
   }
   return undefined
@@ -276,6 +281,12 @@ export function mirrorTool(host) {
       const observation = exec.reviewGuardUnheld
       const marked = typeof observation?.reason === 'string'
       const dispatchNested = marked || dispatched !== undefined
+      // A nested card run for one question (runNested): its execution also ends when the agent
+      // takes that question back, while the turn goes on.
+      const nestedRun = host.nestedRunOf?.(callId)
+      if (nestedRun !== undefined) nestedRun.entered = true
+      const questionOnly = () => nestedRun !== undefined && exec.signal?.aborted === true && nestedRun.turn?.aborted !== true
+      let withdrawn = false
       const ownsTool = () => typeof sessionId === 'string' && sessionId !== '' && session.id === sessionId
         && exec.agent === agent && agent.session === session && exec.callId === callId
         && host.runOf(sessionId) === live && tool !== undefined && live.run === run
@@ -373,6 +384,13 @@ export function mirrorTool(host) {
       try {
         try {
           for (;;) {
+            if (questionOnly()) {
+              // Only the question it was run for is answered (it is already, as the agent took it
+              // back); a newer question for the call is left to be asked, and the run goes on.
+              nestedRun.question.answer({ outcome: { outcome: 'cancelled' } })
+              withdrawn = true
+              break
+            }
             if (dispatched && !dispatchCurrent()) {
               rejectDispatched()
               break
@@ -409,10 +427,18 @@ export function mirrorTool(host) {
               if (captured.decide()) continue
               let outcome
               try {
-                outcome = await ask(host, live, tool, exec, permission)
+                // A nested card's dialog also closes when the agent takes the question back.
+                const signal = nestedRun === undefined || permission.signal === undefined || exec.signal === undefined
+                  ? exec.signal : AbortSignal.any([exec.signal, permission.signal])
+                outcome = await ask(host, live, tool, exec, permission, { signal })
               } catch (error) {
                 if (!dispatched) throw error
                 outcome = 'rejected'
+              }
+              // The agent took this question back during its dialog: cancelled, never a no.
+              if (nestedRun !== undefined && permission.signal?.aborted === true && exec.signal?.aborted !== true) {
+                permission.answer({ outcome: { outcome: 'cancelled' } })
+                continue
               }
               const decision = dispatched && (outcome === 'unavailable' || !matchesQuestion(permission)) ? 'rejected' : outcome
               if (live.policyManaged === true && decision === 'allowed-once') captured.answer(decision)
@@ -439,18 +465,22 @@ export function mirrorTool(host) {
               }
               if (auto && typeof host.runNested === 'function' && await host.runNested(live, nested, exec)) continue
               question.asked = true
-              const outcome = await ask(host, live, nested, exec, question, { review: false })
+              // The agent can take its question back (a cancelled request, a closed connection):
+              // its dialog closes with it, answered cancelled, never as the person's no.
+              const signal = question.signal === undefined || exec.signal === undefined
+                ? exec.signal ?? question.signal : AbortSignal.any([exec.signal, question.signal])
+              const outcome = await ask(host, live, nested, exec, question, { review: false, signal })
               if (live.policyManaged === true && outcome === 'allowed-once') captured.answer(outcome)
               else question.answer(optionFor(outcome, question.options))
               continue
             }
-            await changed(tool, exec.signal, live.native === true ? live.run : undefined)
+            await changed(tool, exec.signal, live.run)
           }
         } finally {
           // The card's body is done asking, however it left: a question that comes for the call
           // now has nobody to ask it, and the agent's run answers it as cancelled (acp.js
           // onPermission). One still stored when the body failed is withdrawn the same way.
-          if (!dispatched || dispatchCurrent()) {
+          if (!withdrawn && (!dispatched || dispatchCurrent())) {
             tool.mirrored = true
             tool.permission?.answer({ outcome: { outcome: 'cancelled' } })
           }
@@ -614,8 +644,9 @@ function reviewHolds(host, live, tool, exec, permission, record) {
 }
 
 // `review: false` (a nested call's question, asked from another call's card): the Auto review
-// record of this execution belongs to that card's own call and is left for it.
-async function ask(host, live, tool, exec, permission, { review = true } = {}) {
+// record of this execution belongs to that card's own call and is left for it. `signal` ends
+// the dialog besides the card's own (a nested question the agent withdrew).
+async function ask(host, live, tool, exec, permission, { review = true, signal = exec.signal } = {}) {
   const record = review ? reviewed.get(exec) : undefined
   if (review) reviewed.delete(exec)
   tool.confinedReason = undefined
@@ -662,7 +693,7 @@ async function ask(host, live, tool, exec, permission, { review = true } = {}) {
   }
   try {
     const callId = review ? exec.callId : `${exec.callId}:child:${tool.id}`
-    const outcome = await approval.request({ agent: exec.agent, toolName: TOOL_NAME, callId, reason, displayReason: { en: reason }, signal: exec.signal, ...(mirrorCall === undefined ? {} : { mirrorCall }) })
+    const outcome = await approval.request({ agent: exec.agent, toolName: TOOL_NAME, callId, reason, displayReason: { en: reason }, signal, ...(mirrorCall === undefined ? {} : { mirrorCall }) })
     // Auto's judge refused it (bots-dsh auto-judge.js sets `mirrorCall.judged`): the call's result says so (section 4).
     tool.refusedReason = outcome === 'rejected' && typeof mirrorCall?.refused?.reason === 'string' ? mirrorCall.refused.reason : undefined
     tool.judgeReason = outcome === 'rejected' && typeof mirrorCall?.judged?.reason === 'string' ? mirrorCall.judged.reason : undefined
