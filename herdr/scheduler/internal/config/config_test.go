@@ -43,12 +43,25 @@ automations:
 		t.Fatal(err)
 	}
 	a := cfg.Automations[0]
-	if a.Workspace != WorkspaceWorktree || a.Agent != "claude" || a.TimeoutMinutes != 60 || a.CloseWorkspace != CloseNever {
+	if a.Workspace != WorkspaceWorktree || a.Agent != "claude" || a.TimeoutMinutes != 60 || a.CloseWorkspace != CloseOnSuccess {
 		t.Fatalf("defaults not applied: %+v", a)
 	}
 	home, _ := os.UserHomeDir()
 	if a.Repo != filepath.Join(home, "Projects/foo") {
 		t.Fatalf("home not expanded: %s", a.Repo)
+	}
+}
+
+func TestWorkflowKeepsItsCloseWorkspaceDefault(t *testing.T) {
+	withConfig(t, `automations:
+  - {name: digest, cron: "@daily", repo: /x, workflow: summarize}
+`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := cfg.Find("digest"); a == nil || a.CloseWorkspace != CloseNever {
+		t.Fatalf("workflow should default to never: %+v", a)
 	}
 }
 
@@ -629,7 +642,7 @@ func TestCommandEntriesThatDoNotLoad(t *testing.T) {
 	}
 }
 
-// close_workspace: never is the default spelled out; it asks for nothing.
+// A command can spell out close_workspace: never since it opens no workspace.
 func TestACommandMaySpellOutCloseWorkspaceNever(t *testing.T) {
 	withConfig(t, "automations:\n  - name: c\n    cron: \"@daily\"\n    close_workspace: never\n    command:\n      argv: [/bin/true]\n")
 	cfg, err := Load()

@@ -39,14 +39,14 @@ const (
 )
 
 // CloseWorkspace says whether a run closes its workspace once it is done
-// (ADR 0012). The open workspace is otherwise the sign nobody read the run.
+// (ADRs 0012 and 0016).
 // Existing mode asks for the tab this run opened, after checking that the tab
 // is not the space's last one at that moment. A person closing the other tabs
 // in between can still leave it last.
 type CloseWorkspace string
 
 const (
-	CloseNever     CloseWorkspace = "never"      // leave it for a person (ADR 0001)
+	CloseNever     CloseWorkspace = "never"      // leave it for a person to read
 	CloseOnSuccess CloseWorkspace = "on-success" // close it once the run is done
 )
 
@@ -260,7 +260,10 @@ func (a *Automation) applyDefaults() {
 		a.Workspace = WorkspaceWorktree
 	}
 	if a.CloseWorkspace == "" {
-		a.CloseWorkspace = CloseNever
+		a.CloseWorkspace = CloseOnSuccess
+		if a.Workflow != "" {
+			a.CloseWorkspace = CloseNever
+		}
 	}
 	if a.Agent == "" {
 		a.Agent = "claude"

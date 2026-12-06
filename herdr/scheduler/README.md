@@ -268,7 +268,7 @@ automations:
     timeout_minutes: 60           # optional bound on the run
     catch_up_minutes: 120         # how late a sleep-delayed run may still start; -1 never
     blocked_grace_minutes: 2      # fail at once on a dialog after this long; -1 waits the timeout
-    close_workspace: on-success   # optional: close a done run's workspace (existing: its own tab)
+    close_workspace: on-success   # agent default. Use never to leave a successful run open for review
     disabled: true                # optional: keep it, don't schedule it
 ```
 
@@ -367,9 +367,10 @@ automations:
 
 Point several automations at the same `workspace_id` to collect their runs in one
 space. Each run opens a fresh tab labeled with its automation name and timestamp,
-uses `repo` as its working directory, and leaves your focus unchanged. Earlier tabs
-remain open for review; each run gets a distinct agent name. With
-`close_workspace: on-success` a successful run asks to close only the tab it opened.
+uses `repo` as its working directory, leaves your focus unchanged, and gets a
+distinct agent name. After recording `done`, an agent run asks to close only the
+tab it opened by default. Set `close_workspace: never` to leave that tab open for
+review when the run finishes.
 Closes in one scheduler process serialize per workspace and re-read its tabs under
 the lock immediately before acting: it leaves the last tab it can see. It also
 refuses when the list cannot be read or when the tab is no longer listed. A
@@ -451,10 +452,12 @@ occurrence provisions a terminal, it reconciles any earlier live run of the same
 automation and records what happened. If that removal fails, the next
 occurrence can retry it ([ADR 0015](docs/adr/0015-retire-run-terminals-after-failure.md)).
 
-A successful run keeps its terminal by default. `close_workspace: on-success`
-closes the workspace after recording `done`, or only the tab that the run
-opened when using `workspace: existing`. A successful run whose agent stays
-live can keep its terminal until the next occurrence.
+A successful agent run defaults to `close_workspace: on-success`. After recording
+`done`, the scheduler closes the run's workspace, or only the tab the run opened
+when using `workspace: existing`. Set `close_workspace: never` to leave it open
+for review when the run finishes. The next occurrence can still reconcile an
+earlier live terminal. Workflow delegations default to `never` and can opt into
+`on-success`. [ADR 0016](docs/adr/0016-close-successful-agent-runs-by-default.md)
 
 **What happens to the worktrees?** They stay on disk for review and manual
 `cleanup`, including worktrees from a failed run whose terminal was removed.

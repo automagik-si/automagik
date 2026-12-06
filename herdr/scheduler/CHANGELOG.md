@@ -2,6 +2,13 @@
 
 What changed for someone using the plugin. Dates are release dates.
 
+## Unreleased
+
+- Successful agent runs now default to `close_workspace: on-success`. The
+  scheduler records `done` before closing the run's workspace or the tab it
+  opened in an existing workspace. Set `close_workspace: never` to leave a run
+  open for review when it finishes. [ADR 0016](docs/adr/0016-close-successful-agent-runs-by-default.md)
+
 ## v0.12.1-am.4 — 2026-11-28
 
 - Failed, timed-out and blocked runs save their reason and terminal output in
