@@ -475,7 +475,9 @@ test('SSE MCP streams 20s progress keepalives, GET list_changed, and notificatio
   assert.equal(record2.inflightMcp.size, 0)
 })
 
-for (const provider of ['acp-claude', 'acp-codex', 'acp-antigravity', 'acp-hermes', 'acp-omp']) {
+// acp-hermes is not here: its tool_call shares no identifier with its bridge request, so its card
+// is never left out and waits for the call; its bridge calls take the bridge's own path (below).
+for (const provider of ['acp-claude', 'acp-codex', 'acp-antigravity', 'acp-omp']) {
   test(`in-band SSE MCP + finish(tool-calls) runs bridged DSH tools on ${provider}`, async t => {
     const h = createPhase1Host(t, { provider })
     const chunks = await h.runTurn('bridge bash')
@@ -488,6 +490,17 @@ for (const provider of ['acp-claude', 'acp-codex', 'acp-antigravity', 'acp-herme
     assert.equal(h.session.snapshotEvents().some(e => e.data?.source?.synthetic !== undefined || e.data?.message?.source?.synthetic !== undefined), false)
   })
 }
+
+test('acp-hermes takes no in-band step call: its bridged DSH tool runs once on the bridge\'s own path', async t => {
+  const h = createPhase1Host(t, { provider: 'acp-hermes' })
+  assert.equal(h.adapter.live.get(h.session.id)?.bridge?.onCall, undefined)
+  const chunks = await h.runTurn('bridge bash')
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  assert.match(textIn(chunks), /The bridge said: ran bash/)
+  assert.deepEqual(h.executed, ['bash'])
+  assert.equal(chunks.some(c => c.type === 'block-end' && c.block.type === 'tool-call' && c.block.name === 'bash'), false)
+  assert.equal(h.adapter.live.get(h.session.id)?.bridge?.onCall, undefined)
+})
 
 test('8 ms call batching coalesces parallel SSE MCP calls and wraps via PTC run_code when declared', async t => {
   assert.equal(CALL_BATCH_WINDOW_MS, 8)
