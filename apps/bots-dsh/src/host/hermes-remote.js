@@ -801,19 +801,21 @@ export function install(rt, { transport = options => new HermesTransport(options
       if (connectionKey(next) !== connectionKey(record())) throw fail('Disconnect the paired Bot before changing its Hermes connection or profile.', 'pairing')
       next.pairedBotId = record().pairedBotId
     }
+    const attached = entry.lease.connection.attached === true
+    const name = entry.reuseReference ?? (entry.lease.connection.secret ? (attached ? ATTACH_CREDENTIAL_REF : `HERMES_REMOTE_${randomUUID().replaceAll('-', '').toUpperCase()}`) : undefined)
+    const writesSecret = Boolean(name && !entry.reuseReference)
+    const attachment = writesSecret ? rt.requireVault() : undefined
     requireReplaceable()
     const models = await probe(entry.lease, profile, signal, startup.until)
     entry.checkSource?.()
     if (tested !== entry || disposed || signal?.aborted || entry.expires <= now()) throw fail('This connection waited too long or was cancelled. Connect again.', 'expired')
     const old = record(), oldSessions = state.hermesSessions
     const changed = connectionKey(next) !== connectionKey(old)
+    if (writesSecret) rt.requireVault(attachment)
     entry.lease.held = false
     await entry.lease.close()
     if (tested !== entry || disposed || signal?.aborted) throw fail('Connection setup was cancelled.')
     entry.checkSource?.()
-    const attached = entry.lease.connection.attached === true
-    const name = entry.reuseReference ?? (entry.lease.connection.secret ? (attached ? ATTACH_CREDENTIAL_REF : `HERMES_REMOTE_${randomUUID().replaceAll('-', '').toUpperCase()}`) : undefined)
-    const writesSecret = Boolean(name && !entry.reuseReference)
     let installed, installedSessions, saveGeneration
     try {
       if (tested !== entry || disposed || signal?.aborted) throw fail('Connection setup was cancelled.')
@@ -857,7 +859,7 @@ export function install(rt, { transport = options => new HermesTransport(options
     publish()
     return view()
   }
-  async function configure(body, signal) {
+  async function configure(body, credential, signal) {
     await rt.load(); await rt.loadSecrets()
     if (record().pairedBotId) throw fail('Disconnect the paired Bot before replacing its Hermes configuration.', 'pairing')
     if (signal?.aborted) throw fail('Connection setup was cancelled or timed out.', 'timeout')
@@ -869,9 +871,9 @@ export function install(rt, { transport = options => new HermesTransport(options
     const next = { enabled: body.enabled, address, profile, credentialRef: CREDENTIAL_REF }
     requireReplaceable()
     const changed = connectionKey(next) !== connectionKey(record())
-    const credential = body.credential !== undefined && body.credential !== '' ? body.credential : undefined
     if (body.enabled && !credential && !rt.secretValue(CREDENTIAL_REF)) throw refusal('Save a credential before turning Remote Hermes on.')
     if (signal?.aborted) throw fail('Connection setup was cancelled or timed out.', 'timeout')
+    if (credential !== undefined) rt.requireVault()
     await cancelTests()
     disconnecting = true; generation++
     try {
@@ -1006,9 +1008,12 @@ export function install(rt, { transport = options => new HermesTransport(options
       return action(startup => testDraft(draft, startup.signal, startup), signal, { test: true, requestId: draft?.requestId })
     },
     save: (body, signal) => action(startup => saveTest(body, startup.signal, startup), signal, { test: true, testId: body?.testId, requestId: tested?.id === body?.testId ? tested.requestId : undefined }),
-    configure: (body, signal) => {
+    configure: async (body, signal) => {
+      const credential = body.credential === '' ? undefined : body.credential
+      // Interrupting a test takes effect before the queued configuration can run.
+      if (credential !== undefined) rt.requireVault()
       interruptTests()
-      return action(startup => configure(body, startup.signal), signal, {}, deadlines.control)
+      return action(startup => configure(body, credential, startup.signal), signal, {}, deadlines.control)
     },
     discover: signal => action(startup => discover(startup.signal, startup), signal),
     connect: (body, signal) => action(startup => connect(body, startup.signal, startup), signal),
