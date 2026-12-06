@@ -85,8 +85,11 @@
   "commons_datasets": {
     "status": "None yet",
     "user_datasets_published": 0,
-    "operational_seed_traces_count": 4,
-    "operational_seed_traces_path": "tools/finops/seed_traces_2026_12_05.jsonl",
+    "operational_seed_traces_count": 8,
+    "operational_seed_traces_paths": [
+      "tools/finops/seed_traces_2026_12_05.jsonl",
+      "tools/finops/seed_traces_2026_12_06.jsonl"
+    ],
     "zero_user_data_in_operational_traces": true,
     "note": "No user-submitted Commons datasets have been published yet; only sanitized operational FinOps telemetry traces exist."
   },
@@ -117,9 +120,9 @@
     },
     "realism_mark_v2_engine_ranking": {
       "receipt_path": "intelligence-score/ENGINE-QUALITY-RANKING.md",
-      "full_5_of_5_runs_ranked": 1,
+      "full_5_of_5_runs_ranked": 4,
       "top_ranked_recipe": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-swarm-6x131k-pipedmtp",
-      "top_ranked_score": 4587.0,
+      "top_ranked_score": 4586.0,
       "top_ranked_opus_judge": 30.4
     },
     "live_eval_gate_post_fix": {

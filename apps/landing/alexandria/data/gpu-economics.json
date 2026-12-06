@@ -5,6 +5,7 @@
   "catalog_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/main/recipes.json",
   "methodology_note": "All throughput, TTFT, and GPU power values are directly measured receipts (200 ms nvidia-smi telemetry, temperature=1.0, reasoning_effort=high on coding workloads; Open Tokens = tokens produced by open-weight models during inference, never a tradable crypto token). Entries without a completed Realism-Bench v2.0 run set bench=null rather than fabricating scores.",
   "defaults": {
+    "reference_gpu": "rtx-5090-32gb",
     "kwh_rate_usd": 0.15,
     "power_overhead": 1.1,
     "horizon_months": 24,
@@ -17,6 +18,7 @@
   "gpus": {
     "rtx-4060-ti-16gb-x2": {
       "name": "2× NVIDIA GeForce RTX 4060 Ti 16GB",
+      "rig_class": "multi_gpu_enthusiast",
       "arch": "Ada SM89",
       "vram_gib_total": 32,
       "tdp_watts_total": 330,
@@ -30,6 +32,7 @@
     },
     "rtx-5070-ti-16gb-x2": {
       "name": "2× NVIDIA GeForce RTX 5070 Ti 16GB",
+      "rig_class": "multi_gpu_enthusiast",
       "arch": "Blackwell SM120",
       "vram_gib_total": 32,
       "tdp_watts_total": 560,
@@ -44,6 +47,8 @@
     },
     "rtx-5090-32gb": {
       "name": "1× NVIDIA GeForce RTX 5090 32GB",
+      "rig_class": "standard_single_gpu",
+      "is_reference_gpu": true,
       "arch": "Blackwell SM120",
       "vram_gib_total": 32,
       "tdp_watts_total": 575,
@@ -58,6 +63,7 @@
     },
     "rtx-4090-48gb": {
       "name": "1× NVIDIA GeForce RTX 4090 48GB (Modded VRAM)",
+      "rig_class": "modded_vram",
       "arch": "Ada SM89",
       "vram_gib_total": 48,
       "tdp_watts_total": 300,
@@ -72,6 +78,7 @@
     },
     "rtx-pro-5000-48gb": {
       "name": "1× NVIDIA RTX PRO 5000 Blackwell 48GB",
+      "rig_class": "standard_single_gpu",
       "arch": "Blackwell SM120",
       "vram_gib_total": 48,
       "tdp_watts_total": 300,
@@ -86,6 +93,7 @@
     },
     "rtx-pro-6000-maxq-96gb": {
       "name": "1× NVIDIA RTX PRO 6000 Blackwell Max-Q 96GB",
+      "rig_class": "standard_single_gpu",
       "arch": "Blackwell SM120",
       "vram_gib_total": 96,
       "tdp_watts_total": 280,
@@ -101,6 +109,7 @@
     },
     "cmp-170hx-64gb": {
       "name": "1× NVIDIA CMP 170HX 64GB HBM2e (GA100 Mining)",
+      "rig_class": "datacenter_mining",
       "arch": "Ampere SM80",
       "vram_gib_total": 64,
       "tdp_watts_total": 250,

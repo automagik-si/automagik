@@ -29,14 +29,23 @@ home page and in the menus opens `/arca/`.
 
 ## Alexandria
 
-`/alexandria/` is the eighth page, a standalone static showcase for Alex model cards and
-measured GPU economics. It uses Alexandria's light botanical tokens from
-`automagik-si/alexandria/web/brand/tokens.json` with its own header and footer.
-`alexandria.js` loads the local snapshots in `alexandria/data/` for the cards and calculator.
-The page also serves a bundled `alexandria/open.json` transparency feed. The optional
-**Refresh from GitHub** button loads catalogs and recipe text from Alexandria's `main` branch
-for the current visit. `alexandria.test.mjs` checks the snapshots and calculator, and
-`verify-alexandria.mjs` checks the page in Chrome through `verify-browser.mjs`.
+Alexandria has five static pages, with shared navigation, a footer, and light botanical
+tokens from `automagik-si/alexandria/web/brand/tokens.json`.
+
+| Route | What it covers |
+| --- | --- |
+| `/alexandria/` | Overview and current highlights from the bundled feeds |
+| `/alexandria/models/` | 25 model cards with tier filters, search, pricing, and receipts |
+| `/alexandria/benchmarks/` | Unfold Bench, Realism Mark v2.0, Artificial Analysis, and the hardware gate |
+| `/alexandria/calculator/` | RTX 5090 rent, buy, and payback estimates, with local Worthit import and an opt-in for specialty rigs |
+| `/alexandria/open/` | Fair Economics and Charter commitments, with raw feeds including `/alexandria/open.json` |
+
+Edit the page templates in `scripts/alexandria-pages.mjs` and regenerate them with
+`scripts/build-pages.mjs`. Each page loads the bundled feeds it uses. On Models and
+Alex-Bench, **Refresh from GitHub** loads validated model cards or benchmark data from
+Alexandria's `main` branch for the current visit. `alexandria.test.mjs` checks the pages,
+snapshots, and calculator, while `verify-alexandria.mjs` checks all five pages in Chrome
+at desktop and phone sizes through `verify-browser.mjs`.
 
 ## Navigation
 
@@ -282,7 +291,7 @@ node apps/landing/scripts/build-art.mjs --check   # committed crops re-derive fr
 node apps/landing/scripts/build-pages.mjs
 node scripts/brand-bundle.mjs              # after a change to styles.css
 bun install --frozen-lockfile --ignore-scripts
-node --test apps/landing/landing.test.mjs apps/landing/waitlist.test.mjs
+node --test apps/landing/landing.test.mjs apps/landing/waitlist.test.mjs apps/landing/alexandria.test.mjs
 LANDING_CHROME=/path/to/chrome node apps/landing/verify-browser.mjs
 node herdr/scripts/privacy-check.mjs
 ```

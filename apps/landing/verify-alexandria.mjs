@@ -2,13 +2,229 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-export async function verifyAlexandria(browser, origin, evidence) {
-  const feed = await fetch(`${origin}/alexandria/open.json`, { redirect: 'error' })
-  assert.equal(feed.status, 200)
-  assert.match(feed.headers.get('content-type') ?? '', /^application\/json\b/)
-  assert.equal((await feed.json()).initiative, 'Alexandria')
-  console.log('PASS Alexandria open.json: HTTP 200, application/json, initiative Alexandria')
+const routes = [
+  ['Overview', '/alexandria/', 'Alexandria', 'home'],
+  ['Models', '/alexandria/models/', 'Model Cards', 'models'],
+  ['Alex-Bench', '/alexandria/benchmarks/', 'Alex-Bench', 'benchmarks'],
+  ['Calculator', '/alexandria/calculator/', 'GPU Rent-vs-Buy Calculator', 'calculator'],
+  ['Open Books', '/alexandria/open/', 'Open Books', 'open'],
+]
 
+const hasText = (page, text) => page.getByText(text, { exact: true }).waitFor()
+const text = (page, selector) => page.locator(selector).innerText()
+const localData = async file => JSON.parse(await readFile(new URL(`./alexandria/data/${file}`, import.meta.url), 'utf8'))
+const refreshURL = 'https://raw.githubusercontent.com/automagik-si/alexandria/main/**'
+
+async function verifyHome(page) {
+  await hasText(page, '4 live verified')
+  const highlights = await text(page, '#highlights')
+  assert.match(highlights, /25 \(23 open access, 2 verified accounts\)/)
+  assert.match(highlights, /373\.5 tok\/s solo · \$2,200 · \$0\.567\/hr/)
+  assert.match(highlights, /3 independent benchmarks/)
+  assert.match(highlights, /15% fair margin[\s\S]*10% reserve \+ 5% Commons · 0 crypto tokens/)
+  assert.deepEqual((await page.locator('#verified-preview li').allTextContents()).sort(),
+    ['alex', 'alex-cx', 'alex-fast', 'alex-free'])
+  assert.match(await text(page, '#benchmark-preview'), /^4,586\.0/)
+  assert.equal(await page.locator('.model-card, #calculator-content').count(), 0)
+  await page.keyboard.press('Tab')
+  assert.equal(await page.locator(':focus').textContent(), 'Skip to content')
+  assert.equal(await page.locator(':focus').evaluate(element => getComputedStyle(element).outlineStyle), 'solid')
+}
+
+async function verifyModels(page, context, desktop) {
+  await hasText(page, '25 of 25 models')
+  const card = id => page.locator(`[data-model="${id}"]`)
+  const visible = page.locator('.model-card:visible')
+  assert.equal(await visible.count(), 25)
+  assert.equal(await text(page, '#model-count'), '25 (23 open access, 2 verified accounts)')
+  assert.equal(await page.locator('.model-card .badge.live').count(), 4)
+  assert.equal(await card('alex').locator('.badge.live').textContent(), 'Live verified')
+  assert.equal(await card('alex').locator('.receipt-strip.live > p').textContent(), 'Live verified receipt (PASS):')
+  assert.equal(await card('alex-eco').locator('.receipt-strip.warning > p').textContent(), 'Baseline receipt (REJECT — tuning):')
+  assert.equal(await card('alex-eco').locator('.badge.live').count(), 0)
+  assert.equal(await card('alex-swarm').getByText('Live deployed', { exact: true }).count(), 1)
+  for (const id of ['alex-stt', 'alex-guard']) {
+    assert.equal(await card(id).locator('.fair-economics .badge').textContent(), 'Estimated')
+  }
+  assert.match(await card('alex-stt').locator('.metrics').innerText(), /Audio rate[\s\S]+Wh\/hr/)
+  assert.equal(await card('alex-guard').getByText('Input only', { exact: true }).count(), 1)
+  assert.equal(await card('alex-free').getByText('$0.00', { exact: true }).count(), 2)
+
+  await page.getByRole('button', { name: 'Domain Specialists' }).click()
+  const specialists = await visible.count()
+  assert.ok(specialists > 1 && specialists < 25)
+  const search = page.getByRole('searchbox')
+  await search.fill('gigaam-multilingual')
+  assert.deepEqual(await visible.evaluateAll(cards => cards.map(card => card.dataset.model)), ['alex-stt'])
+  await search.fill('zz-no-matches')
+  await page.getByText('No models match this search.', { exact: false }).waitFor()
+  await search.fill('')
+  await page.getByRole('button', { name: 'All models' }).click()
+  assert.equal(await visible.count(), 25)
+
+  if (!desktop) return
+  const originalVersion = await text(page, '#price-version')
+  let refreshRequests = 0
+  const mockedModels = async route => {
+    assert.equal(new URL(route.request().url()).pathname.endsWith('/web/model-cards/model-cards.json'), true)
+    const data = await localData('model-cards.json')
+    data.price_version = 'browser-test-refresh'
+    for (const id of ['alex-eco', 'alex-swarm']) data.cards.find(card => card.model_id === id).stage = 'live_verified'
+    if (++refreshRequests === 1) data.cards[0].links.catalog_json = 'javascript:alert(1)'
+    await route.fulfill({ json: data })
+  }
+  await context.route(refreshURL, mockedModels)
+  try {
+    const refresh = page.getByRole('button', { name: 'Refresh from GitHub' })
+    await refresh.click()
+    await page.getByText('GitHub refresh unavailable.', { exact: false }).waitFor()
+    assert.equal(await text(page, '#price-version'), originalVersion)
+    assert.equal(await visible.count(), 25)
+
+    await page.getByRole('button', { name: 'Domain Specialists' }).click()
+    await search.fill('gigaam-multilingual')
+    await page.locator('#tiers').evaluate(element => {
+      element.replaceChildren = () => {
+        delete element.replaceChildren
+        throw new Error('Simulated catalog render failure')
+      }
+    })
+    await refresh.click()
+    await page.getByText('GitHub refresh unavailable.', { exact: false }).waitFor()
+    assert.equal(await text(page, '#price-version'), originalVersion)
+    assert.equal(await search.inputValue(), 'gigaam-multilingual')
+    assert.equal(await page.getByRole('button', { name: 'Domain Specialists' }).getAttribute('aria-pressed'), 'true')
+    assert.deepEqual(await visible.evaluateAll(cards => cards.map(card => card.dataset.model)), ['alex-stt'])
+    assert.equal(refreshRequests, 2)
+
+    await refresh.click()
+    await page.getByText('GitHub catalogs', { exact: false }).waitFor()
+    assert.equal(await text(page, '#price-version'), 'browser-test-refresh')
+    assert.equal(refreshRequests, 3)
+    await search.fill('')
+    await page.getByRole('button', { name: 'All models' }).click()
+    assert.equal(await card('alex-eco').getByText('Live tuning', { exact: true }).count(), 1)
+    assert.equal(await card('alex-swarm').locator('.badge.live').count(), 0)
+    assert.equal(await card('alex-swarm').getByText('Live receipt pending', { exact: true }).count(), 1)
+    assert.equal(await visible.count(), 25)
+  } finally {
+    await context.unroute(refreshURL, mockedModels)
+  }
+}
+
+async function verifyBenchmarks(page, context, desktop) {
+  await page.getByText('4 ranked runs completed all 5 scenes.', { exact: false }).waitFor()
+  assert.deepEqual(await page.locator('.benchmark-grid h2').allTextContents(),
+    ['Unfold Bench', 'Realism Mark v2.0', 'Artificial Analysis'])
+  await hasText(page, 'Integrating — Alexandria submissions pending')
+  await hasText(page, 'Live Measured Receipts')
+  await hasText(page, 'External Reference (As-Is) — Submissions pending')
+  await hasText(page, '4,586.0')
+  const ranked = page.locator('#ranking-rows tr')
+  assert.equal(await ranked.count(), 4)
+  assert.match(await ranked.first().innerText(), /5\/5 scenes passed[\s\S]*292\.9[\s\S]*237\.09[\s\S]*19\.34/)
+  const reference = ranked.filter({ hasText: '1× NVIDIA GeForce RTX 5090 32GB' })
+  assert.deepEqual((await reference.locator('td').allTextContents()).slice(-3), ['—', '—', '—'])
+  const gate = page.locator('#speed-rows tr')
+  assert.equal(await gate.count(), 6)
+  assert.deepEqual(await gate.filter({ has: page.getByText('PASS', { exact: true }) }).locator('th').allTextContents(),
+    ['alex', 'alex-free', 'alex-fast', 'alex-cx'])
+  assert.deepEqual(await gate.filter({ has: page.getByText('REJECT — tuning', { exact: true }) }).locator('th').allTextContents(),
+    ['alex-eco', 'alex-voice'])
+  assert.match(await gate.first().innerText(), /421\.37 tok\/s[\s\S]*823\.68 ms/)
+
+  if (!desktop) return
+  const requested = []
+  const mockBenchmarks = async route => {
+    const file = new URL(route.request().url()).pathname.split('/').pop()
+    requested.push(file)
+    const data = await localData(file)
+    if (file === 'engine-quality-ranking.json') data.ranked_full_runs[0].score = 4587
+    await route.fulfill({ json: data })
+  }
+  await context.route(refreshURL, mockBenchmarks)
+  try {
+    await page.getByRole('button', { name: 'Refresh from GitHub' }).click()
+    await page.getByText('GitHub catalogs', { exact: false }).waitFor()
+    await hasText(page, '4,587.0')
+    assert.deepEqual(requested.sort(), ['engine-quality-ranking.json', 'model-cards.json'])
+    assert.equal(await gate.count(), 6)
+  } finally {
+    await context.unroute(refreshURL, mockBenchmarks)
+  }
+}
+
+async function verifyCalculator(page, context, desktop) {
+  await hasText(page, 'START BY RENTING')
+  const verdict = page.locator('#verdict')
+  assert.equal(await verdict.locator('h2').textContent(), 'Rent 1× NVIDIA GeForce RTX 5090 32GB')
+  assert.doesNotMatch(await verdict.innerText(), /4060 Ti/)
+  assert.match(await text(page, '.spotlight'), /32 GB VRAM[\s\S]*\$2,200[\s\S]*\$0\.567\/hr[\s\S]*373\.5 tok\/s with Strata[\s\S]*189\.2 tok\/s with SGLang NVFP4/)
+  const configurations = () => page.locator('#gpu-rows tr[data-gpu]').evaluateAll(rows =>
+    [...new Set(rows.map(row => row.dataset.gpu))].sort())
+  const standard = ['rtx-5090-32gb', 'rtx-pro-5000-48gb', 'rtx-pro-6000-maxq-96gb']
+  assert.deepEqual(await configurations(), standard)
+  const niche = page.getByLabel('Include multi-GPU, modded & mining rigs')
+  assert.equal(await niche.isChecked(), false)
+  await niche.check()
+  assert.deepEqual(await configurations(),
+    [...standard, 'rtx-4060-ti-16gb-x2', 'rtx-5070-ti-16gb-x2', 'rtx-4090-48gb', 'cmp-170hx-64gb'].sort())
+  assert.match(await verdict.locator('h2').textContent(), /4060 Ti/)
+  await page.getByRole('button', { name: 'Solo', exact: true }).click()
+  await hasText(page, 'START BY RENTING')
+  await page.getByLabel('24/7 always-on').check()
+  await hasText(page, 'KEEP CLOUD API')
+  await page.getByLabel('On-demand / sleep').check()
+  const incompatible = page.locator('#gpu-rows tr[data-fit="no"]')
+  assert.ok(await incompatible.count() > 0)
+  await page.getByLabel('Show incompatible GPUs').uncheck()
+  assert.equal(await incompatible.count(), 0)
+  await page.getByLabel('Show incompatible GPUs').check()
+  await niche.uncheck()
+  assert.deepEqual(await configurations(), standard)
+  await page.getByRole('button', { name: 'Team', exact: true }).click()
+  await hasText(page, 'BUY HARDWARE')
+  assert.match(await verdict.innerText(), /\$1,135\.68/)
+
+  await page.getByText('Import a Worthit workload').click()
+  await page.getByLabel('Worthit JSON').fill('{invalid')
+  await page.getByRole('button', { name: 'Apply workload' }).click()
+  await page.getByText('Invalid JSON.', { exact: false }).waitFor()
+  await page.getByLabel('Worthit JSON').fill(JSON.stringify({
+    schema_version: '1.1', source: 'worthit', period_days: 30, subscription_usd: null,
+    list_equivalent_usd: 20, proof: 'floor', tokens: { output_total: 100000 },
+    workload: { active_hours: 40, p95_sessions_per_hour: 1, max_context_tokens: 32000 },
+  }))
+  await page.getByRole('button', { name: 'Apply workload' }).click()
+  await hasText(page, 'Worthit workload applied.')
+  await hasText(page, 'KEEP CLOUD API')
+  await hasText(page, 'Workload floor')
+  await hasText(page, 'API list-equivalent')
+  assert.match(await verdict.innerText(), /\$16\.22/)
+
+  if (!desktop) return
+  const firstRecipe = page.getByRole('button', { name: 'Copy self-host recipe' }).first()
+  const recipeId = await firstRecipe.getAttribute('value')
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin })
+  await firstRecipe.click()
+  await page.getByText('Copied self-host recipe', { exact: false }).waitFor()
+  assert.ok((await page.evaluate(() => navigator.clipboard.readText())).includes(recipeId))
+}
+
+async function verifyOpenBooks(page, origin) {
+  await hasText(page, 'Proposal (not yet active)')
+  assert.match(await text(page, '#open-economics'), /15%[\s\S]*10% infrastructure reserve, capped at 6 months[\s\S]*5% for Commons/)
+  assert.match(await text(page, '#open-economics'), /50% to users \/ 50% to the reserve[\s\S]*100%[\s\S]*15% default gross-up rate[\s\S]*10% of the uncached input price/)
+  assert.match(await text(page, '#open-ledger'), /0 verified tonnes retired[\s\S]*Zero Crypto Tokens[\s\S]*None yet[\s\S]*draft 0\.19[\s\S]*SHA-256 [a-f0-9]{64}/)
+  assert.equal(await page.getByRole('link', { name: 'Read draft 0.19' }).getAttribute('href'), 'https://weunfold.ai/manifesto.html')
+  const dataLink = page.getByRole('link', { name: 'Open transparency feed (open.json)' })
+  const response = await page.request.get(origin + await dataLink.getAttribute('href'))
+  assert.equal(response.status(), 200)
+  assert.match(response.headers()['content-type'] ?? '', /^application\/json\b/)
+  assert.equal((await response.json()).initiative, 'Alexandria')
+}
+
+export async function verifyAlexandria(browser, origin, evidence) {
   for (const [width, height] of [[1280, 900], [390, 844]]) {
     const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
     try {
@@ -19,156 +235,59 @@ export async function verifyAlexandria(browser, origin, evidence) {
         outside.push(url)
         return route.abort()
       })
-
       const page = await context.newPage()
       const consoleErrors = [], pageErrors = [], failedRequests = []
       page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()) })
       page.on('pageerror', error => pageErrors.push(error.message))
-      page.on('requestfailed', request => { if (request.url().startsWith(origin)) failedRequests.push(request.url()) })
-      page.on('response', response => { if (response.url().startsWith(origin) && !response.ok()) failedRequests.push(response.url()) })
-      await page.goto(origin + '/alexandria/', { waitUntil: 'load' })
-      await page.getByText('25 of 25 models').waitFor()
-      await page.getByText('START BY RENTING', { exact: true }).waitFor()
-      assert.equal(await page.locator('.model-card:visible').count(), 25)
-      const card = id => page.locator(`[data-model="${id}"]`)
-      assert.equal(await page.locator('#model-count').textContent(),
-        '25 (23 open access, 2 verified accounts)')
-      assert.equal(await card('alex').locator('.badge.live').textContent(), 'Live verified')
-      assert.equal(await card('alex').locator('.receipt-strip.live > p').textContent(),
-        'Live verified receipt (PASS):')
-      assert.equal(await card('alex-eco').locator('.receipt-strip.warning > p').textContent(),
-        'Baseline receipt (REJECT — tuning):')
-      assert.equal(await card('alex-eco').locator('.badge.live').count(), 0)
-      assert.equal(await card('alex-swarm').getByText('Live deployed', { exact: true }).count(), 1)
-      const estimated = '.fair-economics .badge'
-      for (const id of ['alex-stt', 'alex-guard']) {
-        assert.equal(await card(id).locator(estimated).textContent(), 'Estimated')
+      page.on('requestfailed', request => { if (new URL(request.url()).origin === origin) failedRequests.push(request.url()) })
+      page.on('response', response => { if (new URL(response.url()).origin === origin && !response.ok()) failedRequests.push(response.url()) })
+      const nav = page.getByRole('navigation', { name: 'Alexandria' })
+      const desktop = width === 1280
+      const verify = {
+        home: () => verifyHome(page),
+        models: () => verifyModels(page, context, desktop),
+        benchmarks: () => verifyBenchmarks(page, context, desktop),
+        calculator: () => verifyCalculator(page, context, desktop),
+        open: () => verifyOpenBooks(page, origin),
       }
-      const audioPrices = await card('alex-stt').locator('.metrics').innerText()
-      assert.match(audioPrices, /Audio rate[\s\S]+Wh\/hr/)
-      assert.equal(await card('alex-guard').getByText('Input only', { exact: true }).count(), 1)
-      assert.equal(await card('alex-free').getByText('$0.00', { exact: true }).count(), 2)
-      assert.equal(await page.locator('h1').count(), 1)
-      const checkOverflow = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0)
-      await checkOverflow()
-      await page.screenshot({ path: join(evidence, `alexandria-${width}.png`) })
-      await page.keyboard.press('Tab')
-      assert.equal(await page.locator(':focus').textContent(), 'Skip to content')
-      assert.equal(await page.locator(':focus').evaluate(element => getComputedStyle(element).outlineStyle), 'solid')
-      await page.locator('.site-header a[href="#model-cards"]').click()
-      await page.screenshot({ path: join(evidence, `alexandria-models-${width}.png`) })
-
-      await page.getByRole('button', { name: 'Domain Specialists' }).click()
-      const specialists = await page.locator('.model-card:visible').count()
-      assert.ok(specialists > 1 && specialists < 25)
-      const search = page.getByRole('searchbox')
-      await search.fill('gigaam-multilingual')
-      assert.deepEqual(await page.locator('.model-card:visible').evaluateAll(cards => cards.map(card => card.dataset.model)), ['alex-stt'])
-      await search.fill('zz-no-matches')
-      await page.getByText('No models match this search.', { exact: false }).waitFor()
-      await search.fill('')
-      await page.getByRole('button', { name: 'All models' }).click()
-      assert.equal(await page.locator('.model-card:visible').count(), 25)
-
-      await page.getByRole('button', { name: 'Team', exact: true }).click()
-      await page.getByText('BUY HARDWARE', { exact: true }).waitFor()
-      assert.match(await page.locator('#verdict').innerText(), /\$1,135\.68/)
-      await page.locator('#verdict').scrollIntoViewIfNeeded()
-      await page.screenshot({ path: join(evidence, `alexandria-calculator-${width}.png`) })
-      await page.getByRole('button', { name: 'Solo', exact: true }).click()
-      await page.getByText('START BY RENTING', { exact: true }).waitFor()
-      await page.getByLabel('24/7 always-on').check()
-      await page.getByText('KEEP CLOUD API', { exact: true }).waitFor()
-      await page.getByLabel('On-demand / sleep').check()
-      const incompatible = page.locator('#gpu-rows tr[data-fit="no"]')
-      assert.ok(await incompatible.count() > 0)
-      await page.getByLabel('Show incompatible GPUs').uncheck()
-      assert.equal(await incompatible.count(), 0)
-      await page.getByLabel('Show incompatible GPUs').check()
-
-      await page.getByText('Import a Worthit workload').click()
-      await page.getByLabel('Worthit JSON').fill('{invalid')
-      await page.getByRole('button', { name: 'Apply workload' }).click()
-      await page.getByText('Invalid JSON.', { exact: false }).waitFor()
-      await page.getByLabel('Worthit JSON').fill(JSON.stringify({
-        schema_version: '1.1', source: 'worthit', period_days: 30, subscription_usd: null,
-        list_equivalent_usd: 20, proof: 'floor', tokens: { output_total: 100000 },
-        workload: { active_hours: 40, p95_sessions_per_hour: 1, max_context_tokens: 32000 },
-      }))
-      await page.getByRole('button', { name: 'Apply workload' }).click()
-      await page.getByText('Worthit workload applied.').waitFor()
-      await page.getByText('KEEP CLOUD API', { exact: true }).waitFor()
-      await page.getByText('Workload floor', { exact: true }).waitFor()
-      await page.getByText('API list-equivalent', { exact: true }).waitFor()
-      assert.match(await page.locator('#verdict').innerText(), /\$16\.22/)
-      await checkOverflow()
-
-      if (width === 1280) {
-        const firstRecipe = page.getByRole('button', { name: 'Copy self-host recipe' }).first()
-        const recipeId = await firstRecipe.getAttribute('value')
-        await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin })
-        await firstRecipe.click()
-        await page.getByText('Copied self-host recipe', { exact: false }).waitFor()
-        assert.ok((await page.evaluate(() => navigator.clipboard.readText())).includes(recipeId))
-
-        // Exercise validation, render rollback, and a successful refresh without outbound traffic.
-        let refreshRequests = 0, invalid = true
-        await context.route('https://raw.githubusercontent.com/automagik-si/alexandria/main/**', async route => {
-          refreshRequests++
-          const file = new URL(route.request().url()).pathname.split('/').pop()
-          const data = JSON.parse(await readFile(new URL(`./alexandria/data/${file}`, import.meta.url), 'utf8'))
-          if (file === 'model-cards.json') {
-            data.price_version = 'browser-test-refresh'
-            if (invalid) data.cards[0].links.catalog_json = 'javascript:alert(1)'
-            for (const id of ['alex-eco', 'alex-swarm']) {
-              data.cards.find(card => card.model_id === id).stage = 'live_verified'
-            }
-          } else if (file === 'gpu-economics.json') {
-            data.model = 'Browser test economics'
-          }
-          await route.fulfill({ json: data })
-        })
-        assert.equal(refreshRequests, 0)
-        const refresh = page.getByRole('button', { name: 'Refresh from GitHub' })
-        await refresh.click()
-        await page.getByText('GitHub refresh unavailable.', { exact: false }).waitFor()
-        const priceVersion = page.locator('#price-version')
-        const previousVersion = await priceVersion.textContent()
-        assert.notEqual(previousVersion, 'browser-test-refresh')
-        invalid = false
-
-        const methodology = page.locator('#methodology')
-        const previousMethodology = await methodology.textContent()
-        await page.locator('#gpu-rows').evaluate(element => {
-          element.replaceChildren = () => {
-            delete element.replaceChildren
-            throw new Error('Simulated catalog render failure')
-          }
-        })
-        await refresh.click()
-        await page.getByText('GitHub refresh unavailable.', { exact: false }).waitFor()
-        assert.equal(await priceVersion.textContent(), previousVersion)
-        assert.equal(await methodology.textContent(), previousMethodology)
-        assert.equal(refreshRequests, 6)
-
-        await refresh.click()
-        await page.getByText('GitHub catalogs', { exact: false }).waitFor()
-        assert.equal(await priceVersion.textContent(), 'browser-test-refresh')
-        assert.match(await methodology.textContent(), /^Browser test economics/)
-        assert.equal(refreshRequests, 9)
-        assert.equal(await card('alex-eco').getByText('Live tuning', { exact: true }).count(), 1)
-        assert.equal(await card('alex-swarm').locator('.badge.live').count(), 0)
-        const pending = card('alex-swarm').getByText('Live receipt pending', { exact: true })
-        assert.equal(await pending.count(), 1)
-        assert.equal(await page.locator('.model-card:visible').count(), 25)
-        await page.getByText('Workload floor', { exact: true }).waitFor()
+      const ready = {
+        home: '#highlights dd',
+        models: '#cards .model-card',
+        benchmarks: '#ranking-rows tr',
+        calculator: '#verdict h2',
+        open: '#open-ledger dd',
       }
 
-      assert.deepEqual(outside, [])
-      assert.deepEqual(consoleErrors, [])
-      assert.deepEqual(pageErrors, [])
-      assert.deepEqual(failedRequests, [])
-      console.log(`PASS Alexandria ${width}×${height}: 25 cards; tiers, search, presets, duty cycle and Worthit import; zero errors, failed local requests, outbound network or page overflow`)
+      for (const [label, route, heading, id] of routes) {
+        if (id === 'home') await page.goto(origin + route, { waitUntil: 'load' })
+        else await nav.getByRole('link', { name: label, exact: true }).click()
+        await page.waitForURL(origin + route)
+        await page.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
+        assert.equal(await page.locator('h1').count(), 1)
+        assert.equal(await nav.locator('[aria-current="page"]').textContent(), label)
+        assert.deepEqual(await nav.getByRole('link').allTextContents(), routes.map(([name]) => name))
+        const brand = await page.locator('.oi-tag svg').evaluate(async tag => {
+          await document.fonts.ready
+          const { width, height } = tag.getBoundingClientRect()
+          return { width, height, font: document.fonts.check('600 18px "IBM Plex Mono"') }
+        })
+        assert.deepEqual(brand, { width: 170, height: 32, font: true })
+        await page.locator(ready[id]).first().waitFor()
+        await page.screenshot({ path: join(evidence, `alexandria-${id}-${width}.png`) })
+        await verify[id]()
+        await page.waitForLoadState('networkidle')
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+        assert.equal(overflow, 0, route)
+        assert.deepEqual(consoleErrors, [], route)
+        assert.deepEqual(pageErrors, [], route)
+        assert.deepEqual(failedRequests, [], route)
+        assert.deepEqual(outside, [], route)
+      }
+      await nav.getByRole('link', { name: 'Overview', exact: true }).click()
+      await page.waitForURL(origin + '/alexandria/')
+      await hasText(page, '4 live verified')
+      assert.deepEqual([consoleErrors, pageErrors, failedRequests, outside], [[], [], [], []])
+      console.log(`PASS Alexandria ${width}×${height}: all 5 pages and navigation; 25 model cards; 3 benchmarks, 4 ranked receipts and 6 hardware receipts; RTX 5090 default, 7-GPU opt-in and Worthit import; Open Books and open.json HTTP 200; zero console errors, page errors, failed local requests, outbound network requests or page overflow`)
     } finally {
       await context.close()
     }

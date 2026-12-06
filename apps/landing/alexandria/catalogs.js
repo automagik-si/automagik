@@ -44,6 +44,14 @@ const positive = value => Number.isFinite(value) && value > 0
 const fraction = value => nonnegative(value) && value <= 1
 const unique = values => new Set(values).size === values.length
 
+export const isLiveVerified = card => card.stage === 'live_verified' && card.live_receipt?.verdict === 'PASS'
+
+export function accessBreakdown(feed) {
+  const total = feed.cards.length
+  const restricted = feed.cards.filter(card => card.access === 'verified_accounts_only').length
+  return `${total} (${total - restricted} open access, ${restricted} verified accounts)`
+}
+
 export function isModelCatalog(feed) {
   if (!record(feed) || feed.schema_version !== '1.0'
     || !text(feed.updated_at) || !text(feed.price_version) || !fraction(feed.effective_tax_rate)
@@ -69,7 +77,8 @@ export function isModelCatalog(feed) {
         && (item.huggingface_url == null || huggingFaceLink(item.huggingface_url)))
       && (receipt == null || (record(receipt) && text(receipt.verdict)
         && ['prompts_passed', 'prompts_total', 'median_decode_tps', 'p95_ttft_ms']
-        .every(key => nonnegative(receipt[key])) && receipt.prompts_passed <= receipt.prompts_total))
+        .every(key => nonnegative(receipt[key])) && positive(receipt.prompts_total)
+        && receipt.prompts_passed <= receipt.prompts_total))
       && record(links) && huggingFaceLink(links.huggingface_weights)
       && Boolean(safeHref(links.self_host_recipes)) && Boolean(safeHref(links.catalog_json))
   }) && unique(feed.cards.map(card => card.model_id))
@@ -113,27 +122,98 @@ export function isRecipeCatalog(feed) {
     && unique(feed.recipes.map(recipe => recipe.id))
 }
 
-const rawBase = 'https://raw.githubusercontent.com/automagik-si/alexandria/main/'
-const feeds = [
-  ['model-cards.json', 'web/model-cards/model-cards.json', isModelCatalog],
-  ['gpu-economics.json', 'gpu-economics.json', isGPUCatalog],
-  ['recipes.json', 'recipes.json', isRecipeCatalog],
-]
+const REFERENCE_GPU_ID = 'rtx-5090-32gb'
+export const STANDARD_GPU_IDS = Object.freeze([REFERENCE_GPU_ID, 'rtx-pro-5000-48gb', 'rtx-pro-6000-maxq-96gb'])
 
-export async function loadCatalogs(fresh = false) {
-  const signal = AbortSignal.timeout(8000)
-  const [models, economics, recipes] = await Promise.all(feeds.map(async ([file, remote, valid]) => {
-    const url = fresh ? rawBase + remote : new URL(`./data/${file}`, import.meta.url)
-    const response = await fetch(url, { signal, credentials: 'omit', redirect: 'error', cache: fresh ? 'no-cache' : 'default' })
-    if (!response.ok) throw new Error(`Could not load ${file}`)
-    const data = await response.json()
-    if (!valid(data)) throw new Error(`Unexpected catalog format for ${file}`)
-    return data
-  }))
+export function gpuCatalogForComparison(feed, includeNiche = false) {
+  if (includeNiche) return feed
+  return {
+    ...feed,
+    gpus: Object.fromEntries(STANDARD_GPU_IDS.map(id => [id, feed.gpus[id]])),
+    entries: feed.entries.filter(entry => STANDARD_GPU_IDS.includes(entry.gpu)),
+  }
+}
+
+export function referenceGPU(feed) {
+  const entries = feed.entries.filter(entry => entry.gpu === REFERENCE_GPU_ID)
+  const solo = engine => entries.find(entry => entry.engine === engine)?.measured.decode_tps['1']
+  const gpu = feed.gpus[REFERENCE_GPU_ID]
+  const strata = solo('Strata')
+  const sglang = solo('SGLang')
+  if (!gpu || !positive(strata) || !positive(sglang)) throw new Error('Missing reference GPU measurements')
+  return { gpu, strata, sglang }
+}
+
+export const scoreComponents = Object.freeze([
+  ['gate', 'Gate'], ['perf', 'Performance'], ['orch', 'Orchestration'],
+  ['human', 'Human'], ['craft', 'Craft'], ['turing', 'Turing'],
+])
+
+export function isEngineRanking(feed) {
+  if (!record(feed) || feed.schema_version !== '1.1' || feed.suite !== 'realism-mark-v2.0'
+    || !Number.isFinite(Date.parse(feed.updated_at_utc)) || !safeHref(feed.source_leaderboard_url)
+    || !Array.isArray(feed.ranked_full_runs) || !feed.ranked_full_runs.length
+    || feed.full_runs_count !== feed.ranked_full_runs.length
+    || !Array.isArray(feed.in_progress_partial_runs)
+    || feed.partial_runs_count !== feed.in_progress_partial_runs.length) return false
+
+  return feed.ranked_full_runs.every((run, index, runs) => record(run) && run.rank === index + 1
+    && ['model', 'engine', 'engine_version', 'gpu', 'weights_quant', 'kv_quant'].every(key => text(run[key]))
+    && run.full_suite === true && run.scenes_total === 5 && run.scenes_completed === run.scenes_total
+    && Number.isInteger(run.scenes_passed) && run.scenes_passed >= 0 && run.scenes_passed <= run.scenes_total
+    && nonnegative(run.score) && run.score <= 10_000 && (index === 0 || run.score <= runs[index - 1].score)
+    && record(run.score_breakdown) && scoreComponents.every(([key]) => nonnegative(run.score_breakdown[key]))
+    && ['peak_decode_tps', 'wh_per_1m_out', 'score_per_wh_1m'].every(key => run[key] === null || nonnegative(run[key])))
+    && feed.in_progress_partial_runs.every(run => record(run) && run.full_suite === false
+      && run.scenes_total === 5 && Number.isInteger(run.scenes_completed)
+      && run.scenes_completed >= 0 && run.scenes_completed < run.scenes_total)
+}
+
+function isOpenBooks(feed) {
+  if (!record(feed) || feed.schema_version !== '1.0' || feed.initiative !== 'Alexandria') return false
+  const { fair_economics: fair, sustainability_ledger: ledger, commons_datasets: commons, manifesto } = feed
+  if (![fair, ledger, commons, manifesto].every(record)) return false
+  const { fair_margin_split: reserve, efficiency_gain_rule: efficiency, tax_policy: tax, carbon_credits: carbon } = fair
+  return [reserve, efficiency, tax, carbon].every(record)
+    && [fair.fair_margin_rate, fair.cache_read_input_discount_ratio, reserve.infrastructure_reserve_rate,
+      reserve.commons_training_and_free_energy_rate, efficiency.user_price_cut_share_before_reserve_full,
+      efficiency.reserve_share_before_reserve_full, efficiency.user_price_cut_share_when_reserve_full,
+      tax.default_tax_rate].every(fraction)
+    && positive(reserve.reserve_cap_months_runway) && text(tax.formula) && positive(carbon.retirement_multiplier)
+    && typeof carbon.enabled === 'boolean' && nonnegative(ledger.retired_tonnes_verified)
+    && (ledger.first_public_retirement_receipt_url === null || Boolean(safeHref(ledger.first_public_retirement_receipt_url)))
+    && typeof ledger.zero_crypto_tokens === 'boolean' && text(commons.status) && text(commons.note)
+    && text(manifesto.draft) && /^[a-f0-9]{64}$/.test(manifesto.sha256) && Boolean(safeHref(manifesto.url))
+}
+
+const rawBase = 'https://raw.githubusercontent.com/automagik-si/alexandria/main/'
+async function loadJSON(file, valid, remotePath) {
+  const url = remotePath ? rawBase + remotePath : new URL(file, import.meta.url)
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(8000), credentials: 'omit', redirect: 'error', cache: remotePath ? 'no-cache' : 'default',
+  })
+  if (!response.ok) throw new Error(`Could not load ${file}`)
+  const data = await response.json()
+  if (!valid(data)) throw new Error(`Unexpected catalog format for ${file}`)
+  return data
+}
+
+export const loadModelCatalog = (fresh = false) => loadJSON('./data/model-cards.json', isModelCatalog,
+  fresh ? 'web/model-cards/model-cards.json' : null)
+export const loadEngineRanking = (fresh = false) => loadJSON('./data/engine-quality-ranking.json', isEngineRanking,
+  fresh ? 'intelligence-score/engine-quality-ranking.json' : null)
+export const loadOpenBooks = () => loadJSON('./open.json', isOpenBooks)
+export const loadGPUEconomics = () => loadJSON('./data/gpu-economics.json', isGPUCatalog)
+
+export async function loadCalculatorCatalogs() {
+  const [economics, recipes] = await Promise.all([
+    loadGPUEconomics(),
+    loadJSON('./data/recipes.json', isRecipeCatalog),
+  ])
 
   const recipesById = new Map(recipes.recipes.map(recipe => [recipe.id, recipe]))
   if (economics.entries.some(entry => !recipesById.has(entry.recipe_id))) {
     throw new Error('Some measured configurations are missing self-host recipes')
   }
-  return { models, economics, recipesById }
+  return { economics, recipesById }
 }

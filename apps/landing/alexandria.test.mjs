@@ -4,7 +4,10 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { fileText, scan } from '../../herdr/scripts/privacy-check.mjs'
 import { weUnfold } from './scripts/build-pages.mjs'
-import { isGPUCatalog, isModelCatalog, isRecipeCatalog, safeHref } from './alexandria/catalogs.js'
+import {
+  gpuCatalogForComparison, isEngineRanking, isGPUCatalog, isLiveVerified, isModelCatalog, isRecipeCatalog,
+  referenceGPU, safeHref, STANDARD_GPU_IDS,
+} from './alexandria/catalogs.js'
 import {
   DEFAULT_ECONOMICS, HOST_IDLE_WATTS_WHEN_GPU_ONLY, HOST_LOAD_WATTS_WHEN_GPU_ONLY,
   MIN_MONTHLY_SAVINGS_USD, WORKLOAD_PRESETS, evaluateGPUEconomics, parseWorthitExport,
@@ -16,6 +19,7 @@ const cards = json('./alexandria/data/model-cards.json')
 const feed = json('./alexandria/open.json')
 const economics = json('./alexandria/data/gpu-economics.json')
 const recipes = json('./alexandria/data/recipes.json')
+const ranking = json('./alexandria/data/engine-quality-ranking.json')
 const privacyList = json('../../herdr/scripts/privacy-list.json')
 const options = { replaceable_share: .8, always_on: false, need_host_rig: true }
 
@@ -115,6 +119,8 @@ test('alex-guard uses the published Qwen3Guard generative weights in both snapsh
   assert.equal(guard.current_open_choice.huggingface_url, `https://huggingface.co/${repo}`)
   assert.equal(guard.links.huggingface_weights, `https://huggingface.co/${repo}`)
   assert.equal(feed.models.find(model => model.model_id === 'alex-guard').base_model, repo)
+  const streaming = guard.evolution.challengers.find(item => item.name === 'Qwen/Qwen3Guard-Stream-0.6B')
+  assert.equal(streaming?.huggingface_url, 'https://huggingface.co/Qwen/Qwen3Guard-Stream-0.6B')
 })
 
 test('catalog validation rejects private roles, nonpermissive weights, unsafe links, and malformed receipts', () => {
@@ -289,51 +295,149 @@ test('Worthit rejects malformed or empty exports and clamps negative and invalid
   assert.equal(result.data.workload.max_context_tokens, 1024)
 })
 
-test('Alexandria HTML, CSS, discovery, local assets, and privacy follow the static site contract', () => {
-  const html = read('./alexandria/index.html')
-  const css = read('./alexandria/alexandria.css')
-  assert.equal([...html.matchAll(/<h1\b/gi)].length, 1)
-  assert.deepEqual([...html.matchAll(/<script\b[^>]*>[\s\S]*?<\/script>/gi)].map(match => match[0]),
-    ['<script type="module" src="./alexandria.js"></script>'])
-  assert.doesNotMatch(html, /\son[\w-]+\s*=|\b(?:D[1-9]|GTM|rail|release\s+lane|lanes?)\b/i)
-  assert.match(html, /<a class="brand" href="\/"[\s\S]*?src="\/assets\/brand\/automagik-lockup-three-colours-ink-header\.svg"/)
-  assert.match(html, /<img src="\/assets\/brand\/open-intelligence\/open-intelligence-tag\.svg"/)
-  assert.match(html, /rel="canonical" href="https:\/\/automagik\.si\/alexandria\/"/)
-  assert.match(read('./sitemap.xml'), /<url><loc>https:\/\/automagik\.si\/alexandria\/<\/loc><\/url>/)
-  const llms = read('./llms.txt')
-  const listing = '- [Alexandria](https://automagik.si/alexandria/): Open Intelligence'
-  assert.ok(llms.includes(`${listing} model cards and measured GPU economics.`))
-  for (const source of [html, llms]) {
-    for (const [term] of source.matchAll(/open intelligence/gi)) {
-      assert.equal(term, 'Open Intelligence')
-    }
+test('ranked Realism Mark receipts carry completed suites, comparable fields, and truthful missing telemetry', () => {
+  assert.equal(isEngineRanking(ranking), true)
+  assert.equal(ranking.full_runs_count, 4)
+  assert.equal(ranking.partial_runs_count, 1)
+  assert.equal(ranking.ranked_full_runs[0].score, 4586.0)
+  assert.equal(ranking.ranked_full_runs[0].gpu, 'rtx-4060-ti-16gb-x2')
+  assert.equal(ranking.ranked_full_runs[0].scenes_passed, 5)
+  const reference = ranking.ranked_full_runs.find(run => run.gpu.includes('RTX 5090'))
+  assert.equal(reference.scenes_completed, 5)
+  assert.equal(reference.scenes_passed, 4)
+  assert.deepEqual([reference.peak_decode_tps, reference.wh_per_1m_out, reference.score_per_wh_1m], [null, null, null])
+  for (const corrupt of [
+    run => { run.scenes_completed = 4 },
+    run => { run.score_breakdown.orch = '600' },
+    run => { run.score = 10_001 },
+    run => { run.wh_per_1m_out = -1 },
+    run => { delete run.peak_decode_tps },
+  ]) {
+    const copy = structuredClone(ranking)
+    corrupt(copy.ranked_full_runs[0])
+    assert.equal(isEngineRanking(copy), false)
   }
-  const footer = html.slice(html.indexOf('<footer'))
-  const footerText = footer.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ')
-  assert.ok(footerText.includes(weUnfold.partOf))
-  assert.ok(footerText.includes(weUnfold.openIntelligence))
-  assert.match(html, /\(Proposal for roles still in catalog_seed or specialist_target\)/)
+
+  assert.deepEqual(cards.cards.filter(isLiveVerified).map(card => card.model_id).sort(),
+    ['alex', 'alex-cx', 'alex-fast', 'alex-free'])
+  assert.deepEqual(cards.cards.filter(card => card.live_receipt?.verdict === 'REJECT').map(card => card.model_id),
+    ['alex-eco', 'alex-voice'])
+})
+
+test('the calculator defaults to three standard GPUs with an RTX 5090 verdict and restores all measured recipes on opt-in', () => {
+  assert.deepEqual(STANDARD_GPU_IDS, ['rtx-5090-32gb', 'rtx-pro-5000-48gb', 'rtx-pro-6000-maxq-96gb'])
+  const standard = gpuCatalogForComparison(economics)
+  assert.deepEqual(Object.keys(standard.gpus), STANDARD_GPU_IDS)
+  assert.deepEqual([...new Set(standard.entries.map(entry => entry.gpu))], STANDARD_GPU_IDS)
+  for (const id of ['rtx-4060-ti-16gb-x2', 'rtx-5070-ti-16gb-x2', 'rtx-4090-48gb', 'cmp-170hx-64gb']) {
+    assert.ok(!Object.hasOwn(standard.gpus, id))
+    assert.ok(economics.entries.some(entry => entry.gpu === id))
+  }
+  const { gpu, strata, sglang } = referenceGPU(standard)
+  assert.deepEqual([gpu.name, gpu.vram_gib_total, gpu.config_price_usd, gpu.rent_usd_per_hr, strata, sglang],
+    ['1× NVIDIA GeForce RTX 5090 32GB', 32, 2200, .567, 373.5, 189.2])
+  const input = WORKLOAD_PRESETS.power.input
+  const defaultResult = evaluateGPUEconomics(standard, input, options)
+  assert.equal(defaultResult.verdict, 'rent')
+  assert.equal(defaultResult.best_rent.entry.gpu, 'rtx-5090-32gb')
+  const expanded = gpuCatalogForComparison(economics, true)
+  assert.equal(Object.keys(expanded.gpus).length, 7)
+  assert.equal(expanded.entries.length, 14)
+  assert.equal(expanded, economics)
+  const expandedResult = evaluateGPUEconomics(expanded, input, options)
+  assert.equal(expandedResult.best_rent.entry.gpu, 'rtx-4060-ti-16gb-x2')
+  assert.deepEqual(defaultResult.rows, expandedResult.rows.filter(row => STANDARD_GPU_IDS.includes(row.entry.gpu)))
+})
+
+const pages = [
+  ['', 'home', 'Overview'],
+  ['models/', 'models', 'Models'],
+  ['benchmarks/', 'benchmarks', 'Alex-Bench'],
+  ['calculator/', 'calculator', 'Calculator'],
+  ['open/', 'open', 'Open Books'],
+]
+
+test('all five Alexandria pages share the public HTML, navigation, brand, and discovery contract', () => {
+  const svg = read('./assets/brand/open-intelligence/open-intelligence-tag.svg').trim()
+  const llms = read('./llms.txt')
+  const sitemap = read('./sitemap.xml')
+  for (const [route, id] of pages) {
+    const path = `/alexandria/${route}`
+    const html = read(`.${path}index.html`)
+    assert.equal([...html.matchAll(/<h1\b/gi)].length, 1, path)
+    assert.match(html, new RegExp(`<main[^>]+data-alex-page="${id}"`))
+    assert.deepEqual([...html.matchAll(/<script\b[^>]*>[\s\S]*?<\/script>/gi)].map(match => match[0]),
+      ['<script type="module" src="/alexandria/alexandria.js"></script>'], path)
+    assert.doesNotMatch(html, /\son[\w-]+\s*=|\b(?:D[1-9]|GTM|rail|release\s+lane|lanes?)\b/i, path)
+    assert.match(html, /<a class="brand" href="\/"[\s\S]*?src="\/assets\/brand\/automagik-lockup-three-colours-ink-header\.svg"/)
+    assert.match(html, /<a class="site-name" href="\/alexandria\/">Alexandria<\/a>/)
+    assert.ok(html.includes(`rel="canonical" href="https://automagik.si${path}"`), path)
+    assert.ok(html.includes('href="/alexandria/alexandria.css"'), path)
+    const nav = html.match(/<nav aria-label="Alexandria">([\s\S]*?)<\/nav>/)[1]
+    assert.deepEqual([...nav.matchAll(/<a href="([^"]+)"( aria-current="page")?>([^<]+)<\/a>/g)]
+      .map(([, href, current, label]) => [href, Boolean(current), label]),
+    pages.map(([navPath, navId, label]) => [`/alexandria/${navPath}`, id === navId, label]), path)
+    const footer = html.slice(html.indexOf('<footer'))
+    assert.ok(footer.includes(svg), path)
+    const footerText = footer.replace(svg, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ')
+    assert.ok(footerText.includes(weUnfold.partOf), path)
+    assert.ok(footerText.includes(weUnfold.openIntelligence), path)
+    for (const [term] of html.replace(svg, '').matchAll(/open intelligence/gi)) assert.equal(term, 'Open Intelligence')
+
+    for (const [, attr, href] of html.matchAll(/\b(src|href)="([^"]+)"/g)) {
+      if (href.startsWith('https://')) {
+        assert.equal(attr, 'href', href)
+        assert.ok(safeHref(href), href)
+        continue
+      }
+      if (href.startsWith('#')) {
+        assert.ok(html.includes(`id="${href.slice(1)}"`), href)
+        continue
+      }
+      assert.ok(href.startsWith('/') && !href.startsWith('//'), href)
+      const asset = new URL(`.${href}`, import.meta.url)
+      assert.ok(statSync(asset.pathname.endsWith('/') ? new URL('index.html', asset) : asset).isFile(), href)
+    }
+    assert.ok(sitemap.includes(`<url><loc>https://automagik.si${path}</loc></url>`), path)
+    assert.ok(llms.includes(`(https://automagik.si${path}): Open Intelligence`), path)
+  }
+  assert.ok(llms.includes('- [Alexandria](https://automagik.si/alexandria/): Open Intelligence model cards and measured GPU economics.'))
+  for (const [term] of llms.matchAll(/open intelligence/gi)) assert.equal(term, 'Open Intelligence')
+  assert.match(read('./alexandria/models/index.html'), /\(Proposal for roles still in catalog_seed or specialist_target\)/)
   const openJsonUrl = 'https://automagik.si/alexandria/open.json'
-  assert.ok(html.includes('<a href="./open.json">Open transparency feed (open.json)</a>'))
-  assert.ok(read('./sitemap.xml').includes(`<url><loc>${openJsonUrl}</loc></url>`))
+  assert.ok(read('./alexandria/open/index.html').includes('<a href="/alexandria/open.json">Open transparency feed (open.json)</a>'))
+  assert.ok(sitemap.includes(`<url><loc>${openJsonUrl}</loc></url>`))
   assert.ok(llms.includes(`- [Alexandria open.json](${openJsonUrl}):`))
+})
+
+test('Alexandria assets, safe DOM, and badge contrast follow the static site contract', () => {
+  const css = read('./alexandria/alexandria.css')
   assert.doesNotMatch(css, /@import|url\(\s*['"]?(?:https?:)?\/\//i)
   assert.match(css, /prefers-reduced-motion/)
   assert.match(css, /:focus-visible/)
-  const landingRoot = new URL('./', import.meta.url)
-  for (const [, href] of html.matchAll(/\b(?:src|href)="([^"]+)"/g)) {
-    if (href.startsWith('https://')) continue
-    if (href.startsWith('#')) {
-      assert.ok(html.includes(`id="${href.slice(1)}"`), href)
-      continue
-    }
-    const asset = new URL(href.replace(/^\//, '../'), new URL('alexandria/', landingRoot))
-    assert.ok(statSync(asset.pathname.endsWith('/') ? new URL('index.html', asset) : asset).isFile(), href)
+  assert.match(css, /@font-face\s*\{[^}]*"IBM Plex Mono"[^}]*\/assets\/brand\/ibm-plex-mono-latin-600\.woff2/)
+  assert.match(css, /\.oi-tag svg \{[^}]*width: 170px; height: 32px;/)
+  for (const [, href] of css.matchAll(/url\("(\/[^"]+)"\)/g)) {
+    assert.ok(statSync(new URL(`.${href}`, import.meta.url)).isFile(), href)
   }
-  assert.doesNotMatch(read('./alexandria/alexandria.js'), /innerHTML|outerHTML|insertAdjacentHTML/)
+
+  const luminance = token => {
+    const hex = css.match(new RegExp(`--${token}: #([a-f0-9]{6});`, 'i'))[1]
+    return [0.2126, 0.7152, 0.0722].reduce((sum, weight, index) => {
+      const channel = parseInt(hex.slice(index * 2, index * 2 + 2), 16) / 255
+      return sum + weight * (channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4)
+    }, 0)
+  }
+  for (const token of ['proposal', 'verified', 'bark']) {
+    assert.ok((luminance('ivory') + .05) / (luminance(token) + .05) >= 4.5, token)
+  }
+
+  const landingRoot = new URL('./', import.meta.url)
   for (const entry of readdirSync(new URL('alexandria/', landingRoot), { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue
     const file = `${entry.parentPath}/${entry.name}`
-    assert.deepEqual(scan(`apps/landing/${file.slice(fileURLToPath(landingRoot).length)}`, fileText(readFileSync(file)), privacyList), [])
+    const contents = fileText(readFileSync(file))
+    assert.deepEqual(scan(`apps/landing/${file.slice(fileURLToPath(landingRoot).length)}`, contents, privacyList), [])
+    if (file.endsWith('.js')) assert.doesNotMatch(contents, /innerHTML|outerHTML|insertAdjacentHTML/, file)
   }
 })
