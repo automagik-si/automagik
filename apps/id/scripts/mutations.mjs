@@ -349,6 +349,12 @@ const mutations = [
       '.bind(id, userId, contentType, bytes, updatedAt)']],
   },
   {
+    name: 'drop EXIF orientation when sanitizing avatars',
+    test: 'metadata and retains orientation 6',
+    edits: [['src/avatar.ts', 'return orientation >= 2 && orientation <= 8 ? orientation : null;',
+      'return null;']],
+  },
+  {
     name: 'write a numeric user updatedAt when uploading an avatar',
     test: 'avatar upload and removal keep the user updatedAt an ISO timestamp',
     edits: [['src/avatar.ts', '.bind(picture, new Date(updatedAt).toISOString(), userId)',
