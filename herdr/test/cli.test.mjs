@@ -14,7 +14,7 @@ import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { checkBots, parseBots, PROJECTS_FILE } from "../mods/am-sidebar/model.js";
+import { checkBots, MAX_INSTRUCTIONS, parseBots, PROJECTS_FILE } from "../mods/am-sidebar/model.js";
 import { writeBotsFile, findBot, CliError, listProject, causeLine, main } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
 import { GUARD_DIR, KILL_GUARD_DIR, ledgerPath, readLedger } from "../mods/am-sidebar/workers.js";
 import { AGY_FIXED_DENY, AGY_SHELL_READ, CLAUDE_PERSON_SETTINGS, agySettingsDir, agySettingsFile, withoutBriefing } from "../mods/am-sidebar/models.js";
@@ -683,17 +683,17 @@ test("create --project names the project itself outside git, never the parent pr
   assert.equal(existsSync(join(repos, "nope")), false);
 });
 
-test("create refuses instructions over 4,000 characters, from the flag, a file or stdin", (t) => {
+test("create refuses instructions over the limit, from the flag, a file or stdin", (t) => {
   const s = scene(t);
-  const long = "x".repeat(4001);
+  const long = "x".repeat(MAX_INSTRUCTIONS + 1);
   const r = s.cli(["create", "--name", "Genie", "--agent", "claude", "--instructions", long]);
   assert.equal(r.code, 1);
-  assert.match(r.err, /4001 characters; the limit is 4000/);
+  assert.ok(r.err.includes(`${long.length} characters; the limit is ${MAX_INSTRUCTIONS}`), r.err);
   assert.equal(existsSync(s.botsPath), false);
   assert.equal(s.cli(["create", "--name", "Genie", "--agent", "claude", "--instructions-file", "-"], { input: long }).code, 1);
-  const ok = s.cli(["create", "--name", "Genie", "--agent", "claude", "--instructions-file", "-"], { input: `${"y".repeat(4000)}\n` });
+  const ok = s.cli(["create", "--name", "Genie", "--agent", "claude", "--instructions-file", "-"], { input: `${"y".repeat(MAX_INSTRUCTIONS)}\n` });
   assert.equal(ok.code, 0, ok.err);
-  assert.equal(s.bots().bots[0].instructions.length, 4000);
+  assert.equal(s.bots().bots[0].instructions.length, MAX_INSTRUCTIONS);
 });
 
 test("create: lead, category, planned, look, model pin from the agent's list only", (t) => {
@@ -1413,6 +1413,23 @@ test("edit: partial changes keep the rest; --unplanned, --no-model; a lead cycle
   assert.equal(json.bot.name, "Developer");
   cap = s.bots().bots.find((b) => b.id === ID.cap);
   assert.equal(cap.name, "Captain");
+});
+
+test("edit saves instructions at the limit and leaves the roster intact on refusal", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const atLimit = "x".repeat(MAX_INSTRUCTIONS);
+  const saved = s.cli(["edit", "Captain", "--instructions-file", "-"], { input: `${atLimit}\n` });
+  assert.equal(saved.code, 0, saved.err);
+  assert.equal(s.bots().bots.find((b) => b.id === ID.cap).instructions, atLimit);
+
+  const before = readFileSync(s.botsPath);
+  const overLimit = atLimit + "y";
+  const refused = s.cli(["edit", "Captain", "--instructions-file", "-"], { input: `${overLimit}\n` });
+  assert.equal(refused.code, 1);
+  assert.ok(refused.err.includes(`Instructions are ${overLimit.length} characters; the limit is ${MAX_INSTRUCTIONS}. Nothing was saved.`),
+    refused.err);
+  assert.deepEqual(readFileSync(s.botsPath), before);
 });
 
 test("rm: a main bot with members and a lead with members are refused; a member goes; the last bot deletes the file", (t) => {

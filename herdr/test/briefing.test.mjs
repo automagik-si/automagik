@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import { state } from "./use-stubs.mjs";
-import { parseBots } from "../mods/am-sidebar/model.js";
+import { MAX_INSTRUCTIONS, parseBots } from "../mods/am-sidebar/model.js";
 import { briefingLaunch, promptArgs, withBriefing, withoutBriefing } from "../mods/am-sidebar/models.js";
 import { NEEDS_OWNER_LABEL } from "../mods/am-sidebar/tidy.js";
 import {
@@ -108,8 +108,8 @@ test("#540 both owner question commands use tidy's label key", () => {
   assert.deepEqual(keys, [NEEDS_OWNER_LABEL, NEEDS_OWNER_LABEL]);
 });
 
-test("#540 both owner question commands fit in a launch briefing with 4,000-character instructions and twelve members", () => {
-  const self = bot(ID.main, "main", { instructions: "i".repeat(4000) });
+test("#540 both owner question commands fit in a launch briefing with instructions at the limit and twelve members", () => {
+  const self = bot(ID.main, "main", { instructions: "i".repeat(MAX_INSTRUCTIONS) });
   const members = Array.from({ length: 12 }, (_, i) => bot(`b-${String(i).padStart(10, "k")}`, "member", {
     lead: self.id, name: `Member ${i}`, role: "x".repeat(80),
   }));
@@ -282,9 +282,27 @@ test("reports are fenced: their own element, angle brackets neutralised, one dat
   assert.doesNotMatch(lost, /hc send/);
 });
 
-test("cap: 4,000-character instructions and twelve members with long reports stay under 10,000", () => {
+test("both briefings preserve instructions up to the stored limit and mark the exact cut", () => {
+  const file = team();
+  const self = byId(file, ID.main);
+  for (const render of [briefingText, launchBriefingText]) {
+    for (const length of [MAX_INSTRUCTIONS - 500, MAX_INSTRUCTIONS]) {
+      const instructions = "i".repeat(length);
+      const text = render({ self: { ...self, instructions }, file });
+      assert.ok(text.includes(`Instructions:\n${instructions}\n`), render.name);
+    }
+
+    const prefix = "i".repeat(MAX_INSTRUCTIONS);
+    const instructions = prefix + "j".repeat(100);
+    const text = render({ self: { ...self, instructions }, file });
+    assert.ok(text.includes(`Instructions:\n${prefix}… [cut at ${MAX_INSTRUCTIONS} characters]\n`), render.name);
+    assert.ok(!text.includes("j".repeat(100)), render.name);
+  }
+});
+
+test("cap: long instructions and twelve members with long reports stay under 10,000", () => {
   const f = team();
-  const self = { ...byId(f, ID.main), instructions: "i".repeat(4000) };
+  const self = { ...byId(f, ID.main), instructions: "i".repeat(MAX_INSTRUCTIONS - 1000) };
   const members = Array.from({ length: 12 }, (_, i) => ({
     bot: bot(`b-${String(i).padStart(10, "k")}`, "member", { name: `Member ${i}`, role: "x".repeat(80) }),
     terminal: `t${i}`, status: "working", report: `${"old ".repeat(800)}newest line ${i}`,
@@ -292,12 +310,18 @@ test("cap: 4,000-character instructions and twelve members with long reports sta
   const text = briefingText({ self, file: f, members, helpers: [] });
   assert.ok(text.length < 10000, `length ${text.length}`);
   assert.ok(text.length <= BRIEFING_LIMIT);
-  assert.ok(text.includes("i".repeat(4000)), "the whole instructions survive");
+  assert.ok(text.includes(self.instructions), "the whole instructions survive");
   for (let i = 0; i < 12; i++) assert.match(text, new RegExp(`newest line ${i}\\b`), "each report keeps its newest end");
-  // A hand-edited file past the 4,000 limit, and a hundred members: still under the cap.
+
+  const atLimit = { ...self, instructions: "i".repeat(MAX_INSTRUCTIONS) };
+  const full = briefingText({ self: atLimit, file: f, members, helpers: [] });
+  assert.ok(full.length <= BRIEFING_LIMIT);
+  assert.ok(full.includes(`Instructions:\n${atLimit.instructions}\n`), "all instructions survive at the limit");
+
+  // A hand-edited file past the instructions limit, and a hundred members: still under the cap.
   const huge = briefingText({ self: { ...self, instructions: "j".repeat(9000) }, file: f, members: [...members, ...members, ...members, ...members, ...members, ...members, ...members, ...members], helpers: [] });
   assert.ok(huge.length <= BRIEFING_LIMIT, `length ${huge.length}`);
-  assert.match(huge, /cut at 4000 characters/);
+  assert.ok(huge.includes(`cut at ${MAX_INSTRUCTIONS} characters`));
   assert.ok(huge.endsWith("</herdr-bot>"));
 });
 
@@ -1700,7 +1724,7 @@ test("#540 the printed Claude hook includes the owner question and plain gatheri
 
 test("#540 the hook keeps both owner question commands with twelve members and long instructions", () => {
   const file = team();
-  const self = { ...byId(file, ID.main), instructions: "i".repeat(4000) };
+  const self = { ...byId(file, ID.main), instructions: "i".repeat(MAX_INSTRUCTIONS) };
   const members = Array.from({ length: 12 }, (_, i) => ({
     bot: bot(`b-${String(i).padStart(10, "k")}`, "member", { name: `Member ${i}`, role: "x".repeat(80) }),
     terminal: `t${i}`, status: "working", report: `${"old ".repeat(800)}newest line ${i}`,

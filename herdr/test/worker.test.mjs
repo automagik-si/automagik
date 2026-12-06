@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { applyBotEdit, checkBots, parseBots, swapProblem } from "../mods/am-sidebar/model.js";
+import { MAX_INSTRUCTIONS, applyBotEdit, checkBots, parseBots, swapProblem } from "../mods/am-sidebar/model.js";
 import { AGENTS, AGY_FIXED_DENY, AGY_SHELL_READ, CLAUDE_PERSON_SETTINGS, agySettingsDir, agySettingsFile, effortArgs, promptArgs } from "../mods/am-sidebar/models.js";
 import { ENV, GUARD_DIR, WORKER_OF_LABEL, stableGuardDir, stableHelper, stableRunner, baseCandidates, hcProxyEnabled, branchNamesTask, branchSlug, parseWorktrees, readLedger, reapCandidates, runsTemplate, workLeft, sessionChange, startRow, swapArm, swapByte, templateAgent,
   KILL_GUARD_DIR, workerArgs, workerBranch, workerPlan, workerRole, workerTaskId, writesWorktree,
@@ -4266,7 +4266,7 @@ test("workers.js: hc run arguments, slugs, worktree list, base order, ledger row
 test("the bot briefing says a bot doesn't code: one worker per task, checked, ended with worker kill once merged", async () => {
   const { briefingText, WORKER_LINE, BRIEFING_LIMIT } = await import("../mods/am-sidebar/briefingText.mjs");
   const file = parseBots(JSON.stringify(team())).file;
-  const text = briefingText({ self: { ...file.bots[2], instructions: "x".repeat(4000) }, file });
+  const text = briefingText({ self: { ...file.bots[2], instructions: "x".repeat(MAX_INSTRUCTIONS) }, file });
   assert.ok(text.includes(WORKER_LINE));
   assert.match(WORKER_LINE, /am worker/);
   assert.match(WORKER_LINE, /reports and closes its pane with `am worker done --report <file>`/);

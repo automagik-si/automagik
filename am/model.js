@@ -9,7 +9,7 @@ import { hermesPairProblem, hermesPairConflict } from "./hermesPair.js";
 /** The hc label key that ties a terminal to a bot; its value is the bot id (A9). */
 export const BOT_LABEL = "bot";
 /** The longest `instructions` a bot may carry. */
-export const MAX_INSTRUCTIONS = 4000;
+export const MAX_INSTRUCTIONS = 5000;
 /** A project's definitions file, relative to its key folder. */
 export const BOTS_PATH = ".herdr/bots.json";
 export const KINDS = ["main", "member"];

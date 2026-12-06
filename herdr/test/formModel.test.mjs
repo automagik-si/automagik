@@ -9,7 +9,7 @@ import { UI_ICONS, uiIconFile, commandOf, countTone, editChanged, entryOf, formF
 import { agModelsCacheText, parseAgModelsOutput } from "../mods/am-sidebar/models.js";
 const AGY_CACHE = agModelsCacheText(parseAgModelsOutput(readFileSync(new URL("./fixtures/agy/models-1.5.3.txt", import.meta.url), "utf8")), "2026-11-09T12:00:00Z");
 const AGY_TEXTS = { antigravitySettings: JSON.stringify({ model: "Gemini 4 Argon (High)" }), antigravityModels: AGY_CACHE };
-import { applyBotEdit, checkBots, parseBots } from "../mods/am-sidebar/model.js";
+import { MAX_INSTRUCTIONS, applyBotEdit, checkBots, parseBots } from "../mods/am-sidebar/model.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,7 +45,8 @@ test("thousands and the counter's tone", () => {
   assert.equal(thousands(123), "123");
   assert.equal(countTone(3600), "ok");
   assert.equal(countTone(3601), "near");
-  assert.equal(countTone(4001), "over");
+  assert.equal(countTone(MAX_INSTRUCTIONS), "near");
+  assert.equal(countTone(MAX_INSTRUCTIONS + 1), "over");
 });
 
 test("formFrom: create is the main bot in an empty project, else a member of the main bot", () => {
@@ -153,7 +154,9 @@ test("problemOf: the CLI's refusals", () => {
   assert.match(problemOf(create({ kind: "main" }), ctx), /already has a main bot, brain-orchestrator/);
   const empty = { version: 1, categories: [], bots: [] };
   assert.match(problemOf({ ...create(), kind: "member" }, { ...ctx, file: empty }), /first bot in a project must be its main bot/);
-  assert.match(problemOf(create({ instructions: "x".repeat(4001) }), ctx), /4,001 characters; the limit is 4,000/);
+  const overLimit = MAX_INSTRUCTIONS + 1;
+  assert.equal(problemOf(create({ instructions: "x".repeat(overLimit) }), ctx),
+    `Instructions are ${thousands(overLimit)} characters; the limit is ${thousands(MAX_INSTRUCTIONS)}.`);
   assert.match(problemOf(create({ agent: "" }), ctx), /Pick what it runs on/);
   assert.equal(problemOf(create({ agent: "", planned: true, wave: 2 }), ctx), null);
   assert.match(problemOf(create({ planned: true, wave: 0 }), ctx), /needs a wave/);
