@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0",
   "name": "Alex-Bench",
-  "updated_at_utc": "2026-12-06T13:56:18.560238+00:00",
+  "updated_at_utc": "2026-12-06T15:38:53.442355+00:00",
   "canonical_repo": "https://github.com/automagik-si/alexandria",
   "platform_spec": "intelligence-score/open-benchmarks-platform-spec.json",
   "reference_gpu_default": "rtx-5090-32gb",
@@ -555,28 +555,28 @@
             "quant_curve_feed": "intelligence-score/quant_benchmarks.json",
             "completed_receipts": [
               {
-                "benchmark": "AIME 2025 (32K)",
-                "quant": "FP8 + BF16 KV & UD-IQ4_XS + FP16 KV (tied)",
-                "score_pct": 83.3,
-                "solved": 25,
+                "benchmark": "AIME 2025 (32K, 5-arm quant curve)",
+                "quant": "Full BF16 TP=2 27/30 (90.0%, 0 trunc); NVFP4+BF16 KV 28/30 peak (93.3%) / 88.3% median; FP8 & UD-IQ4_XS 25/30 (83.3%)",
+                "score_pct": 90.0,
+                "solved": 27,
                 "total": 30
               },
               {
-                "benchmark": "IFBench (300/300)",
-                "quant": "NVFP4 + BF16 KV (t=0.0 #1; UD-IQ4_XS FP16 KV 43.0%; Q4_0 KV 38.0% = -5.3pp)",
-                "score_pct": 43.3,
-                "loose_pct": 51.7,
-                "total": 300
-              },
-              {
-                "benchmark": "GPQA-Diamond (16K, creator card 86.9%)",
-                "quant": "NVFP4 + BF16 KV (198/198; 32K retries + FP8 32K 76/88=86.4% in progress)",
-                "score_pct": 77.8,
-                "non_truncated_pct": 92.2,
+                "benchmark": "GPQA-Diamond (32K, 198/198 across all 5 arms; creator card 86.9%)",
+                "quant": "UD-IQ4_XS+FP16 KV 84.34% (167/198); FP8 & Q4_0 KV 83.84% (166/198); NVFP4+BF16 KV 83.33% (165/198); Full BF16 TP=2 82.83% (164/198, 3 trunc)",
+                "score_pct": 84.3,
+                "non_truncated_pct": 89.8,
                 "total": 198
               },
               {
-                "benchmark": "AIME 2025 (16K baseline)",
+                "benchmark": "IFBench (300/300 across all 5 arms)",
+                "quant": "FP8+BF16 KV t=1.0 45.0% strict (#1); NVFP4+BF16 KV t=0.0 43.33%; UD-IQ4_XS+FP16 KV 43.0%; Full BF16 TP=2 41.33%; Q4_0 KV 38.0% (-5.33 pp)",
+                "score_pct": 45.0,
+                "loose_pct": 52.7,
+                "total": 300
+              },
+              {
+                "benchmark": "AIME 2025 (16K initial baseline)",
                 "quant": "UD-IQ4_XS (4-bit)",
                 "gpu_ref": "1× NVIDIA GeForce RTX 5090 32GB",
                 "score_pct": 73.3,
@@ -909,9 +909,25 @@
     ]
   },
   "quant_benchmarks": {
-    "schema_version": "1.1",
+    "schema_version": "2.0",
     "updated_at": "2026-12-06",
+    "generated_at": "2026-12-06T15:29:24Z",
+    "model": "Qwen/Qwen4-35B-A3B",
     "purpose": "Open AA-Mirror and creator-card quantization fidelity curve for models served by Alex — measuring exact weight quantization (UD-IQ4_XS, NVFP4, FP8, BF16), KV cache precision (Q4_0 vs FP16/BF16), direct-vs-gateway parity, and multi-run median/mean convergence against original creator benchmarks.",
+    "key_conclusion": "4-bit weights (NVFP4 / UD-IQ4_XS) paired with Pure BF16/FP16 KV cache preserve ~100% of full unquantized BF16 TP=2 quality across Realism Mark v2.0, Unfold Voice/Memory, AIME 2025 32K, GPQA-Diamond 32K, and IFBench 300. Q4_0 KV cache is the primary quality degrader (-11 pts Realism Mark, -3.0 to -5.3 pp IFBench).",
+    "creator_card_baseline": {
+      "creator": "Alibaba / Qwen",
+      "model": "Qwen/Qwen4-35B-A3B",
+      "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+      "gpqa_diamond": 86.9,
+      "deepswe_v1_1": 61.8,
+      "nl2repo": 51.7,
+      "healthbench_pro": 47.4,
+      "terminal_bench_4_1": 21.2,
+      "chartography": 27.8,
+      "videoindex": 52.9,
+      "aa_intelligence_index_v5_0_2": 25.0
+    },
     "routing_policy": {
       "canonical_gateway_endpoint": "https://llm.automagik.si/v1",
       "isolated_alias_prefix": "alex-bench-",
@@ -925,23 +941,1024 @@
     },
     "sovereign_archive_receipt": {
       "snapshot_date": "2026-12-06",
-      "generated_at_utc": "2026-12-06T11:57:10Z",
-      "archived_jsonl_files": 32,
-      "archived_requests": 4674,
-      "archived_prompt_tokens": 2543665,
-      "archived_completion_tokens": 12568149,
-      "archived_total_tokens": 15111814,
-      "litellm_spendlog_backfill_sha256": "d77727ea46d06b82d38309f5162685e8926190e1e7bc27c338fa850954e925b7"
+      "generated_at_utc": "2026-12-06T15:30:24Z",
+      "archived_jsonl_files": 44,
+      "archived_requests": 7214,
+      "archived_prompt_tokens": 3282396,
+      "archived_completion_tokens": 23526517,
+      "archived_total_tokens": 26808913,
+      "litellm_spendlog_backfill_sha256": "d77727ea46d06b82d38309f5162685e8926190e1e7bc27c338fa850954e925b7",
+      "litellm_spendlog_backfill_delta_sha256": "35d2404a8cf26a9ffef6007ca98e236bad87a58c99cb7b05ebe8b7bb1b954b7c"
+    },
+    "arms": [
+      {
+        "id": "iq4xs-q4kv-rtx5090",
+        "label": "UD-IQ4_XS (4-bit) + Q4_0 KV",
+        "quant_weights": "UD-IQ4_XS (4-bit GGUF)",
+        "kv_cache_dtype": "Q4_0",
+        "vision_mode": "4-bit sidecar (mmproj-BF16)",
+        "engine": "Strata v0.2.28",
+        "gpu_public": "1× NVIDIA GeForce RTX 5090 32GB",
+        "single_stream_tps": 391.3,
+        "fair_price_usd_per_1m_out": null,
+        "pillar_1_realism_mark_v2": {
+          "scenes_completed": 5,
+          "scenes_total": 5,
+          "avg_score": 41.6,
+          "r_rain_window_score": 42.0,
+          "scenes": {
+            "dusk-regatta": {
+              "score": 39.0,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-061447_omp_qwen-qwen4-35b-a3b"
+            },
+            "last-call": {
+              "score": 43.0,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-072343_omp_qwen-qwen4-35b-a3b"
+            },
+            "r-glass-counter": {
+              "score": 39.0,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-051905_omp_qwen-qwen4-35b-a3b"
+            },
+            "r-rain-window": {
+              "score": 42.0,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-045136_omp_qwen-qwen4-35b-a3b"
+            },
+            "r-wet-lot": {
+              "score": 45.0,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-054133_omp_qwen-qwen4-35b-a3b"
+            }
+          }
+        },
+        "pillar_2_unfold_bench": {
+          "voice_expression_think_on": {
+            "n_runs": 2,
+            "median_expression_score": 90.05,
+            "mean_expression_score": 90.05,
+            "run_scores": [
+              91.0,
+              89.1
+            ],
+            "mean_say_acc_pct": 96.25
+          },
+          "voice_expression_think_off": {
+            "n_runs": 1,
+            "median_expression_score": 80.2,
+            "mean_expression_score": 80.2,
+            "run_scores": [
+              80.2
+            ],
+            "mean_say_acc_pct": 78.8
+          },
+          "memory_decide_solo": {
+            "scored_warm_ok": 24,
+            "scored_warm_n": 24,
+            "scored_warm_p95_ms": 474.6,
+            "sla_500ms_pass": true,
+            "all_ok_p50_ms": 461.5,
+            "all_ok_p95_ms": 512.2,
+            "share_le_500ms_pct": 90.2,
+            "repeat_stability_pct": 99.17,
+            "outcomes_ok": 167
+          }
+        },
+        "pillar_3_open_aa_mirror": {
+          "aime_2025": {
+            "n_runs": 2,
+            "total": 30,
+            "median_raw_acc_pct": 85.0,
+            "mean_raw_acc_pct": 85.0,
+            "run_raw_acc_pcts": [
+              86.67,
+              83.33
+            ],
+            "mean_non_truncated_acc_pct": 94.44,
+            "total_truncated": 6,
+            "runs": [
+              {
+                "completed": 30,
+                "total": 30,
+                "raw_correct": 26,
+                "raw_acc_pct": 86.67,
+                "truncated": 3,
+                "non_truncated_correct": 26,
+                "non_truncated_total": 27,
+                "non_truncated_acc_pct": 96.3,
+                "max_tokens": 32768
+              },
+              {
+                "completed": 30,
+                "total": 30,
+                "raw_correct": 25,
+                "raw_acc_pct": 83.33,
+                "truncated": 3,
+                "non_truncated_correct": 25,
+                "non_truncated_total": 27,
+                "non_truncated_acc_pct": 92.59,
+                "max_tokens": 32768
+              }
+            ]
+          },
+          "gpqa_diamond": {
+            "n_runs": 1,
+            "total": 198,
+            "median_raw_acc_pct": 83.84,
+            "mean_raw_acc_pct": 83.84,
+            "run_raw_acc_pcts": [
+              83.84
+            ],
+            "mean_non_truncated_acc_pct": 88.77,
+            "total_truncated": 11,
+            "runs": [
+              {
+                "completed": 198,
+                "total": 198,
+                "raw_correct": 166,
+                "raw_acc_pct": 83.84,
+                "truncated": 11,
+                "non_truncated_correct": 166,
+                "non_truncated_total": 187,
+                "non_truncated_acc_pct": 88.77,
+                "max_tokens": 32768
+              }
+            ]
+          },
+          "gpqa_delta_vs_creator_card_raw": -3.06,
+          "gpqa_delta_vs_creator_card_non_truncated": 1.87,
+          "ifbench": [
+            {
+              "temperature": 0.0,
+              "n": 300,
+              "strict_prompt_pct": 38.0,
+              "strict_inst_pct": 40.99,
+              "loose_prompt_pct": 45.67,
+              "loose_inst_pct": 48.84,
+              "empty_truncated_rows": 42,
+              "length_truncated_rows": 48
+            }
+          ]
+        }
+      },
+      {
+        "id": "iq4xs-fp16kv-rtxpro6000",
+        "label": "UD-IQ4_XS (4-bit) + Pure FP16 KV",
+        "quant_weights": "UD-IQ4_XS (4-bit GGUF)",
+        "kv_cache_dtype": "FP16 (Pure)",
+        "vision_mode": "4-bit sidecar (mmproj-BF16)",
+        "engine": "Strata v0.2.28",
+        "gpu_public": "1× NVIDIA RTX PRO 6000 Blackwell 96GB",
+        "single_stream_tps": 340.0,
+        "fair_price_usd_per_1m_out": null,
+        "pillar_1_realism_mark_v2": {
+          "scenes_completed": 2,
+          "scenes_total": 5,
+          "avg_score": 51.5,
+          "r_rain_window_score": 53.0,
+          "scenes": {
+            "r-glass-counter": {
+              "score": 50.0,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-050628_omp_qwen-qwen4-35b-a3b"
+            },
+            "r-rain-window": {
+              "score": 53.0,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-055418_omp_qwen-qwen4-35b-a3b"
+            }
+          }
+        },
+        "pillar_2_unfold_bench": {
+          "voice_expression_think_on": {
+            "n_runs": 1,
+            "median_expression_score": 92.3,
+            "mean_expression_score": 92.3,
+            "run_scores": [
+              92.3
+            ],
+            "mean_say_acc_pct": 98.1
+          },
+          "voice_expression_think_off": {
+            "n_runs": 1,
+            "median_expression_score": 82.6,
+            "mean_expression_score": 82.6,
+            "run_scores": [
+              82.6
+            ],
+            "mean_say_acc_pct": 81.2
+          },
+          "memory_decide_solo": {
+            "scored_warm_ok": 24,
+            "scored_warm_n": 24,
+            "scored_warm_p95_ms": 822.9,
+            "sla_500ms_pass": false,
+            "all_ok_p50_ms": 646.6,
+            "all_ok_p95_ms": 738.3,
+            "share_le_500ms_pct": 2.1,
+            "repeat_stability_pct": 100.0,
+            "outcomes_ok": 168
+          }
+        },
+        "pillar_3_open_aa_mirror": {
+          "aime_2025": {
+            "n_runs": 1,
+            "total": 30,
+            "median_raw_acc_pct": 83.33,
+            "mean_raw_acc_pct": 83.33,
+            "run_raw_acc_pcts": [
+              83.33
+            ],
+            "mean_non_truncated_acc_pct": 92.59,
+            "total_truncated": 3,
+            "runs": [
+              {
+                "completed": 30,
+                "total": 30,
+                "raw_correct": 25,
+                "raw_acc_pct": 83.33,
+                "truncated": 3,
+                "non_truncated_correct": 25,
+                "non_truncated_total": 27,
+                "non_truncated_acc_pct": 92.59,
+                "max_tokens": 32768
+              }
+            ]
+          },
+          "gpqa_diamond": {
+            "n_runs": 1,
+            "total": 198,
+            "median_raw_acc_pct": 84.34,
+            "mean_raw_acc_pct": 84.34,
+            "run_raw_acc_pcts": [
+              84.34
+            ],
+            "mean_non_truncated_acc_pct": 89.78,
+            "total_truncated": 12,
+            "runs": [
+              {
+                "completed": 198,
+                "total": 198,
+                "raw_correct": 167,
+                "raw_acc_pct": 84.34,
+                "truncated": 12,
+                "non_truncated_correct": 167,
+                "non_truncated_total": 186,
+                "non_truncated_acc_pct": 89.78,
+                "max_tokens": 32768
+              }
+            ]
+          },
+          "gpqa_delta_vs_creator_card_raw": -2.56,
+          "gpqa_delta_vs_creator_card_non_truncated": 2.88,
+          "ifbench": [
+            {
+              "temperature": 0.0,
+              "n": 300,
+              "strict_prompt_pct": 43.0,
+              "strict_inst_pct": 45.64,
+              "loose_prompt_pct": 49.0,
+              "loose_inst_pct": 51.45,
+              "empty_truncated_rows": 40,
+              "length_truncated_rows": 43
+            }
+          ]
+        }
+      },
+      {
+        "id": "nvfp4-bf16kv-sm80-sm120",
+        "label": "NVFP4 (4-bit) + Pure BF16 KV",
+        "quant_weights": "NVFP4 (FP4 MoE + BF16 attn)",
+        "kv_cache_dtype": "BF16 (Pure)",
+        "vision_mode": "Native BF16 Inline Vision (SGLang v1.0.0)",
+        "engine": "SGLang v1.0.0",
+        "gpu_public": "NVIDIA CMP 170HX 64GB / RTX PRO 6000 96GB",
+        "single_stream_tps": 168.3,
+        "fair_price_usd_per_1m_out": 0.045,
+        "pillar_1_realism_mark_v2": {
+          "scenes_completed": 5,
+          "scenes_total": 5,
+          "avg_score": 41.1,
+          "r_rain_window_score": 49.5,
+          "scenes": {
+            "dusk-regatta": {
+              "score": 39.5,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-044915_omp_qwen-qwen4-35b-a3b"
+            },
+            "last-call": {
+              "score": 34.0,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-055832_omp_qwen-qwen4-35b-a3b"
+            },
+            "r-glass-counter": {
+              "score": 47.0,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-044911_omp_qwen-qwen4-35b-a3b"
+            },
+            "r-rain-window": {
+              "score": 49.5,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-044909_omp_qwen-qwen4-35b-a3b"
+            },
+            "r-wet-lot": {
+              "score": 35.5,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-044913_omp_qwen-qwen4-35b-a3b"
+            }
+          }
+        },
+        "pillar_2_unfold_bench": {
+          "voice_expression_think_on": {
+            "n_runs": 2,
+            "median_expression_score": 90.85,
+            "mean_expression_score": 90.85,
+            "run_scores": [
+              91.4,
+              90.3
+            ],
+            "mean_say_acc_pct": 96.55
+          },
+          "voice_expression_think_off": {
+            "n_runs": 1,
+            "median_expression_score": 77.6,
+            "mean_expression_score": 77.6,
+            "run_scores": [
+              77.6
+            ],
+            "mean_say_acc_pct": 73.1
+          },
+          "memory_decide_solo": {
+            "scored_warm_ok": 24,
+            "scored_warm_n": 24,
+            "scored_warm_p95_ms": 1408.7,
+            "sla_500ms_pass": false,
+            "all_ok_p50_ms": 974.5,
+            "all_ok_p95_ms": 1319.9,
+            "share_le_500ms_pct": 0.0,
+            "repeat_stability_pct": 97.22,
+            "outcomes_ok": 118
+          }
+        },
+        "pillar_3_open_aa_mirror": {
+          "aime_2025": {
+            "n_runs": 2,
+            "total": 30,
+            "median_raw_acc_pct": 88.33,
+            "mean_raw_acc_pct": 88.33,
+            "run_raw_acc_pcts": [
+              93.33,
+              83.33
+            ],
+            "mean_non_truncated_acc_pct": 94.65,
+            "total_truncated": 4,
+            "runs": [
+              {
+                "completed": 30,
+                "total": 30,
+                "raw_correct": 28,
+                "raw_acc_pct": 93.33,
+                "truncated": 2,
+                "non_truncated_correct": 28,
+                "non_truncated_total": 28,
+                "non_truncated_acc_pct": 100.0,
+                "max_tokens": 32768
+              },
+              {
+                "completed": 30,
+                "total": 30,
+                "raw_correct": 25,
+                "raw_acc_pct": 83.33,
+                "truncated": 2,
+                "non_truncated_correct": 25,
+                "non_truncated_total": 28,
+                "non_truncated_acc_pct": 89.29,
+                "max_tokens": 32768
+              }
+            ]
+          },
+          "gpqa_diamond": {
+            "n_runs": 1,
+            "total": 198,
+            "median_raw_acc_pct": 83.33,
+            "mean_raw_acc_pct": 83.33,
+            "run_raw_acc_pcts": [
+              83.33
+            ],
+            "mean_non_truncated_acc_pct": 90.66,
+            "total_truncated": 16,
+            "runs": [
+              {
+                "completed": 198,
+                "total": 198,
+                "raw_correct": 165,
+                "raw_acc_pct": 83.33,
+                "truncated": 16,
+                "non_truncated_correct": 165,
+                "non_truncated_total": 182,
+                "non_truncated_acc_pct": 90.66,
+                "max_tokens": 32768
+              }
+            ]
+          },
+          "gpqa_delta_vs_creator_card_raw": -3.57,
+          "gpqa_delta_vs_creator_card_non_truncated": 3.76,
+          "ifbench": [
+            {
+              "temperature": 0.0,
+              "n": 300,
+              "strict_prompt_pct": 43.33,
+              "strict_inst_pct": 45.64,
+              "loose_prompt_pct": 51.67,
+              "loose_inst_pct": 53.49,
+              "empty_truncated_rows": 43,
+              "length_truncated_rows": 48
+            },
+            {
+              "temperature": 1.0,
+              "n": 300,
+              "strict_prompt_pct": 40.0,
+              "strict_inst_pct": 43.02,
+              "loose_prompt_pct": 47.67,
+              "loose_inst_pct": 50.0,
+              "empty_truncated_rows": 43,
+              "length_truncated_rows": 49
+            }
+          ]
+        }
+      },
+      {
+        "id": "fp8-bf16kv-native-vision-rtxpro6000",
+        "label": "FP8 (8-bit MoE) + Pure BF16 KV + Native BF16 Vision",
+        "quant_weights": "FP8 block-128 MoE + BF16 attn/shared_expert/vision",
+        "kv_cache_dtype": "BF16 (Pure)",
+        "vision_mode": "Native Unquantized BF16 Inline Vision",
+        "engine": "SGLang v1.0.0 SM120",
+        "gpu_public": "1× NVIDIA RTX PRO 6000 Blackwell 96GB",
+        "single_stream_tps": 159.3,
+        "fair_price_usd_per_1m_out": null,
+        "pillar_1_realism_mark_v2": {
+          "scenes_completed": 2,
+          "scenes_total": 5,
+          "avg_score": 45.5,
+          "r_rain_window_score": 43.5,
+          "scenes": {
+            "r-glass-counter": {
+              "score": 47.5,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-090946_omp_qwen-qwen4-35b-a3b"
+            },
+            "r-rain-window": {
+              "score": 43.5,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-083201_omp_qwen-qwen4-35b-a3b"
+            }
+          }
+        },
+        "pillar_2_unfold_bench": {
+          "voice_expression_think_on": {
+            "n_runs": 1,
+            "median_expression_score": 91.5,
+            "mean_expression_score": 91.5,
+            "run_scores": [
+              91.5
+            ],
+            "mean_say_acc_pct": 97.5
+          },
+          "voice_expression_think_off": {
+            "n_runs": 1,
+            "median_expression_score": 80.2,
+            "mean_expression_score": 80.2,
+            "run_scores": [
+              80.2
+            ],
+            "mean_say_acc_pct": 78.8
+          },
+          "memory_decide_solo": {
+            "scored_warm_ok": 23,
+            "scored_warm_n": 24,
+            "scored_warm_p95_ms": 1348.2,
+            "sla_500ms_pass": false,
+            "all_ok_p50_ms": 889.2,
+            "all_ok_p95_ms": 1348.2,
+            "share_le_500ms_pct": 0.0,
+            "repeat_stability_pct": 95.0,
+            "outcomes_ok": 160
+          }
+        },
+        "pillar_3_open_aa_mirror": {
+          "aime_2025": {
+            "n_runs": 2,
+            "total": 30,
+            "median_raw_acc_pct": 83.33,
+            "mean_raw_acc_pct": 83.33,
+            "run_raw_acc_pcts": [
+              83.33,
+              83.33
+            ],
+            "mean_non_truncated_acc_pct": 89.4,
+            "total_truncated": 4,
+            "runs": [
+              {
+                "completed": 30,
+                "total": 30,
+                "raw_correct": 25,
+                "raw_acc_pct": 83.33,
+                "truncated": 3,
+                "non_truncated_correct": 25,
+                "non_truncated_total": 27,
+                "non_truncated_acc_pct": 92.59,
+                "max_tokens": 32768
+              },
+              {
+                "completed": 30,
+                "total": 30,
+                "raw_correct": 25,
+                "raw_acc_pct": 83.33,
+                "truncated": 1,
+                "non_truncated_correct": 25,
+                "non_truncated_total": 29,
+                "non_truncated_acc_pct": 86.21,
+                "max_tokens": 32768
+              }
+            ]
+          },
+          "gpqa_diamond": {
+            "n_runs": 1,
+            "total": 198,
+            "median_raw_acc_pct": 83.84,
+            "mean_raw_acc_pct": 83.84,
+            "run_raw_acc_pcts": [
+              83.84
+            ],
+            "mean_non_truncated_acc_pct": 89.25,
+            "total_truncated": 12,
+            "runs": [
+              {
+                "completed": 198,
+                "total": 198,
+                "raw_correct": 166,
+                "raw_acc_pct": 83.84,
+                "truncated": 12,
+                "non_truncated_correct": 166,
+                "non_truncated_total": 186,
+                "non_truncated_acc_pct": 89.25,
+                "max_tokens": 32768
+              }
+            ]
+          },
+          "gpqa_delta_vs_creator_card_raw": -3.06,
+          "gpqa_delta_vs_creator_card_non_truncated": 2.35,
+          "ifbench": [
+            {
+              "temperature": 1.0,
+              "n": 300,
+              "strict_prompt_pct": 45.0,
+              "strict_inst_pct": 47.97,
+              "loose_prompt_pct": 52.67,
+              "loose_inst_pct": 54.94,
+              "empty_truncated_rows": 42,
+              "length_truncated_rows": 36
+            },
+            {
+              "temperature": 0.0,
+              "n": 300,
+              "strict_prompt_pct": 42.0,
+              "strict_inst_pct": 44.77,
+              "loose_prompt_pct": 50.0,
+              "loose_inst_pct": 52.33,
+              "empty_truncated_rows": 52,
+              "length_truncated_rows": 49
+            }
+          ]
+        }
+      },
+      {
+        "id": "bf16-tp2-native-vision-rtxpro6000x2",
+        "label": "Full Unquantized BF16 (TP=2) + Native BF16 Vision (Gold Anchor)",
+        "quant_weights": "BF16 (100% Unquantized Creator Weights)",
+        "kv_cache_dtype": "BF16 (Pure)",
+        "vision_mode": "Native Unquantized BF16 Inline Vision",
+        "engine": "SGLang v1.0.0 SM120 TP=2",
+        "gpu_public": "2× NVIDIA RTX PRO 6000 Blackwell 96GB (TP=2)",
+        "single_stream_tps": 136.0,
+        "fair_price_usd_per_1m_out": null,
+        "pillar_1_realism_mark_v2": {
+          "scenes_completed": 1,
+          "scenes_total": 5,
+          "avg_score": 46.0,
+          "r_rain_window_score": 46.0,
+          "scenes": {
+            "r-rain-window": {
+              "score": 46.0,
+              "judge_model": "gemini-4-neon-medium",
+              "harness": "omp",
+              "run_dir": "20261206-101122_omp_qwen-qwen4-35b-a3b"
+            }
+          }
+        },
+        "pillar_2_unfold_bench": {
+          "voice_expression_think_on": {
+            "n_runs": 1,
+            "median_expression_score": 91.8,
+            "mean_expression_score": 91.8,
+            "run_scores": [
+              91.8
+            ],
+            "mean_say_acc_pct": 98.1
+          },
+          "voice_expression_think_off": {
+            "n_runs": 1,
+            "median_expression_score": 77.3,
+            "mean_expression_score": 77.3,
+            "run_scores": [
+              77.3
+            ],
+            "mean_say_acc_pct": 75.0
+          },
+          "memory_decide_solo": {
+            "scored_warm_ok": 24,
+            "scored_warm_n": 24,
+            "scored_warm_p95_ms": 1503.7,
+            "sla_500ms_pass": false,
+            "all_ok_p50_ms": 880.8,
+            "all_ok_p95_ms": 1128.6,
+            "share_le_500ms_pct": 0.0,
+            "repeat_stability_pct": 100.0,
+            "outcomes_ok": 168
+          }
+        },
+        "pillar_3_open_aa_mirror": {
+          "aime_2025": {
+            "n_runs": 1,
+            "total": 30,
+            "median_raw_acc_pct": 90.0,
+            "mean_raw_acc_pct": 90.0,
+            "run_raw_acc_pcts": [
+              90.0
+            ],
+            "mean_non_truncated_acc_pct": 90.0,
+            "total_truncated": 0,
+            "runs": [
+              {
+                "completed": 30,
+                "total": 30,
+                "raw_correct": 27,
+                "raw_acc_pct": 90.0,
+                "truncated": 0,
+                "non_truncated_correct": 27,
+                "non_truncated_total": 30,
+                "non_truncated_acc_pct": 90.0,
+                "max_tokens": 32768
+              }
+            ]
+          },
+          "gpqa_diamond": {
+            "n_runs": 1,
+            "total": 198,
+            "median_raw_acc_pct": 82.83,
+            "mean_raw_acc_pct": 82.83,
+            "run_raw_acc_pcts": [
+              82.83
+            ],
+            "mean_non_truncated_acc_pct": 84.1,
+            "total_truncated": 3,
+            "runs": [
+              {
+                "completed": 198,
+                "total": 198,
+                "raw_correct": 164,
+                "raw_acc_pct": 82.83,
+                "truncated": 3,
+                "non_truncated_correct": 164,
+                "non_truncated_total": 195,
+                "non_truncated_acc_pct": 84.1,
+                "max_tokens": 32768
+              }
+            ]
+          },
+          "gpqa_delta_vs_creator_card_raw": -4.07,
+          "gpqa_delta_vs_creator_card_non_truncated": -2.8,
+          "ifbench": [
+            {
+              "temperature": 1.0,
+              "n": 300,
+              "strict_prompt_pct": 41.33,
+              "strict_inst_pct": 43.31,
+              "loose_prompt_pct": 50.67,
+              "loose_inst_pct": 52.62,
+              "empty_truncated_rows": 51,
+              "length_truncated_rows": 9
+            },
+            {
+              "temperature": 0.0,
+              "n": 300,
+              "strict_prompt_pct": 41.0,
+              "strict_inst_pct": 43.31,
+              "loose_prompt_pct": 48.67,
+              "loose_inst_pct": 50.58,
+              "empty_truncated_rows": 47,
+              "length_truncated_rows": 7
+            }
+          ]
+        }
+      }
+    ],
+    "showdown_1_alex_harness_vs_omp_bf16_tp2": {
+      "scene": "r-rain-window",
+      "model": "Qwen/Qwen4-35B-A3B (Full Unquantized BF16 TP=2, SGLang SM120, Native BF16 Vision)",
+      "judge": "gemini-4-neon-medium",
+      "winner": "alex-harness (Rust 4387723)",
+      "delta_score": "+6.0 pts (52.0 vs 46.0)",
+      "delta_fps": "+15.7 FPS (267.1 vs 251.4)",
+      "delta_wall_min": "-22.5 min (72.2 min vs 94.7 min)",
+      "arms": {
+        "omp": {
+          "score": 46.0,
+          "judge_model": "gemini-4-neon-medium",
+          "harness": "omp",
+          "run_dir": "20261206-101122_omp_qwen-qwen4-35b-a3b",
+          "fps": 251.4,
+          "wall_s": 5684,
+          "public_url": "https://realism.automagik.si/runs/r-rain-window/20261206-144902_omp_qwen-qwen4-35b-a3b",
+          "p95_frame_ms": 10.6,
+          "wall_min": 94.7,
+          "total_tokens": 16067193,
+          "cached_input_tokens": 13328768,
+          "subagents_spawned": 4,
+          "tool_calls_total": 302
+        },
+        "alex": {
+          "score": 52.0,
+          "judge_model": "gemini-4-neon-medium",
+          "harness": "alex",
+          "run_dir": "20261206-104605_alex_qwen-qwen4-35b-a3b",
+          "fps": 267.1,
+          "wall_s": 4329.4,
+          "public_url": "https://realism.automagik.si/runs/r-rain-window/20261206-150225_alex_qwen-qwen4-35b-a3b",
+          "p95_frame_ms": 8.9,
+          "wall_min": 72.2,
+          "total_tokens": 9107214,
+          "cached_input_tokens": 6996672,
+          "subagents_spawned": 5,
+          "tool_calls_total": 243
+        }
+      }
+    },
+    "silicon_roofline_1302_384": [
+      {
+        "id": "a100sxm80-nvfp4-bf16kv",
+        "gpu_public": "1x NVIDIA A100-SXM4-80GB",
+        "quant": "NVFP4 (SM80 W4A16)",
+        "kv_dtype": "bfloat16",
+        "dph_usd": 0.485,
+        "workload": {
+          "prompt_tokens_approx": 1302,
+          "max_output_tokens": 384
+        },
+        "c1": {
+          "agg_output_tok_s": 15.8,
+          "per_user_decode_tok_s_p50": 104.5,
+          "ttft_p50_ms": 159.8
+        },
+        "peak": {
+          "concurrency": 141,
+          "agg_output_tok_s": 2210.0,
+          "agg_total_tok_s": 9706.6,
+          "per_user_decode_tok_s_p50": 20.5,
+          "ttft_p50_ms": 5674.1,
+          "peak_kv_usage_pct": 60.0,
+          "avg_power_w": 375.01,
+          "peak_power_w": 427.75,
+          "wh_per_1m_output": 47.14,
+          "wh_per_1m_total": 10.73,
+          "usd_per_1m_output": 0.061,
+          "usd_per_1m_total": 0.0139
+        }
+      },
+      {
+        "id": "b200-fp8-bf16kv",
+        "gpu_public": "1x NVIDIA B200 180GB",
+        "quant": "FP8 (Native SM100)",
+        "kv_dtype": "bfloat16",
+        "dph_usd": 5.005,
+        "workload": {
+          "prompt_tokens_approx": 1302,
+          "max_output_tokens": 384
+        },
+        "c1": {
+          "agg_output_tok_s": 28.1,
+          "per_user_decode_tok_s_p50": 314.6,
+          "ttft_p50_ms": 37.1
+        },
+        "peak": {
+          "concurrency": 256,
+          "agg_output_tok_s": 8767.0,
+          "agg_total_tok_s": 38507.7,
+          "per_user_decode_tok_s_p50": 45.1,
+          "ttft_p50_ms": 2619.9,
+          "peak_kv_usage_pct": 42.0,
+          "avg_power_w": 954.11,
+          "peak_power_w": 988.56,
+          "wh_per_1m_output": 30.23,
+          "wh_per_1m_total": 6.88,
+          "usd_per_1m_output": 0.1586,
+          "usd_per_1m_total": 0.0361
+        }
+      },
+      {
+        "id": "b200-nvfp4-bf16kv",
+        "gpu_public": "1x NVIDIA B200 180GB",
+        "quant": "NVFP4 (Native SM100 FP4)",
+        "kv_dtype": "bfloat16",
+        "dph_usd": 5.005,
+        "workload": {
+          "prompt_tokens_approx": 1302,
+          "max_output_tokens": 384
+        },
+        "c1": {
+          "agg_output_tok_s": 308.0,
+          "per_user_decode_tok_s_p50": 330.8,
+          "ttft_p50_ms": 33.1
+        },
+        "peak": {
+          "concurrency": 256,
+          "agg_output_tok_s": 10151.6,
+          "agg_total_tok_s": 44707.1,
+          "per_user_decode_tok_s_p50": 51.9,
+          "ttft_p50_ms": 2178.0,
+          "peak_kv_usage_pct": 38.0,
+          "avg_power_w": 942.78,
+          "peak_power_w": 982.03,
+          "wh_per_1m_output": 25.8,
+          "wh_per_1m_total": 5.86,
+          "usd_per_1m_output": 0.137,
+          "usd_per_1m_total": 0.0311
+        }
+      },
+      {
+        "id": "b200-nvfp4-fp8kv",
+        "gpu_public": "1x NVIDIA B200 180GB",
+        "quant": "NVFP4 (Native SM100 FP4)",
+        "kv_dtype": "fp8_e4m3",
+        "dph_usd": 5.005,
+        "workload": {
+          "prompt_tokens_approx": 1302,
+          "max_output_tokens": 384
+        },
+        "c1": {
+          "agg_output_tok_s": 287.8,
+          "per_user_decode_tok_s_p50": 322.8,
+          "ttft_p50_ms": 31.5
+        },
+        "peak": {
+          "concurrency": 256,
+          "agg_output_tok_s": 10814.2,
+          "agg_total_tok_s": 47499.4,
+          "per_user_decode_tok_s_p50": 56.0,
+          "ttft_p50_ms": 2164.7,
+          "peak_kv_usage_pct": 38.0,
+          "avg_power_w": 925.08,
+          "peak_power_w": 980.59,
+          "wh_per_1m_output": 23.76,
+          "wh_per_1m_total": 5.41,
+          "usd_per_1m_output": 0.1286,
+          "usd_per_1m_total": 0.0293
+        }
+      },
+      {
+        "id": "pro6000-fp8-bf16kv",
+        "gpu_public": "1x NVIDIA RTX PRO 6000 96GB (SM120)",
+        "quant": "FP8 (Native SM120)",
+        "kv_dtype": "bfloat16",
+        "dph_usd": 1.354,
+        "workload": {
+          "prompt_tokens_approx": 1302,
+          "max_output_tokens": 384
+        },
+        "c1": {
+          "agg_output_tok_s": 152.8,
+          "per_user_decode_tok_s_p50": 159.3,
+          "ttft_p50_ms": 80.8
+        },
+        "peak": {
+          "concurrency": 128,
+          "agg_output_tok_s": 2477.4,
+          "agg_total_tok_s": 10881.8,
+          "per_user_decode_tok_s_p50": 23.5,
+          "ttft_p50_ms": 3340.9,
+          "peak_kv_usage_pct": 54.0,
+          "avg_power_w": 395.09,
+          "peak_power_w": 500.2,
+          "wh_per_1m_output": 44.3,
+          "wh_per_1m_total": 10.09,
+          "usd_per_1m_output": 0.1518,
+          "usd_per_1m_total": 0.0346
+        }
+      },
+      {
+        "id": "pro6000-nvfp4-bf16kv",
+        "gpu_public": "1x NVIDIA RTX PRO 6000 96GB (SM120)",
+        "quant": "NVFP4 (Native SM120)",
+        "kv_dtype": "bfloat16",
+        "dph_usd": 1.354,
+        "workload": {
+          "prompt_tokens_approx": 1302,
+          "max_output_tokens": 384
+        },
+        "c1": {
+          "agg_output_tok_s": 160.8,
+          "per_user_decode_tok_s_p50": 168.3,
+          "ttft_p50_ms": 83.5
+        },
+        "peak": {
+          "concurrency": 160,
+          "agg_output_tok_s": 2870.3,
+          "agg_total_tok_s": 12607.3,
+          "per_user_decode_tok_s_p50": 22.7,
+          "ttft_p50_ms": 4238.4,
+          "peak_kv_usage_pct": 52.0,
+          "avg_power_w": 427.51,
+          "peak_power_w": 503.51,
+          "wh_per_1m_output": 41.37,
+          "wh_per_1m_total": 9.42,
+          "usd_per_1m_output": 0.131,
+          "usd_per_1m_total": 0.0298
+        }
+      },
+      {
+        "id": "pro6000-nvfp4-fp8kv",
+        "gpu_public": "1x NVIDIA RTX PRO 6000 96GB (SM120)",
+        "quant": "NVFP4 (Native SM120)",
+        "kv_dtype": "fp8_e4m3",
+        "dph_usd": 1.354,
+        "workload": {
+          "prompt_tokens_approx": 1302,
+          "max_output_tokens": 384
+        },
+        "c1": {
+          "agg_output_tok_s": 156.8,
+          "per_user_decode_tok_s_p50": 167.6,
+          "ttft_p50_ms": 72.5
+        },
+        "peak": {
+          "concurrency": 160,
+          "agg_output_tok_s": 2938.9,
+          "agg_total_tok_s": 12908.4,
+          "per_user_decode_tok_s_p50": 23.6,
+          "ttft_p50_ms": 4362.0,
+          "peak_kv_usage_pct": 52.0,
+          "avg_power_w": 430.0,
+          "peak_power_w": 503.17,
+          "wh_per_1m_output": 40.64,
+          "wh_per_1m_total": 9.25,
+          "usd_per_1m_output": 0.128,
+          "usd_per_1m_total": 0.0291
+        }
+      }
+    ],
+    "cold_start_jit_cache_findings": {
+      "sm80_a100_sxm4": {
+        "cold_boot_s": 518.8,
+        "warm_boot_s": 100.0,
+        "cache_archive_mb": 13
+      },
+      "sm100_b200": {
+        "cold_boot_s": 490.0,
+        "warm_boot_s": 100.0
+      },
+      "sm120_rtx_pro_6000": {
+        "cold_boot_s": 476.0,
+        "warm_boot_s": 102.0,
+        "cache_archive_mb": 31
+      }
     },
     "models": {
       "Qwen/Qwen4-35B-A3B": {
         "creator_model_card_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
         "key_findings": [
-          "IFBench (300/300, 2026-12-06): NVFP4 + BF16 KV (t=0.0) scored 43.3% strict / 51.7% loose (#1) and UD-IQ4_XS + FP16 KV scored 43.0% / 49.0%, whereas Q4_0 KV quantization dropped strict accuracy by -5.3 pp to 38.0% / 45.7% — empirically proving why Alexandria prioritizes pure BF16/FP16 KV caches.",
-          "AIME 2025 (30/30 at 32K thinking budget, 2026-12-06): UD-IQ4_XS + FP16 KV (25/30 = 83.3%) tied FP8 + BF16 KV (25/30 = 83.3%) exactly, up +10.0 pp from the earlier 16K budget run (22/30 = 73.3%).",
-          "GPQA-Diamond (creator card = 86.9%, 2026-12-06): All three 4-bit arms completed 198/198 at 16K (77.3%–77.8% raw, 89.5%–92.2% non-truncated, 32K retries in progress), while live FP8 + BF16 KV at 32K is tracking 76/88 (86.4% raw / 89.4% non-truncated, only 3 truncations — in_progress).",
-          "Unfold Voice Expression (160/160 apples-to-apples at t=0.0, 2026-12-06): UD-IQ4_XS + FP16 KV = 92.3, FP8 + BF16 KV = 91.5 (lowest forbid 1.7% & leak 1.9%), NVFP4 + BF16 KV = 91.4, UD-IQ4_XS + Q4_0 KV = 91.0.",
-          "Sovereign Archive (2026-12-06): 32 raw JSONL files (4,674 requests, 15.11M tokens) permanently hashed and bound below; direct-vs-llm.automagik.si parity runs begin once isolated alex-bench-* gateway aliases open."
+          "4-bit weights (NVFP4 / UD-IQ4_XS) paired with Pure BF16/FP16 KV cache preserve ~100% of full unquantized BF16 TP=2 quality across Realism Mark v2.0, Unfold Voice/Memory, AIME 2025 32K, GPQA-Diamond 32K, and IFBench 300. Q4_0 KV cache is the primary quality degrader (-11 pts Realism Mark, -3.0 to -5.3 pp IFBench).",
+          "AIME 2025 (30/30 @ 32K across all 5 arms, 2026-12-06): Full Unquantized BF16 TP=2 = 27/30 (90.0%, 0 trunc); NVFP4 + BF16 KV = 88.33% median (28/30 = 93.33% peak, 100% non-trunc); UD-IQ4_XS + Q4_0 KV = 85.0% median (26/30, 25/30); FP8 + BF16 KV & UD-IQ4_XS + FP16 KV = 83.33% (25/30).",
+          "GPQA-Diamond (198/198 @ 32K across all 5 arms, creator card 86.9%, 2026-12-06): UD-IQ4_XS + FP16 KV = 167/198 (84.34% raw / 89.78% non-trunc); FP8 + BF16 KV & UD-IQ4_XS + Q4_0 KV = 166/198 (83.84%); NVFP4 + BF16 KV = 165/198 (83.33% raw / 90.66% non-trunc); Full Unquantized BF16 TP=2 = 164/198 (82.83% raw, 3 trunc) — proving ~0% reasoning loss from 4-bit weights.",
+          "IFBench (300/300 across all 5 arms, 2026-12-06): FP8 + BF16 KV (t=1.0) = 45.0% strict / 52.67% loose (#1); NVFP4 + BF16 KV (t=0.0) = 43.33% / 51.67%; UD-IQ4_XS + FP16 KV (t=0.0) = 43.0% / 49.0%; Full BF16 TP=2 (t=1.0) = 41.33% / 50.67%; Q4_0 KV dropped to 38.0% / 45.67% (-5.33 pp).",
+          "Showdown #1 (r-rain-window on Full BF16 TP=2, 2026-12-06): Rust alex-harness beat omp by +6.0 pts (52.0 vs 46.0), +15.7 FPS (267.1 vs 251.4), -22.5 min faster (72.2 vs 94.7 min), and -43% fewer tokens (9.1M vs 16.1M).",
+          "3-Way Live Silicon Triangle (1,302 in / 384 out, 7 receipts): 1x A100-SXM4-80GB = $0.0610/1M out (2,210 out/s @ $0.485/h spot); 1x RTX PRO 6000 Server 96GB = $0.1280/1M out (2,938.9 out/s @ $1.354/h OD); 1x B200 180GB = 10,814.2 out / 47,499.4 tot tok/s at 23.76 Wh/1M out ($0.1286/1M out @ $5.005/h spot)."
         ],
         "suites": {
           "ifbench": {
@@ -949,6 +1966,33 @@
             "items_total": 300,
             "primary_metric": "strict_pct",
             "arms": [
+              {
+                "arm_id": "qwen4-fp8-bf16kv-t1",
+                "alex_bench_model": "alex-bench-fp8",
+                "weights_quant": "FP8",
+                "kv_dtype": "bf16",
+                "gpu_ref": "1x NVIDIA RTX PRO 6000 Blackwell 96GB",
+                "temperature": 1.0,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 300,
+                "items_total": 300,
+                "strict_pct": 45.0,
+                "loose_pct": 52.67,
+                "n_runs": 1,
+                "median": 45.0,
+                "mean": 45.0,
+                "min": 45.0,
+                "max": 45.0,
+                "runs": [
+                  45.0
+                ],
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "1e4ed6bb4e14a3f3b7779921fb091fe131c6b9ccefa3c1e49aef69c064466ad0",
+                "notes": "#1 overall on IFBench 300/300 strict (45.0%) & loose (52.67%).",
+                "prompt_tokens": 27868,
+                "completion_tokens": 1707742
+              },
               {
                 "arm_id": "qwen4-nvfp4-bf16kv-t0",
                 "alex_bench_model": "alex-bench-nvfp4",
@@ -1056,6 +2100,33 @@
                 "routing_mode": "direct_pre_gateway_backfill",
                 "raw_jsonl_sha256": "3321f2c0c35e8429bbc432541e58eeb9f7a3a56a8a7d42c1c4308790faadd784",
                 "notes": "-5.3 pp strict degradation vs NVFP4 BF16 KV and -5.0 pp vs FP16 KV on identical weights."
+              },
+              {
+                "arm_id": "qwen4-bf16-tp2-t1",
+                "alex_bench_model": "alex-bench-bf16",
+                "weights_quant": "BF16",
+                "kv_dtype": "bf16",
+                "gpu_ref": "2x NVIDIA RTX PRO 6000 Blackwell 96GB (TP=2)",
+                "temperature": 1.0,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 300,
+                "items_total": 300,
+                "strict_pct": 41.33,
+                "loose_pct": 50.67,
+                "n_runs": 1,
+                "median": 41.33,
+                "mean": 41.33,
+                "min": 41.33,
+                "max": 41.33,
+                "runs": [
+                  41.33
+                ],
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "81bf3b761cbe15e28efad5b7759fca7b97f638d7eb99448058401cae9101e438",
+                "notes": "Full 16-bit unquantized BF16 TP=2 gold anchor (t=1.0; t=0.0 scored 41.0% strict / 48.67% loose).",
+                "prompt_tokens": 24440,
+                "completion_tokens": 1230077
               }
             ]
           },
@@ -1064,6 +2135,87 @@
             "items_total": 30,
             "primary_metric": "score_pct",
             "arms": [
+              {
+                "arm_id": "qwen4-bf16-tp2-32k",
+                "alex_bench_model": "alex-bench-bf16",
+                "weights_quant": "BF16",
+                "kv_dtype": "bf16",
+                "gpu_ref": "2x NVIDIA RTX PRO 6000 Blackwell 96GB (TP=2)",
+                "max_tokens": 32768,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 30,
+                "items_total": 30,
+                "solved": 27,
+                "score_pct": 90.0,
+                "n_runs": 1,
+                "median": 90.0,
+                "mean": 90.0,
+                "min": 90.0,
+                "max": 90.0,
+                "runs": [
+                  90.0
+                ],
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "4a1926ff25cb11decaa3b5d1757aeb42223f0b860c57e528271e62bdc7e9bc1e",
+                "notes": "Full unquantized BF16 TP=2 gold anchor: 27/30 (90.0%), 0 truncations.",
+                "prompt_tokens": 6192,
+                "completion_tokens": 182724
+              },
+              {
+                "arm_id": "qwen4-nvfp4-bf16kv-32k",
+                "alex_bench_model": "alex-bench-nvfp4",
+                "weights_quant": "NVFP4",
+                "kv_dtype": "bf16",
+                "gpu_ref": "NVIDIA CMP 170HX 64GB / RTX PRO 6000 96GB",
+                "max_tokens": 32768,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 30,
+                "items_total": 30,
+                "score_pct": 88.33,
+                "n_runs": 2,
+                "median": 88.33,
+                "mean": 88.33,
+                "min": 83.33,
+                "max": 93.33,
+                "runs": [
+                  93.33,
+                  83.33
+                ],
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "65f274fd0f4188b2ba50f8e420cb3c19596c79cef2e79e8584cbefcc5e71f46d",
+                "notes": "Peak 28/30 (93.33%, 100% non-truncated) + 25/30 (83.33%) -> 88.33% median.",
+                "prompt_tokens": 6417,
+                "completion_tokens": 266864
+              },
+              {
+                "arm_id": "qwen4-ud-iq4-xs-q4kv-32k",
+                "alex_bench_model": "alex-bench-5090-q4kv",
+                "weights_quant": "UD-IQ4_XS",
+                "kv_dtype": "q4_0",
+                "gpu_ref": "1x NVIDIA GeForce RTX 5090 32GB",
+                "max_tokens": 32768,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 30,
+                "items_total": 30,
+                "score_pct": 85.0,
+                "n_runs": 2,
+                "median": 85.0,
+                "mean": 85.0,
+                "min": 83.33,
+                "max": 86.67,
+                "runs": [
+                  86.67,
+                  83.33
+                ],
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "fa6a97a6516ddfafa26fdddb52d92722b92f1537ab8e370ae84eb2050d6a709c",
+                "notes": "32K thinking budget (n=2: 26/30 & 25/30 -> 85.0% median).",
+                "prompt_tokens": 6417,
+                "completion_tokens": 239849
+              },
               {
                 "arm_id": "qwen4-fp8-bf16kv-32k",
                 "alex_bench_model": "alex-bench-fp8",
@@ -1077,19 +2229,20 @@
                 "items_total": 30,
                 "solved": 25,
                 "score_pct": 83.3,
-                "n_runs": 1,
-                "median": 83.3,
-                "mean": 83.3,
-                "min": 83.3,
-                "max": 83.3,
+                "n_runs": 2,
+                "median": 83.33,
+                "mean": 83.33,
+                "min": 83.33,
+                "max": 83.33,
                 "runs": [
-                  83.3
+                  83.33,
+                  83.33
                 ],
-                "prompt_tokens": 6417,
-                "completion_tokens": 291972,
+                "prompt_tokens": 53462,
+                "completion_tokens": 1195078,
                 "routing_mode": "direct_pre_gateway_backfill",
-                "raw_jsonl_sha256": "af87bf73e46243d0c1fc991267676385738251bfb224ef5a37cae2d7455e3545",
-                "notes": "32K thinking budget; exact tie with UD-IQ4_XS FP16 KV."
+                "raw_jsonl_sha256": "2a74109ace91405247adf77723a60084b7ea2bbea79d29e3636efeb621919e89",
+                "notes": "32K thinking budget (n=2 runs, both 25/30 = 83.33%)."
               },
               {
                 "arm_id": "qwen4-ud-iq4-xs-fp16kv-32k",
@@ -1112,10 +2265,10 @@
                 "runs": [
                   83.3
                 ],
-                "prompt_tokens": 6417,
-                "completion_tokens": 254054,
+                "prompt_tokens": 53462,
+                "completion_tokens": 934483,
                 "routing_mode": "direct_pre_gateway_backfill",
-                "raw_jsonl_sha256": "3241a8f1280f93916f65a01e457cb8338b640641d1059bdb301eed50f19158bd",
+                "raw_jsonl_sha256": "ff012228957802da4e9f705c929e29a981683755d744162298ae27a84b3d1781",
                 "notes": "32K thinking budget; exact tie with FP8 BF16 KV (25/30 = 83.3%)."
               },
               {
@@ -1155,6 +2308,151 @@
             "items_total": 198,
             "primary_metric": "score_pct",
             "arms": [
+              {
+                "arm_id": "qwen4-ud-iq4-xs-fp16kv-32k",
+                "alex_bench_model": "alex-bench-pro6000-fp16kv",
+                "weights_quant": "UD-IQ4_XS",
+                "kv_dtype": "fp16",
+                "gpu_ref": "1x NVIDIA RTX PRO 6000 Blackwell 96GB",
+                "max_tokens": 32768,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 198,
+                "items_total": 198,
+                "solved": 167,
+                "score_pct": 84.34,
+                "non_truncated_pct": 89.78,
+                "truncated_count": 12,
+                "n_runs": 1,
+                "median": 84.34,
+                "mean": 84.34,
+                "min": 84.34,
+                "max": 84.34,
+                "runs": [
+                  84.34
+                ],
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "ff012228957802da4e9f705c929e29a981683755d744162298ae27a84b3d1781",
+                "notes": "#1 GPQA-Diamond 32K arm (167/198 = 84.34% raw / 89.78% non-truncated).",
+                "prompt_tokens": 53462,
+                "completion_tokens": 934483
+              },
+              {
+                "arm_id": "qwen4-fp8-bf16kv-32k",
+                "alex_bench_model": "alex-bench-fp8",
+                "weights_quant": "FP8",
+                "kv_dtype": "bf16",
+                "gpu_ref": "1x NVIDIA RTX PRO 6000 Blackwell 96GB",
+                "max_tokens": 32768,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 198,
+                "items_total": 198,
+                "solved": 166,
+                "score_pct": 83.84,
+                "non_truncated_pct": 89.25,
+                "truncated_count": 12,
+                "n_runs": 1,
+                "median": 83.84,
+                "mean": 83.84,
+                "min": 83.84,
+                "max": 83.84,
+                "runs": [
+                  83.84
+                ],
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "2a74109ace91405247adf77723a60084b7ea2bbea79d29e3636efeb621919e89",
+                "notes": "Completed 198/198 @ 32K: 166/198 (83.84% raw / 89.25% non-truncated).",
+                "prompt_tokens": 53462,
+                "completion_tokens": 1195078
+              },
+              {
+                "arm_id": "qwen4-ud-iq4-xs-q4kv-32k",
+                "alex_bench_model": "alex-bench-5090-q4kv",
+                "weights_quant": "UD-IQ4_XS",
+                "kv_dtype": "q4_0",
+                "gpu_ref": "1x NVIDIA GeForce RTX 5090 32GB",
+                "max_tokens": 32768,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 198,
+                "items_total": 198,
+                "solved": 166,
+                "score_pct": 83.84,
+                "non_truncated_pct": 88.77,
+                "truncated_count": 11,
+                "n_runs": 1,
+                "median": 83.84,
+                "mean": 83.84,
+                "min": 83.84,
+                "max": 83.84,
+                "runs": [
+                  83.84
+                ],
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "6305505ed975636704831d06fc890773f424b45d84e5721b00533768face146c",
+                "notes": "Completed 198/198 @ 32K: 166/198 (83.84% raw / 88.77% non-truncated).",
+                "prompt_tokens": 53462,
+                "completion_tokens": 1114685
+              },
+              {
+                "arm_id": "qwen4-nvfp4-bf16kv-32k",
+                "alex_bench_model": "alex-bench-nvfp4",
+                "weights_quant": "NVFP4",
+                "kv_dtype": "bf16",
+                "gpu_ref": "NVIDIA CMP 170HX 64GB / RTX PRO 6000 96GB",
+                "max_tokens": 32768,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 198,
+                "items_total": 198,
+                "solved": 165,
+                "score_pct": 83.33,
+                "non_truncated_pct": 90.66,
+                "truncated_count": 16,
+                "n_runs": 1,
+                "median": 83.33,
+                "mean": 83.33,
+                "min": 83.33,
+                "max": 83.33,
+                "runs": [
+                  83.33
+                ],
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "ce2212106a01c38853715f7f9240dd9afbf33800b4c39767d22f7e6b6637803a",
+                "notes": "Completed 198/198 @ 32K: 165/198 (83.33% raw / 90.66% non-truncated) — beats BF16 TP=2 by +0.50 pp raw.",
+                "prompt_tokens": 53462,
+                "completion_tokens": 909504
+              },
+              {
+                "arm_id": "qwen4-bf16-tp2-32k",
+                "alex_bench_model": "alex-bench-bf16",
+                "weights_quant": "BF16",
+                "kv_dtype": "bf16",
+                "gpu_ref": "2x NVIDIA RTX PRO 6000 Blackwell 96GB (TP=2)",
+                "max_tokens": 32768,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 198,
+                "items_total": 198,
+                "solved": 164,
+                "score_pct": 82.83,
+                "non_truncated_pct": 84.1,
+                "truncated_count": 3,
+                "n_runs": 1,
+                "median": 82.83,
+                "mean": 82.83,
+                "min": 82.83,
+                "max": 82.83,
+                "runs": [
+                  82.83
+                ],
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "11da6e18c4e8dc751318857cd2b207930d2ee99813a4b5083c7f61db70ec0238",
+                "notes": "Full unquantized 16-bit BF16 TP=2 gold anchor: 164/198 (82.83% raw, only 3 trunc) — proves 4-bit weights have ~0% reasoning loss.",
+                "prompt_tokens": 47454,
+                "completion_tokens": 772885
+              },
               {
                 "arm_id": "qwen4-nvfp4-bf16kv-16k",
                 "alex_bench_model": "alex-bench-nvfp4",
@@ -1235,25 +2533,6 @@
                 "routing_mode": "direct_pre_gateway_backfill",
                 "raw_jsonl_sha256": "c4b0c5cd5babf737f4b813185c82f6605b41808f52be51527338dbd6823c7f5a",
                 "notes": "16K budget; 32K retry in progress."
-              },
-              {
-                "arm_id": "qwen4-fp8-bf16kv-32k",
-                "alex_bench_model": "alex-bench-fp8",
-                "weights_quant": "FP8",
-                "kv_dtype": "bf16",
-                "gpu_ref": "1x NVIDIA RTX PRO 6000 Blackwell 96GB",
-                "max_tokens": 32768,
-                "status": "in_progress",
-                "measured_date": "2026-12-06",
-                "items_completed": 88,
-                "items_total": 198,
-                "solved": 76,
-                "score_pct": 86.4,
-                "non_truncated_pct": 89.4,
-                "truncated_count": 3,
-                "routing_mode": "direct_pre_gateway_backfill",
-                "raw_jsonl_sha256": "3bf0b0e8a91a2a40c919696b814f25d2c88f4e72decb8c28de269a329e6d5428",
-                "notes": "LIVE PARTIAL (88/198 scored at snapshot; 120/198 archived at 11:57Z); tracking within 0.5 pp of Alibaba official 86.9% creator card."
               }
             ]
           },
@@ -1288,6 +2567,33 @@
                 "completion_tokens": 52047,
                 "routing_mode": "direct_pre_gateway_backfill",
                 "raw_jsonl_sha256": "a6bbe39816aaa4adfd3989681bf723e4831325f6b21126d29d32488dbecdb99a"
+              },
+              {
+                "arm_id": "qwen4-bf16-tp2-t0",
+                "alex_bench_model": "alex-bench-bf16",
+                "weights_quant": "BF16",
+                "kv_dtype": "bf16",
+                "gpu_ref": "2x NVIDIA RTX PRO 6000 Blackwell 96GB (TP=2)",
+                "temperature": 0.0,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 160,
+                "items_total": 160,
+                "expression_score": 91.8,
+                "say_acc_pct": 98.1,
+                "n_runs": 1,
+                "median": 91.8,
+                "mean": 91.8,
+                "min": 91.8,
+                "max": 91.8,
+                "runs": [
+                  91.8
+                ],
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "5e34daaca67da444ef522ce4fb1400e487d8790be20ee4386e6bf3eb44dcbe97",
+                "notes": "Full 16-bit unquantized BF16 TP=2 gold anchor (Think ON = 91.8, say_acc 98.1%).",
+                "prompt_tokens": 182967,
+                "completion_tokens": 53908
               },
               {
                 "arm_id": "qwen4-fp8-bf16kv-t0",

@@ -1,7 +1,7 @@
 // Alex against GPT-6 Luna at its real production tiers (high and xhigh, never Max), built only
 // from the bundled receipts: alex-bench.json's frontier landscape and open.json's measured runs.
-import { FORBIDDEN_MAX_RE } from './catalogs.js'
-import { byId, node, number } from './dom.js'
+import { FORBIDDEN_MAX_RE } from './catalogs.js?v=280fc226'
+import { byId, node, number } from './dom.js?v=280fc226'
 
 const LUNA_TIERS = [['xhigh', 'vs_gpt_6_luna_xhigh', 'gpt-6-luna-xhigh'], ['high', 'vs_gpt_6_luna_high', 'gpt-6-luna-high']]
 
@@ -36,7 +36,8 @@ export function headToHead(alexBench, open) {
   const lead = alexBench.models?.[0]
   const [soloSpeed, clusterSpeed] = String(alex.speed_tok_s ?? '').split(' · ')
   const mirror = lead?.pillars?.artificial_analysis?.open_aa_mirror?.completed_receipts ?? []
-  const aime = mirror.find(receipt => /AIME 2025 \(32K\)/.test(receipt.benchmark))
+  // The 32K receipt's label grew a suffix upstream ("AIME 2025 (32K, 5-arm quant curve)").
+  const aime = mirror.find(receipt => /^AIME 2025 \(32K\b/.test(receipt.benchmark))
   const receipts = open?.measured_receipts ?? {}
   return {
     alex: {
@@ -76,18 +77,23 @@ function figure(value, label, note) {
   return item
 }
 
-// The three headline figures beside the hero chat.
+// The four headline figures under the hologram: intelligence, speed, price and the one GPU.
 export function renderHeroProof(host, data) {
   if (!host || !data) return
   const [xhigh, high] = data.luna
-  host.replaceChildren(
-    figure(number(data.alex.index, 1, 1), 'Intelligence · AA v5.0.2',
-      `GPT-6 Luna xhigh ${number(xhigh.index, 1, 1)} · high ${number(high.index, 1, 1)}`),
-    figure(`${number(data.speedRatio, 1, 1)}×`, 'Faster, solo',
-      `${number(data.alex.peak, 0)} vs ~${number(data.lunaMedian, 0)} tok/s`),
-    figure(`${number(data.savingsPct, 0)}%`, 'Cheaper per token',
-      `${price(data.alex.blended)} vs ${price(xhigh.blended)} /1M blended`),
-  )
+  // "391–568 tok/s solo (1x RTX 5090)" -> the range and the machine it was measured on.
+  const [, range = ''] = String(data.alex.soloSpeed ?? '').match(/^([\d.,–-]+)\s*tok\/s/) ?? []
+  const machine = String(data.alex.soloSpeed ?? '').match(/\((\d+)x ([^)]+)\)/)
+  const items = [
+    figure(number(data.alex.index, 1, 1), 'AA Index v5.0.2',
+      `Luna xhigh ${number(xhigh.index, 1, 1)} · high ${number(high.index, 1, 1)}`),
+    figure(range || `${number(data.alex.peak, 0)}`, 'tok/s · one stream',
+      `${number(data.speedRatio, 1, 1)}× Luna’s ~${number(data.lunaMedian, 0)} tok/s`),
+    figure(price(data.alex.blended), 'per 1M · blended',
+      `${number(data.savingsPct, 0)}% under Luna’s ${price(xhigh.blended)}`),
+  ]
+  if (machine) items.push(figure(`${machine[1]}× ${machine[2]}`, 'runs on one GPU', 'Apache-2.0 open weights'))
+  host.replaceChildren(...items)
 }
 
 function cell(tag, text, className = '', label = '') {

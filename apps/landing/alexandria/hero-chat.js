@@ -1,22 +1,29 @@
 // The live chat in the overview hero. Every reply streams from POST /api/alexandria/chat; when
 // the endpoint is down this module says so and never writes a reply of its own.
-import { byId, node } from './dom.js'
+import { byId, node } from './dom.js?v=280fc226'
 
 export const ENDPOINT = '/api/alexandria/chat'
 export const MAX_MESSAGES = 6
 export const MAX_CHARS = 1200
 
+// The proxy's body limit (functions/api/alexandria/chat.js; a unit test keeps the two equal).
+export const MAX_BODY_BYTES = 16384
+// Room for the JSON a browser adds around the messages, so a full payload stays under the limit.
+const BODY_BUDGET = MAX_BODY_BYTES - 384
+
 export const MODES = Object.freeze([
   Object.freeze({ id: 'instant', label: 'Instant', note: 'thinking off', model: 'alex-voice', effort: 'off' }),
+  Object.freeze({ id: 'turbo', label: 'Turbo', note: 'dedicated solo pool', model: 'alex-fast', effort: 'off' }),
   Object.freeze({ id: 'fast', label: 'Fast Think', note: 'low thinking', model: 'alex-eco', effort: 'low' }),
   Object.freeze({ id: 'deep', label: 'Deep', note: 'full reasoning', model: 'alex-eco', effort: 'high' }),
 ])
 
 export const PROMPTS = Object.freeze([
-  'Write a Python LRU cache in 20 lines',
-  'Explain GPU KV-cache quantization in 3 bullets',
-  'Compare Apache-2.0 vs proprietary API lock-in',
-  'Responda em português: por que rodar open weights?',
+  'What are you building right now?',
+  'How do you beat GPT-6 Luna?',
+  'Write a fast Rust SSE parser',
+  'Explain 15% Open Books & zero crypto',
+  'Fale em português sobre a Alexandria',
 ])
 
 const ERRORS = {
@@ -24,13 +31,33 @@ const ERRORS = {
   payload_too_large: 'That message is too long. Keep it under 1,200 characters.',
 }
 
-// The request body for one turn: the mode's route and effort, and the last six messages.
+const utf8 = new TextEncoder()
+// The size of a request body on the wire, in UTF-8 bytes: what the proxy's limit counts.
+export const payloadBytes = payload => utf8.encode(JSON.stringify(payload)).length
+
+// The request body for one turn: the mode's route and effort, and the newest messages that fit.
+// At most six, and fewer when they are long in bytes (Portuguese accents take two bytes, CJK
+// three), so the oldest turns are dropped here instead of the proxy answering 413.
 export function buildPayload(mode, history, text) {
   const messages = [...history, { role: 'user', content: text }]
     .map(({ role, content }) => ({ role, content: String(content).trim().slice(0, MAX_CHARS) }))
     .filter(message => message.content.length > 0)
     .slice(-MAX_MESSAGES)
-  return { model: mode.model, effort: mode.effort, messages }
+  const payload = { model: mode.model, effort: mode.effort, messages }
+  while (messages.length > 1 && payloadBytes(payload) > BODY_BUDGET) messages.shift()
+  return payload
+}
+
+// The one line beside Alex's orb: what it is doing now, with the figures measured in this chat.
+export function presenceLine(phase, { mode, ttftMs, liveRate, rate } = {}) {
+  if (phase === 'connecting') return 'Connecting…'
+  if (phase === 'thinking') return 'Thinking…'
+  if (phase === 'streaming') return Number.isFinite(liveRate) && liveRate > 0 ? `Streaming · ~${Math.round(liveRate)} tok/s` : 'Streaming…'
+  const measured = [
+    Number.isFinite(ttftMs) ? `TTFT ${formatMs(ttftMs)}` : '',
+    Number.isFinite(rate) && rate > 0 ? `${Math.round(rate)} tok/s` : '',
+  ].filter(Boolean)
+  return ['Ready', ...(measured.length ? measured : [`${mode?.label ?? 'Instant'} · ${mode?.model ?? 'alex-voice'}`])].join(' · ')
 }
 
 // Splits buffered SSE text into parsed events and the unfinished remainder.
@@ -136,6 +163,7 @@ export function mountHeroChat() {
     stop: byId('chat-stop'),
     clear: byId('chat-clear'),
     status: byId('chat-status'),
+    presence: byId('chat-presence'),
     ttft: byId('tm-ttft'),
     ttftNote: byId('tm-ttft-note'),
     speed: byId('tm-speed'),
@@ -151,21 +179,29 @@ export function mountHeroChat() {
   let generation = 0
   let countdown = null
   let blockedUntil = 0
+  // The latest reply's measured figures, shown beside the orb while Alex is idle.
+  let measured = {}
 
   const routePrice = model => {
     const entry = prices[model]
     return entry ? blendedPrice(entry.input_usd_per_1m, entry.output_usd_per_1m) : null
   }
 
+  // The phase drives the orb, the dust field behind the hero and the line beside the orb.
+  function setPhase(phase, live = {}) {
+    root.dataset.phase = phase
+    if (el.presence) el.presence.textContent = presenceLine(phase, { mode, ...measured, ...live })
+  }
+
   function showIdleCost() {
     const blended = routePrice(mode.model)
     el.cost.textContent = blended === null ? '—' : `${formatUsd(blended)}/1M`
-    el.costNote.textContent = `${mode.model} blended list price · free here`
+    el.costNote.textContent = 'free here · list price'
   }
 
   function resetTelemetry() {
     el.ttft.textContent = '—'
-    el.ttftNote.textContent = 'time to first token'
+    el.ttftNote.textContent = 'first token'
     el.speed.textContent = '—'
     el.speedNote.textContent = 'decode speed'
     showIdleCost()
@@ -176,6 +212,7 @@ export function mountHeroChat() {
       const button = node('button', 'mode')
       button.type = 'button'
       button.value = item.id
+      button.title = `${item.label}: ${item.model}, ${item.note}`
       button.setAttribute('aria-pressed', String(item === mode))
       button.dataset.model = item.model
       button.dataset.effort = item.effort
@@ -190,6 +227,12 @@ export function mountHeroChat() {
       button.type = 'button'
       return button
     }))
+  }
+
+  // The composer grows with its text, up to a few lines.
+  function fitInput() {
+    el.input.style.height = 'auto'
+    el.input.style.height = `${Math.min(el.input.scrollHeight, 132)}px`
   }
 
   function setBusy(busy) {
@@ -211,6 +254,7 @@ export function mountHeroChat() {
         if (el.input && !el.input.disabled) el.input.focus()
         else if (!el.send.disabled) el.send.focus()
       }
+      setPhase('ready')
     }
     for (const button of el.prompts.querySelectorAll('button')) button.disabled = blocked
     for (const button of el.modes.querySelectorAll('button')) button.disabled = busy
@@ -228,13 +272,19 @@ export function mountHeroChat() {
     setStatus('')
   }
 
+  function showEmpty() {
+    const none = !el.log.querySelector('.turn')
+    el.empty.hidden = !none
+    root.toggleAttribute('data-started', !none)
+  }
+
   function addTurn(role, label) {
-    el.empty.hidden = true
     const turn = node('article', `turn turn-${role}`)
     const who = node('p', 'turn-who', label)
     const body = node('div', 'turn-body')
     turn.append(who, body)
     el.log.append(turn)
+    showEmpty()
     el.log.scrollTop = el.log.scrollHeight
     return { turn, body, who }
   }
@@ -243,8 +293,11 @@ export function mountHeroChat() {
     userTurn.turn.remove()
     alexTurn.turn.remove()
     history = history.slice(0, -1)
-    if (!el.log.querySelector('.turn')) el.empty.hidden = false
-    if (!el.input.value.trim()) el.input.value = text
+    showEmpty()
+    if (!el.input.value.trim()) {
+      el.input.value = text
+      fitInput()
+    }
     resetTelemetry()
     if (status === 503 && error === 'hero_chat_unconfigured') {
       setStatus('offline',
@@ -278,14 +331,21 @@ export function mountHeroChat() {
     const retry = node('button', 'chat-retry', 'Try again')
     retry.type = 'button'
     retry.addEventListener('click', () => {
-      el.input.value = ''
+      // The failed text went back into the composer only if it was empty. Take it out again
+      // when it is still there, and leave anything the visitor has typed since.
+      if (el.input.value.trim() === text) {
+        el.input.value = ''
+        fitInput()
+      }
       send(text)
     })
     setStatus('error', node('strong', '', 'Alex could not be reached. '),
       status ? `The endpoint answered ${status}. ` : 'The network request failed. ', retry)
   }
 
-  async function send(raw) {
+  // Sends one turn. `fromComposer` is true when the text is the composer's own: only then is
+  // the composer emptied, so a chip or a retry never discards a draft.
+  async function send(raw, fromComposer = false) {
     const text = String(raw ?? '').trim()
     if (!text || controller || Date.now() < blockedUntil) return
     clearStatus()
@@ -297,19 +357,27 @@ export function mountHeroChat() {
     const alexTurn = addTurn('alex', `Alex · ${turnMode.label}`)
     const waiting = node('p', 'turn-wait', 'Connecting…')
     alexTurn.body.append(waiting)
-    el.input.value = ''
+    alexTurn.turn.classList.add('is-streaming')
+    if (fromComposer) {
+      el.input.value = ''
+      fitInput()
+    }
 
     controller = new AbortController()
     const turnGeneration = generation
+    const stale = () => turnGeneration !== generation
     setBusy(true)
+    setPhase('connecting')
     const started = performance.now()
     let firstToken = null
+    let firstTokenAt = 0
     let answer = ''
     let done = null
+    let meta = null
     let frame = 0
-    el.ttftNote.textContent = 'measuring in your browser'
+    el.ttftNote.textContent = 'measuring…'
     el.speed.textContent = '—'
-    el.speedNote.textContent = 'reported when the reply ends'
+    el.speedNote.textContent = 'when the reply ends'
     const ticker = setInterval(() => {
       if (firstToken === null) el.ttft.textContent = formatMs(performance.now() - started)
     }, 50)
@@ -317,6 +385,10 @@ export function mountHeroChat() {
       frame = 0
       renderRichText(alexTurn.body, answer)
       el.log.scrollTop = el.log.scrollHeight
+      // An estimate while the reply streams (about four characters a token); the server's own
+      // count replaces it when the reply ends.
+      const seconds = (performance.now() - firstTokenAt) / 1000
+      if (!done && seconds > 0.25) setPhase('streaming', { liveRate: answer.length / 4 / seconds })
     }
 
     try {
@@ -330,12 +402,14 @@ export function mountHeroChat() {
         })
       } catch (error) {
         if (error?.name === 'AbortError') throw error
-        failed(0, null, null, text, userTurn, alexTurn)
+        if (!stale()) failed(0, null, null, text, userTurn, alexTurn)
         return
       }
       if (!response.ok || !response.body) {
         let body = {}
         try { body = await response.json() } catch { body = {} }
+        // Cleared while the error was still arriving: the turn is gone, so say nothing.
+        if (stale()) return
         failed(response.status, body?.error, body?.retry_after_s, text, userTurn, alexTurn)
         return
       }
@@ -345,17 +419,22 @@ export function mountHeroChat() {
       let buffer = ''
       const handleEvent = event => {
         if (event.type === 'meta') {
+          meta = event
           if (event.model) el.model.textContent = event.model
           if (event.license) el.modelNote.textContent = `${event.license} · ${event.route}${event.effort ? ` · ${event.effort}` : ''}`
           const blended = event.route_usd_per_1m?.blended
           if (Number.isFinite(blended)) el.cost.textContent = `${formatUsd(blended)}/1M`
         } else if (event.type === 'thinking') {
           waiting.textContent = 'Thinking…'
+          waiting.classList.add('is-thinking')
+          setPhase('thinking')
         } else if (event.type === 'delta' && typeof event.text === 'string') {
           if (firstToken === null) {
-            firstToken = performance.now() - started
+            firstTokenAt = performance.now()
+            firstToken = firstTokenAt - started
             el.ttft.textContent = formatMs(firstToken)
-            el.ttftNote.textContent = 'first token, measured here'
+            el.ttftNote.textContent = 'measured here'
+            setPhase('streaming')
           }
           answer += event.text
           if (!frame) frame = requestAnimationFrame(paint)
@@ -386,15 +465,16 @@ export function mountHeroChat() {
       if (Number.isFinite(done.ttft_ms)) {
         el.ttft.textContent = formatMs(done.ttft_ms)
         el.ttftNote.textContent = Number.isFinite(done.reasoning_ms)
-          ? `server · thought for ${formatMs(done.reasoning_ms)}`
-          : 'server, first visible token'
+          ? `thought ${formatMs(done.reasoning_ms)}`
+          : 'server-side'
       }
       el.speed.textContent = formatRate(done.tok_per_s)
       el.speedNote.textContent = `${done.completion_tokens} tokens in ${formatMs(done.elapsed_ms)}`
       if (Number.isFinite(done.list_cost_usd)) {
         el.cost.textContent = formatUsd(done.list_cost_usd)
-        el.costNote.textContent = `this reply at ${formatUsd(done.route_usd_per_1m?.blended)}/1M · free here`
+        el.costNote.textContent = 'free here · list price'
       }
+      if (!stale()) measured = { ttftMs: done.ttft_ms, rate: done.tok_per_s }
       if (!answer.trim()) {
         alexTurn.body.replaceChildren(node('p', 'turn-note', done.finish_reason === 'length'
           ? 'No answer: the whole token budget went to reasoning. Try Fast Think or a narrower question.'
@@ -402,6 +482,21 @@ export function mountHeroChat() {
       } else if (done.finish_reason === 'length') {
         alexTurn.body.append(node('p', 'turn-note', 'Cut at the demo’s length limit.'))
       }
+      // The receipt under the reply: what this turn measured, the route that served it, its price.
+      const receipt = node('p', 'turn-meta')
+      const served = done.route ?? meta?.route ?? turnMode.model
+      for (const part of [
+        Number.isFinite(done.ttft_ms) ? `TTFT ${formatMs(done.ttft_ms)}` : '',
+        formatRate(done.tok_per_s) === '—' ? '' : formatRate(done.tok_per_s),
+        `${served}${done.effort ? ` · ${done.effort}` : ''}`,
+        Number.isFinite(done.list_cost_usd) ? `$0 here · list ${formatUsd(done.list_cost_usd)}` : '$0 here',
+      ]) if (part) receipt.append(node('span', '', part))
+      alexTurn.turn.append(receipt)
+      if (done.fallback) {
+        alexTurn.turn.append(node('p', 'turn-note',
+          `${turnMode.label} (${done.requested_route}) is not enabled on this demo key yet, so ${served} answered.`))
+      }
+      el.log.scrollTop = el.log.scrollHeight
     } catch (error) {
       if (frame) cancelAnimationFrame(frame)
       paint()
@@ -410,7 +505,8 @@ export function mountHeroChat() {
         : 'The stream was interrupted.'))
     } finally {
       clearInterval(ticker)
-      if (answer.trim() && turnGeneration === generation) history.push({ role: 'assistant', content: answer })
+      alexTurn.turn.classList.remove('is-streaming')
+      if (answer.trim() && !stale()) history.push({ role: 'assistant', content: answer })
       controller = null
       setBusy(false)
     }
@@ -425,6 +521,7 @@ export function mountHeroChat() {
     }
     if (!history.length) resetTelemetry()
     else showIdleCost()
+    setPhase('ready')
   })
   el.prompts.addEventListener('click', event => {
     const button = event.target.closest('button')
@@ -432,12 +529,13 @@ export function mountHeroChat() {
   })
   el.form.addEventListener('submit', event => {
     event.preventDefault()
-    send(el.input.value)
+    send(el.input.value, true)
   })
+  el.input.addEventListener('input', fitInput)
   el.input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault()
-      send(el.input.value)
+      send(el.input.value, true)
     }
   })
   el.stop.addEventListener('click', () => controller?.abort())
@@ -445,10 +543,12 @@ export function mountHeroChat() {
     generation += 1
     controller?.abort()
     history = []
+    measured = {}
     for (const turn of el.log.querySelectorAll('.turn')) turn.remove()
-    el.empty.hidden = false
+    showEmpty()
     if (Date.now() >= blockedUntil) clearStatus()
     resetTelemetry()
+    setPhase('ready')
     el.input?.focus()
   })
 
