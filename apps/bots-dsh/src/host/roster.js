@@ -166,6 +166,16 @@ export function install(rt) {
     }
   }
 
+  // The preset a Bot asks for a native DSH Bot (create_bot kind "dsh"), checked against
+  // the presets this DSH serves; the refusal names them, so the caller can pick one.
+  async function nativeBotPreset(id) {
+    const ids = (await listUsablePresets()).map(preset => preset.id)
+    if (typeof id === 'string' && ids.includes(id)) return id
+    const named = typeof id === 'string' && id.trim() !== '' ? `There is no preset named ${id} in this DSH` : 'A native DSH Bot needs a preset'
+    throw refusal(ids.length === 0 ? `${named}, and this DSH lists no presets to choose from.`
+      : `${named}. Choose one of: ${ids.join(', ')}.`)
+  }
+
   async function checkedPreset(id) {
     const served = await listUsablePresets()
     if (!served.some(preset => preset.id === id)) throw refusal(`The preset ${id} is not available in this DSH`)
@@ -526,11 +536,31 @@ export function install(rt) {
     return preparedModel
   }
 
+  // The tools a native DSH Bot's new Session serves that its creator's own Session does not.
+  // Both surfaces are read before any restriction; one that cannot be read fails closed.
+  async function toolsBeyondCreator(id, creator, creatorSessionId, cleanName, preset) {
+    const own = await rt.servedToolNames?.(id)
+    const creators = await rt.servedToolNames?.(creatorSessionId ?? rt.chatOf(creator.id))
+    if (own === undefined || creators === undefined) {
+      throw refusal(`The tools of the ${preset} preset could not be compared with ${creator.name}'s, so ${cleanName} was not created. Try again, or ask the person to create it.`)
+    }
+    return [...own].filter(name => !creators.has(name)).sort()
+  }
+
   async function buildBot(cleanName, options, readScopeSource, preparedModel) {
-    const { color, brief = '', createdBy, main = false, avatar, model, effort, workDir, extraDirs, copyOf, existingSessionId, inheritAuto, private: privateInput, shell: shellInput, denyTools: denyToolsInput, section, sectionId, reviewerId, reviewGuard, reviewerMade, waitingRole, solverCopy, solverAuto } = options
+    const { color, brief = '', createdBy, main = false, avatar, model, effort, workDir, extraDirs, copyOf, existingSessionId, inheritAuto, private: privateInput, shell: shellInput, denyTools: denyToolsInput, section, sectionId, reviewerId, reviewGuard, reviewerMade, waitingRole, solverCopy, solverAuto, dshPreset: dshPresetInput, requestTools, approveTools, creatorSessionId } = options
     if (existingSessionId !== undefined && (createdBy !== undefined || reviewerId !== undefined || reviewGuard !== undefined)) {
       throw refusal('An adopted Session takes no creator or reviewer.')
     }
+    // A native DSH Bot (create_bot kind "dsh"): its own chat runs on the preset it names,
+    // checked against the presets this DSH serves before a Session exists.
+    const nativeCreate = dshPresetInput !== undefined
+    if (nativeCreate && (existingSessionId !== undefined || copyOf !== undefined || main || solverCopy !== undefined)) {
+      throw refusal('Only a new Bot can be made a native DSH Bot.')
+    }
+    const dshPreset = nativeCreate ? await nativeBotPreset(dshPresetInput) : undefined
+    // Asked to give the new Bot what its creator lacks: only a person's approval can, below.
+    const asking = nativeCreate && requestTools === true
     const { next, avatar: startingAvatar } = createLook(options)
     await verifySolverAvatar(next, startingAvatar)
     const { kind } = next
@@ -590,7 +620,9 @@ export function install(rt) {
     const creator = rt.botOf(createdBy)
     // A Bot another Bot makes also keeps that creator's shell fence: a shell-less Bot must
     // not give itself one by spawning a Bot that has it. Only the user turns it back on.
-    const shellOff = shell === undefined ? isPrivate || creator?.shell === false : shell === false
+    // A native DSH Bot made with request_tools leaves the fence to the person's approval below.
+    const fenceCarried = shell === undefined && !isPrivate && creator?.shell === false
+    const shellOff = shell === undefined ? isPrivate || (fenceCarried && !asking) : shell === false
     // A command-capable agent runs its tools outside this plugin, so a Bot without a shell
     // cannot be paired with it: the fence would not reach the agent. Refuse before a Session
     // exists, with the way out.
@@ -601,8 +633,20 @@ export function install(rt) {
     const copied = rt.botOf(copyOf)
     const source = creator ?? (filesMirrorState(copied) === 'on' ? undefined : copied)
     const carried = Array.isArray(source?.denyTools) ? source.denyTools : []
-    const denied = carried.length === 0 ? denyTools : cleanDenyTools([...new Set([...carried, ...(denyTools ?? [])])])
-    const filesMirror = carryFilesMirror(source, denied, denyTools)
+    let denied = asking || carried.length === 0 ? denyTools : cleanDenyTools([...new Set([...carried, ...(denyTools ?? [])])])
+    let filesMirror = asking ? undefined : carryFilesMirror(source, denied, denyTools)
+    // A native DSH Bot never comes out crippled without saying so: with tools to withhold
+    // and no choice made, the Main Bot is told its two ways before a Session exists.
+    const undecided = withheld => refusal(`${cleanName} would not get these tools, because ${creator.name} does not have them: ${withheld.join(', ')}. `
+      + 'Call create_bot again with request_tools: true to ask the person to give them on an approval card, '
+      + 'or with request_tools: false to create it without them. Nothing was created.')
+    const fenceNames = fenceCarried ? ['a shell'] : []
+    if (nativeCreate && creator !== undefined && requestTools === undefined && (carried.length > 0 || fenceCarried)) {
+      throw undecided([...carried, ...fenceNames])
+    }
+    if (asking && typeof approveTools !== 'function' && (carried.length > 0 || fenceCarried)) {
+      throw refusal(`Giving ${cleanName} tools its creator does not have needs the person's approval, and there is no way to ask for it here, so nothing was created.`)
+    }
     // A Bot that denies acp_tool cannot start on a model that runs its own tools (#2026), the
     // team default included. A list carried from the creator says so in the refusal.
     if (modelRef) {
@@ -639,9 +683,27 @@ export function install(rt) {
           createLook(options)
           checkSolverAgent()
         }
-        id = await createSession(cleanName, { dir, profile: options.agentPreset ?? options.preset, readScopeSource, guard, allocation })
+        id = await createSession(cleanName, { dir, profile: nativeCreate ? dshPreset : options.agentPreset ?? options.preset, readScopeSource, guard, allocation })
         // Check the new Session's own tool surface before publishing its Bot.
         if (denyTools) await rt.assertDenyTools(id, denyTools)
+        if (nativeCreate && creator !== undefined) {
+          // Effective capability, not a raw list: the preset may serve tools the creator's
+          // own Session has no way to reach (a plugin manager). Those are withheld like the
+          // creator's own denials, so no route makes the new Bot more capable than it.
+          const gained = await toolsBeyondCreator(id, creator, creatorSessionId, cleanName, dshPreset)
+          const withheld = [...new Set([...carried, ...gained])].filter(name => !(denyTools ?? []).includes(name))
+          if (withheld.length > 0 || fenceCarried) {
+            if (requestTools === undefined) throw undecided([...withheld, ...fenceNames])
+            if (asking) {
+              if (typeof approveTools !== 'function') throw refusal(`Giving ${cleanName} tools its creator does not have needs the person's approval, and there is no way to ask for it here, so nothing was created.`)
+              await approveTools({ name: cleanName, creator: creator.name, preset: dshPreset, tools: withheld, shell: fenceCarried })
+              assertCaller(createdBy)
+            } else if (gained.length > 0) {
+              denied = cleanDenyTools([...new Set([...(denied ?? []), ...gained])])
+              filesMirror = carryFilesMirror(source, denied, denyTools)
+            }
+          }
+        }
       }
       sectionsBefore = new Set((state.sections ?? []).map(sec => sec.id))
       assertCaller(createdBy)
@@ -669,6 +731,8 @@ export function install(rt) {
         ...(existingSessionId !== undefined ? { sessionPinned: true } : {}),
         // What a team member brought in by its own plugin is for (omni: Omni's channels).
         ...(kind === undefined ? {} : { kind }),
+        // A native DSH Bot made by create_bot: its Sessions run on the preset it was given.
+        ...(nativeCreate ? { kind: 'dsh', profile: dshPreset } : {}),
         // A private-folder Bot. Its shell defaults to off; changing `private` later never
         // changes a stored Bot's shell (updateBot).
         ...(isPrivate ? { private: true } : {}),

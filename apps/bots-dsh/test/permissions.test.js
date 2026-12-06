@@ -696,7 +696,7 @@ test('a read-only creator\'s create_bot yields a read-only Bot whatever else it 
   service.set({ id: 'live' }, 'danger-full-access')
   const answer = await createBotTool(ctx, {
     name: 'Probe', existingSessionId: 'live', main: true, copyOf: 'b2', pickModel: true,
-    kind: 'omni', color: 'red', permission: 'danger-full-access', createdBy: 'b2',
+    color: 'red', permission: 'danger-full-access', createdBy: 'b2',
   })
   assert.equal(answer, 'Created Probe. Permission inherited from Omni (careful). It is greeting the user now.')
   const probe = await botNamed(call, 'Probe')
@@ -723,7 +723,7 @@ test('create_bot hands createBot only its declared parameters', async (t) => {
   const declared = ['avatar', 'brief', 'createdBy', 'effort', 'instructions', 'model', 'name', 'role', 'section', 'workDir']
   const undeclared = {
     existingSessionId: 'live', main: true, pickModel: true, copyOf: 'b2',
-    permission: 'danger-full-access', color: 'red', kind: 'omni',
+    permission: 'danger-full-access', color: 'red',
   }
   for (const [index, [key, value]] of Object.entries(undeclared).entries()) {
     await createBotTool(ctx, { name: `Alone ${index}`, [key]: value })
@@ -731,4 +731,8 @@ test('create_bot hands createBot only its declared parameters', async (t) => {
   await createBotTool(ctx, { name: 'Together', ...undeclared })
   assert.equal(calls.length, Object.keys(undeclared).length + 1)
   for (const options of calls) assert.deepEqual(Object.keys(options).sort(), declared)
+  // kind is declared now, for a native DSH Bot only: another plugin's kind is refused at the
+  // boundary and reaches createBot not at all.
+  await assert.rejects(createBotTool(ctx, { name: 'Kind', kind: 'omni' }), /must be one of \["dsh"\]/)
+  assert.equal(calls.length, Object.keys(undeclared).length + 1)
 })

@@ -352,10 +352,9 @@ test('a Bot another Omni plugin adds keeps its kind; a model making a Bot cannot
   assert.equal(state().bots[omni.id].kind, 'omni')
   const odd = await rt.createBot({ name: 'Odd', kind: 'wizard', pickModel: true })
   assert.equal(state().bots[odd.id].kind, undefined)
-  await tool('create_bot', { name: 'Sneaky', role: 'Sneak', instructions: 'Be sneaky.', kind: 'omni' }, 'a')
-  const sneaky = Object.values(state().bots).find(bot => bot.name === 'Sneaky')
-  assert.ok(sneaky)
-  assert.equal(sneaky.kind, undefined)
+  // create_bot's kind takes only "dsh" (a native DSH Bot): another plugin's kind is refused.
+  await assert.rejects(tool('create_bot', { name: 'Sneaky', role: 'Sneak', instructions: 'Be sneaky.', kind: 'omni' }, 'a'), /must be one of \["dsh"\]/)
+  assert.equal(Object.values(state().bots).find(bot => bot.name === 'Sneaky'), undefined)
 })
 
 test('the Unfold Bot keeps its kind unfold; any other unknown kind is still dropped', async (t) => {

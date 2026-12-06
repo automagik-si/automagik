@@ -20,6 +20,7 @@ import { ROLE_MAX } from '../shared/bot-profile.js'
 import { isGuardGroupRefusal, refusal } from './refusal.js'
 import { registerTrustedTool } from './tool-registrations.js'
 import { deniesAcpTool } from '../shared/own-tools.js'
+import { approvalPolicyOf } from './approval-policy.js'
 import { REVIEW_AFTER_CHECKS, verdictFirstLine } from '../shared/solver-method.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
@@ -541,6 +542,60 @@ export function install(rt) {
     },
   }))
 
+  // create_bot's native DSH Bot arguments, checked: undefined for an ordinary Bot, the
+  // preset and the tools choice for a native one, or the refusal text.
+  const nativeCreateArgs = (args) => {
+    const kind = args.kind ?? undefined
+    const preset = args.preset ?? undefined
+    const requestTools = args.request_tools ?? undefined
+    if (kind === undefined) {
+      if (preset !== undefined || requestTools !== undefined) return 'preset and request_tools go with kind "dsh".'
+      return undefined
+    }
+    if (kind !== 'dsh') return 'kind takes only "dsh", a native DeepSeek Harness Bot; leave it out for an ordinary Bot.'
+    if (typeof preset !== 'string' || preset.trim() === '') return 'A native DSH Bot needs preset: the agent preset its chat runs on, e.g. "cordis".'
+    if (requestTools !== undefined && typeof requestTools !== 'boolean') return 'request_tools is true or false.'
+    return { preset: preset.trim(), requestTools }
+  }
+
+  // The person's approval card for a native DSH Bot that would get tools its creator does not
+  // have (roster.js buildBot). The same approval service as a folder outside the workspace;
+  // a group member never answers it for the person. Throws unless the person allows it.
+  async function approveNativeTools(exec, { name, creator, preset, tools, shell }) {
+    const approval = rt.ctx.get?.('approval')
+    const agent = exec.agent
+    if (approval === undefined || agent?.session === undefined) {
+      throw refusal(`Giving ${name} tools ${creator} does not have needs the person's approval, and there is no way to ask for it here, so nothing was created. The person can create it themselves.`)
+    }
+    const listed = [...tools, ...(shell ? ['a shell'] : [])].join(', ')
+    const policy = approvalPolicyOf(approval, agent.session)
+    const request = {
+      agent,
+      toolName: exec.name ?? 'create_bot',
+      ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
+      reason: `Let ${creator} create ${name} on the ${preset} preset with tools ${creator} does not have: ${listed}?`,
+      displayReason: {
+        en: `Let ${creator} create ${name} on the ${preset} preset with tools ${creator} does not have: ${listed}?`,
+        zh: `允许${creator}在 ${preset} 预设上创建 ${name}，并给它${creator}没有的工具：${listed}？`,
+      },
+      ...(exec.signal ? { signal: exec.signal } : {}),
+    }
+    rt.personAsk?.(request)
+    let outcome
+    try {
+      outcome = await approval.request(request)
+    } catch {
+      throw refusal('The approval service was unavailable, so nothing was created.')
+    }
+    if (outcome === 'allowed-once') return
+    if (outcome === 'rejected' && policy === 'never') {
+      throw refusal(`Giving ${name} tools ${creator} does not have needs the person's approval, and nobody was asked: approval prompts are off in this conversation (a subagent, or Full access), so nothing was created. Call create_bot with request_tools: false to create it without them, or the person can create it themselves.`)
+    }
+    throw refusal(outcome === 'rejected' ? `The person did not give ${name} those tools, so nothing was created. Do not ask again unless the person asks; request_tools: false creates it without them.`
+      : outcome === 'cancelled' ? 'The approval was cancelled, so nothing was created.'
+        : `Giving ${name} those tools needs the person's approval, and no one could answer, so nothing was created.`)
+  }
+
   const createBotTool = defineTool({
     name: 'create_bot',
     description: 'Main Bot only. Create a new Bot on the user\'s team. It appears in the sidebar and greets the user.',
@@ -557,10 +612,15 @@ export function install(rt) {
       avatar: AVATAR_PARAM,
       deny_tools: DENY_TOOLS_PARAM,
       denyTools: DENY_TOOLS_PARAM,
+      kind: { type: 'string', enum: ['dsh'], description: 'Only "dsh": make a native DeepSeek Harness Bot, whose own chat runs on the agent preset named in preset. Leave out for an ordinary Bot.' },
+      preset: { type: 'string', description: 'With kind "dsh": the DSH agent preset its chat runs on, e.g. "cordis". An unknown name is refused with the presets this DSH serves.' },
+      request_tools: { type: 'boolean', description: 'With kind "dsh", when the new Bot would lack tools you do not have (your denied tools, a shell, or tools only its preset serves): true asks the person on an approval card to give it them; false creates it without them. Left out, the create is refused and names those tools.' },
     },
     output,
     async execute(args, exec) {
       if (Object.hasOwn(args, 'solverAuto')) throw refusal('Only the person can turn Auto on or off for a Solver.')
+      const native = nativeCreateArgs(args)
+      if (typeof native === 'string') return `Could not create the Bot: ${native}`
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
       if (!rt.isMain(self)) return 'Only the Main Bot can create Bots. Ask the Main Bot instead.'
@@ -604,13 +664,24 @@ export function install(rt) {
           ...(inheritAuto === undefined ? {} : { inheritAuto }),
           // Only when asked: an older call keeps the exact payload it had.
           ...(denyTools === undefined ? {} : { denyTools }),
+          // A native DSH Bot: its preset, the creator's choice about tools it lacks, the
+          // person's approval card for them, and the creator's Session to compare tools with.
+          ...(native === undefined ? {} : {
+            dshPreset: native.preset,
+            ...(native.requestTools === undefined ? {} : { requestTools: native.requestTools }),
+            approveTools: request => approveNativeTools(exec, request),
+            ...(readScopeSource === undefined ? {} : { creatorSessionId: readScopeSource }),
+          }),
         }, { readScopeSource })
         // A level taken from the creator is said, so the creator knows what the Bot may do.
         const inherited = creator && rt.permissionCatalog() && bot.permission
           ? ` Permission inherited from ${creator.name} (${bot.permissionAuto ? 'Auto' : bot.permission})${bot.permission === (creator.permission ?? rt.permissionCatalog()?.defaultPreset) ? '.' : ', no wider than this conversation.'}` : ''
-        const denied = Array.isArray(creator?.denyTools) && creator.denyTools.length > 0
-          ? ` It never gets the tools ${creator.name} does not have: ${creator.denyTools.join(', ')}.` : ''
-        return `Created ${bot.name}${workDir ? `, working in ${workDir}` : ''}.${inherited}${denied} It is greeting the user now.`
+        const denied = native !== undefined
+          ? (Array.isArray(bot.denyTools) && bot.denyTools.length > 0 ? ` It never gets these tools: ${bot.denyTools.join(', ')}.` : '')
+          : Array.isArray(creator?.denyTools) && creator.denyTools.length > 0
+            ? ` It never gets the tools ${creator.name} does not have: ${creator.denyTools.join(', ')}.` : ''
+        const nativeNote = native === undefined ? '' : ` It is a native DSH Bot on the ${bot.profile} preset.`
+        return `Created ${bot.name}${workDir ? `, working in ${workDir}` : ''}.${nativeNote}${inherited}${denied} It is greeting the user now.`
       } catch (error) {
         return `Could not create the Bot: ${error.message}`
       }
