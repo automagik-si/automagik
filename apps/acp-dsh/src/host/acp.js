@@ -250,10 +250,11 @@ export class AgentRun {
    * @param {{ command: string, args?: string[], env?: Record<string, string>, cwd: string,
    *   name: string, provider?: string, onIgnored?: (message: string) => void, onRejected?: (what: string) => void,
    *   onWarn?: (message: string) => void, refuseTools?: boolean, onForbiddenTool?: (tool: any) => void,
-   *   startMs?: number, requestMs?: number, authenticate?: string, logout?: boolean,
+   *   startMs?: number, requestMs?: number, authenticate?: string, sessionAuth?: string, logout?: boolean,
    *   timers?: { setTimeout: typeof setTimeout, clearTimeout: typeof clearTimeout } }} spec
    *   startMs, requestMs: the deadlines, START_MS and REQUEST_MS unless a test sets shorter ones.
    *   authenticate: a sign-in run, the id of the ACP auth method to ask for instead of a session.
+   *   sessionAuth: the sole headless auth method allowed before opening a session.
    *   logout: a sign-out run, ACP `logout` when the agent offers it, instead of a session.
    *   timers: the clock the deadlines run on, for a test that moves it by hand.
    */
@@ -452,6 +453,13 @@ export class AgentRun {
           : `its connector speaks ACP protocol version ${answered ?? 'unknown'}, and this app speaks version ${PROTOCOL_VERSION}: update the connector`)
         error.code = 'acp_protocol_mismatch'
         throw error
+      }
+      if (this.spec.sessionAuth !== undefined) {
+        const offered = Array.isArray(this.init?.authMethods) ? this.init.authMethods : []
+        if (!offered.some(method => method?.id === this.spec.sessionAuth)) {
+          throw Object.assign(new Error('Authentication required'), { code: -32000 })
+        }
+        await this.conn.authenticate({ methodId: this.spec.sessionAuth, _meta: { headless: true } })
       }
       if (initializeOnly) return
       // A sign-in run (`authenticate`, a method id the agent offers) or a sign-out run

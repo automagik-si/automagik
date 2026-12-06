@@ -23,7 +23,7 @@ import { accountEvidenceOf, accountOf, accountView } from './src/host/account.js
 import { AcpAdapter, aside, BRIDGE_PATH, choose, POLICY_UNAVAILABLE_TEXT, SIDE_MODEL } from './src/host/adapter.js'
 import { AgentRun, isUnanswered } from './src/host/acp.js'
 import { decodeImage } from './src/host/agent-image.js'
-import { AGENTS, NATIVE_ACP_CLIS, cliIdOf, customAcpRoute, findCommand, findNativeAcpCommand, hasNativeDriver, isNative, isolatedSignInHintOf, isSignInUrl, launchOf, nativeAcpAgentSpec, signedInOf, signInHintOf, validateCustomAcp } from './src/host/agents.js'
+import { AGENTS, NATIVE_ACP_CLIS, appSignInOf, cliIdOf, customAcpRoute, findCommand, findNativeAcpCommand, hasNativeDriver, isNative, isolatedSignInHintOf, isSignInUrl, launchOf, nativeAcpAgentSpec, signedInOf, signInHintOf, validateCustomAcp } from './src/host/agents.js'
 import { answerAside, asideFailure, supportsAside, supportsReview } from './src/host/aside-run.js'
 import { Backchannel } from './src/host/backchannel.js'
 import { batchSafe } from './src/host/batch-spawn.js'
@@ -41,6 +41,7 @@ import { createIdentityReaders, IDENTITY_PROVIDERS } from './src/host/identity.j
 import { drawImage, imageRefusal, imageSupport, MAX_IMAGE_BYTES, SIGNED_OUT, UNAVAILABLE, unsupported } from './src/host/image.js'
 import { sweepImageLeftovers } from './src/host/image-leftovers.js'
 import { CliLogins } from './src/host/login.js'
+import { grokLaunch, grokSignedIn } from './src/host/grok-account.js'
 import { CREDENTIAL_ENV, URL_ENV } from './src/host/names.js'
 import { writeOmpOverlay } from './src/host/omp-overlay.js'
 import { AGY_OFF_CHECKED, AGY_OFF_SKILLS_NAME, agyExtensions, agyExtensionRefusal, agyOffCheck, agySkillsProofReader, writeAgyOff } from './src/host/agy-off.js'
@@ -580,13 +581,18 @@ export function apply(ctx, config = {}, {
       log,
       ...(spec.modelsArgs === undefined ? {} : { modelsArgs: spec.modelsArgs }),
       key: () => launch(spec, cli, id).key,
-      spawn: () => { const { command, args, env, driver } = launch(spec, cli, id); return { command, args, env, ...(driver === undefined ? {} : { driver }) } },
+      spawn: () => {
+        const { command, args, env, driver } = launch(spec, cli, id)
+        if (spec.key === 'grok') return grokLaunch(command, env, { nativeOff: true })
+        return { command, args, env, ...(driver === undefined ? {} : { driver }) }
+      },
     }),
     installed: () => launch(spec, cli, id).ready,
     spawn: (context) => {
       const { ready, command, args, env, version, key, driver } = launch(spec, cli, id)
       const withDriver = result => (driver === undefined ? result : { ...result, driver })
       if (!ready) throw new Error(`${spec.defaultName} is not ready to start`)
+      if (spec.key === 'grok') return grokLaunch(command, env, { nativeOff: context?.nativeOff === true })
       // Antigravity's switch (#1564): every start records the version agy answered; an OFF start
       // writes and checks its files in the home this child runs in, before any child exists.
       if (spec.nativeSwitch === 'args' && spec.key === 'antigravity') {
@@ -681,6 +687,7 @@ export function apply(ctx, config = {}, {
       } else if (!want && have !== undefined) {
         // Turned off (or its CLI gone): an in-app sign-in under way ends with it.
         abortNativeSignIn(id)
+        if (spec.cliSignIn) void logins.stop(id).catch(() => {})
         if (have.sessionFiles) adapter.endProvider(id, 'The Codex provider is no longer available.')
         have.catalog?.dispose()
         agents.delete(id)
@@ -737,7 +744,18 @@ export function apply(ctx, config = {}, {
       if (answer === undefined && SIGN_IN_CHECKS.has(unknown)) signInChecks.set(id, unknown)
       else signInChecks.delete(id)
     }
-    const authenticated = cli === undefined ? undefined : isNative(spec) ? await nativeSignedIn(id, fresh) : await signedIn(spec, cli, { env, onUnknown: (why) => { unknown = why } }).catch(() => undefined)
+    let authenticated
+    if (cli !== undefined) {
+      if (spec.key === 'grok') {
+        if (enabled(spec) && homes) {
+          const answer = await grokSignedIn(cli, env)
+          authenticated = answer === 'outside' ? false : answer
+        }
+      } else {
+        authenticated = isNative(spec) ? await nativeSignedIn(id, fresh)
+          : await signedIn(spec, cli, { env, onUnknown: (why) => { unknown = why } }).catch(() => undefined)
+      }
+    }
     if (authVersions.get(id) !== version) return
     const epoch = nextEpoch(id)
     if (authenticated !== true || consents === undefined || isNative(spec)) {
@@ -943,7 +961,8 @@ export function apply(ctx, config = {}, {
         ...(direct && detail?.version ? { version: detail.version } : {}),
       },
       ...(signIns.get(id) === undefined ? {} : { signedIn: signIns.get(id) }),
-      ...(homes && !native ? { authScope: 'isolated' } : {}),
+      ...(homes && (!native || spec.cliSignIn) ? { authScope: 'isolated' } : {}),
+      ...(homedNative(spec) && spec.cliSignIn ? { signInVia: 'chat' } : {}),
       // An agent with its own home that signs in in the app (Antigravity): Settings offers Sign
       // in (signInNative), says while it runs, with the sign-in link the agent printed if any,
       // and, in one word, why the last one failed. While a link waits, the page may paste back
@@ -1131,10 +1150,15 @@ export function apply(ctx, config = {}, {
       restartGuard()
       if (accountChanges.has(id)) throw accountFailure('busy', 'The Bot account is changing.')
       reconcile()
+      const spec = AGENTS[id]
+      if (spec.cliSignIn) {
+        if (!homes) throw signInFailure('unsupported', 'Grok Build needs its own home in this installation and could not start.')
+        if (!enabled(spec)) throw signInFailure('off', `Turn ${spec.defaultName} on first.`)
+      }
       attemptVersions.set(id, cliDetails.get(id)?.version)
       const version = authVersions.get(id)
       const staged = chatLogin?.id === id ? chatLogin.storage?.env : undefined
-      return { cli: clis.get(id), env: { ...process.env, ...cliEnvironment(AGENTS[id], cliDetails.get(id), staged) },
+      return { cli: clis.get(id), env: { ...process.env, ...cliEnvironment(spec, cliDetails.get(id), staged) },
         valid: () => !disposed && !restarting && !accountChanges.has(id) && authVersions.get(id) === version }
     },
     // `existing`: the CLI was signed in before the attempt, so nobody signed in through it. A
@@ -1152,8 +1176,9 @@ export function apply(ctx, config = {}, {
             && homes.matches(selected.env))
         } catch { return false }
       }
-      if (!current()) return preserving ? false : undefined
-      const who = consents === undefined ? undefined
+      const readsAccount = consentIds.includes(id)
+      if (!current()) return preserving || !readsAccount ? false : undefined
+      const who = consents === undefined || !readsAccount ? undefined
         : await Promise.resolve().then(() => current() ? account(AGENTS[id], selected.cli, { env: selected.env }) : undefined).catch(() => undefined)
       if (!current()) return preserving ? false : undefined
       if (preserving) {
@@ -1183,7 +1208,7 @@ export function apply(ctx, config = {}, {
       signIns.set(id, true)
       inspections.delete(id)
       nextEpoch(id)
-      if (consents !== undefined) {
+      if (consents !== undefined && readsAccount) {
         if (!current()) return
         if (!existing) {
           // A Switch that ended on the account it signed out of says so (#2064); read before the
@@ -1478,7 +1503,7 @@ export function apply(ctx, config = {}, {
     try {
       if (native) {
         abortNativeSignIn(id)
-        await nativeLogout(id, spec)
+        if (typeof spec.acpSignIn === 'string') await nativeLogout(id, spec)
         restartGuard()
         if (disposed) throw accountFailure('unavailable', 'The Bot account cannot be changed here.')
       }
@@ -1865,6 +1890,7 @@ export function apply(ctx, config = {}, {
     },
   }
   const isHomedNative = id => Object.hasOwn(AGENTS, id) && homedNative(AGENTS[id])
+  const usesNativeLogin = id => isHomedNative(id) && typeof AGENTS[id].acpSignIn === 'string'
 
   // Sign out of an agent with its own home: its home is retired, as Reset does (resetAccount).
   // Not on Windows: the sign-in is in Credential Manager there, shared with the person's own
@@ -1873,10 +1899,10 @@ export function apply(ctx, config = {}, {
   async function signOutNative(id) {
     restartGuard()
     const spec = AGENTS[id]
-    if (spec === undefined || !homedNative(spec) || typeof spec.acpSignIn !== 'string') {
+    if (spec === undefined || !homedNative(spec) || !appSignInOf(spec)) {
       throw accountFailure('unavailable', 'The Bot account cannot be changed here.')
     }
-    if (platform === 'win32') {
+    if (spec.osAccount === platform) {
       throw accountFailure('unavailable', `Sign out is not available on Windows. Sign out in ${spec.defaultName} itself.`)
     }
     return resetAccount(id)
@@ -1898,7 +1924,7 @@ export function apply(ctx, config = {}, {
     const attempt = chatLogin
     if (!attempt || attempt.admitting || attempt.draining) return
     if (!attempt.keep) {
-      if (!nativeSignIns.has(attempt.id)) chatLogin = undefined
+      if (!nativeSignIns.has(attempt.id) && !logins.current(attempt.id) && !logins.settling(attempt.id)) chatLogin = undefined
       return
     }
     if (logins.current(attempt.id) || logins.settling(attempt.id)) return
@@ -1934,12 +1960,13 @@ export function apply(ctx, config = {}, {
 
   async function chatLoginStatus(id) {
     const spec = AGENTS[id]
-    if (!homes || !consentIds.includes(id) || disposed || restarting || accountChanges.has(id)) return undefined
+    if (!homes || !(consentIds.includes(id) || spec?.cliSignIn) || disposed || restarting || accountChanges.has(id)) return undefined
     const cli = clis.get(id)
     if (!enabled(spec) || cli === undefined) return undefined
     try {
       const env = cliEnvironment(spec, cliDetails.get(id))
-      const result = await signedIn(spec, cli, { env })
+      const result = spec.cliSignIn ? await grokSignedIn(cli, env) : await signedIn(spec, cli, { env })
+      if (result === 'outside') return false
       if (clis.get(id) === cli && homes.matches(env)) return result
     } catch {}
     return undefined
@@ -1950,7 +1977,7 @@ export function apply(ctx, config = {}, {
     if (!homes || disposed || !(consentIds.includes(id) || (fresh && isHomedNative(id)))) {
       throw accountFailure('unavailable', 'The Bot account cannot be changed here.')
     }
-    if (isHomedNative(id) && platform === 'win32') {
+    if (isHomedNative(id) && AGENTS[id].osAccount === platform) {
       throw accountFailure('unavailable', 'Sign out is not available on Windows. Sign out in Antigravity itself.')
     }
     if (chatLogin || ordinaryLoginOperations > 0 || accountChanges.size > 0 || loginActive() > 0) throw loginBusy()
@@ -1964,6 +1991,7 @@ export function apply(ctx, config = {}, {
       if (!attempt.keep) {
         if (withoutWarning) throw loginConfirmation()
         await signOutNative(id)
+        if (spec.cliSignIn) return logins.start(id, { label, fresh: true })
         return await nativeLogins.start(id, label, { chatFresh: true })
       }
 
@@ -2319,7 +2347,7 @@ export function apply(ctx, config = {}, {
     let step = 'logins'
     let timer
     const work = async () => {
-      await Promise.all(consentIds.map(id => logins.stop(id)))
+      await Promise.all(homeIds.filter(id => consentIds.includes(id) || AGENTS[id].cliSignIn).map(id => logins.stop(id)))
       await chatLogin?.cleanup
       if (accountChanges.size > 0) return { ok: false, step: 'accounts' }
       if (expired) return { ok: false, step }
@@ -2372,7 +2400,7 @@ export function apply(ctx, config = {}, {
     // ends on, the attempt Settings shows too. Never a terminal-only attempt.
     loginStart: (id, { label } = {}) => {
       restartGuard()
-      const native = isHomedNative(id)
+      const native = usesNativeLogin(id)
       if (chatLogin?.id === id) {
         // Ordinary model picks can attach to the attempt the chat already started.
         const live = native ? nativeLogins.current(id) : logins.current(id)
@@ -2412,6 +2440,10 @@ export function apply(ctx, config = {}, {
     },
     chatLoginStatus,
     accountSwitch: async (id, { label, keep, fresh, withoutWarning } = {}) => {
+      if (AGENTS[id]?.cliSignIn) {
+        if (keep === true) throw accountFailure('unavailable', 'Start a fresh sign-in to change this account.')
+        return startChatLogin(id, label, true, withoutWarning === true)
+      }
       if (fresh === true || keep === true) return startChatLogin(id, label, fresh === true, withoutWarning === true)
       return ordinaryLogin(async () => {
         // "Before" is read before the sign-out (#2064): only a signed-in, agreed account is compared.
@@ -2421,10 +2453,10 @@ export function apply(ctx, config = {}, {
       })
     },
     /** The attempt at work for this agent, from any view, or undefined. Never starts or cancels one. */
-    loginCurrent: id => (isHomedNative(id) ? nativeLogins.current(id) : logins.current(id)),
-    loginStatus: (id, attemptId) => (isHomedNative(id) ? nativeLogins.status(id, attemptId) : logins.status(id, attemptId)),
-    loginAnswer: (id, attemptId, value) => (isHomedNative(id) ? nativeLogins.answer(id, attemptId, value) : logins.answer(id, attemptId, value)),
-    loginCancel: (id, attemptId) => (isHomedNative(id) ? nativeLogins.cancel(id, attemptId) : logins.cancel(id, attemptId)),
+    loginCurrent: id => (usesNativeLogin(id) ? nativeLogins.current(id) : logins.current(id)),
+    loginStatus: (id, attemptId) => (usesNativeLogin(id) ? nativeLogins.status(id, attemptId) : logins.status(id, attemptId)),
+    loginAnswer: (id, attemptId, value) => (usesNativeLogin(id) ? nativeLogins.answer(id, attemptId, value) : logins.answer(id, attemptId, value)),
+    loginCancel: (id, attemptId) => (usesNativeLogin(id) ? nativeLogins.cancel(id, attemptId) : logins.cancel(id, attemptId)),
     /** Whether a text carries a sign-in state shown in the last day (Claude, Antigravity). Only a boolean. */
     loginTextMatches: text => logins.textMatches(text),
     /** How many sign-in attempts are starting, waiting or settling (the busy signal). */
@@ -2882,7 +2914,7 @@ export function apply(ctx, config = {}, {
     for (const id of nativeSignIns.keys()) abortNativeSignIn(id)
     if (homes && !prepared) {
       void Promise.all(homeIds.map(async id => {
-        if (consentIds.includes(id)) await logins.stop(id)
+        if (consentIds.includes(id) || AGENTS[id].cliSignIn) await logins.stop(id)
         let home
         // A homed native agent's damaged pointer: nothing of it runs, and the rest goes on.
         try { home = homes.home(AGENTS[id].key) } catch (error) {

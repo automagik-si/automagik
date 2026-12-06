@@ -29,8 +29,10 @@ import { processBirth } from './process-identity.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
 import { AGENTS, signedInOf } from './agents.js'
 import { batchSafe } from './batch-spawn.js'
+import { grokSignedIn } from './grok-account.js'
 
 // The app's own limit when the provider reports none, from the link shown.
 export const LINK_TTL_MS = 10 * 60 * 1000
@@ -93,6 +95,7 @@ export function callbackTokens(reading) {
 const URL_PATHS = {
   'acp-codex': new Set(['auth.openai.com/codex/device']),
   'acp-claude': new Set(['claude.com/cai/oauth/authorize', 'claude.ai/oauth/authorize', 'platform.claude.com/oauth/authorize', 'console.anthropic.com/oauth/authorize']),
+  'acp-grok': new Set(['cursor.com/api/auth/login']),
 }
 const failure = (code, message) => Object.assign(new Error(message), { code: `acp-login/${code}` })
 const failedMessage = 'Sign-in did not finish. Try again.'
@@ -105,6 +108,7 @@ const expiredMessage = 'Sign-in expired. Try again.'
 const cancelledMessage = 'Sign-in cancelled.'
 // A Switch account whose CLI ended before showing its link while it is still signed in (#2064).
 const unchangedMessage = 'The account did not change. Try again.'
+const outsideMessage = "Grok Build saved its sign-in outside Automagik's own home on this computer, so Automagik does not use it."
 
 // Why an attempt failed, as a class for the host log (#970): every failure reads much the same
 // to the person, and what the CLI printed is never kept. The class comes from the fixed message
@@ -120,6 +124,7 @@ const FAILURE_CAUSES = new Map([
   [deviceAccessMessage, 'device-code login is not enabled'],
   [deviceStartMessage, 'device sign-in did not start'],
   [unchangedMessage, 'the account did not change'],
+  [outsideMessage, 'sign-in outside home'],
 ])
 
 /**
@@ -151,6 +156,7 @@ function failureOf(flow, message) {
  * local callback this chat cannot reach from another device.
  */
 export function isLoginUrl(id, value) {
+  if (id === 'acp-grok') return isGrokSignInUrl(value)
   if (typeof value !== 'string' || value.length > 16_384 || /[\u0000- \u007f]/.test(value)) return false
   try {
     const url = new URL(value)
@@ -159,6 +165,30 @@ export function isLoginUrl(id, value) {
     if (id === 'acp-codex') return !url.search
     return url.searchParams.get('code') === 'true' && STATE.test(url.searchParams.get('state') ?? '')
   } catch { return false }
+}
+
+export function isGrokSignInUrl(value) {
+  const exactKeys = (params, keys) => params.size === keys.length && keys.every(key => params.has(key))
+  if (typeof value !== 'string' || value.length > 2048 || /[\s\p{Cc}#\\]/u.test(value)
+    || !/^https:\/\/cursor\.com\/api\/auth\/login\?/i.test(value)) return false
+  try {
+    const outer = new URL(value)
+    if (outer.pathname !== '/api/auth/login') return false
+    const params = outer.searchParams
+    if (!exactKeys(params, ['redirect_uri', 'force_authkit']) || params.get('force_authkit') !== '1') return false
+    const redirect = params.get('redirect_uri')
+    if (!redirect.startsWith('/loginDeepControl?') || /[\s\p{Cc}#\\]/u.test(redirect)) return false
+    const inner = new URL(redirect, 'https://cursor.com')
+    if (inner.origin !== 'https://cursor.com' || inner.pathname !== '/loginDeepControl') return false
+    const query = inner.searchParams
+    return exactKeys(query, ['challenge', 'uuid', 'mode', 'redirectTarget', 'surface', 'signInStarted'])
+      && /^[A-Za-z0-9_-]{43}$/.test(query.get('challenge'))
+      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(query.get('uuid'))
+      && query.get('mode') === 'login' && query.get('redirectTarget') === 'cli'
+      && query.get('surface') === 'grok-build' && query.get('signInStarted') === '1'
+  } catch {
+    return false
+  }
 }
 
 function isShortClaudeLoginUrl(value) {
@@ -222,11 +252,12 @@ function blockBrowser() {
  * record lets tests exercise ownership proof with a fake process.
  */
 export class CliLogins {
-  constructor({ resolve, hintOf = id => AGENTS[id]?.signInHint, signedIn = signedInOf, onReady = () => {}, onSettled = () => {}, onSwitch = () => {}, onChange = () => {}, onActivity = () => {}, onFail = () => {}, spawn = spawnProcess, record = spawn === spawnProcess ? recordLogin : () => undefined, now = Date.now, linkTtlMs = LINK_TTL_MS, startupMs = STARTUP_MS, answerMs = ANSWER_TIMEOUT_MS, retainMs = RETAIN_MS, stateTtlMs = STATE_TTL_MS, timers = globalThis } = {}) {
+  constructor({ resolve, hintOf = id => AGENTS[id]?.signInHint, signedIn = signedInOf, grokStatus = grokSignedIn, onReady = () => {}, onSettled = () => {}, onSwitch = () => {}, onChange = () => {}, onActivity = () => {}, onFail = () => {}, spawn = spawnProcess, record = spawn === spawnProcess ? recordLogin : () => undefined, now = Date.now, linkTtlMs = LINK_TTL_MS, startupMs = STARTUP_MS, answerMs = ANSWER_TIMEOUT_MS, retainMs = RETAIN_MS, stateTtlMs = STATE_TTL_MS, timers = globalThis } = {}) {
     this.resolve = resolve
     // The terminal command a CLI with no sign-in here names (a managed copy's by its path).
     this.hintOf = hintOf
     this.signedIn = signedIn
+    this.grokStatus = grokStatus
     this.onReady = onReady
     this.onSettled = onSettled
     this.onSwitch = onSwitch
@@ -539,13 +570,17 @@ export class CliLogins {
       flow.signedInAtStart = signedIn
       try { this.onSwitch({ id: flow.id, step: 'start', signedIn }) } catch {}
     } else if (signedIn) { flow.existing = true; await this.ready(flow); return }
-    const args = flow.id === 'acp-codex' ? ['app-server', '--listen', 'stdio://'] : ['auth', 'login', '--claudeai']
+    const grok = flow.id === 'acp-grok'
+    const args = grok ? AGENTS[flow.id].cliSignIn.args
+      : flow.id === 'acp-codex' ? ['app-server', '--listen', 'stdio://'] : ['auth', 'login', '--claudeai']
     // DISABLE_UPDATES: a sign-in never updates the CLI on its own (clis.js asks --version the
     // same way); Automagik's own install keeps it current (CliStore).
     const env = { ...flow.selected.env, PATH: [dirname(selected.cli), flow.selected.env.PATH].filter(Boolean).join(delimiter), NO_COLOR: '1', FORCE_COLOR: '0', DISABLE_UPDATES: '1' }
-    if (flow.id === 'acp-claude') {
+    if (flow.id === 'acp-claude' || grok) {
       flow.browserBlock = blockBrowser()
       env.BROWSER = flow.browserBlock.path
+    }
+    if (flow.id === 'acp-claude') {
       // Ask this CLI sign-in to print the full link. Short links omit state and code=true,
       // which isLoginUrl still requires for the manual code flow.
       env.CLAUDE_CODE_FULL_SIGN_IN_LINK = '1'
@@ -593,17 +628,19 @@ export class CliLogins {
     flow.child.on('close', code => {
       if (!this.active(flow)) return
       // A Switch whose CLI ended before showing its link signed nobody in (#2064).
-      if (flow.fresh && code === 0 && !flow.linkShown && !flow.confirming) { void this.unchanged(flow); return }
-      if (flow.id === 'acp-claude' && code === 0) void this.confirm(flow)
+      if (!grok && flow.fresh && code === 0 && !flow.linkShown && !flow.confirming) { void this.unchanged(flow); return }
+      if ((flow.id === 'acp-claude' || grok) && code === 0) void this.confirm(flow)
       else if (!flow.confirming) this.finish(flow, 'failed', failedMessage)
     })
     flow.child.stdout.setEncoding('utf8')
     flow.child.stderr.setEncoding('utf8')
-    if (flow.id === 'acp-codex') this.codex(flow)
+    if (grok) this.grok(flow)
+    else if (flow.id === 'acp-codex') this.codex(flow)
     else this.claude(flow)
   }
 
   async readStatus(flow) {
+    if (flow.id === 'acp-grok') return this.grokStatus(flow.selected.cli, flow.selected.env).catch(() => undefined)
     return this.signedIn(AGENTS[flow.id], flow.selected.cli, { env: flow.selected.env }).catch(() => undefined)
   }
 
@@ -663,8 +700,9 @@ export class CliLogins {
     flow.url = undefined
     flow.userCode = undefined
     flow.prompt = undefined
-    if (await this.check(flow)) await this.ready(flow)
-    else if (this.valid(flow)) this.finish(flow, 'failed', 'The CLI did not confirm sign-in. Try again.')
+    const result = await this.readStatus(flow)
+    if (result === true) await this.ready(flow)
+    else if (this.valid(flow)) this.finish(flow, 'failed', result === 'outside' ? outsideMessage : 'The CLI did not confirm sign-in. Try again.')
   }
 
   // A Switch whose CLI ended before its link (#2064): one status read says whether the account
@@ -788,6 +826,32 @@ export class CliLogins {
     flow.cancelProtocol = () => { buffer = '' }
   }
 
+  grok(flow) {
+    let buffer = ''
+    let bytes = 0
+    const inspectLink = (ended = false) => {
+      const match = stripVTControlCharacters(buffer).match(ended ? /https:\/\/\S+/ : /https:\/\/\S+(?=\s)/)
+      if (match) {
+        buffer = ''
+        this.waiting(flow, match[0], {})
+      }
+    }
+    flow.child.stdout.resume()
+    flow.child.stderr.on('data', chunk => {
+      if (!this.active(flow) || flow.linkShown) return
+      bytes += Buffer.byteLength(chunk)
+      if (bytes > OUTPUT_LIMIT) {
+        buffer = ''
+        this.finish(flow, 'failed', unsupportedLinkMessage)
+        return
+      }
+      buffer += chunk
+      inspectLink()
+    })
+    flow.child.stderr.on('end', () => { if (this.active(flow) && !flow.linkShown) inspectLink(true) })
+    flow.cancelProtocol = () => { buffer = '' }
+  }
+
   // An ended attempt keeps only its status and a fixed message: the link, the code prompt and
   // the state go now (H22). Its view stays readable by id for RETAIN_MS.
   finish(flow, status, message) {
@@ -854,7 +918,7 @@ export class CliLogins {
           selected = await Promise.resolve().then(() => this.resolve(flow.id)).catch(() => undefined)
         }
         if (!this.disposed && typeof selected?.cli === 'string' && selected.valid?.() !== false) {
-          const read = await this.signedIn(AGENTS[flow.id], selected.cli, { env: selected.env }).catch(() => undefined)
+          const read = await this.readStatus({ id: flow.id, selected })
           signedIn = read === true ? true : read === false ? false : undefined
         }
       }
