@@ -23,6 +23,7 @@ import { credentialParts } from './connectors/credential-fields.js'
 import { GITHUB_SECRET } from './connectors/index.js'
 import { isFeatureSecret } from './secret-ownership.js'
 import { ADMITTED_TTL_MS, createSecretRefs } from './secret-refs.js'
+import { auditWho } from './bitwarden-cloud.js'
 import { installHumanSecretAdmission } from './human-secret-admission.js'
 import { installSecretShellCapture } from './secret-shell-capture.js'
 import { hashicorp, hashicorpItem, validHashicorpConnection, validHashicorpField } from './vault-hashicorp.js'
@@ -3353,6 +3354,39 @@ export function install(rt) {
     return inVaultLifetime(() => dispatchVaultEndpoint(endpoint, body, refresh))
   }
 
+  // RFC 0034 Q10 amendment (2026-12-06): a Secrets Manager token set, replace or clear taken remotely on Cloud, and
+  // every refusal of one, writes a vault-audit.jsonl row: time, provider, action, route, who (the Cloud owner's issuer
+  // and subject as the gate forwarded them) and result. A row never holds the token, the server or the connection.
+  // It rejects when the row cannot be written (this process does not hold the team, or the write failed).
+  function auditVaultToken({ action, actor, result }) {
+    return writeVaultAudit({ time: Date.now(), consumer: 'token', provider: secretsManager, action, ...auditWho(actor), result })
+  }
+
+  // The host entry point a Secrets Manager token is handed over through remotely: `vault-token-set` (set or replace)
+  // with provider `bitwarden-secrets` on POST /api/omni-ui, admitted by channel.js only for the Cloud team owner's
+  // session; `vault-token-clear` and `vault-signout` revoke it. The token goes from the request body to the
+  // encrypted store and the provider only: no return value, refusal, log line or audit row carries it.
+  async function vaultTokenAction(endpoint, body = {}, actor) {
+    if (actor?.route !== 'cloud-owner') throw refusal('Change Bitwarden in Settings on this computer.')
+    await loadSecrets()
+    const saved = storeState?.doc?.connections?.[secretsManager] !== undefined
+      || secretSources?.connectionOf?.(secretsManager) !== undefined
+    const action = endpoint !== 'vault-token-set' ? 'clear' : saved ? 'replace' : 'set'
+    // A remote change is admitted only after its attempt is on record.
+    try { await auditVaultToken({ action, actor, result: 'attempted' }) } catch {
+      throw refusal(rt.readOnly() ?? 'This host cannot record vault activity, so nothing was changed.')
+    }
+    let value
+    try {
+      value = await vaultEndpoint(endpoint, body, true)
+    } catch (error) {
+      await auditVaultToken({ action, actor, result: 'refused' }).catch(() => {})
+      throw error
+    }
+    await auditVaultToken({ action, actor, result: 'ok' }).catch(() => {})
+    return value
+  }
+
   function dispatchVaultEndpoint(endpoint, body, refresh) {
     const entryMutation = endpoint !== 'vault-status' && endpoint !== 'vault-items' && endpoint !== 'vault-fields'
     if (entryMutation) requireVault()
@@ -4078,6 +4112,9 @@ export function install(rt) {
     secretEndpoint,
     settingsSecretEndpoint,
     vaultEndpoint,
+    vaultTokenAction,
+    auditVaultToken,
+    secretSourcesService: () => secretSources,
     deleteSecretIfUnchanged,
     forgetBotSecrets,
     loadSecrets,
