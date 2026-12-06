@@ -26,6 +26,7 @@ import { resolve } from 'node:path';
 import { migrate } from './migrations';
 import { clientSeedSQL } from '../scripts/client-seed';
 import { admissions, TEST_ISSUER } from './admission';
+import { avatarUploads } from './avatar-fixtures';
 
 const CONTRACT = [
   '/api/id/config', '/api/auth/get-session', '/api/auth/sign-out',
@@ -726,6 +727,22 @@ describe('pages: a real browser on the real Worker', () => {
       await page.reload();
       await page.waitForFunction(() => document.querySelector<HTMLImageElement>('#avatar-image')!.naturalWidth > 0);
       expect(await page.locator('#avatar-image').getAttribute('src')).toBe(imagePath);
+      for (const { name, type, image, privateBytes } of await avatarUploads()) {
+        if (!privateBytes.length) continue;
+        const uploaded = page.waitForResponse((response: { url(): string; request(): { method(): string } }) =>
+          response.url() === endpoint && response.request().method() === 'PUT');
+        await file.setInputFiles({ name, mimeType: type, buffer: image });
+        const response = await uploaded;
+        expect(response.status(), name).toBe(200);
+        const { picture } = await response.json();
+        await page.waitForFunction((url: string) =>
+          document.querySelector<HTMLImageElement>('#avatar-image')?.src === url, picture);
+        const dimensions = await page.locator('#avatar-image').evaluate(async (avatar: HTMLImageElement) => {
+          await avatar.decode();
+          return [avatar.naturalWidth, avatar.naturalHeight];
+        });
+        expect(dimensions, name).toEqual([3, 2]);
+      }
       await page.getByRole('button', { name: 'Remove photo' }).click();
       await page.getByText('Profile picture removed.').waitFor();
       expect(await page.locator('#avatar-image').isHidden()).toBe(true);

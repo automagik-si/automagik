@@ -14,6 +14,7 @@ import { ORPHAN_BATCH_LIMIT, ORPHAN_MIN_AGE_MS } from '../src/cleanup';
 import { setPendingSignupName } from '../src/gate';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
 import { MAX_AVATAR_BYTES, toUint8Array } from '../src/avatar';
+import { avatarUploads } from './avatar-fixtures';
 
 // The service runs on a subdomain of the passkey site name, as it does for real.
 const origin = 'https://id.automagik.si';
@@ -2536,15 +2537,11 @@ describe('profile pictures', () => {
 
   const upload = async () => (await jsonOK(await change('PUT', await png()))).picture as string;
 
-  test('avatar storage round-trips PNG, JPEG with EXIF, and WebP through D1 with secured public GET and HEAD', async () => {
+  test('avatar storage strips PNG, JPEG and WebP metadata before secured public GET and HEAD', async () => {
     const { userId } = await signup();
     const db = await runtime.getD1Database('DB');
     let previous: string | undefined;
-    for (const [filename, type] of [
-      ['avatar.png', 'image/png'], ['avatar.jpg', 'image/jpeg'], ['avatar.webp', 'image/webp'],
-      ['avatar-lossless.webp', 'image/webp'], ['avatar-extended.webp', 'image/webp'],
-    ]) {
-      const image = await readFile(`test/fixtures/${filename}`);
+    for (const { name, type, image, expected, privateBytes } of await avatarUploads()) {
       const { picture } = await jsonOK(await change('PUT', image, { 'content-type': `${type}; param=test` }));
       expect(picture).toMatch(pictureUrl);
       expect(picture).not.toContain(userId);
@@ -2558,15 +2555,16 @@ describe('profile pictures', () => {
         .bind(userId).first<{ data: unknown; contentType: string; id: string }>();
       expect(row?.id).toBe(avatarId(picture));
       expect(row?.contentType).toBe(type);
-      expect(toUint8Array(row?.data)).toEqual(Uint8Array.from(image));
+      expect(toUint8Array(row?.data), name).toEqual(Uint8Array.from(expected));
       const account = await jsonOK(await request('/api/auth/get-session'));
       expect(account.user.image).toBe(picture);
       expect(account.user).not.toHaveProperty('email');
+      let published: Buffer<ArrayBuffer> | undefined;
       for (const method of ['GET', 'HEAD']) {
         const served = await runtime.dispatchFetch(picture, { method });
         expect(served.status).toBe(200);
         expect(served.headers.get('content-type')).toBe(type);
-        expect(served.headers.get('content-length')).toBe(String(image.length));
+        expect(served.headers.get('content-length')).toBe(String(expected.length));
         expect(served.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
         expect(served.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
         expect(served.headers.get('content-disposition')).toBe('inline');
@@ -2577,9 +2575,22 @@ describe('profile pictures', () => {
         expect(served.headers.get('strict-transport-security')).toBe('max-age=31536000; includeSubDomains');
         expect(served.headers.get('referrer-policy')).toBe('no-referrer');
         expect(served.headers.get('x-frame-options')).toBe('DENY');
-        expect(Buffer.from(await served.arrayBuffer())).toEqual(method === 'GET' ? image : Buffer.alloc(0));
+        const body = Buffer.from(await served.arrayBuffer());
+        expect(body, name).toEqual(method === 'GET' ? expected : Buffer.alloc(0));
+        if (method === 'GET') published = body;
       }
       previous = picture;
+      if (privateBytes.length) {
+        for (const marker of privateBytes) {
+          expect(image.includes(marker), `${name} fixture ${marker}`).toBe(true);
+          expect(published!.includes(marker), `${name} served ${marker}`).toBe(false);
+        }
+        // A second upload validates the bytes we actually published.
+        const replay = await jsonOK(await change('PUT', published, { 'content-type': type }));
+        expect(replay.picture).toMatch(pictureUrl);
+        expect(Buffer.from(await (await runtime.dispatchFetch(replay.picture)).arrayBuffer())).toEqual(published);
+        previous = replay.picture;
+      }
     }
 
     for (const path of ['/avatars/', '/avatars/not-a-uuid', '/avatars/..%2Fsign-in',
@@ -2593,10 +2604,36 @@ describe('profile pictures', () => {
     expect(invalidMethod.headers.get('allow')).toBe('GET, HEAD');
     expect(invalidMethod.headers.get('cache-control')).toBe('no-store');
 
+    for (const length of [0, MAX_AVATAR_BYTES + 1]) {
+      await expect(db.prepare('UPDATE user_avatar SET data = zeroblob(?) WHERE userId = ?')
+        .bind(length, userId).run()).rejects.toThrow('CHECK constraint failed');
+    }
+
     // A real account deletion cascades through the new foreign key.
     await db.prepare('DELETE FROM "user" WHERE id = ?').bind(userId).run();
     expect(await db.prepare('SELECT id FROM user_avatar WHERE userId = ?').bind(userId).first()).toBeNull();
     expect((await runtime.dispatchFetch(previous!)).status).toBe(404);
+  });
+
+  test('avatar upload and removal keep the user updatedAt an ISO timestamp in D1 and the session', async () => {
+    const { userId } = await signup();
+    const db = await runtime.getD1Database('DB');
+    const image = await png();
+    for (const method of ['PUT', 'DELETE']) {
+      await jsonOK(await change(method, method === 'PUT' ? image : undefined));
+      const session = await jsonOK(await request('/api/auth/get-session'));
+      const updatedAt = session.user.updatedAt;
+      const row = await db.prepare('SELECT typeof("updatedAt") AS kind FROM "user" WHERE id = ?')
+        .bind(userId).first();
+      expect(row?.kind, method).toBe('text');
+      expect(typeof updatedAt, method).toBe('string');
+      expect(new Date(updatedAt).toISOString(), method).toBe(updatedAt);
+      if (method === 'PUT') {
+        const stored = await db.prepare('SELECT updatedAt FROM user_avatar WHERE userId = ?')
+          .bind(userId).first('updatedAt');
+        expect(stored).toBe(Date.parse(updatedAt));
+      }
+    }
   });
 
   test('avatar mutation rejects missing sessions and cross-origin requests before database writes', async () => {
