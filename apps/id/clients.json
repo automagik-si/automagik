@@ -45,6 +45,17 @@
     "disabled": true
   },
   {
+    "clientId": "realism-bench",
+    "name": "Realism Bench",
+    "applicationType": "web",
+    "tokenEndpointAuthMethod": "client_secret_basic",
+    "redirectUris": [],
+    "scopes": ["openid"],
+    "grantTypes": ["authorization_code"],
+    "skipConsent": false,
+    "disabled": true
+  },
+  {
     "clientId": "brain",
     "name": "Brain Studio",
     "refreshRevocationPolicy": "strict-per-grant",

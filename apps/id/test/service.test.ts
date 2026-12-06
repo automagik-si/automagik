@@ -1067,6 +1067,69 @@ describe('Worker + D1 identity', () => {
     }
   });
 
+  test('realism-bench exchanges a passkey code for openid only and refuses refresh grants', async () => {
+    const clientId = 'realism-bench';
+    const redirectUri = 'https://bench.example.com/oidc/callback';
+    const secret = randomBytes(32).toString('base64url');
+    const db = await runtime.getD1Database('DB');
+    const seed = clientSeedSQL(digest(cloudSecret), {
+      [clientId]: { redirectUris: [redirectUri], secretHash: digest(secret), disabled: false },
+    });
+    await db.batch(seed.split(';').filter(sql => sql.trim()).map(sql => db.prepare(sql)));
+
+    const { authenticator, userId } = await signup();
+    cookie = '';
+    const auth = { client_id: clientId, redirect_uri: redirectUri, scope: 'openid' };
+    const login = await authorizationResult(auth);
+    expect(login.url.pathname).toBe('/sign-in');
+    const options = await jsonOK(await request('/api/auth/passkey/generate-authenticate-options'));
+    const signedIn = await jsonOK(await request('/api/auth/passkey/verify-authentication', {
+      response: authenticator.authenticate(options, origin), oauth_query: login.url.search.slice(1),
+    }));
+    const consent = new URL(signedIn.url, origin);
+    expect(consent.pathname).toBe('/consent');
+    expect(consent.searchParams.get('scope')).toBe('openid');
+    expect(consent.searchParams.has('code')).toBe(false);
+    const accepted = await jsonOK(await request('/api/auth/oauth2/consent', {
+      accept: true, oauth_query: consent.search.slice(1),
+    }));
+    const callback = new URL(accepted.url);
+    expect(callback.origin + callback.pathname).toBe(redirectUri);
+    expect(callback.searchParams.get('state')).toBe('test-state');
+    const authorizationCode = callback.searchParams.get('code');
+    expect(authorizationCode).toBeTruthy();
+
+    const headers = { authorization: 'Basic ' + Buffer.from(clientId + ':' + secret).toString('base64') };
+    const token = (body: Record<string, string>) =>
+      request('/api/auth/oauth2/token', body, { form: true, cookie: '', headers });
+    const issued = await jsonOK(await token({
+      grant_type: 'authorization_code', code: authorizationCode!, redirect_uri: redirectUri, code_verifier: verifier,
+    }));
+    expect(issued).toMatchObject({ scope: 'openid', access_token: expect.any(String) });
+    expect(issued).not.toHaveProperty('refresh_token');
+    const metadata = await jsonOK(await request('/.well-known/openid-configuration'));
+    const jwks = createLocalJWKSet(await jsonOK(await request(new URL(metadata.jwks_uri).pathname)));
+    const { payload } = await jwtVerify(issued.id_token, jwks, {
+      algorithms: ['EdDSA'], issuer: metadata.issuer, audience: clientId,
+    });
+    expect(payload).toMatchObject({
+      sub: userId, nonce: 'test-nonce', amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey',
+    });
+    for (const claim of ['name', 'email', 'email_verified', 'phone', 'phone_number', 'phone_number_verified']) {
+      expect(payload).not.toHaveProperty(claim);
+    }
+
+    for (const scope of ['profile', 'offline_access']) {
+      const denied = await authorizationResult({ ...auth, scope: 'openid ' + scope });
+      expect(denied.url.origin + denied.url.pathname).toBe(redirectUri);
+      expect(denied.url.searchParams.get('error')).toBe('invalid_scope');
+      expect(denied.url.searchParams.has('code')).toBe(false);
+    }
+    const denied = await token({ grant_type: 'refresh_token', refresh_token: issued.access_token });
+    expect(denied.status).toBe(400);
+    expect(await denied.json()).toMatchObject({ error: 'unauthorized_client' });
+  });
+
   test('D1 challenges and sessions work in a separate runtime', async () => {
     const authenticator = new SoftwareAuthenticator();
     const options = await jsonOK(await request('/api/auth/passkey/generate-register-options', undefined,
