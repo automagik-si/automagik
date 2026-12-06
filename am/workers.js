@@ -478,8 +478,9 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /**
  * A shell command string's simple commands: each a word list, split on ; & | ( ) < > and
- * newlines outside quotes. Quotes group a word and are dropped, a backslash escapes the next
- * character. Never throws on an unclosed quote.
+ * newlines outside quotes. An unquoted # at the start of a word begins a comment through the
+ * end of the line. Quotes group a word and are dropped, a backslash escapes the next character.
+ * Never throws on an unclosed quote.
  */
 function shellCommands(text) {
   const commands = [];
@@ -494,7 +495,17 @@ function shellCommands(text) {
       word += ch; has = true; continue;
     }
     if (ch === '"' || ch === "'") { quote = ch; has = true; continue; }
-    if (ch === "\\" && i + 1 < text.length) { word += text[++i]; has = true; continue; }
+    if (ch === "\\" && i + 1 < text.length) {
+      const next = text[++i];
+      if (next !== "\n") { word += next; has = true; }
+      continue;
+    }
+    if (ch === "#" && !has) {
+      const newline = text.indexOf("\n", i);
+      if (newline === -1) break;
+      i = newline - 1;
+      continue;
+    }
     if (SEPARATORS.has(ch)) { endCommand(); continue; }
     if (/\s/.test(ch)) { endWord(); continue; }
     word += ch; has = true;
@@ -566,14 +577,11 @@ export function templateAgent(command, agents = AGENTS) {
   return found.size === 1 ? [...found][0] : null;
 }
 
-/** A literal Opus pin in a template's Antigravity command, when one can be read. */
-export function templateModelRefusal(command, agents = AGENTS) {
-  for (const { program, args } of commandRuns(String(command ?? ""))) {
-    if (agentOfProgram(program, agents) !== "antigravity") continue;
-    const refusal = antigravityModelRefusal("antigravity", detectModel([program, ...args], "antigravity"));
-    if (refusal) return refusal;
-  }
-  return null;
+/** Each Antigravity command's model pin. An unpinned command contributes null. */
+export function templateAntigravityModels(command, agents = AGENTS) {
+  return commandRuns(String(command ?? ""))
+    .filter(({ program }) => agentOfProgram(program, agents) === "antigravity")
+    .map(({ program, args }) => detectModel([program, ...args], "antigravity"));
 }
 
 // The Codex options a template could mean for its launch: when one comes after the run's `--`,

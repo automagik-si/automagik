@@ -49,7 +49,7 @@ import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, 
   prAskDue, prBranchKey, prBranches, prChecksPath, prChecksText, prLikely, prRowsFor, readPrChecks, forgeHost, forgeOf, workerTaskText,
   sessionRow, stableGuardDir, stableKillDir, stableRootOf, workerIntent, unresolvedWorker,
   parseWorktrees, runsTemplate, startRow, swapArm, swapByte,
-  taskIdProblem, taskWorkerName, TEMPLATE_SHAPE, codexTemplateRefusal, codexTemplateWarning, templateAgent, templateModelRefusal, workerArgs, workerBranch, workerKillRefusal, workerPlan, workerRole, worktreeFolder,
+  taskIdProblem, taskWorkerName, TEMPLATE_SHAPE, codexTemplateRefusal, codexTemplateWarning, templateAgent, templateAntigravityModels, workerArgs, workerBranch, workerKillRefusal, workerPlan, workerRole, worktreeFolder,
   workLeft, writesWorktree } from "../workers.js";
 import { SESSION_MASK, carriedLabels, maskSession, commandArgv, continueRefusal, contextTokensOf, doomedHelpers, helperArgs, helperCwd, helperPlan, launchChange, ledgerSession, maskedArgv,
   isPaneIdle, keptLaunch, pendingDialog, paneCommand, planText as restartText, rateLimitDialog, rateLimitLine, restartAnswer, restartPlan, sharedFresh, claudeSlug, claudeTranscriptPath, paneSession, restartRefusal, sameSessions, sessionFor, sessionId, sharedFolders, wakeWait } from "../restart.js";
@@ -3041,22 +3041,37 @@ function refuseAntigravityModel(agent, model) {
   if (refusal) throw new CliError(refusal.error, 1, { refused: refusal.refused });
 }
 
-function refuseAntigravityLaunch(agent, argv, template = null) {
+async function refuseAntigravityDefaultOn(machine) {
+  const targetHome = await homeOn(machine);
+  if (!targetHome) return;
+  const settings = await readRemoteText(remoteIo, machine, configPaths(targetHome).antigravitySettings).catch(() => null);
+  refuseAntigravityModel("antigravity", defaultModelFrom("antigravity", { antigravitySettings: settings }));
+}
+
+function refuseAntigravityLaunch(agent, argv, { template = null, machine = null, requestedModel = null } = {}) {
   const agents = agentTable();
   const shell = template ?? paneCommand({ argv })?.shell;
+  let models = [];
   if (shell) {
-    const refusal = templateModelRefusal(shell, agents);
-    if (refusal) throw new CliError(refusal.error, 1, { refused: refusal.refused });
+    models = templateAntigravityModels(shell, agents);
   } else if (agent === "antigravity" || agentKeyOfArgv(argv, agents) === "antigravity") {
-    refuseAntigravityModel("antigravity", detectModel(argv, "antigravity"));
+    models = [detectModel(argv, "antigravity")];
+  }
+  if (!models.length) return;
+  refuseAntigravityModel("antigravity", requestedModel);
+  for (const model of models) refuseAntigravityModel("antigravity", model);
+  if (models.includes(null)) {
+    if (machine) return refuseAntigravityDefaultOn(machine);
+    const settings = modelIo().read(configPaths(home()).antigravitySettings);
+    refuseAntigravityModel("antigravity", defaultModelFrom("antigravity", { antigravitySettings: settings }));
   }
 }
 
-function refuseAntigravityStart(bot) {
+function refuseAntigravityStart(bot, options) {
   const agents = agentTable();
   const agent = resolveAgent(bot.agent, agents);
   refuseAntigravityModel(agent, bot.model);
-  refuseAntigravityLaunch(agent, [...(agents[agent]?.run ?? []), ...modelArgs(agent, bot.model)]);
+  return refuseAntigravityLaunch(agent, [...(agents[agent]?.run ?? []), ...modelArgs(agent, bot.model)], options);
 }
 
 function checkModel(agent, model, listOf = null) {
@@ -4279,7 +4294,7 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
     workerTierGiven: opts["worker-tier"] !== undefined,
   });
   if (opts.start) {
-    refuseAntigravityStart(entry);
+    await refuseAntigravityStart(entry, { machine: project.machine });
     if (project.dir && project.dir !== project.key) {
       throw new CliError("Save and start from the project's main checkout.", 2);
     }
@@ -6384,10 +6399,8 @@ async function cmdStart(opts, [ref], warnedRelabels, repairCliLinks) {
   if (localOnly && !bot) throw localStartRefusal("not-in-roster", `No bot ${ref} in ${fileName(project)}.`);
   if (project.machine && loginPolicyActive(process.env)) refuseLinkedLogin(agentTable()[bot.agent]?.run, bot.agent);
   warnProject(project, bot.id);
-  // Start always uses the roster pin. Refuse a prohibited request on the shared options too.
-  const agents = agentTable();
-  refuseAntigravityModel(resolveAgent(opts.agent ?? bot.agent, agents), opts.model);
-  refuseAntigravityStart(bot);
+  // Start uses the roster's agent and pin. Check a model from the shared options against that agent.
+  await refuseAntigravityStart(bot, { requestedModel: opts.model, machine: returnTo?.targetCore ?? project.machine });
   const why = startRefusal(file, bot.id);
   if (why) throw localOnly ? localStartRefusal("not-startable", why) : new CliError(why);
   // launch.js checks the folder Start launches in against the project (attachRefusal on
@@ -7037,6 +7050,7 @@ async function seatOnMachine(project, bot, over = {}) {
     if (returnTo) refuseLinkedCaller(machine, e.message);
     throw e;
   });
+  if (there.argv !== command) await refuseAntigravityLaunch(agentKey, there.argv, { machine: target });
   // #1509 over #1914: under the Bot login policy a Claude or Codex launch on a linked machine is
   // refused here, before any remote call; with the policy off the managed login runs as before.
   refuseLinkedLogin(there.argv, agentKey);
@@ -7670,7 +7684,7 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
     newSession: newSessionId(),
   };
   let plan = restartPlan(planned);
-  refuseAntigravityLaunch(plan.agent, plan.argv);
+  await refuseAntigravityLaunch(plan.agent, plan.argv, { machine });
   let cwd = key;
   const oldCwd = old?.foreground?.cwd ?? old?.cwd ?? null;
   if (oldCwd && oldCwd !== key) { try { if ((await remoteProjectOf(machine, oldCwd)).key === key) cwd = oldCwd; } catch { /* the project's */ } }
@@ -16891,7 +16905,7 @@ async function cmdWorker(opts, rest) {
   let templateCommand = null;
   const t = plan.template ? await templateRuns(plan.template, agents) : null;
   if (t) { templateCommand = t.command?.trim() ? t.command : null; runs = t.runs; }
-  refuseAntigravityLaunch(runs, plan.argv, templateCommand);
+  refuseAntigravityLaunch(runs, plan.argv, { template: templateCommand });
   // #1278 cause 5: the worker is sent back with a clean worktree, so the sweep never has to
   // keep its worktree for uncommitted changes. #2057: it is also taught the needs-owner Question
   // chip, except a Hermes worker (#1747), told by its key, its program or a template command

@@ -441,8 +441,16 @@ export function parseBots(text) {
     }
     const seatRefusal = antigravityModelRefusal(resolveAgent(bot.agent), bot.model);
     if (seatRefusal) warnings.push(`${where}: ${bot.name}'s model pin: ${seatRefusal.error}`);
-    const workerRefusal = antigravityModelRefusal(workerAgentOf(bot), bot.worker?.model);
+    const workerAgent = workerAgentOf(bot);
+    const workerRefusal = antigravityModelRefusal(workerAgent, bot.worker?.model);
     if (workerRefusal) warnings.push(`${where}: ${bot.name}'s worker default: ${workerRefusal.error}`);
+    const swap = bot.worker?.swap;
+    if (swap) {
+      const swapAgent = resolveAgent(swap.agent) ?? workerAgent;
+      const swapModel = swap.model ?? (swapAgent === workerAgent ? bot.worker.model : null);
+      const swapRefusal = antigravityModelRefusal(swapAgent, swapModel);
+      if (swapRefusal) warnings.push(`${where}: ${bot.name}'s worker swap: ${swapRefusal.error}`);
+    }
     if (bot.rank !== undefined && !RANKS.includes(bot.rank)) {
       warnings.push(`${where}: unknown rank ${JSON.stringify(bot.rank)}; ignored (one of ${RANKS.join(", ")})`);
       delete bot.rank;

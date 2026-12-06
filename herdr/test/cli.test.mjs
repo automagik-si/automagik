@@ -777,6 +777,7 @@ test("#2413 refuses Antigravity Opus in create, edit, start and restart before s
     ["edit", "Captain", "--agent", "antigravity", "--no-model"],
     ["edit", "Genie", "--worker-agent", "antigravity", "--worker-model", opus],
     ["start", "Genie", "--model", opus],
+    ["start", "Genie", "--agent", "claude", "--model", opus],
     ["restart", "Genie", "--model", opus, "--save"],
     ["restart", "Captain", "--agent", "antigravity", "--model", opus],
   ]) {
@@ -788,6 +789,33 @@ test("#2413 refuses Antigravity Opus in create, edit, start and restart before s
   }
   assert.deepEqual(s.agyCalls(), [], "refusal does not refresh the model cache");
   assert.equal(s.calls().some(([verb]) => ["run", "kill"].includes(verb)), false);
+  const allowed = s.cli(["start", "Captain", "--agent", "antigravity", "--model", opus, "--json"]);
+  assert.equal(allowed.code, 0, allowed.err);
+  const words = agentWords(runCall(s.calls()));
+  assert.equal(words[0], "claude");
+  assert.ok(words.includes("claude-opus-5-5"));
+});
+
+test("#2413 refuses a configured Opus default and keeps explicit launch pins", (t) => {
+  const s = scene(t);
+  const file = team();
+  file.bots[0].agent = "antigravity";
+  s.seed(file);
+  const before = readFileSync(s.botsPath, "utf8");
+  const settings = join(s.home, ".gemini/antigravity-cli");
+  mkdirSync(settings, { recursive: true });
+  writeFileSync(join(settings, "settings.json"), JSON.stringify({ model: "Claude Opus 5.5 (High)" }));
+  for (const args of [["start", "Genie"], ["restart", "Genie"], ["edit", "Genie", "--role", "new role", "--start"]]) {
+    const r = s.cli([...args, "--json"]);
+    assert.equal(r.code, 1, args.join(" "));
+    assert.equal(r.json().refused, "opus-via-antigravity");
+  }
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  assert.equal(s.calls().some(([verb]) => ["run", "kill"].includes(verb)), false);
+  const sonnet = "claude-sonnet-5-5-high";
+  const r = s.cli(["restart", "Genie", "--model", sonnet, "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(agentWords(runCall(s.calls())).includes(sonnet));
 });
 
 test("#2413 warns about stored Opus pins and omits them from the Antigravity model list", (t) => {
