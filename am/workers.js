@@ -6,7 +6,7 @@
 // briefing hook share it. Apache-2.0.
 
 import { AGENTS, AGY_MODE_DEFAULT, CODEX_LOGIN_SHELL, CODEX_NETWORK, agyModeArgs, agyModeOf, agyModeProblem, agyGuarded, agySettingsArgs, codexClean, codexCleanNote, codexDirVar, codexDirsExact, codexOptionArity, effortArgs,
-  hasEffortFlag, launchRun, modelArgs, modelRefusal, promptArgs, resolveAgent, tierArgs } from "./models.js";
+  antigravityModelRefusal, detectModel, hasEffortFlag, launchRun, modelArgs, modelRefusal, promptArgs, resolveAgent, tierArgs } from "./models.js";
 import { TEMPLATE_SHAPE, agentHomeAgent, agentHomePathProblem, workerTierValueProblem } from "./model.js";
 import { envWords } from "./logins.js";
 import { loginPolicyWords } from "./loginWords.js";
@@ -288,7 +288,7 @@ export function workerLaunchArgv(agent, run, bot, { model, effort, tier, agyMode
  * Herdr starts from. A Codex worker runs the pack's Codex launch mode (#1125); its source's own
  * approval and sandbox words are left out with a warning naming them (`where`: the launch's
  * models.js codexWhere, so an --add-dir of the home folder or an app home goes too, by any alias).
- * Returns { template, agent, model, effort, tier, tierSource, agyMode, argv, warnings } or { error }.
+ * Returns { template, agent, model, effort, tier, tierSource, agyMode, argv, warnings } or { error, refused? }.
  */
 export function workerPlan(bot, pick = {}, agents = AGENTS, where = null) {
   const warnings = [];
@@ -348,6 +348,8 @@ export function workerPlan(bot, pick = {}, agents = AGENTS, where = null) {
     if (agent === fallback) model = defaults.model;
     else warnings.push(`${bot.name}'s worker model ${defaults.model} is for ${fallback}; ${agent} runs its own default.`);
   }
+  const modelProblem = antigravityModelRefusal(agent, model);
+  if (modelProblem) return modelProblem;
   if (model && optionLike(model)) return { error: `"${model}" isn't a model: it starts with a dash, so ${agent} would read it as an option.` };
   let effort = pick.effort || (defaults.effort && (agent === fallback || !refusal) ? defaults.effort : null) || null;
   if (!pick.effort && defaults.effort && agent !== fallback && refusal) {
@@ -562,6 +564,16 @@ export function templateAgent(command, agents = AGENTS) {
     if (key) found.add(key);
   }
   return found.size === 1 ? [...found][0] : null;
+}
+
+/** A literal Opus pin in a template's Antigravity command, when one can be read. */
+export function templateModelRefusal(command, agents = AGENTS) {
+  for (const { program, args } of commandRuns(String(command ?? ""))) {
+    if (agentOfProgram(program, agents) !== "antigravity") continue;
+    const refusal = antigravityModelRefusal("antigravity", detectModel([program, ...args], "antigravity"));
+    if (refusal) return refusal;
+  }
+  return null;
 }
 
 // The Codex options a template could mean for its launch: when one comes after the run's `--`,

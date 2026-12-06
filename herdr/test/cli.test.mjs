@@ -745,18 +745,100 @@ test("Antigravity (#793): a pin comes from `agy models`, cached once; the settin
   assert.deepEqual(readdirSync(join(s.app, "automagik-herdr")).filter((n) => n.startsWith("antigravity-models.json")),
     ["antigravity-models.json"], "the temp file was renamed into place");
   // The cache is fresh: a second CLI run reads it and never runs agy.
-  const second = s.cli(["create", "--name", "Ag2", "--agent", "antigravity", "--model", "claude-opus-5-5-medium", "--json"]);
+  const second = s.cli(["create", "--name", "Ag2", "--agent", "antigravity", "--model", "claude-sonnet-5-5-high", "--json"]);
   assert.equal(second.code, 0, second.err);
   assert.deepEqual(s.agyCalls(), ["models"], "no second `agy models`");
   // The settings.json label is not a --model value; the refusal lists the ids it may take.
   const label = s.cli(["create", "--name", "Ag3", "--agent", "antigravity", "--model", "Gemini 4 Argon (High)"]);
   assert.equal(label.code, 1);
   assert.match(label.err, /isn't a known antigravity model\. Pick one of: .*gemini-4-argon-high/);
-  assert.match(label.err, /claude-opus-5-5-high/, "the Claude ids are offered too");
+  assert.match(label.err, /claude-sonnet-5-5-high/, "Sonnet is offered too");
   // Editing a bot onto antigravity keeps or replaces its pin only from that list.
   const edit = s.cli(["edit", "Genie", "--agent", "antigravity"]);
   assert.equal(edit.code, 0, edit.err);
   assert.equal(s.bots().bots[0].agent, "antigravity");
+});
+
+test("#2413 refuses Antigravity Opus in create, edit, start and restart before saving or launching", (t) => {
+  const s = scene(t);
+  const file = team();
+  Object.assign(file.bots[0], { agent: "antigravity", worker: { agent: "claude", model: "opus" } });
+  Object.assign(file.bots[1], { model: "claude-opus-5-5", worker: { model: "opus" } });
+  s.seed(file);
+  const before = readFileSync(s.botsPath, "utf8");
+  const opus = "claude-opus-5-5-medium";
+  for (const args of [
+    ["create", "--name", "New", "--agent", "antigravity", "--model", opus],
+    ["create", "--name", "New", "--agent", "claude", "--worker-agent", "antigravity", "--worker-model", opus],
+    ["edit", "Genie", "--model", "Claude Opus 5.5 (High)"],
+    ["edit", "Captain", "--agent", "antigravity"],
+    ["edit", "Genie", "--worker-agent", "agy"],
+    ["edit", "Genie", "--worker-agent="],
+    ["edit", "Captain", "--agent", "antigravity", "--no-model"],
+    ["edit", "Genie", "--worker-agent", "antigravity", "--worker-model", opus],
+    ["start", "Genie", "--model", opus],
+    ["restart", "Genie", "--model", opus, "--save"],
+    ["restart", "Captain", "--agent", "antigravity", "--model", opus],
+  ]) {
+    const r = s.cli([...args, "--json"]);
+    assert.notEqual(r.code, 0, args.join(" "));
+    assert.equal(r.json().refused, "opus-via-antigravity", args.join(" "));
+    assert.match(r.err, /Use --agent claude --model claude-opus-5-5\./);
+    assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  }
+  assert.deepEqual(s.agyCalls(), [], "refusal does not refresh the model cache");
+  assert.equal(s.calls().some(([verb]) => ["run", "kill"].includes(verb)), false);
+});
+
+test("#2413 warns about stored Opus pins and omits them from the Antigravity model list", (t) => {
+  const s = scene(t);
+  const file = team();
+  Object.assign(file.bots[0], { agent: "antigravity", model: "claude-opus-5-5-high", worker: { model: "opus" } });
+  s.seed(file);
+  const before = readFileSync(s.botsPath, "utf8");
+  const shown = s.cli(["show", "Genie", "--json"]);
+  assert.equal(shown.code, 0, shown.err);
+  assert.match(shown.err, /Genie.*model pin.*Claude Opus/);
+  assert.match(shown.err, /Genie.*worker default.*Claude Opus/);
+  for (const args of [["start", "Genie"], ["restart", "Genie"], ["edit", "Genie", "--start", "--role", "new role"]]) {
+    const r = s.cli([...args, "--json"]);
+    assert.notEqual(r.code, 0);
+    assert.equal(r.json().refused, "opus-via-antigravity");
+  }
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  assert.equal(s.calls().some(([verb]) => ["run", "kill"].includes(verb)), false);
+  const dir = join(s.app, "automagik-herdr");
+  mkdirSync(dir, { recursive: true });
+  const allowed = ["gemini-4-argon-high", "claude-sonnet-5-5-high"];
+  writeFileSync(join(dir, "antigravity-models.json"), JSON.stringify({ models: [...allowed, file.bots[0].model] }));
+  const settings = join(s.home, ".gemini/antigravity-cli");
+  mkdirSync(settings, { recursive: true });
+  writeFileSync(join(settings, "settings.json"), JSON.stringify({ model: "Claude Opus 5.5 (High)" }));
+  const listed = s.cli(["models", "--agent", "antigravity", "--json"]);
+  assert.deepEqual(listed.json(), { def: null, models: allowed, accepted: allowed });
+  const edited = s.cli(["edit", "Genie", "--role", "new role"]);
+  assert.equal(edited.code, 0, edited.err);
+  assert.equal(s.bots().bots[0].model, file.bots[0].model);
+  assert.deepEqual(s.bots().bots[0].worker, file.bots[0].worker);
+});
+
+test("#2413 a temporary Gemini restart keeps the roster's Claude worker defaults", (t) => {
+  const s = scene(t);
+  const file = team();
+  file.bots[0].worker = { model: "opus" };
+  s.seed(file);
+  const before = readFileSync(s.botsPath, "utf8");
+  const args = ["restart", "Genie", "--agent", "antigravity", "--model", "gemini-4-argon-high", "--json"];
+  const saved = s.cli([...args, "--save"]);
+  assert.notEqual(saved.code, 0);
+  assert.equal(saved.json().refused, "opus-via-antigravity");
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  assert.equal(runCall(s.calls()), undefined);
+  assert.deepEqual(s.agyCalls(), []);
+  const temporary = s.cli(args);
+  assert.equal(temporary.code, 0, temporary.err);
+  assert.ok(agentWords(runCall(s.calls())).includes("gemini-4-argon-high"));
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
 });
 
 test("Antigravity (#793): a pin already in the cache starts without running agy, even when the cache is old", (t) => {
