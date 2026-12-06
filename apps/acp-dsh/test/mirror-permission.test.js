@@ -697,6 +697,44 @@ test('Manual: a waiting parent\'s nested question reaches the approval request w
   assert.equal(w.asked.length, 1)
 })
 
+// An agent without native-tools mode (Hermes over `hermes acp`) starts an edit and, before it
+// ends, asks permission for a call id it never announced (`edit-approval-1`). That question has
+// no card of its own until the edit's card ends, and the edit waits for the answer: the waiting
+// card must ask it, under the Session's level, or the turn hangs.
+async function extraQuestion(w) {
+  const c = w.chat('s1', [{ title: 'patch', kind: 'edit', question: false }])
+  assert.notEqual(c.live.native, true)
+  const [edit] = c.calls
+  const running = c.execute({ only: [edit] })
+  await until(() => c.live.mirrorBodies === 1)
+  const asked = c.run.onPermission({
+    toolCall: { toolCallId: 'edit-approval-1', title: 'Apply patch?', kind: 'edit', status: 'pending', rawInput: { path: 'README.md' } },
+    options: OPTIONS,
+  })
+  return { c, edit, running, asked }
+}
+
+for (const [preset, level, answer, outcome, dialogs] of [
+  ['danger-full-access', 'Full access', 'rejected', 'yes', 0],
+  ['workspace-write', 'Manual', 'allowed-once', 'yes', 1],
+  ['workspace-write', 'Manual', 'rejected', 'no', 1],
+]) {
+  test(`${level}: a question for another call while a card waits is answered (${outcome}), not left hanging`, { timeout: 10_000 }, async (t) => {
+    const w = await world(t, { preset, answer, autoReview: false })
+    const { c, edit, running, asked } = await extraQuestion(w)
+    assert.deepEqual(await soon(asked), picked(outcome))
+    assert.equal(w.asked.length, dialogs)
+    if (dialogs) {
+      assert.equal(w.asked[0].toolName, TOOL_NAME)
+      assert.equal(w.asked[0].mirrorCall.id, 'edit-approval-1')
+    }
+    c.run.changeTool(edit.tool, { status: outcome === 'yes' ? 'completed' : 'failed' })
+    const [result] = await soon(running)
+    assert.equal(result.meta.status, outcome === 'yes' ? 'completed' : 'failed')
+    assert.equal(w.asked.length, dialogs, 'nothing more was asked')
+  })
+}
+
 test('Auto: a lasting-only question spends the review, so a second one-shot question is asked', async (t) => {
   const w = await world(t)
   const c = w.chat('s1', [{ question: false }])

@@ -188,7 +188,7 @@ async function imageResult(host, live, tool, exec) {
   }
 }
 
-// `run`: also wake on a question stored for any other call of that run (native-tools mode).
+// `run`: also wake on a question stored for any other call of that run (nestedQuestion).
 const changed = (tool, signal, run) => new Promise((resolve) => {
   const done = () => {
     tool.listeners.delete(done)
@@ -206,10 +206,15 @@ const changed = (tool, signal, run) => new Promise((resolve) => {
 // (Claude Code's Agent tool waits for its child, the child waits for the answer): its question
 // is asked here, through DSH's approval, naming that call, so it is never left unanswered and
 // a refusal reaches the agent before the call runs. Its own card follows, already answered.
+// Any other agent can do the same with a call it first names in its question (Hermes asks for
+// `edit-approval-N` while its edit runs): a call with no card of its own yet is asked here too,
+// or its question and this card wait on each other. A call that has its card keeps it.
 const nestedQuestion = (live, tool) => {
-  if (live?.native !== true) return undefined
+  if (live?.run === undefined) return undefined
+  const carded = live.native === true ? undefined : new Set(live.toolIds?.values() ?? [])
   for (const other of live.run.tools.values()) {
     if (other === tool || other.retired === true || other.mirrored === true || other.unanswerable === true) continue
+    if (carded?.has(other.id)) continue
     if (other.permission !== undefined && other.permission.asked !== true) return other
   }
   return undefined
@@ -444,7 +449,7 @@ export function mirrorTool(host) {
               else question.answer(optionFor(outcome, question.options))
               continue
             }
-            await changed(tool, exec.signal, live.native === true ? live.run : undefined)
+            await changed(tool, exec.signal, live.run)
           }
         } finally {
           // The card's body is done asking, however it left: a question that comes for the call
