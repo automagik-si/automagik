@@ -1,4 +1,4 @@
-// Cleanup of accounts whose passkey ceremony was abandoned.
+// Cleanup of accounts whose passkey ceremony was abandoned, and of expired device codes.
 //
 // `GET /api/auth/passkey/generate-register-options` needs no session, so it creates the user row
 // before any passkey exists. A person who cancels the authenticator prompt, or a client that only
@@ -47,4 +47,19 @@ export async function cleanupOrphanUsers(db: D1Database, now = Date.now()): Prom
     bind(`DELETE FROM "user" WHERE id IN (${ORPHANS})`),
   ]);
   return results[3].meta.changes ?? 0;
+}
+
+/** At most this many expired device codes are removed per run. */
+export const DEVICE_CODE_BATCH_LIMIT = 500;
+
+/**
+ * Removes up to DEVICE_CODE_BATCH_LIMIT device authorization codes past their expiry, whatever
+ * their state: pending, approved but never redeemed, or denied but never polled again. A redeemed
+ * or denied code the client polled is gone already. Returns how many codes went.
+ */
+export async function cleanupExpiredDeviceCodes(db: D1Database, now = Date.now()): Promise<number> {
+  const result = await db.prepare(`DELETE FROM deviceCode WHERE id IN (SELECT id FROM deviceCode
+    WHERE expiresAt < ?1 ORDER BY expiresAt, id LIMIT ?2)`)
+    .bind(new Date(now).toISOString(), DEVICE_CODE_BATCH_LIMIT).run();
+  return result.meta.changes ?? 0;
 }

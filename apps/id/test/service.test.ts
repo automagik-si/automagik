@@ -828,7 +828,7 @@ describe('Worker + D1 identity', () => {
   test('unsupported sign-in, sign-up, password reset, social and public registration routes are absent', async () => {
     for (const path of ['/sign-up/email', '/sign-in/email', '/sign-in/social', '/request-password-reset',
       '/oauth2/register', '/oauth2/create-client', '/sign-in/phone-number',
-      '/organization/create', '/organization/accept-invitation', '/device/code', '/oauth2/introspect']) {
+      '/organization/create', '/organization/accept-invitation', '/device/token', '/oauth2/introspect']) {
       expect((await request(`/api/auth${path}`, {})).status).toBe(404);
     }
     expect((await request('/api/auth/oauth2/register', {
@@ -1367,7 +1367,9 @@ describe('passkeys on an existing account', () => {
       await db.prepare(`INSERT INTO "${table}" (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`)
         .bind(...Object.values(record)).run();
     }
-    await migrate(db, ['0003_admission.sql', '0005_staff_recovery.sql']);
+    // The device grant's table, which the current Worker needs on every request, follows the
+    // admission migrations as it does on every database: its recovery trigger is on their tickets.
+    await migrate(db, ['0003_admission.sql', '0005_staff_recovery.sql', '0009_device_authorization.sql']);
     await createQueryLog(db);
     expect((await signIn(authenticator)).user.id).toBe(userId);
     const { authenticator: second } = await addPasskey();

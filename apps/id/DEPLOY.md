@@ -207,8 +207,8 @@ WhatsApp sign-in of an existing number and OIDC keep working. Put both in the op
 private environment and rerun `bun scripts/configure.ts`, which validates them,
 keeps only the public fields of each key and writes them to `wrangler.local.toml`.
 Apply `0003_admission.sql`, `0004_session_sign_in_method.sql`,
-`0005_staff_recovery.sql`, `0006_strict_oauth_grants.sql` and
-`0007_whatsapp_admission_name.sql` before
+`0005_staff_recovery.sql`, `0006_strict_oauth_grants.sql`,
+`0007_whatsapp_admission_name.sql` and `0009_device_authorization.sql` before
 deploying this Worker. Migration 0003 records reservations and installs the
 triggers that spend them with the credential or phone account insert. Migration
 0004 supplies the session method checked when an existing user adds a passkey.
@@ -267,7 +267,8 @@ Send `https://<service name>/sign-in#recover=<ticket>` directly to the verified
 person. The link is valid for 15 minutes and can be redeemed once. Treat the
 link and ticket as credentials and keep them out of shared logs or records.
 Saving a passkey signs the account out on all devices and ends its refresh
-tokens across products. The person can then sign in with their new passkey.
+tokens and its device codes, pending or approved, across products. The person can
+then sign in with their new passkey.
 
 ## Scheduled cleanup
 
@@ -276,7 +277,8 @@ uploads with the Worker. Each run removes up to 100 users created more than
 24 hours ago that have no passkey, no phone number, no OAuth client and no live
 session: accounts left by a passkey ceremony that was never finished. Their
 sessions, accounts and registration challenges go in the same D1 transaction. A
-larger backlog clears over later runs. The trigger needs no extra secret or
+larger backlog clears over later runs. The same run removes up to 500 device
+authorization codes past their ten-minute expiry, whatever their state. The trigger needs no extra secret or
 permission. To pause it, remove the `[triggers]` table in a reviewed change and
 redeploy; the Worker's cron settings in the dashboard show the next run.
 
@@ -302,8 +304,9 @@ Test a real passkey, desktop loopback sign-in with S256 and Cloud confidential
 sign-in on `https://id.automagik.si`. Confirm D1 migrations and seed records, secure cookies, correct
 issuer/audience/nonce checks in each client, and WhatsApp-disabled behavior. Apply every migration, including
 `0002_whatsapp.sql`, `0003_admission.sql`, `0004_session_sign_in_method.sql`,
-`0005_staff_recovery.sql`, `0006_strict_oauth_grants.sql` and
-`0007_whatsapp_admission_name.sql`, before enabling the new configuration.
+`0005_staff_recovery.sql`, `0006_strict_oauth_grants.sql`,
+`0007_whatsapp_admission_name.sql` and `0009_device_authorization.sql` (the device
+grant's codes, and their end on staff recovery), before enabling the new configuration.
 Sessions issued before `0004` carry no sign-in method, so they can never add or delete a passkey;
 a new passkey sign-in can. Existing phone-account
 fields remain intact; the service does not migrate or link identities automatically. Never

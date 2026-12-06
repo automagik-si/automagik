@@ -1,8 +1,12 @@
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 
 // node_modules files may be hard links into the package manager's cache: replace, never rewrite.
 const PLUGIN = 'node_modules/@better-auth/oauth-provider/dist/authorize-PV1rSogq.mjs';
+const DEVICE_GRANT = 'node_modules/@better-auth/oauth-provider/dist/index.mjs';
+// The seed's guard that writes a missing link under a fresh row id when another row holds its seed id.
+const SEED_ID_GUARD = 'VALUES (CASE WHEN EXISTS (SELECT 1 FROM "oauthClientResource" WHERE id = ${id})\n' +
+  "          THEN ${id} || ':' || lower(hex(randomblob(8))) ELSE ${id} END, ${sqlString(clientId)}";
 async function replaceFile(file, text) {
   const temporary = `${file}.mutation-tmp`;
   await writeFile(temporary, text);
@@ -183,7 +187,7 @@ const mutations = [
   {
     name: 'send static files and API answers without the headers',
     test: 'security headers on every answer',
-    edits: [['src/index.ts', 'return withSecurityHeaders(await router.route(request, env, ctx));',
+    edits: [['src/index.ts', 'return withSecurityHeaders(await router.route(request, env, ctx), noStore);',
       'return router.route(request, env, ctx);']],
   },
   {
@@ -335,7 +339,257 @@ const mutations = [
     test: 'a staff recovery link saves a passkey on a new device',
     edits: [['pages/id.js', "if (recoveryLink) await call('/api/auth/sign-out', {});", '']],
   },
+  {
+    name: 'let a WhatsApp session claim and approve a device code',
+    test: 'only a live passkey session claims and approves a code',
+    edits: [['src/device-authorization.ts', "if (action !== 'deny' && current.session.signInMethod !== 'passkey') {",
+      'if (false) {']],
+  },
+  {
+    name: 'accept a caller-supplied user_id on a device code',
+    test: 'a code request that names an account is refused the same way',
+    edits: [['src/device-authorization.ts', '          if (named) {', '          if (false) {']],
+  },
+  {
+    name: 'give a device code to a client the seed did not review',
+    test: 'only a reviewed, enabled client registered for the device grant gets a code',
+    edits: [['src/device-authorization.ts', 'client.id !== seedClientId(clientId) || ', '']],
+  },
+  {
+    name: 'route the provider device read and its first-party session route',
+    test: 'the provider\'s device routes are not offered',
+    edits: [['src/index.ts', "      '/device/code',\n", "      '/device/code', '/device', '/device/token',\n"]],
+  },
+  {
+    name: 'route and run the provider read-then-update device answers',
+    test: 'the provider\'s device routes are not offered',
+    edits: [
+      ['src/index.ts', "      '/device/code',\n", "      '/device/code', '/device', '/device/approve', '/device/deny', '/device/token',\n"],
+      ['src/device-authorization.ts', "matcher: ctx => UPSTREAM_DEVICE_ROUTES.has(ctx.path ?? ''),", 'matcher: () => false,'],
+    ],
+  },
+  {
+    name: 'answer a device code from another site',
+    test: 'the provider\'s device routes are not offered',
+    edits: [['src/device-authorization.ts',
+      "if (request.headers.get('origin') !== origin || (site !== null && site !== 'same-origin')) {", 'if (false) {']],
+  },
+  {
+    name: 'store device answers in caches',
+    test: 'the provider\'s device routes are not offered',
+    edits: [['src/index.ts', "  if (noStore) headers.set('cache-control', 'no-store');\n", '']],
+  },
+  {
+    name: 'let an Allow overwrite an answered device code',
+    test: 'Allow and Cancel on one code',
+    edits: [['src/device-authorization.ts', `signInMethod = 'passkey'
+    WHERE userCode IN (?1, ?2) AND userId = ?3 AND status = 'pending' AND`, `signInMethod = 'passkey'
+    WHERE userCode IN (?1, ?2) AND userId = ?3 AND`]],
+  },
+  {
+    name: 'let a Cancel overwrite an answered device code',
+    test: 'Allow and Cancel on one code',
+    edits: [['src/device-authorization.ts', `SET status = 'denied'
+    WHERE userCode IN (?1, ?2) AND userId = ?3 AND status = 'pending' AND`, `SET status = 'denied'
+    WHERE userCode IN (?1, ?2) AND userId = ?3 AND`]],
+  },
+  {
+    name: 'acknowledge a device answer that changed nothing',
+    test: 'Allow and Cancel on one code',
+    edits: [['src/device-authorization.ts', 'if (meta.changes !== 1 || results.length !== 1) return unchanged(',
+      'if (meta.changes > 1) return unchanged(']],
+  },
+  {
+    name: 'claim another account\'s device code',
+    test: 'another account cannot answer a claimed code',
+    edits: [['src/device-authorization.ts', 'AND (userId IS NULL OR userId = ?3) AND', 'AND']],
+  },
+  {
+    name: 'treat an unread session as a signed-out one',
+    test: 'a session that cannot be read changes nothing',
+    edits: [['src/device-authorization.ts', `  } catch {
+    // An unread session is not a missing one: nothing is claimed, approved or cancelled.
+    return refuse(503, 'temporarily_unavailable', 'Try again');
+  }`, `  } catch {
+    current = null;
+  }`]],
+  },
+  {
+    name: 'read a user code of any length',
+    test: 'a user code over 64 characters is refused',
+    edits: [['src/device-authorization.ts', "if (typeof value !== 'string' || !value || value.length > USER_CODE_MAX_LENGTH) return null;",
+      "if (typeof value !== 'string' || !value) return null;"]],
+  },
+  {
+    name: 'trust a redeemed device code without its approving passkey session',
+    test: 'a redeemed code says passkey only while its approving passkey session',
+    edits: [['src/sign-in-method.ts', '    if (!user || !sessionId) return null;\n',
+      "    if (!user) return null;\n    if (grantType === DEVICE_CODE_GRANT) return 'passkey';\n    if (!sessionId) return null;\n"]],
+  },
+  {
+    name: 'trust an approving passkey session that has expired in place',
+    test: 'a code approved by a passkey session that has since expired in place',
+    edits: [['src/sign-in-method.ts', '\n        AND expiresAt > ${DB_NOW}`)', '`)']],
+  },
+  {
+    name: 'judge a device decision by when the request arrived',
+    test: 'a decision is judged when it is written',
+    edits: [
+      ['src/device-authorization.ts', `export const DB_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";`, "export const DB_NOW = '?5';"],
+      ['src/device-authorization.ts', "  if (request.method !== 'POST') return answer(405",
+        "  const arrived = new Date().toISOString();\n  if (request.method !== 'POST') return answer(405"],
+      ['src/device-authorization.ts', '.bind(codes[0], codes[1], current.user.id, current.session.id)\n',
+        '.bind(codes[0], codes[1], current.user.id, current.session.id, arrived)\n'],
+    ],
+  },
+  {
+    name: 'leave the claiming account out of the claim',
+    test: 'the claim names the account that claimed the code',
+    edits: [['src/device-authorization.ts', "account: { name: typeof user.name === 'string' ? user.name : null },",
+      'account: { name: null },']],
+  },
+  {
+    name: 'keep the page-load account on the device review',
+    test: 'each state says what it should',
+    pages: 'device-16',
+    edits: [['pages/id.js', '    badge(found.account);\n', '']],
+  },
+  {
+    name: 'reconcile gateway links by row id only',
+    test: 're-seeding keeps an Alex gateway link made under another row id',
+    edits: [['scripts/client-seed.ts', '        ON CONFLICT(clientId, resourceId) DO NOTHING;`;',
+      '        ON CONFLICT(id) DO NOTHING;`;']],
+  },
+  {
+    name: 'link a missing pair only under its seed row id',
+    test: 're-seeding links Alex CLI to the gateway when a Brain link holds its seed row id',
+    edits: [['scripts/client-seed.ts', SEED_ID_GUARD, 'VALUES (${id}, ${sqlString(clientId)}']],
+  },
+  {
+    name: 'link gateway clients by any row id before clearing stray links',
+    test: 're-seeding relinks Alex CLI to the gateway when a stray link holds its seed row id',
+    edits: [
+      ['scripts/client-seed.ts', SEED_ID_GUARD, 'VALUES (${id}, ${sqlString(clientId)}'],
+      ['scripts/client-seed.ts', 'ON CONFLICT(clientId, resourceId) DO NOTHING;`;', 'ON CONFLICT DO NOTHING;`;'],
+      ['scripts/client-seed.ts', '...clearStray, ...clientIds.map(link),', '...clientIds.map(link), ...clearStray,'],
+    ],
+  },
+  {
+    name: 'keep an approved device code when its approving session ends',
+    test: 'a redeemed code says passkey only while its approving passkey session',
+    edits: [['migrations/0009_device_authorization.sql', '"approvingSessionId" text references "session" ("id") on delete cascade',
+      '"approvingSessionId" text references "session" ("id") on delete set null']],
+  },
+  {
+    name: 'keep device codes through a staff recovery',
+    test: 'staff recovery ends every device code of the account',
+    edits: [['migrations/0009_device_authorization.sql', '  DELETE FROM "deviceCode" WHERE userId = NEW.userId;', '  SELECT 1;']],
+  },
+  {
+    name: 'issue device tokens without the consumed code\'s session and family',
+    test: 'staff recovery ends every device code of the account',
+    edits: [[DEVICE_GRANT, `		confirmation,
+		sessionId: typeof claimedDeviceCode.approvingSessionId === "string" ? claimedDeviceCode.approvingSessionId : void 0,
+		authorizationCodeId: \`device:\${claimedDeviceCode.id}\``, '		confirmation']],
+  },
+  {
+    name: 'refresh a resourceless grant into the gateway',
+    test: 'a refresh never adds the gateway to a grant made without it',
+    edits: [[PLUGIN, 'if (resources && (!refreshToken.resources || !resources.every((v) => refreshToken.resources?.includes(v))))',
+      'if (resources && refreshToken.resources && !resources.every((v) => refreshToken.resources?.includes(v)))']],
+  },
+  {
+    name: 'let a resource policy set the access token amr',
+    test: 'a resource\'s own claims never carry amr',
+    edits: [[PLUGIN, `	const { [SIGN_IN_METHOD_CLAIM]: _ignoredMethod, ...safeClaims } = stripReservedClaims({
+		...extensionClaims,
+		...perRequestClaims ?? {},
+		...pluginClaims,
+		...resourcePolicyClaims
+	});`, `	const { [SIGN_IN_METHOD_CLAIM]: _ignoredMethod, ...strippedClaims } = stripReservedClaims({
+		...extensionClaims,
+		...perRequestClaims ?? {},
+		...pluginClaims
+	});
+	const safeClaims = {
+		...strippedClaims,
+		...resourcePolicyClaims
+	};`]],
+  },
+  {
+    name: 'let a resource policy set the access token sign-in method',
+    test: 'a resource\'s own claims never carry amr',
+    edits: [[PLUGIN, '	const { [SIGN_IN_METHOD_CLAIM]: _ignoredMethod, ...safeClaims } = stripReservedClaims({',
+      '	const safeClaims = stripReservedClaims({']],
+  },
+  {
+    name: 'let another ID token claim source set the sign-in method',
+    test: 'a resource\'s own claims never carry amr',
+    edits: [[PLUGIN, '		[SIGN_IN_METHOD_CLAIM]: serverClaims?.signInMethod,\n', '']],
+  },
+  {
+    name: 'leave other clients linked to the gateway on a re-seed',
+    test: 're-seeding links the LLM gateway to Alex CLI only',
+    edits: [['scripts/client-seed.ts', 'resource(identifier, name, accessTokenTtl, scopes, clientIds, true)),',
+      'resource(identifier, name, accessTokenTtl, scopes, clientIds, false)),']],
+  },
+  {
+    name: 'sign the session method into refreshed tokens',
+    test: 'loopback PKCE on any port',
+    edits: [['src/sign-in-method.ts', "    if (grantType !== 'authorization_code' && grantType !== DEVICE_CODE_GRANT) return null;\n", '']],
+  },
+  {
+    name: 'strip the WebAuthn proof from the access token',
+    test: 'loopback PKCE on any port',
+    edits: [[PLUGIN, 'return verifiedMethods ? {\n\t\t...serverClaims,\n\t\tamr: verifiedMethods\n\t} : serverClaims;', 'return serverClaims;']],
+  },
+  {
+    name: 'link the LLM gateway to every native client',
+    test: 'per-client resources: Alex gets no Brain resource',
+    edits: [['src/oauth-resources.ts', "scopes: identityScopes, clientIds: ['alex-cli'],",
+      "scopes: identityScopes, clientIds: ['alex-cli', 'automagik-desktop', 'brain-cli'],"]],
+  },
+  {
+    name: 'keep expired device codes',
+    test: 'the hourly cleanup removes expired device codes',
+    edits: [['src/cleanup.ts', 'WHERE expiresAt < ?1 ORDER BY expiresAt', 'WHERE expiresAt < ?1 AND 0 ORDER BY expiresAt']],
+  },
+  {
+    name: 'name any app on the signed-in page',
+    test: 'the signed-in page names only reviewed native apps',
+    edits: [['src/index.ts', ".filter(client => client.applicationType === 'native')", '.filter(() => true)']],
+  },
+  {
+    name: 'follow any return_to after a sign-in',
+    test: 'each state says what it should',
+    pages: 'sign-in-43',
+    edits: [['pages/id.js', "page === 'sign-in' && /^\\/device(?:\\?user_code=[A-Za-z0-9-]{1,32})?$/.test(back) ? back : ''",
+      "page === 'sign-in' && back ? back : ''"]],
+  },
+  {
+    name: 'claim a device code with a GET',
+    test: 'each state says what it should',
+    pages: 'device-06',
+    edits: [['pages/id.js', "await call('/api/id/device/claim', { user_code: code })",
+      "await call(`/api/id/device/claim?user_code=${encodeURIComponent(code)}`)"]],
+  },
+  {
+    name: 'answer a device code on load',
+    test: 'each state says what it should',
+    pages: 'device-04',
+    edits: [['pages/id.js', '    // Never allowed on load: the person checks the code and answers.\n    enterCode();',
+      "    enterCode();\n    if (given) checkCode();"]],
+  },
 ];
+
+async function readReport(file) {
+  try { return JSON.parse(await readFile(file, 'utf8')); } catch { return null; }
+}
+/** Whether a test named `name` failed on its own assertion, by the mutation reporter's record. */
+function killedBy(failed, name) {
+  return Array.isArray(failed) && failed.some(test => typeof test?.name === 'string' && test.name.includes(name) &&
+    Array.isArray(test.errors) && test.errors.includes('AssertionError'));
+}
 
 const selectedMutation = process.env.ID_MUTATION;
 if (selectedMutation && !mutations.some(mutation => mutation.name === selectedMutation)) {
@@ -354,13 +608,20 @@ for (const [index, mutation] of mutations.entries()) {
       if (current.split(before).length !== 2) throw new Error(`Ambiguous mutation in ${file}`);
       await replaceFile(file, current.replace(before, after));
     }
-    const result = spawnSync('bun', ['run', 'test', '--', '-t', mutation.test], {
+    // The verdict comes from the failed tests' own errors (scripts/mutation-reporter.mjs), never the
+    // console text: CI colours that text (GitHub Actions run 47701142540), and a pattern over it can
+    // miss a real kill.
+    const report = `.wrangler/mutation-${index + 1}.json`;
+    await rm(report, { force: true });
+    const result = spawnSync('bun', ['run', 'test', '--', '-t', mutation.test,
+      '--reporter=default', '--reporter=./scripts/mutation-reporter.mjs'], {
       encoding: 'utf8', timeout: 60000,
-      ...(mutation.pages ? { env: { ...process.env, ID_PAGES_ONLY: mutation.pages } } : {}),
+      env: { ...process.env, ID_MUTATION_REPORT: report, ...(mutation.pages ? { ID_PAGES_ONLY: mutation.pages } : {}) },
     });
     const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
     await writeFile(`.wrangler/mutation-${index + 1}.log`, output);
-    if (result.status !== 1 || !output.includes('AssertionError')) {
+    // Killed only by the named test's own assertion: another test failing proves nothing here.
+    if (result.status !== 1 || !killedBy(await readReport(report), mutation.test)) {
       throw new Error(`${mutation.name}: survived or infrastructure failed; see mutation-${index + 1}.log`);
     }
     process.stdout.write(`${mutation.name}: KILLED (assertion failed)\n`);

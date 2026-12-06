@@ -96,7 +96,7 @@ Requesting passkey registration options creates the user row before a passkey
 exists. A scheduled run (hourly cron in `wrangler.toml`, `src/cleanup.ts`) removes
 up to 100 such users per run once they are a day old and still have no passkey,
 phone number, OAuth client or live session, with their sessions, accounts and
-challenges.
+challenges. The same run removes up to 500 expired device authorization codes.
 
 Sessions, WebAuthn and WhatsApp challenges, admission ticket ids, OAuth codes, grants, signing keys,
 and rate limits live in D1. There is no secondary storage or session cookie cache.
@@ -113,6 +113,19 @@ The provider's native redirect matcher permits a new port on the registered
 IP loopback URI while preserving its scheme, host, path and query. No origin
 wildcard is configured. Consent is skipped only on the two first-party entries;
 future third-party entries must keep `skipConsent: false`.
+
+Alex CLI (`alex-cli`) is a native public client with consent. It signs in either
+through a loopback redirect on any port (RFC 8252, S256 PKCE; when it is done it
+may send the browser to `/signed-in?app=alex-cli`) or through the device grant
+(RFC 8628): it asks `/api/auth/device/code` for a code, the person allows it on
+the service's own `/device` page with a passkey session (`/api/id/device/*`, one
+conditional write per answer), and the client polls `/api/auth/oauth2/token`. Its one RFC 8707 resource is the LLM gateway,
+`https://llm.automagik.si` (`identityResources` in `src/oauth-resources.ts`): an
+EdDSA `at+jwt` for 300 seconds carrying the identity scopes, and, when a passkey
+session authorized the code or approved the device code and still exists,
+`amr: ["webauthn"]` and the `https://id.automagik.si/sign_in_method` claim, which a
+refresh never repeats. A refresh never adds a resource its grant did not carry.
+No other client may ask for that resource, and Alex may not ask for Brain's.
 
 ## Token lifetimes
 
@@ -143,16 +156,17 @@ resources issue 300-second access tokens. The CLI stays disabled until the
 provisioning stop, Studio requires its reviewed callback and public JWKS,
 and device login awaits its separate grant delivery. [Local P1a evidence](docs/brain-p1a-evidence.md)
 
-The sign-in and consent pages live in `pages/` and follow [PAGES-CONTRACT.md](PAGES-CONTRACT.md):
-`sign-in.html`, `consent.html`, one stylesheet (`id.css`), one script (`id.js`) and
+The pages live in `pages/` and follow [PAGES-CONTRACT.md](PAGES-CONTRACT.md):
+`sign-in.html`, `consent.html`, `device.html`, `signed-in.html`, one stylesheet (`id.css`), one script (`id.js`) and
 `assets/` (fonts, wordmark, Genie and Omni face artwork, the app icon and licences).
 They are plain files with no build step; nothing is loaded from another origin,
 and a meta Content-Security-Policy allows same-origin files only. Passkey is the
 main action. When enabled, WhatsApp lets the person send the prefilled message
-from a link or QR code; the page has no phone-number or code-entry fields. Copy
+from a link or QR code; the sign-in page has no phone-number or code-entry fields
+(only the device page has one field, for the code a terminal shows). Copy
 is English only, in one table in `id.js`.
 
-The Worker serves a page only at `/sign-in` and `/consent`, with
+The Worker serves a page only at `/sign-in`, `/consent`, `/device` and `/signed-in`, with
 `cache-control: no-store`. Any direct `.html` path answers 404, so there is one
 address per page. Every answer the Worker gives, pages, files, API, well-known
 metadata and errors alike, carries the security headers `PAGES-CONTRACT.md`

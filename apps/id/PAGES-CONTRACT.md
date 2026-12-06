@@ -1,8 +1,9 @@
 # Sign-in and consent page contract
 
-The sign-in and consent pages are `pages/sign-in.html` and `pages/consent.html`,
-with supporting assets in that directory. The Worker serves them at `/sign-in`
-and `/consent`. An absent page returns plain text `501 page not built yet`.
+The pages are `pages/sign-in.html`, `pages/consent.html`, `pages/device.html` and
+`pages/signed-in.html`, with supporting assets in that directory. The Worker serves
+them at `/sign-in`, `/consent`, `/device` and `/signed-in`. An absent page returns
+plain text `501 page not built yet`.
 Scripts and styles are served from the same origin. No third-party scripts,
 analytics, external fonts, or tokens in browser storage are needed.
 
@@ -24,7 +25,8 @@ and every `Set-Cookie` pass through unchanged. The policy has no `unsafe-inline`
 or `unsafe-eval`: the pages keep every script and style in their own files under
 `pages/`, never inline, and their own `<meta>` policy may be stricter but never
 looser. A page is served only at its own address: `/sign-in.html`,
-`/consent.html` and any other direct `.html` path answer 404.
+`/consent.html`, `/device.html`, `/signed-in.html` and any other direct `.html`
+path answer 404.
 
 ## HTTP conventions
 
@@ -107,6 +109,17 @@ or `{session: {id, userId, expiresAt, ...}, user: {id, name, ...}}`. No email
 is returned. Existing users can continue the provider flow or use
 `POST /api/auth/sign-out` with `{}` (response `{success: true}`) to choose another
 account. Treat session fields as data; never persist the returned token.
+
+**Back to the device page.** A standalone sign-in can be asked to return to the
+device page: `/sign-in?return_to=/device` or `/sign-in?return_to=/device?user_code=XXXX-XXXX`
+(URL-encoded). The query must hold `return_to` once and nothing else, and its value
+must be exactly `/device`, optionally followed by `?user_code=` and 1 to 32 letters,
+digits or hyphens. Any other value, a second `return_to` or another parameter is
+ignored: the page is an ordinary standalone sign-in and goes nowhere. With a valid
+`return_to` the page offers passkeys only (no WhatsApp, as connecting a device needs a
+passkey), and after a passkey sign-in, or at once when a passkey session is already
+active, it navigates to that same-origin path. A WhatsApp or older session signs in
+with a passkey first.
 
 Offer **Use a passkey** and **Create a passkey**. The latter creates an account
 through the authenticator, without a sign-up form, email or prior session.
@@ -387,3 +400,83 @@ phone number usable for WhatsApp sign-in. Otherwise the service returns HTTP
 A missing ID and another person's ID both answer HTTP 404
 `{code: "PASSKEY_NOT_FOUND", message: "Passkey not found"}`, byte for byte the same.
 A malformed body is HTTP 400 `{code: "INVALID_REQUEST"}`.
+
+## Connect a device
+
+A CLI or other input-constrained client uses the RFC 8628 device grant. It asks
+`POST /api/auth/device/code` (form or JSON: `client_id`, `scope`, optional repeated
+`resource`) for `{device_code, user_code, verification_uri, verification_uri_complete,
+expires_in, interval}`, shows the person the code and `verification_uri`
+(`/device` on this service) or opens `verification_uri_complete`
+(`/device?user_code=XXXXXXXX`), and polls `POST /api/auth/oauth2/token` with
+`grant_type=urn:ietf:params:oauth:grant-type:device_code`. Only a reviewed, enabled
+client registered for that grant gets a code; anything else is `invalid_client`. A
+request that names an account (`user_id`, even empty) is 400
+`{error: "invalid_request"}`: a code belongs to whoever claims it on the device page.
+Codes last ten minutes; the interval is five seconds, and a client that polls sooner
+gets `slow_down`. The provider's own `/api/auth/device`, `/api/auth/device/approve`,
+`/api/auth/device/deny` and first-party `/api/auth/device/token` routes are not
+offered (404): a code is answered only on the device page, and never becomes a
+browser session. Every `/api/auth/device*` and `/api/id/device/*` answer carries
+`Cache-Control: no-store`.
+
+The device page needs a passkey session. On load it calls
+`GET /api/auth/get-session`; without a session, or with one whose
+`session.signInMethod` is not `"passkey"`, it goes to
+`/sign-in?return_to=<this page and its code>` as described above. It never answers
+a code on load.
+
+Its three calls are same-origin JSON POSTs with `{user_code}` (at most 64
+characters; longer is 400 `{error: "invalid_request"}`). Each refuses another origin
+(403), any method but POST (405), no session (401 `{error: "unauthorized"}`) and a
+session it cannot read (503, the code unchanged). Each is one conditional write on a
+pending, unexpired code that also checks the session, so of two answers to one code
+only one succeeds. When the write changes nothing the answer says why: an unknown
+code is 400 `{error: "invalid_grant"}`, an expired one 400
+`{error: "expired_token"}`, one already answered 409 `{error: "invalid_grant"}`,
+one of another account 409 `{error: "access_denied"}`, and a session that ended
+meanwhile 401.
+
+1. The page shows the code from `?user_code=`, normalized to capitals in two halves
+   (`ABCD-EFGH`), in one text field, and **Continue**. A code shorter than four
+   letters or digits is not sent.
+2. **Continue** calls `POST /api/id/device/claim` with the code without separators.
+   It needs a passkey session (403 `{error: "access_denied"}` for a WhatsApp or
+   older one), claims a pending code nobody claimed yet, or this account already
+   did, and answers `{user_code, account: {name}, client_id, scope, client_name?,
+   resource?, resource_names?}`. `account` is the account that claimed the code, by
+   its display name only (`name` is a string or null; never an ID or an email): the
+   browser's session may have changed in another tab since the page loaded.
+   `client_name` and `resource_names` are the service's reviewed names for the client
+   and its resources.
+3. The page shows who claimed the code, from the claim's `account` (`Signed in as
+   <name>`, or `Signed in with Automagik ID` while the account has only its
+   placeholder name), never the account the page loaded with, the code, what
+   the client asks for (the scopes as on the consent page, and `Use <resource name>`
+   for each resource), **Allow** and **Cancel**.
+4. **Allow** calls `POST /api/id/device/approve`, **Cancel**
+   `POST /api/id/device/deny`, on a code this account claimed. Success is
+   `{success: true}`. Approval needs a live passkey session (403
+   `{error: "access_denied"}` otherwise); cancelling, any live session of the
+   account. Approval records the approving session on the code. When the client
+   redeems it, the provider reads that session from the code it consumed, and the
+   tokens carry `amr: ["webauthn"]` and the `https://id.automagik.si/sign_in_method`
+   claim `"passkey"` only while that passkey session of the account still exists. Ending
+   that session before the client redeems the code, or a staff recovery of the
+   account, deletes the code. After **Allow** the page says *You’re signed in to
+   <client> — you can close this tab and return to your terminal.*
+
+Required states: loading, signing in first, code entry, code too short, wrong
+code, request ready, allow/cancel pending, allowed, cancelled, expired code, code
+already answered, code of another account, rate limit and network error.
+
+## Signed in
+
+A native app that finished a loopback sign-in (RFC 8252, `http://127.0.0.1:<port>/callback`)
+can send the browser to `/signed-in?app=<client_id>`. The page calls
+`GET /api/id/app?client_id=<client_id>` only when `app` is lower-case letters, digits
+and hyphens. The answer is `{client_id, client_name}` for a reviewed native client in
+`clients.json`, and 404 for anything else. The page names the app only from that
+answer and never shows the address's own text. It also calls
+`GET /api/auth/get-session` to show `Signed in as <name>` when the account has a name
+of its own, and says *You can close this tab and return to your terminal.*
