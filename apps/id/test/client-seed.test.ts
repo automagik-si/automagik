@@ -16,6 +16,7 @@ const adminCallback = 'https://admin.example.com/admin/oidc/callback';
 test('seed environment parses reviewed client keys, callbacks, auth methods, digests and enable flags', () => {
   expect(clientEnvKey('automagik-cloud')).toBe('AUTOMAGIK_CLOUD');
   expect(clientEnvKey('llm-gateway')).toBe('LLM_GATEWAY');
+  expect(clientEnvKey('realism-bench')).toBe('REALISM_BENCH');
   const directory = mkdtempSync(join(tmpdir(), 'id-secrets-'));
   try {
     const cloudFile = join(directory, 'cloud');
@@ -80,6 +81,49 @@ test.each([
   }, () => otherHash);
   expect(() => clientSeedSQL(cloudHash, overrides))
     .toThrow('Enabling llm-gateway requires callbacks and a secret hash');
+});
+
+test('realism-bench seed uses the owner secret file and keeps the reviewed scopes and grants', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'id-realism-bench-'));
+  try {
+    const file = join(directory, 'secret');
+    const secret = randomBytes(32).toString('base64url');
+    writeFileSync(file, secret, { mode: 0o600 });
+    const { overrides } = parseClientSeedEnv({
+      ID_CLIENT_REDIRECT_URIS_REALISM_BENCH: callback,
+      ID_CLIENT_SECRET_FILE_REALISM_BENCH: file,
+      ID_CLIENT_ENABLED_REALISM_BENCH: 'true',
+    }, readOwnerSecretFile);
+    const sql = clientSeedSQL(cloudHash, overrides);
+    expect(sql).toContain(
+      'INSERT INTO "oauthClient" ("id", "clientId", "name", "applicationType", "tokenEndpointAuthMethod", ' +
+      '"redirectUris", "scopes", "grantTypes", "skipConsent", "disabled", "clientSecret", ' +
+      '"requirePKCE", "enableEndSession", "responseTypes") ' +
+      `VALUES ('seed:realism-bench', 'realism-bench', 'Realism Bench', 'web', 'client_secret_basic', ` +
+      `'["${callback}"]', '["openid"]', '["authorization_code"]', 0, 0, '${hash(secret)}', 1, 1, '["code"]')`,
+    );
+    expect(sql).not.toContain(secret);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('seed SQL leaves unconfigured realism-bench disabled and requires consent', () => {
+  expect(clientSeedSQL(cloudHash)).toContain(
+    `VALUES ('seed:realism-bench', 'realism-bench', 'Realism Bench', 'web', 'client_secret_basic', ` +
+    `'[]', '["openid"]', '["authorization_code"]', 0, 1, NULL, 1, 1, '["code"]')`,
+  );
+});
+
+test.each([
+  { ID_CLIENT_REDIRECT_URIS_REALISM_BENCH: callback },
+  { ID_CLIENT_SECRET_FILE_REALISM_BENCH: 'secret-file' },
+])('seed SQL refuses to enable realism-bench with only %j', env => {
+  const { overrides } = parseClientSeedEnv({
+    ...env, ID_CLIENT_ENABLED_REALISM_BENCH: 'true',
+  }, () => otherHash);
+  expect(() => clientSeedSQL(cloudHash, overrides))
+    .toThrow('Enabling realism-bench requires callbacks and a secret hash');
 });
 
 test.each([

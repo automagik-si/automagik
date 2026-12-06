@@ -70,3 +70,27 @@ index a9603d726329da6f15126f43db3eb5d6806224e5..5a48cf5861b48f5a60de22fc631cbdf8
  	const responseBody = {
  		...customFields,
  		...params.tokenResponse ?? {},
+diff --git a/dist/utils-DyQhsMkr.mjs b/dist/utils-DyQhsMkr.mjs
+--- a/dist/utils-DyQhsMkr.mjs
++++ b/dist/utils-DyQhsMkr.mjs
+@@ -624,15 +624,16 @@
+ * Whether a client is allowed to use a given grant type.
+ *
+ * A client's registered `grantTypes` defaults to the documented default
+-* `["authorization_code"]` when unset (see client registration). Refresh tokens
+-* are only ever issued through the authorization_code flow, so a client allowed
+-* to use `authorization_code` is implicitly allowed to use `refresh_token`.
++* `["authorization_code"]` when unset (see client registration). An authorization
++* code client can use the implicit refresh grant only if its allowed scopes
++* permit offline access.
+ *
+ * @internal
+ */
+ function clientAllowsGrant(client, grantType) {
+ 	const allowedGrants = client.grantTypes && client.grantTypes.length > 0 ? client.grantTypes : ["authorization_code"];
+-	if (grantType === "refresh_token" && allowedGrants.includes("authorization_code")) return true;
++	if (grantType === "refresh_token" && allowedGrants.includes("authorization_code") &&
++		(!client.scopes || client.scopes.includes("offline_access"))) return true;
+ 	return allowedGrants.includes(grantType);
+ }
+ /**
