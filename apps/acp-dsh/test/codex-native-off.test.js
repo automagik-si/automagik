@@ -1196,7 +1196,7 @@ test('K6 nativeKeptRoute (the service nativeModelKept): the kept list, `default`
 // ---------------------------------------------------------------------------------------------
 const FAKE_CLI = join(import.meta.dirname, 'fixtures', 'fake-codex-cli.mjs')
 
-function applied(t, { isolated, platform, profileCheck = () => true, sandbox, connector, signedIn = false }) {
+function applied(t, { isolated, platform, profileCheck = () => true, sandbox, cliHandler, signedIn = false }) {
   const root = mkdtempSync(join(tmpdir(), 'codex-native-apply-'))
   const disposers = []
   const logs = []
@@ -1216,13 +1216,18 @@ function applied(t, { isolated, platform, profileCheck = () => true, sandbox, co
     rmSync(root, { recursive: true, force: true })
   })
   const home = join(root, 'acp', 'adapters')
-  const cli = sandbox === undefined ? process.execPath : join(root, 'fake-codex')
-  if (sandbox !== undefined) writeFileSync(cli, `#!/bin/sh\n${sandbox}\n`, { mode: 0o700 })
-  const bin = connector?.(root) ?? FAKE_CLI
-  const store = { binOf: () => ({ path: bin, version: 'test' }), busy: () => false, update: async () => {}, dispose() {}, ...(isolated ? { home } : {}) }
+  const handler = cliHandler?.(root) ?? FAKE_CLI
+  const cli = join(root, process.platform === 'win32' ? 'fake-codex.cmd' : 'fake-codex')
+  if (process.platform === 'win32') {
+    writeFileSync(cli, `@echo off\r\n"${process.execPath}" "${handler}" %*\r\n`)
+  } else {
+    const q = value => `'${value.replaceAll("'", "'\\''")}'`
+    const sandboxBranch = sandbox === undefined ? '' : `if [ "$1" = sandbox ]; then\n${sandbox}\nexit $?\nfi\n`
+    writeFileSync(cli, `#!/bin/sh\n${sandboxBranch}exec ${q(process.execPath)} ${q(handler)} "$@"\n`, { mode: 0o700 })
+  }
+  const store = { binOf: () => undefined, busy: () => false, update: async () => {}, dispose() {}, ...(isolated ? { home } : {}) }
   apply(ctx, { claude: true, codex: true, dshTools: false }, {
     store,
-    legacyAdapters: true,
     cliHome: isolated ? join(root, 'homes') : undefined,
     consentFile: join(root, 'consent.json'),
     find: name => name === 'codex' ? cli : name === 'claude' ? process.execPath : undefined,
@@ -1231,7 +1236,9 @@ function applied(t, { isolated, platform, profileCheck = () => true, sandbox, co
     profileCheck,
     ...(platform === undefined ? {} : { platform }),
   })
-  return { root, home, logs, adapter, service: services.acpAgents, codex: adapter.agents.get('acp-codex') }
+  const codex = adapter.agents.get('acp-codex')
+  if (codex?.catalog) codex.catalog.refresh = async () => {}
+  return { root, home, logs, adapter, service: services.acpAgents, codex }
 }
 
 test('BD-4 apply(): nativeModelKept and endNative are wired; the OFF spawn refuses without chat profiles and checks in the ACP folder with the kept list', async t => {
@@ -1316,7 +1323,7 @@ test('Windows OFF turn: DSH\'s tools on the legacy read-only mode; missing, refu
   const through = (platform, isolated = true) => {
     const host = applied(t, { isolated, platform })
     return async (context, launch) => {
-      const { command, args, env, ...checked } = await host.codex.spawn(context)
+      const { command, args, env, driver: _driver, ...checked } = await host.codex.spawn(context)
       return { ...launch, env: { ...launch.env, CODEX_CONFIG: env.CODEX_CONFIG }, ...checked }
     }
   }
@@ -1384,7 +1391,7 @@ test('server image marker selects the container route only on Linux outside Desk
 test('server draw and edit use checked read-only when bubblewrap cannot start', { skip: process.platform === 'win32' }, async t => {
   imageMarker(t)
   let trace
-  const host = applied(t, { isolated: true, platform: 'linux', sandbox: namespaceDenied, signedIn: true, connector(root) {
+  const host = applied(t, { isolated: true, platform: 'linux', sandbox: namespaceDenied, signedIn: true, cliHandler(root) {
     trace = join(root, 'image.ndjson')
     const file = join(root, 'image-fixture.mjs')
     const fake = new URL('../dev/fake-image-agent.mjs', import.meta.url).href
@@ -1404,16 +1411,17 @@ test('server draw and edit use checked read-only when bubblewrap cannot start', 
 test('server memory, Customized Read and skill asides use the checked native-off launch', { skip: process.platform === 'win32' }, async t => {
   imageMarker(t)
   let trace
-  const host = applied(t, { isolated: true, platform: 'linux', sandbox: namespaceDenied, signedIn: true, connector(root) {
+  const host = applied(t, { isolated: true, platform: 'linux', sandbox: namespaceDenied, signedIn: true, cliHandler(root) {
     trace = join(root, 'aside.ndjson')
     const reply = join(root, 'reply.json')
     writeFileSync(reply, JSON.stringify({ canReadImages: true, chunks: ['Fixture answer'] }))
     const file = join(root, 'aside-fixture.mjs')
     const args = [trace, reply, '2.12.0', 'read-only', CHECKED[0], 'off', CODEX]
-    writeFileSync(file, `if (process.argv.includes('cli')) await import(${JSON.stringify(pathToFileURL(FAKE_CLI).href)})
-else {
+    writeFileSync(file, `if (process.argv.includes('app-server')) {
   process.argv.splice(2, 0, ...${JSON.stringify(args)})
   await import(${JSON.stringify(new URL('./fixtures/fake-aside-agent.mjs', import.meta.url).href)})
+} else {
+  await import(${JSON.stringify(pathToFileURL(FAKE_CLI).href)})
 }
 `)
     return file
@@ -1433,7 +1441,7 @@ test('server chat applies Full only to Codex native Workspace and Auto tools', {
   imageMarker(t)
   const host = applied(t, { isolated: true, platform: 'linux', sandbox: namespaceDenied })
   const throughHost = async (context, wire) => {
-    const { command, args, env, ...checked } = await host.codex.spawn(context)
+    const { command, args, env, driver: _driver, ...checked } = await host.codex.spawn(context)
     return { ...wire, ...checked, env: { ...wire.env, CODEX_CONFIG: env.CODEX_CONFIG } }
   }
   const w = world(t, { identity: ON, offSpawn: throughHost, dshTools: false })
@@ -1486,7 +1494,7 @@ test('server native-off chat and Solver gate keep their read-only backstop, and 
       w.adapter.policyState = w.identityReaders.readState
       const spawn = w.codex.spawn
       w.codex.spawn = async context => {
-        const { command, args, env, ...checked } = await host.codex.spawn(context)
+        const { command, args, env, driver: _driver, ...checked } = await host.codex.spawn(context)
         const wire = await spawn({ ...context, nativeOff: false })
         return { ...wire, ...checked, env: { ...wire.env, CODEX_CONFIG: env.CODEX_CONFIG } }
       }

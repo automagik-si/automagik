@@ -17,8 +17,6 @@ import { UNAVAILABLE } from '../src/host/image.js'
 import { adaptersHome } from '../src/host/install.js'
 import { MODEL_ACCESS_REQUIRED } from '../src/host/names.js'
 
-const CLAUDE = AGENTS['acp-claude']
-const CODEX = AGENTS['acp-codex']
 // The vendors with an account to confirm: a native-ACP agent has none.
 const IDS = Object.keys(AGENTS).filter(id => !isNative(AGENTS[id]))
 const WORK = { kind: 'account', id: 'claude\norg-work\nana@work.example', facets: { kind: 'account', email: 'ana@work.example', org: 'org-work' }, email: 'ana@work.example', org: 'Acme', plan: 'team' }
@@ -261,14 +259,16 @@ function harness(t, { clis = { claude: '/bin/claude', codex: '/bin/codex' }, sig
   t.after(() => ctx.emit('stop'))
   return { ctx, service: services[SERVICE], emitted, logs, probes, reads, file, signedIn, accounts, bins, registered, spawned }
 }
-const ready = () => ({ [CLAUDE.legacyAdapter]: { path: '/adapters/claude', version: '1' }, [CODEX.legacyAdapter]: { path: '/adapters/codex', version: '1' } })
-const lateBins = (h) => { Object.assign(h.bins, ready()) }
+const carriedFile = (t) => {
+  const file = scratch(t)
+  new ConsentStore({ file, ids: IDS, earlier: () => true }).settle()
+  return file
+}
 const settle = async () => { for (let turn = 0; turn < 6; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const loginReady = h => h.emitted.filter(([name]) => name === 'acp-dsh/login-ready').map(([, value]) => value)
 
 test('a signed-in terminal on a new install: the row says consent is needed, and never who', async (t) => {
   const h = harness(t, { signedIn: { claude: true, codex: true }, accounts: { claude: WORK, codex: CODEX_WORK } })
-  lateBins(h)
   const row = await h.service.inspect('acp-claude')
   assert.equal(row.signedIn, true)
   assert.equal(row.consent, 'needed')
@@ -286,7 +286,6 @@ test('a signed-in terminal on a new install: the row says consent is needed, and
 
 test('a turn on an unconfirmed account is refused before any process starts, as MODEL_ACCESS_REQUIRED', async (t) => {
   const h = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK } })
-  lateBins(h)
   const adapter = h.registered.adapter
   // No probe ran yet: the first turn asks the CLI before it answers.
   const events = []
@@ -310,7 +309,6 @@ test('a turn on an unconfirmed account is refused before any process starts, as 
 
 test('"Use this account": the word is recorded for the account shown, and the agent is announced ready', async (t) => {
   const h = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK } })
-  lateBins(h)
   const shown = await h.service.account('acp-claude', { fresh: true })
   assert.equal(shown.consent, 'needed')
   assert.deepEqual(loginReady(h), [])
@@ -332,7 +330,6 @@ test('"Use this account": the word is recorded for the account shown, and the ag
 
 test('an account the CLI does not show can still be confirmed, and is bound to the first one read', async (t) => {
   const h = harness(t, { signedIn: { codex: true }, accounts: {} })
-  lateBins(h)
   const shown = await h.service.account('acp-codex')
   assert.deepEqual(shown, { id: 'acp-codex', signedIn: true, consent: 'needed', ref: 'unknown' })
   await h.service.accountConfirm('acp-codex', { ref: 'unknown' })
@@ -344,8 +341,8 @@ test('an account the CLI does not show can still be confirmed, and is bound to t
 })
 
 test('upgrade: a vendor already signed in keeps working, through a failed account read too', async (t) => {
-  // An earlier version installed the connectors: they are there before this one first starts.
-  const h = harness(t, { signedIn: { claude: true, codex: true }, accounts: { claude: new Error('the CLI did not answer') }, bins: ready() })
+  // An earlier version recorded carried vendors in accounts.json before this one started.
+  const h = harness(t, { signedIn: { claude: true, codex: true }, accounts: { claude: new Error('the CLI did not answer') }, file: carriedFile(t) })
   const adapter = h.registered.adapter
   assert.equal(await adapter.access('acp-claude'), undefined)
   assert.equal((await h.service.inspect('acp-claude')).consent, 'carried')
@@ -375,14 +372,13 @@ test('upgrade: a vendor already signed in keeps working, through a failed accoun
   assert.equal((await h.service.account('acp-claude', { fresh: true })).notice, undefined)
   assert.equal((await h.service.account('acp-claude')).account.email, 'ana@work.example')
   // A restart of the upgraded install reads the same record.
-  const again = harness(t, { signedIn: { claude: true, codex: true }, accounts: { claude: WORK }, bins: ready(), file: h.file })
+  const again = harness(t, { signedIn: { claude: true, codex: true }, accounts: { claude: WORK }, file: h.file })
   assert.equal((await again.service.inspect('acp-claude')).consent, 'carried')
   assert.equal((await again.service.account('acp-claude')).notice, undefined)
 })
 
 test('images honour the consent: no image on an unconfirmed Codex account, and one after the word', async (t) => {
   const h = harness(t, { signedIn: { codex: true }, accounts: { codex: CODEX_WORK }, config: { claude: false, codex: true } })
-  lateBins(h)
   assert.deepEqual(await h.service.imageAccess(), { ready: false, signedIn: true, reason: 'account' })
   await assert.rejects(h.service.generateImage({ prompt: 'a fox' }), error => error.code === UNAVAILABLE && /have not confirmed its account/.test(error.message) && !error.message.includes('ana@work.example'))
   await h.service.accountConfirm('acp-codex')
@@ -415,7 +411,6 @@ function loginFakes() {
 test('loginStart on a CLI already signed in gives no consent and announces nothing', async (t) => {
   const fakes = loginFakes()
   const h = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK }, extra: fakes.extra })
-  lateBins(h)
   const started = h.service.loginStart('acp-claude', { label: 'a-bot' })
   await settle()
   // The existing shortcut still ends the attempt ready, with no sign-in process.
@@ -429,7 +424,6 @@ test('loginStart on a CLI already signed in gives no consent and announces nothi
 test('a sign-in the person makes in the app is their word for that account', async (t) => {
   const fakes = loginFakes()
   const h = harness(t, { signedIn: { codex: false }, accounts: {}, config: { claude: false, codex: true }, extra: fakes.extra })
-  lateBins(h)
   assert.equal((await h.service.inspect('acp-codex')).signedIn, false)
   const started = h.service.loginStart('acp-codex', { label: 'a-bot' })
   await settle()
@@ -452,7 +446,6 @@ test('a sign-in the person makes in the app is their word for that account', asy
 
 test('without a record file nothing is asked and no account is read: the service is as before', async (t) => {
   const h = harness(t, { signedIn: { claude: true, codex: true }, accounts: { claude: WORK }, file: null })
-  lateBins(h)
   const row = await h.service.inspect('acp-claude')
   assert.equal(row.signedIn, true)
   assert.equal(Object.hasOwn(row, 'consent'), false)
@@ -465,7 +458,7 @@ test('without a record file nothing is asked and no account is read: the service
 
 test('upgrade: a first check that says "signed out" keeps the Bot working once the CLI reads signed in', async (t) => {
   // Codex cannot load its config when the app starts: `login status` exits as signed out.
-  const h = harness(t, { signedIn: { claude: true, codex: false }, accounts: { claude: WORK, codex: CODEX_WORK }, bins: ready() })
+  const h = harness(t, { signedIn: { claude: true, codex: false }, accounts: { claude: WORK, codex: CODEX_WORK }, file: carriedFile(t) })
   const first = await h.service.inspect('acp-codex')
   assert.equal(first.signedIn, false)
   assert.equal(Object.hasOwn(first, 'consent'), false)
@@ -477,9 +470,9 @@ test('upgrade: a first check that says "signed out" keeps the Bot working once t
   assert.deepEqual(await h.service.imageAccess(), { ready: true, signedIn: true })
   assert.equal((await h.service.account('acp-codex')).notice, true)
   // And across a restart in between.
-  const down = harness(t, { signedIn: { claude: false }, accounts: { claude: WORK }, bins: ready() })
+  const down = harness(t, { signedIn: { claude: false }, accounts: { claude: WORK }, file: carriedFile(t) })
   assert.equal((await down.service.inspect('acp-claude')).signedIn, false)
-  const up = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK }, bins: ready(), file: down.file })
+  const up = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK }, file: down.file })
   assert.equal((await up.service.inspect('acp-claude')).consent, 'carried')
   assert.equal(await up.registered.adapter.access('acp-claude'), undefined)
 })
@@ -495,7 +488,6 @@ test('each installation keeps its account record inside its isolated CLI root', 
   })
   // No `consentFile`: the default, as the app runs it.
   const h = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK }, file: null, home: adaptersHome() })
-  lateBins(h)
   assert.equal((await h.service.inspect('acp-claude')).consent, 'needed')
   assert.match(await h.registered.adapter.access('acp-claude'), /Confirm the account of Claude Code/)
   const file = join(root, 'acp', 'cli-homes', CONSENT_FILE)
@@ -503,7 +495,6 @@ test('each installation keeps its account record inside its isolated CLI root', 
   assert.deepEqual(stored(file).vendors, {})
   // Another installation gets its own record; it cannot inherit the first one's consent.
   const other = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK }, file: null, home: join(root, 'elsewhere', 'adapters') })
-  lateBins(other)
   assert.equal((await other.service.inspect('acp-claude')).consent, 'needed')
   assert.equal(existsSync(join(root, 'elsewhere', CONSENT_FILE)), false)
   assert.deepEqual(stored(join(root, 'elsewhere', 'cli-homes', CONSENT_FILE)).vendors, {})
@@ -533,7 +524,6 @@ test('native drivers install no npm connector and keep first-run consent uncarri
 test('a consented agent never waits on the account read, and another account stops the next turn', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
   const h = harness(t, { signedIn: { codex: true }, accounts: { codex: CODEX_WORK }, config: { claude: false, codex: true } })
-  lateBins(h)
   const adapter = h.registered.adapter
   // The first read of a process is waited for: no turn opens on an account nobody has read.
   assert.match(await adapter.access('acp-codex'), /Confirm the account of Codex/)
@@ -605,7 +595,6 @@ for (const phase of ['launch preparation', 'the first prompt gate']) {
       signedIn: { codex: true }, accounts: { codex: CODEX_WORK },
       config: { claude: false, codex: true, dshTools: true },
     })
-    lateBins(h)
     const adapter = h.registered.adapter
     const agent = h.ctx.agents.get()
     h.ctx.agents.get = () => agent
@@ -700,7 +689,6 @@ async function reforkAccountFixture(t) {
     signedIn: { codex: true }, accounts: { codex: CODEX_WORK },
     config: { claude: false, codex: true, dshTools: true },
   })
-  lateBins(h)
   const adapter = h.registered.adapter
   const session = Session.create(id)
   const originalAgent = { ...h.ctx.agents.get(), id, session }

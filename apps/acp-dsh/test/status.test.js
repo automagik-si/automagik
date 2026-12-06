@@ -17,7 +17,7 @@ const live = (value) => {
   return { get: () => current, set: (next) => { current = next } }
 }
 
-function harness({ clis = {}, signedIn = {}, bins = {}, busy = {}, errors = {}, failures = {}, legacyAdapters = false } = {}) {
+function harness({ clis = {}, signedIn = {}, bins = {}, busy = {}, errors = {}, failures = {} } = {}) {
   const log = []
   const logs = []
   const emitted = []
@@ -65,7 +65,6 @@ function harness({ clis = {}, signedIn = {}, bins = {}, busy = {}, errors = {}, 
   const probes = []
   const deps = {
     store,
-    legacyAdapters,
     find: name => clis[name],
     signedIn: async (spec, cli) => { probes.push([spec.key, cli]); return signedIn[spec.key] },
   }
@@ -468,48 +467,19 @@ test('a sign-in through the service records the confirmed CLI, refreshes inspect
 test('native driver status stays clean even when legacy store rollback state exists', async () => {
   const h = harness({ clis: { claude: '/bin/claude', codex: '/bin/codex' } })
   const states = {
-    [CLAUDE.legacyAdapter]: { version: '0.9.1', proven: true, previous: '0.9.0', rolledBack: { from: '0.9.2', to: '0.9.1', at: 5, reason: 'it exited (1) before it answered initialize' } },
-    [CODEX.legacyAdapter]: { version: '2.0.0', proven: true },
+    '@agentclientprotocol/claude-agent-acp': { version: '0.9.1', proven: true, previous: '0.9.0', rolledBack: { from: '0.9.2', to: '0.9.1', at: 5, reason: 'it exited (1) before it answered initialize' } },
+    '@agentclientprotocol/codex-acp': { version: '2.0.0', proven: true },
   }
   h.deps.store.stateOf = pkg => states[pkg]
   apply(h.ctx, { claude: live(true), codex: live(true) }, h.deps)
   const status = await h.services[SERVICE].status()
   assert.deepEqual(byId(status, 'acp-claude').connector, { state: 'ready', direct: true, driver: 'claude-native' })
   assert.deepEqual(byId(status, 'acp-codex').connector, { state: 'ready', direct: true, driver: 'codex-native' })
-})
-
-test('legacy connector states and rollback status work when legacyAdapters is explicitly enabled', async () => {
-  const h = harness({ clis: { claude: '/bin/claude', codex: '/bin/codex' }, legacyAdapters: true })
-  h.busy[CLAUDE.legacyAdapter] = true
-  h.errors[CODEX.legacyAdapter] = 'npm answered 503'
-  apply(h.ctx, { claude: live(true), codex: live(true) }, h.deps)
-  const service = h.services[SERVICE]
-  let status = await service.status()
-  assert.deepEqual(byId(status, 'acp-claude').connector, { state: 'installing' })
-  assert.deepEqual(byId(status, 'acp-codex').connector, { state: 'failed', error: 'npm answered 503' })
-
-  h.busy[CLAUDE.legacyAdapter] = false
-  h.bins[CLAUDE.legacyAdapter] = { path: '/x/dist/index.js', version: '0.9.1' }
-  h.bins[CODEX.legacyAdapter] = { path: '/y/dist/index.js', version: '2.0.0' }
-  const states = {
-    [CLAUDE.legacyAdapter]: { version: '0.9.1', proven: true, previous: '0.9.0', rolledBack: { from: '0.9.2', to: '0.9.1', at: 5, reason: 'it exited (1) before it answered initialize' } },
-    [CODEX.legacyAdapter]: { version: '2.0.0', proven: true },
-  }
-  h.deps.store.stateOf = pkg => states[pkg]
-  status = await service.status()
-  assert.deepEqual(byId(status, 'acp-claude').connector, {
-    state: 'ready',
-    version: '0.9.1',
-    previous: '0.9.0',
-    rolledBack: { from: '0.9.2', to: '0.9.1', at: 5, reason: 'it exited (1) before it answered initialize' },
-  })
-  assert.deepEqual(byId(status, 'acp-codex').connector, { state: 'ready', version: '2.0.0' })
   h.ctx.emit('stop')
 })
 
 test('catalog changes publish only for the current catalog while the plugin is alive', async t => {
-  const h = harness({ clis: { codex: '/fake/codex' },
-    bins: { [CODEX.adapter]: { path: '/fake/adapter', version: '1' } } })
+  const h = harness({ clis: { codex: '/fake/codex' } })
   apply(h.ctx, { claude: false, codex: true }, h.deps)
   t.after(() => h.ctx.emit('stop'))
   const old = h.registered.adapter.agents.get('acp-codex').catalog

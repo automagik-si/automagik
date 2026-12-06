@@ -15,7 +15,7 @@
 import { sessionFileConfig } from './src/host/session-files.js'
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { delimiter, dirname, join, posix, sep } from 'node:path'
+import { delimiter, dirname, join, sep } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import z from '@deepseek-ai/schemastery'
@@ -37,7 +37,6 @@ import { NATIVE_OFF_UNAVAILABLE, nativeOffLaunch } from './src/host/codex-native
 import { CONSENT_FILE, ConsentStore } from './src/host/consent.js'
 import { adaptersHome, AdapterStore, CHECK_TICK_MS, homeRelativeText, redactInstallerOutput } from './src/host/install.js'
 import { installationCliHome, installationIdentity } from './src/host/installation.js'
-import { handshake } from './src/host/handshake.js'
 import { createIdentityReaders, IDENTITY_PROVIDERS } from './src/host/identity.js'
 import { drawImage, imageRefusal, imageSupport, MAX_IMAGE_BYTES, SIGNED_OUT, UNAVAILABLE, unsupported } from './src/host/image.js'
 import { sweepImageLeftovers } from './src/host/image-leftovers.js'
@@ -138,10 +137,6 @@ export const INSPECT_TTL_MS = 3000
 export const SIGNED_IN_TTL_MS = 5 * 60 * 1000
 // What a status row's `signInCheck` can say: why a sign-in check that ran could not tell.
 const SIGN_IN_CHECKS = new Set(['timeout', 'unreadable'])
-// A connector that is missing because npm could not be reached is tried again after each of
-// these, then left to the timer that checks every few hours (#970): a laptop that started
-// before its network was up does not wait for that timer.
-export const CHECK_RETRY_MS = Object.freeze([1, 5, 15, 60].map(minutes => minutes * 60 * 1000))
 
 // A live field is a reference ({ get() }) in the running fiber; a plain value elsewhere (tests).
 export const flagOf = value => (typeof value?.get === 'function' ? value.get() : value)
@@ -180,7 +175,6 @@ function defaultCliHome(ctx, storeHome, identity) {
  *   `codex-native-off`, outside every Codex home), for tests.
  *   loginSpawn, loginTimers: tests only, a fake CLI process and clock for sign-in attempts.
  *   loginRecord: tests only, ownership records with a fake sign-in process.
- *   checkTimers: tests only, the clock of the retries after a connector check that failed.
  *   imageSetup: tests only, the image run's lockdown check (image.js imageSetup).
  *   account: reads which account a signed-in CLI is on (account.js); consentFile: where the
  *   person's word for each account is kept (consent.js), in the isolated CLI root by default.
@@ -204,9 +198,8 @@ export function apply(ctx, config = {}, {
   loginSpawn, loginTimers, loginRecord, loginProbe, imageSetup, account = accountOf, evidenceOf = accountEvidenceOf,
   installation = process.env.DSH_HOME,
   cliHome: override, consentFile: accountFile,
-  logoutRun = execFile, checkTimers = globalThis, profileCheck = canRunProfile, gateProbeRun, agySkillsVersions,
+  logoutRun = execFile, profileCheck = canRunProfile, gateProbeRun, agySkillsVersions,
   platform = process.platform,
-  legacyAdapters = false,
   nativeSignInMs = 600_000, nativeLogoutMs = 30_000, nativeSignInLinkMs = 15_000,
   nativeSignInWindowMs = 240_000, nativeSignInCheckMs = 60_000,
 } = {}) {
@@ -403,8 +396,6 @@ export function apply(ctx, config = {}, {
     // The vendors whose account the app can read and ask about. A native agent has no account
     // read and is off by default: its switch is the person's word (Config, above).
     ids: Object.keys(AGENTS).filter(id => !isNative(AGENTS[id])),
-    earlier: id => homes === undefined && !isNative(AGENTS[id])
-      && store.binOf(AGENTS[id].legacyAdapter ?? AGENTS[id].adapter, AGENTS[id].bin) !== undefined,
     log: message => warn(ctx, message),
   })
   const consentIds = Object.keys(AGENTS).filter(id => !isNative(AGENTS[id]))
@@ -494,123 +485,8 @@ export function apply(ctx, config = {}, {
       registration.replace?.(routes)
     }
   }
-  const adapterOf = spec => (legacyAdapters === true ? (spec?.adapter ?? spec?.legacyAdapter) : spec?.adapter)
-  const usesLegacyAdapter = spec => !isNative(spec) && (!hasNativeDriver(spec) || legacyAdapters === true) && adapterOf(spec) !== undefined
-  const legacyBinOf = spec => (usesLegacyAdapter(spec) ? store?.binOf?.(adapterOf(spec), spec.bin) : undefined)
-  // A new connector release is started once before it replaces the one in use (install.js): it
-  // is spawned as a Session would spawn it and asked `initialize`, nothing more. Without the
-  // agent's CLI nothing could run it either way, so there is nothing to check.
-  if (store instanceof AdapterStore && store.check === undefined) {
-    store.check = async (pkg, staged) => {
-      const [id, spec] = Object.entries(AGENTS).find(([, entry]) => adapterOf(entry) === pkg) ?? []
-      const cli = id === undefined ? undefined : clis.get(id)
-      if (cli === undefined) return
-      const node = nodeCommand()
-      await handshake({ command: node.command, args: [staged.path], env: {
-        ...cliEnvironment(spec, cliDetails.get(id)), ...node.env, ...spec.env(cli),
-      } }, { signal: store.quit?.signal })
-    }
-  }
-  // The connectors that wait for the account record (see `install`): connector package -> what
-  // the status and a turn say meanwhile. Without it the wait showed as "installing" for good.
-  const recordWaits = new Map()
-  const accountRecordWait = () => {
-    consents?.settle()
-    if (consents !== undefined && !consents.saved) {
-      return `the account record could not be saved (${consents.saveError ?? 'error'})`
-    }
-  }
-  const connectorStartMessage = (spec, failed) => {
-    const adapter = `its ACP adapter (${adapterOf(spec)})`
-    return failed ? `${adapter}: the last install failed: ${failed}` : `${adapter} is still being installed; send this again in a minute`
-  }
-
-  const install = (spec, { repair = false } = {}) => {
-    // Native-ACP agents and integrated native CLI drivers have no npm connector package to install.
-    if (!usesLegacyAdapter(spec)) return Promise.resolve()
-    const pkg = adapterOf(spec)
-    // The first-run account record is on disk before this version installs a connector, so a
-    // connector found with no record always means an earlier version (consent.js).
-    const wait = accountRecordWait()
-    const before = store.binOf(pkg, spec.bin)?.path
-    // A record that could not be written: a connector installed now would look, at the next
-    // start, like one an earlier version left, and its vendor would be carried unasked. The
-    // connector waits for the record (every later install tries the write again). One already
-    // installed says nothing new, so its updates go on.
-    if (wait !== undefined && before === undefined) {
-      if (!disposed) warn(ctx, `${pkg} not installed yet: the account record could not be saved`)
-      // Said as a failed install, so the settings page shows why and offers Retry, which comes
-      // back here and tries the record again. Only the write error's code, never a path.
-      recordWaits.set(pkg, { message: wait })
-      // Nothing can be installed until the record is saved: no retry waits meanwhile.
-      forgetCheckRetry(spec)
-      return Promise.resolve()
-    }
-    recordWaits.delete(pkg)
-    const job = repair && typeof store.repair === 'function'
-      ? store.repair(pkg, spec.bin)
-      : store.update(pkg, spec.bin, ...(repair ? [{ force: true }] : []))
-    return job.then(
-      // A connector that landed (or moved up) is announced, so the picker lists its model now.
-      () => {
-        forgetCheckRetry(spec)
-        // A reinstalled connector has not failed a start yet.
-        if (repair) startFailed.delete(pkg)
-        if (store.binOf(pkg, spec.bin)?.path !== before && agents.has(idOf(spec))) publish()
-      },
-      // The store's short message is already redacted and home-relative; the raw installer
-      // error is not, so it never reaches the host log.
-      () => {
-        if (disposed) return
-        warn(ctx, `${pkg} not installed: ${store.lastError?.(pkg) ?? 'the install failed'}`)
-        retryCheckSoon(spec)
-      },
-    )
-  }
-  // A connector that is not here because npm could not be reached (#970): the install is tried
-  // again by itself after CHECK_RETRY_MS[0], [1], ... One timer per connector, and only for
-  // that failure on a missing connector: an install that failed for another reason would only
-  // fail again, and a connector that is here goes on while the next check waits for its timer.
-  // One failed check is one step, however many callers waited on it (a turn, the person's
-  // Retry and the timer share the store's one install). Once every step is used the entry
-  // stays, so nothing starts the steps over until an install lands or fails another way.
-  const checkRetries = new Map()
-  const forgetCheckRetry = (spec) => {
-    const pkg = adapterOf(spec)
-    const entry = pkg === undefined ? undefined : checkRetries.get(pkg)
-    if (entry === undefined) return
-    checkTimers.clearTimeout(entry.timer)
-    checkRetries.delete(pkg)
-  }
-  // Whether a retry may install now: the plugin runs, the agent is on with its CLI found, and
-  // its connector is still missing. Read when a failure arrives and again when the timer fires.
-  const wantsConnector = spec => usesLegacyAdapter(spec) && !disposed && enabled(spec) && agents.has(idOf(spec)) && clis.get(idOf(spec)) !== undefined && store.binOf(adapterOf(spec), spec.bin) === undefined
-  const retryCheckSoon = (spec) => {
-    const pkg = adapterOf(spec)
-    if (pkg === undefined || store.lastFailure?.(pkg)?.unreachable === undefined || !wantsConnector(spec)) return forgetCheckRetry(spec)
-    const entry = checkRetries.get(pkg) ?? { tries: 0, timer: undefined }
-    checkRetries.set(pkg, entry)
-    // One already waiting (another caller of the same failed install set it, or this failure
-    // came from a turn or the person's Retry meanwhile), or every step used: the timer that
-    // checks every few hours goes on.
-    if (entry.timer !== undefined || entry.tries >= CHECK_RETRY_MS.length) return
-    const delay = CHECK_RETRY_MS[entry.tries]
-    entry.tries += 1
-    entry.timer = checkTimers.setTimeout(() => {
-      entry.timer = undefined
-      // The CLIs are looked for again first, as the regular check does: one removed since is
-      // no reason to install its connector.
-      if (!disposed) reconcile({ kick: false })
-      // Stopped, turned off, its CLI gone or installed meanwhile: nothing to do, and a later
-      // failure starts from the first step.
-      if (!wantsConnector(spec)) { if (!disposed) checkRetries.delete(pkg); return }
-      void install(spec)
-    }, delay)
-    entry.timer?.unref?.()
-  }
-  // How `spec` starts now (agents.js launchOf): the adapter installed at this moment, or the
-  // CLI itself for a native agent.
-  const launch = (spec, cli, id = idOf(spec)) => launchOf(spec, cli, { store, node: nodeCommand(), cliEnv: cliEnvironment(spec, cliDetails.get(id)), stamp: cliStamp, legacy: legacyAdapters === true })
+  // How `spec` starts now (agents.js launchOf): its integrated native driver or the CLI itself.
+  const launch = (spec, cli, id = idOf(spec)) => launchOf(spec, cli, { cliEnv: cliEnvironment(spec, cliDetails.get(id)), stamp: cliStamp })
   const agySkillsProof = agySkillsProofReader(agySkillsVersions)
   // The agy version the last Antigravity start answered in this host run (`initialize`'s
   // agentInfo), for the version native tools off was checked on (agy-off.js AGY_OFF_CHECKED). An
@@ -637,23 +513,6 @@ export function apply(ctx, config = {}, {
     agyOffLive.add(pid)
     child.once('exit', () => { agyOffLive.delete(pid) })
   }
-  // Auto-repairs started in this run, one per connector release: a reinstall that did not help
-  // is not started again by every failed turn (Retry still is). And the connectors whose last
-  // start failed: Retry reinstalls those, while a Retry pressed for a CLI error leaves a
-  // connector that works alone.
-  const repaired = new Set()
-  // connector package -> the short reason its last start failed, for the status (redacted).
-  const startFailed = new Map()
-  // The lines of Node's missing-module output that name where the missing file was wanted: the
-  // "Cannot find ..." line (ESM's "imported from <file>") and the first file of CJS's
-  // "Require stack". Stack frames of whatever printed it do not count.
-  const missingFrom = (evidence) => {
-    const lines = evidence.replace(/\\/g, '/').replace(/\/+/g, '/').split(/\r?\n/)
-    const at = lines.findIndex(line => /Cannot find (?:module|package)/.test(line))
-    if (at < 0) return []
-    const stack = lines.findIndex((line, index) => index > at && /^\s*Require stack:/.test(line))
-    return [lines[at], ...(stack < 0 || lines[stack + 1] === undefined ? [] : [lines[stack + 1]])]
-  }
   // The CLI's version, read once per binary (`--version` only); unknown until read, and an
   // unknown version qualifies nothing.
   const cliVersions = new Map()
@@ -670,11 +529,8 @@ export function apply(ctx, config = {}, {
     if (config.continuity !== 'qualified' || isNative(spec)) return undefined
     const automagik = process.env.AUTOMAGIK_HOME || join(homedir(), '.automagik')
     const cliVer = versionOfCli(cli) ?? cliDetails.get(id)?.version
-    const legacyBin = legacyBinOf(spec)
-    const adapterVer = legacyBin?.version ?? cliVer
-    const adapterName = legacyBin ? (spec.legacyAdapter ?? spec.adapter) : spec.driver
     return continuityFor(readQualification(qualificationPath(automagik)), {
-      setting: config.continuity, route: id, adapterName, adapterVersion: adapterVer, cliVersion: cliVer,
+      setting: config.continuity, route: id, adapterName: spec.driver, adapterVersion: cliVer, cliVersion: cliVer,
     })
   }
   const agentOf = (spec, cli, id = idOf(spec)) => ({
@@ -726,57 +582,10 @@ export function apply(ctx, config = {}, {
       spawn: () => { const { command, args, env, driver } = launch(spec, cli, id); return { command, args, env, ...(driver === undefined ? {} : { driver }) } },
     }),
     installed: () => launch(spec, cli, id).ready,
-    // The connector in use opened a session: it is the last-known-good. One that did not start
-    // goes back to the release before it, when that is still here (install.js). A native agent
-    // or native CLI driver has no connector in the store, so it has neither: a failed start is only reported.
-    ...(isNative(spec) || !usesLegacyAdapter(spec) ? {} : {
-      connectorStartFailure: () => {
-        const pkg = adapterOf(spec)
-        if (store.binOf(pkg, spec.bin) !== undefined) return
-        const failed = store.lastError?.(pkg) ?? accountRecordWait()
-        if (failed) return connectorStartMessage(spec, failed)
-      },
-      proven: () => { const pkg = adapterOf(spec); startFailed.delete(pkg); return store.markGood?.(pkg) },
-      repair: (error) => {
-        if (disposed) return false
-        const pkg = adapterOf(spec)
-        startFailed.set(pkg, homeRelativeText(redactInstallerOutput(String(error?.message ?? error ?? 'it did not start'))).split('\n')[0].slice(0, 300))
-        if (typeof error?.missingModule !== 'string') return false
-        const installed = store.binOf(pkg, spec.bin)
-        if (installed === undefined) return false
-        const normalized = posix.normalize(installed.path.replace(/\\/g, '/'))
-        const at = normalized.lastIndexOf('/node_modules/')
-        if (at < 0) return false
-        const folder = normalized.slice(0, at)
-        // A CLI elsewhere can lose a module too; only this connector's folder is evidence.
-        const names = line => {
-          const found = line.indexOf(folder)
-          return found >= 0 && (found === 0 || /[\s'"`(:]/.test(line[found - 1])) && /^(?:[/\s'"`)]|$)/.test(line.slice(found + folder.length))
-        }
-        const key = `${pkg}@${installed.version}`
-        if (!missingFrom(error.missingModule).some(names) || repaired.has(key)) return false
-        repaired.add(key)
-        void install(spec, { repair: true })
-        warn(ctx, `${pkg}: its connector looks damaged; reinstalling it`)
-        return true
-      },
-      rollback: (reason) => {
-        const pkg = adapterOf(spec)
-        const back = store.rollback?.(pkg, spec.bin, reason) !== undefined
-        if (back && !disposed) warn(ctx, `${pkg}: the newest release did not start; running the one before it`)
-        return back
-      },
-    }),
     spawn: (context) => {
       const { ready, command, args, env, version, key, driver } = launch(spec, cli, id)
       const withDriver = result => (driver === undefined ? result : { ...result, driver })
-      if (!ready) {
-        void install(spec)
-        const pkg = adapterOf(spec)
-        // Read after the try above: a record that still cannot be saved is this turn's reason.
-        const failed = store.lastError?.(pkg) ?? recordWaits.get(pkg)?.message
-        throw new Error(connectorStartMessage(spec, failed))
-      }
+      if (!ready) throw new Error(`${spec.defaultName} is not ready to start`)
       // Antigravity's switch (#1564): every start records the version agy answered; an OFF start
       // writes and checks its files in the home this child runs in, before any child exists.
       if (spec.nativeSwitch === 'args' && spec.key === 'antigravity') {
@@ -843,9 +652,8 @@ export function apply(ctx, config = {}, {
     },
   })
 
-  // The agents that should be offered now: setting on and CLI here. `kick` installs the
-  // connector of one that just became offered (at start, the first check waits a little).
-  const reconcile = ({ kick = true } = {}) => {
+  // The agents that should be offered now: setting on and CLI here.
+  const reconcile = () => {
     let changed = false
     const added = []
     const registry = activeSpecs()
@@ -886,7 +694,6 @@ export function apply(ctx, config = {}, {
       }
     }
     if (changed) publish()
-    if (kick) for (const spec of added) void install(spec)
     return added
   }
 
@@ -1028,7 +835,7 @@ export function apply(ctx, config = {}, {
   }
   const inspect = async (id) => {
     if (specFor(id) === undefined) return undefined
-    reconcile({ kick: false })
+    reconcile()
     const cli = clis.get(id)
     let entry = inspections.get(id)
     if (entry === undefined || entry.cli !== cli || (entry.at !== undefined && Date.now() - entry.at >= entry.ttl)) {
@@ -1081,30 +888,19 @@ export function apply(ctx, config = {}, {
     const cli = clis.get(id)
     const on = enabled(spec)
     const native = isNative(spec)
-    const direct = hasNativeDriver(spec) && !usesLegacyAdapter(spec)
+    const direct = hasNativeDriver(spec)
     const detail = cliDetails.get(id)
-    const pkg = adapterOf(spec)
-    // A native agent or native CLI driver has no connector to install: it is ready as soon as its CLI is found.
-    const bin = cli === undefined || native || direct ? undefined : (legacyBinOf(spec) ?? (pkg === undefined ? undefined : store.binOf(pkg, spec.bin)))
-    const busy = !native && !direct && pkg !== undefined && store.busy?.(pkg) === true
-    // The installer's own failure first; else a connector that waits for the account record.
-    const installFailure = native || direct || pkg === undefined ? undefined : store.lastFailure?.(pkg)
-    const failure = installFailure ?? (native || direct || pkg === undefined ? undefined : recordWaits.get(pkg))
-    const connectorState = native || direct || pkg === undefined ? undefined : store.stateOf?.(pkg)
     // Only a CLI Automagik installs itself has an install to report; any other is found or missing.
     const managed = cliStore !== undefined && cliIdOf(spec) !== undefined
     // A manual one (Antigravity) installs on the person's click only: missing until then.
     const manual = managed && spec.cliInstall?.manual === true
     const cliFailure = managed ? cliStore.lastFailure(cliIdOf(spec)) : undefined
     const cliBusy = managed && cliStore.busy(cliIdOf(spec)) === true
-    // A connector being reinstalled (Retry, or a start that showed it damaged) is installing:
-    // the settings page says so and follows it until it is back.
-    const repairing = busy && pkg !== undefined && store.repairing?.has?.(pkg) === true
+    // A native-ACP agent or integrated native CLI driver is ready as soon as its CLI is found.
     const connector = !on ? 'off'
       : cli === undefined ? 'no-cli'
-        : (bin !== undefined || native || direct) && !repairing ? 'ready'
-          : busy || failure === undefined ? 'installing'
-            : 'failed'
+        : native || direct ? 'ready'
+          : 'failed'
     // In the picker: DSH serves the route. Read from the registry, never the model list, which may
     // wait on a first read of the agent's models (catalog.js); a settings page must not.
     let listed = false
@@ -1137,23 +933,8 @@ export function apply(ctx, config = {}, {
         state: connector,
         ...(native ? { native: true } : {}),
         ...(direct ? { direct: true, driver: spec.driver } : {}),
-        ...(bin ? { version: bin.version } : direct && detail?.version ? { version: detail.version } : {}),
-        ...(connector === 'failed'
-          ? {
-            error: failure?.message,
-            ...(failure?.diagnostic ? { diagnostic: failure.diagnostic } : {}),
-            ...(failure?.logPath ? { logPath: shownPath(failure.logPath) } : {}),
-          }
-          : {}),
-        ...(connector === 'ready' && busy ? { updating: true } : {}),
-        // Installed, but its last start failed and no session opened since: Retry reinstalls it.
-        ...(connector === 'ready' && pkg !== undefined && startFailed.has(pkg) ? { startError: startFailed.get(pkg) } : {}),
-        // The release before the one in use, and a rollback while the failed release is held
-        // back: "running the previous connector; the newest failed to start".
-        ...(bin && connectorState?.previous ? { previous: connectorState.previous } : {}),
-        ...(bin && connectorState?.rolledBack ? { rolledBack: connectorState.rolledBack } : {}),
+        ...(direct && detail?.version ? { version: detail.version } : {}),
       },
-      ...(connector === 'failed' && installFailure?.unreachable !== undefined ? { connectorUnreachable: true } : {}),
       ...(signIns.get(id) === undefined ? {} : { signedIn: signIns.get(id) }),
       ...(homes && !native ? { authScope: 'isolated' } : {}),
       // An agent with its own home that signs in in the app (Antigravity): Settings offers Sign
@@ -1277,13 +1058,9 @@ export function apply(ctx, config = {}, {
     const on = dshToolsOn(config.dshTools)
     if (!on) return { on: false, probesPass: false }
     const spec = AGENTS['acp-claude']
-    const pkg = adapterOf(spec)
-    const bin = legacyBinOf(spec) ?? (pkg ? store.binOf(pkg, spec.bin) : undefined)
     const cli = clis.get('acp-claude')
-    if (bin === undefined && (!hasNativeDriver(spec) || cli === undefined)) return { on: true, probesPass: false }
-    const key = bin !== undefined
-      ? `${bin.path}\u0000${bin.version ?? ''}`
-      : `${cli}\u0000${cliDetails.get('acp-claude')?.version ?? ''}`
+    if (!hasNativeDriver(spec) || cli === undefined) return { on: true, probesPass: false }
+    const key = `${cli}\u0000${cliDetails.get('acp-claude')?.version ?? ''}`
     const cached = bridgeProbes.get(key)
     // A success is kept for its adapter version. A running probe is shared; a failure is kept
     // only until its backoff ends, so one transient start never blocks the move forever.
@@ -1346,7 +1123,7 @@ export function apply(ctx, config = {}, {
     resolve(id) {
       restartGuard()
       if (accountChanges.has(id)) throw accountFailure('busy', 'The Bot account is changing.')
-      reconcile({ kick: false })
+      reconcile()
       attemptVersions.set(id, cliDetails.get(id)?.version)
       const version = authVersions.get(id)
       const staged = chatLogin?.id === id ? chatLogin.storage?.env : undefined
@@ -1770,7 +1547,7 @@ export function apply(ctx, config = {}, {
       throw signInFailure('unsupported', 'Automagik cannot sign in to this agent here.')
     }
     if (!enabled(spec)) throw signInFailure('off', `Turn ${spec.defaultName} on first.`)
-    reconcile({ kick: false })
+    reconcile()
     if (clis.get(id) === undefined) throw signInFailure('missing', `Install ${spec.defaultName} first.`)
     if (nativeSignIns.has(id)) return status()
     if (accountChanges.has(id)) throw accountFailure('busy', 'The Bot account is changing.')
@@ -2175,7 +1952,7 @@ export function apply(ctx, config = {}, {
     chatLogin = attempt
     try {
       if (!enabled(spec)) throw signInFailure('off', `Turn ${spec.defaultName} on first.`)
-      reconcile({ kick: false })
+      reconcile()
       if (clis.get(id) === undefined) throw signInFailure('missing', `Install ${spec.defaultName} first.`)
       if (!attempt.keep) {
         if (withoutWarning) throw loginConfirmation()
@@ -2268,7 +2045,7 @@ export function apply(ctx, config = {}, {
     const version = authVersions.get(IMAGE_AGENT) ?? 0
     const changed = () => disposed || (authVersions.get(IMAGE_AGENT) ?? 0) !== version
     if (disposed) return { ready: false, signedIn: false }
-    reconcile({ kick: false })
+    reconcile()
     const agent = agents.get(IMAGE_AGENT)
     if (homes && (accountChanges.has(IMAGE_AGENT)
       || homes.paused('codex') || homes.changing('codex'))) {
@@ -2356,7 +2133,7 @@ export function apply(ctx, config = {}, {
     const generation = agyGeneration()
     try {
       if (agyAccountChanging()) return { ready: false, signedIn: false }
-      reconcile({ kick: false })
+      reconcile()
       const detail = cliDetails.get(AGY_IMAGE_AGENT)
       if (!detail) return { ready: false }
       // Native agents have no separate account-confirmation flow. Their opt-in is the
@@ -2445,10 +2222,7 @@ export function apply(ctx, config = {}, {
     let cacheKey
     const imageKey = () => {
       const cli = cliDetails.get(provider)
-      const pkg = adapterOf(spec)
-      const bin = isNative(spec) || pkg === undefined ? undefined : store.binOf(pkg, spec.bin)
-      return JSON.stringify([generation, accountId, cli?.version, cli?.path, cli && cliStamp(cli.path),
-        bin?.version, bin?.path, bin && cliStamp(bin.path)])
+      return JSON.stringify([generation, accountId, cli?.version, cli?.path, cli && cliStamp(cli.path)])
     }
     const check = () => {
       if (disposed || restarting || asideAccountGeneration(provider) !== generation
@@ -2475,7 +2249,7 @@ export function apply(ctx, config = {}, {
         await request.admit?.()
         context.signal.throwIfAborted()
         check()
-        reconcile({ kick: false })
+        reconcile()
         const selected = agents.get(provider)
         if (selected?.installed?.() !== true) {
           throw asideFailure('unavailable', `The ${purpose} agent is unavailable.`)
@@ -3005,28 +2779,22 @@ export function apply(ctx, config = {}, {
         throw Object.assign(new Error(`Automagik cannot install the ${spec.defaultName} CLI here.`), { code: 'acp-install/unsupported' })
       }
       if (!enabled(spec)) throw Object.assign(new Error(`Turn ${spec.defaultName} on first.`), { code: 'acp-install/off' })
-      reconcile({ kick: false })
+      reconcile()
       if (clis.get(id) !== undefined) return status()
       void ensureCli(spec, { force: true, click: true })
       return status()
     },
-    /** Retries the required CLI and its connector; answers at once without enabling a model. */
+    /** Retries the required CLI; answers at once without enabling a model. */
     async retry(id) {
       const spec = AGENTS[id]
       if (spec === undefined) throw new Error(`no ACP agent ${String(id).slice(0, 40)}`)
-      reconcile({ kick: false })
+      reconcile()
       void ensureCli(spec, { force: true })
-      // The connector is reinstalled when it is why the agent fails: its last start failed, its
-      // last install failed (not only for want of npm), or it is missing; else Retry checks for a
-      // release as before.
-      // A native agent has no connector (install does nothing for it).
-      const pkg = adapterOf(spec)
-      if (agents.has(id)) void install(spec, { repair: usesLegacyAdapter(spec) && (startFailed.has(pkg) || (store.lastFailure?.(pkg) !== undefined && store.lastFailure(pkg).unreachable === undefined) || store.binOf(pkg, spec.bin) === undefined) })
       return status()
     },
   }
 
-  reconcile({ kick: false })
+  reconcile()
   // The fake agent alone changes nothing reconcile counts.
   if (registration === undefined) publish()
   ctx.provide?.(SERVICE, service)
@@ -3081,14 +2849,10 @@ export function apply(ctx, config = {}, {
     adoptPressure(payload?.agent)
     return next()
   })
-  // The newest adapter releases, at start and daily after; a Session already running keeps its own.
-  const refresh = () => {
-    for (const [id, spec] of Object.entries(AGENTS)) if (agents.has(id)) void install(spec)
-  }
-  const first = setTimeout(() => { required(); refresh() }, FIRST_CHECK_MS)
+  const first = setTimeout(() => { required() }, FIRST_CHECK_MS)
   const cliChecks = cliStore ? setInterval(required, CLI_CHECK_EVERY_MS) : undefined
-  // Every few hours, so npm is asked at least once a day (install.js, CHECK_TICK_MS).
-  const daily = setInterval(() => { reconcile({ kick: false }); refresh() }, CHECK_TICK_MS)
+  // Periodically reconcile discovered CLIs on PATH.
+  const daily = setInterval(() => { reconcile() }, CHECK_TICK_MS)
   first.unref?.()
   daily.unref?.()
   cliChecks?.unref?.()
@@ -3102,8 +2866,6 @@ export function apply(ctx, config = {}, {
     pressure.dispose()
     clearTimeout(first)
     clearInterval(daily)
-    for (const entry of checkRetries.values()) checkTimers.clearTimeout(entry.timer)
-    checkRetries.clear()
     clearInterval(cliChecks)
     logins.dispose()
     // A running adapter install would otherwise outlive DSH and keep writing into its home.

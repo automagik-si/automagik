@@ -457,13 +457,13 @@ test('own mode: idle does not end a busy strict prompt', async t => {
   assert.equal(w.adapter.live.has(c.id), true)
 })
 test('own mode: ownModeOf reports a bridged Codex', () => {
-  const h = harness({ clis: { codex: '/fake/codex' }, bins: { [AGENTS['acp-codex'].adapter]: '/fake/adapter' } })
+  const h = harness({ clis: { codex: '/fake/codex' } })
   apply(h.ctx, { claude: false, codex: true, dshTools: true }, h.deps)
   assert.equal(h.services[SERVICE].ownModeOf('acp-codex').bridged, true)
 })
 
 test('own mode: ownModeOf uses the Session identity for the Codex bridge default', () => {
-  const h = harness({ clis: { codex: '/fake/codex' }, bins: { [AGENTS['acp-codex'].adapter]: '/fake/adapter' } })
+  const h = harness({ clis: { codex: '/fake/codex' } })
   apply(h.ctx, { claude: false, codex: true }, h.deps)
   const service = h.services[SERVICE]
   service.botIdentity(id => id === 's1' ? { name: 'Bot', needsDshTools: true } : undefined)
@@ -472,7 +472,7 @@ test('own mode: ownModeOf uses the Session identity for the Codex bridge default
 })
 
 test('own mode service disposers are scoped and competing registrations disable it permanently', () => {
-  const h = harness({ clis: { codex: '/fake/codex' }, bins: { [AGENTS['acp-codex'].adapter]: '/fake/adapter' } })
+  const h = harness({ clis: { codex: '/fake/codex' } })
   apply(h.ctx, { claude: false, codex: true }, h.deps)
   const service = h.services[SERVICE]
   service.ownMode(null)()

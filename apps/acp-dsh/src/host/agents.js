@@ -1,6 +1,6 @@
 // The agents this plugin offers and where they come from. Each runs the person's own CLI
-// or a verified desktop-managed copy, through the newest release of its ACP adapter
-// (installed in the background by install.js, never fetched when a Session starts).
+// or a verified desktop-managed copy, either through its integrated native protocol driver
+// (`claude-native` stream-json, `codex-native` app-server) or natively as an ACP server.
 import { accessSync, constants, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { execFile } from 'node:child_process'
@@ -129,8 +129,6 @@ export const AGENTS = Object.freeze({
     cli: 'claude',
     cliPackage: '@anthropic-ai/claude-code',
     driver: 'claude-native',
-    legacyAdapter: '@agentclientprotocol/claude-agent-acp',
-    bin: 'dist/index.js',
     // Where the person gets the CLI when it is not on this computer.
     installUrl: 'https://code.claude.com/docs/en/setup',
     // `claude auth status --json` answers { loggedIn } (and who: never read past loggedIn).
@@ -157,8 +155,6 @@ export const AGENTS = Object.freeze({
     cli: 'codex',
     cliPackage: '@openai/codex',
     driver: 'codex-native',
-    legacyAdapter: '@agentclientprotocol/codex-acp',
-    bin: 'dist/index.js',
     installUrl: 'https://developers.openai.com/codex/cli',
     // `codex login status` exits 0 when signed in, 1 when not.
     signIn: Object.freeze({ args: ['login', 'status'], read: ({ code }) => (code === 0 ? true : code === 1 ? false : undefined) }),
@@ -422,17 +418,16 @@ export function isolatedSignInHintOf(spec, detail, home, platform = process.plat
 }
 
 /**
- * How an agent is started, of either kind: { command, args, env, ready, version?, key }.
- * `ready` is false while an adapter is not installed (a native agent is ready as soon as its
- * CLI is found); `key` names what would run, for the model catalog. The adapter kind runs
- * `node` on the installed adapter with the CLI in its environment; the native kind runs the CLI
- * itself, its own folder leading PATH so a CLI that is a script finds the runtime it was
+ * How an agent is started, of either kind: { command, args, env, ready, driver?, key }.
+ * Native-ACP agents (`isNative`) and integrated native CLI drivers (`hasNativeDriver`) are ready
+ * as soon as their CLI is found; `key` names what would run, for the model catalog. Both run the
+ * CLI itself, its own folder leading PATH so a CLI that is a script finds the runtime it was
  * installed with. A Windows batch file is handled where it is spawned (acp.js, batchSafe).
  * @param {object} spec an entry of AGENTS
  * @param {string} cli
- * @param {{ store?: any, node?: { command: string, env: object }, cliEnv?: object, env?: NodeJS.ProcessEnv, stamp?: (cli: string) => string, legacy?: boolean }} [options]
+ * @param {{ cliEnv?: object, env?: NodeJS.ProcessEnv, stamp?: (cli: string) => string }} [options]
  */
-export function launchOf(spec, cli, { store, node = { command: process.execPath, env: {} }, cliEnv = {}, env = process.env, stamp = value => value, legacy = false } = {}) {
+export function launchOf(spec, cli, { cliEnv = {}, env = process.env, stamp = value => value } = {}) {
   if (isNative(spec)) {
     // An agent with its own home: the home is in the key, so a catalog kept from another home
     // (or from before a Reset) never answers that it is signed in (catalog.js signedIn).
@@ -449,17 +444,6 @@ export function launchOf(spec, cli, { store, node = { command: process.execPath,
     }
   }
   if (hasNativeDriver(spec)) {
-    const legacyBin = legacy === true && typeof store?.binOf === 'function'
-      ? store.binOf(spec.legacyAdapter ?? spec.adapter, spec.bin)
-      : undefined
-    if (legacyBin !== undefined) {
-      return {
-        command: node.command, args: [legacyBin.path],
-        env: { ...cliEnv, ...node.env, ...spec.env(cli) }, ready: true,
-        version: legacyBin.version, key: `${legacyBin.path} ${stamp(cli)}`,
-      }
-    }
-    if (legacy === true) return { ready: false }
     return {
       command: cli,
       args: spec.driver === 'codex-native' ? ['app-server', '--listen', 'stdio://'] : [],
@@ -473,11 +457,7 @@ export function launchOf(spec, cli, { store, node = { command: process.execPath,
       key: `${spec.driver} ${stamp(cli)}${cliEnv.HOME ? ` ${cliEnv.HOME}` : ''}`,
     }
   }
-  const bin = store?.binOf(spec.adapter, spec.bin)
-  if (bin === undefined) return { ready: false }
-  return { command: node.command, args: [bin.path],
-    env: { ...cliEnv, ...node.env, ...spec.env(cli) }, ready: true,
-    version: bin.version, key: `${bin.path} ${stamp(cli)}` }
+  return { ready: false }
 }
 
 // Where the CLIs' own installers put them, for a DSH started from the desktop with a short PATH.

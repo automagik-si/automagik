@@ -13,6 +13,8 @@ import { AdapterStore, CHECK_EVERY_MS, defaultInstall, INSTALL_TIMEOUT_MS, packa
 import { fullAccess, levelOf } from '../src/host/tool.js'
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'acp-dsh-install-'))
+const FIXTURE_CLAUDE = { adapter: '@fixture/acp-claude', bin: 'dist/index.js', folder: 'fixture__acp-claude' }
+const FIXTURE_CODEX = { adapter: '@fixture/acp-codex', bin: 'dist/index.js', folder: 'fixture__acp-codex' }
 const tool = (dir, name) => {
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, name), '#!/bin/sh\n', { mode: 0o755 })
@@ -52,11 +54,11 @@ test('an adapter installs at its newest release into a folder of its own, and mo
     let now = 1_000
     const calls = []
     const store = new AdapterStore({ home, latest: async () => version, install: fakeInstall(calls), now: () => now })
-    const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
+    const { adapter, bin, folder: pkgFolder } = FIXTURE_CLAUDE
     assert.equal(store.binOf(adapter, bin), undefined)
     const first = await store.update(adapter, bin)
     assert.equal(first.version, '1.0.0')
-    assert.ok(first.path.endsWith(join('1.0.0', 'node_modules', '@agentclientprotocol', 'claude-agent-acp', 'dist', 'index.js')))
+    assert.ok(first.path.endsWith(join('1.0.0', 'node_modules', '@fixture', 'acp-claude', 'dist', 'index.js')))
     // Checked within a day: nothing asked, nothing installed.
     version = '1.1.0'
     await store.update(adapter, bin)
@@ -68,7 +70,7 @@ test('an adapter installs at its newest release into a folder of its own, and mo
     version = '1.2.0'
     now += CHECK_EVERY_MS + 1
     await store.update(adapter, bin)
-    const folder = join(home, 'agentclientprotocol__claude-agent-acp')
+    const folder = join(home, pkgFolder)
     assert.deepEqual(readdirSync(folder).filter(name => !name.endsWith('.json')).sort(), ['1.1.0', '1.2.0'])
     // Two asks at once share one install.
     version = '1.3.0'
@@ -116,13 +118,13 @@ test('a failed install leaves the working adapter in place and no half-installed
     const calls = []
     const good = fakeInstall(calls)
     const store = new AdapterStore({ home, latest: async () => (fail ? '2.0.0' : '1.0.0'), install: async (dir, ...rest) => { if (fail) { writeFileSync(join(dir, 'partial'), 'x'); throw new Error('network gone') } return good(dir, ...rest) }, now: () => now })
-    const { legacyAdapter: adapter, bin } = AGENTS['acp-codex']
+    const { adapter, bin, folder: pkgFolder } = FIXTURE_CODEX
     await store.update(adapter, bin)
     fail = true
     now += CHECK_EVERY_MS + 1
     await assert.rejects(store.update(adapter, bin), /network gone/)
     assert.equal(store.binOf(adapter, bin).version, '1.0.0')
-    const folder = join(home, 'agentclientprotocol__codex-acp')
+    const folder = join(home, pkgFolder)
     assert.deepEqual(readdirSync(folder).sort(), ['1.0.0', 'current.json'])
     assert.ok(existsSync(store.binOf(adapter, bin).path))
   } finally {
@@ -323,7 +325,7 @@ test("the adapter runs on DSH's own Node, never another node on PATH", () => {
 const fakeManager = (dir, name, label) => {
   mkdirSync(dir, { recursive: true })
   const file = join(dir, name)
-  const entry = 'node_modules/@agentclientprotocol/claude-agent-acp/dist'
+  const entry = 'node_modules/@fixture/acp-claude/dist'
   writeFileSync(file, `#!/bin/sh\necho ${label} "$@" > "$PWD/../used"\n/bin/mkdir -p ${entry} && echo > ${entry}/index.js\n`, { mode: 0o755 })
   chmodSync(file, 0o755)
   return file
@@ -332,7 +334,7 @@ const fakeManager = (dir, name, label) => {
 test("adapters install with the desktop app's pnpm, never the person's; else npm", async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
+  const { adapter, bin } = FIXTURE_CLAUDE
   fakeManager(join(home, 'person'), 'pnpm', 'person-pnpm')
   fakeManager(join(home, 'person'), 'npm', 'person-npm')
   const app = fakeManager(join(home, 'app'), 'pnpm', 'app-pnpm')
@@ -417,7 +419,7 @@ test('a first install without a manager fails before lookup and clears the reaso
   const fetch = t.mock.method(globalThis, 'fetch', async () => {
     throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENETUNREACH' } })
   })
-  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
+  const { adapter, bin } = FIXTURE_CLAUDE
   const env = { PATH: '' }
   const packageManager = t.mock.fn(env => packageManagerOf(env, { find: () => undefined }))
   const store = new AdapterStore({ home, env, packageManager })
@@ -458,7 +460,7 @@ exit 7
   writeFileSync(join(runtime, 'runtime.json'), JSON.stringify({ platform: process.platform, arch: process.arch, node: process.versions.node, pnpm: '11.28.5' }))
   const env = { PATH: '', DSH_PRIMARY_RUNTIME: runtime, PNPM_SCRIPT: script }
   const store = new AdapterStore({ home: join(home, 'adapters'), env })
-  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
+  const { adapter, bin } = FIXTURE_CLAUDE
   await assert.rejects(store.update(adapter, bin), { message: 'Connector registry lookup failed (exit 7).' })
   assert.equal(store.lastFailure(adapter).unreachable, undefined)
   env.OFFLINE = 'yes'
@@ -473,7 +475,7 @@ exit 7
 test('a failed install redacts credentials and writes an owner-only log', async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
+  const { adapter, bin } = FIXTURE_CLAUDE
   const token = ['ghp_', 'a'.repeat(24)].join('')
   const npmToken = ['npm_', 'b'.repeat(24)].join('')
   const user = ['deploy', 'bot'].join('')
@@ -516,10 +518,10 @@ test('a failed install redacts credentials and writes an owner-only log', async 
   assert.equal(statSync(join(home, 'logs')).mode & 0o777, 0o700)
 })
 
-test('the service gates the Bot team\'s Claude move on a real bridge probe, cached per adapter version', async () => {
-  const installed = { path: '/fake/adapter', version: '1.0.0' }
+test('the service gates the Bot team\'s Claude move on a real bridge probe, cached per CLI version', async () => {
+  const installed = { path: '/fake/claude', version: '1.0.0', managed: true }
   const tools = [{ name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: {} } }]
-  const serviceFor = (config, { bin = installed, mode = 'ok' } = {}) => {
+  const serviceFor = (config, { cli = installed, mode = 'ok' } = {}) => {
     let service
     let toolsMode = mode
     let toolReads = 0
@@ -541,7 +543,14 @@ test('the service gates the Bot team\'s Claude move on a real bridge probe, cach
       effect: () => {},
       logger: { warn: () => {}, info: () => {} },
     }
-    apply(ctx, config, { store: { home: undefined, update: async () => {}, binOf: () => bin ?? undefined }, find: () => undefined, signedIn: async () => undefined, legacyAdapters: true })
+    const cliStore = {
+      find: spec => (spec.key === 'claude' ? cli ?? undefined : undefined),
+      ensure: async () => {},
+      busy: () => false,
+      lastFailure: () => undefined,
+      dispose() {},
+    }
+    apply(ctx, config, { store: { home: undefined, update: async () => {}, binOf: () => undefined }, cliStore, find: () => undefined, signedIn: async () => undefined })
     return { service, toolReads: () => toolReads, setMode: next => { toolsMode = next } }
   }
   // On is the default: an absent dshTools still probes and the bridge answers initialize +
@@ -556,18 +565,17 @@ test('the service gates the Bot team\'s Claude move on a real bridge probe, cach
   const reads = on.toolReads()
   assert.deepEqual(await on.service.bridge(), { on: true, probesPass: true })
   assert.equal(on.toolReads(), reads)
-  // A new adapter version is a new probe.
+  // A new CLI version is a new probe.
   installed.version = '1.0.1'
   assert.deepEqual(await on.service.bridge(), { on: true, probesPass: true })
   assert.ok(on.toolReads() > reads)
-  // A missing adapter, a bridge error, or no tools to list all fail closed.
-  assert.deepEqual(await serviceFor({ dshTools: true }, { bin: null }).service.bridge(), { on: true, probesPass: false })
+  // A missing CLI, a bridge error, or no tools to list all fail closed.
+  assert.deepEqual(await serviceFor({ dshTools: true }, { cli: null }).service.bridge(), { on: true, probesPass: false })
   assert.deepEqual(await serviceFor({ dshTools: true }, { mode: 'throw' }).service.bridge(), { on: true, probesPass: false })
   assert.deepEqual(await serviceFor({ dshTools: true }, { mode: 'none' }).service.bridge(), { on: true, probesPass: false })
 })
 
 test('a failed probe is retried after its backoff, and a success is reused', async () => {
-  const installed = { path: '/fake/adapter', version: '2.0.0' }
   const tools = [{ name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: {} } }]
   let toolsMode = 'throw'
   let service
@@ -589,7 +597,7 @@ test('a failed probe is retried after its backoff, and a success is reused', asy
     effect: () => {},
     logger: { warn: () => {}, info: () => {} },
   }
-  apply(ctx, { dshTools: true }, { store: { home: undefined, update: async () => {}, binOf: () => installed }, find: () => undefined, signedIn: async () => undefined, legacyAdapters: true })
+  apply(ctx, { dshTools: true }, { store: { home: undefined, update: async () => {}, binOf: () => undefined }, find: name => name === 'claude' ? '/fake/claude' : undefined, signedIn: async () => undefined })
   const realNow = Date.now
   let now = 1_000_000
   Date.now = () => now
@@ -610,7 +618,6 @@ test('a failed probe is retried after its backoff, and a success is reused', asy
 })
 
 test('a disposed plugin does not start the probe again, even past its backoff', async () => {
-  const installed = { path: '/fake/adapter', version: '3.0.0' }
   const tools = [{ name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: {} } }]
   let toolsMode = 'throw'
   let toolReads = 0
@@ -634,7 +641,7 @@ test('a disposed plugin does not start the probe again, even past its backoff', 
     effect: (fn) => { dispose = fn() },
     logger: { warn: () => {}, info: () => {} },
   }
-  apply(ctx, { dshTools: true }, { store: { home: undefined, update: async () => {}, binOf: () => installed }, find: () => undefined, signedIn: async () => undefined, legacyAdapters: true })
+  apply(ctx, { dshTools: true }, { store: { home: undefined, update: async () => {}, binOf: () => undefined }, find: name => name === 'claude' ? '/fake/claude' : undefined, signedIn: async () => undefined })
   const realNow = Date.now
   let now = 1_000_000
   Date.now = () => now
@@ -656,7 +663,6 @@ test('a disposed plugin does not start the probe again, even past its backoff', 
 test('the probe child gets only the bridge variables, not this process env', async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const installed = { path: '/fake/adapter', version: '4.0.0' }
   const tools = [{ name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: {} } }]
   let service
   const ctx = {
@@ -674,7 +680,7 @@ test('the probe child gets only the bridge variables, not this process env', asy
     effect: () => {},
     logger: { warn: () => {}, info: () => {} },
   }
-  apply(ctx, { dshTools: true }, { store: { home: undefined, update: async () => {}, binOf: () => installed }, find: () => undefined, signedIn: async () => undefined, legacyAdapters: true })
+  apply(ctx, { dshTools: true }, { store: { home: undefined, update: async () => {}, binOf: () => undefined }, find: name => name === 'claude' ? '/fake/claude' : undefined, signedIn: async () => undefined })
   // A preload named in NODE_OPTIONS runs only in a child that inherited this process env; it
   // records the canary so the probe either shows the leak or proves the env never crossed.
   const marker = join(home, 'inherited.json')
@@ -695,7 +701,7 @@ test('the probe child gets only the bridge variables, not this process env', asy
 test('an install that pulls in a bundled CLI is refused, and the working adapter stays', async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const { legacyAdapter: adapter, bin } = AGENTS['acp-codex']
+  const { adapter, bin, folder: pkgFolder } = FIXTURE_CODEX
   let version = '1.0.0'
   let now = 1_000
   let extra = []
@@ -704,7 +710,7 @@ test('an install that pulls in a bundled CLI is refused, and the working adapter
     for (const pkg of extra) mkdirSync(join(dir, 'node_modules', ...pkg.split('/')), { recursive: true })
   }
   const store = new AdapterStore({ home, latest: async () => version, install, now: () => now })
-  // @openai/codex (no platform in its name) is a launcher codex-acp depends on: allowed.
+  // @openai/codex (no platform in its name) is a small launcher package: allowed.
   extra = ['@openai/codex', '@anthropic-ai/claude-agent-sdk']
   assert.equal((await store.update(adapter, bin)).version, '1.0.0')
   version = '2.0.0'
@@ -718,7 +724,7 @@ test('an install that pulls in a bundled CLI is refused, and the working adapter
   assert.match(failure.message, /refused/)
   assert.match(failure.diagnostic, /refused/)
   assert.ok(failure.logPath && existsSync(failure.logPath), 'the install log is written')
-  const folder = join(home, 'agentclientprotocol__codex-acp')
+  const folder = join(home, pkgFolder)
   assert.deepEqual(readdirSync(folder).sort(), ['1.0.0', 'current.json'])
   // Nested and pnpm-store spellings are found too.
   const tree = join(home, 'tree')
@@ -734,8 +740,8 @@ test('an install that pulls in a bundled CLI is refused, and the working adapter
 test('a half-done install DSH was killed in the middle of is dropped once its DSH is gone or it is stale; a running one stays', async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
-  const folder = join(home, 'agentclientprotocol__claude-agent-acp')
+  const { adapter, bin, folder: pkgFolder } = FIXTURE_CLAUDE
+  const folder = join(home, pkgFolder)
   // A pid that ran and is gone.
   const gone = spawnSync(process.execPath, ['-e', '']).pid
   const stale = join(folder, `.install-${process.pid}-1`)
@@ -772,8 +778,8 @@ const pidsIn = dir => ['installer', 'worker'].map(name => Number(readFileSync(jo
 test('on dispose, a running install is killed with everything it started, and the working adapter stays', { skip: process.platform === 'win32' }, async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
-  const folder = join(home, 'agentclientprotocol__claude-agent-acp')
+  const { adapter, bin, folder: pkgFolder } = FIXTURE_CLAUDE
+  const folder = join(home, pkgFolder)
   await new AdapterStore({ home, latest: async () => '1.0.0', install: fakeInstall([]) }).update(adapter, bin)
   const pids = join(home, 'pids')
   mkdirSync(pids)
@@ -803,8 +809,8 @@ test('on dispose, a running install is killed with everything it started, and th
 test('an install that finishes after dispose is not moved into place', async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
-  const folder = join(home, 'agentclientprotocol__claude-agent-acp')
+  const { adapter, bin, folder: pkgFolder } = FIXTURE_CLAUDE
+  const folder = join(home, pkgFolder)
   let finish
   let calls = 0
   const store = new AdapterStore({ home, latest: async () => '1.0.0', install: async () => { calls++; await new Promise(done => { finish = done }) } })

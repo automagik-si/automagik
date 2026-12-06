@@ -98,9 +98,9 @@ export function revokeQualification(file, { route, adapterVersion } = {}) {
  * one entry equals this exact tuple, else undefined.
  */
 export function continuityFor(entries, { setting, route, adapterName, adapterVersion, cliVersion, platform = `${process.platform}-${process.arch}` }) {
-  if (setting !== 'qualified' || adapterVersion === undefined || cliVersion === undefined) return undefined
+  if (setting !== 'qualified' || typeof adapterName !== 'string' || adapterName === '' || adapterVersion === undefined || cliVersion === undefined) return undefined
   const held = entries.find(entry => entry.route === route
-    && (adapterName === undefined || entry.adapter?.name === adapterName)
+    && entry.adapter?.name === adapterName
     && entry.adapter.version === adapterVersion
     && entry.cli.version === cliVersion
     && entry.platform === platform)

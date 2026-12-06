@@ -20,7 +20,10 @@ test('the script skips native ACP and native-driver agents without touching npm'
   const drivers = Object.values(AGENTS).filter(hasNativeDriver).map(spec => spec.key)
   assert.deepEqual(native, ['hermes', 'antigravity', 'omp'])
   assert.deepEqual(drivers, ['claude', 'codex'])
-  for (const spec of Object.values(AGENTS)) assert.equal(spec.adapter, undefined)
+  for (const spec of Object.values(AGENTS)) {
+    assert.equal(spec.adapter, undefined)
+    assert.equal(spec.legacyAdapter, undefined)
+  }
   const home = scratch()
   try {
     const result = run(home)

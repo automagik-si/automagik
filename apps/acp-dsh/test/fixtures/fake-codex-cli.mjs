@@ -7,9 +7,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const at = process.argv.indexOf('cli')
-if (at < 0) process.exit(0)
+const rest = at >= 0 ? process.argv.slice(at + 1) : process.argv.slice(2)
+if (rest.length === 0) process.exit(0)
 const fixture = name => readFileSync(join(import.meta.dirname, 'codex-0.171', name), 'utf8')
-const rest = process.argv.slice(at + 1)
 const words = []
 const config = []
 for (let i = 0; i < rest.length; i += 1) {

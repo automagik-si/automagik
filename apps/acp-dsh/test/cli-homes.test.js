@@ -258,16 +258,15 @@ test('work admitted before an account change cannot start after its lock is rele
   assert.throws(() => trackRun({ spec: { env: old } }), /account changed/)
 })
 
-test('desktop adapters retain trusted Electron-as-Node after sanitizing inherited options', t => {
+test('native CLI launches sanitize inherited Electron and Node options', t => {
   const { homes } = place(t)
   const cliEnv = homes.environment('claude', {
     ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--require=terminal-hook',
   })
-  const launch = launchOf(AGENTS['acp-claude'], '/fake/claude', {
-    store: { binOf: () => ({ path: '/fake/adapter', version: '1' }) }, cliEnv, legacy: true,
-    node: { command: '/fake/electron', env: { ELECTRON_RUN_AS_NODE: '1' } },
-  })
-  assert.equal(launch.env.ELECTRON_RUN_AS_NODE, '1')
+  const launch = launchOf(AGENTS['acp-claude'], '/fake/claude', { cliEnv })
+  assert.equal(launch.driver, 'claude-native')
+  assert.equal(launch.command, '/fake/claude')
+  assert.equal(launch.env.ELECTRON_RUN_AS_NODE, undefined)
   assert.equal(launch.env.NODE_OPTIONS, undefined)
 })
 

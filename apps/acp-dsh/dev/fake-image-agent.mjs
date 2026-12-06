@@ -50,15 +50,17 @@ import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { PROTOCOL_VERSION, RequestError, ndJsonStream } from '@agentclientprotocol/sdk/unstable'
+import { lineSplitter } from '../src/host/lines.js'
 import { serveAgent } from './serve-agent.mjs'
 
 const MODE = process.env.FAKE_IMAGE_MODE ?? 'ok'
 const TRACE = process.env.FAKE_IMAGE_TRACE
 // A 1x1 PNG.
 const SMALL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+const isCliSubcommand = process.argv[2] === 'cli' || ['features', 'debug', 'mcp'].includes(process.argv[2])
 // `big`: a PNG header and enough bytes after it to pass 12 MiB decoded. Never built for a
 // `cli` call: under load, building it there has made a check outlast its time.
-const PNG = MODE === 'big' && process.argv[2] !== 'cli' ? Buffer.concat([Buffer.from(SMALL, 'base64'), Buffer.alloc(12 * 1024 * 1024)]).toString('base64') : SMALL
+const PNG = MODE === 'big' && !isCliSubcommand ? Buffer.concat([Buffer.from(SMALL, 'base64'), Buffer.alloc(12 * 1024 * 1024)]).toString('base64') : SMALL
 const trace = (entry) => {
   if (TRACE === undefined) return
   try { appendFileSync(TRACE, `${JSON.stringify(entry)}\n`) } catch {}
@@ -138,8 +140,8 @@ function homeProfiles() {
     return [...readFileSync(join(process.env.CODEX_HOME, 'config.toml'), 'utf8').matchAll(/^\[permissions\.(automagik-image-[a-f0-9]{32})\]$/gm)].map(match => match[1])
   } catch { return [] }
 }
-if (process.argv[2] === 'cli') {
-  const args = process.argv.slice(3)
+if (isCliSubcommand) {
+  const args = process.argv[2] === 'cli' ? process.argv.slice(3) : process.argv.slice(2)
   trace({ event: 'cli', args, cwd: process.cwd(), homeProfiles: homeProfiles() })
   if (process.env.FAKE_INVALID_CONFIG === args[0] || (process.env.FAKE_INVALID_CONFIG === 'profile' && profileArg(args))) process.stderr.write('Invalid configuration; using defaults\n')
   if (args[0] === 'features' && args[1] === 'list') {
@@ -167,6 +169,79 @@ if (process.argv[2] === 'cli') {
 }
 trace({ event: 'start', pid: process.pid, codexConfig: process.env.CODEX_CONFIG ?? null, codexHome: process.env.CODEX_HOME ?? null, codexPath: process.env.CODEX_PATH ?? null })
 
+if (process.argv.includes('app-server')) {
+  const send = obj => process.stdout.write(`${JSON.stringify(obj)}\n`)
+  const replyRpc = (id, result, error) => send(error !== undefined
+    ? { jsonrpc: '2.0', id, error }
+    : { jsonrpc: '2.0', id, result })
+  const notify = (method, params) => send({ jsonrpc: '2.0', method, params })
+  const mcpServerCount = () => {
+    const names = new Set()
+    for (let i = 0; i < process.argv.length - 1; i += 1) {
+      if (process.argv[i] !== '-c') continue
+      const match = /^mcp_servers\.([^.]+)\.(?:command|url)=/.exec(process.argv[i + 1] ?? '')
+      if (match) names.add(match[1])
+    }
+    return names.size
+  }
+  const sessions = new Map()
+  let created = 0
+  let turnSeq = 0
+  const splitter = lineSplitter(line => {
+    let msg
+    try { msg = JSON.parse(line) } catch { return }
+    const { id, method, params = {} } = msg
+    if (method === 'initialize') {
+      replyRpc(id, { serverInfo: { name: 'codex', version: '0.167.0' } })
+      return
+    }
+    if (method === 'model/list') {
+      replyRpc(id, { data: [{ id: 'gpt-test', model: 'gpt-test', displayName: 'gpt-test', isDefault: true, inputModalities: ['text', 'image'] }] })
+      return
+    }
+    if (method === 'account/read') {
+      replyRpc(id, MODE === 'auth'
+        ? { account: null, requiresOpenaiAuth: true }
+        : { account: { email: 'fixture@example.test' }, requiresOpenaiAuth: false })
+      return
+    }
+    if (method === 'thread/start') {
+      const threadId = `img-${++created}`
+      const profileId = params.config?.default_permissions ?? json(process.env.CODEX_CONFIG, {})?.default_permissions
+      const modeId = params.config?.default_permissions
+        ? `permission-profile:${params.config.default_permissions}`
+        : (params.sandbox || 'workspace-write')
+      sessions.set(threadId, { modeId })
+      trace({ event: 'new-session', cwd: params.cwd, servers: mcpServerCount(), profileId, homeProfiles: homeProfiles(), codexConfig: process.env.CODEX_CONFIG ?? null })
+      replyRpc(id, { thread: { id: threadId }, model: 'gpt-test' })
+      return
+    }
+    if (method === 'thread/unsubscribe') {
+      trace({ event: 'close', sessionId: params.threadId })
+      replyRpc(id, {})
+      return
+    }
+    if (method === 'turn/start') {
+      const session = sessions.get(params.threadId) ?? { modeId: 'workspace-write' }
+      const modeId = params.sandboxPolicy?.type === 'readOnly' ? 'read-only' : session.modeId
+      const text = (params.input ?? []).map(block => block.text ?? '').join('')
+      trace({ event: 'prompt', modeId, mentionsTool: /image generation tool/i.test(text) })
+      const turnId = `turn-${++turnSeq}`
+      replyRpc(id, { turn: { id: turnId } })
+      void (async () => {
+        notify('item/started', { threadId: params.threadId, item: { type: 'imageGeneration', id: 'ig-1', status: 'inProgress' } })
+        notify('item/completed', { threadId: params.threadId, item: { type: 'imageGeneration', id: 'ig-1', status: 'completed', result: PNG } })
+        notify('item/agentMessage/delta', { threadId: params.threadId, delta: 'Done.' })
+        notify('turn/completed', { threadId: params.threadId, turn: { id: turnId, status: 'completed' } })
+      })()
+      return
+    }
+    if (id !== undefined) replyRpc(id, {})
+  })
+  process.stdin.setEncoding('utf8')
+  process.stdin.on('data', chunk => splitter.push(chunk))
+  process.stdin.on('end', () => splitter.flush())
+} else {
 const stream = ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin))
 const sessions = new Map()
 const offerModels = process.env.FAKE_IMAGE_MODELS === '1'
@@ -317,3 +392,4 @@ const implementation = {
 }
 
 const conn = serveAgent(implementation, stream)
+}

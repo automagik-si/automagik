@@ -1,10 +1,46 @@
 import assert from 'node:assert/strict'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { AgentRun } from '../src/host/acp.js'
+import { answerAside } from '../src/host/aside-run.js'
 import { asideWorld } from './fixtures/aside-world.mjs'
+import { CHECKED } from './fixtures/codex-native-world.js'
+
+const FAKE_ASIDE = join(import.meta.dirname, 'fixtures', 'fake-aside-agent.mjs')
+
+function acpCodexAside(t, { start = CHECKED[0], reply = {}, profileModes } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'acp-test-aside-wire-'))
+  const traceFile = join(dir, 'trace.ndjson')
+  const replyFile = join(dir, 'reply.json')
+  const setReply = value => writeFileSync(replyFile, JSON.stringify(value))
+  setReply(reply)
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const events = () => (existsSync(traceFile)
+    ? readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
+  const run = (request = {}) => answerAside({
+    name: 'Codex',
+    check: () => {},
+    spawn: async ({ cwd }) => ({
+      command: process.execPath,
+      args: [FAKE_ASIDE, traceFile, replyFile, '2.12.0', 'read-only', start, 'off', 'acp-codex'],
+      env: {},
+      nativeOff: true,
+      checkedCwd: cwd,
+      models: [...CHECKED],
+      ...(profileModes ? { profileModes } : {}),
+    }),
+  }, {
+    provider: 'acp-codex',
+    model: 'default',
+    timeoutMs: 3000,
+    readPrompt: () => ({ system: 'Fixture instructions.', text: 'Fixture prompt.' }),
+    ...request,
+  })
+  return { run, setReply, events }
+}
 
 const installed = (world, request = {}) => world.service.answerAside({
   provider: world.provider, model: 'default', timeoutMs: 3000,
@@ -65,10 +101,9 @@ test('Codex cwd, resolved default and read-only profile are checked before dispa
 })
 
 test('R2-3 conflicting Codex current-model reports block private text', async t => {
-  const world = asideWorld(t, { reply: { sessionModel: 'gpt-5.5' } })
-  await world.ready()
+  const world = acpCodexAside(t, { reply: { sessionModel: 'gpt-5.5' } })
   let reads = 0
-  const result = await installed(world, { readPrompt: () => {
+  const result = await world.run({ readPrompt: () => {
     reads++
     return { system: 'Fixture instructions.', text: 'Fixture prompt.' }
   } }).catch(error => error.code)
@@ -76,13 +111,12 @@ test('R2-3 conflicting Codex current-model reports block private text', async t 
   assert.deepEqual({ result, reads, prompts: world.events().filter(row => row.event === 'prompt').length },
     { result: 'acp/aside-unavailable', reads: 0, prompts: 0 })
   world.setReply({ sessionModel: 'gpt-6.2-sol' })
-  assert.deepEqual(await installed(world), { text: 'Fixture response.', model: 'gpt-6.2-sol' })
+  assert.deepEqual(await world.run(), { text: 'Fixture response.', model: 'gpt-6.2-sol' })
 })
 
 test('Stage 6 admits Codex reports that agree after the protocol effort suffix', async t => {
-  const world = asideWorld(t, { reply: { sessionModel: 'gpt-6.2-sol[high]' } })
-  await world.ready()
-  const result = await installed(world).catch(error => error.code)
+  const world = acpCodexAside(t, { reply: { sessionModel: 'gpt-6.2-sol[high]' } })
+  const result = await world.run().catch(error => error.code)
   const prompts = world.events().filter(row => row.event === 'prompt').length
   assert.deepEqual({ result, prompts }, {
     result: { text: 'Fixture response.', model: 'gpt-6.2-sol' }, prompts: 1,
@@ -90,10 +124,9 @@ test('Stage 6 admits Codex reports that agree after the protocol effort suffix',
 })
 
 test('R2-3 genuine conflict with an effort suffix stays refused after selecting a model', async t => {
-  const world = asideWorld(t, { start: 'gpt-5.5', reply: { sessionModel: 'gpt-6.2-sol[high]' } })
-  await world.ready()
+  const world = acpCodexAside(t, { start: 'gpt-5.5', reply: { sessionModel: 'gpt-6.2-sol[high]' } })
   let reads = 0
-  await assert.rejects(installed(world, { model: 'gpt-6.2-sol', readPrompt: () => {
+  await assert.rejects(world.run({ model: 'gpt-6.2-sol', readPrompt: () => {
     reads++
     return { system: 'Fixture instructions.', text: 'Fixture prompt.' }
   } }), { code: 'acp/aside-unavailable' })
@@ -103,10 +136,7 @@ test('R2-3 genuine conflict with an effort suffix stays refused after selecting 
 })
 
 test('R2-5 Codex accepts legacy read-only with the checked model and scratch cwd', async t => {
-  const world = asideWorld(t, {
-    transform: launch => ({ ...launch,
-      profileModes: { 'read-only': 'permission-profile:automagik-read-fixture' } }),
-  })
+  const world = asideWorld(t)
   await world.ready()
   const result = await installed(world, { model: 'gpt-6.2-sol' }).catch(error => error.code)
   const session = world.events().find(row => row.event === 'new')
@@ -115,6 +145,9 @@ test('R2-5 Codex accepts legacy read-only with the checked model and scratch cwd
   assert.deepEqual({ result, modes: world.events().filter(row => row.event === 'mode').map(row => row.modeId),
     models: world.events().filter(row => row.event === 'prompt').map(row => row.model) },
   { result: { text: 'Fixture response.', model: 'gpt-6.2-sol' }, modes: ['read-only'], models: ['gpt-6.2-sol'] })
+  const fallback = acpCodexAside(t, { profileModes: { 'read-only': 'permission-profile:automagik-read-fixture' } })
+  assert.deepEqual(await fallback.run({ model: 'gpt-6.2-sol' }), { text: 'Fixture response.', model: 'gpt-6.2-sol' })
+  assert.deepEqual(fallback.events().filter(row => row.event === 'mode').map(row => row.modeId), ['read-only'])
 })
 
 test('omp uses native-off arguments and sends negotiated session creation instructions', async t => {
@@ -249,7 +282,11 @@ test('2160 review purpose admits Claude Code in a fresh tools-off session', asyn
   assert.ok(prompt, 'the Claude review prompt was dispatched')
   const opened = events.find(row => row.event === 'new' && row.pid === prompt.pid)
   assert.deepEqual(opened.mcpServers, [])
-  assert.deepEqual(opened.meta, { disableBuiltInTools: true, claudeCode: { options: { settingSources: [] } } })
+  assert.equal(opened.tools, '')
+  assert.equal(opened.settingSources, '')
+  assert.match(opened.disallowedTools, /\bBash\b/)
+  assert.match(opened.disallowedTools, /\bRead\b/)
+  assert.equal(opened.allowDangerouslySkipPermissions, false)
 })
 
 test('2160 review purpose keeps the crossing chunk UTF-8 prefix without crediting the answer', async t => {

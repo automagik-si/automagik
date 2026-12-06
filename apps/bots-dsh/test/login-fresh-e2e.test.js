@@ -71,31 +71,55 @@ async function until(read, label) {
   assert.fail(label)
 }
 
-const connector = String.raw`
-import { readFileSync } from 'node:fs'
+const fakeCli = String.raw`
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
 
-const email = readFileSync(join(process.env.AUTOMAGIK_BOT_CLI_HOME, 'account'), 'utf8')
-const send = message => console.log(JSON.stringify({ jsonrpc: '2.0', ...message }))
-for await (const line of createInterface({ input: process.stdin })) {
-  const { id, method, params } = JSON.parse(line)
-  if (id === undefined) continue
-  let result = {}
-  if (method === 'initialize') result = { protocolVersion: 1, agentCapabilities: {} }
-  if (method === 'session/new') {
-    const mode = process.env.CLAUDE_CODE_PATH ? 'default' : 'workspace-write'
-    result = { sessionId: randomUUID(), modes: { currentModeId: mode, availableModes: [
-      { id: 'default', name: 'Default' }, { id: 'workspace-write', name: 'Workspace write' },
-    ] } }
+const accountFile = () => join(process.env.AUTOMAGIK_BOT_CLI_HOME, 'account')
+const readEmail = () => existsSync(accountFile()) ? readFileSync(accountFile(), 'utf8') : ''
+const send = message => process.stdout.write(JSON.stringify(message) + '\n')
+
+if (process.argv.includes('--print')) {
+  for await (const line of createInterface({ input: process.stdin })) {
+    if (!line.trim()) continue
+    const msg = JSON.parse(line)
+    if (msg.type === 'control_request') {
+      const { request_id, request = {} } = msg
+      const response = request.subtype === 'initialize'
+        ? { claude_code_version: '2.1.0', models: [{ value: 'default', displayName: 'Default' }], current_permission_mode: 'default' }
+        : {}
+      send({ type: 'control_response', response: { subtype: 'success', request_id, response } })
+    } else if (msg.type === 'user') {
+      send({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: readEmail() } } })
+      send({ type: 'result', is_error: false, stop_reason: 'end_turn', result: '' })
+    }
   }
-  if (method === 'session/prompt') {
-    send({ method: 'session/update', params: { sessionId: params.sessionId,
-      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: email } } } })
-    result = { stopReason: 'end_turn' }
+} else if (process.argv.includes('app-server')) {
+  let turnSeq = 0
+  for await (const line of createInterface({ input: process.stdin })) {
+    if (!line.trim()) continue
+    const { id, method, params = {} } = JSON.parse(line)
+    if (id === undefined) continue
+    if (method === 'initialize') {
+      send({ jsonrpc: '2.0', id, result: { serverInfo: { name: 'codex', version: '0.167.0' } } })
+    } else if (method === 'model/list') {
+      send({ jsonrpc: '2.0', id, result: { data: [{ id: 'gpt-5', model: 'gpt-5', displayName: 'GPT-5', isDefault: true }] } })
+    } else if (method === 'account/read') {
+      const email = readEmail()
+      send({ jsonrpc: '2.0', id, result: email ? { account: { email }, requiresOpenaiAuth: false } : { account: null, requiresOpenaiAuth: true } })
+    } else if (method === 'thread/start') {
+      send({ jsonrpc: '2.0', id, result: { thread: { id: randomUUID() }, model: 'gpt-5' } })
+    } else if (method === 'turn/start') {
+      const turnId = 'turn-' + (++turnSeq)
+      send({ jsonrpc: '2.0', id, result: { turn: { id: turnId } } })
+      send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { threadId: params.threadId, delta: readEmail() } })
+      send({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: params.threadId, turn: { id: turnId, status: 'completed' } } })
+    } else {
+      send({ jsonrpc: '2.0', id, result: {} })
+    }
   }
-  send({ id, result })
 }
 `
 
@@ -139,7 +163,7 @@ function fakeLogin({ vendor, home, next, onSpawn, redeem, holdStop }) {
 
 async function fixture(t, vendor, { peers = false, holdLoginStop = false, extraModel } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'chat-fresh-'))
-  const agent = join(root, 'connector.mjs')
+  const cliScript = join(root, 'fake-cli.mjs')
   const provider = `acp-${vendor}`
   const model = `${provider}/default`
   const otherVendor = vendor === 'claude' ? 'codex' : 'claude'
@@ -150,7 +174,18 @@ async function fixture(t, vendor, { peers = false, holdLoginStop = false, extraM
     bots[PEER] = { ...bot, id: PEER, name: 'Same vendor Bot' }
     bots[OTHER] = { ...bot, id: OTHER, name: 'Other vendor Bot', model: `${otherProvider}/default`, nativeToolsAgent: otherProvider }
   }
-  writeFileSync(agent, connector)
+  writeFileSync(cliScript, fakeCli)
+  const makeCli = name => {
+    const path = join(root, process.platform === 'win32' ? `${name}.cmd` : name)
+    if (process.platform === 'win32') {
+      writeFileSync(path, `@echo off\r\n"${process.execPath}" "${cliScript}" %*\r\n`)
+    } else {
+      const q = value => `'${value.replaceAll("'", "'\\''")}'`
+      writeFileSync(path, `#!/bin/sh\nexec ${q(process.execPath)} ${q(cliScript)} "$@"\n`, { mode: 0o700 })
+    }
+    return path
+  }
+  const cliPaths = { [vendor]: makeCli(vendor), ...(peers ? { [otherVendor]: makeCli(otherVendor) } : {}) }
   writeFileSync(join(root, 'state.json'), JSON.stringify({ version: 1, bots, mainBotIds: Object.keys(bots), revision: 1 }))
 
   const sandboxPolicy = { defaultMode: 'workspace-write', resolve: () => ({ mode: 'workspace-write' }) }
@@ -183,9 +218,9 @@ async function fixture(t, vendor, { peers = false, holdLoginStop = false, extraM
   }
   const accountPath = env => join(env.AUTOMAGIK_BOT_CLI_HOME, 'account')
   applyAcp(ctx, { dshTools: false, nativeTools: true }, {
-    store: { home: join(root, 'adapters'), binOf: () => ({ path: agent, version: '1' }), update: async () => {} },
-    legacyAdapters: true,
-    find: name => name === vendor || (peers && name === otherVendor) ? join(root, name) : undefined,
+    store: { home: join(root, 'adapters'), binOf: () => undefined, update: async () => {} },
+    profileCheck: () => false,
+    find: name => cliPaths[name],
     signedIn: async (spec, cli, { env }) => existsSync(accountPath(env)),
     account: async (spec, cli, { env }) => {
       if (skipIdentity && spec.key === vendor) { skipIdentity = false; return undefined }
@@ -194,7 +229,7 @@ async function fixture(t, vendor, { peers = false, holdLoginStop = false, extraM
       return org ? { ...who, id: `${who.id}\n${org}`, facets: { ...who.facets, org } } : who
     },
     loginSpawn: (cli, args, { env }) => {
-      assert.equal(cli, join(root, vendor))
+      assert.equal(cli, cliPaths[vendor])
       assert.deepEqual(args, vendor === 'claude' ? ['auth', 'login', '--claudeai'] : ['app-server', '--listen', 'stdio://'])
       return fakeLogin({ vendor, next, home: env.AUTOMAGIK_BOT_CLI_HOME, redeem: () => redeem, holdStop: holdLoginStop,
         onSpawn: attempt => launches.push(attempt) })

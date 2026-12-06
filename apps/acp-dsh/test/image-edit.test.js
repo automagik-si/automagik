@@ -230,7 +230,7 @@ function service({ signedIn = true, imageSetup: check } = {}) {
     provide: (name, value) => { services[name] = value }, on() {},
     effect: execute => { cleanups.push(execute()) }, emit() {},
   }
-  const store = { binOf: pkg => pkg === '@agentclientprotocol/codex-acp' ? { path: FAKE, version: '1' } : undefined,
+  const store = { binOf: () => undefined,
     busy: () => false, lastError: () => undefined, lastFailure: () => undefined, update: async () => {}, dispose() {} }
   apply(ctx, { claude: false, codex: true }, { store, cliStore: undefined,
     find: name => name === 'codex' ? '/fake/bin/codex' : undefined,

@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Session } from '@deepseek-ai/dsh-session'
 import { AGENTS } from '../src/host/agents.js'
+import { AgentRun } from '../src/host/acp.js'
 import { apply, SERVICE } from '../index.js'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { Backchannel } from '../src/host/backchannel.js'
@@ -995,4 +996,228 @@ test('AGENTS[acp-claude] reports native driver readiness without terminal setup 
   assert.equal(AGENTS['acp-claude'].driver, 'claude-native')
   const askRules = AGENTS['acp-claude'].hardAsk()?.claudeCode?.options?.settings?.permissions?.ask
   assert.equal(Array.isArray(askRules) && askRules.includes('Bash(git push)'), true)
+})
+
+test('ClaudeNativeRun honors initialize current_model, set_model response/errors, and message_start alias drift', async (t) => {
+  const dir = scratch(t)
+  const bin = join(dir, 'fake-claude-model-sync.mjs')
+  writeFileSync(bin, `
+import * as readline from 'node:readline'
+
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+rl.on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.type === 'control_request') {
+    const { request_id, request = {} } = msg
+    if (request.subtype === 'initialize') {
+      send({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id,
+          response: {
+            claude_code_version: '2.1.0',
+            current_model: 'sonnet',
+            current_permission_mode: 'default',
+            models: [
+              { value: 'default', displayName: 'Default' },
+              { value: 'sonnet', displayName: 'Sonnet 5.5' },
+              { value: 'haiku', displayName: 'Haiku 5.5' },
+            ],
+          },
+        },
+      })
+    } else if (request.subtype === 'set_model') {
+      if (request.model === 'haiku') {
+        send({ type: 'control_response', response: { subtype: 'error', request_id, error: 'Model unavailable' } })
+      } else {
+        send({ type: 'control_response', response: { subtype: 'success', request_id, response: { model: 'sonnet' } } })
+      }
+    } else {
+      send({ type: 'control_response', response: { subtype: 'success', request_id, response: {} } })
+    }
+  } else if (msg.type === 'user') {
+    send({
+      type: 'stream_event',
+      event: { type: 'message_start', message: { id: 'msg-drift', model: 'claude-sonnet-4-6' } },
+    })
+    send({
+      type: 'stream_event',
+      event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'drifted' } },
+    })
+    send({ type: 'result', is_error: false, stop_reason: 'end_turn', result: '' })
+  }
+})
+`)
+  const run = new ClaudeNativeRun({
+    name: 'Claude Code',
+    command: process.execPath,
+    args: [bin],
+    cwd: dir,
+  })
+  t.after(() => run.dispose())
+  const updates = []
+  const origUpdate = run.onUpdate.bind(run)
+  run.onUpdate = (update, sid) => {
+    updates.push(update)
+    return origUpdate(update, sid)
+  }
+  await run.start()
+  assert.equal(run.option('model').currentValue, 'sonnet')
+
+  // Control error on set_model must preserve the prior model without mutating currentModelId.
+  await assert.rejects(run.setOption('model', 'haiku'), /Model unavailable/)
+  assert.equal(run.option('model').currentValue, 'sonnet')
+
+  // Server returning an explicit effective model in set_model overrides the requested value.
+  await run.setOption('model', 'default')
+  assert.equal(run.option('model').currentValue, 'sonnet')
+
+  // Mid-turn message_start reporting a different concrete model under a pinned alias emits config_option_update.
+  const p = run.prompt([{ type: 'text', text: 'check drift' }])
+  for (;;) {
+    const ev = await run.next()
+    if (ev.type === 'end' || ev.type === 'error') break
+  }
+  await p
+  assert.ok(updates.some(u => u.sessionUpdate === 'config_option_update'))
+  const sonnetChoice = run.option('model').options.find(opt => opt.value === 'sonnet')
+  assert.equal(sonnetChoice?.name, 'claude-sonnet-4-6')
+})
+
+test('AgentRun echo-only setSessionConfigOption reply leaves pinned model unacknowledged', async () => {
+  const run = new AgentRun({ name: 'Fixture' })
+  run.sessionId = 'sess-echo'
+  run.conn = { setSessionConfigOption: async () => ({}) }
+  run.takeOptions([{
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    currentValue: 'default',
+    options: [
+      { value: 'default', name: 'Default' },
+      { value: 'sonnet', name: 'Sonnet 5.5' },
+    ],
+  }])
+  await run.setOption('model', 'sonnet')
+  assert.equal(run.option('model').currentValue, 'sonnet')
+  assert.equal(run.reportedModel, undefined)
+  run.bindModel('claude-sonnet-5-5', 'sonnet', 'claude-sonnet-5-5')
+  assert.equal(run.acknowledgedModel(), undefined)
+})
+
+test('ClaudeNativeRun keeps requested --model across [1m], <synthetic>, opusplan, and real drift respawns', async (t) => {
+  const dir = scratch(t)
+  const argvLog = join(dir, 'argv.jsonl')
+  const bin = join(dir, 'fake-claude-reported-model.mjs')
+  writeFileSync(bin, `
+import { appendFileSync } from 'node:fs'
+import * as readline from 'node:readline'
+
+appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)) + '\\n')
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+rl.on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.type === 'control_request') {
+    const { request_id, request = {} } = msg
+    if (request.subtype === 'initialize') {
+      send({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id,
+          response: {
+            claude_code_version: '2.1.0',
+            current_model: 'claude-fable-5-1[1m]',
+            current_permission_mode: 'default',
+            models: [
+              { value: 'claude-fable-5-1[1m]', displayName: 'Fable 5.1 (1M)' },
+              { value: 'opusplan', displayName: 'Opus Plan' },
+            ],
+          },
+        },
+      })
+    } else {
+      send({ type: 'control_response', response: { subtype: 'success', request_id, response: {} } })
+    }
+  } else if (msg.type === 'user') {
+    const prompt = msg.message?.content?.[0]?.text ?? ''
+    const reported = prompt.startsWith('REPORT:') ? prompt.slice('REPORT:'.length) : 'claude-fable-5-1'
+    send({
+      type: 'stream_event',
+      event: { type: 'message_start', message: { id: 'msg-' + reported, model: reported } },
+    })
+    send({
+      type: 'stream_event',
+      event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok:' + reported } },
+    })
+    send({ type: 'result', is_error: false, stop_reason: 'end_turn', result: '' })
+  }
+})
+`)
+  const run = new ClaudeNativeRun({
+    name: 'Claude Code',
+    command: process.execPath,
+    args: [bin],
+    cwd: dir,
+  })
+  t.after(() => run.dispose())
+  const updates = []
+  const origUpdate = run.onUpdate.bind(run)
+  run.onUpdate = (update, sid) => {
+    updates.push(update)
+    return origUpdate(update, sid)
+  }
+  const ask = async text => {
+    const p = run.prompt([{ type: 'text', text }])
+    for (;;) {
+      const ev = await run.next()
+      if (ev.type === 'end' || ev.type === 'error') break
+    }
+    await p
+  }
+  const lastModelFlag = () => {
+    const argv = readFileSync(argvLog, 'utf8').trim().split('\n').map(l => JSON.parse(l)).at(-1)
+    const idx = argv.indexOf('--model')
+    return idx >= 0 ? argv[idx + 1] : undefined
+  }
+
+  await run.start()
+  assert.equal(run.option('model').currentValue, 'claude-fable-5-1[1m]')
+
+  // Reporting base model id (without [1m]) or dated variant must not emit drift or strip [1m].
+  await ask('REPORT:claude-fable-5-1')
+  await ask('REPORT:claude-fable-5-1-20260501')
+  // Reporting <synthetic> (API/rate-limit synthetic message) must be ignored completely.
+  await ask('REPORT:<synthetic>')
+  assert.equal(updates.filter(u => u.sessionUpdate === 'config_option_update').length, 0)
+  assert.equal(run.option('model').currentValue, 'claude-fable-5-1[1m]')
+
+  // Respawn via fork must keep --model claude-fable-5-1[1m].
+  await run.fork({ cwd: dir })
+  assert.equal(lastModelFlag(), 'claude-fable-5-1[1m]')
+
+  // Real drift to another Claude model emits config_option_update without overwriting requested --model.
+  await ask('REPORT:claude-haiku-4-5')
+  const driftUpdates = updates.filter(u => u.sessionUpdate === 'config_option_update')
+  assert.equal(driftUpdates.length, 1)
+  assert.equal(run.option('model').currentValue, 'claude-haiku-4-5')
+
+  // Respawn after drift must still launch with the user-selected --model claude-fable-5-1[1m].
+  await run.fork({ cwd: dir })
+  assert.equal(lastModelFlag(), 'claude-fable-5-1[1m]')
+  assert.equal(run.option('model').currentValue, 'claude-fable-5-1[1m]')
+
+  // Composite routing alias (opusplan) must neither emit false drift nor collapse on respawn.
+  await run.setOption('model', 'opusplan')
+  const beforeOpusplan = updates.filter(u => u.sessionUpdate === 'config_option_update').length
+  await ask('REPORT:claude-sonnet-4-6')
+  assert.equal(updates.filter(u => u.sessionUpdate === 'config_option_update').length, beforeOpusplan)
+  await run.fork({ cwd: dir })
+  assert.equal(lastModelFlag(), 'opusplan')
 })
