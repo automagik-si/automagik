@@ -47,7 +47,7 @@ import { isSolverLooks } from '../shared/solver-look-policy.js'
 import { SOLVER_WEARS, solverDefaultShape } from '../shared/solver-looks.js'
 import { isGuardGroupRefusal, refusal } from './refusal.js'
 import { tokenProviders } from './secrets.js'
-import { cloudOwner, cloudWorkspace, createBitwardenSetup, forwardedPrincipal, OWNER_ONLY, SECRETS_MANAGER, tokenAction } from './bitwarden-cloud.js'
+import { cloudOwner, cloudWorkspace, createBitwardenSetup, forwardedPrincipal, OWNER_ONLY, SECRETS_MANAGER, SETUP_LOCAL_ONLY, tokenAction } from './bitwarden-cloud.js'
 
 const publicBot = bot => {
   if (!bot || (!Object.hasOwn(bot, 'waitingRole') && !Object.hasOwn(bot, 'reviewerMade') && !Object.hasOwn(bot, 'reviewerModelChoices'))) return bot
@@ -1244,7 +1244,7 @@ export function install(rt) {
         return ok(await rt.vaultTokenAction(endpoint, body, actor))
       }
       if (endpoint === 'bitwarden-setup') {
-        if (actor === undefined) return fail('Set Bitwarden up in Settings on this computer.', 'bot/refused')
+        if (actor === undefined) return fail(SETUP_LOCAL_ONLY, 'bot/refused')
         const readOnly = rt.readOnly()
         if (readOnly !== undefined) return fail(readOnly, 'bot/read-only')
         if (rt.updateHoldView?.() === true) return fail('An update is running. Try again when it is done.', 'bot/update-running')

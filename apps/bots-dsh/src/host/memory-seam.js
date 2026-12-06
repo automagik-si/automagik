@@ -83,7 +83,7 @@ const TRANSCRIPT_TOOL_NAMES = new Set(['read_own_chat', 'read_group_chat'])
 const HOST_STATE_TOOLS = new Set([
   'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors', 'solver_progress',
   'message_bot', 'stop_bot', 'post_to_group', 'ask_user', 'show_view',
-  'show_settings', 'group_relay', 'group_goal', 'start_task',
+  'show_settings', 'connect_bitwarden', 'group_relay', 'group_goal', 'start_task',
 ])
 const UP_SEGMENT = /(?:^|[\\/])\.\.(?:$|[\\/]|,|})/
 

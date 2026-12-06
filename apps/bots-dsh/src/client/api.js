@@ -14,7 +14,7 @@ export const isRefusal = code => REFUSALS.has(code) || code === 'bot/review-guar
 export const call = async (endpoint, payload, signal) => {
   const active = requestViewer(endpoint)
   const viewer = active?.viewer?.id
-  const vault = endpoint.startsWith('vault-')
+  const vault = endpoint.startsWith('vault-') || endpoint === 'bitwarden-setup'
   let response
   try {
     // Document-relative so the Web UI keeps working under a mounted base path.
@@ -67,7 +67,8 @@ export const call = async (endpoint, payload, signal) => {
     // Keep the selector and Solver dialog's machine-readable refusal reasons through translation.
     const reason = result.error?.reason
     if (code === 'bot/refused' && (['needs-new-conversation', 'reply-running', ROLES_OFF_REASON].includes(reason) ||
-        endpoint === 'vault-login' && reason === 'code')) {
+        endpoint === 'vault-login' && reason === 'code' ||
+        endpoint === 'bitwarden-setup' && typeof reason === 'string' && /^setup-[a-z]+$/.test(reason))) {
       error.reason = result.error.reason
     }
     const staleShare = code === 'bot/stale' && endpoint === 'update-bot' && Object.hasOwn(payload ?? {}, 'people')

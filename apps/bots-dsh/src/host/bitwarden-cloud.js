@@ -13,13 +13,15 @@
 // `vault-token-set` endpoint of POST /api/omni-ui with provider `bitwarden-secrets`, which channel.js admits
 // for the Cloud owner and hands to `rt.vaultTokenAction` (secrets.js): audited, stored encrypted, never echoed.
 import { refusal } from './refusal.js'
+import { OWNER_ONLY, SETUP_LOCAL_ONLY, SETUP_STEPS, TOKEN_LOCAL_ONLY } from '../shared/bitwarden-setup.js'
+
+export { OWNER_ONLY, SETUP_LOCAL_ONLY, TOKEN_LOCAL_ONLY }
 
 export const SECRETS_MANAGER = 'bitwarden-secrets'
 export const VAULT_PLUGIN = '@automagik/vault-dsh'
 export const PROVIDER_PLUGIN = '@automagik/vault-bitwarden-secrets-dsh'
 // The endpoint names (bitwarden-setup; vault-token-set, vault-token-clear and vault-signout) stay literal in
 // channel.js, so the caller inventory (test/caller-policy.test.js) reads every owner endpoint.
-export const OWNER_ONLY = 'Only the team owner, signed in to this Automagik Cloud workspace, can change Bitwarden here.'
 
 const ROLES = new Set(['owner', 'admin', 'member', 'guest'])
 const identity = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/\p{Cc}/u.test(value)
@@ -56,14 +58,8 @@ export function auditWho(actor) {
 
 export const tokenAction = endpoint => endpoint === 'vault-token-set' ? 'set' : 'clear'
 
-const STEPS = Object.freeze({
-  manager: 'Check the plugin manager',
-  vault: 'Turn on Vault',
-  service: 'Start Vault',
-  bws: 'Fetch bws 2.1.0',
-  provider: 'Turn on Bitwarden Secrets Manager',
-  ready: 'Start Bitwarden Secrets Manager',
-})
+// The step titles live in shared/bitwarden-setup.js, so the Connect Bitwarden card draws the same steps.
+const STEPS = Object.freeze(Object.fromEntries(SETUP_STEPS))
 
 // Vault's installer codes (apps/vault-dsh/src/clis/install.js), in plain words.
 export const BWS_REASONS = new Map([

@@ -23,7 +23,7 @@ import { credentialParts } from './connectors/credential-fields.js'
 import { GITHUB_SECRET } from './connectors/index.js'
 import { isFeatureSecret } from './secret-ownership.js'
 import { ADMITTED_TTL_MS, createSecretRefs } from './secret-refs.js'
-import { auditWho } from './bitwarden-cloud.js'
+import { auditWho, TOKEN_LOCAL_ONLY } from './bitwarden-cloud.js'
 import { installHumanSecretAdmission } from './human-secret-admission.js'
 import { installSecretShellCapture } from './secret-shell-capture.js'
 import { hashicorp, hashicorpItem, validHashicorpConnection, validHashicorpField } from './vault-hashicorp.js'
@@ -3367,7 +3367,7 @@ export function install(rt) {
   // session; `vault-token-clear` and `vault-signout` revoke it. The token goes from the request body to the
   // encrypted store and the provider only: no return value, refusal, log line or audit row carries it.
   async function vaultTokenAction(endpoint, body = {}, actor) {
-    if (actor?.route !== 'cloud-owner') throw refusal('Change Bitwarden in Settings on this computer.')
+    if (actor?.route !== 'cloud-owner') throw refusal(TOKEN_LOCAL_ONLY)
     await loadSecrets()
     const saved = storeState?.doc?.connections?.[secretsManager] !== undefined
       || secretSources?.connectionOf?.(secretsManager) !== undefined
