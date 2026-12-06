@@ -3939,11 +3939,17 @@ export class AcpAdapter extends LlmAdapter {
         // left to the bridge too; its own tools keep their cards.
         // `ToolSearch` is the adapter's own deferred-tool loader (it stays with `tools: []`); it
         // is not a DSH tool and gets no card or dialog either.
+        // Hermes's bridge call is known only by its title (names.js hermesBridgeTool), so it is
+        // left out only while it asked nothing: a call that asks keeps its card and DSH's dialog.
+        const titled = tool.bridgeTitle === true && tool.permission === undefined
         const skip = tool.skillBridge === true || tool.restrictedIdentity === true || (live.bridge?.only === undefined && (
-          tool.drift === true || tool.structuredName === 'ToolSearch'
+          tool.drift === true || tool.structuredName === 'ToolSearch' || titled
           || (!tool.skillConflict && (tool.bridge === true || (agent.refresh === 'fork' && tool.mcp === true)))))
         if (live.bridge !== undefined && skip) {
           live.run.answerSkippedMcp(tool)
+          // No card will ask for it now, so a question it asks later is withdrawn (acp.js
+          // onPermission answers `unanswerable` as cancelled), never allowed.
+          if (titled) tool.unanswerable = true
           if (tool.drift === true) {
             // Drift can be discovered after the nameless event was queued. No card will ask
             // its question: the built-in call already started and is being cancelled. A

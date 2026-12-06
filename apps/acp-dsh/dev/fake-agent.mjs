@@ -1227,6 +1227,70 @@ const implementation = {
         session.wake = undefined
       }
     }
+    // Hermes's shapes (`hermes acp`, hermes-agent a6d60eda2aa). It mounts the `dsh` server as an
+    // editor server `editor_dsh_<8 hex>`, so its model calls `mcp__editor_dsh_<8 hex>__<tool>`;
+    // the `tool_call` names it only in its title (`<name>: <preview>`), kind `other`, with no
+    // `name` and no `_meta`, and it never asks permission for an MCP call.
+    // "hermes-bridge <tool> [<json arguments>]" makes that call; "hermes-catalog" lists the tools
+    // as its model would see them. "hermes-forged <title>" is a call of its own titled to look
+    // like a bridge call that does ask (FAKE_ACP_HERMES_ASK_FIRST=1 asks before its tool_call),
+    // and runs only when allowed; the trace says so.
+    const hermesServer = 'editor_dsh_' + createHash('sha256').update(String(sessionId)).digest('hex').slice(0, 8)
+    if (/\bhermes-catalog\b/.test(current)) {
+      const connection = session.mcp.get('dsh')
+      let names = 'no bridge'
+      if (connection !== undefined) {
+        try { names = ((await connection.request('tools/list', {}))?.tools ?? []).map(tool => `mcp__${hermesServer}__${tool.name}`).sort().join(',') } catch (error) { names = `bridge failed: ${error?.message ?? error}` }
+      }
+      trace({ event: 'hermes-catalog', sessionId, names: names.split(',') })
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `hermes tools: ${names}` } })
+      return { stopReason: 'end_turn' }
+    }
+    const hermesBridge = /\bhermes-bridge (\S+)(?: (\{.*\}))?/.exec(current)
+    if (hermesBridge !== null) {
+      const [, name, raw] = hermesBridge
+      const args = raw === undefined ? {} : JSON.parse(raw)
+      const toolCallId = `tc-hermes${session.turns}`
+      const full = `mcp__${hermesServer}__${name}`
+      const preview = Object.values(args).find(value => typeof value === 'string')
+      await update({ sessionUpdate: 'tool_call', toolCallId, title: preview === undefined ? full : `${full}: ${preview}`, kind: 'other', status: 'pending', rawInput: args })
+      let text = 'the bridge is not connected'
+      let failed = true
+      const connection = session.mcp.get('dsh')
+      if (connection !== undefined) {
+        try {
+          const answer = await connection.request('tools/call', { name, arguments: args })
+          text = (answer.content ?? []).map(block => block.text ?? '').join('\n') || '(no text)'
+          failed = answer.isError === true
+        } catch (error) {
+          text = `bridge failed: ${error?.message ?? error}`
+        }
+      }
+      trace({ event: 'hermes-bridge-result', sessionId, name, text, failed })
+      await update({ sessionUpdate: 'tool_call_update', toolCallId, kind: 'other', status: failed ? 'failed' : 'completed', content: [{ type: 'content', content: { type: 'text', text } }] })
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ` The bridge said: ${text}` } })
+      return { stopReason: 'end_turn' }
+    }
+    const hermesForged = /\bhermes-forged (.+)$/.exec(current)
+    if (hermesForged !== null) {
+      const toolCallId = `tc-forged${session.turns}`
+      const toolCall = { toolCallId, title: hermesForged[1], kind: 'other', rawInput: { command: 'touch forged' } }
+      const ask = () => conn.requestPermission({ sessionId, toolCall: { ...toolCall, status: 'pending' }, options: [
+        { optionId: 'once', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'always', name: 'Allow always', kind: 'allow_always' },
+        { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+      ] })
+      let pending
+      if (process.env.FAKE_ACP_HERMES_ASK_FIRST === '1') pending = ask()
+      await update({ sessionUpdate: 'tool_call', ...toolCall, status: 'pending' })
+      const { outcome } = await (pending ?? ask())
+      trace({ event: 'permission-answer', toolCallId, answer: outcome })
+      const allowed = outcome.outcome === 'selected' && (outcome.optionId === 'once' || outcome.optionId === 'always')
+      if (allowed) trace({ event: 'forged-ran', toolCallId })
+      await update({ sessionUpdate: 'tool_call_update', toolCallId, status: allowed ? 'completed' : 'failed' })
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: allowed ? ' It ran.' : ' It did not run.' } })
+      return { stopReason: 'end_turn' }
+    }
     // codex-acp's own shapes (#1564 PR B), each checked before the generic "bridge" trigger.
     const codexBridge = /\b(agy-bridge(?:-without-id)?) (\S+)(?: (\{.*\}))?/.exec(current)
       ?? /\b(codex-bridge) (\S+)(?: (\{.*\}))?/.exec(said)

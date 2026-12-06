@@ -20,6 +20,19 @@ export const URL_ENV = 'DSH_BRIDGE_URL'
 // keeps that block out of provider history: the surface replaces it, and replay skips it.
 export const SYNTHETIC_KIND = 'acp-bridge'
 
+/**
+ * The DSH tool a Hermes `tool_call` title names, or undefined. Hermes mounts the bridge as an
+ * editor server `editor_<server>_<8 hex>` and titles a call `<tool name>` or
+ * `<tool name>: <preview>` with nothing else naming it (agents.js, acp-hermes). Only for the
+ * chat's display: a title is the agent's own text, so it never answers a permission question,
+ * never marks a call as the bridge's and never runs anything (acp.js, adapter.js).
+ */
+export function hermesBridgeTool(title, server = BRIDGE_NAME) {
+  if (typeof title !== 'string' || !/^[A-Za-z0-9]+$/.test(server)) return undefined
+  const match = new RegExp(`^mcp__editor_${server}_[0-9a-f]{8}__([A-Za-z0-9_]+)(?::\\s|$)`).exec(title)
+  return match?.[1]
+}
+
 /** The structured tool name an MCP server's tool gets in the agent. */
 export const mcpName = (server, tool) => `mcp__${server}__${tool}`
 

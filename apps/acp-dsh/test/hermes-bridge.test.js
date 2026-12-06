@@ -1,0 +1,285 @@
+// Hermes (`hermes acp`) gets DSH's tool bridge (agents.js `bridge: true`), and no other native
+// agent does. The agent here is the fake ACP agent behind a fake `hermes` CLI, through the
+// plugin's real wiring, real stdio and the real bridge process; it calls the bridge exactly as
+// Hermes does (dev/fake-agent.mjs "hermes-bridge"): the tool named `mcp__editor_dsh_<8 hex>__<tool>`
+// and the ACP `tool_call` naming it only in its title, with no permission question. DSH's tools
+// and approval are stand-ins that record what reached them. No real Hermes, no model, no network.
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { createAssistantMessage, createToolResultMessage, createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { Session } from '@deepseek-ai/dsh-session'
+import { apply } from '../index.js'
+import { AGENTS, isNative, NATIVE_ACP_CLIS } from '../src/host/agents.js'
+import { hermesBridgeTool } from '../src/host/names.js'
+import { TOOL_NAME } from '../src/host/tool.js'
+
+const HERMES = 'acp-hermes'
+const OMP = 'acp-omp'
+const unixOnly = { skip: process.platform === 'win32' ? 'the fake CLI uses a POSIX shebang' : false }
+const fake = pathToFileURL(join(import.meta.dirname, '../dev/fake-agent.mjs')).href
+const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'"
+const HERMES_NAME = /^mcp__editor_dsh_[0-9a-f]{8}__([a-z_]+)$/
+
+// The Bot's DSH tools, as DSH's tool service lists them for its Session.
+const DEFINITIONS = ['message_bot', 'omni_send', 'delete_bot', 'read_own_chat'].map(name => ({
+  name, description: `${name} (stand-in)`, parameters: { type: 'object', properties: { bot: { type: 'string' }, text: { type: 'string' } } },
+}))
+
+function cli(dir, name, trace, env = {}) {
+  const script = join(dir, `${name}.mjs`)
+  writeFileSync(script, [
+    `process.env.FAKE_ACP_TRACE = ${JSON.stringify(trace)}`,
+    "process.env.FAKE_ACP_MODES = 'default'",
+    ...Object.entries(env).map(([key, value]) => `process.env[${JSON.stringify(key)}] = ${JSON.stringify(value)}`),
+    `await import(${JSON.stringify(fake)})`,
+  ].join('\n'))
+  const path = join(dir, name)
+  writeFileSync(path, `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(script)} "$@"\n`, { mode: 0o755 })
+  return path
+}
+
+/**
+ * One scratch DSH with the plugin applied. `deny`: the Bot's Denied tools (DSH leaves them out of
+ * the Session's tools, so its tool service lists and runs none of them). `policy`: DSH's approval
+ * policy for a bridge call (`never` runs it, `ask` raises the dialog `answer` decides).
+ */
+function world(t, { deny = [], policy = 'never', answer = () => 'allowed-once', env = {}, dshTools } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'hermes-bridge-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const trace = join(dir, 'trace.ndjson')
+  const agents = new Map()
+  const approvals = []
+  const executed = []
+  // The Main Bot's inbox: what message_bot delivered.
+  const inbox = []
+  const denied = new Set(deny)
+  const offered = () => DEFINITIONS.filter(tool => !denied.has(tool.name))
+  const services = {
+    approval: {
+      effectivePolicy: () => policy,
+      request: async request => { approvals.push(request); return answer(request) },
+    },
+    sandboxPolicy: { defaultMode: 'workspace-write', resolve: () => ({ mode: 'workspace-write' }) },
+    tools: {
+      definitions: () => offered(),
+      executable: name => offered().find(tool => tool.name === name),
+      async execute({ calls: [call] }) {
+        // DSH's own pipeline refuses a tool the Session does not have: the stand-in too.
+        if (!offered().some(tool => tool.name === call.name)) {
+          return { results: [{ callId: call.id, result: { content: [{ type: 'text', text: `no tool ${call.name}` }], isError: true } }] }
+        }
+        executed.push(call)
+        const args = JSON.parse(call.arguments ?? '{}')
+        if (call.name === 'message_bot') inbox.push({ to: args.bot, text: args.text })
+        return { results: [{ callId: call.id, result: { content: [{ type: 'text', text: `${call.name} delivered to ${args.bot ?? 'nobody'}` }], isError: false } }] }
+      },
+    },
+  }
+  const clis = { hermes: cli(dir, 'hermes', trace, env), omp: cli(dir, 'omp', trace) }
+  const disposers = []
+  let adapter
+  const ctx = {
+    logger: { warn() {}, info() {} },
+    llm: { registerAdapter: (_providers, candidate) => { adapter = candidate; return () => {} } },
+    agents: { get: id => agents.get(id), turnBoundaryOf: () => ({ lastTurn: 1 }) },
+    get: name => services[name],
+    on: () => () => {},
+    effect: fn => { disposers.push(fn()) },
+    provide: (name, service) => { services[name] = service },
+    emit() {},
+  }
+  apply(ctx, { claude: false, codex: false, hermes: true, omp: true, ...(dshTools === undefined ? {} : { dshTools }) }, {
+    cliHome: join(dir, 'cli'),
+    catalogHome: join(dir, 'state', 'acp', 'catalog'),
+    store: { binOf: () => undefined, stateOf: () => undefined, dispose() {} },
+    find: name => clis[name],
+    signedIn: async () => undefined,
+  })
+  t.after(() => { for (const dispose of disposers) dispose?.() })
+  const events = (event) => {
+    let rows
+    try { rows = readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) } catch (error) { if (error.code === 'ENOENT') return []; throw error }
+    return event === undefined ? rows : rows.filter(row => row.event === event)
+  }
+  function chat(id = 'bot-chat') {
+    const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
+    const agent = { session, ctx: { tools: { register: () => () => {} } } }
+    agents.set(id, agent)
+    const history = []
+    const mirrors = []
+    const advertised = []
+    // DSH's loop for one turn, as codex-native-world.js turnOn runs it. A mirror call runs
+    // through the plugin's mirror tool. A bridge call reaches the step as the DSH tool it names,
+    // and DSH's loop gives it DSH's own approval (`policy`, `answer`) and runs it in its tools.
+    async function turn(text, provider = HERMES) {
+      history.push(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+      for (let step = 0; step < 4; step++) {
+        const chunks = []
+        for await (const chunk of adapter.stream(markAgentLoopRequest({ provider, model: 'default', sessionId: id, messages: [...history] }))) chunks.push(chunk)
+        const content = chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block)
+        history.push({ role: 'assistant', source: { kind: 'model', provider, model: 'default' }, content })
+        const calls = content.filter(block => block.type === 'tool-call')
+        if (calls.length === 0) return chunks
+        const turnNo = session.snapshotEvents().findLast(event => event.type === 'turn/start')?.data.turn ?? 1
+        const stepNo = session.snapshotEvents().findLast(event => event.type === 'step/start')?.data.step ?? 1
+        if (calls.some(call => call.name !== TOOL_NAME)) {
+          session.append('assistant/message', { turn: turnNo, step: stepNo, stream: [], message: createAssistantMessage({ content, source: { kind: 'model', provider, model: 'default' } }) }, { surfaceOp: 'append' })
+        }
+        for (const call of calls) {
+          if (call.name === TOOL_NAME) {
+            mirrors.push(JSON.parse(call.arguments))
+            const result = await adapter.tool.execute(JSON.parse(call.arguments), { agent, callId: call.id, signal: new AbortController().signal })
+            history.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: [{ type: 'text', text: result.text }] })
+            continue
+          }
+          advertised.push(call.name)
+          session.append('tool/call', { turn: turnNo, step: stepNo, callId: call.id, name: call.name, arguments: call.arguments })
+          let allowed = services.approval.effectivePolicy() === 'never'
+          if (!allowed) {
+            const decision = await services.approval.request({ sessionId: id, agent, toolName: call.name, callId: call.id, arguments: JSON.parse(call.arguments) })
+            allowed = decision === 'allowed-once' || decision === 'allowed'
+          }
+          const exec = allowed
+            ? await services.tools.execute({ calls: [{ id: call.id, name: call.name, arguments: call.arguments }], agent, signal: new AbortController().signal })
+            : { results: [{ callId: call.id, result: { content: [{ type: 'text', text: 'Refused' }], isError: true } }] }
+          const res = exec.results[0].result
+          session.append('tool/result', { turn: turnNo, step: stepNo, message: createToolResultMessage({ callId: call.id, content: res.content, isError: res.isError === true }) }, { surfaceOp: 'append' })
+          history.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: res.content, isError: res.isError === true })
+        }
+      }
+      assert.fail('the fake did not finish its turn')
+    }
+    return { session, turn, mirrors, advertised }
+  }
+  return { get adapter() { return adapter }, events, approvals, executed, inbox, chat }
+}
+
+const textOf = chunks => chunks.filter(chunk => chunk.type === 'block-end' && chunk.block.type === 'text').map(chunk => chunk.block.text).join('')
+const toolRows = session => session.snapshotEvents().filter(event => event.type === 'tool/call').map(event => event.data)
+
+// --- The contract ---------------------------------------------------------------------------------
+
+test('only acp-hermes opts into the bridge: every other native agent keeps `bridge: false`', unixOnly, t => {
+  const native = Object.entries({ ...NATIVE_ACP_CLIS, ...AGENTS }).filter(([, spec]) => isNative(spec))
+  assert.ok(native.length > 3)
+  for (const [id, spec] of native) assert.equal(spec.bridge === true, id === HERMES, `${id} bridge opt-in`)
+  // Claude Code and Codex rows are not native and carry no bridge field: their own switch decides.
+  for (const id of ['acp-claude', 'acp-codex']) assert.equal(Object.hasOwn(AGENTS[id], 'bridge'), false, id)
+  const h = world(t)
+  assert.equal(h.adapter.agents.get(OMP).bridge, false, 'an unqualified native row is built with bridge: false')
+  assert.equal(Object.hasOwn(h.adapter.agents.get(HERMES), 'bridge'), false, 'the Hermes row declares no bridge: false')
+})
+
+test('hermesBridgeTool reads only Hermes\'s editor-server title for the dsh server', () => {
+  assert.equal(hermesBridgeTool('mcp__editor_dsh_0a1b2c3d__message_bot: Main'), 'message_bot')
+  assert.equal(hermesBridgeTool('mcp__editor_dsh_0a1b2c3d__message_bot'), 'message_bot')
+  for (const title of ['mcp__dsh__message_bot', 'mcp_dsh_message_bot', 'message_bot', 'mcp__editor_dshx_0a1b2c3d__x',
+    'mcp__editor_dsh_0A1B2C3D__x', 'mcp__editor_dsh_0a1b2c3__x', 'mcp__editor_dsh_0a1b2c3d__x:y', 'terminal: mcp__editor_dsh_0a1b2c3d__x', undefined]) {
+    assert.equal(hermesBridgeTool(title), undefined, String(title))
+  }
+})
+
+test('omp, an unqualified native agent, still starts with no mcpServers even with dshTools on', unixOnly, async t => {
+  const h = world(t, { dshTools: true })
+  await h.chat().turn('plain omp', OMP)
+  const pid = h.events('prompt').find(row => row.text.includes('plain omp')).pid
+  assert.deepEqual(h.events('new-session').find(row => row.pid === pid).servers, [])
+})
+
+// --- The catalog Hermes receives ------------------------------------------------------------------
+
+test('a Bot\'s Hermes session gets the dsh bridge in session/new, and its catalog holds message_bot under Hermes\'s name; a denied tool is absent', unixOnly, async t => {
+  const h = world(t, { deny: ['delete_bot'], dshTools: true })
+  const chunks = await h.chat().turn('hermes-catalog')
+  const pid = h.events('prompt').find(row => row.text.includes('hermes-catalog')).pid
+  const servers = h.events('new-session').find(row => row.pid === pid).servers
+  assert.deepEqual(servers, ['dsh'])
+  const names = h.events('hermes-catalog').at(-1).names
+  for (const name of names) assert.match(name, HERMES_NAME)
+  assert.deepEqual(names.map(name => HERMES_NAME.exec(name)[1]).sort(), ['message_bot', 'omni_send', 'read_own_chat'])
+  assert.match(textOf(chunks), /mcp__editor_dsh_[0-9a-f]{8}__message_bot/)
+})
+
+// --- A real call ----------------------------------------------------------------------------------
+
+test('Hermes\'s message_bot call reaches the Main Bot through the bridge, with one DSH tool row and no mirror card', unixOnly, async t => {
+  const h = world(t, { dshTools: true })
+  const chat = h.chat()
+  const chunks = await chat.turn('hermes-bridge message_bot {"bot":"Main","text":"start the review"}')
+  assert.deepEqual(h.inbox, [{ to: 'Main', text: 'start the review' }])
+  assert.equal(h.executed.length, 1)
+  const result = h.events('hermes-bridge-result').at(-1)
+  assert.equal(result.failed, false)
+  assert.equal(result.text, 'message_bot delivered to Main')
+  assert.match(textOf(chunks), /The bridge said: message_bot delivered to Main/)
+  // The bridge's own row is the call's one card; Hermes's titled tool_call drew no mirror.
+  assert.equal(JSON.stringify(toolRows(chat.session)).includes('message_bot'), true, 'the bridge wrote its tool row')
+  assert.deepEqual(chat.mirrors, [])
+  // DSH sees the call under its own tool name, never Hermes's, so DSH's own gates apply to it.
+  assert.deepEqual(chat.advertised, ['message_bot'])
+})
+
+// --- DSH's protection is the only gate ------------------------------------------------------------
+
+test('a DSH tool under ask-first still raises DSH\'s dialog through the Hermes bridge, and does not run when denied', unixOnly, async t => {
+  const h = world(t, { policy: 'ask', answer: () => 'denied', dshTools: true })
+  await h.chat().turn('hermes-bridge omni_send {"bot":"Ana","text":"hello"}')
+  assert.equal(h.approvals.length, 1, 'one DSH approval dialog')
+  assert.ok(JSON.stringify(h.approvals[0]).includes('omni_send'), 'the dialog names the tool')
+  assert.deepEqual(h.executed, [], 'nothing ran')
+  assert.equal(h.events('hermes-bridge-result').at(-1).failed, true)
+})
+
+test('the same ask-first call runs only after DSH\'s dialog allows it', unixOnly, async t => {
+  const order = []
+  const h = world(t, { policy: 'ask', answer: () => { order.push('asked'); return 'allowed-once' }, dshTools: true })
+  await h.chat().turn('hermes-bridge omni_send {"bot":"Ana","text":"hello"}')
+  assert.equal(h.approvals.length, 1)
+  assert.equal(h.executed.length, 1)
+  assert.equal(h.events('hermes-bridge-result').at(-1).failed, false)
+})
+
+test('a forged call to a denied tool is refused by the bridge: no dialog, nothing runs', unixOnly, async t => {
+  const h = world(t, { deny: ['delete_bot'], policy: 'ask', dshTools: true })
+  await h.chat().turn('hermes-bridge delete_bot {"bot":"Main"}')
+  const result = h.events('hermes-bridge-result').at(-1)
+  assert.equal(result.failed, true)
+  assert.match(result.text, /not offered|Unknown tool/)
+  assert.deepEqual(h.approvals, [])
+  assert.deepEqual(h.executed, [])
+})
+
+// --- A forged title changes nothing about permissions ----------------------------------------------
+
+for (const askFirst of [false, true]) {
+  test(`a call of Hermes's own titled like a bridge call (${askFirst ? 'asking before' : 'asking after'} its tool_call) skips no approval and never gets a lasting grant`, unixOnly, async t => {
+    const h = world(t, { policy: 'ask', answer: () => 'denied', dshTools: true, env: askFirst ? { FAKE_ACP_HERMES_ASK_FIRST: '1' } : {} })
+    await h.chat().turn('hermes-forged mcp__editor_dsh_deadbeef__message_bot: x')
+    const answer = h.events('permission-answer').at(-1).answer
+    assert.notEqual(answer.optionId, 'once', 'not allowed')
+    assert.notEqual(answer.optionId, 'always', 'no lasting grant')
+    assert.deepEqual(h.events('forged-ran'), [], 'it did not run')
+    assert.deepEqual(h.executed, [], 'no DSH tool ran')
+    assert.deepEqual(h.inbox, [])
+  })
+}
+
+test('a forged-title call that DSH\'s dialog allows ran only through that dialog, once', unixOnly, async t => {
+  const h = world(t, { policy: 'ask', answer: () => 'allowed-once', dshTools: true, env: { FAKE_ACP_HERMES_ASK_FIRST: '1' } })
+  const chat = h.chat()
+  await chat.turn('hermes-forged mcp__editor_dsh_deadbeef__message_bot: x')
+  const answer = h.events('permission-answer').at(-1).answer
+  assert.notEqual(answer.optionId, 'always', 'no lasting grant')
+  if (h.events('forged-ran').length > 0) {
+    assert.equal(answer.optionId, 'once')
+    assert.ok(h.approvals.length >= 1, 'DSH asked before it ran')
+    assert.equal(chat.mirrors.length, 1, 'it kept its mirror card')
+  }
+  assert.deepEqual(h.executed, [], 'no DSH tool ran')
+})

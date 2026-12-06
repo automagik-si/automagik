@@ -407,10 +407,19 @@ differs from Claude Code and Codex:
   Session's level, and what it asks is answered by DSH's approval under that level. Its own
   permission settings still decide what it asks about. One that does not offer `default`
   fails the turn. A table agent with no mode for DSH's level would say so once in the chat.
-- **No DSH tool bridge.** DSH's tools do not reach them, even with `dshTools: true`: their
-  tool naming over ACP is not proven the way Claude Code's was, and an unrecognised bridge
-  call would draw two cards and ask twice. The transcript replay on a model switch reaches them
-  like any agent.
+- **No DSH tool bridge, except Hermes.** DSH's tools do not reach Antigravity or omp (nor any
+  other native agent), even with `dshTools: true`: their tool naming over ACP is not proven the
+  way Claude Code's was, and an unrecognised bridge call would draw two cards and ask twice.
+  Hermes's is proven (`bridge: true` on its row, `src/host/agents.js`): `hermes acp` hands
+  `session/new`'s `mcpServers` to its gateway, which mounts the `dsh` server as
+  `editor_dsh_<8 hex>`, so its model calls `mcp__editor_dsh_<8 hex>__<tool>` and its
+  `tool_call` names that only in its title. Hermes never asks permission for an MCP call, so
+  DSH's own approval and the Bot's Denied tools are the call's only gates, as for any bridge
+  call. The title only leaves out the duplicate mirror card of a call that asked nothing
+  (`hermesBridgeTool`, `src/host/names.js`); a question that call asks later is withdrawn,
+  never allowed. A Bot's Hermes chat gets the bridge as any Bot's chat does (its role tools are
+  in DSH); `dshTools: false` still turns it off. The transcript replay on a model switch reaches
+  them like any agent.
 - **omp with native tools off.** In a team, an OFF chat starts as
   `omp acp --no-tools --no-extensions --no-lsp --config <acp-state>/omp/native-off.yml`.
   The verified per-launch overlay disables the settings that can add tools back, and the child
