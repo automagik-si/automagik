@@ -88,7 +88,7 @@ const TEAM = {
   rooms: {}, exchanges: [], exchangeTurns: {}, questions: {},
 }
 
-function setup(local) {
+function setup(local, github = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-connectors-gh-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
   const mounts = []
@@ -102,7 +102,7 @@ function setup(local) {
   }
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
-  apply(ctx, { home, github: { api: 'https://gh.test', local } })
+  apply(ctx, { home, github: { api: 'https://gh.test', local, ...github } })
   return { ctx, home, mounts }
 }
 async function call(ctx, endpoint, payload) {
@@ -187,6 +187,27 @@ test('gh signed out between the offer and the click says so, saves nothing and w
   assert.equal(result.error.message, GITHUB_LOCAL_GONE)
   assert.deepEqual((await call(ctx, 'state', {})).value.secrets, [])
   assert.equal(githubRow((await call(ctx, 'state', {})).value).local, undefined)
+})
+
+test('a plain-http GitHub address refuses the click before the gh token is read', async (t) => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => { throw new Error('no request may leave') }
+  t.after(() => { globalThis.fetch = realFetch })
+  for (const github of [{ url: 'http://mcp.gh.test/' }, { api: 'http://gh.test' }]) {
+    const asked = []
+    const { ctx, home, mounts } = setup(async (options) => {
+      asked.push(options)
+      return options?.token === false ? { login: 'octo' } : { login: 'octo', token: fresh() }
+    }, github)
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    await flush()
+    const result = await call(ctx, 'connector-connect', { id: 'github', local: true, login: 'octo' })
+    assert.equal(result.ok, false, JSON.stringify(github))
+    assert.match(result.error.message, /must start with https:\/\//)
+    assert.ok(asked.every(options => options?.token === false), 'the token was never read')
+    assert.deepEqual((await call(ctx, 'state', {})).value.secrets, [])
+    assert.equal(mounts.length, 0)
+  }
 })
 
 test('no gh login: no offer, and the row is off, never NOT SET UP', async (t) => {
