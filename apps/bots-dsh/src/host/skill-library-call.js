@@ -888,10 +888,15 @@ export function install(rt) {
       // for the next real request while clocks and snapshots can be rebuilt.
       const kept = decision.messages.flatMap(row => hostOnly.has(row.id) ? [modified.get(row.id)]
         : row.source?.kind === MEMORY_UPDATE_SOURCE ? [row] : [])
-      for (const row of [...kept, ...privateRows]) {
+      // A turn that carries a Bot's request through a steer cut still owes it an
+      // answer: the notice enters as the step's input, so the model answers the
+      // request instead of the turn completing empty, which reads as answered.
+      const carried = privateRows.length > 0 && rt.carriesRequest?.(agent.id) === true
+      for (const row of carried ? kept : [...kept, ...privateRows]) {
         agent.session.append('user/message', row, { surfaceOp: 'append' })
         if (row.source?.skillRoom === 'only') rt.roomSkillHandled?.(row.source.roomId, botId, row.source.exchangeId)
       }
+      if (carried) return { kind: 'enter', messages: privateRows }
       // An empty first step completes the turn. An existing tool continuation
       // can still finish the work that was already running when the person steered.
       return { kind: 'enter', messages: [] }
