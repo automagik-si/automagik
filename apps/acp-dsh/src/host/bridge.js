@@ -6,7 +6,6 @@
 // `/<sessionId>` JSON RPC protocol for compatibility tests spawning this script directly.
 import { randomBytes } from 'node:crypto'
 import { request } from 'node:http'
-import { createInterface } from 'node:readline'
 
 const CREDENTIAL = process.env.DSH_BRIDGE_CREDENTIAL
 const ATTACHMENT = randomBytes(16).toString('hex')
@@ -31,12 +30,71 @@ const isStreamableMcp = (() => {
   try { return new URL(URL_STR).pathname.endsWith('/mcp') } catch { return URL_STR.endsWith('/mcp') }
 })()
 
+// U+2028 and U+2029 go out escaped (still the same JSON): a client that reads lines the way
+// node:readline does would split a message at them.
+const SEPARATORS = /[\u2028\u2029]/g
 const write = (message) => {
-  process.stdout.write(`${JSON.stringify(message)}\n`)
+  process.stdout.write(`${JSON.stringify(message).replace(SEPARATORS, ch => `\\u${ch.charCodeAt(0).toString(16)}`)}\n`)
 }
 const reply = (id, result) => write({ jsonrpc: '2.0', id, result })
 const fail = (id, code, message) => write({ jsonrpc: '2.0', id, error: { code, message } })
 const notify = (method, params) => write({ jsonrpc: '2.0', method, ...(params === undefined ? {} : { params }) })
+
+// Stdin is split into JSON-RPC messages at LF only (a CR before it is dropped), never with
+// node:readline: readline also ends a line at U+2028 and U+2029, which JSON.stringify leaves raw
+// inside strings, so a call whose arguments held either character reached this bridge as two
+// unreadable halves and was never answered (the client waited out its whole MCP timeout).
+function readLines(input, onLine, onEnd) {
+  const pending = []
+  let ended = false
+  const emit = (line) => onLine(line.endsWith('\r') ? line.slice(0, -1) : line)
+  input.setEncoding('utf8')
+  input.on('data', (chunk) => {
+    let start = 0
+    let at
+    while ((at = chunk.indexOf('\n', start)) !== -1) {
+      pending.push(chunk.slice(start, at))
+      const line = pending.join('')
+      pending.length = 0
+      start = at + 1
+      emit(line)
+    }
+    if (start < chunk.length) pending.push(chunk.slice(start))
+  })
+  const end = () => {
+    if (ended) return
+    ended = true
+    const rest = pending.join('')
+    pending.length = 0
+    if (rest !== '') emit(rest)
+    onEnd()
+  }
+  input.on('end', end)
+  input.on('close', end)
+  input.on('error', end)
+}
+
+// What can still be read from a line that is not JSON: the request id (the last "id" member,
+// the envelope's own, as the SDKs write it last), the tool name and the file path, so the caller
+// gets an answer for its request and the host can say which call it lost. Never its content.
+function unreadable(line) {
+  const last = (pattern) => {
+    let found
+    for (const match of line.matchAll(pattern)) found = match[1]
+    if (found === undefined) return undefined
+    try { return JSON.parse(found) } catch { return undefined }
+  }
+  const id = last(/"id"\s*:\s*(-?\d{1,15}|"(?:[^"\\]|\\.){0,200}")(?=\s*(?:[,}]|$))/g)
+  const tool = last(/"name"\s*:\s*("[A-Za-z0-9_.-]{1,64}")/g)
+  const file = last(/"file_path"\s*:\s*("(?:[^"\\]|\\.){1,1024}")/g)
+  return {
+    id: typeof id === 'number' || typeof id === 'string' ? id : undefined,
+    tool: typeof tool === 'string' ? tool : undefined,
+    file: typeof file === 'string' ? file : undefined,
+    bytes: Buffer.byteLength(line),
+  }
+}
+const UNREADABLE_TEXT = 'the bridge could not read this request: it was not one line of JSON'
 
 // --- Streamable HTTP SSE MCP mode (/mcp) --------------------------------------------------
 
@@ -109,13 +167,34 @@ if (isStreamableMcp) {
       .catch(() => {})
   }
 
+  // Tell the host a request was lost, so its diagnostics name the call (tool, file, size).
+  function reportUnreadable(lost) {
+    if (shutdown.signal.aborted) return
+    const headers = {
+      Authorization: `Bearer ${CREDENTIAL}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      'x-dsh-bridge-attachment': ATTACHMENT,
+    }
+    if (mcpSessionId !== undefined) headers['mcp-session-id'] = mcpSessionId
+    const body = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/dsh/unreadable', params: lost })
+    const task = fetch(URL_STR, { method: 'POST', headers, body, signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(5_000)]) })
+      .then(response => response.body?.cancel()).catch(() => {})
+      .finally(() => inFlight.delete(task))
+    inFlight.add(task)
+  }
+
   async function forwardMcp(raw) {
     if (shutdown.signal.aborted) return
     let parsed
     try {
       parsed = JSON.parse(raw)
     } catch {
-      write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
+      const lost = unreadable(raw)
+      // Answer the request by its own id when it can be read and is not one already running.
+      const id = lost.id !== undefined && !inflightById.has(lost.id) ? lost.id : null
+      write({ jsonrpc: '2.0', id, error: { code: -32700, message: id === null ? 'Parse error' : UNREADABLE_TEXT } })
+      reportUnreadable({ ...lost, answered: id !== null })
       return
     }
     const isSingle = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
@@ -257,14 +336,12 @@ if (isStreamableMcp) {
   process.on('SIGTERM', abortAndExit)
   process.on('SIGINT', abortAndExit)
 
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
-  lines.on('line', (line) => {
+  readLines(process.stdin, (line) => {
     const trimmed = line.trim()
     if (trimmed === '') return
     const task = forwardMcp(trimmed).finally(() => inFlight.delete(task))
     inFlight.add(task)
-  })
-  lines.on('close', () => {
+  }, () => {
     stdinClosed = true
     if (exiting) return
     if (probed && !listed && inFlight.size === 0) return finishExit()
@@ -424,7 +501,13 @@ if (isStreamableMcp) {
 
   async function handle(line) {
     let message
-    try { message = JSON.parse(line) } catch { return }
+    try {
+      message = JSON.parse(line)
+    } catch {
+      const { id } = unreadable(line)
+      if (id !== undefined && !inflight.has(id)) fail(id, -32700, UNREADABLE_TEXT)
+      return
+    }
     if (message === null || typeof message !== 'object' || typeof message.method !== 'string') return
     const id = message.id
     if (id === undefined) {
@@ -455,12 +538,10 @@ if (isStreamableMcp) {
     }
   }
 
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
-  lines.on('line', (line) => {
+  readLines(process.stdin, (line) => {
     if (line.trim() === '') return
     void handle(line)
-  })
-  lines.on('close', () => stop())
+  }, () => stop())
   process.on('SIGTERM', () => stop())
   process.on('SIGINT', () => stop())
 }
