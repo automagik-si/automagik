@@ -199,7 +199,8 @@ export const AGENTS = Object.freeze({
   // Each is put in its own `default` mode, the one that asks, whatever DSH's level: what it asks
   // is answered by DSH's approval under the Session's level. Its own permission settings still
   // decide what it asks about. No bridge: DSH's tools reach none of them, even with `dshTools`
-  // on, until that agent's tool naming is proven as Claude Code's was (adapter.js bridgeOn).
+  // on, until that agent's tool naming is proven as Claude Code's was (adapter.js bridgeOn). A
+  // row proven so says `bridge: true` (Hermes, below); every other native row keeps none.
   'acp-hermes': Object.freeze({
     key: 'hermes',
     name: 'Hermes (ACP)',
@@ -214,6 +215,16 @@ export const AGENTS = Object.freeze({
     // Its ACP `authMethods` names this terminal step (`hermes-setup`, args `--setup`).
     signInHint: 'hermes acp --setup',
     modeFor: () => ['default'],
+    // DSH's tool bridge, proven against Hermes's source (hermes-agent a6d60eda2aa): `hermes acp`
+    // hands `session/new`'s `mcpServers` to its gateway as the session's editor servers
+    // (acp_adapter/gateway_server.py new_session), which mounts each one under
+    // `editor_<name>_<8 hex>` (gateway/session_local_mcp.py _server_names), so the model calls
+    // `mcp__editor_dsh_<8 hex>__<tool>` (tools/mcp/schema.py mcp_prefixed_tool_name). Its
+    // `tool_call` carries only a title, `<that name>` or `<that name>: <preview>`, and it never
+    // asks permission for an MCP call: DSH's approval on the bridge is the call's only gate.
+    // Nothing ties that tool_call to its bridge request, so it keeps its own card beside the
+    // bridge's row, and its bridge calls take the bridge's own path (adapter.js mintBridge).
+    bridge: true,
   }),
   'acp-antigravity': Object.freeze({
     key: 'antigravity',

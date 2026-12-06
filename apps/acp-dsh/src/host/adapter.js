@@ -1294,7 +1294,11 @@ export class AcpAdapter extends LlmAdapter {
       schemaBudget: providerRow?.mcpSchemaBudget,
       promptRunning: () => live.open === true && live.run?.busy === true,
       promptSkillRefusals: () => live.open && live.run?.busy ? live.run.promptSkillRefusals : undefined,
-      ...(only === undefined && {
+      // Hermes's tool_call and its bridge request share no identifier, so its own card (the
+      // mirror) is never left out, and that card waits for the call to end. An in-band call would
+      // wait for the next model step behind that card: Hermes's bridge calls take the bridge's own
+      // path instead (Backchannel.call: DSH's approval, the offered check, rows in the open step).
+      ...(only === undefined && provider !== 'acp-hermes' && {
         onCall: ({ name: toolName, arguments: args, callId, signal }) => new Promise((resolve, reject) => {
           if (live.open !== true || live.run?.busy !== true) {
             resolve({ content: [{ type: 'text', text: 'The turn is no longer active.' }], isError: true })

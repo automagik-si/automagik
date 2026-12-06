@@ -691,9 +691,10 @@ export function apply(ctx, config = {}, {
     ...(spec.refresh === undefined ? {} : { refresh: spec.refresh }),
     ...(spec.mcpSchemaBudget === undefined ? {} : { mcpSchemaBudget: spec.mcpSchemaBudget }),
     ...(spec.extraDirsFlag === undefined ? {} : { extraDirsFlag: spec.extraDirsFlag }),
-    // A native agent takes no bridge, names its own sign-in command when signed out, and says
-    // so in the chat when it has no mode for DSH's level (adapter.js).
-    ...(isNative(spec) ? { bridge: false } : {}),
+    // A native agent takes no bridge unless its row proved its tool naming (`bridge: true`,
+    // agents.js), names its own sign-in command when signed out, and says so in the chat when it
+    // has no mode for DSH's level (adapter.js).
+    ...(isNative(spec) && spec.bridge !== true ? { bridge: false } : {}),
     // The Bot team's native-tools switch: omp by its launch args, Codex by a checked config,
     // with the models it never applies to (adapter.js nativeKept).
     ...(spec.nativeSwitch ? { nativeSwitch: spec.nativeSwitch } : {}),

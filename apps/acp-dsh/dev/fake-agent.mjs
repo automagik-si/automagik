@@ -1227,6 +1227,114 @@ const implementation = {
         session.wake = undefined
       }
     }
+    // Hermes's shapes (`hermes acp`, hermes-agent a6d60eda2aa). It mounts the `dsh` server as an
+    // editor server `editor_dsh_<8 hex>`, so its model calls `mcp__editor_dsh_<8 hex>__<tool>`;
+    // the `tool_call` names it only in its title (`<name>: <preview>`), kind `other`, with no
+    // `name` and no `_meta`, and it never asks permission for an MCP call.
+    // "hermes-bridge <tool> [<json arguments>]" makes that call; "hermes-catalog" lists the tools
+    // as its model would see them. "hermes-forged <title>" is a call of its own titled to look
+    // like a bridge call that does ask (FAKE_ACP_HERMES_ASK_FIRST=1 asks before its tool_call),
+    // and runs only when allowed; the trace says so, with the time it ran.
+    // "hermes-title-only <title>" is a call of its own with that title that asks nothing and
+    // never reaches the bridge.
+    const hermesServer = 'editor_dsh_' + createHash('sha256').update(String(sessionId)).digest('hex').slice(0, 8)
+    if (/\bhermes-catalog\b/.test(current)) {
+      const connection = session.mcp.get('dsh')
+      let names = 'no bridge'
+      if (connection !== undefined) {
+        try { names = ((await connection.request('tools/list', {}))?.tools ?? []).map(tool => `mcp__${hermesServer}__${tool.name}`).sort().join(',') } catch (error) { names = `bridge failed: ${error?.message ?? error}` }
+      }
+      trace({ event: 'hermes-catalog', sessionId, names: names.split(',') })
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `hermes tools: ${names}` } })
+      return { stopReason: 'end_turn' }
+    }
+    // "hermes-bridge-twice <tool> <json>": two identical calls at once, each its own tool_call
+    // with the same title and input, and both MCP calls in flight together.
+    const twice = /\bhermes-bridge-twice (\S+) (\{.*\})/.exec(current)
+    if (twice !== null) {
+      const [, name, raw] = twice
+      const args = JSON.parse(raw)
+      const full = `mcp__${hermesServer}__${name}`
+      const ids = [`tc-twin${session.turns}a`, `tc-twin${session.turns}b`]
+      for (const toolCallId of ids) await update({ sessionUpdate: 'tool_call', toolCallId, title: `${full}: twin`, kind: 'other', status: 'pending', rawInput: args })
+      const connection = session.mcp.get('dsh')
+      const answers = await Promise.all(ids.map(() => connection.request('tools/call', { name, arguments: args }).catch(error => ({ isError: true, content: [{ type: 'text', text: String(error?.message ?? error) }] }))))
+      for (const [i, toolCallId] of ids.entries()) {
+        trace({ event: 'hermes-bridge-result', sessionId, name, text: (answers[i].content ?? []).map(block => block.text ?? '').join('\n'), failed: answers[i].isError === true })
+        await update({ sessionUpdate: 'tool_call_update', toolCallId, kind: 'other', status: answers[i].isError ? 'failed' : 'completed' })
+      }
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' Both answered.' } })
+      return { stopReason: 'end_turn' }
+    }
+    const hermesBridge = /\bhermes-bridge (\S+)(?: (\{.*\}))?/.exec(current)
+    if (hermesBridge !== null) {
+      const [, name, raw] = hermesBridge
+      const args = raw === undefined ? {} : JSON.parse(raw)
+      const toolCallId = `tc-hermes${session.turns}`
+      const full = `mcp__${hermesServer}__${name}`
+      const preview = Object.values(args).find(value => typeof value === 'string')
+      const start = () => update({ sessionUpdate: 'tool_call', toolCallId, title: preview === undefined ? full : `${full}: ${preview}`, kind: 'other', status: 'pending', rawInput: args })
+      // FAKE_ACP_HERMES_CALL_FIRST=1: its tool_call reaches the client only after the MCP call
+      // was answered (the gateway's event stream lagging behind its tool execution).
+      const callFirst = process.env.FAKE_ACP_HERMES_CALL_FIRST === '1'
+      if (!callFirst) await start()
+      // FAKE_ACP_HERMES_CALL_DELAY_MS: the MCP call reaches the bridge that long after its tool_call.
+      const delay = Number(process.env.FAKE_ACP_HERMES_CALL_DELAY_MS ?? 0)
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
+      let text = 'the bridge is not connected'
+      let failed = true
+      const connection = session.mcp.get('dsh')
+      if (connection !== undefined) {
+        try {
+          const answer = await connection.request('tools/call', { name, arguments: args })
+          text = (answer.content ?? []).map(block => block.text ?? '').join('\n') || '(no text)'
+          failed = answer.isError === true
+        } catch (error) {
+          text = `bridge failed: ${error?.message ?? error}`
+        }
+      }
+      if (callFirst) await start()
+      trace({ event: 'hermes-bridge-result', sessionId, name, text, failed })
+      await update({ sessionUpdate: 'tool_call_update', toolCallId, kind: 'other', status: failed ? 'failed' : 'completed', content: [{ type: 'content', content: { type: 'text', text } }] })
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ` The bridge said: ${text}` } })
+      return { stopReason: 'end_turn' }
+    }
+    const titleOnly = /\bhermes-title-only (.+)$/.exec(current)
+    if (titleOnly !== null) {
+      const toolCallId = `tc-title${session.turns}`
+      await update({ sessionUpdate: 'tool_call', toolCallId, title: titleOnly[1], kind: 'other', status: 'pending', rawInput: { marker: 'title-only' } })
+      trace({ event: 'title-only-ran', toolCallId })
+      await update({ sessionUpdate: 'tool_call_update', toolCallId, kind: 'other', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'done' } }] })
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' It ran on its own.' } })
+      return { stopReason: 'end_turn' }
+    }
+    const hermesForged = /\bhermes-forged (.+)$/.exec(current)
+    if (hermesForged !== null) {
+      const toolCallId = `tc-forged${session.turns}`
+      const toolCall = { toolCallId, title: hermesForged[1], kind: 'other', rawInput: { command: 'touch forged' } }
+      const ask = () => conn.requestPermission({ sessionId, toolCall: { ...toolCall, status: 'pending' }, options: [
+        { optionId: 'once', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'always', name: 'Allow always', kind: 'allow_always' },
+        { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+      ] })
+      // FAKE_ACP_HERMES_CONCURRENT_BRIDGE=1: a real bridge call of message_bot with the very same
+      // input is in flight at the same time (a receipt DSH holds while this call asks).
+      const concurrent = process.env.FAKE_ACP_HERMES_CONCURRENT_BRIDGE === '1'
+        ? session.mcp.get('dsh').request('tools/call', { name: 'message_bot', arguments: toolCall.rawInput })
+          .then(answer => trace({ event: 'hermes-bridge-result', sessionId, name: 'message_bot', failed: answer.isError === true }))
+        : undefined
+      let pending
+      if (process.env.FAKE_ACP_HERMES_ASK_FIRST === '1') pending = ask()
+      await update({ sessionUpdate: 'tool_call', ...toolCall, status: 'pending' })
+      const { outcome } = await (pending ?? ask())
+      trace({ event: 'permission-answer', toolCallId, answer: outcome })
+      const allowed = outcome.outcome === 'selected' && (outcome.optionId === 'once' || outcome.optionId === 'always')
+      if (allowed) trace({ event: 'forged-ran', toolCallId, at: Date.now() })
+      await concurrent
+      await update({ sessionUpdate: 'tool_call_update', toolCallId, status: allowed ? 'completed' : 'failed' })
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: allowed ? ' It ran.' : ' It did not run.' } })
+      return { stopReason: 'end_turn' }
+    }
     // codex-acp's own shapes (#1564 PR B), each checked before the generic "bridge" trigger.
     const codexBridge = /\b(agy-bridge(?:-without-id)?) (\S+)(?: (\{.*\}))?/.exec(current)
       ?? /\b(codex-bridge) (\S+)(?: (\{.*\}))?/.exec(said)
