@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path'
 import { extendsImage, readJson, releaseVersion } from './profile-state.mjs'
 
 const LIMIT = 64 * 1024
-// scripts/lane.ts PLUGINS. The server's multiuser adapter is outside the lane.
+// Matches apps/bots-dsh/src/host/supervisor/reinstall-intent.js PLUGINS. The server's multiuser adapter is outside the lane.
 const LANE = ['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'vault-dsh', 'vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh', 'vault-onepassword-dsh', 'welcome-dsh'].map(name => `@automagik/${name}`)
 const PIN = /^file:vendor\/automagik-update\/[0-9a-f]{64}\.tgz$/
 // The supervisor's version-1 records allow a v prefix and build metadata on kept versions.
