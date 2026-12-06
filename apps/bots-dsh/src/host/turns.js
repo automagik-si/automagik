@@ -939,6 +939,11 @@ export function install(rt) {
   // Roles whose turn owes the sender a reply: a 'stopped' notice asks the Bot to
   // acknowledge, exactly like a request; a no-reply request owes nothing.
   const expectsReply = info => info.role === 'stopped' || (info.role === 'request' && info.noReply !== true)
+  // Whether the running turn carries, through a steer cut, a Bot request it still owes an answer.
+  const carriesRequest = id => {
+    const entry = live.get(id)
+    return entry?.carried === true && entry.info !== undefined && expectsReply(entry.info) && !answersUser(entry.info)
+  }
   // A group Session speaks only in its group, so what its turns write goes there, also
   // for turns that a finished background job or a fresh part starts; a Bot's private
   // message to it is answered privately.
@@ -1455,6 +1460,7 @@ export function install(rt) {
         entry.switched = false
         entry.answers = false
         entry.opened = false
+        entry.spoke = false
         entry.roomToolSource = undefined
         entry.reviewReplyRequest = undefined
         entry.consumedResult = undefined
@@ -1767,6 +1773,7 @@ export function install(rt) {
         }
         break
       case 'assistant/message': {
+        entry.spoke = true
         const attempt = entry.requestAttempt
         if (attempt?.session === session && attempt.turn === event.data?.turn && attempt.step === event.data?.step) {
           attempt.provider = undefined
@@ -1810,10 +1817,16 @@ export function install(rt) {
         const switchCut = switchCutBy(event.data?.reason)
         // Read before the turn is cleared below: the outgoing agent's handoff-note turn.
         const noteTurn = rt.handoffNoteTurn?.(id, entry.turn ?? event.data?.turn) === true
-        if (steerCut) {
-          entry.carry = { info: entry.info, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0,
-            rawTexts: entry.rawTexts.slice(0, cut.texts), textModels: entry.textModels?.slice(0, cut.texts) ?? [],
-            textGenerations: entry.textGenerations?.slice(0, cut.texts) ?? [], firstLine: cut.texts > 0 ? entry.firstLine : undefined }
+        // A turn that carries a Bot's request and completes with no model output at all
+        // (a person's skill-only message entered it empty) did nothing for the request:
+        // it stays carried for the next turn instead of reading as answered.
+        const keepCarry = !steerCut && entry.carried === true && entry.spoke !== true
+          && event.data?.reason?.kind === 'completed' && carriesRequest(id)
+        if (steerCut || keepCarry) {
+          const kept = steerCut ? cut.texts : entry.texts.length
+          entry.carry = { info: entry.info, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, kept), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0,
+            rawTexts: entry.rawTexts.slice(0, kept), textModels: entry.textModels?.slice(0, kept) ?? [],
+            textGenerations: entry.textGenerations?.slice(0, kept) ?? [], firstLine: kept > 0 ? entry.firstLine : undefined }
         }
         const info = entry.info
         const joined = entry.joined ?? []
@@ -1861,7 +1874,7 @@ export function install(rt) {
         entry.lastCalled = undefined
         const later = entry.later ?? []
         entry.later = []
-        if (steerCut || suppressedSubagent) break
+        if (steerCut || keepCarry || suppressedSubagent) break
         // A handoff-note turn hands back what joined it, below, and is otherwise no reply.
         // The web self-update stopped this turn at the click (UPDATE_CUT): nothing is answered for it, and resume.js
         // picks it up after the supervisor's verdict. The requests that joined it go with its note.
@@ -2200,5 +2213,5 @@ export function install(rt) {
     wrapMethod(controller, 'prompt', admitted, 'omni-ui: prompt rejection reasons')
   }
 
-  Object.assign(rt, { live, liveOf, roomWaiters, roomProgress, roomInbox, activityView, failedView, workView, roomWorkView, turnsView, steeredView, callDetail, callCapability, doingOf, stopRoomTurn, stopChat, releaseBot, unblockBots, resumeBot, markSteerCut, hasSubagents, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveWork, noteNonRunawayToolCall, pauseBotLoop, clearRunawayGuard, consecutiveFailureCount, clearSessionFailures, memoryReviewBlockedThrough: id => memoryReviewBlockedThrough.get(id), noteMemoryReviewBlocked, failureCounts: () => Object.fromEntries([...failures].map(([k, v]) => [k, v.count])) })
+  Object.assign(rt, { live, liveOf, carriesRequest, roomWaiters, roomProgress, roomInbox, activityView, failedView, workView, roomWorkView, turnsView, steeredView, callDetail, callCapability, doingOf, stopRoomTurn, stopChat, releaseBot, unblockBots, resumeBot, markSteerCut, hasSubagents, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveWork, noteNonRunawayToolCall, pauseBotLoop, clearRunawayGuard, consecutiveFailureCount, clearSessionFailures, memoryReviewBlockedThrough: id => memoryReviewBlockedThrough.get(id), noteMemoryReviewBlocked, failureCounts: () => Object.fromEntries([...failures].map(([k, v]) => [k, v.count])) })
 }
