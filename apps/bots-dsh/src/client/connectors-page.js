@@ -68,7 +68,8 @@ function AppTile({ app, actions, onOpen }) {
   // inside the click so it is not blocked.
   const connect = () => {
     const auth = app.auth ?? {}
-    if (app.id === 'mail' || auth.kind === 'key' || (auth.kind === 'oauth' && auth.token && !auth.client?.id)) return onOpen()
+    // A choice to make (the machine's GitHub login, a token) opens the app's own view.
+    if (app.id === 'mail' || auth.kind === 'key' || app.local?.login || (auth.kind === 'oauth' && auth.token && !auth.client?.id)) return onOpen()
     if (auth.kind === 'oauth') {
       const win = reserveWindow()
       return void run(actions.connectorConnect(app.id, {}), view => openSignIn(win, app.id, view), () => win.close())
@@ -313,10 +314,19 @@ function OfficialSection({ apps, roster, actions, expanded, onToggle }) {
     open === undefined ? null : h(OfficialDetail, open))
 }
 
-function AppsPage({ roster, actions }) {
+function AppsPage({ roster, actions, id = null }) {
   const [query, setQuery] = useState('')
   const [selectedCategory, setCategory] = useState('')
-  const [view, setView] = useState(null)
+  // A connector card opens straight on the app it asks for.
+  const asked = typeof id === 'string' && id !== '' ? id : null
+  const [view, setView] = useState(asked === null ? null : { app: asked })
+  // Asked again while the page is already open: go to that app.
+  const lastAsked = useRef(asked)
+  useEffect(() => {
+    if (asked === lastAsked.current) return
+    lastAsked.current = asked
+    if (asked !== null) setView({ app: asked })
+  }, [asked])
   const [expanded, setExpanded] = useState(null)
   const [error, setError] = useState(null)
   const run = (task, onDone) => Promise.resolve(task).then((value) => { setError(null); onDone?.(value) }, failure => setError(failure?.message ?? String(failure)))

@@ -2100,6 +2100,14 @@ var ZH2 = {
   "GitHub token": "GitHub token",
   "Create a token on GitHub": "去 GitHub 生成 token",
   "Use a token instead": "改用 token",
+  "Use the GitHub account already signed in on this machine ({login})": "使用这台电脑上已登录的 GitHub 账号（{login}）",
+  "Sign in with GitHub": "使用 GitHub 登录",
+  "Use {login} (gh)": "使用 {login}（gh）",
+  "Paste a token": "粘贴 token",
+  "Ways to connect {name}": "连接 {name} 的方式",
+  "GitHub sign-in in the browser is not available in this build. Use the GitHub account on this machine or paste a token.": "此版本无法在浏览器中登录 GitHub。请使用这台电脑上的 GitHub 账号，或粘贴 token。",
+  "GitHub is no longer signed in on this machine. Sign in another way.": "这台电脑上的 GitHub 已退出登录。请换一种方式登录。",
+  "The GitHub account on this machine has changed. Check it and try again.": "这台电脑上的 GitHub 账号已更换。请确认后再试。",
   "Could not reach GitHub": "连不上 GitHub",
   "GitHub did not accept this token": "GitHub 不接受这个 token",
   "GitHub did not say who this token belongs to": "GitHub 没有返回这个 token 的账号",
@@ -9073,8 +9081,8 @@ function teamActions({
     closeMemory: (id, instance) => {
       ui2.set((state2) => state2.memory && (id === void 0 || state2.memory === id && state2.memoryInstance === instance) ? { ...state2, memory: null } : state2);
     },
-    openConnectors: () => {
-      ui2.set((state2) => ({ ...state2, settings: { page: "connectors", id: null }, menu: null, palette: null, newChat: null }));
+    openConnectors: (id = null) => {
+      ui2.set((state2) => ({ ...state2, settings: { page: "connectors", id: typeof id === "string" ? id : null }, menu: null, palette: null, newChat: null }));
     },
     setPanelView: (view) => {
       if (view !== "details" && view !== "browser" && view !== "side") return;
@@ -27007,6 +27015,43 @@ function ClientPanel({ connector, actions, run: run3 }) {
     )
   );
 }
+var githubDeviceReady = (connector) => connector?.auth?.kind === "oauth" && (connector.auth.client?.deviceFlow !== true || Boolean(connector.auth.client?.id));
+function githubWays(connector) {
+  const ways = [];
+  if (githubDeviceReady(connector)) ways.push("device");
+  if (typeof connector?.local?.login === "string" && connector.local.login !== "") ways.push("gh");
+  if (connector?.auth?.token === true) ways.push("token");
+  return ways;
+}
+var startSignIn = (connector, actions, run3) => {
+  const win = reserveWindow();
+  void run3(actions.connectorConnect(connector.id, {}), (view) => openSignIn(win, connector.id, view), () => win.close());
+};
+function GitHubWays({ connector, actions, run: run3, busy = false, onToken }) {
+  const ways = githubWays(connector);
+  const login = connector.local?.login;
+  return (0, import_react51.createElement)(
+    "div",
+    { className: "bt-connector-ways", role: "group", "aria-label": t("Ways to connect {name}", { name: connector.name ?? "GitHub" }) },
+    ways.map((way) => {
+      if (way === "device") {
+        return (0, import_react51.createElement)("button", { key: way, type: "button", className: "bt-soft bt-soft-sm bt-connector-primary", "data-way": way, disabled: busy, onClick: () => startSignIn(connector, actions, run3) }, t("Sign in with GitHub"));
+      }
+      if (way === "gh") {
+        return (0, import_react51.createElement)("button", {
+          key: way,
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          "data-way": way,
+          disabled: busy,
+          title: t("Use the GitHub account already signed in on this machine ({login})", { login }),
+          onClick: () => void run3(actions.connectorConnect(connector.id, { local: true, login }))
+        }, t("Use {login} (gh)", { login }));
+      }
+      return (0, import_react51.createElement)("button", { key: way, type: "button", className: "bt-connector-link", "data-way": way, disabled: busy, onClick: onToken }, ways.length > 1 ? t("Use a token instead") : t("Paste a token"));
+    })
+  );
+}
 function TokenPanel({ connector, actions, run: run3, onDone }) {
   const [token, setToken] = (0, import_react51.useState)("");
   const isKey = connector.auth?.kind === "key";
@@ -27056,23 +27101,23 @@ function ConnectorRow({ connector, actions }) {
   const pending = connector.pending;
   const row2 = (0, import_react51.useRef)(null);
   useMorph(row2, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ""}`);
-  const signIn = () => {
-    const win = reserveWindow();
-    void run3(actions.connectorConnect(connector.id, {}), (view) => openSignIn(win, connector.id, view), () => win.close());
-  };
+  const signIn = () => startSignIn(connector, actions, run3);
   const connect = () => {
     if (connector.auth?.kind === "none") return void run3(actions.connectorConnect(connector.id, {}));
     if (connector.auth?.kind === "key") return setForm("token");
     if (connector.auth?.kind === "oauth") return connector.auth.client?.id || !connector.auth.token ? signIn() : setForm("token");
     return void 0;
   };
+  const github = connector.id === "github" && connector.auth?.kind === "oauth";
+  const offering = github && !pending && !form && (connector.state === "off" || connector.state === "needs-sign-in");
   const button2 = (label, onClick) => (0, import_react51.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick }, label);
+  const disconnect = () => button2(connector.custom ? t("Remove") : t("Disconnect"), () => void run3(actions.connectorDisconnect(connector.id)));
   let actionsNode = null;
   if (pending || form) actionsNode = null;
-  else if (connector.state === "needs-sign-in") actionsNode = [button2(t("Sign in again"), signIn), button2(t("Disconnect"), () => void run3(actions.connectorDisconnect(connector.id)))];
-  else if (connector.state === "error") actionsNode = [button2(t("Try again"), () => void run3(actions.connectorRetry(connector.id))), button2(connector.custom ? t("Remove") : t("Disconnect"), () => void run3(actions.connectorDisconnect(connector.id)))];
-  else if (on) actionsNode = button2(connector.custom ? t("Remove") : t("Disconnect"), () => void run3(actions.connectorDisconnect(connector.id)));
-  else {
+  else if (connector.state === "needs-sign-in") actionsNode = github ? disconnect() : [button2(t("Sign in again"), signIn), disconnect()];
+  else if (connector.state === "error") actionsNode = [button2(t("Try again"), () => void run3(actions.connectorRetry(connector.id))), disconnect()];
+  else if (on) actionsNode = disconnect();
+  else if (!github) {
     actionsNode = [
       connector.auth?.kind === "oauth" && connector.auth.token === true && connector.auth.client?.id ? (0, import_react51.createElement)("button", { key: "token", type: "button", className: "bt-connector-link", disabled: busy, onClick: () => setForm("token") }, t("Use a token instead")) : null,
       (0, import_react51.createElement)("button", { key: "connect", type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: connect }, busy ? t("Connecting…") : t("Connect"))
@@ -27098,6 +27143,7 @@ function ConnectorRow({ connector, actions }) {
       { className: "bt-connector-ro" },
       (0, import_react51.createElement)(SwitchRow, { label: t("Read-only"), on: connector.readOnly === true, onChange: (checked) => void run3(actions.connectorSet(connector.id, { readOnly: checked })) })
     ) : null,
+    offering ? (0, import_react51.createElement)(GitHubWays, { connector, actions, run: run3, busy, onToken: () => setForm("token") }) : null,
     (0, import_react51.createElement)(SignInPanel, { connector, actions, run: run3, onUseToken: () => setForm("token") }),
     connector.state === "needs-client" && !pending?.kind ? (0, import_react51.createElement)(ClientPanel, { connector, actions, run: run3 }) : null,
     form === "token" ? (0, import_react51.createElement)(TokenPanel, { connector, actions, run: run3, onDone: () => {
@@ -27452,8 +27498,66 @@ var connectorView = (request, settled = false) => ({
     { type: "confirm", id: "connect", confirmLabel: settled ? t("Connected") : t("Connect"), cancelLabel: settled ? t("Canceled") : t("Dismiss") }
   ].filter(Boolean)
 });
-function ConnectorCard({ sessionId, bot, request, actions, inline = false }) {
+function GitHubRequestCard({ sessionId, bot, request, connector, actions, inline = false }) {
+  const hold = useDockHold(sessionId, "connector", request.id, actions, inline);
+  const [form, setForm] = (0, import_react51.useState)(null);
+  const [busy, setBusy] = (0, import_react51.useState)(false);
+  const [error, setError] = (0, import_react51.useState)(null);
+  const run3 = (task, after, failed) => {
+    setBusy(true);
+    setError(null);
+    return Promise.resolve(task).then((value) => {
+      after?.(value);
+    }, (failure) => {
+      failed?.();
+      setError(failure?.message ?? String(failure));
+    }).finally(() => setBusy(false));
+  };
+  const title = t("{bot} needs {name}", { bot: bot.name, name: request.name ?? connector.name });
+  const pending = connector.pending;
+  const offering = !pending && form === null && ["off", "needs-sign-in", "error"].includes(connector.state);
+  const status = connector.state === "off" ? "" : statusText3(connector);
+  return (0, import_react51.createElement)(
+    "div",
+    {
+      className: ["dv-view", "dv-q", inline ? "" : "dv-q-raised", "bt-connector-card"].filter(Boolean).join(" "),
+      role: "group",
+      "aria-label": title,
+      "data-state": connector.state,
+      onFocusCapture: hold,
+      onPointerDownCapture: hold
+    },
+    (0, import_react51.createElement)(
+      "div",
+      { className: "dv-view-head" },
+      (0, import_react51.createElement)("span", { className: "dv-view-icon", "aria-hidden": true }, (0, import_react51.createElement)(ConnectorMark, { connector })),
+      (0, import_react51.createElement)("p", { className: "dv-view-title" }, title),
+      (0, import_react51.createElement)("button", { type: "button", className: "dv-q-x", "aria-label": t("Dismiss"), title: t("Dismiss"), onClick: () => {
+        hold();
+        void actions.connectorRequestCancel(request.id);
+      } }, (0, import_react51.createElement)(CloseIcon))
+    ),
+    (0, import_react51.createElement)(
+      "div",
+      { className: "dv-view-body bt-connector-card-body" },
+      // Bot-written: drawn as plain text, nothing in it renders or links.
+      request.purpose ? (0, import_react51.createElement)("p", { className: "bt-connector-purpose" }, String(request.purpose)) : null,
+      status ? (0, import_react51.createElement)("span", { className: "bt-connector-status", role: "status" }, status) : null,
+      offering ? (0, import_react51.createElement)(GitHubWays, { connector, actions, run: run3, busy, onToken: () => setForm("token") }) : null,
+      (0, import_react51.createElement)(SignInPanel, { connector, actions, run: run3, onUseToken: () => setForm("token") }),
+      form === "token" ? (0, import_react51.createElement)(TokenPanel, { connector, actions, run: run3, onDone: () => {
+        setForm(null);
+        setError(null);
+      } }) : null,
+      error ? (0, import_react51.createElement)("div", { className: "bt-connector-error", role: "alert" }, hostText(error)) : null
+    )
+  );
+}
+var requestedRow = (roster, request) => (roster?.connectors?.connectors ?? []).find((entry) => entry.id === request.connectorId);
+function ConnectorCard({ sessionId, bot, request, roster, actions, inline = false }) {
   const name = request.name ?? request.connectorId;
+  const row2 = requestedRow(roster, request);
+  if (row2?.id === "github" && row2.auth?.kind === "oauth") return (0, import_react51.createElement)(GitHubRequestCard, { sessionId, bot, request, connector: row2, actions, inline });
   return (0, import_react51.createElement)(RequestView2, {
     sessionId,
     kind: "connector",
@@ -27462,16 +27566,19 @@ function ConnectorCard({ sessionId, bot, request, actions, inline = false }) {
     inline,
     title: t("{bot} needs {name}", { bot: bot.name, name }),
     view: connectorView(request),
+    // Connect opens the connector's own view, where its ways to sign in are.
     onAnswer: (values) => {
-      if (values?.confirmed === true) actions.openConnectors();
+      if (values?.confirmed === true) actions.openConnectors(request.connectorId);
       else void actions.connectorRequestCancel(request.id);
     }
   });
 }
-function SettledConnector({ bot, request }) {
+function SettledConnector({ bot, request, roster }) {
+  const account = request.status === "connected" ? requestedRow(roster, request)?.account : null;
+  const view = connectorView(request, true);
   return (0, import_react51.createElement)(ViewCard, {
     title: t("{bot} needs {name}", { bot: bot.name, name: request.name ?? request.connectorId }),
-    view: connectorView(request, true),
+    view: account ? { ...view, children: [{ type: "text", text: literal(t("Connected as {account}", { account })) }, ...view.children] } : view,
     settled: true,
     answer: { action: "connect", values: { confirmed: request.status === "connected" } }
   });
@@ -27484,7 +27591,7 @@ function ConnectorToolCell({ sessionId, callId, done, content, roster, actions, 
   const request = (roster.connectorRequests?.[bot.id] ?? []).find((entry) => entry.callId === callId && (entry.sessionId ?? sessionId) === sessionId);
   if (request?.status === "pending" && heldCards[heldCardKey("connector", request.id)] > 0) return (0, import_react51.createElement)(CellEmpty);
   if (request) {
-    return request.status === "pending" ? (0, import_react51.createElement)("div", { className: "bt-q-inline" }, (0, import_react51.createElement)(ConnectorCard, { sessionId, bot, request, actions, inline: true })) : (0, import_react51.createElement)("div", { className: "bt-q-inline" }, (0, import_react51.createElement)(SettledConnector, { bot, request }));
+    return request.status === "pending" ? (0, import_react51.createElement)("div", { className: "bt-q-inline" }, (0, import_react51.createElement)(ConnectorCard, { sessionId, bot, request, roster, actions, inline: true })) : (0, import_react51.createElement)("div", { className: "bt-q-inline" }, (0, import_react51.createElement)(SettledConnector, { bot, request, roster }));
   }
   if (done && /already connected/.test(contentText(content))) return (0, import_react51.createElement)(CellEmpty);
   return (0, import_react51.createElement)(CellEmpty);
@@ -27498,7 +27605,7 @@ function ConnectorDock({ sessionId, useRoster, useCards, useHeldCards, actions }
   const drawn2 = (entry) => entry.callId && entry.sessionId === sessionId && shown2[entry.callId] > 0 && !(held[heldCardKey("connector", entry.id)] > 0);
   const waiting = (roster.connectorRequests?.[bot.id] ?? []).filter((entry) => entry.status === "pending" && !drawn2(entry));
   if (waiting.length === 0) return null;
-  return (0, import_react51.createElement)("div", { className: "bt-q-dock bt-secret-dock" }, waiting.map((request) => (0, import_react51.createElement)(ConnectorCard, { key: request.id, sessionId, bot, request, actions })));
+  return (0, import_react51.createElement)("div", { className: "bt-q-dock bt-secret-dock" }, waiting.map((request) => (0, import_react51.createElement)(ConnectorCard, { key: request.id, sessionId, bot, request, roster, actions })));
 }
 var RULE_LABELS = {
   "allow-recipient": "Allow recipient",
@@ -27663,6 +27770,14 @@ var CONNECTOR_CSS = `
 .bt-connector-chips .bt-secret-seg{height:26px;padding:0 10px;border:.5px solid var(--bt-line)}
 .bt-connector-chips .bt-secret-seg[aria-pressed=true]{background:var(--bt-active)}
 .bt-connector-ro{padding-left:48px}
+.bt-connector-ways{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-left:48px}
+/* docs/brand: the one primary button per view is flat ink with background-coloured words. */
+.bt-connector-ways .bt-connector-primary{background:var(--bt-ink);color:var(--bt-main);border-color:transparent}
+.bt-connector-card-body{display:flex;flex-direction:column;gap:10px}
+.bt-connector-card .bt-connector-ways,.bt-connector-card .bt-connector-form{padding-left:0}
+.bt-connector-card .bt-connector-status{white-space:normal}
+.bt-connector-card[data-state=error] .bt-connector-status{color:var(--st-bad-strong,var(--bt-danger))}
+.bt-connector-purpose{margin:0;font-size:14px;line-height:20px;color:var(--bt-ink);white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-connector-device{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .bt-connector-copied:empty{display:none}
 .bt-connector-copied-text{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--bt-ink-2);animation:bt-veil-in .2s ease-out}
@@ -44075,7 +44190,7 @@ function AppTile({ app, actions, onOpen }) {
   };
   const connect = () => {
     const auth = app.auth ?? {};
-    if (app.id === "mail" || auth.kind === "key" || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
+    if (app.id === "mail" || auth.kind === "key" || app.local?.login || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
     if (auth.kind === "oauth") {
       const win = reserveWindow();
       return void run3(actions.connectorConnect(app.id, {}), (view) => openSignIn(win, app.id, view), () => win.close());
@@ -44367,10 +44482,17 @@ function OfficialSection({ apps, roster, actions, expanded, onToggle }) {
     open === void 0 ? null : (0, import_react95.createElement)(OfficialDetail, open)
   );
 }
-function AppsPage({ roster, actions }) {
+function AppsPage({ roster, actions, id = null }) {
   const [query, setQuery] = (0, import_react95.useState)("");
   const [selectedCategory, setCategory] = (0, import_react95.useState)("");
-  const [view, setView] = (0, import_react95.useState)(null);
+  const asked2 = typeof id === "string" && id !== "" ? id : null;
+  const [view, setView] = (0, import_react95.useState)(asked2 === null ? null : { app: asked2 });
+  const lastAsked = (0, import_react95.useRef)(asked2);
+  (0, import_react95.useEffect)(() => {
+    if (asked2 === lastAsked.current) return;
+    lastAsked.current = asked2;
+    if (asked2 !== null) setView({ app: asked2 });
+  }, [asked2]);
   const [expanded, setExpanded] = (0, import_react95.useState)(null);
   const [error, setError] = (0, import_react95.useState)(null);
   const run3 = (task, onDone) => Promise.resolve(task).then((value) => {
@@ -44410,7 +44532,7 @@ function AppsPage({ roster, actions }) {
   const connected = apps.filter((app) => app.state !== "off" || app.pending);
   const marks = [...accounts.map((account) => ({ id: `mail-${account.provider}`, name: account.address })), ...connected.filter((app) => app.id !== "mail")];
   const count = accounts.length + connected.filter((app) => app.id !== "mail").length;
-  const open = (id) => setView({ app: id });
+  const open = (id2) => setView({ app: id2 });
   const back = () => setView(null);
   const banner = error ? (0, import_react95.createElement)("div", { className: "bt-connector-error bt-connector-banner", role: "alert" }, hostText(error)) : null;
   if (shownRole) {
@@ -44471,7 +44593,7 @@ function AppsPage({ roster, actions }) {
       (0, import_react95.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react95.createElement)(AddMenu, { actions, run: run3 }))
     );
   }
-  const inCategory = (id) => apps.filter((app) => app.category === id);
+  const inCategory = (id2) => apps.filter((app) => app.category === id2);
   const queryText = query.trim();
   const searching = queryText !== "";
   const official = category === "" ? OFFICIAL_APPS.filter((app) => matches(queryText, app.name, app.about, t(app.about))) : [];
@@ -44496,7 +44618,7 @@ function AppsPage({ roster, actions }) {
     open: setView
   }) : null;
   const found = apps.filter((app) => (category === "" || app.category === category) && matches(queryText, app.name, app.about ?? ""));
-  const toggle = (id) => setExpanded((current) => current === id ? null : id);
+  const toggle = (id2) => setExpanded((current) => current === id2 ? null : id2);
   let body;
   if (searching || category !== "") {
     body = found.length === 0 && official.length === 0 && foundRoles.length === 0 ? (0, import_react95.createElement)("p", { className: "bt-app-empty" }, t("Nothing matches")) : [
@@ -44508,7 +44630,7 @@ function AppsPage({ roster, actions }) {
     body = [
       (0, import_react95.createElement)(OfficialSection, { key: "official", apps: official, roster, actions, expanded, onToggle: toggle }),
       rolesSection,
-      ...CATEGORIES.map(([id, label]) => (0, import_react95.createElement)(Section2, { key: id, title: t(label), apps: inCategory(id), actions, open, onAll: () => setCategory(id) }))
+      ...CATEGORIES.map(([id2, label]) => (0, import_react95.createElement)(Section2, { key: id2, title: t(label), apps: inCategory(id2), actions, open, onAll: () => setCategory(id2) }))
     ];
   }
   return (0, import_react95.createElement)(
@@ -44531,7 +44653,7 @@ function AppsPage({ roster, actions }) {
     (0, import_react95.createElement)(
       "div",
       { className: "bt-app-chips", role: "group", "aria-label": t("Category") },
-      [["", "All"], ...roleRows.length ? [["roles", "Roles"]] : [], ...CATEGORIES].map(([id, label]) => (0, import_react95.createElement)("button", { key: id || "all", type: "button", "aria-pressed": category === id, onClick: () => setCategory(id) }, t(label)))
+      [["", "All"], ...roleRows.length ? [["roles", "Roles"]] : [], ...CATEGORIES].map(([id2, label]) => (0, import_react95.createElement)("button", { key: id2 || "all", type: "button", "aria-pressed": category === id2, onClick: () => setCategory(id2) }, t(label)))
     ),
     body
   );
@@ -48179,7 +48301,7 @@ function SettingsPage({ shown: shown2, id, bot, room: room2, pluginPage, roster,
     room2 ? (0, import_react104.createElement)("div", { className: "bt-settings-form" }, (0, import_react104.createElement)(GroupSettingsForm, { key: room2.id, room: room2, roster, actions, run: run3 })) : null,
     shown2 === "groups" && !room2 ? (0, import_react104.createElement)(GroupsPage, { roster, actions, run: run3 }) : null,
     shown2 === "pets" ? (0, import_react104.createElement)(PetsPage, { roster, actions, Section: SetSection, Row: SetRow }) : null,
-    shown2 === "connectors" ? (0, import_react104.createElement)(ConnectorsPage, { roster, actions }) : null,
+    shown2 === "connectors" ? (0, import_react104.createElement)(ConnectorsPage, { roster, actions, id }) : null,
     shown2 === "capabilities" ? (0, import_react104.createElement)(CapabilitiesPage, { roster, actions, run: run3 }) : null,
     shown2 === "browser" ? (0, import_react104.createElement)(BrowserPage, { roster, actions, run: run3, Section: SetSection, Row: SetRow }) : null,
     shown2 === "computer" ? (0, import_react104.createElement)(ComputerPage, { roster, actions, run: run3, Section: SetSection, Row: SetRow, Switch }) : null,
