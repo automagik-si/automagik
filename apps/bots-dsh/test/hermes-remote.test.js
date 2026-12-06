@@ -980,6 +980,108 @@ test('with Vault off, saving a Remote Hermes credential is refused and nothing i
   assert.equal(rt.secretValue('HERMES_REMOTE_CREDENTIAL'), undefined)
 })
 
+const vaultOff = { code: 'bot/refused', message: 'Install Vault and turn it on to save this.' }
+
+async function sshWithoutVault(t, { beforeSsh } = {}) {
+  const { rt } = await hermesHome(t, { vault: false })
+  const ctx = fakeContext(), endpoints = new Map(), closed = [], transports = []
+  const host = {
+    ctx, state: rt.state, hooks: { endpoint: (name, handler) => endpoints.set(name, handler) },
+    load: rt.load, save: rt.save, loadSecrets: rt.loadSecrets, secretValue: rt.secretValue,
+    requireVault: rt.requireVault, secretEndpoint: rt.secretEndpoint,
+  }
+  const ssh = { host: 'sample-ssh' }
+  install(host, {
+    startSsh: async ({ host }, { signal }) => {
+      await beforeSsh?.(host, signal)
+      const attached = host === 'sample-attached'
+      return { address: 'http://127.0.0.1:12345', credential: randomUUID(), attached,
+        profiles: [{ id: 'sample', name: 'sample' }], close: async () => { closed.push(host) } }
+    },
+    fetch: async url => {
+      const path = new URL(url).pathname
+      assert.ok(['/api/status', '/api/profiles'].includes(path))
+      return { ok: true, json: async () => path === '/api/status'
+        ? { gateway_shared_with: ['sample'] } : { profiles: [{ name: 'sample' }] } }
+    },
+    transport: ({ attached }) => {
+      const f = fixture(t, { attached })
+      transports.push(f)
+      return f.wire
+    },
+  })
+  t.after(() => ctx.dispose())
+  const api = host.hermesRemote
+  const { testId } = await api.test({ mode: 'ssh', ssh })
+  const saved = await api.save({ testId, profile: 'sample' })
+  assert.equal(saved.enabled, true)
+  assert.equal(saved.mode, 'ssh')
+  assert.equal(saved.credentialRef, '')
+  const record = structuredClone(rt.state.prefs.hermesRemote)
+  assert.deepEqual(JSON.parse(await readFile(rt.statePath, 'utf8')).prefs.hermesRemote, record)
+
+  // Use a live run with its own identity to exercise teardown even when there
+  // is no durable pending-submit flag to trigger the separate busy guard.
+  const run = await api.adapter.open({}), live = transports.at(-1)
+  api.adapter.live.set('sample-chat', { run })
+  await run.submit('Keep this turn running')
+  assert.ok(live.sent.some(frame => frame.method === 'prompt.submit'))
+  closed.length = 0
+  return { api, endpoints, closed, async checkLive() {
+    assert.equal(api.adapter.live.get('sample-chat')?.run, run)
+    assert.ok(!run.transport.closed)
+    assert.ok(!live.sent.some(frame => frame.method === 'session.interrupt'))
+    assert.deepEqual(rt.state.prefs.hermesRemote, record)
+    assert.deepEqual(JSON.parse(await readFile(rt.statePath, 'utf8')).prefs.hermesRemote, record)
+    live.socket().event('message.complete', { text: 'Still running' }, 10)
+    assert.deepEqual(await boundedNext(run, 'the live reply'), { kind: 'text', text: 'Still running' })
+    assert.equal((await boundedNext(run, 'the live turn completion')).kind, 'done')
+  } }
+}
+
+test('Vault off: configure preserves a live SSH turn and a pending SSH test', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let pendingSignal
+  const h = await sshWithoutVault(t, { beforeSsh: async (host, signal) => {
+    if (host !== 'sample-pending') return
+    pendingSignal = signal
+    entered.resolve()
+    await Promise.race([release.promise, new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))])
+  } })
+  const pending = h.api.test({ mode: 'ssh', ssh: { host: 'sample-pending' }, requestId: 'pending-request' })
+  // Observe rejection even when running against the original implementation.
+  const result = Promise.allSettled([pending])
+  try {
+    await entered.promise
+    await assert.rejects(h.api.configure({ enabled: true, address: 'https://sample.invalid', credential: randomUUID() }), vaultOff)
+    assert.equal(pendingSignal.aborted, false)
+    assert.deepEqual(h.closed, [])
+    await h.checkLive()
+  } finally {
+    release.resolve()
+    await result
+  }
+  const tested = await pending
+  assert.equal(h.endpoints.get('hermes-remote-test-status')({ requestId: 'pending-request' }).stage, 'connected')
+  const saved = await h.api.save({ testId: tested.testId, profile: 'sample' })
+  assert.equal(saved.ssh.host, 'sample-pending')
+  assert.equal(saved.credentialRef, '')
+})
+
+test('Vault off: saving a tested credential preserves a live SSH turn and leaves the test cancellable', async t => {
+  const h = await sshWithoutVault(t)
+  const { testId } = await h.api.test({ mode: 'ssh', ssh: { host: 'sample-attached' } })
+  const body = { testId, profile: 'sample' }
+  await assert.rejects(h.api.save(body), vaultOff)
+  assert.deepEqual(h.closed, [])
+  await assert.rejects(h.api.save(body), vaultOff)
+  await h.checkLive()
+
+  await h.api.disconnect({ testsOnly: true, testId })
+  assert.deepEqual(h.closed, ['sample-attached'])
+  await assert.rejects(h.api.save(body), { code: 'bot/hermes-expired' })
+})
+
 test('connection is off by default, record stores a reference and credential stays mode 0600', async t => {
   const { home, rt } = await hermesHome(t, { vault: true })
   assert.equal(rt.hermesRemote.view().enabled, false)
