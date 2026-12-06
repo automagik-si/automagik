@@ -1,5 +1,5 @@
 import type { OAuthProviderExtension } from '@better-auth/oauth-provider';
-import { DEVICE_CODE_GRANT, type DeviceCodeProof } from './device-authorization';
+import { DEVICE_CODE_GRANT } from './device-authorization';
 
 export const SIGN_IN_METHOD_CLAIM = 'https://id.automagik.si/sign_in_method';
 
@@ -8,18 +8,16 @@ type ClaimInput = { sessionId?: string; user?: { id: string } | null; grantType?
 /**
  * The sign-in method behind a grant, signed into its ID token and its access token (RFC 9068).
  * Only a grant a person just made says how they signed in: a code exchange names the session
- * that authorized it, an approved device code names the passkey session that approved it. A
- * refresh never does, and an unknown or legacy session says nothing.
+ * that authorized it, and a redeemed device code names the passkey session that approved it,
+ * read from the code the provider consumed (patches/oauth-provider-webauthn.patch). Either way
+ * the session must still be the account's: a session that has ended, a refresh, an unknown or a
+ * legacy session says nothing.
  */
-export function sessionSignInMethod(db: D1Database, proof: DeviceCodeProof = {}): OAuthProviderExtension {
+export function sessionSignInMethod(db: D1Database): OAuthProviderExtension {
   const known = new Map<string, Promise<string | null>>();
   async function method({ sessionId, user, grantType }: ClaimInput): Promise<string | null> {
-    if (!user) return null;
-    if (grantType === DEVICE_CODE_GRANT) {
-      // Written only when a passkey session claimed or approved this code (device-authorization.ts).
-      return proof.userId === user.id && proof.signInMethod === 'passkey' ? 'passkey' : null;
-    }
-    if (grantType !== 'authorization_code' || !sessionId) return null;
+    if (!user || !sessionId) return null;
+    if (grantType !== 'authorization_code' && grantType !== DEVICE_CODE_GRANT) return null;
     const key = `${sessionId}:${user.id}`;
     if (!known.has(key)) {
       known.set(key, db.prepare('SELECT signInMethod FROM session WHERE id = ? AND userId = ?')

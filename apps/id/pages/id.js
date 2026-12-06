@@ -1039,13 +1039,11 @@
     deviceCode = '';
     stop(lead, '', line, note);
   }
-  // The request behind a code, as the service names it: its reviewed client and resources.
+  // The request behind a code the person just claimed, as the service names it: its reviewed
+  // client and resources. Only the account that claimed it is told who asks.
   function reviewDevice(code, found) {
-    if (!found || typeof found !== 'object') throw problem('service');
-    if (found.status !== 'pending') return deviceEnded(T.deviceUsedTitle, T.deviceUsed, T.deviceAgain);
-    // Only the account that claimed the code is told who asks.
-    if (typeof found.client_id !== 'string' || !found.client_id) {
-      return deviceEnded('Not allowed', T.deviceOther, T.deviceOtherNote);
+    if (!found || typeof found !== 'object' || typeof found.client_id !== 'string' || !found.client_id) {
+      throw problem('service');
     }
     deviceCode = code;
     const name = typeof found.client_name === 'string' ? found.client_name.trim() : '';
@@ -1066,7 +1064,8 @@
     if (error.kind !== 'refused') return trouble(error, waitId, controls);
     if (error.status === 401 || error.status === 403) return toSignIn(code);
     if (error.code === 'expired_token') return deviceEnded(T.deviceExpiredTitle, T.deviceExpired, T.deviceAgain);
-    if (deviceCode) return deviceEnded(T.deviceUsedTitle, T.deviceUsed, T.deviceAgain);
+    if (error.status === 409 && error.code === 'access_denied') return deviceEnded('Not allowed', T.deviceOther, T.deviceOtherNote);
+    if (error.status === 409 || deviceCode) return deviceEnded(T.deviceUsedTitle, T.deviceUsed, T.deviceAgain);
     $('user-code').setAttribute('aria-invalid', 'true');
     return enterCode(T.deviceWrong, 'oops');
   }
@@ -1084,7 +1083,8 @@
       mood('work');
       say(T.checking);
       try {
-        reviewDevice(code, await call(`/api/auth/device?user_code=${encodeURIComponent(code)}`));
+        // Continue claims the code for this account: a same-origin POST, never a page load.
+        reviewDevice(code, await call('/api/id/device/claim', { user_code: code }));
       } catch (error) {
         deviceRefused(error, shownCode(code), 'code-wait', [$('check')]);
       }
@@ -1094,7 +1094,7 @@
     const buttons = [$('approve'), $('refuse')];
     return act(accept ? $('approve') : $('refuse'), accept ? T.allowing : T.cancelling, async () => {
       try {
-        const result = await call(accept ? '/api/auth/device/approve' : '/api/auth/device/deny', { userCode: deviceCode });
+        const result = await call(accept ? '/api/id/device/approve' : '/api/id/device/deny', { user_code: deviceCode });
         if (!result || result.success !== true) throw problem('service');
         deviceCode = '';
         title(accept ? 'You’re signed in to' : 'Cancelled', accept ? product : '');

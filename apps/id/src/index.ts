@@ -14,7 +14,7 @@ import { authorizeCredential, checkRecovery, checkTicket, passkeyAdmissionFailur
   recoveryState, refusal } from './gate';
 import { ADMISSION_HEADER, ADMISSION_MESSAGES, DEFAULT_USER_NAME } from './admission';
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from './strict-oauth-grants';
-import { identityResources, localDeviceResources } from './oauth-resources';
+import { DEVICE_ROUTES, deviceDecision, deviceRoute, type DeviceSession } from './device-authorization';
 import clients from '../clients.json';
 
 // The pages the Worker serves, each at its own address only.
@@ -24,23 +24,6 @@ const PAGES = new Set(['/sign-in', '/consent', '/device', '/signed-in']);
 // an address. A loopback CLI sends the browser to /signed-in?app=<client id> when it is done.
 const NATIVE_APP_NAMES: ReadonlyMap<string, string> = new Map(clients
   .filter(client => client.applicationType === 'native').map(client => [client.clientId, client.name]));
-const CLIENT_NAMES: ReadonlyMap<string, string> = new Map(clients.map(client => [client.clientId, client.name]));
-const RESOURCE_NAMES: ReadonlyMap<string, string> = new Map([...localDeviceResources, ...identityResources]
-  .map(({ identifier, name }) => [identifier, name]));
-
-// The device page reviews a code's request: its reviewed client and resources, by name.
-function namedDeviceRequest(body: unknown): unknown {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
-  const request = body as { client_id?: unknown; resource?: unknown };
-  const named: Record<string, unknown> = { ...request };
-  if (typeof request.client_id === 'string' && CLIENT_NAMES.has(request.client_id)) {
-    named.client_name = CLIENT_NAMES.get(request.client_id);
-  }
-  const resources = typeof request.resource === 'string' ? [request.resource] :
-    Array.isArray(request.resource) ? request.resource.filter(entry => typeof entry === 'string') : [];
-  if (resources.length) named.resource_names = resources.map(resource => RESOURCE_NAMES.get(resource) ?? resource);
-  return named;
-}
 
 function publicData(value: unknown, hidden: readonly string[] = ['email', 'emailVerified']): unknown {
   if (Array.isArray(value)) return value.map(entry => publicData(entry, hidden));
@@ -68,10 +51,12 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
 
 // Copies the response so its headers can change; status, body, Location and every Set-Cookie
 // stay as they were.
-function withSecurityHeaders(response: Response): Response {
+// A device code or a decision about one is never stored, whatever answered it (a refusal included).
+function withSecurityHeaders(response: Response, noStore = false): Response {
   if (response.status === 101) return response;
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
+  if (noStore) headers.set('cache-control', 'no-store');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
@@ -202,6 +187,14 @@ const router = {
       await authorizeCredential(env.DB, userId, credentialId, { purpose: 'signup' });
       verifiedSignup = { userId, credentialId };
     }, recovery);
+    const deviceAction = DEVICE_ROUTES.get(url.pathname);
+    if (deviceAction) {
+      // Read from the database, never a cookie cache; a failed read throws and changes nothing.
+      const session = async () => await auth.api.getSession({
+        headers: request.headers, query: { disableCookieCache: true, disableRefresh: true },
+      }) as DeviceSession | null;
+      return deviceDecision(request, env.DB, new URL(env.BETTER_AUTH_URL).origin, deviceAction, session);
+    }
     if (url.pathname === '/.well-known/openid-configuration' ||
         url.pathname === '/api/auth/.well-known/openid-configuration') {
       return withStepUpMetadata(await oauthProviderOpenIdConfigMetadata(auth)(request));
@@ -218,8 +211,10 @@ const router = {
       '/oauth2/authorize', '/oauth2/token', '/oauth2/userinfo', '/oauth2/revoke',
       '/oauth2/end-session', '/oauth2/end-session/confirm', '/oauth2/consent', '/oauth2/continue',
       '/oauth2/public-client-prelogin', GRANT_STATUS, GRANT_INVALIDATIONS,
-      // RFC 8628. `/device/token`, which would start a first-party session, is not offered.
-      '/device/code', '/device', '/device/approve', '/device/deny',
+      // RFC 8628: codes only. The device page answers them at DEVICE_ROUTES. The provider's
+      // `/device`, `/device/approve` and `/device/deny` read, then update by id, and
+      // `/device/token` would start a first-party session: none is offered.
+      '/device/code',
       ...(whatsappOn ? ['/whatsapp/start', '/whatsapp/status'] : []),
       ...ADD_PASSKEY_ROUTES.keys(), ...RECOVER_PASSKEY_ROUTES.keys(), ...PASSKEY_ACCOUNT_ROUTES,
     ]);
@@ -329,7 +324,6 @@ const router = {
       // The list holds the person's other sessions: their tokens would let a script take them over.
       const parsed = JSON.parse(text);
       const body = addTarget === '/passkey/verify-registration' && response.ok ? passkeyView(parsed) :
-        path === '/device' && response.ok ? namedDeviceRequest(publicData(parsed)) :
         publicData(parsed, path === '/list-sessions' ? ['email', 'emailVerified', 'token'] : undefined);
       return new Response(JSON.stringify(body), response);
     }
@@ -339,11 +333,13 @@ const router = {
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    let noStore = false;
     try {
-      return withSecurityHeaders(await router.route(request, env, ctx));
+      noStore = deviceRoute(new URL(request.url).pathname);
+      return withSecurityHeaders(await router.route(request, env, ctx), noStore);
     } catch {
       // A dependency error can include request data. Surface only the HTTP failure.
-      return withSecurityHeaders(internalServerError());
+      return withSecurityHeaders(internalServerError(), noStore);
     }
   },
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {

@@ -267,7 +267,8 @@ Send `https://<service name>/sign-in#recover=<ticket>` directly to the verified
 person. The link is valid for 15 minutes and can be redeemed once. Treat the
 link and ticket as credentials and keep them out of shared logs or records.
 Saving a passkey signs the account out on all devices and ends its refresh
-tokens across products. The person can then sign in with their new passkey.
+tokens and its device codes, pending or approved, across products. The person can
+then sign in with their new passkey.
 
 ## Scheduled cleanup
 
@@ -305,7 +306,7 @@ issuer/audience/nonce checks in each client, and WhatsApp-disabled behavior. App
 `0002_whatsapp.sql`, `0003_admission.sql`, `0004_session_sign_in_method.sql`,
 `0005_staff_recovery.sql`, `0006_strict_oauth_grants.sql`,
 `0007_whatsapp_admission_name.sql` and `0009_device_authorization.sql` (the device
-grant's codes), before enabling the new configuration.
+grant's codes, and their end on staff recovery), before enabling the new configuration.
 Sessions issued before `0004` carry no sign-in method, so they can never add or delete a passkey;
 a new passkey sign-in can. Existing phone-account
 fields remain intact; the service does not migrate or link identities automatically. Never

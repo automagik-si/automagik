@@ -1,5 +1,5 @@
 diff --git a/dist/authorize-PV1rSogq.mjs b/dist/authorize-PV1rSogq.mjs
-index a9603d7..d00f9d7 100644
+index a9603d7..f28cf4c 100644
 --- a/dist/authorize-PV1rSogq.mjs
 +++ b/dist/authorize-PV1rSogq.mjs
 @@ -407,7 +407,7 @@ function stripReservedClaims(claims) {
@@ -100,6 +100,39 @@ index a9603d7..d00f9d7 100644
  	const responseBody = {
  		...customFields,
  		...params.tokenResponse ?? {},
+@@ -2347,7 +2363,8 @@ async function handleRefreshTokenGrant(ctx, opts) {
+ 		error_description: "invalid refresh token",
+ 		error: "invalid_grant"
+ 	});
+-	if (resources && refreshToken.resources && !resources.every((v) => refreshToken.resources?.includes(v))) throw new APIError("BAD_REQUEST", {
++	// A refresh never adds a resource the grant did not carry, a grant made without one included.
++	if (resources && (!refreshToken.resources || !resources.every((v) => refreshToken.resources?.includes(v)))) throw new APIError("BAD_REQUEST", {
+ 		error_description: "requested resource invalid",
+ 		error: "invalid_target"
+ 	});
+diff --git a/dist/index.mjs b/dist/index.mjs
+index eb7e57b..ecea838 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -88,13 +88,17 @@ async function exchangeOAuthDeviceCode(input) {
+ 			return resources;
+ 		}
+ 	});
++	// The consumed code names the session that approved it: the grant is that session's, and its
++	// refresh family is this code's, so a staff recovery keeps the new grant and ends the old ones.
+ 	return provider.issueTokens({
+ 		client,
+ 		scopes,
+ 		user,
+ 		resources,
+ 		originalResources: claimedDeviceCode.resources ?? void 0,
+-		confirmation
++		confirmation,
++		sessionId: typeof claimedDeviceCode.approvingSessionId === "string" ? claimedDeviceCode.approvingSessionId : void 0,
++		authorizationCodeId: `device:${claimedDeviceCode.id}`
+ 	});
+ }
+ function buildOAuthDeviceGrant() {
 diff --git a/dist/utils-DyQhsMkr.mjs b/dist/utils-DyQhsMkr.mjs
 index a41810e..750ae04 100644
 --- a/dist/utils-DyQhsMkr.mjs

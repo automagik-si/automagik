@@ -191,7 +191,7 @@ export function clientSeedSQL(cloudSecretHash: string, overrides: ClientSeedOver
         .map(key => `"${key}" = excluded."${key}"`).join(', ') + ';';
   });
   const resource = (identifier: string, name: string, accessTokenTtl: number, allowedScopes: readonly string[],
-    clientIds: readonly string[]) => {
+    clientIds: readonly string[], exclusive = false) => {
     const target = sqlString(identifier);
     const scopes = sqlString(JSON.stringify(allowedScopes));
     return [
@@ -202,13 +202,17 @@ export function clientSeedSQL(cloudSecretHash: string, overrides: ClientSeedOver
       ...clientIds.map(clientId => `INSERT INTO "oauthClientResource" (id, clientId, resourceId)
         VALUES (${sqlString(`seed:${clientId}:${identifier}`)}, ${sqlString(clientId)}, ${target})
         ON CONFLICT(id) DO NOTHING;`),
+      // A managed resource is linked to its reviewed clients only: a re-seed removes any other link,
+      // so a link added by hand or by an older seed never keeps a client on it.
+      ...(exclusive ? [`DELETE FROM "oauthClientResource" WHERE resourceId = ${target}
+        AND clientId NOT IN (${clientIds.map(sqlString).join(', ')});`] : []),
     ];
   };
   const resources = [
     ...localDeviceResources.flatMap(({ identifier, name }) =>
       resource(identifier, name, brainAccessTokenTtl, oauthResourceOptions.scopes, localDeviceClientIds)),
     ...identityResources.flatMap(({ identifier, name, accessTokenTtl, scopes, clientIds }) =>
-      resource(identifier, name, accessTokenTtl, scopes, clientIds)),
+      resource(identifier, name, accessTokenTtl, scopes, clientIds, true)),
   ];
   return [...clientStatements, ...resources].join('\n');
 }

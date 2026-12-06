@@ -118,12 +118,13 @@ Alex CLI (`alex-cli`) is a native public client with consent. It signs in either
 through a loopback redirect on any port (RFC 8252, S256 PKCE; when it is done it
 may send the browser to `/signed-in?app=alex-cli`) or through the device grant
 (RFC 8628): it asks `/api/auth/device/code` for a code, the person allows it on
-the service's own `/device` page with a passkey session, and the client polls
-`/api/auth/oauth2/token`. Its one RFC 8707 resource is the LLM gateway,
+the service's own `/device` page with a passkey session (`/api/id/device/*`, one
+conditional write per answer), and the client polls `/api/auth/oauth2/token`. Its one RFC 8707 resource is the LLM gateway,
 `https://llm.automagik.si` (`identityResources` in `src/oauth-resources.ts`): an
 EdDSA `at+jwt` for 300 seconds carrying the identity scopes, and, when a passkey
-session authorized the code or approved the device code, `amr: ["webauthn"]` and
-the `https://id.automagik.si/sign_in_method` claim, which a refresh never repeats.
+session authorized the code or approved the device code and still exists,
+`amr: ["webauthn"]` and the `https://id.automagik.si/sign_in_method` claim, which a
+refresh never repeats. A refresh never adds a resource its grant did not carry.
 No other client may ask for that resource, and Alex may not ask for Brain's.
 
 ## Token lifetimes

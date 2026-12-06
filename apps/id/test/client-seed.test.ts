@@ -126,6 +126,10 @@ test('seed SQL installs Alex CLI as a public PKCE client with consent, and links
     `'["openid","profile","offline_access"]', 0)`);
   expect(sql.match(/INSERT INTO "oauthClientResource"[^;]*'https:\/\/llm\.automagik\.si'\)/g)?.map(link => link.match(/'seed:([^:]+):/)?.[1]))
     .toEqual(['alex-cli']);
+  // A re-seed removes any other client's link to the gateway, whoever added it; Brain's stay as they are.
+  expect(sql.match(/DELETE FROM "oauthClientResource"[^;]*;/g)?.map(statement => statement.replace(/\s+/g, ' '))).toEqual([
+    `DELETE FROM "oauthClientResource" WHERE resourceId = 'https://llm.automagik.si' AND clientId NOT IN ('alex-cli');`,
+  ]);
   // Its row cannot be overridden from the seed environment: it is a public native client.
   expect(() => parseClientSeedEnv({ ID_CLIENT_ENABLED_ALEX_CLI: 'false' }, () => otherHash))
     .toThrow('secret-based confidential web clients');

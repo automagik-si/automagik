@@ -34,7 +34,7 @@ const CONTRACT = [
   '/api/auth/passkey/generate-register-options', '/api/auth/passkey/verify-registration',
   '/api/auth/passkey/recover/generate-register-options', '/api/auth/passkey/recover/verify-registration',
   '/api/auth/whatsapp/start', '/api/auth/whatsapp/status',
-  '/api/auth/device', '/api/auth/device/approve', '/api/auth/device/deny', '/api/id/app',
+  '/api/id/device/claim', '/api/id/device/approve', '/api/id/device/deny', '/api/id/app',
 ];
 const PAGES = ['sign-in', 'consent', 'device', 'signed-in'] as const;
 const digest = (value: string) => createHash('sha256').update(value).digest('base64url');
@@ -508,7 +508,7 @@ describe('security headers', () => {
       ['/device?user_code=ABCD-EFGH', {}, 200], ['/signed-in?app=alex-cli', {}, 200],
       ['/device.html', {}, 404], ['/signed-in.html', {}, 404],
       ['/api/id/app?client_id=alex-cli', {}, 200], ['/api/id/app?client_id=FakeBank', {}, 404],
-      ['/api/auth/device?user_code=ABCDEFGH', {}, 400],
+      ['/api/auth/device?user_code=ABCDEFGH', {}, 404], ['/api/id/device/claim', { method: 'POST' }, 403],
       ['/api/auth/device/token', { method: 'POST' }, 404],
       ['/id.css', {}, 200], ['/id.js', {}, 200], ['/assets/genie-faces.webp', {}, 200],
       ['/assets/manrope-latin.woff2', {}, 200], ['/assets/automagik-lockup-three-colours-ink-header.svg', {}, 200],
@@ -975,9 +975,11 @@ const recoverClick = (page: any) => page.locator('#recover-passkey').click();
 // Connect a device: a passkey session, the code's request as the service names it.
 const passkeyAccount = { session: { id: 'session', userId: 'user', signInMethod: 'passkey' }, user: { id: 'user', name: 'Automagik user' } };
 const namedAccount = { ...passkeyAccount, user: { id: 'user', name: 'Ada Lovelace' } };
-const DEVICE = '/api/auth/device';
+const DEVICE = '/api/id/device/claim';
+const APPROVE = '/api/id/device/approve';
+const DENY = '/api/id/device/deny';
 const alexAsks = { json: {
-  user_code: 'ABCDEFGH', status: 'pending', client_id: 'alex-cli', client_name: 'Alex CLI', scope: 'openid profile offline_access',
+  user_code: 'ABCDEFGH', client_id: 'alex-cli', client_name: 'Alex CLI', scope: 'openid profile offline_access',
   resource: 'https://llm.automagik.si', resource_names: ['Automagik LLM Gateway'],
 } };
 const deviceSignedIn = { '/api/auth/get-session': { json: passkeyAccount } };
@@ -1433,7 +1435,7 @@ const scenes: Scene[] = [
       expect(await page.locator('#user-code').inputValue()).toBe('ABCD-EFGH');
       // Never on load: the person checks the code first.
       expect(made(calls, DEVICE)).toEqual([]);
-      expect(made(calls, '/api/auth/device/approve')).toEqual([]);
+      expect(made(calls, APPROVE)).toEqual([]);
     } },
   { name: 'device-05-code-too-short', page: 'device', api: deviceSignedIn,
     act: async (page) => { await page.locator('#user-code').fill('ab'); await checkCode(page); },
@@ -1446,50 +1448,57 @@ const scenes: Scene[] = [
     act: checkCode,
     title: 'Allow Alex CLI?', say: 'Allow Alex CLI only if you started it and the code matches.', view: 'ask',
     more: async (page, calls) => {
-      expect(made(calls, DEVICE).map(call => call.search)).toEqual(['?user_code=ABCDEFGH']);
+      // Continue claims the code: a POST with the code, never a read on load.
+      expect(made(calls, DEVICE).map(call => [call.method, call.body])).toEqual([['POST', '{"user_code":"ABCDEFGH"}']]);
       expect(await page.locator('#who').innerText()).toBe('Signed in with Automagik ID');
       expect(await page.locator('#ask-code').innerText()).toBe('Code ABCD-EFGH');
       expect(await page.locator('#asks strong').allInnerTexts()).toEqual(['Know it’s you', 'See your profile', 'Stay connected', 'Use Automagik LLM Gateway']);
-      expect(made(calls, '/api/auth/device/approve')).toEqual([]);
+      expect(made(calls, APPROVE)).toEqual([]);
     } },
   { name: 'device-07-ask-named-account', page: 'device', query: 'user_code=ABCD-EFGH',
     api: { '/api/auth/get-session': { json: namedAccount }, [DEVICE]: alexAsks }, act: checkCode,
     title: 'Allow Alex CLI?', say: 'Allow Alex CLI only if you started it and the code matches.', view: 'ask',
     more: async (page) => { expect(await page.locator('#who').innerText()).toBe('Signed in as Ada Lovelace'); } },
   { name: 'device-08-allowed', page: 'device', query: 'user_code=ABCD-EFGH',
-    api: { ...deviceSignedIn, [DEVICE]: alexAsks, '/api/auth/device/approve': { json: { success: true } } }, act: allowDevice,
+    api: { ...deviceSignedIn, [DEVICE]: alexAsks, [APPROVE]: { json: { success: true } } }, act: allowDevice,
     title: 'You’re signed in to Alex CLI', say: 'All set!', view: 'done',
     more: async (page, calls) => {
       expect(await page.locator('#done-text').innerText()).toBe(alexDone);
-      expect(made(calls, '/api/auth/device/approve').map(call => [call.method, call.body])).toEqual([['POST', '{"userCode":"ABCDEFGH"}']]);
-      expect(made(calls, '/api/auth/device/deny')).toEqual([]);
+      expect(made(calls, APPROVE).map(call => [call.method, call.body])).toEqual([['POST', '{"user_code":"ABCDEFGH"}']]);
+      expect(made(calls, DENY)).toEqual([]);
     } },
   { name: 'device-09-cancelled', page: 'device', query: 'user_code=ABCD-EFGH',
-    api: { ...deviceSignedIn, [DEVICE]: alexAsks, '/api/auth/device/deny': { json: { success: true } } },
+    api: { ...deviceSignedIn, [DEVICE]: alexAsks, [DENY]: { json: { success: true } } },
     act: async (page) => { await checkCode(page); await page.locator('[data-view="ask"]:not([hidden])').waitFor(); await page.locator('#refuse').click(); },
     title: 'Cancelled', say: 'No problem.', view: 'done',
     more: async (page, calls) => {
       expect(await page.locator('#done-text').innerText()).toBe('Nothing was connected. You can close this tab.');
-      expect(made(calls, '/api/auth/device/approve')).toEqual([]);
+      expect(made(calls, DENY).map(call => [call.method, call.body])).toEqual([['POST', '{"user_code":"ABCDEFGH"}']]);
+      expect(made(calls, APPROVE)).toEqual([]);
     } },
   { name: 'device-10-wrong-code', page: 'device', query: 'user_code=ABCD-EFGH', refused: 1,
-    api: { ...deviceSignedIn, [DEVICE]: { status: 400, json: { error: 'invalid_request', error_description: '<b>raw</b>' } } },
+    api: { ...deviceSignedIn, [DEVICE]: { status: 400, json: { error: 'invalid_grant', error_description: '<b>raw</b>' } } },
     act: checkCode,
     title: 'Connect a device', say: 'That code isn’t right. Check your terminal and try again.', view: 'code' },
   { name: 'device-11-expired-code', page: 'device', query: 'user_code=ABCD-EFGH', refused: 1,
     api: { ...deviceSignedIn, [DEVICE]: { status: 400, json: { error: 'expired_token' } } }, act: checkCode,
     title: 'This code has expired', say: 'That code ran out.', view: 'stop',
     more: async (page) => { expect(await page.locator('#stop-text').innerText()).toBe('Start the sign-in again in your terminal for a new code.'); } },
-  { name: 'device-12-code-already-answered', page: 'device', query: 'user_code=ABCD-EFGH',
-    api: { ...deviceSignedIn, [DEVICE]: { json: { user_code: 'ABCDEFGH', status: 'approved' } } }, act: checkCode,
+  { name: 'device-12-code-already-answered', page: 'device', query: 'user_code=ABCD-EFGH', refused: 1,
+    api: { ...deviceSignedIn, [DEVICE]: { status: 409, json: { error: 'invalid_grant' } } }, act: checkCode,
     title: 'This code was used', say: 'That code was already answered.', view: 'stop' },
-  { name: 'device-13-another-account', page: 'device', query: 'user_code=ABCD-EFGH',
-    api: { ...deviceSignedIn, [DEVICE]: { json: { user_code: 'ABCDEFGH', status: 'pending' } } }, act: checkCode,
+  { name: 'device-13-another-account', page: 'device', query: 'user_code=ABCD-EFGH', refused: 1,
+    api: { ...deviceSignedIn, [DEVICE]: { status: 409, json: { error: 'access_denied' } } }, act: checkCode,
     title: 'Not allowed', say: 'That code belongs to another account.', view: 'stop' },
   { name: 'device-14-no-connection-on-allow', page: 'device', query: 'user_code=ABCD-EFGH', refused: 1,
-    api: { ...deviceSignedIn, [DEVICE]: alexAsks, '/api/auth/device/approve': { drop: true } }, act: allowDevice,
+    api: { ...deviceSignedIn, [DEVICE]: alexAsks, [APPROVE]: { drop: true } }, act: allowDevice,
     title: 'Allow Alex CLI?', say: 'Can’t reach Automagik. Check your connection.', view: 'ask',
     more: async (page) => { expect(await page.locator('#approve').isEnabled()).toBe(true); } },
+  { name: 'device-15-answered-elsewhere-first', page: 'device', query: 'user_code=ABCD-EFGH', refused: 1,
+    api: { ...deviceSignedIn, [DEVICE]: alexAsks, [APPROVE]: { status: 409, json: { error: 'invalid_grant' } } },
+    act: allowDevice,
+    title: 'This code was used', say: 'That code was already answered.', view: 'stop',
+    more: async (page) => { expect(await page.locator('#done-text').isVisible()).toBe(false); } },
 
   { name: 'signed-in-01-alex', page: 'signed-in', query: 'app=alex-cli',
     api: { '/api/id/app': { json: { client_id: 'alex-cli', client_name: 'Alex CLI' } } },

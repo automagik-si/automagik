@@ -3,7 +3,9 @@ import { decodeProtectedHeader, jwtVerify } from 'jose';
 import { identityResources, localDeviceResources } from '../src/oauth-resources';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
 import { DEVICE_CODE_BATCH_LIMIT } from '../src/cleanup';
-import { desktop, issuer, jsonOK, origin, p1aWorker, type Tokens, type WorkerResponse } from './brain-p1a';
+import { clientSeedSQL } from '../scripts/client-seed';
+import { SoftwareAuthenticator } from './authenticator';
+import { desktop, digest, issuer, jsonOK, origin, p1aWorker, type Tokens, type WorkerResponse } from './brain-p1a';
 
 // Alex CLI: a reviewed native client of Automagik ID, signing in for the LLM gateway either
 // through a loopback redirect (RFC 8252, PKCE S256) or the device grant (RFC 8628).
@@ -25,18 +27,51 @@ async function oauthError(response: WorkerResponse, status: number, error: strin
 const deviceCode = (fields: Record<string, string> = {}, json = false) => id.request('/api/auth/device/code', {
   session: false, [json ? 'json' : 'form']: { client_id: alex.client_id, scope: identity, resource: llm, ...fields },
 });
-async function poll(codes: DeviceCodes) {
-  // The test does not wait out the five-second interval between polls.
+// One poll as the client makes it. `pollNow` first forgets the last poll, so a test need not wait
+// out the five-second interval; `slow_down` itself is tested with `pollAsIs`.
+const pollAsIs = (codes: DeviceCodes) => id.request('/api/auth/oauth2/token', { session: false, form: {
+  grant_type: deviceGrant, client_id: alex.client_id, device_code: codes.device_code,
+} });
+async function pollNow(codes: DeviceCodes) {
   await (await id.db()).prepare('UPDATE deviceCode SET lastPolledAt = NULL WHERE deviceCode = ?')
     .bind(codes.device_code).run();
-  return id.request('/api/auth/oauth2/token', { session: false, form: {
-    grant_type: deviceGrant, client_id: alex.client_id, device_code: codes.device_code,
-  } });
+  return pollAsIs(codes);
 }
-const review = (userCode: string) => id.request('/api/auth/device?' + new URLSearchParams({ user_code: userCode }));
-const approve = (userCode: string, session = true) => id.request('/api/auth/device/approve', { session, json: { userCode } });
+type Decision = 'claim' | 'approve' | 'deny';
+const decide = (action: Decision, userCode: string, options: { session?: boolean; headers?: Record<string, string> } = {}) =>
+  id.request(`/api/id/device/${action}`, { ...options, json: { user_code: userCode } });
+const claim = (userCode: string, session = true) => decide('claim', userCode, { session });
+const approve = (userCode: string, session = true) => decide('approve', userCode, { session });
+const deny = (userCode: string, session = true) => decide('deny', userCode, { session });
 const signedInWith = async (method: string | null) =>
   (await id.db()).prepare('UPDATE session SET signInMethod = ?').bind(method).run();
+const row = async (codes: DeviceCodes) => (await id.db()).prepare(
+  'SELECT id, userId, status, signInMethod, approvingSessionId FROM deviceCode WHERE deviceCode = ?',
+).bind(codes.device_code).first<{ id: string; userId: string | null; status: string; signInMethod: string | null;
+  approvingSessionId: string | null }>();
+const currentSession = async () => (await id.db()).prepare('SELECT id, userId FROM session ORDER BY createdAt DESC LIMIT 1')
+  .first<{ id: string; userId: string }>();
+const refresh = (refreshToken: string, fields: Record<string, string> = {}) =>
+  id.request('/api/auth/oauth2/token', { session: false, form: {
+    grant_type: 'refresh_token', client_id: alex.client_id, refresh_token: refreshToken, ...fields,
+  } });
+async function approved(fields: Record<string, string> = {}) {
+  const codes = await jsonOK<DeviceCodes>(await deviceCode(fields));
+  await jsonOK(await claim(codes.user_code));
+  expect(await jsonOK(await approve(codes.user_code))).toEqual({ success: true });
+  return codes;
+}
+// A passkey sign-in on the sign-in page, as after a recovery.
+async function signInWith(authenticator: SoftwareAuthenticator) {
+  const options = await jsonOK<{ challenge: string; rpId: string }>(
+    await id.request('/api/auth/passkey/generate-authenticate-options'));
+  await jsonOK(await id.request('/api/auth/passkey/verify-authentication', {
+    json: { response: authenticator.authenticate(options, origin) },
+  }));
+}
+function noStore(response: WorkerResponse, label: string) {
+  expect(response.headers.get('cache-control'), label).toBe('no-store');
+}
 
 async function expectLlmAccess(token: string, passkey: boolean) {
   expect(decodeProtectedHeader(token)).toMatchObject({ alg: 'EdDSA', typ: 'at+jwt' });
@@ -159,10 +194,10 @@ test('a device code, in a form or JSON, points at the service\'s own /device pag
     expect(codes.verification_uri).toBe(origin + '/device');
     expect(codes.verification_uri_complete).toBe(`${origin}/device?user_code=${codes.user_code}`);
     expect([codes.expires_in, codes.interval]).toEqual([600, 5]);
-    await oauthError(await poll(codes), 400, 'authorization_pending');
+    await oauthError(await pollNow(codes), 400, 'authorization_pending');
   }
-  const row = await (await id.db()).prepare('SELECT clientId, oauthClientId, scope, resources, status, userId FROM deviceCode LIMIT 1').first();
-  expect(row).toEqual({ clientId: 'alex-cli', oauthClientId: 'alex-cli', scope: identity, resources: JSON.stringify([llm]), status: 'pending', userId: null });
+  const stored = await (await id.db()).prepare('SELECT clientId, oauthClientId, scope, resources, status, userId FROM deviceCode LIMIT 1').first();
+  expect(stored).toEqual({ clientId: 'alex-cli', oauthClientId: 'alex-cli', scope: identity, resources: JSON.stringify([llm]), status: 'pending', userId: null });
 });
 
 test('only a reviewed, enabled client registered for the device grant gets a code', async () => {
@@ -187,40 +222,71 @@ test('only a reviewed, enabled client registered for the device grant gets a cod
   expect(await db.prepare('SELECT count(*) AS n FROM deviceCode').first('n')).toBe(0);
 });
 
-test('only a passkey session claims and approves a code; then Alex gets a passkey at+jwt for the gateway', async () => {
+test('a code request that names an account is refused the same way, whether or not the account exists', async () => {
+  const db = await id.db();
+  await id.signup();
+  const existing = (await currentSession())!.userId;
+  const answers = new Set<string>();
+  for (const json of [false, true]) {
+    for (const userId of [existing, 'no-such-account', '']) {
+      const response = await deviceCode({ user_id: userId }, json);
+      noStore(response, `user_id ${JSON.stringify(userId)}`);
+      const body = await response.text();
+      expect(response.status, body).toBe(400);
+      answers.add(body);
+    }
+  }
+  // One answer for every variant: no account oracle, and the code is never bound to anyone.
+  expect([...answers].map(body => JSON.parse(body))).toEqual([
+    expect.objectContaining({ error: 'invalid_request', error_description: 'user_id is not supported' }),
+  ]);
+  await oauthError(await id.request('/api/auth/device/code', { session: false, form: new URLSearchParams([
+    ['client_id', alex.client_id], ['scope', identity], ['resource', llm], ['user_id', ''], ['user_id', existing],
+  ]) }), 400, 'invalid_request');
+  expect(await db.prepare('SELECT count(*) AS n FROM deviceCode').first('n')).toBe(0);
+  for (const json of [false, true]) await jsonOK(await deviceCode({}, json));
+  expect((await db.prepare('SELECT userId FROM deviceCode').all()).results).toEqual([{ userId: null }, { userId: null }]);
+});
+
+test('only a live passkey session claims and approves a code; then Alex gets a passkey at+jwt for the gateway', async () => {
   const db = await id.db();
   const codes = await jsonOK<DeviceCodes>(await deviceCode());
   const typed = `${codes.user_code.slice(0, 4)}-${codes.user_code.slice(4)}`.toLowerCase();
-  // Signed out: the code's status, nothing about who asks, and no approval.
-  expect(await jsonOK(await id.request('/api/auth/device?user_code=' + codes.user_code, { session: false })))
-    .toEqual({ user_code: codes.user_code, status: 'pending' });
-  await oauthError(await approve(codes.user_code, false), 401, 'unauthorized');
+  // Signed out: nothing is claimed or answered.
+  for (const action of ['claim', 'approve', 'deny'] as const) {
+    await oauthError(await decide(action, typed, { session: false }), 401, 'unauthorized');
+  }
 
   await id.signup();
   // A WhatsApp or an older session can neither claim nor approve the code.
   for (const method of ['whatsapp', null]) {
     await signedInWith(method);
-    await oauthError(await review(typed), 403, 'access_denied');
+    await oauthError(await claim(typed), 403, 'access_denied');
     await oauthError(await approve(typed), 403, 'access_denied');
-    expect(await db.prepare('SELECT userId, status, signInMethod FROM deviceCode').first())
-      .toEqual({ userId: null, status: 'pending', signInMethod: null });
+    expect(await row(codes)).toMatchObject({ userId: null, status: 'pending', signInMethod: null, approvingSessionId: null });
   }
   await signedInWith('passkey');
-  const session = await db.prepare('SELECT id, userId FROM session').first<{ id: string; userId: string }>();
-  expect(await jsonOK(await review(typed))).toEqual({
-    user_code: typed, status: 'pending', client_id: 'alex-cli', client_name: 'Alex CLI', scope: identity,
+  const session = (await currentSession())!;
+  const claimed = await claim(typed);
+  noStore(claimed, 'claim');
+  expect(await jsonOK(claimed)).toEqual({
+    user_code: typed, client_id: 'alex-cli', client_name: 'Alex CLI', scope: identity,
     resource: llm, resource_names: ['Automagik LLM Gateway'],
   });
-  expect(await db.prepare('SELECT userId, status, signInMethod, approvingSessionId FROM deviceCode').first())
-    .toEqual({ userId: session!.userId, status: 'pending', signInMethod: 'passkey', approvingSessionId: session!.id });
-  await oauthError(await poll(codes), 400, 'authorization_pending');
+  // Claiming is not approving, and the same account may claim again (a reloaded page).
+  expect(await row(codes)).toMatchObject({ userId: session.userId, status: 'pending', signInMethod: null, approvingSessionId: null });
+  await jsonOK(await claim(codes.user_code));
+  await oauthError(await pollNow(codes), 400, 'authorization_pending');
 
   // The session that approves must still be a passkey session.
   await signedInWith('whatsapp');
   await oauthError(await approve(typed), 403, 'access_denied');
   await signedInWith('passkey');
-  expect(await jsonOK(await approve(typed))).toEqual({ success: true });
-  expect(await db.prepare('SELECT status FROM deviceCode').first('status')).toBe('approved');
+  const allowed = await approve(typed);
+  noStore(allowed, 'approve');
+  expect(await jsonOK(allowed)).toEqual({ success: true });
+  const answered = (await row(codes))!;
+  expect(answered).toMatchObject({ userId: session.userId, status: 'approved', signInMethod: 'passkey', approvingSessionId: session.id });
 
   // The first-party session route is not offered: no session cookie for an OAuth device code.
   const sessionRedemption = await id.request('/api/auth/device/token', { session: false, form: {
@@ -233,59 +299,301 @@ test('only a passkey session claims and approves a code; then Alex gets a passke
     grant_type: deviceGrant, client_id: 'automagik-desktop', device_code: codes.device_code,
   } }), 400, 'unauthorized_client');
 
-  const tokens = await jsonOK<Tokens>(await poll(codes));
+  const tokens = await jsonOK<Tokens>(await pollNow(codes));
   const access = await expectLlmAccess(tokens.access_token, true);
-  expect(access.sub).toBe(session!.userId);
+  expect(access.sub).toBe(session.userId);
   const idToken = await expectIdToken(tokens.id_token!, true);
-  expect(idToken.sub).toBe(session!.userId);
+  expect(idToken.sub).toBe(session.userId);
   expect(tokens.refresh_token).toBeTruthy();
   expect(tokens.scope).toBe(identity);
+  // The proof is the consumed code's: the grant is its approving session's, its family the code's.
+  expect(await db.prepare('SELECT sessionId, authorizationCodeId FROM oauthRefreshToken').first())
+    .toEqual({ sessionId: session.id, authorizationCodeId: `device:${answered.id}` });
   // Redeemed once: the row is gone, a replay is refused.
   expect(await db.prepare('SELECT count(*) AS n FROM deviceCode').first('n')).toBe(0);
-  await oauthError(await poll(codes), 400, 'invalid_grant');
+  await oauthError(await pollNow(codes), 400, 'invalid_grant');
 
-  const renewed = await jsonOK<Tokens>(await id.request('/api/auth/oauth2/token', { session: false, form: {
-    grant_type: 'refresh_token', client_id: alex.client_id, refresh_token: tokens.refresh_token!,
-  } }));
+  const renewed = await jsonOK<Tokens>(await refresh(tokens.refresh_token!));
   await expectLlmAccess(renewed.access_token, false);
 });
 
-test('a code approved without a recorded passkey proof carries no WebAuthn claim', async () => {
+test('a redeemed code says passkey only while its approving passkey session is the account\'s', async () => {
+  const db = await id.db();
+  await id.signup();
+  // Approved, then the approving session no longer counts as a passkey sign-in.
+  const changed = await approved();
+  await signedInWith('whatsapp');
+  const later = await jsonOK<Tokens>(await pollNow(changed));
+  const { payload } = await jwtVerify(later.access_token, await id.jwks(), { issuer, audience: llm, typ: 'at+jwt' });
+  expect(payload).not.toHaveProperty('amr');
+  expect(payload[SIGN_IN_METHOD_CLAIM]).toBe('whatsapp');
+  await expectIdToken(later.id_token!, false);
+
+  // A code approved without the service's approval (no approving session) proves nothing.
+  await signedInWith('passkey');
+  const unproven = await jsonOK<DeviceCodes>(await deviceCode());
+  await jsonOK(await claim(unproven.user_code));
+  await db.prepare("UPDATE deviceCode SET status = 'approved' WHERE deviceCode = ?").bind(unproven.device_code).run();
+  const bare = await jsonOK<Tokens>(await pollNow(unproven));
+  await expectLlmAccess(bare.access_token, false);
+  await expectIdToken(bare.id_token!, false);
+
+  // Signing out before the client redeems an approval ends it.
+  const ended = await approved();
+  await jsonOK(await id.request('/api/auth/sign-out', { json: {} }));
+  expect(await row(ended)).toBeNull();
+  await oauthError(await pollNow(ended), 400, 'invalid_grant');
+});
+
+test('a session that cannot be read changes nothing, and a user code over 64 characters is refused', async () => {
   const db = await id.db();
   await id.signup();
   const codes = await jsonOK<DeviceCodes>(await deviceCode());
-  await jsonOK(await review(codes.user_code));
-  await jsonOK(await approve(codes.user_code));
-  await db.prepare('UPDATE deviceCode SET signInMethod = NULL').run();
-  const tokens = await jsonOK<Tokens>(await poll(codes));
-  await expectLlmAccess(tokens.access_token, false);
-  await expectIdToken(tokens.id_token!, false);
+  await jsonOK(await claim(codes.user_code));
+  const long = `${codes.user_code}${'-'.repeat(57)}`;
+  expect(long.length).toBe(65);
+  for (const action of ['claim', 'approve', 'deny'] as const) {
+    await oauthError(await decide(action, long), 400, 'invalid_request');
+    await oauthError(await id.request(`/api/id/device/${action}`, { json: { userCode: long } }), 400, 'invalid_request');
+    await oauthError(await id.request(`/api/id/device/${action}`, { json: {} }), 400, 'invalid_request');
+  }
+  expect(await jsonOK(await claim(`${codes.user_code}${'-'.repeat(56)}`))).toMatchObject({ client_id: 'alex-cli' });
+
+  // The session table is unreadable: every answer fails closed and the code stays pending.
+  await db.prepare('ALTER TABLE session RENAME TO session_unreadable').run();
+  try {
+    for (const action of ['claim', 'approve', 'deny'] as const) {
+      const response = await decide(action, codes.user_code);
+      noStore(response, action);
+      await oauthError(response, 503, 'temporarily_unavailable');
+    }
+  } finally {
+    await db.prepare('ALTER TABLE session_unreadable RENAME TO session').run();
+  }
+  expect(await row(codes)).toMatchObject({ status: 'pending', approvingSessionId: null, signInMethod: null });
+  await oauthError(await pollNow(codes), 400, 'authorization_pending');
+  expect(await jsonOK(await approve(codes.user_code))).toEqual({ success: true });
 });
 
-test('denied codes answer access_denied, expired ones expired_token, and another account cannot approve', async () => {
+test('Allow and Cancel on one code: exactly one answer wins, and the other changes nothing', async () => {
+  await id.signup();
+  for (let round = 0; round < 4; round++) {
+    const codes = await jsonOK<DeviceCodes>(await deviceCode());
+    await jsonOK(await claim(codes.user_code));
+    const answers = await Promise.all(round % 2 ? [deny(codes.user_code), approve(codes.user_code)] :
+      [approve(codes.user_code), deny(codes.user_code)]);
+    expect(answers.map(answer => answer.status).sort()).toEqual([200, 409]);
+    const won = answers.findIndex(answer => answer.status === 200);
+    const lost = answers[1 - won];
+    expect(JSON.parse(await lost.text()).error).toBe('invalid_grant');
+    const approvedFirst = (round % 2 ? 1 : 0) === won;
+    expect((await row(codes))!.status).toBe(approvedFirst ? 'approved' : 'denied');
+    // The client gets what the winning answer said.
+    if (approvedFirst) expect((await jsonOK<Tokens>(await pollNow(codes))).access_token).toBeTruthy();
+    else await oauthError(await pollNow(codes), 400, 'access_denied');
+  }
+  // Two approvals: one.
+  const twice = await jsonOK<DeviceCodes>(await deviceCode());
+  await jsonOK(await claim(twice.user_code));
+  expect((await Promise.all([approve(twice.user_code), approve(twice.user_code)])).map(answer => answer.status).sort())
+    .toEqual([200, 409]);
+  // An acknowledged cancellation is final: a later Allow is refused and the client is denied.
+  const cancelled = await jsonOK<DeviceCodes>(await deviceCode());
+  await jsonOK(await claim(cancelled.user_code));
+  expect(await jsonOK(await deny(cancelled.user_code))).toEqual({ success: true });
+  await oauthError(await approve(cancelled.user_code), 409, 'invalid_grant');
+  await oauthError(await claim(cancelled.user_code), 409, 'invalid_grant');
+  expect((await row(cancelled))!.status).toBe('denied');
+  await oauthError(await pollNow(cancelled), 400, 'access_denied');
+});
+
+test('a client that polls sooner than the interval is told to slow down', async () => {
+  const db = await id.db();
+  const codes = await jsonOK<DeviceCodes>(await deviceCode());
+  await oauthError(await pollAsIs(codes), 400, 'authorization_pending');
+  await oauthError(await pollAsIs(codes), 400, 'slow_down');
+  await oauthError(await pollAsIs(codes), 400, 'slow_down');
+  // Once the five seconds have passed, the client may ask again.
+  await db.prepare('UPDATE deviceCode SET lastPolledAt = ? WHERE deviceCode = ?')
+    .bind(new Date(Date.now() - 5_500).toISOString(), codes.device_code).run();
+  await oauthError(await pollAsIs(codes), 400, 'authorization_pending');
+  await oauthError(await pollAsIs(codes), 400, 'slow_down');
+});
+
+test('the provider\'s device routes are not offered, another site answers nothing, and no device answer is stored', async () => {
+  await id.signup();
+  const created = await deviceCode();
+  noStore(created, 'device/code');
+  const codes = await jsonOK<DeviceCodes>(created);
+  const refused = await deviceCode({ client_id: 'unregistered' });
+  noStore(refused, 'device/code refused');
+  await oauthError(refused, 400, 'invalid_client');
+  const provider: [string, Parameters<typeof id.request>[1]][] = [
+    // A top-level cross-site navigation to the provider's read used to claim the code.
+    [`/api/auth/device?user_code=${codes.user_code}`, { headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' } }],
+    [`/api/auth/device?user_code=${codes.user_code}`, {}],
+    ['/api/auth/device/approve', { json: { userCode: codes.user_code } }],
+    ['/api/auth/device/deny', { json: { userCode: codes.user_code } }],
+    ['/api/auth/device/token', { form: { grant_type: deviceGrant, client_id: alex.client_id, device_code: codes.device_code } }],
+  ];
+  for (const [path, init] of provider) {
+    const response = await id.request(path, init);
+    expect(response.status, path).toBe(404);
+    noStore(response, path);
+    // The Worker's own refusal: the request never reached the provider.
+    expect(await response.text(), path).toBe('Not found');
+  }
+  expect(await row(codes)).toMatchObject({ userId: null, status: 'pending' });
+
+  // Only the service's own page may answer: another origin, a sibling site, no origin, or a GET.
+  const foreign: Record<string, string>[] = [
+    { origin: 'https://evil.example' }, { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },
+    { 'sec-fetch-site': 'same-site' }, { 'sec-fetch-site': 'cross-site' }, { origin: 'null' }, { origin: '' },
+    { origin: 'https://id.automagik.si.evil.example' },
+  ];
+  for (const action of ['claim', 'approve', 'deny'] as const) {
+    for (const headers of foreign) {
+      const response = await decide(action, codes.user_code, { headers });
+      noStore(response, `${action} ${JSON.stringify(headers)}`);
+      await oauthError(response, 403, 'invalid_request');
+    }
+    const read = await id.request(`/api/id/device/${action}?user_code=${codes.user_code}`);
+    expect(read.status, action).toBe(405);
+    noStore(read, `GET ${action}`);
+  }
+  expect(await row(codes)).toMatchObject({ userId: null, status: 'pending' });
+  const denied = await deny(codes.user_code);
+  noStore(denied, 'deny');
+  await oauthError(denied, 409, 'access_denied');
+});
+
+test('staff recovery ends every device code of the account; its new passkey connects a device with offline access', async () => {
+  const db = await id.db();
+  await id.signup();
+  const owner = (await currentSession())!.userId;
+  const before = await jsonOK<Tokens>(await id.exchange(await id.code({ ...alex, scope: identity, resource: llm }),
+    { ...alex, resource: llm }));
+  // An approved online-only code and a claimed one, both waiting for their client.
+  const online = await approved({ scope: 'openid profile' });
+  const pending = await jsonOK<DeviceCodes>(await deviceCode());
+  await jsonOK(await claim(pending.user_code));
+
+  const replacement = await id.recover(owner);
+  expect(await db.prepare('SELECT count(*) AS n FROM deviceCode').first('n')).toBe(0);
+  await oauthError(await pollNow(online), 400, 'invalid_grant');
+  await oauthError(await pollNow(pending), 400, 'invalid_grant');
+  await oauthError(await refresh(before.refresh_token!), 400, 'invalid_grant');
+
+  await signInWith(replacement);
+  const session = (await currentSession())!;
+  expect(session.userId).toBe(owner);
+  const codes = await approved();
+  const tokens = await jsonOK<Tokens>(await pollNow(codes));
+  expect((await expectLlmAccess(tokens.access_token, true)).sub).toBe(owner);
+  const renewed = await jsonOK<Tokens>(await refresh(tokens.refresh_token!));
+  // Signed out, the new grant still renews as its own family; the one from before recovery does not.
+  await jsonOK(await id.request('/api/auth/sign-out', { json: {} }));
+  expect(await db.prepare('SELECT count(*) AS n FROM oauthRefreshToken WHERE userId = ? AND sessionId IS NOT NULL')
+    .bind(owner).first('n')).toBe(0);
+  expect((await jsonOK<Tokens>(await refresh(renewed.refresh_token!))).refresh_token).toBeTruthy();
+  await oauthError(await refresh(before.refresh_token!), 400, 'invalid_grant');
+});
+
+test('a refresh never adds the gateway to a grant made without it', async () => {
+  await id.signup();
+  const created = await jsonOK<DeviceCodes>(await id.request('/api/auth/device/code', {
+    session: false, form: { client_id: alex.client_id, scope: identity },
+  }));
+  expect(await jsonOK(await claim(created.user_code))).not.toHaveProperty('resource');
+  await jsonOK(await approve(created.user_code));
+  const device = await jsonOK<Tokens>(await pollNow(created));
+  await oauthError(await refresh(device.refresh_token!, { resource: llm }), 400, 'invalid_target');
+
+  const code = await id.code({ ...alex, scope: identity });
+  const loopback = await jsonOK<Tokens>(await id.exchange(code, alex));
+  await oauthError(await refresh(loopback.refresh_token!, { resource: llm }), 400, 'invalid_target');
+  // Without a resource the refresh still works, and still names no gateway.
+  const renewed = await jsonOK<Tokens>(await refresh(device.refresh_token!));
+  expect(renewed.access_token.split('.')).not.toHaveLength(3);
+});
+
+test('a resource\'s own claims never carry amr or another server-owned claim into the gateway token', async () => {
+  const db = await id.db();
+  await db.prepare('UPDATE oauthResource SET customClaims = ? WHERE identifier = ?')
+    .bind(JSON.stringify({ amr: ['webauthn'], acr: '9', sub: 'someone-else', team: 'gateway' }), llm).run();
+  await id.signup();
+  await signedInWith('whatsapp');
+  const whatsapp = await jsonOK<Tokens>(await id.exchange(await id.code({ ...alex, scope: identity, resource: llm }),
+    { ...alex, resource: llm }));
+  const { payload } = await jwtVerify(whatsapp.access_token, await id.jwks(), { issuer, audience: llm, typ: 'at+jwt' });
+  const owner = (await currentSession())!.userId;
+  expect(payload).toMatchObject({ team: 'gateway', sub: owner, [SIGN_IN_METHOD_CLAIM]: 'whatsapp' });
+  expect(payload).not.toHaveProperty('amr');
+  expect(payload.acr).not.toBe('9');
+
+  await signedInWith('passkey');
+  const tokens = await jsonOK<Tokens>(await pollNow(await approved()));
+  expect(await expectLlmAccess(tokens.access_token, true)).toMatchObject({ team: 'gateway', sub: owner });
+  const renewed = await jsonOK<Tokens>(await refresh(tokens.refresh_token!));
+  expect(await expectLlmAccess(renewed.access_token, false)).toMatchObject({ team: 'gateway' });
+});
+
+test('re-seeding links the LLM gateway to Alex CLI only, and removes any other link', async () => {
+  const db = await id.db();
+  await db.prepare(`INSERT INTO oauthClientResource (id, clientId, resourceId)
+    VALUES ('stray-desktop', 'automagik-desktop', ?1), ('seed:brain-cli:https://llm.automagik.si', 'brain-cli', ?1)`)
+    .bind(llm).run();
+  await id.signup();
+  const stray = await id.redirect(await id.authorize({ ...desktop, scope: 'openid profile', resource: llm }));
+  expect(stray.searchParams.get('error')).toBeNull();
+  const brainLinks = () => db.prepare('SELECT count(*) AS n FROM oauthClientResource WHERE resourceId = ?')
+    .bind(localDeviceResources[0].identifier).first('n');
+  const brainBefore = await brainLinks();
+
+  const seed = clientSeedSQL(digest('re-seed')).split(';').filter(sql => sql.trim());
+  await db.batch(seed.map(sql => db.prepare(sql)));
+  expect((await db.prepare('SELECT clientId FROM oauthClientResource WHERE resourceId = ?').bind(llm).all()).results)
+    .toEqual([{ clientId: 'alex-cli' }]);
+  expect(await brainLinks()).toBe(brainBefore);
+  const refused = await id.redirect(await id.authorize({ ...desktop, scope: 'openid profile', resource: llm }));
+  expect(refused.searchParams.get('error')).toBe('invalid_target');
+});
+
+test('denied codes answer access_denied, expired ones expired_token, and another account cannot answer a claimed code', async () => {
   const db = await id.db();
   const denied = await jsonOK<DeviceCodes>(await deviceCode());
   const expired = await jsonOK<DeviceCodes>(await deviceCode());
   const taken = await jsonOK<DeviceCodes>(await deviceCode());
+  const unclaimed = await jsonOK<DeviceCodes>(await deviceCode());
   await id.signup();
-  await jsonOK(await review(denied.user_code));
-  expect(await jsonOK(await id.request('/api/auth/device/deny', { json: { userCode: denied.user_code } }))).toEqual({ success: true });
-  await oauthError(await poll(denied), 400, 'access_denied');
-  await oauthError(await poll(denied), 400, 'invalid_grant');
+  await jsonOK(await claim(denied.user_code));
+  const cancelled = await deny(denied.user_code);
+  noStore(cancelled, 'deny');
+  expect(await jsonOK(cancelled)).toEqual({ success: true });
+  await oauthError(await pollNow(denied), 400, 'access_denied');
+  await oauthError(await pollNow(denied), 400, 'invalid_grant');
+  await oauthError(await claim(denied.user_code), 400, 'invalid_grant');
 
   await db.prepare('UPDATE deviceCode SET expiresAt = ? WHERE deviceCode = ?')
     .bind(new Date(Date.now() - 1000).toISOString(), expired.device_code).run();
-  await oauthError(await review(expired.user_code), 400, 'expired_token');
+  await oauthError(await claim(expired.user_code), 400, 'expired_token');
   await oauthError(await approve(expired.user_code), 400, 'expired_token');
-  await oauthError(await poll(expired), 400, 'expired_token');
+  await oauthError(await pollNow(expired), 400, 'expired_token');
+  await oauthError(await claim('ZZZZ-ZZZZ'), 400, 'invalid_grant');
+  // A code must be claimed before it is answered.
+  await oauthError(await approve(unclaimed.user_code), 409, 'access_denied');
+  await oauthError(await deny(unclaimed.user_code), 409, 'access_denied');
 
-  // Claimed by this account: a second account sees the status only and cannot approve it.
-  await jsonOK(await review(taken.user_code));
+  // Claimed by this account: a second account can neither claim nor answer it.
+  await jsonOK(await claim(taken.user_code));
+  const first = (await row(taken))!.userId;
   await jsonOK(await id.request('/api/auth/sign-out', { json: {} }));
   await id.signup();
-  expect(await jsonOK(await review(taken.user_code))).toEqual({ user_code: taken.user_code, status: 'pending' });
-  await oauthError(await approve(taken.user_code), 403, 'access_denied');
-  await oauthError(await poll(taken), 400, 'authorization_pending');
+  for (const action of ['claim', 'approve', 'deny'] as const) {
+    await oauthError(await decide(action, taken.user_code), 409, 'access_denied');
+  }
+  expect(await row(taken)).toMatchObject({ userId: first, status: 'pending' });
+  await oauthError(await pollNow(taken), 400, 'authorization_pending');
 });
 
 test('the hourly cleanup removes expired device codes in bounded batches and keeps live ones', async () => {

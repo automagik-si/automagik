@@ -12,7 +12,7 @@ import type { checkRecovery } from './gate';
 import { oauthResourceOptions } from './oauth-resources';
 import { strictOAuthGrants } from './strict-oauth-grants';
 import { sessionSignInMethod } from './sign-in-method';
-import { DEVICE_CODE_EXPIRES_IN, DEVICE_CODE_GRANT, DEVICE_CODE_INTERVAL, type DeviceCodeProof,
+import { DEVICE_CODE_EXPIRES_IN, DEVICE_CODE_GRANT, DEVICE_CODE_INTERVAL,
   deviceAuthorizationRules } from './device-authorization';
 
 function strictRedirectUri(uri: string, registered: readonly string[], defaultResult: boolean) {
@@ -58,8 +58,6 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
   }
   const rpID = passkeySiteName(env);
   const origin = new URL(env.BETTER_AUTH_URL).origin;
-  // One request's device code proof: read before the provider consumes the code.
-  const deviceProof: DeviceCodeProof = {};
   return betterAuth({
     appName: 'Automagik ID',
     baseURL: origin,
@@ -126,7 +124,7 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         loginPage: '/sign-in',
         consentPage: '/consent',
         ...oauthResourceOptions,
-        extensions: [sessionSignInMethod(env.DB, deviceProof)],
+        extensions: [sessionSignInMethod(env.DB)],
         customIdTokenClaims({ user, scopes }) {
           const name = typeof user?.name === 'string' && !user.name.toLowerCase().includes('@id.invalid')
             ? user.name : undefined;
@@ -144,11 +142,11 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         refreshTokenExpiresIn: REFRESH_TOKEN_TTL,
         refreshTokenReuseInterval: REFRESH_TOKEN_REUSE_INTERVAL,
       }),
-      // RFC 8628: codes at /api/auth/device/code, approval on the service's own /device page.
+      // RFC 8628: codes at /api/auth/device/code, answered on the service's own /device page.
       oauthDeviceAuthorization({
         verificationUri: `${origin}/device`, expiresIn: DEVICE_CODE_EXPIRES_IN, interval: DEVICE_CODE_INTERVAL,
       }),
-      deviceAuthorizationRules(env.DB, deviceProof),
+      deviceAuthorizationRules(env.DB),
       strictOAuthGrants(env.DB),
       ...(whatsappEnabled(env) ? [whatsappPlugin(env)] : []),
     ],

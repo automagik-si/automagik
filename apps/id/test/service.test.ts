@@ -1360,17 +1360,16 @@ describe('passkeys on an existing account', () => {
     state = resolve(await mkdtemp(`${root}/legacy-db-`));
     runtime = await instance();
     const db = await runtime.getD1Database('DB');
-    // The device grant's table is Better Auth schema the current Worker needs on every request;
-    // it ships before the Worker, so a restored database has it whatever its admission history.
-    await migrate(db, ['0001_auth.sql', '0002_whatsapp.sql', '0004_session_sign_in_method.sql',
-      '0009_device_authorization.sql']);
+    await migrate(db, ['0001_auth.sql', '0002_whatsapp.sql', '0004_session_sign_in_method.sql']);
     for (const table of ['user', 'passkey']) {
       const record = (await source.prepare(`SELECT * FROM "${table}"`).first<Record<string, string | number | null>>())!;
       const columns = Object.keys(record);
       await db.prepare(`INSERT INTO "${table}" (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`)
         .bind(...Object.values(record)).run();
     }
-    await migrate(db, ['0003_admission.sql', '0005_staff_recovery.sql']);
+    // The device grant's table, which the current Worker needs on every request, follows the
+    // admission migrations as it does on every database: its recovery trigger is on their tickets.
+    await migrate(db, ['0003_admission.sql', '0005_staff_recovery.sql', '0009_device_authorization.sql']);
     await createQueryLog(db);
     expect((await signIn(authenticator)).user.id).toBe(userId);
     const { authenticator: second } = await addPasskey();

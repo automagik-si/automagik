@@ -410,10 +410,15 @@ expires_in, interval}`, shows the person the code and `verification_uri`
 (`/device` on this service) or opens `verification_uri_complete`
 (`/device?user_code=XXXXXXXX`), and polls `POST /api/auth/oauth2/token` with
 `grant_type=urn:ietf:params:oauth:grant-type:device_code`. Only a reviewed, enabled
-client registered for that grant gets a code; anything else is `invalid_client`.
-Codes last ten minutes; the interval is five seconds. The first-party
-`/api/auth/device/token` route is not offered (404): a device code never becomes a
-browser session.
+client registered for that grant gets a code; anything else is `invalid_client`. A
+request that names an account (`user_id`, even empty) is 400
+`{error: "invalid_request"}`: a code belongs to whoever claims it on the device page.
+Codes last ten minutes; the interval is five seconds, and a client that polls sooner
+gets `slow_down`. The provider's own `/api/auth/device`, `/api/auth/device/approve`,
+`/api/auth/device/deny` and first-party `/api/auth/device/token` routes are not
+offered (404): a code is answered only on the device page, and never becomes a
+browser session. Every `/api/auth/device*` and `/api/id/device/*` answer carries
+`Cache-Control: no-store`.
 
 The device page needs a passkey session. On load it calls
 `GET /api/auth/get-session`; without a session, or with one whose
@@ -421,29 +426,41 @@ The device page needs a passkey session. On load it calls
 `/sign-in?return_to=<this page and its code>` as described above. It never answers
 a code on load.
 
+Its three calls are same-origin JSON POSTs with `{user_code}` (at most 64
+characters; longer is 400 `{error: "invalid_request"}`). Each refuses another origin
+(403), any method but POST (405), no session (401 `{error: "unauthorized"}`) and a
+session it cannot read (503, the code unchanged). Each is one conditional write on a
+pending, unexpired code that also checks the session, so of two answers to one code
+only one succeeds. When the write changes nothing the answer says why: an unknown
+code is 400 `{error: "invalid_grant"}`, an expired one 400
+`{error: "expired_token"}`, one already answered 409 `{error: "invalid_grant"}`,
+one of another account 409 `{error: "access_denied"}`, and a session that ended
+meanwhile 401.
+
 1. The page shows the code from `?user_code=`, normalized to capitals in two halves
    (`ABCD-EFGH`), in one text field, and **Continue**. A code shorter than four
    letters or digits is not sent.
-2. **Continue** calls `GET /api/auth/device?user_code=<code without separators>`.
-   With a passkey session this claims a pending, unclaimed code for the account and
-   answers `{user_code, status, client_id, scope, resource?, client_name?,
+2. **Continue** calls `POST /api/id/device/claim` with the code without separators.
+   It needs a passkey session (403 `{error: "access_denied"}` for a WhatsApp or
+   older one), claims a pending code nobody claimed yet, or this account already
+   did, and answers `{user_code, client_id, scope, client_name?, resource?,
    resource_names?}`. `client_name` and `resource_names` are the service's reviewed
-   names for the client and its resources. A code claimed by another account
-   answers only `{user_code, status}`. A WhatsApp or older session gets 403
-   `{error: "access_denied"}`. An unknown code is 400 `{error: "invalid_request"}`;
-   an expired one 400 `{error: "expired_token"}`.
+   names for the client and its resources.
 3. The page shows who is signed in (`Signed in as <name>`, or `Signed in with
    Automagik ID` while the account has only its placeholder name), the code, what
    the client asks for (the scopes as on the consent page, and `Use <resource name>`
    for each resource), **Allow** and **Cancel**.
-4. **Allow** calls `POST /api/auth/device/approve`, **Cancel**
-   `POST /api/auth/device/deny`, each with `{userCode}`. Success is
-   `{success: true}`. Approval needs a passkey session (403
-   `{error: "access_denied"}` otherwise, 401 without a session); the approving
-   session is recorded on the code, and the tokens the client then receives carry
-   `amr: ["webauthn"]` and the `https://id.automagik.si/sign_in_method` claim
-   `"passkey"`. After **Allow** the page says *You’re signed in to <client> — you can
-   close this tab and return to your terminal.*
+4. **Allow** calls `POST /api/id/device/approve`, **Cancel**
+   `POST /api/id/device/deny`, on a code this account claimed. Success is
+   `{success: true}`. Approval needs a live passkey session (403
+   `{error: "access_denied"}` otherwise); cancelling, any live session of the
+   account. Approval records the approving session on the code. When the client
+   redeems it, the provider reads that session from the code it consumed, and the
+   tokens carry `amr: ["webauthn"]` and the `https://id.automagik.si/sign_in_method`
+   claim `"passkey"` only while that passkey session of the account still exists. Ending
+   that session before the client redeems the code, or a staff recovery of the
+   account, deletes the code. After **Allow** the page says *You’re signed in to
+   <client> — you can close this tab and return to your terminal.*
 
 Required states: loading, signing in first, code entry, code too short, wrong
 code, request ready, allow/cancel pending, allowed, cancelled, expired code, code
