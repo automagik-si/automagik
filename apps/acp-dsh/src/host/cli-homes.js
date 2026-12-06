@@ -28,9 +28,10 @@ export const HOME_ENV = 'AUTOMAGIK_BOT_CLI_HOME'
 export const VERSION_ENV = 'AUTOMAGIK_BOT_CLI_VERSION'
 // Antigravity (#2048) has its own home like the other two: agy keeps everything under its
 // HOME's `.gemini` (its own folder name below), and the app's agy never sees the person's.
-const vendors = new Set(['claude', 'codex', 'antigravity'])
+const NATIVE_VENDORS = new Set(['antigravity', 'grok'])
+const vendors = new Set(['claude', 'codex', ...NATIVE_VENDORS])
 // Each vendor's own config folder in its home, created 0700 with the home.
-const CONFIG = { claude: '.claude', codex: '.codex', antigravity: '.gemini' }
+const CONFIG = { claude: '.claude', codex: '.codex', antigravity: '.gemini', grok: '.grok' }
 const runs = new Map()
 // An allowlist, rather than a list of known tokens: future CLI auth overrides must not leak
 // in either. Undefined entries mask process.env where older spawn helpers merge environments.
@@ -152,7 +153,10 @@ export class CliHomes {
       // bus by the user id when the address is unset, so it gets one that can never connect
       // (NO_BUS_ADDRESS) and keeps the sign-in in its file store, inside this home (agy's
       // changelog; checked at acceptance). Claude Code and Codex keep the address.
-      ...(vendor === 'antigravity' ? { DBUS_SESSION_BUS_ADDRESS: NO_BUS_ADDRESS } : {}),
+      ...(NATIVE_VENDORS.has(vendor) ? { DBUS_SESSION_BUS_ADDRESS: NO_BUS_ADDRESS } : {}),
+      ...(vendor === 'grok' ? {
+        GROK_HOME: config, GROK_DISABLE_AUTOUPDATER: '1', GROK_DISABLE_API_KEY_AUTH: '1',
+      } : {}),
       HOME: home,
       DSH_HOME: this.identity,
       AUTOMAGIK_HOME: dirname(this.acpHome),
@@ -364,7 +368,7 @@ export class CliHomes {
 
   startupGeneration(vendor) {
     try { return this.generations.current(vendor) } catch (error) {
-      if (vendor === 'antigravity') throw error
+      if (NATIVE_VENDORS.has(vendor)) throw error
       const entry = readChatCleanup(this.root, vendor)
       if (entry?.previous !== 'legacy' || !this.deadChatOwner(entry.owner)) throw error
       checkDirectory(this.root, this.generations.folder(vendor, entry.previous), entry.old)
@@ -374,7 +378,7 @@ export class CliHomes {
   }
 
   recoverChatCleanup(vendor) {
-    if (vendor === 'antigravity' || this.recoveryClosed || this.cleanupTimers.has(vendor)
+    if (NATIVE_VENDORS.has(vendor) || this.recoveryClosed || this.cleanupTimers.has(vendor)
       || this.chatRecoveries.has(vendor)) return
     this.chatRecoveries.add(vendor)
     void this.retryChatCleanup(vendor).finally(() => this.chatRecoveries.delete(vendor))
@@ -476,7 +480,7 @@ export class CliHomes {
   }
 
   requireNoChatCleanup(vendor) {
-    if (vendor !== 'antigravity' && readChatCleanup(this.root, vendor)) {
+    if (!NATIVE_VENDORS.has(vendor) && readChatCleanup(this.root, vendor)) {
       throw failure('The Bot account is changing. Try again when it finishes.')
     }
   }
@@ -741,7 +745,7 @@ export class CliHomes {
     this.generations.exclusive(vendor, () => {
       const current = this.startupGeneration(vendor)
       const home = this.generations.folder(vendor, current)
-      if (vendor !== 'antigravity') {
+      if (!NATIVE_VENDORS.has(vendor)) {
         this.recoverStagedHomes(vendor, current, home)
       }
       if (existsSync(home)) {
@@ -759,7 +763,7 @@ export class CliHomes {
       }
     })
     this.recoverChatCleanup(vendor)
-    if (vendor !== 'antigravity') void this.retryDeferredChatCleanups(vendor).catch(() => {})
+    if (!NATIVE_VENDORS.has(vendor)) void this.retryDeferredChatCleanups(vendor).catch(() => {})
     const retired = this.collect(vendor)
     if (retired.length > 0) {
       try { this.onRetired(vendor, retired) } catch {}

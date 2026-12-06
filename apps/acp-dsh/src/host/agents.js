@@ -114,6 +114,8 @@ export const CLAUDE_HARD_ASK = Object.freeze([
   ] : []),
 ])
 
+export const GROK_INCLUDED_MODELS = Object.freeze(['grok-4.7', 'grok-4.6', 'grok-4.5', 'composer-2.5'])
+
 export const AGENTS = Object.freeze({
   'acp-claude': Object.freeze({
     // Explicit ask rules apply even in bypassPermissions, so never write them to a CLI home.
@@ -246,6 +248,7 @@ export const AGENTS = Object.freeze({
     // with Google's personal sign-in, which opens the browser on this computer.
     isolatedHome: true,
     acpSignIn: 'oauth-personal',
+    osAccount: 'win32',
     // Google's own OAuth entry points: a sign-in link agy prints while it signs in is shown as a
     // link only when it is one of these (isSignInUrl).
     signInUrls: Object.freeze([
@@ -269,7 +272,32 @@ export const AGENTS = Object.freeze({
     signInHint: 'omp login',
     modeFor: () => ['default'],
   }),
+  'acp-grok': Object.freeze({
+    key: 'grok',
+    name: 'Grok Build (ACP)',
+    defaultName: 'Grok Build',
+    fallback: Object.freeze([]),
+    includedModels: GROK_INCLUDED_MODELS,
+    cli: 'grok',
+    installUrl: 'https://docs.grok.com/build/overview',
+    cliInstall: Object.freeze({ kind: 'manifest', id: 'grok', manual: true, update: true, managedOnly: true }),
+    launch: Object.freeze({ kind: 'native', args: Object.freeze([
+      '--no-auto-update', '--no-subagents',
+      '--deny', 'image_gen', '--deny', 'image_edit', '--deny', 'image_to_video',
+      'agent', '--no-leader', 'stdio',
+    ]) }),
+    nativeSwitch: 'args',
+    offLaunchArgs: Object.freeze(['--no-auto-update', '--no-subagents', '--disable-web-search', '--deny', '*',
+      'agent', '--no-leader', 'stdio']),
+    signInHint: 'grok login --device-auth',
+    isolatedHome: true,
+    cliSignIn: Object.freeze({ args: Object.freeze(['--no-auto-update', 'login', '--device-auth']) }),
+    sessionAuth: 'cached_token',
+    modeFor: () => ['default'],
+  }),
 })
+
+export const appSignInOf = spec => typeof spec?.acpSignIn === 'string' || spec?.cliSignIn !== undefined
 
 /** Whether `spec`'s CLI is itself the ACP server: no adapter package, nothing to install. */
 export const isNative = spec => spec?.launch?.kind === 'native'

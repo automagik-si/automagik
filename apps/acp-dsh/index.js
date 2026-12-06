@@ -81,6 +81,7 @@ export const Config = z.object({
   hermes: z.boolean().default(false).volatile().description('Offer Hermes as the acp-hermes model when the hermes CLI is installed. It runs `hermes acp` on the sign-in and settings Hermes already has on this computer.'),
   antigravity: z.boolean().default(false).volatile().description('Offer Antigravity as the acp-antigravity model when the agy CLI is installed. It runs `agy acp` in its own home in this installation, signed in from Settings, apart from the Antigravity sign-in in your terminal.'),
   omp: z.boolean().default(false).volatile().description('Offer omp as the acp-omp model when the omp CLI is installed. It runs `omp acp` on the sign-in and settings omp already has on this computer.'),
+  grok: z.boolean().default(false).volatile().description('Offer Grok Build as the acp-grok model when the grok CLI is installed. It runs in its own home in this installation, signed in from a Bot chat.'),
   sideModel: z.object({
     provider: z.string().required(),
     model: z.string().required(),
@@ -236,12 +237,12 @@ export function apply(ctx, config = {}, {
   })
   // Antigravity has its own home too (#2048), on every installation with one, even while it is
   // off: its CliLogins recovery below does not apply (agy never has login trees).
-  if (homes) for (const vendor of ['claude', 'codex', 'antigravity']) {
+  if (homes) for (const vendor of ['claude', 'codex', 'antigravity', 'grok']) {
     try { homes.startup(vendor) } catch {} // Unproved abandoned homes remain untouched.
   }
   // Sign-in attempts' folders a crash left behind (signInNative's stand-in opener).
   if (homes) sweepSignInOpeners(homes.acpHome)
-  if (homes) for (const vendor of ['claude', 'codex']) void homes.recoverLogins(vendor).catch(() => {})
+  if (homes) for (const vendor of ['claude', 'codex', 'grok']) void homes.recoverLogins(vendor).catch(() => {})
   if (cliStore === undefined && !config.fakeAgent
     && (process.env.AUTOMAGIK_APP_BROWSER === '1' || process.env.AUTOMAGIK_PNPM)) {
     cliStore = new CliStore({ log: message => info(ctx, message),
@@ -658,7 +659,8 @@ export function apply(ctx, config = {}, {
     const added = []
     const registry = activeSpecs()
     for (const [id, spec] of Object.entries(registry)) {
-      const external = spec.commands ? findNativeAcpCommand(spec, find) : find(spec.cli)
+      const external = spec.cliInstall?.managedOnly === true ? undefined
+        : spec.commands ? findNativeAcpCommand(spec, find) : find(spec.cli)
       // An install a hard quit left half done goes now, with no click (a manual CLI's folder).
       if (spec.cliInstall?.manual) cliStore?.sweep?.(spec)
       // Only a CLI Automagik installs itself (`cliPackage`, or a manual `cliInstall`) can have a
@@ -850,28 +852,32 @@ export function apply(ctx, config = {}, {
     return statusOf(id)
   }
 
+  const updatable = spec => spec.cliInstall?.update === true && enabled(spec)
+    && cliStore?.binOf(cliIdOf(spec), spec) !== undefined
+
   // Required desktop tools are independent of model switches and onboarding. Installing
   // them never starts authentication; the existing explicit refresh owns sign-in checks.
   const ensureCli = (spec, { force = false, click = false } = {}) => {
-    // Only a CLI with an official package (`cliPackage`) or a manual install (`cliInstall`) is
-    // Automagik's to install, and a manual one only on the person's click (installCli): the
-    // start, the 15 min check, a plugin install, a switch, Retry and refresh never reach it.
+    // A manual CLI's first install is licensed only by the person's Install click.
+    // An installed CLI that the app updates is checked while its switch is on.
     if (!cliStore || disposed || cliIdOf(spec) === undefined) return Promise.resolve()
-    if (spec.cliInstall?.manual && click !== true) return Promise.resolve()
-    return cliStore.ensure(spec, find(spec.cli), { force, click }).then(() => {
+    if (spec.cliInstall?.manual && click !== true && !updatable(spec)) return Promise.resolve()
+    const external = spec.cliInstall?.managedOnly === true ? undefined : find(spec.cli)
+    return cliStore.ensure(spec, external, { force, click, allowed: () => !disposed && enabled(spec) }).then(() => {
       if (!disposed) reconcile()
     }, () => {
       if (!disposed) {
         // Discovery may have found a newer verified local copy before the registry failed.
         reconcile()
-        // A manual CLI only ever installs on a click: there is no update check to speak of.
-        warn(ctx, `${spec.defaultName} ${spec.cliInstall?.manual ? 'install failed' : 'update check failed'}: ${cliStore.lastError?.(cliIdOf(spec)) ?? 'the install failed'}`)
+        warn(ctx, `${spec.defaultName} ${click ? 'install failed' : 'update check failed'}: ${cliStore.lastError?.(cliIdOf(spec)) ?? 'the install failed'}`)
       }
     })
   }
   // Each lifecycle trigger checks the registry even if a previous check was recent. The
   // store shares in-flight work, so simultaneous plugin changes do not duplicate downloads.
-  const required = () => { for (const spec of Object.values(AGENTS)) void ensureCli(spec, { force: true }) }
+  const required = (force = true) => {
+    for (const spec of Object.values(AGENTS)) void ensureCli(spec, { force: force || spec.cliInstall?.update !== true })
+  }
 
   // A path under the person's home is shown relative to it, as the Bot team's report row does.
   const shownPath = (path) => {
@@ -920,6 +926,7 @@ export function apply(ctx, config = {}, {
           : typeof spec.signInHint === 'string' ? { signInHint: signInHintOf(spec, detail) } : {}),
         state: cli ? 'ready' : cliBusy || (managed && !manual && !cliFailure) ? 'installing' : cliFailure ? 'failed' : 'missing',
         ...(manual ? { install: 'manual' } : {}),
+        ...(spec.cliInstall?.update === true ? { updates: 'app' } : {}),
         managed: detail?.managed === true,
         ...(detail?.version ? { version: detail.version } : {}),
         ...(cliBusy && cli ? { updating: true } : {}),
@@ -953,7 +960,7 @@ export function apply(ctx, config = {}, {
       } : {}),
       // Windows keeps the sign-in in Credential Manager, which belongs to the Windows account
       // and not to the home: there the account is shared with the person's own agy.
-      ...(homedNative(spec) && platform === 'win32' ? { sharedAccount: true } : {}),
+      ...(homedNative(spec) && spec.osAccount === platform ? { sharedAccount: true } : {}),
       // No `signedIn`: the last check ran and could not tell, and this is why. Absent when no
       // check has run yet (or there was nothing to check), so the two are told apart (#971).
       ...(signIns.get(id) === undefined && signInChecks.get(id) !== undefined ? { signInCheck: signInChecks.get(id) } : {}),
@@ -2850,7 +2857,7 @@ export function apply(ctx, config = {}, {
     return next()
   })
   const first = setTimeout(() => { required() }, FIRST_CHECK_MS)
-  const cliChecks = cliStore ? setInterval(required, CLI_CHECK_EVERY_MS) : undefined
+  const cliChecks = cliStore ? setInterval(() => required(false), CLI_CHECK_EVERY_MS) : undefined
   // Periodically reconcile discovered CLIs on PATH.
   const daily = setInterval(() => { reconcile() }, CHECK_TICK_MS)
   first.unref?.()
