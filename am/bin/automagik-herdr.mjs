@@ -4246,8 +4246,9 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
     const why = startRefusal(parseBots(botsText(raw)).file, bot.id);
     if (why) throw new CliError(why);
   }
+  let otherPanes;
   if (opts["expect-no-pane"]) {
-    await saveWithoutPane(project, bot, raw, { instructionsExpectation });
+    otherPanes = await saveWithoutPane(project, bot, raw, { instructionsExpectation });
     listProject(project.key);
   } else {
     await saveProject(project, raw, { instructionsExpectation });
@@ -4265,7 +4266,8 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
   warnCrossLinkAfterSave(project, raw, bot.id);
   const relabelled = project.machine ? [] : await relabelAfter(project.file, raw, bot.id);
   const wake = await saveWake(project, bot.id, opts);
-  const result = { id: bot.id, ...placeOf(project), bot: entry, relabelled, ...wake };
+  const result = { id: bot.id, ...placeOf(project), bot: entry, relabelled, ...wake,
+    ...(otherPanes?.length ? { otherPanes } : {}) };
   if (opts.start) {
     try {
       const started = await cmdStart({ project: project.key, machine: project.machine ?? undefined, json: true },
@@ -4732,10 +4734,36 @@ async function listedPanesFor(bot, label) {
   return panes;
 }
 
-async function proveNoPane(bot) {
+async function otherLinkedPane(project, bot, pane) {
+  const [machine, terminal, ...extra] = pane.address.split("/");
+  if (pane.state !== "live" || !MACHINE_NAME.test(machine) || !isHcTerminalId(terminal) || extra.length) return null;
+  try {
+    const { id } = await connectedMachine(machine);
+    const get = await checkedPane(`${id}/${terminal}`, { expectedAddress: pane.address, strictNotFound: true });
+    // Use the launch folder, which hc keeps even if the foreground process changes directory.
+    if (!get || get.labels?.[BOT_LABEL] !== bot.id || get.cwd !== pane.cwd
+        || typeof get.cwd !== "string" || !isAbsolute(get.cwd) || /[\x00-\x1f\x7f]/.test(get.cwd)) return null;
+    const isTarget = (dir) => [project.key, project.dir].includes(resolvePath(dir));
+    if (isTarget(get.cwd)) return null;
+    const { key } = await linkedPaneProject(id, get);
+    if (isTarget(key)) return null;
+    const roster = await loadRemoteProject(key, id);
+    if (roster.file.bots.some((entry) => entry.id === bot.id)) {
+      return { terminal: pane.address, machine, project: key, state: pane.state };
+    }
+  } catch { /* An unverified linked pane still blocks the write. */ }
+  return null;
+}
+
+async function proveNoPane(project, bot) {
+  const otherPanes = [];
   // hc applies each label filter. A finished pane counts until hc removes it from the list.
-  const [pane] = await listedPanesFor(bot, BOT_LABEL);
-  if (pane) {
+  for (const pane of await listedPanesFor(bot, BOT_LABEL)) {
+    const other = await otherLinkedPane(project, bot, pane);
+    if (other) {
+      otherPanes.push(other);
+      continue;
+    }
     const live = pane.state === "live";
     throw new CliError(`${bot.name} has ${live ? "a live pane" : "an exited pane still listed"} at ${pane.address}.`,
       1, { refused: live ? "pane-live" : "pane-exited", terminal: pane.address });
@@ -4746,6 +4774,7 @@ async function proveNoPane(bot) {
     throw new CliError(`${bot.name} has ${state} at ${worker.address}.`,
       1, { refused: "worker-pane", terminal: worker.address });
   }
+  return otherPanes;
 }
 
 function localPaneAppHome(key, ledgerName) {
@@ -4802,7 +4831,7 @@ async function saveWithoutPane(project, bot, raw, { replacement, instructionsExp
         throw paneGuardRefusal(e instanceof LockHeld ? "ledger-busy" : "ledger-unreadable", `Couldn't lock the attach ledger: ${e.message}`);
       }
     }
-    await proveNoPane(bot);
+    const otherPanes = await proveNoPane(project, bot);
     for (const path of paths) {
       if (absent.has(path) && ledgerDirExists(path)) {
         throw paneGuardRefusal("ledger-changed", "An attach ledger folder appeared during the pane check. Run the command again.");
@@ -4822,10 +4851,12 @@ async function saveWithoutPane(project, bot, raw, { replacement, instructionsExp
       if (e.detail?.refused) throw e;
       throw paneGuardRefusal("roster-save-failed", e.message);
     }
+    return otherPanes;
   };
   // Hold the same locks that start and attach use through the final pane check and roster write.
-  await lock(0);
+  const otherPanes = await lock(0);
   if (project.dir !== project.key) report([worktreeNote(project, await changesIn(project.key, project.dir))]);
+  return otherPanes;
 }
 
 async function cmdRm(opts, [ref]) {
@@ -4863,6 +4894,7 @@ async function cmdRm(opts, [ref]) {
     delete reassigned.leadProject;
     return reassigned;
   }) };
+  let otherPanes;
   if (prove) {
     if (project.expected === null) throw paneGuardRefusal("roster-changed", `Run the removal in the checkout that has ${BOTS_PATH}.`);
     const index = project.raw.bots.findIndex((row) => row?.id === bot.id);
@@ -4870,7 +4902,7 @@ async function cmdRm(opts, [ref]) {
     if (!replacement || others.length !== project.raw.bots.length - 1) {
       throw paneGuardRefusal("roster-invalid", "Couldn't identify a single bot definition to remove.");
     }
-    await saveWithoutPane(project, bot, raw, { replacement });
+    otherPanes = await saveWithoutPane(project, bot, raw, { replacement });
   } else if (raw) checkBotsForSave(raw, project.text);
   const save = () => saveProject(project, raw, { list: false, confirmUnchanged: true });
   const target = machine ? await connectedMachine(machine) : null;
@@ -4885,7 +4917,8 @@ async function cmdRm(opts, [ref]) {
     label: labelIo.label,
   } : labelIo);
   if (last) report([`${bot.name} was the project's last bot: ${fileName(project)} was deleted.`]);
-  return opts.json ? { removed: bot.id, ...placeOf(project), deletedFile: last, attachedTerminals: [] } : `${bot.name} (${bot.id}) removed.`;
+  return opts.json ? { removed: bot.id, ...placeOf(project), deletedFile: last, attachedTerminals: [],
+    ...(otherPanes?.length ? { otherPanes } : {}) } : `${bot.name} (${bot.id}) removed.`;
 }
 
 async function cmdCategory(opts, [verb, ...rest]) {

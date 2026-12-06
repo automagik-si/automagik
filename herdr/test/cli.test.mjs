@@ -10809,9 +10809,10 @@ for (const [command, args] of Object.entries(guardedRosterCommands)) {
     ["live", "worker.of", "worker-pane"], ["finished", "worker.of", "worker-pane"],
   ]) {
     test(`am ${command} --expect-no-pane refuses a ${state} ${label} pane`, (t) => {
-      const pane = { ...term("t5", { state }), labels: { [label]: ID.dev } };
-      const s = scene(t, { terminals: [pane] });
+      const s = scene(t);
       s.seed(team());
+      const pane = { ...term("t5", { state, cwd: s.project }), labels: { [label]: ID.dev } };
+      changeRemovalScene(s, (core) => { core.terminals = [pane]; });
       const before = readFileSync(s.botsPath, "utf8");
       const r = s.cli(args);
       assert.equal(r.code, 1, r.err);
@@ -10821,6 +10822,52 @@ for (const [command, args] of Object.entries(guardedRosterCommands)) {
       const calls = [["server", "status", "--json"], ["ls", "--all", "--label", `bot=${ID.dev}`, "--json"]];
       if (label === "worker.of") calls.push(["ls", "--all", "--label", `worker.of=${ID.dev}`, "--json"]);
       assert.deepEqual(s.calls(), calls);
+    });
+  }
+
+  for (const [scenario, refused] of [
+    ["a different project", null],
+    ["the target project", "pane-live"],
+    ["an exited pane", "pane-exited"],
+    ["a missing launch folder", "pane-live"],
+    ["an unreadable pane", "pane-live"],
+    ["an unreadable project roster", "pane-live"],
+    ["a worker in a different project", "worker-pane"],
+  ]) {
+    test(`am ${command} --expect-no-pane checks a linked core with ${scenario}`, (t) => {
+      const s = scene(t);
+      s.seed(team());
+      const before = readFileSync(s.botsPath, "utf8");
+      const remote = scratchProject(s.root, "linked-project", { isGit: true });
+      const remoteRoster = join(remote, ".herdr/bots.json");
+      mkdirSync(dirname(remoteRoster), { recursive: true });
+      writeFileSync(remoteRoster, scenario === "an unreadable project roster" ? "invalid JSON" : before);
+      const cwd = scenario === "the target project" ? s.project : remote;
+      const pane = term("t5", { bot: ID.dev, cwd, state: scenario === "an exited pane" ? "finished" : "live" });
+      if (scenario === "a missing launch folder") delete pane.cwd;
+      if (scenario === "a worker in a different project") pane.labels = { "worker.of": ID.dev };
+      const remoteState = join(s.root, "linked-core.json");
+      const remoteCore = { core: { id: "core-linked", name: "linked" }, terminals: [pane] };
+      writeFileSync(remoteState, JSON.stringify(remoteCore));
+      changeRemovalScene(s, (core) => {
+        core.machines = [{ name: "linked", id: remoteCore.core.id, state: "connected", home: s.home, remoteState }];
+        if (scenario === "an unreadable pane") core.failGet = ["core-linked/t5"];
+      });
+      const r = s.cli(args, { env: { HC_FAKE_TWO_CORE: "1" } });
+      if (refused) {
+        assert.equal(r.code, 1, r.err);
+        assert.equal(r.json().refused, refused);
+        assert.equal(r.json().terminal, "linked/t5");
+        assert.equal(readFileSync(s.botsPath, "utf8"), before);
+      } else {
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(r.json().otherPanes, [{ terminal: "linked/t5", machine: "linked", project: remote, state: "live" }]);
+        const saved = s.bots().bots.find((b) => b.id === ID.dev);
+        if (command === "edit") assert.equal(saved.planned.wave, 2);
+        else assert.equal(saved, undefined);
+      }
+      assert.deepEqual(JSON.parse(readFileSync(remoteState, "utf8")), remoteCore);
+      assert.equal(readFileSync(remoteRoster, "utf8"), scenario === "an unreadable project roster" ? "invalid JSON" : before);
     });
   }
 }
