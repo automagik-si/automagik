@@ -2,9 +2,12 @@
 // flipped in the settings, a CLI installed after DSH started, and a connector that lands all
 // reach the model picker without a restart. No CLI runs and nothing is downloaded here.
 import assert from 'node:assert/strict'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { build } from '../../bots-dsh/node_modules/esbuild/lib/main.js'
 import { apply, Config, dshToolsOn, flagOf, INSPECT_TTL_MS, SERVICE, SIGNED_IN_TTL_MS } from '../index.js'
 import { AGENTS, signedInOf } from '../src/host/agents.js'
 
@@ -14,7 +17,7 @@ const live = (value) => {
   return { get: () => current, set: (next) => { current = next } }
 }
 
-function harness({ clis = {}, signedIn = {}, bins = {}, busy = {}, errors = {}, failures = {} } = {}) {
+function harness({ clis = {}, signedIn = {}, bins = {}, busy = {}, errors = {}, failures = {}, legacyAdapters = false } = {}) {
   const log = []
   const logs = []
   const emitted = []
@@ -62,6 +65,7 @@ function harness({ clis = {}, signedIn = {}, bins = {}, busy = {}, errors = {}, 
   const probes = []
   const deps = {
     store,
+    legacyAdapters,
     find: name => clis[name],
     signedIn: async (spec, cli) => { probes.push([spec.key, cli]); return signedIn[spec.key] },
   }
@@ -123,14 +127,14 @@ test('the service answers even with no CLI here, with each install link, and reg
   assert.deepEqual(h.probes, [])
 })
 
-test('a CLI installed after DSH started is found by a refresh, offered, and its connector installed', async () => {
+test('a CLI installed after DSH started is found by a refresh, offered, and ready natively', async () => {
   const h = harness()
   apply(h.ctx, { claude: live(true), codex: live(false) }, h.deps)
   h.clis.claude = '/home/me/.local/bin/claude'
   const status = await h.services[SERVICE].refresh()
   assert.deepEqual(h.log, [['register', ['acp-claude']]])
-  assert.deepEqual(h.installs, [CLAUDE.adapter])
-  assert.equal(byId(status, 'acp-claude').connector.state, 'installing')
+  assert.deepEqual(h.installs, [])
+  assert.deepEqual(byId(status, 'acp-claude').connector, { state: 'ready', direct: true, driver: 'claude-native' })
   assert.equal(byId(status, 'acp-codex').connector.state, 'off')
   // The refresh asked the CLIs it found whether they are signed in, and no others.
   assert.deepEqual(h.probes, [['claude', '/home/me/.local/bin/claude']])
@@ -144,7 +148,7 @@ test('flipping a switch offers or withdraws the agent at once, without a restart
   config.codex.set(true)
   h.ctx.emit('loader/volatile-update')
   assert.deepEqual(h.log.at(-1), ['replace', ['acp-claude', 'acp-codex']])
-  assert.deepEqual(h.installs, [CODEX.adapter])
+  assert.deepEqual(h.installs, [])
   config.claude.set(false)
   config.codex.set(false)
   h.ctx.emit('loader/volatile-update')
@@ -206,64 +210,35 @@ test('a throwing flip listener is logged, and the flip and its reconcile still l
   assert.equal(h.logs.filter(([level]) => level === 'warn').length, 2)
 })
 
-test('a failed connector shows its log path relative to the home directory', async () => {
-  const logPath = join(homedir(), '.automagik', 'acp', 'adapters', 'logs', 'agentclientprotocol__codex-acp.log')
-  const h = harness({ clis: { codex: '/bin/codex' }, failures: { [CODEX.adapter]: { message: 'npm answered 503', logPath } } })
-  apply(h.ctx, { claude: live(true), codex: live(true) }, h.deps)
-  const status = await h.services[SERVICE].status()
-  assert.equal(byId(status, 'acp-codex').connector.logPath, '~/.automagik/acp/adapters/logs/agentclientprotocol__codex-acp.log')
-})
-
-test('connector states: installing, failed with the last error, ready and in the picker', async () => {
+test('connector states: native drivers are ready immediately once their CLI is found, and listed in the picker', async () => {
   const h = harness({ clis: { claude: '/bin/claude', codex: '/bin/codex' } })
   apply(h.ctx, { claude: live(true), codex: live(true) }, h.deps)
   const service = h.services[SERVICE]
-  h.busy[CLAUDE.adapter] = true
-  const error = 'DSH couldn’t find a usable package manager for this connector. Install Node.js with npm, then restart DSH.'
-  h.errors[CODEX.adapter] = error
-  let status = await service.status()
-  assert.deepEqual(byId(status, 'acp-claude').connector, { state: 'installing' })
-  assert.deepEqual(byId(status, 'acp-codex').connector, { state: 'failed', error })
-  // An install that is running again after a failure shows as installing, not failed.
-  h.busy[CODEX.adapter] = true
-  assert.equal(byId(await service.status(), 'acp-codex').connector.state, 'installing')
-  h.busy[CLAUDE.adapter] = false
-  h.bins[CLAUDE.adapter] = { path: '/x/dist/index.js', version: '0.9.1' }
-  status = await service.status()
+  const status = await service.status()
   const claude = byId(status, 'acp-claude')
-  assert.deepEqual(claude.connector, { state: 'ready', version: '0.9.1' })
+  const codex = byId(status, 'acp-codex')
+  assert.deepEqual(claude.connector, { state: 'ready', direct: true, driver: 'claude-native' })
+  assert.deepEqual(codex.connector, { state: 'ready', direct: true, driver: 'codex-native' })
   assert.deepEqual(claude.model, { provider: 'acp-claude', id: 'default', name: 'Claude Code', listed: true })
   assert.equal(claude.restartNeeded, false)
+  assert.deepEqual(h.installs, [])
 })
 
-test('a connector that lands is announced, so the picker lists its model', async () => {
-  const h = harness({ clis: { claude: '/bin/claude' } })
-  let land
-  h.store.update = pkg => new Promise((done) => { h.installs.push(pkg); land = () => { h.bins[pkg] = { path: '/x', version: '1.0.0' }; done() } })
-  apply(h.ctx, { claude: live(true), codex: live(false) }, h.deps)
-  await h.services[SERVICE].retry('acp-claude')
-  assert.deepEqual(h.log, [['register', ['acp-claude']]])
-  land()
-  await new Promise(done => setImmediate(done))
-  assert.deepEqual(h.log.at(-1), ['replace', ['acp-claude']])
-  assert.equal(byId(await h.services[SERVICE].status(), 'acp-claude').model.listed, true)
-})
-
-test('retry starts the install again and answers at once', async () => {
-  const h = harness({ clis: { codex: '/bin/codex' }, errors: { [CODEX.adapter]: 'network gone' } })
-  h.store.update = (pkg) => { h.installs.push(pkg); return new Promise(() => {}) }
+test('retry refreshes without downloading an npm connector and rejects unknown agents', async () => {
+  const h = harness({ clis: { codex: '/bin/codex' } })
   apply(h.ctx, { claude: live(true), codex: live(true) }, h.deps)
-  await h.services[SERVICE].retry('acp-codex')
-  assert.deepEqual(h.installs, [CODEX.adapter])
+  const status = await h.services[SERVICE].retry('acp-codex')
+  assert.deepEqual(byId(status, 'acp-codex').connector, { state: 'ready', direct: true, driver: 'codex-native' })
+  assert.deepEqual(h.installs, [])
   await assert.rejects(h.services[SERVICE].retry('acp-gemini'), /no ACP agent/)
 })
 
 test('a connector ready but not in the picker says a restart is needed', async () => {
-  const h = harness({ clis: { claude: '/bin/claude' }, bins: { [CLAUDE.adapter]: { path: '/x', version: '1.0.0' } } })
+  const h = harness({ clis: { claude: '/bin/claude' } })
   apply(h.ctx, { claude: live(true), codex: live(false) }, h.deps)
   h.ctx.llm.listProviders = () => []
   const claude = byId(await h.services[SERVICE].status(), 'acp-claude')
-  assert.equal(claude.connector.state, 'ready')
+  assert.deepEqual(claude.connector, { state: 'ready', direct: true, driver: 'claude-native' })
   assert.equal(claude.restartNeeded, true)
 })
 
@@ -312,11 +287,11 @@ test("a catalog's key is the adapter release and the CLI as it resolves, so a CL
   }
   const link = join(home, 'claude')
   symlinkSync(join(home, '1.0', 'claude'), link)
-  const h = harness({ clis: { claude: link }, bins: { [CLAUDE.adapter]: { path: '/adapters/0.100.0/index.js', version: '0.100.0' } } })
+  const h = harness({ clis: { claude: link } })
   apply(h.ctx, { claude: live(true), codex: live(false) }, h.deps)
   const key = () => h.registered.adapter.agents.get('acp-claude').catalog.spec.key()
   const first = key()
-  assert.match(first, /^\/adapters\/0\.100\.0\/index\.js .*1\.0\/claude \d/)
+  assert.match(first, /^claude-native .*1\.0\/claude \d/)
   unlinkSync(link)
   symlinkSync(join(home, '2.0', 'claude'), link)
   assert.notEqual(key(), first)
@@ -336,7 +311,6 @@ test('inspect probes only the requested CLI, without installing or starting anyt
   const signedIn = { codex: false, claude: true }
   const h = harness({
     clis: { claude: '/bin/claude', codex: '/bin/codex' }, signedIn,
-    bins: { [CODEX.adapter]: '/adapters/codex', [CLAUDE.adapter]: '/adapters/claude' },
   })
   const config = { claude: live(true), codex: live(true) }
   apply(h.ctx, config, h.deps)
@@ -355,7 +329,7 @@ test('inspect probes only the requested CLI, without installing or starting anyt
 
 test('inspect shares one probe between checks a moment apart, and a refresh asks again', async () => {
   const signedIn = { codex: false }
-  const h = harness({ clis: { codex: '/bin/codex' }, signedIn, bins: { [CODEX.adapter]: '/adapters/codex' } })
+  const h = harness({ clis: { codex: '/bin/codex' }, signedIn })
   apply(h.ctx, { claude: live(false), codex: live(true) }, h.deps)
   const service = h.services[SERVICE]
   const [one, two] = await Promise.all([service.inspect('acp-codex'), service.inspect('acp-codex')])
@@ -375,7 +349,7 @@ test('inspect keeps a confirmed sign-in for minutes, a signed-out answer for sec
   let now = 10_000_000
   t.mock.method(Date, 'now', () => now)
   const signedIn = { codex: true, claude: false }
-  const h = harness({ clis: { codex: '/bin/codex', claude: '/bin/claude' }, signedIn, bins: { [CODEX.adapter]: '/adapters/codex', [CLAUDE.adapter]: '/adapters/claude' } })
+  const h = harness({ clis: { codex: '/bin/codex', claude: '/bin/claude' }, signedIn })
   apply(h.ctx, { claude: live(true), codex: live(true) }, h.deps)
   const service = h.services[SERVICE]
   const count = key => h.probes.filter(([probe]) => probe === key).length
@@ -405,7 +379,7 @@ test('inspect keeps only the sign-in answer: an agent turned off within its minu
   let now = 10_000_000
   t.mock.method(Date, 'now', () => now)
   const signedIn = { codex: true }
-  const h = harness({ clis: { codex: '/bin/codex' }, signedIn, bins: { [CODEX.adapter]: '/adapters/codex' } })
+  const h = harness({ clis: { codex: '/bin/codex' }, signedIn })
   const config = { claude: live(false), codex: live(true) }
   apply(h.ctx, config, h.deps)
   const service = h.services[SERVICE]
@@ -425,12 +399,12 @@ test('inspect keeps only the sign-in answer: an agent turned off within its minu
   h.ctx.emit('stop')
 })
 
-test('inspect reports a connector that is not ready without triggering its installer', async () => {
+test('inspect reports a native driver ready without triggering its installer', async () => {
   const h = harness({ clis: { codex: '/bin/codex' }, signedIn: { codex: true } })
   apply(h.ctx, { claude: live(false), codex: live(true) }, h.deps)
   const status = await h.services[SERVICE].inspect('acp-codex')
   assert.equal(status.cli.found, true)
-  assert.notEqual(status.connector.state, 'ready')
+  assert.deepEqual(status.connector, { state: 'ready', direct: true, driver: 'codex-native' })
   assert.deepEqual(h.installs, [])
   h.ctx.emit('stop')
 })
@@ -441,7 +415,7 @@ test('a sign-in through the service records the confirmed CLI, refreshes inspect
   const { EventEmitter } = await import('node:events')
   const { PassThrough } = await import('node:stream')
   const signedIn = { codex: false }
-  const h = harness({ clis: { codex: '/bin/codex' }, signedIn, bins: { [CODEX.adapter]: '/adapters/codex' } })
+  const h = harness({ clis: { codex: '/bin/codex' }, signedIn })
   const children = []
   const timers = { now: () => 5_000_000, setTimeout: () => ({ unref() {} }), clearTimeout() {} }
   const loginSpawn = (file, args) => {
@@ -491,17 +465,38 @@ test('a sign-in through the service records the confirmed CLI, refreshes inspect
   h.ctx.emit('stop')
 })
 
-test('the status shows the previous connector, and a rollback while the failed release is held back', async () => {
+test('native driver status stays clean even when legacy store rollback state exists', async () => {
   const h = harness({ clis: { claude: '/bin/claude', codex: '/bin/codex' } })
-  h.bins[CLAUDE.adapter] = { path: '/x/dist/index.js', version: '0.9.1' }
-  h.bins[CODEX.adapter] = { path: '/y/dist/index.js', version: '2.0.0' }
   const states = {
-    [CLAUDE.adapter]: { version: '0.9.1', proven: true, previous: '0.9.0', rolledBack: { from: '0.9.2', to: '0.9.1', at: 5, reason: 'it exited (1) before it answered initialize' } },
-    [CODEX.adapter]: { version: '2.0.0', proven: true },
+    [CLAUDE.legacyAdapter]: { version: '0.9.1', proven: true, previous: '0.9.0', rolledBack: { from: '0.9.2', to: '0.9.1', at: 5, reason: 'it exited (1) before it answered initialize' } },
+    [CODEX.legacyAdapter]: { version: '2.0.0', proven: true },
   }
   h.deps.store.stateOf = pkg => states[pkg]
   apply(h.ctx, { claude: live(true), codex: live(true) }, h.deps)
   const status = await h.services[SERVICE].status()
+  assert.deepEqual(byId(status, 'acp-claude').connector, { state: 'ready', direct: true, driver: 'claude-native' })
+  assert.deepEqual(byId(status, 'acp-codex').connector, { state: 'ready', direct: true, driver: 'codex-native' })
+})
+
+test('legacy connector states and rollback status work when legacyAdapters is explicitly enabled', async () => {
+  const h = harness({ clis: { claude: '/bin/claude', codex: '/bin/codex' }, legacyAdapters: true })
+  h.busy[CLAUDE.legacyAdapter] = true
+  h.errors[CODEX.legacyAdapter] = 'npm answered 503'
+  apply(h.ctx, { claude: live(true), codex: live(true) }, h.deps)
+  const service = h.services[SERVICE]
+  let status = await service.status()
+  assert.deepEqual(byId(status, 'acp-claude').connector, { state: 'installing' })
+  assert.deepEqual(byId(status, 'acp-codex').connector, { state: 'failed', error: 'npm answered 503' })
+
+  h.busy[CLAUDE.legacyAdapter] = false
+  h.bins[CLAUDE.legacyAdapter] = { path: '/x/dist/index.js', version: '0.9.1' }
+  h.bins[CODEX.legacyAdapter] = { path: '/y/dist/index.js', version: '2.0.0' }
+  const states = {
+    [CLAUDE.legacyAdapter]: { version: '0.9.1', proven: true, previous: '0.9.0', rolledBack: { from: '0.9.2', to: '0.9.1', at: 5, reason: 'it exited (1) before it answered initialize' } },
+    [CODEX.legacyAdapter]: { version: '2.0.0', proven: true },
+  }
+  h.deps.store.stateOf = pkg => states[pkg]
+  status = await service.status()
   assert.deepEqual(byId(status, 'acp-claude').connector, {
     state: 'ready',
     version: '0.9.1',
@@ -509,6 +504,7 @@ test('the status shows the previous connector, and a rollback while the failed r
     rolledBack: { from: '0.9.2', to: '0.9.1', at: 5, reason: 'it exited (1) before it answered initialize' },
   })
   assert.deepEqual(byId(status, 'acp-codex').connector, { state: 'ready', version: '2.0.0' })
+  h.ctx.emit('stop')
 })
 
 test('catalog changes publish only for the current catalog while the plugin is alive', async t => {
@@ -534,4 +530,60 @@ test('catalog changes publish only for the current catalog while the plugin is a
   const stopped = h.log.length
   current.spec.onChange(current)
   assert.equal(h.log.length, stopped)
+})
+
+test('real production status rows for acp-claude and acp-codex drive welcome-dsh isolated onboarding', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'acp-welcome-contract-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const welcomeDir = resolve(import.meta.dirname, '..', '..', 'welcome-dsh')
+  const bundled = await build({
+    stdin: { contents: "export { agentLines, isNative } from './src/client/acp-agents.js'", resolveDir: welcomeDir },
+    bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
+    external: ['react'],
+  })
+  const mod = { exports: {} }
+  const reactStub = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useCallback: fn => fn, useEffect: () => {}, useRef: v => ({ current: v }), useState: v => [typeof v === 'function' ? v() : v, () => {}],
+  }
+  runInNewContext(bundled.outputFiles[0].text, {
+    module: mod, exports: mod.exports,
+    require: id => (id === 'react' ? reactStub : {}),
+    console, setTimeout, clearTimeout, setInterval, clearInterval, URL,
+  })
+  const ui = mod.exports
+
+  const signedIn = { claude: false, codex: false }
+  const h = harness({ clis: { claude: '/bin/claude', codex: '/bin/codex' }, signedIn })
+  apply(h.ctx, { claude: live(true), codex: live(true) }, {
+    ...h.deps,
+    cliHome: join(dir, 'cli-home'),
+    account: async () => ({ kind: 'account', id: 'acct-1', email: 'dev@example.com' }),
+  })
+  t.after(() => h.ctx.emit('stop'))
+
+  const outStatus = await h.services[SERVICE].refresh()
+  for (const id of ['acp-claude', 'acp-codex']) {
+    const row = byId(outStatus, id)
+    assert.equal(row.connector.native, undefined)
+    assert.equal(row.connector.direct, true)
+    assert.equal(row.authScope, 'isolated')
+    assert.equal(ui.isNative(row), false)
+    const lines = ui.agentLines(row, undefined, { settings: true })
+    assert.ok(lines.some(line => line.action === 'login' && /Sign in from a Bot's chat/.test(line.text)), `${id} signed-out must show login action`)
+    assert.equal(lines.some(line => /Run .* in a terminal/.test(line.text)), false, `${id} must never tell isolated users to run terminal login`)
+  }
+
+  signedIn.claude = true
+  signedIn.codex = true
+  await h.services[SERVICE].refresh()
+  await h.services[SERVICE].accountConfirm('acp-claude')
+  await h.services[SERVICE].accountConfirm('acp-codex')
+  const inStatus = await h.services[SERVICE].status()
+  for (const id of ['acp-claude', 'acp-codex']) {
+    const row = byId(inStatus, id)
+    const lines = ui.agentLines(row, { authScope: 'isolated', signedIn: true, account: { kind: 'account', email: 'dev@example.com' } }, { settings: true })
+    assert.ok(lines.some(line => line.action === 'switch' && /dev@example\.com/.test(line.text)), `${id} signed-in must allow Switch account`)
+    assert.ok(lines.some(line => /Your terminal sign-in stays as it is/.test(line.text)))
+  }
 })

@@ -1,11 +1,11 @@
-// The real connectors and CLIs end to end on a synthetic model backend (dev/model-stub.mjs): the
-// shipped connector (claude-agent-acp, codex-acp) runs the real CLI, which keeps its own session
-// store in a throwaway home and talks only to a loopback stub with a dummy key, behind a dead
-// proxy for anything else. No account, no paid call, no network: what this proves is the
-// transport, the CLI's own history, the bridge and its credential, never a model's behaviour.
+// The real CLIs end to end through native drivers on a synthetic model backend (dev/model-stub.mjs):
+// the native driver runs the real CLI, which keeps its own session store in a throwaway home and
+// talks only to a loopback stub with a dummy key, behind a dead proxy for anything else. No
+// account, no paid call, no network: what this proves is the transport, the CLI's own history,
+// the bridge and its credential, never a model's behaviour.
 //
-// Opt-in, as test/real-adapters.test.js: set AUTOMAGIK_TEST_CLAUDE_ACP and AUTOMAGIK_TEST_CLAUDE
-// (or the CODEX pair). The scenario, for each:
+// Opt-in, as test/real-adapters.test.js: set AUTOMAGIK_TEST_CLAUDE or AUTOMAGIK_TEST_CODEX.
+// The scenario, for each:
 //   1. a prompt tells the agent a marker; a second makes it call a DSH tool through the bridge:
 //      one execution, its result back to the CLI;
 //   2. the process ends and the bridge is revoked: its credential is refused from then on;
@@ -22,32 +22,30 @@ import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { AgentRun } from '../src/host/acp.js'
 import { BRIDGE_PATH } from '../src/host/adapter.js'
-import { AGENTS } from '../src/host/agents.js'
+import { AGENTS, launchOf } from '../src/host/agents.js'
 import { Backchannel } from '../src/host/backchannel.js'
 import { BRIDGE_NAME, CREDENTIAL_ENV, URL_ENV } from '../src/host/names.js'
 import { writeReceipt } from '../scripts/acp-receipts.mjs'
+import { cliVersionOf, continuityFor, qualificationOf } from '../src/host/qualification.js'
 import { startModelStub } from '../dev/model-stub.mjs'
 
 const SDK_VERSION = JSON.parse(readFileSync(new URL('../node_modules/@agentclientprotocol/sdk/package.json', import.meta.url), 'utf8')).version
 const REAL = [
-  { id: 'acp-claude', adapter: process.env.AUTOMAGIK_TEST_CLAUDE_ACP, cli: process.env.AUTOMAGIK_TEST_CLAUDE, names: 'AUTOMAGIK_TEST_CLAUDE_ACP and AUTOMAGIK_TEST_CLAUDE' },
-  { id: 'acp-codex', adapter: process.env.AUTOMAGIK_TEST_CODEX_ACP, cli: process.env.AUTOMAGIK_TEST_CODEX, names: 'AUTOMAGIK_TEST_CODEX_ACP and AUTOMAGIK_TEST_CODEX' },
+  { id: 'acp-claude', cli: process.env.AUTOMAGIK_TEST_CLAUDE, names: 'AUTOMAGIK_TEST_CLAUDE' },
+  { id: 'acp-codex', cli: process.env.AUTOMAGIK_TEST_CODEX, names: 'AUTOMAGIK_TEST_CODEX' },
 ]
 const tool = name => ({ name, description: `The ${name} probe`, parameters: { type: 'object', properties: {} } })
 
-/** What was launched, read from the launched files (never a registry's latest). */
+/** What was launched, read from the launched CLI binary (never a registry's latest). */
 export function launchedTuple(real, spec, env) {
-  let adapter
-  for (let dir = dirname(real.adapter); dir !== dirname(dir); dir = dirname(dir)) {
-    try { adapter = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')); if (adapter.name === spec.adapter) break } catch {}
-  }
   let cli = 'unknown'
   try { cli = execFileSync(real.cli, ['--version'], { env: { ...process.env, ...env }, timeout: 20_000, encoding: 'utf8' }).trim().split('\n')[0].slice(0, 80) } catch {}
-  return { route: real.id, sdk: SDK_VERSION, adapter: { name: spec.adapter, version: adapter?.name === spec.adapter ? adapter.version : 'unknown' }, cli: { version: cli }, platform: `${process.platform}-${process.arch}`, node: process.version }
+  const version = spec.driver === 'claude-native' || spec.driver === 'codex-native' ? (cliVersionOf(cli) ?? cli) : cli
+  return { route: real.id, sdk: SDK_VERSION, adapter: { name: spec.driver, version }, cli: { version: cli }, platform: `${process.platform}-${process.arch}`, node: process.version }
 }
 
 /** A throwaway home whose CLI talks only to the stub: a dummy key, a dead proxy for the rest. */
@@ -135,7 +133,7 @@ const refused = async (backchannel, record) => {
 
 for (const real of REAL) {
   const spec = AGENTS[real.id]
-  const skip = real.adapter && real.cli ? false : `set ${real.names} to run the real ${spec.defaultName} on the loopback model stub`
+  const skip = real.cli ? false : `set ${real.names} to run the real ${spec.defaultName} on the loopback model stub`
 
   test(`real ${spec.defaultName}: on a synthetic backend, native history and a fresh bridge survive a restart`, { skip, timeout: 240_000 }, async (t) => {
     const stub = await startModelStub()
@@ -150,8 +148,9 @@ for (const real of REAL) {
     await backchannel.listen()
     const counts = { approvals: 0, dshApprovals: 0, executed: [] }
     const meta = spec.disableBuiltInTools === true ? { sessionMeta: { disableBuiltInTools: true } } : {}
+    const { command, args, env: launchEnv, driver } = launchOf(spec, real.cli, { cliEnv: env })
     const open = (bridge, continuity) => new AgentRun({
-      command: process.execPath, args: [real.adapter], env, cwd, name: spec.name, provider: real.id, mcpServers: [bridge.server], ...meta, dshTools: true,
+      command, args, env: launchEnv, driver, cwd, name: spec.name, provider: real.id, mcpServers: [bridge.server], ...meta, dshTools: true,
       ...(continuity === undefined ? {} : { continuity }), onReady: () => backchannel.announce(bridge.record),
     })
     const step = what => { if (process.env.ACP_REAL_TRACE === '1') process.stderr.write(`[real-backend ${real.id}] ${what} (stub ${stub.requests.length})\n`) }
@@ -234,3 +233,27 @@ for (const real of REAL) {
     t.diagnostic(`${real.id}: ${tuple.adapter.name} ${tuple.adapter.version}, CLI ${tuple.cli.version}; ${stub.requests.length} stub requests; agent questions ${counts.approvals}, DSH approvals ${counts.dshApprovals}`)
   })
 }
+
+test('launchedTuple normalizes native driver version lines for qualification and continuity', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'acp-launched-tuple-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const cases = [
+    { id: 'acp-claude', line: '2.1.332 (Claude Code)', expected: '2.1.332' },
+    { id: 'acp-codex', line: 'codex-cli 0.172.0', expected: '0.172.0' },
+  ]
+  for (const { id, line, expected } of cases) {
+    const bin = join(dir, id)
+    writeFileSync(bin, `#!/bin/sh\necho ${JSON.stringify(line)}\n`, { mode: 0o755 })
+    const spec = AGENTS[id]
+    const tuple = launchedTuple({ id, cli: bin }, spec, {})
+    assert.equal(tuple.adapter.name, spec.driver)
+    assert.equal(tuple.adapter.version, expected)
+    assert.equal(tuple.cli.version, line)
+    const phases = { session: 'passed', prompt: 'passed', toolApproval: 'passed', reattach: 'passed', continuity: 'passed' }
+    const qualified = qualificationOf([{ ...tuple, scenario: 'synthetic-backend', backend: 'loopback-stub', phases }], { route: id, backend: 'loopback-stub', now: () => 'T' })
+    assert.ok(qualified.entry, JSON.stringify(qualified))
+    assert.equal(qualified.entry.adapter.version, expected)
+    assert.equal(qualified.entry.cli.version, expected)
+    assert.deepEqual(continuityFor([qualified.entry], { setting: 'qualified', route: id, adapterVersion: expected, cliVersion: expected }), { methods: ['resume'] })
+  }
+})

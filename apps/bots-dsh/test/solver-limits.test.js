@@ -3308,6 +3308,7 @@ function wireHost(t, home = mkdtempSync(join(tmpdir(), 'solver-pin-wire-')), ack
     ctx.llm.resolveModelInfo = (provider, model) => adapter.resolveModel(provider, model)
     applyAcp(ctx, { dshTools: false }, {
       store: { binOf: pkg => connectors[pkg] ? { path: connectors[pkg], version: '1.0.0' } : undefined, update: async () => {} },
+      legacyAdapters: true,
       find: name => ['claude', 'codex'].includes(name) ? '/bin/false' : undefined,
       signedIn: async () => true,
     })
@@ -4421,6 +4422,7 @@ function answeringReviewer(t, h, { native = false, capable = true, shared = fals
     writeFileSync(connector, `process.argv.splice(2, Infinity, ...${JSON.stringify(args)}); await import(${JSON.stringify(wireFixture)});\n`)
     applyAcp(h.ctx, { dshTools: false }, {
       store: { binOf: pkg => pkg === '@agentclientprotocol/codex-acp' ? { path: connector, version: '1.0.0' } : undefined, update: async () => {} },
+      legacyAdapters: true,
       find: name => name === 'codex' ? '/bin/false' : undefined,
       signedIn: async () => true,
     })

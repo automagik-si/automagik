@@ -184,6 +184,7 @@ async function fixture(t, vendor, { peers = false, holdLoginStop = false, extraM
   const accountPath = env => join(env.AUTOMAGIK_BOT_CLI_HOME, 'account')
   applyAcp(ctx, { dshTools: false, nativeTools: true }, {
     store: { home: join(root, 'adapters'), binOf: () => ({ path: agent, version: '1' }), update: async () => {} },
+    legacyAdapters: true,
     find: name => name === vendor || (peers && name === otherVendor) ? join(root, name) : undefined,
     signedIn: async (spec, cli, { env }) => existsSync(accountPath(env)),
     account: async (spec, cli, { env }) => {

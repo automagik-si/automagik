@@ -66,6 +66,7 @@ export function asideWorld(t, options = {}) {
     } }),
     store: { binOf: () => ({ path: connector, version: 'test' }), stateOf: () => ({ version: 'test' }),
       busy: () => false, update: async () => {}, settle: () => {} },
+    legacyAdapters: true,
     signedIn: async () => signedIn,
     account: async () => ({ id: accountId, facets: { email: 'fixture@example.test' } }),
     logoutRun: (command, args, options, callback) => {
