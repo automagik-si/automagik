@@ -193,12 +193,25 @@ export function mountHeroChat() {
   }
 
   function setBusy(busy) {
+    const active = document.activeElement
     root.dataset.state = busy ? 'streaming' : 'idle'
     el.log.setAttribute('aria-busy', String(busy))
-    el.stop.hidden = !busy
-    el.send.hidden = busy
     const blocked = busy || Date.now() < blockedUntil
-    el.send.disabled = blocked
+    if (busy) {
+      el.stop.hidden = false
+      el.stop.disabled = false
+      el.send.hidden = true
+      el.send.disabled = true
+      if (active === el.send) el.stop.focus()
+    } else {
+      el.send.hidden = false
+      el.send.disabled = blocked
+      el.stop.hidden = true
+      if (active === el.stop) {
+        if (el.input && !el.input.disabled) el.input.focus()
+        else if (!el.send.disabled) el.send.focus()
+      }
+    }
     for (const button of el.prompts.querySelectorAll('button')) button.disabled = blocked
     for (const button of el.modes.querySelectorAll('button')) button.disabled = busy
   }
@@ -330,32 +343,39 @@ export function mountHeroChat() {
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ''
+      const handleEvent = event => {
+        if (event.type === 'meta') {
+          if (event.model) el.model.textContent = event.model
+          if (event.license) el.modelNote.textContent = `${event.license} · ${event.route}${event.effort ? ` · ${event.effort}` : ''}`
+          const blended = event.route_usd_per_1m?.blended
+          if (Number.isFinite(blended)) el.cost.textContent = `${formatUsd(blended)}/1M`
+        } else if (event.type === 'thinking') {
+          waiting.textContent = 'Thinking…'
+        } else if (event.type === 'delta' && typeof event.text === 'string') {
+          if (firstToken === null) {
+            firstToken = performance.now() - started
+            el.ttft.textContent = formatMs(firstToken)
+            el.ttftNote.textContent = 'first token, measured here'
+          }
+          answer += event.text
+          if (!frame) frame = requestAnimationFrame(paint)
+        } else if (event.type === 'done') {
+          done = event
+        }
+      }
       for (;;) {
         const { value, done: ended } = await reader.read()
-        if (ended) break
+        if (ended) {
+          buffer += decoder.decode()
+          if (buffer.trim()) {
+            for (const event of parseSSE(`${buffer}\n\n`).events) handleEvent(event)
+          }
+          break
+        }
         buffer += decoder.decode(value, { stream: true })
         const parsed = parseSSE(buffer)
         buffer = parsed.rest
-        for (const event of parsed.events) {
-          if (event.type === 'meta') {
-            if (event.model) el.model.textContent = event.model
-            if (event.license) el.modelNote.textContent = `${event.license} · ${event.route}${event.effort ? ` · ${event.effort}` : ''}`
-            const blended = event.route_usd_per_1m?.blended
-            if (Number.isFinite(blended)) el.cost.textContent = `${formatUsd(blended)}/1M`
-          } else if (event.type === 'thinking') {
-            waiting.textContent = 'Thinking…'
-          } else if (event.type === 'delta' && typeof event.text === 'string') {
-            if (firstToken === null) {
-              firstToken = performance.now() - started
-              el.ttft.textContent = formatMs(firstToken)
-              el.ttftNote.textContent = 'first token, measured here'
-            }
-            answer += event.text
-            if (!frame) frame = requestAnimationFrame(paint)
-          } else if (event.type === 'done') {
-            done = event
-          }
-        }
+        for (const event of parsed.events) handleEvent(event)
       }
       if (frame) cancelAnimationFrame(frame)
       paint()
@@ -429,6 +449,7 @@ export function mountHeroChat() {
     el.empty.hidden = false
     if (Date.now() >= blockedUntil) clearStatus()
     resetTelemetry()
+    el.input?.focus()
   })
 
   renderModes()

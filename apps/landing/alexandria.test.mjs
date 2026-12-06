@@ -10,6 +10,7 @@ import {
   isRecipeCatalog, referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
 } from './alexandria/catalogs.js'
 import { onRequest as chatOnRequest, resetRateLimitForTests } from './functions/api/alexandria/chat.js'
+import { hash } from './waitlist/lib/shared.js'
 import {
   computeParetoFrontier, formatJudgeName, gpuHourlyRent, isReference5090Run, niceBounds,
   normalizeGpuName, pairUnfoldVoiceArms, signed,
@@ -1106,13 +1107,20 @@ function parseSSEEvents(text) {
 function makeMockQuotaDb(limitOverride = null) {
   const counts = new Map()
   const calls = []
+  const deletes = []
   return {
     calls,
+    deletes,
     prepare(sql) {
       return {
-        bind(key, expires, limit) {
+        bind(...args) {
           return {
+            async run() {
+              deletes.push({ sql, args })
+              return { success: true }
+            },
             async first() {
+              const [key, expires, limit] = args
               calls.push({ sql, key, expires, limit })
               const effectiveLimit = limitOverride ?? limit
               const current = counts.get(key) ?? 0
@@ -1324,7 +1332,7 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
       return new Response(makeSSEStream([
         'data: {"choices":[{"delta":{"content":"Ok"}}]}\n\n',
         'data: [DONE]\n\n',
-      ]), { status: 200 })
+      ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
     },
     clock: () => 500,
   })
@@ -1352,7 +1360,7 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
       return new Response(makeSSEStream([
         'data: {"choices":[{"delta":{"content":"Hey"}}]}\n\n',
         'data: [DONE]\n\n',
-      ]), { status: 200 })
+      ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
     },
     clock: () => 500,
   })
@@ -1389,7 +1397,7 @@ test('Alexandria chat proxy serves Instant, Fast Think and Deep modes and reject
         return new Response(makeSSEStream([
           'data: {"choices":[{"delta":{"content":"Hey"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2}}\n\n',
           'data: [DONE]\n\n',
-        ]), { status: 200 })
+        ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
       },
       clock: () => 500,
     })
@@ -1421,7 +1429,7 @@ test('Alexandria chat proxy serves Instant, Fast Think and Deep modes and reject
       fetchImpl: async () => new Response(makeSSEStream([
         'data: {"choices":[{"delta":{"content":"Hey"}}],"usage":{"prompt_tokens":1000000,"completion_tokens":1000000}}\n\n',
         'data: [DONE]\n\n',
-      ]), { status: 200 }),
+      ]), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
       clock: () => 500,
     })
     const done = parseSSEEvents(await res.text()).at(-1)
@@ -1472,7 +1480,7 @@ test('Alexandria chat proxy enforces burst rate limit, hourly DB quota, and maps
   const okFetch = async () => new Response(makeSSEStream([
     'data: {"choices":[{"delta":{"content":"hi"}}],"usage":{"completion_tokens":1}}\n\n',
     'data: [DONE]\n\n',
-  ]), { status: 200 })
+  ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
 
   // Burst limit: 6 requests succeed, 7th returns 429 with Retry-After
   for (let i = 0; i < 6; i++) {
@@ -1526,8 +1534,10 @@ test('Alexandria chat proxy enforces burst rate limit, hourly DB quota, and maps
   assert.ok(Number(quotaHit.headers.get('retry-after')) >= 1)
   assert.equal((await quotaHit.json()).error, 'rate_limited')
   assert.equal(mockDb.calls.length, 3)
+  assert.equal(mockDb.deletes.length, 3)
+  assert.equal(mockDb.deletes[0].sql, "DELETE FROM waitlist_quota WHERE key LIKE 'alex_chat:%' AND expires_at<=?")
   assert.equal(mockDb.calls[0].limit, 30)
-  assert.match(mockDb.calls[0].key, /^alex_chat:h:[a-f0-9]{64}:\d+$/)
+  assert.match(mockDb.calls[0].key, /^alex_chat:h:[a-f0-9]{64}$/)
   assert.equal(mockDb.calls[0].key, mockDb.calls[2].key, 'same /64 IPv6 prefix shares hourly key')
   assert.ok(!mockDb.calls[0].key.includes('2001:db8'))
 
@@ -1572,4 +1582,140 @@ test('Alexandria chat proxy enforces burst rate limit, hourly DB quota, and maps
   const failText = await upstreamFail.text()
   assert.deepEqual(JSON.parse(failText), { error: 'upstream_unavailable' })
   assert.ok(!failText.includes(secretKey))
+})
+
+test('Alexandria chat proxy rejects non-SSE upstream, enforces line/stream bounds, guards truncated EOF, and uses rotating HMAC quota', async () => {
+  resetRateLimitForTests()
+  const secretKey = 'test-hero-key-hardening-888'
+  const confirmSecret = 'test-confirm-secret-hmac-999'
+
+  // 1. Non-text/event-stream 200 upstream returns 502 and cancels upstream body; redirect is error.
+  let cancelled = false
+  let seenInit = null
+  const nonSseBody = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('<html>not sse</html>'))
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  const nonSseRes = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.70' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async (_url, init) => {
+      seenInit = init
+      return new Response(nonSseBody, {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      })
+    },
+  })
+  assert.equal(nonSseRes.status, 502)
+  assert.deepEqual(await nonSseRes.json(), { error: 'upstream_unavailable' })
+  assert.equal(cancelled, true)
+  assert.equal(seenInit.redirect, 'error')
+  assert.ok(seenInit.signal instanceof AbortSignal)
+
+  // 2a. Oversized SSE line (>64 KiB without newline) aborts cleanly without emitting done.
+  let oversizedLineCancelled = false
+  const oversizedLineRes = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.71' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: ' + 'x'.repeat(65537)))
+      },
+      cancel() {
+        oversizedLineCancelled = true
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  })
+  assert.equal(oversizedLineRes.status, 200)
+  const oversizedLineEvents = parseSSEEvents(await oversizedLineRes.text())
+  assert.equal(oversizedLineEvents.some(e => e.type === 'done'), false)
+  assert.equal(oversizedLineCancelled, true)
+
+  // 2b. Oversized total forwarded output (>32 KiB) aborts cleanly without emitting done.
+  let oversizedStreamCancelled = false
+  const oversizedStreamRes = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.72' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async () => new Response(new ReadableStream({
+      start(controller) {
+        const enc = new TextEncoder()
+        const piece = 'a'.repeat(4096)
+        for (let i = 0; i < 10; i++) {
+          controller.enqueue(enc.encode(`data: {"choices":[{"delta":{"content":"${piece}"}}]}\n\n`))
+        }
+        controller.enqueue(enc.encode('data: [DONE]\n\n'))
+        controller.close()
+      },
+      cancel() {
+        oversizedStreamCancelled = true
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  })
+  assert.equal(oversizedStreamRes.status, 200)
+  const oversizedStreamEvents = parseSSEEvents(await oversizedStreamRes.text())
+  assert.equal(oversizedStreamEvents.some(e => e.type === 'done'), false)
+  const totalForwarded = oversizedStreamEvents
+    .filter(e => e.type === 'delta')
+    .reduce((sum, e) => sum + e.text.length, 0)
+  assert.ok(totalForwarded <= 32768, `forwarded ${totalForwarded} chars`)
+  assert.equal(oversizedStreamCancelled, true)
+
+  // 3. Truncated EOF (upstream closes without [DONE] and without finish_reason) does NOT emit done.
+  const truncatedRes = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.73' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async () => new Response(makeSSEStream([
+      'data: {"choices":[{"delta":{"content":"Partial answer"}}]}\n\n',
+    ]), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  })
+  assert.equal(truncatedRes.status, 200)
+  const truncatedEvents = parseSSEEvents(await truncatedRes.text())
+  assert.equal(truncatedEvents.filter(e => e.type === 'delta').map(e => e.text).join(''), 'Partial answer')
+  assert.equal(truncatedEvents.some(e => e.type === 'done'), false)
+
+  // 4. Keyed rotating HMAC quota: same IP in different hourBuckets produces distinct D1 keys,
+  // differs from unsalted SHA-256, and prunes expired alex_chat:% rows.
+  resetRateLimitForTests()
+  const mockDb = makeMockQuotaDb(10)
+  const sseOk = async () => new Response(makeSSEStream([
+    'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+    'data: [DONE]\n\n',
+  ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+
+  const hour1Sec = 1700000000
+  const hour2Sec = hour1Sec + 3600
+  const ip = '198.51.100.80'
+  const r1 = await chatOnRequest({
+    request: makeChatRequest({ ip }),
+    env: { ALEX_HERO_API_KEY: secretKey, WAITLIST_CONFIRM_SECRET: confirmSecret, WAITLIST_DB: mockDb },
+    fetchImpl: sseOk,
+    nowFn: () => hour1Sec,
+  })
+  assert.equal(r1.status, 200)
+  await r1.text()
+
+  const r2 = await chatOnRequest({
+    request: makeChatRequest({ ip }),
+    env: { ALEX_HERO_API_KEY: secretKey, WAITLIST_CONFIRM_SECRET: confirmSecret, WAITLIST_DB: mockDb },
+    fetchImpl: sseOk,
+    nowFn: () => hour2Sec,
+  })
+  assert.equal(r2.status, 200)
+  await r2.text()
+
+  assert.equal(mockDb.calls.length, 2)
+  assert.match(mockDb.calls[0].key, /^alex_chat:h:[a-f0-9]{64}$/)
+  assert.match(mockDb.calls[1].key, /^alex_chat:h:[a-f0-9]{64}$/)
+  assert.notEqual(mockDb.calls[0].key, mockDb.calls[1].key, 'hour rotation must produce distinct HMAC keys')
+  const unsalted = await hash(`alex-chat:${ip}`)
+  assert.ok(!mockDb.calls[0].key.includes(unsalted), 'quota key must not use unsalted SHA-256')
+  assert.equal(mockDb.deletes.length, 2)
+  assert.equal(mockDb.deletes[0].sql, "DELETE FROM waitlist_quota WHERE key LIKE 'alex_chat:%' AND expires_at<=?")
+  assert.deepEqual(mockDb.deletes[0].args, [hour1Sec])
+  assert.deepEqual(mockDb.deletes[1].args, [hour2Sec])
 })

@@ -1,4 +1,4 @@
-import { boundedBody, encoder, hash, json, now, quota } from '../../../waitlist/lib/shared.js'
+import { boundedBody, encoder, hmac, json, now, quota } from '../../../waitlist/lib/shared.js'
 import { networkPrefix } from '../waitlist.js'
 
 const DEFAULT_UPSTREAM_URL = 'https://llm.automagik.si/v1/chat/completions'
@@ -13,6 +13,8 @@ const MAX_MESSAGES = 6
 const MAX_CONTENT_CHARS = 1200
 const MAX_TOKENS = 384
 const DEEP_MAX_TOKENS = 512
+const MAX_SSE_LINE_BYTES = 65536
+const MAX_STREAM_CHARS = 32768
 const TEMPERATURE = 0.6
 const UPSTREAM_TIMEOUT_MS = 25000
 const BURST_LIMIT = 6
@@ -121,7 +123,7 @@ function sseLine(payload) {
   return encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)
 }
 
-export async function onRequest({ request, env, fetchImpl = fetch, clock = () => performance.now() }) {
+export async function onRequest({ request, env, fetchImpl = fetch, clock = () => performance.now(), nowFn = now }) {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' })
   }
@@ -209,11 +211,15 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
     return jsonResponse({ error: 'invalid_messages' }, 400)
   }
 
-  const currentSec = now()
+  const currentSec = nowFn()
   const prefix = networkPrefix(request.headers.get('cf-connecting-ip') ?? '') ?? 'unknown'
-  const ipHash = await hash(`alex-chat:${prefix}`)
+  const quotaSecret = (typeof env?.WAITLIST_CONFIRM_SECRET === 'string' && env.WAITLIST_CONFIRM_SECRET.trim())
+    ? env.WAITLIST_CONFIRM_SECRET.trim()
+    : apiKey
+  const burstBucket = Math.floor(currentSec / BURST_WINDOW_S)
+  const burstKey = await hmac(quotaSecret, `alex-chat:b:${burstBucket}:${prefix}`)
 
-  const burst = takeBurstToken(ipHash, currentSec)
+  const burst = takeBurstToken(burstKey, currentSec)
   if (!burst.ok) {
     return jsonResponse(
       { error: 'rate_limited', retry_after_s: burst.retryAfter },
@@ -225,9 +231,14 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
   if (env?.WAITLIST_DB) {
     const hourBucket = Math.floor(currentSec / 3600)
     const hourReset = (hourBucket + 1) * 3600
+    const hourDigest = await hmac(quotaSecret, `alex-chat:h:${hourBucket}:${prefix}`)
     let allowed
     try {
-      allowed = await quota(env.WAITLIST_DB, `alex_chat:h:${ipHash}:${hourBucket}`, HOURLY_QUOTA_LIMIT, hourReset)
+      await env.WAITLIST_DB
+        .prepare("DELETE FROM waitlist_quota WHERE key LIKE 'alex_chat:%' AND expires_at<=?")
+        .bind(currentSec)
+        .run()
+      allowed = await quota(env.WAITLIST_DB, `alex_chat:h:${hourDigest}`, HOURLY_QUOTA_LIMIT, hourReset)
     } catch {
       return jsonResponse({ error: 'upstream_unavailable' }, 503)
     }
@@ -259,6 +270,8 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
   const price = ROUTE_PRICING[model]
 
   const startedAt = clock()
+  const timeoutSignal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
+  const upstreamSignal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal
   let upstream
   try {
     upstream = await fetchImpl(upstreamUrl, {
@@ -269,7 +282,8 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
         Accept: 'text/event-stream',
       },
       body: JSON.stringify(upstreamPayload),
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      redirect: 'error',
+      signal: upstreamSignal,
     })
   } catch {
     return jsonResponse({ error: 'upstream_unavailable' }, 502)
@@ -288,7 +302,8 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
     return jsonResponse({ error: 'upstream_unavailable' }, 502)
   }
 
-  if (!upstream.body) {
+  if (!upstream.body || !/^text\/event-stream\b/i.test(upstream.headers?.get('content-type') ?? '')) {
+    upstream.body?.cancel?.().catch(() => {})
     return jsonResponse({ error: 'upstream_unavailable' }, 502)
   }
 
@@ -307,14 +322,22 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
       let contentChars = 0
       let thinking = false
       let finished = false
+      let aborted = false
       const since = () => Math.max(0, +(clock() - startedAt).toFixed(1))
 
       const processLine = rawLine => {
+        if (rawLine.length > MAX_SSE_LINE_BYTES) {
+          aborted = true
+          return true
+        }
         const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
         if (!line || line.startsWith(':') || !line.startsWith('data:')) return false
         const payload = line.slice(5).trim()
         if (!payload) return false
-        if (payload === '[DONE]') return true
+        if (payload === '[DONE]') {
+          finished = true
+          return true
+        }
         let parsed
         try {
           parsed = JSON.parse(payload)
@@ -342,6 +365,10 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
           controller.enqueue(sseLine({ type: 'thinking' }))
         }
         if (text.length > 0) {
+          if (contentChars + text.length > MAX_STREAM_CHARS) {
+            aborted = true
+            return true
+          }
           if (ttftMs === null) ttftMs = thinking ? since() : firstTokenMs
           deltaChunks += 1
           contentChars += text.length
@@ -362,10 +389,14 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
           cost_usd: 0,
         }))
 
-        while (!finished) {
+        while (!finished && !aborted) {
           const { done, value } = await reader.read()
           if (done) {
             buffer += decoder.decode()
+            if (buffer.length > MAX_SSE_LINE_BYTES) {
+              aborted = true
+              break
+            }
             if (buffer.length > 0) {
               for (const line of buffer.split('\n')) {
                 if (processLine(line)) break
@@ -377,11 +408,17 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
           const lines = buffer.split('\n')
           buffer = lines.pop() ?? ''
           for (const line of lines) {
-            if (processLine(line)) {
-              finished = true
-              break
-            }
+            if (processLine(line)) break
           }
+          if (!aborted && !finished && buffer.length > MAX_SSE_LINE_BYTES) {
+            aborted = true
+          }
+        }
+
+        if (aborted || (!finished && finishReason === null)) {
+          await reader.cancel().catch(() => {})
+          controller.close()
+          return
         }
 
         const elapsedMs = since()

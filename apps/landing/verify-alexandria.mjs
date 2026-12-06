@@ -158,9 +158,34 @@ async function verifyHeroChat(page, context, desktop, origin, width) {
     await page.getByRole('button', { name: 'Clear', exact: true }).click()
     assert.equal(await page.locator('#chat-log .turn').count(), 0)
     assert.equal(await page.locator('#chat-empty').isVisible(), true)
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'chat-input')
     await modes.filter({ hasText: 'Instant' }).click()
   } finally {
     await page.unroute(chatURL, live)
+  }
+
+  // Keyboard focus handoff: Send -> Stop (while streaming) -> Input (after Stop abort), never BODY.
+  let releasePending = null
+  const pendingRoute = async route => {
+    await new Promise(resolve => { releasePending = resolve })
+    await route.abort('aborted').catch(() => {})
+  }
+  await page.route(chatURL, pendingRoute)
+  try {
+    await page.getByLabel('Message Alex').fill('Keyboard focus handoff check')
+    await page.locator('#chat-send').focus()
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'chat-send')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => document.querySelector('#hero-chat').dataset.state === 'streaming')
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'chat-stop')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => document.querySelector('#hero-chat').dataset.state === 'idle')
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'chat-input')
+    await page.getByRole('button', { name: 'Clear', exact: true }).click()
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'chat-input')
+  } finally {
+    releasePending?.()
+    await page.unroute(chatURL, pendingRoute)
   }
 
   // Error states get their own page: a 4xx or 5xx response is logged by Chrome as a console error.
