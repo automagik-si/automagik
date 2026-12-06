@@ -443,11 +443,15 @@ meanwhile 401.
 2. **Continue** calls `POST /api/id/device/claim` with the code without separators.
    It needs a passkey session (403 `{error: "access_denied"}` for a WhatsApp or
    older one), claims a pending code nobody claimed yet, or this account already
-   did, and answers `{user_code, client_id, scope, client_name?, resource?,
-   resource_names?}`. `client_name` and `resource_names` are the service's reviewed
-   names for the client and its resources.
-3. The page shows who is signed in (`Signed in as <name>`, or `Signed in with
-   Automagik ID` while the account has only its placeholder name), the code, what
+   did, and answers `{user_code, account: {name}, client_id, scope, client_name?,
+   resource?, resource_names?}`. `account` is the account that claimed the code, by
+   its display name only (`name` is a string or null; never an ID or an email): the
+   browser's session may have changed in another tab since the page loaded.
+   `client_name` and `resource_names` are the service's reviewed names for the client
+   and its resources.
+3. The page shows who claimed the code, from the claim's `account` (`Signed in as
+   <name>`, or `Signed in with Automagik ID` while the account has only its
+   placeholder name), never the account the page loaded with, the code, what
    the client asks for (the scopes as on the consent page, and `Use <resource name>`
    for each resource), **Allow** and **Cancel**.
 4. **Allow** calls `POST /api/id/device/approve`, **Cancel**

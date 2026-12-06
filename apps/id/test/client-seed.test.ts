@@ -126,6 +126,10 @@ test('seed SQL installs Alex CLI as a public PKCE client with consent, and links
     `'["openid","profile","offline_access"]', 0)`);
   expect(sql.match(/INSERT INTO "oauthClientResource"[^;]*'https:\/\/llm\.automagik\.si'\)/g)?.map(link => link.match(/'seed:([^:]+):/)?.[1]))
     .toEqual(['alex-cli']);
+  // A link is its (clientId, resourceId) pair: one already there under another row id is kept, not an error.
+  const links = sql.match(/INSERT INTO "oauthClientResource"[^;]*;/g) ?? [];
+  expect(links.length).toBeGreaterThan(0);
+  for (const link of links) expect(link).toMatch(/ON CONFLICT DO NOTHING;$/);
   // A re-seed removes any other client's link to the gateway, whoever added it; Brain's stay as they are.
   expect(sql.match(/DELETE FROM "oauthClientResource"[^;]*;/g)?.map(statement => statement.replace(/\s+/g, ' '))).toEqual([
     `DELETE FROM "oauthClientResource" WHERE resourceId = 'https://llm.automagik.si' AND clientId NOT IN ('alex-cli');`,

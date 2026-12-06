@@ -979,9 +979,11 @@ const DEVICE = '/api/id/device/claim';
 const APPROVE = '/api/id/device/approve';
 const DENY = '/api/id/device/deny';
 const alexAsks = { json: {
-  user_code: 'ABCDEFGH', client_id: 'alex-cli', client_name: 'Alex CLI', scope: 'openid profile offline_access',
-  resource: 'https://llm.automagik.si', resource_names: ['Automagik LLM Gateway'],
+  user_code: 'ABCDEFGH', account: { name: 'Automagik user' }, client_id: 'alex-cli', client_name: 'Alex CLI',
+  scope: 'openid profile offline_access', resource: 'https://llm.automagik.si', resource_names: ['Automagik LLM Gateway'],
 } };
+// The claim names the account that claimed the code.
+const alexAsksOf = (name: string) => ({ json: { ...alexAsks.json, account: { name } } });
 const deviceSignedIn = { '/api/auth/get-session': { json: passkeyAccount } };
 const checkCode = (page: any) => page.locator('#check').click();
 const allowDevice = async (page: any) => { await checkCode(page); await page.locator('[data-view="ask"]:not([hidden])').waitFor(); await page.locator('#approve').click(); };
@@ -1456,7 +1458,7 @@ const scenes: Scene[] = [
       expect(made(calls, APPROVE)).toEqual([]);
     } },
   { name: 'device-07-ask-named-account', page: 'device', query: 'user_code=ABCD-EFGH',
-    api: { '/api/auth/get-session': { json: namedAccount }, [DEVICE]: alexAsks }, act: checkCode,
+    api: { '/api/auth/get-session': { json: namedAccount }, [DEVICE]: alexAsksOf('Ada Lovelace') }, act: checkCode,
     title: 'Allow Alex CLI?', say: 'Allow Alex CLI only if you started it and the code matches.', view: 'ask',
     more: async (page) => { expect(await page.locator('#who').innerText()).toBe('Signed in as Ada Lovelace'); } },
   { name: 'device-08-allowed', page: 'device', query: 'user_code=ABCD-EFGH',
@@ -1499,6 +1501,14 @@ const scenes: Scene[] = [
     act: allowDevice,
     title: 'This code was used', say: 'That code was already answered.', view: 'stop',
     more: async (page) => { expect(await page.locator('#done-text').isVisible()).toBe(false); } },
+  // Loaded as Ada; another tab switched the browser to Grace before Continue, so Grace claimed it.
+  { name: 'device-16-ask-names-the-account-that-claimed', page: 'device', query: 'user_code=ABCD-EFGH',
+    api: { '/api/auth/get-session': { json: namedAccount }, [DEVICE]: alexAsksOf('Grace Hopper') }, act: checkCode,
+    title: 'Allow Alex CLI?', say: 'Allow Alex CLI only if you started it and the code matches.', view: 'ask',
+    more: async (page) => {
+      expect(await page.locator('#who').innerText()).toBe('Signed in as Grace Hopper');
+      expect(await page.locator('#approve').isVisible()).toBe(true);
+    } },
 
   { name: 'signed-in-01-alex', page: 'signed-in', query: 'app=alex-cli',
     api: { '/api/id/app': { json: { client_id: 'alex-cli', client_name: 'Alex CLI' } } },

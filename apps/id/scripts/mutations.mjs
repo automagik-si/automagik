@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 
 // node_modules files may be hard links into the package manager's cache: replace, never rewrite.
@@ -424,6 +424,39 @@ const mutations = [
       "    if (!user) return null;\n    if (grantType === DEVICE_CODE_GRANT) return 'passkey';\n    if (!sessionId) return null;\n"]],
   },
   {
+    name: 'trust an approving passkey session that has expired in place',
+    test: 'a code approved by a passkey session that has since expired in place',
+    edits: [['src/sign-in-method.ts', '\n        AND expiresAt > ${DB_NOW}`)', '`)']],
+  },
+  {
+    name: 'judge a device decision by when the request arrived',
+    test: 'a decision is judged when it is written',
+    edits: [
+      ['src/device-authorization.ts', `export const DB_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";`, "export const DB_NOW = '?5';"],
+      ['src/device-authorization.ts', "  if (request.method !== 'POST') return answer(405",
+        "  const arrived = new Date().toISOString();\n  if (request.method !== 'POST') return answer(405"],
+      ['src/device-authorization.ts', '.bind(codes[0], codes[1], current.user.id, current.session.id)\n',
+        '.bind(codes[0], codes[1], current.user.id, current.session.id, arrived)\n'],
+    ],
+  },
+  {
+    name: 'leave the claiming account out of the claim',
+    test: 'the claim names the account that claimed the code',
+    edits: [['src/device-authorization.ts', "account: { name: typeof user.name === 'string' ? user.name : null },",
+      'account: { name: null },']],
+  },
+  {
+    name: 'keep the page-load account on the device review',
+    test: 'each state says what it should',
+    pages: 'device-16',
+    edits: [['pages/id.js', '    badge(found.account);\n', '']],
+  },
+  {
+    name: 'reconcile gateway links by row id only',
+    test: 're-seeding keeps an Alex gateway link made under another row id',
+    edits: [['scripts/client-seed.ts', '        ON CONFLICT DO NOTHING;`),', '        ON CONFLICT(id) DO NOTHING;`),']],
+  },
+  {
     name: 'keep an approved device code when its approving session ends',
     test: 'a redeemed code says passkey only while its approving passkey session',
     edits: [['migrations/0009_device_authorization.sql', '"approvingSessionId" text references "session" ("id") on delete cascade',
@@ -450,19 +483,31 @@ const mutations = [
   {
     name: 'let a resource policy set the access token amr',
     test: 'a resource\'s own claims never carry amr',
-    edits: [[PLUGIN, `	const safeClaims = stripReservedClaims({
+    edits: [[PLUGIN, `	const { [SIGN_IN_METHOD_CLAIM]: _ignoredMethod, ...safeClaims } = stripReservedClaims({
 		...extensionClaims,
 		...perRequestClaims ?? {},
 		...pluginClaims,
 		...resourcePolicyClaims
-	});`, `	const safeClaims = {
-		...stripReservedClaims({
-			...extensionClaims,
-			...perRequestClaims ?? {},
-			...pluginClaims
-		}),
+	});`, `	const { [SIGN_IN_METHOD_CLAIM]: _ignoredMethod, ...strippedClaims } = stripReservedClaims({
+		...extensionClaims,
+		...perRequestClaims ?? {},
+		...pluginClaims
+	});
+	const safeClaims = {
+		...strippedClaims,
 		...resourcePolicyClaims
 	};`]],
+  },
+  {
+    name: 'let a resource policy set the access token sign-in method',
+    test: 'a resource\'s own claims never carry amr',
+    edits: [[PLUGIN, '	const { [SIGN_IN_METHOD_CLAIM]: _ignoredMethod, ...safeClaims } = stripReservedClaims({',
+      '	const safeClaims = stripReservedClaims({']],
+  },
+  {
+    name: 'let another ID token claim source set the sign-in method',
+    test: 'a resource\'s own claims never carry amr',
+    edits: [[PLUGIN, '		[SIGN_IN_METHOD_CLAIM]: serverClaims?.signInMethod,\n', '']],
   },
   {
     name: 'leave other clients linked to the gateway on a re-seed',
@@ -478,7 +523,7 @@ const mutations = [
   {
     name: 'strip the WebAuthn proof from the access token',
     test: 'loopback PKCE on any port',
-    edits: [[PLUGIN, 'return verifiedMethods ? {\n\t\t...safeClaims,\n\t\tamr: verifiedMethods\n\t} : safeClaims;', 'return safeClaims;']],
+    edits: [[PLUGIN, 'return verifiedMethods ? {\n\t\t...serverClaims,\n\t\tamr: verifiedMethods\n\t} : serverClaims;', 'return serverClaims;']],
   },
   {
     name: 'link the LLM gateway to every native client',
@@ -519,6 +564,15 @@ const mutations = [
   },
 ];
 
+async function readReport(file) {
+  try { return JSON.parse(await readFile(file, 'utf8')); } catch { return null; }
+}
+/** Whether a test named `name` failed on its own assertion, by the mutation reporter's record. */
+function killedBy(failed, name) {
+  return Array.isArray(failed) && failed.some(test => typeof test?.name === 'string' && test.name.includes(name) &&
+    Array.isArray(test.errors) && test.errors.includes('AssertionError'));
+}
+
 const selectedMutation = process.env.ID_MUTATION;
 if (selectedMutation && !mutations.some(mutation => mutation.name === selectedMutation)) {
   throw new Error('Unknown mutation name');
@@ -536,15 +590,20 @@ for (const [index, mutation] of mutations.entries()) {
       if (current.split(before).length !== 2) throw new Error(`Ambiguous mutation in ${file}`);
       await replaceFile(file, current.replace(before, after));
     }
-    const result = spawnSync('bun', ['run', 'test', '--', '-t', mutation.test], {
+    // The verdict comes from the failed tests' own errors (scripts/mutation-reporter.mjs), never the
+    // console text: CI colours that text (GitHub Actions run 47701142540), and a pattern over it can
+    // miss a real kill.
+    const report = `.wrangler/mutation-${index + 1}.json`;
+    await rm(report, { force: true });
+    const result = spawnSync('bun', ['run', 'test', '--', '-t', mutation.test,
+      '--reporter=default', '--reporter=./scripts/mutation-reporter.mjs'], {
       encoding: 'utf8', timeout: 60000,
-      ...(mutation.pages ? { env: { ...process.env, ID_PAGES_ONLY: mutation.pages } } : {}),
+      env: { ...process.env, ID_MUTATION_REPORT: report, ...(mutation.pages ? { ID_PAGES_ONLY: mutation.pages } : {}) },
     });
     const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
     await writeFile(`.wrangler/mutation-${index + 1}.log`, output);
     // Killed only by the named test's own assertion: another test failing proves nothing here.
-    const failed = output.split('\n').filter(line => /^\s*FAIL\s/.test(line) && line.includes(mutation.test));
-    if (result.status !== 1 || !output.includes('AssertionError') || !failed.length) {
+    if (result.status !== 1 || !killedBy(await readReport(report), mutation.test)) {
       throw new Error(`${mutation.name}: survived or infrastructure failed; see mutation-${index + 1}.log`);
     }
     process.stdout.write(`${mutation.name}: KILLED (assertion failed)\n`);

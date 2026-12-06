@@ -3,6 +3,7 @@ import { decodeProtectedHeader, jwtVerify } from 'jose';
 import { identityResources, localDeviceResources } from '../src/oauth-resources';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
 import { DEVICE_CODE_BATCH_LIMIT } from '../src/cleanup';
+import { deviceDecision } from '../src/device-authorization';
 import { clientSeedSQL } from '../scripts/client-seed';
 import { SoftwareAuthenticator } from './authenticator';
 import { desktop, digest, issuer, jsonOK, origin, p1aWorker, type Tokens, type WorkerResponse } from './brain-p1a';
@@ -49,6 +50,8 @@ const row = async (codes: DeviceCodes) => (await id.db()).prepare(
   'SELECT id, userId, status, signInMethod, approvingSessionId FROM deviceCode WHERE deviceCode = ?',
 ).bind(codes.device_code).first<{ id: string; userId: string | null; status: string; signInMethod: string | null;
   approvingSessionId: string | null }>();
+const accountName = async (userId: string) => (await id.db()).prepare('SELECT name FROM "user" WHERE id = ?')
+  .bind(userId).first<string>('name');
 const currentSession = async () => (await id.db()).prepare('SELECT id, userId FROM session ORDER BY createdAt DESC LIMIT 1')
   .first<{ id: string; userId: string }>();
 const refresh = (refreshToken: string, fields: Record<string, string> = {}) =>
@@ -270,7 +273,8 @@ test('only a live passkey session claims and approves a code; then Alex gets a p
   const claimed = await claim(typed);
   noStore(claimed, 'claim');
   expect(await jsonOK(claimed)).toEqual({
-    user_code: typed, client_id: 'alex-cli', client_name: 'Alex CLI', scope: identity,
+    user_code: typed, account: { name: await accountName(session.userId) },
+    client_id: 'alex-cli', client_name: 'Alex CLI', scope: identity,
     resource: llm, resource_names: ['Automagik LLM Gateway'],
   });
   // Claiming is not approving, and the same account may claim again (a reloaded page).
@@ -343,6 +347,62 @@ test('a redeemed code says passkey only while its approving passkey session is t
   await jsonOK(await id.request('/api/auth/sign-out', { json: {} }));
   expect(await row(ended)).toBeNull();
   await oauthError(await pollNow(ended), 400, 'invalid_grant');
+});
+
+test('a code approved by a passkey session that has since expired in place says nothing of passkey', async () => {
+  const db = await id.db();
+  await id.signup();
+  const codes = await approved();
+  const session = (await currentSession())!;
+  // The session expires naturally: its row stays, so nothing cascades to the approved code.
+  await db.prepare('UPDATE session SET expiresAt = ? WHERE id = ?')
+    .bind(new Date(Date.now() - 1000).toISOString(), session.id).run();
+  expect(await db.prepare('SELECT count(*) AS n FROM session WHERE id = ?').bind(session.id).first('n')).toBe(1);
+  expect(await row(codes)).toMatchObject({ status: 'approved', approvingSessionId: session.id });
+  const tokens = await jsonOK<Tokens>(await pollNow(codes));
+  expect((await expectLlmAccess(tokens.access_token, false)).sub).toBe(session.userId);
+  const idToken = await expectIdToken(tokens.id_token!, false);
+  expect(idToken).not.toHaveProperty(SIGN_IN_METHOD_CLAIM);
+});
+
+test('a decision is judged when it is written: a code that expires while the request waits is not allowed', async () => {
+  const db = await id.db();
+  await id.signup();
+  const codes = await jsonOK<DeviceCodes>(await deviceCode());
+  await jsonOK(await claim(codes.user_code));
+  const session = (await currentSession())!;
+  const request = new Request(`${origin}/api/id/device/approve`, {
+    method: 'POST', body: JSON.stringify({ user_code: codes.user_code }),
+    headers: { origin, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+  });
+  // The request arrives while the code is live; the session read is slow, and the code expires
+  // before the write runs.
+  const answer = await deviceDecision(request, db as unknown as D1Database, origin, 'approve', async () => {
+    const expiresAt = Date.now() + 50;
+    await db.prepare('UPDATE deviceCode SET expiresAt = ? WHERE deviceCode = ?')
+      .bind(new Date(expiresAt).toISOString(), codes.device_code).run();
+    while (Date.now() <= expiresAt + 20) await new Promise(resolve => setTimeout(resolve, 10));
+    return { session: { id: session.id, signInMethod: 'passkey' }, user: { id: session.userId } };
+  });
+  expect(answer.status).toBe(400);
+  expect((await answer.json() as { error: string }).error).toBe('expired_token');
+  expect(await row(codes)).toMatchObject({ status: 'pending', approvingSessionId: null, signInMethod: null });
+  await oauthError(await pollNow(codes), 400, 'expired_token');
+});
+
+test('the claim names the account that claimed the code, not the one the page loaded with', async () => {
+  await id.signup();
+  const first = (await currentSession())!.userId;
+  await (await id.db()).prepare('UPDATE "user" SET name = ? WHERE id = ?').bind('Ada Lovelace', first).run();
+  const codes = await jsonOK<DeviceCodes>(await deviceCode());
+  // The device page loaded as Ada; another tab of the same browser switches to Grace before Continue.
+  await jsonOK(await id.request('/api/auth/sign-out', { json: {} }));
+  await id.signup();
+  const second = (await currentSession())!.userId;
+  await (await id.db()).prepare('UPDATE "user" SET name = ? WHERE id = ?').bind('Grace Hopper', second).run();
+  const claimed = await jsonOK<{ account: unknown }>(await claim(codes.user_code));
+  expect(claimed.account).toEqual({ name: 'Grace Hopper' });
+  expect(await row(codes)).toMatchObject({ userId: second, status: 'pending' });
 });
 
 test('a session that cannot be read changes nothing, and a user code over 64 characters is refused', async () => {
@@ -517,10 +577,16 @@ test('a refresh never adds the gateway to a grant made without it', async () => 
   expect(renewed.access_token.split('.')).not.toHaveLength(3);
 });
 
-test('a resource\'s own claims never carry amr or another server-owned claim into the gateway token', async () => {
+test('a resource\'s own claims never carry amr, the sign-in method or another server-owned claim into a token', async () => {
   const db = await id.db();
-  await db.prepare('UPDATE oauthResource SET customClaims = ? WHERE identifier = ?')
-    .bind(JSON.stringify({ amr: ['webauthn'], acr: '9', sub: 'someone-else', team: 'gateway' }), llm).run();
+  await db.prepare('UPDATE oauthResource SET customClaims = ? WHERE identifier = ?').bind(JSON.stringify({
+    amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey', acr: '9', sub: 'someone-else', team: 'gateway',
+  }), llm).run();
+  // A refresh is no new sign-in: neither token says how the person signed in, whatever the resource says.
+  async function noSignIn(tokens: Tokens) {
+    expect(await expectLlmAccess(tokens.access_token, false)).toMatchObject({ team: 'gateway' });
+    expect(await expectIdToken(tokens.id_token!, false)).not.toHaveProperty(SIGN_IN_METHOD_CLAIM);
+  }
   await id.signup();
   await signedInWith('whatsapp');
   const whatsapp = await jsonOK<Tokens>(await id.exchange(await id.code({ ...alex, scope: identity, resource: llm }),
@@ -530,12 +596,14 @@ test('a resource\'s own claims never carry amr or another server-owned claim int
   expect(payload).toMatchObject({ team: 'gateway', sub: owner, [SIGN_IN_METHOD_CLAIM]: 'whatsapp' });
   expect(payload).not.toHaveProperty('amr');
   expect(payload.acr).not.toBe('9');
+  expect((await expectIdToken(whatsapp.id_token!, false))[SIGN_IN_METHOD_CLAIM]).toBe('whatsapp');
+  await noSignIn(await jsonOK<Tokens>(await refresh(whatsapp.refresh_token!)));
 
   await signedInWith('passkey');
   const tokens = await jsonOK<Tokens>(await pollNow(await approved()));
   expect(await expectLlmAccess(tokens.access_token, true)).toMatchObject({ team: 'gateway', sub: owner });
-  const renewed = await jsonOK<Tokens>(await refresh(tokens.refresh_token!));
-  expect(await expectLlmAccess(renewed.access_token, false)).toMatchObject({ team: 'gateway' });
+  expect((await expectIdToken(tokens.id_token!, true))[SIGN_IN_METHOD_CLAIM]).toBe('passkey');
+  await noSignIn(await jsonOK<Tokens>(await refresh(tokens.refresh_token!)));
 });
 
 test('re-seeding links the LLM gateway to Alex CLI only, and removes any other link', async () => {
@@ -557,6 +625,23 @@ test('re-seeding links the LLM gateway to Alex CLI only, and removes any other l
   expect(await brainLinks()).toBe(brainBefore);
   const refused = await id.redirect(await id.authorize({ ...desktop, scope: 'openid profile', resource: llm }));
   expect(refused.searchParams.get('error')).toBe('invalid_target');
+});
+
+test('re-seeding keeps an Alex gateway link made under another row id, and still removes stray links', async () => {
+  const db = await id.db();
+  // The same logical link (alex-cli, gateway), provisioned by hand under its own row id, and a stray one.
+  await db.prepare('DELETE FROM oauthClientResource WHERE clientId = ? AND resourceId = ?').bind('alex-cli', llm).run();
+  await db.prepare(`INSERT INTO oauthClientResource (id, clientId, resourceId)
+    VALUES ('legacy-manual-link-id', 'alex-cli', ?1), ('stray-desktop', 'automagik-desktop', ?1)`).bind(llm).run();
+  const seed = clientSeedSQL(digest('re-seed')).split(';').filter(sql => sql.trim());
+  const failure = await db.batch(seed.map(sql => db.prepare(sql))).then(() => null, (error: unknown) => String(error));
+  expect(failure).toBeNull();
+  expect((await db.prepare('SELECT id, clientId FROM oauthClientResource WHERE resourceId = ?').bind(llm).all()).results)
+    .toEqual([{ id: 'legacy-manual-link-id', clientId: 'alex-cli' }]);
+  await id.signup();
+  const tokens = await jsonOK<Tokens>(await id.exchange(await id.code({ ...alex, scope: identity, resource: llm }),
+    { ...alex, resource: llm }));
+  await expectLlmAccess(tokens.access_token, true);
 });
 
 test('denied codes answer access_denied, expired ones expired_token, and another account cannot answer a claimed code', async () => {

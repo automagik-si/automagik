@@ -1,5 +1,5 @@
 diff --git a/dist/authorize-PV1rSogq.mjs b/dist/authorize-PV1rSogq.mjs
-index a9603d7..f28cf4c 100644
+index a9603d7..239bb32 100644
 --- a/dist/authorize-PV1rSogq.mjs
 +++ b/dist/authorize-PV1rSogq.mjs
 @@ -407,7 +407,7 @@ function stripReservedClaims(claims) {
@@ -7,16 +7,16 @@ index a9603d7..f28cf4c 100644
  async function resolveAccessTokenClaims(input) {
  	const { ctx, opts, user, client, scopes, resources, referenceId, metadata, grantType, sessionId, perRequestClaims, resourcePolicyClaims } = input;
 -	const extensionClaims = await collectExtensionAccessTokenClaims(opts, {
-+	const { amr, ...extensionClaims } = await collectExtensionAccessTokenClaims(opts, {
++	const { amr, [SIGN_IN_METHOD_CLAIM]: signInMethod, ...extensionClaims } = await collectExtensionAccessTokenClaims(opts, {
  		ctx,
  		opts,
  		user,
-@@ -426,12 +426,23 @@ async function resolveAccessTokenClaims(input) {
+@@ -426,12 +426,29 @@ async function resolveAccessTokenClaims(input) {
  		referenceId,
  		metadata
  	}) : {};
 -	return stripReservedClaims({
-+	const safeClaims = stripReservedClaims({
++	const { [SIGN_IN_METHOD_CLAIM]: _ignoredMethod, ...safeClaims } = stripReservedClaims({
  		...extensionClaims,
  		...perRequestClaims ?? {},
  		...pluginClaims,
@@ -24,40 +24,47 @@ index a9603d7..f28cf4c 100644
  	});
 +	// Only the server's access-token extension can supply WebAuthn proof, and only when a user
 +	// signed in for this grant: a code exchange or an approved device code, never a refresh.
++	// The sign-in method is the extension's too: no other contributor, a resource included, sets it.
 +	const verifiedMethods = isWebAuthnProof(grantType, amr);
-+	return verifiedMethods ? {
++	const serverClaims = signInMethod === void 0 ? safeClaims : {
 +		...safeClaims,
++		[SIGN_IN_METHOD_CLAIM]: signInMethod
++	};
++	return verifiedMethods ? {
++		...serverClaims,
 +		amr: verifiedMethods
-+	} : safeClaims;
++	} : serverClaims;
 +}
++const SIGN_IN_METHOD_CLAIM = "https://id.automagik.si/sign_in_method";
 +function isWebAuthnProof(grantType, amr) {
 +	return (grantType === "authorization_code" || grantType === "urn:ietf:params:oauth:grant-type:device_code") &&
 +		Array.isArray(amr) && amr.length === 1 && amr[0] === "webauthn" ? ["webauthn"] : void 0;
  }
  //#endregion
  //#region src/types/zod.ts
-@@ -1556,7 +1567,7 @@ async function computeOidcHash(token, signingAlg) {
+@@ -1556,7 +1573,7 @@ async function computeOidcHash(token, signingAlg) {
  * Creates a user id token in code_authorization with scope of 'openid'
  * and hybrid/implicit (not yet implemented) flows
  */
 -async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId, authTime, accessToken, extraClaims) {
-+async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId, authTime, accessToken, extraClaims, amr) {
++async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId, authTime, accessToken, extraClaims, serverClaims) {
  	const iat = Math.floor(Date.now() / 1e3);
  	const exp = iat + (opts.idTokenExpiresIn ?? 36e3);
  	const resolvedSub = await resolveSubjectIdentifier(user.id, client, opts);
-@@ -1576,6 +1587,7 @@ async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId,
+@@ -1576,6 +1593,8 @@ async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId,
  		auth_time: authTimeSec,
  		acr: "0",
  		...customClaims,
-+		amr,
++		amr: serverClaims?.amr,
++		[SIGN_IN_METHOD_CLAIM]: serverClaims?.signInMethod,
  		at_hash: atHash,
  		iss: jwtPluginOptions?.jwt?.issuer ?? ctx.context.baseURL,
  		sub: resolvedSub,
-@@ -2007,20 +2019,24 @@ async function createUserTokens(ctx, opts, params) {
+@@ -2007,20 +2026,25 @@ async function createUserTokens(ctx, opts, params) {
  	const isJwtAccessToken = audienceClaim && !opts.disableJwtPlugin;
  	const isIdToken = user && effectiveScopes.includes("openid");
  	const metadata = parseClientMetadata(client.metadata);
-+	const { amr, ...extensionIdTokenClaims } = isIdToken && user ? await collectExtensionIdTokenClaims(opts, {
++	const { amr, [SIGN_IN_METHOD_CLAIM]: signInMethod, ...extensionIdTokenClaims } = isIdToken && user ? await collectExtensionIdTokenClaims(opts, {
 +		ctx,
 +		opts,
 +		user,
@@ -69,9 +76,10 @@ index a9603d7..f28cf4c 100644
 +		resources: params.resources,
 +		metadata
 +	}) : {};
-+	// Only the server's ID-token extension can supply WebAuthn proof for a code or device exchange.
++	// Only the server's ID-token extension can supply WebAuthn proof for a code or device exchange,
++	// and the sign-in method: neither comes from any other claim source.
 +	const verifiedMethods = isWebAuthnProof(grantType, amr);
-+	const { amr: _ignoredAmr, ...safeParamClaims } = params.idTokenClaims ?? {};
++	const { amr: _ignoredAmr, [SIGN_IN_METHOD_CLAIM]: _ignoredMethod, ...safeParamClaims } = params.idTokenClaims ?? {};
  	const additionalIdTokenClaims = isIdToken && user ? {
 -		...await collectExtensionIdTokenClaims(opts, {
 -			ctx,
@@ -91,16 +99,19 @@ index a9603d7..f28cf4c 100644
  	} : void 0;
  	const customFields = opts.customTokenResponseFields ? await opts.customTokenResponseFields({
  		grantType,
-@@ -2073,7 +2089,7 @@ async function createUserTokens(ctx, opts, params) {
+@@ -2073,7 +2097,10 @@ async function createUserTokens(ctx, opts, params) {
  		exp: refreshTokenExp,
  		sid: sessionId
  	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims) : void 0]);
 -	const idToken = isIdToken ? await createIdToken(ctx, opts, user, client, effectiveScopes, nonce, sessionId, authTime, accessToken, additionalIdTokenClaims) : void 0;
-+	const idToken = isIdToken ? await createIdToken(ctx, opts, user, client, effectiveScopes, nonce, sessionId, authTime, accessToken, additionalIdTokenClaims, verifiedMethods) : void 0;
++	const idToken = isIdToken ? await createIdToken(ctx, opts, user, client, effectiveScopes, nonce, sessionId, authTime, accessToken, additionalIdTokenClaims, {
++		amr: verifiedMethods,
++		signInMethod
++	}) : void 0;
  	const responseBody = {
  		...customFields,
  		...params.tokenResponse ?? {},
-@@ -2347,7 +2363,8 @@ async function handleRefreshTokenGrant(ctx, opts) {
+@@ -2347,7 +2374,8 @@ async function handleRefreshTokenGrant(ctx, opts) {
  		error_description: "invalid refresh token",
  		error: "invalid_grant"
  	});

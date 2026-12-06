@@ -1040,11 +1040,14 @@
     stop(lead, '', line, note);
   }
   // The request behind a code the person just claimed, as the service names it: its reviewed
-  // client and resources. Only the account that claimed it is told who asks.
+  // client and resources. Only the account that claimed it is told who asks, and the page names
+  // that account, which another tab may have changed since this page loaded.
   function reviewDevice(code, found) {
-    if (!found || typeof found !== 'object' || typeof found.client_id !== 'string' || !found.client_id) {
+    if (!found || typeof found !== 'object' || typeof found.client_id !== 'string' || !found.client_id ||
+        !found.account || typeof found.account !== 'object') {
       throw problem('service');
     }
+    badge(found.account);
     deviceCode = code;
     const name = typeof found.client_name === 'string' ? found.client_name.trim() : '';
     product = name || found.client_id;

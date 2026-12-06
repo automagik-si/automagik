@@ -199,9 +199,11 @@ export function clientSeedSQL(cloudSecretHash: string, overrides: ClientSeedOver
        VALUES (${sqlString(`seed:${identifier}`)}, ${target}, ${sqlString(name)}, ${accessTokenTtl}, ${scopes}, 0)
        ON CONFLICT(identifier) DO UPDATE SET name = excluded.name, accessTokenTtl = excluded.accessTokenTtl,
          allowedScopes = excluded.allowedScopes, disabled = excluded.disabled;`,
+      // A link is the pair (clientId, resourceId): one made by hand under another row id is the same
+      // link, so any uniqueness conflict keeps the row there and the seed goes on to reconcile.
       ...clientIds.map(clientId => `INSERT INTO "oauthClientResource" (id, clientId, resourceId)
         VALUES (${sqlString(`seed:${clientId}:${identifier}`)}, ${sqlString(clientId)}, ${target})
-        ON CONFLICT(id) DO NOTHING;`),
+        ON CONFLICT DO NOTHING;`),
       // A managed resource is linked to its reviewed clients only: a re-seed removes any other link,
       // so a link added by hand or by an older seed never keeps a client on it.
       ...(exclusive ? [`DELETE FROM "oauthClientResource" WHERE resourceId = ${target}

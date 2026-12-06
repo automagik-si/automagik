@@ -44,7 +44,9 @@ export const DEVICE_ROUTES: ReadonlyMap<string, DeviceAction> = new Map([
 export const deviceRoute = (pathname: string) => /^\/api\/(?:auth|id)\/device(?:\/|$)/.test(pathname);
 
 /** The session the Worker read for the request, or null when it has none. Throws when unread. */
-export type DeviceSession = { session: { id: string; signInMethod?: string | null }; user: { id: string } };
+export type DeviceSession = {
+  session: { id: string; signInMethod?: string | null }; user: { id: string; name?: string | null };
+};
 
 const CLIENT_NAMES: ReadonlyMap<string, string> = new Map(clients.map(client => [client.clientId, client.name]));
 const RESOURCE_NAMES: ReadonlyMap<string, string> = new Map([...localDeviceResources, ...identityResources]
@@ -72,11 +74,14 @@ function resourceList(value: string | null): string[] {
   }
 }
 
-// The device page reviews a code's request: its reviewed client and resources, by name.
-function reviewedRequest(userCode: string, row: { clientId: string | null; scope: string | null; resources: string | null }) {
+// The device page reviews a code's request: its reviewed client and resources, by name, and the
+// account that claimed it (its display name only), which may not be the one the page loaded with.
+function reviewedRequest(userCode: string, row: { clientId: string | null; scope: string | null; resources: string | null },
+  user: DeviceSession['user']) {
   const resources = resourceList(row.resources);
   return {
     user_code: userCode,
+    account: { name: typeof user.name === 'string' ? user.name : null },
     client_id: row.clientId,
     ...(row.clientId && CLIENT_NAMES.has(row.clientId) ? { client_name: CLIENT_NAMES.get(row.clientId) } : {}),
     scope: row.scope,
@@ -87,33 +92,40 @@ function reviewedRequest(userCode: string, row: { clientId: string | null; scope
   };
 }
 
+/**
+ * The database's clock, read by the statement that compares with it, in the ISO 8601 UTC form
+ * (`2026-01-02T03:04:05.678Z`) Better Auth stores in `expiresAt`, so the two compare as text.
+ */
+export const DB_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
 // Each transition is one statement: the code is pending, unexpired and the account's (or, for a
 // claim, nobody's yet), and the session is still the live one it must be, at the moment of the
-// write. A write that changed no row is never reported as done.
+// write, by the database's clock then. A write that changed no row is never reported as done.
 const LIVE_PASSKEY_SESSION = `EXISTS (SELECT 1 FROM session WHERE id = ?4 AND userId = ?3
-  AND signInMethod = 'passkey' AND expiresAt > ?5)`;
-const LIVE_SESSION = 'EXISTS (SELECT 1 FROM session WHERE id = ?4 AND userId = ?3 AND expiresAt > ?5)';
+  AND signInMethod = 'passkey' AND expiresAt > ${DB_NOW})`;
+const LIVE_SESSION = `EXISTS (SELECT 1 FROM session WHERE id = ?4 AND userId = ?3 AND expiresAt > ${DB_NOW})`;
 const TRANSITIONS: Readonly<Record<DeviceAction, string>> = {
   claim: `UPDATE deviceCode SET userId = ?3
-    WHERE userCode IN (?1, ?2) AND (userId IS NULL OR userId = ?3) AND status = 'pending' AND expiresAt > ?5
+    WHERE userCode IN (?1, ?2) AND (userId IS NULL OR userId = ?3) AND status = 'pending' AND expiresAt > ${DB_NOW}
       AND ${LIVE_PASSKEY_SESSION}
     RETURNING clientId, scope, resources`,
   approve: `UPDATE deviceCode SET status = 'approved', approvingSessionId = ?4, signInMethod = 'passkey'
-    WHERE userCode IN (?1, ?2) AND userId = ?3 AND status = 'pending' AND expiresAt > ?5
+    WHERE userCode IN (?1, ?2) AND userId = ?3 AND status = 'pending' AND expiresAt > ${DB_NOW}
       AND ${LIVE_PASSKEY_SESSION}
     RETURNING id`,
   deny: `UPDATE deviceCode SET status = 'denied'
-    WHERE userCode IN (?1, ?2) AND userId = ?3 AND status = 'pending' AND expiresAt > ?5
+    WHERE userCode IN (?1, ?2) AND userId = ?3 AND status = 'pending' AND expiresAt > ${DB_NOW}
       AND ${LIVE_SESSION}
     RETURNING id`,
 };
 
 // Why a transition changed nothing, read after it: nothing here changes the code.
-async function unchanged(db: D1Database, action: DeviceAction, codes: [string, string], userId: string, now: string) {
-  const row = await db.prepare('SELECT userId, status, expiresAt FROM deviceCode WHERE userCode IN (?1, ?2) LIMIT 1')
-    .bind(codes[0], codes[1]).first<{ userId: string | null; status: string; expiresAt: string }>();
+async function unchanged(db: D1Database, action: DeviceAction, codes: [string, string], userId: string) {
+  const row = await db.prepare(`SELECT userId, status, expiresAt <= ${DB_NOW} AS expired
+    FROM deviceCode WHERE userCode IN (?1, ?2) LIMIT 1`)
+    .bind(codes[0], codes[1]).first<{ userId: string | null; status: string; expired: number }>();
   if (!row) return refuse(400, 'invalid_grant', 'Invalid user code');
-  if (row.expiresAt <= now) return refuse(400, 'expired_token', 'The code has expired');
+  if (row.expired) return refuse(400, 'expired_token', 'The code has expired');
   if (row.status !== 'pending') return refuse(409, 'invalid_grant', 'The code was already answered');
   if (row.userId !== null && row.userId !== userId) {
     return refuse(409, 'access_denied', 'The code belongs to another account');
@@ -130,7 +142,7 @@ async function unchanged(db: D1Database, action: DeviceAction, codes: [string, s
  * request's session from the database; it throws when the read fails, and the code stays as it was.
  */
 export async function deviceDecision(request: Request, db: D1Database, origin: string, action: DeviceAction,
-  session: () => Promise<DeviceSession | null>, now = Date.now()): Promise<Response> {
+  session: () => Promise<DeviceSession | null>): Promise<Response> {
   if (request.method !== 'POST') return answer(405, { error: 'invalid_request' }, { allow: 'POST' });
   // A browser names the page that sent a POST. Only the service's own pages may answer a code.
   const site = request.headers.get('sec-fetch-site');
@@ -159,12 +171,13 @@ export async function deviceDecision(request: Request, db: D1Database, origin: s
   if (action !== 'deny' && current.session.signInMethod !== 'passkey') {
     return refuse(403, 'access_denied', 'Sign in with a passkey to approve a device');
   }
-  const at = new Date(now).toISOString();
+  // Expiry is judged by the write itself, not by when the request arrived: a code or a session that
+  // expires while the request waits is expired.
   const { results, meta } = await db.prepare(TRANSITIONS[action])
-    .bind(codes[0], codes[1], current.user.id, current.session.id, at)
+    .bind(codes[0], codes[1], current.user.id, current.session.id)
     .all<{ clientId: string | null; scope: string | null; resources: string | null }>();
-  if (meta.changes !== 1 || results.length !== 1) return unchanged(db, action, codes, current.user.id, at);
-  return answer(200, action === 'claim' ? reviewedRequest(typed as string, results[0]) : { success: true });
+  if (meta.changes !== 1 || results.length !== 1) return unchanged(db, action, codes, current.user.id);
+  return answer(200, action === 'claim' ? reviewedRequest(typed as string, results[0], current.user) : { success: true });
 }
 
 export function deviceAuthorizationRules(db: D1Database): BetterAuthPlugin {
