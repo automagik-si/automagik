@@ -194,20 +194,26 @@ export function clientSeedSQL(cloudSecretHash: string, overrides: ClientSeedOver
     clientIds: readonly string[], exclusive = false) => {
     const target = sqlString(identifier);
     const scopes = sqlString(JSON.stringify(allowedScopes));
+    // A managed resource is linked to its reviewed clients only: a re-seed removes any other link,
+    // so a link added by hand or by an older seed never keeps a client on it. It runs before the
+    // links are written, so a stray row holding a reviewed link's seed id frees that id first.
+    const clearStray = exclusive ? [`DELETE FROM "oauthClientResource" WHERE resourceId = ${target}
+        AND clientId NOT IN (${clientIds.map(sqlString).join(', ')});`] : [];
+    // A link is the pair (clientId, resourceId): one already there under any row id is kept as it is.
+    // A missing pair is always written, under a fresh row id when another row holds its seed id.
+    const link = (clientId: string) => {
+      const id = sqlString(`seed:${clientId}:${identifier}`);
+      return `INSERT INTO "oauthClientResource" (id, clientId, resourceId)
+        VALUES (CASE WHEN EXISTS (SELECT 1 FROM "oauthClientResource" WHERE id = ${id})
+          THEN ${id} || ':' || lower(hex(randomblob(8))) ELSE ${id} END, ${sqlString(clientId)}, ${target})
+        ON CONFLICT(clientId, resourceId) DO NOTHING;`;
+    };
     return [
       `INSERT INTO "oauthResource" (id, identifier, name, accessTokenTtl, allowedScopes, disabled)
        VALUES (${sqlString(`seed:${identifier}`)}, ${target}, ${sqlString(name)}, ${accessTokenTtl}, ${scopes}, 0)
        ON CONFLICT(identifier) DO UPDATE SET name = excluded.name, accessTokenTtl = excluded.accessTokenTtl,
          allowedScopes = excluded.allowedScopes, disabled = excluded.disabled;`,
-      // A link is the pair (clientId, resourceId): one made by hand under another row id is the same
-      // link, so any uniqueness conflict keeps the row there and the seed goes on to reconcile.
-      ...clientIds.map(clientId => `INSERT INTO "oauthClientResource" (id, clientId, resourceId)
-        VALUES (${sqlString(`seed:${clientId}:${identifier}`)}, ${sqlString(clientId)}, ${target})
-        ON CONFLICT DO NOTHING;`),
-      // A managed resource is linked to its reviewed clients only: a re-seed removes any other link,
-      // so a link added by hand or by an older seed never keeps a client on it.
-      ...(exclusive ? [`DELETE FROM "oauthClientResource" WHERE resourceId = ${target}
-        AND clientId NOT IN (${clientIds.map(sqlString).join(', ')});`] : []),
+      ...clearStray, ...clientIds.map(link),
     ];
   };
   const resources = [

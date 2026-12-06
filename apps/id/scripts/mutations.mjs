@@ -4,6 +4,9 @@ import { spawnSync } from 'node:child_process';
 // node_modules files may be hard links into the package manager's cache: replace, never rewrite.
 const PLUGIN = 'node_modules/@better-auth/oauth-provider/dist/authorize-PV1rSogq.mjs';
 const DEVICE_GRANT = 'node_modules/@better-auth/oauth-provider/dist/index.mjs';
+// The seed's guard that writes a missing link under a fresh row id when another row holds its seed id.
+const SEED_ID_GUARD = 'VALUES (CASE WHEN EXISTS (SELECT 1 FROM "oauthClientResource" WHERE id = ${id})\n' +
+  "          THEN ${id} || ':' || lower(hex(randomblob(8))) ELSE ${id} END, ${sqlString(clientId)}";
 async function replaceFile(file, text) {
   const temporary = `${file}.mutation-tmp`;
   await writeFile(temporary, text);
@@ -454,7 +457,22 @@ const mutations = [
   {
     name: 'reconcile gateway links by row id only',
     test: 're-seeding keeps an Alex gateway link made under another row id',
-    edits: [['scripts/client-seed.ts', '        ON CONFLICT DO NOTHING;`),', '        ON CONFLICT(id) DO NOTHING;`),']],
+    edits: [['scripts/client-seed.ts', '        ON CONFLICT(clientId, resourceId) DO NOTHING;`;',
+      '        ON CONFLICT(id) DO NOTHING;`;']],
+  },
+  {
+    name: 'link a missing pair only under its seed row id',
+    test: 're-seeding links Alex CLI to the gateway when a Brain link holds its seed row id',
+    edits: [['scripts/client-seed.ts', SEED_ID_GUARD, 'VALUES (${id}, ${sqlString(clientId)}']],
+  },
+  {
+    name: 'link gateway clients by any row id before clearing stray links',
+    test: 're-seeding relinks Alex CLI to the gateway when a stray link holds its seed row id',
+    edits: [
+      ['scripts/client-seed.ts', SEED_ID_GUARD, 'VALUES (${id}, ${sqlString(clientId)}'],
+      ['scripts/client-seed.ts', 'ON CONFLICT(clientId, resourceId) DO NOTHING;`;', 'ON CONFLICT DO NOTHING;`;'],
+      ['scripts/client-seed.ts', '...clearStray, ...clientIds.map(link),', '...clientIds.map(link), ...clearStray,'],
+    ],
   },
   {
     name: 'keep an approved device code when its approving session ends',

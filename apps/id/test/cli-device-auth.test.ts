@@ -644,6 +644,59 @@ test('re-seeding keeps an Alex gateway link made under another row id, and still
   await expectLlmAccess(tokens.access_token, true);
 });
 
+const brainRows = async () => (await (await id.db()).prepare(`SELECT id, clientId, resourceId FROM oauthClientResource
+  WHERE resourceId <> ? ORDER BY id`).bind(llm).all()).results;
+const alexSeedLink = `seed:alex-cli:${llm}`;
+
+test('re-seeding relinks Alex CLI to the gateway when a stray link holds its seed row id', async () => {
+  const db = await id.db();
+  // The gateway row handed to the desktop app with its row id kept: the seed's own id now names a stray link.
+  const reassigned = await db.prepare('UPDATE oauthClientResource SET clientId = ? WHERE id = ?')
+    .bind('automagik-desktop', alexSeedLink).run();
+  expect(reassigned.meta.changes).toBe(1);
+  const brainBefore = await brainRows();
+  const seed = clientSeedSQL(digest('re-seed')).split(';').filter(sql => sql.trim());
+  const failure = await db.batch(seed.map(sql => db.prepare(sql))).then(() => null, (error: unknown) => String(error));
+  expect(failure).toBeNull();
+  expect((await db.prepare('SELECT id, clientId FROM oauthClientResource WHERE resourceId = ?').bind(llm).all()).results)
+    .toEqual([{ id: alexSeedLink, clientId: 'alex-cli' }]);
+  expect(await brainRows()).toEqual(brainBefore);
+  // Seeding again changes nothing.
+  const allLinks = async () => (await db.prepare('SELECT * FROM oauthClientResource ORDER BY id').all()).results;
+  const settled = await allLinks();
+  await db.batch(seed.map(sql => db.prepare(sql)));
+  expect(await allLinks()).toEqual(settled);
+  await id.signup();
+  const tokens = await jsonOK<Tokens>(await id.exchange(await id.code({ ...alex, scope: identity, resource: llm }),
+    { ...alex, resource: llm }));
+  await expectLlmAccess(tokens.access_token, true);
+  const refused = await id.redirect(await id.authorize({ ...desktop, scope: 'openid profile', resource: llm }));
+  expect(refused.searchParams.get('error')).toBe('invalid_target');
+});
+
+test('re-seeding links Alex CLI to the gateway when a Brain link holds its seed row id', async () => {
+  const db = await id.db();
+  // A Brain link renamed to the gateway link's seed id: the seed writes Alex's link under a fresh id
+  // and leaves the Brain link exactly as it is.
+  const brainLink = `seed:brain-cli:${localDeviceResources[0].identifier}`;
+  await db.prepare('DELETE FROM oauthClientResource WHERE id = ?').bind(alexSeedLink).run();
+  await db.prepare('UPDATE oauthClientResource SET id = ? WHERE id = ?').bind(alexSeedLink, brainLink).run();
+  const brainBefore = await brainRows();
+  expect(brainBefore).toContainEqual({ id: alexSeedLink, clientId: 'brain-cli', resourceId: localDeviceResources[0].identifier });
+  const seed = clientSeedSQL(digest('re-seed')).split(';').filter(sql => sql.trim());
+  const failure = await db.batch(seed.map(sql => db.prepare(sql))).then(() => null, (error: unknown) => String(error));
+  expect(failure).toBeNull();
+  const gateway = (await db.prepare('SELECT id, clientId FROM oauthClientResource WHERE resourceId = ?').bind(llm)
+    .all<{ id: string; clientId: string }>()).results;
+  expect(gateway.map(link => link.clientId)).toEqual(['alex-cli']);
+  expect(gateway[0].id).toMatch(new RegExp(`^${alexSeedLink.replace(/[.:/]/g, '\\$&')}:[0-9a-f]{16}$`));
+  expect(await brainRows()).toEqual(brainBefore);
+  await id.signup();
+  const tokens = await jsonOK<Tokens>(await id.exchange(await id.code({ ...alex, scope: identity, resource: llm }),
+    { ...alex, resource: llm }));
+  await expectLlmAccess(tokens.access_token, true);
+});
+
 test('denied codes answer access_denied, expired ones expired_token, and another account cannot answer a claimed code', async () => {
   const db = await id.db();
   const denied = await jsonOK<DeviceCodes>(await deviceCode());
