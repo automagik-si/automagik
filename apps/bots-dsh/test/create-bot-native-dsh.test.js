@@ -8,6 +8,7 @@ import { coverLegacyOmni, LEGACY_OMNI_DENIALS } from '../src/host/positions.js'
 import { FILE_TOOLS, filesMirrorState } from '../src/shared/computer-settings.js'
 import { DENY_MAX } from '../src/shared/positions.js'
 import { fakeContext } from './fake-ctx.js'
+import { until } from './until.js'
 
 // create_bot can make a native DSH Bot (kind "dsh") on a named agent preset. The Main Bot's
 // own denials (the mandatory Omni-operator strip: no shell tools, Files off) and any tool only
@@ -79,11 +80,18 @@ function start(t, { chief = { id: 'chief', sessionId: 'chief', name: 'Omni', rol
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   })
+  // The Main Bot's turn: by default the person typed the message that started it.
+  const turn = { messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Make a plugin creator.' }] }] }
   const createBot = args => ctx.registeredTools.get('create_bot').execute(
     { role: 'Make', instructions: 'Build plugins.', ...args },
-    { agent: { id: 'chief', session: { id: 'chief' } }, name: 'create_bot', callId: 'call-1' })
+    { agent: { id: 'chief', session: { id: 'chief', deriveMessages: () => turn.messages } }, name: 'create_bot', callId: 'call-1' })
   const named = name => Object.values(rt.state.bots).find(bot => bot.name === name)
-  return { rt, ctx, created, archived, asked, createBot, named, surfaceOf: id => new Set(SURFACES[presetOf.get(id)] ?? []) }
+  // The person-only card create_bot raises, once it is open.
+  const card = async () => {
+    await until(() => rt.approvalsView().some(entry => entry.personOnly === true))
+    return rt.approvalsView().find(entry => entry.personOnly === true)
+  }
+  return { rt, ctx, created, archived, asked, turn, card, createBot, named, surfaceOf: id => new Set(SURFACES[presetOf.get(id)] ?? []) }
 }
 
 // What a Bot can reach through DSH: its preset's surface less what it is denied.
@@ -191,44 +199,95 @@ test('a preset this DSH does not serve is refused with the ones it does', async 
   assert.equal(created.length, before)
 })
 
-test('request_tools true asks the person on a card; allowed, the Bot gets exactly those tools', async (t) => {
-  const { rt, asked, createBot, named } = start(t, { chief: operator({ shell: false }) })
+test('request_tools true shows a person-only card; one click allows exactly the listed tools', async (t) => {
+  // Full access: DSH's approval policy is "never", and still only the person decides.
+  const { rt, asked, card, createBot, named } = start(t, { chief: operator({ shell: false }), policy: 'never' })
   await rt.load()
-  const answer = await createBot({ name: 'Maker', kind: 'dsh', preset: 'cordis', request_tools: true, deny_tools: ['web_search'] })
-  assert.match(answer, /^Created Maker\./, answer)
-  assert.equal(asked.length, 1)
-  const [card] = asked
-  assert.equal(card.toolName, 'create_bot')
-  assert.equal(card.callId, 'call-1')
-  assert.equal(card.agent.session.id, 'chief')
-  for (const name of ['bash', 'read', 'write', 'plugin_manager', 'a shell']) assert.ok(card.reason.includes(name), `${name} in ${card.reason}`)
-  assert.equal(card.reason.includes('web_search'), false)
-  assert.match(card.reason, /^Let Omni create Maker on the cordis preset with tools Omni does not have: /)
-  assert.ok(rt.isFolderAsk(card), 'a group member never answers it for the person')
+  const pending = createBot({ name: 'Maker', kind: 'dsh', preset: 'cordis', request_tools: true, deny_tools: ['web_search'], brief: 'Build "plugins"\nnow' })
+  const open = await card()
+  assert.equal(open.tool, 'create_bot')
+  assert.equal(open.callId, 'call-1')
+  assert.equal(open.botId, 'chief')
+  assert.equal(open.sessionId, 'chief')
+  assert.ok(open.expiresAt > Date.now())
+  assert.match(open.reason, /^Omni asks to create Maker\. This Bot will have tools Omni does not have: /)
+  for (const name of ['bash', 'read', 'write', 'plugin_manager', 'a shell']) assert.ok(open.reason.includes(name), `${name} in ${open.reason}`)
+  assert.equal(open.reason.includes('web_search'), false)
+  assert.match(open.reason, /Preset: cordis\. Working folder: the team workspace\. Reason given: "Build 'plugins' now"$/)
+  assert.ok(rt.isFolderApproval(open.id), 'a group member never answers it for the person')
+  // Neither DSH's approval service nor a non-click client answers it.
+  assert.deepEqual(asked, [])
+  for (const client of ['im', 'system', 'dsh', 'sdk', 'relay']) assert.throws(() => rt.answerApproval(open.id, 'allow', client), /Automagik window or Pocket/)
+  rt.answerApproval(open.id, 'allow', 'desktop')
+  assert.match(await pending, /^Created Maker\./)
+  // Once: the card is gone, a second click is stale.
+  assert.throws(() => rt.answerApproval(open.id, 'allow', 'desktop'), /no longer open/)
   const bot = named('Maker')
   assert.equal(bot.kind, 'dsh')
   assert.equal(bot.profile, 'cordis')
   assert.equal(bot.shell, true)
-  // Only the creator's explicit choice stays denied.
   assert.deepEqual(bot.denyTools, ['web_search'])
   assert.equal(bot.filesMirror, undefined)
 })
 
-test('request_tools true: refused, unasked or unanswerable cards create nothing', async (t) => {
-  for (const [options, pattern] of [
-    [{ outcome: 'rejected' }, /^Could not create the Bot: The person did not give Maker those tools, so nothing was created\./],
-    [{ outcome: 'rejected', policy: 'never' }, /nobody was asked: approval prompts are off in this conversation/],
-    [{ outcome: 'cancelled' }, /^Could not create the Bot: The approval was cancelled, so nothing was created\.$/],
-    [{ outcome: 'unavailable' }, /no one could answer, so nothing was created\.$/],
-    [{ approvalService: false }, /there is no way to ask for it here, so nothing was created/],
+test('a tainted turn never shows the card: a specific refusal and nothing made', async (t) => {
+  const BOT_TURN = [{ role: 'user', source: { kind: 'bot', role: 'request', fromId: 'other' }, content: [] }]
+  const CHANNEL_TURN = [{ role: 'user', source: { kind: 'user', via: 'whatsapp' }, content: [] }]
+  const SCHEDULE_TURN = [{ role: 'user', source: { kind: 'schedule', scheduleId: 's1' }, content: [] }]
+  for (const [label, prepare] of [
+    ['memory taint (outside message)', ({ rt }) => rt.markTainted('chief', 'outside:whatsapp')],
+    ['turn started by another Bot', ({ turn }) => { turn.messages = BOT_TURN }],
+    ['turn started from a channel', ({ turn }) => { turn.messages = CHANNEL_TURN }],
+    ['turn started by a schedule', ({ turn }) => { turn.messages = SCHEDULE_TURN }],
+    ['no readable turn', ({ turn }) => { turn.messages = undefined }],
   ]) {
-    const { rt, createBot, named, archived, created } = start(t, { chief: operator(), ...options })
-    await rt.load()
-    const answer = await createBot({ name: 'Maker', kind: 'dsh', preset: 'cordis', request_tools: true })
-    assert.match(answer, pattern, JSON.stringify(options))
-    assert.equal(named('Maker'), undefined)
-    assert.deepEqual(archived, created.map((_, index) => `new${index + 1}`))
+    const team = start(t, { chief: operator() })
+    await team.rt.load()
+    prepare(team)
+    const before = team.created.length
+    const answer = await team.createBot({ name: 'Maker', kind: 'dsh', preset: 'cordis', request_tools: true })
+    assert.match(answer, /^Could not create the Bot: This turn has outside or untrusted input .* no card was shown\. Nothing was created\./, label)
+    assert.deepEqual(team.rt.approvalsView(), [], label)
+    assert.deepEqual(team.asked, [], label)
+    assert.equal(team.created.length, before, label)
+    assert.equal(team.named('Maker'), undefined, label)
   }
+})
+
+test('a rejected, expired or cancelled card creates no Bot', async (t) => {
+  for (const [label, decide, pattern] of [
+    ['rejected', (rt, open) => rt.answerApproval(open.id, 'reject', 'web'), /^Could not create the Bot: The person did not give Maker those tools, so nothing was created\./],
+    ['expired', undefined, /^Could not create the Bot: Nobody answered the card in time, so Maker was not created\./],
+    ['withdrawn', (rt, open) => rt.cancelApprovals?.('chief'), /^Could not create the Bot: The approval was cancelled, so nothing was created\.$/],
+  ]) {
+    const { rt, card, createBot, named, archived, created } = start(t, { chief: operator() })
+    await rt.load()
+    if (label === 'expired') {
+      const ask = rt.askPersonOnly
+      rt.askPersonOnly = options => ask({ ...options, ttlMs: 30 })
+    }
+    const pending = createBot({ name: 'Maker', kind: 'dsh', preset: 'cordis', request_tools: true })
+    const open = await card()
+    // A grant claim or any other path closes it only unallowed.
+    assert.equal(open.answerable, true)
+    decide?.(rt, open)
+    assert.match(await pending, pattern, label)
+    assert.equal(named('Maker'), undefined, label)
+    assert.deepEqual(rt.approvalsView(), [], label)
+    assert.deepEqual(archived, created.map((_, index) => `new${index + 1}`), label)
+  }
+})
+
+test('the card\'s view hands out no way to answer it; Pocket\'s reject closes it', async (t) => {
+  const { rt, card, createBot, named } = start(t, { chief: operator() })
+  await rt.load()
+  const pending = createBot({ name: 'Maker', kind: 'dsh', preset: 'cordis', request_tools: true })
+  const open = await card()
+  const ask = rt.approvalsView().find(entry => entry.id === open.id)
+  assert.equal(ask.answer, undefined, 'the view hands out no answer function')
+  rt.answerApproval(open.id, 'reject', 'pocket')
+  await pending
+  assert.equal(named('Maker'), undefined)
 })
 
 test('an ordinary create_bot is unchanged: the creator\'s denials carry over as before', async (t) => {

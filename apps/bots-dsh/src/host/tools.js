@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { createEditInput } from './image-input.js'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readAvatar } from './avatar.js'
-import { COLORS, EXTRA_COLORS, LONG_HEAD, MESSAGE_INLINE_MAX, ROOM_MODES, SOURCE_KIND } from './constants.js'
+import { COLORS, EXTRA_COLORS, LONG_HEAD, MESSAGE_INLINE_MAX, REPLY_KIND, ROOM_MODES, SOURCE_KIND } from './constants.js'
 import { within, workingDirectoryCd } from './folders.js'
 import { absoluteLinks } from './links.js'
 import { NAME_MAX } from './requests.js'
@@ -20,7 +20,6 @@ import { ROLE_MAX } from '../shared/bot-profile.js'
 import { isGuardGroupRefusal, refusal } from './refusal.js'
 import { registerTrustedTool } from './tool-registrations.js'
 import { deniesAcpTool } from '../shared/own-tools.js'
-import { approvalPolicyOf } from './approval-policy.js'
 import { REVIEW_AFTER_CHECKS, verdictFirstLine } from '../shared/solver-method.js'
 import { approvalPolicyOf } from './approval-policy.js'
 
@@ -560,41 +559,46 @@ export function install(rt) {
   }
 
   // The person's approval card for a native DSH Bot that would get tools its creator does not
-  // have (roster.js buildBot). The same approval service as a folder outside the workspace;
-  // a group member never answers it for the person. Throws unless the person allows it.
-  async function approveNativeTools(exec, { name, creator, preset, tools, shell }) {
-    const approval = rt.ctx.get?.('approval')
-    const agent = exec.agent
-    if (approval === undefined || agent?.session === undefined) {
+  // have (roster.js buildBot). The Main Bot reads untrusted messages, so the card is never
+  // raised from a tainted turn: the memory rule's own signal (memory-seam.js writeContext:
+  // isSessionTainted or isOutsideTurn), or a turn the person did not start (a Bot, a channel,
+  // a schedule). It is a person-only ask (approvals.js askPersonOnly): one click, once, for
+  // this Bot; it expires unanswered and no approval policy answers it.
+  const PERSON_TURN = new Set(['user', REPLY_KIND])
+  const TURN_OPENERS = new Set(['user', REPLY_KIND, 'schedule', SOURCE_KIND, 'subagent-settled'])
+  function taintedTurn(exec) {
+    const sessionId = exec.agent?.session?.id ?? exec.agent?.id
+    if (typeof sessionId !== 'string' || sessionId === '') return true
+    if (rt.isSessionTainted?.(sessionId) === true || rt.isOutsideTurn?.(sessionId) === true) return true
+    let messages
+    try { messages = exec.agent?.session?.deriveMessages?.() } catch { return true }
+    if (!Array.isArray(messages)) return true
+    const opener = messages.findLast(message => message?.role === 'user'
+      && (TURN_OPENERS.has(message.source?.kind) || rt.isExternalSource?.(message.source) === true))
+    const source = opener?.source
+    return source === undefined || !PERSON_TURN.has(source.kind) || source.tainted === true
+      || rt.isExternalSource?.(source) === true
+  }
+  const TAINTED_TOOLS_TEXT = 'This turn has outside or untrusted input (a channel message, another Bot, or a tool that read outside the team), so it cannot ask the person to give a new Bot tools you do not have, and no card was shown. Nothing was created. Ask the person to request it themselves in a fresh message, or call create_bot with request_tools: false.'
+  const quoted = text => {
+    const clean = String(text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/"/g, "'").replace(/\s+/g, ' ').trim()
+    return clean === '' ? 'none given' : `"${clean.length > 160 ? `${clean.slice(0, 159)}…` : clean}"`
+  }
+  async function approveNativeTools(exec, { name, creator, preset, tools, shell, folder, brief }) {
+    if (taintedTurn(exec)) throw refusal(TAINTED_TOOLS_TEXT)
+    const sessionId = exec.agent?.session?.id ?? exec.agent?.id
+    const botId = rt.selfOf(exec.agent?.id)
+    if (typeof rt.askPersonOnly !== 'function' || botId === undefined) {
       throw refusal(`Giving ${name} tools ${creator} does not have needs the person's approval, and there is no way to ask for it here, so nothing was created. The person can create it themselves.`)
     }
     const listed = [...tools, ...(shell ? ['a shell'] : [])].join(', ')
-    const policy = approvalPolicyOf(approval, agent.session)
-    const request = {
-      agent,
-      toolName: exec.name ?? 'create_bot',
-      ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
-      reason: `Let ${creator} create ${name} on the ${preset} preset with tools ${creator} does not have: ${listed}?`,
-      displayReason: {
-        en: `Let ${creator} create ${name} on the ${preset} preset with tools ${creator} does not have: ${listed}?`,
-        zh: `允许${creator}在 ${preset} 预设上创建 ${name}，并给它${creator}没有的工具：${listed}？`,
-      },
-      ...(exec.signal ? { signal: exec.signal } : {}),
-    }
-    rt.personAsk?.(request)
-    let outcome
-    try {
-      outcome = await approval.request(request)
-    } catch {
-      throw refusal('The approval service was unavailable, so nothing was created.')
-    }
+    const reason = `${creator} asks to create ${name}. This Bot will have tools ${creator} does not have: ${listed}. `
+      + `Preset: ${preset}. Working folder: ${folder ?? 'the team workspace'}. Reason given: ${quoted(brief)}`
+    const outcome = await rt.askPersonOnly({ sessionId, botId, tool: exec.name ?? 'create_bot', callId: exec.callId, reason, signal: exec.signal })
     if (outcome === 'allowed-once') return
-    if (outcome === 'rejected' && policy === 'never') {
-      throw refusal(`Giving ${name} tools ${creator} does not have needs the person's approval, and nobody was asked: approval prompts are off in this conversation (a subagent, or Full access), so nothing was created. Call create_bot with request_tools: false to create it without them, or the person can create it themselves.`)
-    }
     throw refusal(outcome === 'rejected' ? `The person did not give ${name} those tools, so nothing was created. Do not ask again unless the person asks; request_tools: false creates it without them.`
-      : outcome === 'cancelled' ? 'The approval was cancelled, so nothing was created.'
-        : `Giving ${name} those tools needs the person's approval, and no one could answer, so nothing was created.`)
+      : outcome === 'expired' ? `Nobody answered the card in time, so ${name} was not created. Do not ask again unless the person asks.`
+        : 'The approval was cancelled, so nothing was created.')
   }
 
   const createBotTool = defineTool({
@@ -622,6 +626,8 @@ export function install(rt) {
       if (Object.hasOwn(args, 'solverAuto')) throw refusal('Only the person can turn Auto on or off for a Solver.')
       const native = nativeCreateArgs(args)
       if (typeof native === 'string') return `Could not create the Bot: ${native}`
+      // No card from a tainted turn: refused before anything is made.
+      if (native?.requestTools === true && taintedTurn(exec)) return `Could not create the Bot: ${TAINTED_TOOLS_TEXT}`
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
       if (!rt.isChief(self)) return 'Only the chief of staff can create Bots. Ask the chief of staff instead.'
@@ -670,7 +676,7 @@ export function install(rt) {
           ...(native === undefined ? {} : {
             dshPreset: native.preset,
             ...(native.requestTools === undefined ? {} : { requestTools: native.requestTools }),
-            approveTools: request => approveNativeTools(exec, request),
+            approveTools: request => approveNativeTools(exec, { ...request, brief: args.brief }),
             ...(readScopeSource === undefined ? {} : { creatorSessionId: readScopeSource }),
           }),
         }, { readScopeSource })

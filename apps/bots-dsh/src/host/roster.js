@@ -697,7 +697,7 @@ export function install(rt) {
             if (requestTools === undefined) throw undecided([...withheld, ...fenceNames])
             if (asking) {
               if (typeof approveTools !== 'function') throw refusal(`Giving ${cleanName} tools its creator does not have needs the person's approval, and there is no way to ask for it here, so nothing was created.`)
-              await approveTools({ name: cleanName, creator: creator.name, preset: dshPreset, tools: withheld, shell: fenceCarried })
+              await approveTools({ name: cleanName, creator: creator.name, preset: dshPreset, tools: withheld, shell: fenceCarried, ...(dir === undefined ? {} : { folder: dir }) })
               assertCaller(createdBy)
             } else if (gained.length > 0) {
               denied = cleanDenyTools([...new Set([...(denied ?? []), ...gained])])
