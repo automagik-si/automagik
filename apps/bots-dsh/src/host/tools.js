@@ -581,7 +581,8 @@ export function install(rt) {
   }
   const TAINTED_TOOLS_TEXT = 'This turn has outside or untrusted input (a channel message, another Bot, or a tool that read outside the team), so it cannot ask the person to give a new Bot tools you do not have, and no card was shown. Nothing was created. Ask the person to request it themselves in a fresh message, or call create_bot with request_tools: false.'
   const quoted = text => {
-    const clean = String(text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/"/g, "'").replace(/\s+/g, ' ').trim()
+    const printable = [...String(text ?? '')].map(char => (char.codePointAt(0) < 32 || char.codePointAt(0) === 127 ? ' ' : char)).join('')
+    const clean = printable.replace(/"/g, "'").replace(/\s+/g, ' ').trim()
     return clean === '' ? 'none given' : `"${clean.length > 160 ? `${clean.slice(0, 159)}…` : clean}"`
   }
   async function approveNativeTools(exec, { name, creator, preset, tools, shell, folder, brief }) {
