@@ -1,0 +1,649 @@
+{
+  "schema_version": "1.1",
+  "updated_at": "2026-12-05",
+  "model": "Qwen/Qwen4-35B-A3B",
+  "catalog_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/main/recipes.json",
+  "methodology_note": "All throughput, TTFT, and GPU power values are directly measured receipts (200 ms nvidia-smi telemetry, temperature=1.0, reasoning_effort=high on coding workloads; Open Tokens = tokens produced by open-weight models during inference, never a tradable crypto token). Entries without a completed Realism-Bench v2.0 run set bench=null rather than fabricating scores.",
+  "defaults": {
+    "kwh_rate_usd": 0.15,
+    "power_overhead": 1.1,
+    "horizon_months": 24,
+    "residual_pct": 0.30,
+    "rent_idle_factor": 1.3,
+    "rent_storage_usd_month": 5,
+    "local_cache_miss_rate": 0.05,
+    "min_stream_tps": 30
+  },
+  "gpus": {
+    "rtx-4060-ti-16gb-x2": {
+      "name": "2× NVIDIA GeForce RTX 4060 Ti 16GB",
+      "arch": "Ada SM89",
+      "vram_gib_total": 32,
+      "tdp_watts_total": 330,
+      "config_price_usd": 900,
+      "host_rig_price_usd": 900,
+      "rent_usd_per_hr": 0.18,
+      "rent_kind": "on_demand",
+      "rent_sku_match": "approx",
+      "price_as_of": "2026-12-05",
+      "price_source": "Vast.ai verified 1× RTX 4060 Ti 16GB ($0.073–$0.104/h) × 2 approx; retail/used GPU street $450 each"
+    },
+    "rtx-5070-ti-16gb-x2": {
+      "name": "2× NVIDIA GeForce RTX 5070 Ti 16GB",
+      "arch": "Blackwell SM120",
+      "vram_gib_total": 32,
+      "tdp_watts_total": 560,
+      "config_price_usd": 1550,
+      "host_rig_price_usd": 1000,
+      "rent_usd_per_hr": 0.363,
+      "rent_floor_usd_per_hr": 0.32,
+      "rent_kind": "on_demand",
+      "rent_sku_match": "exact",
+      "price_as_of": "2026-12-05",
+      "price_source": "Vast.ai verified 2× RTX 5070 Ti 16GB measured host ($0.363/h GPU base; live market floor $0.320/h); street $775 each"
+    },
+    "rtx-5090-32gb": {
+      "name": "1× NVIDIA GeForce RTX 5090 32GB",
+      "arch": "Blackwell SM120",
+      "vram_gib_total": 32,
+      "tdp_watts_total": 575,
+      "config_price_usd": 2200,
+      "host_rig_price_usd": 1100,
+      "rent_usd_per_hr": 0.567,
+      "rent_floor_usd_per_hr": 0.467,
+      "rent_kind": "on_demand",
+      "rent_sku_match": "exact",
+      "price_as_of": "2026-12-05",
+      "price_source": "Vast.ai verified 1× RTX 5090 32GB measured host ($0.567/h GPU base; live market floor $0.467/h); street $2,200"
+    },
+    "rtx-4090-48gb": {
+      "name": "1× NVIDIA GeForce RTX 4090 48GB (Modded VRAM)",
+      "arch": "Ada SM89",
+      "vram_gib_total": 48,
+      "tdp_watts_total": 300,
+      "config_price_usd": 2800,
+      "host_rig_price_usd": 1000,
+      "rent_usd_per_hr": 0.481,
+      "rent_floor_usd_per_hr": 0.401,
+      "rent_kind": "on_demand",
+      "rent_sku_match": "exact",
+      "price_as_of": "2026-12-05",
+      "price_source": "Vast.ai verified 1× RTX 4090 48GB measured host ($0.481/h GPU base; live market floor $0.401/h); aftermarket 48GB mod street ~$2,800"
+    },
+    "rtx-pro-5000-48gb": {
+      "name": "1× NVIDIA RTX PRO 5000 Blackwell 48GB",
+      "arch": "Blackwell SM120",
+      "vram_gib_total": 48,
+      "tdp_watts_total": 300,
+      "config_price_usd": 4500,
+      "host_rig_price_usd": 1200,
+      "rent_usd_per_hr": 0.609,
+      "rent_floor_usd_per_hr": 0.607,
+      "rent_kind": "on_demand",
+      "rent_sku_match": "exact",
+      "price_as_of": "2026-12-05",
+      "price_source": "Vast.ai verified 1× RTX PRO 5000 48GB measured host ($0.609/h GPU base; live market floor $0.607/h); workstation street ~$4,500"
+    },
+    "rtx-pro-6000-maxq-96gb": {
+      "name": "1× NVIDIA RTX PRO 6000 Blackwell Max-Q 96GB",
+      "arch": "Blackwell SM120",
+      "vram_gib_total": 96,
+      "tdp_watts_total": 280,
+      "config_price_usd": 8500,
+      "host_rig_price_usd": 1400,
+      "rent_usd_per_hr": 1.221,
+      "rent_floor_usd_per_hr": 1.0,
+      "rent_floor_alt_provider_usd_per_hr": 0.89,
+      "rent_kind": "on_demand",
+      "rent_sku_match": "exact",
+      "price_as_of": "2026-12-05",
+      "price_source": "Vast.ai verified 1× RTX PRO 6000 Max-Q 96GB measured host ($1.221/h GPU base; live Vast floor $1.000/h; RunPod Community $0.89/h); workstation street ~$8,500"
+    },
+    "cmp-170hx-64gb": {
+      "name": "1× NVIDIA CMP 170HX 64GB HBM2e (GA100 Mining)",
+      "arch": "Ampere SM80",
+      "vram_gib_total": 64,
+      "tdp_watts_total": 250,
+      "config_price_usd": 1200,
+      "host_rig_price_usd": 1000,
+      "rent_usd_per_hr": 0.431,
+      "rent_floor_usd_per_hr": 0.373,
+      "rent_kind": "on_demand",
+      "rent_sku_match": "exact",
+      "price_as_of": "2026-12-05",
+      "price_source": "Vast.ai 4× CMP 170HX 64GB cluster per-GPU ($0.431/h; live 1× floor $0.373/h); secondary salvage broker estimate ~$1,200 (no retail MSRP)"
+    }
+  },
+  "entries": [
+    {
+      "recipe_id": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-swarm-6x131k-pipedmtp",
+      "gpu": "rtx-4060-ti-16gb-x2",
+      "engine": "Strata",
+      "engine_version": "v0.2.28 (evict-fix)",
+      "weights_quant": "UD-IQ4_XS",
+      "kv_quant": "q4_0",
+      "fit": {
+        "context_tokens_per_slot": 131072,
+        "parallel_slots": 6,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 2951.0,
+        "decode_tps": {
+          "1": 124.4,
+          "6": 292.9
+        },
+        "per_stream_decode_tps": {
+          "1": 124.4,
+          "6": 50.1
+        },
+        "measured_at_context_tokens": 4000,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 17.0,
+          "solo": 186.7,
+          "saturated": 250.0
+        }
+      },
+      "bench": {
+        "name": "realism-bench",
+        "version": "2",
+        "scene": "r-rain-window",
+        "passed": true,
+        "score": null,
+        "reference_score": null,
+        "avg_fps": 207.7,
+        "wall_s": 2494.3,
+        "concurrency": 6,
+        "tokens": {
+          "prefill": 606250,
+          "cache_read": 7874272,
+          "output": 363674
+        },
+        "energy_wh": 136.28,
+        "energy_scope": "gpu",
+        "live_suite_scenes": [
+          "r-rain-window",
+          "r-glass-counter",
+          "r-wet-lot",
+          "dusk-regatta",
+          "last-call"
+        ],
+        "live_suite_run_ids": [
+          "20261205-173304-qwen4-35b-a3b",
+          "20261205-182713-qwen4-35b-a3b",
+          "20261205-191835-qwen4-35b-a3b",
+          "20261205-204027-qwen4-35b-a3b",
+          "20261205-222710-qwen4-35b-a3b"
+        ],
+        "live_suite_runs": []
+      }
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/sglang-maxtps-s64",
+      "gpu": "rtx-4060-ti-16gb-x2",
+      "engine": "SGLang",
+      "engine_version": "PR #55182 + SM89 patches",
+      "weights_quant": "NVFP4",
+      "kv_quant": "fp8_e4m3",
+      "fit": {
+        "context_tokens_per_slot": 131072,
+        "parallel_slots": 64,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 2409.0,
+        "decode_tps": {
+          "1": 63.3,
+          "32": 636.0,
+          "48": 745.8,
+          "64": 837.9
+        },
+        "per_stream_decode_tps": {
+          "1": 63.3,
+          "32": 20.0,
+          "48": 15.8,
+          "64": 13.2
+        },
+        "measured_at_context_tokens": 4000,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 17.0,
+          "solo": 178.4,
+          "saturated": 185.0
+        }
+      },
+      "bench": null
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/rtx-5070-ti-16gb-x2/strata-swarm-6x131k-pipedmtp",
+      "gpu": "rtx-5070-ti-16gb-x2",
+      "engine": "Strata",
+      "engine_version": "v0.2.28 (build-w24, layer-split=22)",
+      "weights_quant": "UD-IQ4_XS",
+      "kv_quant": "q4_0",
+      "fit": {
+        "context_tokens_per_slot": 131072,
+        "parallel_slots": 6,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 3346.6,
+        "decode_tps": {
+          "1": 202.9,
+          "6": 564.4,
+          "12": 542.9,
+          "24": 524.8
+        },
+        "per_stream_decode_tps": {
+          "1": 220.1,
+          "6": 109.7,
+          "12": 51.5,
+          "24": 24.9
+        },
+        "measured_at_context_tokens": 7282,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 32.9,
+          "solo": 204.0,
+          "saturated": 326.0
+        }
+      },
+      "bench": null
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/rtx-5070-ti-16gb-x2/sglang-nvfp4-tp2-s64",
+      "gpu": "rtx-5070-ti-16gb-x2",
+      "engine": "SGLang",
+      "engine_version": "1.0 + PR #55182 (TP2, --disable-custom-all-reduce)",
+      "weights_quant": "NVFP4",
+      "kv_quant": "fp8_e4m3",
+      "fit": {
+        "context_tokens_per_slot": 131072,
+        "parallel_slots": 64,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 314.0,
+        "decode_tps": {
+          "1": 129.1,
+          "16": 379.6,
+          "32": 448.7,
+          "64": 493.4
+        },
+        "per_stream_decode_tps": {
+          "1": 129.1,
+          "16": 107.8,
+          "32": 107.7,
+          "64": 107.0
+        },
+        "measured_at_context_tokens": 7281,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 31.2,
+          "solo": 275.7,
+          "saturated": 292.6
+        }
+      },
+      "bench": null
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/rtx-5090-32gb/strata-w24-batch24",
+      "gpu": "rtx-5090-32gb",
+      "engine": "Strata",
+      "engine_version": "v0.2.28 (build-w24, STRATA_PIPED_MTP=0)",
+      "weights_quant": "UD-IQ4_XS",
+      "kv_quant": "q4_0",
+      "fit": {
+        "context_tokens_per_slot": 16384,
+        "parallel_slots": 24,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 6893.9,
+        "decode_tps": {
+          "1": 373.5,
+          "6": 664.7,
+          "12": 565.4,
+          "24": 596.2
+        },
+        "per_stream_decode_tps": {
+          "1": 391.3,
+          "6": 117.7,
+          "12": 49.5,
+          "24": 26.1
+        },
+        "measured_at_context_tokens": 7259,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 15.8,
+          "solo": 253.6,
+          "saturated": 371.4
+        }
+      },
+      "bench": null
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/rtx-5090-32gb/sglang-nvfp4-s64",
+      "gpu": "rtx-5090-32gb",
+      "engine": "SGLang",
+      "engine_version": "1.0 + PR #55182 (Native SM120 NVFP4)",
+      "weights_quant": "NVFP4",
+      "kv_quant": "fp8_e4m3",
+      "fit": {
+        "context_tokens_per_slot": 131072,
+        "parallel_slots": 64,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 4694.9,
+        "decode_tps": {
+          "1": 189.2,
+          "16": 1033.5,
+          "32": 1119.8,
+          "64": 1241.4
+        },
+        "per_stream_decode_tps": {
+          "1": 189.2,
+          "16": 135.8,
+          "32": 137.7,
+          "64": 136.8
+        },
+        "measured_at_context_tokens": 7281,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 15.8,
+          "solo": 367.1,
+          "saturated": 409.1
+        }
+      },
+      "bench": null
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/rtx-4090-48gb/strata-w24-batch24",
+      "gpu": "rtx-4090-48gb",
+      "engine": "Strata",
+      "engine_version": "v0.2.28 (build-w24, STRATA_PIPED_MTP=0)",
+      "weights_quant": "UD-IQ4_XS",
+      "kv_quant": "q4_0",
+      "fit": {
+        "context_tokens_per_slot": 16384,
+        "parallel_slots": 24,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 5131.8,
+        "decode_tps": {
+          "1": 257.8,
+          "6": 465.6,
+          "12": 494.7,
+          "24": 561.1
+        },
+        "per_stream_decode_tps": {
+          "1": 276.9,
+          "6": 84.6,
+          "12": 44.8,
+          "24": 25.2
+        },
+        "measured_at_context_tokens": 7282,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 24.8,
+          "solo": 200.4,
+          "saturated": 275.0
+        }
+      },
+      "bench": null
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/rtx-pro-5000-48gb/strata-w24-batch24",
+      "gpu": "rtx-pro-5000-48gb",
+      "engine": "Strata",
+      "engine_version": "v0.2.28 (build-w24, STRATA_PIPED_MTP=0)",
+      "weights_quant": "UD-IQ4_XS",
+      "kv_quant": "q4_0",
+      "fit": {
+        "context_tokens_per_slot": 16384,
+        "parallel_slots": 24,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 5156.9,
+        "decode_tps": {
+          "1": 288.8,
+          "6": 505.2,
+          "12": 448.0,
+          "24": 482.1
+        },
+        "per_stream_decode_tps": {
+          "1": 303.9,
+          "6": 91.5,
+          "12": 40.0,
+          "24": 21.3
+        },
+        "measured_at_context_tokens": 7282,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 6.5,
+          "solo": 170.6,
+          "saturated": 227.7
+        }
+      },
+      "bench": null
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/rtx-pro-5000-48gb/sglang-nvfp4-s64",
+      "gpu": "rtx-pro-5000-48gb",
+      "engine": "SGLang",
+      "engine_version": "1.0 + PR #55182 (Native SM120 NVFP4, 977K FP8 KV)",
+      "weights_quant": "NVFP4",
+      "kv_quant": "fp8_e4m3",
+      "fit": {
+        "context_tokens_per_slot": 131072,
+        "parallel_slots": 64,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 3703.5,
+        "decode_tps": {
+          "1": 148.9,
+          "16": 1328.5,
+          "32": 2245.3,
+          "64": 2237.8
+        },
+        "per_stream_decode_tps": {
+          "1": 148.9,
+          "16": 92.6,
+          "32": 75.5,
+          "64": 65.2
+        },
+        "measured_at_context_tokens": 7281,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 7.9,
+          "solo": 227.1,
+          "saturated": 276.2
+        }
+      },
+      "bench": null
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/strata-w24-batch24",
+      "gpu": "rtx-pro-6000-maxq-96gb",
+      "engine": "Strata",
+      "engine_version": "v0.2.28 (build-w24, STRATA_PIPED_MTP=0)",
+      "weights_quant": "UD-IQ4_XS",
+      "kv_quant": "q4_0",
+      "fit": {
+        "context_tokens_per_slot": 16384,
+        "parallel_slots": 24,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 6823.5,
+        "decode_tps": {
+          "1": 323.7,
+          "6": 552.2,
+          "12": 465.6,
+          "24": 494.9
+        },
+        "per_stream_decode_tps": {
+          "1": 340.0,
+          "6": 98.9,
+          "12": 41.1,
+          "24": 21.6
+        },
+        "measured_at_context_tokens": 7282,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 10.1,
+          "solo": 177.4,
+          "saturated": 235.4
+        }
+      },
+      "bench": null
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-nvfp4-s128",
+      "gpu": "rtx-pro-6000-maxq-96gb",
+      "engine": "SGLang",
+      "engine_version": "1.0 + PR #55182 (Native SM120 NVFP4, 3.28M FP8 KV)",
+      "weights_quant": "NVFP4",
+      "kv_quant": "fp8_e4m3",
+      "fit": {
+        "context_tokens_per_slot": 131072,
+        "parallel_slots": 128,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 10646.7,
+        "decode_tps": {
+          "1": 175.4,
+          "16": 1601.8,
+          "32": 2673.7,
+          "64": 3985.5,
+          "128": 5306.7
+        },
+        "per_stream_decode_tps": {
+          "1": 175.4,
+          "16": 110.1,
+          "32": 86.6,
+          "64": 65.6,
+          "128": 43.1
+        },
+        "measured_at_context_tokens": 7281,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 10.1,
+          "solo": 254.8,
+          "saturated": 276.1
+        }
+      },
+      "bench": null
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/strata-6x131k-fp16kv",
+      "gpu": "cmp-170hx-64gb",
+      "engine": "Strata",
+      "engine_version": "v0.2.28 (STRATA_PIPED_MTP=0)",
+      "weights_quant": "UD-IQ4_XS",
+      "kv_quant": "fp16",
+      "fit": {
+        "context_tokens_per_slot": 131072,
+        "parallel_slots": 6,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 1777.4,
+        "decode_tps": {
+          "1": 156.8,
+          "6": 241.7
+        },
+        "per_stream_decode_tps": {
+          "1": 175.0,
+          "6": 43.9
+        },
+        "measured_at_context_tokens": 7282,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 40.1,
+          "solo": 187.7,
+          "saturated": 182.6
+        }
+      },
+      "bench": null
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/strata-w24-24x16k",
+      "gpu": "cmp-170hx-64gb",
+      "engine": "Strata",
+      "engine_version": "v0.2.28 (build-w24, STRATA_PIPED_MTP=0)",
+      "weights_quant": "UD-IQ4_XS",
+      "kv_quant": "q4_0",
+      "fit": {
+        "context_tokens_per_slot": 16384,
+        "parallel_slots": 24,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 2432.9,
+        "decode_tps": {
+          "1": 159.5,
+          "6": 330.7,
+          "24": 349.3
+        },
+        "per_stream_decode_tps": {
+          "1": 169.6,
+          "6": 59.1,
+          "24": 15.8
+        },
+        "measured_at_context_tokens": 7282,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 39.8,
+          "solo": 183.5,
+          "saturated": 203.7
+        }
+      },
+      "bench": null
+    },
+    {
+      "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv",
+      "gpu": "cmp-170hx-64gb",
+      "engine": "SGLang",
+      "engine_version": "1.0 + PR #55182 + SM80 FP8-PLE bit-exact patch (Marlin W4A16, Pure BF16 KV 859K)",
+      "weights_quant": "NVFP4 (Marlin W4A16 on SM80)",
+      "kv_quant": "bf16",
+      "fit": {
+        "context_tokens_per_slot": 131072,
+        "parallel_slots": 98,
+        "vision": false
+      },
+      "measured": {
+        "prefill_tps": 2145.6,
+        "decode_tps": {
+          "1": 111.9,
+          "16": 1062.3,
+          "32": 1782.4,
+          "64": 2669.1,
+          "128": 2568.7
+        },
+        "per_stream_decode_tps": {
+          "1": 111.9,
+          "16": 73.6,
+          "32": 58.5,
+          "64": 44.1,
+          "128": 38.8
+        },
+        "measured_at_context_tokens": 7281,
+        "power_scope": "gpu",
+        "wall_watts": {
+          "idle": 34.9,
+          "solo": 180.3,
+          "saturated": 244.6
+        }
+      },
+      "bench": null
+    }
+  ]
+}

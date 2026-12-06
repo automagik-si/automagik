@@ -474,6 +474,7 @@ export function rootFiles() {
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${routes.map(route => `<url><loc>https://automagik.si${route}</loc></url>`).join('\n')}
 ${arcaSitemap}
+<url><loc>https://automagik.si/alexandria/</loc></url>
 </urlset>
 `],
     ['llms.txt', `# Automagik
@@ -489,6 +490,7 @@ ${arcaSitemap}
 - [Cloud](https://automagik.si/cloud/): coming soon; register your interest.
 - [Automagik Arca, the page](https://automagik.si/arca/)
 - [Automagik Arca, for an assistant](https://automagik.si/arca/llms.txt)
+- [Alexandria](https://automagik.si/alexandria/): open intelligence model cards and measured GPU economics.
 - [Mykes](https://automagik.si/mykes/): coming soon.
 
 ## Crawling

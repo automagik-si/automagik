@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alexandria | Open Intelligence model cards and GPU economics</title>
+  <meta name="description" content="Explore Alexandria’s open-weight model cards and compare cloud API, GPU rental, and hardware ownership using measured inference receipts.">
+  <link rel="canonical" href="https://automagik.si/alexandria/">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./alexandria.css">
+  <script type="module" src="./alexandria.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="/" aria-label="Automagik home">
+        <img src="/assets/brand/automagik-lockup-three-colours-ink-header.svg" alt="Automagik" width="192" height="31">
+      </a>
+      <nav aria-label="Alexandria">
+        <a href="#model-cards">Model cards</a>
+        <a href="#calculator">GPU calculator</a>
+        <a href="https://weunfold.ai/initiatives/alexandria/" rel="noopener noreferrer">we unfold ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <div class="hero">
+      <div>
+        <p class="eyebrow">An Open Intelligence initiative</p>
+        <h1>Alexandria</h1>
+        <p class="intro">See the open weights behind every Alex role. Use measured GPU performance to decide whether to stay with an API, rent a GPU, or buy hardware.</p>
+        <div class="hero-actions">
+          <a class="button primary" href="#model-cards">Explore model cards</a>
+          <a class="button" href="#calculator">Compare GPU costs</a>
+        </div>
+      </div>
+      <aside class="pledge" aria-labelledby="pledge-title">
+        <h2 id="pledge-title">The Open Intelligence pledge</h2>
+        <p>We show the open weights behind each Alex role, with pricing and measured results where available. When we train or fine-tune our own weights, we’ll publish them on Hugging Face under a permissive license and credit upstream contributors.</p>
+        <dl class="pledge-data">
+          <div><dt>Public models</dt><dd id="model-count">—</dd></div>
+          <div><dt>Effective tax rate</dt><dd id="tax-rate">—</dd></div>
+          <div><dt>Price version</dt><dd id="price-version">—</dd></div>
+        </dl>
+        <p class="carbon"><strong>2× Carbon Removal</strong> <span class="badge proposal">Proposal</span> until the first public receipt.</p>
+      </aside>
+    </div>
+
+    <section class="section" id="model-cards" aria-labelledby="models-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="models-title">Model cards</h2>
+          <p>Inspect the current model, license, measured results, and fair economics for each public Alex role.</p>
+        </div>
+        <button id="refresh-feeds" type="button" disabled>Refresh from GitHub</button>
+      </div>
+      <p id="feed-status" class="muted" role="status">Loading the bundled catalogs…</p>
+      <noscript><p>Enable JavaScript to filter model cards and calculate GPU costs.</p></noscript>
+      <div id="model-controls" hidden>
+        <div class="filter-bar">
+          <div id="tiers" class="choices" role="group" aria-label="Model tier"></div>
+          <label class="search" for="model-search">Search models
+            <input id="model-search" type="search" placeholder="Role, name, repo, or license" aria-controls="cards">
+          </label>
+        </div>
+        <p id="results-count" class="muted" role="status"></p>
+      </div>
+      <div id="cards" class="model-grid"></div>
+    </section>
+
+    <section class="section" id="calculator" aria-labelledby="calculator-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="calculator-title">GPU rent-vs-buy calculator</h2>
+          <p>Compare replaceable API spend, GPU rental, and local ownership on the same duty cycle.</p>
+        </div>
+      </div>
+      <div id="calculator-content" hidden>
+        <div class="calculator-grid">
+          <div class="settings">
+            <h3>Workload</h3>
+            <div id="presets" class="choices" role="group" aria-label="Workload preset"></div>
+            <p id="workload-summary" class="muted"></p>
+
+            <details class="import-panel">
+              <summary>Import a Worthit workload</summary>
+              <p id="worthit-help">Paste JSON from <code>npx worthit workload</code>. The export stays in this browser.</p>
+              <label for="worthit-json">Worthit JSON</label>
+              <textarea id="worthit-json" rows="5" spellcheck="false" autocomplete="off" aria-describedby="worthit-help"></textarea>
+              <button id="import-workload" type="button">Apply workload</button>
+              <div id="import-status" role="status"></div>
+            </details>
+
+            <div id="calculator-controls" class="calculator-controls">
+              <label for="replaceable">Replaceable API spend <output id="replaceable-value" for="replaceable">80%</output></label>
+              <input id="replaceable" type="range" min="0" max="100" value="80">
+              <fieldset class="duty">
+                <legend>Duty cycle</legend>
+                <label><input type="radio" name="duty" value="sleep" checked> On-demand / sleep</label>
+                <label><input type="radio" name="duty" value="always"> 24/7 always-on</label>
+              </fieldset>
+              <label class="check"><input id="host-rig" type="checkbox" checked> Include host rig</label>
+              <div class="numeric-settings">
+                <label for="electricity">Electricity ($/kWh)
+                  <input id="electricity" type="number" min="0" step="any" required>
+                </label>
+                <label for="cache-miss">Cache miss rate (%)
+                  <input id="cache-miss" type="number" min="0" max="100" step="any" required>
+                </label>
+              </div>
+              <p id="settings-status" class="warning" role="status" hidden></p>
+            </div>
+          </div>
+          <div id="verdict" class="verdict" aria-live="polite"></div>
+        </div>
+
+        <div class="section-heading comparison-heading">
+          <div>
+            <h3>Measured GPU configurations</h3>
+            <p id="methodology"></p>
+          </div>
+          <label class="check"><input id="show-incompatible" type="checkbox" checked> Show incompatible GPUs</label>
+        </div>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="GPU comparison, scroll for more columns">
+          <table>
+            <caption class="sr-only">Monthly GPU costs, measured decode rates, and self-host recipes</caption>
+            <thead>
+              <tr>
+                <th scope="col">GPU</th>
+                <th scope="col">Engine / quant</th>
+                <th scope="col">Fit / rigs</th>
+                <th scope="col">Decode tok/s</th>
+                <th scope="col">Rent / mo</th>
+                <th scope="col">Buy / mo &amp; payback</th>
+                <th scope="col">Cost / 1M out</th>
+                <th scope="col">Wh / 1M out</th>
+                <th scope="col">Self-host</th>
+              </tr>
+            </thead>
+            <tbody id="gpu-rows"></tbody>
+          </table>
+        </div>
+        <p id="recipe-status" class="muted" role="status"></p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <p>Alexandria is part of <a href="https://weunfold.ai/initiatives/alexandria/" rel="noopener noreferrer">we unfold</a> and its commitment to Open Intelligence.</p>
+      <a href="https://weunfold.ai/initiatives/alexandria/" rel="noopener noreferrer">
+        <img src="/assets/brand/open-intelligence/open-intelligence-tag.svg" alt="Open Intelligence" width="170" height="32">
+      </a>
+    </div>
+  </footer>
+</body>
+</html>

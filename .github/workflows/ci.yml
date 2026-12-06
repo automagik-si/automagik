@@ -328,7 +328,7 @@ jobs:
           log "ffmpeg setup finished in $((SECONDS - started))s"
 
       - run: bun install --frozen-lockfile --ignore-scripts
-      - run: node --test apps/landing/landing.test.mjs apps/landing/waitlist.test.mjs
+      - run: node --test apps/landing/landing.test.mjs apps/landing/waitlist.test.mjs apps/landing/alexandria.test.mjs
       - name: Verify the page in the runner's Chrome
         shell: bash
         run: |

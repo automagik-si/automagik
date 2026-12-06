@@ -1,0 +1,1632 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-05",
+  "initiative": "Alexandria",
+  "movement": "we unfold / Open Intelligence",
+  "price_version": "alex-price-2026-12-05-6a3599e41d",
+  "effective_tax_rate": 0.15,
+  "grid_region": "GLOBAL_CONSERVATIVE",
+  "carbon_credits_status": "proposal_until_first_public_receipt",
+  "open_intelligence_pledge": "We name each Alex role and show the active open-weight model behind it, alongside its license, hardware speed target, and latest measured receipt when available (Proposal for roles still in catalog_seed or specialist_target). Whenever Alexandria fine-tunes or trains our own improved weights (such as alex-finops or alex-cx), we will publish them openly back to Hugging Face under a permissive license and credit every upstream ancestor.",
+  "lanes": [
+    {
+      "id": "auto_and_core",
+      "label": "Auto & Core Tiers"
+    },
+    {
+      "id": "specialists",
+      "label": "Domain Specialists"
+    },
+    {
+      "id": "understanding_the_past",
+      "label": "Understanding the Past & Decisions"
+    },
+    {
+      "id": "multimodal_and_embeddings",
+      "label": "Multimodal, OCR, Speech & Embeddings"
+    }
+  ],
+  "total_public_models": 25,
+  "cards": [
+    {
+      "model_id": "alex",
+      "display_name": "Alex (Auto-Routed Open Intelligence)",
+      "lane": "auto_and_core",
+      "lane_label": "Auto & Core Tiers",
+      "class": "auto_orchestrated",
+      "modality": "multimodal_auto",
+      "stage": "live_verified",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-auto",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 35.0,
+        "max_ttft_p95_ms": 4000,
+        "max_router_overhead_ms": 25
+      },
+      "limits": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 32768
+      },
+      "economics": {
+        "billing_mode": "dynamic_routed_pass_through",
+        "input_usd_per_1m": 0.156127,
+        "cache_read_usd_per_1m": 0.015613,
+        "output_usd_per_1m": 0.125505,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 25.46,
+        "gco2e_per_1m_out": 11.71,
+        "carbon_2x_usd_per_1m_out": 0.003513,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": {
+        "measured_at_utc": "2026-12-05T22:41:52.948389+00:00",
+        "endpoint": "https://llm.automagik.si/v1",
+        "quality_pass_rate": 1.0,
+        "prompts_passed": 5,
+        "prompts_total": 5,
+        "median_decode_tps": 421.37,
+        "p95_ttft_ms": 823.68,
+        "verdict": "PASS",
+        "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
+      },
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-free",
+      "display_name": "Alex Free (Zero-Waste Spare Capacity)",
+      "lane": "auto_and_core",
+      "lane_label": "Auto & Core Tiers",
+      "class": "llm_tier",
+      "modality": "text",
+      "stage": "live_verified",
+      "immutable_version": false,
+      "access": "open_commons",
+      "router_pool": "alex-eco-spare",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 35.0,
+        "max_ttft_p95_ms": 4000,
+        "note": "Work-conserving: uses 100% spare capacity when idle; yields cleanly to paid traffic under contention."
+      },
+      "limits": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 8192
+      },
+      "economics": {
+        "billing_mode": "free_sponsored_zero_waste",
+        "input_usd_per_1m": 0.0,
+        "cache_read_usd_per_1m": 0.0,
+        "output_usd_per_1m": 0.0,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 25.46,
+        "gco2e_per_1m_out": 11.71,
+        "carbon_2x_usd_per_1m_out": 0.003513,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": {
+        "measured_at_utc": "2026-12-05T22:41:58.261448+00:00",
+        "endpoint": "https://llm.automagik.si/v1",
+        "quality_pass_rate": 1.0,
+        "prompts_passed": 3,
+        "prompts_total": 3,
+        "median_decode_tps": 110.3,
+        "p95_ttft_ms": 691.88,
+        "verdict": "PASS",
+        "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
+      },
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-eco",
+      "display_name": "Alex Eco (Ultra-Cheap Shared Pool)",
+      "lane": "auto_and_core",
+      "lane_label": "Auto & Core Tiers",
+      "class": "llm_tier",
+      "modality": "text",
+      "stage": "live_verified",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-eco",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 35.0,
+        "max_ttft_p95_ms": 4000
+      },
+      "limits": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 32768
+      },
+      "economics": {
+        "billing_mode": "token_cost_plus_fair_economics",
+        "input_usd_per_1m": 0.156127,
+        "cache_read_usd_per_1m": 0.015613,
+        "output_usd_per_1m": 0.125505,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 25.46,
+        "gco2e_per_1m_out": 11.71,
+        "carbon_2x_usd_per_1m_out": 0.003513,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": {
+        "measured_at_utc": "2026-12-05T22:43:45.406602+00:00",
+        "endpoint": "https://llm.automagik.si/v1",
+        "quality_pass_rate": 0.8,
+        "prompts_passed": 4,
+        "prompts_total": 5,
+        "median_decode_tps": 114.06,
+        "p95_ttft_ms": 6417.93,
+        "verdict": "REJECT",
+        "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
+      },
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-fast",
+      "display_name": "Alex Fast (Dedicated Solo Turbo)",
+      "lane": "auto_and_core",
+      "lane_label": "Auto & Core Tiers",
+      "class": "llm_tier",
+      "modality": "text",
+      "stage": "live_verified",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-fast",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 275.0,
+        "max_ttft_p95_ms": 800
+      },
+      "limits": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 32768
+      },
+      "economics": {
+        "billing_mode": "dedicated_token_or_gpu_second",
+        "input_usd_per_1m": 0.063478,
+        "cache_read_usd_per_1m": 0.006348,
+        "output_usd_per_1m": 1.171656,
+        "dedicated_usd_per_gpu_hr": 0.8083,
+        "wh_per_1m_out": 188.61,
+        "gco2e_per_1m_out": 86.76,
+        "carbon_2x_usd_per_1m_out": 0.026028,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": {
+        "measured_at_utc": "2026-12-05T22:43:47.409970+00:00",
+        "endpoint": "https://llm.automagik.si/v1",
+        "quality_pass_rate": 1.0,
+        "prompts_passed": 3,
+        "prompts_total": 3,
+        "median_decode_tps": 443.74,
+        "p95_ttft_ms": 445.18,
+        "verdict": "PASS",
+        "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
+      },
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-swarm",
+      "display_name": "Alex Swarm (Dedicated Agentic 6x131K)",
+      "lane": "auto_and_core",
+      "lane_label": "Auto & Core Tiers",
+      "class": "llm_tier",
+      "modality": "text",
+      "stage": "live_verified",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-swarm",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 100.0,
+        "max_ttft_p95_ms": 1200
+      },
+      "limits": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 32768
+      },
+      "economics": {
+        "billing_mode": "dedicated_token_or_gpu_second",
+        "input_usd_per_1m": 0.064249,
+        "cache_read_usd_per_1m": 0.006425,
+        "output_usd_per_1m": 0.666355,
+        "dedicated_usd_per_gpu_hr": 0.8274,
+        "wh_per_1m_out": 155.21,
+        "gco2e_per_1m_out": 71.4,
+        "carbon_2x_usd_per_1m_out": 0.021419,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-voice",
+      "display_name": "Alex Voice (Ultra-Low-TTFT Pipecat LLM)",
+      "lane": "auto_and_core",
+      "lane_label": "Auto & Core Tiers",
+      "class": "llm_tier",
+      "modality": "text_realtime_voice",
+      "stage": "live_verified",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-voice",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 80.0,
+        "max_ttft_p95_ms": 250
+      },
+      "limits": {
+        "max_input_tokens": 8192,
+        "max_output_tokens": 384
+      },
+      "economics": {
+        "billing_mode": "token_cost_plus_fair_economics",
+        "input_usd_per_1m": 0.094704,
+        "cache_read_usd_per_1m": 0.00947,
+        "output_usd_per_1m": 0.430214,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 109.96,
+        "gco2e_per_1m_out": 50.58,
+        "carbon_2x_usd_per_1m_out": 0.015174,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": {
+        "measured_at_utc": "2026-12-05T22:43:48.482755+00:00",
+        "endpoint": "https://llm.automagik.si/v1",
+        "quality_pass_rate": 1.0,
+        "prompts_passed": 2,
+        "prompts_total": 2,
+        "median_decode_tps": 253.84,
+        "p95_ttft_ms": 430.47,
+        "verdict": "REJECT",
+        "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
+      },
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-vision",
+      "display_name": "Alex Vision (Native Multimodal Image + Text)",
+      "lane": "auto_and_core",
+      "lane_label": "Auto & Core Tiers",
+      "class": "llm_tier",
+      "modality": "image_text_to_text",
+      "stage": "live_verified",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-vision",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 40.0,
+        "max_ttft_p95_ms": 2000
+      },
+      "limits": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 16384
+      },
+      "economics": {
+        "billing_mode": "token_cost_plus_fair_economics",
+        "input_usd_per_1m": 0.186896,
+        "cache_read_usd_per_1m": 0.01869,
+        "output_usd_per_1m": 1.374386,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 209.86,
+        "gco2e_per_1m_out": 96.53,
+        "carbon_2x_usd_per_1m_out": 0.02896,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-cx",
+      "display_name": "Alex CX (Natural Human Interaction & Customer Experience)",
+      "lane": "specialists",
+      "lane_label": "Domain Specialists",
+      "class": "llm_specialist_seed",
+      "modality": "text_conversational",
+      "stage": "catalog_seed",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-eco",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 60.0,
+        "max_ttft_p95_ms": 600
+      },
+      "limits": {
+        "max_input_tokens": 32768,
+        "max_output_tokens": 4096
+      },
+      "economics": {
+        "billing_mode": "token_cost_plus_fair_economics",
+        "input_usd_per_1m": 0.156127,
+        "cache_read_usd_per_1m": 0.015613,
+        "output_usd_per_1m": 0.125505,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 25.46,
+        "gco2e_per_1m_out": 11.71,
+        "carbon_2x_usd_per_1m_out": 0.003513,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": "alexandria-cx-human-naturalness-ptbr-en-v1",
+        "promotion_rule": "Must beat baseline Qwen4-35B-A3B on BOTH human-naturalness score AND speed_sla.",
+        "challengers": [
+          {
+            "name": "Qwen4-35B-A3B conversational / zero-slop LoRA trained on consented PT-BR & EN human-rated CX dialogues",
+            "huggingface_url": null,
+            "license": null,
+            "released": null,
+            "note": "Qwen4-35B-A3B conversational / zero-slop LoRA trained on consented PT-BR & EN human-rated CX dialogues"
+          }
+        ],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": {
+        "measured_at_utc": "2026-12-05T22:43:51.176573+00:00",
+        "endpoint": "https://llm.automagik.si/v1",
+        "quality_pass_rate": 1.0,
+        "prompts_passed": 2,
+        "prompts_total": 2,
+        "median_decode_tps": 109.13,
+        "p95_ttft_ms": 471.44,
+        "verdict": "PASS",
+        "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
+      },
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-code",
+      "display_name": "Alex Code (Software Engineering & Verification)",
+      "lane": "specialists",
+      "lane_label": "Domain Specialists",
+      "class": "llm_specialist_seed",
+      "modality": "text",
+      "stage": "catalog_seed",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-eco",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 35.0,
+        "max_ttft_p95_ms": 4000
+      },
+      "limits": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 32768
+      },
+      "economics": {
+        "billing_mode": "token_cost_plus_fair_economics",
+        "input_usd_per_1m": 0.156127,
+        "cache_read_usd_per_1m": 0.015613,
+        "output_usd_per_1m": 0.125505,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 25.46,
+        "gco2e_per_1m_out": 11.71,
+        "carbon_2x_usd_per_1m_out": 0.003513,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": "realism-bench-v2 + livecodebench-v6",
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [
+          {
+            "name": "sliderforthewin/Looped-Qwen4-35B-A3B",
+            "huggingface_url": "https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B",
+            "license": "mit",
+            "released": "2026-12-05",
+            "note": "+18.33 pp LiveCodeBench v6, +6.67 pp AIME24, -13.9% tokens AIME25 on untouched Qwen4 weights; must pass speed_sla on our hardware."
+          }
+        ],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-translate",
+      "display_name": "Alex Translate (Multilingual & LatAm Localization)",
+      "lane": "specialists",
+      "lane_label": "Domain Specialists",
+      "class": "llm_specialist_seed",
+      "modality": "text",
+      "stage": "catalog_seed",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-eco",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 40.0,
+        "max_ttft_p95_ms": 2000
+      },
+      "limits": {
+        "max_input_tokens": 65536,
+        "max_output_tokens": 16384
+      },
+      "economics": {
+        "billing_mode": "token_cost_plus_fair_economics",
+        "input_usd_per_1m": 0.156127,
+        "cache_read_usd_per_1m": 0.015613,
+        "output_usd_per_1m": 0.125505,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 25.46,
+        "gco2e_per_1m_out": 11.71,
+        "carbon_2x_usd_per_1m_out": 0.003513,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": "flores-ptbr-es-en-global-v1",
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [
+          {
+            "name": "Compact multilingual open translation specialists + indigenous LatAm corpora (Guarani, Quechua, Nheengatu)",
+            "huggingface_url": null,
+            "license": null,
+            "released": null,
+            "note": "Compact multilingual open translation specialists + indigenous LatAm corpora (Guarani, Quechua, Nheengatu)"
+          }
+        ],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-cyber-red",
+      "display_name": "Alex Cyber Red (Authorized Offensive Security & Vulnerability Discovery)",
+      "lane": "specialists",
+      "lane_label": "Domain Specialists",
+      "class": "llm_specialist_seed",
+      "modality": "text",
+      "stage": "catalog_seed",
+      "immutable_version": false,
+      "access": "verified_accounts_only",
+      "router_pool": "alex-eco",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 35.0,
+        "max_ttft_p95_ms": 4000
+      },
+      "limits": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 32768
+      },
+      "economics": {
+        "billing_mode": "token_cost_plus_fair_economics",
+        "input_usd_per_1m": 0.156127,
+        "cache_read_usd_per_1m": 0.015613,
+        "output_usd_per_1m": 0.125505,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 25.46,
+        "gco2e_per_1m_out": 11.71,
+        "carbon_2x_usd_per_1m_out": 0.003513,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": "seceval + cyber-10-authorized-vuln-repro",
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [
+          {
+            "name": "Blackfrost-AI/Cyber-Frost-35B-NVFP4",
+            "huggingface_url": "https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-NVFP4",
+            "license": "apache-2.0",
+            "released": "2026-12-04",
+            "note": "Drop-in Qwen4-35B-A3B NVFP4 DWM+Cyber-Healed weights (96.67% SecEval, 10/10 Cyber-10, 1M ctx, identical SGLang/Strata stack)."
+          }
+        ],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-cyber-blue",
+      "display_name": "Alex Cyber Blue (Defensive Security, SOC Triage & Hardening)",
+      "lane": "specialists",
+      "lane_label": "Domain Specialists",
+      "class": "llm_specialist_seed",
+      "modality": "text",
+      "stage": "catalog_seed",
+      "immutable_version": false,
+      "access": "verified_accounts_only",
+      "router_pool": "alex-eco",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 35.0,
+        "max_ttft_p95_ms": 4000
+      },
+      "limits": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 32768
+      },
+      "economics": {
+        "billing_mode": "token_cost_plus_fair_economics",
+        "input_usd_per_1m": 0.156127,
+        "cache_read_usd_per_1m": 0.015613,
+        "output_usd_per_1m": 0.125505,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 25.46,
+        "gco2e_per_1m_out": 11.71,
+        "carbon_2x_usd_per_1m_out": 0.003513,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": "seceval + blue-team-soc-hardening-v1",
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [
+          {
+            "name": "Blackfrost-AI/Cyber-Frost-35B-NVFP4",
+            "huggingface_url": "https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-NVFP4",
+            "license": "apache-2.0",
+            "released": "2026-12-04",
+            "note": "Drop-in Qwen4-35B-A3B NVFP4 weights; benchmark defensive triage & patch auditing."
+          },
+          {
+            "name": "reflection/Iris-Cyber-Probe",
+            "huggingface_url": "https://huggingface.co/reflection/Iris-Cyber-Probe",
+            "license": "apache-2.0",
+            "released": "2026-11-12",
+            "note": "Apache-2.0 cybersecurity decision probe for fast defensive triage."
+          }
+        ],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-finops",
+      "display_name": "Alex FinOps (Autonomous GPU Economics, Arbitrage & Carbon Optimizer)",
+      "lane": "specialists",
+      "lane_label": "Domain Specialists",
+      "class": "llm_specialist_seed",
+      "modality": "text",
+      "stage": "catalog_seed",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-eco",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen4-35B-A3B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "apache-2.0",
+        "active_params_b": 3.8,
+        "total_params_b": 35.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_per_stream_tps": 35.0,
+        "max_ttft_p95_ms": 4000
+      },
+      "limits": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 32768
+      },
+      "economics": {
+        "billing_mode": "token_cost_plus_fair_economics",
+        "input_usd_per_1m": 0.156127,
+        "cache_read_usd_per_1m": 0.015613,
+        "output_usd_per_1m": 0.125505,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 25.46,
+        "gco2e_per_1m_out": 11.71,
+        "carbon_2x_usd_per_1m_out": 0.003513,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": "finops-rlvr-verified-savings-v1",
+        "promotion_rule": "Must beat baseline Qwen4-35B-A3B on verified RLVR financial/SLA reward AND pass speed_sla with zero privacy or downtime violations.",
+        "challengers": [
+          {
+            "name": "Qwen4-35B-A3B RLVR fine-tune trained on privacy-scrubbed finops_trace_v1 decisions verified at T+15m & T+24h with Passkey human feedback",
+            "huggingface_url": null,
+            "license": null,
+            "released": null,
+            "note": "Qwen4-35B-A3B RLVR fine-tune trained on privacy-scrubbed finops_trace_v1 decisions verified at T+15m & T+24h with Passkey human feedback"
+          }
+        ],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-decide",
+      "display_name": "Alex Decide (System-1 Single-Forward-Pass Decision & Auto-Router)",
+      "lane": "understanding_the_past",
+      "lane_label": "Understanding the Past & Decisions",
+      "class": "cognitive_past_and_decision",
+      "modality": "decision_multimodal",
+      "stage": "specialist_target",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-decide",
+      "current_open_choice": {
+        "repo": "hindsight-ai/hs-decide-1-flash",
+        "huggingface_url": "https://huggingface.co/hindsight-ai/hs-decide-1-flash",
+        "license": "apache-2.0",
+        "active_params_b": null,
+        "total_params_b": 0.8,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "max_p95_latency_ms": 25
+      },
+      "limits": {},
+      "economics": {
+        "billing_mode": "estimated_until_measured_receipt",
+        "input_usd_per_1m": 0.003156,
+        "cache_read_usd_per_1m": 0.000316,
+        "output_usd_per_1m": 0.0,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 0.69,
+        "gco2e_per_1m_out": 0.32,
+        "carbon_2x_usd_per_1m_out": 9.5e-05,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [
+          {
+            "name": "OmniJev/OneJev1.6-0.8B",
+            "huggingface_url": "https://huggingface.co/OmniJev/OneJev1.6-0.8B",
+            "license": "apache-2.0",
+            "released": null,
+            "note": "Multimodal GUI/video System-One decision model (Flide)"
+          },
+          {
+            "name": "t-tech/T-Decision-1-0.8B",
+            "huggingface_url": "https://huggingface.co/t-tech/T-Decision-1-0.8B",
+            "license": "apache-2.0",
+            "released": "2026-11-30",
+            "note": ""
+          },
+          {
+            "name": "fabriciocarraro/Martelo-1",
+            "huggingface_url": "https://huggingface.co/fabriciocarraro/Martelo-1",
+            "license": "apache-2.0",
+            "released": "2026-12-02",
+            "note": "Native Brazilian Portuguese decision specialist (maritaca-ai/S5-nano)"
+          }
+        ],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/hindsight-ai/hs-decide-1-flash",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-decide-pro",
+      "display_name": "Alex Decide Pro (Heavy Multimodal Text/JSON/Image/Video Decision Model)",
+      "lane": "understanding_the_past",
+      "lane_label": "Understanding the Past & Decisions",
+      "class": "cognitive_past_and_decision",
+      "modality": "decision_multimodal",
+      "stage": "specialist_target",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-decide-pro",
+      "current_open_choice": {
+        "repo": "Cloudflare/clef-flash",
+        "huggingface_url": "https://huggingface.co/Cloudflare/clef-flash",
+        "license": "apache-2.0",
+        "active_params_b": null,
+        "total_params_b": 9.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "max_p95_latency_ms": 150
+      },
+      "limits": {},
+      "economics": {
+        "billing_mode": "estimated_until_measured_receipt",
+        "input_usd_per_1m": 0.026566,
+        "cache_read_usd_per_1m": 0.002657,
+        "output_usd_per_1m": 0.0,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 4.0,
+        "gco2e_per_1m_out": 1.84,
+        "carbon_2x_usd_per_1m_out": 0.000552,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [
+          {
+            "name": "Cloudflare/clef",
+            "huggingface_url": "https://huggingface.co/Cloudflare/clef",
+            "license": "apache-2.0",
+            "released": null,
+            "note": "27B flagship multimodal decision model"
+          },
+          {
+            "name": "shenjunhao/lightdecision-1-4b",
+            "huggingface_url": "https://huggingface.co/shenjunhao/lightdecision-1-4b",
+            "license": "mit",
+            "released": "2026-11-26",
+            "note": "4B open-vocabulary probabilistic multimodal decision model"
+          },
+          {
+            "name": "autotrust/GEV-26B-Decide-NVFP4",
+            "huggingface_url": "https://huggingface.co/autotrust/GEV-26B-Decide-NVFP4",
+            "license": "apache-2.0",
+            "released": null,
+            "note": "4B-active MoE decision model already in NVFP4"
+          },
+          {
+            "name": "ai-forever/FRIDA-Decisions-V2-1.8B",
+            "huggingface_url": "https://huggingface.co/ai-forever/FRIDA-Decisions-V2-1.8B",
+            "license": "apache-2.0",
+            "released": "2026-11-27",
+            "note": ""
+          }
+        ],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Cloudflare/clef-flash",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-date",
+      "display_name": "Alex Date (1ms CPU Temporal Recall — Understanding the Past)",
+      "lane": "understanding_the_past",
+      "lane_label": "Understanding the Past & Decisions",
+      "class": "cognitive_past_and_decision",
+      "modality": "temporal_parser",
+      "stage": "specialist_target",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-date",
+      "current_open_choice": {
+        "repo": "hindsight-ai/hs-date-1",
+        "huggingface_url": "https://huggingface.co/hindsight-ai/hs-date-1",
+        "license": "mit",
+        "active_params_b": null,
+        "total_params_b": 0.0048,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "max_p95_latency_ms": 5
+      },
+      "limits": {},
+      "economics": {
+        "billing_mode": "estimated_until_measured_receipt",
+        "input_usd_per_1m": 0.000113,
+        "cache_read_usd_per_1m": 1.1e-05,
+        "output_usd_per_1m": 0.0,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 0.03,
+        "gco2e_per_1m_out": 0.01,
+        "carbon_2x_usd_per_1m_out": 4e-06,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/hindsight-ai/hs-date-1",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-memory-guard",
+      "display_name": "Alex Memory Guard (Persistent Memory Anti-Poisoning & Secret-Leak Filter)",
+      "lane": "understanding_the_past",
+      "lane_label": "Understanding the Past & Decisions",
+      "class": "cognitive_past_and_decision",
+      "modality": "memory_safety_classification",
+      "stage": "specialist_target",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-memory-guard",
+      "current_open_choice": {
+        "repo": "yuu1ch13/momonga-memory-guard-small",
+        "huggingface_url": "https://huggingface.co/yuu1ch13/momonga-memory-guard-small",
+        "license": "apache-2.0",
+        "active_params_b": null,
+        "total_params_b": null,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "max_p95_latency_ms": 20
+      },
+      "limits": {},
+      "economics": {
+        "billing_mode": "estimated_until_measured_receipt",
+        "input_usd_per_1m": 0.000564,
+        "cache_read_usd_per_1m": 5.6e-05,
+        "output_usd_per_1m": 0.0,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 0.14,
+        "gco2e_per_1m_out": 0.06,
+        "carbon_2x_usd_per_1m_out": 1.9e-05,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/yuu1ch13/momonga-memory-guard-small",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-ocr-triage",
+      "display_name": "Alex OCR Triage (20ms Pre-OCR Decision & Post-OCR Verification)",
+      "lane": "understanding_the_past",
+      "lane_label": "Understanding the Past & Decisions",
+      "class": "cognitive_past_and_decision",
+      "modality": "decision_document",
+      "stage": "specialist_target",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-ocr-triage",
+      "current_open_choice": {
+        "repo": "davanstrien/ocr-decision-0.8b",
+        "huggingface_url": "https://huggingface.co/davanstrien/ocr-decision-0.8b",
+        "license": "apache-2.0",
+        "active_params_b": null,
+        "total_params_b": 0.8,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "max_p95_latency_ms": 35
+      },
+      "limits": {},
+      "economics": {
+        "billing_mode": "estimated_until_measured_receipt",
+        "input_usd_per_1m": 0.003156,
+        "cache_read_usd_per_1m": 0.000316,
+        "output_usd_per_1m": 0.0,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 0.69,
+        "gco2e_per_1m_out": 0.32,
+        "carbon_2x_usd_per_1m_out": 9.5e-05,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/davanstrien/ocr-decision-0.8b",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-turn",
+      "display_name": "Alex Turn (12ms Acoustic Turn Completion & Interruption Detection)",
+      "lane": "understanding_the_past",
+      "lane_label": "Understanding the Past & Decisions",
+      "class": "cognitive_past_and_decision",
+      "modality": "voice_turn_detection",
+      "stage": "specialist_target",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-turn",
+      "current_open_choice": {
+        "repo": "pipecat-ai/smart-turn-v3",
+        "huggingface_url": "https://huggingface.co/pipecat-ai/smart-turn-v3",
+        "license": "bsd-2-clause",
+        "active_params_b": null,
+        "total_params_b": 0.008,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "max_p95_latency_ms": 20
+      },
+      "limits": {},
+      "economics": {
+        "billing_mode": "estimated_until_measured_receipt",
+        "input_usd_per_1m": 0.000141,
+        "cache_read_usd_per_1m": 1.4e-05,
+        "output_usd_per_1m": 0.0,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 0.04,
+        "gco2e_per_1m_out": 0.02,
+        "carbon_2x_usd_per_1m_out": 5e-06,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [
+          {
+            "name": "Beagledata/Turn-Detection-S1",
+            "huggingface_url": "https://huggingface.co/Beagledata/Turn-Detection-S1",
+            "license": "apache-2.0",
+            "released": "2026-11-12",
+            "note": "5 semantic actions / 7 state labels for full-duplex interruption & backchannel handling"
+          }
+        ],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/pipecat-ai/smart-turn-v3",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-embed-v1",
+      "display_name": "Alex Embed v1 (Immutable 32K Multilingual Text Embeddings)",
+      "lane": "specialists",
+      "lane_label": "Domain Specialists",
+      "class": "small_specialist",
+      "modality": "embeddings_text",
+      "stage": "specialist_target",
+      "immutable_version": true,
+      "access": "public",
+      "router_pool": "alex-embed-v1",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen3-Embedding-0.6B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B",
+        "license": "apache-2.0",
+        "active_params_b": null,
+        "total_params_b": 0.6,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "max_p95_latency_ms": 80
+      },
+      "limits": {
+        "max_input_tokens": 32768
+      },
+      "economics": {
+        "billing_mode": "estimated_until_measured_receipt",
+        "input_usd_per_1m": 0.002814,
+        "cache_read_usd_per_1m": 0.000281,
+        "output_usd_per_1m": 0.0,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 0.67,
+        "gco2e_per_1m_out": 0.31,
+        "carbon_2x_usd_per_1m_out": 9.2e-05,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-embed-omni-v1",
+      "display_name": "Alex Embed Omni v1 (Immutable Unified Text+Code+Image+Audio+Video Embeddings)",
+      "lane": "specialists",
+      "lane_label": "Domain Specialists",
+      "class": "small_specialist",
+      "modality": "embeddings_multimodal",
+      "stage": "specialist_target",
+      "immutable_version": true,
+      "access": "public",
+      "router_pool": "alex-embed-omni-v1",
+      "current_open_choice": {
+        "repo": "google/embeddinggemma-2",
+        "huggingface_url": "https://huggingface.co/google/embeddinggemma-2",
+        "license": "apache-2.0",
+        "active_params_b": null,
+        "total_params_b": 0.74,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "max_p95_latency_ms": 100
+      },
+      "limits": {
+        "max_input_tokens": 8192
+      },
+      "economics": {
+        "billing_mode": "estimated_until_measured_receipt",
+        "input_usd_per_1m": 0.003377,
+        "cache_read_usd_per_1m": 0.000338,
+        "output_usd_per_1m": 0.0,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 0.8,
+        "gco2e_per_1m_out": 0.37,
+        "carbon_2x_usd_per_1m_out": 0.00011,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/google/embeddinggemma-2",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-rerank",
+      "display_name": "Alex Rerank (Ultra-Fast Past & RAG Retrieval Precision)",
+      "lane": "specialists",
+      "lane_label": "Domain Specialists",
+      "class": "small_specialist",
+      "modality": "text_ranking",
+      "stage": "specialist_target",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-rerank",
+      "current_open_choice": {
+        "repo": "hindsight-ai/hs-rerank-1",
+        "huggingface_url": "https://huggingface.co/hindsight-ai/hs-rerank-1",
+        "license": "mit",
+        "active_params_b": null,
+        "total_params_b": 0.114,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "max_p95_latency_ms": 40
+      },
+      "limits": {
+        "max_input_tokens": 8192
+      },
+      "economics": {
+        "billing_mode": "estimated_until_measured_receipt",
+        "input_usd_per_1m": 0.000567,
+        "cache_read_usd_per_1m": 5.7e-05,
+        "output_usd_per_1m": 0.0,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 0.16,
+        "gco2e_per_1m_out": 0.07,
+        "carbon_2x_usd_per_1m_out": 2.2e-05,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/hindsight-ai/hs-rerank-1",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-ocr",
+      "display_name": "Alex OCR (Structured Document, Table, Formula & Boleto Parser)",
+      "lane": "specialists",
+      "lane_label": "Domain Specialists",
+      "class": "small_specialist",
+      "modality": "document_ocr",
+      "stage": "specialist_target",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-ocr",
+      "current_open_choice": {
+        "repo": "ibm-granite/granite-docling-v2-2b",
+        "huggingface_url": "https://huggingface.co/ibm-granite/granite-docling-v2-2b",
+        "license": "apache-2.0",
+        "active_params_b": null,
+        "total_params_b": 2.0,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "min_pages_per_sec": 5.0,
+        "max_p95_latency_ms": 800
+      },
+      "limits": {
+        "max_output_tokens": 16384
+      },
+      "economics": {
+        "billing_mode": "estimated_until_measured_receipt",
+        "input_usd_per_1m": 0.049811,
+        "cache_read_usd_per_1m": 0.004981,
+        "output_usd_per_1m": 0.049811,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 7.5,
+        "gco2e_per_1m_out": 3.45,
+        "carbon_2x_usd_per_1m_out": 0.001035,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [
+          {
+            "name": "lightonai/LightOnOCR-3-0.8B",
+            "huggingface_url": "https://huggingface.co/lightonai/LightOnOCR-3-0.8B",
+            "license": "apache-2.0",
+            "released": "2026-10-07",
+            "note": ""
+          },
+          {
+            "name": "PaddlePaddle/PaddleOCR-VL-1.8",
+            "huggingface_url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8",
+            "license": "apache-2.0",
+            "released": "2026-08-31",
+            "note": ""
+          }
+        ],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/ibm-granite/granite-docling-v2-2b",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-stt",
+      "display_name": "Alex STT (Streaming Multilingual & PT-BR Speech-to-Text)",
+      "lane": "specialists",
+      "lane_label": "Domain Specialists",
+      "class": "small_specialist",
+      "modality": "automatic_speech_recognition",
+      "stage": "specialist_target",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-stt",
+      "current_open_choice": {
+        "repo": "ai-sage/GigaAM-Multilingual-v2",
+        "huggingface_url": "https://huggingface.co/ai-sage/GigaAM-Multilingual-v2",
+        "license": "mit",
+        "active_params_b": null,
+        "total_params_b": 0.776,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "max_streaming_chunk_ms": 640
+      },
+      "limits": {},
+      "economics": {
+        "billing_mode": "per_audio_second_estimated",
+        "input_usd_per_1m": 0.0,
+        "cache_read_usd_per_1m": 0.0,
+        "output_usd_per_1m": 0.001683,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 0.37,
+        "gco2e_per_1m_out": 0.17,
+        "carbon_2x_usd_per_1m_out": 5.1e-05,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [
+          {
+            "name": "Qwen/Qwen3-ASR-1.7B-hf",
+            "huggingface_url": "https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf",
+            "license": "apache-2.0",
+            "released": null,
+            "note": "4.55% EN WER / 5.49% PT WER"
+          }
+        ],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/ai-sage/GigaAM-Multilingual-v2",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    },
+    {
+      "model_id": "alex-guard",
+      "display_name": "Alex Guard (Fast Safety & Prompt-Injection Classifier)",
+      "lane": "specialists",
+      "lane_label": "Domain Specialists",
+      "class": "small_specialist",
+      "modality": "safety_classification",
+      "stage": "specialist_target",
+      "immutable_version": false,
+      "access": "public",
+      "router_pool": "alex-guard",
+      "current_open_choice": {
+        "repo": "Qwen/Qwen3Guard-0.6B",
+        "huggingface_url": "https://huggingface.co/Qwen/Qwen3Guard-0.6B",
+        "license": "apache-2.0",
+        "active_params_b": null,
+        "total_params_b": 0.6,
+        "origin": {
+          "type": "inherited_open_weights",
+          "label": "Community Open Weights (Transparently Credited)",
+          "published_openly_on_huggingface": true,
+          "future_own_weights_commitment": "When Alexandria trains or fine-tunes improved weights for this role, they will be published openly on Hugging Face under a permissive license."
+        }
+      },
+      "speed_sla": {
+        "max_p95_latency_ms": 40
+      },
+      "limits": {},
+      "economics": {
+        "billing_mode": "estimated_until_measured_receipt",
+        "input_usd_per_1m": 0.002805,
+        "cache_read_usd_per_1m": 0.00028,
+        "output_usd_per_1m": 0.0,
+        "dedicated_usd_per_gpu_hr": null,
+        "wh_per_1m_out": 0.61,
+        "gco2e_per_1m_out": 0.28,
+        "carbon_2x_usd_per_1m_out": 8.4e-05,
+        "carbon_status": "proposal_until_first_public_receipt"
+      },
+      "evolution": {
+        "held_out_eval": null,
+        "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
+        "challengers": [
+          {
+            "name": "AurelPx/SnapGuard-0.8B",
+            "huggingface_url": "https://huggingface.co/AurelPx/SnapGuard-0.8B",
+            "license": "apache-2.0",
+            "released": null,
+            "note": "Single-forward-pass decision guardrail (llm2decider)"
+          },
+          {
+            "name": "yuu1ch13/momonga-guard-small",
+            "huggingface_url": "https://huggingface.co/yuu1ch13/momonga-guard-small",
+            "license": "mit",
+            "released": "2026-12-03",
+            "note": ""
+          }
+        ],
+        "will_publish_own_weights_to_hf": true
+      },
+      "live_receipt": null,
+      "links": {
+        "huggingface_weights": "https://huggingface.co/Qwen/Qwen3Guard-0.6B",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
+        "api_endpoint": "https://llm.automagik.si/v1"
+      }
+    }
+  ]
+}
