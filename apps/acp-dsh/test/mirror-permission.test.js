@@ -735,6 +735,174 @@ for (const [preset, level, answer, outcome, dialogs] of [
   })
 }
 
+// A dialog the test answers by hand, one per request, keyed by the call it names; it ends
+// `cancelled` when its signal aborts, as DSH's approval service does.
+const heldDialogs = () => {
+  const open = new Map()
+  const answer = request => new Promise((resolve) => {
+    open.set(request.mirrorCall.id, resolve)
+    request.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
+  })
+  return { open, answer }
+}
+
+const askExtra = (c, id, signal) => c.run.onPermission({
+  toolCall: { toolCallId: id, title: 'Apply patch?', kind: 'edit', status: 'pending', rawInput: { path: `${id}.md` } },
+  options: OPTIONS,
+}, signal)
+
+const waitingEdit = async (w, id = 's1', signal) => {
+  const c = w.chat(id, [{ title: 'patch', kind: 'edit', question: false }])
+  const [edit] = c.calls
+  const running = c.execute({ only: [edit], ...(signal ? { signal } : {}) })
+  await until(() => c.live.mirrorBodies === 1)
+  return { c, edit, running }
+}
+
+test('Manual: nothing answers a question for another call before the person does', { timeout: 10_000 }, async (t) => {
+  const dialogs = heldDialogs()
+  const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false })
+  const { c, edit, running, asked } = await extraQuestion(w)
+  await until(() => dialogs.open.has('edit-approval-1'))
+  assert.equal(await soon(asked), 'still waiting', 'no answer before the dialog is answered')
+  assert.equal(c.run.tools.get('edit-approval-1').permission.asked, true)
+  dialogs.open.get('edit-approval-1')('rejected')
+  assert.deepEqual(await soon(asked), picked('no'))
+  c.run.changeTool(edit.tool, { status: 'failed' })
+  assert.equal((await soon(running))[0].meta.status, 'failed')
+  assert.equal(w.asked.length, 1)
+})
+
+test('Auto: a question for another call goes to the reviewer and the person, never allowed for its new id', { timeout: 10_000 }, async (t) => {
+  // The reviewer lets the edit run and refuses the call the agent names only in its question.
+  let reviewed = 0
+  const w = await world(t, { decision: () => (++reviewed === 1 ? ALLOW : DENY), answer: 'rejected' })
+  const { c, edit, running } = await waitingEdit(w)
+  const asked = askExtra(c, 'edit-approval-1')
+  assert.deepEqual(await soon(asked), picked('no'))
+  assert.equal(w.reviews.length, 2, 'the edit and the new call were each reviewed')
+  assert.equal(w.asked.length, 1, 'the denial reached the person')
+  assert.ok(JSON.stringify(w.reviews[1]).includes('edit-approval-1.md'), 'the second review read the new call')
+  c.run.changeTool(edit.tool, { status: 'failed' })
+  await soon(running)
+})
+
+test('Manual: two questions for other calls at once each get their own answer, once', { timeout: 10_000 }, async (t) => {
+  const dialogs = heldDialogs()
+  const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false })
+  const { c, edit, running, asked } = await extraQuestion(w)
+  const second = askExtra(c, 'edit-approval-2')
+  await until(() => dialogs.open.has('edit-approval-1'))
+  assert.equal(dialogs.open.has('edit-approval-2'), false, 'one dialog at a time')
+  dialogs.open.get('edit-approval-1')('allowed-once')
+  assert.deepEqual(await soon(asked), picked('yes'))
+  assert.equal(await soon(second), 'still waiting', 'the first answer does not release the second')
+  await until(() => dialogs.open.has('edit-approval-2'))
+  dialogs.open.get('edit-approval-2')('rejected')
+  assert.deepEqual(await soon(second), picked('no'))
+  // A duplicate answer to a dialog already answered changes nothing.
+  dialogs.open.get('edit-approval-1')('rejected')
+  dialogs.open.get('edit-approval-2')('allowed-once')
+  assert.deepEqual(await asked, picked('yes'))
+  assert.deepEqual(await second, picked('no'))
+  assert.deepEqual(w.asked.map(request => request.mirrorCall.id), ['edit-approval-1', 'edit-approval-2'])
+  c.run.changeTool(edit.tool, { status: 'completed' })
+  assert.equal((await soon(running))[0].meta.status, 'completed')
+  assert.equal(w.asked.length, 2)
+})
+
+test('a question for another call the agent withdraws closes its dialog; a late answer releases nothing else', { timeout: 10_000 }, async (t) => {
+  const dialogs = heldDialogs()
+  const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false })
+  const { c, edit, running } = await waitingEdit(w)
+  const withdraw = new AbortController()
+  const first = askExtra(c, 'edit-approval-1', withdraw.signal)
+  await until(() => dialogs.open.has('edit-approval-1'))
+  withdraw.abort()
+  assert.deepEqual(await soon(first), CANCELLED)
+  assert.equal(w.asked[0].signal.aborted, true, 'the dialog closed with the question')
+  const second = askExtra(c, 'edit-approval-2')
+  await until(() => dialogs.open.has('edit-approval-2'))
+  // The person's late yes to the withdrawn question reaches neither question.
+  dialogs.open.get('edit-approval-1')('allowed-once')
+  assert.equal(await soon(second), 'still waiting')
+  dialogs.open.get('edit-approval-2')('rejected')
+  assert.deepEqual(await soon(second), picked('no'))
+  assert.deepEqual(await first, CANCELLED)
+  c.run.changeTool(edit.tool, { status: 'completed' })
+  await soon(running)
+  assert.equal(w.asked.length, 2)
+})
+
+test('two Sessions with questions for other calls: each answer stays in its own Session', { timeout: 10_000 }, async (t) => {
+  const answers = { s1: 'allowed-once', s2: 'rejected' }
+  const w = await world(t, { preset: 'workspace-write', answer: request => answers[request.agent.session.id], autoReview: false })
+  const chats = ['s1', 's2'].map(id => w.chat(id, [{ title: 'patch', kind: 'edit', question: false }]))
+  const runs = chats.map(c => c.execute({ only: [c.calls[0]] }))
+  await until(() => chats.every(c => c.live.mirrorBodies === 1))
+  const asked = chats.map(c => askExtra(c, 'edit-approval-1'))
+  assert.deepEqual(await soon(asked[0]), picked('yes'))
+  assert.deepEqual(await soon(asked[1]), picked('no'))
+  assert.deepEqual(w.asked.map(request => request.agent.session.id).sort(), ['s1', 's2'])
+  for (const c of chats) c.run.changeTool(c.calls[0].tool, { status: 'completed' })
+  for (const running of runs) await soon(running)
+  assert.equal(w.asked.length, 2)
+})
+
+test('a Stop while a question for another call is in its dialog answers it cancelled, not as a no', { timeout: 10_000 }, async (t) => {
+  const stop = new AbortController()
+  const dialogs = heldDialogs()
+  const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false })
+  const { c, running } = await waitingEdit(w, 's1', stop.signal)
+  const asked = askExtra(c, 'edit-approval-1')
+  await until(() => dialogs.open.has('edit-approval-1'))
+  stop.abort()
+  assert.deepEqual(await soon(asked), CANCELLED)
+  assert.equal(w.asked[0].signal.aborted, true, 'the dialog closed')
+  assert.notEqual(await soon(running), 'still waiting', 'the turn ends')
+  assert.equal(c.live.mirrorBodies, 0)
+  assert.equal(w.asked.length, 1)
+})
+
+test('a closed connection while a question for another call is in its dialog cancels it and closes the dialog', { timeout: 10_000 }, async (t) => {
+  const stop = new AbortController()
+  const dialogs = heldDialogs()
+  const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false })
+  const { c, running } = await waitingEdit(w, 's1', stop.signal)
+  const asked = askExtra(c, 'edit-approval-1')
+  await until(() => dialogs.open.has('edit-approval-1'))
+  c.run.dispose()
+  assert.deepEqual(await soon(asked), CANCELLED)
+  assert.equal(w.asked[0].signal.aborted, true, 'the dialog closed')
+  // DSH ends the turn of an agent that went away.
+  stop.abort()
+  assert.notEqual(await soon(running), 'still waiting', 'the turn ends')
+  assert.equal(w.asked.length, 1)
+})
+
+test('without native tools, a question for a call that has its own card waits for that card, as today', { timeout: 10_000 }, async (t) => {
+  const w = await world(t, { preset: 'workspace-write', autoReview: false })
+  const c = w.chat('s1', [
+    { title: 'patch', kind: 'edit', question: false },
+    { callId: 'acp-call-2', remote: 'remote-call-2', path: 'b.md', question: false },
+  ])
+  const [edit, other] = c.calls
+  assert.notEqual(c.live.native, true)
+  const running = c.execute({ only: [edit] })
+  await until(() => c.live.mirrorBodies === 1)
+  const asked = other.ask()
+  assert.equal(await soon(asked), 'still waiting', 'the edit card does not ask for a carded call')
+  assert.equal(w.asked.length, 0)
+  c.run.changeTool(edit.tool, { status: 'completed' })
+  await soon(running)
+  const ran = c.execute({ only: [other] })
+  assert.deepEqual(await soon(asked), picked('yes'))
+  assert.equal(w.asked.length, 1)
+  assert.equal(w.asked[0].callId, 'acp-call-2')
+  other.close(await asked)
+  await soon(ran)
+})
+
 test('Auto: a lasting-only question spends the review, so a second one-shot question is asked', async (t) => {
   const w = await world(t)
   const c = w.chat('s1', [{ question: false }])
