@@ -1396,6 +1396,45 @@ test('a Stop while the body waits in its dialog is answered by the body, once', 
   assert.equal(c.call.answers.length, 1)
 })
 
+// The dialog already said yes, and Stop lands in the same tick, before the body reads that yes:
+// Stop wins. The agent gets one answer, cancelled, never the allow (the dialog above ends
+// `cancelled` itself, so it cannot tell the two apart). Both the card's own question and a
+// question for another call, for each agent.
+for (const providerId of ['acp-claude', 'acp-codex', 'acp-hermes', 'acp-omp']) {
+  test(`${providerId}: a Stop right after the dialog's yes answers the card's own question cancelled, once`, { timeout: 10_000 }, async (t) => {
+    const dialogs = heldDialogs()
+    const stop = new AbortController()
+    const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false, providerId, spec: { ...AGENTS[providerId], provider: providerId } })
+    const c = w.chat('s1')
+    const running = c.execute({ signal: stop.signal })
+    await until(() => dialogs.list.length === 1)
+    assert.equal(c.call.answers.length, 0)
+    dialogs.list[0]('allowed-once')
+    stop.abort()
+    assert.deepEqual(await soon(c.call.permission), CANCELLED, 'Stop wins over the yes already taken')
+    await soon(running)
+    await until(() => false)
+    assert.deepEqual(c.call.answers, [CANCELLED], 'exactly one answer reached the agent')
+  })
+
+  test(`${providerId}: a Stop right after the dialog's yes answers a question for another call cancelled, once`, { timeout: 10_000 }, async (t) => {
+    const dialogs = heldDialogs()
+    const stop = new AbortController()
+    const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false, providerId, spec: { ...AGENTS[providerId], provider: providerId } })
+    const { c, running } = await waitingEdit(w, 's1', stop.signal)
+    const answers = []
+    const asked = askExtra(c, 'edit-approval-1').then((value) => { answers.push(value); return value })
+    await until(() => dialogs.open.has('edit-approval-1'))
+    assert.equal(answers.length, 0)
+    dialogs.open.get('edit-approval-1')('allowed-once')
+    stop.abort()
+    assert.deepEqual(await soon(asked), CANCELLED, 'Stop wins over the yes already taken')
+    await soon(running)
+    await until(() => false)
+    assert.deepEqual(answers, [CANCELLED], 'exactly one answer reached the agent')
+  })
+}
+
 // --- the right question, and only once -------------------------------------------------------
 
 test('two calls in one Session: only the refused one is answered by the refusal', async (t) => {

@@ -439,6 +439,12 @@ export function mirrorTool(host) {
                 if (!dispatched) throw error
                 outcome = 'rejected'
               }
+              // Stop wins over a decision the dialog already took: a Stop that lands before this
+              // line answers cancelled, never the dialog's allow.
+              if (exec.signal?.aborted === true) {
+                permission.answer({ outcome: { outcome: 'cancelled' } })
+                continue
+              }
               // The agent took this question back during its dialog: cancelled, never a no.
               if (nestedRun !== undefined && permission.signal?.aborted === true && exec.signal?.aborted !== true) {
                 permission.answer({ outcome: { outcome: 'cancelled' } })
@@ -479,6 +485,10 @@ export function mirrorTool(host) {
               const signal = question.signal === undefined || exec.signal === undefined
                 ? exec.signal ?? question.signal : AbortSignal.any([exec.signal, question.signal])
               const outcome = await ask(host, live, nested, exec, question, { review: false, signal })
+              if (exec.signal?.aborted === true) {
+                question.answer({ outcome: { outcome: 'cancelled' } })
+                continue
+              }
               if (live.policyManaged === true && outcome === 'allowed-once') captured.answer(outcome)
               else question.answer(optionFor(outcome, question.options))
               continue
