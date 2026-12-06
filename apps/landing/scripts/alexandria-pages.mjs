@@ -31,7 +31,7 @@ const home = `    <header class="hero hero-sanctuary">
 
     <section class="highlights plinth" aria-labelledby="highlights-title">
       <div class="plinth-head">
-        <p class="eyebrow">Live Telemetry Plinth</p>
+        <p class="eyebrow">Catalog &amp; Benchmark Plinth</p>
         <h2 id="highlights-title">Verified catalog receipts</h2>
       </div>
       <p id="home-status" class="muted" role="status">Loading the bundled receipts…</p>
@@ -41,9 +41,9 @@ const home = `    <header class="hero hero-sanctuary">
     <section id="knowledge-areas" class="section knowledge-section" aria-labelledby="knowledge-title">
       <div class="section-heading">
         <div>
-          <p class="eyebrow" lang="el">ΕΠΙΣΤΗΜΗ · Scrolls of the Mouseion</p>
+          <p class="eyebrow"><span lang="el">ΕΠΙΣΤΗΜΗ</span> · Scrolls of the Mouseion</p>
           <h2 id="knowledge-title">Knowledge Areas We Evolved — Alexandria vs. Frontier</h2>
-          <p>How Alexandria specializes open-weight disciplines against closed frontier models and returns every trained weight to Hugging Face.</p>
+          <p>How Alexandria specializes open-weight disciplines against closed frontier models and publishes weights it trains on Hugging Face under a permissive license.</p>
         </div>
         <a class="button" href="/alexandria/benchmarks/#knowledge-areas">Inspect full ledger →</a>
       </div>
@@ -53,7 +53,7 @@ const home = `    <header class="hero hero-sanctuary">
     <section class="section directory-section" aria-labelledby="directory-title">
       <div class="section-heading">
         <div>
-          <p class="eyebrow" lang="el">ΠΙΝΑΚΕΣ · Four Chambers of the Library</p>
+          <p class="eyebrow"><span lang="el">ΠΙΝΑΚΕΣ</span> · Four Chambers of the Library</p>
           <h2 id="directory-title">Explore Alexandria</h2>
         </div>
       </div>
@@ -89,7 +89,7 @@ const home = `    <header class="hero hero-sanctuary">
     </section>`
 
 const models = `    <header class="hero hero-monument">
-      <p class="epigraph" lang="el">Α · ΠΙΝΑΚΕΣ · Open Intelligence Model Cards</p>
+      <p class="epigraph"><span lang="el">Α · ΠΙΝΑΚΕΣ</span> · Open Intelligence Model Cards</p>
       <h1>Model Cards</h1>
       <p class="intro">Explore the models, licenses, economics, and measured receipts behind Alexandria’s Open Intelligence catalog.</p>
     </header>
@@ -131,7 +131,7 @@ const models = `    <header class="hero hero-monument">
     </section>`
 
 const benchmarks = `    <header class="hero hero-monument">
-      <p class="epigraph" lang="el">Β · ΜΟΥΣΕΙΟΝ · Alex-Bench (Unfold · Realism Mark · Artificial Analysis)</p>
+      <p class="epigraph"><span lang="el">Β · ΜΟΥΣΕΙΟΝ</span> · Alex-Bench (Unfold · Realism Mark · Artificial Analysis)</p>
       <h1>Alex-Bench</h1>
       <p class="intro">Alexandria uses three independent benchmarks to measure personal-agent skills, agentic output, and performance against industry models.</p>
     </header>
@@ -152,7 +152,7 @@ const benchmarks = `    <header class="hero hero-monument">
       <section class="preview pillar-card" aria-labelledby="realism-pillar-title">
         <p class="card-index">Pillar I · Agentic Craft</p>
         <h2 id="realism-pillar-title">Realism Mark v2.0</h2>
-        <p><span class="badge live">Live verified</span></p>
+        <p><span id="realism-pillar-status" class="badge live">Live verified</span></p>
         <p>Tests the visual quality, code, craft, and Turing scores of multi-agent output on Alexandria’s open inference stack. It also measures real-time frame rates.</p>
         <div id="realism-pillar-meta" class="pillar-meta"></div>
         <div class="card-links">
@@ -163,7 +163,7 @@ const benchmarks = `    <header class="hero hero-monument">
       <section class="preview pillar-card" aria-labelledby="unfold-title">
         <p class="card-index">Pillar II · Personal Agency</p>
         <h2 id="unfold-title">Unfold Bench</h2>
-        <p><span class="badge proposal">Awaiting Alexandria model submission</span></p>
+        <p><span id="unfold-pillar-status" class="badge proposal">Awaiting Alexandria model submission</span></p>
         <p>From the we unfold personal-agent project. Measures memory decisions, bilingual EN + PT-BR voice expression, reflection routing, and PT-BR emotional speech perception.</p>
         <div id="unfold-pillar-meta" class="pillar-meta"></div>
         <div class="card-links">
@@ -174,7 +174,7 @@ const benchmarks = `    <header class="hero hero-monument">
       <section class="preview pillar-card" aria-labelledby="aa-title">
         <p class="card-index">Pillar III · General Intelligence</p>
         <h2 id="aa-title">Artificial Analysis</h2>
-        <p><span class="badge proposal">External Reference (As-Is) — Pending verified snapshot</span></p>
+        <p><span id="aa-pillar-status" class="badge proposal">External Reference (As-Is) — Pending verified snapshot</span></p>
         <p>Independent industry benchmarks for intelligence, coding, reasoning, and speed. Alexandria uses them as published to compare with proprietary APIs.</p>
         <div id="aa-pillar-meta" class="pillar-meta"></div>
         <div class="card-links">
@@ -186,7 +186,7 @@ const benchmarks = `    <header class="hero hero-monument">
     <section id="knowledge-areas" class="section knowledge-section" aria-labelledby="bench-knowledge-title">
       <div class="section-heading">
         <div>
-          <p class="eyebrow" lang="el">ΕΠΙΣΤΗΜΗ · Interactive Discipline Ledger</p>
+          <p class="eyebrow"><span lang="el">ΕΠΙΣΤΗΜΗ</span> · Interactive Discipline Ledger</p>
           <h2 id="bench-knowledge-title">Knowledge Areas We Evolved — Alexandria vs. Frontier</h2>
           <p>Compare base open-weight starting points, Alexandria’s specialized evolution targets, and closed frontier baselines across eight core disciplines.</p>
         </div>
@@ -235,7 +235,7 @@ const benchmarks = `    <header class="hero hero-monument">
     </section>`
 
 const calculator = `    <header class="hero hero-monument">
-      <p class="epigraph" lang="el">Γ · ΜΗΧΑΝΙΚΗ · RTX 5090 Hardware Economics</p>
+      <p class="epigraph"><span lang="el">Γ · ΜΗΧΑΝΙΚΗ</span> · RTX 5090 Hardware Economics</p>
       <h1>GPU Rent-vs-Buy Calculator</h1>
       <p class="intro">Start with the RTX 5090. Compare replaceable API spend, GPU rental, and local ownership on the same workload and duty cycle.</p>
     </header>
@@ -320,7 +320,7 @@ const calculator = `    <header class="hero hero-monument">
     </div>`
 
 const open = `    <header class="hero hero-monument">
-      <p class="epigraph" lang="el">Δ · ΦΑΡΟΣ · Open Books &amp; Charter Honesty</p>
+      <p class="epigraph"><span lang="el">Δ · ΦΑΡΟΣ</span> · Open Books &amp; Charter Honesty</p>
       <h1>Open Books</h1>
       <p class="intro">See how Alexandria prices inference, shares savings, and reports its commitments under the Open Intelligence Charter.</p>
     </header>

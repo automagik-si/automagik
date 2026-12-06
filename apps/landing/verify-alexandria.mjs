@@ -48,6 +48,10 @@ async function verifyHome(page, desktop) {
   assert.match(kaSection, /FinOps & OCR/)
   assert.equal(await page.locator('#knowledge-areas-home .ka-card').count(), 8)
   assert.equal(await page.locator('#knowledge-areas-home .ka-card.ka-surpasses').count(), 2)
+  assert.equal(await page.locator('#knowledge-areas-home .ka-card .badge.live').count(), 0)
+  for (const readout of await page.locator('#knowledge-areas-home .ka-card .ka-readout').allTextContents()) {
+    assert.match(readout, /Illustrative target/)
+  }
 
   assert.deepEqual((await page.locator('#verified-preview li').allTextContents()).sort(),
     ['alex', 'alex-cx', 'alex-fast', 'alex-free'])
@@ -161,6 +165,7 @@ async function verifyBenchmarks(page, context, desktop) {
   await hasText(page, 'External Reference (As-Is) — Pending verified snapshot')
   const unfoldMeta = await text(page, '#unfold-pillar-meta')
   assert.match(unfoldMeta, /v0\.1\.3 \(MIT\)/)
+  assert.match(unfoldMeta, /Upstream snapshot 2026-10-26 \(UTC\)/)
   assert.match(unfoldMeta, /19 skills · 23\.7%/)
   assert.match(unfoldMeta, /77 scored/)
   assert.match(unfoldMeta, /160 EN\+PT-BR cases/)
@@ -168,6 +173,10 @@ async function verifyBenchmarks(page, context, desktop) {
 
   const kaBench = page.locator('#knowledge-areas-bench')
   assert.equal(await kaBench.locator('.ka-card').count(), 8)
+  assert.equal(await kaBench.locator('.ka-card .badge.live').count(), 0)
+  for (const readout of await kaBench.locator('.ka-card .ka-readout').allTextContents()) {
+    assert.match(readout, /Illustrative target/)
+  }
   assert.match(await kaBench.innerText(), /Illustrative preview · Mocked evolution targets/)
   await kaBench.getByRole('button', { name: 'Surpasses frontier (2)' }).click()
   assert.equal(await kaBench.locator('.ka-card').count(), 2)
@@ -195,6 +204,11 @@ async function verifyBenchmarks(page, context, desktop) {
     requested.push(file)
     const data = await localData(file)
     if (file === 'engine-quality-ranking.json') data.ranked_full_runs[0].score = 4587
+    if (file === 'alex-bench.json') {
+      data.pillars.unfold_bench.status = 'live_verified'
+      data.models[0].pillars.unfold_bench.status = 'live_verified'
+      data.models[0].pillars_complete = '2/3'
+    }
     await route.fulfill({ json: data })
   }
   await context.route(refreshURL, mockBenchmarks)
@@ -202,6 +216,10 @@ async function verifyBenchmarks(page, context, desktop) {
     await page.getByRole('button', { name: 'Refresh from GitHub' }).click()
     await page.getByText('GitHub catalogs', { exact: false }).waitFor()
     await hasText(page, '4,587.0')
+    assert.equal(await text(page, '#unfold-pillar-status'), 'Live verified')
+    assert.equal(await page.locator('#unfold-pillar-status.badge.live').count(), 1)
+    assert.match(await text(page, '#alex-bench-policy'), /null \(2\/3 pillars verified\)/)
+    assert.match(await text(page, '#alex-bench-policy'), /Realism Mark & Unfold Bench live, AA awaiting verified receipts/)
     assert.deepEqual(requested.sort(), ['alex-bench.json', 'engine-quality-ranking.json', 'model-cards.json'])
     assert.equal(await gate.count(), 6)
   } finally {

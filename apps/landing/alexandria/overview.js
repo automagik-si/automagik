@@ -1,6 +1,6 @@
 import {
-  accessBreakdown, isLiveVerified, loadAlexBench, loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks,
-  referenceGPU,
+  accessBreakdown, alexBenchPillarSummary, isLiveVerified, loadAlexBench, loadEngineRanking, loadGPUEconomics,
+  loadModelCatalog, loadOpenBooks, referenceGPU,
 } from './catalogs.js'
 import { badge, byId, definition, link, node, number, usd } from './dom.js'
 import { renderKnowledgeAreas } from './knowledge-areas.js'
@@ -24,7 +24,7 @@ export async function mountHome() {
     definition('Catalog roles', accessBreakdown(models), `${live.length} live verified`),
     definition('Reference GPU', gpu.name, gpuDetails),
     definition('Alex-Bench', `${alexBench.composite_policy.total_pillars} Alex-Bench pillars`,
-      `Unfold Bench, Realism Mark, Artificial Analysis · ${leadModel.pillars_complete} verified`),
+      `Unfold Bench, Realism Mark, Artificial Analysis · ${alexBenchPillarSummary(leadModel).label} verified`),
     definition('Open Books', `${percent(margin)} fair margin`,
       `${percent(split.infrastructure_reserve_rate)} reserve + ${percent(split.commons_training_and_free_energy_rate)} Commons${crypto}`),
   )

@@ -194,6 +194,25 @@ export function isEngineRanking(feed) {
       && run.scenes_completed >= 0 && run.scenes_completed < run.scenes_total)
 }
 
+export const ALEX_BENCH_PILLARS = Object.freeze(['realism_mark', 'unfold_bench', 'artificial_analysis'])
+
+export const isVerifiedPillarStatus = status => status === 'live_verified'
+
+export function alexBenchPillarSummary(entry) {
+  const verifiedIds = ALEX_BENCH_PILLARS.filter(key => isVerifiedPillarStatus(entry?.pillars?.[key]?.status))
+  const pendingIds = ALEX_BENCH_PILLARS.filter(key => !isVerifiedPillarStatus(entry?.pillars?.[key]?.status))
+  const verifiedCount = verifiedIds.length
+  const total = ALEX_BENCH_PILLARS.length
+  return {
+    verifiedIds,
+    pendingIds,
+    verifiedCount,
+    total,
+    complete: verifiedCount === total,
+    label: `${verifiedCount}/${total}`,
+  }
+}
+
 export function isAlexBench(feed) {
   if (!record(feed) || feed.schema_version !== '1.0' || feed.name !== 'Alex-Bench'
     || !Number.isFinite(Date.parse(feed.updated_at_utc)) || !safeHref(feed.canonical_repo)
@@ -214,6 +233,7 @@ export function isAlexBench(feed) {
 
   const summary = unfold.upstream_summary
   if (!text(summary.status) || !text(summary.bench_version)
+    || (summary.built_utc != null && (!text(summary.built_utc) || !Number.isFinite(Date.parse(summary.built_utc))))
     || !nonnegative(summary.progress_index_pct) || !nonnegative(summary.held_out_pct)
     || !Number.isInteger(summary.skills_total) || summary.skills_total <= 0
     || !Number.isInteger(summary.memory_decide_runs_total) || summary.memory_decide_runs_total < 0
@@ -233,18 +253,20 @@ export function isAlexBench(feed) {
   return models.every(entry => {
     if (!record(entry) || !text(entry.model) || !Array.isArray(entry.alex_roles) || !entry.alex_roles.length
       || !licenseLabels.has(entry.license) || !text(entry.pillars_complete) || !record(entry.pillars)) return false
-    const complete = entry.pillars_complete === '3/3'
+    if (!ALEX_BENCH_PILLARS.every(key => record(entry.pillars[key]) && text(entry.pillars[key].status))) return false
+    const { complete, label } = alexBenchPillarSummary(entry)
+    if (entry.pillars_complete !== label) return false
     if (!complete && (entry.alex_bench_sum_300 !== null || entry.alex_bench_mean_100 !== null)) return false
-    if (complete && (!nonnegative(entry.alex_bench_sum_300) || !nonnegative(entry.alex_bench_mean_100))) return false
-    return ['realism_mark', 'unfold_bench', 'artificial_analysis'].every(key => record(entry.pillars[key]) && text(entry.pillars[key].status))
-      && (entry.pillars.realism_mark.reference_5090_stack == null || (
-        record(entry.pillars.realism_mark.reference_5090_stack)
-        && ['recipe_id', 'engine', 'weights_quant', 'kv_quant', 'gpu'].every(key => text(entry.pillars.realism_mark.reference_5090_stack[key]))
-        && Number.isInteger(entry.pillars.realism_mark.reference_5090_stack.scenes_passed)
-        && Number.isInteger(entry.pillars.realism_mark.reference_5090_stack.scenes_total)
-        && nonnegative(entry.pillars.realism_mark.reference_5090_stack.composite_score)
-        && nonnegative(entry.pillars.realism_mark.reference_5090_stack.opus_rubric_0_100)
-      ))
+    if (complete && (!nonnegative(entry.alex_bench_sum_300) || entry.alex_bench_sum_300 > 300
+      || !nonnegative(entry.alex_bench_mean_100) || entry.alex_bench_mean_100 > 100)) return false
+    return entry.pillars.realism_mark.reference_5090_stack == null || (
+      record(entry.pillars.realism_mark.reference_5090_stack)
+      && ['recipe_id', 'engine', 'weights_quant', 'kv_quant', 'gpu'].every(key => text(entry.pillars.realism_mark.reference_5090_stack[key]))
+      && Number.isInteger(entry.pillars.realism_mark.reference_5090_stack.scenes_passed)
+      && Number.isInteger(entry.pillars.realism_mark.reference_5090_stack.scenes_total)
+      && nonnegative(entry.pillars.realism_mark.reference_5090_stack.composite_score)
+      && nonnegative(entry.pillars.realism_mark.reference_5090_stack.opus_rubric_0_100)
+    )
   })
 }
 

@@ -167,7 +167,7 @@ function disciplineCard(item) {
 
   const tags = node('div', 'badges')
   tags.append(badge(item.role, 'ka-role-badge'), badge(item.license))
-  if (surpasses) tags.append(badge('Surpasses frontier', 'live'))
+  if (surpasses) tags.append(badge('Surpasses frontier (target)', 'proposal'))
   head.append(titleGroup, tags)
 
   const track = node('div', 'ka-track')
@@ -196,7 +196,8 @@ function disciplineCard(item) {
   const frontierSpan = node('span', 'ka-readout-frontier', `Frontier ${number(item.frontier, 1, 1)}`)
   const pctSpan = node('span', `ka-readout-pct${surpasses ? ' ka-readout-surpass' : ''}`,
     `${number(pctOfFrontier, 1, 1)}% of frontier`)
-  readout.append(evolvedStrong, ' · ', baseSpan, ' · ', frontierSpan, ' · ', pctSpan)
+  const targetSpan = node('span', 'ka-readout-illustrative', 'Illustrative target')
+  readout.append(evolvedStrong, ' · ', baseSpan, ' · ', frontierSpan, ' · ', pctSpan, ' · ', targetSpan)
 
   card.append(head, track, readout)
   return card

@@ -1,4 +1,6 @@
-import { loadAlexBench, loadEngineRanking, loadModelCatalog, scoreComponents } from './catalogs.js'
+import {
+  alexBenchPillarSummary, isVerifiedPillarStatus, loadAlexBench, loadEngineRanking, loadModelCatalog, scoreComponents,
+} from './catalogs.js'
 import { badge, byId, cell, definition, metricList, node, number } from './dom.js'
 import { renderKnowledgeAreas } from './knowledge-areas.js'
 import { mountRefresh } from './refresh.js'
@@ -47,6 +49,41 @@ function hardwareRow(card) {
   return row
 }
 
+const PILLAR_SHORT_NAMES = {
+  realism_mark: 'Realism Mark',
+  unfold_bench: 'Unfold Bench',
+  artificial_analysis: 'AA',
+}
+
+const PILLAR_STATUS_BADGES = {
+  realism_mark: {
+    live_verified: ['Live verified', 'live'],
+  },
+  unfold_bench: {
+    live_verified: ['Live verified', 'live'],
+    live_upstream_awaiting_alex_submission: ['Awaiting Alexandria model submission', 'proposal'],
+    pending_alex_submission: ['Awaiting Alexandria model submission', 'proposal'],
+  },
+  artificial_analysis: {
+    live_verified: ['Live verified', 'live'],
+    pending_verified_snapshot: ['External Reference (As-Is) — Pending verified snapshot', 'proposal'],
+  },
+}
+
+function formatList(items) {
+  if (items.length <= 1) return items[0] ?? ''
+  return `${items.slice(0, -1).join(', ')} & ${items.at(-1)}`
+}
+
+function updatePillarStatus(elementId, pillarKey, status) {
+  const el = byId(elementId)
+  if (!el) return
+  const [label, tone] = PILLAR_STATUS_BADGES[pillarKey]?.[status]
+    ?? [status.replaceAll('_', ' '), isVerifiedPillarStatus(status) ? 'live' : 'proposal']
+  el.textContent = label
+  el.className = `badge ${tone}`
+}
+
 function renderPolicyAndPillars(alexBench) {
   const { composite_policy: policy, reference_benchmark_policy: refPolicy, pillars, models } = alexBench
   const lead = models[0]
@@ -54,16 +91,28 @@ function renderPolicyAndPillars(alexBench) {
   const unfold = pillars.unfold_bench
   const summary = unfold.upstream_summary
   const aa = pillars.artificial_analysis
+  const pillarSummary = alexBenchPillarSummary(lead)
+
+  updatePillarStatus('realism-pillar-status', 'realism_mark', realism.status)
+  updatePillarStatus('unfold-pillar-status', 'unfold_bench', unfold.status)
+  updatePillarStatus('aa-pillar-status', 'artificial_analysis', aa.status)
 
   const policyEl = byId('alex-bench-policy')
   if (policyEl) {
-    const compositeText = lead.alex_bench_sum_300 === null
-      ? `null (${lead.pillars_complete} pillars verified)`
+    const compositeText = !pillarSummary.complete || lead.alex_bench_sum_300 === null
+      ? `null (${pillarSummary.label} pillars verified)`
       : `${number(lead.alex_bench_sum_300, 1, 1)} / 300 (${number(lead.alex_bench_mean_100, 1, 1)} mean)`
+    const verifiedNames = pillarSummary.verifiedIds.map(id => PILLAR_SHORT_NAMES[id])
+    const pendingNames = pillarSummary.pendingIds.map(id => PILLAR_SHORT_NAMES[id])
+    const statusNote = pillarSummary.complete
+      ? 'All 3 pillars verified live'
+      : verifiedNames.length
+        ? `${formatList(verifiedNames)} live, ${formatList(pendingNames)} awaiting verified receipts`
+        : 'All 3 pillars awaiting verified receipts'
     policyEl.replaceChildren(
       definition('Composite scoring', 'Equal-weight sum 0–300 / mean 0–100', policy.strict_completeness_rule),
       definition(`${lead.model} composite`, compositeText,
-        `Covers ${lead.alex_roles.length} Alex roles · Realism Mark live, Unfold Bench & AA awaiting verified receipts`),
+        `Covers ${lead.alex_roles.length} Alex roles · ${statusNote}`),
       definition('Reference benchmark GPU', refPolicy.reference_gpu_name,
         `Default ${refPolicy.reference_gpu} · Production fleet stays heterogeneous for turnaround and Wh/1M`),
     )
@@ -113,8 +162,12 @@ function renderPolicyAndPillars(alexBench) {
 
   const unfoldMeta = byId('unfold-pillar-meta')
   if (unfoldMeta) {
+    const builtDate = typeof summary.built_utc === 'string' && summary.built_utc.length >= 10
+      ? summary.built_utc.slice(0, 10)
+      : null
     const metrics = metricList('pillar-metrics', [
-      ['Version & license', `${summary.bench_version} (${unfold.license})`],
+      ['Version & license', `${summary.bench_version} (${unfold.license})`,
+        builtDate ? `Upstream snapshot ${builtDate} (UTC)` : undefined],
       ['Skills & progress', `${summary.skills_total} skills · ${number(summary.progress_index_pct, 1, 1)}%`],
       ['Memory-decide runs', `${summary.memory_decide_runs_total} scored`],
       ['Voice expression', `${summary.voice_expression_cases} EN+PT-BR cases`],
@@ -145,10 +198,19 @@ function renderPolicyAndPillars(alexBench) {
 
   const aaMeta = byId('aa-pillar-meta')
   if (aaMeta) {
+    const leadAA = lead.pillars.artificial_analysis
+    const aaStatusText = isVerifiedPillarStatus(aa.status)
+      ? 'Live verified'
+      : aa.status === 'pending_verified_snapshot'
+        ? 'Pending verified snapshot'
+        : aa.status.replaceAll('_', ' ')
+    const aaSubmissionsText = leadAA?.intelligence_index_0_100 != null
+      ? `${number(leadAA.intelligence_index_0_100, 1, 1)} / 100${leadAA.snapshot_date ? ` (${leadAA.snapshot_date})` : ''}`
+      : 'Awaiting verified ingestion'
     aaMeta.replaceChildren(
       metricList('pillar-metrics', [
-        ['Status', 'Pending verified snapshot'],
-        ['Alexandria submissions', 'Awaiting verified ingestion'],
+        ['Status', aaStatusText],
+        ['Alexandria submissions', aaSubmissionsText],
       ]),
       node('p', 'pillar-footnote', aa.note),
     )

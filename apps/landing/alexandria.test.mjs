@@ -5,11 +5,12 @@ import { fileURLToPath } from 'node:url'
 import { fileText, scan } from '../../herdr/scripts/privacy-check.mjs'
 import { weUnfold } from './scripts/build-pages.mjs'
 import {
-  gpuCatalogForComparison, isAlexBench, isEngineRanking, isGPUCatalog, isLiveVerified, isModelCatalog, isRecipeCatalog,
-  referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
+  alexBenchPillarSummary, gpuCatalogForComparison, isAlexBench, isEngineRanking, isGPUCatalog, isLiveVerified,
+  isModelCatalog, isRecipeCatalog, referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
 } from './alexandria/catalogs.js'
 import {
   KNOWLEDGE_AREAS, KNOWLEDGE_AREAS_BADGE, KNOWLEDGE_AREAS_DISCLOSURE, KNOWLEDGE_AREAS_SUMMARY, disciplineStats,
+  renderKnowledgeAreas,
 } from './alexandria/knowledge-areas.js'
 import {
   DEFAULT_ECONOMICS, HOST_IDLE_WATTS_WHEN_GPU_ONLY, HOST_LOAD_WATTS_WHEN_GPU_ONLY,
@@ -394,6 +395,24 @@ test('canonical alex-bench.json carries 3 pillars, RTX 5090 default, live Unfold
   const fabricated = structuredClone(alexBench)
   fabricated.models[0].alex_bench_sum_300 = 210
   assert.equal(isAlexBench(fabricated), false)
+  const tamperedComplete = structuredClone(alexBench)
+  tamperedComplete.models[0].pillars_complete = '3/3'
+  tamperedComplete.models[0].pillars.unfold_bench.status = 'live_verified'
+  tamperedComplete.models[0].alex_bench_sum_300 = 210
+  tamperedComplete.models[0].alex_bench_mean_100 = 70
+  assert.equal(alexBenchPillarSummary(tamperedComplete.models[0]).complete, false)
+  assert.equal(isAlexBench(tamperedComplete), false)
+  const tamperedLabelOnly = structuredClone(alexBench)
+  tamperedLabelOnly.models[0].pillars_complete = '3/3'
+  assert.equal(isAlexBench(tamperedLabelOnly), false)
+  const completeFeed = structuredClone(alexBench)
+  completeFeed.models[0].pillars.unfold_bench.status = 'live_verified'
+  completeFeed.models[0].pillars.artificial_analysis.status = 'live_verified'
+  completeFeed.models[0].pillars_complete = '3/3'
+  completeFeed.models[0].alex_bench_sum_300 = 240
+  completeFeed.models[0].alex_bench_mean_100 = 80
+  assert.equal(alexBenchPillarSummary(completeFeed.models[0]).complete, true)
+  assert.equal(isAlexBench(completeFeed), true)
   const badPillar = structuredClone(alexBench)
   badPillar.composite_policy.total_pillars = 2
   assert.equal(isAlexBench(badPillar), false)
@@ -412,6 +431,64 @@ test('Knowledge Areas preview declares mocked evolution targets honestly across 
     assert.ok(item.evolved > item.base, item.id)
     assert.ok(stats.delta > 0, item.id)
     assert.equal(item.license, 'Apache-2.0', item.id)
+  }
+
+  const makeEl = tag => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      children: [],
+      attrs: {},
+      dataset: {},
+      style: {},
+      _text: '',
+      get textContent() {
+        return this._text + this.children.map(child => typeof child === 'string' ? child : child.textContent).join('')
+      },
+      set textContent(value) {
+        this._text = String(value)
+        this.children = []
+      },
+      append(...nodes) { this.children.push(...nodes) },
+      replaceChildren(...nodes) { this._text = ''; this.children = [...nodes] },
+      setAttribute(name, value) { this.attrs[name] = String(value) },
+      addEventListener() {},
+    }
+    return el
+  }
+  const walk = (el, out = []) => {
+    if (el && typeof el === 'object') {
+      out.push(el)
+      for (const child of el.children ?? []) walk(child, out)
+    }
+    return out
+  }
+  const previousDocument = globalThis.document
+  globalThis.document = { createElement: makeEl, createTextNode: value => String(value) }
+  try {
+    const container = makeEl('div')
+    renderKnowledgeAreas(container, { interactive: true })
+    const allNodes = walk(container)
+    const kaCards = allNodes.filter(el => el.className.split(/\s+/).includes('ka-card'))
+    assert.equal(kaCards.length, 8)
+    for (const card of kaCards) {
+      const descendants = walk(card)
+      const liveBadges = descendants.filter(el => {
+        const classes = el.className.split(/\s+/)
+        return classes.includes('live') || classes.includes('alex-badge--live')
+      })
+      assert.equal(liveBadges.length, 0, `${card.dataset.discipline} must never render a live badge`)
+      const readout = descendants.find(el => el.className.split(/\s+/).includes('ka-readout'))
+      assert.ok(readout, card.dataset.discipline)
+      assert.match(readout.textContent, /Illustrative target/, card.dataset.discipline)
+    }
+    const proposalBadges = kaCards.flatMap(card => walk(card))
+      .filter(el => el.className.split(/\s+/).includes('proposal'))
+    assert.equal(proposalBadges.length, 2)
+    for (const pill of proposalBadges) assert.match(pill.textContent, /target/i)
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document
+    else globalThis.document = previousDocument
   }
 })
 
@@ -449,6 +526,9 @@ test('all five Alexandria pages share the public HTML, navigation, brand, and di
     assert.ok(footerText.includes(weUnfold.partOf), path)
     assert.ok(footerText.includes(weUnfold.openIntelligence), path)
     for (const [term] of html.replace(svg, '').matchAll(/open intelligence/gi)) assert.equal(term, 'Open Intelligence')
+    for (const [, , elText] of html.matchAll(/<([a-z0-9]+)\b[^>]*\blang="el"[^>]*>([\s\S]*?)<\/\1>/gi)) {
+      assert.doesNotMatch(elText.replace(/<[^>]+>/g, ''), /[A-Za-z]/, `${path} lang="el" contains English text: ${elText}`)
+    }
 
     for (const [, attr, href] of html.matchAll(/\b(src|href)="([^"]+)"/g)) {
       if (href.startsWith('https://')) {
@@ -469,6 +549,11 @@ test('all five Alexandria pages share the public HTML, navigation, brand, and di
   }
   assert.ok(llms.includes('- [Alexandria](https://automagik.si/alexandria/): Open Intelligence model cards and measured GPU economics.'))
   for (const [term] of llms.matchAll(/open intelligence/gi)) assert.equal(term, 'Open Intelligence')
+  const homeHtml = read('./alexandria/index.html')
+  assert.ok(homeHtml.includes('Catalog &amp; Benchmark Plinth'))
+  assert.doesNotMatch(homeHtml, /Live Telemetry Plinth/)
+  assert.ok(homeHtml.includes('publishes weights it trains on Hugging Face under a permissive license'))
+  assert.doesNotMatch(homeHtml, /returns every trained weight to Hugging Face/)
   assert.match(read('./alexandria/models/index.html'), /\(Proposal for roles still in catalog_seed or specialist_target\)/)
   const openJsonUrl = 'https://automagik.si/alexandria/open.json'
   assert.ok(read('./alexandria/open/index.html').includes('<a href="/alexandria/open.json">Open transparency feed (open.json)</a>'))
@@ -504,6 +589,8 @@ test('Alexandria assets, OFL fonts, hero artwork, safe DOM, and Ptolemaic WCAG A
   ]) {
     assert.ok(statSync(new URL(requiredAsset, import.meta.url)).isFile(), requiredAsset)
   }
+  assert.ok(read('./alexandria/fonts/OFL-Cinzel.txt').startsWith('Copyright 2020 The Cinzel Project Authors'))
+  assert.ok(read('./alexandria/fonts/OFL-EBGaramond.txt').startsWith('Copyright 2017 The EB Garamond Project Authors'))
 
   const luminance = token => {
     const hex = css.match(new RegExp(`--${token}: #([a-f0-9]{6});`, 'i'))[1]

@@ -1144,8 +1144,6 @@ try {
       await page.getByRole('heading', { name: 'Removal complete' }).waitFor()
       assert.equal(isolated.sqlite.prepare('SELECT count(*) AS n FROM waitlist').get().n, left, `removed by ${channel}`)
     }
-    // The removal response's styles constrain the header lockup to its displayed size.
-    await page.waitForLoadState('load')
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
     assert.deepEqual(outside, [])
     console.log('PASS native form: missing binding 503; email only; stale WhatsApp POST 503 with no code; earlier code confirms; removal by sender and code; no external request')
