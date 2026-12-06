@@ -30,6 +30,37 @@ would be published beside Arca's page: `landing.test.mjs` holds that there is no
 installer's address answers with a shell script, so no link points at it; Get Arca on the
 home page and in the menus opens `/arca/`.
 
+## Alexandria
+
+Alexandria has five static pages with shared navigation, a footer, and a Historical Ptolemaic
+Alexandria visual identity inspired by the Mouseion and Great Library (papyrus, limestone,
+vellum, travertine, melan, lapis, rubric, olive, and bronze pigments). Typography is 100%
+self-hosted under `alexandria/fonts/` and `assets/brand/` — SIL OFL `Cinzel` and Latin + Greek
+`EB Garamond` (with `OFL-Cinzel.txt` and `OFL-EBGaramond.txt`), plus `DM Sans` and
+`IBM Plex Mono` — with zero external CDN or font requests. The overview hero frames the custom
+Digital Great Library of Alexandria WebP artwork (`alexandria/assets/alexandria-library-hero.webp`
+and `-960.webp`).
+
+| Route | What it covers |
+| --- | --- |
+| `/alexandria/` | Digital Great Library hero, live telemetry plinth, illustrative Knowledge Areas vs. Frontier preview, and four-chamber directory |
+| `/alexandria/models/` | 25 model cards with tier filters, search, pricing, and receipts |
+| `/alexandria/benchmarks/` | Canonical 3-pillar `alex-bench.json` (Realism Mark v2.0, Unfold Bench v0.1.3 upstream summary, Artificial Analysis), illustrative Knowledge Areas interactive ledger, Realism Mark shootout, and the hardware gate |
+| `/alexandria/calculator/` | RTX 5090 reference GPU rent, buy, and payback estimates (`rig_class === "standard_single_gpu"` default), with local Worthit import and an opt-in for specialty rigs |
+| `/alexandria/open/` | Fair Economics and Charter commitments, with raw feeds including `/alexandria/open.json` and `/alexandria/data/alex-bench.json` |
+
+Edit the page templates in `scripts/alexandria-pages.mjs` and regenerate them with
+`scripts/build-pages.mjs`. Each page loads the bundled canonical feeds (`model-cards.json`,
+`alex-bench.json`, `engine-quality-ranking.json`, `gpu-economics.json`, `recipes.json`, and
+`open.json`). The **Knowledge Areas We Evolved — Alexandria vs. Frontier** module
+(`alexandria/knowledge-areas.js`) is explicitly disclosed as an illustrative preview with mocked
+evolution targets; live composite Alex-Bench scores remain `null` until all three pillars hold
+verified receipts. On Models and Alex-Bench, **Refresh from GitHub** loads validated model cards
+or benchmark feeds from Alexandria's `main` branch for the current visit. `alexandria.test.mjs`
+checks the pages, snapshots, assets, OFL fonts, Knowledge Areas, and calculator, while
+`verify-alexandria.mjs` checks all five pages in Chrome at desktop and phone sizes through
+`verify-browser.mjs`.
+
 ## Navigation
 
 It is a website, not one landing page. The header starts with the family's menu button, at
@@ -278,7 +309,7 @@ node apps/landing/scripts/build-art.mjs --check   # committed crops re-derive fr
 node apps/landing/scripts/build-pages.mjs
 node scripts/brand-bundle.mjs              # after a change to styles.css
 bun install --frozen-lockfile --ignore-scripts
-node --test apps/landing/landing.test.mjs apps/landing/waitlist.test.mjs
+node --test apps/landing/landing.test.mjs apps/landing/waitlist.test.mjs apps/landing/alexandria.test.mjs
 LANDING_CHROME=/path/to/chrome node apps/landing/verify-browser.mjs
 node herdr/scripts/privacy-check.mjs
 ```
