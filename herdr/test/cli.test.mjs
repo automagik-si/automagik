@@ -1468,6 +1468,95 @@ test("category add, edit, order, rm (refused while used); ls --json lists them",
 
 // ---- the stale-snapshot rule ----
 
+const instructionsDigest = (text) => createHash("sha256").update(text).digest("hex");
+
+test("am edit checks the instructions SHA-256 against the UTF-8 text am show reported", (t) => {
+  const s = scene(t);
+  const file = team();
+  file.bots[2].instructions = "  Review café 🧪\r\nKeep the whitespace.\n\n";
+  s.seed(file);
+  const show = s.cli(["show", "Dev", "--json"]);
+  assert.equal(show.code, 0, show.err);
+  assert.equal(show.json().instructions, file.bots[2].instructions);
+  const args = ["edit", "Dev", "--expect-instructions-sha256", instructionsDigest(show.json().instructions).toUpperCase(),
+    "--instructions-file", "-", "--json"];
+  const saved = s.cli(args, { input: "New instructions.\n" });
+  assert.equal(saved.code, 0, saved.err);
+  assert.equal(s.bots().bots[2].instructions, "New instructions.");
+  const before = readFileSync(s.botsPath);
+  const stale = s.cli(args, { input: "Stale replacement.\n" });
+  assert.equal(stale.code, 1, stale.err);
+  assert.equal(stale.json().refused, "instructions-changed");
+  assert.deepEqual(readFileSync(s.botsPath), before);
+});
+
+test("am edit can populate absent instructions with the empty-string SHA-256", (t) => {
+  const s = scene(t);
+  const file = team();
+  delete file.bots[2].instructions;
+  s.seed(file);
+  const show = s.cli(["show", "Dev", "--json"]);
+  assert.equal(show.code, 0, show.err);
+  assert.equal(show.json().instructions, "");
+  const saved = s.cli(["edit", "Dev", "--expect-instructions-sha256", instructionsDigest(""),
+    "--instructions", "First instructions.", "--expect-no-pane", "--json"]);
+  assert.equal(saved.code, 0, saved.err);
+  assert.equal(s.bots().bots[2].instructions, "First instructions.");
+});
+
+test("am edit rejects invalid instructions SHA-256 usage and refuses linked edits before contacting the target", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const before = readFileSync(s.botsPath);
+  const flag = "--expect-instructions-sha256";
+  const hash = instructionsDigest("i");
+  for (const args of [
+    ["edit", "Dev", flag, hash, "--role", "changed"],
+    ["edit", "Dev", flag, hash.slice(1), "--instructions", ""],
+    ["edit", "Dev", flag, "g".repeat(64), "--instructions", ""],
+    ["edit", "Dev", flag, "", "--instructions", ""],
+    ["create", "--name", "New", "--agent", "claude", flag, hash, "--instructions", ""],
+  ]) {
+    const r = s.cli(args);
+    assert.equal(r.code, 2, r.err);
+    assert.match(r.err, /--expect-instructions-sha256/);
+  }
+  const linked = s.cli(["edit", "Dev", flag, hash, "--instructions", "", "--machine", "linked", "--project", s.project, "--json"]);
+  assert.equal(linked.code, 2, linked.err);
+  assert.equal(linked.json().refused, "machine-unsupported");
+  assert.deepEqual(readFileSync(s.botsPath), before);
+  assert.deepEqual(s.calls(), []);
+});
+
+for (const inherited of [false, true]) {
+  test(`am edit checks the instructions SHA-256 on the final ${inherited ? "inherited roster" : "roster"} read`, (t) => {
+    const s = scene(t);
+    const cwd = inherited ? join(s.root, "wt") : s.project;
+    if (inherited) git(s.project, "worktree", "add", "-q", cwd);
+    s.seed(team());
+    const updated = team();
+    updated.bots[2].instructions = "A concurrent edit.";
+    const theirs = `${JSON.stringify(updated, null, 2)}\n`;
+    const hook = join(s.root, "change-instructions.mjs");
+    writeFileSync(hook, `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const read = fs.readFileSync;
+let reads = 0;
+fs.readFileSync = (path, ...args) => {
+  if (path === ${JSON.stringify(s.botsPath)} && ++reads === 2) fs.writeFileSync(path, ${JSON.stringify(theirs)});
+  return read(path, ...args);
+};
+syncBuiltinESMExports();
+`);
+    const r = s.cli(["edit", "Dev", "--expect-instructions-sha256", instructionsDigest("i"),
+      "--instructions", "Replacement.", "--json"], { cwd, env: { NODE_OPTIONS: `--import=${hook}` } });
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "instructions-changed");
+    assert.equal(readFileSync(s.botsPath, "utf8"), theirs);
+    if (inherited) assert.equal(existsSync(join(cwd, ".herdr/bots.json")), false);
+  });
+}
+
 test("writeBotsFile refuses a stale snapshot and a file that appeared, writing nothing", (t) => {
   const s = scene(t);
   s.seed(team());

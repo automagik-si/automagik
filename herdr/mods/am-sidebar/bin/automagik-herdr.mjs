@@ -970,9 +970,9 @@ async function writeRemoteBots(project, raw, { preview, confirmUnchanged }) {
  * only: a linked machine's shows in the sidebar from its open space, or once the sidebar
  * itself has written it.
  */
-async function saveProject(project, raw, { list = true, preview, confirmUnchanged } = {}) {
+async function saveProject(project, raw, { list = true, preview, confirmUnchanged, instructionsExpectation } = {}) {
   if (project.machine) return writeRemoteBots(project, raw, { preview, confirmUnchanged });
-  writeBotsFile(project.dir, raw, project.expected, fsIo, project.text, preview);
+  writeBotsFile(project.dir, raw, project.expected, fsIo, project.text, preview, { instructionsExpectation });
   if (list) listProject(project.key);
   if (project.dir !== project.key) report([worktreeNote(project, await changesIn(project.key, project.dir))]);
 }
@@ -1071,18 +1071,35 @@ function checkBotsForSave(raw, before, preview) {
  * `raw === null` deletes the file (the project's last bot removed). `before`, for checkBots, is
  * the text the edit started from when that isn't the file written (a worktree's first edit).
  */
-export function writeBotsFile(key, raw, expected, io = fsIo, before = expected, preview, { guarded, replacement } = {}) {
+export function writeBotsFile(key, raw, expected, io = fsIo, before = expected, preview, { guarded, replacement, instructionsExpectation } = {}) {
   if (expected === undefined) throw new Error("writeBotsFile: pass the text the edit started from (null for a new file)");
   const path = under(key, BOTS_PATH);
   if (raw !== null) checkBotsForSave(raw, before, preview);
-  let now;
-  try { now = io.read(path); } catch (e) {
-    throw new CliError(`Not saved: can't read ${path} again: ${e?.message ?? e}`, 1,
-      guarded ? { refused: "roster-unreadable" } : null);
+  const coded = guarded || instructionsExpectation;
+  let now, current, currentBot;
+  let readPath = path;
+  try {
+    now = io.read(path);
+    current = now;
+    if (now === null && instructionsExpectation?.inheritedPath) {
+      // A worktree's first edit uses the main checkout's roster as its starting point.
+      readPath = instructionsExpectation.inheritedPath;
+      current = io.read(readPath);
+    }
+    if (instructionsExpectation && current !== null) {
+      currentBot = parseBots(current).file.bots.find((bot) => bot.id === instructionsExpectation.botId);
+    }
+  } catch (e) {
+    throw new CliError(`Not saved: can't read ${readPath} again: ${e?.message ?? e}`, 1,
+      coded ? { refused: "roster-unreadable" } : null);
   }
-  if (now !== expected) {
-    throw new CliError(`Not saved: ${path} changed since it was read (another edit landed first). Run the command again.`, 1,
-      guarded ? { refused: "roster-changed" } : null);
+  if (currentBot && createHash("sha256").update(currentBot.instructions).digest("hex") !== instructionsExpectation.sha256) {
+    throw new CliError(`Not saved: ${currentBot.name}'s stored instructions changed. Read them again before editing.`,
+      1, { refused: "instructions-changed" });
+  }
+  if (now !== expected || (readPath !== path && current !== before)) {
+    throw new CliError(`Not saved: ${readPath} changed since it was read (another edit landed first). Run the command again.`, 1,
+      coded ? { refused: "roster-changed" } : null);
   }
   try {
     if (raw === null) return io.remove(path);
@@ -1090,7 +1107,7 @@ export function writeBotsFile(key, raw, expected, io = fsIo, before = expected, 
     if (expected === null) { io.mkdir(under(key, ".herdr")); io.create(path, text); } else io.replace(path, text);
   } catch (e) {
     if (e?.code === "EEXIST") throw new CliError(`Not saved: ${path} appeared since it was read. Run the command again.`, 1,
-      guarded ? { refused: "roster-changed" } : null);
+      coded ? { refused: "roster-changed" } : null);
     throw new CliError(`Not saved: ${e?.message ?? e}`);
   }
 }
@@ -2454,6 +2471,7 @@ const OPTIONS = {
   json: { type: "boolean" }, all: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean" },
   project: { type: "string" }, "app-home": { type: "boolean" }, name: { type: "string" }, agent: { type: "string" }, kind: { type: "string" },
   role: { type: "string" }, instructions: { type: "string" }, "instructions-file": { type: "string" },
+  "expect-instructions-sha256": { type: "string" },
   code: { type: "string" },
   lead: { type: "string" }, "lead-project": { type: "string" }, "no-lead-project": { type: "boolean" },
   "old-lead": { type: "string" },
@@ -2553,6 +2571,10 @@ Usage: am <command> [options]                   (every command takes --json and 
                                        drops it unless given again (empty on edit clears it)
   edit <bot> [the create options] [--code true|false] [--unplanned] [--no-model] [--no-category]
              [--start]                  start the bot once the edit is saved
+             [--expect-instructions-sha256 HEX]
+                                       with --instructions or --instructions-file, require the SHA-256 of
+                                       the stored UTF-8 instructions (am show --json); local edits only
+                                       --json gives refused: "instructions-changed" on a mismatch
              [--expect-no-pane]         save on this computer only after checking for bot and worker panes
                                        (including exited panes) and open attachments; cannot use --start
                                        --json gives a refusal code when a check fails
@@ -4195,7 +4217,17 @@ async function cmdCreate(opts) {
 }
 
 async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
+  const sha256 = opts["expect-instructions-sha256"]?.toLowerCase();
+  if (sha256 !== undefined && opts.machine !== undefined) {
+    throw new CliError("Run am edit --expect-instructions-sha256 on the machine that holds the bot definition.",
+      2, { refused: "machine-unsupported" });
+  }
   const { project, bot } = await botEditTarget(opts, ref);
+  const instructionsExpectation = sha256 === undefined ? undefined : {
+    botId: bot.id,
+    sha256,
+    inheritedPath: project.dir !== project.key && project.expected === null ? under(project.key, BOTS_PATH) : undefined,
+  };
   const stored = project.raw.bots.find((b) => b?.id === bot.id);
   const agent = opts.agent === undefined ? bot.agent : resolveAgent(opts.agent, agentTable());
   const modelEdit = opts.model !== undefined || (opts.agent !== undefined && stored?.model && !opts["no-model"]);
@@ -4215,9 +4247,12 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
     if (why) throw new CliError(why);
   }
   if (opts["expect-no-pane"]) {
-    await saveWithoutPane(project, bot, raw);
+    await saveWithoutPane(project, bot, raw, { instructionsExpectation });
     listProject(project.key);
-  } else await saveProject(project, raw);
+  } else {
+    await saveProject(project, raw, { instructionsExpectation });
+    if (instructionsExpectation && !opts.start) repairCliLinks?.();
+  }
   const saved = raw.bots.find((b) => b?.id === bot.id);
   if (entry.worker?.tier !== undefined && saved.worker?.tier === undefined) {
     if (saved.worker) entry.worker = saved.worker; else delete entry.worker;
@@ -4737,7 +4772,7 @@ function localLedgerHomes(key, ledgerName) {
   return homes;
 }
 
-async function saveWithoutPane(project, bot, raw, replacement) {
+async function saveWithoutPane(project, bot, raw, { replacement, instructionsExpectation } = {}) {
   const errors = checkBots(raw, project.text);
   if (errors.length) throw paneGuardRefusal("roster-invalid", `Not saved: ${errors.join("; ")}`);
   const paths = localLedgerHomes(project.key, "attach").map(attachPath).sort();
@@ -4779,7 +4814,10 @@ async function saveWithoutPane(project, bot, raw, replacement) {
         && (row.project == null || row.project === project.key));
       if (open) throw paneGuardRefusal("attached", `${bot.name} still has an open attachment in ${path}.`);
     }
-    try { writeBotsFile(project.dir, raw, project.expected, fsIo, project.text, undefined, { guarded: true, replacement }); }
+    try {
+      writeBotsFile(project.dir, raw, project.expected, fsIo, project.text, undefined,
+        { guarded: true, replacement, instructionsExpectation });
+    }
     catch (e) {
       if (e.detail?.refused) throw e;
       throw paneGuardRefusal("roster-save-failed", e.message);
@@ -4832,7 +4870,7 @@ async function cmdRm(opts, [ref]) {
     if (!replacement || others.length !== project.raw.bots.length - 1) {
       throw paneGuardRefusal("roster-invalid", "Couldn't identify a single bot definition to remove.");
     }
-    await saveWithoutPane(project, bot, raw, replacement);
+    await saveWithoutPane(project, bot, raw, { replacement });
   } else if (raw) checkBotsForSave(raw, project.text);
   const save = () => saveProject(project, raw, { list: false, confirmUnchanged: true });
   const target = machine ? await connectedMachine(machine) : null;
@@ -19532,6 +19570,17 @@ async function dispatch(argv, io) {
     report(["--expect-no-pane goes with am rm or am edit."]);
     return 2;
   }
+  const expectedInstructions = opts["expect-instructions-sha256"];
+  if (expectedInstructions !== undefined) {
+    if (command !== "edit" || (opts.instructions === undefined && opts["instructions-file"] === undefined)) {
+      report(["--expect-instructions-sha256 goes with am edit and requires --instructions or --instructions-file."]);
+      return 2;
+    }
+    if (!/^[0-9a-f]{64}$/i.test(expectedInstructions)) {
+      report(["--expect-instructions-sha256 needs 64 hexadecimal digits."]);
+      return 2;
+    }
+  }
   if (opts["expect-ledger"] && command !== "workers") {
     report(["--expect-ledger goes with am workers only."]);
     return 2;
@@ -19614,7 +19663,7 @@ async function dispatch(argv, io) {
     // The accounts read is read-only on every machine (RFC 0043), so it repairs nothing either;
     // nor does the reader's read-only login --check (#1509), nor a linked machine's install (#206).
     // A caller's linked launch may be refused, including after automatic holder selection.
-    if (!preview && !readOnly && !callerAction && !endingWorker && !opts["expect-no-pane"]
+    if (!preview && !readOnly && !callerAction && !endingWorker && !opts["expect-no-pane"] && expectedInstructions === undefined
         && !["accounts", "models", "proxy", "stop", "watch", "workers"].includes(command)
         && (command !== "login" || !opts.check))
       io.repairCliLinks?.();
@@ -19659,7 +19708,7 @@ async function dispatch(argv, io) {
     const out = command === "proxy" ? await run(opts, rest, io)
       : linkedInstall ? await run(opts, rest, { ...io, machineCount: tokens.filter((t) => t.kind === "option" && t.name === "machine").length })
       : command === "attach" ? await run(opts, rest, warnedRelabels, { skipRelabels })
-      : await run(opts, rest, warnedRelabels, callerAction ? io.repairCliLinks : undefined);
+      : await run(opts, rest, warnedRelabels, callerAction || expectedInstructions !== undefined ? io.repairCliLinks : undefined);
     if (out === PRINTED) return exitAfter.code;
     const tidyBeforeJson = warnedRelabels !== undefined && opts.json && !out?.partial;
     const tidyOptions = { localOnly: opts["local-only"], skipRelabels };
