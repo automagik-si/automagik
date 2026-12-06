@@ -1691,9 +1691,9 @@ async function sweep(path, ended) {
  * readOnly (the import's dry run, #486): the one-time import's rows as it would write them,
  * and no file made.
  */
-async function ledgerRows(path, { readOnly = false, local = false, requireLedger = false } = {}) {
-  const rows = readAttachFile(path, { strict: requireLedger });
-  if (rows !== null) return rows;
+async function ledgerRows(path, { readOnly = false, local = false, requireLedger = false,
+  storedRows = readAttachFile(path, { strict: requireLedger }) } = {}) {
+  if (storedRows !== null) return storedRows;
   if (local && await workerTransport()) {
     throw localStartRefusal("transport", "The first attach ledger import needs the core's direct socket. Run am start from the host.");
   }
@@ -1726,7 +1726,8 @@ let viewOnce = null;
 export function attachView({ readOnly = false, requireLedger = false } = {}) {
   viewOnce ??= (async () => {
     const path = attachPath(appHome());
-    const rows = await ledgerRows(path, { readOnly, requireLedger });
+    const storedRows = readAttachFile(path, { strict: requireLedger });
+    const rows = await ledgerRows(path, { readOnly, requireLedger, storedRows });
     const core = await coreId();
     if (requireLedger) await pinIdentityCore();
     const machines = await machinesNow();
@@ -1743,7 +1744,8 @@ export function attachView({ readOnly = false, requireLedger = false } = {}) {
     // (atKey; a linked machine's place is its core id, and a project's checkouts on two
     // machines share their bots' ids). byTerminal: by hc address ("lab/t8" for a machine's).
     // unknown: a machine's rows whose machine isn't connected (neither live nor ended).
-    return { core, path, machines, ended, unknown, ...(readOnly ? { rows } : {}), live: new Map(live.filter((l) => placeOfRow(l.binding) === null).map((l) => [l.binding.bot, l])),
+    return { core, path, machines, ended, unknown, ...(readOnly ? { rows, ledgerMissing: storedRows === null } : {}),
+      live: new Map(live.filter((l) => placeOfRow(l.binding) === null).map((l) => [l.binding.bot, l])),
       liveAt: new Map(live.map((l) => [atKey(l.binding.bot, placeOfRow(l.binding)), l])),
       unknownAt: new Map(unknown.map((b) => [atKey(b.bot, placeOfRow(b)), b])),
       byTerminal: new Map(live.map((l) => [addressOf(l.binding, machines), l])) };
@@ -4115,15 +4117,13 @@ async function liveRows(botId, view) {
   const get = await attachedGet(botId, view);
   return get ? [get] : [];
 }
-const relabelIo = (readOnly) => ({
+const labelIo = {
   rows: async (botId) => {
     await pinIdentityCore();
-    return liveRows(botId, await attachView({ readOnly }));
+    return liveRows(botId, await attachView({ readOnly: true }));
   },
   label: async (address, words) => (await hc(["label", address, ...words])).code === 0,
-});
-const labelIo = relabelIo(false);
-const readOnlyLabelIo = relabelIo(true);
+};
 
 /**
  * After a write, the live panes of every bot whose labels the edit changed (rank, lead
@@ -4228,8 +4228,7 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
     for (const m of crossMembersOf(entry)) listProject(m.project);
   }
   warnCrossLinkAfterSave(project, raw, bot.id);
-  const io = opts["expect-no-pane"] ? readOnlyLabelIo : labelIo;
-  const relabelled = project.machine ? [] : await relabelAfter(project.file, raw, bot.id, io);
+  const relabelled = project.machine ? [] : await relabelAfter(project.file, raw, bot.id);
   const wake = await saveWake(project, bot.id, opts);
   const result = { id: bot.id, ...placeOf(project), bot: entry, relabelled, ...wake };
   if (opts.start) {
@@ -4839,7 +4838,6 @@ async function cmdRm(opts, [ref]) {
   const target = machine ? await connectedMachine(machine) : null;
   if (!prove) await withBotAttachmentLocks(project, bot, opts, target, save);
   await removeBotWake(project, bot.id);
-  const io = prove ? readOnlyLabelIo : labelIo;
   if (!last) await relabelAfter(file, raw, undefined, target ? {
     rows: async (id) => {
       const ledger = await linkedAttachOn(machine, target.id, project.key, { allowMissing: true });
@@ -4847,7 +4845,7 @@ async function cmdRm(opts, [ref]) {
       return held?.get.labels?.[BOT_LABEL] === id ? [held.get] : [];
     },
     label: labelIo.label,
-  } : io);
+  } : labelIo);
   if (last) report([`${bot.name} was the project's last bot: ${fileName(project)} was deleted.`]);
   return opts.json ? { removed: bot.id, ...placeOf(project), deletedFile: last, attachedTerminals: [] } : `${bot.name} (${bot.id}) removed.`;
 }
@@ -13445,7 +13443,7 @@ function definedIn(key, botId, { strict = false } = {}) {
  * names (attach.js: the bot's main checkout) when it does; else the one project among the
  * fallbacks (botProjectHints) that does. Two fallbacks defining it are refused, never chosen between.
  */
-async function callingBot(opts, { readOnly = false } = {}) {
+async function callingBot(opts) {
   const self = process.env.HC_TERMINAL_ID;
   if (!self) throw new CliError("Only a bot starts workers, from its own pane: HC_TERMINAL_ID isn't set here, so this isn't a bot's pane.");
   // Three answers, told apart (#1125): no such terminal (hc's not_found), a lookup that failed (the
@@ -13462,7 +13460,8 @@ async function callingBot(opts, { readOnly = false } = {}) {
   const named = opts.project !== undefined ? await namedKeyOf(opts.project) : null;
   if (named) namedKeys.add(named);
   // Which bot this pane plays is the attach ledger's answer, never its label.
-  const binding = (await attachView({ readOnly })).byTerminal.get(address)?.binding;
+  const view = await attachView({ readOnly: true });
+  const binding = view.byTerminal.get(address)?.binding;
   const botId = binding?.bot;
   if (!botId) throw new CliError(await unboundRefusal(me, address));
   // The named project as namedKeyOf keys it (never a parent's); its bots file must parse.
@@ -13488,7 +13487,7 @@ async function callingBot(opts, { readOnly = false } = {}) {
     hit = defining[0];
   }
   if (hit.bot.planned) throw new CliError(`${hit.bot.name} is planned; a planned bot starts no workers.`);
-  return { me: { ...me, address }, bot: hit.bot, project: hit.project };
+  return { me: { ...me, address }, bot: hit.bot, project: hit.project, view };
 }
 
 /**
@@ -14501,9 +14500,9 @@ async function cmdWorkerKill(opts, panes) {
   if (panes.length !== 1 || optionLike(panes[0])) throw new CliError("worker kill takes one terminal: am worker kill <pane>.", 2);
   const [pane] = panes;
   if (pane.includes("/")) throw new CliError(`worker kill ends a worker on this computer only; ${pane} names another machine. Nothing was ended.`);
-  const { me, bot } = await callingBot(opts);
+  const { me, bot, view } = await callingBot(opts);
   const self = me.address ?? process.env.HC_TERMINAL_ID;
-  const result = await killWorker(pane, { bot, self, view: await attachView() });
+  const result = await killWorker(pane, { bot, self, view });
   const { address, state, branch } = result;
   if (!result.ended) {
     return opts.json ? { terminal: address, ended: false, state }
@@ -14529,11 +14528,20 @@ async function killWorker(pane, { bot, self, view, say }) {
       { workerOf: bot.id, core: view.core });
     // Read the ledger again without importing, sweeping or locking it. The first view is cached.
     try {
-      const { byKey } = foldAttach(readAttachFile(view.path) ?? []);
+      const storedRows = readAttachFile(view.path);
+      const legacy = storedRows === null && view.ledgerMissing;
+      const { byKey } = foldAttach(legacy ? view.rows : storedRows ?? []);
       const callerKey = attachKey(view.byTerminal.get(self).binding);
       const caller = byKey.get(callerKey);
       if (caller?.bot !== bot.id || addressOf(caller, view.machines) !== self) {
         throw new CliError(`The attach ledger no longer binds ${self} to ${bot.name}`);
+      }
+      // A pre-ledger caller has only the observed label, so confirm its pane again.
+      if (legacy) {
+        const get = await hcGet(self);
+        if (!sameLivePane(get, self, caller.created_ms) || get.labels?.[BOT_LABEL] !== bot.id) {
+          throw new CliError(`${self} could not be confirmed as ${bot.name}'s pane`);
+        }
       }
       if (byKey.has(attachKey({ core: view.core, terminal: address, created_ms: target.created_ms }))) {
         throw new CliError(`The attach ledger now binds ${address} to a bot`);
@@ -16743,7 +16751,7 @@ async function cmdWorker(opts, rest) {
   if (opts.lead !== undefined && !LEAD_SHAPE.test(opts.lead)) {
     throw new CliError(`--lead: "${opts.lead}" isn't a bot id (b- plus 10 base32 characters) or a Genie session (session-<uuid>).`, 2);
   }
-  const { me, bot, project } = await callingBot(opts, { readOnly: true });
+  const { me, bot, project } = await callingBot(opts);
   // The bots file's warnings about this bot (model.js names it first: a bad worker field dropped,
   // a retired agent), on stderr at once, so a refused call shows them too; --json lists them.
   const fileWarnings = project.warnings.filter((w) => w.startsWith(`${bot.id}: `));
