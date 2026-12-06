@@ -281,6 +281,12 @@ export function mirrorTool(host) {
       const observation = exec.reviewGuardUnheld
       const marked = typeof observation?.reason === 'string'
       const dispatchNested = marked || dispatched !== undefined
+      // A nested card run for one question (runNested): its execution also ends when the agent
+      // takes that question back, while the turn goes on.
+      const nestedRun = host.nestedRunOf?.(callId)
+      if (nestedRun !== undefined) nestedRun.entered = true
+      const questionOnly = () => nestedRun !== undefined && exec.signal?.aborted === true && nestedRun.turn?.aborted !== true
+      let withdrawn = false
       const ownsTool = () => typeof sessionId === 'string' && sessionId !== '' && session.id === sessionId
         && exec.agent === agent && agent.session === session && exec.callId === callId
         && host.runOf(sessionId) === live && tool !== undefined && live.run === run
@@ -378,6 +384,13 @@ export function mirrorTool(host) {
       try {
         try {
           for (;;) {
+            if (questionOnly()) {
+              // Only the question it was run for is answered (it is already, as the agent took it
+              // back); a newer question for the call is left to be asked, and the run goes on.
+              nestedRun.question.answer({ outcome: { outcome: 'cancelled' } })
+              withdrawn = true
+              break
+            }
             if (dispatched && !dispatchCurrent()) {
               rejectDispatched()
               break
@@ -414,10 +427,18 @@ export function mirrorTool(host) {
               if (captured.decide()) continue
               let outcome
               try {
-                outcome = await ask(host, live, tool, exec, permission)
+                // A nested card's dialog also closes when the agent takes the question back.
+                const signal = nestedRun === undefined || permission.signal === undefined || exec.signal === undefined
+                  ? exec.signal : AbortSignal.any([exec.signal, permission.signal])
+                outcome = await ask(host, live, tool, exec, permission, { signal })
               } catch (error) {
                 if (!dispatched) throw error
                 outcome = 'rejected'
+              }
+              // The agent took this question back during its dialog: cancelled, never a no.
+              if (nestedRun !== undefined && permission.signal?.aborted === true && exec.signal?.aborted !== true) {
+                permission.answer({ outcome: { outcome: 'cancelled' } })
+                continue
               }
               const decision = dispatched && (outcome === 'unavailable' || !matchesQuestion(permission)) ? 'rejected' : outcome
               if (live.policyManaged === true && decision === 'allowed-once') captured.answer(decision)
@@ -459,7 +480,7 @@ export function mirrorTool(host) {
           // The card's body is done asking, however it left: a question that comes for the call
           // now has nobody to ask it, and the agent's run answers it as cancelled (acp.js
           // onPermission). One still stored when the body failed is withdrawn the same way.
-          if (!dispatched || dispatchCurrent()) {
+          if (!withdrawn && (!dispatched || dispatchCurrent())) {
             tool.mirrored = true
             tool.permission?.answer({ outcome: { outcome: 'cancelled' } })
           }
