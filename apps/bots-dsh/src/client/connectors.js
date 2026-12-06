@@ -11,7 +11,7 @@ import { useDockHold } from './card-hold.js'
 import { heldCardKey } from './sources.js'
 import { CellEmpty } from './cell-empty.js'
 import { hostText, t } from './i18n.js'
-import { CheckIcon, ChevronDownIcon } from './icons.js'
+import { CheckIcon, ChevronDownIcon, CloseIcon } from './icons.js'
 import { ViewCard } from './widget-cell.js'
 
 export { GitHubMark } from './connector-marks.js'
@@ -103,6 +103,52 @@ function ClientPanel({ connector, actions, run }) {
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: clientId.trim() === '', onClick: () => void run(actions.connectorClient(connector.id, clientId.trim(), clientSecret.trim() || undefined)) }, t('Continue'))))
 }
 
+// --- GitHub's ways in ------------------------------------------------------
+// One list, in one order, on Settings → Apps and on the in-chat request_connector card:
+//   1. Sign in with GitHub: the device flow through Automagik's own GitHub app, when this
+//      build carries its client id (host/connectors/github-app.js).
+//   2. Use <login> (gh): the account the GitHub CLI is signed in to on this machine. The
+//      host names only the login; the click sends that login back, and the host takes the
+//      token from gh only if GitHub says it is still that account. Never adopted unasked.
+//   3. A pasted token, last.
+// Whatever this build lacks drops out; the token always stays, so GitHub is never NOT SET UP.
+export const githubDeviceReady = connector => connector?.auth?.kind === 'oauth'
+  && (connector.auth.client?.deviceFlow !== true || Boolean(connector.auth.client?.id))
+
+export function githubWays(connector) {
+  const ways = []
+  if (githubDeviceReady(connector)) ways.push('device')
+  if (typeof connector?.local?.login === 'string' && connector.local.login !== '') ways.push('gh')
+  if (connector?.auth?.token === true) ways.push('token')
+  return ways
+}
+
+// Starts the device sign-in. The window is reserved inside the click so it is not blocked;
+// the code goes to the clipboard first, then GitHub's device page opens (openSignIn).
+const startSignIn = (connector, actions, run) => {
+  const win = reserveWindow()
+  void run(actions.connectorConnect(connector.id, {}), view => openSignIn(win, connector.id, view), () => win.close())
+}
+
+export function GitHubWays({ connector, actions, run, busy = false, onToken }) {
+  const ways = githubWays(connector)
+  const login = connector.local?.login
+  return h('div', { className: 'bt-connector-ways', role: 'group', 'aria-label': t('Ways to connect {name}', { name: connector.name ?? 'GitHub' }) },
+    ways.map((way) => {
+      if (way === 'device') {
+        return h('button', { key: way, type: 'button', className: 'bt-soft bt-soft-sm bt-connector-primary', 'data-way': way, disabled: busy, onClick: () => startSignIn(connector, actions, run) }, t('Sign in with GitHub'))
+      }
+      if (way === 'gh') {
+        return h('button', {
+          key: way, type: 'button', className: 'bt-soft bt-soft-sm', 'data-way': way, disabled: busy,
+          title: t('Use the GitHub account already signed in on this machine ({login})', { login }),
+          onClick: () => void run(actions.connectorConnect(connector.id, { local: true, login })),
+        }, t('Use {login} (gh)', { login }))
+      }
+      return h('button', { key: way, type: 'button', className: 'bt-connector-link', 'data-way': way, disabled: busy, onClick: onToken }, ways.length > 1 ? t('Use a token instead') : t('Paste a token'))
+    }))
+}
+
 function TokenPanel({ connector, actions, run, onDone }) {
   const [token, setToken] = useState('')
   const isKey = connector.auth?.kind === 'key'
@@ -143,23 +189,25 @@ export function ConnectorRow({ connector, actions }) {
   const pending = connector.pending
   const row = useRef(null)
   useMorph(row, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ''}`)
-  const signIn = () => {
-    const win = reserveWindow()
-    void run(actions.connectorConnect(connector.id, {}), view => openSignIn(win, connector.id, view), () => win.close())
-  }
+  const signIn = () => startSignIn(connector, actions, run)
   const connect = () => {
     if (connector.auth?.kind === 'none') return void run(actions.connectorConnect(connector.id, {}))
     if (connector.auth?.kind === 'key') return setForm('token')
     if (connector.auth?.kind === 'oauth') return connector.auth.client?.id || !connector.auth.token ? signIn() : setForm('token')
     return undefined
   }
+  // GitHub draws its ways in under the head, in their one order (GitHubWays), instead of
+  // a Connect or Sign in again button.
+  const github = connector.id === 'github' && connector.auth?.kind === 'oauth'
+  const offering = github && !pending && !form && (connector.state === 'off' || connector.state === 'needs-sign-in')
   const button = (label, onClick) => h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick }, label)
+  const disconnect = () => button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))
   let actionsNode = null
   if (pending || form) actionsNode = null
-  else if (connector.state === 'needs-sign-in') actionsNode = [button(t('Sign in again'), signIn), button(t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
-  else if (connector.state === 'error') actionsNode = [button(t('Try again'), () => void run(actions.connectorRetry(connector.id))), button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
-  else if (on) actionsNode = button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))
-  else {
+  else if (connector.state === 'needs-sign-in') actionsNode = github ? disconnect() : [button(t('Sign in again'), signIn), disconnect()]
+  else if (connector.state === 'error') actionsNode = [button(t('Try again'), () => void run(actions.connectorRetry(connector.id))), disconnect()]
+  else if (on) actionsNode = disconnect()
+  else if (!github) {
     actionsNode = [
       connector.auth?.kind === 'oauth' && connector.auth.token === true && connector.auth.client?.id
         ? h('button', { key: 'token', type: 'button', className: 'bt-connector-link', disabled: busy, onClick: () => setForm('token') }, t('Use a token instead'))
@@ -176,6 +224,7 @@ export function ConnectorRow({ connector, actions }) {
       actionsNode ? h('span', { className: 'bt-connector-actions' }, actionsNode) : null),
     connector.readOnly !== undefined && on && connector.state === 'ready' ? h('div', { className: 'bt-connector-ro' },
       h(SwitchRow, { label: t('Read-only'), on: connector.readOnly === true, onChange: checked => void run(actions.connectorSet(connector.id, { readOnly: checked })) })) : null,
+    offering ? h(GitHubWays, { connector, actions, run, busy, onToken: () => setForm('token') }) : null,
     h(SignInPanel, { connector, actions, run, onUseToken: () => setForm('token') }),
     connector.state === 'needs-client' && !pending?.kind ? h(ClientPanel, { connector, actions, run }) : null,
     form === 'token' ? h(TokenPanel, { connector, actions, run, onDone: () => { setForm(null); setError(null) } }) : null,
@@ -446,20 +495,62 @@ const connectorView = (request, settled = false) => ({
   ].filter(Boolean),
 })
 
-function ConnectorCard({ sessionId, bot, request, actions, inline = false }) {
+// GitHub's request card offers its ways in right in the chat, the same list in the same
+// order as Settings → Apps (GitHubWays), then follows the sign-in it started: the device
+// code, the page to enter it on and the wait, until the host settles the request.
+function GitHubRequestCard({ sessionId, bot, request, connector, actions, inline = false }) {
+  const hold = useDockHold(sessionId, 'connector', request.id, actions, inline)
+  const [form, setForm] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const run = (task, after, failed) => {
+    setBusy(true); setError(null)
+    return Promise.resolve(task).then(value => { after?.(value) }, (failure) => { failed?.(); setError(failure?.message ?? String(failure)) }).finally(() => setBusy(false))
+  }
+  const title = t('{bot} needs {name}', { bot: bot.name, name: request.name ?? connector.name })
+  const pending = connector.pending
+  const offering = !pending && form === null && ['off', 'needs-sign-in', 'error'].includes(connector.state)
+  const status = connector.state === 'off' ? '' : statusText(connector)
+  return h('div', {
+    className: ['dv-view', 'dv-q', inline ? '' : 'dv-q-raised', 'bt-connector-card'].filter(Boolean).join(' '),
+    role: 'group', 'aria-label': title, 'data-state': connector.state, onFocusCapture: hold, onPointerDownCapture: hold,
+  },
+  h('div', { className: 'dv-view-head' },
+    h('span', { className: 'dv-view-icon', 'aria-hidden': true }, h(ConnectorMark, { connector })),
+    h('p', { className: 'dv-view-title' }, title),
+    h('button', { type: 'button', className: 'dv-q-x', 'aria-label': t('Dismiss'), title: t('Dismiss'), onClick: () => { hold(); void actions.connectorRequestCancel(request.id) } }, h(CloseIcon))),
+  h('div', { className: 'dv-view-body bt-connector-card-body' },
+    // Bot-written: drawn as plain text, nothing in it renders or links.
+    request.purpose ? h('p', { className: 'bt-connector-purpose' }, String(request.purpose)) : null,
+    status ? h('span', { className: 'bt-connector-status', role: 'status' }, status) : null,
+    offering ? h(GitHubWays, { connector, actions, run, busy, onToken: () => setForm('token') }) : null,
+    h(SignInPanel, { connector, actions, run, onUseToken: () => setForm('token') }),
+    form === 'token' ? h(TokenPanel, { connector, actions, run, onDone: () => { setForm(null); setError(null) } }) : null,
+    error ? h('div', { className: 'bt-connector-error', role: 'alert' }, hostText(error)) : null))
+}
+
+const requestedRow = (roster, request) => (roster?.connectors?.connectors ?? []).find(entry => entry.id === request.connectorId)
+
+function ConnectorCard({ sessionId, bot, request, roster, actions, inline = false }) {
   const name = request.name ?? request.connectorId
+  const row = requestedRow(roster, request)
+  if (row?.id === 'github' && row.auth?.kind === 'oauth') return h(GitHubRequestCard, { sessionId, bot, request, connector: row, actions, inline })
   return h(RequestView, {
     sessionId, kind: 'connector', request, actions, inline,
     title: t('{bot} needs {name}', { bot: bot.name, name }),
     view: connectorView(request),
-    onAnswer: values => { if (values?.confirmed === true) actions.openConnectors(); else void actions.connectorRequestCancel(request.id) },
+    // Connect opens the connector's own view, where its ways to sign in are.
+    onAnswer: values => { if (values?.confirmed === true) actions.openConnectors(request.connectorId); else void actions.connectorRequestCancel(request.id) },
   })
 }
 
-function SettledConnector({ bot, request }) {
+function SettledConnector({ bot, request, roster }) {
+  // Connected: the card ends on the account it signed in as.
+  const account = request.status === 'connected' ? requestedRow(roster, request)?.account : null
+  const view = connectorView(request, true)
   return h(ViewCard, {
     title: t('{bot} needs {name}', { bot: bot.name, name: request.name ?? request.connectorId }),
-    view: connectorView(request, true),
+    view: account ? { ...view, children: [{ type: 'text', text: literal(t('Connected as {account}', { account })) }, ...view.children] } : view,
     settled: true,
     answer: { action: 'connect', values: { confirmed: request.status === 'connected' } },
   })
@@ -475,8 +566,8 @@ export function ConnectorToolCell({ sessionId, callId, done, content, roster, ac
   if (request?.status === 'pending' && heldCards[heldCardKey('connector', request.id)] > 0) return h(CellEmpty)
   if (request) {
     return request.status === 'pending'
-      ? h('div', { className: 'bt-q-inline' }, h(ConnectorCard, { sessionId, bot, request, actions, inline: true }))
-      : h('div', { className: 'bt-q-inline' }, h(SettledConnector, { bot, request }))
+      ? h('div', { className: 'bt-q-inline' }, h(ConnectorCard, { sessionId, bot, request, roster, actions, inline: true }))
+      : h('div', { className: 'bt-q-inline' }, h(SettledConnector, { bot, request, roster }))
   }
   if (done && /already connected/.test(contentText(content))) return h(CellEmpty)
   return h(CellEmpty)
@@ -491,7 +582,7 @@ export function ConnectorDock({ sessionId, useRoster, useCards, useHeldCards, ac
   const drawn = entry => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey('connector', entry.id)] > 0)
   const waiting = (roster.connectorRequests?.[bot.id] ?? []).filter(entry => entry.status === 'pending' && !drawn(entry))
   if (waiting.length === 0) return null
-  return h('div', { className: 'bt-q-dock bt-secret-dock' }, waiting.map(request => h(ConnectorCard, { key: request.id, sessionId, bot, request, actions })))
+  return h('div', { className: 'bt-q-dock bt-secret-dock' }, waiting.map(request => h(ConnectorCard, { key: request.id, sessionId, bot, request, roster, actions })))
 }
 
 const RULE_LABELS = {
@@ -641,6 +732,14 @@ export const CONNECTOR_CSS = `
 .bt-connector-chips .bt-secret-seg{height:26px;padding:0 10px;border:.5px solid var(--bt-line)}
 .bt-connector-chips .bt-secret-seg[aria-pressed=true]{background:var(--bt-active)}
 .bt-connector-ro{padding-left:48px}
+.bt-connector-ways{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-left:48px}
+/* docs/brand: the one primary button per view is flat ink with background-coloured words. */
+.bt-connector-ways .bt-connector-primary{background:var(--bt-ink);color:var(--bt-main);border-color:transparent}
+.bt-connector-card-body{display:flex;flex-direction:column;gap:10px}
+.bt-connector-card .bt-connector-ways,.bt-connector-card .bt-connector-form{padding-left:0}
+.bt-connector-card .bt-connector-status{white-space:normal}
+.bt-connector-card[data-state=error] .bt-connector-status{color:var(--st-bad-strong,var(--bt-danger))}
+.bt-connector-purpose{margin:0;font-size:14px;line-height:20px;color:var(--bt-ink);white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-connector-device{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .bt-connector-copied:empty{display:none}
 .bt-connector-copied-text{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--bt-ink-2);animation:bt-veil-in .2s ease-out}

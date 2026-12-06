@@ -371,7 +371,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       ui.set(state => (state.memory && (id === undefined || (state.memory === id && state.memoryInstance === instance))
         ? { ...state, memory: null } : state))
     },
-    openConnectors: () => { ui.set(state => ({ ...state, settings: { page: 'connectors', id: null }, menu: null, palette: null, newChat: null })) },
+    openConnectors: (id = null) => { ui.set(state => ({ ...state, settings: { page: 'connectors', id: typeof id === 'string' ? id : null }, menu: null, palette: null, newChat: null })) },
     setPanelView: (view) => {
       if (view !== 'details' && view !== 'browser' && view !== 'side') return
       ui.set(state => (state.details && state.view !== view ? { ...state, view, panelYield: yieldTo(state, view) } : state))
