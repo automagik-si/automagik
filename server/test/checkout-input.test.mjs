@@ -16,6 +16,7 @@ afterEach(() => { for (const dir of owned.splice(0)) rmSync(dir, { recursive: tr
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'checkout-reader-test-')); owned.push(dir); return dir }
 const provider = '@automagik/vault-onepassword-dsh'
 const locale = '@automagik/locale-pt-br-dsh'
+const alex = '@automagik/alex-dsh'
 const checkoutPlugins = [
   '@automagik/acp-dsh', '@automagik/bots-dsh', locale, '@automagik/multiuser-dsh',
   '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh',
@@ -47,12 +48,14 @@ test('verifies the checkout identities and returns the profile packages includin
   assert.equal(got.plugins['@automagik/bots-dsh'].sha256, sha256(f.assets.get(checkoutFile('@automagik/bots-dsh', '1.2.3'))))
 })
 
-test('verifies a nine-package checkout and carries the optional provider into the fetched set', () => {
-  const f = fixture(provider), got = verifyCheckoutDirectory(f.dir, f.options)
-  const file = checkoutFile(provider, f.options.version)
-  assert.deepEqual(Object.keys(got.plugins).sort(), [...checkoutPlugins, provider].sort())
-  assert.deepEqual(got.plugins[provider], { file, version: f.options.version,
-    size: f.assets.get(file).length, sha256: sha256(f.assets.get(file)) })
+test('verifies a nine-package checkout and carries optional plugins into the fetched set', () => {
+  for (const optional of [provider, alex]) {
+    const f = fixture(optional), got = verifyCheckoutDirectory(f.dir, f.options)
+    const file = checkoutFile(optional, f.options.version)
+    assert.deepEqual(Object.keys(got.plugins).sort(), [...checkoutPlugins, optional].sort())
+    assert.deepEqual(got.plugins[optional], { file, version: f.options.version,
+      size: f.assets.get(file).length, sha256: sha256(f.assets.get(file)) })
+  }
 })
 
 test('refuses an unknown checkout identity even with its own archive and sums', () => {
@@ -125,11 +128,12 @@ test('assembly records exactly the fetched profile packages in versions.json', a
     writeFileSync(join(out, file), 'verified external archive fixture')
     return { plugins: { [externalName]: { file, version: externalVersion } } }
   }
-  for (const optional of [undefined, provider]) {
+  for (const optional of [undefined, provider, alex]) {
     const f = fixture(optional, version), out = join(root, 'out')
     const expected = Object.fromEntries(
       Object.keys(f.manifest.packages).map(name => [name, version]),
     )
+    rmSync(join(server, 'checkout-input'), { recursive: true, force: true })
     cpSync(f.dir, join(server, 'checkout-input'), { recursive: true })
     await assembleFixture({ ...f.options, out, dsh, fetchExternal })
     const versions = JSON.parse(readFileSync(join(out, 'versions.json'), 'utf8'))
@@ -137,14 +141,17 @@ test('assembly records exactly the fetched profile packages in versions.json', a
     assert.deepEqual(versions.externalPlugins, { [externalName]: externalVersion })
     const profile = JSON.parse(readFileSync(join(out, 'profile/package.json'), 'utf8'))
     assert.deepEqual(Object.keys(profile.dependencies).sort(), [...Object.keys(expected), externalName].sort())
-    for (const name of [locale, externalName]) {
+    for (const name of [locale, externalName, ...(optional === alex ? [alex] : [])]) {
       assert.equal(profile.dsh.profile.bundles.filter(entry => entry === name).length, 1)
     }
+    if (optional !== alex) assert.equal(profile.dsh.profile.bundles.includes(alex), false)
     assert.equal(existsSync(join(out, 'profile/vendor')), false)
     assert.equal(existsSync(join(out, 'offline-store/v10/index')), false)
   }
   await t.test('rejects a provider install whose manifest names another plugin at the same version', async () => {
     const f = fixture(provider, version), out = join(root, 'out')
+    rmSync(join(server, 'checkout-input'), { recursive: true, force: true })
+    cpSync(f.dir, join(server, 'checkout-input'), { recursive: true })
     wrongProviderName = true
     await assert.rejects(assembleFixture({ ...f.options, out, dsh, fetchExternal }), /installed with a different package name/)
   })

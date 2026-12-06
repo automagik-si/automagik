@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
-import { DEFAULT_PACKAGES, fetchPlugins } from '../fetch-plugins.mjs'
+import { DEFAULT_PACKAGES, OPTIONAL_PACKAGES, fetchPlugins, packagesFor } from '../fetch-plugins.mjs'
 
 const VERSION = '3.108.0'
 const TAG = `v${VERSION}`
@@ -135,10 +135,11 @@ async function run({ host = {}, repository = REPOSITORY, api, token = '', attemp
 }
 
 const provider = '@automagik/vault-onepassword-dsh'
-function providerFiles(version = VERSION, withChecksum = true) {
-  const file = fileName(provider), bytes = Buffer.from('bundled provider tarball')
+const alex = '@automagik/alex-dsh'
+function optionalFiles(name = provider, version = VERSION, withChecksum = true) {
+  const file = fileName(name), bytes = Buffer.from(`bundled ${name} tarball`)
   const manifest = JSON.stringify({
-    ...PLUGINS, packages: { ...PLUGINS.packages, [provider]: {
+    ...PLUGINS, packages: { ...PLUGINS.packages, [name]: {
       version, file, size: bytes.length, integrity: integrityOf(bytes),
     } },
   })
@@ -146,20 +147,25 @@ function providerFiles(version = VERSION, withChecksum = true) {
   return { ...FILES, 'plugins.json': manifest,
     'PLUGINS.SHA256SUMS': withChecksum ? sums + `${sha256(bytes)}  ${file}\n` : sums, [file]: bytes }
 }
+const providerFiles = (version = VERSION, withChecksum = true) => optionalFiles(provider, version, withChecksum)
 
-test('a release without the provider fetches only the baseline packages', async () => {
+test('a release without optional plugins fetches only the baseline packages', async () => {
   const r = await run()
   assert.equal(r.error, undefined)
+  assert.ok(OPTIONAL_PACKAGES.includes(alex))
+  assert.deepEqual(packagesFor(PLUGINS), DEFAULT_PACKAGES)
   assert.deepEqual(Object.keys(r.result.plugins), DEFAULT_PACKAGES)
-  assert.ok(r.requests.every(({ url }) => !url.endsWith(fileName(provider))))
+  assert.ok(r.requests.every(({ url }) => !url.endsWith(fileName(provider)) && !url.endsWith(fileName(alex))))
 })
 
-test('a content release listing the provider fetches its verified archive', async () => {
-  const files = providerFiles(), r = await run({ host: { files } }), file = fileName(provider)
-  assert.equal(r.error, undefined)
-  assert.deepEqual(Object.keys(r.result.plugins), [...DEFAULT_PACKAGES, provider])
-  assert.equal(r.result.plugins[provider].sha256, sha256(files[file]))
-  assert.deepEqual(readFileSync(join(r.out, file)), files[file])
+test('a content release listing an optional plugin fetches its verified archive', async () => {
+  for (const name of [provider, alex]) {
+    const files = optionalFiles(name), r = await run({ host: { files } }), file = fileName(name)
+    assert.equal(r.error, undefined)
+    assert.deepEqual(Object.keys(r.result.plugins), [...DEFAULT_PACKAGES, name])
+    assert.equal(r.result.plugins[name].sha256, sha256(files[file]))
+    assert.deepEqual(readFileSync(join(r.out, file)), files[file])
+  }
 })
 
 test('a listed provider needs the release version and a verified checksum', async () => {

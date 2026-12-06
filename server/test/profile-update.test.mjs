@@ -161,7 +161,7 @@ test('signed ownership includes lane plugins added to an image-managed workspace
   const { profile, store } = fixture(t)
   mkdirSync(profile, { recursive: true })
   const baseline = { dependencies: { [BOTS]: 'image-bots' }, dsh: { profile: { bundles: [BOTS] } } }
-  const added = ['@automagik/locale-pt-br-dsh', '@automagik/vault-dsh']
+  const added = ['@automagik/alex-dsh', '@automagik/locale-pt-br-dsh', '@automagik/vault-dsh']
   const manifest = structuredClone(baseline)
   for (const name of added) {
     manifest.dependencies[name] = '3.161.1'
@@ -170,8 +170,8 @@ test('signed ownership includes lane plugins added to an image-managed workspace
   writeFileSync(join(profile, 'package.json'), JSON.stringify(manifest))
   const { current, path } = installSignedProfile(profile, V)
   assert.equal(signedUpdate(profile, baseline, store), V)
-  delete current.entries[added[1]]
-  delete current.base[added[1]]
+  delete current.entries[added[0]]
+  delete current.base[added[0]]
   writeFileSync(path, JSON.stringify(current))
   assert.equal(signedUpdate(profile, baseline, store), null)
 })

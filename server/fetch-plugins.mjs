@@ -25,7 +25,7 @@ export const DEFAULT_PACKAGES = [
   '@automagik/bots-dsh', '@automagik/welcome-dsh', '@automagik/acp-dsh', '@automagik/multiuser-dsh',
   '@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-dsh',
 ]
-const OPTIONAL_PACKAGES = ['@automagik/locale-pt-br-dsh', '@automagik/vault-onepassword-dsh']
+export const OPTIONAL_PACKAGES = ['@automagik/alex-dsh', '@automagik/locale-pt-br-dsh', '@automagik/vault-onepassword-dsh']
 
 export function packagesFor(pluginsJson) {
   return [...DEFAULT_PACKAGES, ...OPTIONAL_PACKAGES.filter(name => Object.hasOwn(pluginsJson?.packages ?? {}, name))]
