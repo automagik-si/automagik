@@ -7,6 +7,8 @@ const DEVICE_GRANT = 'node_modules/@better-auth/oauth-provider/dist/index.mjs';
 // The seed's guard that writes a missing link under a fresh row id when another row holds its seed id.
 const SEED_ID_GUARD = 'VALUES (CASE WHEN EXISTS (SELECT 1 FROM "oauthClientResource" WHERE id = ${id})\n' +
   "          THEN ${id} || ':' || lower(hex(randomblob(8))) ELSE ${id} END, ${sqlString(clientId)}";
+// A filtered mutation can still exercise a parameterized suite with real D1 or Chromium.
+const MUTATION_TIMEOUT_MS = 5 * 60_000;
 async function replaceFile(file, text) {
   const temporary = `${file}.mutation-tmp`;
   await writeFile(temporary, text);
@@ -580,6 +582,41 @@ const mutations = [
     edits: [['pages/id.js', '    // Never allowed on load: the person checks the code and answers.\n    enterCode();',
       "    enterCode();\n    if (given) checkCode();"]],
   },
+  {
+    name: 'trust the avatar upload content type without checking image bytes',
+    test: 'avatar upload rejects spoofed, truncated, oversized and non-image payloads',
+    edits: [['src/avatar.ts', 'if (sniff(bytes) !== contentType)', 'if (false)']],
+  },
+  {
+    name: 'skip the avatar mutation same-origin check',
+    test: 'avatar mutation rejects missing sessions and cross-origin requests',
+    edits: [['src/avatar.ts', 'if (!sameOrigin(request.headers, origin))', 'if (false)']],
+  },
+  {
+    name: 'emit an external picture URL in ID tokens',
+    test: 'avatar claims honor profile and explicit UserInfo requests',
+    edits: [['src/auth.ts', 'const picture = avatarClaimUrl(user?.image, origin);', 'const picture = user?.image;']],
+  },
+  {
+    name: 'expose the provider’s unfiltered UserInfo picture',
+    test: 'avatar claims honor profile and explicit UserInfo requests',
+    edits: [['src/index.ts', "if (path === '/oauth2/userinfo' && !avatarClaimUrl(data.picture, origin)) delete data.picture;", '']],
+  },
+  {
+    name: 'drop cross-origin resource policy from served avatars',
+    test: 'avatar storage round-trips PNG, JPEG with EXIF, and WebP',
+    edits: [['src/avatar.ts', "      'cross-origin-resource-policy': 'cross-origin',\n", '']],
+  },
+  {
+    name: 'serve avatars without nosniff',
+    test: 'avatar storage round-trips PNG, JPEG with EXIF, and WebP',
+    edits: [['src/index.ts', "  'x-content-type-options': 'nosniff',\n", '']],
+  },
+  {
+    name: 'bypass the avatar mutation rate limit',
+    test: 'avatar uploads and deletes share an atomic per-account rate limit',
+    edits: [['src/avatar.ts', '  if (wait) {', '  if (false) {']],
+  },
 ];
 
 async function readReport(file) {
@@ -615,10 +652,10 @@ for (const [index, mutation] of mutations.entries()) {
     await rm(report, { force: true });
     const result = spawnSync('bun', ['run', 'test', '--', '-t', mutation.test,
       '--reporter=default', '--reporter=./scripts/mutation-reporter.mjs'], {
-      encoding: 'utf8', timeout: 60000,
+      encoding: 'utf8', timeout: MUTATION_TIMEOUT_MS,
       env: { ...process.env, ID_MUTATION_REPORT: report, ...(mutation.pages ? { ID_PAGES_ONLY: mutation.pages } : {}) },
     });
-    const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+    const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}\n${result.error?.message ?? ''}`;
     await writeFile(`.wrangler/mutation-${index + 1}.log`, output);
     // Killed only by the named test's own assertion: another test failing proves nothing here.
     if (result.status !== 1 || !killedBy(await readReport(report), mutation.test)) {

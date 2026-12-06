@@ -14,6 +14,7 @@ import { strictOAuthGrants } from './strict-oauth-grants';
 import { sessionSignInMethod } from './sign-in-method';
 import { DEVICE_CODE_EXPIRES_IN, DEVICE_CODE_GRANT, DEVICE_CODE_INTERVAL,
   deviceAuthorizationRules } from './device-authorization';
+import { avatarClaimUrl } from './avatar';
 
 function strictRedirectUri(uri: string, registered: readonly string[], defaultResult: boolean) {
   const url = new URL(uri);
@@ -126,9 +127,11 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         ...oauthResourceOptions,
         extensions: [sessionSignInMethod(env.DB)],
         customIdTokenClaims({ user, scopes }) {
+          if (!scopes.includes('profile')) return {};
           const name = typeof user?.name === 'string' && !user.name.toLowerCase().includes('@id.invalid')
             ? user.name : undefined;
-          return scopes.includes('profile') && name ? { name } : {};
+          const picture = avatarClaimUrl(user?.image, origin);
+          return { ...(name ? { name } : {}), ...(picture ? { picture } : {}) };
         },
         grantTypes: ['authorization_code', 'refresh_token', DEVICE_CODE_GRANT],
         allowDynamicClientRegistration: false,

@@ -1,9 +1,10 @@
-# Sign-in and consent page contract
+# Sign-in, consent, and account page contract
 
-The pages are `pages/sign-in.html`, `pages/consent.html`, `pages/device.html` and
-`pages/signed-in.html`, with supporting assets in that directory. The Worker serves
-them at `/sign-in`, `/consent`, `/device` and `/signed-in`. An absent page returns
-plain text `501 page not built yet`.
+The Worker serves `pages/sign-in.html`, `pages/consent.html`, `pages/device.html`,
+`pages/signed-in.html`, and `pages/account.html` at `/sign-in`, `/consent`, `/device`,
+`/signed-in`, and `/account`, respectively. GET and HEAD at `/` redirect to
+`/account` with `Cache-Control: no-store`. An absent page returns plain text
+`501 page not built yet`.
 Scripts and styles are served from the same origin. No third-party scripts,
 analytics, external fonts, or tokens in browser storage are needed.
 
@@ -24,9 +25,9 @@ The pages also answer with `Cache-Control: no-store`. Status, body, `Location`
 and every `Set-Cookie` pass through unchanged. The policy has no `unsafe-inline`
 or `unsafe-eval`: the pages keep every script and style in their own files under
 `pages/`, never inline, and their own `<meta>` policy may be stricter but never
-looser. A page is served only at its own address: `/sign-in.html`,
-`/consent.html`, `/device.html`, `/signed-in.html` and any other direct `.html`
-path answer 404.
+looser. A page is served only at its own address. Direct `.html` paths such as
+`/sign-in.html`, `/consent.html`, `/device.html`, `/signed-in.html`, and
+`/account.html` answer 404.
 
 ## HTTP conventions
 
@@ -44,6 +45,45 @@ An authorization decision can instead return HTTP 200 with
 inspect both status and body. A 429 means wait before retrying; show the wait from
 `X-Retry-After` in seconds. Network failures and unexpected responses need a retry
 state. Never display raw HTML returned by a failed API call.
+
+## Account and profile pictures
+
+GET and HEAD `/account` serve the profile page with `Cache-Control: no-store`.
+The page reads `GET /api/auth/get-session` to show the signed-out view or the
+account's display name and profile picture. The session reports `user.image` as
+a URL on the configured ID origin or `null`. Without a picture the page shows
+the first letter of the display name. It uses the standard sign-in page and
+`POST /api/auth/sign-out`.
+
+- `PUT /api/id/avatar` takes raw image bytes with a matching `Content-Type` of
+  `image/png`, `image/jpeg`, or `image/webp`. Files must be 1 to 262,144 bytes
+  with dimensions from 1 to 4,096 pixels. Success returns HTTP 200 and
+  `{picture: "<ID origin>/avatars/<opaque UUID>"}`. Each upload generates a new
+  URL and replaces the previous record.
+- `DELETE /api/id/avatar` removes the picture and returns HTTP 200 with
+  `{picture: null}`. Deleting an account also removes its picture record.
+
+Both mutations require a valid session and check the origin of the browser
+request. They return `Cache-Control: no-store`. Use 401 to return to the
+signed-out view, 403 for a refused origin, 400 for empty or invalid image bytes,
+413 for an oversized image, and 415 for an unsupported media type. Upload and
+removal share a limit of 20 requests per account per 60 seconds. A 429 supplies
+the wait in seconds in both `Retry-After` and `X-Retry-After`.
+
+GET `/avatars/<id>` serves the picture publicly with its validated image media
+type, `Content-Length`, `Content-Disposition: inline`, and
+`Cross-Origin-Resource-Policy: cross-origin`. HEAD returns the same headers
+without the body. The lowercase UUID contains no account identifier. Missing,
+replaced, and removed pictures return 404 with `Cache-Control: no-store`.
+Successful reads use `Cache-Control: public, max-age=31536000, immutable`. A
+browser or relying party that already cached an old URL may retain its copy.
+
+Relying parties with the OIDC `profile` scope receive the picture URL as
+`picture` in the ID token and through `GET /api/auth/oauth2/userinfo`. The
+UserInfo response can also include it when requested explicitly with
+`claims.userinfo.picture`. Responses omit the claim if the account has no
+valid URL on the configured ID origin. Discovery lists `picture` among the
+supported claims.
 
 ## Provider query and continuation
 

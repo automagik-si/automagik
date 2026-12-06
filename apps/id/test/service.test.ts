@@ -2,7 +2,7 @@ import { beforeAll, afterAll, beforeEach, afterEach, describe, expect, test } fr
 import { build } from 'esbuild';
 import { Miniflare, type MiniflareOptions } from 'miniflare';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { text as readStream } from 'node:stream/consumers';
 import { createLocalJWKSet, jwtVerify } from 'jose';
@@ -13,6 +13,7 @@ import { ADMISSION_HEADER, admissions, TEST_ISSUER, type Admissions } from './ad
 import { ORPHAN_BATCH_LIMIT, ORPHAN_MIN_AGE_MS } from '../src/cleanup';
 import { setPendingSignupName } from '../src/gate';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
+import { MAX_AVATAR_BYTES, toUint8Array } from '../src/avatar';
 
 // The service runs on a subdomain of the passkey site name, as it does for real.
 const origin = 'https://id.automagik.si';
@@ -280,8 +281,8 @@ async function authorizationResult(overrides: Record<string, string> = {}) {
   return { response, url: new URL(target, origin), body };
 }
 
-async function code() {
-  const result = await authorizationResult();
+async function code(overrides?: Record<string, string>) {
+  const result = await authorizationResult(overrides);
   expect(result.url.origin).toBe('http://127.0.0.1:53001');
   expect(result.url.searchParams.get('state')).toBe('test-state');
   expect(result.url.searchParams.has('error'), result.body).toBe(false);
@@ -2514,5 +2515,226 @@ describe('orphan account cleanup', () => {
     expect(await count('SELECT count(*) AS n FROM "user"')).toBe(1);
     expect(await count('SELECT count(*) AS n FROM "user" WHERE id = ?', keeper.userId)).toBe(1);
     expect((await jsonOK(await request('/api/auth/get-session'))).user.id).toBe(keeper.userId);
+  });
+});
+
+describe('profile pictures', () => {
+  const endpoint = '/api/id/avatar';
+  const png = () => readFile('test/fixtures/avatar.png');
+  const avatarId = (picture: string) => new URL(picture).pathname.split('/').at(-1)!;
+  const pictureUrl = /^https:\/\/id\.automagik\.si\/avatars\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+  async function change(method: string, body?: Uint8Array<ArrayBuffer>, headers: Record<string, string> = {}) {
+    const response = await runtime.dispatchFetch(origin + endpoint, {
+      method, body, headers: { origin, cookie, 'cf-connecting-ip': `192.0.2.${ip++}`,
+        'content-type': 'image/png', ...headers },
+    });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    return response;
+  }
+
+  const upload = async () => (await jsonOK(await change('PUT', await png()))).picture as string;
+
+  test('avatar storage round-trips PNG, JPEG with EXIF, and WebP through D1 with secured public GET and HEAD', async () => {
+    const { userId } = await signup();
+    const db = await runtime.getD1Database('DB');
+    let previous: string | undefined;
+    for (const [filename, type] of [
+      ['avatar.png', 'image/png'], ['avatar.jpg', 'image/jpeg'], ['avatar.webp', 'image/webp'],
+      ['avatar-lossless.webp', 'image/webp'], ['avatar-extended.webp', 'image/webp'],
+    ]) {
+      const image = await readFile(`test/fixtures/${filename}`);
+      const { picture } = await jsonOK(await change('PUT', image, { 'content-type': `${type}; param=test` }));
+      expect(picture).toMatch(pictureUrl);
+      expect(picture).not.toContain(userId);
+      expect(picture).not.toBe(previous);
+      if (previous) {
+        const obsolete = await runtime.dispatchFetch(previous);
+        expect(obsolete.status).toBe(404);
+        expect(obsolete.headers.get('cache-control')).toBe('no-store');
+      }
+      const row = await db.prepare('SELECT data, contentType, id FROM user_avatar WHERE userId = ?')
+        .bind(userId).first<{ data: unknown; contentType: string; id: string }>();
+      expect(row?.id).toBe(avatarId(picture));
+      expect(row?.contentType).toBe(type);
+      expect(toUint8Array(row?.data)).toEqual(Uint8Array.from(image));
+      const account = await jsonOK(await request('/api/auth/get-session'));
+      expect(account.user.image).toBe(picture);
+      expect(account.user).not.toHaveProperty('email');
+      for (const method of ['GET', 'HEAD']) {
+        const served = await runtime.dispatchFetch(picture, { method });
+        expect(served.status).toBe(200);
+        expect(served.headers.get('content-type')).toBe(type);
+        expect(served.headers.get('content-length')).toBe(String(image.length));
+        expect(served.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+        expect(served.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+        expect(served.headers.get('content-disposition')).toBe('inline');
+        expect(served.headers.get('x-content-type-options')).toBe('nosniff');
+        expect(served.headers.get('content-security-policy')).toBe(
+          "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; " +
+          "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
+        expect(served.headers.get('strict-transport-security')).toBe('max-age=31536000; includeSubDomains');
+        expect(served.headers.get('referrer-policy')).toBe('no-referrer');
+        expect(served.headers.get('x-frame-options')).toBe('DENY');
+        expect(Buffer.from(await served.arrayBuffer())).toEqual(method === 'GET' ? image : Buffer.alloc(0));
+      }
+      previous = picture;
+    }
+
+    for (const path of ['/avatars/', '/avatars/not-a-uuid', '/avatars/..%2Fsign-in',
+      `${new URL(previous!).pathname}.svg`, new URL(previous!).pathname.toUpperCase().replace('/AVATARS', '/avatars')]) {
+      const malformed = await runtime.dispatchFetch(origin + path);
+      expect(malformed.status, path).toBe(404);
+      expect(malformed.headers.get('cache-control')).toBe('no-store');
+    }
+    const invalidMethod = await runtime.dispatchFetch(previous!, { method: 'POST' });
+    expect(invalidMethod.status).toBe(405);
+    expect(invalidMethod.headers.get('allow')).toBe('GET, HEAD');
+    expect(invalidMethod.headers.get('cache-control')).toBe('no-store');
+
+    // A real account deletion cascades through the new foreign key.
+    await db.prepare('DELETE FROM "user" WHERE id = ?').bind(userId).run();
+    expect(await db.prepare('SELECT id FROM user_avatar WHERE userId = ?').bind(userId).first()).toBeNull();
+    expect((await runtime.dispatchFetch(previous!)).status).toBe(404);
+  });
+
+  test('avatar mutation rejects missing sessions and cross-origin requests before database writes', async () => {
+    const image = await png();
+    await expectError(await change('PUT', image), 401, 'UNAUTHORIZED');
+    await expectError(await change('DELETE'), 401, 'UNAUTHORIZED');
+    const method = await change('POST');
+    expect(method.status).toBe(405);
+    expect(method.headers.get('allow')).toBe('PUT, DELETE');
+
+    const { userId } = await signup();
+    const db = await runtime.getD1Database('DB');
+    const crossOriginHeaders: Record<string, string>[] = [
+      { 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' },
+      { origin: 'https://evil.example' }, { referer: 'https://evil.example/x' }, { referer: 'invalid' },
+    ];
+    for (const headers of crossOriginHeaders) {
+      await expectError(await change('PUT', image, headers), 403, 'FORBIDDEN');
+      await expectError(await change('DELETE', undefined, headers), 403, 'FORBIDDEN');
+    }
+    expect(await db.prepare('SELECT id FROM user_avatar').first()).toBeNull();
+    expect(await db.prepare('SELECT count FROM rateLimit WHERE key = ?').bind(`avatar:${userId}`).first()).toBeNull();
+    expect((await change('PUT', image, { 'sec-fetch-site': 'same-origin', referer: `${origin}/account` })).status)
+      .toBe(200);
+    expect((await change('DELETE', undefined, { 'sec-fetch-site': 'none' })).status).toBe(200);
+  });
+
+  test('avatar upload rejects spoofed, truncated, oversized and non-image payloads', async () => {
+    await signup();
+    const image = await png();
+    const jpeg = await readFile('test/fixtures/avatar.jpg');
+    const webp = await readFile('test/fixtures/avatar.webp');
+    const svg = Buffer.from('<svg onload="alert(1)">');
+    const html = Buffer.from('<!DOCTYPE html><script>alert(1)</script>');
+    const hugePng = Buffer.from(image);
+    hugePng.writeUInt32BE(4097, 16);
+    const badWebp = Buffer.from(webp);
+    badWebp.writeUInt32LE(webp.length, 4);
+
+    await expectError(await change('PUT', svg, { 'content-type': 'image/svg+xml' }), 415, 'UNSUPPORTED_MEDIA_TYPE');
+    for (const [bytes, type] of [
+      [svg, 'image/png'], [html, 'image/png'], [html, 'image/jpeg'],
+      [Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), html, Buffer.from([0xff, 0xd9])]), 'image/jpeg'],
+      [image, 'image/jpeg'], [jpeg, 'image/png'], [image.subarray(0, 24), 'image/png'],
+      [jpeg.subarray(0, jpeg.length - 2), 'image/jpeg'], [webp.subarray(0, 20), 'image/webp'],
+      [hugePng, 'image/png'], [badWebp, 'image/webp'], [Buffer.concat([image, html]), 'image/png'],
+      [Buffer.concat([jpeg, html, Buffer.from([0xff, 0xd9])]), 'image/jpeg'],
+      [Buffer.concat([webp, html]), 'image/webp'],
+      [Buffer.from('GIF89a'), 'image/png'], [Buffer.from('%PDF-1.5'), 'image/png'],
+    ] as const) {
+      await expectError(await change('PUT', bytes, { 'content-type': type }), 400, 'INVALID_AVATAR');
+    }
+    await expectError(await change('PUT', new Uint8Array()), 400, 'AVATAR_EMPTY');
+    await expectError(await change('PUT', new Uint8Array(MAX_AVATAR_BYTES + 1)), 413, 'AVATAR_TOO_LARGE');
+
+    const db = await runtime.getD1Database('DB');
+    expect(await db.prepare('SELECT id FROM user_avatar').first()).toBeNull();
+    expect((await jsonOK(await request('/api/auth/get-session'))).user.image).toBeNull();
+  });
+
+  test('avatar uploads and deletes share an atomic per-account rate limit', async () => {
+    const { userId } = await signup();
+    const image = await png();
+    const results = await Promise.all(Array.from({ length: 22 }, (_, index) =>
+      index % 2 === 0 ? change('PUT', image) : change('DELETE')));
+    expect(results.filter(response => response.status === 200)).toHaveLength(20);
+    const refused = results.filter(response => response.status === 429);
+    expect(refused).toHaveLength(2);
+    for (const response of refused) {
+      const wait = response.headers.get('x-retry-after');
+      expect(wait).toMatch(/^[1-9]\d*$/);
+      expect(Number(wait)).toBeLessThanOrEqual(60);
+      expect(response.headers.get('retry-after')).toBe(wait);
+      await expectError(response, 429, 'RATE_LIMITED');
+    }
+    const db = await runtime.getD1Database('DB');
+    const session = await jsonOK(await request('/api/auth/get-session'));
+    const current = await db.prepare('SELECT id FROM user_avatar WHERE userId = ?').bind(userId).first<{ id: string }>();
+    expect(session.user.image).toBe(current ? `${origin}/avatars/${current.id}` : null);
+
+    await db.prepare('UPDATE rateLimit SET lastRequest = ? WHERE key = ?').bind(Date.now() - 61_000, `avatar:${userId}`).run();
+    expect((await change('DELETE')).status).toBe(200);
+  });
+
+  test('avatar mutation rolls back both sides if updating the user fails', async () => {
+    const { userId } = await signup();
+    const picture = await upload();
+    const db = await runtime.getD1Database('DB');
+    await db.prepare(`CREATE TRIGGER refused_avatar_update BEFORE UPDATE OF image ON "user"
+      BEGIN SELECT RAISE(ABORT, 'test refused the user update'); END`).run();
+    for (const response of [await change('PUT', await png()), await change('DELETE')]) {
+      expect(response.status).toBe(500);
+      expect(await response.text()).toBe('Internal Server Error');
+    }
+    expect(await db.prepare('SELECT image FROM "user" WHERE id = ?').bind(userId).first('image')).toBe(picture);
+    expect((await runtime.dispatchFetch(picture)).status).toBe(200);
+  });
+
+  test('avatar claims honor profile and explicit UserInfo requests, and omit deleted or untrusted pictures', async () => {
+    const { userId } = await signup();
+    const metadata = await jsonOK(await request('/.well-known/openid-configuration'));
+    expect(metadata.claims_supported).toContain('picture');
+    const picture = await upload();
+
+    async function claims(overrides?: Record<string, string>) {
+      const token = await jsonOK(await exchange(await code(overrides)));
+      const signed = await verifyIdToken(token.id_token, 'automagik-desktop');
+      const info = await jsonOK(await request('/api/auth/oauth2/userinfo', undefined, {
+        headers: { authorization: `Bearer ${token.access_token}` }, cookie: '',
+      }));
+      expect(signed.sub).toBe(userId);
+      expect(info.sub).toBe(userId);
+      return { signed, info };
+    }
+
+    const profile = await claims();
+    expect(profile.signed).toMatchObject({ name: 'Automagik user', picture });
+    expect(profile.info.picture).toBe(picture);
+    const minimal = await claims({ scope: 'openid' });
+    expect(minimal.signed).not.toHaveProperty('name');
+    expect(minimal.signed).not.toHaveProperty('picture');
+    expect(minimal.info).not.toHaveProperty('picture');
+    const explicit = await claims({ scope: 'openid', claims: JSON.stringify({ userinfo: { picture: null } }) });
+    expect(explicit.signed).not.toHaveProperty('picture');
+    expect(explicit.info.picture).toBe(picture);
+
+    expect(await jsonOK(await change('DELETE'))).toEqual({ picture: null });
+    expect((await runtime.dispatchFetch(picture)).status).toBe(404);
+    const db = await runtime.getD1Database('DB');
+    expect(await db.prepare('SELECT image FROM "user" WHERE id = ?').bind(userId).first('image')).toBeNull();
+    for (const value of [null, 'https://evil.example/x.png', 'javascript:alert(1)', picture + '?spoof=1']) {
+      if (value) await db.prepare('UPDATE "user" SET image = ? WHERE id = ?').bind(value, userId).run();
+      const state = await claims();
+      expect(state.signed).not.toHaveProperty('picture');
+      expect(state.info).not.toHaveProperty('picture');
+      const session = await jsonOK(await request('/api/auth/get-session'));
+      expect(session.user.image).toBeNull();
+      expect(session.user).not.toHaveProperty('email');
+    }
   });
 });
