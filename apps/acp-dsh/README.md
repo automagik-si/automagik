@@ -355,12 +355,13 @@ policy or changing codex-acp needs a separate owner decision.
 | `acp-hermes` | Hermes | existing `hermes`, started as `hermes acp` | native ACP server |
 | `acp-antigravity` | Antigravity | existing `agy`, started as `agy acp` | native ACP server |
 | `acp-omp` | omp | existing `omp`, started as `omp acp` | native ACP server |
+| `acp-grok` | Grok Build | app-managed `grok`, started as `grok agent --no-leader stdio` | native ACP server |
 | `acp-fake` | `dev/fake-agent.mjs`, set as `fakeAgent` | Node | ACP fixture; tests only |
 
 An agent is offered when its managed CLI is ready, or an existing CLI is on PATH or where its
 installer puts it (`~/.local/bin`, `/opt/homebrew/bin`, `%APPDATA%\npm`,
 `%LOCALAPPDATA%\Microsoft\WinGet\Links`, …). The settings `claude: false` or `codex: false` take one
-away. `hermes`, `antigravity` and `omp` are off until set to `true` (below). They are
+away. `hermes`, `antigravity`, `omp` and `grok` are off until set to `true` (below). They are
 live settings: switching one (from the welcome's Connect AI, its Settings page *Claude Code and
 Codex*, or the plugin's own settings form) offers or withdraws the agent at once, with no
 restart, and a connector that lands puts its model in the picker the same way
@@ -418,6 +419,24 @@ differs from Claude Code and Codex:
   an unusable overlay fails. ACP refuses permission requests and ends the process at the first
   tool notification. The flags and settings were checked against omp 19.1.0. A custom or plugin
   tool can act before its first notification reaches this backstop.
+
+### Grok Build
+
+Turn on `grok` in Coding agents, then click **Install**. Automagik uses its managed copy and
+updates it when a newer release is available. Each installation keeps Grok Build in its own
+home, with the sign-in stored in `$GROK_HOME/auth.json`. **Sign in** opens a Bot's chat and
+shows the CLI's `cursor.com` link without a code. The ACP client authenticates with
+`cached_token` when the agent offers it.
+
+The picker shows only the included model IDs that the signed-in account reports. Before
+each turn Automagik confirms the model and requires proof that the turn stays within the
+plan's included usage. Until the usage rule is qualified, every turn stops before sending
+the message.
+
+A new Bot starts with native tools off. Automagik launches Grok Build with `--deny '*'`,
+disables web search and subagents, and stops the reply if a tool call still reaches ACP.
+With native tools on, DSH answers Grok Build's permission requests under the Bot's level.
+Grok Build uses no DSH tool bridge and cannot be a Solver.
 
 `dshTools` (live, no schema default) is the bridge, its DSH approval, the drift detector and live
 switching above. Absent means the per-agent default. `acp-claude` bridges because its adapter can

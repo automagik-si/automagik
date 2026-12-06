@@ -1364,3 +1364,19 @@ November 22 and November 23 native-tools amendments. Those amendments record the
   enforce effective restrictions while the old linked Omni provider is installed and until
   the host certifies the committed replacement policy. Holding Omni or the chief position alone does not lock native tools on the
   certified path. Standalone native DSH Sessions retain their existing policy.
+
+## Amendment: Grok Build (2026-12-06)
+
+- `acp-grok` is optional and off by default. The first install requires a click. Automagik
+  uses its managed binary and applies only newer updates, keeping the binary of any running
+  session in place.
+- Grok Build uses the installation's own home. Sign-in from a Bot's chat shows the CLI's
+  `cursor.com` link without a code. ACP uses `cached_token` only when offered, and sign-in
+  requires `auth.json` in that home. Signing out or switching accounts retires the home.
+- The catalog lists only included model IDs reported by the signed-in account. Every turn
+  must confirm the selected model and prove that the account cannot incur a charge beyond
+  its plan. The usage rule refuses turns until the installed CLI's output is qualified in M1.
+- Native tools start off for a new Bot. OFF passes `--deny '*'`, disables web search and
+  subagents, and stops the reply on a tool notification. OFF verification on the installed
+  version is pending Stage 6. ON uses Grok Build's ask mode with DSH approvals under the Bot's
+  level. Grok Build has no DSH tool bridge and cannot be a Solver.
