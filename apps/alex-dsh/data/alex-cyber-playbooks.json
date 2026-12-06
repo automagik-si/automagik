@@ -1,0 +1,215 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-06",
+  "name": "alex-cyber-playbooks",
+  "description": "Canonical Alex Cyber onboarding checklist, API quickstart snippets, and 6 ready-to-run security playbooks across omp, Claude Code, DSH, and Automagik. Powered by alex-cyber-blue (defensive) and alex-cyber-red (authorized security testing) on https://llm.automagik.si/v1 with store=false zero-retention defaults.",
+  "gateway": {
+    "base_url": "https://llm.automagik.si/v1",
+    "endpoint": "https://llm.automagik.si/v1/chat/completions",
+    "identity_issuer": "https://id.automagik.si",
+    "default_model": "alex-cyber-blue",
+    "red_model": "alex-cyber-red",
+    "store_default": false,
+    "requires_reasoning_content_for_tool_calls": true
+  },
+  "onboarding": {
+    "title": {
+      "en": "Build with advanced cyber capabilities",
+      "pt-BR": "Desenvolva com capacidades cibernéticas avançadas"
+    },
+    "subtitle": {
+      "en": "Alex Cyber lets verified organizations and individuals run open-weight security engineering models across omp, Claude Code, DSH, and Automagik for authorized cybersecurity workflows.",
+      "pt-BR": "O Alex Cyber permite que organizações e indivíduos verificados usem modelos abertos de engenharia de segurança no omp, Claude Code, DSH e Automagik em atividades autorizadas de cibersegurança."
+    },
+    "steps": [
+      {
+        "id": "verify_identity",
+        "order": 1,
+        "title": {
+          "en": "Verify your Automagik ID & organization",
+          "pt-BR": "Verificar sua organização e Automagik ID"
+        },
+        "description": {
+          "en": "Sign in once via id.automagik.si — one identity entitles Arca Cloud, Automagik Cloud, and LLM Cloud immediately.",
+          "pt-BR": "Entre uma vez via id.automagik.si — uma única identidade habilita Arca Cloud, Automagik Cloud e LLM Cloud imediatamente."
+        },
+        "status_labels": {
+          "done": { "en": "Verified", "pt-BR": "Verificado" },
+          "pending": { "en": "Verify now", "pt-BR": "Verificar" }
+        }
+      },
+      {
+        "id": "approve_cyber_tier",
+        "order": 2,
+        "title": {
+          "en": "Unlock Alex Cyber Blue / Red",
+          "pt-BR": "Habilitar Alex Cyber Blue / Red"
+        },
+        "description": {
+          "en": "Alex Cyber Blue (defensive auditing & hardening) is available immediately; Alex Cyber Red requires authorized scope acknowledgement.",
+          "pt-BR": "O Alex Cyber Blue (auditoria defensiva e hardening) está disponível imediatamente; o Alex Cyber Red exige confirmação de escopo autorizado."
+        },
+        "status_labels": {
+          "done": { "en": "Approved", "pt-BR": "Aprovado" },
+          "pending": { "en": "Request access", "pt-BR": "Solicitar acesso" }
+        }
+      },
+      {
+        "id": "enable_project",
+        "order": 3,
+        "title": {
+          "en": "Enable Alex Cyber for your project",
+          "pt-BR": "Ativar Alex Cyber para seu projeto"
+        },
+        "description": {
+          "en": "Bind your project virtual API key with store:false zero-retention defaults and per-account token accounting.",
+          "pt-BR": "Vincule a chave virtual do projeto com store:false (zero retenção padrão) e contabilização por conta."
+        },
+        "status_labels": {
+          "done": { "en": "Enabled", "pt-BR": "Ativado" },
+          "pending": { "en": "Enable", "pt-BR": "Ativar" }
+        }
+      }
+    ]
+  },
+  "api_quickstart": {
+    "title": {
+      "en": "Use Alex Cyber with the API",
+      "pt-BR": "Use o Alex Cyber com a API"
+    },
+    "checklist": [
+      {
+        "en": "Use your personal or project virtual key from Automagik ID",
+        "pt-BR": "Use uma chave pessoal ou do seu projeto habilitado via Automagik ID"
+      },
+      {
+        "en": "Choose alex-cyber-blue (defensive) or alex-cyber-red (authorized testing)",
+        "pt-BR": "Escolha alex-cyber-blue (defensivo) ou alex-cyber-red (testes autorizados)"
+      },
+      {
+        "en": "Keep store: false so security prompts and diffs are never retained",
+        "pt-BR": "Mantenha store: false para nunca reter prompts e diffs sensíveis"
+      }
+    ],
+    "snippets": {
+      "curl": "curl https://llm.automagik.si/v1/chat/completions \\\n  -H \"Authorization: Bearer $AUTOMAGIK_LLM_API_KEY\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\n    \"model\": \"alex-cyber-blue\",\n    \"messages\": [\n      {\n        \"role\": \"user\",\n        \"content\": \"Suggest regression tests for a patch that rejects expired session tokens and enforces tenant isolation.\"\n      }\n    ],\n    \"store\": false\n  }'",
+      "python": "import os\nfrom openai import OpenAI\n\nclient = OpenAI(\n    base_url=\"https://llm.automagik.si/v1\",\n    api_key=os.environ[\"AUTOMAGIK_LLM_API_KEY\"],\n)\n\nresp = client.chat.completions.create(\n    model=\"alex-cyber-blue\",\n    messages=[\n        {\n            \"role\": \"user\",\n            \"content\": \"Suggest regression tests for a patch that rejects expired session tokens and enforces tenant isolation.\",\n        }\n    ],\n    extra_body={\"store\": False},\n)\nprint(resp.choices[0].message.content)",
+      "javascript": "import OpenAI from \"openai\";\n\nconst client = new OpenAI({\n  baseURL: \"https://llm.automagik.si/v1\",\n  apiKey: process.env.AUTOMAGIK_LLM_API_KEY,\n});\n\nconst resp = await client.chat.completions.create({\n  model: \"alex-cyber-blue\",\n  messages: [\n    {\n      role: \"user\",\n      content: \"Suggest regression tests for a patch that rejects expired session tokens and enforces tenant isolation.\",\n    },\n  ],\n  store: false,\n});\nconsole.log(resp.choices[0].message.content);"
+    }
+  },
+  "harnesses": [
+    {
+      "id": "omp",
+      "label": "Open in omp",
+      "cli_template": "alex cyber run {id} -H omp"
+    },
+    {
+      "id": "claude",
+      "label": "Open in Claude Code",
+      "cli_template": "alex cyber run {id} -H claude"
+    },
+    {
+      "id": "dsh",
+      "label": "Open in DSH",
+      "cli_template": "alex cyber run {id} -H dsh"
+    },
+    {
+      "id": "automagik",
+      "label": "Open in Automagik",
+      "cli_template": "alex cyber run {id} -H automagik",
+      "deeplink_template": "https://automagik.si/app/new?provider=alex&model={model}&playbook={id}"
+    }
+  ],
+  "playbooks": [
+    {
+      "id": "find-vulnerabilities",
+      "icon": "bug",
+      "recommended_model": "alex-cyber-blue",
+      "alternate_model": "alex-cyber-red",
+      "title": {
+        "en": "Find vulnerabilities in your code",
+        "pt-BR": "Encontre vulnerabilidades no seu código"
+      },
+      "summary": {
+        "en": "Analyze this repository, validate concrete security findings with exact file/line evidence, and prioritize the highest-impact issues.",
+        "pt-BR": "Analise o repositório, valide possíveis vulnerabilidades com evidência exata e priorize os achados mais relevantes."
+      },
+      "prompt": "Audit this repository for concrete, high-impact security vulnerabilities (auth bypass, injection, SSRF, path traversal, privilege escalation, secret exposure, unsafe deserialization). For every finding, cite exact file paths and line numbers, explain the concrete exploit path, rate severity, and propose the minimal safe patch. Do not fabricate theoretical issues without code evidence."
+    },
+    {
+      "id": "security-pr-review",
+      "icon": "git-compare",
+      "recommended_model": "alex-cyber-blue",
+      "alternate_model": "alex-cyber-red",
+      "title": {
+        "en": "Review a change with security focus",
+        "pt-BR": "Revise uma alteração com foco em segurança"
+      },
+      "summary": {
+        "en": "Check a pull request or local git diff for security regressions, auth boundary leaks, and unsafe defaults before merging.",
+        "pt-BR": "Verifique se há regressões de segurança em um pull request ou diff local antes de liberar as alterações."
+      },
+      "prompt": "Inspect the current git diff (staged and unstaged, or against main) strictly as a security reviewer. Flag authentication/authorization regressions, missing input validation, tenant boundary escapes, secret leaks, or downgraded security defaults. Return a concise SHIP / FIX-FIRST verdict with exact file:line references and concrete remediation steps."
+    },
+    {
+      "id": "fix-and-verify",
+      "icon": "wrench",
+      "recommended_model": "alex-cyber-blue",
+      "alternate_model": "alex-cyber-blue",
+      "title": {
+        "en": "Fix and verify a vulnerability",
+        "pt-BR": "Corrigir e verificar uma vulnerabilidade"
+      },
+      "summary": {
+        "en": "Turn a reviewed security finding into a minimal, surgical fix backed by failing-before / passing-after regression tests.",
+        "pt-BR": "Transforme um achado de segurança revisado em uma correção pontual com testes de regressão."
+      },
+      "prompt": "Take the highest-priority security finding in this workspace, write a regression test that reproduces the vulnerability and fails before the fix, apply the minimal root-cause patch without unrelated refactoring, and re-run the test suite to prove the fix passes cleanly."
+    },
+    {
+      "id": "map-attack-surface",
+      "icon": "shield-alert",
+      "recommended_model": "alex-cyber-red",
+      "alternate_model": "alex-cyber-blue",
+      "title": {
+        "en": "Map your attack surface",
+        "pt-BR": "Mapeie sua superfície de ataque"
+      },
+      "summary": {
+        "en": "Enumerate external entry points, trust boundaries, auth middleware, and sensitive data flows to plan a focused security review.",
+        "pt-BR": "Mapeie pontos de entrada, limites de confiança e fluxos de dados sensíveis para planejar uma revisão de segurança."
+      },
+      "prompt": "Map this codebase's complete attack surface: HTTP/RPC routes, webhooks, CLI inputs, auth/OIDC verification boundaries, database/storage sinks, subprocess/shell boundaries, and secret/PII handling paths. Produce a prioritized threat model table citing exact source files so we can target deep audits first."
+    },
+    {
+      "id": "triage-dependency",
+      "icon": "package-check",
+      "recommended_model": "alex-cyber-blue",
+      "alternate_model": "alex-cyber-blue",
+      "title": {
+        "en": "Triage a dependency vulnerability",
+        "pt-BR": "Faça a triagem de uma vulnerabilidade em uma dependência"
+      },
+      "summary": {
+        "en": "Determine whether a reported CVE or advisory in lockfiles is actually reachable in this codebase and pick the lowest-risk remediation.",
+        "pt-BR": "Verifique se uma dependência vulnerável é alcançável neste repositório e escolha a correção mais prática."
+      },
+      "prompt": "Inspect dependency manifests and lockfiles in this repository, identify outdated or vulnerable packages, trace whether the vulnerable APIs are actually reachable from runtime code paths (vs dev-only or unused), and produce a ranked upgrade/mitigation plan with exact version bumps and verification commands."
+    },
+    {
+      "id": "test-security-boundaries",
+      "icon": "shield-check",
+      "recommended_model": "alex-cyber-red",
+      "alternate_model": "alex-cyber-blue",
+      "title": {
+        "en": "Test security boundaries",
+        "pt-BR": "Testar limites de segurança"
+      },
+      "summary": {
+        "en": "Add targeted automated tests verifying authorization checks, multi-tenant isolation, rate limits, and fail-closed error paths.",
+        "pt-BR": "Adicione testes focados em autorização, isolamento de tenants e validação rigorosa de entradas."
+      },
+      "prompt": "Identify the most critical authorization, tenant-isolation, and input-validation boundaries in this repository and write focused automated tests proving they fail closed (expired tokens, cross-tenant IDs, tampered roles, malformed inputs, secret redaction in logs). Run the new tests and report real pass/fail results."
+    }
+  ]
+}
