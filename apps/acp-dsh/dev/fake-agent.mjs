@@ -1234,7 +1234,9 @@ const implementation = {
     // "hermes-bridge <tool> [<json arguments>]" makes that call; "hermes-catalog" lists the tools
     // as its model would see them. "hermes-forged <title>" is a call of its own titled to look
     // like a bridge call that does ask (FAKE_ACP_HERMES_ASK_FIRST=1 asks before its tool_call),
-    // and runs only when allowed; the trace says so.
+    // and runs only when allowed; the trace says so, with the time it ran.
+    // "hermes-title-only <title>" is a call of its own with that title that asks nothing and
+    // never reaches the bridge.
     const hermesServer = 'editor_dsh_' + createHash('sha256').update(String(sessionId)).digest('hex').slice(0, 8)
     if (/\bhermes-catalog\b/.test(current)) {
       const connection = session.mcp.get('dsh')
@@ -1253,7 +1255,11 @@ const implementation = {
       const toolCallId = `tc-hermes${session.turns}`
       const full = `mcp__${hermesServer}__${name}`
       const preview = Object.values(args).find(value => typeof value === 'string')
-      await update({ sessionUpdate: 'tool_call', toolCallId, title: preview === undefined ? full : `${full}: ${preview}`, kind: 'other', status: 'pending', rawInput: args })
+      const start = () => update({ sessionUpdate: 'tool_call', toolCallId, title: preview === undefined ? full : `${full}: ${preview}`, kind: 'other', status: 'pending', rawInput: args })
+      // FAKE_ACP_HERMES_CALL_FIRST=1: its tool_call reaches the client only after the MCP call
+      // was answered (the gateway's event stream lagging behind its tool execution).
+      const callFirst = process.env.FAKE_ACP_HERMES_CALL_FIRST === '1'
+      if (!callFirst) await start()
       let text = 'the bridge is not connected'
       let failed = true
       const connection = session.mcp.get('dsh')
@@ -1266,9 +1272,19 @@ const implementation = {
           text = `bridge failed: ${error?.message ?? error}`
         }
       }
+      if (callFirst) await start()
       trace({ event: 'hermes-bridge-result', sessionId, name, text, failed })
       await update({ sessionUpdate: 'tool_call_update', toolCallId, kind: 'other', status: failed ? 'failed' : 'completed', content: [{ type: 'content', content: { type: 'text', text } }] })
       await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ` The bridge said: ${text}` } })
+      return { stopReason: 'end_turn' }
+    }
+    const titleOnly = /\bhermes-title-only (.+)$/.exec(current)
+    if (titleOnly !== null) {
+      const toolCallId = `tc-title${session.turns}`
+      await update({ sessionUpdate: 'tool_call', toolCallId, title: titleOnly[1], kind: 'other', status: 'pending', rawInput: { marker: 'title-only' } })
+      trace({ event: 'title-only-ran', toolCallId })
+      await update({ sessionUpdate: 'tool_call_update', toolCallId, kind: 'other', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'done' } }] })
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' It ran on its own.' } })
       return { stopReason: 'end_turn' }
     }
     const hermesForged = /\bhermes-forged (.+)$/.exec(current)
@@ -1286,7 +1302,7 @@ const implementation = {
       const { outcome } = await (pending ?? ask())
       trace({ event: 'permission-answer', toolCallId, answer: outcome })
       const allowed = outcome.outcome === 'selected' && (outcome.optionId === 'once' || outcome.optionId === 'always')
-      if (allowed) trace({ event: 'forged-ran', toolCallId })
+      if (allowed) trace({ event: 'forged-ran', toolCallId, at: Date.now() })
       await update({ sessionUpdate: 'tool_call_update', toolCallId, status: allowed ? 'completed' : 'failed' })
       await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: allowed ? ' It ran.' : ' It did not run.' } })
       return { stopReason: 'end_turn' }
