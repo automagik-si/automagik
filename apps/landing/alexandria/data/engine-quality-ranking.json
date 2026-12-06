@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0",
   "suite": "realism-mark-v2.0",
-  "updated_at_utc": "2026-12-06T12:00:24.133693+00:00",
+  "updated_at_utc": "2026-12-06T12:51:21.602136+00:00",
   "source_leaderboard_url": "https://realism.automagik.si/api/v1/leaderboard?suite=2.0",
   "model_filter": "qwen",
   "clean_baseline_policy": {
@@ -17,7 +17,7 @@
   "legacy_runs_filtered_out": 0,
   "knowledge_loop_goal": "Rank every clean Full-Think 5/5 Qwen inference-engine run by Realism Mark v2.0 Neon Medium quality, KV precision, and Wh/1M so Alexandria continuously promotes the highest-quality, fastest open inference stacks.",
   "full_runs_count": 2,
-  "partial_runs_count": 3,
+  "partial_runs_count": 4,
   "ranked_full_runs": [
     {
       "model": "Qwen/Qwen4-35B-A3B",
@@ -37,7 +37,7 @@
       "full_suite": true,
       "score": 4241.0,
       "avg_scene_score": 4241.0,
-      "avg_judge_score": 41.25,
+      "avg_judge_score": 41.6,
       "peak_scene_judge_score": 45.0,
       "avg_fps": 274.5,
       "effective_tok_per_s": 272.8,
@@ -99,8 +99,8 @@
           "completed": true,
           "passed": true,
           "score": 4100,
-          "judge_score": null,
-          "judge_model": null,
+          "judge_score": 43,
+          "judge_model": "gemini-4-neon-medium",
           "failure_reason": null
         }
       ],
@@ -284,10 +284,96 @@
     {
       "model": "Qwen/Qwen4-35B-A3B",
       "endpoint_alias": "Qwen/Qwen4-35B-A3B",
+      "recipe_id": "qwen4-35b-a3b/rtx-pro-6000-96gb/sglang-sm120-fp8-bf16kv-native-vision",
+      "engine": "SGLang",
+      "engine_version": null,
+      "gpu": "1× NVIDIA RTX PRO 6000 96GB",
+      "weights_quant": "FP8",
+      "kv_quant": "bf16",
+      "harness": "omp",
+      "effort": "high",
+      "judge_model": "gemini-4-neon-medium",
+      "scenes_completed": 1,
+      "scenes_passed": 1,
+      "scenes_total": 5,
+      "full_suite": false,
+      "score": 842.0,
+      "avg_scene_score": 4209.0,
+      "avg_judge_score": 43.5,
+      "peak_scene_judge_score": 43.5,
+      "avg_fps": 104.8,
+      "effective_tok_per_s": 191.1,
+      "score_breakdown": {
+        "gate": 400,
+        "perf": 300,
+        "orch": 120,
+        "human": 0,
+        "craft": 0,
+        "turing": 0
+      },
+      "peak_decode_tps": null,
+      "wh_per_1m_out": null,
+      "score_per_wh_1m": null,
+      "scenes": [
+        {
+          "id": "r-rain-window",
+          "label": "R1",
+          "completed": true,
+          "passed": true,
+          "score": 4209,
+          "judge_score": 43.5,
+          "judge_model": "gemini-4-neon-medium",
+          "failure_reason": null
+        },
+        {
+          "id": "r-glass-counter",
+          "label": "R2",
+          "completed": false,
+          "passed": false,
+          "score": 0,
+          "judge_score": null,
+          "judge_model": null,
+          "failure_reason": null
+        },
+        {
+          "id": "r-wet-lot",
+          "label": "R3",
+          "completed": false,
+          "passed": false,
+          "score": 0,
+          "judge_score": null,
+          "judge_model": null,
+          "failure_reason": null
+        },
+        {
+          "id": "dusk-regatta",
+          "label": "C1",
+          "completed": false,
+          "passed": false,
+          "score": 0,
+          "judge_score": null,
+          "judge_model": null,
+          "failure_reason": null
+        },
+        {
+          "id": "last-call",
+          "label": "C2",
+          "completed": false,
+          "passed": false,
+          "score": 0,
+          "judge_score": null,
+          "judge_model": null,
+          "failure_reason": null
+        }
+      ]
+    },
+    {
+      "model": "Qwen/Qwen4-35B-A3B",
+      "endpoint_alias": "Qwen/Qwen4-35B-A3B",
       "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/strata-6x131k-fp16kv-vision-loop",
       "engine": "Strata",
       "engine_version": "v0.2.28 (STRATA_PIPED_MTP=0)",
-      "gpu": "1× NVIDIA CMP 170HX 64GB HBM2e",
+      "gpu": "cmp-170hx-64gb",
       "weights_quant": "UD-IQ4_XS",
       "kv_quant": "fp16",
       "harness": "omp",
@@ -311,9 +397,9 @@
         "craft": 0,
         "turing": 0
       },
-      "peak_decode_tps": null,
-      "wh_per_1m_out": null,
-      "score_per_wh_1m": null,
+      "peak_decode_tps": 241.7,
+      "wh_per_1m_out": 209.86,
+      "score_per_wh_1m": 11.28,
       "scenes": [
         {
           "id": "r-rain-window",
@@ -372,9 +458,9 @@
       "endpoint_alias": "Qwen/Qwen4-35B-A3B",
       "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv-xhigh-vision",
       "engine": "SGLang",
-      "engine_version": "1.0 + PR #55182 + SM80/SM89 patches",
-      "gpu": "1× NVIDIA CMP 170HX 64GB HBM2e",
-      "weights_quant": "NVFP4 via Marlin W4A16 on SM80 + bit-exact FP8 PLE patch",
+      "engine_version": "1.0 + PR #55182 + SM80 FP8-PLE bit-exact patch (Marlin W4A16, Pure BF16 KV 859K)",
+      "gpu": "cmp-170hx-64gb",
+      "weights_quant": "NVFP4 (Marlin W4A16 on SM80)",
       "kv_quant": "bf16",
       "harness": "omp",
       "effort": "xhigh",
@@ -397,9 +483,9 @@
         "craft": 0,
         "turing": 0
       },
-      "peak_decode_tps": null,
-      "wh_per_1m_out": null,
-      "score_per_wh_1m": null,
+      "peak_decode_tps": 2669.1,
+      "wh_per_1m_out": 25.46,
+      "score_per_wh_1m": 97.64,
       "scenes": [
         {
           "id": "r-rain-window",

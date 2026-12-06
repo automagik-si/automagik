@@ -37,15 +37,20 @@ Alexandria visual identity inspired by the Mouseion and Great Library (papyrus, 
 vellum, travertine, melan, lapis, rubric, olive, and bronze pigments). Typography is 100%
 self-hosted under `alexandria/fonts/` and `assets/brand/` — SIL OFL `Cinzel` and Latin + Greek
 `EB Garamond` (with `OFL-Cinzel.txt` and `OFL-EBGaramond.txt`), plus `DM Sans` and
-`IBM Plex Mono` — with zero external CDN or font requests. The overview hero frames the custom
-Digital Great Library of Alexandria WebP artwork (`alexandria/assets/alexandria-library-hero.webp`
-and `-960.webp`).
+`IBM Plex Mono` — with zero external CDN or font requests. The overview opens on a split hero:
+the claim and three receipt-backed figures against GPT-6 Luna on the left, and a live chat with
+Alex on the right (`alexandria/hero-chat.js`), which streams from `POST /api/alexandria/chat`
+(`functions/api/alexandria/chat.js`) in three modes: Instant (`alex-voice`, thinking off), Fast
+Think (`alex-eco`, low effort) and Deep (`alex-eco`, high effort). It shows each reply's time to
+first token, decode speed and list-price cost, and when the endpoint is not configured (503) it
+says so and writes no reply of its own. `alexandria/headtohead.js` builds the Alex vs GPT-6 Luna
+(high and xhigh) table on the overview and on Alex-Bench from `alex-bench.json` and `open.json`.
 
 | Route | What it covers |
 | --- | --- |
-| `/alexandria/` | Digital Great Library hero, live telemetry plinth, illustrative Knowledge Areas vs. Frontier preview, and four-chamber directory |
+| `/alexandria/` | Split hero with the live three-mode Alex chat, Alex vs GPT-6 Luna (high and xhigh) head-to-head and engineering receipts, catalog receipts, illustrative Knowledge Areas vs. Frontier preview, and four-chamber directory |
 | `/alexandria/models/` | 25 model cards with tier filters, search, pricing, and receipts |
-| `/alexandria/benchmarks/` | Canonical 3-pillar `alex-bench.json` (Realism Mark v2.0, Unfold Bench v0.1.3 upstream summary, Artificial Analysis), illustrative Knowledge Areas interactive ledger, Realism Mark shootout, and the hardware gate |
+| `/alexandria/benchmarks/` | Canonical 3-pillar `alex-bench.json` (Realism Mark v2.0, Unfold Bench v0.1.3 upstream summary, Artificial Analysis), Alex vs GPT-6 Luna head-to-head, illustrative Knowledge Areas interactive ledger, Realism Mark shootout, and the hardware gate |
 | `/alexandria/calculator/` | RTX 5090 reference GPU rent, buy, and payback estimates (`rig_class === "standard_single_gpu"` default), with local Worthit import and an opt-in for specialty rigs |
 | `/alexandria/open/` | Fair Economics and Charter commitments, with raw feeds including `/alexandria/open.json` and `/alexandria/data/alex-bench.json` |
 

@@ -123,10 +123,10 @@
       "clean_cutoff_utc": "2026-12-06T08:00:00Z",
       "canonical_judge": "gemini-4-neon-medium",
       "full_5_of_5_runs_ranked": 2,
-      "in_progress_clean_arms": 3,
+      "in_progress_clean_arms": 4,
       "top_ranked_recipe": "qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k-vision-loop",
       "top_ranked_score": 4241.0,
-      "top_ranked_judge_score": 41.25,
+      "top_ranked_judge_score": 41.6,
       "in_progress_best_judge_score": 51.5
     },
     "live_eval_gate_post_fix": {
