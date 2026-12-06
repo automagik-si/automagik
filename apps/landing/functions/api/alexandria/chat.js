@@ -4,11 +4,15 @@ import { networkPrefix } from '../waitlist.js'
 const DEFAULT_UPSTREAM_URL = 'https://llm.automagik.si/v1/chat/completions'
 const DEFAULT_MODEL = 'alex-voice'
 const ALLOWED_MODELS = new Set(['alex-voice', 'alex-free', 'alex-eco'])
+// The hero's three modes: Instant is alex-voice with thinking off, Fast Think and Deep are
+// alex-eco at low and high effort. alex-voice is a no-thinking route, so it takes 'off' only.
+const ALLOWED_EFFORTS = new Set(['off', 'low', 'high'])
 const ALLOWED_ROLES = new Set(['user', 'assistant'])
 const MAX_BODY_BYTES = 8192
 const MAX_MESSAGES = 6
 const MAX_CONTENT_CHARS = 1200
 const MAX_TOKENS = 384
+const DEEP_MAX_TOKENS = 512
 const TEMPERATURE = 0.6
 const UPSTREAM_TIMEOUT_MS = 25000
 const BURST_LIMIT = 6
@@ -18,6 +22,17 @@ const HOURLY_QUOTA_LIMIT = 30
 const FAIR_BLENDED_USD_PER_1M = 0.1485
 const SERVED_MODEL = 'Qwen/Qwen4-35B-A3B'
 const SERVED_LICENSE = 'Apache-2.0'
+// List prices per 1M tokens, copied from alexandria/open.json (a unit test keeps them equal).
+// Blended is the 3:1 input:output mix the benchmarks page uses.
+const ROUTE_PRICING = Object.freeze({
+  'alex-voice': routePrice(0.094704, 0.430214),
+  'alex-eco': routePrice(0.156127, 0.125505),
+  'alex-free': routePrice(0, 0),
+})
+
+function routePrice(input, output) {
+  return Object.freeze({ input, output, blended: +((3 * input + output) / 4).toFixed(4) })
+}
 
 const SYSTEM_MSG = Object.freeze({
   role: 'system',
@@ -157,6 +172,17 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
     return jsonResponse({ error: 'invalid_model' }, 400)
   }
 
+  let effort = model === 'alex-voice' ? 'off' : null
+  if (body.effort != null) {
+    if (typeof body.effort !== 'string' || !ALLOWED_EFFORTS.has(body.effort)) {
+      return jsonResponse({ error: 'invalid_effort' }, 400)
+    }
+    effort = body.effort
+  }
+  if (model === 'alex-voice' && effort !== 'off') {
+    return jsonResponse({ error: 'invalid_effort' }, 400)
+  }
+
   if (!Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > MAX_MESSAGES) {
     return jsonResponse({ error: 'invalid_messages' }, 400)
   }
@@ -220,14 +246,17 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
     messages: [SYSTEM_MSG, ...sanitized],
     stream: true,
     stream_options: { include_usage: true },
-    max_tokens: MAX_TOKENS,
+    max_tokens: effort === 'high' ? DEEP_MAX_TOKENS : MAX_TOKENS,
     temperature: TEMPERATURE,
     store: false,
   }
-  if (model === 'alex-voice') {
+  if (effort === 'off') {
     upstreamPayload.reasoning_effort = 'none'
     upstreamPayload.chat_template_kwargs = { enable_thinking: false }
+  } else if (effort) {
+    upstreamPayload.reasoning_effort = effort
   }
+  const price = ROUTE_PRICING[model]
 
   const startedAt = clock()
   let upstream
@@ -269,11 +298,16 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
   const stream = new ReadableStream({
     async start(controller) {
       let buffer = ''
+      let firstTokenMs = null
       let ttftMs = null
       let usageCompletionTokens = null
+      let usagePromptTokens = null
+      let finishReason = null
       let deltaChunks = 0
       let contentChars = 0
+      let thinking = false
       let finished = false
+      const since = () => Math.max(0, +(clock() - startedAt).toFixed(1))
 
       const processLine = rawLine => {
         const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
@@ -291,12 +325,24 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
         if (Number.isInteger(reportedTokens) && reportedTokens >= 0) {
           usageCompletionTokens = reportedTokens
         }
-        const delta = parsed?.choices?.[0]?.delta
+        const reportedPrompt = parsed?.usage?.prompt_tokens
+        if (Number.isInteger(reportedPrompt) && reportedPrompt >= 0) {
+          usagePromptTokens = reportedPrompt
+        }
+        const choice = parsed?.choices?.[0]
+        if (typeof choice?.finish_reason === 'string') finishReason = choice.finish_reason
+        const delta = choice?.delta
         const text = typeof delta?.content === 'string' ? delta.content : ''
+        // Reasoning text never leaves this function; only the fact that Alex is thinking does.
+        const reasoning = [delta?.reasoning_content, delta?.reasoning]
+          .some(value => typeof value === 'string' && value.length > 0)
+        if ((reasoning || text.length > 0) && firstTokenMs === null) firstTokenMs = since()
+        if (reasoning && !thinking && ttftMs === null) {
+          thinking = true
+          controller.enqueue(sseLine({ type: 'thinking' }))
+        }
         if (text.length > 0) {
-          if (ttftMs === null) {
-            ttftMs = Math.max(0, +(clock() - startedAt).toFixed(1))
-          }
+          if (ttftMs === null) ttftMs = thinking ? since() : firstTokenMs
           deltaChunks += 1
           contentChars += text.length
           controller.enqueue(sseLine({ type: 'delta', text }))
@@ -308,8 +354,10 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
         controller.enqueue(sseLine({
           type: 'meta',
           route: model,
+          effort,
           model: SERVED_MODEL,
           license: SERVED_LICENSE,
+          route_usd_per_1m: price,
           fair_blended_usd_per_1m: FAIR_BLENDED_USD_PER_1M,
           cost_usd: 0,
         }))
@@ -336,24 +384,40 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
           }
         }
 
-        const elapsedMs = Math.max(0, +(clock() - startedAt).toFixed(1))
+        const elapsedMs = since()
         const completionTokens = usageCompletionTokens !== null
           ? usageCompletionTokens
           : (contentChars > 0 ? Math.max(deltaChunks, Math.round(contentChars / 4)) : 0)
-        const genMs = (ttftMs !== null && elapsedMs > ttftMs && completionTokens > 1)
-          ? (elapsedMs - ttftMs)
+        // Decode speed runs from the first generated token, thinking included, because
+        // completion_tokens counts the reasoning tokens too.
+        const genMs = (firstTokenMs !== null && elapsedMs > firstTokenMs && completionTokens > 1)
+          ? (elapsedMs - firstTokenMs)
           : elapsedMs
         const tokPerS = completionTokens > 0 && genMs > 0
           ? +(completionTokens / (genMs / 1000)).toFixed(1)
           : 0
+        // What this turn would cost at the route's list price, from the upstream's own usage
+        // count; null when the upstream did not report it. The visitor pays nothing (cost_usd).
+        const listCostUsd = usageCompletionTokens !== null && usagePromptTokens !== null
+          ? +((usagePromptTokens * price.input + usageCompletionTokens * price.output) / 1e6).toFixed(8)
+          : null
 
         controller.enqueue(sseLine({
           type: 'done',
+          route: model,
+          effort,
           ttft_ms: ttftMs,
+          reasoning_ms: thinking && ttftMs !== null && firstTokenMs !== null
+            ? +(ttftMs - firstTokenMs).toFixed(1)
+            : null,
           elapsed_ms: elapsedMs,
+          prompt_tokens: usagePromptTokens,
           completion_tokens: completionTokens,
+          finish_reason: finishReason,
           tok_per_s: tokPerS,
           cost_usd: 0,
+          list_cost_usd: listCostUsd,
+          route_usd_per_1m: price,
           fair_blended_usd_per_1m: FAIR_BLENDED_USD_PER_1M,
         }))
         controller.close()

@@ -3,6 +3,7 @@ import {
   loadGPUEconomics, loadModelCatalog,
 } from './catalogs.js'
 import { badge, byId, cell, choiceButton, definition, link, metricList, node, number, usd } from './dom.js'
+import { headToHead, renderHeadToHead } from './headtohead.js'
 import { renderKnowledgeAreas } from './knowledge-areas.js'
 import { mountRefresh } from './refresh.js'
 
@@ -1663,6 +1664,7 @@ export function mountBenchmarks() {
     const refPolicy = alexBench.reference_benchmark_policy
     const canonicalJudge = ranking.clean_baseline_policy.canonical_judge
     renderScoreboard(alexBench, ranking)
+    renderHeadToHead(byId('h2h-table'), headToHead(alexBench))
     const allRuns = [...ranking.ranked_full_runs, ...ranking.in_progress_partial_runs]
     mountParetoChart(allRuns, economics, paretoState, { canonicalJudge, refPolicy })
     mountThinkingComparator(alexBench, thinkingState)
