@@ -17,21 +17,38 @@ export async function mountHome() {
   const { fair_margin_rate: margin, fair_margin_split: split } = open.fair_economics
   const gpuDetails = `${number(strata)} tok/s solo · ${usd(gpu.config_price_usd, 0)} · ${usd(gpu.rent_usd_per_hr, 3)}/hr`
   const crypto = open.sustainability_ledger.zero_crypto_tokens ? ' · 0 crypto tokens' : ''
-  const unfold = alexBench.pillars.unfold_bench.upstream_summary
   const leadModel = alexBench.models[0]
+  const pillarSummary = alexBenchPillarSummary(leadModel)
+  const leadRealism = leadModel.pillars.realism_mark
+  const leadUnfold = leadModel.pillars.unfold_bench
+  const leadAA = leadModel.pillars.artificial_analysis
+  const topFull = ranking.ranked_full_runs[0] ?? null
+  const topPartial = ranking.in_progress_partial_runs[0] ?? null
+  const topJudge = topFull?.avg_judge_score
+    ?? leadRealism.best_judge_rubric_0_100
+    ?? topPartial?.avg_judge_score
+    ?? leadRealism.in_progress_best_judge_rubric_0_100
+  const realismSummary = topFull
+    ? `Realism ${number(topJudge, 1, 1)}`
+    : `Realism Wave 3 up to ${number(topJudge, 1, 1)}`
 
   byId('highlights').replaceChildren(
     definition('Catalog roles', accessBreakdown(models), `${live.length} live verified`),
     definition('Reference GPU', gpu.name, gpuDetails),
     definition('Alex-Bench', `${alexBench.composite_policy.total_pillars} Alex-Bench pillars`,
-      `Unfold Bench, Realism Mark, Artificial Analysis · ${alexBenchPillarSummary(leadModel).label} verified`),
+      `Unfold ${number(leadUnfold.score_0_100, 1, 1)} · AA ${number(leadAA.intelligence_index_0_100, 1, 1)} · ${realismSummary} · ${pillarSummary.label} verified`),
     definition('Open Books', `${percent(margin)} fair margin`,
       `${percent(split.infrastructure_reserve_rate)} reserve + ${percent(split.commons_training_and_free_energy_rate)} Commons${crypto}`),
   )
   byId('verified-preview').replaceChildren(...live.slice(0, 4).map(card => node('li', '', card.model_id)))
+  const activeArms = ranking.full_runs_count + ranking.partial_runs_count
   byId('benchmark-preview').replaceChildren(
-    node('strong', '', number(ranking.ranked_full_runs[0].score, 1, 1)),
-    ` top live Realism Mark score · Unfold Bench ${unfold.bench_version} (${unfold.skills_total} skills, ${number(unfold.progress_index_pct, 1, 1)}% progress) · composite null until 3/3`,
+    node('strong', '', `Unfold ${number(leadUnfold.score_0_100, 1, 1)}`),
+    ' · ',
+    node('strong', '', `AA ${number(leadAA.intelligence_index_0_100, 1, 1)}`),
+    ' · ',
+    node('strong', '', realismSummary),
+    ` (${activeArms} clean Wave 3 arms · ${pillarSummary.label} verified; composite null until 3/3)`,
   )
   byId('calculator-preview').replaceChildren(gpu.name, ' · ', node('strong', '', gpuDetails))
   byId('home-status').hidden = true

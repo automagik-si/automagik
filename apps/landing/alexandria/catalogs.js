@@ -52,6 +52,20 @@ export function accessBreakdown(feed) {
   return `${total} (${total - restricted} open access, ${restricted} verified accounts)`
 }
 
+function isCreatorModelCardReference(ref) {
+  if (!record(ref) || !text(ref.creator) || !text(ref.model_repo)
+    || !huggingFaceLink(ref.source_url) || !text(ref.audited_date)
+    || (ref.source_chart_url != null && !safeHref(ref.source_chart_url))
+    || !record(ref.benchmarks)) return false
+  const entries = Object.entries(ref.benchmarks)
+  return entries.length > 0 && entries.every(([name, item]) => text(name) && record(item)
+    && nonnegative(item.score) && text(item.category)
+    && ['pct', 'elo'].includes(item.unit)
+    && (item.unit !== 'pct' || item.score <= 100)
+    && (item.cited_source == null || text(item.cited_source))
+    && (item.direct_open_aa_mirror_match == null || text(item.direct_open_aa_mirror_match)))
+}
+
 export function isModelCatalog(feed) {
   if (!record(feed) || feed.schema_version !== '1.0'
     || !text(feed.updated_at) || !text(feed.price_version) || !fraction(feed.effective_tax_rate)
@@ -79,6 +93,7 @@ export function isModelCatalog(feed) {
         && ['prompts_passed', 'prompts_total', 'median_decode_tps', 'p95_ttft_ms']
         .every(key => nonnegative(receipt[key])) && positive(receipt.prompts_total)
         && receipt.prompts_passed <= receipt.prompts_total))
+      && (card.creator_model_card_reference == null || isCreatorModelCardReference(card.creator_model_card_reference))
       && record(links) && huggingFaceLink(links.huggingface_weights)
       && Boolean(safeHref(links.self_host_recipes)) && Boolean(safeHref(links.catalog_json))
   }) && unique(feed.cards.map(card => card.model_id))
@@ -174,24 +189,75 @@ export const scoreComponents = Object.freeze([
   ['human', 'Human'], ['craft', 'Craft'], ['turing', 'Turing'],
 ])
 
+const DEFAULT_EXCLUDED_JUDGES = Object.freeze(['claude', 'opus'])
+
+function hasExcludedJudge(judge, excluded = DEFAULT_EXCLUDED_JUDGES) {
+  if (!text(judge)) return false
+  const lower = judge.toLowerCase()
+  return excluded.some(term => lower.includes(term.toLowerCase()))
+}
+
+function isCleanBaselinePolicy(policy) {
+  return record(policy)
+    && text(policy.min_run_timestamp)
+    && text(policy.min_run_utc) && Number.isFinite(Date.parse(policy.min_run_utc))
+    && Array.isArray(policy.excluded_judges) && policy.excluded_judges.length > 0
+    && policy.excluded_judges.every(text)
+    && text(policy.canonical_judge)
+    && !hasExcludedJudge(policy.canonical_judge, policy.excluded_judges)
+    && text(policy.reason)
+}
+
+function isRankingScene(scene, excluded) {
+  return record(scene)
+    && text(scene.id) && text(scene.label)
+    && typeof scene.completed === 'boolean' && typeof scene.passed === 'boolean'
+    && (!scene.passed || scene.completed)
+    && nonnegative(scene.score)
+    && (scene.judge_score === null || (nonnegative(scene.judge_score) && scene.judge_score <= 100))
+    && (scene.judge_model === null || (text(scene.judge_model) && !hasExcludedJudge(scene.judge_model, excluded)))
+    && (scene.failure_reason === null || text(scene.failure_reason))
+}
+
+function isRankingRun(run, { full, index, runs, excluded }) {
+  if (!record(run)) return false
+  if (full && (run.rank !== index + 1 || (index > 0 && run.score > runs[index - 1].score))) return false
+  if (!['model', 'recipe_id', 'engine', 'engine_version', 'gpu', 'weights_quant', 'kv_quant', 'judge_model']
+    .every(key => text(run[key]))) return false
+  if (hasExcludedJudge(run.judge_model, excluded) || run.opus_rubric_0_100 !== undefined) return false
+  if (run.full_suite !== full || run.scenes_total !== 5 || !Number.isInteger(run.scenes_completed)) return false
+  if (full ? run.scenes_completed !== run.scenes_total
+    : (run.scenes_completed < 0 || run.scenes_completed >= run.scenes_total)) return false
+  if (!Number.isInteger(run.scenes_passed) || run.scenes_passed < 0 || run.scenes_passed > run.scenes_completed) return false
+  if (!nonnegative(run.score) || run.score > 10_000) return false
+  const scoreRequired = run.scenes_completed > 0
+  if (scoreRequired ? (!nonnegative(run.avg_judge_score) || run.avg_judge_score > 100)
+    : (run.avg_judge_score !== null && (!nonnegative(run.avg_judge_score) || run.avg_judge_score > 100))) return false
+  if (run.peak_scene_judge_score !== null && (!nonnegative(run.peak_scene_judge_score) || run.peak_scene_judge_score > 100)) return false
+  if (run.avg_fps !== null && !nonnegative(run.avg_fps)) return false
+  if (run.effective_tok_per_s !== null && !nonnegative(run.effective_tok_per_s)) return false
+  if (!record(run.score_breakdown) || !scoreComponents.every(([key]) => nonnegative(run.score_breakdown[key]))) return false
+  if (!['peak_decode_tps', 'wh_per_1m_out', 'score_per_wh_1m']
+    .every(key => run[key] === null || nonnegative(run[key]))) return false
+  if (!Array.isArray(run.scenes) || run.scenes.length !== run.scenes_total) return false
+  if (!run.scenes.every(scene => isRankingScene(scene, excluded))) return false
+  return run.scenes.filter(scene => scene.completed).length === run.scenes_completed
+    && run.scenes.filter(scene => scene.passed).length === run.scenes_passed
+}
+
 export function isEngineRanking(feed) {
-  if (!record(feed) || feed.schema_version !== '1.1' || feed.suite !== 'realism-mark-v2.0'
+  if (!record(feed) || feed.schema_version !== '2.0' || feed.suite !== 'realism-mark-v2.0'
     || !Number.isFinite(Date.parse(feed.updated_at_utc)) || !safeHref(feed.source_leaderboard_url)
-    || !Array.isArray(feed.ranked_full_runs) || !feed.ranked_full_runs.length
+    || !isCleanBaselinePolicy(feed.clean_baseline_policy)
+    || !Array.isArray(feed.ranked_full_runs)
     || feed.full_runs_count !== feed.ranked_full_runs.length
     || !Array.isArray(feed.in_progress_partial_runs)
-    || feed.partial_runs_count !== feed.in_progress_partial_runs.length) return false
+    || feed.partial_runs_count !== feed.in_progress_partial_runs.length
+    || feed.ranked_full_runs.length + feed.in_progress_partial_runs.length === 0) return false
 
-  return feed.ranked_full_runs.every((run, index, runs) => record(run) && run.rank === index + 1
-    && ['model', 'engine', 'engine_version', 'gpu', 'weights_quant', 'kv_quant'].every(key => text(run[key]))
-    && run.full_suite === true && run.scenes_total === 5 && run.scenes_completed === run.scenes_total
-    && Number.isInteger(run.scenes_passed) && run.scenes_passed >= 0 && run.scenes_passed <= run.scenes_total
-    && nonnegative(run.score) && run.score <= 10_000 && (index === 0 || run.score <= runs[index - 1].score)
-    && record(run.score_breakdown) && scoreComponents.every(([key]) => nonnegative(run.score_breakdown[key]))
-    && ['peak_decode_tps', 'wh_per_1m_out', 'score_per_wh_1m'].every(key => run[key] === null || nonnegative(run[key])))
-    && feed.in_progress_partial_runs.every(run => record(run) && run.full_suite === false
-      && run.scenes_total === 5 && Number.isInteger(run.scenes_completed)
-      && run.scenes_completed >= 0 && run.scenes_completed < run.scenes_total)
+  const excluded = feed.clean_baseline_policy.excluded_judges
+  return feed.ranked_full_runs.every((run, index, runs) => isRankingRun(run, { full: true, index, runs, excluded }))
+    && feed.in_progress_partial_runs.every((run, index, runs) => isRankingRun(run, { full: false, index, runs, excluded }))
 }
 
 export const ALEX_BENCH_PILLARS = Object.freeze(['realism_mark', 'unfold_bench', 'artificial_analysis'])
@@ -213,23 +279,54 @@ export function alexBenchPillarSummary(entry) {
   }
 }
 
+function isAlexBenchStack(stack, full, excluded) {
+  if (!record(stack)) return false
+  if (!['recipe_id', 'engine', 'weights_quant', 'kv_quant', 'gpu', 'judge_model']
+    .every(key => text(stack[key]))) return false
+  if (hasExcludedJudge(stack.judge_model, excluded) || stack.opus_rubric_0_100 !== undefined) return false
+  if (stack.scenes_total !== 5 || !Number.isInteger(stack.scenes_completed) || !Number.isInteger(stack.scenes_passed)) return false
+  if (full ? stack.scenes_completed !== stack.scenes_total
+    : (stack.scenes_completed < 0 || stack.scenes_completed >= stack.scenes_total)) return false
+  if (stack.scenes_passed < 0 || stack.scenes_passed > stack.scenes_completed) return false
+  if (!nonnegative(stack.composite_score) || stack.composite_score > 10_000) return false
+  if (!nonnegative(stack.judge_rubric_0_100) || stack.judge_rubric_0_100 > 100) return false
+  if (stack.peak_scene_rubric_0_100 != null && (!nonnegative(stack.peak_scene_rubric_0_100) || stack.peak_scene_rubric_0_100 > 100)) return false
+  if (stack.avg_fps != null && !nonnegative(stack.avg_fps)) return false
+  if (stack.effective_tok_per_s != null && !nonnegative(stack.effective_tok_per_s)) return false
+  return ['peak_decode_tps', 'wh_per_1m_out', 'score_per_wh_1m']
+    .every(key => stack[key] == null || nonnegative(stack[key]))
+}
+
 export function isAlexBench(feed) {
-  if (!record(feed) || feed.schema_version !== '1.0' || feed.name !== 'Alex-Bench'
+  if (!record(feed) || feed.schema_version !== '2.0' || feed.name !== 'Alex-Bench'
     || !Number.isFinite(Date.parse(feed.updated_at_utc)) || !safeHref(feed.canonical_repo)
-    || !text(feed.reference_gpu_default) || !text(feed.description)) return false
-  const { reference_benchmark_policy: refPolicy, composite_policy: policy, pillars, models, in_progress_experiments: experiments } = feed
+    || !text(feed.reference_gpu_default) || !text(feed.description)
+    || (feed.open_intelligence_fidelity_policy != null && !text(feed.open_intelligence_fidelity_policy))
+    || !isCleanBaselinePolicy(feed.clean_baseline_policy)) return false
+  const {
+    reference_benchmark_policy: refPolicy,
+    clean_baseline_policy: cleanPolicy,
+    composite_policy: policy,
+    pillars,
+    models,
+    in_progress_experiments: experiments,
+  } = feed
+  const excluded = cleanPolicy.excluded_judges
   if (!record(refPolicy) || !text(refPolicy.reference_gpu) || !text(refPolicy.reference_gpu_name)
     || !text(refPolicy.rationale) || typeof refPolicy.heterogeneous_production_fleet !== 'boolean') return false
   if (!record(policy) || policy.total_pillars !== 3 || !Array.isArray(policy.pillar_ids)
-    || policy.pillar_ids.length !== 3 || !text(policy.formula) || !text(policy.strict_completeness_rule)) return false
+    || policy.pillar_ids.length !== 3 || !ALEX_BENCH_PILLARS.every(id => policy.pillar_ids.includes(id))
+    || !text(policy.formula) || !text(policy.strict_completeness_rule)) return false
   if (!record(pillars) || !Array.isArray(models) || !models.length || !Array.isArray(experiments)) return false
 
   const { realism_mark: realism, unfold_bench: unfold, artificial_analysis: aa } = pillars
   if (![realism, unfold, aa].every(pillar => record(pillar) && text(pillar.id) && text(pillar.title)
     && text(pillar.status) && safeHref(pillar.url) && text(pillar.what_it_measures))) return false
+  if (!['live_wave3_in_progress', 'live_verified'].includes(realism.status)) return false
   if (!safeHref(realism.repo) || !Number.isInteger(realism.full_5_of_5_runs) || realism.full_5_of_5_runs < 0
     || !Number.isInteger(realism.in_progress_arms) || realism.in_progress_arms < 0) return false
-  if (!safeHref(unfold.repo) || !text(unfold.license) || !record(unfold.upstream_summary)) return false
+  if (unfold.status !== 'live_verified' || !safeHref(unfold.repo) || !text(unfold.license) || !record(unfold.upstream_summary)) return false
+  if (aa.status !== 'live_verified') return false
 
   const summary = unfold.upstream_summary
   if (!text(summary.status) || !text(summary.bench_version)
@@ -245,28 +342,67 @@ export function isAlexBench(feed) {
     || !record(summary.voice_expression_top_local) || !text(summary.voice_expression_top_local.model)
     || !nonnegative(summary.voice_expression_top_local.expression_score)
     || !record(summary.voice_expression_top_cloud) || !text(summary.voice_expression_top_cloud.model)
-    || !nonnegative(summary.voice_expression_top_cloud.expression_score)
-    || !Array.isArray(summary.alex_submissions)) return false
+    || !nonnegative(summary.voice_expression_top_cloud.expression_score)) return false
 
-  if (!text(aa.note)) return false
+  if (!experiments.every(stack => isAlexBenchStack(stack, false, excluded))) return false
 
   return models.every(entry => {
     if (!record(entry) || !text(entry.model) || !Array.isArray(entry.alex_roles) || !entry.alex_roles.length
       || !licenseLabels.has(entry.license) || !text(entry.pillars_complete) || !record(entry.pillars)) return false
+    if (entry.official_model_card_reference != null && !isCreatorModelCardReference(entry.official_model_card_reference)) return false
     if (!ALEX_BENCH_PILLARS.every(key => record(entry.pillars[key]) && text(entry.pillars[key].status))) return false
+
+    const { realism_mark: rm, unfold_bench: ub, artificial_analysis: mAA } = entry.pillars
+    if (!['live_wave3_in_progress', 'live_verified'].includes(rm.status)) return false
+    if (!text(rm.judge_model) || hasExcludedJudge(rm.judge_model, excluded)) return false
+    if (!text(rm.clean_cutoff_utc) || !Number.isFinite(Date.parse(rm.clean_cutoff_utc))) return false
+    if (!Number.isInteger(rm.full_5_of_5_stacks_evaluated) || rm.full_5_of_5_stacks_evaluated < 0
+      || !Number.isInteger(rm.in_progress_clean_arms) || rm.in_progress_clean_arms < 0) return false
+    if (!Array.isArray(rm.stacks) || rm.stacks.length !== rm.full_5_of_5_stacks_evaluated
+      || !rm.stacks.every(stack => isAlexBenchStack(stack, true, excluded))) return false
+    if (!Array.isArray(rm.in_progress_stacks)
+      || !rm.in_progress_stacks.every(stack => isAlexBenchStack(stack, false, excluded))) return false
+    if (rm.status === 'live_verified' && rm.stacks.length === 0) return false
+    if (rm.reference_5090_stack !== null && !isAlexBenchStack(rm.reference_5090_stack, true, excluded)) return false
+    if (rm.in_progress_reference_5090_stack !== null
+      && !isAlexBenchStack(rm.in_progress_reference_5090_stack, false, excluded)) return false
+    if (rm.in_progress_best_judge_rubric_0_100 !== null
+      && (!nonnegative(rm.in_progress_best_judge_rubric_0_100) || rm.in_progress_best_judge_rubric_0_100 > 100)) return false
+    if (rm.in_progress_peak_scene_0_100 !== null
+      && (!nonnegative(rm.in_progress_peak_scene_0_100) || rm.in_progress_peak_scene_0_100 > 100)) return false
+    if (rm.best_judge_rubric_0_100 !== null
+      && (!nonnegative(rm.best_judge_rubric_0_100) || rm.best_judge_rubric_0_100 > 100)) return false
+
+    if (ub.status !== 'live_verified' || !nonnegative(ub.score_0_100) || ub.score_0_100 > 100) return false
+    if (!record(ub.voice_expression) || !Array.isArray(ub.voice_expression.arms) || !ub.voice_expression.arms.length) return false
+    if (!ub.voice_expression.arms.every(arm => record(arm) && text(arm.quant) && text(arm.kv_quant)
+      && typeof arm.thinking === 'boolean' && nonnegative(arm.expression_score) && arm.expression_score <= 100
+      && (arm.say_acc_pct == null || (nonnegative(arm.say_acc_pct) && arm.say_acc_pct <= 100))
+      && (arm.pt_br_pct == null || (nonnegative(arm.pt_br_pct) && arm.pt_br_pct <= 100))
+      && (arm.gpu_ref == null || text(arm.gpu_ref)))) return false
+    if (!record(ub.memory_decide) || !Number.isInteger(ub.memory_decide.decisions_ok)
+      || !Number.isInteger(ub.memory_decide.decisions_total) || !positive(ub.memory_decide.decisions_total)
+      || ub.memory_decide.decisions_ok < 0 || ub.memory_decide.decisions_ok > ub.memory_decide.decisions_total
+      || !nonnegative(ub.memory_decide.exact_pct) || ub.memory_decide.exact_pct > 100) return false
+
+    if (mAA.status !== 'live_verified' || !nonnegative(mAA.intelligence_index_0_100) || mAA.intelligence_index_0_100 > 100
+      || !text(mAA.suite) || (mAA.source_url != null && !safeHref(mAA.source_url))) return false
+    if (!Array.isArray(mAA.reference_peers) || !mAA.reference_peers.every(peer => record(peer)
+      && text(peer.model) && nonnegative(peer.intelligence_index) && peer.intelligence_index <= 100)) return false
+    if (!record(mAA.open_aa_mirror) || !Array.isArray(mAA.open_aa_mirror.completed_receipts)
+      || !mAA.open_aa_mirror.completed_receipts.every(item => record(item) && text(item.benchmark)
+        && text(item.quant) && text(item.gpu_ref) && nonnegative(item.score_pct) && item.score_pct <= 100
+        && Number.isInteger(item.solved) && Number.isInteger(item.total) && positive(item.total)
+        && item.solved >= 0 && item.solved <= item.total)
+      || !Array.isArray(mAA.open_aa_mirror.in_progress_suites)
+      || !mAA.open_aa_mirror.in_progress_suites.every(text)) return false
+
     const { complete, label } = alexBenchPillarSummary(entry)
     if (entry.pillars_complete !== label) return false
     if (!complete && (entry.alex_bench_sum_300 !== null || entry.alex_bench_mean_100 !== null)) return false
     if (complete && (!nonnegative(entry.alex_bench_sum_300) || entry.alex_bench_sum_300 > 300
       || !nonnegative(entry.alex_bench_mean_100) || entry.alex_bench_mean_100 > 100)) return false
-    return entry.pillars.realism_mark.reference_5090_stack == null || (
-      record(entry.pillars.realism_mark.reference_5090_stack)
-      && ['recipe_id', 'engine', 'weights_quant', 'kv_quant', 'gpu'].every(key => text(entry.pillars.realism_mark.reference_5090_stack[key]))
-      && Number.isInteger(entry.pillars.realism_mark.reference_5090_stack.scenes_passed)
-      && Number.isInteger(entry.pillars.realism_mark.reference_5090_stack.scenes_total)
-      && nonnegative(entry.pillars.realism_mark.reference_5090_stack.composite_score)
-      && nonnegative(entry.pillars.realism_mark.reference_5090_stack.opus_rubric_0_100)
-    )
+    return true
   })
 }
 

@@ -120,10 +120,14 @@
     },
     "realism_mark_v2_engine_ranking": {
       "receipt_path": "intelligence-score/ENGINE-QUALITY-RANKING.md",
-      "full_5_of_5_runs_ranked": 4,
-      "top_ranked_recipe": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-swarm-6x131k-pipedmtp",
-      "top_ranked_score": 4586.0,
-      "top_ranked_opus_judge": 30.4
+      "clean_cutoff_utc": "2026-12-06T08:00:00Z",
+      "canonical_judge": "gemini-4-neon-medium",
+      "full_5_of_5_runs_ranked": 0,
+      "in_progress_clean_arms": 5,
+      "top_ranked_recipe": null,
+      "top_ranked_score": null,
+      "top_ranked_judge_score": null,
+      "in_progress_best_judge_score": 51.5
     },
     "live_eval_gate_post_fix": {
       "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"

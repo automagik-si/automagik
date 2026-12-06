@@ -1,53 +1,12 @@
 import {
-  alexBenchPillarSummary, isVerifiedPillarStatus, loadAlexBench, loadEngineRanking, loadModelCatalog, scoreComponents,
+  alexBenchPillarSummary, isVerifiedPillarStatus, loadAlexBench, loadEngineRanking, loadGPUEconomics,
+  loadModelCatalog,
 } from './catalogs.js'
-import { badge, byId, cell, definition, metricList, node, number } from './dom.js'
+import { badge, byId, cell, choiceButton, definition, link, metricList, node, number, usd } from './dom.js'
 import { renderKnowledgeAreas } from './knowledge-areas.js'
 import { mountRefresh } from './refresh.js'
 
-function rowHeading(value, detail) {
-  const heading = node('th', '', value)
-  heading.scope = 'row'
-  if (detail) heading.append(node('small', '', detail))
-  return heading
-}
-
-function rankingRow(run) {
-  const row = node('tr')
-  const breakdown = node('dl', 'score-breakdown')
-  for (const [key, label] of scoreComponents) {
-    breakdown.append(node('dt', '', label), node('dd', 'number', number(run.score_breakdown[key], 0)))
-  }
-  const breakdownCell = cell()
-  breakdownCell.append(breakdown)
-  row.append(
-    rowHeading(`#${run.rank} ${run.model}`, `${run.scenes_passed}/${run.scenes_total} scenes passed`),
-    cell(run.engine, run.engine_version),
-    cell(run.gpu),
-    cell(run.weights_quant, `${run.kv_quant} KV`),
-    cell(number(run.score, 1, 1), '', true),
-    breakdownCell,
-    cell(number(run.peak_decode_tps), '', true),
-    cell(number(run.wh_per_1m_out, 2), '', true),
-    cell(number(run.score_per_wh_1m, 2), '', true),
-  )
-  return row
-}
-
-function hardwareRow(card) {
-  const receipt = card.live_receipt
-  const row = node('tr')
-  const verdict = cell()
-  const passed = receipt.verdict === 'PASS'
-  const label = receipt.verdict === 'REJECT' ? 'REJECT — tuning' : receipt.verdict
-  verdict.append(badge(label, passed ? 'live' : 'proposal'))
-  row.append(rowHeading(card.model_id), verdict,
-    cell(`${receipt.prompts_passed}/${receipt.prompts_total}`, '', true),
-    cell(`${number(receipt.median_decode_tps, 2)} tok/s`, '', true),
-    cell(`${number(receipt.p95_ttft_ms, 2)} ms`, '', true),
-  )
-  return row
-}
+const SVG_NS = 'http://www.w3.org/2000/svg'
 
 const PILLAR_SHORT_NAMES = {
   realism_mark: 'Realism Mark',
@@ -58,16 +17,143 @@ const PILLAR_SHORT_NAMES = {
 const PILLAR_STATUS_BADGES = {
   realism_mark: {
     live_verified: ['Live verified', 'live'],
+    live_wave3_in_progress: ['Wave 3 Live', 'proposal'],
   },
   unfold_bench: {
     live_verified: ['Live verified', 'live'],
-    live_upstream_awaiting_alex_submission: ['Awaiting Alexandria model submission', 'proposal'],
-    pending_alex_submission: ['Awaiting Alexandria model submission', 'proposal'],
   },
   artificial_analysis: {
     live_verified: ['Live verified', 'live'],
-    pending_verified_snapshot: ['External Reference (As-Is) — Pending verified snapshot', 'proposal'],
   },
+}
+
+const GPU_NAME_MAP = new Map([
+  ['cmp-170hx-64gb', '1× NVIDIA CMP 170HX 64GB'],
+  ['rtx-5090-32gb', '1× NVIDIA GeForce RTX 5090 32GB'],
+  ['rtx-pro-6000-96gb', '1× RTX PRO 6000 Blackwell Server 96GB'],
+  ['rtx-pro-6000-maxq-96gb', '1× NVIDIA RTX PRO 6000 Blackwell Max-Q 96GB'],
+])
+
+const GPU_ECONOMICS_ALIAS = new Map([
+  ['rtx-pro-6000-96gb', 'rtx-pro-6000-maxq-96gb'],
+])
+
+export function normalizeGpuName(gpu, recipeId = '') {
+  if (typeof gpu === 'string') {
+    const trimmed = gpu.trim()
+    if (GPU_NAME_MAP.has(trimmed)) return GPU_NAME_MAP.get(trimmed)
+    if (trimmed) return trimmed
+  }
+  const slug = typeof recipeId === 'string' ? recipeId.split('/')[1] : ''
+  return GPU_NAME_MAP.get(slug) ?? slug ?? 'Unknown GPU'
+}
+
+export function gpuSlugFromRun(run) {
+  const fromRecipe = typeof run?.recipe_id === 'string' ? run.recipe_id.split('/')[1] : ''
+  if (fromRecipe) return fromRecipe
+  const raw = String(run?.gpu ?? '').toLowerCase()
+  if (raw.includes('5090')) return 'rtx-5090-32gb'
+  if (raw.includes('pro 6000')) return 'rtx-pro-6000-96gb'
+  if (raw.includes('170hx')) return 'cmp-170hx-64gb'
+  return ''
+}
+
+export function isReference5090Run(run) {
+  return gpuSlugFromRun(run) === 'rtx-5090-32gb' || /rtx\s*5090/i.test(String(run?.gpu ?? ''))
+}
+
+export function gpuHourlyRent(run, economics) {
+  if (!economics?.gpus) return null
+  const slug = gpuSlugFromRun(run)
+  if (!slug) return null
+  const mapped = GPU_ECONOMICS_ALIAS.get(slug) ?? slug
+  if (Object.hasOwn(economics.gpus, mapped)) return economics.gpus[mapped].rent_usd_per_hr
+  const prefix = slug.split('-').slice(0, 3).join('-')
+  const match = Object.keys(economics.gpus).find(key => key.startsWith(prefix))
+  return match ? economics.gpus[match].rent_usd_per_hr : null
+}
+
+export function quantGroupKey(weightsQuant, kvQuant) {
+  const weights = String(weightsQuant ?? '').toUpperCase()
+  const kv = String(kvQuant ?? '').toLowerCase()
+  if (weights.includes('NVFP4') && kv === 'bf16') return 'nvfp4-bf16'
+  if (weights.includes('UD-IQ4_XS') && kv === 'fp16') return 'iq4-fp16'
+  if (weights.includes('UD-IQ4_XS') && kv === 'q4_0') return 'iq4-q4'
+  return `${weights.toLowerCase()}-${kv}`
+}
+
+export function quantDisplayLabel(weightsQuant, kvQuant) {
+  const key = quantGroupKey(weightsQuant, kvQuant)
+  if (key === 'nvfp4-bf16') return 'NVFP4 / BF16 KV'
+  if (key === 'iq4-fp16') return 'UD-IQ4_XS / FP16 KV'
+  if (key === 'iq4-q4') return 'UD-IQ4_XS / Q4_0 KV'
+  return `${weightsQuant} / ${String(kvQuant ?? '').toUpperCase()} KV`
+}
+
+function shortStackLabel(run) {
+  const slug = gpuSlugFromRun(run)
+  const kv = String(run.kv_quant ?? '').toUpperCase()
+  const isXhigh = run.effort === 'xhigh' || String(run.recipe_id ?? '').includes('xhigh')
+  if (slug === 'rtx-5090-32gb') return `5090 Ref · ${kv}`
+  if (slug === 'rtx-pro-6000-96gb') return `PRO 6000 · ${kv}`
+  if (slug === 'cmp-170hx-64gb') {
+    if (run.engine === 'SGLang') return isXhigh ? 'CMP · NVFP4 xhigh' : 'CMP · NVFP4'
+    return `CMP · ${kv}`
+  }
+  return `${run.engine} · ${kv}`
+}
+
+export function computeParetoFrontier(points, { lowerXBetter = false } = {}) {
+  const valid = points.filter(point => Number.isFinite(point.x) && Number.isFinite(point.y))
+  const frontier = valid.filter(point => !valid.some(other => {
+    if (other === point) return false
+    const betterOrEqualY = other.y >= point.y
+    const betterOrEqualX = lowerXBetter ? other.x <= point.x : other.x >= point.x
+    const strictlyBetter = other.y > point.y || (lowerXBetter ? other.x < point.x : other.x > point.x)
+    return betterOrEqualY && betterOrEqualX && strictlyBetter
+  }))
+  return frontier.sort((a, b) => (a.x - b.x) || (b.y - a.y))
+}
+
+export function pairUnfoldVoiceArms(arms) {
+  const groups = new Map()
+  for (const arm of arms) {
+    const key = `${arm.quant}|${arm.kv_quant}|${arm.gpu_ref ?? ''}`
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        quant: arm.quant,
+        kv_quant: arm.kv_quant,
+        gpu_ref: arm.gpu_ref ?? null,
+        is5090: /5090/i.test(String(arm.gpu_ref ?? '')),
+        label: arm.gpu_ref
+          ? `${quantDisplayLabel(arm.quant, arm.kv_quant)} · RTX 5090`
+          : quantDisplayLabel(arm.quant, arm.kv_quant),
+        on: null,
+        off: null,
+      })
+    }
+    const group = groups.get(key)
+    if (arm.thinking) group.on = arm
+    else group.off = arm
+  }
+  return [...groups.values()]
+    .map(group => ({
+      ...group,
+      delta: group.on && group.off
+        ? +(group.on.expression_score - group.off.expression_score).toFixed(1)
+        : null,
+    }))
+    .sort((a, b) => (b.on?.expression_score ?? 0) - (a.on?.expression_score ?? 0))
+}
+
+function svgNode(tag, attrs = {}, textContent) {
+  const el = document.createElementNS(SVG_NS, tag)
+  for (const [name, value] of Object.entries(attrs)) {
+    if (value !== undefined && value !== null) el.setAttribute(name, String(value))
+  }
+  if (textContent !== undefined) el.textContent = String(textContent)
+  return el
 }
 
 function formatList(items) {
@@ -84,19 +170,873 @@ function updatePillarStatus(elementId, pillarKey, status) {
   el.className = `badge ${tone}`
 }
 
-function renderPolicyAndPillars(alexBench) {
-  const { composite_policy: policy, reference_benchmark_policy: refPolicy, pillars, models } = alexBench
-  const lead = models[0]
-  const realism = pillars.realism_mark
-  const unfold = pillars.unfold_bench
-  const summary = unfold.upstream_summary
-  const aa = pillars.artificial_analysis
+function rowHeading(value, detail) {
+  const heading = node('th', '', value)
+  heading.scope = 'row'
+  if (detail) heading.append(node('small', '', detail))
+  return heading
+}
+
+function hardwareRow(card) {
+  const receipt = card.live_receipt
+  const row = node('tr')
+  const verdict = cell()
+  const passed = receipt.verdict === 'PASS'
+  const label = receipt.verdict === 'REJECT' ? 'REJECT — tuning' : receipt.verdict
+  verdict.append(badge(label, passed ? 'live' : 'proposal'))
+  row.append(
+    rowHeading(card.model_id),
+    verdict,
+    cell(`${receipt.prompts_passed}/${receipt.prompts_total}`, '', true),
+    cell(`${number(receipt.median_decode_tps, 2)} tok/s`, '', true),
+    cell(`${number(receipt.p95_ttft_ms, 2)} ms`, '', true),
+  )
+  return row
+}
+
+function renderScoreboard(alexBench, ranking) {
+  const lead = alexBench.models[0]
+  const refPolicy = alexBench.reference_benchmark_policy
+  const realismPillar = alexBench.pillars.realism_mark
+  const unfoldPillar = alexBench.pillars.unfold_bench
+  const aaPillar = alexBench.pillars.artificial_analysis
+  const rm = lead.pillars.realism_mark
+  const ub = lead.pillars.unfold_bench
+  const aa = lead.pillars.artificial_analysis
+
+  const subtitle = byId('bench-fleet-subtitle')
+  if (subtitle) {
+    subtitle.textContent = `Reference benchmark GPU: ${refPolicy.reference_gpu_name}`
+      + (refPolicy.heterogeneous_production_fleet
+        ? ' · Heterogeneous production fleet (RTX PRO 6000 · CMP 170HX · RTX 5090)'
+        : '')
+  }
+
+  updatePillarStatus('realism-pillar-status', 'realism_mark', realismPillar.status)
+  updatePillarStatus('unfold-pillar-status', 'unfold_bench', unfoldPillar.status)
+  updatePillarStatus('aa-pillar-status', 'artificial_analysis', aaPillar.status)
+
+  const topJudge = rm.best_judge_rubric_0_100 ?? rm.in_progress_best_judge_rubric_0_100
+  const peakScene = rm.in_progress_peak_scene_0_100
+    ?? ranking.ranked_full_runs[0]?.peak_scene_judge_score
+    ?? ranking.in_progress_partial_runs[0]?.peak_scene_judge_score
+  const ref5090 = rm.reference_5090_stack ?? rm.in_progress_reference_5090_stack
+  const activeArms = ranking.full_runs_count + ranking.partial_runs_count
+
+  const realismHero = byId('realism-hero-score')
+  if (realismHero) {
+    realismHero.replaceChildren(
+      node('strong', 'score-num', number(topJudge, 1, 1)),
+      node('span', 'score-unit', ' / 100 avg'),
+    )
+  }
+  const realismMeta = byId('realism-hero-meta')
+  if (realismMeta) {
+    const bits = []
+    if (peakScene != null) bits.push(`${number(peakScene, 1, 1)} peak on RTX PRO 6000`)
+    if (ref5090) {
+      bits.push(`${number(ref5090.judge_rubric_0_100, 1, 1)} / ${number(ref5090.effective_tok_per_s, 1, 1)} tok/s on 1× RTX 5090`)
+    }
+    bits.push(`${activeArms} live Wave 3 arms`)
+    realismMeta.textContent = bits.join(' · ')
+  }
+
+  const unfoldHero = byId('unfold-hero-score')
+  if (unfoldHero) {
+    unfoldHero.replaceChildren(
+      node('strong', 'score-num', number(ub.score_0_100, 1, 1)),
+      node('span', 'score-unit', ' / 100'),
+    )
+  }
+  const unfoldMeta = byId('unfold-hero-meta')
+  if (unfoldMeta) {
+    const bestArm = ub.voice_expression.best_arm
+    const mem = ub.memory_decide
+    unfoldMeta.textContent = `+${number(bestArm?.delta_vs_upstream_top_local, 1, 1)} vs #1 local`
+      + ` · ${number(bestArm?.pt_br_pct, 0)}% PT-BR`
+      + ` · ${mem.decisions_ok}/${mem.decisions_total} memory_decide`
+      + ` · ${ub.cases_completed} cases`
+  }
+
+  const aime = aa.open_aa_mirror.completed_receipts[0]
+  const qwen38 = aa.reference_peers.find(peer => /3\.8/i.test(peer.model)) ?? aa.reference_peers.at(-1)
+  const aaHero = byId('aa-hero-score')
+  if (aaHero) {
+    const parts = [
+      node('strong', 'score-num', number(aa.intelligence_index_0_100, 1, 1)),
+      node('span', 'score-unit', ' AA Index'),
+    ]
+    if (aime) {
+      parts.push(
+        node('span', 'score-sep', ' · '),
+        node('strong', 'score-num score-num-secondary', `${number(aime.score_pct, 1, 1)}%`),
+        node('span', 'score-unit', ` ${aime.benchmark}`),
+      )
+    }
+    aaHero.replaceChildren(...parts)
+  }
+  const aaMeta = byId('aa-hero-meta')
+  if (aaMeta) {
+    const bits = []
+    if (qwen38) {
+      const diff = aa.intelligence_index_0_100 - qwen38.intelligence_index
+      bits.push(`${diff >= 0 ? '+' : ''}${number(diff, 1, 1)} vs ${qwen38.model}`)
+    }
+    if (aime) {
+      bits.push(`${aime.solved}/${aime.total} on 1× RTX 5090 (${aime.non_truncated_solved}/${aime.non_truncated_total} non-truncated)`)
+    }
+    aaMeta.textContent = bits.join(' · ')
+  }
+}
+
+const PARETO_AXES = Object.freeze([
+  {
+    id: 'effective_tok_per_s',
+    label: 'Effective Speed (tok/s)',
+    axisTitle: 'Effective Speed (tok/s) → higher is faster',
+    direction: '↗ Higher craft & faster',
+    lowerXBetter: false,
+    formatTick: value => `${Math.round(value)}`,
+    formatValue: value => `${number(value, 1, 1)} tok/s`,
+    read: item => item.run.effective_tok_per_s,
+  },
+  {
+    id: 'avg_fps',
+    label: 'Real-Time FPS',
+    axisTitle: 'Average WebGL Real-Time FPS → higher is smoother',
+    direction: '↗ Higher craft & smoother FPS',
+    lowerXBetter: false,
+    formatTick: value => `${Math.round(value)}`,
+    formatValue: value => `${number(value, 1, 1)} FPS`,
+    read: item => item.run.avg_fps,
+  },
+  {
+    id: 'rent_usd_per_hr',
+    label: 'Cloud Rent ($/hr)',
+    axisTitle: 'Measured Cloud GPU Rent ($/hr) ← lower is cheaper',
+    direction: '↖ Higher craft & lower $/hr',
+    lowerXBetter: true,
+    formatTick: value => `$${value.toFixed(2)}`,
+    formatValue: value => `${usd(value, 3)}/hr`,
+    read: item => item.rentUsdPerHr,
+  },
+])
+
+const PARETO_FLEET_FILTERS = Object.freeze([
+  ['all', 'All Stacks'],
+  ['rtx-5090', '1× RTX 5090 Reference'],
+  ['production', 'Production Fleet'],
+])
+
+const PARETO_QUANT_FILTERS = Object.freeze([
+  ['all', 'All Quants'],
+  ['iq4-fp16', 'UD-IQ4_XS / FP16 KV'],
+  ['iq4-q4', 'UD-IQ4_XS / Q4_0 KV'],
+  ['nvfp4-bf16', 'NVFP4 / BF16 KV'],
+])
+
+function niceBounds(values, { minSpan = 10, clampMin = 0, clampMax = Infinity } = {}) {
+  const lo = Math.min(...values)
+  const hi = Math.max(...values)
+  const span = Math.max(hi - lo, minSpan)
+  const pad = span * 0.16
+  return {
+    min: Math.max(clampMin, lo - pad),
+    max: Math.min(clampMax, hi + pad),
+  }
+}
+
+function buildTicks(min, max, count = 4) {
+  const step = (max - min) / count
+  return Array.from({ length: count + 1 }, (_, i) => min + step * i)
+}
+
+function mountParetoChart(runs, economics, state) {
+  const xAxisHost = byId('pareto-xaxis')
+  const fleetHost = byId('pareto-fleet')
+  const quantHost = byId('pareto-quant')
+  const chartHost = byId('pareto-chart-host')
+  const readoutHost = byId('pareto-readout')
+  if (!xAxisHost || !fleetHost || !quantHost || !chartHost || !readoutHost) return
+
+  const items = runs.map(run => ({
+    run,
+    id: run.recipe_id,
+    gpuName: normalizeGpuName(run.gpu, run.recipe_id),
+    shortLabel: shortStackLabel(run),
+    quantKey: quantGroupKey(run.weights_quant, run.kv_quant),
+    quantLabel: quantDisplayLabel(run.weights_quant, run.kv_quant),
+    is5090: isReference5090Run(run),
+    rentUsdPerHr: gpuHourlyRent(run, economics),
+  }))
+
+  const xAxisButtons = PARETO_AXES.map(axis => choiceButton(axis.label, axis.id))
+  const fleetButtons = PARETO_FLEET_FILTERS.map(([val, label]) => choiceButton(label, val))
+  const quantButtons = PARETO_QUANT_FILTERS.map(([val, label]) => choiceButton(label, val))
+
+  xAxisHost.replaceChildren(...xAxisButtons)
+  fleetHost.replaceChildren(...fleetButtons)
+  quantHost.replaceChildren(...quantButtons)
+
+  function syncPressed() {
+    for (const btn of xAxisButtons) btn.setAttribute('aria-pressed', String(btn.value === state.axis))
+    for (const btn of fleetButtons) btn.setAttribute('aria-pressed', String(btn.value === state.fleet))
+    for (const btn of quantButtons) btn.setAttribute('aria-pressed', String(btn.value === state.quant))
+  }
+
+  function renderReadout(selected, frontierIds) {
+    if (!selected) {
+      readoutHost.replaceChildren(
+        node('p', 'pareto-empty-note', 'No Wave 3 stacks match this GPU and quantization combination yet. Choose All Stacks or All Quants to inspect live runs.'),
+      )
+      return
+    }
+    const { run } = selected
+    const header = node('div', 'pareto-readout-head')
+    const titleWrap = node('div')
+    titleWrap.append(
+      node('p', 'eyebrow', selected.is5090 ? 'Selected · 1× RTX 5090 Reference Stack' : 'Selected · Wave 3 Full-Think Stack'),
+      node('h3', '', `${selected.gpuName} · ${run.engine}`),
+    )
+    const tagRow = node('div', 'badges')
+    if (selected.is5090) tagRow.append(badge('1× RTX 5090 Reference', 'ka-role-badge'))
+    if (frontierIds.has(selected.id)) tagRow.append(badge('Pareto Frontier', 'live'))
+    tagRow.append(badge(`${run.scenes_passed}/${run.scenes_total} scenes passed`, run.full_suite ? 'live' : 'proposal'))
+    header.append(titleWrap, tagRow)
+
+    const metrics = metricList('pareto-readout-grid', [
+      ['Craft avg / peak', `${number(run.avg_judge_score, 2)} / ${number(run.peak_scene_judge_score, 1, 1)}`, 'Gemini 4 Neon Medium (0–100)'],
+      ['Effective speed', `${number(run.effective_tok_per_s, 1, 1)} tok/s`, `${number(run.avg_fps, 1, 1)} avg WebGL FPS`],
+      ['Quantization', selected.quantLabel, run.weights_quant],
+      ['Cloud rent & recipe', selected.rentUsdPerHr != null ? `${usd(selected.rentUsdPerHr, 3)}/hr` : '—', run.recipe_id],
+    ])
+    readoutHost.replaceChildren(header, metrics)
+  }
+
+  function paint() {
+    syncPressed()
+    const axis = PARETO_AXES.find(candidate => candidate.id === state.axis) ?? PARETO_AXES[0]
+    const filtered = items.filter(item => {
+      if (state.fleet === 'rtx-5090' && !item.is5090) return false
+      if (state.fleet === 'production' && item.is5090) return false
+      if (state.quant !== 'all' && item.quantKey !== state.quant) return false
+      return Number.isFinite(axis.read(item)) && Number.isFinite(item.run.avg_judge_score)
+    })
+
+    if (!filtered.length) {
+      chartHost.replaceChildren(
+        node('div', 'pareto-empty', 'No Wave 3 stacks match the active filter combination.'),
+      )
+      renderReadout(null, new Set())
+      return
+    }
+
+    const plotted = filtered.map(item => ({
+      ...item,
+      x: axis.read(item),
+      y: item.run.avg_judge_score,
+    }))
+    const frontier = computeParetoFrontier(plotted, { lowerXBetter: axis.lowerXBetter })
+    const frontierIds = new Set(frontier.map(point => point.id))
+
+    if (!plotted.some(point => point.id === state.selectedId)) {
+      state.selectedId = plotted[0].id
+    }
+
+    const width = 820
+    const height = 370
+    const pad = { left: 66, right: 34, top: 36, bottom: 56 }
+    const plotW = width - pad.left - pad.right
+    const plotH = height - pad.top - pad.bottom
+
+    const xBounds = axis.id === 'rent_usd_per_hr'
+      ? niceBounds(plotted.map(p => p.x), { minSpan: 0.4, clampMin: 0.2 })
+      : niceBounds(plotted.map(p => p.x), { minSpan: 60, clampMin: 0 })
+    const yBounds = niceBounds(plotted.map(p => p.y), { minSpan: 18, clampMin: 20, clampMax: 70 })
+
+    const sx = val => pad.left + ((val - xBounds.min) / (xBounds.max - xBounds.min)) * plotW
+    const sy = val => pad.top + plotH - ((val - yBounds.min) / (yBounds.max - yBounds.min)) * plotH
+
+    const svg = svgNode('svg', {
+      class: 'pareto-svg',
+      viewBox: `0 0 ${width} ${height}`,
+      role: 'img',
+      'aria-label': `Interactive Pareto chart plotting Neon Medium craft score against ${axis.label} across ${plotted.length} clean Wave 3 stacks.`,
+    })
+
+    // Parchment plot surface
+    svg.append(svgNode('rect', {
+      x: pad.left, y: pad.top, width: plotW, height: plotH, rx: 6,
+      class: 'pareto-bg',
+    }))
+
+    // Gridlines & ticks
+    const yTicks = buildTicks(yBounds.min, yBounds.max, 4)
+    for (const tick of yTicks) {
+      const py = sy(tick)
+      svg.append(
+        svgNode('line', { x1: pad.left, y1: py, x2: pad.left + plotW, y2: py, class: 'pareto-gridline' }),
+        svgNode('text', { x: pad.left - 10, y: py + 4, 'text-anchor': 'end', class: 'pareto-tick' }, tick.toFixed(0)),
+      )
+    }
+
+    const xTicks = buildTicks(xBounds.min, xBounds.max, 4)
+    for (const tick of xTicks) {
+      const px = sx(tick)
+      svg.append(
+        svgNode('line', { x1: px, y1: pad.top, x2: px, y2: pad.top + plotH, class: 'pareto-gridline' }),
+        svgNode('text', { x: px, y: pad.top + plotH + 20, 'text-anchor': 'middle', class: 'pareto-tick' }, axis.formatTick(tick)),
+      )
+    }
+
+    // Axes lines
+    svg.append(
+      svgNode('line', { x1: pad.left, y1: pad.top + plotH, x2: pad.left + plotW, y2: pad.top + plotH, class: 'pareto-axis' }),
+      svgNode('line', { x1: pad.left, y1: pad.top, x2: pad.left, y2: pad.top + plotH, class: 'pareto-axis' }),
+      svgNode('text', { x: pad.left + plotW / 2, y: height - 10, 'text-anchor': 'middle', class: 'pareto-axis-label' }, axis.axisTitle),
+      svgNode('text', {
+        x: 18, y: pad.top + plotH / 2, 'text-anchor': 'middle',
+        transform: `rotate(-90 18 ${pad.top + plotH / 2})`, class: 'pareto-axis-label',
+      }, 'Neon Medium Craft Score (0–100)'),
+      svgNode('text', {
+        x: axis.lowerXBetter ? pad.left + 12 : pad.left + plotW - 12,
+        y: pad.top + 18,
+        'text-anchor': axis.lowerXBetter ? 'start' : 'end',
+        class: 'pareto-direction',
+      }, axis.direction),
+    )
+
+    // Pareto frontier curve
+    if (frontier.length >= 2) {
+      const pts = frontier.map(point => `${sx(point.x).toFixed(1)},${sy(point.y).toFixed(1)}`).join(' ')
+      const firstX = sx(frontier[0].x).toFixed(1)
+      const lastX = sx(frontier.at(-1).x).toFixed(1)
+      const baseY = (pad.top + plotH).toFixed(1)
+      svg.append(
+        svgNode('polygon', { points: `${firstX},${baseY} ${pts} ${lastX},${baseY}`, class: 'pareto-area' }),
+        svgNode('polyline', { points: pts, class: 'pareto-curve' }),
+      )
+    }
+
+    // Compute collision-free label positions
+    const coords = plotted.map(point => {
+      const px = sx(point.x)
+      const py = sy(point.y)
+      const nearRight = px > pad.left + plotW - 150
+      const anchor = nearRight ? 'end' : 'start'
+      const lx = nearRight ? px - 16 : px + 14
+      const ly = nearRight ? py + 24 : py - 8
+      return { point, px, py, lx, ly, anchor }
+    })
+
+    for (let pass = 0; pass < 6; pass++) {
+      for (let i = 0; i < coords.length; i++) {
+        for (let j = i + 1; j < coords.length; j++) {
+          const a = coords[i]
+          const b = coords[j]
+          if (Math.abs(a.lx - b.lx) < 150 && Math.abs(a.ly - b.ly) < 22) {
+            if (a.ly <= b.ly) {
+              a.ly = Math.max(pad.top + 26, a.ly - 12)
+              b.ly = Math.min(pad.top + plotH - 12, b.ly + 12)
+            } else {
+              b.ly = Math.max(pad.top + 26, b.ly - 12)
+              a.ly = Math.min(pad.top + plotH - 12, a.ly + 12)
+            }
+          }
+        }
+      }
+    }
+
+    const pointGroups = []
+    for (const item of coords) {
+      const { point, px, py, lx, ly, anchor } = item
+      const isFrontier = frontierIds.has(point.id)
+      const isSelected = point.id === state.selectedId
+      const group = svgNode('g', {
+        class: `pareto-point${point.is5090 ? ' is-5090' : ''}${isFrontier ? ' is-frontier' : ''}${isSelected ? ' is-selected' : ''}`,
+        tabindex: '0',
+        role: 'button',
+        'data-recipe': point.id,
+        'aria-label': `${point.gpuName}, ${point.run.engine}, ${point.quantLabel}: craft ${number(point.y, 2)} of 100, ${axis.formatValue(point.x)}, ${point.run.scenes_passed} of ${point.run.scenes_total} scenes passed.`,
+      })
+
+      if (point.is5090) {
+        group.append(
+          svgNode('circle', { cx: px, cy: py, r: 15, class: 'pareto-halo-5090' }),
+          svgNode('circle', { cx: px, cy: py, r: 11, class: 'pareto-halo-5090-inner' }),
+        )
+      }
+      group.append(
+        svgNode('circle', { cx: px, cy: py, r: 18, class: 'pareto-hit' }),
+        svgNode('circle', { cx: px, cy: py, r: point.is5090 ? 19 : 13, class: 'pareto-selected-ring' }),
+        svgNode('circle', {
+          cx: px, cy: py, r: point.is5090 ? 7.5 : (isFrontier ? 6.5 : 5.5),
+          class: point.is5090 ? 'pareto-dot-5090' : (isFrontier ? 'pareto-dot-optimal' : 'pareto-dot-fleet'),
+        }),
+        svgNode('text', {
+          x: lx, y: ly, 'text-anchor': anchor,
+          class: `pareto-point-label${point.is5090 ? ' is-5090' : ''}`,
+        }, `${point.shortLabel} (${number(point.y, 1, 1)})`),
+      )
+
+      const selectPoint = () => {
+        if (state.selectedId === point.id) {
+          renderReadout(point, frontierIds)
+          return
+        }
+        state.selectedId = point.id
+        for (const other of pointGroups) {
+          other.classList.toggle('is-selected', other.getAttribute('data-recipe') === point.id)
+        }
+        renderReadout(point, frontierIds)
+      }
+      group.addEventListener('click', selectPoint)
+      group.addEventListener('mouseenter', selectPoint)
+      group.addEventListener('focus', selectPoint)
+      group.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          selectPoint()
+        }
+      })
+
+      pointGroups.push(group)
+      svg.append(group)
+    }
+
+    chartHost.replaceChildren(svg)
+    const activePoint = plotted.find(point => point.id === state.selectedId) ?? plotted[0]
+    renderReadout(activePoint, frontierIds)
+  }
+
+  xAxisHost.onclick = event => {
+    const btn = event.target.closest('button')
+    if (!btn) return
+    state.axis = btn.value
+    paint()
+  }
+  fleetHost.onclick = event => {
+    const btn = event.target.closest('button')
+    if (!btn) return
+    state.fleet = btn.value
+    paint()
+  }
+  quantHost.onclick = event => {
+    const btn = event.target.closest('button')
+    if (!btn) return
+    state.quant = btn.value
+    paint()
+  }
+
+  paint()
+}
+
+const THINKING_FILTERS = Object.freeze([
+  ['paired', 'Paired Comparison'],
+  ['on', 'Thinking ON'],
+  ['off', 'Thinking OFF'],
+  ['rtx-5090', '1× RTX 5090'],
+])
+
+function mountThinkingComparator(alexBench, state) {
+  const filtersHost = byId('thinking-filters')
+  const legendHost = byId('thinking-legend')
+  const barsHost = byId('thinking-bars')
+  const stripHost = byId('unfold-verified-strip')
+  const subtitle = byId('comparator-subtitle')
+  if (!filtersHost || !legendHost || !barsHost || !stripHost) return
+
+  const lead = alexBench.models[0]
+  const unfold = lead.pillars.unfold_bench
+  const upstream = alexBench.pillars.unfold_bench.upstream_summary
+  const topLocal = upstream.voice_expression_top_local
+  const topCloud = upstream.voice_expression_top_cloud
+  const pairs = pairUnfoldVoiceArms(unfold.voice_expression.arms)
+
+  if (subtitle) {
+    subtitle.textContent = `${unfold.arms_completed} verified arms (${unfold.cases_completed} EN + PT-BR cases, ${unfold.errors} errors) comparing Thinking ON vs. Thinking OFF across quantization recipes.`
+  }
+
+  const legendItems = [
+    ['think-swatch think-swatch-on', 'Thinking ON'],
+    ['think-swatch think-swatch-off', 'Thinking OFF'],
+    ['think-swatch think-swatch-local', `#1 Local Upstream (${topLocal.model.split(',')[0]} · ${number(topLocal.expression_score, 1, 1)})`],
+    ['think-swatch think-swatch-cloud', `Top Cloud (${topCloud.model} · ${number(topCloud.expression_score, 1, 1)})`],
+  ]
+  legendHost.replaceChildren(...legendItems.map(([cls, label]) => {
+    const li = node('li')
+    const swatch = node('span', cls)
+    swatch.setAttribute('aria-hidden', 'true')
+    li.append(swatch, document.createTextNode(label))
+    return li
+  }))
+
+  const filterButtons = THINKING_FILTERS.map(([val, label]) => choiceButton(label, val))
+  filtersHost.replaceChildren(...filterButtons)
+
+  function buildTrackRow(labelText, score, barClass) {
+    const row = node('div', 'think-track-row')
+    const trackLabel = node('span', 'think-track-label', labelText)
+    const track = node('div', 'think-track')
+    track.setAttribute('role', 'img')
+    track.setAttribute('aria-label', `${labelText}: ${number(score, 1, 1)} of 100. Local upstream ${number(topLocal.expression_score, 1, 1)}, cloud leader ${number(topCloud.expression_score, 1, 1)}.`)
+
+    const fill = node('div', `think-fill ${barClass}`)
+    fill.style.width = `${Math.min(100, score)}%`
+
+    const localMark = node('div', 'think-ref-local')
+    localMark.style.left = `${Math.min(100, topLocal.expression_score)}%`
+    localMark.title = `#1 Local Upstream: ${topLocal.model} (${number(topLocal.expression_score, 1, 1)})`
+
+    const cloudMark = node('div', 'think-ref-cloud')
+    cloudMark.style.left = `${Math.min(100, topCloud.expression_score)}%`
+    cloudMark.title = `Top Cloud: ${topCloud.model} (${number(topCloud.expression_score, 1, 1)})`
+
+    track.append(fill, localMark, cloudMark)
+    const scoreEl = node('strong', 'think-track-score number', number(score, 1, 1))
+    row.append(trackLabel, track, scoreEl)
+    return row
+  }
+
+  function paint() {
+    for (const btn of filterButtons) btn.setAttribute('aria-pressed', String(btn.value === state.mode))
+    const cards = []
+
+    if (state.mode === 'paired' || state.mode === 'rtx-5090') {
+      const activePairs = state.mode === 'rtx-5090' ? pairs.filter(pair => pair.is5090) : pairs
+      for (const pair of activePairs) {
+        const card = node('article', `think-card${pair.is5090 ? ' think-card-5090' : ''}`)
+        card.dataset.quant = quantGroupKey(pair.quant, pair.kv_quant)
+
+        const head = node('div', 'think-card-head')
+        const titleWrap = node('div')
+        titleWrap.append(
+          node('h3', '', pair.label),
+          node('p', 'think-card-meta', pair.on?.say_acc_pct != null
+            ? `Say accuracy ${number(pair.on.say_acc_pct, 1, 1)}% · PT-BR ${number(pair.on.pt_br_pct, 0)}% · ${unfold.voice_expression.cases_per_arm} cases/arm`
+            : `${pair.gpu_ref ?? 'Production serving quantization'} · ${unfold.voice_expression.cases_per_arm} cases/arm`),
+        )
+        const badges = node('div', 'badges')
+        if (pair.is5090) badges.append(badge('1× RTX 5090 Reference', 'ka-role-badge'))
+        if (pair.delta != null) {
+          badges.append(badge(`+${number(pair.delta, 1, 1)} pts`, 'live'))
+        }
+        head.append(titleWrap, badges)
+
+        const tracks = node('div', 'think-tracks')
+        if (pair.on) tracks.append(buildTrackRow('Thinking ON', pair.on.expression_score, 'think-fill-on'))
+        if (pair.off) tracks.append(buildTrackRow('Thinking OFF', pair.off.expression_score, 'think-fill-off'))
+
+        const vsLocal = pair.on ? +(pair.on.expression_score - topLocal.expression_score).toFixed(1) : null
+        const foot = node('p', 'think-card-foot',
+          vsLocal != null
+            ? `+${number(vsLocal, 1, 1)} pts over #1 local (${number(topLocal.expression_score, 1, 1)}) · within ${number(topCloud.expression_score - pair.on.expression_score, 1, 1)} pts of top cloud (${number(topCloud.expression_score, 1, 1)})`
+            : '')
+        card.append(head, tracks, foot)
+        cards.push(card)
+      }
+    } else {
+      const wantOn = state.mode === 'on'
+      const flat = unfold.voice_expression.arms
+        .filter(arm => arm.thinking === wantOn)
+        .sort((a, b) => b.expression_score - a.expression_score)
+      for (const arm of flat) {
+        const is5090 = /5090/i.test(String(arm.gpu_ref ?? ''))
+        const card = node('article', `think-card${is5090 ? ' think-card-5090' : ''}`)
+        const label = arm.gpu_ref
+          ? `${quantDisplayLabel(arm.quant, arm.kv_quant)} · RTX 5090`
+          : quantDisplayLabel(arm.quant, arm.kv_quant)
+        const vsLocal = +(arm.expression_score - topLocal.expression_score).toFixed(1)
+        const head = node('div', 'think-card-head')
+        head.append(
+          node('h3', '', label),
+          badge(`+${number(vsLocal, 1, 1)} vs #1 local`, wantOn ? 'live' : 'proposal'),
+        )
+        const tracks = node('div', 'think-tracks')
+        tracks.append(buildTrackRow(wantOn ? 'Thinking ON' : 'Thinking OFF', arm.expression_score, wantOn ? 'think-fill-on' : 'think-fill-off'))
+        card.append(head, tracks)
+        cards.push(card)
+      }
+    }
+
+    barsHost.replaceChildren(...cards)
+  }
+
+  filtersHost.onclick = event => {
+    const btn = event.target.closest('button')
+    if (!btn) return
+    state.mode = btn.value
+    paint()
+  }
+
+  const mem = unfold.memory_decide
+  const best = unfold.voice_expression.best_arm
+  stripHost.replaceChildren(
+    definition('memory_decide', `${mem.decisions_ok}/${mem.decisions_total}`, `${number(mem.exact_pct, 0)}% exact · ${number(mem.discriminated_stability_pct, 0)}% stability`),
+    definition('Best say accuracy', `${number(best?.say_acc_pct, 1, 1)}%`, `Surpasses top cloud (${number(topCloud.say_acc, 1, 1)}%)`),
+    definition('PT-BR accuracy', `${number(best?.pt_br_pct, 1, 1)}%`, 'Bilingual EN + PT-BR voice expression'),
+    definition('Verified coverage', `${unfold.arms_completed} arms`, `${unfold.cases_completed} cases · ${unfold.errors} errors`),
+  )
+
+  paint()
+}
+
+function scenePill(scene) {
+  let cls = 'scene-pill scene-queued'
+  let value = `${scene.label}: queued`
+  if (scene.completed && scene.passed) {
+    cls = 'scene-pill scene-pass'
+    value = `${scene.label}: ${number(scene.judge_score, 1)}`
+  } else if (scene.completed && !scene.passed) {
+    cls = 'scene-pill scene-fail'
+    value = `${scene.label}: fail`
+  }
+  const pill = node('span', cls, value)
+  pill.title = `${scene.id}${scene.judge_model ? ` · ${scene.judge_model}` : ''}`
+  return pill
+}
+
+function renderWave3Cards(ranking) {
+  const grid = byId('wave3-grid')
+  const summary = byId('ranking-summary')
+  if (!grid || !summary) return
+
+  const allRuns = [...ranking.ranked_full_runs, ...ranking.in_progress_partial_runs]
+  const cleanCutoff = ranking.clean_baseline_policy.min_run_utc
+  const judge = ranking.clean_baseline_policy.canonical_judge
+
+  summary.textContent = ranking.full_runs_count > 0
+    ? `${ranking.full_runs_count} ranked 5/5 stacks and ${ranking.partial_runs_count} active Wave 3 arms under ${judge} (>= ${cleanCutoff}).`
+    : `${ranking.partial_runs_count} clean Full-Think Wave 3 stacks live under ${judge} (>= ${cleanCutoff}). 0 completed 5/5 suites yet — composite stays null until a clean 5/5 run lands.`
+
+  const cards = allRuns.map(run => {
+    const is5090 = isReference5090Run(run)
+    const gpuLabel = normalizeGpuName(run.gpu, run.recipe_id)
+    const card = node('article', `wave3-card${is5090 ? ' wave3-card-5090' : ''}`)
+    card.dataset.recipe = run.recipe_id
+
+    const head = node('div', 'wave3-card-head')
+    const titleWrap = node('div')
+    titleWrap.append(
+      node('p', 'wave3-engine', `${run.engine} · ${quantDisplayLabel(run.weights_quant, run.kv_quant)}${run.effort ? ` · ${run.effort}` : ''}`),
+      node('h3', '', gpuLabel),
+    )
+    const tagWrap = node('div', 'badges')
+    if (is5090) tagWrap.append(badge('1× RTX 5090 Reference', 'ka-role-badge'))
+    tagWrap.append(
+      run.full_suite
+        ? badge(`Ranked #${run.rank} (${run.scenes_passed}/${run.scenes_total})`, 'live')
+        : badge(`Wave 3 · ${run.scenes_completed}/${run.scenes_total} scenes`, 'proposal'),
+    )
+    head.append(titleWrap, tagWrap)
+
+    const metricItems = [
+      ['Craft avg', `${number(run.avg_judge_score, 2)} / 100`],
+      ['Peak scene', `${number(run.peak_scene_judge_score, 1, 1)}`],
+      ['Effective speed', `${number(run.effective_tok_per_s, 1, 1)} tok/s`],
+      ['Avg FPS', `${number(run.avg_fps, 1, 1)} FPS`],
+    ]
+    if (run.wh_per_1m_out != null) {
+      metricItems.push(['Energy', `${number(run.wh_per_1m_out, 2)} Wh/1M`])
+    }
+    const metrics = metricList('wave3-metrics', metricItems)
+
+    const scenesWrap = node('div', 'wave3-scenes')
+    scenesWrap.append(node('span', 'wave3-scenes-label', '5-Scene Progress'))
+    const pillRow = node('div', 'scene-pills')
+    pillRow.append(...run.scenes.map(scenePill))
+    scenesWrap.append(pillRow)
+
+    const foot = node('div', 'wave3-card-foot')
+    foot.append(
+      node('code', 'wave3-recipe', run.recipe_id),
+      link('Inspect visual run ↗', 'https://realism.automagik.si'),
+    )
+
+    card.append(head, metrics, scenesWrap, foot)
+    return card
+  })
+
+  grid.replaceChildren(...cards)
+}
+
+function renderArtificialAnalysis(alexBench) {
+  const indexCard = byId('aa-index-card')
+  const mirrorCard = byId('aa-mirror-card')
+  if (!indexCard || !mirrorCard) return
+
+  const lead = alexBench.models[0]
+  const aa = lead.pillars.artificial_analysis
+  const mirror = aa.open_aa_mirror
+
+  // Left card: AA v5.0.2 comparison bars
+  const indexHead = node('div', 'aa-panel-head')
+  const titleWrap = node('div')
+  titleWrap.append(
+    node('p', 'eyebrow', `Official Snapshot · ${aa.snapshot_date ?? '2026-12-06'} · ${aa.effort ?? 'xhigh'} effort`),
+    Object.assign(node('h3', '', aa.suite), { id: 'aa-index-heading' }),
+  )
+  indexHead.append(titleWrap, badge('Live verified', 'live'))
+
+  const rows = [
+    ...aa.reference_peers.map(peer => ({
+      name: peer.model,
+      score: peer.intelligence_index,
+      isAlex: false,
+    })),
+    {
+      name: `${lead.model} (Alex)`,
+      score: aa.intelligence_index_0_100,
+      isAlex: true,
+    },
+  ].sort((a, b) => b.score - a.score)
+
+  const maxScore = Math.max(50, ...rows.map(row => row.score))
+  const barList = node('div', 'aa-bars')
+  for (const row of rows) {
+    const item = node('div', `aa-bar-item${row.isAlex ? ' is-alex' : ''}`)
+    const labelRow = node('div', 'aa-bar-label')
+    const nameEl = node('span', 'aa-bar-name', row.name)
+    if (row.isAlex) nameEl.append(' ', badge('Alex Base', 'ka-role-badge'))
+    labelRow.append(nameEl, node('strong', 'number', number(row.score, 1, 1)))
+    const track = node('div', 'aa-bar-track')
+    track.setAttribute('role', 'img')
+    track.setAttribute('aria-label', `${row.name}: ${number(row.score, 1, 1)} on ${aa.suite}`)
+    const fill = node('div', `aa-bar-fill${row.isAlex ? ' is-alex' : ''}`)
+    fill.style.width = `${Math.min(100, (row.score / maxScore) * 100)}%`
+    track.append(fill)
+    item.append(labelRow, track)
+    barList.append(item)
+  }
+
+  const indexFoot = node('div', 'card-links')
+  indexFoot.append(link('Artificial Analysis ↗', aa.source_url ?? alexBench.pillars.artificial_analysis.url))
+  indexCard.replaceChildren(indexHead, barList, indexFoot)
+
+  // Right card: Open AA-Mirror receipts + roadmap
+  const mirrorHead = node('div', 'aa-panel-head')
+  const mirrorTitle = node('div')
+  mirrorTitle.append(
+    node('p', 'eyebrow', 'Open AA-Mirror · Reproducible Quantization Curve'),
+    Object.assign(node('h3', '', 'Verified Quantization Receipts'), { id: 'aa-mirror-heading' }),
+  )
+  mirrorHead.append(mirrorTitle, badge('Live verified', 'live'))
+
+  const receiptsWrap = node('div', 'aa-receipts')
+  for (const receipt of mirror.completed_receipts) {
+    const box = node('div', 'aa-receipt-hero')
+    const top = node('div', 'aa-receipt-top')
+    top.append(
+      node('span', 'aa-receipt-bench', receipt.benchmark),
+      badge(receipt.quant, 'ka-role-badge'),
+    )
+    const scoreLine = node('p', 'aa-receipt-score')
+    scoreLine.append(
+      node('strong', 'score-num', `${number(receipt.score_pct, 1, 1)}%`),
+      node('span', 'score-unit', ` (${receipt.solved}/${receipt.total} solved)`),
+    )
+    const detail = node('p', 'aa-receipt-detail',
+      `${receipt.non_truncated_solved}/${receipt.non_truncated_total} non-truncated solved · ${receipt.gpu_ref}`)
+    box.append(top, scoreLine, detail)
+    receiptsWrap.append(box)
+  }
+
+  const roadmapWrap = node('div', 'aa-roadmap')
+  roadmapWrap.append(node('p', 'pillar-subhead', 'In-progress quantization suites'))
+  const roadmapList = node('ul', 'aa-roadmap-list')
+  for (const suite of mirror.in_progress_suites) {
+    roadmapList.append(node('li', '', suite))
+  }
+  roadmapWrap.append(roadmapList)
+
+  mirrorCard.replaceChildren(mirrorHead, receiptsWrap, roadmapWrap)
+
+  // Creator Model Card Reference fidelity strip
+  const fidelityHost = byId('creator-fidelity-strip')
+  const refCard = lead.official_model_card_reference
+  if (fidelityHost && refCard) {
+    const entries = Object.entries(refCard.benchmarks)
+    const head = node('div', 'creator-fidelity-head')
+    const titleBox = node('div')
+    titleBox.append(
+      node('p', 'eyebrow', `Creator Model Card Reference · ${refCard.creator} · Audited ${refCard.audited_date}`),
+      Object.assign(node('h3', '', `Official ${refCard.model_repo} Model Card Baseline`), { id: 'creator-fidelity-heading' }),
+    )
+    const actions = node('div', 'badges')
+    actions.append(
+      badge(`${entries.length} audited benchmarks`, 'ka-role-badge'),
+      link('Hugging Face Model Card ↗', refCard.source_url),
+    )
+    head.append(titleBox, actions)
+
+    const grid = node('div', 'fidelity-grid')
+    for (const [name, item] of entries) {
+      const tile = node('div', `fidelity-tile${item.direct_open_aa_mirror_match ? ' is-mirror-match' : ''}`)
+      const scoreText = item.unit === 'elo'
+        ? `${number(item.score, 0)} ELO`
+        : `${number(item.score, 1, 1)}%`
+      const topRow = node('div', 'fidelity-tile-top')
+      topRow.append(
+        node('span', 'fidelity-name', name),
+        node('strong', 'fidelity-score number', scoreText),
+      )
+      const metaRow = node('div', 'fidelity-tile-meta')
+      const metaBits = [item.category]
+      if (item.cited_source) metaBits.push(item.cited_source)
+      metaRow.append(node('span', '', metaBits.join(' · ')))
+      if (item.direct_open_aa_mirror_match) {
+        metaRow.append(badge(`Mirror: ${item.direct_open_aa_mirror_match}`, 'live'))
+      }
+      tile.append(topRow, metaRow)
+      grid.append(tile)
+    }
+
+    const parts = [head]
+    if (alexBench.open_intelligence_fidelity_policy) {
+      parts.push(node('p', 'fidelity-policy', alexBench.open_intelligence_fidelity_policy))
+    }
+    parts.push(grid)
+    fidelityHost.replaceChildren(...parts)
+  } else if (fidelityHost) {
+    fidelityHost.replaceChildren()
+  }
+}
+
+function renderHardwareGateAndDrawer(alexBench, models) {
+  const receipts = models.cards.filter(card => card.live_receipt)
+  const passing = receipts.filter(card => card.live_receipt.verdict === 'PASS')
+  const tuning = receipts.filter(card => card.live_receipt.verdict !== 'PASS')
+
+  byId('speed-rows').replaceChildren(...passing.map(hardwareRow))
+
+  const tuningNote = byId('speed-tuning-note')
+  if (tuningNote) {
+    const drawerLink = node('a', '', 'Methodology, Policy Contract & Open Receipts drawer')
+    drawerLink.href = '#methodology-drawer'
+    drawerLink.addEventListener('click', () => {
+      const drawer = byId('methodology-drawer')
+      if (drawer) drawer.open = true
+    })
+    const tuningIds = tuning.map(card => card.model_id).join(', ')
+    tuningNote.replaceChildren(
+      `${passing.length} passing serving roles verified above. `,
+      tuning.length
+        ? `${tuning.length} tuning ${tuning.length === 1 ? 'role' : 'roles'} (${tuningIds}) remain transparently inspectable in the `
+        : 'Full methodology and raw receipts live in the ',
+      drawerLink,
+      '.',
+    )
+  }
+
+  // Methodology & Policy Contract Drawer content
+  const {
+    clean_baseline_policy: cleanPolicy,
+    composite_policy: policy,
+    reference_benchmark_policy: refPolicy,
+    models: benchModels,
+  } = alexBench
+  const lead = benchModels[0]
   const pillarSummary = alexBenchPillarSummary(lead)
-
-  updatePillarStatus('realism-pillar-status', 'realism_mark', realism.status)
-  updatePillarStatus('unfold-pillar-status', 'unfold_bench', unfold.status)
-  updatePillarStatus('aa-pillar-status', 'artificial_analysis', aa.status)
-
   const policyEl = byId('alex-bench-policy')
   if (policyEl) {
     const compositeText = !pillarSummary.complete || lead.alex_bench_sum_300 === null
@@ -106,20 +1046,21 @@ function renderPolicyAndPillars(alexBench) {
     const pendingNames = pillarSummary.pendingIds.map(id => PILLAR_SHORT_NAMES[id])
     const statusNote = pillarSummary.complete
       ? 'All 3 pillars verified live'
-      : verifiedNames.length
-        ? `${formatList(verifiedNames)} live, ${formatList(pendingNames)} awaiting verified receipts`
-        : 'All 3 pillars awaiting verified receipts'
+      : `${formatList(verifiedNames)} live; ${formatList(pendingNames)} awaiting clean 5/5 completion`
+
     policyEl.replaceChildren(
-      definition('Composite scoring', 'Equal-weight sum 0–300 / mean 0–100', policy.strict_completeness_rule),
+      definition('Clean baseline policy', `${cleanPolicy.canonical_judge} · >= ${cleanPolicy.min_run_utc}`,
+        `${cleanPolicy.reason} Excluded legacy judges: ${cleanPolicy.excluded_judges.join(', ')}.`),
       definition(`${lead.model} composite`, compositeText,
-        `Covers ${lead.alex_roles.length} Alex roles · ${statusNote}`),
+        `${policy.strict_completeness_rule} (${statusNote})`),
       definition('Reference benchmark GPU', refPolicy.reference_gpu_name,
         `Default ${refPolicy.reference_gpu} · Production fleet stays heterogeneous for turnaround and Wh/1M`),
     )
   }
 
   const refCallout = byId('reference-5090-callout')
-  const refStack = lead.pillars.realism_mark?.reference_5090_stack
+  const refStack = lead.pillars.realism_mark.reference_5090_stack
+    ?? lead.pillars.realism_mark.in_progress_reference_5090_stack
   if (refCallout) {
     const head = node('div', 'reference-callout-head')
     const titleWrap = node('div')
@@ -133,112 +1074,81 @@ function renderPolicyAndPillars(alexBench) {
       tags.append(badge('Heterogeneous production fleet', 'live'))
     }
     head.append(titleWrap, tags)
-
-    const rationale = node('p', 'reference-callout-rationale', refPolicy.rationale)
-    const parts = [head, rationale]
+    const parts = [head, node('p', 'reference-callout-rationale', refPolicy.rationale)]
     if (refStack) {
       parts.push(metricList('reference-stack-metrics', [
         ['Reference engine & quant', `${refStack.engine} · ${refStack.weights_quant}`, `${refStack.kv_quant} KV · ${refStack.gpu}`],
-        ['Realism Mark v2.0', `${number(refStack.composite_score, 1, 1)} / 10,000`,
-          `${refStack.scenes_passed}/${refStack.scenes_total} scenes passed · ${number(refStack.opus_rubric_0_100, 1, 1)} Opus rubric`],
-        ['Reference recipe', refStack.recipe_id, 'Standard single-GPU baseline receipt'],
+        ['Wave 3 Neon Medium', `${number(refStack.judge_rubric_0_100, 1, 1)} / 100 avg`,
+          `${refStack.scenes_passed}/${refStack.scenes_total} scenes · ${number(refStack.effective_tok_per_s, 1, 1)} tok/s · ${number(refStack.avg_fps, 1, 1)} FPS`],
+        ['Reference recipe', refStack.recipe_id, `${refStack.judge_model} clean baseline`],
       ]))
     }
     refCallout.replaceChildren(...parts)
   }
 
-  const realismMeta = byId('realism-pillar-meta')
-  if (realismMeta) {
-    const refStack = lead.pillars.realism_mark?.reference_5090_stack
-    const items = [
-      ['Complete 5/5 runs', `${realism.full_5_of_5_runs} ranked`],
-      ['In-progress arms', `${realism.in_progress_arms} partial`],
-    ]
-    if (refStack) {
-      items.push(['RTX 5090 reference', `${number(refStack.composite_score, 1, 1)} (${refStack.scenes_passed}/${refStack.scenes_total})`])
+  const tuningHost = byId('tuning-diagnostics')
+  if (tuningHost) {
+    if (!tuning.length) {
+      tuningHost.replaceChildren()
+    } else {
+      const heading = node('h3', '', 'Tuning / In-Progress speed_sla Hardware Diagnostics')
+      const note = node('p', 'muted', 'Non-passing hardware runs kept outside the public PASS showcase while serving stacks are tuned.')
+      const scroll = node('div', 'table-scroll')
+      scroll.tabIndex = 0
+      scroll.setAttribute('role', 'region')
+      scroll.setAttribute('aria-label', 'Tuning hardware diagnostics')
+      const table = node('table', 'speed-table')
+      const thead = node('thead')
+      const headRow = node('tr')
+      for (const label of ['Role', 'Verdict', 'Prompts passed', 'Median decode', 'WAN TTFT p95']) {
+        const th = node('th', '', label)
+        th.scope = 'col'
+        headRow.append(th)
+      }
+      thead.append(headRow)
+      const tbody = node('tbody')
+      tbody.id = 'tuning-speed-rows'
+      tbody.append(...tuning.map(hardwareRow))
+      table.append(thead, tbody)
+      scroll.append(table)
+      tuningHost.replaceChildren(heading, note, scroll)
     }
-    realismMeta.replaceChildren(metricList('pillar-metrics', items))
-  }
-
-  const unfoldMeta = byId('unfold-pillar-meta')
-  if (unfoldMeta) {
-    const builtDate = typeof summary.built_utc === 'string' && summary.built_utc.length >= 10
-      ? summary.built_utc.slice(0, 10)
-      : null
-    const metrics = metricList('pillar-metrics', [
-      ['Version & license', `${summary.bench_version} (${unfold.license})`,
-        builtDate ? `Upstream snapshot ${builtDate} (UTC)` : undefined],
-      ['Skills & progress', `${summary.skills_total} skills · ${number(summary.progress_index_pct, 1, 1)}%`],
-      ['Memory-decide runs', `${summary.memory_decide_runs_total} scored`],
-      ['Voice expression', `${summary.voice_expression_cases} EN+PT-BR cases`],
-    ])
-    const uniqueLocal = []
-    const seen = new Set()
-    for (const run of summary.memory_decide_passing_local) {
-      const key = `${run.model}|${run.quant}|${run.decisions_ok}/${run.of}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      uniqueLocal.push(run)
-      if (uniqueLocal.length >= 3) break
-    }
-    const localList = node('ul', 'upstream-list')
-    for (const run of uniqueLocal) {
-      localList.append(node('li', '',
-        `${run.model} (${run.quant}, ${run.license}): ${run.decisions_ok}/${run.of} · p95 ${number(run.p95_ms, 1, 1)} ms`))
-    }
-    const voiceNote = node('p', 'pillar-footnote',
-      `Voice expression leaders: ${summary.voice_expression_top_local.model} (${number(summary.voice_expression_top_local.expression_score, 1, 1)} local) vs. ${summary.voice_expression_top_cloud.model} (${number(summary.voice_expression_top_cloud.expression_score, 1, 1)} cloud). Alexandria submissions: ${summary.alex_submissions.length}.`)
-    unfoldMeta.replaceChildren(
-      metrics,
-      node('p', 'pillar-subhead', 'Top local memory-decide models (upstream):'),
-      localList,
-      voiceNote,
-    )
-  }
-
-  const aaMeta = byId('aa-pillar-meta')
-  if (aaMeta) {
-    const leadAA = lead.pillars.artificial_analysis
-    const aaStatusText = isVerifiedPillarStatus(aa.status)
-      ? 'Live verified'
-      : aa.status === 'pending_verified_snapshot'
-        ? 'Pending verified snapshot'
-        : aa.status.replaceAll('_', ' ')
-    const aaSubmissionsText = leadAA?.intelligence_index_0_100 != null
-      ? `${number(leadAA.intelligence_index_0_100, 1, 1)} / 100${leadAA.snapshot_date ? ` (${leadAA.snapshot_date})` : ''}`
-      : 'Awaiting verified ingestion'
-    aaMeta.replaceChildren(
-      metricList('pillar-metrics', [
-        ['Status', aaStatusText],
-        ['Alexandria submissions', aaSubmissionsText],
-      ]),
-      node('p', 'pillar-footnote', aa.note),
-    )
   }
 }
 
 async function loadBenchmarks(fresh) {
-  const [alexBench, ranking, models] = await Promise.all([
+  const [alexBench, ranking, models, economics] = await Promise.all([
     loadAlexBench(fresh),
     loadEngineRanking(fresh),
     loadModelCatalog(fresh),
+    loadGPUEconomics(),
   ])
-  return { alexBench, ranking, models }
-}
-
-function renderBenchmarks({ alexBench, ranking, models }) {
-  renderPolicyAndPillars(alexBench)
-  const full = ranking.ranked_full_runs
-  const receipts = models.cards.filter(card => card.live_receipt)
-  byId('ranking-rows').replaceChildren(...full.map(rankingRow))
-  byId('speed-rows').replaceChildren(...receipts.map(hardwareRow))
-  const partial = ranking.partial_runs_count
-  byId('ranking-summary').textContent =
-    `${full.length} ranked runs completed all 5 scenes. ${partial} partial ${partial === 1 ? 'run is' : 'runs are'} excluded from the ranking.`
+  return { alexBench, ranking, models, economics }
 }
 
 export function mountBenchmarks() {
   renderKnowledgeAreas(byId('knowledge-areas-bench'), { interactive: true })
+
+  for (const anchor of document.querySelectorAll('a[href="#methodology-drawer"]')) {
+    anchor.addEventListener('click', () => {
+      const drawer = byId('methodology-drawer')
+      if (drawer) drawer.open = true
+    })
+  }
+
+  const paretoState = { axis: 'effective_tok_per_s', fleet: 'all', quant: 'all', selectedId: null }
+  const thinkingState = { mode: 'paired' }
+
+  const renderBenchmarks = ({ alexBench, ranking, models, economics }) => {
+    renderScoreboard(alexBench, ranking)
+    const allRuns = [...ranking.ranked_full_runs, ...ranking.in_progress_partial_runs]
+    mountParetoChart(allRuns, economics, paretoState)
+    mountThinkingComparator(alexBench, thinkingState)
+    renderWave3Cards(ranking)
+    renderArtificialAnalysis(alexBench)
+    renderHardwareGateAndDrawer(alexBench, models)
+  }
+
   return mountRefresh(loadBenchmarks, renderBenchmarks, ({ alexBench, ranking }) =>
-    `Alex-Bench dated ${alexBench.updated_at_utc.slice(0, 10)} · Realism Mark dated ${ranking.updated_at_utc.slice(0, 10)} (UTC).`)
+    `Alex-Bench v${alexBench.schema_version} dated ${alexBench.updated_at_utc.slice(0, 10)} · Realism Mark v${ranking.schema_version} dated ${ranking.updated_at_utc.slice(0, 10)} (UTC).`)
 }

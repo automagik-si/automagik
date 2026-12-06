@@ -38,6 +38,7 @@ async function verifyHome(page, desktop) {
   assert.match(highlights, /25 \(23 open access, 2 verified accounts\)/)
   assert.match(highlights, /373\.5 tok\/s solo · \$2,200 · \$0\.567\/hr/)
   assert.match(highlights, /3 Alex-Bench pillars/)
+  assert.match(highlights, /Unfold 92\.3 · AA 25\.0 · Realism Wave 3 up to 51\.5 · 2\/3 verified/)
   assert.match(highlights, /15% fair margin[\s\S]*10% reserve \+ 5% Commons · 0 crypto tokens/)
 
   const kaSection = await text(page, '#knowledge-areas-home')
@@ -55,7 +56,9 @@ async function verifyHome(page, desktop) {
 
   assert.deepEqual((await page.locator('#verified-preview li').allTextContents()).sort(),
     ['alex', 'alex-cx', 'alex-fast', 'alex-free'])
-  assert.match(await text(page, '#benchmark-preview'), /^4,586\.0/)
+  const benchPreview = await text(page, '#benchmark-preview')
+  assert.match(benchPreview, /Unfold 92\.3 · AA 25\.0 · Realism Wave 3 up to 51\.5/)
+  assert.doesNotMatch(benchPreview, /4,586\.0/)
   assert.equal(await page.locator('.model-card, #calculator-content').count(), 0)
   await page.keyboard.press('Tab')
   assert.equal(await page.locator(':focus').textContent(), 'Skip to content')
@@ -144,33 +147,98 @@ async function verifyModels(page, context, desktop) {
 }
 
 async function verifyBenchmarks(page, context, desktop) {
-  await page.getByText('4 ranked runs completed all 5 scenes.', { exact: false }).waitFor()
-  const policyText = await text(page, '#alex-bench-policy')
-  assert.match(policyText, /Equal-weight sum 0–300 \/ mean 0–100/)
-  assert.match(policyText, /null \(1\/3 pillars verified\)/)
-  assert.match(policyText, /1× NVIDIA GeForce RTX 5090 32GB/)
+  await page.locator('#wave3-grid .wave3-card').first().waitFor()
 
-  const refCalloutText = await text(page, '#reference-5090-callout')
-  assert.match(refCalloutText, /1× NVIDIA GeForce RTX 5090 32GB \(rtx-5090-32gb\)/)
-  assert.match(refCalloutText, /Heterogeneous production fleet/)
-  assert.match(refCalloutText, /Strata · UD-IQ4_XS/)
-  assert.match(refCalloutText, /3,270\.0 \/ 10,000/)
-  assert.match(refCalloutText, /4\/5 scenes passed · 25\.7 Opus rubric/)
-  assert.match(refCalloutText, /qwen4-35b-a3b\/rtx-5090-32gb\/strata-dedicated-6x131k/)
+  // Drawer is collapsed by default, keeping primary public view clean of tuning & legacy strings
+  const drawer = page.locator('#methodology-drawer')
+  assert.equal(await drawer.evaluate(el => el.open), false)
+  const visibleMainText = await page.locator('main').innerText()
+  assert.doesNotMatch(visibleMainText, /4,586\.0|30\.4|25\.7|Opus rubric|REJECT — tuning/)
 
-  assert.deepEqual(await page.locator('.benchmark-grid h2').allTextContents(),
-    ['Realism Mark v2.0', 'Unfold Bench', 'Artificial Analysis'])
-  await hasText(page, 'Live verified')
-  await hasText(page, 'Awaiting Alexandria model submission')
-  await hasText(page, 'External Reference (As-Is) — Pending verified snapshot')
-  const unfoldMeta = await text(page, '#unfold-pillar-meta')
-  assert.match(unfoldMeta, /v0\.1\.3 \(MIT\)/)
-  assert.match(unfoldMeta, /Upstream snapshot 2026-10-26 \(UTC\)/)
-  assert.match(unfoldMeta, /19 skills · 23\.7%/)
-  assert.match(unfoldMeta, /77 scored/)
-  assert.match(unfoldMeta, /160 EN\+PT-BR cases/)
-  assert.match(unfoldMeta, /Granite 4\.1 3B.*24\/24/)
+  // 1. Above-the-Fold 3-Pillar Live Scoreboard Plinth
+  const scoreboard = await text(page, '#scoreboard-grid')
+  assert.match(scoreboard, /Wave 3 Live[\s\S]*Realism Mark v2\.0[\s\S]*51\.5[\s\S]*53\.0 peak[\s\S]*341\.4 tok\/s[\s\S]*5 live Wave 3 arms/)
+  assert.match(scoreboard, /Live verified[\s\S]*Unfold Bench[\s\S]*92\.3[\s\S]*\+27\.9 vs #1 local[\s\S]*100% PT-BR[\s\S]*24\/24 memory_decide/)
+  assert.match(scoreboard, /Live verified[\s\S]*Artificial Analysis[\s\S]*25\.0[\s\S]*73\.3%[\s\S]*AIME 2025[\s\S]*22\/30/)
 
+  // 2. Interactive Pareto Frontier SVG & Controls
+  const paretoSvg = page.locator('#pareto-chart-host svg.pareto-svg')
+  assert.equal(await paretoSvg.count(), 1)
+  assert.equal(await paretoSvg.locator('.pareto-point').count(), 5)
+  assert.equal(await paretoSvg.locator('.pareto-point.is-5090 .pareto-halo-5090').count(), 1)
+  assert.equal(await paretoSvg.locator('.pareto-curve').count(), 1)
+
+  await page.locator('#pareto-xaxis').getByRole('button', { name: 'Real-Time FPS' }).click()
+  assert.match(await paretoSvg.textContent(), /Average WebGL Real-Time FPS/)
+  assert.equal(await paretoSvg.locator('.pareto-point').count(), 5)
+
+  await page.locator('#pareto-xaxis').getByRole('button', { name: 'Cloud Rent ($/hr)' }).click()
+  assert.match(await paretoSvg.textContent(), /Measured Cloud GPU Rent/)
+  assert.equal(await paretoSvg.locator('.pareto-point').count(), 5)
+
+  await page.locator('#pareto-xaxis').getByRole('button', { name: 'Effective Speed (tok/s)' }).click()
+  await page.locator('#pareto-fleet').getByRole('button', { name: '1× RTX 5090 Reference' }).click()
+  assert.equal(await paretoSvg.locator('.pareto-point').count(), 1)
+  assert.match(await text(page, '#pareto-readout'), /1× NVIDIA GeForce RTX 5090 32GB[\s\S]*341\.4 tok\/s/)
+
+  await page.locator('#pareto-fleet').getByRole('button', { name: 'Production Fleet' }).click()
+  assert.equal(await paretoSvg.locator('.pareto-point').count(), 4)
+  await page.locator('#pareto-fleet').getByRole('button', { name: 'All Stacks' }).click()
+  await page.locator('#pareto-quant').getByRole('button', { name: 'NVFP4 / BF16 KV' }).click()
+  assert.equal(await paretoSvg.locator('.pareto-point').count(), 2)
+  await page.locator('#pareto-quant').getByRole('button', { name: 'All Quants' }).click()
+  assert.equal(await paretoSvg.locator('.pareto-point').count(), 5)
+
+  // Click the RTX 5090 point marker in SVG and confirm live detail readout updates
+  await paretoSvg.locator('.pareto-point.is-5090 .pareto-dot-5090').click()
+  assert.match(await text(page, '#pareto-readout'), /42 \/ 45\.0|42\.0 \/ 45\.0|42/)
+  assert.match(await text(page, '#pareto-readout'), /341\.4 tok\/s/)
+
+  // 3. Interactive Quantization & Thinking Comparator
+  const thinking = page.locator('#thinking-comparator')
+  assert.equal(await thinking.locator('.think-card').count(), 3)
+  const thinkingText = await thinking.innerText()
+  assert.match(thinkingText, /\+9\.7 pts/)
+  assert.match(thinkingText, /\+13\.8 pts/)
+  assert.match(thinkingText, /\+10\.8 pts/)
+  assert.match(thinkingText, /64\.4/)
+  assert.match(thinkingText, /93\.9/)
+  assert.match(await text(page, '#unfold-verified-strip'), /24\/24[\s\S]*98\.1%[\s\S]*100\.0%[\s\S]*960\/960 cases/)
+
+  await page.locator('#thinking-filters').getByRole('button', { name: 'Thinking ON' }).click()
+  assert.equal(await thinking.locator('.think-card').count(), 3)
+  await page.locator('#thinking-filters').getByRole('button', { name: 'Thinking OFF' }).click()
+  assert.equal(await thinking.locator('.think-card').count(), 3)
+  await page.locator('#thinking-filters').getByRole('button', { name: '1× RTX 5090' }).click()
+  assert.equal(await thinking.locator('.think-card').count(), 1)
+  assert.match(await thinking.locator('.think-card').innerText(), /\+10\.8 pts[\s\S]*91\.0[\s\S]*80\.2/)
+  await page.locator('#thinking-filters').getByRole('button', { name: 'Paired Comparison' }).click()
+  assert.equal(await thinking.locator('.think-card').count(), 3)
+
+  // 4. Clean Wave 3 Realism Mark Stack & Scene Cards
+  const wave3Cards = page.locator('#wave3-grid .wave3-card')
+  assert.equal(await wave3Cards.count(), 5)
+  const wave3Headings = await wave3Cards.locator('h3').allTextContents()
+  assert.ok(wave3Headings.includes('1× NVIDIA CMP 170HX 64GB'), 'cmp-170hx-64gb must be normalized')
+  assert.ok(!wave3Headings.includes('cmp-170hx-64gb'))
+  assert.equal(await wave3Cards.first().locator('.scene-pill').count(), 5)
+  assert.match(await wave3Cards.first().innerText(), /R1: 53[\s\S]*R2: 50[\s\S]*R3: queued/)
+
+  // 5. Artificial Analysis v5.0.2, Open AA-Mirror & Creator Model Card Fidelity Strip
+  const aaIndexText = await text(page, '#aa-index-card')
+  assert.match(aaIndexText, /Qwen4 Max[\s\S]*43\.0[\s\S]*Qwen\/Qwen4-35B-A3B \(Alex\)[\s\S]*25\.0[\s\S]*Qwen3\.8-27B[\s\S]*20\.0/)
+  const aaMirrorText = await text(page, '#aa-mirror-card')
+  assert.match(aaMirrorText, /AIME 2025[\s\S]*73\.3%[\s\S]*22\/30 solved[\s\S]*22\/23 non-truncated[\s\S]*IFBench[\s\S]*GPQA-Diamond/)
+  const fidelityStrip = page.locator('#creator-fidelity-strip')
+  assert.equal(await fidelityStrip.locator('.fidelity-tile').count(), 12)
+  const fidelityText = await fidelityStrip.innerText()
+  assert.match(fidelityText, /12 audited benchmarks[\s\S]*verifiable Open Intelligence/)
+  assert.match(fidelityText, /GPQA[\s\S]*86\.9%[\s\S]*Mirror: GPQA-Diamond/)
+  assert.match(fidelityText, /DeepSWE v1\.1[\s\S]*61\.8%/)
+  assert.match(fidelityText, /APEX Agents v1\.1[\s\S]*59\.0%/)
+  assert.match(fidelityText, /AA-Briefcase v1\.1[\s\S]*1,486 ELO/)
+
+  // 6. Knowledge Areas preview ledger (all Opus 5.5 disclosures preserved)
   const kaBench = page.locator('#knowledge-areas-bench')
   assert.equal(await kaBench.locator('.ka-card').count(), 8)
   assert.equal(await kaBench.locator('.ka-card .badge.live').count(), 0)
@@ -183,31 +251,71 @@ async function verifyBenchmarks(page, context, desktop) {
   await kaBench.getByRole('button', { name: 'All 8 disciplines' }).click()
   assert.equal(await kaBench.locator('.ka-card').count(), 8)
 
-  await hasText(page, '4,586.0')
-  const ranked = page.locator('#ranking-rows tr')
-  assert.equal(await ranked.count(), 4)
-  assert.match(await ranked.first().innerText(), /5\/5 scenes passed[\s\S]*292\.9[\s\S]*237\.09[\s\S]*19\.34/)
-  const reference = ranked.filter({ hasText: '1× NVIDIA GeForce RTX 5090 32GB' })
-  assert.deepEqual((await reference.locator('td').allTextContents()).slice(-3), ['—', '—', '—'])
+  // 7. Public PASS-only speed_sla Hardware Gate
   const gate = page.locator('#speed-rows tr')
-  assert.equal(await gate.count(), 6)
-  assert.deepEqual(await gate.filter({ has: page.getByText('PASS', { exact: true }) }).locator('th').allTextContents(),
-    ['alex', 'alex-free', 'alex-fast', 'alex-cx'])
-  assert.deepEqual(await gate.filter({ has: page.getByText('REJECT — tuning', { exact: true }) }).locator('th').allTextContents(),
-    ['alex-eco', 'alex-voice'])
+  assert.equal(await gate.count(), 4)
+  assert.deepEqual(await gate.locator('th').allTextContents(), ['alex', 'alex-free', 'alex-fast', 'alex-cx'])
+  assert.equal(await gate.filter({ has: page.getByText('PASS', { exact: true }) }).count(), 4)
+  assert.equal(await gate.filter({ hasText: 'REJECT' }).count(), 0)
   assert.match(await gate.first().innerText(), /421\.37 tok\/s[\s\S]*823\.68 ms/)
 
-  if (!desktop) return
+  // 8. Collapsible Methodology, Policy Contract & Open Receipts Drawer
+  await drawer.locator('summary').click()
+  assert.equal(await drawer.evaluate(el => el.open), true)
+  const policyText = await text(page, '#alex-bench-policy')
+  assert.match(policyText, /gemini-4-neon-medium · >= 2026-12-06T08:00:00Z/)
+  assert.match(policyText, /null \(2\/3 pillars verified\)/)
+  assert.match(policyText, /1× NVIDIA GeForce RTX 5090 32GB/)
+
+  const refCalloutText = await text(page, '#reference-5090-callout')
+  assert.match(refCalloutText, /1× NVIDIA GeForce RTX 5090 32GB \(rtx-5090-32gb\)/)
+  assert.match(refCalloutText, /Heterogeneous production fleet/)
+  assert.match(refCalloutText, /341\.4 tok\/s/)
+
+  const tuningRows = page.locator('#tuning-speed-rows tr')
+  assert.equal(await tuningRows.count(), 2)
+  assert.deepEqual(await tuningRows.locator('th').allTextContents(), ['alex-eco', 'alex-voice'])
+
+  if (!desktop) {
+    await drawer.locator('summary').click()
+    return
+  }
+
   const requested = []
   const mockBenchmarks = async route => {
     const file = new URL(route.request().url()).pathname.split('/').pop()
     requested.push(file)
     const data = await localData(file)
-    if (file === 'engine-quality-ranking.json') data.ranked_full_runs[0].score = 4587
+    if (file === 'engine-quality-ranking.json') {
+      const doneRun = structuredClone(data.in_progress_partial_runs[0])
+      doneRun.rank = 1
+      doneRun.full_suite = true
+      doneRun.scenes_completed = 5
+      doneRun.scenes_passed = 5
+      doneRun.avg_judge_score = 54.0
+      doneRun.scenes = doneRun.scenes.map(scene => ({
+        ...scene, completed: true, passed: true, judge_score: 54, judge_model: 'gemini-4-neon-medium',
+      }))
+      data.ranked_full_runs = [doneRun]
+      data.full_runs_count = 1
+      data.in_progress_partial_runs = data.in_progress_partial_runs.slice(1)
+      data.partial_runs_count = data.in_progress_partial_runs.length
+    }
     if (file === 'alex-bench.json') {
-      data.pillars.unfold_bench.status = 'live_verified'
-      data.models[0].pillars.unfold_bench.status = 'live_verified'
-      data.models[0].pillars_complete = '2/3'
+      const doneStack = structuredClone(data.models[0].pillars.realism_mark.in_progress_stacks[0])
+      doneStack.rank = 1
+      doneStack.scenes_completed = 5
+      doneStack.scenes_passed = 5
+      doneStack.judge_rubric_0_100 = 54.0
+      data.pillars.realism_mark.status = 'live_verified'
+      data.pillars.realism_mark.full_5_of_5_runs = 1
+      data.models[0].pillars.realism_mark.status = 'live_verified'
+      data.models[0].pillars.realism_mark.full_5_of_5_stacks_evaluated = 1
+      data.models[0].pillars.realism_mark.best_judge_rubric_0_100 = 54.0
+      data.models[0].pillars.realism_mark.stacks = [doneStack]
+      data.models[0].pillars_complete = '3/3'
+      data.models[0].alex_bench_sum_300 = 171.3
+      data.models[0].alex_bench_mean_100 = 57.1
     }
     await route.fulfill({ json: data })
   }
@@ -215,15 +323,14 @@ async function verifyBenchmarks(page, context, desktop) {
   try {
     await page.getByRole('button', { name: 'Refresh from GitHub' }).click()
     await page.getByText('GitHub catalogs', { exact: false }).waitFor()
-    await hasText(page, '4,587.0')
-    assert.equal(await text(page, '#unfold-pillar-status'), 'Live verified')
-    assert.equal(await page.locator('#unfold-pillar-status.badge.live').count(), 1)
-    assert.match(await text(page, '#alex-bench-policy'), /null \(2\/3 pillars verified\)/)
-    assert.match(await text(page, '#alex-bench-policy'), /Realism Mark & Unfold Bench live, AA awaiting verified receipts/)
+    assert.equal(await text(page, '#realism-pillar-status'), 'Live verified')
+    assert.equal(await page.locator('#realism-pillar-status.badge.live').count(), 1)
+    assert.match(await text(page, '#alex-bench-policy'), /171\.3 \/ 300 \(57\.1 mean\)/)
     assert.deepEqual(requested.sort(), ['alex-bench.json', 'engine-quality-ranking.json', 'model-cards.json'])
-    assert.equal(await gate.count(), 6)
+    assert.equal(await gate.count(), 4)
   } finally {
     await context.unroute(refreshURL, mockBenchmarks)
+    await drawer.locator('summary').click()
   }
 }
 
@@ -326,7 +433,7 @@ export async function verifyAlexandria(browser, origin, evidence) {
       const ready = {
         home: '#highlights dd',
         models: '#cards .model-card',
-        benchmarks: '#ranking-rows tr',
+        benchmarks: '#wave3-grid .wave3-card',
         calculator: '#verdict h2',
         open: '#open-ledger dd',
       }
@@ -369,7 +476,7 @@ export async function verifyAlexandria(browser, origin, evidence) {
       await page.waitForURL(origin + '/alexandria/')
       await hasText(page, '4 live verified')
       assert.deepEqual([consoleErrors, pageErrors, failedRequests, outside], [[], [], [], []])
-      console.log(`PASS Alexandria ${width}×${height}: all 5 pages and navigation; 25 model cards; 3 benchmarks, 4 ranked receipts and 6 hardware receipts; RTX 5090 default, 7-GPU opt-in and Worthit import; Open Books and open.json HTTP 200; zero console errors, page errors, failed local requests, outbound network requests or page overflow`)
+      console.log(`PASS Alexandria ${width}×${height}: all 5 pages and navigation; 25 model cards; visual-first Open Artificial Analysis benchmarks (3-pillar scoreboard, Pareto SVG, Thinking comparator, 5 Wave 3 stacks, AA v5.0.2 + AIME 2025, 4 PASS hardware receipts + drawer); RTX 5090 default, 7-GPU opt-in and Worthit import; Open Books and open.json HTTP 200; zero console errors, page errors, failed local requests, outbound network requests or page overflow`)
     } finally {
       await context.close()
     }

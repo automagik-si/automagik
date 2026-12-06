@@ -7,7 +7,7 @@
   "effective_tax_rate": 0.15,
   "grid_region": "GLOBAL_CONSERVATIVE",
   "carbon_credits_status": "proposal_until_first_public_receipt",
-  "open_intelligence_pledge": "We name each Alex role and show the active open-weight model behind it, alongside its license, hardware speed target, and latest measured receipt when available (Proposal for roles still in catalog_seed or specialist_target). Whenever Alexandria fine-tunes or trains our own improved weights (such as alex-finops or alex-cx), we will publish them openly back to Hugging Face under a permissive license and credit every upstream ancestor.",
+  "open_intelligence_pledge": "We do not sell opaque, silently degraded model inference — we sell verifiable Open Intelligence. We name each Alex role and show the active open-weight model behind it, alongside its license, hardware speed target, original creator model card benchmarks, and latest measured receipt when available (Proposal for roles still in catalog_seed or specialist_target). We optimize for both benchmark fidelity and speed — never sacrificing model quality silently. Whenever Alexandria fine-tunes or trains our own improved weights (such as alex-finops or alex-cx), we will publish them openly back to Hugging Face under a permissive license and credit every upstream ancestor.",
   "lanes": [
     {
       "id": "auto_and_core",
@@ -89,8 +89,84 @@
         "verdict": "PASS",
         "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
       },
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -157,8 +233,84 @@
         "verdict": "PASS",
         "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
       },
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -224,8 +376,84 @@
         "verdict": "REJECT",
         "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
       },
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -291,8 +519,84 @@
         "verdict": "PASS",
         "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
       },
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -348,8 +652,84 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -415,8 +795,84 @@
         "verdict": "REJECT",
         "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
       },
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -472,8 +928,84 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -547,8 +1079,84 @@
         "verdict": "PASS",
         "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
       },
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -612,8 +1220,84 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -677,8 +1361,84 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -742,8 +1502,84 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -814,8 +1650,84 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -879,8 +1791,84 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": {
+        "creator": "Alibaba / Qwen",
+        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "source_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "source_chart_url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/qwen4-35ba3b/score.png",
+        "audited_date": "2026-12-06",
+        "benchmarks": {
+          "DeepSWE v1.1": {
+            "score": 61.8,
+            "category": "Software Engineering",
+            "unit": "pct"
+          },
+          "Terminal Bench 4.1": {
+            "score": 21.2,
+            "category": "Terminal Agent",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "FrontierCode-AA 2.0": {
+            "score": 16.1,
+            "category": "Software Engineering",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "NL2Repo": {
+            "score": 51.7,
+            "category": "Repository Development",
+            "unit": "pct"
+          },
+          "Work360": {
+            "score": 42.9,
+            "category": "Professional Work",
+            "unit": "pct"
+          },
+          "APEX Agents v1.1": {
+            "score": 59.0,
+            "category": "Professional Agent Tasks",
+            "unit": "pct",
+            "cited_source": "Mercor"
+          },
+          "AA-Briefcase v1.1": {
+            "score": 1486,
+            "category": "Professional Work",
+            "unit": "elo",
+            "cited_source": "Artificial Analysis"
+          },
+          "AutomationBench-AA": {
+            "score": 57.9,
+            "category": "Task Automation",
+            "unit": "pct",
+            "cited_source": "Artificial Analysis"
+          },
+          "HealthBench Professional": {
+            "score": 47.4,
+            "category": "Healthcare Reasoning",
+            "unit": "pct"
+          },
+          "GPQA": {
+            "score": 86.9,
+            "category": "Graduate-Level Reasoning",
+            "unit": "pct",
+            "direct_open_aa_mirror_match": "GPQA-Diamond"
+          },
+          "Chartography": {
+            "score": 27.8,
+            "category": "Chart Understanding",
+            "unit": "pct"
+          },
+          "VideoIndex": {
+            "score": 52.9,
+            "category": "Video Understanding",
+            "unit": "pct"
+          }
+        }
+      },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -954,8 +1942,10 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/hindsight-ai/hs-decide-1-flash",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -1036,8 +2026,10 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/Cloudflare/clef-flash",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -1089,8 +2081,10 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/hindsight-ai/hs-date-1",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -1142,8 +2136,10 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/yuu1ch13/momonga-memory-guard-small",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -1195,8 +2191,10 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/davanstrien/ocr-decision-0.8b",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -1256,8 +2254,10 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/pipecat-ai/smart-turn-v3",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -1311,8 +2311,10 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -1366,8 +2368,10 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/google/embeddinggemma-2",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -1421,8 +2425,10 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/hindsight-ai/hs-rerank-1",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -1492,8 +2498,10 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/ibm-granite/granite-docling-v2-2b",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -1553,8 +2561,10 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/ai-sage/GigaAM-Multilingual-v2",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
@@ -1628,8 +2638,10 @@
         "will_publish_own_weights_to_hf": true
       },
       "live_receipt": null,
+      "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen3Guard-Gen-0.6B",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"

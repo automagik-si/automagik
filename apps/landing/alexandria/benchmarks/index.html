@@ -31,58 +31,141 @@
   </header>
 
   <main id="main" class="wrap" data-alex-page="benchmarks">
-    <header class="hero hero-monument">
-      <p class="epigraph"><span lang="el">Β · ΜΟΥΣΕΙΟΝ</span> · Alex-Bench (Unfold · Realism Mark · Artificial Analysis)</p>
+    <header class="hero hero-monument bench-hero">
+      <p class="epigraph"><span lang="el">Β · ΜΟΥΣΕΙΟΝ</span> · Open Artificial Analysis for Open-Weight Models</p>
       <h1>Alex-Bench</h1>
-      <p class="intro">Alexandria uses three independent benchmarks to measure personal-agent skills, agentic output, and performance against industry models.</p>
+      <p class="intro">Live open-weight benchmarks for <strong>Qwen/Qwen4-35B-A3B</strong> across visual agent craft, bilingual personal agency, and intelligence quantization curves.</p>
+      <p id="bench-fleet-subtitle" class="bench-subtitle">Reference GPU: 1× NVIDIA GeForce RTX 5090 32GB · Heterogeneous production fleet (RTX PRO 6000 · CMP 170HX · RTX 5090)</p>
     </header>
 
-    <section class="policy-band" aria-labelledby="policy-title">
-      <div class="policy-head">
+    <section class="scoreboard-plinth" aria-labelledby="scoreboard-title">
+      <div class="scoreboard-head">
         <div>
-          <p class="eyebrow">3-Pillar Policy · Fail-Closed Composite</p>
-          <h2 id="policy-title">Alex-Bench Composite Contract</h2>
+          <p class="eyebrow">3-Pillar Live Scoreboard · Clean Full-Think Baseline</p>
+          <h2 id="scoreboard-title">Alex-Bench at a Glance</h2>
         </div>
-        <a href="/alexandria/data/alex-bench.json">Raw Alex-Bench ledger (alex-bench.json)</a>
+        <a class="scoreboard-drawer-link" href="#methodology-drawer">Methodology &amp; Open Receipts ↓</a>
       </div>
-      <dl id="alex-bench-policy" class="policy-grid"></dl>
-      <div id="reference-5090-callout" class="reference-callout" aria-label="RTX 5090 reference benchmark policy and stack"></div>
+      <div id="scoreboard-grid" class="scoreboard-grid">
+        <article id="pillar-card-realism" class="score-card score-card-realism" aria-labelledby="realism-pillar-title">
+          <div class="score-card-top">
+            <p class="card-index">Pillar I · Agentic Craft</p>
+            <span id="realism-pillar-status" class="badge proposal">Wave 3 Live</span>
+          </div>
+          <h3 id="realism-pillar-title">Realism Mark v2.0</h3>
+          <p class="score-sublabel">Clean Full-Think · Neon Medium</p>
+          <p id="realism-hero-score" class="score-hero">—</p>
+          <p id="realism-hero-meta" class="score-meta">Loading Wave 3 arms…</p>
+          <div class="card-links">
+            <a href="#wave3-stacks">Wave 3 stacks ↓</a>
+            <a href="https://realism.automagik.si" rel="noopener noreferrer">realism.automagik.si ↗</a>
+          </div>
+        </article>
+        <article id="pillar-card-unfold" class="score-card score-card-unfold" aria-labelledby="unfold-title">
+          <div class="score-card-top">
+            <p class="card-index">Pillar II · Personal Agency (MIT)</p>
+            <span id="unfold-pillar-status" class="badge live">Live verified</span>
+          </div>
+          <h3 id="unfold-title">Unfold Bench</h3>
+          <p class="score-sublabel">Bilingual EN + PT-BR · Voice &amp; Memory</p>
+          <p id="unfold-hero-score" class="score-hero">—</p>
+          <p id="unfold-hero-meta" class="score-meta">Loading Unfold Bench receipts…</p>
+          <div class="card-links">
+            <a href="#thinking-comparator">Thinking comparator ↓</a>
+            <a href="https://weunfold.github.io/" rel="noopener noreferrer">weunfold.github.io ↗</a>
+          </div>
+        </article>
+        <article id="pillar-card-aa" class="score-card score-card-aa" aria-labelledby="aa-title">
+          <div class="score-card-top">
+            <p class="card-index">Pillar III · General Intelligence</p>
+            <span id="aa-pillar-status" class="badge live">Live verified</span>
+          </div>
+          <h3 id="aa-title">Artificial Analysis</h3>
+          <p class="score-sublabel">AA Index v5.0.2 + Open AA-Mirror</p>
+          <p id="aa-hero-score" class="score-hero">—</p>
+          <p id="aa-hero-meta" class="score-meta">Loading AA &amp; AIME 2025 receipts…</p>
+          <div class="card-links">
+            <a href="#aa-section">AA &amp; Quant curve ↓</a>
+            <a href="https://artificialanalysis.ai/" rel="noopener noreferrer">artificialanalysis.ai ↗</a>
+          </div>
+        </article>
+      </div>
     </section>
 
-    <div class="benchmark-grid">
-      <section class="preview pillar-card" aria-labelledby="realism-pillar-title">
-        <p class="card-index">Pillar I · Agentic Craft</p>
-        <h2 id="realism-pillar-title">Realism Mark v2.0</h2>
-        <p><span id="realism-pillar-status" class="badge live">Live verified</span></p>
-        <p>Tests the visual quality, code, craft, and Turing scores of multi-agent output on Alexandria’s open inference stack. It also measures real-time frame rates.</p>
-        <div id="realism-pillar-meta" class="pillar-meta"></div>
-        <div class="card-links">
-          <a href="#realism">View Alexandria’s measured runs ↓</a>
-          <a href="https://realism.automagik.si">Realism Mark ↗</a>
+    <section id="pareto-section" class="section pareto-section" aria-labelledby="pareto-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow"><span lang="el">ΠΑΡΕΤΟ</span> · Quality vs. Speed &amp; Economics Frontier</p>
+          <h2 id="pareto-title">Inference Pareto Frontier</h2>
+          <p>Explore live clean Full-Think Wave 3 stacks scored by Gemini 4 Neon Medium. Compare effective throughput, real-time WebGL FPS, and hourly cloud rent against craft quality.</p>
         </div>
-      </section>
-      <section class="preview pillar-card" aria-labelledby="unfold-title">
-        <p class="card-index">Pillar II · Personal Agency</p>
-        <h2 id="unfold-title">Unfold Bench</h2>
-        <p><span id="unfold-pillar-status" class="badge proposal">Awaiting Alexandria model submission</span></p>
-        <p>From the we unfold personal-agent project. Measures memory decisions, bilingual EN + PT-BR voice expression, reflection routing, and PT-BR emotional speech perception.</p>
-        <div id="unfold-pillar-meta" class="pillar-meta"></div>
-        <div class="card-links">
-          <a href="https://github.com/weunfold/unfold-bench">Unfold Bench on GitHub ↗</a>
-          <a href="https://weunfold.github.io/">Upstream leaderboard ↗</a>
+      </div>
+      <div class="pareto-controls">
+        <div class="control-group">
+          <span class="control-label" id="pareto-xaxis-label">X-Axis Metric</span>
+          <div id="pareto-xaxis" class="choices" role="group" aria-labelledby="pareto-xaxis-label"></div>
         </div>
-      </section>
-      <section class="preview pillar-card" aria-labelledby="aa-title">
-        <p class="card-index">Pillar III · General Intelligence</p>
-        <h2 id="aa-title">Artificial Analysis</h2>
-        <p><span id="aa-pillar-status" class="badge proposal">External Reference (As-Is) — Pending verified snapshot</span></p>
-        <p>Independent industry benchmarks for intelligence, coding, reasoning, and speed. Alexandria uses them as published to compare with proprietary APIs.</p>
-        <div id="aa-pillar-meta" class="pillar-meta"></div>
-        <div class="card-links">
-          <a href="https://artificialanalysis.ai/">Artificial Analysis ↗</a>
+        <div class="control-group">
+          <span class="control-label" id="pareto-fleet-label">Fleet / GPU</span>
+          <div id="pareto-fleet" class="choices" role="group" aria-labelledby="pareto-fleet-label"></div>
         </div>
-      </section>
-    </div>
+        <div class="control-group">
+          <span class="control-label" id="pareto-quant-label">Quantization</span>
+          <div id="pareto-quant" class="choices" role="group" aria-labelledby="pareto-quant-label"></div>
+        </div>
+      </div>
+      <div class="pareto-stage">
+        <div id="pareto-chart-host" class="pareto-chart-host"></div>
+        <ul class="pareto-legend" aria-label="Pareto chart legend">
+          <li><span class="pareto-swatch pareto-swatch-frontier" aria-hidden="true"></span>Pareto frontier curve</li>
+          <li><span class="pareto-swatch pareto-swatch-5090" aria-hidden="true"></span>1× RTX 5090 32GB Reference</li>
+          <li><span class="pareto-swatch pareto-swatch-optimal" aria-hidden="true"></span>Frontier stack</li>
+          <li><span class="pareto-swatch pareto-swatch-fleet" aria-hidden="true"></span>Wave 3 fleet stack</li>
+        </ul>
+      </div>
+      <div id="pareto-readout" class="pareto-readout" aria-live="polite" aria-label="Selected stack details"></div>
+    </section>
+
+    <section id="thinking-comparator" class="section comparator-section" aria-labelledby="comparator-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow"><span lang="el">ΛΟΓΟΣ</span> · Unfold Bench Voice Expression</p>
+          <h2 id="comparator-title">Thinking ON vs. Thinking OFF &amp; Quantization</h2>
+          <p id="comparator-subtitle">Loading verified bilingual EN + PT-BR voice expression arms…</p>
+        </div>
+      </div>
+      <div id="thinking-filters" class="choices comparator-filters" role="group" aria-label="Filter quantization and thinking arms"></div>
+      <ul id="thinking-legend" class="ka-legend" aria-label="Thinking comparator legend"></ul>
+      <div id="thinking-bars" class="thinking-grid"></div>
+      <dl id="unfold-verified-strip" class="unfold-strip"></dl>
+    </section>
+
+    <section id="wave3-stacks" class="section" aria-labelledby="realism-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow"><span lang="el">ΤΕΧΝΗ</span> · Clean Full-Think Baseline</p>
+          <h2 id="realism-title">Wave 3 Realism Mark Stacks</h2>
+          <p id="ranking-summary">Loading clean Wave 3 Realism Mark stacks…</p>
+        </div>
+        <a class="button" href="https://realism.automagik.si" rel="noopener noreferrer">Inspect live runs on realism.automagik.si ↗</a>
+      </div>
+      <div id="wave3-grid" class="wave3-grid"></div>
+    </section>
+
+    <section id="aa-section" class="section" aria-labelledby="aa-section-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow"><span lang="el">ΝΟΥΣ</span> · General Intelligence &amp; Quantization Curve</p>
+          <h2 id="aa-section-title">Artificial Analysis v5.0.2 &amp; Open AA-Mirror</h2>
+          <p>Official Artificial Analysis Intelligence Index snapshot paired with Alexandria’s reproducible Open AA-Mirror quantization measurements.</p>
+        </div>
+      </div>
+      <div class="aa-split">
+        <article id="aa-index-card" class="aa-panel" aria-labelledby="aa-index-heading"></article>
+        <article id="aa-mirror-card" class="aa-panel" aria-labelledby="aa-mirror-heading"></article>
+      </div>
+      <article id="creator-fidelity-strip" class="creator-fidelity" aria-labelledby="creator-fidelity-heading"></article>
+    </section>
 
     <section id="knowledge-areas" class="section knowledge-section" aria-labelledby="bench-knowledge-title">
       <div class="section-heading">
@@ -95,44 +178,46 @@
       <div id="knowledge-areas-bench"></div>
     </section>
 
-    <section id="realism" class="section" aria-labelledby="realism-title">
+    <section id="speed-section" class="section" aria-labelledby="speed-title">
       <div class="section-heading">
         <div>
-          <h2 id="realism-title">Realism Mark receipts</h2>
-          <p id="ranking-summary">Loading the published Qwen4 inference-engine ranking…</p>
-        </div>
-        <button id="refresh-feeds" type="button" disabled>Refresh from GitHub</button>
-      </div>
-      <p id="feed-status" class="muted" role="status"></p>
-      <p class="table-note">These runs used different GPUs and configurations. Peak decode measures aggregate throughput. A dash marks missing telemetry. The <a href="/alexandria/calculator/">calculator</a> reports separate RTX 5090 measurements.</p>
-      <div class="table-scroll" tabindex="0" role="region" aria-label="Realism Mark results, scroll for more columns">
-        <table class="ranking-table">
-          <caption class="sr-only">Ranked Qwen4 inference-engine runs with all five scenes completed</caption>
-          <thead><tr>
-            <th scope="col">Rank / model</th><th scope="col">Engine / version</th><th scope="col">GPU</th><th scope="col">Weights / KV</th>
-            <th scope="col">Score / 10,000</th><th scope="col">Score breakdown</th><th scope="col">Peak decode tok/s</th><th scope="col">Wh / 1M out</th><th scope="col">Score per Wh / 1M</th>
-          </tr></thead>
-          <tbody id="ranking-rows"></tbody>
-        </table>
-      </div>
-      <p class="table-links"><a href="/alexandria/data/engine-quality-ranking.json">Raw Realism Mark receipts</a> · <a href="/alexandria/data/alex-bench.json">Raw Alex-Bench JSON</a></p>
-    </section>
-
-    <section class="section" aria-labelledby="speed-title">
-      <div class="section-heading">
-        <div>
-          <h2 id="speed-title">Mandatory <code>speed_sla</code> Hardware Gate</h2>
-          <p>A challenger must meet its role’s stream speed, time to first token, and energy limits on the actual serving hardware, and pass deterministic health checks. These are the live model-card receipts.</p>
+          <p class="eyebrow"><span lang="el">ΜΗΧΑΝΙΚΗ</span> · Production Serving Gate</p>
+          <h2 id="speed-title">Verified <code>speed_sla</code> Hardware Gate</h2>
+          <p>Serving roles passing stream speed, WAN time to first token, energy limits, and deterministic health checks on live serving hardware.</p>
         </div>
       </div>
-      <div class="table-scroll" tabindex="0" role="region" aria-label="Hardware gate receipts, scroll for more columns">
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Passing hardware gate receipts, scroll for more columns">
         <table class="speed-table">
-          <caption class="sr-only">Live measured hardware gate receipts by role</caption>
+          <caption class="sr-only">Passing measured hardware gate receipts by role</caption>
           <thead><tr><th scope="col">Role</th><th scope="col">Verdict</th><th scope="col">Prompts passed</th><th scope="col">Median decode</th><th scope="col">WAN TTFT p95</th></tr></thead>
           <tbody id="speed-rows"></tbody>
         </table>
       </div>
-      <p class="table-links"><a href="/alexandria/data/model-cards.json">Raw model-card receipts</a> · <a href="#refresh-feeds">Refresh benchmark and hardware receipts</a></p>
+      <p id="speed-tuning-note" class="table-links"></p>
+    </section>
+
+    <section class="section drawer-section" aria-label="Methodology and open receipts">
+      <details id="methodology-drawer" class="methodology-drawer">
+        <summary>Methodology, Policy Contract &amp; Open Receipts</summary>
+        <div class="methodology-body">
+          <div class="methodology-actions">
+            <button id="refresh-feeds" type="button" disabled>Refresh from GitHub</button>
+            <p id="feed-status" class="muted" role="status"></p>
+          </div>
+          <dl id="alex-bench-policy" class="policy-grid"></dl>
+          <div id="reference-5090-callout" class="reference-callout" aria-label="RTX 5090 reference benchmark policy and stack"></div>
+          <div id="tuning-diagnostics" class="tuning-diagnostics"></div>
+          <div class="methodology-feeds">
+            <h3>Raw Canonical Feeds</h3>
+            <ul class="data-links">
+              <li><a href="/alexandria/data/alex-bench.json">alex-bench.json</a></li>
+              <li><a href="/alexandria/data/engine-quality-ranking.json">engine-quality-ranking.json</a></li>
+              <li><a href="/alexandria/data/model-cards.json">model-cards.json</a></li>
+              <li><a href="/alexandria/open.json">open.json</a></li>
+            </ul>
+          </div>
+        </div>
+      </details>
     </section>
   </main>
 
