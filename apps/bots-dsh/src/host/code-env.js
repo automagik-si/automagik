@@ -2,8 +2,9 @@
 // git question about the project): the host's own, with the folders it read relative to its own
 // working folder made absolute, and a PATH of absolute folders outside the project, so nothing
 // the project holds is found first.
-import { accessSync, constants, readdirSync, realpathSync } from 'node:fs'
+import { accessSync, constants, realpathSync } from 'node:fs'
 import { delimiter, isAbsolute, relative, resolve, sep } from 'node:path'
+import { direntKindSync, readDirWithFallbackSync } from './dirent-kind.js'
 
 /** The PATH a program gets when none of the host's entries can be used. */
 export const FALLBACK_PATH = ['/usr/bin', '/bin'].join(delimiter)
@@ -107,13 +108,14 @@ export function linkIntoProjects(env, projects, extra = [], limit = 50_000) {
     const canonical = real(dir)
     if (canonical && inProjects(canonical, projects)) return dir
     let entries
-    try { entries = readdirSync(dir, { withFileTypes: true }) } catch (error) {
+    try { entries = readDirWithFallbackSync(dir) } catch (error) {
       if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') continue
       return `${dir} (cannot be read)`
     }
-    for (const entry of entries) {
+    for (const rawEntry of entries) {
       if (++seen > limit) return `${dir} (too many entries to check)`
-      if (!entry.isSymbolicLink()) continue
+      const entry = direntKindSync(dir, rawEntry)
+      if (!entry.isSymbolicLink) continue
       const target = real(`${dir}/${entry.name}`)
       if (target && inProjects(target, projects)) return `${dir}/${entry.name}`
     }

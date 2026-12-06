@@ -4,8 +4,9 @@
 // tools Omni owns and checks the paths that the file tools and the shell are given;
 // a shell can still reach any file the account can (see docs/plans).
 import { homedir } from 'node:os'
-import { realpathSync } from 'node:fs'
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
+import { direntKindSync, readDirWithFallbackSync } from './dirent-kind.js'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { install as installPrivateForward } from './private-forward.js'
 import { CONNECTOR_KEY, CONNECTOR_KEY_ORIGINS, keyFileName, readConnectorKeyOrigins } from './connectors/credential-key.js'
@@ -69,14 +70,177 @@ const asShell = (path) => {
   return drive ? [slashed, `/${drive[1]}${slashed.slice(2)}`] : [slashed]
 }
 
-export async function hostOnlyTargets(path, { bases, homedir, realBeyond }) {
+export function matchGlobSegment(pattern, value) {
+  if (typeof pattern !== 'string' || typeof value !== 'string') return false
+  const pLen = pattern.length
+  const vLen = value.length
+  let pi = 0
+  let vi = 0
+  let starIdx = -1
+  let matchIdx = 0
+  while (vi < vLen) {
+    if (pi < pLen && pattern[pi] === '*') {
+      starIdx = pi++
+      matchIdx = vi
+    } else if (pi < pLen && (pattern[pi] === '?' || pattern[pi] === value[vi])) {
+      pi++
+      vi++
+    } else if (pi < pLen && pattern[pi] === '[') {
+      const close = pattern.indexOf(']', pi + 1)
+      if (close > pi + 1) {
+        let body = pattern.slice(pi + 1, close)
+        let neg = false
+        if (body[0] === '!' || body[0] === '^') {
+          neg = true
+          body = body.slice(1)
+        }
+        const ch = value[vi]
+        let matched = false
+        for (let k = 0; k < body.length; k++) {
+          if (k + 2 < body.length && body[k + 1] === '-') {
+            if (ch >= body[k] && ch <= body[k + 2]) matched = true
+            k += 2
+          } else if (body[k] === ch) {
+            matched = true
+          }
+        }
+        if (matched !== neg) {
+          pi = close + 1
+          vi++
+          continue
+        }
+      }
+      if (starIdx !== -1) {
+        pi = starIdx + 1
+        vi = ++matchIdx
+      } else return false
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1
+      vi = ++matchIdx
+    } else return false
+  }
+  while (pi < pLen && pattern[pi] === '*') pi++
+  return pi === pLen
+}
+
+const MAX_BRACE_ALTS = 64
+
+export function globSegmentCouldMatch(patternSeg, targetSeg, state = { depth: 0, left: 128 }) {
+  if (patternSeg === '**' || patternSeg === '*') return true
+  if (!/[*?[\]{}]/.test(patternSeg)) return fold(patternSeg) === fold(targetSeg)
+  const start = patternSeg.indexOf('{')
+  const end = start === -1 ? -1 : patternSeg.indexOf('}', start + 1)
+  if (start !== -1 && end > start) {
+    const prefix = patternSeg.slice(0, start)
+    const inside = patternSeg.slice(start + 1, end)
+    const suffix = patternSeg.slice(end + 1)
+    const alts = inside.split(',')
+    if (state.depth >= 4 || inside.includes('{') || alts.length > MAX_BRACE_ALTS || alts.length > state.left) {
+      return globSegmentCouldMatch(`${prefix}*${suffix}`, targetSeg, { depth: state.depth + 1, left: state.left })
+    }
+    state.left -= alts.length
+    return alts.some(alt => globSegmentCouldMatch(`${prefix}${alt}${suffix}`, targetSeg, { depth: state.depth + 1, left: state.left }))
+  }
+  return matchGlobSegment(fold(patternSeg), fold(targetSeg))
+}
+
+export function globPathCouldMatch(patternSegs, targetSegs) {
+  const m = patternSegs.length
+  const n = targetSegs.length
+  // dp[j] indicates patternSegs[0..i) can match targetSegs[0..j)
+  let dp = new Array(n + 1).fill(false)
+  dp[0] = true
+  for (let i = 0; i < m; i++) {
+    const pat = patternSegs[i]
+    const next = new Array(n + 1).fill(false)
+    if (pat === '**') {
+      let seen = false
+      for (let j = 0; j <= n; j++) {
+        if (dp[j]) seen = true
+        if (seen) next[j] = true
+      }
+    } else {
+      for (let j = 0; j < n; j++) {
+        if (dp[j] && globSegmentCouldMatch(pat, targetSegs[j])) next[j + 1] = true
+      }
+    }
+    dp = next
+    if (n > 0 && dp[n]) return true
+  }
+  // True if the pattern matches the target or any prefix directory of it.
+  // Also track inside the loop whether any pattern prefix already matched the full target
+  // (meaning the pattern descends into that private region).
+  return dp.some(Boolean)
+}
+
+export function walkRealPosixSync(rawPath) {
+  if (typeof rawPath !== 'string' || rawPath === '') return rawPath
+  const normalized = rawPath.replace(/\\/g, '/')
+  const winDrive = /^([a-z]:)\//i.exec(normalized)
+  let root = ''
+  let rest = normalized
+  if (winDrive) {
+    root = winDrive[1] + '/'
+    rest = normalized.slice(3)
+  } else if (normalized.startsWith('/')) {
+    root = '/'
+    rest = normalized.slice(1)
+  }
+  const parts = rest.split('/').filter(Boolean)
+  let cur = root || '.'
+  if (cur !== '.' && isAbsolute(cur)) {
+    try { cur = realpathSync(cur) } catch {}
+  }
+  const stack = []
+  let broken = false
+  for (const part of parts) {
+    if (part === '.') continue
+    if (part === '..') {
+      if (!broken && isAbsolute(cur)) {
+        const next = dirname(cur)
+        cur = next
+        try { cur = realpathSync(cur) } catch {}
+      } else if (stack.length > 0 && stack.at(-1) !== '..') {
+        stack.pop()
+      } else {
+        stack.push('..')
+      }
+      continue
+    }
+    if (broken) {
+      stack.push(part)
+      continue
+    }
+    const candidate = cur === '.' ? part : join(cur, part)
+    try {
+      cur = realpathSync(candidate)
+    } catch {
+      broken = true
+      stack.push(part)
+    }
+  }
+  return stack.length === 0 ? resolve(cur) : resolve(cur, ...stack)
+}
+
+function splitCleanSegs(p) {
+  return resolve(p).replace(/\\/g, '/').split('/').filter(Boolean).map(fold)
+}
+
+function isHostEnvBasename(name) {
+  const low = name.toLowerCase()
+  if (low === '.envrc' || low === '.vault-token' || low === '.credentials.yaml') return true
+  return /^\.env(?:\..+)?$/.test(low) && !/^\.env\.(example|sample|template|dist)$/.test(low)
+}
+
+export async function hostOnlyTargets(path, { bases, homedir: homeFn = homedir, realBeyond }) {
   if (typeof path !== 'string' || path === '') return []
   const tilde = process.platform === 'win32' ? /^~(?=$|[\\/])/ : /^~(?=$|\/)/
-  const expanded = tilde.test(path) ? homedir() + path.slice(1) : path
+  const expanded = tilde.test(path) ? homeFn() + path.slice(1) : path
   const rawPaths = isAbsolute(expanded) ? [expanded] : [...new Set(bases.filter(Boolean))].map(base => base + sep + expanded)
   const keys = await Promise.all(rawPaths.map(async (raw) => {
     const resolved = resolve(raw)
-    return [resolved, await realBeyond(raw), await realBeyond(resolved)].map(fold)
+    const walked = walkRealPosixSync(raw)
+    return [resolved, walked, await realBeyond(raw), await realBeyond(walked), await realBeyond(resolved)].map(fold)
   }))
   return [...new Set(keys.flat())]
 }
@@ -91,12 +255,22 @@ export function install(rt) {
   // Deleting a private Bot does not make the files and memory it leaves behind public.
   const protectedBots = () => [...new Map([...(state.privateArchives ?? []), ...privateBots()].map(bot => [bot.id, bot])).values()]
   const sessionsOf = bot => [...new Set([bot.id, ...(bot.sessionIds ?? [rt.chatOf(bot.id), ...(bot.segments ?? []).map(segment => segment.sessionId), ...rt.groupSessionsOf(bot.id)])])]
-  const privatePathsKey = () => JSON.stringify(protectedBots().map(bot => [sessionsOf(bot), bot.workDir, bot.archivePath]))
+  const privatePathsKey = () => JSON.stringify(protectedBots().map(bot => [sessionsOf(bot), bot.workDir, bot.extraDirs, bot.archivePath]))
   const dataRoots = () => [rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
 
-  // A path as it is and as the file system resolves it, folded for comparing. realBeyond
-  // also resolves a link above a file that does not exist yet.
-  const spellings = async (path) => [...new Set([fold(resolve(path)), fold(await rt.realBeyond(resolve(path)))])]
+  // A path as it is and as the file system resolves it (segment-by-segment symlink
+  // walk BEFORE collapsing `..`, plus realBeyond above missing files), folded.
+  const spellings = async (path) => {
+    const walked = walkRealPosixSync(path)
+    const resolved = resolve(path)
+    return [...new Set([
+      fold(resolved),
+      fold(walked),
+      fold(await rt.realBeyond(path)),
+      fold(await rt.realBeyond(walked)),
+      fold(await rt.realBeyond(resolved)),
+    ])]
+  }
 
   // The Bot a call speaks for. A subagent speaks for the Bot at the root of its
   // parent chain, however many subagents sit between them.
@@ -119,9 +293,11 @@ export function install(rt) {
   // Sessions and its id are in file names under DSH's and the team's data.
   const regionPaths = bot => [
     bot.workDir,
+    ...(bot.extraDirs ?? []),
     join(rt.home, 'memory', 'bots', bot.id),
     join(rt.home, 'browser-profiles', bot.id),
     join(rt.home, 'browser-downloads', bot.id),
+    join(rt.home, 'secret-files', bot.id),
     join(rt.home, 'side', `${bot.id}.json`),
     join(rt.home, 'btw', bot.id),
     bot.archivePath,
@@ -186,31 +362,35 @@ export function install(rt) {
   // The private Bot that `path` belongs to, other than `self`; undefined when it is open.
   // `search` is for tools that walk a folder: a folder that holds a closed one is closed
   // too, and so are the data folders, where the walk cannot be told which files to skip.
-  async function ownerOfPath(path, { self, search = false, base } = {}) {
+  async function ownerOfPath(path, { self, search = false, base, cache } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
-    const keys = await spellings(base === undefined ? path : resolve(base, path))
+    const rawTarget = base === undefined || isAbsolute(path) ? path : `${base}${sep}${path}`
+    const getSpellings = cache?.getSpellings ?? spellings
+    const getRegions = cache?.getRegions ?? regionsOf
+    const getSharedFiles = cache?.getSharedFiles ?? sharedFiles
+    const keys = await getSpellings(rawTarget)
     for (const bot of bots) {
       if (bot.id === self) continue
       const needles = sessionsOf(bot).map(fold)
-      const regions = await regionsOf(bot)
+      const regions = await getRegions(bot)
       for (const key of keys) {
         if (regions.some(region => within(key, region) || (search && within(region, key)))) return bot
         if (needles.some(needle => key.includes(needle))) return bot
       }
     }
     const other = bots.find(bot => bot.id !== self)
-    for (const file of await sharedFiles()) if (other !== undefined && keys.some(key => key.startsWith(file))) return other
+    for (const file of await getSharedFiles()) if (other !== undefined && keys.some(key => key.startsWith(file))) return other
     if (other !== undefined) {
       const ownBot = rt.botOf(self)
       const ownIds = ownBot === undefined ? [] : sessionsOf(ownBot).map(fold)
-      const ownRegions = ownBot === undefined ? [] : await regionsOf(ownBot)
+      const ownRegions = ownBot === undefined ? [] : await getRegions(ownBot)
       // A walk of the archive stays closed while a private Bot's memory is on its way
       // there: until the path is known, the walk cannot be told which folder to skip.
       const moving = search && bots.some(bot => bot.archiving === true)
       const open = [rt.workDirOf({ botId: self }), teamFolder(), teamMemory, moving ? undefined : memoryArchive, ...ownRegions].filter(Boolean)
-      const folders = (await Promise.all(open.map(spellings))).flat()
-      const roots = (await Promise.all(dataRoots().map(spellings))).flat()
+      const folders = (await Promise.all(open.map(getSpellings))).flat()
+      const roots = (await Promise.all(dataRoots().map(getSpellings))).flat()
       for (const key of keys) {
         if ((!search && ownIds.some(id => key.includes(id))) || folders.some(folder => within(key, folder))) continue
         // Direct reads are closed too, not only walks: an index, pending record or log
@@ -221,18 +401,141 @@ export function install(rt) {
     return undefined
   }
 
-  // Text a shell runs: a closed path anywhere in it closes the command. A path that the
-  // command builds, or reaches by walking up from a folder, is not seen.
-  async function ownerInText(text, self) {
-    const flat = fold(text.replace(/\\/g, '/'))
+  // Bounded glob-symlink walker: resolves symlinks inside searchable directory trees
+  // so `*/secret` or `dir/**/*.env` cannot slip through a workspace symlink.
+  const MAX_GLOB_WALK = 400
+  async function walkGlobSymlinkTargets(startDir, maxDepth = 4) {
+    const visited = new Set()
+    const hits = []
+    let count = 0
+    const queue = [{ dir: resolve(startDir), depth: 0 }]
+    while (queue.length > 0 && count < MAX_GLOB_WALK) {
+      const { dir, depth } = queue.shift()
+      if (depth > maxDepth || visited.has(dir)) continue
+      visited.add(dir)
+      let entries
+      try { entries = readDirWithFallbackSync(dir) } catch { continue }
+      for (const rawEntry of entries) {
+        if (++count > MAX_GLOB_WALK) break
+        const entry = direntKindSync(dir, rawEntry)
+        const full = join(dir, entry.name)
+        if (entry.isSymbolicLink) {
+          hits.push(full)
+          try {
+            const target = realpathSync(full)
+            hits.push(target)
+          } catch {
+            try {
+              const link = readlinkSync(full)
+              hits.push(isAbsolute(link) ? link : resolve(dir, link))
+            } catch {}
+          }
+        } else if (entry.isDirectory && depth < maxDepth) {
+          queue.push({ dir: full, depth: depth + 1 })
+        }
+      }
+    }
+    return hits
+  }
+
+  const isRootOrEmpty = p => !p || p === '/' || /^[a-z]:[\\/]?$/i.test(p)
+
+  async function ownerOfGlob(pattern, { self, base, cache } = {}) {
+    if (typeof pattern !== 'string' || pattern === '') return undefined
     const bots = protectedBots()
+    if (bots.length === 0) return undefined
+    const getRegions = cache?.getRegions ?? regionsOf
+    const getSymlinkTargets = cache?.getSymlinkTargets ?? walkGlobSymlinkTargets
+    const tilde = /^~(?=$|[\\/])/.test(pattern) ? homedir() + pattern.slice(1) : pattern
+    const abs = isAbsolute(tilde) ? tilde : `${base ?? '.'}${sep}${tilde}`
+    const prefix = abs.split(/[*?[{]/, 1)[0]
+    const walkedPrefix = walkRealPosixSync(prefix)
+    const cleanPrefix = resolve(prefix)
+    const prefixHit = (!isRootOrEmpty(prefix) && !isRootOrEmpty(walkedPrefix)
+      ? await ownerOfPath(walkedPrefix, { self, search: true, cache })
+      : undefined)
+      ?? (!isRootOrEmpty(prefix) && !isRootOrEmpty(cleanPrefix) && cleanPrefix !== walkedPrefix
+        ? await ownerOfPath(cleanPrefix, { self, search: true, cache })
+        : undefined)
+    if (prefixHit) return prefixHit
+    const rest = abs.slice(prefix.length)
+    const joinRest = p => (rest === '' ? p : `${p}${prefix.endsWith('/') || prefix.endsWith('\\') ? '/' : ''}${rest}`)
+    const candidates = [
+      joinRest(walkedPrefix).replace(/\\/g, '/').split('/').filter(Boolean).map(fold),
+      ...(cleanPrefix !== walkedPrefix ? [joinRest(cleanPrefix).replace(/\\/g, '/').split('/').filter(Boolean).map(fold)] : []),
+    ]
     for (const bot of bots) {
       if (bot.id === self) continue
-      const spelled = (await regionsOf(bot)).flatMap(asShell)
+      const regions = await getRegions(bot)
+      for (const region of regions) {
+        const regSegs = splitCleanSegs(region)
+        if (candidates.some(patSegs => globPathCouldMatch(patSegs, regSegs))) return bot
+      }
+    }
+    if (!isRootOrEmpty(prefix) && !isRootOrEmpty(walkedPrefix) && prefix !== abs) {
+      const startDir = existsDir(walkedPrefix) ? walkedPrefix : dirname(walkedPrefix)
+      if (!isRootOrEmpty(startDir)) {
+        const symlinks = await getSymlinkTargets(startDir)
+        for (const linkTarget of symlinks) {
+          const hit = await ownerOfPath(linkTarget, { self, search: true, cache })
+          if (hit) return hit
+        }
+      }
+    }
+    return undefined
+  }
+  const existsDir = (p) => { try { return lstatSync(p).isDirectory() } catch { return false } }
+
+  // Text a shell runs: a closed path anywhere in it closes the command, including
+  // symlink-walked tokens and shell globs targeting closed private Bot regions.
+  async function ownerInText(text, self, base) {
+    const flat = fold(text.replace(/\\/g, '/'))
+    const bots = protectedBots()
+    const regionCache = new Map()
+    const spellingCache = new Map()
+    const symlinkWalkCache = new Map()
+    let sharedFilesPromise
+    const cache = {
+      getRegions: bot => {
+        let p = regionCache.get(bot.id)
+        if (!p) regionCache.set(bot.id, p = regionsOf(bot))
+        return p
+      },
+      getSharedFiles: () => (sharedFilesPromise ??= sharedFiles()),
+      getSpellings: path => {
+        let p = spellingCache.get(path)
+        if (!p) spellingCache.set(path, p = spellings(path))
+        return p
+      },
+      getSymlinkTargets: startDir => {
+        const key = resolve(startDir)
+        let p = symlinkWalkCache.get(key)
+        if (!p) symlinkWalkCache.set(key, p = walkGlobSymlinkTargets(key))
+        return p
+      },
+    }
+    for (const bot of bots) {
+      if (bot.id === self) continue
+      const spelled = (await cache.getRegions(bot)).flatMap(asShell)
       if (spelled.some(region => flat.includes(region)) || sessionsOf(bot).some(id => flat.includes(fold(id)))) return bot
     }
     const other = bots.find(bot => bot.id !== self)
-    for (const file of await sharedFiles()) if (other !== undefined && asShell(file).some(spelled => flat.includes(spelled))) return other
+    for (const file of await cache.getSharedFiles()) if (other !== undefined && asShell(file).some(spelled => flat.includes(spelled))) return other
+    // Check individual shell tokens for symlink traversal or wildcard globs into private Bot trees.
+    const tokens = text.match(/(?:[^\s"';&|`$()<>]+|"[^"]*"|'[^']*')+/g) ?? []
+    for (const rawTok of tokens) {
+      const tok = unquote(rawTok)
+      if (!tok) continue
+      if (/[*?[\]{}]/.test(tok)) {
+        if (/^\/\*+$/.test(tok) || /^[[\]{}]+$/.test(tok) || /^\{[^*?\\/]+\}$/.test(tok)) continue
+        if (/\s/.test(tok) && !tok.includes('/') && !tok.includes('\\') && !tok.startsWith('~') && !tok.includes('..')) continue
+        const hit = await ownerOfGlob(tok, { self, base, cache })
+        if (hit) return hit
+      } else if (tok.includes('/') || tok.includes('\\') || tok.startsWith('~') || tok.includes('..')) {
+        const hit = await ownerOfPath(tok, { self, base, cache })
+        if (hit) return hit
+      }
+    }
     return undefined
   }
 
@@ -349,20 +652,32 @@ export function install(rt) {
       if (isPrivate(self) && WRITE_TOOLS.includes(name)) {
         const own = await spellings(rt.botOf(self).workDir)
         const base = folder()
-        const target = await spellings(base === undefined ? path : resolve(base, path))
+        const target = await spellings(base === undefined || isAbsolute(path) ? path : `${base}${sep}${path}`)
         if (!target.every(key => own.some(root => within(key, root)))) await approve(exec, { en: `Let ${rt.botOf(self).name} change ${path}? It is outside its own folder.`, zh: `允许 ${rt.botOf(self).name} 修改 ${path} 吗？它在自己的文件夹之外。` })
       }
       return
     }
     if (SEARCH_TOOLS.includes(name)) {
       const where = typeof args.path === 'string' && args.path !== '' ? args.path : '.'
-      const bot = await ownerOfPath(where, { self, search: true, base: folder() })
-        ?? (typeof args.pattern === 'string' && /^([a-z]:|[\\/]|~)/i.test(args.pattern) ? await ownerOfPath(args.pattern.replace(/[*?[{].*$/, ''), { self, search: true, base: folder() }) : undefined)
+      const base = folder()
+      const searchBase = isAbsolute(where) ? where : base === undefined ? where : `${base}${sep}${where}`
+      const bot = await ownerOfPath(where, { self, search: true, base })
+        ?? (typeof args.pattern === 'string' && (/^([a-z]:|[\\/]|~)/i.test(args.pattern) || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(args.pattern))
+          ? await ownerOfPath(args.pattern.split(/[*?[{]/, 1)[0], { self, search: true, base: searchBase })
+          : undefined)
+        ?? (typeof args.pattern === 'string' ? await ownerOfGlob(args.pattern, { self, base: searchBase }) : undefined)
       if (bot) refuse(bot)
+      // Also check symlinks reachable from the searched base directory so `*/file` cannot cross into a private Bot.
+      const baseDir = base !== undefined && !isAbsolute(where) ? walkRealPosixSync(`${base}${sep}${where}`) : isAbsolute(where) ? walkRealPosixSync(where) : undefined
+      const symTargets = baseDir !== undefined ? await walkGlobSymlinkTargets(baseDir) : []
+      for (const linkTarget of symTargets) {
+        const symBot = await ownerOfPath(linkTarget, { self, search: true })
+        if (symBot) refuse(symBot)
+      }
       return
     }
     if (SHELL_TOOLS.includes(name)) {
-      const bot = await ownerInText(strings(args).join('\n'), self)
+      const bot = await ownerInText(strings(args).join('\n'), self, folder())
       if (bot) refuse(bot)
       return
     }
@@ -412,33 +727,77 @@ export function install(rt) {
       paths = [name === 'grep' && !args.path ? '.' : args.path]
       if (name === 'glob' && typeof args.pattern === 'string') {
         const target = args.pattern.split(/[*?[{]/, 1)[0]
+        const hasDotDot = /(?:^|[\\/])\.\.(?:$|[\\/])/.test(target)
+        const patternHasDotDot = /(?:^|[\\/])\.\.(?:$|[\\/])/.test(args.pattern)
         if (/^(?:[a-z]:|[\\/]|~)/i.test(target)) paths.push(target)
-        else if (keyFileName(basename(fold(target))) || storeFileName(target)) paths.push(args.path ? join(args.path, target) : target)
+        else if (hasDotDot || keyFileName(basename(fold(target))) || storeFileName(target) || isHostEnvBasename(basename(fold(target)))
+          || /(?:^|[\\/])(?:secret-refs|secret-files|state\.lock|secrets\.lock)(?:$|[\\/])/i.test(target)) {
+          paths.push(args.path ? `${args.path}${sep}${target}` : target)
+        } else if (patternHasDotDot) {
+          const stripped = args.pattern.replace(/^(?:[*?[\]{}]+[\\/])+/, '').split(/[*?[{]/, 1)[0]
+          if (stripped !== '') paths.push(args.path ? `${args.path}${sep}${stripped}` : stripped)
+        }
       }
+    } else if (SHELL_TOOLS.includes(name)) {
+      const shellText = strings(args).join(' ')
+      const shellTokens = (shellText.match(/(?:[^\s"';&|`$()<>]+|"[^"]*"|'[^']*')+/g) ?? []).map(unquote).filter(Boolean)
+      paths = shellTokens.filter(tok => tok.includes('/') || tok.includes('\\') || tok.startsWith('~') || tok.includes('..') || isHostEnvBasename(basename(tok)) || /secret-refs|secret-files|connector-key|secrets\.json/i.test(tok))
     }
     if (!paths?.some(path => typeof path === 'string' && path !== '')) return
+    const caller = await callerOf(exec).catch(() => undefined)
     const session = exec.agent?.session ?? exec.agent
     const bases = [rt.sessionFolder(session), session?.header?.cwd]
     let keyHomes
     try { keyHomes = [rt.home, ...readConnectorKeyOrigins(rt.home)] } catch { throw refusal(HOST_PATH_REFUSAL) }
     const guardHomes = await Promise.all(keyHomes.map(async home => ({ home, paths: await spellings(home) })))
+    const dshHomes = rt.dshHome ? await spellings(rt.dshHome) : []
     const homes = guardHomes[0].paths
+    const isWriteAction = WRITE_TOOLS.includes(name) || name === 'apply_patch'
     for (const path of paths) {
       const targets = await hostOnlyTargets(path, { bases, homedir, realBeyond: rt.realBeyond })
       if (targets.some(key => homes.some(root => protectedStorePath(key, root)))) throw refusal(HOST_PATH_REFUSAL)
       if (targets.some((key) => {
         const base = basename(key)
-        return homes.includes(dirname(key)) && (base === 'wake.jsonl' || /^wake\.jsonl\.[^\\/]+\.tmp$/.test(base))
+        return homes.includes(dirname(key)) && (base === 'wake.jsonl' || /^wake\.jsonl\.[^\\/]+\.tmp$/.test(base)
+          || base === 'state.lock' || base === 'secrets.lock' || isHostEnvBasename(base))
       })) throw refusal(HOST_PATH_REFUSAL)
+      if (dshHomes.length > 0 && targets.some((key) => {
+        const base = basename(key)
+        return dshHomes.includes(dirname(key)) && (isHostEnvBasename(base) || base === '.credentials.yaml')
+      })) throw refusal(HOST_PATH_REFUSAL)
+      if (targets.some(key => homes.some((root) => {
+        const refsRoot = fold(join(root, 'secret-refs'))
+        const filesRoot = fold(join(root, 'secret-files'))
+        const opFilesRoot = fold(join(root, 'secret-files', '_op'))
+        if (within(key, refsRoot) || within(key, opFilesRoot)) return true
+        if (key === filesRoot) return true
+        if (within(key, filesRoot)) {
+          if (isWriteAction) return true
+          if (caller === undefined) return true
+          const callerFilesRoot = fold(join(root, 'secret-files', caller))
+          return !within(key, callerFilesRoot)
+        }
+        return false
+      }))) throw refusal(HOST_PATH_REFUSAL)
       for (const { home, paths: roots } of guardHomes) {
         if (targets.some(key => roots.some(root => (dirname(key) === root && keyFileName(basename(key)))
           || within(key, join(root, CONNECTOR_KEY_ORIGINS))))) throw refusal(HOST_PATH_REFUSAL)
-        if (name !== 'grep' || !targets.some(key => roots.some(root => within(root, key)))) continue
+        if (!SEARCH_TOOLS.includes(name) || !targets.some(key => roots.some(root => within(root, key)))) continue
         const files = await readdir(home).catch(error => {
           if (error?.code === 'ENOENT') return []
           throw refusal(HOST_PATH_REFUSAL)
         })
-        if (files.some(file => keyFileName(fold(file)) || home === rt.home && storeFileName(file))) throw refusal(HOST_PATH_REFUSAL)
+        if (files.some(file => keyFileName(fold(file)) || (home === rt.home && (storeFileName(file) || isHostEnvBasename(file))))) {
+          throw refusal(HOST_PATH_REFUSAL)
+        }
+        if (home === rt.home) {
+          for (const sub of ['secret-refs', 'secret-files']) {
+            if (!files.includes(sub)) continue
+            const entries = await readdir(join(home, sub)).catch(() => [])
+            if (sub === 'secret-refs' && entries.length > 0) throw refusal(HOST_PATH_REFUSAL)
+            if (sub === 'secret-files' && entries.some(entry => entry !== caller)) throw refusal(HOST_PATH_REFUSAL)
+          }
+        }
       }
     }
   }
@@ -457,38 +816,50 @@ export function install(rt) {
   async function privateClash(path, { except } = {}) {
     const keys = await spellings(path)
     for (const bot of protectedBots()) {
-      if (bot.id === except || bot.workDir === undefined) continue
-      const dirs = await spellings(bot.workDir)
-      if (keys.some(key => dirs.some(dir => overlap(key, dir)))) return bot
+      if (bot.id === except) continue
+      const dirs = [bot.workDir, ...(bot.extraDirs ?? [])].filter(Boolean)
+      if (dirs.length === 0) continue
+      const spelled = (await Promise.all(dirs.map(spellings))).flat()
+      if (keys.some(key => spelled.some(dir => overlap(key, dir)))) return bot
     }
     return undefined
   }
 
-  // Checks a change of `private` or of the folder of a Bot before it is written. A
+  // Checks a change of `private` or of the folder(s) of a Bot before it is written. A
   // private Bot's folder is no other Bot's, no group's and not the team workspace —
   // a member's own pick in a group counts as that member's folder — because DSH
   // cannot be told which files of a shared folder to hide.
-  async function checkChange(bot, { flag, moving, workDir }) {
+  async function checkChange(bot, { flag, moving, workDir, extraDirs }) {
     const makes = flag === undefined ? bot.private === true : flag
     const dir = moving ? workDir : bot.workDir
+    const extras = extraDirs !== undefined ? extraDirs : (bot.extraDirs ?? [])
+    const ownDirs = [dir, ...extras].filter(Boolean)
     if (!makes) {
-      const clash = moving && dir !== undefined ? await privateClash(dir, { except: bot.id }) : undefined
-      if (clash) throw refusal(`${dir} is in or around the folder of ${clash.name}, a private Bot, so ${bot.name} cannot work there`)
+      if (moving || extraDirs !== undefined) {
+        for (const candidate of ownDirs) {
+          const clash = await privateClash(candidate, { except: bot.id })
+          if (clash) throw refusal(`${candidate} is in or around the folder of ${clash.name}, a private Bot, so ${bot.name} cannot work there`)
+        }
+      }
       return
     }
     if (rt.isChief(bot.id) || (state.positions !== 1 && rt.isMain(bot.id))) throw refusal(`${bot.name} is the chief of staff, so it cannot be private`)
     if (dir === undefined) throw refusal(`${bot.name} needs a folder of its own to be private`)
     if (Object.values(state.rooms).some(room => room.members.includes(bot.id))) throw refusal(`${bot.name} is in a group chat, where every member reads what is said. Remove it from its groups first`)
-    const clash = await privateClash(dir, { except: bot.id })
-    if (clash) throw refusal(`${dir} is in or around the folder of ${clash.name}, a private Bot, so ${bot.name} cannot work there`)
-    const keys = await spellings(dir)
+    for (const candidate of ownDirs) {
+      const clash = await privateClash(candidate, { except: bot.id })
+      if (clash) throw refusal(`${candidate} is in or around the folder of ${clash.name}, a private Bot, so ${bot.name} cannot work there`)
+    }
+    const keys = (await Promise.all(ownDirs.map(spellings))).flat()
     const others = [
       ['the team workspace', teamFolder()],
-      ...Object.values(state.bots).filter(other => other.id !== bot.id && other.workDir).map(other => [`the folder of ${other.name}`, other.workDir]),
-      ...Object.values(state.rooms).filter(room => room.workDir).map(room => [`the folder of "${room.name}"`, room.workDir]),
+      ...Object.values(state.bots).filter(other => other.id !== bot.id).flatMap(other =>
+        [other.workDir, ...(other.extraDirs ?? [])].filter(Boolean).map(p => [`the folder of ${other.name}`, p])),
+      ...Object.values(state.rooms).flatMap(room =>
+        [room.workDir, ...(room.extraDirs ?? [])].filter(Boolean).map(p => [`the folder of "${room.name}"`, p])),
       ...Object.values(state.rooms).flatMap(room => Object.entries(room.memberDirs ?? {})
-        .filter(([member, dir]) => room.members.includes(member) && dir !== null)
-        .map(([member, dir]) => [`the folder of ${rt.botOf(member)?.name ?? 'a member'} in "${room.name}"`, dir])),
+        .filter(([member, memberDir]) => room.members.includes(member) && memberDir !== null)
+        .map(([member, memberDir]) => [`the folder of ${rt.botOf(member)?.name ?? 'a member'} in "${room.name}"`, memberDir])),
     ]
     for (const [what, path] of others) {
       const spelled = await spellings(path)
@@ -506,9 +877,11 @@ export function install(rt) {
   // user opens them again, one Bot at a time. The files stay where they are.
   async function releaseArchive(id) {
     const kept = state.privateArchives ?? []
-    if (!kept.some(entry => entry.id === id)) throw refusal('Nothing kept closed for this Bot')
+    const archived = kept.find(entry => entry.id === id)
+    if (!archived) throw refusal('Nothing kept closed for this Bot')
     state.privateArchives = kept.filter(entry => entry.id !== id)
     await rt.save()
+    for (const sessionId of archived.sessionIds ?? []) rt.purgeTaint?.(sessionId)
   }
 
   // What the settings list shows. Session ids stay on the host.

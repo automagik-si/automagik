@@ -193,7 +193,7 @@ const routesWebSockets = (context, browser, addressPolicy) => !browser
  */
 export async function openBotBrowser({
   botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath,
-  actionTimeout = ACTION_TIMEOUT, connect, getHold, onHold, uploadRoots, onTabs, addressPolicy,
+  actionTimeout = ACTION_TIMEOUT, downloadGraceMs = 400, connect, getHold, onHold, uploadRoots, onTabs, addressPolicy,
 }) {
   const getDownloadDir = typeof downloadDir === 'function' ? downloadDir : async () => downloadDir
   const userDataDir = join(profileRoot, botId)
@@ -240,19 +240,22 @@ export async function openBotBrowser({
   }
   refusedByPage = new WeakMap()
   const session = createSession({ context, browser, page, botId, userDataDir,
-    downloadDir: getDownloadDir, actionTimeout, getHold, onHold, uploadRoots,
+    downloadDir: getDownloadDir, actionTimeout, downloadGraceMs, getHold, onHold, uploadRoots,
     onTabs: onTabs ?? (() => {}), addressPolicy, installedGuard: { ...guard, refusedByPage } })
   return session
 }
 
 export function createSession({
-  context, browser, page, botId, userDataDir, downloadDir, actionTimeout,
+  context, browser, page, botId, userDataDir, downloadDir, actionTimeout, downloadGraceMs = 400,
   getHold, onHold, uploadRoots, onTabs, addressPolicy, installedGuard,
 }) {
   const pages = new Set()
   const unknownByOrigin = new Map()
   const unknownPageOrigins = new WeakMap()
+  const snapshotRefs = new WeakMap()
+  const downloadNotices = new WeakMap()
   const crashedPages = new WeakSet()
+  const lifetime = new AbortController()
   let current = page
   let pendingPageReady = Promise.resolve()
   let hold = null
@@ -284,14 +287,25 @@ export function createSession({
       target.setDefaultNavigationTimeout(actionTimeout)
       target.on('dialog', dialog => { dialog.dismiss().catch(() => {}) })
       target.on('crash', () => crashedPages.add(target))
+      target.on('popup', popup => {
+        if (activeDownloads?.pages.has(target)) activeDownloads.pages.add(popup)
+      })
       target.on('download', download => {
-        if (activeDownloads) {
+        if (!closed && activeDownloads?.pages.has(target)) {
           activeDownloads.items.push({ download, page: target })
           activeDownloads.notify?.()
-        } else download.cancel().catch(() => {})
+        } else {
+          const filename = download.suggestedFilename().replace(/\s+/g, ' ').slice(0, 80)
+          const notices = downloadNotices.get(target) ?? []
+          notices.push(`Download "${filename}" started after its browser action finished and was canceled. Nothing was saved.`)
+          downloadNotices.set(target, notices.slice(-10))
+          void download.cancel().catch(() => {}).then(() => download.delete().catch(() => {}))
+        }
       })
       target.on('close', () => {
         pages.delete(target)
+        activeDownloads?.pages.delete(target)
+        if (activeDownloads?.pages.size === 0) activeDownloads.notify?.()
         if (current === target) {
           current = [...pages].filter(candidate => !candidate.isClosed()).at(-1) ?? null
         }
@@ -317,6 +331,8 @@ export function createSession({
   const end = () => {
     if (closed) return
     closed = true
+    lifetime.abort(new Error('The browser session is closed. Retry browser_open to reconnect.'))
+    activeDownloads?.notify?.()
     keeper?.stop()
     for (const listener of closedListeners) listener()
   }
@@ -334,7 +350,21 @@ export function createSession({
   }
 
   function originOf(target) {
-    return unknownPageOrigins.get(target) ?? new URL(target.url()).origin
+    const live = new URL(target.url()).origin
+    const binding = unknownPageOrigins.get(target)
+    if (!binding) return live
+    if (unknownByOrigin.get(binding.origin) !== binding.entry || binding.entry.observed) {
+      unknownPageOrigins.delete(target)
+      return live
+    }
+    if (live === 'null') return binding.origin
+    if (live === binding.at) return binding.origin
+    if (binding.at === 'null' && binding.adopt) {
+      binding.at = live
+      return binding.origin
+    }
+    unknownPageOrigins.delete(target)
+    return live
   }
 
   async function waitForPageReady(target) {
@@ -393,13 +423,36 @@ export function createSession({
     }
     if (hold) lines.push('', `Waiting for the user (${hold.reason}): ${hold.note || 'take over, then the Bot resumes.'}`)
     const truncated = yaml.length > SNAPSHOT_LIMIT
-    lines.push('', truncated ? yaml.slice(0, SNAPSHOT_LIMIT) : yaml)
+    const shown = truncated ? yaml.slice(0, SNAPSHOT_LIMIT) : yaml
+    lines.push('', shown)
     if (truncated) lines.push('(snapshot cut at 40000 characters)')
+    snapshotRefs.set(target, new Set([...shown.matchAll(/\[ref=((?:f\d+)?e\d+)\]/g)].map(match => match[1])))
+    const notices = downloadNotices.get(target)
+    if (notices?.length) {
+      lines.push('', ...notices)
+      downloadNotices.delete(target)
+    }
     if (observe) {
       const unknown = unknownByOrigin.get(originOf(target))
       if (unknown) unknown.observed = true
     }
     return lines.join('\n')
+  }
+
+  async function bounded(promise) {
+    const inner = Promise.resolve(promise)
+    inner.catch(() => {})
+    let timer
+    try {
+      return await Promise.race([
+        inner,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('the browser page did not respond')), actionTimeout)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   function normalizedRef(ref) {
@@ -417,17 +470,26 @@ export function createSession({
     await settle()
     const normalized = normalizedRef(ref)
     const target = activePage()
-    const locator = target.locator(`aria-ref=${normalized}`)
-    if (await locator.count() === 0) throw missingRef(normalized)
-    return { target, locator, ref: normalized }
+    let resolved = normalized
+    let locator = target.locator(`aria-ref=${resolved}`)
+    if (await bounded(locator.count()) === 0 && /^\d+$/.test(String(ref ?? '').trim()) && /^e\d+$/.test(normalized)) {
+      const candidates = [...snapshotRefs.get(target) ?? []]
+        .filter(candidate => candidate.endsWith(normalized))
+      if (candidates.length === 1) {
+        resolved = candidates[0]
+        locator = target.locator(`aria-ref=${resolved}`)
+      }
+    }
+    if (await bounded(locator.count()) === 0) throw missingRef(normalized)
+    return { target, locator, ref: resolved }
   }
 
   async function focusedAction(target) {
-    return target.locator('body').evaluate(inspectWriteTarget, {
+    return bounded(target.locator('body').evaluate(inspectWriteTarget, {
       url: target.url(),
       mode: 'submit',
       active: true,
-    })
+    }))
   }
 
   async function authorizeWrite(action, gate = gateScope.getStore()) {
@@ -522,9 +584,13 @@ export function createSession({
     return `${String(result ?? '')}\n\n${suffix}`
   }
 
-  async function captureAction(perform) {
+  async function captureAction(perform, { target = activePage(), waitForDownload = false, resolvedAt } = {}) {
     const parent = activeDownloads
-    const batch = parent ?? { gate: gateScope.getStore(), items: [], notify: undefined }
+    const batch = parent ?? {
+      gate: gateScope.getStore(), items: [], pages: new Set(target ? [target] : []),
+      notify: undefined, waitForDownload: false,
+    }
+    batch.waitForDownload ||= waitForDownload
     if (!parent) activeDownloads = batch
     let result
     let failure
@@ -534,49 +600,80 @@ export function createSession({
       } catch (error) {
         failure = error
       }
-      if (!parent && failure && batch.items.length === 0
-        && String(failure?.message ?? failure).includes('Download is starting')) {
+      const openingDownload = failure && String(failure?.message ?? failure).includes('Download is starting')
+      if (!parent && !closed && batch.pages.size > 0 && batch.items.length === 0
+        && (openingDownload || (!failure && batch.waitForDownload))) {
+        const openedAt = resolvedAt?.()
+        const remaining = openingDownload
+          ? Math.max(actionTimeout, ACTION_TIMEOUT)
+          : openedAt === undefined ? downloadGraceMs : Math.max(0, downloadGraceMs - (Date.now() - openedAt))
         await new Promise(resolve => {
           const finish = () => {
             clearTimeout(timer)
             batch.notify = undefined
             resolve()
           }
-          const timer = setTimeout(finish, Math.max(actionTimeout, ACTION_TIMEOUT))
+          const timer = setTimeout(finish, Math.max(0, remaining))
           batch.notify = finish
         })
       }
+      if (parent) {
+        if (failure) throw failure
+        return result
+      }
+      const messages = []
+      for (const item of batch.items) messages.push(await finishDownload(item, batch.gate))
+      activeDownloads = null
+      if (failure && batch.items.length > 0) {
+        const snapshot = await snapshotText().catch(() => '')
+        return snapshot ? `${snapshot}\n\n${messages.join('\n')}` : messages.join('\n')
+      }
+      if (failure) throw failure
+      if (typeof result === 'function') {
+        try {
+          result = await result()
+        } catch (error) {
+          if (messages.length === 0) throw error
+          result = String(error?.message ?? error)
+        }
+      }
+      return appendDownloadResults(result, messages)
     } finally {
       if (!parent) activeDownloads = null
     }
-    if (parent) {
-      if (failure) throw failure
-      return result
-    }
-    const messages = []
-    for (const item of batch.items) messages.push(await finishDownload(item, batch.gate))
-    if (failure && batch.items.length > 0) {
-      const snapshot = await snapshotText().catch(() => '')
-      return snapshot ? `${snapshot}\n\n${messages.join('\n')}` : messages.join('\n')
-    }
-    if (failure) throw failure
-    return appendDownloadResults(result, messages)
   }
 
   function pendingWriteError(previous) {
     return new Error(`An earlier "${previous.label}" action on ${previous.host} has an unknown result. Call browser_snapshot and check the page first. Do not repeat it unless the page shows it did not go through.`)
   }
 
-  async function unknownResult(action, error, target) {
-    unknownByOrigin.set(action.origin, {
+  async function unknownResult(action, error, target, resultPages = []) {
+    const entry = {
       origin: action.origin,
       host: action.host,
       kind: action.kind,
       label: action.label,
       at: Date.now(),
       observed: false,
+    }
+    unknownByOrigin.set(action.origin, entry)
+    const safeUrl = page => {
+      try { return page.url() } catch { return '' }
+    }
+    const safeOrigin = page => {
+      try { return new URL(safeUrl(page)).origin } catch { return 'null' }
+    }
+    const bindOutcome = page => ({
+      origin: action.origin,
+      at: safeOrigin(page),
+      adopt: safeUrl(page) === 'about:blank',
+      entry,
     })
-    unknownPageOrigins.set(target, action.origin)
+    unknownPageOrigins.set(target, bindOutcome(target))
+    for (const resultPage of resultPages) {
+      if (resultPage.isClosed()) continue
+      unknownPageOrigins.set(resultPage, bindOutcome(resultPage))
+    }
     const detail = String(error?.message ?? error ?? 'page did not respond').replace(/\s+/g, ' ').slice(0, 120)
     const text = `The "${action.label}" action on ${action.host} was sent, but its result is unknown (${detail || 'page did not respond'}). Do not repeat it. Call browser_snapshot and look for evidence that it went through (a confirmation, the new item, an order number) before doing anything else.`
     try {
@@ -586,16 +683,26 @@ export function createSession({
     }
   }
 
+  function frameOf(request) {
+    try {
+      return request.frame()
+    } catch {
+      return undefined
+    }
+  }
+
   async function waitForWriteRequests(requests) {
     if (requests.length === 0) return
     let timer
+    const expired = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('the browser request did not finish')), actionTimeout)
+    })
     try {
-      await Promise.race([
-        Promise.all(requests),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('the browser request did not finish')), actionTimeout)
-        }),
-      ])
+      for (let seen = 0; seen < requests.length;) {
+        const sent = requests.slice(seen)
+        seen = requests.length
+        await Promise.race([Promise.all(sent), expired])
+      }
     } finally {
       clearTimeout(timer)
     }
@@ -606,14 +713,25 @@ export function createSession({
     return captureAction(async () => {
       const requests = []
       const pendingRequests = new Map()
+      const leaving = new Set()
+      const insideLeaving = frame => {
+        for (let at = frame; at; at = at.parentFrame?.()) if (leaving.has(at)) return true
+        return false
+      }
       const onRequest = request => {
+        const frame = frameOf(request)
+        const navigation = typeof request.isNavigationRequest === 'function' ? request.isNavigationRequest() : false
+        if (!navigation && frame && insideLeaving(frame)) return
+        if (navigation && frame && frame.parentFrame?.() && insideLeaving(frame) && !leaving.has(frame)) return
+        if (navigation && frame) leaving.add(frame)
         let requestOrigin
         try {
           requestOrigin = new URL(request.url()).origin
         } catch {
           return
         }
-        if (requestOrigin !== action.origin || ['GET', 'HEAD'].includes(request.method().toUpperCase())) return
+        if (requestOrigin !== action.origin) return
+        if (!navigation && ['GET', 'HEAD'].includes(request.method().toUpperCase())) return
         let resolve
         let reject
         const pending = new Promise((res, rej) => {
@@ -632,23 +750,161 @@ export function createSession({
         pending.resolve()
         pendingRequests.delete(request)
       }
+      const downloadsByPage = new Map()
+      const downloadWaiters = []
+      const downloadListeners = new Map()
+      const watchDownload = page => {
+        if (downloadListeners.has(page)) return
+        const listener = download => {
+          const urls = downloadsByPage.get(page) ?? new Set()
+          urls.add(download.url())
+          downloadsByPage.set(page, urls)
+          for (let index = downloadWaiters.length - 1; index >= 0; index -= 1) {
+            const waiter = downloadWaiters[index]
+            if (waiter.page === page && waiter.url === download.url()) {
+              downloadWaiters.splice(index, 1)
+              waiter.finish()
+            }
+          }
+        }
+        downloadListeners.set(page, listener)
+        page.on('download', listener)
+      }
+      const downloadHandoff = (request, page) => {
+        if (!page) return Promise.resolve(false)
+        const url = request.url()
+        if (downloadsByPage.get(page)?.has(url)) return Promise.resolve(true)
+        return new Promise(resolve => {
+          const waiter = {
+            page,
+            url,
+            finish: (matched = true) => {
+              clearTimeout(waiter.timer)
+              resolve(matched)
+            },
+            timer: undefined,
+          }
+          waiter.timer = setTimeout(() => {
+            const index = downloadWaiters.indexOf(waiter)
+            if (index !== -1) downloadWaiters.splice(index, 1)
+            resolve(false)
+          }, 500)
+          downloadWaiters.push(waiter)
+        })
+      }
       const onRequestFailed = request => {
         const pending = pendingRequests.get(request)
         if (!pending) return
-        pending.reject(new Error(request.failure()?.errorText ?? 'the browser request failed'))
+        const errorText = request.failure()?.errorText
+        const isNav = typeof request.isNavigationRequest === 'function' && request.isNavigationRequest()
+        if (errorText === 'net::ERR_ABORTED' && isNav) {
+          const resetContent = typeof request.response === 'function'
+            ? request.response().then(response => response?.status() === 205).catch(() => false)
+            : Promise.resolve(false)
+          Promise.all([downloadHandoff(request, frameOf(request)?.page?.()), resetContent]).then(
+            ([handoff, reset]) => handoff || reset ? pending.resolve() : pending.reject(new Error(errorText)),
+            () => pending.reject(new Error(errorText)),
+          )
+        } else pending.reject(new Error(errorText ?? 'the browser request failed'))
         pendingRequests.delete(request)
       }
-      target.on('request', onRequest)
-      target.on('requestfinished', onRequestFinished)
-      target.on('requestfailed', onRequestFailed)
+      const watchedPages = new Set()
+      const watchPage = page => {
+        if (watchedPages.has(page)) return
+        watchedPages.add(page)
+        page.on('request', onRequest)
+        page.on('requestfinished', onRequestFinished)
+        page.on('requestfailed', onRequestFailed)
+        watchDownload(page)
+      }
+      const popups = []
+      const watchPopup = page => {
+        if (!popups.includes(page)) popups.push(page)
+        watchPage(page)
+      }
+      watchPage(target)
+      target.on('popup', watchPopup)
+      context.on('page', watchPopup)
+      const targetWatch = { openerId: undefined, pending: new Map(), destroyedUncommitted: false, destroyedError: false, available: false }
+      let browserCdp
+      try {
+        if (typeof context.newCDPSession === 'function') {
+          const opener = await context.newCDPSession(target)
+          try {
+            targetWatch.openerId = (await opener.send('Target.getTargetInfo')).targetInfo?.targetId
+          } finally {
+            await opener.detach().catch(() => {})
+          }
+          const cdpBrowser = context.browser?.()
+          if (targetWatch.openerId && cdpBrowser) {
+            browserCdp = await cdpBrowser.newBrowserCDPSession()
+            const preexisting = new Set()
+            try {
+              for (const info of (await browserCdp.send('Target.getTargets')).targetInfos ?? []) {
+                preexisting.add(info.targetId)
+              }
+            } catch { /* fallback to replay order */ }
+            await browserCdp.send('Target.setDiscoverTargets', { discover: true })
+            browserCdp.on('Target.targetCreated', ({ targetInfo }) => {
+              if (targetInfo.type === 'page' && targetInfo.openerId === targetWatch.openerId && !preexisting.has(targetInfo.targetId)) {
+                targetWatch.pending.set(targetInfo.targetId, targetInfo.url ?? '')
+              }
+            })
+            browserCdp.on('Target.targetInfoChanged', ({ targetInfo }) => {
+              if (targetWatch.pending.has(targetInfo.targetId)) targetWatch.pending.set(targetInfo.targetId, targetInfo.url ?? '')
+            })
+            browserCdp.on('Target.targetDestroyed', ({ targetId }) => {
+              if (targetWatch.pending.has(targetId)) {
+                const lastUrl = targetWatch.pending.get(targetId)
+                if (lastUrl?.startsWith('chrome-error://')) targetWatch.destroyedError = true
+                else if (!lastUrl || lastUrl === 'about:blank') targetWatch.destroyedUncommitted = true
+                targetWatch.pending.delete(targetId)
+              }
+            })
+            targetWatch.available = true
+          }
+        }
+      } catch {
+        // Without CDP the checks below still cover Playwright pages.
+      }
       try {
         await perform()
         if (target.isClosed() || crashedPages.has(target)) throw new Error('the browser page closed or crashed during the action')
         await waitForWriteRequests(requests)
         await settle()
+        const checkDestroyedPopups = async () => {
+          if (targetWatch.destroyedError) throw new Error('the browser page navigated to an error page')
+          if (targetWatch.destroyedUncommitted) {
+            const hasDownload = () => (activeDownloads?.items.length ?? 0) > 0 || downloadsByPage.size > 0
+            if (!hasDownload()) {
+              const graceEnd = Date.now() + Math.min(300, actionTimeout)
+              while (!hasDownload() && Date.now() < graceEnd) {
+                await new Promise(resolve => setTimeout(resolve, 25))
+              }
+            }
+            if (!hasDownload()) throw new Error('the page the action opened closed before finishing')
+          }
+        }
+        if (targetWatch.available) {
+          const deadline = Date.now() + actionTimeout
+          while ([...targetWatch.pending.values()].some(url => !url) && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 25))
+          }
+          if ([...targetWatch.pending.values()].some(url => !url)) throw new Error('the page the action opened did not finish loading')
+          if ([...targetWatch.pending.values()].some(url => url.startsWith('chrome-error://'))) throw new Error('the browser page navigated to an error page')
+          await checkDestroyedPopups()
+        }
+        await Promise.all(popups.filter(popup => !popup.isClosed()).map(popup => popup.waitForLoadState('domcontentloaded', { timeout: actionTimeout })))
         if (target.isClosed() || crashedPages.has(target)) throw new Error('the browser page closed or crashed during the action')
+        await waitForWriteRequests(requests)
+        await checkDestroyedPopups()
         if (target.url().startsWith('chrome-error://')) throw new Error('the browser page navigated to an error page')
-        return await snapshotText()
+        for (const popup of popups) {
+          if (crashedPages.has(popup)) throw new Error('the browser page closed or crashed during the action')
+          if (popup.isClosed()) continue
+          if (popup.url().startsWith('chrome-error://')) throw new Error('the browser page navigated to an error page')
+        }
+        return () => snapshotText().catch(error => unknownResult(action, error, target, popups))
       } catch (error) {
         if (error?.code === 'ADDRESS_REFUSED') throw error
         const refusal = refusedByPage.get(target)
@@ -656,31 +912,41 @@ export function createSession({
           refusedByPage.delete(target)
           throw refusal
         }
-        return unknownResult(action, error, target)
+        return unknownResult(action, error, target, popups)
       } finally {
-        target.off('request', onRequest)
-        target.off('requestfinished', onRequestFinished)
-        target.off('requestfailed', onRequestFailed)
+        target.off('popup', watchPopup)
+        context.off('page', watchPopup)
+        for (const page of watchedPages) {
+          page.off('request', onRequest)
+          page.off('requestfinished', onRequestFinished)
+          page.off('requestfailed', onRequestFailed)
+        }
+        for (const [page, listener] of downloadListeners) page.off('download', listener)
+        downloadListeners.clear()
+        for (const waiter of downloadWaiters.splice(0)) waiter.finish(false)
+        if (browserCdp) await browserCdp.detach().catch(() => {})
       }
-    })
+    }, { target, waitForDownload: true })
   }
 
-  async function finishAction(perform) {
+  async function finishAction(perform, target = activePage(), waitForDownload = true) {
+    let resolvedAt
     return captureAction(async () => {
       try {
         await perform()
       } catch (error) {
-        const target = activePage()
-        const refusal = target === null ? undefined : refusedByPage.get(target)
+        const currentTarget = activePage()
+        const refusal = currentTarget === null ? undefined : refusedByPage.get(currentTarget)
         if (refusal !== undefined) {
-          refusedByPage.delete(target)
+          refusedByPage.delete(currentTarget)
           throw refusal
         }
         throw error
       }
+      resolvedAt = Date.now()
       await settle()
-      return snapshotText()
-    })
+      return snapshotText
+    }, { target, waitForDownload, resolvedAt: () => resolvedAt })
   }
 
   async function shot() {
@@ -696,6 +962,7 @@ export function createSession({
   return {
     botId,
     userDataDir,
+    signal: lifetime.signal,
     addressReady,
     get hold() { return hold },
     get lastImage() { return lastImage },
@@ -708,7 +975,9 @@ export function createSession({
     async open(url) {
       ready()
       await clearPendingDelete()
+      ready()
       const target = activePage()
+      unknownPageOrigins.delete(target)
       const refusal = await mandatoryRefusal(addressPolicy, url, 'open') ?? await listRefusal(addressPolicy, url)
       if (refusal !== undefined) throw refusal
       return finishAction(async () => {
@@ -722,7 +991,7 @@ export function createSession({
           }
           throw error
         }
-      }, target)
+      }, target, false)
     },
     tabs,
     async selectTab(index) {
@@ -769,11 +1038,11 @@ export function createSession({
       }
       let action
       try {
-        action = await locator.evaluate(inspectWriteTarget, { url: target.url(), mode: 'click' })
+        action = await bounded(locator.evaluate(inspectWriteTarget, { url: target.url(), mode: 'click' }))
       } catch (error) {
         const unknown = unknownByOrigin.get(originOf(target))
         if (unknown && !unknown.observed) throw pendingWriteError(unknown)
-        if (await locator.count().catch(() => 0) === 0) throw missingRef(reference)
+        if (await bounded(locator.count()).catch(() => 0) === 0) throw missingRef(reference)
         throw error
       }
       if (action?.kind === 'payment') {
@@ -782,11 +1051,11 @@ export function createSession({
       }
       if (action?.kind === 'delete') {
         const pending = pendingDelete
-        const elementNonce = await locator.getAttribute('data-dsbot-delete-check')
+        const elementNonce = await bounded(locator.getAttribute('data-dsbot-delete-check'))
         if (!(confirm && pending?.url === target.url() && pending.label === action.label && elementNonce === pending.nonce)) {
           await clearPendingDelete()
           const nonce = randomUUID()
-          await locator.evaluate((el, value) => el.setAttribute('data-dsbot-delete-check', value), nonce)
+          await bounded(locator.evaluate((el, value) => el.setAttribute('data-dsbot-delete-check', value), nonce))
           pendingDelete = { url: target.url(), label: action.label, nonce }
           pendingDeleteLocator = locator
           return `This would delete "${action.label}" on ${action.host}. Nothing was deleted yet. Check in this snapshot that it is the right item, then call browser_click again on it with confirm: true.\n\n${await snapshotText()}`
@@ -794,15 +1063,15 @@ export function createSession({
         await clearPendingDelete()
       }
       if (action) return performWrite(action, target, () => locator.click({ timeout: actionTimeout }))
-      return finishAction(() => locator.click({ timeout: actionTimeout }))
+      return finishAction(() => locator.click({ timeout: actionTimeout }), target)
     },
     async type(ref, text, submit = false) {
       const { target, locator } = await refLocator(ref)
-      const paymentField = await locator.evaluate(el => {
+      const paymentField = await bounded(locator.evaluate(el => {
         const autocomplete = (el.getAttribute('autocomplete') ?? '').toLowerCase()
         const identity = ['name', 'id', 'aria-label', 'placeholder'].map(name => el.getAttribute(name) ?? '').join(' ')
         return autocomplete.startsWith('cc-') || /card.?number|cvv|cvc|security.?code|expir|卡号|安全码|有效期/i.test(identity)
-      })
+      }))
       if (paymentField) throw new Error('Payment details are entered by the user. Call browser_handoff with reason "payment". Nothing was typed.')
       return captureAction(async () => {
         await locator.fill(String(text), { timeout: actionTimeout })
@@ -813,15 +1082,15 @@ export function createSession({
           if (action) return performWrite(action, target, pressEnter)
           return finishAction(pressEnter, target)
         }
-        return finishAction(async () => {}, target)
-      })
+        return finishAction(async () => {}, target, false)
+      }, { target, waitForDownload: false })
     },
     async fill(ref, text) {
       return this.type(ref, text)
     },
     async select(ref, values) {
       const { target, locator } = await refLocator(ref)
-      return finishAction(() => locator.selectOption(values, { timeout: actionTimeout }), target)
+      return finishAction(() => locator.selectOption(values, { timeout: actionTimeout }), target, false)
     },
     async press(key) {
       ready()
@@ -834,7 +1103,7 @@ export function createSession({
         if (action?.kind === 'payment') throw paymentError(action)
         if (action) return performWrite(action, target, perform)
       }
-      return finishAction(perform, target)
+      return finishAction(perform, target, false)
     },
     async upload(ref, paths) {
       ready()

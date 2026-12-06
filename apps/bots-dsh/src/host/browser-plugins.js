@@ -3,7 +3,8 @@
 import { approvalPolicyOf } from './approval-policy.js'
 import { isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { lstat, readdir, rm } from 'node:fs/promises'
+import { lstat, rm } from 'node:fs/promises'
+import { direntKind, readDirWithFallback } from './dirent-kind.js'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { mountBrowserPlugin } from './browser/mount.js'
 import { openBotBrowser } from './browser/session.js'
@@ -127,8 +128,9 @@ export function install(rt) {
   // The app panel can open tabs without going through openBotBrowser.
   void (async () => {
     if (!(await lstat(profileRoot)).isDirectory()) return
-    for (const entry of await readdir(profileRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue
+    for (const rawEntry of await readDirWithFallback(profileRoot)) {
+      const entry = await direntKind(profileRoot, rawEntry)
+      if (!entry.isDirectory) continue
       const file = join(profileRoot, entry.name, 'cookies.json')
       const stat = await lstat(file).catch(() => undefined)
       if (stat?.isFile() || stat?.isSymbolicLink()) await rm(file, { force: true }).catch(() => {})

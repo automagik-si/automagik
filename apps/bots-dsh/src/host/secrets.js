@@ -22,6 +22,7 @@ import { envSecretOf } from './connectors/catalog.js'
 import { credentialParts } from './connectors/credential-fields.js'
 import { GITHUB_SECRET } from './connectors/index.js'
 import { isFeatureSecret } from './secret-ownership.js'
+import { ADMITTED_TTL_MS, createSecretRefs } from './secret-refs.js'
 import { installHumanSecretAdmission } from './human-secret-admission.js'
 import { installSecretShellCapture } from './secret-shell-capture.js'
 import { hashicorp, hashicorpItem, validHashicorpConnection, validHashicorpField } from './vault-hashicorp.js'
@@ -221,7 +222,6 @@ function privateMappingMetadata(rows, editedName, editedPurpose) {
 const privateReference = 'PRIVATE_REFERENCE'
 const vaultUnavailable = 'The vault did not answer; nothing was read. Ask again when it is available.'
 const vaultLocked = 'The vault is locked. Unlock it in Settings › Vault and ask again; nothing was read.'
-const groupCard = 'Secret cards only work in your own chat. Tell the group you will ask the user in your own chat, and call request_secret there.'
 const ownChatCard = 'Secret cards only work in your current own chat.'
 const hash = data => createHash('sha256').update(JSON.stringify(data), 'utf8').digest('hex')
 const commandDigestOf = (tool, workdir, command) => hash({ v: 1, tool, workdir, command })
@@ -863,6 +863,65 @@ export function install(rt) {
   let storeUnavailable = new Set()
   // One remembered value per storage source and name.
   const remembered = new Map()
+  // Ephemeral plaintext values from secret-refs and temp 0600 files stay masked.
+  const ephemeralSources = new Map()
+  // Ref-backed capability secrets admitted by one-time secret-ref:<32hex>.
+  const refSecrets = new Map()
+  // Vault-backed capability secrets admitted by secret-ref when Vault is attached.
+  const vaultAdmittedByCap = new Map()
+  // Group secret approvals keyed by `${roomId}\n${name}\n${botId}`.
+  const approvedGroupRequesters = new Set()
+  const clearApprovedGroupRequesters = ({ name, botId } = {}) => {
+    for (const key of [...approvedGroupRequesters]) {
+      const [, reqName, reqBotId] = key.split('\n')
+      if ((name === undefined || reqName === name) && (botId === undefined || reqBotId === botId)) {
+        approvedGroupRequesters.delete(key)
+      }
+    }
+  }
+  const ephemeralRedactionEntries = () => {
+    const entries = []
+    for (const [value, name] of ephemeralSources) {
+      entries.push({ name, value })
+      if (value.includes('\n') || value.includes('\r')) {
+        for (const line of value.split(/\r?\n/)) {
+          const trimmed = line.trim()
+          if (trimmed.length >= MIN_VALUE && !/^-----(?:BEGIN|END)\s+[A-Z0-9 ]+-----$/.test(trimmed)) {
+            entries.push({ name, value: trimmed })
+            if (line !== trimmed && line.length >= MIN_VALUE) entries.push({ name, value: line })
+          }
+        }
+      }
+    }
+    return entries
+  }
+  const rebuildRedactors = () => {
+    const unique = uniqueValues([...savedRedactionEntries, ...ephemeralRedactionEntries()])
+    redact = redactor(unique)
+    redactAnywhere = redactor(unique, { wholeWords: false })
+    outputRedaction = undefined
+  }
+  const trackEphemeralPlaintext = (value, name = 'SECRET') => {
+    if (typeof value !== 'string' || value.length < MIN_VALUE) return
+    ephemeralSources.set(value, String(name || 'SECRET'))
+    if (savedRedactionEntries.length > 0 || ephemeralSources.size > 0) rebuildRedactors()
+  }
+  const pruneEphemeralPlaintext = (value) => {
+    if (typeof value !== 'string' || !ephemeralSources.has(value)) return
+    if (secretRefs.hasActivePlaintext(value)) return
+    ephemeralSources.delete(value)
+    rebuildRedactors()
+  }
+  const secretRefs = createSecretRefs({
+    dir: home,
+    warn: (...args) => rt.warn(...args),
+    onPlaintext: (value, name) => trackEphemeralPlaintext(value, name),
+    onPlaintextRemoved: (value) => pruneEphemeralPlaintext(value),
+    onAdmittedRemoved: (name) => {
+      refSecrets.delete(name)
+      refreshEnv()
+    },
+  })
   const remember = (source, name, value) => remembered.set(source + '\0' + name, { source, name, value })
   let storeKeyUnread = false
   let legacyInventory
@@ -903,7 +962,8 @@ export function install(rt) {
       }
     }
     entries.push(...retiredEntries)
-    const mask = entries.length > 0 ? redactor(uniqueValues([...savedRedactionEntries, ...entries])) : savedRedactionEntries.length > 0 ? redact : undefined
+    const active = [...savedRedactionEntries, ...ephemeralRedactionEntries()]
+    const mask = entries.length > 0 ? redactor(uniqueValues([...active, ...entries])) : active.length > 0 ? redact : undefined
     if (retiredEntries.length === 0) outputRedaction = { connectorKey, redact: mask }
     return mask
   }
@@ -931,14 +991,15 @@ export function install(rt) {
     }
     // Remembered values cover keys that cannot be read now; each name keeps its own entry.
     if (sourcesPresent) for (const { name, value } of remembered.values()) entries.push({ name, value })
-    const unique = uniqueValues(entries)
+    savedRedactionEntries = entries
+    const unique = uniqueValues([...entries, ...ephemeralRedactionEntries()])
     redact = redactor(unique)
     redactAnywhere = redactor(unique, { wholeWords: false })
-    savedRedactionEntries = entries
     outputRedaction = undefined
     refreshEnv()
     learningScrub = rt.secretsChanged?.()
     void learningScrub?.catch(() => {})
+    rt.inboxChanged?.()
   }
 
   function notifyIfSecretsChanged() {
@@ -978,7 +1039,10 @@ export function install(rt) {
   }
   const storedReason = name => !sourcesPresent || copyUnavailable(name) || storeBlocked || storeUnavailable.has(name) || legacyConflict.has(name)
     ? `${name} is unavailable. Check Settings › Secrets.` : undefined
-  const secretHeldReason = name => sourceReason(name) ?? storedReason(name) ?? (held(secrets.get(name)) ? heldReason(name) : undefined)
+  const secretHeldReason = name => {
+    if (hasRefSecret(name)) return undefined
+    return sourceReason(name) ?? storedReason(name) ?? (held(secrets.get(name)) ? heldReason(name) : undefined)
+  }
   const refuseTypedWrite = (name) => {
     if (sourcesBroken || sources.has(name)) throw refusal(sourcesBroken ? brokenSources : mappedWrite(name))
     const doc = storeState?.doc
@@ -1202,7 +1266,7 @@ export function install(rt) {
     if (sourcesPresent && confirmed?.length > 0) {
       for (const { name, value } of confirmed) remember('store', name, value)
       savedRedactionEntries = [...savedRedactionEntries, ...confirmed]
-      const unique = uniqueValues(savedRedactionEntries)
+      const unique = uniqueValues([...savedRedactionEntries, ...ephemeralRedactionEntries()])
       redact = redactor(unique)
       redactAnywhere = redactor(unique, { wholeWords: false })
       outputRedaction = undefined
@@ -1566,10 +1630,202 @@ export function install(rt) {
     'You cannot see the value. Never print, echo, or log it, and never ask the user to paste it into the chat. Carry on with what you needed it for.',
   ].join(' ')
 
+  const groupSecretSession = (request) => {
+    if (!request || request.roomId === undefined) return undefined
+    const room = rt.roomOf?.(request.roomId)
+    if (!room) return undefined
+    const seat = rt.groupOwners?.get?.(request.sessionId)
+    if (seat?.roomId === room.id) return { id: request.sessionId, roomId: room.id, botId: seat.botId }
+    const fallbackSessionId = room.sessions?.[seat?.botId ?? request.botId]
+    if (fallbackSessionId && rt.groupOwners?.get?.(fallbackSessionId)?.roomId === room.id) {
+      return { id: fallbackSessionId, roomId: room.id, botId: rt.groupOwners.get(fallbackSessionId).botId }
+    }
+    return undefined
+  }
+  const actionableGroupSecretSession = (request) => groupSecretSession(request)
+  const tellPrivateOrGroup = async (botId, request, privateText, groupText = 'The user answered your private request. Continue with what you needed it for.') => {
+    if (request?.roomId !== undefined) {
+      const target = groupSecretSession(request)
+      if (target !== undefined) {
+        await rt.deliver({
+          toId: botId,
+          sessionId: target.id,
+          roomId: target.roomId,
+          role: 'secret',
+          text: groupText,
+        }).catch(error => rt.warn('ds-bot: secret note to %s failed: %s', botId, error))
+      }
+    }
+    await tell(botId, privateText)
+  }
+  const cleanRawValue = (raw) => {
+    if (typeof raw !== 'string') throw refusal('Type the key first')
+    if (raw.trim() === '') throw refusal('Type the key first')
+    if (raw.length < MIN_VALUE) throw refusal(`A key must have at least ${MIN_VALUE} characters`)
+    if (raw.length > MAX_VALUE) throw refusal(`A key can have at most ${MAX_VALUE} characters`)
+    return raw
+  }
+  const activeRefEntry = (name) => {
+    const entry = refSecrets.get(name)
+    if (entry === undefined) return undefined
+    if (typeof entry.expiresAt === 'number' && entry.expiresAt <= Date.now()) {
+      refSecrets.delete(name)
+      secretRefs.deleteAdmittedSecret(name)
+      return undefined
+    }
+    return entry
+  }
+  const hasRefSecret = name => activeRefEntry(name) !== undefined
+  const hasPublicRefSecret = name => activeRefEntry(name)?.scope === 'all'
+  const isRefSecret = (name, botId) => {
+    if (typeof botId !== 'string' || botId === '') return false
+    const entry = activeRefEntry(name)
+    if (entry === undefined) return false
+    return entry.scope === 'all' || (Array.isArray(entry.scope) && entry.scope.includes(botId))
+  }
+  const recordCapVaultSecret = (capName, name) => {
+    if (typeof capName !== 'string' || capName === '') return
+    let names = vaultAdmittedByCap.get(capName)
+    if (!names) vaultAdmittedByCap.set(capName, names = new Set())
+    names.add(name)
+    const persisted = (state.capabilitySecrets ??= {})
+    const list = Array.isArray(persisted[capName]) ? persisted[capName] : []
+    if (!list.includes(name)) persisted[capName] = [...list, name]
+  }
+  const pruneCapabilitySecrets = (names) => {
+    const removed = names instanceof Set ? names : new Set(names)
+    for (const [capName, set] of [...vaultAdmittedByCap.entries()]) {
+      for (const name of removed) set.delete(name)
+      if (set.size === 0) vaultAdmittedByCap.delete(capName)
+    }
+    if (state.capabilitySecrets && typeof state.capabilitySecrets === 'object') {
+      for (const [capName, list] of Object.entries(state.capabilitySecrets)) {
+        if (!Array.isArray(list)) { delete state.capabilitySecrets[capName]; continue }
+        const next = list.filter(name => !removed.has(name))
+        if (next.length > 0) state.capabilitySecrets[capName] = next
+        else delete state.capabilitySecrets[capName]
+      }
+    }
+  }
+  const admitCapabilitySecretRef = async (ref, { botId, ui, capName, sessionId } = {}) => {
+    const scopeOpts = { botId: ui ? undefined : botId }
+    const peeked = secretRefs.peekRef(ref, scopeOpts)
+    if (!peeked) throw refusal('That secret reference is missing, expired, or already used.')
+    await loadSecrets()
+    const baseCap = normalizeName(capName || 'CAP') || 'CAP'
+    // Use encrypted Vault storage whenever Vault is attached; use encrypted ref
+    // storage under secret-refs/admitted/ only when Vault is genuinely absent.
+    const vaultAttached = vaultAttachment !== undefined && sourcesPresent
+    if ((sourcesBroken && vaultAttachment !== undefined)
+      || (vaultAttached && (storeBlocked || !storeState?.valid || rt.readOnly() !== undefined || !rt.holdsLock()))) {
+      const message = 'Vault is attached, but the secret store is unavailable to save this key.'
+      rt.warn?.('ds-bot: could not store capability ref secret %s in Vault: %s', exactNameOr(peeked.name) ?? baseCap, message)
+      throw refusal(message)
+    }
+    const consumed = secretRefs.consumeRef(ref, scopeOpts)
+    if (!consumed) throw refusal('That secret reference is missing, expired, or already used.')
+    if ((vaultAttached || (sourcesBroken && vaultAttachment !== undefined)) && consumed.value.trim().length < MIN_VALUE) {
+      const message = `A key must have at least ${MIN_VALUE} non-space characters`
+      rt.warn?.('ds-bot: could not store capability ref secret %s in Vault: %s', exactNameOr(consumed.name) ?? baseCap, message)
+      throw refusal(message)
+    }
+    let candidateName = sourcesBroken ? undefined : exactNameOr(consumed.name)
+    const collides = name => !name || hasStored(name) || sources.has(name)
+      || hasRefSecret(name) || isFeatureSecret(state, { name })
+    while (collides(candidateName)) {
+      const suffix = randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()
+      candidateName = `CAP_${baseCap.slice(0, 51)}_${suffix}`
+    }
+    const scope = ui ? 'all' : botId ? [botId] : 'all'
+    const targetSessionId = sessionId ?? (botId ? rt.chatOf(botId) : undefined)
+    let storageKind = 'ref'
+    if (vaultAttached) {
+      try {
+        await mutate(async () => {
+          requireVault()
+          await loadSecrets()
+          const base = storeState
+          if (!base?.valid) throw secretsChanged()
+          const draft = await draftRows(base, { person: Boolean(ui) })
+          if (draft.rows.has(candidateName)) throw secretsChanged()
+          const now = Date.now()
+          draft.rows.set(candidateName, {
+            name: candidateName,
+            source: 'typed',
+            value: consumed.value,
+            purpose: consumed.purpose ?? (capName ? `Capability secret for ${capName}` : ''),
+            scope,
+            owner: 'person',
+            requestedBy: botId ?? null,
+            createdAt: now,
+            updatedAt: now,
+          })
+          await saveDraft(base, draft, { resolved: candidateName, person: Boolean(ui) })
+          storageKind = 'vault'
+          recordCapVaultSecret(capName, candidateName)
+        })
+      } catch (error) {
+        rt.warn?.('ds-bot: could not store capability ref secret %s in Vault: %s', candidateName, error?.message ?? error)
+        throw error
+      }
+    } else {
+      const now = Date.now()
+      const entry = {
+        name: candidateName,
+        value: consumed.value,
+        scope,
+        capName,
+        createdAt: now,
+        updatedAt: now,
+        expiresAt: now + ADMITTED_TTL_MS,
+      }
+      secretRefs.saveAdmittedSecret(entry)
+      refSecrets.set(candidateName, entry)
+      trackEphemeralPlaintext(consumed.value, candidateName)
+      refreshEnv()
+    }
+    if (targetSessionId) {
+      await humanSecretAdmission.recordFill(targetSessionId, candidateName, rt.teamGeneration()).catch(() => false)
+    }
+    return { name: candidateName, value: consumed.value, storage: storageKind, capName }
+  }
+  const rollbackAdmittedSecrets = async (records = []) => {
+    if (!Array.isArray(records) || records.length === 0) return
+    const vaultNames = new Set()
+    for (const rec of records) {
+      if (!rec?.name) continue
+      if (rec.storage === 'vault') {
+        vaultNames.add(rec.name)
+        if (rec.capName) {
+          vaultAdmittedByCap.get(rec.capName)?.delete(rec.name)
+          if (Array.isArray(state.capabilitySecrets?.[rec.capName])) {
+            const next = state.capabilitySecrets[rec.capName].filter(n => n !== rec.name)
+            if (next.length > 0) state.capabilitySecrets[rec.capName] = next
+            else delete state.capabilitySecrets[rec.capName]
+          }
+        }
+      } else {
+        refSecrets.delete(rec.name)
+        secretRefs.deleteAdmittedSecret(rec.name)
+      }
+    }
+    refreshEnv()
+    if (vaultNames.size > 0 && vaultAttachment !== undefined) {
+      await mutate(async () => {
+        await loadSecrets()
+        const base = storeState
+        if (base?.valid) await removeRows(base, vaultNames).catch(() => {})
+      }).catch(() => {})
+    }
+  }
+
   function settle(botId, request, status) {
     request.status = status
     request.settledAt = Date.now()
     if (status === 'saved' || status === 'allowed') request.scope = secrets.get(request.name)?.scope ?? 'all'
+    if (request.roomId !== undefined && (status === 'saved' || status === 'allowed')) {
+      approvedGroupRequesters.add(`${request.roomId}\n${request.name}\n${botId}`)
+    }
   }
 
   async function revokeVault(name, { requireSave = false } = {}) {
@@ -1690,8 +1946,28 @@ export function install(rt) {
       if (sourcesBroken) throw refusal(brokenSources)
       if (body.requestId !== undefined) {
         const { botId, request } = pendingRequest(body.requestId)
-        if (!person || request.kind !== 'fill' || request.source === 'vault'
-          || rt.chatOf(botId) !== request.sessionId) throw refusal('This request is gone')
+        const groupSession = groupSecretSession(request)
+        if (!person || request.source === 'vault'
+          || (rt.chatOf(botId) !== request.sessionId && groupSession === undefined)) throw refusal('This request is gone')
+        if (request.kind === 'fill' && request.delivery === 'ref') {
+          const value = cleanRawValue(body.value)
+          const issued = secretRefs.issueRef({ value, name: request.name, botId, purpose: request.purpose })
+          settle(botId, request, 'saved')
+          await rt.save()
+          rt.inboxChanged?.()
+          await tellPrivateOrGroup(botId, request, `The user provided a one-time secret reference for ${request.name}: ${issued.ref}. Pass this exact secret-ref:... token into save_capability once (it expires after 24 hours and is deleted after first use). Never log or ask for it again.`)
+          return { name: request.name, delivery: 'ref', ref: issued.ref, expiresAt: issued.expiresAt }
+        }
+        if (request.kind === 'fill' && request.delivery === 'file') {
+          const value = cleanRawValue(body.value)
+          const written = secretRefs.savePastedFile({ value, name: request.name, botId })
+          settle(botId, request, 'saved')
+          await rt.save()
+          rt.inboxChanged?.()
+          await tellPrivateOrGroup(botId, request, `The user saved ${request.name} to a private 0600 temporary file (24-hour TTL): ${written.path}. Read or reference that path directly; never print its contents into chat.`)
+          return { name: request.name, delivery: 'file', path: written.path, expiresAt: written.expiresAt }
+        }
+        if (request.kind !== 'fill') throw refusal('This request is gone')
         const generation = rt.teamGeneration()
         refuseTypedWrite(request.name)
         const value = cleanValue(body.value)
@@ -1700,15 +1976,18 @@ export function install(rt) {
         const checked = draft.check
         draft.check = () => {
           checked()
-          if (!stillListed(botId, request) || request.status !== 'pending'
-            || !rt.sameTeam(generation) || rt.chatOf(botId) !== request.sessionId) throw secretsChanged()
+          if (!stillListed(botId, request) || request.status !== 'pending' || !rt.sameTeam(generation)
+            || (rt.chatOf(botId) !== request.sessionId && groupSecretSession(request) === undefined)) throw secretsChanged()
         }
+        const scope = request.roomId !== undefined
+          ? (body.scope !== undefined ? cleanScope(body.scope) : [botId])
+          : 'all'
         draft.rows.set(request.name, {
           name: request.name,
           source: 'typed',
           value,
           purpose: request.purpose,
-          scope: 'all',
+          scope,
           owner: 'person',
           requestedBy: botId,
           createdAt: now,
@@ -1716,10 +1995,29 @@ export function install(rt) {
         })
         await saveDraft(base, draft, { resolved: request.name, person })
         settle(botId, request, 'saved')
-        const granted = await humanSecretAdmission.recordFill(request.sessionId, request.name, generation)
-        if (granted) notes.push([botId, savedNote(request.name, `The user saved ${request.name}, and you may use it now.`)])
+        const targetSessionId = groupSession?.id ?? rt.chatOf(botId)
+        const granted = targetSessionId ? await humanSecretAdmission.recordFill(targetSessionId, request.name, generation).catch(() => false) : false
+        if (request.roomId !== undefined) {
+          if (granted) {
+            await tellPrivateOrGroup(botId, request, savedNote(request.name, `The user saved ${request.name}, and you may use it now.`))
+          } else {
+            rt.warn?.('ds-bot: could not record seat grant for %s on %s', request.name, targetSessionId)
+            await tellPrivateOrGroup(
+              botId,
+              request,
+              `The user saved ${request.name}, though this session could not activate it automatically. ${askForName}`,
+              'The user answered your private request, though your session could not activate it automatically. Ask the person in the chat to name the key.',
+            )
+          }
+        } else if (granted) {
+          notes.push([botId, savedNote(request.name, `The user saved ${request.name}, and you may use it now.`)])
+        } else {
+          rt.warn?.('ds-bot: could not record chat grant for %s on %s', request.name, targetSessionId)
+          notes.push([botId, `The user saved ${request.name}, though this chat could not activate it automatically. ${askForName}`])
+        }
         reconcile(request.name, notes, request)
         await commit(notes)
+        rt.inboxChanged?.()
         return secretView(draft.rows.get(request.name))
       }
       const name = savedName(body.name)
@@ -1750,11 +2048,75 @@ export function install(rt) {
       await commit(notes)
       return secretView(draft.rows.get(name))
     },
+    async 'secret-allow'(body, base, person) {
+      if (!person) throw refusal('Open Settings or Inbox to approve this secret request')
+      const { botId, request } = pendingRequest(body.requestId)
+      const groupSession = groupSecretSession(request)
+      if (request.source === 'vault' || (rt.chatOf(botId) !== request.sessionId && groupSession === undefined)) {
+        throw refusal('This request is gone')
+      }
+      if (request.kind !== 'allow') throw refusal('This request cannot be allowed directly')
+      const candidate = secrets.get(request.name) ?? base?.doc?.items?.[request.name]
+      const mapped = sources.get(request.name)
+      if (candidate === undefined && mapped === undefined) throw refusal('No such key')
+      if (candidate !== undefined && Array.isArray(candidate.scope) && !candidate.scope.includes(botId)) {
+        const draft = await draftRows(base, { person })
+        const secret = draft.rows.get(request.name)
+        if (secret && Array.isArray(secret.scope) && !secret.scope.includes(botId)) {
+          secret.scope = [...secret.scope, botId]
+          secret.updatedAt = Date.now()
+          await saveDraft(base, draft, { person })
+        }
+      }
+      if (mapped !== undefined && Array.isArray(mapped.scope) && !mapped.scope.includes(botId)) {
+        if (sourcesBroken) throw refusal(brokenSources)
+        requireVault()
+        const next = new Map(sources)
+        next.set(request.name, { ...mapped, scope: [...mapped.scope, botId], updatedAt: Date.now() })
+        await persistSources(next)
+        sources = next
+        notifyIfSecretsChanged()
+      }
+      settle(botId, request, 'allowed')
+      const targetSessionId = groupSession?.id ?? rt.chatOf(botId)
+      const granted = targetSessionId ? await humanSecretAdmission.recordFill(targetSessionId, request.name, rt.teamGeneration()).catch(() => false) : false
+      if (!granted && request.roomId !== undefined) {
+        approvedGroupRequesters.delete(`${request.roomId}\n${request.name}\n${botId}`)
+      }
+      await rt.save()
+      rt.inboxChanged?.()
+      if (granted) {
+        await tellPrivateOrGroup(botId, request, savedNote(request.name, `The user allowed ${request.name} for you.`))
+      } else {
+        rt.warn?.('ds-bot: could not record allow grant for %s on %s', request.name, targetSessionId)
+        await tellPrivateOrGroup(
+          botId,
+          request,
+          `The user allowed ${request.name}, though this session could not activate it automatically. ${askForName}`,
+          'The user allowed your private request, though your session could not activate it automatically. Ask the person in the chat to name the key.',
+        )
+      }
+      return { name: request.name, botId, allowed: true, granted }
+    },
     async 'secret-cancel'(body) {
       const { botId, request } = pendingRequest(body.requestId)
       settle(botId, request, 'canceled')
       await rt.save()
-      await tell(botId, `The user canceled your request for ${request.name}. Do not ask for it again unless the user brings it up; carry on without it, or tell the user what you cannot do without it.`)
+      rt.inboxChanged?.()
+      if (request.roomId !== undefined) {
+        const target = groupSecretSession(request)
+        if (target !== undefined) {
+          await rt.deliver({
+            toId: botId,
+            sessionId: target.id,
+            roomId: target.roomId,
+            role: 'secret',
+            text: 'The user dismissed your private request. Carry on without it.',
+          }).catch(error => rt.warn('ds-bot: secret note to %s failed: %s', botId, error))
+        }
+      } else {
+        await tell(botId, `The user canceled your request for ${request.name}. Do not ask for it again unless the user brings it up; carry on without it, or tell the user what you cannot do without it.`)
+      }
       return true
     },
     async 'secret-update'(body, base, person) {
@@ -1780,6 +2142,7 @@ export function install(rt) {
       secret.updatedAt = Date.now()
       const notes = []
       await saveDraft(base, draft, { person })
+      clearApprovedGroupRequesters({ name: secret.name })
       reconcile(secret.name, notes)
       await commit(notes)
       return secretView(secret)
@@ -1845,6 +2208,7 @@ export function install(rt) {
       const next = new Map(sources).set(name, row)
       if (privateMappingMetadata(next, name, body.purpose)) throw refusal('Choose a valid vault reference.')
       await persistSources(next)
+      clearApprovedGroupRequesters({ name })
       sources = next
       notifyIfSecretsChanged()
       await revokeVault(name)
@@ -1857,6 +2221,7 @@ export function install(rt) {
       const next = new Map(sources)
       next.delete(name)
       await persistSources(next)
+      clearApprovedGroupRequesters({ name })
       sources.delete(name)
       notifyIfSecretsChanged()
       await revokeVault(name)
@@ -1885,10 +2250,36 @@ export function install(rt) {
   const storeMutations = new Set(['secret-set', 'secret-update', 'secret-delete'])
   function dispatchSecret(endpoint, body, person) {
     const dispatch = async () => {
-      const writes = storeMutations.has(endpoint) || endpoint === 'secret-source-set' || endpoint === 'secret-source-clear'
+      let refOrFileRequest = false
+      if (endpoint === 'secret-set' && body.requestId !== undefined) {
+        const req = findRequest(String(body.requestId))?.request
+        if (req?.status === 'pending' && req.kind === 'fill' && (req.delivery === 'ref' || req.delivery === 'file')) {
+          refOrFileRequest = true
+        }
+      }
+      const writes = !refOrFileRequest && endpoint !== 'secret-allow'
+        && (storeMutations.has(endpoint) || endpoint === 'secret-source-set' || endpoint === 'secret-source-clear')
       if (writes) requireVault()
       if (endpoint === 'secret-source-set' && body.confirm === true && !person) throw refusal('Open Settings in the desktop window to confirm this key.')
       refreshSecrets()
+      if (refOrFileRequest) return endpoints[endpoint](body, storeState, person)
+      if (endpoint === 'secret-allow') {
+        await loadSecrets()
+        refreshSecrets()
+        const found = findRequest(String(body.requestId ?? ''))
+        const req = found?.request
+        const stored = req ? (secrets.get(req.name) ?? storeState?.doc?.items?.[req.name]) : undefined
+        const mapped = req ? sources.get(req.name) : undefined
+        const needsStoredWiden = stored !== undefined && Array.isArray(stored.scope) && !stored.scope.includes(found?.botId)
+        const needsMappedWiden = mapped !== undefined && Array.isArray(mapped.scope) && !mapped.scope.includes(found?.botId)
+        if (needsStoredWiden || needsMappedWiden) {
+          const base = person ? reviewedStore(body) : storeState
+          if (!base?.valid) throw secretsChanged()
+          requireVault()
+          return endpoints[endpoint](body, base, person)
+        }
+        return endpoints[endpoint](body, storeState, person)
+      }
       const storedMutation = storeMutations.has(endpoint)
       if (!storedMutation) {
         await loadSecrets()
@@ -1973,6 +2364,7 @@ export function install(rt) {
     }
     try {
       await storage.restrict(base, pending, check)
+      for (const entry of entries) clearApprovedGroupRequesters({ name: entry.name })
       cancelStoredCards(names)
       for (const [key, restriction] of applied) {
         if (restriction.remove) {
@@ -2063,6 +2455,8 @@ export function install(rt) {
         if (legacyDeletes(base.journal).some(entry => names.has(entry.name))) throw secretsChanged()
       }
       cancelStoredCards(names)
+      for (const name of names) clearApprovedGroupRequesters({ name })
+      pruneCapabilitySecrets(names)
       for (const key of local) restrictedLocally.delete(key)
       refreshSecrets(true)
       await commit([])
@@ -3076,19 +3470,25 @@ export function install(rt) {
     return copies
   }
 
-  // Person-saved capabilities may resolve eligible keys while Vault is active.
+  // Person-saved capabilities may resolve eligible keys while Vault is active, or admitted one-time ref keys.
   function capabilitySecretAvailable(name) {
     refreshSecrets()
+    if (hasRefSecret(name)) return true
     const secret = secrets.get(name)
     return secret !== undefined && !unavailable(name) && !held(secret) && !isFeatureSecret(state, secret)
   }
 
   async function bindSessionSecrets(names, sessionId) {
     if (typeof sessionId !== 'string' || sessionId === '') throw refusal('Name the Session the secrets are for.')
-    const attachment = requireVault()
-    await loadSecrets()
-    requireVault(attachment)
-    for (const name of new Set(names)) {
+    const uniqueNames = [...new Set(names)]
+    const needsVault = uniqueNames.some(name => !hasRefSecret(name))
+    const attachment = needsVault ? requireVault() : undefined
+    if (needsVault) {
+      await loadSecrets()
+      requireVault(attachment)
+    }
+    for (const name of uniqueNames) {
+      if (hasRefSecret(name)) continue
       const unavailableReason = secretHeldReason(name)
       if (unavailableReason !== undefined) throw refusal(unavailableReason)
       if (!capabilitySecretAvailable(name)) throw refusal(`No secret named ${name}. Save it in Settings → Secrets first.`)
@@ -3100,6 +3500,21 @@ export function install(rt) {
   // A deleted Bot leaves every list it was on, and its cards go with it.
   const forgetBotSecrets = botId => mutate(async () => {
     await loadSecrets()
+    clearApprovedGroupRequesters({ botId })
+    secretRefs.removeBotFiles(botId)
+    for (const [name, entry] of [...refSecrets.entries()]) {
+      if (Array.isArray(entry.scope) && entry.scope.includes(botId)) {
+        const remaining = entry.scope.filter(id => id !== botId)
+        if (remaining.length === 0) {
+          refSecrets.delete(name)
+          secretRefs.deleteAdmittedSecret(name)
+        } else {
+          const updated = { ...entry, scope: remaining, updatedAt: Date.now() }
+          refSecrets.set(name, updated)
+          secretRefs.saveAdmittedSecret(updated)
+        }
+      }
+    }
     if (state.secretRequests !== undefined) delete state.secretRequests[botId]
     const base = storeState
     if (base?.doc) {
@@ -3256,11 +3671,12 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'request_secret',
-    description: 'Ask the person to save a new key in a secure card in your own chat. For a saved key, ask for its exact name in chat instead. Showing the card ends your turn.',
+    description: 'Ask the person to save a new key in a secure card in your own chat, or privately via their Inbox from a group chat. Showing the card ends your turn.',
     parameters: {
       name: { type: 'string', required: true, description: 'Key name in capitals, digits, and underscores, e.g. GITHUB_TOKEN' },
       purpose: { type: 'string', required: true, description: 'What you need it for. For GitHub, leave the permissions out: the card lists them' },
       github: { type: 'array', items: { type: 'string', enum: Object.keys(GITHUB_WORK) }, description: 'For a new GitHub token, describe only the work it needs' },
+      delivery: { type: 'string', enum: ['vault', 'ref', 'file'], description: 'Delivery mode: vault (default), ref (one-time secret-ref:<32hex> handle), or file (private 0600 temp file with 24h TTL for multi-line keys)' },
     },
     output,
     async execute(args, exec) {
@@ -3270,35 +3686,107 @@ export function install(rt) {
       if (bot === undefined) return 'Only Bots on the team can use request_secret.'
       const name = exactNameOr(args.name)
       if (name === undefined) return 'Name the key with capitals, digits, and underscores, starting with a letter (for example GITHUB_TOKEN).'
-      const attachment = vaultAttachment
-      if (attachment === undefined) return namedRefusal(name, await vaultState())
-      const initialReadOnly = rt.readOnly()
-      if (initialReadOnly !== undefined) {
-        refreshSecrets()
-        if (sourcesBroken || hasStored(name) || sources.has(name)) return askForName
-        return `No card can be shown now. ${initialReadOnly}`
+      const delivery = args.delivery === 'ref' || args.delivery === 'file' ? args.delivery : 'vault'
+      const inGroup = rt.groupOwners.has(id)
+      if (inGroup && (delivery !== 'vault' || args.value !== undefined)) {
+        return 'One-time secret references and temporary secret files can only be requested in your own private chat.'
       }
-      const current = callFence(exec, attachment)
-      await loadSecrets()
-      if (!current()) return namedRefusal(name, await vaultState())
-      if (sourcesBroken || hasStored(name) || sources.has(name)) return askForName
+      if (delivery === 'vault') {
+        const attachment = vaultAttachment
+        if (attachment === undefined) return namedRefusal(name, await vaultState())
+        const initialReadOnly = rt.readOnly()
+        if (initialReadOnly !== undefined) {
+          refreshSecrets()
+          if (!inGroup && (sourcesBroken || hasStored(name) || sources.has(name))) return askForName
+          return `No card can be shown now. ${initialReadOnly}`
+        }
+        const current = callFence(exec, attachment)
+        await loadSecrets()
+        if (!current()) return namedRefusal(name, await vaultState())
+      } else {
+        await loadSecrets()
+      }
+      const storedOrMapped = sourcesBroken || hasStored(name) || sources.has(name) || isFeatureSecret(state, { name })
+      if (!inGroup && storedOrMapped) return askForName
       const { work, unknown } = cleanGitHubWork(args.github)
       if (unknown.length > 0) return `Unknown GitHub work: ${unknown.join(', ')}. Pass github with ${Object.keys(GITHUB_WORK).join(', ')}.`
       if (work.length === 0 && isGitHubTokenName(name)) return `Say what you will do with ${name}: pass github with ${Object.keys(GITHUB_WORK).join(', ')} (edit_code and open_prs to push commits and open pull requests). The card then asks for only the permissions that work needs.`
-      if (rt.groupOwners.has(id)) return groupCard
+      if (inGroup) {
+        const seat = rt.groupOwners.get(id)
+        const room = rt.roomOf(seat?.roomId)
+        if (!room) return ownChatCard
+        const readOnly = rt.readOnly()
+        if (readOnly !== undefined) return `No card can be shown now. ${readOnly}`
+        const existing = secrets.get(name) ?? sources.get(name)
+        const alreadyAllowed = existing !== undefined && (existing.scope === 'all' || (Array.isArray(existing.scope) && existing.scope.includes(bot.id)))
+        const seatGrants = await humanSecretAdmission.grantsFor(id)
+        if (seatGrants.has(name) && (alreadyAllowed || (existing !== undefined && approvedGroupRequesters.has(`${room.id}\n${name}\n${bot.id}`)))) {
+          return 'You already have access to that key in your private environment.'
+        }
+        const list = requestsOf(bot.id)
+        for (const request of list) if (request.status === 'pending' && request.name === name) settle(bot.id, request, 'canceled')
+        list.push({
+          id: randomUUID(),
+          ...(exec.callId ? { callId: exec.callId } : {}),
+          sessionId: id,
+          roomId: room.id,
+          groupPrivate: true,
+          name,
+          purpose: purposeOf(args.purpose),
+          kind: storedOrMapped ? 'allow' : 'fill',
+          ...(work.length > 0 ? { github: work } : {}),
+          status: 'pending',
+          askedAt: Date.now(),
+        })
+        trimRequests(list)
+        await rt.save()
+        rt.inboxChanged?.()
+        exec.concludeTurn?.()
+        return 'Waiting for the user to answer a private request.'
+      }
       if (!rt.chatOwners.has(id)) return ownChatCard
       const readOnly = rt.readOnly()
       if (readOnly !== undefined) return `No card can be shown now. ${readOnly}`
       const list = requestsOf(bot.id)
       for (const request of list) if (request.status === 'pending' && request.name === name) settle(bot.id, request, 'canceled')
       list.push({ id: randomUUID(), ...(exec.callId ? { callId: exec.callId } : {}), sessionId: id, name,
-        purpose: purposeOf(args.purpose), kind: 'fill', ...(work.length > 0 ? { github: work } : {}), status: 'pending', askedAt: Date.now() })
+        purpose: purposeOf(args.purpose), kind: 'fill', ...(delivery !== 'vault' ? { delivery } : {}), ...(work.length > 0 ? { github: work } : {}), status: 'pending', askedAt: Date.now() })
       trimRequests(list)
       await rt.save()
+      rt.inboxChanged?.()
       exec.concludeTurn?.()
+      if (delivery === 'ref') return `The card asking the user for a one-time secret reference (${name}) is on screen. Wait for the user to submit it.`
+      if (delivery === 'file') return `The card asking the user for a private 0600 file (${name}) is on screen. Wait for the user to submit it.`
       return `The card asking the user for ${name} is on screen.${githubAsk(work)} A note arrives when the user saves or cancels; you will not see the value.`
     },
   }))
+
+  const resolveCallerBotId = async (exec) => {
+    const sid = sessionIdOf(exec)
+    if (typeof sid !== 'string' || sid === '') return undefined
+    const direct = rt.selfOf(sid)
+    if (direct !== undefined) return direct
+    const root = await humanSecretAdmission.rootOf(sid)
+    if (root !== undefined) {
+      return root.id?.[0] === 'chat' ? root.id[1] : root.seat?.[0]
+    }
+    let parent = exec.agent?.session?.header?.parentSession
+    const seen = new Set([sid])
+    while (typeof parent === 'string' && parent !== '' && !seen.has(parent)) {
+      seen.add(parent)
+      const owner = rt.selfOf(parent)
+      if (owner !== undefined) return owner
+      const task = rt.own?.(rt.state?.tasks ?? {}, parent)
+      if (task?.secretOpeningSession) {
+        parent = task.secretOpeningSession
+        continue
+      }
+      const live = ctx.get?.('agents')?.get?.(parent)?.session ?? ctx.sessions?.get?.(parent)
+      const agent = live ? { session: live } : await rt.resolveAgent?.(parent).catch(() => undefined)
+      parent = agent?.session?.header?.parentSession
+    }
+    return undefined
+  }
 
   async function prepareNamedShell(exec, next) {
     if (!shellTool(exec.name) || typeof exec.arguments?.command !== 'string') return next()
@@ -3315,28 +3803,41 @@ export function install(rt) {
       nested.open = false
     }
     if (names.size === 0) return next()
+    const botId = await resolveCallerBotId(exec)
+    if (botId === undefined || rt.botOf(botId) === undefined) return next()
     const attachment = isNested ? nested.attachment : vaultAttachment
     const fence = callFence(exec, attachment)
     const grants = await humanSecretAdmission.grantsFor(sessionIdOf(exec))
     if (isNested && (!nested.grants.has(nested.name) || !grants.has(nested.name))) return toolFailure(askForName)
-    for (const name of names) if (!grants.has(name)) names.delete(name)
+    for (const name of names) {
+      if (!grants.has(name) || (hasRefSecret(name) && !isRefSecret(name, botId))) names.delete(name)
+    }
     if (names.size === 0) return next()
-    if (attachment === undefined || !fence()) return toolFailure(namedRefusal(names.values().next().value, await vaultState()))
+    const needsVault = [...names].some(name => !isRefSecret(name, botId))
+    if (needsVault && (attachment === undefined || !fence())) return toolFailure(namedRefusal(names.values().next().value, await vaultState()))
+    if (!needsVault && (exec.signal?.aborted || stopped || !agentCurrent(exec) || !rt.sameTeam(rt.teamGeneration()) || !rt.teamCurrent())) {
+      return toolFailure(vaultUnavailable)
+    }
     if (!captureReady()) return toolFailure(vaultUnavailable)
-    await loadSecrets()
+    if (needsVault) await loadSecrets()
     const values = new Map()
     const entries = []
     const bindings = []
-    const current = () => fence() && captureReady() && shellAdmitted()
+    const current = () => (needsVault ? fence() : (!exec.signal?.aborted && !stopped && agentCurrent(exec) && rt.teamCurrent()))
+      && captureReady() && shellAdmitted()
       && (!isNested || nested.grants.has(nested.name))
-      && [...names].every(name => grants.has(name)) && bindings.every(check => check())
+      && [...names].every(name => grants.has(name) && (!hasRefSecret(name) || isRefSecret(name, botId))) && bindings.every(check => check())
     const deliver = value => entries.length > 0 ? redactDeep(value, redactor(entries, { wholeWords: false })) : value
     try {
       for (const name of names) {
         if (!current()) return toolFailure(namedRefusal(name, 'off'))
         const stored = personalRow(name)
         let value
-        if (stored !== undefined) {
+        if (isRefSecret(name, botId)) {
+          const refEntry = activeRefEntry(name)
+          value = refEntry.value
+          bindings.push(() => isRefSecret(name, botId) && activeRefEntry(name)?.value === value)
+        } else if (stored !== undefined) {
           value = stored.value
           bindings.push(() => { refreshSecrets(); return personalRow(name)?.value === value })
         } else {
@@ -3447,7 +3948,11 @@ export function install(rt) {
     let unregister = null
     let declared = ''
     refreshEnv = () => {
-      const names = [...new Set([...[...secrets.keys()].filter(name => !held(secrets.get(name))), ...sources.keys()])].sort()
+      const names = [...new Set([
+        ...[...secrets.keys()].filter(name => !held(secrets.get(name))),
+        ...sources.keys(),
+        ...[...refSecrets.keys()].filter(name => hasRefSecret(name)),
+      ])].sort()
       const key = names.join('\n')
       if (key === declared) return
       unregister?.()
@@ -3479,11 +3984,52 @@ export function install(rt) {
     attachShellEnv({ shellEnv: ctx.get('shellEnv'), effect: (execute, label) => ctx.effect(execute, label) })
   }
 
+  const forgetCapabilitySecrets = (capName, { keep } = {}) => {
+    if (typeof capName !== 'string' || capName === '') return
+    const keepSet = keep instanceof Set ? keep : new Set(Array.isArray(keep) ? keep : [])
+    let refChanged = false
+    for (const [name, entry] of [...refSecrets.entries()]) {
+      if (entry.capName === capName && !keepSet.has(name)) {
+        refSecrets.delete(name)
+        secretRefs.deleteAdmittedSecret(name)
+        refChanged = true
+      }
+    }
+    if (refChanged) refreshEnv()
+    const memNames = vaultAdmittedByCap.get(capName)
+    const persistedNames = Array.isArray(state.capabilitySecrets?.[capName]) ? state.capabilitySecrets[capName] : []
+    const allVaultNames = new Set([...(memNames ?? []), ...persistedNames])
+    const toRemove = new Set([...allVaultNames].filter(name => !keepSet.has(name)))
+    const remaining = [...allVaultNames].filter(name => keepSet.has(name))
+    if (remaining.length > 0) {
+      vaultAdmittedByCap.set(capName, new Set(remaining))
+      state.capabilitySecrets ??= {}
+      state.capabilitySecrets[capName] = remaining
+    } else {
+      vaultAdmittedByCap.delete(capName)
+      if (state.capabilitySecrets) delete state.capabilitySecrets[capName]
+    }
+    if (toRemove.size > 0 && vaultAttachment !== undefined) {
+      void mutate(async () => {
+        await loadSecrets()
+        const base = storeState
+        if (base?.valid) await removeRows(base, toRemove).catch(() => {})
+      }).catch(() => {})
+    }
+  }
+
   ctx.effect(() => {
+    secretRefs.restoreSecretFiles()
+    for (const entry of secretRefs.restoreAdmittedSecrets()) {
+      refSecrets.set(entry.name, entry)
+    }
+    refreshEnv()
+    secretRefs.startSweeper()
     void loadSecrets()
     queueMicrotask(queueStoreMaintenance)
     return () => {
       stopped = true
+      secretRefs.dispose()
       retireVault(vaultAttachment)
       storage.clear()
       lastUses.clear()
@@ -3501,8 +4047,29 @@ export function install(rt) {
     requireVault,
     secretStored: name => { refreshSecrets(); return hasStored(name) && !held(secrets.get(name)) },
     secretValue: name => { refreshSecrets(); return unavailable(name) || held(secrets.get(name)) ? undefined : secrets.get(name)?.value },
+    refSecretValue: (name, { botId, ui } = {}) => {
+      const entry = activeRefEntry(name)
+      if (entry === undefined) return undefined
+      if (ui) return entry.scope === 'all' ? entry.value : undefined
+      return typeof botId === 'string' && botId !== '' && (entry.scope === 'all' || (Array.isArray(entry.scope) && entry.scope.includes(botId)))
+        ? entry.value
+        : undefined
+    },
+    secretRefs,
+    peekSecretRef: (ref, opts) => secretRefs.peekRef(ref, opts),
+    consumeSecretRef: (ref, opts) => secretRefs.consumeRef(ref, opts),
+    consumeSecretRefs: (text, opts) => secretRefs.consumeRefs(text, opts),
+    admitCapabilitySecretRef,
+    rollbackAdmittedSecrets,
+    isRefSecret,
+    hasRefSecret,
+    hasPublicRefSecret,
+    forgetCapabilitySecrets,
+    groupSecretSession,
+    actionableGroupSecretSession,
     humanSecretAdmission,
     canUseSecret: async (name, botId, sessionId) => rt.botOf(botId) !== undefined
+      && (!hasRefSecret(name) || isRefSecret(name, botId))
       && (await humanSecretAdmission.grantsFor(sessionId)).has(name) && capabilitySecretAvailable(name),
     capabilitySecretAvailable,
     bindSessionSecrets,

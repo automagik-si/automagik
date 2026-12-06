@@ -19,6 +19,10 @@
 - [Alexandria open.json](https://automagik.si/alexandria/open.json): Machine-readable Open Intelligence transparency feed for Fair Economics, open-weight provenance, and Charter commitments.
 - [Mykes](https://automagik.si/mykes/): coming soon.
 
+## Privacy
+
+- [Privacy & AI](https://automagik.si/privacy/): cookies, private chats, AI transparency (EU AI Act Art. 50), and GDPR/LGPD rights.
+
 ## Crawling
 
 All crawlers are allowed, including AI training crawlers, and every page may be indexed.

@@ -45,6 +45,7 @@ import * as nativeTools from './src/host/native-tools.js'
 import * as ownTools from './src/host/own-tools.js'
 import * as installed from './src/host/installed.js'
 import * as folders from './src/host/folders.js'
+import * as extraFolders from './src/host/extra-folders.js'
 import * as privateBots from './src/host/private-bots.js'
 import * as agents from './src/host/agents.js'
 import * as toolDeny from './src/host/tool-deny.js'
@@ -61,11 +62,14 @@ import * as groups from './src/host/groups.js'
 import * as ledger from './src/host/books.js'
 import * as goals from './src/host/goals.js'
 import * as approvals from './src/host/approvals.js'
+import * as inbox from './src/host/inbox.js'
 import * as stops from './src/host/stops.js'
 import * as whoRefused from './src/host/who-refused.js'
 import * as subagentAsks from './src/host/subagent-asks.js'
 import * as resume from './src/host/resume.js'
 import * as wakeLog from './src/host/wake-log.js'
+import * as botShot from './src/host/bot-shot.js'
+import * as memorySeam from './src/host/memory-seam.js'
 import * as memory from './src/host/memory.js'
 import * as parts from './src/host/parts.js'
 import * as callerAccess from './src/host/caller-access.js'
@@ -140,7 +144,7 @@ const instanceId = () => process.env.AUTOMAGIK_INSTANCE_ID
 const MODULES = [
   diagnostics, extend, sessionLifecycle, { install: installOrchestrator }, store, ledger, addressPolicy, models, acpAdoption, subscriptionMove, providers, permissions, auto, ladder, autoJudge, permissionDiagnostics,
   turns, steer, handoffs, requests, delivery, sessionPool, roster, nativeTools, ownTools, installed, folders, agents, toolDeny, reviewMark, reviewGuard, botSessions, botRunner, readScope, privateBots, prompt, timeContext,
-  tools, chatIndex, groups, goals, approvals, stops, whoRefused, subagentAsks, resume, wakeLog, memory,
+  tools, chatIndex, groups, goals, approvals, extraFolders, inbox, stops, whoRefused, subagentAsks, resume, wakeLog, botShot, memorySeam, memory,
   parts, callerAccess, callerView, callerFeed, callerRoutes, fallback, modelState,
   { install: rt => modelAccessHooks.install(rt, { machine: machineOf(rt), instanceId }) },
   { install: rt => cliLogin.install(rt, {

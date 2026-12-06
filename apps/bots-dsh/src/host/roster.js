@@ -138,32 +138,71 @@ export function install(rt) {
     return workspace.id
   }
 
+  async function ptcPresetIds(rows) {
+    const presets = ctx.get?.('agentPresets')
+    if (typeof presets?.compositionInventory === 'function') {
+      try {
+        const inventory = await presets.compositionInventory()
+        return new Set((Array.isArray(inventory) ? inventory : [])
+          .filter(entry => (entry?.rows ?? []).some(row => row?.enabled !== false
+            && (row?.moduleName === '@deepseek-ai/dsh-tool-executor-ptc' || row?.entryId === 'tool-executor-ptc')))
+          .map(entry => entry.id))
+      } catch {
+        // The id-shape fallback below still keeps the deterministic order.
+      }
+    }
+    return new Set(rows.map(row => row.id).filter(id => /(?:^|[-_])ptc(?:[-_]|$)/i.test(id)))
+  }
+
+  async function listUsablePresets() {
+    const presets = ctx.get?.('agentPresets')
+    if (presets === undefined) return []
+    try {
+      const listed = await presets.list?.()
+      return (Array.isArray(listed) ? listed : []).filter(preset => preset?.broken === undefined)
+    } catch (error) {
+      rt.warn('ds-bot: the agent presets could not be listed; the Session keeps DSH\'s default: %s', error?.message ?? error)
+      return []
+    }
+  }
+
+  async function checkedPreset(id) {
+    const served = await listUsablePresets()
+    if (!served.some(preset => preset.id === id)) throw refusal(`The preset ${id} is not available in this DSH`)
+    return id
+  }
+
   // Under the PTC preset (DSH Desktop's default) a model may call only run_code, which
   // turns down the group_relay call that a group chat's Session is given. A Session
   // keeps the preset it is made with, so a group Session stays on the standard preset,
-  // where group_relay is directly callable. A Bot's own chat asks for no preset at all
-  // and so inherits DSH's default, as a DSH bot made from the UI does.
+  // where group_relay is directly callable — or falls back to any usable non-PTC preset
+  // when standard is unavailable (#2961). A Bot's own chat uses `state.prefs.defaultBotPreset`
+  // when configured (#3057), otherwise inherits DSH's default.
   async function botPreset(profile, { group = false } = {}) {
     // Both ask for no preset whatever the service answers, so a missing or failing
     // preset service still makes their Session (fix-first #1438).
     if (profile === null) return {} // Adopted default DSH preset, not the team's standard.
-    if (profile === undefined && !group) return {}
+    const teamDefault = !group && profile === undefined && typeof state.prefs?.defaultBotPreset === 'string' && state.prefs.defaultBotPreset !== ''
+      ? state.prefs.defaultBotPreset
+      : undefined
+    if (profile === undefined && !group && teamDefault === undefined) return {}
     const presets = ctx.get?.('agentPresets')
     if (presets === undefined) return {}
-    // A list that cannot be read leaves the Session on DSH's default instead of failing
-    // it: a group loses the standard pin, never its Session.
-    let served = []
-    try {
-      const listed = await presets.list?.()
-      served = (Array.isArray(listed) ? listed : []).filter(preset => preset?.broken === undefined)
-    } catch (error) {
-      rt.warn('ds-bot: the agent presets could not be listed; the Session keeps DSH\'s default: %s', error?.message ?? error)
-    }
+    const served = await listUsablePresets()
     if (profile !== undefined) {
       if (!served.some(preset => preset.id === profile)) throw refusal(`The preset ${profile} is not available in this DSH`)
       return { agentPreset: profile }
     }
-    return served.some(preset => preset.id === 'standard') ? { agentPreset: 'standard' } : {}
+    if (teamDefault !== undefined) {
+      if (served.some(preset => preset.id === teamDefault)) return { agentPreset: teamDefault }
+      rt.warn('ds-bot: the default agent preset for new Bots "%s" cannot be used; keeping DSH\'s default', teamDefault)
+      return {}
+    }
+    if (served.some(preset => preset.id === 'standard')) return { agentPreset: 'standard' }
+    if (served.length === 0) return {}
+    const ptc = await ptcPresetIds(served)
+    const nonPtc = served.find(preset => !ptc.has(preset.id))
+    return nonPtc ? { agentPreset: nonPtc.id } : {}
   }
 
   // A write refusal is a note, not a reason to move a Session. Check read/enter access
@@ -488,7 +527,7 @@ export function install(rt) {
   }
 
   async function buildBot(cleanName, options, readScopeSource, preparedModel) {
-    const { color, brief = '', createdBy, main = false, avatar, model, effort, workDir, copyOf, existingSessionId, inheritAuto, private: privateInput, shell: shellInput, denyTools: denyToolsInput, section, sectionId, reviewerId, reviewGuard, reviewerMade, waitingRole, solverCopy, solverAuto } = options
+    const { color, brief = '', createdBy, main = false, avatar, model, effort, workDir, extraDirs, copyOf, existingSessionId, inheritAuto, private: privateInput, shell: shellInput, denyTools: denyToolsInput, section, sectionId, reviewerId, reviewGuard, reviewerMade, waitingRole, solverCopy, solverAuto } = options
     if (existingSessionId !== undefined && (createdBy !== undefined || reviewerId !== undefined || reviewGuard !== undefined)) {
       throw refusal('An adopted Session takes no creator or reviewer.')
     }
@@ -531,14 +570,19 @@ export function install(rt) {
       : effort === null || effort === '' ? undefined
       : (await rt.resolveEffort(modelRef, effort)) ?? await rt.defaultEffort(modelRef)
     const dir = workDir === undefined || workDir === null ? undefined : await rt.cleanWorkDir(workDir)
+    const extras = extraDirs === undefined ? [] : (await rt.cleanExtraDirs?.(extraDirs) ?? [])
     const clash = dir === undefined ? undefined : await rt.privateClash(dir)
     if (clash) throw refusal(`${dir} is in or around the folder of ${clash.name}, a private Bot, so ${cleanName} cannot work there`)
+    for (const extra of extras) {
+      const extraClash = await rt.privateClash(extra)
+      if (extraClash) throw refusal(`${extra} is in or around the folder of ${extraClash.name}, a private Bot, so ${cleanName} cannot work there`)
+    }
     // A Bot created private is a new private-folder Bot: it needs a folder of its own and
     // cannot be the Main Bot, and the same overlap checks an update runs apply here before a
     // Session exists. It starts without a shell unless the caller explicitly gives it one.
     if (isPrivate) {
       if (main) throw refusal(`${cleanName} cannot be a Main Bot and private`)
-      await rt.checkPrivacyChange({ id: 'new-bot', name: cleanName, private: false, workDir: dir }, { flag: true, moving: true, workDir: dir })
+      await rt.checkPrivacyChange({ id: 'new-bot', name: cleanName, private: false, workDir: dir, extraDirs: extras }, { flag: true, moving: true, workDir: dir, extraDirs: extras })
     }
     if (!main && (section !== undefined || sectionId !== undefined)) resolveSectionInput({ section, sectionId }, { allowCreate: false })
     // A Bot made by another Bot takes its creator's level, before its Session is made; else
@@ -595,7 +639,7 @@ export function install(rt) {
           createLook(options)
           checkSolverAgent()
         }
-        id = await createSession(cleanName, { dir, readScopeSource, guard, allocation })
+        id = await createSession(cleanName, { dir, profile: options.agentPreset ?? options.preset, readScopeSource, guard, allocation })
         // Check the new Session's own tool surface before publishing its Bot.
         if (denyTools) await rt.assertDenyTools(id, denyTools)
       }
@@ -619,6 +663,7 @@ export function install(rt) {
         ...(modelRef ? { model: modelRef } : {}),
         ...(effortId ? { effort: effortId } : {}),
         ...(dir ? { workDir: dir } : {}),
+        ...(extras.length > 0 ? { extraDirs: extras } : {}),
         ...(permission ? { permission } : {}),
         // The host runs an adopted Session, so the Bot never moves to a fresh part (parts.js).
         ...(existingSessionId !== undefined ? { sessionPinned: true } : {}),
@@ -860,6 +905,7 @@ export function install(rt) {
     const served = (await rt.catalog()).some(entry => entry.ref === bot.model)
     // A folder that went away since leaves the copy in the team workspace.
     const workDir = bot.workDir !== undefined && await rt.isFolder(bot.workDir) ? bot.workDir : undefined
+    const extraDirs = (await Promise.all((bot.extraDirs ?? []).map(async dir => (await rt.isFolder(dir) ? dir : undefined)))).filter(Boolean)
     // No await from here to createBot's check, so two copies at once get different names.
     const pin = packageAttachment(bot, SOLVER_ROLE_ID)
     const solverPin = pin?.id === SOLVER_ROLE_ID
@@ -882,6 +928,7 @@ export function install(rt) {
       // explicit Default pick); else the create would inherit the profile level.
       effort: served ? (bot.effort ?? null) : undefined,
       workDir,
+      extraDirs,
       sectionId: bot.sectionId,
       copyOf: bot.id,
       // A copy of a Solver keeps its reviewer (buildBot checks it again), so its review mark
@@ -1113,7 +1160,7 @@ export function install(rt) {
     }
     const policyFields = Object.keys(contextPatch(patch))
     const fields = ['model', 'effort', 'permission', 'denyTools', 'shell', 'browserGrants',
-      'workDir', ...policyFields]
+      'workDir', 'extraDirs', ...policyFields]
     const run = () => updateBotHeld(id, patch, actorId, fromSessionId, options)
     if (!fields.some(key => patch[key] !== undefined)) return run()
     return withGrantHold(rt, { botId: id }, () => {
@@ -1198,12 +1245,13 @@ export function install(rt) {
     const instructions = patch.instructions === undefined ? undefined : String(patch.instructions).trim()
     const moving = patch.workDir !== undefined
     const workDir = moving ? await rt.cleanWorkDir(patch.workDir ?? '') : undefined
+    const extraDirs = patch.extraDirs === undefined ? undefined : (await rt.cleanExtraDirs?.(patch.extraDirs ?? []) ?? [])
     // An adopted Session works in the folder its host gave it (parts.js `pinned`).
     if (moving && workDir !== bot.workDir && bot.sessionPinned === true) {
       throw refusal(`${bot.name} works in the folder its host gave its conversation, so its folder cannot change here`)
     }
     const flag = patch.private === undefined ? undefined : patch.private === true
-    await rt.checkPrivacyChange(bot, { flag, moving, workDir })
+    await rt.checkPrivacyChange(bot, { flag, moving, workDir, extraDirs })
     const held = bot.shellHeld !== undefined
     const entry = actorId === undefined ? 'update-bot' : 'update_bot'
     if (held && patch.shell !== true && (patch.model !== undefined || patch.effort !== undefined)) {
@@ -1486,7 +1534,12 @@ export function install(rt) {
       if (workDir === undefined) delete bot.workDir
       else bot.workDir = workDir
     }
-    if (moving) rt.dropGrantsForBot?.(bot.id)
+    const extrasChanged = extraDirs !== undefined && extraDirs.join('\n') !== (bot.extraDirs ?? []).join('\n')
+    if (extraDirs !== undefined) {
+      if (extraDirs.length === 0) delete bot.extraDirs
+      else bot.extraDirs = extraDirs
+    }
+    if (moving || extrasChanged) rt.dropGrantsForBot?.(bot.id)
     for (const [key, value] of Object.entries(policyPatch)) {
       if (value === null) delete bot[key]
       else bot[key] = value
@@ -1927,6 +1980,7 @@ export function install(rt) {
     if (patch.mode !== undefined && !ROOM_MODES.includes(patch.mode)) throw refusal(`Reply mode must be one of ${ROOM_MODES.join(', ')}`)
     const notice = patch.notice === undefined ? undefined : cleanNotice(patch.notice)
     if (patch.workDir !== undefined && byAdmin) throw refusal(`Only the user or a Main Bot can set the folder of "${room.name}"`)
+    if (patch.extraDirs !== undefined && byAdmin) throw refusal(`Only the user or a Main Bot can set the extra folders of "${room.name}"`)
     if ((patch.section !== undefined || patch.sectionId !== undefined) && byAdmin) {
       throw refusal(`Only the user or a Main Bot can move "${room.name}" between sidebar sections`)
     }
@@ -1944,15 +1998,18 @@ export function install(rt) {
 
   // `actorId` is the Bot asking, or undefined for the user. Returns what changed, in words.
   async function updateRoom(id, patch, actorId) {
-    const leave = patch.workDir !== undefined ? rt.enterOwnership?.() ?? (() => {}) : () => {}
+    const leave = patch.workDir !== undefined || patch.extraDirs !== undefined ? rt.enterOwnership?.() ?? (() => {}) : () => {}
     try {
       const asked = rt.roomOf(id)
       if (asked === undefined) throw refusal('Unknown group chat')
       planRoomChange(asked, patch, actorId)
       const moving = patch.workDir !== undefined
       const workDir = moving ? await rt.cleanWorkDir(patch.workDir ?? '') : undefined
-      const clash = workDir === undefined ? undefined : await rt.privateClash(workDir)
-      if (clash) throw refusal(`${workDir} is in or around the folder of ${clash.name}, a private Bot, so a group cannot work there`)
+      const extraDirs = patch.extraDirs === undefined ? undefined : (await rt.cleanExtraDirs?.(patch.extraDirs ?? []) ?? [])
+      for (const path of [...(workDir === undefined ? [] : [workDir]), ...(extraDirs ?? [])]) {
+        const clash = await rt.privateClash(path)
+        if (clash) throw refusal(`${path} is in or around the folder of ${clash.name}, a private Bot, so a group cannot work there`)
+      }
       // No await from here until every change is written.
       const room = rt.roomOf(id)
       if (room === undefined) throw refusal('Unknown group chat')
@@ -2000,14 +2057,38 @@ export function install(rt) {
         await rt.saveCopy(team => {
           check()
           const target = rt.own(team.rooms, id)
+          const dismissTeamCards = (sid) => {
+            const q = team.questions?.[sid]
+            if (q !== undefined) {
+              if (typeof q?.callId === 'string') {
+                const target = typeof q.callSessionId === 'string' ? q.callSessionId : sid
+                team.closedCards ??= {}
+                team.closedCards[target] = { ...rt.own(team.closedCards, target), [q.callId]: 'dismissed' }
+              }
+              delete team.questions[sid]
+            }
+            const v = team.views?.[sid]
+            if (v !== undefined) {
+              if (typeof v?.callId === 'string') {
+                const target = typeof v.callSessionId === 'string' ? v.callSessionId : sid
+                team.closedCards ??= {}
+                team.closedCards[target] = { ...rt.own(team.closedCards, target), [v.callId]: 'dismissed' }
+              }
+              delete team.views[sid]
+            }
+          }
           for (const member of removed) {
             const sessionId = target.sessions?.[member]
             if (target.seen) delete target.seen[member]
             if (target.memberDirs) delete target.memberDirs[member]
             if (sessionId === undefined) continue
             delete target.sessions[member]
-            for (const part of target.segments?.[member] ?? []) delete team.switching[part.sessionId]
+            for (const part of target.segments?.[member] ?? []) {
+              dismissTeamCards(part.sessionId)
+              delete team.switching[part.sessionId]
+            }
             if (target.segments) delete target.segments[member]
+            dismissTeamCards(sessionId)
             delete team.switching[sessionId]
           }
           target.members = members
@@ -2020,7 +2101,7 @@ export function install(rt) {
           rt.syncScopedTools?.()
           releaseScope?.()
         } })
-        if (!moving && patch.mode === undefined && notice === undefined && name === undefined && permission === undefined
+        if (!moving && extraDirs === undefined && patch.mode === undefined && notice === undefined && name === undefined && permission === undefined
           && patch.section === undefined && patch.sectionId === undefined) {
           if (room.name !== before) {
             changes.push(`renamed it "${room.name}"`)
@@ -2054,6 +2135,12 @@ export function install(rt) {
         delete room.memberDirs
         changes.push(workDir ? `every member now works in ${workDir} here` : 'every member works in its own folder again')
         void rt.followFolder({ roomId: room.id })
+      }
+      if (extraDirs !== undefined && extraDirs.join('\n') !== (room.extraDirs ?? []).join('\n')) {
+        if (extraDirs.length === 0) delete room.extraDirs
+        else room.extraDirs = extraDirs
+        rt.endGrants?.([rt.sessionOfRoom(room), ...Object.values(room.sessions ?? {})], 'group')
+        changes.push(extraDirs.length > 0 ? `every member also works in ${extraDirs.join(', ')} here` : 'removed the extra folders')
       }
       if (name !== undefined) {
         if (name !== '') {
@@ -2138,6 +2225,19 @@ export function install(rt) {
       }
     }
     for (const botId of Object.keys(room.sessions ?? {})) rt.dropGroupSession(room, botId)
+    const sweepSet = new Set(sweep)
+    for (const [sid, card] of Object.entries(state.questions ?? {})) {
+      if (sweepSet.has(sid) || card?.roomId === id) {
+        rt.closeCard(sid, card, 'dismissed')
+        delete state.questions[sid]
+      }
+    }
+    for (const [sid, card] of Object.entries(state.views ?? {})) {
+      if (sweepSet.has(sid) || card?.roomId === id) {
+        rt.closeCard(sid, card, 'dismissed')
+        delete state.views[sid]
+      }
+    }
     // Its tasks keep the level they run at as a cap, then take their Bot's own or lower.
     rt.capTasks(task => rt.taskOfRoom(task, id))
     for (const segment of room.parts ?? []) delete state.switching[segment.sessionId]
@@ -2156,6 +2256,9 @@ export function install(rt) {
       .catch(error => rt.warn('omni-ui: group chat %s not archived: %s', room.name, error))
     for (const part of sweep) await rt.releaseSession?.(part, { reason: 'archived' })
     // Only once the deletion is saved: a failed save leaves the Bot or group on disk with its records.
+    if (failed === undefined) {
+      for (const part of sweep) rt.purgeTaint?.(part)
+    }
     if (failed === undefined) await forgetReadScopes(sweep, room.name)
     if (failed !== undefined) throw failed
   }
@@ -2318,6 +2421,7 @@ export function install(rt) {
       id: bot.id,
       name: bot.name,
       ...(bot.workDir === undefined ? {} : { workDir: bot.workDir }),
+      ...(Array.isArray(bot.extraDirs) && bot.extraDirs.length > 0 ? { extraDirs: [...bot.extraDirs] } : {}),
       sessionIds: sessions,
       archiving: true,
     } : undefined
@@ -2408,7 +2512,12 @@ export function install(rt) {
       await rt.releaseSession?.(part, { reason: 'archived' })
     }
     // Only once the deletion is saved: a failed save leaves the Bot or group on disk with its records.
-    if (failed === undefined) await forgetReadScopes(sessions, bot.name)
+    if (failed === undefined) {
+      await forgetReadScopes(sessions, bot.name)
+      if (closedArchive === undefined) {
+        for (const sessionId of sessions) rt.purgeTaint?.(sessionId)
+      }
+    }
     if (failed !== undefined) throw failed
     // The page removes the composer state of these parts (channel.js `deletedParts`).
     return [...parts]
@@ -2554,6 +2663,7 @@ export function install(rt) {
       return bot === undefined ? 'Unknown Bot' : nameRefusal(bot, String(name).trim().slice(0, 40))
     },
     ensureWorkspace, keepTeamFolder, createSession, createBot, prepareCreate,
+    ptcPresetIds, checkedPreset,
     newBotStoredPermission, duplicateBot, updateBot, setFlags,
     saveSection, reorderSections, deleteSection,
     roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom,

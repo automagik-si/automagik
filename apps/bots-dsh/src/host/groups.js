@@ -17,6 +17,7 @@
 // turn keeps running in its group Session, and what it ends with is posted to the group,
 // where the member that asked for it answers.
 import { emptyAfterSkillCall, groupSkillRequests, projectGroupSkillText, requestedSkills } from './skill-library-call.js'
+import { lineTainted } from './memory-seam.js'
 import { SKILL_NOTICE } from './skill-message.js'
 import { SKILL_ACTIVITY } from '../shared/skill-activity.js'
 import { isBotGroupPost, NO_BOT_RUNNER, noBotRunner } from './bot-runner.js'
@@ -525,6 +526,15 @@ export function install(rt) {
     ensureRoomLog(room)
     room.seq += 1
     const record = { ...line, seq: room.seq, time: line.time ?? Date.now() }
+    if (record.tainted === undefined && memberLine(record)) {
+      if (record.botId !== undefined) {
+        const senderSessionId = record.senderSessionId ?? room.sessions?.[record.botId] ?? rt.chatOf?.(record.botId)
+        record.tainted = rt.isSessionTainted?.(senderSessionId) === true
+      } else if (record.who === 'User') {
+        record.tainted = rt.roomPostTainted?.(record) === true
+      }
+    }
+    delete record.senderSessionId
     rt.ledger.append(bookOf(room.id), record)
     if (humanSecretInput !== undefined) rt.humanSecretAdmission?.commitRoom(humanSecretInput, room, record)
     noteLine(room, record)
@@ -546,8 +556,9 @@ export function install(rt) {
     const who = { botId, name: bot?.name ?? (record.kind === 'notice' ? record.names?.[0] : record.who), color: bot?.color }
     const time = record.time
     if (record.kind === undefined) {
-      if (record.botId === undefined) return { kind: 'user', text: record.text, time, ...(record.via ? { via: record.via } : {}) }
-      return { ...who, text: record.text, time, ...(record.duration === undefined ? {} : { duration: record.duration }) }
+      const tainted = record.tainted !== undefined && record.tainted !== false ? { tainted: true } : {}
+      if (record.botId === undefined) return { kind: 'user', text: record.text, time, ...(record.via ? { via: record.via } : {}), ...tainted }
+      return { ...who, text: record.text, time, ...(record.duration === undefined ? {} : { duration: record.duration }), ...tainted }
     }
     if (record.kind === SKILL_NOTICE) return { kind: record.kind, ...who, text: record.text, time }
     if (record.kind === 'lookup') return { kind: 'lookup', ...who, text: record.text, time }
@@ -1120,7 +1131,7 @@ export function install(rt) {
 
   // A member's message in the round, for the members after it and the user.
   const postInRound = (room, member, text, duration) => {
-    say(room, { who: member.name, botId: member.id, text, ...(duration === undefined ? {} : { duration }) })
+    say(room, { who: member.name, botId: member.id, text, senderSessionId: room.sessions?.[member.id] ?? rt.chatOf?.(member.id), ...(duration === undefined ? {} : { duration }) })
     void rt.save().catch(() => {})
     return room.seq
   }
@@ -1339,9 +1350,16 @@ export function install(rt) {
       const content = Array.isArray(message.content) ? message.content : []
       const text = textOf(content)
       if (text === '' || content.some(block => block?.type !== 'text') || text.includes('dsh-session:')) break
+      const admitted = rt.admittedPrincipal?.(message.source)
       lines.push({ id: message.id, text, exchangeId: message.source?.exchangeId,
         humanSecretInput: rt.humanSecretAdmission?.witnessRoom(agent.session, message, true),
-        ...(viaOf(message.source) ? { via: viaOf(message.source) } : {}), ...(isPhoneRequest(message.source?.rpcId) ? { requestId: message.source.rpcId } : {}) })
+        ...(viaOf(message.source) ? { via: viaOf(message.source) } : {}),
+        ...(isPhoneRequest(message.source?.rpcId) ? { requestId: message.source.rpcId } : {}),
+        ...(message.source?.outside === true ? { outside: true } : {}),
+        ...(message.source?.principal !== undefined ? { principal: message.source.principal } : {}),
+        ...(message.source?.principalRole !== undefined ? { principalRole: message.source.principalRole }
+          : admitted?.role !== undefined ? { principalRole: admitted.role } : {}),
+        ...(message.source?.tainted === true ? { tainted: true } : {}) })
     }
     return lines
   })
@@ -1372,7 +1390,7 @@ export function install(rt) {
     const members = room.members.map(rt.botOf).filter(Boolean)
     for (const line of lines) {
       const skillRequests = requestedSkills([{ type: 'text', text: line.text }])
-      say(room, { who: 'User', text: line.text, ...(skillRequests.length ? { skillRequests } : {}), ...(line.via ? { via: line.via } : {}), ...(line.requestId ? { requestId: line.requestId } : {}) }, line.humanSecretInput)
+      say(room, { who: 'User', text: line.text, ...(skillRequests.length ? { skillRequests } : {}), ...(line.via ? { via: line.via } : {}), ...(line.requestId ? { requestId: line.requestId } : {}), ...(line.outside ? { outside: true } : {}), ...(line.principal !== undefined ? { principal: line.principal } : {}), ...(line.principalRole !== undefined ? { principalRole: line.principalRole } : {}), ...(line.tainted ? { tainted: true } : {}) }, line.humanSecretInput)
       const { all, found } = mentionsIn(line.text, members)
       const note = all || found.length > 0 ? 'the user mentioned you' : 'new message from the user'
       const { speakers, ordered } = openingCall(room, { text: line.text })
@@ -1539,7 +1557,11 @@ export function install(rt) {
       dropMemberFromBatch(room, member.id)
       return
     }
-    const prompt = roomPrompt(room, member, round, slot, await finishedLines(room, slot), session.brief)
+    const finished = await finishedLines(room, slot)
+    if (unseenLines(room, member.id).some(lineTainted) || finished.results?.some(item => item.line && lineTainted(item.line))) {
+      rt.markTainted?.(session.id, 'group-room-log')
+    }
+    const prompt = roomPrompt(room, member, round, slot, finished, session.brief)
     round.shown?.push(member.id)
     const said = []
     // The log lines this turn posted: its result for the Bot that called it.
@@ -1698,9 +1720,10 @@ export function install(rt) {
         if (post.failed !== undefined) round.failed.push(sender.name)
         else if (post.resumed || post.stopped || post.done) say(room, { who: sender.name, botId: sender.id,
           kind: post.done ? 'done' : post.stopped ? 'stopped' : post.again ? 'cut' : 'resumed', text: '',
+          ...(post.tainted === true ? { tainted: true } : {}),
           ...(post.resumedByUpdate ? { resumedByUpdate: true } : {}) })
         else {
-          say(room, { who: sender.name, botId: sender.id, text, ...(post.files === undefined ? {} : { files: post.files }), ...(post.files?.length ? captionOf(post) : {}), session: true })
+          say(room, { who: sender.name, botId: sender.id, ...(post.fromSessionId ? { senderSessionId: post.fromSessionId } : {}), ...(post.tainted === true ? { tainted: true } : {}), text, ...(post.files === undefined ? {} : { files: post.files }), ...(post.files?.length ? captionOf(post) : {}), session: true })
           if (post.batch !== undefined && text !== '') recordResult(post.batch, sender.name, room.seq)
         }
         callPost(room, round, sender, post.text ?? '', post)
@@ -1710,7 +1733,21 @@ export function install(rt) {
       if (post.botId !== undefined) continue
       // The user's message, as one the round takes in from the Session's inbox.
       const text = [post.text, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
-      say(room, { who: 'User', text, ...(post.skillRequests?.length ? { skillRequests: post.skillRequests } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(post.files?.length ? { caption: post.text ?? '' } : {}), ...(post.uploads === undefined ? {} : { uploads: post.uploads }), ...(post.via === undefined ? {} : { via: post.via }), ...(isPhoneRequest(post.requestId) ? { requestId: post.requestId } : {}), session: true }, post.humanSecretInput)
+      say(room, {
+        who: 'User',
+        text,
+        ...(post.skillRequests?.length ? { skillRequests: post.skillRequests } : {}),
+        ...(post.files === undefined ? {} : { files: post.files }),
+        ...(post.files?.length ? { caption: post.text ?? '' } : {}),
+        ...(post.uploads === undefined ? {} : { uploads: post.uploads }),
+        ...(post.via === undefined ? {} : { via: post.via }),
+        ...(isPhoneRequest(post.requestId) ? { requestId: post.requestId } : {}),
+        ...(post.outside === true ? { outside: true } : {}),
+        ...(post.principal !== undefined ? { principal: post.principal } : {}),
+        ...(post.principalRole !== undefined ? { principalRole: post.principalRole } : {}),
+        ...(post.tainted === true ? { tainted: true } : {}),
+        session: true,
+      }, post.humanSecretInput)
       unpauseRoomIdle(room)
       round.userMessage = true
       rt.goalUserMessage?.(room.id)
@@ -1781,7 +1818,7 @@ export function install(rt) {
       const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : 'User'
       say(room, {
         who,
-        ...(post.botId ? { botId: post.botId } : {}),
+        ...(post.botId ? { botId: post.botId, ...(post.fromSessionId ? { senderSessionId: post.fromSessionId } : {}) } : {}),
         ...(post.skillRequests?.length ? { skillRequests: post.skillRequests } : {}),
         text,
         ...(post.images === undefined ? {} : { images: post.images }),
@@ -1790,6 +1827,10 @@ export function install(rt) {
         ...(isPhoneRequest(post.requestId) ? { requestId: post.requestId } : {}),
         ...(post.uploads === undefined ? {} : { uploads: post.uploads }),
         ...(post.via === undefined ? {} : { via: post.via }),
+        ...(post.outside === true ? { outside: true } : {}),
+        ...(post.principal !== undefined ? { principal: post.principal } : {}),
+        ...(post.principalRole !== undefined ? { principalRole: post.principalRole } : {}),
+        ...(post.tainted === true ? { tainted: true } : {}),
         // The group's own Session shows the message; a goal draft's trigger it hides.
         ...(post.goal === 'draft' ? {} : { session: true }),
       }, post.humanSecretInput)
@@ -1991,12 +2032,25 @@ export function install(rt) {
   // Private context enters a group only through this tool, and the group sees each use.
   rt.teamTools.push(defineTool({
     name: 'read_own_chat',
-    description: 'Read or search your own chat with the user, across all its parts, including earlier parts that left your working context (also parts another agent ran before a switch). Each line starts with its anchor, such as [part 2 #1234 · 10-08 14:22]; long messages are cut. Pass the anchor as around to read that message in full, with what was said just before and after it, or as before to page further back. In a group chat the group sees that you looked, so share only what the group needs.',
+    description: 'Explore your own saved history archive (private chat parts, your own background tasks via `task`, or your own earlier parts in a joined group via `group`), including earlier parts and condensed messages. Supports: `view: "overview"` (catalog of all parts, counts, handoff notes, background tasks, and groups), `query` (full-text search across messages and/or tool calls via `scope`), `view: "tools"` or `tool`/`file`/`only_errors` (search past tool calls, file history, and errors to find `call_id`s), `view: "browse"` or `before_seq`/`after_seq` (sequential pagination through any part, optionally with `include_tools: true`), `around` + `offset` (read around an anchor and paginate past long messages), `before` (older messages across parts), `part` alone (closing handoff note of that part), and `call_id` + `offset` (full saved output of any tool call). In a group chat, looking outside that group is visible to the group, so share only what the group needs.',
     parameters: {
-      query: { type: 'string', description: 'Words to look for in every part, separated by spaces. A message must have all of them; when none has, those with the most are shown. Omit for the latest messages' },
-      around: { type: 'string', description: 'An anchor from an earlier result, such as "part 2 #1234": shows that message in full and the messages just before and after it' },
-      part: { type: 'integer', description: 'Number of an earlier part: shows the handoff note you wrote when it ended' },
-      before: { type: 'string', description: 'An anchor from an earlier result, such as "part 2 #1234": shows the messages just older than it, across parts, so you can read the whole chat back to its first message' },
+      view: { type: 'string', enum: ['overview', 'browse', 'tools'], description: '"overview": catalog of parts (counts, notes), background tasks, and groups; "browse": paginate sequentially through a part; "tools": search or list past tool calls and outputs' },
+      query: { type: 'string', description: 'Words to look for, separated by spaces. Matches all words first, then best partial matches. Omit to read latest messages or list filtered tool calls' },
+      scope: { type: 'string', enum: ['messages', 'tools', 'all'], description: 'What `query` searches: "messages" (default), "tools" (tool names, args, file paths, and outputs), or "all" (both)' },
+      around: { type: 'string', description: 'An anchor from an earlier result, such as "part 2 #1234": shows that message in full and nearby messages; also pins `call_id` pagination' },
+      before: { type: 'string', description: 'An anchor from an earlier result, such as "part 2 #1234": shows the messages just older than it, across parts' },
+      part: { type: 'integer', description: 'Part number: alone shows that part\'s closing handoff note; combined with `query`, `view`, `before_seq`/`after_seq`, `tool`, `file`, or `only_errors` restricts the query to that part' },
+      before_seq: { type: 'integer', description: 'Paginate backwards through a part: read messages before this seq (oldest first)' },
+      after_seq: { type: 'integer', description: 'Paginate forwards through a part: read messages after this seq (oldest first); pass -1 to start from the beginning of a part' },
+      limit: { type: 'integer', description: 'Maximum results to return for search, browse, or tool queries (1–50, default 20)' },
+      include_tools: { type: 'boolean', description: 'With `view: "browse"` (or `before_seq`/`after_seq`), interleave compact tool call markers (with call_id) in chronological order' },
+      tool: { type: 'string', description: 'Filter past tool calls by tool name (case-insensitive substring, e.g. "bash", "edit")' },
+      file: { type: 'string', description: 'Filter past tool calls by file path or filename (e.g. "parts.js" or "src/host/"); with `scope: "all"` also searches messages' },
+      only_errors: { type: 'boolean', description: 'When true, list or search only failed tool calls and their error snippets' },
+      call_id: { type: 'string', description: 'Recall the full saved output of an earlier tool call by its call_id (e.g. from tool search, browse, or after pruning)' },
+      offset: { type: 'integer', description: 'Character offset for reading long messages via `around` or long tool outputs via `call_id`' },
+      group: { type: 'string', description: 'Optional group id or name you belong to: query your own conversation parts in that group instead of your private chat' },
+      task: { type: 'string', description: 'Optional id of an archived background task (from `view: "overview"`): query that task\'s conversation and tool history' },
     },
     output,
     // Lines from a part another harness ran cross a provider boundary: credential shapes are
@@ -2011,49 +2065,287 @@ export function install(rt) {
     await rt.load()
     const id = exec.agent?.id
     const owner = rt.groupOwners.get(id)
-    const botId = owner?.botId ?? rt.chatOwners.get(id)
+    const taskOwner = rt.taskOwners?.get(id)
+    const botId = owner?.botId ?? taskOwner?.botId ?? rt.chatOwners.get(id)
     if (botId === undefined) return 'Only Bots on the team can use read_own_chat.'
     const member = rt.botOf(botId)
-    const room = rt.roomOf(owner?.roomId)
-    const query = String(args.query ?? '').trim().slice(0, 80)
+    const room = rt.roomOf(owner?.roomId ?? taskOwner?.roomId)
+    const view = typeof args.view === 'string' ? args.view.trim().toLowerCase() : ''
+    const scope = typeof args.scope === 'string' ? args.scope.trim().toLowerCase() : ''
+    const query = String(args.query ?? '').trim().slice(0, 160)
     const around = String(args.around ?? '').trim().slice(0, 40)
     const before = String(args.before ?? '').trim().slice(0, 40)
-    const parts = rt.partsOf(botId)
+    const callId = String(args.call_id ?? '').trim().slice(0, 120)
+    const toolFilter = String(args.tool ?? '').trim().slice(0, 80)
+    const fileFilter = String(args.file ?? '').trim().slice(0, 160)
+    const onlyErrors = args.only_errors === true
+    const includeTools = args.include_tools === true
+    const beforeSeq = Number.isInteger(args.before_seq) ? args.before_seq : undefined
+    const afterSeq = Number.isInteger(args.after_seq) ? args.after_seq : undefined
+    const limit = Number.isInteger(args.limit) && args.limit > 0 ? Math.min(50, args.limit) : undefined
+    const offset = Number.isInteger(args.offset) && args.offset > 0 ? args.offset : 0
+    const groupRef = args.group !== undefined && args.group !== null ? String(args.group).trim() : ''
+    const taskRef = args.task !== undefined && args.task !== null ? String(args.task).trim() : ''
+
+    let targetRoom
+    if (groupRef !== '') {
+      const picked = rt.pickRoom(groupRef, botId)
+      if (picked.error) return picked.error
+      if (!picked.room.members.includes(botId)) {
+        return `You are not a member of "${picked.room.name}", so you have no own parts there.`
+      }
+      targetRoom = picked.room
+    }
+    let targetTask
+    if (taskRef !== '') {
+      targetTask = (member?.tasks ?? []).find(item => item?.id === taskRef)
+      if (targetTask === undefined) {
+        return `You have no background task "${taskRef}". Call read_own_chat with view "overview" to list your tasks.`
+      }
+      if (targetTask.roomId !== undefined) {
+        const taskRoom = rt.roomOf(targetTask.roomId)
+        if (taskRoom === undefined || !taskRoom.members.includes(botId)) {
+          return `You are no longer a member of the group for task "${taskRef}".`
+        }
+        if (targetRoom !== undefined && targetRoom.id !== taskRoom.id) {
+          return `Task "${taskRef}" belongs to group "${taskRoom.name}", not "${targetRoom.name}".`
+        }
+      } else if (targetRoom !== undefined) {
+        return `Task "${taskRef}" is a private background task, not in group "${targetRoom.name}".`
+      }
+    }
+
+    const targetRoomId = targetTask === undefined ? targetRoom?.id : undefined
+    const targetTaskId = targetTask?.id
+    const scopeLabel = targetTask !== undefined
+      ? `Background task "${targetTask.title || targetTask.id}" (${targetTask.id})`
+      : targetRoom !== undefined
+        ? `Your parts in group "${targetRoom.name}"`
+        : 'Your own chat'
+    const askingSession = targetTaskId !== undefined
+      ? (id === targetTask.sessionId ? id : undefined)
+      : targetRoomId !== undefined
+        ? (owner?.roomId === targetRoomId ? id : undefined)
+        : (taskOwner?.roomId !== undefined ? rt.chatOf(botId) : id)
+    const parts = targetTaskId !== undefined
+      ? (rt.partsOfTask?.(botId, targetTaskId) ?? [])
+      : targetRoomId !== undefined
+        ? rt.partsOf(botId, targetRoomId)
+        : (typeof rt.partsOfThread === 'function' ? rt.partsOfThread(botId, askingSession) : rt.partsOf(botId))
     const number = Number.isInteger(args.part) ? args.part : undefined
-    if (room !== undefined && member !== undefined) {
-      const text = query !== '' ? query : before !== '' ? `before ${before}` : around !== '' ? `around ${around}` : number !== undefined ? `part ${number}` : ''
+    const refPartMatch = /^part\s+(\d+)\b/i.exec(around || before)
+    const refPart = number ?? (refPartMatch ? Number(refPartMatch[1]) : undefined)
+    const inspectedParts = refPart !== undefined
+      ? (parts[refPart - 1] ? [parts[refPart - 1]] : [])
+      : [...parts, ...(targetTask?.sessionId ? [{ sessionId: targetTask.sessionId }] : [])]
+    if (inspectedParts.some(item => item?.sessionId && rt.isSessionTainted?.(item.sessionId))) {
+      rt.markTainted?.(id, 'read_own_chat')
+    }
+    const lookupRoomId = targetTask?.roomId ?? targetRoomId
+    if (room !== undefined && member !== undefined && lookupRoomId !== room.id) {
+      const text = callId !== '' ? `call ${callId}`
+        : view !== '' ? view
+          : query !== '' ? query
+            : before !== '' ? `before ${before}`
+              : around !== '' ? `around ${around}`
+                : toolFilter !== '' ? `tool ${toolFilter}`
+                  : fileFilter !== '' ? 'file'
+                    : onlyErrors ? 'errors'
+                      : targetTaskId !== undefined ? 'task'
+                        : number !== undefined ? `part ${number}` : ''
       say(room, { who: member.name, botId: member.id, kind: 'lookup', text })
       void rt.save().catch(() => {})
     }
-    const partsNote = parts.length > 1 ? `\n\nYour own chat has ${parts.length} parts: ${rt.partIndex(parts)}. Call read_own_chat with part N for the note that closed an earlier part, or with words to search all parts.` : ''
+    const warnSuffix = (failedParts) => (Array.isArray(failedParts) && failedParts.length > 0
+      ? `\n(Warning: ${failedParts.length === 1 ? `part ${failedParts[0]}` : `parts ${failedParts.join(', ')}`} could not be read right now, so results from ${failedParts.length === 1 ? 'that part' : 'those parts'} may be incomplete.)`
+      : '')
+    const partsNote = parts.length > 1 ? `\n\n${scopeLabel} has ${parts.length} parts: ${rt.partIndex(parts)}. Call read_own_chat with part N for the note that closed an earlier part, view "overview" for counts and tasks, or words/filters to search all parts.` : ''
+    const scopeOpts = { askingId: askingSession, roomId: targetRoomId, taskId: targetTaskId }
+    const extraHint = [
+      targetRoomId !== undefined ? `, group: ${JSON.stringify(targetRoom.name)}` : '',
+      targetTaskId !== undefined ? `, task: ${JSON.stringify(targetTaskId)}` : '',
+    ].join('')
+
+    // 1) Recall full saved tool output by call_id.
+    if (callId !== '') {
+      const recalled = await rt.recallToolOutput?.(botId, callId, { ...scopeOpts, around, offset })
+      const warn = warnSuffix(recalled?.failedParts)
+      if (!recalled?.found) return `No saved tool output with call_id "${callId}" was found in ${scopeLabel.toLowerCase()}.${warn}${partsNote}`
+      const status = recalled.ok ? 'ok' : 'error'
+      const argNote = recalled.args ? ` · ${recalled.args}` : ''
+      return `Tool output [${parts.length > 1 ? `part ${recalled.partNumber} ` : ''}#${recalled.seq} · ${rt.clock(recalled.time)}] ${recalled.name} (${recalled.callId}, ${status})${argNote}:\n${recalled.text}${warn}${partsNote}`
+    }
+
+    // 2) Structured catalog overview of parts, tasks, and joined groups.
+    if (view === 'overview') {
+      const summary = await rt.overviewOwnChat(botId, scopeOpts)
+      const lines = [`${scopeLabel} overview (${summary.parts.length} ${summary.parts.length === 1 ? 'part' : 'parts'}):`]
+      for (const p of summary.parts) {
+        const span = `${rt.clock(p.startedAt)} – ${p.endedAt === undefined ? 'now' : rt.clock(p.endedAt)}`
+        const counts = p.messages === null
+          ? 'unindexed'
+          : `${p.messages} msg, ${p.tools} tool${p.tools === 1 ? '' : 's'}${p.errors > 0 ? ` (${p.errors} err)` : ''}`
+        const note = p.endedAt === undefined ? 'open' : p.hasNote ? `note: ${p.notePreview}` : 'no note'
+        const unread = p.unreadable ? ' [unreadable right now]' : ''
+        lines.push(`- part ${p.number} (${span}) · ${counts} · ${note}${unread}`)
+      }
+      if (summary.tasks.length > 0) {
+        lines.push('', `Background tasks (${summary.tasks.length}; pass task: "<id>" to inspect):`)
+        for (const item of summary.tasks) {
+          const span = `${rt.clock(item.startedAt)} – ${item.endedAt === undefined ? item.status : rt.clock(item.endedAt)}`
+          lines.push(`- task "${item.id}" · ${item.title} (${item.status}, ${span}, ${item.parts} ${item.parts === 1 ? 'part' : 'parts'})`)
+        }
+      }
+      if (summary.groups.length > 0) {
+        lines.push('', `Groups you belong to (${summary.groups.length}; pass group: "<name>" to inspect your own parts there):`)
+        for (const g of summary.groups) {
+          lines.push(`- "${g.name}" (${g.parts} ${g.parts === 1 ? 'part' : 'parts'})`)
+        }
+      }
+      lines.push('', 'Tip: pass part N for a closing handoff note, view "browse" (with part / before_seq / after_seq / include_tools) to read sequentially, or view "tools" / scope "all" (with query / tool / file / only_errors) to search tool history.')
+      return `${lines.join('\n')}${warnSuffix(summary.failedParts)}`
+    }
+
+    // 3) Sequential browsing / pagination through a part.
+    if (view === 'browse' || (query === '' && around === '' && before === '' && (beforeSeq !== undefined || afterSeq !== undefined))) {
+      const browsed = await rt.browseOwnChat(botId, { ...scopeOpts, partNumber: number, beforeSeq, afterSeq, limit, includeTools })
+      const warn = warnSuffix(browsed.failedParts)
+      if (browsed.error) return `${browsed.error}${warn}${partsNote}`
+      const partNum = browsed.part?.number ?? number ?? parts.length
+      const totalParts = browsed.totalParts ?? parts.length
+      const nav = []
+      if (browsed.hasEarlier) {
+        if (browsed.firstSeq !== undefined) nav.push(`part: ${partNum}, before_seq: ${browsed.firstSeq}`)
+        else if (afterSeq !== undefined) nav.push(`part: ${partNum}, before_seq: ${afterSeq + 1}`)
+        else nav.push(`view: "browse", part: ${partNum}`)
+      } else if (partNum > 1) {
+        nav.push(`view: "browse", part: ${partNum - 1} (earlier part)`)
+      }
+      if (browsed.hasLater) {
+        if (browsed.lastSeq !== undefined) nav.push(`part: ${partNum}, after_seq: ${browsed.lastSeq}`)
+        else if (beforeSeq !== undefined) nav.push(`part: ${partNum}, after_seq: ${beforeSeq - 1}`)
+        else nav.push(`part: ${partNum}, after_seq: -1`)
+      } else if (partNum < totalParts) {
+        nav.push(`part: ${partNum + 1}, after_seq: -1 (next part)`)
+      }
+      const capHint = browsed.capped ? '\n(Older entries in this part were outside the log-only scan window; pass before_seq to continue scanning earlier.)' : ''
+      const footer = nav.length > 0 ? `\n(Next page: pass ${nav.join(' or ')}${includeTools ? ', include_tools: true' : ''}${extraHint})` : ''
+      if (browsed.lines.length === 0) {
+        return `No messages in ${scopeLabel.toLowerCase()} part ${partNum} for that range.${capHint}${footer}${warn}${partsNote}`
+      }
+      return `${scopeLabel}, part ${partNum} (${browsed.lines.length} entries, oldest first):\n${browsed.lines.join('\n')}${capHint}${footer}${warn}${partsNote}`
+    }
+
+    // 4) Legacy before-anchor pagination.
     if (query === '' && before !== '') {
-      const found = await rt.beforeOwnChat(botId, before)
+      const found = await rt.beforeOwnChat(botId, before, { ...scopeOpts, ...(limit !== undefined ? { limit } : {}) })
       if (found.error) return `${found.error}${partsNote}`
       if (found.lines.length === 0) return `Nothing was said before ${before}.${partsNote}`
       const older = found.older === undefined ? '' : `\n(Older: read_own_chat before "${found.older}")`
-      return `Your own chat before ${before} (oldest first):\n${found.lines.join('\n')}${older}${partsNote}`
+      return `${scopeLabel} before ${before} (oldest first):\n${found.lines.join('\n')}${older}${partsNote}`
     }
+
+    // 5) Around an anchor (or paginated continuation of a long message via offset).
     if (query === '' && around !== '') {
-      const found = await rt.aroundOwnChat(botId, around)
-      if (found.error) return `${found.error}${partsNote}`
-      if (found.lines.length === 0) return `Nothing was said around ${around}.${partsNote}`
-      const heading = found.exact ? `around ${around}` : `with no message at ${around}; the nearest ones`
-      return `Your own chat ${heading} (oldest first):\n${found.lines.join('\n')}${partsNote}`
+      const found = await rt.aroundOwnChat(botId, around, askingSession, { roomId: targetRoomId, taskId: targetTaskId, offset })
+      const warn = warnSuffix(found.failedParts)
+      if (found.error) return `${found.error}${warn}${partsNote}`
+      if (found.lines.length === 0) return `Nothing was said around ${around}.${warn}${partsNote}`
+      const heading = found.continued ? `continued from ${around}` : found.exact ? `around ${around}` : `with no message at ${around}; the nearest ones`
+      return `${scopeLabel} ${heading} (oldest first):\n${found.lines.join('\n')}${warn}${partsNote}`
     }
+
+    // 6) Tool search / file history / failure inspection, or combined messages + tools search.
+    const hasToolFilters = toolFilter !== '' || fileFilter !== '' || onlyErrors
+    const wantToolsOnly = view === 'tools' || scope === 'tools' || (scope !== 'all' && hasToolFilters && (toolFilter !== '' || onlyErrors || query === ''))
+    const wantCombined = scope === 'all' || (scope !== 'messages' && fileFilter !== '' && query !== '')
+    if (wantToolsOnly) {
+      const res = await rt.searchToolsOwnChat(botId, {
+        ...scopeOpts, query, tool: toolFilter, file: fileFilter, onlyErrors, partNumber: number, limit,
+      })
+      const warn = warnSuffix(res.failedParts)
+      if (res.error) return `${res.error}${warn}${partsNote}`
+      if (res.lines.length === 0) {
+        const desc = [query ? `"${query}"` : '', toolFilter ? `tool "${toolFilter}"` : '', fileFilter ? `file "${fileFilter}"` : '', onlyErrors ? 'errors' : ''].filter(Boolean).join(', ')
+        return `No tool calls in ${scopeLabel.toLowerCase()} matched${desc ? ` (${desc})` : ''}.${warn}${partsNote}`
+      }
+      const heading = query !== '' && !res.every ? 'tool calls (best partial matches, oldest first)' : 'tool calls (oldest first)'
+      return `${scopeLabel}, ${heading}:\n${res.lines.join('\n')}\n(Pass call_id and around to read full output, or around alone for surrounding messages.)${warn}${partsNote}`
+    }
+    if (wantCombined) {
+      const effectiveQuery = query !== '' ? query : fileFilter
+      const totalLimit = Math.max(1, Math.min(50, limit ?? 20))
+      const [msgRes, toolRes] = await Promise.all([
+        effectiveQuery !== '' ? rt.searchOwnChat(botId, effectiveQuery, { ...scopeOpts, partNumber: number, limit: totalLimit }) : Promise.resolve({ lines: [], every: true, failedParts: [] }),
+        rt.searchToolsOwnChat(botId, { ...scopeOpts, query, tool: toolFilter, file: fileFilter, onlyErrors, partNumber: number, limit: totalLimit }),
+      ])
+      const warn = warnSuffix([...new Set([...(msgRes.failedParts ?? []), ...(toolRes.failedParts ?? [])])])
+      if (msgRes.error || toolRes.error) return `${msgRes.error ?? toolRes.error}${warn}${partsNote}`
+      const desc = [effectiveQuery ? `"${effectiveQuery}"` : '', toolFilter ? `tool "${toolFilter}"` : '', onlyErrors ? 'errors' : ''].filter(Boolean).join(', ')
+      const CAP_NOTICE = '(Older messages were not searched.)'
+      const hasCapNotice = msgRes.lines.at(-1) === CAP_NOTICE
+      let msgLines = hasCapNotice ? msgRes.lines.slice(0, -1) : msgRes.lines
+      let toolLines = toolRes.lines
+      if (msgLines.length + toolLines.length > totalLimit) {
+        const baseMsgQuota = totalLimit === 1 ? 1 : Math.ceil(totalLimit / 2)
+        const baseToolQuota = totalLimit - baseMsgQuota
+        const msgKeep = Math.min(msgLines.length, baseMsgQuota + Math.max(0, baseToolQuota - toolLines.length))
+        const toolKeep = Math.min(toolLines.length, totalLimit - msgKeep)
+        msgLines = msgKeep > 0 ? msgLines.slice(-msgKeep) : []
+        toolLines = toolKeep > 0 ? toolLines.slice(-toolKeep) : []
+      }
+      if (msgLines.length === 0 && toolLines.length === 0) {
+        return `Nothing in ${scopeLabel.toLowerCase()} matched${desc ? ` ${desc}` : ''}.${hasCapNotice ? `\n${CAP_NOTICE}` : ''}${warn}${partsNote}`
+      }
+      const sections = []
+      if (msgLines.length > 0) sections.push(`Messages (${msgRes.every ? 'exact' : 'partial'}, oldest first):\n${msgLines.join('\n')}${hasCapNotice ? `\n${CAP_NOTICE}` : ''}`)
+      if (toolLines.length > 0) sections.push(`Tool calls (oldest first; pass call_id and around to read the matching output):\n${toolLines.join('\n')}`)
+      return `${scopeLabel}, combined search${desc ? ` for ${desc}` : ''}:\n\n${sections.join('\n\n')}${warn}${partsNote}`
+    }
+
+    // 7) Standalone `part` reads that part's closing handoff note.
     if (query === '' && number !== undefined) {
       const part = parts[number - 1]
-      if (part === undefined) return `Your own chat has no part ${number}.${partsNote}`
-      if (part.endedAt === undefined) return `Part ${number} is the current one; it is in your context.${partsNote}`
-      return `Part ${number} of your own chat (${rt.clock(part.startedAt)} – ${rt.clock(part.endedAt)}). The handoff note that closed it:\n${rt.noteText(part) ?? '(none: the part ended on a context overflow)'}${partsNote}`
+      if (part === undefined) return `${scopeLabel} has no part ${number}.${partsNote}`
+      if (part.endedAt === undefined) {
+        return part.sessionId === id
+          ? `Part ${number} is the current one; it is in your context.${partsNote}`
+          : `Part ${number} is still open and has no closing handoff note yet. Search it with query, browse it with view "browse", or omit query for its latest messages.${partsNote}`
+      }
+      const note = rt.noteText(part)
+      if (note === undefined && Number.isInteger(part.throughSeq)) {
+        return `Part ${number} of ${scopeLabel.toLowerCase()} (${rt.clock(part.startedAt)} – ${rt.clock(part.endedAt)}) has no closing handoff note. Search it with query, browse it with view "browse", or omit query for its latest messages.${partsNote}`
+      }
+      const fallbackNote = targetTask !== undefined && part.number === parts.length && part.fallback === undefined
+        ? '(none: this background task finished without a handoff note)'
+        : '(none: the part ended on a context overflow)'
+      return `Part ${number} of ${scopeLabel.toLowerCase()} (${rt.clock(part.startedAt)} – ${rt.clock(part.endedAt)}). The handoff note that closed it:\n${note ?? fallbackNote}${partsNote}`
     }
+
+    // 8) Empty query: latest messages across the scope.
     if (query === '') {
-      const lines = await rt.latestOwnChat(botId, { askingId: id })
-      return lines.length === 0 ? `Your own chat is empty.${partsNote}` : `Your own chat (oldest first):\n${lines.join('\n')}${partsNote}`
+      const failedParts = []
+      const lines = await rt.latestOwnChat(botId, { ...scopeOpts, ...(limit !== undefined ? { limit } : {}), failedParts })
+      const warn = warnSuffix(failedParts)
+      return lines.length === 0 ? `${scopeLabel} is empty.${warn}${partsNote}` : `${scopeLabel} (oldest first):\n${lines.join('\n')}${warn}${partsNote}`
     }
-    const { lines, every } = await rt.searchOwnChat(botId, query, { askingId: id })
-    if (lines.length === 0) return `Nothing in your own chat mentions "${query}".${partsNote}`
+
+    // 9) Default message search (with optional part restriction and tool-hit hint on miss).
+    const { lines, every, error: partError, failedParts } = await rt.searchOwnChat(botId, query, { ...scopeOpts, partNumber: number, ...(limit !== undefined ? { limit } : {}) })
+    const warn = warnSuffix(failedParts)
+    if (partError) return `${partError}${warn}${partsNote}`
+    if (lines.length === 0) {
+      let toolHint = ''
+      if (scope !== 'messages') {
+        const toolHits = await rt.searchToolsOwnChat(botId, { ...scopeOpts, query, partNumber: number, limit: 3 }).catch(() => ({ lines: [] }))
+        if (toolHits.lines.length > 0) {
+          toolHint = `\n(${toolHits.lines.length} matching tool call${toolHits.lines.length === 1 ? '' : 's'} found; pass scope: "tools" or view: "tools" to search tool history.)\n${toolHits.lines.join('\n')}`
+        }
+      }
+      return `Nothing in ${scopeLabel.toLowerCase()} mentions "${query}".${toolHint}${warn}${partsNote}`
+    }
     const heading = every ? `messages mentioning "${query}"` : `no message has all of "${query}"; messages with the most of these words`
-    return `Your own chat, ${heading} (oldest first):\n${lines.join('\n')}${partsNote}`
+    return `${scopeLabel}, ${heading} (oldest first):\n${lines.join('\n')}${warn}${partsNote}`
   }
 
   rt.teamTools.push(defineTool({
@@ -2077,18 +2369,24 @@ export function install(rt) {
       const read = memberText(room, active, refused)
       if (args.seq !== undefined) {
         const line = room.log.find(entry => entry.seq === Number(args.seq))
-        if (line !== undefined) return lineText(line, read(line))
+        if (line !== undefined) {
+          if (lineTainted(line)) rt.markTainted?.(exec.agent?.id, 'read_group_chat')
+          return lineText(line, read(line))
+        }
         const kept = await rt.groupLine(room.id, Number(args.seq)).catch(() => undefined)
+        if (kept !== undefined && lineTainted(kept)) rt.markTainted?.(exec.agent?.id, 'read_group_chat')
         return kept === undefined ? `"${room.name}" has no message ${args.seq}.` : lineText(kept, read(kept))
       }
       if (typeof args.query === 'string' && args.query.trim() !== '') {
         const projected = line => memberLine(line) ? projectGroupSkillText(line, line.text, active, refused.get(line.seq)) : undefined
         const found = await rt.searchGroupLog(room.id, args.query, projected).catch(() => [])
+        if (found.some(lineTainted)) rt.markTainted?.(exec.agent?.id, 'read_group_chat')
         return found.length === 0 ? `Nothing said in "${room.name}" has "${args.query}".` : `In "${room.name}" (newest first):\n${found.map(line => `#${line.seq} ${lineText(line, headOf(projected(line), TEXT_KEPT))}`).join('\n')}`
       }
       // Thirty whole lines could fill the context, so a long one shows its start.
       const short = memberText(room, active, refused, { limit: TEXT_KEPT, latest: true })
       const lines = room.log.slice(-ROOM_READ_MAX)
+      if (lines.some(lineTainted)) rt.markTainted?.(exec.agent?.id, 'read_group_chat')
       return lines.length === 0 ? `"${room.name}" has no messages yet.` : `Latest in "${room.name}" (oldest first):\n${transcript(lines, short)}`
     },
   }))
@@ -2162,6 +2460,8 @@ export function install(rt) {
   // the round ends and never sits in the group Session's QueueDock (#663).
   async function postToRoom(room, sender, text, extra = {}, files = [], ownsTeam = () => true) {
     if (!ownsTeam()) return
+    const senderSessionId = extra.fromSessionId ?? room.sessions?.[sender.id] ?? rt.chatOf?.(sender.id)
+    const postTainted = extra.tainted === true || rt.isSessionTainted?.(senderSessionId) === true
     const running = [...rt.roomProgress.values()].find(round => round.roomId === room.id && round.nudge !== undefined)
     if (running !== undefined) {
       if (extra.failed !== undefined) {
@@ -2169,10 +2469,10 @@ export function install(rt) {
         running.failed.push(sender.name)
       } else if (extra.resumed === true || extra.stopped === true || extra.done === true) {
         const kind = extra.done === true ? 'done' : extra.stopped === true ? 'stopped' : extra.again === true ? 'cut' : 'resumed'
-        say(room, { who: sender.name, botId: sender.id, kind, text: '', ...(extra.resumedByUpdate ? { resumedByUpdate: true } : {}) })
+        say(room, { who: sender.name, botId: sender.id, kind, text: '', ...(postTainted ? { tainted: true } : {}), ...(extra.resumedByUpdate ? { resumedByUpdate: true } : {}) })
       } else {
         const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
-        say(room, { who: sender.name, botId: sender.id, text: line, ...(files.length > 0 ? { files, ...captionOf({ text, excerpt: extra.excerpt }) } : {}) })
+        say(room, { who: sender.name, botId: sender.id, text: line, tainted: postTainted, ...(files.length > 0 ? { files, ...captionOf({ text, excerpt: extra.excerpt }) } : {}) })
         if (extra.batch !== undefined && line !== '') recordResult(extra.batch, sender.name, room.seq)
       }
       const postId = extra.postId ?? randomUUID()
@@ -2185,7 +2485,7 @@ export function install(rt) {
     if (!ownsTeam()) return
     agent.followup(createUserMessage({
       content: [{ type: 'text', text: `[Group post from ${sender.name}]\n${text}` }, ...files.map(attachment => ({ type: 'file', attachment }))],
-      source: { kind: SOURCE_KIND, form: 'relay', role: 'post', exchangeId: randomUUID(), senderName: sender.name, senderSessionId: sender.id, roomId: room.id, ...extra },
+      source: { kind: SOURCE_KIND, form: 'relay', role: 'post', exchangeId: randomUUID(), senderName: sender.name, senderSessionId: sender.id, roomId: room.id, ...(postTainted ? { tainted: true } : {}), ...extra },
     }))
     await ctx.sessions.flush(agent.session)
   }
@@ -2328,17 +2628,30 @@ export function install(rt) {
     const room = rt.roomOf(roomId)
     const member = rt.botOf(botId)
     const sessionId = rt.own(room?.sessions, botId)
+    const childIds = sessionId !== undefined ? (rt.descendantSubagentIds?.(sessionId) ?? []) : []
     const turnRunning = sessionId !== undefined && rt.live.get(sessionId)?.turn !== undefined
-    const subRunning = sessionId !== undefined && rt.hasSubagents?.(sessionId) === true
-    if (room === undefined || member === undefined || sessionId === undefined || (!turnRunning && !subRunning)) return false
+    const subRunning = sessionId !== undefined && (rt.hasSubagents?.(sessionId) === true || childIds.length > 0)
+    const jobsRunning = sessionId !== undefined && (
+      (rt.runningJobs?.(sessionId)?.length ?? 0) > 0
+      || childIds.some(childId => (rt.runningJobs?.(childId)?.length ?? 0) > 0)
+    )
+    const approvalsPending = sessionId !== undefined && (
+      rt.waitsForApproval?.(sessionId) === true
+      || childIds.some(childId => rt.waitsForApproval?.(childId) === true)
+    )
+    if (room === undefined || member === undefined || sessionId === undefined || (!turnRunning && !subRunning && !jobsRunning && !approvalsPending)) return false
     dropMemberFromBatch(room, botId)
     await rt.stopSubagents?.(sessionId)
     if (turnRunning) {
       const agent = await rt.resolveAgent(sessionId)
       agent.cancel({ kind: 'user' })
     }
+    await rt.stopSessionJobs?.(sessionId, 'stopped in group')
+    rt.cancelApprovals?.(sessionId)
     rt.goalTaskReset?.(roomId, botId, 'Stopped by the user')
     await postToRoom(room, member, '', { quiet: true, stopped: true })
+    await rt.stopSessionJobs?.(sessionId, 'stopped in group')
+    rt.cancelApprovals?.(sessionId)
     return true
   }
   rt.stopMemberWork = stopMemberWork
@@ -2451,7 +2764,8 @@ export function install(rt) {
     const closed = sub === undefined ? undefined : rt.closeWork(sub, `Group "${room.name}"`, text, { externalNotice: true })
     if (closed === undefined && late) rt.abandonedWork?.(sub)
     if (closed !== work) rt.warn('omni-ui: group report %s closed %s, expected %s', id, closed, work)
-    return { id, written, post, sessionId, body, work, sub }
+    const tainted = rows.some(row => row.tainted === true)
+    return { id, written, post, sessionId, body, work, sub, tainted }
   }
 
   async function sendReport(room, p) {
@@ -2462,6 +2776,7 @@ export function install(rt) {
       if (p.written && sessionId !== p.sessionId && sessionId !== undefined) rt.wakeLog.moved(p.id, sessionId)
       await rt.deliver(
         { toId: p.post.botId, sessionId, role: 'report', roomId: room.id, text: p.body,
+          ...(p.tainted ? { tainted: true } : {}),
           ...(p.work ? { work: p.work, replyTo: p.sub } : {}), exchangeId: p.id, ...(p.written ? { wake: true } : {}) },
         options,
       )

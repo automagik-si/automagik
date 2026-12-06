@@ -26,6 +26,15 @@ export function install(rt) {
   if (typeof ctx.inject === 'function') ctx.inject(['jobs'], attachJobs)
   else if (ctx.get?.('jobs') !== undefined) attachJobs({ jobs: ctx.get('jobs'), effect: (execute, label) => ctx.effect(execute, label) })
 
+  rt.runningJobs = (sessionId) => {
+    if (typeof jobs?.list !== 'function' || sessionId === undefined) return []
+    try {
+      return jobs.list(sessionId).filter(job => job.status === 'running' || job.status === 'stopping')
+    } catch {
+      return []
+    }
+  }
+
   const privateOf = (sessionId) => sessionId !== undefined && rt.chatOwners.has(sessionId) && !rt.groupOwners.has(sessionId)
   const liveAgent = (sessionId) => ctx.get('agents')?.get(sessionId)
 

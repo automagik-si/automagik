@@ -310,18 +310,7 @@ export class AgentRun {
     }
   }
 
-  /**
-   * Spawn the agent, initialize ACP and normally open its session. It ends early, with the process disposed, when the
-   * agent exits, when `signal` aborts (the person's Stop) or after `startMs` with no session.
-   * @param {{ signal?: AbortSignal, initializeOnly?: boolean }} [options]
-   */
-  async start({ signal, initializeOnly = false } = {}) {
-    trackRun(this)
-    const { command, args = [], env, cwd, mcpServers = [], sessionMeta, extraDirs = [], extraDirsFlag } = this.spec
-    const extraDirArgs = Array.isArray(extraDirs) && extraDirs.length > 0 && typeof extraDirsFlag === 'string' && extraDirsFlag !== ''
-      ? extraDirs.flatMap(dir => [extraDirsFlag, dir])
-      : []
-    const spawnArgs = [...args, ...extraDirArgs]
+  spawnChild(command, spawnArgs, { env = this.spec.env, cwd = this.spec.cwd } = {}) {
     const spawnOpts = {
       cwd, env: env?.[HOME_ENV] ? env : { ...process.env, ...env },
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
@@ -337,21 +326,28 @@ export class AgentRun {
         : [launch.file, launch.args, spawnOpts]
     const child = spawn(spawnFile, resolvedArgs, resolvedOpts)
     this.child = child
+    this.ending = false
+    this.exited = undefined
+    this.chatStopSnapshot = undefined
     this.grouped = process.platform !== 'win32'
     if (supportsTree(process.platform)) this.birth = processBirth(child.pid)
     // An idle agent never keeps DSH running: only a prompt in flight holds the event loop.
     child.unref()
     for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe.unref?.()
-    this.holdOn()
     child.stderr.setEncoding('utf8')
     child.stderr.on('data', (chunk) => {
+      if (this.child !== child) return
       this.stderr = (this.stderr + chunk).slice(-STDERR_KEEP)
       // A sign-in run reads what the agent prints there (a sign-in link, index.js signInNative).
       try { this.spec.onStderr?.(chunk) } catch {}
     })
     const gone = new Promise((_, fail) => {
-      child.once('error', error => fail(error))
+      child.on('error', error => {
+        if (this.child !== child) return
+        fail(error)
+      })
       child.once('exit', (code, signal) => {
+        if (this.child !== child) return
         this.exited = { code, signal }
         // Whatever it left running goes too, however it ended: nothing reports to it any more.
         this.endTree()
@@ -365,8 +361,81 @@ export class AgentRun {
     gone.catch(() => {})
     this.gone = gone
     child.stdin.on('error', () => {})
-    const stream = ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout), { maxMessageBytes: MAX_MESSAGE_BYTES })
-    this.conn = connect(this, stream)
+    return { child, gone }
+  }
+
+  clearChild() {
+    const old = this.child
+    const grouped = this.grouped
+    this.child = undefined
+    this.gone = undefined
+    this.exited = undefined
+    if (!old) return
+    try { old.stdin.end() } catch {}
+    const running = old.exitCode === null && old.signalCode === null && Number.isInteger(old.pid) && old.pid > 1
+    if (!running) return
+    if (!grouped && process.platform === 'win32') {
+      try {
+        execFile('taskkill', ['/T', '/F', '/PID', String(old.pid)], { windowsHide: true }, (error) => {
+          if (error) try { old.kill('SIGKILL') } catch {}
+        }).unref?.()
+      } catch {
+        try { old.kill('SIGKILL') } catch {}
+      }
+      return
+    }
+    const signal = (name) => {
+      if (!grouped || !Number.isInteger(old.pid) || old.pid <= 1) return false
+      try {
+        process.kill(-old.pid, name)
+        return true
+      } catch (error) {
+        return error?.code === 'EPERM'
+      }
+    }
+    if (!signal('SIGTERM')) {
+      try { old.kill('SIGTERM') } catch {}
+    }
+    const timer = this.timers.setTimeout(() => {
+      if (grouped) {
+        if (!signal('SIGKILL') && old.exitCode === null && old.signalCode === null) {
+          try { old.kill('SIGKILL') } catch {}
+        }
+      } else if (old.exitCode === null && old.signalCode === null) {
+        try { old.kill('SIGKILL') } catch {}
+      }
+    }, KILL_AFTER_MS)
+    timer.unref?.()
+    old.once('exit', () => {
+      if (!grouped || !signal(0)) this.timers.clearTimeout(timer)
+    })
+  }
+
+  /**
+   * Spawn the agent, initialize ACP and normally open its session. It ends early, with the process disposed, when the
+   * agent exits, when `signal` aborts (the person's Stop) or after `startMs` with no session.
+   * @param {{ signal?: AbortSignal, initializeOnly?: boolean }} [options]
+   */
+  async start({ signal, initializeOnly = false } = {}) {
+    trackRun(this)
+    const { command, args = [], env, cwd, mcpServers = [], sessionMeta, extraDirs = [], extraDirsFlag, driver } = this.spec
+    this.holdOn()
+    if (driver === 'claude-native' || driver === 'codex-native') {
+      const mod = driver === 'claude-native'
+        ? await import('./claude-native.js')
+        : await import('./codex-native.js')
+      this.conn = driver === 'claude-native'
+        ? mod.attachClaudeDriver(this)
+        : mod.attachCodexDriver(this)
+    } else {
+      const extraDirArgs = Array.isArray(extraDirs) && extraDirs.length > 0 && typeof extraDirsFlag === 'string' && extraDirsFlag !== ''
+        ? extraDirs.flatMap(dir => [extraDirsFlag, dir])
+        : []
+      const spawnArgs = [...args, ...extraDirArgs]
+      const { child } = this.spawnChild(command, spawnArgs, { env, cwd })
+      const stream = ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout), { maxMessageBytes: MAX_MESSAGE_BYTES })
+      this.conn = connect(this, stream)
+    }
     const ready = (async () => {
       this.init = await this.conn.initialize({
         protocolVersion: PROTOCOL_VERSION,
@@ -465,9 +534,9 @@ export class AgentRun {
       // what it wrote), so that is the failure when it follows at once. A deadline or a Stop
       // is its own reason and waits for nothing.
       let reason = error
-      if (!isUnanswered(error) && !isStopped(error) && this.exited === undefined && (child.stdout.readableEnded || child.stdout.destroyed)) {
+      if (!isUnanswered(error) && !isStopped(error) && this.exited === undefined && (this.child?.stdout?.readableEnded || this.child?.stdout?.destroyed)) {
         let timer
-        const exit = await Promise.race([gone.catch(left => left), new Promise((resolve) => { timer = setTimeout(resolve, EXIT_GRACE_MS) })])
+        const exit = await Promise.race([this.gone?.catch(left => left), new Promise((resolve) => { timer = setTimeout(resolve, EXIT_GRACE_MS) })].filter(Boolean))
         clearTimeout(timer)
         if (exit !== undefined) reason = exit
       }
@@ -730,7 +799,7 @@ export class AgentRun {
     this.promptMeta = undefined
     this.promptSink = undefined
     const run = this.conn.prompt({ sessionId: this.sessionId, prompt })
-    this.prompting = Promise.race([run, this.gone]).then(
+    this.prompting = Promise.race([run, ...(this.gone ? [this.gone] : [])]).then(
       result => {
         if (result?.stopReason !== 'cancelled' && !this.cancelled) this.confirmPromptDelivery()
         if (carried) {
@@ -817,7 +886,11 @@ export class AgentRun {
     try { this.spec.onMode?.({ wanted, offered: [...offered], chosen: modeId }) } catch {}
     if (modeId === undefined) throw new Error(`it offers none of the modes ${wanted.join(', ')} (it offers ${[...offered].join(', ') || 'no modes'})`)
     if (!force && this.forceMode !== true && this.modes?.currentModeId === modeId) return
-    await this.held(() => this.conn.setSessionMode({ sessionId: this.sessionId, modeId }), { signal, what: 'taking its permission mode' })
+    const answer = await this.held(() => this.conn.setSessionMode({ sessionId: this.sessionId, modeId }), { signal, what: 'taking its permission mode' })
+    const reattached = this.continuity?.outcome === 'resumed' || this.continuity?.outcome === 'loaded'
+    if (typeof answer?.sessionId === 'string' && answer.sessionId !== '' && !reattached) {
+      this.sessionId = answer.sessionId
+    }
     this.modes = { ...this.modes, currentModeId: modeId }
     this.forceMode = false
   }
@@ -923,12 +996,28 @@ export class AgentRun {
     }
   }
 
+  canSteer() {
+    return this.alive && this.busy && typeof this.conn?.steer === 'function'
+  }
+
+  async steer(prompt) {
+    if (!this.canSteer()) return false
+    return this.held(() => this.conn.steer({ sessionId: this.sessionId, prompt }), { what: 'steering' })
+  }
+
   /**
    * Compact conversation history on the live ACP session when supported (`/compact` slash command
    * or `agy conversations compact <sessionId>`). Returns `true` if compaction started/succeeded.
    */
   async compact(signal) {
     if (!this.alive || this.sessionId === undefined || this.busy) return false
+    if (typeof this.conn?.compact === 'function') {
+      try {
+        return await this.held(() => this.conn.compact({ sessionId: this.sessionId }), { signal, what: 'compacting conversation' })
+      } catch {
+        return false
+      }
+    }
     if (this.availableCommands.includes('compact')) {
       try {
         await this.held(() => this.conn.prompt({ sessionId: this.sessionId, prompt: [{ type: 'text', text: '/compact' }] }), { signal, what: 'compacting conversation' })
@@ -995,6 +1084,7 @@ export class AgentRun {
       }
     }
     this.letGo(true)
+    try { this.conn?.dispose?.() } catch {}
     for (const tool of this.tools.values()) tool.permission?.answer({ outcome: { outcome: 'cancelled' } })
     try { this.child?.stdin.end() } catch {}
     if (child && child.exitCode === null && child.signalCode === null) this.endTree()

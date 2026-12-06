@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 import { access, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { replaceFile } from './files.js'
-import { looksLikeKey, looksSecret, writtenIn } from './memory.js'
+import { looksLikeKey, looksSecret, writtenIn } from './text.js'
 import { validateCapabilityName } from './capabilities.js'
 import { credentialShapes } from './redact.js'
 import { refusal } from './refusal.js'
@@ -301,7 +301,7 @@ export function skillProblem(proposal, { skills, learned, limit = LEARNING.learn
 export function install(rt) {
   const { ctx, config, home, state } = rt
   const settings = { ...LEARNING, ...(config.learningTimes ?? {}) }
-  const on = config.learning !== false && config.memory !== false
+  const on = config.learning !== false
   const root = join(home, 'learning')
   const path = join(root, 'state.json')
   const privateOwner = id => id !== undefined && (rt.isPrivate(id) || (state.privateArchives ?? []).some(bot => bot.id === id))
@@ -877,6 +877,7 @@ export function install(rt) {
         }
       }
       await persist()
+      rt.inboxChanged?.()
       return made
     })().finally(() => { running = undefined })
     return running
@@ -924,6 +925,7 @@ export function install(rt) {
       if (await privateFolder(proposal.folder, proposal.path)) {
         clearFolder(store, proposal.folder)
         await persist()
+        rt.inboxChanged?.()
         throw refusal("This folder belongs to a private Bot, so its learning proposal was removed.")
       }
       checkOpen()
@@ -945,6 +947,7 @@ export function install(rt) {
         : { botId: proposal.botId, name: proposal.name, description: proposal.description, at: Date.now() }
       if (proposal.kind !== 'agents' || !privateProposal(proposal)) store.declined = [...store.declined, decline].slice(-settings.declinedMax)
       await persist()
+      rt.inboxChanged?.()
       return { applied: false }
     }
     // A failed approval keeps the card, so the user can still decline it.
@@ -961,6 +964,7 @@ export function install(rt) {
     }
     settle('approved')
     await persist()
+    rt.inboxChanged?.()
     return { applied: true }
   }
 

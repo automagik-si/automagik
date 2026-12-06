@@ -55,6 +55,7 @@
       "mail-send-answer",
       "mail-sign-in-code",
       "provider-key",
+      "secret-allow",
       "secret-cancel",
       "secret-delete",
       "secret-import",
@@ -107,6 +108,7 @@
     ],
     "agent": [
       "agent-access",
+      "agent-chat",
       "space-activity",
       "space-audit",
       "space-bot",

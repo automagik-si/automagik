@@ -98,6 +98,7 @@ export function install(rt) {
         ...(bot.speed?.model && (bot.speed.value === 'fast' || bot.speed.value === 'standard')
           ? { speed: { model: bot.speed.model, value: bot.speed.value } } : {}),
       }
+      Object.defineProperty(identity, 'extraDirs', { get: () => rt.extraDirsOfSession?.(sessionId) ?? [] })
       // Identity also supplies the role on every turn. ACP asks for the switch
       // only when it creates a process.
       if (rt.nativeToolsEligible !== undefined) nativeGetters(identity, sessionId, bot)

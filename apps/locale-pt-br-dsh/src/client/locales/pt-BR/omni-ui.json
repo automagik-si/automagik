@@ -895,6 +895,8 @@
   "Copy data": "Copiar os dados",
   "Download image": "Baixar a imagem",
   "This view tried to open a page and was stopped.": "Esta visualização tentou abrir uma página e foi bloqueada.",
+  "This view could not be shown.": "Não foi possível mostrar esta visualização.",
+  "This view closed because of an error.": "Esta visualização foi fechada por causa de um erro.",
   "Feedback": "Feedback",
   "Report a problem": "Relatar um problema",
   "What happened?": "O que aconteceu?",
@@ -2371,6 +2373,7 @@
   "Memory runs on each Bot's own model first, and on this one if that fails. The notes of a chat on Claude Code or Codex run on this one.": "A memória usa primeiro o modelo de cada Bot, e este se o próprio falhar. As notas de uma conversa no Claude Code ou no Codex usam este.",
   "The last review failed at {time}: the model's account is out of quota or balance. The next review waits until {retry}.": "A última revisão falhou às {time}: a conta do modelo está sem cota ou saldo. A próxima revisão espera até {retry}.",
   "The last review failed at {time}: no model can run it. Pick a background model in Settings.": "A última revisão falhou às {time}: nenhum modelo consegue fazê-la. Escolha um modelo de segundo plano em Configurações.",
+  "The last review failed at {time}: sign in or check the memory provider's credentials in Settings.": "A última revisão falhou às {time}: faça login ou verifique as credenciais do provedor de memória em Configurações.",
   "The last review failed at {time}: the model could not answer.": "A última revisão falhou às {time}: o modelo não conseguiu responder.",
   "The Bot’s model failed ({code}).": "O modelo do próprio Bot falhou ({code}).",
   "Default: {model}": "Padrão: {model}",
@@ -4247,5 +4250,11 @@
   "Start a clean conversation part without carrying failed history forward": "Iniciar uma parte limpa da conversa sem levar o histórico com falha",
   "Your team is still loading. Try /new-part again in a moment.": "Sua equipe ainda está carregando. Tente /new-part novamente em um instante.",
   "Clean part only works inside a Bot chat.": "Parte limpa funciona apenas na conversa de um Bot.",
-  "Started a clean conversation part.": "Uma parte limpa da conversa foi iniciada."
+  "Started a clean conversation part.": "Uma parte limpa da conversa foi iniciada.",
+  "{name} wants to use a saved key": "{name} quer usar uma chave salva",
+  "Asked privately from {room}. Only you can see or approve this.": "Pedido em privado a partir de {room}. Só você pode ver ou aprovar isto.",
+  "{bot} can use {name} without seeing the value.": "{bot} pode usar {name} sem ver o valor.",
+  "Allowed {name}": "{name} permitido",
+  "Saved to a private 0600 temporary file (24-hour TTL) that {bot} can read or pass by path.": "Salvo em um arquivo temporário privado 0600 (validade de 24 horas) que {bot} pode ler ou passar pelo caminho.",
+  "{bot} never sees the value. {bot} receives a one-time secret-ref handle (24-hour TTL) for saving a capability. Pending refs and Vault-off admitted ref secrets are stored encrypted on disk with 0600 permissions for up to 24 hours.": "{bot} nunca vê o valor. {bot} recebe uma referência secret-ref de uso único (validade de 24 horas) para salvar uma capacidade. Referências pendentes e segredos de referência admitidos com o Vault desligado são armazenados criptografados em disco com permissão 0600 por até 24 horas."
 }

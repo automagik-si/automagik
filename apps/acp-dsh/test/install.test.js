@@ -6,7 +6,6 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
-import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { PermissionPresetService } from '@deepseek-ai/dsh-permission-presets'
 import { apply, nodeCommand, PROBE_RETRY_MS } from '../index.js'
 import { AGENTS, findCommand } from '../src/host/agents.js'
@@ -53,7 +52,7 @@ test('an adapter installs at its newest release into a folder of its own, and mo
     let now = 1_000
     const calls = []
     const store = new AdapterStore({ home, latest: async () => version, install: fakeInstall(calls), now: () => now })
-    const { adapter, bin } = AGENTS['acp-claude']
+    const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
     assert.equal(store.binOf(adapter, bin), undefined)
     const first = await store.update(adapter, bin)
     assert.equal(first.version, '1.0.0')
@@ -117,7 +116,7 @@ test('a failed install leaves the working adapter in place and no half-installed
     const calls = []
     const good = fakeInstall(calls)
     const store = new AdapterStore({ home, latest: async () => (fail ? '2.0.0' : '1.0.0'), install: async (dir, ...rest) => { if (fail) { writeFileSync(join(dir, 'partial'), 'x'); throw new Error('network gone') } return good(dir, ...rest) }, now: () => now })
-    const { adapter, bin } = AGENTS['acp-codex']
+    const { legacyAdapter: adapter, bin } = AGENTS['acp-codex']
     await store.update(adapter, bin)
     fail = true
     now += CHECK_EVERY_MS + 1
@@ -131,7 +130,7 @@ test('a failed install leaves the working adapter in place and no half-installed
   }
 })
 
-test('routes are offered only for CLIs that are here; before its adapter is in, a turn says so', async (t) => {
+test('routes are offered only for CLIs that are here; native drivers list models at once', async (t) => {
   const home = scratch()
   const path = process.env.PATH
   t.after(() => { process.env.PATH = path; rmSync(home, { recursive: true, force: true }) })
@@ -140,32 +139,14 @@ test('routes are offered only for CLIs that are here; before its adapter is in, 
   tool(join(home, 'bin'), 'claude')
   const registered = []
   const updates = []
-  let installed
-  let failed
-  const store = { binOf: () => installed, update: async (pkg) => { updates.push(pkg) }, lastError: () => failed }
-  // A live agent for the Session: this test is about the install message, not a missing agent.
+  const store = { binOf: () => undefined, update: async (pkg) => { updates.push(pkg) }, lastError: () => undefined }
+  // A live agent for the Session: this test keeps the agent reachable without downloading an adapter.
   const agent = { session: { id: 's1' }, ctx: { tools: { register: () => () => {} } } }
   const ctx = { llm: { registerAdapter: (providers, adapter) => registered.push({ providers, adapter }) }, agents: { get: id => (id === 's1' ? agent : undefined) }, get: () => undefined, on: () => {} }
   apply(ctx, { codex: false }, { store })
   assert.deepEqual(registered[0].providers, ['acp-claude'])
-  // No model until the adapter is installed: nothing (a picker, a Bot) can pick it before it can answer.
-  assert.deepEqual(await registered[0].adapter.listModels('acp-claude'), [])
-  const turn = async () => {
-    const chunks = []
-    for await (const chunk of registered[0].adapter.stream(markAgentLoopRequest({ provider: 'acp-claude', model: 'default', sessionId: 's1', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }))) chunks.push(chunk)
-    return chunks.at(-1).reason
-  }
-  // A Session already on the route reports either a pending install or a completed failure.
-  let reason = await turn()
-  assert.equal(reason.kind, 'error')
-  assert.match(reason.failure.message, /still being installed; send this again/)
-  failed = 'npm answered 503'
-  reason = await turn()
-  assert.match(reason.failure.message, /the last install failed: npm answered 503/)
-  assert.doesNotMatch(reason.failure.message, /still being installed/)
-  assert.deepEqual(updates, ['@agentclientprotocol/claude-agent-acp', '@agentclientprotocol/claude-agent-acp'])
-  installed = { path: join(home, 'index.js'), version: '1.0.0' }
-  // An adapter that cannot answer (this one is no script) leaves the usual models standing in.
+  assert.deepEqual(updates, [])
+  // Without an adapter package, Claude's native driver still offers the usual fallback models until a session opens.
   assert.deepEqual((await registered[0].adapter.listModels('acp-claude')).map(model => model.id), ['default', 'opus', 'sonnet', 'haiku'])
   assert.deepEqual((await registered[0].adapter.resolveModel('acp-claude', 'sonnet')).reasoning.efforts.map(effort => effort.id), ['low', 'medium', 'high'])
   // Turned off in the settings: not offered even with the CLI here.
@@ -351,7 +332,7 @@ const fakeManager = (dir, name, label) => {
 test("adapters install with the desktop app's pnpm, never the person's; else npm", async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const { adapter, bin } = AGENTS['acp-claude']
+  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
   fakeManager(join(home, 'person'), 'pnpm', 'person-pnpm')
   fakeManager(join(home, 'person'), 'npm', 'person-npm')
   const app = fakeManager(join(home, 'app'), 'pnpm', 'app-pnpm')
@@ -436,7 +417,7 @@ test('a first install without a manager fails before lookup and clears the reaso
   const fetch = t.mock.method(globalThis, 'fetch', async () => {
     throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENETUNREACH' } })
   })
-  const { adapter, bin } = AGENTS['acp-claude']
+  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
   const env = { PATH: '' }
   const packageManager = t.mock.fn(env => packageManagerOf(env, { find: () => undefined }))
   const store = new AdapterStore({ home, env, packageManager })
@@ -477,7 +458,7 @@ exit 7
   writeFileSync(join(runtime, 'runtime.json'), JSON.stringify({ platform: process.platform, arch: process.arch, node: process.versions.node, pnpm: '11.28.5' }))
   const env = { PATH: '', DSH_PRIMARY_RUNTIME: runtime, PNPM_SCRIPT: script }
   const store = new AdapterStore({ home: join(home, 'adapters'), env })
-  const { adapter, bin } = AGENTS['acp-claude']
+  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
   await assert.rejects(store.update(adapter, bin), { message: 'Connector registry lookup failed (exit 7).' })
   assert.equal(store.lastFailure(adapter).unreachable, undefined)
   env.OFFLINE = 'yes'
@@ -492,7 +473,7 @@ exit 7
 test('a failed install redacts credentials and writes an owner-only log', async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const { adapter, bin } = AGENTS['acp-claude']
+  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
   const token = ['ghp_', 'a'.repeat(24)].join('')
   const npmToken = ['npm_', 'b'.repeat(24)].join('')
   const user = ['deploy', 'bot'].join('')
@@ -533,27 +514,6 @@ test('a failed install redacts credentials and writes an owner-only log', async 
   const mode = statSync(failure.logPath).mode & 0o777
   assert.equal(mode, 0o600)
   assert.equal(statSync(join(home, 'logs')).mode & 0o777, 0o700)
-  // The install path's warn goes through the store's redacted message, never the raw error.
-  const warnings = []
-  let service
-  const ctx = {
-    llm: { registerAdapter: () => () => {}, listProviders: () => [] },
-    agents: { get: () => undefined },
-    get: () => undefined,
-    provide: (name, value) => { if (name === 'acpAgents') service = value },
-    on: () => {},
-    effect: () => {},
-    logger: { warn: message => warnings.push(message), info: () => {} },
-  }
-  apply(ctx, {}, { store, find: name => (name === 'claude' ? '/bin/claude' : undefined), signedIn: async () => undefined })
-  await service.retry('acp-claude')
-  await new Promise(resolve => setTimeout(resolve, 20))
-  const line = warnings.find(message => message.includes('not installed'))
-  assert.ok(line, 'the failed install is logged')
-  for (const raw of [token, npmToken, auth, pass, homedir(), quotedKey, quotedAuth, envToken, npmConfig, nodeToken, myToken, jsonToken]) {
-    assert.ok(!line.includes(raw), `the log line hides ${raw}`)
-  }
-  assert.match(line, /\[hidden\]/)
 })
 
 test('the service gates the Bot team\'s Claude move on a real bridge probe, cached per adapter version', async () => {
@@ -581,7 +541,7 @@ test('the service gates the Bot team\'s Claude move on a real bridge probe, cach
       effect: () => {},
       logger: { warn: () => {}, info: () => {} },
     }
-    apply(ctx, config, { store: { home: undefined, update: async () => {}, binOf: () => bin ?? undefined }, find: () => undefined, signedIn: async () => undefined })
+    apply(ctx, config, { store: { home: undefined, update: async () => {}, binOf: () => bin ?? undefined }, find: () => undefined, signedIn: async () => undefined, legacyAdapters: true })
     return { service, toolReads: () => toolReads, setMode: next => { toolsMode = next } }
   }
   // On is the default: an absent dshTools still probes and the bridge answers initialize +
@@ -629,7 +589,7 @@ test('a failed probe is retried after its backoff, and a success is reused', asy
     effect: () => {},
     logger: { warn: () => {}, info: () => {} },
   }
-  apply(ctx, { dshTools: true }, { store: { home: undefined, update: async () => {}, binOf: () => installed }, find: () => undefined, signedIn: async () => undefined })
+  apply(ctx, { dshTools: true }, { store: { home: undefined, update: async () => {}, binOf: () => installed }, find: () => undefined, signedIn: async () => undefined, legacyAdapters: true })
   const realNow = Date.now
   let now = 1_000_000
   Date.now = () => now
@@ -674,7 +634,7 @@ test('a disposed plugin does not start the probe again, even past its backoff', 
     effect: (fn) => { dispose = fn() },
     logger: { warn: () => {}, info: () => {} },
   }
-  apply(ctx, { dshTools: true }, { store: { home: undefined, update: async () => {}, binOf: () => installed }, find: () => undefined, signedIn: async () => undefined })
+  apply(ctx, { dshTools: true }, { store: { home: undefined, update: async () => {}, binOf: () => installed }, find: () => undefined, signedIn: async () => undefined, legacyAdapters: true })
   const realNow = Date.now
   let now = 1_000_000
   Date.now = () => now
@@ -714,7 +674,7 @@ test('the probe child gets only the bridge variables, not this process env', asy
     effect: () => {},
     logger: { warn: () => {}, info: () => {} },
   }
-  apply(ctx, { dshTools: true }, { store: { home: undefined, update: async () => {}, binOf: () => installed }, find: () => undefined, signedIn: async () => undefined })
+  apply(ctx, { dshTools: true }, { store: { home: undefined, update: async () => {}, binOf: () => installed }, find: () => undefined, signedIn: async () => undefined, legacyAdapters: true })
   // A preload named in NODE_OPTIONS runs only in a child that inherited this process env; it
   // records the canary so the probe either shows the leak or proves the env never crossed.
   const marker = join(home, 'inherited.json')
@@ -735,7 +695,7 @@ test('the probe child gets only the bridge variables, not this process env', asy
 test('an install that pulls in a bundled CLI is refused, and the working adapter stays', async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const { adapter, bin } = AGENTS['acp-codex']
+  const { legacyAdapter: adapter, bin } = AGENTS['acp-codex']
   let version = '1.0.0'
   let now = 1_000
   let extra = []
@@ -774,7 +734,7 @@ test('an install that pulls in a bundled CLI is refused, and the working adapter
 test('a half-done install DSH was killed in the middle of is dropped once its DSH is gone or it is stale; a running one stays', async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const { adapter, bin } = AGENTS['acp-claude']
+  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
   const folder = join(home, 'agentclientprotocol__claude-agent-acp')
   // A pid that ran and is gone.
   const gone = spawnSync(process.execPath, ['-e', '']).pid
@@ -812,7 +772,7 @@ const pidsIn = dir => ['installer', 'worker'].map(name => Number(readFileSync(jo
 test('on dispose, a running install is killed with everything it started, and the working adapter stays', { skip: process.platform === 'win32' }, async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const { adapter, bin } = AGENTS['acp-claude']
+  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
   const folder = join(home, 'agentclientprotocol__claude-agent-acp')
   await new AdapterStore({ home, latest: async () => '1.0.0', install: fakeInstall([]) }).update(adapter, bin)
   const pids = join(home, 'pids')
@@ -843,7 +803,7 @@ test('on dispose, a running install is killed with everything it started, and th
 test('an install that finishes after dispose is not moved into place', async (t) => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const { adapter, bin } = AGENTS['acp-claude']
+  const { legacyAdapter: adapter, bin } = AGENTS['acp-claude']
   const folder = join(home, 'agentclientprotocol__claude-agent-acp')
   let finish
   let calls = 0

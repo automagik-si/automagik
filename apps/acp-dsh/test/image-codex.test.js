@@ -1,7 +1,6 @@
-// The image run's lockdown against a real Codex and a real codex-acp (image.js, #870). Opt-in:
-// The ordinary plugin CI job installs neither; every test here skips unless both are named:
-//   AUTOMAGIK_TEST_CODEX_ACP  codex-acp's dist/index.js
-//   AUTOMAGIK_TEST_CODEX      a Codex executable (the native one, or its launcher)
+// The image run's lockdown against a real Codex (image.js, #870). Opt-in:
+// The ordinary plugin CI job installs no Codex CLI; every test here skips unless named:
+//   AUTOMAGIK_TEST_CODEX      a Codex executable (the native binary, or its launcher)
 // Codex runs in a throwaway HOME and CODEX_HOME made here: it is never signed in, no model
 // request is sent, and nothing of the person's own Codex home is read or written.
 import assert from 'node:assert/strict'
@@ -17,9 +16,8 @@ import { checkFeatures, checkOffered, configArgs, IMAGE_FEATURES_ALSO_OFF, IMAGE
 import { ensureChatProfiles } from '../src/host/codex-chat-profiles.js'
 import { isAuthRequired } from '../src/host/names.js'
 
-const ADAPTER = process.env.AUTOMAGIK_TEST_CODEX_ACP
 const CODEX = process.env.AUTOMAGIK_TEST_CODEX
-const skip = ADAPTER && CODEX ? false : 'set AUTOMAGIK_TEST_CODEX_ACP and AUTOMAGIK_TEST_CODEX to run against a real Codex'
+const skip = CODEX ? false : 'set AUTOMAGIK_TEST_CODEX to run against a real Codex'
 
 function home(t, config = '') {
   // The root stays as mkdtemp names it: the macOS temp folder is reached through a symlink,
@@ -35,13 +33,13 @@ function home(t, config = '') {
     HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', ALL_PROXY: 'http://127.0.0.1:9',
     NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost',
   }
-  return { root, env, launch: { command: process.execPath, args: [ADAPTER], env } }
+  return { root, env, launch: { command: CODEX, args: ['app-server', '--listen', 'stdio://'], driver: 'codex-native', env } }
 }
 const cli = (launch, args) => new Promise((resolve, reject) => {
-  execFile(launch.command, [...launch.args, 'cli', ...args], { env: { ...process.env, ...launch.env, NO_COLOR: '1' }, cwd: tmpdir(), timeout: 30_000, maxBuffer: 8 << 20 }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+  execFile(CODEX, args, { env: { ...process.env, ...launch.env, NO_COLOR: '1' }, cwd: tmpdir(), timeout: 30_000, maxBuffer: 8 << 20 }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
 })
 
-// A fixed loopback Responses peer, so a real codex-acp session can run signed out. One ordinary
+// A fixed loopback Responses peer, so a real Codex session can run signed out. One ordinary
 // answer is returned; nothing leaves this computer and no model is asked.
 async function fixedPeer(t) {
   const inputs = []
@@ -83,8 +81,8 @@ const execDescription = input => (input ?? [])
   .flatMap(item => (item.type === 'additional_tools' ? item.tools ?? [] : []))
   .find(tool => tool.name === 'functions')?.tools?.find(tool => tool.name === 'exec')?.description ?? ''
 
-// The session's own path: CODEX_CONFIG goes to codex-acp, which hands it to Codex per thread.
-// A signed-out Codex stops at `session/new` without a provider, so this starts a real session
+// The session's own path: CODEX_CONFIG is forwarded by codex-native as per-thread -c overrides.
+// A signed-out Codex needs a provider override to answer a turn, so this starts a real session
 // with the fixed loopback peer and reads the model-visible tools Codex itself built.
 async function session(t, launch, env, cwd, overrides, peer) {
   const run = new AgentRun({
@@ -159,10 +157,9 @@ test('real Codex: a config it cannot load is told apart', { skip }, async (t) =>
   await assert.rejects(imageSetup(launch), error => error.kind === 'config')
 })
 
-// The session's own path: CODEX_CONFIG goes to codex-acp, which hands it to Codex per thread.
-// Without a provider a signed-out Codex stops at `session/new`; with the fixed loopback peer
-// the next test reads the model-visible tools Codex built from that per-thread config.
-test('real codex-acp: starts with the run\'s CODEX_CONFIG and stops at the sign-in', { skip }, async (t) => {
+// The session's own path: CODEX_CONFIG goes to codex-native, which passes it to Codex per process.
+// With the fixed loopback peer the next test reads the model-visible tools Codex built from that config.
+test('real codex-native: starts with the run\'s CODEX_CONFIG and stops at the sign-in', { skip }, async (t) => {
   const { root, launch, env } = home(t)
   const { overrides } = await imageSetup(launch)
   const run = new AgentRun({ ...launch, env: { ...env, CODEX_CONFIG: JSON.stringify(overrides) }, cwd: join(root, 'cwd'), name: 'Codex', mcpServers: [] })
@@ -171,7 +168,7 @@ test('real codex-acp: starts with the run\'s CODEX_CONFIG and stops at the sign-
   assert.equal(typeof run.init?.protocolVersion, 'number', 'initialize answered')
 })
 
-test('real codex-acp: the per-thread CODEX_CONFIG is honoured for view_image', { skip, timeout: 90_000 }, async (t) => {
+test('real codex-native: the per-thread CODEX_CONFIG is honoured for view_image', { skip, timeout: 90_000 }, async (t) => {
   const { root, launch, env } = home(t)
   const cwd = realpathSync(join(root, 'cwd'))
   const { overrides } = await imageSetup(launch, { cwd })

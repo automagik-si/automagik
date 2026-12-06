@@ -9,10 +9,11 @@ import { coverLegacyOmni, hasLegacyOmniCoverage } from './positions.js'
 import { registryAttachment } from '../shared/roles.js'
 import { createSpaceReads } from './agent-space.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { MCP_PATH, AGENT_TOOLS, botConfig, roomConfig, createAgentAccess } from './agent-access.js'
+import { AGENT_ACCESS_PROVENANCE_RECORD, MCP_PATH, AGENT_TOOLS, botConfig, roomConfig, createAgentAccess } from './agent-access.js'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { install as installBtw } from './btw.js'
 import { createPrivacy } from './privacy.js'
 import { createPets } from './pets.js'
@@ -26,7 +27,7 @@ import { effectiveMarkOf } from '../shared/native-tools.js'
 import { normalizeAddressList } from './browser/address-policy.js'
 import { revokeWindowProof, windowProof } from './desktop-window.js'
 import { isWindowEndpoint } from './extend.js'
-import { appBrowserBridge, COLORS, EXTRA_COLORS, IMAGE_ROUTE, inWebHost, PET_CODEX_ROUTE, PET_ROUTE, ROUTE } from './constants.js'
+import { appBrowserBridge, COLORS, EXTRA_COLORS, IMAGE_ROUTE, inWebHost, PET_CODEX_ROUTE, PET_ROUTE, ROUTE, SOURCE_KIND } from './constants.js'
 import { nativeWorkersView } from './native-workers.js'
 import { installRoles } from './roles.js'
 import { ROLES_OFF_REASON } from '../shared/roles.js'
@@ -418,6 +419,7 @@ export function install(rt) {
     secretSourcesPresent: rt.secretSourcesPresent(),
     vaultInstalled,
     capabilityStatuses: rt.capabilityStatusesView(),
+    inbox: rt.inboxView?.() ?? null,
     ...rt.extended.live(),
     // Per Bot whose model menu a plugin owns, that menu (host-models.js); absent otherwise.
     ...rt.hostModelsView?.(),
@@ -1103,6 +1105,12 @@ export function install(rt) {
       if (body.permission === null || body.permission === '') delete state.prefs.permission
       else state.prefs.permission = rt.checkPreset(body.permission)
     }
+    // The team default agent preset a new Bot starts with when createBot names none.
+    if (body.defaultBotPreset !== undefined) {
+      if (body.defaultBotPreset === null || body.defaultBotPreset === '') delete state.prefs.defaultBotPreset
+      else if (typeof body.defaultBotPreset !== 'string') throw invalid('An agent preset must be named by its id')
+      else state.prefs.defaultBotPreset = await rt.checkedPreset(body.defaultBotPreset.trim())
+    }
     // The background jobs' model (models.js backgroundModel): a model DSH serves, with its key
     // set, that answers beside the chats, never an agent over ACP. None: DSH's default model.
     if (body.backgroundModel !== undefined) {
@@ -1179,7 +1187,7 @@ export function install(rt) {
       const execute = (...args) => ownerTransaction(() => name === 'switchRoute'
         ? rt.withModelChange(args[0], () => original(...args)) : original(...args))
       rt[name] = ownershipMutators.has(name) || name === 'updateRoom' ? async (...args) => {
-        const leave = name !== 'updateRoom' || args[1]?.workDir !== undefined ? rt.enterOwnership() : undefined
+        const leave = name !== 'updateRoom' || args[1]?.workDir !== undefined || args[1]?.extraDirs !== undefined ? rt.enterOwnership() : undefined
         try { return await execute(...args) } finally { leave?.() }
       } : execute
     }
@@ -1188,7 +1196,7 @@ export function install(rt) {
     'agent-adopt', 'bot-session-adopt', 'agent-bot-adopt', 'agent-bot-rollback', 'agent-archive', 'remove-agent',
     'bot-fresh', 'bot-new-part', 'bot-open-part'])
   const enterRequestOwnership = (endpoint, payload) => ownershipEndpoints.has(endpoint)
-    || (endpoint === 'update-room' && payload?.workDir !== undefined) ? rt.enterOwnership() : undefined
+    || (endpoint === 'update-room' && (payload?.workDir !== undefined || payload?.extraDirs !== undefined)) ? rt.enterOwnership() : undefined
   const adminActions = new Set([...AGENT_TOOLS.map(tool => tool.endpoint),
     'state', 'switch-route', 'duplicate-bot', 'add-agent', 'remove-agent', 'set-flags', 'set-main', 'set-chief', 'set_chief', 'prepare-omni-operator',
     'agent-adopt', 'bot-session-adopt', 'agent-bot-adopt', 'agent-bot-rollback', 'role-attach', 'role-detach',
@@ -1487,7 +1495,7 @@ export function install(rt) {
         case 'create-bot': {
           // `private` and `shell` are the user's own create fields (no acting Bot here):
           // a Bot created private starts without a shell unless `shell` says otherwise.
-          const options = { name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, section: body.section, sectionId: body.sectionId, private: body.private, shell: body.shell, reviewerId: body.reviewerId, reviewGuard: body.reviewGuard,
+          const options = { name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, section: body.section, sectionId: body.sectionId, private: body.private, shell: body.shell, reviewerId: body.reviewerId, reviewGuard: body.reviewGuard,
             waitingRole: body.waitingRole === SOLVER_ROLE_ID ? SOLVER_ROLE_ID : undefined, reviewerMade: body.reviewerMade === true,
             solverAuto: body.solverAuto === true, solverModelChoice: body.solverModelChoice === true }
           await rt.load()
@@ -1630,6 +1638,7 @@ export function install(rt) {
             add: Array.isArray(body.add) ? body.add : undefined,
             remove: Array.isArray(body.remove) ? body.remove : undefined,
             workDir: body.workDir,
+            extraDirs: body.extraDirs,
             permission: body.permission,
             section: body.section,
             sectionId: body.sectionId,
@@ -1767,6 +1776,7 @@ export function install(rt) {
           }
           return ok(true)
         case 'secret-set':
+        case 'secret-allow':
         case 'secret-cancel':
         case 'secret-update':
         case 'secret-delete':
@@ -1833,32 +1843,23 @@ export function install(rt) {
         case 'answer-question': {
           if (typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
           await rt.load()
-          return ok(await rt.answerQuestion(body.sessionId, body.questionId, body.answer))
+          return ok(await rt.answerQuestion(
+            body.sessionId,
+            body.questionId,
+            body.answer,
+            body.requestId === undefined ? undefined : { requestId: body.requestId },
+          ))
         }
         case 'view-reply': {
           if (typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
           await rt.load()
-          const past = rt.pastOwners.get(body.sessionId)
-          const sessionId = rt.botOf(body.sessionId) ? rt.chatOf(body.sessionId) : past && past.roomId === undefined ? rt.chatOf(past.botId) : body.sessionId
-          const pending = rt.own(state.views, sessionId)
-          if (pending === undefined || pending.id !== body.viewId) return fail('This view is no longer open', 'bot/stale')
-          const checked = validateViewAnswer(pending.view, body.action, body.values)
-          if (checked.error !== undefined) return fail(checked.error, 'bot/invalid')
-          const reply = viewReply(pending, body.action, body.values)
-          if (reply === undefined) return fail('Nothing to send', 'bot/invalid')
-          // Claim the view before queueing so a second answer is refused.
-          delete state.views[sessionId]
-          try {
-            await rt.ensureCapabilities(sessionId)
-            const agent = await rt.resolveAgent(sessionId)
-            agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source: reply.source }))
-            await ctx.sessions.flush(agent.session)
-          } catch (error) {
-            state.views[sessionId] ??= pending
-            throw error
-          }
-          await rt.save()
-          return ok(true)
+          return ok(await rt.answerView(
+            body.sessionId,
+            body.viewId,
+            body.action,
+            body.values,
+            body.requestId === undefined ? undefined : { requestId: body.requestId },
+          ))
         }
         // A photo for the next `send`, one per call: a phone's link carries a few MB per
         // message, so photos travel one by one and the message names them.
@@ -1876,13 +1877,17 @@ export function install(rt) {
           const text = String(body.text ?? '').trim()
           const ids = Array.isArray(body.images) ? body.images.map(String) : []
           if ((text === '' && ids.length === 0) || typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
+          if (body.mode !== undefined && body.mode !== 'queue' && body.mode !== 'steer') return fail('Choose queue or steer mode', 'bot/invalid')
           const images = ids.map(id => staged.get(id))
           if (images.some(entry => entry === undefined)) return fail('A photo did not arrive. Send it again.', 'bot/stale')
           await rt.load()
+          const blocked = sendGuardFailure(text)
+          if (blocked !== undefined) return fail(blocked.message, blocked.code)
           const admitted = browserSend.getStore()
           await rt.sendUser({
             sessionId: body.sessionId,
             voicePane: body.voicePane,
+            ...(body.mode !== undefined ? { mode: body.mode } : {}),
             content: [
               ...(text === '' ? [] : [{ type: 'text', text }]),
               ...images.map(({ mediaType, data }) => ({ type: 'image', mediaType, data })),
@@ -2241,7 +2246,34 @@ export function install(rt) {
     }
   }
 
-  const agentAccess = createAgentAccess(rt, handle, { transaction: adminTransaction, enterRequestOwnership })
+  const sendGuardFailure = (text) => {
+    const readOnly = rt.readOnly?.()
+    if (readOnly !== undefined) return { message: readOnly, code: 'bot/read-only' }
+    if (rt.loginTextMatches?.(text) === true) return { message: CODE_REFUSED, code: 'bot/refused' }
+    return undefined
+  }
+
+  const sendChat = async ({ sessionId, text, requestId, agentAccess }) => {
+    const cleanText = String(text ?? '').trim()
+    if (cleanText === '' || typeof sessionId !== 'string' || sessionId === '') {
+      return { ok: false, error: Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' }) }
+    }
+    try {
+      await rt.load()
+      const blocked = sendGuardFailure(cleanText)
+      if (blocked !== undefined) return { ok: false, error: Object.assign(new Error(blocked.message), { code: blocked.code }) }
+      await rt.sendUser({
+        sessionId,
+        requestId,
+        content: [{ type: 'text', text: cleanText }],
+        ...(agentAccess !== undefined ? { agentAccess } : {}),
+      })
+      return { ok: true, value: true }
+    } catch (error) {
+      return { ok: false, error }
+    }
+  }
+  const agentAccess = createAgentAccess(rt, handle, { transaction: adminTransaction, enterRequestOwnership, sendChat })
   rt.agentAccess = agentAccess
   ctx.effect(() => {
     void agentAccess.resume().catch(() => rt.warn('Agent access could not start'))
@@ -2330,9 +2362,90 @@ export function install(rt) {
   // How a user message reaches a Session: a Bot id, a group chat's id, or an earlier
   // part of either resolves to its current part. `content` is the prompt blocks DSH
   // takes (text, image, file receipts); `requestId` lands on the message's source.
+  const MAX_CARD_REQUESTS = 500
+  const MAX_REQUEST_ID_LENGTH = 256
   const questionAnswers = new WeakSet()
+  const viewAnswers = new WeakSet()
+  const settledCardRequests = new Map()
+  const inFlightCardRequests = new Map()
 
-  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane }, humanCurrent) {
+  const parseRequestId = (options) => {
+    if (options === undefined) return undefined
+    if (typeof options === 'string') {
+      if (options.trim() === '' || options.length > MAX_REQUEST_ID_LENGTH) throw invalid('Invalid requestId')
+      return options
+    }
+    if (options !== null && typeof options === 'object' && !Array.isArray(options)) {
+      if (options.requestId === undefined) return undefined
+      if (typeof options.requestId !== 'string' || options.requestId.trim() === '' || options.requestId.length > MAX_REQUEST_ID_LENGTH) {
+        throw invalid('Invalid requestId')
+      }
+      return options.requestId
+    }
+    throw invalid('Invalid request options')
+  }
+
+  const resolveCardSession = (sessionRef) => {
+    if (rt.botOf(sessionRef)) return rt.chatOf(sessionRef)
+    const past = rt.pastOwners.get(sessionRef)
+    if (past !== undefined) {
+      if (past.roomId === undefined) return rt.chatOf(past.botId)
+      const current = rt.roomOf(past.roomId)?.sessions?.[past.botId]
+      if (current !== undefined) return current
+    }
+    return sessionRef
+  }
+
+  const hasValidGroupSeat = (card, sessionId) => {
+    if (card?.roomId === undefined) return true
+    const seatOwner = rt.groupOwners?.get?.(sessionId)
+    return seatOwner?.roomId === card.roomId && seatOwner?.botId === card.botId
+  }
+
+  const withCardIdempotency = async (kind, cardId, requestId, run) => {
+    if (requestId === undefined) return run()
+    const settled = settledCardRequests.get(requestId)
+    if (settled !== undefined) {
+      if (settled.kind !== kind || settled.cardId !== cardId) {
+        throw invalid('This requestId was already used for another card')
+      }
+      return true
+    }
+    const pending = inFlightCardRequests.get(requestId)
+    if (pending !== undefined) {
+      if (pending.kind !== kind || pending.cardId !== cardId) {
+        throw invalid('This requestId is already in flight for another card')
+      }
+      return pending.promise
+    }
+    const promise = (async () => {
+      const result = await run()
+      settledCardRequests.set(requestId, { kind, cardId })
+      while (settledCardRequests.size > MAX_CARD_REQUESTS) {
+        settledCardRequests.delete(settledCardRequests.keys().next().value)
+      }
+      return result
+    })()
+    inFlightCardRequests.set(requestId, { kind, cardId, promise })
+    try {
+      return await promise
+    } finally {
+      if (inFlightCardRequests.get(requestId)?.promise === promise) inFlightCardRequests.delete(requestId)
+    }
+  }
+
+  const isHiddenTurn = (sessionId) => {
+    const info = rt.live?.get(sessionId)?.info
+    if (info?.kind !== SOURCE_KIND) return false
+    return info.role === 'stopped'
+      || info.role === 'handoff-note'
+      || (info.role === 'handoff' && info.resume !== true)
+      || (info.role === 'request' && info.audience !== 'user')
+  }
+
+  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane, agentAccess, mode = 'queue' }, humanCurrent) {
+    if (mode !== 'queue' && mode !== 'steer') throw invalid('Choose queue or steer mode')
+    rt.admitRequestPrincipal?.(requestId)
     const past = rt.pastOwners.get(ref)
     const room = rt.roomOf(ref)
     const sessionId = rt.botOf(ref) ? rt.chatOf(ref)
@@ -2342,50 +2455,167 @@ export function install(rt) {
     if (room !== undefined || past?.roomId !== undefined) await rt.openRoomCold?.(sessionId)
     await rt.ensureCapabilities(sessionId)
     if (voicePane !== undefined && ref === sessionId) rt.roleRuntime.voice.originate(sessionId, voicePane, requestId)
+    const recordProvenance = async () => {
+      if (agentAccess === undefined) return false
+      const liveSession = ctx.get?.('agents')?.get?.(sessionId)?.session
+        ?? ctx.sessions?.get?.(sessionId)
+        ?? (await rt.resolveAgent?.(sessionId))?.session
+      if (!liveSession) {
+        throw Object.assign(new Error('Could not resolve a live session for agent-access provenance.'), { code: 'bot/refused' })
+      }
+      const data = {
+        requestId,
+        ...(typeof agentAccess.tokenId === 'string' ? { tokenId: agentAccess.tokenId } : {}),
+        tokenName: String(agentAccess.tokenName ?? ''),
+        scopes: Array.isArray(agentAccess.scopes) ? [...agentAccess.scopes] : [],
+      }
+      if (typeof liveSession.appendPluginRecord === 'function') {
+        liveSession.appendPluginRecord(AGENT_ACCESS_PROVENANCE_RECORD, data)
+      } else if (typeof liveSession.append === 'function') {
+        appendPluginRecord(liveSession, AGENT_ACCESS_PROVENANCE_RECORD, data)
+      } else {
+        throw Object.assign(new Error('Could not persist agent-access provenance.'), { code: 'bot/refused' })
+      }
+      if (await ctx.sessions?.flush?.(liveSession) === false) {
+        throw Object.assign(new Error('Could not persist agent-access provenance.'), { code: 'bot/refused' })
+      }
+      return true
+    }
+    const recordedBeforePrompt = await recordProvenance()
+    // Never inject a user steer into a hidden Bot-to-Bot turn: degrade cleanly to queue.
+    const promptMode = mode === 'steer' && !isHiddenTurn(sessionId) ? 'steer' : 'queue'
     const signal = AbortSignal.timeout(30_000)
-    const send = () => ctx.sessionController.prompt({ requestId, sessionId, mode: 'queue', content }, signal)
+    const promptBase = {
+      requestId,
+      sessionId,
+      content,
+      ...(agentAccess !== undefined ? { agentAccess } : {}),
+    }
+    const send = async () => {
+      try {
+        await ctx.sessionController.prompt({ ...promptBase, mode: promptMode }, signal)
+      } catch (error) {
+        if (promptMode !== 'steer' || error?.code !== 'session/steer-unavailable') throw error
+        await ctx.sessionController.prompt({ ...promptBase, mode: 'queue' }, signal)
+      }
+    }
     const admission = rt.humanSecretAdmission
     if (admission === undefined || humanCurrent === undefined) await send()
     else await admission.dispatch({ id: sessionId, requestId, content,
       current: () => !signal.aborted && humanCurrent() }, send)
+    if (!recordedBeforePrompt) await recordProvenance()
   }
 
-  // The user's answer to an ask_user card, from the web or an IM chat. A Bot id or an
-  // earlier part of its own chat means the current one.
-  async function answerQuestion(sessionRef, questionId, answer) {
-    const past = rt.pastOwners.get(sessionRef)
-    const sessionId = rt.botOf(sessionRef) ? rt.chatOf(sessionRef) : past && past.roomId === undefined ? rt.chatOf(past.botId) : sessionRef
-    const question = rt.own(state.questions, sessionId)
-    if (question === undefined || question.id !== questionId) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
-    const reply = questionReply(question, answer)
-    if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
-    if (questionAnswers.has(question)) throw Object.assign(new Error('This question is already being answered'), { code: 'bot/stale' })
-    questionAnswers.add(question)
-    try {
-      await rt.ensureCapabilities(sessionId)
-      const agent = await rt.resolveAgent(sessionId)
-      if (state.questions[sessionId] !== question) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
-      const owner = rt.chatOwners.get(sessionId)
-      const solverRequest = owner === undefined ? undefined
-        : await rt.reviewRequest?.(owner, { question: reply.source.callId, text: answer?.custom })
-      if (state.questions[sessionId] !== question) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
-      delete state.questions[sessionId]
-      const source = solverRequest ? { ...reply.source, solverRequest } : reply.source
-      try {
-        agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source }))
-        await ctx.sessions.flush(agent.session)
-      } catch (error) {
-        state.questions[sessionId] ??= question
-        throw error
+  // The user's answer to an ask_user card, from the web or a channel chat. A Bot id or an
+  // earlier part of its own chat (or group member session) means the current one.
+  async function answerQuestion(sessionRef, questionId, answer, options) {
+    const requestId = parseRequestId(options)
+    const admitted = requestId === undefined ? undefined : rt.admitRequestPrincipal?.(requestId)
+    const callerRole = admitted?.role ?? rt.ctx.get?.('automagikCaller')?.current?.()?.role
+    const sessionId = resolveCardSession(sessionRef)
+    return withCardIdempotency('question', questionId, requestId, async () => {
+      const question = rt.own(state.questions, sessionId)
+      if (question === undefined || question.id !== questionId || !hasValidGroupSeat(question, sessionId)) {
+        throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
       }
-      await rt.save()
-      return true
-    } finally {
-      questionAnswers.delete(question)
-    }
+      const reply = questionReply(question, answer)
+      if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
+      if (questionAnswers.has(question)) throw Object.assign(new Error('This question is already being answered'), { code: 'bot/stale' })
+      questionAnswers.add(question)
+      try {
+        await rt.ensureCapabilities(sessionId)
+        const agent = await rt.resolveAgent(sessionId)
+        if (state.questions[sessionId] !== question || !hasValidGroupSeat(question, sessionId)) {
+          throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
+        }
+        const owner = rt.chatOwners.get(sessionId)
+        const solverRequest = owner === undefined ? undefined
+          : await rt.reviewRequest?.(owner, { question: reply.source.callId, text: answer?.custom })
+        if (state.questions[sessionId] !== question || !hasValidGroupSeat(question, sessionId)) {
+          throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
+        }
+        delete state.questions[sessionId]
+        const source = {
+          ...reply.source,
+          ...(solverRequest ? { solverRequest } : {}),
+          ...(callerRole === undefined ? {} : { principalRole: callerRole }),
+          ...(requestId === undefined ? {} : { rpcId: requestId }),
+        }
+        try {
+          agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source }))
+          await ctx.sessions.flush(agent.session)
+        } catch (error) {
+          state.questions[sessionId] ??= question
+          throw error
+        }
+        await rt.save()
+        return true
+      } finally {
+        questionAnswers.delete(question)
+      }
+    })
   }
 
-  Object.assign(rt, { sendUser, answerQuestion })
+  // The user's answer to an interactive show_view card, symmetric with answerQuestion.
+  // Accepts either `(sessionRef, viewId, { action, values }, options)` or
+  // `(sessionRef, viewId, action, values, options)`.
+  async function answerView(sessionRef, viewId, actionOrAnswer, valuesOrOptions, maybeOptions) {
+    let action
+    let values
+    let requestOptions
+    if (actionOrAnswer !== null && typeof actionOrAnswer === 'object' && !Array.isArray(actionOrAnswer)) {
+      action = actionOrAnswer.action
+      values = actionOrAnswer.values
+      requestOptions = valuesOrOptions
+    } else {
+      action = actionOrAnswer
+      values = valuesOrOptions
+      requestOptions = maybeOptions
+    }
+    const requestId = parseRequestId(requestOptions)
+    const admitted = requestId === undefined ? undefined : rt.admitRequestPrincipal?.(requestId)
+    const callerRole = admitted?.role ?? rt.ctx.get?.('automagikCaller')?.current?.()?.role
+    const sessionId = resolveCardSession(sessionRef)
+    return withCardIdempotency('view', viewId, requestId, async () => {
+      const pending = rt.own(state.views, sessionId)
+      if (pending === undefined || pending.id !== viewId || !hasValidGroupSeat(pending, sessionId)) {
+        throw Object.assign(new Error('This view is no longer open'), { code: 'bot/stale' })
+      }
+      const checked = validateViewAnswer(pending.view, action, values)
+      if (checked.error !== undefined) throw Object.assign(new Error(checked.error), { code: 'bot/invalid' })
+      const reply = viewReply(pending, action, values)
+      if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
+      if (viewAnswers.has(pending)) throw Object.assign(new Error('This view is already being answered'), { code: 'bot/stale' })
+      viewAnswers.add(pending)
+      try {
+        await rt.ensureCapabilities(sessionId)
+        const agent = await rt.resolveAgent(sessionId)
+        if (state.views[sessionId] !== pending || !hasValidGroupSeat(pending, sessionId)) {
+          throw Object.assign(new Error('This view is no longer open'), { code: 'bot/stale' })
+        }
+        // Claim the view before queueing so a second answer is refused.
+        delete state.views[sessionId]
+        const source = {
+          ...reply.source,
+          ...(callerRole === undefined ? {} : { principalRole: callerRole }),
+          ...(requestId === undefined ? {} : { rpcId: requestId }),
+        }
+        try {
+          agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source }))
+          await ctx.sessions.flush(agent.session)
+        } catch (error) {
+          state.views[sessionId] ??= pending
+          throw error
+        }
+        await rt.save()
+        return true
+      } finally {
+        viewAnswers.delete(pending)
+      }
+    })
+  }
+
+  Object.assign(rt, { sendUser, answerQuestion, answerView })
 
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => ctx.connection.fetch.register({

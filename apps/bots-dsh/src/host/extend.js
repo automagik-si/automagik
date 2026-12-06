@@ -16,6 +16,11 @@
 //                                  fn(botId, sessionId) returns text or nothing
 //   botModels(kind, source)        the model menu of the Bots of one kind, owned by the
 //                                  plugin that hosts them (host-models.js has the shape)
+//   groupCards(fn)                 decide whether ask_user / show_view cards are allowed
+//                                  in a channel-originated group turn; fn({ kind, sessionId,
+//                                  roomId, botId, roomSessionId }) returns true, { allowed,
+//                                  origin? }, or false (fail-closed)
+//   memory(provider)               register the singleton external memory provider (RFC 0054)
 //   genui.publish(batchId, row)    one row of a live kit card, merged into the slice every
 //                                  state answer carries (genui.js has the shape and the cap)
 //   media.register(name, fn)       bytes a kit card shows, served by the kit's media route
@@ -49,8 +54,58 @@ export function install(rt) {
   const sessionOwners = []
   let sessionOwnersRevision = 0
   const senders = []
+  const taintHooks = []
   const rules = []
+  const groupCardRules = []
   const botModels = new Map()
+  let activeMemoryProvider
+  const memoryListeners = []
+  const MEMORY_PROVIDER_METHODS = [
+    'promptSection', 'onTurnEnd', 'reviews', 'reviewStatus',
+    'remember', 'forget', 'recall',
+    'renew', 'archiveBot', 'archiveGroup', 'liftHolds', 'tidyNow', 'tidyStatus',
+    'endpoint', 'edit', 'add', 'news',
+  ]
+  const notifyMemoryListeners = () => {
+    for (const listener of memoryListeners.slice()) {
+      try { listener(activeMemoryProvider) } catch (error) { rt.warn?.('ds-bot: memory provider listener failed: %s', error?.message ?? error) }
+    }
+  }
+  const assertFn = (fn, label) => {
+    if (typeof fn !== 'function') throw new Error(`ds-bot: ${label} needs a function`)
+  }
+  const assertName = (name, label) => {
+    if (typeof name !== 'string' || name.trim() === '' || name === '__proto__') {
+      throw new Error(`ds-bot: ${label} needs a valid name`)
+    }
+  }
+  const sanitizeOrigin = (value, depth = 0, seen = new WeakSet()) => {
+    if (value === undefined || value === null) return undefined
+    if (typeof value === 'string' || typeof value === 'boolean') return value
+    if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+    if (typeof value !== 'object' || depth >= 6) return undefined
+    if (seen.has(value)) return undefined
+    seen.add(value)
+    try {
+      if (Array.isArray(value)) {
+        const list = []
+        for (const item of value) {
+          const clean = item === null ? null : sanitizeOrigin(item, depth + 1, seen)
+          if (clean !== undefined) list.push(clean)
+        }
+        return list
+      }
+      const out = {}
+      for (const [key, entry] of Object.entries(value)) {
+        if (key === '__proto__' || key === 'toJSON' || typeof entry === 'function' || entry === undefined) continue
+        const clean = entry === null ? null : sanitizeOrigin(entry, depth + 1, seen)
+        if (clean !== undefined) Object.defineProperty(out, key, { value: clean, enumerable: true, writable: true, configurable: true })
+      }
+      return out
+    } finally {
+      seen.delete(value)
+    }
+  }
   const add = (list, item) => {
     list.push(item)
     return () => {
@@ -59,6 +114,8 @@ export function install(rt) {
     }
   }
   const addRule = (scope, fn, order) => {
+    assertFn(fn, 'rule')
+    if (!Number.isFinite(order)) throw new Error('ds-bot: rule order must be finite')
     const dispose = add(rules, { scope, fn, order })
     rules.sort((a, b) => a.order - b.order)
     return dispose
@@ -112,6 +169,8 @@ export function install(rt) {
 
   // Frozen, so the entry another plugin gets from `endpointOf` cannot be given a new function.
   const register = (name, fn, read, window) => {
+    assertName(name, 'endpoint')
+    assertFn(fn, `endpoint ${name}`)
     if (endpoints.has(name)) throw new Error(`ds-bot: endpoint ${name} is already served`)
     const entry = Object.freeze({ fn, read: read === true })
     if (window) windowEntries.add(entry)
@@ -172,18 +231,21 @@ export function install(rt) {
     },
     endpoint: (name, fn, { read = false } = {}) => register(name, fn, read, false),
     around(name, fn) {
+      assertName(name, 'around')
+      assertFn(fn, `around ${name}`)
       if (around.has(name)) throw new Error(`ds-bot: endpoint ${name} is already wrapped`)
       const entry = { fn }
       around.set(name, entry)
       return () => { if (around.get(name) === entry) around.delete(name) }
     },
-    view: fn => add(views, fn),
+    view: fn => { assertFn(fn, 'view hook'); return add(views, fn) },
     sessionOwner: fn => {
+      assertFn(fn, 'sessionOwner hook')
       const dispose = add(sessionOwners, fn)
       sessionOwnersRevision += 1
       return () => { dispose(); sessionOwnersRevision += 1 }
     },
-    live: fn => add(lives, fn),
+    live: fn => { assertFn(fn, 'live hook'); return add(lives, fn) },
     mainRules: (fn, { order = 0 } = {}) => addRule(legacyMainOrOmni, fn, order),
     // Selectors accept { position: 'chief' } and { role }; an empty selector matches every live Bot.
     rules(scope, fn, { order = 0 } = {}) {
@@ -201,6 +263,32 @@ export function install(rt) {
       botModels.set(kind, source)
       return () => { if (botModels.get(kind) === source) botModels.delete(kind) }
     },
+    groupCards(fn) {
+      assertFn(fn, 'groupCards hook')
+      return add(groupCardRules, fn)
+    },
+    memory(provider) {
+      if (activeMemoryProvider !== undefined) throw new Error('ds-bot: a memory provider is already registered')
+      if (typeof provider !== 'object' || provider === null || Array.isArray(provider)) {
+        throw new Error('ds-bot: a memory provider needs an object')
+      }
+      for (const method of MEMORY_PROVIDER_METHODS) assertFn(provider[method], `memory provider ${method}`)
+      if (provider.preStep !== undefined) assertFn(provider.preStep, 'memory provider preStep')
+      if (provider.enabled !== undefined && typeof provider.enabled !== 'boolean') {
+        throw new Error('ds-bot: memory provider enabled must be a boolean')
+      }
+      if (typeof provider.pocketMemory !== 'object' || provider.pocketMemory === null || Array.isArray(provider.pocketMemory)) {
+        throw new Error('ds-bot: memory provider needs pocketMemory')
+      }
+      for (const method of ['read', 'edit', 'add']) assertFn(provider.pocketMemory[method], `memory provider pocketMemory.${method}`)
+      activeMemoryProvider = provider
+      notifyMemoryListeners()
+      return () => {
+        if (activeMemoryProvider !== provider) return
+        activeMemoryProvider = undefined
+        notifyMemoryListeners()
+      }
+    },
   }
 
   // rt.stepHooks.sendsOutside(fn) classifies steps that send to people outside the team (an Omni
@@ -208,8 +296,16 @@ export function install(rt) {
   // or undefined when the caller has no Session, so a plugin can keep its rules for its own Sessions.
   // Auto never allows such a step by itself and every asking level asks the person (RFC 0031,
   // #1092). A hook that throws counts as true. The Bot team names no sender of its own.
-  rt.stepHooks = { sendsOutside: fn => add(senders, fn) }
+  // rt.stepHooks.taintsTurn(fn) classifies steps that ingest untrusted outside content or otherwise
+  // taint the Session turn (RFC 0054). A hook that throws fails closed and counts as true.
+  rt.stepHooks = {
+    sendsOutside: fn => { assertFn(fn, 'sendsOutside hook'); return add(senders, fn) },
+    taintsTurn: fn => { assertFn(fn, 'taintsTurn hook'); return add(taintHooks, fn) },
+  }
   rt.sendsOutside = (step, sessionId) => senders.some(fn => {
+    try { return fn({ tool: step.tool, args: step.args, sessionId }) === true } catch { return true }
+  })
+  rt.taintsTurn = (step, sessionId) => taintHooks.some(fn => {
     try { return fn({ tool: step.tool, args: step.args, sessionId }) === true } catch { return true }
   })
 
@@ -252,6 +348,37 @@ export function install(rt) {
     live: () => merged(lives),
     // The plugin that owns the model menu of a Bot kind, if one does.
     botModelsOf: kind => (typeof kind === 'string' ? botModels.get(kind) : undefined),
+    // Fail-closed: group ask_user / show_view cards are permitted only when a registered
+    // channel adapter hook explicitly returns true or { allowed: true, origin? }.
+    groupCardsFor(context) {
+      if (!context || typeof context !== 'object' || Array.isArray(context)) return { allowed: false }
+      const snapshot = Object.freeze({ ...context })
+      for (const fn of groupCardRules.slice()) {
+        try {
+          const result = fn(snapshot)
+          if (isPromise(result)) {
+            void result.catch(() => {})
+            continue
+          }
+          if (result === true) return { allowed: true }
+          if (result !== null && typeof result === 'object' && !Array.isArray(result) && result.allowed === true) {
+            const origin = sanitizeOrigin(result.origin)
+            return origin === undefined ? { allowed: true } : { allowed: true, origin }
+          }
+        } catch (error) {
+          rt.warn?.('ds-bot: a groupCards hook failed: %s', error?.message ?? error)
+        }
+      }
+      return { allowed: false }
+    },
+    groupCardsAllowed(context) {
+      return rt.extended.groupCardsFor(context).allowed === true
+    },
+    memoryProvider: () => activeMemoryProvider,
+    onMemoryProviderChange(fn) {
+      assertFn(fn, 'memory provider listener')
+      return add(memoryListeners, fn)
+    },
     // Legacy mainRules stays on its Group 3A selector until the host certifies the Omni provider path.
     rules: self => collectRules(({ scope }) => scope === legacyMainOrOmni, self),
     rulesFor(botId, sessionId) {

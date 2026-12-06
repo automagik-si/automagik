@@ -8,6 +8,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { direntKind, readDirWithFallback } from './dirent-kind.js'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -88,7 +89,9 @@ function studioSlug(name) {
 }
 
 async function directoryNames(dir, options) {
-  try { return await readdir(dir, options) } catch (error) {
+  try {
+    return options?.withFileTypes ? await readDirWithFallback(dir) : await readdir(dir, options)
+  } catch (error) {
     if (error?.code !== 'ENOENT') throw error
     return []
   }
@@ -129,8 +132,9 @@ async function writeMade(teamDir, made) {
 
 async function sweepStaging(dir) {
   const cutoff = Date.now() - STAGE_AGE
-  for (const entry of await directoryNames(dir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !/^\..+\.tmp$/.test(entry.name)) continue
+  for (const rawEntry of await directoryNames(dir, { withFileTypes: true })) {
+    const entry = await direntKind(dir, rawEntry)
+    if (!entry.isDirectory || !/^\..+\.tmp$/.test(entry.name)) continue
     const path = join(dir, entry.name)
     const info = await lstat(path).catch(() => undefined)
     if (info?.isDirectory() && info.mtimeMs < cutoff) await rm(path, { recursive: true, force: true })
@@ -196,8 +200,9 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
   // matching that record can put back the last complete version after a crash.
   async function recover(teamDir, made) {
     if (!canRecover()) return
-    for (const entry of await directoryNames(teamDir, { withFileTypes: true })) {
-      const id = entry.isDirectory() && PET_BACKUP.exec(entry.name)?.[1]
+    for (const rawEntry of await directoryNames(teamDir, { withFileTypes: true })) {
+      const entry = await direntKind(teamDir, rawEntry)
+      const id = entry.isDirectory && PET_BACKUP.exec(entry.name)?.[1]
       if (!id || !cleanPetId(id)) continue
       const backup = join(teamDir, entry.name)
       const target = join(teamDir, id)
@@ -223,7 +228,12 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
 
   async function listIn(source, root = dirOf(source), made) {
     let names = []
-    try { names = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name) } catch { return [] }
+    try {
+      const entries = await readDirWithFallback(root)
+      names = (await Promise.all(entries.map(entry => direntKind(root, entry))))
+        .filter(entry => entry.isDirectory)
+        .map(entry => entry.name)
+    } catch { return [] }
     const pets = await Promise.all(names.filter(cleanPetId).map(async name => {
       const verified = made?.[name] && await completePet(root, name, made[name])
       return verified || readPet(source, name, root)

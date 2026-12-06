@@ -623,10 +623,10 @@ export function install(rt) {
   }
 
   // What was said in one part, newest first: the user, other Bots, and the Bot itself.
-  async function* partLines(sessionId, signal, { group = false, pages, projectInput } = {}) {
+  async function* partLines(sessionId, signal, { group = false, pages, projectInput, read, throughSeq } = {}) {
     // Read backwards, a Bot's answers come before the message they answer.
     let answers = []
-    for await (const event of rt.eventsBackwards(sessionId, signal, pages)) {
+    for await (const event of rt.eventsBackwards(sessionId, signal, pages, read, throughSeq)) {
       const entry = historyEntry(event, group, projectInput)
       if (entry === undefined) continue
       if (entry.answer) {
@@ -2476,14 +2476,14 @@ export function install(rt) {
       else {
         bot.sessionId = entry.oldId
         if (rt.hostAuthority !== undefined) rt.unpublishPart?.(bot.id, freshId)
-        if (state.questions?.[freshId] !== undefined && state.questions[entry.oldId] === undefined) {
-          state.questions[entry.oldId] = state.questions[freshId]
-          delete state.questions[freshId]
-        }
-        if (state.views?.[freshId] !== undefined && state.views[entry.oldId] === undefined) {
-          state.views[entry.oldId] = state.views[freshId]
-          delete state.views[freshId]
-        }
+      }
+      if (state.questions?.[freshId] !== undefined && state.questions[entry.oldId] === undefined) {
+        state.questions[entry.oldId] = state.questions[freshId]
+        delete state.questions[freshId]
+      }
+      if (state.views?.[freshId] !== undefined && state.views[entry.oldId] === undefined) {
+        state.views[entry.oldId] = state.views[freshId]
+        delete state.views[freshId]
       }
       const marker = inJob || restart ? state.switching[entry.oldId] : undefined
       if (inJob || restart) {
@@ -2787,6 +2787,7 @@ export function install(rt) {
       dir, group: room !== undefined, botId: job.botId, ...(bot.kind === 'dsh' ? { profile: bot.profile ?? null } : {}),
       readScopeSource: session.id, continueReadScope: true,
     })
+    rt.propagateTaint?.(session.id, freshId, 'crossover')
     const abandon = async (why) => {
       job.rollback = why
       if (awaiting.get(freshId)?.job === job) {
@@ -3130,6 +3131,7 @@ export function install(rt) {
       dir, group: room !== undefined, botId: job.botId, ...(bot?.kind === 'dsh' ? { profile: bot.profile ?? null } : {}),
       ...(job.fresh ? {} : { readScopeSource: session.id, continueReadScope: true }),
     })
+    if (!job.fresh) rt.propagateTaint?.(session.id, freshId, 'move-on')
     // The catalog can change while the Session is being made.
     if (!noCommands && job.keepRoute === undefined) picked = await freshRoute(bot, session, job.target)
     const selected = picked === undefined || await selectRoute(bot, freshId, picked, name, { record: job.keepRoute === undefined })
@@ -3184,6 +3186,8 @@ export function install(rt) {
       ;(bot.segments ??= []).push(segment)
       bot.sessionId = freshId
       if (bot.permissionAuto) rt.endAuto?.(bot, [agent.id])
+    }
+    if (bot !== undefined) {
       // The card's call stays in the old part: the fresh part raises it in the
       // composer dock while pending, and closing it records at the part that asked it.
       if (state.questions[agent.id] !== undefined) {
@@ -4332,6 +4336,7 @@ export function install(rt) {
             dir: rt.workDirOf({ botId: bot.id }), ...(bot.kind === 'dsh' ? { profile: bot.profile ?? null } : {}),
             readScopeSource: oldId, continueReadScope: true,
           })
+          rt.propagateTaint?.(oldId, freshId, 'leave-shell-hold')
           try {
             check()
             await rt.selectSessionModel(freshId, selected)

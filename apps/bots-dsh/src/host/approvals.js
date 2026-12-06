@@ -196,10 +196,12 @@ export function install(rt) {
   const admit = (id, entry) => {
     pending.set(id, entry)
     pendingRevision += 1
+    rt.inboxChanged?.()
   }
   const take = id => {
     if (!pending.delete(id)) return false
     pendingRevision += 1
+    rt.inboxChanged?.()
     return true
   }
   // RFC 0039 delivery 3: withdrawals live in memory for the team they happened in. Owners bind each ask
@@ -432,7 +434,7 @@ export function install(rt) {
     const context = grantContext.get(pendingEntry)
     const { answer, ...entry } = pendingEntry
     const offer = context && grantInternals(rt)?.offerView(context.grantEntry, context.request)
-    return { ...entry, answerable: answer !== undefined, ...offer }
+    return { ...entry, answerable: answer !== undefined, ...(localOnly.has(pendingEntry) ? { localReview: true } : {}), ...offer }
   })
   function groupAskCurrent(id, room) {
     const entry = pending.get(id)

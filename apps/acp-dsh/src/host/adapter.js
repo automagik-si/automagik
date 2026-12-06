@@ -816,6 +816,9 @@ function withOfferedEfforts(entry, models) {
 export class AcpAdapter extends LlmAdapter {
   // Strict dispatches outlive replacement of a Session's live ACP run.
   #nestedPermissions = new Map()
+  // A nested call's card run inside another card's step (runNested): the turn's own signal and
+  // the question it was run for, so its body can tell a withdrawn question from a Stop.
+  #nestedRuns = new Map()
   #seenApprovals = new WeakSet()
   #approvalDisposed = false
 
@@ -898,6 +901,7 @@ export class AcpAdapter extends LlmAdapter {
       ownsSession: (sessionId, live, agent, session) => live.dshAgent === agent
         && this.ctx.agents?.get?.(sessionId) === agent && this.ctx.sessions?.get?.(sessionId) === session,
       nestedPermissionOf: callId => this.#nestedPermissions.get(callId),
+      nestedRunOf: callId => this.#nestedRuns.get(callId),
       cancelled: (sessionId, live) => this.reap(sessionId, live),
       bridgeApprovals: (sessionId, position, signal) =>
         this.backchannel?.awaitApprovals?.(sessionId, position, signal),
@@ -1096,11 +1100,24 @@ export class AcpAdapter extends LlmAdapter {
     if (boundQuestion) {
       this.#nestedPermissions.set(id, { live, session, run, tool: nested, question: boundQuestion, args })
     }
+    // Until its body starts (Auto's review, the person's dialog when it escalates), the card
+    // lives as long as the turn and the agent's question: a question the agent takes back (a
+    // cancelled request, a closed connection, a newer one for the call) ends that review and
+    // dialog, and only them; the waiting card's own call goes on. Once the body runs, it answers
+    // the question itself, which ends the question too, so the body watches it on its own.
+    const asked = boundQuestion ?? question
+    const record = { turn: exec.signal, question: asked, entered: false }
+    this.#nestedRuns.set(id, record)
+    const withdrawn = new AbortController()
+    const onEnd = () => { if (!record.entered) withdrawn.abort() }
+    asked.signal?.addEventListener('abort', onEnd, { once: true })
+    if (asked.signal?.aborted) onEnd()
+    const signal = exec.signal === undefined ? withdrawn.signal : AbortSignal.any([exec.signal, withdrawn.signal])
     try {
       await tools.execute({
         calls: [{ id, name: TOOL_NAME, arguments: raw }],
         agent: exec.agent,
-        signal: exec.signal,
+        signal,
         toolSet: exec.toolSet,
         log: position,
       })
@@ -1108,6 +1125,8 @@ export class AcpAdapter extends LlmAdapter {
       this.warn(`a nested call was not recorded: ${error?.message ?? error}`)
     } finally {
       this.#nestedPermissions.delete(id)
+      this.#nestedRuns.delete(id)
+      asked.signal?.removeEventListener('abort', onEnd)
       hide()
       live.calls.delete(id)
       live.toolIds.delete(id)
@@ -1152,6 +1171,13 @@ export class AcpAdapter extends LlmAdapter {
     try {
       // The waiting mirror settles the captured question if its strict dispatch never enters.
       if (exec?.name === TOOL_NAME && this.#nestedPermissions.has(exec.callId)) return
+      // A nested card stopped before its body because the agent took its question back: that
+      // question is the one answered, never a newer one for the call, and the call is not refused.
+      const nestedRun = exec?.name === TOOL_NAME ? this.#nestedRuns.get(exec.callId) : undefined
+      if (nestedRun !== undefined && nestedRun.turn?.aborted !== true && nestedRun.question.signal?.aborted === true) {
+        nestedRun.question.answer({ outcome: { outcome: 'cancelled' } })
+        return
+      }
       if (exec?.name === TOOL_NAME && exec.parent === undefined) {
         const live = this.live.get(exec.agent?.session?.id)
         live?.pendingMirrors?.delete(exec.callId)
@@ -1801,6 +1827,19 @@ export class AcpAdapter extends LlmAdapter {
   invalidateStart(sessionId, entry) {
     entry.invalidated = true
     this.endSession(sessionId, undefined, undefined, candidate => candidate === entry || candidate === entry.startup)
+  }
+
+  /** Whether the active run for this chat supports mid-turn user steering. */
+  canSteer(sessionId) {
+    const live = this.live.get(sessionId)
+    return live?.open === true && live.held === undefined && live.run?.canSteer?.() === true
+  }
+
+  /** Deliver a mid-turn steering message into the active native session. */
+  async steer(sessionId, blocks) {
+    const live = this.live.get(sessionId)
+    if (!live?.open || live.held !== undefined || typeof live.run?.steer !== 'function') return false
+    return live.run.steer(blocks)
   }
 
   /** Compact the native session for a chat if its driver supports compaction. */
@@ -2842,8 +2881,20 @@ export class AcpAdapter extends LlmAdapter {
             if (reattach.skip !== undefined && reattach.skip !== 'not-a-restart') {
               try { this.ctx.logger?.info?.(`acp-dsh: ${agent.name} starts a new session (${reattach.skip})`) } catch {}
             }
+            const startGated = spawnPolicy.identity?.planGate === true
+            const startOriginal = spawnLevel === undefined ? undefined : agent.modeFor?.(startGated ? { ...spawnLevel, full: false, auto: false, sandbox: 'read-only' } : spawnLevel)
+            const startOffModes = codexOff ? (profileModes ? chatProfileModes(['read-only'], profileModes) : ['read-only']) : undefined
+            const startGateProfile = gateProfileOf(profileModes)
+            const startFileMode = startGated ? undefined : state.sessionFileMode
+            const initialMode = codexRow && profileModes !== undefined
+              ? (codexRow && startGated && startOffModes === undefined
+                ? startGateProfile
+                : startOffModes?.[0] ?? startFileMode ?? (startOriginal ? chatProfileModes(startOriginal, profileModes)[0] : undefined))
+              : undefined
             const run = new AgentRun({
               ...spec,
+              ...(profileModes === undefined ? {} : { profileModes }),
+              ...(initialMode === undefined ? {} : { initialMode }),
               ...(reattach.sessionId === undefined ? {} : { continuity: { sessionId: reattach.sessionId, methods: reattach.methods, plans: restoredPlans } }),
               // An agent's form elicitation, asked of the person in DSH's question dialog while
               // one of this chat's prompts is open; withdrawn when it ends (Stop included), and

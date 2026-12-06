@@ -11262,6 +11262,7 @@ var ZH2 = {
   "Memory runs on each Bot's own model first, and on this one if that fails. The notes of a chat on Claude Code or Codex run on this one.": "记忆先用每个 Bot 自己的模型，失败时再用这个。在 Claude Code 或 Codex 上的对话的笔记用这个。",
   "The last review failed at {time}: the model's account is out of quota or balance. The next review waits until {retry}.": "上次审核于 {time} 失败：模型账号的额度或余额已用完。下次审核将等到 {retry}。",
   "The last review failed at {time}: no model can run it. Pick a background model in Settings.": "上次审核于 {time} 失败：没有模型可以运行它。请在设置中选择后台模型。",
+  "The last review failed at {time}: sign in or check the memory provider's credentials in Settings.": "上次审核于 {time} 失败：请在设置中登录或检查记忆提供方的凭据。",
   "The last review failed at {time}: the model could not answer.": "上次审核于 {time} 失败：模型无法回答。",
   "The Bot’s model failed ({code}).": "Bot 自己的模型失败（{code}）。",
   "Default: {model}": "默认：{model}",
@@ -11820,6 +11821,8 @@ var ZH2 = {
   "Copy data": "复制数据",
   "Download image": "下载图片",
   "This view tried to open a page and was stopped.": "这个视图想打开一个网页，已被拦下。",
+  "This view could not be shown.": "无法显示此视图。",
+  "This view closed because of an error.": "此视图因出错已关闭。",
   "Send to Bot": "发给 Bot",
   // Secrets
   "Vault is off. Your keys are kept but cannot be used until you turn Vault on.": "Vault 已关闭。你的密钥仍会保留，但需要开启 Vault 才能使用。",
@@ -13179,7 +13182,13 @@ var ZH2 = {
   "The reviewer’s answering turn lost the result pictures. Ask for a fresh RESULT review with the pictures.": "审阅者在回复时丢失了结果图片。请附上图片重新请求结果审阅。",
   "The result pictures were not all carried. Ask for a fresh RESULT review with the pictures.": "结果图片未全部发送。请附上图片重新请求结果审阅。",
   "The reviewer did not give a strict verdict.": "审阅者未按要求给出明确结论。",
-  "the Solver reached an attempt limit and is waiting for your answer": "Solver 已达到尝试上限，正在等待你的答复"
+  "the Solver reached an attempt limit and is waiting for your answer": "Solver 已达到尝试上限，正在等待你的答复",
+  "{name} wants to use a saved key": "{name} 想使用已保存的密钥",
+  "Asked privately from {room}. Only you can see or approve this.": "来自 {room} 的私密请求。只有你能看到或批准。",
+  "{bot} can use {name} without seeing the value.": "{bot} 可以使用 {name}，且看不到密钥的值。",
+  "Allowed {name}": "已允许 {name}",
+  "Saved to a private 0600 temporary file (24-hour TTL) that {bot} can read or pass by path.": "将保存到仅限本人权限（0600）的临时文件（有效期 24 小时），{bot} 可以直接读取或按路径传递。",
+  "{bot} never sees the value. {bot} receives a one-time secret-ref handle (24-hour TTL) for saving a capability. Pending refs and Vault-off admitted ref secrets are stored encrypted on disk with 0600 permissions for up to 24 hours.": "{bot} 看不到密钥的值。{bot} 会收到一个一次性 secret-ref 句柄（有效期 24 小时）用于保存能力。待处理的引用以及 Vault 关闭时已准入的引用密钥会以 0600 权限加密保存在磁盘上，最长 24 小时。"
 };
 var HOST_ERRORS = [
   [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "连不上邮件服务器 $1，请检查服务器地址。"],

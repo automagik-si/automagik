@@ -190,7 +190,7 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
   const body = marker === '' ? (long?.text ?? text) : `${marker}${long?.text ?? text}`
   const length = long === undefined ? undefined : late === undefined ? long.length : (long.length ?? text.length) + marker.length
   const args = {
-    fromId, toId: source.senderSessionId,
+    fromId, fromSessionId: id, toId: source.senderSessionId,
     ...(back ? { sessionId: back } : {}),
     text: body,
     ...(length === undefined ? {} : { files: long.files, length }),
@@ -423,6 +423,25 @@ export function install(rt) {
   /** @type {Map<string, {text:string, botId?:string, name?:string, reportBack?:boolean, kickoff?:boolean, references?:{labels:string[], text:string}[]}[]>} messages a room's next relay posts */
   const roomInbox = new Map()
   const queueRoomMessage = (roomId, item) => roomInbox.set(roomId, [...(roomInbox.get(roomId) ?? []), item])
+  const isHumanUserSource = source => source?.kind === 'user'
+    && !source.handoff && !source.resumed && !source.resumedByUpdate && !source.forwarded && !source.generated
+  const closeRoomCards = (roomId, outcome = 'replied') => {
+    if (typeof roomId !== 'string' || roomId === '') return
+    let changed = false
+    for (const [sessionId, card] of Object.entries(state.questions ?? {})) {
+      if (card?.roomId !== roomId) continue
+      rt.closeCard?.(sessionId, card, outcome)
+      delete state.questions[sessionId]
+      changed = true
+    }
+    for (const [sessionId, card] of Object.entries(state.views ?? {})) {
+      if (card?.roomId !== roomId) continue
+      rt.closeCard?.(sessionId, card, outcome)
+      delete state.views[sessionId]
+      changed = true
+    }
+    if (changed) void rt.save().catch(() => {})
+  }
   // Member turns of a group round the user stopped: what they end with stays out of the group.
   const stoppedRoomTurns = new Set()
   // Running DSH subagents spawned by each Bot Session: parentSessionId → Map<childId, {childId, label?, since}>.
@@ -434,6 +453,9 @@ export function install(rt) {
   // late settlement notices from these stopped children must not wake the parent (#701).
   const stoppedSubagents = new Set()
   const stoppedSubagentParents = new Set()
+  const stoppedToolJobSessions = new Set()
+  /** @type {Map<string, Set<string>>} */
+  const stoppedJobIdsBySession = new Map()
   // Exchanges whose promise-only opening the group already got before the retry: the
   // retried turn counts it as shown, so a [PASS] there still hands the result back.
   const promisedOpenings = new Set()
@@ -442,6 +464,75 @@ export function install(rt) {
   const rememberStopped = (set, value) => {
     set.add(value)
     if (set.size > STOPPED_KEPT) set.delete(set.values().next().value)
+  }
+  const isExpectedJobEndError = (error) => {
+    const code = typeof error?.code === 'string' ? error.code : ''
+    const msg = typeof error?.message === 'string' ? error.message : String(error ?? '')
+    return code === 'ENOENT' || /unknown job|not found|already[- ]?(?:finished|ended|exited|stopped)|not running/i.test(msg)
+  }
+  const rememberStoppedJobId = (sessionId, jobId) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof jobId !== 'string' || jobId === '') return
+    let set = stoppedJobIdsBySession.get(sessionId)
+    if (set === undefined) {
+      stoppedJobIdsBySession.set(sessionId, set = new Set())
+      while (stoppedJobIdsBySession.size > STOPPED_KEPT) {
+        stoppedJobIdsBySession.delete(stoppedJobIdsBySession.keys().next().value)
+      }
+    } else {
+      stoppedJobIdsBySession.delete(sessionId)
+      stoppedJobIdsBySession.set(sessionId, set)
+    }
+    rememberStopped(set, jobId)
+  }
+  const suppressToolJobs = (sessionId) => {
+    if (typeof sessionId === 'string' && sessionId !== '') rememberStopped(stoppedToolJobSessions, sessionId)
+  }
+  const toolJobIdOf = (message) => {
+    const direct = message?.source?.jobId ?? message?.jobId
+    if (typeof direct === 'string' && direct !== '') return direct
+    const text = textOf(message?.content)
+    const match = /^background job ([^\s(:]+?)(?=$|[\s(:]|\.(?:\s|$))/.exec(text)
+    return match?.[1]
+  }
+  const isStoppedToolJobNotice = (sessionId, message) => {
+    if (message?.source?.kind !== 'tool-jobs') return false
+    if (stoppedToolJobSessions.has(sessionId)) return true
+    const stoppedIds = stoppedJobIdsBySession.get(sessionId)
+    if (stoppedIds === undefined || stoppedIds.size === 0) return false
+    const jobId = toolJobIdOf(message)
+    return typeof jobId === 'string' && stoppedIds.has(jobId)
+  }
+  const clearQueuedToolJobNotices = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return 0
+    const agent = ctx.get?.('agents')?.get?.(sessionId)
+    if (agent === undefined) return 0
+    let removed = 0
+    for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
+      if (message?.source?.kind === 'tool-jobs') {
+        if (agent.inbox.remove(message.id)) removed += 1
+      }
+    }
+    return removed
+  }
+  async function stopSessionJobs(sessionId, reason = 'stopped') {
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    const jobs = ctx.get?.('jobs')
+    const active = rt.runningJobs?.(sessionId) ?? []
+    let killedAny = false
+    for (const job of active) {
+      rememberStoppedJobId(sessionId, job.id)
+      try {
+        const res = await jobs?.kill?.(job.id, sessionId, reason)
+        if (res !== 'already-finished') killedAny = true
+      } catch (error) {
+        if (!isExpectedJobEndError(error)) {
+          rt.warn('omni-ui: stopping background job %s for %s failed: %s', job.id, sessionId, error)
+        }
+      }
+    }
+    const cleared = clearQueuedToolJobNotices(sessionId)
+    if (active.length > 0 || cleared > 0) suppressToolJobs(sessionId)
+    return killedAny || active.length > 0 || cleared > 0
   }
 
   // Runaway loop protection (#2424, #3080): pause on N consecutive non-user-denial
@@ -594,6 +685,9 @@ export function install(rt) {
     runawayGuards.delete(sessionId)
     failures.delete(sessionId)
     memoryReviewBlockedThrough.delete(sessionId)
+    stoppedSubagentParents.delete(sessionId)
+    stoppedToolJobSessions.delete(sessionId)
+    stoppedJobIdsBySession.delete(sessionId)
     setActivity(sessionId, undefined)
   }
   rt.onSessionReleased?.(forgetSessionTurn)
@@ -642,20 +736,42 @@ export function install(rt) {
     return { since: active.since, tool: 'subagent', ...(active.label ? { note: active.label.slice(0, 120) } : {}) }
   }
 
-  async function stopSubagents(sessionId) {
-    const map = subagentsByParent.get(sessionId)
-    const childIds = [...(map?.keys() ?? [])]
-    for (const agent of ctx.get?.('agents')?.list?.() ?? []) {
-      const header = agent?.session?.header
-      // A fork names its parent too, but it is the user's own Session, not work to stop.
-      if (header?.parentSession === sessionId && header.origin === 'subagent' && typeof agent.id === 'string' && !childIds.includes(agent.id)) {
-        childIds.push(agent.id)
+  const descendantSubagentIds = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return []
+    const found = []
+    const seen = new Set([sessionId])
+    const queue = [sessionId]
+    const listedAgents = ctx.get?.('agents')?.list?.() ?? []
+    while (queue.length > 0) {
+      const parentId = queue.shift()
+      for (const childId of subagentsByParent.get(parentId)?.keys() ?? []) {
+        if (typeof childId === 'string' && childId !== '' && !seen.has(childId)) {
+          seen.add(childId)
+          found.push(childId)
+          queue.push(childId)
+        }
+      }
+      for (const agent of listedAgents) {
+        const header = agent?.session?.header
+        // A fork names its parent too, but it is the user's own Session, not work to stop.
+        if (header?.parentSession === parentId && header.origin === 'subagent' && typeof agent.id === 'string' && !seen.has(agent.id)) {
+          seen.add(agent.id)
+          found.push(agent.id)
+          queue.push(agent.id)
+        }
       }
     }
+    return found
+  }
+
+  async function stopSubagents(sessionId) {
+    const childIds = descendantSubagentIds(sessionId)
     if (childIds.length === 0) return false
     subagentsByParent.delete(sessionId)
-    stoppedSubagentParents.add(sessionId)
+    rememberStopped(stoppedSubagentParents, sessionId)
     for (const childId of childIds) {
+      subagentsByParent.delete(childId)
+      subagentParent.delete(childId)
       rememberStopped(stoppedSubagents, childId)
       // Not in the plugin's inject list, where ctx.subagents throws; interrupt can throw too.
       try { await ctx.get?.('subagents')?.interrupt?.(childId, { kind: 'user', parentSessionId: sessionId }) } catch {}
@@ -663,6 +779,8 @@ export function install(rt) {
       if (childAgent !== undefined) {
         try { childAgent.cancel?.({ kind: 'user' }) } catch {}
       }
+      await stopSessionJobs(childId, 'stopped in group')
+      rt.cancelApprovals?.(childId)
     }
     const parent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
     for (const message of [...(parent?.inbox?.nextStep ?? []), ...(parent?.inbox?.nextTurn ?? [])]) {
@@ -737,14 +855,21 @@ export function install(rt) {
     await rt.load()
     const sessionId = rt.chatOf(botId)
     if (sessionId === undefined) return false
+    const childIds = descendantSubagentIds(sessionId)
     const turnRunning = live.get(sessionId)?.turn !== undefined
-    const subRunning = hasSubagents?.(sessionId) === true
-    if (!turnRunning && !subRunning) return false
+    const subRunning = hasSubagents?.(sessionId) === true || childIds.length > 0
+    const jobsRunning = (rt.runningJobs?.(sessionId)?.length ?? 0) > 0
+      || childIds.some(childId => (rt.runningJobs?.(childId)?.length ?? 0) > 0)
+    const approvalsPending = rt.waitsForApproval?.(sessionId) === true
+      || childIds.some(childId => rt.waitsForApproval?.(childId) === true)
+    if (!turnRunning && !subRunning && !jobsRunning && !approvalsPending) return false
     await stopSubagents(sessionId)
     if (turnRunning) {
       const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
       agent?.cancel?.({ kind: 'user' })
     }
+    await stopSessionJobs(sessionId, 'stopped by user')
+    rt.cancelApprovals?.(sessionId)
     return true
   }
 
@@ -1041,6 +1166,7 @@ export function install(rt) {
     if (failure === undefined) delete next[botId]
     else next[botId] = { at: Date.now(), text: String(failure.message || 'the model call failed').slice(0, 200), ...(failure.code ? { code: failure.code } : {}) }
     failedBots = next
+    rt.inboxChanged?.()
   }
   const failedView = () => failedBots
 
@@ -1392,8 +1518,15 @@ export function install(rt) {
             void (rt.resolveLiveAgent ?? rt.resolveAgent)(id).then(agent => agent?.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })).catch(() => {})
             break
           }
+        } else if (source?.kind === 'tool-jobs' && isStoppedToolJobNotice(id, event.data)) {
+          if (entry.opened !== true) {
+            entry.suppressedSubagent = true
+            void (rt.resolveLiveAgent ?? rt.resolveAgent)(id).then(agent => agent?.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })).catch(() => {})
+          }
+          break
         } else if (source?.kind === 'user' || source?.kind === SOURCE_KIND) {
           stoppedSubagentParents.delete(id)
+          stoppedToolJobSessions.delete(id)
         }
         // A result that came back counts as taken once a turn reads it.
         if (source?.kind === SOURCE_KIND && source.work !== undefined && source.replyTo !== undefined) rt.takenWork?.(source.work, source.replyTo)
@@ -1454,6 +1587,7 @@ export function install(rt) {
             ...(source.batch ? { batch: source.batch } : {}),
             ...(source.batchEnd ? { batchEnd: true } : {}),
             ...(source.fromRoomId ? { fromRoomId: source.fromRoomId } : {}),
+            ...(source.tainted === true ? { tainted: true } : {}),
             // A post written into a running round already carries its log seq, or true
             // when its event needed none; the relay must not write it again.
             ...(source.logged !== undefined ? { logged: source.logged } : {}),
@@ -1501,7 +1635,8 @@ export function install(rt) {
           // claims the running turn nor queues as the next one's trigger.
         } else if (source?.kind === 'schedule' && rt.roomOf(id)) {
           // A group's scheduled task reaches the group as the user's message.
-          queueRoomMessage(rt.roomOf(id).id, { text: reminderText(textOf(event.data.content)) })
+          const scheduleTainted = source.tainted === true || (typeof source.scheduleId === 'string' && rt.isTaintedSchedule?.(source.scheduleId) === true)
+          queueRoomMessage(rt.roomOf(id).id, { text: reminderText(textOf(event.data.content)), ...(scheduleTainted ? { tainted: true } : {}) })
         } else if (source?.kind === REFERENCE_KIND && rt.roomOf(id)) {
           attachReference(roomInbox.get(rt.roomOf(id).id), source, textOf(event.data.content))
         } else if (source?.kind === 'subagent-settled') {
@@ -1513,7 +1648,8 @@ export function install(rt) {
           const run = rt.subWorkRun?.(source.senderSessionId)
           if (run !== undefined) {
             rt.takenWork?.(run.parent, run.id)
-            const info = { kind: SOURCE_KIND, role: 'reply', work: run.parent, replyTo: run.id, exchangeId: run.id, senderSessionId: source.senderSessionId }
+            const subTainted = typeof source.senderSessionId !== 'string' || source.senderSessionId === '' || rt.isSessionTainted?.(source.senderSessionId) === true
+            const info = { kind: SOURCE_KIND, role: 'reply', work: run.parent, replyTo: run.id, exchangeId: run.id, senderSessionId: source.senderSessionId, ...(subTainted ? { tainted: true } : {}) }
             if (entry.turn === undefined) entry.pending = info
             else if (entry.info === undefined && !opened) {
               // DSH opens the turn before it records the message that filled its
@@ -1525,7 +1661,9 @@ export function install(rt) {
             } else if (rt.workOf?.(entry.info) !== run.parent) entry.later = [...(entry.later ?? []), { info, text: textOf(event.data.content) }]
           }
         } else if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
+          const human = isHumanUserSource(source)
           if (rt.roomOf(id) && source.kind === 'user') {
+            const room = rt.roomOf(id)
             const content = Array.isArray(event.data.content) ? event.data.content : []
             const images = content.filter(block => block?.type === 'image' && !block.offloaded).map(block => block.attachment)
             const files = content.filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
@@ -1536,7 +1674,8 @@ export function install(rt) {
                 ? [{ messageId: event.data.id, blockIndex,
                   attachmentId: block.attachment.attachmentId, kind: block.type }] : [])
             const skillRequests = requestedSkills(content)
-            queueRoomMessage(rt.roomOf(id).id, {
+            const admitted = rt.admittedPrincipal?.(source)
+            queueRoomMessage(room.id, {
               humanSecretInput: rt.humanSecretAdmission?.witnessRoom(session, event),
               text: textOf(content),
               ...(skillRequests.length > 0 ? { skillRequests } : {}),
@@ -1545,13 +1684,17 @@ export function install(rt) {
               ...(uploads.length > 0 ? { uploads } : {}),
               ...(typeof source.rpcId === 'string' && source.rpcId.startsWith('pocket-') ? { requestId: source.rpcId } : {}),
               ...(viaOf(source) ? { via: viaOf(source) } : {}),
+              ...(source.outside === true ? { outside: true } : {}),
+              ...(source.principal !== undefined ? { principal: source.principal } : {}),
+              ...(source.principalRole !== undefined ? { principalRole: source.principalRole }
+                : admitted?.role !== undefined ? { principalRole: admitted.role } : {}),
+              ...(source.tainted === true ? { tainted: true } : {}),
             })
+            if (human) closeRoomCards(room.id, 'replied')
           }
           const own = rt.chatOwners.get(id)
           if (own !== undefined) rt.userWrote(own)
           // A person's request to a Solver opens the review its delivery is marked with (review-mark.js).
-          const human = source.kind === 'user'
-            && !source.handoff && !source.resumed && !source.resumedByUpdate && !source.forwarded && !source.generated
           const question = state.questions[id]
           const closesQuestion = question !== undefined && (human || source.callId === (question.callId ?? question.id))
           const closeQuestion = () => {
@@ -1599,10 +1742,19 @@ export function install(rt) {
       }
       case 'agent/inbox/spliced':
         // A message the user sends to a group while its round runs joins that round.
-        if (rt.roomOf(id)) rt.nudgeRoom?.(rt.roomOf(id).id)
-        if (stoppedSubagentParents.has(id)) {
+        if (rt.roomOf(id)) {
+          const roomId = rt.roomOf(id).id
+          rt.nudgeRoom?.(roomId)
+          if ((event.data?.inserted ?? []).some(message => isHumanUserSource(message?.source))) {
+            closeRoomCards(roomId, 'replied')
+          }
+        }
+        if (stoppedSubagentParents.has(id) || stoppedToolJobSessions.has(id) || stoppedJobIdsBySession.has(id)) {
           for (const inserted of event.data?.inserted ?? []) {
-            if (inserted?.source?.kind === 'subagent-settled' || stoppedSubagents.has(inserted?.source?.senderSessionId)) {
+            const removeSubagent = stoppedSubagentParents.has(id)
+              && (inserted?.source?.kind === 'subagent-settled' || stoppedSubagents.has(inserted?.source?.senderSessionId))
+            const removeToolJob = isStoppedToolJobNotice(id, inserted)
+            if (removeSubagent || removeToolJob) {
               void (rt.resolveLiveAgent ?? rt.resolveAgent)(id).then(agent => agent?.inbox?.remove(inserted.id)).catch(() => {})
             }
           }
@@ -2048,5 +2200,5 @@ export function install(rt) {
     wrapMethod(controller, 'prompt', admitted, 'omni-ui: prompt rejection reasons')
   }
 
-  Object.assign(rt, { live, liveOf, roomWaiters, roomProgress, roomInbox, activityView, failedView, workView, roomWorkView, turnsView, steeredView, callDetail, callCapability, doingOf, stopRoomTurn, stopChat, releaseBot, unblockBots, resumeBot, markSteerCut, hasSubagents, stopSubagents, adoptLiveWork, noteNonRunawayToolCall, pauseBotLoop, clearRunawayGuard, consecutiveFailureCount, clearSessionFailures, memoryReviewBlockedThrough: id => memoryReviewBlockedThrough.get(id), noteMemoryReviewBlocked, failureCounts: () => Object.fromEntries([...failures].map(([k, v]) => [k, v.count])) })
+  Object.assign(rt, { live, liveOf, roomWaiters, roomProgress, roomInbox, activityView, failedView, workView, roomWorkView, turnsView, steeredView, callDetail, callCapability, doingOf, stopRoomTurn, stopChat, releaseBot, unblockBots, resumeBot, markSteerCut, hasSubagents, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveWork, noteNonRunawayToolCall, pauseBotLoop, clearRunawayGuard, consecutiveFailureCount, clearSessionFailures, memoryReviewBlockedThrough: id => memoryReviewBlockedThrough.get(id), noteMemoryReviewBlocked, failureCounts: () => Object.fromEntries([...failures].map(([k, v]) => [k, v.count])) })
 }

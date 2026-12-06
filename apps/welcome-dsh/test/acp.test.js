@@ -976,3 +976,25 @@ test('Settings\' Switch account opens the chat\'s row on the switch\'s own attem
     }
   }
 })
+
+test('direct native-driver Claude and Codex rows keep in-app sign-in and Switch account', async () => {
+  const rows = [
+    agent('acp-claude', { connector: { state: 'ready', direct: true, driver: 'claude-native', version: '2.1.332' }, authScope: 'isolated', signedIn: false }),
+    agent('acp-codex', { connector: { state: 'ready', direct: true, driver: 'codex-native', version: '0.172.0' }, authScope: 'isolated', signedIn: false }),
+  ]
+  const fake = host({ acp: fakeAcp(rows) })
+  const { value } = await fake.handle('acp')
+  for (const row of value.agents) {
+    assert.equal(row.connector.native, undefined)
+    assert.equal(ui.isNative(row), false)
+    const lines = ui.agentLines(row, undefined, { settings: true })
+    assert.ok(lines.some(line => line.action === 'login' && /Sign in from a Bot's chat/.test(line.text)))
+    assert.equal(lines.some(line => /Run .* in a terminal/.test(line.text)), false)
+  }
+
+  const signedInRows = rows.map(r => agentView({ ...r, signedIn: true }))
+  for (const row of signedInRows) {
+    const lines = ui.agentLines(row, { authScope: 'isolated', signedIn: true, account: { kind: 'account', email: 'dev@example.com' } }, { settings: true })
+    assert.ok(lines.some(line => line.action === 'switch' && /dev@example\.com/.test(line.text)))
+  }
+})

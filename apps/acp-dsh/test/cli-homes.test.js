@@ -264,7 +264,7 @@ test('desktop adapters retain trusted Electron-as-Node after sanitizing inherite
     ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--require=terminal-hook',
   })
   const launch = launchOf(AGENTS['acp-claude'], '/fake/claude', {
-    store: { binOf: () => ({ path: '/fake/adapter', version: '1' }) }, cliEnv,
+    store: { binOf: () => ({ path: '/fake/adapter', version: '1' }) }, cliEnv, legacy: true,
     node: { command: '/fake/electron', env: { ELECTRON_RUN_AS_NODE: '1' } },
   })
   assert.equal(launch.env.ELECTRON_RUN_AS_NODE, '1')

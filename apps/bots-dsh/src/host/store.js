@@ -732,6 +732,16 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       state.prefs.theme = LEGACY_THEMES[state.prefs.theme]
       migrated = true
     }
+    if (state.prefs.defaultBotPreset !== undefined) {
+      const clean = typeof state.prefs.defaultBotPreset === 'string' ? state.prefs.defaultBotPreset.trim() : ''
+      if (clean === '') {
+        delete state.prefs.defaultBotPreset
+        migrated = true
+      } else if (clean !== state.prefs.defaultBotPreset) {
+        state.prefs.defaultBotPreset = clean
+        migrated = true
+      }
+    }
     if (state.works === null || typeof state.works !== 'object' || Array.isArray(state.works)) state.works = {}
     if (state.requests === null || typeof state.requests !== 'object' || Array.isArray(state.requests)) state.requests = {}
     // Group call batches (groups.js); a batch that is not whole is dropped.
@@ -1918,14 +1928,30 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
         && (entry.ownerSessionId ?? entry.sessionId) === sessionId ? 'group' : undefined
     }
   }
+  const dismissSeatCards = (sessionId) => {
+    const question = own(state.questions, sessionId)
+    if (question !== undefined) {
+      closeCard(sessionId, question, 'dismissed')
+      delete state.questions[sessionId]
+    }
+    const view = own(state.views, sessionId)
+    if (view !== undefined) {
+      closeCard(sessionId, view, 'dismissed')
+      delete state.views[sessionId]
+    }
+  }
   const dropGroupSession = (room, botId, options) => {
     if (room.memberDirs !== undefined) delete room.memberDirs[botId]
     const sessionId = room.sessions?.[botId]
     if (sessionId === undefined) return
     delete room.sessions[botId]
     const readLabels = rt.prepareGroupApprovalCancel?.(sessionId, () => seatEnded(room, botId, options, sessionId))
-    for (const segment of room.segments?.[botId] ?? []) delete state.switching[segment.sessionId]
+    for (const segment of room.segments?.[botId] ?? []) {
+      dismissSeatCards(segment.sessionId)
+      delete state.switching[segment.sessionId]
+    }
     if (room.segments !== undefined) delete room.segments[botId]
+    dismissSeatCards(sessionId)
     delete state.switching[sessionId]
     groupOwners.delete(sessionId)
     rt.cancelApprovals?.(sessionId, readLabels)
@@ -1941,6 +1967,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     if (sessionId === undefined) return
     delete room.sessions[botId]
     const readLabels = rt.prepareGroupApprovalCancel?.(sessionId, () => seatEnded(room, botId, options, sessionId))
+    dismissSeatCards(sessionId)
     groupOwners.delete(sessionId)
     rt.cancelApprovals?.(sessionId, readLabels)
     void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})

@@ -332,7 +332,8 @@ export function codexCli(launch, args, { run = execFile, timeoutMs = MCP_LIST_TI
       }
       signal?.addEventListener('abort', onAbort, { once: true })
       timer = setTimeout(() => { kill(); end(rejectCheck, checkError('unreadable', `${what} could not be read in time`, { passing: true })) }, timeoutMs)
-      child = run(...batchSafe(launch.command, [...(launch.args ?? []), 'cli', ...args], { env, cwd, maxBuffer: 8 << 20, windowsHide: true, detached: process.platform !== 'win32' }), (error, stdout, stderr) => {
+      const cliArgs = launch.driver === 'codex-native' ? [...args] : [...(launch.args ?? []), 'cli', ...args]
+      child = run(...batchSafe(launch.command, cliArgs, { env, cwd, maxBuffer: 8 << 20, windowsHide: true, detached: process.platform !== 'win32' }), (error, stdout, stderr) => {
         if (/Invalid configuration/i.test(String(stderr ?? ''))) return end(rejectCheck, checkError('config', `${what} could not be read: Codex could not load its configuration`))
         if (!error) return end(resolve, String(stdout ?? ''))
         if (CONFIG_BROKEN.test(String(stderr ?? '')) && refusal === 'unreadable') return end(rejectCheck, checkError('config', `${what} could not be read: Codex could not load its configuration`))

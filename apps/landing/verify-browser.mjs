@@ -455,7 +455,7 @@ try {
         assert.deepEqual(seen.rows, ['Be your own cloud. Infrastructure for AI agents.', 'Your chat apps, connected.', 'A wish, a branch, a report.', 'Coming soon.'], `Each product's line, "Coming soon." under Mykes: ${about}`)
         assert.equal(seen.here, 'Open building blocks of superintelligence.You are here', `The top block is Automagik: ${about}`)
         assert.equal(seen.hereCurrent, route === '/' ? 'page' : 'true')
-        assert.deepEqual(seen.links, phone ? ['/cloud/', '/desktop/#install', '/cloud/#privacy'] : [], `The site's other pages show in the drawer only where the header has no room: ${about}`)
+        assert.deepEqual(seen.links, phone ? ['/cloud/', '/desktop/#install', '/privacy/'] : [], `The site's other pages show in the drawer only where the header has no room: ${about}`)
         assert.deepEqual(seen.current, route === '/' ? [] : [route], `The drawer marks the page being read: ${about}`)
         assert.equal(seen.inside, 0, `Nothing in the drawer is wider than it: ${about}`)
         // Opened, the drawer gives an address only to the pictures shown on this ground: the
@@ -512,12 +512,14 @@ try {
         if (phone && route === '/') {
           // One of the site's other pages, from the list under the top block; then a place on
           // the page being read: the drawer steps aside first, and the page goes there.
-          await page.locator('[data-family-open]').click(); await page.locator('[data-family-links] a[href="/cloud/"]').click()
-          await page.waitForURL(origin + '/cloud/')
-          await page.locator('[data-family-open]').click(); await page.locator('[data-family-links] a[href="#privacy"]').click()
-          await page.waitForFunction(() => location.hash === '#privacy')
+          await page.locator('[data-family-open]').click(); await page.locator('[data-family-links] a[href="/privacy/"]').click()
+          await page.waitForURL(origin + '/privacy/')
+          await page.locator('[data-family-open]').click(); await page.locator('[data-family-drawer] .fam-chip[href="/desktop/"]').click()
+          await page.waitForURL(origin + '/desktop/')
+          await page.locator('[data-family-open]').click(); await page.locator('[data-family-links] a[href="#install"]').click()
+          await page.waitForFunction(() => location.hash === '#install')
           const landed = await page.evaluate(() => ({ open: document.documentElement.classList.contains('is-family-open'), inert: document.querySelector('[data-family-page]').inert, hidden: document.querySelector('[data-family-drawer]').hidden, focus: document.activeElement.id }))
-          assert.deepEqual(landed, { open: false, inert: false, hidden: true, focus: 'privacy' }, `A place on this page closes the drawer and lands there: ${about}`)
+          assert.deepEqual(landed, { open: false, inert: false, hidden: true, focus: 'install' }, `A place on this page closes the drawer and lands there: ${about}`)
         }
         assert.deepEqual(outside, [], `No external request from the drawer: ${about}`); assert.deepEqual(errors, [], about)
       } finally { await view.close() }
@@ -544,7 +546,7 @@ try {
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, reducedMotion: 'reduce' })
     try {
-      const outside = await guard(context), page = await context.newPage(), round = routes.filter(route => route !== '/')
+      const outside = await guard(context), page = await context.newPage(), round = routes.filter(route => route !== '/' && route !== '/privacy/')
       for (const [rel, order] of [['next', round], ['prev', [...round].reverse()]]) {
         await page.goto(origin + order[0], { waitUntil: 'load' })
         const walked = [order[0]]
@@ -1148,6 +1150,154 @@ try {
     assert.deepEqual(outside, [])
     console.log('PASS native form: missing binding 503; email only; stale WhatsApp POST 503 with no code; earlier code confirms; removal by sender and code; no external request')
   } finally { await context.close() }
+  // Dedicated /privacy/ page and discreet bottom-right Privacy & AI toast:
+  // cookie-free, non-blocking, localStorage persistence, keyboard dismissible, light & dark, 1440/390/320.
+  for (const colorScheme of ['light', 'dark']) for (const [width, height] of [[1440, 900], [390, 844], [320, 700]]) {
+    const label = `privacy-toast ${colorScheme} ${width}px`
+    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme, reducedMotion: 'reduce' })
+    try {
+      const outside = await guard(context), page = await context.newPage(), errors = []
+      page.on('pageerror', error => errors.push(error.message))
+      await page.goto(origin + '/', { waitUntil: 'load' })
+      await page.evaluate(() => document.fonts.ready)
+      const toast = page.locator('[data-privacy-toast]')
+      await toast.waitFor({ state: 'visible' })
+      const measured = await page.evaluate(() => {
+        const el = document.querySelector('[data-privacy-toast]')
+        const box = el.getBoundingClientRect()
+        const style = getComputedStyle(el)
+        const parse = value => {
+          const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1
+          const pen = canvas.getContext('2d'); pen.fillStyle = '#fff'; pen.fillRect(0, 0, 1, 1)
+          pen.fillStyle = value; pen.fillRect(0, 0, 1, 1)
+          return [...pen.getImageData(0, 0, 1, 1).data.slice(0, 3)]
+        }
+        const over = (fg, bg) => {
+          const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1
+          const pen = canvas.getContext('2d'); pen.fillStyle = bg; pen.fillRect(0, 0, 1, 1)
+          pen.fillStyle = fg; pen.fillRect(0, 0, 1, 1)
+          return [...pen.getImageData(0, 0, 1, 1).data.slice(0, 3)]
+        }
+        const surface = style.backgroundColor
+        const copy = el.querySelector('.privacy-toast-copy'), link = el.querySelector('.privacy-toast-link'), ok = el.querySelector('.privacy-toast-ok')
+        return {
+          role: el.getAttribute('role'), ariaLabel: el.getAttribute('aria-label'), position: style.position,
+          box: { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height },
+          cookie: document.cookie, stored: localStorage.getItem('automagik_privacy_notice_v1'),
+          scroll: getComputedStyle(document.documentElement).overflowY, overflow: document.documentElement.scrollWidth - innerWidth,
+          title: el.querySelector('.privacy-toast-title')?.textContent, copyText: copy?.textContent,
+          policyHref: link?.getAttribute('href'), okText: ok?.textContent,
+          closeLabel: el.querySelector('.privacy-toast-close')?.getAttribute('aria-label'),
+          colors: {
+            surface: parse(surface),
+            copy: over(getComputedStyle(copy).color, surface),
+            link: over(getComputedStyle(link).color, surface),
+            okBg: parse(getComputedStyle(ok).backgroundColor),
+            okFg: parse(getComputedStyle(ok).color),
+          },
+        }
+      })
+      assert.equal(measured.role, 'region', label)
+      assert.equal(measured.ariaLabel, 'Privacy & AI notice', label)
+      assert.equal(measured.position, 'fixed', label)
+      assert.equal(measured.cookie, '', `Zero cookies set: ${label}`)
+      assert.equal(measured.stored, null, `Nothing stored before dismissal: ${label}`)
+      assert.equal(measured.scroll, 'visible', `No scroll lock: ${label}`)
+      assert.equal(measured.overflow, 0, `No overflow: ${label}`)
+      assert.ok(measured.box.left >= 0 && measured.box.right <= width && measured.box.top >= 0 && measured.box.bottom <= height, `Toast fits inside viewport: ${label} ${JSON.stringify(measured.box)}`)
+      assert.ok(width - measured.box.right <= 21 && height - measured.box.bottom <= 21, `Toast sits bottom-right: ${label} ${JSON.stringify(measured.box)}`)
+      assert.equal(measured.title, 'Privacy & AI', label)
+      assert.equal(
+        measured.copyText,
+        "No ad or tracking cookies \u2014 only essential sign-in cookies when you log in. We don't sell data or train on your chats, and AI assistants are clearly labeled.",
+        label
+      )
+      assert.equal(await page.evaluate(() => typeof window.AutomagikPrivacyToast), 'undefined', label)
+      assert.equal(measured.policyHref, '/privacy/', label)
+      assert.equal(measured.okText, 'Got it', label)
+      assert.equal(measured.closeLabel, 'Dismiss privacy notice', label)
+      const lum = colour => colour.map(v => v / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0)
+      const contrast = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05)
+      assert.ok(contrast(measured.colors.copy, measured.colors.surface) >= 4.5, `Toast copy meets WCAG AA: ${label}`)
+      assert.ok(contrast(measured.colors.link, measured.colors.surface) >= 4.5, `Toast policy link meets WCAG AA: ${label}`)
+      assert.ok(contrast(measured.colors.okFg, measured.colors.okBg) >= 4.5, `Toast Got it button meets WCAG AA: ${label}`)
+      if ([1440, 390].includes(width)) await page.screenshot({ path: join(evidence, `toast-home-${colorScheme}-${width}.png`) })
+      // Clicking "Privacy policy" navigates to /privacy/ cleanly, where the self-link is omitted.
+      await page.locator('[data-privacy-toast] .privacy-toast-link').click()
+      await page.waitForURL(origin + '/privacy/')
+      const privacyPage = await page.evaluate(() => ({
+        canonical: document.querySelector('link[rel="canonical"]')?.href,
+        text: document.querySelector('main')?.innerText ?? '',
+        toastCount: document.querySelectorAll('[data-privacy-toast]').length,
+        toastLinkCount: document.querySelectorAll('[data-privacy-toast] .privacy-toast-link').length,
+        overflow: document.documentElement.scrollWidth - innerWidth,
+      }))
+      assert.equal(privacyPage.canonical, 'https://automagik.si/privacy/', label)
+      assert.equal(privacyPage.toastCount, 1, label)
+      assert.equal(privacyPage.toastLinkCount, 0, `Self-link hidden on /privacy/: ${label}`)
+      assert.equal(privacyPage.overflow, 0, `/privacy/ overflow: ${label}`)
+      for (const term of [
+        'GDPR',
+        'LGPD',
+        'EU AI Act',
+        'privacy@automagik.si',
+        'people from our team watching and joining in',
+        'nothing is deleted automatically',
+        'Omni, our messaging service',
+        'AI model behind the assistant',
+        'Cloudflare',
+        'Resend',
+        'WhatsApp / Meta',
+        'sovereign Automagik compute',
+        'International data transfers',
+        'object to processing',
+        'restrict processing',
+        'salted pseudonymous voter hashes',
+      ]) assert.ok(privacyPage.text.includes(term), `/privacy/ mentions ${term}: ${label}`)
+      assert.equal(
+        await page.locator('a[href="https://github.com/automagik-si/alexandria"]').count(),
+        1,
+        `Alexandria link on /privacy/: ${label}`
+      )
+      // Escape while focus is OUTSIDE the toast does not dismiss it.
+      await page.locator('.brand').first().focus()
+      await page.keyboard.press('Escape')
+      assert.equal(await toast.count(), 1, `Escape outside toast keeps it visible: ${label}`)
+      assert.equal(await page.evaluate(() => localStorage.getItem('automagik_privacy_notice_v1')), null, label)
+      // Escape while focus is INSIDE the toast dismisses it and moves focus cleanly to #main.
+      await page.locator('[data-privacy-toast] .privacy-toast-ok').focus()
+      await page.keyboard.press('Escape')
+      await toast.waitFor({ state: 'detached' })
+      assert.deepEqual(
+        await page.evaluate(() => [
+          localStorage.getItem('automagik_privacy_notice_v1'),
+          document.cookie,
+          document.activeElement?.id ?? null,
+        ]),
+        ['1', '', 'main'],
+        `Escape inside toast dismisses and moves focus to #main: ${label}`
+      )
+      await page.reload({ waitUntil: 'load' })
+      assert.equal(await toast.count(), 0, `Toast stays dismissed after reload: ${label}`)
+      // Clearing localStorage and dismissing via "Got it" stores localStorage key, sets zero cookies, and moves focus.
+      await page.evaluate(() => localStorage.removeItem('automagik_privacy_notice_v1'))
+      await page.goto(origin + '/privacy/', { waitUntil: 'load' })
+      await toast.waitFor({ state: 'visible' })
+      await page.locator('[data-privacy-toast] .privacy-toast-ok').click()
+      await toast.waitFor({ state: 'detached' })
+      assert.deepEqual(await page.evaluate(() => [localStorage.getItem('automagik_privacy_notice_v1'), document.cookie, document.activeElement?.id ?? null]), ['1', '', 'main'], `Dismissal persisted in localStorage only: ${label}`)
+      // Clearing localStorage and dismissing via the close button also persists without cookies.
+      await page.evaluate(() => localStorage.removeItem('automagik_privacy_notice_v1'))
+      await page.goto(origin + '/', { waitUntil: 'load' })
+      await toast.waitFor({ state: 'visible' })
+      await page.locator('[data-privacy-toast] .privacy-toast-close').click()
+      await toast.waitFor({ state: 'detached' })
+      assert.deepEqual(await page.evaluate(() => [localStorage.getItem('automagik_privacy_notice_v1'), document.cookie, document.activeElement?.id ?? null]), ['1', '', 'main'], `Close button persisted in localStorage only: ${label}`)
+      assert.deepEqual(outside, [], `No external request: ${label}`)
+      assert.deepEqual(errors, [], `No page errors: ${label}`)
+      console.log(`PASS ${label}: bottom-right toast, zero cookies, WCAG AA contrast, /privacy/ navigation, Escape focus hygiene, Got it & close persistence`)
+    } finally { await context.close() }
+  }
   await writeFile(join(evidence, 'browser-report.json'), JSON.stringify(reports, null, 2) + '\n')
 } finally {
   await browser?.close()

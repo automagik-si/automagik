@@ -9,6 +9,7 @@ import { SettledComputerHandoff } from './computer.js'
 import { heldCardKey } from './sources.js'
 import { WidgetCard, ViewUi, DEEP_VIEW_CSS, WidgetView as CoreWidgetView, ViewMenuList as CoreViewMenuList } from 'deep-view/react'
 import { checkShownView } from 'deep-view/core'
+import { wrapCellBoundary } from './error-boundary.js'
 
 // The core components draw with the host's labels: the submit keeps ds-bot's
 // wording, the rest resolve through ds-bot's dictionary.
@@ -87,7 +88,10 @@ export function WidgetDock({ sessionId, useRoster, useCards, useHeldCards, actio
   const held = useHeldCards?.(state => state[sessionId]?.[heldCardKey('view', view?.id)] > 0) === true
   const inPart = (view?.callSessionId ?? sessionId) === sessionId
   if (view === undefined || (inPart && view.callId && drawn && !held)) return null
-  return h(PendingView, { sessionId, view, actions, inline: false })
+  return wrapCellBoundary(
+    h(PendingView, { sessionId, view, actions, inline: false }),
+    { name: 'view-dock', title: view.title, resetKey: `${sessionId ?? ''}:${view.id}`, raised: true, actions },
+  )
 }
 
 // An answered view rides on the reply message itself: the settled card, read-only.
@@ -111,18 +115,22 @@ export function AnsweredView({ node }) {
 // own renderer. A history page has already read the handoff answer into data.handoff.
 export function AnsweredReply({ node }) {
   const data = node?.data ?? {}
-  if (Array.isArray(data.views) && data.views.length > 0) return h(AnsweredView, { node })
-  if (typeof data.handoff?.reason === 'string') return h(SettledHandoff, { handoff: data.handoff })
+  const wrap = element => wrapCellBoundary(element, {
+    name: 'answered-reply',
+    resetKey: `${node?.key ?? data.seq ?? ''}`,
+  })
+  if (Array.isArray(data.views) && data.views.length > 0) return wrap(h(AnsweredView, { node }))
+  if (typeof data.handoff?.reason === 'string') return wrap(h(SettledHandoff, { handoff: data.handoff }))
   if (!Array.isArray(data.questions) || data.questions.length === 0) {
     let parsed = null
     try { parsed = typeof data.text === 'string' ? JSON.parse(data.text) : null } catch { parsed = null }
-    if (parsed?.kind === 'answer_to_pending_view') return h(AnsweredView, { node })
+    if (parsed?.kind === 'answer_to_pending_view') return wrap(h(AnsweredView, { node }))
     if (parsed?.kind === 'answer_to_pending_handoff' && typeof parsed.reason === 'string') {
       const reply = { reason: parsed.reason, note: parsed.note ?? '', outcome: parsed.outcome }
-      return parsed.tool === 'computer_handoff' ? h(SettledComputerHandoff, { handoff: reply }) : h(SettledHandoff, { handoff: reply })
+      return wrap(parsed.tool === 'computer_handoff' ? h(SettledComputerHandoff, { handoff: reply }) : h(SettledHandoff, { handoff: reply }))
     }
   }
-  return h(AnsweredCell, { node })
+  return wrap(h(AnsweredCell, { node }))
 }
 
 // The core styles, with the --dv-* tokens rebound to ds-bot's --bt-* palette so

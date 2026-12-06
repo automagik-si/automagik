@@ -1,4 +1,4 @@
-import { Component, createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CommandPalette } from './palette.js'
 import { NewChat } from './new-chat.js'
@@ -10,6 +10,7 @@ import { PANEL_LINGER_MS, BotPanel } from './browser-pane.js'
 import { frameLayout } from './frame-layout.js'
 import { MemoryDialog } from './memory-panel.js'
 import { useLinger } from './motion.js'
+import { OverlayBoundary } from './overlay-boundary.js'
 
 // How long a closing dialog or menu stays for its exit (see their [data-leaving] CSS).
 const DIALOG_EXIT_MS = 160
@@ -26,30 +27,8 @@ function menuKey(menu) {
   return key
 }
 
-class OverlayBoundary extends Component {
-  state = { instance: this.props.instance, leaving: this.props.leaving, failure: null }
-
-  static getDerivedStateFromProps({ instance, leaving }, state) {
-    if (instance === state.instance && leaving === state.leaving) return null
-    // The failed child stays absent through its exit. A reopen can reuse the healthy
-    // boundary's key, so clear the failure only when an open instance takes over.
-    return { instance, leaving, failure: leaving ? state.failure : null }
-  }
-
-  static getDerivedStateFromError() { return { failure: {} } }
-
-  componentDidCatch(error) {
-    if (this.handled === this.state.failure) return
-    this.handled = this.state.failure
-    console.warn('[ds-bot] overlay', this.props.name, error)
-    try { this.props.close() } catch { /* A failed close must not break the slot. */ }
-  }
-
-  render() { return this.state.failure ? null : this.props.children }
-}
-
-const overlay = (name, key, instance, close, child, leaving = false) =>
-  createPortal(h(OverlayBoundary, { name, key, instance, close, leaving }, child), document.body)
+const overlay = (name, key, instance, close, child, leaving = false, actions) =>
+  createPortal(h(OverlayBoundary, { name, key, instance, close, leaving, actions }, child), document.body)
 
 export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useComputer, useUpdate, useFrame, actions }) {
   const roster = useRoster(value => value)
@@ -100,20 +79,20 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const [menu, menuLeaving] = useLinger(ui.menu, MENU_EXIT_MS)
   return h(Fragment, null,
     pane ? overlay('BotPanel', 'panel', pane, () => actions.closePanel(pane),
-      h(BotPanel, { pane, leaving: shown === null, room: layout.room, overlay: layout.panel === 'overlay', roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }), shown === null) : null,
+      h(BotPanel, { pane, leaving: shown === null, room: layout.room, overlay: layout.panel === 'overlay', roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }), shown === null, actions) : null,
     ui.newChat ? overlay('NewChat', `${ui.newChat}:${ui.newChatSection ?? ''}`, ui.newChatInstance,
       () => actions.closeNewChat(ui.newChat, ui.newChatSection ?? null, ui.newChatInstance),
-      h(NewChat, { mode: ui.newChat, sectionId: ui.newChatSection ?? null, roster, actions })) : null,
+      h(NewChat, { mode: ui.newChat, sectionId: ui.newChatSection ?? null, roster, actions }), false, actions) : null,
     ui.palette ? overlay('CommandPalette', ui.palette.token, ui.palette, () => actions.closePalette(ui.palette.token, ui.palette),
-      h(CommandPalette, { start: ui.palette.query, token: ui.palette.token, roster, actions, useSessions })) : null,
+      h(CommandPalette, { start: ui.palette.query, token: ui.palette.token, roster, actions, useSessions }), false, actions) : null,
     ui.exchange ? overlay('ExchangeDialog', 'exchange', ui.exchange, () => actions.closeExchange(ui.exchange),
-      h(ExchangeDialog, { pair: ui.exchange, roster, actions })) : null,
+      h(ExchangeDialog, { pair: ui.exchange, roster, actions }), false, actions) : null,
     ui.voice ? overlay('VoiceMode', ui.voice, ui.voiceInstance, () => actions.closeVoice(ui.voice, ui.voiceInstance),
-      h(VoiceMode, { sessionId: ui.voice, roster, actions, useSessions, useSessionStatus })) : null,
+      h(VoiceMode, { sessionId: ui.voice, roster, actions, useSessions, useSessionStatus }), false, actions) : null,
     menu ? overlay('ContextMenu', menuKey(menu), menu, () => actions.closeMenu(menu),
-      h(ContextMenu, { menu, roster, actions, useWork, leaving: menuLeaving }), menuLeaving) : null,
+      h(ContextMenu, { menu, roster, actions, useWork, leaving: menuLeaving }), menuLeaving, actions) : null,
     settings ? overlay('SettingsDialog', 'settings', settings, () => actions.closeSettings(settings),
-      h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, leaving: settingsLeaving }), settingsLeaving) : null,
+      h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, leaving: settingsLeaving }), settingsLeaving, actions) : null,
     owner ? overlay('MemoryDialog', owner.id, ui.memoryInstance, () => actions.closeMemory(owner.id, ui.memoryInstance),
-      h(MemoryDialog, { owner, actions, leaving: memoryLeaving }), memoryLeaving) : null)
+      h(MemoryDialog, { owner, actions, leaving: memoryLeaving }), memoryLeaving, actions) : null)
 }

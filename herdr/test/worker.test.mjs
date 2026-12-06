@@ -689,6 +689,7 @@ test("worker kill (#955): a bot ends a worker it started and nothing else: a sea
   const r = s.cli(["worker", "kill", mine, "--json"]);
   assert.equal(r.code, 0, r.err);
   assert.deepEqual([r.json().terminal, r.json().ended, r.json().branch], [mine, true, "feat/login"]);
+  assert.equal(existsSync(join(s.app, "automagik-herdr/attach.jsonl")), false, "kill does not import the pre-ledger caller");
   assert.deepEqual(kills().map((c) => c.slice(0, 2)), [["kill", mine]]);
   assert.deepEqual(s.calls().filter((c) => c[0] === "rm").map((c) => c.slice(0, 2)), [["rm", mine]]);
   assert.equal(s.hcState().terminals.some((p) => p.address === mine), false);
@@ -2818,6 +2819,7 @@ exec "${process.execPath}" "${FAKE_HC}" "$@"
 
 test("worker kill #1129: a plain hc run child is refused whatever its parent says, and a worker that changes before the kill is not ended", (t) => {
   const s = scene(t);
+  bindIn(s, "t1", ID.dev, s.project);
   const kills = () => s.calls().filter((c) => c[0] === "kill");
   const gets = (address) => s.calls().filter((c) => c[0] === "get" && c[1] === address).length;
   const edit = (address, change) => {
@@ -4812,6 +4814,30 @@ test("#2357 worker launch from a bound pane leaves another bot's open attachment
   assert.equal(r.code, 0, r.err);
   assert.ok(labelsOf(s.runs()[0]).includes(`${WORKER_OF_LABEL}=${ID.dev}`));
   assert.ok(readFileSync(ledger).equals(before), "worker launch must leave the attach ledger byte-identical");
+});
+
+test("#2390 worker kill leaves another bot's open attachment alone", (t) => {
+  const s = scene(t);
+  bindIn(s, "t1", ID.dev, s.project);
+  bindIn(s, "t4", ID.cap, s.project);
+  const started = s.cli(["worker", "fix it", "--branch", "feat/x", "--json"]);
+  assert.equal(started.code, 0, started.err);
+  const { terminal } = started.json();
+  const state = s.hcState();
+  state.terminals = state.terminals.filter((pane) => pane.address !== "t4");
+  state.terminals.find((pane) => pane.address === terminal).status = { state: "idle" };
+  writeFileSync(s.env.HC_FAKE_STATE, JSON.stringify(state));
+  const ledger = join(s.app, "automagik-herdr/attach.jsonl");
+  const before = readFileSync(ledger);
+
+  const killed = s.cli(["worker", "kill", terminal, "--json"]);
+  assert.equal(killed.code, 0, killed.err);
+  assert.equal(killed.json().ended, true);
+  assert.deepEqual(readFileSync(ledger), before);
+
+  const next = s.cli(["edit", "Captain", "--role", "updated", "--expect-no-pane", "--json"], { from: null });
+  assert.equal(next.code, 1, next.err);
+  assert.equal(next.json().refused, "attached");
 });
 
 const withoutDev = () => team({ bots: team().bots.filter((b) => b.id !== ID.dev) });
