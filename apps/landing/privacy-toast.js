@@ -82,7 +82,9 @@
 
     var copy = document.createElement('p')
     copy.className = 'privacy-toast-copy'
-    copy.textContent = "No tracking cookies \u2014 only essential sign-in cookies when you log in. We don't store private chats, and AI outputs are always labeled."
+    copy.textContent =
+      'No ad or tracking cookies \u2014 only essential sign-in cookies when you log in. ' +
+      "We don't sell data or train on your chats, and AI assistants are clearly labeled."
 
     var foot = document.createElement('div')
     foot.className = 'privacy-toast-foot'
@@ -107,11 +109,33 @@
     toast.appendChild(copy)
     toast.appendChild(foot)
 
+    function restoreFocus() {
+      var target = document.getElementById('main') || document.body
+      if (!target || typeof target.focus !== 'function') return
+      if (!target.hasAttribute('tabindex')) {
+        target.setAttribute('tabindex', '-1')
+        target.addEventListener(
+          'blur',
+          function () {
+            target.removeAttribute('tabindex')
+          },
+          { once: true }
+        )
+      }
+      try {
+        target.focus({ preventScroll: true })
+      } catch (_) {
+        target.focus()
+      }
+    }
+
     var dismissed = false
     function dismiss() {
       if (dismissed) return
       dismissed = true
+      var hadFocus = toast.contains(document.activeElement)
       rememberDismissed()
+      if (hadFocus) restoreFocus()
       if (prefersReducedMotion()) {
         toast.remove()
         return
@@ -130,7 +154,10 @@
     closeBtn.addEventListener('click', dismiss)
     okBtn.addEventListener('click', dismiss)
     toast.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape') dismiss()
+      if (event.key === 'Escape' && toast.contains(document.activeElement)) {
+        event.stopPropagation()
+        dismiss()
+      }
     })
 
     // Mount inside [data-family-page] when present so the family drawer marks the toast inert
@@ -139,8 +166,6 @@
     host.appendChild(toast)
     return toast
   }
-
-  window.AutomagikPrivacyToast = { key: KEY, mount: mount }
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () { mount() }, { once: true })

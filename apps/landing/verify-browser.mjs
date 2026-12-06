@@ -1205,7 +1205,12 @@ try {
       assert.ok(measured.box.left >= 0 && measured.box.right <= width && measured.box.top >= 0 && measured.box.bottom <= height, `Toast fits inside viewport: ${label} ${JSON.stringify(measured.box)}`)
       assert.ok(width - measured.box.right <= 21 && height - measured.box.bottom <= 21, `Toast sits bottom-right: ${label} ${JSON.stringify(measured.box)}`)
       assert.equal(measured.title, 'Privacy & AI', label)
-      assert.ok(measured.copyText.includes('No tracking cookies') && measured.copyText.includes('AI outputs are always labeled'), label)
+      assert.equal(
+        measured.copyText,
+        "No ad or tracking cookies \u2014 only essential sign-in cookies when you log in. We don't sell data or train on your chats, and AI assistants are clearly labeled.",
+        label
+      )
+      assert.equal(await page.evaluate(() => typeof window.AutomagikPrivacyToast), 'undefined', label)
       assert.equal(measured.policyHref, '/privacy/', label)
       assert.equal(measured.okText, 'Got it', label)
       assert.equal(measured.closeLabel, 'Dismiss privacy notice', label)
@@ -1229,23 +1234,66 @@ try {
       assert.equal(privacyPage.toastCount, 1, label)
       assert.equal(privacyPage.toastLinkCount, 0, `Self-link hidden on /privacy/: ${label}`)
       assert.equal(privacyPage.overflow, 0, `/privacy/ overflow: ${label}`)
-      for (const term of ['GDPR', 'LGPD', 'EU AI Act', 'privacy@automagik.si']) assert.ok(privacyPage.text.includes(term), `/privacy/ mentions ${term}: ${label}`)
-      // Dismissing via "Got it" stores localStorage key, sets zero cookies, removes toast, and persists across reload.
-      await page.locator('[data-privacy-toast] .privacy-toast-ok').click()
+      for (const term of [
+        'GDPR',
+        'LGPD',
+        'EU AI Act',
+        'privacy@automagik.si',
+        'people from our team watching and joining in',
+        'nothing is deleted automatically',
+        'Omni, our messaging service',
+        'AI model behind the assistant',
+        'Cloudflare',
+        'Resend',
+        'WhatsApp / Meta',
+        'sovereign Automagik compute',
+        'International data transfers',
+        'object to processing',
+        'restrict processing',
+        'salted pseudonymous voter hashes',
+      ]) assert.ok(privacyPage.text.includes(term), `/privacy/ mentions ${term}: ${label}`)
+      assert.equal(
+        await page.locator('a[href="https://github.com/automagik-si/alexandria"]').count(),
+        1,
+        `Alexandria link on /privacy/: ${label}`
+      )
+      // Escape while focus is OUTSIDE the toast does not dismiss it.
+      await page.locator('.brand').first().focus()
+      await page.keyboard.press('Escape')
+      assert.equal(await toast.count(), 1, `Escape outside toast keeps it visible: ${label}`)
+      assert.equal(await page.evaluate(() => localStorage.getItem('automagik_privacy_notice_v1')), null, label)
+      // Escape while focus is INSIDE the toast dismisses it and moves focus cleanly to #main.
+      await page.locator('[data-privacy-toast] .privacy-toast-ok').focus()
+      await page.keyboard.press('Escape')
       await toast.waitFor({ state: 'detached' })
-      assert.deepEqual(await page.evaluate(() => [localStorage.getItem('automagik_privacy_notice_v1'), document.cookie]), ['1', ''], `Dismissal persisted in localStorage only: ${label}`)
+      assert.deepEqual(
+        await page.evaluate(() => [
+          localStorage.getItem('automagik_privacy_notice_v1'),
+          document.cookie,
+          document.activeElement?.id ?? null,
+        ]),
+        ['1', '', 'main'],
+        `Escape inside toast dismisses and moves focus to #main: ${label}`
+      )
       await page.reload({ waitUntil: 'load' })
       assert.equal(await toast.count(), 0, `Toast stays dismissed after reload: ${label}`)
+      // Clearing localStorage and dismissing via "Got it" stores localStorage key, sets zero cookies, and moves focus.
+      await page.evaluate(() => localStorage.removeItem('automagik_privacy_notice_v1'))
+      await page.goto(origin + '/privacy/', { waitUntil: 'load' })
+      await toast.waitFor({ state: 'visible' })
+      await page.locator('[data-privacy-toast] .privacy-toast-ok').click()
+      await toast.waitFor({ state: 'detached' })
+      assert.deepEqual(await page.evaluate(() => [localStorage.getItem('automagik_privacy_notice_v1'), document.cookie, document.activeElement?.id ?? null]), ['1', '', 'main'], `Dismissal persisted in localStorage only: ${label}`)
       // Clearing localStorage and dismissing via the close button also persists without cookies.
       await page.evaluate(() => localStorage.removeItem('automagik_privacy_notice_v1'))
       await page.goto(origin + '/', { waitUntil: 'load' })
       await toast.waitFor({ state: 'visible' })
       await page.locator('[data-privacy-toast] .privacy-toast-close').click()
       await toast.waitFor({ state: 'detached' })
-      assert.deepEqual(await page.evaluate(() => [localStorage.getItem('automagik_privacy_notice_v1'), document.cookie]), ['1', ''], `Close button persisted in localStorage only: ${label}`)
+      assert.deepEqual(await page.evaluate(() => [localStorage.getItem('automagik_privacy_notice_v1'), document.cookie, document.activeElement?.id ?? null]), ['1', '', 'main'], `Close button persisted in localStorage only: ${label}`)
       assert.deepEqual(outside, [], `No external request: ${label}`)
       assert.deepEqual(errors, [], `No page errors: ${label}`)
-      console.log(`PASS ${label}: bottom-right toast, zero cookies, WCAG AA contrast, /privacy/ navigation, Got it & close persistence`)
+      console.log(`PASS ${label}: bottom-right toast, zero cookies, WCAG AA contrast, /privacy/ navigation, Escape focus hygiene, Got it & close persistence`)
     } finally { await context.close() }
   }
   await writeFile(join(evidence, 'browser-report.json'), JSON.stringify(reports, null, 2) + '\n')

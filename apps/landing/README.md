@@ -14,8 +14,10 @@ has a dark capture of the same view for the dark theme. Pages show WebP art from
 by `scripts/build-art.mjs` from Automagik's own art and crops of the captures, each recorded
 with its source digest in `assets/art/manifest.json`.
 
-The committed HTML needs no Pages build step. A page carries one script, the family drawer's
-own (see "The family drawer"); nothing else on a page runs script. The home
+The committed HTML needs no Pages build step. Each page loads two local deferred scripts:
+`assets/family/family.js` (the family drawer's own; see "The family drawer") and
+`privacy-toast.js` (the discreet cookie-free Privacy & AI notice), with zero inline scripts and
+zero external scripts. The home
 has one small film slot: a real still with one quiet line until the film exists. Cloud is coming soon and carries intent, consent and removal
 forms, with email confirmation; inbound-first WhatsApp confirmation is paused
 (`WHATSAPP_SIGNUPS_OPEN`, see `waitlist/README.md`). No launch or marketing email.
@@ -86,7 +88,8 @@ author and arrives as a new issue, which is a file swap with new digests.
 - **The page**: everything from the skip link to the footer is inside one wrapper,
   `data-family-page`, which the open drawer pushes aside and puts out of reach (inert, and
   hidden from assistive technology). The drawer, its clear layer and the layer that opens
-  another product's world come after the wrapper; the script is the body's last thing.
+  another product's world come after the wrapper; the two deferred scripts
+  (`assets/family/family.js` and `privacy-toast.js`) are the body's last elements.
 - **The host's side of the styling** is one block in `styles.css`, and nothing in it
   changes what the piece shows or does. It gives the names the piece reads this site's
   values (colours from the theme's tokens, labels in the title face at its label weight);

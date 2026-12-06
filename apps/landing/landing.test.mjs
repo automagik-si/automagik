@@ -35,9 +35,10 @@ const privacy = JSON.parse(read('../../herdr/scripts/privacy-list.json'))
 const generated = pages()
 const htmlAt = route => read(`${route.slice(1)}index.html`)
 const repo = 'https://github.com/automagik-si/automagik'
+const alexandria = 'https://github.com/automagik-si/alexandria'
 const docs = 'https://docs.automagik.dev'
 const downloads = [...['Mac.dmg', 'Linux.deb', 'Linux.AppImage'].map(name => `${repo}/releases/latest/download/Automagik-${name}`), release.url]
-const allowed = new Set([repo, docs, ...downloads, ...routes.map(route => `https://automagik.si${route}`), 'mailto:privacy@automagik.si', weUnfold.url, ...used.map(project => project.href)])
+const allowed = new Set([repo, alexandria, docs, ...downloads, ...routes.map(route => `https://automagik.si${route}`), 'mailto:privacy@automagik.si', weUnfold.url, ...used.map(project => project.href)])
 // Text as a reader gets it: inline tags vanish, block tags become a space.
 const plain = html => html.replace(/<\/?(?:a|span|strong)\b[^>]*>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 const productOrder = ['/desktop/', '/mobile/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
@@ -168,7 +169,7 @@ test('every href/action points locally or to an exact reviewed destination', () 
     // quietly, at the end of the footer; no page links to a design document or to the
     // capture notes, which stay in the repository.
     const github = [...html.matchAll(/href="(https:\/\/github\.com[^"]*)"/g)].map(match => match[1]).filter(href => !downloads.includes(href))
-    assert.deepEqual(github, [repo], route)
+    assert.deepEqual(github, route === '/privacy/' ? [alexandria, repo] : [repo], route)
     assert.ok(html.slice(html.indexOf('class="footer-license"')).includes(`<a href="${repo}">Source code `), route)
     assert.doesNotMatch(html, /href="[^"]*(?:\/rfcs\/|CAPTURES\.md|raw\.githubusercontent)/, route)
   }
@@ -1230,12 +1231,16 @@ test('dedicated /privacy/ page covers GDPR, LGPD, EU AI Act Art. 50 and links fr
   const html = htmlAt('/privacy/')
   assert.ok(html.includes('<link rel="canonical" href="https://automagik.si/privacy/">'))
   assert.ok(read('sitemap.xml').includes('<url><loc>https://automagik.si/privacy/</loc></url>'))
+  const whatsappEn = supportPrivacy().match(/<section lang="en"[\s\S]*?<\/section>/)[0]
+  assert.ok(html.includes(whatsappEn), '/privacy/ includes verbatim WhatsApp support disclosure')
+  assert.doesNotMatch(html, /HMAC-SHA256|irreversible salted/i)
   for (const phrase of [
     'GDPR',
     'LGPD',
     'Lei 13.709/2018',
     'EU AI Act',
     'Art. 50',
+    'EU AI Act Article 50 transparency principles',
     'HttpOnly; Secure; SameSite=Lax',
     'id.automagik.si',
     'automagik_privacy_notice_v1',
@@ -1243,12 +1248,24 @@ test('dedicated /privacy/ page covers GDPR, LGPD, EU AI Act Art. 50 and links fr
     '"store": false',
     'Open Intelligence Commons',
     'status.automagik.si',
-    'isolated per-person sandbox',
-    'Alexandria',
+    'do not keep private transcripts',
+    '/cloud/#privacy',
+    '<a href="https://github.com/automagik-si/alexandria" rel="noopener noreferrer">Alexandria</a>',
     'realism.automagik.si',
-    'HMAC-SHA256',
+    'salted pseudonymous voter hashes',
+    'never your name, email, or account details',
     'Cloudflare',
+    'Resend',
+    'WhatsApp / Meta',
+    'Omni',
+    'payment processor',
     'sovereign Automagik compute',
+    'International data transfers',
+    'Brazil',
+    'European Union',
+    'United States',
+    'object to processing',
+    'restrict processing',
     'mailto:privacy@automagik.si',
     'Namastex Labs',
     'ANPD',
@@ -1266,7 +1283,15 @@ test('privacy-toast.js is self-contained, cookie-free, and uses safe DOM creatio
   assert.ok(script.includes('localStorage.getItem'))
   assert.ok(script.includes('localStorage.setItem'))
   assert.ok(script.includes('createElementNS'))
-  assert.ok(script.includes("role', 'region'") || script.includes('Privacy & AI notice'))
+  assert.ok(script.includes("setAttribute('role', 'region')"))
+  assert.ok(script.includes("setAttribute('aria-label', 'Privacy & AI notice')"))
+  assert.ok(script.includes('No ad or tracking cookies'))
+  assert.ok(
+    script.includes("We don't sell data or train on your chats, and AI assistants are clearly labeled.")
+  )
+  assert.doesNotMatch(script, /don't store private chats|AutomagikPrivacyToast/i)
+  assert.ok(script.includes('toast.contains(document.activeElement)'))
+  assert.ok(script.includes("document.getElementById('main')"))
   assert.ok(script.includes('Dismiss privacy notice'))
   assert.ok(script.includes('Privacy policy'))
   assert.ok(script.includes('Got it'))
