@@ -32,23 +32,46 @@ home page and in the menus opens `/arca/`.
 
 ## Alexandria
 
-Alexandria has five static pages with shared navigation, a footer, and a Historical Ptolemaic
-Alexandria visual identity inspired by the Mouseion and Great Library (papyrus, limestone,
-vellum, travertine, melan, lapis, rubric, olive, and bronze pigments). Typography is 100%
-self-hosted under `alexandria/fonts/` and `assets/brand/` — SIL OFL `Cinzel` and Latin + Greek
-`EB Garamond` (with `OFL-Cinzel.txt` and `OFL-EBGaramond.txt`), plus `DM Sans` and
-`IBM Plex Mono` — with zero external CDN or font requests. The overview opens on a split hero:
-the claim and three receipt-backed figures against GPT-6 Luna on the left, and a live chat with
-Alex on the right (`alexandria/hero-chat.js`), which streams from `POST /api/alexandria/chat`
-(`functions/api/alexandria/chat.js`) in three modes: Instant (`alex-voice`, thinking off), Fast
-Think (`alex-eco`, low effort) and Deep (`alex-eco`, high effort). It shows each reply's time to
-first token, decode speed and list-price cost, and when the endpoint is not configured (503) it
-says so and writes no reply of its own. `alexandria/headtohead.js` builds the Alex vs GPT-6 Luna
-(high and xhigh) table on the overview and on Alex-Bench from `alex-bench.json` and `open.json`.
+Alexandria has five static pages with shared navigation and a footer, in two themes. Night is
+the default: an obsidian ground, ivory text, a gold accent and the hologram's cyan. Day
+(`data-theme="day"` on `<html>`) is warm travertine and ink. The header's Night / Day switch
+keeps the choice in `localStorage` (`alexandria-theme`), and `alexandria/theme.js`, a plain
+script in the head, applies it before the first paint. The grounds, text and accents follow
+Unfold's design tokens (`weunfold/unfold`); the stylesheet keeps its older token names (papyrus,
+vellum, melan, lapis …) and gives each a value per theme, and `alexandria.test.mjs` checks their
+contrast in both. Typography is 100% self-hosted under `alexandria/fonts/` and `assets/brand/`:
+SIL OFL `Spectral` for headings, `IBM Plex Mono`, `Cinzel` and Latin + Greek `EB Garamond` (each
+with its `OFL-*.txt`), plus `DM Sans`. There are no external CDN or font requests, no inline
+scripts and no inline styles.
+
+The overview opens on the holographic library: one picture per theme under
+`alexandria/assets/` (`alexandria-hologram-night.webp`, `alexandria-hologram-day.webp`, each with
+a `-960` copy for narrow screens and the other pages' headers), masked so it melts into the
+ground, with a canvas of gold and cyan dust over it (`alexandria/dust.js`: no dependency, paused
+off screen, one still frame with reduced motion) that gathers toward Alex's orb while it thinks
+or streams. In the picture's calm left third are the claim, four receipt-backed figures against
+GPT-6 Luna, and a live chat with Alex (`alexandria/hero-chat.js`) that streams from
+`POST /api/alexandria/chat` (`functions/api/alexandria/chat.js`) in four modes: Instant
+(`alex-voice`, thinking off), Turbo (`alex-fast`, thinking off), Fast Think (`alex-eco`, low
+effort) and Deep (`alex-eco`, high effort). When the demo key's allowlist does not name
+`alex-fast`, the proxy asks `alex-voice` once instead and the reply says so. Each reply shows its
+time to first token, decode speed, route and list-price cost; the line beside the orb reports
+only what this chat measured. When the endpoint is not configured (503) the page says so and
+writes no reply of its own. The proxy's system message tells Alex what it is and what it is
+shipping, in figures a unit test holds equal to `alex-bench.json` and `open.json`.
+`alexandria/headtohead.js` builds the Alex vs GPT-6 Luna (high and xhigh) table on the overview
+and on Alex-Bench from the same two files.
+
+Cloudflare serves `.css` and `.js` with a four-hour browser cache, so every address carries a
+content hash: `scripts/alexandria-pages.mjs` puts `?v=<sha8>` on the stylesheet link and the
+script tags of each page, and on every relative `import` inside `alexandria/*.js` (one hash over
+all modules, taken with the stamps removed). `build-pages.mjs` writes the stamped modules with
+the pages and `--check` fails when either is behind, so after editing any `alexandria/*.js` or
+`alexandria.css`, run `node apps/landing/scripts/build-pages.mjs`.
 
 | Route | What it covers |
 | --- | --- |
-| `/alexandria/` | Split hero with the live three-mode Alex chat, Alex vs GPT-6 Luna (high and xhigh) head-to-head and engineering receipts, catalog receipts, illustrative Knowledge Areas vs. Frontier preview, and four-chamber directory |
+| `/alexandria/` | Holographic hero with the live four-mode Alex chat, Alex vs GPT-6 Luna (high and xhigh) head-to-head and engineering receipts, catalog receipts, illustrative Knowledge Areas vs. Frontier preview, and four-chamber directory |
 | `/alexandria/models/` | 25 model cards with tier filters, search, pricing, and receipts |
 | `/alexandria/benchmarks/` | Canonical 3-pillar `alex-bench.json` (Realism Mark v2.0, Unfold Bench v0.1.3 upstream summary, Artificial Analysis), Alex vs GPT-6 Luna head-to-head, illustrative Knowledge Areas interactive ledger, Realism Mark shootout, and the hardware gate |
 | `/alexandria/calculator/` | RTX 5090 reference GPU rent, buy, and payback estimates (`rig_class === "standard_single_gpu"` default), with local Worthit import and an opt-in for specialty rigs |
@@ -61,10 +84,11 @@ Edit the page templates in `scripts/alexandria-pages.mjs` and regenerate them wi
 (`alexandria/knowledge-areas.js`) is explicitly disclosed as an illustrative preview with mocked
 evolution targets; live composite Alex-Bench scores remain `null` until all three pillars hold
 verified receipts. On Models and Alex-Bench, **Refresh from GitHub** loads validated model cards
-or benchmark feeds from Alexandria's `main` branch for the current visit. `alexandria.test.mjs`
+or benchmark feeds from Alexandria's `dev` branch for the current visit. `alexandria.test.mjs`
 checks the pages, snapshots, assets, OFL fonts, Knowledge Areas, and calculator, while
-`verify-alexandria.mjs` checks all five pages in Chrome at desktop and phone sizes through
-`verify-browser.mjs`.
+`verify-alexandria.mjs` checks all five pages in Chrome at desktop and phone sizes, through
+`verify-browser.mjs` or alone (`node apps/landing/verify-alexandria.mjs`; `ALEXANDRIA_QA=<folder>`
+also saves the hero, chat and Alex-Bench in both themes at 1440×900 and 390×844).
 
 ## Navigation
 

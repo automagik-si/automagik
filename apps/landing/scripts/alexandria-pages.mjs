@@ -1,6 +1,42 @@
-import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { readdirSync, readFileSync } from 'node:fs'
 
 const base = '/alexandria/'
+const assetRoot = new URL('../alexandria/', import.meta.url)
+
+// CACHE BUSTING. automagik.si serves .css and .js with `max-age=14400`, so a browser keeps a
+// stylesheet or a module for four hours after a deploy while the HTML (max-age=0) is new at
+// once: new markup met an old stylesheet and the page came out unstyled. Every address below
+// therefore carries `?v=` and the first 8 hex digits of a SHA-256 of what it serves, so a
+// changed file is a new address and an unchanged one stays cached.
+//   - the stylesheet: the hash of alexandria.css;
+//   - the scripts: one hash over every alexandria/*.js, because a module imports the others by
+//     address. The same stamp is written into each relative import inside those files
+//     (`from './dom.js?v=…'`), or the browser would fetch a fresh entry module and still
+//     import its stale neighbours. The hash is taken with the stamps removed, so stamping does
+//     not change it.
+// build-pages.mjs writes the stamped modules with the pages, and its --check fails when a
+// module or the stylesheet changed and this was not run again.
+// Fonts and pictures are not stamped: a changed one gets a new file name.
+const sha8 = (...parts) => {
+  const hash = createHash('sha256')
+  for (const part of parts) hash.update(part)
+  return hash.digest('hex').slice(0, 8)
+}
+// A relative module address in a static import, a re-export or a dynamic import().
+const MODULE_ADDRESS = /(\b(?:from|import)\s*\(?\s*)(['"])(\.\/[\w.-]+\.js)(?:\?v=[0-9a-f]{8})?\2/g
+export const unstampModules = source => source.replace(MODULE_ADDRESS, '$1$2$3$2')
+export const stampModules = (source, version) => source.replace(MODULE_ADDRESS, `$1$2$3?v=${version}$2`)
+
+export function alexandriaAssetVersions() {
+  const modules = readdirSync(assetRoot).filter(name => name.endsWith('.js')).sort()
+    .map(name => [name, unstampModules(readFileSync(new URL(name, assetRoot), 'utf8'))])
+  return {
+    css: sha8(readFileSync(new URL('alexandria.css', assetRoot))),
+    js: sha8(...modules.flatMap(([name, source]) => [name, '\0', source, '\0'])),
+    modules,
+  }
+}
 const tag = readFileSync(new URL('../assets/brand/open-intelligence/open-intelligence-tag.svg', import.meta.url), 'utf8').trim()
 
 const h2h = (lead) => `    <section id="head-to-head" class="section h2h-section" aria-labelledby="h2h-title">
@@ -15,30 +51,47 @@ const h2h = (lead) => `    <section id="head-to-head" class="section h2h-section
       <div id="h2h-table" class="h2h"></div>`
 
 const home = `    <header class="hero-split" aria-labelledby="hero-title">
+      <div class="holo-stage" aria-hidden="true">
+        <div class="holo-image"></div>
+        <canvas class="alex-dust"></canvas>
+      </div>
+
       <div class="hero-copy">
         <p class="eyebrow">Alexandria · Open Intelligence</p>
         <h1 id="hero-title">Open weights, ahead of <span class="nowrap">GPT-6 Luna.</span></h1>
-        <p class="hero-lead">Alex runs <strong>Qwen/Qwen4-35B-A3B</strong>, Apache-2.0 weights that fit on one RTX&nbsp;5090. It outscores GPT-6 Luna at high and xhigh effort, decodes faster and costs less per token. Ask it something: the reply streams live, with its timing underneath.</p>
+        <p class="hero-spec"><span>Qwen/Qwen4-35B-A3B</span><span>Apache-2.0</span><span>Ahead of GPT-6 Luna</span></p>
+        <p class="hero-lead">Open weights that fit one RTX&nbsp;5090. Ask Alex anything: the reply streams live.</p>
+        <dl id="hero-proof" class="proof-figures" aria-label="Alex against GPT-6 Luna"></dl>
       </div>
 
-      <section id="hero-chat" class="console" aria-labelledby="chat-title" data-state="idle">
+      <section id="hero-chat" class="console" aria-labelledby="chat-title" data-state="idle" data-phase="ready">
         <div class="console-head">
-          <h2 id="chat-title">Talk to Alex</h2>
-          <p class="console-route"><code>POST /api/alexandria/chat</code></p>
+          <div class="presence">
+            <span class="orb" aria-hidden="true"></span>
+            <div class="presence-text">
+              <h2 id="chat-title">Talk to Alex</h2>
+              <p id="chat-presence" class="presence-status">Ready · Instant · alex-voice</p>
+            </div>
+          </div>
+          <div id="chat-modes" class="modes" role="group" aria-label="Reasoning mode"></div>
         </div>
-        <div id="chat-modes" class="modes" role="group" aria-label="Reasoning mode"></div>
-        <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-busy="false" aria-label="Conversation with Alex" tabindex="0">
-          <p id="chat-empty" class="chat-empty">Pick a prompt or write your own. Nothing you type here is stored.</p>
+        <div class="console-stage">
+          <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-busy="false" aria-label="Conversation with Alex" tabindex="0">
+            <p id="chat-empty" class="chat-empty">Ask anything. Nothing you type here is stored.</p>
+          </div>
+          <p id="chat-status" class="chat-status" role="status" hidden></p>
+          <div class="chips-row">
+            <p id="chat-prompts-label" class="chips-label">See what Alex is up to</p>
+            <div id="chat-prompts" class="chips" role="group" aria-labelledby="chat-prompts-label"></div>
+          </div>
         </div>
-        <p id="chat-status" class="chat-status" role="status" hidden></p>
-        <div id="chat-prompts" class="chips" role="group" aria-label="Example prompts"></div>
         <form id="chat-form" class="chat-form">
-          <label class="sr-only" for="chat-input">Message Alex</label>
-          <textarea id="chat-input" rows="2" maxlength="1200" placeholder="Ask Alex anything" autocomplete="off"></textarea>
-          <div class="chat-actions">
-            <button id="chat-send" class="primary" type="submit">Send</button>
-            <button id="chat-stop" type="button" hidden>Stop</button>
-            <button id="chat-clear" type="button">Clear</button>
+          <div class="chatbar">
+            <span class="chatbar-cue" aria-hidden="true">&gt;<span class="chatbar-caret">_</span></span>
+            <label class="sr-only" for="chat-input">Message Alex</label>
+            <textarea id="chat-input" rows="1" maxlength="1200" placeholder="Ask Alex anything" autocomplete="off"></textarea>
+            <button id="chat-stop" class="chatbar-stop" type="button" aria-label="Stop" title="Stop" hidden><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="6" y="6" width="8" height="8" rx="1.5"/></svg></button>
+            <button id="chat-send" class="chatbar-send" type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 15.5V4.5M5.5 9 10 4.5 14.5 9"/></svg></button>
           </div>
         </form>
         <dl class="telemetry" aria-label="Telemetry for the latest reply">
@@ -47,15 +100,15 @@ const home = `    <header class="hero-split" aria-labelledby="hero-title">
           <div><dt>Model</dt><dd id="tm-model">Qwen/Qwen4-35B-A3B</dd><dd id="tm-model-note" class="tm-note">Apache-2.0</dd></div>
           <div><dt>Cost</dt><dd id="tm-cost">—</dd><dd id="tm-cost-note" class="tm-note">list price · free here</dd></div>
         </dl>
-        <p class="disclosure">AI-generated by Qwen/Qwen4-35B-A3B (Apache-2.0) · Zero private chat storage · <a href="/privacy/">/privacy/</a></p>
+        <div class="console-foot">
+          <p class="disclosure">AI-generated by Qwen/Qwen4-35B-A3B (Apache-2.0) · Zero private chat storage · <a href="/privacy/">/privacy/</a></p>
+          <button id="chat-clear" class="console-clear" type="button">Clear</button>
+        </div>
       </section>
 
-      <div class="hero-proof">
-        <dl id="hero-proof" class="proof-figures" aria-label="Alex against GPT-6 Luna"></dl>
-        <div class="hero-actions">
-          <a class="button primary" href="/alexandria/benchmarks/">See every benchmark</a>
-          <a class="button" href="/alexandria/models/">Browse 25 models</a>
-        </div>
+      <div class="hero-actions">
+        <a class="button primary" href="/alexandria/benchmarks/">See every benchmark</a>
+        <a class="button" href="/alexandria/models/">Browse 25 models</a>
       </div>
     </header>
 
@@ -497,10 +550,12 @@ export const alexandriaDiscovery = [
 ]
 
 export function alexandriaPages(weUnfold) {
-  return pages.map(({ file, id, title, description, body }) => [
+  const version = alexandriaAssetVersions()
+  const stamped = version.modules.map(([name, source]) => [`alexandria/${name}`, stampModules(source, version.js)])
+  return [...stamped, ...pages.map(({ file, id, title, description, body }) => [
     `alexandria/${file}index.html`,
     `<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="night">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -508,8 +563,10 @@ export function alexandriaPages(weUnfold) {
   <meta name="description" content="${description}">
   <link rel="canonical" href="https://automagik.si${base}${file}">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/alexandria/alexandria.css">
-  <script type="module" src="/alexandria/alexandria.js"></script>
+  <meta name="theme-color" content="#0b0d12">
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=${version.css}">
+  <script src="/alexandria/theme.js?v=${version.js}"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=${version.js}"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -517,13 +574,15 @@ export function alexandriaPages(weUnfold) {
     <div class="wrap header-inner">
       <div class="brand-group">
         <a class="brand" href="/" aria-label="Automagik home">
-          <img src="/assets/brand/automagik-lockup-three-colours-ink-header.svg" alt="Automagik" width="192" height="31">
+          <img class="brand-ink" src="/assets/brand/automagik-lockup-three-colours-ink-header.svg" alt="Automagik" width="192" height="31">
+          <img class="brand-cream" src="/assets/brand/automagik-lockup-three-colours-cream-header.svg" alt="Automagik" width="192" height="31">
         </a>
         <a class="site-name" href="/alexandria/">Alexandria</a>
       </div>
       <nav aria-label="Alexandria">
 ${pages.map(page => `        <a href="${base}${page.file}"${page.id === id ? ' aria-current="page"' : ''}>${page.nav}</a>`).join('\n')}
       </nav>
+      <button id="theme-switch" class="theme-sw" type="button" aria-label="Switch to Day theme" data-mode-now="night"><span class="ts-ico" aria-hidden="true"></span><span id="theme-switch-label">Day</span></button>
     </div>
   </header>
 
@@ -545,5 +604,5 @@ ${body}
 </body>
 </html>
 `,
-  ])
+  ])]
 }

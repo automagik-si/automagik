@@ -1,11 +1,11 @@
 import {
   alexBenchPillarSummary, FORBIDDEN_MAX_RE, isVerifiedPillarStatus, loadAlexBench, loadEngineRanking,
   loadGPUEconomics, loadModelCatalog,
-} from './catalogs.js'
-import { badge, byId, cell, choiceButton, definition, link, metricList, node, number, usd } from './dom.js'
-import { headToHead, renderHeadToHead } from './headtohead.js'
-import { renderKnowledgeAreas } from './knowledge-areas.js'
-import { mountRefresh } from './refresh.js'
+} from './catalogs.js?v=280fc226'
+import { badge, byId, cell, choiceButton, definition, link, metricList, node, number, usd } from './dom.js?v=280fc226'
+import { headToHead, renderHeadToHead } from './headtohead.js?v=280fc226'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=280fc226'
+import { mountRefresh } from './refresh.js?v=280fc226'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -1352,7 +1352,7 @@ function mountQuantCurve(alexBench, state) {
 
   if (subtitle && qb.purpose) subtitle.textContent = qb.purpose
 
-  const findings = (modelQuant.key_findings ?? []).slice(0, 4)
+  const findings = (modelQuant.key_findings ?? []).slice(0, 6)
   if (findings.length) {
     const cards = findings.map(entry => {
       const card = node('article', 'quant-finding-card')

@@ -1,11 +1,12 @@
 import {
   accessBreakdown, alexBenchPillarSummary, isLiveVerified, loadAlexBench, loadEngineRanking, loadGPUEconomics,
   loadModelCatalog, loadOpenBooks, referenceGPU,
-} from './catalogs.js'
-import { badge, byId, definition, link, node, number, usd } from './dom.js'
-import { mountHeadToHead } from './headtohead.js'
-import { mountHeroChat } from './hero-chat.js'
-import { renderKnowledgeAreas } from './knowledge-areas.js'
+} from './catalogs.js?v=280fc226'
+import { badge, byId, definition, link, node, number, usd } from './dom.js?v=280fc226'
+import { mountDust } from './dust.js?v=280fc226'
+import { mountHeadToHead } from './headtohead.js?v=280fc226'
+import { mountHeroChat } from './hero-chat.js?v=280fc226'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=280fc226'
 
 const percent = value => `${number(value * 100, 2)}%`
 
@@ -40,11 +41,13 @@ export function selectTopRealismJudge(ranking, leadRealism) {
 export async function mountHome() {
   // The chat needs no bundled data, so it works even when a feed fails to load.
   const chat = mountHeroChat()
+  mountDust(document.querySelector('.alex-dust'), byId('hero-chat'), document.querySelector('#hero-chat .orb'))
   renderKnowledgeAreas(byId('knowledge-areas-home'), { interactive: false })
   const [models, economics, ranking, open, alexBench] = await Promise.all([
     loadModelCatalog(), loadGPUEconomics(), loadEngineRanking(), loadOpenBooks(), loadAlexBench(),
   ])
-  chat?.setPrices(Object.fromEntries(open.models.map(entry => [entry.model_id, entry])))
+  // open.json is validated on load, but the chat must never depend on that: no roster, no prices.
+  chat?.setPrices(Object.fromEntries((Array.isArray(open.models) ? open.models : []).map(entry => [entry.model_id, entry])))
   mountHeadToHead(alexBench, open)
   const live = models.cards.filter(isLiveVerified)
   const { gpu, strata } = referenceGPU(economics)

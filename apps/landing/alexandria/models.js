@@ -1,6 +1,6 @@
-import { accessBreakdown, accessLabels, isLiveVerified, licenseLabels, loadModelCatalog, stageLabels } from './catalogs.js'
-import { badge, byId, choiceButton, labeledParagraph, link, metricList, node, number, usd } from './dom.js'
-import { mountRefresh } from './refresh.js'
+import { accessBreakdown, accessLabels, isLiveVerified, licenseLabels, loadModelCatalog, stageLabels } from './catalogs.js?v=280fc226'
+import { badge, byId, choiceButton, labeledParagraph, link, metricList, node, number, usd } from './dom.js?v=280fc226'
+import { mountRefresh } from './refresh.js?v=280fc226'
 
 function modelCard(card) {
   const choice = card.current_open_choice

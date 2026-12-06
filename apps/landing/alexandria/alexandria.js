@@ -1,13 +1,43 @@
-import { byId } from './dom.js'
+import { byId } from './dom.js?v=280fc226'
 
 const pages = {
-  home: async () => (await import('./overview.js')).mountHome(),
-  models: async () => (await import('./models.js')).mountModels(),
-  benchmarks: async () => (await import('./benchmarks.js')).mountBenchmarks(),
-  calculator: async () => (await import('./calculator.js')).mountCalculator(),
-  open: async () => (await import('./overview.js')).mountOpenBooks(),
+  home: async () => (await import('./overview.js?v=280fc226')).mountHome(),
+  models: async () => (await import('./models.js?v=280fc226')).mountModels(),
+  benchmarks: async () => (await import('./benchmarks.js?v=280fc226')).mountBenchmarks(),
+  calculator: async () => (await import('./calculator.js?v=280fc226')).mountCalculator(),
+  open: async () => (await import('./overview.js?v=280fc226')).mountOpenBooks(),
 }
 
+// The same key theme.js reads in the head before the first paint.
+export const THEME_KEY = 'alexandria-theme'
+
+// The Night / Day switch in the header. In Night it shows a warm sun and offers Day; in Day it
+// shows a cool crescent and offers Night. The choice is kept for the next visit.
+function mountThemeSwitch() {
+  const button = byId('theme-switch')
+  if (!button) return
+  const root = document.documentElement
+  const show = () => {
+    const now = root.dataset.theme === 'day' ? 'day' : 'night'
+    const next = now === 'day' ? 'Night' : 'Day'
+    button.dataset.modeNow = now
+    button.setAttribute('aria-label', `Switch to ${next} theme`)
+    byId('theme-switch-label').textContent = next
+  }
+  button.addEventListener('click', () => {
+    const next = root.dataset.theme === 'day' ? 'night' : 'day'
+    root.dataset.theme = next
+    try {
+      localStorage.setItem(THEME_KEY, next)
+    } catch {
+      // Storage is blocked: the theme still changes for this page.
+    }
+    show()
+  })
+  show()
+}
+
+mountThemeSwitch()
 const page = byId('main').dataset.alexPage
 pages[page]().catch(() => {
   const status = byId(`${page}-status`) ?? byId('feed-status')
