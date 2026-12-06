@@ -190,7 +190,7 @@ function sendAnswer(rt, id, source, text, long, shouldSend, model, review, solve
   const body = marker === '' ? (long?.text ?? text) : `${marker}${long?.text ?? text}`
   const length = long === undefined ? undefined : late === undefined ? long.length : (long.length ?? text.length) + marker.length
   const args = {
-    fromId, toId: source.senderSessionId,
+    fromId, fromSessionId: id, toId: source.senderSessionId,
     ...(back ? { sessionId: back } : {}),
     text: body,
     ...(length === undefined ? {} : { files: long.files, length }),
@@ -1587,6 +1587,7 @@ export function install(rt) {
             ...(source.batch ? { batch: source.batch } : {}),
             ...(source.batchEnd ? { batchEnd: true } : {}),
             ...(source.fromRoomId ? { fromRoomId: source.fromRoomId } : {}),
+            ...(source.tainted === true ? { tainted: true } : {}),
             // A post written into a running round already carries its log seq, or true
             // when its event needed none; the relay must not write it again.
             ...(source.logged !== undefined ? { logged: source.logged } : {}),
@@ -1634,7 +1635,8 @@ export function install(rt) {
           // claims the running turn nor queues as the next one's trigger.
         } else if (source?.kind === 'schedule' && rt.roomOf(id)) {
           // A group's scheduled task reaches the group as the user's message.
-          queueRoomMessage(rt.roomOf(id).id, { text: reminderText(textOf(event.data.content)) })
+          const scheduleTainted = source.tainted === true || (typeof source.scheduleId === 'string' && rt.isTaintedSchedule?.(source.scheduleId) === true)
+          queueRoomMessage(rt.roomOf(id).id, { text: reminderText(textOf(event.data.content)), ...(scheduleTainted ? { tainted: true } : {}) })
         } else if (source?.kind === REFERENCE_KIND && rt.roomOf(id)) {
           attachReference(roomInbox.get(rt.roomOf(id).id), source, textOf(event.data.content))
         } else if (source?.kind === 'subagent-settled') {
@@ -1646,7 +1648,8 @@ export function install(rt) {
           const run = rt.subWorkRun?.(source.senderSessionId)
           if (run !== undefined) {
             rt.takenWork?.(run.parent, run.id)
-            const info = { kind: SOURCE_KIND, role: 'reply', work: run.parent, replyTo: run.id, exchangeId: run.id, senderSessionId: source.senderSessionId }
+            const subTainted = typeof source.senderSessionId !== 'string' || source.senderSessionId === '' || rt.isSessionTainted?.(source.senderSessionId) === true
+            const info = { kind: SOURCE_KIND, role: 'reply', work: run.parent, replyTo: run.id, exchangeId: run.id, senderSessionId: source.senderSessionId, ...(subTainted ? { tainted: true } : {}) }
             if (entry.turn === undefined) entry.pending = info
             else if (entry.info === undefined && !opened) {
               // DSH opens the turn before it records the message that filled its
@@ -1671,6 +1674,7 @@ export function install(rt) {
                 ? [{ messageId: event.data.id, blockIndex,
                   attachmentId: block.attachment.attachmentId, kind: block.type }] : [])
             const skillRequests = requestedSkills(content)
+            const admitted = rt.admittedPrincipal?.(source)
             queueRoomMessage(room.id, {
               humanSecretInput: rt.humanSecretAdmission?.witnessRoom(session, event),
               text: textOf(content),
@@ -1680,6 +1684,11 @@ export function install(rt) {
               ...(uploads.length > 0 ? { uploads } : {}),
               ...(typeof source.rpcId === 'string' && source.rpcId.startsWith('pocket-') ? { requestId: source.rpcId } : {}),
               ...(viaOf(source) ? { via: viaOf(source) } : {}),
+              ...(source.outside === true ? { outside: true } : {}),
+              ...(source.principal !== undefined ? { principal: source.principal } : {}),
+              ...(source.principalRole !== undefined ? { principalRole: source.principalRole }
+                : admitted?.role !== undefined ? { principalRole: admitted.role } : {}),
+              ...(source.tainted === true ? { tainted: true } : {}),
             })
             if (human) closeRoomCards(room.id, 'replied')
           }

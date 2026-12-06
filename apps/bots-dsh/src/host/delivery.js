@@ -240,13 +240,15 @@ export function install(rt) {
   // one its recipient had not read, under that one's exchange. `uploads`: the person's
   // uploads of a group turn, for a member over ACP.
   // `onReplyRecorded` runs at the ledger append and can return a callback for pre-inbox loss.
-  async function deliver({ fromId, fromName: senderName, toId, sessionId, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), steer = false, deferred = false, resumed = false, resumedByUpdate = false, retried = false, resent = false, merged = false, noReply = false, userOriginated = false, joined, abandoned = false, recordExchange = true, askedBy, fromRoomId, images = [], forwarded = false, files = [], uploads = [], skillRequests, skillRoom, skillRoomBlocks, length, work, taskSessionId, reviewReceipt, consumedResult, resultReview }, { enqueue, shouldSend, made, onReplyRecorded, closeReviewWork, confirmHandoff, onHandoffAccepted } = {}) {
+  async function deliver({ fromId, fromSessionId, fromName: senderName, toId, sessionId, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), steer = false, deferred = false, resumed = false, resumedByUpdate = false, retried = false, resent = false, merged = false, noReply = false, userOriginated = false, joined, abandoned = false, recordExchange = true, askedBy, fromRoomId, images = [], forwarded = false, files = [], uploads = [], skillRequests, skillRoom, skillRoomBlocks, length, work, taskSessionId, reviewReceipt, consumedResult, resultReview, tainted = false }, { enqueue, shouldSend, made, onReplyRecorded, closeReviewWork, confirmHandoff, onHandoffAccepted } = {}) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw new Error(`Unknown Bot ${toId}`)
     const fromName = senderName ?? from?.name ?? 'You'
     const receipt = reviewReceipt ?? consumedResult?.receipt
     const roomBlocks = role === 'room' && fromId === undefined ? skillRoomBlocks : undefined
+    const senderSession = fromSessionId ?? (fromId !== undefined ? rt.chatOf?.(fromId) : undefined)
+    const deliveryTainted = tainted === true || (typeof senderSession === 'string' && senderSession !== '' && rt.isSessionTainted?.(senderSession) === true)
     // Session events reject `undefined` members, so optional fields are omitted instead.
     const source = {
       kind: SOURCE_KIND,
@@ -256,6 +258,7 @@ export function install(rt) {
       ...(role !== 'task-done' || fromId !== undefined || senderName !== undefined ? { senderName: fromName } : {}),
       ...(work ? { work } : {}),
       ...(fromId ? { senderSessionId: fromId } : {}),
+      ...(deliveryTainted ? { tainted: true } : {}),
       ...(forwarded && images.length > 0 ? { forwarded: { v: 1 } } : {}),
       ...(resultReview === true ? { resultReview: { v: 1 } } : {}),
       ...(replyTo ? { replyTo } : {}),

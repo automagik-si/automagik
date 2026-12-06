@@ -2445,6 +2445,7 @@ export function install(rt) {
 
   async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane, agentAccess, mode = 'queue' }, humanCurrent) {
     if (mode !== 'queue' && mode !== 'steer') throw invalid('Choose queue or steer mode')
+    rt.admitRequestPrincipal?.(requestId)
     const past = rt.pastOwners.get(ref)
     const room = rt.roomOf(ref)
     const sessionId = rt.botOf(ref) ? rt.chatOf(ref)
@@ -2509,6 +2510,8 @@ export function install(rt) {
   // earlier part of its own chat (or group member session) means the current one.
   async function answerQuestion(sessionRef, questionId, answer, options) {
     const requestId = parseRequestId(options)
+    const admitted = requestId === undefined ? undefined : rt.admitRequestPrincipal?.(requestId)
+    const callerRole = admitted?.role ?? rt.ctx.get?.('automagikCaller')?.current?.()?.role
     const sessionId = resolveCardSession(sessionRef)
     return withCardIdempotency('question', questionId, requestId, async () => {
       const question = rt.own(state.questions, sessionId)
@@ -2535,6 +2538,7 @@ export function install(rt) {
         const source = {
           ...reply.source,
           ...(solverRequest ? { solverRequest } : {}),
+          ...(callerRole === undefined ? {} : { principalRole: callerRole }),
           ...(requestId === undefined ? {} : { rpcId: requestId }),
         }
         try {
@@ -2569,6 +2573,8 @@ export function install(rt) {
       requestOptions = maybeOptions
     }
     const requestId = parseRequestId(requestOptions)
+    const admitted = requestId === undefined ? undefined : rt.admitRequestPrincipal?.(requestId)
+    const callerRole = admitted?.role ?? rt.ctx.get?.('automagikCaller')?.current?.()?.role
     const sessionId = resolveCardSession(sessionRef)
     return withCardIdempotency('view', viewId, requestId, async () => {
       const pending = rt.own(state.views, sessionId)
@@ -2591,6 +2597,7 @@ export function install(rt) {
         delete state.views[sessionId]
         const source = {
           ...reply.source,
+          ...(callerRole === undefined ? {} : { principalRole: callerRole }),
           ...(requestId === undefined ? {} : { rpcId: requestId }),
         }
         try {

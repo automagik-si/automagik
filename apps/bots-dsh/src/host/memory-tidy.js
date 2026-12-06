@@ -56,7 +56,8 @@ export function installTidy(rt, memory) {
     const chief = chiefId ? rt.botOf(chiefId) : undefined
     return [...bots, ...rooms, ...(chief === undefined ? [] : [{ scope: TEAM, keeper: chief, who: 'the notes a team of Bots shares' }])]
   }
-  const offeredOf = (job, files) => allEntries(job.scope.kind === 'team' ? files.slice(1) : files).filter(entry => !isPinned(entry))
+  const isTaintedEntry = entry => entry?.meta?.tainted !== undefined && entry.meta.tainted !== 'false'
+  const offeredOf = (job, files) => allEntries(job.scope.kind === 'team' ? files.slice(1) : files).filter(entry => !isPinned(entry) && !isTaintedEntry(entry))
 
   async function tidy(job) {
     const key = scopeKey(job.scope)
@@ -247,7 +248,7 @@ export function installTidy(rt, memory) {
   const memoryTidyStatus = botId => ({ enabled: tidyAll || ownTidy(botId), allowed: tidyAllowed, always: tidyAll })
   let running = false
   async function tick() {
-    if (running || rt.readOnly() !== undefined) return
+    if (running || rt.readOnly() !== undefined || rt.memorySeam?.isExternalActive?.()) return
     running = true
     try {
       await rt.load()

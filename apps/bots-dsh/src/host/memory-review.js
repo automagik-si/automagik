@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { GONE, REVIEW_MEMORY_MAX, ROUTED, TEAM_SHARED, bodySize, cleanDay, cleanEntry, cleanTopic, isPinned, parseReview, reviewEntries } from './memory-entries.js'
 import { REVIEW_CHANGES_MAX, reviewRequest, reviewSystem, writtenIn } from './memory-copy.js'
+import { lineTainted } from './memory-seam.js'
 import { speakerOf } from '../shared/mentions.js'
 import { projectGroupSkillText } from './skill-library-call.js'
 
@@ -113,6 +114,9 @@ export function installReview(rt, memory) {
     }
   }
 
+  const isTaintedEntry = entry => entry?.meta?.tainted !== undefined && entry.meta.tainted !== 'false'
+  const stripTainted = files => files.map(file => ({ ...file, entries: file.entries.filter(entry => !isTaintedEntry(entry)) }))
+
   // What is new in a group, from its log: the members' Sessions hold the same
   // messages wrapped in turn prompts.
   function groupBatch(room, since) {
@@ -130,10 +134,12 @@ export function installReview(rt, memory) {
       const who = entry.botId === undefined && entry.who === 'User' ? 'user' : 'bot'
       return { who, text: `${who === 'user' ? 'User' : speakerOf(entry)}: ${entry.text}`, seq: entry.seq }
     }
+    const cleanFresh = log.slice(start).filter(entry => !lineTainted(entry)).map(line)
+    const cleanEarlier = log.slice(0, start).filter(entry => !lineTainted(entry)).slice(-REVIEW_CONTEXT_LINES).map(line)
     return {
       through: ordinary.at(-1)?.seq,
-      fresh: log.slice(start).map(line),
-      earlier: log.slice(Math.max(0, start - REVIEW_CONTEXT_LINES), start).map(line),
+      fresh: cleanFresh,
+      earlier: cleanEarlier,
       where: `the group chat "${room.name}"`,
       // The user's latest line among those the review read, which read_group_chat opens.
       source: (lines) => {
@@ -177,7 +183,7 @@ export function installReview(rt, memory) {
 
   // `home` is the memory the review keeps what it finds in: the keeper's own, or its
   // group's. `teamWrites` says whether the keeper may also write the team's.
-  async function applyReview({ keeper, name, home, numbered, changes, source, teamWrites }) {
+  async function applyReview({ keeper, name, home, numbered, homeTopics = [], changes, source, teamWrites, batchTainted = false }) {
     const actor = { id: keeper.id, name: keeper.name, auto: true }
     const done = []
     const counts = () => ({ kept: done.length, changed: done.filter(result => result.changed).length })
@@ -189,7 +195,7 @@ export function installReview(rt, memory) {
       // A keeper deleted mid-review keeps no more changes, its team ones included.
       if (rt.botOf(keeper.id) === undefined) return counts()
       // Its role may change mid-review too, so each change asks again.
-      const team = teamWrites()
+      const team = batchTainted ? false : teamWrites()
       const op = String(change?.op ?? '')
       const target = numbered[Number(change?.entry) - 1]
       const route = op === 'add' ? routeOf(change, keeper, home, team) : undefined
@@ -199,7 +205,13 @@ export function installReview(rt, memory) {
       const label = labelOf(scope, keeper.id)
       const text = cleanEntry(change?.text)
       const until = cleanDay(change?.until)
-      const meta = { source, ...(scope.kind === 'team' ? { by: keeper.name } : {}), added: today(), ...(until === undefined ? {} : { until }) }
+      const meta = {
+        source,
+        ...(scope.kind === 'team' ? { by: keeper.name } : {}),
+        added: today(),
+        ...(until === undefined ? {} : { until }),
+        ...(batchTainted ? { tainted: 'true' } : {}),
+      }
       // A change memory cannot keep is set aside and said, so what was not saved
       // shows in the diagnostics; the rest of the answer is kept all the same —
       // the same lines read again would meet the same limit. The reason is said
@@ -207,7 +219,11 @@ export function installReview(rt, memory) {
       // gave show as their length at most, so the log holds no memory text.
       const badTopic = op === 'add' && change?.topic !== undefined && String(change.topic).trim() !== '' && topic === undefined
       const problem = op === 'add' || op === 'edit' ? entryProblem(text) : undefined
+      const taintedNewTopic = batchTainted && op === 'add' && topic !== undefined && !homeTopics.includes(topic)
       const leftOut =
+        batchTainted && op !== 'add' ? 'a tainted review can only add new entries' :
+        batchTainted && (scope.kind !== 'bot' || scope.botId !== keeper.id) ? 'a tainted review cannot write to shared or another Bot\'s memory' :
+        taintedNewTopic ? 'a tainted review cannot create a new topic' :
         op !== 'add' && target === undefined ? 'it names an entry that is not listed' :
         op !== 'add' && isPinned(target) ? 'it changes an entry the user pinned' :
         op !== 'add' && target.scope === 'team' && target.file.topic === undefined ? 'it changes what every Bot always reads, which only the user does' :
@@ -221,9 +237,9 @@ export function installReview(rt, memory) {
         continue
       }
       try {
-        if (op === 'add') done.push(await addEntry({ scope, topic, text, meta, actor, label }))
-        else if (op === 'edit') done.push(await replaceEntry({ scope, topic: target.file.topic, match: target.text, expect: target.text, text, meta, actor, label }))
-        else if (op === 'remove') done.push(await removeEntry({ scope, topic: target.file.topic, match: target.text, expect: target.text, actor, label }))
+        if (op === 'add') done.push(await addEntry({ scope, topic, text, meta, actor, label, tainted: batchTainted }))
+        else if (op === 'edit') done.push(await replaceEntry({ scope, topic: target.file.topic, match: target.text, expect: target.text, text, meta, actor, label, tainted: batchTainted }))
+        else if (op === 'remove') done.push(await removeEntry({ scope, topic: target.file.topic, match: target.text, expect: target.text, actor, label, tainted: batchTainted }))
       } catch (failure) {
         if (failure?.code === GONE) return counts()
         // The change is named by its kind and where it was headed, so the
@@ -301,9 +317,11 @@ export function installReview(rt, memory) {
     if (bot === undefined || rt.botDeleting?.(bot.id) || !chatReviewEnabled(bot.id)) return
     const since = cursorsNow()[seen.key]
     const gen = forgetGen.get(seen.key) ?? 0
+    const batchTainted = rt.isSessionTainted?.(seen.sessionId) === true || rt.isOutsideTurn?.(seen.sessionId) === true
     await reviewBatch({
       key: seen.key, since, gen, batch: await chatBatch(seen.sessionId, bot, since),
-      keeper: bot, name: bot.name, home: ownScope(bot.id), teamWrites: () => canWriteInstance(bot.id),
+      keeper: bot, name: bot.name, home: ownScope(bot.id), teamWrites: () => !batchTainted && canWriteInstance(bot.id),
+      batchTainted,
       who: `The Bot: ${bot.name}${bot.role ? `, ${bot.role}` : ''}.`,
       tag: { sessionId: rt.chatOf(bot.id), kind: 'memory' },
       alive: () => chatReviewEnabled(bot.id),
@@ -356,7 +374,7 @@ export function installReview(rt, memory) {
   // One review from the conversation's place `since`: `home` is where it keeps what it
   // finds, `keeper` the Bot whose model reads, `who` whose memory it is. `alive` says
   // whether the keeper, and the group, are still there to keep it.
-  async function reviewBatch({ key, since, gen, batch, keeper, name, home, teamWrites, group = false, who, tag, checkDispatch, alive, next }) {
+  async function reviewBatch({ key, since, gen, batch, keeper, name, home, teamWrites, group = false, batchTainted = false, who, tag, checkDispatch, alive, next }) {
     // The cursor only moves forward.
     if (batch.through === undefined || (since !== undefined && batch.through <= since)) return
     // A backlog past the text limit is read in passes, oldest first, so the cursor
@@ -378,9 +396,12 @@ export function installReview(rt, memory) {
     let route
     if (read.some(line => line.who === 'user')) {
       const { homeFiles, teamFiles } = await settled(() => ({ homeFiles: loadScope(home), teamFiles: loadScope(TEAM) }))
+      const cleanHome = stripTainted(homeFiles)
+      const cleanTeam = stripTainted(teamFiles)
+      const homeTopics = homeFiles.filter(file => file.topic !== undefined).map(file => file.topic)
       const said = read.filter(line => line.who === 'user').map(line => line.text).join('\n')
       const tagged = group ? 'group' : 'own'
-      const { numbered, left } = reviewEntries(homeFiles, teamFiles, REVIEW_MEMORY_MAX, said, tagged)
+      const { numbered, left } = reviewEntries(cleanHome, cleanTeam, REVIEW_MEMORY_MAX, said, tagged)
       const sizes = { home: bodySize(homeFiles[0]), homeLimit: mainLimit(home), team: bodySize(teamFiles[0]), teamLimit: mainLimit(TEAM) }
       const earlier = batch.earlier.map(line => reviewLine(line.who, line.text, keeper))
       const language = writtenIn(read.filter(line => line.who === 'user').map(line => line.text.replace(/^User: /, '')), languageNow())
@@ -411,7 +432,7 @@ export function installReview(rt, memory) {
         }
         // The limit is what one answer may hold, not a cut of the one the model
         // gave: every change in it is kept or set aside, none is dropped.
-        const { kept, changed } = await applyReview({ keeper, name, home, numbered, changes, source: batch.source(read), teamWrites })
+        const { kept, changed } = await applyReview({ keeper, name, home, numbered, homeTopics, changes, source: batch.source(read), teamWrites, batchTainted })
         if (!alive()) return
         // An answer that kept all one answer may hold may have left some out, so
         // the same lines are read again, a few times at most, while each pass
@@ -467,7 +488,7 @@ export function installReview(rt, memory) {
   // A conversation waits in the line once: a later turn's copy of a group log joins
   // the one that already waits.
   function queueReview(seen) {
-    if (!reviewEnabled(seen) || held(seen)) return
+    if (rt.memorySeam?.isExternalActive?.() || !reviewEnabled(seen) || held(seen)) return
     const prior = reviewQueue.get(seen.key)
     if (prior !== undefined) {
       if (seen.room !== undefined) reviewQueue.set(seen.key, { ...seen, room: joinLogs(prior.room, seen.room) })
@@ -500,7 +521,7 @@ export function installReview(rt, memory) {
             retryAt, count, model, ownFailureCode })
           if (!error.quota) return
         } else {
-          const reason = error?.code === 'memory/no-model' ? 'no-model' : 'error'
+          const reason = error?.code === 'memory/no-model' ? 'no-model' : error?.code === 'memory/auth' ? 'auth' : 'error'
           failures.set(holder, { reason, at, count: 0, model, ownFailureCode: error?.ownFailureCode })
         }
         rt.warn('omni-ui: memory review of %s failed: %s%s', waited.key, failureCode(error),
@@ -521,6 +542,7 @@ export function installReview(rt, memory) {
     const turnOwners = new Map()
     // A turn that starts again before the delay is over is reviewed when it ends.
     ctx.on('agent/status', ({ agent, status }) => {
+      if (rt.memorySeam?.isExternalActive?.()) return
       const id = agent?.id
       if (id === undefined || (!rt.isBotSession(id) && !turnOwners.has(id))) return
       clearTimeout(reviewTimers.get(id))

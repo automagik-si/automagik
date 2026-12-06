@@ -2787,6 +2787,7 @@ export function install(rt) {
       dir, group: room !== undefined, botId: job.botId, ...(bot.kind === 'dsh' ? { profile: bot.profile ?? null } : {}),
       readScopeSource: session.id, continueReadScope: true,
     })
+    rt.propagateTaint?.(session.id, freshId, 'crossover')
     const abandon = async (why) => {
       job.rollback = why
       if (awaiting.get(freshId)?.job === job) {
@@ -3130,6 +3131,7 @@ export function install(rt) {
       dir, group: room !== undefined, botId: job.botId, ...(bot?.kind === 'dsh' ? { profile: bot.profile ?? null } : {}),
       ...(job.fresh ? {} : { readScopeSource: session.id, continueReadScope: true }),
     })
+    if (!job.fresh) rt.propagateTaint?.(session.id, freshId, 'move-on')
     // The catalog can change while the Session is being made.
     if (!noCommands && job.keepRoute === undefined) picked = await freshRoute(bot, session, job.target)
     const selected = picked === undefined || await selectRoute(bot, freshId, picked, name, { record: job.keepRoute === undefined })
@@ -4334,6 +4336,7 @@ export function install(rt) {
             dir: rt.workDirOf({ botId: bot.id }), ...(bot.kind === 'dsh' ? { profile: bot.profile ?? null } : {}),
             readScopeSource: oldId, continueReadScope: true,
           })
+          rt.propagateTaint?.(oldId, freshId, 'leave-shell-hold')
           try {
             check()
             await rt.selectSessionModel(freshId, selected)

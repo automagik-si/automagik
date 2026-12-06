@@ -20,6 +20,7 @@
 //                                  in a channel-originated group turn; fn({ kind, sessionId,
 //                                  roomId, botId, roomSessionId }) returns true, { allowed,
 //                                  origin? }, or false (fail-closed)
+//   memory(provider)               register the singleton external memory provider (RFC 0054)
 //   genui.publish(batchId, row)    one row of a live kit card, merged into the slice every
 //                                  state answer carries (genui.js has the shape and the cap)
 //   media.register(name, fn)       bytes a kit card shows, served by the kit's media route
@@ -53,9 +54,23 @@ export function install(rt) {
   const sessionOwners = []
   let sessionOwnersRevision = 0
   const senders = []
+  const taintHooks = []
   const rules = []
   const groupCardRules = []
   const botModels = new Map()
+  let activeMemoryProvider
+  const memoryListeners = []
+  const MEMORY_PROVIDER_METHODS = [
+    'promptSection', 'onTurnEnd', 'reviews', 'reviewStatus',
+    'remember', 'forget', 'recall',
+    'renew', 'archiveBot', 'archiveGroup', 'liftHolds', 'tidyNow', 'tidyStatus',
+    'endpoint', 'edit', 'add', 'news',
+  ]
+  const notifyMemoryListeners = () => {
+    for (const listener of memoryListeners.slice()) {
+      try { listener(activeMemoryProvider) } catch (error) { rt.warn?.('ds-bot: memory provider listener failed: %s', error?.message ?? error) }
+    }
+  }
   const assertFn = (fn, label) => {
     if (typeof fn !== 'function') throw new Error(`ds-bot: ${label} needs a function`)
   }
@@ -252,6 +267,28 @@ export function install(rt) {
       assertFn(fn, 'groupCards hook')
       return add(groupCardRules, fn)
     },
+    memory(provider) {
+      if (activeMemoryProvider !== undefined) throw new Error('ds-bot: a memory provider is already registered')
+      if (typeof provider !== 'object' || provider === null || Array.isArray(provider)) {
+        throw new Error('ds-bot: a memory provider needs an object')
+      }
+      for (const method of MEMORY_PROVIDER_METHODS) assertFn(provider[method], `memory provider ${method}`)
+      if (provider.preStep !== undefined) assertFn(provider.preStep, 'memory provider preStep')
+      if (provider.enabled !== undefined && typeof provider.enabled !== 'boolean') {
+        throw new Error('ds-bot: memory provider enabled must be a boolean')
+      }
+      if (typeof provider.pocketMemory !== 'object' || provider.pocketMemory === null || Array.isArray(provider.pocketMemory)) {
+        throw new Error('ds-bot: memory provider needs pocketMemory')
+      }
+      for (const method of ['read', 'edit', 'add']) assertFn(provider.pocketMemory[method], `memory provider pocketMemory.${method}`)
+      activeMemoryProvider = provider
+      notifyMemoryListeners()
+      return () => {
+        if (activeMemoryProvider !== provider) return
+        activeMemoryProvider = undefined
+        notifyMemoryListeners()
+      }
+    },
   }
 
   // rt.stepHooks.sendsOutside(fn) classifies steps that send to people outside the team (an Omni
@@ -259,8 +296,16 @@ export function install(rt) {
   // or undefined when the caller has no Session, so a plugin can keep its rules for its own Sessions.
   // Auto never allows such a step by itself and every asking level asks the person (RFC 0031,
   // #1092). A hook that throws counts as true. The Bot team names no sender of its own.
-  rt.stepHooks = { sendsOutside: fn => { assertFn(fn, 'sendsOutside hook'); return add(senders, fn) } }
+  // rt.stepHooks.taintsTurn(fn) classifies steps that ingest untrusted outside content or otherwise
+  // taint the Session turn (RFC 0054). A hook that throws fails closed and counts as true.
+  rt.stepHooks = {
+    sendsOutside: fn => { assertFn(fn, 'sendsOutside hook'); return add(senders, fn) },
+    taintsTurn: fn => { assertFn(fn, 'taintsTurn hook'); return add(taintHooks, fn) },
+  }
   rt.sendsOutside = (step, sessionId) => senders.some(fn => {
+    try { return fn({ tool: step.tool, args: step.args, sessionId }) === true } catch { return true }
+  })
+  rt.taintsTurn = (step, sessionId) => taintHooks.some(fn => {
     try { return fn({ tool: step.tool, args: step.args, sessionId }) === true } catch { return true }
   })
 
@@ -328,6 +373,11 @@ export function install(rt) {
     },
     groupCardsAllowed(context) {
       return rt.extended.groupCardsFor(context).allowed === true
+    },
+    memoryProvider: () => activeMemoryProvider,
+    onMemoryProviderChange(fn) {
+      assertFn(fn, 'memory provider listener')
+      return add(memoryListeners, fn)
     },
     // Legacy mainRules stays on its Group 3A selector until the host certifies the Omni provider path.
     rules: self => collectRules(({ scope }) => scope === legacyMainOrOmni, self),

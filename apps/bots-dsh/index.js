@@ -68,6 +68,8 @@ import * as whoRefused from './src/host/who-refused.js'
 import * as subagentAsks from './src/host/subagent-asks.js'
 import * as resume from './src/host/resume.js'
 import * as wakeLog from './src/host/wake-log.js'
+import * as botShot from './src/host/bot-shot.js'
+import * as memorySeam from './src/host/memory-seam.js'
 import * as memory from './src/host/memory.js'
 import * as parts from './src/host/parts.js'
 import * as callerAccess from './src/host/caller-access.js'
@@ -142,7 +144,7 @@ const instanceId = () => process.env.AUTOMAGIK_INSTANCE_ID
 const MODULES = [
   diagnostics, extend, sessionLifecycle, { install: installOrchestrator }, store, ledger, addressPolicy, models, acpAdoption, subscriptionMove, providers, permissions, auto, ladder, autoJudge, permissionDiagnostics,
   turns, steer, handoffs, requests, delivery, sessionPool, roster, nativeTools, ownTools, installed, folders, agents, toolDeny, reviewMark, reviewGuard, botSessions, botRunner, readScope, privateBots, prompt, timeContext,
-  tools, chatIndex, groups, goals, approvals, extraFolders, inbox, stops, whoRefused, subagentAsks, resume, wakeLog, memory,
+  tools, chatIndex, groups, goals, approvals, extraFolders, inbox, stops, whoRefused, subagentAsks, resume, wakeLog, botShot, memorySeam, memory,
   parts, callerAccess, callerView, callerFeed, callerRoutes, fallback, modelState,
   { install: rt => modelAccessHooks.install(rt, { machine: machineOf(rt), instanceId }) },
   { install: rt => cliLogin.install(rt, {

@@ -28,7 +28,9 @@ function memoryStatus(memory) {
       })
     : failure.reason === 'no-model'
       ? t('The last review failed at {time}: no model can run it. Pick a background model in Settings.', { time })
-      : t('The last review failed at {time}: the model could not answer.', { time })
+      : failure.reason === 'auth'
+        ? t("The last review failed at {time}: sign in or check the memory provider's credentials in Settings.", { time })
+        : t('The last review failed at {time}: the model could not answer.', { time })
   return ownDetail ? `${status} ${detail} ${ownDetail}` : `${status} ${detail}`
 }
 
