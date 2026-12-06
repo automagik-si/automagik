@@ -59,7 +59,9 @@ the first letter of the display name. It uses the standard sign-in page and
   `image/png`, `image/jpeg`, or `image/webp`. Files must be 1 to 262,144 bytes
   with dimensions from 1 to 4,096 pixels. Success returns HTTP 200 and
   `{picture: "<ID origin>/avatars/<opaque UUID>"}`. Each upload generates a new
-  URL and replaces the previous record.
+  URL and replaces the previous record. Uploads discard non-image metadata and
+  preserve only the EXIF orientation needed for display. Served bytes and size
+  may differ from the upload.
 - `DELETE /api/id/avatar` removes the picture and returns HTTP 200 with
   `{picture: null}`. Deleting an account also removes its picture record.
 

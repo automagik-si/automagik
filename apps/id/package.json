@@ -6,7 +6,8 @@
     "test": "vitest run",
     "check": "tsc --noEmit",
     "typecheck": "bun run check",
-    "test:mutations": "node scripts/mutations.mjs"
+    "test:mutations": "node scripts/mutations.mjs",
+    "mutations": "bun run test:mutations"
   },
   "patchedDependencies": {
     "@better-auth/oauth-provider@1.7.21": "patches/oauth-provider-webauthn.patch"

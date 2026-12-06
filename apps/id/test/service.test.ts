@@ -14,7 +14,7 @@ import { ORPHAN_BATCH_LIMIT, ORPHAN_MIN_AGE_MS } from '../src/cleanup';
 import { setPendingSignupName } from '../src/gate';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
 import { MAX_AVATAR_BYTES, toUint8Array } from '../src/avatar';
-import { avatarUploads } from './avatar-fixtures';
+import { animatedWebp, avatarUploads } from './avatar-fixtures';
 
 // The service runs on a subdomain of the passkey site name, as it does for real.
 const origin = 'https://id.automagik.si';
@@ -2537,12 +2537,13 @@ describe('profile pictures', () => {
 
   const upload = async () => (await jsonOK(await change('PUT', await png()))).picture as string;
 
-  test('avatar storage strips PNG, JPEG and WebP metadata before secured public GET and HEAD', async () => {
+  test('avatar storage strips PNG, JPEG and WebP metadata and retains orientation 6', async () => {
     const { userId } = await signup();
     const db = await runtime.getD1Database('DB');
     let previous: string | undefined;
-    for (const { name, type, image, expected, privateBytes } of await avatarUploads()) {
-      const { picture } = await jsonOK(await change('PUT', image, { 'content-type': `${type}; param=test` }));
+    for (const { name, type, image, expected, privateBytes, exifMarker } of await avatarUploads()) {
+      const { picture } = await jsonOK(await change('PUT', image,
+        { 'content-type': `${type}; param=test` }));
       expect(picture).toMatch(pictureUrl);
       expect(picture).not.toContain(userId);
       expect(picture).not.toBe(previous);
@@ -2580,6 +2581,13 @@ describe('profile pictures', () => {
         if (method === 'GET') published = body;
       }
       previous = picture;
+      if (exifMarker) {
+        const start = published!.indexOf(exifMarker);
+        expect(start, name).toBeGreaterThanOrEqual(0);
+        const offset = start + exifMarker.length + (type === 'image/webp' ? 4 : 0);
+        expect(published!.subarray(offset, offset + 26).toString('hex'), name)
+          .toBe('4d4d002a00000008000101120003000000010006000000000000');
+      }
       if (privateBytes.length) {
         for (const marker of privateBytes) {
           expect(image.includes(marker), `${name} fixture ${marker}`).toBe(true);
@@ -2613,6 +2621,26 @@ describe('profile pictures', () => {
     await db.prepare('DELETE FROM "user" WHERE id = ?').bind(userId).run();
     expect(await db.prepare('SELECT id FROM user_avatar WHERE userId = ?').bind(userId).first()).toBeNull();
     expect((await runtime.dispatchFetch(previous!)).status).toBe(404);
+  });
+
+  test('avatar storage omits EXIF when orientation is 1', async () => {
+    await signup();
+    for (const { image, type, expected, exifMarker } of await avatarUploads(1)) {
+      if (!exifMarker) continue;
+      expect(image.includes(exifMarker), type).toBe(true);
+      const { picture } = await jsonOK(await change('PUT', image, { 'content-type': type }));
+      const served = Buffer.from(await (await runtime.dispatchFetch(picture)).arrayBuffer());
+      expect(served, type).toEqual(expected);
+      expect(served.includes(exifMarker), type).toBe(false);
+    }
+  });
+
+  test('avatar uploads reject metadata inside an animated WebP frame', async () => {
+    await signup();
+    const headers = { 'content-type': 'image/webp' };
+    await jsonOK(await change('PUT', await animatedWebp(false), headers));
+    const invalid = await change('PUT', await animatedWebp(true), headers);
+    await expectError(invalid, 400, 'INVALID_AVATAR');
   });
 
   test('avatar upload and removal keep the user updatedAt an ISO timestamp in D1 and the session', async () => {

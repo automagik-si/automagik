@@ -6,6 +6,11 @@ const MUTATION_LIMIT = 20;
 const WINDOW_MS = 60_000;
 const AVATAR_PATH = /^\/avatars\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![\s\S])/;
 const NO_STORE = { 'cache-control': 'no-store' };
+const EXIF_PREFIX = 'Exif\0\0';
+const PNG_CHUNKS = new Set([
+  'PLTE', 'IDAT', 'tRNS', 'cHRM', 'gAMA', 'iCCP', 'sBIT', 'sRGB', 'bKGD', 'hIST', 'pHYs', 'sPLT',
+  'cICP', 'mDCv', 'cLLI',
+]); // IHDR and IEND are handled separately.
 
 export function avatarClaimUrl(image: unknown, origin: string): string | undefined {
   if (typeof image === 'string' && image.startsWith(origin) && AVATAR_PATH.test(image.slice(origin.length))) {
@@ -45,6 +50,56 @@ function tag(bytes: Uint8Array, offset: number, value: string): boolean {
 
 type ByteRange = [start: number, end: number];
 
+function readExifOrientation(tiffBytes: Uint8Array): number | null {
+  const littleEndian = tag(tiffBytes, 0, 'II');
+  if (tiffBytes.length < 8 || (!littleEndian && !tag(tiffBytes, 0, 'MM'))) return null;
+  const view = new DataView(tiffBytes.buffer, tiffBytes.byteOffset, tiffBytes.byteLength);
+  if (view.getUint16(2, littleEndian) !== 42) return null;
+  const ifd = view.getUint32(4, littleEndian);
+  if (ifd < 8 || ifd + 6 > view.byteLength) return null;
+  const end = ifd + 2 + 12 * view.getUint16(ifd, littleEndian);
+  if (end + 4 > view.byteLength) return null;
+  for (let entry = ifd + 2; entry < end; entry += 12) {
+    if (view.getUint16(entry, littleEndian) !== 0x0112) continue;
+    if (view.getUint16(entry + 2, littleEndian) !== 3 ||
+        view.getUint32(entry + 4, littleEndian) !== 1) {
+      return null;
+    }
+    const orientation = view.getUint16(entry + 8, littleEndian);
+    return orientation >= 2 && orientation <= 8 ? orientation : null;
+  }
+  return null;
+}
+
+function orientationTiff(orientation: number) {
+  return Uint8Array.of(
+    0x4d, 0x4d, 0, 42, 0, 0, 0, 8, // Big-endian TIFF header, IFD0 at byte 8.
+    0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, // One inline SHORT.
+    0, 0, 0, 0, // No next IFD.
+  );
+}
+
+function insertBytes(bytes: Uint8Array, offset: number, part: Uint8Array) {
+  const result = new Uint8Array(bytes.length + part.length);
+  result.set(bytes.subarray(0, offset));
+  result.set(part, offset);
+  result.set(bytes.subarray(offset), offset + part.length);
+  return result;
+}
+
+function pngOrientationChunk(orientation: number) {
+  const chunk = new Uint8Array(38);
+  chunk.set([0, 0, 0, 26, 0x65, 0x58, 0x49, 0x66]); // eXIf
+  chunk.set(orientationTiff(orientation), 8);
+  let crc = 0xffffffff;
+  for (const byte of chunk.subarray(4, -4)) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  new DataView(chunk.buffer).setUint32(chunk.length - 4, ~crc);
+  return chunk;
+}
+
 function stripRanges(bytes: Uint8Array<ArrayBuffer>, removed: ByteRange[]): Uint8Array<ArrayBuffer> {
   if (removed.length === 0) return bytes;
   const length = removed.reduce((total, [start, end]) => total - (end - start), bytes.length);
@@ -67,19 +122,24 @@ function sanitizePng(bytes: Uint8Array<ArrayBuffer>, view: DataView) {
 
   // Require a complete chunk stream and no bytes after IEND.
   const removed: ByteRange[] = [];
+  let orientation: number | null = null;
   let hasData = false;
   for (let offset = 33; offset + 12 <= bytes.length;) {
     const size = view.getUint32(offset);
     const end = offset + 12 + size;
     if (end > bytes.length) return null;
     const type = offset + 4;
-    if (tag(bytes, type, 'IEND')) {
-      return size === 0 && hasData && end === bytes.length ? stripRanges(bytes, removed) : null;
+    const chunk = String.fromCharCode(...bytes.subarray(type, type + 4));
+    if (chunk === 'IEND') {
+      if (size !== 0 || !hasData || end !== bytes.length) return null;
+      const stripped = stripRanges(bytes, removed);
+      if (orientation === null) return stripped;
+      return insertBytes(stripped, 33, pngOrientationChunk(orientation));
     }
-    if (tag(bytes, type, 'IHDR')) return null;
-    if (tag(bytes, type, 'IDAT') && size > 0) hasData = true;
-    if (tag(bytes, type, 'eXIf') || tag(bytes, type, 'tEXt') || tag(bytes, type, 'iTXt') ||
-        tag(bytes, type, 'zTXt') || tag(bytes, type, 'tIME')) removed.push([offset, end]);
+    if (chunk === 'IHDR') return null;
+    if (chunk === 'IDAT' && size > 0) hasData = true;
+    if (chunk === 'eXIf') orientation ??= readExifOrientation(bytes.subarray(offset + 8, end - 4));
+    if (!PNG_CHUNKS.has(chunk)) removed.push([offset, end]);
     offset = end;
   }
   return null;
@@ -90,6 +150,7 @@ function sanitizeJpeg(bytes: Uint8Array<ArrayBuffer>, view: DataView) {
     return null;
   }
   const removed: ByteRange[] = [];
+  let orientation: number | null = null;
   let inScan = false;
   let hasScan = false;
   let components = 0;
@@ -103,7 +164,15 @@ function sanitizeJpeg(bytes: Uint8Array<ArrayBuffer>, view: DataView) {
     const marker = bytes[offset++];
     if (inScan && (marker === 0 || (marker >= 0xd0 && marker <= 0xd7))) continue;
     inScan = false;
-    if (marker === 0xd9) return hasScan && offset === bytes.length ? stripRanges(bytes, removed) : null;
+    if (marker === 0xd9) {
+      if (!hasScan || offset !== bytes.length) return null;
+      const stripped = stripRanges(bytes, removed);
+      if (orientation === null) return stripped;
+      const app1 = new Uint8Array(36);
+      app1.set([0xff, 0xe1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0]); // Exif\0\0
+      app1.set(orientationTiff(orientation), 10);
+      return insertBytes(stripped, 2, app1);
+    }
     if (marker < 0xc0 || (marker >= 0xd0 && marker <= 0xd8) || offset + 2 > bytes.length) return null;
 
     const size = view.getUint16(offset);
@@ -123,9 +192,16 @@ function sanitizeJpeg(bytes: Uint8Array<ArrayBuffer>, view: DataView) {
       }
       inScan = hasScan = true;
     }
-    // Retain JFIF, ICC and Adobe color data among the APP segments.
-    const privateApp = marker >= 0xe0 && marker <= 0xef && ![0xe0, 0xe2, 0xee].includes(marker);
-    if (privateApp || marker === 0xfe) removed.push([start, end]);
+    if (marker >= 0xe0 && marker <= 0xef) {
+      const payload = bytes.subarray(offset + 2, end);
+      if (marker === 0xe1 && tag(payload, 0, EXIF_PREFIX)) {
+        orientation ??= readExifOrientation(payload.subarray(EXIF_PREFIX.length));
+      }
+      const keep = (marker === 0xe0 && (tag(payload, 0, 'JFIF\0') || tag(payload, 0, 'JFXX\0'))) ||
+        (marker === 0xe2 && tag(payload, 0, 'ICC_PROFILE\0')) ||
+        (marker === 0xee && tag(payload, 0, 'Adobe\0'));
+      if (!keep) removed.push([start, end]);
+    } else if (marker === 0xfe) removed.push([start, end]);
     offset = end;
   }
   return null;
@@ -149,7 +225,8 @@ function webpImage(bytes: Uint8Array, view: DataView, offset: number, size: numb
 }
 
 function webpChunks(
-  bytes: Uint8Array, view: DataView, start: number, end: number, animated = false, removed?: ByteRange[],
+  bytes: Uint8Array, view: DataView, start: number, end: number, animated = false,
+  extended?: { removed: ByteRange[]; orientation: number | null },
 ): boolean {
   let hasImage = false;
   for (let offset = start; offset < end;) {
@@ -168,10 +245,18 @@ function webpChunks(
       hasImage = true;
     } else if (tag(bytes, offset, 'VP8X')) {
       return false;
-    } else if (tag(bytes, offset, 'EXIF') || tag(bytes, offset, 'XMP ')) {
-      // Metadata chunks belong at the top level of the extended container.
-      if (!removed) return false;
-      removed.push([offset, next]);
+    } else if (!tag(bytes, offset, 'ALPH')) {
+      // Frame chunks may contain only alpha and image data.
+      if (!extended) return false;
+      if (!tag(bytes, offset, 'ICCP') && !tag(bytes, offset, 'ANIM')) {
+        if (tag(bytes, offset, 'EXIF')) {
+          const payload = bytes.subarray(offset + 8, dataEnd);
+          const tiff = tag(payload, 0, EXIF_PREFIX)
+            ? payload.subarray(EXIF_PREFIX.length) : payload;
+          extended.orientation ??= readExifOrientation(tiff);
+        }
+        extended.removed.push([offset, next]);
+      }
     }
     offset = next;
   }
@@ -186,11 +271,18 @@ function sanitizeWebp(bytes: Uint8Array<ArrayBuffer>, view: DataView) {
   if (tag(bytes, 12, 'VP8X')) {
     if (size !== 10 || bytes.length < 30 || (bytes[20] & 0xc1) !== 0 || uint24(bytes, 21) !== 0 ||
         !dimensions(uint24(bytes, 24) + 1, uint24(bytes, 27) + 1)) return null;
-    const removed: ByteRange[] = [];
-    if (!webpChunks(bytes, view, 30, bytes.length, (bytes[20] & 2) !== 0, removed)) return null;
-    const flags = bytes[20] & ~0x0c;
+    const extended = { removed: [] as ByteRange[], orientation: null as number | null };
+    if (!webpChunks(bytes, view, 30, bytes.length, (bytes[20] & 2) !== 0, extended)) return null;
+    const { removed, orientation } = extended;
+    const flags = (bytes[20] & ~0x0c) | (orientation === null ? 0 : 0x08);
     if (removed.length === 0 && flags === bytes[20]) return bytes;
-    const stripped = removed.length ? stripRanges(bytes, removed) : bytes.slice();
+    let stripped = removed.length ? stripRanges(bytes, removed) : bytes.slice();
+    if (orientation !== null) {
+      const chunk = new Uint8Array(34);
+      chunk.set([0x45, 0x58, 0x49, 0x46, 26, 0, 0, 0]); // EXIF
+      chunk.set(orientationTiff(orientation), 8);
+      stripped = insertBytes(stripped, stripped.length, chunk);
+    }
     stripped[20] = flags;
     new DataView(stripped.buffer).setUint32(4, stripped.length - 8, true);
     return stripped;
@@ -296,6 +388,9 @@ export async function mutateAvatar(request: Request, env: Env, sessionUserId: ()
   if (!bytes.length) return avatarError(400, 'AVATAR_EMPTY', 'The image is empty');
   const avatar = validateAvatar(bytes);
   if (avatar?.contentType !== contentType) return avatarError(400, 'INVALID_AVATAR', 'The image is invalid');
+  if (avatar.bytes.length > MAX_AVATAR_BYTES) {
+    return avatarError(413, 'AVATAR_TOO_LARGE', 'Choose an image no larger than 256 KiB');
+  }
 
   const id = crypto.randomUUID();
   const picture = `${origin}/avatars/${id}`;
