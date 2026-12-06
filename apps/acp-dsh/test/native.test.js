@@ -318,6 +318,62 @@ test('a model the agent lists and cannot resolve fails the turn with the model a
   assert.match(chunks.at(-1).reason.failure.message, /^Hermes \(ACP\) would not take fake-plain: it could not switch to fake-plain: Internal error \(model_resolution_failed\)$/)
 })
 
+// Hermes reports its configured model as the session's current one even when it cannot list that
+// provider's models (its Codex account discovery): the list it offers changes between sessions.
+function changingHermes(t, first) {
+  const scratch = mkdtempSync(join(tmpdir(), 'acp-dsh-native-cli-'))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  const trace = join(scratch, 'trace.ndjson')
+  const listing = join(scratch, 'models.json')
+  const offer = (current, models) => writeFileSync(listing, JSON.stringify({ current, models }))
+  offer(...first)
+  const cli = fakeCli(scratch, 'hermes', { FAKE_ACP_TRACE: trace, FAKE_ACP_MODES: 'default', FAKE_ACP_SESSION_MODELS: '1', FAKE_ACP_SESSION_MODELS_FILE: listing })
+  const h = host(t, { config: { hermes: true }, clis: { hermes: cli } })
+  return { h, trace, offer }
+}
+const LISTED = ['openai-codex:gpt-own', ['openai-codex:gpt-own', 'openrouter:fable', 'openrouter:opus']]
+const UNLISTED = ['openai-codex:gpt-own', ['openrouter:fable', 'openrouter:opus']]
+
+test('Default follows the agent\'s own current model when its session no longer lists it: no model is asked for', unixOnly, async (t) => {
+  const { h, trace, offer } = changingHermes(t, LISTED)
+  await h.adapter.listModels('acp-hermes')
+  offer(...UNLISTED)
+  const chunks = await step(h.adapter, 'acp-hermes', 'plain')
+  assert.notEqual(chunks.at(-1).reason?.kind, 'error', chunks.at(-1).reason?.failure?.message)
+  assert.match(thoughtIn(chunks), /On openai-codex:gpt-own /)
+  // The process that answered the turn was asked for no model (a catalog read is another process).
+  const pid = traceOf(trace).find(event => event.event === 'prompt').pid
+  assert.deepEqual(traceOf(trace).filter(event => event.pid === pid && event.event === 'set-model'), [])
+})
+
+test('a model the agent no longer lists fails the turn naming the ones it lists now, and so does Default after another pick', unixOnly, async (t) => {
+  const { h, offer } = changingHermes(t, LISTED)
+  await h.adapter.listModels('acp-hermes')
+  offer(...UNLISTED)
+  const messages = []
+  const stale = await step(h.adapter, 'acp-hermes', 'plain', { model: 'openai-codex:gpt-own', messages })
+  assert.equal(stale.at(-1).reason.kind, 'error')
+  assert.match(stale.at(-1).reason.failure.message, /would not take openai-codex:gpt-own: it offers no model openai-codex:gpt-own \(it offers openrouter:fable, openrouter:opus\)/)
+  const picked = await step(h.adapter, 'acp-hermes', 'plain', { model: 'openrouter:fable', messages })
+  assert.match(thoughtIn(picked), /On openrouter:fable /)
+  messages.push({ role: 'assistant', source: { kind: 'model', provider: 'acp-hermes', model: 'openrouter:fable' }, content: [] })
+  const back = await step(h.adapter, 'acp-hermes', 'plain', { messages })
+  assert.equal(back.at(-1).reason.kind, 'error')
+  assert.match(back.at(-1).reason.failure.message, /would not take default: its own model openai-codex:gpt-own is no longer on its list, so it cannot go back to it \(it offers openrouter:fable, openrouter:opus\)/)
+})
+
+test('the Default row stops naming a model the agent no longer lists once a session shows it', unixOnly, async (t) => {
+  const { h, offer } = changingHermes(t, LISTED)
+  const before = await h.adapter.listModels('acp-hermes')
+  assert.equal(before.find(model => model.id === 'default').description, 'Its own setting: openai-codex:gpt-own')
+  offer(...UNLISTED)
+  await step(h.adapter, 'acp-hermes', 'plain')
+  await h.adapter.agents.get('acp-hermes').catalog.probing
+  const after = await h.adapter.listModels('acp-hermes')
+  assert.deepEqual(after.map(model => model.id), ['default', 'openrouter:fable', 'openrouter:opus'])
+  assert.equal(after.find(model => model.id === 'default').description, 'Its own setting')
+})
+
 test('withModels makes the model option from the session list only when the agent has none of its own', () => {
   const models = { currentModelId: 'b', availableModels: [{ modelId: 'a', name: 'A' }, { modelId: 'b', description: 'second' }, { modelId: '' }, {}] }
   const made = withModels([], models)

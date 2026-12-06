@@ -34,7 +34,10 @@
 // As a native agent's CLI (a command started with `acp`, #959): FAKE_ACP_SESSION_MODELS=1 offers
 // its models only as the session's own list (`models` in the `session/new` answer, switched
 // with `session/set_model`) and no config options, as Hermes does. The trace's `start` entry
-// keeps the arguments it was started with.
+// keeps the arguments it was started with. FAKE_ACP_SESSION_MODELS_FILE (with it) reads that list
+// from a JSON file at each `session/new` (`{ "current": id, "models": [id, ...] }`), so a test
+// changes what the agent offers between sessions; `current` may be a model it does not list, as
+// Hermes reports its own configured model when it cannot list that provider's models.
 //
 // FAKE_ACP_CHILD=1 starts a process of its own before it serves, as an agent's tool command is
 // (a shell, a build), and traces its id (`child`) once it runs; FAKE_ACP_CHILD=stubborn starts
@@ -139,6 +142,15 @@ const sentOnDisk = () => {
 }
 const MODES = (process.env.FAKE_ACP_MODES ?? '').split(',').filter(Boolean)
 const SESSION_MODELS = process.env.FAKE_ACP_SESSION_MODELS === '1'
+const listedNow = () => {
+  const file = process.env.FAKE_ACP_SESSION_MODELS_FILE
+  if (!SESSION_MODELS || file === undefined) return undefined
+  try {
+    const { current, models } = JSON.parse(readFileSync(file, 'utf8'))
+    return { current, models: models.map(value => ({ value, name: value })) }
+  } catch { return undefined }
+}
+const sessionList = session => session?.offered ?? MODELS
 trace({ event: 'start', args: process.argv.slice(2) })
 const streamDir = process.env.FAKE_ACP_STREAM_DIR
 if (streamDir !== undefined) {
@@ -165,7 +177,7 @@ const modesOf = session => (MODES.length === 0 ? {} : { modes: { currentModeId: 
 // What a `session/new` answer says of models and modes, in either shape.
 const offersOf = session => ({
   ...(SESSION_MODELS
-    ? { models: { currentModelId: session.model, availableModels: MODELS.map(({ value, name, description }) => ({ modelId: value, name, ...(description ? { description } : {}) })) } }
+    ? { models: { currentModelId: session.model, availableModels: sessionList(session).map(({ value, name, description }) => ({ modelId: value, name, ...(description ? { description } : {}) })) } }
     : OFFERS ? { configOptions: configOptions(session) } : {}),
   ...modesOf(session),
 })
@@ -421,7 +433,9 @@ function agyLog() {
 }
 
 function newSession(sessionId, cwd) {
-  const session = { cwd, cancelled: false, turns: 0, model: START_MODEL.value, effort: START_MODEL.effort, mode: MODES[0], mcp: new Map() }
+  const listed = listedNow()
+  const session = { cwd, cancelled: false, turns: 0, model: listed?.current ?? START_MODEL.value, effort: START_MODEL.effort, mode: MODES[0], mcp: new Map(),
+    ...(listed === undefined ? {} : { offered: listed.models }) }
   sessions.set(sessionId, session)
   return session
 }
@@ -533,7 +547,7 @@ const implementation = {
   async setSessionModel(params) {
     const session = sessions.get(params?.sessionId)
     if (!SESSION_MODELS || !session) throw RequestError.methodNotFound('session/set_model')
-    if (!MODELS.some(entry => entry.value === params.modelId)) throw RequestError.invalidParams(undefined, `Unknown model: ${params.modelId}`)
+    if (!sessionList(session).some(entry => entry.value === params.modelId)) throw RequestError.invalidParams(undefined, `Unknown model: ${params.modelId}`)
     // A model the agent lists and then cannot resolve, as Hermes answers for one.
     if (process.env.FAKE_ACP_SET_MODEL_FAIL === params.modelId) throw RequestError.internalError({ details: 'model_resolution_failed' })
     session.model = params.modelId
