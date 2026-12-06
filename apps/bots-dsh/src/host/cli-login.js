@@ -51,14 +51,13 @@ import {
 } from '../shared/cli-account.js'
 import { createAccountReservations } from './account-reservations.js'
 import { isSignInUrl as isAgySignInUrl } from '../shared/agy-sign-in-url.js'
+import { isGrokSignInUrl } from '../shared/grok-sign-in-url.js'
 import { crossesHarness } from '../shared/routes.js'
 
 const PROVIDERS = new Set(['acp-codex', 'acp-claude'])
-// The agents a Bot's chat signs in to (#2048, parity): Claude Code and Codex, plus Antigravity's
-// app sign-in in acp-dsh. Only the five sign-in calls and the ready listener take it; the account
-// Account controls stay Claude Code's and Codex's, except Antigravity's fresh chat switch.
-// acp-dsh has no account read for Antigravity.
-const SIGN_IN_PROVIDERS = new Set([...PROVIDERS, 'acp-antigravity'])
+// Antigravity and Grok Build sign in through acp-dsh and have no account read or consent step.
+const NO_ACCOUNT_READ = new Set(['acp-antigravity', 'acp-grok'])
+const SIGN_IN_PROVIDERS = new Set([...PROVIDERS, ...NO_ACCOUNT_READ])
 const SIGN_IN_ACTIONS = new Set(['start', 'current', 'status', 'answer', 'cancel'])
 // The address the browser ended on, pasted for Antigravity, that is not printable text.
 export const CALLBACK_REFUSED = 'This link is not from this sign-in.'
@@ -96,6 +95,9 @@ const FAILED_REASONS = new Map([
 const DEVICE_CAUSES = new Map([['device-code login is not enabled', DEVICE_ACCESS], ['device sign-in did not start', DEVICE_START]])
 const failedMessageOf = (value, provider) => {
   const cause = typeof value?.cause === 'string' ? value.cause : ''
+  if (provider === 'acp-grok' && cause === 'sign-in outside home') {
+    return "Grok Build saved its sign-in outside Automagik's own home on this computer, so Automagik does not use it."
+  }
   if (provider === 'acp-codex' && DEVICE_CAUSES.has(cause)) return DEVICE_CAUSES.get(cause)
   if (FAILED_REASONS.has(cause)) return FAILED_REASONS.get(cause)
   if (value?.message === 'Install the CLI before signing in.') return CODE_NOT_READY
@@ -196,6 +198,7 @@ const invalid = () => failed('This sign-in request is not valid.', 'bot/invalid'
 // the manual code (`code=true`); Codex uses one fixed device page, usable from any device;
 // Antigravity's is Google's own, with agy's loopback return address and its state.
 export function cliLoginUrl(value, provider) {
+  if (provider === 'acp-grok') return isGrokSignInUrl(value) ? value : undefined
   if (typeof value !== 'string' || value.length > 16384 || /\s/u.test(value)
     || [...value].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) return undefined
   if (provider === 'acp-antigravity') return isAgySignInUrl(value) ? value : undefined
@@ -297,8 +300,10 @@ function fields(payload, action) {
   const allowed = new Set(ACTIONS[action])
   const providers = SIGN_IN_ACTIONS.has(action) || (action === 'switch' && payload.fresh === true)
     ? SIGN_IN_PROVIDERS : PROVIDERS
+  const grokControls = payload.provider === 'acp-grok' && (action === 'switch' || action === 'signout')
   if (Object.keys(payload).some(key => !allowed.has(key)) || typeof payload.botId !== 'string' || !BOT_ID.test(payload.botId)
-    || !providers.has(payload.provider)
+    || (!providers.has(payload.provider) && !grokControls)
+    || (payload.provider === 'acp-grok' && action === 'answer')
     || (Object.hasOwn(payload, 'fresh') && payload.fresh !== true)
     || (Object.hasOwn(payload, 'keep') && payload.keep !== true)
     || (action === 'switch' && (Object.hasOwn(payload, 'model') || Object.hasOwn(payload, 'withoutWarning')) && payload.fresh !== true)
@@ -514,8 +519,7 @@ export function install(rt, reservationDeps) {
 
   async function pendingAccount(provider, { probe }) {
     const service = acp()
-    // Antigravity has no account read and no consent step (#2048): nothing to confirm.
-    if (provider === 'acp-antigravity' || typeof service?.account !== 'function') return undefined
+    if (NO_ACCOUNT_READ.has(provider) || typeof service?.account !== 'function') return undefined
     try {
       if (!probe) {
         const status = await signInStatus(service, provider)
@@ -736,7 +740,7 @@ export function install(rt, reservationDeps) {
     // above): the same confirm step, never "done".
     if (view.status === 'ready') {
       let account = await pendingAccount(body.provider, { probe: false })
-      if (account === undefined && (action === 'start' || action === 'status') && body.provider !== 'acp-antigravity') {
+      if (account === undefined && (action === 'start' || action === 'status') && !NO_ACCOUNT_READ.has(body.provider)) {
         try {
           const seen = await service.account?.(body.provider)
           if (seen?.id === body.provider && seen.signedIn === true) {
@@ -764,7 +768,7 @@ export function install(rt, reservationDeps) {
         throw failed('This sign-in is not available for this Bot.', 'bot/invalid')
       }
       const service = acp()
-      const method = { switch: 'accountSwitch', signout: 'accountSignOut',
+      const method = { switch: 'accountSwitch', signout: body.provider === 'acp-grok' ? 'accountSignOutNative' : 'accountSignOut',
         reset: 'accountReset' }[action]
       if (service?.authScope !== 'isolated' || typeof service[method] !== 'function'
         || ((body.fresh || body.keep) && service.freshChatLogin !== true)) {
@@ -775,7 +779,7 @@ export function install(rt, reservationDeps) {
       const modelAtContinue = bot.model
       const choiceAtContinue = latest.get(bot.id)
       try {
-        const keep = body.keep || (body.fresh && body.provider !== 'acp-antigravity')
+        const keep = body.provider !== 'acp-grok' && (body.keep || (body.fresh && !NO_ACCOUNT_READ.has(body.provider)))
         const result = await service[method](body.provider, {
           label: body.botId, ...(keep ? { keep: true } : {}), ...(body.fresh ? { fresh: true } : {}),
           ...(body.withoutWarning ? { withoutWarning: true } : {}),

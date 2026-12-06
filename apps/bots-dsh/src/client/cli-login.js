@@ -207,6 +207,7 @@ function Attempt({ bot, row, roster, manager, secretPending, fieldRef }) {
     row.provider === 'acp-codex' && attempt?.userCode ? h(Fragment, null,
       h('p', null, t('Enter this code on that page:'), ' ', h('code', { className: 'bt-cli-code-text' }, attempt.userCode)),
       h('p', { className: 'bt-cli-subtle' }, t('Waiting for {name} to confirm…', { name }))) : null,
+    row.provider === 'acp-grok' && url ? h('p', { className: 'bt-cli-subtle' }, t('Waiting for {name} to confirm…', { name })) : null,
     row.provider === 'acp-claude' && attempt?.checking ? h('p', { className: 'bt-cli-subtle' }, t('Checking the code…')) : null,
     agy && attempt?.checking ? h('p', { className: 'bt-cli-subtle' }, t('Finishing the sign-in to {name}…', { name })) : null,
     step ? h(Fragment, null,
