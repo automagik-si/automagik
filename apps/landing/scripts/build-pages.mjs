@@ -467,6 +467,9 @@ ${usedRow()}
 }
 export function rootFiles() {
   const arcaSitemap = '<url><loc>https://automagik.si/arca/</loc></url> <url><loc>https://automagik.si/arca/llms.txt</loc></url> <url><loc>https://automagik.si/arca/index.md</loc></url>'
+  const openJsonUrl = 'https://automagik.si/alexandria/open.json'
+  const openJsonDescription = 'machine-readable Fair Economics, open-weight provenance,'
+    + ' and Charter honesty transparency feed.'
   return new Map([
     ['site.webmanifest', `${JSON.stringify(manifest, null, 2)}\n`],
     ['robots.txt', 'User-agent: *\nAllow: /\nAllow: /arca\nSitemap: https://automagik.si/sitemap.xml\n'],
@@ -475,6 +478,7 @@ export function rootFiles() {
 ${routes.map(route => `<url><loc>https://automagik.si${route}</loc></url>`).join('\n')}
 ${arcaSitemap}
 <url><loc>https://automagik.si/alexandria/</loc></url>
+<url><loc>${openJsonUrl}</loc></url>
 </urlset>
 `],
     ['llms.txt', `# Automagik
@@ -491,6 +495,7 @@ ${arcaSitemap}
 - [Automagik Arca, the page](https://automagik.si/arca/)
 - [Automagik Arca, for an assistant](https://automagik.si/arca/llms.txt)
 - [Alexandria](https://automagik.si/alexandria/): open intelligence model cards and measured GPU economics.
+- [Alexandria open.json](${openJsonUrl}): ${openJsonDescription}
 - [Mykes](https://automagik.si/mykes/): coming soon.
 
 ## Crawling

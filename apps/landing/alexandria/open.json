@@ -1,0 +1,456 @@
+{
+  "schema_version": "1.0",
+  "initiative": "Alexandria",
+  "service": "Alex",
+  "movement": "we unfold / Open Intelligence",
+  "canonical_repo": "https://github.com/automagik-si/alexandria",
+  "initiative_page": "https://weunfold.ai/initiatives/alexandria/",
+  "api_endpoint": "https://llm.automagik.si/v1",
+  "manifesto": {
+    "url": "https://weunfold.ai/manifesto.html",
+    "draft": "0.19",
+    "sha256": "25583653ab507d892f096d87ebce6014f1ade65206a79aac76eb1cf0e61cba15"
+  },
+  "price_version": "alex-price-2026-12-05-6a3599e41d",
+  "effective_tax_rate": 0.15,
+  "grid_region": "GLOBAL_CONSERVATIVE",
+  "fair_economics": {
+    "currency": "USD",
+    "internal_unit": "pico_usd_per_token",
+    "target_utilization": 0.5,
+    "fair_margin_rate": 0.15,
+    "fair_margin_split": {
+      "infrastructure_reserve_rate": 0.1,
+      "reserve_cap_months_runway": 6,
+      "commons_training_and_free_energy_rate": 0.05
+    },
+    "efficiency_gain_rule": {
+      "type": "half_savings_on_own_gains",
+      "user_price_cut_share_before_reserve_full": 0.5,
+      "reserve_share_before_reserve_full": 0.5,
+      "user_price_cut_share_when_reserve_full": 1.0,
+      "note": "Applied strictly to our own measured cost reductions, never pegged to competitor pricing."
+    },
+    "tax_policy": {
+      "mode": "por_dentro_gross_up",
+      "formula": "gross = net / (1 - tax_rate)",
+      "default_tax_rate": 0.15,
+      "note": "Brazilian ISS / PIS / COFINS gross-up model; override via ALEX_TAX_RATE after accountant confirmation."
+    },
+    "cache_read_input_discount_ratio": 0.1,
+    "free_tier_accounting": "marginal_energy_and_carbon_only",
+    "dedicated_tier_billing_recommendation": "per_gpu_second_or_duty_adjusted_token",
+    "price_governance": {
+      "price_drops_effective": "immediate",
+      "price_increases_notice_days": 30
+    },
+    "carbon_credits": {
+      "enabled": true,
+      "status": "proposal_until_first_public_receipt",
+      "first_public_retirement_receipt_url": null,
+      "pue_overhead": 1.15,
+      "default_grid_gco2e_per_kwh": 400.0,
+      "regional_grid_gco2e_per_kwh": {
+        "BR": 90.0,
+        "FR": 55.0,
+        "NO": 20.0,
+        "US": 380.0,
+        "DE": 340.0,
+        "GB": 210.0,
+        "GLOBAL_CONSERVATIVE": 400.0
+      },
+      "retirement_multiplier": 2.0,
+      "verified_removal_usd_per_tonne_co2e": 150.0,
+      "standards_preference": [
+        "verified_permanent_removal",
+        "verified_brazilian_reforestation_and_biochar"
+      ],
+      "no_crypto_carbon_tokens": true,
+      "public_retirement_receipts_on_open_json": true,
+      "note": "Every 1M tokens or 1M micro-decisions funds 200% carbon-negative retirement of its measured Wh x PUE x grid intensity at high-integrity $150/tonne CO2e."
+    }
+  },
+  "sustainability_ledger": {
+    "status": "proposal_until_first_public_receipt",
+    "first_public_retirement_receipt_url": null,
+    "retired_tonnes_verified": 0.0,
+    "retirement_multiplier": 2.0,
+    "verified_removal_usd_per_tonne_co2e": 150.0,
+    "pue_overhead": 1.15,
+    "receipts": [],
+    "zero_crypto_tokens": true,
+    "honesty_note": "Strictly labelled Proposal until the first public verified carbon removal retirement receipt URL is published in sustainability/receipts/."
+  },
+  "commons_datasets": {
+    "status": "None yet",
+    "user_datasets_published": 0,
+    "operational_seed_traces_count": 4,
+    "operational_seed_traces_path": "tools/finops/seed_traces_2026_12_05.jsonl",
+    "zero_user_data_in_operational_traces": true,
+    "note": "No user-submitted Commons datasets have been published yet; only sanitized operational FinOps telemetry traces exist."
+  },
+  "sovereignty_and_privacy": {
+    "trusted_external_edge_and_mesh": [
+      "cloudflare",
+      "tailscale"
+    ],
+    "self_hosted_control_plane": [
+      "id.automagik.si (Automagik ID SSO)",
+      "arca (crates/arca-roster compute & auth plane)",
+      "akasha (Token Farm, billing ledger, Jerry autoscaler, user profile)",
+      "alexandria (open catalog, scrolls, pricing, PII scrubber, eval gate)"
+    ],
+    "arca_private_pods_shared_to_commons": false,
+    "user_profile_shared_to_commons": false,
+    "zero_crypto_tokens": true,
+    "consent_contract": "commons/consent/README.md"
+  },
+  "measured_receipts": {
+    "cluster_saturation_2026_12_05": {
+      "receipt_path": "intelligence-score/cluster-capacity/2026-12-05-CLUSTER-SATURATION-REPORT.md",
+      "requests_total": 548,
+      "http_200": 548,
+      "quality_pass_rate_pct": 99.8,
+      "cot_leaks": 0,
+      "peak_combined_tps": 4681.8
+    },
+    "realism_mark_v2_engine_ranking": {
+      "receipt_path": "intelligence-score/ENGINE-QUALITY-RANKING.md",
+      "full_5_of_5_runs_ranked": 1,
+      "top_ranked_recipe": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-swarm-6x131k-pipedmtp",
+      "top_ranked_score": 4587.0,
+      "top_ranked_opus_judge": 30.4
+    },
+    "live_eval_gate_post_fix": {
+      "receipt_path": "intelligence-score/baselines/2026-12-05-qwen4-live-post-fix.json"
+    }
+  },
+  "total_public_models": 25,
+  "models": [
+    {
+      "model_id": "alex",
+      "stage": "live_verified",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 25.46,
+      "gco2e_per_1m_out": 11.71,
+      "carbon_usd_per_1m_out": 0.003513,
+      "input_usd_per_1m": 0.156127,
+      "cache_read_usd_per_1m": 0.015613,
+      "output_usd_per_1m": 0.125505,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-free",
+      "stage": "live_verified",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 25.46,
+      "gco2e_per_1m_out": 11.71,
+      "carbon_usd_per_1m_out": 0.003513,
+      "input_usd_per_1m": 0.0,
+      "cache_read_usd_per_1m": 0.0,
+      "output_usd_per_1m": 0.0,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-eco",
+      "stage": "live_verified",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 25.46,
+      "gco2e_per_1m_out": 11.71,
+      "carbon_usd_per_1m_out": 0.003513,
+      "input_usd_per_1m": 0.156127,
+      "cache_read_usd_per_1m": 0.015613,
+      "output_usd_per_1m": 0.125505,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-fast",
+      "stage": "live_verified",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 188.61,
+      "gco2e_per_1m_out": 86.76,
+      "carbon_usd_per_1m_out": 0.026028,
+      "input_usd_per_1m": 0.063478,
+      "cache_read_usd_per_1m": 0.006348,
+      "output_usd_per_1m": 1.171656,
+      "dedicated_usd_per_gpu_hr": 0.8083
+    },
+    {
+      "model_id": "alex-swarm",
+      "stage": "live_verified",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 155.21,
+      "gco2e_per_1m_out": 71.4,
+      "carbon_usd_per_1m_out": 0.021419,
+      "input_usd_per_1m": 0.064249,
+      "cache_read_usd_per_1m": 0.006425,
+      "output_usd_per_1m": 0.666355,
+      "dedicated_usd_per_gpu_hr": 0.8274
+    },
+    {
+      "model_id": "alex-voice",
+      "stage": "live_verified",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 109.96,
+      "gco2e_per_1m_out": 50.58,
+      "carbon_usd_per_1m_out": 0.015174,
+      "input_usd_per_1m": 0.094704,
+      "cache_read_usd_per_1m": 0.00947,
+      "output_usd_per_1m": 0.430214,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-vision",
+      "stage": "live_verified",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 209.86,
+      "gco2e_per_1m_out": 96.53,
+      "carbon_usd_per_1m_out": 0.02896,
+      "input_usd_per_1m": 0.186896,
+      "cache_read_usd_per_1m": 0.01869,
+      "output_usd_per_1m": 1.374386,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-cx",
+      "stage": "catalog_seed",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 25.46,
+      "gco2e_per_1m_out": 11.71,
+      "carbon_usd_per_1m_out": 0.003513,
+      "input_usd_per_1m": 0.156127,
+      "cache_read_usd_per_1m": 0.015613,
+      "output_usd_per_1m": 0.125505,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-code",
+      "stage": "catalog_seed",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 25.46,
+      "gco2e_per_1m_out": 11.71,
+      "carbon_usd_per_1m_out": 0.003513,
+      "input_usd_per_1m": 0.156127,
+      "cache_read_usd_per_1m": 0.015613,
+      "output_usd_per_1m": 0.125505,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-translate",
+      "stage": "catalog_seed",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 25.46,
+      "gco2e_per_1m_out": 11.71,
+      "carbon_usd_per_1m_out": 0.003513,
+      "input_usd_per_1m": 0.156127,
+      "cache_read_usd_per_1m": 0.015613,
+      "output_usd_per_1m": 0.125505,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-cyber-red",
+      "stage": "catalog_seed",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 25.46,
+      "gco2e_per_1m_out": 11.71,
+      "carbon_usd_per_1m_out": 0.003513,
+      "input_usd_per_1m": 0.156127,
+      "cache_read_usd_per_1m": 0.015613,
+      "output_usd_per_1m": 0.125505,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-cyber-blue",
+      "stage": "catalog_seed",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 25.46,
+      "gco2e_per_1m_out": 11.71,
+      "carbon_usd_per_1m_out": 0.003513,
+      "input_usd_per_1m": 0.156127,
+      "cache_read_usd_per_1m": 0.015613,
+      "output_usd_per_1m": 0.125505,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-finops",
+      "stage": "catalog_seed",
+      "base_model": "Qwen/Qwen4-35B-A3B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 25.46,
+      "gco2e_per_1m_out": 11.71,
+      "carbon_usd_per_1m_out": 0.003513,
+      "input_usd_per_1m": 0.156127,
+      "cache_read_usd_per_1m": 0.015613,
+      "output_usd_per_1m": 0.125505,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-decide",
+      "stage": "specialist_target",
+      "base_model": "hindsight-ai/hs-decide-1-flash",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 0.69,
+      "gco2e_per_1m_out": 0.32,
+      "carbon_usd_per_1m_out": 9.5e-05,
+      "input_usd_per_1m": 0.003156,
+      "cache_read_usd_per_1m": 0.000316,
+      "output_usd_per_1m": 0.0,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-decide-pro",
+      "stage": "specialist_target",
+      "base_model": "Cloudflare/clef-flash",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 4.0,
+      "gco2e_per_1m_out": 1.84,
+      "carbon_usd_per_1m_out": 0.000552,
+      "input_usd_per_1m": 0.026566,
+      "cache_read_usd_per_1m": 0.002657,
+      "output_usd_per_1m": 0.0,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-date",
+      "stage": "specialist_target",
+      "base_model": "hindsight-ai/hs-date-1",
+      "license": "mit",
+      "wh_per_1m_out": 0.03,
+      "gco2e_per_1m_out": 0.01,
+      "carbon_usd_per_1m_out": 4e-06,
+      "input_usd_per_1m": 0.000113,
+      "cache_read_usd_per_1m": 1.1e-05,
+      "output_usd_per_1m": 0.0,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-memory-guard",
+      "stage": "specialist_target",
+      "base_model": "yuu1ch13/momonga-memory-guard-small",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 0.14,
+      "gco2e_per_1m_out": 0.06,
+      "carbon_usd_per_1m_out": 1.9e-05,
+      "input_usd_per_1m": 0.000564,
+      "cache_read_usd_per_1m": 5.6e-05,
+      "output_usd_per_1m": 0.0,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-ocr-triage",
+      "stage": "specialist_target",
+      "base_model": "davanstrien/ocr-decision-0.8b",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 0.69,
+      "gco2e_per_1m_out": 0.32,
+      "carbon_usd_per_1m_out": 9.5e-05,
+      "input_usd_per_1m": 0.003156,
+      "cache_read_usd_per_1m": 0.000316,
+      "output_usd_per_1m": 0.0,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-turn",
+      "stage": "specialist_target",
+      "base_model": "pipecat-ai/smart-turn-v3",
+      "license": "bsd-2-clause",
+      "wh_per_1m_out": 0.04,
+      "gco2e_per_1m_out": 0.02,
+      "carbon_usd_per_1m_out": 5e-06,
+      "input_usd_per_1m": 0.000141,
+      "cache_read_usd_per_1m": 1.4e-05,
+      "output_usd_per_1m": 0.0,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-embed-v1",
+      "stage": "specialist_target",
+      "base_model": "Qwen/Qwen3-Embedding-0.6B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 0.67,
+      "gco2e_per_1m_out": 0.31,
+      "carbon_usd_per_1m_out": 9.2e-05,
+      "input_usd_per_1m": 0.002814,
+      "cache_read_usd_per_1m": 0.000281,
+      "output_usd_per_1m": 0.0,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-embed-omni-v1",
+      "stage": "specialist_target",
+      "base_model": "google/embeddinggemma-2",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 0.8,
+      "gco2e_per_1m_out": 0.37,
+      "carbon_usd_per_1m_out": 0.00011,
+      "input_usd_per_1m": 0.003377,
+      "cache_read_usd_per_1m": 0.000338,
+      "output_usd_per_1m": 0.0,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-rerank",
+      "stage": "specialist_target",
+      "base_model": "hindsight-ai/hs-rerank-1",
+      "license": "mit",
+      "wh_per_1m_out": 0.16,
+      "gco2e_per_1m_out": 0.07,
+      "carbon_usd_per_1m_out": 2.2e-05,
+      "input_usd_per_1m": 0.000567,
+      "cache_read_usd_per_1m": 5.7e-05,
+      "output_usd_per_1m": 0.0,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-ocr",
+      "stage": "specialist_target",
+      "base_model": "ibm-granite/granite-docling-v2-2b",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 7.5,
+      "gco2e_per_1m_out": 3.45,
+      "carbon_usd_per_1m_out": 0.001035,
+      "input_usd_per_1m": 0.049811,
+      "cache_read_usd_per_1m": 0.004981,
+      "output_usd_per_1m": 0.049811,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-stt",
+      "stage": "specialist_target",
+      "base_model": "ai-sage/GigaAM-Multilingual-v2",
+      "license": "mit",
+      "wh_per_1m_out": 0.37,
+      "gco2e_per_1m_out": 0.17,
+      "carbon_usd_per_1m_out": 5.1e-05,
+      "input_usd_per_1m": 0.0,
+      "cache_read_usd_per_1m": 0.0,
+      "output_usd_per_1m": 0.001683,
+      "dedicated_usd_per_gpu_hr": null
+    },
+    {
+      "model_id": "alex-guard",
+      "stage": "specialist_target",
+      "base_model": "Qwen/Qwen3Guard-0.6B",
+      "license": "apache-2.0",
+      "wh_per_1m_out": 0.61,
+      "gco2e_per_1m_out": 0.28,
+      "carbon_usd_per_1m_out": 8.4e-05,
+      "input_usd_per_1m": 0.002805,
+      "cache_read_usd_per_1m": 0.00028,
+      "output_usd_per_1m": 0.0,
+      "dedicated_usd_per_gpu_hr": null
+    }
+  ]
+}

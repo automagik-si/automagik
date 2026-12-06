@@ -51,6 +51,30 @@ test('the bundled roster has 25 distinct public listings with permissive open we
   }
 })
 
+test('open.json publishes the public roster and honors the Charter commitments', () => {
+  const feed = json('./alexandria/open.json')
+  assert.equal(feed.schema_version, '1.0')
+  assert.equal(feed.initiative, 'Alexandria')
+  assert.equal(feed.total_public_models, 25)
+  assert.deepEqual(feed.models.map(model => model.model_id).sort(),
+    cards.cards.map(card => card.model_id).sort())
+  for (const model of feed.models) {
+    assert.ok(['apache-2.0', 'mit', 'bsd-2-clause'].includes(model.license), model.model_id)
+  }
+
+  const ledger = feed.sustainability_ledger
+  const carbonCredits = feed.fair_economics.carbon_credits
+  assert.equal(ledger.status, 'proposal_until_first_public_receipt')
+  assert.equal(ledger.first_public_retirement_receipt_url, null)
+  assert.equal(ledger.retired_tonnes_verified, 0)
+  assert.deepEqual(ledger.receipts, [])
+  assert.equal(carbonCredits.status, ledger.status)
+  assert.equal(carbonCredits.first_public_retirement_receipt_url, null)
+  assert.equal(carbonCredits.no_crypto_carbon_tokens, true)
+  assert.equal(ledger.zero_crypto_tokens, true)
+  assert.equal(feed.sovereignty_and_privacy.zero_crypto_tokens, true)
+})
+
 test('catalog validation rejects private roles, nonpermissive weights, unsafe links, and malformed receipts', () => {
   const changed = change => {
     const copy = structuredClone(cards)
@@ -220,6 +244,10 @@ test('Alexandria HTML, CSS, discovery, local assets, and privacy follow the stat
   assert.match(html, /rel="canonical" href="https:\/\/automagik\.si\/alexandria\/"/)
   assert.match(read('./sitemap.xml'), /<url><loc>https:\/\/automagik\.si\/alexandria\/<\/loc><\/url>/)
   assert.match(read('./llms.txt'), /- \[Alexandria\]\(https:\/\/automagik\.si\/alexandria\/\): open intelligence model cards and measured GPU economics\./)
+  const openJsonUrl = 'https://automagik.si/alexandria/open.json'
+  assert.ok(html.includes('<a href="./open.json">Open transparency feed (open.json)</a>'))
+  assert.ok(read('./sitemap.xml').includes(`<url><loc>${openJsonUrl}</loc></url>`))
+  assert.ok(read('./llms.txt').includes(`- [Alexandria open.json](${openJsonUrl}):`))
   assert.doesNotMatch(css, /@import|url\(\s*['"]?(?:https?:)?\/\//i)
   assert.match(css, /prefers-reduced-motion/)
   assert.match(css, /:focus-visible/)

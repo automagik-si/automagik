@@ -3,6 +3,12 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export async function verifyAlexandria(browser, origin, evidence) {
+  const feed = await fetch(`${origin}/alexandria/open.json`, { redirect: 'error' })
+  assert.equal(feed.status, 200)
+  assert.match(feed.headers.get('content-type') ?? '', /^application\/json\b/)
+  assert.equal((await feed.json()).initiative, 'Alexandria')
+  console.log('PASS Alexandria open.json: HTTP 200, application/json, initiative Alexandria')
+
   for (const [width, height] of [[1280, 900], [390, 844]]) {
     const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
     try {
