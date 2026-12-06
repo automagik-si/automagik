@@ -567,6 +567,19 @@ export function install(rt) {
     return names.filter(name => !served.has(name))
   }
 
+  // Every tool name a Session's surface is built from, before any restriction hides one;
+  // undefined when the Session or its surface cannot be read (a caller fails closed).
+  async function servedToolNames(sessionId) {
+    if (sessionId === undefined) return undefined
+    try {
+      const agent = await rt.resolveAgent(sessionId)
+      const served = knownNames(agent?.agent ?? agent)
+      return served.size === 0 ? undefined : served
+    } catch {
+      return undefined
+    }
+  }
+
   // Refuse a save that names a tool this DSH does not serve: for a hard read-only list, a
   // typo must fail loudly rather than leave the tool the person meant to remove on the Bot.
   async function assertDenyTools(sessionId, names) {
@@ -771,6 +784,6 @@ export function install(rt) {
     }).catch(() => false)
   }
 
-  Object.assign(rt, { canReadAttachedPath, botOfSession, ownChatLineage, applyToolDeny, applyToolDenyToAgent: apply, cleanDenyTools, unknownDenyTools, assertDenyTools })
+  Object.assign(rt, { canReadAttachedPath, botOfSession, ownChatLineage, applyToolDeny, applyToolDenyToAgent: apply, cleanDenyTools, unknownDenyTools, assertDenyTools, servedToolNames })
   Object.assign(rt, { reviewGuardOfExec: heldOfExec, sessionPolicyOf, solverPolicyOf })
 }

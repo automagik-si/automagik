@@ -27,9 +27,13 @@ const OUTCOMES = { allow: 'allowed-once', reject: 'rejected' }
 // The kinds of client that can decide an approval here. A request body's kind is trusted
 // only when it is one of these; anything else is the ordinary web client.
 const CLIENT_KINDS = new Set(['web', 'desktop', 'im', 'pocket', 'relay', 'sdk', 'dsh', 'system'])
+// The clients a person clicks in. A person-only ask (askPersonOnly) is allowed from these alone.
+const PERSON_CLIENTS = new Set(['web', 'desktop', 'pocket'])
 
 // RFC 0039 delivery 3: the Live rail's "Just finished" window (task-card.js), and the bounds of what is kept.
 const ENDED_FOR_MS = 6 * 60 * 60 * 1000
+// How long a person-only ask (askPersonOnly) waits for a click before it expires unallowed.
+export const PERSON_ASK_MS = 10 * 60 * 1000
 const ENDED_MAX = 50
 const UNANSWERED_MAX = 500
 const TOLD_MAX = 1000
@@ -192,6 +196,8 @@ export function install(rt) {
   const folderIds = new Set()
   // Approvals whose command is credential-sensitive are answered only on the local card.
   const localOnly = new WeakSet()
+  // Person-only asks (askPersonOnly): the one function a person's click decides them with.
+  const personOnly = new WeakMap()
   let pendingRevision = 0
   const admit = (id, entry) => {
     pending.set(id, entry)
@@ -447,6 +453,14 @@ export function install(rt) {
   function answerApproval(id, choice, client = 'web') {
     const entry = pending.get(String(id ?? ''))
     if (entry?.answer === undefined) throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
+    const personDecision = personOnly.get(entry)
+    if (personDecision !== undefined) {
+      if (!PERSON_CLIENTS.has(client)) throw Object.assign(new Error('Answer this approval in the Automagik window or Pocket.'), { code: 'bot/local-approval' })
+      const outcome = OUTCOMES[choice]
+      if (outcome === undefined) throw Object.assign(new Error('Choose allow or reject'), { code: 'bot/invalid' })
+      personDecision(outcome, client)
+      return
+    }
     if (client === 'im' && localOnly.has(entry)) {
       throw Object.assign(new Error('Review this approval on your computer.'), { code: 'bot/local-approval' })
     }
@@ -534,8 +548,47 @@ export function install(rt) {
     id: row.approvalId ?? `dsh:${row.requestId}`, ...row, at: Date.now(),
   }))
 
+  // A card only a person's click answers, once (allow or reject), for one Bot's own chat.
+  // It never reaches DSH's approval answerer, so no approval policy (Full access included)
+  // answers it, no "always allow" or grant is offered, a group member cannot answer it, and
+  // anything but a person's answer (a grant claim, a withdrawal, the time running out) can
+  // only close it unallowed. Resolves 'allowed-once', 'rejected', 'expired' or 'cancelled'.
+  function askPersonOnly({ sessionId, botId, tool, callId, reason, ttlMs = PERSON_ASK_MS, signal }) {
+    if (typeof sessionId !== 'string' || sessionId === '' || rt.botOf?.(botId) === undefined) return Promise.resolve('cancelled')
+    const id = randomUUID()
+    const entry = {
+      id, sessionId, botId, tool: String(tool ?? ''), reason: String(reason ?? ''),
+      ...(callId !== undefined ? { callId } : {}), detail: {}, at: Date.now(), personOnly: true,
+      expiresAt: Date.now() + ttlMs,
+    }
+    folderIds.add(id)
+    admit(id, entry)
+    owners.set(entry, ownerRecord('chat', botId))
+    rt.noteApproval?.(sessionId, { tool: entry.tool, reason: entry.reason.slice(0, 200) })
+    rt.approvalWaiting?.(entry)
+    emit('open', { ...entry, answerable: true })
+    return new Promise((resolve) => {
+      let timer
+      const finish = (outcome, decidedBy = 'system', why) => {
+        if (!take(id)) return false
+        clearTimeout(timer)
+        folderIds.delete(id)
+        rt.noteApproval?.(sessionId, undefined)
+        emit('settled', { id, outcome: outcome === 'expired' ? 'cancelled' : outcome, decidedBy, at: Date.now(), ...(why !== undefined ? { why } : {}) })
+        resolve(outcome)
+        return true
+      }
+      entry.answer = (outcome, decidedBy, why) => (outcome === 'allowed-once' ? false : finish(outcome, decidedBy, why))
+      personOnly.set(entry, (outcome, client) => finish(outcome, client))
+      timer = setTimeout(() => finish('expired', 'system', 'expired'), ttlMs)
+      timer.unref?.()
+      if (signal?.aborted) finish('cancelled')
+      else signal?.addEventListener('abort', () => finish('cancelled'), { once: true })
+    })
+  }
+
   const withdrawnView = () => { prune(); return withdrawn.map(({ epoch, ...row }) => row) }
   const unansweredView = () => { const epoch = teamEpoch(); return [...unanswered].filter(([, at]) => at === epoch).map(([id]) => id) }
 
-  Object.assign(rt, { approvalsView, groupAskCurrent, isFolderApproval: id => folderIds.has(id), waitsForApproval, answerApproval, cancelApprovals, prepareGroupApprovalCancel, onApproval, endApprovals, withdrawnView, unansweredView })
+  Object.assign(rt, { approvalsView, groupAskCurrent, isFolderApproval: id => folderIds.has(id), waitsForApproval, answerApproval, cancelApprovals, prepareGroupApprovalCancel, onApproval, endApprovals, withdrawnView, unansweredView, askPersonOnly })
 }
