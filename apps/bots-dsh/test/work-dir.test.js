@@ -13,7 +13,7 @@ import { escapeRegExp } from '../src/host/text.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
 import { captureWaterfall } from './support/capture-waterfall.js'
 import { until } from './until.js'
-import { createUnfold } from './fake-unfold-bot.js'
+import { createAlex } from './fake-alex-bot.js'
 
 let rt
 
@@ -53,7 +53,7 @@ async function start({ services = {}, workspaces = [], llm, team: saved = TEAM, 
   const previousHome = process.env.DSH_HOME
   process.env.DSH_HOME = dsh
 
-  const ctx = fakeContext({ services: { unfoldSession: { sessionId: 'configured-unfold', ready: Promise.resolve() }, ...services } })
+  const ctx = fakeContext({ services: { alexSession: { sessionId: 'configured-alex', ready: Promise.resolve() }, ...services } })
   const preStepContext = captureWaterfall(ctx, 'agent/pre-step')
   const created = []
   const archived = []
@@ -358,13 +358,13 @@ test('a Bot another Omni plugin adds keeps its kind; a model making a Bot cannot
   assert.equal(sneaky.kind, undefined)
 })
 
-test('the Unfold Bot keeps its kind unfold; any other unknown kind is still dropped', async (t) => {
+test('the Alex Bot keeps its kind alex; any other unknown kind is still dropped', async (t) => {
   const { ctx, state, stop } = await start()
   t.after(stop)
   const rt = ctx.provided.get('omniTeam')
-  const unfold = await rt.createBot({ name: 'Unfold', kind: 'unfold', pickModel: true })
-  assert.equal(state().bots[unfold.id].kind, 'unfold')
-  const odd = await rt.createBot({ name: 'Odd', kind: 'unfolded', pickModel: true })
+  const alex = await rt.createBot({ name: 'Alex', kind: 'alex', pickModel: true })
+  assert.equal(state().bots[alex.id].kind, 'alex')
+  const odd = await rt.createBot({ name: 'Odd', kind: 'alexed', pickModel: true })
   assert.equal(state().bots[odd.id].kind, undefined)
 })
 
@@ -375,31 +375,31 @@ test('a plugin that brings the first Main Bot makes it in place of the default, 
   let made = 0
   rt.mainBotMaker = () => {
     made += 1
-    return rt.createBot({ name: 'Unfold', kind: 'unfold', main: true, pickModel: true })
+    return rt.createBot({ name: 'Alex', kind: 'alex', main: true, pickModel: true })
   }
   await Promise.all([rt.bootstrap(), rt.bootstrap()])
   await rt.bootstrap()
   const bots = Object.values(state().bots)
   assert.equal(made, 1)
-  assert.deepEqual(bots.map(bot => [bot.name, bot.kind]), [['Unfold', 'unfold']])
+  assert.deepEqual(bots.map(bot => [bot.name, bot.kind]), [['Alex', 'alex']])
   assert.deepEqual(state().mainBotIds, [bots[0].id])
 })
 
-test('in Unfold\'s own instance, a team with no Main Bot holds exactly the Unfold Bot, its Main Bot', async (t) => {
+test('in Alex\'s own instance, a team with no Main Bot holds exactly the Alex Bot, its Main Bot', async (t) => {
   const { ctx, call, state, stop } = await start({ team: { ...TEAM, mainBotIds: [], bots: {}, rooms: {} } })
   t.after(stop)
   const rt = ctx.provided.get('omniTeam')
-  const unfold = createUnfold(ctx, rt, {}, { AUTOMAGIK_PRELOAD: 'unfold' })
+  const alex = createAlex(ctx, rt, {}, { AUTOMAGIK_PRELOAD: 'alex' })
   // The browser's first state read bootstraps the team while the plugin makes its Bot.
-  await Promise.all([call('state', {}), unfold.unfoldReady])
+  await Promise.all([call('state', {}), alex.alexReady])
   await call('state', {})
   const bots = Object.values(state().bots)
-  assert.deepEqual(bots.map(bot => [bot.name, bot.kind]), [['Unfold', 'unfold']])
+  assert.deepEqual(bots.map(bot => [bot.name, bot.kind]), [['Alex', 'alex']])
   assert.deepEqual(state().mainBotIds, [bots[0].id])
 })
 
-// A state read that ends before the Unfold plugin applies: in Unfold's own instance the team
-// waits for Unfold to lead; elsewhere the default Main Bot comes first, and Unfold joins it.
+// A state read that ends before the Alex plugin applies: in Alex's own instance the team
+// waits for Alex to lead; elsewhere the default Main Bot comes first, and Alex joins it.
 async function earlyRead(host, preload) {
   const before = { AUTOMAGIK_HOST: process.env.AUTOMAGIK_HOST, AUTOMAGIK_PRELOAD: process.env.AUTOMAGIK_PRELOAD }
   for (const [name, value] of [['AUTOMAGIK_HOST', host], ['AUTOMAGIK_PRELOAD', preload]]) {
@@ -410,8 +410,8 @@ async function earlyRead(host, preload) {
     const { ctx, call, state, stop } = await start({ team: { ...TEAM, mainBotIds: [], bots: {}, rooms: {} } })
     try {
       await call('state', {})
-      const unfold = createUnfold(ctx, ctx.provided.get('omniTeam'))
-      await unfold.unfoldReady
+      const alex = createAlex(ctx, ctx.provided.get('omniTeam'))
+      await alex.alexReady
       await call('state', {})
       const team = state()
       return Object.values(team.bots).map(bot => [bot.name, bot.kind ?? null, team.mainBotIds.includes(bot.id)])
@@ -426,14 +426,14 @@ async function earlyRead(host, preload) {
   }
 }
 
-test('in Unfold\'s own instance, a state read before the Unfold plugin applies makes no default Main Bot', async () => {
-  assert.deepEqual(await earlyRead('unfold'), [['Unfold', 'unfold', true]])
+test('in Alex\'s own instance, a state read before the Alex plugin applies makes no default Main Bot', async () => {
+  assert.deepEqual(await earlyRead('alex'), [['Alex', 'alex', true]])
   // The instance is named by its host kind or by its preload, either one alone.
-  assert.deepEqual(await earlyRead(undefined, 'unfold'), [['Unfold', 'unfold', true]])
+  assert.deepEqual(await earlyRead(undefined, 'alex'), [['Alex', 'alex', true]])
 })
 
-test('elsewhere, a state read before the Unfold plugin applies makes the default Main Bot, as before', async () => {
-  assert.deepEqual(await earlyRead(undefined), [['Omni', null, true], ['Unfold', 'unfold', false]])
+test('elsewhere, a state read before the Alex plugin applies makes the default Main Bot, as before', async () => {
+  assert.deepEqual(await earlyRead(undefined), [['Omni', null, true], ['Alex', 'alex', false]])
 })
 
 test('a Main Bot maker that fails or never answers is dropped with one warning, and the team goes on', async (t) => {
@@ -1474,18 +1474,18 @@ test('a Bot changes back to the team workspace when the team workspace is known 
   assert.equal(requests.length, 0)
 })
 
-test('Unfold Main Bot adopts the configured adapter root in either startup order', async () => {
+test('Alex Main Bot adopts the configured adapter root in either startup order', async () => {
   const before = process.env.AUTOMAGIK_HOST
-  process.env.AUTOMAGIK_HOST = 'unfold'
+  process.env.AUTOMAGIK_HOST = 'alex'
   try {
     for (const delayed of [false, true]) {
       let release
-      const session = { sessionId: `custom-unfold-${delayed}`, ready: delayed ? new Promise(resolve => { release = resolve }) : Promise.resolve() }
-      const env = await start({ team: { ...TEAM, mainBotIds: [], bots: {}, rooms: {} }, services: { unfoldSession: session } })
+      const session = { sessionId: `custom-alex-${delayed}`, ready: delayed ? new Promise(resolve => { release = resolve }) : Promise.resolve() }
+      const env = await start({ team: { ...TEAM, mainBotIds: [], bots: {}, rooms: {} }, services: { alexSession: session } })
       try {
         const rootSession = env.agentOf(session.sessionId).session
         rootSession.header.cwd = env.project
-        const history = [{ role: 'user', content: 'An existing Unfold conversation' }]
+        const history = [{ role: 'user', content: 'An existing Alex conversation' }]
         rootSession.deriveMessages = () => history
         await env.call('state', {}) // the browser may arrive before either plugin
         assert.deepEqual(env.state().bots, {})
@@ -1497,7 +1497,7 @@ test('Unfold Main Bot adopts the configured adapter root in either startup order
           return warn?.(...args)
         }
         rt.mainBotMakerMs = 10
-        const unfold = createUnfold(env.ctx, rt)
+        const alex = createAlex(env.ctx, rt)
         const reading = env.call('state', {})
         if (delayed) {
           // The state read must finish through the deadline while the adapter is still blocked.
@@ -1507,11 +1507,11 @@ test('Unfold Main Bot adopts the configured adapter root in either startup order
           assert.deepEqual(env.state().bots, {}, 'no default Bot while the adapter prepares its root')
           release()
         }
-        await Promise.all([reading, unfold.unfoldReady])
+        await Promise.all([reading, alex.alexReady])
         // The fake plugin's readiness can precede the adopted Bot's save.
         await until(() => env.state().bots[session.sessionId] !== undefined, { label: 'the adopted Bot is saved' })
         const bots = Object.values(env.state().bots)
-        assert.deepEqual(bots.map(bot => [bot.id, bot.kind]), [[session.sessionId, 'unfold']])
+        assert.deepEqual(bots.map(bot => [bot.id, bot.kind]), [[session.sessionId, 'alex']])
         assert.deepEqual(env.state().mainBotIds, [session.sessionId])
         assert.equal(bots[0].kickoff, undefined, 'adoption queues no greeting')
         assert.deepEqual(env.agentOf(session.sessionId).calls, [], 'adoption starts no turn')
@@ -1519,14 +1519,14 @@ test('Unfold Main Bot adopts the configured adapter root in either startup order
         assert.equal(env.agentOf(session.sessionId).session, rootSession)
         assert.equal(rootSession.header.cwd, env.project, 'the host workspace placement stays intact')
         assert.deepEqual(rootSession.deriveMessages(), history, 'the host conversation history stays intact')
-        await createUnfold(env.ctx, rt).unfoldReady
+        await createAlex(env.ctx, rt).alexReady
         assert.equal(Object.keys(env.state().bots).length, 1, 'a repeated startup retains the same Bot')
         const replacement = await rt.createBot({ name: 'My Main Bot', main: true, pickModel: true })
         await rt.setChief(replacement.id)
         await rt.setMain(session.sessionId, false)
         await rt.deleteBot(session.sessionId)
-        await createUnfold(env.ctx, rt).unfoldReady
-        assert.ok(Object.values(env.state().bots).every(bot => bot.kind !== 'unfold'), 'a deleted Unfold Bot is not recreated')
+        await createAlex(env.ctx, rt).alexReady
+        assert.ok(Object.values(env.state().bots).every(bot => bot.kind !== 'alex'), 'a deleted Alex Bot is not recreated')
       } finally { await env.stop() }
     }
   } finally {
@@ -1554,7 +1554,7 @@ test('failed Bot adoption preserves the existing root Session instead of archivi
   env.ctx.workspaceRegistry.archiveSession = async id => archived.push(id)
   const save = rt.save
   rt.save = async () => { throw new Error('disk full') }
-  await assert.rejects(rt.createBot({ name: 'Unfold', existingSessionId: 'configured-root', pickModel: true }), /disk full/)
+  await assert.rejects(rt.createBot({ name: 'Alex', existingSessionId: 'configured-root', pickModel: true }), /disk full/)
   rt.save = save
   assert.deepEqual(archived, [])
   assert.equal(rt.botOf('configured-root'), undefined)
@@ -1567,7 +1567,7 @@ test('adopting a host root with a model starts no model setup or greeting', asyn
   rt.defaultBotModel = async () => 'provider:model'
   rt.defaultEffort = async () => undefined
   rt.waitForModel = () => { throw new Error('adoption must not start model setup') }
-  const bot = await rt.createBot({ name: 'Unfold', existingSessionId: 'adapter-root' })
+  const bot = await rt.createBot({ name: 'Alex', existingSessionId: 'adapter-root' })
   assert.equal(bot.model, 'provider:model')
   assert.equal(bot.kickoff, undefined)
   assert.deepEqual(env.agentOf(bot.id).calls, [])

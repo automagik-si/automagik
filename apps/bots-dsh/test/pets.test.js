@@ -59,41 +59,18 @@ test('the plugin ships Genie as a v2 pet with its sleep strip, and lists Codex\'
   await mkdir(join(codexHome, 'pets', 'broken'), { recursive: true })
   await writeFile(join(codexHome, 'pets', 'broken', 'pet.json'), JSON.stringify({ id: 'broken' }))
   await writeFile(join(codexHome, 'pets', 'broken', 'spritesheet.webp'), vp8x(512, 512))
-  const pets = createPets({ home, codexHome, fetch: () => { throw new Error('no network') }, unfold: () => true })
+  const pets = createPets({ home, codexHome, fetch: () => { throw new Error('no network') } })
   const list = await pets.list()
   // Directory order is filesystem-dependent: compare by identity, not by readdir order.
   const shapes = list.map(pet => [pet.source, pet.id, pet.version, pet.sleep]).sort((a, b) => `${a[0]}:${a[1]}`.localeCompare(`${b[0]}:${b[1]}`))
-  assert.deepEqual(shapes, [['builtin', 'automagik', 2, true], ['builtin', 'genie-clay', 2, true], ['builtin', 'unfold', 2, true], ['builtin', 'wisp', 2, false], ['codex', 'fox', 1, false]])
+  assert.deepEqual(shapes, [['builtin', 'automagik', 2, true], ['builtin', 'genie-clay', 2, true], ['builtin', 'wisp', 2, false], ['codex', 'fox', 1, false]])
   assert.equal(sheetVersion(await pets.file('builtin', 'genie-clay')), 2)
   assert.ok((await pets.file('builtin', 'genie-clay', 'sleep')).length > 0)
   assert.equal(await pets.file('builtin', '../etc'), undefined)
   // Picked from Codex, a pet is copied to the team, which then lists it as its own.
   const kept = await pets.adopt('codex', 'fox')
   assert.deepEqual([kept.source, kept.id, kept.version], ['team', 'fox', 1])
-  assert.deepEqual((await pets.list()).map(pet => `${pet.source}:${pet.id}`).sort(), ['builtin:automagik', 'builtin:genie-clay', 'builtin:unfold', 'builtin:wisp', 'team:fox'])
-})
-
-test('Unfold\'s pet is listed only in Unfold\'s own instance', async () => {
-  const ids = async options => (await createPets({ ...await homes(), fetch: () => { throw new Error('no network') }, ...options }).list()).filter(pet => pet.source === 'builtin').map(pet => pet.id).sort()
-  assert.deepEqual(await ids({ unfold: () => false }), ['automagik', 'genie-clay', 'wisp'])
-  assert.deepEqual(await ids({ unfold: () => true }), ['automagik', 'genie-clay', 'unfold', 'wisp'])
-  // By default the host decides, from AUTOMAGIK_HOST or AUTOMAGIK_PRELOAD.
-  const before = { AUTOMAGIK_HOST: process.env.AUTOMAGIK_HOST, AUTOMAGIK_PRELOAD: process.env.AUTOMAGIK_PRELOAD }
-  try {
-    delete process.env.AUTOMAGIK_HOST
-    delete process.env.AUTOMAGIK_PRELOAD
-    assert.ok(!(await ids({})).includes('unfold'))
-    process.env.AUTOMAGIK_HOST = 'unfold'
-    assert.ok((await ids({})).includes('unfold'))
-    delete process.env.AUTOMAGIK_HOST
-    process.env.AUTOMAGIK_PRELOAD = 'unfold'
-    assert.ok((await ids({})).includes('unfold'))
-  } finally {
-    for (const [name, value] of Object.entries(before)) {
-      if (value === undefined) delete process.env[name]
-      else process.env[name] = value
-    }
-  }
+  assert.deepEqual((await pets.list()).map(pet => `${pet.source}:${pet.id}`).sort(), ['builtin:automagik', 'builtin:genie-clay', 'builtin:wisp', 'team:fox'])
 })
 
 test('Automagik ships its original v2 atlas and sleep strip without network adoption', async () => {

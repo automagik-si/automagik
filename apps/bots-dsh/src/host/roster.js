@@ -15,7 +15,7 @@ import { packageAttachment } from '../shared/roles.js'
 import { hasSolverSetup } from '../shared/solver-agent.js'
 import { CHOOSE_CONCRETE } from '../shared/solver-model.js'
 import { SOLVER_DESCRIPTION, SOLVER_ROLE_ID, isWrittenSolverMethod, solverInstructions } from '../shared/solver-method.js'
-import { DRAFT_SWEEP_MAX, MAX_AVATAR_IMAGE, ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, SECTION_COLORS, SECTION_NAME_MAX, inUnfoldInstance } from './constants.js'
+import { DRAFT_SWEEP_MAX, MAX_AVATAR_IMAGE, ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, SECTION_COLORS, SECTION_NAME_MAX, inAlexInstance } from './constants.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { nameProblem } from '../shared/mentions.js'
 import { contextPatch } from '../shared/context-policy.js'
@@ -43,9 +43,9 @@ export function cleanRole(value) {
 // The kinds of Bot that other Omni plugins add to the team; the sidebar puts them first.
 // 'omni' is the Omni Bot the welcome's team step adds: it operates Omni without being a
 // Main Bot (Omni's plugin and prompt.js give it what it needs). Deleted, the New menu's Add
-// Omni (welcome-dsh) brings it back. 'unfold' is Unfold inside DSH (@automagik/unfold-bot-dsh),
-// the Main Bot of Unfold's own instance.
-export const BOT_KINDS = ['omni', 'genie', 'unfold']
+// Omni (welcome-dsh) brings it back. 'alex' is the unified sandboxed Alex Harness Bot
+// (@automagik/alex-harness-dsh).
+export const BOT_KINDS = ['omni', 'genie', 'alex']
 export const OMNI_KIND = 'omni'
 
 
@@ -2617,19 +2617,19 @@ export function install(rt) {
     if (state.mainBotIds.some(id => rt.botOf(id))) return
     // Only the team's first Main Bot is stored as the DeepSeek whale; other Bots get a
     // look from their id, and a Bot made Main Bot later keeps its own. A plugin that brings
-    // the team's first Main Bot (rt.mainBotMaker: Unfold in its own instance) makes it
+    // the team's first Main Bot (rt.mainBotMaker: Alex in its own instance) makes it
     // instead; one that brings none leaves the default to the team.
     const makeDefault = () => createBot({ name: defaults.mainName, role: defaults.mainRole, main: true, color: 'deepseek', avatar: { shape: 'octopus' }, pickModel: true })
     const maker = typeof rt.mainBotMaker === 'function' ? rt.mainBotMaker : undefined
-    // In Unfold's own instance Unfold leads: until its plugin applies, a state read makes no
-    // default Main Bot, and the plugin's own bootstrap makes Unfold the first one.
-    if (maker === undefined && bootstrapping === null && inUnfoldInstance()) return
+    // In Alex's own instance Alex leads: until its plugin applies, a state read makes no
+    // default Main Bot, and the plugin's own bootstrap makes Alex the first one.
+    if (maker === undefined && bootstrapping === null && inAlexInstance()) return
     // A maker that fails or gives no answer is dropped for this bootstrap, so a state read never
-    // fails or waits on it: the team goes on as with no maker (its default, or none in Unfold's
+    // fails or waits on it: the team goes on as with no maker (its default, or none in Alex's
     // instance).
     const fromMaker = async () => {
       const bot = await askMaker(maker)
-      if (bot === NO_ANSWER) return inUnfoldInstance() ? undefined : makeDefault()
+      if (bot === NO_ANSWER) return inAlexInstance() ? undefined : makeDefault()
       return state.mainBotIds.some(id => rt.botOf(id)) ? bot : makeDefault()
     }
     bootstrapping ??= (maker ? fromMaker() : makeDefault())

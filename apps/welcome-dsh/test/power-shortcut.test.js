@@ -95,7 +95,7 @@ function findAll(node, match, out = []) {
 
 const OMNI_BOT = { id: 'omni', kind: 'omni', name: 'Omni' }
 const GENIE_BOT = { id: 'genie', kind: 'genie', name: 'Genie' }
-const UNFOLD_BOT = { id: 'unfold', kind: 'unfold', name: 'Unfold' }
+const ALEX_BOT = { id: 'alex', kind: 'alex', name: 'Alex' }
 const plain = value => JSON.parse(JSON.stringify(value))
 const row = (kind, phase, context, detail = null) => shortcut.powerRow(kind, { phase, detail }, context)
 
@@ -169,10 +169,10 @@ test('several Genie Bots: on, and the row wears the Main one\'s mark', () => {
   assert.equal(row('genie', 'asleep', { roster: { bots: [GENIE_BOT, { id: 'genie-2', kind: 'genie' }] } }).bot.id, 'genie')
 })
 
-test('Unfold is a read-only row: on when its Bot is there, with no action', () => {
-  const unfold = row('unfold', 'asleep', { roster: { bots: [UNFOLD_BOT] } })
-  assert.deepEqual([unfold.state, unfold.action, unfold.text], ['on', null, 'On your team'])
-  assert.deepEqual([row('unfold', 'asleep', { roster: { bots: [] } }).state, row('unfold', 'asleep', { roster: { bots: [] } }).action], ['off', null])
+test('Alex is a read-only row: on when its Bot is there, with no action', () => {
+  const alex = row('alex', 'asleep', { roster: { bots: [ALEX_BOT] } })
+  assert.deepEqual([alex.state, alex.action, alex.text], ['on', null, 'On your team'])
+  assert.deepEqual([row('alex', 'asleep', { roster: { bots: [] } }).state, row('alex', 'asleep', { roster: { bots: [] } }).action], ['off', null])
 })
 
 test('a power-on keeps running in the store after its view goes, and a second press starts nothing', async () => {
@@ -258,9 +258,9 @@ test('the Genie preload powers on only on the first-run team step', async (t) =>
   }
 })
 
-test('the Omni and Unfold preloads power on only on the first-run team step', async () => {
+test('the Omni and Alex preloads power on only on the first-run team step', async () => {
   shortcut.resetPower()
-  for (const kind of ['omni', 'unfold']) {
+  for (const kind of ['omni', 'alex']) {
     for (const explicit of [true, false]) {
       fetched.length = 0
       answers = { state: { companionName: 'Ada', teamDone: false, preload: kind } }
@@ -320,8 +320,8 @@ const cardProps = (bot, roster, extra = {}) => ({ bot, roster, Card, Row, Switch
 const drawCard = (bot, roster, extra = {}) => mount(shortcut.PowerSettingsCard, cardProps(bot, roster, extra)).render()
 const switchOf = tree => findAll(tree, node => node.type === SwitchRow)[0]
 
-test('the power card is offered for omni, genie and unfold, and for no other kind', () => {
-  for (const [kind, bot] of [['omni', OMNI_BOT], ['genie', GENIE_BOT], ['unfold', UNFOLD_BOT]]) {
+test('the power card is offered for omni, genie and alex, and for no other kind', () => {
+  for (const [kind, bot] of [['omni', OMNI_BOT], ['genie', GENIE_BOT], ['alex', ALEX_BOT]]) {
     shortcut.resetPower()
     const tree = drawCard(bot, { bots: [bot] })
     assert.equal(switchOf(tree)?.props.label, 'Power', `${kind} gets the card`)
@@ -352,10 +352,10 @@ test('the card\'s switch calls the existing power-on and power-off', () => {
   assert.equal(sw.props.on, false)
   sw.props.onChange(true)
   shortcut.resetPower()
-  sw = switchOf(drawCard(UNFOLD_BOT, { bots: [] }, { start, stop }))
+  sw = switchOf(drawCard(ALEX_BOT, { bots: [] }, { start, stop }))
   assert.equal(sw.props.on, false)
   sw.props.onChange(true)
-  assert.deepEqual(started, [['omni', 'powerOn'], ['genie', 'geniePowerOn'], ['unfold', 'unfoldPowerOn']])
+  assert.deepEqual(started, [['omni', 'powerOn'], ['genie', 'geniePowerOn'], ['alex', 'alexPowerOn']])
 })
 
 test('the card\'s label follows the power state, in the existing words', () => {
@@ -446,7 +446,7 @@ test('a running Genie install is picked up, polled to the end, and started only 
     }, polls)
     assert.equal(shortcut.resumeInstall('genie', { install: { phase: 'done' } }, start), null)
     assert.equal(shortcut.resumeInstall('genie', null, start), null)
-    assert.equal(shortcut.resumeInstall('unfold', GENIE_INSTALLING, start), null)
+    assert.equal(shortcut.resumeInstall('alex', GENIE_INSTALLING, start), null)
     assert.deepEqual(asked, [])
     assert.ok(shortcut.resumeInstall('genie', GENIE_INSTALLING, start))
     assert.equal(shortcut.powerOf('genie').phase, 'installing')

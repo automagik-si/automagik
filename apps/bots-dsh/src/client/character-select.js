@@ -2,7 +2,7 @@ import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useR
 import { createPortal } from 'react-dom'
 import { CHARACTER_COLORS, defaultColor, hasShape, MAIN_LOOK, PICKER_SHAPES, shapeOf } from './characters.js'
 import { paintCss } from './inks.js'
-import { BotMark, catalogueLookOf, GENIE_PET, lookOf, petOf, servedPet, UNFOLD_PET, useBaked } from './mark.js'
+import { BotMark, catalogueLookOf, GENIE_PET, lookOf, petOf, servedPet, useBaked } from './mark.js'
 import { PetSprite } from './pet.js'
 import { bakeBlobs, canBake } from './pet-bake.js'
 import { CloseIcon } from './icons.js'
@@ -36,16 +36,14 @@ export const yoursOf = pets => pets.filter(pet => pet.source !== 'builtin').map(
 const shapeEntry = shape => ({ key: `shape:${shape}`, kind: 'shape', shape, name: shapeOf(shape).label, line: 'Automagik character' })
 
 /**
- * The roster's Automagik section: Genie, Omni, the logo pet, Unfold, Wisp, then the characters
+ * The roster's Automagik section: Genie, Omni, the logo pet, Wisp, then the characters
  * any Bot may pick.
- * Unfold is there only where the host lists its pet (Unfold's own instance).
  */
-export function automagikRoster({ unfold = false } = {}) {
+export function automagikRoster() {
   return [
     { key: 'pet:builtin:genie-clay', kind: 'pet', pet: { ...GENIE_PET, name: 'Genie' }, name: 'Genie', line: 'Automagik' },
     { key: 'omni', kind: 'omni', name: 'Omni', line: 'Automagik' },
     { key: 'pet:builtin:automagik', kind: 'pet', pet: { source: 'builtin', id: 'automagik', name: 'Automagik', version: 2, sleep: true }, name: 'Automagik', line: 'Automagik' },
-    ...(unfold ? [{ key: 'pet:builtin:unfold', kind: 'pet', pet: { ...UNFOLD_PET, name: 'Unfold' }, name: 'Unfold', line: 'Automagik' }] : []),
     { key: 'pet:builtin:wisp', kind: 'pet', pet: { source: 'builtin', id: 'wisp', name: 'Wisp', version: 2, sleep: false }, name: 'Wisp', line: 'Automagik' },
     ...PICKER_SHAPES.filter(shape => shape !== 'octopus').map(shapeEntry),
   ]
@@ -75,7 +73,6 @@ export function currentKey(bot, look) {
   if (look.image) return 'photo'
   if (look.pet) return `pet:${look.pet.source}:${look.pet.id}`
   if (bot?.kind === 'genie') return 'pet:builtin:genie-clay'
-  if (bot?.kind === 'unfold') return 'pet:builtin:unfold'
   if (look.shape === 'octopus' && look.color === 'deepseek') return 'omni'
   return `shape:${look.shape}`
 }
@@ -179,7 +176,6 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
   // DeepSeek on an octopus is Omni's clay look, which Solvers cannot wear.
   const colorFor = entry => solver && entry.shape === 'octopus' && color === 'deepseek' ? defaultColor(bot.id) : color
   const [local, setLocal] = useState([])
-  const [unfold, setUnfold] = useState(false)
   const [browse, setBrowse] = useState(false)
   const market = useMarket(actions, browse && !solver)
   const [focus, setFocus] = useState(null)
@@ -230,13 +226,12 @@ export function CharacterSelect({ bot, actions, run, onClose, avatarImage }) {
     void actions.pets().then((list) => {
       if (!current()) return
       setLocal(list.filter(pet => pet.source !== 'builtin'))
-      setUnfold(list.some(pet => pet.source === 'builtin' && pet.id === 'unfold'))
     }, () => { if (current()) setLocal([]) })
   }, [bot.id, solver])
   const loadPhotos = () => loadLibrary(actions).then(page => setLibrary(page.items), () => setLibrary([]))
   useEffect(() => { if (!solver) void loadPhotos() }, [solver])
 
-  const ours = useMemo(() => automagikRoster({ unfold }), [unfold])
+  const ours = useMemo(() => automagikRoster(), [])
   const solvers = solver ? solverTiles() : []
   const yours = yoursOf(solver ? madePets(local) : local)
   const theirs = market.market.pets.map(pet => ({ key: `market:${pet.id}`, kind: 'market', pet, name: pet.name, line: pet.by ? t('by {name}', { name: pet.by }) : 'codex-pets.net' }))

@@ -1,6 +1,6 @@
 // Whether a Bot of a crew kind can run here. The team saves the Bots other Automagik
 // plugins make (roster.js BOT_KINDS): the Omni Bot the welcome's team step adds, Genie, and
-// Unfold. The plugin that owns the kind is what actually runs the Bot, so a saved Bot whose
+// Alex. The plugin that owns the kind is what actually runs the Bot, so a saved Bot whose
 // plugin is missing from this DSH, or is switched off, is not an idle Bot: it is not
 // installed, and every report of its status says so with the reason, so nothing routes work
 // to it.
@@ -12,11 +12,11 @@ import { BOT_KINDS } from './roster.js'
 
 // The plugin each crew kind belongs to, by package name (the plugin ids are public: see
 // docs/rfcs/0011-monorepo-parts-and-releases.md). The welcome (welcome-dsh bot-types.js)
-// installs these same bundles for Omni and Genie; Unfold's own release carries its own.
+// installs these same bundles for Omni and Genie; Alex ships its unified harness bundle.
 export const KIND_PLUGINS = Object.freeze({
   omni: '@automagik/omni-channels-dsh',
   genie: '@automagik/genie-dsh',
-  unfold: '@automagik/unfold-bot-dsh',
+  alex: '@automagik/alex-harness-dsh',
 })
 
 export const INSTALLATION_TTL_MS = 10_000

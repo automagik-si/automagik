@@ -23,13 +23,13 @@ test('the copy check finds each kind of fault', async () => {
   const reference = join(dir, 'en.json')
   writeFileSync(reference, JSON.stringify({ sidebar: { a: 'Open {name}', b: 'Close', c: 'Saved', d: 'Done' } }))
   const fault = {
-    a: 'Abra o Unfold', b: 'Toque para fechar', c: 'Bem-vindo de volta', d: 'O ficheiro na sandbox', extra: 'Sobra',
+    a: 'Abra o Alex', b: 'Toque para fechar', c: 'Bem-vindo de volta', d: 'O ficheiro na sandbox', extra: 'Sobra',
   }
   writeFileSync(join(dir, 'pt-BR', 'sidebar.json'), JSON.stringify(fault))
   const findings = await checkCopy({ folder: join(dir, 'pt-BR'), reference, omni: new Set() })
   const has = (pattern) => assert.ok(findings.some((line) => pattern.test(line)), `no finding matches ${pattern}:\n${findings.join('\n')}`)
   has(/sidebar:a: drops or adds a placeholder/)
-  has(/sidebar:a: puts an article before Unfold/)
+  has(/sidebar:a: puts an article before Alex/)
   has(/sidebar:b: says tap/)
   has(/sidebar:c: uses a gendered word for the person/)
   has(/sidebar:d: is European Portuguese/)

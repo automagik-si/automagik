@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { call, callOmniUi } from './api.js'
+import { characterSvg } from './companion-art.js'
 import { OCTOPUS_SVG, omniFace } from './octopus.js'
 import { CLAY_OMNI, LAMP, faceAt } from './vendor/clay-art.js'
 import { ProductLockup } from './product-lockup.js'
@@ -19,8 +20,8 @@ import { whereOf } from './where.js'
 // what it found, or the ways to reach one. A link made here completes the Connect Omni step
 // by itself; anything the card cannot finish waits for that step. Genie's power button
 // installs its plugin (@automagik/genie-dsh, with the Bot team under it in a plain DSH), which
-// puts the Genie Bot on the team. Unfold's card is shown only in Unfold's own instance
-// (state.host 'unfold'), where its plugin and defaults come bundled: it installs nothing. Omni
+// puts the Genie Bot on the team. Alex's card is shown only in Alex's own instance
+// (state.host 'alex'), where its unified harness bundle comes bundled: it installs nothing. Omni
 // and Genie come bundled there too: Omni's card offers no new Omni of its own and Genie's no line
 // to paste into a terminal. Its copy is the welcome.team namespace (i18n.js).
 
@@ -139,10 +140,10 @@ export async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi
  * ({ genie }) or failed ({ message }). Returns the last phase.
  */
 export const geniePowerOn = ({ genieAi = call, ...options }) => botPowerOn('genie', { ...options, ai: genieAi })
-// Unfold's power button, as Genie's: its plugin and defaults install, then the Unfold Bot is ready.
-export const unfoldPowerOn = ({ unfoldAi = call, ...options }) => botPowerOn('unfold', { ...options, ai: unfoldAi })
+// Alex's power button, as Genie's: its plugin installs, then the Alex Bot is ready.
+export const alexPowerOn = ({ alexAi = call, ...options }) => botPowerOn('alex', { ...options, ai: alexAi })
 
-// A Bot type that is one plugin making its own Bot (Genie, Unfold): ready at once when the Bot
+// A Bot type that is one plugin making its own Bot (Genie, Alex): ready at once when the Bot
 // is there, else its install, a few polls while DSH starts it, then ready or a restart.
 async function botPowerOn(kind, { show, signal, ai, wait = sleep, quick = reducedMotion(), resume = null }) {
   const check = () => { if (signal?.aborted) throw abortError() }
@@ -627,27 +628,22 @@ export const GENIE_TYPE = {
   ],
 }
 
-// Unfold's setup (unfold-bot-dsh): its plugin and defaults, in the order they install.
-const UNFOLD_ROWS = [
-  ['unfold', 'Unfold', 'The Unfold Bot, Unfold inside DSH'],
-  ['bridge', 'Unfold bridge', 'Unfold watches this DSH'],
-  ['session', 'Unfold session', 'Unfold\'s own session, in DSH'],
-  ['events', 'Unfold events and stream', 'What Unfold did, as it happens'],
-  ['mind', 'Unfold Mind', 'What Unfold is thinking'],
-  ['more', 'Unfold capabilities, settings and trajectory', 'What Unfold can do, its settings, each run step by step'],
+// Alex's setup (alex-harness-dsh): one unified plugin bundle.
+const ALEX_ROWS = [
+  ['alex', 'Alex', 'The Alex Bot, sandboxed Alex inside Automagik'],
 ]
-// In Unfold's own instance a plugin is already here; elsewhere it installs when its Bot powers on.
+// In Alex's own instance a plugin is already here; elsewhere it installs when its Bot powers on.
 const BUNDLED = 'Comes with this DSH'
-export function unfoldTypeOf(host) {
+export function alexTypeOf(host) {
   return {
-    type: 'unfold',
+    type: 'alex',
     groups: [
-      { id: 'plugins', label: 'Plugins', rows: UNFOLD_ROWS.map(([id, label, what]) => ({ id, label, detail: `${t(what)} · ${host === 'unfold' ? t(BUNDLED) : t('Installs when Unfold powers on')}` })) },
-      { id: 'setup', label: 'Setup', rows: [{ id: 'lead', label: 'Leads', detail: host === 'unfold' ? 'Your Main Bot here' : 'Joins your team beside your Main Bot' }] },
+      { id: 'plugins', label: 'Plugins', rows: ALEX_ROWS.map(([id, label, what]) => ({ id, label, detail: `${t(what)} · ${host === 'alex' ? t(BUNDLED) : t('Installs when Alex powers on')}` })) },
+      { id: 'setup', label: 'Setup', rows: [{ id: 'lead', label: 'Leads', detail: host === 'alex' ? 'Your Main Bot here' : 'Joins your team beside your Main Bot' }] },
     ],
   }
 }
-export const genieTypeOf = host => (host === 'unfold'
+export const genieTypeOf = host => (host === 'alex'
   ? { ...GENIE_TYPE, groups: GENIE_TYPE.groups.map(group => (group.id === 'plugins' ? { ...group, rows: [{ id: 'genie', label: 'Genie', detail: BUNDLED }] } : group)) }
   : GENIE_TYPE)
 
@@ -733,8 +729,8 @@ export function genieExpressionOf(phase) {
   return 'curious'
 }
 const GeniePet = ({ expression }) => h('div', { className: 'oai-genie-pet oai-clay oai-clay-genie', 'data-face': expression, style: { '--oai-face-at': faceAt(expression) } })
-// Unfold's face follows its box as Genie's does.
-const UnfoldPet = ({ expression }) => h('div', { className: 'oai-unfold-pet oai-clay oai-clay-unfold', 'data-face': expression, style: { '--oai-face-at': faceAt(expression) } })
+// Alex's mark uses the standard character SVG without custom art.
+const AlexPet = ({ expression }) => h('div', { className: 'oai-alex-pet', 'data-face': expression, dangerouslySetInnerHTML: { __html: characterSvg('star', 'cyan', 118) } })
 
 // The power symbol, on each card's box.
 export const PowerIcon = ({ size = 18, stroke = 2.4 } = {}) => h('svg', { viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': true },
@@ -790,19 +786,19 @@ export function genieStatusOf(phase, detail) {
     failed: t('Could not install Genie'),
   }[phase] ?? ''
 }
-// Unfold's status line, inside its box.
-export function unfoldStatusOf(phase, detail) {
+// Alex's status line, inside its box.
+export function alexStatusOf(phase, detail) {
   if (phase === 'asleep') return detail?.removed ? t('Powered off · not on your team') : t('Powered off')
   return {
     waking: t('Waking up…'),
-    installing: t('Installing Unfold…'),
-    starting: t('Starting Unfold in this DSH…'),
+    installing: t('Installing Alex…'),
+    starting: t('Starting Alex in this DSH…'),
     ready: t('On your team'),
     restart: t('Installed · restart DSH to start it'),
-    failed: t('Could not install Unfold'),
+    failed: t('Could not install Alex'),
   }[phase] ?? ''
 }
-// Genie's lights: power, its plugin, and the Genie Bot on the team (Unfold's are the same).
+// Genie's lights: power, its plugin, and the Genie Bot on the team (Alex's are the same).
 export function genieLightsOf(phase) {
   return [
     ['power', phase === 'asleep' ? 'off' : 'on'],
@@ -901,7 +897,7 @@ export function destinyOf(omnis = [], { where = WORKSPACE, newOmni = true } = {}
 function Destiny({ omnis, machine, busy, onUse, onLocal, onRemote }) {
   const [remote, setRemote] = useState(false)
   if (remote) return h(Remote, { busy, onRemote, onBack: () => setRemote(false) })
-  // Without a way to set one up (Unfold's own instance bundles its Omni), no new Omni is offered.
+  // Without a way to set one up (Alex's own instance bundles its Omni), no new Omni is offered.
   const { tiles, waiting } = destinyOf(omnis, { where: whereOf({ machine }), newOmni: typeof onLocal === 'function' })
   const pick = tile => (tile.id === 'remote' ? setRemote(true) : tile.id === 'local' ? onLocal() : onUse(tile.omni))
   return h('div', { className: 'oai-destiny-box' },
@@ -1024,7 +1020,7 @@ function Inside({ phase, detail, power, live }) {
 }
 
 // Whether a box's power button is held: while its plugins install or start, and, for Genie and
-// Unfold, once on the team, since their plugins made their Bots and they stay.
+// Alex, once on the team, since their plugins made their Bots and they stay.
 export const powerLocked = (kind, phase) => phase === 'installing' || phase === 'starting' || (kind !== 'omni' && phase === 'ready')
 
 /**
@@ -1056,8 +1052,8 @@ export function powerOff(kind, { phase, detail } = powerOf(kind), omniUi = callO
 export function Machine({ kind = 'omni', phase, detail, power, live, onPower, children }) {
   const awake = phase !== 'asleep'
   const omni = kind === 'omni'
-  const unfold = kind === 'unfold'
-  const title = omni ? 'Omni' : unfold ? 'Unfold' : 'Genie'
+  const alex = kind === 'alex'
+  const title = omni ? 'Omni' : alex ? 'Alex' : 'Genie'
   const locked = powerLocked(kind, phase)
   // An Omni being set up can still be stopped (its installer gets Ctrl-C).
   return h('div', { className: `oai-box oai-box-${kind} oai-is-${phase}`, 'data-phase': phase },
@@ -1068,9 +1064,9 @@ export function Machine({ kind = 'omni', phase, detail, power, live, onPower, ch
       phase === 'looking' ? h('div', { className: 'oai-scan' }, h('i'), h('i'), h('i')) : null,
       phase === 'asleep' ? h('div', { className: 'oai-zzz' }, h('i', null, 'z'), h('i', null, 'z'), h('i', null, 'z')) : null,
       children),
-    h('p', { className: `oai-status${['waking', 'installing', 'starting', 'looking', 'sandbox'].includes(phase) ? ' oai-working' : ''}`, role: 'status', 'aria-live': 'polite' }, omni ? statusOf(phase, detail) : unfold ? unfoldStatusOf(phase, detail) : genieStatusOf(phase, detail)),
+    h('p', { className: `oai-status${['waking', 'installing', 'starting', 'looking', 'sandbox'].includes(phase) ? ' oai-working' : ''}`, role: 'status', 'aria-live': 'polite' }, omni ? statusOf(phase, detail) : alex ? alexStatusOf(phase, detail) : genieStatusOf(phase, detail)),
     h('div', { className: 'oai-inside' },
-      omni ? h(Inside, { phase, detail, power, live }) : unfold ? h(UnfoldInside, { phase, detail }) : h(GenieInside, { phase, detail }),
+      omni ? h(Inside, { phase, detail, power, live }) : alex ? h(AlexInside, { phase, detail }) : h(GenieInside, { phase, detail }),
       omni && power?.problem ? h('p', { className: 'oai-inside-note oai-bad', role: 'alert' }, power.problem) : null))
 }
 
@@ -1087,10 +1083,10 @@ function GenieInside({ phase, detail }) {
   return terminal
 }
 
-// Under Unfold's status line: what to do when it could not start.
-function UnfoldInside({ phase, detail }) {
-  if (phase === 'restart') return h('p', { className: 'oai-inside-note' }, t('Restart DSH, then power Unfold on again.'))
-  if (phase === 'failed') return h('p', { className: 'oai-inside-note oai-bad', title: detail?.message }, detail?.message ?? t('Add @automagik/unfold-bot-dsh on DSH\'s Plugins page.'))
+// Under Alex's status line: what to do when it could not start.
+function AlexInside({ phase, detail }) {
+  if (phase === 'restart') return h('p', { className: 'oai-inside-note' }, t('Restart DSH, then power Alex on again.'))
+  if (phase === 'failed') return h('p', { className: 'oai-inside-note oai-bad', title: detail?.message }, detail?.message ?? t('Add @automagik/alex-harness-dsh on DSH\'s Plugins page.'))
   return null
 }
 
@@ -1141,30 +1137,30 @@ export function GenieCard({ power, host = null }) {
     h(StartsWith, { type: genieTypeOf(host) }))
 }
 
-// Unfold's card: its box, its name, what it is. Joined once its Bot is on the team.
-export function UnfoldCard({ power, host = null }) {
+// Alex's card: its box, its name, what it is. Joined once its Bot is on the team.
+export function AlexCard({ power, host = null }) {
   const { phase, detail } = power
   const joined = phase === 'ready' || phase === 'restart'
-  return h('article', { className: `oai-fighter oai-unfold${joined ? ' oai-chosen' : ''}`, 'data-phase': phase },
-    h(Machine, { kind: 'unfold', phase, detail, onPower: power.toggle },
-      h('div', { className: 'oai-unfold-wrap' }, h(UnfoldPet, { expression: genieExpressionOf(phase) }))),
+  return h('article', { className: `oai-fighter oai-alex${joined ? ' oai-chosen' : ''}`, 'data-phase': phase },
+    h(Machine, { kind: 'alex', phase, detail, onPower: power.toggle },
+      h('div', { className: 'oai-alex-wrap' }, h(AlexPet, { expression: genieExpressionOf(phase) }))),
     h('header', null,
-      h('h2', null, 'Unfold'),
+      h('h2', null, 'Alex'),
       joined ? h('span', { className: 'oai-team-line' }, h('span', { className: 'oai-on-team' }, h(Check), t('On your team'))) : null),
-    h('p', { className: 'oai-about' }, t('Unfold itself, working inside DSH.')),
-    h(StartsWith, { type: unfoldTypeOf(host) }))
+    h('p', { className: 'oai-about' }, t('Alex itself, working inside DSH.')),
+    h(StartsWith, { type: alexTypeOf(host) }))
 }
 
 // Genie's power button: on installs and starts it; off, before it joined, leaves it out.
 const useGeniePower = () => useBotPower('genie', geniePowerOn)
-// Unfold's, the same way.
-const useUnfoldPower = () => useBotPower('unfold', unfoldPowerOn)
+// Alex's, the same way.
+const useAlexPower = () => useBotPower('alex', alexPowerOn)
 function useBotPower(kind, powerOnOf) {
   // The phase lives in the power store (power-store.js): an install keeps running, and shows,
   // after this card closes, and a Bot's settings card reads the same one.
   const { phase, detail } = usePowerState(kind)
   // The Bot may already be on the team (installed before a restart or an update, or made by
-  // its plugin in Unfold's own instance): its card says so from the start, rather than asleep.
+  // its plugin in Alex's own instance): its card says so from the start, rather than asleep.
   useEffect(() => {
     let alive = true
     call(`${kind}-plugin`).then((reply) => {
@@ -1278,30 +1274,30 @@ function usePower() {
   }
 }
 
-// The product the desktop app was opened for (state.preload: 'omni', 'genie', 'unfold' or null,
+// The product the desktop app was opened for (state.preload: 'omni', 'genie', 'alex' or null,
 // from AUTOMAGIK_PRELOAD): its card comes first and starts chosen, Omni's by powering on through
-// its box as a press would. The other cards stay there to add, then or later. Unfold's card is
-// shown only in Unfold's own instance, which always opens for Unfold (preload 'unfold'), and
+// its box as a press would. The other cards stay there to add, then or later. Alex's card is
+// shown only in Alex's own instance, which always opens for Alex (preload 'alex'), and
 // comes first there.
 const preloadList = (preload, preloads) => (Array.isArray(preloads) && preloads.length > 0 ? preloads : preload ? [preload] : [])
 
 export function teamOrder(preload, preloads) {
   const list = preloadList(preload, preloads)
-  if (list.includes('unfold')) return ['unfold', 'omni', 'genie']
+  if (list.includes('alex')) return ['alex', 'omni', 'genie']
   return list[0] === 'genie' ? ['genie', 'omni'] : ['omni', 'genie']
 }
 export const cardsOf = (preload, preloads) => teamOrder(preload, preloads)
 export const preselected = (preload, preloads) => {
   const list = preloadList(preload, preloads)
-  return { omni: list.includes('omni'), genie: list.includes('genie'), ...(list.includes('unfold') ? { unfold: true } : {}) }
+  return { omni: list.includes('omni'), genie: list.includes('genie'), ...(list.includes('alex') ? { alex: true } : {}) }
 }
 // Whether a Bot card powers on by itself now: preloaded, still asleep, and never switched off here.
 export const powersOnByItself = (preload, phase, detail, started, kind = 'omni', preloads) =>
   preselected(preload, preloads)[kind] === true && !started && phase === 'asleep' && detail?.removed !== true
 
 // Who joins, in words, for the button.
-export function joinedLabel({ omni, genie, unfold = false }, name) {
-  const who = [omni && 'Omni', genie && 'Genie', unfold && 'Unfold'].filter(Boolean)
+export function joinedLabel({ omni, genie, alex = false }, name) {
+  const who = [omni && 'Omni', genie && 'Genie', alex && 'Alex'].filter(Boolean)
   return who.length === 0 ? t('Continue with just {name}', { name }) : t('Continue with {who}', { who: who.join(t(' and ')) })
 }
 
@@ -1320,13 +1316,13 @@ const speechOf = (phase, name, origin) => ({
   restart: t('Omni is installed. Restart DSH to wake it.'),
   failed: t('Omni could not be installed here.'),
 })[phase]
-const unfoldSpeechOf = phase => ({
-  waking: t('Unfold is waking up…'),
-  installing: t('Bringing Unfold into this DSH. One moment.'),
-  starting: t('Unfold is starting up…'),
-  ready: t('Unfold is on your team.'),
-  restart: t('Unfold is installed. Restart DSH to wake it.'),
-  failed: t('Unfold could not be installed here.'),
+const alexSpeechOf = phase => ({
+  waking: t('Alex is waking up…'),
+  installing: t('Bringing Alex into this DSH. One moment.'),
+  starting: t('Alex is starting up…'),
+  ready: t('Alex is on your team.'),
+  restart: t('Alex is installed. Restart DSH to wake it.'),
+  failed: t('Alex could not be installed here.'),
 })[phase]
 const genieSpeechOf = phase => ({
   waking: t('Genie is waking up…'),
@@ -1355,7 +1351,7 @@ export function TeamStep(props) {
   const [glitching, glitch] = useGlitch()
   const power = usePower()
   const geniePower = useGeniePower()
-  const unfoldPower = useUnfoldPower()
+  const alexPower = useAlexPower()
   // The speech follows whichever box was pressed last.
   const [lastPressed, setLastPressed] = useState('omni')
   const [omniType, setOmniType] = useState(null)
@@ -1365,7 +1361,7 @@ export function TeamStep(props) {
   const [problem, setProblem] = useState(null)
   const autoPowered = useRef(false)
   const genieAutoPowered = useRef(false)
-  const unfoldAutoPowered = useRef(false)
+  const alexAutoPowered = useRef(false)
 
   const { phase } = power
   // Read again once Omni is awake, when what it brings may have just been installed.
@@ -1399,11 +1395,11 @@ export function TeamStep(props) {
   useEffect(() => {
     if (explicit || !state) return
     if (!powersOnByItself(
-      state.preload, unfoldPower.phase, unfoldPower.detail, unfoldAutoPowered.current, 'unfold', state.preloads,
+      state.preload, alexPower.phase, alexPower.detail, alexAutoPowered.current, 'alex', state.preloads,
     )) return
-    unfoldAutoPowered.current = true
-    setLastPressed('unfold')
-    unfoldPower.toggle()
+    alexAutoPowered.current = true
+    setLastPressed('alex')
+    alexPower.toggle()
   }, [state, explicit])
   if (!state) return null
 
@@ -1411,9 +1407,9 @@ export function TeamStep(props) {
   const omni = phase !== 'asleep' && phase !== 'failed'
   const genie = geniePower.phase === 'ready' || geniePower.phase === 'restart'
   const genieWorking = ['waking', 'installing', 'starting'].includes(geniePower.phase)
-  // Opened for Unfold, Unfold leads (it is the Main Bot); elsewhere it joins beside the others.
-  const unfold = state.preload !== 'unfold' && (unfoldPower.phase === 'ready' || unfoldPower.phase === 'restart')
-  const unfoldWorking = ['waking', 'installing', 'starting'].includes(unfoldPower.phase)
+  // Opened for Alex, Alex leads (it is the Main Bot); elsewhere it joins beside the others.
+  const alex = state.preload !== 'alex' && (alexPower.phase === 'ready' || alexPower.phase === 'restart')
+  const alexWorking = ['waking', 'installing', 'starting'].includes(alexPower.phase)
   const working = ['waking', 'installing', 'starting', 'looking', 'sandbox'].includes(phase)
 
   async function go({ omni: joined = omni } = {}) {
@@ -1434,10 +1430,10 @@ export function TeamStep(props) {
       setSaving(false)
     }
   }
-  // Unfold's own instance bundles its Omni: no new Omni of its own is offered there. The machine
+  // Alex's own instance bundles its Omni: no new Omni of its own is offered there. The machine
   // DSH runs on rides along, for the choices that name it.
-  const omniPower = { ...power, local: state.host === 'unfold' ? undefined : power.sandbox, machine: state.machine }
-  const speech = (lastPressed === 'genie' && genieSpeechOf(geniePower.phase)) || (lastPressed === 'unfold' && unfoldSpeechOf(unfoldPower.phase)) || speechOf(phase, name, power.detail?.origin)
+  const omniPower = { ...power, local: state.host === 'alex' ? undefined : power.sandbox, machine: state.machine }
+  const speech = (lastPressed === 'genie' && genieSpeechOf(geniePower.phase)) || (lastPressed === 'alex' && alexSpeechOf(alexPower.phase)) || speechOf(phase, name, power.detail?.origin)
 
   return h(Stage, {
     title: t('Grow your team'),
@@ -1452,9 +1448,9 @@ export function TeamStep(props) {
       ? h(OmniCard, { key: 'omni', power: omniPower, onPower: () => { setLastPressed('omni'); power.toggle() }, type: omniType, abilities, onToggle: (row, on) => setAbilities(rows => ({ ...rows, [row]: on })), live })
       : id === 'genie'
         ? h(GenieCard, { key: 'genie', host: state.host ?? null, power: { ...geniePower, toggle: () => { setLastPressed('genie'); geniePower.toggle() } } })
-        : h(UnfoldCard, { key: 'unfold', host: state.host ?? null, power: { ...unfoldPower, toggle: () => { setLastPressed('unfold'); unfoldPower.toggle() } } })))),
+        : h(AlexCard, { key: 'alex', host: state.host ?? null, power: { ...alexPower, toggle: () => { setLastPressed('alex'); alexPower.toggle() } } })))),
   problem ? h('p', { className: 'oai-error', role: 'alert' }, problem) : null,
   h('div', { className: 'oai-actions' },
-    h('button', { type: 'button', className: 'oai-primary oai-big', disabled: saving || working || genieWorking || unfoldWorking, onClick: () => go() },
-      saving ? t('Bringing them in…') : phase === 'sandbox' ? t('Omni is moving in…') : working ? t('Omni is waking…') : genieWorking ? t('Genie is waking…') : unfoldWorking ? t('Unfold is waking…') : joinedLabel({ omni, genie, unfold }, name))))
+    h('button', { type: 'button', className: 'oai-primary oai-big', disabled: saving || working || genieWorking || alexWorking, onClick: () => go() },
+      saving ? t('Bringing them in…') : phase === 'sandbox' ? t('Omni is moving in…') : working ? t('Omni is waking…') : genieWorking ? t('Genie is waking…') : alexWorking ? t('Alex is waking…') : joinedLabel({ omni, genie, alex }, name))))
 }

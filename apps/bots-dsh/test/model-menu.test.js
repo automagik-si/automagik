@@ -235,15 +235,15 @@ test('a window without DSH settings asks for the missing API key in the first ch
 // A Bot whose model menu its plugin owns: rows come only from the state's `hostModels`.
 const HOST = {
   entries: [
-    { id: 'granite', label: 'Granite 4.1 3B', group: 'Unfold', privacy: { kind: 'local', device: 'Mac' }, answering: true },
-    { id: 'deepseek', label: 'DeepSeek V4.1 Flash', group: 'Unfold', current: true, privacy: { kind: 'direct', provider: 'DeepSeek', memories: true }, levels: [{ id: 'auto', name: 'Auto' }, { id: 'off', name: 'Off' }, { id: 'high', name: 'High' }] },
-    { id: 'openai-codex/gpt-5.5', label: 'GPT-5.5', group: 'Unfold Automagik', privacy: { kind: 'relay', provider: 'ChatGPT', via: 'Unfold Automagik', device: 'Mac' }, confirm: true },
+    { id: 'granite', label: 'Granite 4.1 3B', group: 'Alex', privacy: { kind: 'local', device: 'Mac' }, answering: true },
+    { id: 'deepseek', label: 'DeepSeek V4.1 Flash', group: 'Alex', current: true, privacy: { kind: 'direct', provider: 'DeepSeek', memories: true }, levels: [{ id: 'auto', name: 'Auto' }, { id: 'off', name: 'Off' }, { id: 'high', name: 'High' }] },
+    { id: 'openai-codex/gpt-5.5', label: 'GPT-5.5', group: 'Alex Automagik', privacy: { kind: 'relay', provider: 'ChatGPT', via: 'Alex Automagik', device: 'Mac' }, confirm: true },
   ],
   level: 'auto',
   status: { kind: 'after-reply' },
 }
-const hostBot = { id: 'unfold', name: 'Unfold', kind: 'unfold', model: 'luna/gpt-5.6' }
-const hostRoster = (menu = HOST) => ({ ready: true, byId: { unfold: hostBot }, models, hostModels: { unfold: menu } })
+const hostBot = { id: 'alex', name: 'Alex', kind: 'alex', model: 'luna/gpt-5.6' }
+const hostRoster = (menu = HOST) => ({ ready: true, byId: { alex: hostBot }, models, hostModels: { alex: menu } })
 // ModelMenu hands a host-owned Bot to the host menu: draw that one.
 const drawHost = drawMenu
 
@@ -260,7 +260,7 @@ test('a host-owned Bot\'s menu lists only the plugin\'s entries, says where each
     assert.deepEqual(details, [
       'Stays on this Mac.',
       'Your message and the memories recalled for it go to DeepSeek.',
-      'Your message goes to ChatGPT through Unfold Automagik; memories stay on this Mac.',
+      'Your message goes to ChatGPT through Alex Automagik; memories stay on this Mac.',
     ])
     assert.deepEqual(rows.map(row => row.props['aria-checked']), [false, true, false, true, false, false])
     // The tick is the pick; the row that still answers says so.
@@ -272,24 +272,24 @@ test('a host-owned Bot\'s menu lists only the plugin\'s entries, says where each
     // The current entry and the current level change nothing.
     rows[1].props.onClick()
     rows[3].props.onClick()
-    assert.equal(JSON.stringify(picked), JSON.stringify([['unfold', { model: 'granite' }], ['unfold', { effort: 'high' }]]))
+    assert.equal(JSON.stringify(picked), JSON.stringify([['alex', { model: 'granite' }], ['alex', { effort: 'high' }]]))
   } finally {
     menuOpen = false
   }
 })
 
 test('a host-owned Bot never gets the DSH model dock or the greeting\'s model line', () => {
-  const tree = ModelChoiceDock({ sessionId: 'unfold', useRoster: select => select(hostRoster()), actions: { updateBot: () => Promise.resolve() } })
+  const tree = ModelChoiceDock({ sessionId: 'alex', useRoster: select => select(hostRoster()), actions: { updateBot: () => Promise.resolve() } })
   assert.equal(tree, null)
   const line = ModelLineTail({
-    turn: { turn: 1 }, sessionId: 'unfold', actions: {},
+    turn: { turn: 1 }, sessionId: 'alex', actions: {},
     useRoster: select => select(hostRoster()),
-    useSessions: select => select({ byId: { unfold: { projectionValues: { turnOutline: [{ turn: 1, prompt: '' }] } } } }),
+    useSessions: select => select({ byId: { alex: { projectionValues: { turnOutline: [{ turn: 1, prompt: '' }] } } } }),
   })
   assert.equal(line, null)
   // Without the plugin's menu the same Bot is an ordinary one again.
   const props = { bot: hostBot, actions: {}, run: p => p }
-  assert.equal(ModelMenu({ ...props, roster: { ready: true, byId: { unfold: hostBot }, models } }).type.name, 'DshModelMenu')
+  assert.equal(ModelMenu({ ...props, roster: { ready: true, byId: { alex: hostBot }, models } }).type.name, 'DshModelMenu')
   assert.equal(ModelMenu({ ...props, roster: hostRoster() }).type.name, 'HostModelMenu')
 })
 
@@ -299,24 +299,24 @@ test('the trigger names the picked entry, its group and level, and a fallback sa
     const copy = nodes(tree, node => node.props.className === 'bt-model-copy')[0]
     return copy.children.filter(Boolean).map(node => node.children[0])
   }
-  assert.deepEqual(trigger({ ...HOST, status: undefined }), ['DeepSeek V4.1 Flash', 'Unfold · Auto'])
+  assert.deepEqual(trigger({ ...HOST, status: undefined }), ['DeepSeek V4.1 Flash', 'Alex · Auto'])
   assert.deepEqual(trigger({ ...HOST, status: { kind: 'fallback', answering: 'Granite 4.1 3B' } }), ['DeepSeek V4.1 Flash', 'Granite 4.1 3B answers for now'])
   assert.deepEqual(trigger({ entries: [], loading: true }), ['Choose a model'])
 })
 
 test('a host-owned Bot\'s settings and details name what answers now, never the DSH model saved on it', () => {
   const { modelHint, needsModelPick } = module.exports
-  const saved = { id: 'unfold', name: 'Unfold', kind: 'unfold', model: 'luna/gpt-5.6', appliedModel: 'luna/gpt-5.6' }
-  const plain = { ready: true, byId: { unfold: saved }, models: [{ ref: 'luna/gpt-5.6', provider: 'luna', providerName: 'Luna', name: 'GPT-5.6 Luna' }] }
+  const saved = { id: 'alex', name: 'Alex', kind: 'alex', model: 'luna/gpt-5.6', appliedModel: 'luna/gpt-5.6' }
+  const plain = { ready: true, byId: { alex: saved }, models: [{ ref: 'luna/gpt-5.6', provider: 'luna', providerName: 'Luna', name: 'GPT-5.6 Luna' }] }
   // Without the plugin's menu it is an ordinary Bot.
   assert.equal(modelHint(saved, plain), 'Every message of this Bot runs on it.')
-  const hosted = { ...plain, hostModels: { unfold: HOST } }
+  const hosted = { ...plain, hostModels: { alex: HOST } }
   assert.equal(modelHint(saved, hosted), 'Granite 4.1 3B answers now.')
-  assert.equal(modelHint(saved, { ...plain, hostModels: { unfold: { entries: [], loading: true } } }), null)
+  assert.equal(modelHint(saved, { ...plain, hostModels: { alex: { entries: [], loading: true } } }), null)
   // No "Pick a model" note under the plugin's menu, even with no DSH model saved.
-  const bare = { id: 'unfold', name: 'Unfold', kind: 'unfold' }
-  assert.equal(needsModelPick(bare, { ...plain, byId: { unfold: bare } }), true)
-  assert.equal(needsModelPick(bare, { ...hosted, byId: { unfold: bare } }), false)
+  const bare = { id: 'alex', name: 'Alex', kind: 'alex' }
+  assert.equal(needsModelPick(bare, { ...plain, byId: { alex: bare } }), true)
+  assert.equal(needsModelPick(bare, { ...hosted, byId: { alex: bare } }), false)
 })
 
 test('a held shell-off coding CLI Bot names the choice before it can start', () => {
@@ -520,7 +520,7 @@ const labelOf = row => nodes(row, node => node.props.className === 'bt-menu-labe
 const hintOf = row => nodes(row, node => node.props.className === 'bt-menu-hint')[0]?.children[0] ?? null
 
 test('the default opens the allowed route rows for each kind, including disconnected Remote Hermes', () => {
-  for (const kind of [undefined, 'omni', 'genie', 'unfold', 'dsh']) {
+  for (const kind of [undefined, 'omni', 'genie', 'alex', 'dsh']) {
     const bot = { id: 'b1', name: 'Ops', model: 'deepseek/flash', ...(kind === undefined ? {} : { kind }) }
     const { step } = openMenu({ bot, routePolicy: DEFAULT_ROUTE_POLICY })
     const routes = nodes(step(), node => node.type === 'button' && node.props['data-route'] !== undefined)
@@ -539,7 +539,7 @@ test('a saved Remote Hermes connection stays in the default menu for Automagik a
   }
 })
 
-test('with the default policy, hosted Unfold still shows its plugin entries and thinking levels', () => {
+test('with the default policy, hosted Alex still shows its plugin entries and thinking levels', () => {
   menuOpen = true
   try {
     const tree = drawHost({ bot: hostBot, roster: { ...hostRoster(), routePolicy: DEFAULT_ROUTE_POLICY }, actions: {}, run: promise => promise })

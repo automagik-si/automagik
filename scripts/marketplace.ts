@@ -29,12 +29,13 @@ export const INDEX_PATH = join(import.meta.dir, '..', 'marketplace', 'automagik.
 export const INDEX_URL = 'https://raw.githubusercontent.com/automagik-si/automagik/main/marketplace/automagik.json';
 /**
  * The other repositories this index may list: Genie's (its DSH plugin, pinned where the
- * welcome installs it from, apps/welcome-dsh package.json automagik.genie) and the forks
- * Automagik reviewed.
+ * welcome installs it from, apps/welcome-dsh package.json automagik.genie), Alex's, and the
+ * forks Automagik reviewed.
  */
 export const VETTED = [
   'https://github.com/automagik-si/genie',
   'https://github.com/automagik-dev/genie',
+  'https://github.com/automagik-si/alex',
   'https://github.com/automagik-genie/dsh-subscriptions',
 ];
 

@@ -35,8 +35,8 @@ test('a route policy hides routes per bot type, refuses unknown routes, and keep
   assert.deepEqual(selectorRoutePolicy({ genie: ['herdr', 'herdr'] }), { genie: ['herdr'] })
   assert.deepEqual(selectorRoutePolicy({ default: [] }), { default: [] })
   // Any kind name is accepted: #1007's rules fill the map, the selector does not name the kinds.
-  assert.deepEqual(selectorRoutePolicy({ automagik: ['native', 'acp'], omni: ['native'], unfold: ['native'] }),
-    { automagik: ['native', 'acp'], omni: ['native'], unfold: ['native'] })
+  assert.deepEqual(selectorRoutePolicy({ automagik: ['native', 'acp'], omni: ['native'], alex: ['native'] }),
+    { automagik: ['native', 'acp'], omni: ['native'], alex: ['native'] })
   assert.throws(() => selectorRoutePolicy({ dsh: ['native', 'terminal'] }), /unknown route/)
   assert.throws(() => selectorRoutePolicy({ dsh: 'native' }), /must be a list/)
   assert.throws(() => selectorRoutePolicy([]), /must be an object/)

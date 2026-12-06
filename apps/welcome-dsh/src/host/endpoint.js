@@ -11,7 +11,7 @@ import { createAcpActions } from './acp.js'
 import { hostOf, machineOf } from './host.js'
 import { preloadOf, preloadsOf } from './preload.js'
 import { GATEWAY_ROUTE_ID, cleanBaseUrl, listModels, modelIdsOf, parseGatewayEnv, seedGateway, trustedGatewayEnv } from './gateway.js'
-import { UNFOLD_BOT } from './companion.js'
+import { ALEX_BOT } from './companion.js'
 import { needsViewer } from './viewer-policy.js'
 
 export { cleanBaseUrl, modelIdsOf }
@@ -38,8 +38,8 @@ export { cleanBaseUrl, modelIdsOf }
 //   companion, companion-generate, companion-save, companion-image, team-save
 //                      the person's own companion and team (src/host/companion.js)
 //   omni-plugins, omni-plugins-install, genie-plugin, genie-plugin-install,
-//   unfold-plugin, unfold-plugin-install, bot-type
-//                      the Omni plugins, Genie's and Unfold's, installed through DSH's plugin
+//   alex-plugin, alex-plugin-install, bot-type
+//                      the Omni plugins, Genie's and Alex's, installed through DSH's plugin
 //                      manager, and what a Bot type starts with (src/host/bot-types.js)
 //   omni-server-check { version, fallback? }, omni-github-install, omni-github-status,
 //   omni-github-cancel, omni-github-ack
@@ -103,20 +103,20 @@ export function createActions(ctx, { fetch: fetchImpl = globalThis.fetch, anyOn,
       const piAiRoutes = providers && typeof providers === 'object' ? Object.keys(providers) : []
       const deepseek = await isConfigured(() => ctx.credentials.describe(DEEPSEEK_REF)) || await isConfigured(() => ctx.credentials.describeRecord(DEEPSEEK_ACCOUNT))
       const host = hostOf(env)
-      // In Unfold's instance, Unfold is the Main Bot its plugin made: no companion to make, its
+      // In Alex's instance, Alex is the Main Bot its plugin made: no companion to make, its
       // card comes first, and Omni joins only when the person powers it on.
-      const unfold = host === 'unfold'
-      const preloads = unfold ? ['unfold'] : preloadsOf(env)
-      const preload = unfold ? 'unfold' : preloadOf(env)
+      const alex = host === 'alex'
+      const preloads = alex ? ['alex'] : preloadsOf(env)
+      const preload = alex ? 'alex' : preloadOf(env)
       return {
-        companionDone: unfold || own.companionDone === true,
+        companionDone: alex || own.companionDone === true,
         teamDone: own.teamDone === true,
         welcomeDone: own.welcomeDone === true,
-        companionName: unfold ? UNFOLD_BOT.name : typeof own.companionName === 'string' ? own.companionName : undefined,
+        companionName: alex ? ALEX_BOT.name : typeof own.companionName === 'string' ? own.companionName : undefined,
         companionShape: typeof own.companionShape === 'string' ? own.companionShape : undefined,
         companionColor: typeof own.companionColor === 'string' ? own.companionColor : undefined,
         companionImage: typeof own.companionImage === 'string',
-        teamOmni: unfold ? own.teamOmni === true : own.teamOmni !== false,
+        teamOmni: alex ? own.teamOmni === true : own.teamOmni !== false,
         teamGenie: own.teamGenie === true,
         migrateDone: own.migrateDone === true,
         connectAiDone: own.connectAiDone === true,
@@ -232,7 +232,7 @@ export function install(ctx, deps = {}) {
   const omniInstaller = createOmniInstaller({ ...omniOptions, readOnly })
   const botTypes = createBotTypeActions(ctx, {
     team, omniProjectOf, env: deps.env, checkGit: deps.checkGit, genieSkills: deps.genieSkills, genieCli: deps.genieCli,
-    release: deps.release, releases: deps.releases, offersUnfold: deps.offersUnfold, omniInstaller,
+    release: deps.release, releases: deps.releases, offersAlex: deps.offersAlex, omniInstaller,
   })
   const actions = { ...createActions(ctx, { ...deps, anyOn }), ...createProviderActions(ctx), ...aiEndpoints, ...createAcpActions(ctx), ...companion, ...botTypes }
   const checkOmniServer = deps.releases?.checkOmniServer ?? createOmniServerCheck(omniOptions)

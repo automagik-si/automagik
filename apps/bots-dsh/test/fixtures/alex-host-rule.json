@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "about": "Host rule: whether a DSH is Alex's own instance, from AUTOMAGIK_HOST and AUTOMAGIK_PRELOAD. Either one names it when its value, trimmed and lowercased, is alex; anything else, or nothing, does not. Read by apps/bots-dsh/test/alex-host.test.js (inAlexInstance and the Alex Bot stand-in's alexLeads) and apps/welcome-dsh/test/alex.test.js (hostOf); each must answer every case.",
+  "cases": [
+    { "name": "no host variables", "env": {}, "alex": false },
+    { "name": "host kind alex", "env": { "AUTOMAGIK_HOST": "alex" }, "alex": true },
+    { "name": "preload alex", "env": { "AUTOMAGIK_PRELOAD": "alex" }, "alex": true },
+    { "name": "host kind and preload alex", "env": { "AUTOMAGIK_HOST": "alex", "AUTOMAGIK_PRELOAD": "alex" }, "alex": true },
+    { "name": "host kind with spaces and capitals", "env": { "AUTOMAGIK_HOST": " Alex " }, "alex": true },
+    { "name": "another preload", "env": { "AUTOMAGIK_PRELOAD": "genie" }, "alex": false },
+    { "name": "another host kind and preload", "env": { "AUTOMAGIK_HOST": "desktop", "AUTOMAGIK_PRELOAD": "omni" }, "alex": false }
+  ]
+}

@@ -1,5 +1,5 @@
-// The Unfold Bot type (@automagik/unfold-bot-dsh) and Unfold's own instance: AUTOMAGIK_PRELOAD=unfold
-// opens onboarding on Unfold, and AUTOMAGIK_HOST=unfold is the instance Unfold ships whole, with
+// The Alex Bot type (@automagik/alex-harness-dsh) and Alex's own instance: AUTOMAGIK_PRELOAD=alex
+// opens onboarding on Alex, and AUTOMAGIK_HOST=alex is the instance Alex ships whole, with
 // Omni and Genie inside it.
 import { test } from 'node:test'
 import PluginMarket from '@deepseek-ai/dsh-plugin-market'
@@ -8,8 +8,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { install } from '../src/host/endpoint.js'
-import { OMNI_PLUGINS, UNFOLD_PLUGIN, UNFOLD_PLUGINS, installTargetOf } from '../src/host/bot-types.js'
-import { OMNI_BOT, UNFOLD_BOT } from '../src/host/companion.js'
+import { ALEX_KIND, ALEX_PLUGIN, ALEX_PLUGINS, OMNI_PLUGINS, installTargetOf } from '../src/host/bot-types.js'
+import { ALEX_BOT, OMNI_BOT } from '../src/host/companion.js'
 import { hostOf } from '../src/host/host.js'
 import { PRELOADS, preloadOf } from '../src/host/preload.js'
 import { fakeContext } from './fake-ctx.js'
@@ -17,9 +17,9 @@ import { KEYS, filesOf, release } from './lane-fixture.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const OWN_LINK = 'link:/home/someone/automagik/apps/welcome-dsh'
-const UNFOLD = { AUTOMAGIK_PRELOAD: 'unfold', AUTOMAGIK_HOST: 'unfold' }
+const ALEX = { AUTOMAGIK_PRELOAD: 'alex', AUTOMAGIK_HOST: 'alex' }
 const folder = (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'omni-ai-unfold-'))
+  const dir = mkdtempSync(join(tmpdir(), 'omni-ai-alex-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
@@ -60,47 +60,45 @@ const value = async (fake, endpoint, payload) => {
   assert.equal(reply.ok, true, JSON.stringify(reply.error))
   return reply.value
 }
-const settleUnfold = async (fake) => {
+const settleAlex = async (fake) => {
   for (let i = 0; i < 50; i++) {
-    const status = await value(fake, 'unfold-plugin')
+    const status = await value(fake, 'alex-plugin')
     if (status.install?.phase !== 'installing') return status
     await new Promise(resolve => setTimeout(resolve, 1))
   }
-  throw new Error('the Unfold install never ended')
+  throw new Error('the Alex install never ended')
 }
 
-test('unfold is a preload, and Unfold\'s instance (host kind or preload unfold) a host kind; nothing else is', () => {
-  assert.ok(PRELOADS.includes('unfold'))
-  assert.equal(preloadOf({ AUTOMAGIK_PRELOAD: ' Unfold ' }), 'unfold')
-  assert.equal(hostOf({ AUTOMAGIK_HOST: 'unfold' }), 'unfold')
-  assert.equal(hostOf({ AUTOMAGIK_PRELOAD: 'unfold' }), 'unfold')
+test('alex is a preload, and Alex\'s instance (host kind or preload alex) a host kind; nothing else is', () => {
+  assert.ok(PRELOADS.includes('alex'))
+  assert.equal(preloadOf({ AUTOMAGIK_PRELOAD: ' Alex ' }), 'alex')
+  assert.equal(hostOf({ AUTOMAGIK_HOST: 'alex' }), 'alex')
+  assert.equal(hostOf({ AUTOMAGIK_PRELOAD: 'alex' }), 'alex')
   assert.equal(hostOf({ AUTOMAGIK_HOST: 'desktop' }), null)
   assert.equal(hostOf({ AUTOMAGIK_PRELOAD: 'genie' }), null)
   assert.equal(hostOf({}), null)
 })
 
-// The three packages that tell Unfold's instance apart install on their own, so each keeps the
-// rule; the Unfold Bot lives in Unfold's own repository (RFC 0020), so the rule is a written case
-// table in the Bot team's tests, which holds the Bot team's copy and this one to one answer.
-test('the Bot team and the welcome tell Unfold\'s instance by the one rule of its case table', async () => {
-  const { inUnfoldInstance } = await import('../../bots-dsh/src/host/constants.js')
-  const table = JSON.parse(readFileSync(new URL('../../bots-dsh/test/fixtures/unfold-host-rule.json', import.meta.url), 'utf8'))
-  assert.ok(table.cases.some(row => row.unfold) && table.cases.some(row => !row.unfold))
-  for (const { name, env, unfold } of table.cases) {
-    assert.deepEqual([inUnfoldInstance(env), hostOf(env) === 'unfold'], [unfold, unfold], name)
+test('the Bot team and the welcome tell Alex\'s instance by the one rule of its case table', async () => {
+  const { inAlexInstance } = await import('../../bots-dsh/src/host/constants.js')
+  const table = JSON.parse(readFileSync(new URL('../../bots-dsh/test/fixtures/alex-host-rule.json', import.meta.url), 'utf8'))
+  assert.ok(table.cases.some(row => row.alex) && table.cases.some(row => !row.alex))
+  for (const { name, env, alex } of table.cases) {
+    assert.deepEqual([inAlexInstance(env), hostOf(env) === 'alex'], [alex, alex], name)
   }
 })
 
-test('the Unfold Bot sits beside the Omni Bot: Unfold, of kind unfold', () => {
+test('the Alex Bot sits beside the Omni Bot: Alex, of kind alex', () => {
   assert.equal(OMNI_BOT.kind, 'omni')
-  assert.deepEqual({ name: UNFOLD_BOT.name, kind: UNFOLD_BOT.kind }, { name: 'Unfold', kind: 'unfold' })
+  assert.deepEqual({ name: ALEX_BOT.name, kind: ALEX_BOT.kind }, { name: 'Alex', kind: 'alex' })
+  assert.equal(ALEX_KIND, 'alex')
 })
 
-test('in Unfold\'s instance, the companion step is done (Unfold leads) and Omni is not chosen', async () => {
+test('in Alex\'s instance, the companion step is done (Alex leads) and Omni is not chosen', async () => {
   // Named by its host kind, its preload, or both.
-  for (const env of [{ AUTOMAGIK_PRELOAD: 'unfold' }, { AUTOMAGIK_HOST: 'unfold' }, UNFOLD]) {
+  for (const env of [{ AUTOMAGIK_PRELOAD: 'alex' }, { AUTOMAGIK_HOST: 'alex' }, ALEX]) {
     const state = await value(host({ env }), 'state')
-    assert.deepEqual([state.preload, state.host, state.companionDone, state.companionName, state.teamOmni], ['unfold', 'unfold', true, 'Unfold', false], JSON.stringify(env))
+    assert.deepEqual([state.preload, state.host, state.companionDone, state.companionName, state.teamOmni], ['alex', 'alex', true, 'Alex', false], JSON.stringify(env))
   }
   // Elsewhere the companion step stays the person's.
   const plain = await value(host({ env: {} }), 'state')
@@ -108,22 +106,12 @@ test('in Unfold\'s instance, the companion step is done (Unfold leads) and Omni 
   assert.equal(plain.teamOmni, true)
 })
 
-// Recorded from the Unfold Bot plugin at the hand-over commit d0453789c51def594451b911cb88571f3246c63e
-// (RFC 0020): its default plugins, in install order, and each manifest's bundle patch.
-const RECORDED = JSON.parse(readFileSync(new URL('./fixtures/unfold-plugins.json', import.meta.url), 'utf8'))
-
-test('the Unfold type\'s plugins are the Bot type plugin\'s own defaults, then the plugin', () => {
-  const row = ({ name, dir }) => ({ name, dir })
-  assert.deepEqual(UNFOLD_PLUGINS.map(row), RECORDED.plugins.map(row))
-  assert.deepEqual(row(UNFOLD_PLUGIN), row(RECORDED.bot))
-  assert.equal(UNFOLD_PLUGIN.name, '@automagik/unfold-bot-dsh')
-  for (const plugin of [...UNFOLD_PLUGINS, UNFOLD_PLUGIN]) {
-    assert.deepEqual(installTargetOf(plugin, OWN_LINK), { spec: `link:/home/someone/automagik/apps/${plugin.dir}`, options: {} })
-  }
+test('the Alex type is one unified bundle (@automagik/alex-harness-dsh) with no multi-plugin sprawl', () => {
+  assert.deepEqual(ALEX_PLUGINS, [])
+  assert.equal(ALEX_PLUGIN.name, '@automagik/alex-harness-dsh')
+  assert.deepEqual(installTargetOf(ALEX_PLUGIN, OWN_LINK), { spec: 'link:/home/someone/automagik/apps/alex-harness-dsh', options: {} })
 })
 
-// This repository's releases carry none of Unfold's (Refs marketplace/unfold), so the Bot team is
-// the only plugin the welcome's flows can take from one.
 test('release and absent welcome sources resolve the Bot team to a release tarball', () => {
   const version = '3.35.2'
   const ownRelease = `https://github.com/automagik-si/automagik/releases/download/v${version}/automagik-welcome-dsh-${version}.tgz`
@@ -135,10 +123,10 @@ test('release and absent welcome sources resolve the Bot team to a release tarba
   }
 })
 
-test('outside Unfold\'s own instance nothing of Unfold\'s installs: no unfold-* plugin, no git', async (t) => {
+test('outside Alex\'s own instance nothing of Alex\'s installs: no alex-harness plugin, no git', async (t) => {
   // Even where every spec it could build would resolve, the install is refused before any of it runs.
   const bundles = [{ name: PKG.name, availability: 'profile', enabled: true, source: `https://github.com/automagik-si/automagik/releases/download/v${PKG.version}/automagik-welcome-dsh-${PKG.version}.tgz`, version: PKG.version }]
-  const everything = [OMNI_PLUGINS[0], ...UNFOLD_PLUGINS, UNFOLD_PLUGIN]
+  const everything = [OMNI_PLUGINS[0], ...ALEX_PLUGINS, ALEX_PLUGIN]
   const manager = fakeManager({ bundles, registry: new Set(everything.map(plugin => `https://github.com/automagik-si/automagik/releases/download/v${PKG.version}/automagik-${plugin.dir}-${PKG.version}.tgz`)) })
   let gitChecks = 0
   const team = { state: { bots: {} }, async load() {} }
@@ -146,10 +134,10 @@ test('outside Unfold\'s own instance nothing of Unfold\'s installs: no unfold-* 
   const net = release(filesOf())
   for (const env of [{ AUTOMAGIK_HOME: home }, { AUTOMAGIK_HOME: home, AUTOMAGIK_PRELOAD: 'omni' }, { AUTOMAGIK_HOME: home, AUTOMAGIK_HOST: 'desktop' }]) {
     const fake = host({ manager, team, env, release: { fetch: net.fetch, keys: KEYS }, checkGit: async () => { gitChecks += 1; return null } })
-    const reply = await fake.handle('unfold-plugin-install')
+    const reply = await fake.handle('alex-plugin-install')
     assert.equal(reply.ok, false, JSON.stringify(env))
     assert.equal(reply.error.code, 'omni-ai/refused')
-    const status = await value(fake, 'unfold-plugin')
+    const status = await value(fake, 'alex-plugin')
     assert.equal(status.install, null)
     assert.equal(status.canInstall, false, JSON.stringify(env))
   }
@@ -157,26 +145,23 @@ test('outside Unfold\'s own instance nothing of Unfold\'s installs: no unfold-* 
   assert.equal(gitChecks, 0)
 })
 
-test('in Unfold\'s own instance everything is preinstalled: choosing Unfold installs nothing and checks no git', async () => {
-  const preinstalled = [OMNI_PLUGINS[0], ...UNFOLD_PLUGINS, UNFOLD_PLUGIN].map(plugin => ({ name: plugin.name, availability: 'profile', enabled: true, version: PKG.version }))
+test('in Alex\'s own instance everything is preinstalled: choosing Alex installs nothing and checks no git', async () => {
+  const preinstalled = [OMNI_PLUGINS[0], ...ALEX_PLUGINS, ALEX_PLUGIN].map(plugin => ({ name: plugin.name, availability: 'profile', enabled: true, version: PKG.version }))
   const manager = fakeManager({ bundles: [{ name: PKG.name, availability: 'profile', enabled: true, source: OWN_LINK, version: PKG.version }, ...preinstalled] })
   let gitChecks = 0
-  const team = { state: { bots: { u: { id: 'u', name: 'Unfold', kind: 'unfold' } } }, async load() {} }
-  const fake = host({ manager, team, env: UNFOLD, checkGit: async () => { gitChecks += 1; return null } })
-  const status = await value(fake, 'unfold-plugin')
+  const team = { state: { bots: { a: { id: 'a', name: 'Alex', kind: 'alex' } } }, async load() {} }
+  const fake = host({ manager, team, env: ALEX, checkGit: async () => { gitChecks += 1; return null } })
+  const status = await value(fake, 'alex-plugin')
   assert.equal(status.ready, true)
   assert.equal(status.canInstall, true)
   assert.ok(status.plugins.every(row => row.installed === true))
-  await value(fake, 'unfold-plugin-install')
-  assert.equal((await settleUnfold(fake)).install.phase, 'done')
+  await value(fake, 'alex-plugin-install')
+  assert.equal((await settleAlex(fake)).install.phase, 'done')
   assert.deepEqual(manager.calls, [])
   assert.equal(gitChecks, 0)
 })
 
-// Unfold's instance reaches its plugins only through Unfold's own pack: with a bundled plugin
-// missing or switched off, a power button (or any page script posting the install endpoints)
-// switches on what is there and installs nothing, from npm or git.
-test('in Unfold\'s instance a missing bundled plugin installs nothing: no npm, no git, a fixed error', async () => {
+test('in Alex\'s instance a missing bundled plugin installs nothing: no npm, no git, a fixed error', async () => {
   const settle = async (fake, endpoint, phaseOf) => {
     for (let i = 0; i < 50; i++) {
       const status = await value(fake, endpoint)
@@ -190,40 +175,40 @@ test('in Unfold\'s instance a missing bundled plugin installs nothing: no npm, n
   const cases = [
     // Genie's plugin missing from the pack.
     ['genie-plugin', [row(OMNI_PLUGINS[0])], status => status.install?.phase],
-    // One Unfold plugin removed on the Plugins page; the Bot team switched off.
-    ['unfold-plugin', [row(OMNI_PLUGINS[0], false), ...UNFOLD_PLUGINS.slice(1).map(plugin => row(plugin)), row(UNFOLD_PLUGIN)], status => status.install?.phase],
+    // Alex plugin missing; the Bot team switched off.
+    ['alex-plugin', [row(OMNI_PLUGINS[0], false)], status => status.install?.phase],
     // Omni's canvases missing.
     ['omni-plugins', OMNI_PLUGINS.slice(0, 2).map(plugin => row(plugin)), status => status.install?.phase],
   ]
   for (const [endpoint, rows, phaseOf] of cases) {
     // Every spec resolves: an install would succeed, so only the guard stops it.
-    const manager = fakeManager({ bundles: [own, ...rows], registry: new Set([...OMNI_PLUGINS, ...UNFOLD_PLUGINS, UNFOLD_PLUGIN].map(plugin => `https://github.com/automagik-si/automagik/releases/download/v${PKG.version}/automagik-${plugin.dir}-${PKG.version}.tgz`)) })
+    const manager = fakeManager({ bundles: [own, ...rows], registry: new Set([...OMNI_PLUGINS, ...ALEX_PLUGINS, ALEX_PLUGIN].map(plugin => `https://github.com/automagik-si/automagik/releases/download/v${PKG.version}/automagik-${plugin.dir}-${PKG.version}.tgz`)) })
     let gitChecks = 0
-    const fake = host({ manager, team: { state: { bots: {} }, async load() {} }, env: UNFOLD, checkGit: async () => { gitChecks += 1; return null } })
+    const fake = host({ manager, team: { state: { bots: {} }, async load() {} }, env: ALEX, checkGit: async () => { gitChecks += 1; return null } })
     await value(fake, `${endpoint}-install`)
     const status = await settle(fake, endpoint, phaseOf)
     assert.equal(status.install.phase, 'failed', endpoint)
-    assert.match(status.install.error, /Unfold brings this plugin, and it is missing from this instance\./, endpoint)
+    assert.match(status.install.error, /Alex brings this plugin, and it is missing from this instance\./, endpoint)
     assert.deepEqual(manager.calls.filter(([kind]) => kind === 'install'), [], endpoint)
     assert.equal(gitChecks, 0, endpoint)
   }
   // A bundled plugin that is only switched off is switched back on, and nothing installs.
-  const off = fakeManager({ bundles: [own, row(OMNI_PLUGINS[0], false), ...UNFOLD_PLUGINS.map(plugin => row(plugin)), row(UNFOLD_PLUGIN)] })
-  const fake = host({ manager: off, team: { state: { bots: {} }, async load() {} }, env: UNFOLD })
-  await value(fake, 'unfold-plugin-install')
-  assert.equal((await settleUnfold(fake)).install.phase, 'done')
+  const off = fakeManager({ bundles: [own, row(OMNI_PLUGINS[0], false), ...ALEX_PLUGINS.map(plugin => row(plugin)), row(ALEX_PLUGIN)] })
+  const fake = host({ manager: off, team: { state: { bots: {} }, async load() {} }, env: ALEX })
+  await value(fake, 'alex-plugin-install')
+  assert.equal((await settleAlex(fake)).install.phase, 'done')
   assert.deepEqual(off.calls, [['enable', OMNI_PLUGINS[0].name, true]])
 })
 
-test('under AUTOMAGIK_HOST=unfold, Genie\'s card never carries the curl line: its CLI is the bundled one', async (t) => {
+test('under AUTOMAGIK_HOST=alex, Genie\'s card never carries the curl line: its CLI is the bundled one', async (t) => {
   const bin = join(folder(t), 'bin')
   mkdirSync(bin)
   writeFileSync(join(bin, 'genie'), '#!/bin/sh\n')
   chmodSync(join(bin, 'genie'), 0o755)
-  const bundled = await value(host({ manager: fakeManager(), env: { ...UNFOLD, PATH: `/nowhere:${bin}` } }), 'genie-plugin')
+  const bundled = await value(host({ manager: fakeManager(), env: { ...ALEX, PATH: `/nowhere:${bin}` } }), 'genie-plugin')
   assert.equal(bundled.cli, join(bin, 'genie'))
   assert.equal(bundled.cliBundled, true)
-  const none = await value(host({ manager: fakeManager(), env: { ...UNFOLD, PATH: '/nowhere' } }), 'genie-plugin')
+  const none = await value(host({ manager: fakeManager(), env: { ...ALEX, PATH: '/nowhere' } }), 'genie-plugin')
   assert.equal(none.cli, null)
   for (const reply of [bundled, none]) {
     assert.doesNotMatch(String(reply.cli), /curl/)
@@ -233,9 +218,6 @@ test('under AUTOMAGIK_HOST=unfold, Genie\'s card never carries the curl line: it
   assert.match((await value(host({ manager: fakeManager(), env: {} }), 'genie-plugin')).cli, /^curl /)
 })
 
-// A command named genie on the PATH that is not Genie's command line: an app that embeds DSH may
-// put a stand-in there that refuses to run (exit 127, one line on stderr), or one that never
-// answers. The script answers only `--version`, so the card must ask with exactly that.
 const genieOn = (t, script) => {
   const bin = join(folder(t), 'bin')
   mkdirSync(bin)
@@ -244,49 +226,40 @@ const genieOn = (t, script) => {
   return bin
 }
 
-test('under AUTOMAGIK_HOST=unfold, a genie that fails --version is not installed: the card never shows its path', async (t) => {
+test('under AUTOMAGIK_HOST=alex, a genie that fails --version is not installed: the card never shows its path', async (t) => {
   const standIn = genieOn(t, 'echo "genie: this app does not include Genie" >&2\nexit 127')
-  const refused = await value(host({ manager: fakeManager(), env: { ...UNFOLD, PATH: standIn } }), 'genie-plugin')
+  const refused = await value(host({ manager: fakeManager(), env: { ...ALEX, PATH: standIn } }), 'genie-plugin')
   assert.equal(refused.cli, null)
   assert.equal(refused.cliBundled, true)
   const working = genieOn(t, '[ "$1" = --version ] || exit 2\necho "genie 1.0.0"')
-  assert.equal((await value(host({ manager: fakeManager(), env: { ...UNFOLD, PATH: working } }), 'genie-plugin')).cli, join(working, 'genie'))
-  assert.equal((await value(host({ manager: fakeManager(), env: { ...UNFOLD, PATH: '/nowhere' } }), 'genie-plugin')).cli, null)
+  assert.equal((await value(host({ manager: fakeManager(), env: { ...ALEX, PATH: working } }), 'genie-plugin')).cli, join(working, 'genie'))
+  assert.equal((await value(host({ manager: fakeManager(), env: { ...ALEX, PATH: '/nowhere' } }), 'genie-plugin')).cli, null)
 })
 
-test('under AUTOMAGIK_HOST=unfold, a genie that never answers --version is not installed, and the card does not wait for it', async (t) => {
+test('under AUTOMAGIK_HOST=alex, a genie that never answers --version is not installed, and the card does not wait for it', async (t) => {
   const silent = genieOn(t, 'while :; do sleep 1; done')
   const t0 = performance.now()
-  const hung = await value(host({ manager: fakeManager(), env: { ...UNFOLD, PATH: silent } }), 'genie-plugin')
+  const hung = await value(host({ manager: fakeManager(), env: { ...ALEX, PATH: silent } }), 'genie-plugin')
   assert.equal(hung.cli, null)
   assert.ok(performance.now() - t0 < 4000, `the card answered after ${Math.round(performance.now() - t0)} ms`)
 })
 
-test('in Unfold\'s instance, Claude signs in through Claude Code like anywhere, with nothing else to install', async () => {
+test('in Alex\'s instance, Claude signs in through Claude Code like anywhere, with nothing else to install', async () => {
   const agent = { id: 'acp-claude', key: 'claude', name: 'Claude Code', on: false, cli: { found: true, state: 'ready' }, connector: { state: 'off' }, signedIn: false, model: { listed: false }, restartNeeded: false }
   const fake = fakeContext({ entries: { 'omni-ai': {}, 'llm-pi-ai': { providers: {} } }, services: { acpAgents: { status: async () => ({ agents: [agent] }) } } })
-  const { handle } = install(fake.ctx, { env: UNFOLD })
+  const { handle } = install(fake.ctx, { env: ALEX })
   const claude = (await handle('ais')).value.rows.find(row => row.id === 'claude')
   assert.deepEqual([claude.kind, claude.signIn, claude.cli.id, 'install' in claude, 'needs' in claude], ['signin', true, 'acp-claude', false, false])
 })
 
-// Unfold's product overlay sets DSH's plugin-market.indexes to [] (installs reach the instance only
-// through Unfold's pack). DSH's own market service lists what the Plugins page shows as sources.
 test('the overlay\'s empty plugin-market.indexes shows as no market source on the Plugins page', () => {
-  // The overlay's value goes through DSH's own config schema, as the profile's would.
   const sourcesFor = indexes => PluginMarket.prototype.listIndexes.call({ sources: PluginMarket.prototype.sources, config: PluginMarket.Config({ indexes }), cache: new Map(), errors: new Map() })
   assert.deepEqual(sourcesFor([]), [])
-  // The Automagik app's profile lists its own market: one source.
   const automagik = 'https://raw.githubusercontent.com/automagik-si/dsh-marketplace/main/index.json'
   assert.deepEqual(sourcesFor([automagik]).map(source => source.url), [automagik])
 })
 
-test('Unfold installs bundles, leaving its carried SSE library out of the plugin manager', () => {
-  for (const name of RECORDED.notBundles) assert.ok(!UNFOLD_PLUGINS.some(plugin => plugin.name === name), name)
+test('the Bot team bundle declares its DSH patch so installBundle can install it', () => {
   const team = JSON.parse(readFileSync(new URL(`../../${OMNI_PLUGINS[0].dir}/package.json`, import.meta.url), 'utf8'))
   assert.equal(typeof team.dsh?.bundle?.patch, 'string', `${OMNI_PLUGINS[0].name} must be installable by DSH installBundle`)
-  // Unfold's own manifests, as recorded at the hand-over commit.
-  for (const plugin of [...RECORDED.plugins, RECORDED.bot]) {
-    assert.equal(typeof plugin.bundlePatch, 'string', `${plugin.name} must be installable by DSH installBundle`)
-  }
 })

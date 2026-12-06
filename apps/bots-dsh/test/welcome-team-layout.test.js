@@ -49,7 +49,7 @@ const app = await build({
 const SHOTS = process.env.WELCOME_TEAM_SHOTS
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
 
-async function fixture(t, { width, dark, joined, unfold = false }) {
+async function fixture(t, { width, dark, joined, alex = false }) {
   const guard = await browserGuard()
   if (guard.skip) { t.skip(guard.skip); return null }
   const browser = await guard.chromium.launch({
@@ -77,13 +77,13 @@ async function fixture(t, { width, dark, joined, unfold = false }) {
   await page.addScriptTag({ content: seeds.outputFiles[0].text })
   await page.addScriptTag({ content: 'window.require=name=>window.nativeSeeds[name];' })
   await page.addScriptTag({ content: app.outputFiles[0].text })
-  await page.evaluate(({ dark, joined, unfold }) => {
+  await page.evaluate(({ dark, joined, alex }) => {
     window.setPower('omni', joined ? 'linked' : 'asleep')
     window.setPower('genie', joined ? 'ready' : 'asleep')
-    // Opened for Unfold, its card leads, already powered (team.js teamOrder).
-    if (unfold) window.setPower('unfold', 'ready')
-    window.mount({ dark, preload: unfold ? 'unfold' : null })
-  }, { dark, joined, unfold })
+    // Opened for Alex, its card leads, already powered (team.js teamOrder).
+    if (alex) window.setPower('alex', 'ready')
+    window.mount({ dark, preload: alex ? 'alex' : null })
+  }, { dark, joined, alex })
   await page.locator('.oai-actions button').waitFor()
   await page.evaluate(() => new Promise(resolve => {
     requestAnimationFrame(() => requestAnimationFrame(resolve))
@@ -93,20 +93,20 @@ async function fixture(t, { width, dark, joined, unfold = false }) {
 
 for (const width of [320, 390, 1440]) {
   for (const dark of [false, true]) {
-    for (const [joined, unfold] of [[false, false], [true, false], [true, true]]) {
+    for (const [joined, alex] of [[false, false], [true, false], [true, true]]) {
       const mode = dark ? 'dark' : 'light'
-      const state = unfold ? 'with Unfold' : joined ? 'joined' : 'asleep'
+      const state = alex ? 'with Alex' : joined ? 'joined' : 'asleep'
       test(`the welcome team fits at ${width}px (${mode}, ${state})`, async (t) => {
-        const page = await fixture(t, { width, dark, joined, unfold })
+        const page = await fixture(t, { width, dark, joined, alex })
         if (!page) return
         assert.equal(await page.locator('.oai-card').count(), 1)
         assert.equal(await page.locator('.oai-select').count(), 1)
-        assert.equal(await page.locator('.oai-fighter').count(), unfold ? 3 : 2)
+        assert.equal(await page.locator('.oai-fighter').count(), alex ? 3 : 2)
         // Each card's machine (its box and power button) is drawn and measured below.
-        assert.equal(await page.locator('.oai-fighter .oai-box').count(), unfold ? 3 : 2)
-        if (unfold) {
+        assert.equal(await page.locator('.oai-fighter .oai-box').count(), alex ? 3 : 2)
+        if (alex) {
           const first = page.locator('.oai-fighter').first()
-          assert.match(await first.getAttribute('class'), /\boai-unfold\b/)
+          assert.match(await first.getAttribute('class'), /\boai-alex\b/)
           assert.equal(await first.locator('.oai-on-team').count(), 1)
         }
         for (const kind of ['omni', 'genie']) {

@@ -10,13 +10,14 @@ import { apply } from '../index.js'
 import { cleanMenu } from '../src/host/host-models.js'
 import { fakeContext } from './fake-ctx.js'
 
-function start() {
+function start(extraBots = {}) {
   const home = mkdtempSync(join(tmpdir(), 'omni-host-models-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1, mainBotIds: ['m1'], revision: 1,
     bots: {
       m1: { id: 'm1', name: 'Omni', role: 'Orchestrator', instructions: '', createdAt: 1 },
-      u1: { id: 'u1', name: 'Unfold', role: 'Unfold, inside DSH', instructions: '', createdAt: 2, kind: 'unfold', model: 'luna/gpt-5.6', appliedModel: 'luna/gpt-5.6' },
+      a1: { id: 'a1', name: 'Alex', role: 'Alex, inside DSH', instructions: '', createdAt: 2, kind: 'alex', model: 'luna/gpt-5.6', appliedModel: 'luna/gpt-5.6' },
+      ...extraBots,
     },
     rooms: {}, exchanges: [], exchangeTurns: {}, questions: {},
   }))
@@ -38,8 +39,8 @@ function start() {
 
 const MENU = {
   entries: [
-    { id: 'granite', label: 'Granite 4.1 3B', group: 'Unfold', privacy: { kind: 'local', device: 'Mac' }, answering: true },
-    { id: 'deepseek', label: 'DeepSeek V4.1 Flash', group: 'Unfold', current: true, privacy: { kind: 'direct', provider: 'DeepSeek', memories: true }, levels: [{ id: 'auto', name: 'Auto' }, { id: 'off', name: 'Off' }] },
+    { id: 'granite', label: 'Granite 4.1 3B', group: 'Alex', privacy: { kind: 'local', device: 'Mac' }, answering: true },
+    { id: 'deepseek', label: 'DeepSeek V4.1 Flash', group: 'Alex', current: true, privacy: { kind: 'direct', provider: 'DeepSeek', memories: true }, levels: [{ id: 'auto', name: 'Auto' }, { id: 'off', name: 'Off' }] },
   ],
   level: 'auto',
   status: { kind: 'after-reply' },
@@ -76,7 +77,7 @@ test('without a registration the state answer is the same bytes, and a registrat
   const offOther = rt.hooks.botModels('genie', fakeSource())
   assert.equal(stable((await call('state')).value), stable(before))
   offOther()
-  const off = rt.hooks.botModels('unfold', fakeSource())
+  const off = rt.hooks.botModels('alex', fakeSource())
   assert.ok('hostModels' in (await call('state')).value)
   off()
   assert.equal(stable((await call('state')).value), stable(before))
@@ -87,13 +88,13 @@ test('the state carries the plugin\'s menu for its Bots, and opening a menu read
   const { rt, call, stop } = start()
   t.after(stop)
   const source = fakeSource()
-  t.after(rt.hooks.botModels('unfold', source))
+  t.after(rt.hooks.botModels('alex', source))
   const state = (await call('state')).value
-  assert.deepEqual(Object.keys(state.hostModels), ['u1'])
-  assert.deepEqual(state.hostModels.u1, cleanMenu(MENU))
-  assert.equal(state.hostModels.u1.entries[1].current, true)
+  assert.deepEqual(Object.keys(state.hostModels), ['a1'])
+  assert.deepEqual(state.hostModels.a1, cleanMenu(MENU))
+  assert.equal(state.hostModels.a1.entries[1].current, true)
   // An unchanged answer carries it too: it is live, not part of the revision.
-  assert.deepEqual((await call('state', { since: state.revision, models: state.modelsKey })).value.hostModels.u1, cleanMenu(MENU))
+  assert.deepEqual((await call('state', { since: state.revision, models: state.modelsKey })).value.hostModels.a1, cleanMenu(MENU))
   await call('models')
   assert.equal(source.refreshed(), 1)
 })
@@ -102,27 +103,27 @@ test('the person\'s pick goes to the plugin; a Bot\'s is refused; no DSH model i
   const { rt, call, stop } = start()
   t.after(stop)
   const source = fakeSource()
-  t.after(rt.hooks.botModels('unfold', source))
-  assert.equal((await call('update-bot', { id: 'u1', model: 'granite' })).ok, true)
-  assert.equal((await call('update-bot', { id: 'u1', effort: 'off' })).ok, true)
-  assert.equal((await call('update-bot', { id: 'u1', model: 'openai/gpt', ack: true })).ok, true)
-  assert.deepEqual(source.picks, [['u1', { id: 'granite' }], ['u1', { effort: 'off' }], ['u1', { id: 'openai/gpt', ack: true }]])
+  t.after(rt.hooks.botModels('alex', source))
+  assert.equal((await call('update-bot', { id: 'a1', model: 'granite' })).ok, true)
+  assert.equal((await call('update-bot', { id: 'a1', effort: 'off' })).ok, true)
+  assert.equal((await call('update-bot', { id: 'a1', model: 'openai/gpt', ack: true })).ok, true)
+  assert.deepEqual(source.picks, [['a1', { id: 'granite' }], ['a1', { effort: 'off' }], ['a1', { id: 'openai/gpt', ack: true }]])
   // The saved DSH model is left as it was: the pick is the plugin's.
-  assert.equal(rt.botOf('u1').model, 'luna/gpt-5.6')
-  await assert.rejects(rt.updateBot('u1', { model: 'granite' }, 'm1'), /Only the user picks the model Unfold answers with/)
-  await assert.rejects(rt.updateBot('u1', { name: 'Other', effort: 'off' }, 'm1'), /Only the user/)
-  assert.equal(rt.botOf('u1').name, 'Unfold')
+  assert.equal(rt.botOf('a1').model, 'luna/gpt-5.6')
+  await assert.rejects(rt.updateBot('a1', { model: 'granite' }, 'm1'), /Only the user picks the model Alex answers with/)
+  await assert.rejects(rt.updateBot('a1', { name: 'Other', effort: 'off' }, 'm1'), /Only the user/)
+  assert.equal(rt.botOf('a1').name, 'Alex')
   assert.equal(source.picks.length, 3)
   // The fake context has no session controller: a selection would throw.
-  assert.equal(await rt.desiredModel(rt.botOf('u1')), undefined)
-  assert.equal(await rt.applyModel(rt.botOf('u1'), { force: true }), undefined)
+  assert.equal(await rt.desiredModel(rt.botOf('a1')), undefined)
+  assert.equal(await rt.applyModel(rt.botOf('a1'), { force: true }), undefined)
 })
 
 test('a plugin\'s failed pick reaches the person as the refusal', async (t) => {
   const { rt, call, stop } = start()
   t.after(stop)
-  t.after(rt.hooks.botModels('unfold', { snapshot: () => MENU, pick: async () => { throw new Error('That model is not offered right now') } }))
-  const answer = await call('update-bot', { id: 'u1', model: 'granite' })
+  t.after(rt.hooks.botModels('alex', { snapshot: () => MENU, pick: async () => { throw new Error('That model is not offered right now') } }))
+  const answer = await call('update-bot', { id: 'a1', model: 'granite' })
   assert.equal(answer.ok, false)
   assert.match(answer.error.message, /not offered/)
 })
@@ -130,12 +131,12 @@ test('a plugin\'s failed pick reaches the person as the refusal', async (t) => {
 test('a kind is served by one plugin, and a source needs snapshot and pick', async (t) => {
   const { rt, stop } = start()
   t.after(stop)
-  const off = rt.hooks.botModels('unfold', fakeSource())
-  assert.throws(() => rt.hooks.botModels('unfold', fakeSource()), /already served/)
+  const off = rt.hooks.botModels('alex', fakeSource())
+  assert.throws(() => rt.hooks.botModels('alex', fakeSource()), /already served/)
   assert.throws(() => rt.hooks.botModels('other', { snapshot: () => MENU }), /snapshot\(\) and pick\(\)/)
   assert.throws(() => rt.hooks.botModels('', fakeSource()), /Bot kind/)
   off()
-  rt.hooks.botModels('unfold', fakeSource())()
+  rt.hooks.botModels('alex', fakeSource())()
 })
 
 test('the menu the browser gets keeps the documented fields only', () => {
@@ -144,7 +145,7 @@ test('the menu the browser gets keeps the documented fields only', () => {
     entries: [
       { id: ' a ', label: 'A', secret: 'x', current: 'yes', levels: [{ id: 'low' }, { name: 'no id' }], privacy: { kind: 'elsewhere' } },
       { label: 'no id' },
-      { id: 'b', privacy: { kind: 'relay', provider: 'ChatGPT', via: 'Unfold Automagik', memories: 'no', token: 't' }, confirm: true, answering: true },
+      { id: 'b', privacy: { kind: 'relay', provider: 'ChatGPT', via: 'Alex Automagik', memories: 'no', token: 't' }, confirm: true, answering: true },
     ],
     level: 7,
     status: { kind: 'later', answering: 'Granite' },
@@ -153,7 +154,7 @@ test('the menu the browser gets keeps the documented fields only', () => {
   }), {
     entries: [
       { id: 'a', label: 'A', levels: [{ id: 'low', name: 'low' }] },
-      { id: 'b', label: 'b', privacy: { kind: 'relay', provider: 'ChatGPT', via: 'Unfold Automagik' }, confirm: true, answering: true },
+      { id: 'b', label: 'b', privacy: { kind: 'relay', provider: 'ChatGPT', via: 'Alex Automagik' }, confirm: true, answering: true },
     ],
   })
 })
@@ -161,13 +162,49 @@ test('the menu the browser gets keeps the documented fields only', () => {
 test('list_bots names what a host-owned Bot answers with, never its saved DSH model', async (t) => {
   const { rt, stop } = start()
   t.after(stop)
-  t.after(rt.hooks.botModels('unfold', fakeSource()))
+  t.after(rt.hooks.botModels('alex', fakeSource()))
   await rt.load()
   const listBots = rt.ctx.registeredTools.get('list_bots')
   const text = await listBots.execute({}, { agent: { id: 'm1' } })
-  const line = text.split('\n').find(row => row.startsWith('- Unfold'))
+  const line = text.split('\n').find(row => row.startsWith('- Alex'))
   assert.match(line, /answers with Granite 4\.1 3B/)
   assert.doesNotMatch(text, /luna|gpt-5\.6/)
-  assert.equal(rt.hostAnsweringOf(rt.botOf('u1')), 'Granite 4.1 3B')
+  assert.equal(rt.hostAnsweringOf(rt.botOf('a1')), 'Granite 4.1 3B')
   assert.equal(rt.hostAnsweringOf(rt.botOf('m1')), undefined)
+})
+
+const ALEX_ROLE_MENU = {
+  entries: [
+    { id: 'alex-local', label: 'Alex Local 8B', group: 'Alex', privacy: { kind: 'local', device: 'Sandbox' }, current: true, answering: true },
+  ],
+}
+
+test('an ordinary Bot with attached RFC 0050 role alex is served by rt.hooks.botModels(\'alex\', ...)', async (t) => {
+  const { rt, call, stop } = start({
+    b1: { id: 'b1', name: 'Helper', role: 'Assistant', instructions: '', createdAt: 3, model: 'luna/gpt-5.6' },
+  })
+  t.after(stop)
+  const offRole = rt.hooks.role({ id: 'alex', name: 'Alex', version: '1.0.0' })
+  t.after(offRole)
+  const alexSource = fakeSource(ALEX_ROLE_MENU)
+  t.after(rt.hooks.botModels('alex', alexSource))
+
+  await rt.load()
+  assert.equal(rt.hostOwned(rt.botOf('b1')), false)
+  await rt.attachRole('b1', 'alex')
+  assert.equal(rt.hasRole('b1', 'alex'), true)
+  assert.equal(rt.hostOwned(rt.botOf('b1')), true)
+
+  const state = (await call('state')).value
+  assert.deepEqual(state.hostModels.b1, cleanMenu(ALEX_ROLE_MENU))
+  assert.equal(rt.hostAnsweringOf(rt.botOf('b1')), 'Alex Local 8B')
+  assert.equal((await call('update-bot', { id: 'b1', model: 'alex-local' })).ok, true)
+  assert.deepEqual(alexSource.picks, [['b1', { id: 'alex-local' }]])
+  assert.equal(await rt.desiredModel(rt.botOf('b1')), undefined)
+  assert.equal(await rt.applyModel(rt.botOf('b1'), { force: true }), undefined)
+
+  await rt.detachRole('b1', 'alex')
+  assert.equal(rt.hasRole('b1', 'alex'), false)
+  assert.equal(rt.hostOwned(rt.botOf('b1')), false)
+  assert.equal((await call('state')).value.hostModels.b1, undefined)
 })

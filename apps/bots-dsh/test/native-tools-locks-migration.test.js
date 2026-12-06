@@ -108,7 +108,7 @@ test('(a2) managed Bots are not written by the upgrade and stay locked after it'
   const cases = [
     ['omni kind', on('x', { kind: 'omni' }), false],
     ['genie kind', on('x', { kind: 'genie' }), false],
-    ['unfold kind', on('x', { kind: 'unfold' }), false],
+    ['alex kind', on('x', { kind: 'alex' }), false],
   ]
   for (const [label, bot, linked] of cases) {
     const h = host(t, { bots: [bot, on('free')] })

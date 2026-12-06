@@ -1,4 +1,4 @@
-// A Bot of a crew kind (omni, genie, unfold) is run by its own plugin, so it is live only
+// A Bot of a crew kind (omni, genie, alex) is run by its own plugin, so it is live only
 // while that plugin is installed in this DSH. Without it the saved Bot is not an idle Bot:
 // the team says it is not installed, why, and a Main Bot cannot send it work.
 import assert from 'node:assert/strict'
@@ -32,10 +32,11 @@ const TEAM = {
 
 const GENIE = '@automagik/genie-dsh'
 const OMNI = '@automagik/omni-channels-dsh'
+const ALEX = '@automagik/alex-harness-dsh'
 
-function start({ bundles = [], home: givenHome } = {}) {
+function start({ bundles = [], home: givenHome, team = TEAM } = {}) {
   const home = givenHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-not-installed-'))
-  if (givenHome === undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  if (givenHome === undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   const pluginManager = { listBundles: async () => bundles }
   const ctx = fakeContext({ services: { pluginManager } })
   Object.assign(ctx, {
@@ -213,4 +214,37 @@ test('without a plugin manager the team answers as it always did', async (t) => 
 
 test('every crew kind names the plugin that runs it', () => {
   assert.deepEqual(Object.keys(KIND_PLUGINS).sort(), [...BOT_KINDS].sort())
+  assert.deepEqual([...BOT_KINDS].sort(), ['alex', 'genie', 'omni'])
+  assert.equal(KIND_PLUGINS.alex, ALEX)
+})
+
+const ALEX_TEAM = {
+  ...TEAM,
+  bots: {
+    ...TEAM.bots,
+    alex: { id: 'alex', name: 'Alex', kind: 'alex', instructions: 'Runs in sandbox.', createdAt: 5 },
+  },
+}
+
+test('alex Bot reflects @automagik/alex-harness-dsh installation, missing, disabled, and load error states', async (t) => {
+  const missing = start({ team: ALEX_TEAM, bundles: [] })
+  t.after(missing.stop)
+  assert.equal(nowLine(await missing.listBots(), 'Alex'), `not installed (the ${ALEX} plugin is missing from this DSH)`)
+  const missingView = (await missing.call('state', {})).value
+  assert.equal(missingView.bots.find(row => row.id === 'alex').installed, false)
+  assert.equal(missingView.bots.find(row => row.id === 'alex').reason, `the ${ALEX} plugin is missing from this DSH`)
+
+  const healthy = start({ team: ALEX_TEAM, bundles: [{ name: ALEX, availability: 'profile', enabled: true }] })
+  t.after(healthy.stop)
+  assert.equal(nowLine(await healthy.listBots(), 'Alex'), 'idle')
+  assert.equal((await healthy.spaceBots()).find(row => row.id === 'alex').status, 'idle')
+  assert.equal((await healthy.call('state', {})).value.bots.find(row => row.id === 'alex').installed, true)
+
+  const disabled = start({ team: ALEX_TEAM, bundles: [{ name: ALEX, availability: 'profile', enabled: false }] })
+  t.after(disabled.stop)
+  assert.equal(nowLine(await disabled.listBots(), 'Alex'), `not installed (the ${ALEX} plugin is switched off in this DSH)`)
+
+  const errored = start({ team: ALEX_TEAM, bundles: [{ name: ALEX, availability: 'profile', enabled: true, error: { code: 'incompatible-version' } }] })
+  t.after(errored.stop)
+  assert.equal(nowLine(await errored.listBots(), 'Alex'), `not installed (the ${ALEX} plugin did not load in this DSH (incompatible-version))`)
 })

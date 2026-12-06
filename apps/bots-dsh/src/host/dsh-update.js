@@ -11,7 +11,7 @@ import { refusal } from './refusal.js'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { inDesktopApp, inUnfoldInstance } from './constants.js'
+import { inDesktopApp, inAlexInstance } from './constants.js'
 import {
   CHECK_TTL_MS, cleanVersion, encodeName, fetchJson, installSpecOf,
   newer, registryPlan, repoSlug, sourceOf,
@@ -48,8 +48,8 @@ export async function currentDsh(ctx) {
 
 export function install(rt) {
   const { ctx, config } = rt
-  // Unfold's own instance pins its DSH and updates it with Unfold.
-  const enabled = config.updateCheck !== false && !inUnfoldInstance()
+  // Alex's own instance pins its DSH and updates it with Alex.
+  const enabled = config.updateCheck !== false && !inAlexInstance()
 
   const status = {
     current: null, verified: null, kind: 'npm', blockedBy: null,
