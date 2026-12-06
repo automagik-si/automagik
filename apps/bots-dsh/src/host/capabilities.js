@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { noBotRunner } from './bot-runner.js'
 import { refusal } from './refusal.js'
 import { encodeUrlComponent } from './secrets.js'
+import { matchSecretRefs } from './secret-refs.js'
 import { own } from './store.js'
 
 const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
@@ -118,9 +119,10 @@ export function install(rt) {
     if (!allowedToEdit(item, botId)) throw refusal(`Only ${item.createdBy ? 'its creator or the chief of staff' : 'the chief of staff'} can ${verb} ${item.name}.`)
     if (!rt.isChief(botId) && usedByOthers(item.name, botId)) throw refusal(`Another Bot uses ${item.name}, so only the chief of staff can ${verb} it.`)
   }
-  const checkBotSecrets = (item, { ui, chatGrants }) => {
+  const checkBotSecrets = (item, { ui, chatGrants, _placeholderNames }) => {
     if (ui || item.kind !== 'mcp') return
-    const others = [...referencedSecrets(item)].filter(name => !chatGrants?.has(name) || !rt.capabilitySecretAvailable(name))
+    const others = [...referencedSecrets(item)].filter(name => !chatGrants?.has(name)
+      || (!_placeholderNames?.has(name) && !rt.capabilitySecretAvailable(name)))
     if (others.length > 0) throw refusal(`Not saved: ${item.name} uses ${others.join(', ')}, which ${others.length === 1 ? 'is' : 'are'} not saved for you. Ask the person in the chat, saying what the key is for, to send its exact name.`)
   }
   const itemInput = (body, { botId, ui }) => {
@@ -177,31 +179,156 @@ export function install(rt) {
     }
     return item
   }
+  const placeholderBodySecretRefs = (body, placeholderNames, foundRefs) => {
+    if (!body || typeof body !== 'object') return body
+    const map = new Map()
+    const replaceInText = text => {
+      if (typeof text !== 'string') return text
+      const hits = matchSecretRefs(text)
+      if (hits.length === 0) return text
+      let out = text
+      for (const { match } of hits) {
+        foundRefs.add(match)
+        let placeholder = map.get(match)
+        if (placeholder === undefined) {
+          const name = `CAP_REF_PLACEHOLDER_${map.size + 1}`
+          placeholderNames.add(name)
+          placeholder = `$DSH_SECRET_${name}`
+          map.set(match, placeholder)
+        }
+        out = out.split(match).join(placeholder)
+      }
+      return out
+    }
+    const next = { ...body }
+    if (Array.isArray(next.args)) next.args = next.args.map(v => typeof v === 'string' ? replaceInText(v) : v)
+    if (typeof next.url === 'string') next.url = replaceInText(next.url)
+    for (const mapKey of ['env', 'headers']) {
+      if (next[mapKey] && typeof next[mapKey] === 'object' && !Array.isArray(next[mapKey])) {
+        const mapped = {}
+        for (const [k, v] of Object.entries(next[mapKey])) {
+          mapped[k] = typeof v === 'string' ? replaceInText(v) : v
+        }
+        next[mapKey] = mapped
+      }
+    }
+    return next
+  }
+  const resolveBodySecretRefs = async (body, owner, refSecretNames, admittedRecords) => {
+    if (!body || typeof body !== 'object') return body
+    const resolvedCache = new Map()
+    const replaceInText = async text => {
+      if (typeof text !== 'string') return text
+      const hits = matchSecretRefs(text)
+      if (hits.length === 0) return text
+      let out = text
+      for (const { match } of hits) {
+        let placeholder = resolvedCache.get(match)
+        if (placeholder === undefined) {
+          if (typeof rt.admitCapabilitySecretRef !== 'function') {
+            throw refusal('Secret references are unavailable on this host.')
+          }
+          const admitted = await rt.admitCapabilitySecretRef(match, {
+            botId: owner.botId,
+            ui: owner.ui,
+            capName: body.name,
+            sessionId: owner.sessionId,
+          })
+          admittedRecords.push(admitted)
+          placeholder = `$DSH_SECRET_${admitted.name}`
+          resolvedCache.set(match, placeholder)
+          refSecretNames.add(admitted.name)
+        }
+        out = out.split(match).join(placeholder)
+      }
+      return out
+    }
+    const next = { ...body }
+    if (Array.isArray(next.args)) {
+      const resolvedArgs = []
+      for (const v of next.args) {
+        resolvedArgs.push(typeof v === 'string' ? await replaceInText(v) : v)
+      }
+      next.args = resolvedArgs
+    }
+    if (typeof next.url === 'string') next.url = await replaceInText(next.url)
+    for (const mapKey of ['env', 'headers']) {
+      if (next[mapKey] && typeof next[mapKey] === 'object' && !Array.isArray(next[mapKey])) {
+        const mapped = {}
+        for (const [k, v] of Object.entries(next[mapKey])) {
+          mapped[k] = typeof v === 'string' ? await replaceInText(v) : v
+        }
+        next[mapKey] = mapped
+      }
+    }
+    return next
+  }
   const capabilitySave = async (body, options = {}) => {
     await loadInputs()
-    const chatGrants = options.ui ? undefined : await rt.humanSecretAdmission.grantsFor(options.sessionId)
+    const rawGrants = options.ui ? undefined : await rt.humanSecretAdmission.grantsFor(options.sessionId)
+    const refSecretNames = new Set()
+    const chatGrants = rawGrants === undefined && options.ui ? undefined : {
+      has: name => refSecretNames.has(name) || rawGrants?.has?.(name) === true,
+    }
     writeCheck()
+    if (!options.ui && options.botId && !rt.botOf(options.botId)) throw refusal('This Bot no longer exists.')
     const owner = { ...options, chatGrants }
-    const item = itemInput(body ?? {}, owner)
-    const previousBeforeProbe = own(ensureLibrary(), item.name)
-    checkBotSecrets(item, owner)
-    if (item.kind === 'mcp' && item.transport === 'streamable-http') {
-      item.verification = options.ui && body?.unverified === true
-        ? { checkedAt: new Date().toISOString(), status: 'unverified' }
-        : await probeHttpCapability(item, owner)
+    // Validate capability shape, edit permissions, other referenced secrets, and
+    // ref availability with non-consuming placeholders before burning any ref.
+    const placeholderNames = new Set()
+    const foundRefs = new Set()
+    const placeholderBody = placeholderBodySecretRefs(body ?? {}, placeholderNames, foundRefs)
+    const placeholderOwner = {
+      ...owner,
+      chatGrants: chatGrants === undefined ? undefined : {
+        has: name => placeholderNames.has(name) || chatGrants.has(name),
+      },
     }
-    writeCheck()
-    const livePrevious = own(ensureLibrary(), item.name)
-    if (livePrevious !== previousBeforeProbe) throw refusal('The capability changed while being checked. Try again.')
-    if (!options.ui) {
-      if (options.botId && !rt.botOf(options.botId)) throw refusal('This Bot no longer exists.')
-      if (livePrevious) editCheck(livePrevious, options.botId, 'change')
+    const placeholderItem = itemInput(placeholderBody, placeholderOwner)
+    const previousBeforeProbe = own(ensureLibrary(), placeholderItem.name)
+    if (!options.ui && previousBeforeProbe) editCheck(previousBeforeProbe, options.botId, 'change')
+    checkBotSecrets(placeholderItem, {
+      ...placeholderOwner,
+      ...(placeholderNames.size > 0 ? { _placeholderNames: placeholderNames } : {}),
+    })
+    for (const ref of foundRefs) {
+      if (typeof rt.admitCapabilitySecretRef !== 'function') {
+        throw refusal('Secret references are unavailable on this host.')
+      }
+      if (typeof rt.peekSecretRef === 'function' && !rt.peekSecretRef(ref, { botId: options.ui ? undefined : options.botId })) {
+        throw refusal('That secret reference is missing, expired, or already used.')
+      }
+    }
+    const admittedRecords = []
+    try {
+      const resolvedBody = await resolveBodySecretRefs(body ?? {}, owner, refSecretNames, admittedRecords)
+      const item = itemInput(resolvedBody, owner)
+      if (own(ensureLibrary(), item.name) !== previousBeforeProbe) {
+        throw refusal('The capability changed while being checked. Try again.')
+      }
       checkBotSecrets(item, owner)
+      if (item.kind === 'mcp' && item.transport === 'streamable-http') {
+        item.verification = options.ui && body?.unverified === true
+          ? { checkedAt: new Date().toISOString(), status: 'unverified' }
+          : await probeHttpCapability(item, owner)
+      }
+      writeCheck()
+      const livePrevious = own(ensureLibrary(), item.name)
+      if (livePrevious !== previousBeforeProbe) throw refusal('The capability changed while being checked. Try again.')
+      if (!options.ui) {
+        if (options.botId && !rt.botOf(options.botId)) throw refusal('This Bot no longer exists.')
+        if (livePrevious) editCheck(livePrevious, options.botId, 'change')
+        checkBotSecrets(item, owner)
+      }
+      options.admit?.(item)
+      ensureLibrary()[item.name] = item
+      rt.forgetCapabilitySecrets?.(item.name, { keep: item.kind === 'mcp' ? referencedSecrets(item) : undefined })
+      await rt.save()
+      return item
+    } catch (error) {
+      await rt.rollbackAdmittedSecrets?.(admittedRecords)
+      throw error
     }
-    options.admit?.(item)
-    ensureLibrary()[item.name] = item
-    await rt.save()
-    return item
   }
   const capabilityDelete = async (name, { botId, ui } = {}) => {
     await rt.load()
@@ -211,6 +338,7 @@ export function install(rt) {
     if (!item) throw refusal(`No capability named ${name}.`)
     if (!ui) editCheck(item, botId, 'delete')
     delete items[item.name]
+    rt.forgetCapabilitySecrets?.(item.name)
     for (const pack of Object.values(items)) if (pack.kind === 'pack') pack.items = (pack.items ?? []).filter(child => child !== item.name)
     for (const bot of Object.values(state.bots)) bot.capabilities = (bot.capabilities ?? []).filter(attached => attached !== item.name)
     await rt.save()
@@ -229,6 +357,7 @@ export function install(rt) {
       if (item.botRequested !== true) continue
       if (item.createdBy !== bot.id || usedByOthers(name, bot.id) || packed(name)) continue
       delete items[item.name]
+      rt.forgetCapabilitySecrets?.(item.name)
     }
   }
   const changeAttachment = async (endpoint, { name, bot: targetRef }, callerId) => {
@@ -347,13 +476,23 @@ export function install(rt) {
   }
   // The person's saved capability is explicit authority for references in that mount alone.
   const mayResolve = (name, owner) => {
-    if (owner.botId !== undefined) return (owner.fromSettings || owner.chatGrants?.has(name)) && rt.capabilitySecretAvailable(name)
+    if (owner.botId !== undefined) {
+      return (owner.fromSettings || owner.chatGrants?.has(name))
+        && (!rt.hasRefSecret?.(name) || rt.isRefSecret?.(name, owner.botId) === true)
+        && rt.capabilitySecretAvailable(name)
+    }
     return owner.grant !== undefined && grants.get(owner.sessionId)?.get(owner.name) === owner.grant
       && owner.grant.secrets.has(name) && owner.grant.matchesCopy(name)
+      && (!rt.hasRefSecret?.(name) || rt.hasPublicRefSecret?.(name) === true)
       && rt.capabilitySecretAvailable(name) && !botOwned(owner.sessionId)
   }
   function secretFor(name, owner) {
-    const value = mayResolve(name, owner) ? rt.secretValue(name) : undefined
+    if (!mayResolve(name, owner)) {
+      throw refusal(rt.secretHeldReason?.(name) ?? `Secret ${name} is missing or unavailable for this ${owner.botId !== undefined ? 'Bot' : 'Session'}.`)
+    }
+    const value = rt.hasRefSecret?.(name)
+      ? rt.refSecretValue?.(name, { botId: owner.botId, ui: owner.botId === undefined })
+      : rt.secretValue(name)
     if (value === undefined) throw refusal(rt.secretHeldReason?.(name) ?? `Secret ${name} is missing or unavailable for this ${owner.botId !== undefined ? 'Bot' : 'Session'}.`)
     return value
   }
@@ -379,8 +518,13 @@ export function install(rt) {
     return new Set(texts.flatMap(text => [...String(text ?? '').matchAll(SECRET_REFERENCE)].map(match => match[1])))
   }
   const probeSecret = (name, { ui, botId, chatGrants }) => {
-    const usable = (ui || chatGrants?.has(name)) && rt.capabilitySecretAvailable(name)
-    const value = usable ? rt.secretValue(name) : undefined
+    const usable = (ui || chatGrants?.has(name))
+      && (!rt.hasRefSecret?.(name) || (ui ? rt.hasPublicRefSecret?.(name) === true : rt.isRefSecret?.(name, botId) === true))
+      && rt.capabilitySecretAvailable(name)
+    const value = !usable ? undefined
+      : rt.hasRefSecret?.(name)
+        ? rt.refSecretValue?.(name, { botId, ui })
+        : rt.secretValue(name)
     if (value === undefined) throw refusal(rt.secretHeldReason?.(name) ?? `Secret ${name} is missing or unavailable${botId === undefined ? '' : ' for this Bot'}.`)
     return value
   }
@@ -491,12 +635,16 @@ export function install(rt) {
     let config
     let attachment
     try {
+      const refs = item.kind === 'mcp' ? referencedSecrets(item) : new Set()
       if (owner.grant !== undefined) checkSecretGrant(item, owner.grant.secrets)
-      if (owner.botId !== undefined && !owner.fromSettings && item.kind === 'mcp' && referencedSecrets(item).size > 0) {
+      if (owner.botId !== undefined && !owner.fromSettings && refs.size > 0) {
         owner.chatGrants = await rt.humanSecretAdmission.grantsFor(sessionId)
       }
       config = configFor(item, owner)
-      if (item.kind === 'mcp' && referencedSecrets(item).size > 0) attachment = rt.requireVault()
+      const needsVault = [...refs].some(secretName => owner.botId !== undefined
+        ? rt.isRefSecret?.(secretName, owner.botId) !== true
+        : rt.hasPublicRefSecret?.(secretName) !== true)
+      if (needsVault) attachment = rt.requireVault()
     } catch (error) {
       await drop()
       setStatus(owner, name, sessionId, { state: 'error', error: rt.redactSecrets(error.message).slice(0, 300) })

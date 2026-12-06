@@ -76,8 +76,11 @@ export function installHumanSecretAdmission(rt, copyIdentities) {
       const bot = seatBot === undefined ? undefined : rt.botOf(seatBot)
       if (seatBot !== undefined && (bot === undefined || !room.members.includes(seatBot) ||
         (room.sessions?.[seatBot] !== id && !room.segments?.[seatBot]?.some(part => part.sessionId === id)))) return
-      return { id: ['room', room.id, room.createdAt], sessions: [...(room.parts ?? []).map(part => part.sessionId), rt.sessionOfRoom(room)],
-        seat: bot === undefined ? undefined : [bot.id, bot.createdAt], room, writable: rt.roomOwners.get(id) === room.id }
+      const seatSessions = seatBot === undefined ? []
+        : [...(room.segments?.[seatBot] ?? []).map(part => part.sessionId), room.sessions?.[seatBot]].filter(Boolean)
+      return { id: ['room', room.id, room.createdAt], sessions: [...(room.parts ?? []).map(part => part.sessionId), rt.sessionOfRoom(room), ...seatSessions],
+        seat: bot === undefined ? undefined : [bot.id, bot.createdAt], room, writable: rt.roomOwners.get(id) === room.id,
+        seatWritable: seatBot !== undefined && room.sessions?.[seatBot] === id }
     }
     const bot = rt.botOf(rt.chatOwners.get(id) ?? past?.botId)
     if (!bot || !Number.isFinite(bot.createdAt)) return
@@ -304,8 +307,14 @@ export function installHumanSecretAdmission(rt, copyIdentities) {
 
   async function recordFill(id, name, generation) {
     const root = await rootOf(id)
-    const session = liveSession(id)
-    if (!root?.writable || session?.id !== id || !rt.sameTeam(generation) || copyIdentities([name]).has(name)) return false
+    let session = liveSession(id)
+    if (session === undefined) {
+      const resolved = await ctx.get?.('sessionController')?.resolveAgent?.(id).catch(() => undefined)
+      if (resolved?.agent?.session?.id === id && typeof resolved.agent.session.ownEvents === 'function') {
+        session = resolved.agent.session
+      }
+    }
+    if ((!root?.writable && !root?.seatWritable) || session?.id !== id || !rt.sameTeam(generation) || copyIdentities([name]).has(name)) return false
     const receipt = append(session, { kind: 'fill', root: root.id, session: sessionIdentity(session.header), name })
     if (receipt === undefined) return false
     try {

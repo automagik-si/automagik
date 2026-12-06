@@ -4507,7 +4507,13 @@ var ZH2 = {
   "The reviewer’s answering turn lost the result pictures. Ask for a fresh RESULT review with the pictures.": "审阅者在回复时丢失了结果图片。请附上图片重新请求结果审阅。",
   "The result pictures were not all carried. Ask for a fresh RESULT review with the pictures.": "结果图片未全部发送。请附上图片重新请求结果审阅。",
   "The reviewer did not give a strict verdict.": "审阅者未按要求给出明确结论。",
-  "the Solver reached an attempt limit and is waiting for your answer": "Solver 已达到尝试上限，正在等待你的答复"
+  "the Solver reached an attempt limit and is waiting for your answer": "Solver 已达到尝试上限，正在等待你的答复",
+  "{name} wants to use a saved key": "{name} 想使用已保存的密钥",
+  "Asked privately from {room}. Only you can see or approve this.": "来自 {room} 的私密请求。只有你能看到或批准。",
+  "{bot} can use {name} without seeing the value.": "{bot} 可以使用 {name}，且看不到密钥的值。",
+  "Allowed {name}": "已允许 {name}",
+  "Saved to a private 0600 temporary file (24-hour TTL) that {bot} can read or pass by path.": "将保存到仅限本人权限（0600）的临时文件（有效期 24 小时），{bot} 可以直接读取或按路径传递。",
+  "{bot} never sees the value. {bot} receives a one-time secret-ref handle (24-hour TTL) for saving a capability. Pending refs and Vault-off admitted ref secrets are stored encrypted on disk with 0600 permissions for up to 24 hours.": "{bot} 看不到密钥的值。{bot} 会收到一个一次性 secret-ref 句柄（有效期 24 小时）用于保存能力。待处理的引用以及 Vault 关闭时已准入的引用密钥会以 0600 权限加密保存在磁盘上，最长 24 小时。"
 };
 var HOST_ERRORS = [
   [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "连不上邮件服务器 $1，请检查服务器地址。"],
@@ -9193,6 +9199,7 @@ function teamActions({
     closeGoal: () => ui2.set((state2) => state2.goalOpen ? { ...state2, goalOpen: null } : state2),
     // Values go out in these requests and never come back in a response.
     secretSet: (payload) => after(call2("secret-set", payload)),
+    secretAllow: (payload) => after(call2("secret-allow", payload)),
     vaultStatus: (signal, provider) => call2("vault-status", provider === void 0 ? void 0 : { provider }, signal),
     vaultLogin: (payload) => after(call2("vault-login", payload)),
     vaultSignout: (payload) => after(call2("vault-signout", payload)),
@@ -9764,7 +9771,10 @@ var storeProof = (roster) => {
 };
 var reviewedKey = (roster, ...target) => JSON.stringify([storeProof(roster), ...target]);
 var requestKey = (roster, sessionId, request) => reviewedKey(roster, sessionId, request.id, request.name, request.status, request.purpose, request.askedAt);
+var isGroupPrivate = (request) => request?.groupPrivate === true || request?.roomId !== void 0;
 var fillRequest = (request) => request?.kind === "fill" && request.source !== "vault";
+var allowRequest = (request) => request?.kind === "allow" && request.source !== "vault" && isGroupPrivate(request);
+var dockableRequest = (request) => fillRequest(request) || allowRequest(request);
 var KeyIcon = () => (0, import_react11.createElement)(
   "svg",
   { width: 15, height: 15, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
@@ -9786,8 +9796,30 @@ var WarnIcon = () => (0, import_react11.createElement)(
 var MASK_BY_CSS = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("-webkit-text-security", "disc");
 var insecure = () => typeof location !== "undefined" && !/^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(location.hostname);
 var when = (time) => Number.isFinite(time) ? new Date(time).toLocaleString(dateLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
-function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = false, disabled = false, passwordType = false }) {
+function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = false, disabled = false, passwordType = false, multiline = false }) {
   const maskByCss = MASK_BY_CSS && !passwordType;
+  if (multiline) {
+    return (0, import_react11.createElement)("textarea", {
+      className: "bt-secret-input bt-secret-textarea",
+      disabled,
+      rows: 4,
+      "data-masked": maskByCss ? "" : void 0,
+      value,
+      ref: inputRef,
+      autoFocus,
+      autoComplete: "off",
+      autoCorrect: "off",
+      autoCapitalize: "off",
+      spellCheck: false,
+      "data-1p-ignore": "",
+      "data-lpignore": "true",
+      "data-bwignore": "",
+      "data-form-type": "other",
+      "aria-label": label,
+      placeholder: label ?? t("Paste or type the key"),
+      onChange: onChange === void 0 ? void 0 : (event) => onChange(event.target.value)
+    });
+  }
   return (0, import_react11.createElement)("input", {
     className: "bt-secret-input",
     type: maskByCss ? "text" : "password",
@@ -9872,12 +9904,45 @@ function SecretCard({ sessionId, bot, request, roster, actions, inline = false }
     });
   };
   const cancel = () => run3(() => actions.secretCancel(request.id));
+  const warn = insecure() ? (0, import_react11.createElement)("div", { className: "bt-secret-warn", role: "note" }, (0, import_react11.createElement)(WarnIcon), t("This page is not on HTTPS: the key crosses the network unencrypted.")) : null;
+  if (!dockableRequest(request)) return (0, import_react11.createElement)(CellEmpty);
+  const groupPrivate = isGroupPrivate(request);
+  const roomName = request.roomId ? roster.roomsById?.[request.roomId]?.name ?? t("a group chat") : void 0;
+  const groupNote = groupPrivate ? (0, import_react11.createElement)("div", { className: "bt-secret-note" }, t("Asked privately from {room}. Only you can see or approve this.", { room: roomName })) : null;
+  if (allowRequest(request)) {
+    const allow = () => {
+      if (!busy) void run3(() => actions.secretAllow({ requestId: request.id, store: storeProof(roster) }));
+    };
+    return (0, import_react11.createElement)(
+      "div",
+      { className: "bt-q bt-secret", role: "group", "aria-describedby": noteId, "data-kind": request.kind, onFocusCapture: hold, onPointerDownCapture: hold },
+      (0, import_react11.createElement)(SecretHead, {
+        bot,
+        title: t("{name} wants to use a saved key", { name: bot.name }),
+        detail: request.purpose,
+        name: request.name,
+        onClose: busy ? void 0 : cancel
+      }),
+      groupNote,
+      (0, import_react11.createElement)(
+        "div",
+        { className: "bt-secret-note", id: noteId },
+        t("{bot} can use {name} without seeing the value.", { bot: bot.name, name: request.name })
+      ),
+      error ? (0, import_react11.createElement)("div", { className: "bt-secret-error", role: "alert" }, error) : null,
+      (0, import_react11.createElement)(
+        "div",
+        { className: "bt-q-foot" },
+        (0, import_react11.createElement)("button", { type: "button", className: "bt-q-btn", disabled: busy, onClick: cancel }, t("Cancel")),
+        (0, import_react11.createElement)("button", { type: "button", className: "bt-q-submit", disabled: busy, onClick: allow }, busy ? t("Allowing…") : t("Allow"))
+      )
+    );
+  }
   const long = value.trim().length >= MIN_VALUE;
   const save = () => {
     if (long && !busy) void run3(() => actions.secretSet({ requestId: request.id, value, store: storeProof(roster) }));
   };
-  const warn = insecure() ? (0, import_react11.createElement)("div", { className: "bt-secret-warn", role: "note" }, (0, import_react11.createElement)(WarnIcon), t("This page is not on HTTPS: the key crosses the network unencrypted.")) : null;
-  if (!fillRequest(request)) return (0, import_react11.createElement)(CellEmpty);
+  const deliveryNote = request.delivery === "file" ? t("Saved to a private 0600 temporary file (24-hour TTL) that {bot} can read or pass by path.", { bot: bot.name }) : request.delivery === "ref" ? t("{bot} never sees the value. {bot} receives a one-time secret-ref handle (24-hour TTL) for saving a capability. Pending refs and Vault-off admitted ref secrets are stored encrypted on disk with 0600 permissions for up to 24 hours.", { bot: bot.name }) : [t("{bot} never sees the value. It reaches {bot}'s shell as ", { bot: bot.name }), (0, import_react11.createElement)("code", null, `$DSH_SECRET_${request.name}`), "."];
   return (0, import_react11.createElement)(
     "div",
     { className: "bt-q bt-secret", role: "group", "aria-describedby": noteId, "data-kind": request.kind, onFocusCapture: hold, onPointerDownCapture: hold },
@@ -9888,11 +9953,12 @@ function SecretCard({ sessionId, bot, request, roster, actions, inline = false }
       name: request.name,
       onClose: busy ? void 0 : cancel
     }),
+    groupNote,
     Array.isArray(request.github) && request.github.length > 0 ? (0, import_react11.createElement)(GitHubSteps, { bot, work: request.github }) : null,
     (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-body" },
-      (0, import_react11.createElement)("label", { className: "bt-q-field bt-secret-field" }, (0, import_react11.createElement)(MaskedInput, { value, onChange: (next) => {
+      (0, import_react11.createElement)("label", { className: "bt-q-field bt-secret-field" }, (0, import_react11.createElement)(MaskedInput, { value, multiline: request.delivery === "file", onChange: (next) => {
         hold();
         setValue(next);
       }, onEnter: save, label: t("Value of {name}", { name: request.name }) }))
@@ -9900,9 +9966,7 @@ function SecretCard({ sessionId, bot, request, roster, actions, inline = false }
     (0, import_react11.createElement)(
       "div",
       { className: "bt-secret-note", id: noteId },
-      t("{bot} never sees the value. It reaches {bot}'s shell as ", { bot: bot.name }),
-      (0, import_react11.createElement)("code", null, `$DSH_SECRET_${request.name}`),
-      ".",
+      deliveryNote,
       value !== "" && !long ? t(" At least {count} characters.", { count: MIN_VALUE }) : ""
     ),
     warn,
@@ -9917,7 +9981,7 @@ function SecretCard({ sessionId, bot, request, roster, actions, inline = false }
 }
 function SettledSecret({ bot, request }) {
   const canceled = request.status === "canceled";
-  const text2 = canceled ? t("{bot} asked for {name}", { bot: bot.name, name: request.name }) : t("Saved {name}", { name: request.name });
+  const text2 = canceled ? t("{bot} asked for {name}", { bot: bot.name, name: request.name }) : request.status === "allowed" ? t("Allowed {name}", { name: request.name }) : t("Saved {name}", { name: request.name });
   return (0, import_react11.createElement)(
     "div",
     { className: "bt-q bt-q-settled bt-secret bt-secret-done", role: "group", "aria-label": text2, "data-status": request.status },
@@ -9937,6 +10001,7 @@ function SecretToolCell({ sessionId, callId, name, done, content, roster, action
   const bot = roster.byId[sessionId];
   if (!bot) return (0, import_react11.createElement)(CellEmpty);
   const request = (roster.secretRequests?.[bot.id] ?? []).find((entry) => entry.callId === callId && (entry.sessionId ?? sessionId) === sessionId);
+  if (isGroupPrivate(request)) return (0, import_react11.createElement)(CellEmpty);
   if (request?.status === "pending" && heldCards[heldCardKey("secret", request.id)] > 0) return (0, import_react11.createElement)(CellEmpty);
   if (fillRequest(request)) return (0, import_react11.createElement)("div", { className: "bt-q-inline" }, (0, import_react11.createElement)(RequestView, { sessionId, bot, request, roster, actions }));
   if (done && /already saved/.test(contentText(content))) {
@@ -9954,7 +10019,7 @@ function SecretDock({ sessionId, useRoster, useCards, useHeldCards, actions }) {
   const bot = roster.byId[sessionId];
   if (!bot || currentPart(bot) !== sessionId) return null;
   const drawn2 = (entry) => entry.callId && entry.sessionId === sessionId && shown2[entry.callId] > 0 && !(held[heldCardKey("secret", entry.id)] > 0);
-  const waiting = (roster.secretRequests?.[bot.id] ?? []).filter((entry) => fillRequest(entry) && entry.status === "pending" && !drawn2(entry));
+  const waiting = (roster.secretRequests?.[bot.id] ?? []).filter((entry) => dockableRequest(entry) && entry.status === "pending" && (isGroupPrivate(entry) || !drawn2(entry)));
   if (waiting.length === 0) return null;
   return (0, import_react11.createElement)("div", { className: "bt-q-dock bt-secret-dock" }, waiting.map((request) => (0, import_react11.createElement)(SecretCard, { key: requestKey(roster, sessionId, request), sessionId, bot, request, roster, actions })));
 }

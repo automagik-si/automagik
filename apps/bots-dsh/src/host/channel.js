@@ -418,6 +418,7 @@ export function install(rt) {
     secretSourcesPresent: rt.secretSourcesPresent(),
     vaultInstalled,
     capabilityStatuses: rt.capabilityStatusesView(),
+    inbox: rt.inboxView?.() ?? null,
     ...rt.extended.live(),
     // Per Bot whose model menu a plugin owns, that menu (host-models.js); absent otherwise.
     ...rt.hostModelsView?.(),
@@ -1767,6 +1768,7 @@ export function install(rt) {
           }
           return ok(true)
         case 'secret-set':
+        case 'secret-allow':
         case 'secret-cancel':
         case 'secret-update':
         case 'secret-delete':

@@ -571,6 +571,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     closeGoal: () => ui.set(state => (state.goalOpen ? { ...state, goalOpen: null } : state)),
     // Values go out in these requests and never come back in a response.
     secretSet: payload => after(call('secret-set', payload)),
+    secretAllow: payload => after(call('secret-allow', payload)),
     vaultStatus: (signal, provider) => call('vault-status', provider === undefined ? undefined : { provider }, signal),
     vaultLogin: payload => after(call('vault-login', payload)),
     vaultSignout: payload => after(call('vault-signout', payload)),

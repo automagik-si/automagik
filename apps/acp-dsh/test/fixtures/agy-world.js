@@ -83,7 +83,28 @@ export async function approvalTeam(t, { provider = AGY, level = 'workspace-write
     async* stream(request) {
       reviewers.push(request)
       if (reviewer === 'failure') throw new Error('fixture reviewer unavailable')
-      yield { type: 'text-delta', index: 0, text: JSON.stringify({ decision: reviewer, reason: 'fixture decision' }) }
+      let evidence = []
+      try {
+        const promptText = request.messages?.[0]?.content?.map(part => part?.text ?? '').join('\n') ?? ''
+        const parsed = JSON.parse(promptText)
+        const events = Array.isArray(parsed?.context?.events) ? parsed.context.events : []
+        const ids = events.map(e => e?.id).filter(Boolean)
+        if (ids.length > 0) evidence = [ids.at(-1)]
+      } catch {}
+      const payload = reviewer === 'allow'
+        ? {
+          risk_level: 'low',
+          user_authorization: { level: 'explicit', evidence },
+          outcome: 'allow',
+          rationale: 'fixture allow',
+        }
+        : {
+          risk_level: 'high',
+          user_authorization: { level: 'none', evidence: [] },
+          outcome: 'deny',
+          rationale: 'fixture decision',
+        }
+      yield { type: 'text-delta', index: 0, text: JSON.stringify(payload) }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   }
@@ -169,7 +190,7 @@ export async function approvalTeam(t, { provider = AGY, level = 'workspace-write
       return outcome
     },
   }
-  return { id, rt, controls, approval, attach, approvals, requests, terminal, settled, order, reviewers, presets }
+  return { id, botAuto, rt, controls, approval, attach, approvals, requests, terminal, settled, order, reviewers, presets }
 }
 
 export function agyWorld(t, { sandbox = true, version, registry, platform = process.platform, cliHome: withHome = true, deps = {}, env = {}, level = 'workspace', team } = {}) {
@@ -281,7 +302,11 @@ export function agyWorld(t, { sandbox = true, version, registry, platform = proc
     agents.set(id, agent)
     const history = []
     async function turn(message, prior = [], signal) {
-      history.push(...prior, typeof message === 'string' ? ownerMessage(message) : message)
+      const msg = typeof message === 'string' ? ownerMessage(message) : message
+      if (team?.botAuto === true && msg?.role === 'user') {
+        session.append('user/message', { role: 'user', content: msg.content ?? [], source: msg.source ?? { kind: 'user' } }, { surfaceOp: 'append' })
+      }
+      history.push(...prior, msg)
       const chunks = []
       for await (const chunk of adapter.stream(markAgentLoopRequest({ provider: AGY, model: 'default', sessionId: id, messages: [...history], signal }))) chunks.push(chunk)
       const content = chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block)

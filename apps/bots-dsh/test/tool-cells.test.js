@@ -889,6 +889,82 @@ test('a secret in a hidden turn shows in the dock instead of nowhere', () => {
   unmount()
 })
 
+test('F3/F7: groupPrivate fill and allow cards render in own-chat dock, call secretSet/secretAllow, and file/ref cards use truthful copy', async () => {
+  const store = cardStore()
+  const setsCalled = []
+  const allowsCalled = []
+  const actions = {
+    secretSet: async payload => setsCalled.push(payload),
+    secretAllow: async payload => allowsCalled.push(payload),
+    secretCancel: async () => {},
+  }
+  const groupFill = request('grp-call-1', {
+    id: 'req-grp-fill',
+    sessionId: 'grp-sess-1',
+    roomId: 'room',
+    groupPrivate: true,
+    name: 'GROUP_FILL_KEY',
+    purpose: 'Group deploy',
+    kind: 'fill',
+  })
+  const groupAllow = request('grp-call-2', {
+    id: 'req-grp-allow',
+    sessionId: 'grp-sess-2',
+    roomId: 'room',
+    groupPrivate: true,
+    name: 'GROUP_ALLOW_KEY',
+    purpose: 'Read shared key',
+    kind: 'allow',
+  })
+  const fileReq = request('file-call', {
+    id: 'req-file',
+    name: 'SSH_PEM',
+    purpose: 'SSH auth',
+    delivery: 'file',
+  })
+  const refReq = request('ref-call', {
+    id: 'req-ref',
+    name: 'MCP_REF',
+    purpose: 'MCP auth',
+    delivery: 'ref',
+  })
+  const roster = team({
+    secretRequests: { chief: [groupFill, groupAllow, fileReq, refReq] },
+    secretSources: { store: { teamTag: 't1', storeId: 's1', storeRev: 'r1' } },
+  })
+
+  // SecretToolCell still keeps groupPrivate out of transcripts.
+  assert.equal(shown(call('request_secret', 'grp-call-1', { args: { name: 'GROUP_FILL_KEY' } }), { roster }), '')
+
+  // SecretDock in Bot's own chat renders all four actionable cards, including groupPrivate fill & allow!
+  const dockOut = docks(store, roster, { actions })
+  assert.match(dockOut, /GROUP_FILL_KEY/)
+  assert.match(dockOut, /GROUP_ALLOW_KEY/)
+  assert.match(dockOut, /Asked privately from Ops\. Only you can see or approve this\./)
+  assert.match(dockOut, /Omni wants to use a saved key/)
+
+  // Clicking Allow on the groupPrivate allow card calls actions.secretAllow with requestId and store proof.
+  const expanded = expand(SecretDock(dockProps(store, roster, { actions })))
+  const allowBtn = findAll(expanded, node => node.type === 'button' && text(node) === 'Allow')[0]
+  assert.ok(allowBtn)
+  allowBtn.props.onClick()
+  await Promise.resolve()
+  assert.deepEqual(JSON.parse(JSON.stringify(allowsCalled)), [{ requestId: 'req-grp-allow', store: { teamTag: 't1', storeId: 's1', storeRev: 'r1' } }])
+
+  // F7: file card copy does NOT claim "never sees the value" or $DSH_SECRET_, and explains 0600 temp file + 24h TTL.
+  const fileDockText = docks(store, team({ secretRequests: { chief: [fileReq] } }), { actions })
+  assert.doesNotMatch(fileDockText, /never sees the value|\$DSH_SECRET_/)
+  assert.match(fileDockText, /private 0600 temporary file \(24-hour TTL\) that Omni can read or pass by path/)
+
+  // F5/F7: ref card copy describes one-time secret-ref handle and 24h 0600 disk fallback when Vault is off.
+  const refDockText = docks(store, team({ secretRequests: { chief: [refReq] } }), { actions })
+  assert.doesNotMatch(refDockText, /\$DSH_SECRET_/)
+  assert.match(refDockText, /one-time secret-ref handle \(24-hour TTL\)/)
+  assert.match(refDockText, /Pending refs and Vault-off admitted ref secrets are stored encrypted on disk with 0600 permissions for up to 24 hours/)
+  effects = []
+  void setsCalled
+})
+
 // #139: the group screen showed DSH's raw `group_relay` tool card instead of the reply
 // bubbles. A result projected as a bare string (the relay's output schema is a string)
 // and a malformed replies array must not throw in the team cell: DSH abdicates a

@@ -1241,7 +1241,8 @@ for (const reviewer of ['allow', 'deny', 'failure']) {
     if (reviewer === 'failure') assertCard(h, team, chat.session, h.approvals[0], 'rejected', 'dsh', 0)
     if (reviewer === 'deny') {
       assert.deepEqual(result.error, { name: 'ApprovalDeniedError', code: 'REJECTED' })
-      assert.match(JSON.stringify(result.message), /Auto's judge refused.*fixture decision/)
+      assert.match(JSON.stringify(result.message), /Auto's judge refused.*Blocked — no matching request from you authorizes this action\./)
+      assert.doesNotMatch(JSON.stringify(result.message), /fixture decision/)
     }
     assert.equal(textOf(chunks).includes(maskedLine), reviewer === 'allow')
   })

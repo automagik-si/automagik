@@ -4299,7 +4299,13 @@ const pack = createPack({
     "Start a clean conversation part without carrying failed history forward": "Iniciar uma parte limpa da conversa sem levar o histórico com falha",
     "Your team is still loading. Try /new-part again in a moment.": "Sua equipe ainda está carregando. Tente /new-part novamente em um instante.",
     "Clean part only works inside a Bot chat.": "Parte limpa funciona apenas na conversa de um Bot.",
-    "Started a clean conversation part.": "Uma parte limpa da conversa foi iniciada."
+    "Started a clean conversation part.": "Uma parte limpa da conversa foi iniciada.",
+    "{name} wants to use a saved key": "{name} quer usar uma chave salva",
+    "Asked privately from {room}. Only you can see or approve this.": "Pedido em privado a partir de {room}. Só você pode ver ou aprovar isto.",
+    "{bot} can use {name} without seeing the value.": "{bot} pode usar {name} sem ver o valor.",
+    "Allowed {name}": "{name} permitido",
+    "Saved to a private 0600 temporary file (24-hour TTL) that {bot} can read or pass by path.": "Salvo em um arquivo temporário privado 0600 (validade de 24 horas) que {bot} pode ler ou passar pelo caminho.",
+    "{bot} never sees the value. {bot} receives a one-time secret-ref handle (24-hour TTL) for saving a capability. Pending refs and Vault-off admitted ref secrets are stored encrypted on disk with 0600 permissions for up to 24 hours.": "{bot} nunca vê o valor. {bot} recebe uma referência secret-ref de uso único (validade de 24 horas) para salvar uma capacidade. Referências pendentes e segredos de referência admitidos com o Vault desligado são armazenados criptografados em disco com permissão 0600 por até 24 horas."
   }
 })
 return Object.defineProperty({ ...pack }, Symbol.toStringTag, { value: 'Module' })
