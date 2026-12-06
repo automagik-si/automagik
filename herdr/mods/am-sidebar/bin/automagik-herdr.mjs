@@ -4115,13 +4115,15 @@ async function liveRows(botId, view) {
   const get = await attachedGet(botId, view);
   return get ? [get] : [];
 }
-const labelIo = {
+const relabelIo = (readOnly) => ({
   rows: async (botId) => {
     await pinIdentityCore();
-    return liveRows(botId);
+    return liveRows(botId, await attachView({ readOnly }));
   },
   label: async (address, words) => (await hc(["label", address, ...words])).code === 0,
-};
+});
+const labelIo = relabelIo(false);
+const readOnlyLabelIo = relabelIo(true);
 
 /**
  * After a write, the live panes of every bot whose labels the edit changed (rank, lead
@@ -4226,7 +4228,8 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
     for (const m of crossMembersOf(entry)) listProject(m.project);
   }
   warnCrossLinkAfterSave(project, raw, bot.id);
-  const relabelled = project.machine ? [] : await relabelAfter(project.file, raw, bot.id);
+  const io = opts["expect-no-pane"] ? readOnlyLabelIo : labelIo;
+  const relabelled = project.machine ? [] : await relabelAfter(project.file, raw, bot.id, io);
   const wake = await saveWake(project, bot.id, opts);
   const result = { id: bot.id, ...placeOf(project), bot: entry, relabelled, ...wake };
   if (opts.start) {
@@ -4836,6 +4839,7 @@ async function cmdRm(opts, [ref]) {
   const target = machine ? await connectedMachine(machine) : null;
   if (!prove) await withBotAttachmentLocks(project, bot, opts, target, save);
   await removeBotWake(project, bot.id);
+  const io = prove ? readOnlyLabelIo : labelIo;
   if (!last) await relabelAfter(file, raw, undefined, target ? {
     rows: async (id) => {
       const ledger = await linkedAttachOn(machine, target.id, project.key, { allowMissing: true });
@@ -4843,7 +4847,7 @@ async function cmdRm(opts, [ref]) {
       return held?.get.labels?.[BOT_LABEL] === id ? [held.get] : [];
     },
     label: labelIo.label,
-  } : labelIo);
+  } : io);
   if (last) report([`${bot.name} was the project's last bot: ${fileName(project)} was deleted.`]);
   return opts.json ? { removed: bot.id, ...placeOf(project), deletedFile: last, attachedTerminals: [] } : `${bot.name} (${bot.id}) removed.`;
 }
@@ -13441,7 +13445,7 @@ function definedIn(key, botId, { strict = false } = {}) {
  * names (attach.js: the bot's main checkout) when it does; else the one project among the
  * fallbacks (botProjectHints) that does. Two fallbacks defining it are refused, never chosen between.
  */
-async function callingBot(opts) {
+async function callingBot(opts, { readOnly = false } = {}) {
   const self = process.env.HC_TERMINAL_ID;
   if (!self) throw new CliError("Only a bot starts workers, from its own pane: HC_TERMINAL_ID isn't set here, so this isn't a bot's pane.");
   // Three answers, told apart (#1125): no such terminal (hc's not_found), a lookup that failed (the
@@ -13454,11 +13458,11 @@ async function callingBot(opts) {
   }
   if (!me) throw new CliError(`${self} isn't a terminal hc knows (hc get: not found); start workers from a bot's pane.`);
   const address = me.address ?? self;
-  // Named before the ledger is read: its one-time label import looks in a --project too.
+  // If the ledger is missing, the view's label scan also looks in a named --project.
   const named = opts.project !== undefined ? await namedKeyOf(opts.project) : null;
   if (named) namedKeys.add(named);
   // Which bot this pane plays is the attach ledger's answer, never its label.
-  const binding = (await attachView()).byTerminal.get(address)?.binding;
+  const binding = (await attachView({ readOnly })).byTerminal.get(address)?.binding;
   const botId = binding?.bot;
   if (!botId) throw new CliError(await unboundRefusal(me, address));
   // The named project as namedKeyOf keys it (never a parent's); its bots file must parse.
@@ -16739,7 +16743,7 @@ async function cmdWorker(opts, rest) {
   if (opts.lead !== undefined && !LEAD_SHAPE.test(opts.lead)) {
     throw new CliError(`--lead: "${opts.lead}" isn't a bot id (b- plus 10 base32 characters) or a Genie session (session-<uuid>).`, 2);
   }
-  const { me, bot, project } = await callingBot(opts);
+  const { me, bot, project } = await callingBot(opts, { readOnly: true });
   // The bots file's warnings about this bot (model.js names it first: a bad worker field dropped,
   // a retired agent), on stderr at once, so a refused call shows them too; --json lists them.
   const fileWarnings = project.warnings.filter((w) => w.startsWith(`${bot.id}: `));
