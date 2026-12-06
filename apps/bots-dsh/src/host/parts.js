@@ -2476,14 +2476,14 @@ export function install(rt) {
       else {
         bot.sessionId = entry.oldId
         if (rt.hostAuthority !== undefined) rt.unpublishPart?.(bot.id, freshId)
-        if (state.questions?.[freshId] !== undefined && state.questions[entry.oldId] === undefined) {
-          state.questions[entry.oldId] = state.questions[freshId]
-          delete state.questions[freshId]
-        }
-        if (state.views?.[freshId] !== undefined && state.views[entry.oldId] === undefined) {
-          state.views[entry.oldId] = state.views[freshId]
-          delete state.views[freshId]
-        }
+      }
+      if (state.questions?.[freshId] !== undefined && state.questions[entry.oldId] === undefined) {
+        state.questions[entry.oldId] = state.questions[freshId]
+        delete state.questions[freshId]
+      }
+      if (state.views?.[freshId] !== undefined && state.views[entry.oldId] === undefined) {
+        state.views[entry.oldId] = state.views[freshId]
+        delete state.views[freshId]
       }
       const marker = inJob || restart ? state.switching[entry.oldId] : undefined
       if (inJob || restart) {
@@ -3184,6 +3184,8 @@ export function install(rt) {
       ;(bot.segments ??= []).push(segment)
       bot.sessionId = freshId
       if (bot.permissionAuto) rt.endAuto?.(bot, [agent.id])
+    }
+    if (bot !== undefined) {
       // The card's call stays in the old part: the fresh part raises it in the
       // composer dock while pending, and closing it records at the part that asked it.
       if (state.questions[agent.id] !== undefined) {

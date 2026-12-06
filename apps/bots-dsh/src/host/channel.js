@@ -27,7 +27,7 @@ import { effectiveMarkOf } from '../shared/native-tools.js'
 import { normalizeAddressList } from './browser/address-policy.js'
 import { revokeWindowProof, windowProof } from './desktop-window.js'
 import { isWindowEndpoint } from './extend.js'
-import { appBrowserBridge, COLORS, EXTRA_COLORS, IMAGE_ROUTE, inWebHost, PET_CODEX_ROUTE, PET_ROUTE, ROUTE } from './constants.js'
+import { appBrowserBridge, COLORS, EXTRA_COLORS, IMAGE_ROUTE, inWebHost, PET_CODEX_ROUTE, PET_ROUTE, ROUTE, SOURCE_KIND } from './constants.js'
 import { nativeWorkersView } from './native-workers.js'
 import { installRoles } from './roles.js'
 import { ROLES_OFF_REASON } from '../shared/roles.js'
@@ -1843,32 +1843,23 @@ export function install(rt) {
         case 'answer-question': {
           if (typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
           await rt.load()
-          return ok(await rt.answerQuestion(body.sessionId, body.questionId, body.answer))
+          return ok(await rt.answerQuestion(
+            body.sessionId,
+            body.questionId,
+            body.answer,
+            body.requestId === undefined ? undefined : { requestId: body.requestId },
+          ))
         }
         case 'view-reply': {
           if (typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
           await rt.load()
-          const past = rt.pastOwners.get(body.sessionId)
-          const sessionId = rt.botOf(body.sessionId) ? rt.chatOf(body.sessionId) : past && past.roomId === undefined ? rt.chatOf(past.botId) : body.sessionId
-          const pending = rt.own(state.views, sessionId)
-          if (pending === undefined || pending.id !== body.viewId) return fail('This view is no longer open', 'bot/stale')
-          const checked = validateViewAnswer(pending.view, body.action, body.values)
-          if (checked.error !== undefined) return fail(checked.error, 'bot/invalid')
-          const reply = viewReply(pending, body.action, body.values)
-          if (reply === undefined) return fail('Nothing to send', 'bot/invalid')
-          // Claim the view before queueing so a second answer is refused.
-          delete state.views[sessionId]
-          try {
-            await rt.ensureCapabilities(sessionId)
-            const agent = await rt.resolveAgent(sessionId)
-            agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source: reply.source }))
-            await ctx.sessions.flush(agent.session)
-          } catch (error) {
-            state.views[sessionId] ??= pending
-            throw error
-          }
-          await rt.save()
-          return ok(true)
+          return ok(await rt.answerView(
+            body.sessionId,
+            body.viewId,
+            body.action,
+            body.values,
+            body.requestId === undefined ? undefined : { requestId: body.requestId },
+          ))
         }
         // A photo for the next `send`, one per call: a phone's link carries a few MB per
         // message, so photos travel one by one and the message names them.
@@ -1886,6 +1877,7 @@ export function install(rt) {
           const text = String(body.text ?? '').trim()
           const ids = Array.isArray(body.images) ? body.images.map(String) : []
           if ((text === '' && ids.length === 0) || typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
+          if (body.mode !== undefined && body.mode !== 'queue' && body.mode !== 'steer') return fail('Choose queue or steer mode', 'bot/invalid')
           const images = ids.map(id => staged.get(id))
           if (images.some(entry => entry === undefined)) return fail('A photo did not arrive. Send it again.', 'bot/stale')
           await rt.load()
@@ -1895,6 +1887,7 @@ export function install(rt) {
           await rt.sendUser({
             sessionId: body.sessionId,
             voicePane: body.voicePane,
+            ...(body.mode !== undefined ? { mode: body.mode } : {}),
             content: [
               ...(text === '' ? [] : [{ type: 'text', text }]),
               ...images.map(({ mediaType, data }) => ({ type: 'image', mediaType, data })),
@@ -2369,9 +2362,89 @@ export function install(rt) {
   // How a user message reaches a Session: a Bot id, a group chat's id, or an earlier
   // part of either resolves to its current part. `content` is the prompt blocks DSH
   // takes (text, image, file receipts); `requestId` lands on the message's source.
+  const MAX_CARD_REQUESTS = 500
+  const MAX_REQUEST_ID_LENGTH = 256
   const questionAnswers = new WeakSet()
+  const viewAnswers = new WeakSet()
+  const settledCardRequests = new Map()
+  const inFlightCardRequests = new Map()
 
-  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane, agentAccess }, humanCurrent) {
+  const parseRequestId = (options) => {
+    if (options === undefined) return undefined
+    if (typeof options === 'string') {
+      if (options.trim() === '' || options.length > MAX_REQUEST_ID_LENGTH) throw invalid('Invalid requestId')
+      return options
+    }
+    if (options !== null && typeof options === 'object' && !Array.isArray(options)) {
+      if (options.requestId === undefined) return undefined
+      if (typeof options.requestId !== 'string' || options.requestId.trim() === '' || options.requestId.length > MAX_REQUEST_ID_LENGTH) {
+        throw invalid('Invalid requestId')
+      }
+      return options.requestId
+    }
+    throw invalid('Invalid request options')
+  }
+
+  const resolveCardSession = (sessionRef) => {
+    if (rt.botOf(sessionRef)) return rt.chatOf(sessionRef)
+    const past = rt.pastOwners.get(sessionRef)
+    if (past !== undefined) {
+      if (past.roomId === undefined) return rt.chatOf(past.botId)
+      const current = rt.roomOf(past.roomId)?.sessions?.[past.botId]
+      if (current !== undefined) return current
+    }
+    return sessionRef
+  }
+
+  const hasValidGroupSeat = (card, sessionId) => {
+    if (card?.roomId === undefined) return true
+    const seatOwner = rt.groupOwners?.get?.(sessionId)
+    return seatOwner?.roomId === card.roomId && seatOwner?.botId === card.botId
+  }
+
+  const withCardIdempotency = async (kind, cardId, requestId, run) => {
+    if (requestId === undefined) return run()
+    const settled = settledCardRequests.get(requestId)
+    if (settled !== undefined) {
+      if (settled.kind !== kind || settled.cardId !== cardId) {
+        throw invalid('This requestId was already used for another card')
+      }
+      return true
+    }
+    const pending = inFlightCardRequests.get(requestId)
+    if (pending !== undefined) {
+      if (pending.kind !== kind || pending.cardId !== cardId) {
+        throw invalid('This requestId is already in flight for another card')
+      }
+      return pending.promise
+    }
+    const promise = (async () => {
+      const result = await run()
+      settledCardRequests.set(requestId, { kind, cardId })
+      while (settledCardRequests.size > MAX_CARD_REQUESTS) {
+        settledCardRequests.delete(settledCardRequests.keys().next().value)
+      }
+      return result
+    })()
+    inFlightCardRequests.set(requestId, { kind, cardId, promise })
+    try {
+      return await promise
+    } finally {
+      if (inFlightCardRequests.get(requestId)?.promise === promise) inFlightCardRequests.delete(requestId)
+    }
+  }
+
+  const isHiddenTurn = (sessionId) => {
+    const info = rt.live?.get(sessionId)?.info
+    if (info?.kind !== SOURCE_KIND) return false
+    return info.role === 'stopped'
+      || info.role === 'handoff-note'
+      || (info.role === 'handoff' && info.resume !== true)
+      || (info.role === 'request' && info.audience !== 'user')
+  }
+
+  async function sendUser({ sessionId: ref, content, requestId = randomUUID(), voicePane, agentAccess, mode = 'queue' }, humanCurrent) {
+    if (mode !== 'queue' && mode !== 'steer') throw invalid('Choose queue or steer mode')
     const past = rt.pastOwners.get(ref)
     const room = rt.roomOf(ref)
     const sessionId = rt.botOf(ref) ? rt.chatOf(ref)
@@ -2408,14 +2481,23 @@ export function install(rt) {
       return true
     }
     const recordedBeforePrompt = await recordProvenance()
+    // Never inject a user steer into a hidden Bot-to-Bot turn: degrade cleanly to queue.
+    const promptMode = mode === 'steer' && !isHiddenTurn(sessionId) ? 'steer' : 'queue'
     const signal = AbortSignal.timeout(30_000)
-    const send = () => ctx.sessionController.prompt({
+    const promptBase = {
       requestId,
       sessionId,
-      mode: 'queue',
       content,
       ...(agentAccess !== undefined ? { agentAccess } : {}),
-    }, signal)
+    }
+    const send = async () => {
+      try {
+        await ctx.sessionController.prompt({ ...promptBase, mode: promptMode }, signal)
+      } catch (error) {
+        if (promptMode !== 'steer' || error?.code !== 'session/steer-unavailable') throw error
+        await ctx.sessionController.prompt({ ...promptBase, mode: 'queue' }, signal)
+      }
+    }
     const admission = rt.humanSecretAdmission
     if (admission === undefined || humanCurrent === undefined) await send()
     else await admission.dispatch({ id: sessionId, requestId, content,
@@ -2423,42 +2505,110 @@ export function install(rt) {
     if (!recordedBeforePrompt) await recordProvenance()
   }
 
-  // The user's answer to an ask_user card, from the web or an IM chat. A Bot id or an
-  // earlier part of its own chat means the current one.
-  async function answerQuestion(sessionRef, questionId, answer) {
-    const past = rt.pastOwners.get(sessionRef)
-    const sessionId = rt.botOf(sessionRef) ? rt.chatOf(sessionRef) : past && past.roomId === undefined ? rt.chatOf(past.botId) : sessionRef
-    const question = rt.own(state.questions, sessionId)
-    if (question === undefined || question.id !== questionId) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
-    const reply = questionReply(question, answer)
-    if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
-    if (questionAnswers.has(question)) throw Object.assign(new Error('This question is already being answered'), { code: 'bot/stale' })
-    questionAnswers.add(question)
-    try {
-      await rt.ensureCapabilities(sessionId)
-      const agent = await rt.resolveAgent(sessionId)
-      if (state.questions[sessionId] !== question) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
-      const owner = rt.chatOwners.get(sessionId)
-      const solverRequest = owner === undefined ? undefined
-        : await rt.reviewRequest?.(owner, { question: reply.source.callId, text: answer?.custom })
-      if (state.questions[sessionId] !== question) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
-      delete state.questions[sessionId]
-      const source = solverRequest ? { ...reply.source, solverRequest } : reply.source
-      try {
-        agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source }))
-        await ctx.sessions.flush(agent.session)
-      } catch (error) {
-        state.questions[sessionId] ??= question
-        throw error
+  // The user's answer to an ask_user card, from the web or a channel chat. A Bot id or an
+  // earlier part of its own chat (or group member session) means the current one.
+  async function answerQuestion(sessionRef, questionId, answer, options) {
+    const requestId = parseRequestId(options)
+    const sessionId = resolveCardSession(sessionRef)
+    return withCardIdempotency('question', questionId, requestId, async () => {
+      const question = rt.own(state.questions, sessionId)
+      if (question === undefined || question.id !== questionId || !hasValidGroupSeat(question, sessionId)) {
+        throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
       }
-      await rt.save()
-      return true
-    } finally {
-      questionAnswers.delete(question)
-    }
+      const reply = questionReply(question, answer)
+      if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
+      if (questionAnswers.has(question)) throw Object.assign(new Error('This question is already being answered'), { code: 'bot/stale' })
+      questionAnswers.add(question)
+      try {
+        await rt.ensureCapabilities(sessionId)
+        const agent = await rt.resolveAgent(sessionId)
+        if (state.questions[sessionId] !== question || !hasValidGroupSeat(question, sessionId)) {
+          throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
+        }
+        const owner = rt.chatOwners.get(sessionId)
+        const solverRequest = owner === undefined ? undefined
+          : await rt.reviewRequest?.(owner, { question: reply.source.callId, text: answer?.custom })
+        if (state.questions[sessionId] !== question || !hasValidGroupSeat(question, sessionId)) {
+          throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
+        }
+        delete state.questions[sessionId]
+        const source = {
+          ...reply.source,
+          ...(solverRequest ? { solverRequest } : {}),
+          ...(requestId === undefined ? {} : { rpcId: requestId }),
+        }
+        try {
+          agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source }))
+          await ctx.sessions.flush(agent.session)
+        } catch (error) {
+          state.questions[sessionId] ??= question
+          throw error
+        }
+        await rt.save()
+        return true
+      } finally {
+        questionAnswers.delete(question)
+      }
+    })
   }
 
-  Object.assign(rt, { sendUser, answerQuestion })
+  // The user's answer to an interactive show_view card, symmetric with answerQuestion.
+  // Accepts either `(sessionRef, viewId, { action, values }, options)` or
+  // `(sessionRef, viewId, action, values, options)`.
+  async function answerView(sessionRef, viewId, actionOrAnswer, valuesOrOptions, maybeOptions) {
+    let action
+    let values
+    let requestOptions
+    if (actionOrAnswer !== null && typeof actionOrAnswer === 'object' && !Array.isArray(actionOrAnswer)) {
+      action = actionOrAnswer.action
+      values = actionOrAnswer.values
+      requestOptions = valuesOrOptions
+    } else {
+      action = actionOrAnswer
+      values = valuesOrOptions
+      requestOptions = maybeOptions
+    }
+    const requestId = parseRequestId(requestOptions)
+    const sessionId = resolveCardSession(sessionRef)
+    return withCardIdempotency('view', viewId, requestId, async () => {
+      const pending = rt.own(state.views, sessionId)
+      if (pending === undefined || pending.id !== viewId || !hasValidGroupSeat(pending, sessionId)) {
+        throw Object.assign(new Error('This view is no longer open'), { code: 'bot/stale' })
+      }
+      const checked = validateViewAnswer(pending.view, action, values)
+      if (checked.error !== undefined) throw Object.assign(new Error(checked.error), { code: 'bot/invalid' })
+      const reply = viewReply(pending, action, values)
+      if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
+      if (viewAnswers.has(pending)) throw Object.assign(new Error('This view is already being answered'), { code: 'bot/stale' })
+      viewAnswers.add(pending)
+      try {
+        await rt.ensureCapabilities(sessionId)
+        const agent = await rt.resolveAgent(sessionId)
+        if (state.views[sessionId] !== pending || !hasValidGroupSeat(pending, sessionId)) {
+          throw Object.assign(new Error('This view is no longer open'), { code: 'bot/stale' })
+        }
+        // Claim the view before queueing so a second answer is refused.
+        delete state.views[sessionId]
+        const source = {
+          ...reply.source,
+          ...(requestId === undefined ? {} : { rpcId: requestId }),
+        }
+        try {
+          agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source }))
+          await ctx.sessions.flush(agent.session)
+        } catch (error) {
+          state.views[sessionId] ??= pending
+          throw error
+        }
+        await rt.save()
+        return true
+      } finally {
+        viewAnswers.delete(pending)
+      }
+    })
+  }
+
+  Object.assign(rt, { sendUser, answerQuestion, answerView })
 
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => ctx.connection.fetch.register({

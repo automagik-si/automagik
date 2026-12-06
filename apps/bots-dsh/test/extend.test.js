@@ -32,8 +32,8 @@ function start() {
 test('apply provides the runtime as omniTeam, with the hooks other Omni plugins add through', async (t) => {
   const { rt, stop } = start()
   t.after(stop)
-  assert.deepEqual(Object.keys(rt.hooks).sort(), ['around', 'botModels', 'endpoint', 'genui', 'live', 'mainRules', 'media', 'role', 'rules', 'sessionOwner', 'view'])
-  for (const name of ['load', 'save', 'botOf', 'isMain', 'selfOf', 'createBot', 'createTaskSession', 'startTask', 'deliver', 'resolveAgent', 'readOnly', 'home']) assert.ok(name in rt, name)
+  assert.deepEqual(Object.keys(rt.hooks).sort(), ['around', 'botModels', 'endpoint', 'genui', 'groupCards', 'live', 'mainRules', 'media', 'role', 'rules', 'sessionOwner', 'view'])
+  for (const name of ['load', 'save', 'botOf', 'isMain', 'selfOf', 'createBot', 'createTaskSession', 'startTask', 'deliver', 'resolveAgent', 'readOnly', 'home', 'sendUser', 'answerQuestion', 'answerView', 'answerApproval']) assert.ok(name in rt, name)
 })
 
 test('an added endpoint is served until its disposer runs, and the view and live answers carry added fields', async (t) => {
@@ -263,4 +263,55 @@ test('#1092 sendsOutside hooks register, ask on failure and dispose', () => {
   assert.equal(rt.sendsOutside(step), false)
   rt.stepHooks.sendsOutside(() => false)
   assert.equal(rt.sendsOutside(step), false)
+})
+
+test('hook registrars fail closed on invalid inputs and groupCards sanitizes channel origins', () => {
+  const warned = []
+  const rt = { warn: (...args) => warned.push(args) }
+  install(rt)
+
+  assert.throws(() => rt.hooks.endpoint('', () => 1), /valid name/)
+  assert.throws(() => rt.hooks.endpoint('__proto__', () => 1), /valid name/)
+  assert.throws(() => rt.hooks.endpoint('ok', null), /needs a function/)
+  assert.throws(() => rt.hooks.around('', () => 1), /valid name/)
+  assert.throws(() => rt.hooks.around('ok', 'nope'), /needs a function/)
+  assert.throws(() => rt.hooks.view('nope'), /needs a function/)
+  assert.throws(() => rt.hooks.live(123), /needs a function/)
+  assert.throws(() => rt.hooks.sessionOwner(null), /needs a function/)
+  assert.throws(() => rt.hooks.mainRules(undefined), /needs a function/)
+  assert.throws(() => rt.hooks.rules({}, undefined), /needs a function/)
+  assert.throws(() => rt.hooks.rules({}, () => 'x', { order: Infinity }), /must be finite/)
+  assert.throws(() => rt.hooks.groupCards(null), /needs a function/)
+  assert.throws(() => rt.stepHooks.sendsOutside('nope'), /needs a function/)
+
+  const ctx = { kind: 'question', sessionId: 'g1', roomId: 'r1', botId: 'b1', roomSessionId: 'room-1' }
+  assert.deepEqual(rt.extended.groupCardsFor(ctx), { allowed: false })
+  assert.equal(rt.extended.groupCardsAllowed(ctx), false)
+  assert.deepEqual(rt.extended.groupCardsFor(null), { allowed: false })
+
+  const offAsync = rt.hooks.groupCards(() => Promise.resolve(true))
+  const offThrowing = rt.hooks.groupCards(() => { throw new Error('adapter offline') })
+  assert.deepEqual(rt.extended.groupCardsFor(ctx), { allowed: false })
+  assert.equal(warned.length, 1)
+
+  const seen = []
+  const cyclic = { channel: 'chat', bad: () => 'fn', toJSON: () => ({ forged: true }) }
+  Object.defineProperty(cyclic, '__proto__', { value: { polluted: true }, enumerable: true })
+  const offAllow = rt.hooks.groupCards((input) => {
+    seen.push(input)
+    assert.throws(() => { input.roomId = 'mutated' })
+    return { allowed: true, origin: cyclic }
+  })
+  const allowed = rt.extended.groupCardsFor(ctx)
+  assert.equal(allowed.allowed, true)
+  assert.deepEqual(allowed.origin, { channel: 'chat' })
+  assert.equal(Object.hasOwn(allowed.origin, 'toJSON'), false)
+  assert.equal(Object.getPrototypeOf(allowed.origin), Object.prototype)
+  assert.equal(rt.extended.groupCardsAllowed(ctx), true)
+  assert.deepEqual(seen, [ctx, ctx])
+
+  offAllow()
+  offThrowing()
+  offAsync()
+  assert.deepEqual(rt.extended.groupCardsFor(ctx), { allowed: false })
 })
