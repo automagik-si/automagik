@@ -27,8 +27,8 @@ import { raised } from './clay.js'
 // person's own agy (`sharedAccount`): every state of the row says so, and there is no Sign out
 // (nor Switch account, which signs out first).
 
-export const CLI_OF = { 'acp-claude': 'claude', 'acp-codex': 'codex', 'acp-hermes': 'hermes', 'acp-antigravity': 'agy', 'acp-omp': 'omp' }
-export const LOGO_OF = { 'acp-claude': 'CC', 'acp-codex': 'CX', 'acp-hermes': 'HM', 'acp-antigravity': 'AG', 'acp-omp': 'OM' }
+export const CLI_OF = { 'acp-claude': 'claude', 'acp-codex': 'codex', 'acp-hermes': 'hermes', 'acp-antigravity': 'agy', 'acp-omp': 'omp', 'acp-grok': 'grok' }
+export const LOGO_OF = { 'acp-claude': 'CC', 'acp-codex': 'CX', 'acp-hermes': 'HM', 'acp-antigravity': 'AG', 'acp-omp': 'OM', 'acp-grok': 'GB' }
 // The native-ACP agents (acp-dsh #959: Hermes, Antigravity, omp) have no connector and no
 // sign-in in a Bot's chat: the host marks their rows (`connector.native`) and names the terminal
 // command that signs in (`cli.signInHint`). They are off until the person turns one on, which
@@ -39,7 +39,9 @@ const NOT_THIS_SIGN_IN = 'This link is not from this sign-in.'
 const EXPIRED_SIGN_IN = 'This sign-in expired. Start again.'
 const signInWords = message => (message === NOT_THIS_SIGN_IN ? t('This link is not from this sign-in.')
   : message === EXPIRED_SIGN_IN ? t('This sign-in expired. Start again.') : message)
-const isolatedSignIn = agent => agent.authScope === 'isolated' && !isNative(agent)
+const CHAT_SIGN_IN = new Set(['acp-claude', 'acp-codex', 'acp-grok'])
+const isolatedSignIn = agent => agent.authScope === 'isolated' && CHAT_SIGN_IN.has(agent.id)
+  && (!isNative(agent) || agent.signInVia === 'chat')
 const signInCommand = agent => agent.cli?.signInHint ?? SIGN_IN_OF[agent.id] ?? CLI_OF[agent.id] ?? agent.key
 // How the person signs in to the CLI in a terminal, the other way to the chat's row.
 export const SIGN_IN_OF = { 'acp-claude': 'claude auth login', 'acp-codex': 'codex login' }
@@ -48,7 +50,7 @@ export const SIGN_IN_OF = { 'acp-claude': 'claude auth login', 'acp-codex': 'cod
 // its own attempt over (`attemptId`, #2064), so the row reads that attempt even if it ended.
 export const CHAT_LOGIN = Symbol.for('automagik.cli-login')
 export function openChatLogin(provider, scope = globalThis, { attemptId } = {}) {
-  if (!Object.hasOwn(SIGN_IN_OF, provider)) return false
+  if (!CHAT_SIGN_IN.has(provider)) return false
   try { return scope[CHAT_LOGIN]?.open?.(provider, attemptId === undefined ? undefined : { attemptId }) === true } catch { return false }
 }
 export const POLL_MS = 2000
@@ -147,7 +149,7 @@ export function agentLines(agent, entry, { settings = false } = {}) {
   }
   lines.push({
     tone: 'ok',
-    text: manual && agent.cli.managed === true && agent.cli.version
+    text: manual && agent.cli.managed === true && agent.cli.version && agent.cli.updates !== 'app'
       ? t('Found the {cli} CLI (installed by Automagik as version {version}; it updates itself).', { cli, version: agent.cli.version })
       : agent.cli.version ? t('Found the {cli} CLI on this computer (version {version}).', { cli, version: agent.cli.version }) : t('Found the {cli} CLI on this computer.', { cli }),
   })
@@ -173,9 +175,9 @@ export function agentLines(agent, entry, { settings = false } = {}) {
   // An agent with its own home signs in here, while it is on (acp-dsh refuses it off).
   if (app && agent.on && !cliBusy(agent)) lines.push(...appSignInLines(agent, name))
   // A native agent signs in only in a terminal, with its own command.
-  if (agent.signedIn === false && isNative(agent) && !app) lines.push({ tone: 'bad', text: t('Not signed in to {name}. Run {command} in a terminal, then check again.', { name, command: signInCommand(agent) }), action: 'check' })
+  if (agent.signedIn === false && isNative(agent) && !app && agent.signInVia !== 'chat') lines.push({ tone: 'bad', text: t('Not signed in to {name}. Run {command} in a terminal, then check again.', { name, command: signInCommand(agent) }), action: 'check' })
   // A terminal sign-in cannot reach the isolated home used by the app.
-  if (agent.signedIn === false && !isNative(agent) && !cliBusy(agent)) {
+  if (agent.signedIn === false && (!isNative(agent) || agent.signInVia === 'chat') && !cliBusy(agent)) {
     lines.push({ tone: 'bad', text: t('Not signed in to {name}. Sign in from a Bot\'s chat.', { name }), action: 'login' })
     if (!isolatedSignIn(agent)) lines.push({ tone: 'muted', text: t('Or run {command} in a terminal, then check again.', { command: SIGN_IN_OF[agent.id] ?? cli }), action: 'check' })
   }
@@ -190,7 +192,7 @@ export function agentLines(agent, entry, { settings = false } = {}) {
   }
   if (!agent.on) {
     lines.push({ tone: 'muted', text: t('Off. Turn it on to use {name} as a model in DSH.', { name }) })
-    if (app && agent.sharedAccount !== true) lines.push({ tone: 'muted', text: t('Automagik keeps its own {name} sign-in, apart from the one in your terminal.', { name }) })
+    if ((app || agent.signInVia === 'chat') && agent.sharedAccount !== true) lines.push({ tone: 'muted', text: t('Automagik keeps its own {name} sign-in, apart from the one in your terminal.', { name }) })
     else if (isNative(agent)) lines.push({ tone: 'muted', text: t('Turning it on lets Automagik use the sign-in {name} already has on this computer.', { name }) })
     return lines
   }

@@ -29,7 +29,7 @@ var __copyProps = (to2, from, except, desc) => {
 };
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// node_modules/@xterm/xterm/lib/xterm.mjs
+// ../../../../../apps/welcome-dsh/node_modules/@xterm/xterm/lib/xterm.mjs
 var xterm_exports = {};
 __export(xterm_exports, {
   Terminal: () => Dl
@@ -763,7 +763,7 @@ function Tc(s15) {
 }
 var zs, Rl, Ll, M, S, Gs, mi, $s, _i, er, tr, ir, we, De, rt, q, js, Hn, Fn, F, rr, ge, Zs, xt, nr, H, sr, Js, Be, wt, nt, ae, Dt, ce, Qs, or, Re, lr, Wn, Bl, Un, bi, ar, Rt, cr, to, ro, so, At, io, lo, ao, oo, ur, zn, Wl, dt, hr, uo, dr, Ee, D, ye, fe, kt, G, Ct, zl, mr, Gl, fo, $l, $, Mt, $n, po, br, Vn, gi, qn, Yn, Vl, Pt, ql, Yl, _r, v, jn, gr, Si, Eu, Tu, Ot, Ei, Bt, Ti, Sr, Iu, yu, vr, Nt, yr, xr, Ii, Zl, vo, go, Jl, Ql, ea, ta, Tr, Ir, bo, ia, $e, Ve, xe, So, ra, Xn, wr, Te, Zn, Dr, na, xu, Fe, st, sa, oa, Eo, la, wu, Du, Ru, Lu, ot, aa, yi, Jn, To, Io, yo, Qn, Rr, es, ua, ha, da, fa, ft, wo, Lr, qe, xi, Do, ma, ts, _a, Ye, kr, ba, Ar, va, _e, Ro, Cr, Co, Bh, be, Nh, Fh, Hh, Oo, Wh, Uh, No, Kh, zh, ss, os, wa, mt, Mr, Di, pt, Bo, Gh, Y, Da, ls, Wt, He, Q, Pr, lt, Uo, Or, cs, Ri, Br, Nr, Fr, Ca, Ut, Kt, Wr, Ur, Ma, Ko, zo, us, zr, hs, ds, Kr, zt, Gt, Gr, We, at, Li, bt, b, Ai, fs, $t, ue, he, de, J, ps, j, U, z, ve, $r, Vr, ct, Vt, Yr, ms, _s, Le, jr, jo, ki, Xr, Na, Yt, jt, Zr, bs, vs, Jr, gs, Qr, Xt, en, tn, Mi, Pi, Oi, Ss, Fa, Zo, Zt, Wa, Ua, Es, Bi, Ts, rn, Is, ys, Jt, nn, Qt, xs, on, Ds, Ya, ja, Xa, Za, Ja, ei, Hi, Wi, re, St, Ki, tl, il, Ui, Qa, ti, Rs, ln, ec, tc, ii, ic, zi, B, X, an, Ls, Ze, un, cn, ne, Je, cl, $i, hn, ks, Cs, ni, si, nc, dn, ul, hl, li, dl, Ps, fl, ai, Os, ac, se, fn, Ae, pn, Vi, uc, ci, qi, mn, pe, Yi, _n, ji, Xi, Fs, ke, hc, bn, dc, fc, mc, ut, _l, vl, gl, vn, Zi, _c, El, bc, gn, ui, Tl, Sn, gc, ee, En, Us, yl, Tn, Ks, Sc, In, xl, wl, Tt, hi, yn, xn, wn, Ji, Dn, Rn, Ln, Ic, Ue, Dl;
 var init_xterm = __esm({
-  "node_modules/@xterm/xterm/lib/xterm.mjs"() {
+  "../../../../../apps/welcome-dsh/node_modules/@xterm/xterm/lib/xterm.mjs"() {
     zs = Object.defineProperty;
     Rl = Object.getOwnPropertyDescriptor;
     Ll = (s15, t2) => {
@@ -9531,6 +9531,7 @@ var PT_BR = {
   // Antigravity's sign-in from any computer (#2048, paste-back). The expired sentence and the
   // expiry are the Bot chat's own (bots-dsh omni-ui), byte for byte.
   "Your Google account, through Antigravity": "Sua conta Google, pelo Antigravity",
+  "Your Grok plan, through Grok Build": "Seu plano do Grok, pelo Grok Build",
   "This link is not from this sign-in.": "Este link não é deste login.",
   "Signed in on another computer? Paste the address the browser ends on:": "Entrou em outro computador? Cole o endereço em que o navegador parou:",
   "Finishing the sign-in to {name}…": "Concluindo o login em {name}…",
@@ -9550,6 +9551,7 @@ var ZH = {
   // Its row in Connect AI and its sign-in from any computer (#2048, paste-back). The expired
   // sentence and the expiry are the Bot chat's own (bots-dsh i18n.js), byte for byte.
   "Your Google account, through Antigravity": "你的 Google 账号，通过 Antigravity",
+  "Your Grok plan, through Grok Build": "你的 Grok 套餐，通过 Grok Build",
   "Installing {name}…": "正在安装 {name}…",
   "The {cli} CLI is not on this computer. Automagik can install it for you.": "这台电脑上没有 {cli} CLI。Automagik 可以为你安装。",
   "The {cli} CLI is not on this computer. Turn {name} on to install it.": "这台电脑上没有 {cli} CLI。开启 {name} 即可安装。",
@@ -10400,7 +10402,7 @@ ${Object.entries(PRODUCT_LOCKUPS).map(([product, art]) => `.oai-lockup-${product
 body[data-ds-dark-theme] .oai-lockup-${product}{background-image:url("${art.cream}")}`).join("\n")}
 `;
 
-// node_modules/@xterm/xterm/css/xterm.css
+// ../../../../../apps/welcome-dsh/node_modules/@xterm/xterm/css/xterm.css
 var xterm_default = `/**
  * Copyright (c) 2014 The xterm.js authors. All rights reserved.
  * Copyright (c) 2012-2013, Christopher Jeffrey (MIT License)
@@ -12702,18 +12704,19 @@ function redactorFor(ctx) {
 
 // src/client/acp-agents.js
 var import_react9 = require("react");
-var CLI_OF = { "acp-claude": "claude", "acp-codex": "codex", "acp-hermes": "hermes", "acp-antigravity": "agy", "acp-omp": "omp" };
-var LOGO_OF = { "acp-claude": "CC", "acp-codex": "CX", "acp-hermes": "HM", "acp-antigravity": "AG", "acp-omp": "OM" };
+var CLI_OF = { "acp-claude": "claude", "acp-codex": "codex", "acp-hermes": "hermes", "acp-antigravity": "agy", "acp-omp": "omp", "acp-grok": "grok" };
+var LOGO_OF = { "acp-claude": "CC", "acp-codex": "CX", "acp-hermes": "HM", "acp-antigravity": "AG", "acp-omp": "OM", "acp-grok": "GB" };
 var isNative = (agent) => agent?.connector?.native === true;
 var NOT_THIS_SIGN_IN = "This link is not from this sign-in.";
 var EXPIRED_SIGN_IN = "This sign-in expired. Start again.";
 var signInWords = (message) => message === NOT_THIS_SIGN_IN ? t("This link is not from this sign-in.") : message === EXPIRED_SIGN_IN ? t("This sign-in expired. Start again.") : message;
-var isolatedSignIn = (agent) => agent.authScope === "isolated" && !isNative(agent);
+var CHAT_SIGN_IN = /* @__PURE__ */ new Set(["acp-claude", "acp-codex", "acp-grok"]);
+var isolatedSignIn = (agent) => agent.authScope === "isolated" && CHAT_SIGN_IN.has(agent.id) && (!isNative(agent) || agent.signInVia === "chat");
 var signInCommand = (agent) => agent.cli?.signInHint ?? SIGN_IN_OF[agent.id] ?? CLI_OF[agent.id] ?? agent.key;
 var SIGN_IN_OF = { "acp-claude": "claude auth login", "acp-codex": "codex login" };
 var CHAT_LOGIN = /* @__PURE__ */ Symbol.for("automagik.cli-login");
 function openChatLogin(provider, scope = globalThis, { attemptId } = {}) {
-  if (!Object.hasOwn(SIGN_IN_OF, provider)) return false;
+  if (!CHAT_SIGN_IN.has(provider)) return false;
   try {
     return scope[CHAT_LOGIN]?.open?.(provider, attemptId === void 0 ? void 0 : { attemptId }) === true;
   } catch {
@@ -12792,7 +12795,7 @@ function agentLines(agent, entry, { settings = false } = {}) {
   }
   lines.push({
     tone: "ok",
-    text: manual && agent.cli.managed === true && agent.cli.version ? t("Found the {cli} CLI (installed by Automagik as version {version}; it updates itself).", { cli, version: agent.cli.version }) : agent.cli.version ? t("Found the {cli} CLI on this computer (version {version}).", { cli, version: agent.cli.version }) : t("Found the {cli} CLI on this computer.", { cli })
+    text: manual && agent.cli.managed === true && agent.cli.version && agent.cli.updates !== "app" ? t("Found the {cli} CLI (installed by Automagik as version {version}; it updates itself).", { cli, version: agent.cli.version }) : agent.cli.version ? t("Found the {cli} CLI on this computer (version {version}).", { cli, version: agent.cli.version }) : t("Found the {cli} CLI on this computer.", { cli })
   });
   if (agent.sharedAccount === true) lines.push(sharedLine(name));
   const app = agent.appSignIn === true;
@@ -12810,8 +12813,8 @@ function agentLines(agent, entry, { settings = false } = {}) {
   }
   if (agent.signedIn === true && agent.consent === "needed" && !cliBusy(agent)) lines.push({ tone: "bad", text: t("{name} is signed in on this computer. Confirm its account in a Bot's chat before Bots use it.", { name }), action: "login", label: t("Confirm account") });
   if (app && agent.on && !cliBusy(agent)) lines.push(...appSignInLines(agent, name));
-  if (agent.signedIn === false && isNative(agent) && !app) lines.push({ tone: "bad", text: t("Not signed in to {name}. Run {command} in a terminal, then check again.", { name, command: signInCommand(agent) }), action: "check" });
-  if (agent.signedIn === false && !isNative(agent) && !cliBusy(agent)) {
+  if (agent.signedIn === false && isNative(agent) && !app && agent.signInVia !== "chat") lines.push({ tone: "bad", text: t("Not signed in to {name}. Run {command} in a terminal, then check again.", { name, command: signInCommand(agent) }), action: "check" });
+  if (agent.signedIn === false && (!isNative(agent) || agent.signInVia === "chat") && !cliBusy(agent)) {
     lines.push({ tone: "bad", text: t("Not signed in to {name}. Sign in from a Bot's chat.", { name }), action: "login" });
     if (!isolatedSignIn(agent)) lines.push({ tone: "muted", text: t("Or run {command} in a terminal, then check again.", { command: SIGN_IN_OF[agent.id] ?? cli }), action: "check" });
   }
@@ -12821,7 +12824,7 @@ function agentLines(agent, entry, { settings = false } = {}) {
   }
   if (!agent.on) {
     lines.push({ tone: "muted", text: t("Off. Turn it on to use {name} as a model in DSH.", { name }) });
-    if (app && agent.sharedAccount !== true) lines.push({ tone: "muted", text: t("Automagik keeps its own {name} sign-in, apart from the one in your terminal.", { name }) });
+    if ((app || agent.signInVia === "chat") && agent.sharedAccount !== true) lines.push({ tone: "muted", text: t("Automagik keeps its own {name} sign-in, apart from the one in your terminal.", { name }) });
     else if (isNative(agent)) lines.push({ tone: "muted", text: t("Turning it on lets Automagik use the sign-in {name} already has on this computer.", { name }) });
     return lines;
   }
@@ -13233,7 +13236,7 @@ var ACP_CSS = `
 var import_react10 = require("react");
 var VENDOR_TERMS = "Personal use under the vendor's terms";
 var FIRST_OTHERS = 4;
-var LOGOS = { gateway: "⇄", claude: "C", chatgpt: "G", antigravity: LOGO_OF["acp-antigravity"], deepseek: "D", kimi: "K", copilot: "P", grok: "X", openai: "O", openrouter: "R", zai: "Z", moonshot: "M", opencode: "OC", cliproxy: "⇄", ollama: "L" };
+var LOGOS = { gateway: "⇄", claude: "C", chatgpt: "G", antigravity: LOGO_OF["acp-antigravity"], "grok-build": LOGO_OF["acp-grok"], deepseek: "D", kimi: "K", copilot: "P", grok: "X", openai: "O", openrouter: "R", zai: "Z", moonshot: "M", opencode: "OC", cliproxy: "⇄", ollama: "L" };
 function subscriptionRows(subscriptions) {
   if (!subscriptions) return [];
   return SUBSCRIPTION_TILES.map((tile) => {
@@ -13421,7 +13424,7 @@ function SignInOrKey({ row, provider, onSaved, onClose }) {
     (0, import_react10.createElement)("button", { type: "button", onClick: () => setWay("key") }, (0, import_react10.createElement)("strong", null, t("Use an API key")), (0, import_react10.createElement)("span", null, t("Billed per use")))
   );
 }
-var CLI_ROWS = { claude: "acp-claude", chatgpt: "acp-codex", antigravity: "acp-antigravity" };
+var CLI_ROWS = { claude: "acp-claude", chatgpt: "acp-codex", antigravity: "acp-antigravity", "grok-build": "acp-grok" };
 function cliAgentOf(row, acp) {
   const id = CLI_ROWS[row.id];
   if (id === void 0) return void 0;
@@ -13430,6 +13433,7 @@ function cliAgentOf(row, acp) {
 var acpBusy = (acp) => acp ? acp.busy !== null : false;
 var canSignIn = (agent) => agent.cli.found === true && agent.cli.state !== "installing" && agent.cli.state !== "failed" && agent.cli.updating !== true;
 var appRow = (agent) => agent?.appSignIn === true;
+var nativeSetup = (agent) => appRow(agent) || agent?.signInVia === "chat";
 function AppAgentSetup({ agent, acp, onClose }) {
   const busy = acpBusy(acp);
   const problem = acp?.problems?.[agent.id];
@@ -13451,7 +13455,7 @@ function CliSetup({ row, agent, acp, onSaved, onClose }) {
   if (way === "key" || agent === void 0 && row.keyUrl) return (0, import_react10.createElement)(KeyForm, { row, provider: providerOf(row), onSaved });
   if (agent === void 0) return (0, import_react10.createElement)("p", null, t("This DSH offers no {name} sign-in.", { name: row.name }));
   const busy = acpBusy(acp);
-  const signIn = canSignIn(agent);
+  const signIn = agent.signInVia !== "chat" && canSignIn(agent);
   const failure = connectorFailureLine(agent);
   const lines = signIn ? [failure].filter(Boolean) : agentLines(agent);
   const problem = acp?.problems?.[agent.id];
@@ -13505,7 +13509,7 @@ function Duplicates({ row, onDedupe }) {
 function Row({ row, acp, open, busy, problem, onFlip, onSaved, onClose, onDedupe }) {
   const logo = LOGOS[row.id] ?? row.name.slice(0, 1);
   const agent = cliAgentOf(row, acp);
-  const settling = !row.on && !open && agent?.on === true && (agent.signedIn === true && agent.cli.found === true || appRow(agent));
+  const settling = !row.on && !open && agent?.on === true && (agent.signedIn === true && agent.cli.found === true || nativeSetup(agent));
   const failure = !open && !settling ? connectorFailureLine(agent) : void 0;
   const lines = settling ? agentLines(agent) : [failure].filter(Boolean);
   const agentProblem = appRow(agent) && !open ? acp?.problems?.[agent.id] : null;
@@ -13573,7 +13577,7 @@ function ConnectAiStep(props) {
     const action = flipAction(row);
     say(row.id, null);
     const agent = cliAgentOf(row, acp);
-    if (action === "setup" && appRow(agent)) {
+    if (action === "setup" && nativeSetup(agent)) {
       if (!acp.isOn(agent)) {
         if (await acp.flip(agent)) setOpen(row.id);
       } else if (open === row.id) {

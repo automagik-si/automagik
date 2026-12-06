@@ -592,6 +592,7 @@ export const PT_BR = {
   // Antigravity's sign-in from any computer (#2048, paste-back). The expired sentence and the
   // expiry are the Bot chat's own (bots-dsh omni-ui), byte for byte.
   'Your Google account, through Antigravity': 'Sua conta Google, pelo Antigravity',
+  'Your Grok plan, through Grok Build': 'Seu plano do Grok, pelo Grok Build',
   'This link is not from this sign-in.': 'Este link não é deste login.',
   'Signed in on another computer? Paste the address the browser ends on:': 'Entrou em outro computador? Cole o endereço em que o navegador parou:',
   'Finishing the sign-in to {name}…': 'Concluindo o login em {name}…',
@@ -618,6 +619,7 @@ export const ZH = {
   // Its row in Connect AI and its sign-in from any computer (#2048, paste-back). The expired
   // sentence and the expiry are the Bot chat's own (bots-dsh i18n.js), byte for byte.
   'Your Google account, through Antigravity': '你的 Google 账号，通过 Antigravity',
+  'Your Grok plan, through Grok Build': '你的 Grok 套餐，通过 Grok Build',
   'Installing {name}…': '正在安装 {name}…',
   'The {cli} CLI is not on this computer. Automagik can install it for you.': '这台电脑上没有 {cli} CLI。Automagik 可以为你安装。',
   'The {cli} CLI is not on this computer. Turn {name} on to install it.': '这台电脑上没有 {cli} CLI。开启 {name} 即可安装。',
