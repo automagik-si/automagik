@@ -828,7 +828,7 @@ describe('Worker + D1 identity', () => {
   test('unsupported sign-in, sign-up, password reset, social and public registration routes are absent', async () => {
     for (const path of ['/sign-up/email', '/sign-in/email', '/sign-in/social', '/request-password-reset',
       '/oauth2/register', '/oauth2/create-client', '/sign-in/phone-number',
-      '/organization/create', '/organization/accept-invitation', '/device/code', '/oauth2/introspect']) {
+      '/organization/create', '/organization/accept-invitation', '/device/token', '/oauth2/introspect']) {
       expect((await request(`/api/auth${path}`, {})).status).toBe(404);
     }
     expect((await request('/api/auth/oauth2/register', {
@@ -1360,7 +1360,10 @@ describe('passkeys on an existing account', () => {
     state = resolve(await mkdtemp(`${root}/legacy-db-`));
     runtime = await instance();
     const db = await runtime.getD1Database('DB');
-    await migrate(db, ['0001_auth.sql', '0002_whatsapp.sql', '0004_session_sign_in_method.sql']);
+    // The device grant's table is Better Auth schema the current Worker needs on every request;
+    // it ships before the Worker, so a restored database has it whatever its admission history.
+    await migrate(db, ['0001_auth.sql', '0002_whatsapp.sql', '0004_session_sign_in_method.sql',
+      '0009_device_authorization.sql']);
     for (const table of ['user', 'passkey']) {
       const record = (await source.prepare(`SELECT * FROM "${table}"`).first<Record<string, string | number | null>>())!;
       const columns = Object.keys(record);

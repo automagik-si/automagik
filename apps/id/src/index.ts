@@ -9,11 +9,38 @@ import { inbound, readChallenge, whatsappEnabled } from './whatsapp';
 import { passkeySiteName } from './site';
 import { ADD_PASSKEY_HEADER, ADD_PASSKEY_ROUTES, PASSKEY_ACCOUNT_ROUTES, RECOVER_PASSKEY_ROUTES,
   RECOVERY_CONTEXT_PREFIX, freshPasskeySession, FRESH_SIGN_IN_MS, passkeyView } from './passkeys';
-import { cleanupOrphanUsers } from './cleanup';
+import { cleanupExpiredDeviceCodes, cleanupOrphanUsers } from './cleanup';
 import { authorizeCredential, checkRecovery, checkTicket, passkeyAdmissionFailure, recoveryRefusal,
   recoveryState, refusal } from './gate';
 import { ADMISSION_HEADER, ADMISSION_MESSAGES, DEFAULT_USER_NAME } from './admission';
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from './strict-oauth-grants';
+import { identityResources, localDeviceResources } from './oauth-resources';
+import clients from '../clients.json';
+
+// The pages the Worker serves, each at its own address only.
+const PAGES = new Set(['/sign-in', '/consent', '/device', '/signed-in']);
+
+// Names a page may show for a native app: the reviewed clients.json entries, nothing typed into
+// an address. A loopback CLI sends the browser to /signed-in?app=<client id> when it is done.
+const NATIVE_APP_NAMES: ReadonlyMap<string, string> = new Map(clients
+  .filter(client => client.applicationType === 'native').map(client => [client.clientId, client.name]));
+const CLIENT_NAMES: ReadonlyMap<string, string> = new Map(clients.map(client => [client.clientId, client.name]));
+const RESOURCE_NAMES: ReadonlyMap<string, string> = new Map([...localDeviceResources, ...identityResources]
+  .map(({ identifier, name }) => [identifier, name]));
+
+// The device page reviews a code's request: its reviewed client and resources, by name.
+function namedDeviceRequest(body: unknown): unknown {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
+  const request = body as { client_id?: unknown; resource?: unknown };
+  const named: Record<string, unknown> = { ...request };
+  if (typeof request.client_id === 'string' && CLIENT_NAMES.has(request.client_id)) {
+    named.client_name = CLIENT_NAMES.get(request.client_id);
+  }
+  const resources = typeof request.resource === 'string' ? [request.resource] :
+    Array.isArray(request.resource) ? request.resource.filter(entry => typeof entry === 'string') : [];
+  if (resources.length) named.resource_names = resources.map(resource => RESOURCE_NAMES.get(resource) ?? resource);
+  return named;
+}
 
 function publicData(value: unknown, hidden: readonly string[] = ['email', 'emailVerified']): unknown {
   if (Array.isArray(value)) return value.map(entry => publicData(entry, hidden));
@@ -54,7 +81,7 @@ function internalServerError(): Response {
   });
 }
 
-// The pages answer only at /sign-in and /consent, where the Worker adds their headers.
+// The pages answer only at their own addresses (PAGES), where the Worker adds their headers.
 // A direct .html path, however it is spelled, is not a page.
 function directPage(pathname: string): boolean {
   try {
@@ -94,7 +121,7 @@ const router = {
       });
     }
     const url = new URL(request.url);
-    if (url.pathname === '/sign-in' || url.pathname === '/consent') {
+    if (PAGES.has(url.pathname)) {
       if (env.PAGES) {
         const page = new URL(`${url.pathname.slice(1)}.html`, url.origin);
         const response = await env.PAGES.fetch(new Request(page, request));
@@ -110,6 +137,11 @@ const router = {
     const whatsappOn = whatsappEnabled(env);
     if (url.pathname === '/api/id/config') {
       return Response.json({ phoneEnabled: false, whatsappEnabled: whatsappOn });
+    }
+    if (url.pathname === '/api/id/app') {
+      const name = NATIVE_APP_NAMES.get(url.searchParams.get('client_id') ?? '');
+      if (request.method !== 'GET' || !name) return new Response('Not found', { status: 404 });
+      return Response.json({ client_id: url.searchParams.get('client_id'), client_name: name });
     }
     if (url.pathname === '/api/omni/inbound') {
       if (!whatsappOn || request.method !== 'POST') return new Response('Not found', { status: 404 });
@@ -186,6 +218,8 @@ const router = {
       '/oauth2/authorize', '/oauth2/token', '/oauth2/userinfo', '/oauth2/revoke',
       '/oauth2/end-session', '/oauth2/end-session/confirm', '/oauth2/consent', '/oauth2/continue',
       '/oauth2/public-client-prelogin', GRANT_STATUS, GRANT_INVALIDATIONS,
+      // RFC 8628. `/device/token`, which would start a first-party session, is not offered.
+      '/device/code', '/device', '/device/approve', '/device/deny',
       ...(whatsappOn ? ['/whatsapp/start', '/whatsapp/status'] : []),
       ...ADD_PASSKEY_ROUTES.keys(), ...RECOVER_PASSKEY_ROUTES.keys(), ...PASSKEY_ACCOUNT_ROUTES,
     ]);
@@ -293,9 +327,10 @@ const router = {
       const text = await response.text();
       if (!text) return new Response(null, response);
       // The list holds the person's other sessions: their tokens would let a script take them over.
-      const body = addTarget === '/passkey/verify-registration' && response.ok ?
-        passkeyView(JSON.parse(text)) : publicData(JSON.parse(text),
-          path === '/list-sessions' ? ['email', 'emailVerified', 'token'] : undefined);
+      const parsed = JSON.parse(text);
+      const body = addTarget === '/passkey/verify-registration' && response.ok ? passkeyView(parsed) :
+        path === '/device' && response.ok ? namedDeviceRequest(publicData(parsed)) :
+        publicData(parsed, path === '/list-sessions' ? ['email', 'emailVerified', 'token'] : undefined);
       return new Response(JSON.stringify(body), response);
     }
     return response;
@@ -312,11 +347,17 @@ export default {
     }
   },
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
-    try {
-      const removed = await cleanupOrphanUsers(env.DB);
-      if (removed > 0) console.info('Automagik ID orphan cleanup', { removed });
-    } catch {
-      throw new Error('Automagik ID orphan cleanup failed');
+    // Each sweep runs whatever the other one does; a failure is reported after both.
+    const [orphans, deviceCodes] = await Promise.allSettled([
+      cleanupOrphanUsers(env.DB), cleanupExpiredDeviceCodes(env.DB),
+    ]);
+    if (orphans.status === 'fulfilled' && orphans.value > 0) {
+      console.info('Automagik ID orphan cleanup', { removed: orphans.value });
     }
+    if (deviceCodes.status === 'fulfilled' && deviceCodes.value > 0) {
+      console.info('Automagik ID device code cleanup', { removed: deviceCodes.value });
+    }
+    if (orphans.status === 'rejected') throw new Error('Automagik ID orphan cleanup failed');
+    if (deviceCodes.status === 'rejected') throw new Error('Automagik ID device code cleanup failed');
   },
 } satisfies ExportedHandler<Env>;

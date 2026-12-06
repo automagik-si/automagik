@@ -34,8 +34,9 @@ const CONTRACT = [
   '/api/auth/passkey/generate-register-options', '/api/auth/passkey/verify-registration',
   '/api/auth/passkey/recover/generate-register-options', '/api/auth/passkey/recover/verify-registration',
   '/api/auth/whatsapp/start', '/api/auth/whatsapp/status',
+  '/api/auth/device', '/api/auth/device/approve', '/api/auth/device/deny', '/api/id/app',
 ];
-const PAGES = ['sign-in', 'consent'] as const;
+const PAGES = ['sign-in', 'consent', 'device', 'signed-in'] as const;
 const digest = (value: string) => createHash('sha256').update(value).digest('base64url');
 const read = (name: string) => readFile(resolve('pages', name), 'utf8');
 
@@ -47,10 +48,14 @@ describe('pages: files', () => {
     const called = [...script.matchAll(/['"`](\/api\/[^'"`?]*)/g)].map(match => match[1]);
     expect(called.length).toBeGreaterThan(8);
     for (const path of called) expect(CONTRACT, path).toContain(path);
-    // The only other address it builds is the sign-in page, with the query as it came.
+    // The only other addresses it builds are the sign-in page, with the query as it came or
+    // with the device page to come back to, and the device page itself.
     const others = [...script.matchAll(/['"`](\/[a-z][^'"`\s]*)/g)].map(match => match[1])
       .filter(path => !path.startsWith('/api/'));
-    expect([...new Set(others)]).toEqual(['/sign-in?${oauthQuery}']);
+    expect([...new Set(others)].sort()).toEqual(['/device', '/device?user_code=${encodeURIComponent(code)}',
+      '/sign-in?${oauthQuery}', '/sign-in?return_to=${encodeURIComponent(here)}']);
+    // A sign-in goes back only to the device page, and only as this exact shape says.
+    expect(script).toContain(String.raw`/^\/device(?:\?user_code=[A-Za-z0-9-]{1,32})?$/.test(back)`);
   });
 
   test('the page script stores nothing, logs nothing and writes no markup', async () => {
@@ -74,8 +79,10 @@ describe('pages: files', () => {
       expect(html.match(/<script\b[^>]*>/g), page).toEqual(['<script src="/id.js" defer>']);
       expect(/<style\b|\sstyle=|\son[a-z]+=|javascript:/i.test(html), page).toBe(false);
       expect(/type="(email|password)"|autocomplete="[^"]*(email|password)/i.test(html), page).toBe(false);
-      // Nothing is typed on these pages: no phone number, no code.
-      expect(/<(input|textarea|select|form)\b/i.test(html), page).toBe(false);
+      // Nothing is typed on these pages, no phone number and no sign-in code: only the device page
+      // has one field, for the code a terminal shows, and no form to submit it anywhere.
+      expect(html.match(/<(input|textarea|select|form)\b[^>]*>/gi) ?? [], page).toEqual(page === 'device' ?
+        ['<input class="code-field" id="user-code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" placeholder="XXXX-XXXX">'] : []);
       for (const match of html.matchAll(/\s(?:src|href)="([^"]+)"/g)) loaded.add(match[1]);
     }
     expect(loaded.size).toBeGreaterThan(5);
@@ -292,7 +299,7 @@ function expectOnlyContract(seen: { requests: string[] }, origin: string, exits:
     if (exits.some(exit => raw.startsWith(exit))) continue;
     const url = new URL(raw);
     expect(url.origin, entry).toBe(origin);
-    const fine = url.pathname === '/sign-in' || url.pathname === '/consent' || url.pathname === '/id.css' ||
+    const fine = PAGES.some(page => url.pathname === `/${page}`) || url.pathname === '/id.css' ||
       url.pathname === '/id.js' || url.pathname.startsWith('/assets/') || CONTRACT.includes(url.pathname);
     expect(fine, entry).toBe(true);
   }
@@ -498,6 +505,11 @@ describe('security headers', () => {
     const { origin } = await world();
     const routes: [string, RequestInit, number][] = [
       ['/sign-in?state=opaque', {}, 200], ['/consent', {}, 200],
+      ['/device?user_code=ABCD-EFGH', {}, 200], ['/signed-in?app=alex-cli', {}, 200],
+      ['/device.html', {}, 404], ['/signed-in.html', {}, 404],
+      ['/api/id/app?client_id=alex-cli', {}, 200], ['/api/id/app?client_id=FakeBank', {}, 404],
+      ['/api/auth/device?user_code=ABCDEFGH', {}, 400],
+      ['/api/auth/device/token', { method: 'POST' }, 404],
       ['/id.css', {}, 200], ['/id.js', {}, 200], ['/assets/genie-faces.webp', {}, 200],
       ['/assets/manrope-latin.woff2', {}, 200], ['/assets/automagik-lockup-three-colours-ink-header.svg', {}, 200],
       ['/sign-in.html', {}, 404], ['/consent.html', {}, 404], ['/assets/missing.png', {}, 404],
@@ -960,6 +972,21 @@ const recovery = 'recover=stub.recovery.value';
 const RECOVERY_OPTIONS = '/api/auth/passkey/recover/generate-register-options';
 const RECOVERY_VERIFY = '/api/auth/passkey/recover/verify-registration';
 const recoverClick = (page: any) => page.locator('#recover-passkey').click();
+// Connect a device: a passkey session, the code's request as the service names it.
+const passkeyAccount = { session: { id: 'session', userId: 'user', signInMethod: 'passkey' }, user: { id: 'user', name: 'Automagik user' } };
+const namedAccount = { ...passkeyAccount, user: { id: 'user', name: 'Ada Lovelace' } };
+const DEVICE = '/api/auth/device';
+const alexAsks = { json: {
+  user_code: 'ABCDEFGH', status: 'pending', client_id: 'alex-cli', client_name: 'Alex CLI', scope: 'openid profile offline_access',
+  resource: 'https://llm.automagik.si', resource_names: ['Automagik LLM Gateway'],
+} };
+const deviceSignedIn = { '/api/auth/get-session': { json: passkeyAccount } };
+const checkCode = (page: any) => page.locator('#check').click();
+const allowDevice = async (page: any) => { await checkCode(page); await page.locator('[data-view="ask"]:not([hidden])').waitFor(); await page.locator('#approve').click(); };
+const backToDevice = 'return_to=%2Fdevice%3Fuser_code%3DABCD-EFGH';
+const signedOutOfDevice = 'Use your passkey to connect the device.';
+const alexDone = 'You’re signed in to Alex CLI — you can close this tab and return to your terminal.';
+const closeTab = 'You can close this tab and return to your terminal.';
 
 const scenes: Scene[] = [
   { name: 'sign-in-01-loading', page: 'sign-in', query: cloud,
@@ -1384,6 +1411,134 @@ const scenes: Scene[] = [
   { name: 'consent-11-no-connection-on-load', page: 'consent', query: request('openid+profile'), refused: 2,
     api: { '/api/auth/get-session': { drop: true }, '/api/auth/oauth2/public-client-prelogin': { drop: true } },
     title: 'Allow access', say: 'Can’t reach Automagik. Check your connection.', view: 'retry' },
+
+  { name: 'device-01-loading', page: 'device', query: 'user_code=ABCD-EFGH', api: { '/api/auth/get-session': { hang: true } },
+    title: 'Connect a device', say: 'One moment…', view: 'loading' },
+  { name: 'device-02-signed-out-signs-in-with-a-passkey-first', page: 'device', query: 'user_code=abcd-efgh',
+    api: { ...whatsappOn, '/api/auth/get-session': { json: null } },
+    title: 'Sign in to Automagik', say: signedOutOfDevice, view: 'passkey',
+    more: async (page, calls) => {
+      expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(`/sign-in?${backToDevice}`);
+      // A device needs a passkey: WhatsApp is not offered for it, and nothing was asked of the code.
+      expect(await page.locator('#whatsapp-offer').isHidden()).toBe(true);
+      expect(made(calls, DEVICE)).toEqual([]);
+    } },
+  { name: 'device-03-a-whatsapp-session-signs-in-with-a-passkey-first', page: 'device', query: 'user_code=ABCDEFGH',
+    api: { '/api/auth/get-session': { json: { ...passkeyAccount, session: { ...passkeyAccount.session, signInMethod: 'whatsapp' } } } },
+    title: 'Sign in to Automagik', say: signedOutOfDevice, view: 'passkey',
+    more: async (page) => { expect(new URL(page.url()).search).toBe(`?${backToDevice}`); } },
+  { name: 'device-04-code', page: 'device', query: 'user_code=abcdefgh', api: deviceSignedIn,
+    title: 'Connect a device', say: 'Enter the code your terminal shows.', view: 'code',
+    more: async (page, calls) => {
+      expect(await page.locator('#user-code').inputValue()).toBe('ABCD-EFGH');
+      // Never on load: the person checks the code first.
+      expect(made(calls, DEVICE)).toEqual([]);
+      expect(made(calls, '/api/auth/device/approve')).toEqual([]);
+    } },
+  { name: 'device-05-code-too-short', page: 'device', api: deviceSignedIn,
+    act: async (page) => { await page.locator('#user-code').fill('ab'); await checkCode(page); },
+    title: 'Connect a device', say: 'Type the code from your terminal, like ABCD-EFGH.', view: 'code',
+    more: async (page, calls) => {
+      expect(await page.locator('#user-code').getAttribute('aria-invalid')).toBe('true');
+      expect(made(calls, DEVICE)).toEqual([]);
+    } },
+  { name: 'device-06-ask', page: 'device', query: 'user_code=ABCD-EFGH', api: { ...deviceSignedIn, [DEVICE]: alexAsks },
+    act: checkCode,
+    title: 'Allow Alex CLI?', say: 'Allow Alex CLI only if you started it and the code matches.', view: 'ask',
+    more: async (page, calls) => {
+      expect(made(calls, DEVICE).map(call => call.search)).toEqual(['?user_code=ABCDEFGH']);
+      expect(await page.locator('#who').innerText()).toBe('Signed in with Automagik ID');
+      expect(await page.locator('#ask-code').innerText()).toBe('Code ABCD-EFGH');
+      expect(await page.locator('#asks strong').allInnerTexts()).toEqual(['Know it’s you', 'See your profile', 'Stay connected', 'Use Automagik LLM Gateway']);
+      expect(made(calls, '/api/auth/device/approve')).toEqual([]);
+    } },
+  { name: 'device-07-ask-named-account', page: 'device', query: 'user_code=ABCD-EFGH',
+    api: { '/api/auth/get-session': { json: namedAccount }, [DEVICE]: alexAsks }, act: checkCode,
+    title: 'Allow Alex CLI?', say: 'Allow Alex CLI only if you started it and the code matches.', view: 'ask',
+    more: async (page) => { expect(await page.locator('#who').innerText()).toBe('Signed in as Ada Lovelace'); } },
+  { name: 'device-08-allowed', page: 'device', query: 'user_code=ABCD-EFGH',
+    api: { ...deviceSignedIn, [DEVICE]: alexAsks, '/api/auth/device/approve': { json: { success: true } } }, act: allowDevice,
+    title: 'You’re signed in to Alex CLI', say: 'All set!', view: 'done',
+    more: async (page, calls) => {
+      expect(await page.locator('#done-text').innerText()).toBe(alexDone);
+      expect(made(calls, '/api/auth/device/approve').map(call => [call.method, call.body])).toEqual([['POST', '{"userCode":"ABCDEFGH"}']]);
+      expect(made(calls, '/api/auth/device/deny')).toEqual([]);
+    } },
+  { name: 'device-09-cancelled', page: 'device', query: 'user_code=ABCD-EFGH',
+    api: { ...deviceSignedIn, [DEVICE]: alexAsks, '/api/auth/device/deny': { json: { success: true } } },
+    act: async (page) => { await checkCode(page); await page.locator('[data-view="ask"]:not([hidden])').waitFor(); await page.locator('#refuse').click(); },
+    title: 'Cancelled', say: 'No problem.', view: 'done',
+    more: async (page, calls) => {
+      expect(await page.locator('#done-text').innerText()).toBe('Nothing was connected. You can close this tab.');
+      expect(made(calls, '/api/auth/device/approve')).toEqual([]);
+    } },
+  { name: 'device-10-wrong-code', page: 'device', query: 'user_code=ABCD-EFGH', refused: 1,
+    api: { ...deviceSignedIn, [DEVICE]: { status: 400, json: { error: 'invalid_request', error_description: '<b>raw</b>' } } },
+    act: checkCode,
+    title: 'Connect a device', say: 'That code isn’t right. Check your terminal and try again.', view: 'code' },
+  { name: 'device-11-expired-code', page: 'device', query: 'user_code=ABCD-EFGH', refused: 1,
+    api: { ...deviceSignedIn, [DEVICE]: { status: 400, json: { error: 'expired_token' } } }, act: checkCode,
+    title: 'This code has expired', say: 'That code ran out.', view: 'stop',
+    more: async (page) => { expect(await page.locator('#stop-text').innerText()).toBe('Start the sign-in again in your terminal for a new code.'); } },
+  { name: 'device-12-code-already-answered', page: 'device', query: 'user_code=ABCD-EFGH',
+    api: { ...deviceSignedIn, [DEVICE]: { json: { user_code: 'ABCDEFGH', status: 'approved' } } }, act: checkCode,
+    title: 'This code was used', say: 'That code was already answered.', view: 'stop' },
+  { name: 'device-13-another-account', page: 'device', query: 'user_code=ABCD-EFGH',
+    api: { ...deviceSignedIn, [DEVICE]: { json: { user_code: 'ABCDEFGH', status: 'pending' } } }, act: checkCode,
+    title: 'Not allowed', say: 'That code belongs to another account.', view: 'stop' },
+  { name: 'device-14-no-connection-on-allow', page: 'device', query: 'user_code=ABCD-EFGH', refused: 1,
+    api: { ...deviceSignedIn, [DEVICE]: alexAsks, '/api/auth/device/approve': { drop: true } }, act: allowDevice,
+    title: 'Allow Alex CLI?', say: 'Can’t reach Automagik. Check your connection.', view: 'ask',
+    more: async (page) => { expect(await page.locator('#approve').isEnabled()).toBe(true); } },
+
+  { name: 'signed-in-01-alex', page: 'signed-in', query: 'app=alex-cli',
+    api: { '/api/id/app': { json: { client_id: 'alex-cli', client_name: 'Alex CLI' } } },
+    title: 'You’re signed in to Alex CLI', say: 'All set!', view: 'done',
+    more: async (page) => {
+      expect(await page.locator('#done-text').innerText()).toBe(closeTab);
+      expect(await page.locator('#who').isHidden()).toBe(true);
+    } },
+  { name: 'signed-in-02-named-account', page: 'signed-in', query: 'app=alex-cli',
+    api: { '/api/id/app': { json: { client_id: 'alex-cli', client_name: 'Alex CLI' } }, '/api/auth/get-session': { json: namedAccount } },
+    title: 'You’re signed in to Alex CLI', say: 'All set!', view: 'done',
+    more: async (page) => { expect(await page.locator('#who').innerText()).toBe('Signed in as Ada Lovelace'); } },
+  { name: 'signed-in-03-placeholder-name-not-shown', page: 'signed-in', query: 'app=alex-cli',
+    api: { '/api/id/app': { json: { client_id: 'alex-cli', client_name: 'Alex CLI' } }, '/api/auth/get-session': { json: passkeyAccount } },
+    title: 'You’re signed in to Alex CLI', say: 'All set!', view: 'done',
+    more: async (page) => { expect(await page.locator('#who').isHidden()).toBe(true); } },
+  { name: 'signed-in-04-an-unknown-app-is-not-named', page: 'signed-in', query: 'app=fake-bank', refused: 1,
+    api: { '/api/id/app': { status: 404, body: 'Not found' } },
+    title: 'You’re signed in', say: 'All set!', view: 'done',
+    more: async (page) => { expect(await page.locator('body').innerText()).not.toMatch(/fake-bank/i); } },
+  { name: 'signed-in-05-text-in-the-address-is-never-shown', page: 'signed-in',
+    query: 'app=%3Cscript%3EFakeBank%3C%2Fscript%3E',
+    title: 'You’re signed in', say: 'All set!', view: 'done',
+    more: async (page, calls) => {
+      expect(made(calls, '/api/id/app')).toEqual([]);
+      expect(await page.locator('body').innerText()).not.toMatch(/FakeBank|script/i);
+      expect(await page.locator('script').count()).toBe(1);
+    } },
+
+  { name: 'sign-in-42-back-to-the-device-with-a-passkey-session', page: 'sign-in', query: backToDevice, api: deviceSignedIn,
+    title: 'Connect a device', say: 'Enter the code your terminal shows.', view: 'code',
+    more: async (page) => {
+      expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe('/device?user_code=ABCD-EFGH');
+      expect(await page.locator('#user-code').inputValue()).toBe('ABCD-EFGH');
+    } },
+  // A same-origin page the rule refuses comes first: following it would show that page's own words.
+  { name: 'sign-in-43-return-to-elsewhere-is-never-followed', page: 'sign-in', query: 'return_to=%2Fsigned-in', api: deviceSignedIn,
+    title: 'You’re signed in', say: 'You’re in!', view: 'done',
+    more: async (page) => {
+      for (const elsewhere of ['//evil.example/', 'https://evil.example/', '/\\evil.example', '/device/../consent', '/devices', '/device?user_code=AB&next=%2F%2Fevil',
+        '/device?user_code=<b>', 'javascript:alert(1)', '/device#x']) {
+        await page.goto(page.url().split('?')[0] + '?' + new URLSearchParams({ return_to: elsewhere }));
+        await page.locator('#card [data-view="done"]:not([hidden])').waitFor();
+        expect(new URL(page.url()).pathname, elsewhere).toBe('/sign-in');
+      }
+      await page.goto(page.url().split('?')[0] + `?${backToDevice}&return_to=%2Fdevice`);
+      await page.locator('#card [data-view="done"]:not([hidden])').waitFor();
+      expect(new URL(page.url()).pathname).toBe('/sign-in');
+    } },
 ];
 
 // The browser's own passkey prompt cannot be pictured, so each state scripts its outcome.
@@ -1566,6 +1721,45 @@ describe('pages: every state', () => {
     }
   }, 180000);
 
+  test('connect a device and signed in: 1440 and 390, light and dark, nothing overflows or errs', async ({ skip }) => {
+    if (!(await chromium())) return skip();
+    const { origin } = await world();
+    const named = (name: string) => scenes.find(scene => scene.name === name)!;
+    const check = `(() => {
+      const image = document.querySelector('.brand img'), card = document.querySelector('#card').getBoundingClientRect();
+      const pet = document.querySelector('#pet').getBoundingClientRect();
+      return {
+        over: document.documentElement.scrollWidth - innerWidth, logo: image.currentSrc.split('/').pop(), drawn: image.naturalWidth > 0,
+        clipped: [...document.querySelectorAll('#card .button, #card h1, #say, #user-code, #who, #ask-code, #done-text')]
+          .filter(node => node.offsetParent && node.scrollWidth > node.clientWidth + 1).map(node => node.id || node.className),
+        inside: card.left >= 0 && card.right <= innerWidth, genie: getComputedStyle(document.querySelector('#pet')).backgroundImage,
+        front: document.elementFromPoint(pet.left + pet.width / 2, card.top + 2)?.id ?? '',
+      };
+    })()`;
+    for (const colorScheme of ['light', 'dark'] as const) {
+      for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+        const context = await browser.newContext({ viewport: { width, height }, colorScheme, reducedMotion: 'reduce',
+          ...(width < 700 ? { hasTouch: true, isMobile: true } : {}) });
+        for (const name of ['device-04-code', 'device-06-ask', 'device-08-allowed', 'device-11-expired-code', 'signed-in-01-alex', 'signed-in-02-named-account']) {
+          const label = `${name} ${colorScheme} ${width}`;
+          const scene = named(name);
+          const { page, seen } = await stage(context, origin, scene, width < 700);
+          expect(await heading(page), label).toBe(scene.title);
+          const drawn = await page.evaluate(check) as any;
+          expect(drawn.over, label).toBeLessThanOrEqual(0);
+          expect(drawn.clipped, label).toEqual([]);
+          expect([drawn.logo, drawn.drawn, drawn.inside, drawn.front], label)
+            .toEqual([`automagik-lockup-three-colours-${colorScheme === 'dark' ? 'cream' : 'ink'}-header.svg`, true, true, 'pet']);
+          expect(drawn.genie, label).toContain('/assets/genie-faces.webp');
+          expectOnlyContract(seen, origin);
+          expectErrors(seen, scene.refused ?? 0);
+          await page.close();
+        }
+        await context.close();
+      }
+    }
+  }, 240000);
+
   test('a framed page shows nothing and calls nothing', async ({ skip }) => {
     if (!(await chromium())) return skip();
     const { origin } = await world();
@@ -1585,7 +1779,7 @@ describe('pages: every state', () => {
     await page.goto(`${origin}/host`);
     await page.waitForLoadState('networkidle');
     const frames = page.frames().slice(1);
-    expect(frames).toHaveLength(4);
+    expect(frames).toHaveLength(PAGES.length * 2);
     let refused = 0;
     let hidden = 0;
     for (const frame of frames) {
@@ -1598,8 +1792,8 @@ describe('pages: every state', () => {
         refused++;
       }
     }
-    expect([refused, hidden]).toEqual([2, 2]);
-    expect(seen.requests.filter(entry => entry.includes(`${origin}/id.js`))).toHaveLength(2);
+    expect([refused, hidden]).toEqual([PAGES.length, PAGES.length]);
+    expect(seen.requests.filter(entry => entry.includes(`${origin}/id.js`))).toHaveLength(PAGES.length);
     expect(seen.requests.filter(entry => entry.includes('/api/'))).toEqual([]);
     await context.close();
   }, 60000);

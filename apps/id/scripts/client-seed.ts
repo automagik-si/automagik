@@ -3,7 +3,8 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, typ
 import clients from '../clients.json';
 import { seedClientId } from '../src/client-policy';
 import {
-  brainAccessTokenTtl, identityScopes, localDeviceClientIds, localDeviceResources, oauthResourceOptions,
+  brainAccessTokenTtl, identityResources, identityScopes, localDeviceClientIds, localDeviceResources,
+  oauthResourceOptions,
 } from '../src/oauth-resources';
 
 const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
@@ -189,18 +190,25 @@ export function clientSeedSQL(cloudSecretHash: string, overrides: ClientSeedOver
       keys.filter(key => key !== 'id' && key !== 'clientId')
         .map(key => `"${key}" = excluded."${key}"`).join(', ') + ';';
   });
-  const resources = localDeviceResources.flatMap(({ identifier, name }) => {
-    const resource = sqlString(identifier);
-    const scopes = sqlString(JSON.stringify(oauthResourceOptions.scopes));
+  const resource = (identifier: string, name: string, accessTokenTtl: number, allowedScopes: readonly string[],
+    clientIds: readonly string[]) => {
+    const target = sqlString(identifier);
+    const scopes = sqlString(JSON.stringify(allowedScopes));
     return [
       `INSERT INTO "oauthResource" (id, identifier, name, accessTokenTtl, allowedScopes, disabled)
-       VALUES (${sqlString(`seed:${identifier}`)}, ${resource}, ${sqlString(name)}, ${brainAccessTokenTtl}, ${scopes}, 0)
+       VALUES (${sqlString(`seed:${identifier}`)}, ${target}, ${sqlString(name)}, ${accessTokenTtl}, ${scopes}, 0)
        ON CONFLICT(identifier) DO UPDATE SET name = excluded.name, accessTokenTtl = excluded.accessTokenTtl,
          allowedScopes = excluded.allowedScopes, disabled = excluded.disabled;`,
-      ...localDeviceClientIds.map(clientId => `INSERT INTO "oauthClientResource" (id, clientId, resourceId)
-        VALUES (${sqlString(`seed:${clientId}:${identifier}`)}, ${sqlString(clientId)}, ${resource})
+      ...clientIds.map(clientId => `INSERT INTO "oauthClientResource" (id, clientId, resourceId)
+        VALUES (${sqlString(`seed:${clientId}:${identifier}`)}, ${sqlString(clientId)}, ${target})
         ON CONFLICT(id) DO NOTHING;`),
     ];
-  });
+  };
+  const resources = [
+    ...localDeviceResources.flatMap(({ identifier, name }) =>
+      resource(identifier, name, brainAccessTokenTtl, oauthResourceOptions.scopes, localDeviceClientIds)),
+    ...identityResources.flatMap(({ identifier, name, accessTokenTtl, scopes, clientIds }) =>
+      resource(identifier, name, accessTokenTtl, scopes, clientIds)),
+  ];
   return [...clientStatements, ...resources].join('\n');
 }

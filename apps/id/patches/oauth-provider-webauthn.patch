@@ -1,8 +1,42 @@
 diff --git a/dist/authorize-PV1rSogq.mjs b/dist/authorize-PV1rSogq.mjs
-index a9603d726329da6f15126f43db3eb5d6806224e5..5a48cf5861b48f5a60de22fc631cbdf8482924de 100644
+index a9603d7..d00f9d7 100644
 --- a/dist/authorize-PV1rSogq.mjs
 +++ b/dist/authorize-PV1rSogq.mjs
-@@ -1556,7 +1556,7 @@ async function computeOidcHash(token, signingAlg) {
+@@ -407,7 +407,7 @@ function stripReservedClaims(claims) {
+ */
+ async function resolveAccessTokenClaims(input) {
+ 	const { ctx, opts, user, client, scopes, resources, referenceId, metadata, grantType, sessionId, perRequestClaims, resourcePolicyClaims } = input;
+-	const extensionClaims = await collectExtensionAccessTokenClaims(opts, {
++	const { amr, ...extensionClaims } = await collectExtensionAccessTokenClaims(opts, {
+ 		ctx,
+ 		opts,
+ 		user,
+@@ -426,12 +426,23 @@ async function resolveAccessTokenClaims(input) {
+ 		referenceId,
+ 		metadata
+ 	}) : {};
+-	return stripReservedClaims({
++	const safeClaims = stripReservedClaims({
+ 		...extensionClaims,
+ 		...perRequestClaims ?? {},
+ 		...pluginClaims,
+ 		...resourcePolicyClaims
+ 	});
++	// Only the server's access-token extension can supply WebAuthn proof, and only when a user
++	// signed in for this grant: a code exchange or an approved device code, never a refresh.
++	const verifiedMethods = isWebAuthnProof(grantType, amr);
++	return verifiedMethods ? {
++		...safeClaims,
++		amr: verifiedMethods
++	} : safeClaims;
++}
++function isWebAuthnProof(grantType, amr) {
++	return (grantType === "authorization_code" || grantType === "urn:ietf:params:oauth:grant-type:device_code") &&
++		Array.isArray(amr) && amr.length === 1 && amr[0] === "webauthn" ? ["webauthn"] : void 0;
+ }
+ //#endregion
+ //#region src/types/zod.ts
+@@ -1556,7 +1567,7 @@ async function computeOidcHash(token, signingAlg) {
  * Creates a user id token in code_authorization with scope of 'openid'
  * and hybrid/implicit (not yet implemented) flows
  */
@@ -11,7 +45,7 @@ index a9603d726329da6f15126f43db3eb5d6806224e5..5a48cf5861b48f5a60de22fc631cbdf8
  	const iat = Math.floor(Date.now() / 1e3);
  	const exp = iat + (opts.idTokenExpiresIn ?? 36e3);
  	const resolvedSub = await resolveSubjectIdentifier(user.id, client, opts);
-@@ -1576,6 +1576,7 @@ async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId,
+@@ -1576,6 +1587,7 @@ async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId,
  		auth_time: authTimeSec,
  		acr: "0",
  		...customClaims,
@@ -19,11 +53,26 @@ index a9603d726329da6f15126f43db3eb5d6806224e5..5a48cf5861b48f5a60de22fc631cbdf8
  		at_hash: atHash,
  		iss: jwtPluginOptions?.jwt?.issuer ?? ctx.context.baseURL,
  		sub: resolvedSub,
-@@ -2007,21 +2008,26 @@ async function createUserTokens(ctx, opts, params) {
+@@ -2007,20 +2019,24 @@ async function createUserTokens(ctx, opts, params) {
  	const isJwtAccessToken = audienceClaim && !opts.disableJwtPlugin;
  	const isIdToken = user && effectiveScopes.includes("openid");
  	const metadata = parseClientMetadata(client.metadata);
--	const additionalIdTokenClaims = isIdToken && user ? {
++	const { amr, ...extensionIdTokenClaims } = isIdToken && user ? await collectExtensionIdTokenClaims(opts, {
++		ctx,
++		opts,
++		user,
++		client,
++		scopes: effectiveScopes,
++		grantType,
++		referenceId,
++		sessionId,
++		resources: params.resources,
++		metadata
++	}) : {};
++	// Only the server's ID-token extension can supply WebAuthn proof for a code or device exchange.
++	const verifiedMethods = isWebAuthnProof(grantType, amr);
++	const { amr: _ignoredAmr, ...safeParamClaims } = params.idTokenClaims ?? {};
+ 	const additionalIdTokenClaims = isIdToken && user ? {
 -		...await collectExtensionIdTokenClaims(opts, {
 -			ctx,
 -			opts,
@@ -37,31 +86,12 @@ index a9603d726329da6f15126f43db3eb5d6806224e5..5a48cf5861b48f5a60de22fc631cbdf8
 -			metadata
 -		}),
 -		...params.idTokenClaims ?? {}
--	} : void 0;
-+	const { amr, ...extensionIdTokenClaims } = isIdToken && user ? await collectExtensionIdTokenClaims(opts, {
-+		ctx,
-+		opts,
-+		user,
-+		client,
-+		scopes: effectiveScopes,
-+		grantType,
-+		referenceId,
-+		sessionId,
-+		resources: params.resources,
-+		metadata
-+	}) : {};
-+	// Only the server's ID-token extension can supply WebAuthn proof for a code exchange.
-+	const verifiedMethods = grantType === "authorization_code" && Array.isArray(amr) &&
-+		amr.length === 1 && amr[0] === "webauthn" ? amr : void 0;
-+	const { amr: _ignoredAmr, ...safeParamClaims } = params.idTokenClaims ?? {};
-+	const additionalIdTokenClaims = isIdToken && user ? {
 +		...extensionIdTokenClaims,
 +		...safeParamClaims
-+	} : void 0;
+ 	} : void 0;
  	const customFields = opts.customTokenResponseFields ? await opts.customTokenResponseFields({
  		grantType,
- 		user,
-@@ -2073,7 +2079,7 @@ async function createUserTokens(ctx, opts, params) {
+@@ -2073,7 +2089,7 @@ async function createUserTokens(ctx, opts, params) {
  		exp: refreshTokenExp,
  		sid: sessionId
  	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims) : void 0]);
@@ -71,9 +101,10 @@ index a9603d726329da6f15126f43db3eb5d6806224e5..5a48cf5861b48f5a60de22fc631cbdf8
  		...customFields,
  		...params.tokenResponse ?? {},
 diff --git a/dist/utils-DyQhsMkr.mjs b/dist/utils-DyQhsMkr.mjs
+index a41810e..750ae04 100644
 --- a/dist/utils-DyQhsMkr.mjs
 +++ b/dist/utils-DyQhsMkr.mjs
-@@ -624,15 +624,16 @@
+@@ -624,15 +624,16 @@ function basicToClientCredentials(authorization) {
  * Whether a client is allowed to use a given grant type.
  *
  * A client's registered `grantTypes` defaults to the documented default

@@ -335,6 +335,67 @@ const mutations = [
     test: 'a staff recovery link saves a passkey on a new device',
     edits: [['pages/id.js', "if (recoveryLink) await call('/api/auth/sign-out', {});", '']],
   },
+  {
+    name: 'let a WhatsApp session claim and approve a device code',
+    test: 'only a passkey session claims and approves a code',
+    edits: [['src/device-authorization.ts', "  if (session.session.signInMethod !== 'passkey') throw passkeyRequired();\n", '']],
+  },
+  {
+    name: 'give a device code to a client the seed did not review',
+    test: 'only a reviewed, enabled client registered for the device grant gets a code',
+    edits: [['src/device-authorization.ts', 'client.id !== seedClientId(clientId) || ', '']],
+  },
+  {
+    name: 'offer the first-party device session route',
+    test: 'only a passkey session claims and approves a code',
+    edits: [['src/index.ts', "'/device/code', '/device', '/device/approve', '/device/deny',",
+      "'/device/code', '/device', '/device/approve', '/device/deny', '/device/token',"]],
+  },
+  {
+    name: 'trust an approved device code without its passkey proof',
+    test: 'a code approved without a recorded passkey proof carries no WebAuthn claim',
+    edits: [['src/sign-in-method.ts', "proof.userId === user.id && proof.signInMethod === 'passkey'", 'proof.userId === user.id']],
+  },
+  {
+    name: 'sign the session method into refreshed tokens',
+    test: 'loopback PKCE on any port',
+    edits: [['src/sign-in-method.ts', "if (grantType !== 'authorization_code' || !sessionId) return null;", 'if (!sessionId) return null;']],
+  },
+  {
+    name: 'strip the WebAuthn proof from the access token',
+    test: 'loopback PKCE on any port',
+    edits: [[PLUGIN, 'return verifiedMethods ? {\n\t\t...safeClaims,\n\t\tamr: verifiedMethods\n\t} : safeClaims;', 'return safeClaims;']],
+  },
+  {
+    name: 'link the LLM gateway to every native client',
+    test: 'per-client resources: Alex gets no Brain resource',
+    edits: [['src/oauth-resources.ts', "scopes: identityScopes, clientIds: ['alex-cli'],",
+      "scopes: identityScopes, clientIds: ['alex-cli', 'automagik-desktop', 'brain-cli'],"]],
+  },
+  {
+    name: 'keep expired device codes',
+    test: 'the hourly cleanup removes expired device codes',
+    edits: [['src/cleanup.ts', 'WHERE expiresAt < ?1 ORDER BY expiresAt', 'WHERE expiresAt < ?1 AND 0 ORDER BY expiresAt']],
+  },
+  {
+    name: 'name any app on the signed-in page',
+    test: 'the signed-in page names only reviewed native apps',
+    edits: [['src/index.ts', ".filter(client => client.applicationType === 'native')", '.filter(() => true)']],
+  },
+  {
+    name: 'follow any return_to after a sign-in',
+    test: 'each state says what it should',
+    pages: 'sign-in-43',
+    edits: [['pages/id.js', "page === 'sign-in' && /^\\/device(?:\\?user_code=[A-Za-z0-9-]{1,32})?$/.test(back) ? back : ''",
+      "page === 'sign-in' && back ? back : ''"]],
+  },
+  {
+    name: 'answer a device code on load',
+    test: 'each state says what it should',
+    pages: 'device-04',
+    edits: [['pages/id.js', '    // Never allowed on load: the person checks the code and answers.\n    enterCode();',
+      "    enterCode();\n    if (given) checkCode();"]],
+  },
 ];
 
 const selectedMutation = process.env.ID_MUTATION;

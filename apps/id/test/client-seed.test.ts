@@ -115,6 +115,22 @@ test('seed SQL leaves unconfigured realism-bench disabled and requires consent',
   );
 });
 
+test('seed SQL installs Alex CLI as a public PKCE client with consent, and links it to the LLM gateway only', () => {
+  const sql = clientSeedSQL(cloudHash);
+  expect(sql).toContain(
+    `VALUES ('seed:alex-cli', 'alex-cli', 'Alex CLI', 'native', 'none', '["http://127.0.0.1:49152/callback"]', ` +
+    `'["openid","profile","offline_access"]', ` +
+    `'["authorization_code","urn:ietf:params:oauth:grant-type:device_code","refresh_token"]', 0, 0, NULL, 1, 1, '["code"]')`,
+  );
+  expect(sql).toContain(`VALUES ('seed:https://llm.automagik.si', 'https://llm.automagik.si', 'Automagik LLM Gateway', 300, ` +
+    `'["openid","profile","offline_access"]', 0)`);
+  expect(sql.match(/INSERT INTO "oauthClientResource"[^;]*'https:\/\/llm\.automagik\.si'\)/g)?.map(link => link.match(/'seed:([^:]+):/)?.[1]))
+    .toEqual(['alex-cli']);
+  // Its row cannot be overridden from the seed environment: it is a public native client.
+  expect(() => parseClientSeedEnv({ ID_CLIENT_ENABLED_ALEX_CLI: 'false' }, () => otherHash))
+    .toThrow('secret-based confidential web clients');
+});
+
 test.each([
   { ID_CLIENT_REDIRECT_URIS_REALISM_BENCH: callback },
   { ID_CLIENT_SECRET_FILE_REALISM_BENCH: 'secret-file' },

@@ -1,4 +1,5 @@
-/* Automagik ID: the sign-in and allow-access pages. One small same-origin script, no build
+/* Automagik ID: the sign-in, allow-access, connect-a-device and signed-in pages. One small
+   same-origin script, no build
    step. It follows apps/id/PAGES-CONTRACT.md: it calls only that contract's endpoints, keeps
    nothing in browser storage, writes nothing to the console and shows only its own words,
    never text or HTML that came back from a failed call. */
@@ -10,11 +11,18 @@
 
   // The provider's query exactly as it arrived. It is read here and sent back whole; it is
   // never edited, sorted or rebuilt, and nothing in it is trusted for display.
+  const page = document.body.dataset.page;
   const oauthQuery = window.location.search.slice(1);
   const asked = new URLSearchParams(oauthQuery);
   const clientId = asked.get('client_id') || '';
   const prompts = (asked.get('prompt') || '').split(' ').filter(Boolean);
-  const hasRequest = oauthQuery !== '';
+  // A standalone sign-in can carry one place on this service to go back to: the device page, with
+  // at most its code. Anything else in `return_to` is ignored, never followed.
+  const named = [...asked.keys()];
+  const returnOnly = named.length > 0 && named.every(key => key === 'return_to');
+  const back = returnOnly && asked.getAll('return_to').length === 1 ? asked.get('return_to') : '';
+  const returnTo = page === 'sign-in' && /^\/device(?:\?user_code=[A-Za-z0-9-]{1,32})?$/.test(back) ? back : '';
+  const hasRequest = oauthQuery !== '' && !returnOnly;
   const mustCreate = prompts.includes('create');
   const mustBeFresh = prompts.includes('login') || asked.has('max_age');
 
@@ -23,7 +31,7 @@
   let ticket = '';
   let recoveryLink = false;
   let recoveryTicket = '';
-  if (document.body.dataset.page === 'sign-in' && window.location.hash) {
+  if (page === 'sign-in' && window.location.hash) {
     const fragment = new URLSearchParams(window.location.hash.slice(1));
     recoveryLink = fragment.has('recover');
     const given = fragment.get(recoveryLink ? 'recover' : 'ticket') || '';
@@ -102,6 +110,30 @@
     },
     otherScope: 'Other access this app asks for',
     claims: 'Extra details',
+    // Connect a device (RFC 8628) and the loopback sign-in's last page.
+    deviceEnter: 'Enter the code your terminal shows.',
+    deviceType: 'Type the code from your terminal, like ABCD-EFGH.',
+    deviceWrong: 'That code isn’t right. Check your terminal and try again.',
+    deviceTrust: name => `Allow ${name} only if you started it and the code matches.`,
+    deviceCode: code => `Code ${code}`,
+    deviceSignIn: 'Sign in with your passkey first.',
+    devicePasskey: 'Use your passkey to connect the device.',
+    deviceDone: name => `You’re signed in to ${name} — you can close this tab and return to your terminal.`,
+    deviceRefused: 'Nothing was connected. You can close this tab.',
+    deviceUsedTitle: 'This code was used',
+    deviceUsed: 'That code was already answered.',
+    deviceExpiredTitle: 'This code has expired',
+    deviceExpired: 'That code ran out.',
+    deviceAgain: 'Start the sign-in again in your terminal for a new code.',
+    deviceOther: 'That code belongs to another account.',
+    deviceOtherNote: 'Sign in with the account that started it, or start again in your terminal.',
+    toDevice: 'Taking you back to your device…',
+    resource: name => `Use ${name}`,
+    resourceNote: 'Its requests carry your Automagik ID',
+    signedInAs: name => `Signed in as ${name}`,
+    signedInId: 'Signed in with Automagik ID',
+    closeTab: 'You can close this tab and return to your terminal.',
+    allSet: 'All set!',
   };
 
   const $ = id => document.getElementById(id);
@@ -386,6 +418,11 @@
     title('You’re signed in', '');
     mood('jump');
     say(created ? T.saved : T.in);
+    if (returnTo) {
+      $('going-text').textContent = T.toDevice;
+      show('going', $('title'));
+      return go(returnTo);
+    }
     show('done', $('title'));
   }
 
@@ -402,9 +439,10 @@
       create.prepend(use.querySelector('svg'));
       use.before(create);
     }
-    $('whatsapp-offer').hidden = !whatsappOn;
+    // Connecting a device needs a passkey: WhatsApp is not offered for it.
+    $('whatsapp-offer').hidden = !whatsappOn || !!returnTo;
     who('genie');
-    say(line || T.passkey, tone);
+    say(line || (returnTo ? T.devicePasskey : T.passkey), tone);
     show('passkey');
   }
   function passkeyTrouble(error, creating, recovering = false) {
@@ -855,6 +893,13 @@
     // A config failure leaves passkeys usable and the WhatsApp option hidden.
     whatsappOn = config.status === 'fulfilled' && !!config.value && config.value.whatsappEnabled === true;
     signedIn = current.status === 'fulfilled' && !!current.value && !!current.value.session;
+    if (returnTo) {
+      // Only a passkey session can connect a device; any other sign-in uses a passkey first.
+      if (signedIn && current.value.session.signInMethod === 'passkey') return done(false);
+      if (!webauthn) return stop('Sign in to', 'Automagik', T.unsupported, T.unsupportedNote);
+      mood('wave');
+      return passkeys();
+    }
     if (signedIn && !mustCreate && !hasRequest) return done(false);
     if (signedIn && !mustCreate && !mustBeFresh) return session();
     if (!webauthn) {
@@ -868,32 +913,37 @@
   // ====================================================================================
   // Allow access
   // ====================================================================================
-  function asks() {
-    const list = $('asks');
-    const row = (strong, detail) => {
-      const item = document.createElement('li');
-      const tick = document.createElement('span');
-      tick.className = 'tick';
-      tick.setAttribute('aria-hidden', 'true');
-      const ask = document.createElement('div');
-      ask.className = 'ask';
-      const head = document.createElement('strong');
-      head.append(strong);
-      const sub = document.createElement('span');
-      sub.textContent = detail;
-      ask.append(head, sub);
-      item.append(tick, ask);
-      list.append(item);
-    };
-    list.replaceChildren();
-    for (const scope of new Set((asked.get('scope') || '').split(' ').filter(Boolean))) {
-      const known = Object.hasOwn(T.scopes, scope) ? T.scopes[scope] : null;
+  function askRow(list, strong, detail) {
+    const item = document.createElement('li');
+    const tick = document.createElement('span');
+    tick.className = 'tick';
+    tick.setAttribute('aria-hidden', 'true');
+    const ask = document.createElement('div');
+    ask.className = 'ask';
+    const head = document.createElement('strong');
+    head.append(strong);
+    const sub = document.createElement('span');
+    sub.textContent = detail;
+    ask.append(head, sub);
+    item.append(tick, ask);
+    list.append(item);
+  }
+  function scopeRows(list, scope) {
+    const row = (strong, detail) => askRow(list, strong, detail);
+    for (const each of new Set(String(scope || '').split(' ').filter(Boolean))) {
+      const known = Object.hasOwn(T.scopes, each) ? T.scopes[each] : null;
       if (known) { row(known[0], known[1]); continue; }
       // A scope this page has no words for is shown as it is, never hidden.
       const raw = document.createElement('code');
-      raw.textContent = scope;
+      raw.textContent = each;
       row(raw, T.otherScope);
     }
+  }
+  function asks() {
+    const list = $('asks');
+    const row = (strong, detail) => askRow(list, strong, detail);
+    list.replaceChildren();
+    scopeRows(list, asked.get('scope'));
     let claims = null;
     try { claims = JSON.parse(asked.get('claims') || 'null'); } catch { claims = null; }
     const names = new Set();
@@ -951,6 +1001,153 @@
     show('ask');
   }
 
+  // ====================================================================================
+  // Connect a device (RFC 8628): a terminal shows a code, the person allows it here
+  // ====================================================================================
+  // Codes are letters and digits; the page shows them as the terminal does, in two halves.
+  const plainCode = text => String(text || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 32);
+  const shownCode = text => {
+    const code = plainCode(text);
+    return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+  };
+  let deviceCode = '';
+  // The account's own name, never the placeholder a new account starts with.
+  function personName(user) {
+    const name = user && typeof user.name === 'string' ? user.name.trim() : '';
+    return name && name !== 'Automagik user' ? name : '';
+  }
+  function badge(user) {
+    const name = personName(user);
+    $('who').textContent = name ? T.signedInAs(name) : T.signedInId;
+  }
+  // Only a passkey sign-in connects a device: sign in, then come back to this code.
+  function toSignIn(code) {
+    const here = code ? `/device?user_code=${encodeURIComponent(code)}` : '/device';
+    title('Connect a device', '');
+    mood('wave');
+    say(T.deviceSignIn);
+    show('going', $('title'));
+    window.location.assign(`/sign-in?return_to=${encodeURIComponent(here)}`);
+  }
+  function enterCode(line, tone) {
+    title('Connect a device', '');
+    mood(tone ? 'fail' : 'wave');
+    say(line || T.deviceEnter, tone);
+    show('code', $('user-code'));
+  }
+  function deviceEnded(lead, line, note) {
+    deviceCode = '';
+    stop(lead, '', line, note);
+  }
+  // The request behind a code, as the service names it: its reviewed client and resources.
+  function reviewDevice(code, found) {
+    if (!found || typeof found !== 'object') throw problem('service');
+    if (found.status !== 'pending') return deviceEnded(T.deviceUsedTitle, T.deviceUsed, T.deviceAgain);
+    // Only the account that claimed the code is told who asks.
+    if (typeof found.client_id !== 'string' || !found.client_id) {
+      return deviceEnded('Not allowed', T.deviceOther, T.deviceOtherNote);
+    }
+    deviceCode = code;
+    const name = typeof found.client_name === 'string' ? found.client_name.trim() : '';
+    product = name || found.client_id;
+    const list = $('asks');
+    list.replaceChildren();
+    scopeRows(list, found.scope);
+    const resources = Array.isArray(found.resource_names) ? found.resource_names : [];
+    for (const resource of resources) if (typeof resource === 'string' && resource) askRow(list, T.resource(resource), T.resourceNote);
+    $('asks-label').hidden = !list.children.length;
+    $('ask-code').textContent = T.deviceCode(shownCode(code));
+    title('Allow', `${product}?`);
+    mood('idle');
+    say(T.deviceTrust(product));
+    show('ask');
+  }
+  function deviceRefused(error, code, waitId, controls) {
+    if (error.kind !== 'refused') return trouble(error, waitId, controls);
+    if (error.status === 401 || error.status === 403) return toSignIn(code);
+    if (error.code === 'expired_token') return deviceEnded(T.deviceExpiredTitle, T.deviceExpired, T.deviceAgain);
+    if (deviceCode) return deviceEnded(T.deviceUsedTitle, T.deviceUsed, T.deviceAgain);
+    $('user-code').setAttribute('aria-invalid', 'true');
+    return enterCode(T.deviceWrong, 'oops');
+  }
+  function checkCode() {
+    const field = $('user-code');
+    const code = plainCode(field.value);
+    field.value = shownCode(code);
+    if (!/^[A-Z0-9]{4,32}$/.test(code)) {
+      field.setAttribute('aria-invalid', 'true');
+      mood('hmm');
+      return say(T.deviceType);
+    }
+    field.removeAttribute('aria-invalid');
+    return act($('check'), T.checking, async () => {
+      mood('work');
+      say(T.checking);
+      try {
+        reviewDevice(code, await call(`/api/auth/device?user_code=${encodeURIComponent(code)}`));
+      } catch (error) {
+        deviceRefused(error, shownCode(code), 'code-wait', [$('check')]);
+      }
+    });
+  }
+  function answerDevice(accept) {
+    const buttons = [$('approve'), $('refuse')];
+    return act(accept ? $('approve') : $('refuse'), accept ? T.allowing : T.cancelling, async () => {
+      try {
+        const result = await call(accept ? '/api/auth/device/approve' : '/api/auth/device/deny', { userCode: deviceCode });
+        if (!result || result.success !== true) throw problem('service');
+        deviceCode = '';
+        title(accept ? 'You’re signed in to' : 'Cancelled', accept ? product : '');
+        mood(accept ? 'jump' : 'idle');
+        say(accept ? T.allSet : T.refused[1]);
+        $('done-text').textContent = accept ? T.deviceDone(product) : T.deviceRefused;
+        show('done', $('title'));
+      } catch (error) {
+        deviceRefused(error, shownCode(deviceCode), 'ask-wait', buttons);
+      }
+    });
+  }
+  async function device() {
+    title('Connect a device', '');
+    mood('work');
+    say(T.moment);
+    show('loading');
+    let current;
+    try { current = await call('/api/auth/get-session'); } catch (error) { return retry(error, device); }
+    const given = shownCode(asked.get('user_code'));
+    if (!current || !current.session || current.session.signInMethod !== 'passkey') return toSignIn(given);
+    badge(current.user);
+    $('user-code').value = given;
+    // Never allowed on load: the person checks the code and answers.
+    enterCode();
+  }
+
+  // ====================================================================================
+  // Signed in: the last page of a loopback sign-in, sent here by the app itself
+  // ====================================================================================
+  async function signedInPage() {
+    title('You’re signed in', '');
+    mood('work');
+    say(T.moment);
+    show('loading');
+    // The app is named only if the service knows it as a reviewed app; its text is never shown.
+    const app = asked.get('app') || '';
+    const [known, current] = await Promise.allSettled([
+      /^[a-z0-9][a-z0-9-]{0,63}$/.test(app) ? call(`/api/id/app?client_id=${encodeURIComponent(app)}`) : Promise.resolve(null),
+      call('/api/auth/get-session'),
+    ]);
+    const name = known.status === 'fulfilled' && known.value && typeof known.value.client_name === 'string' ?
+      known.value.client_name.trim() : '';
+    const person = current.status === 'fulfilled' && current.value ? personName(current.value.user) : '';
+    title(name ? 'You’re signed in to' : 'You’re signed in', name);
+    $('who').textContent = person ? T.signedInAs(person) : '';
+    $('who').hidden = !person;
+    $('done-text').textContent = T.closeTab;
+    mood('jump');
+    say(T.allSet);
+    show('done', $('title'));
+  }
+
   // ---- Wiring --------------------------------------------------------------------------
   const on = (id, event, handler) => { const node = $(id); if (node) node.addEventListener(event, handler); };
   on('use-passkey', 'click', usePasskey);
@@ -966,11 +1163,19 @@
   on('allow', 'click', () => decide(true));
   on('deny', 'click', () => decide(false));
   on('sign-in-again', 'click', () => { window.location.assign(`/sign-in?${oauthQuery}`); });
+  on('check', 'click', checkCode);
+  on('user-code', 'keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); checkCode(); } });
+  on('approve', 'click', () => answerDevice(true));
+  on('refuse', 'click', () => answerDevice(false));
+  on('another', 'click', () => { $('user-code').value = ''; $('user-code').removeAttribute('aria-invalid'); enterCode(); });
   // Leaving stops the asking; coming back from WhatsApp asks at once.
   window.addEventListener('pagehide', stopWhatsApp);
   document.addEventListener('visibilitychange', () => { if (proof && document.visibilityState === 'visible') proof.now(); });
   // Back from the product: start clean instead of showing a finished state.
   window.addEventListener('pageshow', (event) => { if (event.persisted) window.location.reload(); });
 
-  if (document.body.dataset.page === 'consent') consent(); else signIn();
+  if (page === 'consent') consent();
+  else if (page === 'device') device();
+  else if (page === 'signed-in') signedInPage();
+  else signIn();
 })();
