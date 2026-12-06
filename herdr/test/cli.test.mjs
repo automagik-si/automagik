@@ -2483,6 +2483,7 @@ test("an edit relabels the live local panes it changes, the old and new leads in
   assert.deepEqual(labels.t8, { bot: ID.dev, role: "dev" });
   assert.deepEqual(labels["far/t9"], { bot: ID.dev });
   assert.equal(labelCalls(s.calls()).some((c) => c[1].includes("/")), false);
+  assert.equal(existsSync(attachFile(s.app)), false, "relabel does not import the pre-ledger panes");
   // A change that moves no label: no label call.
   const before = labelCalls(s.calls()).length;
   assert.equal(s.cli(["edit", "Dev", "--role", "writes code"]).code, 0);
@@ -11006,6 +11007,36 @@ for (const args of [["rm", "Dev"], ["edit", "Dev", "--lead", "Genie"]]) {
     assert.ok(s.calls().some(([verb, address]) => verb === "get" && address === "t7"));
     assert.deepEqual(labelCalls(s.calls()), []);
     assert.ok(readFileSync(ledger).equals(before), "relabel must leave the attach ledger byte-identical");
+
+    const next = s.cli(["edit", "Captain", "--role", "updated", "--expect-no-pane", "--json"]);
+    assert.equal(next.code, 1, next.err);
+    assert.equal(next.json().refused, "attached");
+  });
+}
+
+for (const args of [
+  ["edit", "Dev", "--lead", "Genie"],
+  ["rm", "Dev"],
+  ["rm", "Dev", "--stop"],
+  ["create", "--name", "New Dev", "--agent", "claude", "--lead", "Captain"],
+  ["main", "Captain"],
+]) {
+  test(`#2390 am ${args.join(" ")} leaves open attachments alone during relabel`, (t) => {
+    const s = scene(t);
+    const file = team();
+    if (args[0] === "create") file.bots = file.bots.filter((b) => b.id !== ID.dev);
+    s.seed(file);
+    const ledger = attachFile(s.app);
+    mkdirSync(dirname(ledger), { recursive: true });
+    const before = Buffer.from(JSON.stringify({ v: 1, event: "attach", bot: ID.cap, project: s.project,
+      terminal: "t7", core: "fakecore0000", created_ms: 1, at: new Date().toISOString(), by: "attach" }) + "\n");
+    writeFileSync(ledger, before, { mode: 0o600 });
+
+    const r = s.cli([...args, "--json"]);
+    assert.equal(r.code, 0, r.err);
+    assert.ok(s.calls().some(([verb, address]) => verb === "get" && address === "t7"));
+    assert.deepEqual(labelCalls(s.calls()), [], "the missing pane cannot be relabelled");
+    assert.deepEqual(readFileSync(ledger), before);
 
     const next = s.cli(["edit", "Captain", "--role", "updated", "--expect-no-pane", "--json"]);
     assert.equal(next.code, 1, next.err);
