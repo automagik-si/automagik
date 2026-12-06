@@ -40,7 +40,7 @@ import { isHcTerminalId } from "../hcProxy.mjs";
 import { PANE_ENV_PATH, agentOnMachine, interpreterPath, paneEnvOf } from "../agentPath.mjs";
 import { amPartEntryPath, amPartRunnerPath, briefingFilePath, briefingPath, installHook, launchBriefingText, runnerPath, screenTail, stableBriefingPath, withExclude } from "../briefingText.mjs";
 import { gatherBriefing } from "../briefing.mjs";
-import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, offeredModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, resolveAgent, resumeAfterTurn, resumesById,
+import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, antigravityModelRefusal, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, offeredModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, resolveAgent, resumeAfterTurn, resumesById,
   AGY_BRIEFINGS_DIR, promptArgs, promptByMessage, sessionIdArgs, shownModel, withAgyBriefingTrust, withAgySettings, withBriefing, withOverrides } from "../models.js";
 import { AG_MODELS_TIMEOUT_MS, agModelsSpawnResult, refreshAgModelsSync } from "../modelCache.js";
 import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, WORKER_OF_LABEL, WORKER_ROLE_LABEL, WORKER_TEMPLATE_LABEL, WORKTREES_EXCLUDE,
@@ -49,7 +49,7 @@ import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, 
   prAskDue, prBranchKey, prBranches, prChecksPath, prChecksText, prLikely, prRowsFor, readPrChecks, forgeHost, forgeOf, workerTaskText,
   sessionRow, stableGuardDir, stableKillDir, stableRootOf, workerIntent, unresolvedWorker,
   parseWorktrees, runsTemplate, startRow, swapArm, swapByte,
-  taskIdProblem, taskWorkerName, TEMPLATE_SHAPE, codexTemplateRefusal, codexTemplateWarning, templateAgent, workerArgs, workerBranch, workerKillRefusal, workerPlan, workerRole, worktreeFolder,
+  taskIdProblem, taskWorkerName, TEMPLATE_SHAPE, codexTemplateRefusal, codexTemplateWarning, templateAgent, templateModelRefusal, workerArgs, workerBranch, workerKillRefusal, workerPlan, workerRole, worktreeFolder,
   workLeft, writesWorktree } from "../workers.js";
 import { SESSION_MASK, carriedLabels, maskSession, commandArgv, continueRefusal, contextTokensOf, doomedHelpers, helperArgs, helperCwd, helperPlan, launchChange, ledgerSession, maskedArgv,
   isPaneIdle, keptLaunch, pendingDialog, paneCommand, planText as restartText, rateLimitDialog, rateLimitLine, restartAnswer, restartPlan, sharedFresh, claudeSlug, claudeTranscriptPath, paneSession, restartRefusal, sameSessions, sessionFor, sessionId, sharedFolders, wakeWait } from "../restart.js";
@@ -3036,8 +3036,32 @@ function modelList(agent, pin = null, codexHome = undefined) {
 // Whether this CLI run has already looked at `agy models`: one refresh a run at most.
 let agModelsLooked = false;
 
+function refuseAntigravityModel(agent, model) {
+  const refusal = antigravityModelRefusal(agent, model);
+  if (refusal) throw new CliError(refusal.error, 1, { refused: refusal.refused });
+}
+
+function refuseAntigravityLaunch(agent, argv, template = null) {
+  const agents = agentTable();
+  const shell = template ?? paneCommand({ argv })?.shell;
+  if (shell) {
+    const refusal = templateModelRefusal(shell, agents);
+    if (refusal) throw new CliError(refusal.error, 1, { refused: refusal.refused });
+  } else if (agent === "antigravity" || agentKeyOfArgv(argv, agents) === "antigravity") {
+    refuseAntigravityModel("antigravity", detectModel(argv, "antigravity"));
+  }
+}
+
+function refuseAntigravityStart(bot) {
+  const agents = agentTable();
+  const agent = resolveAgent(bot.agent, agents);
+  refuseAntigravityModel(agent, bot.model);
+  refuseAntigravityLaunch(agent, [...(agents[agent]?.run ?? []), ...modelArgs(agent, bot.model)]);
+}
+
 function checkModel(agent, model, listOf = null) {
   if (!agent) throw new CliError("A model pin needs a coding agent (--agent).", 2);
+  refuseAntigravityModel(resolveAgent(agent, agentTable()), model);
   if (modelRefusal(agent)) throw new CliError(modelRefusal(agent), 2);
   const list = listOf ? listOf(agent, model) : modelList(agent, model);
   // A linked machine's own list could not be read: its launch is left to judge the pin (#1173).
@@ -3095,9 +3119,11 @@ async function cmdModels(opts) {
   const texts = opts.machine !== undefined
     ? await modelTextsOnMachine(opts.machine, await remoteKeyOf(opts), agent)
     : { ...configTexts(home(), modelIo().read), antigravityModels: modelIo().read(agModelsPath(appHome())) };
-  const def = defaultModelFrom(agent, texts);
-  const models = offeredModelsFrom(agent, texts);
-  return opts.json ? { def, models, accepted: knownModelsFrom(agent, texts) }
+  const allowed = (model) => !antigravityModelRefusal(agent, model);
+  const configured = defaultModelFrom(agent, texts);
+  const def = allowed(configured) ? configured : null;
+  const models = offeredModelsFrom(agent, texts).filter(allowed);
+  return opts.json ? { def, models, accepted: knownModelsFrom(agent, texts).filter(allowed) }
     : [def ? `Default: ${def}` : "Default", ...models].join("\n");
 }
 
@@ -3141,7 +3167,7 @@ function launchAgyMode(bot, agentKey) {
  * The entry create or edit writes: `base` (the stored raw entry, or a new one) with the
  * options given applied and checked against the project. Throws a CliError on a refusal.
  */
-export function entryFrom(opts, base, project, { creating, listOf = null }) {
+export function entryFrom(opts, base, project, { creating, listOf = null, saving = true }) {
   const { file } = project;
   const entry = JSON.parse(JSON.stringify(base));
   if (opts.name !== undefined) {
@@ -3205,6 +3231,9 @@ export function entryFrom(opts, base, project, { creating, listOf = null }) {
     const key = resolveAgent(opts.agent, agents);
     if (!key) throw new CliError(`"${opts.agent}" isn't a coding agent Herdr knows. Known: ${Object.keys(agents).join(", ")}.`);
     entry.agent = key;
+    if (saving && entry.agent !== base.agent && opts["worker-agent"] === undefined && opts["worker-model"] === undefined) {
+      refuseWorkerDefaultModel(entry, entry.worker, base);
+    }
   }
   // Claude Code's person-at-the-keyboard features (#1558): off by default for a bot seat, and
   // this keeps them for a seat a person talks to all day. Other agents ignore the field.
@@ -3242,6 +3271,7 @@ export function entryFrom(opts, base, project, { creating, listOf = null }) {
   if (opts["no-model"]) delete entry.model;
   if (opts.model !== undefined) { checkModel(entry.agent, opts.model, listOf); entry.model = opts.model; }
   else if (entry.model && opts.agent !== undefined) {
+    refuseAntigravityModel(entry.agent, entry.model);
     const list = listOf ? listOf(entry.agent, entry.model) : modelList(entry.agent, entry.model);
     // null: that machine's own list could not be read; the launch there judges the pin (#1173).
     if (list !== null && !list.includes(entry.model)) {
@@ -3537,12 +3567,13 @@ function workerDefaults(opts, entry, previous) {
   }
   const model = opts["worker-model"];
   if (model === "") delete w.model;
-  else if (model !== undefined) {
+  else if (model !== undefined) w.model = model;
+  if (model !== undefined || agentText !== undefined) refuseWorkerDefaultModel(entry, w);
+  if (model) {
     if (optionLike(model)) throw new CliError(`--worker-model: "${model}" starts with a dash, so an agent would read it as an option.`, 2);
     const agent = w.agent ?? entry.agent;
     const list = agent ? modelList(agent, model) : [];
     if (list.length && !list.includes(model)) throw new CliError(`--worker-model: ${model} isn't a known ${agent} model. Pick one of: ${list.join(", ")}.`);
-    w.model = model;
   }
   // dsh-tui workers take neither (#598): refused here, as workerPlan refuses them at a worker's start.
   const refusal = modelRefusal(w.agent ?? entry.agent);
@@ -3560,6 +3591,14 @@ function workerDefaults(opts, entry, previous) {
   const tierWhy = tier === undefined && workerTierClearsOnEdit(previous, updated) ? null : workerTierProblem(updated);
   if (tierWhy) throw new CliError(`--worker-tier: ${tierWhy}. Use --worker-tier= to clear it.`, 2);
   entry.worker = w; // empty: applyBotEdit removes it
+}
+
+function refuseWorkerDefaultModel(entry, worker, previous = null) {
+  if (!worker?.model) return;
+  const agents = agentTable();
+  const agent = resolveAgent(worker.agent, agents) ?? resolveAgent(entry.agent, agents);
+  if (previous && agent === (resolveAgent(previous.worker?.agent, agents) ?? resolveAgent(previous.agent, agents))) return;
+  refuseAntigravityModel(agent, worker.model);
 }
 
 // ---- commands ----
@@ -4240,6 +4279,7 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
     workerTierGiven: opts["worker-tier"] !== undefined,
   });
   if (opts.start) {
+    refuseAntigravityStart(entry);
     if (project.dir && project.dir !== project.key) {
       throw new CliError("Save and start from the project's main checkout.", 2);
     }
@@ -6344,6 +6384,10 @@ async function cmdStart(opts, [ref], warnedRelabels, repairCliLinks) {
   if (localOnly && !bot) throw localStartRefusal("not-in-roster", `No bot ${ref} in ${fileName(project)}.`);
   if (project.machine && loginPolicyActive(process.env)) refuseLinkedLogin(agentTable()[bot.agent]?.run, bot.agent);
   warnProject(project, bot.id);
+  // Start always uses the roster pin. Refuse a prohibited request on the shared options too.
+  const agents = agentTable();
+  refuseAntigravityModel(resolveAgent(opts.agent ?? bot.agent, agents), opts.model);
+  refuseAntigravityStart(bot);
   const why = startRefusal(file, bot.id);
   if (why) throw localOnly ? localStartRefusal("not-startable", why) : new CliError(why);
   // launch.js checks the folder Start launches in against the project (attachRefusal on
@@ -7626,6 +7670,7 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
     newSession: newSessionId(),
   };
   let plan = restartPlan(planned);
+  refuseAntigravityLaunch(plan.agent, plan.argv);
   let cwd = key;
   const oldCwd = old?.foreground?.cwd ?? old?.cwd ?? null;
   if (oldCwd && oldCwd !== key) { try { if ((await remoteProjectOf(machine, oldCwd)).key === key) cwd = oldCwd; } catch { /* the project's */ } }
@@ -9175,6 +9220,7 @@ async function treePlans({ project, bot, old, helpers, view, ledger, agents, kno
       agents, fresh: neverGuess, bot: agyBot, agy: { appHomeDir: appHome(), bot: agyBot, realpath: realDir, homeDir: home() },
       launchAgent: revive && isBareShell(h), grants: grantPlan?.dirs ?? [], where: localWhere() });
     if (planned.loginProblem) throw loginRefusal(planned.loginProblem);
+    if (!planned.error) refuseAntigravityLaunch(planned.agent, planned.argv);
     if (revive && !known && (agentKey === "codex" || agentKey === "kimi") && !planned.error
       && ["sh", "bash", "dash", "zsh"].includes(basename(planned.argv?.[0] ?? "")) && planned.argv[1] === "-c") {
       const flag = latestResumeIn(agentKey, planned.argv[2]);
@@ -11880,6 +11926,9 @@ async function cmdRestart(opts, rest, _warnedRelabels, repairCliLinks) {
     refuseLinkedLogin(agents[agent]?.run, agent, opts.tree);
   }
   if (!opts._selfHandoff) warnProject(project, bot.id);
+  const targetAgent = resolveAgent(opts.agent ?? bot.agent, agentTable());
+  const pinModel = opts.model ?? (opts["no-model"] || (opts.agent !== undefined && targetAgent !== bot.agent) ? null : bot.model);
+  refuseAntigravityModel(targetAgent, pinModel);
   const why = startRefusal(file, bot.id);
   if (why) throw new CliError(why);
   // #1432: a bot whose live pane is on a holder restarts there, through the machine path.
@@ -11990,7 +12039,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       const list = await modelsOnMachine(project.machine, key, target);
       listOf = (agent, pin) => (agent === target ? list : modelList(agent, pin));
     }
-    entry = entryFrom(edit, stored, project, { creating: false, listOf });
+    entry = entryFrom(edit, stored, project, { creating: false, listOf, saving: opts.save === true });
   } else if (bot.model) {
     const list = project.machine ? await modelsOnMachine(project.machine, key, bot.agent) : modelList(bot.agent, bot.model);
     if (list !== null && !list.includes(bot.model)) {
@@ -12128,6 +12177,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     newSession: newSessionId(),
   };
   let plan = restartPlan(planned);
+  refuseAntigravityLaunch(plan.agent, plan.argv);
   const shouldQueue = old && (opts._selfHandoff || opts._queueDue
     || (!opts.force && !isPaneIdle(old, screen)
     && (["working", "blocked"].includes(old.status?.state) || pendingDialog(screen) || rateLimitDialog(screen))));
@@ -16826,7 +16876,7 @@ async function cmdWorker(opts, rest) {
   }
   const override = !swap && Object.values(given).some((v) => v !== undefined);
   const plan = workerPlan(bot, pick, agents, localWhere());
-  if (plan.error) throw new CliError(plan.error, 2);
+  if (plan.error) throw new CliError(plan.error, plan.refused ? 1 : 2, plan.refused ? { refused: plan.refused } : null);
   warnings.push(...plan.warnings);
   const loginPolicy = loginPolicyActive(process.env);
   if (loginPolicy && plan.template) throw loginRefusal(DIRECT_LOGIN_PROBLEM);
@@ -16841,6 +16891,7 @@ async function cmdWorker(opts, rest) {
   let templateCommand = null;
   const t = plan.template ? await templateRuns(plan.template, agents) : null;
   if (t) { templateCommand = t.command?.trim() ? t.command : null; runs = t.runs; }
+  refuseAntigravityLaunch(runs, plan.argv, templateCommand);
   // #1278 cause 5: the worker is sent back with a clean worktree, so the sweep never has to
   // keep its worktree for uncommitted changes. #2057: it is also taught the needs-owner Question
   // chip, except a Hermes worker (#1747), told by its key, its program or a template command

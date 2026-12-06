@@ -54,6 +54,13 @@ const FIXED_MODEL = {
 /** Why `agentKey` takes no --model or --effort (FIXED_MODEL), or null when it may. */
 export const modelRefusal = (agentKey) => FIXED_MODEL[agentKey] ?? null;
 
+/** The Opus family includes the short alias, versioned ids and Antigravity's display labels. */
+export function antigravityModelRefusal(agent, model) {
+  if (agent !== "antigravity" || typeof model !== "string"
+    || !/(?:^|[/:.])(?:claude[-_\s]+)?opus(?=$|[-_.\s[(])/i.test(model.trim())) return null;
+  return { refused: "opus-via-antigravity", error: "Claude Opus is refused on Antigravity. Use --agent claude --model claude-opus-5-5." };
+}
+
 /**
  * Agents that are gone, mapped to the one that replaces them (retired.js, the pack's one list):
  * a bot or a typed --agent naming `gemini` runs Antigravity (`agy`). Herdr's own table still
@@ -153,8 +160,9 @@ export function detectModel(argv, agentKey) {
     const a = args[i];
     if (a === "--") break;
     const eq = a.indexOf("=");
-    const name = a.startsWith("--") && eq > 0 ? a.slice(0, eq) : a;
-    const inline = a.startsWith("--") && eq > 0 ? a.slice(eq + 1) : null;
+    const hasInline = eq > 0 && (a.startsWith("--") || (key === "antigravity" && a.startsWith("-model=")));
+    const name = hasInline ? a.slice(0, eq) : a;
+    const inline = hasInline ? a.slice(eq + 1) : null;
     if ((flags.long ?? []).includes(name) || (flags.short ?? []).includes(name)) {
       const v = inline ?? args[i + 1];
       if (inline === null) i += 1;

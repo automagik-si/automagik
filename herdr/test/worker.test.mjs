@@ -639,6 +639,22 @@ test("worker: the bot's worker defaults are used, and per-task --agent/--model/-
   assert.deepEqual(freshClaude(after(s.runs()[1])), ["claude", "--permission-mode", "auto", "--model", "opus", "--effort", "max", "review it"]);
 });
 
+test("#2413 refuses explicit and inherited Antigravity Opus before making a worktree", (t) => {
+  const file = team();
+  file.bots[2].worker = { agent: "antigravity", model: "claude-opus-5-5-low" };
+  const s = scene(t, { file, templates: [...TEMPLATES, { name: "agy-opus", command: "exec agy -model=claude-opus-5-5-medium" }] });
+  for (const flags of [[], ["--model", "opus"], ["--agent", "agy", "--model", "claude-opus-5-5-high"], ["--template", "agy-opus"]]) {
+    const r = s.cli(["worker", "do the task", "--branch", "feat/blocked-opus", ...flags, "--json"]);
+    assert.notEqual(r.code, 0);
+    assert.equal(r.json().refused, "opus-via-antigravity");
+    assert.match(r.err, /Use --agent claude --model claude-opus-5-5\./);
+  }
+  assert.equal(git(s.project, "branch", "--list", "feat/blocked-opus"), "");
+  assert.deepEqual(s.runs(), []);
+  assert.deepEqual(s.ledger(), []);
+  assert.deepEqual(s.bots(), file);
+});
+
 test("worker #1125: a bot's codexAuto false no longer opts out (#946 retired): its Codex workers run the launch mode", (t) => {
   const file = team();
   file.bots[2].codexAuto = false;
