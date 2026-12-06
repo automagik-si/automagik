@@ -6,7 +6,7 @@
 | Milestone | none (ships outside the five milestones) |
 | Lanes | plugin (3.N.P), desktop (3.N) |
 | Created | 2026-11-19 |
-| Amended | 2026-11-19: the review's blocking findings — the freshness rule, the command-bound approval, the dual-name refusal — and its other gaps, as rules with numbers. Re-amended the same day: the vault Allow path, the sync gate, Bot-safe refusals, the always-read sources file, and a grant bound to command, shell and folder. Q1-Q12 answered the same day as decided, Q6 by the delegated #1668 contract; that contract pins `bw` 2026.10.1, allows only its network-failure list, and refuses and locks every other failure. 2026-11-21: destination grants for delivery 5 decided and held for DSH upstream; the 1Password desktop app integration deferred out of delivery 4. 2026-11-22: KeePassXC (delivery 6) deferred, decided by the owner's delegate. 2026-12-01: the six dormant managers leave the Vault package (owner). |
+| Amended | 2026-11-19: the review's blocking findings — the freshness rule, the command-bound approval, the dual-name refusal — and its other gaps, as rules with numbers. Re-amended the same day: the vault Allow path, the sync gate, Bot-safe refusals, the always-read sources file, and a grant bound to command, shell and folder. Q1-Q12 answered the same day as decided, Q6 by the delegated #1668 contract; that contract pins `bw` 2026.10.1, allows only its network-failure list, and refuses and locks every other failure. 2026-11-21: destination grants for delivery 5 decided and held for DSH upstream; the 1Password desktop app integration deferred out of delivery 4. 2026-11-22: KeePassXC (delivery 6) deferred, decided by the owner's delegate. 2026-12-01: the six dormant managers leave the Vault package (owner). 2026-12-06: Q10 amended by the owner: on Automagik Cloud the team owner's authenticated session may set up Bitwarden Secrets Manager and set, replace and clear its `bws` token remotely, audited; see "Q10 amendment" under Decided questions. |
 
 > Approved by Guga's delegation while the owner is away (19/11); the owner may amend on return.
 
@@ -463,7 +463,9 @@ Copies remain at their saved value until Update. Shells and other processes of t
 - **Cloud:** service accounts only (`bws`), never a person's master password or personal vault.
   The `bws` access token has no store in the first cut (no keychain); it must live in the Cloud
   profile's secure storage with its own rotation and revocation, so Cloud waits for that. This is
-  Q10.
+  Q10. Amended 2026-12-06 by the owner: the token lives in the team's encrypted secret store, and
+  the team owner's Cloud session sets, replaces and clears it remotely (the Q10 amendment below).
+  Unlocking from Pocket or remote is still refused.
 - **ACP routes:** the Bot's DSH shell path is unchanged; a value reaches only that execution, not
   an agent's own built-in shell.
 - A route that cannot be supported in a delivery is named in that delivery and approved by the
@@ -601,6 +603,15 @@ listener.
   generic reason; the manager's output is reduced to a code, and the audit holds no value or
   reference. A Bot's printed output is masked before it is saved or sent to the model, but a
   command that already sent the value out has already leaked it.
+- **A compromised Cloud owner session (Q10 amendment, 2026-12-06).** Whoever holds the team
+  owner's Cloud session can set up Bitwarden Secrets Manager and set, replace or clear its `bws`
+  token remotely: point the workspace at a service account they control (so mapped names resolve
+  to their values), or clear it (a denial of service). They cannot read the stored token back:
+  no endpoint returns it, and the audit, logs and refusals never carry it. They gain no Bot grant,
+  approval or value: a value still reaches a Bot only through the owner's per-command approval.
+  Every attempt, success and refusal is in `vault-audit.jsonl` with the owner's issuer and
+  subject, and a change whose attempt cannot be recorded is refused. Revoking the session at the
+  Cloud identity provider ends it; revoke the access token in Bitwarden to cut off a leaked one.
 - **Undo.** Lock the vault, turn the plugin off, delete the mapping, remove the Bot from the
   scope, and revoke the vault session. What cannot be undone: a value a command already read and
   forwarded, a process that still holds it, a Bot's own copy, and the vault's own audit of the
@@ -792,6 +803,39 @@ on the real application with its defaults on.
 12. **More than one vault connection?** **Decided: one in the first cut**, because a second
     account or server needs its own `bw` data directory and session; a later delivery adds
     per-connection directories and a picker.
+
+### Q10 amendment (owner, 2026-12-06): Bitwarden Secrets Manager on Automagik Cloud
+
+The owner overrides Q10's "Cloud waits" for Bitwarden Secrets Manager only. On an Automagik Cloud
+workspace (`AUTOMAGIK_GATE_CLOUD_WORKSPACE` set):
+
+- **Storage.** The `bws` access token is stored in the team's encrypted secret store
+  (`secret-store.js`), the same store a typed secret uses, so it survives restart and update.
+  With no system keychain, as on Cloud, the store key is the 0600 `secret-store-key` file beside
+  it: the token is encrypted at rest, and anyone who can read the team folder's files can still
+  decrypt it. Set again to rotate; Clear (or Sign out) revokes it from the host.
+- **Who.** Only the team owner's authenticated session for this workspace, as the Cloud gate
+  forwards it on the owner route (`x-automagik-principal` with the `owner` role and this
+  workspace), may set up Bitwarden (`bitwarden-setup`) and set, replace or clear the token
+  (`vault-token-set`, `vault-token-clear`, `vault-signout` with provider
+  `bitwarden-secrets`) on `POST /api/omni-ui`. An admin, member, guest, another workspace's
+  owner, a missing or malformed principal, and the local window on a Cloud host are refused. The
+  gate drops any `x-automagik-principal` the browser sends and writes its own, the same trust the
+  web self-update's owner check already takes (RFC 0041).
+- **Audit.** Every remote Set, Replace and Clear writes an `attempted` row before it acts and an
+  `ok` or `refused` row after, and every refused caller a `refused` row, to
+  `vault-audit.jsonl`: time, provider, action, route, who (issuer and subject, or `unknown`)
+  and result. A row never holds the token, the server or the connection. If the `attempted` row
+  cannot be written, nothing changes.
+- **Setup.** One host action, `bitwarden-setup`, turns on the Vault and Bitwarden Secrets
+  Manager plugins the Cloud image ships (it never installs a package from the network), fetches
+  the pinned `bws` 2.1.0 through Vault's installer, which refuses a download whose sha256 differs
+  from the pin, and waits for the provider. A failure names its step and says why; a rerun skips
+  what is done.
+- **Unchanged.** A person's master password or personal vault never opens in Cloud; Unlock from
+  Pocket or remote is still refused (the saved token restores itself on start); the desktop's local
+  Settings path is unchanged; 1Password stays unavailable in Cloud. Granting a whole project,
+  standing approvals and vault writes are not part of this amendment.
 
 Three rules are contracts, not questions, because there is no safe alternative to write: a name
 in both stores is unavailable from both (no precedence, no fallback); `bots-dsh` reads
