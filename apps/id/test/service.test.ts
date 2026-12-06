@@ -1,4 +1,4 @@
-import { beforeAll, afterAll, beforeEach, afterEach, describe, expect, test } from 'vitest';
+import { beforeAll, afterAll, beforeEach, afterEach, describe, expect, test, vi } from 'vitest';
 import { build } from 'esbuild';
 import { Miniflare, type MiniflareOptions } from 'miniflare';
 import { createHash, randomBytes } from 'node:crypto';
@@ -10,8 +10,10 @@ import { migrate } from './migrations';
 import { clientSeedSQL } from '../scripts/client-seed';
 import { SoftwareAuthenticator } from './authenticator';
 import { ADMISSION_HEADER, admissions, TEST_ISSUER, type Admissions } from './admission';
-import { ORPHAN_BATCH_LIMIT, ORPHAN_MIN_AGE_MS } from '../src/cleanup';
+import { cleanupExpiredStrictAccess, ORPHAN_BATCH_LIMIT, ORPHAN_MIN_AGE_MS,
+  STRICT_ACCESS_BATCH_LIMIT, STRICT_ACCESS_SWEEP_GRACE_MS } from '../src/cleanup';
 import { setPendingSignupName } from '../src/gate';
+import worker from '../src/index';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
 
 // The service runs on a subdomain of the passkey site name, as it does for real.
@@ -2354,12 +2356,12 @@ describe('session management', () => {
   });
 });
 
-describe('orphan account cleanup', () => {
+describe('scheduled cleanup', () => {
   const hour = 60 * 60 * 1000;
   const iso = (age: number) => new Date(Date.now() - age).toISOString();
   async function cleanup() {
-    const worker = await runtime.getWorker();
-    await worker.scheduled({ cron: '17 * * * *', scheduledTime: new Date() });
+    const service = await runtime.getWorker();
+    return service.scheduled({ cron: '17 * * * *', scheduledTime: new Date() });
   }
   async function insertUser(id: string, age: number, phoneNumber: string | null = null) {
     const db = await runtime.getD1Database('DB');
@@ -2449,5 +2451,120 @@ describe('orphan account cleanup', () => {
     expect(await count('SELECT count(*) AS n FROM "user"')).toBe(1);
     expect(await count('SELECT count(*) AS n FROM "user" WHERE id = ?', keeper.userId)).toBe(1);
     expect((await jsonOK(await request('/api/auth/get-session'))).user.id).toBe(keeper.userId);
+  });
+
+  type Receipt = { digest: string; grantId: string; expiresAt: number };
+  async function seedGrants(db: D1Database, nowSeconds: number) {
+    await insertUser('grant-owner', 0);
+    await db.batch([
+      db.prepare("UPDATE oauthClient SET disabled = 0 WHERE clientId = 'brain-cli'"),
+      db.prepare(`INSERT INTO strictOAuthGrant (id, clientId, userId, idleExpiresAt, revokedAt) VALUES
+        ('active-grant', 'brain-cli', 'grant-owner', ?1, NULL),
+        ('revoked-grant', 'brain-cli', 'grant-owner', ?1, ?2)`).bind(nowSeconds + 3600, nowSeconds - 1800),
+    ]);
+  }
+
+  async function seedReceipts(db: D1Database, receipts: Receipt[]) {
+    await db.batch(receipts.map(({ digest, grantId, expiresAt }) =>
+      db.prepare('INSERT INTO strictOAuthAccess (digest, grantId, expiresAt) VALUES (?, ?, ?)')
+        .bind(digest, grantId, expiresAt)));
+  }
+
+  async function readReceipts(db: D1Database) {
+    return (await db.prepare('SELECT * FROM strictOAuthAccess ORDER BY digest').all<Receipt>()).results;
+  }
+
+  test('the scheduled handler sweeps expired strict access receipts and preserves grant history', async () => {
+    const db = await runtime.getD1Database('DB');
+    const now = Math.floor(Date.now() / 1000);
+    await seedGrants(db, now);
+    const keep = [
+      { digest: 'future', grantId: 'active-grant', expiresAt: now + 3600 },
+      { digest: 'grace', grantId: 'revoked-grant', expiresAt: now - 60 },
+    ];
+    await seedReceipts(db, [
+      ...keep,
+      { digest: 'expired-active', grantId: 'active-grant', expiresAt: now - 600 },
+      { digest: 'expired-revoked', grantId: 'revoked-grant', expiresAt: now - 600 },
+    ]);
+    const grants = () => db.prepare('SELECT * FROM strictOAuthGrant ORDER BY id').all();
+    const before = (await grants()).results;
+    expect(await cleanup()).toMatchObject({ outcome: 'ok' });
+    expect(await readReceipts(db)).toEqual(keep);
+    expect((await grants()).results).toEqual(before);
+  });
+
+  test('the strict access sweep includes the cutoff second and preserves the grace window', async () => {
+    const db = await runtime.getD1Database('DB');
+    const now = 1_800_000_000_999;
+    const nowSeconds = 1_800_000_000;
+    const cutoff = nowSeconds - 300;
+    expect(STRICT_ACCESS_SWEEP_GRACE_MS).toBe(300_000);
+    await seedGrants(db, nowSeconds);
+    const keep = [
+      { digest: 'expires-now', grantId: 'active-grant', expiresAt: nowSeconds },
+      { digest: 'future', grantId: 'active-grant', expiresAt: nowSeconds + 1 },
+      { digest: 'grace', grantId: 'active-grant', expiresAt: cutoff + 1 },
+    ];
+    await seedReceipts(db, [
+      ...keep,
+      { digest: 'at-cutoff', grantId: 'active-grant', expiresAt: cutoff },
+      { digest: 'older', grantId: 'active-grant', expiresAt: cutoff - 1 },
+    ]);
+    expect(await cleanupExpiredStrictAccess(db, now)).toBe(2);
+    expect(await readReceipts(db)).toEqual(keep);
+    expect(await cleanupExpiredStrictAccess(db, now)).toBe(0);
+  });
+
+  test('the strict access sweep caps each batch, ordering by expiry and then digest', async () => {
+    const db = await runtime.getD1Database('DB');
+    const now = Date.now();
+    const nowSeconds = Math.floor(now / 1000);
+    expect(STRICT_ACCESS_BATCH_LIMIT).toBe(500);
+    await seedGrants(db, nowSeconds);
+    const receipt = (digest: string, age: number): Receipt =>
+      ({ digest, grantId: 'active-grant', expiresAt: nowSeconds - age });
+    const newer = receipt('a-newer', 600);
+    const lastTied = receipt('z-tied', 900);
+    await seedReceipts(db, [
+      newer, lastTied, receipt('b-tied', 900),
+      ...Array.from({ length: STRICT_ACCESS_BATCH_LIMIT - 1 }, (_, i) => receipt(`old-${i}`, 1200)),
+    ]);
+    expect(await cleanupExpiredStrictAccess(db, now)).toBe(STRICT_ACCESS_BATCH_LIMIT);
+    expect(await readReceipts(db)).toEqual([newer, lastTied]);
+    expect(await cleanupExpiredStrictAccess(db, now)).toBe(2);
+    expect(await readReceipts(db)).toEqual([]);
+  });
+
+  test.each([
+    { table: 'user', survivingLog: 'strict access' },
+    { table: 'strictOAuthAccess', survivingLog: 'orphan' },
+  ])('a $table cleanup failure is sanitized and the other cleanup still runs', async ({ table, survivingLog }) => {
+    const db = await runtime.getD1Database('DB');
+    const now = Math.floor(Date.now() / 1000);
+    await seedGrants(db, now);
+    await insertUser('orphan', ORPHAN_MIN_AGE_MS + hour);
+    const expired = { digest: 'expired', grantId: 'active-grant', expiresAt: now - 600 };
+    await seedReceipts(db, [expired]);
+    await db.prepare(`CREATE TRIGGER fail_cleanup BEFORE DELETE ON "${table}"
+      BEGIN SELECT RAISE(ABORT, 'test cleanup storage fault'); END`).run();
+
+    // Workerd exposes only the cron outcome, so invoke the handler directly to inspect its error.
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const failure = worker.scheduled({} as ScheduledController, {
+        DB: db, BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: cloudSecret, PASSKEY_RP_ID: siteName,
+      }, {} as ExecutionContext);
+      await expect(failure).rejects.toThrow(/^Automagik ID scheduled cleanup failed$/);
+      await expect(failure).rejects.not.toHaveProperty('cause');
+      expect(info.mock.calls).toEqual([[`Automagik ID ${survivingLog} cleanup`, { removed: 1 }]]);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      info.mockRestore();
+      error.mockRestore();
+    }
+    expect(await count('SELECT count(*) AS n FROM "user" WHERE id = ?', 'orphan')).toBe(table === 'user' ? 1 : 0);
+    expect(await readReceipts(db)).toEqual(table === 'strictOAuthAccess' ? [expired] : []);
   });
 });
