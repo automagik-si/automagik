@@ -23,6 +23,7 @@ import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import * as native from '@deepseek-ai/dsh-tool-executor-native'
 import { AgentRun } from '../src/host/acp.js'
 import { AcpAdapter } from '../src/host/adapter.js'
+import { AGENTS } from '../src/host/agents.js'
 import { callArguments, entered, TOOL_NAME } from '../src/host/tool.js'
 
 const PROVIDER = 'acp-fake'
@@ -50,9 +51,10 @@ const soon = promise => Promise.race([promise, until(() => false).then(() => 'st
  * person answers a dialog (a function may hold it open), `autoReview: false` leaves the Auto
  * integration out. `service: true` puts DSH's own approval service in place of the fake: each
  * decision is then the Session's `approval/asked` and `approval/decided` rows, and the person's
- * answer comes through its `approval/request` answerers.
+ * answer comes through its `approval/request` answerers. `providerId` and `spec` run the chat as
+ * one of the agents (its AGENTS row), not the generic test agent.
  */
-async function world(t, { preset = 'auto', decision = ALLOW, override = 'ask', answer = 'allowed-once', autoReview = true, service = false } = {}) {
+async function world(t, { preset = 'auto', decision = ALLOW, override = 'ask', answer = 'allowed-once', autoReview = true, service = false, providerId = PROVIDER, spec = {} } = {}) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   ctx.provide('systemPrompt', { tools() {}, section() {}, context() {}, getContextOrder: () => 0 })
@@ -103,7 +105,7 @@ async function world(t, { preset = 'auto', decision = ALLOW, override = 'ask', a
     yield { type: 'finish', reason: { kind: 'stop' } }
   })() })
   if (autoReview) applyAutoReview(ctx)
-  const adapter = new AcpAdapter(ctx, new Map([[PROVIDER, { name: 'Test ACP' }]]))
+  const adapter = new AcpAdapter(ctx, new Map([[providerId, { name: 'Test ACP' }]]))
   // Agent scopes are minted by a plugin that uses the tools service, as DSH's agents are.
   let agents
   await ctx.plugin({ name: 'test-agents', inject: ['tools'], apply(child) { agents = child } })
@@ -126,15 +128,15 @@ async function world(t, { preset = 'auto', decision = ALLOW, override = 'ask', a
     session.append('step/start', { turn: 1, step: 0 })
     const { name, description, parameters } = adapter.tool
     session.append('request/header', {
-      header: { config: { provider: PROVIDER, model: 'default' }, tools: [{ name, description, parameters }] },
+      header: { config: { provider: providerId, model: 'default' }, tools: [{ name, description, parameters }] },
     })
-    const run = new AgentRun({ name: 'Test ACP', cwd: process.cwd() })
+    const run = new AgentRun({ ...spec, name: 'Test ACP', cwd: process.cwd() })
     run.prompting = new Promise(() => {})
     // Every refusal the adapter hands this run from a `tools/result`.
     const refusals = []
     const refuse = run.refuse
     run.refuse = (...args) => { refusals.push(args); return refuse.apply(run, args) }
-    const live = { provider: PROVIDER, run, name: 'Test ACP', calls: new Set(), toolIds: new Map(), open: true }
+    const live = { provider: providerId, run, name: 'Test ACP', calls: new Set(), toolIds: new Map(), open: true }
     adapter.live.set(session.id, live)
     const made = calls.map(({ callId = 'acp-call', remote = 'remote-call', path = 'README.md', title = `Read ${path}`, kind = 'read', question = true, known = true, argumentsId }, index) => {
       const tool = run.seeTool({ toolCallId: remote, title, kind, status: 'pending', rawInput: { path } })
@@ -156,11 +158,11 @@ async function world(t, { preset = 'auto', decision = ALLOW, override = 'ask', a
     })
     session.append('assistant/message', {
       turn: 1, step: 0, stream: [],
-      message: createAssistantMessage({ content: made.map(one => ({ type: 'tool-call', ...one.block })), source: { provider: PROVIDER, model: 'default' } }),
+      message: createAssistantMessage({ content: made.map(one => ({ type: 'tool-call', ...one.block })), source: { provider: providerId, model: 'default' } }),
     }, { surfaceOp: 'append' })
     // `only` runs some of the step's calls, `blocks` other tool-call blocks, and `provider` is
     // the model the step's tools were admitted for.
-    const execute = async ({ signal = new AbortController().signal, only = made, blocks = only.map(one => one.block), provider = PROVIDER } = {}) => {
+    const execute = async ({ signal = new AbortController().signal, only = made, blocks = only.map(one => one.block), provider = providerId } = {}) => {
       // The step's admission, as the agent loop resolves it before the model answers.
       const toolSet = await ctx.tools.resolve({ agent, modelSelection: { provider, model: 'default' }, signal: new AbortController().signal })
       try {
@@ -890,6 +892,55 @@ test('a Stop while a question for another call is in its dialog answers it cance
   assert.equal(c.live.mirrorBodies, 0)
   assert.equal(w.asked.length, 1)
 })
+
+// The card's own question (no nested run), for each agent whose own calls get a card: the agent
+// takes back only that question (`$/cancel_request`) while its turn and another call go on. The
+// dialog closes with the question, before any Stop, and nothing records the person's no.
+for (const providerId of ['acp-claude', 'acp-codex', 'acp-hermes', 'acp-omp']) {
+  test(`Manual, ${providerId}: the card's own question withdrawn closes its dialog, is cancelled, and leaves the turn and another call running`, { timeout: 10_000 }, async (t) => {
+    const dialogs = heldDialogs()
+    const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false, service: true, providerId, spec: { ...AGENTS[providerId], provider: providerId } })
+    const c = w.chat('s1', [
+      { callId: 'own-call', remote: 'own', question: false },
+      { callId: 'mcp-call', remote: 'mcp', title: 'mcp__srv__lookup', kind: 'other', path: 'other.md', question: false },
+    ])
+    const [own, mcp] = c.calls
+    const turn = new AbortController()
+    const ownRunning = c.execute({ only: [own], signal: turn.signal })
+    const mcpRunning = c.execute({ only: [mcp], signal: turn.signal })
+    await until(() => c.live.mirrorBodies === 2)
+    const withdraw = new AbortController()
+    const first = c.run.onPermission({ toolCall: { toolCallId: own.tool.id }, options: OPTIONS }, withdraw.signal)
+    await until(() => dialogs.list.length === 1)
+    const request = w.asked[0]
+    assert.equal(request.mirrorCall.id, own.tool.id, "the dialog is the card's own question")
+    withdraw.abort()
+    // All before any Stop.
+    assert.deepEqual(await soon(first), CANCELLED, 'the agent got cancelled')
+    assert.equal(request.signal.aborted, true, 'the signal DSH\'s approval service got was aborted')
+    await until(() => decided(c).length === 1)
+    assert.deepEqual(decided(c), ['cancelled'], 'the dialog closed, recorded as cancelled, never a no')
+    assert.equal(turn.signal.aborted, false, 'no Stop')
+    assert.notEqual(c.run.cancelled, true, 'the agent run was not cancelled')
+    assert.equal(c.live.mirrorBodies, 2, 'both cards still wait for their calls')
+    assert.equal(await soon(mcpRunning), 'still waiting', 'the other call goes on')
+    assert.equal(await soon(ownRunning), 'still waiting', 'the card goes on')
+    // The agent asks again under the same id: a new dialog; the late yes to the withdrawn
+    // question releases nothing.
+    const second = c.run.onPermission({ toolCall: { toolCallId: own.tool.id }, options: OPTIONS })
+    await until(() => dialogs.list.length === 2)
+    dialogs.list[0]('allowed-once')
+    assert.equal(await soon(second), 'still waiting', 'the late yes did not release the new question')
+    dialogs.list[1]('rejected')
+    assert.deepEqual(await soon(second), picked('no'))
+    assert.deepEqual(decided(c), ['cancelled', 'rejected'])
+    c.run.changeTool(own.tool, { status: 'failed' })
+    c.run.changeTool(mcp.tool, { status: 'completed' })
+    assert.equal((await soon(ownRunning))[0].meta.status, 'failed')
+    assert.equal((await soon(mcpRunning))[0].meta.status, 'completed')
+    assert.equal(w.asked.length, 2)
+  })
+}
 
 // A closed connection: `dispose()` withdraws every stored question at once (acp.js dispose), and
 // the agent's process exit it causes ends the prompt (acp.js `gone`, then endPrompt). The harness
