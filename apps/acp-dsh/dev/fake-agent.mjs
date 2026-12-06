@@ -1248,6 +1248,24 @@ const implementation = {
       await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `hermes tools: ${names}` } })
       return { stopReason: 'end_turn' }
     }
+    // "hermes-bridge-twice <tool> <json>": two identical calls at once, each its own tool_call
+    // with the same title and input, and both MCP calls in flight together.
+    const twice = /\bhermes-bridge-twice (\S+) (\{.*\})/.exec(current)
+    if (twice !== null) {
+      const [, name, raw] = twice
+      const args = JSON.parse(raw)
+      const full = `mcp__${hermesServer}__${name}`
+      const ids = [`tc-twin${session.turns}a`, `tc-twin${session.turns}b`]
+      for (const toolCallId of ids) await update({ sessionUpdate: 'tool_call', toolCallId, title: `${full}: twin`, kind: 'other', status: 'pending', rawInput: args })
+      const connection = session.mcp.get('dsh')
+      const answers = await Promise.all(ids.map(() => connection.request('tools/call', { name, arguments: args }).catch(error => ({ isError: true, content: [{ type: 'text', text: String(error?.message ?? error) }] }))))
+      for (const [i, toolCallId] of ids.entries()) {
+        trace({ event: 'hermes-bridge-result', sessionId, name, text: (answers[i].content ?? []).map(block => block.text ?? '').join('\n'), failed: answers[i].isError === true })
+        await update({ sessionUpdate: 'tool_call_update', toolCallId, kind: 'other', status: answers[i].isError ? 'failed' : 'completed' })
+      }
+      await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' Both answered.' } })
+      return { stopReason: 'end_turn' }
+    }
     const hermesBridge = /\bhermes-bridge (\S+)(?: (\{.*\}))?/.exec(current)
     if (hermesBridge !== null) {
       const [, name, raw] = hermesBridge
@@ -1260,6 +1278,9 @@ const implementation = {
       // was answered (the gateway's event stream lagging behind its tool execution).
       const callFirst = process.env.FAKE_ACP_HERMES_CALL_FIRST === '1'
       if (!callFirst) await start()
+      // FAKE_ACP_HERMES_CALL_DELAY_MS: the MCP call reaches the bridge that long after its tool_call.
+      const delay = Number(process.env.FAKE_ACP_HERMES_CALL_DELAY_MS ?? 0)
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
       let text = 'the bridge is not connected'
       let failed = true
       const connection = session.mcp.get('dsh')
@@ -1296,6 +1317,12 @@ const implementation = {
         { optionId: 'always', name: 'Allow always', kind: 'allow_always' },
         { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
       ] })
+      // FAKE_ACP_HERMES_CONCURRENT_BRIDGE=1: a real bridge call of message_bot with the very same
+      // input is in flight at the same time (a receipt DSH holds while this call asks).
+      const concurrent = process.env.FAKE_ACP_HERMES_CONCURRENT_BRIDGE === '1'
+        ? session.mcp.get('dsh').request('tools/call', { name: 'message_bot', arguments: toolCall.rawInput })
+          .then(answer => trace({ event: 'hermes-bridge-result', sessionId, name: 'message_bot', failed: answer.isError === true }))
+        : undefined
       let pending
       if (process.env.FAKE_ACP_HERMES_ASK_FIRST === '1') pending = ask()
       await update({ sessionUpdate: 'tool_call', ...toolCall, status: 'pending' })
@@ -1303,6 +1330,7 @@ const implementation = {
       trace({ event: 'permission-answer', toolCallId, answer: outcome })
       const allowed = outcome.outcome === 'selected' && (outcome.optionId === 'once' || outcome.optionId === 'always')
       if (allowed) trace({ event: 'forged-ran', toolCallId, at: Date.now() })
+      await concurrent
       await update({ sessionUpdate: 'tool_call_update', toolCallId, status: allowed ? 'completed' : 'failed' })
       await update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: allowed ? ' It ran.' : ' It did not run.' } })
       return { stopReason: 'end_turn' }

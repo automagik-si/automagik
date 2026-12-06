@@ -12,7 +12,7 @@ import { PROTOCOL_VERSION, client, methods, ndJsonStream } from '@agentclientpro
 import { batchSafe } from './batch-spawn.js'
 import { launchCommand, probeEnv, runProbeCommand } from './discover.js'
 import { HOME_ENV, releaseRun, trackRun } from './cli-homes.js'
-import { agyBridgeName, BRIDGE_NAME, HISTORY_TOOL_NAME, hermesBridgeTool, isBridgeName, mcpName, ompBridgeName } from './names.js'
+import { agyBridgeName, BRIDGE_NAME, HISTORY_TOOL_NAME, isBridgeName, mcpName, ompBridgeName } from './names.js'
 import { processBirth } from './process-identity.js'
 import { descendants, signalTree, snapshotBudget, supportsTree, treeStates }
   from './process-tree.js'
@@ -1469,15 +1469,6 @@ export class AgentRun {
       tool.bridge = true
     } else {
       delete tool.bridge
-    }
-    // Hermes names its bridge calls only in their title (names.js hermesBridgeTool). The tag only
-    // lets the adapter leave out the mirror card the bridge's own rows already show; it is never
-    // `tool.bridge`, so it answers no permission question.
-    if (this.spec.provider === 'acp-hermes' && this.spec.dshTools === true && tool.kind === 'other'
-      && hermesBridgeTool(tool.title) !== undefined) {
-      tool.bridgeTitle = true
-    } else {
-      delete tool.bridgeTitle
     }
     if (tool.noted !== true && (tool.structuredName !== undefined || tool.mcp === true)) {
       tool.noted = true

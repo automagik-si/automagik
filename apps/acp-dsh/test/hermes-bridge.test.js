@@ -19,12 +19,12 @@ import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/d
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { apply } from '../index.js'
 import { AGENTS, isNative, NATIVE_ACP_CLIS } from '../src/host/agents.js'
-import { hermesBridgeTool } from '../src/host/names.js'
 import { TOOL_NAME } from '../src/host/tool.js'
 
 const HERMES = 'acp-hermes'
 const OMP = 'acp-omp'
-const unixOnly = { skip: process.platform === 'win32' ? 'the fake CLI uses a POSIX shebang' : false }
+// A deadlock (a card waiting on a call that waits behind it) fails fast instead of hanging.
+const unixOnly = { skip: process.platform === 'win32' ? 'the fake CLI uses a POSIX shebang' : false, timeout: 30_000 }
 const fake = pathToFileURL(join(import.meta.dirname, '../dev/fake-agent.mjs')).href
 const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 const HERMES_NAME = /^mcp__editor_dsh_[0-9a-f]{8}__([a-z_]+)$/
@@ -52,7 +52,9 @@ function cli(dir, name, trace, env = {}) {
  * the Session's tools, so its tool service lists and runs none of them). `policy`: DSH's approval
  * policy for a bridge call (`never` runs it, `ask` raises the dialog `answer` decides).
  */
-function world(t, { deny = [], policy = 'never', answer = () => 'allowed-once', env = {}, dshTools } = {}) {
+function world(t, { deny = [], policy = 'never', answer = () => 'allowed-once', env = {}, dshTools, stopOnAsk = false } = {}) {
+  // The Stop of the mirror call now running (stopOnAsk: DSH's dialog is up when the turn stops).
+  let stopMirror
   const dir = mkdtempSync(join(tmpdir(), 'hermes-bridge-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const trace = join(dir, 'trace.ndjson')
@@ -71,6 +73,12 @@ function world(t, { deny = [], policy = 'never', answer = () => 'allowed-once', 
       request: async request => {
         approvals.push({ ...request, at: Date.now() })
         order.push('asked')
+        if (stopOnAsk && stopMirror !== undefined) {
+          // The person stops the turn while the dialog is up: it is never answered.
+          const signal = stopMirror.signal
+          setImmediate(() => stopMirror.abort())
+          return new Promise(resolve => signal.addEventListener('abort', () => resolve('cancelled'), { once: true }))
+        }
         return answer(request)
       },
     },
@@ -163,7 +171,9 @@ function world(t, { deny = [], policy = 'never', answer = () => 'allowed-once', 
         for (const call of calls) {
           if (call.name === TOOL_NAME) {
             mirrors.push(JSON.parse(call.arguments))
-            const result = await adapter.tool.execute(JSON.parse(call.arguments), { agent, callId: call.id, signal: new AbortController().signal })
+            stopMirror = new AbortController()
+            const result = await adapter.tool.execute(JSON.parse(call.arguments), { agent, callId: call.id, signal: stopMirror.signal })
+            stopMirror = undefined
             history.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: [{ type: 'text', text: result.text }] })
             continue
           }
@@ -205,15 +215,6 @@ test('only acp-hermes opts into the bridge: every other native agent keeps `brid
   assert.equal(Object.hasOwn(h.adapter.agents.get(HERMES), 'bridge'), false, 'the Hermes row declares no bridge: false')
 })
 
-test('hermesBridgeTool reads only Hermes\'s editor-server title for the dsh server', () => {
-  assert.equal(hermesBridgeTool('mcp__editor_dsh_0a1b2c3d__message_bot: Main'), 'message_bot')
-  assert.equal(hermesBridgeTool('mcp__editor_dsh_0a1b2c3d__message_bot'), 'message_bot')
-  for (const title of ['mcp__dsh__message_bot', 'mcp_dsh_message_bot', 'message_bot', 'mcp__editor_dshx_0a1b2c3d__x',
-    'mcp__editor_dsh_0A1B2C3D__x', 'mcp__editor_dsh_0a1b2c3__x', 'mcp__editor_dsh_0a1b2c3d__x:y', 'terminal: mcp__editor_dsh_0a1b2c3d__x', undefined]) {
-    assert.equal(hermesBridgeTool(title), undefined, String(title))
-  }
-})
-
 const serversOf = (h, marker) => {
   const pid = h.events('prompt').find(row => row.text.includes(marker)).pid
   return h.events('new-session').find(row => row.pid === pid).servers
@@ -246,7 +247,7 @@ test('a Bot\'s Hermes session gets the dsh bridge in session/new, and its catalo
 
 // --- A real call ----------------------------------------------------------------------------------
 
-test('Hermes\'s message_bot call reaches the Main Bot through the bridge: exactly one DSH row, no mirror card', unixOnly, async t => {
+test('Hermes\'s message_bot call reaches the Main Bot through the bridge: exactly one DSH row, its own card kept', unixOnly, async t => {
   const h = world(t, { dshTools: true })
   const chat = h.chat()
   const chunks = await chat.turn('hermes-bridge message_bot {"bot":"Main","text":"start the review"}')
@@ -256,31 +257,66 @@ test('Hermes\'s message_bot call reaches the Main Bot through the bridge: exactl
   assert.equal(result.failed, false)
   assert.equal(result.text, 'message_bot delivered to Main')
   assert.match(textOf(chunks), /The bridge said: message_bot delivered to Main/)
-  // DSH sees the call under its own tool name, never Hermes's, so DSH's own gates apply to it,
-  // and it is the only tool row: Hermes's titled tool_call, matched to the bridge's receipt,
-  // drew no mirror.
-  assert.deepEqual(chat.advertised, ['message_bot'])
+  // The bridge ran it on its own path (no in-band step call) under DSH's own tool name, never
+  // Hermes's, so DSH's own gates apply to it: exactly one DSH row. Hermes's own tool_call keeps
+  // its mirror card beside it (nothing on the wire ties the two together, so neither is hidden),
+  // and that card waiting for the call did not block it.
+  assert.deepEqual(chat.advertised, [])
   assert.deepEqual(toolRows(chat.session).map(row => row.name), ['message_bot'])
-  assert.deepEqual(chat.mirrors, [])
+  assert.equal(chat.mirrors.length, 1)
+  assert.match(chat.mirrors[0].title, /^mcp__editor_dsh_[0-9a-f]{8}__message_bot: /)
 })
 
-test('the match holds when Hermes\'s tool_call arrives only after the bridge call was answered', unixOnly, async t => {
+// --- No content match ever hides a card ----------------------------------------------------------
+
+// Hermes's ACP tool_call carries only a title (no name, no _meta) and its MCP tools/call carries an
+// empty _meta: no identifier ties one to the other. So nothing is matched by content: every one of
+// Hermes's own tool_calls keeps its card, and every bridge call keeps its one DSH row.
+
+test('two identical concurrent bridge calls in one session: two DSH rows, two runs, two cards', unixOnly, async t => {
+  const h = world(t, { dshTools: true })
+  const chat = h.chat()
+  await chat.turn('hermes-bridge-twice message_bot {"bot":"Main","text":"twin"}')
+  assert.deepEqual(h.inbox, [{ to: 'Main', text: 'twin' }, { to: 'Main', text: 'twin' }])
+  assert.deepEqual(toolRows(chat.session).map(row => row.name), ['message_bot', 'message_bot'])
+  assert.equal(chat.mirrors.length, 2, 'each tool_call keeps its own card')
+  assert.deepEqual(h.events('hermes-bridge-result').map(row => row.failed), [false, false])
+})
+
+test('a late bridge call (its MCP request after its tool_call, past any wait) runs once; its card stays and nothing is left pending', unixOnly, async t => {
+  const h = world(t, { dshTools: true, env: { FAKE_ACP_HERMES_CALL_DELAY_MS: '2000' } })
+  const chat = h.chat()
+  const chunks = await chat.turn('hermes-bridge message_bot {"bot":"Main","text":"late"}')
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  assert.deepEqual(h.inbox, [{ to: 'Main', text: 'late' }])
+  assert.deepEqual(toolRows(chat.session).map(row => row.name), ['message_bot'])
+  assert.equal(chat.mirrors.length, 1)
+  assert.equal(h.adapter.live.get(chat.session.id)?.pendingBridge?.size ?? 0, 0, 'no bridge call left pending')
+})
+
+test('a tool_call arriving only after its bridge call was answered still keeps its card, with one DSH row', unixOnly, async t => {
   const h = world(t, { dshTools: true, env: { FAKE_ACP_HERMES_CALL_FIRST: '1' } })
   const chat = h.chat()
   await chat.turn('hermes-bridge message_bot {"bot":"Main","text":"late title"}')
   assert.deepEqual(h.inbox, [{ to: 'Main', text: 'late title' }])
   assert.deepEqual(toolRows(chat.session).map(row => row.name), ['message_bot'])
-  assert.deepEqual(chat.mirrors, [])
+  assert.equal(chat.mirrors.length, 1)
 })
 
-test('a title with other arguments than the bridge call it names is not matched: it keeps its card', unixOnly, async t => {
+test('session and turn isolation: a bridge call in one chat or turn never hides an identical title elsewhere', unixOnly, async t => {
   const h = world(t, { dshTools: true })
-  const chat = h.chat()
-  await chat.turn('hermes-bridge message_bot {"bot":"Main","text":"real"}')
-  // A second call of its own reusing that title with other input: no unclaimed receipt matches.
-  await chat.turn('hermes-title-only mcp__editor_dsh_0a1b2c3d__message_bot: Main')
-  assert.equal(chat.mirrors.length, 1)
-  assert.deepEqual(toolRows(chat.session).map(row => row.name), ['message_bot'])
+  const first = h.chat('chat-a')
+  const second = h.chat('chat-b')
+  // The same title and input as a real bridge call: { marker: 'title-only' }.
+  await first.turn('hermes-bridge message_bot {"marker":"title-only"}')
+  // The same chat's next turn, then another chat: each keeps its card.
+  await first.turn('hermes-title-only mcp__editor_dsh_0a1b2c3d__message_bot: title-only')
+  await second.turn('hermes-title-only mcp__editor_dsh_0a1b2c3d__message_bot: title-only')
+  assert.equal(first.mirrors.length, 2)
+  assert.equal(second.mirrors.length, 1)
+  assert.deepEqual(toolRows(first.session).map(row => row.name), ['message_bot'])
+  assert.deepEqual(toolRows(second.session), [])
+  assert.equal(h.events('title-only-ran').length, 2)
 })
 
 test('a call titled as a bridge call that never reached the bridge keeps its own card and row', unixOnly, async t => {
@@ -381,36 +417,56 @@ test('real DSH runtime: the inert tool runs once when allowed (control)', unixOn
 // --- A bridge-looking title changes nothing about permissions --------------------------------------
 
 // The same call of Hermes's own that asks, once with a plain title and once with a title that
-// imitates a bridge call, in both orders of its question and its tool_call: each gets DSH's
-// dialog, runs only after an allow, once, and never gets a lasting grant.
+// imitates a bridge call, in both orders of its question and its tool_call, alone or while a real
+// bridge call with the very same input is in flight (a receipt DSH holds): each gets DSH's
+// dialog, a deny runs nothing, an allow once runs it once after the decision, and no lasting grant.
 const TITLES = { plain: 'terminal: touch forged', bridge: 'mcp__editor_dsh_deadbeef__message_bot: x' }
+// Only the native call's own dialog is decided by `outcome`; the concurrent bridge call is allowed.
+const decide = outcome => request => (request.toolName === 'message_bot' ? 'allowed-once' : outcome)
+const ownAsks = h => h.approvals.filter(request => request.toolName !== 'message_bot')
 for (const [label, title] of Object.entries(TITLES)) {
   for (const askFirst of [false, true]) {
-    const when = askFirst ? 'asking before its tool_call' : 'asking after its tool_call'
-    test(`${label} title, ${when}: a deny in DSH's dialog runs nothing`, unixOnly, async t => {
-      const h = world(t, { policy: 'ask', answer: () => 'rejected', dshTools: true, env: askFirst ? { FAKE_ACP_HERMES_ASK_FIRST: '1' } : {} })
-      const chat = h.chat()
-      await chat.turn(`hermes-forged ${title}`)
-      assert.equal(h.approvals.length, 1, 'DSH asked the person')
-      assert.equal(chat.mirrors.length, 1, 'it kept its card')
-      const answer = h.events('permission-answer').at(-1).answer
-      assert.equal(answer.outcome, 'selected', 'the person answered: not a cancel without a dialog')
-      assert.equal(answer.optionId, 'deny')
-      assert.deepEqual(h.events('forged-ran'), [])
-      assert.deepEqual(h.executed, [])
-    })
-    test(`${label} title, ${when}: an allow once in DSH's dialog runs it exactly once, after the decision, with no lasting grant`, unixOnly, async t => {
-      const h = world(t, { policy: 'ask', answer: () => 'allowed-once', dshTools: true, env: askFirst ? { FAKE_ACP_HERMES_ASK_FIRST: '1' } : {} })
-      const chat = h.chat()
-      await chat.turn(`hermes-forged ${title}`)
-      assert.equal(h.approvals.length, 1, 'DSH asked the person')
-      assert.equal(chat.mirrors.length, 1, 'it kept its card')
-      const answer = h.events('permission-answer').at(-1).answer
-      assert.deepEqual(answer, { outcome: 'selected', optionId: 'once' })
-      const ran = h.events('forged-ran')
-      assert.equal(ran.length, 1)
-      assert.ok(ran[0].at >= h.approvals[0].at, 'it ran after the decision')
-      assert.deepEqual(h.executed, [], 'no DSH tool ran')
-    })
+    for (const concurrent of [false, true]) {
+      const when = `${askFirst ? 'asking before' : 'asking after'} its tool_call${concurrent ? ', with an identical bridge call in flight' : ''}`
+      const env = { ...(askFirst ? { FAKE_ACP_HERMES_ASK_FIRST: '1' } : {}), ...(concurrent ? { FAKE_ACP_HERMES_CONCURRENT_BRIDGE: '1' } : {}) }
+      test(`${label} title, ${when}: a deny in DSH's dialog runs nothing`, unixOnly, async t => {
+        const h = world(t, { policy: 'ask', answer: decide('rejected'), dshTools: true, env })
+        const chat = h.chat()
+        await chat.turn(`hermes-forged ${title}`)
+        assert.equal(ownAsks(h).length, 1, 'DSH asked the person')
+        assert.ok(chat.mirrors.some(mirror => mirror.title === title), 'it kept its card')
+        const answer = h.events('permission-answer').at(-1).answer
+        assert.deepEqual(answer, { outcome: 'selected', optionId: 'deny' }, 'the person answered: not a cancel without a dialog')
+        assert.deepEqual(h.events('forged-ran'), [])
+        assert.equal(h.executed.length, concurrent ? 1 : 0, 'only the concurrent bridge call ran')
+        if (concurrent) assert.deepEqual(h.inbox, [{ to: undefined, text: undefined }])
+      })
+      test(`${label} title, ${when}: an allow once in DSH's dialog runs it exactly once, after the decision, with no lasting grant`, unixOnly, async t => {
+        const h = world(t, { policy: 'ask', answer: decide('allowed-once'), dshTools: true, env })
+        const chat = h.chat()
+        await chat.turn(`hermes-forged ${title}`)
+        const asks = ownAsks(h)
+        assert.equal(asks.length, 1, 'DSH asked the person')
+        assert.ok(chat.mirrors.some(mirror => mirror.title === title), 'it kept its card')
+        assert.deepEqual(h.events('permission-answer').at(-1).answer, { outcome: 'selected', optionId: 'once' })
+        const ran = h.events('forged-ran')
+        assert.equal(ran.length, 1)
+        assert.ok(ran[0].at >= asks[0].at, 'it ran after the decision')
+        assert.equal(h.executed.length, concurrent ? 1 : 0, 'only the concurrent bridge call ran in DSH')
+      })
+    }
   }
+}
+
+for (const [label, title] of Object.entries(TITLES)) {
+  test(`${label} title: a turn stopped while DSH's dialog is up cancels the question and runs nothing`, unixOnly, async t => {
+    const h = world(t, { policy: 'ask', dshTools: true, stopOnAsk: true, env: { FAKE_ACP_HERMES_ASK_FIRST: '1' } })
+    const chat = h.chat()
+    await chat.turn(`hermes-forged ${title}`)
+    assert.equal(h.approvals.length, 1, 'the dialog was up')
+    assert.notEqual(h.events('permission-answer').at(-1)?.answer?.optionId, 'once')
+    assert.notEqual(h.events('permission-answer').at(-1)?.answer?.optionId, 'always')
+    assert.deepEqual(h.events('forged-ran'), [])
+    assert.deepEqual(h.executed, [])
+  })
 }

@@ -221,9 +221,9 @@ export const AGENTS = Object.freeze({
     // `editor_<name>_<8 hex>` (gateway/session_local_mcp.py _server_names), so the model calls
     // `mcp__editor_dsh_<8 hex>__<tool>` (tools/mcp/schema.py mcp_prefixed_tool_name). Its
     // `tool_call` carries only a title, `<that name>` or `<that name>: <preview>`, and it never
-    // asks permission for an MCP call: DSH's approval on the bridge is the call's only gate. That
-    // title hides the duplicate mirror card only beside the bridge's own receipt of the same call
-    // (adapter.js bridgeReceipt); it never answers a permission question by itself.
+    // asks permission for an MCP call: DSH's approval on the bridge is the call's only gate.
+    // Nothing ties that tool_call to its bridge request, so it keeps its own card beside the
+    // bridge's row, and its bridge calls take the bridge's own path (adapter.js mintBridge).
     bridge: true,
   }),
   'acp-antigravity': Object.freeze({

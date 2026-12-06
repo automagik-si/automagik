@@ -415,10 +415,11 @@ differs from Claude Code and Codex:
   `editor_dsh_<8 hex>`, so its model calls `mcp__editor_dsh_<8 hex>__<tool>` and its
   `tool_call` names that only in its title. Hermes never asks permission for an MCP call, so
   DSH's own approval and the Bot's Denied tools are the call's only gates, as for any bridge
-  call. A titled call's duplicate mirror card is left out only when DSH holds the bridge's own
-  receipt of that call (same tool, same arguments, `bridgeReceipt` in `src/host/adapter.js`)
-  and it asked nothing; a question it asks later is then withdrawn, never allowed. Any other
-  call, a bridge-looking title included, keeps its card and DSH's dialog. A Bot's Hermes chat gets the bridge as any Bot's chat does (its role tools are
+  call. Nothing on the wire ties Hermes's `tool_call` to its bridge request (the title is its
+  only name, and the MCP request's `_meta` is empty), so nothing is matched by content: every
+  Hermes `tool_call` keeps its own card and DSH's dialog, beside the bridge call's one DSH row (a
+  duplicate card). Because that card waits for the call to end, Hermes's bridge calls never take
+  the in-band step path; they run on the bridge's own path (`Backchannel.call`). A Bot's Hermes chat gets the bridge as any Bot's chat does (its role tools are
   in DSH); `dshTools: false` still turns it off. The transcript replay on a model switch reaches
   them like any agent.
 - **omp with native tools off.** In a team, an OFF chat starts as

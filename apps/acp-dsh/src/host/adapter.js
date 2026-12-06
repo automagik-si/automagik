@@ -30,7 +30,7 @@ import { SessionFiles, restrictedLevel } from './session-files.js'
 import { chatProfileModes, gateProfileOf } from './codex-chat-profiles.js'
 import { CATALOG_MAX_AGE_MS, ensureCatalog, keptModel, modelPart, NATIVE_OFF_UNAVAILABLE, NATIVE_OFF_UNVERIFIABLE } from './codex-native.js'
 import { IDENTITY_PROVIDERS, identityText, readIdentity, rolePromptOf } from './identity.js'
-import { AGENT_INTERRUPTED, agyRunServerName, BRIDGE_NAME, CREDENTIAL_ENV, HISTORY_TOOL_NAME, hermesBridgeTool, isAuthRequired, isBridgeName, MODEL_ACCESS_REQUIRED, SYNTHETIC_KIND, URL_ENV } from './names.js'
+import { AGENT_INTERRUPTED, agyRunServerName, BRIDGE_NAME, CREDENTIAL_ENV, HISTORY_TOOL_NAME, isAuthRequired, isBridgeName, MODEL_ACCESS_REQUIRED, SYNTHETIC_KIND, URL_ENV } from './names.js'
 import { shownText } from './shown-text.js'
 import {
   agentRoute, answered, boundaryNotice, CONTEXT_KINDS, isHandoff, lastProviderOf, missedBy, NOTICE_KIND, renderMessage,
@@ -59,13 +59,6 @@ export const BRIDGE_PATH = fileURLToPath(new URL('./bridge.js', import.meta.url)
 // An agent may announce a call before it says what the call does (Claude Code's adapter sends
 // the command in an update right after): the card waits this long for it.
 const DETAIL_WAIT_MS = 1500
-// How long a Hermes call titled as a bridge call waits for the bridge's own receipt of it, and
-// how many receipts a run keeps to match against (bridgeReceipt).
-const BRIDGE_RECEIPT_MS = 1500
-const BRIDGE_RECEIPTS_KEPT = 64
-// Key-sorted JSON: one call's arguments as the agent showed them and as the bridge received them.
-const canonicalJson = value => JSON.stringify(value, (_key, item) => item !== null && typeof item === 'object' && !Array.isArray(item)
-  ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)
 // How long the turn gates (`acpAgents.holdTurns`) get to answer before a step. A gate normally
 // answers from memory; the Bot team's may try to set a level again first (one Session resolve
 // and one preset write). Beside this adapter's other waits (5 s for a cancel, 15 s for a
@@ -1275,7 +1268,11 @@ export class AcpAdapter extends LlmAdapter {
       schemaBudget: providerRow?.mcpSchemaBudget,
       promptRunning: () => live.open === true && live.run?.busy === true,
       promptSkillRefusals: () => live.open && live.run?.busy ? live.run.promptSkillRefusals : undefined,
-      ...(only === undefined && {
+      // Hermes's tool_call and its bridge request share no identifier, so its own card (the
+      // mirror) is never left out, and that card waits for the call to end. An in-band call would
+      // wait for the next model step behind that card: Hermes's bridge calls take the bridge's own
+      // path instead (Backchannel.call: DSH's approval, the offered check, rows in the open step).
+      ...(only === undefined && provider !== 'acp-hermes' && {
         onCall: ({ name: toolName, arguments: args, callId, signal }) => new Promise((resolve, reject) => {
           if (live.open !== true || live.run?.busy !== true) {
             resolve({ content: [{ type: 'text', text: 'The turn is no longer active.' }], isError: true })
@@ -1321,12 +1318,6 @@ export class AcpAdapter extends LlmAdapter {
             }
             signal.addEventListener('abort', onAbort, { once: true })
           }
-          // The DSH-side receipt of a call that came through the dsh MCP server: the one thing a
-          // Hermes title may be matched against before its mirror card is left out (bridgeReceipt).
-          const receipts = (live.bridgeReceipts ??= [])
-          receipts.push({ name: toolName, args, pending })
-          if (receipts.length > BRIDGE_RECEIPTS_KEPT) receipts.shift()
-          for (const wake of [...(live.bridgeWakers ?? [])]) wake()
           live.run.push({ type: 'call', name: toolName, args, dshCallId, pending })
         }),
       }),
@@ -1354,46 +1345,6 @@ export class AcpAdapter extends LlmAdapter {
     const bridged = live.bridge !== undefined && !live.bridge.closed &&
       offeredTools(this.ctx, agent, live.bridge).some(tool => tool.name === 'read')
     return { native, bridged }
-  }
-
-  /**
-   * Whether a Hermes call titled as a bridge call is one DSH received through the dsh MCP server:
-   * an unclaimed receipt (mintBridge onCall) with the title's tool name and the call's own
-   * arguments, whose DSH row was written or still will be. A receipt matches one call only. It
-   * waits up to BRIDGE_RECEIPT_MS for the bridge's request, and stops at once when the call asks
-   * a question, the turn stops or the agent ends: then it is not matched.
-   */
-  async bridgeReceipt(live, tool, signal) {
-    const name = hermesBridgeTool(tool.title)
-    if (name === undefined) return false
-    const wanted = canonicalJson(tool.rawInput ?? {})
-    const find = () => live.bridgeReceipts?.find(receipt => receipt.tool === undefined && receipt.name === name
-      && (receipt.pending.detached !== true || receipt.pending.emitted === true)
-      && canonicalJson(receipt.args ?? {}) === wanted)
-    const deadline = Date.now() + BRIDGE_RECEIPT_MS
-    for (;;) {
-      if (tool.permission !== undefined || signal?.aborted || live.run?.alive !== true) return false
-      const receipt = find()
-      if (receipt !== undefined) {
-        receipt.tool = tool.id
-        return true
-      }
-      const left = deadline - Date.now()
-      if (left <= 0) return false
-      await new Promise(resolve => {
-        const done = () => {
-          clearTimeout(timer)
-          live.bridgeWakers?.delete(done)
-          tool.listeners?.delete?.(done)
-          signal?.removeEventListener('abort', done)
-          resolve()
-        }
-        const timer = setTimeout(done, left)
-        ;(live.bridgeWakers ??= new Set()).add(done)
-        tool.listeners?.add?.(done)
-        signal?.addEventListener('abort', done, { once: true })
-      })
-    }
   }
 
   bridgeOn(agent, sessionId) {
@@ -3992,21 +3943,11 @@ export class AcpAdapter extends LlmAdapter {
         // left to the bridge too; its own tools keep their cards.
         // `ToolSearch` is the adapter's own deferred-tool loader (it stays with `tools: []`); it
         // is not a DSH tool and gets no card or dialog either.
-        // Hermes's bridge call is known only by its title (names.js hermesBridgeTool). Its card
-        // is left out only when DSH holds the matching call's own receipt from the dsh MCP
-        // server (bridgeReceipt) and it asked nothing; any other call keeps its card and DSH's
-        // dialog: a duplicate card is better than a call with no record.
-        const titled = tool.bridgeTitle === true && tool.permission === undefined && live.bridge !== undefined
-          && live.bridge.only === undefined && await this.bridgeReceipt(live, tool, options.signal)
-          && tool.permission === undefined
         const skip = tool.skillBridge === true || tool.restrictedIdentity === true || (live.bridge?.only === undefined && (
-          tool.drift === true || tool.structuredName === 'ToolSearch' || titled
+          tool.drift === true || tool.structuredName === 'ToolSearch'
           || (!tool.skillConflict && (tool.bridge === true || (agent.refresh === 'fork' && tool.mcp === true)))))
         if (live.bridge !== undefined && skip) {
           live.run.answerSkippedMcp(tool)
-          // Its DSH row is the bridge's: a question it asks later is withdrawn (acp.js
-          // onPermission answers `unanswerable` as cancelled), never allowed.
-          if (titled) tool.unanswerable = true
           if (tool.drift === true) {
             // Drift can be discovered after the nameless event was queued. No card will ask
             // its question: the built-in call already started and is being cancelled. A
