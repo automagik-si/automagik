@@ -3,7 +3,7 @@ import { badge, choiceButton, node, number } from './dom.js'
 export const KNOWLEDGE_AREAS_BADGE = 'Illustrative preview · Mocked evolution targets'
 
 export const KNOWLEDGE_AREAS_DISCLOSURE =
-  'Illustrative target scores showing how Alexandria evolves specialized open-weight disciplines against closed frontier models and publishes weights back to Hugging Face. Live composite Alex-Bench scores remain null until Unfold Bench, Realism Mark v2.0, and Artificial Analysis all hold verified receipts.'
+  'Illustrative target scores showing how Alexandria evolves specialized open-weight disciplines against closed frontier models and publishes weights back to Hugging Face. Live 3/3 Alex-Bench composite receipts (52.97/100 for Qwen/Qwen4-35B-A3B) are published separately from Unfold Bench, Realism Mark v2.0, and Artificial Analysis.'
 
 export const KNOWLEDGE_AREAS = Object.freeze([
   Object.freeze({

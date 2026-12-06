@@ -1,6 +1,6 @@
 import {
-  alexBenchPillarSummary, isVerifiedPillarStatus, loadAlexBench, loadEngineRanking, loadGPUEconomics,
-  loadModelCatalog,
+  alexBenchPillarSummary, FORBIDDEN_MAX_RE, isVerifiedPillarStatus, loadAlexBench, loadEngineRanking,
+  loadGPUEconomics, loadModelCatalog,
 } from './catalogs.js'
 import { badge, byId, cell, choiceButton, definition, link, metricList, node, number, usd } from './dom.js'
 import { renderKnowledgeAreas } from './knowledge-areas.js'
@@ -485,6 +485,7 @@ const PARETO_QUANT_FILTERS = Object.freeze([
   ['iq4-fp16', 'UD-IQ4_XS / FP16 KV'],
   ['iq4-q4', 'UD-IQ4_XS / Q4_0 KV'],
   ['nvfp4-bf16', 'NVFP4 / BF16 KV'],
+  ['fp8-bf16', 'FP8 / BF16 KV'],
 ])
 
 export function niceBounds(values, { minSpan = 10, clampMin = 0, clampMax = Infinity } = {}) {
@@ -1070,7 +1071,7 @@ function renderArtificialAnalysis(alexBench) {
   const landscape = alexBench.frontier_landscape
   const indexHead = node('div', 'aa-panel-head')
   const titleWrap = node('div')
-  const landscapeRows = landscape?.models?.length
+  const rawRows = landscape?.models?.length
     ? landscape.models.map(item => ({
       id: item.id,
       name: item.model,
@@ -1103,17 +1104,47 @@ function renderArtificialAnalysis(alexBench) {
         isAlex: true,
       },
     ]
-  landscapeRows.sort((a, b) => b.score - a.score)
+  const landscapeRows = rawRows
+    .filter(row => !FORBIDDEN_MAX_RE.test(row.id) && !FORBIDDEN_MAX_RE.test(row.name))
+    .sort((a, b) => b.score - a.score)
 
+  const effortLabel = landscape?.forbid_max_effort
+    ? 'high & xhigh tiers only'
+    : `${aa.effort ?? 'xhigh'} effort`
   titleWrap.append(
-    node('p', 'eyebrow', `Frontier Landscape · ${landscape?.updated_at ?? aa.snapshot_date ?? '2026-12-06'} · ${aa.effort ?? 'xhigh'} effort`),
+    node('p', 'eyebrow', `Frontier Landscape · ${landscape?.updated_at ?? aa.snapshot_date ?? '2026-12-06'} · ${effortLabel}`),
     Object.assign(node('h3', '', landscape?.models?.length ? 'Frontier Landscape (AA v5.0.2)' : aa.suite), { id: 'aa-index-heading' }),
   )
   indexHead.append(titleWrap, badge(`${landscapeRows.length} models`, 'ka-role-badge'))
 
   const landscapeNote = node('p', 'aa-landscape-note',
-    'External frontier scores come from Artificial Analysis v5.0.2 & official provider list pricing'
-    + ' and are clearly marked as not yet independently audited by Alexandria.')
+    'External frontier scores compare real-world high and xhigh tiers from Artificial Analysis v5.0.2'
+    + ' & official provider list pricing and are clearly marked as not yet independently audited by Alexandria.')
+
+  const headlineItems = []
+  const hc = landscape?.headline_comparisons
+  if (hc?.vs_gpt_6_luna_xhigh) {
+    const cmp = hc.vs_gpt_6_luna_xhigh
+    headlineItems.push(
+      `vs GPT-6 Luna (xhigh) ${number(cmp.comparator_aa_index, 1, 1)}: `
+      + `${signed(cmp.intelligence_delta_pts, 1)} pts · ${number(cmp.solo_speed_ratio, 2, 2)}× solo speed`
+      + ` · ${number(cmp.cost_savings_pct, 1, 1)}% lower cost`,
+    )
+  }
+  if (hc?.vs_gpt_6_luna_high) {
+    const cmp = hc.vs_gpt_6_luna_high
+    headlineItems.push(
+      `vs GPT-6 Luna (high) ${number(cmp.comparator_aa_index, 1, 1)}: `
+      + `${signed(cmp.intelligence_delta_pts, 1)} pts · ${number(cmp.solo_speed_ratio, 2, 2)}× solo speed`
+      + ` · ${number(cmp.cost_savings_pct, 1, 1)}% lower cost`,
+    )
+  }
+  const headlineNote = headlineItems.length
+    ? Object.assign(
+      node('p', 'aa-landscape-note', `Alex (${number(aa.intelligence_index_0_100, 1, 1)}) · ${headlineItems.join(' | ')}`),
+      { id: 'aa-headline-comparisons' },
+    )
+    : null
 
   const maxScore = Math.max(60, ...landscapeRows.map(row => row.score))
   const barList = node('div', 'aa-bars')
@@ -1157,7 +1188,10 @@ function renderArtificialAnalysis(alexBench) {
 
   const indexFoot = node('div', 'card-links')
   indexFoot.append(link('Artificial Analysis ↗', aa.source_url ?? alexBench.pillars.artificial_analysis.url))
-  indexCard.replaceChildren(indexHead, landscapeNote, barList, indexFoot)
+  const indexChildren = [indexHead, landscapeNote]
+  if (headlineNote) indexChildren.push(headlineNote)
+  indexChildren.push(barList, indexFoot)
+  indexCard.replaceChildren(...indexChildren)
 
   // Right card: Open AA-Mirror receipts + roadmap
   const mirrorHead = node('div', 'aa-panel-head')

@@ -38,12 +38,12 @@ async function verifyHome(page, desktop) {
   assert.match(highlights, /25 \(23 open access, 2 verified accounts\)/)
   assert.match(highlights, /373\.5 tok\/s solo · \$2,200 · \$0\.567\/hr/)
   assert.match(highlights, /3 Alex-Bench pillars/)
-  assert.match(highlights, /Unfold 92\.3 · AA 25\.0 · Realism 41\.25 · 3\/3 verified/)
+  assert.match(highlights, /Unfold 92\.3 · AA 25\.0 · Realism 41\.6 · 3\/3 verified/)
   assert.match(highlights, /15% fair margin[\s\S]*10% reserve \+ 5% Commons · 0 crypto tokens/)
 
   const kaSection = await text(page, '#knowledge-areas-home')
   assert.match(kaSection, /Illustrative preview · Mocked evolution targets/)
-  assert.match(kaSection, /remain null until/i)
+  assert.match(kaSection, /52\.97\/100/)
   assert.match(kaSection, /96\.7%/)
   assert.match(kaSection, /\+15\.3 pts/)
   assert.match(kaSection, /FinOps & OCR/)
@@ -57,7 +57,7 @@ async function verifyHome(page, desktop) {
   assert.deepEqual((await page.locator('#verified-preview li').allTextContents()).sort(),
     ['alex', 'alex-cx', 'alex-fast', 'alex-free'])
   const benchPreview = await text(page, '#benchmark-preview')
-  assert.match(benchPreview, /Unfold 92\.3 · AA 25\.0 · Realism 41\.25[\s\S]*3\/3 verified[\s\S]*52\.85\/100/)
+  assert.match(benchPreview, /Unfold 92\.3 · AA 25\.0 · Realism 41\.6[\s\S]*3\/3 verified[\s\S]*52\.97\/100/)
   assert.doesNotMatch(benchPreview, /4,586\.0/)
   assert.equal(await page.locator('.model-card, #calculator-content').count(), 0)
   await page.keyboard.press('Tab')
@@ -160,12 +160,12 @@ async function verifyBenchmarks(page, context, desktop, origin) {
 
   // 1. Above-the-Fold 3/3 Composite Banner & 3-Pillar Live Scoreboard Plinth
   const compositeBanner = await text(page, '#composite-banner')
-  assert.match(compositeBanner, /Alex-Bench Composite[\s\S]*3\/3 Pillars Live Verified[\s\S]*52\.85[\s\S]*158\.55 \/ 300/i)
-  assert.match(compositeBanner, /#1 Public Reference: 1× RTX 5090 32GB[\s\S]*5\/5 pass[\s\S]*41\.25 Neon Judge[\s\S]*4,241 score[\s\S]*272\.8 tok\/s/i)
+  assert.match(compositeBanner, /Alex-Bench Composite[\s\S]*3\/3 Pillars Live Verified[\s\S]*52\.97[\s\S]*158\.90 \/ 300/i)
+  assert.match(compositeBanner, /#1 Public Reference: 1× RTX 5090 32GB[\s\S]*5\/5 pass[\s\S]*41\.6 Neon Judge[\s\S]*4,241 score[\s\S]*272\.8 tok\/s/i)
 
   const scoreboard = await text(page, '#scoreboard-grid')
   assert.equal(await page.locator('#realism-pillar-status.badge.live').count(), 1)
-  assert.match(scoreboard, /Live verified[\s\S]*Realism Mark v2\.0[\s\S]*41\.25\s+\/ 100 avg/)
+  assert.match(scoreboard, /Live verified[\s\S]*Realism Mark v2\.0[\s\S]*41\.6\s+\/ 100 avg/)
   assert.match(scoreboard, /#1 1× RTX 5090 32GB[\s\S]*5\/5 pass[\s\S]*4,241 score[\s\S]*272\.8 tok\/s/)
   assert.match(scoreboard, /Live verified[\s\S]*Unfold Bench[\s\S]*92\.3[\s\S]*\+27\.9 vs #1 local[\s\S]*100% PT-BR[\s\S]*24\/24 memory_decide/)
   assert.match(scoreboard, /Live verified[\s\S]*Artificial Analysis[\s\S]*25\.0[\s\S]*83\.3%[\s\S]*AIME 2025 \(32K\)[\s\S]*25\/30/)
@@ -175,18 +175,18 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.equal(await paretoSvg.count(), 1)
   assert.equal(await paretoSvg.getAttribute('role'), 'group')
   const paretoButtons = paretoSvg.getByRole('button')
-  assert.equal(await paretoButtons.count(), 5)
-  assert.equal(await paretoSvg.locator('.pareto-point').count(), 5)
+  assert.equal(await paretoButtons.count(), 6)
+  assert.equal(await paretoSvg.locator('.pareto-point').count(), 6)
   assert.equal(await paretoSvg.locator('.pareto-point.is-5090 .pareto-halo-5090').count(), 1)
   assert.equal(await paretoSvg.locator('.pareto-curve').count(), 1)
 
   await page.locator('#pareto-xaxis').getByRole('button', { name: 'Real-Time FPS' }).click()
   assert.match(await paretoSvg.textContent(), /Average WebGL Real-Time FPS/)
-  assert.equal(await paretoSvg.locator('.pareto-point').count(), 5)
+  assert.equal(await paretoSvg.locator('.pareto-point').count(), 6)
 
   await page.locator('#pareto-xaxis').getByRole('button', { name: 'Cloud Rent ($/hr)' }).click()
   assert.match(await paretoSvg.textContent(), /Measured Cloud GPU Rent/)
-  assert.equal(await paretoSvg.locator('.pareto-point').count(), 5)
+  assert.equal(await paretoSvg.locator('.pareto-point').count(), 6)
 
   await page.locator('#pareto-xaxis').getByRole('button', { name: 'Effective Speed (tok/s)' }).click()
   await page.locator('#pareto-fleet').getByRole('button', { name: '1× RTX 5090 Reference' }).click()
@@ -194,20 +194,20 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.match(await text(page, '#pareto-readout'), /1× NVIDIA GeForce RTX 5090 32GB[\s\S]*272\.8 tok\/s/)
 
   await page.locator('#pareto-fleet').getByRole('button', { name: 'Production Fleet' }).click()
-  assert.equal(await paretoSvg.locator('.pareto-point').count(), 4)
+  assert.equal(await paretoSvg.locator('.pareto-point').count(), 5)
   await page.locator('#pareto-fleet').getByRole('button', { name: 'All Stacks' }).click()
   await page.locator('#pareto-quant').getByRole('button', { name: 'NVFP4 / BF16 KV' }).click()
   assert.equal(await paretoSvg.locator('.pareto-point').count(), 2)
   await page.locator('#pareto-quant').getByRole('button', { name: 'All Quants' }).click()
-  assert.equal(await paretoSvg.locator('.pareto-point').count(), 5)
+  assert.equal(await paretoSvg.locator('.pareto-point').count(), 6)
 
   // Click the RTX 5090 point marker in SVG and confirm live detail readout updates
   await paretoSvg.locator('.pareto-point.is-5090 .pareto-dot-5090').click()
-  assert.match(await text(page, '#pareto-readout'), /41\.25 \/ 45\.0/)
+  assert.match(await text(page, '#pareto-readout'), /41\.6 \/ 45\.0/)
   assert.match(await text(page, '#pareto-readout'), /272\.8 tok\/s/)
 
   // Keyboard focus + Enter activation on a Pareto data point button inside role="group" SVG
-  const topPointButton = paretoSvg.getByRole('button', { name: /RTX PRO 6000/i })
+  const topPointButton = paretoSvg.getByRole('button', { name: /RTX PRO 6000 Blackwell Server/i })
   await topPointButton.focus()
   await page.keyboard.press('Enter')
   assert.equal(await topPointButton.evaluate(el => el.classList.contains('is-selected')), true)
@@ -235,9 +235,9 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   await page.locator('#thinking-filters').getByRole('button', { name: 'Paired Comparison' }).click()
   assert.equal(await thinking.locator('.think-card').count(), 4)
 
-  // 4. Clean Wave 3 Realism Mark Stack & Scene Cards (2 ranked 5/5 + 3 partial)
+  // 4. Clean Wave 3 Realism Mark Stack & Scene Cards (2 ranked 5/5 + 4 partial)
   const wave3Cards = page.locator('#wave3-grid .wave3-card')
-  assert.equal(await wave3Cards.count(), 5)
+  assert.equal(await wave3Cards.count(), 6)
   const wave3Headings = await wave3Cards.locator('h3').allTextContents()
   assert.ok(wave3Headings.includes('1× NVIDIA CMP 170HX 64GB'), 'cmp-170hx-64gb must be normalized')
   assert.ok(!wave3Headings.includes('cmp-170hx-64gb'))
@@ -250,11 +250,13 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.equal(await aaIndex.locator('.aa-landscape-badges .badge.live').count(), 1)
   assert.equal(await aaIndex.locator('.aa-landscape-badges .badge.proposal').count(), 9)
   const aaIndexText = await aaIndex.innerText()
+  assert.doesNotMatch(aaIndexText, /\(\s*max\s*\)|\bqwen4\s+max\b/i)
   assert.match(aaIndexText, /not yet independently audited by Alexandria/)
-  assert.match(aaIndexText, /Claude Opus 5\.5 \(Max\)[\s\S]*58\.0[\s\S]*\$8\.00\/1M blended \(\$4\.00 in \/ \$20\.00 out\)/)
+  assert.match(aaIndexText, /Alex \(25\.0\)[\s\S]*vs GPT-6 Luna \(xhigh\) 23\.0[\s\S]*vs GPT-6 Luna \(high\) 21\.0/)
+  assert.match(aaIndexText, /Claude Opus 5\.5 \(xhigh\)[\s\S]*58\.0[\s\S]*\$8\.00\/1M blended \(\$4\.00 in \/ \$20\.00 out\)/)
   assert.match(aaIndexText, /Alexandria Verified ✓/)
   assert.match(aaIndexText, /AA \+ Official \(not yet audited by Alexandria\)/)
-  assert.match(aaIndexText, /Qwen\/Qwen4-35B-A3B \(Alex Open Weight\)[\s\S]*25\.0[\s\S]*\$0\.148\/1M blended \(\$0\.156 in \/ \$0\.126 out · \$0\.00 alex-free idle\)/)
+  assert.match(aaIndexText, /Qwen\/Qwen4-35B-A3B \(Alex Open Weight\)[\s\S]*25\.0[\s\S]*\$0\.149\/1M blended \(\$0\.156 in \/ \$0\.126 out · \$0\.00 alex-free idle\)/)
   assert.match(aaIndexText, /Qwen3\.8-27B[\s\S]*20\.0[\s\S]*Open-weight reference/)
 
   const aaMirror = page.locator('#aa-mirror-card')
@@ -327,7 +329,7 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.equal(await drawer.evaluate(el => el.open), true)
   const policyText = await text(page, '#alex-bench-policy')
   assert.match(policyText, /gemini-4-neon-medium · >= 2026-12-06T08:00:00Z/)
-  assert.match(policyText, /158\.55 \/ 300 \(52\.85 mean\)/)
+  assert.match(policyText, /158\.9 \/ 300 \(52\.97 mean\)/)
   assert.match(policyText, /1× NVIDIA GeForce RTX 5090 32GB/)
 
   const refCalloutText = await text(page, '#reference-5090-callout')
@@ -561,7 +563,7 @@ export async function verifyAlexandria(browser, origin, evidence) {
       await page.waitForURL(origin + '/alexandria/')
       await hasText(page, '4 live verified')
       assert.deepEqual([consoleErrors, pageErrors, failedRequests, outside], [[], [], [], []])
-      console.log(`PASS Alexandria ${width}×${height}: all 5 pages and navigation; 25 model cards; visual-first Open Artificial Analysis benchmarks (3-pillar scoreboard, Pareto SVG, Thinking comparator, 5 Wave 3 stacks, AA v5.0.2 + AIME 2025, 4 PASS hardware receipts + drawer); RTX 5090 default, 7-GPU opt-in and Worthit import; Open Books and open.json HTTP 200; zero console errors, page errors, failed local requests, outbound network requests or page overflow`)
+      console.log(`PASS Alexandria ${width}×${height}: all 5 pages and navigation; 25 model cards; visual-first Open Artificial Analysis benchmarks (3-pillar scoreboard, Pareto SVG, Thinking comparator, 6 Wave 3 stacks, AA v5.0.2 Zero-Max + AIME 2025, 4 PASS hardware receipts + drawer); RTX 5090 default, 7-GPU opt-in and Worthit import; Open Books and open.json HTTP 200; zero console errors, page errors, failed local requests, outbound network requests or page overflow`)
     } finally {
       await context.close()
     }
