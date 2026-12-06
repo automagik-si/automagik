@@ -59,6 +59,7 @@ function runtime(t, fixture, overrides = {}) {
   const rt = { ctx, state: { prefs: {} }, hooks: { endpoint: (name, fn) => endpoints.set(name, fn) },
     load: async () => {}, loadSecrets: async () => {}, secretValue: name => secrets.get(name),
     save: async () => { snapshots.push(JSON.stringify(rt.state)) },
+    requireVault: () => {},
     secretEndpoint: async (name, body) => { secretCalls.push({ endpoint: name, ...body }); if (name === 'secret-set') secrets.set(body.name, body.value); else secrets.delete(body.name) },
     deleteSecretIfUnchanged: async (name, expected) => {
       await rt.loadSecrets()
