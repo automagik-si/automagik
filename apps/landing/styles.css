@@ -29,7 +29,7 @@ code{font:500 .88em/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:v
 /* Type helpers */
 .eyebrow{display:flex;align-items:center;gap:10px;font:var(--weight-title) .74rem/1.4 var(--head);letter-spacing:.18em;text-transform:uppercase;color:var(--eyebrow,var(--ring));margin-bottom:18px}
 /* On the stage gradient, small text darkens a step to keep 4.5:1 in both themes. */
-.home-hero,.canvas-card,.coming-card,[data-block="cloud"]{--eyebrow:color-mix(in srgb,var(--ring) 78%,var(--bt-ink));--muted:color-mix(in srgb,var(--bt-ink) 84%,transparent)}
+.home-hero,.canvas-card,.coming-card,.privacy-banner,[data-block="cloud"]{--eyebrow:color-mix(in srgb,var(--ring) 78%,var(--bt-ink));--muted:color-mix(in srgb,var(--bt-ink) 84%,transparent)}
 .intro{font-size:clamp(1.15rem,1rem + .55vw,1.4rem);line-height:1.5;letter-spacing:-.012em;margin-top:20px;max-width:31.8em;color:color-mix(in srgb,var(--text) 88%,transparent)}
 .lede{color:var(--muted);font-size:1.08rem;line-height:1.65;margin-top:16px;max-width:60ch}
 .fine{font-size:.86rem;line-height:1.6;color:var(--muted);margin-top:14px;max-width:72ch}
@@ -92,7 +92,7 @@ button.get-chip:active{transform:translateY(0)}
 .sheet-more{margin-top:18px;padding-top:16px;border-top:1px solid var(--line);font:var(--weight-label) .9rem/1.4 var(--head)}
 .sheet-more a{color:var(--muted);text-decoration:none}
 .sheet-more a:hover{color:var(--accent)}
-html:has(.sheet:popover-open) :is(.top,main,.site-footer,.skip){interactivity:inert}
+html:has(.sheet:popover-open) :is(.top,main,.site-footer,.skip,.privacy-toast){interactivity:inert}
 @supports not selector(:popover-open){
   button.get-chip,.sheet{display:none !important}
   .get-fallback{display:grid}
@@ -431,6 +431,40 @@ input:focus,textarea:focus,select:focus{outline:0;border-color:var(--ring);box-s
 /* Coming soon */
 .coming{padding-block:clamp(40px,6vw,88px) clamp(24px,3vw,40px)}
 .coming-card{position:relative;isolation:isolate;overflow:clip;border-radius:36px;background:var(--st-stage);padding:clamp(48px,8vw,112px) clamp(20px,4vw,48px)}
+
+/* Privacy & AI page */
+.privacy-hero{padding-block:clamp(28px,4vw,56px) clamp(18px,3vw,32px)}
+.privacy-banner{position:relative;isolation:isolate;overflow:clip;border-radius:36px;background:var(--st-stage);padding:clamp(32px,5vw,64px) clamp(24px,4.5vw,56px)}
+.privacy-banner .hero-heading{max-width:780px}
+.privacy-banner .intro{max-width:58ch}
+.privacy-meta{margin-top:20px;font-size:.9rem;line-height:1.5;color:var(--muted)}
+.privacy-meta a{color:var(--text);font-weight:600}
+.privacy-sections{display:grid;gap:18px;padding-block:clamp(16px,2.6vw,28px) clamp(56px,7vw,96px)}
+.privacy-card{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 22px;align-items:start;padding:clamp(24px,3vw,36px);border-radius:var(--radius);background:var(--paper);border:1px solid var(--line);scroll-margin-top:96px}
+.privacy-card .glyph-chip{grid-row:auto}
+.privacy-card-body{min-width:0}
+.privacy-card-body h2{font-size:clamp(1.3rem,1.08rem + .8vw,1.72rem);line-height:1.2}
+.privacy-card-body p{margin-top:12px;color:var(--muted);max-width:68ch}
+.privacy-card-body strong{color:var(--text)}
+.privacy-card-body a{color:var(--accent);font-weight:600}
+
+/* Discreet bottom-right Privacy & AI notice */
+.privacy-toast{position:fixed;right:20px;bottom:20px;z-index:40;width:min(306px,calc(100vw - 28px));padding:14px 16px;border-radius:18px;background:var(--paper);color:var(--text);border:1px solid var(--line-2);box-shadow:0 2px 6px rgba(60,48,73,.08),0 14px 32px -10px rgba(60,48,73,.28)}
+@media (prefers-color-scheme:dark){.privacy-toast{box-shadow:0 2px 8px rgba(0,0,0,.35),0 16px 36px -10px rgba(0,0,0,.7)}}
+.privacy-toast-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.privacy-toast-title-wrap{display:inline-flex;align-items:center;gap:7px;min-width:0}
+.privacy-toast-icon{flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;color:var(--text)}
+.privacy-toast-title{font:var(--weight-title) .9rem/1.3 var(--head);letter-spacing:-.01em;color:var(--text)}
+.privacy-toast-close{appearance:none;flex:none;display:grid;place-items:center;width:28px;height:28px;margin:-4px -6px -4px 0;padding:0;border:0;border-radius:999px;background:transparent;color:var(--muted);font:400 1.1rem/1 var(--body);cursor:pointer;transition:background-color .16s ease,color .16s ease}
+.privacy-toast-close:hover{background:var(--bt-hover);color:var(--text)}
+.privacy-toast-copy{margin-top:6px;font-size:.82rem;line-height:1.48;color:var(--muted)}
+.privacy-toast-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px}
+.privacy-toast-foot.is-solo{justify-content:flex-end}
+.privacy-toast-link{font:var(--weight-strong) .82rem/1.3 var(--head);color:var(--accent);text-decoration:none}
+.privacy-toast-link:hover{text-decoration:underline}
+.privacy-toast-ok{appearance:none;display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:7px 14px;border:0;border-radius:999px;background:var(--text);color:var(--bg);font:var(--weight-strong) .8rem/1.2 var(--head);cursor:pointer;transition:background-color .16s ease}
+.privacy-toast-ok:hover{background:color-mix(in srgb,var(--text) 88%,var(--ring))}
+.privacy-toast-close:focus-visible,.privacy-toast-ok:focus-visible{border-radius:999px}
 /* Arca's logo is the ark, in the text colour, never coloured. Alone it is the picture
    beside the name in the Products menu (in the menu's own square, like every entry's
    picture) and on the home card. The ark is wider than tall: it is drawn whole, centred in
@@ -571,10 +605,15 @@ input:focus,textarea:focus,select:focus{outline:0;border-color:var(--ring);box-s
   .sheet code{font-size:.74rem}
   .sheet-facts .sum{font-size:.74rem}
   .sheet-actions .button{flex:1 1 100%}
+  .privacy-banner{border-radius:28px;padding:28px 22px}
+  .privacy-card{grid-template-columns:minmax(0,1fr);gap:14px}
   .footer-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:480px){
   .top-cta{display:none}
+}
+@media (max-width:420px){
+  .privacy-toast{right:14px;bottom:14px;padding:12px 14px}
 }
 @media (max-width:360px){
   .brand{--mark:24px}
@@ -635,14 +674,17 @@ input:focus,textarea:focus,select:focus{outline:0;border-color:var(--ring);box-s
   /* The family's menu button holds still between pages (the family's own rule, word for word). */
   .fam-btn{view-transition-name:fb-bar}
   ::view-transition-group(fb-bar){animation:none}
-  /* Menus and the download sheets ease in. */
+  /* Menus, download sheets and the privacy notice ease in. */
   .menu-card{transition:opacity .18s ease,translate .26s cubic-bezier(.2,.8,.2,1)}
   .sheet{transition:opacity .2s ease,translate .32s cubic-bezier(.2,.8,.2,1)}
   .sheet::backdrop{transition:opacity .24s ease}
+  .privacy-toast{transition:opacity .18s ease,translate .22s cubic-bezier(.2,.8,.2,1)}
+  .privacy-toast.is-leaving{opacity:0;translate:0 8px}
   @starting-style{
     .sheet:popover-open{opacity:0;translate:0 22px}
     .sheet:popover-open::backdrop{opacity:0}
     .menu-card{opacity:0;translate:0 -10px}
+    .privacy-toast{opacity:0;translate:0 10px}
   }
   /* A page arrives: the heading's lines rise in turn, then its picture. */
   .hero-heading>*{animation:rise-in .7s cubic-bezier(.2,.7,.2,1) backwards}
@@ -662,7 +704,7 @@ input:focus,textarea:focus,select:focus{outline:0;border-color:var(--ring);box-s
   .bento .product-card:hover :is(.tile-omni,.tile-genie,.tile-pet,.tile-phone){scale:1.05}
   @supports (animation-timeline:view()){
     /* Sections and cards rise into place as they come onto the screen; neighbours follow in turn. */
-    :is(.section-heading,.bento>.product-card,.also,.open-copy,.made-copy,.film-still,.way-list,.principles>article,.install-grid>article,.flow-steps>li,.close-copy,.close-phones,.pair-card,.story-copy,.story-art,.canvas-card,.wide-window,.genie-faces,.more-title,.more-list>li,.pager){animation:rise linear both;animation-timeline:view();animation-range:entry 0% entry 240px}
+    :is(.section-heading,.bento>.product-card,.also,.open-copy,.made-copy,.film-still,.way-list,.principles>article,.install-grid>article,.flow-steps>li,.close-copy,.close-phones,.pair-card,.story-copy,.story-art,.canvas-card,.wide-window,.genie-faces,.privacy-card,.more-title,.more-list>li,.pager){animation:rise linear both;animation-timeline:view();animation-range:entry 0% entry 240px}
     :is(.bento>.product-card,.principles>article):nth-child(2n),:is(.install-grid>article,.flow-steps>li,.more-list>li):nth-child(2){animation-range:entry 60px entry 300px}
     :is(.flow-steps>li,.more-list>li):nth-child(3){animation-range:entry 110px entry 350px}
     .more-list>li:nth-child(4){animation-range:entry 150px entry 390px}

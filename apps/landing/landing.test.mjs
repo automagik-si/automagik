@@ -50,10 +50,12 @@ const local = path => {
   assert.ok(existsSync(full), path)
 }
 
-// The one script a page carries: the family drawer's own, a file of this site, deferred.
+// The two scripts a page carries: the family drawer's own and the discreet privacy notice, both local and deferred.
 const familyScript = '<script src="/assets/family/family.js" defer></script>'
-test('approved umbrella map, one h1 per page, generated sources current, one script: the family drawer\'s', () => {
-  assert.deepEqual(routes, ['/', ...productOrder.filter(route => route !== arcaPath)])
+const toastScript = '<script src="/privacy-toast.js" defer></script>'
+const pageScripts = `${familyScript}${toastScript}`
+test('approved umbrella map, one h1 per page, generated sources current, two local deferred scripts', () => {
+  assert.deepEqual(routes, ['/', ...productOrder.filter(route => route !== arcaPath), '/privacy/'])
   for (const route of routes) {
     const html = htmlAt(route)
     assert.equal(html, generated.get(route), `Regenerate ${route}`)
@@ -63,10 +65,11 @@ test('approved umbrella map, one h1 per page, generated sources current, one scr
     assert.doesNotMatch(html, /<meta[^>]*name="robots"|noindex|nofollow/i, route)
     assert.match(html, /href="\/theme.css"/)
     // The docs site is the one automagik.dev address the pages name, and only as a link.
-    // No inline script, no handler attribute, no frame: the one script is the drawer's file.
+    // No inline script, no handler attribute, no frame: only the drawer and privacy notice scripts.
     assert.equal(html.split(familyScript).length, 2, route)
-    assert.ok(html.endsWith(`${familyScript}</body></html>\n`), route)
-    assert.doesNotMatch(html.replace(familyScript, '').replaceAll(`href="${docs}"`, ''), /<(?:script|iframe)\b|\bon\w+\s*=|javascript:|automagik\.dev|automagik-dev|\.pages\.dev/i)
+    assert.equal(html.split(toastScript).length, 2, route)
+    assert.ok(html.endsWith(`${pageScripts}</body></html>\n`), route)
+    assert.doesNotMatch(html.replace(pageScripts, '').replaceAll(`href="${docs}"`, ''), /<(?:script|iframe)\b|\bon\w+\s*=|javascript:|automagik\.dev|automagik-dev|\.pages\.dev/i)
     const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1])
     assert.equal(new Set(ids).size, ids.length)
     assert.match(html, /class="skip" href="#main"/)
@@ -177,7 +180,7 @@ test('images are reviewed brand assets, unchanged captures or recorded crops of 
   // The family drawer's art: byte copies from its package (the drawer's own test pins them).
   for (const file of Object.values(familyArt)) brand.add(`/assets/family/${file}`)
   for (const html of generated.values()) {
-    for (const [, value] of html.replace(familyScript, '').matchAll(/(?:src|srcset|poster)="([^"]+)"/g)) {
+    for (const [, value] of html.replace(pageScripts, '').matchAll(/(?:src|srcset|poster)="([^"]+)"/g)) {
       for (const source of value.split(',').map(candidate => candidate.trim().split(/\s+/)[0])) {
         local(source)
         const derived = source.startsWith('/assets/art/') && Object.hasOwn(art.files, source.slice('/assets/art/'.length))
@@ -516,7 +519,7 @@ test('the title face is the brand\'s: Fredoka from docs/brand, at its three weig
   assert.deepEqual(theme.match(/--bt-head-font:[^;]+;/g), ['--bt-head-font:Fredoka,"DM Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;'])
   assert.ok(css.includes('--head:var(--bt-head-font);'))
   // Nothing set in the title face carries a weight of its own: a heavier Fredoka is heavier than the logo.
-  assert.equal(css.match(/font:[^;}]*var\(--head\)/g).length, 37)
+  assert.equal(css.match(/font:[^;}]*var\(--head\)/g).length, 40)
   assert.deepEqual(css.match(/font:[^;}]*var\(--head\)/g).filter(rule => !/^font:var\(--weight-(?:title|strong|label)\) /.test(rule)), [])
   // Each heading's weight, size and line height are the brand's, and its letter spacing reaches its
   // own brand token through the theme's variable, with only the leading zero CSS drops put back.
@@ -842,7 +845,7 @@ test('the family drawer on every page: the piece\'s markup with Automagik in the
     const shut = [...wrapped.matchAll(/<(\/?)div\b[^>]*>/g)].filter(([, closing]) => (depth += closing ? -1 : 1) === 0)
     assert.ok(shut.length === 1 && shut[0].index === wrapped.length - '</div>'.length && depth === 0, `${route}: the page wrapper closes after the footer and nowhere else`)
     for (const part of ['<main id="main">', '</main>', '<footer class="site-footer">']) assert.ok(wrapped.includes(part), `${route} ${part}`)
-    assert.ok(html.endsWith(`\n${drawer}\n${familyScript}</body></html>\n`), route)
+    assert.ok(html.endsWith(`\n${drawer}\n${pageScripts}</body></html>\n`), route)
     assert.equal(html.split('data-family-drawer').length, 2, route)
     // The piece's stylesheet loads before the site's, which holds the host's side.
     assert.ok(html.includes('<link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/assets/family/family.css"><link rel="stylesheet" href="/styles.css"></head>'), route)
@@ -855,7 +858,7 @@ test('the family drawer on every page: the piece\'s markup with Automagik in the
     let back = drawer
     const undo = (from, to, times = 1) => { assert.equal(back.split(from).length - 1, times, `${route}: ${from}`); back = back.replaceAll(from, to) }
     // 1. The mark on the page being read.
-    if (!['/', '/cloud/'].includes(route)) undo(`href="${route}" aria-current="page" data-family-product=`, `href="${route}" data-family-product=`)
+    if (!['/', '/cloud/', '/privacy/'].includes(route)) undo(`href="${route}" aria-current="page" data-family-product=`, `href="${route}" data-family-product=`)
     // 2. The list under the top block: this site's pages, where the piece has Arca's sections.
     const links = familyLinks.map(([href, name]) => { const [path, place] = href.split('#'); return `<li><a href="${place && path === route ? `#${place}` : href}"${href === route ? ' aria-current="page"' : ''}>${name}</a></li>` }).join('')
     undo(`<ul class="fam-links" data-family-links aria-label="Sections">${links}</ul>`, piece.match(/<ul class="fam-links" data-family-links aria-label="Sections">.*?<\/ul>/)[0])
@@ -902,11 +905,11 @@ test('the family drawer on every page: the piece\'s markup with Automagik in the
     assert.doesNotMatch(drawer, /loading="lazy"/, route)
     assert.ok(pictures.length === 12 && pictures.every(file => /^\/assets\/family\/(?:automagik-lockup-three-colours-(?:cream|ink)-(?:48|64|128)\.png|(?:omni|genie|mykes)-wordmark-(?:cream|ink)\.svg)$/.test(file)), `${route} ${pictures}`)
     assert.doesNotMatch(drawer, /assets\/(?:art|brand)\/|triskle|(?:genie|omni|mykes)-lockup|\.webp/, route)
-    // The drawer reaches every page of the site, the docs, the app and the privacy note. A
+    // The drawer reaches every page of the site, the docs, the app and the privacy page. A
     // place on the page being read is a bare #name, so the piece shuts the drawer first.
     const reach = [...drawer.matchAll(/<a\b[^>]*href="([^"]+)"/g)].map(match => match[1])
     for (const page of routes) assert.ok(reach.includes(page), `${route}: the drawer reaches ${page}`)
-    assert.ok(reach.includes(docs) && reach.includes(route === '/desktop/' ? '#install' : '/desktop/#install') && reach.includes(route === '/cloud/' ? '#privacy' : '/cloud/#privacy'), route)
+    assert.ok(reach.includes(docs) && reach.includes(route === '/desktop/' ? '#install' : '/desktop/#install') && reach.includes('/privacy/'), route)
     for (const place of reach.filter(href => href.startsWith('#'))) assert.ok(html.includes(`id="${place.slice(1)}"`), `${route} ${place}`)
     assert.ok(reach.every(href => href === docs || href.startsWith('/') || href.startsWith('#')), `${route}: every other address is this site's own`)
   }
@@ -952,7 +955,7 @@ test('the family drawer, the host is Automagik: its lockup once, Desktop and Mob
     const own = [...menu.matchAll(/<a class="fam-(?:item|chip)[^"]*" href="([^"]+)"/g)].map(match => match[1])
     for (const [href] of familyLinks) assert.ok(!own.includes(href), `${route}: ${href} already has its place in the menu`)
   }
-  assert.deepEqual(familyLinks.map(([href]) => href), ['/cloud/', '/desktop/#install', '/cloud/#privacy'])
+  assert.deepEqual(familyLinks.map(([href]) => href), ['/cloud/', '/desktop/#install', '/privacy/'])
   assert.equal(familyHost.arcaLine, arca.line)
   // The two rules this case needs are in the piece's own stylesheet since issue 12 (they were
   // in the package's README before, for the host to add). Here they are, word for word: the
@@ -1039,7 +1042,7 @@ test('navigation: menus, footer sitemap, breadcrumb and previous/next on every p
     // Resources and Company: the same links in the menu and the footer.
     const resources = hrefs(panel('resources')), company = hrefs(panel('company')).slice(0, 3)
     assert.deepEqual(resources, [docs, '/desktop/#install', '/mobile/#install'], route)
-    assert.deepEqual(company, [weUnfold.url, docs, '/cloud/#privacy'], route)
+    assert.deepEqual(company, [weUnfold.url, docs, '/privacy/'], route)
     assert.deepEqual(hrefs(group(footer, 'Resources', 'Company')), resources, route)
     assert.deepEqual(hrefs(group(footer, 'Company')).slice(0, 3), company, route)
     // Every menu entry has a one-line description and its character, mark or glyph.
@@ -1055,6 +1058,14 @@ test('navigation: menus, footer sitemap, breadcrumb and previous/next on every p
       continue
     }
     const name = html.match(/<span aria-current="page">([^<]+)<\/span>/)[1]
+    if (route === '/privacy/') {
+      assert.ok(html.includes(`data-here>Company<span class="menu-here"><span class="sr">, current page: </span>${name}</span>`), route)
+      for (const source of [panel('company'), drawer, footer]) assert.ok(source.includes(`href="${route}" aria-current="page"`), route)
+      assert.equal(current, 4, route)
+      assert.ok(html.includes(`<nav class="crumbs wrap" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><span aria-current="page">${name}</span></li></ol></nav>`), route)
+      assert.doesNotMatch(html, /class="pager/, route)
+      continue
+    }
     assert.ok(html.includes(`data-here>Products<span class="menu-here"><span class="sr">, current page: </span>${name}</span>`), route)
     for (const source of [panel('products'), drawer, footer]) assert.ok(source.includes(`href="${route}" aria-current="page"`), route)
     assert.equal(current, 4, route)
@@ -1213,4 +1224,51 @@ test('the capture scripts name the companion Pirlim and hold no Pip word', () =>
   const theme = read('capture/theme.mjs')
   assert.match(theme, /api\('update-bot', \{ id: main\.id, name: 'Pirlim'/)
   assert.match(theme, /scenario: 'Fictional Pirlim, Rowan and Sage/)
+})
+
+test('dedicated /privacy/ page covers GDPR, LGPD, EU AI Act Art. 50 and links from footer and sitemap', () => {
+  const html = htmlAt('/privacy/')
+  assert.ok(html.includes('<link rel="canonical" href="https://automagik.si/privacy/">'))
+  assert.ok(read('sitemap.xml').includes('<url><loc>https://automagik.si/privacy/</loc></url>'))
+  for (const phrase of [
+    'GDPR',
+    'LGPD',
+    'Lei 13.709/2018',
+    'EU AI Act',
+    'Art. 50',
+    'HttpOnly; Secure; SameSite=Lax',
+    'id.automagik.si',
+    'automagik_privacy_notice_v1',
+    'llm.automagik.si',
+    '"store": false',
+    'Open Intelligence Commons',
+    'status.automagik.si',
+    'isolated per-person sandbox',
+    'Alexandria',
+    'realism.automagik.si',
+    'HMAC-SHA256',
+    'Cloudflare',
+    'sovereign Automagik compute',
+    'mailto:privacy@automagik.si',
+    'Namastex Labs',
+    'ANPD',
+  ]) assert.ok(html.includes(phrase), `/privacy/ includes ${phrase}`)
+  for (const route of routes) {
+    const footer = htmlAt(route).slice(htmlAt(route).indexOf('<footer'), htmlAt(route).indexOf('</footer>'))
+    assert.match(footer, /<a href="\/privacy\/"(?: aria-current="page")?>Privacy<\/a>/, `${route} footer links to /privacy/`)
+  }
+})
+
+test('privacy-toast.js is self-contained, cookie-free, and uses safe DOM creation only', () => {
+  local('/privacy-toast.js')
+  const script = read('privacy-toast.js')
+  assert.ok(script.includes("'automagik_privacy_notice_v1'"))
+  assert.ok(script.includes('localStorage.getItem'))
+  assert.ok(script.includes('localStorage.setItem'))
+  assert.ok(script.includes('createElementNS'))
+  assert.ok(script.includes("role', 'region'") || script.includes('Privacy & AI notice'))
+  assert.ok(script.includes('Dismiss privacy notice'))
+  assert.ok(script.includes('Privacy policy'))
+  assert.ok(script.includes('Got it'))
+  assert.doesNotMatch(script, /innerHTML|outerHTML|insertAdjacentHTML|\beval\s*\(|new Function|document\.write|document\.cookie|https?:\/\/(?!www\.w3\.org\/2000\/svg)/i)
 })
