@@ -1927,7 +1927,11 @@ export function apply(ctx, config = {}, {
     const attempt = chatLogin
     if (!attempt || attempt.admitting || attempt.draining) return
     if (!attempt.keep) {
-      if (!nativeSignIns.has(attempt.id) && !logins.current(attempt.id) && !logins.settling(attempt.id)) chatLogin = undefined
+      // Antigravity's attempt is the app's own (nativeSignIns): CliLogins has no flow for it and
+      // refuses its id. Only a CLI sign-in (Grok Build) is also held while its flow runs or settles.
+      const flowing = AGENTS[attempt.id]?.cliSignIn !== undefined
+        && (logins.current(attempt.id) !== undefined || logins.settling(attempt.id))
+      if (!nativeSignIns.has(attempt.id) && !flowing) chatLogin = undefined
       return
     }
     if (logins.current(attempt.id) || logins.settling(attempt.id)) return

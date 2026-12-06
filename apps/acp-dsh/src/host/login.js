@@ -30,7 +30,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
-import { AGENTS, signedInOf } from './agents.js'
+import { AGENTS, isNative, signedInOf } from './agents.js'
 import { batchSafe } from './batch-spawn.js'
 import { grokSignedIn } from './grok-account.js'
 
@@ -205,7 +205,11 @@ function isShortClaudeLoginUrl(value) {
 // Only an agent this module has a sign-in for (its official entry points above). Any other
 // agent of the table signs in in a terminal with its own command (`signInHint`, agents.js).
 const known = id => Object.hasOwn(AGENTS, id) && Object.hasOwn(URL_PATHS, id)
-const CHOOSE = `Choose ${Object.keys(URL_PATHS).map(id => AGENTS[id]?.defaultName).filter(Boolean).sort().join(' or ')}.`
+// The refusal names the agents whose account the app reads, as confirmAccount's does (index.js).
+// A native agent that signs in here (Grok Build) is accepted and not named, as Antigravity is not.
+const CHOOSE = `Choose ${Object.keys(URL_PATHS)
+  .filter(id => !isNative(AGENTS[id]))
+  .map(id => AGENTS[id]?.defaultName).filter(Boolean).sort().join(' or ')}.`
 const terminalOnly = (id, hint = AGENTS[id]?.signInHint) => (Object.hasOwn(AGENTS, id) && typeof hint === 'string' ? failure('terminal', `Sign in to ${AGENTS[id].defaultName} in a terminal: run ${hint}, then check again.`) : undefined)
 // A name for the view that opened the attempt; never an access check.
 const labelOf = value => (typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value) ? value : undefined)
