@@ -78,7 +78,7 @@ function refusalEntries(diagnostics) {
 
 test('Q13 defaults allow Native and Remote Hermes for every kind, and ACP outside DSH', () => {
   assert.deepEqual(DEFAULT_ROUTE_POLICY, { default: ['native', 'acp', 'hermes-remote'], dsh: ['native', 'hermes-remote'] })
-  for (const kind of [undefined, 'automagik', 'omni', 'genie', 'unfold', 'dsh']) {
+  for (const kind of [undefined, 'automagik', 'omni', 'genie', 'alex', 'dsh']) {
     const allowed = ref => routeAllowed({ kind }, ref, DEFAULT_ROUTE_POLICY)
     assert.equal(allowed(NATIVE), true, kind)
     assert.equal(allowed(ACP), kind !== 'dsh', kind)

@@ -3523,11 +3523,11 @@ const ZH = {
   'What you can choose to share': '你可以选择分享的内容',
   'Privacy is set by the Automagik desktop app': '隐私由 Automagik 桌面应用设置',
   'Open these settings in the Automagik app to change what it shares.': '在 Automagik 应用中打开这些设置，即可更改它分享的内容。',
-  // Unfold's own instance (privacy.js)
+  // Alex's own instance (privacy.js)
   'Your Bots, chats, memory and files stay on this computer.': '你的 Bot、对话、记忆和文件都留在这台电脑上。',
   'What is shared': '分享的内容',
-  "Unfold's Privacy controls this": '由 Unfold 的隐私设置控制',
-  "To see or change what is shared, open Unfold's settings.": '要查看或更改分享的内容，请打开 Unfold 的设置。',
+  "Alex's Privacy controls this": '由 Alex 的隐私设置控制',
+  "To see or change what is shared, open Alex's settings.": '要查看或更改分享的内容，请打开 Alex 的设置。',
   'Goes to': '发送给',
   'What': '内容',
   'Applies the next time Automagik starts.': '下次启动 Automagik 时生效。',

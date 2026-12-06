@@ -34,12 +34,12 @@ export const inDesktopApp = (env = process.env) => env.OMNI_CLIENT_ID === 'omni-
 // bridge (browser-plugins.js appBrowserEndpoint) over dsh's IPC channel. Unlike DS_BOT_APP, it
 // turns on the Bot browser panel alone, not read_browser (browser.js).
 export const appBrowserBridge = () => process.env.AUTOMAGIK_APP_BROWSER === '1' && typeof process.send === 'function'
-// Unfold's own Automagik instance (AUTOMAGIK_HOST=unfold or AUTOMAGIK_PRELOAD=unfold, either one):
-// Unfold ships the instance whole and keeps its privacy, so the team there checks for no update,
-// drives no browser, leaves the Privacy page to Unfold and waits for Unfold to lead. The same
-// rule is unfold-bot-dsh's unfoldLeads and welcome-dsh's hostOf.
-export const inUnfoldInstance = (env = process.env) => [env.AUTOMAGIK_HOST, env.AUTOMAGIK_PRELOAD].some(value => String(value ?? '').trim().toLowerCase() === 'unfold')
-export const inWebHost = (env = process.env) => !inDesktopApp(env) && !inUnfoldInstance(env)
+// Alex's own Automagik instance (AUTOMAGIK_HOST=alex or AUTOMAGIK_PRELOAD=alex, either one):
+// Alex ships the instance whole and keeps its privacy, so the team there checks for no update,
+// drives no browser, leaves the Privacy page to Alex and waits for Alex to lead. The same
+// rule is alex-harness-dsh's alexLeads and welcome-dsh's hostOf.
+export const inAlexInstance = (env = process.env) => [env.AUTOMAGIK_HOST, env.AUTOMAGIK_PRELOAD].some(value => String(value ?? '').trim().toLowerCase() === 'alex')
+export const inWebHost = (env = process.env) => !inDesktopApp(env) && !inAlexInstance(env)
 export const MAX_EXCHANGES = 600
 // state.json is written whole on every save, so a long message between Bots or a long
 // group line keeps only its start there. The rest stays where it already is (a message

@@ -2,10 +2,8 @@
 // plugins: the desktop app ships them, a plain DSH installs them when Omni is switched on,
 // through DSH's own plugin manager (the same installBundle its Plugins page runs). Genie
 // is one plugin (@automagik/genie-dsh), installed the same way when Genie is switched on,
-// in the desktop app too. Unfold is its plugin (@automagik/unfold-bot-dsh) with its defaults,
-// versioned together in this repository; this repository's releases carry no Unfold plugin
-// (Refs marketplace/unfold): Unfold's own release ships them, and its own instance has them all
-// bundled. What a type starts with (its
+// in the desktop app too. Alex is one unified plugin (@automagik/alex-harness-dsh), shipped
+// from automagik-si/alex; its own instance has it bundled. What a type starts with (its
 // model, plugins, tools, skills, folder and permissions) is read from the live services where
 // they run, and from this list where they do not yet.
 import { execFile, spawn } from 'node:child_process'
@@ -45,21 +43,11 @@ const pinChoice = ({ version, commit }, plugins) => ({
 export const OMNI_PIN_CHOICE = pinChoice(OMNI_RELEASE, OMNI_PLUGINS.slice(1))
 export const GENIE_PIN_CHOICE = pinChoice(GENIE_RELEASE, [GENIE_PLUGIN])
 
-// The Unfold Bot type: its plugin, which makes the Unfold Bot, and its defaults, in install
-// order after the Bot team. Copied from apps/unfold-bot-dsh src/host/unfold.js (UNFOLD_PLUGINS),
-// not imported: this plugin installs on its own. A test keeps the two lists the same. Unfold's
-// own instance brings every one bundled; this repository's release carries none of them.
-export const UNFOLD_PLUGINS = Object.freeze([
-  { name: '@automagik/unfold-bridge-dsh', dir: 'unfold-bridge-dsh', title: 'Unfold bridge', what: 'Unfold watches this DSH' },
-  { name: '@automagik/unfold-events-dsh', dir: 'unfold-events-dsh', title: 'Unfold events', what: 'What Unfold did, as a timeline' },
-  { name: '@automagik/unfold-capabilities-dsh', dir: 'unfold-capabilities-dsh', title: 'Unfold capabilities', what: 'What Unfold can do now' },
-  { name: '@automagik/unfold-settings-dsh', dir: 'unfold-settings-dsh', title: 'Unfold settings', what: 'Unfold\'s settings, to read' },
-  { name: '@automagik/unfold-mind-dsh', dir: 'unfold-mind-dsh', title: 'Unfold Mind', what: 'What Unfold is thinking' },
-  { name: '@automagik/unfold-trajectory-dsh', dir: 'unfold-trajectory-dsh', title: 'Unfold trajectory', what: 'Each run, step by step' },
-  { name: '@automagik/unfold-session-dsh', dir: 'unfold-session-dsh', title: 'Unfold session', what: 'Unfold\'s own session, in DSH' },
-])
-export const UNFOLD_PLUGIN = Object.freeze({ name: '@automagik/unfold-bot-dsh', dir: 'unfold-bot-dsh', title: 'Unfold', what: 'The Unfold Bot, Unfold inside DSH' })
-export const UNFOLD_KIND = 'unfold'
+// The Alex Bot type: one unified bundle (@automagik/alex-harness-dsh), installed after the
+// Bot team. Alex's own instance brings it bundled; this repository's release carries none of it.
+export const ALEX_PLUGINS = Object.freeze([])
+export const ALEX_PLUGIN = Object.freeze({ name: '@automagik/alex-harness-dsh', dir: 'alex-harness-dsh', title: 'Alex', what: 'The Alex Bot, sandboxed Alex inside Automagik' })
+export const ALEX_KIND = 'alex'
 
 /** The first executable `name` on the PATH in `env`, or null: a command line a pack brought. */
 export function onPath(name, env = process.env) {
@@ -202,15 +190,15 @@ const resultProblem = (result) => {
 export const GENIE_CLI_INSTALL = 'curl -fsSL https://raw.githubusercontent.com/automagik-si/genie/main/install.sh | GENIE_CHANNEL=dev bash'
 export const hasGenieSkills = (home = homedir()) => existsSync(join(home, '.agents', 'skills', 'wish', 'SKILL.md'))
 
-// What an install in Unfold's instance says when a plugin its pack brings is not there.
-export const BUNDLED_MISSING = 'Unfold brings this plugin, and it is missing from this instance.'
+// What an install in Alex's instance says when a plugin its pack brings is not there.
+export const BUNDLED_MISSING = 'Alex brings this plugin, and it is missing from this instance.'
 
-export function createBotTypeActions(ctx, { team, omniProjectOf, env = process.env, checkGit = gitProblem, genieSkills = hasGenieSkills, genieCli = () => genieOnPath(env), release = {}, releases = null, offersUnfold = hostOf(env) === 'unfold', omniInstaller }) {
+export function createBotTypeActions(ctx, { team, omniProjectOf, env = process.env, checkGit = gitProblem, genieSkills = hasGenieSkills, genieCli = () => genieOnPath(env), release = {}, releases = null, offersAlex = hostOf(env) === 'alex', omniInstaller }) {
   const manager = () => service(ctx, 'pluginManager')
-  // Unfold's own instance brings its plugins and Genie's command line with it: the card names
+  // Alex's own instance brings its plugins and Genie's command line with it: the card names
   // that command line, never the line that installs one, and nothing here installs a plugin.
   // A genie on the PATH that does not answer --version is no command line: the card says none.
-  const bundled = hostOf(env) === 'unfold'
+  const bundled = hostOf(env) === 'alex'
   // `{ phase, current, done, error, restart }` once an install started.
   let job = null
   // Genie's own: `{ phase, error, restart, requestId, log }`.
@@ -266,7 +254,7 @@ export function createBotTypeActions(ctx, { team, omniProjectOf, env = process.e
 
   // One plugin in place and on: left alone when it is, switched on when it is off, else
   // installed from `target`. Says whether it was already there, and whether DSH must restart.
-  // In Unfold's instance a plugin comes only with Unfold's pack: one that is missing is an
+  // In Alex's instance a plugin comes only with Alex's pack: one that is missing is an
   // error, never an install from npm or git.
   async function ensure(plugin, rows, target) {
     const row = rowOf(rows, plugin)
@@ -397,7 +385,7 @@ export function createBotTypeActions(ctx, { team, omniProjectOf, env = process.e
   }
 
   async function runGenieInstall() {
-    // In Unfold's instance nothing comes from git, so git is not asked for.
+    // In Alex's instance nothing comes from git, so git is not asked for.
     // Each step as it runs ({ steps, current, done }), for the sidebar's "2 of 3".
     const at = (id) => { genieJob.current = id }
     const passed = (id) => { genieJob.done.push(id) }
@@ -448,21 +436,21 @@ export function createBotTypeActions(ctx, { team, omniProjectOf, env = process.e
     })
   }
 
-  // Unfold's: the Bot team, Unfold's defaults and its own plugin, in that order. In Unfold's own
-  // instance all of them come bundled in its profile, and this repository's release carries none
-  // of the Unfold set (Refs marketplace/unfold), so its lane is never asked for one. None comes
-  // from git, so nothing asks for git. Ready once the plugin has made the Unfold Bot.
-  const UNFOLD_ALL = [OMNI_PLUGINS[0], ...UNFOLD_PLUGINS, UNFOLD_PLUGIN]
-  let unfoldJob = null
+  // Alex's: the Bot team and Alex's unified harness plugin, in that order. In Alex's own
+  // instance both come bundled in its profile, and this repository's release carries none
+  // of Alex's plugin, so its lane is never asked for one. None comes from git, so nothing
+  // asks for git. Ready once the plugin has made the Alex Bot.
+  const ALEX_ALL = [OMNI_PLUGINS[0], ...ALEX_PLUGINS, ALEX_PLUGIN]
+  let alexJob = null
 
-  async function unfoldStatus() {
-    const install = unfoldJob === null ? null : { ...unfoldJob, done: [...unfoldJob.done] }
+  async function alexStatus() {
+    const install = alexJob === null ? null : { ...alexJob, done: [...alexJob.done] }
     const rows = await bundles()
     const rt = team()
     if (rt !== undefined) await quietly(() => rt.load?.(), undefined)
-    const bot = rt === undefined ? undefined : Object.values(rt.state?.bots ?? {}).find(entry => entry.kind === UNFOLD_KIND)
+    const bot = rt === undefined ? undefined : Object.values(rt.state?.bots ?? {}).find(entry => entry.kind === ALEX_KIND)
     return {
-      plugins: UNFOLD_ALL.map((plugin) => {
+      plugins: ALEX_ALL.map((plugin) => {
         const row = rowOf(rows, plugin)
         return {
           name: plugin.name,
@@ -475,34 +463,34 @@ export function createBotTypeActions(ctx, { team, omniProjectOf, env = process.e
       }),
       ready: bot !== undefined,
       bot: bot === undefined ? null : { id: bot.id, name: bot.name },
-      canInstall: offersUnfold && typeof manager()?.installBundle === 'function',
+      canInstall: offersAlex && typeof manager()?.installBundle === 'function',
       install,
     }
   }
 
-  async function runUnfoldInstall() {
+  async function runAlexInstall() {
     const rows = await bundles() ?? []
     const ownSource = rows.find(bundle => bundle.name === PKG.name)?.source
-    const targets = await targetsOf(UNFOLD_ALL, rows, ownSource)
-    for (const [i, plugin] of UNFOLD_ALL.entries()) {
-      unfoldJob.current = plugin.name
+    const targets = await targetsOf(ALEX_ALL, rows, ownSource)
+    for (const [i, plugin] of ALEX_ALL.entries()) {
+      alexJob.current = plugin.name
       const { restart } = await ensure(plugin, rows, targets[i])
-      if (restart) unfoldJob.restart = true
-      unfoldJob.done.push(plugin.name)
+      if (restart) alexJob.restart = true
+      alexJob.done.push(plugin.name)
     }
-    unfoldJob.current = null
-    unfoldJob.phase = unfoldJob.restart ? 'restart' : 'done'
+    alexJob.current = null
+    alexJob.phase = alexJob.restart ? 'restart' : 'done'
   }
 
-  function startUnfoldInstall() {
-    // Unfold is offered only in Unfold's own instance: anywhere else nothing of Unfold's installs.
-    if (!offersUnfold) throw refused('Unfold is not offered here: it comes with Unfold\'s own instance.')
-    if (unfoldJob?.phase === 'installing') return
-    if (typeof manager()?.installBundle !== 'function') throw refused('This DSH has no plugin manager to install Unfold with. Add @automagik/unfold-bot-dsh on its Plugins page, then come back.')
-    unfoldJob = { phase: 'installing', current: null, done: [], error: null, restart: false }
-    const running = unfoldJob
-    void runUnfoldInstall().catch((error) => {
-      ctx.logger?.warn?.('omni-ai: installing Unfold failed: %s', error?.message ?? error)
+  function startAlexInstall() {
+    // Alex is offered only in Alex's own instance: anywhere else nothing of Alex's installs.
+    if (!offersAlex) throw refused('Alex is not offered here: it comes with Alex\'s own instance.')
+    if (alexJob?.phase === 'installing') return
+    if (typeof manager()?.installBundle !== 'function') throw refused('This DSH has no plugin manager to install Alex with. Add @automagik/alex-harness-dsh on its Plugins page, then come back.')
+    alexJob = { phase: 'installing', current: null, done: [], error: null, restart: false }
+    const running = alexJob
+    void runAlexInstall().catch((error) => {
+      ctx.logger?.warn?.('omni-ai: installing Alex failed: %s', error?.message ?? error)
       Object.assign(running, { phase: 'failed', current: null, error: String(error?.message ?? error) })
     })
   }
@@ -586,10 +574,10 @@ export function createBotTypeActions(ctx, { team, omniProjectOf, env = process.e
       startGenieInstall()
       return genieStatus()
     },
-    'unfold-plugin': () => unfoldStatus(),
-    async 'unfold-plugin-install'() {
-      startUnfoldInstall()
-      return unfoldStatus()
+    'alex-plugin': () => alexStatus(),
+    async 'alex-plugin-install'() {
+      startAlexInstall()
+      return alexStatus()
     },
     async 'bot-type'(payload) {
       const fields = parse(BotTypePayload, payload)

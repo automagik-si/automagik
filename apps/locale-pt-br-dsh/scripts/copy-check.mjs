@@ -2,7 +2,7 @@
 // - `omni-ui` is the Bot team's (apps/bots-dsh): its keys are the English text, and each key the
 //   pack translates is still one of them. No DSH namespace is carried: DSH's own pt serves them.
 // - A text keeps the {placeholders} of its English text.
-// - Brazilian Portuguese, gender-neutral: no article before Unfold and no gendered word after it,
+// - Brazilian Portuguese, gender-neutral: no article before Alex and no gendered word after it,
 //   no gendered word for the person, "clique" and never "toque", never "sandbox", and no European
 //   Portuguese.
 //
@@ -18,8 +18,8 @@ const PLACEHOLDER = /\{(\w+)\}/g
 const ARTICLE = '(?:o|a|os|as|do|da|dos|das|no|na|nos|nas|ao|à|aos|às|pelo|pela|num|numa|dum|duma|um|uma)'
 
 export const RULES = [
-  ['puts an article before Unfold', new RegExp(`(?<![\\p{L}-])${ARTICLE}\\s+Unfold\\b`, 'iu')],
-  ['genders Unfold', /\bUnfold\s+(?:está|estava|esteve|ficou|fica|foi|é|era|será|estará)\s+(?:pront|conectad|desconectad|ocupad|sozinh|ligad|desligad|atualizad|parad|preparad|cansad)[oa]s?\b/iu],
+  ['puts an article before Alex', new RegExp(`(?<![\\p{L}-])${ARTICLE}\\s+Alex\\b`, 'iu')],
+  ['genders Alex', /\bAlex\s+(?:está|estava|esteve|ficou|fica|foi|é|era|será|estará)\s+(?:pront|conectad|desconectad|ocupad|sozinh|ligad|desligad|atualizad|parad|preparad|cansad)[oa]s?\b/iu],
   ['uses a gendered pronoun', /(?<![\p{L}-])(?:ele|ela|eles|elas|dele|dela|deles|delas|nele|nela|neles|nelas)(?![\p{L}-])/iu],
   ['uses a gendered word for the person', /(?<![\p{L}-])(?:bem-vind[oa]s?|obrigad[oa]s?|usuári[oa]s?)(?![\p{L}-])|(?<![\p{L}-])(?:você|vocês)\s+(?:está|estão|esteja|estejam|estiver|é|são|seja|sejam|foi|foram|fica|ficou|ficará|será)\s+(?:\p{L}+(?:ad|id)[oa]s?|pront[oa]s?|cert[oa]s?|segur[oa]s?|sozinh[oa]s?|atent[oa]s?)(?![\p{L}-])|\p{L}(?:o\(a\)|a\(o\)|os\(as\)|o\/a|a\/o)(?![\p{L}-])|(?<![\p{L}-])(?:tod[xe@]s|amig[xe@]s)(?![\p{L}-])/iu],
   ['says tap', /(?<![\p{L}-])(?:tap|taps|tapped|toque|toques|tocar|tocou)(?![\p{L}-])/iu],
@@ -40,10 +40,9 @@ export const RULES = [
 
 // Plugins that add their own words to the Bot team's omni-ui namespace (its addStrings), from
 // outside this repository: a recorded list of the keys each adds (the English text), under
-// test/fixtures/. Unfold's session plugin left with the Unfold plugins (RFC 0020); its keys were
-// recorded at the hand-over commit.
+// test/fixtures/.
 export const OMNI_PLUGIN_STRINGS = [
-  '../test/fixtures/unfold-session-strings.json',
+  '../test/fixtures/alex-harness-strings.json',
   '../test/fixtures/omni-channels-history-strings.json',
 ]
 

@@ -234,7 +234,7 @@ test('the thinking pack matches only models that serve levels', () => {
 
 test('a Bot whose model menu its plugin owns gets that menu in the composer, whatever DSH model it was saved with', () => {
   const host = { entries: [{ id: 'granite', label: 'Granite 4.1 3B', current: true }] }
-  for (const bot of [agentBot({ kind: 'unfold' }), deepseekBot({ kind: 'unfold', model: undefined })]) {
+  for (const bot of [agentBot({ kind: 'alex' }), deepseekBot({ kind: 'alex', model: undefined })]) {
     const roster = { ...rosterWith(bot, [{ ref: 'deepseek-official/deepseek-v4', reasoning: EFFORTS }]), hostModels: { 'bot-1': host } }
     const target = targetOf(roster, 'session-1')
     assert.equal(target.host, host)
@@ -247,7 +247,7 @@ test('a Bot whose model menu its plugin owns gets that menu in the composer, wha
     assert.equal(drawn.children[0].type, ModelMenu)
   }
   // Without the plugin's menu the Bot gets its ordinary pack.
-  assert.equal(packFor(targetOf(rosterWith(agentBot({ kind: 'unfold' })), 'session-1'), { packs, env: PLUGIN }).id, 'agent')
+  assert.equal(packFor(targetOf(rosterWith(agentBot({ kind: 'alex' })), 'session-1'), { packs, env: PLUGIN }).id, 'agent')
 })
 
 // The owner's rule: every chat says which model answers there, and a pick in one chat is

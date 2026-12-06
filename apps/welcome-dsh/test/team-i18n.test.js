@@ -47,9 +47,9 @@ function findAll(node, match, out = []) {
 const textOf = node => (Array.isArray(node) ? node.map(textOf).join('') : node && typeof node === 'object' ? textOf(node.children) : node === null || node === undefined || node === false ? '' : String(node))
 const byClass = name => node => String(node?.props?.className ?? '').split(' ').includes(name)
 
-// The team step's copy, rendered: Unfold's and Genie's cards, Omni's statuses and choices, the button.
+// The team step's copy, rendered: Alex's and Genie's cards, Omni's statuses and choices, the button.
 function sample() {
-  const unfold = render(team.UnfoldCard({ power: { phase: 'ready', detail: null, toggle: () => {} }, host: 'unfold' }))
+  const alex = render(team.AlexCard({ power: { phase: 'ready', detail: null, toggle: () => {} }, host: 'alex' }))
   const genie = render(team.GenieCard({ power: { phase: 'asleep', detail: null, toggle: () => {} } }))
   const omniType = { type: 'omni', groups: [
     { id: 'tools', label: 'Tools', rows: [{ id: 'read', label: 'Read channels and chats', on: true, locked: true }] },
@@ -57,10 +57,10 @@ function sample() {
   ] }
   const caps = render(team.Capabilities({ type: omniType }))
   return {
-    unfoldTeam: textOf(findAll(unfold, byClass('oai-team-line'))[0]),
-    unfoldAbout: textOf(findAll(unfold, byClass('oai-about'))[0]),
-    unfoldStarts: textOf(findAll(unfold, node => node.type === 'summary')[0]),
-    unfoldRow: textOf(findAll(unfold, node => node.type === 'li' && node.props['data-cap'] === 'bridge')[0]),
+    alexTeam: textOf(findAll(alex, byClass('oai-team-line'))[0]),
+    alexAbout: textOf(findAll(alex, byClass('oai-about'))[0]),
+    alexStarts: textOf(findAll(alex, node => node.type === 'summary')[0]),
+    alexRow: textOf(findAll(alex, node => node.type === 'li' && node.props['data-cap'] === 'alex')[0]),
     genieStatus: textOf(findAll(genie, byClass('oai-status'))[0]),
     genieAbout: textOf(findAll(genie, byClass('oai-about'))[0]),
     capsGroup: textOf(findAll(caps, node => node.type === 'h3')[0]),
@@ -69,7 +69,7 @@ function sample() {
     capsDefault: textOf(findAll(caps, node => node.type === 'small')[0]),
     omniStatus: team.statusOf('asleep', { removed: true }),
     tiles: plain(team.destinyOf([]).tiles.map(tile => tile.title)),
-    joined: team.joinedLabel({ omni: true, genie: false, unfold: true }, 'Pip'),
+    joined: team.joinedLabel({ omni: true, genie: false, alex: true }, 'Pip'),
     alone: team.joinedLabel({ omni: false, genie: false }, 'Pip'),
     lede: textOf(render(team.TeamLede({ name: 'Pip' }))),
     rule: textOf(findAll(render(team.TeamLede({ name: 'Pip' })), byClass('oai-lede-rule'))[0]),
@@ -89,10 +89,10 @@ test('the team step registers its copy as welcome.team, in English, Portuguese, 
 test('in English, the team step reads as before', () => {
   locale.setLocale('en')
   assert.deepEqual(sample(), {
-    unfoldTeam: 'On your team',
-    unfoldAbout: 'Unfold itself, working inside DSH.',
-    unfoldStarts: 'What it starts with',
-    unfoldRow: 'Unfold bridgeUnfold watches this DSH · Comes with this DSH',
+    alexTeam: 'On your team',
+    alexAbout: 'Alex itself, working inside DSH.',
+    alexStarts: 'What it starts with',
+    alexRow: 'AlexThe Alex Bot, sandboxed Alex inside Automagik · Comes with this DSH',
     genieStatus: 'Powered off',
     genieAbout: 'Give it a wish, get one delivery.',
     capsGroup: 'Tools',
@@ -101,7 +101,7 @@ test('in English, the team step reads as before', () => {
     capsDefault: 'Ask first (DSH\'s default)',
     omniStatus: 'Powered off · not on your team',
     tiles: ['Install Omni here', 'An Omni somewhere else'],
-    joined: 'Continue with Omni and Unfold',
+    joined: 'Continue with Omni and Alex',
     alone: 'Continue with just Pip',
     lede: 'Pip leads. Who comes along?Code work goes to a Bot with Computer.',
     rule: 'Code work goes to a Bot with Computer.',
@@ -225,10 +225,10 @@ test('under a pt-BR locale, the team step renders in Brazilian Portuguese', () =
   locale.setLocale('pt-BR')
   try {
     assert.deepEqual(sample(), {
-      unfoldTeam: 'Na sua equipe',
-      unfoldAbout: 'Unfold em pessoa, trabalhando dentro do DSH.',
-      unfoldStarts: 'Com o que começa',
-      unfoldRow: 'Ponte UnfoldUnfold acompanha este DSH · Vem com este DSH',
+      alexTeam: 'Na sua equipe',
+      alexAbout: 'Alex em pessoa, trabalhando dentro do DSH.',
+      alexStarts: 'Com o que começa',
+      alexRow: 'AlexO Bot Alex, Alex em ambiente isolado dentro do Automagik · Vem com este DSH',
       genieStatus: 'Energia desligada',
       genieAbout: 'Faça um desejo, receba uma entrega.',
       capsGroup: 'Ferramentas',
@@ -237,7 +237,7 @@ test('under a pt-BR locale, the team step renders in Brazilian Portuguese', () =
       capsDefault: 'Ask first (padrão do DSH)',
       omniStatus: 'Energia desligada · fora da sua equipe',
       tiles: ['Instalar o Omni aqui', 'Um Omni em outro lugar'],
-      joined: 'Continuar com Omni e Unfold',
+      joined: 'Continuar com Omni e Alex',
       alone: 'Continuar só com Pip',
       lede: 'Pip lidera. Quem vem junto?Trabalho de código vai para um Bot com Computador.',
       rule: 'Trabalho de código vai para um Bot com Computador.',
@@ -265,7 +265,7 @@ test('every string the team step looks up has its pt-BR text, with the same plac
   assert.deepEqual(drift, [])
 })
 
-// The rows a card shows are English keys too: Genie's and Unfold's, and what the host sends for
+// The rows a card shows are English keys too: Genie's and Alex's, and what the host sends for
 // Omni (its plugins, its tools, and the fixed rows of omniType in src/host/bot-types.js).
 const hostSource = readFileSync(new URL('../src/host/bot-types.js', import.meta.url), 'utf8')
 // omniType's body, between its two markers; a marker that moved fails the test rather than
@@ -286,7 +286,7 @@ const literalRows = text => [...text.replace(/`[^`]*`/g, '').matchAll(/'((?:\\'|
 
 test('every row a card shows has its pt-BR text', () => {
   const rows = []
-  for (const type of [team.GENIE_TYPE, team.genieTypeOf('unfold'), team.unfoldTypeOf(null), team.unfoldTypeOf('unfold')]) {
+  for (const type of [team.GENIE_TYPE, team.genieTypeOf('alex'), team.alexTypeOf(null), team.alexTypeOf('alex')]) {
     for (const group of type.groups) {
       rows.push(group.label)
       for (const row of group.rows) rows.push(row.label, ...String(row.detail).split(' · '))
@@ -312,7 +312,7 @@ test('the host\'s rows with a value in them read in pt-BR around the value', () 
 
 test('the pt-BR dictionary holds no key the team step no longer uses', () => {
   const used = new Set(keysOf(source))
-  for (const type of [team.GENIE_TYPE, team.unfoldTypeOf(null), team.unfoldTypeOf('unfold')]) {
+  for (const type of [team.GENIE_TYPE, team.alexTypeOf(null), team.alexTypeOf('alex')]) {
     for (const group of type.groups) {
       used.add(group.label)
       for (const row of group.rows) { used.add(row.label); for (const part of String(row.detail).split(' · ')) used.add(part) }
@@ -335,12 +335,12 @@ test('placeholders stay the same in every pt-BR text', () => {
   assert.deepEqual(drift, [])
 })
 
-// The copy rules for pt-BR: no article before Unfold and no gendered word after it, no gendered
+// The copy rules for pt-BR: no article before Alex and no gendered word after it, no gendered
 // pronoun or word for the person, "clique" and never "toque", never "sandbox", no European Portuguese.
 const ARTICLE = '(?:o|a|os|as|do|da|dos|das|no|na|nos|nas|ao|à|aos|às|pelo|pela|num|numa|dum|duma|um|uma)'
 const RULES = [
-  ['puts an article before Unfold', new RegExp(`(?<![\\p{L}-])${ARTICLE}\\s+Unfold\\b`, 'iu')],
-  ['genders Unfold', /\bUnfold\s+(?:está|estava|esteve|ficou|fica|foi|é|era|será|estará)\s+(?:pront|conectad|desconectad|ocupad|sozinh|ligad|desligad|atualizad|parad|preparad|cansad|instalad|acordad)[oa]s?\b/iu],
+  ['puts an article before Alex', new RegExp(`(?<![\\p{L}-])${ARTICLE}\\s+Alex\\b`, 'iu')],
+  ['genders Alex', /\bAlex\s+(?:está|estava|esteve|ficou|fica|foi|é|era|será|estará)\s+(?:pront|conectad|desconectad|ocupad|sozinh|ligad|desligad|atualizad|parad|preparad|cansad|instalad|acordad)[oa]s?\b/iu],
   ['uses a gendered pronoun', /(?<![\p{L}-])(?:ele|ela|eles|elas|dele|dela|deles|delas|nele|nela|neles|nelas)(?![\p{L}-])/iu],
   ['uses a gendered word for the person', /(?<![\p{L}-])(?:bem-vind[oa]s?|obrigad[oa]s?|usuári[oa]s?|sozinh[oa]s?)(?![\p{L}-])|(?<![\p{L}-])(?:você|vocês)\s+(?:está|estão|esteja|estiver|é|seja|fica|ficou)\s+(?:\p{L}+(?:ad|id)[oa]s?|pront[oa]s?|cert[oa]s?)(?![\p{L}-])/iu],
   ['says tap', /(?<![\p{L}-])(?:tap|taps|tapped|toque|toques|tocar|tocou)(?![\p{L}-])/iu],

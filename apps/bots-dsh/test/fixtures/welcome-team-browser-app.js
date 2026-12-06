@@ -17,7 +17,7 @@ window.answers = {
   'bot-type': { groups: [] },
   'omni-overview': { linked: true, instances: [] },
   'genie-plugin': { ready: false, canInstall: true, install: null },
-  'unfold-plugin': { ready: false, canInstall: true, install: null },
+  'alex-plugin': { ready: false, canInstall: true, install: null },
   'team-save': {},
   done: {},
 }

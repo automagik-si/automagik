@@ -24,7 +24,6 @@ test('Automagik\'s own come first: Genie, Omni, the logo pet, Wisp, then every c
   assert.equal(roster[2].kind, 'pet')
   assert.deepEqual(JSON.parse(JSON.stringify(roster[2].pet)), { source: 'builtin', id: 'automagik', name: 'Automagik', version: 2, sleep: true })
   assert.equal(new Set(roster.map(entry => entry.key)).size, roster.length)
-  assert.ok(!roster.some(entry => entry.key === 'pet:builtin:unfold'))
   assert.equal(roster[3].key, 'pet:builtin:wisp')
   assert.ok(roster.slice(4).every(entry => entry.kind === 'shape'))
   assert.ok(!roster.some(entry => entry.key === 'shape:octopus'))
@@ -43,7 +42,7 @@ test('the twelve join the other characters in the Automagik roster', () => {
   assert.deepEqual(ours.map(entry => entry.shape), SHAPES)
   assert.deepEqual(ours.slice(0, 3).map(entry => entry.shape), ['whale', 'star', 'moon'])
   assert.deepEqual(ours.slice(-12).map(entry => entry.shape), SOLVERS)
-  const keys = [...automagikRoster({ unfold: true })].map(entry => entry.key)
+  const keys = [...automagikRoster()].map(entry => entry.key)
   assert.equal(new Set(keys).size, keys.length)
 })
 
@@ -271,22 +270,6 @@ test('a regular Bot wearing a Solver character previews the stored character and
   assert.ok(!choose.props.disabled)
   choose.props.onClick()
   assert.deepEqual(saved, [['b', { color: 'blue' }]])
-})
-
-test('an Unfold Bot wears no character: while its pet list loads the stage is not given its id\'s shape', () => {
-  // The Unfold pet joins the roster only once the pet list answers; here it never does.
-  const { draw, saved, used } = chooser({ id: 'u', name: 'U', kind: 'unfold' })
-  const nodes = draw()
-  assert.equal(stageName(nodes), 'Genie')
-  assert.deepEqual(nodes.filter(node => node.type === 'button' && node.props.className === 'bt-cs-color'), [])
-  assert.deepEqual(tiles(nodes).filter(tile => tile.props['aria-pressed'] === true), [])
-  nodes.find(node => node.type === 'button' && node.props.className === 'bt-cs-go').props.onClick()
-  // An untouched Choose keeps the Unfold look.
-  assert.deepEqual(saved, [])
-  assert.deepEqual(used, [])
-  // The same with a shape stored under it.
-  const stored = chooser({ id: 'u', name: 'U', kind: 'unfold', avatar: { shape: 'moon' } })
-  assert.equal(stageName(stored.draw()), 'Genie')
 })
 
 test('the octopus in a color other than Omni\'s stays on stage without a tile', () => {

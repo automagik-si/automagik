@@ -2,7 +2,7 @@
 // only after checking every one against the lane.json signed for that release: a tarball that
 // does not match, a sibling the lane does not list, a bad or missing signature, a lane for
 // another version, or no lane at all is refused, nothing is installed and no file is written.
-// The same holds for each flow that installs siblings: Unfold's (only Unfold's own instance
+// The same holds for each flow that installs siblings: Alex's (only Alex's own instance
 // offers it; the rig here offers it too), Omni's and the Genie team step.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { install } from '../src/host/endpoint.js'
-import { OMNI_PLUGINS, UNFOLD_PLUGIN, UNFOLD_PLUGINS } from '../src/host/bot-types.js'
+import { ALEX_PLUGIN, ALEX_PLUGINS, OMNI_PLUGINS } from '../src/host/bot-types.js'
 import { fakeContext } from './fake-ctx.js'
 import { KEYS, RELEASE, SHIPPED, V, entryOf, filesOf, laneOf, release, signatureOf, tarballOf, urlOf } from './lane-fixture.js'
 
@@ -20,10 +20,9 @@ function rig(t, files, { homeAs } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'welcome-lane-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const bundles = [{ name: PKG.name, availability: 'profile', enabled: true, source: urlOf({ dir: 'welcome-dsh' }), version: V },
-    // Unfold's own instance brings every Unfold plugin bundled, and this repository's release
-    // carries none of them (Refs marketplace/unfold): all present here, so the Unfold flow asks
-    // its lane for none.
-    ...[...UNFOLD_PLUGINS, UNFOLD_PLUGIN].map(plugin => ({ name: plugin.name, availability: 'profile', enabled: true, version: V }))]
+    // Alex's own instance brings Alex's plugin bundled, and this repository's release
+    // carries none of it: present here, so the Alex flow asks its lane for none.
+    ...[...ALEX_PLUGINS, ALEX_PLUGIN].map(plugin => ({ name: plugin.name, availability: 'profile', enabled: true, version: V }))]
   const calls = []
   const manager = {
     async listBundles() { return structuredClone(bundles) },
@@ -40,9 +39,9 @@ function rig(t, files, { homeAs } = {}) {
   const team = { state: { bots: {} }, async load() {} }
   const fake = fakeContext({ entries: { 'omni-ai': {} }, services: { pluginManager: manager, omniTeam: team } })
   const env = { AUTOMAGIK_HOME: homeAs ?? home }
-  const { handle } = install(fake.ctx, { env, checkGit: async () => null, genieSkills: () => false, release: { fetch: net.fetch, keys: KEYS }, offersUnfold: true })
+  const { handle } = install(fake.ctx, { env, checkGit: async () => null, genieSkills: () => false, release: { fetch: net.fetch, keys: KEYS }, offersAlex: true })
   const dir = join(home, 'welcome', 'tarballs')
-  const run = async (flow = 'unfold-plugin') => {
+  const run = async (flow = 'alex-plugin') => {
     const started = await handle(`${flow}-install`, {})
     assert.equal(started.ok, true, JSON.stringify(started.error))
     for (let i = 0; i < 200; i++) {
@@ -61,8 +60,8 @@ test('every sibling is checked against the release lane, kept 0600 at a stable p
   const done = await r.run()
   assert.equal(done.phase, 'restart', done.error)
   assert.equal(r.calls.length, SHIPPED.length)
-  // The release carries no Unfold tarball, and the flow asks its lane for none.
-  assert.equal(r.asked.some(url => url.includes('automagik-unfold-')), false)
+  // The release carries no Alex harness tarball, and the flow asks its lane for none.
+  assert.equal(r.asked.some(url => url.includes('automagik-alex-harness-')), false)
   for (const [i, spec] of r.calls.entries()) {
     const plugin = SHIPPED[i]
     assert.equal(spec, join(r.dir, `${plugin.name.replace('/', '+')}-${V}-${entryOf(plugin).sha256}.tgz`))

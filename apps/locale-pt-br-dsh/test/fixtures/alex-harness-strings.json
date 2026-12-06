@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "about": "The model-menu messages Alex's harness plugin (@automagik/alex-harness-dsh) emits from src/answer-with.js and src/host-client.js, worded through the Bot team's omni-ui namespace. Read by scripts/copy-check.mjs (OMNI_PLUGIN_STRINGS); the pt-BR texts stay in src/client/locales/pt-BR/omni-ui.json.",
+  "keys": [
+    "Alex daemon is starting or not reachable right now",
+    "Alex model list could not be read right now",
+    "Alex does not offer that model or thinking level",
+    "The pick may not have reached Alex; open the menu again to see"
+  ]
+}

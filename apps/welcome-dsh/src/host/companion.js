@@ -51,10 +51,10 @@ export const OMNI_BOT = Object.freeze({
 })
 // The Omni Bot's name when the companion already took "Omni".
 export const OMNI_BOT_FALLBACK = 'Omni Channels'
-// The Unfold Bot: Unfold inside DSH. Its own plugin (@automagik/unfold-bot-dsh) makes it, with
-// its persona; in Unfold's own instance (AUTOMAGIK_PRELOAD=unfold) it is the Main Bot, so there
-// is no companion to make and Unfold leads the team.
-export const UNFOLD_BOT = Object.freeze({ name: 'Unfold', kind: 'unfold' })
+// The Alex Bot: sandboxed Alex inside Automagik. Its own plugin (@automagik/alex-harness-dsh)
+// makes it, with its persona; in Alex's own instance (AUTOMAGIK_PRELOAD=alex) it is the Main Bot,
+// so there is no companion to make and Alex leads the team.
+export const ALEX_BOT = Object.freeze({ name: 'Alex', kind: 'alex' })
 
 // The plugin's own settings entry (DSH's settings.describe rows carry `ns` and `value`).
 const ownEntry = (ctx) => {
@@ -193,8 +193,8 @@ export function createCompanionActions(ctx, { fetch: fetchImpl = globalThis.fetc
   // The companion made before the Omni plugins ran here (installed by the team step) is
   // the Main Bot's look and name once they do.
   async function applyCompanion(rt, entry = ownEntry(ctx)) {
-    // In Unfold's instance the Main Bot is Unfold's own, and no companion renames it.
-    if (hostOf(env) === 'unfold') return false
+    // In Alex's instance the Main Bot is Alex's own, and no companion renames it.
+    if (hostOf(env) === 'alex') return false
     if (typeof entry.companionName !== 'string') return false
     const id = await mainBotOf(rt)
     if (id === undefined) return false
@@ -219,8 +219,8 @@ export function createCompanionActions(ctx, { fetch: fetchImpl = globalThis.fetc
   async function assignModels(rt, { waitMs = 0, pauseMs = 1500, preferredModel } = {}) {
     await rt.load?.()
     const main = (rt.state?.mainBotIds ?? []).find(id => rt.botOf?.(id))
-    // Omni's Bot, and Genie's and Unfold's (which their plugins make before Connect AI if they ran first).
-    const joined = Object.values(rt.state?.bots ?? {}).filter(bot => [OMNI_BOT.kind, 'genie', UNFOLD_BOT.kind].includes(bot.kind)).map(bot => bot.id)
+    // Omni's Bot, and Genie's and Alex's (which their plugins make before Connect AI if they ran first).
+    const joined = Object.values(rt.state?.bots ?? {}).filter(bot => [OMNI_BOT.kind, 'genie', ALEX_BOT.kind].includes(bot.kind)).map(bot => bot.id)
     const waiting = () => [main, ...joined].filter(Boolean).map(id => rt.botOf?.(id)).filter(bot => bot !== undefined && !bot.model)
     if (waiting().length === 0) return []
     const deadline = Date.now() + waitMs

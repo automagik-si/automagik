@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import * as reviewer from '@deepseek-ai/dsh-experimental-auto-review'
 import * as persistentBash from '@deepseek-ai/dsh-tool-bash-persistent'
-import { createUnfold } from './fake-unfold-bot.js'
+import { createAlex } from './fake-alex-bot.js'
 import { API, bench, DOMAIN, REASON, ROUTE, STEP } from './grants-fixture.js'
 import { immediate, until } from './until.js'
 
@@ -1224,14 +1224,14 @@ test('rfc0039 D4 E6c the host adapter restoring the first Session ends grants [P
   const r = await bench(t)
   const moved = r.open('moved')
   const bot = r.rt.botOf('a')
-  Object.assign(bot, { kind: 'unfold', sessionId: moved.id,
+  Object.assign(bot, { kind: 'alex', sessionId: moved.id,
     segments: [{ sessionId: 'a', endedAt: Date.now() }] })
   await r.rt.save()
   await r.grant(moved.id)
   const survivor = await r.grant('seat-other')
-  r.ctx.provide('unfoldSession', { sessionId: 'a', ready: Promise.resolve() })
-  const adapter = createUnfold(r.ctx, r.rt, {}, { AUTOMAGIK_HOST: 'unfold' })
-  assert.equal((await adapter.unfoldReady)?.id, 'a')
+  r.ctx.provide('alexSession', { sessionId: 'a', ready: Promise.resolve() })
+  const adapter = createAlex(r.ctx, r.rt, {}, { AUTOMAGIK_HOST: 'alex' })
+  assert.equal((await adapter.alexReady)?.id, 'a')
   assert.equal(r.rt.chatOf('a'), 'a')
   assert.equal(await r.replay('seat-other'), 'allowed-once')
   assert.equal((await r.held(r.ask('a'))).grantable, true)

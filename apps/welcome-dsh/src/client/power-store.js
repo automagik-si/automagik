@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 
-// What each power button (Omni, Genie, Unfold) is doing, kept outside the views that draw it:
+// What each power button (Omni, Genie, Alex) is doing, kept outside the views that draw it:
 // the team step's cards and each built-in Bot's settings card (power-shortcut.js) read the same
 // phase, and a power-on started in one keeps running when that view closes. Only an explicit
 // stop (a card's Remove or power-off) aborts a run; unmounting never does.

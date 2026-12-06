@@ -1143,15 +1143,15 @@ test('a Bot wearing a builtin pet that no longer ships wears Genie instead of no
     bots: {
       ...OLD_TEAM.bots,
       m1: { ...OLD_TEAM.bots.m1, avatar: { pet: { source: 'builtin', id: 'retired', version: 2, sleep: true } } },
-      w2: { ...OLD_TEAM.bots.w2, avatar: { pet: { source: 'builtin', id: 'unfold', version: 2, sleep: true } } },
+      w2: { ...OLD_TEAM.bots.w2, avatar: { pet: { source: 'builtin', id: 'automagik', version: 2, sleep: true } } },
     },
   }
   const { call, stop, home } = start(RETIRED_TEAM)
   t.after(stop)
   const bots = Object.fromEntries((await call('state', {})).value.bots.map(bot => [bot.id, bot]))
   assert.deepEqual(bots.m1.avatar, { pet: GENIE_CLAY })
-  // A pet the plugin still ships stays, even one this instance does not list (Unfold's).
-  assert.deepEqual(bots.w2.avatar, { pet: { source: 'builtin', id: 'unfold', version: 2, sleep: true } })
+  // A pet the plugin still ships stays.
+  assert.deepEqual(bots.w2.avatar, { pet: { source: 'builtin', id: 'automagik', version: 2, sleep: true } })
   assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).bots.m1.avatar, { pet: GENIE_CLAY })
 })
 

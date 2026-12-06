@@ -1,6 +1,6 @@
-// AUTOMAGIK_HOST=unfold: the Bot team inside Unfold's own Automagik instance. Unfold ships the
+// AUTOMAGIK_HOST=alex: the Bot team inside Alex's own Automagik instance. Alex ships the
 // instance whole, so nothing here checks for or offers an update, no Bot drives a browser, and
-// Unfold's own Privacy settings decide what is shared. Each case runs once without the host
+// Alex's own Privacy settings decide what is shared. Each case runs once without the host
 // kind first, so it shows the same setup would have reached the network, the browser or a
 // switch.
 import assert from 'node:assert/strict'
@@ -18,7 +18,7 @@ import { install as installDshUpdate } from '../src/host/dsh-update.js'
 import { createPrivacy } from '../src/host/privacy.js'
 import { install as installUpdate } from '../src/host/update.js'
 import { fakeContext } from './fake-ctx.js'
-import { unfoldLeads } from './fake-unfold-bot.js'
+import { alexLeads } from './fake-alex-bot.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const realFetch = globalThis.fetch
@@ -74,23 +74,21 @@ async function tenMinutesLater(rt) {
   return { update, dsh, stars }
 }
 
-test('Unfold\'s instance is named by AUTOMAGIK_HOST or AUTOMAGIK_PRELOAD, and only unfold names it', () => {
-  assert.equal(typeof constants.inUnfoldInstance, 'function')
-  assert.equal(constants.inUnfoldInstance({ AUTOMAGIK_HOST: 'unfold' }), true)
-  assert.equal(constants.inUnfoldInstance({ AUTOMAGIK_HOST: ' Unfold ' }), true)
-  assert.equal(constants.inUnfoldInstance({ AUTOMAGIK_PRELOAD: 'unfold' }), true)
-  assert.equal(constants.inUnfoldInstance({ AUTOMAGIK_HOST: 'desktop' }), false)
-  assert.equal(constants.inUnfoldInstance({ AUTOMAGIK_PRELOAD: 'genie' }), false)
-  assert.equal(constants.inUnfoldInstance({}), false)
+test('Alex\'s instance is named by AUTOMAGIK_HOST or AUTOMAGIK_PRELOAD, and only alex names it', () => {
+  assert.equal(typeof constants.inAlexInstance, 'function')
+  assert.equal(constants.inAlexInstance({ AUTOMAGIK_HOST: 'alex' }), true)
+  assert.equal(constants.inAlexInstance({ AUTOMAGIK_HOST: ' Alex ' }), true)
+  assert.equal(constants.inAlexInstance({ AUTOMAGIK_PRELOAD: 'alex' }), true)
+  assert.equal(constants.inAlexInstance({ AUTOMAGIK_HOST: 'desktop' }), false)
+  assert.equal(constants.inAlexInstance({ AUTOMAGIK_PRELOAD: 'genie' }), false)
+  assert.equal(constants.inAlexInstance({}), false)
 })
 
-// The Unfold Bot (in Unfold's own repository, here its stand-in) and the welcome's hostOf tell
-// Unfold's instance by the same rule, held to one written case table (RFC 0020).
-test('the host rule answers every case of its table, here and in the Unfold Bot stand-in', () => {
-  const table = JSON.parse(readFileSync(new URL('./fixtures/unfold-host-rule.json', import.meta.url), 'utf8'))
-  assert.ok(table.cases.some(row => row.unfold) && table.cases.some(row => !row.unfold))
-  for (const { name, env, unfold } of table.cases) {
-    assert.deepEqual([constants.inUnfoldInstance(env), unfoldLeads(env)], [unfold, unfold], name)
+test('the host rule answers every case of its table, here and in the Alex Bot stand-in', () => {
+  const table = JSON.parse(readFileSync(new URL('./fixtures/alex-host-rule.json', import.meta.url), 'utf8'))
+  assert.ok(table.cases.some(row => row.alex) && table.cases.some(row => !row.alex))
+  for (const { name, env, alex } of table.cases) {
+    assert.deepEqual([constants.inAlexInstance(env), alexLeads(env)], [alex, alex], name)
   }
 })
 
@@ -104,8 +102,8 @@ test('elsewhere the same setup asks the registry and GitHub, and offers the upda
   assert.equal(stars, 7)
 })
 
-test('under AUTOMAGIK_HOST=unfold, ten minutes on: no registry or GitHub request, no npm, no offer', async () => {
-  process.env[HOST] = 'unfold'
+test('under AUTOMAGIK_HOST=alex, ten minutes on: no registry or GitHub request, no npm, no offer', async () => {
+  process.env[HOST] = 'alex'
   mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.UTC(2026, 9, 28) })
   const { rt, fetched, spawns } = updaters()
   const { update, dsh, stars } = await tenMinutesLater(rt)
@@ -124,13 +122,11 @@ test('under AUTOMAGIK_HOST=unfold, ten minutes on: no registry or GitHub request
 
 // A team runtime with the default config, in a scratch home.
 function team(t) {
-  const home = mkdtempSync(join(tmpdir(), 'bots-unfold-host-'))
+  const home = mkdtempSync(join(tmpdir(), 'bots-alex-host-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, mainBotIds: [], bots: {}, rooms: {}, agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, prefs: {}, revision: 0 }))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const ctx = fakeContext()
   const rt = createRuntime(ctx, { home })
-  // The browser tools are a Bot Session's own since v0.3.6: the names the browser part mounted, with
-  // whatever a global registration still holds.
   const browserTools = [...new Set([...(rt.browserToolNames ?? []), ...ctx.registeredTools.keys()])].filter(name => name.startsWith('browser_') || name === 'read_browser')
   return { rt, browserTools }
 }
@@ -141,23 +137,23 @@ test('elsewhere every Bot drives a browser of its own by default', (t) => {
   assert.equal(rt.browserChannel !== undefined, true)
 })
 
-test('under AUTOMAGIK_HOST=unfold the Bot browser is off: no browser tool, no channel', (t) => {
-  process.env[HOST] = 'unfold'
+test('under AUTOMAGIK_HOST=alex the Bot browser is off: no browser tool, no channel', (t) => {
+  process.env[HOST] = 'alex'
   const { rt, browserTools } = team(t)
   assert.deepEqual(browserTools, [])
   assert.equal(rt.browserEnabled, false)
   assert.equal(rt.browserChannel, undefined)
 })
 
-test('under AUTOMAGIK_HOST=unfold the Privacy page is Unfold\'s, even beside a privacy file', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bots-unfold-privacy-'))
+test('under AUTOMAGIK_HOST=alex the Privacy page is Alex\'s, even beside a privacy file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bots-alex-privacy-'))
   try {
     const file = join(dir, 'privacy.json')
-    const privacy = createPrivacy({ env: { AUTOMAGIK_HOST: 'unfold', AUTOMAGIK_PRIVACY_FILE: file } })
+    const privacy = createPrivacy({ env: { AUTOMAGIK_HOST: 'alex', AUTOMAGIK_PRIVACY_FILE: file } })
     const view = privacy.view()
     assert.equal(view.managed, false)
-    assert.equal(view.host, 'unfold')
-    assert.throws(() => privacy.set('deepseek-session-log', true), /Unfold/)
+    assert.equal(view.host, 'alex')
+    assert.throws(() => privacy.set('deepseek-session-log', true), /Alex/)
     assert.equal(createPrivacy({ env: { AUTOMAGIK_PRIVACY_FILE: file } }).view().host, undefined)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -180,7 +176,6 @@ function render(view) {
   const Section = 'Section'
   const Row = 'Row'
   const switchName = 'Switch'
-  // The page reads its view through useState: hand it the view as the first state.
   react.useState = initial => [initial === null ? view : initial, () => {}]
   const tree = page.exports.PrivacyPage({ actions: { privacy: async () => view }, run: () => {}, Section, Row })
   react.useState = initial => [initial, () => {}]
@@ -196,11 +191,11 @@ function render(view) {
   return { switches, labels }
 }
 
-test('the Privacy page shows the Unfold-managed state, with no switch', () => {
+test('the Privacy page shows the Alex-managed state, with no switch', () => {
   const share = { 'deepseek-session-log': false, 'deepseek-feedback': false, 'claude-errors': true, spellcheck: true, 'stable-id': true }
   const app = render({ managed: true, share })
   assert.equal(app.switches.length, 5)
-  const unfold = render({ managed: false, host: 'unfold', share })
-  assert.equal(unfold.switches.length, 0)
-  assert.deepEqual(unfold.labels, ['Unfold\'s Privacy controls this'])
+  const alex = render({ managed: false, host: 'alex', share })
+  assert.equal(alex.switches.length, 0)
+  assert.deepEqual(alex.labels, ['Alex\'s Privacy controls this'])
 })
