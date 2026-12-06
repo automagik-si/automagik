@@ -30,6 +30,7 @@ import { BotMark, lookOf } from './mark.js'
 import { TeamSidebar, ChannelsMoved, YouAvatar, AccountLauncher, FooterAccount, RailToggle, BrandMark, BrandName, BotReturn, SIDEBAR_CSS, RETURN_CSS, holdShellShortcuts, openHarnessOnboarding, openHarnessSettings } from './sidebar.js'
 import { frameLayout } from './frame-layout.js'
 import { HeaderPill, NativeBotHeader, NativeControlsNote } from './header.js'
+import { AdvancedStats } from './advanced-stats.js'
 import { ComposerPermission, ComposerPlus, ComposerVoice, menuIcons } from './composer.js'
 import { CHATS_SOURCE, atSources } from './at-menu.js'
 import { BtwDock, BtwTurnTail } from './btw.js'
@@ -1583,8 +1584,10 @@ function applyOwner(ctx, { gated = false } = {}) {
     // The composer carries no run statistics, and DSH's model picker stays out: a Bot's
     // model lives on the Bot. Omni's own model menu shows it here in every Bot's chat.
     () => shadow('conversation.input.model', { priority: BOT_PRIORITY, inject: face }, PackModelCell),
-    () => simpleOnly(() => shadow('conversation.composer.dock', { id: 'activity', order: 0, priority: BOT_PRIORITY }, Nothing)),
-    () => simpleOnly(() => shadow('conversation.composer.dock', { id: 'usage', order: 1, priority: BOT_PRIORITY }, Nothing)),
+    // DSH's two stat pills spell every figure out, and an ellipsis cuts them in a Bot's dock.
+    // One compact pill stands for both: an Advanced Bot shows it, any other chat shows none.
+    () => shadow('conversation.composer.dock', { id: 'activity', order: 0, priority: BOT_PRIORITY, inject: face }, AdvancedStats),
+    () => shadow('conversation.composer.dock', { id: 'usage', order: 1, priority: BOT_PRIORITY }, Nothing),
     () => shadow('conversation.composer.dock', { id: 'btw', order: 2, priority: BOT_PRIORITY, inject: face }, BtwDock),
     () => shadow('conversation.input.left', { id: 'bot-plus', order: -100, inject: face }, ComposerPlus),
     () => shadow('conversation.input.left', { id: 'bot-permission-chip', order: -99, inject: face }, ComposerPermission),
