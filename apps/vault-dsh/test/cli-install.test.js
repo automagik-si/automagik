@@ -75,6 +75,54 @@ test('a verified managed executable is published once and reused', async t => {
   assert.equal(hash(readFileSync(first.launch.file)), hash(executable))
 })
 
+// The host's Bitwarden setup (RFC 0034 Q10 amendment) reaches the installer only through the Vault service.
+async function vaultService(t, ensure) {
+  const { apply } = await import('../index.js')
+  let service
+  apply({ get: () => undefined, provide(_name, value) { service = value }, effect() {} }, {}, { ensure })
+  t.after(() => service.prepareQuit())
+  return service
+}
+
+test('the Vault service fetches only bws, against the shipped 2.1.0 pin, and refuses a download whose sha256 differs', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'managed-vault-cli-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const pins = JSON.parse(readFileSync(new URL('../src/clis/pins.json', import.meta.url), 'utf8'))
+  assert.equal(pins.bws.version, '2.1.0')
+  assert.equal(pins.bws.assets['linux-x64'].sha256, 'ba8233c3a4aee5d43e3c73bbd04d99e9bc5aba13bbbfd06d89b073abe732b860')
+  const fetched = []
+  const service = await vaultService(t, (id, options) => ensureCli(id, {
+    ...options, home, platform: 'linux', arch: 'x64',
+    fetch: async url => { fetched.push(url); return new Response('a tampered bws archive') },
+    unpack: () => assert.fail('an archive must authenticate before unpacking'),
+    run: () => assert.fail('an unverified executable must never run'),
+  }))
+  assert.equal(Object.keys(service).includes('ensureCli'), false)
+  assert.deepEqual(await service.ensureCli({ id: 'bw' }), { ok: false, code: 'refused' })
+  assert.deepEqual(await service.ensureCli({ id: '../bws' }), { ok: false, code: 'refused' })
+  assert.deepEqual(await service.ensureCli({ id: 'bws' }), { ok: false, code: 'checksum' })
+  assert.deepEqual(fetched, [pins.bws.assets['linux-x64'].url])
+  assert.equal(existsSync(join(home, 'clis', 'bws', '2.1.0')), false)
+  assert.deepEqual(readdirSync(join(home, 'clis', 'bws')).filter(name => !name.startsWith('.install.lock')), [])
+})
+
+test('the Vault service bws fetch is idempotent: a verified copy is reused without a second download', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'managed-vault-cli-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const archive = Buffer.from('fixture archive for the Vault service')
+  let downloads = 0
+  const service = await vaultService(t, (id, options) => ensureCli(id, {
+    ...options, home, platform: 'linux', arch: 'x64',
+    pins: { bws: { version: '2.1.0', assets: { 'linux-x64': { url: 'https://fixtures.invalid/bws.zip', sha256: hash(archive), bin: 'bws' } } } },
+    fetch: async () => { downloads++; return new Response(archive) },
+    unpack: async () => Buffer.from('fixture executable'),
+    run: async () => ({ code: 0, stdout: 'bws 2.1.0\n', stderr: '' }),
+  }))
+  assert.deepEqual(await service.ensureCli({ id: 'bws' }), { ok: true })
+  assert.deepEqual(await service.ensureCli({ id: 'bws' }), { ok: true })
+  assert.equal(downloads, 1)
+})
+
 const bwArchiveCases = [
   {
     name: 'allows a bare package directory',

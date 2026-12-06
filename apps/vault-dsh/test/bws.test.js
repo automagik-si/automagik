@@ -94,6 +94,7 @@ test('invalid Secrets Manager Set preserves an unlocked Bitwarden session and st
 })
 
 test('Cloud and missing-keychain refusals preserve an active non-Bitwarden provider at the service seam', async t => {
+  // RFC 0034 Q10 amendment (2026-12-06): Cloud refuses only the legacy keychain mode; a managed token is served there.
   const { apply } = await import('../index.js')
   const bw = fakeVault(t)
   const restore = useBitwardenExecutables(bw)
@@ -104,7 +105,7 @@ test('Cloud and missing-keychain refusals preserve an active non-Bitwarden provi
   try {
     const other = fakeProvider()
     service.register('fixture-provider', other)
-    service.register(provider, createBitwardenSecrets({}, { managed: true, run: memoryCommands }))
+    const unregisterLegacy = service.register(provider, createBitwardenSecrets({}, { run: memoryCommands }))
     delete process.env[marker]
     assert.deepEqual(await service.unlock({ provider: 'fixture-provider', connection: 'fixture' }), ok)
     const selection = service.providerSelection
@@ -116,12 +117,18 @@ test('Cloud and missing-keychain refusals preserve an active non-Bitwarden provi
     assert.deepEqual(await service.setToken(set), { ok: false, code: 'cloud' })
     delete process.env[marker]
     assert.equal(service.providerSelection, selection)
+    await unregisterLegacy()
+    service.register(provider, createBitwardenSecrets({}, { managed: true, run: memoryCommands }))
+    assert.equal(service.providerSelection, selection)
     assert.equal(service.activeConnection()?.connection === connection.connection, true)
     assert.deepEqual(other.calls, ['unlock'])
     assert.equal((await service.status({ provider: 'fixture-provider' })).state, 'unlocked')
     assert.equal(await service.lock({ provider }), true)
     assert.equal((await service.status({ provider: 'fixture-provider' })).state, 'unlocked')
+    process.env[marker] = 'fixture'
+    assert.equal(service.checkAvailability({ provider }), undefined)
     assert.equal((await service.activate(set)).ok, true)
+    delete process.env[marker]
     assert.equal(await service.lock(), true)
     assert.equal((await service.status({ provider: 'fixture-provider' })).state, 'locked')
   } finally {
