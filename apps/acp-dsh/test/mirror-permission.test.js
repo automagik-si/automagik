@@ -16,8 +16,10 @@ import { Context } from '@deepseek-ai/cordis'
 import { apply as applyAutoReview } from '@deepseek-ai/dsh-experimental-auto-review'
 import { createAssistantMessage } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { Session } from '@deepseek-ai/dsh-session'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
+import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import * as native from '@deepseek-ai/dsh-tool-executor-native'
 import { AgentRun } from '../src/host/acp.js'
 import { AcpAdapter } from '../src/host/adapter.js'
@@ -46,12 +48,14 @@ const soon = promise => Promise.race([promise, until(() => false).then(() => 'st
  * `preset` is the level a new chat starts on, `decision` what the reviewer's model answers,
  * `override` the Session's approval override (`never` is a delegated child), `answer` what the
  * person answers a dialog (a function may hold it open), `autoReview: false` leaves the Auto
- * integration out.
+ * integration out. `service: true` puts DSH's own approval service in place of the fake: each
+ * decision is then the Session's `approval/asked` and `approval/decided` rows, and the person's
+ * answer comes through its `approval/request` answerers.
  */
-async function world(t, { preset = 'auto', decision = ALLOW, override = 'ask', answer = 'allowed-once', autoReview = true } = {}) {
+async function world(t, { preset = 'auto', decision = ALLOW, override = 'ask', answer = 'allowed-once', autoReview = true, service = false } = {}) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  ctx.provide('systemPrompt', { tools() {}, section() {} })
+  ctx.provide('systemPrompt', { tools() {}, section() {}, context() {}, getContextOrder: () => 0 })
   await ctx.plugin(ToolsService)
   await ctx.plugin(native)
   const asked = []
@@ -64,7 +68,14 @@ async function world(t, { preset = 'auto', decision = ALLOW, override = 'ask', a
     const level = levels.get(session) ?? preset
     return level === 'auto' && !autoLive ? 'custom' : level
   }
-  ctx.provide('approval', {
+  if (service) {
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(ApprovalService, {})
+    ctx.on('approval/request', (request) => {
+      asked.push(request)
+      return typeof answer === 'function' ? answer(request) : answer
+    })
+  } else ctx.provide('approval', {
     effectivePolicy: session => (override === 'never' || levelOf(session) === 'danger-full-access' ? 'never' : 'ask'),
     overrideOf: () => override,
     request: async (request) => {
@@ -739,11 +750,26 @@ for (const [preset, level, answer, outcome, dialogs] of [
 // `cancelled` when its signal aborts, as DSH's approval service does.
 const heldDialogs = () => {
   const open = new Map()
+  const list = []
   const answer = request => new Promise((resolve) => {
-    open.set(request.mirrorCall.id, resolve)
+    open.set(request.mirrorCall?.id ?? request.callId, resolve)
+    list.push(resolve)
     request.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
   })
-  return { open, answer }
+  return { open, list, answer }
+}
+
+// The Session's own approval record (`service: true`): what each request was decided as.
+const decided = c => c.rows('approval/decided').map(row => row.data.outcome)
+
+// A second delivery for a call already decided, through DSH's approval service itself: the same
+// call id asked and answered again. The mirror waits on its own request only, so it must not move.
+const deliverAgain = async (w, c, dialogs, request, outcome) => {
+  const before = dialogs.list.length
+  const again = w.ctx.get('approval').request({ agent: c.agent, toolName: request.toolName, callId: request.callId, reason: request.reason })
+  await until(() => dialogs.list.length === before + 1)
+  dialogs.list[before](outcome)
+  return again
 }
 
 const askExtra = (c, id, signal) => c.run.onPermission({
@@ -789,7 +815,7 @@ test('Auto: a question for another call goes to the reviewer and the person, nev
 
 test('Manual: two questions for other calls at once each get their own answer, once', { timeout: 10_000 }, async (t) => {
   const dialogs = heldDialogs()
-  const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false })
+  const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false, service: true })
   const { c, edit, running, asked } = await extraQuestion(w)
   const second = askExtra(c, 'edit-approval-2')
   await until(() => dialogs.open.has('edit-approval-1'))
@@ -800,15 +826,16 @@ test('Manual: two questions for other calls at once each get their own answer, o
   await until(() => dialogs.open.has('edit-approval-2'))
   dialogs.open.get('edit-approval-2')('rejected')
   assert.deepEqual(await soon(second), picked('no'))
-  // A duplicate answer to a dialog already answered changes nothing.
-  dialogs.open.get('edit-approval-1')('rejected')
-  dialogs.open.get('edit-approval-2')('allowed-once')
+  assert.deepEqual(w.asked.map(request => request.mirrorCall.id), ['edit-approval-1', 'edit-approval-2'])
+  // Each call decided again through the service, the other way: neither answer moves.
+  assert.equal(await deliverAgain(w, c, dialogs, w.asked[0], 'rejected'), 'rejected')
+  assert.equal(await deliverAgain(w, c, dialogs, w.asked[1], 'allowed-once'), 'allowed-once')
   assert.deepEqual(await asked, picked('yes'))
   assert.deepEqual(await second, picked('no'))
-  assert.deepEqual(w.asked.map(request => request.mirrorCall.id), ['edit-approval-1', 'edit-approval-2'])
+  assert.equal(c.run.tools.get('edit-approval-1').permission, undefined, 'nothing is waiting to be answered')
   c.run.changeTool(edit.tool, { status: 'completed' })
   assert.equal((await soon(running))[0].meta.status, 'completed')
-  assert.equal(w.asked.length, 2)
+  assert.equal(w.asked.length, 4, 'the two dialogs and the two deliveries, nothing more')
 })
 
 test('a question for another call the agent withdraws closes its dialog; a late answer releases nothing else', { timeout: 10_000 }, async (t) => {
@@ -864,19 +891,131 @@ test('a Stop while a question for another call is in its dialog answers it cance
   assert.equal(w.asked.length, 1)
 })
 
-test('a closed connection while a question for another call is in its dialog cancels it and closes the dialog', { timeout: 10_000 }, async (t) => {
-  const stop = new AbortController()
+// A closed connection: `dispose()` withdraws every stored question at once (acp.js dispose), and
+// the agent's process exit it causes ends the prompt (acp.js `gone`, then endPrompt). The harness
+// has no process, so that exit is the prompt's own error end; no Stop is pressed.
+const disconnect = (c) => {
+  c.run.dispose()
+  return () => c.run.endPrompt({ type: 'error', message: 'Test ACP exited (SIGTERM)' })
+}
+
+test('a closed connection while a question for another call is in its dialog cancels it, closes the dialog and ends the turn, with no Stop', { timeout: 10_000 }, async (t) => {
   const dialogs = heldDialogs()
-  const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false })
-  const { c, running } = await waitingEdit(w, 's1', stop.signal)
+  const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false, service: true })
+  const { c, running } = await waitingEdit(w)
   const asked = askExtra(c, 'edit-approval-1')
   await until(() => dialogs.open.has('edit-approval-1'))
-  c.run.dispose()
+  const exit = disconnect(c)
   assert.deepEqual(await soon(asked), CANCELLED)
+  assert.equal(w.asked[0].signal.aborted, true, 'the dialog closed at the disconnect itself')
+  await until(() => decided(c).length === 1)
+  assert.deepEqual(decided(c), ['cancelled'], 'the record holds no no from the person')
+  exit()
+  const results = await soon(running)
+  assert.notEqual(results, 'still waiting', 'the turn ends')
+  assert.equal(results[0].meta.status, 'failed', 'the edit never ran to an end')
+  assert.equal(c.live.mirrorBodies, 0)
+  assert.equal(w.asked.length, 1)
+})
+
+test('Manual through the approval service: a second delivery of an answer and the agent asking again release nothing else', { timeout: 10_000 }, async (t) => {
+  const dialogs = heldDialogs()
+  const w = await world(t, { preset: 'workspace-write', answer: dialogs.answer, autoReview: false, service: true })
+  const { c, edit, running, asked } = await extraQuestion(w)
+  await until(() => dialogs.list.length === 1)
+  dialogs.list[0]('allowed-once')
+  assert.deepEqual(await soon(asked), picked('yes'))
+  // The call decided again through the service, as a no: the agent's answer does not move.
+  assert.equal(await deliverAgain(w, c, dialogs, w.asked[0], 'rejected'), 'rejected')
+  assert.deepEqual(await asked, picked('yes'))
+  assert.deepEqual(decided(c), ['allowed-once', 'rejected'])
+  // The agent asks again under the same id: a new question with its own dialog, never the
+  // first answer reused.
+  const again = askExtra(c, 'edit-approval-1')
+  await until(() => dialogs.list.length === 3)
+  assert.equal(await soon(again), 'still waiting')
+  dialogs.list[2]('rejected')
+  assert.deepEqual(await soon(again), picked('no'))
+  assert.deepEqual(decided(c), ['allowed-once', 'rejected', 'rejected'])
+  assert.deepEqual(await asked, picked('yes'), 'the first answer stands')
+  c.run.changeTool(edit.tool, { status: 'completed' })
+  assert.equal((await soon(running))[0].meta.status, 'completed')
+})
+
+// Auto: the call the agent names only in its question gets its own card in the waiting card's
+// step (runNested); the reviewer denies it and the person is asked. Those tests hold that
+// escalation open.
+async function autoEscalation(t, dialogs) {
+  let reviewed = 0
+  const w = await world(t, { decision: () => (++reviewed === 1 ? ALLOW : DENY), answer: dialogs.answer, service: true })
+  const { c, edit, running } = await waitingEdit(w)
+  return { w, c, edit, running }
+}
+
+test('Auto: a question withdrawn during its escalation closes the dialog, is cancelled, and leaves the edit running', { timeout: 10_000 }, async (t) => {
+  const dialogs = heldDialogs()
+  const { w, c, edit, running } = await autoEscalation(t, dialogs)
+  const withdraw = new AbortController()
+  const first = askExtra(c, 'edit-approval-1', withdraw.signal)
+  await until(() => dialogs.list.length === 1)
+  assert.equal(w.reviews.length, 2, 'the new call was reviewed')
+  withdraw.abort()
+  // All before any Stop.
+  assert.deepEqual(await soon(first), CANCELLED)
   assert.equal(w.asked[0].signal.aborted, true, 'the dialog closed')
-  // DSH ends the turn of an agent that went away.
-  stop.abort()
-  assert.notEqual(await soon(running), 'still waiting', 'the turn ends')
+  await until(() => decided(c).length === 1)
+  assert.deepEqual(decided(c), ['cancelled'], 'no no from the person is recorded')
+  assert.notEqual(c.run.cancelled, true, 'the agent run was not cancelled')
+  assert.equal(c.live.mirrorBodies, 1, 'the edit card still waits for its call')
+  assert.equal(c.run.tools.get('edit-approval-1').refused, undefined, 'the call is not refused for good')
+  // The agent asks again under the same id: reviewed and asked again; the late yes to the
+  // withdrawn question answers nothing.
+  const second = askExtra(c, 'edit-approval-1')
+  await until(() => dialogs.list.length === 2)
+  dialogs.list[0]('allowed-once')
+  assert.equal(await soon(second), 'still waiting', 'the late answer did not release the new question')
+  dialogs.list[1]('rejected')
+  assert.deepEqual(await soon(second), picked('no'))
+  assert.deepEqual(decided(c), ['cancelled', 'rejected'])
+  c.run.changeTool(edit.tool, { status: 'completed' })
+  assert.equal((await soon(running))[0].meta.status, 'completed')
+})
+
+test('Auto: a newer question for the same call during its escalation replaces it; the late answer reaches neither', { timeout: 10_000 }, async (t) => {
+  const dialogs = heldDialogs()
+  const { w, c, edit, running } = await autoEscalation(t, dialogs)
+  const first = askExtra(c, 'edit-approval-1')
+  await until(() => dialogs.list.length === 1)
+  const second = askExtra(c, 'edit-approval-1')
+  assert.deepEqual(await soon(first), CANCELLED, 'the replaced question is withdrawn')
+  assert.equal(w.asked[0].signal.aborted, true, 'its dialog closed')
+  await until(() => dialogs.list.length === 2)
+  dialogs.list[0]('allowed-once')
+  assert.equal(await soon(second), 'still waiting', 'the late answer did not release the newer question')
+  dialogs.list[1]('allowed-once')
+  assert.deepEqual(await soon(second), picked('yes'))
+  assert.deepEqual(decided(c), ['cancelled', 'allowed-once'])
+  assert.notEqual(c.run.cancelled, true)
+  // Its card, run inside the edit's step, follows the approved call to its end.
+  c.run.changeTool(c.run.tools.get('edit-approval-1'), { status: 'completed' })
+  c.run.changeTool(edit.tool, { status: 'completed' })
+  assert.equal((await soon(running))[0].meta.status, 'completed')
+})
+
+test('Auto: a closed connection during the escalation closes the dialog at once and ends the turn, with no Stop', { timeout: 10_000 }, async (t) => {
+  const dialogs = heldDialogs()
+  const { w, c, running } = await autoEscalation(t, dialogs)
+  const asked = askExtra(c, 'edit-approval-1')
+  await until(() => dialogs.list.length === 1)
+  const exit = disconnect(c)
+  assert.deepEqual(await soon(asked), CANCELLED)
+  assert.equal(w.asked[0].signal.aborted, true, 'the dialog closed at the disconnect itself')
+  await until(() => decided(c).length === 1)
+  assert.deepEqual(decided(c), ['cancelled'], 'no no from the person is recorded')
+  exit()
+  const results = await soon(running)
+  assert.notEqual(results, 'still waiting', 'the turn ends')
+  assert.equal(c.live.mirrorBodies, 0)
   assert.equal(w.asked.length, 1)
 })
 
