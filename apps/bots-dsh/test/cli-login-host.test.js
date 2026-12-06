@@ -661,7 +661,9 @@ test('Grok Build chat sign-in carries the link and retires on a fresh account', 
   h.acp.accountSwitch = async (...args) => { h.calls.push(['switch', ...args]); return waiting }
   assert.deepEqual(await h.actions['cli-login-start'](body), waiting)
   assert.deepEqual(await h.actions['cli-login-status']({ ...body, attemptId: ATTEMPT }), ready)
-  assert.deepEqual(await h.actions['cli-login-switch']({ ...body, fresh: true }), waiting)
+  assert.deepEqual(await h.actions['cli-login-switch']({ ...body, fresh: true }), {
+    ...waiting, signedIn: false,
+  })
   assert.deepEqual(h.calls, [
     ['start', id, { label: 'a' }], ['switch', id, { label: 'a', fresh: true }],
   ])
