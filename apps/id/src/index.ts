@@ -9,7 +9,7 @@ import { inbound, readChallenge, whatsappEnabled } from './whatsapp';
 import { passkeySiteName } from './site';
 import { ADD_PASSKEY_HEADER, ADD_PASSKEY_ROUTES, PASSKEY_ACCOUNT_ROUTES, RECOVER_PASSKEY_ROUTES,
   RECOVERY_CONTEXT_PREFIX, freshPasskeySession, FRESH_SIGN_IN_MS, passkeyView } from './passkeys';
-import { cleanupOrphanUsers } from './cleanup';
+import { cleanupExpiredStrictAccess, cleanupOrphanUsers } from './cleanup';
 import { authorizeCredential, checkRecovery, checkTicket, passkeyAdmissionFailure, recoveryRefusal,
   recoveryState, refusal } from './gate';
 import { ADMISSION_HEADER, ADMISSION_MESSAGES, DEFAULT_USER_NAME } from './admission';
@@ -312,11 +312,18 @@ export default {
     }
   },
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
-    try {
-      const removed = await cleanupOrphanUsers(env.DB);
-      if (removed > 0) console.info('Automagik ID orphan cleanup', { removed });
-    } catch {
-      throw new Error('Automagik ID orphan cleanup failed');
+    const [orphans, strictAccess] = await Promise.allSettled([
+      cleanupOrphanUsers(env.DB),
+      cleanupExpiredStrictAccess(env.DB),
+    ]);
+    if (orphans.status === 'fulfilled' && orphans.value > 0) {
+      console.info('Automagik ID orphan cleanup', { removed: orphans.value });
+    }
+    if (strictAccess.status === 'fulfilled' && strictAccess.value > 0) {
+      console.info('Automagik ID strict access cleanup', { removed: strictAccess.value });
+    }
+    if (orphans.status === 'rejected' || strictAccess.status === 'rejected') {
+      throw new Error('Automagik ID scheduled cleanup failed');
     }
   },
 } satisfies ExportedHandler<Env>;
