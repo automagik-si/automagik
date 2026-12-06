@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process';
 
 // node_modules files may be hard links into the package manager's cache: replace, never rewrite.
 const PLUGIN = 'node_modules/@better-auth/oauth-provider/dist/authorize-PV1rSogq.mjs';
+// A filtered mutation can still exercise a parameterized suite with real D1 or Chromium.
+const MUTATION_TIMEOUT_MS = 5 * 60_000;
 async function replaceFile(file, text) {
   const temporary = `${file}.mutation-tmp`;
   await writeFile(temporary, text);
@@ -335,6 +337,64 @@ const mutations = [
     test: 'a staff recovery link saves a passkey on a new device',
     edits: [['pages/id.js', "if (recoveryLink) await call('/api/auth/sign-out', {});", '']],
   },
+  {
+    name: 'trust the avatar upload content type without checking image bytes',
+    test: 'avatar upload rejects spoofed, truncated, oversized and non-image payloads',
+    edits: [['src/avatar.ts', 'const avatar = validateAvatar(bytes);', 'const avatar = { contentType, bytes };']],
+  },
+  {
+    name: 'store avatar uploads with their original metadata',
+    test: 'avatar storage strips PNG, JPEG and WebP metadata',
+    edits: [['src/avatar.ts', '.bind(id, userId, contentType, avatar.bytes, updatedAt)',
+      '.bind(id, userId, contentType, bytes, updatedAt)']],
+  },
+  {
+    name: 'drop EXIF orientation when sanitizing avatars',
+    test: 'metadata and retains orientation 6',
+    edits: [['src/avatar.ts', 'return orientation >= 2 && orientation <= 8 ? orientation : null;',
+      'return null;']],
+  },
+  {
+    name: 'write a numeric user updatedAt when uploading an avatar',
+    test: 'avatar upload and removal keep the user updatedAt an ISO timestamp',
+    edits: [['src/avatar.ts', '.bind(picture, new Date(updatedAt).toISOString(), userId)',
+      '.bind(picture, updatedAt, userId)']],
+  },
+  {
+    name: 'write a numeric user updatedAt when removing an avatar',
+    test: 'avatar upload and removal keep the user updatedAt an ISO timestamp',
+    edits: [['src/avatar.ts', '.bind(new Date().toISOString(), userId)', '.bind(Date.now(), userId)']],
+  },
+  {
+    name: 'skip the avatar mutation same-origin check',
+    test: 'avatar mutation rejects missing sessions and cross-origin requests',
+    edits: [['src/avatar.ts', 'if (!sameOrigin(request.headers, origin))', 'if (false)']],
+  },
+  {
+    name: 'emit an external picture URL in ID tokens',
+    test: 'avatar claims honor profile and explicit UserInfo requests',
+    edits: [['src/auth.ts', 'const picture = avatarClaimUrl(user?.image, origin);', 'const picture = user?.image;']],
+  },
+  {
+    name: 'expose the provider’s unfiltered UserInfo picture',
+    test: 'avatar claims honor profile and explicit UserInfo requests',
+    edits: [['src/index.ts', "if (path === '/oauth2/userinfo' && !avatarClaimUrl(data.picture, origin)) delete data.picture;", '']],
+  },
+  {
+    name: 'drop cross-origin resource policy from served avatars',
+    test: 'avatar storage strips PNG, JPEG and WebP metadata',
+    edits: [['src/avatar.ts', "      'cross-origin-resource-policy': 'cross-origin',\n", '']],
+  },
+  {
+    name: 'serve avatars without nosniff',
+    test: 'avatar storage strips PNG, JPEG and WebP metadata',
+    edits: [['src/index.ts', "  'x-content-type-options': 'nosniff',\n", '']],
+  },
+  {
+    name: 'bypass the avatar mutation rate limit',
+    test: 'avatar uploads and deletes share an atomic per-account rate limit',
+    edits: [['src/avatar.ts', '  if (wait) {', '  if (false) {']],
+  },
 ];
 
 const selectedMutation = process.env.ID_MUTATION;
@@ -355,10 +415,10 @@ for (const [index, mutation] of mutations.entries()) {
       await replaceFile(file, current.replace(before, after));
     }
     const result = spawnSync('bun', ['run', 'test', '--', '-t', mutation.test], {
-      encoding: 'utf8', timeout: 60000,
+      encoding: 'utf8', timeout: MUTATION_TIMEOUT_MS,
       ...(mutation.pages ? { env: { ...process.env, ID_PAGES_ONLY: mutation.pages } } : {}),
     });
-    const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+    const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}\n${result.error?.message ?? ''}`;
     await writeFile(`.wrangler/mutation-${index + 1}.log`, output);
     if (result.status !== 1 || !output.includes('AssertionError')) {
       throw new Error(`${mutation.name}: survived or infrastructure failed; see mutation-${index + 1}.log`);

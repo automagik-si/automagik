@@ -14,6 +14,7 @@ import { authorizeCredential, checkRecovery, checkTicket, passkeyAdmissionFailur
   recoveryState, refusal } from './gate';
 import { ADMISSION_HEADER, ADMISSION_MESSAGES, DEFAULT_USER_NAME } from './admission';
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from './strict-oauth-grants';
+import { avatarClaimUrl, mutateAvatar, serveAvatar } from './avatar';
 
 function publicData(value: unknown, hidden: readonly string[] = ['email', 'emailVerified']): unknown {
   if (Array.isArray(value)) return value.map(entry => publicData(entry, hidden));
@@ -54,7 +55,7 @@ function internalServerError(): Response {
   });
 }
 
-// The pages answer only at /sign-in and /consent, where the Worker adds their headers.
+// The pages answer at their extensionless routes, where the Worker adds their headers.
 // A direct .html path, however it is spelled, is not a page.
 function directPage(pathname: string): boolean {
   try {
@@ -94,7 +95,25 @@ const router = {
       });
     }
     const url = new URL(request.url);
-    if (url.pathname === '/sign-in' || url.pathname === '/consent') {
+    if (url.pathname === '/avatars' || url.pathname.startsWith('/avatars/')) {
+      return serveAvatar(request, env.DB, url.pathname);
+    }
+    if (url.pathname === '/api/id/avatar') {
+      return mutateAvatar(request, env, async () => {
+        const session = await createAuth(env, ctx).api.getSession({ headers: request.headers });
+        return session?.user.id;
+      });
+    }
+    const readPage = request.method === 'GET' || request.method === 'HEAD';
+    if (url.pathname === '/' && readPage) {
+      return new Response(null, { status: 302, headers: { location: '/account', 'cache-control': 'no-store' } });
+    }
+    if (url.pathname === '/sign-in' || url.pathname === '/consent' || url.pathname === '/account') {
+      if (url.pathname === '/account' && !readPage) {
+        return new Response('Method not allowed', { status: 405, headers: {
+          allow: 'GET, HEAD', 'cache-control': 'no-store',
+        } });
+      }
       if (env.PAGES) {
         const page = new URL(`${url.pathname.slice(1)}.html`, url.origin);
         const response = await env.PAGES.fetch(new Request(page, request));
@@ -104,7 +123,9 @@ const router = {
           return new Response(response.body, { status: response.status, headers });
         }
       }
-      return new Response('page not built yet', { status: 501 });
+      return new Response(request.method === 'HEAD' ? null : 'page not built yet', {
+        status: 501, headers: { 'cache-control': 'no-store' },
+      });
     }
     if (directPage(url.pathname)) return new Response('Not found', { status: 404 });
     const whatsappOn = whatsappEnabled(env);
@@ -293,10 +314,23 @@ const router = {
       const text = await response.text();
       if (!text) return new Response(null, response);
       // The list holds the person's other sessions: their tokens would let a script take them over.
+      const data = JSON.parse(text);
+      if (response.ok && data && (path === '/get-session' || path === '/oauth2/userinfo')) {
+        const origin = new URL(env.BETTER_AUTH_URL).origin;
+        if (path === '/get-session' && data.user) {
+          data.user.image = avatarClaimUrl(data.user.image, origin) ?? null;
+        }
+        // The provider adds standard UserInfo claims before merging custom claims.
+        // An undefined custom claim cannot remove a value it already added.
+        if (path === '/oauth2/userinfo' && !avatarClaimUrl(data.picture, origin)) delete data.picture;
+      }
       const body = addTarget === '/passkey/verify-registration' && response.ok ?
-        passkeyView(JSON.parse(text)) : publicData(JSON.parse(text),
+        passkeyView(data) : publicData(data,
           path === '/list-sessions' ? ['email', 'emailVerified', 'token'] : undefined);
-      return new Response(JSON.stringify(body), response);
+      const headers = new Headers(response.headers);
+      headers.delete('content-length');
+      headers.delete('etag');
+      return new Response(JSON.stringify(body), { status: response.status, statusText: response.statusText, headers });
     }
     return response;
   },

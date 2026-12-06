@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Account · Automagik ID</title>
+<link rel="icon" type="image/png" href="/assets/icon.png">
+<link rel="stylesheet" href="/id.css">
+<link rel="stylesheet" href="/account.css">
+<script src="/account.js" defer></script>
+</head>
+<body data-page="account">
+<div class="stage" aria-hidden="true"></div>
+<main class="shell">
+<div class="column">
+  <header class="brand"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/automagik-lockup-three-colours-cream-header.svg"><img src="/assets/automagik-lockup-three-colours-ink-header.svg" width="1632" height="264" alt="Automagik"></picture></header>
+
+  <div class="middle">
+    <section class="card account-card" id="card" aria-labelledby="title" aria-busy="true">
+      <h1 id="title" tabindex="-1">Your account</h1>
+      <div class="view" data-view="loading" aria-hidden="true">
+        <div class="account-profile">
+          <span class="sk avatar-circle"></span>
+          <span class="sk account-name-placeholder"></span>
+        </div>
+        <div class="stack account-actions"><span class="sk block"></span></div>
+      </div>
+      <div class="view" data-view="signed-out" hidden>
+        <p class="note">Sign in to manage your profile picture.</p>
+        <div class="stack account-actions"><a class="button primary" href="/sign-in">Sign in</a></div>
+      </div>
+      <div class="view" data-view="profile" hidden>
+        <div class="account-profile">
+          <div class="avatar-circle">
+            <span id="avatar-monogram" aria-hidden="true"></span>
+            <img id="avatar-image" width="96" height="96" alt="Profile picture" hidden>
+          </div>
+          <h2 id="account-name"></h2>
+        </div>
+        <p class="note photo-help" id="photo-help">Use a PNG, JPEG or WebP up to 256 KiB. Apps you sign in to can display your photo.</p>
+        <input type="file" id="avatar-file" accept="image/png,image/jpeg,image/webp" hidden>
+        <div class="stack account-actions">
+          <button class="button primary" type="button" id="choose-photo" aria-describedby="photo-help">Choose photo</button>
+          <button class="button secondary" type="button" id="remove-photo" hidden disabled>Remove photo</button>
+        </div>
+        <div class="account-session">
+          <button class="link" type="button" id="account-sign-out">Sign out</button>
+        </div>
+      </div>
+      <div class="view" data-view="retry" hidden>
+        <button class="button primary" type="button" id="retry-account">Try again</button>
+      </div>
+      <p class="account-status" id="account-status" role="status" aria-atomic="true"></p>
+      <noscript><p>Turn on JavaScript to manage your account.</p></noscript>
+    </section>
+  </div>
+
+  <p class="foot">Automagik ID</p>
+</div>
+</main>
+</body>
+</html>
