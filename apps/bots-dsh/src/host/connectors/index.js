@@ -759,6 +759,9 @@ export function install(rt) {
       }
       // One click on "use the GitHub account already signed in on this machine".
       if (entry.id === 'github' && body.local === true) {
+        // The same address checks as a pasted token, before gh's token is read at all.
+        const remote = entry.remote?.url
+        if (remote !== undefined && insecure(remote)) throw refusal('Connector addresses must start with https://')
         if (options?.api !== undefined && insecure(options.api)) throw refusal('GitHub addresses must start with https://')
         await rt.loadSecrets()
         const found = await readLocal().catch(() => undefined)
