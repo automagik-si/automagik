@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { fileText, scan } from '../../herdr/scripts/privacy-check.mjs'
+import { weUnfold } from './scripts/build-pages.mjs'
 import { isGPUCatalog, isModelCatalog, isRecipeCatalog, safeHref } from './alexandria/catalogs.js'
 import {
   DEFAULT_ECONOMICS, HOST_IDLE_WATTS_WHEN_GPU_ONLY, HOST_LOAD_WATTS_WHEN_GPU_ONLY,
@@ -12,6 +13,7 @@ import {
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const json = path => JSON.parse(read(path))
 const cards = json('./alexandria/data/model-cards.json')
+const feed = json('./alexandria/open.json')
 const economics = json('./alexandria/data/gpu-economics.json')
 const recipes = json('./alexandria/data/recipes.json')
 const privacyList = json('../../herdr/scripts/privacy-list.json')
@@ -52,7 +54,6 @@ test('the bundled roster has 25 distinct public listings with permissive open we
 })
 
 test('open.json publishes the public roster and honors the Charter commitments', () => {
-  const feed = json('./alexandria/open.json')
   assert.equal(feed.schema_version, '1.0')
   assert.equal(feed.initiative, 'Alexandria')
   assert.equal(feed.total_public_models, 25)
@@ -69,10 +70,51 @@ test('open.json publishes the public roster and honors the Charter commitments',
   assert.equal(ledger.retired_tonnes_verified, 0)
   assert.deepEqual(ledger.receipts, [])
   assert.equal(carbonCredits.status, ledger.status)
+  assert.equal(carbonCredits.enabled, false)
+  assert.equal(carbonCredits.proposal_mode, true)
   assert.equal(carbonCredits.first_public_retirement_receipt_url, null)
   assert.equal(carbonCredits.no_crypto_carbon_tokens, true)
   assert.equal(ledger.zero_crypto_tokens, true)
   assert.equal(feed.sovereignty_and_privacy.zero_crypto_tokens, true)
+})
+
+test('verified stages in both snapshots are backed by passing model-card receipts', () => {
+  const cardsById = new Map(cards.cards.map(card => [card.model_id, card]))
+  assert.ok(cards.cards.some(card => card.stage === 'live_verified'))
+  for (const card of cards.cards) {
+    if (card.stage === 'live_verified') {
+      assert.equal(card.live_receipt?.verdict, 'PASS', card.model_id)
+    }
+  }
+  for (const model of feed.models) {
+    // The summary feed omits per-role receipts. The model-card snapshot carries them.
+    const card = cardsById.get(model.model_id)
+    assert.equal(model.stage, card.stage, model.model_id)
+    assert.equal(model.billing_mode, card.economics.billing_mode, model.model_id)
+    if (model.stage === 'live_verified') {
+      assert.equal(card.live_receipt?.verdict, 'PASS', model.model_id)
+    }
+  }
+})
+
+test('the transparency feed labels token and audio price estimates', () => {
+  const modes = ['estimated_until_measured_receipt', 'per_audio_second_estimated']
+  for (const mode of modes) {
+    const estimates = feed.models.filter(model => model.billing_mode === mode)
+    assert.ok(estimates.length > 0, mode)
+    for (const model of estimates) {
+      assert.equal(model.pricing_basis, 'estimated_until_measured_receipt', model.model_id)
+    }
+  }
+})
+
+test('alex-guard uses the published Qwen3Guard generative weights in both snapshots', () => {
+  const repo = 'Qwen/Qwen3Guard-Gen-0.6B'
+  const guard = cards.cards.find(card => card.model_id === 'alex-guard')
+  assert.equal(guard.current_open_choice.repo, repo)
+  assert.equal(guard.current_open_choice.huggingface_url, `https://huggingface.co/${repo}`)
+  assert.equal(guard.links.huggingface_weights, `https://huggingface.co/${repo}`)
+  assert.equal(feed.models.find(model => model.model_id === 'alex-guard').base_model, repo)
 })
 
 test('catalog validation rejects private roles, nonpermissive weights, unsafe links, and malformed receipts', () => {
@@ -90,6 +132,21 @@ test('catalog validation rejects private roles, nonpermissive weights, unsafe li
     assert.equal(safeHref(unsafe), null)
   }
   assert.equal(safeHref('https://example.org/model'), 'https://example.org/model')
+})
+
+test('catalog validation requires a nonempty verdict on each supplied receipt', () => {
+  const copy = structuredClone(cards)
+  const card = copy.cards.find(card => card.stage === 'live_verified')
+  for (const verdict of [undefined, null, 1, '', '   ']) {
+    card.live_receipt.verdict = verdict
+    assert.equal(isModelCatalog(copy), false, String(verdict))
+  }
+  for (const verdict of ['PASS', 'REJECT']) {
+    card.live_receipt.verdict = verdict
+    assert.equal(isModelCatalog(copy), true, verdict)
+  }
+  card.live_receipt = null
+  assert.equal(isModelCatalog(copy), true)
 })
 
 test('measured GPU shape, decode points, defaults, and recipe references validate', () => {
@@ -243,11 +300,23 @@ test('Alexandria HTML, CSS, discovery, local assets, and privacy follow the stat
   assert.match(html, /<img src="\/assets\/brand\/open-intelligence\/open-intelligence-tag\.svg"/)
   assert.match(html, /rel="canonical" href="https:\/\/automagik\.si\/alexandria\/"/)
   assert.match(read('./sitemap.xml'), /<url><loc>https:\/\/automagik\.si\/alexandria\/<\/loc><\/url>/)
-  assert.match(read('./llms.txt'), /- \[Alexandria\]\(https:\/\/automagik\.si\/alexandria\/\): open intelligence model cards and measured GPU economics\./)
+  const llms = read('./llms.txt')
+  const listing = '- [Alexandria](https://automagik.si/alexandria/): Open Intelligence'
+  assert.ok(llms.includes(`${listing} model cards and measured GPU economics.`))
+  for (const source of [html, llms]) {
+    for (const [term] of source.matchAll(/open intelligence/gi)) {
+      assert.equal(term, 'Open Intelligence')
+    }
+  }
+  const footer = html.slice(html.indexOf('<footer'))
+  const footerText = footer.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ')
+  assert.ok(footerText.includes(weUnfold.partOf))
+  assert.ok(footerText.includes(weUnfold.openIntelligence))
+  assert.match(html, /\(Proposal for roles still in catalog_seed or specialist_target\)/)
   const openJsonUrl = 'https://automagik.si/alexandria/open.json'
   assert.ok(html.includes('<a href="./open.json">Open transparency feed (open.json)</a>'))
   assert.ok(read('./sitemap.xml').includes(`<url><loc>${openJsonUrl}</loc></url>`))
-  assert.ok(read('./llms.txt').includes(`- [Alexandria open.json](${openJsonUrl}):`))
+  assert.ok(llms.includes(`- [Alexandria open.json](${openJsonUrl}):`))
   assert.doesNotMatch(css, /@import|url\(\s*['"]?(?:https?:)?\/\//i)
   assert.match(css, /prefers-reduced-motion/)
   assert.match(css, /:focus-visible/)

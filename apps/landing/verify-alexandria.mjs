@@ -30,8 +30,24 @@ export async function verifyAlexandria(browser, origin, evidence) {
       await page.getByText('25 of 25 models').waitFor()
       await page.getByText('START BY RENTING', { exact: true }).waitFor()
       assert.equal(await page.locator('.model-card:visible').count(), 25)
-      assert.equal(await page.locator('[data-model="alex"] .receipts').count(), 1)
-      assert.match(await page.locator('[data-model="alex-stt"] .metrics').innerText(), /Audio rate[\s\S]+Wh\/hr/)
+      const card = id => page.locator(`[data-model="${id}"]`)
+      assert.equal(await page.locator('#model-count').textContent(),
+        '25 (23 open access, 2 verified accounts)')
+      assert.equal(await card('alex').locator('.badge.live').textContent(), 'Live verified')
+      assert.equal(await card('alex').locator('.receipt-strip.live > p').textContent(),
+        'Live verified receipt (PASS):')
+      assert.equal(await card('alex-eco').locator('.receipt-strip.warning > p').textContent(),
+        'Baseline receipt (REJECT — tuning):')
+      assert.equal(await card('alex-eco').locator('.badge.live').count(), 0)
+      assert.equal(await card('alex-swarm').getByText('Live deployed', { exact: true }).count(), 1)
+      const estimated = '.fair-economics .badge'
+      for (const id of ['alex-stt', 'alex-guard']) {
+        assert.equal(await card(id).locator(estimated).textContent(), 'Estimated')
+      }
+      const audioPrices = await card('alex-stt').locator('.metrics').innerText()
+      assert.match(audioPrices, /Audio rate[\s\S]+Wh\/hr/)
+      assert.equal(await card('alex-guard').getByText('Input only', { exact: true }).count(), 1)
+      assert.equal(await card('alex-free').getByText('$0.00', { exact: true }).count(), 2)
       assert.equal(await page.locator('h1').count(), 1)
       const checkOverflow = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0)
       await checkOverflow()
@@ -95,7 +111,7 @@ export async function verifyAlexandria(browser, origin, evidence) {
         await page.getByText('Copied self-host recipe', { exact: false }).waitFor()
         assert.ok((await page.evaluate(() => navigator.clipboard.readText())).includes(recipeId))
 
-        // Exercise both refresh outcomes with intercepted responses and no outbound traffic.
+        // Exercise validation, render rollback, and a successful refresh without outbound traffic.
         let refreshRequests = 0, invalid = true
         await context.route('https://raw.githubusercontent.com/automagik-si/alexandria/main/**', async route => {
           refreshRequests++
@@ -104,6 +120,11 @@ export async function verifyAlexandria(browser, origin, evidence) {
           if (file === 'model-cards.json') {
             data.price_version = 'browser-test-refresh'
             if (invalid) data.cards[0].links.catalog_json = 'javascript:alert(1)'
+            for (const id of ['alex-eco', 'alex-swarm']) {
+              data.cards.find(card => card.model_id === id).stage = 'live_verified'
+            }
+          } else if (file === 'gpu-economics.json') {
+            data.model = 'Browser test economics'
           }
           await route.fulfill({ json: data })
         })
@@ -111,12 +132,34 @@ export async function verifyAlexandria(browser, origin, evidence) {
         const refresh = page.getByRole('button', { name: 'Refresh from GitHub' })
         await refresh.click()
         await page.getByText('GitHub refresh unavailable.', { exact: false }).waitFor()
-        assert.notEqual(await page.locator('#price-version').textContent(), 'browser-test-refresh')
+        const priceVersion = page.locator('#price-version')
+        const previousVersion = await priceVersion.textContent()
+        assert.notEqual(previousVersion, 'browser-test-refresh')
         invalid = false
+
+        const methodology = page.locator('#methodology')
+        const previousMethodology = await methodology.textContent()
+        await page.locator('#gpu-rows').evaluate(element => {
+          element.replaceChildren = () => {
+            delete element.replaceChildren
+            throw new Error('Simulated catalog render failure')
+          }
+        })
+        await refresh.click()
+        await page.getByText('GitHub refresh unavailable.', { exact: false }).waitFor()
+        assert.equal(await priceVersion.textContent(), previousVersion)
+        assert.equal(await methodology.textContent(), previousMethodology)
+        assert.equal(refreshRequests, 6)
+
         await refresh.click()
         await page.getByText('GitHub catalogs', { exact: false }).waitFor()
-        assert.equal(await page.locator('#price-version').textContent(), 'browser-test-refresh')
-        assert.equal(refreshRequests, 6)
+        assert.equal(await priceVersion.textContent(), 'browser-test-refresh')
+        assert.match(await methodology.textContent(), /^Browser test economics/)
+        assert.equal(refreshRequests, 9)
+        assert.equal(await card('alex-eco').getByText('Live tuning', { exact: true }).count(), 1)
+        assert.equal(await card('alex-swarm').locator('.badge.live').count(), 0)
+        const pending = card('alex-swarm').getByText('Live receipt pending', { exact: true })
+        assert.equal(await pending.count(), 1)
         assert.equal(await page.locator('.model-card:visible').count(), 25)
         await page.getByText('Workload floor', { exact: true }).waitFor()
       }

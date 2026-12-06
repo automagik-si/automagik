@@ -27,6 +27,17 @@ would be published beside Arca's page: `landing.test.mjs` holds that there is no
 installer's address answers with a shell script, so no link points at it; Get Arca on the
 home page and in the menus opens `/arca/`.
 
+## Alexandria
+
+`/alexandria/` is the eighth page, a standalone static showcase for Alex model cards and
+measured GPU economics. It uses Alexandria's light botanical tokens from
+`automagik-si/alexandria/web/brand/tokens.json` with its own header and footer.
+`alexandria.js` loads the local snapshots in `alexandria/data/` for the cards and calculator.
+The page also serves a bundled `alexandria/open.json` transparency feed. The optional
+**Refresh from GitHub** button loads catalogs and recipe text from Alexandria's `main` branch
+for the current visit. `alexandria.test.mjs` checks the snapshots and calculator, and
+`verify-alexandria.mjs` checks the page in Chrome through `verify-browser.mjs`.
+
 ## Navigation
 
 It is a website, not one landing page. The header starts with the family's menu button, at

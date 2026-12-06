@@ -56,13 +56,20 @@ function modelCard(card) {
   const choice = card.current_open_choice
   const economics = card.economics
   const audio = economics.billing_mode === 'per_audio_second_estimated'
+  const estimated = audio || economics.billing_mode === 'estimated_until_measured_receipt'
+  const liveReceipt = card.live_receipt
+  const passed = liveReceipt?.verdict === 'PASS'
+  const verified = card.stage === 'live_verified' && passed
+  let stage = stageLabels.get(card.stage)
+  if (card.stage === 'live_verified' && !verified) {
+    stage = liveReceipt ? stageLabels.get('live_tuning') : 'Live receipt pending'
+  }
   const article = node('article', 'model-card')
   article.dataset.model = card.model_id
 
   const header = node('header')
   const badges = node('div', 'badges')
-  badges.append(badge(stageLabels.get(card.stage), card.stage === 'live_verified' ? 'live' : ''),
-    badge(licenseLabels.get(choice.license)))
+  badges.append(badge(stage, verified ? 'live' : ''), badge(licenseLabels.get(choice.license)))
   if (card.access !== 'public') badges.append(badge(accessLabels.get(card.access)))
   header.append(node('p', 'role', card.model_id), node('h3', '', card.display_name), badges)
 
@@ -70,25 +77,35 @@ function modelCard(card) {
   origin.append(link(choice.repo, choice.huggingface_url), node('p', '', choice.origin.label),
     labeledParagraph('Give It Back.', choice.origin.future_own_weights_commitment))
 
+  const { input_usd_per_1m: inputRate, output_usd_per_1m: outputRate } = economics
+  const free = inputRate === 0 && outputRate === 0
+  const digits = free ? 2 : 6
+  const outputPrice = outputRate === 0 && !free ? 'Input only' : usd(outputRate, digits)
   const prices = audio
-    ? [['Audio rate', `${usd(economics.output_usd_per_1m, 6)}/hr`], ['Energy', `${number(economics.wh_per_1m_out, 2)} Wh/hr`]]
-    : [['Input / 1M', usd(economics.input_usd_per_1m, 6)], ['Output / 1M', usd(economics.output_usd_per_1m, 6)],
+    ? [['Audio rate', outputRate > 0 ? `${outputPrice}/hr` : outputPrice],
+        ['Energy', `${number(economics.wh_per_1m_out, 2)} Wh/hr`]]
+    : [['Input / 1M', usd(inputRate, digits)], ['Output / 1M', outputPrice],
         ['Energy', `${number(economics.wh_per_1m_out, 2)} Wh/1M`]]
   const priceList = metricList('metrics', prices)
-  priceList.setAttribute('aria-label', 'Fair Economics')
+  priceList.setAttribute('aria-label', estimated ? 'Fair Economics (Estimated)' : 'Fair Economics')
   const fairEconomics = node('div', 'fair-economics')
-  fairEconomics.append(node('p', '', 'Fair Economics'), priceList)
+  const priceTitle = node('p', '', 'Fair Economics')
+  if (estimated) priceTitle.append(' ', badge('Estimated', 'proposal'))
+  fairEconomics.append(priceTitle, priceList)
   article.append(header, origin, fairEconomics)
 
-  if (card.live_receipt) {
-    const { prompts_passed, prompts_total, median_decode_tps, p95_ttft_ms } = card.live_receipt
+  if (liveReceipt) {
+    const { verdict, prompts_passed, prompts_total, median_decode_tps, p95_ttft_ms } = liveReceipt
+    const title = passed ? 'Live verified receipt (PASS)' : `Baseline receipt (${verdict} — tuning)`
+    const strip = node('div', `receipt-strip ${passed ? 'live' : 'warning'}`)
     const receipt = metricList('receipts', [
       ['Prompts passed', `${prompts_passed}/${prompts_total}`],
       ['Median decode', `${number(median_decode_tps, 2)} tok/s`],
       ['P95 TTFT', `${number(p95_ttft_ms, 2)} ms`],
     ])
-    receipt.setAttribute('aria-label', 'Live verified receipt')
-    article.append(receipt)
+    receipt.setAttribute('aria-label', title)
+    strip.append(node('p', '', `${title}:`), receipt)
+    article.append(strip)
   }
 
   const { promotion_rule, challengers } = card.evolution
@@ -143,7 +160,10 @@ function choiceButton(text, value) {
 }
 
 function renderModels(feed) {
-  byId('model-count').textContent = feed.total_public_models
+  const total = feed.cards.length
+  const restricted = feed.cards.filter(card => card.access === 'verified_accounts_only').length
+  byId('model-count').textContent =
+    `${total} (${total - restricted} open access, ${restricted} verified accounts)`
   byId('tax-rate').textContent = `${number(feed.effective_tax_rate * 100, 2)}%`
   byId('price-version').textContent = feed.price_version
 
@@ -354,6 +374,18 @@ gpuRows.addEventListener('click', async event => {
 
 const refresh = byId('refresh-feeds')
 const feedStatus = byId('feed-status')
+
+function renderAll() {
+  renderModels(catalogs.models)
+  const { model, updated_at: date } = catalogs.economics
+  byId('methodology').textContent =
+    `${model} · receipts dated ${date}. Monthly buy cost includes amortized hardware and `
+    + 'electricity. Cash payback compares the upfront cost with replaceable API spend minus '
+    + 'electricity.'
+  renderCalculator()
+  byId('calculator-content').hidden = false
+}
+
 async function updateCatalogs(fresh) {
   refresh.disabled = true
   if (fresh) feedStatus.textContent = 'Checking GitHub for updated catalogs…'
@@ -363,13 +395,19 @@ async function updateCatalogs(fresh) {
       electricity.value = next.economics.defaults.kwh_rate_usd
       missRate.value = next.economics.defaults.local_cache_miss_rate * 100
     }
-    catalogs = next
-    renderModels(catalogs.models)
-    byId('methodology').textContent =
-      `${catalogs.economics.model} · receipts dated ${catalogs.economics.updated_at}. Monthly buy cost includes amortized hardware and electricity. Cash payback compares the upfront cost with replaceable API spend minus electricity.`
-    byId('calculator-content').hidden = false
-    renderCalculator()
-    feedStatus.textContent = `${fresh ? 'GitHub catalogs' : 'Bundled catalogs'} · Model cards dated ${catalogs.models.updated_at}.`
+    const previous = catalogs
+    const previousTier = selectedTier
+    try {
+      catalogs = next
+      renderAll()
+    } catch (err) {
+      catalogs = previous
+      selectedTier = previousTier
+      if (previous) renderAll()
+      throw err
+    }
+    const source = fresh ? 'GitHub catalogs' : 'Bundled catalogs'
+    feedStatus.textContent = `${source} · Model cards dated ${catalogs.models.updated_at}.`
   } catch {
     feedStatus.textContent = catalogs
       ? 'GitHub refresh unavailable. The current catalogs are still in use.'

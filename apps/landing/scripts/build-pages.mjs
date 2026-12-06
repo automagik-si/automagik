@@ -468,6 +468,7 @@ ${usedRow()}
 export function rootFiles() {
   const arcaSitemap = '<url><loc>https://automagik.si/arca/</loc></url> <url><loc>https://automagik.si/arca/llms.txt</loc></url> <url><loc>https://automagik.si/arca/index.md</loc></url>'
   const openJsonUrl = 'https://automagik.si/alexandria/open.json'
+  const alexandriaDescription = 'Open Intelligence model cards and measured GPU economics.'
   const openJsonDescription = 'machine-readable Fair Economics, open-weight provenance,'
     + ' and Charter honesty transparency feed.'
   return new Map([
@@ -494,7 +495,7 @@ ${arcaSitemap}
 - [Cloud](https://automagik.si/cloud/): coming soon; register your interest.
 - [Automagik Arca, the page](https://automagik.si/arca/)
 - [Automagik Arca, for an assistant](https://automagik.si/arca/llms.txt)
-- [Alexandria](https://automagik.si/alexandria/): open intelligence model cards and measured GPU economics.
+- [Alexandria](https://automagik.si/alexandria/): ${alexandriaDescription}
 - [Alexandria open.json](${openJsonUrl}): ${openJsonDescription}
 - [Mykes](https://automagik.si/mykes/): coming soon.
 

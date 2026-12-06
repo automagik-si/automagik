@@ -1,5 +1,6 @@
 :root {
   color-scheme: light;
+  --bt-main: #f6eee2;
   --ivory: #F7F5EF;
   --sand: #EDE9DE;
   --stone: #DDD7C8;
@@ -67,7 +68,7 @@ section[id] { scroll-margin-top: 120px; }
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--ivory);
+  background: var(--bt-main);
   border-bottom: 1px solid var(--stone);
 }
 
@@ -146,13 +147,11 @@ button:disabled { cursor: default; opacity: .65; }
 .pledge p { font-size: .875rem; color: var(--bark); }
 .pledge-data {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 13px;
+  gap: 8px;
   border-block: 1px solid var(--leaf);
   padding-block: 13px;
   margin-block: 13px;
 }
-.pledge-data > :last-child { grid-column: 1 / -1; }
 .pledge-data dt, .metrics dt, .receipts dt, .verdict-metrics dt {
   font-size: .75rem;
   font-weight: 650;
@@ -209,8 +208,10 @@ textarea { display: block; font: .875rem/1.5 var(--mono); resize: vertical; }
 .fair-economics > p { margin-bottom: 5px; color: var(--slate-moss); font-size: .75rem; font-weight: 650; }
 
 .metrics, .receipts, .verdict-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.metrics, .receipts { padding: 8px; border-radius: 8px; background: var(--ivory); }
-.receipts { background: var(--sage); }
+.metrics, .receipt-strip { padding: 8px; border-radius: 8px; background: var(--ivory); }
+.receipt-strip { border: 1px solid currentColor; }
+.receipt-strip.live { background: var(--sage); }
+.receipt-strip > p { margin-bottom: 5px; font-size: .75rem; font-weight: 650; }
 .metrics dd, .receipts dd { font-size: .8rem; margin-top: 3px; }
 summary { color: var(--fern); font-weight: 650; cursor: pointer; }
 details p, details ul { margin-top: 8px; }

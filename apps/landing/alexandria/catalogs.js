@@ -8,6 +8,8 @@ export const licenseLabels = new Map([
 
 export const stageLabels = new Map([
   ['live_verified', 'Live verified'],
+  ['live_tuning', 'Live tuning'],
+  ['live_deployed', 'Live deployed'],
   ['catalog_seed', 'Catalog seed'],
   ['specialist_target', 'Specialist target'],
 ])
@@ -65,7 +67,8 @@ export function isModelCatalog(feed) {
       && evolution.challengers.every(item => record(item) && text(item.name)
         && (item.note == null || typeof item.note === 'string') && (item.license == null || licenseLabels.has(item.license))
         && (item.huggingface_url == null || huggingFaceLink(item.huggingface_url)))
-      && (receipt == null || (record(receipt) && ['prompts_passed', 'prompts_total', 'median_decode_tps', 'p95_ttft_ms']
+      && (receipt == null || (record(receipt) && text(receipt.verdict)
+        && ['prompts_passed', 'prompts_total', 'median_decode_tps', 'p95_ttft_ms']
         .every(key => nonnegative(receipt[key])) && receipt.prompts_passed <= receipt.prompts_total))
       && record(links) && huggingFaceLink(links.huggingface_weights)
       && Boolean(safeHref(links.self_host_recipes)) && Boolean(safeHref(links.catalog_json))
