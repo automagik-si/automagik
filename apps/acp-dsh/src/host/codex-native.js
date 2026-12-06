@@ -19,11 +19,15 @@
 // and the process's config names none, so DSH's `default` stays Codex's own start model.
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
-import { resolve } from 'node:path'
-import { checkFeatures, checkOffered, codexCli, configArgs, MCP_LIST_TIMEOUT_MS, mcpServerNames, readFeatures, readOffered } from './image.js'
-import { BRIDGE_NAME } from './names.js'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk/unstable'
+import { AgentRun } from './acp.js'
+import { checkFeatures, checkOffered, codexCli, configArgs, MCP_LIST_TIMEOUT_MS, mcpServerNames, readFeatures, readOffered, toToml } from './image.js'
+import { lineSplitter } from './lines.js'
+import { BRIDGE_NAME, mcpName } from './names.js'
 
 /** Listed, not removed and off, each proven by its effect on every spawn. */
 export const NATIVE_OFF_REQUIRED = Object.freeze(['shell_tool', 'view_image'])
@@ -375,7 +379,1127 @@ export function nativeOffSetup(launch, options = {}) {
 export async function nativeOffLaunch(launch, { cwd, ...options }) {
   const { overrides, models, unverified, catalog } = await nativeOffSetup(launch, { cwd, ...options })
   return {
-    command: launch.command, args: launch.args, env: { ...launch.env, CODEX_CONFIG: JSON.stringify(overrides) },
+    command: launch.command, args: launch.args,
+    ...(launch.driver === undefined ? {} : { driver: launch.driver }),
+    env: { ...launch.env, CODEX_CONFIG: JSON.stringify(overrides) },
     nativeOff: true, checkedCwd: cwd, models, unverified, offCatalog: catalog,
+  }
+}
+
+// --- Native Codex app-server driver (`codex app-server --listen stdio://`) ----------------------
+
+const PROFILE_PREFIX = 'permission-profile:'
+const CODEX_BASE_MODES = Object.freeze([
+  { id: 'read-only', name: 'Read only' },
+  { id: 'workspace-write', name: 'Workspace write' },
+  { id: 'agent', name: 'Auto' },
+  { id: 'agent-full-access', name: 'Full access' },
+])
+
+export function toCodexUserInputs(blocks = []) {
+  const out = []
+  for (const block of Array.isArray(blocks) ? blocks : []) {
+    if (!block || typeof block !== 'object') continue
+    if (block.type === 'text') {
+      out.push({ type: 'text', text: String(block.text ?? ''), text_elements: [] })
+    } else if (block.type === 'image' && typeof block.data === 'string' && block.data !== '') {
+      const mime = block.mimeType || block.mediaType || 'image/png'
+      out.push({ type: 'image', url: `data:${mime};base64,${block.data}` })
+    } else if (block.type === 'resource' && block.resource?.text !== undefined) {
+      out.push({ type: 'text', text: String(block.resource.text), text_elements: [] })
+    }
+  }
+  return out.length > 0 ? out : [{ type: 'text', text: '', text_elements: [] }]
+}
+
+export function codexMcpConfigArgs(mcpServers = [], baseEnv = {}) {
+  const extraArgs = []
+  const envAdditions = {}
+  const bridgeNames = new Set()
+  const excludedSet = new Set()
+  const serverEntries = []
+  for (const server of Array.isArray(mcpServers) ? mcpServers : []) {
+    if (!server || typeof server.name !== 'string' || server.name === '') continue
+    const name = server.name
+    if (name === BRIDGE_NAME || /^dsh[a-z2-7]{10}$/.test(name)) bridgeNames.add(name)
+    if (typeof server.command === 'string' && server.command !== '') {
+      const serverArgs = Array.isArray(server.args) ? [...server.args] : []
+      if (serverArgs.some(arg => typeof arg === 'string' && arg.endsWith('bridge.js')) && !serverArgs.includes('--no-notification-stream')) {
+        serverArgs.push('--no-notification-stream')
+      }
+      const ownEnv = {}
+      for (const entry of Array.isArray(server.env) ? server.env : []) {
+        if (typeof entry?.name !== 'string' || typeof entry?.value !== 'string') continue
+        ownEnv[entry.name] = entry.value
+        if (entry.name !== 'NO_PROXY' && entry.name !== 'no_proxy') excludedSet.add(entry.name)
+      }
+      serverEntries.push({ name, command: server.command, args: serverArgs, ownEnv })
+    } else if (typeof server.httpUrl === 'string' && server.httpUrl !== '') {
+      extraArgs.push('-c', `mcp_servers.${name}.url=${toToml(server.httpUrl)}`)
+      const headers = {}
+      for (const entry of Array.isArray(server.headers) ? server.headers : []) {
+        if (typeof entry?.name === 'string' && typeof entry?.value === 'string') headers[entry.name] = entry.value
+      }
+      if (Object.keys(headers).length > 0) extraArgs.push('-c', `mcp_servers.${name}.http_headers=${toToml(headers)}`)
+      extraArgs.push('-c', `mcp_servers.${name}.startup_timeout_sec=30`)
+      extraArgs.push('-c', `mcp_servers.${name}.tool_timeout_sec=300`)
+    }
+  }
+  const collisions = []
+  for (const entry of serverEntries) {
+    const envVarNames = []
+    let hasCollision = false
+    for (const [k, v] of Object.entries(entry.ownEnv)) {
+      if (Object.hasOwn(envAdditions, k) && envAdditions[k] !== v) {
+        hasCollision = true
+        break
+      }
+    }
+    if (hasCollision) {
+      collisions.push(entry)
+      continue
+    }
+    for (const [k, v] of Object.entries(entry.ownEnv)) {
+      envAdditions[k] = v
+      envVarNames.push(k)
+    }
+    if (envAdditions.NO_PROXY === undefined && baseEnv.NO_PROXY === undefined) envAdditions.NO_PROXY = '127.0.0.1,localhost'
+    if (envAdditions.no_proxy === undefined && baseEnv.no_proxy === undefined) envAdditions.no_proxy = '127.0.0.1,localhost'
+    for (const k of ['NO_PROXY', 'no_proxy']) {
+      if (!envVarNames.includes(k)) envVarNames.push(k)
+    }
+    extraArgs.push('-c', `mcp_servers.${entry.name}.command=${toToml(entry.command)}`)
+    extraArgs.push('-c', `mcp_servers.${entry.name}.args=${toToml(entry.args)}`)
+    if (envVarNames.length > 0) extraArgs.push('-c', `mcp_servers.${entry.name}.env_vars=${toToml(envVarNames)}`)
+    extraArgs.push('-c', `mcp_servers.${entry.name}.startup_timeout_sec=30`)
+    extraArgs.push('-c', `mcp_servers.${entry.name}.tool_timeout_sec=300`)
+  }
+  const excludedEnvVars = [...excludedSet]
+  if (excludedEnvVars.length > 0) {
+    extraArgs.push('-c', 'shell_environment_policy.ignore_default_excludes=false')
+    extraArgs.push('-c', `shell_environment_policy.exclude=${toToml(excludedEnvVars)}`)
+  }
+  return { args: extraArgs, env: envAdditions, bridgeNames, excludedEnvVars, collisions }
+}
+
+function codexConfigFromEnv(env = {}, extraExcluded = []) {
+  const raw = env?.CODEX_CONFIG
+  let parsed = {}
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    try {
+      const obj = JSON.parse(raw)
+      if (obj !== null && typeof obj === 'object') parsed = obj
+    } catch {}
+  }
+  if (extraExcluded.length > 0) {
+    const existingPolicy = parsed.shell_environment_policy && typeof parsed.shell_environment_policy === 'object'
+      ? parsed.shell_environment_policy : {}
+    const prevExclude = Array.isArray(existingPolicy.exclude) ? existingPolicy.exclude : []
+    const mergedExclude = [...new Set([...prevExclude, ...extraExcluded])]
+    parsed = {
+      ...parsed,
+      shell_environment_policy: {
+        ignore_default_excludes: false,
+        ...existingPolicy,
+        exclude: mergedExclude,
+      },
+    }
+  }
+  return Object.keys(parsed).length > 0 ? configArgs(parsed) : []
+}
+
+function buildCodexModelOptions(models = [], currentModelId, currentEffort, fastOn = false) {
+  if (!Array.isArray(models) || models.length === 0) return []
+  const modelChoices = models.map(m => ({
+    value: String(m.id ?? m.model ?? ''),
+    name: String(m.displayName ?? m.id ?? m.model ?? ''),
+    ...(typeof m.description === 'string' && m.description !== '' ? { description: m.description } : {}),
+  })).filter(c => c.value !== '')
+  const fallbackDefault = models.find(m => m.isDefault === true)
+  const currentValue = currentModelId && modelChoices.some(c => c.value === currentModelId)
+    ? currentModelId
+    : (fallbackDefault?.id ?? fallbackDefault?.model ?? modelChoices[0]?.value)
+  const active = models.find(m => (m.id ?? m.model) === currentValue) ?? models[0]
+  const options = [{
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    currentValue,
+    options: modelChoices,
+  }]
+  const efforts = Array.isArray(active?.supportedReasoningEfforts) ? active.supportedReasoningEfforts : []
+  if (efforts.length > 0) {
+    const effortChoices = efforts.map(e => ({
+      value: String(e.reasoningEffort ?? ''),
+      name: String(e.reasoningEffort ?? ''),
+      ...(typeof e.description === 'string' && e.description !== '' ? { description: e.description } : {}),
+    })).filter(e => e.value !== '')
+    const chosenEffort = currentEffort && effortChoices.some(e => e.value === currentEffort)
+      ? currentEffort
+      : (active.defaultReasoningEffort && effortChoices.some(e => e.value === active.defaultReasoningEffort)
+        ? active.defaultReasoningEffort : effortChoices[0]?.value)
+    if (effortChoices.length > 0) {
+      options.push({
+        id: 'thought_level',
+        name: 'Reasoning effort',
+        category: 'thought_level',
+        type: 'select',
+        currentValue: chosenEffort,
+        options: effortChoices,
+      })
+    }
+  }
+  const hasFast = (Array.isArray(active?.additionalSpeedTiers) && active.additionalSpeedTiers.includes('fast'))
+    || (Array.isArray(active?.serviceTiers) && active.serviceTiers.some(t => t?.id === 'priority' || t?.id === 'fast'))
+  if (hasFast) {
+    options.push({
+      id: 'fast-mode',
+      name: 'Fast mode',
+      category: 'speed',
+      type: 'select',
+      currentValue: fastOn ? 'on' : 'off',
+      options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }],
+    })
+  }
+  return options
+}
+
+function codexAvailableModes(spec = {}) {
+  const out = CODEX_BASE_MODES.map(m => ({ ...m }))
+  const seen = new Set(out.map(m => m.id))
+  const addMode = id => {
+    if (typeof id !== 'string' || id === '' || seen.has(id)) return
+    seen.add(id)
+    out.push({ id, name: id })
+  }
+  for (const id of Object.values(spec.profileModes ?? {})) addMode(id)
+  addMode(spec.initialMode)
+  const hex = /^permission-profile:automagik-read-([0-9a-f]{32})$/.exec(spec.profileModes?.['read-only'])?.[1]
+  if (hex) {
+    addMode(`permission-profile:automagik-gate-${hex}`)
+    addMode(`permission-profile:automagik-image-${hex}`)
+  }
+  return out
+}
+
+function codexModePolicy(modeId, cwd, extraDirs = []) {
+  const roots = [cwd, ...(Array.isArray(extraDirs) ? extraDirs : [])].filter(r => typeof r === 'string' && r !== '')
+  if (typeof modeId === 'string' && modeId.startsWith(PROFILE_PREFIX)) {
+    const profileId = modeId.slice(PROFILE_PREFIX.length)
+    const isRead = /^automagik-(?:read|gate|image)-/.test(profileId)
+    return {
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: isRead ? 'read-only' : 'workspace-write',
+      sandboxPolicy: isRead
+        ? { type: 'readOnly', networkAccess: false }
+        : { type: 'workspaceWrite', writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
+      permissionProfileId: profileId,
+    }
+  }
+  switch (modeId) {
+    case 'agent-full-access':
+      return {
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: 'danger-full-access',
+        sandboxPolicy: { type: 'dangerFullAccess' },
+        permissionProfileId: undefined,
+      }
+    case 'agent':
+      return {
+        approvalPolicy: 'on-request',
+        approvalsReviewer: 'guardian_subagent',
+        sandbox: 'workspace-write',
+        sandboxPolicy: { type: 'workspaceWrite', writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
+        permissionProfileId: undefined,
+      }
+    case 'workspace-write':
+      return {
+        approvalPolicy: 'on-request',
+        approvalsReviewer: 'user',
+        sandbox: 'workspace-write',
+        sandboxPolicy: { type: 'workspaceWrite', writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
+        permissionProfileId: undefined,
+      }
+    case 'read-only':
+    default:
+      return {
+        approvalPolicy: 'on-request',
+        approvalsReviewer: 'user',
+        sandbox: 'read-only',
+        sandboxPolicy: { type: 'readOnly', networkAccess: false },
+        permissionProfileId: undefined,
+      }
+  }
+}
+
+export function classifyCodexError(err) {
+  const code = err?.code
+  const message = String(err?.message ?? err ?? 'Codex error')
+  const info = err?.data?.codexErrorInfo ?? err?.codexErrorInfo
+  if (info === 'usageLimitExceeded' || (info && typeof info === 'object' && Object.hasOwn(info, 'usageLimitExceeded'))
+    || /usage limit|usage_limit/i.test(message)) {
+    return Object.assign(new Error(message), {
+      ...(Number.isInteger(code) ? { code } : {}),
+      data: { codexErrorInfo: info ?? 'usageLimitExceeded' },
+    })
+  }
+  if (code === -32000 || /\b(?:unauthorized|authentication required|not logged in|sign in|login required|auth_required|401)\b/i.test(message)) {
+    const authMessage = /^authentication required/i.test(message) ? message : `Authentication required: ${message}`
+    return Object.assign(new Error(authMessage), { code: -32000 })
+  }
+  return Object.assign(new Error(message), Number.isInteger(code) ? { code } : {})
+}
+
+function parseItemStatus(status) {
+  switch (status) {
+    case 'completed':
+    case 'applied':
+      return 'completed'
+    case 'failed':
+    case 'declined':
+    case 'error':
+      return 'failed'
+    case 'inProgress':
+    case 'in_progress':
+    case 'running':
+      return 'in_progress'
+    default:
+      return 'pending'
+  }
+}
+
+function approvalOptionsFor(kind = 'standard') {
+  return [
+    { optionId: 'accept', name: 'Allow once', kind: 'allow_once' },
+    ...(kind === 'command' || kind === 'file' ? [{ optionId: 'acceptForSession', name: 'Allow for session', kind: 'allow_always' }] : []),
+    { optionId: 'decline', name: 'Decline', kind: 'reject_once' },
+  ]
+}
+
+export function attachCodexDriver(run) {
+  let child
+  let splitter
+  let disposed = false
+  let initialized = false
+  let seq = 0
+  const pendingRpc = new Map()
+  let activeThreadId
+  let activeTurnId
+  let activePrompt
+  let modelsData = []
+  let currentModelId
+  let currentEffort
+  let currentFast = false
+  const baseMode = run.spec.nativeOff === true ? 'read-only' : 'workspace-write'
+  let currentMode = run.spec.initialMode ?? run.spec.profileModes?.[baseMode] ?? baseMode
+  let activeProfileApplied
+  let resumedThread = false
+  let sessionMcpServers = []
+  let developerInstructions
+  let bridgeServerNames = new Set()
+  let turnUsage
+  let activeCompactWaiter
+  let requiresSignIn = false
+
+  const sendJson = msg => {
+    if (!child || child.killed || !child.stdin?.writable) {
+      throw new Error(`${run.spec.name} is not running`)
+    }
+    child.stdin.write(`${JSON.stringify(msg)}\n`)
+  }
+
+  const rpc = (method, params) => {
+    const id = ++seq
+    return new Promise((resolve, reject) => {
+      pendingRpc.set(id, { resolve, reject, method })
+      try {
+        sendJson({ jsonrpc: '2.0', id, method, params })
+      } catch (err) {
+        pendingRpc.delete(id)
+        reject(err)
+      }
+    })
+  }
+
+  const notify = (method, params) => {
+    sendJson({ jsonrpc: '2.0', method, params })
+  }
+
+  const respond = (id, result, error) => {
+    try {
+      sendJson(error !== undefined ? { jsonrpc: '2.0', id, error } : { jsonrpc: '2.0', id, result })
+    } catch {}
+  }
+
+  let mcpTempDir
+  const cleanupMcpTemp = () => {
+    if (mcpTempDir !== undefined) {
+      try { rmSync(mcpTempDir, { recursive: true, force: true }) } catch {}
+      mcpTempDir = undefined
+    }
+  }
+
+  const teardownProcess = () => {
+    for (const entry of pendingRpc.values()) {
+      entry.reject(new Error(`${run.spec.name} stopped`))
+    }
+    pendingRpc.clear()
+    if (typeof run.clearChild === 'function') run.clearChild()
+    else if (child) {
+      try { child.stdin.end() } catch {}
+      try { child.kill('SIGTERM') } catch {}
+    }
+    child = undefined
+    splitter = undefined
+    initialized = false
+    cleanupMcpTemp()
+  }
+
+  const spawnProcess = async (mcpServers) => {
+    teardownProcess()
+    const baseEnv = run.spec.env ?? {}
+    const mcp = codexMcpConfigArgs(mcpServers, baseEnv)
+    bridgeServerNames = mcp.bridgeNames
+    const cfgArgs = codexConfigFromEnv(baseEnv, mcp.excludedEnvVars)
+    // Remove standalone shell_environment_policy overrides from mcp.args when merged via cfgArgs
+    const mcpArgsFiltered = mcp.excludedEnvVars.length > 0
+      ? (() => {
+        const out = []
+        for (let i = 0; i < mcp.args.length; i += 1) {
+          if (mcp.args[i] === '-c' && typeof mcp.args[i + 1] === 'string' && mcp.args[i + 1].startsWith('shell_environment_policy.')) {
+            i += 1
+            continue
+          }
+          out.push(mcp.args[i])
+        }
+        return out
+      })()
+      : mcp.args
+    const collisionArgs = []
+    if (mcp.collisions.length > 0) {
+      mcpTempDir = mkdtempSync(join(tmpdir(), 'acp-codex-mcp-'))
+      chmodSync(mcpTempDir, 0o700)
+      for (const entry of mcp.collisions) {
+        const safeName = entry.name.replace(/[^A-Za-z0-9_-]/g, '_')
+        const envFile = join(mcpTempDir, `${safeName}.env.json`)
+        writeFileSync(envFile, JSON.stringify({
+          command: entry.command,
+          args: entry.args,
+          env: { NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost', ...entry.ownEnv },
+        }), { mode: 0o600 })
+        const shim = join(mcpTempDir, `${safeName}.mjs`)
+        writeFileSync(shim, [
+          "import { readFileSync } from 'node:fs'",
+          "import { spawn } from 'node:child_process'",
+          `const cfg = JSON.parse(readFileSync(${JSON.stringify(envFile)}, 'utf8'))`,
+          'const c = spawn(cfg.command, cfg.args, { env: { ...process.env, ...cfg.env }, stdio: "inherit" })',
+          'c.on("exit", (code, sig) => { if (sig) process.kill(process.pid, sig); else process.exit(code ?? 1) })',
+        ].join('\n'), { mode: 0o600 })
+        collisionArgs.push(
+          '-c', `mcp_servers.${entry.name}.command=${toToml(process.execPath)}`,
+          '-c', `mcp_servers.${entry.name}.args=${toToml([shim])}`,
+          '-c', `mcp_servers.${entry.name}.env_vars=${toToml(['ELECTRON_RUN_AS_NODE', 'NO_PROXY', 'no_proxy'])}`,
+          '-c', `mcp_servers.${entry.name}.startup_timeout_sec=30`,
+          '-c', `mcp_servers.${entry.name}.tool_timeout_sec=300`,
+        )
+      }
+    }
+    const { CODEX_CONFIG: _cc, ...restEnv } = baseEnv
+    const childEnv = {
+      ...restEnv,
+      ...mcp.env,
+      ...(mcp.collisions.length > 0 ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+      NO_COLOR: '1',
+    }
+    const rawArgs = Array.isArray(run.spec.args) ? run.spec.args : []
+    const baseArgs = rawArgs.filter((a, i) => !(a === 'app-server' && rawArgs[i + 1] === '--listen')
+      && !(a === '--listen' && rawArgs[i - 1] === 'app-server')
+      && !(a === 'stdio://' && rawArgs[i - 1] === '--listen'))
+    const args = [...baseArgs, ...mcpArgsFiltered, ...collisionArgs, ...cfgArgs, 'app-server', '--listen', 'stdio://']
+
+    let spawned
+    try {
+      spawned = run.spawnChild(run.spec.command, args, { env: childEnv, cwd: run.spec.cwd })
+    } catch (err) {
+      cleanupMcpTemp()
+      throw err
+    }
+    const currentChild = spawned.child
+    child = currentChild
+    const cleanOnExit = () => { if (child === currentChild) cleanupMcpTemp() }
+    spawned.gone.then(cleanOnExit, cleanOnExit)
+    splitter = lineSplitter(handleLine)
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', chunk => splitter?.push(chunk))
+    child.stdout.on('end', () => splitter?.flush())
+
+    const initResp = await Promise.race([
+      rpc('initialize', {
+        clientInfo: { name: 'automagik-acp-dsh', version: '1.0' },
+        capabilities: { experimentalApi: true },
+      }),
+      spawned.gone.then(
+        () => { throw new Error(`${run.spec.name} exited during initialize`) },
+        err => { throw err },
+      ),
+    ])
+    notify('initialized', {})
+    initialized = true
+    return initResp
+  }
+
+  const mapItemToUpdate = (item, phase) => {
+    const id = String(item.id ?? '')
+    if (!id) return undefined
+    const status = parseItemStatus(item.status ?? (phase === 'completed' ? 'completed' : 'in_progress'))
+    switch (item.type) {
+      case 'commandExecution':
+        return {
+          sessionUpdate: phase === 'started' ? 'tool_call' : 'tool_call_update',
+          toolCallId: id,
+          title: String(item.command || 'Run command'),
+          kind: 'execute',
+          status,
+          rawInput: { command: item.command, ...(item.cwd ? { cwd: item.cwd } : {}) },
+          ...(item.aggregatedOutput != null ? {
+            rawOutput: item.aggregatedOutput,
+            _meta: { terminal_output: { data: item.aggregatedOutput } },
+          } : {}),
+        }
+      case 'fileChange': {
+        const changes = Array.isArray(item.changes) ? item.changes : []
+        return {
+          sessionUpdate: phase === 'started' ? 'tool_call' : 'tool_call_update',
+          toolCallId: id,
+          title: changes.map(c => c.path).filter(Boolean).join(', ') || 'File change',
+          kind: 'edit',
+          status,
+          locations: changes.filter(c => typeof c.path === 'string').map(c => ({ path: c.path })),
+          content: changes.filter(c => typeof c.path === 'string').map(c => ({
+            type: 'diff', path: c.path, oldText: null, newText: String(c.diff ?? ''),
+          })),
+          rawInput: { changes },
+        }
+      }
+      case 'mcpToolCall': {
+        const server = String(item.server ?? '')
+        const toolName = String(item.tool ?? '')
+        const isBridge = bridgeServerNames.has(server)
+        return {
+          sessionUpdate: phase === 'started' ? 'tool_call' : 'tool_call_update',
+          toolCallId: id,
+          ...(isBridge ? { name: mcpName(server, toolName) } : {}),
+          title: server && toolName ? `${server}/${toolName}` : (toolName || 'MCP tool'),
+          kind: 'other',
+          status,
+          rawInput: {
+            server,
+            serverName: server,
+            tool: toolName,
+            toolName,
+            ...(item.arguments && typeof item.arguments === 'object' && !Array.isArray(item.arguments)
+              ? item.arguments : item.arguments !== undefined ? { arguments: item.arguments } : {}),
+          },
+          ...(item.result !== undefined && item.result !== null ? { rawOutput: item.result } : {}),
+          _meta: {
+            is_mcp_tool_call: true,
+            ...(isBridge ? { claudeCode: { toolName: mcpName(server, toolName) } } : {}),
+          },
+        }
+      }
+      case 'imageGeneration': {
+        const base64 = typeof item.result === 'string' ? item.result
+          : typeof item.image === 'string' ? item.image
+            : typeof item.data === 'string' ? item.data : undefined
+        return {
+          sessionUpdate: phase === 'started' ? 'tool_call' : 'tool_call_update',
+          toolCallId: id,
+          title: 'Image Generation',
+          kind: 'other',
+          status,
+          ...(base64 ? {
+            content: [{ type: 'content', content: { type: 'image', data: base64, mimeType: 'image/png' } }],
+            rawOutput: { result: base64 },
+          } : {}),
+        }
+      }
+      case 'imageView':
+        return {
+          sessionUpdate: phase === 'started' ? 'tool_call' : 'tool_call_update',
+          toolCallId: id,
+          title: item.path ? `View ${item.path}` : 'View image',
+          kind: 'read',
+          status,
+          ...(item.path ? { locations: [{ path: item.path }], rawInput: { path: item.path } } : {}),
+        }
+      case 'webSearch':
+        return {
+          sessionUpdate: phase === 'started' ? 'tool_call' : 'tool_call_update',
+          toolCallId: id,
+          title: String(item.query || 'Web search'),
+          kind: 'fetch',
+          status,
+          rawInput: { query: item.query },
+        }
+      case 'collabAgentToolCall':
+        return {
+          sessionUpdate: phase === 'started' ? 'tool_call' : 'tool_call_update',
+          toolCallId: id,
+          name: 'Agent',
+          title: String(item.prompt || item.tool || 'Subagent'),
+          kind: 'other',
+          status,
+          rawInput: { tool: item.tool, prompt: item.prompt, model: item.model },
+          _meta: { claudeCode: { toolName: 'Agent' } },
+        }
+      case 'enteredReviewMode':
+      case 'exitedReviewMode':
+        return {
+          sessionUpdate: phase === 'started' ? 'tool_call' : 'tool_call_update',
+          toolCallId: id,
+          title: item.review || 'Review',
+          kind: 'other',
+          status,
+        }
+      default:
+        return undefined
+    }
+  }
+
+  const handleServerRequest = async (id, method, params) => {
+    try {
+      if (method === 'mcpServer/elicitation/request') {
+        const serverName = params?.serverName
+        if (bridgeServerNames.has(serverName)) {
+          respond(id, { action: 'accept' })
+          return
+        }
+        const answer = await run.onElicitation({
+          sessionId: activeThreadId,
+          message: params?.message ?? 'Input requested',
+          requestedSchema: params?.requestedSchema,
+        }, new AbortController().signal)
+        respond(id, answer)
+        return
+      }
+
+      if (method === 'item/tool/requestUserInput') {
+        const rawQuestions = Array.isArray(params?.questions) ? params.questions : []
+        const properties = {}
+        const required = []
+        rawQuestions.forEach((q, i) => {
+          const key = String(q?.id ?? `q_${i}`)
+          const opts = Array.isArray(q?.options) ? q.options : []
+          properties[key] = opts.length > 0
+            ? { type: 'string', title: String(q.header ?? q.question ?? key), description: q.question, enum: opts.map(o => String(o.label ?? o)) }
+            : { type: 'string', title: String(q.header ?? q.question ?? key), description: q.question }
+          required.push(key)
+        })
+        const answer = await run.onElicitation({
+          sessionId: activeThreadId,
+          message: rawQuestions[0]?.question ?? 'Input requested',
+          requestedSchema: { type: 'object', properties, required },
+        }, new AbortController().signal)
+        const answers = {}
+        if (answer?.action === 'accept' && answer.content) {
+          rawQuestions.forEach((q, i) => {
+            const key = String(q?.id ?? `q_${i}`)
+            const val = answer.content[key]
+            if (typeof val === 'string') answers[key] = { answers: [val] }
+          })
+        }
+        respond(id, { answers })
+        return
+      }
+
+      if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval' || method === 'item/permissions/requestApproval') {
+        const isCmd = method === 'item/commandExecution/requestApproval'
+        const isFile = method === 'item/fileChange/requestApproval'
+        const isPerm = method === 'item/permissions/requestApproval'
+        const callId = String(params?.itemId ?? `approval_${id}`)
+        const options = approvalOptionsFor(isCmd ? 'command' : isFile ? 'file' : 'standard')
+        const fsPerm = params?.permissions?.fileSystem
+        const permPaths = Array.isArray(fsPerm?.read) && fsPerm.read.length > 0
+          ? fsPerm.read
+          : Array.isArray(fsPerm?.entries)
+            ? fsPerm.entries.map(e => e?.path?.path).filter(p => typeof p === 'string')
+            : []
+        const permLocations = permPaths.filter(p => typeof p === 'string').map(path => ({ path }))
+        const permRawInput = {
+          ...(params?.permissions !== undefined ? { permissions: params.permissions } : {}),
+          ...(params?.cwd !== undefined ? { cwd: params.cwd } : {}),
+          ...(params?.environmentId !== undefined ? { environmentId: params.environmentId } : {}),
+        }
+        const answer = await run.onPermission({
+          sessionId: activeThreadId,
+          toolCall: {
+            toolCallId: callId,
+            title: isPerm ? (params?.reason ?? 'Permission request') : (params?.command ?? params?.reason ?? (isFile ? 'Apply file changes' : 'Permission request')),
+            kind: isCmd ? 'execute' : isFile ? 'edit' : 'other',
+            status: 'pending',
+            ...(isPerm ? {
+              ...(permLocations.length > 0 ? { locations: permLocations } : {}),
+              rawInput: permRawInput,
+              _meta: { claudeCode: { toolName: 'request_permissions' } },
+            } : {
+              rawInput: params?.command ? { command: params.command, ...(params.cwd ? { cwd: params.cwd } : {}) } : (params ?? {}),
+            }),
+          },
+          options,
+        }, new AbortController().signal)
+        const chosen = answer?.outcome?.outcome === 'selected' ? answer.outcome.optionId : 'cancel'
+        if (isPerm) {
+          respond(id, { permissions: chosen === 'accept' || chosen === 'acceptForSession' ? (params?.permissions ?? {}) : {} })
+        } else {
+          respond(id, { decision: chosen })
+        }
+        return
+      }
+
+      respond(id, undefined, { code: -32601, message: `Unsupported request: ${method}` })
+    } catch (err) {
+      respond(id, undefined, { code: -32603, message: err?.message ? String(err.message) : 'Request handler failed' })
+    }
+  }
+
+  const handleNotification = (method, params) => {
+    switch (method) {
+      case 'turn/started':
+        activeTurnId = params?.turn?.id ?? activeTurnId
+        break
+      case 'item/agentMessage/delta':
+        if (typeof params?.delta === 'string' && params.delta !== '') {
+          void run.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: params.delta } }, activeThreadId)
+        }
+        break
+      case 'item/reasoning/summaryTextDelta':
+      case 'item/reasoning/textDelta':
+        if (typeof params?.delta === 'string' && params.delta !== '') {
+          void run.onUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: params.delta } }, activeThreadId)
+        }
+        break
+      case 'item/commandExecution/outputDelta':
+        if (typeof params?.itemId === 'string' && typeof params?.delta === 'string') {
+          void run.onUpdate({
+            sessionUpdate: 'tool_call_update',
+            toolCallId: params.itemId,
+            _meta: { terminal_output: { data: params.delta } },
+          }, activeThreadId)
+        }
+        break
+      case 'item/started': {
+        const update = params?.item ? mapItemToUpdate(params.item, 'started') : undefined
+        if (update !== undefined) void run.onUpdate(update, activeThreadId)
+        break
+      }
+      case 'item/completed': {
+        if (params?.item?.type === 'contextCompaction' && activeCompactWaiter) {
+          const resolve = activeCompactWaiter
+          activeCompactWaiter = undefined
+          resolve(true)
+          break
+        }
+        if (params?.item?.type === 'plan' && typeof params.item.text === 'string') {
+          void run.onUpdate({ sessionUpdate: 'plan', entries: [{ content: params.item.text, status: 'in_progress' }] }, activeThreadId)
+          break
+        }
+        const update = params?.item ? mapItemToUpdate(params.item, 'completed') : undefined
+        if (update !== undefined) void run.onUpdate(update, activeThreadId)
+        break
+      }
+      case 'turn/plan/updated':
+        if (Array.isArray(params?.plan)) {
+          void run.onUpdate({
+            sessionUpdate: 'plan',
+            entries: params.plan.map(step => ({
+              content: String(step.step ?? step.content ?? ''),
+              status: step.status === 'completed' ? 'completed' : step.status === 'inProgress' ? 'in_progress' : 'pending',
+            })),
+          }, activeThreadId)
+        }
+        break
+      case 'thread/tokenUsage/updated': {
+        const last = params?.tokenUsage?.last
+        if (last && typeof last === 'object') {
+          turnUsage = {
+            inputTokens: last.inputTokens ?? 0,
+            outputTokens: last.outputTokens ?? 0,
+            ...(Number.isInteger(last.cachedInputTokens) ? { cachedReadTokens: last.cachedInputTokens } : {}),
+            ...(Number.isInteger(last.reasoningOutputTokens) ? { thoughtTokens: last.reasoningOutputTokens } : {}),
+            totalTokens: last.totalTokens ?? ((last.inputTokens ?? 0) + (last.outputTokens ?? 0)),
+          }
+        }
+        break
+      }
+      case 'thread/compacted':
+        if (activeCompactWaiter) {
+          const resolve = activeCompactWaiter
+          activeCompactWaiter = undefined
+          resolve(true)
+        }
+        break
+      case 'item/autoApprovalReview/started': {
+        const key = params?.reviewId ?? params?.targetItemId ?? params?.itemId ?? randomUUID()
+        const assessId = `guardian_assessment:${key}`
+        void run.onUpdate({
+          sessionUpdate: run.tools.has(assessId) ? 'tool_call_update' : 'tool_call',
+          toolCallId: assessId,
+          title: 'Guardian Review',
+          kind: 'think',
+          status: 'in_progress',
+          ...(params && typeof params === 'object' ? { rawInput: params } : {}),
+        }, activeThreadId)
+        break
+      }
+      case 'item/autoApprovalReview/completed':
+      case 'guardian/assessment':
+      case 'guardianAssessment': {
+        const key = params?.reviewId ?? params?.targetItemId ?? params?.itemId ?? randomUUID()
+        const assessId = `guardian_assessment:${key}`
+        const rawStatus = params?.review?.status ?? params?.review?.decision ?? params?.status ?? params?.decision
+        if (rawStatus === 'pending' || rawStatus === 'inProgress' || rawStatus === 'in_progress') {
+          void run.onUpdate({
+            sessionUpdate: run.tools.has(assessId) ? 'tool_call_update' : 'tool_call',
+            toolCallId: assessId,
+            title: 'Guardian Review',
+            kind: 'think',
+            status: rawStatus === 'pending' ? 'pending' : 'in_progress',
+            ...(params && typeof params === 'object' ? { rawInput: params } : {}),
+          }, activeThreadId)
+          break
+        }
+        const reviewStatus = rawStatus === 'approved' || params?.approved === true
+          ? 'approved'
+          : rawStatus === 'denied' || params?.approved === false
+            ? 'denied'
+            : typeof rawStatus === 'string' && rawStatus !== ''
+              ? rawStatus
+              : 'completed'
+        void run.onUpdate({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: assessId,
+          title: 'Guardian Review',
+          kind: 'think',
+          status: reviewStatus === 'denied' ? 'failed' : 'completed',
+          rawOutput: {
+            ...(params && typeof params === 'object' ? params : {}),
+            review: {
+              ...(params?.review && typeof params.review === 'object' ? params.review : {}),
+              status: reviewStatus,
+            },
+          },
+        }, activeThreadId)
+        break
+      }
+      case 'turn/completed': {
+        if (typeof params?.threadId === 'string' && activeThreadId !== undefined && params.threadId !== activeThreadId) {
+          break
+        }
+        activeTurnId = undefined
+        const settle = activePrompt
+        activePrompt = undefined
+        if (!settle) break
+        const turn = params?.turn ?? {}
+        if (turn.status === 'failed') {
+          settle.reject(classifyCodexError(turn.error ?? { message: 'Codex turn failed' }))
+        } else if (turn.status === 'interrupted') {
+          settle.resolve({ stopReason: 'cancelled', usage: turnUsage })
+        } else {
+          settle.resolve({ stopReason: run.cancelled ? 'cancelled' : 'end_turn', usage: turnUsage })
+        }
+        break
+      }
+      default:
+        break
+    }
+  }
+
+  const handleLine = line => {
+    let msg
+    try { msg = JSON.parse(line) } catch { return }
+    if (!msg || typeof msg !== 'object') return
+
+    if (msg.id !== undefined && msg.method === undefined) {
+      const waiter = pendingRpc.get(msg.id)
+      if (!waiter) return
+      pendingRpc.delete(msg.id)
+      if (msg.error !== undefined) waiter.reject(classifyCodexError(msg.error))
+      else waiter.resolve(msg.result ?? {})
+      return
+    }
+
+    if (msg.id !== undefined && typeof msg.method === 'string') {
+      void handleServerRequest(msg.id, msg.method, msg.params).catch(err => {
+        respond(msg.id, undefined, { code: -32603, message: err?.message ? String(err.message) : 'Request handler failed' })
+      })
+      return
+    }
+
+    if (typeof msg.method === 'string') {
+      handleNotification(msg.method, msg.params)
+    }
+  }
+
+  const applyOptions = () => {
+    const built = buildCodexModelOptions(modelsData, currentModelId, currentEffort, currentFast)
+    run.modes = {
+      currentModeId: currentMode,
+      availableModes: codexAvailableModes(run.spec),
+    }
+    run.takeOptions(built, undefined)
+  }
+
+  const startThread = async ({ mode, sourceId, fork = false, resumeId, cwd, developerText }) => {
+    const policy = codexModePolicy(mode, cwd ?? run.spec.cwd, run.spec.extraDirs)
+    const common = {
+      cwd: cwd ?? run.spec.cwd,
+      approvalPolicy: policy.approvalPolicy,
+      approvalsReviewer: policy.approvalsReviewer,
+      ...(policy.permissionProfileId ? { config: { default_permissions: policy.permissionProfileId } } : { sandbox: policy.sandbox }),
+      ...(currentModelId ? { model: currentModelId } : {}),
+      ...(currentFast ? { serviceTier: 'fast' } : {}),
+      ...(developerText ? { developerInstructions: developerText } : {}),
+    }
+    let resp
+    if (resumeId) {
+      resp = await rpc('thread/resume', { threadId: resumeId, ...common })
+    } else if (fork && sourceId) {
+      resp = await rpc('thread/fork', { threadId: sourceId, ...common })
+    } else {
+      resp = await rpc('thread/start', common)
+    }
+    activeThreadId = resp?.thread?.id ?? resp?.thread?.sessionId
+    activeProfileApplied = policy.permissionProfileId
+    if (!currentModelId && typeof resp?.model === 'string') currentModelId = resp.model
+    if (!currentEffort && typeof resp?.reasoningEffort === 'string') currentEffort = resp.reasoningEffort
+    return resp
+  }
+
+  const conn = {
+    async initialize() {
+      sessionMcpServers = run.spec.mcpServers ?? []
+      await spawnProcess(sessionMcpServers)
+      try {
+        const listed = await rpc('model/list', {})
+        modelsData = Array.isArray(listed?.data) ? listed.data : []
+      } catch {
+        modelsData = []
+      }
+      try {
+        const acct = await rpc('account/read', {})
+        requiresSignIn = Boolean(acct && acct.account == null && acct.requiresOpenaiAuth === true)
+      } catch {
+        requiresSignIn = false
+      }
+      return {
+        protocolVersion: PROTOCOL_VERSION,
+        agentInfo: { name: 'codex', version: 'app-server' },
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { image: true, embeddedContext: true },
+          mcpCapabilities: {},
+          sessionCapabilities: { resume: {}, fork: {}, systemPrompt: {} },
+        },
+        authMethods: [],
+      }
+    },
+
+    async resumeSession(params) {
+      if (requiresSignIn) {
+        const err = new Error('Authentication required: sign in to Codex first')
+        err.code = -32000
+        throw err
+      }
+      const wantPromptText = params?.systemPrompt?.content?.map(b => b?.text ?? '').join('')
+      developerInstructions = wantPromptText || developerInstructions
+      resumedThread = true
+      await startThread({ resumeId: params.sessionId, mode: currentMode, cwd: params.cwd, developerText: developerInstructions })
+      applyOptions()
+      return { modes: run.modes, configOptions: run.options }
+    },
+
+    async newSession(params) {
+      if (requiresSignIn) {
+        const err = new Error('Authentication required: sign in to Codex first')
+        err.code = -32000
+        throw err
+      }
+      const wantPromptText = params?.systemPrompt?.content?.map(b => b?.text ?? '').join('')
+      developerInstructions = wantPromptText || developerInstructions
+      const nextServers = params?.mcpServers ?? sessionMcpServers
+      const sameServers = JSON.stringify(codexMcpConfigArgs(nextServers, run.spec.env).args)
+        === JSON.stringify(codexMcpConfigArgs(sessionMcpServers, run.spec.env).args)
+      if (!sameServers || !initialized) {
+        sessionMcpServers = nextServers
+        await spawnProcess(sessionMcpServers)
+      }
+      resumedThread = false
+      await startThread({ mode: currentMode, cwd: params?.cwd ?? run.spec.cwd, developerText: developerInstructions })
+      applyOptions()
+      return { sessionId: activeThreadId, modes: run.modes, configOptions: run.options }
+    },
+
+    async forkSession(params) {
+      const source = params.sessionId
+      const nextServers = params?.mcpServers ?? sessionMcpServers
+      const wantPromptText = params?.systemPrompt?.content?.map(b => b?.text ?? '').join('')
+      if (wantPromptText) developerInstructions = wantPromptText
+      sessionMcpServers = nextServers
+      await spawnProcess(sessionMcpServers)
+      try {
+        const listed = await rpc('model/list', {})
+        if (Array.isArray(listed?.data) && listed.data.length > 0) modelsData = listed.data
+      } catch {}
+      resumedThread = false
+      await startThread({
+        mode: currentMode,
+        sourceId: source,
+        fork: run.prompts > 0,
+        cwd: params?.cwd ?? run.spec.cwd,
+        developerText: developerInstructions,
+      })
+      applyOptions()
+      return { sessionId: activeThreadId, modes: run.modes, configOptions: run.options }
+    },
+
+    async closeSession(params) {
+      if (params?.sessionId === undefined || params.sessionId === activeThreadId) {
+        activeTurnId = undefined
+      }
+    },
+
+    async setSessionMode({ modeId }) {
+      const nextPolicy = codexModePolicy(modeId, run.spec.cwd, run.spec.extraDirs)
+      const prevMode = currentMode
+      const prevProfile = activeProfileApplied
+      if (initialized && (nextPolicy.permissionProfileId !== undefined || prevProfile !== undefined) && nextPolicy.permissionProfileId !== prevProfile) {
+        let unsubscribed = false
+        try {
+          if (resumedThread || run.prompts > 0) {
+            if (activeThreadId) {
+              await rpc('thread/unsubscribe', { threadId: activeThreadId })
+              unsubscribed = true
+            }
+            await startThread({ resumeId: activeThreadId, mode: modeId, cwd: run.spec.cwd, developerText: developerInstructions })
+          } else {
+            await startThread({ mode: modeId, cwd: run.spec.cwd, developerText: developerInstructions })
+            if (activeThreadId) run.sessionId = activeThreadId
+          }
+        } catch (err) {
+          currentMode = prevMode
+          activeProfileApplied = unsubscribed ? undefined : prevProfile
+          throw err
+        }
+      }
+      currentMode = modeId
+      run.modes = { ...run.modes, currentModeId: modeId }
+      return activeThreadId ? { sessionId: activeThreadId } : {}
+    },
+
+    async setSessionConfigOption({ configId, value }) {
+      if (configId === 'model') {
+        currentModelId = value
+        const found = modelsData.find(m => (m.id ?? m.model) === value)
+        const supported = (found?.supportedReasoningEfforts ?? []).map(e => e.reasoningEffort)
+        if (currentEffort && !supported.includes(currentEffort)) currentEffort = found?.defaultReasoningEffort
+      } else if (configId === 'thought_level') {
+        currentEffort = value
+      } else if (configId === 'speed' || configId === 'fast-mode') {
+        currentFast = value === 'on'
+      }
+      applyOptions()
+      return { configOptions: run.options }
+    },
+
+    async prompt({ sessionId, prompt }) {
+      if (activePrompt !== undefined) throw new Error(`${run.spec.name} is already answering`)
+      const threadId = sessionId || activeThreadId
+      if (!threadId) throw new Error(`${run.spec.name} thread is not open`)
+      turnUsage = undefined
+      const policy = codexModePolicy(currentMode, run.spec.cwd, run.spec.extraDirs)
+      return new Promise((resolve, reject) => {
+        activePrompt = { resolve, reject }
+        void rpc('turn/start', {
+          threadId,
+          input: toCodexUserInputs(prompt),
+          cwd: run.spec.cwd,
+          approvalPolicy: policy.approvalPolicy,
+          approvalsReviewer: policy.approvalsReviewer,
+          ...(policy.permissionProfileId ? {} : { sandboxPolicy: policy.sandboxPolicy }),
+          ...(currentModelId ? { model: currentModelId } : {}),
+          ...(currentEffort ? { effort: currentEffort } : {}),
+          serviceTier: currentFast ? 'fast' : null,
+        }).then(res => {
+          if (res?.turn?.id) activeTurnId = res.turn.id
+        }, err => {
+          if (activePrompt?.resolve === resolve) {
+            activePrompt = undefined
+            reject(err)
+          }
+        })
+      })
+    },
+
+    async steer({ sessionId, prompt }) {
+      const threadId = sessionId || activeThreadId
+      if (activePrompt === undefined || !threadId || !activeTurnId) {
+        throw new Error('No active turn to steer')
+      }
+      await rpc('turn/steer', {
+        threadId,
+        expectedTurnId: activeTurnId,
+        input: toCodexUserInputs(prompt),
+      })
+      return true
+    },
+
+    async compact({ sessionId }) {
+      const threadId = sessionId || activeThreadId
+      if (!initialized || !threadId || activePrompt !== undefined) return false
+      const compacted = new Promise(resolve => { activeCompactWaiter = resolve })
+      try {
+        await rpc('thread/compact/start', { threadId })
+        await Promise.race([
+          compacted,
+          new Promise(resolve => run.timers.setTimeout(() => resolve(true), 5_000).unref?.()),
+        ])
+        return true
+      } catch {
+        return false
+      } finally {
+        activeCompactWaiter = undefined
+      }
+    },
+
+    async cancel() {
+      if (!activePrompt || !activeThreadId || !activeTurnId) return
+      await rpc('turn/interrupt', { threadId: activeThreadId, turnId: activeTurnId }).catch(() => {})
+    },
+
+    dispose() {
+      if (disposed) return
+      disposed = true
+      for (const entry of pendingRpc.values()) {
+        entry.reject(new Error(`${run.spec.name} disposed`))
+      }
+      pendingRpc.clear()
+      if (activePrompt) {
+        const settle = activePrompt
+        activePrompt = undefined
+        settle.reject(new Error(`${run.spec.name} disposed`))
+      }
+      cleanupMcpTemp()
+    },
+  }
+
+  return conn
+}
+
+export class CodexNativeRun extends AgentRun {
+  constructor(spec) {
+    super({ ...spec, driver: 'codex-native' })
   }
 }

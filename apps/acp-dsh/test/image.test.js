@@ -619,8 +619,8 @@ test('a stopped run is cancelled and says so', async (t) => {
   await assert.rejects(drawing, error => error.code === STOPPED)
 })
 
-// The service: images only when Codex is on, found, its connector installed and signed in.
-function service({ signedIn = true, bins = true, codex = true, imageSetup: check, launch } = {}) {
+// The service: images only when Codex is on, its CLI is found, and it is signed in.
+function service({ signedIn = true, cliFound = true, codex = true, imageSetup: check, launch } = {}) {
   const services = {}
   let adapter
   const disposers = []
@@ -635,17 +635,16 @@ function service({ signedIn = true, bins = true, codex = true, imageSetup: check
     emit() {},
   }
   const probes = []
-  const store = { binOf: pkg => (bins && pkg === '@agentclientprotocol/codex-acp' ? { path: FAKE, version: '1' } : undefined), busy: () => false, lastError: () => undefined, lastFailure: () => undefined, update: async () => {}, dispose() {} }
+  const store = { binOf: () => undefined, busy: () => false, lastError: () => undefined, lastFailure: () => undefined, update: async () => {}, dispose() {} }
   apply(ctx, { claude: false, codex }, {
     store,
     cliStore: undefined,
-    find: name => (name === 'codex' ? '/fake/bin/codex' : undefined),
+    find: name => (cliFound && name === 'codex' ? '/fake/bin/codex' : undefined),
     signedIn: async (spec) => { probes.push(spec.key); return signedIn ?? undefined },
-    ...(check ? { imageSetup: check } : {}),
-    ...(launch ? { imageSetup: (_launch, options) => {
+    ...(check ? { imageSetup: check } : launch ? { imageSetup: (_launch, options) => {
       adapter.agents.get('acp-codex').spawn = launch
       return imageSetup(launch(), options)
-    } } : {}),
+    } } : { imageSetup: async () => ({ ok: true }) }),
   })
   return { acp: services.acpAgents, probes, dispose: () => disposers.reverse().forEach(dispose => dispose?.()) }
 }
@@ -657,7 +656,7 @@ test('imageAccess: ready only for an installed, enabled, signed-in Codex; the si
   assert.deepEqual(ready.probes, ['codex'])
   assert.deepEqual(await service({ signedIn: false }).acp.imageAccess(), { ready: false, signedIn: false })
   assert.deepEqual(await service({ signedIn: null }).acp.imageAccess(), { ready: false })
-  assert.deepEqual(await service({ bins: false }).acp.imageAccess(), { ready: false })
+  assert.deepEqual(await service({ cliFound: false }).acp.imageAccess(), { ready: false })
   assert.deepEqual(await service({ codex: false }).acp.imageAccess(), { ready: false })
 })
 

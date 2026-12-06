@@ -117,39 +117,29 @@ export const CLAUDE_HARD_ASK = Object.freeze([
 export const AGENTS = Object.freeze({
   'acp-claude': Object.freeze({
     // Explicit ask rules apply even in bypassPermissions, so never write them to a CLI home.
-    // claude-agent-acp passes this session's settings to the SDK; lists merge with the person's
-    // settings, and Bash rules check subcommands too, including in auto mode.
+    // The native driver passes this session's settings via `--settings`; lists merge with the
+    // person's settings, and Bash rules check subcommands too, including in auto mode.
     hardAsk: () => ({ claudeCode: { options: { settings: { permissions: { ask: [...CLAUDE_HARD_ASK] } } } } }),
-    // RFC 0031 question 5: withhold Claude Code's own auto mode until it is captured from a signed-in CLI.
-    // A scratch MCP server passed in session/new ran a call in auto without a permission request.
-    // The same applies to any non-bridge MCP server (docs/research/acp-dsh-tools-spike.md).
     key: 'claude',
     name: 'Claude Code (ACP)',
     // The models and efforts come from the agent itself (catalog.js). Until it has answered once,
-    // these stand in: names its adapter accepts and the efforts every one of them takes.
+    // these stand in: names the CLI accepts and the efforts every one of them takes.
     defaultName: 'Claude Code',
     fallback: Object.freeze(['default', 'opus', 'sonnet', 'haiku'].map(id => Object.freeze({ id, name: id === 'default' ? 'Claude Code' : id.charAt(0).toUpperCase() + id.slice(1), reasoning: efforts('low', 'medium', 'high') }))),
     cli: 'claude',
     cliPackage: '@anthropic-ai/claude-code',
+    driver: 'claude-native',
+    legacyAdapter: '@agentclientprotocol/claude-agent-acp',
+    bin: 'dist/index.js',
     // Where the person gets the CLI when it is not on this computer.
     installUrl: 'https://code.claude.com/docs/en/setup',
     // `claude auth status --json` answers { loggedIn } (and who: never read past loggedIn).
     signIn: Object.freeze({ args: ['auth', 'status', '--json'], read: ({ stdout }) => { try { const { loggedIn } = JSON.parse(stdout); return typeof loggedIn === 'boolean' ? loggedIn : undefined } catch { return undefined } } }),
-    adapter: '@agentclientprotocol/claude-agent-acp',
-    bin: 'dist/index.js',
-    // The adapter's own Claude Agent SDK would run the CLI it bundles; this runs the person's.
     env: cli => ({ CLAUDE_CODE_EXECUTABLE: cli }),
-    // DSH's level, as the agent's own permission mode, most wanted first. Manual is Claude
-    // Code's `default` mode, whatever default mode the person's settings name. With `dshTools`
-    // off, Claude Code still loads the person's own settings (allow rules, hooks) and asks DSH
-    // only for what those leave as "ask". With it on, those rules still answer Claude Code's own
-    // permission request and can never skip the bridge's DSH approval. DSH's Auto is Claude
-    // Code's own auto mode, never bypassPermissions (RFC 0003, Retired). The last mode of each
-    // list is the strict one: an agent that does not offer it fails the turn (acp.js setMode).
+    // DSH's level, as the agent's own permission mode, most wanted first.
     modeFor: level => (level.full ? ['bypassPermissions', 'default'] : level.auto ? ['auto', 'default'] : ['default']),
-    // With dshTools on: `_meta.disableBuiltInTools: true` leaves DSH's tools working and removes
-    // the built-in file tools (and Bash, read from the adapter's bundle), so a structured call
-    // that is not an MCP name is drift. A changed tool list is announced, not forked.
+    // With dshTools on: `_meta.disableBuiltInTools: true` drops the built-in tools (`--tools ""`),
+    // so a structured call that is not an MCP name is drift.
     disableBuiltInTools: true,
     // Claude Code reads images DSH's tools return over the bridge (read_image), so DSH must
     // see its models as taking image input.
@@ -166,21 +156,19 @@ export const AGENTS = Object.freeze({
     fallback: Object.freeze([Object.freeze({ id: 'default', name: 'Codex', reasoning: efforts('low', 'medium', 'high') })]),
     cli: 'codex',
     cliPackage: '@openai/codex',
+    driver: 'codex-native',
+    legacyAdapter: '@agentclientprotocol/codex-acp',
+    bin: 'dist/index.js',
     installUrl: 'https://developers.openai.com/codex/cli',
     // `codex login status` exits 0 when signed in, 1 when not.
     signIn: Object.freeze({ args: ['login', 'status'], read: ({ code }) => (code === 0 ? true : code === 1 ? false : undefined) }),
-    adapter: '@agentclientprotocol/codex-acp',
-    bin: 'dist/index.js',
-    // CODEX_PATH wins over the Codex the adapter depends on (codex-acp startCodexConnection).
     env: cli => ({ CODEX_PATH: cli }),
     // index.js supplies the chat profile modes after writing the isolated home's profiles.
     // DSH's Auto is Codex's auto review. Most wanted first, the strict mode last (see above).
     modeFor: level => (level.full ? ['agent-full-access', 'workspace-write'] : level.auto ? ['agent', 'workspace-write'] : level.sandbox === 'read-only' ? ['read-only'] : ['workspace-write']),
     // Codex keeps its own tools unless the Bot team's switch keeps them off for a Session; then
     // a config checked on every spawn removes all but the bridge's transport, and the spawn is
-    // refused otherwise (codex-native.js). A model on `nativeKeptModels` always keeps them. It
-    // ignores `tools/list_changed` and a new server list on resume, so a changed tool set
-    // arrives by fork (session/fork with the new servers, then session/close on the source).
+    // refused otherwise (codex-native.js). A model on `nativeKeptModels` always keeps them.
     refresh: 'fork',
     nativeSwitch: 'config',
     // Models whose tools Codex does not show to `debug prompt-input` (not code mode; measured
@@ -289,6 +277,9 @@ export const AGENTS = Object.freeze({
 
 /** Whether `spec`'s CLI is itself the ACP server: no adapter package, nothing to install. */
 export const isNative = spec => spec?.launch?.kind === 'native'
+
+/** Whether `spec` uses an integrated native CLI protocol driver (stream-json / app-server). */
+export const hasNativeDriver = spec => spec?.driver === 'claude-native' || spec?.driver === 'codex-native'
 
 /**
  * The id of the CLI Automagik installs for `spec`, or undefined when it installs none: the npm
@@ -439,9 +430,9 @@ export function isolatedSignInHintOf(spec, detail, home, platform = process.plat
  * installed with. A Windows batch file is handled where it is spawned (acp.js, batchSafe).
  * @param {object} spec an entry of AGENTS
  * @param {string} cli
- * @param {{ store?: any, node?: { command: string, env: object }, cliEnv?: object, env?: NodeJS.ProcessEnv, stamp?: (cli: string) => string }} [options]
+ * @param {{ store?: any, node?: { command: string, env: object }, cliEnv?: object, env?: NodeJS.ProcessEnv, stamp?: (cli: string) => string, legacy?: boolean }} [options]
  */
-export function launchOf(spec, cli, { store, node = { command: process.execPath, env: {} }, cliEnv = {}, env = process.env, stamp = value => value } = {}) {
+export function launchOf(spec, cli, { store, node = { command: process.execPath, env: {} }, cliEnv = {}, env = process.env, stamp = value => value, legacy = false } = {}) {
   if (isNative(spec)) {
     // An agent with its own home: the home is in the key, so a catalog kept from another home
     // (or from before a Reset) never answers that it is signed in (catalog.js signedIn).
@@ -455,6 +446,31 @@ export function launchOf(spec, cli, { store, node = { command: process.execPath,
       },
       ready: true,
       key: `native ${stamp(cli)}${cliEnv.HOME ? ` ${cliEnv.HOME}` : ''}`,
+    }
+  }
+  if (hasNativeDriver(spec)) {
+    const legacyBin = legacy === true && typeof store?.binOf === 'function'
+      ? store.binOf(spec.legacyAdapter ?? spec.adapter, spec.bin)
+      : undefined
+    if (legacyBin !== undefined) {
+      return {
+        command: node.command, args: [legacyBin.path],
+        env: { ...cliEnv, ...node.env, ...spec.env(cli) }, ready: true,
+        version: legacyBin.version, key: `${legacyBin.path} ${stamp(cli)}`,
+      }
+    }
+    if (legacy === true) return { ready: false }
+    return {
+      command: cli,
+      args: spec.driver === 'codex-native' ? ['app-server', '--listen', 'stdio://'] : [],
+      driver: spec.driver,
+      env: {
+        ...cliEnv,
+        ...(typeof spec.env === 'function' ? spec.env(cli) : {}),
+        PATH: [dirname(cli), env.PATH].filter(Boolean).join(delimiter),
+      },
+      ready: true,
+      key: `${spec.driver} ${stamp(cli)}${cliEnv.HOME ? ` ${cliEnv.HOME}` : ''}`,
     }
   }
   const bin = store?.binOf(spec.adapter, spec.bin)

@@ -1222,6 +1222,7 @@ function applied(t, { isolated, platform, profileCheck = () => true, sandbox, co
   const store = { binOf: () => ({ path: bin, version: 'test' }), busy: () => false, update: async () => {}, dispose() {}, ...(isolated ? { home } : {}) }
   apply(ctx, { claude: true, codex: true, dshTools: false }, {
     store,
+    legacyAdapters: true,
     cliHome: isolated ? join(root, 'homes') : undefined,
     consentFile: join(root, 'consent.json'),
     find: name => name === 'codex' ? cli : name === 'claude' ? process.execPath : undefined,

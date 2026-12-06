@@ -1,9 +1,7 @@
-// The real adapters against this plugin's ACP client (#958): the handshake, the session start and
-// the bridge, with the adapters npm serves today. Opt-in: CI's pull-request job installs
-// neither adapter, so every test here is skipped unless its two paths are named:
-//   AUTOMAGIK_TEST_CLAUDE_ACP  claude-agent-acp's dist/index.js
+// The real CLIs against this plugin's native drivers (#958): the handshake, the session start
+// and the bridge, with the CLIs npm serves today. Opt-in: CI's pull-request job installs
+// neither CLI, so every test here is skipped unless its executable path is named:
 //   AUTOMAGIK_TEST_CLAUDE      a Claude Code executable
-//   AUTOMAGIK_TEST_CODEX_ACP   codex-acp's dist/index.js
 //   AUTOMAGIK_TEST_CODEX       a Codex executable (the native one, or its launcher)
 // Each CLI runs in a throwaway HOME made here: it is never signed in, no model request is sent,
 // and nothing of the person's own Claude Code or Codex home is read or written. A signed-out
@@ -13,27 +11,23 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk/unstable'
 import { AgentRun } from '../src/host/acp.js'
 import { BRIDGE_PATH } from '../src/host/adapter.js'
-import { AGENTS } from '../src/host/agents.js'
+import { AGENTS, launchOf } from '../src/host/agents.js'
 import { Backchannel } from '../src/host/backchannel.js'
 import { BRIDGE_NAME, CREDENTIAL_ENV, URL_ENV, isAuthRequired } from '../src/host/names.js'
 import { writeReceipt } from '../scripts/acp-receipts.mjs'
 
-// The receipt of what this process launched (acp-receipts.mjs): the adapter's own package
-// version, the CLI's own --version, never npm's latest. Written only when ACP_RECEIPT_DIR is set.
+// The receipt of what this process launched (acp-receipts.mjs): the native driver name and the
+// CLI's own --version, never npm's latest. Written only when ACP_RECEIPT_DIR is set.
 const SDK_VERSION = JSON.parse(readFileSync(new URL('../node_modules/@agentclientprotocol/sdk/package.json', import.meta.url), 'utf8')).version
 function launched(real, spec, env) {
-  let adapter
-  for (let dir = dirname(real.adapter); dir !== dirname(dir); dir = dirname(dir)) {
-    try { adapter = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')); if (adapter.name === spec.adapter) break } catch {}
-  }
   let cli = 'unknown'
   try { cli = execFileSync(real.cli, ['--version'], { env: { ...process.env, ...env }, timeout: 20_000, encoding: 'utf8' }).trim().split('\n')[0].slice(0, 80) } catch {}
-  return { route: real.id, scenario: 'real-unprompted', sdk: SDK_VERSION, adapter: { name: spec.adapter, version: adapter?.name === spec.adapter ? adapter.version : 'unknown' }, cli: { version: cli }, platform: `${process.platform}-${process.arch}`, node: process.version }
+  return { route: real.id, scenario: 'real-unprompted', sdk: SDK_VERSION, adapter: { name: spec.driver, version: cli }, cli: { version: cli }, platform: `${process.platform}-${process.arch}`, node: process.version }
 }
 const advertisedOf = init => ({
   protocolVersion: init?.protocolVersion ?? null,
@@ -45,8 +39,8 @@ const advertisedOf = init => ({
 })
 
 const REAL = [
-  { id: 'acp-claude', adapter: process.env.AUTOMAGIK_TEST_CLAUDE_ACP, cli: process.env.AUTOMAGIK_TEST_CLAUDE, names: 'AUTOMAGIK_TEST_CLAUDE_ACP and AUTOMAGIK_TEST_CLAUDE' },
-  { id: 'acp-codex', adapter: process.env.AUTOMAGIK_TEST_CODEX_ACP, cli: process.env.AUTOMAGIK_TEST_CODEX, names: 'AUTOMAGIK_TEST_CODEX_ACP and AUTOMAGIK_TEST_CODEX' },
+  { id: 'acp-claude', cli: process.env.AUTOMAGIK_TEST_CLAUDE, names: 'AUTOMAGIK_TEST_CLAUDE' },
+  { id: 'acp-codex', cli: process.env.AUTOMAGIK_TEST_CODEX, names: 'AUTOMAGIK_TEST_CODEX' },
 ]
 const TOOLS = [{ name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: { command: { type: 'string' } } } }]
 const LEVELS = [{ full: true }, { auto: true }, { sandbox: 'read-only' }, {}]
@@ -94,11 +88,12 @@ async function bridge(t) {
 
 for (const real of REAL) {
   const spec = AGENTS[real.id]
-  const skip = real.adapter && real.cli ? false : `set ${real.names} to run against a real ${spec.defaultName}`
+  const skip = real.cli ? false : `set ${real.names} to run against a real ${spec.defaultName}`
 
   test(`real ${spec.defaultName}: the adapter answers initialize on this client's protocol version`, { skip }, async (t) => {
     const { env, cwd } = home(t, spec, real.cli)
-    const run = new AgentRun({ command: process.execPath, args: [real.adapter], env, cwd, name: spec.name, mcpServers: [] })
+    const { command, args, env: launchEnv, driver } = launchOf(spec, real.cli, { cliEnv: env })
+    const run = new AgentRun({ command, args, env: launchEnv, driver, cwd, name: spec.name, mcpServers: [] })
     t.after(() => run.dispose())
     let failure
     await run.start().catch((error) => { failure = error })
@@ -133,10 +128,12 @@ for (const real of REAL) {
   test(`real ${spec.defaultName}: the bridge is spawned and lists its tools, and a fork and a close answer where the agent needs them`, { skip }, async (t) => {
     const { env, cwd } = home(t, spec, real.cli)
     const { backchannel, record, server } = await bridge(t)
+    const { command, args, env: launchEnv, driver } = launchOf(spec, real.cli, { cliEnv: env })
     const run = new AgentRun({
-      command: process.execPath,
-      args: [real.adapter],
-      env,
+      command,
+      args,
+      env: launchEnv,
+      driver,
       cwd,
       name: spec.name,
       mcpServers: [server],
@@ -167,8 +164,9 @@ for (const real of REAL) {
   test(`real ${spec.defaultName}: a closed session comes back by resume on a new process with a fresh bridge, or says why not`, { skip }, async (t) => {
     const { env, cwd } = home(t, spec, real.cli)
     const meta = spec.disableBuiltInTools === true ? { sessionMeta: { disableBuiltInTools: true } } : {}
+    const { command, args, env: launchEnv, driver } = launchOf(spec, real.cli, { cliEnv: env })
     const first = await bridge(t)
-    const opened = new AgentRun({ command: process.execPath, args: [real.adapter], env, cwd, name: spec.name, mcpServers: [first.server], ...meta, dshTools: true, onReady: () => first.backchannel.announce(first.record) })
+    const opened = new AgentRun({ command, args, env: launchEnv, driver, cwd, name: spec.name, mcpServers: [first.server], ...meta, dshTools: true, onReady: () => first.backchannel.announce(first.record) })
     t.after(() => opened.dispose())
     let failure
     await opened.start().catch((error) => { failure = error })
@@ -183,7 +181,7 @@ for (const real of REAL) {
     opened.dispose()
     first.backchannel.revoke(first.record)
     const second = await bridge(t)
-    const back = new AgentRun({ command: process.execPath, args: [real.adapter], env, cwd, name: spec.name, mcpServers: [second.server], ...meta, dshTools: true,
+    const back = new AgentRun({ command, args, env: launchEnv, driver, cwd, name: spec.name, mcpServers: [second.server], ...meta, dshTools: true,
       continuity: { sessionId: nativeSessionId, methods: ['resume'] }, onReady: () => second.backchannel.announce(second.record) })
     t.after(() => back.dispose())
     await back.start().catch((error) => { failure = error })

@@ -30,11 +30,10 @@ Current coverage:
 | acp-image-read | ACP plugin job: optional. |
 | pets-chromium-parity | Pets job: optional. |
 
-PR CI installs no codex-acp / Claude Code for the unprovisioned groups. The scheduled
-`acp-drift.yml` installs the newest adapters daily and greps for some of these cases.
-`acp-compat.json` contains compatibility records, not install pins. Real-adapter tests can pass
-while reporting that their bridge checks did not run (`real-adapters.test.js:119`), so their pass
-count alone would not prove bridge coverage.
+PR CI installs no Codex / Claude Code for the unprovisioned groups; those tests are opt-in
+against real local CLIs (`ClaudeNativeRun` / `CodexNativeRun`) and run daily in `acp-drift.yml`.
+Real-adapter tests can pass while reporting that their bridge checks did not run
+(`real-adapters.test.js:119`), so their pass count alone would not prove bridge coverage.
 
 To add a required group, add its files, environment prerequisites, required job and exact
 `expect` counts to the manifest. Add a job step running `integration-gate.mjs run <id> --out <dir>`,

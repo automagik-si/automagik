@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import { Session } from '@deepseek-ai/dsh-session'
 import { apply, SERVICE, SIGNED_IN_TTL_MS } from '../index.js'
 import { AgentRun } from '../src/host/acp.js'
-import { AGENTS } from '../src/host/agents.js'
+import { AGENTS, isNative } from '../src/host/agents.js'
 import { CONSENT_FILE, ConsentStore } from '../src/host/consent.js'
 import { UNAVAILABLE } from '../src/host/image.js'
 import { adaptersHome } from '../src/host/install.js'
@@ -19,8 +19,8 @@ import { MODEL_ACCESS_REQUIRED } from '../src/host/names.js'
 
 const CLAUDE = AGENTS['acp-claude']
 const CODEX = AGENTS['acp-codex']
-// The vendors with an account to confirm: a native agent (no adapter) has none.
-const IDS = Object.keys(AGENTS).filter(id => AGENTS[id].adapter !== undefined)
+// The vendors with an account to confirm: a native-ACP agent has none.
+const IDS = Object.keys(AGENTS).filter(id => !isNative(AGENTS[id]))
 const WORK = { kind: 'account', id: 'claude\norg-work\nana@work.example', facets: { kind: 'account', email: 'ana@work.example', org: 'org-work' }, email: 'ana@work.example', org: 'Acme', plan: 'team' }
 const HOME = { kind: 'account', id: 'claude\norg-home\nana@home.example', facets: { kind: 'account', email: 'ana@home.example', org: 'org-home' }, email: 'ana@home.example', plan: 'max' }
 const CODEX_WORK = { kind: 'account', id: 'codex\nchatgpt\nana@work.example', facets: { kind: 'account', email: 'ana@work.example' }, email: 'ana@work.example', plan: 'business' }
@@ -261,7 +261,7 @@ function harness(t, { clis = { claude: '/bin/claude', codex: '/bin/codex' }, sig
   t.after(() => ctx.emit('stop'))
   return { ctx, service: services[SERVICE], emitted, logs, probes, reads, file, signedIn, accounts, bins, registered, spawned }
 }
-const ready = () => ({ [CLAUDE.adapter]: { path: '/adapters/claude', version: '1' }, [CODEX.adapter]: { path: '/adapters/codex', version: '1' } })
+const ready = () => ({ [CLAUDE.legacyAdapter]: { path: '/adapters/claude', version: '1' }, [CODEX.legacyAdapter]: { path: '/adapters/codex', version: '1' } })
 const lateBins = (h) => { Object.assign(h.bins, ready()) }
 const settle = async () => { for (let turn = 0; turn < 6; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const loginReady = h => h.emitted.filter(([name]) => name === 'acp-dsh/login-ready').map(([, value]) => value)
@@ -509,32 +509,25 @@ test('each installation keeps its account record inside its isolated CLI root', 
   assert.deepEqual(stored(join(root, 'elsewhere', 'cli-homes', CONSENT_FILE)).vendors, {})
 })
 
-test('a connector is installed only once the first-run record is on disk', async (t) => {
+test('native drivers install no npm connector and keep first-run consent uncarried even when the record cannot be saved', async (t) => {
   const file = scratch(t)
   const seen = []
-  const h = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK }, file, update: async (pkg) => { seen.push([pkg, existsSync(file)]) } })
+  const h = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK }, file, update: async (pkg) => { seen.push(pkg) } })
   await h.service.retry('acp-claude')
   await settle()
-  assert.deepEqual(seen, [[CLAUDE.adapter, true]])
-  // The next start finds the connector and the record: this version installed it, so it asks.
-  const next = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK }, bins: ready(), file })
+  assert.deepEqual(seen, [])
+  assert.equal((await h.service.inspect('acp-claude')).consent, 'needed')
+  // A next start still asks for the account instead of carrying it unasked.
+  const next = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK }, file })
   assert.equal((await next.service.inspect('acp-claude')).consent, 'needed')
-  // A record that cannot be written: no connector is installed, so no later start can take a
-  // new install for an upgrade and carry its vendors unasked.
+  // A record that cannot be written still asks rather than auto-granting consent.
   const blocker = join(dirname(dirname(scratch(t))), 'blocker')
   writeFileSync(blocker, '')
-  const stuck = []
-  const blocked = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK }, file: join(blocker, 'acp', CONSENT_FILE), update: async pkg => { stuck.push(pkg) } })
+  const blocked = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK }, file: join(blocker, 'acp', CONSENT_FILE), update: async pkg => { seen.push(pkg) } })
   await blocked.service.retry('acp-claude')
   await settle()
-  assert.deepEqual(stuck, [])
-  assert.ok(blocked.logs.some(line => /not installed yet: the account record could not be saved/.test(line)))
-  // A connector an earlier version installed is still kept up to date.
-  const upgraded = harness(t, { signedIn: { claude: true }, accounts: { claude: WORK }, bins: ready(), file: join(blocker, 'acp', CONSENT_FILE), update: async pkg => { stuck.push(pkg) } })
-  await upgraded.service.retry('acp-claude')
-  await settle()
-  assert.deepEqual(stuck, [CLAUDE.adapter])
-  assert.equal((await upgraded.service.inspect('acp-claude')).consent, 'carried')
+  assert.deepEqual(seen, [])
+  assert.equal((await blocked.service.inspect('acp-claude')).consent, 'needed')
 })
 
 test('a consented agent never waits on the account read, and another account stops the next turn', async (t) => {
@@ -722,6 +715,7 @@ async function reforkAccountFixture(t) {
   await h.service.accountConfirm(provider)
 
   t.mock.method(adapter.agents.get(provider), 'spawn', () => ({ command: 'fake-acp' }))
+  t.mock.method(adapter.agents.get(provider).catalog, 'refresh', () => {})
   t.mock.method(adapter.backchannel, 'listen', async () => {})
   const mint = t.mock.method(adapter.backchannel, 'mint')
   const announced = t.mock.method(adapter.backchannel, 'announce')
@@ -924,15 +918,15 @@ test('E1: withdrawal ends the old run and reconfirmation permits one fresh turn'
   assert.deepEqual(h.counts(), { starts: 2, mints: 1, renewals: [], forks: [], reforks: 0, prompts: 2 })
 })
 
-test('production launches name their connector build and bind only a currently identified account', async t => {
+test('production launches name their native driver build and bind only a currently identified account', async t => {
   const h = harness(t, { signedIn: { claude: true, codex: true }, accounts: { claude: WORK, codex: CODEX_WORK } })
-  lateBins(h)
   const adapter = h.registered.adapter
   for (const id of ['acp-claude', 'acp-codex']) {
-    const { version, key } = await adapter.agents.get(id).spawn()
+    t.mock.method(adapter.agents.get(id).catalog, 'refresh', () => {})
+    const { driver, key } = await adapter.agents.get(id).spawn()
     const cli = AGENTS[id].key
-    assert.equal(version, '1')
-    assert.ok(key.includes(h.bins[AGENTS[id].adapter].path))
+    assert.equal(driver, id === 'acp-claude' ? 'claude-native' : 'codex-native')
+    assert.ok(key.startsWith(`${driver} `) && key.includes(`/bin/${cli}`))
     await h.service.accountConfirm(id)
     assert.match(adapter.accountBinding(id), /^[A-Za-z0-9_-]{43}$/)
     h.accounts[cli] = undefined

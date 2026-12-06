@@ -15,7 +15,7 @@ import { HANDSHAKE_TIMEOUT_MS, handshake } from '../src/host/handshake.js'
 import { AdapterStore, BAD_TTL_MS, CHECK_EVERY_MS, CHECK_TICK_MS } from '../src/host/install.js'
 
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
-const { adapter: PKG, bin: BIN } = AGENTS['acp-claude']
+const { legacyAdapter: PKG, bin: BIN } = AGENTS['acp-claude']
 const FOLDER = 'agentclientprotocol__claude-agent-acp'
 
 function scratch(t) {

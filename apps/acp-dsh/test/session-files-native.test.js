@@ -1,4 +1,4 @@
-// Opt-in, credential-free real codex-acp + Codex. The local SSE peer supplies fixed tool
+// Opt-in, credential-free native Codex. The local SSE peer supplies fixed tool
 // calls, never a model. Assert the native image tool's actual bytes in its next model input.
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, readFileSync } from 'node:fs'
@@ -11,9 +11,8 @@ import { ensureChatProfiles } from '../src/host/codex-chat-profiles.js'
 import { SessionFiles, sessionFileConfig, FILE_ALLOW } from '../src/host/session-files.js'
 import { callArguments, mirrorTool } from '../src/host/tool.js'
 const binary = process.env.AUTOMAGIK_TEST_CODEX
-const acp = process.env.AUTOMAGIK_TEST_CODEX_ACP
-const skip = !['linux', 'darwin'].includes(process.platform) || !binary || !acp
-if (process.env.AUTOMAGIK_REQUIRE_SESSION_FILE_TEST === '1') assert.equal(skip, false, 'supply real native Codex and codex-acp paths')
+const skip = !['linux', 'darwin'].includes(process.platform) || !binary
+if (process.env.AUTOMAGIK_REQUIRE_SESSION_FILE_TEST === '1') assert.equal(skip, false, 'supply real native Codex path')
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
 
 function imageOutput(rows, path) {
@@ -75,7 +74,19 @@ test('real native image: denied before consent, exact bytes on next user turn, s
     const current = ensureChatProfiles(env.CODEX_HOME, { codexPath: binary })
     assert.deepEqual(current, profileModes)
     const setup = sessionFileConfig(env, { sandbox: 'read-only', files }, current)
-    const run = new AgentRun({ command: process.execPath, args: [acp], env: setup.env, cwd: join(root, 'ws'), name: 'Codex', mcpServers: [], startMs: 15000, requestMs: 10000 })
+    const run = new AgentRun({
+      command: binary,
+      args: ['app-server', '--listen', 'stdio://'],
+      driver: 'codex-native',
+      profileModes: current,
+      initialMode: setup.sessionFileMode ?? current['read-only'],
+      env: setup.env,
+      cwd: join(root, 'ws'),
+      name: 'Codex',
+      mcpServers: [],
+      startMs: 15000,
+      requestMs: 10000,
+    })
     runs.push(run); await run.start()
     await run.setMode([setup.sessionFileMode ?? current['read-only']], { force: true })
     live = { run, dshAgent: agent, fileOwner: owner, fileSandbox: 'read-only', open: true, own: false, sessionFileEnabled: true, name: 'Codex', calls: new Set(), toolIds: new Map() }

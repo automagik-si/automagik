@@ -1803,6 +1803,19 @@ export class AcpAdapter extends LlmAdapter {
     this.endSession(sessionId, undefined, undefined, candidate => candidate === entry || candidate === entry.startup)
   }
 
+  /** Whether the active run for this chat supports mid-turn user steering. */
+  canSteer(sessionId) {
+    const live = this.live.get(sessionId)
+    return live?.open === true && live.held === undefined && live.run?.canSteer?.() === true
+  }
+
+  /** Deliver a mid-turn steering message into the active native session. */
+  async steer(sessionId, blocks) {
+    const live = this.live.get(sessionId)
+    if (!live?.open || live.held !== undefined || typeof live.run?.steer !== 'function') return false
+    return live.run.steer(blocks)
+  }
+
   /** Compact the native session for a chat if its driver supports compaction. */
   async compact(sessionId, signal) {
     const live = this.live.get(sessionId)
@@ -2842,8 +2855,20 @@ export class AcpAdapter extends LlmAdapter {
             if (reattach.skip !== undefined && reattach.skip !== 'not-a-restart') {
               try { this.ctx.logger?.info?.(`acp-dsh: ${agent.name} starts a new session (${reattach.skip})`) } catch {}
             }
+            const startGated = spawnPolicy.identity?.planGate === true
+            const startOriginal = spawnLevel === undefined ? undefined : agent.modeFor?.(startGated ? { ...spawnLevel, full: false, auto: false, sandbox: 'read-only' } : spawnLevel)
+            const startOffModes = codexOff ? (profileModes ? chatProfileModes(['read-only'], profileModes) : ['read-only']) : undefined
+            const startGateProfile = gateProfileOf(profileModes)
+            const startFileMode = startGated ? undefined : state.sessionFileMode
+            const initialMode = codexRow && profileModes !== undefined
+              ? (codexRow && startGated && startOffModes === undefined
+                ? startGateProfile
+                : startOffModes?.[0] ?? startFileMode ?? (startOriginal ? chatProfileModes(startOriginal, profileModes)[0] : undefined))
+              : undefined
             const run = new AgentRun({
               ...spec,
+              ...(profileModes === undefined ? {} : { profileModes }),
+              ...(initialMode === undefined ? {} : { initialMode }),
               ...(reattach.sessionId === undefined ? {} : { continuity: { sessionId: reattach.sessionId, methods: reattach.methods, plans: restoredPlans } }),
               // An agent's form elicitation, asked of the person in DSH's question dialog while
               // one of this chat's prompts is open; withdrawn when it ends (Stop included), and

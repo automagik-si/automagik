@@ -7,6 +7,8 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createAssistantMessage, createSystemMessage, createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import ScheduleService from '@deepseek-ai/dsh-schedule'
+import { Session } from '@deepseek-ai/dsh-session'
+import { apply as applyAcp } from '../../acp-dsh/index.js'
 import { createRuntime } from '../index.js'
 import { HANDOFF_ACK } from '../src/host/constants.js'
 import { CLAUDE, CODEX, holdNativeStartup, nativeWorld, person } from '../../acp-dsh/test/fixtures/managed-native-world.js'
@@ -631,3 +633,122 @@ for (const [label, patch] of [
     h.w.assertToolset(1, false)
   })
 }
+
+test('production default applyAcp routes Bot turns through claude-native and retires on update-bot', { skip: process.platform === 'win32' }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bot-native-default-'))
+  const argvLog = join(dir, 'claude-argv.jsonl')
+  const fakeCliScript = join(dir, 'fake-claude.mjs')
+  const fakeCliBin = join(dir, 'claude')
+  writeFileSync(fakeCliScript, `
+import { appendFileSync } from 'node:fs'
+import * as readline from 'node:readline'
+appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)) + '\\n')
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+rl.on('close', () => process.exit(0))
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
+rl.on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.type === 'control_request') {
+    const sub = msg.request?.subtype
+    if (sub === 'initialize') {
+      send({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: msg.request_id,
+          response: {
+            models: [{ value: 'claude-sonnet-4-6', displayName: 'Sonnet 4.6' }],
+            current_permission_mode: 'default',
+          },
+        },
+      })
+      return
+    }
+    send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } })
+    return
+  }
+  if (msg.type === 'user') {
+    send({ type: 'stream_event', uuid: 's1', event: { type: 'message_start', message: { id: 'm_nat_1', model: 'claude-sonnet-4-6' } } })
+    send({ type: 'stream_event', uuid: 's2', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } })
+    send({ type: 'stream_event', uuid: 's3', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'native-driver-ok' } } })
+    send({ type: 'stream_event', uuid: 's4', event: { type: 'content_block_stop', index: 0 } })
+    send({ type: 'stream_event', uuid: 's5', event: { type: 'message_stop' } })
+    send({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } })
+  }
+})
+`)
+  writeFileSync(fakeCliBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeCliScript)} "$@"\n`, { mode: 0o755 })
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({
+    version: 2, revision: 0, mainBotIds: ['a'],
+    bots: { a: { id: 'a', sessionId: 'ada', name: 'Ada', model: 'acp-claude/default', nativeTools: true, createdAt: 1 } },
+    rooms: {},
+  }))
+
+  let adapter
+  const services = {
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
+    approval: { effectivePolicy: () => 'ask', overrideOf: () => undefined },
+    agentPresets: { presetForSession: () => 'standard' },
+    sessionPersistence: { open: async () => { throw Object.assign(new Error('No stored Session'), { name: 'SessionPersistenceNotFoundError' }) } },
+  }
+  const ctx = fakeContext({ services })
+  ctx.registry = new Map()
+  const session = Session.create('ada')
+  session.append('turn/start', { turn: 1 })
+  session.append('step/start', { turn: 1, step: 0 })
+  const agentHandle = { id: 'ada', session, ctx: { tools: { register: () => () => {} } }, cancel() {}, followup() {}, whenIdle: async () => {} }
+  ctx.agents = { get: id => id === 'ada' ? agentHandle : undefined, list: () => [agentHandle] }
+  ctx.sessions = { get: id => id === 'ada' ? session : undefined, list: () => [session] }
+  ctx.sessionController = { resolveAgent: async id => ({ agent: id === 'ada' ? agentHandle : undefined }) }
+  let route
+  const regFetch = ctx.connection.fetch.register
+  ctx.connection.fetch.register = options => {
+    if (options.path === '/api/omni-ui') route = options
+    return regFetch(options)
+  }
+  ctx.llm = {
+    registerAdapter(_ids, value) { adapter = value; const h = () => {}; h.replace = () => {}; return h },
+    listProviders: () => [{ id: 'acp-claude' }],
+    listModels: async () => [{ id: 'default' }],
+  }
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  applyAcp(ctx, { claude: true, codex: false, dshTools: false, nativeTools: true }, {
+    store: { binOf: () => undefined, update: async () => {}, dispose() {} },
+    consentFile: join(dir, 'consent.json'),
+    find: name => name === 'claude' ? fakeCliBin : undefined,
+    signedIn: async () => true,
+    account: async () => ({ kind: 'account', id: 'native-acct', email: 'native@example.com' }),
+  })
+  const acpAgents = ctx.provided.get('acpAgents')
+  await acpAgents.accountConfirm('acp-claude')
+  const rt = createRuntime(ctx, { home: dir })
+  ctx.provide('omniTeam', rt)
+  await rt.load()
+
+  const chunks = []
+  for await (const chunk of adapter.stream({
+    provider: 'acp-claude',
+    model: 'default',
+    sessionId: 'ada',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hello native' }] }],
+  })) chunks.push(chunk)
+
+  assert.equal(chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'native-driver-ok')
+  assert.equal(chunks.at(-1)?.reason?.kind, 'stop')
+  const launchedArgv = readFileSync(argvLog, 'utf8').trim().split('\n').map(l => JSON.parse(l)).at(-1)
+  assert.equal(launchedArgv.includes('--print'), true)
+  assert.equal(launchedArgv.includes('stream-json'), true)
+  assert.equal(adapter.live.has('ada'), true)
+
+  const offRes = await (await route.fetch(new Request('http://localhost/api/omni-ui', {
+    method: 'POST',
+    body: JSON.stringify({ endpoint: 'update-bot', payload: { id: 'a', nativeTools: false } }),
+  }))).json()
+  assert.equal(offRes.ok, true)
+  assert.equal(adapter.live.has('ada'), false, 'native-route update-bot OFF must retire live claude-native run')
+})
