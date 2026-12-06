@@ -145,11 +145,12 @@ test('validateGatewayOrigin and validateBaseURL enforce HTTPS, strip trailing sl
   assert.throws(() => validateBaseURL('https://user:pass@gateway.example.com/v1'), /credentials/)
 })
 
-test('buildAlexRoute preserves user baseURL, headers, retryPolicy, compat overrides, and extra models', () => {
+test('buildAlexRoute preserves user baseURL, headers, modelOverrides, retryPolicy, compat overrides, and extra models', () => {
   const existing = {
     displayName: 'Custom Alex Proxy',
     baseURL: 'https://proxy.example.com/v1/',
     headers: { 'X-Team': 'sec' },
+    modelOverrides: { alex: { maxTokens: 8192 } },
     retryPolicy: { mode: 'normal', maxRetries: 2 },
     compat: { supportsStore: false, unknownField: true },
     models: [
@@ -164,6 +165,7 @@ test('buildAlexRoute preserves user baseURL, headers, retryPolicy, compat overri
   assert.equal(route.baseURL, 'https://proxy.example.com/v1')
   assert.equal(route.apiKeyEnv, API_KEY_ENV)
   assert.deepEqual(route.headers, { 'X-Team': 'sec' })
+  assert.deepEqual(route.modelOverrides, { alex: { maxTokens: 8192 } })
   assert.deepEqual(route.retryPolicy, { mode: 'normal', maxRetries: 2 })
   assert.equal('staleUnknownTopLevelField' in route, false)
 
@@ -282,24 +284,72 @@ test('autoActivateAlex idempotently activates when key is present without overwr
   assert.equal(second.changed, false)
   assert.equal(keyed.writes.length, 1)
 
-  // Existing user baseURL and headers are preserved during auto-activation.
+  // Existing user baseURL, headers, apiKeyEnv, and modelOverrides are preserved during auto-activation.
   const customized = createMockCtx({
-    keys: { [API_KEY_ENV]: 'ak-preconfigured' },
+    keys: { MY_CUSTOM_ALEX_KEY: 'ak-custom-ref-key' },
     user: {
       providers: {
         [PROVIDER_ID]: buildAlexRoute({
           baseURL: 'https://custom-alex.example.com/v1',
-          existing: { headers: { 'X-Org': 'demo' } },
+          apiKeyEnv: 'MY_CUSTOM_ALEX_KEY',
+          existing: {
+            headers: { 'X-Org': 'demo' },
+            modelOverrides: { alex: { maxTokens: 16384 } },
+          },
         }),
       },
     },
   })
-  const third = await autoActivateAlex(customized.ctx, { baseURL: DEFAULT_BASE_URL })
+  const third = await autoActivateAlex(customized.ctx, { baseURL: DEFAULT_BASE_URL, apiKeyEnv: API_KEY_ENV })
   assert.equal(third.activated, true)
   assert.equal(third.changed, false)
   assert.equal(customized.getRoute().baseURL, 'https://custom-alex.example.com/v1')
+  assert.equal(customized.getRoute().apiKeyEnv, 'MY_CUSTOM_ALEX_KEY')
   assert.deepEqual(customized.getRoute().headers, { 'X-Org': 'demo' })
+  assert.deepEqual(customized.getRoute().modelOverrides, { alex: { maxTokens: 16384 } })
   assert.equal(customized.writes.length, 0)
+})
+
+test('connectWithApiKey retries once on SETTINGS_CONFLICT before rolling back the credential', async () => {
+  let mutateCalls = 0
+  const env = createMockCtx({
+    failMutate: () => {
+      mutateCalls += 1
+      if (mutateCalls === 1) {
+        return Object.assign(new Error('stale revision'), { code: 'SETTINGS_CONFLICT' })
+      }
+      return null
+    },
+  })
+
+  const res = await connectWithApiKey(env.ctx, 'ak-retry-conflict-key')
+  assert.equal(res.connected, true)
+  assert.equal(mutateCalls, 2)
+  assert.equal(env.store[API_KEY_ENV], 'ak-retry-conflict-key')
+  assert.equal(env.getRoute()?.models.length, 12)
+})
+
+test('disconnectAlex reports keyRemoved: false when an env fallback still keeps the key configured', async () => {
+  const { ctx, store } = createMockCtx({ keys: { [API_KEY_ENV]: 'ak-file-override' } })
+  const originalDescribe = ctx.get('credentials').describe
+  ctx.get('credentials').describe = async (ref) => {
+    const base = await originalDescribe(ref)
+    if (ref === API_KEY_ENV) {
+      return { configured: true, source: ref in store ? 'file' : 'env', writable: true }
+    }
+    return base
+  }
+
+  await installAlexRoute(ctx)
+  const disc = await disconnectAlex(ctx)
+  assert.deepEqual(disc, {
+    disconnected: true,
+    providerId: PROVIDER_ID,
+    routeRemoved: true,
+    keyRemoved: false,
+  })
+  assert.equal(API_KEY_ENV in store, false)
+  assert.deepEqual(await autoActivateAlex(ctx), { activated: false, reason: 'disconnected' })
 })
 
 test('installAlexRoute is idempotent when route already matches', async () => {

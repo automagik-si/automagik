@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   createDeviceAuthFlow,
+  DEFAULT_REQUEST_TIMEOUT_MS,
   MAX_EXPIRES_IN_SEC,
   MAX_POLL_INTERVAL_SEC,
+  MAX_RESPONSE_BYTES,
   MIN_EXPIRES_IN_SEC,
   MIN_POLL_INTERVAL_SEC,
   sanitizeProfile,
@@ -244,4 +246,107 @@ test('poll() handles access_denied, expired_token, hard deadline, network errors
   const promise = abortFlow.poll({ deviceCode: 'dc_abort_1234', intervalSec: 30, signal: controller.signal })
   setTimeout(() => controller.abort(), 15)
   await assert.rejects(promise, { code: 'alex/device-cancelled' })
+})
+
+test('HTTP hardening: enforces per-request timeout, 64 KiB body byte cap, and retries transient non-JSON 5xx during poll', async () => {
+  assert.equal(DEFAULT_REQUEST_TIMEOUT_MS, 15_000)
+  assert.equal(MAX_RESPONSE_BYTES, 64 * 1024)
+
+  // 1. Bounded per-request timeout on start() and poll()
+  let startSignalAborted = false
+  const hangingStartFlow = createDeviceAuthFlow({
+    requestTimeoutMs: 25,
+    fetch: async (_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        startSignalAborted = true
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+      }, { once: true })
+    }),
+  })
+  await assert.rejects(hangingStartFlow.start(), { code: 'alex/device-timeout' })
+  assert.equal(startSignalAborted, true)
+
+  const hangingPollFlow = createDeviceAuthFlow({
+    requestTimeoutMs: 25,
+    fetch: async () => new Promise(() => {}),
+  })
+  await assert.rejects(hangingPollFlow.poll({ deviceCode: 'dc_timeout_1234' }), { code: 'alex/device-timeout' })
+
+  // 2. Max response body byte cap enforced BEFORE JSON parsing
+  const oversizedPayload = JSON.stringify({
+    device_code: 'dc_huge_1234',
+    user_code: 'HUGE-1234',
+    verification_uri: 'https://id.automagik.si/device',
+    padding: 'x'.repeat(MAX_RESPONSE_BYTES + 1024),
+  })
+  const oversizedStartFlow = createDeviceAuthFlow({
+    fetch: async () => new Response(oversizedPayload, {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }),
+  })
+  await assert.rejects(oversizedStartFlow.start(), { code: 'alex/device-response-too-large' })
+
+  const oversizedContentLengthPollFlow = createDeviceAuthFlow({
+    fetch: async () => new Response('{}', {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'content-length': String(MAX_RESPONSE_BYTES + 1) },
+    }),
+  })
+  await assert.rejects(
+    oversizedContentLengthPollFlow.poll({ deviceCode: 'dc_big_header_1234' }),
+    { code: 'alex/device-response-too-large' },
+  )
+
+  // 3. Transient non-JSON 502/503/504/500 responses retry cleanly during poll until approval
+  let clock = 1_700_000_000_000
+  const sleeps = []
+  const statuses = []
+  const responses = [
+    new Response('<html><body>502 Bad Gateway</body></html>', {
+      status: 502,
+      headers: { 'content-type': 'text/html' },
+    }),
+    new Response('Service Temporarily Unavailable ' + 'x'.repeat(MAX_RESPONSE_BYTES + 512), {
+      status: 503,
+      headers: { 'content-type': 'text/plain' },
+    }),
+    new Response('', { status: 504 }),
+    jsonResponse({
+      api_key: 'ak-recovered-after-5xx-key',
+      profile: { name: 'Resilient User' },
+    }, 200),
+  ]
+
+  const retryFlow = createDeviceAuthFlow({
+    now: () => clock,
+    sleep: async (ms) => {
+      sleeps.push(ms)
+      clock += ms
+    },
+    fetch: async () => responses.shift(),
+  })
+
+  const recovered = await retryFlow.poll({
+    deviceCode: 'dc_retry_5xx_1234',
+    intervalSec: 3,
+    expiresInSec: 120,
+    onStatus: status => statuses.push(status),
+  })
+  assert.deepEqual(statuses, ['transient_error', 'transient_error', 'transient_error'])
+  assert.deepEqual(sleeps, [3000, 3000, 3000])
+  assert.equal(recovered.apiKey, 'ak-recovered-after-5xx-key')
+  assert.deepEqual(recovered.profile, { name: 'Resilient User', picture: null })
+
+  // Persistent 5xx stops cleanly at the local expiry deadline.
+  let expireClock = 0
+  const persistent503Flow = createDeviceAuthFlow({
+    now: () => expireClock,
+    sleep: async (ms) => { expireClock += ms },
+    fetch: async () => new Response('<html>503</html>', { status: 503 }),
+  })
+  await assert.rejects(
+    persistent503Flow.poll({ deviceCode: 'dc_expire_503_1234', intervalSec: 15, expiresInSec: 30 }),
+    { code: 'alex/device-expired' },
+  )
 })

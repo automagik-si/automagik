@@ -12,13 +12,16 @@ import {
 } from './models.js'
 
 export const PI_AI_NS = 'llm-pi-ai'
+export const ALEX_SETTINGS_NS = 'automagik-alex'
 
 const CREDENTIAL_REF_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
+const fallbackDisconnectedBySettings = new WeakMap()
 
 // Exact top-level keys accepted by @deepseek-ai/dsh-llm-pi-ai PiAiProviderProfile (beyond fields we set).
 const PRESERVED_PROFILE_KEYS = [
   'headers',
+  'modelOverrides',
   'reasoning',
   'thinkingBudgets',
   'cacheRetention',
@@ -281,7 +284,7 @@ function getServices(ctx) {
   }
 }
 
-function getPiAiSection(settings) {
+function getSettingsSection(settings, ns) {
   if (!settings || typeof settings.describe !== 'function') return undefined
   let sections
   try {
@@ -293,7 +296,48 @@ function getPiAiSection(settings) {
       return undefined
     }
   }
-  return Array.isArray(sections) ? sections.find(entry => entry?.ns === PI_AI_NS) : undefined
+  return Array.isArray(sections) ? sections.find(entry => entry?.ns === ns) : undefined
+}
+
+function getPiAiSection(settings) {
+  return getSettingsSection(settings, PI_AI_NS)
+}
+
+function isAlexDisconnected(settings, fallbackFlag = false) {
+  const alexSection = getSettingsSection(settings, ALEX_SETTINGS_NS)
+  if (alexSection && typeof alexSection.value?.disconnected === 'boolean') {
+    return alexSection.value.disconnected
+  }
+  if (settings && fallbackDisconnectedBySettings.has(settings)) {
+    return fallbackDisconnectedBySettings.get(settings) === true
+  }
+  return fallbackFlag === true
+}
+
+async function setAlexDisconnected(settings, disconnected) {
+  const flag = disconnected === true
+  if (settings && typeof settings === 'object') {
+    fallbackDisconnectedBySettings.set(settings, flag)
+  }
+  if (!settings || typeof settings.mutate !== 'function') return false
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const alexSection = getSettingsSection(settings, ALEX_SETTINGS_NS)
+    if (!alexSection) return false
+    if (alexSection.value?.disconnected === flag) return true
+    try {
+      await settings.mutate(
+        ALEX_SETTINGS_NS,
+        [{ op: 'set', path: ['disconnected'], value: flag }],
+        alexSection.revision,
+      )
+      return true
+    } catch (error) {
+      if (error?.code === 'SETTINGS_CONFLICT' && attempt === 0) continue
+      return false
+    }
+  }
+  return false
 }
 
 /**
@@ -336,43 +380,57 @@ export async function getAlexStatus(ctx, { apiKeyEnv = API_KEY_ENV } = {}) {
   }
 }
 
-/**
- * Register or update `llm-pi-ai.providers.alex` cleanly in DSH settings.
- * When `idempotent: true`, skips mutating if the stored route already matches.
- */
-export async function installAlexRoute(ctx, options = {}) {
+async function saveAlexRoute(ctx, options = {}) {
   const { settings } = getServices(ctx)
-  const section = getPiAiSection(settings)
-  if (!settings || typeof settings.mutate !== 'function' || !section) {
+  if (!settings || typeof settings.mutate !== 'function' || !getPiAiSection(settings)) {
     throw makeError('alex/unavailable', 'DSH llm-pi-ai settings are not available in this environment')
   }
 
-  const existing = section.user?.providers?.[PROVIDER_ID] ?? section.value?.providers?.[PROVIDER_ID]
-  const route = buildAlexRoute({ ...options, existing })
-
-  if (options.idempotent === true && isPlainObject(existing) && isDeepStrictEqual(existing, route)) {
-    return { changed: false, route: existing }
-  }
-
-  try {
-    await settings.mutate(
-      PI_AI_NS,
-      [{ op: 'set', path: ['providers', PROVIDER_ID], value: route }],
-      section.revision,
-    )
-  } catch (error) {
-    if (error?.code === 'SETTINGS_CONFLICT') {
-      throw makeError('alex/settings-conflict', 'DSH model settings changed while saving the Alex route. Try again.')
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const section = getPiAiSection(settings)
+    if (!section) {
+      throw makeError('alex/unavailable', 'DSH llm-pi-ai settings are not available in this environment')
     }
-    throw makeError('alex/route-save-failed', `Failed to save the Alex provider route: ${sanitizeMessage(error)}`)
-  }
 
-  return { changed: true, route }
+    const existing = section.user?.providers?.[PROVIDER_ID] ?? section.value?.providers?.[PROVIDER_ID]
+    const route = buildAlexRoute({ ...options, existing })
+
+    if (options.idempotent === true && isPlainObject(existing) && isDeepStrictEqual(existing, route)) {
+      return { changed: false, route: existing }
+    }
+
+    try {
+      await settings.mutate(
+        PI_AI_NS,
+        [{ op: 'set', path: ['providers', PROVIDER_ID], value: route }],
+        section.revision,
+      )
+      return { changed: true, route }
+    } catch (error) {
+      if (error?.code === 'SETTINGS_CONFLICT') {
+        if (attempt === 0) continue
+        throw makeError('alex/settings-conflict', 'DSH model settings changed while saving the Alex route. Try again.')
+      }
+      throw makeError('alex/route-save-failed', `Failed to save the Alex provider route: ${sanitizeMessage(error)}`)
+    }
+  }
+}
+
+/**
+ * Register or update `llm-pi-ai.providers.alex` cleanly in DSH settings.
+ * When `idempotent: true`, skips mutating if the stored route already matches.
+ * Clears any persisted explicit disconnect opt-out.
+ */
+export async function installAlexRoute(ctx, options = {}) {
+  const saved = await saveAlexRoute(ctx, options)
+  const { settings } = getServices(ctx)
+  await setAlexDisconnected(settings, false)
+  return saved
 }
 
 /**
  * Store the Alex API key in DSH credentials and register `llm-pi-ai.providers.alex`.
- * Rolls back the credential cleanly if saving the settings route fails.
+ * Retries once on SETTINGS_CONFLICT and rolls back the credential cleanly if saving fails.
  */
 export async function connectWithApiKey(ctx, apiKey, options = {}) {
   const key = validateApiKey(apiKey)
@@ -403,7 +461,7 @@ export async function connectWithApiKey(ctx, apiKey, options = {}) {
 
   let saved
   try {
-    saved = await installAlexRoute(ctx, { ...options, apiKeyEnv })
+    saved = await saveAlexRoute(ctx, { ...options, apiKeyEnv })
   } catch (error) {
     const rollback = previous?.source === 'file' && typeof previous.value === 'string'
       ? credentials.set(apiKeyEnv, previous.value)
@@ -413,6 +471,8 @@ export async function connectWithApiKey(ctx, apiKey, options = {}) {
     await rollback.catch(() => {})
     throw makeError(error?.code ?? 'alex/route-save-failed', sanitizeMessage(error, key))
   }
+
+  await setAlexDisconnected(settings, false)
 
   return {
     connected: true,
@@ -424,29 +484,38 @@ export async function connectWithApiKey(ctx, apiKey, options = {}) {
 }
 
 /**
- * Remove the user-configured `llm-pi-ai.providers.alex` route and optionally unset its credential
- * (unless another provider shares the same credential reference or it is read-only).
+ * Remove the user-configured `llm-pi-ai.providers.alex` route, persist explicit disconnect opt-out,
+ * and optionally unset its credential (unless shared or read-only).
  */
 export async function disconnectAlex(ctx, { removeKey = true, apiKeyEnv } = {}) {
   const { settings, credentials } = getServices(ctx)
-  const section = getPiAiSection(settings)
+  let section = getPiAiSection(settings)
   if (!settings || typeof settings.mutate !== 'function' || !section) {
     throw makeError('alex/unavailable', 'DSH llm-pi-ai settings are not available in this environment')
   }
 
-  const inUser = section.user?.providers?.[PROVIDER_ID] !== undefined
-  const inBase = section.base?.providers?.[PROVIDER_ID] !== undefined
-  if (inBase && !inUser) {
-    throw makeError('alex/base-route', 'The Alex provider route is part of the base profile and cannot be removed')
-  }
-
-  const current = section.value?.providers?.[PROVIDER_ID]
-  const ref = typeof current?.apiKeyEnv === 'string' && current.apiKeyEnv !== ''
-    ? current.apiKeyEnv
-    : validateApiKeyEnv(apiKeyEnv ?? API_KEY_ENV)
-
+  let ref = validateApiKeyEnv(apiKeyEnv ?? API_KEY_ENV)
   let routeRemoved = false
-  if (inUser) {
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    section = getPiAiSection(settings)
+    if (!section) {
+      throw makeError('alex/unavailable', 'DSH llm-pi-ai settings are not available in this environment')
+    }
+
+    const inUser = section.user?.providers?.[PROVIDER_ID] !== undefined
+    const inBase = section.base?.providers?.[PROVIDER_ID] !== undefined
+    if (inBase && !inUser) {
+      throw makeError('alex/base-route', 'The Alex provider route is part of the base profile and cannot be removed')
+    }
+
+    const current = section.value?.providers?.[PROVIDER_ID]
+    ref = typeof current?.apiKeyEnv === 'string' && current.apiKeyEnv !== ''
+      ? current.apiKeyEnv
+      : validateApiKeyEnv(apiKeyEnv ?? API_KEY_ENV)
+
+    if (!inUser) break
+
     try {
       await settings.mutate(
         PI_AI_NS,
@@ -454,17 +523,23 @@ export async function disconnectAlex(ctx, { removeKey = true, apiKeyEnv } = {}) 
         section.revision,
       )
       routeRemoved = true
+      break
     } catch (error) {
       if (error?.code === 'SETTINGS_CONFLICT') {
+        if (attempt === 0) continue
         throw makeError('alex/settings-conflict', 'DSH model settings changed while removing the Alex route. Try again.')
       }
       throw makeError('alex/route-remove-failed', `Failed to remove the Alex provider route: ${sanitizeMessage(error)}`)
     }
   }
 
+  // Persist explicit disconnect opt-out before unsetting credentials so auto-activation stays paused.
+  await setAlexDisconnected(settings, true)
+
   let keyRemoved = false
   if (removeKey && credentials && typeof credentials.unset === 'function') {
-    const providers = section.value?.providers ?? {}
+    const latestSection = getPiAiSection(settings) ?? section
+    const providers = latestSection?.value?.providers ?? {}
     const shared = Object.entries(providers).some(([id, profile]) => id !== PROVIDER_ID && profile?.apiKeyEnv === ref)
     if (!shared) {
       const info = typeof credentials.describe === 'function'
@@ -472,7 +547,12 @@ export async function disconnectAlex(ctx, { removeKey = true, apiKeyEnv } = {}) 
         : { configured: true, writable: true }
       if (info?.configured === true && info?.writable !== false) {
         await credentials.unset(ref)
-        keyRemoved = true
+        if (typeof credentials.describe === 'function') {
+          const after = await credentials.describe(ref).catch(() => undefined)
+          keyRemoved = after?.configured === false
+        } else {
+          keyRemoved = true
+        }
       }
     }
   }
@@ -487,7 +567,8 @@ export async function disconnectAlex(ctx, { removeKey = true, apiKeyEnv } = {}) 
 
 /**
  * Idempotently activate `llm-pi-ai.providers.alex` on startup when `AUTOMAGIK_LLM_API_KEY`
- * is already configured in DSH credentials or environment, without clobbering user customizations.
+ * is already configured in DSH credentials or environment, without clobbering user customizations
+ * or overriding an explicit disconnect opt-out.
  */
 export async function autoActivateAlex(ctx, options = {}) {
   const apiKeyEnv = validateApiKeyEnv(options.apiKeyEnv ?? API_KEY_ENV)
@@ -497,23 +578,36 @@ export async function autoActivateAlex(ctx, options = {}) {
     return { activated: false, reason: 'unavailable' }
   }
 
-  const info = await credentials.describe(apiKeyEnv).catch(() => undefined)
+  if (isAlexDisconnected(settings, options.disconnected === true)) {
+    return { activated: false, reason: 'disconnected' }
+  }
+
+  const existing = section.user?.providers?.[PROVIDER_ID] ?? section.value?.providers?.[PROVIDER_ID]
+  const existingApiKeyEnv = isPlainObject(existing) && typeof existing.apiKeyEnv === 'string' && existing.apiKeyEnv.trim() !== ''
+    ? existing.apiKeyEnv.trim()
+    : undefined
+  const preserveApiKeyEnv = Boolean(existingApiKeyEnv && CREDENTIAL_REF_RE.test(existingApiKeyEnv))
+  const checkRef = preserveApiKeyEnv ? existingApiKeyEnv : apiKeyEnv
+
+  let info = await credentials.describe(checkRef).catch(() => undefined)
+  if (info?.configured !== true && checkRef !== apiKeyEnv) {
+    info = await credentials.describe(apiKeyEnv).catch(() => undefined)
+  }
   if (info?.configured !== true) {
     return { activated: false, reason: 'no-key' }
   }
 
-  const existing = section.user?.providers?.[PROVIDER_ID] ?? section.value?.providers?.[PROVIDER_ID]
-  // Preserve any explicit baseURL the user already saved; only pass config baseURL when creating fresh.
+  // Preserve any explicit baseURL and apiKeyEnv the user already saved; only pass defaults when creating fresh.
   const routeOptions = {
     ...options,
-    apiKeyEnv,
+    apiKeyEnv: preserveApiKeyEnv ? undefined : apiKeyEnv,
     ...(isPlainObject(existing) && typeof existing.baseURL === 'string' && existing.baseURL.trim() !== ''
       ? { baseURL: undefined }
       : {}),
     idempotent: true,
   }
 
-  const result = await installAlexRoute(ctx, routeOptions)
+  const result = await saveAlexRoute(ctx, routeOptions)
   return {
     activated: true,
     changed: result.changed,

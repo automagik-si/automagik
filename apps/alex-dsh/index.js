@@ -13,6 +13,7 @@ import {
 } from './src/models.js'
 import { buildLaunchSpec, getApiSnippets, getCyberCatalog, listCyberPlaybooks } from './src/playbooks.js'
 import {
+  ALEX_SETTINGS_NS,
   autoActivateAlex,
   connectWithApiKey,
   disconnectAlex,
@@ -24,6 +25,7 @@ import {
 } from './src/provider.js'
 
 const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
+const flagOf = value => (typeof value?.get === 'function' ? value.get() : value)
 
 export const name = 'automagik-alex'
 
@@ -36,6 +38,8 @@ export const Config = Schema.object({
     .description('DSH credential reference storing the Automagik Alex API key.'),
   autoActivate: Schema.boolean().default(true)
     .description('Automatically register llm-pi-ai.providers.alex on startup when the API key is already configured.'),
+  disconnected: Schema.boolean().default(false).volatile().hidden()
+    .description('Persisted opt-out set by disconnect() so auto-activation stays paused until reconnected.'),
 })
 
 export function apply(ctx, config = {}, deps = {}) {
@@ -44,7 +48,7 @@ export function apply(ctx, config = {}, deps = {}) {
   const baseURL = validateBaseURL(config?.baseURL ?? DEFAULT_BASE_URL, { allowLocalHttp })
   const apiKeyEnv = validateApiKeyEnv(config?.apiKeyEnv ?? API_KEY_ENV)
   const identityOrigin = config?.identityOrigin ?? DEFAULT_IDENTITY_ISSUER
-  const autoActivate = config?.autoActivate !== false
+  const autoActivate = flagOf(config?.autoActivate) !== false
 
   const flow = createDeviceAuthFlow({
     gatewayOrigin,
@@ -54,8 +58,46 @@ export function apply(ctx, config = {}, deps = {}) {
     fetch: deps.fetch,
     sleep: deps.sleep,
     now: deps.now,
+    requestTimeoutMs: deps.requestTimeoutMs,
+    maxResponseBytes: deps.maxResponseBytes,
     allowLocalHttp,
   })
+
+  let mutationQueue = Promise.resolve()
+  let suppressCredentialEvents = 0
+  let explicitDisconnectedOverride
+
+  const isConfigDisconnected = () => {
+    if (explicitDisconnectedOverride !== undefined) return explicitDisconnectedOverride
+    return flagOf(config?.disconnected) === true
+  }
+
+  function serialize(task) {
+    const run = mutationQueue.then(task, task)
+    mutationQueue = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  function withSuppressedCredentialEvents(task) {
+    return serialize(async () => {
+      suppressCredentialEvents += 1
+      try {
+        return await task()
+      } finally {
+        suppressCredentialEvents -= 1
+      }
+    })
+  }
+
+  function runAutoActivate(targetCtx, options = {}) {
+    return serialize(() => autoActivateAlex(targetCtx, {
+      baseURL,
+      apiKeyEnv,
+      allowLocalHttp,
+      disconnected: isConfigDisconnected(),
+      ...options,
+    }))
+  }
 
   const service = {
     providerId: PROVIDER_ID,
@@ -88,7 +130,16 @@ export function apply(ctx, config = {}, deps = {}) {
     },
 
     connectApiKey(apiKey, options = {}) {
-      return connectWithApiKey(ctx, apiKey, { baseURL, apiKeyEnv, allowLocalHttp, ...options })
+      return withSuppressedCredentialEvents(async () => {
+        const connected = await connectWithApiKey(ctx, apiKey, {
+          baseURL,
+          apiKeyEnv,
+          allowLocalHttp,
+          ...options,
+        })
+        explicitDisconnectedOverride = false
+        return connected
+      })
     },
 
     startDeviceLogin(options = {}) {
@@ -97,11 +148,15 @@ export function apply(ctx, config = {}, deps = {}) {
 
     async completeDeviceLogin({ deviceCode, intervalSec, expiresInSec, signal, onStatus, ...routeOptions } = {}) {
       const outcome = await flow.poll({ deviceCode, intervalSec, expiresInSec, signal, onStatus })
-      const connected = await connectWithApiKey(ctx, outcome.apiKey, {
-        baseURL,
-        apiKeyEnv,
-        allowLocalHttp,
-        ...routeOptions,
+      const connected = await withSuppressedCredentialEvents(async () => {
+        const result = await connectWithApiKey(ctx, outcome.apiKey, {
+          baseURL,
+          apiKeyEnv,
+          allowLocalHttp,
+          ...routeOptions,
+        })
+        explicitDisconnectedOverride = false
+        return result
       })
       return {
         ...connected,
@@ -110,34 +165,65 @@ export function apply(ctx, config = {}, deps = {}) {
     },
 
     installRoute(options = {}) {
-      return installAlexRoute(ctx, { baseURL, apiKeyEnv, allowLocalHttp, ...options })
+      return serialize(async () => {
+        const installed = await installAlexRoute(ctx, { baseURL, apiKeyEnv, allowLocalHttp, ...options })
+        explicitDisconnectedOverride = false
+        return installed
+      })
     },
 
     disconnect(options = {}) {
-      return disconnectAlex(ctx, { apiKeyEnv, ...options })
+      return withSuppressedCredentialEvents(async () => {
+        const disconnected = await disconnectAlex(ctx, { apiKeyEnv, ...options })
+        explicitDisconnectedOverride = true
+        return disconnected
+      })
     },
 
     ensureActivated(options = {}) {
-      return autoActivateAlex(ctx, { baseURL, apiKeyEnv, allowLocalHttp, ...options })
+      return runAutoActivate(ctx, options)
     },
   }
 
-  let activation = Promise.resolve({ activated: false, reason: 'disabled' })
-  if (autoActivate) {
-    activation = autoActivateAlex(ctx, { baseURL, apiKeyEnv, allowLocalHttp }).catch(() => ({
+  function attachWatcher(watchCtx) {
+    if (!autoActivate) {
+      service.ready = Promise.resolve({ activated: false, reason: 'disabled' })
+      return
+    }
+
+    service.ready = runAutoActivate(watchCtx).catch(() => ({
       activated: false,
       reason: 'error',
     }))
-  }
-  service.ready = activation
 
-  if (typeof ctx?.on === 'function' && autoActivate) {
-    const disposeListener = ctx.on('credentials/reference-updated', () => {
-      void autoActivateAlex(ctx, { baseURL, apiKeyEnv, allowLocalHttp }).catch(() => {})
-    })
-    if (typeof ctx?.effect === 'function' && typeof disposeListener === 'function') {
-      ctx.effect(() => disposeListener)
+    if (typeof watchCtx?.on === 'function') {
+      const disposeListener = watchCtx.on('credentials/reference-updated', (ref) => {
+        if (ref !== apiKeyEnv) return
+        if (suppressCredentialEvents > 0) return
+        void runAutoActivate(watchCtx).catch(() => {})
+      })
+      if (typeof watchCtx?.effect === 'function' && typeof disposeListener === 'function') {
+        watchCtx.effect(() => disposeListener)
+      }
     }
+  }
+
+  service.ready = Promise.resolve(
+    autoActivate
+      ? { activated: false, reason: 'unavailable' }
+      : { activated: false, reason: 'disabled' },
+  )
+
+  if (typeof ctx?.plugin === 'function') {
+    ctx.plugin({
+      name: 'automagik-alex-watcher',
+      inject: ['settings', 'credentials'],
+      apply(readyCtx) {
+        attachWatcher(readyCtx)
+      },
+    })
+  } else {
+    attachWatcher(ctx)
   }
 
   if (typeof ctx?.provide === 'function') {
@@ -151,6 +237,7 @@ export function apply(ctx, config = {}, deps = {}) {
 
 export {
   ALEX_MODELS,
+  ALEX_SETTINGS_NS,
   API_KEY_ENV,
   autoActivateAlex,
   buildLaunchSpec,

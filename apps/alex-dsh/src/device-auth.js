@@ -10,6 +10,8 @@ export const DEFAULT_POLL_INTERVAL_SEC = 5
 export const MIN_EXPIRES_IN_SEC = 30
 export const MAX_EXPIRES_IN_SEC = 1800
 export const DEFAULT_EXPIRES_IN_SEC = 600
+export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
+export const MAX_RESPONSE_BYTES = 64 * 1024
 const SLOW_DOWN_INCREMENT_SEC = 5
 
 const DEVICE_CODE_RE = /^[\x21-\x7E]{4,512}$/
@@ -151,14 +153,103 @@ function defaultSleep(ms, signal) {
   })
 }
 
-async function readJsonSafe(response) {
-  const text = await response.text()
+async function readJsonBounded(response, maxBytes = MAX_RESPONSE_BYTES) {
+  const contentLengthHeader = response.headers?.get?.('content-length')
+  if (contentLengthHeader !== null && contentLengthHeader !== undefined) {
+    const declared = Number(contentLengthHeader)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel?.().catch?.(() => {})
+      throw makeError('alex/device-response-too-large', `Device login response exceeded ${maxBytes} byte limit`)
+    }
+  }
+
+  let text
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader()
+    const chunks = []
+    let totalBytes = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const chunk = value instanceof Uint8Array ? value : Buffer.from(value)
+        totalBytes += chunk.byteLength
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw makeError('alex/device-response-too-large', `Device login response exceeded ${maxBytes} byte limit`)
+        }
+        chunks.push(chunk)
+      }
+    } finally {
+      reader.releaseLock?.()
+    }
+    text = Buffer.concat(chunks, totalBytes).toString('utf8')
+  } else {
+    text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw makeError('alex/device-response-too-large', `Device login response exceeded ${maxBytes} byte limit`)
+    }
+  }
+
   if (text.trim() === '') return {}
   try {
     const parsed = JSON.parse(text)
     return parsed && typeof parsed === 'object' ? parsed : null
   } catch {
     return null
+  }
+}
+
+async function runWithRequestTimeout(fn, { timeoutMs, signal, timeoutMessage }) {
+  if (signal?.aborted) {
+    throw makeError('alex/device-cancelled', 'Automagik ID login was cancelled')
+  }
+
+  const controller = new AbortController()
+  let timedOut = false
+  const onCallerAbort = () => controller.abort(signal.reason)
+  signal?.addEventListener?.('abort', onCallerAbort, { once: true })
+
+  let rejectAbort
+  const abortPromise = new Promise((_, reject) => {
+    rejectAbort = reject
+  })
+  const onControllerAbort = () => {
+    if (signal?.aborted) {
+      rejectAbort(makeError('alex/device-cancelled', 'Automagik ID login was cancelled'))
+    } else if (timedOut) {
+      rejectAbort(makeError('alex/device-timeout', timeoutMessage))
+    }
+  }
+  controller.signal.addEventListener('abort', onControllerAbort, { once: true })
+
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort(new Error('Request timed out'))
+  }, timeoutMs)
+  timer.unref?.()
+
+  const work = Promise.resolve().then(() => fn(controller.signal))
+  // Prevent unhandled rejection when abortPromise settles first.
+  work.catch(() => {})
+
+  try {
+    return await Promise.race([work, abortPromise])
+  } catch (error) {
+    if (signal?.aborted) {
+      throw makeError('alex/device-cancelled', 'Automagik ID login was cancelled')
+    }
+    if (timedOut || error?.code === 'alex/device-timeout') {
+      throw makeError('alex/device-timeout', timeoutMessage)
+    }
+    if (error?.name === 'AbortError') {
+      throw makeError('alex/device-cancelled', 'Automagik ID login was cancelled')
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener?.('abort', onCallerAbort)
+    controller.signal.removeEventListener('abort', onControllerAbort)
   }
 }
 
@@ -173,6 +264,8 @@ export function createDeviceAuthFlow({
   fetch: fetchImpl = globalThis.fetch,
   sleep = defaultSleep,
   now = () => Date.now(),
+  requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  maxResponseBytes = MAX_RESPONSE_BYTES,
   allowLocalHttp = true,
 } = {}) {
   const origin = validateGatewayOrigin(gatewayOrigin, { allowLocalHttp })
@@ -180,6 +273,12 @@ export function createDeviceAuthFlow({
   if (typeof fetchImpl !== 'function') {
     throw makeError('alex/unavailable', 'Fetch API is not available for Automagik ID device login')
   }
+  const resolvedRequestTimeoutMs = typeof requestTimeoutMs === 'number' && Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0
+    ? requestTimeoutMs
+    : DEFAULT_REQUEST_TIMEOUT_MS
+  const resolvedMaxResponseBytes = typeof maxResponseBytes === 'number' && Number.isFinite(maxResponseBytes) && maxResponseBytes > 0
+    ? Math.floor(maxResponseBytes)
+    : MAX_RESPONSE_BYTES
 
   const cleanClientName = typeof clientName === 'string' && clientName.trim() !== ''
     ? clientName.trim().slice(0, 80)
@@ -193,28 +292,48 @@ export function createDeviceAuthFlow({
       throw makeError('alex/device-cancelled', 'Automagik ID login was cancelled')
     }
     let response
+    let body
     try {
-      response = await fetchImpl(`${origin}/oidc/cli/device`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json',
+      const result = await runWithRequestTimeout(
+        async (reqSignal) => {
+          const res = await fetchImpl(`${origin}/oidc/cli/device`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              accept: 'application/json',
+            },
+            body: JSON.stringify({
+              client_name: cleanClientName,
+              client_version: cleanClientVersion,
+            }),
+            redirect: 'error',
+            signal: reqSignal,
+          })
+          const parsed = await readJsonBounded(res, resolvedMaxResponseBytes)
+          return { response: res, body: parsed }
         },
-        body: JSON.stringify({
-          client_name: cleanClientName,
-          client_version: cleanClientVersion,
-        }),
-        redirect: 'error',
-        signal,
-      })
+        {
+          timeoutMs: resolvedRequestTimeoutMs,
+          signal,
+          timeoutMessage: 'Timed out reaching Automagik Alex gateway to start device login',
+        },
+      )
+      response = result.response
+      body = result.body
     } catch (error) {
+      if (
+        error?.code === 'alex/device-cancelled'
+        || error?.code === 'alex/device-timeout'
+        || error?.code === 'alex/device-response-too-large'
+      ) {
+        throw error
+      }
       if (signal?.aborted || error?.name === 'AbortError') {
         throw makeError('alex/device-cancelled', 'Automagik ID login was cancelled')
       }
       throw makeError('alex/device-network-error', `Could not reach Automagik Alex gateway to start device login: ${scrubSecrets(error?.message ?? error, [])}`)
     }
 
-    const body = await readJsonSafe(response)
     if (!response.ok) {
       const detail = typeof body?.error_description === 'string'
         ? body.error_description
@@ -309,18 +428,46 @@ export function createDeviceAuthFlow({
       }
 
       let response
+      let body
+      let transient5xx = false
+      const perRequestTimeoutMs = Math.min(resolvedRequestTimeoutMs, Math.max(1, deadline - now()))
       try {
-        response = await fetchImpl(`${origin}/oidc/cli/device/poll`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            accept: 'application/json',
+        const result = await runWithRequestTimeout(
+          async (reqSignal) => {
+            const res = await fetchImpl(`${origin}/oidc/cli/device/poll`, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                accept: 'application/json',
+              },
+              body: JSON.stringify({ device_code: code }),
+              redirect: 'error',
+              signal: reqSignal,
+            })
+            if (res.status >= 500 && res.status <= 599) {
+              await res.body?.cancel?.().catch?.(() => {})
+              return { response: res, body: null, transient5xx: true }
+            }
+            const parsed = await readJsonBounded(res, resolvedMaxResponseBytes)
+            return { response: res, body: parsed, transient5xx: false }
           },
-          body: JSON.stringify({ device_code: code }),
-          redirect: 'error',
-          signal,
-        })
+          {
+            timeoutMs: perRequestTimeoutMs,
+            signal,
+            timeoutMessage: 'Timed out polling Automagik Alex gateway for device login',
+          },
+        )
+        response = result.response
+        body = result.body
+        transient5xx = result.transient5xx
       } catch (error) {
+        if (
+          error?.code === 'alex/device-cancelled'
+          || error?.code === 'alex/device-timeout'
+          || error?.code === 'alex/device-response-too-large'
+        ) {
+          throw error
+        }
         if (signal?.aborted || error?.name === 'AbortError') {
           throw makeError('alex/device-cancelled', 'Automagik ID login was cancelled')
         }
@@ -330,7 +477,16 @@ export function createDeviceAuthFlow({
         )
       }
 
-      const body = await readJsonSafe(response)
+      if (transient5xx) {
+        onStatus?.('transient_error')
+        const remainingMs = deadline - now()
+        if (remainingMs <= 0) {
+          throw makeError('alex/device-expired', 'Automagik ID login code expired. Start a new login.')
+        }
+        await sleep(Math.min(currentIntervalSec * 1000, remainingMs), signal)
+        continue
+      }
+
       if (!body) {
         throw makeError('alex/device-invalid-response', 'Device login poll endpoint returned invalid JSON')
       }
