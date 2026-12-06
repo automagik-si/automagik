@@ -9,7 +9,7 @@ import { inbound, readChallenge, whatsappEnabled } from './whatsapp';
 import { passkeySiteName } from './site';
 import { ADD_PASSKEY_HEADER, ADD_PASSKEY_ROUTES, PASSKEY_ACCOUNT_ROUTES, RECOVER_PASSKEY_ROUTES,
   RECOVERY_CONTEXT_PREFIX, freshPasskeySession, FRESH_SIGN_IN_MS, passkeyView } from './passkeys';
-import { cleanupExpiredDeviceCodes, cleanupOrphanUsers } from './cleanup';
+import { cleanupExpiredDeviceCodes, cleanupExpiredStrictAccess, cleanupOrphanUsers } from './cleanup';
 import { authorizeCredential, checkRecovery, checkTicket, passkeyAdmissionFailure, recoveryRefusal,
   recoveryState, refusal } from './gate';
 import { ADMISSION_HEADER, ADMISSION_MESSAGES, DEFAULT_USER_NAME } from './admission';
@@ -377,9 +377,9 @@ export default {
     }
   },
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
-    // Each sweep runs whatever the other one does; a failure is reported after both.
-    const [orphans, deviceCodes] = await Promise.allSettled([
-      cleanupOrphanUsers(env.DB), cleanupExpiredDeviceCodes(env.DB),
+    // Each sweep runs whatever the others do; a failure is reported after all of them.
+    const [orphans, deviceCodes, strictAccess] = await Promise.allSettled([
+      cleanupOrphanUsers(env.DB), cleanupExpiredDeviceCodes(env.DB), cleanupExpiredStrictAccess(env.DB),
     ]);
     if (orphans.status === 'fulfilled' && orphans.value > 0) {
       console.info('Automagik ID orphan cleanup', { removed: orphans.value });
@@ -387,7 +387,11 @@ export default {
     if (deviceCodes.status === 'fulfilled' && deviceCodes.value > 0) {
       console.info('Automagik ID device code cleanup', { removed: deviceCodes.value });
     }
+    if (strictAccess.status === 'fulfilled' && strictAccess.value > 0) {
+      console.info('Automagik ID strict access cleanup', { removed: strictAccess.value });
+    }
     if (orphans.status === 'rejected') throw new Error('Automagik ID orphan cleanup failed');
     if (deviceCodes.status === 'rejected') throw new Error('Automagik ID device code cleanup failed');
+    if (strictAccess.status === 'rejected') throw new Error('Automagik ID strict access cleanup failed');
   },
 } satisfies ExportedHandler<Env>;
