@@ -314,5 +314,5 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { checkFolderAccess, folderWarning, sessionFolderWarnings, teamFolder, defaultTeamFolder, workDirOf, sessionFolder, reportedFolder, isFolder, real, realBeyond, folderAt, guarded, cleanWorkDir, workFolder, inData, setTeamWorkspace, sessionsOfBot, approveFolder, isFolderAsk: request => folderAsks.has(request), personAsk: request => folderAsks.add(request), folderEndpoint })
+  Object.assign(rt, { checkFolderAccess, folderWarning, sessionFolderWarnings, teamFolder, defaultTeamFolder, workDirOf, sessionFolder, reportedFolder, isFolder, real, realBeyond, folderAt, guarded, cleanWorkDir, workFolder, inData, setTeamWorkspace, sessionsOfBot, approveFolder, isFolderAsk: request => folderAsks.has(request), folderEndpoint })
 }
