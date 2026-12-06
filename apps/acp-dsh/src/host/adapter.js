@@ -163,10 +163,12 @@ const contextRow = message => message?.role === 'user'
 
 const permitsNative = level => level?.sandbox === 'workspace-write' || level?.sandbox === 'danger-full-access'
 const OMP_TOOLS_OFF_TEXT = 'omp tried to use a tool while native tools are off, so this answer stopped.'
+const GROK_TOOLS_OFF_TEXT = 'Grok Build tried to use a tool while native tools are off, so this answer stopped.'
 // The agents whose switch is their launch args (agents.js `nativeSwitch: 'args'`): OFF is a
 // child with no tools of its own and no bridge, ended at the first tool call it reports.
-const ARGS_SWITCH = new Set(['acp-omp', 'acp-antigravity'])
-const toolsOffText = provider => (provider === 'acp-antigravity' ? AGY_TOOLS_OFF_TEXT : OMP_TOOLS_OFF_TEXT)
+const ARGS_SWITCH = new Set(['acp-omp', 'acp-antigravity', 'acp-grok'])
+const toolsOffText = provider => provider === 'acp-grok' ? GROK_TOOLS_OFF_TEXT
+  : provider === 'acp-antigravity' ? AGY_TOOLS_OFF_TEXT : OMP_TOOLS_OFF_TEXT
 
 const detailed = tool => (tool.rawInput !== undefined && tool.rawInput !== null && Object.keys(tool.rawInput).length > 0) || tool.permission !== undefined || tool.status !== 'pending'
 function settle(tool, ms) {
@@ -3765,6 +3767,7 @@ export class AcpAdapter extends LlmAdapter {
         if (archived()) return yield finish('stop')
         if (startChanged() || live.held !== undefined || this.live.get(sessionId) !== live
           || options.signal?.aborted || !uploadValid()) return yield* stopChanged()
+        if (live.nativeOff !== true && this.teamManaged() && !ompNativeAllowed()) return yield* stopForNativeChange()
         if (problem !== undefined) return yield problem
         if (readPolicy().ok !== true) return yield stopPolicy()
       }

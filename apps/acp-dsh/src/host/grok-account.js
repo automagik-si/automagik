@@ -29,7 +29,7 @@ export function grokLaunch(command, env, { nativeOff = false } = {}) {
   }
   return {
     command, args: [...(nativeOff ? spec.offLaunchArgs : spec.launch.args)], env,
-    sessionAuth: spec.sessionAuth, privateStderr: true,
+    sessionAuth: spec.sessionAuth, privateStderr: true, ...(nativeOff ? { refuseTools: true } : {}),
     beforeSession: () => {
       if (!hasGrokAuthFile(env)) throw Object.assign(new Error('Authentication required'), { code: -32000 })
     },
@@ -40,7 +40,7 @@ export async function grokSignedIn(cli, env, { Run = AgentRun } = {}) {
   let run
   try {
     const launch = grokLaunch(cli, env, { nativeOff: true })
-    run = new Run({ ...launch, cwd: env[HOME_ENV], name: spec.name, startMs: 15_000, refuseTools: true })
+    run = new Run({ ...launch, cwd: env[HOME_ENV], name: spec.name, startMs: 15_000 })
     await run.start({ initializeOnly: true })
     return hasGrokAuthFile(env) ? true : 'outside'
   } catch (error) {
