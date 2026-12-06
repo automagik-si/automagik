@@ -16,7 +16,8 @@ with its source digest in `assets/art/manifest.json`.
 
 The committed HTML needs no Pages build step. Each page loads two local deferred scripts:
 `assets/family/family.js` (the family drawer's own; see "The family drawer") and
-`privacy-toast.js` (the discreet cookie-free Privacy & AI notice), with zero inline scripts and
+`privacy-toast.js` (the discreet cookie-free Privacy & AI notice, styled in `privacy.css` so
+`styles.css` and `docs/brand/components/bundle.css` stay untouched), with zero inline scripts and
 zero external scripts. The home
 has one small film slot: a real still with one quiet line until the film exists. Cloud is coming soon and carries intent, consent and removal
 forms, with email confirmation; inbound-first WhatsApp confirmation is paused
@@ -257,7 +258,9 @@ a browser without scroll-driven animation, the page is whole and still.
 ## Source and checks
 
 Edit public page copy in `scripts/build-pages.mjs`; shared Cloud form/response copy in
-`waitlist/lib/ui.js`; layout/components in `styles.css`. `theme.css` derives directly from
+`waitlist/lib/ui.js`; layout/components in `styles.css`; privacy page and toast rules in
+`privacy.css` (kept separate from `styles.css` so `docs/brand/components/bundle.css` stays
+untouched). `theme.css` derives directly from
 `apps/bots-dsh/src/client/stage.js` and, for the title face, from `docs/brand`: the family, its
 three weights (`--weight-title`, `--weight-strong`, `--weight-label`) and the font file come
 from `docs/brand/tokens/tokens.json` and `docs/brand/fonts/`. In `styles.css`, set anything in
