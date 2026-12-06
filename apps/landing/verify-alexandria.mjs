@@ -13,7 +13,7 @@ const routes = [
 const hasText = (page, text) => page.getByText(text, { exact: true }).waitFor()
 const text = (page, selector) => page.locator(selector).innerText()
 const localData = async file => JSON.parse(await readFile(new URL(`./alexandria/data/${file}`, import.meta.url), 'utf8'))
-const refreshURL = 'https://raw.githubusercontent.com/automagik-si/alexandria/main/**'
+const refreshURL = 'https://raw.githubusercontent.com/automagik-si/alexandria/dev/**'
 
 async function verifyHome(page, desktop) {
   await hasText(page, '4 live verified')
@@ -38,7 +38,7 @@ async function verifyHome(page, desktop) {
   assert.match(highlights, /25 \(23 open access, 2 verified accounts\)/)
   assert.match(highlights, /373\.5 tok\/s solo · \$2,200 · \$0\.567\/hr/)
   assert.match(highlights, /3 Alex-Bench pillars/)
-  assert.match(highlights, /Unfold 92\.3 · AA 25\.0 · Realism Wave 3 up to 51\.5 · 2\/3 verified/)
+  assert.match(highlights, /Unfold 92\.3 · AA 25\.0 · Realism 41\.25 · 3\/3 verified/)
   assert.match(highlights, /15% fair margin[\s\S]*10% reserve \+ 5% Commons · 0 crypto tokens/)
 
   const kaSection = await text(page, '#knowledge-areas-home')
@@ -57,7 +57,7 @@ async function verifyHome(page, desktop) {
   assert.deepEqual((await page.locator('#verified-preview li').allTextContents()).sort(),
     ['alex', 'alex-cx', 'alex-fast', 'alex-free'])
   const benchPreview = await text(page, '#benchmark-preview')
-  assert.match(benchPreview, /Unfold 92\.3 · AA 25\.0 · Realism Wave 3 up to 51\.5/)
+  assert.match(benchPreview, /Unfold 92\.3 · AA 25\.0 · Realism 41\.25[\s\S]*3\/3 verified[\s\S]*52\.85\/100/)
   assert.doesNotMatch(benchPreview, /4,586\.0/)
   assert.equal(await page.locator('.model-card, #calculator-content').count(), 0)
   await page.keyboard.press('Tab')
@@ -155,13 +155,20 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.equal(await page.locator('#benchmarks-status').isVisible(), false)
   const visibleMainText = await page.locator('main').innerText()
   assert.doesNotMatch(visibleMainText, /4,586\.0|30\.4|25\.7|Opus rubric|REJECT — tuning/)
+  const bodyText = await page.evaluate(() => document.body.innerText)
+  assert.doesNotMatch(bodyText, /\bundefined\b|\bNaN\b/)
 
-  // 1. Above-the-Fold 3-Pillar Live Scoreboard Plinth
+  // 1. Above-the-Fold 3/3 Composite Banner & 3-Pillar Live Scoreboard Plinth
+  const compositeBanner = await text(page, '#composite-banner')
+  assert.match(compositeBanner, /Alex-Bench Composite[\s\S]*3\/3 Pillars Live Verified[\s\S]*52\.85[\s\S]*158\.55 \/ 300/i)
+  assert.match(compositeBanner, /#1 Public Reference: 1× RTX 5090 32GB[\s\S]*5\/5 pass[\s\S]*41\.25 Neon Judge[\s\S]*4,241 score[\s\S]*272\.8 tok\/s/i)
+
   const scoreboard = await text(page, '#scoreboard-grid')
-  assert.match(scoreboard, /Wave 3 Live[\s\S]*Realism Mark v2\.0[\s\S]*up to\s+51\.5\s+\/ 100 avg/)
-  assert.match(scoreboard, /53\.0 peak[\s\S]*341\.4 tok\/s[\s\S]*5 live Wave 3 arms/)
+  assert.equal(await page.locator('#realism-pillar-status.badge.live').count(), 1)
+  assert.match(scoreboard, /Live verified[\s\S]*Realism Mark v2\.0[\s\S]*41\.25\s+\/ 100 avg/)
+  assert.match(scoreboard, /#1 1× RTX 5090 32GB[\s\S]*5\/5 pass[\s\S]*4,241 score[\s\S]*272\.8 tok\/s/)
   assert.match(scoreboard, /Live verified[\s\S]*Unfold Bench[\s\S]*92\.3[\s\S]*\+27\.9 vs #1 local[\s\S]*100% PT-BR[\s\S]*24\/24 memory_decide/)
-  assert.match(scoreboard, /Live verified[\s\S]*Artificial Analysis[\s\S]*25\.0[\s\S]*73\.3%[\s\S]*AIME 2025[\s\S]*22\/30/)
+  assert.match(scoreboard, /Live verified[\s\S]*Artificial Analysis[\s\S]*25\.0[\s\S]*83\.3%[\s\S]*AIME 2025 \(32K\)[\s\S]*25\/30/)
 
   // 2. Interactive Pareto Frontier SVG & Controls
   const paretoSvg = page.locator('#pareto-chart-host svg.pareto-svg')
@@ -184,7 +191,7 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   await page.locator('#pareto-xaxis').getByRole('button', { name: 'Effective Speed (tok/s)' }).click()
   await page.locator('#pareto-fleet').getByRole('button', { name: '1× RTX 5090 Reference' }).click()
   assert.equal(await paretoSvg.locator('.pareto-point').count(), 1)
-  assert.match(await text(page, '#pareto-readout'), /1× NVIDIA GeForce RTX 5090 32GB[\s\S]*341\.4 tok\/s/)
+  assert.match(await text(page, '#pareto-readout'), /1× NVIDIA GeForce RTX 5090 32GB[\s\S]*272\.8 tok\/s/)
 
   await page.locator('#pareto-fleet').getByRole('button', { name: 'Production Fleet' }).click()
   assert.equal(await paretoSvg.locator('.pareto-point').count(), 4)
@@ -196,8 +203,8 @@ async function verifyBenchmarks(page, context, desktop, origin) {
 
   // Click the RTX 5090 point marker in SVG and confirm live detail readout updates
   await paretoSvg.locator('.pareto-point.is-5090 .pareto-dot-5090').click()
-  assert.match(await text(page, '#pareto-readout'), /42 \/ 45\.0|42\.0 \/ 45\.0|42/)
-  assert.match(await text(page, '#pareto-readout'), /341\.4 tok\/s/)
+  assert.match(await text(page, '#pareto-readout'), /41\.25 \/ 45\.0/)
+  assert.match(await text(page, '#pareto-readout'), /272\.8 tok\/s/)
 
   // Keyboard focus + Enter activation on a Pareto data point button inside role="group" SVG
   const topPointButton = paretoSvg.getByRole('button', { name: /RTX PRO 6000/i })
@@ -208,39 +215,57 @@ async function verifyBenchmarks(page, context, desktop, origin) {
 
   // 3. Interactive Quantization & Thinking Comparator
   const thinking = page.locator('#thinking-comparator')
-  assert.equal(await thinking.locator('.think-card').count(), 3)
+  assert.equal(await thinking.locator('.think-card').count(), 4)
   const thinkingText = await thinking.innerText()
   assert.match(thinkingText, /\+9\.7 pts/)
   assert.match(thinkingText, /\+13\.8 pts/)
   assert.match(thinkingText, /\+10\.8 pts/)
+  assert.match(thinkingText, /FP8 \/ BF16 KV/)
   assert.match(thinkingText, /64\.4/)
   assert.match(thinkingText, /93\.9/)
   assert.match(await text(page, '#unfold-verified-strip'), /24\/24[\s\S]*98\.1%[\s\S]*100\.0%[\s\S]*960\/960 cases/)
 
   await page.locator('#thinking-filters').getByRole('button', { name: 'Thinking ON' }).click()
-  assert.equal(await thinking.locator('.think-card').count(), 3)
+  assert.equal(await thinking.locator('.think-card').count(), 4)
   await page.locator('#thinking-filters').getByRole('button', { name: 'Thinking OFF' }).click()
   assert.equal(await thinking.locator('.think-card').count(), 3)
   await page.locator('#thinking-filters').getByRole('button', { name: '1× RTX 5090' }).click()
   assert.equal(await thinking.locator('.think-card').count(), 1)
   assert.match(await thinking.locator('.think-card').innerText(), /\+10\.8 pts[\s\S]*91\.0[\s\S]*80\.2/)
   await page.locator('#thinking-filters').getByRole('button', { name: 'Paired Comparison' }).click()
-  assert.equal(await thinking.locator('.think-card').count(), 3)
+  assert.equal(await thinking.locator('.think-card').count(), 4)
 
-  // 4. Clean Wave 3 Realism Mark Stack & Scene Cards
+  // 4. Clean Wave 3 Realism Mark Stack & Scene Cards (2 ranked 5/5 + 3 partial)
   const wave3Cards = page.locator('#wave3-grid .wave3-card')
   assert.equal(await wave3Cards.count(), 5)
   const wave3Headings = await wave3Cards.locator('h3').allTextContents()
   assert.ok(wave3Headings.includes('1× NVIDIA CMP 170HX 64GB'), 'cmp-170hx-64gb must be normalized')
   assert.ok(!wave3Headings.includes('cmp-170hx-64gb'))
   assert.equal(await wave3Cards.first().locator('.scene-pill').count(), 5)
-  assert.match(await wave3Cards.first().innerText(), /R1: 53[\s\S]*R2: 50[\s\S]*R3: queued/)
+  assert.match(await wave3Cards.first().innerText(), /Ranked #1 \(5\/5\)[\s\S]*R1: 42[\s\S]*R2: 39[\s\S]*R3: 45/)
 
-  // 5. Artificial Analysis v5.0.2, Open AA-Mirror & Creator Model Card Fidelity Strip
-  const aaIndexText = await text(page, '#aa-index-card')
-  assert.match(aaIndexText, /Qwen4 Max[\s\S]*43\.0[\s\S]*Qwen\/Qwen4-35B-A3B \(Alex\)[\s\S]*25\.0[\s\S]*Qwen3\.8-27B[\s\S]*20\.0/)
-  const aaMirrorText = await text(page, '#aa-mirror-card')
-  assert.match(aaMirrorText, /AIME 2025[\s\S]*73\.3%[\s\S]*22\/30 solved[\s\S]*22\/23 non-truncated[\s\S]*IFBench[\s\S]*GPQA-Diamond/)
+  // 5. Full 10-Model Frontier Landscape, Safe Open AA-Mirror & Creator Model Card Fidelity Strip
+  const aaIndex = page.locator('#aa-index-card')
+  assert.equal(await aaIndex.locator('.aa-bar-item').count(), 10)
+  assert.equal(await aaIndex.locator('.aa-landscape-badges .badge.live').count(), 1)
+  assert.equal(await aaIndex.locator('.aa-landscape-badges .badge.proposal').count(), 9)
+  const aaIndexText = await aaIndex.innerText()
+  assert.match(aaIndexText, /not yet independently audited by Alexandria/)
+  assert.match(aaIndexText, /Claude Opus 5\.5 \(Max\)[\s\S]*58\.0[\s\S]*\$8\.00\/1M blended \(\$4\.00 in \/ \$20\.00 out\)/)
+  assert.match(aaIndexText, /Alexandria Verified ✓/)
+  assert.match(aaIndexText, /AA \+ Official \(not yet audited by Alexandria\)/)
+  assert.match(aaIndexText, /Qwen\/Qwen4-35B-A3B \(Alex Open Weight\)[\s\S]*25\.0[\s\S]*\$0\.148\/1M blended \(\$0\.156 in \/ \$0\.126 out · \$0\.00 alex-free idle\)/)
+  assert.match(aaIndexText, /Qwen3\.8-27B[\s\S]*20\.0[\s\S]*Open-weight reference/)
+
+  const aaMirror = page.locator('#aa-mirror-card')
+  assert.equal(await aaMirror.locator('.aa-receipt-hero').count(), 4)
+  const aaMirrorText = await aaMirror.innerText()
+  assert.match(aaMirrorText, /AIME 2025 \(32K\)[\s\S]*83\.3%[\s\S]*25\/30 solved/)
+  assert.match(aaMirrorText, /IFBench \(300\/300\)[\s\S]*43\.3%[\s\S]*300 items[\s\S]*51\.7% loose/)
+  assert.match(aaMirrorText, /GPQA-Diamond[\s\S]*77\.8%[\s\S]*198 items[\s\S]*92\.2% non-truncated/)
+  assert.match(aaMirrorText, /AIME 2025 \(16K baseline\)[\s\S]*73\.3%[\s\S]*22\/30 solved[\s\S]*22\/23 non-truncated/)
+  assert.doesNotMatch(aaMirrorText, /\bundefined\b/)
+
   const fidelityStrip = page.locator('#creator-fidelity-strip')
   assert.equal(await fidelityStrip.locator('.fidelity-tile').count(), 12)
   const fidelityText = await fidelityStrip.innerText()
@@ -249,6 +274,32 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.match(fidelityText, /DeepSWE v1\.1[\s\S]*61\.8%/)
   assert.match(fidelityText, /APEX Agents v1\.1[\s\S]*59\.0%/)
   assert.match(fidelityText, /AA-Briefcase v1\.1[\s\S]*1,486 ELO/)
+
+  // 5b. Open AA-Mirror Quantization Curve & Sovereign Archive Receipt
+  const quantSection = page.locator('#quant-curve-section')
+  assert.equal(await quantSection.locator('.quant-finding-card').count(), 4)
+  const quantTabs = page.locator('#quant-suite-tabs button')
+  assert.equal(await quantTabs.count(), 4)
+  assert.equal(await quantTabs.nth(0).getAttribute('aria-pressed'), 'true')
+  assert.equal(await quantSection.locator('.quant-arm-card').count(), 4)
+  assert.match(await text(page, '#quant-suite-panel'), /NVFP4 \/ BF16 KV[\s\S]*Completed \(300\/300\)[\s\S]*43\.3%[\s\S]*51\.7% loose[\s\S]*sha256: bbb00e85/)
+
+  await page.locator('#quant-suite-tabs').getByRole('button', { name: 'AIME 2025' }).click()
+  assert.equal(await quantSection.locator('.quant-arm-card').count(), 3)
+  assert.match(await text(page, '#quant-suite-panel'), /FP8 \/ BF16 KV[\s\S]*83\.3%[\s\S]*25\/30 solved/)
+
+  await page.locator('#quant-suite-tabs').getByRole('button', { name: 'GPQA-Diamond' }).click()
+  assert.equal(await quantSection.locator('.quant-arm-card').count(), 4)
+  assert.match(await text(page, '#quant-suite-panel'), /Creator Card Reference: 86\.9%[\s\S]*In progress \(88\/198\)[\s\S]*86\.4%/)
+
+  await page.locator('#quant-suite-tabs').getByRole('button', { name: 'Unfold Voice' }).click()
+  assert.equal(await quantSection.locator('.quant-arm-card').count(), 4)
+  assert.match(await text(page, '#quant-suite-panel'), /UD-IQ4_XS \/ FP16 KV[\s\S]*92\.3[\s\S]*98\.1% say acc/)
+
+  await page.locator('#quant-suite-tabs').getByRole('button', { name: 'IFBench' }).click()
+  const archiveText = await text(page, '#sovereign-archive-receipt')
+  assert.match(archiveText, /32 raw JSONL files · 4,674 requests · 15\.11M tokens · SHA-256 attested/)
+  assert.match(archiveText, /backfill sha256: d77727ea/)
 
   // 6. Knowledge Areas preview ledger (all Opus 5.5 disclosures preserved)
   const kaBench = page.locator('#knowledge-areas-bench')
@@ -276,13 +327,13 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.equal(await drawer.evaluate(el => el.open), true)
   const policyText = await text(page, '#alex-bench-policy')
   assert.match(policyText, /gemini-4-neon-medium · >= 2026-12-06T08:00:00Z/)
-  assert.match(policyText, /null \(2\/3 pillars verified\)/)
+  assert.match(policyText, /158\.55 \/ 300 \(52\.85 mean\)/)
   assert.match(policyText, /1× NVIDIA GeForce RTX 5090 32GB/)
 
   const refCalloutText = await text(page, '#reference-5090-callout')
   assert.match(refCalloutText, /1× NVIDIA GeForce RTX 5090 32GB \(rtx-5090-32gb\)/)
   assert.match(refCalloutText, /Heterogeneous production fleet/)
-  assert.match(refCalloutText, /341\.4 tok\/s/)
+  assert.match(refCalloutText, /272\.8 tok\/s/)
 
   const tuningRows = page.locator('#tuning-speed-rows tr')
   assert.equal(await tuningRows.count(), 2)
@@ -304,12 +355,14 @@ async function verifyBenchmarks(page, context, desktop, origin) {
       doneRun.full_suite = true
       doneRun.scenes_completed = 5
       doneRun.scenes_passed = 5
+      doneRun.score = 4800.0
       doneRun.avg_judge_score = 54.0
       doneRun.scenes = doneRun.scenes.map(scene => ({
         ...scene, completed: true, passed: true, judge_score: 54, judge_model: 'gemini-4-neon-medium',
       }))
-      data.ranked_full_runs = [doneRun]
-      data.full_runs_count = 1
+      const existingFull = data.ranked_full_runs.map((run, idx) => ({ ...run, rank: idx + 2 }))
+      data.ranked_full_runs = [doneRun, ...existingFull]
+      data.full_runs_count = data.ranked_full_runs.length
       data.in_progress_partial_runs = data.in_progress_partial_runs.slice(1)
       data.partial_runs_count = data.in_progress_partial_runs.length
     }
@@ -318,13 +371,17 @@ async function verifyBenchmarks(page, context, desktop, origin) {
       doneStack.rank = 1
       doneStack.scenes_completed = 5
       doneStack.scenes_passed = 5
+      doneStack.composite_score = 4800.0
       doneStack.judge_rubric_0_100 = 54.0
       data.pillars.realism_mark.status = 'live_verified'
-      data.pillars.realism_mark.full_5_of_5_runs = 1
+      data.pillars.realism_mark.full_5_of_5_runs = 3
       data.models[0].pillars.realism_mark.status = 'live_verified'
-      data.models[0].pillars.realism_mark.full_5_of_5_stacks_evaluated = 1
+      data.models[0].pillars.realism_mark.full_5_of_5_stacks_evaluated = 3
       data.models[0].pillars.realism_mark.best_judge_rubric_0_100 = 54.0
-      data.models[0].pillars.realism_mark.stacks = [doneStack]
+      data.models[0].pillars.realism_mark.stacks = [
+        doneStack,
+        ...data.models[0].pillars.realism_mark.stacks.map((s, idx) => ({ ...s, rank: idx + 2 })),
+      ]
       data.models[0].pillars_complete = '3/3'
       data.models[0].alex_bench_sum_300 = 171.3
       data.models[0].alex_bench_mean_100 = 57.1

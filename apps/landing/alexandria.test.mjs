@@ -5,8 +5,9 @@ import { fileURLToPath } from 'node:url'
 import { fileText, scan } from '../../herdr/scripts/privacy-check.mjs'
 import { weUnfold } from './scripts/build-pages.mjs'
 import {
-  alexBenchPillarSummary, gpuCatalogForComparison, isAlexBench, isEngineRanking, isGPUCatalog, isLiveVerified,
-  isModelCatalog, isRecipeCatalog, referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
+  alexBenchPillarSummary, gpuCatalogForComparison, isAlexBench, isEngineRanking, isFrontierLandscape,
+  isGPUCatalog, isLiveVerified, isModelCatalog, isQuantBenchmarks, isRecipeCatalog, referenceGPU,
+  referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
 } from './alexandria/catalogs.js'
 import {
   computeParetoFrontier, formatJudgeName, gpuHourlyRent, isReference5090Run, niceBounds,
@@ -310,44 +311,49 @@ test('Schema 2.0 Realism Mark receipts enforce clean Neon Medium baseline, scene
   assert.equal(ranking.schema_version, '2.0')
   assert.equal(ranking.clean_baseline_policy.canonical_judge, 'gemini-4-neon-medium')
   assert.equal(ranking.clean_baseline_policy.min_run_utc, '2026-12-06T08:00:00Z')
-  assert.equal(ranking.full_runs_count, 0)
-  assert.equal(ranking.partial_runs_count, 5)
-  assert.deepEqual(ranking.ranked_full_runs, [])
-  assert.equal(ranking.in_progress_partial_runs.length, 5)
+  assert.equal(ranking.full_runs_count, 2)
+  assert.equal(ranking.partial_runs_count, 3)
+  assert.equal(ranking.ranked_full_runs.length, 2)
+  assert.equal(ranking.in_progress_partial_runs.length, 3)
+  assert.equal(ranking.ranked_full_runs[0].rank, 1)
+  assert.equal(ranking.ranked_full_runs[0].score, 4241.0)
+  assert.equal(ranking.ranked_full_runs[0].avg_judge_score, 41.25)
   assert.equal(ranking.in_progress_partial_runs[0].avg_judge_score, 51.5)
   assert.equal(ranking.in_progress_partial_runs[0].peak_scene_judge_score, 53.0)
 
-  const reference = ranking.in_progress_partial_runs.find(isReference5090Run)
+  const reference = ranking.ranked_full_runs.find(isReference5090Run)
   assert.ok(reference)
-  assert.equal(reference.scenes_completed, 3)
-  assert.equal(reference.scenes_passed, 3)
-  assert.equal(reference.avg_judge_score, 42.0)
-  assert.equal(reference.effective_tok_per_s, 341.4)
-  assert.equal(reference.avg_fps, 262.4)
+  assert.equal(reference.rank, 1)
+  assert.equal(reference.scenes_completed, 5)
+  assert.equal(reference.scenes_passed, 5)
+  assert.equal(reference.avg_judge_score, 41.25)
+  assert.equal(reference.score, 4241.0)
+  assert.equal(reference.effective_tok_per_s, 272.8)
+  assert.equal(reference.avg_fps, 274.5)
   assert.equal(normalizeGpuName('cmp-170hx-64gb'), '1× NVIDIA CMP 170HX 64GB')
   assert.equal(gpuHourlyRent(reference, economics), 0.567)
 
   for (const corrupt of [
     copy => { copy.schema_version = '1.1' },
-    copy => { copy.in_progress_partial_runs[0].judge_model = 'claude-opus-4-5' },
-    copy => { copy.in_progress_partial_runs[0].opus_rubric_0_100 = 30.4 },
-    copy => { copy.in_progress_partial_runs[0].scenes[0].judge_model = 'opus-4.5' },
+    copy => { copy.ranked_full_runs[0].judge_model = 'claude-opus-4-5' },
+    copy => { copy.ranked_full_runs[0].opus_rubric_0_100 = 30.4 },
+    copy => { copy.ranked_full_runs[0].scenes[0].judge_model = 'opus-4.5' },
     copy => { copy.in_progress_partial_runs[0].scenes_completed = 4 },
     copy => { copy.in_progress_partial_runs[0].score_breakdown.orch = '600' },
     copy => { copy.in_progress_partial_runs[0].score = 10_001 },
     copy => { copy.in_progress_partial_runs[0].avg_judge_score = 105 },
-    copy => { copy.in_progress_partial_runs[1].wh_per_1m_out = -1 },
+    copy => { copy.ranked_full_runs[1].wh_per_1m_out = -1 },
     copy => {
       copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
       copy.clean_baseline_policy.canonical_judge = 'claude-opus-4-5'
     },
     copy => {
       copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
-      copy.in_progress_partial_runs[0].judge_model = 'claude-opus-4-5'
+      copy.ranked_full_runs[0].judge_model = 'claude-opus-4-5'
     },
     copy => {
       copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
-      copy.in_progress_partial_runs[0].scenes[0].judge_model = 'claude-sonnet-4-5'
+      copy.ranked_full_runs[0].scenes[0].judge_model = 'claude-sonnet-4-5'
     },
     copy => {
       copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
@@ -360,23 +366,24 @@ test('Schema 2.0 Realism Mark receipts enforce clean Neon Medium baseline, scene
   }
 
   // Verify Pareto frontier calculation across all three X-axes
-  const bySpeed = ranking.in_progress_partial_runs.map(run => ({
+  const allRuns = [...ranking.ranked_full_runs, ...ranking.in_progress_partial_runs]
+  const bySpeed = allRuns.map(run => ({
     id: run.recipe_id, x: run.effective_tok_per_s, y: run.avg_judge_score,
   }))
   const speedFrontier = computeParetoFrontier(bySpeed)
   assert.equal(speedFrontier.length, 2)
-  assert.deepEqual(speedFrontier.map(p => p.y), [51.5, 42.0])
+  assert.deepEqual(speedFrontier.map(p => p.y), [51.5, 41.25])
 
-  const byFps = ranking.in_progress_partial_runs.map(run => ({
+  const byFps = allRuns.map(run => ({
     id: run.recipe_id, x: run.avg_fps, y: run.avg_judge_score,
   }))
-  assert.equal(computeParetoFrontier(byFps).length, 3)
+  assert.equal(computeParetoFrontier(byFps).length, 2)
 
-  const byRent = ranking.in_progress_partial_runs.map(run => ({
+  const byRent = allRuns.map(run => ({
     id: run.recipe_id, x: gpuHourlyRent(run, economics), y: run.avg_judge_score,
   }))
   const rentFrontier = computeParetoFrontier(byRent, { lowerXBetter: true })
-  assert.deepEqual(rentFrontier.map(p => [p.x, p.y]), [[0.431, 42.88], [1.221, 51.5]])
+  assert.deepEqual(rentFrontier.map(p => [p.x, p.y]), [[0.431, 41.1], [0.567, 41.25], [1.221, 51.5]])
 
   assert.deepEqual(cards.cards.filter(isLiveVerified).map(card => card.model_id).sort(),
     ['alex', 'alex-cx', 'alex-fast', 'alex-free'])
@@ -417,8 +424,10 @@ test('the calculator defaults to three standard GPUs with an RTX 5090 verdict an
   assert.deepEqual(defaultResult.rows, expandedResult.rows.filter(row => STANDARD_GPU_IDS.includes(row.entry.gpu)))
 })
 
-test('Schema 2.0 alex-bench.json carries live Unfold & AA pillars, clean Wave 3 Realism arms, Thinking pairs, and fail-closed null composite', () => {
+test('Schema 2.0 alex-bench.json carries live 3/3 composite, #1 RTX 5090 stack, 10-model Frontier Landscape, and Quantization Curve', () => {
   assert.equal(isAlexBench(alexBench), true)
+  assert.equal(isFrontierLandscape(alexBench.frontier_landscape), true)
+  assert.equal(isQuantBenchmarks(alexBench.quant_benchmarks), true)
   assert.equal(alexBench.schema_version, '2.0')
   assert.equal(alexBench.clean_baseline_policy.canonical_judge, 'gemini-4-neon-medium')
   assert.equal(alexBench.clean_baseline_policy.min_run_utc, '2026-12-06T08:00:00Z')
@@ -428,38 +437,73 @@ test('Schema 2.0 alex-bench.json carries live Unfold & AA pillars, clean Wave 3 
   assert.equal(alexBench.composite_policy.total_pillars, 3)
   assert.deepEqual(alexBench.composite_policy.pillar_ids, ['realism_mark', 'unfold_bench', 'artificial_analysis'])
 
-  assert.equal(alexBench.pillars.realism_mark.status, 'live_wave3_in_progress')
-  assert.equal(alexBench.pillars.realism_mark.full_5_of_5_runs, 0)
-  assert.equal(alexBench.pillars.realism_mark.in_progress_arms, 5)
+  assert.equal(alexBench.pillars.realism_mark.status, 'live_verified')
+  assert.equal(alexBench.pillars.realism_mark.full_5_of_5_runs, 2)
+  assert.equal(alexBench.pillars.realism_mark.in_progress_arms, 3)
   assert.equal(alexBench.pillars.unfold_bench.status, 'live_verified')
   assert.equal(alexBench.pillars.artificial_analysis.status, 'live_verified')
 
   const lead = alexBench.models[0]
-  assert.equal(lead.pillars_complete, '2/3')
-  assert.equal(lead.alex_bench_sum_300, null)
-  assert.equal(lead.alex_bench_mean_100, null)
+  assert.equal(lead.pillars_complete, '3/3')
+  assert.equal(alexBenchPillarSummary(lead).complete, true)
+  assert.equal(lead.alex_bench_sum_300, 158.55)
+  assert.equal(lead.alex_bench_mean_100, 52.85)
+  assert.equal(lead.pillars.realism_mark.best_judge_rubric_0_100, 41.25)
+  assert.equal(lead.pillars.realism_mark.best_composite_score, 4241.0)
   assert.equal(lead.pillars.realism_mark.in_progress_best_judge_rubric_0_100, 51.5)
   assert.equal(lead.pillars.realism_mark.in_progress_peak_scene_0_100, 53.0)
-  const refStack = lead.pillars.realism_mark.in_progress_reference_5090_stack
+  const refStack = lead.pillars.realism_mark.reference_5090_stack
+  assert.ok(refStack)
+  assert.equal(refStack.rank, 1)
   assert.equal(refStack.recipe_id, 'qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k-vision-loop')
-  assert.equal(refStack.judge_rubric_0_100, 42.0)
-  assert.equal(refStack.effective_tok_per_s, 341.4)
-  assert.equal(refStack.scenes_passed, 3)
+  assert.equal(refStack.judge_rubric_0_100, 41.25)
+  assert.equal(refStack.composite_score, 4241.0)
+  assert.equal(refStack.effective_tok_per_s, 272.8)
+  assert.equal(refStack.scenes_passed, 5)
   assert.equal(refStack.scenes_total, 5)
 
   assert.equal(lead.pillars.unfold_bench.score_0_100, 92.3)
   assert.equal(lead.pillars.unfold_bench.memory_decide.decisions_ok, 24)
   assert.equal(lead.pillars.unfold_bench.memory_decide.decisions_total, 24)
   const pairs = pairUnfoldVoiceArms(lead.pillars.unfold_bench.voice_expression.arms)
-  assert.deepEqual(pairs.map(p => [p.label, p.on.expression_score, p.off.expression_score, p.delta]), [
+  assert.deepEqual(pairs.map(p => [p.label, p.on?.expression_score, p.off?.expression_score ?? null, p.delta]), [
     ['UD-IQ4_XS / FP16 KV', 92.3, 82.6, 9.7],
+    ['FP8 / BF16 KV', 91.5, null, null],
     ['NVFP4 / BF16 KV', 91.4, 77.6, 13.8],
     ['UD-IQ4_XS / Q4_0 KV · RTX 5090', 91.0, 80.2, 10.8],
   ])
 
   assert.equal(lead.pillars.artificial_analysis.intelligence_index_0_100, 25.0)
-  assert.equal(lead.pillars.artificial_analysis.open_aa_mirror.completed_receipts[0].benchmark, 'AIME 2025')
-  assert.equal(lead.pillars.artificial_analysis.open_aa_mirror.completed_receipts[0].score_pct, 73.3)
+  const mirrorReceipts = lead.pillars.artificial_analysis.open_aa_mirror.completed_receipts
+  assert.equal(mirrorReceipts.length, 4)
+  assert.equal(mirrorReceipts[0].benchmark, 'AIME 2025 (32K)')
+  assert.equal(mirrorReceipts[0].score_pct, 83.3)
+  assert.equal(mirrorReceipts[0].solved, 25)
+  assert.equal(mirrorReceipts[1].benchmark, 'IFBench (300/300)')
+  assert.equal(mirrorReceipts[1].loose_pct, 51.7)
+  assert.equal(mirrorReceipts[2].non_truncated_pct, 92.2)
+  assert.equal(mirrorReceipts[3].gpu_ref, '1× NVIDIA GeForce RTX 5090 32GB')
+
+  // Frontier Landscape (10 models) & Quantization Curve (schema 1.1)
+  assert.equal(alexBench.frontier_landscape.models.length, 10)
+  assert.equal(
+    alexBench.frontier_landscape.models.filter(m => m.verification_status === 'alexandria_verified').length,
+    1,
+  )
+  assert.equal(
+    alexBench.frontier_landscape.models.filter(m => m.verification_status === 'external_aa_unverified_by_alexandria').length,
+    9,
+  )
+  const qb = alexBench.quant_benchmarks
+  assert.equal(qb.schema_version, '1.1')
+  assert.equal(qb.sovereign_archive_receipt.archived_jsonl_files, 32)
+  assert.equal(qb.sovereign_archive_receipt.archived_requests, 4674)
+  assert.equal(qb.sovereign_archive_receipt.archived_total_tokens, 15111814)
+  assert.deepEqual(
+    Object.keys(qb.models['Qwen/Qwen4-35B-A3B'].suites),
+    ['ifbench', 'aime_2025', 'gpqa_diamond', 'unfold_voice_expression_t0'],
+  )
+
   assert.match(alexBench.open_intelligence_fidelity_policy, /verifiable Open Intelligence/)
   const refBenchmarks = lead.official_model_card_reference.benchmarks
   assert.equal(Object.keys(refBenchmarks).length, 12)
@@ -476,16 +520,55 @@ test('Schema 2.0 alex-bench.json carries live Unfold & AA pillars, clean Wave 3 
   badCardRef.cards[0].creator_model_card_reference.benchmarks.GPQA.score = 150
   assert.equal(isModelCatalog(badCardRef), false)
 
+  // Frontier Landscape & Quantization Curve negative validation tests
+  const badStatus = structuredClone(alexBench.frontier_landscape)
+  badStatus.models[0].verification_status = 'self_reported_unverified'
+  assert.equal(isFrontierLandscape(badStatus), false)
+  const badLandscapeFeed = structuredClone(alexBench)
+  badLandscapeFeed.frontier_landscape = badStatus
+  assert.equal(isAlexBench(badLandscapeFeed), false)
+
+  const badPricing = structuredClone(alexBench.frontier_landscape)
+  badPricing.models[0].pricing_usd_per_1m.blended_3_to_1 = -1
+  assert.equal(isFrontierLandscape(badPricing), false)
+
+  const badArmSha = structuredClone(alexBench.quant_benchmarks)
+  badArmSha.models['Qwen/Qwen4-35B-A3B'].suites.ifbench.arms[0].raw_jsonl_sha256 = 'not-a-valid-sha256'
+  assert.equal(isQuantBenchmarks(badArmSha), false)
+  const badQbFeed = structuredClone(alexBench)
+  badQbFeed.quant_benchmarks = badArmSha
+  assert.equal(isAlexBench(badQbFeed), false)
+
+  const badArchiveSha = structuredClone(alexBench.quant_benchmarks)
+  badArchiveSha.sovereign_archive_receipt.litellm_spendlog_backfill_sha256 = 'deadbeef'
+  assert.equal(isQuantBenchmarks(badArchiveSha), false)
+
+  const badArmCount = structuredClone(alexBench.quant_benchmarks)
+  badArmCount.models['Qwen/Qwen4-35B-A3B'].suites.ifbench.arms[0].items_completed = 301
+  assert.equal(isQuantBenchmarks(badArmCount), false)
+
   // Fail-closed composite & anti-legacy checks
-  const fabricated = structuredClone(alexBench)
+  const partialFeed = structuredClone(alexBench)
+  partialFeed.pillars.realism_mark.status = 'live_wave3_in_progress'
+  partialFeed.pillars.realism_mark.full_5_of_5_runs = 0
+  partialFeed.models[0].pillars.realism_mark.status = 'live_wave3_in_progress'
+  partialFeed.models[0].pillars.realism_mark.full_5_of_5_stacks_evaluated = 0
+  partialFeed.models[0].pillars.realism_mark.stacks = []
+  partialFeed.models[0].pillars.realism_mark.reference_5090_stack = null
+  partialFeed.models[0].pillars_complete = '2/3'
+  partialFeed.models[0].alex_bench_sum_300 = null
+  partialFeed.models[0].alex_bench_mean_100 = null
+  assert.equal(isAlexBench(partialFeed), true)
+
+  const fabricated = structuredClone(partialFeed)
   fabricated.models[0].alex_bench_sum_300 = 210
   assert.equal(isAlexBench(fabricated), false)
 
-  const tamperedLabel = structuredClone(alexBench)
+  const tamperedLabel = structuredClone(partialFeed)
   tamperedLabel.models[0].pillars_complete = '3/3'
   assert.equal(isAlexBench(tamperedLabel), false)
 
-  const verifiedWithoutFullStack = structuredClone(alexBench)
+  const verifiedWithoutFullStack = structuredClone(partialFeed)
   verifiedWithoutFullStack.models[0].pillars.realism_mark.status = 'live_verified'
   verifiedWithoutFullStack.models[0].pillars_complete = '3/3'
   verifiedWithoutFullStack.models[0].alex_bench_sum_300 = 168.8
@@ -493,7 +576,7 @@ test('Schema 2.0 alex-bench.json carries live Unfold & AA pillars, clean Wave 3 
   assert.equal(isAlexBench(verifiedWithoutFullStack), false)
 
   const legacyOpus = structuredClone(alexBench)
-  legacyOpus.models[0].pillars.realism_mark.in_progress_stacks[0].judge_model = 'claude-opus-4-5'
+  legacyOpus.models[0].pillars.realism_mark.stacks[0].judge_model = 'claude-opus-4-5'
   assert.equal(isAlexBench(legacyOpus), false)
 
   for (const tamper of [
@@ -507,7 +590,7 @@ test('Schema 2.0 alex-bench.json carries live Unfold & AA pillars, clean Wave 3 
     },
     copy => {
       copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
-      copy.models[0].pillars.realism_mark.in_progress_stacks[0].judge_model = 'opus-4-5'
+      copy.models[0].pillars.realism_mark.stacks[0].judge_model = 'opus-4-5'
     },
     copy => {
       copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
@@ -523,25 +606,15 @@ test('Schema 2.0 alex-bench.json carries live Unfold & AA pillars, clean Wave 3 
     assert.equal(isAlexBench(copy), false)
   }
 
-  const completeFeed = structuredClone(alexBench)
-  const finishedStack = structuredClone(completeFeed.models[0].pillars.realism_mark.in_progress_stacks[0])
-  finishedStack.rank = 1
-  finishedStack.scenes_completed = 5
-  finishedStack.scenes_passed = 5
-  completeFeed.pillars.realism_mark.status = 'live_verified'
-  completeFeed.pillars.realism_mark.full_5_of_5_runs = 1
-  completeFeed.models[0].pillars.realism_mark.status = 'live_verified'
-  completeFeed.models[0].pillars.realism_mark.full_5_of_5_stacks_evaluated = 1
-  completeFeed.models[0].pillars.realism_mark.stacks = [finishedStack]
-  completeFeed.models[0].pillars_complete = '3/3'
-  completeFeed.models[0].alex_bench_sum_300 = 168.8
-  completeFeed.models[0].alex_bench_mean_100 = 56.3
-  assert.equal(alexBenchPillarSummary(completeFeed.models[0]).complete, true)
-  assert.equal(isAlexBench(completeFeed), true)
-
   const badPillar = structuredClone(alexBench)
   badPillar.composite_policy.total_pillars = 2
   assert.equal(isAlexBench(badPillar), false)
+
+  // Confirm benchmarks HTML & JS contain zero banned landing words
+  const bannedRe = /\b(?:D[1-9]|GTM|rail|lanes?)\b/i
+  assert.doesNotMatch(read('./alexandria/benchmarks/index.html'), bannedRe)
+  assert.doesNotMatch(read('./alexandria/benchmarks.js'), bannedRe)
+  assert.doesNotMatch(read('./alexandria/overview.js'), bannedRe)
 })
 
 test('Pareto Y bounds, signed deltas, judge/GPU formatting, and overview max selection', () => {
@@ -813,5 +886,8 @@ test('Alexandria assets, OFL fonts, hero artwork, safe DOM, and Ptolemaic WCAG A
     const contents = fileText(readFileSync(file))
     assert.deepEqual(scan(`apps/landing/${file.slice(fileURLToPath(landingRoot).length)}`, contents, privacyList), [])
     if (file.endsWith('.js')) assert.doesNotMatch(contents, /innerHTML|outerHTML|insertAdjacentHTML/, file)
+    if (/\.(?:html|js|json|css)$/.test(file)) {
+      assert.doesNotMatch(contents, /(?:alexandria|inference-recipes)\/(?:(?:blob|tree)\/)?main\b/i, file)
+    }
   }
 })

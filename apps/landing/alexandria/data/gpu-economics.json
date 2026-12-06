@@ -2,7 +2,7 @@
   "schema_version": "1.1",
   "updated_at": "2026-12-05",
   "model": "Qwen/Qwen4-35B-A3B",
-  "catalog_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/main/recipes.json",
+  "catalog_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/recipes.json",
   "methodology_note": "All throughput, TTFT, and GPU power values are directly measured receipts (200 ms nvidia-smi telemetry, temperature=1.0, reasoning_effort=high on coding workloads; Open Tokens = tokens produced by open-weight models during inference, never a tradable crypto token). Entries without a completed Realism-Bench v2.0 run set bench=null rather than fabricating scores.",
   "defaults": {
     "reference_gpu": "rtx-5090-32gb",

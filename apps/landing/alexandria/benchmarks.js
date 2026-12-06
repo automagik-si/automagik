@@ -103,10 +103,22 @@ export function gpuHourlyRent(run, economics) {
   return match ? economics.gpus[match].rent_usd_per_hr : null
 }
 
+function referenceGpuShortTitle(gpu, recipeId = '') {
+  const name = normalizeGpuName(gpu, recipeId)
+  return name.replace(/\bNVIDIA\s+GeForce\s+/i, '')
+}
+
+function formatPriceUsd(value) {
+  if (!Number.isFinite(value)) return '—'
+  const needsThree = Math.abs(Math.round(value * 100) * 10 - Math.round(value * 1000)) > 0
+  return usd(value, needsThree ? 3 : 2)
+}
+
 export function quantGroupKey(weightsQuant, kvQuant) {
   const weights = String(weightsQuant ?? '').toUpperCase()
   const kv = String(kvQuant ?? '').toLowerCase()
   if (weights.includes('NVFP4') && kv === 'bf16') return 'nvfp4-bf16'
+  if (weights === 'FP8' && kv === 'bf16') return 'fp8-bf16'
   if (weights.includes('UD-IQ4_XS') && kv === 'fp16') return 'iq4-fp16'
   if (weights.includes('UD-IQ4_XS') && kv === 'q4_0') return 'iq4-q4'
   return `${weights.toLowerCase()}-${kv}`
@@ -115,6 +127,7 @@ export function quantGroupKey(weightsQuant, kvQuant) {
 export function quantDisplayLabel(weightsQuant, kvQuant) {
   const key = quantGroupKey(weightsQuant, kvQuant)
   if (key === 'nvfp4-bf16') return 'NVFP4 / BF16 KV'
+  if (key === 'fp8-bf16') return 'FP8 / BF16 KV'
   if (key === 'iq4-fp16') return 'UD-IQ4_XS / FP16 KV'
   if (key === 'iq4-q4') return 'UD-IQ4_XS / Q4_0 KV'
   return `${weightsQuant} / ${String(kvQuant ?? '').toUpperCase()} KV`
@@ -256,11 +269,14 @@ function renderScoreboard(alexBench, ranking) {
       + ' cloud rent against craft quality.'
   }
 
-  updatePillarStatus('realism-pillar-status', 'realism_mark', realismPillar.status)
-  updatePillarStatus('unfold-pillar-status', 'unfold_bench', unfoldPillar.status)
-  updatePillarStatus('aa-pillar-status', 'artificial_analysis', aaPillar.status)
+  updatePillarStatus('realism-pillar-status', 'realism_mark', rm.status ?? realismPillar.status)
+  updatePillarStatus('unfold-pillar-status', 'unfold_bench', ub.status ?? unfoldPillar.status)
+  updatePillarStatus('aa-pillar-status', 'artificial_analysis', aa.status ?? aaPillar.status)
 
-  const isPartialWave3 = realismPillar.full_5_of_5_runs === 0
+  const realismCard = byId('pillar-card-realism')
+  if (realismCard) realismCard.classList.toggle('score-card-verified', rm.status === 'live_verified')
+
+  const isPartialWave3 = ranking.full_runs_count === 0 && (rm.stacks?.length ?? 0) === 0
   const scorePool = (isPartialWave3
     ? [
       ...ranking.in_progress_partial_runs.map(run => run.avg_judge_score),
@@ -278,15 +294,72 @@ function renderScoreboard(alexBench, ranking) {
   ), null)
   const peakScene = peakRun?.peak_scene_judge_score ?? rm.in_progress_peak_scene_0_100 ?? null
   const peakGpu = peakRun ? shortGpuName(peakRun.gpu, peakRun.recipe_id) : ''
-  const ref5090 = rm.reference_5090_stack ?? rm.in_progress_reference_5090_stack
+  const liveRef5090 = rm.reference_5090_stack
+  const ref5090 = liveRef5090 ?? rm.in_progress_reference_5090_stack
   const activeArms = ranking.full_runs_count + ranking.partial_runs_count
+
+  const banner = byId('composite-banner')
+  if (banner) {
+    const isComplete = lead.pillars_complete === '3/3' && lead.alex_bench_mean_100 != null
+    const scoreCell = node('div', `composite-cell composite-cell-score${isComplete ? ' is-complete' : ''}`)
+    const scoreTop = node('div', 'composite-cell-top')
+    scoreTop.append(
+      node('span', 'composite-label', 'Alex-Bench Composite'),
+      badge(isComplete ? '3/3 Pillars Live Verified' : 'Composite pending', isComplete ? 'live' : 'proposal'),
+    )
+    const scoreReadout = node('p', 'composite-readout')
+    if (isComplete) {
+      scoreReadout.append(
+        node('strong', 'composite-num', number(lead.alex_bench_mean_100, 2, 2)),
+        node('span', 'score-unit', ' / 100'),
+        node('span', 'score-sep', ' · '),
+        node('span', 'composite-sum number', `${number(lead.alex_bench_sum_300, 2, 2)} / 300`),
+      )
+    } else {
+      scoreReadout.append(
+        node('span', 'composite-pending-text', `${lead.pillars_complete} pillars verified · awaiting clean 5/5 Realism Mark`),
+      )
+    }
+    scoreCell.append(scoreTop, scoreReadout)
+
+    const cells = [scoreCell]
+    if (ref5090) {
+      const refCell = node('div', `composite-cell composite-cell-ref${liveRef5090 ? ' is-live-ref' : ''}`)
+      const refTitle = liveRef5090
+        ? `#${liveRef5090.rank ?? 1} Public Reference: ${referenceGpuShortTitle(liveRef5090.gpu, liveRef5090.recipe_id)}`
+        : `Public Reference: ${referenceGpuShortTitle(ref5090.gpu, ref5090.recipe_id)}`
+      const refTop = node('div', 'composite-cell-top')
+      refTop.append(
+        node('span', 'composite-label', refTitle),
+        badge(
+          liveRef5090
+            ? `${liveRef5090.scenes_passed}/${liveRef5090.scenes_total} pass`
+            : `${ref5090.scenes_passed}/${ref5090.scenes_total} in progress`,
+          liveRef5090 ? 'live' : 'proposal',
+        ),
+      )
+      const refBits = [
+        `${ref5090.scenes_passed}/${ref5090.scenes_total} pass`,
+        `${number(ref5090.judge_rubric_0_100, 2, 1)} Neon Judge`,
+      ]
+      if (Number.isFinite(ref5090.composite_score)) {
+        refBits.push(`${number(ref5090.composite_score, 0)} score`)
+      }
+      if (Number.isFinite(ref5090.effective_tok_per_s)) {
+        refBits.push(`${number(ref5090.effective_tok_per_s, 1, 1)} tok/s`)
+      }
+      refCell.append(refTop, node('p', 'composite-ref-meta', refBits.join(' · ')))
+      cells.push(refCell)
+    }
+    banner.replaceChildren(...cells)
+  }
 
   const realismHero = byId('realism-hero-score')
   if (realismHero) {
     const parts = []
     if (isPartialWave3) parts.push(node('span', 'score-unit', 'up to '))
     parts.push(
-      node('strong', 'score-num', number(topJudge, 1, 1)),
+      node('strong', 'score-num', number(topJudge, 2, 1)),
       node('span', 'score-unit', ' / 100 avg'),
     )
     realismHero.replaceChildren(...parts)
@@ -294,16 +367,21 @@ function renderScoreboard(alexBench, ranking) {
   const realismMeta = byId('realism-hero-meta')
   if (realismMeta) {
     const bits = []
-    if (peakScene != null) {
-      bits.push(`${number(peakScene, 1, 1)} peak${peakGpu ? ` on ${peakGpu}` : ''}`)
-    }
-    if (ref5090) {
+    if (liveRef5090) {
+      const refName = referenceGpuShortTitle(liveRef5090.gpu, liveRef5090.recipe_id)
+      bits.push(`#${liveRef5090.rank ?? 1} ${refName} (${liveRef5090.scenes_passed}/${liveRef5090.scenes_total} pass · ${number(liveRef5090.composite_score, 0)} score · ${number(liveRef5090.effective_tok_per_s, 1, 1)} tok/s)`)
+    } else if (ref5090) {
       const refGpu = compactGpuName(ref5090.gpu, ref5090.recipe_id)
       const score = number(ref5090.judge_rubric_0_100, 1, 1)
       const tps = number(ref5090.effective_tok_per_s, 1, 1)
       bits.push(`${score} / ${tps} tok/s on ${refGpu}`)
     }
-    bits.push(`${activeArms} live Wave 3 arms`)
+    if (peakScene != null) {
+      bits.push(`${number(peakScene, 1, 1)} peak${peakGpu ? ` on ${peakGpu}` : ''}`)
+    }
+    bits.push(ranking.full_runs_count > 0
+      ? `${ranking.full_runs_count} verified 5/5 · ${ranking.partial_runs_count} Wave 3 arms`
+      : `${activeArms} live Wave 3 arms`)
     realismMeta.textContent = bits.join(' · ')
   }
 
@@ -324,7 +402,8 @@ function renderScoreboard(alexBench, ranking) {
       + ` · ${ub.cases_completed} cases`
   }
 
-  const aime = aa.open_aa_mirror.completed_receipts[0]
+  const receipts = aa.open_aa_mirror.completed_receipts
+  const aime = receipts.find(item => /aime/i.test(item.benchmark)) ?? receipts[0]
   const qwen38 = aa.reference_peers.find(peer => /3\.8/i.test(peer.model))
     ?? aa.reference_peers.at(-1)
   const aaHero = byId('aa-hero-score')
@@ -350,9 +429,19 @@ function renderScoreboard(alexBench, ranking) {
       bits.push(`${signed(diff, 1)} vs ${qwen38.model}`)
     }
     if (aime) {
-      const aimeGpu = compactGpuName(aime.gpu_ref)
-      const nonTrunc = `${aime.non_truncated_solved}/${aime.non_truncated_total} non-truncated`
-      bits.push(`${aime.solved}/${aime.total} on ${aimeGpu} (${nonTrunc})`)
+      let summary = aime.solved != null
+        ? `${aime.solved}/${aime.total} solved`
+        : `${aime.total} items`
+      if (aime.gpu_ref) summary += ` on ${compactGpuName(aime.gpu_ref)}`
+      if (aime.non_truncated_solved != null && aime.non_truncated_total != null) {
+        summary += ` (${aime.non_truncated_solved}/${aime.non_truncated_total} non-truncated)`
+      } else if (aime.non_truncated_pct != null) {
+        summary += ` (${number(aime.non_truncated_pct, 1, 1)}% non-truncated)`
+      }
+      bits.push(summary)
+    }
+    if (receipts.length > 1) {
+      bits.push(`${receipts.length} verified mirror receipts`)
     }
     aaMeta.textContent = bits.join(' · ')
   }
@@ -794,11 +883,16 @@ function mountThinkingComparator(alexBench, state) {
 
         const head = node('div', 'think-card-head')
         const titleWrap = node('div')
+        const metaBits = []
+        if (pair.on?.say_acc_pct != null) metaBits.push(`Say accuracy ${number(pair.on.say_acc_pct, 1, 1)}%`)
+        if (pair.on?.pt_br_pct != null) metaBits.push(`PT-BR ${number(pair.on.pt_br_pct, 0)}%`)
+        if (pair.on?.forbid_pct != null) metaBits.push(`Forbid ${number(pair.on.forbid_pct, 1, 1)}%`)
+        if (pair.on?.leak_pct != null) metaBits.push(`Leak ${number(pair.on.leak_pct, 1, 1)}%`)
+        if (!metaBits.length) metaBits.push(pair.gpu_ref ?? 'Production serving quantization')
+        metaBits.push(`${unfold.voice_expression.cases_per_arm} cases/arm`)
         titleWrap.append(
           node('h3', '', pair.label),
-          node('p', 'think-card-meta', pair.on?.say_acc_pct != null
-            ? `Say accuracy ${number(pair.on.say_acc_pct, 1, 1)}% · PT-BR ${number(pair.on.pt_br_pct, 0)}% · ${unfold.voice_expression.cases_per_arm} cases/arm`
-            : `${pair.gpu_ref ?? 'Production serving quantization'} · ${unfold.voice_expression.cases_per_arm} cases/arm`),
+          node('p', 'think-card-meta', metaBits.join(' · ')),
         )
         const badges = node('div', 'badges')
         if (pair.is5090) badges.append(badge(`${refShort} Reference`, 'ka-role-badge'))
@@ -972,49 +1066,98 @@ function renderArtificialAnalysis(alexBench) {
   const aa = lead.pillars.artificial_analysis
   const mirror = aa.open_aa_mirror
 
-  // Left card: AA v5.0.2 comparison bars
+  // Left card: Full 10-Model Frontier Landscape (or fallback to reference_peers)
+  const landscape = alexBench.frontier_landscape
   const indexHead = node('div', 'aa-panel-head')
   const titleWrap = node('div')
+  const landscapeRows = landscape?.models?.length
+    ? landscape.models.map(item => ({
+      id: item.id,
+      name: item.model,
+      provider: item.provider,
+      openWeights: item.open_weights,
+      score: item.aa_intelligence_index_v5_0_2,
+      verificationStatus: item.verification_status,
+      pricing: item.pricing_usd_per_1m ?? null,
+      isAlex: Boolean(item.is_alex_served || item.verification_status === 'alexandria_verified'),
+    }))
+    : [
+      ...aa.reference_peers.map(peer => ({
+        id: peer.model.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+        name: peer.model,
+        provider: peer.provider ?? null,
+        openWeights: false,
+        score: peer.intelligence_index,
+        verificationStatus: peer.verification_status ?? 'external_aa_unverified_by_alexandria',
+        pricing: peer.blended_usd_per_1m != null ? { blended_3_to_1: peer.blended_usd_per_1m } : null,
+        isAlex: false,
+      })),
+      {
+        id: 'alex-lead',
+        name: `${lead.model} (Alex)`,
+        provider: 'Alexandria / Automagik',
+        openWeights: true,
+        score: aa.intelligence_index_0_100,
+        verificationStatus: 'alexandria_verified',
+        pricing: null,
+        isAlex: true,
+      },
+    ]
+  landscapeRows.sort((a, b) => b.score - a.score)
+
   titleWrap.append(
-    node('p', 'eyebrow', `Official Snapshot · ${aa.snapshot_date ?? '2026-12-06'} · ${aa.effort ?? 'xhigh'} effort`),
-    Object.assign(node('h3', '', aa.suite), { id: 'aa-index-heading' }),
+    node('p', 'eyebrow', `Frontier Landscape · ${landscape?.updated_at ?? aa.snapshot_date ?? '2026-12-06'} · ${aa.effort ?? 'xhigh'} effort`),
+    Object.assign(node('h3', '', landscape?.models?.length ? 'Frontier Landscape (AA v5.0.2)' : aa.suite), { id: 'aa-index-heading' }),
   )
-  indexHead.append(titleWrap, badge('Live verified', 'live'))
+  indexHead.append(titleWrap, badge(`${landscapeRows.length} models`, 'ka-role-badge'))
 
-  const rows = [
-    ...aa.reference_peers.map(peer => ({
-      name: peer.model,
-      score: peer.intelligence_index,
-      isAlex: false,
-    })),
-    {
-      name: `${lead.model} (Alex)`,
-      score: aa.intelligence_index_0_100,
-      isAlex: true,
-    },
-  ].sort((a, b) => b.score - a.score)
+  const landscapeNote = node('p', 'aa-landscape-note',
+    'External frontier scores come from Artificial Analysis v5.0.2 & official provider list pricing'
+    + ' and are clearly marked as not yet independently audited by Alexandria.')
 
-  const maxScore = Math.max(50, ...rows.map(row => row.score))
+  const maxScore = Math.max(60, ...landscapeRows.map(row => row.score))
   const barList = node('div', 'aa-bars')
-  for (const row of rows) {
+  for (const row of landscapeRows) {
     const item = node('div', `aa-bar-item${row.isAlex ? ' is-alex' : ''}`)
+    item.dataset.modelId = row.id
     const labelRow = node('div', 'aa-bar-label')
-    const nameEl = node('span', 'aa-bar-name', row.name)
-    if (row.isAlex) nameEl.append(' ', badge('Alex Base', 'ka-role-badge'))
-    labelRow.append(nameEl, node('strong', 'number', number(row.score, 1, 1)))
+    const identity = node('div', 'aa-bar-identity')
+    identity.append(node('span', 'aa-bar-name', row.name))
+    if (row.provider) identity.append(node('span', 'aa-bar-provider', row.provider))
+    labelRow.append(identity, node('strong', 'aa-bar-score number', number(row.score, 1, 1)))
+
+    const badgeRow = node('div', 'aa-landscape-badges')
+    if (row.openWeights) badgeRow.append(badge('Open weights', 'ka-role-badge'))
+    if (row.verificationStatus === 'alexandria_verified') {
+      badgeRow.append(badge('Alexandria Verified ✓', 'live'))
+    } else {
+      badgeRow.append(badge('AA + Official (not yet audited by Alexandria)', 'proposal'))
+    }
+
     const track = node('div', 'aa-bar-track')
     track.setAttribute('role', 'img')
     track.setAttribute('aria-label', `${row.name}: ${number(row.score, 1, 1)} on ${aa.suite}`)
     const fill = node('div', `aa-bar-fill${row.isAlex ? ' is-alex' : ''}`)
     fill.style.width = `${Math.min(100, (row.score / maxScore) * 100)}%`
     track.append(fill)
-    item.append(labelRow, track)
+
+    let priceText = 'Open-weight reference'
+    if (row.pricing && row.pricing.blended_3_to_1 != null) {
+      priceText = `${formatPriceUsd(row.pricing.blended_3_to_1)}/1M blended`
+      if (row.pricing.input != null && row.pricing.output != null) {
+        const freeSuffix = row.isAlex ? ' · $0.00 alex-free idle' : ''
+        priceText += ` (${formatPriceUsd(row.pricing.input)} in / ${formatPriceUsd(row.pricing.output)} out${freeSuffix})`
+      }
+    }
+    const priceLine = node('p', 'aa-bar-pricing', priceText)
+
+    item.append(labelRow, badgeRow, track, priceLine)
     barList.append(item)
   }
 
   const indexFoot = node('div', 'card-links')
   indexFoot.append(link('Artificial Analysis ↗', aa.source_url ?? alexBench.pillars.artificial_analysis.url))
-  indexCard.replaceChildren(indexHead, barList, indexFoot)
+  indexCard.replaceChildren(indexHead, landscapeNote, barList, indexFoot)
 
   // Right card: Open AA-Mirror receipts + roadmap
   const mirrorHead = node('div', 'aa-panel-head')
@@ -1033,14 +1176,30 @@ function renderArtificialAnalysis(alexBench) {
       node('span', 'aa-receipt-bench', receipt.benchmark),
       badge(receipt.quant, 'ka-role-badge'),
     )
+    const countText = receipt.solved != null
+      ? ` (${receipt.solved}/${receipt.total} solved)`
+      : ` (${receipt.total} items)`
     const scoreLine = node('p', 'aa-receipt-score')
     scoreLine.append(
       node('strong', 'score-num', `${number(receipt.score_pct, 1, 1)}%`),
-      node('span', 'score-unit', ` (${receipt.solved}/${receipt.total} solved)`),
+      node('span', 'score-unit', countText),
     )
-    const detail = node('p', 'aa-receipt-detail',
-      `${receipt.non_truncated_solved}/${receipt.non_truncated_total} non-truncated solved · ${receipt.gpu_ref}`)
-    box.append(top, scoreLine, detail)
+    const detailBits = []
+    if (receipt.loose_pct != null) {
+      detailBits.push(`${number(receipt.loose_pct, 1, 1)}% loose`)
+    }
+    if (receipt.non_truncated_solved != null && receipt.non_truncated_total != null) {
+      detailBits.push(`${receipt.non_truncated_solved}/${receipt.non_truncated_total} non-truncated solved`)
+    } else if (receipt.non_truncated_pct != null) {
+      detailBits.push(`${number(receipt.non_truncated_pct, 1, 1)}% non-truncated`)
+    }
+    if (receipt.gpu_ref) {
+      detailBits.push(normalizeGpuName(receipt.gpu_ref))
+    }
+    box.append(top, scoreLine)
+    if (detailBits.length) {
+      box.append(node('p', 'aa-receipt-detail', detailBits.join(' · ')))
+    }
     receiptsWrap.append(box)
   }
 
@@ -1105,6 +1264,224 @@ function renderArtificialAnalysis(alexBench) {
   }
 }
 
+const QUANT_SUITE_LABELS = Object.freeze({
+  ifbench: 'IFBench',
+  aime_2025: 'AIME 2025',
+  gpqa_diamond: 'GPQA-Diamond',
+  unfold_voice_expression_t0: 'Unfold Voice',
+})
+
+function quantArmSecondaryMetrics(arm) {
+  const items = []
+  if (arm.loose_pct != null) items.push(`${number(arm.loose_pct, 1, 1)}% loose`)
+  if (arm.non_truncated_pct != null) items.push(`${number(arm.non_truncated_pct, 1, 1)}% non-truncated`)
+  if (arm.solved != null) {
+    const denom = arm.status === 'completed' ? arm.items_total : arm.items_completed
+    items.push(`${arm.solved}/${denom} solved`)
+  }
+  if (arm.non_truncated_solved != null && arm.non_truncated_total != null) {
+    items.push(`${arm.non_truncated_solved}/${arm.non_truncated_total} non-truncated`)
+  }
+  if (arm.say_acc_pct != null) items.push(`${number(arm.say_acc_pct, 1, 1)}% say acc`)
+  if (arm.pt_br_pct != null) items.push(`${number(arm.pt_br_pct, 1, 1)}% PT-BR`)
+  if (arm.forbid_pct != null) items.push(`${number(arm.forbid_pct, 1, 1)}% forbid`)
+  if (arm.leak_pct != null) items.push(`${number(arm.leak_pct, 1, 1)}% leak`)
+  return items
+}
+
+function formatMultiRunSummary(arm) {
+  if (arm.n_runs == null) return null
+  if (arm.n_runs > 1 && arm.median != null && arm.min != null && arm.max != null) {
+    return `n=${arm.n_runs} · median ${number(arm.median, 1, 1)} (${number(arm.min, 1, 1)}–${number(arm.max, 1, 1)})`
+  }
+  return `n=${arm.n_runs}`
+}
+
+function mountQuantCurve(alexBench, state) {
+  const section = byId('quant-curve-section')
+  const subtitle = byId('quant-curve-subtitle')
+  const findingsHost = byId('quant-findings')
+  const tabsHost = byId('quant-suite-tabs')
+  const panelHost = byId('quant-suite-panel')
+  const archiveHost = byId('sovereign-archive-receipt')
+  if (!section || !findingsHost || !tabsHost || !panelHost || !archiveHost) return
+
+  const qb = alexBench.quant_benchmarks
+  const leadModel = alexBench.models[0]?.model
+  const modelQuant = qb?.models?.[leadModel] ?? (qb?.models ? Object.values(qb.models)[0] : null)
+  if (!qb || !modelQuant?.suites) {
+    section.hidden = true
+    return
+  }
+  section.hidden = false
+
+  if (subtitle && qb.purpose) subtitle.textContent = qb.purpose
+
+  const findings = (modelQuant.key_findings ?? []).slice(0, 4)
+  if (findings.length) {
+    const cards = findings.map(entry => {
+      const card = node('article', 'quant-finding-card')
+      const colonIdx = entry.indexOf(':')
+      if (colonIdx > 0 && colonIdx < 80) {
+        card.append(
+          node('p', 'quant-finding-title', entry.slice(0, colonIdx)),
+          node('p', 'quant-finding-body', entry.slice(colonIdx + 1).trim()),
+        )
+      } else {
+        card.append(node('p', 'quant-finding-body', entry))
+      }
+      return card
+    })
+    findingsHost.replaceChildren(...cards)
+  } else {
+    findingsHost.replaceChildren()
+  }
+
+  const suiteEntries = Object.entries(modelQuant.suites)
+  if (!suiteEntries.some(([id]) => id === state.suiteId)) {
+    state.suiteId = suiteEntries[0]?.[0] ?? null
+  }
+
+  const tabButtons = suiteEntries.map(([suiteId, suite]) => choiceButton(
+    QUANT_SUITE_LABELS[suiteId] ?? suite.display_name,
+    suiteId,
+  ))
+  tabsHost.replaceChildren(...tabButtons)
+
+  function paintSuite() {
+    for (const btn of tabButtons) btn.setAttribute('aria-pressed', String(btn.value === state.suiteId))
+    const active = modelQuant.suites[state.suiteId]
+    if (!active) {
+      panelHost.replaceChildren()
+      return
+    }
+
+    const header = node('div', 'quant-suite-head')
+    const headText = node('div')
+    headText.append(
+      node('p', 'eyebrow', `${leadModel} · ${active.items_total} items · Schema ${qb.schema_version}`),
+      node('h3', '', active.display_name),
+    )
+    const headBadges = node('div', 'badges')
+    headBadges.append(badge(`${active.arms.length} arms`, 'ka-role-badge'))
+    if (active.creator_card_reference_pct != null) {
+      headBadges.append(badge(`Creator Card Reference: ${number(active.creator_card_reference_pct, 1, 1)}%`, 'proposal'))
+    }
+    header.append(headText, headBadges)
+
+    const isPct = active.primary_metric.endsWith('_pct')
+    const metricLabel = active.primary_metric === 'strict_pct'
+      ? 'strict'
+      : (active.primary_metric === 'expression_score' ? 'expression' : 'score')
+
+    const grid = node('div', 'quant-arms-grid')
+    for (const arm of active.arms) {
+      const primary = arm[active.primary_metric]
+      const isCompleted = arm.status === 'completed'
+      const card = node('article', `quant-arm-card${isCompleted ? '' : ' is-in-progress'}`)
+      card.dataset.armId = arm.arm_id
+
+      const armHead = node('div', 'quant-arm-head')
+      const titleBox = node('div')
+      const quantTitle = quantDisplayLabel(arm.weights_quant, arm.kv_dtype)
+      const conditionBits = []
+      if (arm.temperature != null) conditionBits.push(`t=${number(arm.temperature, 1, 1)}`)
+      if (arm.max_tokens != null) conditionBits.push(`${Math.round(arm.max_tokens / 1024)}K`)
+      const headingText = conditionBits.length ? `${quantTitle} · ${conditionBits.join(' · ')}` : quantTitle
+      titleBox.append(
+        node('h4', '', headingText),
+        node('p', 'quant-arm-gpu', normalizeGpuName(arm.gpu_ref)),
+      )
+      const statusBadge = isCompleted
+        ? badge(`Completed (${arm.items_completed}/${arm.items_total})`, 'live')
+        : badge(`In progress (${arm.items_completed}/${arm.items_total})`, 'proposal')
+      armHead.append(titleBox, statusBadge)
+
+      const scoreRow = node('div', 'quant-metric-row')
+      const track = node('div', 'quant-bar-track')
+      track.setAttribute('role', 'img')
+      track.setAttribute('aria-label', `${headingText}: ${number(primary, 1, 1)}${isPct ? '%' : ''} ${metricLabel}`
+        + (active.creator_card_reference_pct != null
+          ? ` (creator card reference ${number(active.creator_card_reference_pct, 1, 1)}%)`
+          : ''))
+      const fill = node('div', `quant-bar-fill${isCompleted ? '' : ' is-in-progress'}`)
+      fill.style.width = `${Math.min(100, primary)}%`
+      track.append(fill)
+      if (active.creator_card_reference_pct != null) {
+        const refMarker = node('div', 'quant-ref-marker')
+        refMarker.style.left = `${Math.min(100, active.creator_card_reference_pct)}%`
+        refMarker.title = `Creator card reference: ${number(active.creator_card_reference_pct, 1, 1)}%`
+        track.append(refMarker)
+      }
+      const primaryReadout = node('strong', 'quant-primary-score number', `${number(primary, 1, 1)}${isPct ? '%' : ''}`)
+      scoreRow.append(track, primaryReadout)
+
+      const parts = [armHead, scoreRow]
+
+      const secondary = quantArmSecondaryMetrics(arm)
+      if (active.creator_card_reference_pct != null) {
+        secondary.push(`Creator card ${number(active.creator_card_reference_pct, 1, 1)}%`)
+      }
+      if (secondary.length) {
+        const secRow = node('p', 'quant-secondary', secondary.join(' · '))
+        parts.push(secRow)
+      }
+
+      if (arm.notes) {
+        parts.push(node('p', 'quant-arm-note', arm.notes))
+      }
+
+      const foot = node('div', 'quant-arm-foot')
+      const multiRun = formatMultiRunSummary(arm)
+      if (multiRun) foot.append(node('span', 'quant-chip', multiRun))
+      if (arm.routing_mode) {
+        foot.append(node('span', 'quant-chip', arm.routing_mode.replaceAll('_', ' ')))
+      }
+      if (arm.raw_jsonl_sha256) {
+        const shaChip = node('code', 'quant-sha', `sha256: ${arm.raw_jsonl_sha256.slice(0, 8)}…`)
+        shaChip.title = `SHA-256: ${arm.raw_jsonl_sha256}`
+        foot.append(shaChip)
+      }
+      if (foot.childNodes.length) parts.push(foot)
+
+      card.append(...parts)
+      grid.append(card)
+    }
+
+    panelHost.replaceChildren(header, grid)
+  }
+
+  tabsHost.onclick = event => {
+    const btn = event.target.closest('button')
+    if (!btn) return
+    state.suiteId = btn.value
+    paintSuite()
+  }
+
+  const archive = qb.sovereign_archive_receipt
+  if (archive) {
+    const tokensMillions = number(archive.archived_total_tokens / 1e6, 2, 2)
+    const summaryText = `${number(archive.archived_jsonl_files, 0)} raw JSONL files`
+      + ` · ${number(archive.archived_requests, 0)} requests`
+      + ` · ${tokensMillions}M tokens`
+      + ' · SHA-256 attested (zero raw prompts/canaries in public git)'
+    const archiveParts = [
+      badge('Sovereign Archive Receipt', 'live'),
+      node('span', 'sovereign-archive-text', summaryText),
+    ]
+    if (archive.litellm_spendlog_backfill_sha256) {
+      const backfill = node('code', 'quant-sha', `backfill sha256: ${archive.litellm_spendlog_backfill_sha256.slice(0, 8)}…`)
+      backfill.title = `Spendlog backfill SHA-256: ${archive.litellm_spendlog_backfill_sha256}`
+      archiveParts.push(backfill)
+    }
+    archiveHost.replaceChildren(...archiveParts)
+  } else {
+    archiveHost.replaceChildren()
+  }
+
+  paintSuite()
+}
+
 function renderHardwareGateAndDrawer(alexBench, models) {
   const receipts = models.cards.filter(card => card.live_receipt)
   const passing = receipts.filter(card => card.live_receipt.verdict === 'PASS')
@@ -1144,7 +1521,7 @@ function renderHardwareGateAndDrawer(alexBench, models) {
   if (policyEl) {
     const compositeText = !pillarSummary.complete || lead.alex_bench_sum_300 === null
       ? `null (${pillarSummary.label} pillars verified)`
-      : `${number(lead.alex_bench_sum_300, 1, 1)} / 300 (${number(lead.alex_bench_mean_100, 1, 1)} mean)`
+      : `${number(lead.alex_bench_sum_300, 2, 1)} / 300 (${number(lead.alex_bench_mean_100, 2, 1)} mean)`
     const verifiedNames = pillarSummary.verifiedIds.map(id => PILLAR_SHORT_NAMES[id])
     const pendingNames = pillarSummary.pendingIds.map(id => PILLAR_SHORT_NAMES[id])
     const statusNote = pillarSummary.complete
@@ -1182,8 +1559,8 @@ function renderHardwareGateAndDrawer(alexBench, models) {
       parts.push(metricList('reference-stack-metrics', [
         ['Reference engine & quant', `${refStack.engine} · ${refStack.weights_quant}`, `${refStack.kv_quant} KV · ${refStack.gpu}`],
         [
-          `Wave 3 ${formatJudgeName(refStack.judge_model)}`,
-          `${number(refStack.judge_rubric_0_100, 1, 1)} / 100 avg`,
+          `${refStack.rank != null ? `Ranked #${refStack.rank}` : 'Wave 3'} ${formatJudgeName(refStack.judge_model)}`,
+          `${number(refStack.judge_rubric_0_100, 2, 1)} / 100 avg`,
           `${refStack.scenes_passed}/${refStack.scenes_total} scenes`
             + ` · ${number(refStack.effective_tok_per_s, 1, 1)} tok/s`
             + ` · ${number(refStack.avg_fps, 1, 1)} FPS`,
@@ -1246,6 +1623,7 @@ export function mountBenchmarks() {
 
   const paretoState = { axis: 'effective_tok_per_s', fleet: 'all', quant: 'all', selectedId: null }
   const thinkingState = { mode: 'paired' }
+  const quantState = { suiteId: null }
 
   const renderBenchmarks = ({ alexBench, ranking, models, economics }) => {
     const refPolicy = alexBench.reference_benchmark_policy
@@ -1256,6 +1634,7 @@ export function mountBenchmarks() {
     mountThinkingComparator(alexBench, thinkingState)
     renderWave3Cards(ranking, refPolicy)
     renderArtificialAnalysis(alexBench)
+    mountQuantCurve(alexBench, quantState)
     renderHardwareGateAndDrawer(alexBench, models)
   }
 

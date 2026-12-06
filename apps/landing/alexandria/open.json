@@ -11,7 +11,7 @@
     "draft": "0.19",
     "sha256": "25583653ab507d892f096d87ebce6014f1ade65206a79aac76eb1cf0e61cba15"
   },
-  "price_version": "alex-price-2026-12-05-fab08dba2d",
+  "price_version": "alex-price-2026-12-05-c5c8c23f1f",
   "effective_tax_rate": 0.15,
   "grid_region": "GLOBAL_CONSERVATIVE",
   "fair_economics": {
@@ -122,11 +122,11 @@
       "receipt_path": "intelligence-score/ENGINE-QUALITY-RANKING.md",
       "clean_cutoff_utc": "2026-12-06T08:00:00Z",
       "canonical_judge": "gemini-4-neon-medium",
-      "full_5_of_5_runs_ranked": 0,
-      "in_progress_clean_arms": 5,
-      "top_ranked_recipe": null,
-      "top_ranked_score": null,
-      "top_ranked_judge_score": null,
+      "full_5_of_5_runs_ranked": 2,
+      "in_progress_clean_arms": 3,
+      "top_ranked_recipe": "qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k-vision-loop",
+      "top_ranked_score": 4241.0,
+      "top_ranked_judge_score": 41.25,
       "in_progress_best_judge_score": 51.5
     },
     "live_eval_gate_post_fix": {

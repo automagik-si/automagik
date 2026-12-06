@@ -3,7 +3,7 @@
   "updated_at": "2026-12-05",
   "initiative": "Alexandria",
   "movement": "we unfold / Open Intelligence",
-  "price_version": "alex-price-2026-12-05-fab08dba2d",
+  "price_version": "alex-price-2026-12-05-c5c8c23f1f",
   "effective_tax_rate": 0.15,
   "grid_region": "GLOBAL_CONSERVATIVE",
   "carbon_credits_status": "proposal_until_first_public_receipt",
@@ -166,8 +166,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -310,8 +310,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -453,8 +453,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -596,8 +596,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -729,8 +729,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -872,8 +872,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -1005,8 +1005,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -1156,8 +1156,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -1297,8 +1297,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -1438,8 +1438,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -1579,8 +1579,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -1727,8 +1727,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -1868,8 +1868,8 @@
       },
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -1945,8 +1945,8 @@
       "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/hindsight-ai/hs-decide-1-flash",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -2029,8 +2029,8 @@
       "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/Cloudflare/clef-flash",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -2084,8 +2084,8 @@
       "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/hindsight-ai/hs-date-1",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -2139,8 +2139,8 @@
       "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/yuu1ch13/momonga-memory-guard-small",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -2194,8 +2194,8 @@
       "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/davanstrien/ocr-decision-0.8b",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -2257,8 +2257,8 @@
       "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/pipecat-ai/smart-turn-v3",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -2314,8 +2314,8 @@
       "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -2371,8 +2371,8 @@
       "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/google/embeddinggemma-2",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -2428,8 +2428,8 @@
       "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/hindsight-ai/hs-rerank-1",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -2501,8 +2501,8 @@
       "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/ibm-granite/granite-docling-v2-2b",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -2564,8 +2564,8 @@
       "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/ai-sage/GigaAM-Multilingual-v2",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }
@@ -2641,8 +2641,8 @@
       "creator_model_card_reference": null,
       "links": {
         "huggingface_weights": "https://huggingface.co/Qwen/Qwen3Guard-Gen-0.6B",
-        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/main/intelligence-score/alex-bench.json",
-        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/main/alex-catalog.json",
+        "alex_bench_feed": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/alex-bench.json",
+        "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
       }

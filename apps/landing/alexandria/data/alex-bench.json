@@ -1,8 +1,9 @@
 {
   "schema_version": "2.0",
   "name": "Alex-Bench",
-  "updated_at_utc": "2026-12-06T10:22:47.387762+00:00",
+  "updated_at_utc": "2026-12-06T12:02:22.340939+00:00",
   "canonical_repo": "https://github.com/automagik-si/alexandria",
+  "platform_spec": "intelligence-score/open-benchmarks-platform-spec.json",
   "reference_gpu_default": "rtx-5090-32gb",
   "reference_benchmark_policy": {
     "reference_gpu": "rtx-5090-32gb",
@@ -36,13 +37,13 @@
     "realism_mark": {
       "id": "realism_mark",
       "title": "Realism Mark v2.0 (Clean Full-Think · Neon Medium)",
-      "status": "live_wave3_in_progress",
+      "status": "live_verified",
       "url": "https://realism.automagik.si",
       "repo": "https://github.com/automagik-si/realism-bench",
       "what_it_measures": "Multi-agent procedural WebGL coding, real-time FPS performance, deterministic gate pass rate, and independent Gemini 4 Neon Medium visual craft rubric across 5 canonical scenes (>= 2026-12-06T08:00:00Z).",
       "live_feed": "intelligence-score/engine-quality-ranking.json",
-      "full_5_of_5_runs": 0,
-      "in_progress_arms": 5
+      "full_5_of_5_runs": 2,
+      "in_progress_arms": 3
     },
     "unfold_bench": {
       "id": "unfold_bench",
@@ -142,9 +143,9 @@
         "alex-code"
       ],
       "license": "apache-2.0",
-      "pillars_complete": "2/3",
-      "alex_bench_sum_300": null,
-      "alex_bench_mean_100": null,
+      "pillars_complete": "3/3",
+      "alex_bench_sum_300": 158.55,
+      "alex_bench_mean_100": 52.85,
       "official_model_card_reference": {
         "creator": "Alibaba / Qwen",
         "model_repo": "Qwen/Qwen4-35B-A3B",
@@ -222,39 +223,80 @@
       },
       "pillars": {
         "realism_mark": {
-          "status": "live_wave3_in_progress",
+          "status": "live_verified",
           "judge_model": "gemini-4-neon-medium",
           "clean_cutoff_utc": "2026-12-06T08:00:00Z",
-          "full_5_of_5_stacks_evaluated": 0,
-          "in_progress_clean_arms": 5,
-          "best_judge_rubric_0_100": null,
-          "best_composite_score": null,
-          "best_recipe_id": null,
+          "full_5_of_5_stacks_evaluated": 2,
+          "in_progress_clean_arms": 3,
+          "best_judge_rubric_0_100": 41.25,
+          "best_composite_score": 4241.0,
+          "best_recipe_id": "qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k-vision-loop",
           "in_progress_best_judge_rubric_0_100": 51.5,
           "in_progress_peak_scene_0_100": 53.0,
           "in_progress_best_recipe_id": "qwen4-35b-a3b/rtx-pro-6000-96gb/strata-6x131k-fp16kv-vision-loop",
-          "reference_5090_stack": null,
-          "in_progress_reference_5090_stack": {
-            "rank": null,
+          "reference_5090_stack": {
+            "rank": 1,
             "recipe_id": "qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k-vision-loop",
             "engine": "Strata",
             "weights_quant": "UD-IQ4_XS",
             "kv_quant": "q4_0",
             "gpu": "1× NVIDIA GeForce RTX 5090 32GB",
             "judge_model": "gemini-4-neon-medium",
-            "scenes_completed": 3,
-            "scenes_passed": 3,
+            "scenes_completed": 5,
+            "scenes_passed": 5,
             "scenes_total": 5,
-            "composite_score": 2601.0,
-            "judge_rubric_0_100": 42.0,
+            "composite_score": 4241.0,
+            "judge_rubric_0_100": 41.25,
             "peak_scene_rubric_0_100": 45.0,
-            "avg_fps": 262.4,
-            "effective_tok_per_s": 341.4,
+            "avg_fps": 274.5,
+            "effective_tok_per_s": 272.8,
             "peak_decode_tps": null,
             "wh_per_1m_out": null,
             "score_per_wh_1m": null
           },
-          "stacks": [],
+          "in_progress_reference_5090_stack": null,
+          "stacks": [
+            {
+              "rank": 1,
+              "recipe_id": "qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k-vision-loop",
+              "engine": "Strata",
+              "weights_quant": "UD-IQ4_XS",
+              "kv_quant": "q4_0",
+              "gpu": "1× NVIDIA GeForce RTX 5090 32GB",
+              "judge_model": "gemini-4-neon-medium",
+              "scenes_completed": 5,
+              "scenes_passed": 5,
+              "scenes_total": 5,
+              "composite_score": 4241.0,
+              "judge_rubric_0_100": 41.25,
+              "peak_scene_rubric_0_100": 45.0,
+              "avg_fps": 274.5,
+              "effective_tok_per_s": 272.8,
+              "peak_decode_tps": null,
+              "wh_per_1m_out": null,
+              "score_per_wh_1m": null
+            },
+            {
+              "rank": 2,
+              "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv",
+              "engine": "SGLang",
+              "weights_quant": "NVFP4 (Marlin W4A16 on SM80)",
+              "kv_quant": "bf16",
+              "gpu": "cmp-170hx-64gb",
+              "judge_model": "gemini-4-neon-medium",
+              "scenes_completed": 5,
+              "scenes_passed": 5,
+              "scenes_total": 5,
+              "composite_score": 3994.0,
+              "judge_rubric_0_100": 41.1,
+              "peak_scene_rubric_0_100": 49.5,
+              "avg_fps": 107.6,
+              "effective_tok_per_s": 152.1,
+              "peak_decode_tps": 2669.1,
+              "wh_per_1m_out": 25.46,
+              "score_per_wh_1m": 156.87
+            }
+          ],
           "in_progress_stacks": [
             {
               "rank": null,
@@ -278,60 +320,20 @@
             },
             {
               "rank": null,
-              "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv",
-              "engine": "SGLang",
-              "weights_quant": "NVFP4 (Marlin W4A16 on SM80)",
-              "kv_quant": "bf16",
-              "gpu": "cmp-170hx-64gb",
-              "judge_model": "gemini-4-neon-medium",
-              "scenes_completed": 4,
-              "scenes_passed": 4,
-              "scenes_total": 5,
-              "composite_score": 3234.0,
-              "judge_rubric_0_100": 42.88,
-              "peak_scene_rubric_0_100": 49.5,
-              "avg_fps": 106.4,
-              "effective_tok_per_s": 157.4,
-              "peak_decode_tps": 2669.1,
-              "wh_per_1m_out": 25.46,
-              "score_per_wh_1m": 127.02
-            },
-            {
-              "rank": null,
-              "recipe_id": "qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k-vision-loop",
-              "engine": "Strata",
-              "weights_quant": "UD-IQ4_XS",
-              "kv_quant": "q4_0",
-              "gpu": "1× NVIDIA GeForce RTX 5090 32GB",
-              "judge_model": "gemini-4-neon-medium",
-              "scenes_completed": 3,
-              "scenes_passed": 3,
-              "scenes_total": 5,
-              "composite_score": 2601.0,
-              "judge_rubric_0_100": 42.0,
-              "peak_scene_rubric_0_100": 45.0,
-              "avg_fps": 262.4,
-              "effective_tok_per_s": 341.4,
-              "peak_decode_tps": null,
-              "wh_per_1m_out": null,
-              "score_per_wh_1m": null
-            },
-            {
-              "rank": null,
               "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/strata-6x131k-fp16kv-vision-loop",
               "engine": "Strata",
               "weights_quant": "UD-IQ4_XS",
               "kv_quant": "fp16",
               "gpu": "1× NVIDIA CMP 170HX 64GB HBM2e",
               "judge_model": "gemini-4-neon-medium",
-              "scenes_completed": 2,
-              "scenes_passed": 2,
+              "scenes_completed": 3,
+              "scenes_passed": 3,
               "scenes_total": 5,
-              "composite_score": 1643.0,
-              "judge_rubric_0_100": 36.5,
+              "composite_score": 2368.0,
+              "judge_rubric_0_100": 36.0,
               "peak_scene_rubric_0_100": 43.5,
-              "avg_fps": 134.0,
-              "effective_tok_per_s": 148.3,
+              "avg_fps": 106.4,
+              "effective_tok_per_s": 149.6,
               "peak_decode_tps": null,
               "wh_per_1m_out": null,
               "score_per_wh_1m": null
@@ -344,14 +346,14 @@
               "kv_quant": "bf16",
               "gpu": "1× NVIDIA CMP 170HX 64GB HBM2e",
               "judge_model": "gemini-4-neon-medium",
-              "scenes_completed": 2,
-              "scenes_passed": 2,
+              "scenes_completed": 3,
+              "scenes_passed": 3,
               "scenes_total": 5,
-              "composite_score": 1650.0,
-              "judge_rubric_0_100": 33.5,
+              "composite_score": 2486.0,
+              "judge_rubric_0_100": 34.67,
               "peak_scene_rubric_0_100": 38.5,
-              "avg_fps": 153.5,
-              "effective_tok_per_s": 139.3,
+              "avg_fps": 134.4,
+              "effective_tok_per_s": 154.8,
               "peak_decode_tps": null,
               "wh_per_1m_out": null,
               "score_per_wh_1m": null
@@ -385,6 +387,14 @@
                 "expression_score": 92.3,
                 "say_acc_pct": 98.1,
                 "pt_br_pct": 100.0
+              },
+              {
+                "quant": "FP8",
+                "kv_quant": "bf16",
+                "thinking": true,
+                "expression_score": 91.5,
+                "forbid_pct": 1.7,
+                "leak_pct": 1.9
               },
               {
                 "quant": "NVFP4",
@@ -441,20 +451,96 @@
           "snapshot_date": "2026-12-06",
           "reference_peers": [
             {
+              "model": "Claude Opus 5.5 (Max)",
+              "provider": "Anthropic",
+              "intelligence_index": 58.0,
+              "blended_usd_per_1m": 8.0,
+              "verification_status": "external_aa_unverified_by_alexandria"
+            },
+            {
+              "model": "GPT-6.2 Sol (Max)",
+              "provider": "OpenAI",
+              "intelligence_index": 57.0,
+              "blended_usd_per_1m": 4.0,
+              "verification_status": "external_aa_unverified_by_alexandria"
+            },
+            {
+              "model": "Claude Sonnet 5.5",
+              "provider": "Anthropic",
+              "intelligence_index": 55.0,
+              "blended_usd_per_1m": 4.0,
+              "verification_status": "external_aa_unverified_by_alexandria"
+            },
+            {
+              "model": "Gemini 4 Hydrogen (Cheapest Gemini 4)",
+              "provider": "Google",
+              "intelligence_index": 54.0,
+              "blended_usd_per_1m": 3.0,
+              "verification_status": "external_aa_unverified_by_alexandria"
+            },
+            {
               "model": "Qwen4 Max",
-              "intelligence_index": 43.0
+              "provider": "Alibaba / Qwen",
+              "intelligence_index": 43.0,
+              "blended_usd_per_1m": 2.25,
+              "verification_status": "external_aa_unverified_by_alexandria"
+            },
+            {
+              "model": "Claude Haiku 5.5",
+              "provider": "Anthropic",
+              "intelligence_index": 37.0,
+              "blended_usd_per_1m": 0.2,
+              "verification_status": "external_aa_unverified_by_alexandria"
+            },
+            {
+              "model": "DeepSeek V4.1 Flash (Max)",
+              "provider": "DeepSeek",
+              "intelligence_index": 32.0,
+              "blended_usd_per_1m": 0.525,
+              "verification_status": "external_aa_unverified_by_alexandria"
+            },
+            {
+              "model": "GPT-6 Luna (Max)",
+              "provider": "OpenAI",
+              "intelligence_index": 28.0,
+              "blended_usd_per_1m": 0.2,
+              "verification_status": "external_aa_unverified_by_alexandria"
             },
             {
               "model": "Qwen3.8-27B",
-              "intelligence_index": 20.0
+              "provider": "Alibaba / Qwen",
+              "intelligence_index": 20.0,
+              "blended_usd_per_1m": null,
+              "verification_status": "external_aa_unverified_by_alexandria"
             }
           ],
           "open_aa_mirror": {
-            "status": "in_progress_quantization_curve",
-            "quant_curve_planned_feed": "intelligence-score/quant_benchmarks.json",
+            "status": "live_quantization_curve",
+            "quant_curve_feed": "intelligence-score/quant_benchmarks.json",
             "completed_receipts": [
               {
-                "benchmark": "AIME 2025",
+                "benchmark": "AIME 2025 (32K)",
+                "quant": "FP8 + BF16 KV & UD-IQ4_XS + FP16 KV (tied)",
+                "score_pct": 83.3,
+                "solved": 25,
+                "total": 30
+              },
+              {
+                "benchmark": "IFBench (300/300)",
+                "quant": "NVFP4 + BF16 KV (t=0.0 #1; UD-IQ4_XS FP16 KV 43.0%; Q4_0 KV 38.0% = -5.3pp)",
+                "score_pct": 43.3,
+                "loose_pct": 51.7,
+                "total": 300
+              },
+              {
+                "benchmark": "GPQA-Diamond (16K, creator card 86.9%)",
+                "quant": "NVFP4 + BF16 KV (198/198; 32K retries + FP8 32K 76/88=86.4% in progress)",
+                "score_pct": 77.8,
+                "non_truncated_pct": 92.2,
+                "total": 198
+              },
+              {
+                "benchmark": "AIME 2025 (16K baseline)",
                 "quant": "UD-IQ4_XS (4-bit)",
                 "gpu_ref": "1× NVIDIA GeForce RTX 5090 32GB",
                 "score_pct": 73.3,
@@ -465,15 +551,719 @@
               }
             ],
             "in_progress_suites": [
-              "IFBench (300 strict AI2 instruction-following prompts across 4-bit, FP8, BF16)",
-              "GPQA-Diamond (198 graduate science questions across 4-bit, FP8, BF16)",
-              "AIME 2025 FP8 Native BF16 Vision & BF16 TP=2 runs on 2× NVIDIA RTX PRO 6000 96GB"
+              "GPQA-Diamond 32K FP8 (live 76/88 = 86.4% raw / 89.4% non-truncated) & 4-bit 32K retries",
+              "BF16 TP=2 & Wave 2 Creator Card suites routed through https://llm.automagik.si/v1 (alex-bench-*)"
             ]
           }
         }
       }
     }
   ],
+  "frontier_landscape": {
+    "schema_version": "1.0",
+    "updated_at": "2026-12-06",
+    "suite": "Artificial Analysis Intelligence Index v5.0.2 + Official Provider API Pricing",
+    "purpose": "Show plainly where Alexandria's served open-weight models sit across the real frontier landscape — including proprietary flagships and budget tiers — using Artificial Analysis and official provider pricing transparently, while clearly distinguishing Alexandria-verified runs from unverified external AA numbers (which Alexandria may independently audit over time to verify whether AA matches reality).",
+    "blended_price_formula": "(3 * input_usd_per_1m + 1 * output_usd_per_1m) / 4 (standard Artificial Analysis 3:1 input:output ratio)",
+    "models": [
+      {
+        "id": "claude-opus-5.5",
+        "model": "Claude Opus 5.5 (Max)",
+        "provider": "Anthropic",
+        "open_weights": false,
+        "license": "proprietary",
+        "tier": "frontier_flagship",
+        "aa_intelligence_index_v5_0_2": 58.0,
+        "aa_score_note": "58–59 at Max effort on AA v5.0.2",
+        "pricing_usd_per_1m": {
+          "input": 4.0,
+          "output": 20.0,
+          "blended_3_to_1": 8.0,
+          "cache_read": 0.2,
+          "notes": "Standard tier; high-speed variant is 2x."
+        },
+        "verification_status": "external_aa_unverified_by_alexandria",
+        "alexandria_audit_status": "candidate_for_future_independent_audit",
+        "sources": [
+          "Artificial Analysis Intelligence Index v5.0.2",
+          "Anthropic Official API Pricing"
+        ]
+      },
+      {
+        "id": "gpt-6.2-sol",
+        "model": "GPT-6.2 Sol (Max)",
+        "provider": "OpenAI",
+        "open_weights": false,
+        "license": "proprietary",
+        "tier": "frontier_flagship",
+        "aa_intelligence_index_v5_0_2": 57.0,
+        "aa_score_note": "Max effort setting on AA v5.0.2 (1M context window)",
+        "pricing_usd_per_1m": {
+          "input": 2.0,
+          "output": 10.0,
+          "blended_3_to_1": 4.0,
+          "cache_read": 0.2,
+          "notes": "Standard API list rate (90% cache-read discount)."
+        },
+        "verification_status": "external_aa_unverified_by_alexandria",
+        "alexandria_audit_status": "candidate_for_future_independent_audit",
+        "sources": [
+          "Artificial Analysis Intelligence Index v5.0.2",
+          "OpenAI Official API Pricing"
+        ]
+      },
+      {
+        "id": "claude-sonnet-5.5",
+        "model": "Claude Sonnet 5.5",
+        "provider": "Anthropic",
+        "open_weights": false,
+        "license": "proprietary",
+        "tier": "frontier_flagship",
+        "aa_intelligence_index_v5_0_2": 55.0,
+        "aa_score_note": "AA Intelligence Index v5.0.2",
+        "pricing_usd_per_1m": {
+          "input": 2.0,
+          "output": 10.0,
+          "blended_3_to_1": 4.0,
+          "cache_read": 0.2,
+          "notes": "Standard API baseline rate."
+        },
+        "verification_status": "external_aa_unverified_by_alexandria",
+        "alexandria_audit_status": "candidate_for_future_independent_audit",
+        "sources": [
+          "Artificial Analysis Intelligence Index v5.0.2",
+          "Anthropic Official API Pricing"
+        ]
+      },
+      {
+        "id": "gemini-4-hydrogen",
+        "model": "Gemini 4 Hydrogen (Cheapest Gemini 4)",
+        "provider": "Google",
+        "open_weights": false,
+        "license": "proprietary",
+        "tier": "frontier_value",
+        "aa_intelligence_index_v5_0_2": 54.0,
+        "aa_score_note": "Xhigh: 54 | High (default): 51 | Medium: 41 | Low: 27",
+        "effort_variants": {
+          "xhigh": 54.0,
+          "high": 51.0,
+          "medium": 41.0,
+          "low": 27.0
+        },
+        "pricing_usd_per_1m": {
+          "input": 1.5,
+          "output": 7.5,
+          "blended_3_to_1": 3.0,
+          "cache_read": 0.075,
+          "notes": "Lowest-priced Gemini 4 model (Flex/Batch 50% off: $0.75/$3.75; 1M context)."
+        },
+        "verification_status": "external_aa_unverified_by_alexandria",
+        "alexandria_audit_status": "candidate_for_future_independent_audit",
+        "sources": [
+          "Artificial Analysis Intelligence Index v5.0.2",
+          "Google AI API Official Pricing"
+        ]
+      },
+      {
+        "id": "qwen4-max",
+        "model": "Qwen4 Max",
+        "provider": "Alibaba / Qwen",
+        "open_weights": false,
+        "license": "proprietary",
+        "tier": "frontier_value",
+        "aa_intelligence_index_v5_0_2": 43.0,
+        "aa_score_note": "Flagship proprietary Qwen4 (2.4T / 71B active) on AA v5.0.2",
+        "pricing_usd_per_1m": {
+          "input": 1.5,
+          "output": 4.5,
+          "blended_3_to_1": 2.25,
+          "cache_read": 0.075,
+          "notes": "Alibaba Cloud International official list rate."
+        },
+        "verification_status": "external_aa_unverified_by_alexandria",
+        "alexandria_audit_status": "candidate_for_future_independent_audit",
+        "sources": [
+          "Artificial Analysis Intelligence Index v5.0.2",
+          "Alibaba Cloud Model Studio Pricing"
+        ]
+      },
+      {
+        "id": "claude-haiku-5.5",
+        "model": "Claude Haiku 5.5",
+        "provider": "Anthropic",
+        "open_weights": false,
+        "license": "proprietary",
+        "tier": "fast_mid",
+        "aa_intelligence_index_v5_0_2": 37.0,
+        "aa_score_note": "AA Intelligence Index v5.0.2",
+        "pricing_usd_per_1m": {
+          "input": 0.1,
+          "output": 0.5,
+          "blended_3_to_1": 0.2,
+          "cache_read": 0.01,
+          "notes": "Prompts <=100K tokens ($0.50/$2.50 above 100K)."
+        },
+        "verification_status": "external_aa_unverified_by_alexandria",
+        "alexandria_audit_status": "candidate_for_future_independent_audit",
+        "sources": [
+          "Artificial Analysis Intelligence Index v5.0.2",
+          "Anthropic Official API Pricing"
+        ]
+      },
+      {
+        "id": "deepseek-4.1-flash",
+        "model": "DeepSeek V4.1 Flash (Max)",
+        "provider": "DeepSeek",
+        "open_weights": true,
+        "license": "open-weight",
+        "tier": "fast_mid",
+        "aa_intelligence_index_v5_0_2": 32.0,
+        "aa_score_note": "1017 / Max reasoning variant on AA v5.0.2 (~230 tok/s median)",
+        "pricing_usd_per_1m": {
+          "input": 0.3,
+          "output": 1.2,
+          "blended_3_to_1": 0.525,
+          "cache_read": 0.006,
+          "notes": "Standard peak rate (off-peak $0.15/$0.60)."
+        },
+        "verification_status": "external_aa_unverified_by_alexandria",
+        "alexandria_audit_status": "candidate_for_future_independent_audit",
+        "sources": [
+          "Artificial Analysis Intelligence Index v5.0.2",
+          "DeepSeek Official API Pricing"
+        ]
+      },
+      {
+        "id": "gpt-6-luna",
+        "model": "GPT-6 Luna (Max)",
+        "provider": "OpenAI",
+        "open_weights": false,
+        "license": "proprietary",
+        "tier": "fast_mid",
+        "aa_intelligence_index_v5_0_2": 28.0,
+        "aa_score_note": "Luna Max variant on AA v5.0.2",
+        "pricing_usd_per_1m": {
+          "input": 0.1,
+          "output": 0.5,
+          "blended_3_to_1": 0.2,
+          "cache_read": 0.01,
+          "notes": "Standard API list rate (90% cache-read discount)."
+        },
+        "verification_status": "external_aa_unverified_by_alexandria",
+        "alexandria_audit_status": "candidate_for_future_independent_audit",
+        "sources": [
+          "Artificial Analysis Intelligence Index v5.0.2",
+          "OpenAI Official API Pricing"
+        ]
+      },
+      {
+        "id": "alex-qwen4-35b-a3b",
+        "model": "Qwen/Qwen4-35B-A3B (Alex Open Weight)",
+        "provider": "Alexandria / Automagik (Alibaba Apache-2.0 weights)",
+        "open_weights": true,
+        "license": "apache-2.0",
+        "tier": "alex_served_open_weight",
+        "is_alex_served": true,
+        "aa_intelligence_index_v5_0_2": 25.0,
+        "aa_score_note": "Xhigh on AA v5.0.2 · Plus Alexandria-verified 3/3 Alex-Bench 52.8/100 (Realism Mark 41.1, Unfold 92.3, AIME 2025 73.3%)",
+        "pricing_usd_per_1m": {
+          "input": 0.156,
+          "output": 0.126,
+          "blended_3_to_1": 0.148,
+          "cache_read": 0.016,
+          "notes": "Fair Economics paid tier (`alex-eco` / `alex`); $0.00 on `alex-free` idle capacity; self-hostable on 1x GPU."
+        },
+        "verification_status": "alexandria_verified",
+        "alexandria_audit_status": "verified_3_of_3_pillars_plus_open_aa_mirror",
+        "sources": [
+          "Alexandria Alex-Bench v2.0 (Live Verified)",
+          "Artificial Analysis Intelligence Index v5.0.2",
+          "Alibaba / Qwen Official Hugging Face Model Card"
+        ]
+      },
+      {
+        "id": "qwen3.8-27b",
+        "model": "Qwen3.8-27B",
+        "provider": "Alibaba / Qwen",
+        "open_weights": true,
+        "license": "apache-2.0",
+        "tier": "open_reference",
+        "aa_intelligence_index_v5_0_2": 20.0,
+        "aa_score_note": "Prior-generation open-weight Qwen baseline on AA v5.0.2",
+        "pricing_usd_per_1m": null,
+        "verification_status": "external_aa_unverified_by_alexandria",
+        "alexandria_audit_status": "reference_only",
+        "sources": [
+          "Artificial Analysis Intelligence Index v5.0.2"
+        ]
+      }
+    ]
+  },
+  "quant_benchmarks": {
+    "schema_version": "1.1",
+    "updated_at": "2026-12-06",
+    "purpose": "Open AA-Mirror and creator-card quantization fidelity curve for models served by Alex — measuring exact weight quantization (UD-IQ4_XS, NVFP4, FP8, BF16), KV cache precision (Q4_0 vs FP16/BF16), direct-vs-gateway parity, and multi-run median/mean convergence against original creator benchmarks.",
+    "routing_policy": {
+      "canonical_gateway_endpoint": "https://llm.automagik.si/v1",
+      "isolated_alias_prefix": "alex-bench-",
+      "future_runs_must_route_via_gateway": true,
+      "direct_vs_gateway_parity_rule": "Every production model arm compares direct-to-GPU vs routed-through-https://llm.automagik.si/v1 to prove zero proxy regression (and catch any dropped reasoning_content, top_k, or vision corruption).",
+      "multi_run_aggregation_rule": "Repeated runs under identical (model, quant, kv_dtype, suite, condition) aggregate into n_runs, median, mean, min, and max so stochastic temp=1.0 benchmarks converge to a rock-solid median score.",
+      "sovereign_raw_trace_archive": "100% of raw request/response JSONL traces (including 2026-12-06 pre-gateway backfill runs and all gateway-routed runs) are preserved permanently in sovereign internal storage with cryptographic SHA-256 digests.",
+      "raw_prompts_in_public_git": false,
+      "anti_contamination_policy": "Public repository feeds publish aggregated arm metrics, multi-run stats, and SHA-256 archive digests only — never verbatim GPQA-Diamond, IFBench, or AIME questions, answers, or anti-contamination canary strings.",
+      "finops_trace_separation": "Benchmark evaluation traces use bench_receipt_v1 and stay separate from tools/finops/validate_trace.py (finops_trace_v1 fleet-routing RLVR decisions)."
+    },
+    "sovereign_archive_receipt": {
+      "snapshot_date": "2026-12-06",
+      "generated_at_utc": "2026-12-06T11:57:10Z",
+      "archived_jsonl_files": 32,
+      "archived_requests": 4674,
+      "archived_prompt_tokens": 2543665,
+      "archived_completion_tokens": 12568149,
+      "archived_total_tokens": 15111814,
+      "litellm_spendlog_backfill_sha256": "d77727ea46d06b82d38309f5162685e8926190e1e7bc27c338fa850954e925b7"
+    },
+    "models": {
+      "Qwen/Qwen4-35B-A3B": {
+        "creator_model_card_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "key_findings": [
+          "IFBench (300/300, 2026-12-06): NVFP4 + BF16 KV (t=0.0) scored 43.3% strict / 51.7% loose (#1) and UD-IQ4_XS + FP16 KV scored 43.0% / 49.0%, whereas Q4_0 KV quantization dropped strict accuracy by -5.3 pp to 38.0% / 45.7% — empirically proving why Alexandria prioritizes pure BF16/FP16 KV caches.",
+          "AIME 2025 (30/30 at 32K thinking budget, 2026-12-06): UD-IQ4_XS + FP16 KV (25/30 = 83.3%) tied FP8 + BF16 KV (25/30 = 83.3%) exactly, up +10.0 pp from the earlier 16K budget run (22/30 = 73.3%).",
+          "GPQA-Diamond (creator card = 86.9%, 2026-12-06): All three 4-bit arms completed 198/198 at 16K (77.3%–77.8% raw, 89.5%–92.2% non-truncated, 32K retries in progress), while live FP8 + BF16 KV at 32K is tracking 76/88 (86.4% raw / 89.4% non-truncated, only 3 truncations — in_progress).",
+          "Unfold Voice Expression (160/160 apples-to-apples at t=0.0, 2026-12-06): UD-IQ4_XS + FP16 KV = 92.3, FP8 + BF16 KV = 91.5 (lowest forbid 1.7% & leak 1.9%), NVFP4 + BF16 KV = 91.4, UD-IQ4_XS + Q4_0 KV = 91.0.",
+          "Sovereign Archive (2026-12-06): 32 raw JSONL files (4,674 requests, 15.11M tokens) permanently hashed and bound below; direct-vs-llm.automagik.si parity runs begin once isolated alex-bench-* gateway aliases open."
+        ],
+        "suites": {
+          "ifbench": {
+            "display_name": "IFBench (AI2 Strict Instruction Following)",
+            "items_total": 300,
+            "primary_metric": "strict_pct",
+            "arms": [
+              {
+                "arm_id": "qwen4-nvfp4-bf16kv-t0",
+                "alex_bench_model": "alex-bench-nvfp4",
+                "weights_quant": "NVFP4",
+                "kv_dtype": "bf16",
+                "gpu_ref": "NVIDIA CMP 170HX 64GB",
+                "temperature": 0.0,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 300,
+                "items_total": 300,
+                "strict_pct": 43.3,
+                "loose_pct": 51.7,
+                "n_runs": 1,
+                "median": 43.3,
+                "mean": 43.3,
+                "min": 43.3,
+                "max": 43.3,
+                "runs": [
+                  43.3
+                ],
+                "prompt_tokens": 28632,
+                "completion_tokens": 1720649,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "bbb00e854d4f5bd4dbf513c3cfe664abcabdb8a0280ad3178665bef0b5a513df",
+                "notes": "#1 4-bit arm on IFBench strict & loose."
+              },
+              {
+                "arm_id": "qwen4-ud-iq4-xs-fp16kv",
+                "alex_bench_model": "alex-bench-pro6000-fp16kv",
+                "weights_quant": "UD-IQ4_XS",
+                "kv_dtype": "fp16",
+                "gpu_ref": "1x NVIDIA RTX PRO 6000 Blackwell 96GB",
+                "temperature": 0.0,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 300,
+                "items_total": 300,
+                "strict_pct": 43.0,
+                "loose_pct": 49.0,
+                "n_runs": 1,
+                "median": 43.0,
+                "mean": 43.0,
+                "min": 43.0,
+                "max": 43.0,
+                "runs": [
+                  43.0
+                ],
+                "prompt_tokens": 28632,
+                "completion_tokens": 1707723,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "d6932a5ae9f94f365071632ea4081674e29c3e56b32cfe687bde1436f064e619",
+                "notes": "Within 0.3 pp strict of NVFP4 when paired with pure FP16 KV."
+              },
+              {
+                "arm_id": "qwen4-nvfp4-bf16kv-t1",
+                "alex_bench_model": "alex-bench-nvfp4",
+                "weights_quant": "NVFP4",
+                "kv_dtype": "bf16",
+                "gpu_ref": "NVIDIA CMP 170HX 64GB",
+                "temperature": 1.0,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 300,
+                "items_total": 300,
+                "strict_pct": 40.0,
+                "loose_pct": 47.7,
+                "n_runs": 1,
+                "median": 40.0,
+                "mean": 40.0,
+                "min": 40.0,
+                "max": 40.0,
+                "runs": [
+                  40.0
+                ],
+                "prompt_tokens": 28632,
+                "completion_tokens": 1837303,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "4fb79fb42087eec1b85f05443d1cdd6bc20875feabb5083684925083267c369a",
+                "notes": "Sampling temperature t=1.0 comparison arm."
+              },
+              {
+                "arm_id": "qwen4-ud-iq4-xs-q4kv",
+                "alex_bench_model": "alex-bench-5090-q4kv",
+                "weights_quant": "UD-IQ4_XS",
+                "kv_dtype": "q4_0",
+                "gpu_ref": "1x NVIDIA GeForce RTX 5090 32GB",
+                "temperature": 0.0,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 300,
+                "items_total": 300,
+                "strict_pct": 38.0,
+                "loose_pct": 45.7,
+                "n_runs": 1,
+                "median": 38.0,
+                "mean": 38.0,
+                "min": 38.0,
+                "max": 38.0,
+                "runs": [
+                  38.0
+                ],
+                "prompt_tokens": 28632,
+                "completion_tokens": 1716503,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "3321f2c0c35e8429bbc432541e58eeb9f7a3a56a8a7d42c1c4308790faadd784",
+                "notes": "-5.3 pp strict degradation vs NVFP4 BF16 KV and -5.0 pp vs FP16 KV on identical weights."
+              }
+            ]
+          },
+          "aime_2025": {
+            "display_name": "AIME 2025 (Competition Math)",
+            "items_total": 30,
+            "primary_metric": "score_pct",
+            "arms": [
+              {
+                "arm_id": "qwen4-fp8-bf16kv-32k",
+                "alex_bench_model": "alex-bench-fp8",
+                "weights_quant": "FP8",
+                "kv_dtype": "bf16",
+                "gpu_ref": "1x NVIDIA RTX PRO 6000 Blackwell 96GB",
+                "max_tokens": 32768,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 30,
+                "items_total": 30,
+                "solved": 25,
+                "score_pct": 83.3,
+                "n_runs": 1,
+                "median": 83.3,
+                "mean": 83.3,
+                "min": 83.3,
+                "max": 83.3,
+                "runs": [
+                  83.3
+                ],
+                "prompt_tokens": 6417,
+                "completion_tokens": 291972,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "af87bf73e46243d0c1fc991267676385738251bfb224ef5a37cae2d7455e3545",
+                "notes": "32K thinking budget; exact tie with UD-IQ4_XS FP16 KV."
+              },
+              {
+                "arm_id": "qwen4-ud-iq4-xs-fp16kv-32k",
+                "alex_bench_model": "alex-bench-pro6000-fp16kv",
+                "weights_quant": "UD-IQ4_XS",
+                "kv_dtype": "fp16",
+                "gpu_ref": "1x NVIDIA RTX PRO 6000 Blackwell 96GB",
+                "max_tokens": 32768,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 30,
+                "items_total": 30,
+                "solved": 25,
+                "score_pct": 83.3,
+                "n_runs": 1,
+                "median": 83.3,
+                "mean": 83.3,
+                "min": 83.3,
+                "max": 83.3,
+                "runs": [
+                  83.3
+                ],
+                "prompt_tokens": 6417,
+                "completion_tokens": 254054,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "3241a8f1280f93916f65a01e457cb8338b640641d1059bdb301eed50f19158bd",
+                "notes": "32K thinking budget; exact tie with FP8 BF16 KV (25/30 = 83.3%)."
+              },
+              {
+                "arm_id": "qwen4-ud-iq4-xs-rtx5090-16k",
+                "alex_bench_model": "alex-bench-5090-q4kv",
+                "weights_quant": "UD-IQ4_XS",
+                "kv_dtype": "q4_0",
+                "gpu_ref": "1x NVIDIA GeForce RTX 5090 32GB",
+                "max_tokens": 16384,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 30,
+                "items_total": 30,
+                "solved": 22,
+                "score_pct": 73.3,
+                "non_truncated_solved": 22,
+                "non_truncated_total": 23,
+                "n_runs": 1,
+                "median": 73.3,
+                "mean": 73.3,
+                "min": 73.3,
+                "max": 73.3,
+                "runs": [
+                  73.3
+                ],
+                "prompt_tokens": 6417,
+                "completion_tokens": 205442,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "f7b76932e511b5debeefe9908acd773989ee60d8f662be6a2ed8f0ee4f3a6098",
+                "notes": "Initial 16K cap baseline (7 truncations); raising budget to 32K unlocked 25/30 (83.3%)."
+              }
+            ]
+          },
+          "gpqa_diamond": {
+            "display_name": "GPQA-Diamond (Graduate Science — Alibaba Creator Card: 86.9%)",
+            "creator_card_reference_pct": 86.9,
+            "items_total": 198,
+            "primary_metric": "score_pct",
+            "arms": [
+              {
+                "arm_id": "qwen4-nvfp4-bf16kv-16k",
+                "alex_bench_model": "alex-bench-nvfp4",
+                "weights_quant": "NVFP4",
+                "kv_dtype": "bf16",
+                "gpu_ref": "NVIDIA CMP 170HX 64GB",
+                "max_tokens": 16384,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 198,
+                "items_total": 198,
+                "score_pct": 77.8,
+                "non_truncated_pct": 92.2,
+                "n_runs": 1,
+                "median": 77.8,
+                "mean": 77.8,
+                "min": 77.8,
+                "max": 77.8,
+                "runs": [
+                  77.8
+                ],
+                "prompt_tokens": 53462,
+                "completion_tokens": 894427,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "525a68d116906cbb745fa90d17f8418213106a649dffaa1fd7915799d07302db",
+                "notes": "16K budget; 32K retry in progress to eliminate budget truncations."
+              },
+              {
+                "arm_id": "qwen4-ud-iq4-xs-fp16kv-pro6000-16k",
+                "alex_bench_model": "alex-bench-pro6000-fp16kv",
+                "weights_quant": "UD-IQ4_XS",
+                "kv_dtype": "fp16",
+                "gpu_ref": "1x NVIDIA RTX PRO 6000 Blackwell 96GB",
+                "max_tokens": 16384,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 198,
+                "items_total": 198,
+                "score_pct": 77.3,
+                "non_truncated_pct": 90.0,
+                "n_runs": 1,
+                "median": 77.3,
+                "mean": 77.3,
+                "min": 77.3,
+                "max": 77.3,
+                "runs": [
+                  77.3
+                ],
+                "prompt_tokens": 53462,
+                "completion_tokens": 887833,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "d22abecbb3b380b4d981e70e20a335925431eb90931bcc58ee82bb25d44be276",
+                "notes": "16K budget; 32K retry in progress."
+              },
+              {
+                "arm_id": "qwen4-ud-iq4-xs-q4kv-rtx5090-16k",
+                "alex_bench_model": "alex-bench-5090-q4kv",
+                "weights_quant": "UD-IQ4_XS",
+                "kv_dtype": "q4_0",
+                "gpu_ref": "1x NVIDIA GeForce RTX 5090 32GB",
+                "max_tokens": 16384,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 198,
+                "items_total": 198,
+                "score_pct": 77.3,
+                "non_truncated_pct": 89.5,
+                "n_runs": 1,
+                "median": 77.3,
+                "mean": 77.3,
+                "min": 77.3,
+                "max": 77.3,
+                "runs": [
+                  77.3
+                ],
+                "prompt_tokens": 53462,
+                "completion_tokens": 914161,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "c4b0c5cd5babf737f4b813185c82f6605b41808f52be51527338dbd6823c7f5a",
+                "notes": "16K budget; 32K retry in progress."
+              },
+              {
+                "arm_id": "qwen4-fp8-bf16kv-32k",
+                "alex_bench_model": "alex-bench-fp8",
+                "weights_quant": "FP8",
+                "kv_dtype": "bf16",
+                "gpu_ref": "1x NVIDIA RTX PRO 6000 Blackwell 96GB",
+                "max_tokens": 32768,
+                "status": "in_progress",
+                "measured_date": "2026-12-06",
+                "items_completed": 88,
+                "items_total": 198,
+                "solved": 76,
+                "score_pct": 86.4,
+                "non_truncated_pct": 89.4,
+                "truncated_count": 3,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "3bf0b0e8a91a2a40c919696b814f25d2c88f4e72decb8c28de269a329e6d5428",
+                "notes": "LIVE PARTIAL (88/198 scored at snapshot; 120/198 archived at 11:57Z); tracking within 0.5 pp of Alibaba official 86.9% creator card."
+              }
+            ]
+          },
+          "unfold_voice_expression_t0": {
+            "display_name": "Unfold Voice Expression (t=0.0 Apples-to-Apples, Bilingual EN + PT-BR)",
+            "items_total": 160,
+            "primary_metric": "expression_score",
+            "arms": [
+              {
+                "arm_id": "qwen4-ud-iq4-xs-fp16kv-pro6000-t0",
+                "alex_bench_model": "alex-bench-pro6000-fp16kv",
+                "weights_quant": "UD-IQ4_XS",
+                "kv_dtype": "fp16",
+                "gpu_ref": "1x NVIDIA RTX PRO 6000 Blackwell 96GB",
+                "temperature": 0.0,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 160,
+                "items_total": 160,
+                "expression_score": 92.3,
+                "say_acc_pct": 98.1,
+                "pt_br_pct": 100.0,
+                "n_runs": 1,
+                "median": 92.3,
+                "mean": 92.3,
+                "min": 92.3,
+                "max": 92.3,
+                "runs": [
+                  92.3
+                ],
+                "prompt_tokens": 182967,
+                "completion_tokens": 52047,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "a6bbe39816aaa4adfd3989681bf723e4831325f6b21126d29d32488dbecdb99a"
+              },
+              {
+                "arm_id": "qwen4-fp8-bf16kv-t0",
+                "alex_bench_model": "alex-bench-fp8",
+                "weights_quant": "FP8",
+                "kv_dtype": "bf16",
+                "gpu_ref": "1x NVIDIA RTX PRO 6000 Blackwell 96GB",
+                "temperature": 0.0,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 160,
+                "items_total": 160,
+                "expression_score": 91.5,
+                "forbid_pct": 1.7,
+                "leak_pct": 1.9,
+                "n_runs": 1,
+                "median": 91.5,
+                "mean": 91.5,
+                "min": 91.5,
+                "max": 91.5,
+                "runs": [
+                  91.5
+                ],
+                "prompt_tokens": 182967,
+                "completion_tokens": 50314,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "84c948a87171a893c566ed44e863cac46a633a9f92226430fe5afaaf9f362b0b",
+                "notes": "Lowest forbid (1.7%) and CoT/format leak rate (1.9%) across all arms."
+              },
+              {
+                "arm_id": "qwen4-nvfp4-bf16kv-t0",
+                "alex_bench_model": "alex-bench-nvfp4",
+                "weights_quant": "NVFP4",
+                "kv_dtype": "bf16",
+                "gpu_ref": "NVIDIA CMP 170HX 64GB",
+                "temperature": 0.0,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 160,
+                "items_total": 160,
+                "expression_score": 91.4,
+                "n_runs": 1,
+                "median": 91.4,
+                "mean": 91.4,
+                "min": 91.4,
+                "max": 91.4,
+                "runs": [
+                  91.4
+                ],
+                "prompt_tokens": 182967,
+                "completion_tokens": 57339,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "f192d2dada777196adfc39a03088b4900e8879137f00f2824b0f76049b753230"
+              },
+              {
+                "arm_id": "qwen4-ud-iq4-xs-q4kv-rtx5090-t0",
+                "alex_bench_model": "alex-bench-5090-q4kv",
+                "weights_quant": "UD-IQ4_XS",
+                "kv_dtype": "q4_0",
+                "gpu_ref": "1x NVIDIA GeForce RTX 5090 32GB",
+                "temperature": 0.0,
+                "status": "completed",
+                "measured_date": "2026-12-06",
+                "items_completed": 160,
+                "items_total": 160,
+                "expression_score": 91.0,
+                "n_runs": 1,
+                "median": 91.0,
+                "mean": 91.0,
+                "min": 91.0,
+                "max": 91.0,
+                "runs": [
+                  91.0
+                ],
+                "prompt_tokens": 182967,
+                "completion_tokens": 53842,
+                "routing_mode": "direct_pre_gateway_backfill",
+                "raw_jsonl_sha256": "6018819f84d58e7fc6d35030a45366df8060216a176282c5e8597975f524ca57"
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
   "in_progress_experiments": [
     {
       "rank": null,
@@ -497,60 +1287,20 @@
     },
     {
       "rank": null,
-      "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv",
-      "engine": "SGLang",
-      "weights_quant": "NVFP4 (Marlin W4A16 on SM80)",
-      "kv_quant": "bf16",
-      "gpu": "cmp-170hx-64gb",
-      "judge_model": "gemini-4-neon-medium",
-      "scenes_completed": 4,
-      "scenes_passed": 4,
-      "scenes_total": 5,
-      "composite_score": 3234.0,
-      "judge_rubric_0_100": 42.88,
-      "peak_scene_rubric_0_100": 49.5,
-      "avg_fps": 106.4,
-      "effective_tok_per_s": 157.4,
-      "peak_decode_tps": 2669.1,
-      "wh_per_1m_out": 25.46,
-      "score_per_wh_1m": 127.02
-    },
-    {
-      "rank": null,
-      "recipe_id": "qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k-vision-loop",
-      "engine": "Strata",
-      "weights_quant": "UD-IQ4_XS",
-      "kv_quant": "q4_0",
-      "gpu": "1× NVIDIA GeForce RTX 5090 32GB",
-      "judge_model": "gemini-4-neon-medium",
-      "scenes_completed": 3,
-      "scenes_passed": 3,
-      "scenes_total": 5,
-      "composite_score": 2601.0,
-      "judge_rubric_0_100": 42.0,
-      "peak_scene_rubric_0_100": 45.0,
-      "avg_fps": 262.4,
-      "effective_tok_per_s": 341.4,
-      "peak_decode_tps": null,
-      "wh_per_1m_out": null,
-      "score_per_wh_1m": null
-    },
-    {
-      "rank": null,
       "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/strata-6x131k-fp16kv-vision-loop",
       "engine": "Strata",
       "weights_quant": "UD-IQ4_XS",
       "kv_quant": "fp16",
       "gpu": "1× NVIDIA CMP 170HX 64GB HBM2e",
       "judge_model": "gemini-4-neon-medium",
-      "scenes_completed": 2,
-      "scenes_passed": 2,
+      "scenes_completed": 3,
+      "scenes_passed": 3,
       "scenes_total": 5,
-      "composite_score": 1643.0,
-      "judge_rubric_0_100": 36.5,
+      "composite_score": 2368.0,
+      "judge_rubric_0_100": 36.0,
       "peak_scene_rubric_0_100": 43.5,
-      "avg_fps": 134.0,
-      "effective_tok_per_s": 148.3,
+      "avg_fps": 106.4,
+      "effective_tok_per_s": 149.6,
       "peak_decode_tps": null,
       "wh_per_1m_out": null,
       "score_per_wh_1m": null
@@ -563,14 +1313,14 @@
       "kv_quant": "bf16",
       "gpu": "1× NVIDIA CMP 170HX 64GB HBM2e",
       "judge_model": "gemini-4-neon-medium",
-      "scenes_completed": 2,
-      "scenes_passed": 2,
+      "scenes_completed": 3,
+      "scenes_passed": 3,
       "scenes_total": 5,
-      "composite_score": 1650.0,
-      "judge_rubric_0_100": 33.5,
+      "composite_score": 2486.0,
+      "judge_rubric_0_100": 34.67,
       "peak_scene_rubric_0_100": 38.5,
-      "avg_fps": 153.5,
-      "effective_tok_per_s": 139.3,
+      "avg_fps": 134.4,
+      "effective_tok_per_s": 154.8,
       "peak_decode_tps": null,
       "wh_per_1m_out": null,
       "score_per_wh_1m": null

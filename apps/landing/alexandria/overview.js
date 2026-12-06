@@ -52,8 +52,8 @@ export async function mountHome() {
   const leadAA = leadModel.pillars.artificial_analysis
   const { hasFull, score: topJudge } = selectTopRealismJudge(ranking, leadRealism)
   const realismSummary = hasFull
-    ? `Realism ${number(topJudge, 1, 1)}`
-    : `Realism Wave 3 up to ${number(topJudge, 1, 1)}`
+    ? `Realism ${number(topJudge, 2, 1)}`
+    : `Realism Wave 3 up to ${number(topJudge, 2, 1)}`
 
   byId('highlights').replaceChildren(
     definition('Catalog roles', accessBreakdown(models), `${live.length} live verified`),
@@ -65,13 +65,16 @@ export async function mountHome() {
   )
   byId('verified-preview').replaceChildren(...live.slice(0, 4).map(card => node('li', '', card.model_id)))
   const activeArms = ranking.full_runs_count + ranking.partial_runs_count
+  const compositeSuffix = pillarSummary.complete && leadModel.alex_bench_mean_100 != null
+    ? ` (${activeArms} clean Wave 3 arms · ${pillarSummary.label} verified · composite ${number(leadModel.alex_bench_mean_100, 2, 2)}/100)`
+    : ` (${activeArms} clean Wave 3 arms · ${pillarSummary.label} verified; composite null until 3/3)`
   byId('benchmark-preview').replaceChildren(
     node('strong', '', `Unfold ${number(leadUnfold.score_0_100, 1, 1)}`),
     ' · ',
     node('strong', '', `AA ${number(leadAA.intelligence_index_0_100, 1, 1)}`),
     ' · ',
     node('strong', '', realismSummary),
-    ` (${activeArms} clean Wave 3 arms · ${pillarSummary.label} verified; composite null until 3/3)`,
+    compositeSuffix,
   )
   byId('calculator-preview').replaceChildren(gpu.name, ' · ', node('strong', '', gpuDetails))
   byId('home-status').hidden = true

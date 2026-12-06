@@ -306,12 +306,99 @@ function isAlexBenchStack(stack, full, excluded) {
     .every(key => stack[key] == null || nonnegative(stack[key]))
 }
 
+const SHA256_RE = /^[a-f0-9]{64}$/
+const FRONTIER_VERIFICATION_STATUSES = Object.freeze([
+  'alexandria_verified',
+  'external_aa_unverified_by_alexandria',
+])
+
+export function isFrontierLandscape(landscape) {
+  if (!record(landscape) || !Array.isArray(landscape.models) || !landscape.models.length) return false
+  if ((landscape.schema_version != null && !text(landscape.schema_version))
+    || (landscape.suite != null && !text(landscape.suite))
+    || (landscape.purpose != null && !text(landscape.purpose))) return false
+  return landscape.models.every(item => {
+    if (!record(item) || !text(item.id) || !text(item.model) || !text(item.provider)
+      || typeof item.open_weights !== 'boolean'
+      || !nonnegative(item.aa_intelligence_index_v5_0_2) || item.aa_intelligence_index_v5_0_2 > 100
+      || !FRONTIER_VERIFICATION_STATUSES.includes(item.verification_status)) return false
+    if (item.pricing_usd_per_1m != null) {
+      const price = item.pricing_usd_per_1m
+      if (!record(price)
+        || !['input', 'output', 'blended_3_to_1', 'cache_read']
+          .every(key => price[key] == null || nonnegative(price[key]))) return false
+    }
+    return true
+  }) && unique(landscape.models.map(item => item.id))
+}
+
+export function isQuantBenchmarks(qb) {
+  if (!record(qb) || !text(qb.schema_version) || !record(qb.models)) return false
+  if (qb.sovereign_archive_receipt != null) {
+    const receipt = qb.sovereign_archive_receipt
+    if (!record(receipt)
+      || !['archived_jsonl_files', 'archived_requests', 'archived_total_tokens']
+        .every(key => Number.isInteger(receipt[key]) && receipt[key] >= 0)
+      || (receipt.litellm_spendlog_backfill_sha256 != null
+        && (typeof receipt.litellm_spendlog_backfill_sha256 !== 'string'
+          || !SHA256_RE.test(receipt.litellm_spendlog_backfill_sha256)))) return false
+  }
+  const modelEntries = Object.entries(qb.models)
+  if (!modelEntries.length) return false
+  return modelEntries.every(([modelName, modelData]) => {
+    if (!text(modelName) || !record(modelData) || !record(modelData.suites)) return false
+    if (modelData.creator_model_card_url != null && !huggingFaceLink(modelData.creator_model_card_url)) return false
+    if (modelData.key_findings != null
+      && (!Array.isArray(modelData.key_findings) || !modelData.key_findings.every(text))) return false
+    const suiteEntries = Object.entries(modelData.suites)
+    if (!suiteEntries.length) return false
+    return suiteEntries.every(([suiteId, suite]) => {
+      if (!text(suiteId) || !record(suite) || !text(suite.display_name) || !text(suite.primary_metric)
+        || !Number.isInteger(suite.items_total) || !positive(suite.items_total)
+        || (suite.creator_card_reference_pct != null
+          && (!nonnegative(suite.creator_card_reference_pct) || suite.creator_card_reference_pct > 100))
+        || !Array.isArray(suite.arms) || !suite.arms.length) return false
+      return suite.arms.every(arm => record(arm)
+        && text(arm.arm_id) && text(arm.weights_quant) && text(arm.kv_dtype) && text(arm.gpu_ref)
+        && ['completed', 'in_progress'].includes(arm.status)
+        && Number.isInteger(arm.items_completed) && Number.isInteger(arm.items_total)
+        && positive(arm.items_total) && arm.items_completed >= 0 && arm.items_completed <= arm.items_total
+        && nonnegative(arm[suite.primary_metric]) && arm[suite.primary_metric] <= 100
+        && (arm.raw_jsonl_sha256 == null
+          || (typeof arm.raw_jsonl_sha256 === 'string' && SHA256_RE.test(arm.raw_jsonl_sha256)))
+        && (arm.n_runs == null || (Number.isInteger(arm.n_runs) && positive(arm.n_runs)))
+        && ['median', 'mean', 'min', 'max'].every(key => arm[key] == null || (nonnegative(arm[key]) && arm[key] <= 100))
+        && (arm.runs == null || (Array.isArray(arm.runs) && arm.runs.every(val => nonnegative(val) && val <= 100))))
+        && unique(suite.arms.map(arm => arm.arm_id))
+    })
+  })
+}
+
+function isCompletedMirrorReceipt(item) {
+  if (!record(item) || !text(item.benchmark) || !text(item.quant)
+    || !nonnegative(item.score_pct) || item.score_pct > 100
+    || !Number.isInteger(item.total) || !positive(item.total)) return false
+  if (item.gpu_ref != null && !text(item.gpu_ref)) return false
+  if (item.solved != null && (!Number.isInteger(item.solved) || item.solved < 0 || item.solved > item.total)) return false
+  if (item.loose_pct != null && (!nonnegative(item.loose_pct) || item.loose_pct > 100)) return false
+  if (item.non_truncated_pct != null && (!nonnegative(item.non_truncated_pct) || item.non_truncated_pct > 100)) return false
+  if (item.non_truncated_solved != null
+    && (!Number.isInteger(item.non_truncated_solved) || item.non_truncated_solved < 0 || item.non_truncated_solved > item.total)) return false
+  if (item.non_truncated_total != null
+    && (!Number.isInteger(item.non_truncated_total) || !positive(item.non_truncated_total) || item.non_truncated_total > item.total)) return false
+  if (item.non_truncated_solved != null && item.non_truncated_total != null
+    && item.non_truncated_solved > item.non_truncated_total) return false
+  return true
+}
+
 export function isAlexBench(feed) {
   if (!record(feed) || feed.schema_version !== '2.0' || feed.name !== 'Alex-Bench'
     || !Number.isFinite(Date.parse(feed.updated_at_utc)) || !safeHref(feed.canonical_repo)
     || !text(feed.reference_gpu_default) || !text(feed.description)
     || (feed.open_intelligence_fidelity_policy != null && !text(feed.open_intelligence_fidelity_policy))
     || !isCleanBaselinePolicy(feed.clean_baseline_policy)) return false
+  if (feed.frontier_landscape != null && !isFrontierLandscape(feed.frontier_landscape)) return false
+  if (feed.quant_benchmarks != null && !isQuantBenchmarks(feed.quant_benchmarks)) return false
   const {
     reference_benchmark_policy: refPolicy,
     clean_baseline_policy: cleanPolicy,
@@ -399,10 +486,7 @@ export function isAlexBench(feed) {
     if (!Array.isArray(mAA.reference_peers) || !mAA.reference_peers.every(peer => record(peer)
       && text(peer.model) && nonnegative(peer.intelligence_index) && peer.intelligence_index <= 100)) return false
     if (!record(mAA.open_aa_mirror) || !Array.isArray(mAA.open_aa_mirror.completed_receipts)
-      || !mAA.open_aa_mirror.completed_receipts.every(item => record(item) && text(item.benchmark)
-        && text(item.quant) && text(item.gpu_ref) && nonnegative(item.score_pct) && item.score_pct <= 100
-        && Number.isInteger(item.solved) && Number.isInteger(item.total) && positive(item.total)
-        && item.solved >= 0 && item.solved <= item.total)
+      || !mAA.open_aa_mirror.completed_receipts.every(isCompletedMirrorReceipt)
       || !Array.isArray(mAA.open_aa_mirror.in_progress_suites)
       || !mAA.open_aa_mirror.in_progress_suites.every(text)) return false
 
@@ -432,7 +516,7 @@ function isOpenBooks(feed) {
     && text(manifesto.draft) && /^[a-f0-9]{64}$/.test(manifesto.sha256) && Boolean(safeHref(manifesto.url))
 }
 
-const rawBase = 'https://raw.githubusercontent.com/automagik-si/alexandria/main/'
+const rawBase = 'https://raw.githubusercontent.com/automagik-si/alexandria/dev/'
 async function loadJSON(file, valid, remotePath) {
   const url = remotePath ? rawBase + remotePath : new URL(file, import.meta.url)
   const response = await fetch(url, {
