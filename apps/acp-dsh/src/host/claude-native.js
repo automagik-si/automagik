@@ -318,6 +318,7 @@ export function attachClaudeDriver(run) {
   let initResult
   let rawModels = []
   let currentModelId
+  let reportedModelId
   let currentEffort = 'default'
   let currentFast = false
   let currentMode = 'default'
@@ -660,6 +661,52 @@ export function attachClaudeDriver(run) {
     }, activeSessionId)
   }
 
+  const observeMessageModel = actualModel => {
+    if (typeof actualModel !== 'string' || !actualModel.startsWith('claude-') || rawModels.length === 0) return
+    const activeVal = currentModelId ?? String(rawModels[0]?.value ?? rawModels[0]?.id ?? '')
+    if (!activeVal || activeVal === 'default') return
+    const idx = rawModels.findIndex(m => String(m?.value ?? m?.id ?? '') === activeVal)
+    if (idx < 0) return
+    const active = rawModels[idx]
+    const baseActive = activeVal.replace(/\[[^\]]+\]$/, '')
+    const pin = pinOf(baseActive)
+    if (pin && pin.alias === activeVal) {
+      const matchesPin = actualModel === pin.id || actualModel.startsWith(`${pin.id}-`)
+      const targetName = matchesPin ? pin.name : actualModel
+      const resolvedPin = pinOf(active.resolvedModel)
+      const currentName = resolvedPin && resolvedPin.alias === activeVal
+        ? resolvedPin.name
+        : (active.displayName || active.name || activeVal)
+      if (targetName === currentName) return
+      reportedModelId = matchesPin ? undefined : actualModel
+      rawModels = rawModels.map((entry, i) => (i === idx
+        ? { ...entry, displayName: targetName, resolvedModel: matchesPin ? pin.id : actualModel }
+        : entry))
+      const built = buildModelOptions(rawModels, currentModelId, currentFast, currentEffort)
+      void run.onUpdate({ sessionUpdate: 'config_option_update', configOptions: built }, activeSessionId)
+      return
+    }
+    const matchesActive = (pin && pin.alias === baseActive)
+      ? (actualModel === pin.id || actualModel.startsWith(`${pin.id}-`))
+      : (actualModel === baseActive || actualModel.startsWith(`${baseActive}-`))
+    if (matchesActive) {
+      if (reportedModelId !== undefined) {
+        reportedModelId = undefined
+        const built = buildModelOptions(rawModels, currentModelId, currentFast, currentEffort)
+        void run.onUpdate({ sessionUpdate: 'config_option_update', configOptions: built }, activeSessionId)
+      }
+      return
+    }
+    if (!baseActive.startsWith('claude-') && !(pin && pin.alias === baseActive)) return
+    if (reportedModelId === actualModel) return
+    reportedModelId = actualModel
+    const displayModels = rawModels.some(m => String(m?.value ?? m?.id ?? '') === actualModel)
+      ? rawModels
+      : [...rawModels, { value: actualModel, displayName: actualModel }]
+    const built = buildModelOptions(displayModels, actualModel, currentFast, currentEffort)
+    void run.onUpdate({ sessionUpdate: 'config_option_update', configOptions: built }, activeSessionId)
+  }
+
   const handleMessage = line => {
     let msg
     try { msg = JSON.parse(line) } catch { return }
@@ -742,6 +789,9 @@ export function attachClaudeDriver(run) {
         if (ev.message?.id && typeof ev.message.model === 'string') {
           run.promptModel = run.promptModel ?? ev.message.model
         }
+        if (!parentId && typeof ev.message?.model === 'string') {
+          observeMessageModel(ev.message.model)
+        }
       } else if (ev.type === 'content_block_start') {
         const block = ev.content_block
         if (block?.type === 'tool_use' && typeof block.id === 'string') {
@@ -795,6 +845,9 @@ export function attachClaudeDriver(run) {
       const message = msg.message ?? {}
       const parentId = msg.parent_tool_use_id ?? undefined
       const msgId = typeof message.id === 'string' && message.id !== '' ? message.id : undefined
+      if (!parentId && typeof message.model === 'string') {
+        observeMessageModel(message.model)
+      }
       const content = Array.isArray(message.content) ? message.content : []
       let hasToolUse = false
       for (let i = 0; i < content.length; i += 1) {
@@ -955,6 +1008,10 @@ export function attachClaudeDriver(run) {
     }
     initResult = resp
     rawModels = Array.isArray(resp.models) ? resp.models : []
+    reportedModelId = undefined
+    if (typeof resp.current_model === 'string' && resp.current_model !== '' && currentModelId === undefined) {
+      currentModelId = resp.current_model
+    }
     currentMode = resp.current_permission_mode || currentMode
     currentFast = resp.fast_mode_state === 'on'
     run.availableCommands = Array.isArray(resp.commands)
@@ -1111,18 +1168,20 @@ export function attachClaudeDriver(run) {
 
     async setSessionConfigOption({ configId, value }) {
       if (configId === 'model') {
-        currentModelId = value
-        if (initialized) await sendControl({ subtype: 'set_model', model: value })
+        const resp = initialized ? await sendControl({ subtype: 'set_model', model: value }) : undefined
+        currentModelId = typeof resp?.model === 'string' && resp.model !== '' ? resp.model : value
+        reportedModelId = undefined
       } else if (configId === 'thought_level') {
-        currentEffort = value
         if (initialized) {
           await sendControl({ subtype: 'apply_flag_settings', settings: { effortLevel: value === 'default' ? null : value } })
         }
+        currentEffort = value
       } else if (configId === 'speed' || configId === 'fast') {
-        currentFast = value === 'on'
+        const nextFast = value === 'on'
         if (initialized) {
-          await sendControl({ subtype: 'apply_flag_settings', settings: { fastMode: currentFast } })
+          await sendControl({ subtype: 'apply_flag_settings', settings: { fastMode: nextFast } })
         }
+        currentFast = nextFast
       }
       applyOptions()
       return { configOptions: run.options }

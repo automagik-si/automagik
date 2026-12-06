@@ -12,6 +12,7 @@ import {
   codexMcpConfigArgs,
   toCodexUserInputs,
 } from '../src/host/codex-native.js'
+import { IMAGE_TITLE } from '../src/host/image.js'
 import { isAuthRequired } from '../src/host/names.js'
 import { usageLimitOf } from '../src/host/usage-limit.js'
 
@@ -675,4 +676,124 @@ test('CodexNativeRun: MCP collision shim uses 0700 dir, 0600 files, ELECTRON_RUN
 
   await run.stop()
   assert.equal(existsSync(mcpDir), false, 'collision shim temp dir must be cleaned up on exit/stop')
+})
+
+test('CodexNativeRun handles inputModalities, IMAGE_TITLE imageGeneration, model/rerouted and closeSession unsubscribe', async (t) => {
+  const dir = scratch(t)
+  const rpcLog = join(dir, 'driver-rpc.jsonl')
+  const bin = join(dir, 'fake-codex-driver-extras.mjs')
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  writeFileSync(bin, `
+import { appendFileSync } from 'node:fs'
+import * as readline from 'node:readline'
+
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
+const modalities = process.env.TEST_MODALITIES === 'text' ? ['text'] : ['text', 'image']
+let turnSeq = 0
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+rl.on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.method) appendFileSync(${JSON.stringify(rpcLog)}, JSON.stringify({ method: msg.method, params: msg.params }) + '\\n')
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'codex', version: '0.167.0' } } })
+  } else if (msg.method === 'model/list') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        data: [
+          { id: 'gpt-6-sol', model: 'gpt-6-sol', displayName: 'GPT-6 Sol', isDefault: true, inputModalities: modalities },
+          { id: 'gpt-5-5', model: 'gpt-5-5', displayName: 'GPT-5.5', inputModalities: modalities },
+        ],
+      },
+    })
+  } else if (msg.method === 'account/read') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { account: { email: 'fixture@example.test' }, requiresOpenaiAuth: false } })
+  } else if (msg.method === 'thread/start') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr-extras-1' }, model: 'gpt-6-sol' } })
+  } else if (msg.method === 'turn/start') {
+    const turnId = 'turn-' + (++turnSeq)
+    const promptText = msg.params?.input?.[0]?.text ?? ''
+    send({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: turnId } } })
+    if (promptText === 'foreign-reroute') {
+      send({ jsonrpc: '2.0', method: 'model/rerouted', params: { threadId: 'thr-other-99', toModel: 'gpt-5-5' } })
+    } else if (promptText === 'draw') {
+      send({ jsonrpc: '2.0', method: 'item/started', params: { threadId: msg.params.threadId, item: { type: 'imageGeneration', id: 'ig-1', status: 'inProgress' } } })
+      send({ jsonrpc: '2.0', method: 'item/completed', params: { threadId: msg.params.threadId, item: { type: 'imageGeneration', id: 'ig-1', status: 'completed', result: ${JSON.stringify(png)} } } })
+      send({ jsonrpc: '2.0', method: 'model/rerouted', params: { threadId: msg.params.threadId, toModel: 'gpt-5-5' } })
+    } else if (promptText === 'unlisted-reroute') {
+      send({ jsonrpc: '2.0', method: 'model/rerouted', params: { threadId: msg.params.threadId, toModel: 'gpt-5-mini-reroute' } })
+    }
+    send({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: turnId, status: 'completed' } } })
+  } else if (msg.id !== undefined) {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} })
+  }
+})
+`)
+
+  const textOnly = new CodexNativeRun({
+    name: 'Codex',
+    command: process.execPath,
+    args: [bin],
+    cwd: dir,
+    env: { TEST_MODALITIES: 'text' },
+  })
+  t.after(() => textOnly.dispose())
+  await textOnly.start({ initializeOnly: true })
+  assert.equal(textOnly.init.agentCapabilities.promptCapabilities.image, false)
+  await textOnly.stop()
+
+  const run = new CodexNativeRun({
+    name: 'Codex',
+    command: process.execPath,
+    args: [bin],
+    cwd: dir,
+  })
+  t.after(() => run.dispose())
+  const updates = []
+  const origUpdate = run.onUpdate.bind(run)
+  run.onUpdate = (update, sid) => {
+    updates.push(update)
+    return origUpdate(update, sid)
+  }
+  const ask = async text => {
+    const p = run.prompt([{ type: 'text', text }])
+    for (;;) {
+      const ev = await run.next()
+      if (ev.type === 'end' || ev.type === 'error') break
+    }
+    await p
+  }
+  await run.start()
+  assert.equal(run.init.agentCapabilities.promptCapabilities.image, true)
+  assert.equal(run.option('model').currentValue, 'gpt-6-sol')
+
+  // model/rerouted for another threadId must be ignored completely.
+  await ask('foreign-reroute')
+  assert.equal(updates.filter(u => u.sessionUpdate === 'config_option_update').length, 0)
+  assert.equal(run.option('model').currentValue, 'gpt-6-sol')
+
+  // model/rerouted for activeThreadId emits config_option_update without overwriting requested model.
+  await ask('draw')
+  const igTool = run.tools.get('ig-1')
+  assert.equal(igTool.title, IMAGE_TITLE)
+  assert.equal(igTool.rawOutput?.result, png)
+  assert.equal(run.option('model').currentValue, 'gpt-5-5')
+  assert.equal(updates.filter(u => u.sessionUpdate === 'config_option_update').length, 1)
+
+  // Unlisted reroute target is still reflected in config_option_update, and next turn still sends gpt-6-sol.
+  await ask('unlisted-reroute')
+  assert.equal(run.option('model').currentValue, 'gpt-5-mini-reroute')
+  assert.equal(updates.filter(u => u.sessionUpdate === 'config_option_update').length, 2)
+
+  await ask('after-reroute')
+
+  await run.held(() => run.conn.closeSession({ sessionId: run.sessionId }))
+  const rpcs = readFileSync(rpcLog, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  const turnStarts = rpcs.filter(r => r.method === 'turn/start')
+  assert.equal(turnStarts.length, 4)
+  assert.deepEqual(turnStarts.map(r => r.params?.model), ['gpt-6-sol', 'gpt-6-sol', 'gpt-6-sol', 'gpt-6-sol'])
+  assert.ok(rpcs.some(r => r.method === 'thread/unsubscribe' && r.params?.threadId === 'thr-extras-1'))
+  await run.stop()
 })

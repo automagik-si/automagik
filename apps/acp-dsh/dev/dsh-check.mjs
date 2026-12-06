@@ -9,9 +9,9 @@
 //
 //   node dev/dsh-check.mjs [--agent fake|claude|codex] [--keep <dir>]
 //
-// --agent claude or codex (delivery 3) runs the person's own CLI through the newest release of its
-// ACP adapter, installed first by the plugin's own AdapterStore into the temporary Automagik
-// home. The turn asks the agent to run one shell command that writes a file, which the agent
+// --agent claude or codex (delivery 3) runs the person's own CLI directly through its
+// integrated native protocol driver (`claude-native` stream-json / `codex-native` app-server).
+// The turn asks the agent to run one shell command that writes a file, which the agent
 // must ask for; it costs a few of that agent's tokens.
 //
 // Needs `bun install` and `bun run harness` here, and network for pnpm.
@@ -72,15 +72,6 @@ const TASK = {
   claude: 'Use your shell tool to run exactly this one command: touch acp-dsh-ok.txt && echo acp-dsh-ok. Then reply with what it printed and nothing else.',
   codex: "Use your shell tool to run exactly this one command: curl -s -o /dev/null https://example.com && echo acp-dsh-ok. If the sandbox blocks network access, request approval to run it outside the sandbox. Then reply with what it printed and nothing else.",
 }[AGENT]
-if (AGENT !== 'fake') {
-  const { AGENTS } = await import('../src/host/agents.js')
-  const spec = AGENTS[ROUTE.provider]
-  if (spec.adapter) {
-    const { AdapterStore, adaptersHome } = await import('../src/host/install.js')
-    const bin = await new AdapterStore({ home: adaptersHome(dshEnv), env: dshEnv }).update(spec.adapter, spec.bin, { force: true })
-    say(`installed ${spec.adapter}@${bin.version}`)
-  }
-}
 const overlay = join(work, 'check.patch.yml')
 writeFileSync(overlay, [
   '- id: acp-dsh',

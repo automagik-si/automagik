@@ -348,14 +348,14 @@ refuse rather than ask, its session-flags configuration has no rules folder, and
 mode prompt rules reach Codex's reviewer rather than the person. Replacing its entire reviewer
 policy or changing codex-acp needs a separate owner decision.
 
-| Route | Agent | Runs | Adapter (newest release) |
+| Route | Agent | Runs | Transport |
 |---|---|---|---|
-| `acp-claude` | Claude Code | managed or existing `claude` (`CLAUDE_CODE_EXECUTABLE`) | `@agentclientprotocol/claude-agent-acp` |
-| `acp-codex` | Codex | managed or existing `codex` (`CODEX_PATH`) | `@agentclientprotocol/codex-acp` |
-| `acp-hermes` | Hermes | existing `hermes`, started as `hermes acp` | none: the CLI is the ACP server |
-| `acp-antigravity` | Antigravity | existing `agy`, started as `agy acp` | none: the CLI is the ACP server |
-| `acp-omp` | omp | existing `omp`, started as `omp acp` | none: the CLI is the ACP server |
-| `acp-fake` | `dev/fake-agent.mjs`, set as `fakeAgent` | Node | none; tests only |
+| `acp-claude` | Claude Code | managed or existing `claude` (`CLAUDE_CODE_EXECUTABLE`) | integrated `claude-native` driver (`stream-json`) |
+| `acp-codex` | Codex | managed or existing `codex` (`CODEX_PATH`) | integrated `codex-native` driver (`app-server`) |
+| `acp-hermes` | Hermes | existing `hermes`, started as `hermes acp` | native ACP server |
+| `acp-antigravity` | Antigravity | existing `agy`, started as `agy acp` | native ACP server |
+| `acp-omp` | omp | existing `omp`, started as `omp acp` | native ACP server |
+| `acp-fake` | `dev/fake-agent.mjs`, set as `fakeAgent` | Node | ACP fixture; tests only |
 
 An agent is offered when its managed CLI is ready, or an existing CLI is on PATH or where its
 installer puts it (`~/.local/bin`, `/opt/homebrew/bin`, `%APPDATA%\npm`,
@@ -846,11 +846,11 @@ The grant is path-based read authority, not an immutable byte snapshot: realpath
 at consent and activation do not eliminate later filesystem races. The per-home naming and
 project-config limitations above still apply.
 
-`test/session-files-native.test.js` records credential-free Linux evidence on Codex 0.169.0
-and codex-acp 2.6.0 with a fixed loopback SSE peer: exact approved PNG bytes on the next user
-turn, sibling/sentinel denial, concurrent same-home/id process isolation, fresh-base denial
-after revocation and shared-config byte equality. It is opt-in via `AUTOMAGIK_TEST_CODEX` and
-`AUTOMAGIK_TEST_CODEX_ACP`; `AUTOMAGIK_REQUIRE_SESSION_FILE_TEST=1` refuses absent prerequisites.
+`test/session-files-native.test.js` records credential-free Linux evidence on Codex with a fixed
+loopback SSE peer: exact approved PNG bytes on the next user turn, sibling/sentinel denial,
+concurrent same-home/id process isolation, fresh-base denial after revocation and shared-config
+byte equality. It is opt-in via `AUTOMAGIK_TEST_CODEX`; `AUTOMAGIK_REQUIRE_SESSION_FILE_TEST=1`
+refuses absent prerequisites.
 `AUTOMAGIK_TEST_SESSION_FILE_ROOT` optionally confines its disposable fixtures. This proves
 the tested Read only flow, not Workspace `/tmp` denial, other versions/platforms or observed
 application acceptance. Unsupported ordinary sessions retain their existing base behavior;
@@ -974,10 +974,10 @@ of time leaves Codex ready. A draw always makes its own check.
 Follow-ups (#870 remains open): a pre-read image-input boundary inside Codex, signed-in
 per-turn enforcement tests on each backend, and asking Codex for a switch for `exec`.
 
-`test/image-codex.test.js` runs these checks against a real Codex and codex-acp in a throwaway
-home (never signed in, no model request). It is skipped unless `AUTOMAGIK_TEST_CODEX_ACP`
-(codex-acp's `dist/index.js`) and `AUTOMAGIK_TEST_CODEX` (a Codex executable) are set. The ordinary
-plugin CI job installs neither; run it by hand when the installed Codex or codex-acp changes. At
+`test/image-codex.test.js` runs these checks against a real Codex CLI in a throwaway
+home (never signed in, no model request). It is skipped unless `AUTOMAGIK_TEST_CODEX` (a Codex
+executable) is set. The ordinary plugin CI job does not install it; run it by hand when the
+installed Codex changes. At
 runtime, an unknown required feature, a required switch with no effect, or an unrecognised
 offered tool refuses the draw.
 Passing those checks does not prove that an image cannot contain locally read content.
@@ -1196,12 +1196,12 @@ What this plugin takes from ACP beyond text, tools, modes and config ([the T3 Co
 
 - **Native cold continuity.** After a restart, the same agent in a chat it already answered can take back its own native session instead of a new one fed DSH's transcript. It does so only when the launch is qualified (below) and the chat's last `plugin:acp-dsh/native-session` record still matches the binding: the DSH session id, the route, the connector build, the CLI home, the account (a digest of the signed-in account the person confirmed; a route signed out, or with an account not confirmed yet, binds nothing), the workspace, the Bot's identity and the tool policy. Resume restores context with no replay. Load (the code path exists and its quarantine is tested; no qualification grants it today) replays history, which is quarantined: no replayed text, call, plan or usage reaches DSH, a replayed call's id is retired, and a permission request during it is cancelled unseen. A refused reattachment opens a new session on the same process; no answer, an exit or a bridge the agent did not bind ends the process and a fresh one starts with a new bridge and DSH's replay, the path every route takes without continuity. Before each prompt the `sent` record is written and DSH's session store confirms it durable (`SessionStore.flush` resolving true: a persistence listener saved it); a missing store, a store with no persistence (flush resolves false) or a failed save sends no prompt and the turn ends with `acp_binding_unsaved`. After the answer the record is `idle` again, so a prompt the agent may have acted on before a restart is never sent again; the reattached session gets a note instead. A route that is not qualified writes no binding and needs none of this.
   - **The setting.** `continuity` is `off` (the default and the rollback) or `qualified`; it is a hidden host setting. While it is `qualified`, each agent start reads `<AUTOMAGIK_HOME>/acp-continuity.json` and takes the session back only when one entry equals the launch's exact tuple: route, the version of the connector release Automagik installed, the CLI's version (read once per binary from its `--version`; a launch before that read lands is fresh) and `process.platform-process.arch`. Entries also record `policy: bridged`, `method: resume`, the adapter name, the backend and the phases. Anything else, an unreadable file included, is a fresh session. `off`, or a revoke, applies at each agent's next start.
-  - **Qualify, list, revoke.** `scripts/acp-qualify.mjs` is checkout tooling (it is not in the installed plugin, which only reads the file): run it with Node from this plugin's folder of a checkout with the DSH harness test dependencies (`bun run harness`). `node scripts/acp-qualify.mjs qualify --route acp-claude|acp-codex --adapter <connector dist/index.js> --cli <CLI binary>` runs, with that folder as its working directory, `node --import ./test/harness-resolve.mjs --test --test-name-pattern Claude|Codex test/real-backend.test.js` against that exact connector and CLI in a throwaway home on the loopback model stub, and records the tuple only when the `session`, `prompt`, `toolApproval`, `reattach` and `continuity` phases all passed; the same tuple again replaces its entry. `node scripts/acp-qualify.mjs list` prints one line per entry (route, adapter name and version, CLI version, platform, backend, time); `node scripts/acp-qualify.mjs revoke --route <route> [--adapter-version <v>]` removes that route's entries (all versions without `--adapter-version`). `--home <folder>` names another home than `AUTOMAGIK_HOME` (default `~/.automagik`). Qualify, list and revoke change only that file: nothing is installed, signed in or sent off the machine.
-  - **What the evidence is.** The qualifying run talks to the loopback model stub (`backend: loopback-stub`), not a vendor: no account, no signed-in production model. The receipts in `dev/acp-compat.json` show it passing `reattach` and `continuity` for claude-agent-acp 0.113.0 with Claude Code 2.1.332 and codex-acp 2.12.1 with codex-cli 0.170.0 on darwin-arm64; the unprompted real runs show Claude refusing to resume a session that was never prompted and Codex stopping signed out (`auth_required`). No signed-in run has been recorded, no route ships qualified and no machine has an entry until someone qualifies its tuple there.
+  - **Qualify, list, revoke.** `scripts/acp-qualify.mjs` is checkout tooling (it is not in the installed plugin, which only reads the file): run it with Node from this plugin's folder of a checkout with the DSH harness test dependencies (`bun run harness`). `node scripts/acp-qualify.mjs qualify --route acp-claude|acp-codex --cli <CLI binary>` runs, with that folder as its working directory, `node --import ./test/harness-resolve.mjs --test --test-name-pattern Claude|Codex test/real-backend.test.js` against that exact CLI through its native driver in a throwaway home on the loopback model stub, and records the tuple only when the `session`, `prompt`, `toolApproval`, `reattach` and `continuity` phases all passed; the same tuple again replaces its entry. `node scripts/acp-qualify.mjs list` prints one line per entry (route, driver name and version, CLI version, platform, backend, time); `node scripts/acp-qualify.mjs revoke --route <route> [--adapter-version <v>]` removes that route's entries (all versions without `--adapter-version`). `--home <folder>` names another home than `AUTOMAGIK_HOME` (default `~/.automagik`). Qualify, list and revoke change only that file: nothing is installed, signed in or sent off the machine.
+  - **What the evidence is.** The qualifying run talks to the loopback model stub (`backend: loopback-stub`), not a vendor: no account, no signed-in production model. Wrapper-era records are never reused for native drivers (`claude-native` / `codex-native`); no signed-in run has been recorded, no route ships qualified and no machine has an entry until someone qualifies its tuple there.
 - **Plans.** The client advertises `plan`. `plan`, `plan_update` (items or markdown) and `plan_removed` become one ignorable `plugin:acp-dsh/plan` record per change, keeping each plan's id, first-seen order and revision; a reopened chat folds them to the same state (`plansFromLog`). DSH's todo panel draws the items as a `todo/write` checklist. A shape the SDK accepts and this client does not read is logged once and shown nowhere; later text and the answer still arrive.
-- **Usage.** `usage_update` is context occupancy: the latest report wins, never added up. A prompt's `usage` (unstable in ACP) is recorded once per prompt (`plugin:acp-dsh/usage`, keyed by run and prompt ordinal) with its completeness (`complete`, `partial`, `absent`) and the route's declared semantics (`USAGE_SEMANTICS`: Claude's is per-prompt, read from claude-agent-acp 0.113.0's source; every other route is `unknown`). It is never a DSH usage chunk and never a cost: the meter reads these CLIs' own logs (RFC 0018), and a quarantined replay adds nothing.
+- **Usage.** `usage_update` is context occupancy: the latest report wins, never added up. A prompt's `usage` (unstable in ACP) is recorded once per prompt (`plugin:acp-dsh/usage`, keyed by run and prompt ordinal) with its completeness (`complete`, `partial`, `absent`) and the route's declared semantics (`USAGE_SEMANTICS`: Claude's is per-prompt; every other route is `unknown`). It is never a DSH usage chunk and never a cost: the meter reads these CLIs' own logs (RFC 0018), and a quarantined replay adds nothing.
 - **Feature audit.** `scripts/acp-features.mjs` lists every method, session update and capability of the pinned SDK from its runtime exports; `dev/acp-features.json` holds one decision for each, with how it is handled and its test, or why it is not. `test/acp-features.test.js` fails on an item with no decision, and on a client capability sent that is not an implemented row.
-- **Receipts.** With `ACP_RECEIPT_DIR` set, the real-adapter tests and the synthetic replays write what they launched and how far each phase got (`scripts/acp-receipts.mjs`); `node scripts/acp-drift.mjs --record --receipts <dir>` builds the compatibility record from them, at the versions that actually ran. An unprompted real run can pass only the handshake, the session start and `reattach`. Concurrent test files merge their phases under a lock, a receipt of another launch (SDK, adapter, CLI, platform, Node, backend) or another run (`ACP_RECEIPT_RUN`) is replaced rather than topped up, and the record refuses receipts of more than one run, of no run, or with a phase that failed.
+- **Receipts.** With `ACP_RECEIPT_DIR` set, the real-CLI tests and the synthetic replays write what they launched and how far each phase got (`scripts/acp-receipts.mjs`); `scripts/acp-qualify.mjs` consumes those receipts at the exact driver and CLI versions that actually ran. An unprompted real run can pass only the handshake, the session start and `reattach`. Concurrent test files merge their phases under a lock, a receipt of another launch (SDK, driver, CLI, platform, Node, backend) or another run (`ACP_RECEIPT_RUN`) is replaced rather than topped up.
 
 ## Check it
 
@@ -1271,27 +1271,16 @@ patch. The upstream question (whether the loader should carry the advertisement 
 format should state the requirement) is recorded in issue #855; this recovery is a compatibility
 shim for sessions written before #842, not a runtime fix.
 
-**Drift.** `node scripts/acp-drift.mjs` fails when the pin is more than one minor behind npm's
-latest, and names each adapter that moved past `dev/acp-compat.json`, the record of the SDK and
-adapter versions the suite last passed against (`--record` writes it, after the suite and the
-real-adapter tests passed). The `ACP drift` workflow runs it daily and opens an issue on drift;
-every pull request checks the record against the pin.
+**Daily real-CLI checks.** The `ACP drift` workflow (`.github/workflows/acp-drift.yml`) installs
+the newest Claude Code and Codex CLIs daily and runs `test/real-adapters.test.js`,
+`test/real-backend.test.js`, `test/image-codex.test.js`, and `test/session-files-native.test.js`
+directly against the integrated `claude-native` and `codex-native` drivers (plus Antigravity link
+checks). Wrapper drift checks for retired npm ACP adapter packages are removed.
 
-The same workflow has two more daily jobs. `adapters` installs the newest adapters and CLIs
-from npm (`node dev/install-adapters.mjs <folder>` does the adapters' half anywhere) and runs
-the suite with the real-adapter tests on and a wider fuzz; a red run opens an issue. `bump-check`
-runs when the pin is behind npm at all: it moves the pin and the lockfile on `dev`, runs lint,
-the suite and the real-adapter tests, and records the versions, with a read-only token and no
-credentials on disk. `bump-push`, which runs no package code, then pushes `bot/acp-sdk-<v>`
-with the pin, that lockfile and that record, and opens or updates an issue that names the
-branch and the results: Actions may not open pull requests in this repository, so a person
-opens it. Any failure opens or comments on one bump issue. It never merges.
-
-`test/real-adapters.test.js` starts the real adapters with this client in a throwaway home
+`test/real-adapters.test.js` starts the real CLIs through their native drivers in a throwaway home
 (never signed in, no model request): the handshake, the session start or its `auth_required`,
 the bridge's first tool list, and Codex's fork and close. It is skipped unless
-`AUTOMAGIK_TEST_CLAUDE_ACP` and `AUTOMAGIK_TEST_CLAUDE`, or `AUTOMAGIK_TEST_CODEX_ACP` and
-`AUTOMAGIK_TEST_CODEX`, name an adapter's `dist/index.js` and its CLI.
+`AUTOMAGIK_TEST_CLAUDE` or `AUTOMAGIK_TEST_CODEX` names a CLI executable.
 
 ## Contracts
 

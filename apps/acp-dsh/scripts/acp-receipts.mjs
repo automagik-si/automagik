@@ -1,7 +1,7 @@
 // Compatibility receipts (docs/research/t3-code-acp-integration.md recommendation 1): what the
-// process that launched an adapter saw, phase by phase, written where ACP_RECEIPT_DIR says.
-// `acp-drift.mjs --record --receipts <dir>` builds dev/acp-compat.json from them, so the record
-// names the versions that actually ran and how far each got, never npm's latest at record time.
+// process that launched a driver saw, phase by phase, written where ACP_RECEIPT_DIR says.
+// `scripts/acp-qualify.mjs` reads these receipts to record qualified native continuity tuples
+// at the exact driver and CLI versions that actually ran.
 //
 // One receipt per route and scenario:
 //   { v, route, scenario, sdk, adapter: { name, version }, cli: { version }, agentInfo,

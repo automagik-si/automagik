@@ -1,7 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { apply, SERVICE } from '../../index.js'
 import { AGY_OFF_CHECKED } from '../../src/host/agy-off.js'
 import { nativeOffLaunch } from '../../src/host/codex-native.js'
@@ -25,10 +24,6 @@ export function asideWorld(t, options = {}) {
   const fakeCli = join(dir, 'fake-cli')
   writeFileSync(fakeCli, '#!/bin/sh\nexec ' + [process.execPath, ...argv].map(shellQuote).join(' ')
     + ' "$@"\n', { mode: 0o700 })
-  const connector = provider === 'acp-claude' ? join(dir, 'fake-connector.mjs') : wire
-  if (connector !== wire) {
-    writeFileSync(connector, `process.argv.splice(2, 0, ...${JSON.stringify(argv.slice(1))})\nawait import(${JSON.stringify(pathToFileURL(wire).href)})\n`)
-  }
   const lookups = []
   const handles = []
   const log = []
@@ -64,9 +59,9 @@ export function asideWorld(t, options = {}) {
       find: spec => spec.cli === 'agy' ? { path: fakeCli, version: managedVersion, managed: true } : undefined,
       ensure: async () => {},
     } }),
-    store: { binOf: () => ({ path: connector, version: 'test' }), stateOf: () => ({ version: 'test' }),
+    store: { binOf: () => undefined, stateOf: () => ({}),
       busy: () => false, update: async () => {}, settle: () => {} },
-    legacyAdapters: true,
+    profileCheck: () => false,
     signedIn: async () => signedIn,
     account: async () => ({ id: accountId, facets: { email: 'fixture@example.test' } }),
     logoutRun: (command, args, options, callback) => {
@@ -83,12 +78,13 @@ export function asideWorld(t, options = {}) {
   const contexts = []
   const wireCodex = (cli) => {
     if (provider !== 'acp-codex' || !cli) return
+    cli.catalog.refresh = async () => {}
     const spawn = cli.spawn
     cli.spawn = async (context) => {
       contexts.push(context)
       if (!context?.nativeOff) return spawn(context)
-      const launch = await nativeOffLaunch({ command: process.execPath, args: argv,
-        env: { CODEX_PATH: fakeCli, CODEX_HOME: join(dir, 'codex') } },
+      const launch = await nativeOffLaunch({ command: fakeCli, args: ['app-server', '--listen', 'stdio://'],
+        driver: 'codex-native', env: { CODEX_PATH: fakeCli, CODEX_HOME: join(dir, 'codex') } },
       { ...context, dir: join(dir, 'native-off'), run: fake.run })
       return transform?.(launch, context) ?? launch
     }

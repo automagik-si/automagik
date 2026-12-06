@@ -17,11 +17,8 @@ import { CONSENT_FILE, ConsentStore } from '../src/host/consent.js'
 import { UNAVAILABLE } from '../src/host/image.js'
 import { MODEL_ACCESS_REQUIRED } from '../src/host/names.js'
 
-const CLAUDE = AGENTS['acp-claude']
-const CODEX = AGENTS['acp-codex']
 const WORK = { kind: 'account', id: 'claude\norg-work\nana@work.example', facets: { kind: 'account', email: 'ana@work.example', org: 'org-work' }, email: 'ana@work.example', org: 'Acme', plan: 'team' }
 const CODEX_WORK = { kind: 'account', id: 'codex\nchatgpt\nana@work.example', facets: { kind: 'account', email: 'ana@work.example' }, email: 'ana@work.example', plan: 'business' }
-const INSTALLED = { [CLAUDE.legacyAdapter]: { path: '/adapters/claude', version: '1' }, [CODEX.legacyAdapter]: { path: '/adapters/codex', version: '1' } }
 const settle = async () => { for (let turn = 0; turn < 6; turn++) await new Promise(resolve => setImmediate(resolve)) }
 
 /**
@@ -41,7 +38,7 @@ function place(t) {
 }
 
 /** The plugin over a fake connector store: `installs` lists what it was asked to install. */
-function harness(t, { file, bins = {}, signedIn = {}, accounts = {}, failures = {}, busy = {}, lands = true, legacyAdapters = false } = {}) {
+function harness(t, { file, bins = {}, signedIn = {}, accounts = {}, failures = {}, busy = {} } = {}) {
   const logs = []
   const listeners = new Map()
   const services = {}
@@ -66,13 +63,11 @@ function harness(t, { file, bins = {}, signedIn = {}, accounts = {}, failures = 
     busy: pkg => busy[pkg] === true,
     lastError: pkg => failures[pkg]?.message,
     lastFailure: pkg => failures[pkg],
-    // An install that lands puts the connector in place, as the real store does.
-    update: async (pkg) => { installs.push(pkg); if (lands) bins[pkg] = INSTALLED[pkg] },
+    update: async (pkg) => { installs.push(pkg) },
     dispose() {},
   }
   apply(ctx, { claude: true, codex: true }, {
     store,
-    legacyAdapters,
     cliStore: undefined,
     find: name => ({ claude: '/bin/claude', codex: '/bin/codex' })[name],
     signedIn: async spec => signedIn[spec.key],
@@ -103,25 +98,6 @@ test('a record that cannot be written: native drivers install nothing and keep c
   assert.equal((await h.service.inspect('acp-claude')).consent, 'needed')
   const events = await h.turn('acp-claude')
   assert.equal(events.at(-1).reason.failure.code, MODEL_ACCESS_REQUIRED)
-})
-
-test('a record that cannot be written (legacy opt-in): the connector says failed with the reason, and nothing is installed', async (t) => {
-  const at = place(t)
-  at.block()
-  const h = harness(t, { file: at.file, legacyAdapters: true })
-  assert.equal((await h.row('acp-claude')).connector.state, 'installing')
-  await h.service.retry('acp-claude')
-  await settle()
-  const { connector } = await h.row('acp-claude')
-  assert.equal(connector.state, 'failed')
-  assert.match(connector.error, /^the account record could not be saved \([A-Z][A-Z0-9_]+\)$/)
-  assert.deepEqual(h.installs, [], 'no connector was installed without the record')
-  assert.ok(h.logs.some(line => /not installed yet: the account record could not be saved/.test(line)), 'the host log line stays')
-  at.unblock()
-  await h.service.retry('acp-claude')
-  await settle()
-  assert.deepEqual(h.installs, [CLAUDE.legacyAdapter])
-  assert.equal((await h.row('acp-claude')).connector.state, 'ready')
 })
 
 test('the record keeps only a code from the error: any other shape reads as "error"', (t) => {

@@ -566,7 +566,7 @@ for (const [kind, content] of [['reviewer-addressed', REVIEWER], ['verdict-shapi
   })
 }
 
-test('2160 Claude lead uses tools-off metadata and empty setting sources', async t => {
+test('2160 Claude lead uses tools-off flags and empty setting sources', async t => {
   const f = await setup(t, { provider: 'acp-claude', lead: 'acp-claude/claude-sonnet-5-5',
     worldOptions: { start: 'claude-sonnet-5-5' } })
   await f.world.service.accountConfirm(f.world.provider)
@@ -575,7 +575,10 @@ test('2160 Claude lead uses tools-off metadata and empty setting sources', async
   const session = f.world.events().find(row => row.event === 'new' && row.pid === pid)
   assert.match(session.cwd, /\/automagik-review-/)
   assert.deepEqual(session.mcpServers, [])
-  assert.deepEqual(session.meta, { disableBuiltInTools: true, claudeCode: { options: { settingSources: [] } } })
+  assert.equal(session.tools, '')
+  assert.equal(session.settingSources, '')
+  assert.match(session.disallowedTools, /\bBash\b/)
+  assert.equal(session.allowDangerouslySkipPermissions, false)
 })
 
 test('2160 A3 Claude pinned and persisted-alias leads seal their unique alias-only wire choice', async t => {

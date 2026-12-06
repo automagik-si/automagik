@@ -55,7 +55,7 @@ export function qualify({ route, cli, home, run = spawnSync, log = console.log }
 }
 
 if (import.meta.main) {
-  const { positionals, values } = parseArgs({ allowPositionals: true, options: { route: { type: 'string' }, adapter: { type: 'string' }, cli: { type: 'string' }, home: { type: 'string' }, 'adapter-version': { type: 'string' } } })
+  const { positionals, values } = parseArgs({ allowPositionals: true, options: { route: { type: 'string' }, cli: { type: 'string' }, home: { type: 'string' }, 'adapter-version': { type: 'string' } } })
   const home = values.home ?? process.env.AUTOMAGIK_HOME ?? join(homedir(), '.automagik')
   const [command] = positionals
   if (command === 'qualify') {
