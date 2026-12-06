@@ -258,7 +258,7 @@ test('a rejected, expired or cancelled card creates no Bot', async (t) => {
   for (const [label, decide, pattern] of [
     ['rejected', (rt, open) => rt.answerApproval(open.id, 'reject', 'web'), /^Could not create the Bot: The person did not give Maker those tools, so nothing was created\./],
     ['expired', undefined, /^Could not create the Bot: Nobody answered the card in time, so Maker was not created\./],
-    ['withdrawn', (rt, open) => rt.cancelApprovals?.('chief'), /^Could not create the Bot: The approval was cancelled, so nothing was created\.$/],
+    ['withdrawn', rt => rt.cancelApprovals?.('chief'), /^Could not create the Bot: The approval was cancelled, so nothing was created\.$/],
   ]) {
     const { rt, card, createBot, named, archived, created } = start(t, { chief: operator() })
     await rt.load()
