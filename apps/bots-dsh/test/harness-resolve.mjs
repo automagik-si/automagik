@@ -80,3 +80,5 @@ registerHooks({
 })
 
 process.env.AUTOMAGIK_RESERVATIONS_DIR = join(tmpdir(), `automagik-no-reservations-${process.pid}`)
+// The GitHub connector offers the machine's gh login: tests never see the real one.
+process.env.GH_CONFIG_DIR = join(tmpdir(), `automagik-no-gh-${process.pid}`)
