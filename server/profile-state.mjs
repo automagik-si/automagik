@@ -12,8 +12,8 @@ export const LEGACY_PLUGINS = ['@automagik/acp-dsh', '@automagik/bots-dsh', '@au
 const VAULT_PACKAGES = ['@automagik/vault-bitwarden-dsh', '@automagik/vault-bitwarden-secrets-dsh', '@automagik/vault-dsh']
 const PRE_VAULT_PLUGINS = [...LEGACY_PLUGINS, ADAPTER].sort()
 export const PLUGINS = [...PRE_VAULT_PLUGINS, ...VAULT_PACKAGES].sort()
-export const OPTIONAL_PLUGINS = ['@automagik/alex-dsh', '@automagik/locale-pt-br-dsh', '@automagik/vault-onepassword-dsh']
-export const OPTIONAL_BUNDLE_PLUGINS = ['@automagik/locale-pt-br-dsh', '@automagik/alex-dsh']
+export const OPTIONAL_PLUGINS = ['@automagik/locale-pt-br-dsh', '@automagik/vault-onepassword-dsh']
+export const OPTIONAL_BUNDLE_PLUGINS = ['@automagik/locale-pt-br-dsh']
 export const EXTERNAL_PLUGINS = [
   '@automagik/genie-dsh',
   '@automagik/omni-canvas-dsh',

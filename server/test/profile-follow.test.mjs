@@ -295,31 +295,6 @@ for (const release of ['3.180.2', '3.181.0']) test(`follow upgrades a bundled ex
   assert.equal(readJson(join(f.target, 'package.json')).dependencies[canvas], ownerPlugin.spec)
 })
 
-test('follow adds and activates @automagik/alex-dsh on upgrade and keeps it updated', async t => {
-  const f = fixture(t)
-  const [locale, alex] = OPTIONAL_BUNDLE_PLUGINS
-  const withoutAlex = [...PLUGINS, locale].sort()
-  const withAlex = [...PLUGINS, locale, alex].sort()
-  const prior = image(join(f.dir, 'alex-prior'), '3.189.9', withoutAlex)
-  const added = image(join(f.dir, 'alex-added'), '3.189.10', withAlex)
-  const upgraded = image(join(f.dir, 'alex-upgraded'), '3.189.11', withAlex)
-  assert.equal((await prepare(f, prior)).result, 'seeded')
-  assert.equal(readJson(join(f.target, 'package.json')).dsh.profile.bundles.includes(alex), false)
-
-  const first = await prepare(f, added)
-  assert.equal(first.result, 'updated')
-  assert.equal(first.followsImage, true)
-  assert.equal(first.plugins[alex], '3.189.10')
-  assert.equal(readJson(join(f.target, 'package.json')).dsh.profile.bundles.filter(name => name === alex).length, 1)
-
-  const second = await prepare(f, upgraded)
-  assert.equal(second.result, 'updated')
-  assert.equal(second.followsImage, true)
-  assert.equal(second.plugins[alex], '3.189.11')
-  assert.equal(readJson(join(f.target, 'package.json')).dsh.profile.bundles.filter(name => name === alex).length, 1)
-  assert.equal((await prepare(f, upgraded, () => assert.fail('matching image reinstalled'))).result, 'matching-image')
-})
-
 test('a matching image leaves an owner-pinned external and its lock entry intact', async t => {
   const f = fixture(t), [genie] = EXTERNAL_PLUGINS
   await prepare(f)

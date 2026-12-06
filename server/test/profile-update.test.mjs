@@ -161,7 +161,7 @@ test('signed ownership includes lane plugins added to an image-managed workspace
   const { profile, store } = fixture(t)
   mkdirSync(profile, { recursive: true })
   const baseline = { dependencies: { [BOTS]: 'image-bots' }, dsh: { profile: { bundles: [BOTS] } } }
-  const added = ['@automagik/alex-dsh', '@automagik/locale-pt-br-dsh', '@automagik/vault-dsh']
+  const added = ['@automagik/locale-pt-br-dsh', '@automagik/vault-dsh']
   const manifest = structuredClone(baseline)
   for (const name of added) {
     manifest.dependencies[name] = '3.161.1'
@@ -170,8 +170,34 @@ test('signed ownership includes lane plugins added to an image-managed workspace
   writeFileSync(join(profile, 'package.json'), JSON.stringify(manifest))
   const { current, path } = installSignedProfile(profile, V)
   assert.equal(signedUpdate(profile, baseline, store), V)
-  delete current.entries[added[0]]
-  delete current.base[added[0]]
+  delete current.entries[added[1]]
+  delete current.base[added[1]]
+  writeFileSync(path, JSON.stringify(current))
+  assert.equal(signedUpdate(profile, baseline, store), null)
+})
+
+test('signed ownership includes @automagik/alex-dsh when installed in an image-managed workspace', t => {
+  const { profile, store } = fixture(t), alex = '@automagik/alex-dsh'
+  mkdirSync(profile, { recursive: true })
+  const baseline = { dependencies: { [BOTS]: 'image-bots' }, dsh: { profile: { bundles: [BOTS] } } }
+  const manifest = structuredClone(baseline)
+  manifest.dependencies[alex] = '3.189.9'
+  manifest.dsh.profile.bundles.push(alex)
+  writeFileSync(join(profile, 'package.json'), JSON.stringify(manifest))
+  const { current, manifest: updated, path } = installSignedProfile(profile, V)
+  assert.equal(signedUpdate(profile, baseline, store), null, 'alex-dsh is missing from the signed update record')
+  const archive = `vendor/automagik-update/${'b'.repeat(64)}.tgz`
+  const installed = join(profile, 'node_modules', ...alex.split('/'), 'package.json')
+  current.base[alex] = '3.189.9'
+  current.entries[alex] = updated.dependencies[alex] = `file:${archive}`
+  writeFileSync(join(profile, archive), 'fixture alex-dsh archive')
+  mkdirSync(dirname(installed), { recursive: true })
+  writeFileSync(installed, JSON.stringify({ name: alex, version: V }))
+  writeFileSync(join(profile, 'package.json'), JSON.stringify(updated))
+  writeFileSync(path, JSON.stringify(current))
+  assert.equal(signedUpdate(profile, baseline, store), V)
+  delete current.entries[alex]
+  delete current.base[alex]
   writeFileSync(path, JSON.stringify(current))
   assert.equal(signedUpdate(profile, baseline, store), null)
 })
