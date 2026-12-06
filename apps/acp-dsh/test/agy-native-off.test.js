@@ -602,6 +602,6 @@ test('12: the refusal names Switch account only off Windows; hooks come first', 
 
 test('13: acp-dsh lists the agents whose switch is their launch args', t => {
   const h = agyWorld(t)
-  assert.deepEqual(h.service.nativeArgsAgents, ['acp-antigravity', 'acp-omp'])
+  assert.deepEqual(h.service.nativeArgsAgents, ['acp-antigravity', 'acp-omp', 'acp-grok'])
   assert.ok(Object.isFrozen(h.service.nativeArgsAgents))
 })

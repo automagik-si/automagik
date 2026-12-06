@@ -18,7 +18,7 @@ const scratch = () => mkdtempSync(join(tmpdir(), 'acp-dsh-install-adapters-'))
 test('the script skips native ACP and native-driver agents without touching npm', () => {
   const native = Object.values(AGENTS).filter(isNative).map(spec => spec.key)
   const drivers = Object.values(AGENTS).filter(hasNativeDriver).map(spec => spec.key)
-  assert.deepEqual(native, ['hermes', 'antigravity', 'omp'])
+  assert.deepEqual(native, ['hermes', 'antigravity', 'omp', 'grok'])
   assert.deepEqual(drivers, ['claude', 'codex'])
   for (const spec of Object.values(AGENTS)) {
     assert.equal(spec.adapter, undefined)

@@ -50,3 +50,14 @@ test('each named agent gets its own official mark, and an unknown agent gets its
   assert.equal(unknown.props.className, 'bt-agent-initial')
   assert.deepEqual(unknown.children, ['L'])
 })
+
+test('Grok Build uses its tinted SVG in the agent picker', () => {
+  const icon = AgentMark({ id: 'acp-grok', name: 'Grok Build' })
+  assert.equal(icon.type, 'img')
+  assert.equal(icon.props.src, AgentMark({ id: 'grok' }).props.src)
+  const [type, bytes] = icon.props.src.split(',')
+  assert.equal(type, 'data:image/svg+xml;base64')
+  const svg = Buffer.from(bytes, 'base64').toString('utf8')
+  assert.match(svg, /<svg fill="#8a8f98"/)
+  assert.match(svg, /<path d="[^"]{100,}"/)
+})

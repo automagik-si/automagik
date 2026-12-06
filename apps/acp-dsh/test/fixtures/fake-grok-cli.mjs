@@ -6,7 +6,9 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 const [world, version, ...args] = process.argv.slice(2)
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
-const trace = entry => appendFileSync(join(world, 'trace.jsonl'), `${JSON.stringify(entry)}\n`)
+const trace = entry => {
+  appendFileSync(join(world, 'trace.jsonl'), `${JSON.stringify({ pid: process.pid, ...entry })}\n`)
+}
 const env = Object.fromEntries([
   'HOME', 'GROK_HOME', 'GROK_DISABLE_API_KEY_AUTH', 'GROK_DISABLE_AUTOUPDATER',
 ].map(key => [key, process.env[key]]))
@@ -34,7 +36,12 @@ if (cli === 'version') {
   const initialize = JSON.parse(read('grok-acp-initialize-2.0.13.json')).result
   const signedOut = JSON.parse(read('grok-acp-session-new-signed-out-2.0.13.wire.jsonl')).error
   const signedIn = env.GROK_HOME && existsSync(join(env.GROK_HOME, 'auth.json'))
+  const controlPath = join(world, 'acp-test-config.json')
+  const control = existsSync(controlPath) ? JSON.parse(readFileSync(controlPath, 'utf8')) : {}
+  const cachedToken = control.cachedToken ?? signedIn
   const sessionId = 'simulated-grok-session'
+  // SIMULATED: the signed-in session starts in the default ask mode from §7.1.
+  const modes = { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] }
   let currentValue = 'default'
   const configOptions = () => [{
     id: 'model', category: 'model', name: 'Model', type: 'select', currentValue,
@@ -48,23 +55,31 @@ if (cli === 'version') {
   for await (const line of createInterface({ input: process.stdin })) {
     const { id, method, params } = JSON.parse(line)
     if (method === undefined) continue
-    trace({ method, ...(method === 'authenticate' ? { methodId: params.methodId } : {}),
-      ...(method === 'session/set_config_option' ? { configId: params.configId } : {}) })
+    trace({
+      method,
+      ...(method === 'authenticate' ? {
+        methodId: params.methodId, headless: params._meta?.headless,
+      } : {}),
+      ...(method === 'session/set_config_option' ? { configId: params.configId } : {}),
+    })
     if (id === undefined) continue
     if (method === 'initialize') {
       // SIMULATED: the real signed-in method list will be measured in stage 6.
-      const authMethods = signedIn
+      const authMethods = cachedToken
         ? [...initialize.authMethods, { id: 'cached_token', name: 'Cached token' }]
         : initialize.authMethods
       send({ id, result: { ...initialize, authMethods } })
     } else if (method === 'authenticate') {
-      send(signedIn && params.methodId === 'cached_token' && params._meta?.headless === true
+      if (control.auth === 'wait') continue
+      if (control.auth === 'error') send({ id, error: { code: -32603, message: 'Fake failure' } })
+      else send(cachedToken && control.auth !== 'required'
+        && params.methodId === 'cached_token' && params._meta?.headless === true
         ? { id, result: {} } : { id, error: signedOut })
     } else if (method === 'session/new') {
-      send(signedIn ? { id, result: { sessionId, configOptions: configOptions() } }
+      send(signedIn ? { id, result: { sessionId, modes, configOptions: configOptions() } }
         : { id, error: signedOut })
     } else if (method === 'session/set_config_option') {
-      currentValue = params.value
+      if (!control.rejectModel) currentValue = params.value
       send({ id, result: { configOptions: configOptions() } })
     } else if (method === 'session/prompt') {
       if (params.prompt.some(part => part.text?.includes('report a tool'))) {

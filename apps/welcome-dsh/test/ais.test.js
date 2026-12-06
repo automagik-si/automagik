@@ -22,8 +22,13 @@ function host({ providers = {}, entries = {}, fetch = offline, services = {}, ..
 
 // acp-dsh's acpAgents service: each agent's switch is acp-dsh's own setting in the fake's
 // settings, so turning a row on or off shows in the next status. `over` sets an agent's fields.
-const ACP_KEY = { 'acp-claude': 'claude', 'acp-codex': 'codex', 'acp-antigravity': 'antigravity' }
-const ACP_NAME = { 'acp-claude': 'Claude Code', 'acp-codex': 'Codex', 'acp-antigravity': 'Antigravity' }
+const ACP_KEY = {
+  'acp-claude': 'claude', 'acp-codex': 'codex', 'acp-antigravity': 'antigravity', 'acp-grok': 'grok',
+}
+const ACP_NAME = {
+  'acp-claude': 'Claude Code', 'acp-codex': 'Codex', 'acp-antigravity': 'Antigravity',
+  'acp-grok': 'Grok Build',
+}
 function cliHost({ agents = {}, acpEntry = {}, entries = {}, services = {}, ...rest } = {}) {
   const calls = []
   let fake
@@ -46,7 +51,8 @@ function cliHost({ agents = {}, acpEntry = {}, entries = {}, services = {}, ...r
 test('one row per AI, and no row reaches a vendor another row already covers', () => {
   const ids = VENDORS.map(vendor => vendor.id)
   // Antigravity third, with the other CLI rows (#2048, Connect AI choice D).
-  assert.deepEqual(ids, ['claude', 'chatgpt', 'antigravity', 'deepseek', 'kimi', 'copilot', 'grok', 'openai', 'openrouter', 'zai', 'moonshot', 'opencode', 'cliproxy', 'ollama'])
+  assert.deepEqual(ids, ['claude', 'chatgpt', 'antigravity', 'grok-build', 'deepseek', 'kimi',
+    'copilot', 'grok', 'openai', 'openrouter', 'zai', 'moonshot', 'opencode', 'cliproxy', 'ollama'])
   // Claude is Claude Code's sign-in, or an Anthropic API key on pi-ai's anthropic route: one row,
   // no Anthropic API row beside it. ChatGPT is Codex's sign-in only.
   assert.deepEqual(VENDORS.find(vendor => vendor.id === 'claude'), { id: 'claude', name: 'Claude', via: 'Your Claude Pro or Max plan through Claude Code, or an Anthropic API key', kind: 'signin', cli: 'acp-claude', provider: 'anthropic', envRefs: ['ANTHROPIC_API_KEY'], keyUrl: 'https://console.anthropic.com/settings/keys' })
@@ -83,6 +89,30 @@ test('what this computer has is found: names and states only, never a key', asyn
   assert.deepEqual([by.grok.found, by.grok.ready, by.grok.on], ['XAI_API_KEY found', true, false])
   assert.deepEqual([by.ollama.found, by.ollama.ready, by.ollama.on], ['Running on this computer', true, false])
   assert.deepEqual([by.openrouter.found, by.openrouter.ready], [null, false])
+})
+
+test('Connect AI offers Grok Build while acp-dsh lists it', async () => {
+  const id = 'acp-grok'
+  const agents = { [id]: {
+    signInVia: 'chat', authScope: 'isolated', signedIn: false,
+    connector: { state: 'ready', native: true },
+    cli: { found: true, state: 'ready', install: 'manual', updates: 'app' },
+    signingIn: true, signInUrl: 'https://example.test/opaque', signInAttempt: 'opaque',
+  } }
+  const fake = cliHost({ agents, acpEntry: { grok: true } })
+  const row = await fake.row('grok-build')
+  assert.equal(row.name, 'Grok Build')
+  assert.equal(row.via, 'Your Grok plan, through Grok Build')
+  assert.equal(row.cli.id, id)
+  assert.equal(row.cli.signInVia, 'chat')
+  assert.equal(row.ready, false)
+  for (const key of ['signIn', 'signingIn', 'signInUrl', 'signInAttempt', 'keyUrl']) {
+    assert.equal(Object.hasOwn(row, key) || Object.hasOwn(row.cli, key), false, key)
+  }
+  assert.equal((await fake.row('grok')).name, 'Grok')
+  delete agents[id]
+  assert.equal(await fake.row('grok-build'), undefined)
+  assert.equal(await host().row('grok-build'), undefined)
 })
 
 test('Claude and ChatGPT sign in through their CLIs: on is the agent\'s own switch, never a pi-ai route', async () => {

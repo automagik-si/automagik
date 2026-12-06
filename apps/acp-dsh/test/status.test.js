@@ -119,7 +119,10 @@ test('the service answers even with no CLI here, with each install link, and reg
   assert.deepEqual(h.log, [])
   const status = await h.services[SERVICE].status()
   // The native agents are listed too, off until the person turns one on (native.test.js).
-  assert.deepEqual(status.agents.map(agent => [agent.id, agent.connector.state, agent.cli.found]), [['acp-claude', 'no-cli', false], ['acp-codex', 'no-cli', false], ['acp-hermes', 'off', false], ['acp-antigravity', 'off', false], ['acp-omp', 'off', false]])
+  assert.deepEqual(status.agents.map(agent => [agent.id, agent.connector.state, agent.cli.found]), [
+    ['acp-claude', 'no-cli', false], ['acp-codex', 'no-cli', false], ['acp-hermes', 'off', false],
+    ['acp-antigravity', 'off', false], ['acp-omp', 'off', false], ['acp-grok', 'off', false],
+  ])
   assert.match(byId(status, 'acp-claude').cli.installUrl, /^https:\/\//)
   assert.match(byId(status, 'acp-codex').cli.installUrl, /^https:\/\//)
   // Asking for the status spawns nothing.
