@@ -3,7 +3,7 @@
 // default look. Pure: no `herdr`, `gpui-kit`, `gpui-base` or `fs`, so `node --test` runs it.
 // Apache-2.0.
 
-import { AGY_MODES, LEGACY_AGENTS, agyRuleProblem, codexEffortProblem, normalizeAgyPermissions, permissionModeProblem, resolveAgent, tierProblem } from "./models.js";
+import { AGY_MODES, LEGACY_AGENTS, agyRuleProblem, antigravityModelRefusal, codexEffortProblem, normalizeAgyPermissions, permissionModeProblem, resolveAgent, tierProblem } from "./models.js";
 import { hermesPairProblem, hermesPairConflict } from "./hermesPair.js";
 
 /** The hc label key that ties a terminal to a bot; its value is the bot id (A9). */
@@ -439,6 +439,10 @@ export function parseBots(text) {
       const tail = dropped.length ? ` (${dropped.join(" and ")} dropped)` : "";
       warnings.push(`${where}: agent ${old} is retired; it runs on ${LEGACY_AGENTS[old]}${tail}`);
     }
+    const seatRefusal = antigravityModelRefusal(resolveAgent(bot.agent), bot.model);
+    if (seatRefusal) warnings.push(`${where}: ${bot.name}'s model pin: ${seatRefusal.error}`);
+    const workerRefusal = antigravityModelRefusal(workerAgentOf(bot), bot.worker?.model);
+    if (workerRefusal) warnings.push(`${where}: ${bot.name}'s worker default: ${workerRefusal.error}`);
     if (bot.rank !== undefined && !RANKS.includes(bot.rank)) {
       warnings.push(`${where}: unknown rank ${JSON.stringify(bot.rank)}; ignored (one of ${RANKS.join(", ")})`);
       delete bot.rank;
