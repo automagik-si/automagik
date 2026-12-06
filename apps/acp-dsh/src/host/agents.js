@@ -222,8 +222,8 @@ export const AGENTS = Object.freeze({
     // `mcp__editor_dsh_<8 hex>__<tool>` (tools/mcp/schema.py mcp_prefixed_tool_name). Its
     // `tool_call` carries only a title, `<that name>` or `<that name>: <preview>`, and it never
     // asks permission for an MCP call: DSH's approval on the bridge is the call's only gate. That
-    // title only hides the duplicate mirror card (names.js hermesBridgeTool); it never answers a
-    // permission question.
+    // title hides the duplicate mirror card only beside the bridge's own receipt of the same call
+    // (adapter.js bridgeReceipt); it never answers a permission question by itself.
     bridge: true,
   }),
   'acp-antigravity': Object.freeze({
