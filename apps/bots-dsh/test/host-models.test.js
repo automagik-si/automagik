@@ -10,7 +10,7 @@ import { apply } from '../index.js'
 import { cleanMenu } from '../src/host/host-models.js'
 import { fakeContext } from './fake-ctx.js'
 
-function start(extraBots = {}) {
+function start(extraBots = {}, services = {}) {
   const home = mkdtempSync(join(tmpdir(), 'omni-host-models-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1, mainBotIds: ['m1'], revision: 1,
@@ -21,7 +21,9 @@ function start(extraBots = {}) {
     },
     rooms: {}, exchanges: [], exchangeTurns: {}, questions: {},
   }))
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services })
+  if (services.llm) ctx.llm = services.llm
+  if (services.sessionController) ctx.sessionController = services.sessionController
   let route
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => {
@@ -173,38 +175,54 @@ test('list_bots names what a host-owned Bot answers with, never its saved DSH mo
   assert.equal(rt.hostAnsweringOf(rt.botOf('m1')), undefined)
 })
 
-const ALEX_ROLE_MENU = {
-  entries: [
-    { id: 'alex-local', label: 'Alex Local 8B', group: 'Alex', privacy: { kind: 'local', device: 'Sandbox' }, current: true, answering: true },
-  ],
-}
-
-test('an ordinary Bot with attached RFC 0050 role alex is served by rt.hooks.botModels(\'alex\', ...)', async (t) => {
+test('an ordinary Bot with attached role alex is not hostOwned while the kind:alex Bot is', async (t) => {
+  const selected = []
   const { rt, call, stop } = start({
-    b1: { id: 'b1', name: 'Helper', role: 'Assistant', instructions: '', createdAt: 3, model: 'luna/gpt-5.6' },
+    b1: { id: 'b1', name: 'Helper', role: 'Assistant', instructions: '', createdAt: 3, sessionId: 'b1-session', model: 'luna/gpt-5.6', appliedModel: 'luna/gpt-5.6' },
+  }, {
+    llm: {
+      listProviders: () => [{ id: 'luna', name: 'Luna' }, { id: 'deepseek', name: 'DeepSeek' }],
+      listModels: async provider => (provider === 'luna' ? [{ id: 'gpt-5.6' }] : [{ id: 'chat' }]),
+    },
+    sessionController: {
+      async selectModel({ sessionId, provider, model }) {
+        selected.push([sessionId, `${provider}/${model}`])
+        return { selected: { provider, model } }
+      },
+    },
   })
   t.after(stop)
   const offRole = rt.hooks.role({ id: 'alex', name: 'Alex', version: '1.0.0' })
   t.after(offRole)
-  const alexSource = fakeSource(ALEX_ROLE_MENU)
+  const alexSource = fakeSource(MENU)
   t.after(rt.hooks.botModels('alex', alexSource))
 
   await rt.load()
+  assert.equal(rt.hostOwned(rt.botOf('a1')), true)
   assert.equal(rt.hostOwned(rt.botOf('b1')), false)
+
   await rt.attachRole('b1', 'alex')
   assert.equal(rt.hasRole('b1', 'alex'), true)
-  assert.equal(rt.hostOwned(rt.botOf('b1')), true)
+  // Attaching the alex role does not make an ordinary Bot hostOwned or route its model picks to Alex.
+  assert.equal(rt.hostOwned(rt.botOf('b1')), false)
+  assert.equal(rt.hostOwned(rt.botOf('a1')), true)
 
   const state = (await call('state')).value
-  assert.deepEqual(state.hostModels.b1, cleanMenu(ALEX_ROLE_MENU))
-  assert.equal(rt.hostAnsweringOf(rt.botOf('b1')), 'Alex Local 8B')
-  assert.equal((await call('update-bot', { id: 'b1', model: 'alex-local' })).ok, true)
-  assert.deepEqual(alexSource.picks, [['b1', { id: 'alex-local' }]])
-  assert.equal(await rt.desiredModel(rt.botOf('b1')), undefined)
-  assert.equal(await rt.applyModel(rt.botOf('b1'), { force: true }), undefined)
+  assert.deepEqual(Object.keys(state.hostModels), ['a1'])
+  assert.deepEqual(state.hostModels.a1, cleanMenu(MENU))
+  assert.equal(state.hostModels.b1, undefined)
+  assert.equal(rt.hostAnsweringOf(rt.botOf('a1')), 'Granite 4.1 3B')
+  assert.equal(rt.hostAnsweringOf(rt.botOf('b1')), undefined)
 
-  await rt.detachRole('b1', 'alex')
-  assert.equal(rt.hasRole('b1', 'alex'), false)
-  assert.equal(rt.hostOwned(rt.botOf('b1')), false)
-  assert.equal((await call('state')).value.hostModels.b1, undefined)
+  // Picking a model on the kind:alex Bot goes to the plugin; updating the role-holder keeps its DSH model selection on DSH.
+  selected.length = 0
+  assert.equal((await call('update-bot', { id: 'a1', model: 'granite' })).ok, true)
+  assert.deepEqual(alexSource.picks, [['a1', { id: 'granite' }]])
+  assert.deepEqual(selected, [])
+  assert.equal((await call('update-bot', { id: 'b1', model: 'deepseek/chat' })).ok, true)
+  assert.deepEqual(alexSource.picks, [['a1', { id: 'granite' }]])
+  assert.deepEqual(selected, [['b1-session', 'deepseek/chat']])
+  assert.equal(rt.botOf('b1').model, 'deepseek/chat')
+  assert.equal(await rt.desiredModel(rt.botOf('a1')), undefined)
+  assert.equal(await rt.desiredModel(rt.botOf('b1')), 'deepseek/chat')
 })

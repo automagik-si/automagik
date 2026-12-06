@@ -1,9 +1,8 @@
-// Bots whose model menu belongs to the plugin that hosts them. A plugin that runs a Bot kind or
-// attached role on its own engine, not on a DSH model (the Alex Bot answers through its host),
-// registers that key with `rt.hooks.botModels(kind, source)` (extend.js). The team then never
-// selects a DSH model on those Bots' Sessions (models.js), their menu lists only what the source
-// lists, and a pick goes to the source. Without a registration nothing here shows: no state field,
-// no menu.
+// Bots whose model menu belongs to the plugin that hosts them. A plugin that runs a Bot kind on
+// its own engine, not on a DSH model (the Alex Bot answers through its host), registers that
+// kind with `rt.hooks.botModels(kind, source)` (extend.js). The team then never selects a DSH
+// model on those Bots' Sessions (models.js), their menu lists only what the source lists, and
+// a pick goes to the source. Without a registration nothing here shows: no state field, no menu.
 //
 // The source:
 //
@@ -25,7 +24,6 @@
 //   `level` the level picked on the current entry; `status` { kind: 'after-reply' |
 //   'switching' | 'fallback', answering? } while the pick has not taken over; `error` why the
 //   menu could not be read, for the person.
-import { attachedRoleIds } from '../shared/roles.js'
 import { refusal } from './refusal.js'
 
 const MAX_ENTRIES = 64
@@ -76,18 +74,7 @@ export function cleanMenu(menu) {
 }
 
 export function install(rt) {
-  const sourceOf = (bot) => {
-    const botModelsOf = rt.extended?.botModelsOf
-    if (typeof botModelsOf !== 'function' || !bot) return undefined
-    const exact = botModelsOf(bot.kind)
-    if (exact !== undefined) return exact
-    for (const roleId of attachedRoleIds(bot)) {
-      if (rt.hasRole?.(bot.id, roleId) === false) continue
-      const byRole = botModelsOf(roleId)
-      if (byRole !== undefined) return byRole
-    }
-    return undefined
-  }
+  const sourceOf = bot => rt.extended?.botModelsOf?.(bot?.kind)
   const owned = () => Object.values(rt.state?.bots ?? {}).filter(bot => sourceOf(bot) !== undefined)
   const hostOwned = bot => sourceOf(bot) !== undefined
 

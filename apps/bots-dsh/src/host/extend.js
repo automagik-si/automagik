@@ -14,9 +14,8 @@
 //                                  the bot-identity section (prompt.js)
 //   rules(scope, fn, { order })   a rule for a Bot with the given position and/or role;
 //                                  fn(botId, sessionId) returns text or nothing
-//   botModels(kind, source)        the model menu of the Bots of one kind or attached role,
-//                                  owned by the plugin that hosts them (host-models.js has
-//                                  the shape)
+//   botModels(kind, source)        the model menu of the Bots of one kind, owned by the
+//                                  plugin that hosts them (host-models.js has the shape)
 //   groupCards(fn)                 decide whether ask_user / show_view cards are allowed
 //                                  in a channel-originated group turn; fn({ kind, sessionId,
 //                                  roomId, botId, roomSessionId }) returns true, { allowed,
@@ -347,7 +346,7 @@ export function install(rt) {
     },
     view: () => merged(views),
     live: () => merged(lives),
-    // The plugin that owns the model menu of a Bot kind or attached role, if one does.
+    // The plugin that owns the model menu of a Bot kind, if one does.
     botModelsOf: kind => (typeof kind === 'string' ? botModels.get(kind) : undefined),
     // Fail-closed: group ask_user / show_view cards are permitted only when a registered
     // channel adapter hook explicitly returns true or { allowed: true, origin? }.
