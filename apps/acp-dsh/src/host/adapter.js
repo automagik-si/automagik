@@ -785,7 +785,9 @@ export async function chooseSpeed(run, speed, { signal } = {}) {
     await run.setOption('speed', value, { signal })
   } catch (error) {
     if (isUnanswered(error) || isStopped(error)) throw error
-    throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), { speed })
+    const { category, usageLimit, reason } = error ?? {}
+    throw Object.assign(new Error(error?.message ?? String(error), { cause: error }),
+      { speed, category, ...(usageLimit === true ? { usageLimit, reason } : {}) })
   }
   const now = run.option('speed')?.currentValue
   if (now !== value) throw Object.assign(new Error(`it kept Fast mode ${now ?? 'off'}`), { speed })
@@ -3239,7 +3241,20 @@ export class AcpAdapter extends LlmAdapter {
         if (refused !== undefined) return yield refused
         const left = this.abandoned(sessionId, live, agent, error, `taking ${options.model}`)
         if (left !== undefined) return yield left
-        const at = options.reasoningEffort ? ` at ${options.reasoningEffort} effort` : ''
+        // The agent's quota ran out as it switched (claude-agent-acp's `setModel` rethrows Claude
+        // Code's refusal): the same code and words as a limit met during a prompt.
+        const limit = error?.usageLimit === true && Object.hasOwn(ACP_USAGE_LIMIT_CODES, options.provider)
+        if (limit) {
+          const owner = agent.name.replace(/ \(ACP\)$/, '')
+          return yield finish('error', `${owner}'s ${options.model} quota is used up${error.reason ? `: ${error.reason}` : ''}`,
+            ACP_USAGE_LIMIT_CODES[options.provider])
+        }
+        // DSH fills in the model's own effort when the Bot chose none, and the adapter cannot
+        // tell that from a Bot choosing the same: the effort is named only when it is not the
+        // model's own, or when it is the effort the agent refused.
+        const effort = options.reasoningEffort
+        const own = effort ? agent.catalog?.ownEffort?.(options.model) : undefined
+        const at = effort && (error?.category === 'thought_level' || effort !== own) ? ` at ${effort} effort` : ''
         const reason = error?.message ?? error
         const why = error?.speed === 'fast' ? `${agent.name} would not run ${options.model} in Fast mode: ${reason}`
           : error?.speed === 'standard' ? `${agent.name} would not run ${options.model} at Standard speed: ${reason}`
