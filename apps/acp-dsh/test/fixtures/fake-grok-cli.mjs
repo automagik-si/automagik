@@ -1,0 +1,84 @@
+// Replays sanitized M0 records while signed out. All signed-in replies are SIMULATED.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const [world, version, ...args] = process.argv.slice(2)
+const read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
+const trace = entry => appendFileSync(join(world, 'trace.jsonl'), `${JSON.stringify(entry)}\n`)
+const env = Object.fromEntries([
+  'HOME', 'GROK_HOME', 'GROK_DISABLE_API_KEY_AUTH', 'GROK_DISABLE_AUTOUPDATER',
+].map(key => [key, process.env[key]]))
+const cli = args.includes('--version') ? 'version'
+  : args.includes('login') ? 'login' : args.includes('usage') ? 'usage' : 'agent'
+trace({ cli, version, args, env, hasApiKey: 'XAI_API_KEY' in process.env })
+
+if (cli === 'version') {
+  process.stdout.write(read('grok-version-2.0.13.txt').replace('2.0.13', version))
+  process.exitCode = 0
+} else if (cli === 'login') {
+  process.stderr.write(read('grok-login-device-auth-stderr-2.0.13.redacted.txt'))
+  const confirmation = join(world, 'confirm')
+  const end = Date.now() + 12_000
+  while (!existsSync(confirmation) && Date.now() < end) await sleep(20)
+  if (existsSync(confirmation) && env.GROK_HOME) {
+    mkdirSync(env.GROK_HOME, { recursive: true })
+    writeFileSync(join(env.GROK_HOME, 'auth.json'), '{}')
+  } else {
+    process.exitCode = 1
+  }
+} else if (cli === 'usage') {
+  process.stdout.write('SIMULATED: included usage only\n')
+} else {
+  const initialize = JSON.parse(read('grok-acp-initialize-2.0.13.json')).result
+  const signedOut = JSON.parse(read('grok-acp-session-new-signed-out-2.0.13.wire.jsonl')).error
+  const signedIn = env.GROK_HOME && existsSync(join(env.GROK_HOME, 'auth.json'))
+  const sessionId = 'simulated-grok-session'
+  let currentValue = 'default'
+  const configOptions = () => [{
+    id: 'model', category: 'model', name: 'Model', type: 'select', currentValue,
+    options: [
+      ['default', 'Auto'], ['grok-4.7', 'Grok 4.7'], ['claude-opus-x', 'Third-party model'],
+      ['grok-4.5', 'Grok 4.5'],
+    ].map(([value, name]) => ({ value, name })),
+  }]
+  const send = message => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`)
+  const update = update => send({ method: 'session/update', params: { sessionId, update } })
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { id, method, params } = JSON.parse(line)
+    if (method === undefined) continue
+    trace({ method, ...(method === 'authenticate' ? { methodId: params.methodId } : {}),
+      ...(method === 'session/set_config_option' ? { configId: params.configId } : {}) })
+    if (id === undefined) continue
+    if (method === 'initialize') {
+      // SIMULATED: the real signed-in method list will be measured in stage 6.
+      const authMethods = signedIn
+        ? [...initialize.authMethods, { id: 'cached_token', name: 'Cached token' }]
+        : initialize.authMethods
+      send({ id, result: { ...initialize, authMethods } })
+    } else if (method === 'authenticate') {
+      send(signedIn && params.methodId === 'cached_token' && params._meta?.headless === true
+        ? { id, result: {} } : { id, error: signedOut })
+    } else if (method === 'session/new') {
+      send(signedIn ? { id, result: { sessionId, configOptions: configOptions() } }
+        : { id, error: signedOut })
+    } else if (method === 'session/set_config_option') {
+      currentValue = params.value
+      send({ id, result: { configOptions: configOptions() } })
+    } else if (method === 'session/prompt') {
+      if (params.prompt.some(part => part.text?.includes('report a tool'))) {
+        update({ sessionUpdate: 'tool_call', toolCallId: 'fake-tool', title: 'Fake read',
+          kind: 'read', status: 'pending' })
+      } else {
+        update({ sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'SIMULATED Grok reply' } })
+      }
+      send({ id, result: { stopReason: 'end_turn' } })
+    } else if (method === 'session/set_mode') {
+      send({ id, result: {} })
+    } else {
+      send({ id, error: { code: -32601, message: 'Method not found' } })
+    }
+  }
+}
