@@ -380,7 +380,7 @@ failure, permission error, rate limit and network error. Never consent on load.
 ## Passkeys on an existing account
 
 A signed-in person can add another passkey, list theirs, rename one and delete
-one. No page uses these routes yet; the account page is later work. They never
+one. The account page does not expose these routes yet. They never
 create an account and are separate from **Create a passkey** above, whose routes
 keep ignoring the session.
 

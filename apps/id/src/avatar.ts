@@ -43,60 +43,92 @@ function tag(bytes: Uint8Array, offset: number, value: string): boolean {
   return true;
 }
 
-function isPng(bytes: Uint8Array, view: DataView): boolean {
+type ByteRange = [start: number, end: number];
+
+function stripRanges(bytes: Uint8Array<ArrayBuffer>, removed: ByteRange[]): Uint8Array<ArrayBuffer> {
+  if (removed.length === 0) return bytes;
+  const length = removed.reduce((total, [start, end]) => total - (end - start), bytes.length);
+  const stripped = new Uint8Array(length);
+  let source = 0;
+  let target = 0;
+  for (const [start, end] of removed) {
+    stripped.set(bytes.subarray(source, start), target);
+    target += start - source;
+    source = end;
+  }
+  stripped.set(bytes.subarray(source), target);
+  return stripped;
+}
+
+function sanitizePng(bytes: Uint8Array<ArrayBuffer>, view: DataView) {
   if (bytes.length < 33 || !tag(bytes, 0, '\x89PNG\r\n\x1a\n') ||
       view.getUint32(8) !== 13 || !tag(bytes, 12, 'IHDR') ||
-      !dimensions(view.getUint32(16), view.getUint32(20))) return false;
+      !dimensions(view.getUint32(16), view.getUint32(20))) return null;
 
   // Require a complete chunk stream and no bytes after IEND.
+  const removed: ByteRange[] = [];
   let hasData = false;
   for (let offset = 33; offset + 12 <= bytes.length;) {
     const size = view.getUint32(offset);
     const end = offset + 12 + size;
-    if (end > bytes.length) return false;
-    if (tag(bytes, offset + 4, 'IEND')) return size === 0 && hasData && end === bytes.length;
-    if (tag(bytes, offset + 4, 'IHDR')) return false;
-    if (tag(bytes, offset + 4, 'IDAT') && size > 0) hasData = true;
+    if (end > bytes.length) return null;
+    const type = offset + 4;
+    if (tag(bytes, type, 'IEND')) {
+      return size === 0 && hasData && end === bytes.length ? stripRanges(bytes, removed) : null;
+    }
+    if (tag(bytes, type, 'IHDR')) return null;
+    if (tag(bytes, type, 'IDAT') && size > 0) hasData = true;
+    if (tag(bytes, type, 'eXIf') || tag(bytes, type, 'tEXt') || tag(bytes, type, 'iTXt') ||
+        tag(bytes, type, 'zTXt') || tag(bytes, type, 'tIME')) removed.push([offset, end]);
     offset = end;
   }
-  return false;
+  return null;
 }
 
-function isJpeg(bytes: Uint8Array, view: DataView): boolean {
+function sanitizeJpeg(bytes: Uint8Array<ArrayBuffer>, view: DataView) {
   if (bytes.length < 4 || !tag(bytes, 0, '\xff\xd8\xff') || !tag(bytes, bytes.length - 2, '\xff\xd9')) {
-    return false;
+    return null;
   }
+  const removed: ByteRange[] = [];
   let inScan = false;
   let hasScan = false;
   let components = 0;
   for (let offset = 2; offset < bytes.length;) {
+    const start = offset;
     if (bytes[offset++] !== 0xff) {
-      if (!inScan) return false;
+      if (!inScan) return null;
       continue;
     }
     while (bytes[offset] === 0xff) offset++;
     const marker = bytes[offset++];
     if (inScan && (marker === 0 || (marker >= 0xd0 && marker <= 0xd7))) continue;
     inScan = false;
-    if (marker === 0xd9) return hasScan && offset === bytes.length;
-    if (marker < 0xc0 || (marker >= 0xd0 && marker <= 0xd8) || offset + 2 > bytes.length) return false;
+    if (marker === 0xd9) return hasScan && offset === bytes.length ? stripRanges(bytes, removed) : null;
+    if (marker < 0xc0 || (marker >= 0xd0 && marker <= 0xd8) || offset + 2 > bytes.length) return null;
 
-    // Walk length-delimited segments, including APP1/EXIF before the frame header.
     const size = view.getUint16(offset);
-    if (size < 2 || offset + size > bytes.length) return false;
+    const end = offset + size;
+    if (size < 2 || end > bytes.length) return null;
     if (marker >= 0xc0 && marker <= 0xc2) {
-      if (components || size < 8 || !dimensions(view.getUint16(offset + 5), view.getUint16(offset + 3))) return false;
+      if (components || size < 8 || !dimensions(view.getUint16(offset + 5), view.getUint16(offset + 3))) {
+        return null;
+      }
       components = bytes[offset + 7];
-      if (components === 0 || size !== 8 + 3 * components) return false;
+      if (components === 0 || size !== 8 + 3 * components) return null;
     }
     if (marker === 0xda) {
       const scanComponents = bytes[offset + 2];
-      if (!(scanComponents > 0 && scanComponents <= components && size === 6 + 2 * scanComponents)) return false;
+      if (!(scanComponents > 0 && scanComponents <= components && size === 6 + 2 * scanComponents)) {
+        return null;
+      }
       inScan = hasScan = true;
     }
-    offset += size;
+    // Retain JFIF, ICC and Adobe color data among the APP segments.
+    const privateApp = marker >= 0xe0 && marker <= 0xef && ![0xe0, 0xe2, 0xee].includes(marker);
+    if (privateApp || marker === 0xfe) removed.push([start, end]);
+    offset = end;
   }
-  return false;
+  return null;
 }
 
 function uint24(bytes: Uint8Array, offset: number): number {
@@ -116,7 +148,9 @@ function webpImage(bytes: Uint8Array, view: DataView, offset: number, size: numb
   return false;
 }
 
-function webpChunks(bytes: Uint8Array, view: DataView, start: number, end: number, animated = false): boolean {
+function webpChunks(
+  bytes: Uint8Array, view: DataView, start: number, end: number, animated = false, removed?: ByteRange[],
+): boolean {
   let hasImage = false;
   for (let offset = start; offset < end;) {
     if (end - offset < 8) return false;
@@ -134,31 +168,45 @@ function webpChunks(bytes: Uint8Array, view: DataView, start: number, end: numbe
       hasImage = true;
     } else if (tag(bytes, offset, 'VP8X')) {
       return false;
+    } else if (tag(bytes, offset, 'EXIF') || tag(bytes, offset, 'XMP ')) {
+      // Metadata chunks belong at the top level of the extended container.
+      if (!removed) return false;
+      removed.push([offset, next]);
     }
     offset = next;
   }
   return hasImage;
 }
 
-function isWebp(bytes: Uint8Array, view: DataView): boolean {
+function sanitizeWebp(bytes: Uint8Array<ArrayBuffer>, view: DataView) {
   if (bytes.length < 20 || !tag(bytes, 0, 'RIFF') || !tag(bytes, 8, 'WEBP') ||
-      view.getUint32(4, true) + 8 !== bytes.length) return false;
+      view.getUint32(4, true) + 8 !== bytes.length) return null;
 
   const size = view.getUint32(16, true);
   if (tag(bytes, 12, 'VP8X')) {
     if (size !== 10 || bytes.length < 30 || (bytes[20] & 0xc1) !== 0 || uint24(bytes, 21) !== 0 ||
-        !dimensions(uint24(bytes, 24) + 1, uint24(bytes, 27) + 1)) return false;
-    return webpChunks(bytes, view, 30, bytes.length, (bytes[20] & 2) !== 0);
+        !dimensions(uint24(bytes, 24) + 1, uint24(bytes, 27) + 1)) return null;
+    const removed: ByteRange[] = [];
+    if (!webpChunks(bytes, view, 30, bytes.length, (bytes[20] & 2) !== 0, removed)) return null;
+    const flags = bytes[20] & ~0x0c;
+    if (removed.length === 0 && flags === bytes[20]) return bytes;
+    const stripped = removed.length ? stripRanges(bytes, removed) : bytes.slice();
+    stripped[20] = flags;
+    new DataView(stripped.buffer).setUint32(4, stripped.length - 8, true);
+    return stripped;
   }
   return 20 + size + (size % 2) === bytes.length &&
-    webpChunks(bytes, view, 12, bytes.length);
+    webpChunks(bytes, view, 12, bytes.length) ? bytes : null;
 }
 
-function sniff(bytes: Uint8Array) {
+function validateAvatar(bytes: Uint8Array<ArrayBuffer>) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (isPng(bytes, view)) return 'image/png';
-  if (isJpeg(bytes, view)) return 'image/jpeg';
-  if (isWebp(bytes, view)) return 'image/webp';
+  const png = sanitizePng(bytes, view);
+  if (png) return { contentType: 'image/png', bytes: png };
+  const jpeg = sanitizeJpeg(bytes, view);
+  if (jpeg) return { contentType: 'image/jpeg', bytes: jpeg };
+  const webp = sanitizeWebp(bytes, view);
+  if (webp) return { contentType: 'image/webp', bytes: webp };
   return null;
 }
 
@@ -170,7 +218,7 @@ async function readAvatar(request: Request): Promise<Uint8Array<ArrayBuffer> | n
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return bytes.subarray(0, length);
+      if (done) return bytes.slice(0, length);
       const chunk = value.subarray(0, bytes.length - length);
       bytes.set(chunk, length);
       length += chunk.length;
@@ -235,7 +283,8 @@ export async function mutateAvatar(request: Request, env: Env, sessionUserId: ()
   if (request.method === 'DELETE') {
     await env.DB.batch([
       env.DB.prepare('DELETE FROM "user_avatar" WHERE "userId" = ?1').bind(userId),
-      env.DB.prepare('UPDATE "user" SET "image" = NULL, "updatedAt" = ?1 WHERE "id" = ?2').bind(Date.now(), userId),
+      env.DB.prepare('UPDATE "user" SET "image" = NULL, "updatedAt" = ?1 WHERE "id" = ?2')
+        .bind(new Date().toISOString(), userId),
     ]);
     return Response.json({ picture: null }, { headers: NO_STORE });
   }
@@ -245,7 +294,8 @@ export async function mutateAvatar(request: Request, env: Env, sessionUserId: ()
   const bytes = await readAvatar(request);
   if (!bytes) return avatarError(413, 'AVATAR_TOO_LARGE', 'Choose an image no larger than 256 KiB');
   if (!bytes.length) return avatarError(400, 'AVATAR_EMPTY', 'The image is empty');
-  if (sniff(bytes) !== contentType) return avatarError(400, 'INVALID_AVATAR', 'The image is invalid');
+  const avatar = validateAvatar(bytes);
+  if (avatar?.contentType !== contentType) return avatarError(400, 'INVALID_AVATAR', 'The image is invalid');
 
   const id = crypto.randomUUID();
   const picture = `${origin}/avatars/${id}`;
@@ -256,9 +306,9 @@ export async function mutateAvatar(request: Request, env: Env, sessionUserId: ()
       VALUES (?1, ?2, ?3, ?4, ?5)
       ON CONFLICT("userId") DO UPDATE SET "id" = excluded."id", "contentType" = excluded."contentType",
         "data" = excluded."data", "updatedAt" = excluded."updatedAt"
-    `).bind(id, userId, contentType, bytes, updatedAt),
+    `).bind(id, userId, contentType, avatar.bytes, updatedAt),
     env.DB.prepare('UPDATE "user" SET "image" = ?1, "updatedAt" = ?2 WHERE "id" = ?3')
-      .bind(picture, updatedAt, userId),
+      .bind(picture, new Date(updatedAt).toISOString(), userId),
   ]);
   return Response.json({ picture }, { headers: NO_STORE });
 }

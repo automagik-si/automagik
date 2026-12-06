@@ -340,7 +340,24 @@ const mutations = [
   {
     name: 'trust the avatar upload content type without checking image bytes',
     test: 'avatar upload rejects spoofed, truncated, oversized and non-image payloads',
-    edits: [['src/avatar.ts', 'if (sniff(bytes) !== contentType)', 'if (false)']],
+    edits: [['src/avatar.ts', 'const avatar = validateAvatar(bytes);', 'const avatar = { contentType, bytes };']],
+  },
+  {
+    name: 'store avatar uploads with their original metadata',
+    test: 'avatar storage strips PNG, JPEG and WebP metadata',
+    edits: [['src/avatar.ts', '.bind(id, userId, contentType, avatar.bytes, updatedAt)',
+      '.bind(id, userId, contentType, bytes, updatedAt)']],
+  },
+  {
+    name: 'write a numeric user updatedAt when uploading an avatar',
+    test: 'avatar upload and removal keep the user updatedAt an ISO timestamp',
+    edits: [['src/avatar.ts', '.bind(picture, new Date(updatedAt).toISOString(), userId)',
+      '.bind(picture, updatedAt, userId)']],
+  },
+  {
+    name: 'write a numeric user updatedAt when removing an avatar',
+    test: 'avatar upload and removal keep the user updatedAt an ISO timestamp',
+    edits: [['src/avatar.ts', '.bind(new Date().toISOString(), userId)', '.bind(Date.now(), userId)']],
   },
   {
     name: 'skip the avatar mutation same-origin check',
@@ -359,12 +376,12 @@ const mutations = [
   },
   {
     name: 'drop cross-origin resource policy from served avatars',
-    test: 'avatar storage round-trips PNG, JPEG with EXIF, and WebP',
+    test: 'avatar storage strips PNG, JPEG and WebP metadata',
     edits: [['src/avatar.ts', "      'cross-origin-resource-policy': 'cross-origin',\n", '']],
   },
   {
     name: 'serve avatars without nosniff',
-    test: 'avatar storage round-trips PNG, JPEG with EXIF, and WebP',
+    test: 'avatar storage strips PNG, JPEG and WebP metadata',
     edits: [['src/index.ts', "  'x-content-type-options': 'nosniff',\n", '']],
   },
   {
