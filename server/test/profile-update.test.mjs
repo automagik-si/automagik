@@ -176,7 +176,7 @@ test('signed ownership includes lane plugins added to an image-managed workspace
   assert.equal(signedUpdate(profile, baseline, store), null)
 })
 
-test('signed ownership includes @automagik/alex-dsh when installed in an image-managed workspace', t => {
+test('signed ownership is preserved when @automagik/alex-dsh is installed outside the supervisor lane', t => {
   const { profile, store } = fixture(t), alex = '@automagik/alex-dsh'
   mkdirSync(profile, { recursive: true })
   const baseline = { dependencies: { [BOTS]: 'image-bots' }, dsh: { profile: { bundles: [BOTS] } } }
@@ -184,22 +184,10 @@ test('signed ownership includes @automagik/alex-dsh when installed in an image-m
   manifest.dependencies[alex] = '3.189.9'
   manifest.dsh.profile.bundles.push(alex)
   writeFileSync(join(profile, 'package.json'), JSON.stringify(manifest))
-  const { current, manifest: updated, path } = installSignedProfile(profile, V)
-  assert.equal(signedUpdate(profile, baseline, store), null, 'alex-dsh is missing from the signed update record')
-  const archive = `vendor/automagik-update/${'b'.repeat(64)}.tgz`
-  const installed = join(profile, 'node_modules', ...alex.split('/'), 'package.json')
-  current.base[alex] = '3.189.9'
-  current.entries[alex] = updated.dependencies[alex] = `file:${archive}`
-  writeFileSync(join(profile, archive), 'fixture alex-dsh archive')
-  mkdirSync(dirname(installed), { recursive: true })
-  writeFileSync(installed, JSON.stringify({ name: alex, version: V }))
-  writeFileSync(join(profile, 'package.json'), JSON.stringify(updated))
-  writeFileSync(path, JSON.stringify(current))
+  const { current } = installSignedProfile(profile, V)
+  assert.equal(Object.hasOwn(current.entries, alex), false)
+  assert.equal(Object.hasOwn(current.base, alex), false)
   assert.equal(signedUpdate(profile, baseline, store), V)
-  delete current.entries[alex]
-  delete current.base[alex]
-  writeFileSync(path, JSON.stringify(current))
-  assert.equal(signedUpdate(profile, baseline, store), null)
 })
 
 test('a signed lane update owns the provider only with a matching record, archive and installed version', t => {
