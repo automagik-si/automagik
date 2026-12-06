@@ -1079,6 +1079,7 @@ test('Alexandria chat proxy enforces method, media type, origin, config, and str
       ],
     }),
     JSON.stringify({ model: 'gpt-6-pro', messages: [{ role: 'user', content: 'hi' }] }),
+    JSON.stringify({ model: 'alex-fast', messages: [{ role: 'user', content: 'hi' }] }),
     JSON.stringify({ model: 'alex-admin', messages: [{ role: 'user', content: 'hi' }] }),
   ]
   for (const body of badPayloads) {
@@ -1153,6 +1154,8 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
   assert.equal(capturedInit.headers.Authorization, `Bearer ${secretKey}`)
   const sentBody = JSON.parse(capturedInit.body)
   assert.equal(sentBody.model, 'alex-eco')
+  assert.equal(sentBody.reasoning_effort, undefined)
+  assert.equal(sentBody.chat_template_kwargs, undefined)
   assert.equal(sentBody.stream, true)
   assert.deepEqual(sentBody.stream_options, { include_usage: true })
   assert.equal(sentBody.max_tokens, 384)
@@ -1185,13 +1188,16 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
     fair_blended_usd_per_1m: 0.1485,
   })
 
-  // Also allow local test base URL and www.automagik.si origin
+  // Default model is alex-voice with reasoning_effort: 'none' and enable_thinking: false;
+  // also allow local test base URL and www.automagik.si origin
   let localUrl = null
+  let defaultSentBody = null
   const resLocal = await chatOnRequest({
     request: makeChatRequest({ origin: 'https://www.automagik.si', ip: '203.0.113.11' }),
     env: { ALEX_HERO_API_KEY: secretKey, ALEX_HERO_API_BASE: 'http://127.0.0.1:9191/v1' },
-    fetchImpl: async url => {
+    fetchImpl: async (url, init) => {
       localUrl = url
+      defaultSentBody = JSON.parse(init.body)
       return new Response(makeSSEStream([
         'data: {"choices":[{"delta":{"content":"Ok"}}]}\n\n',
         'data: [DONE]\n\n',
@@ -1201,9 +1207,39 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
   })
   assert.equal(resLocal.status, 200)
   assert.equal(localUrl, 'http://127.0.0.1:9191/v1/chat/completions')
+  assert.equal(defaultSentBody.model, 'alex-voice')
+  assert.equal(defaultSentBody.reasoning_effort, 'none')
+  assert.deepEqual(defaultSentBody.chat_template_kwargs, { enable_thinking: false })
+  assert.equal(defaultSentBody.store, false)
   const localEvents = parseSSEEvents(await resLocal.text())
-  assert.equal(localEvents[0].route, 'alex-free')
+  assert.equal(localEvents[0].route, 'alex-voice')
   assert.equal(localEvents.at(-1).type, 'done')
+
+  // Explicit alex-free route remains accepted without alex-voice thinking overrides
+  let freeSentBody = null
+  const resFree = await chatOnRequest({
+    request: makeChatRequest({
+      origin: 'https://automagik.si',
+      ip: '203.0.113.12',
+      body: JSON.stringify({ model: 'alex-free', messages: [{ role: 'user', content: 'Hi' }] }),
+    }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async (_url, init) => {
+      freeSentBody = JSON.parse(init.body)
+      return new Response(makeSSEStream([
+        'data: {"choices":[{"delta":{"content":"Hey"}}]}\n\n',
+        'data: [DONE]\n\n',
+      ]), { status: 200 })
+    },
+    clock: () => 500,
+  })
+  assert.equal(resFree.status, 200)
+  assert.equal(freeSentBody.model, 'alex-free')
+  assert.equal(freeSentBody.reasoning_effort, undefined)
+  assert.equal(freeSentBody.chat_template_kwargs, undefined)
+  assert.equal(freeSentBody.store, false)
+  const freeEvents = parseSSEEvents(await resFree.text())
+  assert.equal(freeEvents[0].route, 'alex-free')
 })
 
 test('Alexandria chat proxy enforces burst rate limit, hourly DB quota, and maps upstream errors safely', async () => {

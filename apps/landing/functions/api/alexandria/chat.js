@@ -2,7 +2,8 @@ import { boundedBody, encoder, hash, json, now, quota } from '../../../waitlist/
 import { networkPrefix } from '../waitlist.js'
 
 const DEFAULT_UPSTREAM_URL = 'https://llm.automagik.si/v1/chat/completions'
-const ALLOWED_MODELS = new Set(['alex-free', 'alex-eco'])
+const DEFAULT_MODEL = 'alex-voice'
+const ALLOWED_MODELS = new Set(['alex-voice', 'alex-free', 'alex-eco'])
 const ALLOWED_ROLES = new Set(['user', 'assistant'])
 const MAX_BODY_BYTES = 8192
 const MAX_MESSAGES = 6
@@ -151,7 +152,7 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
     return jsonResponse({ error: 'invalid_payload' }, 400)
   }
 
-  const model = body.model == null ? 'alex-free' : body.model
+  const model = body.model == null ? DEFAULT_MODEL : body.model
   if (typeof model !== 'string' || !ALLOWED_MODELS.has(model)) {
     return jsonResponse({ error: 'invalid_model' }, 400)
   }
@@ -214,6 +215,20 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
     }
   }
 
+  const upstreamPayload = {
+    model,
+    messages: [SYSTEM_MSG, ...sanitized],
+    stream: true,
+    stream_options: { include_usage: true },
+    max_tokens: MAX_TOKENS,
+    temperature: TEMPERATURE,
+    store: false,
+  }
+  if (model === 'alex-voice') {
+    upstreamPayload.reasoning_effort = 'none'
+    upstreamPayload.chat_template_kwargs = { enable_thinking: false }
+  }
+
   const startedAt = clock()
   let upstream
   try {
@@ -224,15 +239,7 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
       },
-      body: JSON.stringify({
-        model,
-        messages: [SYSTEM_MSG, ...sanitized],
-        stream: true,
-        stream_options: { include_usage: true },
-        max_tokens: MAX_TOKENS,
-        temperature: TEMPERATURE,
-        store: false,
-      }),
+      body: JSON.stringify(upstreamPayload),
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     })
   } catch {
