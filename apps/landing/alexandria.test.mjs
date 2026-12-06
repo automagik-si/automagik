@@ -5,9 +5,12 @@ import { fileURLToPath } from 'node:url'
 import { fileText, scan } from '../../herdr/scripts/privacy-check.mjs'
 import { weUnfold } from './scripts/build-pages.mjs'
 import {
-  gpuCatalogForComparison, isEngineRanking, isGPUCatalog, isLiveVerified, isModelCatalog, isRecipeCatalog,
-  referenceGPU, safeHref, STANDARD_GPU_IDS,
+  gpuCatalogForComparison, isAlexBench, isEngineRanking, isGPUCatalog, isLiveVerified, isModelCatalog, isRecipeCatalog,
+  referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
 } from './alexandria/catalogs.js'
+import {
+  KNOWLEDGE_AREAS, KNOWLEDGE_AREAS_BADGE, KNOWLEDGE_AREAS_DISCLOSURE, KNOWLEDGE_AREAS_SUMMARY, disciplineStats,
+} from './alexandria/knowledge-areas.js'
 import {
   DEFAULT_ECONOMICS, HOST_IDLE_WATTS_WHEN_GPU_ONLY, HOST_LOAD_WATTS_WHEN_GPU_ONLY,
   MIN_MONTHLY_SAVINGS_USD, WORKLOAD_PRESETS, evaluateGPUEconomics, parseWorthitExport,
@@ -20,6 +23,7 @@ const feed = json('./alexandria/open.json')
 const economics = json('./alexandria/data/gpu-economics.json')
 const recipes = json('./alexandria/data/recipes.json')
 const ranking = json('./alexandria/data/engine-quality-ranking.json')
+const alexBench = json('./alexandria/data/alex-bench.json')
 const privacyList = json('../../herdr/scripts/privacy-list.json')
 const options = { replaceable_share: .8, always_on: false, need_host_rig: true }
 
@@ -325,15 +329,23 @@ test('ranked Realism Mark receipts carry completed suites, comparable fields, an
 })
 
 test('the calculator defaults to three standard GPUs with an RTX 5090 verdict and restores all measured recipes on opt-in', () => {
+  assert.equal(DEFAULT_ECONOMICS.reference_gpu, 'rtx-5090-32gb')
+  assert.equal(economics.defaults.reference_gpu, 'rtx-5090-32gb')
+  assert.equal(economics.gpus['rtx-5090-32gb'].rig_class, 'standard_single_gpu')
+  assert.equal(economics.gpus['rtx-5090-32gb'].is_reference_gpu, true)
   assert.deepEqual(STANDARD_GPU_IDS, ['rtx-5090-32gb', 'rtx-pro-5000-48gb', 'rtx-pro-6000-maxq-96gb'])
+  assert.deepEqual(standardGPUIds(economics), STANDARD_GPU_IDS)
+  assert.equal(referenceGPUId(economics), 'rtx-5090-32gb')
   const standard = gpuCatalogForComparison(economics)
   assert.deepEqual(Object.keys(standard.gpus), STANDARD_GPU_IDS)
   assert.deepEqual([...new Set(standard.entries.map(entry => entry.gpu))], STANDARD_GPU_IDS)
   for (const id of ['rtx-4060-ti-16gb-x2', 'rtx-5070-ti-16gb-x2', 'rtx-4090-48gb', 'cmp-170hx-64gb']) {
     assert.ok(!Object.hasOwn(standard.gpus, id))
+    assert.notEqual(economics.gpus[id].rig_class, 'standard_single_gpu')
     assert.ok(economics.entries.some(entry => entry.gpu === id))
   }
-  const { gpu, strata, sglang } = referenceGPU(standard)
+  const { id: refId, gpu, strata, sglang } = referenceGPU(standard)
+  assert.equal(refId, 'rtx-5090-32gb')
   assert.deepEqual([gpu.name, gpu.vram_gib_total, gpu.config_price_usd, gpu.rent_usd_per_hr, strata, sglang],
     ['1× NVIDIA GeForce RTX 5090 32GB', 32, 2200, .567, 373.5, 189.2])
   const input = WORKLOAD_PRESETS.power.input
@@ -347,6 +359,60 @@ test('the calculator defaults to three standard GPUs with an RTX 5090 verdict an
   const expandedResult = evaluateGPUEconomics(expanded, input, options)
   assert.equal(expandedResult.best_rent.entry.gpu, 'rtx-4060-ti-16gb-x2')
   assert.deepEqual(defaultResult.rows, expandedResult.rows.filter(row => STANDARD_GPU_IDS.includes(row.entry.gpu)))
+})
+
+test('canonical alex-bench.json carries 3 pillars, RTX 5090 default, live Unfold Bench summary, and fail-closed null composite', () => {
+  assert.equal(isAlexBench(alexBench), true)
+  assert.equal(alexBench.reference_gpu_default, 'rtx-5090-32gb')
+  assert.equal(alexBench.reference_benchmark_policy.reference_gpu, 'rtx-5090-32gb')
+  assert.equal(alexBench.reference_benchmark_policy.heterogeneous_production_fleet, true)
+  assert.equal(alexBench.composite_policy.total_pillars, 3)
+  assert.deepEqual(alexBench.composite_policy.pillar_ids, ['realism_mark', 'unfold_bench', 'artificial_analysis'])
+  assert.equal(alexBench.pillars.realism_mark.status, 'live_verified')
+  assert.equal(alexBench.pillars.realism_mark.full_5_of_5_runs, 4)
+  assert.equal(alexBench.pillars.realism_mark.in_progress_arms, 1)
+  const refStack = alexBench.models[0].pillars.realism_mark.reference_5090_stack
+  assert.equal(refStack.recipe_id, 'qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k')
+  assert.equal(refStack.composite_score, 3270.0)
+  assert.equal(refStack.scenes_passed, 4)
+  assert.equal(refStack.scenes_total, 5)
+  assert.equal(refStack.opus_rubric_0_100, 25.7)
+  const unfold = alexBench.pillars.unfold_bench
+  assert.equal(unfold.status, 'live_upstream_awaiting_alex_submission')
+  assert.equal(unfold.license, 'MIT')
+  assert.equal(unfold.upstream_summary.bench_version, 'v0.1.3')
+  assert.equal(unfold.upstream_summary.skills_total, 19)
+  assert.equal(unfold.upstream_summary.progress_index_pct, 23.7)
+  assert.equal(unfold.upstream_summary.memory_decide_runs_total, 77)
+  assert.equal(unfold.upstream_summary.voice_expression_cases, 160)
+  assert.ok(unfold.upstream_summary.memory_decide_passing_local.some(run => run.model === 'Granite 4.1 3B' && run.decisions_ok === 24 && run.of === 24))
+  assert.equal(alexBench.pillars.artificial_analysis.status, 'pending_verified_snapshot')
+  assert.equal(alexBench.models[0].pillars_complete, '1/3')
+  assert.equal(alexBench.models[0].alex_bench_sum_300, null)
+  assert.equal(alexBench.models[0].alex_bench_mean_100, null)
+
+  const fabricated = structuredClone(alexBench)
+  fabricated.models[0].alex_bench_sum_300 = 210
+  assert.equal(isAlexBench(fabricated), false)
+  const badPillar = structuredClone(alexBench)
+  badPillar.composite_policy.total_pillars = 2
+  assert.equal(isAlexBench(badPillar), false)
+})
+
+test('Knowledge Areas preview declares mocked evolution targets honestly across all 8 disciplines', () => {
+  assert.equal(KNOWLEDGE_AREAS.length, 8)
+  assert.match(KNOWLEDGE_AREAS_BADGE, /Illustrative preview/i)
+  assert.match(KNOWLEDGE_AREAS_DISCLOSURE, /Illustrative target scores[\s\S]*remain null until/i)
+  assert.equal(KNOWLEDGE_AREAS_SUMMARY.meanPct, 96.7)
+  assert.equal(KNOWLEDGE_AREAS_SUMMARY.meanDelta, 15.3)
+  assert.equal(KNOWLEDGE_AREAS_SUMMARY.surpassingCount, 2)
+  assert.deepEqual(KNOWLEDGE_AREAS_SUMMARY.surpassingNames, ['FinOps', 'OCR'])
+  for (const item of KNOWLEDGE_AREAS) {
+    const stats = disciplineStats(item)
+    assert.ok(item.evolved > item.base, item.id)
+    assert.ok(stats.delta > 0, item.id)
+    assert.equal(item.license, 'Apache-2.0', item.id)
+  }
 })
 
 const pages = [
@@ -410,15 +476,33 @@ test('all five Alexandria pages share the public HTML, navigation, brand, and di
   assert.ok(llms.includes(`- [Alexandria open.json](${openJsonUrl}):`))
 })
 
-test('Alexandria assets, safe DOM, and badge contrast follow the static site contract', () => {
+test('Alexandria assets, OFL fonts, hero artwork, safe DOM, and Ptolemaic WCAG AA contrast follow the static site contract', () => {
   const css = read('./alexandria/alexandria.css')
   assert.doesNotMatch(css, /@import|url\(\s*['"]?(?:https?:)?\/\//i)
   assert.match(css, /prefers-reduced-motion/)
   assert.match(css, /:focus-visible/)
+  assert.match(css, /@font-face\s*\{[^}]*"Cinzel"[^}]*\/alexandria\/fonts\/cinzel-latin-600\.woff2/)
+  assert.match(css, /@font-face\s*\{[^}]*"EB Garamond"[^}]*\/alexandria\/fonts\/eb-garamond-greek-400\.woff2/)
   assert.match(css, /@font-face\s*\{[^}]*"IBM Plex Mono"[^}]*\/assets\/brand\/ibm-plex-mono-latin-600\.woff2/)
   assert.match(css, /\.oi-tag svg \{[^}]*width: 170px; height: 32px;/)
   for (const [, href] of css.matchAll(/url\("(\/[^"]+)"\)/g)) {
     assert.ok(statSync(new URL(`.${href}`, import.meta.url)).isFile(), href)
+  }
+
+  for (const requiredAsset of [
+    './alexandria/assets/alexandria-library-hero.webp',
+    './alexandria/assets/alexandria-library-hero-960.webp',
+    './alexandria/fonts/OFL-Cinzel.txt',
+    './alexandria/fonts/OFL-EBGaramond.txt',
+    './alexandria/fonts/cinzel-latin-600.woff2',
+    './alexandria/fonts/cinzel-latin-700.woff2',
+    './alexandria/fonts/eb-garamond-latin-400.woff2',
+    './alexandria/fonts/eb-garamond-latin-400-italic.woff2',
+    './alexandria/fonts/eb-garamond-latin-600.woff2',
+    './alexandria/fonts/eb-garamond-greek-400.woff2',
+    './alexandria/fonts/eb-garamond-greek-600.woff2',
+  ]) {
+    assert.ok(statSync(new URL(requiredAsset, import.meta.url)).isFile(), requiredAsset)
   }
 
   const luminance = token => {
@@ -428,9 +512,15 @@ test('Alexandria assets, safe DOM, and badge contrast follow the static site con
       return sum + weight * (channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4)
     }, 0)
   }
-  for (const token of ['proposal', 'verified', 'bark']) {
-    assert.ok((luminance('ivory') + .05) / (luminance(token) + .05) >= 4.5, token)
+  const ratio = (a, b) => (Math.max(luminance(a), luminance(b)) + .05) / (Math.min(luminance(a), luminance(b)) + .05)
+  for (const token of ['melan', 'umber', 'ochre', 'lapis', 'aegean', 'rubric', 'olive', 'bronze-ink', 'proposal', 'verified']) {
+    assert.ok(ratio('papyrus', token) >= 4.5, `${token} on papyrus`)
+    assert.ok(ratio('vellum', token) >= 4.5, `${token} on vellum`)
   }
+  assert.ok(ratio('olive-soft', 'olive') >= 4.5, 'olive on olive-soft')
+  assert.ok(ratio('bronze-soft', 'bronze-ink') >= 4.5, 'bronze-ink on bronze-soft')
+  assert.ok(ratio('rubric-soft', 'rubric') >= 4.5, 'rubric on rubric-soft')
+  assert.ok(ratio('lapis', 'vellum') >= 4.5, 'vellum on lapis')
 
   const landingRoot = new URL('./', import.meta.url)
   for (const entry of readdirSync(new URL('alexandria/', landingRoot), { recursive: true, withFileTypes: true })) {

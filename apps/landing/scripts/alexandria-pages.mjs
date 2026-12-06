@@ -3,49 +3,93 @@ import { readFileSync } from 'node:fs'
 const base = '/alexandria/'
 const tag = readFileSync(new URL('../assets/brand/open-intelligence/open-intelligence-tag.svg', import.meta.url), 'utf8').trim()
 
-const home = `    <header class="hero hero-home">
-      <h1>Alexandria</h1>
-      <p class="intro">Open Intelligence — open-weight models, three honest benchmarks, and real RTX 5090 hardware economics.</p>
-      <div class="hero-actions">
-        <a class="button primary" href="/alexandria/models/">Browse 25 Models</a>
-        <a class="button" href="/alexandria/benchmarks/">Explore Alex-Bench</a>
-        <a class="button" href="/alexandria/calculator/">RTX 5090 Calculator</a>
+const home = `    <header class="hero hero-sanctuary">
+      <figure class="hero-canvas">
+        <img
+          class="hero-artwork"
+          src="/alexandria/assets/alexandria-library-hero.webp"
+          srcset="/alexandria/assets/alexandria-library-hero-960.webp 960w, /alexandria/assets/alexandria-library-hero.webp 1376w"
+          sizes="(max-width: 960px) 100vw, 1280px"
+          width="1376"
+          height="768"
+          fetchpriority="high"
+          alt="Sunlit colonnade of the Great Library of Alexandria with cedar scroll shelves, stone mosaics, golden and lapis astrolabe arcs rising above a marble reading table, and the Mediterranean Sea with the Pharos lighthouse in the distance."
+        >
+      </figure>
+      <div class="hero-panel">
+        <p class="hero-epigraph" lang="el">ΑΛΕΞΑΝΔΡΕΙΑ · ΒΙΒΛΙΟΘΗΚΗ ΑΝΟΙΚΤΗΣ ΝΟΗΣΗΣ</p>
+        <h1>Alexandria</h1>
+        <hr class="hero-rule" aria-hidden="true">
+        <p class="intro">Open Intelligence — open-weight models, three honest benchmarks, and real RTX 5090 hardware economics.</p>
+        <div class="hero-actions">
+          <a class="button primary" href="/alexandria/models/">Browse 25 Models</a>
+          <a class="button vellum" href="/alexandria/benchmarks/">Explore Alex-Bench</a>
+          <a class="button vellum" href="/alexandria/calculator/">RTX 5090 Calculator</a>
+        </div>
       </div>
     </header>
 
-    <section class="highlights" aria-labelledby="highlights-title">
-      <h2 id="highlights-title">Live highlights</h2>
+    <section class="highlights plinth" aria-labelledby="highlights-title">
+      <div class="plinth-head">
+        <p class="eyebrow">Live Telemetry Plinth</p>
+        <h2 id="highlights-title">Verified catalog receipts</h2>
+      </div>
       <p id="home-status" class="muted" role="status">Loading the bundled receipts…</p>
       <dl id="highlights" class="highlight-grid"></dl>
     </section>
 
-    <div class="preview-grid">
-      <article class="preview">
-        <h2>Model Cards</h2>
-        <p>See the open weights, licenses, and measured receipts behind each role.</p>
-        <ul id="verified-preview" class="role-list" aria-label="Live verified roles"></ul>
-        <a href="/alexandria/models/">View all 25 roles →</a>
-      </article>
-      <article class="preview">
-        <h2>Alex-Bench</h2>
-        <p>Unfold Bench tests personal agents, Realism Mark measures agentic output, and Artificial Analysis provides an independent industry comparison.</p>
-        <p id="benchmark-preview"></p>
-        <a href="/alexandria/benchmarks/">See the benchmarks →</a>
-      </article>
-      <article class="preview">
-        <h2>RTX 5090 GPU Calculator</h2>
-        <p id="calculator-preview">Compare rental and ownership costs using the measured 1× NVIDIA GeForce RTX 5090 32GB.</p>
-        <p>Import a local <code>npx worthit workload</code> export in your browser.</p>
-        <a href="/alexandria/calculator/">Run the calculator →</a>
-      </article>
-      <article class="preview">
-        <h2>Open Books</h2>
-        <p>Inspect pricing, the Commons contribution, and public receipts. The carbon removal proposal stays inactive until the first verified retirement receipt is published.</p>
-        <div class="card-links"><a href="/alexandria/open/">Read the Open Books →</a><a href="/alexandria/open.json">Open transparency feed (open.json)</a></div>
-      </article>
-    </div>`
+    <section id="knowledge-areas" class="section knowledge-section" aria-labelledby="knowledge-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow" lang="el">ΕΠΙΣΤΗΜΗ · Scrolls of the Mouseion</p>
+          <h2 id="knowledge-title">Knowledge Areas We Evolved — Alexandria vs. Frontier</h2>
+          <p>How Alexandria specializes open-weight disciplines against closed frontier models and returns every trained weight to Hugging Face.</p>
+        </div>
+        <a class="button" href="/alexandria/benchmarks/#knowledge-areas">Inspect full ledger →</a>
+      </div>
+      <div id="knowledge-areas-home"></div>
+    </section>
 
-const models = `    <header class="hero">
+    <section class="section directory-section" aria-labelledby="directory-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow" lang="el">ΠΙΝΑΚΕΣ · Four Chambers of the Library</p>
+          <h2 id="directory-title">Explore Alexandria</h2>
+        </div>
+      </div>
+      <div class="preview-grid">
+        <article class="preview">
+          <p class="card-index" lang="el">Α · ΠΙΝΑΚΕΣ</p>
+          <h3>Model Cards</h3>
+          <p>See the open weights, licenses, and measured receipts behind each role.</p>
+          <ul id="verified-preview" class="role-list" aria-label="Live verified roles"></ul>
+          <a href="/alexandria/models/">View all 25 roles →</a>
+        </article>
+        <article class="preview">
+          <p class="card-index" lang="el">Β · ΜΟΥΣΕΙΟΝ</p>
+          <h3>Alex-Bench</h3>
+          <p>Unfold Bench tests personal agents, Realism Mark measures agentic output, and Artificial Analysis provides an independent industry comparison.</p>
+          <p id="benchmark-preview"></p>
+          <a href="/alexandria/benchmarks/">See the benchmarks →</a>
+        </article>
+        <article class="preview">
+          <p class="card-index" lang="el">Γ · ΜΗΧΑΝΙΚΗ</p>
+          <h3>RTX 5090 GPU Calculator</h3>
+          <p id="calculator-preview">Compare rental and ownership costs using the measured 1× NVIDIA GeForce RTX 5090 32GB.</p>
+          <p>Import a local <code>npx worthit workload</code> export in your browser.</p>
+          <a href="/alexandria/calculator/">Run the calculator →</a>
+        </article>
+        <article class="preview">
+          <p class="card-index" lang="el">Δ · ΦΑΡΟΣ</p>
+          <h3>Open Books</h3>
+          <p>Inspect pricing, the Commons contribution, and public receipts. The carbon removal proposal stays inactive until the first verified retirement receipt is published.</p>
+          <div class="card-links"><a href="/alexandria/open/">Read the Open Books →</a><a href="/alexandria/open.json">Open transparency feed (open.json)</a></div>
+        </article>
+      </div>
+    </section>`
+
+const models = `    <header class="hero hero-monument">
+      <p class="epigraph" lang="el">Α · ΠΙΝΑΚΕΣ · Open Intelligence Model Cards</p>
       <h1>Model Cards</h1>
       <p class="intro">Explore the models, licenses, economics, and measured receipts behind Alexandria’s Open Intelligence catalog.</p>
     </header>
@@ -86,33 +130,69 @@ const models = `    <header class="hero">
       <div id="cards" class="model-grid"></div>
     </section>`
 
-const benchmarks = `    <header class="hero">
+const benchmarks = `    <header class="hero hero-monument">
+      <p class="epigraph" lang="el">Β · ΜΟΥΣΕΙΟΝ · Alex-Bench (Unfold · Realism Mark · Artificial Analysis)</p>
       <h1>Alex-Bench</h1>
       <p class="intro">Alexandria uses three independent benchmarks to measure personal-agent skills, agentic output, and performance against industry models.</p>
     </header>
 
+    <section class="policy-band" aria-labelledby="policy-title">
+      <div class="policy-head">
+        <div>
+          <p class="eyebrow">3-Pillar Policy · Fail-Closed Composite</p>
+          <h2 id="policy-title">Alex-Bench Composite Contract</h2>
+        </div>
+        <a href="/alexandria/data/alex-bench.json">Raw Alex-Bench ledger (alex-bench.json)</a>
+      </div>
+      <dl id="alex-bench-policy" class="policy-grid"></dl>
+      <div id="reference-5090-callout" class="reference-callout" aria-label="RTX 5090 reference benchmark policy and stack"></div>
+    </section>
+
     <div class="benchmark-grid">
-      <section class="preview" aria-labelledby="unfold-title">
-        <h2 id="unfold-title">Unfold Bench</h2>
-        <p><span class="badge proposal">Integrating — Alexandria submissions pending</span></p>
-        <p>From the we unfold personal-agent project. Version 0.1.3 covers 19 skills across six domains, with 24 memory-decide dev tasks, 160 English and Brazilian Portuguese voice-expression cases, reflection R1–R7, emoUERJ emotion perception, and IFBench.</p>
-        <p>77 scored reference runs are published in the MIT-licensed repository.</p>
-        <a href="https://github.com/weunfold/unfold-bench">Unfold Bench on GitHub ↗</a>
-      </section>
-      <section class="preview" aria-labelledby="realism-pillar-title">
+      <section class="preview pillar-card" aria-labelledby="realism-pillar-title">
+        <p class="card-index">Pillar I · Agentic Craft</p>
         <h2 id="realism-pillar-title">Realism Mark v2.0</h2>
-        <p><span class="badge live">Live Measured Receipts</span></p>
+        <p><span class="badge live">Live verified</span></p>
         <p>Tests the visual quality, code, craft, and Turing scores of multi-agent output on Alexandria’s open inference stack. It also measures real-time frame rates.</p>
-        <a href="#realism">View Alexandria’s measured runs ↓</a>
-        <a href="https://realism.automagik.si">Realism Mark ↗</a>
+        <div id="realism-pillar-meta" class="pillar-meta"></div>
+        <div class="card-links">
+          <a href="#realism">View Alexandria’s measured runs ↓</a>
+          <a href="https://realism.automagik.si">Realism Mark ↗</a>
+        </div>
       </section>
-      <section class="preview" aria-labelledby="aa-title">
+      <section class="preview pillar-card" aria-labelledby="unfold-title">
+        <p class="card-index">Pillar II · Personal Agency</p>
+        <h2 id="unfold-title">Unfold Bench</h2>
+        <p><span class="badge proposal">Awaiting Alexandria model submission</span></p>
+        <p>From the we unfold personal-agent project. Measures memory decisions, bilingual EN + PT-BR voice expression, reflection routing, and PT-BR emotional speech perception.</p>
+        <div id="unfold-pillar-meta" class="pillar-meta"></div>
+        <div class="card-links">
+          <a href="https://github.com/weunfold/unfold-bench">Unfold Bench on GitHub ↗</a>
+          <a href="https://weunfold.github.io/">Upstream leaderboard ↗</a>
+        </div>
+      </section>
+      <section class="preview pillar-card" aria-labelledby="aa-title">
+        <p class="card-index">Pillar III · General Intelligence</p>
         <h2 id="aa-title">Artificial Analysis</h2>
-        <p><span class="badge proposal">External Reference (As-Is) — Submissions pending</span></p>
+        <p><span class="badge proposal">External Reference (As-Is) — Pending verified snapshot</span></p>
         <p>Independent industry benchmarks for intelligence, coding, reasoning, and speed. Alexandria uses them as published to compare with proprietary APIs.</p>
-        <a href="https://artificialanalysis.ai">Artificial Analysis ↗</a>
+        <div id="aa-pillar-meta" class="pillar-meta"></div>
+        <div class="card-links">
+          <a href="https://artificialanalysis.ai/">Artificial Analysis ↗</a>
+        </div>
       </section>
     </div>
+
+    <section id="knowledge-areas" class="section knowledge-section" aria-labelledby="bench-knowledge-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow" lang="el">ΕΠΙΣΤΗΜΗ · Interactive Discipline Ledger</p>
+          <h2 id="bench-knowledge-title">Knowledge Areas We Evolved — Alexandria vs. Frontier</h2>
+          <p>Compare base open-weight starting points, Alexandria’s specialized evolution targets, and closed frontier baselines across eight core disciplines.</p>
+        </div>
+      </div>
+      <div id="knowledge-areas-bench"></div>
+    </section>
 
     <section id="realism" class="section" aria-labelledby="realism-title">
       <div class="section-heading">
@@ -134,7 +214,7 @@ const benchmarks = `    <header class="hero">
           <tbody id="ranking-rows"></tbody>
         </table>
       </div>
-      <p class="table-links"><a href="/alexandria/data/engine-quality-ranking.json">Raw Realism Mark receipts</a></p>
+      <p class="table-links"><a href="/alexandria/data/engine-quality-ranking.json">Raw Realism Mark receipts</a> · <a href="/alexandria/data/alex-bench.json">Raw Alex-Bench JSON</a></p>
     </section>
 
     <section class="section" aria-labelledby="speed-title">
@@ -154,7 +234,8 @@ const benchmarks = `    <header class="hero">
       <p class="table-links"><a href="/alexandria/data/model-cards.json">Raw model-card receipts</a> · <a href="#refresh-feeds">Refresh benchmark and hardware receipts</a></p>
     </section>`
 
-const calculator = `    <header class="hero">
+const calculator = `    <header class="hero hero-monument">
+      <p class="epigraph" lang="el">Γ · ΜΗΧΑΝΙΚΗ · RTX 5090 Hardware Economics</p>
       <h1>GPU Rent-vs-Buy Calculator</h1>
       <p class="intro">Start with the RTX 5090. Compare replaceable API spend, GPU rental, and local ownership on the same workload and duty cycle.</p>
     </header>
@@ -238,7 +319,8 @@ const calculator = `    <header class="hero">
       <p id="recipe-status" class="muted" role="status"></p>
     </div>`
 
-const open = `    <header class="hero">
+const open = `    <header class="hero hero-monument">
+      <p class="epigraph" lang="el">Δ · ΦΑΡΟΣ · Open Books &amp; Charter Honesty</p>
       <h1>Open Books</h1>
       <p class="intro">See how Alexandria prices inference, shares savings, and reports its commitments under the Open Intelligence Charter.</p>
     </header>
@@ -257,6 +339,7 @@ const open = `    <header class="hero">
       <ul class="data-links">
         <li><a href="/alexandria/open.json">Open transparency feed (open.json)</a></li>
         <li><a href="/alexandria/data/model-cards.json">Model cards</a></li>
+        <li><a href="/alexandria/data/alex-bench.json">Alex-Bench ledger</a></li>
         <li><a href="/alexandria/data/gpu-economics.json">GPU economics</a></li>
         <li><a href="/alexandria/data/engine-quality-ranking.json">Realism Mark ranking</a></li>
         <li><a href="https://github.com/automagik-si/alexandria">Alexandria on GitHub ↗</a></li>

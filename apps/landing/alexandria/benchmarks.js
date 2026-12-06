@@ -1,5 +1,6 @@
-import { loadEngineRanking, loadModelCatalog, scoreComponents } from './catalogs.js'
-import { byId, badge, cell, node, number } from './dom.js'
+import { loadAlexBench, loadEngineRanking, loadModelCatalog, scoreComponents } from './catalogs.js'
+import { badge, byId, cell, definition, metricList, node, number } from './dom.js'
+import { renderKnowledgeAreas } from './knowledge-areas.js'
 import { mountRefresh } from './refresh.js'
 
 function rowHeading(value, detail) {
@@ -46,12 +47,125 @@ function hardwareRow(card) {
   return row
 }
 
-async function loadBenchmarks(fresh) {
-  const [ranking, models] = await Promise.all([loadEngineRanking(fresh), loadModelCatalog(fresh)])
-  return { ranking, models }
+function renderPolicyAndPillars(alexBench) {
+  const { composite_policy: policy, reference_benchmark_policy: refPolicy, pillars, models } = alexBench
+  const lead = models[0]
+  const realism = pillars.realism_mark
+  const unfold = pillars.unfold_bench
+  const summary = unfold.upstream_summary
+  const aa = pillars.artificial_analysis
+
+  const policyEl = byId('alex-bench-policy')
+  if (policyEl) {
+    const compositeText = lead.alex_bench_sum_300 === null
+      ? `null (${lead.pillars_complete} pillars verified)`
+      : `${number(lead.alex_bench_sum_300, 1, 1)} / 300 (${number(lead.alex_bench_mean_100, 1, 1)} mean)`
+    policyEl.replaceChildren(
+      definition('Composite scoring', 'Equal-weight sum 0–300 / mean 0–100', policy.strict_completeness_rule),
+      definition(`${lead.model} composite`, compositeText,
+        `Covers ${lead.alex_roles.length} Alex roles · Realism Mark live, Unfold Bench & AA awaiting verified receipts`),
+      definition('Reference benchmark GPU', refPolicy.reference_gpu_name,
+        `Default ${refPolicy.reference_gpu} · Production fleet stays heterogeneous for turnaround and Wh/1M`),
+    )
+  }
+
+  const refCallout = byId('reference-5090-callout')
+  const refStack = lead.pillars.realism_mark?.reference_5090_stack
+  if (refCallout) {
+    const head = node('div', 'reference-callout-head')
+    const titleWrap = node('div')
+    titleWrap.append(
+      node('p', 'eyebrow', 'Reference Benchmark Policy & Stack'),
+      node('h3', '', `${refPolicy.reference_gpu_name} (${refPolicy.reference_gpu})`),
+    )
+    const tags = node('div', 'badges')
+    tags.append(badge(`Default: ${refPolicy.reference_gpu}`, 'ka-role-badge'))
+    if (refPolicy.heterogeneous_production_fleet) {
+      tags.append(badge('Heterogeneous production fleet', 'live'))
+    }
+    head.append(titleWrap, tags)
+
+    const rationale = node('p', 'reference-callout-rationale', refPolicy.rationale)
+    const parts = [head, rationale]
+    if (refStack) {
+      parts.push(metricList('reference-stack-metrics', [
+        ['Reference engine & quant', `${refStack.engine} · ${refStack.weights_quant}`, `${refStack.kv_quant} KV · ${refStack.gpu}`],
+        ['Realism Mark v2.0', `${number(refStack.composite_score, 1, 1)} / 10,000`,
+          `${refStack.scenes_passed}/${refStack.scenes_total} scenes passed · ${number(refStack.opus_rubric_0_100, 1, 1)} Opus rubric`],
+        ['Reference recipe', refStack.recipe_id, 'Standard single-GPU baseline receipt'],
+      ]))
+    }
+    refCallout.replaceChildren(...parts)
+  }
+
+  const realismMeta = byId('realism-pillar-meta')
+  if (realismMeta) {
+    const refStack = lead.pillars.realism_mark?.reference_5090_stack
+    const items = [
+      ['Complete 5/5 runs', `${realism.full_5_of_5_runs} ranked`],
+      ['In-progress arms', `${realism.in_progress_arms} partial`],
+    ]
+    if (refStack) {
+      items.push(['RTX 5090 reference', `${number(refStack.composite_score, 1, 1)} (${refStack.scenes_passed}/${refStack.scenes_total})`])
+    }
+    realismMeta.replaceChildren(metricList('pillar-metrics', items))
+  }
+
+  const unfoldMeta = byId('unfold-pillar-meta')
+  if (unfoldMeta) {
+    const metrics = metricList('pillar-metrics', [
+      ['Version & license', `${summary.bench_version} (${unfold.license})`],
+      ['Skills & progress', `${summary.skills_total} skills · ${number(summary.progress_index_pct, 1, 1)}%`],
+      ['Memory-decide runs', `${summary.memory_decide_runs_total} scored`],
+      ['Voice expression', `${summary.voice_expression_cases} EN+PT-BR cases`],
+    ])
+    const uniqueLocal = []
+    const seen = new Set()
+    for (const run of summary.memory_decide_passing_local) {
+      const key = `${run.model}|${run.quant}|${run.decisions_ok}/${run.of}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      uniqueLocal.push(run)
+      if (uniqueLocal.length >= 3) break
+    }
+    const localList = node('ul', 'upstream-list')
+    for (const run of uniqueLocal) {
+      localList.append(node('li', '',
+        `${run.model} (${run.quant}, ${run.license}): ${run.decisions_ok}/${run.of} · p95 ${number(run.p95_ms, 1, 1)} ms`))
+    }
+    const voiceNote = node('p', 'pillar-footnote',
+      `Voice expression leaders: ${summary.voice_expression_top_local.model} (${number(summary.voice_expression_top_local.expression_score, 1, 1)} local) vs. ${summary.voice_expression_top_cloud.model} (${number(summary.voice_expression_top_cloud.expression_score, 1, 1)} cloud). Alexandria submissions: ${summary.alex_submissions.length}.`)
+    unfoldMeta.replaceChildren(
+      metrics,
+      node('p', 'pillar-subhead', 'Top local memory-decide models (upstream):'),
+      localList,
+      voiceNote,
+    )
+  }
+
+  const aaMeta = byId('aa-pillar-meta')
+  if (aaMeta) {
+    aaMeta.replaceChildren(
+      metricList('pillar-metrics', [
+        ['Status', 'Pending verified snapshot'],
+        ['Alexandria submissions', 'Awaiting verified ingestion'],
+      ]),
+      node('p', 'pillar-footnote', aa.note),
+    )
+  }
 }
 
-function renderBenchmarks({ ranking, models }) {
+async function loadBenchmarks(fresh) {
+  const [alexBench, ranking, models] = await Promise.all([
+    loadAlexBench(fresh),
+    loadEngineRanking(fresh),
+    loadModelCatalog(fresh),
+  ])
+  return { alexBench, ranking, models }
+}
+
+function renderBenchmarks({ alexBench, ranking, models }) {
+  renderPolicyAndPillars(alexBench)
   const full = ranking.ranked_full_runs
   const receipts = models.cards.filter(card => card.live_receipt)
   byId('ranking-rows').replaceChildren(...full.map(rankingRow))
@@ -62,6 +176,7 @@ function renderBenchmarks({ ranking, models }) {
 }
 
 export function mountBenchmarks() {
-  return mountRefresh(loadBenchmarks, renderBenchmarks, ({ ranking }) =>
-    `Realism Mark ranking dated ${ranking.updated_at_utc.slice(0, 10)} (UTC).`)
+  renderKnowledgeAreas(byId('knowledge-areas-bench'), { interactive: true })
+  return mountRefresh(loadBenchmarks, renderBenchmarks, ({ alexBench, ranking }) =>
+    `Alex-Bench dated ${alexBench.updated_at_utc.slice(0, 10)} · Realism Mark dated ${ranking.updated_at_utc.slice(0, 10)} (UTC).`)
 }

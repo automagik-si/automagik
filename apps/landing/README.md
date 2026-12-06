@@ -29,23 +29,34 @@ home page and in the menus opens `/arca/`.
 
 ## Alexandria
 
-Alexandria has five static pages, with shared navigation, a footer, and light botanical
-tokens from `automagik-si/alexandria/web/brand/tokens.json`.
+Alexandria has five static pages with shared navigation, a footer, and a Historical Ptolemaic
+Alexandria visual identity inspired by the Mouseion and Great Library (papyrus, limestone,
+vellum, travertine, melan, lapis, rubric, olive, and bronze pigments). Typography is 100%
+self-hosted under `alexandria/fonts/` and `assets/brand/` — SIL OFL `Cinzel` and Latin + Greek
+`EB Garamond` (with `OFL-Cinzel.txt` and `OFL-EBGaramond.txt`), plus `DM Sans` and
+`IBM Plex Mono` — with zero external CDN or font requests. The overview hero frames the custom
+Digital Great Library of Alexandria WebP artwork (`alexandria/assets/alexandria-library-hero.webp`
+and `-960.webp`).
 
 | Route | What it covers |
 | --- | --- |
-| `/alexandria/` | Overview and current highlights from the bundled feeds |
+| `/alexandria/` | Digital Great Library hero, live telemetry plinth, illustrative Knowledge Areas vs. Frontier preview, and four-chamber directory |
 | `/alexandria/models/` | 25 model cards with tier filters, search, pricing, and receipts |
-| `/alexandria/benchmarks/` | Unfold Bench, Realism Mark v2.0, Artificial Analysis, and the hardware gate |
-| `/alexandria/calculator/` | RTX 5090 rent, buy, and payback estimates, with local Worthit import and an opt-in for specialty rigs |
-| `/alexandria/open/` | Fair Economics and Charter commitments, with raw feeds including `/alexandria/open.json` |
+| `/alexandria/benchmarks/` | Canonical 3-pillar `alex-bench.json` (Realism Mark v2.0, Unfold Bench v0.1.3 upstream summary, Artificial Analysis), illustrative Knowledge Areas interactive ledger, Realism Mark shootout, and the hardware gate |
+| `/alexandria/calculator/` | RTX 5090 reference GPU rent, buy, and payback estimates (`rig_class === "standard_single_gpu"` default), with local Worthit import and an opt-in for specialty rigs |
+| `/alexandria/open/` | Fair Economics and Charter commitments, with raw feeds including `/alexandria/open.json` and `/alexandria/data/alex-bench.json` |
 
 Edit the page templates in `scripts/alexandria-pages.mjs` and regenerate them with
-`scripts/build-pages.mjs`. Each page loads the bundled feeds it uses. On Models and
-Alex-Bench, **Refresh from GitHub** loads validated model cards or benchmark data from
-Alexandria's `main` branch for the current visit. `alexandria.test.mjs` checks the pages,
-snapshots, and calculator, while `verify-alexandria.mjs` checks all five pages in Chrome
-at desktop and phone sizes through `verify-browser.mjs`.
+`scripts/build-pages.mjs`. Each page loads the bundled canonical feeds (`model-cards.json`,
+`alex-bench.json`, `engine-quality-ranking.json`, `gpu-economics.json`, `recipes.json`, and
+`open.json`). The **Knowledge Areas We Evolved — Alexandria vs. Frontier** module
+(`alexandria/knowledge-areas.js`) is explicitly disclosed as an illustrative preview with mocked
+evolution targets; live composite Alex-Bench scores remain `null` until all three pillars hold
+verified receipts. On Models and Alex-Bench, **Refresh from GitHub** loads validated model cards
+or benchmark feeds from Alexandria's `main` branch for the current visit. `alexandria.test.mjs`
+checks the pages, snapshots, assets, OFL fonts, Knowledge Areas, and calculator, while
+`verify-alexandria.mjs` checks all five pages in Chrome at desktop and phone sizes through
+`verify-browser.mjs`.
 
 ## Navigation
 

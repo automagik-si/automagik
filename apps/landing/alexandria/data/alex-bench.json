@@ -1,0 +1,250 @@
+{
+  "schema_version": "1.0",
+  "name": "Alex-Bench",
+  "updated_at_utc": "2026-12-06T07:52:11.658273+00:00",
+  "canonical_repo": "https://github.com/automagik-si/alexandria",
+  "reference_gpu_default": "rtx-5090-32gb",
+  "reference_benchmark_policy": {
+    "reference_gpu": "rtx-5090-32gb",
+    "reference_gpu_name": "1× NVIDIA GeForce RTX 5090 32GB",
+    "rationale": "Public reference benchmark runs standardize on a single off-the-shelf RTX 5090 32GB so builders and buyers get a tangible baseline of what their money buys. Production Alex pools continue running heterogeneous GPUs (e.g., CMP 170HX 64GB, RTX PRO 6000, RTX 5090) and speed endpoints (alex-fast) whenever they deliver faster turnaround or lower Wh/1M.",
+    "heterogeneous_production_fleet": true
+  },
+  "description": "Unified 3-pillar Open Intelligence benchmark combining Realism Mark v2.0 (agentic procedural coding & visual craft), Unfold Bench (bilingual personal-agent cognition & voice expression), and Artificial Analysis Intelligence Index (external general intelligence reference, included as-is).",
+  "composite_policy": {
+    "total_pillars": 3,
+    "pillar_ids": [
+      "realism_mark",
+      "unfold_bench",
+      "artificial_analysis"
+    ],
+    "formula": "Equal-weight sum (0-300) and mean (0-100) across the 3 normalized pillars.",
+    "strict_completeness_rule": "Composite scores remain null until all 3 pillars carry verified receipts for a model — partial pillars are shown transparently without rescaling."
+  },
+  "pillars": {
+    "realism_mark": {
+      "id": "realism_mark",
+      "title": "Realism Mark v2.0",
+      "status": "live_verified",
+      "url": "https://realism.automagik.si",
+      "repo": "https://github.com/automagik-si/realism-bench",
+      "what_it_measures": "Multi-agent procedural WebGL coding, real-time FPS performance, deterministic gate pass rate, and independent Claude Opus visual craft rubric across 5 canonical scenes.",
+      "live_feed": "intelligence-score/engine-quality-ranking.json",
+      "full_5_of_5_runs": 4,
+      "in_progress_arms": 1
+    },
+    "unfold_bench": {
+      "id": "unfold_bench",
+      "title": "Unfold Bench",
+      "status": "live_upstream_awaiting_alex_submission",
+      "url": "https://weunfold.github.io/",
+      "repo": "https://github.com/weunfold/unfold-bench",
+      "license": "MIT",
+      "what_it_measures": "Open personal-agent skills: memory decisions (24 dev tasks), bilingual EN + PT-BR voice expression (160 cases), reflection routing, and PT-BR emotional speech perception (emoUERJ).",
+      "upstream_summary": {
+        "status": "live_upstream_awaiting_alex_submission",
+        "built_utc": "2026-10-26T02:25:07Z",
+        "bench_version": "v0.1.3",
+        "progress_index_pct": 23.7,
+        "held_out_pct": 0.0,
+        "skills_total": 19,
+        "memory_decide_runs_total": 77,
+        "memory_decide_passing_local": [
+          {
+            "model": "Granite 4.1 3B",
+            "quant": "Q4_K_M",
+            "license": "Apache-2.0",
+            "decisions_ok": 24,
+            "of": 24,
+            "p95_ms": 237.8
+          },
+          {
+            "model": "Granite 4.1 3B",
+            "quant": "Q4_K_M",
+            "license": "Apache-2.0",
+            "decisions_ok": 24,
+            "of": 24,
+            "p95_ms": 263.0
+          },
+          {
+            "model": "MemOperator 1.7B",
+            "quant": "Q8_0",
+            "license": "Apache-2.0",
+            "decisions_ok": 23,
+            "of": 24,
+            "p95_ms": 184.3
+          },
+          {
+            "model": "MemOperator 1.7B",
+            "quant": "Q8_0",
+            "license": "Apache-2.0",
+            "decisions_ok": 23,
+            "of": 24,
+            "p95_ms": 233.1
+          },
+          {
+            "model": "Granite 4.0 H 1B (hybrid)",
+            "quant": "Q8_0",
+            "license": "Apache-2.0",
+            "decisions_ok": 23,
+            "of": 24,
+            "p95_ms": 236.8
+          }
+        ],
+        "voice_expression_cases": 160,
+        "voice_expression_cases_note": "tasks/voice-expression/cases.jsonl (160 dev cases: 83 en, 77 pt)",
+        "voice_expression_top_local": {
+          "model": "Granite 4.2 8B, thinking off",
+          "expression_score": 64.4,
+          "say_acc": 56.2,
+          "latency_p50_ms": 2362
+        },
+        "voice_expression_top_cloud": {
+          "model": "Celeris 1 Magnus",
+          "expression_score": 93.9,
+          "say_acc": 95.6,
+          "latency_p50_ms": 1444
+        },
+        "alex_submissions": []
+      }
+    },
+    "artificial_analysis": {
+      "id": "artificial_analysis",
+      "title": "Artificial Analysis Intelligence Index (AA)",
+      "status": "pending_verified_snapshot",
+      "url": "https://artificialanalysis.ai/",
+      "what_it_measures": "Independent external general-intelligence benchmark suite included as-is for apples-to-apples comparison against frontier proprietary and open models.",
+      "note": "No scores fabricated; awaits dated, attributed Artificial Analysis snapshot ingestion."
+    }
+  },
+  "models": [
+    {
+      "model": "Qwen/Qwen4-35B-A3B",
+      "alex_roles": [
+        "alex",
+        "alex-free",
+        "alex-eco",
+        "alex-fast",
+        "alex-swarm",
+        "alex-voice",
+        "alex-vision",
+        "alex-cx",
+        "alex-code"
+      ],
+      "license": "apache-2.0",
+      "pillars_complete": "1/3",
+      "alex_bench_sum_300": null,
+      "alex_bench_mean_100": null,
+      "pillars": {
+        "realism_mark": {
+          "status": "live_verified",
+          "full_5_of_5_stacks_evaluated": 4,
+          "best_opus_rubric_0_100": 30.4,
+          "best_composite_score": 4586.0,
+          "best_recipe_id": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-swarm-6x131k-pipedmtp",
+          "best_rental_opus_rubric_0_100": 27.4,
+          "best_rental_recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/strata-6x131k-fp16kv",
+          "reference_5090_stack": {
+            "recipe_id": "qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k",
+            "engine": "Strata",
+            "weights_quant": "UD-IQ4_XS",
+            "kv_quant": "q4_0",
+            "gpu": "1× NVIDIA GeForce RTX 5090 32GB",
+            "scenes_passed": 4,
+            "scenes_total": 5,
+            "composite_score": 3270.0,
+            "opus_rubric_0_100": 25.7
+          },
+          "stacks": [
+            {
+              "rank": 1,
+              "recipe_id": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-swarm-6x131k-pipedmtp",
+              "engine": "Strata",
+              "weights_quant": "UD-IQ4_XS",
+              "kv_quant": "q4_0",
+              "gpu": "rtx-4060-ti-16gb-x2",
+              "scenes_passed": 5,
+              "scenes_total": 5,
+              "composite_score": 4586.0,
+              "opus_rubric_0_100": 30.4,
+              "peak_decode_tps": 292.9,
+              "wh_per_1m_out": 237.09,
+              "score_per_wh_1m": 19.34
+            },
+            {
+              "rank": 2,
+              "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv",
+              "engine": "SGLang",
+              "weights_quant": "NVFP4 (Marlin W4A16 on SM80)",
+              "kv_quant": "bf16",
+              "gpu": "cmp-170hx-64gb",
+              "scenes_passed": 4,
+              "scenes_total": 5,
+              "composite_score": 3400.0,
+              "opus_rubric_0_100": 24.8,
+              "peak_decode_tps": 2669.1,
+              "wh_per_1m_out": 25.46,
+              "score_per_wh_1m": 133.54
+            },
+            {
+              "rank": 3,
+              "recipe_id": "qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k",
+              "engine": "Strata",
+              "weights_quant": "UD-IQ4_XS",
+              "kv_quant": "q4_0",
+              "gpu": "1× NVIDIA GeForce RTX 5090 32GB",
+              "scenes_passed": 4,
+              "scenes_total": 5,
+              "composite_score": 3270.0,
+              "opus_rubric_0_100": 25.7,
+              "peak_decode_tps": null,
+              "wh_per_1m_out": null,
+              "score_per_wh_1m": null
+            },
+            {
+              "rank": 4,
+              "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/strata-6x131k-fp16kv",
+              "engine": "Strata",
+              "weights_quant": "UD-IQ4_XS",
+              "kv_quant": "fp16",
+              "gpu": "cmp-170hx-64gb",
+              "scenes_passed": 4,
+              "scenes_total": 5,
+              "composite_score": 2920.0,
+              "opus_rubric_0_100": 27.4,
+              "peak_decode_tps": 241.7,
+              "wh_per_1m_out": 209.86,
+              "score_per_wh_1m": 13.91
+            }
+          ]
+        },
+        "unfold_bench": {
+          "status": "pending_alex_submission",
+          "score_0_100": null,
+          "upstream_repo": "https://github.com/weunfold/unfold-bench",
+          "target_runners": [
+            "runners/memory_decide.py",
+            "runners/voice_expression_run.py"
+          ]
+        },
+        "artificial_analysis": {
+          "status": "pending_verified_snapshot",
+          "intelligence_index_0_100": null,
+          "source_url": "https://artificialanalysis.ai/",
+          "snapshot_date": null
+        }
+      }
+    }
+  ],
+  "in_progress_experiments": [
+    {
+      "recipe_id": "qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv-vision-loop",
+      "engine": "SGLang",
+      "kv_quant": "bf16",
+      "scenes_completed": 2,
+      "scenes_passed": 2,
+      "scenes_total": 5,
+      "opus_rubric_0_100": 28.0
+    }
+  ]
+}

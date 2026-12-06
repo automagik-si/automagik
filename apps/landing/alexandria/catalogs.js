@@ -91,14 +91,21 @@ function decodePoints(points) {
 
 export function isGPUCatalog(feed) {
   if (!record(feed) || feed.schema_version !== '1.1' || !text(feed.model) || !text(feed.updated_at)
-    || !record(feed.defaults) || !Object.keys(DEFAULT_ECONOMICS).every(key => nonnegative(feed.defaults[key]))
+    || !record(feed.defaults)
+    || !Object.entries(DEFAULT_ECONOMICS).every(([key, def]) => typeof def === 'number'
+      ? nonnegative(feed.defaults[key])
+      : (feed.defaults[key] == null || text(feed.defaults[key])))
     || !positive(feed.defaults.horizon_months) || !positive(feed.defaults.power_overhead)
     || !positive(feed.defaults.min_stream_tps) || !fraction(feed.defaults.residual_pct)
     || !fraction(feed.defaults.local_cache_miss_rate)
     || !record(feed.gpus) || !Array.isArray(feed.entries) || !feed.entries.length) return false
 
+  if (feed.defaults.reference_gpu != null && !Object.hasOwn(feed.gpus, feed.defaults.reference_gpu)) return false
+
   return Object.values(feed.gpus).every(gpu => record(gpu) && text(gpu.name) && positive(gpu.vram_gib_total)
     && ['config_price_usd', 'host_rig_price_usd', 'rent_usd_per_hr'].every(key => nonnegative(gpu[key]))
+    && (gpu.rig_class == null || text(gpu.rig_class))
+    && (gpu.is_reference_gpu == null || typeof gpu.is_reference_gpu === 'boolean')
     && (gpu.rent_sku_match == null || text(gpu.rent_sku_match))
     && (gpu.rent_floor_usd_per_hr == null || nonnegative(gpu.rent_floor_usd_per_hr)))
     && feed.entries.every(entry => {
@@ -122,26 +129,44 @@ export function isRecipeCatalog(feed) {
     && unique(feed.recipes.map(recipe => recipe.id))
 }
 
-const REFERENCE_GPU_ID = 'rtx-5090-32gb'
+const REFERENCE_GPU_ID = DEFAULT_ECONOMICS.reference_gpu
 export const STANDARD_GPU_IDS = Object.freeze([REFERENCE_GPU_ID, 'rtx-pro-5000-48gb', 'rtx-pro-6000-maxq-96gb'])
+
+export function standardGPUIds(feed) {
+  const byRigClass = Object.entries(feed.gpus)
+    .filter(([, gpu]) => gpu.rig_class === 'standard_single_gpu')
+    .map(([id]) => id)
+  return byRigClass.length ? byRigClass : STANDARD_GPU_IDS.filter(id => Object.hasOwn(feed.gpus, id))
+}
+
+export function referenceGPUId(feed) {
+  if (text(feed.defaults?.reference_gpu) && Object.hasOwn(feed.gpus, feed.defaults.reference_gpu)) {
+    return feed.defaults.reference_gpu
+  }
+  const flagged = Object.entries(feed.gpus).find(([, gpu]) => gpu.is_reference_gpu === true)?.[0]
+  return flagged ?? REFERENCE_GPU_ID
+}
 
 export function gpuCatalogForComparison(feed, includeNiche = false) {
   if (includeNiche) return feed
+  const ids = standardGPUIds(feed)
+  const allowed = new Set(ids)
   return {
     ...feed,
-    gpus: Object.fromEntries(STANDARD_GPU_IDS.map(id => [id, feed.gpus[id]])),
-    entries: feed.entries.filter(entry => STANDARD_GPU_IDS.includes(entry.gpu)),
+    gpus: Object.fromEntries(ids.map(id => [id, feed.gpus[id]])),
+    entries: feed.entries.filter(entry => allowed.has(entry.gpu)),
   }
 }
 
 export function referenceGPU(feed) {
-  const entries = feed.entries.filter(entry => entry.gpu === REFERENCE_GPU_ID)
+  const id = referenceGPUId(feed)
+  const entries = feed.entries.filter(entry => entry.gpu === id)
   const solo = engine => entries.find(entry => entry.engine === engine)?.measured.decode_tps['1']
-  const gpu = feed.gpus[REFERENCE_GPU_ID]
+  const gpu = feed.gpus[id]
   const strata = solo('Strata')
   const sglang = solo('SGLang')
   if (!gpu || !positive(strata) || !positive(sglang)) throw new Error('Missing reference GPU measurements')
-  return { gpu, strata, sglang }
+  return { id, gpu, strata, sglang }
 }
 
 export const scoreComponents = Object.freeze([
@@ -167,6 +192,60 @@ export function isEngineRanking(feed) {
     && feed.in_progress_partial_runs.every(run => record(run) && run.full_suite === false
       && run.scenes_total === 5 && Number.isInteger(run.scenes_completed)
       && run.scenes_completed >= 0 && run.scenes_completed < run.scenes_total)
+}
+
+export function isAlexBench(feed) {
+  if (!record(feed) || feed.schema_version !== '1.0' || feed.name !== 'Alex-Bench'
+    || !Number.isFinite(Date.parse(feed.updated_at_utc)) || !safeHref(feed.canonical_repo)
+    || !text(feed.reference_gpu_default) || !text(feed.description)) return false
+  const { reference_benchmark_policy: refPolicy, composite_policy: policy, pillars, models, in_progress_experiments: experiments } = feed
+  if (!record(refPolicy) || !text(refPolicy.reference_gpu) || !text(refPolicy.reference_gpu_name)
+    || !text(refPolicy.rationale) || typeof refPolicy.heterogeneous_production_fleet !== 'boolean') return false
+  if (!record(policy) || policy.total_pillars !== 3 || !Array.isArray(policy.pillar_ids)
+    || policy.pillar_ids.length !== 3 || !text(policy.formula) || !text(policy.strict_completeness_rule)) return false
+  if (!record(pillars) || !Array.isArray(models) || !models.length || !Array.isArray(experiments)) return false
+
+  const { realism_mark: realism, unfold_bench: unfold, artificial_analysis: aa } = pillars
+  if (![realism, unfold, aa].every(pillar => record(pillar) && text(pillar.id) && text(pillar.title)
+    && text(pillar.status) && safeHref(pillar.url) && text(pillar.what_it_measures))) return false
+  if (!safeHref(realism.repo) || !Number.isInteger(realism.full_5_of_5_runs) || realism.full_5_of_5_runs < 0
+    || !Number.isInteger(realism.in_progress_arms) || realism.in_progress_arms < 0) return false
+  if (!safeHref(unfold.repo) || !text(unfold.license) || !record(unfold.upstream_summary)) return false
+
+  const summary = unfold.upstream_summary
+  if (!text(summary.status) || !text(summary.bench_version)
+    || !nonnegative(summary.progress_index_pct) || !nonnegative(summary.held_out_pct)
+    || !Number.isInteger(summary.skills_total) || summary.skills_total <= 0
+    || !Number.isInteger(summary.memory_decide_runs_total) || summary.memory_decide_runs_total < 0
+    || !Array.isArray(summary.memory_decide_passing_local)
+    || !summary.memory_decide_passing_local.every(item => record(item) && text(item.model) && text(item.quant)
+      && text(item.license) && Number.isInteger(item.decisions_ok) && Number.isInteger(item.of)
+      && item.decisions_ok >= 0 && item.of > 0 && item.decisions_ok <= item.of && positive(item.p95_ms))
+    || !Number.isInteger(summary.voice_expression_cases) || summary.voice_expression_cases < 0
+    || !record(summary.voice_expression_top_local) || !text(summary.voice_expression_top_local.model)
+    || !nonnegative(summary.voice_expression_top_local.expression_score)
+    || !record(summary.voice_expression_top_cloud) || !text(summary.voice_expression_top_cloud.model)
+    || !nonnegative(summary.voice_expression_top_cloud.expression_score)
+    || !Array.isArray(summary.alex_submissions)) return false
+
+  if (!text(aa.note)) return false
+
+  return models.every(entry => {
+    if (!record(entry) || !text(entry.model) || !Array.isArray(entry.alex_roles) || !entry.alex_roles.length
+      || !licenseLabels.has(entry.license) || !text(entry.pillars_complete) || !record(entry.pillars)) return false
+    const complete = entry.pillars_complete === '3/3'
+    if (!complete && (entry.alex_bench_sum_300 !== null || entry.alex_bench_mean_100 !== null)) return false
+    if (complete && (!nonnegative(entry.alex_bench_sum_300) || !nonnegative(entry.alex_bench_mean_100))) return false
+    return ['realism_mark', 'unfold_bench', 'artificial_analysis'].every(key => record(entry.pillars[key]) && text(entry.pillars[key].status))
+      && (entry.pillars.realism_mark.reference_5090_stack == null || (
+        record(entry.pillars.realism_mark.reference_5090_stack)
+        && ['recipe_id', 'engine', 'weights_quant', 'kv_quant', 'gpu'].every(key => text(entry.pillars.realism_mark.reference_5090_stack[key]))
+        && Number.isInteger(entry.pillars.realism_mark.reference_5090_stack.scenes_passed)
+        && Number.isInteger(entry.pillars.realism_mark.reference_5090_stack.scenes_total)
+        && nonnegative(entry.pillars.realism_mark.reference_5090_stack.composite_score)
+        && nonnegative(entry.pillars.realism_mark.reference_5090_stack.opus_rubric_0_100)
+      ))
+  })
 }
 
 function isOpenBooks(feed) {
@@ -202,6 +281,8 @@ export const loadModelCatalog = (fresh = false) => loadJSON('./data/model-cards.
   fresh ? 'web/model-cards/model-cards.json' : null)
 export const loadEngineRanking = (fresh = false) => loadJSON('./data/engine-quality-ranking.json', isEngineRanking,
   fresh ? 'intelligence-score/engine-quality-ranking.json' : null)
+export const loadAlexBench = (fresh = false) => loadJSON('./data/alex-bench.json', isAlexBench,
+  fresh ? 'intelligence-score/alex-bench.json' : null)
 export const loadOpenBooks = () => loadJSON('./open.json', isOpenBooks)
 export const loadGPUEconomics = () => loadJSON('./data/gpu-economics.json', isGPUCatalog)
 

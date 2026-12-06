@@ -1,29 +1,38 @@
 import {
-  accessBreakdown, isLiveVerified, loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks, referenceGPU,
+  accessBreakdown, isLiveVerified, loadAlexBench, loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks,
+  referenceGPU,
 } from './catalogs.js'
 import { badge, byId, definition, link, node, number, usd } from './dom.js'
+import { renderKnowledgeAreas } from './knowledge-areas.js'
 
 const percent = value => `${number(value * 100, 2)}%`
 
 export async function mountHome() {
-  const [models, economics, ranking, open] = await Promise.all([
-    loadModelCatalog(), loadGPUEconomics(), loadEngineRanking(), loadOpenBooks(),
+  renderKnowledgeAreas(byId('knowledge-areas-home'), { interactive: false })
+  const [models, economics, ranking, open, alexBench] = await Promise.all([
+    loadModelCatalog(), loadGPUEconomics(), loadEngineRanking(), loadOpenBooks(), loadAlexBench(),
   ])
   const live = models.cards.filter(isLiveVerified)
   const { gpu, strata } = referenceGPU(economics)
   const { fair_margin_rate: margin, fair_margin_split: split } = open.fair_economics
   const gpuDetails = `${number(strata)} tok/s solo · ${usd(gpu.config_price_usd, 0)} · ${usd(gpu.rent_usd_per_hr, 3)}/hr`
   const crypto = open.sustainability_ledger.zero_crypto_tokens ? ' · 0 crypto tokens' : ''
+  const unfold = alexBench.pillars.unfold_bench.upstream_summary
+  const leadModel = alexBench.models[0]
+
   byId('highlights').replaceChildren(
     definition('Catalog roles', accessBreakdown(models), `${live.length} live verified`),
     definition('Reference GPU', gpu.name, gpuDetails),
-    definition('Alex-Bench', '3 independent benchmarks', 'Unfold Bench, Realism Mark, Artificial Analysis'),
+    definition('Alex-Bench', `${alexBench.composite_policy.total_pillars} Alex-Bench pillars`,
+      `Unfold Bench, Realism Mark, Artificial Analysis · ${leadModel.pillars_complete} verified`),
     definition('Open Books', `${percent(margin)} fair margin`,
       `${percent(split.infrastructure_reserve_rate)} reserve + ${percent(split.commons_training_and_free_energy_rate)} Commons${crypto}`),
   )
   byId('verified-preview').replaceChildren(...live.slice(0, 4).map(card => node('li', '', card.model_id)))
-  byId('benchmark-preview').replaceChildren(node('strong', '', number(ranking.ranked_full_runs[0].score, 1, 1)),
-    ' top live Realism Mark score')
+  byId('benchmark-preview').replaceChildren(
+    node('strong', '', number(ranking.ranked_full_runs[0].score, 1, 1)),
+    ` top live Realism Mark score · Unfold Bench ${unfold.bench_version} (${unfold.skills_total} skills, ${number(unfold.progress_index_pct, 1, 1)}% progress) · composite null until 3/3`,
+  )
   byId('calculator-preview').replaceChildren(gpu.name, ' · ', node('strong', '', gpuDetails))
   byId('home-status').hidden = true
 }

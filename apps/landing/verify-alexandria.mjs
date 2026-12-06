@@ -15,13 +15,40 @@ const text = (page, selector) => page.locator(selector).innerText()
 const localData = async file => JSON.parse(await readFile(new URL(`./alexandria/data/${file}`, import.meta.url), 'utf8'))
 const refreshURL = 'https://raw.githubusercontent.com/automagik-si/alexandria/main/**'
 
-async function verifyHome(page) {
+async function verifyHome(page, desktop) {
   await hasText(page, '4 live verified')
+  const heroImg = await page.locator('.hero-artwork').evaluate(async img => {
+    await img.decode()
+    const bitmap = await createImageBitmap(img)
+    const dims = { bitmapWidth: bitmap.width, bitmapHeight: bitmap.height }
+    bitmap.close()
+    return { complete: img.complete, naturalWidth: img.naturalWidth, src: img.currentSrc, ...dims }
+  })
+  assert.equal(heroImg.complete, true)
+  assert.ok(heroImg.naturalWidth > 0)
+  if (desktop) {
+    assert.ok(heroImg.src.endsWith('/alexandria/assets/alexandria-library-hero.webp'), heroImg.src)
+    assert.equal(heroImg.bitmapWidth, 1376)
+    assert.equal(heroImg.bitmapHeight, 768)
+  } else {
+    assert.ok(heroImg.bitmapWidth === 960 || heroImg.bitmapWidth === 1376, `mobile hero width=${heroImg.bitmapWidth}`)
+  }
+
   const highlights = await text(page, '#highlights')
   assert.match(highlights, /25 \(23 open access, 2 verified accounts\)/)
   assert.match(highlights, /373\.5 tok\/s solo · \$2,200 · \$0\.567\/hr/)
-  assert.match(highlights, /3 independent benchmarks/)
+  assert.match(highlights, /3 Alex-Bench pillars/)
   assert.match(highlights, /15% fair margin[\s\S]*10% reserve \+ 5% Commons · 0 crypto tokens/)
+
+  const kaSection = await text(page, '#knowledge-areas-home')
+  assert.match(kaSection, /Illustrative preview · Mocked evolution targets/)
+  assert.match(kaSection, /remain null until/i)
+  assert.match(kaSection, /96\.7%/)
+  assert.match(kaSection, /\+15\.3 pts/)
+  assert.match(kaSection, /FinOps & OCR/)
+  assert.equal(await page.locator('#knowledge-areas-home .ka-card').count(), 8)
+  assert.equal(await page.locator('#knowledge-areas-home .ka-card.ka-surpasses').count(), 2)
+
   assert.deepEqual((await page.locator('#verified-preview li').allTextContents()).sort(),
     ['alex', 'alex-cx', 'alex-fast', 'alex-free'])
   assert.match(await text(page, '#benchmark-preview'), /^4,586\.0/)
@@ -114,11 +141,39 @@ async function verifyModels(page, context, desktop) {
 
 async function verifyBenchmarks(page, context, desktop) {
   await page.getByText('4 ranked runs completed all 5 scenes.', { exact: false }).waitFor()
+  const policyText = await text(page, '#alex-bench-policy')
+  assert.match(policyText, /Equal-weight sum 0–300 \/ mean 0–100/)
+  assert.match(policyText, /null \(1\/3 pillars verified\)/)
+  assert.match(policyText, /1× NVIDIA GeForce RTX 5090 32GB/)
+
+  const refCalloutText = await text(page, '#reference-5090-callout')
+  assert.match(refCalloutText, /1× NVIDIA GeForce RTX 5090 32GB \(rtx-5090-32gb\)/)
+  assert.match(refCalloutText, /Heterogeneous production fleet/)
+  assert.match(refCalloutText, /Strata · UD-IQ4_XS/)
+  assert.match(refCalloutText, /3,270\.0 \/ 10,000/)
+  assert.match(refCalloutText, /4\/5 scenes passed · 25\.7 Opus rubric/)
+  assert.match(refCalloutText, /qwen4-35b-a3b\/rtx-5090-32gb\/strata-dedicated-6x131k/)
+
   assert.deepEqual(await page.locator('.benchmark-grid h2').allTextContents(),
-    ['Unfold Bench', 'Realism Mark v2.0', 'Artificial Analysis'])
-  await hasText(page, 'Integrating — Alexandria submissions pending')
-  await hasText(page, 'Live Measured Receipts')
-  await hasText(page, 'External Reference (As-Is) — Submissions pending')
+    ['Realism Mark v2.0', 'Unfold Bench', 'Artificial Analysis'])
+  await hasText(page, 'Live verified')
+  await hasText(page, 'Awaiting Alexandria model submission')
+  await hasText(page, 'External Reference (As-Is) — Pending verified snapshot')
+  const unfoldMeta = await text(page, '#unfold-pillar-meta')
+  assert.match(unfoldMeta, /v0\.1\.3 \(MIT\)/)
+  assert.match(unfoldMeta, /19 skills · 23\.7%/)
+  assert.match(unfoldMeta, /77 scored/)
+  assert.match(unfoldMeta, /160 EN\+PT-BR cases/)
+  assert.match(unfoldMeta, /Granite 4\.1 3B.*24\/24/)
+
+  const kaBench = page.locator('#knowledge-areas-bench')
+  assert.equal(await kaBench.locator('.ka-card').count(), 8)
+  assert.match(await kaBench.innerText(), /Illustrative preview · Mocked evolution targets/)
+  await kaBench.getByRole('button', { name: 'Surpasses frontier (2)' }).click()
+  assert.equal(await kaBench.locator('.ka-card').count(), 2)
+  await kaBench.getByRole('button', { name: 'All 8 disciplines' }).click()
+  assert.equal(await kaBench.locator('.ka-card').count(), 8)
+
   await hasText(page, '4,586.0')
   const ranked = page.locator('#ranking-rows tr')
   assert.equal(await ranked.count(), 4)
@@ -147,7 +202,7 @@ async function verifyBenchmarks(page, context, desktop) {
     await page.getByRole('button', { name: 'Refresh from GitHub' }).click()
     await page.getByText('GitHub catalogs', { exact: false }).waitFor()
     await hasText(page, '4,587.0')
-    assert.deepEqual(requested.sort(), ['engine-quality-ranking.json', 'model-cards.json'])
+    assert.deepEqual(requested.sort(), ['alex-bench.json', 'engine-quality-ranking.json', 'model-cards.json'])
     assert.equal(await gate.count(), 6)
   } finally {
     await context.unroute(refreshURL, mockBenchmarks)
@@ -244,7 +299,7 @@ export async function verifyAlexandria(browser, origin, evidence) {
       const nav = page.getByRole('navigation', { name: 'Alexandria' })
       const desktop = width === 1280
       const verify = {
-        home: () => verifyHome(page),
+        home: () => verifyHome(page, desktop),
         models: () => verifyModels(page, context, desktop),
         benchmarks: () => verifyBenchmarks(page, context, desktop),
         calculator: () => verifyCalculator(page, context, desktop),
@@ -269,11 +324,20 @@ export async function verifyAlexandria(browser, origin, evidence) {
         const brand = await page.locator('.oi-tag svg').evaluate(async tag => {
           await document.fonts.ready
           const { width, height } = tag.getBoundingClientRect()
-          return { width, height, font: document.fonts.check('600 18px "IBM Plex Mono"') }
+          return {
+            width,
+            height,
+            font: document.fonts.check('600 18px "IBM Plex Mono"'),
+            cinzel: document.fonts.check('700 32px "Cinzel"'),
+            garamond: document.fonts.check('400 18px "EB Garamond"'),
+          }
         })
-        assert.deepEqual(brand, { width: 170, height: 32, font: true })
+        assert.deepEqual(brand, { width: 170, height: 32, font: true, cinzel: true, garamond: true })
         await page.locator(ready[id]).first().waitFor()
         await page.screenshot({ path: join(evidence, `alexandria-${id}-${width}.png`) })
+        if (id === 'home' || id === 'benchmarks') {
+          await page.screenshot({ path: join(evidence, `alexandria-${id}-${width}-full.png`), fullPage: true })
+        }
         await verify[id]()
         await page.waitForLoadState('networkidle')
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)

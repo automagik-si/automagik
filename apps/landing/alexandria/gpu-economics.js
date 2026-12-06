@@ -1,6 +1,7 @@
 // Alexandria's GPU Rent-vs-Buy & Payback Economics Engine v1.1, ported from
 // web/calculator/lib/gpuEconomics.ts. Both options use the same workload and duty cycle.
 export const DEFAULT_ECONOMICS = {
+  reference_gpu: "rtx-5090-32gb",
   kwh_rate_usd: 0.15,
   power_overhead: 1.1,
   horizon_months: 24,

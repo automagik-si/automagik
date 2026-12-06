@@ -67,14 +67,16 @@ export async function mountCalculator() {
     verdict.replaceChildren(badges, node('h2', '', title), node('p', '', rationale), figures, notes)
   }
 
-  function gpuRow(row, hasOutput) {
+  function gpuRow(row, hasOutput, refId) {
     const { entry, gpu } = row
     const result = node('tr')
     result.dataset.fit = row.fits ? 'yes' : 'no'
     result.dataset.gpu = entry.gpu
+    const isRef = gpu.is_reference_gpu === true || entry.gpu === refId
+    if (isRef) result.dataset.reference = 'true'
     const name = node('th', '', gpu.name)
     name.scope = 'row'
-    name.append(node('small', '', `${number(gpu.vram_gib_total)} GiB VRAM`))
+    name.append(node('small', '', `${number(gpu.vram_gib_total)} GiB VRAM${isRef ? ' · Reference GPU' : ''}`))
 
     const rent = cell(usd(row.monthly_rent_usd), gpu.rent_sku_match === 'approx' ? 'Approximate rental match' : '', true)
     if (gpu.rent_floor_usd_per_hr != null) {
@@ -118,7 +120,7 @@ export async function mountCalculator() {
     renderVerdict(summary)
     const rows = summary.rows.filter(row => showIncompatible.checked || row.fits)
     if (rows.length) {
-      gpuRows.replaceChildren(...rows.map(row => gpuRow(row, summary.monthly_output_tokens > 0)))
+      gpuRows.replaceChildren(...rows.map(row => gpuRow(row, summary.monthly_output_tokens > 0, refGPU.id)))
     } else {
       const message = cell('No configurations fit this workload. Show incompatible GPUs to see why.')
       message.colSpan = 9
@@ -185,7 +187,8 @@ export async function mountCalculator() {
   })
 
   const { economics } = catalogs
-  const { gpu, strata, sglang } = referenceGPU(economics)
+  const refGPU = referenceGPU(economics)
+  const { gpu, strata, sglang } = refGPU
   byId('reference-title').textContent = gpu.name
   byId('reference-metrics').replaceChildren(
     definition('Memory', `${number(gpu.vram_gib_total, 0)} GB VRAM`),

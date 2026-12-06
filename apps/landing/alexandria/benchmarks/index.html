@@ -31,33 +31,69 @@
   </header>
 
   <main id="main" class="wrap" data-alex-page="benchmarks">
-    <header class="hero">
+    <header class="hero hero-monument">
+      <p class="epigraph" lang="el">Β · ΜΟΥΣΕΙΟΝ · Alex-Bench (Unfold · Realism Mark · Artificial Analysis)</p>
       <h1>Alex-Bench</h1>
       <p class="intro">Alexandria uses three independent benchmarks to measure personal-agent skills, agentic output, and performance against industry models.</p>
     </header>
 
+    <section class="policy-band" aria-labelledby="policy-title">
+      <div class="policy-head">
+        <div>
+          <p class="eyebrow">3-Pillar Policy · Fail-Closed Composite</p>
+          <h2 id="policy-title">Alex-Bench Composite Contract</h2>
+        </div>
+        <a href="/alexandria/data/alex-bench.json">Raw Alex-Bench ledger (alex-bench.json)</a>
+      </div>
+      <dl id="alex-bench-policy" class="policy-grid"></dl>
+      <div id="reference-5090-callout" class="reference-callout" aria-label="RTX 5090 reference benchmark policy and stack"></div>
+    </section>
+
     <div class="benchmark-grid">
-      <section class="preview" aria-labelledby="unfold-title">
-        <h2 id="unfold-title">Unfold Bench</h2>
-        <p><span class="badge proposal">Integrating — Alexandria submissions pending</span></p>
-        <p>From the we unfold personal-agent project. Version 0.1.3 covers 19 skills across six domains, with 24 memory-decide dev tasks, 160 English and Brazilian Portuguese voice-expression cases, reflection R1–R7, emoUERJ emotion perception, and IFBench.</p>
-        <p>77 scored reference runs are published in the MIT-licensed repository.</p>
-        <a href="https://github.com/weunfold/unfold-bench">Unfold Bench on GitHub ↗</a>
-      </section>
-      <section class="preview" aria-labelledby="realism-pillar-title">
+      <section class="preview pillar-card" aria-labelledby="realism-pillar-title">
+        <p class="card-index">Pillar I · Agentic Craft</p>
         <h2 id="realism-pillar-title">Realism Mark v2.0</h2>
-        <p><span class="badge live">Live Measured Receipts</span></p>
+        <p><span class="badge live">Live verified</span></p>
         <p>Tests the visual quality, code, craft, and Turing scores of multi-agent output on Alexandria’s open inference stack. It also measures real-time frame rates.</p>
-        <a href="#realism">View Alexandria’s measured runs ↓</a>
-        <a href="https://realism.automagik.si">Realism Mark ↗</a>
+        <div id="realism-pillar-meta" class="pillar-meta"></div>
+        <div class="card-links">
+          <a href="#realism">View Alexandria’s measured runs ↓</a>
+          <a href="https://realism.automagik.si">Realism Mark ↗</a>
+        </div>
       </section>
-      <section class="preview" aria-labelledby="aa-title">
+      <section class="preview pillar-card" aria-labelledby="unfold-title">
+        <p class="card-index">Pillar II · Personal Agency</p>
+        <h2 id="unfold-title">Unfold Bench</h2>
+        <p><span class="badge proposal">Awaiting Alexandria model submission</span></p>
+        <p>From the we unfold personal-agent project. Measures memory decisions, bilingual EN + PT-BR voice expression, reflection routing, and PT-BR emotional speech perception.</p>
+        <div id="unfold-pillar-meta" class="pillar-meta"></div>
+        <div class="card-links">
+          <a href="https://github.com/weunfold/unfold-bench">Unfold Bench on GitHub ↗</a>
+          <a href="https://weunfold.github.io/">Upstream leaderboard ↗</a>
+        </div>
+      </section>
+      <section class="preview pillar-card" aria-labelledby="aa-title">
+        <p class="card-index">Pillar III · General Intelligence</p>
         <h2 id="aa-title">Artificial Analysis</h2>
-        <p><span class="badge proposal">External Reference (As-Is) — Submissions pending</span></p>
+        <p><span class="badge proposal">External Reference (As-Is) — Pending verified snapshot</span></p>
         <p>Independent industry benchmarks for intelligence, coding, reasoning, and speed. Alexandria uses them as published to compare with proprietary APIs.</p>
-        <a href="https://artificialanalysis.ai">Artificial Analysis ↗</a>
+        <div id="aa-pillar-meta" class="pillar-meta"></div>
+        <div class="card-links">
+          <a href="https://artificialanalysis.ai/">Artificial Analysis ↗</a>
+        </div>
       </section>
     </div>
+
+    <section id="knowledge-areas" class="section knowledge-section" aria-labelledby="bench-knowledge-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow" lang="el">ΕΠΙΣΤΗΜΗ · Interactive Discipline Ledger</p>
+          <h2 id="bench-knowledge-title">Knowledge Areas We Evolved — Alexandria vs. Frontier</h2>
+          <p>Compare base open-weight starting points, Alexandria’s specialized evolution targets, and closed frontier baselines across eight core disciplines.</p>
+        </div>
+      </div>
+      <div id="knowledge-areas-bench"></div>
+    </section>
 
     <section id="realism" class="section" aria-labelledby="realism-title">
       <div class="section-heading">
@@ -79,7 +115,7 @@
           <tbody id="ranking-rows"></tbody>
         </table>
       </div>
-      <p class="table-links"><a href="/alexandria/data/engine-quality-ranking.json">Raw Realism Mark receipts</a></p>
+      <p class="table-links"><a href="/alexandria/data/engine-quality-ranking.json">Raw Realism Mark receipts</a> · <a href="/alexandria/data/alex-bench.json">Raw Alex-Bench JSON</a></p>
     </section>
 
     <section class="section" aria-labelledby="speed-title">
