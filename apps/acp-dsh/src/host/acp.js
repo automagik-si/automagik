@@ -338,7 +338,7 @@ export class AgentRun {
     for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe.unref?.()
     child.stderr.setEncoding('utf8')
     child.stderr.on('data', (chunk) => {
-      if (this.child !== child) return
+      if (this.child !== child || this.spec.privateStderr === true) return
       this.stderr = (this.stderr + chunk).slice(-STDERR_KEEP)
       // A sign-in run reads what the agent prints there (a sign-in link, index.js signInNative).
       try { this.spec.onStderr?.(chunk) } catch {}

@@ -202,6 +202,7 @@ export function apply(ctx, config = {}, {
   cliHome: override, consentFile: accountFile,
   logoutRun = execFile, profileCheck = canRunProfile, gateProbeRun, agySkillsVersions,
   platform = process.platform,
+  grokUsageRule,
   nativeSignInMs = 600_000, nativeLogoutMs = 30_000, nativeSignInLinkMs = 15_000,
   nativeSignInWindowMs = 240_000, nativeSignInCheckMs = 60_000,
 } = {}) {
@@ -308,6 +309,7 @@ export function apply(ctx, config = {}, {
     ctx.effect?.(() => () => { for (const stop of stopWatchingSignals) stop() })
   }
   const adapter = new AcpAdapter(ctx, agents, {
+    grokUsageRule,
     ownMode: () => (ownContested ? undefined : ownAnswerer?.answer),
     holds: () => [...turnGates].map(entry => entry.gate),
     images: () => imageKeeper,
@@ -573,6 +575,7 @@ export function apply(ctx, config = {}, {
       name: spec.name,
       defaultName: spec.defaultName,
       fallback: spec.fallback,
+      ...(spec.includedModels ? { includedModels: spec.includedModels } : {}),
       announceIdentity: true,
       onChange: catalog => {
         if (!disposed && agents.get(id)?.catalog === catalog) publish()
@@ -580,7 +583,7 @@ export function apply(ctx, config = {}, {
       home: homed(spec) ? join(cliHome, 'catalog') : catalogHome,
       log,
       ...(spec.modelsArgs === undefined ? {} : { modelsArgs: spec.modelsArgs }),
-      key: () => launch(spec, cli, id).key,
+      key: () => spec.key === 'grok' && !homes ? undefined : launch(spec, cli, id).key,
       spawn: () => {
         const { command, args, env, driver } = launch(spec, cli, id)
         if (spec.key === 'grok') return grokLaunch(command, env, { nativeOff: true })

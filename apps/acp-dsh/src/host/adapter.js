@@ -23,6 +23,8 @@ import { bindingDigest, elicitationAnswer, elicitationQuestions, planNoticeOf, t
 import { HOME_ENV, VERSION_ENV } from './cli-homes.js'
 import { GENERATION_ENV } from './cli-generations.js'
 import { AGY_NOT_LOADED_TEXT, AGY_TOOLS_OFF_TEXT } from './agy-off.js'
+import { GROK_INCLUDED_MODELS } from './agents.js'
+import { GROK_USAGE_TEXT, grokUsageCheck, hasGrokAuthFile } from './grok-account.js'
 import { ACP_USAGE_LIMIT_CODES } from './usage-limit.js'
 import { advertise, bridgeCallId, bridgeRefusalText, contentOf, offeredTools, openStepOf, recordDrift, refusedText, routeOf } from './backchannel.js'
 import { DEFAULT_MODEL } from './catalog.js'
@@ -68,6 +70,11 @@ export const HOLD_WAIT_MS = 10_000
 /** What a held Session's step answers when no gate gave a sentence of its own (it threw, never answered, or answered nothing readable). */
 export const HELD_TEXT = 'This conversation is on hold while its permission level is checked, so the agent is not running here. Send the message again in a moment.'
 const NATIVE_TOOLS_CHANGED_TEXT = 'The tools setting changed; send again.'
+const GROK_UNPROVEN = 'acp/grok-unproven'
+const GROK_MODEL_UNCONFIRMED = 'Grok Build could not confirm which model it would use, so the message was not sent. Send it again.'
+const grokModelOffered = (run, model) => GROK_INCLUDED_MODELS.includes(model)
+  && valuesOf(run.option('model')).some(choice => choice.value === model)
+const grokModelRefused = model => `Grok Build offers only the models your Grok plan includes, and ${model} is not one of them. Choose another model for this Bot in Details.`
 // Codex with its own tools off (codex-native.js). Off is not Read only: DSH's tools keep the
 // Session's level.
 // The Details switch applies in every Session of a Bot it is not blocked for (#1564): there these
@@ -719,7 +726,7 @@ export function aside(providers, ctx, sideModel = () => SIDE_MODEL, redact = tex
  * @param {(id: string) => string | undefined} [ownEffort]
  * @param {{ signal?: AbortSignal, standIns?: string[], pin?: string, wire?: string, bindModel?: boolean }} [options]
  */
-export async function choose(run, model, effort, ownEffort, { signal, standIns = [], pin, wire, bindModel = false, speed } = {}) {
+export async function choose(run, model, effort, ownEffort, { signal, standIns = [], pin, wire, bindModel = false, speed, requireReported = false } = {}) {
   const option = run.option('model')
   const offered = valuesOf(option).map(choice => choice.value)
   const ownModel = offered.includes(DEFAULT_MODEL) ? DEFAULT_MODEL : run.startModel
@@ -730,7 +737,7 @@ export async function choose(run, model, effort, ownEffort, { signal, standIns =
   if (option === undefined) {
     if (!substituted && model !== DEFAULT_MODEL) throw new Error(`it offers no choice of model, so not ${model}`)
   } else if (target !== undefined) {
-    await run.setOption('model', target, { signal, ...(pin ? { requireReported: true } : {}) })
+    await run.setOption('model', target, { signal, ...(pin || requireReported ? { requireReported: true } : {}) })
   }
   if (bindModel && !substituted && model !== DEFAULT_MODEL) run.bindModel(model, target, pin)
   if (!substituted && effort !== undefined) {
@@ -836,12 +843,13 @@ export class AcpAdapter extends LlmAdapter {
     botIdentity = () => undefined, solverIdentity = () => undefined, teamManaged = () => false, policyState, questionGuard,
     access, currentAccess, holds, ownMode = () => undefined, hostStopping = () => false,
     ownModeWaitMs = OWN_MODE_WAIT_MS, holdWaitMs = HOLD_WAIT_MS, cancelWaitMs = CANCEL_WAIT_MS,
-    fileDrainMs = 6000, timers = globalThis, accountBinding = () => undefined,
+    fileDrainMs = 6000, timers = globalThis, accountBinding = () => undefined, grokUsageRule,
   } = {}) {
     super()
     // What names the signed-in account of a route, for a native session's binding
     // (continuity.js): a digest, never the account itself. Undefined when not known.
     this.accountBinding = accountBinding
+    this.grokUsageRule = grokUsageRule
     this.cancelWaitMs = cancelWaitMs
     this.timers = timers
     // Whether the host itself is stopping (index.js watches its SIGTERM/SIGINT): a prompt the
@@ -2244,6 +2252,7 @@ export class AcpAdapter extends LlmAdapter {
   }
 
   async *step(options, entry) {
+    const grok = options.provider === 'acp-grok'
     let agent = this.agents.get(options.provider)
     if (agent === undefined) {
       return yield entry.archived ? finish('stop') : finish('error', `No ACP agent is set up as ${options.provider}`, 'NO_ADAPTER')
@@ -3245,12 +3254,15 @@ export class AcpAdapter extends LlmAdapter {
       const wire = pin && pinWire(valuesOf(live.run.option('model')), pin)
       live.run.modelProof = undefined
       const standIns = (agent.catalog?.spec?.fallback ?? []).map(entry => entry.id).filter(id => id !== DEFAULT_MODEL)
+      if (grok && !grokModelOffered(live.run, options.model)) {
+        return yield finish('error', grokModelRefused(options.model), GROK_UNPROVEN)
+      }
       try {
         if (pin && !wire) throw new Error(`the pinned ${pin.family} model is not offered`)
         substitution = await choose(
           live.run, options.model, options.reasoningEffort,
           id => agent.catalog?.ownEffort(id),
-          { signal: options.signal, standIns, bindModel: true, pin: pin?.id, wire,
+          { signal: options.signal, standIns, bindModel: true, pin: pin?.id, wire, requireReported: grok,
             speed: takesIdentity ? speedFor(botIdentity, options.provider, options.model) : undefined },
         )
       } catch (error) {
@@ -3261,6 +3273,9 @@ export class AcpAdapter extends LlmAdapter {
         if (refused !== undefined) return yield refused
         const left = this.abandoned(sessionId, live, agent, error, `taking ${options.model}`)
         if (left !== undefined) return yield left
+        if (grok && live.run.acknowledgedModel() !== options.model) {
+          return yield finish('error', GROK_MODEL_UNCONFIRMED, GROK_UNPROVEN)
+        }
         // The agent's quota ran out as it switched (claude-agent-acp's `setModel` rethrows Claude
         // Code's refusal): the same code and words as a limit met during a prompt.
         const limit = error?.usageLimit === true && Object.hasOwn(ACP_USAGE_LIMIT_CODES, options.provider)
@@ -3745,6 +3760,14 @@ export class AcpAdapter extends LlmAdapter {
           return yield finish('error', error.message, 'acp_upload_content')
         }
       }
+      if (grok) {
+        const problem = await this.grokPromptProblem(live.run, options.model, options.signal)
+        if (archived()) return yield finish('stop')
+        if (startChanged() || live.held !== undefined || this.live.get(sessionId) !== live
+          || options.signal?.aborted || !uploadValid()) return yield* stopChanged()
+        if (problem !== undefined) return yield problem
+        if (readPolicy().ok !== true) return yield stopPolicy()
+      }
       // Written, and on disk, before the prompt is: from here a restart cannot tell whether the
       // agent acted. Only a route that can take its session back keeps a binding in the chat. A
       // record that will not save sends nothing; one saved for a prompt that then does not go is
@@ -4093,6 +4116,13 @@ export class AcpAdapter extends LlmAdapter {
         const silentAfterRefusal = refused.length > 0 && !live.textAfterAutoRefusal
         if (event.stopReason === 'end_turn' && silentAfterRefusal && !live.readOnlyContinued && live.run.alive
             && !options.signal?.aborted && !this.hostStopping() && !archived() && live.held === undefined) {
+          if (grok) {
+            const problem = await this.grokPromptProblem(live.run, live.promptModel, options.signal)
+            if (archived()) return yield finish('stop')
+            if (live.held !== undefined) return yield* stopped(live.held)
+            if (options.signal?.aborted || this.live.get(sessionId) !== live) return yield STOPPED()
+            if (problem !== undefined) return yield problem
+          }
           const actions = refused.slice(0, 3).join('; ')
           const more = refused.length > 3 ? ` (+${refused.length - 3} more)` : ''
           const continuation = `Read-only mode blocked these actions: ${actions}${more}. Do not run commands or modify files. Continue the user's request using information already read or read-only tools within the working directory, and give a direct answer explaining any limitations.`
@@ -4149,6 +4179,20 @@ export class AcpAdapter extends LlmAdapter {
         return yield finish('aborted', 'Stopped', 'ABORTED')
       }
     }
+  }
+
+  async grokPromptProblem(run, model, signal) {
+    if (!grokModelOffered(run, model)) return finish('error', grokModelRefused(model), GROK_UNPROVEN)
+    if (run.acknowledgedModel() !== model) return finish('error', GROK_MODEL_UNCONFIRMED, GROK_UNPROVEN)
+    const { command, env } = run.spec
+    const usage = await grokUsageCheck(command, env, { signal, rule: this.grokUsageRule })
+    if (!usage.ok) {
+      this.warn(`Grok Build usage check: ${usage.why}`)
+      return finish('error', GROK_USAGE_TEXT, GROK_UNPROVEN)
+    }
+    if (!grokModelOffered(run, model)) return finish('error', grokModelRefused(model), GROK_UNPROVEN)
+    if (run.acknowledgedModel() !== model) return finish('error', GROK_MODEL_UNCONFIRMED, GROK_UNPROVEN)
+    if (!run.alive || !hasGrokAuthFile(env)) return finish('error', GROK_USAGE_TEXT, GROK_UNPROVEN)
   }
 
   /**
