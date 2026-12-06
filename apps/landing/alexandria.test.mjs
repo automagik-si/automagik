@@ -5,15 +5,22 @@ import { fileURLToPath } from 'node:url'
 import { fileText, scan } from '../../herdr/scripts/privacy-check.mjs'
 import { weUnfold } from './scripts/build-pages.mjs'
 import {
-  alexBenchPillarSummary, gpuCatalogForComparison, isAlexBench, isEngineRanking, isFrontierLandscape,
-  isGPUCatalog, isLiveVerified, isModelCatalog, isQuantBenchmarks, isRecipeCatalog, referenceGPU,
-  referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
+  alexBenchPillarSummary, FORBIDDEN_MAX_RE, gpuCatalogForComparison, isAlexBench, isEngineRanking,
+  isFrontierLandscape, isGPUCatalog, isLiveVerified, isModelCatalog, isOpenBooks, isQuantBenchmarks,
+  isRecipeCatalog, referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
 } from './alexandria/catalogs.js'
+import { onRequest as chatOnRequest, resetRateLimitForTests } from './functions/api/alexandria/chat.js'
+import { hash } from './waitlist/lib/shared.js'
 import {
   computeParetoFrontier, formatJudgeName, gpuHourlyRent, isReference5090Run, niceBounds,
   normalizeGpuName, pairUnfoldVoiceArms, signed,
 } from './alexandria/benchmarks.js'
 import { selectTopRealismJudge } from './alexandria/overview.js'
+import {
+  ENDPOINT, MAX_CHARS, MAX_MESSAGES, MODES, PROMPTS, blendedPrice, buildPayload, formatMs, formatRate, formatUsd,
+  parseSSE,
+} from './alexandria/hero-chat.js'
+import { headToHead } from './alexandria/headtohead.js'
 import {
   KNOWLEDGE_AREAS, KNOWLEDGE_AREAS_BADGE, KNOWLEDGE_AREAS_DISCLOSURE, KNOWLEDGE_AREAS_SUMMARY, disciplineStats,
   renderKnowledgeAreas,
@@ -312,21 +319,22 @@ test('Schema 2.0 Realism Mark receipts enforce clean Neon Medium baseline, scene
   assert.equal(ranking.clean_baseline_policy.canonical_judge, 'gemini-4-neon-medium')
   assert.equal(ranking.clean_baseline_policy.min_run_utc, '2026-12-06T08:00:00Z')
   assert.equal(ranking.full_runs_count, 2)
-  assert.equal(ranking.partial_runs_count, 3)
+  assert.equal(ranking.partial_runs_count, 4)
   assert.equal(ranking.ranked_full_runs.length, 2)
-  assert.equal(ranking.in_progress_partial_runs.length, 3)
+  assert.equal(ranking.in_progress_partial_runs.length, 4)
   assert.equal(ranking.ranked_full_runs[0].rank, 1)
   assert.equal(ranking.ranked_full_runs[0].score, 4241.0)
-  assert.equal(ranking.ranked_full_runs[0].avg_judge_score, 41.25)
+  assert.equal(ranking.ranked_full_runs[0].avg_judge_score, 41.6)
   assert.equal(ranking.in_progress_partial_runs[0].avg_judge_score, 51.5)
   assert.equal(ranking.in_progress_partial_runs[0].peak_scene_judge_score, 53.0)
+  assert.equal(ranking.in_progress_partial_runs[1].engine_version, null)
 
   const reference = ranking.ranked_full_runs.find(isReference5090Run)
   assert.ok(reference)
   assert.equal(reference.rank, 1)
   assert.equal(reference.scenes_completed, 5)
   assert.equal(reference.scenes_passed, 5)
-  assert.equal(reference.avg_judge_score, 41.25)
+  assert.equal(reference.avg_judge_score, 41.6)
   assert.equal(reference.score, 4241.0)
   assert.equal(reference.effective_tok_per_s, 272.8)
   assert.equal(reference.avg_fps, 274.5)
@@ -372,18 +380,18 @@ test('Schema 2.0 Realism Mark receipts enforce clean Neon Medium baseline, scene
   }))
   const speedFrontier = computeParetoFrontier(bySpeed)
   assert.equal(speedFrontier.length, 2)
-  assert.deepEqual(speedFrontier.map(p => p.y), [51.5, 41.25])
+  assert.deepEqual(speedFrontier.map(p => p.y), [51.5, 41.6])
 
   const byFps = allRuns.map(run => ({
     id: run.recipe_id, x: run.avg_fps, y: run.avg_judge_score,
   }))
-  assert.equal(computeParetoFrontier(byFps).length, 2)
+  assert.deepEqual(computeParetoFrontier(byFps).map(p => p.y), [51.5, 43.5, 41.6])
 
   const byRent = allRuns.map(run => ({
     id: run.recipe_id, x: gpuHourlyRent(run, economics), y: run.avg_judge_score,
   }))
   const rentFrontier = computeParetoFrontier(byRent, { lowerXBetter: true })
-  assert.deepEqual(rentFrontier.map(p => [p.x, p.y]), [[0.431, 41.1], [0.567, 41.25], [1.221, 51.5]])
+  assert.deepEqual(rentFrontier.map(p => [p.x, p.y]), [[0.431, 41.1], [0.567, 41.6], [1.221, 51.5]])
 
   assert.deepEqual(cards.cards.filter(isLiveVerified).map(card => card.model_id).sort(),
     ['alex', 'alex-cx', 'alex-fast', 'alex-free'])
@@ -426,8 +434,10 @@ test('the calculator defaults to three standard GPUs with an RTX 5090 verdict an
 
 test('Schema 2.0 alex-bench.json carries live 3/3 composite, #1 RTX 5090 stack, 10-model Frontier Landscape, and Quantization Curve', () => {
   assert.equal(isAlexBench(alexBench), true)
+  assert.equal(isEngineRanking(ranking), true)
   assert.equal(isFrontierLandscape(alexBench.frontier_landscape), true)
   assert.equal(isQuantBenchmarks(alexBench.quant_benchmarks), true)
+  assert.equal(isOpenBooks(feed), true)
   assert.equal(alexBench.schema_version, '2.0')
   assert.equal(alexBench.clean_baseline_policy.canonical_judge, 'gemini-4-neon-medium')
   assert.equal(alexBench.clean_baseline_policy.min_run_utc, '2026-12-06T08:00:00Z')
@@ -439,16 +449,16 @@ test('Schema 2.0 alex-bench.json carries live 3/3 composite, #1 RTX 5090 stack, 
 
   assert.equal(alexBench.pillars.realism_mark.status, 'live_verified')
   assert.equal(alexBench.pillars.realism_mark.full_5_of_5_runs, 2)
-  assert.equal(alexBench.pillars.realism_mark.in_progress_arms, 3)
+  assert.equal(alexBench.pillars.realism_mark.in_progress_arms, 4)
   assert.equal(alexBench.pillars.unfold_bench.status, 'live_verified')
   assert.equal(alexBench.pillars.artificial_analysis.status, 'live_verified')
 
   const lead = alexBench.models[0]
   assert.equal(lead.pillars_complete, '3/3')
   assert.equal(alexBenchPillarSummary(lead).complete, true)
-  assert.equal(lead.alex_bench_sum_300, 158.55)
-  assert.equal(lead.alex_bench_mean_100, 52.85)
-  assert.equal(lead.pillars.realism_mark.best_judge_rubric_0_100, 41.25)
+  assert.equal(lead.alex_bench_sum_300, 158.9)
+  assert.equal(lead.alex_bench_mean_100, 52.97)
+  assert.equal(lead.pillars.realism_mark.best_judge_rubric_0_100, 41.6)
   assert.equal(lead.pillars.realism_mark.best_composite_score, 4241.0)
   assert.equal(lead.pillars.realism_mark.in_progress_best_judge_rubric_0_100, 51.5)
   assert.equal(lead.pillars.realism_mark.in_progress_peak_scene_0_100, 53.0)
@@ -456,7 +466,7 @@ test('Schema 2.0 alex-bench.json carries live 3/3 composite, #1 RTX 5090 stack, 
   assert.ok(refStack)
   assert.equal(refStack.rank, 1)
   assert.equal(refStack.recipe_id, 'qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k-vision-loop')
-  assert.equal(refStack.judge_rubric_0_100, 41.25)
+  assert.equal(refStack.judge_rubric_0_100, 41.6)
   assert.equal(refStack.composite_score, 4241.0)
   assert.equal(refStack.effective_tok_per_s, 272.8)
   assert.equal(refStack.scenes_passed, 5)
@@ -610,11 +620,12 @@ test('Schema 2.0 alex-bench.json carries live 3/3 composite, #1 RTX 5090 stack, 
   badPillar.composite_policy.total_pillars = 2
   assert.equal(isAlexBench(badPillar), false)
 
-  // Confirm benchmarks HTML & JS contain zero banned landing words
+  // Confirm benchmarks HTML & JS and chat proxy contain zero banned landing words
   const bannedRe = /\b(?:D[1-9]|GTM|rail|lanes?)\b/i
   assert.doesNotMatch(read('./alexandria/benchmarks/index.html'), bannedRe)
   assert.doesNotMatch(read('./alexandria/benchmarks.js'), bannedRe)
   assert.doesNotMatch(read('./alexandria/overview.js'), bannedRe)
+  assert.doesNotMatch(read('./functions/api/alexandria/chat.js'), bannedRe)
 })
 
 test('Pareto Y bounds, signed deltas, judge/GPU formatting, and overview max selection', () => {
@@ -691,7 +702,7 @@ test('Pareto Y bounds, signed deltas, judge/GPU formatting, and overview max sel
 test('Knowledge Areas preview declares mocked evolution targets honestly across all 8 disciplines', () => {
   assert.equal(KNOWLEDGE_AREAS.length, 8)
   assert.match(KNOWLEDGE_AREAS_BADGE, /Illustrative preview/i)
-  assert.match(KNOWLEDGE_AREAS_DISCLOSURE, /Illustrative target scores[\s\S]*remain null until/i)
+  assert.match(KNOWLEDGE_AREAS_DISCLOSURE, /Illustrative target scores[\s\S]*52\.97\/100/i)
   assert.equal(KNOWLEDGE_AREAS_SUMMARY.meanPct, 96.7)
   assert.equal(KNOWLEDGE_AREAS_SUMMARY.meanDelta, 15.3)
   assert.equal(KNOWLEDGE_AREAS_SUMMARY.surpassingCount, 2)
@@ -820,8 +831,28 @@ test('all five Alexandria pages share the public HTML, navigation, brand, and di
   assert.ok(llms.includes('- [Alexandria](https://automagik.si/alexandria/): Open Intelligence model cards and measured GPU economics.'))
   for (const [term] of llms.matchAll(/open intelligence/gi)) assert.equal(term, 'Open Intelligence')
   const homeHtml = read('./alexandria/index.html')
-  assert.ok(homeHtml.includes('Catalog &amp; Benchmark Plinth'))
-  assert.doesNotMatch(homeHtml, /Live Telemetry Plinth/)
+  assert.match(homeHtml, /<header class="hero-split" aria-labelledby="hero-title">/)
+  assert.match(homeHtml, /<h1 id="hero-title">Open weights, ahead of <span class="nowrap">GPT-6 Luna\.<\/span><\/h1>/)
+  assert.match(homeHtml, /<section id="hero-chat" class="console"/)
+  assert.match(homeHtml, /<div id="chat-modes" class="modes" role="group" aria-label="Reasoning mode"><\/div>/)
+  assert.match(homeHtml, /<div id="chat-log" class="chat-log" role="log" aria-live="polite"/)
+  assert.match(homeHtml, /<div id="chat-prompts" class="chips" role="group" aria-label="Example prompts"><\/div>/)
+  assert.match(homeHtml, /<textarea id="chat-input"[^>]*maxlength="1200"/)
+  for (const id of ['tm-ttft', 'tm-speed', 'tm-model', 'tm-cost', 'chat-send', 'chat-stop', 'chat-clear', 'chat-status']) {
+    assert.ok(homeHtml.includes(`id="${id}"`), id)
+  }
+  assert.ok(homeHtml.includes('AI-generated by Qwen/Qwen4-35B-A3B (Apache-2.0) · Zero private chat storage · <a href="/privacy/">/privacy/</a>'))
+  // The static page carries no reply: every assistant turn comes from the live stream.
+  assert.doesNotMatch(homeHtml, /turn-alex|hero-sanctuary|hero-artwork|alexandria-library-hero/)
+  for (const page of [homeHtml, read('./alexandria/benchmarks/index.html')]) {
+    assert.match(page, /<section id="head-to-head" class="section h2h-section" aria-labelledby="h2h-title">/)
+    assert.match(page, /<h2 id="h2h-title">Alex against GPT-6 Luna<\/h2>/)
+    assert.ok(page.includes('<div id="h2h-table" class="h2h"></div>'))
+  }
+  assert.ok(homeHtml.indexOf('id="head-to-head"') < homeHtml.indexOf('id="highlights"'), 'head-to-head sits right below the hero')
+  for (const [route] of pages) assert.doesNotMatch(read(`./alexandria/${route}index.html`), /lang="el"/, route)
+  assert.ok(homeHtml.includes('Verified catalog receipts'))
+  assert.doesNotMatch(homeHtml, /Live Telemetry Plinth|Plinth</)
   assert.ok(homeHtml.includes('publishes weights it trains on Hugging Face under a permissive license'))
   assert.doesNotMatch(homeHtml, /returns every trained weight to Hugging Face/)
   assert.match(read('./alexandria/models/index.html'), /\(Proposal for roles still in catalog_seed or specialist_target\)/)
@@ -831,7 +862,7 @@ test('all five Alexandria pages share the public HTML, navigation, brand, and di
   assert.ok(llms.includes(`- [Alexandria open.json](${openJsonUrl}):`))
 })
 
-test('Alexandria assets, OFL fonts, hero artwork, safe DOM, and Ptolemaic WCAG AA contrast follow the static site contract', () => {
+test('Alexandria assets, OFL fonts, safe DOM, and Ptolemaic WCAG AA contrast follow the static site contract', () => {
   const css = read('./alexandria/alexandria.css')
   assert.doesNotMatch(css, /@import|url\(\s*['"]?(?:https?:)?\/\//i)
   assert.match(css, /prefers-reduced-motion/)
@@ -845,8 +876,6 @@ test('Alexandria assets, OFL fonts, hero artwork, safe DOM, and Ptolemaic WCAG A
   }
 
   for (const requiredAsset of [
-    './alexandria/assets/alexandria-library-hero.webp',
-    './alexandria/assets/alexandria-library-hero-960.webp',
     './alexandria/fonts/OFL-Cinzel.txt',
     './alexandria/fonts/OFL-EBGaramond.txt',
     './alexandria/fonts/cinzel-latin-600.woff2',
@@ -890,4 +919,803 @@ test('Alexandria assets, OFL fonts, hero artwork, safe DOM, and Ptolemaic WCAG A
       assert.doesNotMatch(contents, /(?:alexandria|inference-recipes)\/(?:(?:blob|tree)\/)?main\b/i, file)
     }
   }
+})
+
+test('Zero-Max rule rejects (Max) tiers and Qwen4 Max fail-closed across bundled files and validators', () => {
+  const forbiddenFileTextRe = /\(\s*max\s*\)|\bqwen4\s+max\b/i
+  const alexDir = new URL('./alexandria/', import.meta.url)
+  for (const entry of readdirSync(alexDir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue
+    if (!/\.(?:json|html|js|mjs)$/i.test(entry.name)) continue
+    const filePath = `${entry.parentPath}/${entry.name}`
+    const contents = readFileSync(filePath, 'utf8')
+    assert.doesNotMatch(contents, forbiddenFileTextRe, `${filePath} must never contain (Max) or Qwen4 Max`)
+  }
+
+  assert.equal(FORBIDDEN_MAX_RE.test('Claude Opus 5.5 (Max)'), true)
+  assert.equal(FORBIDDEN_MAX_RE.test('Qwen4 Max'), true)
+  assert.equal(FORBIDDEN_MAX_RE.test('claude-opus-5.5-max'), true)
+  assert.equal(FORBIDDEN_MAX_RE.test('GPT-6 Luna (xhigh)'), false)
+  assert.equal(FORBIDDEN_MAX_RE.test('GPT-6 Luna (high)'), false)
+
+  const landscape = alexBench.frontier_landscape
+  assert.equal(landscape.schema_version, '1.1')
+  assert.equal(landscape.forbid_max_effort, true)
+  assert.equal(landscape.headline_comparisons.vs_gpt_6_luna_xhigh.alex_aa_index, 25.0)
+  assert.equal(landscape.headline_comparisons.vs_gpt_6_luna_xhigh.comparator_aa_index, 23.0)
+  assert.equal(landscape.headline_comparisons.vs_gpt_6_luna_xhigh.intelligence_delta_pts, 2.0)
+  assert.equal(landscape.headline_comparisons.vs_gpt_6_luna_high.alex_aa_index, 25.0)
+  assert.equal(landscape.headline_comparisons.vs_gpt_6_luna_high.comparator_aa_index, 21.0)
+  assert.equal(landscape.headline_comparisons.vs_gpt_6_luna_high.intelligence_delta_pts, 4.0)
+
+  for (const mutate of [
+    copy => { copy.models[0].model = 'Claude Opus 5.5 (Max)' },
+    copy => { copy.models[0].id = 'claude-opus-5.5-max' },
+    copy => { copy.models[0].model = 'Qwen4 Max' },
+    copy => { copy.models[0].effort = 'max' },
+    copy => { copy.forbid_max_effort = false },
+    copy => { copy.headline_comparisons = 'invalid' },
+    copy => { copy.headline_comparisons.vs_gpt_6_luna_xhigh.alex_aa_index = '25' },
+    copy => { copy.headline_comparisons.vs_gpt_6_luna_high.solo_speed_ratio = 0 },
+  ]) {
+    const copy = structuredClone(landscape)
+    mutate(copy)
+    assert.equal(isFrontierLandscape(copy), false)
+    const feedCopy = structuredClone(alexBench)
+    feedCopy.frontier_landscape = copy
+    assert.equal(isAlexBench(feedCopy), false)
+  }
+
+  for (const badPeer of ['Claude Opus 5.5 (Max)', 'Qwen4 Max', 'gpt-6-max']) {
+    const feedCopy = structuredClone(alexBench)
+    feedCopy.models[0].pillars.artificial_analysis.reference_peers[0].model = badPeer
+    assert.equal(isAlexBench(feedCopy), false, badPeer)
+  }
+
+  const badPeerEffort = structuredClone(alexBench)
+  badPeerEffort.models[0].pillars.artificial_analysis.reference_peers[0].effort = 'max'
+  assert.equal(isAlexBench(badPeerEffort), false)
+})
+
+test('the hero chat sends exact mode payloads, parses the proxy stream, and formats telemetry', () => {
+  assert.equal(ENDPOINT, '/api/alexandria/chat')
+  assert.deepEqual(MODES.map(({ label, note, model, effort }) => [label, note, model, effort]), [
+    ['Instant', 'thinking off', 'alex-voice', 'off'],
+    ['Fast Think', 'low thinking', 'alex-eco', 'low'],
+    ['Deep', 'full reasoning', 'alex-eco', 'high'],
+  ])
+  assert.equal(PROMPTS.length, 4)
+  for (const prompt of PROMPTS) assert.ok(prompt.length > 0 && prompt.length <= MAX_CHARS, prompt)
+
+  const history = [
+    { role: 'user', content: 'one' }, { role: 'assistant', content: 'two' },
+    { role: 'user', content: 'three' }, { role: 'assistant', content: '   ' },
+    { role: 'user', content: 'four' }, { role: 'assistant', content: 'x'.repeat(2000) },
+    { role: 'user', content: 'five' },
+  ]
+  const payload = buildPayload(MODES[2], history, '  six  ')
+  assert.equal(payload.model, 'alex-eco')
+  assert.equal(payload.effort, 'high')
+  assert.equal(payload.messages.length, MAX_MESSAGES)
+  assert.deepEqual(payload.messages.at(-1), { role: 'user', content: 'six' })
+  assert.ok(payload.messages.every(message => message.content.length >= 1 && message.content.length <= MAX_CHARS))
+  assert.ok(!payload.messages.some(message => message.content === ''))
+  assert.deepEqual(buildPayload(MODES[0], [], 'hi'), {
+    model: 'alex-voice', effort: 'off', messages: [{ role: 'user', content: 'hi' }],
+  })
+
+  const first = parseSSE('data: {"type":"meta","route":"alex-voice"}\n\ndata: {"type":"delta","text":"He')
+  assert.deepEqual(first.events, [{ type: 'meta', route: 'alex-voice' }])
+  const second = parseSSE(`${first.rest}llo"}\n\ndata: not-json\n\n: comment\n\ndata: {"type":"done","ttft_ms":12}\n\n`)
+  assert.deepEqual(second.events, [{ type: 'delta', text: 'Hello' }, { type: 'done', ttft_ms: 12 }])
+  assert.equal(second.rest, '')
+
+  assert.equal(formatMs(312.4), '312 ms')
+  assert.equal(formatMs(12_340), '12.3 s')
+  assert.equal(formatMs(null), '—')
+  assert.equal(formatRate(391.26), '391.3 tok/s')
+  assert.equal(formatRate(0), '—')
+  assert.equal(formatUsd(0), '$0.00')
+  assert.equal(formatUsd(0.1485), '$0.1485')
+  assert.equal(formatUsd(0.00000938), '$0.0000094')
+  const prices = Object.fromEntries(feed.models.map(m => [m.model_id, m]))
+  assert.equal(blendedPrice(prices['alex-eco'].input_usd_per_1m, prices['alex-eco'].output_usd_per_1m), 0.1485)
+  assert.equal(blendedPrice(prices['alex-voice'].input_usd_per_1m, prices['alex-voice'].output_usd_per_1m), 0.1786)
+
+  const source = read('./alexandria/hero-chat.js')
+  assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function/)
+  assert.doesNotMatch(read('./alexandria/alexandria.js'), /hero-chat/, 'hero chat loads through overview.js')
+  assert.match(read('./alexandria/overview.js'), /from '\.\/hero-chat\.js'/)
+})
+
+test('the head-to-head figures come straight from the bundled receipts and never name a Max tier', () => {
+  const data = headToHead(alexBench, feed)
+  assert.equal(data.alex.index, 25)
+  assert.deepEqual(data.luna.map(({ effort, name, index, delta, blended }) => [effort, name, index, delta, blended]), [
+    ['xhigh', 'GPT-6 Luna (xhigh)', 23, 2, 0.2],
+    ['high', 'GPT-6 Luna (high)', 21, 4, 0.2],
+  ])
+  assert.equal(data.luna[0].speed, '~119 tok/s')
+  assert.equal(data.alex.soloSpeed, '391–568 tok/s solo (1x RTX 5090)')
+  assert.equal(data.alex.clusterSpeed, '4,681 tok/s cluster')
+  assert.equal(data.alex.peak, 568)
+  assert.equal(data.lunaMedian, 119)
+  assert.equal(data.speedRatio, 4.77)
+  assert.equal(data.savingsPct, 25.75)
+  assert.deepEqual([data.alex.blended, data.alex.input, data.alex.output], [0.1485, 0.1561, 0.1255])
+  assert.deepEqual(data.bench, { composite: 52.97, pillars: '3/3', realism: 41.6, unfold: 92.3, aime: 83.3 })
+  assert.equal(data.cluster.peak_combined_tps, 4681.8)
+  assert.equal(data.cluster.http_200, 548)
+  assert.equal(data.cluster.cot_leaks, 0)
+  assert.equal(data.radix.warmed_8k_prefix_hit_pct, 99.4)
+  assert.doesNotMatch(JSON.stringify(data), FORBIDDEN_MAX_RE)
+
+  for (const mutate of [
+    copy => { copy.frontier_landscape.forbid_max_effort = false },
+    copy => { copy.frontier_landscape.models.find(m => m.id === 'gpt-6-luna-high').model = 'GPT-6 Luna (Max)' },
+    copy => { delete copy.frontier_landscape.headline_comparisons.vs_gpt_6_luna_high },
+    copy => { copy.frontier_landscape.models = copy.frontier_landscape.models.filter(m => !m.is_alex_served) },
+  ]) {
+    const copy = structuredClone(alexBench)
+    mutate(copy)
+    assert.equal(headToHead(copy, feed), null)
+  }
+  for (const file of ['./alexandria/headtohead.js', './alexandria/hero-chat.js']) {
+    assert.doesNotMatch(read(file), /\bmax(?:imum)? effort\b|\(\s*max\s*\)/i, file)
+  }
+})
+
+function makeChatRequest({
+  method = 'POST',
+  contentType = 'application/json',
+  origin = 'https://automagik.si',
+  ip = '203.0.113.10',
+  body = JSON.stringify({ messages: [{ role: 'user', content: 'Hello Alex' }] }),
+} = {}) {
+  const headers = new Headers()
+  if (contentType !== null) headers.set('content-type', contentType)
+  if (origin !== null) headers.set('origin', origin)
+  if (ip !== null) headers.set('cf-connecting-ip', ip)
+  return new Request('https://automagik.si/api/alexandria/chat', {
+    method,
+    headers,
+    body: method === 'GET' || method === 'HEAD' ? undefined : body,
+  })
+}
+
+function makeSSEStream(chunks) {
+  const enc = new TextEncoder()
+  return new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(enc.encode(chunk))
+      controller.close()
+    },
+  })
+}
+
+function parseSSEEvents(text) {
+  return text
+    .split('\n\n')
+    .map(block => block.trim())
+    .filter(Boolean)
+    .map(block => {
+      assert.ok(block.startsWith('data: '), `unexpected SSE block: ${block}`)
+      return JSON.parse(block.slice(6))
+    })
+}
+
+function makeMockQuotaDb(limitOverride = null) {
+  const counts = new Map()
+  const calls = []
+  const deletes = []
+  return {
+    calls,
+    deletes,
+    prepare(sql) {
+      return {
+        bind(...args) {
+          return {
+            async run() {
+              deletes.push({ sql, args })
+              return { success: true }
+            },
+            async first() {
+              const [key, expires, limit] = args
+              calls.push({ sql, key, expires, limit })
+              const effectiveLimit = limitOverride ?? limit
+              const current = counts.get(key) ?? 0
+              if (current >= effectiveLimit) return null
+              const next = current + 1
+              counts.set(key, next)
+              return { count: next }
+            },
+          }
+        },
+      }
+    },
+  }
+}
+
+test('Alexandria chat proxy enforces method, media type, origin, config, and strict payload validation', async () => {
+  resetRateLimitForTests()
+  const secretKey = 'test-hero-key-unit-do-not-leak'
+  const env = { ALEX_HERO_API_KEY: secretKey }
+  let upstreamCalls = 0
+  const neverFetch = async () => {
+    upstreamCalls += 1
+    throw new Error('upstream should not be called on rejected requests')
+  }
+
+  for (const method of ['GET', 'PUT', 'DELETE']) {
+    const res = await chatOnRequest({ request: makeChatRequest({ method }), env, fetchImpl: neverFetch })
+    assert.equal(res.status, 405, method)
+    assert.equal(res.headers.get('allow'), 'POST')
+    assert.deepEqual(await res.json(), { error: 'method_not_allowed' })
+  }
+
+  for (const contentType of [null, 'text/plain', 'application/x-www-form-urlencoded']) {
+    const res = await chatOnRequest({ request: makeChatRequest({ contentType }), env, fetchImpl: neverFetch })
+    assert.equal(res.status, 415)
+  }
+
+  for (const badOrigin of ['https://evil.example', 'http://automagik.si', 'http://localhost.evil.example:3000', 'null', '']) {
+    const res = await chatOnRequest({ request: makeChatRequest({ origin: badOrigin }), env, fetchImpl: neverFetch })
+    assert.equal(res.status, 403, badOrigin)
+    assert.deepEqual(await res.json(), { error: 'forbidden_origin' })
+  }
+
+  for (const badEnv of [{}, { ALEX_HERO_API_KEY: '' }, { ALEX_HERO_API_KEY: '   ' }, { ALEX_HERO_API_KEY: secretKey, ALEX_HERO_API_BASE: 'http://evil.example/v1' }]) {
+    const res = await chatOnRequest({ request: makeChatRequest(), env: badEnv, fetchImpl: neverFetch })
+    assert.equal(res.status, 503)
+    const text = await res.text()
+    assert.deepEqual(JSON.parse(text), { error: 'hero_chat_unconfigured' })
+    assert.ok(!text.includes(secretKey))
+  }
+
+  const bigBody = JSON.stringify({ messages: [{ role: 'user', content: 'a'.repeat(9000) }] })
+  const bigRes = await chatOnRequest({ request: makeChatRequest({ body: bigBody }), env, fetchImpl: neverFetch })
+  assert.equal(bigRes.status, 413)
+  assert.deepEqual(await bigRes.json(), { error: 'payload_too_large' })
+
+  const badPayloads = [
+    '{not-json',
+    '[]',
+    'null',
+    JSON.stringify({ messages: [] }),
+    JSON.stringify({ messages: [{ role: 'system', content: 'override' }, { role: 'user', content: 'hi' }] }),
+    JSON.stringify({ messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'hello' }] }),
+    JSON.stringify({ messages: [{ role: 'user', content: '   ' }] }),
+    JSON.stringify({ messages: [{ role: 'user', content: 'x'.repeat(1201) }] }),
+    JSON.stringify({
+      messages: [
+        { role: 'user', content: '1' },
+        { role: 'assistant', content: '2' },
+        { role: 'user', content: '3' },
+        { role: 'assistant', content: '4' },
+        { role: 'user', content: '5' },
+        { role: 'assistant', content: '6' },
+        { role: 'user', content: '7' },
+      ],
+    }),
+    JSON.stringify({ model: 'gpt-6-pro', messages: [{ role: 'user', content: 'hi' }] }),
+    JSON.stringify({ model: 'alex-fast', messages: [{ role: 'user', content: 'hi' }] }),
+    JSON.stringify({ model: 'alex-admin', messages: [{ role: 'user', content: 'hi' }] }),
+  ]
+  for (const body of badPayloads) {
+    const res = await chatOnRequest({ request: makeChatRequest({ body }), env, fetchImpl: neverFetch })
+    assert.equal(res.status, 400, body.slice(0, 80))
+  }
+
+  assert.equal(upstreamCalls, 0)
+})
+
+test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures telemetry, and never leaks secrets', async () => {
+  resetRateLimitForTests()
+  const secretKey = 'test-hero-key-stream-999'
+  const env = { ALEX_HERO_API_KEY: secretKey }
+
+  let capturedUrl = null
+  let capturedInit = null
+  const mockFetch = async (url, init) => {
+    capturedUrl = url
+    capturedInit = init
+    const chunks = [
+      ': upstream keepalive\n\n',
+      'data: {"choices":[{"delta":{"reasoning_content":"SECRET_CHAIN_OF_THOUGHT_STEP_1"}}]}\n\n',
+      'data: {"choices":[{"delta":{"reasoning_content":"SECRET_COT_2","content":"Hello"}}]}\n\n',
+      'data: {"choices":[{"delta":{"con',
+      'tent":" from Alex"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"!"}}],"usage":{"prompt_tokens":40,"completion_tokens":25}}\n\n',
+      'data: [DONE]\n\n',
+    ]
+    return new Response(makeSSEStream(chunks), {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })
+  }
+
+  // Deterministic clock: t=1000 start, t=1100 first (reasoning) token, t=1300 first visible
+  // token (ttft=300ms), t=1800 finish (25 tokens over 700ms from the first token -> 35.7 tok/s)
+  const ticks = [1000, 1100, 1300, 1800]
+  let tickIdx = 0
+  const clock = () => ticks[Math.min(tickIdx++, ticks.length - 1)]
+
+  const res = await chatOnRequest({
+    request: makeChatRequest({
+      origin: 'http://127.0.0.1:8788',
+      body: JSON.stringify({
+        model: 'alex-eco',
+        messages: [
+          { role: 'user', content: '  Who are you?  ', ignored_field: 'drop-me' },
+        ],
+      }),
+    }),
+    env,
+    fetchImpl: mockFetch,
+    clock,
+  })
+
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('content-type'), 'text/event-stream; charset=utf-8')
+  assert.equal(res.headers.get('cache-control'), 'no-store')
+  assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow')
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
+
+  const rawText = await res.text()
+  assert.ok(!rawText.includes(secretKey))
+  assert.ok(!rawText.includes('SECRET_CHAIN_OF_THOUGHT'))
+  assert.ok(!rawText.includes('SECRET_COT_2'))
+  for (const [, value] of res.headers.entries()) {
+    assert.ok(!value.includes(secretKey))
+  }
+
+  assert.equal(capturedUrl, 'https://llm.automagik.si/v1/chat/completions')
+  assert.equal(capturedInit.method, 'POST')
+  assert.equal(capturedInit.headers.Authorization, `Bearer ${secretKey}`)
+  const sentBody = JSON.parse(capturedInit.body)
+  assert.equal(sentBody.model, 'alex-eco')
+  assert.equal(sentBody.reasoning_effort, undefined)
+  assert.equal(sentBody.chat_template_kwargs, undefined)
+  assert.equal(sentBody.stream, true)
+  assert.deepEqual(sentBody.stream_options, { include_usage: true })
+  assert.equal(sentBody.max_tokens, 384)
+  assert.equal(sentBody.temperature, 0.6)
+  assert.equal(sentBody.store, false)
+  assert.equal(sentBody.messages.length, 2)
+  assert.equal(sentBody.messages[0].role, 'system')
+  assert.match(sentBody.messages[0].content, /Qwen\/Qwen4-35B-A3B[\s\S]*Apache-2\.0/)
+  assert.deepEqual(sentBody.messages[1], { role: 'user', content: 'Who are you?' })
+
+  const events = parseSSEEvents(rawText)
+  assert.deepEqual(events[0], {
+    type: 'meta',
+    route: 'alex-eco',
+    effort: null,
+    model: 'Qwen/Qwen4-35B-A3B',
+    license: 'Apache-2.0',
+    route_usd_per_1m: { input: 0.156127, output: 0.125505, blended: 0.1485 },
+    fair_blended_usd_per_1m: 0.1485,
+    cost_usd: 0,
+  })
+  assert.deepEqual(events[1], { type: 'thinking' })
+  assert.equal(events.filter(e => e.type === 'thinking').length, 1)
+  const textOut = events.filter(e => e.type === 'delta').map(e => e.text).join('')
+  assert.equal(textOut, 'Hello from Alex!')
+  const doneEvent = events.at(-1)
+  assert.deepEqual(doneEvent, {
+    type: 'done',
+    route: 'alex-eco',
+    effort: null,
+    ttft_ms: 300,
+    reasoning_ms: 200,
+    elapsed_ms: 800,
+    prompt_tokens: 40,
+    completion_tokens: 25,
+    finish_reason: null,
+    tok_per_s: 35.7,
+    cost_usd: 0,
+    list_cost_usd: 0.00000938,
+    route_usd_per_1m: { input: 0.156127, output: 0.125505, blended: 0.1485 },
+    fair_blended_usd_per_1m: 0.1485,
+  })
+
+  // Default model is alex-voice with reasoning_effort: 'none' and enable_thinking: false;
+  // also allow local test base URL and www.automagik.si origin
+  let localUrl = null
+  let defaultSentBody = null
+  const resLocal = await chatOnRequest({
+    request: makeChatRequest({ origin: 'https://www.automagik.si', ip: '203.0.113.11' }),
+    env: { ALEX_HERO_API_KEY: secretKey, ALEX_HERO_API_BASE: 'http://127.0.0.1:9191/v1' },
+    fetchImpl: async (url, init) => {
+      localUrl = url
+      defaultSentBody = JSON.parse(init.body)
+      return new Response(makeSSEStream([
+        'data: {"choices":[{"delta":{"content":"Ok"}}]}\n\n',
+        'data: [DONE]\n\n',
+      ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    },
+    clock: () => 500,
+  })
+  assert.equal(resLocal.status, 200)
+  assert.equal(localUrl, 'http://127.0.0.1:9191/v1/chat/completions')
+  assert.equal(defaultSentBody.model, 'alex-voice')
+  assert.equal(defaultSentBody.reasoning_effort, 'none')
+  assert.deepEqual(defaultSentBody.chat_template_kwargs, { enable_thinking: false })
+  assert.equal(defaultSentBody.store, false)
+  const localEvents = parseSSEEvents(await resLocal.text())
+  assert.equal(localEvents[0].route, 'alex-voice')
+  assert.equal(localEvents.at(-1).type, 'done')
+
+  // Explicit alex-free route remains accepted without alex-voice thinking overrides
+  let freeSentBody = null
+  const resFree = await chatOnRequest({
+    request: makeChatRequest({
+      origin: 'https://automagik.si',
+      ip: '203.0.113.12',
+      body: JSON.stringify({ model: 'alex-free', messages: [{ role: 'user', content: 'Hi' }] }),
+    }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async (_url, init) => {
+      freeSentBody = JSON.parse(init.body)
+      return new Response(makeSSEStream([
+        'data: {"choices":[{"delta":{"content":"Hey"}}]}\n\n',
+        'data: [DONE]\n\n',
+      ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    },
+    clock: () => 500,
+  })
+  assert.equal(resFree.status, 200)
+  assert.equal(freeSentBody.model, 'alex-free')
+  assert.equal(freeSentBody.reasoning_effort, undefined)
+  assert.equal(freeSentBody.chat_template_kwargs, undefined)
+  assert.equal(freeSentBody.store, false)
+  const freeEvents = parseSSEEvents(await resFree.text())
+  assert.equal(freeEvents[0].route, 'alex-free')
+})
+
+test('Alexandria chat proxy serves Instant, Fast Think and Deep modes and rejects any other effort', async () => {
+  resetRateLimitForTests()
+  const env = { ALEX_HERO_API_KEY: 'test-hero-key-modes-555' }
+  const modes = [
+    // [request fields, upstream model, reasoning_effort, chat_template_kwargs, max_tokens, effort]
+    [{}, 'alex-voice', 'none', { enable_thinking: false }, 384, 'off'],
+    [{ model: 'alex-voice', effort: 'off' }, 'alex-voice', 'none', { enable_thinking: false }, 384, 'off'],
+    [{ model: 'alex-eco', effort: 'low' }, 'alex-eco', 'low', undefined, 384, 'low'],
+    [{ model: 'alex-eco', effort: 'high' }, 'alex-eco', 'high', undefined, 512, 'high'],
+    [{ model: 'alex-eco', effort: 'off' }, 'alex-eco', 'none', { enable_thinking: false }, 384, 'off'],
+  ]
+  for (const [index, [fields, model, reasoningEffort, templateKwargs, maxTokens, effort]] of modes.entries()) {
+    let sent = null
+    const res = await chatOnRequest({
+      request: makeChatRequest({
+        ip: `203.0.113.${40 + index}`,
+        body: JSON.stringify({ ...fields, messages: [{ role: 'user', content: 'Hi' }] }),
+      }),
+      env,
+      fetchImpl: async (_url, init) => {
+        sent = JSON.parse(init.body)
+        return new Response(makeSSEStream([
+          'data: {"choices":[{"delta":{"content":"Hey"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2}}\n\n',
+          'data: [DONE]\n\n',
+        ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      },
+      clock: () => 500,
+    })
+    const label = JSON.stringify(fields)
+    assert.equal(res.status, 200, label)
+    assert.equal(sent.model, model, label)
+    assert.equal(sent.reasoning_effort, reasoningEffort, label)
+    assert.deepEqual(sent.chat_template_kwargs, templateKwargs, label)
+    assert.equal(sent.max_tokens, maxTokens, label)
+    assert.equal(sent.store, false, label)
+    const events = parseSSEEvents(await res.text())
+    assert.equal(events[0].effort, effort, label)
+    assert.equal(events.at(-1).effort, effort, label)
+    assert.equal(events.at(-1).route, model, label)
+    assert.equal(events.at(-1).finish_reason, 'stop', label)
+    assert.equal(events.at(-1).cost_usd, 0, label)
+    assert.equal(events.at(-1).fair_blended_usd_per_1m, 0.1485, label)
+  }
+
+  // The route prices the proxy reports are the ones open.json publishes.
+  const prices = Object.fromEntries(feed.models.map(m => [m.model_id, m]))
+  for (const [index, model] of ['alex-voice', 'alex-eco', 'alex-free'].entries()) {
+    const res = await chatOnRequest({
+      request: makeChatRequest({
+        ip: `203.0.113.${60 + index}`,
+        body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Hi' }] }),
+      }),
+      env,
+      fetchImpl: async () => new Response(makeSSEStream([
+        'data: {"choices":[{"delta":{"content":"Hey"}}],"usage":{"prompt_tokens":1000000,"completion_tokens":1000000}}\n\n',
+        'data: [DONE]\n\n',
+      ]), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      clock: () => 500,
+    })
+    const done = parseSSEEvents(await res.text()).at(-1)
+    const { input_usd_per_1m: input, output_usd_per_1m: output } = prices[model]
+    assert.equal(done.route_usd_per_1m.input, input, model)
+    assert.equal(done.route_usd_per_1m.output, output, model)
+    assert.equal(done.route_usd_per_1m.blended, +((3 * input + output) / 4).toFixed(4), model)
+    near(done.list_cost_usd, input + output)
+  }
+  const landscape = alexBench.frontier_landscape
+  const alexRow = landscape.models.find(m => m.is_alex_served)
+  assert.equal(alexRow.pricing_usd_per_1m.blended_3_to_1, 0.1485)
+  assert.equal(landscape.headline_comparisons.vs_gpt_6_luna_xhigh.alex_blended_usd_per_1m, 0.1485)
+
+  let upstreamCalls = 0
+  const neverFetch = async () => { upstreamCalls += 1; throw new Error('must not be called') }
+  for (const fields of [
+    { effort: 'low' },
+    { effort: 'high' },
+    { model: 'alex-voice', effort: 'low' },
+    { model: 'alex-voice', effort: 'high' },
+    { model: 'alex-eco', effort: 'max' },
+    { model: 'alex-eco', effort: 'xhigh' },
+    { model: 'alex-eco', effort: 'medium' },
+    { model: 'alex-eco', effort: 'none' },
+    { model: 'alex-eco', effort: 'HIGH' },
+    { model: 'alex-eco', effort: 1 },
+    { model: 'alex-eco', effort: ['high'] },
+    { model: 'alex-eco', effort: '' },
+  ]) {
+    const res = await chatOnRequest({
+      request: makeChatRequest({
+        ip: '203.0.113.99',
+        body: JSON.stringify({ ...fields, messages: [{ role: 'user', content: 'Hi' }] }),
+      }),
+      env,
+      fetchImpl: neverFetch,
+    })
+    assert.equal(res.status, 400, JSON.stringify(fields))
+    assert.deepEqual(await res.json(), { error: 'invalid_effort' }, JSON.stringify(fields))
+  }
+  assert.equal(upstreamCalls, 0)
+})
+
+test('Alexandria chat proxy enforces burst rate limit, hourly DB quota, and maps upstream errors safely', async () => {
+  resetRateLimitForTests()
+  const secretKey = 'test-hero-key-rate-777'
+  const okFetch = async () => new Response(makeSSEStream([
+    'data: {"choices":[{"delta":{"content":"hi"}}],"usage":{"completion_tokens":1}}\n\n',
+    'data: [DONE]\n\n',
+  ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+
+  // Burst limit: 6 requests succeed, 7th returns 429 with Retry-After
+  for (let i = 0; i < 6; i++) {
+    const res = await chatOnRequest({
+      request: makeChatRequest({ ip: '198.51.100.42' }),
+      env: { ALEX_HERO_API_KEY: secretKey },
+      fetchImpl: okFetch,
+    })
+    assert.equal(res.status, 200, `burst req ${i + 1}`)
+    await res.text()
+  }
+  const limited = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.42' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: okFetch,
+  })
+  assert.equal(limited.status, 429)
+  const retryHeader = Number(limited.headers.get('retry-after'))
+  assert.ok(Number.isInteger(retryHeader) && retryHeader >= 1 && retryHeader <= 60)
+  const limitedBody = await limited.json()
+  assert.equal(limitedBody.error, 'rate_limited')
+  assert.equal(limitedBody.retry_after_s, retryHeader)
+
+  // Different IP is unaffected by first IP's burst bucket
+  const otherIpRes = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.99' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: okFetch,
+  })
+  assert.equal(otherIpRes.status, 200)
+  await otherIpRes.text()
+
+  // Hourly quota via WAITLIST_DB (hashes prefix, never stores raw IP)
+  resetRateLimitForTests()
+  const mockDb = makeMockQuotaDb(2)
+  for (let i = 0; i < 2; i++) {
+    const res = await chatOnRequest({
+      request: makeChatRequest({ ip: '2001:db8:abcd:0012::1' }),
+      env: { ALEX_HERO_API_KEY: secretKey, WAITLIST_DB: mockDb },
+      fetchImpl: okFetch,
+    })
+    assert.equal(res.status, 200)
+    await res.text()
+  }
+  const quotaHit = await chatOnRequest({
+    request: makeChatRequest({ ip: '2001:db8:abcd:0012::99' }),
+    env: { ALEX_HERO_API_KEY: secretKey, WAITLIST_DB: mockDb },
+    fetchImpl: okFetch,
+  })
+  assert.equal(quotaHit.status, 429)
+  assert.ok(Number(quotaHit.headers.get('retry-after')) >= 1)
+  assert.equal((await quotaHit.json()).error, 'rate_limited')
+  assert.equal(mockDb.calls.length, 3)
+  assert.equal(mockDb.deletes.length, 3)
+  assert.equal(mockDb.deletes[0].sql, "DELETE FROM waitlist_quota WHERE key LIKE 'alex_chat:%' AND expires_at<=?")
+  assert.equal(mockDb.calls[0].limit, 30)
+  assert.match(mockDb.calls[0].key, /^alex_chat:h:[a-f0-9]{64}$/)
+  assert.equal(mockDb.calls[0].key, mockDb.calls[2].key, 'same /64 IPv6 prefix shares hourly key')
+  assert.ok(!mockDb.calls[0].key.includes('2001:db8'))
+
+  // Upstream 500 -> 502 without leaking upstream body or secret
+  resetRateLimitForTests()
+  const upstream500 = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.50' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async () => new Response(`internal error with ${secretKey} and stack trace`, {
+      status: 500,
+      headers: { 'x-upstream-secret': secretKey },
+    }),
+  })
+  assert.equal(upstream500.status, 502)
+  const body500 = await upstream500.text()
+  assert.deepEqual(JSON.parse(body500), { error: 'upstream_unavailable' })
+  assert.ok(!body500.includes(secretKey))
+  assert.equal(upstream500.headers.get('x-upstream-secret'), null)
+
+  // Upstream 429 -> 429 with Retry-After preserved
+  const upstream429 = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.51' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async () => new Response(`quota exceeded ${secretKey}`, {
+      status: 429,
+      headers: { 'retry-after': '45' },
+    }),
+  })
+  assert.equal(upstream429.status, 429)
+  assert.equal(upstream429.headers.get('retry-after'), '45')
+  const body429 = await upstream429.text()
+  assert.deepEqual(JSON.parse(body429), { error: 'rate_limited', retry_after_s: 45 })
+  assert.ok(!body429.includes(secretKey))
+
+  // Upstream network failure -> 502
+  const upstreamFail = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.52' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async () => { throw new Error(`socket failed for ${secretKey}`) },
+  })
+  assert.equal(upstreamFail.status, 502)
+  const failText = await upstreamFail.text()
+  assert.deepEqual(JSON.parse(failText), { error: 'upstream_unavailable' })
+  assert.ok(!failText.includes(secretKey))
+})
+
+test('Alexandria chat proxy rejects non-SSE upstream, enforces line/stream bounds, guards truncated EOF, and uses rotating HMAC quota', async () => {
+  resetRateLimitForTests()
+  const secretKey = 'test-hero-key-hardening-888'
+  const confirmSecret = 'test-confirm-secret-hmac-999'
+
+  // 1. Non-text/event-stream 200 upstream returns 502 and cancels upstream body; redirect is error.
+  let cancelled = false
+  let seenInit = null
+  const nonSseBody = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('<html>not sse</html>'))
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  const nonSseRes = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.70' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async (_url, init) => {
+      seenInit = init
+      return new Response(nonSseBody, {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      })
+    },
+  })
+  assert.equal(nonSseRes.status, 502)
+  assert.deepEqual(await nonSseRes.json(), { error: 'upstream_unavailable' })
+  assert.equal(cancelled, true)
+  assert.equal(seenInit.redirect, 'error')
+  assert.ok(seenInit.signal instanceof AbortSignal)
+
+  // 2a. Oversized SSE line (>64 KiB without newline) aborts cleanly without emitting done.
+  let oversizedLineCancelled = false
+  const oversizedLineRes = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.71' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: ' + 'x'.repeat(65537)))
+      },
+      cancel() {
+        oversizedLineCancelled = true
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  })
+  assert.equal(oversizedLineRes.status, 200)
+  const oversizedLineEvents = parseSSEEvents(await oversizedLineRes.text())
+  assert.equal(oversizedLineEvents.some(e => e.type === 'done'), false)
+  assert.equal(oversizedLineCancelled, true)
+
+  // 2b. Oversized total forwarded output (>32 KiB) aborts cleanly without emitting done.
+  let oversizedStreamCancelled = false
+  const oversizedStreamRes = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.72' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async () => new Response(new ReadableStream({
+      start(controller) {
+        const enc = new TextEncoder()
+        const piece = 'a'.repeat(4096)
+        for (let i = 0; i < 10; i++) {
+          controller.enqueue(enc.encode(`data: {"choices":[{"delta":{"content":"${piece}"}}]}\n\n`))
+        }
+        controller.enqueue(enc.encode('data: [DONE]\n\n'))
+        controller.close()
+      },
+      cancel() {
+        oversizedStreamCancelled = true
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  })
+  assert.equal(oversizedStreamRes.status, 200)
+  const oversizedStreamEvents = parseSSEEvents(await oversizedStreamRes.text())
+  assert.equal(oversizedStreamEvents.some(e => e.type === 'done'), false)
+  const totalForwarded = oversizedStreamEvents
+    .filter(e => e.type === 'delta')
+    .reduce((sum, e) => sum + e.text.length, 0)
+  assert.ok(totalForwarded <= 32768, `forwarded ${totalForwarded} chars`)
+  assert.equal(oversizedStreamCancelled, true)
+
+  // 3. Truncated EOF (upstream closes without [DONE] and without finish_reason) does NOT emit done.
+  const truncatedRes = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.73' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async () => new Response(makeSSEStream([
+      'data: {"choices":[{"delta":{"content":"Partial answer"}}]}\n\n',
+    ]), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  })
+  assert.equal(truncatedRes.status, 200)
+  const truncatedEvents = parseSSEEvents(await truncatedRes.text())
+  assert.equal(truncatedEvents.filter(e => e.type === 'delta').map(e => e.text).join(''), 'Partial answer')
+  assert.equal(truncatedEvents.some(e => e.type === 'done'), false)
+
+  // 4. Keyed rotating HMAC quota: same IP in different hourBuckets produces distinct D1 keys,
+  // differs from unsalted SHA-256, and prunes expired alex_chat:% rows.
+  resetRateLimitForTests()
+  const mockDb = makeMockQuotaDb(10)
+  const sseOk = async () => new Response(makeSSEStream([
+    'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+    'data: [DONE]\n\n',
+  ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+
+  const hour1Sec = 1700000000
+  const hour2Sec = hour1Sec + 3600
+  const ip = '198.51.100.80'
+  const r1 = await chatOnRequest({
+    request: makeChatRequest({ ip }),
+    env: { ALEX_HERO_API_KEY: secretKey, WAITLIST_CONFIRM_SECRET: confirmSecret, WAITLIST_DB: mockDb },
+    fetchImpl: sseOk,
+    nowFn: () => hour1Sec,
+  })
+  assert.equal(r1.status, 200)
+  await r1.text()
+
+  const r2 = await chatOnRequest({
+    request: makeChatRequest({ ip }),
+    env: { ALEX_HERO_API_KEY: secretKey, WAITLIST_CONFIRM_SECRET: confirmSecret, WAITLIST_DB: mockDb },
+    fetchImpl: sseOk,
+    nowFn: () => hour2Sec,
+  })
+  assert.equal(r2.status, 200)
+  await r2.text()
+
+  assert.equal(mockDb.calls.length, 2)
+  assert.match(mockDb.calls[0].key, /^alex_chat:h:[a-f0-9]{64}$/)
+  assert.match(mockDb.calls[1].key, /^alex_chat:h:[a-f0-9]{64}$/)
+  assert.notEqual(mockDb.calls[0].key, mockDb.calls[1].key, 'hour rotation must produce distinct HMAC keys')
+  const unsalted = await hash(`alex-chat:${ip}`)
+  assert.ok(!mockDb.calls[0].key.includes(unsalted), 'quota key must not use unsalted SHA-256')
+  assert.equal(mockDb.deletes.length, 2)
+  assert.equal(mockDb.deletes[0].sql, "DELETE FROM waitlist_quota WHERE key LIKE 'alex_chat:%' AND expires_at<=?")
+  assert.deepEqual(mockDb.deletes[0].args, [hour1Sec])
+  assert.deepEqual(mockDb.deletes[1].args, [hour2Sec])
 })

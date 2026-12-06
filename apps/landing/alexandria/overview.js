@@ -3,6 +3,8 @@ import {
   loadModelCatalog, loadOpenBooks, referenceGPU,
 } from './catalogs.js'
 import { badge, byId, definition, link, node, number, usd } from './dom.js'
+import { mountHeadToHead } from './headtohead.js'
+import { mountHeroChat } from './hero-chat.js'
 import { renderKnowledgeAreas } from './knowledge-areas.js'
 
 const percent = value => `${number(value * 100, 2)}%`
@@ -36,10 +38,14 @@ export function selectTopRealismJudge(ranking, leadRealism) {
 }
 
 export async function mountHome() {
+  // The chat needs no bundled data, so it works even when a feed fails to load.
+  const chat = mountHeroChat()
   renderKnowledgeAreas(byId('knowledge-areas-home'), { interactive: false })
   const [models, economics, ranking, open, alexBench] = await Promise.all([
     loadModelCatalog(), loadGPUEconomics(), loadEngineRanking(), loadOpenBooks(), loadAlexBench(),
   ])
+  chat?.setPrices(Object.fromEntries(open.models.map(entry => [entry.model_id, entry])))
+  mountHeadToHead(alexBench, open)
   const live = models.cards.filter(isLiveVerified)
   const { gpu, strata } = referenceGPU(economics)
   const { fair_margin_rate: margin, fair_margin_split: split } = open.fair_economics

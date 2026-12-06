@@ -231,8 +231,9 @@ function isRankingScene(scene, excluded) {
 function isRankingRun(run, { full, index, runs, excluded }) {
   if (!record(run)) return false
   if (full && (run.rank !== index + 1 || (index > 0 && run.score > runs[index - 1].score))) return false
-  if (!['model', 'recipe_id', 'engine', 'engine_version', 'gpu', 'weights_quant', 'kv_quant', 'judge_model']
+  if (!['model', 'recipe_id', 'engine', 'gpu', 'weights_quant', 'kv_quant', 'judge_model']
     .every(key => text(run[key]))) return false
+  if (run.engine_version !== null && !text(run.engine_version)) return false
   if (hasExcludedJudge(run.judge_model, excluded) || run.opus_rubric_0_100 !== undefined) return false
   if (run.full_suite !== full || run.scenes_total !== 5 || !Number.isInteger(run.scenes_completed)) return false
   if (full ? run.scenes_completed !== run.scenes_total
@@ -307,18 +308,53 @@ function isAlexBenchStack(stack, full, excluded) {
 }
 
 const SHA256_RE = /^[a-f0-9]{64}$/
+export const FORBIDDEN_MAX_RE = /\(\s*max\s*\)|\bqwen4\s+max\b|-max\b/i
+const FORBIDDEN_EFFORT_RE = /^\s*max\s*$/i
 const FRONTIER_VERIFICATION_STATUSES = Object.freeze([
   'alexandria_verified',
   'external_aa_unverified_by_alexandria',
 ])
+const HEADLINE_COMPARISON_NUMERIC_KEYS = Object.freeze([
+  'alex_aa_index',
+  'comparator_aa_index',
+  'intelligence_delta_pts',
+  'alex_solo_peak_tok_s',
+  'comparator_median_tok_s',
+  'solo_speed_ratio',
+  'alex_blended_usd_per_1m',
+  'comparator_blended_usd_per_1m',
+  'cost_savings_pct',
+])
+
+function isHeadlineComparison(entry) {
+  return record(entry)
+    && HEADLINE_COMPARISON_NUMERIC_KEYS.every(key => Number.isFinite(entry[key]))
+    && nonnegative(entry.alex_aa_index) && entry.alex_aa_index <= 100
+    && nonnegative(entry.comparator_aa_index) && entry.comparator_aa_index <= 100
+    && positive(entry.alex_solo_peak_tok_s)
+    && positive(entry.comparator_median_tok_s)
+    && positive(entry.solo_speed_ratio)
+    && nonnegative(entry.alex_blended_usd_per_1m)
+    && nonnegative(entry.comparator_blended_usd_per_1m)
+}
 
 export function isFrontierLandscape(landscape) {
   if (!record(landscape) || !Array.isArray(landscape.models) || !landscape.models.length) return false
   if ((landscape.schema_version != null && !text(landscape.schema_version))
     || (landscape.suite != null && !text(landscape.suite))
     || (landscape.purpose != null && !text(landscape.purpose))) return false
+  if (landscape.forbid_max_effort != null && landscape.forbid_max_effort !== true) return false
+  if (landscape.headline_comparisons != null) {
+    const hc = landscape.headline_comparisons
+    if (!record(hc)) return false
+    for (const key of ['vs_gpt_6_luna_xhigh', 'vs_gpt_6_luna_high']) {
+      if (hc[key] != null && !isHeadlineComparison(hc[key])) return false
+    }
+  }
   return landscape.models.every(item => {
     if (!record(item) || !text(item.id) || !text(item.model) || !text(item.provider)
+      || FORBIDDEN_MAX_RE.test(item.id) || FORBIDDEN_MAX_RE.test(item.model)
+      || (item.effort != null && (!text(item.effort) || FORBIDDEN_EFFORT_RE.test(item.effort)))
       || typeof item.open_weights !== 'boolean'
       || !nonnegative(item.aa_intelligence_index_v5_0_2) || item.aa_intelligence_index_v5_0_2 > 100
       || !FRONTIER_VERIFICATION_STATUSES.includes(item.verification_status)) return false
@@ -484,7 +520,9 @@ export function isAlexBench(feed) {
     if (mAA.status !== 'live_verified' || !nonnegative(mAA.intelligence_index_0_100) || mAA.intelligence_index_0_100 > 100
       || !text(mAA.suite) || (mAA.source_url != null && !safeHref(mAA.source_url))) return false
     if (!Array.isArray(mAA.reference_peers) || !mAA.reference_peers.every(peer => record(peer)
-      && text(peer.model) && nonnegative(peer.intelligence_index) && peer.intelligence_index <= 100)) return false
+      && text(peer.model) && !FORBIDDEN_MAX_RE.test(peer.model)
+      && (peer.effort == null || (text(peer.effort) && !FORBIDDEN_EFFORT_RE.test(peer.effort)))
+      && nonnegative(peer.intelligence_index) && peer.intelligence_index <= 100)) return false
     if (!record(mAA.open_aa_mirror) || !Array.isArray(mAA.open_aa_mirror.completed_receipts)
       || !mAA.open_aa_mirror.completed_receipts.every(isCompletedMirrorReceipt)
       || !Array.isArray(mAA.open_aa_mirror.in_progress_suites)
@@ -499,7 +537,7 @@ export function isAlexBench(feed) {
   })
 }
 
-function isOpenBooks(feed) {
+export function isOpenBooks(feed) {
   if (!record(feed) || feed.schema_version !== '1.0' || feed.initiative !== 'Alexandria') return false
   const { fair_economics: fair, sustainability_ledger: ledger, commons_datasets: commons, manifesto } = feed
   if (![fair, ledger, commons, manifesto].every(record)) return false
