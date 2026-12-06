@@ -17,6 +17,7 @@ export const CHECKOUT_PACKAGES = Object.freeze({
   '@automagik/welcome-dsh': 'apps/welcome-dsh',
 })
 export const CHECKOUT_OPTIONAL = Object.freeze({
+  '@automagik/alex-dsh': 'apps/alex-dsh',
   '@automagik/vault-onepassword-dsh': 'apps/vault-onepassword-dsh',
 })
 export const CHILD = 'apps/bots-dsh/src/host/browser/script-child.js'

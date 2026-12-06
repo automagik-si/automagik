@@ -1,0 +1,3 @@
+- insert:
+    - id: automagik-alex
+      name: '@automagik/alex-dsh'

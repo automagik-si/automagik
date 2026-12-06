@@ -2003,7 +2003,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [acp-dsh, locale-pt-br-dsh, multiuser-dsh, vault-dsh, vault-bitwarden-dsh, vault-bitwarden-secrets-dsh, vault-onepassword-dsh, welcome-dsh]
+        app: [acp-dsh, alex-dsh, locale-pt-br-dsh, multiuser-dsh, vault-dsh, vault-bitwarden-dsh, vault-bitwarden-secrets-dsh, vault-onepassword-dsh, welcome-dsh]
         include:
           - app: vault-onepassword-dsh
             harness: vault-dsh

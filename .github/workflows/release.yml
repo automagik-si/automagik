@@ -407,7 +407,7 @@ jobs:
             (cd "apps/${app}" && bun install --frozen-lockfile --ignore-scripts &&
               node scripts/sdk-pin.mjs --check)
           done
-          for app in acp-dsh bots-dsh locale-pt-br-dsh multiuser-dsh vault-dsh vault-bitwarden-dsh vault-bitwarden-secrets-dsh vault-onepassword-dsh welcome-dsh; do
+          for app in acp-dsh alex-dsh bots-dsh locale-pt-br-dsh multiuser-dsh vault-dsh vault-bitwarden-dsh vault-bitwarden-secrets-dsh vault-onepassword-dsh welcome-dsh; do
             (cd "apps/${app}" && npm pack --silent --ignore-scripts --pack-destination ../../release >/dev/null)
           done
           for app in "${bundled_apps[@]}"; do
