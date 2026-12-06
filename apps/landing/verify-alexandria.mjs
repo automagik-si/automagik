@@ -146,24 +146,29 @@ async function verifyModels(page, context, desktop) {
   }
 }
 
-async function verifyBenchmarks(page, context, desktop) {
+async function verifyBenchmarks(page, context, desktop, origin) {
   await page.locator('#wave3-grid .wave3-card').first().waitFor()
 
   // Drawer is collapsed by default, keeping primary public view clean of tuning & legacy strings
   const drawer = page.locator('#methodology-drawer')
   assert.equal(await drawer.evaluate(el => el.open), false)
+  assert.equal(await page.locator('#benchmarks-status').isVisible(), false)
   const visibleMainText = await page.locator('main').innerText()
   assert.doesNotMatch(visibleMainText, /4,586\.0|30\.4|25\.7|Opus rubric|REJECT — tuning/)
 
   // 1. Above-the-Fold 3-Pillar Live Scoreboard Plinth
   const scoreboard = await text(page, '#scoreboard-grid')
-  assert.match(scoreboard, /Wave 3 Live[\s\S]*Realism Mark v2\.0[\s\S]*51\.5[\s\S]*53\.0 peak[\s\S]*341\.4 tok\/s[\s\S]*5 live Wave 3 arms/)
+  assert.match(scoreboard, /Wave 3 Live[\s\S]*Realism Mark v2\.0[\s\S]*up to\s+51\.5\s+\/ 100 avg/)
+  assert.match(scoreboard, /53\.0 peak[\s\S]*341\.4 tok\/s[\s\S]*5 live Wave 3 arms/)
   assert.match(scoreboard, /Live verified[\s\S]*Unfold Bench[\s\S]*92\.3[\s\S]*\+27\.9 vs #1 local[\s\S]*100% PT-BR[\s\S]*24\/24 memory_decide/)
   assert.match(scoreboard, /Live verified[\s\S]*Artificial Analysis[\s\S]*25\.0[\s\S]*73\.3%[\s\S]*AIME 2025[\s\S]*22\/30/)
 
   // 2. Interactive Pareto Frontier SVG & Controls
   const paretoSvg = page.locator('#pareto-chart-host svg.pareto-svg')
   assert.equal(await paretoSvg.count(), 1)
+  assert.equal(await paretoSvg.getAttribute('role'), 'group')
+  const paretoButtons = paretoSvg.getByRole('button')
+  assert.equal(await paretoButtons.count(), 5)
   assert.equal(await paretoSvg.locator('.pareto-point').count(), 5)
   assert.equal(await paretoSvg.locator('.pareto-point.is-5090 .pareto-halo-5090').count(), 1)
   assert.equal(await paretoSvg.locator('.pareto-curve').count(), 1)
@@ -193,6 +198,13 @@ async function verifyBenchmarks(page, context, desktop) {
   await paretoSvg.locator('.pareto-point.is-5090 .pareto-dot-5090').click()
   assert.match(await text(page, '#pareto-readout'), /42 \/ 45\.0|42\.0 \/ 45\.0|42/)
   assert.match(await text(page, '#pareto-readout'), /341\.4 tok\/s/)
+
+  // Keyboard focus + Enter activation on a Pareto data point button inside role="group" SVG
+  const topPointButton = paretoSvg.getByRole('button', { name: /RTX PRO 6000/i })
+  await topPointButton.focus()
+  await page.keyboard.press('Enter')
+  assert.equal(await topPointButton.evaluate(el => el.classList.contains('is-selected')), true)
+  assert.match(await text(page, '#pareto-readout'), /1× RTX PRO 6000[\s\S]*51\.5/)
 
   // 3. Interactive Quantization & Thinking Comparator
   const thinking = page.locator('#thinking-comparator')
@@ -325,12 +337,28 @@ async function verifyBenchmarks(page, context, desktop) {
     await page.getByText('GitHub catalogs', { exact: false }).waitFor()
     assert.equal(await text(page, '#realism-pillar-status'), 'Live verified')
     assert.equal(await page.locator('#realism-pillar-status.badge.live').count(), 1)
+    assert.match(await text(page, '#realism-hero-score'), /^54\.0\s+\/ 100 avg$/)
     assert.match(await text(page, '#alex-bench-policy'), /171\.3 \/ 300 \(57\.1 mean\)/)
     assert.deepEqual(requested.sort(), ['alex-bench.json', 'engine-quality-ranking.json', 'model-cards.json'])
     assert.equal(await gate.count(), 4)
   } finally {
     await context.unroute(refreshURL, mockBenchmarks)
     await drawer.locator('summary').click()
+  }
+
+  // Confirm bundled load failure surfaces a visible alert banner outside the collapsed drawer
+  const errorPage = await context.newPage()
+  try {
+    await errorPage.route('**/alexandria/data/alex-bench.json', route =>
+      route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }))
+    await errorPage.goto(origin + '/alexandria/benchmarks/', { waitUntil: 'load' })
+    const alertBanner = errorPage.locator('#benchmarks-status')
+    await alertBanner.waitFor({ state: 'visible' })
+    assert.equal(await alertBanner.getAttribute('role'), 'alert')
+    assert.equal(await errorPage.locator('#methodology-drawer').evaluate(el => el.open), false)
+    assert.match(await alertBanner.innerText(), /Bundled catalogs could not be loaded/)
+  } finally {
+    await errorPage.close()
   }
 }
 
@@ -426,7 +454,7 @@ export async function verifyAlexandria(browser, origin, evidence) {
       const verify = {
         home: () => verifyHome(page, desktop),
         models: () => verifyModels(page, context, desktop),
-        benchmarks: () => verifyBenchmarks(page, context, desktop),
+        benchmarks: () => verifyBenchmarks(page, context, desktop, origin),
         calculator: () => verifyCalculator(page, context, desktop),
         open: () => verifyOpenBooks(page, origin),
       }

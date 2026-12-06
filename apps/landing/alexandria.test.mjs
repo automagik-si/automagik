@@ -9,8 +9,10 @@ import {
   isModelCatalog, isRecipeCatalog, referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
 } from './alexandria/catalogs.js'
 import {
-  computeParetoFrontier, gpuHourlyRent, isReference5090Run, normalizeGpuName, pairUnfoldVoiceArms,
+  computeParetoFrontier, formatJudgeName, gpuHourlyRent, isReference5090Run, niceBounds,
+  normalizeGpuName, pairUnfoldVoiceArms, signed,
 } from './alexandria/benchmarks.js'
+import { selectTopRealismJudge } from './alexandria/overview.js'
 import {
   KNOWLEDGE_AREAS, KNOWLEDGE_AREAS_BADGE, KNOWLEDGE_AREAS_DISCLOSURE, KNOWLEDGE_AREAS_SUMMARY, disciplineStats,
   renderKnowledgeAreas,
@@ -335,6 +337,22 @@ test('Schema 2.0 Realism Mark receipts enforce clean Neon Medium baseline, scene
     copy => { copy.in_progress_partial_runs[0].score = 10_001 },
     copy => { copy.in_progress_partial_runs[0].avg_judge_score = 105 },
     copy => { copy.in_progress_partial_runs[1].wh_per_1m_out = -1 },
+    copy => {
+      copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
+      copy.clean_baseline_policy.canonical_judge = 'claude-opus-4-5'
+    },
+    copy => {
+      copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
+      copy.in_progress_partial_runs[0].judge_model = 'claude-opus-4-5'
+    },
+    copy => {
+      copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
+      copy.in_progress_partial_runs[0].scenes[0].judge_model = 'claude-sonnet-4-5'
+    },
+    copy => {
+      copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
+      copy.in_progress_partial_runs[0].judge_model = 'legacy-judge-v1'
+    },
   ]) {
     const copy = structuredClone(ranking)
     corrupt(copy)
@@ -478,6 +496,33 @@ test('Schema 2.0 alex-bench.json carries live Unfold & AA pillars, clean Wave 3 
   legacyOpus.models[0].pillars.realism_mark.in_progress_stacks[0].judge_model = 'claude-opus-4-5'
   assert.equal(isAlexBench(legacyOpus), false)
 
+  for (const tamper of [
+    copy => {
+      copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
+      copy.clean_baseline_policy.canonical_judge = 'claude-opus-4-5'
+    },
+    copy => {
+      copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
+      copy.models[0].pillars.realism_mark.judge_model = 'claude-opus-4-5'
+    },
+    copy => {
+      copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
+      copy.models[0].pillars.realism_mark.in_progress_stacks[0].judge_model = 'opus-4-5'
+    },
+    copy => {
+      copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
+      copy.in_progress_experiments[0].judge_model = 'claude-sonnet-4-5'
+    },
+    copy => {
+      copy.clean_baseline_policy.excluded_judges = ['legacy-judge']
+      copy.models[0].pillars.realism_mark.in_progress_stacks[0].judge_model = 'legacy-judge-v2'
+    },
+  ]) {
+    const copy = structuredClone(alexBench)
+    tamper(copy)
+    assert.equal(isAlexBench(copy), false)
+  }
+
   const completeFeed = structuredClone(alexBench)
   const finishedStack = structuredClone(completeFeed.models[0].pillars.realism_mark.in_progress_stacks[0])
   finishedStack.rank = 1
@@ -497,6 +542,77 @@ test('Schema 2.0 alex-bench.json carries live Unfold & AA pillars, clean Wave 3 
   const badPillar = structuredClone(alexBench)
   badPillar.composite_policy.total_pillars = 2
   assert.equal(isAlexBench(badPillar), false)
+})
+
+test('Pareto Y bounds, signed deltas, judge/GPU formatting, and overview max selection', () => {
+  const lowHigh = niceBounds([8, 92], { minSpan: 18, clampMin: 0, clampMax: 100 })
+  assert.ok(lowHigh.min >= 0 && lowHigh.min < 8)
+  assert.ok(lowHigh.max <= 100 && lowHigh.max > 92)
+
+  const veryLow = niceBounds([5, 12], { minSpan: 18, clampMin: 0, clampMax: 100 })
+  assert.ok(veryLow.min >= 0 && veryLow.min <= 5)
+  assert.ok(veryLow.max > 12 && veryLow.max <= 100)
+
+  const veryHigh = niceBounds([82, 98], { minSpan: 18, clampMin: 0, clampMax: 100 })
+  assert.ok(veryHigh.min >= 0 && veryHigh.min < 82)
+  assert.ok(veryHigh.max >= 98 && veryHigh.max <= 100)
+
+  assert.equal(signed(27.9), '+27.9')
+  assert.equal(signed(0), '+0.0')
+  assert.equal(signed(-4.3), '-4.3')
+  assert.equal(signed(null), '—')
+  assert.equal(formatJudgeName('gemini-4-neon-medium'), 'Gemini 4 Neon Medium')
+
+  const customPairs = pairUnfoldVoiceArms([
+    {
+      quant: 'FP8', kv_quant: 'bf16', gpu_ref: '1× NVIDIA H100 80GB',
+      thinking: true, expression_score: 88.2,
+    },
+    {
+      quant: 'FP8', kv_quant: 'bf16', gpu_ref: '1× NVIDIA H100 80GB',
+      thinking: false, expression_score: 90.0,
+    },
+  ])
+  assert.equal(customPairs[0].label, 'FP8 / BF16 KV · 1× NVIDIA H100 80GB')
+  assert.equal(customPairs[0].delta, -1.8)
+
+  const unsortedPartial = selectTopRealismJudge(
+    {
+      ranked_full_runs: [],
+      in_progress_partial_runs: [
+        { avg_judge_score: 36.5 },
+        { avg_judge_score: 54.2 },
+        { avg_judge_score: 42.0 },
+      ],
+    },
+    {
+      stacks: [],
+      in_progress_stacks: [
+        { judge_rubric_0_100: 33.5 },
+        { judge_rubric_0_100: 57.8 },
+      ],
+      best_judge_rubric_0_100: null,
+      in_progress_best_judge_rubric_0_100: 42.0,
+    },
+  )
+  assert.deepEqual(unsortedPartial, { hasFull: false, score: 57.8 })
+
+  const unsortedFull = selectTopRealismJudge(
+    {
+      ranked_full_runs: [
+        { avg_judge_score: 48.0 },
+        { avg_judge_score: 63.4 },
+      ],
+      in_progress_partial_runs: [{ avg_judge_score: 99.0 }],
+    },
+    {
+      stacks: [{ judge_rubric_0_100: 59.1 }],
+      in_progress_stacks: [],
+      best_judge_rubric_0_100: 48.0,
+      in_progress_best_judge_rubric_0_100: null,
+    },
+  )
+  assert.deepEqual(unsortedFull, { hasFull: true, score: 63.4 })
 })
 
 test('Knowledge Areas preview declares mocked evolution targets honestly across all 8 disciplines', () => {

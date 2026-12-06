@@ -189,23 +189,32 @@ export const scoreComponents = Object.freeze([
   ['human', 'Human'], ['craft', 'Craft'], ['turing', 'Turing'],
 ])
 
-const DEFAULT_EXCLUDED_JUDGES = Object.freeze(['claude', 'opus'])
+const EXCLUDED_JUDGES = Object.freeze(['claude', 'opus'])
 
-function hasExcludedJudge(judge, excluded = DEFAULT_EXCLUDED_JUDGES) {
+function mergeExcludedJudges(excluded = []) {
+  const merged = new Set(EXCLUDED_JUDGES)
+  for (const term of excluded) {
+    if (text(term)) merged.add(term.trim().toLowerCase())
+  }
+  return [...merged]
+}
+
+function hasExcludedJudge(judge, excluded = EXCLUDED_JUDGES) {
   if (!text(judge)) return false
   const lower = judge.toLowerCase()
-  return excluded.some(term => lower.includes(term.toLowerCase()))
+  return mergeExcludedJudges(excluded).some(term => lower.includes(term))
 }
 
 function isCleanBaselinePolicy(policy) {
-  return record(policy)
-    && text(policy.min_run_timestamp)
-    && text(policy.min_run_utc) && Number.isFinite(Date.parse(policy.min_run_utc))
-    && Array.isArray(policy.excluded_judges) && policy.excluded_judges.length > 0
-    && policy.excluded_judges.every(text)
-    && text(policy.canonical_judge)
-    && !hasExcludedJudge(policy.canonical_judge, policy.excluded_judges)
-    && text(policy.reason)
+  if (!record(policy)
+    || !text(policy.min_run_timestamp)
+    || !text(policy.min_run_utc) || !Number.isFinite(Date.parse(policy.min_run_utc))
+    || !Array.isArray(policy.excluded_judges) || !policy.excluded_judges.length
+    || !policy.excluded_judges.every(text)
+    || !text(policy.canonical_judge)
+    || !text(policy.reason)) return false
+  const excluded = mergeExcludedJudges(policy.excluded_judges)
+  return !hasExcludedJudge(policy.canonical_judge, excluded)
 }
 
 function isRankingScene(scene, excluded) {
@@ -255,7 +264,7 @@ export function isEngineRanking(feed) {
     || feed.partial_runs_count !== feed.in_progress_partial_runs.length
     || feed.ranked_full_runs.length + feed.in_progress_partial_runs.length === 0) return false
 
-  const excluded = feed.clean_baseline_policy.excluded_judges
+  const excluded = mergeExcludedJudges(feed.clean_baseline_policy.excluded_judges)
   return feed.ranked_full_runs.every((run, index, runs) => isRankingRun(run, { full: true, index, runs, excluded }))
     && feed.in_progress_partial_runs.every((run, index, runs) => isRankingRun(run, { full: false, index, runs, excluded }))
 }
@@ -311,7 +320,7 @@ export function isAlexBench(feed) {
     models,
     in_progress_experiments: experiments,
   } = feed
-  const excluded = cleanPolicy.excluded_judges
+  const excluded = mergeExcludedJudges(cleanPolicy.excluded_judges)
   if (!record(refPolicy) || !text(refPolicy.reference_gpu) || !text(refPolicy.reference_gpu_name)
     || !text(refPolicy.rationale) || typeof refPolicy.heterogeneous_production_fleet !== 'boolean') return false
   if (!record(policy) || policy.total_pillars !== 3 || !Array.isArray(policy.pillar_ids)

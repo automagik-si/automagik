@@ -11,5 +11,7 @@ const pages = {
 const page = byId('main').dataset.alexPage
 pages[page]().catch(() => {
   const status = byId(`${page}-status`) ?? byId('feed-status')
+  if (!status) return
   status.textContent = 'This page could not load its bundled data. Reload the page to try again.'
+  status.hidden = false
 })

@@ -636,6 +636,17 @@ nav a[aria-current="page"] {
 .muted { color: var(--ochre); font-size: 0.875rem; }
 .warning { color: var(--rubric); }
 
+.load-alert {
+  margin-bottom: 18px;
+  padding: 14px 18px;
+  border-radius: 10px;
+  background: var(--rubric-soft);
+  border: 1px solid var(--rubric);
+  border-inline-start: 4px solid var(--rubric);
+  color: var(--rubric);
+  font-weight: 600;
+}
+
 /* =========================================================================
    KNOWLEDGE AREAS WE EVOLVED — ALEXANDRIA VS. FRONTIER
    ========================================================================= */

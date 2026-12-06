@@ -7,6 +7,34 @@ import { renderKnowledgeAreas } from './knowledge-areas.js'
 
 const percent = value => `${number(value * 100, 2)}%`
 
+function maxFinite(values) {
+  let best = null
+  for (const value of values) {
+    if (Number.isFinite(value) && (best === null || value > best)) best = value
+  }
+  return best
+}
+
+export function selectTopRealismJudge(ranking, leadRealism) {
+  const fullRuns = ranking?.ranked_full_runs ?? []
+  const fullStacks = leadRealism?.stacks ?? []
+  const hasFull = fullRuns.length > 0 || fullStacks.length > 0
+  if (hasFull) {
+    const score = maxFinite([
+      ...fullRuns.map(run => run.avg_judge_score),
+      ...fullStacks.map(stack => stack.judge_rubric_0_100),
+      leadRealism?.best_judge_rubric_0_100,
+    ])
+    return { hasFull: score !== null, score }
+  }
+  const score = maxFinite([
+    ...(ranking?.in_progress_partial_runs ?? []).map(run => run.avg_judge_score),
+    ...(leadRealism?.in_progress_stacks ?? []).map(stack => stack.judge_rubric_0_100),
+    leadRealism?.in_progress_best_judge_rubric_0_100,
+  ])
+  return { hasFull: false, score }
+}
+
 export async function mountHome() {
   renderKnowledgeAreas(byId('knowledge-areas-home'), { interactive: false })
   const [models, economics, ranking, open, alexBench] = await Promise.all([
@@ -22,13 +50,8 @@ export async function mountHome() {
   const leadRealism = leadModel.pillars.realism_mark
   const leadUnfold = leadModel.pillars.unfold_bench
   const leadAA = leadModel.pillars.artificial_analysis
-  const topFull = ranking.ranked_full_runs[0] ?? null
-  const topPartial = ranking.in_progress_partial_runs[0] ?? null
-  const topJudge = topFull?.avg_judge_score
-    ?? leadRealism.best_judge_rubric_0_100
-    ?? topPartial?.avg_judge_score
-    ?? leadRealism.in_progress_best_judge_rubric_0_100
-  const realismSummary = topFull
+  const { hasFull, score: topJudge } = selectTopRealismJudge(ranking, leadRealism)
+  const realismSummary = hasFull
     ? `Realism ${number(topJudge, 1, 1)}`
     : `Realism Wave 3 up to ${number(topJudge, 1, 1)}`
 

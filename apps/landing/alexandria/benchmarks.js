@@ -58,8 +58,38 @@ export function gpuSlugFromRun(run) {
   return ''
 }
 
-export function isReference5090Run(run) {
-  return gpuSlugFromRun(run) === 'rtx-5090-32gb' || /rtx\s*5090/i.test(String(run?.gpu ?? ''))
+export function isReference5090Run(run, refGpuId) {
+  const target = typeof refGpuId === 'string' && refGpuId ? refGpuId : 'rtx-5090-32gb'
+  const slug = gpuSlugFromRun(run)
+  if (slug && slug === target) return true
+  return target === 'rtx-5090-32gb' && /rtx\s*5090/i.test(String(run?.gpu ?? ''))
+}
+
+export function formatJudgeName(judgeId) {
+  if (typeof judgeId !== 'string' || !judgeId.trim()) return 'Visual Judge'
+  return judgeId.trim().split(/[-_]+/).map(part => (
+    /^\d/.test(part) ? part : part[0].toUpperCase() + part.slice(1)
+  )).join(' ')
+}
+
+export function signed(value, digits = 1) {
+  if (!Number.isFinite(value)) return '—'
+  return `${value >= 0 ? '+' : ''}${number(value, digits, digits)}`
+}
+
+function shortGpuName(gpu, recipeId = '') {
+  const name = normalizeGpuName(gpu, recipeId)
+  if (/rtx\s*5090/i.test(name)) return 'RTX 5090'
+  if (/rtx\s*pro\s*6000/i.test(name)) return 'RTX PRO 6000'
+  if (/cmp\s*170hx/i.test(name)) return 'CMP 170HX'
+  return name
+}
+
+function compactGpuName(gpu, recipeId = '') {
+  const name = normalizeGpuName(gpu, recipeId)
+  const count = name.match(/^(\d+×)\s*/)?.[1]
+  const short = shortGpuName(gpu, recipeId)
+  return count && !short.startsWith(count) ? `${count} ${short}` : short
 }
 
 export function gpuHourlyRent(run, economics) {
@@ -120,14 +150,15 @@ export function pairUnfoldVoiceArms(arms) {
   for (const arm of arms) {
     const key = `${arm.quant}|${arm.kv_quant}|${arm.gpu_ref ?? ''}`
     if (!groups.has(key)) {
+      const gpuLabel = arm.gpu_ref ? shortGpuName(arm.gpu_ref) : ''
       groups.set(key, {
         key,
         quant: arm.quant,
         kv_quant: arm.kv_quant,
         gpu_ref: arm.gpu_ref ?? null,
         is5090: /5090/i.test(String(arm.gpu_ref ?? '')),
-        label: arm.gpu_ref
-          ? `${quantDisplayLabel(arm.quant, arm.kv_quant)} · RTX 5090`
+        label: gpuLabel
+          ? `${quantDisplayLabel(arm.quant, arm.kv_quant)} · ${gpuLabel}`
           : quantDisplayLabel(arm.quant, arm.kv_quant),
         on: null,
         off: null,
@@ -203,39 +234,74 @@ function renderScoreboard(alexBench, ranking) {
   const rm = lead.pillars.realism_mark
   const ub = lead.pillars.unfold_bench
   const aa = lead.pillars.artificial_analysis
+  const allRuns = [...ranking.ranked_full_runs, ...ranking.in_progress_partial_runs]
+  const judgeLabel = formatJudgeName(ranking.clean_baseline_policy.canonical_judge)
 
   const subtitle = byId('bench-fleet-subtitle')
   if (subtitle) {
+    const fleet = [...new Set(allRuns.map(run => shortGpuName(run.gpu, run.recipe_id)))]
     subtitle.textContent = `Reference benchmark GPU: ${refPolicy.reference_gpu_name}`
-      + (refPolicy.heterogeneous_production_fleet
-        ? ' · Heterogeneous production fleet (RTX PRO 6000 · CMP 170HX · RTX 5090)'
+      + (refPolicy.heterogeneous_production_fleet && fleet.length
+        ? ` · Heterogeneous production fleet (${fleet.join(' · ')})`
         : '')
+  }
+
+  const judgeSublabel = byId('realism-judge-sublabel')
+  if (judgeSublabel) judgeSublabel.textContent = `Clean Full-Think · ${judgeLabel}`
+
+  const paretoSubtitle = byId('pareto-subtitle')
+  if (paretoSubtitle) {
+    paretoSubtitle.textContent = `Explore live clean Full-Think Wave 3 stacks scored by`
+      + ` ${judgeLabel}. Compare effective throughput, real-time WebGL FPS, and hourly`
+      + ' cloud rent against craft quality.'
   }
 
   updatePillarStatus('realism-pillar-status', 'realism_mark', realismPillar.status)
   updatePillarStatus('unfold-pillar-status', 'unfold_bench', unfoldPillar.status)
   updatePillarStatus('aa-pillar-status', 'artificial_analysis', aaPillar.status)
 
-  const topJudge = rm.best_judge_rubric_0_100 ?? rm.in_progress_best_judge_rubric_0_100
-  const peakScene = rm.in_progress_peak_scene_0_100
-    ?? ranking.ranked_full_runs[0]?.peak_scene_judge_score
-    ?? ranking.in_progress_partial_runs[0]?.peak_scene_judge_score
+  const isPartialWave3 = realismPillar.full_5_of_5_runs === 0
+  const scorePool = (isPartialWave3
+    ? [
+      ...ranking.in_progress_partial_runs.map(run => run.avg_judge_score),
+      ...rm.in_progress_stacks.map(stack => stack.judge_rubric_0_100),
+      rm.in_progress_best_judge_rubric_0_100,
+    ]
+    : [
+      ...ranking.ranked_full_runs.map(run => run.avg_judge_score),
+      ...rm.stacks.map(stack => stack.judge_rubric_0_100),
+      rm.best_judge_rubric_0_100,
+    ]).filter(Number.isFinite)
+  const topJudge = scorePool.length ? Math.max(...scorePool) : null
+  const peakRun = allRuns.reduce((best, run) => (
+    (run.peak_scene_judge_score ?? -1) > (best?.peak_scene_judge_score ?? -1) ? run : best
+  ), null)
+  const peakScene = peakRun?.peak_scene_judge_score ?? rm.in_progress_peak_scene_0_100 ?? null
+  const peakGpu = peakRun ? shortGpuName(peakRun.gpu, peakRun.recipe_id) : ''
   const ref5090 = rm.reference_5090_stack ?? rm.in_progress_reference_5090_stack
   const activeArms = ranking.full_runs_count + ranking.partial_runs_count
 
   const realismHero = byId('realism-hero-score')
   if (realismHero) {
-    realismHero.replaceChildren(
+    const parts = []
+    if (isPartialWave3) parts.push(node('span', 'score-unit', 'up to '))
+    parts.push(
       node('strong', 'score-num', number(topJudge, 1, 1)),
       node('span', 'score-unit', ' / 100 avg'),
     )
+    realismHero.replaceChildren(...parts)
   }
   const realismMeta = byId('realism-hero-meta')
   if (realismMeta) {
     const bits = []
-    if (peakScene != null) bits.push(`${number(peakScene, 1, 1)} peak on RTX PRO 6000`)
+    if (peakScene != null) {
+      bits.push(`${number(peakScene, 1, 1)} peak${peakGpu ? ` on ${peakGpu}` : ''}`)
+    }
     if (ref5090) {
-      bits.push(`${number(ref5090.judge_rubric_0_100, 1, 1)} / ${number(ref5090.effective_tok_per_s, 1, 1)} tok/s on 1× RTX 5090`)
+      const refGpu = compactGpuName(ref5090.gpu, ref5090.recipe_id)
+      const score = number(ref5090.judge_rubric_0_100, 1, 1)
+      const tps = number(ref5090.effective_tok_per_s, 1, 1)
+      bits.push(`${score} / ${tps} tok/s on ${refGpu}`)
     }
     bits.push(`${activeArms} live Wave 3 arms`)
     realismMeta.textContent = bits.join(' · ')
@@ -252,14 +318,15 @@ function renderScoreboard(alexBench, ranking) {
   if (unfoldMeta) {
     const bestArm = ub.voice_expression.best_arm
     const mem = ub.memory_decide
-    unfoldMeta.textContent = `+${number(bestArm?.delta_vs_upstream_top_local, 1, 1)} vs #1 local`
+    unfoldMeta.textContent = `${signed(bestArm?.delta_vs_upstream_top_local, 1)} vs #1 local`
       + ` · ${number(bestArm?.pt_br_pct, 0)}% PT-BR`
       + ` · ${mem.decisions_ok}/${mem.decisions_total} memory_decide`
       + ` · ${ub.cases_completed} cases`
   }
 
   const aime = aa.open_aa_mirror.completed_receipts[0]
-  const qwen38 = aa.reference_peers.find(peer => /3\.8/i.test(peer.model)) ?? aa.reference_peers.at(-1)
+  const qwen38 = aa.reference_peers.find(peer => /3\.8/i.test(peer.model))
+    ?? aa.reference_peers.at(-1)
   const aaHero = byId('aa-hero-score')
   if (aaHero) {
     const parts = [
@@ -280,10 +347,12 @@ function renderScoreboard(alexBench, ranking) {
     const bits = []
     if (qwen38) {
       const diff = aa.intelligence_index_0_100 - qwen38.intelligence_index
-      bits.push(`${diff >= 0 ? '+' : ''}${number(diff, 1, 1)} vs ${qwen38.model}`)
+      bits.push(`${signed(diff, 1)} vs ${qwen38.model}`)
     }
     if (aime) {
-      bits.push(`${aime.solved}/${aime.total} on 1× RTX 5090 (${aime.non_truncated_solved}/${aime.non_truncated_total} non-truncated)`)
+      const aimeGpu = compactGpuName(aime.gpu_ref)
+      const nonTrunc = `${aime.non_truncated_solved}/${aime.non_truncated_total} non-truncated`
+      bits.push(`${aime.solved}/${aime.total} on ${aimeGpu} (${nonTrunc})`)
     }
     aaMeta.textContent = bits.join(' · ')
   }
@@ -322,12 +391,6 @@ const PARETO_AXES = Object.freeze([
   },
 ])
 
-const PARETO_FLEET_FILTERS = Object.freeze([
-  ['all', 'All Stacks'],
-  ['rtx-5090', '1× RTX 5090 Reference'],
-  ['production', 'Production Fleet'],
-])
-
 const PARETO_QUANT_FILTERS = Object.freeze([
   ['all', 'All Quants'],
   ['iq4-fp16', 'UD-IQ4_XS / FP16 KV'],
@@ -335,7 +398,7 @@ const PARETO_QUANT_FILTERS = Object.freeze([
   ['nvfp4-bf16', 'NVFP4 / BF16 KV'],
 ])
 
-function niceBounds(values, { minSpan = 10, clampMin = 0, clampMax = Infinity } = {}) {
+export function niceBounds(values, { minSpan = 10, clampMin = 0, clampMax = Infinity } = {}) {
   const lo = Math.min(...values)
   const hi = Math.max(...values)
   const span = Math.max(hi - lo, minSpan)
@@ -351,13 +414,22 @@ function buildTicks(min, max, count = 4) {
   return Array.from({ length: count + 1 }, (_, i) => min + step * i)
 }
 
-function mountParetoChart(runs, economics, state) {
+function mountParetoChart(runs, economics, state, { canonicalJudge, refPolicy } = {}) {
   const xAxisHost = byId('pareto-xaxis')
   const fleetHost = byId('pareto-fleet')
   const quantHost = byId('pareto-quant')
   const chartHost = byId('pareto-chart-host')
   const readoutHost = byId('pareto-readout')
   if (!xAxisHost || !fleetHost || !quantHost || !chartHost || !readoutHost) return
+
+  const refGpuId = refPolicy?.reference_gpu ?? 'rtx-5090-32gb'
+  const refShort = compactGpuName(refPolicy?.reference_gpu_name ?? refGpuId)
+  const judgeLabel = formatJudgeName(canonicalJudge)
+  const fleetFilters = [
+    ['all', 'All Stacks'],
+    ['rtx-5090', `${refShort} Reference`],
+    ['production', 'Production Fleet'],
+  ]
 
   const items = runs.map(run => ({
     run,
@@ -366,12 +438,12 @@ function mountParetoChart(runs, economics, state) {
     shortLabel: shortStackLabel(run),
     quantKey: quantGroupKey(run.weights_quant, run.kv_quant),
     quantLabel: quantDisplayLabel(run.weights_quant, run.kv_quant),
-    is5090: isReference5090Run(run),
+    is5090: isReference5090Run(run, refGpuId),
     rentUsdPerHr: gpuHourlyRent(run, economics),
   }))
 
   const xAxisButtons = PARETO_AXES.map(axis => choiceButton(axis.label, axis.id))
-  const fleetButtons = PARETO_FLEET_FILTERS.map(([val, label]) => choiceButton(label, val))
+  const fleetButtons = fleetFilters.map(([val, label]) => choiceButton(label, val))
   const quantButtons = PARETO_QUANT_FILTERS.map(([val, label]) => choiceButton(label, val))
 
   xAxisHost.replaceChildren(...xAxisButtons)
@@ -387,7 +459,9 @@ function mountParetoChart(runs, economics, state) {
   function renderReadout(selected, frontierIds) {
     if (!selected) {
       readoutHost.replaceChildren(
-        node('p', 'pareto-empty-note', 'No Wave 3 stacks match this GPU and quantization combination yet. Choose All Stacks or All Quants to inspect live runs.'),
+        node('p', 'pareto-empty-note',
+          'No Wave 3 stacks match this GPU and quantization combination yet.'
+          + ' Choose All Stacks or All Quants to inspect live runs.'),
       )
       return
     }
@@ -395,20 +469,28 @@ function mountParetoChart(runs, economics, state) {
     const header = node('div', 'pareto-readout-head')
     const titleWrap = node('div')
     titleWrap.append(
-      node('p', 'eyebrow', selected.is5090 ? 'Selected · 1× RTX 5090 Reference Stack' : 'Selected · Wave 3 Full-Think Stack'),
+      node('p', 'eyebrow', selected.is5090
+        ? `Selected · ${refShort} Reference Stack`
+        : 'Selected · Wave 3 Full-Think Stack'),
       node('h3', '', `${selected.gpuName} · ${run.engine}`),
     )
     const tagRow = node('div', 'badges')
-    if (selected.is5090) tagRow.append(badge('1× RTX 5090 Reference', 'ka-role-badge'))
+    if (selected.is5090) tagRow.append(badge(`${refShort} Reference`, 'ka-role-badge'))
     if (frontierIds.has(selected.id)) tagRow.append(badge('Pareto Frontier', 'live'))
-    tagRow.append(badge(`${run.scenes_passed}/${run.scenes_total} scenes passed`, run.full_suite ? 'live' : 'proposal'))
+    const sceneTone = run.full_suite ? 'live' : 'proposal'
+    tagRow.append(badge(`${run.scenes_passed}/${run.scenes_total} scenes passed`, sceneTone))
     header.append(titleWrap, tagRow)
 
+    const avgCraft = number(run.avg_judge_score, 2)
+    const peakCraft = number(run.peak_scene_judge_score, 1, 1)
+    const craftScore = `${avgCraft} / ${peakCraft}`
+    const speedText = `${number(run.effective_tok_per_s, 1, 1)} tok/s`
+    const rentText = selected.rentUsdPerHr != null ? `${usd(selected.rentUsdPerHr, 3)}/hr` : '—'
     const metrics = metricList('pareto-readout-grid', [
-      ['Craft avg / peak', `${number(run.avg_judge_score, 2)} / ${number(run.peak_scene_judge_score, 1, 1)}`, 'Gemini 4 Neon Medium (0–100)'],
-      ['Effective speed', `${number(run.effective_tok_per_s, 1, 1)} tok/s`, `${number(run.avg_fps, 1, 1)} avg WebGL FPS`],
+      ['Craft avg / peak', craftScore, `${formatJudgeName(run.judge_model)} (0–100)`],
+      ['Effective speed', speedText, `${number(run.avg_fps, 1, 1)} avg WebGL FPS`],
       ['Quantization', selected.quantLabel, run.weights_quant],
-      ['Cloud rent & recipe', selected.rentUsdPerHr != null ? `${usd(selected.rentUsdPerHr, 3)}/hr` : '—', run.recipe_id],
+      ['Cloud rent & recipe', rentText, run.recipe_id],
     ])
     readoutHost.replaceChildren(header, metrics)
   }
@@ -450,9 +532,9 @@ function mountParetoChart(runs, economics, state) {
     const plotH = height - pad.top - pad.bottom
 
     const xBounds = axis.id === 'rent_usd_per_hr'
-      ? niceBounds(plotted.map(p => p.x), { minSpan: 0.4, clampMin: 0.2 })
+      ? niceBounds(plotted.map(p => p.x), { minSpan: 0.4, clampMin: 0 })
       : niceBounds(plotted.map(p => p.x), { minSpan: 60, clampMin: 0 })
-    const yBounds = niceBounds(plotted.map(p => p.y), { minSpan: 18, clampMin: 20, clampMax: 70 })
+    const yBounds = niceBounds(plotted.map(p => p.y), { minSpan: 18, clampMin: 0, clampMax: 100 })
 
     const sx = val => pad.left + ((val - xBounds.min) / (xBounds.max - xBounds.min)) * plotW
     const sy = val => pad.top + plotH - ((val - yBounds.min) / (yBounds.max - yBounds.min)) * plotH
@@ -460,8 +542,9 @@ function mountParetoChart(runs, economics, state) {
     const svg = svgNode('svg', {
       class: 'pareto-svg',
       viewBox: `0 0 ${width} ${height}`,
-      role: 'img',
-      'aria-label': `Interactive Pareto chart plotting Neon Medium craft score against ${axis.label} across ${plotted.length} clean Wave 3 stacks.`,
+      role: 'group',
+      'aria-label': `Interactive Pareto chart plotting ${judgeLabel} craft score against`
+        + ` ${axis.label} across ${plotted.length} clean Wave 3 stacks.`,
     })
 
     // Parchment plot surface
@@ -497,7 +580,7 @@ function mountParetoChart(runs, economics, state) {
       svgNode('text', {
         x: 18, y: pad.top + plotH / 2, 'text-anchor': 'middle',
         transform: `rotate(-90 18 ${pad.top + plotH / 2})`, class: 'pareto-axis-label',
-      }, 'Neon Medium Craft Score (0–100)'),
+      }, `${judgeLabel} Craft Score (0–100)`),
       svgNode('text', {
         x: axis.lowerXBetter ? pad.left + 12 : pad.left + plotW - 12,
         y: pad.top + 18,
@@ -631,13 +714,6 @@ function mountParetoChart(runs, economics, state) {
   paint()
 }
 
-const THINKING_FILTERS = Object.freeze([
-  ['paired', 'Paired Comparison'],
-  ['on', 'Thinking ON'],
-  ['off', 'Thinking OFF'],
-  ['rtx-5090', '1× RTX 5090'],
-])
-
 function mountThinkingComparator(alexBench, state) {
   const filtersHost = byId('thinking-filters')
   const legendHost = byId('thinking-legend')
@@ -671,7 +747,15 @@ function mountThinkingComparator(alexBench, state) {
     return li
   }))
 
-  const filterButtons = THINKING_FILTERS.map(([val, label]) => choiceButton(label, val))
+  const refPolicy = alexBench.reference_benchmark_policy
+  const refShort = compactGpuName(refPolicy?.reference_gpu_name ?? refPolicy?.reference_gpu ?? '')
+  const thinkingFilters = [
+    ['paired', 'Paired Comparison'],
+    ['on', 'Thinking ON'],
+    ['off', 'Thinking OFF'],
+    ['rtx-5090', refShort],
+  ]
+  const filterButtons = thinkingFilters.map(([val, label]) => choiceButton(label, val))
   filtersHost.replaceChildren(...filterButtons)
 
   function buildTrackRow(labelText, score, barClass) {
@@ -717,9 +801,10 @@ function mountThinkingComparator(alexBench, state) {
             : `${pair.gpu_ref ?? 'Production serving quantization'} · ${unfold.voice_expression.cases_per_arm} cases/arm`),
         )
         const badges = node('div', 'badges')
-        if (pair.is5090) badges.append(badge('1× RTX 5090 Reference', 'ka-role-badge'))
+        if (pair.is5090) badges.append(badge(`${refShort} Reference`, 'ka-role-badge'))
         if (pair.delta != null) {
-          badges.append(badge(`+${number(pair.delta, 1, 1)} pts`, 'live'))
+          const tone = pair.delta >= 0 ? 'live' : 'proposal'
+          badges.append(badge(`${signed(pair.delta, 1)} pts`, tone))
         }
         head.append(titleWrap, badges)
 
@@ -727,11 +812,23 @@ function mountThinkingComparator(alexBench, state) {
         if (pair.on) tracks.append(buildTrackRow('Thinking ON', pair.on.expression_score, 'think-fill-on'))
         if (pair.off) tracks.append(buildTrackRow('Thinking OFF', pair.off.expression_score, 'think-fill-off'))
 
-        const vsLocal = pair.on ? +(pair.on.expression_score - topLocal.expression_score).toFixed(1) : null
-        const foot = node('p', 'think-card-foot',
-          vsLocal != null
-            ? `+${number(vsLocal, 1, 1)} pts over #1 local (${number(topLocal.expression_score, 1, 1)}) · within ${number(topCloud.expression_score - pair.on.expression_score, 1, 1)} pts of top cloud (${number(topCloud.expression_score, 1, 1)})`
-            : '')
+        const vsLocal = pair.on
+          ? +(pair.on.expression_score - topLocal.expression_score).toFixed(1)
+          : null
+        const gapCloud = pair.on
+          ? +(topCloud.expression_score - pair.on.expression_score).toFixed(1)
+          : null
+        const localNote = vsLocal != null
+          ? `${signed(vsLocal, 1)} pts ${vsLocal >= 0 ? 'over' : 'vs'} #1 local`
+            + ` (${number(topLocal.expression_score, 1, 1)})`
+          : ''
+        const cloudNote = gapCloud != null
+          ? (gapCloud >= 0
+            ? `within ${number(gapCloud, 1, 1)} pts of top cloud`
+            : `${signed(-gapCloud, 1)} pts above top cloud`)
+            + ` (${number(topCloud.expression_score, 1, 1)})`
+          : ''
+        const foot = node('p', 'think-card-foot', localNote ? `${localNote} · ${cloudNote}` : '')
         card.append(head, tracks, foot)
         cards.push(card)
       }
@@ -743,14 +840,15 @@ function mountThinkingComparator(alexBench, state) {
       for (const arm of flat) {
         const is5090 = /5090/i.test(String(arm.gpu_ref ?? ''))
         const card = node('article', `think-card${is5090 ? ' think-card-5090' : ''}`)
-        const label = arm.gpu_ref
-          ? `${quantDisplayLabel(arm.quant, arm.kv_quant)} · RTX 5090`
+        const gpuLabel = arm.gpu_ref ? shortGpuName(arm.gpu_ref) : ''
+        const label = gpuLabel
+          ? `${quantDisplayLabel(arm.quant, arm.kv_quant)} · ${gpuLabel}`
           : quantDisplayLabel(arm.quant, arm.kv_quant)
         const vsLocal = +(arm.expression_score - topLocal.expression_score).toFixed(1)
         const head = node('div', 'think-card-head')
         head.append(
           node('h3', '', label),
-          badge(`+${number(vsLocal, 1, 1)} vs #1 local`, wantOn ? 'live' : 'proposal'),
+          badge(`${signed(vsLocal, 1)} vs #1 local`, wantOn ? 'live' : 'proposal'),
         )
         const tracks = node('div', 'think-tracks')
         tracks.append(buildTrackRow(wantOn ? 'Thinking ON' : 'Thinking OFF', arm.expression_score, wantOn ? 'think-fill-on' : 'think-fill-off'))
@@ -796,7 +894,7 @@ function scenePill(scene) {
   return pill
 }
 
-function renderWave3Cards(ranking) {
+function renderWave3Cards(ranking, refPolicy) {
   const grid = byId('wave3-grid')
   const summary = byId('ranking-summary')
   if (!grid || !summary) return
@@ -804,13 +902,18 @@ function renderWave3Cards(ranking) {
   const allRuns = [...ranking.ranked_full_runs, ...ranking.in_progress_partial_runs]
   const cleanCutoff = ranking.clean_baseline_policy.min_run_utc
   const judge = ranking.clean_baseline_policy.canonical_judge
+  const refGpuId = refPolicy?.reference_gpu ?? 'rtx-5090-32gb'
+  const refShort = compactGpuName(refPolicy?.reference_gpu_name ?? refGpuId)
 
   summary.textContent = ranking.full_runs_count > 0
-    ? `${ranking.full_runs_count} ranked 5/5 stacks and ${ranking.partial_runs_count} active Wave 3 arms under ${judge} (>= ${cleanCutoff}).`
-    : `${ranking.partial_runs_count} clean Full-Think Wave 3 stacks live under ${judge} (>= ${cleanCutoff}). 0 completed 5/5 suites yet — composite stays null until a clean 5/5 run lands.`
+    ? `${ranking.full_runs_count} ranked 5/5 stacks and ${ranking.partial_runs_count}`
+      + ` active Wave 3 arms under ${judge} (>= ${cleanCutoff}).`
+    : `${ranking.partial_runs_count} clean Full-Think Wave 3 stacks live under ${judge}`
+      + ` (>= ${cleanCutoff}). 0 completed 5/5 suites yet — composite stays null until a`
+      + ' clean 5/5 run lands.'
 
   const cards = allRuns.map(run => {
-    const is5090 = isReference5090Run(run)
+    const is5090 = isReference5090Run(run, refGpuId)
     const gpuLabel = normalizeGpuName(run.gpu, run.recipe_id)
     const card = node('article', `wave3-card${is5090 ? ' wave3-card-5090' : ''}`)
     card.dataset.recipe = run.recipe_id
@@ -822,7 +925,7 @@ function renderWave3Cards(ranking) {
       node('h3', '', gpuLabel),
     )
     const tagWrap = node('div', 'badges')
-    if (is5090) tagWrap.append(badge('1× RTX 5090 Reference', 'ka-role-badge'))
+    if (is5090) tagWrap.append(badge(`${refShort} Reference`, 'ka-role-badge'))
     tagWrap.append(
       run.full_suite
         ? badge(`Ranked #${run.rank} (${run.scenes_passed}/${run.scenes_total})`, 'live')
@@ -1078,8 +1181,13 @@ function renderHardwareGateAndDrawer(alexBench, models) {
     if (refStack) {
       parts.push(metricList('reference-stack-metrics', [
         ['Reference engine & quant', `${refStack.engine} · ${refStack.weights_quant}`, `${refStack.kv_quant} KV · ${refStack.gpu}`],
-        ['Wave 3 Neon Medium', `${number(refStack.judge_rubric_0_100, 1, 1)} / 100 avg`,
-          `${refStack.scenes_passed}/${refStack.scenes_total} scenes · ${number(refStack.effective_tok_per_s, 1, 1)} tok/s · ${number(refStack.avg_fps, 1, 1)} FPS`],
+        [
+          `Wave 3 ${formatJudgeName(refStack.judge_model)}`,
+          `${number(refStack.judge_rubric_0_100, 1, 1)} / 100 avg`,
+          `${refStack.scenes_passed}/${refStack.scenes_total} scenes`
+            + ` · ${number(refStack.effective_tok_per_s, 1, 1)} tok/s`
+            + ` · ${number(refStack.avg_fps, 1, 1)} FPS`,
+        ],
         ['Reference recipe', refStack.recipe_id, `${refStack.judge_model} clean baseline`],
       ]))
     }
@@ -1140,15 +1248,20 @@ export function mountBenchmarks() {
   const thinkingState = { mode: 'paired' }
 
   const renderBenchmarks = ({ alexBench, ranking, models, economics }) => {
+    const refPolicy = alexBench.reference_benchmark_policy
+    const canonicalJudge = ranking.clean_baseline_policy.canonical_judge
     renderScoreboard(alexBench, ranking)
     const allRuns = [...ranking.ranked_full_runs, ...ranking.in_progress_partial_runs]
-    mountParetoChart(allRuns, economics, paretoState)
+    mountParetoChart(allRuns, economics, paretoState, { canonicalJudge, refPolicy })
     mountThinkingComparator(alexBench, thinkingState)
-    renderWave3Cards(ranking)
+    renderWave3Cards(ranking, refPolicy)
     renderArtificialAnalysis(alexBench)
     renderHardwareGateAndDrawer(alexBench, models)
   }
 
   return mountRefresh(loadBenchmarks, renderBenchmarks, ({ alexBench, ranking }) =>
-    `Alex-Bench v${alexBench.schema_version} dated ${alexBench.updated_at_utc.slice(0, 10)} · Realism Mark v${ranking.schema_version} dated ${ranking.updated_at_utc.slice(0, 10)} (UTC).`)
+    `Alex-Bench v${alexBench.schema_version} dated ${alexBench.updated_at_utc.slice(0, 10)}`
+    + ` · Realism Mark v${ranking.schema_version} dated`
+    + ` ${ranking.updated_at_utc.slice(0, 10)} (UTC).`,
+  { alertId: 'benchmarks-status' })
 }

@@ -1,8 +1,9 @@
 import { byId } from './dom.js'
 
-export function mountRefresh(load, render, describe) {
+export function mountRefresh(load, render, describe, { alertId } = {}) {
   const refresh = byId('refresh-feeds')
   const status = byId('feed-status')
+  const alertEl = alertId ? byId(alertId) : null
   let current
 
   async function update(fresh) {
@@ -17,11 +18,21 @@ export function mountRefresh(load, render, describe) {
         throw error
       }
       current = next
-      status.textContent = `${fresh ? 'GitHub catalogs' : 'Bundled catalogs'} · ${describe(current)}`
+      const source = fresh ? 'GitHub catalogs' : 'Bundled catalogs'
+      status.textContent = `${source} · ${describe(current)}`
+      if (alertEl) {
+        alertEl.textContent = ''
+        alertEl.hidden = true
+      }
     } catch {
-      status.textContent = current
+      const message = current
         ? 'GitHub refresh unavailable. The current catalogs are still in use.'
         : 'Bundled catalogs could not be loaded. Reload the page or try refreshing from GitHub.'
+      status.textContent = message
+      if (alertEl && !current) {
+        alertEl.textContent = message
+        alertEl.hidden = false
+      }
     } finally {
       refresh.disabled = false
     }
