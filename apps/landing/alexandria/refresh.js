@@ -1,5 +1,32 @@
-import { hydrateFeedsWithMeta } from './catalogs.js?v=be7ed8d6'
-import { byId, renderLiveMetricsBadge } from './dom.js?v=be7ed8d6'
+import { hydrateFeedsWithMeta } from './catalogs.js?v=c6f7d321'
+import { byId, renderLiveMetricsBadge } from './dom.js?v=c6f7d321'
+
+const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function mergeFeedWithFallback(bundledFeed, liveFeed) {
+  if (!isPlainObject(bundledFeed) || !isPlainObject(liveFeed)) return liveFeed
+  const merged = { ...bundledFeed }
+  for (const [key, value] of Object.entries(liveFeed)) {
+    if (BLOCKED_KEYS.has(key)) continue
+    if (value !== undefined) merged[key] = value
+  }
+  return merged
+}
+
+export function mergeLiveHydration(current, liveData, isSingle = false) {
+  if (!liveData) return null
+  if (isSingle) return mergeFeedWithFallback(current, liveData.__single__)
+  const merged = { ...current }
+  for (const [key, liveFeed] of Object.entries(liveData)) {
+    if (BLOCKED_KEYS.has(key)) continue
+    merged[key] = mergeFeedWithFallback(current?.[key], liveFeed)
+  }
+  return merged
+}
 
 export function mountRefresh(load, render, describe, { alertId, hydrateSpecs, bundledTimestamp } = {}) {
   const refresh = byId('refresh-feeds')
@@ -35,7 +62,7 @@ export function mountRefresh(load, render, describe, { alertId, hydrateSpecs, bu
         const specs = isSingle ? { __single__: hydrateSpecs } : hydrateSpecs
         hydrateFeedsWithMeta(specs).then(res => {
           if (!res || manualFresh || !current) return
-          const merged = isSingle ? res.data.__single__ : { ...current, ...res.data }
+          const merged = mergeLiveHydration(current, res.data, isSingle)
           if (!merged) return
           try {
             render(merged)

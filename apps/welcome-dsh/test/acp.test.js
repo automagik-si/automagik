@@ -669,6 +669,32 @@ const nativeAgent = (id, over = {}) => agent(id, {
   ...over,
 })
 
+test('Grok Build passes through Coding agents with chat sign-in and app updates', async () => {
+  const id = 'acp-grok'
+  const acp = fakeAcp([agent(id, {
+    key: 'grok', name: 'Grok Build', authScope: 'isolated', signInVia: 'chat', signedIn: false,
+    connector: { state: 'ready', native: true },
+    cli: { found: true, state: 'ready', version: '9.9.9', install: 'manual', updates: 'app' },
+    appSignIn: true, signingIn: true, signInUrl: 'https://example.test/opaque',
+    signInAttempt: '0a1b2c3d-1111-2222-3333-444455556666', signInPaste: true,
+    signInChecking: true, signInExpiresAt: 1_800_000_000_000, signInError: 'expired',
+    signInEnd: 'window', userCode: 'SYNTHETIC', prompt: { id: 'test' },
+  })])
+  const fake = host({ acp })
+  const { value } = await fake.handle('acp')
+  const [row] = value.agents
+  assert.equal(row.id, id)
+  assert.equal(row.signInVia, 'chat')
+  assert.equal(row.authScope, 'isolated')
+  assert.equal(row.connector.native, true)
+  assert.equal(row.cli.updates, 'app')
+  assert.equal(row.signedIn, false)
+  for (const key of ['appSignIn', 'signingIn', 'signInUrl', 'signInAttempt', 'signInPaste',
+    'signInChecking', 'signInExpiresAt', 'signInError', 'signInEnd', 'userCode', 'prompt']) {
+    assert.equal(Object.hasOwn(row, key), false, key)
+  }
+})
+
 test('the native agents pass through with their terminal sign-in command, and their switch is their own key', async () => {
   const acp = fakeAcp([agent('acp-claude'), ...Object.keys(NATIVE).map(id => nativeAgent(id, { on: false, connector: { state: 'off', native: true }, signedIn: undefined }))])
   const fake = host({ acp, entries: { 'omni-ai': {}, [ACP_ENTRY]: {} } })

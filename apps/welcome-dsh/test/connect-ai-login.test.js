@@ -39,11 +39,18 @@ const react = {
 const requests = []
 let acpRows = []
 // The host's Claude and ChatGPT rows over the agents (src/host/ais.js): set up only signed in.
-const cliRow = (id, agent) => ({ ...VENDORS.find(vendor => vendor.id === id), ready: agent?.signedIn === true, on: false, found: null, signIn: agent !== undefined, ...(agent ? { cli: agentView(agent) } : {}) })
+const cliRow = (id, agent) => {
+  const vendor = VENDORS.find(item => item.id === id)
+  return { ...vendor, ready: agent?.signedIn === true, on: false, found: null,
+    ...(vendor.optionalCli ? {} : { signIn: agent !== undefined }),
+    ...(agent ? { cli: agentView(agent) } : {}) }
+}
 // Antigravity's row (#2048) only when acp-dsh offers its sign-in in the app, as the host lists it.
 const agyOf = () => acpRows.find(agent => agent.id === 'acp-antigravity' && agent.appSignIn === true)
+const grokOf = () => acpRows.find(agent => agent.id === 'acp-grok')
 const aisRows = () => [cliRow('claude', acpRows.find(agent => agent.id === 'acp-claude')), cliRow('chatgpt', acpRows.find(agent => agent.id === 'acp-codex')),
-  ...(agyOf() ? [cliRow('antigravity', agyOf())] : [])]
+  ...(agyOf() ? [cliRow('antigravity', agyOf())] : []),
+  ...(grokOf() ? [cliRow('grok-build', grokOf())] : [])]
 // acp-dsh's answers to the agents' own endpoints: the switch moves the agent's `on`; a test may
 // set `acpAnswer` to refuse or change what an endpoint does.
 let acpAnswer = () => undefined
@@ -154,6 +161,44 @@ const signedOutCodex = {
   signedIn: false,
   model: { listed: true }, restartNeeded: false,
 }
+
+test('Grok Build uses the Bot chat handoff from Connect AI', async () => {
+  requests.length = 0
+  acpRows = [{
+    id: 'acp-grok', key: 'grok', name: 'Grok Build', on: true, signedIn: false,
+    signInVia: 'chat', authScope: 'isolated', connector: { native: true, state: 'ready' },
+    cli: { found: true, state: 'ready', install: 'manual', updates: 'app', version: '9.9.9' },
+  }]
+  const opened = []
+  sandbox[BRIDGE] = { open: provider => { opened.push(provider); return true } }
+  const run = runHook(() => ui.ConnectAiStep({ stepId: 'omni-connect-ai',
+    complete: () => assert.fail('opening the chat does not complete the step'),
+    openSection: () => {},
+  }))
+  try {
+    await run.settle()
+    switchOf(render(run.current), 'Grok Build').props.onClick()
+    await run.settle()
+    const tree = render(run.current)
+    assert.match(textOf(tree), /Found the grok CLI on this computer \(version 9\.9\.9\)/)
+    assert.match(textOf(tree), /Sign in from a Bot's chat/)
+    const before = requests.length
+    const [button] = buttons(tree, 'Sign in')
+    assert.ok(button)
+    button.props.onClick()
+    await run.settle()
+    assert.deepEqual(opened, ['acp-grok'])
+    assert.deepEqual(requests.slice(before), [])
+    assert.equal(run.current.type, ui.StepAside)
+    acpRows = []
+    buttons(render(run.current), 'Back to setup')[0].props.onClick()
+    await run.settle()
+    assert.equal(switchOf(render(run.current), 'Grok Build'), undefined)
+  } finally {
+    delete sandbox[BRIDGE]
+    run.done()
+  }
+})
 
 test('ChatGPT\'s Sign in opens Codex\'s sign-in in the Bot chat through the bridge, steps aside, and never completes the step', async () => {
   requests.length = 0

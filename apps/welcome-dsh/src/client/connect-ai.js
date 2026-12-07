@@ -33,7 +33,7 @@ import { t } from './i18n.js'
 export const VENDOR_TERMS = 'Personal use under the vendor\'s terms'
 // How many "Add another" rows show before "Show N more".
 export const FIRST_OTHERS = 4
-export const LOGOS = { gateway: '⇄', claude: 'C', chatgpt: 'G', antigravity: LOGO_OF['acp-antigravity'], deepseek: 'D', kimi: 'K', copilot: 'P', grok: 'X', openai: 'O', openrouter: 'R', zai: 'Z', moonshot: 'M', opencode: 'OC', cliproxy: '⇄', ollama: 'L' }
+export const LOGOS = { gateway: '⇄', claude: 'C', chatgpt: 'G', antigravity: LOGO_OF['acp-antigravity'], 'grok-build': LOGO_OF['acp-grok'], deepseek: 'D', kimi: 'K', copilot: 'P', grok: 'X', openai: 'O', openrouter: 'R', zai: 'Z', moonshot: 'M', opencode: 'OC', cliproxy: '⇄', ollama: 'L' }
 
 // dsh-subscriptions' vendors as rows, when that plugin is here.
 export function subscriptionRows(subscriptions) {
@@ -212,7 +212,7 @@ function SignInOrKey({ row, provider, onSaved, onClose }) {
 
 // The rows that are a CLI, and the agent behind each: the page's latest look at it, else the
 // host's (row.cli). Without acp-dsh there is none.
-export const CLI_ROWS = { claude: 'acp-claude', chatgpt: 'acp-codex', antigravity: 'acp-antigravity' }
+export const CLI_ROWS = { claude: 'acp-claude', chatgpt: 'acp-codex', antigravity: 'acp-antigravity', 'grok-build': 'acp-grok' }
 function cliAgentOf(row, acp) {
   const id = CLI_ROWS[row.id]
   if (id === undefined) return undefined
@@ -223,6 +223,7 @@ const acpBusy = acp => (acp ? acp.busy !== null : false)
 const canSignIn = agent => agent.cli.found === true && agent.cli.state !== 'installing' && agent.cli.state !== 'failed' && agent.cli.updating !== true
 // An agent that signs in here, in the app (Antigravity): its row installs and signs in in place.
 const appRow = agent => agent?.appSignIn === true
+const nativeSetup = agent => appRow(agent) || agent?.signInVia === 'chat'
 
 // Antigravity's setup: its own lines, as in Settings (Install, Sign in, the link, Copy and the
 // paste field), never the "in a Bot's chat" button or a key. Cancel before it is signed in turns
@@ -248,7 +249,7 @@ function CliSetup({ row, agent, acp, onSaved, onClose }) {
   if (way === 'key' || (agent === undefined && row.keyUrl)) return h(KeyForm, { row, provider: providerOf(row), onSaved })
   if (agent === undefined) return h('p', null, t('This DSH offers no {name} sign-in.', { name: row.name }))
   const busy = acpBusy(acp)
-  const signIn = canSignIn(agent)
+  const signIn = agent.signInVia !== 'chat' && canSignIn(agent)
   const failure = connectorFailureLine(agent)
   const lines = signIn ? [failure].filter(Boolean) : agentLines(agent)
   const problem = acp?.problems?.[agent.id]
@@ -297,7 +298,7 @@ export function Row({ row, acp, open, busy, problem, onFlip, onSaved, onClose, o
   // pending): where it stands, under the row.
   const agent = cliAgentOf(row, acp)
   // Antigravity on but not signed in, with its setup closed (a reload): its lines, under the row.
-  const settling = !row.on && !open && agent?.on === true && ((agent.signedIn === true && agent.cli.found === true) || appRow(agent))
+  const settling = !row.on && !open && agent?.on === true && ((agent.signedIn === true && agent.cli.found === true) || nativeSetup(agent))
   const failure = !open && !settling ? connectorFailureLine(agent) : undefined
   const lines = settling ? agentLines(agent) : [failure].filter(Boolean)
   const agentProblem = appRow(agent) && !open ? acp?.problems?.[agent.id] : null
@@ -360,7 +361,7 @@ export function ConnectAiStep(props) {
     // Antigravity: the flip is the person's word to turn it on (acp-dsh's own switch), and
     // opens its setup; a second flip before it is signed in turns it back off.
     const agent = cliAgentOf(row, acp)
-    if (action === 'setup' && appRow(agent)) {
+    if (action === 'setup' && nativeSetup(agent)) {
       if (!acp.isOn(agent)) {
         if (await acp.flip(agent)) setOpen(row.id)
       } else if (open === row.id) {

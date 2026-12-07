@@ -35,6 +35,7 @@ const CHOICE_MS = 500
 const CHOICE_TRIES = 8
 const known = provider => Object.hasOwn(SIGN_IN_NAMES, provider)
 const PASTES = new Set(['acp-claude', 'acp-antigravity'])
+const RETIRE_ON_FRESH = new Set(['acp-antigravity', 'acp-grok'])
 const CLOSES_ON_MOVE = new Set(['offer', 'account', 'failed', 'interrupted'])
 const ACCESS_REQUIRED = 'MODEL_ACCESS_REQUIRED'
 const ACCOUNT_CHANGED = 'bot/account-changed'
@@ -353,7 +354,7 @@ export function createCliLogin({ actions, pollMs = 1500, now = Date.now, timers 
         if (fresh) {
           // Switch admission belongs to the host. The cached status only selects the wording.
           // Antigravity retires its home on Continue, so it always shows the warning.
-          patchRow(botId, seq, { busy: false, confirm: provider === 'acp-antigravity' || current?.signedIn !== false })
+          patchRow(botId, seq, { busy: false, confirm: RETIRE_ON_FRESH.has(provider) || current?.signedIn !== false })
           return true
         }
         // Already signed in on this computer, to an account that waits for the person.
@@ -527,7 +528,7 @@ export function createCliLogin({ actions, pollMs = 1500, now = Date.now, timers 
       let switched
       try {
         switched = await actions.cliLoginSwitch(botId, provider,
-          ...(row.fresh ? [{ fresh: true, ...(provider === 'acp-antigravity' ? {} : { keep: true }) },
+          ...(row.fresh ? [{ fresh: true, ...(RETIRE_ON_FRESH.has(provider) ? {} : { keep: true }) },
             { confirmed: row.confirm === true, model: row.ref }] : []))
       } catch (error) {
         // A refused switch keeps the failed row, with the host's sentence: Try again asks again.

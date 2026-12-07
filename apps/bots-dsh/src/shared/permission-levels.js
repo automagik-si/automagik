@@ -12,7 +12,7 @@ export const AUTO_ROW = 'workspace-write:auto'
 import { routeOf } from './routes.js'
 
 export const OWN_MODE_MARKS = ['acp-codex', 'acp-claude']
-export const TEAM_MARKS = ['acp-hermes', 'acp-antigravity', 'acp-omp']
+export const TEAM_MARKS = ['acp-hermes', 'acp-antigravity', 'acp-omp', 'acp-grok']
 export function markOf(ref) {
   if (typeof ref !== 'string') return undefined
   const slash = ref.indexOf('/')

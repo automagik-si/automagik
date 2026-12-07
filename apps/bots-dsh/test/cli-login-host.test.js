@@ -12,6 +12,9 @@ import { install as installHostModels } from '../src/host/host-models.js'
 import { createCliLogin } from '../src/client/cli-login-state.js'
 import { teamActions } from '../src/client/team-actions.js'
 import { isSignInUrl as welcomeSignInUrl } from '../../welcome-dsh/src/host/sign-in-url.js'
+import {
+  grokLoginUrl, grokLoginUrlWithoutCode, grokUserCode, invalidGrokLoginUrls,
+} from '../../acp-dsh/test/fixtures/grok-sign-in-cases.mjs'
 import { CLAUDE, CODEX, reservationAcp } from './fixtures/account-reservations.js'
 
 const ATTEMPT = randomUUID()
@@ -629,6 +632,46 @@ const AGY = 'acp-antigravity'
 const AGY_URL = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=1-a.apps.googleusercontent.com'
   + '&redirect_uri=http%3A%2F%2Flocalhost%3A41234%2Fauth%2Fcallback&response_type=code&state=s1-state-0001'
 const PASTED = 'http://localhost:41234/auth/callback?code=4%2F0Abc-secret&state=s1-state-0001'
+
+test('Grok Build uses the same exact link rule as the ACP sign-in reader', () => {
+  assert.equal(cliLoginUrl(grokLoginUrl, 'acp-grok'), grokLoginUrl)
+  assert.equal(cliLoginUrl(grokLoginUrlWithoutCode, 'acp-grok'), grokLoginUrlWithoutCode)
+  for (const [label, value] of invalidGrokLoginUrls) {
+    assert.equal(cliLoginUrl(value, 'acp-grok'), undefined, label)
+  }
+})
+
+test('Grok chat sign-in carries the device code and retires on a fresh account', async () => {
+  const h = fixture()
+  const id = 'acp-grok'
+  const body = { botId: 'a', provider: id }
+  h.bots.a.model = `${id}/grok-4.7`
+  h.acp.authScope = 'isolated'
+  h.acp.freshChatLogin = true
+  const waiting = {
+    id, attemptId: ATTEMPT, status: 'waiting', url: grokLoginUrl, userCode: grokUserCode,
+  }
+  const ready = { id, attemptId: ATTEMPT, status: 'ready' }
+  h.acp.loginStart = async (...args) => {
+    h.calls.push(['start', ...args])
+    return { ...waiting, prompt: { id: 'claude-code', secret: true } }
+  }
+  h.acp.loginStatus = async () => ready
+  h.acp.account = async (...args) => {
+    h.calls.push(['account', ...args])
+    return { id, signedIn: true, consent: 'needed', account: { email: 'fixture@example.test' } }
+  }
+  h.acp.accountSwitch = async (...args) => { h.calls.push(['switch', ...args]); return waiting }
+  assert.deepEqual(await h.actions['cli-login-start'](body), waiting)
+  assert.deepEqual(await h.actions['cli-login-status']({ ...body, attemptId: ATTEMPT }), ready)
+  assert.deepEqual(await h.actions['cli-login-switch']({ ...body, fresh: true }), {
+    ...waiting, signedIn: false,
+  })
+  assert.deepEqual(h.calls, [
+    ['start', id, { label: 'a' }], ['switch', id, { label: 'a', fresh: true }],
+  ])
+})
+
 function agyFixture() {
   const h = fixture()
   const attempt = { id: AGY, attemptId: ATTEMPT, status: 'waiting', expiresAt: 123456, expiresBy: 'app', url: AGY_URL, prompt: { id: 'agy-callback', secret: true } }

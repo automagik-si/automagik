@@ -38,7 +38,7 @@ const ACP_HARNESS = Object.freeze({ claude: 'claude-code', codex: 'codex', gemin
 // host's when it names one in a sentence. A catalog row's own brand (`providerName`) wins.
 export const ACP_NAME = Object.freeze({
   'acp-claude': 'Claude Code', 'acp-codex': 'Codex', 'acp-hermes': 'Hermes',
-  'acp-antigravity': 'Antigravity', 'acp-omp': 'omp',
+  'acp-antigravity': 'Antigravity', 'acp-omp': 'omp', 'acp-grok': 'Grok Build',
 })
 
 // The providers pi-ai connects, from DSH's configurable-provider directory: what a caller

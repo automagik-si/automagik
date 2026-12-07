@@ -110,7 +110,10 @@ test('every row that signs in names its own provider; Claude\'s key is pi-ai\'s 
   // ChatGPT signs in only through Codex, Claude through Claude Code (or its key): no DSH sign-in.
   assert.equal(providers.chatgpt, undefined)
   // Antigravity is a third CLI row (#2048, Connect AI).
-  assert.deepEqual(plain(CLI_ROWS), { claude: 'acp-claude', chatgpt: 'acp-codex', antigravity: 'acp-antigravity' })
+  assert.deepEqual(plain(CLI_ROWS), {
+    claude: 'acp-claude', chatgpt: 'acp-codex', antigravity: 'acp-antigravity',
+    'grok-build': 'acp-grok',
+  })
   assert.equal(plain(LOGOS).antigravity, 'AG')
   assert.equal(Object.values(providers).filter(provider => provider === 'anthropic').length, 1)
   assert.ok(!Object.values(providers).includes('claude'))

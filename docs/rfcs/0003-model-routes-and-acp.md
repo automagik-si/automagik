@@ -1364,3 +1364,26 @@ November 22 and November 23 native-tools amendments. Those amendments record the
   enforce effective restrictions while the old linked Omni provider is installed and until
   the host certifies the committed replacement policy. Holding Omni or the chief position alone does not lock native tools on the
   certified path. Standalone native DSH Sessions retain their existing policy.
+
+## Amendment: Grok Build (2026-12-06)
+
+- `acp-grok` is optional and off by default. The first install requires a click. Automagik
+  installs its managed binary from `https://x.ai/cli/stable` and applies only newer updates,
+  keeping the binary of any running session in place.
+- Grok Build uses the installation's own home. Sign-in from a Bot's chat shows xAI's sign-in
+  link and code. ACP uses `cached_token` only when offered, and sign-in
+  requires `auth.json` in that home. Signing out or switching accounts retires the home.
+- The catalog lists only included model IDs reported by the signed-in account. Before each
+  turn the client confirms the model and reads `_x.ai/billing` and `_x.ai/auto-topup-rule`
+  over the live ACP connection, with a shared 20-second deadline and the turn's Stop signal.
+  The gate requires an individual account with zero prepaid credit, zero pay-as-you-go cap
+  and Auto Top-up disabled. It refuses team, backend-billed and API-key accounts, and any
+  error, timeout or unrecognized reply. Billing replies are used for that turn only and the
+  host log records only the fixed refusal class.
+- Native tools start off for a new Bot. Grok Build offers no ACP session modes, so both
+  launches pass `--permission-mode default` and set `yoloMode` and `autoMode` to `false` in
+  the session's `_meta` to start in ask mode. OFF passes `--deny '*'`, disables web search and
+  subagents, and stops the reply on a tool notification. OFF verification on the installed
+  version is pending Stage 6. ON uses Grok Build's ask mode with DSH approvals under the Bot's
+  level, while `image_gen`, `image_edit`, `image_to_video` and `reference_to_video` stay
+  denied. Grok Build has no DSH tool bridge and cannot be a Solver.

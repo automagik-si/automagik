@@ -410,7 +410,9 @@ test('restore asks for an Antigravity attempt too; none adds nothing, one this B
   const { actions, calls } = fakeHost()
   const page = createCliLogin({ actions, timers: clock.timers, now: clock.now })
   await page.restore('a')
-  assert.deepEqual(calls.filter(call => call[0] === 'current').map(call => call[2]), ['acp-codex', 'acp-claude', AGY])
+  assert.deepEqual(calls.filter(call => call[0] === 'current').map(call => call[2]), [
+    'acp-codex', 'acp-claude', AGY, 'acp-grok',
+  ])
   assert.deepEqual(page.getSnapshot().rows, {})
   page.dispose()
   const live = fakeHost()

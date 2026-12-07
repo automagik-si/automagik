@@ -8,8 +8,8 @@ import { providerOfRef, targetOf } from './composer-packs.js'
 const LOADING_NOTICE = 'Your team is still loading. Try /login again in a moment.'
 const GROUP_NOTICE = "Sign-in runs in a Bot's chat. Open the Bot whose AI you want to sign in."
 const NO_MODEL_NOTICE = 'Choose an AI for this Bot first.'
-const SETUP_AI_NOTICE = 'Sign-in from the chat is for Claude Code, Codex and Antigravity. Set up this AI in Settings.'
-const SETUP_PROVIDER_NOTICE = 'Sign-in from the chat is for Claude Code, Codex and Antigravity. Set up {provider} in Settings.'
+const SETUP_AI_NOTICE = 'Sign-in from the chat is for Claude Code, Codex, Antigravity and Grok Build. Set up this AI in Settings.'
+const SETUP_PROVIDER_NOTICE = 'Sign-in from the chat is for Claude Code, Codex, Antigravity and Grok Build. Set up {provider} in Settings.'
 
 const loginNotice = (key, params) => ({ kind: 'notice', key, params })
 const isBotChat = (roster, sessionId) => {

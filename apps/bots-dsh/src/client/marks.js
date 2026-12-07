@@ -4,8 +4,8 @@
 // - DSH: @deepseek-ai/dsh-client-ui-primitives FishLogo (MIT, Copyright (c) 2026 DeepSeek),
 //   the mark DSH's own official brand package puts in its sidebar.
 // - Herdr: the ram and terminal prompt of herdr-app's app icon (Apache-2.0, herdrdev/herdr).
-// - Claude Code, Codex, Hermes, Antigravity: LobeHub's marks (MIT, Copyright (c) 2023 LobeHub),
-//   the icons Herdr's own programs table shows for those agents.
+// - Claude Code, Codex, Hermes, Antigravity and Grok Build: LobeHub's marks (MIT,
+//   Copyright (c) 2023 LobeHub), as shown in Herdr's programs table.
 // - omp (Oh My Pi): Herdr ships no omp icon, so this is the official mark of Pi, the agent omp
 //   forks (MIT, Mario Zechner); it is named as the closest existing official asset in the PR.
 // Hermes and Pi expect a host ink or a white fill: they are painted #8a8f98, which stays legible
@@ -505,6 +505,18 @@ const AGENT_MARK = {
     'ZlRmxvb2Q+PGZlQmxlbmQgaW49IlNvdXJjZUdyYXBoaWMiIGluMj0iQmFja2dyb3VuZEltYWdlRml4IiByZXN1bHQ9In' +
     'NoYXBlIj48L2ZlQmxlbmQ+PGZlR2F1c3NpYW5CbHVyIHJlc3VsdD0iZWZmZWN0MV9mb3JlZ3JvdW5kQmx1cl85NzdfMT' +
     'E1IiBzdGREZXZpYXRpb249IjMuMzAzIj48L2ZlR2F1c3NpYW5CbHVyPjwvZmlsdGVyPjwvZGVmcz48L3N2Zz4=',
+  grok: 'data:image/svg+xml;base64,PHN2ZyBmaWxsPSIjOGE4Zjk4IiBmaWxsLXJ1bGU9ImV2ZW5vZGQiIGhlaWdo' +
+    'dD0iMWVtIiBzdHlsZT0iZmxleDpub25lO2xpbmUtaGVpZ2h0OjEiIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9' +
+    'IjFlbSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU+R3JvazwvdGl0bGU+PHBhdGgg' +
+    'ZD0iTTkuMjcgMTUuMjlsNy45NzgtNS44OTdjLjM5MS0uMjkuOTUtLjE3NyAxLjEzNy4yNzIuOTggMi4zNjkuNTQy' +
+    'IDUuMjE1LTEuNDEgNy4xNjktMS45NTEgMS45NTQtNC42NjcgMi4zODItNy4xNDkgMS40MDZsLTIuNzExIDEuMjU3' +
+    'YzMuODg5IDIuNjYxIDguNjExIDIuMDAzIDExLjU2Mi0uOTUzIDIuMzQxLTIuMzQ0IDMuMDY2LTUuNTM5IDIuMzg4' +
+    'LTguNDJsLjAwNi4wMDdjLS45ODMtNC4yMzIuMjQyLTUuOTI0IDIuNzUtOS4zODMuMDYtLjA4Mi4xMi0uMTY0LjE3' +
+    'OS0uMjQ4bC0zLjMwMSAzLjMwNXYtLjAxTDkuMjY3IDE1LjI5Mk03LjYyMyAxNi43MjNjLTIuNzkyLTIuNjctMi4z' +
+    'MS02LjgwMS4wNzEtOS4xODQgMS43NjEtMS43NjMgNC42NDctMi40ODMgNy4xNjYtMS40MjVsMi43MDUtMS4yNWE3' +
+    'LjgwOCA3LjgwOCAwIDAwLTEuODI5LTFBOC45NzUgOC45NzUgMCAwMDUuOTg0IDUuODNjLTIuNTMzIDIuNTM2LTMu' +
+    'MzMgNi40MzYtMS45NjIgOS43NjQgMS4wMjIgMi40ODctLjY1MyA0LjI0Ni0yLjM0IDYuMDIyLS41OTkuNjMtMS4x' +
+    'OTkgMS4yNTktMS42ODIgMS45MjVsNy42Mi02LjgxNSI+PC9wYXRoPjwvc3ZnPg==',
   omp: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9Ij' +
     'AgMCA4MDAgODAwIj4KICA8cGF0aCBmaWxsPSIjOGE4Zjk4IiBmaWxsLXJ1bGU9ImV2ZW5vZGQiIGQ9IgogICAgTTE2NS' +
     '4yOSAxNjUuMjkKICAgIEg1MTcuMzYKICAgIFY0MDAKICAgIEg0MDAKICAgIFY1MTcuMzYKICAgIEgyODIuNjUKICAgIF' +

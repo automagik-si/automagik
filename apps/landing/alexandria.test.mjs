@@ -13,6 +13,7 @@ import {
   isRecipeCatalog, referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
 } from './alexandria/catalogs.js'
 import { formatLiveMetricsBadge, formatRelativeAge, formatUtcStamp } from './alexandria/dom.js'
+import { mergeLiveHydration } from './alexandria/refresh.js'
 import {
   ENERGY_NOTE_ANGLES, ENERGY_NOTE_SYSTEM_EN, ENERGY_NOTE_SYSTEM_PT_BR,
   MAX_BODY_BYTES as PROXY_MAX_BODY_BYTES, MAX_IMAGE_BODY_BYTES as PROXY_MAX_IMAGE_BODY_BYTES,
@@ -4068,4 +4069,60 @@ test('Final-Answer Unslop v2 (zero word lists) and dedicated Alex-Bench PT-BR (0
   assert.equal(byId.get('ptbr_final_answer_unslop_brwac')?.isLive, false)
   assert.equal(buildFinalAnswerUnslopView({}), null)
   assert.equal(buildPtbrBenchmarkRows({}), null)
+
+  // Gate 'Zero Hardcoded Word Lists' badge honestly on policy.zero_hardcoded_word_lists
+  const unslopFalse = buildFinalAnswerUnslopView({
+    final_answer_slop_policy: {
+      ...alexBench.final_answer_slop_policy,
+      zero_hardcoded_word_lists: false,
+    },
+  })
+  assert.equal(unslopFalse.zeroHardcodedWordLists, false)
+  assert.match(
+    read('./alexandria/benchmarks.js'),
+    /view\.zeroHardcodedWordLists\s*\?\s*\[badge\('Zero Hardcoded Word Lists',\s*'live'\)\]\s*:\s*\[\]/,
+  )
+})
+
+test('mergeLiveHydration preserves newer bundled schema sections when live D1 feed omits them', () => {
+  const bundled = {
+    alexBench: {
+      updated_at_utc: '2026-12-07T18:00:00Z',
+      models: [{ model: 'bundled' }],
+      final_answer_slop_policy: { scorer_id: 'v2', zero_hardcoded_word_lists: true },
+      alex_bench_ptbr: { section_id: 'alex-bench-ptbr-v1', datasets: [{ id: 'enem' }] },
+      composite: 52.97,
+    },
+    recipes: { count: 33 },
+  }
+  const olderLive = {
+    alexBench: {
+      updated_at_utc: '2026-12-07T19:00:00Z',
+      models: [{ model: 'live' }],
+      composite: null,
+    },
+  }
+  const merged = mergeLiveHydration(bundled, olderLive, false)
+  assert.equal(merged.alexBench.updated_at_utc, '2026-12-07T19:00:00Z')
+  assert.deepEqual(merged.alexBench.models, [{ model: 'live' }])
+  // Live explicit null/0/false MUST override bundled values
+  assert.equal(merged.alexBench.composite, null)
+  // Missing top-level schema keys from older D1 snapshot fall back to bundled keys
+  assert.equal(merged.alexBench.final_answer_slop_policy.scorer_id, 'v2')
+  assert.equal(merged.alexBench.alex_bench_ptbr.section_id, 'alex-bench-ptbr-v1')
+  assert.deepEqual(merged.recipes, { count: 33 })
+
+  // Single-feed mode preserves missing schema keys while overriding live keys
+  const single = mergeLiveHydration(
+    { updated_at_utc: 'old', new_section: { ok: true } },
+    { __single__: { updated_at_utc: 'live', count: 0 } },
+    true,
+  )
+  assert.deepEqual(single, { updated_at_utc: 'live', count: 0, new_section: { ok: true } })
+
+  // Blocks prototype pollution keys
+  const unsafeLive = JSON.parse('{"alexBench":{"updated_at_utc":"live","__proto__":{"polluted":true}}}')
+  const safeMerged = mergeLiveHydration(bundled, unsafeLive, false)
+  assert.equal(({}).polluted, undefined)
+  assert.equal(safeMerged.alexBench.updated_at_utc, 'live')
 })

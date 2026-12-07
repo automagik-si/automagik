@@ -21,6 +21,7 @@ import { assertLoadable, eventsOf } from './support/bridge-host.js'
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
 const unixOnly = { skip: process.platform === 'win32' ? 'the fake CLIs use a POSIX shebang' : false }
 const NATIVE = Object.keys(AGENTS).filter(id => isNative(AGENTS[id]))
+const PATH_NATIVE = NATIVE.filter(id => AGENTS[id].cliInstall?.managedOnly !== true)
 const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`
 
 // A fake CLI named `name` in `dir`: started with any arguments, it is the fake agent with `env`.
@@ -108,16 +109,27 @@ const textIn = chunks => chunks.filter(chunk => chunk.type === 'text-delta').map
 const thoughtIn = chunks => chunks.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text).join('')
 const row = async (h, id) => (await h.service.status()).agents.find(agent => agent.id === id)
 
-test('the table holds Hermes, Antigravity and omp as native rows: a CLI and its ACP arguments, no adapter', () => {
-  assert.deepEqual(NATIVE, ['acp-hermes', 'acp-antigravity', 'acp-omp'])
-  assert.deepEqual(NATIVE.map(id => [AGENTS[id].key, AGENTS[id].cli, [...AGENTS[id].launch.args]]), [['hermes', 'hermes', ['acp']], ['antigravity', 'agy', ['acp']], ['omp', 'omp', ['acp']]])
+test('the table holds four native rows with a CLI and ACP arguments', () => {
+  assert.deepEqual(NATIVE, ['acp-hermes', 'acp-antigravity', 'acp-omp', 'acp-grok'])
+  const nativeLaunches = NATIVE.map(id => {
+    const { key, cli, launch } = AGENTS[id]
+    return [key, cli, [...launch.args]]
+  })
+  assert.deepEqual(nativeLaunches, [
+    ['hermes', 'hermes', ['acp']], ['antigravity', 'agy', ['acp']], ['omp', 'omp', ['acp']],
+    ['grok', 'grok', ['--no-auto-update', '--no-subagents', '--permission-mode', 'default',
+      '--deny', 'image_gen', '--deny', 'image_edit', '--deny', 'image_to_video',
+      '--deny', 'reference_to_video',
+      'agent', '--no-leader', 'stdio']],
+  ])
   for (const id of NATIVE) {
     const spec = AGENTS[id]
     assert.equal(spec.adapter, undefined)
     assert.equal(spec.cliPackage, undefined)
     assert.match(spec.installUrl, /^https:\/\//)
     assert.match(spec.signInHint, new RegExp(`^${spec.cli} `))
-    assert.ok(spec.fallback.some(model => model.id === 'default'))
+    if (id === 'acp-grok') assert.deepEqual(spec.fallback, [])
+    else assert.ok(spec.fallback.some(model => model.id === 'default'))
     // The strict mode, whatever the level: DSH's approval answers what the agent asks.
     for (const level of [{}, { auto: true }, { full: true }, { sandbox: 'read-only' }]) assert.deepEqual(spec.modeFor(level), ['default'])
   }
@@ -207,7 +219,7 @@ test('turned on with its CLI here, a native agent is offered at once: no connect
   assert.deepEqual(g.logins, [], 'no CLI status command is run for a native agent')
 })
 
-for (const id of NATIVE) {
+for (const id of PATH_NATIVE) {
   test(`${id}: a turn runs through its CLI started with "acp", in its default mode, with no bridge even with dshTools on`, unixOnly, async (t) => {
     const spec = AGENTS[id]
     const scratch = mkdtempSync(join(tmpdir(), 'acp-dsh-native-cli-'))
@@ -438,7 +450,7 @@ function loop(session, provider) {
   }
 }
 
-for (const id of NATIVE) {
+for (const id of PATH_NATIVE) {
   test(`${id}: with dshTools on, its turns put no bridge row and no guard on the Session, and the stored log loads`, unixOnly, async (t) => {
     const spec = AGENTS[id]
     const scratch = mkdtempSync(join(tmpdir(), 'acp-dsh-native-cli-'))

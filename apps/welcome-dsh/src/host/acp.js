@@ -26,7 +26,7 @@ import { isSignInUrl } from './sign-in-url.js'
 export const ACP_SERVICE = 'acpAgents'
 export const ACP_ENTRY = 'acp-dsh'
 // Claude Code and Codex, then the native-ACP agents (acp-dsh #959): Hermes, Antigravity, omp.
-export const ACP_IDS = ['acp-claude', 'acp-codex', 'acp-hermes', 'acp-antigravity', 'acp-omp']
+export const ACP_IDS = ['acp-claude', 'acp-codex', 'acp-hermes', 'acp-antigravity', 'acp-omp', 'acp-grok']
 
 const AgentId = z.enum(ACP_IDS)
 const RefreshPayload = z.object({ refresh: z.boolean().optional() })
@@ -104,12 +104,14 @@ const shownPath = (path) => {
 
 export function agentView(agent) {
   const check = agent.signInCheck
+  const chatSignIn = agent.id === 'acp-grok' && agent.signInVia === 'chat'
   return {
     id: agent.id,
     key: agent.key,
     name: agent.name,
     on: agent.on === true,
     ...(agent.authScope === 'isolated' ? { authScope: 'isolated' } : {}),
+    ...(chatSignIn ? { signInVia: 'chat' } : {}),
     // The CLI as acp-dsh's own store has it (#749): installing, failed or ready, its version and
     // an update under way, redacted like the connector's.
     cli: {
@@ -117,10 +119,11 @@ export function agentView(agent) {
       ...(typeof agent.cli?.installUrl === 'string' && agent.cli.installUrl.startsWith('https://') ? { installUrl: agent.cli.installUrl } : {}),
       // The terminal command that signs in to a CLI with no sign-in in the app (isSignInHint).
       // Never for one that signs in here (Antigravity): no command reaches its row (#2048).
-      ...(agent.appSignIn !== true && isSignInHint(agent.cli?.signInHint) ? { signInHint: agent.cli.signInHint } : {}),
+      ...(!chatSignIn && agent.appSignIn !== true && isSignInHint(agent.cli?.signInHint) ? { signInHint: agent.cli.signInHint } : {}),
       // A CLI the app installs only when the person clicks Install (Antigravity), and whether
       // the copy found is the one it installed (its row says it updates itself).
       ...(agent.cli?.install === 'manual' ? { install: 'manual', ...(agent.cli.managed === true ? { managed: true } : {}) } : {}),
+      ...(agent.cli?.updates === 'app' ? { updates: 'app' } : {}),
       ...(['missing', 'installing', 'failed', 'ready'].includes(agent.cli?.state) ? { state: agent.cli.state } : {}),
       ...(typeof agent.cli?.version === 'string' ? { version: shownText(redactText(agent.cli.version)).slice(0, 80) } : {}),
       ...(agent.cli?.updating === true ? { updating: true } : {}),
@@ -147,22 +150,24 @@ export function agentView(agent) {
     // Signed in on this computer, to an account the person has not confirmed for the app
     // (#869, acp-dsh's consent): only that it waits, never who it is.
     ...(agent.signedIn === true && agent.consent === 'needed' ? { consent: 'needed' } : {}),
-    // An agent with its own home that signs in here (Antigravity, #2048): exact values only.
-    ...(agent.appSignIn === true ? { appSignIn: true } : {}),
-    ...(agent.signingIn === true ? { signingIn: true } : {}),
-    ...(agent.appSignIn === true && agent.signingIn === true && isSignInUrl(agent.signInUrl) ? { signInUrl: agent.signInUrl } : {}),
-    // The paste-back of that attempt (#2048): its id, whether the field is offered, whether a
-    // pasted address was delivered, and when the link stops being good. Never the address.
-    ...(agent.appSignIn === true && agent.signingIn === true && typeof agent.signInAttempt === 'string'
-      && UUID_RE.test(agent.signInAttempt) ? { signInAttempt: agent.signInAttempt } : {}),
-    ...(agent.appSignIn === true && agent.signingIn === true && agent.signInPaste === true ? { signInPaste: true } : {}),
-    ...(agent.appSignIn === true && agent.signingIn === true && agent.signInChecking === true ? { signInChecking: true } : {}),
-    ...(agent.appSignIn === true && agent.signingIn === true && Number.isFinite(agent.signInExpiresAt)
-      ? { signInExpiresAt: agent.signInExpiresAt } : {}),
-    ...(SIGN_IN_ERRORS.has(agent.signInError) ? { signInError: agent.signInError } : {}),
-    ...(agent.appSignIn === true && SIGN_IN_ENDS.has(agent.signInEnd) ? { signInEnd: agent.signInEnd } : {}),
-    ...(agent.appSignIn === true && SIGN_OUT_OVER_ACP.has(agent.signOutOverAcp) ? { signOutOverAcp: agent.signOutOverAcp } : {}),
-    ...(agent.appSignIn === true && LAST_SIGN_OUT.has(agent.lastSignOut) ? { lastSignOut: agent.lastSignOut } : {}),
+    ...(!chatSignIn ? {
+      // An agent with its own home that signs in here (Antigravity, #2048): exact values only.
+      ...(agent.appSignIn === true ? { appSignIn: true } : {}),
+      ...(agent.signingIn === true ? { signingIn: true } : {}),
+      ...(agent.appSignIn === true && agent.signingIn === true && isSignInUrl(agent.signInUrl) ? { signInUrl: agent.signInUrl } : {}),
+      // The paste-back of that attempt (#2048): its id, whether the field is offered, whether a
+      // pasted address was delivered, and when the link stops being good. Never the address.
+      ...(agent.appSignIn === true && agent.signingIn === true && typeof agent.signInAttempt === 'string'
+        && UUID_RE.test(agent.signInAttempt) ? { signInAttempt: agent.signInAttempt } : {}),
+      ...(agent.appSignIn === true && agent.signingIn === true && agent.signInPaste === true ? { signInPaste: true } : {}),
+      ...(agent.appSignIn === true && agent.signingIn === true && agent.signInChecking === true ? { signInChecking: true } : {}),
+      ...(agent.appSignIn === true && agent.signingIn === true && Number.isFinite(agent.signInExpiresAt)
+        ? { signInExpiresAt: agent.signInExpiresAt } : {}),
+      ...(SIGN_IN_ERRORS.has(agent.signInError) ? { signInError: agent.signInError } : {}),
+      ...(agent.appSignIn === true && SIGN_IN_ENDS.has(agent.signInEnd) ? { signInEnd: agent.signInEnd } : {}),
+      ...(agent.appSignIn === true && SIGN_OUT_OVER_ACP.has(agent.signOutOverAcp) ? { signOutOverAcp: agent.signOutOverAcp } : {}),
+      ...(agent.appSignIn === true && LAST_SIGN_OUT.has(agent.lastSignOut) ? { lastSignOut: agent.lastSignOut } : {}),
+    } : {}),
     // Its account is the person's own too (Windows Credential Manager): the row says so.
     ...(agent.sharedAccount === true ? { sharedAccount: true } : {}),
     listed: agent.model?.listed === true,

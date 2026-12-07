@@ -11,6 +11,7 @@ import { batchSafe } from './batch-spawn.js'
 import { cliIdOf, isExecutable, launchCommand, withProbeEnv } from './agents.js'
 import { agyPlatform, checkAgyVersion, fetchAgyManifest, installAgy, renameRetry } from './agy-source.js'
 import { CliHomes, HOME_ENV } from './cli-homes.js'
+import { checkGrokVersion, fetchGrokManifest, grokPlatform, installGrok } from './grok-source.js'
 import { AdapterStore, latestVersion, runInstall } from './install.js'
 
 export const CLI_CHECK_EVERY_MS = 15 * 60 * 1000
@@ -104,7 +105,14 @@ export async function installCli(dir, spec, version, env, { signal, platform = c
 }
 
 // Said by the store itself when anything but the person's click would install a manual CLI.
-const manualRefusal = () => Object.assign(new Error('acp-install/manual: Antigravity installs only when the person clicks Install'), { code: 'acp-install/manual' })
+const manualRefusal = spec => Object.assign(new Error(
+  `acp-install/manual: ${spec.defaultName} installs only when the person clicks Install`,
+), { code: 'acp-install/manual' })
+
+const MANUAL_SOURCES = {
+  agy: { platform: agyPlatform, manifest: fetchAgyManifest, install: installAgy, version: checkAgyVersion },
+  grok: { platform: grokPlatform, manifest: fetchGrokManifest, install: installGrok, version: checkGrokVersion },
+}
 
 export class CliStore extends AdapterStore {
   /**
@@ -113,12 +121,14 @@ export class CliStore extends AdapterStore {
    */
   constructor({ env = process.env, home = clisHome(env), latest = latestVersion,
     install = installCli, versionOf = cliVersion, versionEnv, platform,
-    manifest = fetchAgyManifest, installManifest = installAgy, manifestVersion = checkAgyVersion, ...options } = {}) {
+    manifest = fetchAgyManifest, installManifest = installAgy, manifestVersion = checkAgyVersion,
+    sources, ...options } = {}) {
     super({ ...options, home, env, latest, install })
     this.versionOf = versionOf
-    this.manifest = manifest
-    this.installManifest = installManifest
-    this.manifestVersion = manifestVersion
+    this.sources = { ...MANUAL_SOURCES,
+      agy: { ...MANUAL_SOURCES.agy, manifest, install: installManifest, version: manifestVersion },
+      ...sources,
+    }
     // One token per click on Install, taken by the manual install it licenses (installFromManifest).
     this.clicked = new Map()
     // Registry/package-manager environment stays separate. Only CLI queries use these homes.
@@ -153,6 +163,7 @@ export class CliStore extends AdapterStore {
   // Once a managed copy exists it is preferred over the person's own, for a manual CLI too.
   find(spec, external) {
     const id = cliIdOf(spec)
+    if (spec.cliInstall?.managedOnly === true) return this.binOf(id, spec)
     const selected = this.selected.get(id)
     if (selected && isExecutable(selected.path) && (selected.managed || selected.path === external)) return selected
     // A restart while offline must not fall back to an older global CLI after a managed
@@ -164,10 +175,17 @@ export class CliStore extends AdapterStore {
    * A manual CLI (`cliInstall.manual`) installs only with `click: true`, the person's click on
    * Install: anything else is refused here, records no failure and reads no manifest.
    */
-  ensure(spec, external, { force = false, click = false } = {}) {
+  ensure(spec, external, { force = false, click = false, allowed = () => true } = {}) {
     const id = cliIdOf(spec)
     if (spec.cliInstall?.manual === true) {
-      if (click !== true) return Promise.reject(manualRefusal())
+      if (click !== true) {
+        if (spec.cliInstall.update !== true || !this.binOf(id, spec)) return Promise.reject(manualRefusal(spec))
+        if (!allowed()) return Promise.resolve(this.binOf(id, spec))
+        return this.ensureNow(id, spec, external, force, () => {
+          if (this.quit.signal.aborted) return Promise.reject(new Error('install stopped: DSH is quitting'))
+          return this.running.get(id) ?? this.track(id, this.updateFromManifest(id, spec, { allowed, force }))
+        })
+      }
       const token = {}
       if (!this.clicked.has(id)) this.clicked.set(id, new Set())
       this.clicked.get(id).add(token)
@@ -180,7 +198,7 @@ export class CliStore extends AdapterStore {
     return this.ensureNow(id, spec, external, force)
   }
 
-  ensureNow(id, spec, external, force) {
+  ensureNow(id, spec, external, force, check = () => this.update(id, spec, { force })) {
     this.external.set(id, external)
     const busy = this.running.get(id)
     if (force && busy) {
@@ -191,12 +209,12 @@ export class CliStore extends AdapterStore {
       if (pending) return pending
       const next = busy.catch(() => {}).then(() => {
         this.rechecks.delete(id)
-        return this.update(id, spec, { force: true })
+        return check()
       })
       this.rechecks.set(id, next)
       return next
     }
-    return this.update(id, spec, { force })
+    return busy ?? check()
   }
 
   /** Removes what an install killed in the middle left in this CLI's folder (no click needed). */
@@ -277,19 +295,42 @@ export class CliStore extends AdapterStore {
     // The click's token, taken first: no later caller of update/updateNow is licensed by it.
     const tokens = this.clicked.get(pkg)
     const token = tokens?.values().next().value
-    if (token === undefined) throw manualRefusal()
+    if (token === undefined) throw manualRefusal(spec)
     tokens.delete(token)
-    const existing = this.external.get(pkg)
+    const existing = spec.cliInstall.managedOnly === true ? undefined : this.external.get(pkg)
     if (existing) return { path: existing, managed: false }
     const have = this.binOf(pkg, spec)
     if (have) {
       this.selected.set(pkg, have)
       return have
     }
+    return this.stageManifest(pkg, spec)
+  }
+
+  async updateFromManifest(pkg, spec, { allowed, force = false }) {
+    const have = this.binOf(pkg, spec)
+    if (!have || !allowed()) return have
+    const checked = this.checked.get(pkg)
+    if (!force && checked !== undefined && this.now() - checked < CLI_CHECK_EVERY_MS) return have
+    const found = await this.stageManifest(pkg, spec, { allowed, have })
+    if (allowed()) this.checked.set(pkg, this.now())
+    return found
+  }
+
+  async stageManifest(pkg, spec, { allowed, have } = {}) {
     const { signal } = this.quit
-    const key = agyPlatform(this.platform ?? {})
+    const source = this.sources[spec.cliInstall.id]
+    const key = source.platform(this.platform ?? {})
     const platform = this.platform ?? cliPlatform()
     const os = platform.platform
+    // First installs keep their staging and click semantics. Update checks read the
+    // manifest before making a staging directory, and only stage a newer release.
+    let manifest
+    if (have) {
+      manifest = await source.manifest(key, { signal })
+      if (signal.aborted) throw new Error('install stopped: DSH is quitting')
+      if (!allowed() || compareCliVersions(manifest.version, have.version) <= 0) return have
+    }
     const folder = join(this.home, folderOf(pkg))
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     this.dropStale(folder)
@@ -298,9 +339,9 @@ export class CliStore extends AdapterStore {
     this.installing.add(tmp)
     const removeTree = path => rmSync(path, { recursive: true, force: true, ...(os === 'win32' ? { maxRetries: 5, retryDelay: 200 } : {}) })
     try {
-      const manifest = await this.manifest(key, { signal })
+      manifest ??= await source.manifest(key, { signal })
       if (signal.aborted) throw new Error('install stopped: DSH is quitting')
-      await this.installManifest(tmp, spec, manifest, { signal, platform: os })
+      await source.install(tmp, spec, manifest, { signal, platform: os })
       if (signal.aborted) throw new Error('install stopped: DSH is quitting')
       const bin = cliLayout(spec, manifest.version, platform).bins.find(bin => isExecutable(join(tmp, bin)))
       if (!bin) throw new Error(`${spec.defaultName} installed without a runnable native binary`)
@@ -308,19 +349,32 @@ export class CliStore extends AdapterStore {
       // publish: the published folder holds only bin/.
       const scratch = join(tmp, 'home')
       mkdirSync(scratch, { mode: 0o700 })
-      await this.manifestVersion(join(tmp, bin), manifest.version, { signal, platform: os, scratch })
+      await source.version(join(tmp, bin), manifest.version, { signal, platform: os, scratch })
       if (signal.aborted) throw new Error('install stopped: DSH is quitting')
       removeTree(scratch)
       // Another desktop profile sharing this home may have published one meanwhile: use it.
-      const concurrent = this.binOf(pkg, spec)
-      if (concurrent) {
-        this.selected.set(pkg, concurrent)
-        return concurrent
+      if (!have) {
+        const concurrent = this.binOf(pkg, spec)
+        if (concurrent) {
+          this.selected.set(pkg, concurrent)
+          return concurrent
+        }
       }
-      await renameRetry(tmp, join(folder, `${manifest.version}-${randomUUID()}`), { platform: os })
+      let published = !have
+      const rename = (from, to) => {
+        const concurrent = this.binOf(pkg, spec)
+        if (!allowed()) return
+        if (concurrent && compareCliVersions(concurrent.version, manifest.version) >= 0) return
+        signal.throwIfAborted()
+        renameSync(from, to)
+        published = true
+      }
+      await renameRetry(tmp, join(folder, `${manifest.version}-${randomUUID()}`), {
+        platform: os, ...(have ? { rename } : {}),
+      })
       const found = this.binOf(pkg, spec)
       this.selected.set(pkg, found)
-      this.log(`installed ${spec.defaultName} ${manifest.version}`)
+      if (published) this.log(`installed ${spec.defaultName} ${manifest.version}`)
       return found
     } finally {
       this.installing.delete(tmp)

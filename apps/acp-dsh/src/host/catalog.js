@@ -57,22 +57,23 @@ export function reasoningOf(option) {
  * @param {AgentRun} run - started, never prompted.
  * @param {{ defaultName: string, seen?(state: CatalogState): void, stopped?(): boolean }} options
  */
-export async function readCatalog(run, { defaultName, seen = () => {}, stopped = () => false }) {
+export async function readCatalog(run, { defaultName, includedModels, seen = () => {}, stopped = () => false }) {
   const modelOption = run.option('model')
   const startEffort = reasoningOf(run.option('thought_level'))
   // The models that offer a speed option (category `speed`: codex-acp's `fast-mode`,
   // claude-agent-acp's `fast`), as each model's options say. Kept beside the models, never in them.
   const startFast = run.option('speed') !== undefined
   if (modelOption === undefined) {
-    const state = { models: [{ id: DEFAULT_MODEL, name: defaultName, reasoning: startEffort, probed: true }], complete: true, start: null,
-      fast: startFast ? [DEFAULT_MODEL] : [] }
+    const state = { models: includedModels ? [] : [{ id: DEFAULT_MODEL, name: defaultName, reasoning: startEffort, probed: true }],
+      complete: true, start: null, fast: startFast && !includedModels ? [DEFAULT_MODEL] : [] }
     seen(state)
     return state
   }
   const start = run.startModel
-  const models = valuesOf(modelOption).map(choice => ({ id: choice.value, name: choice.name || choice.value, ...(choice.description ? { description: choice.description } : {}), probed: false }))
+  const models = valuesOf(modelOption).filter(choice => !includedModels || includedModels.includes(choice.value))
+    .map(choice => ({ id: choice.value, name: choice.name || choice.value, ...(choice.description ? { description: choice.description } : {}), probed: false }))
   const own = models.find(model => model.id === start)
-  const syntheticDefault = !models.some(model => model.id === DEFAULT_MODEL)
+  const syntheticDefault = !includedModels && !models.some(model => model.id === DEFAULT_MODEL)
   if (syntheticDefault) {
     models.unshift({ id: DEFAULT_MODEL, name: defaultName, description: own ? `Its own setting: ${own.name}` : 'Its own setting', reasoning: startEffort, probed: true })
   }
@@ -80,9 +81,10 @@ export async function readCatalog(run, { defaultName, seen = () => {}, stopped =
     if (model.id === start) Object.assign(model, { reasoning: startEffort, probed: true })
   }
   // The model the agent itself starts on: what DSH's `default` is for it (adapter.js nativeKept).
-  const state = { models, offered: true, complete: false, start: typeof start === 'string' ? start : null,
+  const state = { models, offered: true, complete: false, start: typeof start === 'string' && (!includedModels || own) ? start : null,
     ...(syntheticDefault && own ? { defaultModel: start } : {}),
-    fast: startFast ? [...new Set([...(syntheticDefault ? [DEFAULT_MODEL] : []), ...(typeof start === 'string' ? [start] : [])])] : [] }
+    fast: startFast ? [...new Set([...(syntheticDefault ? [DEFAULT_MODEL] : []),
+      ...(typeof start === 'string' && (!includedModels || own) ? [start] : [])])] : [] }
   seen(state)
   for (const model of models) {
     if (model.probed) continue
@@ -176,7 +178,13 @@ export class Catalog {
     try {
       const saved = JSON.parse(readFileSync(this.file, 'utf8'))
       const start = saved?.start === undefined || saved.start === null || isText(saved.start)
-      return Array.isArray(saved?.models) && saved.models.length > 0 && saved.models.every(isModel) && start ? saved : undefined
+      if (!Array.isArray(saved?.models) || saved.models.length === 0 || !saved.models.every(isModel) || !start) return undefined
+      const included = this.spec.includedModels
+      if (!included) return saved
+      if (saved.key !== this.spec.key()) return undefined
+      return { ...saved, models: saved.models.filter(model => included.includes(model.id)),
+        start: included.includes(saved.start) ? saved.start : null,
+        fast: Array.isArray(saved.fast) ? saved.fast.filter(id => included.includes(id)) : undefined }
     } catch {
       return undefined
     }
@@ -286,6 +294,7 @@ export class Catalog {
       this.access = true
       const state = await readCatalog(run, {
         defaultName: this.spec.defaultName,
+        includedModels: this.spec.includedModels,
         stopped: () => !current() || !run.alive,
         seen: (state) => {
           if (!current()) return

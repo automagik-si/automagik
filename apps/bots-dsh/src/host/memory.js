@@ -1258,7 +1258,7 @@ export function install(rt) {
 
   function memoryShot(bot, system, text, tag, dispatch) {
     const provider = splitRef(bot.model)?.provider
-    const backgroundOnly = provider === 'acp-omp' || provider === 'acp-antigravity'
+    const backgroundOnly = provider === 'acp-omp' || provider === 'acp-antigravity' || provider === 'acp-grok'
     return rt.botShot(bot, system, text, tag, dispatch, backgroundOnly)
   }
 
