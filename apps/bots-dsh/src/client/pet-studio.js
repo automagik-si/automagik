@@ -925,7 +925,7 @@ export const PET_STUDIO_CSS = `
 .bt-cs-studio .bt-cs-go:disabled{opacity:.42;box-shadow:none}
 .bt-cs-studio .bt-cs-card{padding:13px 15px;border:1px solid var(--st-line,var(--bt-line));border-radius:16px;background:var(--st-paper,var(--bt-card))}
 .bt-cs-studio .bt-cs-scroll>.bt-error{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:11px 14px;
-  border:1.5px solid color-mix(in srgb,var(--st-bad,var(--bt-danger)) 52%,transparent);border-radius:12px;color:var(--st-bad,var(--bt-danger));
+  border:1.5px solid color-mix(in srgb,var(--st-bad,var(--bt-danger)) 52%,transparent);border-radius:12px;color:var(--st-bad-strong,var(--bt-danger));
   background:color-mix(in srgb,var(--st-bad,var(--bt-danger)) 8%,var(--st-paper,var(--bt-card)));font-size:12.5px;font-weight:600;line-height:1.38}
 .bt-cs-studio :is(.bt-cs-scroll>.bt-error,.bt-cs-composer,.bt-cs-references .bt-actions,.bt-cs-card>.bt-actions) .bt-soft{
   height:34px;padding:0 14px;background:var(--st-paper,var(--bt-card));font:var(--bt-weight-strong,600) 12.5px/18px var(--bt-head-font,var(--bt-font))}

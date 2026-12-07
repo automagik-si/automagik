@@ -220,7 +220,7 @@ html body .bt-app-sub[data-pet-view] .bt-app-sub-head .bt-soft:not(.bt-pets-prim
   background:var(--st-paper,var(--bt-card));font:var(--bt-weight-strong,600) 13px/20px var(--bt-head-font,var(--bt-font))}
 html body .bt-app-sub[data-pet-view] .bt-app-sub-head .bt-soft:last-child:not(.bt-pets-primary){background:transparent;
   border-color:var(--st-line,var(--bt-line));color:var(--bt-ink-2)}
-html body .bt-app-sub[data-pet-view] .bt-app-sub-head .bt-soft:last-child:not(.bt-pets-primary):hover:not(:disabled){color:var(--st-bad,var(--bt-danger));
+html body .bt-app-sub[data-pet-view] .bt-app-sub-head .bt-soft:last-child:not(.bt-pets-primary):hover:not(:disabled){color:var(--st-bad-strong,var(--bt-danger));
   border-color:color-mix(in srgb,var(--st-bad,var(--bt-danger)) 45%,transparent);background:color-mix(in srgb,var(--st-bad,var(--bt-danger)) 8%,transparent)}
 .bt-app-sub form[data-pet-library]{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px;border-radius:12px;
   border:1px solid var(--st-line,var(--bt-line));background:var(--st-paper,var(--bt-card));box-shadow:var(--st-lift,none)}
