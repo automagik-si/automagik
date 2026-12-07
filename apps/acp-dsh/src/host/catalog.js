@@ -93,7 +93,7 @@ export async function readCatalog(run, { defaultName, seen = () => {}, stopped =
     } catch (error) {
       // One model the agent will not switch to (Hermes: a guarded pick's question, which no turn
       // answers, or a model it lists and cannot resolve) is listed with no effort levels; the
-      // others are still read. A run that ended is the probe's failure, not this model's.
+      // others are still read. A run that ended or lost its connection is the probe's failure.
       if (stopped()) return state
       model.reasoning = undefined
       model.probed = true
@@ -308,7 +308,9 @@ export class Catalog {
       this.access = true
       const state = await readCatalog(run, {
         defaultName: this.spec.defaultName,
-        stopped: () => !current() || !run.alive,
+        // A closed output or connection ends the whole probe, as an exit does: every switch
+        // after it would fail the same way, and none of them is that model's refusal.
+        stopped: () => !current() || !run.reachable,
         failed: (model, error) => {
           if (!current()) return
           const line = `${this.spec.name} would not switch to ${model}, so it is listed with no effort levels: ${switchWhy(error)}`

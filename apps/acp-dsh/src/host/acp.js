@@ -329,6 +329,7 @@ export class AgentRun {
     this.child = child
     this.ending = false
     this.exited = undefined
+    this.childError = undefined
     this.chatStopSnapshot = undefined
     this.grouped = process.platform !== 'win32'
     if (supportsTree(process.platform)) this.birth = processBirth(child.pid)
@@ -345,6 +346,7 @@ export class AgentRun {
     const gone = new Promise((_, fail) => {
       child.on('error', error => {
         if (this.child !== child) return
+        this.childError = error
         fail(error)
       })
       child.once('exit', (code, signal) => {
@@ -723,6 +725,14 @@ export class AgentRun {
 
   // A disposed run is over at once, though its process may take a moment to exit.
   get alive() { return this.child !== undefined && this.exited === undefined && this.disposed !== true }
+  // Whether it can still be asked anything: alive, and neither its output, its connection nor
+  // the process itself ('error') has failed. Those come a moment before its exit is reported.
+  get reachable() {
+    if (!this.alive || this.childError !== undefined) return false
+    const output = this.child.stdout
+    if (output?.readableEnded || output?.destroyed) return false
+    return this.conn?.connection?.signal?.aborted !== true
+  }
   get busy() { return this.prompting !== undefined }
 
   push(event) {
