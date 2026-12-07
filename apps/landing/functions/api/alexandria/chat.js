@@ -61,6 +61,14 @@ export const ROUTE_WH_PER_1M_OUT = Object.freeze({
   'alex-vision': 209.86,
   'alex-free': 25.46,
 })
+// Measured percentage of 100% physical memory-bandwidth roofline per route (qwen4_roofline.py v2.1).
+export const ROUTE_SILICON_EFF_PCT = Object.freeze({
+  'alex-eco': 65.1,
+  'alex-free': 58.4,
+  'alex-fast': 48.5,
+  'alex-voice': 22.7,
+  'alex-vision': 13.6,
+})
 
 function routePrice(input, output) {
   return Object.freeze({ input, output, blended: +((3 * input + output) / 4).toFixed(4) })
@@ -534,6 +542,8 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
   }
   const price = ROUTE_PRICING[served]
   const whPer1mOut = ROUTE_WH_PER_1M_OUT[served] ?? ROUTE_WH_PER_1M_OUT['alex-eco']
+  const siliconEffPct = ROUTE_SILICON_EFF_PCT[served] ?? ROUTE_SILICON_EFF_PCT['alex-eco']
+  const siliconHeadroomPct = +(100 - siliconEffPct).toFixed(1)
   const fallback = served !== model
 
   if (!upstream || !upstream.ok) {
@@ -639,6 +649,8 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
           license: SERVED_LICENSE,
           route_usd_per_1m: price,
           wh_per_1m_out: whPer1mOut,
+          silicon_eff_pct: siliconEffPct,
+          silicon_headroom_pct: siliconHeadroomPct,
           fair_blended_usd_per_1m: FAIR_BLENDED_USD_PER_1M,
           cost_usd: 0,
         }))
@@ -718,6 +730,8 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
           list_cost_usd: listCostUsd,
           energy_wh: energyWh,
           wh_per_1m_out: whPer1mOut,
+          silicon_eff_pct: siliconEffPct,
+          silicon_headroom_pct: siliconHeadroomPct,
           co2_g_br: co2GBr,
           route_usd_per_1m: price,
           fair_blended_usd_per_1m: FAIR_BLENDED_USD_PER_1M,

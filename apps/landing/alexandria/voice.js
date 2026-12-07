@@ -134,7 +134,7 @@ export function createVoice(on = {}, scope = globalThis) {
     }
   }
   let recognition = null, listening = false, wanted = false
-  let stream = null, audio = null, analyser = null, samples = null, meter = 0
+  let stream = null, audio = null, analyser = null, samples = null, meter = 0, meterPromise = null
   let speaking = 0, envelope = 0, spokeAt = 0
   let playAudio = null, playAnalyser = null, playSamples = null, playSource = null
   let remoteQueue = [], remoteBusy = false, remoteAbort = null
@@ -302,30 +302,40 @@ export function createVoice(on = {}, scope = globalThis) {
     }
   }
 
-  // The microphone's level. Opening it is best effort: speech recognition has its own capture,
-  // so a refusal here only means the orb does not pulse.
+  // The microphone's level. Opening it is serialized and best effort: speech recognition has its
+  // own capture, so a refusal here only means the orb does not pulse.
   async function openMeter() {
     if (analyser || !support.microphone) return Boolean(analyser)
-    try {
-      stream = await scope.navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      })
-      const Context = scope.AudioContext ?? scope.webkitAudioContext
-      audio = new Context()
-      const source = audio.createMediaStreamSource(stream)
-      analyser = audio.createAnalyser()
-      analyser.fftSize = 512
-      analyser.smoothingTimeConstant = 0.5
-      source.connect(analyser)
-      samples = new Uint8Array(analyser.fftSize)
-      if (audio.state === 'suspended') await audio.resume().catch(() => {})
-      // The visitor turned voice off while the permission prompt was open.
-      if (!wanted) closeMeter()
-      return Boolean(analyser)
-    } catch {
-      closeMeter()
-      return false
-    }
+    if (meterPromise) return meterPromise
+    meterPromise = (async () => {
+      try {
+        const nextStream = await scope.navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        })
+        if (!wanted) {
+          for (const track of nextStream?.getTracks?.() ?? []) track.stop()
+          return false
+        }
+        stream = nextStream
+        const Context = scope.AudioContext ?? scope.webkitAudioContext
+        audio = new Context()
+        const source = audio.createMediaStreamSource(stream)
+        analyser = audio.createAnalyser()
+        analyser.fftSize = 512
+        analyser.smoothingTimeConstant = 0.5
+        source.connect(analyser)
+        samples = new Uint8Array(analyser.fftSize)
+        if (audio.state === 'suspended') await audio.resume().catch(() => {})
+        if (!wanted) closeMeter()
+        return Boolean(analyser)
+      } catch {
+        closeMeter()
+        return false
+      } finally {
+        meterPromise = null
+      }
+    })()
+    return meterPromise
   }
 
   function closeMeter() {

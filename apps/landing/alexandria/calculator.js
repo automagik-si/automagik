@@ -1,6 +1,6 @@
-import { gpuCatalogForComparison, loadCalculatorCatalogs, referenceGPU } from './catalogs.js?v=0e2a6995'
-import { badge, byId, cell, choiceButton, definition, metricList, node, number, usd } from './dom.js?v=0e2a6995'
-import { WORKLOAD_PRESETS, evaluateGPUEconomics, parseWorthitExport } from './gpu-economics.js?v=0e2a6995'
+import { gpuCatalogForComparison, loadCalculatorCatalogs, referenceGPU } from './catalogs.js?v=50a1f45e'
+import { badge, byId, cell, choiceButton, definition, metricList, node, number, usd } from './dom.js?v=50a1f45e'
+import { WORKLOAD_PRESETS, evaluateGPUEconomics, parseWorthitExport } from './gpu-economics.js?v=50a1f45e'
 
 const payback = months => months === null ? 'No cash payback' : `${number(months)} mo cash payback`
 const rigs = count => `${number(count, 0)} rig${count === 1 ? '' : 's'}`

@@ -107,6 +107,18 @@ ${h2h('The model answering in the chat above, against OpenAI’s GPT-6 Luna at t
       <dl id="highlights" class="highlight-grid"></dl>
     </section>
 
+    <section id="silicon-efficiency" class="section silicon-section" aria-labelledby="silicon-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Sustainability · Physical Silicon Roofline</p>
+          <h2 id="silicon-title">Silicon Efficiency &amp; Energy Evolution</h2>
+          <p>How close Alexandria runs to the physical memory-bandwidth limit of the GPU chip — showing both the 14.5× energy gain already shipped and the exact physical headroom still left to optimize.</p>
+        </div>
+        <a class="button" href="/alexandria/open/#silicon-efficiency">Open Books energy ledger →</a>
+      </div>
+      <div id="silicon-efficiency-home"></div>
+    </section>
+
     <section id="knowledge-areas" class="section knowledge-section" aria-labelledby="knowledge-title">
       <div class="section-heading">
         <div>
@@ -502,6 +514,16 @@ const open = `    <header class="hero hero-monument">
     <section class="section" aria-labelledby="economics-title">
       <div class="section-heading"><h2 id="economics-title">Fair Economics</h2></div>
       <dl id="open-economics" class="ledger-grid"></dl>
+    </section>
+    <section id="silicon-efficiency" class="section silicon-section" aria-labelledby="silicon-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Sustainability · Physical Silicon Roofline</p>
+          <h2 id="silicon-title">Silicon Efficiency &amp; Energy Evolution</h2>
+          <p>Measured watt-hours per 1M output tokens compared directly against each GPU’s 100% physical memory-bandwidth ceiling, so everyone can see how much optimization room remains in silicon physics.</p>
+        </div>
+      </div>
+      <div id="silicon-efficiency-open"></div>
     </section>
     <section class="section" aria-labelledby="ledger-title">
       <div class="section-heading"><h2 id="ledger-title">Charter Honesty Ledger</h2></div>

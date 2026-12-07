@@ -1,12 +1,13 @@
-import { mountOrb } from './alex-orb.js?v=0e2a6995'
+import { mountOrb } from './alex-orb.js?v=50a1f45e'
 import {
   accessBreakdown, alexBenchPillarSummary, isLiveVerified, loadAlexBench, loadEngineRanking, loadGPUEconomics,
   loadModelCatalog, loadOpenBooks, referenceGPU,
-} from './catalogs.js?v=0e2a6995'
-import { badge, byId, definition, link, node, number, usd } from './dom.js?v=0e2a6995'
-import { mountHeadToHead, price, shortGpu } from './headtohead.js?v=0e2a6995'
-import { mountHeroChat } from './hero-chat.js?v=0e2a6995'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=0e2a6995'
+} from './catalogs.js?v=50a1f45e'
+import { badge, byId, definition, link, node, number, usd } from './dom.js?v=50a1f45e'
+import { mountHeadToHead, price, shortGpu } from './headtohead.js?v=50a1f45e'
+import { mountHeroChat } from './hero-chat.js?v=50a1f45e'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=50a1f45e'
+import { mountSiliconEfficiency } from './silicon-efficiency.js?v=50a1f45e'
 
 const percent = value => `${number(value * 100, 2)}%`
 
@@ -101,6 +102,7 @@ export async function mountHome() {
   // open.json is validated on load, but the chat must never depend on that: no roster, no prices.
   chat?.setPrices(Object.fromEntries((Array.isArray(open.models) ? open.models : []).map(entry => [entry.model_id, entry])))
   mountHeadToHead(alexBench, open)
+  mountSiliconEfficiency(byId('silicon-efficiency-home'), economics)
   const live = models.cards.filter(isLiveVerified)
   const { gpu, strata } = referenceGPU(economics)
   const { fair_margin_rate: margin, fair_margin_split: split } = open.fair_economics
@@ -145,7 +147,8 @@ export async function mountHome() {
 }
 
 export async function mountOpenBooks() {
-  const open = await loadOpenBooks()
+  const [open, economics] = await Promise.all([loadOpenBooks(), loadGPUEconomics()])
+  mountSiliconEfficiency(byId('silicon-efficiency-open'), economics)
   const { fair_economics: fair, sustainability_ledger: ledger, commons_datasets: commons, manifesto } = open
   const split = fair.fair_margin_split
   const savings = fair.efficiency_gain_rule
