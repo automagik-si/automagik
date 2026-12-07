@@ -32,7 +32,8 @@ import { delimiter, dirname, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { AGENTS, isNative, signedInOf } from './agents.js'
 import { batchSafe } from './batch-spawn.js'
-import { grokSignedIn } from './grok-account.js'
+
+const defaultGrokStatus = async (cli, env) => (await import('./grok-account.js')).grokSignedIn(cli, env)
 
 // The app's own limit when the provider reports none, from the link shown.
 export const LINK_TTL_MS = 10 * 60 * 1000
@@ -248,7 +249,7 @@ function blockBrowser() {
  * record lets tests exercise ownership proof with a fake process.
  */
 export class CliLogins {
-  constructor({ resolve, hintOf = id => AGENTS[id]?.signInHint, signedIn = signedInOf, grokStatus = grokSignedIn, onReady = () => {}, onSettled = () => {}, onSwitch = () => {}, onChange = () => {}, onActivity = () => {}, onFail = () => {}, spawn = spawnProcess, record = spawn === spawnProcess ? recordLogin : () => undefined, now = Date.now, linkTtlMs = LINK_TTL_MS, startupMs = STARTUP_MS, answerMs = ANSWER_TIMEOUT_MS, retainMs = RETAIN_MS, stateTtlMs = STATE_TTL_MS, timers = globalThis } = {}) {
+  constructor({ resolve, hintOf = id => AGENTS[id]?.signInHint, signedIn = signedInOf, grokStatus = defaultGrokStatus, onReady = () => {}, onSettled = () => {}, onSwitch = () => {}, onChange = () => {}, onActivity = () => {}, onFail = () => {}, spawn = spawnProcess, record = spawn === spawnProcess ? recordLogin : () => undefined, now = Date.now, linkTtlMs = LINK_TTL_MS, startupMs = STARTUP_MS, answerMs = ANSWER_TIMEOUT_MS, retainMs = RETAIN_MS, stateTtlMs = STATE_TTL_MS, timers = globalThis } = {}) {
     this.resolve = resolve
     // The terminal command a CLI with no sign-in here names (a managed copy's by its path).
     this.hintOf = hintOf
