@@ -1041,8 +1041,25 @@ export class AcpAdapter extends LlmAdapter {
           : bridgeRefusalText(request.toolName, outcome, policy))
       return outcome
     }
-    const result = next()
-    return typeof result?.then === 'function' ? result.then(recordOutcome) : recordOutcome(result)
+    const watch = pending.watch
+    if (watch !== undefined) watch.waitingOn = 'approval'
+    const answered = (outcome) => {
+      if (watch !== undefined && watch.waitingOn === 'approval') watch.waitingOn = 'run'
+      return recordOutcome(outcome)
+    }
+    let result
+    try {
+      result = next()
+    } catch (error) {
+      if (watch !== undefined && watch.waitingOn === 'approval') watch.waitingOn = 'run'
+      throw error
+    }
+    return typeof result?.then === 'function'
+      ? result.then(answered, (error) => {
+        if (watch !== undefined && watch.waitingOn === 'approval') watch.waitingOn = 'run'
+        throw error
+      })
+      : answered(result)
   }
 
   /**
@@ -1297,7 +1314,9 @@ export class AcpAdapter extends LlmAdapter {
       promptRunning: () => live.open === true && live.run?.busy === true,
       promptSkillRefusals: () => live.open && live.run?.busy ? live.run.promptSkillRefusals : undefined,
       ...(only === undefined && {
-        onCall: ({ name: toolName, arguments: args, callId, signal }) => new Promise((resolve, reject) => {
+        // `watch.waitingOn` tells the back-channel what the call waits on (backchannel.js
+        // WAITING_ON): the turn until a step hands it to DSH, then its run, or its approval.
+        onCall: ({ name: toolName, arguments: args, callId, signal, watch }) => new Promise((resolve, reject) => {
           if (live.open !== true || live.run?.busy !== true) {
             resolve({ content: [{ type: 'text', text: 'The turn is no longer active.' }], isError: true })
             return
@@ -1319,6 +1338,7 @@ export class AcpAdapter extends LlmAdapter {
             name: toolName,
             args,
             dshCallId,
+            watch,
             detached: false,
             emitted: false,
             resolve: finishCall,
@@ -3955,6 +3975,7 @@ export class AcpAdapter extends LlmAdapter {
           if (item.pending) {
             item.pending.emitted = true
             item.pending.ptc = usePtc
+            if (item.pending.watch !== undefined) item.pending.watch.waitingOn = 'run'
           }
           const emitName = usePtc ? 'run_code' : item.name
           const emitArgs = usePtc

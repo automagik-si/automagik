@@ -51,6 +51,34 @@ export const refusedText = request => {
 /** How long a bridge's long-poll and SSE keepalive wait before emitting a heartbeat. */
 export const WAIT_MS = 20_000
 export const KEEPALIVE_MS = 20_000
+// DSH's file tools (dsh-tool-fs). Their own work takes milliseconds, so a call of one that has
+// no answer after FILE_TOOL_TIMEOUT_MS is stuck on something else (the turn that should take it,
+// an approval nobody answers, a wedged run): the bridge stops waiting, says so, and logs it.
+export const FILE_TOOLS = Object.freeze(new Set(['read', 'read_image', 'write', 'edit', 'apply_patch']))
+// Five minutes: hundreds of times the slowest real read or write, time enough for a person to
+// answer an approval card, and far inside the MCP client's own limit (Claude Code gives a
+// silent call 1800 s), so the agent hears a clear error instead of a timeout half an hour later.
+export const FILE_TOOL_TIMEOUT_MS = 300_000
+// What a bridged call can be waiting on, as the timeout and diagnostics say it.
+export const WAITING_ON = Object.freeze({
+  turn: 'the agent turn to hand it to DSH',
+  step: 'an open DSH step',
+  approval: 'an approval answer',
+  run: 'the tool to finish',
+})
+// Before these the call had not started: it will not run after the bridge stops waiting.
+const NOT_STARTED = new Set(['turn', 'step'])
+const BRIDGE_TIMEOUT_CODE = 'BRIDGE_TOOL_TIMEOUT'
+const UNREADABLE_CODE = 'BRIDGE_UNREADABLE_REQUEST'
+
+// The file a call names, for a message or a log line: a path only (never content), one line,
+// capped. apply_patch names its files inside the patch text, which is never read here.
+function fileOf(args) {
+  const path = args?.file_path ?? args?.path
+  if (typeof path !== 'string' || path === '') return undefined
+  const line = path.replace(/[\x00-\x1f\x7f-\x9f]/g, '?')
+  return line.length > 300 ? `${line.slice(0, 300)}…` : line
+}
 const MAX_BODY = 16 * 1024 * 1024
 const MAX_RETIRED = 64
 const OUTPUT_LIMIT = 20_000
@@ -578,12 +606,14 @@ function skillActivityPosition(skills, session, position) {
 
 export class Backchannel {
   /**
-   * @param {{ ctx: any, log?: (message: string) => void, reviewTimeoutMs?: number, stepWaitMs?: number }} options
+   * @param {{ ctx: any, log?: (message: string) => void, reviewTimeoutMs?: number, stepWaitMs?: number,
+   *   fileToolTimeoutMs?: number }} options
    */
-  constructor({ ctx, log = () => {}, reviewTimeoutMs = REVIEW_TIMEOUT_MS, stepWaitMs = 30_000 }) {
+  constructor({ ctx, log = () => {}, reviewTimeoutMs = REVIEW_TIMEOUT_MS, stepWaitMs = 30_000, fileToolTimeoutMs = FILE_TOOL_TIMEOUT_MS }) {
     this.ctx = ctx
     this.log = log
     this.reviewTimeoutMs = reviewTimeoutMs
+    this.fileToolTimeoutMs = fileToolTimeoutMs
     this.stepWaitMs = stepWaitMs
     this.records = new Map()
     this.closed = false
@@ -898,6 +928,76 @@ export class Backchannel {
     record.sseStreams?.add(stream)
   }
 
+  /**
+   * One entry in the Bot team's diagnostics log (diagnostics.jsonl, through `omniTeam`), and the
+   * plugin log. Fields are fixed codes, a tool name, a path and counts: never arguments or content.
+   */
+  note(record, { text, code }) {
+    try { this.log(text) } catch {}
+    try {
+      this.ctx?.get?.('omniTeam')?.noteFailure?.({
+        level: 'warn', source: 'host', where: 'dsh bridge', code, text,
+        ...(typeof record?.sessionId === 'string' ? { sessionId: record.sessionId } : {}),
+      })
+    } catch {}
+  }
+
+  /**
+   * Run a bridged call, bounded when it is a file tool: past `fileToolTimeoutMs` the call is
+   * aborted through `stop`, the diagnostics name the tool, the file and what it waited on, and
+   * the agent gets an error that says the same. Any other tool keeps no deadline.
+   * @param {any} record
+   * @param {{ name: string, args: any, watch: { waitingOn: string }, stop: AbortController }} call
+   * @param {Promise<any>} work
+   */
+  async bounded(record, { name, args, watch, stop }, work) {
+    const limit = this.fileToolTimeoutMs
+    if (!FILE_TOOLS.has(name) || !(limit > 0) || !Number.isFinite(limit)) return await work
+    const expired = Symbol('expired')
+    let timer
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(expired), limit)
+      timer.unref?.()
+    })
+    let outcome
+    try {
+      outcome = await Promise.race([work, timeout])
+    } finally {
+      clearTimeout(timer)
+    }
+    if (outcome !== expired) return outcome
+    const waitingOn = Object.hasOwn(WAITING_ON, watch.waitingOn) ? watch.waitingOn : 'run'
+    work.catch(() => {})
+    stop.abort(Object.assign(new Error(`${name} timed out`), { code: BRIDGE_TIMEOUT_CODE }))
+    const file = fileOf(args)
+    const seconds = Number((limit / 1000).toFixed(limit < 10_000 ? 1 : 0))
+    const target = file === undefined ? name : `${name} on ${file}`
+    this.note(record, {
+      code: BRIDGE_TIMEOUT_CODE,
+      text: `${target} had no answer after ${seconds} s; it was waiting on ${WAITING_ON[waitingOn]} (${waitingOn}). The bridge stopped waiting and told the agent.`,
+    })
+    const after = NOT_STARTED.has(waitingOn)
+      ? 'It did not run. Retry it.'
+      : `It may still finish: read ${file ?? 'the file'} again before you retry.`
+    return {
+      content: [{ type: 'text', text: `${target} timed out after ${seconds} s waiting on ${WAITING_ON[waitingOn]}. ${after}` }],
+      isError: true,
+      error: { name: 'BridgeTimeoutError', code: BRIDGE_TIMEOUT_CODE },
+    }
+  }
+
+  /** The bridge child lost a request it could not read (bridge.js `reportUnreadable`). */
+  noteUnreadable(record, params) {
+    const tool = typeof params?.tool === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(params.tool) ? params.tool : undefined
+    const file = fileOf({ file_path: params?.file })
+    const bytes = Number.isSafeInteger(params?.bytes) && params.bytes >= 0 ? params.bytes : undefined
+    const what = tool === undefined ? 'a request' : file === undefined ? `a call of ${tool}` : `a call of ${tool} on ${file}`
+    this.note(record, {
+      code: UNREADABLE_CODE,
+      text: `The bridge could not read ${what}${bytes === undefined ? '' : ` (${bytes} bytes)`}: it was not one line of JSON. ${params?.answered === true ? 'The agent got an error for it.' : 'Its id was unreadable, so the agent may wait for it until its own timeout.'}`,
+    })
+  }
+
   async serveMcpCall(record, message, request, response, { attachmentId, historyPrompt } = {}) {
     const { id, params } = message
     const progressToken = params?._meta?.progressToken ?? `dsh_${id ?? randomUUID()}`
@@ -975,7 +1075,10 @@ export class Backchannel {
     record.inflightMcp?.set(inflightKey, gone)
 
     const authority = attachmentSignal === undefined ? record.abort.signal : AbortSignal.any([record.abort.signal, attachmentSignal])
-    const combinedSignal = AbortSignal.any([authority, gone.signal])
+    // A file tool past its bound stops through `timedOut`; `watch` says what it waits on.
+    const timedOut = new AbortController()
+    const watch = { waitingOn: 'run' }
+    const combinedSignal = AbortSignal.any([authority, gone.signal, timedOut.signal])
 
     let result
     let confirmSkill
@@ -996,22 +1099,21 @@ export class Backchannel {
       // In-band SSE MCP suspension for ordinary bridged tools during an open adapter step.
       const skillBypass = targetName === 'load_skill' && this.ctx?.get?.('omniTeam')?.skillCalls !== undefined
       const isOffered = offered.some(item => item?.name === targetName)
-      const inBandPromise = !skillBypass && isOffered && record.only === undefined && typeof record.onCall === 'function'
-        ? record.onCall({ name: targetName, arguments: targetArgs, callId, signal: combinedSignal })
-        : undefined
-      if (inBandPromise !== undefined) {
-        result = await inBandPromise
-      } else {
-        result = await this.call(record, {
+      const inBand = !skillBypass && isOffered && record.only === undefined && typeof record.onCall === 'function'
+      if (inBand) watch.waitingOn = 'turn'
+      const work = inBand
+        ? Promise.resolve(record.onCall({ name: targetName, arguments: targetArgs, callId, signal: combinedSignal, watch }))
+        : this.call(record, {
           name: targetName,
           arguments: targetArgs,
           callId: explicitCallId,
-          signal: gone.signal,
+          signal: AbortSignal.any([gone.signal, timedOut.signal]),
           attachmentSignal,
           historyRequest: { prompt: historyPrompt, secretRequest },
           onSkillDelivered: confirm => { confirmSkill = confirm },
+          watch,
         })
-      }
+      result = await this.bounded(record, { name: targetName, args: targetArgs, watch, stop: timedOut }, work)
     } catch (cause) {
       result = { content: [{ type: 'text', text: `Error: ${thrownText(cause)}` }], isError: true }
     } finally {
@@ -1122,6 +1224,7 @@ export class Backchannel {
       if (item?.method === 'notifications/cancelled' && item?.id === undefined) {
         record.inflightMcp?.get(item.params?.requestId)?.abort(new Error('notifications/cancelled'))
       }
+      if (item?.method === 'notifications/dsh/unreadable' && item?.id === undefined) this.noteUnreadable(record, item.params)
     }
     const calls = messages.filter(item => item?.method !== undefined && item?.id !== undefined)
     if (calls.length === 0) {
@@ -1300,15 +1403,19 @@ export class Backchannel {
       let result
       let confirmSkill
       try {
-        result = await this.call(record, {
-          name: typeof body.name === 'string' ? body.name : '',
+        const name = typeof body.name === 'string' ? body.name : ''
+        const timedOut = new AbortController()
+        const watch = { waitingOn: 'run' }
+        result = await this.bounded(record, { name, args: body.arguments, watch, stop: timedOut }, this.call(record, {
+          name,
           arguments: body.arguments ?? {},
           callId,
-          signal: gone.signal,
+          signal: AbortSignal.any([gone.signal, timedOut.signal]),
           attachmentSignal,
           historyRequest: { prompt: historyPrompt, secretRequest },
           onSkillDelivered: confirm => { confirmSkill = confirm },
-        })
+          watch,
+        }))
       } finally {
         record.calls -= 1
         if (record.calls === 0) record.drained?.()
@@ -1475,10 +1582,12 @@ export class Backchannel {
    * call and its result; the bridge's call is the single record for it.
    * @param {any} record
    * @param {{ name: string, arguments: any, callId?: string, signal?: AbortSignal, attachmentSignal?: AbortSignal,
-   *   historyRequest?: { prompt?: AbortSignal, secretRequest?: object }, onSkillDelivered?: Function }} call
+   *   historyRequest?: { prompt?: AbortSignal, secretRequest?: object }, onSkillDelivered?: Function,
+   *   watch?: { waitingOn?: string } }} call `watch.waitingOn` follows what the call waits on (WAITING_ON)
    */
   async call(record, { name, arguments: args, callId, signal: callerGone,
-    attachmentSignal = record.attachmentAbort?.signal, historyRequest = { prompt: record.historyPrompt?.() }, onSkillDelivered }) {
+    attachmentSignal = record.attachmentAbort?.signal, historyRequest = { prompt: record.historyPrompt?.() }, onSkillDelivered,
+    watch = {} }) {
     const error = (text) => ({ content: name === 'load_skill' ? [] : [{ type: 'text', text }], isError: true })
     const offeredByRecord = record.only === undefined || record.only.has(name)
     if (!offeredByRecord && !(record.skillRefusal && name === 'load_skill')) return error('Unknown tool')
@@ -1533,7 +1642,9 @@ export class Backchannel {
       const waiting = new AbortController()
       record.controllers.add(waiting)
       try {
+        watch.waitingOn = 'step'
         waited = await this.waitForStep(record, waitingTurn, [authority, waiting.signal, callerGone, prompt, claim].filter(Boolean))
+        watch.waitingOn = 'run'
         if (ended()) return { revoked: true }
         if (!restrictedAllowed()) return historyCancelled()
         // Stop can arrive after the step wakes us but before this continuation runs.
@@ -1778,11 +1889,14 @@ export class Backchannel {
             signal: stopped,
             bridgeCall: { agentAsked: record.agentAsked === true, ...(requestScoped && { personDecides: true }) },
         }
+        watch.waitingOn = 'approval'
         try {
           outcome = await approval.request(request)
         } catch (cause) {
           outcome = 'unavailable'
           this.log(`approval for ${name} failed: ${cause?.message ?? cause}`)
+        } finally {
+          watch.waitingOn = 'run'
         }
         if (!restrictedAllowed() && !ended()) return await cancelled()
         if (outcome !== 'allowed-once') {
