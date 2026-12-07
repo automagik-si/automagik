@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { AGENTS } from '../src/host/agents.js'
+import { agyPlatform } from '../src/host/agy-source.js'
 import { CliHomes, HOME_ENV } from '../src/host/cli-homes.js'
 import { CliStore, CLI_CHECK_EVERY_MS, cliLayout, cliPlatform, cliVersion, installCli } from '../src/host/clis.js'
 
@@ -120,6 +121,28 @@ test('native layout covers supported desktop platforms, musl, and Rosetta withou
   assert.match(cliLayout(CLAUDE, '2.0.0', cliPlatform({ platform: 'linux', arch: 'arm64', musl: true })).pkg, /linux-arm64-musl$/)
   assert.equal(cliPlatform({ platform: 'darwin', arch: 'x64', translated: true }).arch, 'arm64')
   assert.throws(() => cliPlatform({ platform: 'linux', arch: 'ia32' }), /do not support/)
+})
+
+// The diagnostic report's network section looks up the peer name of every open socket: with a
+// CLI check's registry connections open, each report held the event loop for about a second,
+// and a burst of them stalled a concurrent image draw's checks past their time.
+test('the C library is read once, without the report section that looks up every socket', (t) => {
+  const report = process.report
+  const before = report.excludeNetwork
+  report.excludeNetwork = false
+  t.after(() => { report.excludeNetwork = before })
+  const excluded = []
+  t.mock.method(report, 'getReport', () => {
+    excluded.push(report.excludeNetwork)
+    return { header: { glibcVersionRuntime: '2.39' } }
+  })
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal(cliPlatform({ platform: 'linux', arch: 'x64', translated: false }).musl, false)
+    assert.equal(agyPlatform({ platform: 'linux', arch: 'x64', translated: false }), 'linux_amd64')
+  }
+  assert.ok(excluded.length <= 1, `the report was made ${excluded.length} times`)
+  assert.deepEqual(excluded.filter(value => value !== true), [], 'a report included the network section')
+  assert.equal(report.excludeNetwork, false, 'the report setting is left as it was')
 })
 
 test('the desktop package manager installs only locally, with exact official native dependencies and scripts disabled', async t => {
