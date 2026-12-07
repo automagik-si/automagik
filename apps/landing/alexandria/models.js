@@ -4,11 +4,11 @@
 import {
   accessBreakdown, accessLabels, hydrateFeedsWithMeta, isAlexBench, isGPUCatalog, isLiveVerified, isModelCatalog,
   isOpenBooks, licenseLabels, loadAlexBench, loadGPUEconomics, loadModelCatalog, loadOpenBooks, stageLabels,
-} from './catalogs.js?v=be7ed8d6'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=be7ed8d6'
-import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=be7ed8d6'
-import { mountRefresh } from './refresh.js?v=be7ed8d6'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=be7ed8d6'
+} from './catalogs.js?v=c6f7d321'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=c6f7d321'
+import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=c6f7d321'
+import { mountRefresh } from './refresh.js?v=c6f7d321'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=c6f7d321'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}) {

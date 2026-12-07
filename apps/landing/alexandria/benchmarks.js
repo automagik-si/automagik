@@ -12,11 +12,11 @@ import {
   alexBenchPillarSummary, isAlexBench, isDecisionRouters, isEngineRanking, isGPUCatalog, isModelCatalog,
   isOpenBooks, isPowerTrioBench, isVerifiedPillarStatus, loadAlexBench, loadDecisionRouters,
   loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=be7ed8d6'
-import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=be7ed8d6'
-import { mountFrontierChart } from './frontier-chart.js?v=be7ed8d6'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=be7ed8d6'
-import { mountRefresh } from './refresh.js?v=be7ed8d6'
+} from './catalogs.js?v=c6f7d321'
+import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=c6f7d321'
+import { mountFrontierChart } from './frontier-chart.js?v=c6f7d321'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=c6f7d321'
+import { mountRefresh } from './refresh.js?v=c6f7d321'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -1369,7 +1369,7 @@ function renderFinalAnswerUnslop(alexBench) {
   }
   const chips = node('div', 'quant-detail-strip')
   chips.append(
-    badge('Zero Hardcoded Word Lists', 'live'),
+    ...(view.zeroHardcodedWordLists ? [badge('Zero Hardcoded Word Lists', 'live')] : []),
     ...(view.finalAnswerOnly ? [node('span', 'quant-chip', 'Scored strictly post-</think>')] : []),
     ...(view.deterministicZeroJudge ? [node('span', 'quant-chip', 'Zero LLM judge · 100% deterministic')] : []),
     node('span', 'quant-chip', view.scorerId),
