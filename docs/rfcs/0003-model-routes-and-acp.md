@@ -1380,7 +1380,9 @@ November 22 and November 23 native-tools amendments. Those amendments record the
   and Auto Top-up disabled. It refuses team, backend-billed and API-key accounts, and any
   error, timeout or unrecognized reply. Billing replies are used for that turn only and the
   host log records only the fixed refusal class.
-- Native tools start off for a new Bot. OFF passes `--deny '*'`, disables web search and
+- Native tools start off for a new Bot. Grok Build offers no ACP session modes, so both
+  launches pass `--permission-mode default` and set `yoloMode` and `autoMode` to `false` in
+  the session's `_meta` to start in ask mode. OFF passes `--deny '*'`, disables web search and
   subagents, and stops the reply on a tool notification. OFF verification on the installed
   version is pending Stage 6. ON uses Grok Build's ask mode with DSH approvals under the Bot's
   level. Grok Build has no DSH tool bridge and cannot be a Solver.

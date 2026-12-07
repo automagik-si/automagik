@@ -434,6 +434,10 @@ ACP connection. The message is sent only for an individual account with no prepa
 Auto Top-up or pay-as-you-go cap. An error, timeout or unrecognized reply stops the turn.
 You can review these settings at `grok.com/dashboard/billing`.
 
+Grok Build offers no ACP session modes, so Automagik starts it in ask mode with
+`--permission-mode default` and sets `yoloMode` and `autoMode` to `false` in the session's
+`_meta`.
+
 A new Bot starts with native tools off. Automagik launches Grok Build with `--deny '*'`,
 disables web search and subagents, and stops the reply if a tool call still reaches ACP.
 With native tools on, DSH answers Grok Build's permission requests under the Bot's level.
