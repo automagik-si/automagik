@@ -1,4 +1,4 @@
-import { DEFAULT_ECONOMICS } from './gpu-economics.js?v=280fc226'
+import { DEFAULT_ECONOMICS } from './gpu-economics.js?v=0e2a6995'
 
 export const licenseLabels = new Map([
   ['apache-2.0', 'Apache-2.0'],
@@ -537,16 +537,49 @@ export function isAlexBench(feed) {
   })
 }
 
+// The 3:1 input:output blend every published price uses, to the 4 decimals it is printed with.
+const blendsTo = (input, output, blended) => nonnegative(input) && nonnegative(output) && nonnegative(blended)
+  && Math.abs((3 * input + output) / 4 - blended) <= 1e-4
+const PRICE_KEYS = Object.freeze(['input', 'cache_read', 'output'])
+
+// The at-cost launch block: a 0% launch margin over the measured compute floor, the routes that
+// carry it (each must list exactly that rate), and the steady-state prices it replaces.
+export function isLaunchPricing(launch, models = []) {
+  if (!record(launch) || !text(launch.mode) || !text(launch.status) || !fraction(launch.launch_margin_rate)
+    || !text(launch.note)) return false
+  const { compute_floor: floor, launch_rate_usd_per_1m: rate, routes, steady_state: steady } = launch
+  if (!record(floor) || !text(floor.hardware) || !fraction(floor.prefix_cache_hit_rate)
+    || !nonnegative(floor.raw_blended_with_prefix_cache_usd_per_1m)
+    || !blendsTo(floor.raw_input_usd_per_1m, floor.raw_output_usd_per_1m, floor.raw_blended_3_to_1_usd_per_1m)) return false
+  if (!record(rate) || !nonnegative(rate.cache_read) || !blendsTo(rate.input, rate.output, rate.blended_3_to_1)) return false
+  if (!Array.isArray(routes) || !routes.length || !unique(routes)
+    || !routes.every(id => text(id) && /^alex(?:-[a-z0-9]+)*$/.test(id))) return false
+  const byId = new Map(models.filter(record).map(model => [model.model_id, model]))
+  if (!routes.every(id => {
+    const model = byId.get(id)
+    return model && model.input_usd_per_1m === rate.input && model.cache_read_usd_per_1m === rate.cache_read
+      && model.output_usd_per_1m === rate.output
+  })) return false
+  return record(steady) && fraction(steady.fair_margin_rate) && text(steady.formula) && record(steady.list_usd_per_1m)
+    && Object.entries(steady.list_usd_per_1m).every(([id, price]) => text(id) && record(price)
+      && PRICE_KEYS.every(key => nonnegative(price[key])))
+}
+
 export function isOpenBooks(feed) {
   if (!record(feed) || feed.schema_version !== '1.0' || feed.initiative !== 'Alexandria') return false
   const { fair_economics: fair, sustainability_ledger: ledger, commons_datasets: commons, manifesto } = feed
   if (![fair, ledger, commons, manifesto].every(record)) return false
+  // Optional, like the other dated blocks: a feed from before the launch carries none.
+  if (feed.launch_pricing != null
+    && !isLaunchPricing(feed.launch_pricing, Array.isArray(feed.models) ? feed.models : [])) return false
   const { fair_margin_split: reserve, efficiency_gain_rule: efficiency, tax_policy: tax, carbon_credits: carbon } = fair
   return [reserve, efficiency, tax, carbon].every(record)
     && [fair.fair_margin_rate, fair.cache_read_input_discount_ratio, reserve.infrastructure_reserve_rate,
       reserve.commons_training_and_free_energy_rate, efficiency.user_price_cut_share_before_reserve_full,
       efficiency.reserve_share_before_reserve_full, efficiency.user_price_cut_share_when_reserve_full,
       tax.default_tax_rate].every(fraction)
+    && (fair.steady_state_fair_margin_cap == null || fraction(fair.steady_state_fair_margin_cap))
+    && (tax.brazil_international_card_iof_rate == null || fraction(tax.brazil_international_card_iof_rate))
     && positive(reserve.reserve_cap_months_runway) && text(tax.formula) && positive(carbon.retirement_multiplier)
     && typeof carbon.enabled === 'boolean' && nonnegative(ledger.retired_tonnes_verified)
     && (ledger.first_public_retirement_receipt_url === null || Boolean(safeHref(ledger.first_public_retirement_receipt_url)))

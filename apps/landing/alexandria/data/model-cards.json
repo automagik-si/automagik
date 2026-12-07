@@ -1,10 +1,10 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-05",
+  "updated_at": "2026-12-06",
   "initiative": "Alexandria",
   "movement": "we unfold / Open Intelligence",
-  "price_version": "alex-price-2026-12-05-c5c8c23f1f",
-  "effective_tax_rate": 0.15,
+  "price_version": "alex-price-2026-12-06-59dea7dfa3",
+  "effective_tax_rate": 0.0,
   "grid_region": "GLOBAL_CONSERVATIVE",
   "carbon_credits_status": "proposal_until_first_public_receipt",
   "open_intelligence_pledge": "We do not sell opaque, silently degraded model inference — we sell verifiable Open Intelligence. We name each Alex role and show the active open-weight model behind it, alongside its license, hardware speed target, original creator model card benchmarks, and latest measured receipt when available (Proposal for roles still in catalog_seed or specialist_target). We optimize for both benchmark fidelity and speed — never sacrificing model quality silently. Whenever Alexandria fine-tunes or trains our own improved weights (such as alex-finops or alex-cx), we will publish them openly back to Hugging Face under a permissive license and credit every upstream ancestor.",
@@ -63,13 +63,13 @@
       },
       "economics": {
         "billing_mode": "dynamic_routed_pass_through",
-        "input_usd_per_1m": 0.156127,
-        "cache_read_usd_per_1m": 0.015613,
-        "output_usd_per_1m": 0.125505,
+        "input_usd_per_1m": 0.023221,
+        "cache_read_usd_per_1m": 0.002322,
+        "output_usd_per_1m": 0.046587,
         "dedicated_usd_per_gpu_hr": null,
-        "wh_per_1m_out": 25.46,
-        "gco2e_per_1m_out": 11.71,
-        "carbon_2x_usd_per_1m_out": 0.003513,
+        "wh_per_1m_out": 14.45,
+        "gco2e_per_1m_out": 6.65,
+        "carbon_2x_usd_per_1m_out": 0.001994,
         "carbon_status": "proposal_until_first_public_receipt"
       },
       "evolution": {
@@ -350,13 +350,13 @@
       },
       "economics": {
         "billing_mode": "token_cost_plus_fair_economics",
-        "input_usd_per_1m": 0.156127,
-        "cache_read_usd_per_1m": 0.015613,
-        "output_usd_per_1m": 0.125505,
+        "input_usd_per_1m": 0.023221,
+        "cache_read_usd_per_1m": 0.002322,
+        "output_usd_per_1m": 0.046587,
         "dedicated_usd_per_gpu_hr": null,
-        "wh_per_1m_out": 25.46,
-        "gco2e_per_1m_out": 11.71,
-        "carbon_2x_usd_per_1m_out": 0.003513,
+        "wh_per_1m_out": 14.45,
+        "gco2e_per_1m_out": 6.65,
+        "carbon_2x_usd_per_1m_out": 0.001994,
         "carbon_status": "proposal_until_first_public_receipt"
       },
       "evolution": {
@@ -493,10 +493,10 @@
       },
       "economics": {
         "billing_mode": "dedicated_token_or_gpu_second",
-        "input_usd_per_1m": 0.063478,
-        "cache_read_usd_per_1m": 0.006348,
-        "output_usd_per_1m": 1.171656,
-        "dedicated_usd_per_gpu_hr": 0.8083,
+        "input_usd_per_1m": 0.018817,
+        "cache_read_usd_per_1m": 0.001882,
+        "output_usd_per_1m": 0.347315,
+        "dedicated_usd_per_gpu_hr": 0.467,
         "wh_per_1m_out": 188.61,
         "gco2e_per_1m_out": 86.76,
         "carbon_2x_usd_per_1m_out": 0.026028,
@@ -636,10 +636,10 @@
       },
       "economics": {
         "billing_mode": "dedicated_token_or_gpu_second",
-        "input_usd_per_1m": 0.064249,
-        "cache_read_usd_per_1m": 0.006425,
-        "output_usd_per_1m": 0.666355,
-        "dedicated_usd_per_gpu_hr": 0.8274,
+        "input_usd_per_1m": 0.018817,
+        "cache_read_usd_per_1m": 0.001882,
+        "output_usd_per_1m": 0.195159,
+        "dedicated_usd_per_gpu_hr": 0.467,
         "wh_per_1m_out": 155.21,
         "gco2e_per_1m_out": 71.4,
         "carbon_2x_usd_per_1m_out": 0.021419,
@@ -769,9 +769,9 @@
       },
       "economics": {
         "billing_mode": "token_cost_plus_fair_economics",
-        "input_usd_per_1m": 0.094704,
-        "cache_read_usd_per_1m": 0.00947,
-        "output_usd_per_1m": 0.430214,
+        "input_usd_per_1m": 0.02763,
+        "cache_read_usd_per_1m": 0.002763,
+        "output_usd_per_1m": 0.125517,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 109.96,
         "gco2e_per_1m_out": 50.58,
@@ -912,9 +912,9 @@
       },
       "economics": {
         "billing_mode": "token_cost_plus_fair_economics",
-        "input_usd_per_1m": 0.186896,
-        "cache_read_usd_per_1m": 0.01869,
-        "output_usd_per_1m": 1.374386,
+        "input_usd_per_1m": 0.058294,
+        "cache_read_usd_per_1m": 0.005829,
+        "output_usd_per_1m": 0.428677,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 209.86,
         "gco2e_per_1m_out": 96.53,
@@ -1045,13 +1045,13 @@
       },
       "economics": {
         "billing_mode": "token_cost_plus_fair_economics",
-        "input_usd_per_1m": 0.156127,
-        "cache_read_usd_per_1m": 0.015613,
-        "output_usd_per_1m": 0.125505,
+        "input_usd_per_1m": 0.023221,
+        "cache_read_usd_per_1m": 0.002322,
+        "output_usd_per_1m": 0.046587,
         "dedicated_usd_per_gpu_hr": null,
-        "wh_per_1m_out": 25.46,
-        "gco2e_per_1m_out": 11.71,
-        "carbon_2x_usd_per_1m_out": 0.003513,
+        "wh_per_1m_out": 14.45,
+        "gco2e_per_1m_out": 6.65,
+        "carbon_2x_usd_per_1m_out": 0.001994,
         "carbon_status": "proposal_until_first_public_receipt"
       },
       "evolution": {
@@ -1059,11 +1059,18 @@
         "promotion_rule": "Must beat baseline Qwen4-35B-A3B on BOTH human-naturalness score AND speed_sla.",
         "challengers": [
           {
-            "name": "Qwen4-35B-A3B conversational / zero-slop LoRA trained on consented PT-BR & EN human-rated CX dialogues",
-            "huggingface_url": null,
-            "license": null,
+            "name": "Sypher760/Qwen4-35B-A3B-AntiSlop-LoRA",
+            "huggingface_url": "https://huggingface.co/Sypher760/Qwen4-35B-A3B-AntiSlop-LoRA",
+            "license": "apache-2.0",
             "released": null,
-            "note": "Qwen4-35B-A3B conversational / zero-slop LoRA trained on consented PT-BR & EN human-rated CX dialogues"
+            "note": "Anti-AI-slop specialist (scale=0.75, 0.00/1k slop, 0 STEM regression) for warm, natural human conversation; serve as merged NVFP4 pool under Thesis 1 hysteresis."
+          },
+          {
+            "name": "LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA",
+            "huggingface_url": "https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA",
+            "license": "apache-2.0",
+            "released": null,
+            "note": "17.7 MiB lm_head-only output layer fix eliminating PT-BR/EN/Hanzi bleed (100% mathematically KV+GDN reusable with multi-head output switching)."
           }
         ],
         "will_publish_own_weights_to_hf": true
@@ -1196,13 +1203,13 @@
       },
       "economics": {
         "billing_mode": "token_cost_plus_fair_economics",
-        "input_usd_per_1m": 0.156127,
-        "cache_read_usd_per_1m": 0.015613,
-        "output_usd_per_1m": 0.125505,
+        "input_usd_per_1m": 0.023221,
+        "cache_read_usd_per_1m": 0.002322,
+        "output_usd_per_1m": 0.046587,
         "dedicated_usd_per_gpu_hr": null,
-        "wh_per_1m_out": 25.46,
-        "gco2e_per_1m_out": 11.71,
-        "carbon_2x_usd_per_1m_out": 0.003513,
+        "wh_per_1m_out": 14.45,
+        "gco2e_per_1m_out": 6.65,
+        "carbon_2x_usd_per_1m_out": 0.001994,
         "carbon_status": "proposal_until_first_public_receipt"
       },
       "evolution": {
@@ -1210,11 +1217,11 @@
         "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
         "challengers": [
           {
-            "name": "sliderforthewin/Looped-Qwen4-35B-A3B",
-            "huggingface_url": "https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B",
-            "license": "mit",
-            "released": "2026-12-05",
-            "note": "+18.33 pp LiveCodeBench v6, +6.67 pp AIME24, -13.9% tokens AIME25 on untouched Qwen4 weights; must pass speed_sla on our hardware."
+            "name": "jamesarslan/Qwen4-35B-A3B-Pi-Agent-LoRA",
+            "huggingface_url": "https://huggingface.co/jamesarslan/Qwen4-35B-A3B-Pi-Agent-LoRA",
+            "license": "apache-2.0",
+            "released": null,
+            "note": "65.1 MB Null-Space KL SVD Soup SWE specialist (+3.10 pp Deep Thinking, +3.00 pp IFEval, 3x fewer multi-file agent errors); serve as merged NVFP4 pool under Thesis 1 hysteresis. (Replaced sliderforthewin/Looped-Qwen4-35B-A3B v1 after author audit retracted +18.33 pp headline.)"
           }
         ],
         "will_publish_own_weights_to_hf": true
@@ -1337,13 +1344,13 @@
       },
       "economics": {
         "billing_mode": "token_cost_plus_fair_economics",
-        "input_usd_per_1m": 0.156127,
-        "cache_read_usd_per_1m": 0.015613,
-        "output_usd_per_1m": 0.125505,
+        "input_usd_per_1m": 0.023221,
+        "cache_read_usd_per_1m": 0.002322,
+        "output_usd_per_1m": 0.046587,
         "dedicated_usd_per_gpu_hr": null,
-        "wh_per_1m_out": 25.46,
-        "gco2e_per_1m_out": 11.71,
-        "carbon_2x_usd_per_1m_out": 0.003513,
+        "wh_per_1m_out": 14.45,
+        "gco2e_per_1m_out": 6.65,
+        "carbon_2x_usd_per_1m_out": 0.001994,
         "carbon_status": "proposal_until_first_public_receipt"
       },
       "evolution": {
@@ -1351,11 +1358,18 @@
         "promotion_rule": "Must carry an allowlisted permissive license and beat the incumbent on BOTH held-out quality AND hardware speed_sla.",
         "challengers": [
           {
-            "name": "Compact multilingual open translation specialists + indigenous LatAm corpora (Guarani, Quechua, Nheengatu)",
-            "huggingface_url": null,
-            "license": null,
+            "name": "RheinIndustries/Qwen4-35B-A3B-EuroMT-v2-NVFP4",
+            "huggingface_url": "https://huggingface.co/RheinIndustries/Qwen4-35B-A3B-EuroMT-v2-NVFP4",
+            "license": "apache-2.0",
             "released": null,
-            "note": "Compact multilingual open translation specialists + indigenous LatAm corpora (Guarani, Quechua, Nheengatu)"
+            "note": "Pre-merged NVFP4 12-language European/Portuguese translation specialist (serve as merged pool under Thesis 1 hysteresis; includes 62 modules_to_save)."
+          },
+          {
+            "name": "RheinIndustries/Qwen4-35B-A3B-EuroGEC-v2-NVFP4",
+            "huggingface_url": "https://huggingface.co/RheinIndustries/Qwen4-35B-A3B-EuroGEC-v2-NVFP4",
+            "license": "apache-2.0",
+            "released": null,
+            "note": "Pre-merged NVFP4 companion grammar correction specialist."
           }
         ],
         "will_publish_own_weights_to_hf": true
@@ -1478,13 +1492,13 @@
       },
       "economics": {
         "billing_mode": "token_cost_plus_fair_economics",
-        "input_usd_per_1m": 0.156127,
-        "cache_read_usd_per_1m": 0.015613,
-        "output_usd_per_1m": 0.125505,
+        "input_usd_per_1m": 0.023221,
+        "cache_read_usd_per_1m": 0.002322,
+        "output_usd_per_1m": 0.046587,
         "dedicated_usd_per_gpu_hr": null,
-        "wh_per_1m_out": 25.46,
-        "gco2e_per_1m_out": 11.71,
-        "carbon_2x_usd_per_1m_out": 0.003513,
+        "wh_per_1m_out": 14.45,
+        "gco2e_per_1m_out": 6.65,
+        "carbon_2x_usd_per_1m_out": 0.001994,
         "carbon_status": "proposal_until_first_public_receipt"
       },
       "evolution": {
@@ -1619,13 +1633,13 @@
       },
       "economics": {
         "billing_mode": "token_cost_plus_fair_economics",
-        "input_usd_per_1m": 0.156127,
-        "cache_read_usd_per_1m": 0.015613,
-        "output_usd_per_1m": 0.125505,
+        "input_usd_per_1m": 0.023221,
+        "cache_read_usd_per_1m": 0.002322,
+        "output_usd_per_1m": 0.046587,
         "dedicated_usd_per_gpu_hr": null,
-        "wh_per_1m_out": 25.46,
-        "gco2e_per_1m_out": 11.71,
-        "carbon_2x_usd_per_1m_out": 0.003513,
+        "wh_per_1m_out": 14.45,
+        "gco2e_per_1m_out": 6.65,
+        "carbon_2x_usd_per_1m_out": 0.001994,
         "carbon_status": "proposal_until_first_public_receipt"
       },
       "evolution": {
@@ -1767,13 +1781,13 @@
       },
       "economics": {
         "billing_mode": "token_cost_plus_fair_economics",
-        "input_usd_per_1m": 0.156127,
-        "cache_read_usd_per_1m": 0.015613,
-        "output_usd_per_1m": 0.125505,
+        "input_usd_per_1m": 0.023221,
+        "cache_read_usd_per_1m": 0.002322,
+        "output_usd_per_1m": 0.046587,
         "dedicated_usd_per_gpu_hr": null,
-        "wh_per_1m_out": 25.46,
-        "gco2e_per_1m_out": 11.71,
-        "carbon_2x_usd_per_1m_out": 0.003513,
+        "wh_per_1m_out": 14.45,
+        "gco2e_per_1m_out": 6.65,
+        "carbon_2x_usd_per_1m_out": 0.001994,
         "carbon_status": "proposal_until_first_public_receipt"
       },
       "evolution": {
@@ -1904,8 +1918,8 @@
       "limits": {},
       "economics": {
         "billing_mode": "estimated_until_measured_receipt",
-        "input_usd_per_1m": 0.003156,
-        "cache_read_usd_per_1m": 0.000316,
+        "input_usd_per_1m": 0.001125,
+        "cache_read_usd_per_1m": 0.000112,
         "output_usd_per_1m": 0.0,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 0.69,
@@ -1981,8 +1995,8 @@
       "limits": {},
       "economics": {
         "billing_mode": "estimated_until_measured_receipt",
-        "input_usd_per_1m": 0.026566,
-        "cache_read_usd_per_1m": 0.002657,
+        "input_usd_per_1m": 0.009578,
+        "cache_read_usd_per_1m": 0.000958,
         "output_usd_per_1m": 0.0,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 4.0,
@@ -2065,8 +2079,8 @@
       "limits": {},
       "economics": {
         "billing_mode": "estimated_until_measured_receipt",
-        "input_usd_per_1m": 0.000113,
-        "cache_read_usd_per_1m": 1.1e-05,
+        "input_usd_per_1m": 4e-05,
+        "cache_read_usd_per_1m": 4e-06,
         "output_usd_per_1m": 0.0,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 0.03,
@@ -2120,8 +2134,8 @@
       "limits": {},
       "economics": {
         "billing_mode": "estimated_until_measured_receipt",
-        "input_usd_per_1m": 0.000564,
-        "cache_read_usd_per_1m": 5.6e-05,
+        "input_usd_per_1m": 0.0002,
+        "cache_read_usd_per_1m": 2e-05,
         "output_usd_per_1m": 0.0,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 0.14,
@@ -2175,8 +2189,8 @@
       "limits": {},
       "economics": {
         "billing_mode": "estimated_until_measured_receipt",
-        "input_usd_per_1m": 0.003156,
-        "cache_read_usd_per_1m": 0.000316,
+        "input_usd_per_1m": 0.001125,
+        "cache_read_usd_per_1m": 0.000112,
         "output_usd_per_1m": 0.0,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 0.69,
@@ -2230,8 +2244,8 @@
       "limits": {},
       "economics": {
         "billing_mode": "estimated_until_measured_receipt",
-        "input_usd_per_1m": 0.000141,
-        "cache_read_usd_per_1m": 1.4e-05,
+        "input_usd_per_1m": 5e-05,
+        "cache_read_usd_per_1m": 5e-06,
         "output_usd_per_1m": 0.0,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 0.04,
@@ -2295,8 +2309,8 @@
       },
       "economics": {
         "billing_mode": "estimated_until_measured_receipt",
-        "input_usd_per_1m": 0.002814,
-        "cache_read_usd_per_1m": 0.000281,
+        "input_usd_per_1m": 0.001,
+        "cache_read_usd_per_1m": 0.0001,
         "output_usd_per_1m": 0.0,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 0.67,
@@ -2352,8 +2366,8 @@
       },
       "economics": {
         "billing_mode": "estimated_until_measured_receipt",
-        "input_usd_per_1m": 0.003377,
-        "cache_read_usd_per_1m": 0.000338,
+        "input_usd_per_1m": 0.0012,
+        "cache_read_usd_per_1m": 0.00012,
         "output_usd_per_1m": 0.0,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 0.8,
@@ -2409,8 +2423,8 @@
       },
       "economics": {
         "billing_mode": "estimated_until_measured_receipt",
-        "input_usd_per_1m": 0.000567,
-        "cache_read_usd_per_1m": 5.7e-05,
+        "input_usd_per_1m": 0.0002,
+        "cache_read_usd_per_1m": 2e-05,
         "output_usd_per_1m": 0.0,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 0.16,
@@ -2467,9 +2481,9 @@
       },
       "economics": {
         "billing_mode": "estimated_until_measured_receipt",
-        "input_usd_per_1m": 0.049811,
-        "cache_read_usd_per_1m": 0.004981,
-        "output_usd_per_1m": 0.049811,
+        "input_usd_per_1m": 0.017958,
+        "cache_read_usd_per_1m": 0.001796,
+        "output_usd_per_1m": 0.017958,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 7.5,
         "gco2e_per_1m_out": 3.45,
@@ -2539,7 +2553,7 @@
         "billing_mode": "per_audio_second_estimated",
         "input_usd_per_1m": 0.0,
         "cache_read_usd_per_1m": 0.0,
-        "output_usd_per_1m": 0.001683,
+        "output_usd_per_1m": 0.0006,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 0.37,
         "gco2e_per_1m_out": 0.17,
@@ -2600,8 +2614,8 @@
       "limits": {},
       "economics": {
         "billing_mode": "estimated_until_measured_receipt",
-        "input_usd_per_1m": 0.002805,
-        "cache_read_usd_per_1m": 0.00028,
+        "input_usd_per_1m": 0.001,
+        "cache_read_usd_per_1m": 0.0001,
         "output_usd_per_1m": 0.0,
         "dedicated_usd_per_gpu_hr": null,
         "wh_per_1m_out": 0.61,
