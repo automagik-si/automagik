@@ -517,7 +517,9 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
       Accept: 'text/event-stream',
     },
     body: JSON.stringify(payloadFor(route, routeEffort)),
-    redirect: 'error',
+    // Cloudflare Pages workerd rejects redirect: 'error' unless fetch_redirect_error is enabled;
+    // 'manual' prevents following redirects and !upstream.ok rejects all 3xx statuses fail-closed.
+    redirect: 'manual',
     signal: upstreamSignal,
   })
   // The route that answers. It differs from `model` only when alex-fast was refused.
