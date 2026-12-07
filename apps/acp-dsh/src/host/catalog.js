@@ -299,7 +299,8 @@ export class Catalog {
     try {
       const launch = await this.spec.spawn()
       if (!current()) return
-      run = new AgentRun({ ...launch,
+      // Never prompted: a question the agent asks of it is answered cancelled at once (turnless).
+      run = new AgentRun({ ...launch, turnless: true,
         cwd: launch.env?.AUTOMAGIK_BOT_CLI_HOME ?? homedir(), name: this.spec.name })
       this.run = run
       await run.start()

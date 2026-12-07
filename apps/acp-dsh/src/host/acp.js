@@ -1684,6 +1684,13 @@ export class AgentRun {
     }
     const tool = known ?? this.seeTool({ status: 'pending', ...params.toolCall }, undefined, params.sessionId)
     if (tool === undefined) return Promise.resolve(CANCELLED)
+    // A run that is never prompted (`spec.turnless`: the catalog probe) has no turn whose card
+    // could ask this (Hermes asks before a guarded model pick): it is answered cancelled at
+    // once, as a question nobody will answer is below, not left until a request wait ends it.
+    if (this.spec.turnless === true && this.promptEnded === undefined) {
+      tool.unanswerable = true
+      return Promise.resolve(CANCELLED)
+    }
     // A call first seen in its permission request is the agent's answer, as a `tool_call` is.
     if (known === undefined) this.confirmPromptDelivery()
     // The question's own title ("Run command?") names the question, not the call the card shows.
