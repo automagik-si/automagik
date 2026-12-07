@@ -295,7 +295,8 @@ export function PetsPage({ roster, actions, Section, Row }) {
         h(PetStage, {
           ...scrub, className: 'bt-pet-hero', tabIndex: 0, 'aria-label': poseLabel, mood: row, backdrop,
           style: mode ? {
-            background: mode.bg, color: mode.text, '--pet-proof-card': mode.card, '--pet-proof-selected': mode.bubble, '--bt-accent': mode.accent,
+            background: mode.bg, color: mode.text, '--pet-proof-card': mode.card, '--pet-proof-selected': mode.bubble,
+            '--bt-ink': mode.text, '--bt-accent': mode.accent,
           } : undefined,
         },
         h('div', { className: 'bt-pet-hero-top' },
@@ -328,39 +329,40 @@ export function PetsPage({ roster, actions, Section, Row }) {
   const drawingStatus = manage && drawing ? h('span', { className: 'bt-set-hint', role: 'status' }, t('Drawing…')) : null
   const notes = pets?.filter(pet => pet.description) ?? []
   return [
-    manage ? h('div', { key: 'new', className: 'bt-actions' },
-      h('button', { ref: createButton, type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon bt-pets-primary', 'aria-busy': drawing || undefined,
-        onClick: event => setStudio({ trigger: event.currentTarget, petId: undefined }) }, h(PlusIcon), t('Create')),
-      loadError && pets === null ? drawingStatus : null) : null,
-    noteLine,
-    loadError ? h('div', { key: 'error', className: 'bt-error', role: 'alert', style: { padding: 0 } }, loadError) : null,
-    loadError ? h('div', { key: 'retry', className: 'bt-actions' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { setLoadError(''); void load() } }, t('Try again'))) : null,
-    pets !== null || !loadError ? h(Section, { key: 'pets', title: t('Your pets') },
-      h(PetStage, { className: 'bt-pshelf' },
-        pets === null ? h('p', { className: 'bt-set-hint', role: 'status' }, t('Loading…'))
-          : pets.length === 0 ? h(Row, { label: t('No pets yet.') }) : null,
-        pets?.map((pet, index) => {
-          const state = quiet() || !Object.hasOwn(shelfStates, pet.id) ? 'idle' : shelfStates[pet.id]
-          const shelfFrame = Object.hasOwn(shelfFrames, pet.id) ? shelfFrames[pet.id] : 0
-          const look = newIndex >= 0 && newIndex !== index && !quiet() ? (index < newIndex ? 4 : 12) : undefined
-          return h('button', {
-            key: pet.id, type: 'button', 'data-pet-row': pet.id, onClick: () => openPet(pet.id),
-            onPointerEnter: () => wave(pet.id), onFocus: () => wave(pet.id),
-            ref: (node) => { if (node) rows.current.set(pet.id, node); else rows.current.delete(pet.id) },
-          },
-          h(StagePet, { row: petRowOf(state), frame: shelfFrame, size: 152 },
-            h(PetSprite, {
-              pet: servedPet(pet), size: 152, state, live: true, gaze: !quiet(), look,
-              delay: state === 'idle' ? index * 180 : 0,
-              onOnce: () => stopShelfPose(pet.id),
-              onFrame: index => setShelfFrames(current => current[pet.id] === index ? current : { ...current, [pet.id]: index }),
-            })),
-          h('span', { className: 'bt-pstage-tag bt-row-title' }, pet.name))
-        }),
-        drawingStatus ? h('div', { className: 'bt-pshelf-painter' }, h(LogoPaints, { size: 44 }), drawingStatus) : null),
-      notes.length ? h('div', { className: 'bt-pshelf-notes' }, notes.map(pet =>
-        h('article', { key: pet.id }, h('strong', null, pet.name), h('p', null, pet.description)))) : null) : null,
+    h('div', { key: 'list', className: 'bt-pets-list' },
+      manage ? h('div', { className: 'bt-actions bt-pets-create-bar' },
+        h('button', { ref: createButton, type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon bt-pets-primary', 'aria-busy': drawing || undefined,
+          onClick: event => setStudio({ trigger: event.currentTarget, petId: undefined }) }, h(PlusIcon), t('Create')),
+        loadError && pets === null ? drawingStatus : null) : null,
+      noteLine,
+      loadError ? h('div', { key: 'error', className: 'bt-error', role: 'alert', style: { padding: 0 } }, loadError) : null,
+      loadError ? h('div', { key: 'retry', className: 'bt-actions' },
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { setLoadError(''); void load() } }, t('Try again'))) : null,
+      pets !== null || !loadError ? h(Section, { title: t('Your pets'), className: 'bt-pets-section' },
+        h(PetStage, { className: 'bt-pshelf' },
+          pets === null ? h('p', { className: 'bt-set-hint', role: 'status' }, t('Loading…'))
+            : pets.length === 0 ? h(Row, { label: t('No pets yet.') }) : null,
+          pets?.map((pet, index) => {
+            const state = quiet() || !Object.hasOwn(shelfStates, pet.id) ? 'idle' : shelfStates[pet.id]
+            const shelfFrame = Object.hasOwn(shelfFrames, pet.id) ? shelfFrames[pet.id] : 0
+            const look = newIndex >= 0 && newIndex !== index && !quiet() ? (index < newIndex ? 4 : 12) : undefined
+            return h('button', {
+              key: pet.id, type: 'button', 'data-pet-row': pet.id, onClick: () => openPet(pet.id),
+              onPointerEnter: () => wave(pet.id), onFocus: () => wave(pet.id),
+              ref: (node) => { if (node) rows.current.set(pet.id, node); else rows.current.delete(pet.id) },
+            },
+            h(StagePet, { row: petRowOf(state), frame: shelfFrame, size: 152 },
+              h(PetSprite, {
+                pet: servedPet(pet), size: 152, state, live: true, gaze: !quiet(), look,
+                delay: state === 'idle' ? index * 180 : 0,
+                onOnce: () => stopShelfPose(pet.id),
+                onFrame: index => setShelfFrames(current => current[pet.id] === index ? current : { ...current, [pet.id]: index }),
+              })),
+            h('span', { className: 'bt-pstage-tag bt-row-title' }, pet.name))
+          }),
+          drawingStatus ? h('div', { className: 'bt-pshelf-painter' }, h(LogoPaints, { size: 44 }), drawingStatus) : null),
+        notes.length ? h('div', { className: 'bt-pshelf-notes' }, notes.map(pet =>
+          h('article', { key: pet.id }, h('strong', null, pet.name), h('p', null, pet.description)))) : null) : null),
     studioLayer,
   ]
 }
