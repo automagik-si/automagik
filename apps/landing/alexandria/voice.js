@@ -5,8 +5,8 @@
 // Nothing is recorded or kept: the analyser reads a level, and the recogniser hands back text.
 
 export const VOICE_LANGS = Object.freeze([
-  Object.freeze({ id: 'en-US', label: 'EN', name: 'English' }),
-  Object.freeze({ id: 'pt-BR', label: 'PT-BR', name: 'Português (Brasil)' }),
+  Object.freeze({ id: 'en-US', label: 'EN', name: 'English', persona: 'Alex', voiceId: 'alex-en' }),
+  Object.freeze({ id: 'pt-BR', label: 'PT-BR', name: 'Português (Brasil)', persona: 'Aléx', voiceId: 'alex-ptbr' }),
 ])
 
 // Brazilian Portuguese for a browser set to Portuguese, English for every other.
@@ -136,12 +136,171 @@ export function createVoice(on = {}, scope = globalThis) {
   let recognition = null, listening = false, wanted = false
   let stream = null, audio = null, analyser = null, samples = null, meter = 0
   let speaking = 0, envelope = 0, spokeAt = 0
+  let playAudio = null, playAnalyser = null, playSamples = null, playSource = null
+  let remoteQueue = [], remoteBusy = false, remoteAbort = null
   // Counts the times speech was cut off, so a cancelled sentence's late end event is ignored.
   let cuts = 0
   const barge = makeBargeIn()
   let bargeTimer = 0, lastFeed = 0
 
   const state = () => call('state', speaking > 0 ? 'speaking' : listening ? 'listening' : 'off')
+
+  function stopRemotePlayback() {
+    try {
+      remoteAbort?.abort?.()
+    } catch {
+      // Already aborted.
+    }
+    remoteAbort = null
+    try {
+      playSource?.stop?.()
+    } catch {
+      // Already stopped.
+    }
+    playSource = null
+    remoteQueue = []
+    remoteBusy = false
+  }
+
+  function closePlayback() {
+    stopRemotePlayback()
+    try {
+      playAudio?.close?.().catch?.(() => {})
+    } catch {
+      // Already closed.
+    }
+    playAudio = null
+    playAnalyser = null
+    playSamples = null
+  }
+
+  function speakBrowser(sentence, lang, born) {
+    if (!support.synthesis) return false
+    try {
+      const utterance = new scope.SpeechSynthesisUtterance(String(sentence))
+      utterance.lang = lang
+      const voice = pickVoice(scope.speechSynthesis.getVoices?.(), lang)
+      if (voice) utterance.voice = voice
+      utterance.rate = 1.05
+      let startedAt = scope.performance?.now?.() ?? Date.now()
+      const mark = () => {
+        envelope = 0.7
+        spokeAt = scope.performance?.now?.() ?? Date.now()
+      }
+      utterance.onstart = () => {
+        startedAt = scope.performance?.now?.() ?? Date.now()
+        mark()
+      }
+      utterance.onboundary = mark
+      const ended = () => {
+        if (utterance.done) return
+        utterance.done = true
+        if (born !== cuts) return
+        const nowMs = scope.performance?.now?.() ?? Date.now()
+        const seconds = Math.max(0.1, (nowMs - startedAt) / 1000)
+        call('ttsUsage', { source: 'browser', seconds, costUsd: 0, energyWh: 0, attribution: null })
+        speaking = Math.max(0, speaking - 1)
+        if (speaking === 0) {
+          stopBargeWatch()
+          state()
+          call('spoken')
+        }
+      }
+      utterance.onend = ended
+      utterance.onerror = ended
+      mark()
+      scope.speechSynthesis.speak(utterance)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function playAudioBuffer(result, born) {
+    const Context = scope.AudioContext ?? scope.webkitAudioContext
+    if (!Context || !(result?.buffer instanceof ArrayBuffer) || result.buffer.byteLength === 0) return false
+    try {
+      if (!playAudio) {
+        playAudio = new Context()
+        playAnalyser = playAudio.createAnalyser()
+        playAnalyser.fftSize = 512
+        playAnalyser.smoothingTimeConstant = 0.5
+        playAnalyser.connect(playAudio.destination)
+        playSamples = new Uint8Array(playAnalyser.fftSize)
+      }
+      if (playAudio.state === 'suspended') await playAudio.resume().catch(() => {})
+      if (born !== cuts) return true
+      const decoded = await playAudio.decodeAudioData(result.buffer.slice(0))
+      if (born !== cuts) return true
+      const seconds = Number.isFinite(decoded.duration) && decoded.duration > 0 ? decoded.duration : 0.5
+      const whPer1000s = Number.isFinite(result.whPer1000s) ? result.whPer1000s : 1.855
+      const usdPerHr = Number.isFinite(result.usdPerHr) ? result.usdPerHr : 0.0151
+      call('ttsUsage', {
+        source: 'drama3',
+        seconds,
+        costUsd: (seconds / 3600) * usdPerHr,
+        energyWh: (seconds / 1000) * whPer1000s,
+        attribution: result.attribution ?? 'Built with Fish Audio',
+      })
+      await new Promise(done => {
+        const source = playAudio.createBufferSource()
+        playSource = source
+        source.buffer = decoded
+        source.connect(playAnalyser)
+        source.onended = () => {
+          if (playSource === source) playSource = null
+          done()
+        }
+        source.start(0)
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function drainRemoteQueue() {
+    if (remoteBusy) return
+    remoteBusy = true
+    try {
+      while (remoteQueue.length > 0) {
+        const item = remoteQueue.shift()
+        if (!item || item.born !== cuts) continue
+        const abort = typeof AbortController === 'function' ? new AbortController() : null
+        remoteAbort = abort
+        let remote = null
+        try {
+          remote = await on.synthesize(item.text, item.lang, abort?.signal)
+        } catch {
+          remote = null
+        }
+        if (remoteAbort === abort) remoteAbort = null
+        if (item.born !== cuts) continue
+        const played = remote ? await playAudioBuffer(remote, item.born) : false
+        if (item.born !== cuts) continue
+        if (played) {
+          speaking = Math.max(0, speaking - 1)
+          if (speaking === 0) {
+            stopBargeWatch()
+            state()
+            call('spoken')
+          }
+          continue
+        }
+        // Fallback smoothly to local browser speech when remote synthesis is unavailable.
+        if (!speakBrowser(item.text, item.lang, item.born)) {
+          speaking = Math.max(0, speaking - 1)
+          if (speaking === 0) {
+            stopBargeWatch()
+            state()
+            call('spoken')
+          }
+        }
+      }
+    } finally {
+      remoteBusy = false
+    }
+  }
 
   // The microphone's level. Opening it is best effort: speech recognition has its own capture,
   // so a refusal here only means the orb does not pulse.
@@ -278,10 +437,18 @@ export function createVoice(on = {}, scope = globalThis) {
     support,
     get listening() { return listening },
     get speaking() { return speaking > 0 },
-    // The level the orb shows: the microphone while listening, and a pulse on each spoken word
-    // while Alex speaks (the synthesiser gives no audio to measure).
+    // The level the orb shows: the microphone while listening, the live Web Audio playback
+    // analyser when Drama 3 audio is playing, or a word pulse for browser speech synthesis.
     level() {
       if (speaking > 0) {
+        if (playSource && playAnalyser && playSamples) {
+          try {
+            playAnalyser.getByteTimeDomainData(playSamples)
+            return rmsLevel(playSamples)
+          } catch {
+            // Fall through to synthetic pulse.
+          }
+        }
         const age = ((scope.performance?.now?.() ?? Date.now()) - spokeAt) / 1000
         return Math.min(1, 0.22 + envelope * Math.exp(-age * 5) + 0.12 * Math.abs(Math.sin(age * 17)))
       }
@@ -303,46 +470,40 @@ export function createVoice(on = {}, scope = globalThis) {
         // Not started.
       }
     },
-    // Says `text` in `lang`, after whatever is already queued.
-    speak(text, lang) {
-      if (!support.synthesis || !String(text ?? '').trim()) return false
-      try {
-        const utterance = new scope.SpeechSynthesisUtterance(String(text))
-        utterance.lang = lang
-        const voice = pickVoice(scope.speechSynthesis.getVoices?.(), lang)
-        if (voice) utterance.voice = voice
-        utterance.rate = 1.05
-        const mark = () => {
-          envelope = 0.7
-          spokeAt = scope.performance?.now?.() ?? Date.now()
-        }
-        utterance.onstart = mark
-        utterance.onboundary = mark
+    // Says `text` in `lang`, after whatever is already queued. Uses `on.synthesize` (Drama 3) when
+    // `remote` is enabled, falling back seamlessly to browser speech synthesis.
+    speak(text, lang, { remote = false } = {}) {
+      const clean = String(text ?? '').trim()
+      if (!clean) return false
+      if (remote && typeof on.synthesize === 'function') {
         const born = cuts
-        const ended = () => {
-          if (utterance.done) return
-          utterance.done = true
-          if (born !== cuts) return
-          speaking = Math.max(0, speaking - 1)
-          if (speaking === 0) {
-            stopBargeWatch()
-            state()
-            call('spoken')
-          }
-        }
-        utterance.onend = ended
-        utterance.onerror = ended
         speaking += 1
-        mark()
+        envelope = 0.7
+        spokeAt = scope.performance?.now?.() ?? Date.now()
         if (speaking === 1) {
           state()
           startBargeWatch()
         }
-        scope.speechSynthesis.speak(utterance)
+        remoteQueue.push({ text: clean, lang, born })
+        drainRemoteQueue()
         return true
-      } catch {
+      }
+      if (!support.synthesis) return false
+      const born = cuts
+      speaking += 1
+      if (speaking === 1) {
+        state()
+        startBargeWatch()
+      }
+      if (!speakBrowser(clean, lang, born)) {
+        speaking = Math.max(0, speaking - 1)
+        if (speaking === 0) {
+          stopBargeWatch()
+          state()
+        }
         return false
       }
+      return true
     },
     // Stops Alex's voice at once. The queued sentences are dropped.
     cancelSpeech() {
@@ -350,6 +511,7 @@ export function createVoice(on = {}, scope = globalThis) {
       const was = speaking > 0
       speaking = 0
       cuts += 1
+      stopRemotePlayback()
       try {
         if (support.synthesis) scope.speechSynthesis.cancel()
       } catch {
@@ -361,6 +523,7 @@ export function createVoice(on = {}, scope = globalThis) {
     stop() {
       wanted = false
       this.cancelSpeech()
+      closePlayback()
       const heard = recognition
       recognition = null
       try {

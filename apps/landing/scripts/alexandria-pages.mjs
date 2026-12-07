@@ -59,6 +59,7 @@ const home = `    <header class="alex-hero" aria-labelledby="hero-title">
           <div id="alex-orb" class="alex-orb" aria-hidden="true"></div>
           <h1 id="hero-title">Hi, I’m Alex.</h1>
           <p id="chat-presence" class="alex-presence">Ready · Instant · alex-voice</p>
+          <p id="chat-meter" class="alex-meter" role="status" aria-live="polite" hidden></p>
         </div>
         <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-busy="false" aria-label="Conversation with Alex" tabindex="0"></div>
         <p id="chat-status" class="chat-status" role="status" hidden></p>
@@ -83,7 +84,7 @@ const home = `    <header class="alex-hero" aria-labelledby="hero-title">
           <input id="chat-file" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Choose an image" hidden>
           <div class="alex-controls">
             <div id="chat-modes" class="modes" role="group" aria-label="Reasoning mode"></div>
-            <button id="voice-lang" class="voice-lang" type="button" hidden>EN</button>
+            <button id="voice-lang" class="voice-lang" type="button" aria-label="Language and persona: Alex (English)">EN</button>
             <button id="chat-clear" class="alex-clear" type="button" hidden>Clear</button>
           </div>
           <p id="voice-status" class="voice-status" role="status" hidden></p>

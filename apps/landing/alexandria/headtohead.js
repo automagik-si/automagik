@@ -1,7 +1,7 @@
 // Alex against GPT-6 Luna at its real production tiers (high and xhigh, never Max), built only
 // from the bundled receipts: alex-bench.json's frontier landscape and open.json's measured runs.
-import { FORBIDDEN_MAX_RE } from './catalogs.js?v=201de437'
-import { byId, node, number } from './dom.js?v=201de437'
+import { FORBIDDEN_MAX_RE } from './catalogs.js?v=0e2a6995'
+import { byId, node, number } from './dom.js?v=0e2a6995'
 
 const LUNA_TIERS = [['xhigh', 'vs_gpt_6_luna_xhigh', 'gpt-6-luna-xhigh'], ['high', 'vs_gpt_6_luna_high', 'gpt-6-luna-high']]
 
@@ -40,14 +40,29 @@ export function headToHead(alexBench, open) {
   const aime = mirror.find(receipt => /^AIME 2025 \(32K\b/.test(receipt.benchmark))
   const receipts = open?.measured_receipts ?? {}
   const launchPricing = open?.launch_pricing
+  const fair = open?.fair_economics
+  const alexModel = Array.isArray(open?.models) ? open.models.find(item => item.model_id === 'alex') : null
+  const iofRate = Number.isFinite(fair?.tax_policy?.brazil_international_card_iof_rate)
+    ? fair.tax_policy.brazil_international_card_iof_rate
+    : null
   const launch = launchPricing?.compute_floor && launchPricing?.launch_rate_usd_per_1m
     ? {
       margin: launchPricing.launch_margin_rate,
       hardware: launchPricing.compute_floor.hardware,
       floorBlended: launchPricing.compute_floor.raw_blended_3_to_1_usd_per_1m,
       blended: launchPricing.launch_rate_usd_per_1m.blended_3_to_1,
+      iofRate,
     }
-    : null
+    : fair?.pricing_phase === 'launch_at_cost' && alexModel
+      ? {
+        margin: fair.fair_margin_rate ?? 0,
+        hardware: '1x NVIDIA RTX PRO 6000 96GB',
+        floorBlended: +((3 * alexModel.input_usd_per_1m + alexModel.output_usd_per_1m) / 4).toFixed(4),
+        blended: alex.pricing_usd_per_1m?.blended_3_to_1
+          ?? +((3 * alexModel.input_usd_per_1m + alexModel.output_usd_per_1m) / 4).toFixed(4),
+        iofRate,
+      }
+      : null
   return {
     alex: {
       name: alex.model,
@@ -110,8 +125,13 @@ export function renderHeroProof(host, data) {
 export const shortGpu = hardware => String(hardware ?? '').replace(/^\d+x\s+/i, '').replace(/^NVIDIA\s+/i, '').replace(/\s+\d+\s*GB$/i, '')
 
 // The one honest line about where Alex's price comes from while the launch lasts.
-export const launchLine = launch => `Alex's price is the at-cost launch rate: ${number(launch.margin * 100, 0)}% margin`
-  + ` over the measured ${shortGpu(launch.hardware)} compute floor (${price(launch.floorBlended)}/1M raw blended).`
+export const launchLine = launch => {
+  const base = `Alex's price is the at-cost launch rate: ${number(launch.margin * 100, 0)}% margin`
+    + ` over the measured ${shortGpu(launch.hardware)} compute floor (${price(launch.floorBlended)}/1M raw blended).`
+  return Number.isFinite(launch.iofRate) && launch.iofRate > 0
+    ? `${base} Applicable taxes & ${number(launch.iofRate * 100, 2)}% Brazil intl card IOF are itemized at checkout.`
+    : base
+}
 
 function cell(tag, text, className = '', label = '') {
   const element = node(tag, className, text)

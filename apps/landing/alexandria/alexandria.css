@@ -508,7 +508,7 @@ nav a[aria-current="page"]::after { transform: scaleX(1); }
   text-align: center;
   transition: flex-grow 700ms cubic-bezier(0.65, 0, 0.35, 1), gap 700ms cubic-bezier(0.65, 0, 0.35, 1);
 }
-.alex[data-started] .alex-head { flex-grow: 0; gap: 4px; }
+.alex[data-started] .alex-head { flex: 0 0 auto; gap: 4px; }
 
 /* The orb's place. The canvas behind draws the rosette exactly here and follows it as it moves. */
 .alex-orb {
@@ -544,6 +544,28 @@ nav a[aria-current="page"]::after { transform: scaleX(1); }
 }
 .alex[data-phase="ready"]:not([data-voice]):not([data-started]) .alex-presence { opacity: 0; }
 .alex:not([data-phase="ready"]) .alex-presence, .alex[data-voice] .alex-presence { color: var(--aegean); }
+
+/* Live conscious cost & energy meter: hidden while idle, ticking live on every token & voice turn */
+.alex-meter {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 2px 0;
+  max-width: 100%;
+  padding: 4px 12px;
+  border: 1px dotted rgb(var(--gold-rgb) / 0.45);
+  border-radius: 999px;
+  background: rgb(var(--ground-rgb) / 0.56);
+  color: var(--umber);
+  font: 500 0.62rem/1.55 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+.alex-meter span:not(:last-child)::after { content: "·"; margin-inline: 8px; color: var(--gold); }
+.alex[data-state="streaming"] .alex-meter,
+.alex[data-conversation] .alex-meter { border-color: var(--gold-line); color: var(--melan); }
 
 /* The conversation: no frame, no card. It opens when the first message is sent. */
 .chat-log {
@@ -660,6 +682,13 @@ nav a[aria-current="page"]::after { transform: scaleX(1); }
 .turn-meta span:not(:last-child)::after { content: "·"; margin-inline: 9px; color: var(--gold); }
 /* While the reply streams, its speed is the lit figure */
 .turn-alex.is-streaming .turn-meta span:nth-child(2) { color: var(--aegean); }
+.turn-lavoisier {
+  max-width: 66ch;
+  padding-inline-start: 2px;
+  color: var(--umber);
+  font: italic 300 0.92rem/1.48 var(--display);
+  letter-spacing: 0.005em;
+}
 
 .chat-status {
   flex: none;
@@ -3197,9 +3226,11 @@ td button { font-size: 0.8rem; }
   .turn-user .turn-body { max-width: 90%; font-size: 1.04rem; }
   .turn-alex .turn-body { padding-inline-start: 16px; font-size: 1.08rem; }
   .turn-meta { letter-spacing: 0.12em; }
-  /* The starter prompts are one row to swipe, so the composer stays on the first screen */
-  .chips { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); padding-bottom: 10px; }
-  .chips::-webkit-scrollbar { display: none; }
+  /* Starter prompts wrap cleanly in centered rows on narrow mobile with zero right-edge clipping */
+  .chips { flex-wrap: wrap; justify-content: center; gap: 6px; padding-bottom: 10px; }
+  .chips .chip { min-height: 28px; padding: 3px 10px; font-size: 0.76rem; white-space: normal; text-align: center; }
+  .alex-meter { border-radius: 12px; padding: 3px 10px; font-size: 0.58rem; letter-spacing: 0.08em; }
+  .alex-meter span:not(:last-child)::after { margin-inline: 5px; }
   .alex-controls { padding-inline: 6px 2px; }
   .modes .mode { padding-inline: 8px; letter-spacing: 0.1em; }
   .voice-status { padding-inline: 8px; }

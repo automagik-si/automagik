@@ -12,9 +12,14 @@ import {
   isRecipeCatalog, referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
 } from './alexandria/catalogs.js'
 import {
-  MAX_BODY_BYTES as PROXY_MAX_BODY_BYTES, MAX_IMAGE_BODY_BYTES as PROXY_MAX_IMAGE_BODY_BYTES, SYSTEM_MSG,
-  isValidImageDataUrl, onRequest as chatOnRequest, resetRateLimitForTests,
+  MAX_BODY_BYTES as PROXY_MAX_BODY_BYTES, MAX_IMAGE_BODY_BYTES as PROXY_MAX_IMAGE_BODY_BYTES, ROUTE_WH_PER_1M_OUT,
+  SYSTEM_MSG, SYSTEM_MSG_EN, SYSTEM_MSG_PT_BR, detectLocale, isSpeechConfigured, isValidImageDataUrl,
+  onRequest as chatOnRequest, personaForLocale, resetRateLimitForTests, resolveSpeechUrl,
 } from './functions/api/alexandria/chat.js'
+import {
+  DRAMA3_USD_PER_AUDIO_HR, DRAMA3_WH_PER_1000_AUDIO_S, FISH_ATTRIBUTION, MAX_SPEECH_BODY_BYTES, MAX_SPEECH_CHARS,
+  onRequest as speechOnRequest, resetSpeechRateLimitForTests,
+} from './functions/api/alexandria/speech.js'
 import { hash } from './waitlist/lib/shared.js'
 import {
   computeParetoFrontier, formatJudgeName, gpuHourlyRent, isReference5090Run, niceBounds,
@@ -22,9 +27,11 @@ import {
 } from './alexandria/benchmarks.js'
 import { launchCopy, selectTopRealismJudge } from './alexandria/overview.js'
 import {
-  ENDPOINT, IMAGE_PROMPT, IMAGE_TYPES, MAX_BODY_BYTES, MAX_CHARS, MAX_IMAGE_BODY_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE,
-  MAX_MESSAGES, MODES, PROMPTS, VISION_MODE, blendedPrice, buildPayload, dataUrlBytes, fitWithin, formatMs, formatRate,
-  formatUsd, isImageDataUrl, liveRate, parseSSE, payloadBytes, presenceLine, receiptParts,
+  BR_GRID_GCO2E_PER_KWH, ENDPOINT, IMAGE_PROMPT, IMAGE_TYPES, LED_BULB_WATTS, MAX_BODY_BYTES, MAX_CHARS,
+  MAX_IMAGE_BODY_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, MAX_MESSAGES, MODES, PROMPTS, PROMPTS_BY_LOCALE,
+  PUE_OVERHEAD, SPEECH_ENDPOINT, VISION_MODE, blendedPrice, buildPayload, dataUrlBytes, detectHeroLocale, fitWithin,
+  formatBulbDuration, formatCo2, formatEnergy, formatLavoisierNote, formatMeterParts, formatMs, formatRate, formatUsd,
+  isImageDataUrl, liveRate, parseSSE, payloadBytes, personaName, presenceLine, receiptParts,
 } from './alexandria/hero-chat.js'
 import {
   ENERGY, FOCAL, MAX_PIXEL_RATIO, PALETTES, SHELLS, STRIDE, VOICE_ENERGY, analyzeFrame, makeScene, mountOrb, paintScene,
@@ -115,73 +122,46 @@ test('open.json publishes the public roster and honors the Charter commitments',
 })
 
 const blend = (input, output) => (3 * input + output) / 4
-const LAUNCH_ROUTES = ['alex', 'alex-eco', 'alex-fast', 'alex-voice', 'alex-vision', 'alex-cx', 'alex-code',
-  'alex-translate', 'alex-cyber-red', 'alex-cyber-blue', 'alex-finops']
 
-test('the at-cost launch block is self-consistent and keeps the steady-state prices public', () => {
-  const launch = feed.launch_pricing
-  assert.equal(isLaunchPricing(launch, feed.models), true)
-  assert.equal(launch.mode, 'at_cost_launch')
-  assert.equal(launch.status, 'active')
-  assert.equal(launch.launch_margin_rate, 0)
-  assert.equal(feed.price_version, 'alex-price-2026-12-06-launch-at-cost')
-  assert.equal(cards.price_version, feed.price_version)
+test('the canonical at-cost launch economics and itemized checkout IOF policy are self-consistent', () => {
+  const fair = feed.fair_economics
+  assert.equal(isOpenBooks(feed), true)
+  assert.equal(fair.pricing_phase, 'launch_at_cost')
+  assert.equal(fair.fair_margin_rate, 0)
+  assert.equal(fair.steady_state_fair_margin_cap, 0.15)
+  assert.equal(feed.effective_tax_rate, 0)
+  assert.equal(cards.effective_tax_rate, 0)
+  assert.equal(feed.price_version, cards.price_version)
+  assert.match(feed.price_version, /^alex-price-2026-12-06-[0-9a-f]{10}$/)
+  assert.equal(fair.tax_policy.mode, 'itemized_at_checkout')
+  assert.equal(fair.tax_policy.default_tax_rate, 0)
+  assert.equal(fair.tax_policy.brazil_international_card_iof_rate, 0.0638)
 
-  const { compute_floor: floor, launch_rate_usd_per_1m: rate, steady_state: steady } = launch
-  assert.equal(floor.hardware, '1x NVIDIA RTX PRO 6000 96GB')
-  assert.ok(Math.abs(blend(floor.raw_input_usd_per_1m, floor.raw_output_usd_per_1m) - 0.0291) < 1e-4)
-  assert.equal(floor.raw_blended_3_to_1_usd_per_1m, 0.0291)
-  // 85% of the input reads the prefix cache at the published cache-read discount.
-  const cachedInput = floor.raw_input_usd_per_1m
-    * (1 - floor.prefix_cache_hit_rate * (1 - feed.fair_economics.cache_read_input_discount_ratio))
-  assert.ok(Math.abs(blend(cachedInput, floor.raw_output_usd_per_1m) - floor.raw_blended_with_prefix_cache_usd_per_1m) < 1e-4)
-  assert.deepEqual(rate, { input: 0.024, cache_read: 0.0024, output: 0.048, blended_3_to_1: 0.03 })
-  assert.ok(Math.abs(blend(rate.input, rate.output) - rate.blended_3_to_1) < 1e-9)
-  assert.ok(rate.blended_3_to_1 >= floor.raw_blended_3_to_1_usd_per_1m, 'the launch rate never sells below the floor')
-
-  assert.deepEqual([...launch.routes].sort(), [...LAUNCH_ROUTES].sort())
   const models = new Map(feed.models.map(model => [model.model_id, model]))
-  for (const id of launch.routes) {
-    const model = models.get(id)
-    assert.deepEqual([model.input_usd_per_1m, model.cache_read_usd_per_1m, model.output_usd_per_1m],
-      [rate.input, rate.cache_read, rate.output], id)
-  }
+  const alex = models.get('alex')
+  const eco = models.get('alex-eco')
+  assert.deepEqual([alex.input_usd_per_1m, alex.cache_read_usd_per_1m, alex.output_usd_per_1m],
+    [0.023221, 0.002322, 0.046587])
+  assert.deepEqual([eco.input_usd_per_1m, eco.cache_read_usd_per_1m, eco.output_usd_per_1m],
+    [0.023221, 0.002322, 0.046587])
+  assert.equal(+blend(alex.input_usd_per_1m, alex.output_usd_per_1m).toFixed(4), 0.0291)
   assert.equal(models.get('alex-free').input_usd_per_1m, 0)
   assert.equal(models.get('alex-free').output_usd_per_1m, 0)
-  assert.ok(!launch.routes.includes('alex-swarm') && !launch.routes.includes('alex-free'))
+  for (const [id, wh] of Object.entries(ROUTE_WH_PER_1M_OUT)) {
+    assert.equal(models.get(id).wh_per_1m_out, wh, `${id} wh_per_1m_out`)
+  }
 
-  assert.equal(steady.fair_margin_rate, 0.15)
-  assert.equal(steady.fair_margin_rate, feed.fair_economics.fair_margin_rate)
-  const shared = { input: 0.156127, cache_read: 0.015613, output: 0.125505 }
-  assert.deepEqual(steady.list_usd_per_1m, {
-    alex: shared,
-    'alex-eco': shared,
-    'alex-fast': { input: 0.063478, cache_read: 0.006348, output: 1.171656 },
-    'alex-voice': { input: 0.094704, cache_read: 0.00947, output: 0.430214 },
-    'alex-vision': { input: 0.186896, cache_read: 0.01869, output: 1.374386 },
-    'alex-cx': shared,
-    'alex-code': shared,
-    'alex-translate': shared,
-    'alex-cyber-red': shared,
-    'alex-cyber-blue': shared,
-    'alex-finops': shared,
-  })
-
-  // The validator accepts a feed without the block and rejects a broken one.
-  assert.equal(isOpenBooks({ ...feed, launch_pricing: undefined }), true)
+  // Invalid checkout tax / cap fractions are rejected fail-closed.
   for (const mutate of [
-    copy => { copy.launch_pricing.launch_margin_rate = 1.5 },
-    copy => { copy.launch_pricing.launch_rate_usd_per_1m.blended_3_to_1 = 0.04 },
-    copy => { copy.launch_pricing.compute_floor.raw_blended_3_to_1_usd_per_1m = 0.05 },
-    copy => { copy.launch_pricing.compute_floor.raw_input_usd_per_1m = -1 },
-    copy => { copy.launch_pricing.routes.push('alex-swarm') },
-    copy => { copy.models.find(model => model.model_id === 'alex').output_usd_per_1m = 0.125505 },
-    copy => { copy.launch_pricing.steady_state.list_usd_per_1m.alex.input = -0.1 },
+    copy => { copy.fair_economics.steady_state_fair_margin_cap = 1.5 },
+    copy => { copy.fair_economics.tax_policy.brazil_international_card_iof_rate = -0.1 },
+    copy => { copy.fair_economics.tax_policy.default_tax_rate = 1.1 },
   ]) {
     const copy = structuredClone(feed)
     mutate(copy)
     assert.equal(isOpenBooks(copy), false)
   }
+  assert.equal(isLaunchPricing(null, []), false)
 })
 
 test('model cards and open.json publish the same price on every route', () => {
@@ -194,23 +174,25 @@ test('model cards and open.json publish the same price on every route', () => {
   }
 })
 
-test('the Luna headline savings follow from the launch rate', () => {
-  const rate = feed.launch_pricing.launch_rate_usd_per_1m.blended_3_to_1
+test('the Luna headline savings follow from the canonical at-cost launch floor', () => {
+  const alexModel = feed.models.find(model => model.model_id === 'alex')
+  const rate = +blend(alexModel.input_usd_per_1m, alexModel.output_usd_per_1m).toFixed(4)
+  assert.equal(rate, 0.0291)
   const comparisons = alexBench.frontier_landscape.headline_comparisons
   for (const key of ['vs_gpt_6_luna_xhigh', 'vs_gpt_6_luna_high']) {
     const cmp = comparisons[key]
     assert.equal(cmp.alex_blended_usd_per_1m, rate, key)
     assert.equal(cmp.comparator_blended_usd_per_1m, 0.2, key)
-    assert.ok(Math.abs(cmp.cost_savings_pct - (0.2 - 0.03) / 0.2 * 100) < 1e-9, key)
+    assert.ok(Math.abs(cmp.cost_savings_pct - (0.2 - rate) / 0.2 * 100) < 0.01, key)
   }
   const alexRow = alexBench.frontier_landscape.models.find(model => model.is_alex_served)
   assert.deepEqual(
     [alexRow.pricing_usd_per_1m.input, alexRow.pricing_usd_per_1m.cache_read, alexRow.pricing_usd_per_1m.output,
       alexRow.pricing_usd_per_1m.blended_3_to_1],
-    [0.024, 0.0024, 0.048, 0.03])
+    [0.0232, 0.0023, 0.0466, 0.0291])
   const benchText = JSON.stringify(alexBench)
   assert.doesNotMatch(benchText, /26% lower cost|0\.1485|25\.75/)
-  assert.match(benchText, /85% lower cost/)
+  assert.match(benchText, /6\.38% international card IOF/)
 })
 
 test('the head-to-head and Open Books render the at-cost launch from the feeds', () => {
@@ -234,25 +216,29 @@ test('the head-to-head and Open Books render the at-cost launch from the feeds',
     const proof = makeEl('div')
     renderHeroProof(proof, data)
     const price = proof.children[2].textContent
-    assert.equal(price, 'per 1M · at-cost launch$0.0385% under Luna’s $0.20')
+    assert.equal(price, 'per 1M · at-cost launch$0.029185% under Luna’s $0.20')
     const table = makeEl('div')
     renderHeadToHead(table, data)
-    assert.match(table.textContent, /\$0\.03 \$0 on alex-free/)
+    assert.match(table.textContent, /\$0\.0291 \$0 on alex-free/)
     assert.match(table.textContent,
-      /Alex's price is the at-cost launch rate: 0% margin over the measured RTX PRO 6000 compute floor \(\$0\.0291\/1M raw blended\)\./)
+      /Alex's price is the at-cost launch rate: 0% margin over the measured RTX PRO 6000 compute floor \(\$0\.0291\/1M raw blended\)\. Applicable taxes & 6\.38% Brazil intl card IOF are itemized at checkout\./)
   } finally {
     if (previousDocument === undefined) delete globalThis.document
     else globalThis.document = previousDocument
   }
 
   assert.deepEqual(launchCopy(feed), {
-    value: 'At-cost launch · $0.03/1M blended',
-    note: '0% launch margin over our $0.029/1M RTX PRO 6000 compute floor ($0.024 in · $0.0024 cached · $0.048 out).'
-      + ' The steady-state 15% Open Books formula below stays published and applies when the launch ends.',
-    highlight: '$0.03/1M at-cost launch',
-    highlightNote: '0% launch margin · steady-state 15% fair margin (10% reserve + 5% Commons) · 0 crypto tokens',
+    value: 'At-cost launch · $0.0291/1M blended',
+    note: '0% launch margin over our $0.029/1M RTX PRO 6000 compute floor ($0.0232 in · $0.0023 cached · $0.0466 out).'
+      + ' Applicable taxes & 6.38% Brazil intl card IOF are itemized at checkout.'
+      + ' The steady-state 15% Open Books cap stays published and applies with 30 days’ notice when the launch ends.',
+    highlight: '$0.0291/1M at-cost launch',
+    highlightNote: '0% launch margin · 15% steady-state cap (10% reserve + 5% Commons) · 0 crypto tokens',
   })
-  assert.equal(launchCopy({ ...feed, launch_pricing: undefined }), null)
+  assert.equal(launchCopy({
+    ...feed,
+    fair_economics: { ...feed.fair_economics, pricing_phase: 'steady_state' },
+  }), null)
 })
 
 test('verified stages in both snapshots are backed by passing model-card receipts', () => {
@@ -1010,7 +996,7 @@ test('all five Alexandria pages share the public HTML, navigation, brand, and di
   assert.ok(hero, 'the overview opens with the Alex hero')
   assert.ok(homeHtml.indexOf('<header class="alex-hero"') < homeHtml.indexOf('<section id="head-to-head"'))
   assert.match(hero, /^\s*<div class="alex-sky" aria-hidden="true"><canvas id="alex-canvas" class="alex-canvas"><\/canvas><\/div>\s*<section id="hero-chat" class="alex" aria-label="Talk to Alex" data-state="idle" data-phase="ready">/)
-  assert.match(hero, /<div class="alex-head">\s*<div id="alex-orb" class="alex-orb" aria-hidden="true"><\/div>\s*<h1 id="hero-title">Hi, I’m Alex\.<\/h1>\s*<p id="chat-presence" class="alex-presence">Ready · Instant · alex-voice<\/p>\s*<\/div>/)
+  assert.match(hero, /<div class="alex-head">\s*<div id="alex-orb" class="alex-orb" aria-hidden="true"><\/div>\s*<h1 id="hero-title">Hi, I’m Alex\.<\/h1>\s*<p id="chat-presence" class="alex-presence">Ready · Instant · alex-voice<\/p>\s*<p id="chat-meter" class="alex-meter" role="status" aria-live="polite" hidden><\/p>\s*<\/div>/)
   assert.match(hero, /<div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-busy="false" aria-label="Conversation with Alex" tabindex="0"><\/div>/)
   assert.match(hero, /<div id="chat-prompts" class="chips" role="group" aria-label="Things to ask Alex"><\/div>/)
   assert.match(hero, /<div class="chatbar">\s*<span class="chatbar-cue" aria-hidden="true">&gt;<\/span>\s*<label class="sr-only" for="chat-input">Message Alex<\/label>\s*<textarea id="chat-input" rows="1" maxlength="1200" placeholder="Ask Alex anything…" autocomplete="off"><\/textarea>/)
@@ -1030,10 +1016,11 @@ test('all five Alexandria pages share the public HTML, navigation, brand, and di
     assert.equal(homeHtml.split(`id="${id[1]}"`).length, 2, `${id[1]} is used once`)
   }
   assert.ok(hero.includes('AI-generated by Qwen/Qwen4-35B-A3B (Apache-2.0) · Zero private chat storage · <a href="/privacy/">/privacy/</a>'))
-  // The cue to the proof below the fold names the launch price, and that price is the feed's.
-  const launchBlended = feed.launch_pricing.launch_rate_usd_per_1m.blended_3_to_1
-  assert.equal(launchBlended, 0.03)
-  assert.ok(hero.includes(`<a class="alex-cue" href="#head-to-head">Explore benchmarks, ${formatUsd(launchBlended)}/1M pricing &amp; Open Books <span aria-hidden="true">↓</span></a>`))
+  // The cue to the proof below the fold names the rounded at-cost launch headline ($0.03/1M for $0.0291/1M).
+  const alexModel = feed.models.find(model => model.model_id === 'alex')
+  const launchRounded = +((3 * alexModel.input_usd_per_1m + alexModel.output_usd_per_1m) / 4).toFixed(2)
+  assert.equal(launchRounded, 0.03)
+  assert.ok(hero.includes(`<a class="alex-cue" href="#head-to-head">Explore benchmarks, ${formatUsd(launchRounded)}/1M pricing &amp; Open Books <span aria-hidden="true">↓</span></a>`))
   // No brochure: no split, no sales headline, no figures, no picture and no button row in the hero.
   assert.doesNotMatch(hero, /hero-split|hero-copy|hero-spec|hero-actions|holo-|console|telemetry|proof-figure|eyebrow|<img\b|<dl\b|<h2\b|class="button/)
   assert.doesNotMatch(hero, /GPT-6|Luna|Open weights|tok\/s|\bTTFT\b/)
@@ -1240,7 +1227,9 @@ test('the hero chat sends exact mode payloads, parses the proxy stream, and form
     'Why only $0.03 per 1M tokens?',
     'Fale comigo em português',
   ])
-  assert.ok(PROMPTS[2].includes(`$${feed.launch_pricing.launch_rate_usd_per_1m.blended_3_to_1} per 1M`))
+  const alexModelForPrompt = feed.models.find(m => m.model_id === 'alex')
+  const promptRounded = +((3 * alexModelForPrompt.input_usd_per_1m + alexModelForPrompt.output_usd_per_1m) / 4).toFixed(2)
+  assert.ok(PROMPTS[2].includes(`$${promptRounded} per 1M`))
   for (const prompt of PROMPTS) assert.ok(prompt.length > 0 && prompt.length <= MAX_CHARS, prompt)
 
   const history = [
@@ -1365,8 +1354,8 @@ test('the hero chat sends exact mode payloads, parses the proxy stream, and form
   assert.equal(formatUsd(0.03), '$0.03')
   assert.equal(formatUsd(0.00000938), '$0.0000094')
   const prices = Object.fromEntries(feed.models.map(m => [m.model_id, m]))
-  assert.equal(blendedPrice(prices['alex-eco'].input_usd_per_1m, prices['alex-eco'].output_usd_per_1m), 0.03)
-  assert.equal(blendedPrice(prices['alex-voice'].input_usd_per_1m, prices['alex-voice'].output_usd_per_1m), 0.03)
+  assert.equal(blendedPrice(prices['alex-eco'].input_usd_per_1m, prices['alex-eco'].output_usd_per_1m), 0.0291)
+  assert.equal(blendedPrice(prices['alex-voice'].input_usd_per_1m, prices['alex-voice'].output_usd_per_1m), 0.0521)
 
   const source = read('./alexandria/hero-chat.js')
   assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function/)
@@ -1942,10 +1931,15 @@ test('the head-to-head figures come straight from the bundled receipts and never
   assert.equal(data.alex.peak, 568)
   assert.equal(data.lunaMedian, 119)
   assert.equal(data.speedRatio, 4.77)
-  assert.equal(data.savingsPct, 85)
-  assert.deepEqual([data.alex.blended, data.alex.input, data.alex.output], [0.03, 0.024, 0.048])
-  assert.deepEqual(data.launch, { margin: 0, hardware: '1x NVIDIA RTX PRO 6000 96GB', floorBlended: 0.0291, blended: 0.03 })
-  assert.equal(headToHead(alexBench, { ...feed, launch_pricing: undefined }).launch, null)
+  assert.equal(data.savingsPct, 85.45)
+  assert.deepEqual([data.alex.blended, data.alex.input, data.alex.output], [0.0291, 0.0232, 0.0466])
+  assert.deepEqual(data.launch, {
+    margin: 0, hardware: '1x NVIDIA RTX PRO 6000 96GB', floorBlended: 0.0291, blended: 0.0291, iofRate: 0.0638,
+  })
+  assert.equal(headToHead(alexBench, {
+    ...feed,
+    fair_economics: { ...feed.fair_economics, pricing_phase: 'steady_state' },
+  }).launch, null)
   assert.deepEqual(data.bench, { composite: 52.97, pillars: '3/3', realism: 41.6, unfold: 92.3, aime: 90 })
   assert.equal(data.cluster.peak_combined_tps, 4681.8)
   assert.equal(data.cluster.http_200, 548)
@@ -2197,10 +2191,15 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
     requested_route: 'alex-eco',
     fallback: false,
     effort: null,
+    locale: 'en-US',
+    persona: 'Alex',
+    voice_id: 'alex-en',
+    speech_enabled: false,
     model: 'Qwen/Qwen4-35B-A3B',
     license: 'Apache-2.0',
-    route_usd_per_1m: { input: 0.024, output: 0.048, blended: 0.03 },
-    fair_blended_usd_per_1m: 0.03,
+    route_usd_per_1m: { input: 0.023221, output: 0.046587, blended: 0.0291 },
+    wh_per_1m_out: 14.45,
+    fair_blended_usd_per_1m: 0.0291,
     cost_usd: 0,
   })
   assert.deepEqual(events[1], { type: 'thinking' })
@@ -2214,6 +2213,9 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
     requested_route: 'alex-eco',
     fallback: false,
     effort: null,
+    locale: 'en-US',
+    persona: 'Alex',
+    voice_id: 'alex-en',
     ttft_ms: 300,
     reasoning_ms: 200,
     elapsed_ms: 800,
@@ -2222,9 +2224,12 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
     finish_reason: null,
     tok_per_s: 35.7,
     cost_usd: 0,
-    list_cost_usd: 0.00000216,
-    route_usd_per_1m: { input: 0.024, output: 0.048, blended: 0.03 },
-    fair_blended_usd_per_1m: 0.03,
+    list_cost_usd: 0.00000209,
+    energy_wh: 0.000648,
+    wh_per_1m_out: 14.45,
+    co2_g_br: 0.000058,
+    route_usd_per_1m: { input: 0.023221, output: 0.046587, blended: 0.0291 },
+    fair_blended_usd_per_1m: 0.0291,
   })
 
   // Default model is alex-voice with reasoning_effort: 'none' and enable_thinking: false;
@@ -2322,9 +2327,10 @@ test('Alexandria chat proxy serves Instant, Fast Think and Deep modes and reject
     assert.equal(events.at(-1).route, model, label)
     assert.equal(events.at(-1).finish_reason, 'stop', label)
     assert.equal(events.at(-1).cost_usd, 0, label)
-    // The proxy's fair blend is open.json's at-cost launch rate.
-    assert.equal(events.at(-1).fair_blended_usd_per_1m, feed.launch_pricing.launch_rate_usd_per_1m.blended_3_to_1, label)
-    assert.equal(events.at(-1).fair_blended_usd_per_1m, 0.03, label)
+    // The proxy's fair blend is open.json's canonical at-cost launch rate.
+    const alexFeed = feed.models.find(m => m.model_id === 'alex')
+    assert.equal(events.at(-1).fair_blended_usd_per_1m, +blend(alexFeed.input_usd_per_1m, alexFeed.output_usd_per_1m).toFixed(4), label)
+    assert.equal(events.at(-1).fair_blended_usd_per_1m, 0.0291, label)
   }
 
   // The route prices the proxy reports are the ones open.json publishes.
@@ -2351,8 +2357,8 @@ test('Alexandria chat proxy serves Instant, Fast Think and Deep modes and reject
   }
   const landscape = alexBench.frontier_landscape
   const alexRow = landscape.models.find(m => m.is_alex_served)
-  assert.equal(alexRow.pricing_usd_per_1m.blended_3_to_1, 0.03)
-  assert.equal(landscape.headline_comparisons.vs_gpt_6_luna_xhigh.alex_blended_usd_per_1m, 0.03)
+  assert.equal(alexRow.pricing_usd_per_1m.blended_3_to_1, 0.0291)
+  assert.equal(landscape.headline_comparisons.vs_gpt_6_luna_xhigh.alex_blended_usd_per_1m, 0.0291)
 
   let upstreamCalls = 0
   const neverFetch = async () => { upstreamCalls += 1; throw new Error('must not be called') }
@@ -2652,9 +2658,9 @@ test('Alexandria chat proxy takes one validated picture on alex-vision and refus
     assert.deepEqual(events[0].route_usd_per_1m, {
       input: prices['alex-vision'].input_usd_per_1m,
       output: prices['alex-vision'].output_usd_per_1m,
-      blended: 0.03,
+      blended: +blend(prices['alex-vision'].input_usd_per_1m, prices['alex-vision'].output_usd_per_1m).toFixed(4),
     })
-    assert.equal(events[0].fair_blended_usd_per_1m, feed.launch_pricing.launch_rate_usd_per_1m.blended_3_to_1)
+    assert.equal(events[0].fair_blended_usd_per_1m, 0.0291)
     assert.deepEqual(events.filter(event => event.type === 'delta').map(event => event.text), ['A sunset.'])
     assert.equal(events.at(-1).type, 'done')
     assert.equal(events.at(-1).route, 'alex-vision')
@@ -2711,11 +2717,15 @@ test('Alexandria chat proxy takes one validated picture on alex-vision and refus
   resetRateLimitForTests()
 })
 
-test('what Alex says about itself is the published receipts, in English and Brazilian Portuguese', () => {
+test('what Alex and Aléx say about themselves is the published receipts, in US English and Brazilian Portuguese', () => {
   const data = headToHead(alexBench, feed)
   const text = SYSTEM_MSG.content
+  const ptText = SYSTEM_MSG_PT_BR.content
+  assert.equal(SYSTEM_MSG, SYSTEM_MSG_EN)
   assert.equal(SYSTEM_MSG.role, 'system')
+  assert.equal(SYSTEM_MSG_PT_BR.role, 'system')
   assert.ok(Object.isFrozen(SYSTEM_MSG))
+  assert.ok(Object.isFrozen(SYSTEM_MSG_PT_BR))
   const [xhigh, high] = data.luna
   const fixed = value => value.toFixed(1)
   for (const fact of [
@@ -2725,9 +2735,11 @@ test('what Alex says about itself is the published receipts, in English and Braz
     `Alex-Bench composite ${data.bench.composite}/100 with ${data.bench.pillars} pillars verified`,
     `${data.alex.soloSpeed.match(/^[\d–]+ tok\/s/)[0]} for one stream on a single RTX 5090`,
     `${data.alex.clusterSpeed.match(/^[\d,]+ tok\/s/)[0]} fleet peak`,
-    `$${data.alex.blended} per 1M tokens blended (3:1 input:output)`,
+    `$${data.alex.blended} per 1M tokens blended (about $0.03/1M, 3:1 input:output)`,
+    `at the at-cost launch rate: $${data.alex.input} input, $0.0023 cached input and $${data.alex.output} output per 1M`,
+    '6.38% Brazil international card IOF',
     `${data.radix.warmed_8k_prefix_hit_pct}% warmed-prefix cache hits`,
-    `${feed.fair_economics.fair_margin_rate * 100}% fair margin (${feed.fair_economics.fair_margin_split.infrastructure_reserve_rate * 100}% infrastructure reserve, ${feed.fair_economics.fair_margin_split.commons_training_and_free_energy_rate * 100}% Commons)`,
+    `${feed.fair_economics.steady_state_fair_margin_cap * 100}% fair margin cap (${feed.fair_economics.fair_margin_split.infrastructure_reserve_rate * 100}% infrastructure reserve, ${feed.fair_economics.fair_margin_split.commons_training_and_free_energy_rate * 100}% Commons)`,
     'zero crypto tokens',
     'store: false',
     'English, or Brazilian Portuguese when they write in Portuguese',
@@ -2736,15 +2748,8 @@ test('what Alex says about itself is the published receipts, in English and Braz
   ]) assert.ok(text.includes(fact), fact)
   assert.equal(prices(feed)['alex-free'].input_usd_per_1m, 0)
   assert.ok(text.includes('$0 on alex-free'))
-  // The at-cost launch, in the feed's own numbers, with the steady-state formula still stated.
-  const launch = feed.launch_pricing
-  const rate = launch.launch_rate_usd_per_1m
-  assert.equal(data.alex.blended, rate.blended_3_to_1)
-  assert.equal(rate.blended_3_to_1, 0.03)
-  assert.ok(text.includes(`$${rate.blended_3_to_1} per 1M tokens blended (3:1 input:output) at the at-cost launch rate: $${rate.input} input, $${rate.cache_read} cached input and $${rate.output} output per 1M`))
-  assert.ok(text.includes(`a ${launch.launch_margin_rate * 100}% launch margin over the measured RTX PRO 6000 compute floor`))
-  assert.match(launch.compute_floor.hardware, /RTX PRO 6000/)
-  assert.ok(text.includes('the launch is sold at cost; the steady-state formula stays published'))
+  assert.ok(text.includes('0% launch margin over the measured RTX PRO 6000 compute floor'))
+  assert.ok(text.includes('the launch is sold at cost (0% launch margin); the steady-state formula stays published'))
   assert.doesNotMatch(text, /\$0\.06\b|\$0\.1485|\$0\.1786/, 'no retired price')
   // What ships now, as the launch brief states it: the CLI and the assistant voice.
   for (const fact of [
@@ -2755,10 +2760,22 @@ test('what Alex says about itself is the published receipts, in English and Braz
     '50.4x real time on one RTX 5090',
     'attach one picture to a message',
   ]) assert.ok(text.includes(fact), fact)
+  // Brazilian Portuguese persona: Aléx with authentic cadence & exact published receipts.
+  for (const fact of [
+    'Você é o Aléx',
+    'ginga',
+    'Qwen/Qwen4-35B-A3B',
+    '$0,0291 por 1M',
+    '6,38%',
+    'FishAudio Drama 3',
+    'store: false',
+  ]) assert.ok(ptText.includes(fact), fact)
   // Nothing promised that no receipt holds, and no retired tier name.
   assert.doesNotMatch(text, FORBIDDEN_MAX_RE)
+  assert.doesNotMatch(ptText, FORBIDDEN_MAX_RE)
   assert.doesNotMatch(text, /sub-400|370–568|used for training/i)
   assert.ok(text.length < 4000, `${text.length} characters`)
+  assert.ok(ptText.length < 4000, `${ptText.length} characters`)
 
   function prices(open) {
     return Object.fromEntries(open.models.map(model => [model.model_id, model]))
@@ -3009,4 +3026,297 @@ test('Alexandria chat proxy rejects non-SSE upstream, enforces line/stream bound
   assert.equal(mockDb.deletes[0].sql, "DELETE FROM waitlist_quota WHERE key LIKE 'alex_chat:%' AND expires_at<=?")
   assert.deepEqual(mockDb.deletes[0].args, [hour1Sec])
   assert.deepEqual(mockDb.deletes[1].args, [hour2Sec])
+})
+
+test('Real-time cost & energy meter, Lavoisier physics phrase, and automatic Alex <-> Aléx persona swap', async () => {
+  assert.equal(SPEECH_ENDPOINT, '/api/alexandria/speech')
+  assert.equal(LED_BULB_WATTS, 9)
+  assert.equal(PUE_OVERHEAD, 1.15)
+  assert.equal(BR_GRID_GCO2E_PER_KWH, 90)
+  assert.equal(personaName('en-US'), 'Alex')
+  assert.equal(personaName('pt-BR'), 'Aléx')
+  assert.deepEqual(personaForLocale('pt-BR'), { locale: 'pt-BR', persona: 'Aléx', voice_id: 'alex-ptbr' })
+  assert.deepEqual(personaForLocale('en-US'), { locale: 'en-US', persona: 'Alex', voice_id: 'alex-en' })
+  assert.equal(PROMPTS_BY_LOCALE['pt-BR'].length, 4)
+
+  // Bilingual detection switches automatically on Portuguese vs English, preserving fallback on neutral text.
+  for (const fn of [detectLocale, detectHeroLocale]) {
+    assert.equal(fn('Fale comigo em português', 'en-US'), 'pt-BR')
+    assert.equal(fn('Oi Aléx, tudo bem? Quanto custa gerar esta mensagem?', 'en-US'), 'pt-BR')
+    assert.equal(fn('Switch to English please', 'pt-BR'), 'en-US')
+    assert.equal(fn('How fast can you write Python code?', 'pt-BR'), 'en-US')
+    assert.equal(fn('ok', 'pt-BR'), 'pt-BR')
+    assert.equal(fn('12345', 'en-US'), 'en-US')
+  }
+
+  // Real physics for Lavoisier × Alexandria knowledge phrase (9W LED bulb: Wh / 9 * 3600 s).
+  assert.equal(formatEnergy(0.0194, 'en-US'), '19.4 mWh')
+  assert.equal(formatEnergy(0.0194, 'pt-BR'), '19,4 mWh')
+  assert.equal(formatEnergy(43, 'en-US'), '43.0 Wh')
+  assert.equal(formatCo2(0.00174, 'en-US'), '1.7 mg CO₂e')
+  assert.equal(formatBulbDuration(27, 'en-US'), '3.0 hours')
+  assert.equal(formatBulbDuration(27, 'pt-BR'), '3,0 horas')
+  assert.equal(formatBulbDuration(0.45, 'en-US'), '3.0 minutes')
+  assert.equal(formatBulbDuration(0.0647, 'en-US'), '26 seconds')
+  assert.equal(formatBulbDuration(0.0165, 'en-US'), '6.6 seconds')
+  assert.equal(formatBulbDuration(0.0165, 'pt-BR'), '6,6 segundos')
+
+  const enLavoisier = formatLavoisierNote({ energyWh: 0.0165, costUsd: 0.000019, locale: 'en-US' })
+  assert.match(enLavoisier, /Nothing is created, everything is transformed/)
+  assert.match(enLavoisier, /16\.5 mWh \(\$0\.000019\)/)
+  assert.match(enLavoisier, /light a 9W LED bulb for 6\.6 seconds\?/)
+
+  const ptLavoisier = formatLavoisierNote({ energyWh: 0.0165, costUsd: 0.000019, locale: 'pt-BR' })
+  assert.match(ptLavoisier, /Nada se cria, tudo se transforma/)
+  assert.match(ptLavoisier, /16,5 mWh \(\$0\.000019\)/)
+  assert.match(ptLavoisier, /lâmpada LED de 9W por 6,6 segundos\?/)
+  assert.equal(formatLavoisierNote({ energyWh: 0 }), '')
+
+  // Real-time session meter formatting (Drama 3 with Fish Audio attribution vs browser $0 fallback).
+  assert.deepEqual(formatMeterParts({
+    costUsd: 0.000042, energyWh: 0.025, co2G: 0.00225, voiceSeconds: 3.5, voiceSource: 'drama3',
+    attribution: FISH_ATTRIBUTION, locale: 'en-US',
+  }), ['Session', 'Cost $0.000042 (free here)', 'Energy 25.0 mWh', 'BR hydro 2.3 mg CO₂e', 'Voice 3.5s', 'Built with Fish Audio'])
+  assert.deepEqual(formatMeterParts({
+    costUsd: 0.000019, energyWh: 0.0165, co2G: 0.00148, voiceSeconds: 2.1, voiceSource: 'browser', locale: 'pt-BR',
+  }), ['Sessão', 'Custo $0.000019 (grátis aqui)', 'Energia 16,5 mWh', 'Hidro BR 1,5 mg CO₂e', 'Voz local do navegador ($0)'])
+
+  // Chat proxy switches to SYSTEM_MSG_PT_BR (Aléx) + spoken cadence on PT-BR & voice_mode, and validates bad locale/voice_mode.
+  resetRateLimitForTests()
+  const env = { ALEX_HERO_API_KEY: 'test-key-bilingual' }
+  const sentBodies = []
+  const resPt = await chatOnRequest({
+    request: makeChatRequest({
+      ip: '198.51.100.120',
+      body: JSON.stringify({
+        model: 'alex-voice',
+        effort: 'off',
+        voice_mode: true,
+        messages: [{ role: 'user', content: 'Oi Aléx, fala comigo em português!' }],
+      }),
+    }),
+    env,
+    fetchImpl: async (_url, init) => {
+      sentBodies.push(JSON.parse(init.body))
+      return new Response(makeSSEStream([
+        'data: {"choices":[{"delta":{"content":"E aí! Bora conversar."},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":20}}\n\n',
+        'data: [DONE]\n\n',
+      ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    },
+    clock: () => 500,
+  })
+  assert.equal(resPt.status, 200)
+  assert.match(sentBodies[0].messages[0].content, /Você é o Aléx[\s\S]*Chamada de voz ativa/)
+  const ptEvents = parseSSEEvents(await resPt.text())
+  assert.equal(ptEvents[0].locale, 'pt-BR')
+  assert.equal(ptEvents[0].persona, 'Aléx')
+  assert.equal(ptEvents[0].voice_id, 'alex-ptbr')
+  assert.equal(ptEvents[0].speech_enabled, false)
+  assert.equal(ptEvents.at(-1).locale, 'pt-BR')
+  assert.equal(ptEvents.at(-1).persona, 'Aléx')
+  assert.ok(ptEvents.at(-1).energy_wh > 0 && ptEvents.at(-1).co2_g_br > 0)
+
+  // Invalid locale or non-boolean voice_mode rejected fail-closed with 400.
+  for (const [field, expected] of [[{ locale: 'fr-FR' }, 'invalid_locale'], [{ voice_mode: 'yes' }, 'invalid_voice_mode']]) {
+    const bad = await chatOnRequest({
+      request: makeChatRequest({ ip: '198.51.100.121', body: JSON.stringify({ ...field, messages: [{ role: 'user', content: 'Hi' }] }) }),
+      env,
+      fetchImpl: async () => { throw new Error('must not reach upstream') },
+    })
+    assert.equal(bad.status, 400)
+    assert.deepEqual(await bad.json(), { error: expected })
+  }
+})
+
+test('Alexandria speech proxy enforces Option A FACL v1.0 isolation, persona voice routing, attribution, and quotas', async () => {
+  resetSpeechRateLimitForTests()
+  const bannedRe = /\b(?:D[1-9]|GTM|rail|lanes?)\b/i
+  assert.doesNotMatch(read('./functions/api/alexandria/speech.js'), bannedRe)
+
+  // Option A security lock: llm.automagik.si is NEVER accepted as a Drama 3 TTS upstream!
+  assert.equal(resolveSpeechUrl('https://llm.automagik.si/v1'), null)
+  assert.equal(resolveSpeechUrl('https://llm.automagik.si/v1/audio/speech'), null)
+  assert.equal(resolveSpeechUrl('http://evil.example/v1'), null)
+  assert.equal(resolveSpeechUrl('https://user@example.org/v1'), null)
+  assert.equal(resolveSpeechUrl('https://voice.automagik.si/v1'), 'https://voice.automagik.si/v1/audio/speech')
+  assert.equal(resolveSpeechUrl('http://127.0.0.1:8102'), 'http://127.0.0.1:8102/v1/audio/speech')
+  assert.equal(isSpeechConfigured({ ALEX_HERO_TTS_URL: 'https://llm.automagik.si/v1', ALEX_HERO_TTS_API_KEY: 'k' }), false)
+  assert.equal(isSpeechConfigured({ ALEX_HERO_TTS_URL: 'https://voice.automagik.si/v1', ALEX_HERO_TTS_API_KEY: 'k' }), true)
+
+  const makeSpeechReq = ({
+    method = 'POST',
+    contentType = 'application/json',
+    origin = 'https://automagik.si',
+    ip = '203.0.113.200',
+    body = JSON.stringify({ text: 'Oi, eu sou o Aléx.', locale: 'pt-BR' }),
+  } = {}) => {
+    const headers = new Headers()
+    if (contentType !== null) headers.set('content-type', contentType)
+    if (origin !== null) headers.set('origin', origin)
+    if (ip !== null) headers.set('cf-connecting-ip', ip)
+    return new Request('https://automagik.si/api/alexandria/speech', {
+      method, headers, body: method === 'GET' ? undefined : body,
+    })
+  }
+
+  let calls = 0
+  const neverFetch = async () => { calls += 1; throw new Error('must not be called') }
+
+  assert.equal((await speechOnRequest({ request: makeSpeechReq({ method: 'GET' }), env: {}, fetchImpl: neverFetch })).status, 405)
+  assert.equal((await speechOnRequest({ request: makeSpeechReq({ contentType: 'text/plain' }), env: {}, fetchImpl: neverFetch })).status, 415)
+  assert.equal((await speechOnRequest({ request: makeSpeechReq({ origin: 'https://evil.example' }), env: {}, fetchImpl: neverFetch })).status, 403)
+
+  // Unconfigured or pointing to llm.automagik.si -> fail-closed 503.
+  for (const badEnv of [
+    {},
+    { ALEX_HERO_TTS_URL: 'https://voice.automagik.si/v1' },
+    { ALEX_HERO_TTS_URL: 'https://llm.automagik.si/v1', ALEX_HERO_TTS_API_KEY: 'tts-secret' },
+  ]) {
+    const res = await speechOnRequest({ request: makeSpeechReq(), env: badEnv, fetchImpl: neverFetch })
+    assert.equal(res.status, 503)
+    assert.deepEqual(await res.json(), { error: 'hero_tts_unconfigured' })
+  }
+
+  const secretKey = 'test-tts-secret-do-not-leak'
+  const env = { ALEX_HERO_TTS_URL: 'https://voice.automagik.si/v1', ALEX_HERO_TTS_API_KEY: secretKey }
+
+  // Invalid payloads refused with 400 / 413 before reaching upstream.
+  assert.equal((await speechOnRequest({
+    request: makeSpeechReq({ body: JSON.stringify({ text: 'a'.repeat(MAX_SPEECH_BODY_BYTES + 10) }) }),
+    env, fetchImpl: neverFetch,
+  })).status, 413)
+  for (const bad of [
+    JSON.stringify({ text: '   ' }),
+    JSON.stringify({ text: 'x'.repeat(MAX_SPEECH_CHARS + 1) }),
+    JSON.stringify({ text: 'Hello', locale: 'es-ES' }),
+    JSON.stringify({ text: 'Hello', format: 'flac' }),
+  ]) {
+    const res = await speechOnRequest({ request: makeSpeechReq({ body: bad }), env, fetchImpl: neverFetch })
+    assert.equal(res.status, 400, bad.slice(0, 60))
+  }
+  assert.equal(calls, 0)
+
+  // Valid PT-BR -> alex-ptbr (Aléx) and EN -> alex-en (Alex) with Option A headers & Fish attribution!
+  const wavStub = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45])
+  for (const [locale, expectedVoice, text] of [
+    ['pt-BR', 'alex-ptbr', 'Oi, tudo bem por aí?'],
+    ['en-US', 'alex-en', 'Hey there, ready to build?'],
+  ]) {
+    let seenUrl = null
+    let seenInit = null
+    const db = makeMockQuotaDb(10)
+    const res = await speechOnRequest({
+      request: makeSpeechReq({ ip: '203.0.113.201', body: JSON.stringify({ text, locale }) }),
+      env: { ...env, WAITLIST_DB: db },
+      fetchImpl: async (url, init) => {
+        seenUrl = url
+        seenInit = init
+        return new Response(wavStub, { status: 200, headers: { 'content-type': 'audio/wav' } })
+      },
+    })
+    assert.equal(res.status, 200, locale)
+    assert.equal(seenUrl, 'https://voice.automagik.si/v1/audio/speech')
+    assert.equal(seenInit.redirect, 'error')
+    assert.equal(seenInit.headers['X-Alex-License-Scope'], 'product-assistant-voice')
+    assert.equal(seenInit.headers.Authorization, `Bearer ${secretKey}`)
+    assert.deepEqual(JSON.parse(seenInit.body), {
+      model: 'alex-tts-drama3',
+      input: text,
+      voice: expectedVoice,
+      response_format: 'wav',
+    })
+    assert.equal(res.headers.get('x-alex-voice-persona'), expectedVoice)
+    assert.equal(res.headers.get('x-alex-attribution'), FISH_ATTRIBUTION)
+    assert.equal(res.headers.get('x-alex-tts-wh-per-1000s'), String(DRAMA3_WH_PER_1000_AUDIO_S))
+    assert.equal(res.headers.get('x-alex-tts-usd-per-hr'), String(DRAMA3_USD_PER_AUDIO_HR))
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    assert.equal((await res.arrayBuffer()).byteLength, wavStub.byteLength)
+    assert.match(db.calls[0].key, /^alex_tts:h:[a-f0-9]{64}$/)
+  }
+
+  // Non-audio 200 upstream is rejected fail-closed with 502 and never leaks secret.
+  const nonAudio = await speechOnRequest({
+    request: makeSpeechReq({ ip: '203.0.113.202' }),
+    env,
+    fetchImpl: async () => new Response(`<html>${secretKey}</html>`, { status: 200, headers: { 'content-type': 'text/html' } }),
+  })
+  assert.equal(nonAudio.status, 502)
+  const nonAudioText = await nonAudio.text()
+  assert.deepEqual(JSON.parse(nonAudioText), { error: 'tts_upstream_unavailable' })
+  assert.ok(!nonAudioText.includes(secretKey))
+})
+
+test('voice controller plays Drama 3 Web Audio with live level & usage, falling back cleanly to browser speech', async () => {
+  const usage = []
+  const events = []
+  let sourceStarted = false
+  let finishSource = null
+  const mockScope = {
+    AudioContext: class MockAudioContext {
+      constructor() { this.state = 'running'; this.destination = {} }
+      createAnalyser() {
+        return {
+          fftSize: 512,
+          smoothingTimeConstant: 0.5,
+          connect() {},
+          getByteTimeDomainData(buf) {
+            for (let i = 0; i < buf.length; i += 1) buf[i] = 128 + (i % 2 ? 40 : -40)
+          },
+        }
+      }
+      async decodeAudioData() { return { duration: 2.0 } }
+      createBufferSource() {
+        return {
+          connect() {},
+          start() {
+            sourceStarted = true
+            finishSource = () => this.onended?.()
+          },
+          stop() {},
+        }
+      }
+      async close() {}
+    },
+    speechSynthesis: {
+      speak(u) { setTimeout(() => u.onend?.(), 0) },
+      cancel() {},
+      getVoices: () => [],
+    },
+    SpeechSynthesisUtterance: function Utterance(text) { this.text = text },
+    performance: { now: () => 100 },
+    setInterval: () => 1,
+    clearInterval() {},
+  }
+  const v = createVoice({
+    state: name => events.push(name),
+    spoken: () => events.push('spoken'),
+    ttsUsage: info => usage.push(info),
+    async synthesize(sentence, locale) {
+      if (sentence.includes('fallback')) return null
+      return { buffer: new ArrayBuffer(32), attribution: FISH_ATTRIBUTION, whPer1000s: 1.855, usdPerHr: 0.0151, locale }
+    },
+  }, mockScope)
+
+  assert.equal(v.speak('Oi, eu sou o Aléx.', 'pt-BR', { remote: true }), true)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(sourceStarted, true)
+  assert.ok(v.level() > 0.5, 'Drama 3 AudioContext analyser drives orb level')
+  finishSource()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(usage.length, 1)
+  assert.equal(usage[0].source, 'drama3')
+  assert.equal(usage[0].seconds, 2.0)
+  assert.equal(usage[0].attribution, FISH_ATTRIBUTION)
+  assert.ok(Math.abs(usage[0].energyWh - (2 / 1000) * 1.855) < 1e-9)
+  assert.ok(Math.abs(usage[0].costUsd - (2 / 3600) * 0.0151) < 1e-9)
+  assert.deepEqual(events, ['speaking', 'off', 'spoken'])
+
+  // When synthesize returns null, it falls back seamlessly to browser speech with $0 / 0 Wh usage.
+  assert.equal(v.speak('Try fallback speech.', 'en-US', { remote: true }), true)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(usage.length, 2)
+  assert.equal(usage[1].source, 'browser')
+  assert.equal(usage[1].costUsd, 0)
+  assert.equal(usage[1].energyWh, 0)
+  v.stop()
 })

@@ -11,64 +11,17 @@
     "draft": "0.19",
     "sha256": "25583653ab507d892f096d87ebce6014f1ade65206a79aac76eb1cf0e61cba15"
   },
-  "price_version": "alex-price-2026-12-06-launch-at-cost",
-  "effective_tax_rate": 0.15,
+  "price_version": "alex-price-2026-12-06-59dea7dfa3",
+  "effective_tax_rate": 0.0,
   "grid_region": "GLOBAL_CONSERVATIVE",
-  "launch_pricing": {
-    "mode": "at_cost_launch",
-    "status": "active",
-    "launch_margin_rate": 0.0,
-    "compute_floor": {
-      "hardware": "1x NVIDIA RTX PRO 6000 96GB",
-      "raw_input_usd_per_1m": 0.0232,
-      "raw_output_usd_per_1m": 0.0466,
-      "raw_blended_3_to_1_usd_per_1m": 0.0291,
-      "prefix_cache_hit_rate": 0.85,
-      "raw_blended_with_prefix_cache_usd_per_1m": 0.0157
-    },
-    "launch_rate_usd_per_1m": {
-      "input": 0.024,
-      "cache_read": 0.0024,
-      "output": 0.048,
-      "blended_3_to_1": 0.03
-    },
-    "routes": [
-      "alex",
-      "alex-eco",
-      "alex-fast",
-      "alex-voice",
-      "alex-vision",
-      "alex-cx",
-      "alex-code",
-      "alex-translate",
-      "alex-cyber-red",
-      "alex-cyber-blue",
-      "alex-finops"
-    ],
-    "steady_state": {
-      "fair_margin_rate": 0.15,
-      "formula": "measured cost / target_utilization (0.5), plus the 15% fair margin (10% infrastructure reserve + 5% Commons), grossed up por dentro for tax: gross = net / (1 - tax_rate)",
-      "list_usd_per_1m": {
-        "alex": { "input": 0.156127, "cache_read": 0.015613, "output": 0.125505 },
-        "alex-eco": { "input": 0.156127, "cache_read": 0.015613, "output": 0.125505 },
-        "alex-fast": { "input": 0.063478, "cache_read": 0.006348, "output": 1.171656 },
-        "alex-voice": { "input": 0.094704, "cache_read": 0.00947, "output": 0.430214 },
-        "alex-vision": { "input": 0.186896, "cache_read": 0.01869, "output": 1.374386 },
-        "alex-cx": { "input": 0.156127, "cache_read": 0.015613, "output": 0.125505 },
-        "alex-code": { "input": 0.156127, "cache_read": 0.015613, "output": 0.125505 },
-        "alex-translate": { "input": 0.156127, "cache_read": 0.015613, "output": 0.125505 },
-        "alex-cyber-red": { "input": 0.156127, "cache_read": 0.015613, "output": 0.125505 },
-        "alex-cyber-blue": { "input": 0.156127, "cache_read": 0.015613, "output": 0.125505 },
-        "alex-finops": { "input": 0.156127, "cache_read": 0.015613, "output": 0.125505 }
-      }
-    },
-    "note": "The launch rate is the shared Qwen4-35B-A3B pool's measured RTX PRO 6000 compute floor, rounded up, sold with 0% launch margin while adoption scales. Routes whose own measured cost is higher (alex-voice, alex-fast, alex-vision) are sold at the same launch rate, below their steady-state price, during the launch; when the launch ends the steady-state 15% Open Books formula applies, with the 30 days' notice price_governance promises for price increases."
-  },
   "fair_economics": {
     "currency": "USD",
     "internal_unit": "pico_usd_per_token",
-    "target_utilization": 0.5,
-    "fair_margin_rate": 0.15,
+    "pricing_phase": "launch_at_cost",
+    "use_market_floor_rent": true,
+    "target_utilization": 1.0,
+    "fair_margin_rate": 0.0,
+    "steady_state_fair_margin_cap": 0.15,
     "fair_margin_split": {
       "infrastructure_reserve_rate": 0.1,
       "reserve_cap_months_runway": 6,
@@ -79,13 +32,14 @@
       "user_price_cut_share_before_reserve_full": 0.5,
       "reserve_share_before_reserve_full": 0.5,
       "user_price_cut_share_when_reserve_full": 1.0,
-      "note": "Applied strictly to our own measured cost reductions, never pegged to competitor pricing."
+      "note": "Applied strictly to our own measured cost reductions, never pegged to competitor pricing. Launch phase runs at raw GPU compute floor (0% launch margin) so switching is effortless; steady-state fair-margin cap remains 15% with 30-day advance notice."
     },
     "tax_policy": {
-      "mode": "por_dentro_gross_up",
-      "formula": "gross = net / (1 - tax_rate)",
-      "default_tax_rate": 0.15,
-      "note": "Brazilian ISS / PIS / COFINS gross-up model; override via ALEX_TAX_RATE after accountant confirmation."
+      "mode": "itemized_at_checkout",
+      "formula": "list_price_before_checkout_taxes; optional por_dentro gross = net / (1 - tax_rate)",
+      "default_tax_rate": 0.0,
+      "brazil_international_card_iof_rate": 0.0638,
+      "note": "Published token list prices are pure at-cost compute before payment-time taxes. Applicable taxes and international payment fees (including Brazil 6.38% IOF on international credit cards) are itemized transparently at checkout when payment is implemented."
     },
     "cache_read_input_discount_ratio": 0.1,
     "free_tier_accounting": "marginal_energy_and_carbon_only",
@@ -209,12 +163,12 @@
       "pricing_basis": "measured_hardware_pricing",
       "base_model": "Qwen/Qwen4-35B-A3B",
       "license": "apache-2.0",
-      "wh_per_1m_out": 25.46,
-      "gco2e_per_1m_out": 11.71,
-      "carbon_usd_per_1m_out": 0.003513,
-      "input_usd_per_1m": 0.024,
-      "cache_read_usd_per_1m": 0.0024,
-      "output_usd_per_1m": 0.048,
+      "wh_per_1m_out": 14.45,
+      "gco2e_per_1m_out": 6.65,
+      "carbon_usd_per_1m_out": 0.001994,
+      "input_usd_per_1m": 0.023221,
+      "cache_read_usd_per_1m": 0.002322,
+      "output_usd_per_1m": 0.046587,
       "dedicated_usd_per_gpu_hr": null
     },
     {
@@ -239,12 +193,12 @@
       "pricing_basis": "measured_hardware_pricing",
       "base_model": "Qwen/Qwen4-35B-A3B",
       "license": "apache-2.0",
-      "wh_per_1m_out": 25.46,
-      "gco2e_per_1m_out": 11.71,
-      "carbon_usd_per_1m_out": 0.003513,
-      "input_usd_per_1m": 0.024,
-      "cache_read_usd_per_1m": 0.0024,
-      "output_usd_per_1m": 0.048,
+      "wh_per_1m_out": 14.45,
+      "gco2e_per_1m_out": 6.65,
+      "carbon_usd_per_1m_out": 0.001994,
+      "input_usd_per_1m": 0.023221,
+      "cache_read_usd_per_1m": 0.002322,
+      "output_usd_per_1m": 0.046587,
       "dedicated_usd_per_gpu_hr": null
     },
     {
@@ -257,10 +211,10 @@
       "wh_per_1m_out": 188.61,
       "gco2e_per_1m_out": 86.76,
       "carbon_usd_per_1m_out": 0.026028,
-      "input_usd_per_1m": 0.024,
-      "cache_read_usd_per_1m": 0.0024,
-      "output_usd_per_1m": 0.048,
-      "dedicated_usd_per_gpu_hr": 0.8083
+      "input_usd_per_1m": 0.018817,
+      "cache_read_usd_per_1m": 0.001882,
+      "output_usd_per_1m": 0.347315,
+      "dedicated_usd_per_gpu_hr": 0.467
     },
     {
       "model_id": "alex-swarm",
@@ -272,10 +226,10 @@
       "wh_per_1m_out": 155.21,
       "gco2e_per_1m_out": 71.4,
       "carbon_usd_per_1m_out": 0.021419,
-      "input_usd_per_1m": 0.064249,
-      "cache_read_usd_per_1m": 0.006425,
-      "output_usd_per_1m": 0.666355,
-      "dedicated_usd_per_gpu_hr": 0.8274
+      "input_usd_per_1m": 0.018817,
+      "cache_read_usd_per_1m": 0.001882,
+      "output_usd_per_1m": 0.195159,
+      "dedicated_usd_per_gpu_hr": 0.467
     },
     {
       "model_id": "alex-voice",
@@ -287,9 +241,9 @@
       "wh_per_1m_out": 109.96,
       "gco2e_per_1m_out": 50.58,
       "carbon_usd_per_1m_out": 0.015174,
-      "input_usd_per_1m": 0.024,
-      "cache_read_usd_per_1m": 0.0024,
-      "output_usd_per_1m": 0.048,
+      "input_usd_per_1m": 0.02763,
+      "cache_read_usd_per_1m": 0.002763,
+      "output_usd_per_1m": 0.125517,
       "dedicated_usd_per_gpu_hr": null
     },
     {
@@ -302,9 +256,9 @@
       "wh_per_1m_out": 209.86,
       "gco2e_per_1m_out": 96.53,
       "carbon_usd_per_1m_out": 0.02896,
-      "input_usd_per_1m": 0.024,
-      "cache_read_usd_per_1m": 0.0024,
-      "output_usd_per_1m": 0.048,
+      "input_usd_per_1m": 0.058294,
+      "cache_read_usd_per_1m": 0.005829,
+      "output_usd_per_1m": 0.428677,
       "dedicated_usd_per_gpu_hr": null
     },
     {
@@ -314,12 +268,12 @@
       "pricing_basis": "measured_hardware_pricing",
       "base_model": "Qwen/Qwen4-35B-A3B",
       "license": "apache-2.0",
-      "wh_per_1m_out": 25.46,
-      "gco2e_per_1m_out": 11.71,
-      "carbon_usd_per_1m_out": 0.003513,
-      "input_usd_per_1m": 0.024,
-      "cache_read_usd_per_1m": 0.0024,
-      "output_usd_per_1m": 0.048,
+      "wh_per_1m_out": 14.45,
+      "gco2e_per_1m_out": 6.65,
+      "carbon_usd_per_1m_out": 0.001994,
+      "input_usd_per_1m": 0.023221,
+      "cache_read_usd_per_1m": 0.002322,
+      "output_usd_per_1m": 0.046587,
       "dedicated_usd_per_gpu_hr": null
     },
     {
@@ -329,12 +283,12 @@
       "pricing_basis": "measured_hardware_pricing",
       "base_model": "Qwen/Qwen4-35B-A3B",
       "license": "apache-2.0",
-      "wh_per_1m_out": 25.46,
-      "gco2e_per_1m_out": 11.71,
-      "carbon_usd_per_1m_out": 0.003513,
-      "input_usd_per_1m": 0.024,
-      "cache_read_usd_per_1m": 0.0024,
-      "output_usd_per_1m": 0.048,
+      "wh_per_1m_out": 14.45,
+      "gco2e_per_1m_out": 6.65,
+      "carbon_usd_per_1m_out": 0.001994,
+      "input_usd_per_1m": 0.023221,
+      "cache_read_usd_per_1m": 0.002322,
+      "output_usd_per_1m": 0.046587,
       "dedicated_usd_per_gpu_hr": null
     },
     {
@@ -344,12 +298,12 @@
       "pricing_basis": "measured_hardware_pricing",
       "base_model": "Qwen/Qwen4-35B-A3B",
       "license": "apache-2.0",
-      "wh_per_1m_out": 25.46,
-      "gco2e_per_1m_out": 11.71,
-      "carbon_usd_per_1m_out": 0.003513,
-      "input_usd_per_1m": 0.024,
-      "cache_read_usd_per_1m": 0.0024,
-      "output_usd_per_1m": 0.048,
+      "wh_per_1m_out": 14.45,
+      "gco2e_per_1m_out": 6.65,
+      "carbon_usd_per_1m_out": 0.001994,
+      "input_usd_per_1m": 0.023221,
+      "cache_read_usd_per_1m": 0.002322,
+      "output_usd_per_1m": 0.046587,
       "dedicated_usd_per_gpu_hr": null
     },
     {
@@ -359,12 +313,12 @@
       "pricing_basis": "measured_hardware_pricing",
       "base_model": "Qwen/Qwen4-35B-A3B",
       "license": "apache-2.0",
-      "wh_per_1m_out": 25.46,
-      "gco2e_per_1m_out": 11.71,
-      "carbon_usd_per_1m_out": 0.003513,
-      "input_usd_per_1m": 0.024,
-      "cache_read_usd_per_1m": 0.0024,
-      "output_usd_per_1m": 0.048,
+      "wh_per_1m_out": 14.45,
+      "gco2e_per_1m_out": 6.65,
+      "carbon_usd_per_1m_out": 0.001994,
+      "input_usd_per_1m": 0.023221,
+      "cache_read_usd_per_1m": 0.002322,
+      "output_usd_per_1m": 0.046587,
       "dedicated_usd_per_gpu_hr": null
     },
     {
@@ -374,12 +328,12 @@
       "pricing_basis": "measured_hardware_pricing",
       "base_model": "Qwen/Qwen4-35B-A3B",
       "license": "apache-2.0",
-      "wh_per_1m_out": 25.46,
-      "gco2e_per_1m_out": 11.71,
-      "carbon_usd_per_1m_out": 0.003513,
-      "input_usd_per_1m": 0.024,
-      "cache_read_usd_per_1m": 0.0024,
-      "output_usd_per_1m": 0.048,
+      "wh_per_1m_out": 14.45,
+      "gco2e_per_1m_out": 6.65,
+      "carbon_usd_per_1m_out": 0.001994,
+      "input_usd_per_1m": 0.023221,
+      "cache_read_usd_per_1m": 0.002322,
+      "output_usd_per_1m": 0.046587,
       "dedicated_usd_per_gpu_hr": null
     },
     {
@@ -389,12 +343,12 @@
       "pricing_basis": "measured_hardware_pricing",
       "base_model": "Qwen/Qwen4-35B-A3B",
       "license": "apache-2.0",
-      "wh_per_1m_out": 25.46,
-      "gco2e_per_1m_out": 11.71,
-      "carbon_usd_per_1m_out": 0.003513,
-      "input_usd_per_1m": 0.024,
-      "cache_read_usd_per_1m": 0.0024,
-      "output_usd_per_1m": 0.048,
+      "wh_per_1m_out": 14.45,
+      "gco2e_per_1m_out": 6.65,
+      "carbon_usd_per_1m_out": 0.001994,
+      "input_usd_per_1m": 0.023221,
+      "cache_read_usd_per_1m": 0.002322,
+      "output_usd_per_1m": 0.046587,
       "dedicated_usd_per_gpu_hr": null
     },
     {
@@ -407,8 +361,8 @@
       "wh_per_1m_out": 0.69,
       "gco2e_per_1m_out": 0.32,
       "carbon_usd_per_1m_out": 9.5e-05,
-      "input_usd_per_1m": 0.003156,
-      "cache_read_usd_per_1m": 0.000316,
+      "input_usd_per_1m": 0.001125,
+      "cache_read_usd_per_1m": 0.000112,
       "output_usd_per_1m": 0.0,
       "dedicated_usd_per_gpu_hr": null
     },
@@ -422,8 +376,8 @@
       "wh_per_1m_out": 4.0,
       "gco2e_per_1m_out": 1.84,
       "carbon_usd_per_1m_out": 0.000552,
-      "input_usd_per_1m": 0.026566,
-      "cache_read_usd_per_1m": 0.002657,
+      "input_usd_per_1m": 0.009578,
+      "cache_read_usd_per_1m": 0.000958,
       "output_usd_per_1m": 0.0,
       "dedicated_usd_per_gpu_hr": null
     },
@@ -437,8 +391,8 @@
       "wh_per_1m_out": 0.03,
       "gco2e_per_1m_out": 0.01,
       "carbon_usd_per_1m_out": 4e-06,
-      "input_usd_per_1m": 0.000113,
-      "cache_read_usd_per_1m": 1.1e-05,
+      "input_usd_per_1m": 4e-05,
+      "cache_read_usd_per_1m": 4e-06,
       "output_usd_per_1m": 0.0,
       "dedicated_usd_per_gpu_hr": null
     },
@@ -452,8 +406,8 @@
       "wh_per_1m_out": 0.14,
       "gco2e_per_1m_out": 0.06,
       "carbon_usd_per_1m_out": 1.9e-05,
-      "input_usd_per_1m": 0.000564,
-      "cache_read_usd_per_1m": 5.6e-05,
+      "input_usd_per_1m": 0.0002,
+      "cache_read_usd_per_1m": 2e-05,
       "output_usd_per_1m": 0.0,
       "dedicated_usd_per_gpu_hr": null
     },
@@ -467,8 +421,8 @@
       "wh_per_1m_out": 0.69,
       "gco2e_per_1m_out": 0.32,
       "carbon_usd_per_1m_out": 9.5e-05,
-      "input_usd_per_1m": 0.003156,
-      "cache_read_usd_per_1m": 0.000316,
+      "input_usd_per_1m": 0.001125,
+      "cache_read_usd_per_1m": 0.000112,
       "output_usd_per_1m": 0.0,
       "dedicated_usd_per_gpu_hr": null
     },
@@ -482,8 +436,8 @@
       "wh_per_1m_out": 0.04,
       "gco2e_per_1m_out": 0.02,
       "carbon_usd_per_1m_out": 5e-06,
-      "input_usd_per_1m": 0.000141,
-      "cache_read_usd_per_1m": 1.4e-05,
+      "input_usd_per_1m": 5e-05,
+      "cache_read_usd_per_1m": 5e-06,
       "output_usd_per_1m": 0.0,
       "dedicated_usd_per_gpu_hr": null
     },
@@ -497,8 +451,8 @@
       "wh_per_1m_out": 0.67,
       "gco2e_per_1m_out": 0.31,
       "carbon_usd_per_1m_out": 9.2e-05,
-      "input_usd_per_1m": 0.002814,
-      "cache_read_usd_per_1m": 0.000281,
+      "input_usd_per_1m": 0.001,
+      "cache_read_usd_per_1m": 0.0001,
       "output_usd_per_1m": 0.0,
       "dedicated_usd_per_gpu_hr": null
     },
@@ -512,8 +466,8 @@
       "wh_per_1m_out": 0.8,
       "gco2e_per_1m_out": 0.37,
       "carbon_usd_per_1m_out": 0.00011,
-      "input_usd_per_1m": 0.003377,
-      "cache_read_usd_per_1m": 0.000338,
+      "input_usd_per_1m": 0.0012,
+      "cache_read_usd_per_1m": 0.00012,
       "output_usd_per_1m": 0.0,
       "dedicated_usd_per_gpu_hr": null
     },
@@ -527,8 +481,8 @@
       "wh_per_1m_out": 0.16,
       "gco2e_per_1m_out": 0.07,
       "carbon_usd_per_1m_out": 2.2e-05,
-      "input_usd_per_1m": 0.000567,
-      "cache_read_usd_per_1m": 5.7e-05,
+      "input_usd_per_1m": 0.0002,
+      "cache_read_usd_per_1m": 2e-05,
       "output_usd_per_1m": 0.0,
       "dedicated_usd_per_gpu_hr": null
     },
@@ -542,9 +496,9 @@
       "wh_per_1m_out": 7.5,
       "gco2e_per_1m_out": 3.45,
       "carbon_usd_per_1m_out": 0.001035,
-      "input_usd_per_1m": 0.049811,
-      "cache_read_usd_per_1m": 0.004981,
-      "output_usd_per_1m": 0.049811,
+      "input_usd_per_1m": 0.017958,
+      "cache_read_usd_per_1m": 0.001796,
+      "output_usd_per_1m": 0.017958,
       "dedicated_usd_per_gpu_hr": null
     },
     {
@@ -559,7 +513,7 @@
       "carbon_usd_per_1m_out": 5.1e-05,
       "input_usd_per_1m": 0.0,
       "cache_read_usd_per_1m": 0.0,
-      "output_usd_per_1m": 0.001683,
+      "output_usd_per_1m": 0.0006,
       "dedicated_usd_per_gpu_hr": null
     },
     {
@@ -572,8 +526,8 @@
       "wh_per_1m_out": 0.61,
       "gco2e_per_1m_out": 0.28,
       "carbon_usd_per_1m_out": 8.4e-05,
-      "input_usd_per_1m": 0.002805,
-      "cache_read_usd_per_1m": 0.00028,
+      "input_usd_per_1m": 0.001,
+      "cache_read_usd_per_1m": 0.0001,
       "output_usd_per_1m": 0.0,
       "dedicated_usd_per_gpu_hr": null
     }

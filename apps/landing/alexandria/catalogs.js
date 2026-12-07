@@ -1,4 +1,4 @@
-import { DEFAULT_ECONOMICS } from './gpu-economics.js?v=201de437'
+import { DEFAULT_ECONOMICS } from './gpu-economics.js?v=0e2a6995'
 
 export const licenseLabels = new Map([
   ['apache-2.0', 'Apache-2.0'],
@@ -578,6 +578,8 @@ export function isOpenBooks(feed) {
       reserve.commons_training_and_free_energy_rate, efficiency.user_price_cut_share_before_reserve_full,
       efficiency.reserve_share_before_reserve_full, efficiency.user_price_cut_share_when_reserve_full,
       tax.default_tax_rate].every(fraction)
+    && (fair.steady_state_fair_margin_cap == null || fraction(fair.steady_state_fair_margin_cap))
+    && (tax.brazil_international_card_iof_rate == null || fraction(tax.brazil_international_card_iof_rate))
     && positive(reserve.reserve_cap_months_runway) && text(tax.formula) && positive(carbon.retirement_multiplier)
     && typeof carbon.enabled === 'boolean' && nonnegative(ledger.retired_tonnes_verified)
     && (ledger.first_public_retirement_receipt_url === null || Boolean(safeHref(ledger.first_public_retirement_receipt_url)))

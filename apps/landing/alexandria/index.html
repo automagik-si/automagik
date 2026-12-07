@@ -8,9 +8,9 @@
   <link rel="canonical" href="https://automagik.si/alexandria/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
-  <link rel="stylesheet" href="/alexandria/alexandria.css?v=5eb2bdbc">
-  <script src="/alexandria/theme.js?v=201de437"></script>
-  <script type="module" src="/alexandria/alexandria.js?v=201de437"></script>
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=2a5bba0d">
+  <script src="/alexandria/theme.js?v=0e2a6995"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=0e2a6995"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -43,6 +43,7 @@
           <div id="alex-orb" class="alex-orb" aria-hidden="true"></div>
           <h1 id="hero-title">Hi, I’m Alex.</h1>
           <p id="chat-presence" class="alex-presence">Ready · Instant · alex-voice</p>
+          <p id="chat-meter" class="alex-meter" role="status" aria-live="polite" hidden></p>
         </div>
         <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-busy="false" aria-label="Conversation with Alex" tabindex="0"></div>
         <p id="chat-status" class="chat-status" role="status" hidden></p>
@@ -67,7 +68,7 @@
           <input id="chat-file" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Choose an image" hidden>
           <div class="alex-controls">
             <div id="chat-modes" class="modes" role="group" aria-label="Reasoning mode"></div>
-            <button id="voice-lang" class="voice-lang" type="button" hidden>EN</button>
+            <button id="voice-lang" class="voice-lang" type="button" aria-label="Language and persona: Alex (English)">EN</button>
             <button id="chat-clear" class="alex-clear" type="button" hidden>Clear</button>
           </div>
           <p id="voice-status" class="voice-status" role="status" hidden></p>

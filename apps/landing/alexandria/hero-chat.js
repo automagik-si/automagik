@@ -2,12 +2,23 @@
 // POST /api/alexandria/chat; when the endpoint is down this module says so and never writes a
 // reply of its own. An attached image is shrunk in the browser and sent with its turn only, to
 // the alex-vision route. Voice is the browser's own speech recognition and synthesis (voice.js).
-import { byId, node } from './dom.js?v=201de437'
-import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=201de437'
+import { byId, node } from './dom.js?v=0e2a6995'
+import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=0e2a6995'
 
 export const ENDPOINT = '/api/alexandria/chat'
+export const SPEECH_ENDPOINT = '/api/alexandria/speech'
 export const MAX_MESSAGES = 6
 export const MAX_CHARS = 1200
+export const LED_BULB_WATTS = 9
+export const PUE_OVERHEAD = 1.15
+export const BR_GRID_GCO2E_PER_KWH = 90
+export const ROUTE_WH_PER_1M_OUT = Object.freeze({
+  'alex-voice': 109.96,
+  'alex-fast': 188.61,
+  'alex-eco': 14.45,
+  'alex-vision': 209.86,
+  'alex-free': 25.46,
+})
 
 // The proxy's body limits (functions/api/alexandria/chat.js; a unit test keeps them equal): the
 // tight one for text, the wide one only for a request that carries an image.
@@ -39,6 +50,115 @@ export const PROMPTS = Object.freeze([
   'Why only $0.03 per 1M tokens?',
   'Fale comigo em português',
 ])
+
+export const PROMPTS_BY_LOCALE = Object.freeze({
+  'en-US': PROMPTS,
+  'pt-BR': Object.freeze([
+    'O que você faz?',
+    'Como você é tão rápido?',
+    'Por que só $0,03 por 1M tokens?',
+    'Switch to English',
+  ]),
+})
+
+const PT_DIACRITICS_RE = /[ãõçáéíóúâêôà]/gi
+const PT_CUES_RE = /\b(?:ol[aá]|oi|tudo\s+bem|voc[eê]s?|fale|fala|portugu[eê]s|brasil(?:eiro)?|obrigad[oa]|por\s+favor|como|onde|quando|porque|por\s+que|quais|qual|pode|posso|quero|preciso|explic[ae]|fazer|falar|mensagem|imagem|foto|pre[cç]o|energia|custo|quanto|custa|muito|tamb[eé]m|aqui|agora|isso|ess[ae]|est[ae]|n[aã]o|sim|ent[aã]o|beleza|valeu|cara|opa|salve|massa|bora|t[aá]|t[oô]|pra|pro|comigo|sobre|l[aâ]mpada)\b/gi
+const EN_CUES_RE = /\b(?:hello|hi|hey|what|how|why|where|when|which|please|thanks?|can\s+you|could|would|should|explain|tell\s+me|this|that|these|those|with|from|about|your|you|fast|price|cost|energy|image|picture|photo|voice|speak|english|tokens|build|write|code|switch)\b/gi
+
+// Automatic bilingual detector: switches seamlessly between US English (Alex) and Brazilian
+// Portuguese (Aléx), preserving the current persona on neutral short words.
+export function detectHeroLocale(text, fallback = 'en-US') {
+  const safeFallback = fallback === 'pt-BR' ? 'pt-BR' : 'en-US'
+  const sample = String(text ?? '').trim()
+  if (!sample) return safeFallback
+  if (/\b(?:switch\s+to\s+english|speak\s+(?:in\s+)?english|in\s+english)\b/i.test(sample)) return 'en-US'
+  if (/\b(?:em\s+portugu[eê]s|fale\s+comigo\s+em\s+portugu[eê]s|portugu[eê]s)\b/i.test(sample)) return 'pt-BR'
+  const ptScore = (sample.match(PT_DIACRITICS_RE)?.length ?? 0) * 2 + (sample.match(PT_CUES_RE)?.length ?? 0)
+  const enScore = sample.match(EN_CUES_RE)?.length ?? 0
+  if (ptScore > enScore) return 'pt-BR'
+  if (enScore > ptScore) return 'en-US'
+  return safeFallback
+}
+
+export const personaName = locale => (locale === 'pt-BR' ? 'Aléx' : 'Alex')
+
+const fmtNum = (value, decimals, locale) => Number(value).toLocaleString(locale === 'pt-BR' ? 'pt-BR' : 'en-US', {
+  minimumFractionDigits: decimals,
+  maximumFractionDigits: decimals,
+})
+
+export function formatEnergy(wh, locale = 'en-US') {
+  if (!Number.isFinite(wh) || wh < 0) return '—'
+  if (wh === 0) return '0 mWh'
+  if (wh >= 1) return `${fmtNum(wh, 1, locale)} Wh`
+  const mwh = wh * 1000
+  return mwh >= 1 ? `${fmtNum(mwh, 1, locale)} mWh` : `${fmtNum(mwh, 2, locale)} mWh`
+}
+
+export function formatCo2(grams, locale = 'en-US') {
+  if (!Number.isFinite(grams) || grams < 0) return '—'
+  if (grams === 0) return '0 mg CO₂e'
+  if (grams >= 1) return `${fmtNum(grams, 2, locale)} g CO₂e`
+  return `${fmtNum(grams * 1000, 1, locale)} mg CO₂e`
+}
+
+// Real physics: duration a LED bulb of `bulbWatts` stays lit on `wh` watt-hours.
+export function formatBulbDuration(wh, locale = 'en-US', bulbWatts = LED_BULB_WATTS) {
+  if (!Number.isFinite(wh) || wh <= 0 || !Number.isFinite(bulbWatts) || bulbWatts <= 0) return '—'
+  const pt = locale === 'pt-BR'
+  const seconds = (wh / bulbWatts) * 3600
+  if (seconds >= 3600) {
+    const hours = seconds / 3600
+    const unit = pt ? (hours < 1.05 ? 'hora' : 'horas') : (hours < 1.05 ? 'hour' : 'hours')
+    return `${fmtNum(hours, 1, locale)} ${unit}`
+  }
+  if (seconds >= 60) {
+    const minutes = seconds / 60
+    const unit = pt ? (minutes < 1.05 ? 'minuto' : 'minutos') : (minutes < 1.05 ? 'minute' : 'minutes')
+    return `${fmtNum(minutes, 1, locale)} ${unit}`
+  }
+  if (seconds >= 10) {
+    const rounded = Math.round(seconds)
+    return `${rounded} ${pt ? 'segundos' : 'seconds'}`
+  }
+  const small = Math.max(0.1, seconds)
+  const unit = pt ? (small < 1.05 ? 'segundo' : 'segundos') : (small < 1.05 ? 'second' : 'seconds')
+  return `${fmtNum(small, 1, locale)} ${unit}`
+}
+
+// Lavoisier × Alexandria knowledge phrase closing each reply with real measured energy math.
+export function formatLavoisierNote({ energyWh, costUsd = null, locale = 'en-US', bulbWatts = LED_BULB_WATTS } = {}) {
+  if (!Number.isFinite(energyWh) || energyWh <= 0) return ''
+  const energyText = formatEnergy(energyWh, locale)
+  const bulbText = formatBulbDuration(energyWh, locale, bulbWatts)
+  const costPart = Number.isFinite(costUsd) && costUsd > 0 ? ` (${formatUsd(costUsd)})` : ''
+  if (locale === 'pt-BR') {
+    return `“Nada se cria, tudo se transforma” — esta mensagem usou ${energyText}${costPart} para nascer. Sabia que isso acenderia uma lâmpada LED de ${bulbWatts}W por ${bulbText}?`
+  }
+  return `“Nothing is created, everything is transformed” — this reply took ${energyText}${costPart} to generate. Did you know that would light a ${bulbWatts}W LED bulb for ${bulbText}?`
+}
+
+// Live session/call billing cost & energy readout shown while chatting or in voice conversation.
+export function formatMeterParts({
+  costUsd = 0, energyWh = 0, co2G = 0, voiceSeconds = 0, voiceSource = null, attribution = null, locale = 'en-US',
+} = {}) {
+  const pt = locale === 'pt-BR'
+  const parts = [
+    pt ? 'Sessão' : 'Session',
+    pt ? `Custo ${formatUsd(costUsd)} (grátis aqui)` : `Cost ${formatUsd(costUsd)} (free here)`,
+    pt ? `Energia ${formatEnergy(energyWh, locale)}` : `Energy ${formatEnergy(energyWh, locale)}`,
+    `${pt ? 'Hidro BR' : 'BR hydro'} ${formatCo2(co2G, locale)}`,
+  ]
+  if (Number.isFinite(voiceSeconds) && voiceSeconds > 0) {
+    if (voiceSource === 'drama3') {
+      parts.push(`${pt ? 'Voz' : 'Voice'} ${fmtNum(voiceSeconds, 1, locale)}s`)
+      if (attribution) parts.push(attribution)
+    } else if (voiceSource === 'browser') {
+      parts.push(pt ? 'Voz local do navegador ($0)' : 'Local browser voice ($0)')
+    }
+  }
+  return parts
+}
 
 const ERRORS = {
   invalid_messages: 'That message could not be sent. Keep it under 1,200 characters.',
@@ -73,13 +193,15 @@ export function fitWithin(width, height, edge = MAX_IMAGE_EDGE) {
 // three), so the oldest turns are dropped here instead of the proxy answering 413. With `image`
 // (a data URL) the newest message carries it as an OpenAI content array and the turn goes to
 // alex-vision; earlier turns are always plain text.
-export function buildPayload(mode, history, text, image = null) {
+export function buildPayload(mode, history, text, image = null, options = {}) {
   const messages = [...history, { role: 'user', content: text }]
     .map(({ role, content }) => ({ role, content: String(content).trim().slice(0, MAX_CHARS) }))
     .filter(message => message.content.length > 0)
     .slice(-MAX_MESSAGES)
   const route = image ? VISION_MODE : mode
   const payload = { model: route.model, effort: route.effort, messages }
+  if (options?.locale === 'en-US' || options?.locale === 'pt-BR') payload.locale = options.locale
+  if (options?.voiceMode === true) payload.voice_mode = true
   if (image) {
     const last = messages.at(-1)
     last.content = [{ type: 'text', text: last.content }, { type: 'image_url', image_url: { url: image } }]
@@ -93,17 +215,21 @@ export function buildPayload(mode, history, text, image = null) {
 }
 
 // The one quiet line under Alex's orb: what it is doing now, with the figures measured here.
-export function presenceLine(phase, { mode, ttftMs, liveRate, rate, voice } = {}) {
-  if (phase === 'connecting') return 'Connecting…'
-  if (phase === 'thinking') return 'Thinking…'
-  if (phase === 'streaming') return Number.isFinite(liveRate) && liveRate > 0 ? `Streaming · ~${Math.round(liveRate)} tok/s` : 'Streaming…'
-  if (voice === 'listening') return 'Listening…'
-  if (voice === 'speaking') return 'Speaking…'
+export function presenceLine(phase, { mode, ttftMs, liveRate, rate, voice, locale = 'en-US' } = {}) {
+  const pt = locale === 'pt-BR'
+  if (phase === 'connecting') return pt ? 'Conectando…' : 'Connecting…'
+  if (phase === 'thinking') return pt ? 'Pensando…' : 'Thinking…'
+  if (phase === 'streaming') {
+    const label = pt ? 'Transmitindo' : 'Streaming'
+    return Number.isFinite(liveRate) && liveRate > 0 ? `${label} · ~${Math.round(liveRate)} tok/s` : `${label}…`
+  }
+  if (voice === 'listening') return pt ? 'Ouvindo…' : 'Listening…'
+  if (voice === 'speaking') return pt ? 'Falando…' : 'Speaking…'
   const measured = [
     Number.isFinite(ttftMs) ? `TTFT ${formatMs(ttftMs)}` : '',
     Number.isFinite(rate) && rate > 0 ? `${Math.round(rate)} tok/s` : '',
   ].filter(Boolean)
-  return ['Ready', ...(measured.length ? measured : [`${mode?.label ?? 'Instant'} · ${mode?.model ?? 'alex-voice'}`])].join(' · ')
+  return [pt ? 'Pronto' : 'Ready', ...(measured.length ? measured : [`${mode?.label ?? 'Instant'} · ${mode?.model ?? 'alex-voice'}`])].join(' · ')
 }
 
 // Splits buffered SSE text into parsed events and the unfinished remainder.
@@ -148,15 +274,15 @@ export const blendedPrice = (input, output) => +((3 * input + output) / 4).toFix
 export const liveRate = (chars, seconds) => (seconds > 0.2 && chars > 0 ? chars / 4 / seconds : null)
 
 // The receipt under a reply, as its parts: the route that answered, the speed, the time to the
-// first token (or the wait so far), the route's price and what this demo charges. It is redrawn
-// as the tokens arrive, so the visitor watches the speed happen.
-export function receiptParts({ route, rate, live = false, ttftMs, waitingMs, blended } = {}) {
+// first token (or the wait so far), the route's price, measured energy and what this demo charges.
+export function receiptParts({ route, rate, live = false, ttftMs, waitingMs, blended, energyWh, locale = 'en-US' } = {}) {
   return [
     String(route ?? 'alex'),
     Number.isFinite(rate) && rate > 0 ? `${live ? '~' : ''}${Math.round(rate)} tok/s` : '',
     Number.isFinite(ttftMs) ? formatMs(ttftMs) : Number.isFinite(waitingMs) ? `${formatMs(waitingMs)}…` : '',
     Number.isFinite(blended) ? (blended === 0 ? '$0/1M' : `${formatUsd(blended)}/1M`) : '',
-    'free here',
+    Number.isFinite(energyWh) && energyWh > 0 ? formatEnergy(energyWh, locale) : '',
+    locale === 'pt-BR' ? 'grátis aqui' : 'free here',
   ].filter(Boolean)
 }
 
@@ -309,6 +435,7 @@ export function mountHeroChat({ orb } = {}) {
   if (!root) return null
   let prices = {}
   const el = {
+    title: byId('hero-title'),
     modes: byId('chat-modes'),
     log: byId('chat-log'),
     prompts: byId('chat-prompts'),
@@ -319,6 +446,7 @@ export function mountHeroChat({ orb } = {}) {
     clear: byId('chat-clear'),
     status: byId('chat-status'),
     presence: byId('chat-presence'),
+    meter: byId('chat-meter'),
     attach: byId('chat-attach'),
     file: byId('chat-file'),
     attachment: byId('chat-attachment'),
@@ -326,6 +454,7 @@ export function mountHeroChat({ orb } = {}) {
     attachmentRemove: byId('chat-attachment-remove'),
     mic: byId('chat-mic'),
     conversation: byId('chat-conversation'),
+    conversationLabel: byId('chat-conversation')?.querySelector('span'),
     voiceStatus: byId('voice-status'),
     voiceLang: byId('voice-lang'),
   }
@@ -345,10 +474,37 @@ export function mountHeroChat({ orb } = {}) {
   let dictationBase = ''
   let silences = 0
   let lang = defaultLang(globalThis.navigator?.language)
+  let speechAvailable = false
+  let session = { costUsd: 0, energyWh: 0, co2G: 0, voiceSeconds: 0, voiceSource: null, attribution: null }
+  let liveTurn = { costUsd: 0, energyWh: 0, co2G: 0 }
 
   const routePrice = model => {
     const entry = prices[model]
     return entry ? blendedPrice(entry.input_usd_per_1m, entry.output_usd_per_1m) : null
+  }
+
+  function renderMeter() {
+    if (!el.meter) return
+    const totalCost = session.costUsd + liveTurn.costUsd
+    const totalEnergy = session.energyWh + liveTurn.energyWh
+    const totalCo2 = session.co2G + liveTurn.co2G
+    const active = totalCost > 0 || totalEnergy > 0 || session.voiceSeconds > 0 || Boolean(controller) || conversation
+    el.meter.hidden = !active
+    if (!active) return
+    el.meter.replaceChildren(...formatMeterParts({
+      costUsd: totalCost,
+      energyWh: totalEnergy,
+      co2G: totalCo2,
+      voiceSeconds: session.voiceSeconds,
+      voiceSource: session.voiceSource,
+      attribution: session.attribution,
+      locale: lang,
+    }).map(part => node('span', '', part)))
+  }
+
+  function placeholderFor() {
+    if (attachment) return lang === 'pt-BR' ? 'Pergunte sobre esta imagem…' : 'Ask about this image…'
+    return lang === 'pt-BR' ? 'Fale com o Aléx…' : 'Ask Alex anything…'
   }
 
   // The phase drives the orb, the sky behind the hero and the line under the orb.
@@ -357,7 +513,7 @@ export function mountHeroChat({ orb } = {}) {
     if (el.presence) {
       // With a picture attached the line names the route it will take, not the last turn's speed.
       el.presence.textContent = presenceLine(phase, {
-        mode: attachment ? VISION_MODE : mode, ...(attachment ? {} : measured), voice: root.dataset.voice, ...live,
+        mode: attachment ? VISION_MODE : mode, ...(attachment ? {} : measured), voice: root.dataset.voice, locale: lang, ...live,
       })
     }
   }
@@ -381,11 +537,29 @@ export function mountHeroChat({ orb } = {}) {
   }
 
   function renderPrompts() {
-    el.prompts.replaceChildren(...PROMPTS.map(text => {
+    const blocked = Boolean(controller) || Date.now() < blockedUntil
+    const items = PROMPTS_BY_LOCALE[lang] ?? PROMPTS
+    el.prompts.replaceChildren(...items.map(text => {
       const button = node('button', 'chip', text)
       button.type = 'button'
+      button.disabled = blocked
       return button
     }))
+  }
+
+  function applyLocale(nextLang) {
+    lang = nextLang === 'pt-BR' ? 'pt-BR' : 'en-US'
+    const name = personaName(lang)
+    root.dataset.locale = lang
+    root.dataset.persona = name
+    if (el.title) el.title.textContent = lang === 'pt-BR' ? 'Oi, eu sou o Aléx.' : 'Hi, I’m Alex.'
+    if (el.input) el.input.placeholder = placeholderFor()
+    if (el.conversationLabel) el.conversationLabel.textContent = lang === 'pt-BR' ? 'Conversa' : 'Conversation'
+    if (el.clear) el.clear.textContent = lang === 'pt-BR' ? 'Limpar' : 'Clear'
+    renderPrompts()
+    showVoice()
+    renderMeter()
+    setPhase(root.dataset.phase || 'ready')
   }
 
   // The composer grows with its text, up to a few lines.
@@ -460,7 +634,7 @@ export function mountHeroChat({ orb } = {}) {
       el.attachment.prepend(thumbnail(next.canvas, 72, 'attachment-thumb'))
       el.attachmentName.textContent = `${next.width}×${next.height} · ${Math.max(1, Math.round(next.bytes / 1024))} KB`
     }
-    el.input.placeholder = next ? 'Ask about this image…' : 'Ask Alex anything…'
+    el.input.placeholder = placeholderFor()
     root.toggleAttribute('data-attached', Boolean(next))
     renderModes()
     if (!controller) setPhase('ready')
@@ -548,17 +722,21 @@ export function mountHeroChat({ orb } = {}) {
   // reply aloud as it streams.
   async function send(raw, { fromComposer = false, image = attachment, speak = false } = {}) {
     let text = String(raw ?? '').trim()
-    if (!text && image) text = IMAGE_PROMPT
+    if (!text && image) text = lang === 'pt-BR' ? 'O que tem nesta imagem?' : IMAGE_PROMPT
     if (!text || controller || Date.now() < blockedUntil) return
     clearStatus()
+    const detected = detectHeroLocale(text, lang)
+    if (detected !== lang) applyLocale(detected)
+    const turnLocale = lang
+    const turnPersona = personaName(turnLocale)
     const turnMode = image ? VISION_MODE : mode
-    const payload = buildPayload(turnMode, history, text, image?.url ?? null)
-    const userTurn = addTurn('user', 'You')
+    const payload = buildPayload(turnMode, history, text, image?.url ?? null, { locale: turnLocale, voiceMode: Boolean(speak) })
+    const userTurn = addTurn('user', turnLocale === 'pt-BR' ? 'Você' : 'You')
     if (image) userTurn.body.append(thumbnail(image.canvas, 220, 'turn-thumb'))
     userTurn.body.append(node('p', '', text))
     history.push({ role: 'user', content: text })
-    const alexTurn = addTurn('alex', `Alex · ${turnMode.label}`)
-    const waiting = node('p', 'turn-wait', 'Connecting…')
+    const alexTurn = addTurn('alex', `${turnPersona} · ${turnMode.label}`)
+    const waiting = node('p', 'turn-wait', turnLocale === 'pt-BR' ? 'Conectando…' : 'Connecting…')
     alexTurn.body.append(waiting)
     alexTurn.turn.classList.add('is-streaming')
     const receipt = node('p', 'turn-meta')
@@ -572,8 +750,14 @@ export function mountHeroChat({ orb } = {}) {
     controller = new AbortController()
     const turnGeneration = generation
     const stale = () => turnGeneration !== generation
+    const estPromptChars = 1900 + payload.messages.reduce((sum, msg) => sum + (Array.isArray(msg.content)
+      ? (msg.content.find(part => part.type === 'text')?.text?.length ?? 0) + 1600
+      : String(msg.content).length), 0)
+    const estPromptTokens = Math.max(1, Math.round(estPromptChars / 4))
+    liveTurn = { costUsd: 0, energyWh: 0, co2G: 0 }
     setBusy(true)
     setPhase('connecting')
+    renderMeter()
     const started = performance.now()
     let firstToken = null
     let firstTokenAt = 0
@@ -586,10 +770,25 @@ export function mountHeroChat({ orb } = {}) {
       const blended = meta?.route_usd_per_1m?.blended
       return Number.isFinite(blended) ? blended : routePrice(meta?.route ?? turnMode.model)
     }
+    const routeRates = () => {
+      if (meta?.route_usd_per_1m) return meta.route_usd_per_1m
+      const entry = prices[meta?.route ?? turnMode.model]
+      return entry ? { input: entry.input_usd_per_1m, output: entry.output_usd_per_1m } : { input: 0.023221, output: 0.046587 }
+    }
+    const routeWh = () => (Number.isFinite(meta?.wh_per_1m_out) ? meta.wh_per_1m_out : (ROUTE_WH_PER_1M_OUT[meta?.route ?? turnMode.model] ?? 14.45))
+    const updateLiveEstimate = () => {
+      const estCompTokens = answer.length > 0 ? Math.max(1, Math.round(answer.length / 4)) : 0
+      const rates = routeRates()
+      const costUsd = (estPromptTokens * rates.input + estCompTokens * rates.output) / 1e6
+      const energyWh = ((estCompTokens + 0.35 * estPromptTokens) / 1e6) * routeWh() * PUE_OVERHEAD
+      liveTurn = { costUsd, energyWh, co2G: (energyWh / 1000) * BR_GRID_GCO2E_PER_KWH }
+      renderMeter()
+    }
     // The receipt under the reply, redrawn as the reply arrives.
     const showReceipt = live => {
-      receipt.replaceChildren(...receiptParts({ route: meta?.route ?? turnMode.model, blended: price(), ...live })
-        .map(part => node('span', '', part)))
+      receipt.replaceChildren(...receiptParts({
+        route: meta?.route ?? turnMode.model, blended: price(), locale: turnLocale, ...live,
+      }).map(part => node('span', '', part)))
     }
     showReceipt({ waitingMs: 0 })
     const ticker = setInterval(() => {
@@ -600,15 +799,17 @@ export function mountHeroChat({ orb } = {}) {
       renderRichText(alexTurn.body, answer)
       el.log.scrollTop = el.log.scrollHeight
       if (done) return
+      updateLiveEstimate()
       const rate = liveRate(answer.length, (performance.now() - firstTokenAt) / 1000)
-      showReceipt({ rate, live: true, ttftMs: firstToken })
+      showReceipt({ rate, live: true, ttftMs: firstToken, energyWh: liveTurn.energyWh })
       if (rate) setPhase('streaming', { liveRate: rate })
     }
     const say = final => {
       if (!speak || !conversation) return
       const cut = speechChunks(unspoken, final)
       unspoken = cut.rest
-      for (const sentence of cut.say) voice.speak(sentence, lang)
+      const remote = Boolean(speechAvailable && meta?.speech_enabled)
+      for (const sentence of cut.say) voice.speak(sentence, turnLocale, { remote })
     }
 
     try {
@@ -640,8 +841,9 @@ export function mountHeroChat({ orb } = {}) {
       const handleEvent = event => {
         if (event.type === 'meta') {
           meta = event
+          if (typeof event.speech_enabled === 'boolean') speechAvailable = event.speech_enabled
         } else if (event.type === 'thinking') {
-          waiting.textContent = 'Thinking…'
+          waiting.textContent = turnLocale === 'pt-BR' ? 'Pensando…' : 'Thinking…'
           waiting.classList.add('is-thinking')
           setPhase('thinking')
         } else if (event.type === 'delta' && typeof event.text === 'string') {
@@ -689,22 +891,39 @@ export function mountHeroChat({ orb } = {}) {
         alexTurn.body.append(node('p', 'turn-note', 'Cut at the demo’s length limit.'))
       }
       // The receipt settles on what the proxy measured: the route that served the turn, its
-      // decode speed, its time to the first token and its price.
+      // decode speed, its time to the first token, its price and its energy.
       const served = done.route ?? meta?.route ?? turnMode.model
       const blended = done.route_usd_per_1m?.blended
+      const turnEnergyWh = Number.isFinite(done.energy_wh) && done.energy_wh > 0
+        ? done.energy_wh
+        : (((done.completion_tokens ?? 0) + 0.35 * (done.prompt_tokens ?? estPromptTokens)) / 1e6) * routeWh() * PUE_OVERHEAD
+      const turnCostUsd = Number.isFinite(done.list_cost_usd) ? done.list_cost_usd : liveTurn.costUsd
+      const turnCo2G = Number.isFinite(done.co2_g_br) ? done.co2_g_br : ((turnEnergyWh / 1000) * BR_GRID_GCO2E_PER_KWH)
+      if (!stale()) {
+        session.costUsd += Math.max(0, turnCostUsd)
+        session.energyWh += Math.max(0, turnEnergyWh)
+        session.co2G += Math.max(0, turnCo2G)
+        liveTurn = { costUsd: 0, energyWh: 0, co2G: 0 }
+        renderMeter()
+      }
       receipt.replaceChildren(...receiptParts({
         route: served,
         rate: done.tok_per_s,
         ttftMs: Number.isFinite(done.ttft_ms) ? done.ttft_ms : firstToken,
         blended: Number.isFinite(blended) ? blended : price(),
+        energyWh: turnEnergyWh,
+        locale: turnLocale,
       }).map(part => node('span', '', part)))
       receipt.title = [
         `${done.completion_tokens} tokens in ${formatMs(done.elapsed_ms)}`,
         Number.isFinite(done.reasoning_ms) ? `thought ${formatMs(done.reasoning_ms)}` : '',
         Number.isFinite(done.list_cost_usd) ? `this turn at list price ${formatUsd(done.list_cost_usd)}` : '',
+        turnEnergyWh > 0 ? `energy ${formatEnergy(turnEnergyWh, turnLocale)}` : '',
         `${meta?.model ?? 'Qwen/Qwen4-35B-A3B'} (${meta?.license ?? 'Apache-2.0'})`,
       ].filter(Boolean).join(' · ')
       receipt.dataset.final = 'true'
+      const lavoisier = formatLavoisierNote({ energyWh: turnEnergyWh, costUsd: turnCostUsd, locale: turnLocale })
+      if (lavoisier) alexTurn.turn.append(node('p', 'turn-lavoisier', lavoisier))
       if (done.fallback) {
         alexTurn.turn.append(node('p', 'turn-note',
           `${turnMode.label} (${done.requested_route}) is not enabled on this demo key yet, so ${served} answered.`))
@@ -718,10 +937,12 @@ export function mountHeroChat({ orb } = {}) {
         : 'The stream was interrupted.'))
     } finally {
       clearInterval(ticker)
+      liveTurn = { costUsd: 0, energyWh: 0, co2G: 0 }
       alexTurn.turn.classList.remove('is-streaming')
       if (answer.trim() && !stale()) history.push({ role: 'assistant', content: answer })
       controller = null
       setBusy(false)
+      renderMeter()
       resume()
     }
   }
@@ -738,13 +959,17 @@ export function mountHeroChat({ orb } = {}) {
     el.mic.setAttribute('aria-pressed', String(dictating))
     el.conversation.setAttribute('aria-pressed', String(conversation))
     const current = VOICE_LANGS.find(item => item.id === lang) ?? VOICE_LANGS[0]
+    const other = VOICE_LANGS.find(item => item.id !== current.id) ?? VOICE_LANGS[1]
     el.voiceLang.textContent = current.label
-    el.voiceLang.title = `Voice language: ${current.name}. Press to change.`
-    el.voiceLang.hidden = !(conversation || dictating)
+    el.voiceLang.title = `${current.persona} (${current.name}). Press to switch to ${other.persona} (${other.name}).`
+    el.voiceLang.setAttribute('aria-label', `Language and persona: ${current.persona} (${current.name})`)
+    el.voiceLang.hidden = false
     root.toggleAttribute('data-conversation', conversation)
   }
 
-  const LISTENING = 'Listening… Your browser turns your voice into text; Alexandria receives only the text.'
+  const LISTENING_EN = 'Listening… Your browser turns your voice into text; Alexandria receives only the text.'
+  const LISTENING_PT = 'Ouvindo… Seu navegador transforma sua voz em texto; a Alexandria recebe apenas o texto.'
+  const listeningText = () => (lang === 'pt-BR' ? LISTENING_PT : LISTENING_EN)
 
   function hear() {
     if (!voice.support.recognition) {
@@ -752,7 +977,7 @@ export function mountHeroChat({ orb } = {}) {
       return
     }
     voice.listen(lang).then(started => {
-      if (started && (conversation || dictating)) setVoiceStatus(LISTENING)
+      if (started && (conversation || dictating)) setVoiceStatus(listeningText())
     })
   }
 
@@ -782,6 +1007,7 @@ export function mountHeroChat({ orb } = {}) {
       if (name === 'off') delete root.dataset.voice
       else root.dataset.voice = name
       if (!controller) setPhase('ready')
+      renderMeter()
     },
     interim(text) {
       if (dictating) {
@@ -825,6 +1051,46 @@ export function mountHeroChat({ orb } = {}) {
     spoken() {
       resume()
     },
+    async synthesize(sentence, locale, signal) {
+      if (!speechAvailable) return null
+      try {
+        const res = await fetch(SPEECH_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: sentence, locale, format: 'wav' }),
+          signal,
+        })
+        if (res.status === 503) {
+          speechAvailable = false
+          return null
+        }
+        if (!res.ok) return null
+        const buffer = await res.arrayBuffer()
+        return {
+          buffer,
+          attribution: res.headers.get('x-alex-attribution') ?? 'Built with Fish Audio',
+          whPer1000s: Number.parseFloat(res.headers.get('x-alex-tts-wh-per-1000s') ?? '1.855'),
+          usdPerHr: Number.parseFloat(res.headers.get('x-alex-tts-usd-per-hr') ?? '0.0151'),
+        }
+      } catch {
+        return null
+      }
+    },
+    ttsUsage({ source, seconds, costUsd, energyWh, attribution }) {
+      if (Number.isFinite(seconds) && seconds > 0) session.voiceSeconds += seconds
+      if (Number.isFinite(costUsd) && costUsd > 0) session.costUsd += costUsd
+      if (Number.isFinite(energyWh) && energyWh > 0) {
+        session.energyWh += energyWh
+        session.co2G += (energyWh / 1000) * BR_GRID_GCO2E_PER_KWH
+      }
+      if (source === 'drama3') {
+        session.voiceSource = 'drama3'
+        if (attribution) session.attribution = attribution
+      } else if (!session.voiceSource && source === 'browser') {
+        session.voiceSource = 'browser'
+      }
+      renderMeter()
+    },
   })
 
   el.mic.addEventListener('click', () => {
@@ -863,8 +1129,8 @@ export function mountHeroChat({ orb } = {}) {
   })
   el.voiceLang.addEventListener('click', () => {
     const index = VOICE_LANGS.findIndex(item => item.id === lang)
-    lang = VOICE_LANGS[(index + 1) % VOICE_LANGS.length].id
-    showVoice()
+    const next = VOICE_LANGS[(index + 1) % VOICE_LANGS.length].id
+    applyLocale(next)
     if (voice.listening) hear()
   })
 
@@ -917,8 +1183,11 @@ export function mountHeroChat({ orb } = {}) {
     controller?.abort()
     history = []
     measured = {}
+    session = { costUsd: 0, energyWh: 0, co2G: 0, voiceSeconds: 0, voiceSource: null, attribution: null }
+    liveTurn = { costUsd: 0, energyWh: 0, co2G: 0 }
     for (const turn of el.log.querySelectorAll('.turn')) turn.remove()
     showStarted()
+    renderMeter()
     if (Date.now() >= blockedUntil) clearStatus()
     setPhase('ready')
     el.input?.focus()
@@ -968,10 +1237,10 @@ export function mountHeroChat({ orb } = {}) {
   })
 
   renderModes()
-  renderPrompts()
-  showVoice()
+  applyLocale(lang)
   showStarted()
   setBusy(false)
+  renderMeter()
   root.dataset.ready = 'true'
   return {
     send,

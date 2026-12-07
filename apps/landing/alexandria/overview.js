@@ -1,34 +1,56 @@
-import { mountOrb } from './alex-orb.js?v=201de437'
+import { mountOrb } from './alex-orb.js?v=0e2a6995'
 import {
   accessBreakdown, alexBenchPillarSummary, isLiveVerified, loadAlexBench, loadEngineRanking, loadGPUEconomics,
   loadModelCatalog, loadOpenBooks, referenceGPU,
-} from './catalogs.js?v=201de437'
-import { badge, byId, definition, link, node, number, usd } from './dom.js?v=201de437'
-import { mountHeadToHead, price, shortGpu } from './headtohead.js?v=201de437'
-import { mountHeroChat } from './hero-chat.js?v=201de437'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=201de437'
+} from './catalogs.js?v=0e2a6995'
+import { badge, byId, definition, link, node, number, usd } from './dom.js?v=0e2a6995'
+import { mountHeadToHead, price, shortGpu } from './headtohead.js?v=0e2a6995'
+import { mountHeroChat } from './hero-chat.js?v=0e2a6995'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=0e2a6995'
 
 const percent = value => `${number(value * 100, 2)}%`
 
 // The at-cost launch as the Open Books page and the home highlight word it, built from
-// open.json's launch_pricing; null when the feed carries no launch block.
+// open.json's launch_pricing block or canonical fair_economics.pricing_phase === 'launch_at_cost'.
 export function launchCopy(open) {
-  const launch = open?.launch_pricing
-  const rate = launch?.launch_rate_usd_per_1m
-  const floor = launch?.compute_floor
   const fair = open?.fair_economics
-  if (!rate || !floor || !fair) return null
-  const split = fair.fair_margin_split
-  const steadyMargin = percent(launch.steady_state?.fair_margin_rate ?? fair.fair_margin_rate)
-  const launchMargin = `${percent(launch.launch_margin_rate)} launch margin`
+  const split = fair?.fair_margin_split
+  if (!fair || !split) return null
   const crypto = open.sustainability_ledger?.zero_crypto_tokens ? ' · 0 crypto tokens' : ''
+  const launch = open?.launch_pricing
+  if (launch?.launch_rate_usd_per_1m && launch?.compute_floor) {
+    const rate = launch.launch_rate_usd_per_1m
+    const floor = launch.compute_floor
+    const steadyMargin = percent(launch.steady_state?.fair_margin_rate ?? fair.steady_state_fair_margin_cap ?? fair.fair_margin_rate)
+    const launchMargin = `${percent(launch.launch_margin_rate)} launch margin`
+    return {
+      value: `At-cost launch · ${price(rate.blended_3_to_1)}/1M blended`,
+      note: `${launchMargin} over our ${usd(floor.raw_blended_3_to_1_usd_per_1m, 3)}/1M ${shortGpu(floor.hardware)} compute floor`
+        + ` (${price(rate.input)} in · ${price(rate.cache_read)} cached · ${price(rate.output)} out).`
+        + ` The steady-state ${steadyMargin} Open Books formula below stays published and applies when the launch ends.`,
+      highlight: `${price(rate.blended_3_to_1)}/1M at-cost launch`,
+      highlightNote: `${launchMargin} · steady-state ${steadyMargin} fair margin`
+        + ` (${percent(split.infrastructure_reserve_rate)} reserve + ${percent(split.commons_training_and_free_energy_rate)} Commons)${crypto}`,
+    }
+  }
+  if (fair.pricing_phase !== 'launch_at_cost') return null
+  const alex = Array.isArray(open.models) ? open.models.find(item => item.model_id === 'alex') : null
+  if (!alex) return null
+  const blended = +((3 * alex.input_usd_per_1m + alex.output_usd_per_1m) / 4).toFixed(4)
+  const steadyMargin = percent(fair.steady_state_fair_margin_cap ?? 0.15)
+  const launchMargin = `${percent(fair.fair_margin_rate)} launch margin`
+  const iof = fair.tax_policy?.brazil_international_card_iof_rate
+  const taxSentence = fair.tax_policy?.mode === 'itemized_at_checkout' && Number.isFinite(iof)
+    ? ` Applicable taxes & ${percent(iof)} Brazil intl card IOF are itemized at checkout.`
+    : ''
   return {
-    value: `At-cost launch · ${price(rate.blended_3_to_1)}/1M blended`,
-    note: `${launchMargin} over our ${usd(floor.raw_blended_3_to_1_usd_per_1m, 3)}/1M ${shortGpu(floor.hardware)} compute floor`
-      + ` (${price(rate.input)} in · ${price(rate.cache_read)} cached · ${price(rate.output)} out).`
-      + ` The steady-state ${steadyMargin} Open Books formula below stays published and applies when the launch ends.`,
-    highlight: `${price(rate.blended_3_to_1)}/1M at-cost launch`,
-    highlightNote: `${launchMargin} · steady-state ${steadyMargin} fair margin`
+    value: `At-cost launch · ${price(blended)}/1M blended`,
+    note: `${launchMargin} over our ${usd(blended, 3)}/1M RTX PRO 6000 compute floor`
+      + ` (${price(alex.input_usd_per_1m)} in · ${price(alex.cache_read_usd_per_1m)} cached · ${price(alex.output_usd_per_1m)} out).`
+      + `${taxSentence}`
+      + ` The steady-state ${steadyMargin} Open Books cap stays published and applies with 30 days’ notice when the launch ends.`,
+    highlight: `${price(blended)}/1M at-cost launch`,
+    highlightNote: `${launchMargin} · ${steadyMargin} steady-state cap`
       + ` (${percent(split.infrastructure_reserve_rate)} reserve + ${percent(split.commons_training_and_free_energy_rate)} Commons)${crypto}`,
   }
 }
@@ -131,14 +153,27 @@ export async function mountOpenBooks() {
   const receipt = ledger.first_public_retirement_receipt_url
   const active = carbon.enabled && Boolean(receipt)
   const launch = launchCopy(open)
+  const isLaunchAtCost = fair.pricing_phase === 'launch_at_cost'
+  const marginLabel = isLaunchAtCost
+    ? `${percent(fair.fair_margin_rate)} at-cost launch (${percent(fair.steady_state_fair_margin_cap ?? 0.15)} steady-state cap)`
+    : percent(fair.fair_margin_rate)
+  const iofRate = fair.tax_policy.brazil_international_card_iof_rate
+  const taxEntry = fair.tax_policy.mode === 'itemized_at_checkout'
+    ? definition(
+      'Checkout taxes & IOF',
+      `Itemized at checkout (${percent(fair.tax_policy.default_tax_rate)} in token list price)`
+        + (Number.isFinite(iofRate) && iofRate > 0 ? ` · ${percent(iofRate)} Brazil intl card IOF (0% PIX)` : ''),
+      fair.tax_policy.note ?? fair.tax_policy.formula,
+    )
+    : definition('Brazilian por-dentro tax', `${percent(fair.tax_policy.default_tax_rate)} default gross-up rate`, fair.tax_policy.formula)
   byId('open-economics').replaceChildren(
     ...(launch ? [definition('Launch pricing', launch.value, launch.note)] : []),
-    definition('Fair margin', percent(fair.fair_margin_rate),
+    definition('Fair margin', marginLabel,
       `${percent(split.infrastructure_reserve_rate)} infrastructure reserve, capped at ${number(split.reserve_cap_months_runway)} months of runway. ${percent(split.commons_training_and_free_energy_rate)} for Commons training and free energy.`),
     definition('Efficiency savings',
       `${percent(savings.user_price_cut_share_before_reserve_full)} to users / ${percent(savings.reserve_share_before_reserve_full)} to the reserve`,
       `Once the reserve reaches its cap, ${percent(savings.user_price_cut_share_when_reserve_full)} of measured savings go to price cuts.`),
-    definition('Brazilian por-dentro tax', `${percent(fair.tax_policy.default_tax_rate)} default gross-up rate`, fair.tax_policy.formula),
+    taxEntry,
     definition('Cache-read pricing', `${percent(fair.cache_read_input_discount_ratio)} of the uncached input price`),
   )
 
