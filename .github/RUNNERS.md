@@ -4,11 +4,13 @@ Configure the runner pools using repository or organization variables in GitHub 
 
 | Variable | Workflows |
 | --- | --- |
-| `CI_LINUX_RUNNER` | CI and build workflows |
-| `CI_RELEASE_LINUX_RUNNER` | `release.yml`, including builds and jobs that use release signing keys |
+| `CI_LINUX_RUNNER` | All other configurable Linux x64 jobs, including `ci.yml` (except `runner-vm`), `server-image.yml`'s `image` job, `release-verify.yml`, `follow-omni.yml`, `linux-image.yml`, `boot-check.yml`, `commitlint.yml`, `acp-drift.yml`, and `herdr-harness.yml` |
+| `CI_RELEASE_LINUX_RUNNER` | `release.yml`, `desktop-build.yml` (called by `release.yml` with `secrets: inherit`), `scheduler-release.yml`, and the publishing jobs in `server-image.yml` (`publish`, `record`, and `server-lane`) |
 
-Use a dedicated, single-use release pool with its own labels. In `ci.yml`, the `runner-vm` job always
-uses GitHub-hosted `ubuntu-24.04` because its disposable VM check requires that environment.
+Use a dedicated release pool with its own labels. Both pools must meet the same single-use ephemeral
+VM isolation requirements below. The CI pool also runs `follow-omni.yml`, which has jobs with
+`contents: write`. In `ci.yml`, `runner-vm` always uses GitHub-hosted `ubuntu-24.04` because its
+disposable VM check requires that environment.
 
 Use a plain label (`linux-x64-ephemeral`), a JSON-quoted label (`"linux-x64-ephemeral"`), or a
 non-empty JSON array of labels (`["self-hosted","linux","x64"]`). Omit leading and trailing whitespace.

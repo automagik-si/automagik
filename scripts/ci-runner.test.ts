@@ -9,6 +9,15 @@ const configuredLabel = 'linux-x64-ephemeral';
 const configuredLabels = ['self-hosted', 'linux', 'x64'];
 const ciRunnerVariable = 'CI_LINUX_RUNNER';
 const releaseRunnerVariable = 'CI_RELEASE_LINUX_RUNNER';
+const releaseRunnerJobs: Record<string, readonly string[]> = {
+  'release.yml': [
+    'cut', 'handoff', 'server-image', 'pocket', 'pocket-lane', 'am-lane', 'meter',
+    'meter-attach', 'meter-lane', 'desktop-retry', 'list',
+  ],
+  'desktop-build.yml': ['version', 'build', 'release'],
+  'scheduler-release.yml': ['release'],
+  'server-image.yml': ['publish', 'record', 'server-lane'],
+};
 const workflowsDir = join(import.meta.dir, '../.github/workflows');
 const workflowFiles = readdirSync(workflowsDir).filter((name) => name.endsWith('.yml')).sort();
 
@@ -221,6 +230,7 @@ const scenarios: Scenario[] = [
 
 test('inspects the workflow directory', () => {
   expect(workflowFiles.length).toBeGreaterThan(0);
+  for (const file of Object.keys(releaseRunnerJobs)) expect(workflowFiles).toContain(file);
 });
 
 test('evaluates Actions lookups, literals, and array indexing', () => {
@@ -249,8 +259,8 @@ for (const file of workflowFiles) {
 
     // RFC 0038's disposable VM proof requires RUNNER_ENVIRONMENT == github-hosted.
     if (file === 'ci.yml') expect(workflow.jobs['runner-vm']?.['runs-on'], 'ci.yml:runner-vm').toBe(linux);
-    const variable = file === 'release.yml' ? releaseRunnerVariable : ciRunnerVariable;
-    const unusedVariable = file === 'release.yml' ? ciRunnerVariable : releaseRunnerVariable;
+    const expectedReleaseJobs = releaseRunnerJobs[file] ?? [];
+    const actualReleaseJobs: string[] = [];
 
     for (const [id, job] of Object.entries(workflow.jobs)) {
       if (job.uses && job['runs-on'] === undefined) continue;
@@ -266,8 +276,12 @@ for (const file of workflowFiles) {
       }
       if (matrix.length === 0 && nativeRunners.some((os) => os === runner)) continue;
 
+      const usesReleaseRunner = expectedReleaseJobs.includes(id);
+      const variable = usesReleaseRunner ? releaseRunnerVariable : ciRunnerVariable;
+      const unusedVariable = usesReleaseRunner ? ciRunnerVariable : releaseRunnerVariable;
       // This allowlist rejects bare Linux x64, alternate selectors, and any vendor-specific runner.
       expect(runner, name).toBe(canonicalRunner(matrix.includes(linux), variable));
+      if (usesReleaseRunner) actualReleaseJobs.push(id);
       const expression = runner!;
       for (const { name: scenario, value, github, expected } of scenarios) {
         const vars = { [unusedVariable]: 'other-runner' };
@@ -288,5 +302,6 @@ for (const file of workflowFiles) {
           `${name}: ${os} skips malformed JSON`).toBe(os);
       }
     }
+    expect(actualReleaseJobs.sort(), file).toEqual([...expectedReleaseJobs].sort());
   });
 }

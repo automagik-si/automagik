@@ -34,7 +34,7 @@ jobs:
     runs-on: >-
       ${{
         (
-          vars.CI_LINUX_RUNNER != '' && (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
             github.event_name == 'push' ||
             github.event_name == 'merge_group' ||
             github.event_name == 'workflow_dispatch' ||
@@ -49,9 +49,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') && fromJSON(vars.CI_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_LINUX_RUNNER))
-          || (startsWith(vars.CI_LINUX_RUNNER, '"') && fromJSON(vars.CI_LINUX_RUNNER))
-          || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 20
