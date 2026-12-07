@@ -57,7 +57,8 @@ var ACP_NAME = Object.freeze({
   "acp-codex": "Codex",
   "acp-hermes": "Hermes",
   "acp-antigravity": "Antigravity",
-  "acp-omp": "omp"
+  "acp-omp": "omp",
+  "acp-grok": "Grok Build"
 });
 var LEGACY_LOCAL_CLIS = Object.freeze([
   "codex-cli",

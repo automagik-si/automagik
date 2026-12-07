@@ -245,16 +245,34 @@ function stopped(what) {
   return Object.assign(error, { code: STOPPED })
 }
 
+// Retain only the account claims the per-turn gate needs. Team names and other
+// account details from the authenticate reply never need to live on the run.
+function grokAuthMeta(meta) {
+  if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) return undefined
+  const { team_name, is_team_principal, backend_billed, auth_mode } = meta
+  if ((team_name != null && typeof team_name !== 'string')
+    || (is_team_principal !== undefined && typeof is_team_principal !== 'boolean')
+    || (backend_billed !== undefined && typeof backend_billed !== 'boolean')
+    || (auth_mode !== undefined && typeof auth_mode !== 'string')) return undefined
+  return {
+    team_name: team_name ? 'team' : '', is_team_principal: is_team_principal === true,
+    backend_billed: backend_billed === true, auth_mode: auth_mode === 'ApiKey' ? 'ApiKey' : undefined,
+  }
+}
+
 export class AgentRun {
   /**
    * @param {{ command: string, args?: string[], env?: Record<string, string>, cwd: string,
    *   name: string, provider?: string, onIgnored?: (message: string) => void, onRejected?: (what: string) => void,
    *   onWarn?: (message: string) => void, refuseTools?: boolean, onForbiddenTool?: (tool: any) => void,
-   *   startMs?: number, requestMs?: number, authenticate?: string, logout?: boolean,
+   *   startMs?: number, requestMs?: number, authenticate?: string, sessionAuth?: string, logout?: boolean,
+   *   modesOptional?: boolean,
    *   timers?: { setTimeout: typeof setTimeout, clearTimeout: typeof clearTimeout } }} spec
    *   startMs, requestMs: the deadlines, START_MS and REQUEST_MS unless a test sets shorter ones.
    *   authenticate: a sign-in run, the id of the ACP auth method to ask for instead of a session.
+   *   sessionAuth: the sole headless auth method allowed before opening a session.
    *   logout: a sign-out run, ACP `logout` when the agent offers it, instead of a session.
+   *   modesOptional: allow a session with no advertised ACP modes when launch sets its permissions.
    *   timers: the clock the deadlines run on, for a test that moves it by hand.
    */
   constructor(spec) {
@@ -337,7 +355,7 @@ export class AgentRun {
     for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe.unref?.()
     child.stderr.setEncoding('utf8')
     child.stderr.on('data', (chunk) => {
-      if (this.child !== child) return
+      if (this.child !== child || this.spec.privateStderr === true) return
       this.stderr = (this.stderr + chunk).slice(-STDERR_KEEP)
       // A sign-in run reads what the agent prints there (a sign-in link, index.js signInNative).
       try { this.spec.onStderr?.(chunk) } catch {}
@@ -452,6 +470,14 @@ export class AgentRun {
           : `its connector speaks ACP protocol version ${answered ?? 'unknown'}, and this app speaks version ${PROTOCOL_VERSION}: update the connector`)
         error.code = 'acp_protocol_mismatch'
         throw error
+      }
+      if (this.spec.sessionAuth !== undefined) {
+        const offered = Array.isArray(this.init?.authMethods) ? this.init.authMethods : []
+        if (!offered.some(method => method?.id === this.spec.sessionAuth)) {
+          throw Object.assign(new Error('Authentication required'), { code: -32000 })
+        }
+        const reply = await this.conn.authenticate({ methodId: this.spec.sessionAuth, _meta: { headless: true } })
+        this.grokAuthMeta = grokAuthMeta(reply?._meta)
       }
       if (initializeOnly) return
       // A sign-in run (`authenticate`, a method id the agent offers) or a sign-out run
@@ -876,6 +902,7 @@ export class AgentRun {
    * first, the strict one last). One it lacks falls back to the next; when it offers none of
    * them, not even the strict one, the turn fails rather than run in whatever mode the agent
    * started in (the person's own default, which may let calls through unasked).
+   * A launch with `modesOptional` can proceed when the session advertises no modes at all.
    * @param {string | string[] | undefined} modeIds
    * @param {{ signal?: AbortSignal }} [options] the turn's Stop
    */
@@ -885,6 +912,7 @@ export class AgentRun {
     const offered = new Set((this.modes?.availableModes ?? []).map(mode => mode.id))
     const modeId = wanted.find(id => offered.has(id))
     try { this.spec.onMode?.({ wanted, offered: [...offered], chosen: modeId }) } catch {}
+    if (modeId === undefined && offered.size === 0 && this.spec.modesOptional === true) return
     if (modeId === undefined) throw new Error(`it offers none of the modes ${wanted.join(', ')} (it offers ${[...offered].join(', ') || 'no modes'})`)
     if (!force && this.forceMode !== true && this.modes?.currentModeId === modeId) return
     const answer = await this.held(() => this.conn.setSessionMode({ sessionId: this.sessionId, modeId }), { signal, what: 'taking its permission mode' })
@@ -1795,7 +1823,7 @@ export class AgentRun {
 /**
  * This plugin's side of one ACP connection (SDK 2.x: an app with typed handlers, and the peer
  * context for what it asks the agent). The returned object keeps one named method per request
- * the plugin makes, so a caller never spells a wire method name.
+ * the plugin makes, plus the allowlisted Grok billing reads.
  * @param {AgentRun} run
  * @param {import('@agentclientprotocol/sdk/unstable').Stream} stream
  */
@@ -1821,6 +1849,12 @@ function connect(run, stream) {
     setSessionConfigOption: params => agent.request(session.setConfigOption, params),
     // The SDK names no method for a session's own model list (Hermes): sent by its wire name.
     setSessionModel: params => agent.request('session/set_model', params),
+    readGrokBilling(method) {
+      if (method !== '_x.ai/billing' && method !== '_x.ai/auto-topup-rule') {
+        throw new Error('Unsupported Grok Build billing method')
+      }
+      return agent.request(method, {})
+    },
     prompt: params => agent.request(session.prompt, params),
     cancel: params => agent.notify(session.cancel, params),
   }

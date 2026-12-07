@@ -201,6 +201,19 @@ test('a group Session at Read only reads OFF while the direct chat is ON', () =>
 // #1564 Antigravity: its switch is offered only with an acp-dsh that lists it in `nativeArgsAgents`.
 const AGY = 'acp-antigravity/default'
 const ARGS_AGENTS = { nativeArgsAgents: ['acp-antigravity', 'acp-omp'] }
+
+test('Grok Build starts with its switch off and stores ON against the Grok agent', async () => {
+  const rt = runtime({
+    a: { model: 'acp-grok/grok-4.7', nativeTools: undefined }, session: {},
+    services: { acpAgents: { nativeArgsAgents: ['acp-grok'] } }, ...RETIRED,
+  })
+  assert.equal(rt.nativeToolsBlock(rt.botOf('a')), undefined)
+  assert.equal(rt.nativeToolsFor('direct-a'), false)
+  await rt.setNativeTools('a', { nativeTools: true })
+  assert.equal(rt.botOf('a').nativeToolsAgent, 'acp-grok')
+  for (const id of ['direct-a', 'group-a', 'task-a']) assert.equal(rt.nativeToolsFor(id), true, id)
+})
+
 for (const [label, acpAgents] of [
   ['no acp-dsh', undefined],
   ['an older acp-dsh without nativeArgsAgents', { endNative() {} }],

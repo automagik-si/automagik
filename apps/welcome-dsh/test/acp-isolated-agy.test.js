@@ -419,6 +419,8 @@ const R6_ZH_KEYS = [
   'This sign-in expired. Start again.',
   'Expires at {time}',
 ]
+// Grok Build's Connect AI caption, in Chinese as its Antigravity twin: it follows that key in ZH.
+const GROK_ZH_KEYS = ['Your Grok plan, through Grok Build']
 // The keys of the inline terminal command, gone with it.
 const GONE_KEYS = [
   'Not signed in to {name}. Sign in here: your browser opens to finish.',
@@ -436,7 +438,9 @@ test('every new line reads in pt-BR; Antigravity\'s sign-in lines and the Window
     assert.equal(ui.PT_BR[key], undefined, key)
     assert.equal(ui.ZH[key], undefined, key)
   }
-  assert.deepEqual(Object.keys(ui.ZH), [...ZH_KEYS, NEW_KEYS.at(-1), ...R6_ZH_KEYS])
+  assert.deepEqual(Object.keys(ui.ZH), [
+    ...ZH_KEYS, NEW_KEYS.at(-1), R6_ZH_KEYS[0], ...GROK_ZH_KEYS, ...R6_ZH_KEYS.slice(1),
+  ])
   for (const text of [...NEW_KEYS.map(key => ui.PT_BR[key]), ...Object.values(ui.ZH)]) noCommand(text.replace(/\{(?:name|cli|version|time)\}/g, ''), text)
   for (const key of ZH_KEYS) for (const text of [key, ui.PT_BR[key], ui.ZH[key]]) assert.doesNotMatch(text, /terminal|终端|command|comando|命令/i, text)
   const pt = inLocale('pt-BR', () => textOf(rowOf(agy({ signedIn: true, sharedAccount: true }))))

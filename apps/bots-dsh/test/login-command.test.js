@@ -33,9 +33,9 @@ runInNewContext(outputFiles[0].text, {
 const { CliLoginRow, installLoginCommand, loginCommand, loginRoute } = module.exports
 
 const loading = 'Your team is still loading. Try /login again in a moment.'
-// #2048: Antigravity signs in from the chat too, so the notice names it.
-const setupAI = 'Sign-in from the chat is for Claude Code, Codex and Antigravity. Set up this AI in Settings.'
-const setup = provider => `Sign-in from the chat is for Claude Code, Codex and Antigravity. Set up ${provider} in Settings.`
+const supported = 'Sign-in from the chat is for Claude Code, Codex, Antigravity and Grok Build.'
+const setupAI = `${supported} Set up this AI in Settings.`
+const setup = provider => `${supported} Set up ${provider} in Settings.`
 
 function fixture({ open = true } = {}) {
   const bots = [

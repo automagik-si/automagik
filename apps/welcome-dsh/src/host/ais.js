@@ -55,6 +55,7 @@ export const VENDORS = [
   { id: 'claude', name: 'Claude', via: 'Your Claude Pro or Max plan through Claude Code, or an Anthropic API key', kind: 'signin', cli: 'acp-claude', provider: 'anthropic', envRefs: ['ANTHROPIC_API_KEY'], keyUrl: 'https://console.anthropic.com/settings/keys' },
   { id: 'chatgpt', name: 'ChatGPT', via: 'Your ChatGPT Plus or Pro plan, through Codex', kind: 'signin', cli: 'acp-codex', provider: 'openai-codex' },
   { id: 'antigravity', name: 'Antigravity', via: 'Your Google account, through Antigravity', kind: 'signin', cli: 'acp-antigravity', appOnly: true },
+  { id: 'grok-build', name: 'Grok Build', via: 'Your Grok plan, through Grok Build', kind: 'signin', cli: 'acp-grok', optionalCli: true },
   { id: 'deepseek', name: 'DeepSeek', via: 'With your API key, or your DeepSeek account', kind: 'key', provider: 'deepseek', ref: DEEPSEEK_REF, route: false, keyUrl: 'https://platform.deepseek.com/api_keys' },
   { id: 'kimi', name: 'Kimi', via: 'Your Kimi Code plan', kind: 'signin', provider: 'kimi-coding' },
   { id: 'copilot', name: 'GitHub Copilot', via: 'Your Copilot plan', kind: 'signin', provider: 'github-copilot' },
@@ -258,7 +259,7 @@ export function createAiActions(ctx, { fetch: fetchImpl = globalThis.fetch, save
       ready,
       on: agentRunning(agent) || keyOn,
       found,
-      signIn: agent !== undefined,
+      ...(vendor.optionalCli ? {} : { signIn: agent !== undefined }),
       ...(agent ? { cli: cliOf(agent) } : {}),
       ...(vendor.keyUrl ? { keyUrl: vendor.keyUrl } : {}),
     }
@@ -325,6 +326,7 @@ export function createAiActions(ctx, { fetch: fetchImpl = globalThis.fetch, save
     for (const vendor of VENDORS) {
       // A row the app signs in to only in place: listed when acp-dsh offers that sign-in.
       if (vendor.appOnly && seen.agents?.find(agent => agent?.id === vendor.cli)?.appSignIn !== true) continue
+      if (vendor.optionalCli && !seen.agents?.some(agent => agent?.id === vendor.cli)) continue
       const row = await rowFor(vendor, seen)
       const duplicates = duplicatesOf(row, seen)
       out.push(duplicates.length ? { ...row, duplicates } : row)

@@ -20,6 +20,12 @@ export const ompNativeToolsCopy = {
   blocked: 'Here omp has no tools, so this Bot can only chat.',
 }
 
+export const grokNativeToolsCopy = {
+  on: "Grok Build uses its own tools in all of this Bot's chats: its direct chat, groups, tasks and scheduled runs, with anyone who can talk to it. They run outside Automagik's file sandbox. What asks you first depends on the permission level. Turning this off stops its running sessions at once.",
+  off: "With this off, Grok Build has no tools at all in any of this Bot's chats, so this Bot can only chat. Turning this on applies from the next message in each chat.",
+  blocked: 'Here Grok Build has no tools, so this Bot can only chat.',
+}
+
 // Antigravity (#1564): like omp, OFF leaves it with no tools at all (it has no DSH bridge); its asks
 // go through DSH's approval, as Claude Code's and Codex's do.
 export const antigravityNativeToolsCopy = {
@@ -74,6 +80,7 @@ export function nativeSwitchView(bot, roster) {
   // `unoffered`: an acp-dsh without Antigravity's switch, which runs agy with its own tools as before.
   if (!NATIVE_AGENTS.includes(mark) || bot.nativeToolsBlock === 'multiuser' || bot.nativeToolsBlock === 'unoffered') return null
   const copy = mark === 'acp-omp' ? ompNativeToolsCopy : mark === 'acp-antigravity' ? antigravityNativeToolsCopy
+    : mark === 'acp-grok' ? grokNativeToolsCopy
     : mark === 'acp-codex' ? { on: nativeToolsCopy.codexOn, off: nativeToolsCopy.codexOff } : nativeToolsCopy
   const blocked = NATIVE_TOOLS_HINTS[bot.nativeToolsBlock]
   // A Codex model the switch never applies to (`model-kept`) shows OFF and locked: no OFF promise.
@@ -104,6 +111,9 @@ export const nativeToolsZh = {
   [ompNativeToolsCopy.on]: 'omp 在此 Bot 的所有对话中使用它自己的工具：单独对话、群组、任务和定时运行，无论是谁在与它对话。这些工具在 Automagik 的文件沙盒之外运行。关闭后会立即停止它正在运行的会话。',
   [ompNativeToolsCopy.off]: '关闭后，omp 在此 Bot 的所有对话中都没有任何工具，此 Bot 只能聊天。开启后，从每个对话的下一条消息起生效。',
   [ompNativeToolsCopy.blocked]: '在这里 omp 没有任何工具，此 Bot 只能聊天。',
+  [grokNativeToolsCopy.on]: 'Grok Build 在此 Bot 的所有对话中使用它自己的工具：单独对话、群组、任务和定时运行，无论是谁在与它对话。这些工具在 Automagik 的文件沙盒之外运行。哪些操作会先询问你取决于权限级别。关闭后会立即停止它正在运行的会话。',
+  [grokNativeToolsCopy.off]: '关闭后，Grok Build 在此 Bot 的所有对话中都没有任何工具，此 Bot 只能聊天。开启后，从每个对话的下一条消息起生效。',
+  [grokNativeToolsCopy.blocked]: '在这里 Grok Build 没有任何工具，此 Bot 只能聊天。',
   [nativeToolsCopy.label]: '原生工具',
   [nativeToolsCopy.on]: 'Claude Code 在此 Bot 的所有对话中使用它自己的工具（Bash、Read、Edit…）：单独对话、群组、任务和定时运行，无论是谁在与它对话。这些工具在 Automagik 的文件沙盒之外运行；哪些操作会先询问你取决于权限级别。关闭后会立即停止它正在运行的会话。',
   [nativeToolsCopy.off]: 'Claude Code 在此 Bot 的所有对话中使用 Automagik 的工具，并在 Automagik 中审批。开启后，从每个对话的下一条消息起生效。',

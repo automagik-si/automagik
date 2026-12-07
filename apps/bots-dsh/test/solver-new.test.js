@@ -7,6 +7,7 @@ import { CHARACTERS } from '../src/client/characters.js'
 import { solverPayload } from '../src/client/solver-draft.js'
 import { nativeSwitchView } from '../src/client/native-tools-copy.js'
 import { solverInstructions } from '../src/shared/solver-method.js'
+import { solverAgentRefusal } from '../src/shared/solver-agent.js'
 import { fixture, serviceStub } from './caller-fixture.js'
 import { refusedSolverAgent, serve } from './fixtures/solver-agent-catalog.mjs'
 import { NewSolver, CommandPalette, ModelMenu, settingsModelPicker, teamActions, mount, all, text, settle, plain } from './fixtures/solver-dialog.mjs'
@@ -624,6 +625,17 @@ for (const native of [false, true]) {
 test('T2 an Antigravity team default falls back to Codex', () => {
   const roster = models => rosterOf({ models: models.map(ref => ({ ref })), defaultModel: AGY, prefs: { defaultBotModel: AGY } })
   assert.equal(dialog({ roster: roster([AGY, CODEX]) }).modelMenu('new-bot').props.bot.model, CODEX)
+})
+
+test('Grok Build is excluded from the Solver model choices', () => {
+  const grok = 'acp-grok/grok-4.7'
+  const models = [{ ref: grok }, { ref: CODEX }]
+  const ui = dialog({ roster: rosterOf({ models, defaultModel: grok }) })
+  const own = ui.modelMenu('new-bot')
+  assert.deepEqual(plain(own.props.roster.models.map(row => row.ref)), [CODEX])
+  assert.equal(own.props.bot.model, CODEX)
+  assert.equal(solverAgentRefusal(grok),
+    'Grok Build cannot be a Solver yet. Choose another agent for the Solver.')
 })
 
 test('AN-5 an Antigravity-only catalog leaves Create disabled', () => {

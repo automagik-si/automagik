@@ -82,9 +82,13 @@ test('index passes imageInput through agentOf for Claude only', t => {
     get() {}, on() {},
     effect(setup) { cleanups.push(setup()) },
   }
-  apply(ctx, { hermes: true, antigravity: true, omp: true }, {
+  apply(ctx, { hermes: true, antigravity: true, omp: true, grok: true }, {
     store: { binOf: () => undefined, update: async () => {}, dispose() {} },
-    cliStore: null,
+    cliStore: {
+      find: (spec, external) => ({ path: external ?? join(home, spec.cli), managed: external === undefined }),
+      ensure: async () => {},
+      dispose() {},
+    },
     catalogHome: home,
     find: name => join(home, name),
     signedIn: async () => false,
