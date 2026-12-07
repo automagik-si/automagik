@@ -312,6 +312,35 @@ test('malformed credentials and Cloud are refused before any keychain access', a
   }
 })
 
+test('a managed token on Cloud activates, lists and reads through the fake bws (RFC 0034 Q10 amendment)', async t => {
+  const organizationId = randomUUID()
+  const h = fixture(t, { run: args => args[0] === 'project' ? json([{ ...h.project, organizationId }]) : undefined })
+  const cloud = 'AUTOMAGIK_GATE_CLOUD_WORKSPACE'
+  const prior = process.env[cloud]
+  process.env[cloud] = 'fixture'
+  try {
+    const adapter = h.start({ managed: true })
+    t.after(() => adapter.prepareQuit())
+    assert.equal(adapter.availability(), undefined)
+    assert.deepEqual(await adapter.status(), { state: 'locked' })
+    const activated = await adapter.setToken(h.credentials)
+    assert.equal(activated.ok, true)
+    const ref = { ...h.ref, connection: activated.identity }
+    assert.equal((await adapter.listItems({ connection: activated.identity })).ok, true)
+    assert.deepEqual(await adapter.read(ref), { ok: true, value: h.item.value })
+    // Every server call carries the token only as the child's credential, never in argv; the keychain is untouched.
+    const serverCalls = h.calls.filter(call => call.args[0] !== '--version')
+    assert.equal(serverCalls.length > 0 && serverCalls.every(call => call.hasToken), true)
+    assert.equal(h.calls.some(call => call.args.some(arg => arg.includes(h.credentials.token))), false)
+    assert.equal(h.keychain.calls.length, 0)
+    assert.deepEqual(await adapter.clearToken(), { ok: true })
+    assert.deepEqual(await adapter.read(ref), { ok: false, code: 'locked' })
+  } finally {
+    if (prior === undefined) delete process.env[cloud]
+    else process.env[cloud] = prior
+  }
+})
+
 test('Set accepts only canonical padded or unpadded base64 for the 16-byte access-token key', () => {
   const token = fakeToken()
   const [prefix, padded] = token.split(':')

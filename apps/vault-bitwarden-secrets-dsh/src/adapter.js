@@ -45,7 +45,10 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
   const state = createLifecycle({ idleLockMinutes, idleLock: !managed, timers, run, timeouts })
   const { child, invalidate, lifecycle, lock, reads } = state
   const configured = () => identity !== undefined && keychain.available
-  const availability = () => cloudProfile() ? 'cloud' : !managed && !configured() ? 'keychain' : undefined
+  // RFC 0034 Q10 amendment (2026-12-06): Cloud refuses only the legacy keychain mode. A managed token lives in the
+  // host's encrypted store, the Cloud storage with rotation and revocation that Q10 waited for.
+  const cloudRefused = () => !managed && cloudProfile()
+  const availability = () => cloudRefused() ? 'cloud' : !managed && !configured() ? 'keychain' : undefined
   let activationId
   let refused
   let keychainUnavailable = false
@@ -91,7 +94,7 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
   }
 
   function activateMemory({ token, server, signal: caller, verifyOnly = false, saved = false } = {}) {
-    if (cloudProfile()) return Promise.resolve(fail('cloud'))
+    if (cloudRefused()) return Promise.resolve(fail('cloud'))
     // Memory needs the credential only. Every managed entry was already checked by the Vault's checkSetToken (Connect)
     // or decoded from a legacy blob within the keychain limit (migration), so no keychain blob is built here.
     const normalized = validToken(token) ? normalizeServer(server) : undefined
@@ -200,7 +203,7 @@ export function createBitwardenSecrets({ idleLockMinutes = 5 } = {}, {
   }
 
   async function authenticated(connection, caller, operation, renew = false) {
-    if (cloudProfile()) return fail('cloud')
+    if (cloudRefused()) return fail('cloud')
     if (state.credential === undefined) return fail('locked')
     if (connection !== state.connection) return fail('refused')
     const current = state.signal

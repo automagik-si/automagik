@@ -23,6 +23,7 @@
     "credentials": [
       "agent-token-create",
       "agent-token-revoke",
+      "bitwarden-setup",
       "cli-login-accounts",
       "cli-login-answer",
       "cli-login-cancel",

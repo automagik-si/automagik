@@ -532,8 +532,10 @@ test('remote, Pocket and Cloud credential verbs refuse before reaching the keych
   const before = process.env[name]
   process.env[name] = 'fixture'
   try {
-    for (const endpoint of verbs) assert.equal((await h.call(endpoint, payload)).error?.message,
-      'Bitwarden Secrets Manager is unavailable in Automagik Cloud.')
+    // RFC 0034 Q10 amendment (2026-12-06): Cloud still never unlocks remotely; Set and Clear are the team owner's only.
+    assert.equal((await h.call('vault-unlock', payload)).error?.message, 'Bitwarden Secrets Manager is unavailable in Automagik Cloud.')
+    for (const endpoint of ['vault-token-set', 'vault-token-clear']) assert.equal((await h.call(endpoint, payload)).error?.message,
+      'Only the team owner, signed in to this Automagik Cloud workspace, can change Bitwarden here.')
   } finally {
     if (before === undefined) delete process.env[name]
     else process.env[name] = before
@@ -729,11 +731,11 @@ test('a named Secrets Manager Lock cannot dispatch to a D3 vault service', async
   assert.equal(locks, 1)
 })
 
+// A Cloud Clear is the team owner's and is audited first (RFC 0034 Q10 amendment): see the Cloud tests at the end.
 test('Clear ends the Secrets Manager activation and in-flight read even when deletion is unavailable', async t => {
   const cloud = 'AUTOMAGIK_GATE_CLOUD_WORKSPACE'
   for (const [reason, message] of [
     ['missing keychain', 'No system keychain.'],
-    ['Cloud', 'Bitwarden Secrets Manager is unavailable in Automagik Cloud.'],
   ]) {
     await t.test(reason, async t => {
       const h = await team(t, { initial: bws })
@@ -1430,4 +1432,106 @@ test('a token revoked between its check and its activation is named as the saved
   assert.equal(checks, 2)
   const status = await h.status()
   assert.deepEqual([status.state, status.connected, status.reason, status.refused], ['locked', true, 'Token expired or revoked.', true])
+})
+
+// RFC 0034 Q10 amendment (owner, 2026-12-06): on Automagik Cloud the team owner's session sets, replaces and clears the
+// Secrets Manager token remotely; every other caller is refused, and each attempt and refusal is audited without the value.
+const CLOUD = 'AUTOMAGIK_GATE_CLOUD_WORKSPACE'
+const cloudWorkspace = 'fixture-workspace'
+const ownerOnly = 'Only the team owner, signed in to this Automagik Cloud workspace, can change Bitwarden here.'
+const gatePerson = { issuer: 'https://identity.invalid', subject: 'person-1' }
+const person = (roles, extra = {}) => ({ ...direct, 'x-automagik-principal':
+  Buffer.from(JSON.stringify({ ...gatePerson, roles, workspace: cloudWorkspace, ...extra })).toString('base64url') })
+function inCloud(t) {
+  const before = process.env[CLOUD]
+  process.env[CLOUD] = cloudWorkspace
+  t.after(() => {
+    if (before === undefined) delete process.env[CLOUD]
+    else process.env[CLOUD] = before
+  })
+}
+async function remote(h, endpoint, payload, headers) {
+  const { credentialRevision } = await h.status()
+  const { teamTag, storeId, storeRev } = h.rt.secretStoreView()
+  return h.call(endpoint, { credentialRevision, store: { teamTag, storeId, storeRev }, ...payload }, headers)
+}
+const noKeychain = () => createKeychain({ platform: 'linux', parent: { PATH: '' } })
+const filesUnder = home => readdirSync(home, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+  .map(entry => readFileSync(join(entry.parentPath, entry.name)))
+
+test('Cloud: only the team owner sets, replaces and clears the Secrets Manager token, each audited without the value', async t => {
+  inCloud(t)
+  const h = await team(t, { managed: true, keychain: noKeychain() })
+  const owner = person(['owner'])
+  const others = [direct, person(['admin']), person(['member']), person(['guest']), person(['admin', 'member']),
+    person(['owner'], { workspace: 'another-workspace' }), person(['owner'], { workspace: undefined }),
+    { ...direct, 'x-automagik-principal': 'forged' }]
+  for (const headers of others) {
+    for (const endpoint of ['vault-token-set', 'vault-token-clear', 'vault-signout', 'bitwarden-setup']) {
+      const answer = await remote(h, endpoint, h.setPayload(), headers)
+      assert.deepEqual([answer.ok, answer.error?.code, answer.error?.message], [false, 'bot/refused', ownerOnly])
+    }
+  }
+  assert.notEqual((await h.status()).state, 'unlocked')
+  assert.equal(h.serverRuns(), 0)
+  const refusals = h.audit()
+  // Set, Clear and Sign out per caller; the setup holds no token and is refused without a row.
+  assert.equal(refusals.length, others.length * 3)
+  for (const row of refusals) {
+    assert.deepEqual(Object.keys(row).sort(), ['action', 'consumer', 'provider', 'result', 'route', 'time', 'who'])
+    assert.deepEqual([row.consumer, row.provider, row.route, row.result], ['token', provider, 'cloud-refused', 'refused'])
+  }
+  assert.deepEqual(refusals.map(row => row.who === 'unknown' ? 'unknown' : row.who.subject),
+    others.flatMap(headers => Array(3).fill(headers === direct || headers['x-automagik-principal'] === 'forged' ? 'unknown' : 'person-1')))
+
+  const replacement = fakeToken()
+  assert.equal((await remote(h, 'vault-token-set', h.setPayload(), owner)).ok, true)
+  assert.equal((await h.status()).state, 'unlocked')
+  assert.equal((await remote(h, 'vault-token-set', h.setPayload({ token: replacement, server: 'eu' }), owner)).ok, true)
+  assert.equal((await h.status()).state, 'unlocked')
+  assert.equal((await remote(h, 'vault-token-clear', { provider, connection: provider }, owner)).ok, true)
+  assert.notEqual((await h.status()).state, 'unlocked')
+  const rows = h.audit().slice(refusals.length)
+  assert.deepEqual(rows.map(({ action, result, route }) => [action, result, route]), [
+    ['set', 'attempted', 'cloud-owner'], ['set', 'ok', 'cloud-owner'],
+    ['replace', 'attempted', 'cloud-owner'], ['replace', 'ok', 'cloud-owner'],
+    ['clear', 'attempted', 'cloud-owner'], ['clear', 'ok', 'cloud-owner']])
+  for (const row of rows) {
+    assert.deepEqual(row.who, gatePerson)
+    assert.equal(Number.isSafeInteger(row.time), true)
+  }
+  // The setup reaches the host for the owner and names the step that failed: this fixture has no plugin manager.
+  const setup = await remote(h, 'bitwarden-setup', {}, owner)
+  assert.deepEqual([setup.error?.reason, setup.error?.message],
+    ['setup-manager', 'Check the plugin manager: this DSH has no plugin manager to turn the Vault plugins on.'])
+  // Neither token reaches the audit, a log line or any file of the team; close() checks the first token the same way.
+  const tokens = [h.setPayload().token, replacement]
+  for (const text of [readFileSync(h.auditPath, 'utf8'), JSON.stringify(h.warnings), ...filesUnder(h.home)]) {
+    for (const token of tokens) assert.equal(text.includes(token), false)
+  }
+})
+
+test('Cloud: the token the owner set is stored encrypted and restored after a restart', async t => {
+  inCloud(t)
+  const keychain = noKeychain()
+  const original = await team(t, { managed: true, keychain })
+  const { token } = original.setPayload()
+  assert.equal((await remote(original, 'vault-token-set', original.setPayload(), person(['owner']))).ok, true)
+  assert.equal(existsSync(join(original.home, 'secret-store-key')), true)
+  for (const bytes of filesUnder(original.home)) assert.equal(bytes.includes(token), false)
+  await original.close()
+  const restarted = await team(t, { managed: true, keychain, home: original.home })
+  try {
+    await waitManagerStatus(restarted, status => status.state === 'unlocked')
+  } finally { await restarted.close() }
+})
+
+test('Cloud: an owner change is refused, and nothing changes, when its audit row cannot be written', async t => {
+  inCloud(t)
+  const h = await team(t, { managed: true, keychain: noKeychain() })
+  fs.mkdirSync(h.auditPath)
+  const answer = await remote(h, 'vault-token-set', h.setPayload(), person(['owner']))
+  assert.equal(answer.error?.message, 'This host cannot record vault activity, so nothing was changed.')
+  assert.notEqual((await h.status()).state, 'unlocked')
+  assert.equal(h.serverRuns(), 0)
 })
