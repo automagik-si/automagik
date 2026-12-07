@@ -818,6 +818,39 @@ test("#2413 refuses a configured Opus default and keeps explicit launch pins", (
   assert.ok(agentWords(runCall(s.calls())).includes(sonnet));
 });
 
+test("#2413 restart checks the Antigravity default in the seat's recorded home", (t) => {
+  const s = scene(t);
+  const file = team();
+  file.bots[0].agent = "antigravity";
+  s.seed(file);
+  const callerHome = join(s.root, "caller");
+  const setDefault = (home, model) => {
+    const path = join(home, ".gemini/antigravity-cli/settings.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ model }));
+  };
+  const sonnet = "Claude Sonnet 5.5 (High)", opus = "Claude Opus 5.5 (High)";
+  setDefault(s.home, sonnet);
+  setDefault(callerHome, opus);
+  const started = s.cli(["start", "Genie", "--json"]);
+  assert.equal(started.code, 0, started.err);
+
+  const restart = () => s.cli(["restart", "Genie", "--force", "--json"], { env: { HOME: callerHome } });
+  const allowed = restart();
+  assert.equal(allowed.code, 0, allowed.err);
+  const replacement = s.calls().filter(([verb]) => verb === "run")[1];
+  assert.ok(agentParts(replacement).env.includes(`HOME=${s.home}`));
+  assert.ok(!agentWords(replacement).includes("--model"));
+
+  setDefault(s.home, opus);
+  setDefault(callerHome, sonnet);
+  const from = s.calls().length;
+  const refused = restart();
+  assert.equal(refused.code, 1, refused.err);
+  assert.equal(refused.json().refused, "opus-via-antigravity");
+  assert.equal(s.calls().slice(from).some(([verb]) => ["run", "kill"].includes(verb)), false);
+});
+
 test("#2413 warns about stored Opus pins and omits them from the Antigravity model list", (t) => {
   const s = scene(t);
   const file = team();

@@ -3048,7 +3048,7 @@ async function refuseAntigravityDefaultOn(machine) {
   refuseAntigravityModel("antigravity", defaultModelFrom("antigravity", { antigravitySettings: settings }));
 }
 
-function refuseAntigravityLaunch(agent, argv, { template = null, machine = null, requestedModel = null } = {}) {
+function refuseAntigravityLaunch(agent, argv, { template = null, machine = null, requestedModel = null, launchHome = home() } = {}) {
   const agents = agentTable();
   const shell = template ?? paneCommand({ argv })?.shell;
   let models = [];
@@ -3062,7 +3062,7 @@ function refuseAntigravityLaunch(agent, argv, { template = null, machine = null,
   for (const model of models) refuseAntigravityModel("antigravity", model);
   if (models.includes(null)) {
     if (machine) return refuseAntigravityDefaultOn(machine);
-    const settings = modelIo().read(configPaths(home()).antigravitySettings);
+    const settings = modelIo().read(configPaths(launchHome).antigravitySettings);
     refuseAntigravityModel("antigravity", defaultModelFrom("antigravity", { antigravitySettings: settings }));
   }
 }
@@ -4293,19 +4293,38 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
     workerHomeGiven: opts["worker-agent-home"] !== undefined,
     workerTierGiven: opts["worker-tier"] !== undefined,
   });
+  let draft;
   if (opts.start) {
     await refuseAntigravityStart(entry, { machine: project.machine });
     if (project.dir && project.dir !== project.key) {
       throw new CliError("Save and start from the project's main checkout.", 2);
     }
-    const why = startRefusal(parseBots(botsText(raw)).file, bot.id);
+    draft = projectFrom(project.key, project.machine, botsText(raw, project.text));
+    const why = startRefusal(draft.file, bot.id);
     if (why) throw new CliError(why);
   }
-  if (opts["expect-no-pane"]) {
+  let didSave = false;
+  const save = async () => {
+    await saveProject(project, raw, { instructionsExpectation });
+    didSave = true;
+  };
+  const start = async (edit) => {
+    try {
+      return await cmdStart({ project: project.key, machine: project.machine ?? undefined, json: true },
+        [bot.id], warnedRelabels, repairCliLinks, edit);
+    } catch (e) {
+      if (!didSave) throw e;
+      throw new CliError(`Saved, but couldn't start: ${e?.message ?? e}`, 1, { ...e?.detail, saved: true });
+    }
+  };
+  let started;
+  if (opts.start && project.machine) {
+    started = await start({ project: draft, save });
+  } else if (opts["expect-no-pane"]) {
     await saveWithoutPane(project, bot, raw, { instructionsExpectation });
     listProject(project.key);
   } else {
-    await saveProject(project, raw, { instructionsExpectation });
+    await save();
     if (instructionsExpectation && !opts.start) repairCliLinks?.();
   }
   const saved = raw.bots.find((b) => b?.id === bot.id);
@@ -4322,14 +4341,9 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
   const wake = await saveWake(project, bot.id, opts);
   const result = { id: bot.id, ...placeOf(project), bot: entry, relabelled, ...wake };
   if (opts.start) {
-    try {
-      const started = await cmdStart({ project: project.key, machine: project.machine ?? undefined, json: true },
-        [bot.id], warnedRelabels, repairCliLinks);
-      if (opts.json) return { ...result, ...started, bot: entry, saved: true };
-      return `${entry.name} saved; ${started.running ? "already running" : "started"} in ${started.running ?? started.terminal}.`;
-    } catch (e) {
-      throw new CliError(`Saved, but couldn't start: ${e?.message ?? e}`, 1, { ...e?.detail, saved: true });
-    }
+    started ??= await start();
+    if (opts.json) return { ...result, ...started, bot: entry, saved: true };
+    return `${entry.name} saved; ${started.running ? "already running" : "started"} in ${started.running ?? started.terminal}.`;
   }
   return opts.json ? result : `${entry.name} (${bot.id}) saved.`;
 }
@@ -6378,7 +6392,7 @@ async function holderForStart(opts, project, bot) {
   return { holder: pick, reservation, ...(warning ? { limitWarning: warning } : {}) };
 }
 
-async function cmdStart(opts, [ref], warnedRelabels, repairCliLinks) {
+async function cmdStart(opts, [ref], warnedRelabels, repairCliLinks, edit) {
   const localOnly = opts["local-only"];
   if (opts.tab && !opts.space) throw new CliError("--tab needs --space (the space that tab is in).", 2);
   if (opts.holder !== undefined && opts.machine !== undefined) {
@@ -6386,7 +6400,7 @@ async function cmdStart(opts, [ref], warnedRelabels, repairCliLinks) {
   }
   const caller = process.env.HC_TERMINAL_ID;
   const returnTo = caller && opts.machine !== undefined ? await linkedReturnTo(opts.machine, caller) : null;
-  const project = await projectFor(opts, returnTo?.targetCore).catch((e) => {
+  const project = edit?.project ?? await projectFor(opts, returnTo?.targetCore).catch((e) => {
     if (localOnly && e instanceof CliError && e.code === 2) throw localStartRefusal("no-folder", e.message, 2);
     throw e;
   });
@@ -6406,7 +6420,7 @@ async function cmdStart(opts, [ref], warnedRelabels, repairCliLinks) {
   // launch.js checks the folder Start launches in against the project (attachRefusal on
   // keyOf(projectKey)). Here that folder is `key`, which keyOf already returned, and a key
   // keys to itself, so the check can't refuse: it is left out, not forgotten.
-  if (project.machine) return startOnMachine(opts, project, bot, returnTo);
+  if (project.machine) return startOnMachine(opts, project, bot, returnTo, edit?.save);
   if (localOnly) {
     repairCliLinks?.();
     await pinLocalStartCore();
@@ -6991,7 +7005,10 @@ async function seatOnMachine(project, bot, over = {}) {
   if (over.recheck) await over.recheck();
   else {
     const observed = await linkedObservation(project, bot, returnTo);
-    if (observed.candidate) return { running: observed.candidate.get };
+    if (observed.candidate) {
+      await over.saveEdit?.();
+      return { running: observed.candidate.get };
+    }
   }
   await checkLinkedProxy({ ...project, machine: target }, bot, over.agent ?? bot.agent);
   const core = returnTo?.targetCore ?? (await connectedMachine(machine, "nothing was started")).id;
@@ -7054,6 +7071,8 @@ async function seatOnMachine(project, bot, over = {}) {
   // #1509 over #1914: under the Bot login policy a Claude or Codex launch on a linked machine is
   // refused here, before any remote call; with the policy off the managed login runs as before.
   refuseLinkedLogin(there.argv, agentKey);
+  // A linked edit saves only once the actual launch command has passed the policy check.
+  await over.saveEdit?.();
   const managed = launchAgent(there.argv, table) === "claude"
     ? await managedLoginOn(machine, core, paneEnv, bot, managedLaunchIo, claudeLauncher(accountsTable(), command[0]), target) : null;
   // A remote dsh-tui seat gets the guard its own machine has, resolved there (#624); with none,
@@ -7509,10 +7528,13 @@ function linkedRunning(opts, project, bot, get, early = false) {
 }
 
 /** start --machine: the bot's pane there (seatOnMachine); one that runs already is reported. */
-async function startOnMachine(opts, project, bot, returnTo) {
+async function startOnMachine(opts, project, bot, returnTo, saveEdit) {
   const { machine } = project;
   const observed = await linkedObservation(project, bot, returnTo);
-  if (observed.candidate) return linkedRunning(opts, project, bot, observed.candidate.get, true);
+  if (observed.candidate) {
+    await saveEdit?.();
+    return linkedRunning(opts, project, bot, observed.candidate.get, true);
+  }
   if (returnTo) {
     if (holderMachineNames().has(machine)) refuseLinkedCaller(machine, "The requested machine is a holder.");
     if (bot.agent !== "claude") refuseLinkedCaller(machine, "A parented start needs a fresh Claude Code conversation.");
@@ -7520,7 +7542,7 @@ async function startOnMachine(opts, project, bot, returnTo) {
   if (opts.space) throw new CliError("--space and --tab are this computer's window places; a start on a linked machine finds its own.", 2);
   let seat;
   try {
-    seat = await seatOnMachine(project, bot, { returnTo });
+    seat = await seatOnMachine(project, bot, { returnTo, saveEdit });
   } finally {
     await finishLinkedBriefing(returnTo);
   }
@@ -9234,7 +9256,7 @@ async function treePlans({ project, bot, old, helpers, view, ledger, agents, kno
       agents, fresh: neverGuess, bot: agyBot, agy: { appHomeDir: appHome(), bot: agyBot, realpath: realDir, homeDir: home() },
       launchAgent: revive && isBareShell(h), grants: grantPlan?.dirs ?? [], where: localWhere() });
     if (planned.loginProblem) throw loginRefusal(planned.loginProblem);
-    if (!planned.error) refuseAntigravityLaunch(planned.agent, planned.argv);
+    if (!planned.error) refuseAntigravityLaunch(planned.agent, planned.argv, { launchHome: homeEnv?.HOME });
     if (revive && !known && (agentKey === "codex" || agentKey === "kimi") && !planned.error
       && ["sh", "bash", "dash", "zsh"].includes(basename(planned.argv?.[0] ?? "")) && planned.argv[1] === "-c") {
       const flag = latestResumeIn(agentKey, planned.argv[2]);
@@ -12191,7 +12213,11 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     newSession: newSessionId(),
   };
   let plan = restartPlan(planned);
-  refuseAntigravityLaunch(plan.agent, plan.argv);
+  // #1490: the replacement keeps the old launch's own home when it recorded one (a resume found
+  // under it must be found under it again); a launch with no record starts under this one's.
+  const seatLaunch = was ? seatHomeOf(plan.agent, { argv: old?.argv, record: old ? startOf(old) : ghost }) : null;
+  const sessionEnv = discoversSession(plan.agent) ? seatLaunch?.env : undefined;
+  refuseAntigravityLaunch(plan.agent, plan.argv, { launchHome: sessionEnv?.HOME });
   const shouldQueue = old && (opts._selfHandoff || opts._queueDue
     || (!opts.force && !isPaneIdle(old, screen)
     && (["working", "blocked"].includes(old.status?.state) || pendingDialog(screen) || rateLimitDialog(screen))));
@@ -12234,10 +12260,6 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     plan = { ...restartPlan({ ...planned, fresh: true }), note };
     sharedNote = note;
   }
-  // #1490: the replacement keeps the old launch's own home when it recorded one (a resume found
-  // under it must be found under it again); a launch with no record starts under this one's.
-  const seatLaunch = known || was ? seatHomeOf(plan.agent, { argv: old?.argv, record: old ? startOf(old) : ghost }) : null;
-  const sessionEnv = discoversSession(plan.agent) && seatLaunch ? seatLaunch.env : undefined;
   const { tree, treeWarnings } = old && opts.tree
     ? await treePlans({ project, bot, old, helpers, view, ledger, agents, knownSession, force: opts.force, freshShared: opts["fresh-shared"], revive: Boolean(opts.revive),
       run: { who: bot.name, agent: plan.agent, cwd, session: resumeId, mode: plan.mode } })

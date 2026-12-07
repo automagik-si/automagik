@@ -861,12 +861,22 @@ test("#2413 linked launches check the target's Antigravity default", (t) => {
   const fallback = s.cli(["start", "Atlas", ...s.on, "--json"]);
   assert.equal(fallback.code, 1, fallback.err);
   assert.equal(fallback.json().refused, "opus-via-antigravity");
+  const roster = join(s.project, ".herdr/bots.json");
+  const before = readFileSync(roster);
+  const edit = () => s.cli(["edit", "Atlas", "--role", "New role", "--start", ...s.on, "--json"]);
+  const refused = edit();
+  assert.equal(refused.code, 1, refused.err);
+  assert.equal(refused.json().refused, "opus-via-antigravity");
+  assert.deepEqual(readFileSync(roster), before, "a refused edit leaves the target roster byte-identical");
+  assert.equal(refused.json().saved, undefined);
   noLaunchOrKill(s);
   assert.equal(existsSync(agySeatFile(s)), false);
   setDefault(s.home, "Claude Opus 5.5 (High)");
   setDefault(join(s.root, "vm"), "Claude Sonnet 5.5 (High)");
-  const r = s.cli(["start", "Atlas", ...s.on, "--json"]);
+  const r = edit();
   assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().saved, true);
+  assert.equal(JSON.parse(readFileSync(roster, "utf8")).bots.find((b) => b.id === ATLAS).role, "New role");
   assert.ok(s.calls().some(([verb]) => verb === "run"));
 });
 
