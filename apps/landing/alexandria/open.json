@@ -11,7 +11,7 @@
     "draft": "0.19",
     "sha256": "25583653ab507d892f096d87ebce6014f1ade65206a79aac76eb1cf0e61cba15"
   },
-  "price_version": "alex-price-2026-12-07-1b85204aab",
+  "price_version": "alex-price-2026-12-07-0fb9feda28",
   "effective_tax_rate": 0.0,
   "grid_region": "GLOBAL_CONSERVATIVE",
   "fair_economics": {

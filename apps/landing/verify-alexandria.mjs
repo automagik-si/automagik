@@ -1312,7 +1312,7 @@ async function verifyHome(page, context, desktop, origin) {
   assert.equal(await page.locator('#hero-proof .proof-figure').count(), 4)
   const heroProofText = await text(page, '#hero-proof')
   assert.match(heroProofText,
-    /AA Intelligence v5\.0\.2[\s\S]*25\.0[\s\S]*Apache-2\.0 open weights[\s\S]*391–568[\s\S]*4,681 tok\/s fleet saturation[\s\S]*per 1M · at-cost launch[\s\S]*\$0\.0291[\s\S]*0% launch margin[\s\S]*Silicon efficiency[\s\S]*65\.1%[\s\S]*14\.45 Wh\/1M/i)
+    /AA Intelligence v5\.0\.2[\s\S]*25\.0[\s\S]*Solo base Qwen4 · Apache-2\.0 open weights[\s\S]*391–568[\s\S]*4,681 tok\/s fleet saturation[\s\S]*per 1M · at-cost launch[\s\S]*\$0\.0291[\s\S]*0% launch margin[\s\S]*Silicon efficiency[\s\S]*65\.1%[\s\S]*14\.45 Wh\/1M/i)
   assert.doesNotMatch(heroProofText, /Luna|RTX 5090|RTX PRO 6000|CMP 170HX/i)
   const frontierHome = page.locator('#frontier-overview')
   await frontierHome.locator('svg.frontier-svg').waitFor()
@@ -1330,7 +1330,7 @@ async function verifyHome(page, context, desktop, origin) {
   assert.match(highlights, /model: alex[\s\S]*25 \(23 open access, 2 verified accounts\) · 5 live verified/)
   assert.match(highlights, /Single-GPU ready[\s\S]*Local Models/)
   assert.match(highlights, /3 Alex-Bench pillars/)
-  assert.match(highlights, /Unfold 92\.3 · AA 25\.0 · Realism 41\.6 · 3\/3 verified/)
+  assert.match(highlights, /Unfold 92\.3 · AA 25\.0 \(solo base\) · Realism 41\.6 · 3\/3 verified/)
   assert.match(highlights, /\$0\.0291\/1M at-cost launch[\s\S]*0% launch margin · 15% steady-state cap \(10% reserve \+ 5% Commons\) · 0 crypto tokens/)
 
   // Interactive visual `model: alex` automatic expert routing diagram replaces frontpage model-card lists.
@@ -1379,7 +1379,7 @@ async function verifyHome(page, context, desktop, origin) {
   }
 
   const benchPreview = await text(page, '#benchmark-preview')
-  assert.match(benchPreview, /Unfold 92\.3 · AA 25\.0 · Realism 41\.6[\s\S]*3\/3 verified[\s\S]*52\.97\/100/)
+  assert.match(benchPreview, /Unfold 92\.3 · AA 25\.0 \(solo base\) · Realism 41\.6[\s\S]*3\/3 verified[\s\S]*52\.97\/100/)
   assert.doesNotMatch(benchPreview, /4,586\.0/)
   assert.equal(await page.locator('.model-card, #calculator-content').count(), 0)
 }
@@ -1398,7 +1398,7 @@ async function verifyModels(page, context, desktop) {
   assert.equal(await lbRows.count(), 9)
   const alexLbRow = page.locator('#lb-rows tr.aa-row.is-alex')
   assert.equal(await alexLbRow.count(), 1)
-  assert.match(await alexLbRow.innerText(), /Alex · Qwen\/Qwen4-35B-A3B[\s\S]*25\.0[\s\S]*391–568 tok\/s[\s\S]*\$0\.0291[\s\S]*14\.45 Wh\/1M[\s\S]*65\.1% silicon[\s\S]*Alexandria Verified/)
+  assert.match(await alexLbRow.innerText(), /Alex · Qwen\/Qwen4-35B-A3B[\s\S]*25\.0[\s\S]*Solo base Qwen4[\s\S]*391–568 tok\/s[\s\S]*\$0\.0291[\s\S]*14\.45 Wh\/1M[\s\S]*65\.1% silicon[\s\S]*Alexandria Verified/)
   const lbText = await page.locator('#leaderboard-panel').innerText()
   assert.doesNotMatch(lbText, /xhigh|\(\s*max\s*\)|\bqwen4\s+max\b|RTX 5090|RTX PRO 6000/i)
 
@@ -1531,7 +1531,7 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.equal(await page.locator('#realism-pillar-status.badge.live').count(), 1)
   assert.match(scoreboard, /Realism Mark v2\.0[\s\S]*41\.6\s+\/ 100 avg[\s\S]*5\/5 full scenes/)
   assert.match(scoreboard, /Unfold Bench[\s\S]*92\.3[\s\S]*\+27\.9 vs #1 local[\s\S]*100% PT-BR[\s\S]*24\/24 memory/)
-  assert.match(scoreboard, /Artificial Analysis[\s\S]*25\.0[\s\S]*AIME 2025: 90\.0% \(27\/30\)/)
+  assert.match(scoreboard, /Artificial Analysis[\s\S]*25\.0\s+AA v5\.0\.2 \(solo base\)[\s\S]*AIME 2025: 90\.0% \(27\/30\)/)
 
   // 2. Frontier Reference Chart (high reasoning only for non-open models)
   const frontier = page.locator('#frontier-bench-chart')
@@ -1601,7 +1601,7 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   await page.locator('#powertrio-tabs').getByRole('button', { name: /Multimodal Prefix Cache/ }).click()
   assert.match(await page.locator('#powertrio-chart-host svg.powertrio-svg').textContent(), /After 95\.0%[\s\S]*0\.0% leak verified/)
   await page.locator('#powertrio-tabs').getByRole('button', { name: /4-Domain Live E2E/ }).click()
-  assert.match(await text(page, '#powertrio-summary'), /82\/84 \(97\.6%\)[\s\S]*225\.3 ms live SSE TTFT[\s\S]*160\/160/)
+  assert.match(await text(page, '#powertrio-summary'), /82\/84 \(97\.6%\)[\s\S]*225\.3 ms live SSE TTFT[\s\S]*Base Qwen4-NVFP4/)
 
   // 5c. Interactive 9-Model Apache-2.0 Decision Router Shootout (with keyboard focus preservation)
   const routerSvg = page.locator('#router-chart-host svg.router-svg')
@@ -1616,6 +1616,13 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.equal(await page.locator('#router-chart-host .quant-bar-group').count(), 9)
   await page.locator('#router-view-tabs').getByRole('button', { name: 'Accuracy vs. Latency' }).click()
   assert.doesNotMatch(await text(page, '#decision-router-section'), /RTX 5090|RTX PRO 6000|CMP 170HX/i)
+
+  // 5d. Data-Driven Final-Answer Unslop v2 & Dedicated Alex-Bench PT-BR (0% global weight)
+  assert.equal(await page.locator('#unslop-policy-panel .unslop-signal-card').count(), 4)
+  assert.match(await text(page, '#unslop-policy-panel'), /Zero Hardcoded Word Lists[\s\S]*Anti-Lobotomy Guardrail[\s\S]*2\.0 pp/)
+  assert.equal(await page.locator('#ptbr-bench-panel .ptbr-card').count(), 8)
+  assert.equal(await page.locator('#ptbr-bench-panel .ptbr-card.is-live').count(), 1)
+  assert.match(await text(page, '#ptbr-bench-panel'), /0% Weight in Global Composite[\s\S]*ENEM[\s\S]*BLUEX[\s\S]*OAB[\s\S]*Revalida[\s\S]*ASSIN 2[\s\S]*Poeta[\s\S]*90\.9%/)
 
   // 6. Creator Model-Card Visual Mini-Bar Strip & Knowledge Areas
   assert.equal(await page.locator('#creator-fidelity-strip .fidelity-tile').count(), 12)

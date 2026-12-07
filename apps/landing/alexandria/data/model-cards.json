@@ -3,7 +3,7 @@
   "updated_at": "2026-12-07",
   "initiative": "Alexandria",
   "movement": "we unfold / Open Intelligence",
-  "price_version": "alex-price-2026-12-07-1b85204aab",
+  "price_version": "alex-price-2026-12-07-0fb9feda28",
   "effective_tax_rate": 0.0,
   "grid_region": "GLOBAL_CONSERVATIVE",
   "carbon_credits_status": "proposal_until_first_public_receipt",
@@ -170,6 +170,41 @@
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
+      },
+      "harness_hints": {
+        "user_facing_tier": true,
+        "default_tier": true,
+        "contract_ref": "runtime/harness-serving-contract.json",
+        "parent_serving_context_window": 131072,
+        "default_max_output_tokens": 16384,
+        "hard_max_output_tokens": 32768,
+        "compaction_trigger_tokens": {
+          "min": 92000,
+          "max": 98000
+        },
+        "verbatim_tail_landing_tokens": 36700,
+        "max_turns_policy": "flexible_while_progressing",
+        "fast_mode_allowed": true,
+        "speed_header": "X-Alex-Speed",
+        "fast_parent_pool": "alex-fast",
+        "task_subagent": {
+          "tool_name": "task",
+          "telemetry_section": "Task Bench",
+          "single_window_only": true,
+          "compaction_allowed": false,
+          "soft_context_cap": 49152,
+          "hard_context_cap": 65536,
+          "default_max_output_tokens": 16384,
+          "hard_max_output_tokens": 32768,
+          "standard_pool": "alex-swarm",
+          "fast_pool": "alex-swarm",
+          "concurrency": {
+            "standard_default": 4,
+            "standard_burst_max": 6,
+            "fast_default": 6,
+            "fast_burst_max_dedicated_pool": 8
+          }
+        }
       }
     },
     {
@@ -314,6 +349,41 @@
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
+      },
+      "harness_hints": {
+        "user_facing_tier": true,
+        "default_tier": false,
+        "contract_ref": "runtime/harness-serving-contract.json",
+        "parent_serving_context_window": 131072,
+        "default_max_output_tokens": 8192,
+        "hard_max_output_tokens": 8192,
+        "compaction_trigger_tokens": {
+          "min": 92000,
+          "max": 98000
+        },
+        "verbatim_tail_landing_tokens": 36700,
+        "max_turns_policy": "flexible_while_progressing",
+        "fast_mode_allowed": false,
+        "speed_header": "X-Alex-Speed",
+        "fast_parent_pool": null,
+        "task_subagent": {
+          "tool_name": "task",
+          "telemetry_section": "Task Bench",
+          "single_window_only": true,
+          "compaction_allowed": false,
+          "soft_context_cap": 49152,
+          "hard_context_cap": 65536,
+          "default_max_output_tokens": 8192,
+          "hard_max_output_tokens": 8192,
+          "standard_pool": "alex-eco-spare",
+          "fast_pool": null,
+          "concurrency": {
+            "standard_default": 2,
+            "standard_burst_max": 2,
+            "fast_default": 2,
+            "fast_burst_max_dedicated_pool": 2
+          }
+        }
       }
     },
     {
@@ -457,6 +527,41 @@
         "catalog_json": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/alex-catalog.json",
         "self_host_recipes": "https://github.com/automagik-si/alexandria#use-it-today",
         "api_endpoint": "https://llm.automagik.si/v1"
+      },
+      "harness_hints": {
+        "user_facing_tier": true,
+        "default_tier": false,
+        "contract_ref": "runtime/harness-serving-contract.json",
+        "parent_serving_context_window": 131072,
+        "default_max_output_tokens": 16384,
+        "hard_max_output_tokens": 32768,
+        "compaction_trigger_tokens": {
+          "min": 92000,
+          "max": 98000
+        },
+        "verbatim_tail_landing_tokens": 36700,
+        "max_turns_policy": "flexible_while_progressing",
+        "fast_mode_allowed": false,
+        "speed_header": "X-Alex-Speed",
+        "fast_parent_pool": null,
+        "task_subagent": {
+          "tool_name": "task",
+          "telemetry_section": "Task Bench",
+          "single_window_only": true,
+          "compaction_allowed": false,
+          "soft_context_cap": 49152,
+          "hard_context_cap": 65536,
+          "default_max_output_tokens": 16384,
+          "hard_max_output_tokens": 32768,
+          "standard_pool": "alex-eco",
+          "fast_pool": null,
+          "concurrency": {
+            "standard_default": 4,
+            "standard_burst_max": 6,
+            "fast_default": 4,
+            "fast_burst_max_dedicated_pool": 6
+          }
+        }
       }
     },
     {
@@ -1063,7 +1168,7 @@
             "huggingface_url": "https://huggingface.co/Sypher760/Qwen4-35B-A3B-AntiSlop-LoRA",
             "license": "apache-2.0",
             "released": null,
-            "note": "Anti-AI-slop specialist (scale=0.75, 0.00/1k slop, 0 STEM regression) for warm, natural human conversation; serve as merged NVFP4 pool under Thesis 1 hysteresis."
+            "note": "Anti-AI-slop specialist (scale=0.75, 0.00 em-dash/1k on Unfold Voice) strictly isolated to non-reasoning conversational CX/voice pools — blocked from deep reasoning/coding pools after catching -39.7 pp AIME 2025 <think> truncation."
           },
           {
             "name": "LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA",

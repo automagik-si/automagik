@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0",
   "name": "Alex-Bench",
-  "updated_at_utc": "2026-12-07T02:13:33.641684+00:00",
+  "updated_at_utc": "2026-12-07T18:23:16.778518+00:00",
   "canonical_repo": "https://github.com/automagik-si/alexandria",
   "platform_spec": "intelligence-score/open-benchmarks-platform-spec.json",
   "reference_gpu_default": "rtx-5090-32gb",
@@ -32,6 +32,136 @@
     ],
     "formula": "Equal-weight sum (0-300) and mean (0-100) across the 3 normalized pillars.",
     "strict_completeness_rule": "Composite scores remain null until all 3 pillars carry completed verified receipts (including at least one clean 5/5 Realism Mark stack) — partial pillars are shown transparently without rescaling."
+  },
+  "final_answer_slop_policy": {
+    "spec_path": "intelligence-score/final-answer-slop-spec.json",
+    "scorer_module": "intelligence-score/final_answer_slop.py",
+    "scorer_id": "alex-bench-final-answer-slop-v2-data-driven",
+    "zero_hardcoded_word_lists": true,
+    "deterministic_zero_llm_judge": true,
+    "final_answer_only_after_think": true,
+    "zero_ptbr_bias_in_global_score": true,
+    "signals": [
+      "pre2022_reference_corpus_log_odds_and_kl",
+      "cross_prompt_opener_shannon_entropy",
+      "cross_prompt_ngram_template_reuse_and_distinct_n",
+      "token_punctuation_formatting_and_script_density"
+    ],
+    "metrics": [
+      "unslop_score",
+      "slop_index",
+      "em_dashes_per_1k",
+      "headings_per_1k",
+      "bold_bullets_per_1k",
+      "exclamations_per_1k",
+      "unexpected_script_leak_count",
+      "opener_entropy_norm",
+      "top_opener_share",
+      "cross_prompt_trigram_reuse_rate",
+      "cross_prompt_4gram_reuse_rate",
+      "distinct_2",
+      "distinct_3",
+      "reference_kl_nats",
+      "overrepresented_token_share_z3"
+    ],
+    "anti_lobotomy_rule": "Pristine base weights stay on deep reasoning/coding/SWE pools (<= 2.0 pp max regression on AIME 2025 / Open AA-Mirror); separate engine vs weight deploys; style adapters stay isolated to prose/voice pools unless trained with 100% <think> loss masking."
+  },
+  "alex_bench_ptbr": {
+    "schema_version": "1.0",
+    "section_id": "alex-bench-ptbr-v1",
+    "title": "Alex-Bench PT-BR — Dedicated Brazilian Portuguese Open Intelligence Benchmark",
+    "updated_at_utc": "2026-12-07T18:25:00Z",
+    "status": "active_spec_awaiting_full_eval_runs",
+    "global_composite_policy": {
+      "zero_ptbr_bias_in_global_score": true,
+      "global_composite_ptbr_weight": 0.0,
+      "rationale": "Global Alex-Bench scores stay strictly language-neutral without Portuguese weighting bias. Brazilian Portuguese receives its own first-class academic section ('Alex-Bench PT-BR') built on real Brazilian university and public exam benchmarks so Alexandria advances open Brazilian AI transparently."
+    },
+    "datasets": [
+      {
+        "id": "enem",
+        "name": "ENEM Challenge (Exame Nacional do Ensino Médio)",
+        "domain": "Brazilian national high-school & university admission reasoning",
+        "attribution": "Maritaca AI / UNICAMP (Silveira et al. / Nunes et al.)",
+        "source_url": "https://huggingface.co/datasets/eduagarcia/enem_challenge",
+        "metric": "exact_match_accuracy_pct",
+        "status": "planned_clean_eval",
+        "latest_measured_score": null
+      },
+      {
+        "id": "bluex",
+        "name": "BLUEX (FUVEST & UNICAMP Entrance Exams)",
+        "domain": "Top Brazilian university entrance exams (FUVEST / UNICAMP)",
+        "attribution": "UNICAMP / Maritaca AI (Almeida et al.)",
+        "source_url": "https://huggingface.co/datasets/portuguese-benchmark-datasets/bluex",
+        "metric": "exact_match_accuracy_pct",
+        "status": "planned_clean_eval",
+        "latest_measured_score": null
+      },
+      {
+        "id": "oab",
+        "name": "OAB (Exame da Ordem dos Advogados do Brasil)",
+        "domain": "Brazilian constitutional, civil, criminal, and procedural law",
+        "attribution": "Brazilian Bar Association public exams / Maritaca AI evaluation suite",
+        "source_url": "https://huggingface.co/datasets/eduagarcia/oab_exams",
+        "metric": "exact_match_accuracy_pct",
+        "status": "planned_clean_eval",
+        "latest_measured_score": null
+      },
+      {
+        "id": "revalida",
+        "name": "Revalida (INEP Brazilian Medical Revalidation)",
+        "domain": "Brazilian clinical medicine, SUS protocols, and public health",
+        "attribution": "INEP public exams / Brazilian medical NLP benchmarks",
+        "source_url": "https://www.gov.br/inep/pt-br/areas-de-atuacao/avaliacao-e-exames-educacionais/revalida",
+        "metric": "exact_match_accuracy_pct",
+        "status": "planned_clean_eval",
+        "latest_measured_score": null
+      },
+      {
+        "id": "assin2",
+        "name": "ASSIN 2 (Semantic Similarity & Textual Entailment in PT-BR)",
+        "domain": "Brazilian Portuguese NLI and semantic textual similarity",
+        "attribution": "NILC / USP (Real et al., PROPOR 2020)",
+        "source_url": "https://huggingface.co/datasets/nilc-nlp/assin2",
+        "metric": "macro_f1_and_pearson",
+        "status": "planned_clean_eval",
+        "latest_measured_score": null
+      },
+      {
+        "id": "poeta",
+        "name": "Poeta (14-Task Brazilian Portuguese Academic Suite)",
+        "domain": "Multi-task Brazilian Portuguese NLP, reading comprehension, and reasoning",
+        "attribution": "Maritaca AI / UNICAMP (Pires et al.)",
+        "source_url": "https://github.com/maritaca-ai/poeta",
+        "metric": "normalized_preferred_metric_mean",
+        "status": "planned_clean_eval",
+        "latest_measured_score": null
+      },
+      {
+        "id": "unfold_voice_ptbr",
+        "name": "Unfold Voice Expression — PT-BR Slice (77 Conversational Cases)",
+        "domain": "Natural Brazilian Portuguese voice & spoken-style agency",
+        "attribution": "weunfold/unfold-bench (MIT)",
+        "source_url": "https://github.com/weunfold/unfold-bench",
+        "metric": "expression_score_pct",
+        "status": "live_verified",
+        "latest_measured_score": 90.9,
+        "receipt_note": "Qwen/Qwen4-35B-A3B live Unfold Voice PT-BR slice (77 PT-BR cases); separated from global composite weight."
+      },
+      {
+        "id": "ptbr_final_answer_unslop_brwac",
+        "name": "PT-BR Final-Answer Unslop (BrWaC Pre-2022 Human Reference)",
+        "domain": "Statistical naturalness vs pre-2022 Brazilian Portuguese human prose (zero hardcoded word lists)",
+        "attribution": "BrWaC (Wagner Filho et al., LREC 2018 / UFRGS) + Alex-Bench Final-Answer Slop v2",
+        "source_url": "https://www.inf.ufrgs.br/pln/wiki/index.php?title=BrWaC",
+        "scorer_spec": "intelligence-score/final-answer-slop-spec.json",
+        "metric": "unslop_score_0_100",
+        "status": "ready_for_brwac_reference_profile",
+        "latest_measured_score": null
+      }
+    ],
+    "honesty_rule": "Composite Alex-Bench PT-BR mean remains strictly null until every academic benchmark slice carries a verified measured receipt — never inferred from English scores or zero-shot guesses."
   },
   "pillars": {
     "realism_mark": {

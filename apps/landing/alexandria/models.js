@@ -4,11 +4,11 @@
 import {
   accessBreakdown, accessLabels, hydrateFeedsWithMeta, isAlexBench, isGPUCatalog, isLiveVerified, isModelCatalog,
   isOpenBooks, licenseLabels, loadAlexBench, loadGPUEconomics, loadModelCatalog, loadOpenBooks, stageLabels,
-} from './catalogs.js?v=9f7b4baa'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=9f7b4baa'
-import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=9f7b4baa'
-import { mountRefresh } from './refresh.js?v=9f7b4baa'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=9f7b4baa'
+} from './catalogs.js?v=be7ed8d6'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=be7ed8d6'
+import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=be7ed8d6'
+import { mountRefresh } from './refresh.js?v=be7ed8d6'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=be7ed8d6'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}) {
@@ -84,6 +84,7 @@ function renderLeaderboardRow(row, maxIntel, maxSpeed, maxPrice) {
     node('span', 'aa-val', row.intelligence != null ? number(row.intelligence, 1, 1) : '—'),
     inlineBar(intelPct, row.isAlex ? 'alex' : 'intel'),
   )
+  if (row.isAlex) intelCell.append(node('span', 'aa-sub', 'Solo base Qwen4'))
 
   // 3. Speed (tok/s) + proportional bar
   const speedCell = node('td', 'aa-col-num')
@@ -429,7 +430,7 @@ export async function mountModels() {
       kpiHost.replaceChildren(
         kpiCell('Unified API', 'model: alex', `Auto-routed · ${expertEntries.length || 25} open experts`),
         kpiCell('AA Intelligence v5.0.2', number(alexRow.intelligence, 1, 1),
-          lead?.alex_bench_mean_100 != null ? `Alex-Bench ${number(lead.alex_bench_mean_100, 2, 2)}/100 · ${lead.pillars_complete} verified` : 'Apache-2.0 open weights'),
+          lead?.alex_bench_mean_100 != null ? `Solo base Qwen4 · Alex-Bench ${number(lead.alex_bench_mean_100, 2, 2)}/100` : 'Solo base Qwen4 · Apache-2.0'),
         kpiCell('At-Cost Blended / 1M', price(alexRow.blendedUsd), '0% launch margin · $0.00 spare capacity'),
         kpiCell('Silicon Efficiency', silicon ? `${number(silicon.current.siliconEfficiencyPct, 1, 1)}%` : '—',
           silicon ? `${number(silicon.current.measuredWhPer1m, 2, 2)} Wh/1M · ${number(silicon.current.physicalHeadroomPct, 1, 1)}% headroom` : 'Measured'),
