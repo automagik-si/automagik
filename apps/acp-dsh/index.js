@@ -262,13 +262,19 @@ export function apply(ctx, config = {}, {
   const authVersions = new Map()
   const agents = new Map()
   const log = message => info(ctx, message)
+  // A catalog line that also reaches the app's log (dsh.log), as signInNote's do: a model id and
+  // the agent's error reason, never a link or a key.
+  const catalogWarn = message => {
+    warn(ctx, message)
+    try { console.error(`[acp-dsh] ${message}`) } catch {}
+  }
   if (config.fakeAgent) {
     const spawn = () => ({ command: process.execPath, args: [config.fakeAgent] })
     agents.set('acp-fake', {
       name: 'Fake agent',
       // Tests only: keep a test of the missing-bridge failure from waiting the real grace period.
       ...(Number(process.env.ACP_BRIDGE_READY_MS) > 0 ? { bridgeReadyMs: Number(process.env.ACP_BRIDGE_READY_MS) } : {}),
-      catalog: new Catalog({ id: 'acp-fake', name: 'Fake agent', defaultName: 'Fake agent', fallback: [{ id: DEFAULT_MODEL, name: 'Fake agent' }], key: () => config.fakeAgent, spawn, log }),
+      catalog: new Catalog({ id: 'acp-fake', name: 'Fake agent', defaultName: 'Fake agent', fallback: [{ id: DEFAULT_MODEL, name: 'Fake agent' }], key: () => config.fakeAgent, spawn, log, warn: catalogWarn }),
       // The fake stands in for Claude Code where the bridge default is concerned: it declares
       // the adapter switch that drops its own built-in tool set.
       disableBuiltInTools: true,
@@ -577,6 +583,7 @@ export function apply(ctx, config = {}, {
       },
       home: homed(spec) ? join(cliHome, 'catalog') : catalogHome,
       log,
+      warn: catalogWarn,
       ...(spec.modelsArgs === undefined ? {} : { modelsArgs: spec.modelsArgs }),
       key: () => launch(spec, cli, id).key,
       spawn: () => { const { command, args, env, driver } = launch(spec, cli, id); return { command, args, env, ...(driver === undefined ? {} : { driver }) } },

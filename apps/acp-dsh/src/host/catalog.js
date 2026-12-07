@@ -55,9 +55,10 @@ export function reasoningOf(option) {
  * Read what one agent offers. `seen` gets the model list as soon as the session is open (each
  * model with `probed: false` until its efforts are read) and again after each model.
  * @param {AgentRun} run - started, never prompted.
- * @param {{ defaultName: string, seen?(state: CatalogState): void, stopped?(): boolean }} options
+ * `failed` is told of each model the agent would not switch to.
+ * @param {{ defaultName: string, seen?(state: CatalogState): void, stopped?(): boolean, failed?(model: string, error: any): void }} options
  */
-export async function readCatalog(run, { defaultName, seen = () => {}, stopped = () => false }) {
+export async function readCatalog(run, { defaultName, seen = () => {}, stopped = () => false, failed = () => {} }) {
   const modelOption = run.option('model')
   const startEffort = reasoningOf(run.option('thought_level'))
   // The models that offer a speed option (category `speed`: codex-acp's `fast-mode`,
@@ -87,7 +88,19 @@ export async function readCatalog(run, { defaultName, seen = () => {}, stopped =
   for (const model of models) {
     if (model.probed) continue
     if (stopped()) return state
-    await run.setOption('model', model.id)
+    try {
+      await run.setOption('model', model.id)
+    } catch (error) {
+      // One model the agent will not switch to (Hermes: a guarded pick's question, which no turn
+      // answers, or a model it lists and cannot resolve) is listed with no effort levels; the
+      // others are still read. A run that ended is the probe's failure, not this model's.
+      if (stopped()) return state
+      model.reasoning = undefined
+      model.probed = true
+      failed(model.id, error)
+      seen(state)
+      continue
+    }
     if (stopped()) return state
     model.reasoning = reasoningOf(run.option('thought_level'))
     if (run.option('speed') !== undefined) state.fast.push(model.id)
@@ -129,12 +142,20 @@ function measuredOf(value) {
   return { key: value.key, at: value.at, models: [...value.models] }
 }
 
+// Why a switch failed, for the log: the error's first line with no link, and its data's reason
+// when that is a plain word (Hermes sends `Internal error` with `model_switch_cancelled` there).
+function switchWhy(error) {
+  const text = String(error?.message ?? error).split('\n')[0].replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<link>').slice(0, 200)
+  const details = error?.data?.details
+  return typeof details === 'string' && /^[\w .:-]{1,80}$/.test(details) && !text.includes(details) ? `${text} (${details})` : text
+}
+
 export class Catalog {
   /**
    * @param {{
    *   id: string, name: string, defaultName: string, fallback: CatalogModel[],
    *   key(): string | undefined, spawn(): { command: string, args?: string[], env?: Record<string, string> } | Promise<any>,
-   *   home?: string, log?(message: string): void, waitMs?: number, now?(): number, announceIdentity?: boolean,
+   *   home?: string, log?(message: string): void, warn?(message: string): void, waitMs?: number, now?(): number, announceIdentity?: boolean,
    *   onChange?(catalog: Catalog): void,
    * }} spec - `key` names what the probe ran (the adapter's release); a new one probes again.
    */
@@ -287,6 +308,11 @@ export class Catalog {
       const state = await readCatalog(run, {
         defaultName: this.spec.defaultName,
         stopped: () => !current() || !run.alive,
+        failed: (model, error) => {
+          if (!current()) return
+          const line = `${this.spec.name} would not switch to ${model}, so it is listed with no effort levels: ${switchWhy(error)}`
+          try { (this.spec.warn ?? this.spec.log)?.(line) } catch {}
+        },
         seen: (state) => {
           if (!current()) return
           // readCatalog mutates its state as efforts arrive. Retired reads own no live data.
