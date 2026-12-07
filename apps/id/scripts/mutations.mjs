@@ -655,9 +655,24 @@ const selectedMutation = process.env.ID_MUTATION;
 if (selectedMutation && !mutations.some(mutation => mutation.name === selectedMutation)) {
   throw new Error('Unknown mutation name');
 }
+// Collect once before editing any sources. Vitest otherwise imports every test file for
+// every mutation, even though the existing name filter only runs a few tests.
+const collected = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'list', '--json'], {
+  encoding: 'utf8', timeout: MUTATION_TIMEOUT_MS,
+});
+if (collected.status !== 0) {
+  throw new Error(`Cannot collect mutation tests: ${collected.error?.message ?? collected.stderr}`);
+}
+const tests = JSON.parse(collected.stdout);
+
 await mkdir('.wrangler', { recursive: true });
 for (const [index, mutation] of mutations.entries()) {
   if (selectedMutation && mutation.name !== selectedMutation) continue;
+  const pattern = new RegExp(mutation.test);
+  // The JSON display separates suites with " > ". Vitest's name filter uses spaces.
+  const files = [...new Set(tests.filter(({ name }) => pattern.test(name.replaceAll(' > ', ' ')))
+    .map(({ file }) => file))];
+  if (!files.length) throw new Error(`No tests match mutation "${mutation.name}"`);
   const announcement = `Mutation check: ${mutation.name}.`;
   process.stdout.write(`${announcement}\n`);
   const originals = new Map();
@@ -673,7 +688,7 @@ for (const [index, mutation] of mutations.entries()) {
     // miss a real kill.
     const report = `.wrangler/mutation-${index + 1}.json`;
     await rm(report, { force: true });
-    const result = spawnSync('bun', ['run', 'test', '--', '-t', mutation.test,
+    const result = spawnSync('bun', ['run', 'test', '--', ...files, '-t', mutation.test,
       '--reporter=default', '--reporter=./scripts/mutation-reporter.mjs'], {
       encoding: 'utf8', timeout: MUTATION_TIMEOUT_MS,
       env: { ...process.env, ID_MUTATION_REPORT: report, ...(mutation.pages ? { ID_PAGES_ONLY: mutation.pages } : {}) },
