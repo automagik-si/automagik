@@ -14,7 +14,7 @@ const unixOnly = { skip: process.platform === 'win32' && 'the fake CLI uses a PO
 const model = 'grok-4.7'
 const textOf = chunks => JSON.stringify(chunks)
 const ownerOn = { name: 'Test Bot', nativeTools: true, nativeToolsAgent: GROK }
-const onArgs = ['--no-auto-update', '--no-subagents',
+const onArgs = ['--no-auto-update', '--no-subagents', '--permission-mode', 'default',
   '--deny', 'image_gen', '--deny', 'image_edit', '--deny', 'image_to_video',
   'agent', '--no-leader', 'stdio']
 const billingMethods = ['_x.ai/billing', '_x.ai/auto-topup-rule']
@@ -67,9 +67,22 @@ for (const [label, options, level, args] of [
     const result = await w.chat('chat').turn('Hello', GROK, [], model)
     assert.match(textOf(result), /SIMULATED Grok reply/)
     assert.deepEqual(w.starts().map(event => event.args), [args])
+    const trace = w.trace()
+    assert.equal(trace.some(event => event.method === 'session/set_mode'), false)
+    assert.deepEqual(trace.filter(event => event.method === 'session/new').map(event => event._meta),
+      [{ yoloMode: false, autoMode: false }])
     assert.equal(w.prompts().length, 1)
   })
 }
+
+test('Grok refuses the turn when it advertises modes without default', unixOnly, async t => {
+  const w = world(t, { control: { modes: { currentModeId: 'plan', availableModes: [{ id: 'plan' }] } } })
+  const result = await w.chat('chat').turn('Hello', GROK, [], model)
+  assert.match(textOf(result), /would not take DSH's permission level: it offers none of the modes default \(it offers plan\)/)
+  assert.equal(result.at(-1).reason.failure.code, 'ACP_AGENT')
+  assert.equal(w.trace().some(event => event.method === 'session/set_mode'), false)
+  assert.deepEqual(w.prompts(), [])
+})
 
 test('a level drop replaces a live ON Grok process with an OFF process', unixOnly, async t => {
   const w = world(t)

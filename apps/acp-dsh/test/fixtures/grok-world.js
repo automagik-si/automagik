@@ -10,8 +10,8 @@ import { apply, SERVICE } from '../../index.js'
 import { CliStore } from '../../src/host/clis.js'
 
 export const GROK = 'acp-grok'
-export const OFF_ARGS = ['--no-auto-update', '--no-subagents', '--disable-web-search', '--deny', '*',
-  'agent', '--no-leader', 'stdio']
+export const OFF_ARGS = ['--no-auto-update', '--no-subagents', '--permission-mode', 'default',
+  '--disable-web-search', '--deny', '*', 'agent', '--no-leader', 'stdio']
 export { grokLoginUrl as recordedLink } from './grok-sign-in-cases.mjs'
 const cli = join(import.meta.dirname, 'fake-grok-cli.mjs')
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`

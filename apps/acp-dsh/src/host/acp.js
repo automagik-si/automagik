@@ -266,11 +266,13 @@ export class AgentRun {
    *   name: string, provider?: string, onIgnored?: (message: string) => void, onRejected?: (what: string) => void,
    *   onWarn?: (message: string) => void, refuseTools?: boolean, onForbiddenTool?: (tool: any) => void,
    *   startMs?: number, requestMs?: number, authenticate?: string, sessionAuth?: string, logout?: boolean,
+   *   modesOptional?: boolean,
    *   timers?: { setTimeout: typeof setTimeout, clearTimeout: typeof clearTimeout } }} spec
    *   startMs, requestMs: the deadlines, START_MS and REQUEST_MS unless a test sets shorter ones.
    *   authenticate: a sign-in run, the id of the ACP auth method to ask for instead of a session.
    *   sessionAuth: the sole headless auth method allowed before opening a session.
    *   logout: a sign-out run, ACP `logout` when the agent offers it, instead of a session.
+   *   modesOptional: allow a session with no advertised ACP modes when launch sets its permissions.
    *   timers: the clock the deadlines run on, for a test that moves it by hand.
    */
   constructor(spec) {
@@ -900,6 +902,7 @@ export class AgentRun {
    * first, the strict one last). One it lacks falls back to the next; when it offers none of
    * them, not even the strict one, the turn fails rather than run in whatever mode the agent
    * started in (the person's own default, which may let calls through unasked).
+   * A launch with `modesOptional` can proceed when the session advertises no modes at all.
    * @param {string | string[] | undefined} modeIds
    * @param {{ signal?: AbortSignal }} [options] the turn's Stop
    */
@@ -909,6 +912,7 @@ export class AgentRun {
     const offered = new Set((this.modes?.availableModes ?? []).map(mode => mode.id))
     const modeId = wanted.find(id => offered.has(id))
     try { this.spec.onMode?.({ wanted, offered: [...offered], chosen: modeId }) } catch {}
+    if (modeId === undefined && offered.size === 0 && this.spec.modesOptional === true) return
     if (modeId === undefined) throw new Error(`it offers none of the modes ${wanted.join(', ')} (it offers ${[...offered].join(', ') || 'no modes'})`)
     if (!force && this.forceMode !== true && this.modes?.currentModeId === modeId) return
     const answer = await this.held(() => this.conn.setSessionMode({ sessionId: this.sessionId, modeId }), { signal, what: 'taking its permission mode' })

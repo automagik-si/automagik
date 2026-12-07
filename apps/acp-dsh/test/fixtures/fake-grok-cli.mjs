@@ -46,8 +46,6 @@ if (cli === 'version') {
   const control = readControl()
   const cachedToken = control.cachedToken ?? signedIn
   const sessionId = 'simulated-grok-session'
-  // SIMULATED: the signed-in session starts in the default ask mode from §7.1.
-  const modes = { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] }
   let currentValue = 'default'
   const configOptions = () => [{
     id: 'model', category: 'model', name: 'Model', type: 'select', currentValue,
@@ -66,6 +64,7 @@ if (cli === 'version') {
       ...(method === 'authenticate' ? {
         methodId: params.methodId, headless: params._meta?.headless,
       } : {}),
+      ...(method === 'session/new' ? { _meta: params._meta } : {}),
       ...(method === 'session/set_config_option' ? { configId: params.configId } : {}),
     })
     if (id === undefined) continue
@@ -95,7 +94,8 @@ if (cli === 'version') {
         send({ id, result })
       }
     } else if (method === 'session/new') {
-      send(signedIn ? { id, result: { sessionId, modes, configOptions: configOptions() } }
+      // SIMULATED: Grok's signed-in session normally omits ACP modes.
+      send(signedIn ? { id, result: { sessionId, modes: control.modes, configOptions: configOptions() } }
         : { id, error: signedOut })
     } else if (method === 'session/set_config_option') {
       if (!control.rejectModel) currentValue = params.value

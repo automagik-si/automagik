@@ -65,6 +65,7 @@ export function grokLaunch(command, env, { nativeOff = false } = {}) {
   }
   return {
     command, args: [...(nativeOff ? spec.offLaunchArgs : spec.launch.args)], env,
+    modesOptional: true, sessionMeta: { yoloMode: false, autoMode: false },
     sessionAuth: spec.sessionAuth, privateStderr: true, ...(nativeOff ? { refuseTools: true } : {}),
     beforeSession: () => {
       if (!hasGrokAuthFile(env)) throw Object.assign(new Error('Authentication required'), { code: -32000 })
