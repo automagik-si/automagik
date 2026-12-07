@@ -22,7 +22,7 @@ const RETRY_MS = 10 * 60 * 1000
 // A kept catalog older than this is read again in the background (the picker answers from it
 // meanwhile): it carries the person's own effort settings, which they may have changed.
 export const STALE_MS = 24 * 60 * 60 * 1000
-// How many partial reads in a row (same release, same unread models) are retried after
+// How many partial reads in a row (same release, whichever models were unread) are retried after
 // RETRY_MS: after that the models left unread are taken as never readable, the partial list is
 // kept and the next read waits STALE_MS (B4), so the probe does not come back every ten minutes.
 export const PARTIAL_LIMIT = 3
@@ -166,7 +166,6 @@ function partialReadsOf(value) {
   return { key: value.key, at: value.at, count: value.count, unread: [...value.unread] }
 }
 
-const sameList = (one, other) => one.length === other.length && one.every((id, index) => id === other[index])
 
 // Why a switch failed, for the log: the error's first line with no link, and its data's reason
 // when that is a plain word (Hermes sends `Internal error` with `model_switch_cancelled` there).
@@ -242,7 +241,7 @@ export class Catalog {
       const speeds = Array.isArray(fast) ? { fast } : {}
       // The models a probe could not read (their switch failed, nothing known for them): the
       // catalog is partial and is read again after RETRY_MS, not a day (kick), until
-      // PARTIAL_LIMIT reads in a row left the same ones unread (partialReads).
+      // PARTIAL_LIMIT reads in a row of this release were partial (partialReads).
       const partial = Array.isArray(unread) && unread.length > 0 ? { unread } : {}
       const inRow = this.partialReads === undefined ? {} : { partialReads: this.partialReads }
       writeFileSync(tmp, `${JSON.stringify({ key, at, start, models: models.map(({ probed, ...model }) => model), ...speeds, ...partial, ...inRow, ...measured }, null, 2)}\n`)
@@ -374,12 +373,14 @@ export class Catalog {
       })
       if (!current()) return
       if (!state.complete) throw new Error('it stopped before every model was read')
-      // Partial reads in a row: one more when this release left the same models unread again,
-      // else the count starts over; a whole read clears it. It is kept in the file (B4).
+      // Partial reads in a row: one more for each partial read of this release, whichever models
+      // it left unread (transient failures can hit a different set each time); a new release
+      // starts the count over and a whole read clears it. It is kept in the file with the latest
+      // unread set (B4).
       const left = [...new Set(state.unread ?? [])].sort()
       const inRow = this.partialReads
       this.partialReads = left.length === 0 ? undefined
-        : { key, at: this.now(), count: inRow?.key === key && sameList(inRow.unread, left) ? inRow.count + 1 : 1, unread: left }
+        : { key, at: this.now(), count: inRow?.key === key ? inRow.count + 1 : 1, unread: left }
       const atLimit = this.partialReads !== undefined && this.partialReads.count >= PARTIAL_LIMIT
       if (this.partialReads?.count === PARTIAL_LIMIT) {
         const line = `${this.spec.name} could not read ${left.join(', ')} in ${PARTIAL_LIMIT} reads in a row, so its models are read again in a day, not ten minutes`
