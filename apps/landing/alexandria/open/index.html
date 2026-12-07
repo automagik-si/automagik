@@ -8,9 +8,9 @@
   <link rel="canonical" href="https://automagik.si/alexandria/open/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
-  <link rel="stylesheet" href="/alexandria/alexandria.css?v=b364ac6b">
-  <script src="/alexandria/theme.js?v=7c9fdf4a"></script>
-  <script type="module" src="/alexandria/alexandria.js?v=7c9fdf4a"></script>
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=27e3f6e5">
+  <script src="/alexandria/theme.js?v=119c7819"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=119c7819"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -27,7 +27,14 @@
         <a href="/alexandria/">Overview</a>
         <a href="/alexandria/models/">Models</a>
         <a href="/alexandria/benchmarks/">Alex-Bench</a>
-        <a href="/alexandria/calculator/">Calculator</a>
+        <details class="nav-menu">
+          <summary class="nav-menu-trigger">Local Models <span class="nav-caret" aria-hidden="true">▾</span></summary>
+          <div class="nav-menu-panel">
+            <a href="/alexandria/recipes/#local-readiness"><strong>Is It Time to Go Local?</strong><span>API vs rent vs buy decision guide</span></a>
+            <a href="/alexandria/recipes/"><strong>GPU Recipes</strong><span>Verified hardware configs &amp; deploy commands</span></a>
+            <a href="/alexandria/calculator/"><strong>Rent-vs-Buy Calculator</strong><span>Compare API, rental, and local ownership</span></a>
+          </div>
+        </details>
         <a href="/alexandria/open/" aria-current="page">Open Books</a>
       </nav>
       <button id="theme-switch" class="theme-sw" type="button" aria-label="Switch to Day theme" data-mode-now="night"><span class="ts-ico" aria-hidden="true"></span><span id="theme-switch-label">Day</span></button>
@@ -51,7 +58,7 @@
         <div>
           <p class="eyebrow">Sustainability · Physical Silicon Roofline</p>
           <h2 id="silicon-title">Silicon Efficiency &amp; Energy Evolution</h2>
-          <p>Measured watt-hours per 1M output tokens compared directly against each GPU’s 100% physical memory-bandwidth ceiling, so everyone can see how much optimization room remains in silicon physics.</p>
+          <p>Measured watt-hours per 1M output tokens compared directly against the 100% physical memory-bandwidth ceiling, showing how much optimization room remains in silicon physics.</p>
         </div>
       </div>
       <div id="silicon-efficiency-open"></div>

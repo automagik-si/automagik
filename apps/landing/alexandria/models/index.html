@@ -8,9 +8,9 @@
   <link rel="canonical" href="https://automagik.si/alexandria/models/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
-  <link rel="stylesheet" href="/alexandria/alexandria.css?v=b364ac6b">
-  <script src="/alexandria/theme.js?v=7c9fdf4a"></script>
-  <script type="module" src="/alexandria/alexandria.js?v=7c9fdf4a"></script>
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=27e3f6e5">
+  <script src="/alexandria/theme.js?v=119c7819"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=119c7819"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -27,7 +27,14 @@
         <a href="/alexandria/">Overview</a>
         <a href="/alexandria/models/" aria-current="page">Models</a>
         <a href="/alexandria/benchmarks/">Alex-Bench</a>
-        <a href="/alexandria/calculator/">Calculator</a>
+        <details class="nav-menu">
+          <summary class="nav-menu-trigger">Local Models <span class="nav-caret" aria-hidden="true">▾</span></summary>
+          <div class="nav-menu-panel">
+            <a href="/alexandria/recipes/#local-readiness"><strong>Is It Time to Go Local?</strong><span>API vs rent vs buy decision guide</span></a>
+            <a href="/alexandria/recipes/"><strong>GPU Recipes</strong><span>Verified hardware configs &amp; deploy commands</span></a>
+            <a href="/alexandria/calculator/"><strong>Rent-vs-Buy Calculator</strong><span>Compare API, rental, and local ownership</span></a>
+          </div>
+        </details>
         <a href="/alexandria/open/">Open Books</a>
       </nav>
       <button id="theme-switch" class="theme-sw" type="button" aria-label="Switch to Day theme" data-mode-now="night"><span class="ts-ico" aria-hidden="true"></span><span id="theme-switch-label">Day</span></button>
@@ -38,7 +45,7 @@
     <header class="hero hero-monument models-hero">
       <p class="epigraph">Open Intelligence Leaderboard</p>
       <h1>Models</h1>
-      <p class="intro">Benchmark intelligence, decode speed, 3:1 blended pricing, and silicon energy across frontier APIs and the open-weight experts behind <code>model: alex</code>.</p>
+      <p class="intro">Benchmark intelligence, decode speed, 3:1 blended pricing, and silicon energy across high-reasoning reference models and the open-weight experts behind <code>model: alex</code>.</p>
     </header>
 
     <dl id="models-kpis" class="proof-figures models-kpis" aria-label="Alex leaderboard highlights"></dl>
@@ -60,7 +67,7 @@
     <section class="section models-board-section" aria-labelledby="models-title">
       <div class="models-toolbar">
         <div id="models-view-tabs" class="choices" role="group" aria-label="Models page view">
-          <button type="button" value="leaderboard" aria-pressed="true">Leaderboard (10)</button>
+          <button type="button" value="leaderboard" aria-pressed="true">Leaderboard (9)</button>
           <button id="experts" type="button" value="experts" aria-pressed="false">Expert Pool (25)</button>
         </div>
         <h2 id="models-title" class="sr-only">Model benchmarks and open-weight expert registry</h2>
@@ -76,7 +83,7 @@
         <p id="lb-count" class="muted models-count" role="status"></p>
         <div class="table-scroll aa-table-scroll" tabindex="0" role="region" aria-label="Models benchmark and pricing leaderboard, scroll for more columns">
           <table class="aa-table">
-            <caption class="sr-only">Frontier and open-weight models ranked by AA Intelligence Index v5.0.2, decode speed, 3:1 blended price, and silicon energy</caption>
+            <caption class="sr-only">Frontier reference models (high reasoning) and open-weight models ranked by AA Intelligence Index v5.0.2, decode speed, 3:1 blended price, and silicon energy</caption>
             <thead id="lb-head">
               <tr>
                 <th scope="col" data-sort="model" aria-sort="none"><button type="button" class="sort-btn" data-sort="model">Model <span class="sort-dir" aria-hidden="true">↕</span></button></th>
@@ -91,7 +98,7 @@
             <tbody id="lb-rows"></tbody>
           </table>
         </div>
-        <p class="h2h-notes models-footnote">AA Intelligence Index v5.0.2 (production high &amp; xhigh effort only). 3:1 blended price = (3×in + out)/4. External provider scores and list prices come from Artificial Analysis and official rate cards and are not audited by Alexandria.</p>
+        <p class="h2h-notes models-footnote">AA Intelligence Index v5.0.2. Non-open reference models use high reasoning effort only (real-world production default). 3:1 blended price = (3×in + out)/4. External provider scores and list prices come from Artificial Analysis and official rate cards and are not audited by Alexandria.</p>
       </div>
 
       <div id="experts-panel" hidden>

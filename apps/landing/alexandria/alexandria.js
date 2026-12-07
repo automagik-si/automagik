@@ -1,11 +1,12 @@
-import { byId } from './dom.js?v=7c9fdf4a'
+import { byId } from './dom.js?v=119c7819'
 
 const pages = {
-  home: async () => (await import('./overview.js?v=7c9fdf4a')).mountHome(),
-  models: async () => (await import('./models.js?v=7c9fdf4a')).mountModels(),
-  benchmarks: async () => (await import('./benchmarks.js?v=7c9fdf4a')).mountBenchmarks(),
-  calculator: async () => (await import('./calculator.js?v=7c9fdf4a')).mountCalculator(),
-  open: async () => (await import('./overview.js?v=7c9fdf4a')).mountOpenBooks(),
+  home: async () => (await import('./overview.js?v=119c7819')).mountHome(),
+  models: async () => (await import('./models.js?v=119c7819')).mountModels(),
+  benchmarks: async () => (await import('./benchmarks.js?v=119c7819')).mountBenchmarks(),
+  recipes: async () => (await import('./recipes.js?v=119c7819')).mountRecipes(),
+  calculator: async () => (await import('./calculator.js?v=119c7819')).mountCalculator(),
+  open: async () => (await import('./overview.js?v=119c7819')).mountOpenBooks(),
 }
 
 // The same key theme.js reads in the head before the first paint.
@@ -37,7 +38,27 @@ function mountThemeSwitch() {
   show()
 }
 
+function mountNavMenus() {
+  const menus = [...document.querySelectorAll('details.nav-menu')]
+  if (!menus.length) return
+  document.addEventListener('click', event => {
+    for (const menu of menus) {
+      if (menu.open && !menu.contains(event.target)) menu.open = false
+    }
+  })
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return
+    for (const menu of menus) {
+      if (menu.open) {
+        menu.open = false
+        menu.querySelector('summary')?.focus()
+      }
+    }
+  })
+}
+
 mountThemeSwitch()
+mountNavMenus()
 const page = byId('main').dataset.alexPage
 pages[page]().catch(() => {
   const status = byId(`${page}-status`) ?? byId('feed-status')

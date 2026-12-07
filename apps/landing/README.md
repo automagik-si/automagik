@@ -93,8 +93,7 @@ holds equal to `alex-bench.json` and `open.json`; the assistant-voice and CLI fi
 from the launch brief and have no bundled receipt yet. Prices are the at-cost launch rate
 (`open.json`'s `launch_pricing`: $0.024 in, $0.0024 cached, $0.048 out, $0.03 blended per 1M, a
 0% margin over the measured compute floor), with the steady-state list prices kept beside it.
-`alexandria/headtohead.js` builds the Alex vs GPT-6 Luna (high and xhigh) table on the overview
-and on Alex-Bench from the same two files.
+`alexandria/frontier-chart.js` builds the high-reasoning frontier Intelligence vs Price and bar charts on the overview and on Alex-Bench from `alex-bench.json`, `open.json`, and `gpu-economics.json`, normalizing non-open reference models strictly to `high` effort.
 
 Cloudflare serves `.css` and `.js` with a four-hour browser cache, so every address carries a
 content hash: `scripts/alexandria-pages.mjs` puts `?v=<sha8>` on the stylesheet link and the
@@ -105,10 +104,11 @@ the pages and `--check` fails when either is behind, so after editing any `alexa
 
 | Route | What it covers |
 | --- | --- |
-| `/alexandria/` | Full-viewport Alex hero (living 3D orb, live multimodal chat: text, one picture, voice), then Alex vs GPT-6 Luna (high and xhigh) head-to-head and engineering receipts, catalog receipts, illustrative Knowledge Areas vs. Frontier preview, and four-chamber directory |
-| `/alexandria/models/` | 25 model cards with tier filters, search, pricing, and receipts |
-| `/alexandria/benchmarks/` | Canonical 3-pillar `alex-bench.json` (Realism Mark v2.0, Unfold Bench v0.1.3 upstream summary, Artificial Analysis), Alex vs GPT-6 Luna head-to-head, illustrative Knowledge Areas interactive ledger, Realism Mark shootout, and the hardware gate |
-| `/alexandria/calculator/` | RTX 5090 reference GPU rent, buy, and payback estimates (`rig_class === "standard_single_gpu"` default), with local Worthit import and an opt-in for specialty rigs |
+| `/alexandria/` | Full-viewport Alex hero (living 3D orb, live multimodal chat: text, one picture, voice), automatic expert routing visual (`model: "alex"`), frontier Intelligence vs Price chart (non-open refs at `high` effort), standalone proof figures, silicon efficiency chart, and illustrative Knowledge Areas preview |
+| `/alexandria/models/` | Artificial Analysis-style sortable leaderboard (intelligence, price, throughput, context, energy Wh/1M) with full searchable model directory |
+| `/alexandria/benchmarks/` | Chart-first Alex-Bench: 3-pillar scoreboard, frontier scatter/bar chart (`high` effort refs), hardware-agnostic Inference Pareto SVG, Quantization Fidelity SVG bars, Thinking ON vs OFF SVG bars, Creator-card mini-bars, Knowledge Areas, and collapsed methodology drawer |
+| `/alexandria/recipes/` | Local Models hub (`Local Models ▾` dropdown): local-readiness guide ("Is it time to go local?") and filterable GPU deployment recipes with one-click copy commands |
+| `/alexandria/calculator/` | GPU rent, buy, and payback estimates (`rig_class === "standard_single_gpu"` default), with local Worthit import and an opt-in for specialty rigs |
 | `/alexandria/open/` | Fair Economics and Charter commitments, with raw feeds including `/alexandria/open.json` and `/alexandria/data/alex-bench.json` |
 
 Edit the page templates in `scripts/alexandria-pages.mjs` and regenerate them with
