@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { crc32, deflateRawSync } from 'node:zlib'
 import {
-  assembleOmni, extractZipFile, normalizeBundlePermissions, sandboxAutopgVersion,
+  assembleOmni, assembleSandboxRuntime, extractZipFile, normalizeBundlePermissions, sandboxAutopgVersion,
   stripForbiddenFiles, verifyChannelsLane,
 } from '../assemble-omni.mjs'
 import { symlinks, walk } from '../secrecy.mjs'
@@ -102,6 +102,56 @@ test('requires a non-empty autopg version in the installed sandbox metadata', ()
     assert.throws(() => sandboxAutopgVersion(metadata), /sandbox metadata lacks an autopg version/)
   }
   assert.equal(sandboxAutopgVersion({ autopg: '3.4.0' }), '3.4.0')
+})
+
+function installedSandbox(root) {
+  const build = join(root, 'build')
+  for (const part of ['bin', 'autopg', 'runtime/node_modules']) mkdirSync(join(build, part), { recursive: true })
+  return build
+}
+
+test('assembles the PostgreSQL cache with executable binaries, libraries and relative symlinks', t => {
+  const root = sandbox(t), build = installedSandbox(root), out = join(root, 'out')
+  const cacheKey = 'pgserve/bin/linux-x64'
+  const cache = join(build, cacheKey)
+  mkdirSync(join(cache, 'bin'), { recursive: true })
+  mkdirSync(join(cache, 'lib'))
+  writeFileSync(join(cache, '.version'), 'fixture version')
+  for (const bin of ['initdb', 'postgres']) writeFileSync(join(cache, 'bin', bin), bin, { mode: 0o700 })
+  writeFileSync(join(cache, 'lib', 'libpq.so.5'), 'fixture library', { mode: 0o600 })
+  symlinkSync('libpq.so.5', join(cache, 'lib', 'libpq.so'))
+  writeFileSync(join(cache, 'payload.tgz'), 'archive')
+  writeFileSync(join(cache, 'types.d.ts'), 'declaration')
+  const bundledSandbox = join(out, 'sandbox')
+  const bundledCache = join(bundledSandbox, cacheKey)
+
+  assembleSandboxRuntime(build, bundledSandbox)
+  normalizeBundlePermissions(out)
+
+  assert.deepEqual(readdirSync(bundledCache).sort(), ['.version', 'bin', 'lib'])
+  assert.equal(readFileSync(join(bundledCache, '.version'), 'utf8'), 'fixture version')
+  for (const bin of ['initdb', 'postgres']) {
+    const path = join(bundledCache, 'bin', bin)
+    assert.equal(readFileSync(path, 'utf8'), bin)
+    assert.equal(lstatSync(path).mode & 0o777, 0o755)
+  }
+  assert.equal(lstatSync(join(bundledCache, 'lib', 'libpq.so.5')).mode & 0o777, 0o644)
+  assert.equal(readlinkSync(join(bundledCache, 'lib', 'libpq.so')), 'libpq.so.5')
+  assert.equal(readFileSync(join(bundledCache, 'lib', 'libpq.so'), 'utf8'), 'fixture library')
+
+  writeFileSync(join(root, 'external'), 'external')
+  symlinkSync('../../../../../../external', join(cache, 'lib', 'outside'))
+  assert.throws(() => assembleSandboxRuntime(build, join(root, 'other-out', 'sandbox')), /external symlink forbidden/)
+})
+
+test('fails assembly when pgserve/bin is missing or lacks a complete PostgreSQL cache', t => {
+  const root = sandbox(t), build = installedSandbox(root), out = join(root, 'out')
+  assert.throws(() => assembleSandboxRuntime(build, out), /sandbox install is missing pgserve\/bin/)
+  const cache = join(build, 'pgserve', 'bin', 'linux-x64')
+  mkdirSync(join(cache, 'bin'), { recursive: true })
+  writeFileSync(join(cache, '.version'), 'fixture version')
+  writeFileSync(join(cache, 'bin', 'initdb'), 'fixture initdb')
+  assert.throws(() => assembleSandboxRuntime(build, out), /pgserve\/bin is missing a PostgreSQL cache/)
 })
 
 test('normalizes bundle permissions and leaves relative symlinks intact', t => {

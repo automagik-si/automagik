@@ -10897,6 +10897,8 @@ var CONNECT_POLL_MS = 2e3;
 var CONNECT_MS = 18e4;
 var STATUS_RETRIES = 5;
 var READY_POLLS = 20;
+var SANDBOX_START_MS = 15e3;
+var SANDBOX_START_POLLS = 15;
 var abortError = () => Object.assign(new Error("Omni was switched off"), { name: "AbortError" });
 var sleep = (ms2, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) return reject(abortError());
@@ -10912,6 +10914,8 @@ var sleep = (ms2, signal) => new Promise((resolve, reject) => {
   signal?.addEventListener("abort", abort, { once: true });
 });
 var serverDone = (job) => job?.phase === "done" && job.acknowledged !== true;
+var isLinked = (link) => link?.linked === true || link?.configured === true;
+var hasStartingSandbox = (found) => Array.isArray(found?.omnis) && found.omnis.some((omni) => omni.source === "sandbox" && omni.local === true && omni.reachable === false);
 function resumeServer(status, start = startPower, { passive = false } = {}) {
   const job = status?.server;
   if (!job?.id || job.phase !== "running" && (passive || !serverDone(job)) || status.install?.phase === "installing") return null;
@@ -10919,11 +10923,12 @@ function resumeServer(status, start = startPower, { passive = false } = {}) {
   if (detail?.removed === true || WORKING.has(phase) || phase === "pairing" || phase === "linked") return null;
   return start("omni", (options) => githubInstall({ ...options, resume: job, passive }));
 }
-async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi, wait = sleep, quick = reducedMotion(), resume = null, passive = false }) {
+async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi, wait = sleep, quick = false, resume = null, passive = false }) {
   const check = () => {
     if (signal?.aborted) throw abortError();
   };
-  const pause = (ms2) => wait(quick ? 0 : ms2, signal);
+  const skipAnimation = quick || reducedMotion();
+  const pause = (ms2) => wait(skipAnimation ? 0 : ms2, signal);
   const end = (phase, detail) => {
     check();
     show(phase, detail);
@@ -10958,6 +10963,12 @@ async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi, wait 
     if (!plugins.ready) return end("restart", { plugins });
   }
   const server = plugins.server;
+  const finishLinked = (link2) => {
+    check();
+    if (serverDone(server)) void claimJob(omniAi, server.id, signal).catch(() => {
+    });
+    return end("linked", { origin: link2.origin ?? null });
+  };
   if (server?.phase === "running") return githubInstall({ show, signal, omniAi, omniUi, wait, resume: server, passive });
   if (passive && serverDone(server)) return end("asleep", null);
   if (serverDone(server)) show("looking", detailOf(server));
@@ -10970,16 +10981,30 @@ async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi, wait 
     if (error?.code === "HTTP_404") return end("restart", { plugins });
   }
   check();
-  if (link?.linked === true || link?.configured === true) {
+  if (isLinked(link)) {
     await pause(LOOK_MS / 2);
-    check();
-    if (serverDone(server)) void claimJob(omniAi, server.id, signal).catch(() => {
-    });
-    return end("linked", { origin: link.origin ?? null });
+    return finishLinked(link);
   }
   if (link && serverDone(server)) return githubInstall({ show, signal, omniAi, omniUi, wait, resume: server, linkChecked: true });
-  const found = await omniUi("omni-discover").catch(() => null);
+  let found = await omniUi("omni-discover").catch(() => null);
   check();
+  const deadline = Date.now() + SANDBOX_START_MS;
+  const read = (endpoint) => {
+    const remaining = deadline - Date.now();
+    return remaining > 0 ? readBefore(omniUi, endpoint, remaining, signal) : CONNECT_DEADLINE;
+  };
+  for (let polls = 0; polls < SANDBOX_START_POLLS && hasStartingSandbox(found); polls += 1) {
+    await wait(quick ? 0 : Math.min(POLL_MS, deadline - Date.now()), signal);
+    check();
+    link = await read("omni-link");
+    check();
+    if (link === CONNECT_DEADLINE) break;
+    if (isLinked(link)) return finishLinked(link);
+    const next = await read("omni-discover");
+    check();
+    if (next === CONNECT_DEADLINE) break;
+    if (Array.isArray(next?.omnis)) found = next;
+  }
   await pause(Math.max(0, LOOK_MS - (Date.now() - started)));
   const omnis = Array.isArray(found?.omnis) ? found.omnis : [];
   return end(omnis.length > 0 ? "found" : "none", { omnis, sandbox: found?.sandbox ?? null });

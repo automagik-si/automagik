@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { runStartup } from '../entrypoint.mjs'
 
-test('the image grants the Omni capability to DSH and starts its supervisor after DSH spawns', () => {
+test('the image grants the Omni capability to DSH and retains the spawn fallback', () => {
   // main() is intentionally not run here: it launches the real core and DSH.
   const source = readFileSync(new URL('../entrypoint.mjs', import.meta.url), 'utf8')
   const launch = source.slice(source.indexOf('const launchDsh = () => {'), source.indexOf('await runStartup('))
@@ -12,6 +14,34 @@ test('the image grants the Omni capability to DSH and starts its supervisor afte
   // The view's private directories (delivery 8 names them once, for the view and the volume leases).
   assert.match(source, /const gatePrivateDirs = \{[\s\S]*?secrets, omni: omniHome/)
   assert.match(source, /prepareGateView\(gateView, dirname\(gateView\), gatePrivateDirs/)
+})
+
+test('the image starts Omni after seeding and before launching DSH', async () => {
+  const source = readFileSync(new URL('../entrypoint.mjs', import.meta.url), 'utf8')
+  const start = source.indexOf('    try {\n      runFirstBoot(')
+  const coreTail = source.slice(start, source.indexOf('\n  }\n\n  const dshVendorFailures', start))
+  for (const { seeded, marker, stopping, starts } of [
+    { seeded: true, marker: false, stopping: false, starts: true },
+    { seeded: false, marker: true, stopping: false, starts: true },
+    { seeded: false, marker: false, stopping: false, starts: false },
+    { seeded: true, marker: true, stopping: true, starts: false },
+  ]) {
+    const events = [], env = {}
+    const omniHome = '/workspace/omni'
+    const launchCore = runInNewContext(`async () => { ${coreTail} }`, {
+      env, home: '/workspace', build: {}, omniHome, botsHome: '/workspace/bots',
+      log: assert.fail, warn: assert.fail, stopping, join,
+      runFirstBoot() {},
+      async seedBundledOmni() { await Promise.resolve(); events.push('seed'); return { seeded } },
+      existsSync(path) {
+        assert.equal(path, join(omniHome, 'sandbox', 'automagik-supervised.json'))
+        return marker
+      },
+      supervisor: { start() { events.push('omni') } },
+    })
+    await runStartup({ env, launchCore, launchDsh: () => events.push('dsh'), exit: assert.fail, warn: assert.fail })
+    assert.deepEqual(events, starts ? ['seed', 'omni', 'dsh'] : ['seed', 'dsh'])
+  }
 })
 
 test('entrypoint shutdown waits for Omni and DSH before stopping core', async () => {
