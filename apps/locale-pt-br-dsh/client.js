@@ -4360,7 +4360,7 @@ const pack = createPack({
     "Turn on Vault and Secrets Manager in one click, then enter the access token.": "Ligue o Cofre e o Secrets Manager com um clique e depois digite o token de acesso.",
     "File tools": "Ferramentas de arquivo",
     "its coding agent’s own tools": "as ferramentas próprias do agente de código",
-    "Full access is saved, but these tools are off for this Bot: {tools}. It runs only with the tools it keeps.": "O acesso total está salvo, mas estas ferramentas estão desligadas para este Bot: {tools}. Ele roda só com as ferramentas que mantém."
+    "Full access is saved, but these tools are off for this Bot: {tools}. It runs only with the tools it keeps.": "O acesso total está salvo, mas estas ferramentas estão desligadas para este Bot: {tools}. O Bot roda só com as ferramentas que mantém."
   }
 })
 return Object.defineProperty({ ...pack }, Symbol.toStringTag, { value: 'Module' })
