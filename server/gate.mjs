@@ -147,7 +147,7 @@ function reuseProbe(probe) {
 // `connectDsh({ port, host, signal })` resolves a loopback socket on which the adapter answered
 // its readiness probe; a member's request is sent on that socket and nowhere else.
 export function createGate({ origin: value, sessions, credentials, access, cloud, selfHosted, bootstrap = false, multiuser = false, caller,
-  successors = new Map(), callbackTimeoutMs = 50_000,
+  successors = new Map(), callbackTimeoutMs = 50_000, upstreamTimeoutMs = 30_000,
   connectDsh = options => probeDsh({ ...options, authority: credentials.authority }),
   auditAccess = record => process.stderr.write(`${JSON.stringify(record)}\n`) }) {
   if (multiuser && !caller) throw new Error('Multiuser requires a caller signer')
@@ -653,9 +653,15 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
       // createConnection; `agent: false` would open a new connection.
       const options = { hostname: DSH_HOST, port: credentials.port, method: req.method, path, headers,
         // Give DSH's 45-second relay deadline time to answer, even if its response trickles.
-        ...(slackCallback ? { signal: AbortSignal.timeout(callbackTimeoutMs) } : { timeout: 30_000 }) }
+        ...(slackCallback ? { signal: AbortSignal.timeout(callbackTimeoutMs) } : { timeout: upstreamTimeoutMs }) }
       if (probe) options.createConnection = reuseProbe(probe)
       const proxy = http.request(options, upstream => {
+        const sse = /^text\/event-stream(?:[;\s]|$)/i.test(upstream.headers['content-type'])
+        if (sse && !record) {
+          // Long-lived owner streams need session teardown even with multiuser off.
+          record = trackRequest(req, res, family, owner)
+          record.proxy = proxy
+        }
         if (record && (!httpRequests.has(record) || !sessions.active(family))) {
           upstream.destroy()
           endRequest(record)
@@ -674,7 +680,12 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
             (url.pathname.startsWith('/assets/') || frontendPath(url) === 'bundle')
           if (!asset) response['cache-control'] = 'no-store'
         }
+        if (sse) {
+          proxy.setTimeout(0)
+          req.socket.setTimeout?.(0)
+        }
         res.writeHead(upstream.statusCode, response)
+        if (sse) res.flushHeaders?.()
         if (record) upstream.pipe(activeStream(family, false, () => endRequest(record, true))).pipe(res)
         else upstream.pipe(res)
         upstream.on('error', () => res.destroy())
@@ -687,7 +698,7 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
         if (!res.headersSent) answer(res, owner ? 502 : 503, { error: 'DSH unavailable' })
         else res.destroy()
       })
-      if (!record) res.on('close', () => proxy.destroy())
+      if (!record) res.on('close', () => { if (!record) proxy.destroy() })
       req.pipe(proxy)
     } catch {
       if (res.destroyed) return
@@ -733,21 +744,32 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
       sockets.set(socket, record)
       socket.on('error', () => record.proxy?.destroy())
       socket.on('close', () => { sockets.delete(socket); record.proxy?.destroy(); record.upstream?.destroy() })
-      const cookie = await credentials.cookie()
-      if (!sessions.active(family) || socket.destroyed) { refuseSocket(socket); return }
-      const proxy = record.proxy = http.request({ hostname: DSH_HOST, port: credentials.port, method: 'GET', path: req.url, headers: upstreamHeaders(req, credentials, cookie, family.principal, true), timeout: 5000 })
-      proxy.on('error', () => socket.destroy())
-      proxy.on('timeout', () => proxy.destroy())
-      proxy.on('response', response => {
-        response.resume()
-        // Drop the refused cookie and leave minting to a later request that passes its activity check.
-        if (response.statusCode === 401) credentials.invalidate(cookie)
-        refuseSocket(socket, response.statusCode === 401 ? 401 : 502)
-      })
-      relay(record, socket, head, proxy)
-      proxy.end()
+      await proxyOwnerUpgrade(req, record, head)
     } catch { refuseSocket(socket, 502) }
   })
+  async function proxyOwnerUpgrade(req, record, head, retry = true) {
+    const { socket, family } = record
+    if (socket.destroyed) return
+    if (!sessions.active(family)) { refuseSocket(socket); return }
+    const cookie = await credentials.cookie()
+    if (socket.destroyed) return
+    if (!sessions.active(family)) { refuseSocket(socket); return }
+    const proxy = record.proxy = http.request({ hostname: DSH_HOST, port: credentials.port, method: 'GET', path: req.url,
+      headers: upstreamHeaders(req, credentials, cookie, family.principal, true), timeout: 5000 })
+    proxy.on('error', () => { if (record.proxy === proxy) socket.destroy() })
+    proxy.on('timeout', () => proxy.destroy())
+    proxy.once('response', response => {
+      record.proxy = undefined
+      response.destroy()
+      if (response.statusCode !== 401) { refuseSocket(socket, 502); return }
+      credentials.invalidate(cookie)
+      // Only a bodyless owner handshake can be sent again after a DSH restart race.
+      if (retry) proxyOwnerUpgrade(req, record, head, false).catch(() => { if (!socket.destroyed) refuseSocket(socket) })
+      else refuseSocket(socket)
+    })
+    relay(record, socket, head, proxy)
+    proxy.end()
+  }
   function activeStream(family, touch, close) {
     return new Transform({
       transform(chunk, _encoding, callback) {

@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { runInNewContext } from 'node:vm'
 import { COOKIE, cookieSecret, createOwner, IDLE_MS, principalOf, readOwner, SessionStore, sessionCookie } from '../gate-store.mjs'
 import { createSigner } from '../gate-caller.mjs'
@@ -64,12 +65,12 @@ async function rawRequest(port, line, headers, body = '') {
 }
 const websocketHeaders = { origin: ORIGIN, connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': randomBytes(16).toString('base64'), 'sec-websocket-version': '13' }
 
-async function fixture(t, { handleRequest, handleUpgrade, callbackTimeoutMs } = {}) {
+async function fixture(t, { handleRequest, handleUpgrade, callbackTimeoutMs, upstreamTimeoutMs, sessionLifetimeMs } = {}) {
   let now = 1000
-  const state = store(t, { now: () => now })
+  const state = store(t, { now: () => now, memory: sessionLifetimeMs !== undefined })
   const owner = createOwner(state.dir)
   const principal = principalOf(owner)
-  const issued = state.sessions.issue(ORIGIN, principal)
+  const issued = state.sessions.issue(ORIGIN, principal, { expires: sessionLifetimeMs === undefined ? undefined : now + sessionLifetimeMs })
   const seen = []
   let generation = 1
   let exchanges = 0
@@ -102,7 +103,7 @@ async function fixture(t, { handleRequest, handleUpgrade, callbackTimeoutMs } = 
   })
   const port = await listen(upstream)
   const credentials = new DshCredentials({ launchFile, port })
-  const gate = createGate({ origin: ORIGIN, sessions: state.sessions, credentials, callbackTimeoutMs })
+  const gate = createGate({ origin: ORIGIN, sessions: state.sessions, credentials, callbackTimeoutMs, upstreamTimeoutMs })
   const gatePort = await listen(gate)
   t.after(async () => { await gate.closeGate(); upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
   return { ...state, owner, principal, issued, credentials, gate, gatePort, seen, headers: { cookie: `${COOKIE}=${issued.secret}`, origin: ORIGIN }, advance: ms => { now += ms }, restart: () => { generation++; launch() }, exchanges: () => exchanges }
@@ -110,7 +111,7 @@ async function fixture(t, { handleRequest, handleUpgrade, callbackTimeoutMs } = 
 
 test('all paths and methods and upgrades refuse without a session before any DSH connection', async t => {
   const f = await fixture(t)
-  const routes = ['/', '/index.html', '/assets/client.js', '/connect', '/api', '/api/remote.mux', '/unknown', '/_gate/sessions', '/_gate/session/renew', '/_gate/sign-out-everywhere', '//other.invalid/path', '/?token=placeholder']
+  const routes = ['/', '/index.html', '/manifest.webmanifest', '/assets/client.js', '/connect', '/api', '/api/remote.mux', '/unknown', '/_gate/sessions', '/_gate/session/renew', '/_gate/sign-out-everywhere', '//other.invalid/path', '/?token=placeholder']
   for (const path of routes) {
     for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH', 'TRACE', 'CONNECT']) {
       assert.equal((await request(f.gatePort, path, { method })).status, 401, `${method} ${path}`)
@@ -389,14 +390,78 @@ test('random owner ids persist; unknown, corrupt or linked records never reopen 
   }
 })
 
-test('a DSH restart re-reads the launch credential; failed POST is never replayed', async t => {
+test('a DSH restart refreshes the owner credential before POST and WebSocket forwarding', async t => {
   const f = await fixture(t)
   assert.equal((await request(f.gatePort, '/', { headers: f.headers })).status, 200)
   f.restart()
-  assert.equal((await request(f.gatePort, '/api/mutate', { method: 'POST', body: 'once', headers: f.headers })).status, 401)
-  assert.equal((await request(f.gatePort, '/', { headers: f.headers })).status, 200)
-  assert.equal(f.exchanges(), 2)
-  assert.equal(f.seen.filter(r => r.method === 'POST').length, 1)
+  const post = await request(f.gatePort, '/api/omni-ui', { method: 'POST', body: 'once', headers: f.headers })
+  assert.deepEqual([post.status, post.body], [200, 'once'])
+  f.restart()
+  const ws = await request(f.gatePort, '/api/remote.mux', { headers: { ...websocketHeaders, ...f.headers }, upgrade: true })
+  ws.socket?.destroy()
+  assert.equal(ws.status, 101)
+  assert.equal(f.exchanges(), 3)
+  assert.deepEqual(f.seen.map(hop => [hop.url, hop.headers.cookie]), [
+    ['/', 'dsh-credential=1'], ['/api/omni-ui', 'dsh-credential=2'], ['/api/remote.mux', 'dsh-credential=3'],
+  ])
+})
+
+test('an in-flight owner POST refused after a DSH restart is never replayed', async t => {
+  const bodies = []
+  const f = await fixture(t, { handleRequest(req, res) {
+    if (req.url !== '/api/omni-ui') return false
+    req.setEncoding('utf8')
+    req.on('data', chunk => bodies.push(chunk))
+    req.on('end', () => { f.restart(); res.writeHead(401).end() })
+    return true
+  } })
+  const post = await request(f.gatePort, '/api/omni-ui', { method: 'POST', body: 'once', headers: f.headers })
+  assert.equal(post.status, 401)
+  assert.equal(f.exchanges(), 1)
+  assert.deepEqual(f.seen.map(hop => hop.method), ['POST'])
+  assert.equal(bodies.join(''), 'once')
+})
+
+test('owner HTTP times out before a slow non-SSE upstream answers', async t => {
+  const f = await fixture(t, { upstreamTimeoutMs: 35, handleRequest: () => true })
+  const reply = await request(f.gatePort, '/slow', { headers: f.headers, signal: AbortSignal.timeout(1000) })
+  assert.deepEqual([reply.status, JSON.parse(reply.body)], [502, { error: 'DSH unavailable' }])
+})
+
+test('owner SSE flushes headers, survives both idle timeouts and closes with the session', async t => {
+  const upstreamTimeoutMs = 35
+  for (const reason of ['revocation', 'hard expiry']) await t.test(reason, async t => {
+    const expires = reason === 'hard expiry'
+    if (expires) t.mock.timers.enable({ apis: ['setInterval'] })
+    const held = Promise.withResolvers()
+    const f = await fixture(t, { upstreamTimeoutMs, sessionLifetimeMs: expires ? 500 : undefined, handleRequest(req, res) {
+      assert.equal(req.url, '/plugins/events')
+      const closed = once(res, 'close')
+      res.writeHead(200, { 'content-type': 'Text/Event-Stream; charset=utf-8' }).flushHeaders()
+      held.resolve({ res, closed })
+      return true
+    } })
+    f.gate.timeout = upstreamTimeoutMs
+    const response = await new Promise((resolve, reject) => {
+      http.get({ hostname: DSH_HOST, port: f.gatePort, path: '/plugins/events', headers: { host: HOST, ...f.headers },
+        signal: AbortSignal.timeout(1000) }, resolve).on('error', reject)
+    })
+    assert.equal(response.statusCode, 200, 'headers arrive before any SSE frame')
+    const browserClosed = new Promise(resolve => response.once('close', resolve))
+    const events = response.setEncoding('utf8')[Symbol.asyncIterator]()
+    const upstream = await held.promise
+    for (const event of ['first', 'after idle']) {
+      upstream.res.write(`data: ${event}\n\n`)
+      assert.deepEqual(await events.next(), { value: `data: ${event}\n\n`, done: false })
+      if (event === 'first') await delay(upstreamTimeoutMs * 3)
+    }
+    if (expires) {
+      f.advance(500)
+      t.mock.timers.tick(1000)
+    } else f.sessions.revoke(f.issued.family)
+    await Promise.all([browserClosed, upstream.closed])
+    await assert.rejects(events.next(), { code: 'ECONNRESET' })
+  })
 })
 
 test('authenticated upgrades carry the principal and close on logout, replay and idle expiry', async t => {
@@ -1062,18 +1127,55 @@ test('a late owner HTTP 401 clears the cookie without minting after revocation',
   assert.equal(mint.mock.callCount(), 2)
 })
 
-test('an owner upgrade 401 leaves minting to the next authorized request', async t => {
-  const f = await fixture(t)
-  const mint = t.mock.method(f.credentials, 'mint')
-  assert.equal((await request(f.gatePort, '/', { headers: f.headers })).status, 200)
-  assert.equal(mint.mock.callCount(), 1)
-  f.restart()
+function refuseUpgrade(socket) {
+  socket.end('HTTP/1.1 401 Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+  return true
+}
+
+test('an in-flight DSH restart retries an owner upgrade once with the fresh cookie', async t => {
+  const f = await fixture(t, { handleUpgrade(_req, socket) {
+    if (f.seen.length !== 1) return false
+    f.restart()
+    return refuseUpgrade(socket)
+  } })
+  const response = await request(f.gatePort, '/api/remote.mux', { headers: { ...websocketHeaders, ...f.headers }, upgrade: true })
+  response.socket?.destroy()
+  assert.equal(response.status, 101)
+  assert.equal(f.exchanges(), 2)
+  assert.deepEqual(f.seen.map(hop => hop.headers.cookie), ['dsh-credential=1', 'dsh-credential=2'])
+})
+
+test('an owner upgrade stops after a second 401 and clears the refused cookie', async t => {
+  const f = await fixture(t, { handleUpgrade: (_req, socket) => refuseUpgrade(socket) })
   const response = await request(f.gatePort, '/api/remote.mux', { headers: { ...websocketHeaders, ...f.headers }, upgrade: true })
   assert.equal(response.status, 401)
-  assert.equal(mint.mock.callCount(), 1)
+  assert.equal(f.exchanges(), 2)
+  assert.equal(f.seen.length, 2)
   assert.equal(f.credentials.cached, undefined)
-  assert.equal((await request(f.gatePort, '/', { headers: f.headers })).status, 200)
-  assert.equal(mint.mock.callCount(), 2)
+})
+
+test('revoking an owner during the retry mint prevents the second upgrade', { timeout: 5000 }, async t => {
+  const f = await fixture(t, { handleUpgrade: (_req, socket) => refuseUpgrade(socket) })
+  await f.credentials.cookie()
+  const minting = Promise.withResolvers(), release = Promise.withResolvers()
+  t.after(release.resolve)
+  const exchange = f.credentials.request.bind(f.credentials)
+  t.mock.method(f.credentials, 'request', async path => {
+    minting.resolve()
+    await release.promise
+    return exchange(path)
+  })
+  const response = request(f.gatePort, '/api/remote.mux', { headers: { ...websocketHeaders, ...f.headers }, upgrade: true })
+  const closed = assert.rejects(response, { code: 'ECONNRESET' })
+  await minting.promise
+  f.sessions.revoke(f.issued.family)
+  await closed
+  const pending = f.credentials.pending
+  release.resolve()
+  await pending
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(f.exchanges(), 2)
+  assert.equal(f.seen.length, 1)
 })
 
 test('revoking an owner while DSH holds the upgrade closes the client without minting', async t => {
@@ -1106,10 +1208,7 @@ test('revoking an owner while DSH holds the upgrade closes the client without mi
 })
 
 test('an owner upgrade 401 that arrives after the family went inactive starts no mint', async t => {
-  const f = await fixture(t, { handleUpgrade(_req, socket) {
-    socket.end('HTTP/1.1 401 Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
-    return true
-  } })
+  const f = await fixture(t, { handleUpgrade: (_req, socket) => refuseUpgrade(socket) })
   const mint = t.mock.method(f.credentials, 'mint')
   const originalRequest = http.request
   t.mock.method(http, 'request', (options, ...args) => {
@@ -1125,7 +1224,6 @@ test('an owner upgrade 401 that arrives after the family went inactive starts no
   assert.equal(response.status, 401)
   assert.equal(f.seen.length, 1)
   assert.equal(f.credentials.cached, undefined)
-  // On origin/dev, the upgrade response callback calls credentials.cookie(true), starting a second mint.
   assert.equal(mint.mock.callCount(), 1)
 })
 
@@ -1142,6 +1240,17 @@ test('DshCredentials invalidates only the matching cached cookie without exchang
   assert.equal(f.exchanges(), 1)
   f.restart()
   assert.notEqual(await f.credentials.cookie(), cookie)
+  assert.equal(f.exchanges(), 2)
+})
+
+test('DshCredentials retains a cached cookie while the launch file is unreadable', async t => {
+  const f = await fixture(t)
+  const cookie = await f.credentials.cookie()
+  rmSync(f.credentials.launchFile)
+  assert.equal(await f.credentials.cookie(), cookie)
+  f.restart()
+  const next = await Promise.all([f.credentials.cookie(), f.credentials.cookie()])
+  assert.deepEqual(next, ['dsh-credential=2', 'dsh-credential=2'])
   assert.equal(f.exchanges(), 2)
 })
 

@@ -11,6 +11,7 @@ import { fakeContext } from './fake-ctx.js'
 
 // DSH's own index.html head and manifest, as dsh-web-frontend ships them.
 const DSH_INDEX = '<!doctype html>\n<html lang="en">\n  <head>\n    <link rel="manifest" href="./manifest.webmanifest" />\n    <title>DeepSeek Harness</title>\n  </head>\n</html>\n'
+const CREDENTIALED_INDEX = DSH_INDEX.replace('<link ', '<link crossorigin="use-credentials" ')
 const DSH_FIELDS = { start_url: './', scope: './', display: 'fullscreen' }
 const appIcon = () => readFileSync(new URL('../src/host/app-icon.png', import.meta.url))
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>'
@@ -87,7 +88,7 @@ test('by default the page is "Automagik", with the Automagik app icon, and unloa
     assert.equal(icon.status, 200)
     assert.equal(icon.headers['content-type'], 'image/png')
     assert.ok(icon.body.equals(appIcon()))
-    assert.equal(web.renderIndex(DSH_INDEX), DSH_INDEX.replace('<title>DeepSeek Harness</title>', '<title>Automagik</title>'))
+    assert.equal(web.renderIndex(DSH_INDEX), CREDENTIALED_INDEX.replace('<title>DeepSeek Harness</title>', '<title>Automagik</title>'))
     const head = await call(web.exact.get('/manifest.webmanifest'), 'HEAD')
     assert.deepEqual([head.status, head.body.length], [200, 0])
     assert.equal((await call(web.exact.get('/manifest.webmanifest'), 'POST')).status, 405)
@@ -113,7 +114,7 @@ test('appManifest names the page: configured names, colors and icon, and the tit
     })
     const icon = await call(web.exact.get('/omni-ui/app-icon.svg'))
     assert.deepEqual([icon.headers['content-type'], icon.body.toString('utf8')], ['image/svg+xml', SVG])
-    assert.equal(web.renderIndex(DSH_INDEX), DSH_INDEX.replace('<title>DeepSeek Harness</title>', '<title>Unfold &#60;Automagik&#62;</title>'))
+    assert.equal(web.renderIndex(DSH_INDEX), CREDENTIALED_INDEX.replace('<title>DeepSeek Harness</title>', '<title>Unfold &#60;Automagik&#62;</title>'))
     assert.deepEqual(warnings, [])
   })
   // Without an icon, the configured names keep the Automagik app icon.
@@ -148,6 +149,28 @@ test('appManifest false keeps DSH\'s own name, where unset names the page "Autom
     assert.equal(web.taps.length, 0)
     assert.equal(web.renderIndex(DSH_INDEX), DSH_INDEX)
     assert.deepEqual(warnings, [])
+  })
+})
+
+test('the index tap adds credentials only to manifest links without crossorigin', async () => {
+  await withRuntime({}, async ({ web }) => {
+    for (const link of [
+      `<LINK HREF='/manifest.webmanifest' ReL = 'MANIFEST'>`,
+      `<link title="the > sign and crossorigin='anonymous'" rel="manifest" href="/manifest.webmanifest"/>`,
+      `<link rel=manifest data-crossorigin="anonymous" href="/manifest.webmanifest">`,
+    ]) {
+      const expected = link.replace(/^<link/i, '$& crossorigin="use-credentials"')
+      assert.equal(web.renderIndex(link), expected)
+      assert.equal(web.renderIndex(expected), expected)
+    }
+    for (const html of [
+      `<link href="/manifest.webmanifest" CROSSORIGIN='anonymous' rel="manifest">`,
+      `<link rel="manifest" crossorigin href="/manifest.webmanifest">`,
+      `<link rel="icon" data-rel="manifest" href="/icon.png">`,
+      `<!-- <link rel="manifest"> --><script>const link = '<link rel="manifest">'</script>`,
+    ]) {
+      assert.equal(web.renderIndex(html), html)
+    }
   })
 })
 

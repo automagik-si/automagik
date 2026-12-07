@@ -115,6 +115,22 @@ export function titleTap(name) {
   return (html) => html.replace(/<title>[^<]*<\/title>/i, () => title)
 }
 
+function manifestCredentialsTap(html) {
+  // Scan tags in the shipped index without rewriting markup inside comments, text or attributes.
+  const tags = /<!--[\s\S]*?-->|<(script|style|title|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>|<([a-z][^\s/>]*)(?:[^<>"']|"[^"]*"|'[^']*')*>/gi
+  const attributes = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g
+  return html.replace(tags, (tag, _textTag, name) => {
+    if (name?.toLowerCase() !== 'link') return tag
+    const attrs = [...tag.slice(5, -1).matchAll(attributes)]
+    if (attrs.some(([, key]) => key.toLowerCase() === 'crossorigin')) return tag
+    const [, , doubleQuoted, singleQuoted, unquoted] = attrs.find(([, key]) => key.toLowerCase() === 'rel') ?? []
+    const rel = doubleQuoted ?? singleQuoted ?? unquoted ?? ''
+    return rel.toLowerCase().split(/\s+/).includes('manifest')
+      ? tag.replace(/^<link/i, '$& crossorigin="use-credentials"')
+      : tag
+  })
+}
+
 export function install(rt) {
   const { ctx } = rt
   if (typeof ctx.inject !== 'function') return
@@ -130,6 +146,7 @@ export function install(rt) {
         const routes = appRoutes(app)
         for (const route of routes) disposers.push(web.webServer.register(route))
         disposers.push(web.webServer.tapIndex(titleTap(app.name)))
+        disposers.push(web.webServer.tapIndex(manifestCredentialsTap))
         if (typeof web.provide === 'function') {
           disposers.push(web.provide('automagikAppResource', request =>
             routes.find(route => route.path === new URL(request.url).pathname)?.resource(request)))
