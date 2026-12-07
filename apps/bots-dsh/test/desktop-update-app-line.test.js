@@ -36,18 +36,32 @@ const updatePill = state => JSON.parse(JSON.stringify(module.exports.updatePill(
 
 const KEY = 'Plugins {line} wait for the app {line}. Install the package to update.'
 const TEXT = 'Plugins 3.191 wait for the app 3.191. Install the package to update.'
-const notice = { code: 'app-line', line: '3.191' }
+const notice = { code: 'app-line', line: '3.191', app: '3.189' }
 
 test('from the deb, the pill of an app update that is out says the plugins wait for it', () => {
   assert.deepEqual(updatePill({ phase: 'available', version: '3.191.0', notice }), { label: TEXT, title: TEXT, primary: true })
-  assert.deepEqual(updatePill({ phase: 'available', notice }), { label: TEXT, title: TEXT, primary: true })
+})
+
+test('the pill says it only where installing the release out moves the plugins', () => {
+  const out = { label: 'Automagik 3.191.0 is out', primary: true }
+  // The lane's line is older than the app's: installing helps nothing.
+  assert.deepEqual(updatePill({ phase: 'available', version: '3.191.0', notice: { ...notice, line: '3.188' } }), out)
+  assert.deepEqual(updatePill({ phase: 'available', version: '3.191.0', notice: { ...notice, line: '3.189' } }), out)
+  // The release that is out is not on the lane's line, or not named.
+  assert.deepEqual(updatePill({ phase: 'available', version: '3.190.0', notice }), { label: 'Automagik 3.190.0 is out', primary: true })
+  assert.deepEqual(updatePill({ phase: 'available', version: '3.192.0', notice }), { label: 'Automagik 3.192.0 is out', primary: true })
+  assert.deepEqual(updatePill({ phase: 'available', notice }), { label: 'An update is out', primary: true })
+  // Lines compare as numbers: 3.10 is after 3.9.
+  const ten = 'Plugins 3.10 wait for the app 3.10. Install the package to update.'
+  assert.deepEqual(updatePill({ phase: 'available', version: '3.10.0', notice: { code: 'app-line', line: '3.10', app: '3.9' } }), { label: ten, title: ten, primary: true })
+  assert.deepEqual(updatePill({ phase: 'available', version: '3.9.1', notice: { code: 'app-line', line: '3.9', app: '3.10' } }), { label: 'Automagik 3.9.1 is out', primary: true })
 })
 
 test('an available update without that notice, and every other phase, keep their pill exactly', () => {
   const out = { label: 'Automagik 3.191.0 is out', primary: true }
   assert.deepEqual(updatePill({ phase: 'available', version: '3.191.0' }), out)
   assert.deepEqual(updatePill({ phase: 'available' }), { label: 'An update is out', primary: true })
-  for (const odd of [null, '', 'Plugins wait', { code: 'dsh-range', line: '3.191' }, { code: 'app-line' }, { code: 'app-line', line: '/private/x' }, { code: 'app-line', line: 3.191 }]) {
+  for (const odd of [null, '', 'Plugins wait', { code: 'dsh-range', line: '3.191' }, { code: 'app-line' }, { code: 'app-line', line: '3.191' }, { code: 'app-line', line: '/private/x', app: '3.189' }, { code: 'app-line', line: 3.191, app: '3.189' }, { code: 'app-line', line: '3.191', app: '/x' }]) {
     assert.deepEqual(updatePill({ phase: 'available', version: '3.191.0', notice: odd }), out, JSON.stringify(odd))
   }
   assert.deepEqual(updatePill({ phase: 'ready', version: '3.191.0', notice }), { label: 'Restart to update to 3.191.0', primary: true })
@@ -67,4 +81,6 @@ test('the notice is translated in Chinese and Brazilian Portuguese with the same
     assert.notEqual(text, KEY, `${language} translates the notice`)
     assert.deepEqual(placeholders(text), placeholders(KEY), `${language} keeps {line}`)
   }
+  // "Install the new package", not "install the install package".
+  assert.equal(DICTIONARY.zh[KEY], '插件 {line} 正在等待应用 {line}。请安装新版安装包以更新。')
 })

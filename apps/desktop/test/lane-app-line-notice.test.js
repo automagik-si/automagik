@@ -100,14 +100,15 @@ test('the app hands each lane check the update log', () => {
 })
 
 // What the sidebar needs to say it, in the reader's language (bots-dsh desktop-update.js
-// updatePill): the reason and the line, never a finished English sentence.
-const NOTICE = { code: 'app-line', line: '3.191' }
+// updatePill): the reason, the lane's line and the app's, never a finished English sentence.
+const NOTICE = { code: 'app-line', line: '3.191', app: '3.189' }
 const out = { version: '3.191.0', state: 'available', page: 'https://github.com/automagik-si/automagik/releases/tag/desktop-v3.191.0' }
 const waiting = laneDecision(lane, context)
+const appVersion = '3.189.0'
 
 test('from the deb, an app update that is out says the plugins wait for it', () => {
-  assert.deepEqual(updatePresentation(out, { mode: 'notify', waiting }), { phase: 'available', version: '3.191.0', notice: NOTICE })
-  const shown = updatePresentation(out, { mode: 'notify', waiting, lane: { changes: [], auto: true } })
+  assert.deepEqual(updatePresentation(out, { mode: 'notify', waiting, appVersion }), { phase: 'available', version: '3.191.0', notice: NOTICE })
+  const shown = updatePresentation(out, { mode: 'notify', waiting, appVersion, lane: { changes: [], auto: true } })
   assert.equal(shown.phase, 'available')
   assert.deepEqual(shown.notice, NOTICE)
   assert.deepEqual(shown.app, { phase: 'available', version: '3.191.0', notice: NOTICE })
@@ -117,19 +118,38 @@ test('from the deb, an app update that is out says the plugins wait for it', () 
 test('every other mode, reason and phase keeps its text exactly', () => {
   const bare = { phase: 'available', version: '3.191.0' }
   assert.deepEqual(updatePresentation(out), bare)
-  assert.deepEqual(updatePresentation(out, { mode: 'auto', waiting }), bare)
+  assert.deepEqual(updatePresentation(out, { mode: 'auto', waiting, appVersion }), bare)
   assert.deepEqual(updatePresentation(out, { mode: 'notify' }), bare)
   for (const reason of ['invalid-lane', 'older-sequence', 'app-minimum', 'trial-failed', 'dsh-range', 'up-to-date', 'check-failed', 'not-checked', null]) {
-    assert.deepEqual(updatePresentation(out, { mode: 'notify', waiting: { ...waiting, reason } }), bare)
+    assert.deepEqual(updatePresentation(out, { mode: 'notify', waiting: { ...waiting, reason }, appVersion }), bare)
   }
   // A line that is not a version line is never shown.
-  assert.deepEqual(updatePresentation(out, { mode: 'notify', waiting: { ...waiting, line: '/private/x' } }), bare)
-  assert.deepEqual(updatePresentation(null, { mode: 'notify', waiting }), { phase: 'idle' })
-  assert.deepEqual(updatePresentation(null, { mode: 'notify', waiting, checking: true }), { phase: 'checking' })
-  assert.deepEqual(updatePresentation(null, { mode: 'notify', waiting, failed: true }), { phase: 'error', failure: 'check' })
-  assert.deepEqual(updatePresentation({ version: '3.191.0', state: 'ready' }, { mode: 'notify', waiting }), { phase: 'ready', version: '3.191.0' })
-  assert.deepEqual(updatePresentation({ version: '3.191.0', state: 'downloading', percent: 5 }, { mode: 'notify', waiting }), { phase: 'downloading', version: '3.191.0', percent: 5 })
+  assert.deepEqual(updatePresentation(out, { mode: 'notify', waiting: { ...waiting, line: '/private/x' }, appVersion }), bare)
+  assert.deepEqual(updatePresentation(null, { mode: 'notify', waiting, appVersion }), { phase: 'idle' })
+  assert.deepEqual(updatePresentation(null, { mode: 'notify', waiting, appVersion, checking: true }), { phase: 'checking' })
+  assert.deepEqual(updatePresentation(null, { mode: 'notify', waiting, appVersion, failed: true }), { phase: 'error', failure: 'check' })
+  assert.deepEqual(updatePresentation({ version: '3.191.0', state: 'ready' }, { mode: 'notify', waiting, appVersion }), { phase: 'ready', version: '3.191.0' })
+  assert.deepEqual(updatePresentation({ version: '3.191.0', state: 'downloading', percent: 5 }, { mode: 'notify', waiting, appVersion }), { phase: 'downloading', version: '3.191.0', percent: 5 })
   assert.deepEqual(updatePresentation(out, { mode: 'auto', waiting, lane: { changes: [], auto: true } }).app, bare)
+})
+
+test('the notice goes only where installing the release out moves the plugins: a newer line, and that release on it', () => {
+  // The lane's line is older than the app's (a prerelease, another channel): installing helps nothing.
+  const older = laneDecision({ ...lane, base: '3.188.0', version: '3.188.1' }, context)
+  assert.equal(older.reason, 'app-line')
+  assert.deepEqual(updatePresentation({ ...out, version: '3.188.1' }, { mode: 'notify', waiting: older, appVersion }), { phase: 'available', version: '3.188.1' })
+  assert.deepEqual(updatePresentation(out, { mode: 'notify', waiting: older, appVersion }), { phase: 'available', version: '3.191.0' })
+  // The release that is out is not on the lane's line: installing it leaves the plugins waiting.
+  assert.deepEqual(updatePresentation({ ...out, version: '3.190.0' }, { mode: 'notify', waiting, appVersion }), { phase: 'available', version: '3.190.0' })
+  assert.deepEqual(updatePresentation({ ...out, version: '3.192.0' }, { mode: 'notify', waiting, appVersion }), { phase: 'available', version: '3.192.0' })
+  // Without the app's version, nothing is said.
+  assert.deepEqual(updatePresentation(out, { mode: 'notify', waiting }), { phase: 'available', version: '3.191.0' })
+  // Lines compare as numbers: 3.10 is after 3.9.
+  const ten = laneDecision({ ...lane, base: '3.10.0', version: '3.10.0' }, { ...context, appVersion: '3.9.4' })
+  assert.deepEqual(updatePresentation({ ...out, version: '3.10.0' }, { mode: 'notify', waiting: ten, appVersion: '3.9.4' }),
+    { phase: 'available', version: '3.10.0', notice: { code: 'app-line', line: '3.10', app: '3.9' } })
+  const nine = laneDecision({ ...lane, base: '3.9.0', version: '3.9.1' }, { ...context, appVersion: '3.10.0' })
+  assert.deepEqual(updatePresentation({ ...out, version: '3.9.1' }, { mode: 'notify', waiting: nine, appVersion: '3.10.0' }), { phase: 'available', version: '3.9.1' })
 })
 
 test('the app gives the sidebar its update mode and the lane decision', () => {
@@ -138,4 +158,5 @@ test('the app gives the sidebar its update mode and the lane decision', () => {
   assert.match(present, /\bmode: updateMode\(/)
   assert.match(present, /\bwaiting: /)
   assert.match(present, /laneDecisions/)
+  assert.match(present, /\bappVersion: app\.getVersion\(\)/)
 })
