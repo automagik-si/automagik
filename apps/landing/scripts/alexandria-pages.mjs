@@ -39,7 +39,8 @@ export function alexandriaAssetVersions() {
 }
 const tag = readFileSync(new URL('../assets/brand/open-intelligence/open-intelligence-tag.svg', import.meta.url), 'utf8').trim()
 
-const h2h = (lead) => `    <section id="head-to-head" class="section h2h-section" aria-labelledby="h2h-title">
+// `before` is markup placed above the table: the overview's four headline figures.
+const h2h = (lead, before = '') => `    <section id="head-to-head" class="section h2h-section" aria-labelledby="h2h-title">
       <div class="section-heading">
         <div>
           <p class="eyebrow">Head to head · AA Intelligence Index v5.0.2 · high and xhigh effort</p>
@@ -48,71 +49,52 @@ const h2h = (lead) => `    <section id="head-to-head" class="section h2h-section
         </div>
         <a class="button" href="/alexandria/benchmarks/#aa-section">Full frontier landscape →</a>
       </div>
-      <div id="h2h-table" class="h2h"></div>`
+${before}      <div id="h2h-table" class="h2h"></div>`
 
-const home = `    <header class="hero-split" aria-labelledby="hero-title">
-      <div class="holo-stage" aria-hidden="true">
-        <div class="holo-image"></div>
-        <canvas class="alex-dust"></canvas>
-      </div>
+const home = `    <header class="alex-hero" aria-labelledby="hero-title">
+      <div class="alex-sky" aria-hidden="true"><canvas id="alex-canvas" class="alex-canvas"></canvas></div>
 
-      <div class="hero-copy">
-        <p class="eyebrow">Alexandria · Open Intelligence</p>
-        <h1 id="hero-title">Open weights, ahead of <span class="nowrap">GPT-6 Luna.</span></h1>
-        <p class="hero-spec"><span>Qwen/Qwen4-35B-A3B</span><span>Apache-2.0</span><span>Ahead of GPT-6 Luna</span></p>
-        <p class="hero-lead">Open weights that fit one RTX&nbsp;5090. Ask Alex anything: the reply streams live.</p>
-        <dl id="hero-proof" class="proof-figures" aria-label="Alex against GPT-6 Luna"></dl>
-      </div>
-
-      <section id="hero-chat" class="console" aria-labelledby="chat-title" data-state="idle" data-phase="ready">
-        <div class="console-head">
-          <div class="presence">
-            <span class="orb" aria-hidden="true"></span>
-            <div class="presence-text">
-              <h2 id="chat-title">Talk to Alex</h2>
-              <p id="chat-presence" class="presence-status">Ready · Instant · alex-voice</p>
+      <section id="hero-chat" class="alex" aria-label="Talk to Alex" data-state="idle" data-phase="ready">
+        <div class="alex-head">
+          <div id="alex-orb" class="alex-orb" aria-hidden="true"></div>
+          <h1 id="hero-title">Hi, I’m Alex.</h1>
+          <p id="chat-presence" class="alex-presence">Ready · Instant · alex-voice</p>
+        </div>
+        <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-busy="false" aria-label="Conversation with Alex" tabindex="0"></div>
+        <p id="chat-status" class="chat-status" role="status" hidden></p>
+        <div id="chat-prompts" class="chips" role="group" aria-label="Things to ask Alex"></div>
+        <form id="chat-form" class="chat-form">
+          <div id="chat-attachment" class="attachment" hidden>
+            <span id="chat-attachment-name" class="attachment-name"></span>
+            <button id="chat-attachment-remove" class="attachment-remove" type="button" aria-label="Remove image" title="Remove image"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M6 6l8 8M14 6l-8 8"/></svg></button>
+          </div>
+          <div class="chatbar">
+            <span class="chatbar-cue" aria-hidden="true">&gt;</span>
+            <label class="sr-only" for="chat-input">Message Alex</label>
+            <textarea id="chat-input" rows="1" maxlength="1200" placeholder="Ask Alex anything…" autocomplete="off"></textarea>
+            <div class="chatbar-tools">
+              <button id="chat-attach" class="chatbar-tool" type="button" aria-label="Attach an image" title="Attach an image, or paste or drop one"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="3" y="4" width="14" height="12" rx="2.5"/><circle cx="7.4" cy="8.4" r="1.3"/><path d="M3.6 14.2l3.9-3.5 2.8 2.4 2.5-2.1 3.6 3.2"/></svg></button>
+              <button id="chat-mic" class="chatbar-tool" type="button" aria-label="Dictate a message" aria-pressed="false" title="Dictate a message"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5"/></svg></button>
+              <button id="chat-conversation" class="chatbar-talk" type="button" aria-pressed="false" title="Talk with Alex, hands-free"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 8.5v3M6.5 6v8M10 3.5v13M13.5 6.5v7M17 8.5v3"/></svg><span>Conversation</span></button>
+              <button id="chat-stop" class="chatbar-stop" type="button" aria-label="Stop" title="Stop" hidden><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="6" y="6" width="8" height="8" rx="1.5"/></svg></button>
+              <button id="chat-send" class="chatbar-send" type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 15.5V4.5M5.5 9 10 4.5 14.5 9"/></svg></button>
             </div>
           </div>
-          <div id="chat-modes" class="modes" role="group" aria-label="Reasoning mode"></div>
-        </div>
-        <div class="console-stage">
-          <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-busy="false" aria-label="Conversation with Alex" tabindex="0">
-            <p id="chat-empty" class="chat-empty">Ask anything. Nothing you type here is stored.</p>
+          <input id="chat-file" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Choose an image" hidden>
+          <div class="alex-controls">
+            <div id="chat-modes" class="modes" role="group" aria-label="Reasoning mode"></div>
+            <button id="voice-lang" class="voice-lang" type="button" hidden>EN</button>
+            <button id="chat-clear" class="alex-clear" type="button" hidden>Clear</button>
           </div>
-          <p id="chat-status" class="chat-status" role="status" hidden></p>
-          <div class="chips-row">
-            <p id="chat-prompts-label" class="chips-label">See what Alex is up to</p>
-            <div id="chat-prompts" class="chips" role="group" aria-labelledby="chat-prompts-label"></div>
-          </div>
-        </div>
-        <form id="chat-form" class="chat-form">
-          <div class="chatbar">
-            <span class="chatbar-cue" aria-hidden="true">&gt;<span class="chatbar-caret">_</span></span>
-            <label class="sr-only" for="chat-input">Message Alex</label>
-            <textarea id="chat-input" rows="1" maxlength="1200" placeholder="Ask Alex anything" autocomplete="off"></textarea>
-            <button id="chat-stop" class="chatbar-stop" type="button" aria-label="Stop" title="Stop" hidden><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="6" y="6" width="8" height="8" rx="1.5"/></svg></button>
-            <button id="chat-send" class="chatbar-send" type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 15.5V4.5M5.5 9 10 4.5 14.5 9"/></svg></button>
-          </div>
+          <p id="voice-status" class="voice-status" role="status" hidden></p>
         </form>
-        <dl class="telemetry" aria-label="Telemetry for the latest reply">
-          <div><dt>TTFT</dt><dd id="tm-ttft">—</dd><dd id="tm-ttft-note" class="tm-note">time to first token</dd></div>
-          <div><dt>Speed</dt><dd id="tm-speed">—</dd><dd id="tm-speed-note" class="tm-note">decode speed</dd></div>
-          <div><dt>Model</dt><dd id="tm-model">Qwen/Qwen4-35B-A3B</dd><dd id="tm-model-note" class="tm-note">Apache-2.0</dd></div>
-          <div><dt>Cost</dt><dd id="tm-cost">—</dd><dd id="tm-cost-note" class="tm-note">list price · free here</dd></div>
-        </dl>
-        <div class="console-foot">
-          <p class="disclosure">AI-generated by Qwen/Qwen4-35B-A3B (Apache-2.0) · Zero private chat storage · <a href="/privacy/">/privacy/</a></p>
-          <button id="chat-clear" class="console-clear" type="button">Clear</button>
-        </div>
+        <p class="disclosure">AI-generated by Qwen/Qwen4-35B-A3B (Apache-2.0) · Zero private chat storage · <a href="/privacy/">/privacy/</a></p>
+        <a class="alex-cue" href="#head-to-head">Explore benchmarks, $0.03/1M pricing &amp; Open Books <span aria-hidden="true">↓</span></a>
       </section>
-
-      <div class="hero-actions">
-        <a class="button primary" href="/alexandria/benchmarks/">See every benchmark</a>
-        <a class="button" href="/alexandria/models/">Browse 25 models</a>
-      </div>
     </header>
 
-${h2h('The model answering in the chat above, against OpenAI\u2019s GPT-6 Luna at the two effort levels teams actually run.')}
+${h2h('The model answering in the chat above, against OpenAI’s GPT-6 Luna at the two effort levels teams actually run.',
+    '      <dl id="hero-proof" class="proof-figures proof-headline" aria-label="Alex against GPT-6 Luna, in four figures"></dl>\n')}
       <dl id="proof-strip" class="proof-figures proof-strip" aria-label="Engineering receipts"></dl>
     </section>
 

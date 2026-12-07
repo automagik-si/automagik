@@ -8,24 +8,33 @@ import { weUnfold } from './scripts/build-pages.mjs'
 import { alexandriaAssetVersions, alexandriaPages, stampModules, unstampModules } from './scripts/alexandria-pages.mjs'
 import {
   alexBenchPillarSummary, FORBIDDEN_MAX_RE, gpuCatalogForComparison, isAlexBench, isEngineRanking,
-  isFrontierLandscape, isGPUCatalog, isLiveVerified, isModelCatalog, isOpenBooks, isQuantBenchmarks,
+  isFrontierLandscape, isGPUCatalog, isLaunchPricing, isLiveVerified, isModelCatalog, isOpenBooks, isQuantBenchmarks,
   isRecipeCatalog, referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
 } from './alexandria/catalogs.js'
 import {
-  MAX_BODY_BYTES as PROXY_MAX_BODY_BYTES, SYSTEM_MSG, onRequest as chatOnRequest, resetRateLimitForTests,
+  MAX_BODY_BYTES as PROXY_MAX_BODY_BYTES, MAX_IMAGE_BODY_BYTES as PROXY_MAX_IMAGE_BODY_BYTES, SYSTEM_MSG,
+  isValidImageDataUrl, onRequest as chatOnRequest, resetRateLimitForTests,
 } from './functions/api/alexandria/chat.js'
 import { hash } from './waitlist/lib/shared.js'
 import {
   computeParetoFrontier, formatJudgeName, gpuHourlyRent, isReference5090Run, niceBounds,
   normalizeGpuName, pairUnfoldVoiceArms, signed,
 } from './alexandria/benchmarks.js'
-import { selectTopRealismJudge } from './alexandria/overview.js'
+import { launchCopy, selectTopRealismJudge } from './alexandria/overview.js'
 import {
-  ENDPOINT, MAX_BODY_BYTES, MAX_CHARS, MAX_MESSAGES, MODES, PROMPTS, blendedPrice, buildPayload, formatMs, formatRate,
-  formatUsd, parseSSE, payloadBytes, presenceLine,
+  ENDPOINT, IMAGE_PROMPT, IMAGE_TYPES, MAX_BODY_BYTES, MAX_CHARS, MAX_IMAGE_BODY_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE,
+  MAX_MESSAGES, MODES, PROMPTS, VISION_MODE, blendedPrice, buildPayload, dataUrlBytes, fitWithin, formatMs, formatRate,
+  formatUsd, isImageDataUrl, liveRate, parseSSE, payloadBytes, presenceLine, receiptParts,
 } from './alexandria/hero-chat.js'
-import { ENERGY, PALETTES, drawGrains, grainCount, makeGrains, stepGrains } from './alexandria/dust.js'
-import { headToHead } from './alexandria/headtohead.js'
+import {
+  ENERGY, FOCAL, MAX_PIXEL_RATIO, PALETTES, SHELLS, STRIDE, VOICE_ENERGY, analyzeFrame, makeScene, mountOrb, paintScene,
+  project, ringLayout, rotation, sceneCounts, stepScene, wheelColor,
+} from './alexandria/alex-orb.js'
+import {
+  VOICE_ERRORS, VOICE_LANGS, createVoice, defaultLang, makeBargeIn, pickVoice, rmsLevel, speechChunks, voiceError,
+  voiceSupport,
+} from './alexandria/voice.js'
+import { headToHead, renderHeadToHead, renderHeroProof } from './alexandria/headtohead.js'
 import {
   KNOWLEDGE_AREAS, KNOWLEDGE_AREAS_BADGE, KNOWLEDGE_AREAS_DISCLOSURE, KNOWLEDGE_AREAS_SUMMARY, disciplineStats,
   renderKnowledgeAreas,
@@ -103,6 +112,147 @@ test('open.json publishes the public roster and honors the Charter commitments',
   assert.equal(carbonCredits.no_crypto_carbon_tokens, true)
   assert.equal(ledger.zero_crypto_tokens, true)
   assert.equal(feed.sovereignty_and_privacy.zero_crypto_tokens, true)
+})
+
+const blend = (input, output) => (3 * input + output) / 4
+const LAUNCH_ROUTES = ['alex', 'alex-eco', 'alex-fast', 'alex-voice', 'alex-vision', 'alex-cx', 'alex-code',
+  'alex-translate', 'alex-cyber-red', 'alex-cyber-blue', 'alex-finops']
+
+test('the at-cost launch block is self-consistent and keeps the steady-state prices public', () => {
+  const launch = feed.launch_pricing
+  assert.equal(isLaunchPricing(launch, feed.models), true)
+  assert.equal(launch.mode, 'at_cost_launch')
+  assert.equal(launch.status, 'active')
+  assert.equal(launch.launch_margin_rate, 0)
+  assert.equal(feed.price_version, 'alex-price-2026-12-06-launch-at-cost')
+  assert.equal(cards.price_version, feed.price_version)
+
+  const { compute_floor: floor, launch_rate_usd_per_1m: rate, steady_state: steady } = launch
+  assert.equal(floor.hardware, '1x NVIDIA RTX PRO 6000 96GB')
+  assert.ok(Math.abs(blend(floor.raw_input_usd_per_1m, floor.raw_output_usd_per_1m) - 0.0291) < 1e-4)
+  assert.equal(floor.raw_blended_3_to_1_usd_per_1m, 0.0291)
+  // 85% of the input reads the prefix cache at the published cache-read discount.
+  const cachedInput = floor.raw_input_usd_per_1m
+    * (1 - floor.prefix_cache_hit_rate * (1 - feed.fair_economics.cache_read_input_discount_ratio))
+  assert.ok(Math.abs(blend(cachedInput, floor.raw_output_usd_per_1m) - floor.raw_blended_with_prefix_cache_usd_per_1m) < 1e-4)
+  assert.deepEqual(rate, { input: 0.024, cache_read: 0.0024, output: 0.048, blended_3_to_1: 0.03 })
+  assert.ok(Math.abs(blend(rate.input, rate.output) - rate.blended_3_to_1) < 1e-9)
+  assert.ok(rate.blended_3_to_1 >= floor.raw_blended_3_to_1_usd_per_1m, 'the launch rate never sells below the floor')
+
+  assert.deepEqual([...launch.routes].sort(), [...LAUNCH_ROUTES].sort())
+  const models = new Map(feed.models.map(model => [model.model_id, model]))
+  for (const id of launch.routes) {
+    const model = models.get(id)
+    assert.deepEqual([model.input_usd_per_1m, model.cache_read_usd_per_1m, model.output_usd_per_1m],
+      [rate.input, rate.cache_read, rate.output], id)
+  }
+  assert.equal(models.get('alex-free').input_usd_per_1m, 0)
+  assert.equal(models.get('alex-free').output_usd_per_1m, 0)
+  assert.ok(!launch.routes.includes('alex-swarm') && !launch.routes.includes('alex-free'))
+
+  assert.equal(steady.fair_margin_rate, 0.15)
+  assert.equal(steady.fair_margin_rate, feed.fair_economics.fair_margin_rate)
+  const shared = { input: 0.156127, cache_read: 0.015613, output: 0.125505 }
+  assert.deepEqual(steady.list_usd_per_1m, {
+    alex: shared,
+    'alex-eco': shared,
+    'alex-fast': { input: 0.063478, cache_read: 0.006348, output: 1.171656 },
+    'alex-voice': { input: 0.094704, cache_read: 0.00947, output: 0.430214 },
+    'alex-vision': { input: 0.186896, cache_read: 0.01869, output: 1.374386 },
+    'alex-cx': shared,
+    'alex-code': shared,
+    'alex-translate': shared,
+    'alex-cyber-red': shared,
+    'alex-cyber-blue': shared,
+    'alex-finops': shared,
+  })
+
+  // The validator accepts a feed without the block and rejects a broken one.
+  assert.equal(isOpenBooks({ ...feed, launch_pricing: undefined }), true)
+  for (const mutate of [
+    copy => { copy.launch_pricing.launch_margin_rate = 1.5 },
+    copy => { copy.launch_pricing.launch_rate_usd_per_1m.blended_3_to_1 = 0.04 },
+    copy => { copy.launch_pricing.compute_floor.raw_blended_3_to_1_usd_per_1m = 0.05 },
+    copy => { copy.launch_pricing.compute_floor.raw_input_usd_per_1m = -1 },
+    copy => { copy.launch_pricing.routes.push('alex-swarm') },
+    copy => { copy.models.find(model => model.model_id === 'alex').output_usd_per_1m = 0.125505 },
+    copy => { copy.launch_pricing.steady_state.list_usd_per_1m.alex.input = -0.1 },
+  ]) {
+    const copy = structuredClone(feed)
+    mutate(copy)
+    assert.equal(isOpenBooks(copy), false)
+  }
+})
+
+test('model cards and open.json publish the same price on every route', () => {
+  const models = new Map(feed.models.map(model => [model.model_id, model]))
+  for (const card of cards.cards) {
+    const model = models.get(card.model_id)
+    for (const key of ['input_usd_per_1m', 'cache_read_usd_per_1m', 'output_usd_per_1m']) {
+      assert.equal(card.economics[key], model[key], `${card.model_id} ${key}`)
+    }
+  }
+})
+
+test('the Luna headline savings follow from the launch rate', () => {
+  const rate = feed.launch_pricing.launch_rate_usd_per_1m.blended_3_to_1
+  const comparisons = alexBench.frontier_landscape.headline_comparisons
+  for (const key of ['vs_gpt_6_luna_xhigh', 'vs_gpt_6_luna_high']) {
+    const cmp = comparisons[key]
+    assert.equal(cmp.alex_blended_usd_per_1m, rate, key)
+    assert.equal(cmp.comparator_blended_usd_per_1m, 0.2, key)
+    assert.ok(Math.abs(cmp.cost_savings_pct - (0.2 - 0.03) / 0.2 * 100) < 1e-9, key)
+  }
+  const alexRow = alexBench.frontier_landscape.models.find(model => model.is_alex_served)
+  assert.deepEqual(
+    [alexRow.pricing_usd_per_1m.input, alexRow.pricing_usd_per_1m.cache_read, alexRow.pricing_usd_per_1m.output,
+      alexRow.pricing_usd_per_1m.blended_3_to_1],
+    [0.024, 0.0024, 0.048, 0.03])
+  const benchText = JSON.stringify(alexBench)
+  assert.doesNotMatch(benchText, /26% lower cost|0\.1485|25\.75/)
+  assert.match(benchText, /85% lower cost/)
+})
+
+test('the head-to-head and Open Books render the at-cost launch from the feeds', () => {
+  const makeEl = tag => ({
+    tagName: tag.toUpperCase(),
+    className: '',
+    children: [],
+    dataset: {},
+    _text: '',
+    get textContent() {
+      return this._text + this.children.map(child => typeof child === 'string' ? child : child.textContent).join('')
+    },
+    set textContent(value) { this._text = String(value); this.children = [] },
+    append(...nodes) { this.children.push(...nodes) },
+    replaceChildren(...nodes) { this._text = ''; this.children = [...nodes] },
+  })
+  const previousDocument = globalThis.document
+  globalThis.document = { createElement: makeEl }
+  try {
+    const data = headToHead(alexBench, feed)
+    const proof = makeEl('div')
+    renderHeroProof(proof, data)
+    const price = proof.children[2].textContent
+    assert.equal(price, 'per 1M · at-cost launch$0.0385% under Luna’s $0.20')
+    const table = makeEl('div')
+    renderHeadToHead(table, data)
+    assert.match(table.textContent, /\$0\.03 \$0 on alex-free/)
+    assert.match(table.textContent,
+      /Alex's price is the at-cost launch rate: 0% margin over the measured RTX PRO 6000 compute floor \(\$0\.0291\/1M raw blended\)\./)
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document
+    else globalThis.document = previousDocument
+  }
+
+  assert.deepEqual(launchCopy(feed), {
+    value: 'At-cost launch · $0.03/1M blended',
+    note: '0% launch margin over our $0.029/1M RTX PRO 6000 compute floor ($0.024 in · $0.0024 cached · $0.048 out).'
+      + ' The steady-state 15% Open Books formula below stays published and applies when the launch ends.',
+    highlight: '$0.03/1M at-cost launch',
+    highlightNote: '0% launch margin · steady-state 15% fair margin (10% reserve + 5% Commons) · 0 crypto tokens',
+  })
+  assert.equal(launchCopy({ ...feed, launch_pricing: undefined }), null)
 })
 
 test('verified stages in both snapshots are backed by passing model-card receipts', () => {
@@ -855,25 +1005,46 @@ test('all five Alexandria pages share the public HTML, navigation, brand, and di
   assert.ok(llms.includes('- [Alexandria](https://automagik.si/alexandria/): Open Intelligence model cards and measured GPU economics.'))
   for (const [term] of llms.matchAll(/open intelligence/gi)) assert.equal(term, 'Open Intelligence')
   const homeHtml = read('./alexandria/index.html')
-  assert.match(homeHtml, /<header class="hero-split" aria-labelledby="hero-title">/)
-  assert.match(homeHtml, /<h1 id="hero-title">Open weights, ahead of <span class="nowrap">GPT-6 Luna\.<\/span><\/h1>/)
-  assert.match(homeHtml, /<section id="hero-chat" class="console"/)
-  assert.match(homeHtml, /<div id="chat-modes" class="modes" role="group" aria-label="Reasoning mode"><\/div>/)
-  assert.match(homeHtml, /<div id="chat-log" class="chat-log" role="log" aria-live="polite"/)
-  assert.match(homeHtml, /<p id="chat-prompts-label" class="chips-label">See what Alex is up to<\/p>/)
-  assert.match(homeHtml, /<div id="chat-prompts" class="chips" role="group" aria-labelledby="chat-prompts-label"><\/div>/)
-  assert.match(homeHtml, /<div class="holo-stage" aria-hidden="true">\s*<div class="holo-image"><\/div>\s*<canvas class="alex-dust"><\/canvas>/)
-  assert.match(homeHtml, /<p class="eyebrow">Alexandria · Open Intelligence<\/p>/)
-  assert.match(homeHtml, /<p class="hero-spec"><span>Qwen\/Qwen4-35B-A3B<\/span><span>Apache-2\.0<\/span><span>Ahead of GPT-6 Luna<\/span><\/p>/)
-  assert.match(homeHtml, /<p id="chat-presence" class="presence-status">Ready · Instant · alex-voice<\/p>/)
-  assert.match(homeHtml, /<div class="chatbar">\s*<span class="chatbar-cue" aria-hidden="true">&gt;<span class="chatbar-caret">_<\/span><\/span>/)
-  assert.match(homeHtml, /<textarea id="chat-input"[^>]*maxlength="1200"/)
-  for (const id of ['tm-ttft', 'tm-speed', 'tm-model', 'tm-cost', 'chat-send', 'chat-stop', 'chat-clear', 'chat-status', 'hero-proof']) {
-    assert.ok(homeHtml.includes(`id="${id}"`), id)
+  // The hero is Alex: one centred column over a full-bleed living canvas, and nothing else.
+  const hero = homeHtml.match(/<header class="alex-hero" aria-labelledby="hero-title">([\s\S]*?)<\/header>/)?.[1]
+  assert.ok(hero, 'the overview opens with the Alex hero')
+  assert.ok(homeHtml.indexOf('<header class="alex-hero"') < homeHtml.indexOf('<section id="head-to-head"'))
+  assert.match(hero, /^\s*<div class="alex-sky" aria-hidden="true"><canvas id="alex-canvas" class="alex-canvas"><\/canvas><\/div>\s*<section id="hero-chat" class="alex" aria-label="Talk to Alex" data-state="idle" data-phase="ready">/)
+  assert.match(hero, /<div class="alex-head">\s*<div id="alex-orb" class="alex-orb" aria-hidden="true"><\/div>\s*<h1 id="hero-title">Hi, I’m Alex\.<\/h1>\s*<p id="chat-presence" class="alex-presence">Ready · Instant · alex-voice<\/p>\s*<\/div>/)
+  assert.match(hero, /<div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-busy="false" aria-label="Conversation with Alex" tabindex="0"><\/div>/)
+  assert.match(hero, /<div id="chat-prompts" class="chips" role="group" aria-label="Things to ask Alex"><\/div>/)
+  assert.match(hero, /<div class="chatbar">\s*<span class="chatbar-cue" aria-hidden="true">&gt;<\/span>\s*<label class="sr-only" for="chat-input">Message Alex<\/label>\s*<textarea id="chat-input" rows="1" maxlength="1200" placeholder="Ask Alex anything…" autocomplete="off"><\/textarea>/)
+  // A real multimodal assistant: an image input, a microphone and a hands-free conversation.
+  assert.match(hero, /<button id="chat-attach" class="chatbar-tool" type="button" aria-label="Attach an image"/)
+  assert.match(hero, /<input id="chat-file" type="file" accept="image\/jpeg,image\/png,image\/webp" aria-label="Choose an image" hidden>/)
+  assert.match(hero, /<div id="chat-attachment" class="attachment" hidden>[\s\S]*?<button id="chat-attachment-remove" class="attachment-remove" type="button" aria-label="Remove image"/)
+  assert.match(hero, /<button id="chat-mic" class="chatbar-tool" type="button" aria-label="Dictate a message" aria-pressed="false"/)
+  assert.match(hero, /<button id="chat-conversation" class="chatbar-talk" type="button" aria-pressed="false"[^>]*>[\s\S]*?<span>Conversation<\/span><\/button>/)
+  assert.match(hero, /<div id="chat-modes" class="modes" role="group" aria-label="Reasoning mode"><\/div>/)
+  assert.match(hero, /<button id="chat-clear" class="alex-clear" type="button" hidden>Clear<\/button>/)
+  assert.match(hero, /<p id="voice-status" class="voice-status" role="status" hidden><\/p>/)
+  for (const id of ['chat-form', 'chat-send', 'chat-stop', 'chat-status', 'voice-lang', 'chat-attachment-name']) {
+    assert.ok(hero.includes(`id="${id}"`), id)
   }
-  assert.ok(homeHtml.includes('AI-generated by Qwen/Qwen4-35B-A3B (Apache-2.0) · Zero private chat storage · <a href="/privacy/">/privacy/</a>'))
+  for (const id of homeHtml.matchAll(/\bid="([^"]+)"/g)) {
+    assert.equal(homeHtml.split(`id="${id[1]}"`).length, 2, `${id[1]} is used once`)
+  }
+  assert.ok(hero.includes('AI-generated by Qwen/Qwen4-35B-A3B (Apache-2.0) · Zero private chat storage · <a href="/privacy/">/privacy/</a>'))
+  // The cue to the proof below the fold names the launch price, and that price is the feed's.
+  const launchBlended = feed.launch_pricing.launch_rate_usd_per_1m.blended_3_to_1
+  assert.equal(launchBlended, 0.03)
+  assert.ok(hero.includes(`<a class="alex-cue" href="#head-to-head">Explore benchmarks, ${formatUsd(launchBlended)}/1M pricing &amp; Open Books <span aria-hidden="true">↓</span></a>`))
+  // No brochure: no split, no sales headline, no figures, no picture and no button row in the hero.
+  assert.doesNotMatch(hero, /hero-split|hero-copy|hero-spec|hero-actions|holo-|console|telemetry|proof-figure|eyebrow|<img\b|<dl\b|<h2\b|class="button/)
+  assert.doesNotMatch(hero, /GPT-6|Luna|Open weights|tok\/s|\bTTFT\b/)
+  assert.doesNotMatch(homeHtml, /Open weights, ahead of|hologram|alex-dust|id="tm-|chat-empty|chips-label/)
   // The static page carries no reply: every assistant turn comes from the live stream.
   assert.doesNotMatch(homeHtml, /turn-alex|hero-sanctuary|hero-artwork|alexandria-library-hero/)
+  // The four headline figures open the head-to-head, below the fold.
+  const h2hSection = homeHtml.match(/<section id="head-to-head"[\s\S]*?<\/section>/)[0]
+  assert.match(h2hSection, /<dl id="hero-proof" class="proof-figures proof-headline" aria-label="Alex against GPT-6 Luna, in four figures"><\/dl>\s*<div id="h2h-table" class="h2h"><\/div>\s*<dl id="proof-strip"/)
+  const below = ['id="head-to-head"', 'Verified catalog receipts', 'id="knowledge-areas-home"', 'Explore Alexandria'].map(mark => homeHtml.indexOf(mark))
+  assert.ok(below.every((at, index) => at > 0 && (index === 0 || at > below[index - 1])), `below the fold, in order: ${below}`)
   for (const page of [homeHtml, read('./alexandria/benchmarks/index.html')]) {
     assert.match(page, /<section id="head-to-head" class="section h2h-section" aria-labelledby="h2h-title">/)
     assert.match(page, /<h2 id="h2h-title">Alex against GPT-6 Luna<\/h2>/)
@@ -907,14 +1078,24 @@ test('Alexandria assets, OFL fonts, safe DOM, and WCAG AA contrast in Night and 
   for (const weight of [400, 500]) {
     assert.match(css, new RegExp(`@font-face\\s*\\{[^}]*"IBM Plex Mono"[^}]*/alexandria/fonts/ibm-plex-mono-${weight}-normal-latin\\.woff2`))
   }
-  // The hologram: one picture per theme, each with a small copy for narrow screens and sub-pages.
+  // The hologram is no longer the overview's hero: only its small copy stays, faint, at the right
+  // of every sub-page's title. The overview hero is drawn live (alex-orb.js), with no picture.
   for (const theme of ['night', 'day']) {
-    for (const size of ['', '-960']) assert.ok(css.includes(`url("/alexandria/assets/alexandria-hologram-${theme}${size}.webp")`), `${theme}${size}`)
+    assert.ok(css.includes(`url("/alexandria/assets/alexandria-hologram-${theme}-960.webp")`), theme)
+    assert.ok(!css.includes(`alexandria-hologram-${theme}.webp`), theme)
+    assert.throws(() => statSync(new URL(`./alexandria/assets/alexandria-hologram-${theme}.webp`, import.meta.url)), { code: 'ENOENT' })
   }
-  assert.match(css, /\.console \{[^}]*backdrop-filter: blur\(22px\) saturate\(130%\)/)
-  assert.match(css, /\.turn-user \.turn-body \{[^}]*border-radius: 21px 21px 5px 21px/)
+  assert.doesNotMatch(css, /\.hero-split|\.holo-|\.console\b|\.telemetry|\.alex-dust|\.hero-copy/)
+  // The hero fills the viewport under the header, as one centred column over the full-bleed sky.
+  assert.match(css, /\.alex-hero \{[^}]*--hero-offset: calc\(var\(--header-height\) \+ 1px\);[^}]*height: calc\(100svh - var\(--hero-offset\)\);[^}]*min-height: 540px;/)
+  assert.match(css, /\.alex-sky \{[^}]*left: calc\(50% - 50vw\);\s*right: calc\(50% - 50vw\);[^}]*pointer-events: none;/)
+  assert.match(css, /\.alex-canvas \{[^}]*position: absolute; inset: 0;[^}]*width: 100%; height: 100%;/)
+  assert.match(css, /\.alex \{[^}]*width: min\(100%, 760px\);[^}]*margin-inline: auto;/)
+  assert.match(css, /\.alex-orb \{[^}]*width: clamp\(120px, 19vh, 168px\);[^}]*aspect-ratio: 1;/)
+  assert.match(css, /\.alex\[data-started\] \.alex-orb \{ width: 58px; \}/)
+  assert.match(css, /\.turn-user \.turn-body \{[^}]*border: 2px dotted [^;]+;\s*border-radius: 23px;/)
   assert.match(css, /\.turn-alex \.turn-body \{[^}]*border-inline-start: 2px solid var\(--gold-line\)/)
-  assert.match(css, /\.chatbar \{[^}]*min-height: 56px;[^}]*border-radius: 9999px/)
+  assert.match(css, /\.chatbar \{[^}]*min-height: 64px;[^}]*border: 2px dotted [^;]+;\s*border-radius: 34px;/)
   for (const [, href] of css.matchAll(/url\("(\/[^"]+)"\)/g)) {
     assert.ok(statSync(new URL(`.${href}`, import.meta.url)).isFile(), href)
   }
@@ -931,8 +1112,8 @@ test('Alexandria assets, OFL fonts, safe DOM, and WCAG AA contrast in Night and 
     './alexandria/fonts/eb-garamond-greek-600.woff2',
     './alexandria/fonts/OFL-Spectral.txt',
     './alexandria/fonts/OFL-IBMPlexMono.txt',
-    './alexandria/assets/alexandria-hologram-night.webp',
-    './alexandria/assets/alexandria-hologram-day.webp',
+    './alexandria/assets/alexandria-hologram-night-960.webp',
+    './alexandria/assets/alexandria-hologram-day-960.webp',
   ]) {
     assert.ok(statSync(new URL(requiredAsset, import.meta.url)).isFile(), requiredAsset)
   }
@@ -1047,16 +1228,19 @@ test('the hero chat sends exact mode payloads, parses the proxy stream, and form
   assert.deepEqual(MODES.map(({ id, label, note, model, effort }) => [id, label, note, model, effort]), [
     ['instant', 'Instant', 'thinking off', 'alex-voice', 'off'],
     ['turbo', 'Turbo', 'dedicated solo pool', 'alex-fast', 'off'],
-    ['fast', 'Fast Think', 'low thinking', 'alex-eco', 'low'],
+    ['think', 'Think', 'low thinking', 'alex-eco', 'low'],
     ['deep', 'Deep', 'full reasoning', 'alex-eco', 'high'],
   ])
+  // Vision is not a choice: a turn with a picture goes to alex-vision whatever mode is selected.
+  assert.deepEqual({ ...VISION_MODE }, { id: 'vision', label: 'Vision', note: 'reads your image', model: 'alex-vision', effort: 'off' })
+  assert.ok(!MODES.some(mode => mode.model === VISION_MODE.model))
   assert.deepEqual([...PROMPTS], [
-    'What are you building right now?',
-    'How do you beat GPT-6 Luna?',
-    'Write a fast Rust SSE parser',
-    'Explain 15% Open Books & zero crypto',
-    'Fale em português sobre a Alexandria',
+    'What can you do?',
+    'How are you this fast?',
+    'Why only $0.03 per 1M tokens?',
+    'Fale comigo em português',
   ])
+  assert.ok(PROMPTS[2].includes(`$${feed.launch_pricing.launch_rate_usd_per_1m.blended_3_to_1} per 1M`))
   for (const prompt of PROMPTS) assert.ok(prompt.length > 0 && prompt.length <= MAX_CHARS, prompt)
 
   const history = [
@@ -1093,6 +1277,67 @@ test('the hero chat sends exact mode payloads, parses the proxy stream, and form
   const ascii = Array.from({ length: 5 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: 'a'.repeat(MAX_CHARS) }))
   assert.equal(buildPayload(MODES[0], ascii, 'a'.repeat(MAX_CHARS)).messages.length, MAX_MESSAGES)
 
+  // A picture rides on its own turn only, as an OpenAI content array, and the turn goes to
+  // alex-vision with thinking off whatever mode was selected. Earlier turns stay plain text.
+  const picture = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, ...new Array(80).fill(7)]).toString('base64')}`
+  for (const mode of MODES) {
+    const seen = buildPayload(mode, [{ role: 'user', content: 'one' }, { role: 'assistant', content: 'two' }], '  look  ', picture)
+    assert.deepEqual(seen, {
+      model: 'alex-vision',
+      effort: 'off',
+      messages: [
+        { role: 'user', content: 'one' },
+        { role: 'assistant', content: 'two' },
+        { role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: picture } }] },
+      ],
+    })
+  }
+  assert.equal(MAX_IMAGE_BODY_BYTES, PROXY_MAX_IMAGE_BODY_BYTES)
+  assert.equal(MAX_IMAGE_BODY_BYTES, 524288)
+  assert.equal(MAX_IMAGE_EDGE, 1024)
+  assert.equal(MAX_IMAGE_BYTES, 240 * 1024)
+  assert.deepEqual([...IMAGE_TYPES], ['image/jpeg', 'image/png', 'image/webp'])
+  assert.ok(IMAGE_PROMPT.length > 0 && IMAGE_PROMPT.length <= MAX_CHARS)
+  // The heaviest picture the hero makes, with six full turns of three-byte text, still fits the
+  // proxy's image limit: the oldest turns go first and the picture's turn always stays.
+  const heavy = `data:image/jpeg;base64,${'A'.repeat(Math.ceil(MAX_IMAGE_BYTES / 3) * 4)}`
+  assert.equal(dataUrlBytes(heavy), MAX_IMAGE_BYTES)
+  const heavyPayload = buildPayload(MODES[0], wide, '語'.repeat(MAX_CHARS), heavy)
+  assert.ok(payloadBytes(heavyPayload) <= MAX_IMAGE_BODY_BYTES, `${payloadBytes(heavyPayload)} bytes`)
+  assert.equal(heavyPayload.messages.at(-1).content[1].image_url.url, heavy)
+  assert.ok(heavyPayload.messages.slice(0, -1).every(message => typeof message.content === 'string'))
+  // Without the picture the text around it is still inside the proxy's text limit.
+  assert.ok(payloadBytes(heavyPayload) - heavy.length <= MAX_BODY_BYTES)
+
+  assert.ok(isImageDataUrl(picture))
+  assert.ok(isImageDataUrl('data:image/png;base64,iVBORw0KGgo='))
+  assert.ok(isImageDataUrl('data:image/webp;base64,UklGRg=='))
+  for (const refused of [
+    'data:image/svg+xml;base64,PHN2Zz4=', 'data:image/gif;base64,R0lGODlh', 'data:image/jpeg,plain', 'data:text/html;base64,PGI+',
+    'https://example.com/a.jpg', 'blob:https://automagik.si/1', 'data:image/jpeg;base64,', 'data:image/jpeg;base64,a b', '', null, 7,
+  ]) assert.equal(isImageDataUrl(refused), false, String(refused))
+  assert.equal(dataUrlBytes('data:image/png;base64,AAAA'), 3)
+  assert.equal(dataUrlBytes('data:image/png;base64,AAA='), 2)
+  assert.equal(dataUrlBytes('data:image/png;base64,AA=='), 1)
+  assert.equal(dataUrlBytes(null), 0)
+  assert.deepEqual(fitWithin(4000, 3000), { width: 1024, height: 768 })
+  assert.deepEqual(fitWithin(600, 2400), { width: 256, height: 1024 })
+  assert.deepEqual(fitWithin(640, 480), { width: 640, height: 480 }, 'a small picture is never enlarged')
+  assert.deepEqual(fitWithin(5000, 1), { width: 1024, height: 1 })
+
+  // The receipt under each reply: the route, the speed, the time to first token, the route's
+  // price and what the demo charges. It ticks while the reply streams.
+  assert.deepEqual(receiptParts({ route: 'alex-voice', rate: 482.3, ttftMs: 94.2, blended: 0.03 }),
+    ['alex-voice', '482 tok/s', '94 ms', '$0.03/1M', 'free here'])
+  assert.deepEqual(receiptParts({ route: 'alex-vision', rate: 301.6, live: true, ttftMs: 120, blended: 0.03 }),
+    ['alex-vision', '~302 tok/s', '120 ms', '$0.03/1M', 'free here'])
+  assert.deepEqual(receiptParts({ route: 'alex-eco', waitingMs: 340 }), ['alex-eco', '340 ms…', 'free here'])
+  assert.deepEqual(receiptParts({ route: 'alex-free', rate: 90, ttftMs: 200, blended: 0 }), ['alex-free', '90 tok/s', '200 ms', '$0/1M', 'free here'])
+  assert.deepEqual(receiptParts(), ['alex', 'free here'])
+  assert.equal(liveRate(1928, 1), 482)
+  assert.equal(liveRate(400, 0.1), null, 'too early to call a speed')
+  assert.equal(liveRate(0, 3), null)
+
   // The line beside Alex's orb reports what this chat measured, never a promised figure.
   assert.equal(presenceLine('ready', { mode: MODES[0] }), 'Ready · Instant · alex-voice')
   assert.equal(presenceLine('ready', { mode: MODES[1] }), 'Ready · Turbo · alex-fast')
@@ -1101,6 +1346,9 @@ test('the hero chat sends exact mode payloads, parses the proxy stream, and form
   assert.equal(presenceLine('thinking'), 'Thinking…')
   assert.equal(presenceLine('streaming'), 'Streaming…')
   assert.equal(presenceLine('streaming', { liveRate: 368.6 }), 'Streaming · ~369 tok/s')
+  assert.equal(presenceLine('ready', { mode: MODES[0], voice: 'listening' }), 'Listening…')
+  assert.equal(presenceLine('ready', { mode: MODES[0], voice: 'speaking' }), 'Speaking…')
+  assert.equal(presenceLine('thinking', { voice: 'listening' }), 'Thinking…', 'a reply in flight outranks the voice')
 
   const first = parseSSE('data: {"type":"meta","route":"alex-voice"}\n\ndata: {"type":"delta","text":"He')
   assert.deepEqual(first.events, [{ type: 'meta', route: 'alex-voice' }])
@@ -1114,11 +1362,11 @@ test('the hero chat sends exact mode payloads, parses the proxy stream, and form
   assert.equal(formatRate(391.26), '391.3 tok/s')
   assert.equal(formatRate(0), '—')
   assert.equal(formatUsd(0), '$0.00')
-  assert.equal(formatUsd(0.1485), '$0.1485')
+  assert.equal(formatUsd(0.03), '$0.03')
   assert.equal(formatUsd(0.00000938), '$0.0000094')
   const prices = Object.fromEntries(feed.models.map(m => [m.model_id, m]))
-  assert.equal(blendedPrice(prices['alex-eco'].input_usd_per_1m, prices['alex-eco'].output_usd_per_1m), 0.1485)
-  assert.equal(blendedPrice(prices['alex-voice'].input_usd_per_1m, prices['alex-voice'].output_usd_per_1m), 0.1786)
+  assert.equal(blendedPrice(prices['alex-eco'].input_usd_per_1m, prices['alex-eco'].output_usd_per_1m), 0.03)
+  assert.equal(blendedPrice(prices['alex-voice'].input_usd_per_1m, prices['alex-voice'].output_usd_per_1m), 0.03)
 
   const source = read('./alexandria/hero-chat.js')
   assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function/)
@@ -1144,7 +1392,8 @@ test('every Alexandria stylesheet and module address carries a content hash, so 
   // One hash covers every module, taken over the sources with the stamps removed: a change to
   // any module changes every address, and stamping the files does not change the hash.
   const names = readdirSync(new URL('./alexandria/', import.meta.url)).filter(name => name.endsWith('.js')).sort()
-  assert.ok(names.includes('alexandria.js') && names.includes('theme.js') && names.includes('dust.js'))
+  for (const name of ['alexandria.js', 'theme.js', 'alex-orb.js', 'voice.js', 'hero-chat.js']) assert.ok(names.includes(name), name)
+  assert.ok(!names.includes('dust.js'), 'the dust canvas is replaced by alex-orb.js')
   assert.equal(version.js, sha8(...names.flatMap(name => [name, '\0', unstampModules(read(`./alexandria/${name}`)), '\0'])))
 
   let addresses = 0
@@ -1202,71 +1451,483 @@ test('the theme switch defaults to Night, keeps the choice, and never flashes th
   assert.equal(run('blocked'), 'night')
 })
 
-test('the holographic dust is a pure, bounded particle field that gathers only while Alex works', () => {
-  assert.deepEqual(ENERGY, { ready: 0, connecting: 0.45, thinking: 1, streaming: 0.7 })
-  assert.deepEqual(Object.keys(PALETTES), ['night', 'day'])
-  for (const palette of Object.values(PALETTES)) {
-    assert.equal(palette.tones.length, 4)
-    for (const tone of palette.tones) assert.match(tone, /^\d{1,3}, \d{1,3}, \d{1,3}$/)
+const seededRandom = (seed = 42) => {
+  let state = seed
+  return () => {
+    state = (state * 1664525 + 1013904223) % 4294967296
+    return state / 4294967296
   }
-  assert.equal(grainCount(320, 200), 28)
-  assert.equal(grainCount(1440, 835), 134)
-  assert.equal(grainCount(3840, 2160), 170)
+}
 
-  const seeded = () => {
-    let state = 42
-    return () => {
-      state = (state * 1664525 + 1013904223) % 4294967296
-      return state / 4294967296
+test('the living orb is a pure 3D particle scene in the sheet’s own colours, with two painters', () => {
+  assert.deepEqual({ ...ENERGY }, { ready: 0, connecting: 0.45, thinking: 1, streaming: 0.7 })
+  assert.deepEqual({ ...VOICE_ENERGY }, { listening: 0.24, speaking: 0.5 })
+  assert.equal(MAX_PIXEL_RATIO, 2)
+  assert.equal(STRIDE, 8)
+  assert.ok(FOCAL > 2, 'the camera stands outside the orb and its halo')
+
+  // No invented colour: every tone of both palettes is a token of the theme it paints.
+  const css = read('./alexandria/alexandria.css')
+  const blocks = {
+    night: css.match(/\n:root \{([\s\S]*?)\n\}/)[1],
+    day: css.match(/\n\[data-theme="day"\] \{([\s\S]*?)\n\}/)[1],
+  }
+  const token = (theme, name) => {
+    const hex = blocks[theme].match(new RegExp(`--${name}: #([a-f0-9]{6});`, 'i'))?.[1]
+    assert.ok(hex, `${theme} sets --${name}`)
+    return [0, 2, 4].map(at => parseInt(hex.slice(at, at + 2), 16))
+  }
+  const named = {
+    night: {
+      wheel: ['rubric', 'gold', 'holo-sea', 'holo-cyan', 'holo-blue', 'holo-violet'],
+      stars: ['text', 'moon', 'holo-blue', 'holo-violet', 'holo-sea', 'rubric', 'gold'],
+    },
+    day: {
+      wheel: ['rubric', 'gold', 'olive', 'lapis', 'aegean', 'gold-ink'],
+      stars: ['gold', 'text-faint', 'lapis', 'olive', 'rubric', 'aegean', 'gold-ink'],
+    },
+  }
+  assert.deepEqual(Object.keys(PALETTES), ['night', 'day'])
+  for (const [theme, lists] of Object.entries(named)) {
+    for (const [list, names] of Object.entries(lists)) {
+      assert.deepEqual(PALETTES[theme][list], names.map(name => token(theme, name)), `${theme} ${list}`)
+    }
+    assert.equal(new Set(PALETTES[theme].wheel.map(String)).size, 6, `${theme}: six distinct hues round the rosette`)
+  }
+  // Night glows by light added to the dark; Day is crisp crystal on the pale ground.
+  assert.deepEqual([PALETTES.night.blend, PALETTES.night.crystal], ['screen', 0])
+  assert.deepEqual([PALETTES.day.blend, PALETTES.day.crystal], ['source-over', 1])
+  assert.ok(PALETTES.night.glow > PALETTES.day.glow)
+
+  // A lighter scene for the 2D painter, and bounded on any screen.
+  assert.deepEqual(sceneCounts(1440, 835), { stars: 231, motes: 380, rings: 5 })
+  assert.deepEqual(sceneCounts(3840, 2160), { stars: 420, motes: 380, rings: 5 })
+  assert.deepEqual(sceneCounts(390, 751, 'canvas2d'), { stars: 60, motes: 170, rings: 4 })
+  assert.deepEqual(sceneCounts(3840, 2160, 'canvas2d'), { stars: 190, motes: 170, rings: 4 })
+  assert.deepEqual(sceneCounts(0, 0), { stars: 60, motes: 380, rings: 5 })
+
+  // The rosette: concentric rings from a hollow middle, each turning against the next, with
+  // petals that grow outward and never crowd their neighbours.
+  const layout = ringLayout(5)
+  assert.equal(layout.length, 5)
+  near(layout[0].radius, 0.25)
+  near(layout.at(-1).radius, 0.95)
+  near(ringLayout(1)[0].radius, 0.95)
+  for (const [index, ring] of layout.entries()) {
+    assert.ok(Number.isInteger(ring.count) && ring.count >= 8, `ring ${index} holds ${ring.count}`)
+    assert.ok((Math.PI * 2 * ring.radius) / ring.count >= ring.size * 2.24 - 1e-9, `ring ${index} spacing`)
+    assert.equal(Math.sign(ring.rate), index % 2 ? -1 : 1)
+    if (index) {
+      assert.ok(ring.radius > layout[index - 1].radius && ring.size > layout[index - 1].size && ring.count > layout[index - 1].count)
+      assert.ok(Math.abs(ring.rate) < Math.abs(layout[index - 1].rate), 'outer rings turn slower')
     }
   }
-  const grains = makeGrains(60, seeded())
-  assert.deepEqual(grains, makeGrains(60, seeded()))
-  assert.equal(grains.length, 60)
-  const focus = { x: 0.25, y: 0.5 }
-  const distance = field => field.reduce((sum, g) => sum + Math.hypot(g.hx + g.ox - focus.x, g.hy + g.oy - focus.y), 0) / field.length
+  const [front, back, core] = SHELLS
+  assert.ok(front.spin > 0 && back.spin < 0 && front.depth > 0 && back.depth < 0, 'two faces, counter-turning')
+  assert.ok(core.scale < 0.5 && core.rings === 3 && Math.abs(core.spin) > Math.abs(front.spin), 'a small quick core')
 
-  // At rest the grains only drift: no pull, and every grain stays inside the unit square.
-  const resting = structuredClone(grains)
-  for (let frame = 0; frame < 600; frame += 1) stepGrains(resting, 1 / 60, 0, focus)
-  for (const grain of resting) {
-    assert.ok(grain.hx >= 0 && grain.hx < 1 && grain.hy >= 0 && grain.hy < 1)
-    assert.ok(Math.abs(grain.ox) < 1e-9 && Math.abs(grain.oy) < 1e-9)
-  }
-  // While Alex thinks they gather toward the orb, part of the way, and drift back afterwards.
-  const still = structuredClone(grains).map(grain => ({ ...grain, vx: 0, vy: 0 }))
-  const before = distance(still)
-  for (let frame = 0; frame < 300; frame += 1) stepGrains(still, 1 / 60, ENERGY.thinking, focus)
-  const gathered = distance(still)
-  assert.ok(gathered < before * 0.9 && gathered > before * 0.4, `${before} -> ${gathered}`)
-  for (let frame = 0; frame < 600; frame += 1) stepGrains(still, 1 / 60, ENERGY.ready, focus)
-  assert.ok(Math.abs(distance(still) - before) < 1e-3)
-  // A long frame (a background tab coming back) is clamped, so the field never jumps.
-  const jump = structuredClone(grains)
-  stepGrains(jump, 30, 1, focus)
-  for (const [index, grain] of jump.entries()) assert.ok(Math.abs(grain.hx - grains[index].hx) < 0.01)
+  // The colour wheel: exact at each tone, a smooth mix between, and it wraps both ways.
+  const wheel = PALETTES.night.wheel
+  const tone = angle => [...wheelColor(wheel, angle, new Float32Array(3))].map(channel => channel * 255)
+  const close = (seen, expected, slack = 0.01) => seen.forEach((value, index) =>
+    assert.ok(Math.abs(value - expected[index]) <= slack, `${seen} ≈ ${expected}`))
+  const sixth = Math.PI / 3
+  close(tone(0), wheel[0])
+  close(tone(sixth * 2 + 1e-9), wheel[2])
+  close(tone(-sixth + 1e-9), wheel[5])
+  close(tone(Math.PI * 2 * 7 + 1e-9), wheel[0])
+  close(tone(sixth / 2), wheel[0].map((channel, index) => (channel + wheel[1][index]) / 2), 0.01)
+  const into = new Float32Array(8)
+  wheelColor(wheel, 0, into, 4)
+  assert.deepEqual([...into.subarray(0, 4)], [0, 0, 0, 0])
+  close([...into.subarray(4, 7)].map(channel => channel * 255), wheel[0])
 
-  const calls = []
-  const context = {
-    clearRect: (...args) => calls.push(['clear', ...args]),
-    beginPath() {}, fill() {},
-    arc: (x, y, radius) => calls.push(['arc', x, y, radius]),
-    set fillStyle(value) { calls.push(['fill', value]) },
-    globalCompositeOperation: '',
+  // The camera: a proper rotation, and a perspective that makes near points larger and brighter.
+  assert.deepEqual([...rotation(0, 0, 0)].map(value => value + 0), [1, 0, 0, 0, 1, 0, 0, 0, 1])
+  const rot = rotation(0.44, -0.34, 0.12)
+  const column = index => [rot[index * 3], rot[index * 3 + 1], rot[index * 3 + 2]]
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+  for (const a of [0, 1, 2]) for (const b of [0, 1, 2]) {
+    assert.ok(Math.abs(dot(column(a), column(b)) - (a === b ? 1 : 0)) < 1e-6, `columns ${a} and ${b}`)
   }
-  drawGrains(context, grains, 800, 600, PALETTES.night, 0)
-  assert.deepEqual(calls[0], ['clear', 0, 0, 800, 600])
-  assert.ok(calls.filter(call => call[0] === 'arc').length >= grains.length)
-  for (const [kind, value] of calls) {
-    if (kind === 'fill') assert.match(value, /^rgba\(\d+, \d+, \d+, (?:0|1|0?\.\d+)\)$/)
-  }
-  assert.equal(context.globalCompositeOperation, 'source-over')
+  const identity = rotation(0, 0, 0)
+  assert.deepEqual(project(0, 0, 0, identity, 400, 300, 80), { x: 400, y: 300, scale: 1, depth: 0, fade: project(0, 0, 0, identity, 0, 0, 1).fade })
+  const nearPoint = project(0.5, 0.5, 1, identity, 400, 300, 80)
+  const farPoint = project(0.5, 0.5, -1, identity, 400, 300, 80)
+  near(nearPoint.scale, FOCAL / (FOCAL - 1))
+  near(farPoint.scale, FOCAL / (FOCAL + 1))
+  assert.ok(nearPoint.x > farPoint.x && farPoint.x > 400, 'perspective spreads near points')
+  assert.ok(nearPoint.y < farPoint.y && farPoint.y < 300, 'up in the orb is up on the canvas')
+  assert.ok(nearPoint.fade > farPoint.fade && farPoint.fade >= 0.5 && nearPoint.fade <= 1, 'depth dims the far side')
+  // The yaw turns a point on the axis toward the side, so the lean to the pointer is a real 3D turn.
+  assert.ok(project(0, 0, 1, rotation(0.44, 0, 0), 400, 300, 80).x > 400)
 
-  const source = read('./alexandria/dust.js')
-  assert.match(source, /prefers-reduced-motion: reduce/)
-  assert.match(source, /IntersectionObserver/)
-  assert.doesNotMatch(source, /\bimport\b|innerHTML|setInterval/)
+  // The scene: the same twice from the same seed, laid out far to near.
+  const counts = sceneCounts(1200, 800)
+  const scene = makeScene(counts, seededRandom())
+  const twin = makeScene(counts, seededRandom())
+  for (const part of ['star', 'mote', 'petal']) assert.deepEqual(scene[part], twin[part], part)
+  const perFace = layout.reduce((sum, ring) => sum + ring.count, 0)
+  const perCore = layout.slice(0, 3).reduce((sum, ring) => sum + ring.count, 0)
+  assert.deepEqual(scene.counts, { ...counts, petals: perFace * 2 + perCore })
+  assert.equal(scene.total, counts.stars + counts.motes + scene.counts.petals)
+  assert.ok(scene.total > 700 && scene.total < 1400, `${scene.total} points`)
+  assert.equal(scene.out.length, scene.total * STRIDE)
+  assert.equal(scene.petal.length, scene.counts.petals * 7)
+  const shells = []
+  for (let index = 0; index < scene.counts.petals; index += 1) {
+    const shell = scene.petal[index * 7 + 2]
+    if (shells.at(-1) !== shell) shells.push(shell)
+  }
+  assert.deepEqual(shells, [1, 2, 0], 'painted back face, core, front face')
+
+  const input = { energy: 0, level: 0, width: 1200, height: 800, orbX: 600, orbY: 260, palette: PALETTES.night }
+  const petalsAt = (counts.stars + counts.motes) * STRIDE
+  const petalReach = from => {
+    let sum = 0
+    for (let at = petalsAt; at < from.out.length; at += STRIDE) sum += Math.hypot(from.out[at], from.out[at + 1])
+    return sum / from.counts.petals
+  }
+  const run = (target, frames, change = {}) => {
+    for (let frame = 0; frame < frames; frame += 1) stepScene(target, 1 / 60, { ...input, ...change })
+    return target
+  }
+
+  // At rest it still lives: both clocks run together, every point is finite and in bounds.
+  run(scene, 600)
+  near(scene.clock, 10)
+  assert.ok(Math.abs(scene.turn - scene.clock) < 1e-6 && scene.energy === 0 && scene.level === 0)
+  for (let at = 0; at < scene.out.length; at += STRIDE) {
+    for (let field = 0; field < STRIDE; field += 1) assert.ok(Number.isFinite(scene.out[at + field]), `point ${at / STRIDE} field ${field}`)
+    assert.ok(scene.out[at + 3] > 0, 'every point has a size')
+    assert.ok(scene.out[at + 7] >= 0 && scene.out[at + 7] <= 1, 'alpha is a fraction')
+    for (const channel of [4, 5, 6]) assert.ok(scene.out[at + channel] >= 0 && scene.out[at + channel] <= 1)
+  }
+  for (let at = 0; at < counts.stars * STRIDE; at += STRIDE) {
+    assert.ok(scene.out[at] > -60 && scene.out[at] < 1260 && scene.out[at + 1] > -60 && scene.out[at + 1] < 860, 'stars stay on the canvas')
+    assert.equal(scene.out[at + 2], 0, 'stars are flat on the sky')
+  }
+  for (let at = counts.stars * STRIDE; at < petalsAt; at += STRIDE) {
+    const reach = Math.hypot(scene.out[at], scene.out[at + 1], scene.out[at + 2])
+    assert.ok(reach > 0.9 && reach < 2.4, `a mote orbits outside the rosette: ${reach}`)
+  }
+  for (let at = petalsAt; at < scene.out.length; at += STRIDE) {
+    assert.ok(Math.hypot(scene.out[at], scene.out[at + 1], scene.out[at + 2]) < 1.2, 'petals stay on the lens')
+  }
+  // Volumetric: the two faces sit on opposite sides of the lens.
+  const depths = { 0: [], 1: [] }
+  for (let index = 0; index < scene.counts.petals; index += 1) {
+    const shell = scene.petal[index * 7 + 2]
+    if (shell in depths && scene.petal[index * 7] < 0.7) depths[shell].push(scene.out[petalsAt + index * STRIDE + 2])
+  }
+  assert.ok(Math.min(...depths[0]) > 0.2 && Math.max(...depths[1]) < -0.2, 'front and back faces are apart in depth')
+  // It moves every frame: petals travel, stars twinkle, the axis precesses.
+  const before = Float32Array.from(scene.out)
+  const axis = [...scene.rot]
+  run(scene, 30)
+  let moved = 0, twinkled = 0
+  for (let at = petalsAt; at < scene.out.length; at += STRIDE) if (Math.abs(scene.out[at] - before[at]) > 1e-3) moved += 1
+  for (let at = 0; at < counts.stars * STRIDE; at += STRIDE) if (Math.abs(scene.out[at + 7] - before[at + 7]) > 1e-3) twinkled += 1
+  assert.ok(moved > scene.counts.petals * 0.9, `${moved} petals moved`)
+  assert.ok(twinkled > counts.stars * 0.5, `${twinkled} stars twinkled`)
+  assert.ok(axis.some((value, index) => Math.abs(value - scene.rot[index]) > 1e-4), 'the axis precesses')
+
+  // Thinking speeds the orbital clock about threefold; the wall clock never changes pace.
+  const idle = run(makeScene(counts, seededRandom()), 300)
+  const thinking = run(makeScene(counts, seededRandom()), 300, { energy: ENERGY.thinking })
+  const streaming = run(makeScene(counts, seededRandom()), 300, { energy: ENERGY.streaming })
+  near(thinking.clock, idle.clock)
+  assert.ok(thinking.energy > 0.99 && thinking.turn > idle.turn * 2.5, `${idle.turn} -> ${thinking.turn}`)
+  assert.ok(streaming.turn > idle.turn * 1.8 && streaming.turn < thinking.turn)
+  assert.ok(run(thinking, 600).energy < 0.01, 'it settles when the reply ends')
+  assert.ok(run(makeScene(counts, seededRandom()), 300, { energy: 9 }).energy <= 1, 'energy is clamped')
+
+  // A voice opens the whole rosette with its level: fast up, slower down, like a meter.
+  const quiet = petalReach(idle)
+  const loud = run(makeScene(counts, seededRandom()), 300)
+  run(loud, 12, { level: 1 })
+  assert.ok(loud.level > 0.95, `level ${loud.level}`)
+  assert.ok(petalReach(loud) > quiet * 1.12, `${quiet} -> ${petalReach(loud)}`)
+  run(loud, 6)
+  assert.ok(loud.level > 0.4 && loud.level < 0.7, `falls slower than it rises: ${loud.level}`)
+  run(loud, 120)
+  assert.ok(loud.level < 0.01)
+  assert.ok(run(makeScene(counts, seededRandom()), 60, { level: 40 }).level <= 1, 'the level is clamped')
+
+  // Each token is a spark that speeds the turn and fades within a second.
+  const sparked = run(makeScene(counts, seededRandom()), 300)
+  sparked.spark = 1
+  const turnBefore = sparked.turn
+  run(sparked, 60)
+  assert.ok(sparked.spark > 0 && sparked.spark < 0.06, `spark ${sparked.spark}`)
+  assert.ok(sparked.turn - turnBefore > 1.1, 'a spark adds to the turn')
+
+  // Once a conversation is on the page the sky steps back: stars and motes dim, petals do not.
+  const light = (from, first, count) => {
+    let sum = 0
+    for (let index = 0; index < count; index += 1) sum += from.out[(first + index) * STRIDE + 7]
+    return sum / count
+  }
+  const calmed = run(makeScene(counts, seededRandom()), 300, { calm: 1 })
+  assert.ok(calmed.calm > 0.99 && idle.calm === 0)
+  const about = (seen, expected) => assert.ok(Math.abs(seen - expected) < 1e-3, `${seen} ≈ ${expected}`)
+  about(light(calmed, 0, counts.stars), light(idle, 0, counts.stars) * 0.5)
+  about(light(calmed, counts.stars, counts.motes), light(idle, counts.stars, counts.motes) * 0.65)
+  about(light(calmed, counts.stars + counts.motes, idle.counts.petals), light(idle, counts.stars + counts.motes, idle.counts.petals))
+
+  // The orb leans toward the pointer, a bounded amount.
+  const leaning = run(makeScene(counts, seededRandom()), 240, { pointerX: 1, pointerY: -1 })
+  assert.ok(Math.abs(leaning.yaw - 0.44) < 1e-3, `yaw ${leaning.yaw}`)
+  assert.ok(Math.abs(leaning.pitch + 0.34) < 1e-3, `pitch ${leaning.pitch}`)
+  const far = run(makeScene(counts, seededRandom()), 240, { pointerX: 50, pointerY: -50 })
+  assert.ok(far.yaw <= 0.44 + 1e-9 && far.pitch >= -0.34 - 1e-9)
+  assert.ok(Math.abs(run(leaning, 300).yaw) < 0.01, 'and returns when the pointer leaves')
+
+  // A long frame (a background tab coming back) is clamped, and a bad one is no time at all. A
+  // zero step is the still frame reduced motion gets: drawn, with the clocks where they were.
+  const jump = makeScene(counts, seededRandom())
+  stepScene(jump, 30, input)
+  near(jump.clock, 0.05)
+  for (const bad of [NaN, -1, undefined, Infinity]) {
+    const clock = jump.clock
+    stepScene(jump, bad, input)
+    assert.equal(jump.clock, clock, String(bad))
+  }
+  const held = Float32Array.from(jump.out)
+  stepScene(jump, 0, input)
+  assert.deepEqual(jump.out, held)
+
+  // The 2D painter projects the same points: discs with a halo at Night, hexagonal crystals at Day.
+  const paint = palette => {
+    const calls = { clear: [], arc: 0, line: 0, close: 0, fill: 0, styles: [], blends: [] }
+    let blend = ''
+    const context = {
+      clearRect: (...args) => calls.clear.push(args),
+      beginPath() {}, moveTo() {},
+      lineTo() { calls.line += 1 },
+      closePath() { calls.close += 1 },
+      arc(x, y, radius) {
+        assert.ok(Number.isFinite(x) && Number.isFinite(y) && radius >= 0.5)
+        calls.arc += 1
+      },
+      fill() { calls.fill += 1 },
+      set fillStyle(value) { calls.styles.push(value) },
+      set globalCompositeOperation(value) { blend = value; calls.blends.push(value) },
+      get globalCompositeOperation() { return blend },
+    }
+    const painted = run(makeScene(counts, seededRandom()), 30, { palette })
+    paintScene(context, painted, { palette, width: 1200, height: 800, orbX: 600, orbY: 260, radius: 84, ratio: 1 })
+    assert.deepEqual(calls.clear, [[0, 0, 1200, 800]])
+    for (const style of calls.styles) assert.match(style, /^rgba\(\d{1,3}, \d{1,3}, \d{1,3}, (?:0|1)\.\d{3}\)$/)
+    assert.equal(context.globalCompositeOperation, 'source-over', 'the context is left as it was found')
+    return { calls, painted }
+  }
+  const night = paint(PALETTES.night)
+  assert.deepEqual(night.calls.blends, ['screen', 'source-over'])
+  assert.equal(night.calls.line, 0)
+  assert.ok(night.calls.arc > night.painted.total && night.calls.fill === night.calls.arc, 'every point, and a halo on the larger ones')
+  const day = paint(PALETTES.day)
+  assert.deepEqual(day.calls.blends, ['source-over', 'source-over'])
+  assert.ok(day.calls.close >= day.painted.counts.petals * 0.6, `${day.calls.close} crystals`)
+  assert.equal(day.calls.line, day.calls.close * 5)
+  assert.equal(day.calls.fill, day.painted.total, 'no halo on the pale ground')
+
+  // What the browser check reads from a frame: lit pixels, the orb's share, and its hue families.
+  const frame = (width, height, paintPixels) => {
+    const pixels = new Uint8ClampedArray(width * height * 4)
+    paintPixels((x, y, rgba) => pixels.set(rgba, (y * width + x) * 4))
+    return pixels
+  }
+  const hueColours = [[255, 0, 0], [255, 255, 0], [0, 255, 0], [0, 255, 255], [0, 0, 255], [255, 0, 255]]
+  const box = { left: 0, right: 10, top: 0, bottom: 6 }
+  const full = frame(20, 12, set => {
+    hueColours.forEach((colour, row) => { for (let x = 0; x < 5; x += 1) set(x, row, [...colour, 255]) })
+    for (let x = 5; x < 8; x += 1) set(x, 0, [200, 200, 200, 255])
+    set(9, 5, [255, 0, 0, 6])
+    for (let x = 12; x < 16; x += 1) set(x, 9, [255, 255, 255, 255])
+  })
+  assert.deepEqual(analyzeFrame(full, 20, 12, box), { lit: 37, orb: 33, hues: 6 })
+  assert.deepEqual(analyzeFrame(full, 20, 12, null), { lit: 37, orb: 0, hues: 0 })
+  assert.deepEqual(analyzeFrame(new Uint8ClampedArray(20 * 12 * 4), 20, 12, box), { lit: 0, orb: 0, hues: 0 })
+  const three = frame(20, 12, set => {
+    hueColours.slice(0, 3).forEach((colour, row) => { for (let x = 0; x < 5; x += 1) set(x, row, [...colour, 255]) })
+    set(6, 0, [0, 0, 255, 255])
+  })
+  assert.equal(analyzeFrame(three, 20, 12, box).hues, 3, 'a stray pixel is not a hue family')
+  // WebGL hands its rows back bottom first.
+  const flipped = frame(20, 12, set => { for (let x = 0; x < 5; x += 1) set(x, 11, [255, 0, 0, 255]) })
+  assert.equal(analyzeFrame(flipped, 20, 12, box, true).orb, 5)
+  assert.equal(analyzeFrame(flipped, 20, 12, box, false).orb, 0)
+
+  // Without a canvas, an anchor or a browser, mounting is inert and never throws.
+  for (const inert of [mountOrb(null), mountOrb({}, {}), mountOrb({}, { anchor: {} })]) {
+    assert.equal(inert.kind, 'none')
+    assert.equal(inert.sample(), null)
+    assert.equal(inert.peek(), null)
+    inert.pulse()
+    inert.setLevel(() => 1)
+    inert.stop()
+  }
+
+  // The living contract of the mount: WebGL2 first with a 2D fallback, a capped pixel ratio, and
+  // no frame drawn off screen, in a hidden tab, or when the visitor asked for reduced motion.
+  const source = read('./alexandria/alex-orb.js')
+  assert.match(source, /canvas\.getContext\('webgl2', \{[^}]*premultipliedAlpha: true/)
+  assert.match(source, /let painter = createGLPainter\(canvas\)\s*if \(!painter\) \{[\s\S]*?painter = create2DPainter\(canvas\)/)
+  assert.match(source, /#version 300 es[\s\S]*gl_PointSize/)
+  assert.match(source, /matchMedia\('\(prefers-reduced-motion: reduce\)'\)/)
+  assert.match(source, /new IntersectionObserver\(/)
+  assert.match(source, /document\.addEventListener\('visibilitychange', refresh\)/)
+  assert.match(source, /const running = !still\.matches && onScreen && !document\.hidden && !painter\.lost\(\)/)
+  assert.match(source, /view\.ratio = Math\.min\(devicePixelRatio \|\| 1, ratioCap\)/)
+  assert.match(source, /let ratioCap = MAX_PIXEL_RATIO\b/)
+  assert.match(source, /addEventListener\('webglcontextlost', onLost\)/)
+  assert.match(source, /addEventListener\('pointermove', onPointer/)
+  assert.match(source, /requestAnimationFrame\(tick\)/)
+  // No library, nothing fetched, no timer loop, no markup written.
+  assert.doesNotMatch(source, /^\s*import\b|\bimport\(|\brequire\(|https?:\/\/|\bfetch\(|setInterval|innerHTML|new Image|\.src\s*=/m)
+  assert.match(read('./alexandria/overview.js'), /orb = mountOrb\(byId\('alex-canvas'\), \{ anchor: byId\('alex-orb'\), chat: byId\('hero-chat'\) \}\)/)
+  assert.match(read('./alexandria/overview.js'), /const chat = mountHeroChat\(\{ orb \}\)/)
 })
+
+test('voice is feature-detected, degrades to a plain sentence, and never throws without a speech API', async () => {
+  assert.deepEqual(VOICE_LANGS.map(({ id, label }) => [id, label]), [['en-US', 'EN'], ['pt-BR', 'PT-BR']])
+  assert.equal(defaultLang('pt-BR'), 'pt-BR')
+  assert.equal(defaultLang('pt'), 'pt-BR')
+  assert.equal(defaultLang('PT-pt'), 'pt-BR')
+  for (const other of ['en-GB', 'ptx', 'es-ES', '', null, undefined]) assert.equal(defaultLang(other), 'en-US', String(other))
+
+  // A headless browser, or any browser with no speech API: nothing is supported, nothing throws.
+  assert.deepEqual(voiceSupport({}), { recognition: false, synthesis: false, microphone: false })
+  assert.deepEqual(voiceSupport({ speechSynthesis: {}, navigator: { mediaDevices: {} }, SpeechRecognition: 'no' }),
+    { recognition: false, synthesis: false, microphone: false })
+  assert.deepEqual(voiceSupport({
+    webkitSpeechRecognition: function Recognition() {},
+    speechSynthesis: { speak() {} },
+    SpeechSynthesisUtterance: function Utterance() {},
+    navigator: { mediaDevices: { getUserMedia() {} } },
+    webkitAudioContext: function Context() {},
+  }), { recognition: true, synthesis: true, microphone: true })
+
+  const seen = []
+  const bare = createVoice({
+    state: name => seen.push(['state', name]),
+    error: code => seen.push(['error', code]),
+    final: () => { throw new Error('a callback that throws must not stop the voice') },
+  }, {})
+  assert.deepEqual(bare.support, { recognition: false, synthesis: false, microphone: false })
+  assert.equal(await bare.listen('en-US'), false)
+  assert.deepEqual(seen.filter(([kind]) => kind === 'error'), [['error', 'unsupported']])
+  assert.equal(bare.listening, false)
+  assert.equal(bare.speaking, false)
+  assert.equal(bare.level(), 0)
+  assert.equal(bare.speak('Hello there.', 'en-US'), false)
+  bare.stopListening()
+  bare.cancelSpeech()
+  bare.stop()
+  for (const code of ['unsupported', 'not-allowed', 'service-not-allowed', 'audio-capture', 'network', 'language-not-supported']) {
+    assert.ok(VOICE_ERRORS[code].length > 20, code)
+    assert.equal(voiceError(code), VOICE_ERRORS[code])
+  }
+  assert.match(voiceError('unsupported'), /You can still type/)
+  assert.match(voiceError('something-new'), /You can still type/)
+
+  // A recogniser that throws on start is an error for the page to show, never an exception.
+  const failures = []
+  const broken = createVoice({ error: code => failures.push(code) }, {
+    SpeechRecognition: function Recognition() { this.start = () => { throw new Error('blocked') } },
+  })
+  assert.equal(await broken.listen('pt-BR'), false)
+  assert.equal(failures.length, 1)
+  assert.equal(broken.listening, false)
+
+  // Speech: sentences queue, `spoken` fires once when the last one ends, and a sentence that was
+  // cut off never reports itself spoken afterwards (its end event arrives late).
+  const utterances = []
+  const events = []
+  let cancels = 0
+  const talker = createVoice({ state: name => events.push(name), spoken: () => events.push('spoken') }, {
+    speechSynthesis: { speak: utterance => utterances.push(utterance), cancel: () => { cancels += 1 }, getVoices: () => [{ lang: 'pt-BR', name: 'Luciana' }] },
+    SpeechSynthesisUtterance: function Utterance(text) { this.text = text },
+    performance: { now: () => 0 },
+    setInterval: () => 1, clearInterval() {},
+  })
+  assert.equal(talker.speak('   ', 'pt-BR'), false, 'nothing to say')
+  assert.equal(talker.speak('Olá.', 'pt-BR'), true)
+  assert.equal(talker.speak('Tudo bem?', 'pt-BR'), true)
+  assert.deepEqual(utterances.map(({ text, lang, voice }) => [text, lang, voice?.name]), [['Olá.', 'pt-BR', 'Luciana'], ['Tudo bem?', 'pt-BR', 'Luciana']])
+  assert.equal(talker.speaking, true)
+  assert.ok(talker.level() > 0.2, 'the orb pulses while Alex speaks')
+  utterances[0].onend()
+  assert.deepEqual(events, ['speaking'])
+  utterances[1].onend()
+  utterances[1].onend()
+  assert.deepEqual(events, ['speaking', 'off', 'spoken'])
+  assert.equal(talker.speaking, false)
+  talker.speak('Uma frase longa.', 'pt-BR')
+  talker.cancelSpeech()
+  assert.equal(cancels, 1)
+  assert.equal(talker.speaking, false)
+  utterances[2].onerror({ error: 'interrupted' })
+  assert.deepEqual(events, ['speaking', 'off', 'spoken', 'speaking', 'off'], 'a cut sentence is not reported as spoken')
+  assert.equal(talker.level(), 0)
+
+  // The microphone's loudness, from one analyser frame.
+  assert.equal(rmsLevel(null), 0)
+  assert.equal(rmsLevel(new Uint8Array(0)), 0)
+  assert.equal(rmsLevel(new Uint8Array(256).fill(128)), 0, 'silence')
+  const tone = amplitude => Uint8Array.from({ length: 512 }, (_, index) => 128 + Math.round(amplitude * Math.sin(index / 5)))
+  assert.ok(rmsLevel(tone(8)) > 0.05 && rmsLevel(tone(8)) < rmsLevel(tone(30)))
+  assert.equal(rmsLevel(tone(120)), 1, 'clamped at full scale')
+
+  // Barge-in: the first moments of Alex's own voice set the floor; a voice well above it, held,
+  // interrupts once. A cough does not, and neither does Alex.
+  const barge = makeBargeIn()
+  for (let ms = 0; ms < 450; ms += 50) assert.equal(barge.feed(0.12, 50), false, 'learning')
+  for (let ms = 0; ms < 2000; ms += 50) assert.equal(barge.feed(0.14, 50), false, 'Alex alone')
+  assert.equal(barge.feed(0.9, 50), false)
+  assert.equal(barge.feed(0.1, 50), false, 'a short burst resets')
+  const fired = []
+  for (let ms = 0; ms < 400; ms += 50) fired.push(barge.feed(0.7, 50))
+  assert.deepEqual(fired.filter(Boolean), [true], 'fires exactly once')
+  assert.equal(fired.indexOf(true), 4, 'after 240 ms of held speech')
+  assert.equal(barge.feed(0.9, 500), false)
+  barge.reset()
+  for (let ms = 0; ms < 450; ms += 50) barge.feed(0.5, 50)
+  for (let ms = 0; ms < 1000; ms += 50) assert.equal(barge.feed(0.9, 50), false, 'a loud speaker raises the floor')
+  for (const bad of [[NaN, 50], [0.9, 0], [0.9, -5], [0.9, NaN]]) assert.equal(makeBargeIn().feed(...bad), false)
+
+  // A streaming reply is spoken sentence by sentence; code is never read out.
+  assert.deepEqual(speechChunks('Hello there. I am Alex! And'), { say: ['Hello there.', 'I am Alex!'], rest: ' And' })
+  assert.deepEqual(speechChunks('And more', true), { say: ['And more'], rest: '' })
+  assert.deepEqual(speechChunks('Use **bold** and `code`.\n- one\n2. two\n'), { say: ['Use bold and code.', 'one', 'two'], rest: '' })
+  assert.deepEqual(speechChunks('Here:\n```js\nlet a = 1. b\n').say, ['Here:'])
+  assert.equal(speechChunks('Here:\n```js\nlet a = 1. b\n').rest, '```js\nlet a = 1. b\n')
+  assert.deepEqual(speechChunks('Here:\n```js\nlet a = 1\n```\nDone. ').say, ['Here:', 'Done.'])
+  assert.deepEqual(speechChunks('Here:\n```js\nnever closed', true), { say: ['Here:'], rest: '' })
+  assert.deepEqual(speechChunks('Costs $0.03 per 1M tokens. Next'), { say: ['Costs $0.03 per 1M tokens.'], rest: ' Next' })
+  assert.deepEqual(speechChunks('... \n\n', true).say, [])
+  assert.deepEqual(speechChunks(null), { say: [], rest: '' })
+
+  const voices = [
+    { lang: 'en-GB', name: 'a' }, { lang: 'pt_BR', name: 'b' }, { lang: 'en-US', name: 'c' },
+    { lang: 'en-US', name: 'd', default: true }, { lang: 'pt-PT', name: 'e' },
+  ]
+  assert.equal(pickVoice(voices, 'en-US').name, 'd')
+  assert.equal(pickVoice(voices, 'pt-BR').name, 'b')
+  assert.equal(pickVoice(voices.slice(4), 'pt-BR').name, 'e')
+  assert.equal(pickVoice(voices, 'ja-JP'), null)
+  assert.equal(pickVoice(null, 'en-US'), null)
+
+  const source = read('./alexandria/voice.js')
+  assert.match(source, /scope\.SpeechRecognition \?\? scope\.webkitSpeechRecognition/)
+  assert.match(source, /createAnalyser\(\)/)
+  assert.match(source, /speechSynthesis/)
+  assert.doesNotMatch(source, /^\s*import\b|\bfetch\(|https?:\/\/|innerHTML|MediaRecorder/m, 'nothing is recorded, uploaded or fetched')
+  // The page says where the audio goes: the browser turns speech to text, and Alexandria gets text.
+  assert.match(read('./alexandria/hero-chat.js'), /Your browser turns your voice into text; Alexandria receives only the text\./)
+})
+
 
 test('the head-to-head figures come straight from the bundled receipts and never name a Max tier', () => {
   const data = headToHead(alexBench, feed)
@@ -1281,8 +1942,10 @@ test('the head-to-head figures come straight from the bundled receipts and never
   assert.equal(data.alex.peak, 568)
   assert.equal(data.lunaMedian, 119)
   assert.equal(data.speedRatio, 4.77)
-  assert.equal(data.savingsPct, 25.75)
-  assert.deepEqual([data.alex.blended, data.alex.input, data.alex.output], [0.1485, 0.1561, 0.1255])
+  assert.equal(data.savingsPct, 85)
+  assert.deepEqual([data.alex.blended, data.alex.input, data.alex.output], [0.03, 0.024, 0.048])
+  assert.deepEqual(data.launch, { margin: 0, hardware: '1x NVIDIA RTX PRO 6000 96GB', floorBlended: 0.0291, blended: 0.03 })
+  assert.equal(headToHead(alexBench, { ...feed, launch_pricing: undefined }).launch, null)
   assert.deepEqual(data.bench, { composite: 52.97, pillars: '3/3', realism: 41.6, unfold: 92.3, aime: 90 })
   assert.equal(data.cluster.peak_combined_tps, 4681.8)
   assert.equal(data.cluster.http_200, 548)
@@ -1536,8 +2199,8 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
     effort: null,
     model: 'Qwen/Qwen4-35B-A3B',
     license: 'Apache-2.0',
-    route_usd_per_1m: { input: 0.156127, output: 0.125505, blended: 0.1485 },
-    fair_blended_usd_per_1m: 0.1485,
+    route_usd_per_1m: { input: 0.024, output: 0.048, blended: 0.03 },
+    fair_blended_usd_per_1m: 0.03,
     cost_usd: 0,
   })
   assert.deepEqual(events[1], { type: 'thinking' })
@@ -1559,9 +2222,9 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
     finish_reason: null,
     tok_per_s: 35.7,
     cost_usd: 0,
-    list_cost_usd: 0.00000938,
-    route_usd_per_1m: { input: 0.156127, output: 0.125505, blended: 0.1485 },
-    fair_blended_usd_per_1m: 0.1485,
+    list_cost_usd: 0.00000216,
+    route_usd_per_1m: { input: 0.024, output: 0.048, blended: 0.03 },
+    fair_blended_usd_per_1m: 0.03,
   })
 
   // Default model is alex-voice with reasoning_effort: 'none' and enable_thinking: false;
@@ -1659,7 +2322,9 @@ test('Alexandria chat proxy serves Instant, Fast Think and Deep modes and reject
     assert.equal(events.at(-1).route, model, label)
     assert.equal(events.at(-1).finish_reason, 'stop', label)
     assert.equal(events.at(-1).cost_usd, 0, label)
-    assert.equal(events.at(-1).fair_blended_usd_per_1m, 0.1485, label)
+    // The proxy's fair blend is open.json's at-cost launch rate.
+    assert.equal(events.at(-1).fair_blended_usd_per_1m, feed.launch_pricing.launch_rate_usd_per_1m.blended_3_to_1, label)
+    assert.equal(events.at(-1).fair_blended_usd_per_1m, 0.03, label)
   }
 
   // The route prices the proxy reports are the ones open.json publishes.
@@ -1686,8 +2351,8 @@ test('Alexandria chat proxy serves Instant, Fast Think and Deep modes and reject
   }
   const landscape = alexBench.frontier_landscape
   const alexRow = landscape.models.find(m => m.is_alex_served)
-  assert.equal(alexRow.pricing_usd_per_1m.blended_3_to_1, 0.1485)
-  assert.equal(landscape.headline_comparisons.vs_gpt_6_luna_xhigh.alex_blended_usd_per_1m, 0.1485)
+  assert.equal(alexRow.pricing_usd_per_1m.blended_3_to_1, 0.03)
+  assert.equal(landscape.headline_comparisons.vs_gpt_6_luna_xhigh.alex_blended_usd_per_1m, 0.03)
 
   let upstreamCalls = 0
   const neverFetch = async () => { upstreamCalls += 1; throw new Error('must not be called') }
@@ -1803,6 +2468,249 @@ test('Turbo asks alex-fast natively and falls back to alex-voice, said out loud,
   }
 })
 
+// Real picture headers (the proxy checks the first bytes, not the label), padded to a plausible size.
+const pictureBytes = {
+  jpeg: [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01],
+  png: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52],
+  webp: [0x52, 0x49, 0x46, 0x46, 0x24, 0x08, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20],
+}
+const pictureUrl = (type, size = 96, label = type) =>
+  `data:image/${label};base64,${Buffer.concat([Buffer.from(pictureBytes[type]), Buffer.alloc(Math.max(0, size - pictureBytes[type].length), 0x55)]).toString('base64')}`
+const withPicture = (url, text = 'What is in this image?') => ({
+  role: 'user', content: [{ type: 'text', text }, { type: 'image_url', image_url: { url } }],
+})
+
+test('Alexandria chat proxy takes one validated picture on alex-vision and refuses every other image form', async () => {
+  const secretKey = 'test-hero-key-vision-do-not-leak'
+  const env = { ALEX_HERO_API_KEY: secretKey }
+  const prices = Object.fromEntries(feed.models.map(m => [m.model_id, m]))
+  const stream = text => new Response(makeSSEStream([
+    `data: {"choices":[{"delta":{"reasoning_content":"SECRET_VISION_COT","content":"${text}"}}],"usage":{"prompt_tokens":640,"completion_tokens":12}}\n\n`,
+    'data: [DONE]\n\n',
+  ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  let upstreamCalls = 0
+  const neverFetch = async () => {
+    upstreamCalls += 1
+    throw new Error('upstream should not be called on a refused picture')
+  }
+  const post = (body, fetchImpl = neverFetch, extraEnv = {}) => {
+    resetRateLimitForTests()
+    return chatOnRequest({
+      request: makeChatRequest({ body: typeof body === 'string' ? body : JSON.stringify(body) }),
+      env: { ...env, ...extraEnv }, fetchImpl, clock: () => 500,
+    })
+  }
+
+  // The validator trusts the first bytes, never the label.
+  for (const type of ['jpeg', 'png', 'webp']) assert.ok(isValidImageDataUrl(pictureUrl(type)), type)
+  const svg = `data:image/svg+xml;base64,${Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)">${' '.repeat(80)}</svg>`).toString('base64')}`
+  const refusedUrls = {
+    svg,
+    'svg labelled png': svg.replace('image/svg+xml', 'image/png'),
+    'html labelled jpeg': `data:image/jpeg;base64,${Buffer.from(`<!doctype html><script>alert(1)</script>${' '.repeat(80)}`).toString('base64')}`,
+    'png bytes labelled jpeg': pictureUrl('png', 96, 'jpeg'),
+    'jpeg bytes labelled webp': pictureUrl('jpeg', 96, 'webp'),
+    gif: `data:image/gif;base64,${Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(90, 1)]).toString('base64')}`,
+    'https url': 'https://example.com/cat.jpg',
+    'http url': 'http://169.254.169.254/latest/meta-data/',
+    'protocol-relative url': '//example.com/cat.jpg',
+    'blob url': 'blob:https://automagik.si/8f2a',
+    'file url': 'file:///etc/passwd',
+    'javascript url': 'javascript:alert(1)',
+    'not base64': 'data:image/jpeg;base64,/9j/!!!!not-base64!!!!',
+    'no base64 marker': `data:image/jpeg,${'%FF%D8%FF'.repeat(30)}`,
+    'charset parameter': pictureUrl('jpeg').replace(';base64', ';charset=utf-8;base64'),
+    'upper-case label': pictureUrl('jpeg').replace('image/jpeg', 'IMAGE/JPEG'),
+    'leading space': ` ${pictureUrl('jpeg')}`,
+    'trailing newline': `${pictureUrl('jpeg')}\n`,
+    'bad padding': `${pictureUrl('jpeg')}=`,
+    'too short to be a picture': `data:image/jpeg;base64,${Buffer.from(pictureBytes.jpeg).toString('base64')}`,
+    empty: '',
+    'empty data': 'data:image/png;base64,',
+  }
+  for (const [name, url] of Object.entries(refusedUrls)) {
+    assert.equal(isValidImageDataUrl(url), false, name)
+    const res = await post({ model: 'alex-vision', effort: 'off', messages: [withPicture(url)] })
+    assert.equal(res.status, 400, name)
+    assert.deepEqual(await res.json(), { error: 'invalid_image' }, name)
+    assert.equal(res.headers.get('cache-control'), 'no-store', name)
+  }
+  for (const notText of [null, undefined, 7, {}, ['data:image/png;base64,AAAA']]) assert.equal(isValidImageDataUrl(notText), false)
+
+  // The shapes around the picture are as strict: one text part, at most one picture, the
+  // visitor's last message only, alex-vision only, thinking off, and no extra field anywhere.
+  const good = pictureUrl('jpeg')
+  const text = { type: 'text', text: 'Look' }
+  const image = { type: 'image_url', image_url: { url: good } }
+  const refusedShapes = [
+    ['two pictures in one message', { model: 'alex-vision', messages: [{ role: 'user', content: [text, image, image] }] }, 'invalid_messages'],
+    ['two pictures, no text', { model: 'alex-vision', messages: [{ role: 'user', content: [image, { type: 'image_url', image_url: { url: pictureUrl('png') } }] }] }, 'invalid_image'],
+    ['a picture in two messages', { model: 'alex-vision', messages: [withPicture(good), { role: 'assistant', content: 'A cat.' }, withPicture(pictureUrl('png'))] }, 'invalid_image'],
+    ['a picture on an earlier message', { model: 'alex-vision', messages: [withPicture(good), { role: 'assistant', content: 'A cat.' }, { role: 'user', content: 'And now?' }] }, 'invalid_image'],
+    ['a picture from the assistant', { model: 'alex-vision', messages: [{ role: 'user', content: 'Hi' }, { role: 'assistant', content: [text, image] }, { role: 'user', content: 'Hm' }] }, 'invalid_messages'],
+    ['a picture with no text', { model: 'alex-vision', messages: [{ role: 'user', content: [image] }] }, 'invalid_messages'],
+    ['two text parts', { model: 'alex-vision', messages: [{ role: 'user', content: [text, text] }] }, 'invalid_messages'],
+    ['blank text beside the picture', { model: 'alex-vision', messages: [{ role: 'user', content: [{ type: 'text', text: '   ' }, image] }] }, 'invalid_messages'],
+    ['text over the limit beside the picture', { model: 'alex-vision', messages: [{ role: 'user', content: [{ type: 'text', text: 'x'.repeat(1201) }, image] }] }, 'invalid_messages'],
+    ['an empty content array', { model: 'alex-vision', messages: [{ role: 'user', content: [] }] }, 'invalid_messages'],
+    ['an audio part', { model: 'alex-vision', messages: [{ role: 'user', content: [text, { type: 'input_audio', input_audio: { data: 'AAAA', format: 'wav' } }] }] }, 'invalid_messages'],
+    ['a part that is not an object', { model: 'alex-vision', messages: [{ role: 'user', content: [text, good] }] }, 'invalid_messages'],
+    ['an extra key on the picture part', { model: 'alex-vision', messages: [{ role: 'user', content: [text, { ...image, cache_control: { type: 'ephemeral' } }] }] }, 'invalid_image'],
+    ['a detail field on the picture', { model: 'alex-vision', messages: [{ role: 'user', content: [text, { type: 'image_url', image_url: { url: good, detail: 'high' } }] }] }, 'invalid_image'],
+    ['image_url as a bare string', { model: 'alex-vision', messages: [{ role: 'user', content: [text, { type: 'image_url', image_url: good }] }] }, 'invalid_image'],
+    ['an extra key on the text part', { model: 'alex-vision', messages: [{ role: 'user', content: [{ ...text, name: 'x' }, image] }] }, 'invalid_messages'],
+    ['a picture sent to alex-voice', { model: 'alex-voice', messages: [withPicture(good)] }, 'invalid_model'],
+    ['a picture sent to alex-eco', { model: 'alex-eco', effort: 'high', messages: [withPicture(good)] }, 'invalid_model'],
+    ['a picture with no model named', { messages: [withPicture(good)] }, 'invalid_model'],
+    ['thinking asked of alex-vision', { model: 'alex-vision', effort: 'high', messages: [withPicture(good)] }, 'invalid_effort'],
+    ['low thinking asked of alex-vision', { model: 'alex-vision', effort: 'low', messages: [{ role: 'user', content: 'Hi' }] }, 'invalid_effort'],
+  ]
+  for (const [name, body, error] of refusedShapes) {
+    const res = await post(body)
+    assert.equal(res.status, 400, name)
+    assert.deepEqual(await res.json(), { error }, name)
+  }
+
+  // Sizes. Text alone keeps the tight 16 KiB limit, whatever it says about pictures elsewhere; the
+  // 512 KiB limit opens only for a request that carries a picture, and only for the picture.
+  assert.equal(PROXY_MAX_IMAGE_BODY_BYTES, 524288)
+  assert.equal(PROXY_MAX_BODY_BYTES, 16384)
+  const bodyOf = (size, type = 'jpeg') => JSON.stringify({ model: 'alex-vision', effort: 'off', messages: [withPicture(pictureUrl(type, size))] })
+  const bytes = body => new TextEncoder().encode(body).length
+  const padded = JSON.stringify({ model: 'alex-vision', messages: [{ role: 'user', content: 'hi' }], padding: 'a'.repeat(PROXY_MAX_BODY_BYTES) })
+  for (const [name, body] of [
+    ['text over 16 KiB', padded],
+    ['a text body that only mentions image_url in its words', padded.replace('"hi"', '"tell me about image_url"')],
+    ['over 512 KiB with a picture', bodyOf(400_000)],
+    ['far over 512 KiB', `{"model":"alex-vision","messages":[],"padding":"${'a'.repeat(900_000)}","image_url":1}`],
+  ]) {
+    const res = await post(body)
+    assert.equal(res.status, 413, name)
+    assert.deepEqual(await res.json(), { error: 'payload_too_large' }, name)
+  }
+  assert.ok(bytes(bodyOf(400_000)) > PROXY_MAX_IMAGE_BODY_BYTES)
+  // A small picture does not buy room for more text: everything but the picture still fits 16 KiB.
+  const smuggled = JSON.stringify({
+    model: 'alex-vision', messages: [withPicture(good)], padding: 'a'.repeat(PROXY_MAX_BODY_BYTES),
+  })
+  assert.ok(bytes(smuggled) < PROXY_MAX_IMAGE_BODY_BYTES)
+  const smuggledRes = await post(smuggled)
+  assert.equal(smuggledRes.status, 413)
+  assert.deepEqual(await smuggledRes.json(), { error: 'payload_too_large' })
+  // Three-byte characters count as three bytes beside a picture too.
+  const wideBeside = JSON.stringify({
+    model: 'alex-vision',
+    messages: [
+      ...Array.from({ length: 5 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: '語'.repeat(1200) })),
+      withPicture(good, '語'.repeat(1200)),
+    ],
+  })
+  assert.ok(wideBeside.length < PROXY_MAX_BODY_BYTES + good.length && bytes(wideBeside) - good.length > PROXY_MAX_BODY_BYTES)
+  assert.equal((await post(wideBeside)).status, 413)
+  assert.equal(upstreamCalls, 0, 'no refused request reached the upstream')
+
+  // A valid picture of each type goes upstream once, as the OpenAI content array, on alex-vision
+  // with thinking off and store:false, and the reply streams back with the route's own price.
+  for (const [type, size] of [['jpeg', 96], ['png', 4096], ['webp', 240 * 1024]]) {
+    const url = pictureUrl(type, size)
+    const sent = []
+    const db = makeMockQuotaDb()
+    const body = JSON.stringify({
+      model: 'alex-vision', effort: 'off',
+      messages: [{ role: 'user', content: 'Hello' }, { role: 'assistant', content: 'Hi.' }, withPicture(url, '  What is this?  ')],
+    })
+    assert.ok(type !== 'webp' || bytes(body) > PROXY_MAX_BODY_BYTES * 10, 'the widest picture the hero sends')
+    const res = await post(body, async (target, init) => {
+      sent.push({ target, init, payload: JSON.parse(init.body) })
+      return stream('A sunset.')
+    }, { WAITLIST_DB: db })
+    assert.equal(res.status, 200, type)
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    assert.equal(sent.length, 1, 'one upstream call')
+    assert.equal(db.calls.length, 1, 'one hourly quota deduction, taken before the upstream call')
+    const [{ target, init, payload }] = sent
+    assert.equal(target, 'https://llm.automagik.si/v1/chat/completions')
+    assert.equal(init.redirect, 'error')
+    assert.ok(init.signal instanceof AbortSignal)
+    assert.equal(init.headers.Authorization ?? init.headers.authorization, `Bearer ${secretKey}`)
+    assert.equal(payload.model, 'alex-vision')
+    assert.equal(payload.store, false)
+    assert.equal(payload.stream, true)
+    assert.equal(payload.reasoning_effort, 'none')
+    assert.deepEqual(payload.chat_template_kwargs, { enable_thinking: false })
+    assert.deepEqual(payload.messages[0], SYSTEM_MSG)
+    assert.deepEqual(payload.messages.slice(1), [
+      { role: 'user', content: 'Hello' },
+      { role: 'assistant', content: 'Hi.' },
+      { role: 'user', content: [{ type: 'text', text: 'What is this?' }, { type: 'image_url', image_url: { url } }] },
+    ])
+    const raw = await res.text()
+    assert.ok(!raw.includes('SECRET_VISION_COT') && !raw.includes(secretKey) && !raw.includes(url.slice(0, 60)))
+    const events = parseSSEEvents(raw)
+    assert.deepEqual([events[0].type, events[0].route, events[0].requested_route, events[0].fallback, events[0].effort],
+      ['meta', 'alex-vision', 'alex-vision', false, 'off'])
+    assert.deepEqual(events[0].route_usd_per_1m, {
+      input: prices['alex-vision'].input_usd_per_1m,
+      output: prices['alex-vision'].output_usd_per_1m,
+      blended: 0.03,
+    })
+    assert.equal(events[0].fair_blended_usd_per_1m, feed.launch_pricing.launch_rate_usd_per_1m.blended_3_to_1)
+    assert.deepEqual(events.filter(event => event.type === 'delta').map(event => event.text), ['A sunset.'])
+    assert.equal(events.at(-1).type, 'done')
+    assert.equal(events.at(-1).route, 'alex-vision')
+    assert.equal(events.at(-1).cost_usd, 0)
+  }
+  // alex-vision also answers plain text, and a text-only content array is passed on as a string.
+  const plain = []
+  const plainRes = await post({ model: 'alex-vision', messages: [{ role: 'user', content: [{ type: 'text', text: ' Hi ' }] }] }, async (_url, init) => {
+    plain.push(JSON.parse(init.body))
+    return stream('Hello.')
+  })
+  assert.equal(plainRes.status, 200)
+  assert.deepEqual(plain[0].messages.at(-1), { role: 'user', content: 'Hi' })
+  await plainRes.text()
+
+  // The demo key may not have alex-vision yet. No other route can see the picture, so there is
+  // no stand-in: one call, and the page is told the truth.
+  for (const status of [400, 401, 403, 404]) {
+    const calls = []
+    const res = await post({ model: 'alex-vision', effort: 'off', messages: [withPicture(good)] }, async (_url, init) => {
+      calls.push(JSON.parse(init.body).model)
+      return new Response(`{"error":{"message":"key ${secretKey} not allowed to access model"}}`, { status, headers: { 'content-type': 'application/json' } })
+    })
+    assert.equal(res.status, 503, String(status))
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    const said = await res.text()
+    assert.deepEqual(JSON.parse(said), { error: 'vision_unavailable' })
+    assert.ok(!said.includes(secretKey))
+    assert.deepEqual(calls, ['alex-vision'], 'never retried on a route that cannot see')
+  }
+  // Any other upstream failure keeps its usual answer.
+  const busy = await post({ model: 'alex-vision', messages: [withPicture(good)] }, async () => new Response('busy', { status: 429, headers: { 'retry-after': '7' } }))
+  assert.equal(busy.status, 429)
+  assert.deepEqual(await busy.json(), { error: 'rate_limited', retry_after_s: 7 })
+  const down = await post({ model: 'alex-vision', messages: [withPicture(good)] }, async () => new Response('oops', { status: 500 }))
+  assert.ok(down.status >= 500, `an upstream 500 answers ${down.status}`)
+  assert.notEqual((await down.json()).error, 'vision_unavailable')
+
+  // The burst limit counts a picture turn like any other, before any upstream call.
+  resetRateLimitForTests()
+  let burstCalls = 0
+  const statuses = []
+  for (let turn = 0; turn < 7; turn += 1) {
+    const res = await chatOnRequest({
+      request: makeChatRequest({ ip: '198.51.100.44', body: JSON.stringify({ model: 'alex-vision', messages: [withPicture(good)] }) }),
+      env, clock: () => 500,
+      fetchImpl: async () => { burstCalls += 1; return stream('ok') },
+    })
+    statuses.push(res.status)
+    await res.text()
+  }
+  assert.deepEqual(statuses, [200, 200, 200, 200, 200, 200, 429])
+  assert.equal(burstCalls, 6)
+  resetRateLimitForTests()
+})
+
 test('what Alex says about itself is the published receipts, in English and Brazilian Portuguese', () => {
   const data = headToHead(alexBench, feed)
   const text = SYSTEM_MSG.content
@@ -1828,6 +2736,25 @@ test('what Alex says about itself is the published receipts, in English and Braz
   ]) assert.ok(text.includes(fact), fact)
   assert.equal(prices(feed)['alex-free'].input_usd_per_1m, 0)
   assert.ok(text.includes('$0 on alex-free'))
+  // The at-cost launch, in the feed's own numbers, with the steady-state formula still stated.
+  const launch = feed.launch_pricing
+  const rate = launch.launch_rate_usd_per_1m
+  assert.equal(data.alex.blended, rate.blended_3_to_1)
+  assert.equal(rate.blended_3_to_1, 0.03)
+  assert.ok(text.includes(`$${rate.blended_3_to_1} per 1M tokens blended (3:1 input:output) at the at-cost launch rate: $${rate.input} input, $${rate.cache_read} cached input and $${rate.output} output per 1M`))
+  assert.ok(text.includes(`a ${launch.launch_margin_rate * 100}% launch margin over the measured RTX PRO 6000 compute floor`))
+  assert.match(launch.compute_floor.hardware, /RTX PRO 6000/)
+  assert.ok(text.includes('the launch is sold at cost; the steady-state formula stays published'))
+  assert.doesNotMatch(text, /\$0\.06\b|\$0\.1485|\$0\.1786/, 'no retired price')
+  // What ships now, as the launch brief states it: the CLI and the assistant voice.
+  for (const fact of [
+    'alex v0.3.0, an 8.57 MiB serverless-first Rust CLI',
+    'FishAudio Drama 3 as the primary self-hosted assistant voice',
+    'FACL v1.0, first-party assistant use',
+    '40.7 ms plain and 52.1 ms cloned time to first audio',
+    '50.4x real time on one RTX 5090',
+    'attach one picture to a message',
+  ]) assert.ok(text.includes(fact), fact)
   // Nothing promised that no receipt holds, and no retired tier name.
   assert.doesNotMatch(text, FORBIDDEN_MAX_RE)
   assert.doesNotMatch(text, /sub-400|370–568|used for training/i)

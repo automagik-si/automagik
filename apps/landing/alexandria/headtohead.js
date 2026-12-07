@@ -1,11 +1,11 @@
 // Alex against GPT-6 Luna at its real production tiers (high and xhigh, never Max), built only
 // from the bundled receipts: alex-bench.json's frontier landscape and open.json's measured runs.
-import { FORBIDDEN_MAX_RE } from './catalogs.js?v=280fc226'
-import { byId, node, number } from './dom.js?v=280fc226'
+import { FORBIDDEN_MAX_RE } from './catalogs.js?v=201de437'
+import { byId, node, number } from './dom.js?v=201de437'
 
 const LUNA_TIERS = [['xhigh', 'vs_gpt_6_luna_xhigh', 'gpt-6-luna-xhigh'], ['high', 'vs_gpt_6_luna_high', 'gpt-6-luna-high']]
 
-const price = value => Number.isFinite(value)
+export const price = value => Number.isFinite(value)
   ? `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`
   : '—'
 
@@ -39,6 +39,15 @@ export function headToHead(alexBench, open) {
   // The 32K receipt's label grew a suffix upstream ("AIME 2025 (32K, 5-arm quant curve)").
   const aime = mirror.find(receipt => /^AIME 2025 \(32K\b/.test(receipt.benchmark))
   const receipts = open?.measured_receipts ?? {}
+  const launchPricing = open?.launch_pricing
+  const launch = launchPricing?.compute_floor && launchPricing?.launch_rate_usd_per_1m
+    ? {
+      margin: launchPricing.launch_margin_rate,
+      hardware: launchPricing.compute_floor.hardware,
+      floorBlended: launchPricing.compute_floor.raw_blended_3_to_1_usd_per_1m,
+      blended: launchPricing.launch_rate_usd_per_1m.blended_3_to_1,
+    }
+    : null
   return {
     alex: {
       name: alex.model,
@@ -64,6 +73,7 @@ export function headToHead(alexBench, open) {
     },
     cluster: receipts.cluster_saturation_2026_12_05,
     radix: receipts.radix_cache_proof_2026_12_06,
+    launch,
     updated: landscape.updated_at,
   }
 }
@@ -89,12 +99,19 @@ export function renderHeroProof(host, data) {
       `Luna xhigh ${number(xhigh.index, 1, 1)} · high ${number(high.index, 1, 1)}`),
     figure(range || `${number(data.alex.peak, 0)}`, 'tok/s · one stream',
       `${number(data.speedRatio, 1, 1)}× Luna’s ~${number(data.lunaMedian, 0)} tok/s`),
-    figure(price(data.alex.blended), 'per 1M · blended',
+    figure(price(data.alex.blended), data.launch ? 'per 1M · at-cost launch' : 'per 1M · blended',
       `${number(data.savingsPct, 0)}% under Luna’s ${price(xhigh.blended)}`),
   ]
   if (machine) items.push(figure(`${machine[1]}× ${machine[2]}`, 'runs on one GPU', 'Apache-2.0 open weights'))
   host.replaceChildren(...items)
 }
+
+// "1x NVIDIA RTX PRO 6000 96GB" -> "RTX PRO 6000".
+export const shortGpu = hardware => String(hardware ?? '').replace(/^\d+x\s+/i, '').replace(/^NVIDIA\s+/i, '').replace(/\s+\d+\s*GB$/i, '')
+
+// The one honest line about where Alex's price comes from while the launch lasts.
+export const launchLine = launch => `Alex's price is the at-cost launch rate: ${number(launch.margin * 100, 0)}% margin`
+  + ` over the measured ${shortGpu(launch.hardware)} compute floor (${price(launch.floorBlended)}/1M raw blended).`
 
 function cell(tag, text, className = '', label = '') {
   const element = node(tag, className, text)
@@ -170,6 +187,7 @@ export function renderHeadToHead(host, data) {
     ' Analysis and OpenAI\'s list price and are not audited by Alexandria. Both tiers shown are the',
     ' effort levels people run in production.',
   )
+  if (data.launch) notes.append(` ${launchLine(data.launch)}`)
   const scroll = node('div', 'h2h-scroll')
   scroll.append(table)
   host.replaceChildren(scroll, notes)

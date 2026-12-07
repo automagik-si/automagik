@@ -1,17 +1,20 @@
 // The Alexandria pages in a real browser. verify-browser.mjs runs this with the rest of the site;
 // `node apps/landing/verify-alexandria.mjs` runs it alone, on its own static server
 // (LANDING_CHROME names the browser, LANDING_EVIDENCE the folder for screenshots, and
-// ALEXANDRIA_QA a folder for the hero's visual review in both themes).
+// ALEXANDRIA_QA a folder for the hero's visual review in both themes). The living orb is drawn
+// with WebGL2 where the browser has it (headless Chrome: its software renderer) and checked a
+// second time on its Canvas2D painter.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { VOICE_ERRORS, voiceError } from './alexandria/voice.js'
 import { onRequest as chatProxy, resetRateLimitForTests } from './functions/api/alexandria/chat.js'
 
 const routes = [
-  ['Overview', '/alexandria/', 'Open weights, ahead of GPT-6 Luna.', 'home'],
+  ['Overview', '/alexandria/', 'Hi, I’m Alex.', 'home'],
   ['Models', '/alexandria/models/', 'Model Cards', 'models'],
   ['Alex-Bench', '/alexandria/benchmarks/', 'Alex-Bench', 'benchmarks'],
   ['Calculator', '/alexandria/calculator/', 'GPU Rent-vs-Buy Calculator', 'calculator'],
@@ -38,8 +41,20 @@ function fakeUpstream(sent, key = {}) {
       return new Response('{"error":{"message":"key not allowed to access model"}}',
         { status: 403, headers: { 'content-type': 'application/json' } })
     }
+    // The same for alex-vision: no other route can see a picture, so the proxy has no stand-in.
+    if (key.refuseVision && body.model === 'alex-vision') {
+      return new Response('{"error":{"message":"key not allowed to access model"}}',
+        { status: 403, headers: { 'content-type': 'application/json' } })
+    }
     const thinking = body.reasoning_effort === 'low' || body.reasoning_effort === 'high'
-    const chunks = [
+    const picture = Array.isArray(body.messages.at(-1).content)
+    const chunks = picture ? [
+      'data: {"choices":[{"delta":{"content":"A sunset: deep indigo above, "}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"gold at the horizon, "}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"and one pale disc low on the right."}}]}\n\n',
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":640,"completion_tokens":24}}\n\n',
+      'data: [DONE]\n\n',
+    ] : [
       ...(thinking ? ['data: {"choices":[{"delta":{"reasoning_content":"PRIVATE_REASONING_TRACE"}}]}\n\n'] : []),
       'data: {"choices":[{"delta":{"content":"Here is a compact version:\\n\\n"}}]}\n\n',
       'data: {"choices":[{"delta":{"content":"```python\\nclass LRU(dict):\\n    pass\\n```\\n\\n"}}]}\n\n',
@@ -78,77 +93,110 @@ function proxyRoute(env, sent, key) {
   }
 }
 
-async function verifyHeroChat(page, context, desktop, origin, width) {
+// A picture made in the page, larger than the hero will send: a 1600×1000 sunset, as PNG bytes.
+const sunset = async page => Buffer.from(await page.evaluate(() => {
+  const canvas = document.createElement('canvas')
+  canvas.width = 1600
+  canvas.height = 1000
+  const context = canvas.getContext('2d')
+  const sky = context.createLinearGradient(0, 0, 0, 1000)
+  sky.addColorStop(0, '#1c2a6b')
+  sky.addColorStop(0.6, '#c2547a')
+  sky.addColorStop(1, '#f2b84b')
+  context.fillStyle = sky
+  context.fillRect(0, 0, 1600, 1000)
+  context.fillStyle = '#fff3c4'
+  context.beginPath()
+  context.arc(1150, 760, 90, 0, 7)
+  context.fill()
+  return canvas.toDataURL('image/png').split(',')[1]
+}), 'base64')
+
+const LISTENING = 'Listening… Your browser turns your voice into text; Alexandria receives only the text.'
+const RECEIPT = route => new RegExp(`^${route} \\| \\d+ tok/s \\| \\d+ ms \\| \\$0\\.03/1M \\| free here$`)
+const receiptOf = turn => turn.locator('.turn-meta span').allTextContents().then(parts => parts.join(' | '))
+const idle = page => page.waitForFunction(() => document.querySelector('#hero-chat').dataset.state === 'idle')
+
+async function verifyHeroChat(page, context, desktop, origin) {
   const chat = page.locator('#hero-chat')
   const modes = page.locator('#chat-modes button')
-  assert.equal(await modes.count(), 4)
-  assert.deepEqual(await modes.evaluateAll(buttons => buttons.map(button =>
-    [button.querySelector('.mode-name').textContent, button.getAttribute('aria-pressed'), button.dataset.model, button.dataset.effort])), [
-    ['Instant', 'true', 'alex-voice', 'off'],
-    ['Turbo', 'false', 'alex-fast', 'off'],
-    ['Fast Think', 'false', 'alex-eco', 'low'],
-    ['Deep', 'false', 'alex-eco', 'high'],
+  const modeState = () => modes.evaluateAll(buttons => buttons.map(button =>
+    [button.querySelector('.mode-name').textContent, button.getAttribute('aria-pressed'), button.dataset.model, button.dataset.effort, button.hidden, button.disabled]))
+  assert.deepEqual(await modeState(), [
+    ['Instant', 'true', 'alex-voice', 'off', false, false],
+    ['Turbo', 'false', 'alex-fast', 'off', false, false],
+    ['Think', 'false', 'alex-eco', 'low', false, false],
+    ['Deep', 'false', 'alex-eco', 'high', false, false],
+    ['Vision', 'false', 'alex-vision', 'off', true, false],
   ])
-  assert.deepEqual(await page.locator('#chat-prompts button').allTextContents(), [
-    'What are you building right now?',
-    'How do you beat GPT-6 Luna?',
-    'Write a fast Rust SSE parser',
-    'Explain 15% Open Books & zero crypto',
-    'Fale em português sobre a Alexandria',
-  ])
-  assert.equal(await page.getByRole('group', { name: 'See what Alex is up to' }).getByRole('button').count(), 5)
+  const prompts = ['What can you do?', 'How are you this fast?', 'Why only $0.03 per 1M tokens?', 'Fale comigo em português']
+  assert.deepEqual(await page.locator('#chat-prompts button').allTextContents(), prompts)
+  assert.equal(await page.getByRole('group', { name: 'Things to ask Alex' }).getByRole('button').count(), 4)
   assert.equal(await page.locator('#chat-log').getAttribute('aria-live'), 'polite')
   assert.equal(await page.locator('#chat-log .turn').count(), 0)
-  assert.equal(await text(page, '#tm-cost'), '$0.1786/1M')
-  assert.equal(await text(page, '#tm-cost-note'), 'free here · list price')
   assert.equal(await page.locator('#chat-presence').textContent(), 'Ready · Instant · alex-voice')
   assert.equal(await chat.getAttribute('data-phase'), 'ready')
   assert.equal(await chat.getAttribute('data-started'), null)
   assert.match(await text(page, '.disclosure'), /AI-generated by Qwen\/Qwen4-35B-A3B \(Apache-2\.0\) · Zero private chat storage · \/privacy\//)
+  assert.equal(await text(page, '.alex-cue'), 'EXPLORE BENCHMARKS, $0.03/1M PRICING & OPEN BOOKS ↓')
+  assert.equal(await page.locator('.alex-cue').getAttribute('href'), '#head-to-head')
+  for (const hidden of ['#chat-clear', '#chat-attachment', '#voice-status', '#voice-lang', '#chat-stop', '#chat-status']) {
+    assert.equal(await page.locator(hidden).isVisible(), false, hidden)
+  }
+  for (const [name, selector] of [['Attach an image', '#chat-attach'], ['Dictate a message', '#chat-mic'], ['Conversation', '#chat-conversation'], ['Send', '#chat-send']]) {
+    assert.equal(await page.getByRole('button', { name, exact: true }).evaluate(button => `#${button.id}`), selector)
+    assert.equal(await page.locator(selector).isVisible(), true, selector)
+  }
 
-  // The chat stage is the Unfold one: frosted glass, a pill composer with its gold cue.
+  // The hero is Alex and nothing else: the greeting, the dotted pill composer with its cue, and
+  // no split, picture, sales headline or figures.
   const look = await page.evaluate(() => {
     const style = selector => getComputedStyle(document.querySelector(selector))
-    const glass = style('#hero-chat')
+    const bar = style('.chatbar')
     return {
-      blur: glass.backdropFilter || glass.webkitBackdropFilter,
-      bar: [style('.chatbar').borderTopLeftRadius, parseFloat(style('.chatbar').minHeight)],
+      bar: [bar.borderTopStyle, bar.borderTopWidth],
       cue: document.querySelector('.chatbar-cue').textContent,
       send: style('#chat-send').borderTopLeftRadius,
+      greeting: document.querySelector('.alex-hero h1').textContent,
       headline: style('#hero-title').fontFamily.split(',')[0].replaceAll('"', ''),
-      eyebrow: document.querySelector('.hero-split .eyebrow').textContent,
-      spec: [...document.querySelectorAll('.hero-spec span')].map(span => span.textContent),
+      brochure: document.querySelectorAll('.hero-split, .hero-copy, .hero-spec, .hero-actions, .holo-stage, .holo-image, .console, .telemetry, .alex-hero img, .alex-hero dl, .alex-hero h2, .alex-hero .button').length,
+      heroText: document.querySelector('.alex-hero').innerText,
     }
   })
-  assert.deepEqual(look, {
-    blur: 'blur(22px) saturate(1.3)',
-    bar: ['9999px', 56],
-    cue: '>_',
-    send: '50%',
-    headline: 'Spectral',
-    eyebrow: 'Alexandria · Open Intelligence',
-    spec: ['Qwen/Qwen4-35B-A3B', 'Apache-2.0', 'Ahead of GPT-6 Luna'],
+  assert.deepEqual({ ...look, heroText: null }, {
+    bar: ['dotted', '2px'], cue: '>', send: '50%', greeting: 'Hi, I’m Alex.', headline: 'Spectral', brochure: 0, heroText: null,
   })
+  assert.doesNotMatch(look.heroText, /Open weights|GPT-6|Luna|\d tok\/s/i)
 
-  // The headline, the proof and the whole chat share the first screen on a desktop.
-  const box = async selector => page.locator(selector).boundingBox()
-  if (desktop) {
-    for (const selector of ['h1', '#hero-proof', '#hero-chat', '.telemetry', '.console-foot', '.hero-actions']) {
-      const rect = await box(selector)
-      assert.ok(rect.y + rect.height <= 900, `${selector} ends at ${rect.y + rect.height}px, below the 900px fold`)
+  // It fills the first screen exactly: a centred column no wider than 760px over a canvas that
+  // runs edge to edge, with the composer and the cue inside the fold and the proof below it.
+  const geometry = () => page.evaluate(() => {
+    const rect = selector => {
+      const box = document.querySelector(selector).getBoundingClientRect()
+      return { top: box.top + scrollY, bottom: box.bottom + scrollY, left: box.left, right: box.right, width: box.width, height: box.height }
     }
-  } else {
-    const rect = await box('#hero-chat')
-    assert.ok(rect.y < 844, `chat starts at ${rect.y}px on a phone`)
-  }
-  const stageHeight = async () => Math.round((await box('.console-stage')).height)
-  const idleStage = await stageHeight()
-  if (qaDir) await page.screenshot({ path: join(qaDir, `hero-${width}-idle.png`) })
+    return {
+      vw: document.documentElement.clientWidth, vh: innerHeight,
+      hero: rect('.alex-hero'), chat: rect('#hero-chat'), canvas: rect('#alex-canvas'), orb: rect('#alex-orb'),
+      bar: rect('.chatbar'), cue: rect('.alex-cue'), proof: rect('#hero-proof'), h2h: rect('#head-to-head'),
+    }
+  })
+  const first = await geometry()
+  assert.ok(Math.abs(first.hero.bottom - first.vh) <= 1.5, `the hero ends at ${first.hero.bottom}px of ${first.vh}px`)
+  assert.ok(first.chat.width <= 760.5 && Math.abs((first.chat.left + first.chat.right) / 2 - first.vw / 2) <= 1, 'one centred column')
+  assert.ok(first.canvas.left <= 0.5 && first.canvas.right >= first.vw - 0.5 && first.canvas.height >= first.hero.height - 1, 'the canvas is full-bleed')
+  assert.ok(Math.abs((first.orb.left + first.orb.right) / 2 - first.vw / 2) <= 1 && Math.abs(first.orb.width - first.orb.height) <= 0.5, 'a round orb at the centre')
+  if (desktop) assert.ok(first.orb.width >= 120 && first.orb.width <= 170, `orb ${first.orb.width}px`)
+  else assert.ok(first.orb.width >= 96, `orb ${first.orb.width}px`)
+  assert.ok(first.bar.bottom <= first.vh && first.cue.bottom <= first.vh, 'the composer and the cue are in the first screen')
+  assert.ok(first.h2h.top >= first.hero.bottom - 1 && first.proof.top >= first.vh, 'the proof sits below the fold')
 
   const sent = []
   const statuses = []
+  const requests = []
   const key = { refuseTurbo: false }
   page.on('response', response => { if (response.url().endsWith('/api/alexandria/chat')) statuses.push(response.status()) })
+  page.on('request', request => { if (request.url().endsWith('/api/alexandria/chat')) requests.push(request.postDataJSON()) })
   const live = proxyRoute({ ALEX_HERO_API_KEY: 'browser-test-key' }, sent, key)
   await page.route(chatURL, live)
   try {
@@ -156,89 +204,89 @@ async function verifyHeroChat(page, context, desktop, origin, width) {
     await page.locator('#chat-prompts button').first().click()
     const lastReply = page.locator('#chat-log .turn-alex').last()
     await lastReply.locator('.chat-code').waitFor()
-    await page.waitForFunction(() => document.querySelector('#hero-chat').dataset.state === 'idle')
+    await idle(page)
+    await lastReply.locator('.turn-meta[data-final="true"]').waitFor()
     assert.deepEqual(sent.map(({ model, reasoning_effort: effort, max_tokens: max }) => [model, effort, max]),
       [['alex-voice', 'none', 384]])
-    assert.match(sent[0].messages[0].content, /^You are Alex[\s\S]*25\.0 on the Artificial Analysis Intelligence Index[\s\S]*Brazilian Portuguese/)
-    assert.deepEqual(sent[0].messages.slice(1), [{ role: 'user', content: 'What are you building right now?' }])
-    assert.equal(await page.locator('#chat-log .turn-user .turn-body').textContent(), 'What are you building right now?')
+    assert.match(sent[0].messages[0].content, /^You are Alex[\s\S]*25\.0 on the Artificial Analysis Intelligence Index[\s\S]*\$0\.03 per 1M tokens blended[\s\S]*Brazilian Portuguese/)
+    assert.deepEqual(sent[0].messages.slice(1), [{ role: 'user', content: prompts[0] }])
+    assert.equal(await page.locator('#chat-log .turn-user .turn-body').innerText(), prompts[0])
     assert.equal(await lastReply.locator('.turn-who').textContent(), 'Alex · Instant')
     assert.equal(await lastReply.locator('.chat-code code').textContent(), 'class LRU(dict):\n    pass')
     assert.equal(await lastReply.locator('li code').textContent(), 'OrderedDict')
     assert.equal(await lastReply.locator('li strong').textContent(), 'oldest')
-    assert.match(await text(page, '#tm-ttft'), /^\d+ ms$/)
-    assert.equal(await text(page, '#tm-ttft-note'), 'server-side')
-    assert.match(await text(page, '#tm-speed'), /^\d+\.\d tok\/s$/)
-    assert.match(await text(page, '#tm-speed-note'), /^48 tokens in \d+ ms$/)
-    assert.equal(await text(page, '#tm-model'), 'Qwen/Qwen4-35B-A3B')
-    assert.equal(await text(page, '#tm-model-note'), 'Apache-2.0 · alex-voice · off')
-    assert.match(await text(page, '#tm-cost'), /^\$0\.0000\d+$/)
-    assert.equal(await text(page, '#tm-cost-note'), 'free here · list price')
     assert.equal(await page.locator('#chat-stop').isVisible(), false)
-    // The reply carries its own receipt, the orb's line reports what was measured, and the
-    // stage kept its height: the chips folded into one row to make room.
-    assert.match((await lastReply.locator('.turn-meta span').allTextContents()).join(' | '),
-      /^TTFT \d+ ms \| \d+\.\d tok\/s \| alex-voice · off \| \$0 here · list \$0\.0000\d+$/)
+    // The reply carries its live speed receipt: the route, the measured speed, the time to the
+    // first token and the launch price. The line under the orb reports the same measurement.
+    assert.match(await receiptOf(lastReply), RECEIPT('alex-voice'))
+    assert.match(await lastReply.locator('.turn-meta').getAttribute('title'), /^48 tokens in \d+ ms · [\s\S]*Qwen\/Qwen4-35B-A3B \(Apache-2\.0\)$/)
     assert.match(await page.locator('#chat-presence').textContent(), /^Ready · TTFT \d+ ms · \d+ tok\/s$/)
     assert.equal(await chat.getAttribute('data-phase'), 'ready')
     assert.equal(await chat.getAttribute('data-started'), '')
     assert.equal(await lastReply.evaluate(turn => turn.classList.contains('is-streaming')), false)
-    assert.equal(await page.locator('.chips-label').isVisible(), false)
-    assert.equal(await page.locator('#chat-prompts').evaluate(chips => getComputedStyle(chips).flexWrap), 'nowrap')
-    if (desktop) assert.equal(await stageHeight(), idleStage)
+    // Once the conversation starts the greeting and the starter prompts make way: the orb
+    // compacts, Clear appears, and the hero keeps its place in the viewport.
+    await page.waitForFunction(() => Math.round(document.querySelector('#alex-orb').getBoundingClientRect().width) === 58)
+    await page.waitForFunction(() => document.querySelector('#hero-title').getBoundingClientRect().height < 2)
+    assert.equal(await page.locator('#chat-prompts').isVisible(), false)
+    assert.equal(await page.locator('#chat-clear').isVisible(), true)
+    const started = await geometry()
+    assert.ok(Math.abs(started.hero.bottom - started.vh) <= 1.5 && started.bar.bottom <= started.vh, 'the conversation scrolls inside the hero')
     const bubble = await page.evaluate(() => {
       const you = getComputedStyle(document.querySelector('.turn-user .turn-body'))
       const alex = getComputedStyle(document.querySelector('.turn-alex .turn-body'))
-      return [you.borderRadius, alex.borderInlineStartWidth, alex.borderInlineStartStyle]
+      const youBox = document.querySelector('.turn-user .turn-body').getBoundingClientRect()
+      const log = document.querySelector('#chat-log').getBoundingClientRect()
+      return [you.borderTopStyle, you.borderTopLeftRadius, alex.borderInlineStartWidth, alex.borderInlineStartStyle,
+        alex.fontFamily.split(',')[0].replaceAll('"', ''), log.right - youBox.right < 24]
     })
-    assert.deepEqual(bubble, ['21px 21px 5px', '2px', 'solid'])
-    if (qaDir) await page.screenshot({ path: join(qaDir, `hero-${width}.png`) })
+    assert.deepEqual(bubble, ['dotted', '23px', '2px', 'solid', 'Spectral', true])
 
-    const requests = []
-    page.on('request', request => { if (request.url().endsWith('/api/alexandria/chat')) requests.push(request.postDataJSON()) })
-    const ask = async (name, message) => {
+    const ask = async (name, message, waitFor = 'evicts the') => {
       const replies = await page.locator('#chat-log .turn-alex').count()
-      await modes.filter({ hasText: name }).click()
-      assert.equal(await modes.filter({ hasText: name }).getAttribute('aria-pressed'), 'true')
+      if (name) {
+        const button = page.locator(`#chat-modes button[value="${name.toLowerCase()}"]`)
+        await button.click()
+        assert.equal(await button.getAttribute('aria-pressed'), 'true')
+      }
       await page.getByLabel('Message Alex').fill(message)
       await page.getByLabel('Message Alex').press('Enter')
-      await page.locator('#chat-log .turn-alex').filter({ hasText: 'evicts the' }).nth(replies).waitFor()
-      await page.waitForFunction(() => document.querySelector('#hero-chat').dataset.state === 'idle')
-      assert.equal(requests.at(-1).messages.at(-1).content, message)
+      await page.locator('#chat-log .turn-alex').nth(replies).filter({ hasText: waitFor }).waitFor()
+      await idle(page)
       assert.deepEqual(Object.keys(requests.at(-1)).sort(), ['effort', 'messages', 'model'])
       assert.equal(await page.getByLabel('Message Alex').inputValue(), '')
     }
 
     // Turbo asks the dedicated alex-fast pool, with thinking off.
     await ask('Turbo', 'Mode check Turbo')
-    assert.equal(await text(page, '#tm-model-note'), 'Apache-2.0 · alex-fast · off')
+    assert.equal(requests.at(-1).messages.at(-1).content, 'Mode check Turbo')
     assert.deepEqual([requests.at(-1).model, requests.at(-1).effort], ['alex-fast', 'off'])
     assert.deepEqual([sent.at(-1).model, sent.at(-1).reasoning_effort], ['alex-fast', 'none'])
     assert.equal(await page.locator('#chat-log .turn-who').last().textContent(), 'Alex · Turbo')
+    assert.match(await receiptOf(page.locator('#chat-log .turn-alex').last()), RECEIPT('alex-fast'))
     assert.equal(await page.locator('#chat-log .turn-note').count(), 0)
     // A demo key without alex-fast: the proxy asks alex-voice instead and the page says so.
     key.refuseTurbo = true
     await ask('Turbo', 'Mode check Turbo fallback')
     key.refuseTurbo = false
     assert.deepEqual(sent.slice(-2).map(body => body.model), ['alex-fast', 'alex-voice'])
-    assert.equal(await text(page, '#tm-model-note'), 'Apache-2.0 · alex-voice · off')
     assert.equal(await page.locator('#chat-log .turn-note').count(), 1)
     assert.equal(await page.locator('#chat-log .turn-note').textContent(),
       'Turbo (alex-fast) is not enabled on this demo key yet, so alex-voice answered.')
-    assert.match((await page.locator('#chat-log .turn-alex').last().locator('.turn-meta span').allTextContents()).join(' | '), /\| alex-voice · off \|/)
+    assert.match(await receiptOf(page.locator('#chat-log .turn-alex').last()), RECEIPT('alex-voice'))
 
-    // Fast Think and Deep send their own model and effort; the reasoning never reaches the page.
-    for (const [label, effort, max] of [['Fast Think', 'low', 384], ['Deep', 'high', 512]]) {
+    // Think and Deep send their own model and effort; the reasoning never reaches the page.
+    for (const [label, effort, max] of [['Think', 'low', 384], ['Deep', 'high', 512]]) {
       await ask(label, `Mode check ${label}`)
       const body = requests.at(-1)
       assert.equal(body.model, 'alex-eco')
       assert.equal(body.effort, effort)
       assert.equal(sent.at(-1).reasoning_effort, effort)
       assert.equal(sent.at(-1).max_tokens, max)
-      assert.equal(await page.locator('#chat-log .turn-who').last().textContent(), `Alex · ${label}`)
-      assert.match(await text(page, '#tm-ttft-note'), /^thought \d+ ms$/)
-      assert.equal(await text(page, '#tm-model-note'), `Apache-2.0 · alex-eco · ${effort}`)
-      assert.equal(await text(page, '#tm-cost-note'), 'free here · list price')
+      const reply = page.locator('#chat-log .turn-alex').last()
+      assert.equal(await reply.locator('.turn-who').textContent(), `Alex · ${label}`)
+      assert.match(await receiptOf(reply), RECEIPT('alex-eco'))
+      assert.match(await reply.locator('.turn-meta').getAttribute('title'), / · thought \d+ ms · /)
     }
     assert.doesNotMatch(await chat.innerText(), /PRIVATE_REASONING_TRACE/)
     // Every turn completed: five 200 streams, each read to its done event, none cut short. The
@@ -250,30 +298,132 @@ async function verifyHeroChat(page, context, desktop, origin, width) {
     assert.ok(requests.at(-1).messages.length >= 3)
     assert.ok(requests.at(-1).messages.length <= 6)
 
+    // ---- A picture ----------------------------------------------------------------------------
+    // The file button: the picture is shrunk in the browser, shown as a removable preview, and
+    // the turn goes to alex-vision whatever mode was chosen.
+    const png = await sunset(page)
+    assert.ok(png.length > 20_000, 'the source picture is a real PNG')
+    await page.locator('#chat-file').setInputFiles({ name: 'sunset.png', mimeType: 'image/png', buffer: png })
+    await page.locator('#chat-attachment:not([hidden])').waitFor()
+    const [, kilobytes] = (await text(page, '#chat-attachment-name')).match(/^1024×640 · (\d+) KB$/) ?? []
+    assert.ok(Number(kilobytes) >= 1 && Number(kilobytes) <= 240, `the preview says ${await text(page, '#chat-attachment-name')}`)
+    assert.equal(await page.locator('#chat-attachment canvas.attachment-thumb[role="img"]').count(), 1)
+    assert.equal(await chat.getAttribute('data-attached'), '')
+    assert.equal(await page.getByLabel('Message Alex').getAttribute('placeholder'), 'Ask about this image…')
+    assert.equal(await page.locator('#chat-presence').textContent(), 'Ready · Vision · alex-vision')
+    assert.deepEqual((await modeState()).map(([name, pressed, , , hidden, disabled]) => [name, pressed, hidden, disabled]), [
+      ['Instant', 'false', false, true], ['Turbo', 'false', false, true], ['Think', 'false', false, true],
+      ['Deep', 'false', false, true], ['Vision', 'true', false, false],
+    ])
+    await ask(null, 'What do you see here?', 'pale disc')
+    const seen = requests.at(-1)
+    assert.deepEqual([seen.model, seen.effort], ['alex-vision', 'off'])
+    assert.ok(seen.messages.slice(0, -1).every(message => typeof message.content === 'string'), 'earlier turns are plain text')
+    const [words, picture] = seen.messages.at(-1).content
+    assert.deepEqual(words, { type: 'text', text: 'What do you see here?' })
+    assert.deepEqual(Object.keys(picture), ['type', 'image_url'])
+    assert.equal(picture.type, 'image_url')
+    assert.deepEqual(Object.keys(picture.image_url), ['url'])
+    const [, base64] = picture.image_url.url.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/) ?? []
+    const jpeg = Buffer.from(base64 ?? '', 'base64')
+    assert.deepEqual([...jpeg.subarray(0, 3)], [0xff, 0xd8, 0xff], 'a real JPEG')
+    assert.ok(jpeg.length > 2000 && jpeg.length <= 240 * 1024, `${jpeg.length} bytes of JPEG`)
+    assert.ok(JSON.stringify(seen).length <= 524288)
+    // The proxy passed exactly that on, to alex-vision, thinking off and store:false.
+    assert.deepEqual([sent.at(-1).model, sent.at(-1).reasoning_effort, sent.at(-1).store], ['alex-vision', 'none', false])
+    assert.deepEqual(sent.at(-1).messages.at(-1), { role: 'user', content: [words, { type: 'image_url', image_url: { url: picture.image_url.url } }] })
+    // The visitor's pill shows the picture; Alex's reply carries the alex-vision receipt.
+    const pill = page.locator('#chat-log .turn-user').last()
+    assert.equal(await pill.locator('canvas.turn-thumb[aria-label="Attached image"]').count(), 1)
+    assert.equal(await pill.locator('canvas.turn-thumb').evaluate(canvas => {
+      const { data } = canvas.getContext('2d').getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1)
+      return data[3] === 255 && data[0] > data[2]
+    }), true, 'the thumbnail is the sunset')
+    assert.equal(await pill.locator('.turn-body p').textContent(), 'What do you see here?')
+    const visionReply = page.locator('#chat-log .turn-alex').last()
+    assert.equal(await visionReply.locator('.turn-who').textContent(), 'Alex · Vision')
+    assert.equal(await visionReply.locator('.turn-body').innerText(), 'A sunset: deep indigo above, gold at the horizon, and one pale disc low on the right.')
+    assert.match(await receiptOf(visionReply), RECEIPT('alex-vision'))
+    // The picture went with its own turn only: the composer is back to text and the chosen mode.
+    assert.equal(await page.locator('#chat-attachment').isVisible(), false)
+    assert.equal(await chat.getAttribute('data-attached'), null)
+    assert.equal(await page.getByLabel('Message Alex').getAttribute('placeholder'), 'Ask Alex anything…')
+    assert.deepEqual((await modeState()).map(([name, pressed, , , hidden, disabled]) => [name, pressed, hidden, disabled]), [
+      ['Instant', 'false', false, false], ['Turbo', 'false', false, false], ['Think', 'false', false, false],
+      ['Deep', 'true', false, false], ['Vision', 'false', true, false],
+    ])
+    await ask('Instant', 'And in one word?')
+    assert.doesNotMatch(JSON.stringify(requests.at(-1)), /image_url|data:image/)
+    assert.ok(requests.at(-1).messages.some(message => message.content === 'What do you see here?'))
+
+    // Pasted into the composer, then removed.
+    await page.evaluate(base64 => {
+      const transfer = new DataTransfer()
+      transfer.items.add(new File([Uint8Array.from(atob(base64), char => char.charCodeAt(0))], 'pasted.png', { type: 'image/png' }))
+      document.querySelector('#chat-input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }))
+    }, png.toString('base64'))
+    await page.locator('#chat-attachment:not([hidden])').waitFor()
+    await page.getByRole('button', { name: 'Remove image', exact: true }).click()
+    assert.equal(await page.locator('#chat-attachment').isVisible(), false)
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'chat-input')
+    assert.equal(await page.locator('#chat-presence').textContent().then(line => line.startsWith('Ready · ')), true)
+    // Dropped on Alex, and sent with no words: the turn asks what the picture shows.
+    assert.equal(await page.evaluate(base64 => {
+      const transfer = new DataTransfer()
+      transfer.items.add(new File([Uint8Array.from(atob(base64), char => char.charCodeAt(0))], 'dropped.png', { type: 'image/png' }))
+      const root = document.querySelector('#hero-chat')
+      const fire = type => root.dispatchEvent(new DragEvent(type, { dataTransfer: transfer, bubbles: true, cancelable: true }))
+      fire('dragenter')
+      const marked = root.hasAttribute('data-drop')
+      fire('dragover')
+      fire('drop')
+      return marked && !root.hasAttribute('data-drop')
+    }, png.toString('base64')), true, 'the drop target is marked while a file is over it')
+    await page.locator('#chat-attachment:not([hidden])').waitFor()
+    const replies = await page.locator('#chat-log .turn-alex').count()
+    await page.getByRole('button', { name: 'Send', exact: true }).click()
+    await page.locator('#chat-log .turn-alex').filter({ hasText: 'pale disc' }).nth(1).waitFor()
+    await idle(page)
+    assert.equal(await page.locator('#chat-log .turn-alex').count(), replies + 1)
+    assert.deepEqual(requests.at(-1).messages.at(-1).content[0], { type: 'text', text: 'What is in this image?' })
+    assert.equal(requests.at(-1).model, 'alex-vision')
+    // Anything that is not a JPEG, PNG or WebP picture is refused in the page, with a sentence.
+    await page.locator('#chat-file').setInputFiles({ name: 'clip.gif', mimeType: 'image/gif', buffer: Buffer.from('GIF89a') })
+    await page.locator('#chat-status').filter({ hasText: 'That file is not a JPEG, PNG or WebP picture.' }).waitFor()
+    await page.locator('#chat-file').setInputFiles({ name: 'vector.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>') })
+    await page.locator('#chat-status').filter({ hasText: 'That file is not a JPEG, PNG or WebP picture.' }).waitFor()
+    await page.locator('#chat-file').setInputFiles({ name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('not a picture at all') })
+    await page.locator('#chat-status').filter({ hasText: 'That picture could not be read.' }).waitFor()
+    assert.equal(await page.locator('#chat-attachment').isVisible(), false)
+    assert.deepEqual(statuses, [200, 200, 200, 200, 200, 200, 200, 200])
+
     await page.getByRole('button', { name: 'Clear', exact: true }).click()
     assert.equal(await page.locator('#chat-log .turn').count(), 0)
-    assert.equal(await page.locator('#chat-empty').isVisible(), true)
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'chat-input')
     assert.equal(await chat.getAttribute('data-started'), null)
-    assert.equal(await page.locator('.chips-label').isVisible(), true)
-    await modes.filter({ hasText: 'Instant' }).click()
+    assert.equal(await page.locator('#chat-clear').isVisible(), false)
+    assert.equal(await page.locator('#chat-status').isVisible(), false)
+    await page.locator('#chat-prompts button').first().waitFor()
+    await page.waitForFunction(() => document.querySelector('#hero-title').getBoundingClientRect().height > 20)
     assert.equal(await page.locator('#chat-presence').textContent(), 'Ready · Instant · alex-voice')
   } finally {
     await page.unroute(chatURL, live)
   }
 
-  // While Alex works, the orb's line and the phase say so; nothing of the reasoning is shown.
+  // While Alex works, the orb's line, the phase and the orb's own energy say so.
+  const orbEnergy = () => page.evaluate(() => document.querySelector('#alex-canvas').alexOrb.peek().energy)
   let releaseSlow = null
   const slowRoute = async route => {
     await new Promise(done => { releaseSlow = done })
     await route.fulfill({
       status: 200,
       headers: { 'content-type': 'text/event-stream' },
-      body: 'data: {"type":"meta","route":"alex-voice","requested_route":"alex-voice","fallback":false,"effort":"off","model":"Qwen/Qwen4-35B-A3B","license":"Apache-2.0"}\n\ndata: {"type":"delta","text":"Done."}\n\ndata: {"type":"done","route":"alex-voice","effort":"off","ttft_ms":40,"reasoning_ms":null,"elapsed_ms":80,"completion_tokens":2,"tok_per_s":50,"cost_usd":0,"list_cost_usd":0.000001}\n\n',
+      body: 'data: {"type":"meta","route":"alex-voice","requested_route":"alex-voice","fallback":false,"effort":"off","model":"Qwen/Qwen4-35B-A3B","license":"Apache-2.0","route_usd_per_1m":{"input":0.024,"output":0.048,"blended":0.03}}\n\ndata: {"type":"delta","text":"Done."}\n\ndata: {"type":"done","route":"alex-voice","effort":"off","ttft_ms":40,"reasoning_ms":null,"elapsed_ms":80,"completion_tokens":2,"tok_per_s":50,"cost_usd":0,"list_cost_usd":0.000001}\n\n',
     })
   }
   await page.route(chatURL, slowRoute)
   try {
+    assert.equal(await orbEnergy(), 0)
     await page.getByLabel('Message Alex').fill('Phase check')
     await page.getByLabel('Message Alex').press('Enter')
     await page.waitForFunction(() => document.querySelector('#hero-chat').dataset.state === 'streaming')
@@ -281,10 +431,15 @@ async function verifyHeroChat(page, context, desktop, origin, width) {
     assert.equal(await page.locator('#chat-presence').textContent(), 'Connecting…')
     assert.equal(await page.locator('#chat-stop').isVisible(), true)
     assert.equal(await page.locator('#chat-send').isVisible(), false)
+    // The receipt is already ticking: the route, the wait so far, the price.
+    assert.match(await receiptOf(page.locator('#chat-log .turn-alex').last()), /^alex-voice \| \d+ ms… \| \$0\.03\/1M \| free here$/)
+    await page.waitForFunction(() => document.querySelector('#alex-canvas').alexOrb.peek().energy === 0.45)
     releaseSlow()
-    await page.waitForFunction(() => document.querySelector('#hero-chat').dataset.state === 'idle')
+    await idle(page)
     assert.equal(await chat.getAttribute('data-phase'), 'ready')
     assert.equal(await page.locator('#chat-log .turn-alex .turn-body').last().innerText(), 'Done.')
+    assert.equal(await receiptOf(page.locator('#chat-log .turn-alex').last()), 'alex-voice | 50 tok/s | 40 ms | $0.03/1M | free here')
+    await page.waitForFunction(() => document.querySelector('#alex-canvas').alexOrb.peek().energy === 0)
     await page.getByRole('button', { name: 'Clear', exact: true }).click()
   } finally {
     releaseSlow?.()
@@ -306,7 +461,7 @@ async function verifyHeroChat(page, context, desktop, origin, width) {
     await page.waitForFunction(() => document.querySelector('#hero-chat').dataset.state === 'streaming')
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'chat-stop')
     await page.keyboard.press('Enter')
-    await page.waitForFunction(() => document.querySelector('#hero-chat').dataset.state === 'idle')
+    await idle(page)
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'chat-input')
     await page.getByRole('button', { name: 'Clear', exact: true }).click()
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'chat-input')
@@ -332,20 +487,39 @@ async function verifyHeroChat(page, context, desktop, origin, width) {
     assert.equal(await status.getByRole('link', { name: 'Alex-Bench' }).getAttribute('href'), '/alexandria/benchmarks/')
     assert.equal(await status.getByRole('link', { name: 'llm.automagik.si' }).getAttribute('href'), 'https://llm.automagik.si')
     assert.equal(await errorPage.locator('#chat-log .turn').count(), 0)
-    assert.equal(await errorPage.getByLabel('Message Alex').inputValue(), 'How do you beat GPT-6 Luna?')
+    assert.equal(await errorPage.getByLabel('Message Alex').inputValue(), prompts[1])
     assert.equal(await errorPage.locator('#hero-chat').getAttribute('data-state'), 'idle')
-    if (qaDir) await errorPage.screenshot({ path: join(qaDir, `hero-${width}-offline.png`) })
+    assert.equal(await errorPage.locator('#hero-chat').getAttribute('data-started'), null)
+    await errorPage.unrouteAll()
+
+    // A demo key without alex-vision: no other route can see the picture, so nothing answers in
+    // its place. The page says exactly that, and hands the picture and the words back.
+    const refused = []
+    await errorPage.route(chatURL, proxyRoute({ ALEX_HERO_API_KEY: 'browser-test-key' }, refused, { refuseVision: true }))
+    await errorPage.locator('#chat-file').setInputFiles({ name: 'sunset.png', mimeType: 'image/png', buffer: await sunset(errorPage) })
+    await errorPage.locator('#chat-attachment:not([hidden])').waitFor()
+    await errorPage.getByLabel('Message Alex').fill('Can you see this?')
+    await errorPage.getByLabel('Message Alex').press('Enter')
+    await status.filter({ hasText: 'Vision is not enabled on this demo key yet.' }).waitFor()
+    assert.match(await status.innerText(), /Alex did not see it and nothing was answered/)
+    assert.deepEqual(refused.map(body => body.model), ['alex-vision'], 'never retried on a route that cannot see')
+    assert.equal(await errorPage.locator('#chat-log .turn').count(), 0)
+    assert.equal(await errorPage.getByLabel('Message Alex').inputValue(), 'Can you see this?')
+    assert.equal(await errorPage.locator('#chat-attachment').isVisible(), true)
+    await errorPage.getByRole('button', { name: 'Remove image', exact: true }).click()
+    await errorPage.getByLabel('Message Alex').fill('')
     await errorPage.unrouteAll()
 
     // Rate limited: a countdown, and nothing can be sent until it ends.
     await errorPage.route(chatURL, route => route.fulfill({
       status: 429, headers: { 'Retry-After': '30' }, json: { error: 'rate_limited', retry_after_s: 30 },
     }))
+    await errorPage.getByLabel('Message Alex').fill(prompts[1])
     await errorPage.getByRole('button', { name: 'Send', exact: true }).click()
     await status.filter({ hasText: 'Rate limit reached.' }).waitFor()
     assert.match(await status.innerText(), /Try again in (30|29|28) s\./)
     assert.equal(await errorPage.getByRole('button', { name: 'Send', exact: true }).isDisabled(), true)
-    assert.equal(await errorPage.locator('#chat-prompts button:disabled').count(), 5)
+    assert.equal(await errorPage.locator('#chat-prompts button:disabled').count(), 4)
     assert.equal(await errorPage.locator('#chat-log .turn').count(), 0)
     await errorPage.unrouteAll()
 
@@ -361,15 +535,15 @@ async function verifyHeroChat(page, context, desktop, origin, width) {
       assert.equal(await fresh.locator('#chat-log .turn').count(), 0)
       // The failed message went back into the composer. A new draft typed over it survives
       // the retry, which sends the message that failed.
-      assert.equal(await fresh.getByLabel('Message Alex').inputValue(), 'Write a fast Rust SSE parser')
+      assert.equal(await fresh.getByLabel('Message Alex').inputValue(), prompts[2])
       await fresh.getByLabel('Message Alex').fill('A new draft, typed after the failure')
       await fresh.unrouteAll()
       const retried = []
       await fresh.route(chatURL, proxyRoute({ ALEX_HERO_API_KEY: 'browser-test-key' }, retried))
       await fresh.getByRole('button', { name: 'Try again' }).click()
       await fresh.locator('#chat-log .turn-alex .chat-code').waitFor()
-      await fresh.waitForFunction(() => document.querySelector('#hero-chat').dataset.state === 'idle')
-      assert.equal(retried[0].messages.at(-1).content, 'Write a fast Rust SSE parser')
+      await idle(fresh)
+      assert.equal(retried[0].messages.at(-1).content, prompts[2])
       assert.equal(await fresh.getByLabel('Message Alex').inputValue(), 'A new draft, typed after the failure')
       assert.equal(await fresh.locator('#chat-status').isVisible(), false)
       await fresh.unrouteAll()
@@ -403,134 +577,471 @@ async function verifyHeroChat(page, context, desktop, origin, width) {
 }
 
 // Night is the default. The header switch turns the page to Day, keeps the choice for the next
-// visit (theme.js applies it in the head, before the first paint), and turns it back.
-async function verifyTheme(page, desktop) {
+// visit (theme.js applies it in the head, before the first paint), and turns it back. The orb is
+// repainted in each theme's own palette.
+async function verifyTheme(page) {
   const state = () => page.evaluate(() => {
     const root = document.documentElement
     const button = document.querySelector('#theme-switch')
     const shown = selector => getComputedStyle(document.querySelector(selector)).display !== 'none'
-    const canvas = document.querySelector('.alex-dust')
-    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
-    let lit = 0
-    for (let index = 3; index < pixels.length; index += 4) if (pixels[index]) lit += 1
     return {
       theme: root.dataset.theme,
       stored: localStorage.getItem('alexandria-theme'),
       scheme: getComputedStyle(root).colorScheme,
       ground: getComputedStyle(document.body).backgroundColor,
-      picture: getComputedStyle(document.querySelector('.holo-image')).backgroundImage.match(/alexandria-hologram-[\w-]+\.webp/)?.[0],
+      greeting: getComputedStyle(document.querySelector('#hero-title')).color,
       lockup: [shown('.brand-cream'), shown('.brand-ink')],
       offers: document.querySelector('#theme-switch-label').textContent,
       label: button.getAttribute('aria-label'),
       now: button.dataset.modeNow,
-      dust: lit > 0,
     }
   })
-  const size = desktop ? '' : '-960'
+  // One painted frame, read back: the rosette is there, in several hue families, among stars.
+  const orb = async (theme, hues) => {
+    const frame = await page.evaluate(() => document.querySelector('#alex-canvas').alexOrb.sample())
+    assert.ok(frame.orb > 400 && frame.lit > frame.orb + 20, `${theme}: ${frame.orb} orb pixels of ${frame.lit} lit`)
+    assert.ok(frame.hues >= hues, `${theme}: the rosette shows ${frame.hues} hue families`)
+    return frame
+  }
   const night = {
-    theme: 'night', stored: null, scheme: 'dark', ground: 'rgb(11, 13, 18)',
-    picture: `alexandria-hologram-night${size}.webp`, lockup: [true, false],
-    offers: 'Day', label: 'Switch to Day theme', now: 'night', dust: true,
+    theme: 'night', stored: null, scheme: 'dark', ground: 'rgb(11, 13, 18)', greeting: 'rgb(235, 230, 218)',
+    lockup: [true, false], offers: 'Day', label: 'Switch to Day theme', now: 'night',
   }
   const day = {
-    theme: 'day', stored: 'day', scheme: 'light', ground: 'rgb(239, 230, 213)',
-    picture: `alexandria-hologram-day${size}.webp`, lockup: [false, true],
-    offers: 'Night', label: 'Switch to Night theme', now: 'day', dust: true,
+    theme: 'day', stored: 'day', scheme: 'light', ground: 'rgb(239, 230, 213)', greeting: 'rgb(34, 25, 17)',
+    lockup: [false, true], offers: 'Night', label: 'Switch to Night theme', now: 'day',
   }
   assert.deepEqual(await state(), night)
+  await orb('night', 5)
   // theme.js is a plain blocking script in the head: it runs before anything is painted.
   assert.deepEqual(await page.evaluate(() => {
     const script = document.querySelector('head script[src^="/alexandria/theme.js"]')
     return [script.type, script.async, script.defer, Boolean(script.compareDocumentPosition(document.body) & Node.DOCUMENT_POSITION_FOLLOWING)]
   }), ['', false, false, true])
 
-  // Each step waits for the theme's picture to arrive, so the next step never cancels its request.
-  const dayPicture = page.waitForResponse(response => response.url().endsWith(`/alexandria/assets/${day.picture}`))
   await page.getByRole('button', { name: 'Switch to Day theme' }).click()
   assert.deepEqual(await state(), day)
-  assert.equal((await dayPicture).status(), 200)
+  await orb('day', 3)
   await page.waitForLoadState('networkidle')
   await page.reload({ waitUntil: 'networkidle' })
   await page.locator('#hero-chat[data-ready="true"]').waitFor()
   await page.locator('#hero-proof .proof-figure').first().waitFor()
   assert.deepEqual(await state(), day)
-  // Text stays readable on the Day ground: the headline is ink, not the Night ivory.
-  assert.equal(await page.locator('.hero-lead').evaluate(element => getComputedStyle(element).color), 'rgb(90, 70, 51)')
+  await orb('day', 3)
   await page.getByRole('button', { name: 'Switch to Night theme' }).click()
   assert.deepEqual(await state(), { ...night, stored: 'night' })
-  assert.equal(await page.locator('.hero-lead').evaluate(element => getComputedStyle(element).color), 'rgb(167, 171, 185)')
+  await orb('night', 5)
 }
 
-// With motion allowed the dust drifts: two frames a moment apart are not the same picture. The
-// rest of the run asks for reduced motion, where the field is one still frame.
-async function verifyDustMotion(browser, origin) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
-  try {
+// The orb is alive. With motion allowed it turns every frame, leans toward the pointer in 3D,
+// speeds up while Alex works and sparks on each token; it stops off screen and in a hidden tab;
+// with reduced motion it is one still frame; and without WebGL2 the Canvas2D painter draws it.
+async function verifyOrb(browser, origin) {
+  const open = async (options, init) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...options })
+    if (init) await context.addInitScript(init)
     const page = await context.newPage()
-    await page.goto(origin + '/alexandria/', { waitUntil: 'load' })
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+    await page.goto(origin + '/alexandria/', { waitUntil: 'networkidle' })
     await page.locator('#hero-chat[data-ready="true"]').waitFor()
-    const frame = () => page.evaluate(() => {
-      const canvas = document.querySelector('.alex-dust')
-      const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
-      let sum = 0
-      for (let index = 0; index < pixels.length; index += 4) sum = (sum * 31 + pixels[index + 3] * (index + 1)) % 2147483647
-      return sum
+    await page.locator('#hero-proof .proof-figure').first().waitFor()
+    await page.evaluate(() => document.fonts.ready)
+    return { context, page, errors }
+  }
+  const peek = page => page.evaluate(() => document.querySelector('#alex-canvas').alexOrb.peek())
+  const sample = page => page.evaluate(() => document.querySelector('#alex-canvas').alexOrb.sample())
+  const canvasState = page => page.evaluate(() => {
+    const canvas = document.querySelector('#alex-canvas')
+    return { renderer: canvas.dataset.renderer, motion: canvas.dataset.motion, width: canvas.width, css: canvas.getBoundingClientRect().width }
+  })
+  const orbPicture = page => page.locator('#alex-orb').screenshot()
+  const painted = (frame, name, hues) => {
+    assert.ok(frame.orb > 400 && frame.lit > frame.orb + 20, `${name}: ${frame.orb} orb pixels of ${frame.lit} lit`)
+    assert.ok(frame.hues >= hues, `${name}: ${frame.hues} hue families`)
+    assert.ok(frame.points > 400, `${name}: ${frame.points} points`)
+  }
+  const renderers = []
+
+  const moving = await open({})
+  try {
+    const { page } = moving
+    const hasGL = await page.evaluate(() => Boolean(document.createElement('canvas').getContext('webgl2')))
+    const state = await canvasState(page)
+    assert.equal(state.renderer, hasGL ? 'webgl2' : 'canvas2d', 'WebGL2 is used wherever the browser has it')
+    assert.equal(state.motion, 'running')
+    renderers.push(state.renderer)
+    painted(await sample(page), state.renderer, 5)
+    // It moves: the clocks advance, frames are drawn, and two pictures a moment apart differ.
+    const before = await peek(page)
+    const pictureBefore = await orbPicture(page)
+    await page.waitForTimeout(500)
+    const after = await peek(page)
+    assert.ok(after.frames >= before.frames + 3, `${after.frames - before.frames} frames in half a second`)
+    assert.ok(after.turn > before.turn && after.clock > before.clock)
+    const idleRate = (after.turn - before.turn) / (after.clock - before.clock)
+    assert.ok(idleRate > 0.95 && idleRate < 1.1, `at rest the orbital clock keeps wall time: ${idleRate}`)
+    assert.notEqual(Buffer.compare(pictureBefore, await orbPicture(page)), 0, 'the orb is a different picture half a second later')
+    assert.ok(after.ratio <= 2, `pixel ratio ${after.ratio}`)
+
+    // 3D parallax: it leans toward the pointer, each way, and returns.
+    await page.mouse.move(1270, 450)
+    await page.waitForFunction(() => document.querySelector('#alex-canvas').alexOrb.peek().yaw > 0.25)
+    await page.mouse.move(10, 450)
+    await page.waitForFunction(() => document.querySelector('#alex-canvas').alexOrb.peek().yaw < -0.25)
+    await page.mouse.move(640, 890)
+    await page.waitForFunction(() => {
+      const { yaw, pitch } = document.querySelector('#alex-canvas').alexOrb.peek()
+      return Math.abs(yaw) < 0.1 && pitch > 0.2
     })
-    const frames = new Set()
-    for (let sample = 0; sample < 4; sample += 1) {
-      frames.add(await frame())
-      await page.waitForTimeout(220)
-    }
-    assert.ok(frames.size > 1, 'the dust canvas animates when motion is allowed')
-    const still = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' })
-    try {
-      const quiet = await still.newPage()
-      // Wait until the page has settled: the field is drawn again when the hero changes size.
-      await quiet.goto(origin + '/alexandria/', { waitUntil: 'networkidle' })
-      await quiet.locator('#hero-chat[data-ready="true"]').waitFor()
-      await quiet.locator('#hero-proof .proof-figure').first().waitFor()
-      await quiet.evaluate(() => document.fonts.ready)
-      await quiet.waitForTimeout(200)
-      const hash = () => quiet.evaluate(() => {
-        const canvas = document.querySelector('.alex-dust')
-        return [...canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data].reduce((sum, value, index) => (sum * 31 + value * (index + 1)) % 2147483647, 0)
+    await page.mouse.move(640, 450)
+
+    // Energy: while Alex connects the orbital clock runs faster; each token adds a spark; and it
+    // settles when the reply ends.
+    let release = null
+    await page.route(chatURL, async route => {
+      await new Promise(done => { release = done })
+      await route.fulfill({
+        status: 200, headers: { 'content-type': 'text/event-stream' },
+        body: 'data: {"type":"meta","route":"alex-voice","requested_route":"alex-voice","fallback":false,"effort":"off"}\n\ndata: {"type":"delta","text":"Sparks fly."}\n\ndata: {"type":"done","route":"alex-voice","effort":"off","ttft_ms":40,"elapsed_ms":80,"completion_tokens":3,"tok_per_s":75,"cost_usd":0}\n\n',
       })
-      const first = await hash()
-      await quiet.waitForTimeout(300)
-      assert.equal(await hash(), first, 'with reduced motion the dust is one still frame')
-      assert.equal(await quiet.locator('.orb').evaluate(orb => getComputedStyle(orb).animationName), 'none')
-    } finally {
-      await still.close()
+    })
+    await page.getByLabel('Message Alex').fill('Energy check')
+    await page.getByLabel('Message Alex').press('Enter')
+    await page.waitForFunction(() => document.querySelector('#alex-canvas').alexOrb.peek().energy > 0.3)
+    const busyFrom = await peek(page)
+    await page.waitForTimeout(400)
+    const busyTo = await peek(page)
+    const busyRate = (busyTo.turn - busyFrom.turn) / (busyTo.clock - busyFrom.clock)
+    assert.ok(busyRate > 1.4, `while Alex works the orbital clock runs ${busyRate}× wall time`)
+    await page.evaluate(() => {
+      window.__spark = 0
+      const orb = document.querySelector('#alex-canvas').alexOrb
+      const watch = () => {
+        window.__spark = Math.max(window.__spark, orb.peek().spark)
+        requestAnimationFrame(watch)
+      }
+      watch()
+    })
+    release()
+    await idle(page)
+    await page.waitForFunction(() => window.__spark > 0.1)
+    await page.waitForFunction(() => document.querySelector('#alex-canvas').alexOrb.peek().energy < 0.1)
+    await page.unrouteAll()
+
+    // Off screen and in a hidden tab no frame is drawn.
+    const frozen = async reason => {
+      await page.waitForFunction(() => document.querySelector('#alex-canvas').dataset.motion === 'paused')
+      const from = (await peek(page)).frames
+      await page.waitForTimeout(250)
+      assert.equal((await peek(page)).frames, from, `no frame is drawn ${reason}`)
     }
+    const running = () => page.waitForFunction(() => document.querySelector('#alex-canvas').dataset.motion === 'running')
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+    await frozen('off screen')
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await running()
+    const hide = hidden => page.evaluate(value => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => value })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, hidden)
+    await hide(true)
+    await frozen('in a hidden tab')
+    await hide(false)
+    await running()
+
+    // Day: the same scene in the Day palette, on the pale ground.
+    await page.getByRole('button', { name: 'Switch to Day theme' }).click()
+    painted(await sample(page), `${state.renderer} day`, 3)
+    assert.deepEqual(moving.errors, [])
   } finally {
-    await context.close()
+    await moving.context.close()
+  }
+
+  // Reduced motion, on a 3× screen: one still frame, drawn at no more than 2× the CSS size.
+  const still = await open({ reducedMotion: 'reduce', deviceScaleFactor: 3 })
+  try {
+    const { page } = still
+    const state = await canvasState(page)
+    assert.equal(state.motion, 'still')
+    assert.equal(state.width, Math.round(state.css * 2), 'the canvas is capped at a pixel ratio of 2')
+    painted(await sample(page), 'still frame', 5)
+    const from = await peek(page)
+    const picture = await orbPicture(page)
+    await page.waitForTimeout(400)
+    const to = await peek(page)
+    assert.deepEqual([to.frames, to.turn, to.clock], [from.frames, from.turn, from.clock], 'with reduced motion nothing advances')
+    assert.equal(Buffer.compare(picture, await orbPicture(page)), 0, 'with reduced motion the orb is one still picture')
+    assert.equal(from.ratio, 2)
+    assert.deepEqual(still.errors, [])
+  } finally {
+    await still.context.close()
+  }
+
+  // No WebGL2: the Canvas2D painter projects the same scene, and it is just as alive.
+  const flat = await open({}, () => {
+    const real = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function getContext(type, ...rest) {
+      return type === 'webgl2' || type === 'webgl' ? null : real.call(this, type, ...rest)
+    }
+  })
+  try {
+    const { page } = flat
+    const state = await canvasState(page)
+    assert.deepEqual([state.renderer, state.motion], ['canvas2d', 'running'])
+    renderers.push(state.renderer)
+    painted(await sample(page), 'canvas2d', 5)
+    const before = await peek(page)
+    await page.waitForTimeout(400)
+    const after = await peek(page)
+    assert.ok(after.frames >= before.frames + 3 && after.turn > before.turn, 'the 2D painter animates')
+    await page.getByRole('button', { name: 'Switch to Day theme' }).click()
+    painted(await sample(page), 'canvas2d day', 3)
+    assert.deepEqual(flat.errors, [])
+  } finally {
+    await flat.context.close()
+  }
+  return renderers
+}
+
+// Voice. In this browser as it is (headless Chrome has no microphone to give) the buttons answer
+// with a sentence and nothing throws. With no speech API at all the page says so. And with a
+// stand-in recogniser, synthesiser and microphone the whole hands-free conversation runs: heard,
+// sent, spoken sentence by sentence, the orb pulsing with the microphone's level through a real
+// AnalyserNode, interrupted when the visitor talks over Alex, and resting after a long silence.
+async function verifyVoice(browser, origin) {
+  const open = async (init, options = {}) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...options })
+    if (init) await context.addInitScript(init)
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+    await page.route(chatURL, proxyRoute({ ALEX_HERO_API_KEY: 'browser-test-key' }, []))
+    await page.goto(origin + '/alexandria/', { waitUntil: 'networkidle' })
+    await page.locator('#hero-chat[data-ready="true"]').waitFor()
+    return { context, page, errors }
+  }
+  const pressed = (page, selector) => page.locator(selector).getAttribute('aria-pressed')
+  const stillChats = async page => {
+    await page.locator('#chat-prompts button').first().click()
+    await page.locator('#chat-log .turn-alex .chat-code').waitFor()
+    await idle(page)
+  }
+
+  // As the browser is: whatever its speech API does without a microphone, the page stays whole.
+  const native = await open(null, { reducedMotion: 'reduce' })
+  try {
+    const { page } = native
+    const known = new Set([...Object.values(VOICE_ERRORS), voiceError('anything-else'), LISTENING,
+      'This browser cannot speak replies aloud, so Alex will answer in text.'])
+    for (const selector of ['#chat-mic', '#chat-conversation']) {
+      await page.locator(selector).click()
+      await page.locator('#voice-status:not([hidden])').waitFor()
+      // A refusal can arrive a moment after the recogniser started.
+      await page.waitForTimeout(600)
+      const said = await page.locator('#voice-status').textContent()
+      assert.ok(known.has(said), `${selector}: “${said}”`)
+      if (await pressed(page, selector) === 'true') await page.keyboard.press('Escape')
+      if (await pressed(page, selector) === 'true') await page.locator(selector).click()
+      assert.equal(await pressed(page, selector), 'false', selector)
+    }
+    assert.equal(await page.locator('#hero-chat').getAttribute('data-voice'), null)
+    await stillChats(page)
+    assert.deepEqual(native.errors, [])
+  } finally {
+    await native.context.close()
+  }
+
+  // No speech API: a plain sentence, and Alex still answers what is typed.
+  const without = await open(() => {
+    for (const name of ['SpeechRecognition', 'webkitSpeechRecognition']) {
+      Object.defineProperty(window, name, { configurable: true, value: undefined })
+    }
+  }, { reducedMotion: 'reduce' })
+  try {
+    const { page } = without
+    for (const selector of ['#chat-mic', '#chat-conversation']) {
+      await page.locator(selector).click()
+      assert.equal(await page.locator('#voice-status').textContent(), VOICE_ERRORS.unsupported)
+      assert.equal(await page.locator('#voice-status').evaluate(status => status.classList.contains('error')), true)
+      assert.equal(await pressed(page, selector), 'false')
+    }
+    await stillChats(page)
+    assert.deepEqual(without.errors, [])
+  } finally {
+    await without.context.close()
+  }
+
+  // The whole conversation, on stand-ins the test drives.
+  const hands = await open(() => {
+    const voice = { starts: [], spoken: [], interrupted: 0, current: null, tone() {} }
+    window.__voice = voice
+    class Recognition {
+      start() {
+        voice.starts.push(this.lang)
+        voice.current = this
+      }
+      stop() { this.onend?.() }
+      abort() {}
+    }
+    voice.say = text => {
+      const heard = voice.current
+      heard.onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript: text }], { isFinal: true })] })
+      heard.onend?.()
+    }
+    voice.silence = () => voice.current.onend?.()
+    Object.defineProperty(window, 'SpeechRecognition', { configurable: true, value: Recognition })
+    Object.defineProperty(window, 'webkitSpeechRecognition', { configurable: true, value: Recognition })
+    // A synthesiser that takes 1.2 s a sentence, one at a time, and can be cut off.
+    const queue = []
+    let playing = null, timer = 0
+    const next = () => {
+      playing = queue.shift() ?? null
+      if (!playing) return
+      playing.onstart?.()
+      timer = setTimeout(() => {
+        const said = playing
+        playing = null
+        said.onend?.()
+        next()
+      }, 1200)
+    }
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: {
+        speak(utterance) {
+          voice.spoken.push([utterance.lang, utterance.text])
+          queue.push(utterance)
+          if (!playing) next()
+        },
+        cancel() {
+          clearTimeout(timer)
+          const cut = [playing, ...queue.splice(0)].filter(Boolean)
+          playing = null
+          voice.interrupted += cut.length
+          for (const utterance of cut) setTimeout(() => utterance.onerror?.({ error: 'interrupted' }), 0)
+        },
+        getVoices: () => [],
+      },
+    })
+    window.SpeechSynthesisUtterance = class Utterance {
+      constructor(text) { this.text = text }
+    }
+    // A microphone the test can raise and lower: an oscillator through a real Web Audio graph.
+    navigator.mediaDevices.getUserMedia = async () => {
+      const context = new AudioContext()
+      await context.resume()
+      const oscillator = context.createOscillator()
+      const gain = context.createGain()
+      gain.gain.value = 0
+      const out = context.createMediaStreamDestination()
+      oscillator.connect(gain).connect(out)
+      oscillator.start()
+      voice.tone = level => { gain.gain.value = level }
+      return out.stream
+    }
+  })
+  try {
+    const { page } = hands
+    const chat = page.locator('#hero-chat')
+    const starts = count => page.waitForFunction(wanted => window.__voice.starts.length === wanted, count)
+    const level = () => page.evaluate(() => document.querySelector('#alex-canvas').alexOrb.peek().level)
+    await page.getByRole('button', { name: 'Conversation', exact: true }).click()
+    await starts(1)
+    await page.locator('#hero-chat[data-voice="listening"]').waitFor()
+    assert.equal(await pressed(page, '#chat-conversation'), 'true')
+    assert.equal(await chat.getAttribute('data-conversation'), '')
+    assert.equal(await page.locator('#voice-status').textContent(), LISTENING)
+    assert.equal(await page.locator('#chat-presence').textContent(), 'Listening…')
+    assert.equal(await page.locator('#voice-lang').textContent(), 'EN')
+    assert.deepEqual(await page.evaluate(() => window.__voice.starts), ['en-US'])
+    // The orb swells with the microphone's level, read from the analyser, and falls with it.
+    assert.ok(await level() < 0.05, 'a silent microphone')
+    await page.evaluate(() => window.__voice.tone(0.8))
+    await page.waitForFunction(() => document.querySelector('#alex-canvas').alexOrb.peek().level > 0.5)
+    await page.evaluate(() => window.__voice.tone(0))
+    await page.waitForFunction(() => document.querySelector('#alex-canvas').alexOrb.peek().level < 0.05)
+    // Brazilian Portuguese and back: the recogniser is restarted in the chosen language.
+    await page.locator('#voice-lang').click()
+    await starts(2)
+    assert.equal(await page.locator('#voice-lang').textContent(), 'PT-BR')
+    await page.locator('#voice-lang').click()
+    await starts(3)
+    assert.deepEqual(await page.evaluate(() => window.__voice.starts), ['en-US', 'pt-BR', 'en-US'])
+
+    // What was heard is sent as the turn; the reply is spoken as it streams, code left out.
+    await page.evaluate(() => window.__voice.say('Hello from voice'))
+    await page.locator('#chat-log .turn-user').filter({ hasText: 'Hello from voice' }).waitFor()
+    await page.locator('#hero-chat[data-voice="speaking"]').waitFor()
+    await page.locator('#chat-log .turn-alex .chat-code').waitFor()
+    await idle(page)
+    assert.deepEqual(await page.evaluate(() => window.__voice.spoken),
+      [['en-US', 'Here is a compact version:'], ['en-US', 'uses OrderedDict'], ['en-US', 'evicts the oldest key']])
+    assert.equal(await page.locator('#chat-presence').textContent(), 'Speaking…')
+    await page.waitForFunction(() => document.querySelector('#alex-canvas').alexOrb.peek().level > 0.15)
+    assert.equal(await page.evaluate(() => window.__voice.starts.length), 3, 'Alex does not listen to itself')
+
+    // Barge-in: the visitor talks over Alex. The speech stops at once and Alex listens again.
+    await page.waitForTimeout(700)
+    assert.equal(await page.evaluate(() => window.__voice.interrupted), 0)
+    await page.evaluate(() => window.__voice.tone(0.9))
+    await starts(4)
+    await page.evaluate(() => window.__voice.tone(0))
+    assert.ok(await page.evaluate(() => window.__voice.interrupted) >= 1, 'the sentence being spoken was cut')
+    await page.locator('#hero-chat[data-voice="listening"]').waitFor()
+    assert.equal(await page.locator('#chat-presence').textContent(), 'Listening…')
+
+    // Three quiet rounds: the conversation rests instead of holding the microphone.
+    await page.evaluate(() => window.__voice.silence())
+    await starts(5)
+    await page.evaluate(() => window.__voice.silence())
+    await starts(6)
+    await page.evaluate(() => window.__voice.silence())
+    await page.locator('#voice-status').filter({ hasText: 'Conversation paused after a long silence.' }).waitFor()
+    assert.equal(await pressed(page, '#chat-conversation'), 'false')
+    assert.equal(await chat.getAttribute('data-voice'), null)
+    assert.equal(await chat.getAttribute('data-conversation'), null)
+    assert.equal(await page.locator('#voice-lang').isVisible(), false)
+    assert.equal(await page.evaluate(() => window.__voice.starts.length), 6)
+
+    // Dictation: the microphone button writes what was heard into the composer and sends nothing.
+    const turns = await page.locator('#chat-log .turn').count()
+    await page.getByRole('button', { name: 'Dictate a message', exact: true }).click()
+    await starts(7)
+    assert.equal(await pressed(page, '#chat-mic'), 'true')
+    await page.evaluate(() => window.__voice.say('typed by voice'))
+    await page.waitForFunction(() => document.querySelector('#chat-input').value === 'typed by voice')
+    assert.equal(await pressed(page, '#chat-mic'), 'false')
+    assert.equal(await page.locator('#chat-log .turn').count(), turns)
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'chat-input')
+    assert.deepEqual(hands.errors, [])
+  } finally {
+    await hands.context.close()
   }
 }
 
-// The visual review set (ALEXANDRIA_QA): the hero idle and mid-conversation, and Alex-Bench, in
-// Night and Day at 1440×900 and 390×844, with motion on as a visitor sees it.
+// The visual review set (ALEXANDRIA_QA), in Night and Day at 1440×900 and 390×844, with motion
+// on as a visitor sees it: the idle hero, a multimodal turn (a picture, Alex's reply and its live
+// speed receipt), the proof right below the fold, and Alex-Bench. The upstream is a stand-in, so
+// the speeds in these pictures are this machine's, not production's.
 async function captureQA(browser, origin) {
-  const reply = [
-    'Right now I am shipping three things:\n\n',
-    '- **alex**, a serverless-first Rust CLI and agent harness that runs inside Arca sandboxes\n',
-    '- a bilingual EN / PT-BR voice pipeline built for sub-500 ms turns\n',
-    '- `RadixAttention` prefix caching at 99.4% warmed-prefix hits\n\n',
-    'Ask me for code and I will stream it.',
-  ]
+  const reply = 'That is a sunset: deep indigo at the top melting through rose into gold at the horizon, with one pale disc low on the right. No people, text or landmarks that I can make out.'
   const upstream = async () => {
     const encoder = new TextEncoder()
     const lines = [
-      ...reply.map(text => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`),
-      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":410,"completion_tokens":96}}\n\n',
+      ...reply.match(/\S+\s*/g).map(word => `data: ${JSON.stringify({ choices: [{ delta: { content: word } }] })}\n\n`),
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":640,"completion_tokens":44}}\n\n',
       'data: [DONE]\n\n',
     ]
     return new Response(new ReadableStream({
       async start(controller) {
-        // A stand-in latency, so the telemetry in the review pictures reads like a real turn.
-        await new Promise(done => setTimeout(done, 280))
+        // A stand-in latency, so the receipt in the review pictures reads like a real turn.
+        await new Promise(done => setTimeout(done, 90))
         for (const line of lines) {
           controller.enqueue(encoder.encode(line))
-          await new Promise(done => setTimeout(done, 40))
+          await new Promise(done => setTimeout(done, 8))
         }
         controller.close()
       },
@@ -539,7 +1050,7 @@ async function captureQA(browser, origin) {
   const shots = []
   for (const theme of ['night', 'day']) {
     for (const [width, height] of [[1440, 900], [390, 844]]) {
-      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: width < 600 ? 2 : 1 })
       try {
         await context.addInitScript(value => { try { localStorage.setItem('alexandria-theme', value) } catch {} }, theme)
         const page = await context.newPage()
@@ -562,13 +1073,23 @@ async function captureQA(browser, origin) {
         await page.locator('#hero-chat[data-ready="true"]').waitFor()
         await page.locator('#hero-proof .proof-figure').first().waitFor()
         await page.evaluate(() => document.fonts.ready)
-        await page.waitForTimeout(400)
+        await page.waitForTimeout(900)
         await shot('hero')
-        await page.locator('#chat-prompts button').first().click()
-        await page.locator('#chat-log .turn-meta').waitFor()
-        if (width < 900) await page.locator('#hero-chat').evaluate(chat => window.scrollTo(0, chat.getBoundingClientRect().top + scrollY - 104))
-        await page.waitForTimeout(400)
+        await page.locator('#chat-file').setInputFiles({ name: 'sunset.png', mimeType: 'image/png', buffer: await sunset(page) })
+        await page.locator('#chat-attachment:not([hidden])').waitFor()
+        await page.getByLabel('Message Alex').fill('What do you see here?')
+        await page.getByLabel('Message Alex').press('Enter')
+        await page.locator('#chat-log .turn-meta[data-final="true"]').waitFor()
+        await page.waitForTimeout(1100)
         await shot('chat')
+        await page.evaluate(() => {
+          const header = document.querySelector('.site-header').getBoundingClientRect().height
+          // At once: a picture taken while a smooth scroll is still easing shows the header mid-way.
+          window.scrollTo({ top: document.querySelector('#head-to-head').getBoundingClientRect().top + scrollY - header - 12, behavior: 'instant' })
+        })
+        await page.locator('#h2h-table table').waitFor()
+        await page.waitForTimeout(400)
+        await shot('below-fold')
         await page.goto(origin + '/alexandria/benchmarks/', { waitUntil: 'networkidle' })
         await page.locator('#h2h-table table').waitFor()
         await page.locator('#wave3-grid .wave3-card').first().waitFor()
@@ -583,7 +1104,7 @@ async function captureQA(browser, origin) {
   return shots
 }
 
-async function verifyHome(page, context, desktop, origin, width) {
+async function verifyHome(page, context, desktop, origin) {
   await hasText(page, '4 live verified')
   await page.keyboard.press('Tab')
   assert.equal(await page.locator(':focus').textContent(), 'Skip to content')
@@ -592,23 +1113,24 @@ async function verifyHome(page, context, desktop, origin, width) {
   await page.locator('#hero-proof .proof-figure').first().waitFor()
   assert.equal(await page.locator('#hero-proof .proof-figure').count(), 4)
   assert.match(await text(page, '#hero-proof'),
-    /AA Index v5\.0\.2[\s\S]*25\.0[\s\S]*Luna xhigh 23\.0 · high 21\.0[\s\S]*391–568[\s\S]*4\.8× Luna’s ~119 tok\/s[\s\S]*\$0\.1485[\s\S]*26% under Luna’s \$0\.20[\s\S]*1× RTX 5090[\s\S]*Apache-2\.0 open weights/i)
+    /AA Index v5\.0\.2[\s\S]*25\.0[\s\S]*Luna xhigh 23\.0 · high 21\.0[\s\S]*391–568[\s\S]*4\.8× Luna’s ~119 tok\/s[\s\S]*per 1M · at-cost launch[\s\S]*\$0\.03[\s\S]*85% under Luna’s \$0\.20[\s\S]*1× RTX 5090[\s\S]*Apache-2\.0 open weights/i)
   const h2h = await text(page, '#h2h-table')
   assert.match(h2h, /Intelligence \(AA v5\.0\.2\)[\s\S]*25\.0[\s\S]*23\.0[\s\S]*Alex \+2\.0[\s\S]*21\.0[\s\S]*Alex \+4\.0/)
   assert.match(h2h, /391–568 tok\/s solo \(1x RTX 5090\)[\s\S]*~119 tok\/s[\s\S]*~112–127 tok\/s/)
-  assert.match(h2h, /\$0\.1485[\s\S]*\$0 on alex-free[\s\S]*\$0\.20[\s\S]*\$0\.20/)
+  assert.match(h2h, /\$0\.03[\s\S]*\$0 on alex-free[\s\S]*\$0\.20[\s\S]*\$0\.20/)
+  assert.match(h2h, /Alex's price is the at-cost launch rate: 0% margin over the measured RTX PRO 6000 compute floor \(\$0\.0291\/1M raw blended\)/)
   assert.match(h2h, /4,681 tok\/s cluster across the fleet/)
   assert.doesNotMatch(h2h, /\(\s*max\s*\)|\bmax\b/i)
   assert.match(await text(page, '#proof-strip'),
     /99\.4%[\s\S]*134\/134 HTTP 200[\s\S]*4,681 tok\/s[\s\S]*548\/548 HTTP 200 · 0 reasoning leaks[\s\S]*52\.97\/100[\s\S]*AIME 2025 \(32K\) 90\.0% · Unfold 92\.3 · Realism 41\.6, #1 on 1× RTX 5090[\s\S]*Apache-2\.0/)
-  await verifyTheme(page, desktop)
-  await verifyHeroChat(page, context, desktop, origin, width)
+  await verifyTheme(page)
+  await verifyHeroChat(page, context, desktop, origin)
   const highlights = await text(page, '#highlights')
   assert.match(highlights, /25 \(23 open access, 2 verified accounts\)/)
   assert.match(highlights, /373\.5 tok\/s solo · \$2,200 · \$0\.567\/hr/)
   assert.match(highlights, /3 Alex-Bench pillars/)
   assert.match(highlights, /Unfold 92\.3 · AA 25\.0 · Realism 41\.6 · 3\/3 verified/)
-  assert.match(highlights, /15% fair margin[\s\S]*10% reserve \+ 5% Commons · 0 crypto tokens/)
+  assert.match(highlights, /\$0\.03\/1M at-cost launch[\s\S]*0% launch margin · steady-state 15% fair margin \(10% reserve \+ 5% Commons\) · 0 crypto tokens/)
 
   const kaSection = await text(page, '#knowledge-areas-home')
   assert.match(kaSection, /Illustrative preview · Mocked evolution targets/)
@@ -826,7 +1348,7 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.match(aaIndexText, /Claude Opus 5\.5 \(xhigh\)[\s\S]*58\.0[\s\S]*\$8\.00\/1M blended \(\$4\.00 in \/ \$20\.00 out\)/)
   assert.match(aaIndexText, /Alexandria Verified ✓/)
   assert.match(aaIndexText, /AA \+ Official \(not yet audited by Alexandria\)/)
-  assert.match(aaIndexText, /Qwen\/Qwen4-35B-A3B \(Alex Open Weight\)[\s\S]*25\.0[\s\S]*\$0\.149\/1M blended \(\$0\.156 in \/ \$0\.126 out · \$0\.00 alex-free idle\)/)
+  assert.match(aaIndexText, /Qwen\/Qwen4-35B-A3B \(Alex Open Weight\)[\s\S]*25\.0[\s\S]*\$0\.03\/1M blended \(\$0\.024 in \/ \$0\.048 out · \$0\.00 alex-free idle\)/)
   assert.match(aaIndexText, /Qwen3\.8-27B[\s\S]*20\.0[\s\S]*Open-weight reference/)
 
   const aaMirror = page.locator('#aa-mirror-card')
@@ -1051,6 +1573,7 @@ async function verifyCalculator(page, context, desktop) {
 
 async function verifyOpenBooks(page, origin) {
   await hasText(page, 'Proposal (not yet active)')
+  assert.match(await text(page, '#open-economics'), /^\s*Launch pricing\s*At-cost launch · \$0\.03\/1M blended\s*0% launch margin over our \$0\.029\/1M RTX PRO 6000 compute floor \(\$0\.024 in · \$0\.0024 cached · \$0\.048 out\)\. The steady-state 15% Open Books formula below stays published and applies when the launch ends\.[\s\S]*Fair margin/i)
   assert.match(await text(page, '#open-economics'), /15%[\s\S]*10% infrastructure reserve, capped at 6 months[\s\S]*5% for Commons/)
   assert.match(await text(page, '#open-economics'), /50% to users \/ 50% to the reserve[\s\S]*100%[\s\S]*15% default gross-up rate[\s\S]*10% of the uncached input price/)
   assert.match(await text(page, '#open-ledger'), /0 verified tonnes retired[\s\S]*Zero Crypto Tokens[\s\S]*None yet[\s\S]*draft 0\.19[\s\S]*SHA-256 [a-f0-9]{64}/)
@@ -1096,7 +1619,7 @@ export async function verifyAlexandria(browser, origin, evidence) {
       const nav = page.getByRole('navigation', { name: 'Alexandria' })
       const desktop = width === 1280
       const verify = {
-        home: () => verifyHome(page, context, desktop, origin, width),
+        home: () => verifyHome(page, context, desktop, origin),
         models: () => verifyModels(page, context, desktop),
         benchmarks: () => verifyBenchmarks(page, context, desktop, origin),
         calculator: () => verifyCalculator(page, context, desktop),
@@ -1147,13 +1670,6 @@ export async function verifyAlexandria(browser, origin, evidence) {
         if (id === 'home' || id === 'benchmarks') {
           await page.screenshot({ path: join(evidence, `alexandria-${id}-${width}-full.png`), fullPage: true })
         }
-        if (qaDir && (id === 'home' || id === 'benchmarks')) {
-          const name = id === 'home' ? 'hero' : 'benchmarks'
-          if (id === 'benchmarks') await page.locator('#h2h-table table').waitFor()
-          else await page.locator('#hero-proof .proof-figure').first().waitFor()
-          await page.screenshot({ path: join(qaDir, `${name}-${width}-full.png`), fullPage: true })
-          if (id === 'benchmarks') await page.screenshot({ path: join(qaDir, `benchmarks-${width}.png`) })
-        }
         await verify[id]()
         await page.waitForLoadState('networkidle')
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
@@ -1167,13 +1683,15 @@ export async function verifyAlexandria(browser, origin, evidence) {
       await page.waitForURL(origin + '/alexandria/')
       await hasText(page, '4 live verified')
       assert.deepEqual([consoleErrors, pageErrors, failedRequests, outside], [[], [], [], []])
-      console.log(`PASS Alexandria ${width}×${height}: all 5 pages and navigation; holographic hero with Night/Day switch and content-hashed assets; live Alex chat (Instant, Turbo with alex-voice fallback, Fast Think, Deep; 5 chips; retry and clear); 25 model cards; visual-first Open Artificial Analysis benchmarks (3-pillar scoreboard, Pareto SVG, Thinking comparator, 6 Wave 3 stacks, AA v5.0.2 Zero-Max + 5-arm quantization curve, 4 PASS hardware receipts + drawer); RTX 5090 default, 7-GPU opt-in and Worthit import; Open Books and open.json HTTP 200; zero console errors, page errors, failed local requests, outbound network requests or page overflow`)
+      console.log(`PASS Alexandria ${width}×${height}: all 5 pages and navigation; full-viewport Alex hero (one centred column over a full-bleed living orb canvas, no split, no sales headline, no figures above the fold) with Night/Day switch and content-hashed assets; live Alex chat (Instant, Turbo with alex-voice fallback, Think, Deep; one picture by file, paste or drop to alex-vision with a truthful refusal when the key lacks it; a live speed receipt at $0.03/1M on every reply; 4 chips; retry and clear); 25 model cards; visual-first Open Artificial Analysis benchmarks (3-pillar scoreboard, Pareto SVG, Thinking comparator, 6 Wave 3 stacks, AA v5.0.2 Zero-Max + 5-arm quantization curve, 4 PASS hardware receipts + drawer); RTX 5090 default, 7-GPU opt-in and Worthit import; Open Books and open.json HTTP 200; zero console errors, page errors, failed local requests, outbound network requests or page overflow`)
     } finally {
       await context.close()
     }
   }
-  await verifyDustMotion(browser, origin)
-  console.log('PASS Alexandria dust: animates when motion is allowed, one still frame with reduced motion')
+  const renderers = await verifyOrb(browser, origin)
+  console.log(`PASS Alexandria orb (${renderers.join(', then ')}): animates when motion is allowed, leans to the pointer, speeds up while Alex works, sparks on tokens, stops off screen and in a hidden tab, pixel ratio capped at 2, one still frame with reduced motion, Night and Day palettes`)
+  await verifyVoice(browser, origin)
+  console.log('PASS Alexandria voice: never throws in this browser, says so when there is no speech API, and on stand-ins runs the hands-free conversation (heard, sent, spoken by sentence, orb level from a real AnalyserNode, barge-in, PT-BR, rest after silence) and dictation')
   if (qaDir) {
     const shots = await captureQA(browser, origin)
     console.log(`PASS Alexandria visual review: ${shots.length} screenshots in ${qaDir}`)

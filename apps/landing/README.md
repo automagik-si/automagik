@@ -44,21 +44,55 @@ SIL OFL `Spectral` for headings, `IBM Plex Mono`, `Cinzel` and Latin + Greek `EB
 with its `OFL-*.txt`), plus `DM Sans`. There are no external CDN or font requests, no inline
 scripts and no inline styles.
 
-The overview opens on the holographic library: one picture per theme under
-`alexandria/assets/` (`alexandria-hologram-night.webp`, `alexandria-hologram-day.webp`, each with
-a `-960` copy for narrow screens and the other pages' headers), masked so it melts into the
-ground, with a canvas of gold and cyan dust over it (`alexandria/dust.js`: no dependency, paused
-off screen, one still frame with reduced motion) that gathers toward Alex's orb while it thinks
-or streams. In the picture's calm left third are the claim, four receipt-backed figures against
-GPT-6 Luna, and a live chat with Alex (`alexandria/hero-chat.js`) that streams from
-`POST /api/alexandria/chat` (`functions/api/alexandria/chat.js`) in four modes: Instant
-(`alex-voice`, thinking off), Turbo (`alex-fast`, thinking off), Fast Think (`alex-eco`, low
-effort) and Deep (`alex-eco`, high effort). When the demo key's allowlist does not name
-`alex-fast`, the proxy asks `alex-voice` once instead and the reply says so. Each reply shows its
-time to first token, decode speed, route and list-price cost; the line beside the orb reports
+The overview's hero is Alex itself: one centred column, no wider than 760px, that fills the
+first screen under the header (`.alex-hero`), with nothing beside it. No picture, no sales
+headline and no figures sit above the fold; the proof starts right below it. Behind the column
+one full-bleed canvas (`alexandria/alex-orb.js`: no dependency, nothing fetched) draws the living
+orb and its sky: a multi-spectral rosette of particles on a lens-shaped shell (two counter-turning
+faces and a quicker core), a halo of orbiting motes and a twinkling starfield. The motion is
+plain JavaScript (`makeScene`, `stepScene`), drawn by a WebGL2 painter with a perspective camera
+and by a Canvas2D painter that projects the same points where WebGL2 is missing. The orb's axis
+precesses, its rings breathe, it leans toward the pointer, its clock runs faster while Alex
+connects, thinks or streams (each token adds a spark), and it swells with the voice level. Every
+colour is one of the sheet's own tokens, a Night and a Day palette (a unit test holds them
+equal). The loop runs only on screen, in a visible tab, at a pixel ratio of 2 at most; with
+reduced motion it is one still frame. The hologram pictures are no longer on the overview: only
+their `-960` copies stay, faint, beside the other pages' titles.
+
+The chat (`alexandria/hero-chat.js`) streams from `POST /api/alexandria/chat`
+(`functions/api/alexandria/chat.js`) in four modes: Instant (`alex-voice`, thinking off), Turbo
+(`alex-fast`, thinking off), Think (`alex-eco`, low effort) and Deep (`alex-eco`, high effort).
+When the demo key's allowlist does not name `alex-fast`, the proxy asks `alex-voice` once instead
+and the reply says so. Under each reply a receipt ticks while the tokens arrive and settles on
+what the proxy measured: the route, the decode speed, the time to first token and the route's
+price (`alex-voice · 482 tok/s · 94 ms · $0.03/1M · free here`); the line under the orb reports
 only what this chat measured. When the endpoint is not configured (503) the page says so and
-writes no reply of its own. The proxy's system message tells Alex what it is and what it is
-shipping, in figures a unit test holds equal to `alex-bench.json` and `open.json`.
+writes no reply of its own.
+
+One picture can ride on a message: by the attach button, by paste, or dropped on Alex. The page
+redraws it no larger than 1024px as a JPEG of at most 240 KB and sends it as an OpenAI content
+array with that turn only, to `alex-vision`; the conversation's history stays text. The proxy
+takes at most one `data:image/(jpeg|png|webp);base64` picture, on the last message, on
+`alex-vision` only, and checks its first bytes against its label, so an SVG, a URL, a second
+picture or a mislabelled file is refused. Text keeps its 16 KiB body limit; a request with a
+picture may reach 512 KiB, and what is left without the picture must still fit the text limit.
+`alex-vision` has no stand-in (no other route can see): when the demo key lacks it the proxy
+answers `vision_unavailable` and the page says exactly that.
+
+Voice (`alexandria/voice.js`) is the browser's own: speech recognition for what the visitor says
+(English or Brazilian Portuguese), a Web Audio analyser on the microphone for the orb's pulse and
+for barge-in, and speech synthesis for Alex's replies, sentence by sentence. The microphone
+button dictates into the composer; Conversation is hands-free (heard, sent, spoken, listening
+again) until three silent rounds or Escape. Alexandria receives only the recognised text; the
+recognition itself is the browser vendor's service, as the page says while it listens. A browser
+without a speech API gets a plain sentence and the chat stays usable. There is no
+`/api/alexandria/speech` endpoint yet.
+
+The proxy's system message tells Alex what it is and what it is shipping, in figures a unit test
+holds equal to `alex-bench.json` and `open.json`; the assistant-voice and CLI figures in it come
+from the launch brief and have no bundled receipt yet. Prices are the at-cost launch rate
+(`open.json`'s `launch_pricing`: $0.024 in, $0.0024 cached, $0.048 out, $0.03 blended per 1M, a
+0% margin over the measured compute floor), with the steady-state list prices kept beside it.
 `alexandria/headtohead.js` builds the Alex vs GPT-6 Luna (high and xhigh) table on the overview
 and on Alex-Bench from the same two files.
 
@@ -71,7 +105,7 @@ the pages and `--check` fails when either is behind, so after editing any `alexa
 
 | Route | What it covers |
 | --- | --- |
-| `/alexandria/` | Holographic hero with the live four-mode Alex chat, Alex vs GPT-6 Luna (high and xhigh) head-to-head and engineering receipts, catalog receipts, illustrative Knowledge Areas vs. Frontier preview, and four-chamber directory |
+| `/alexandria/` | Full-viewport Alex hero (living 3D orb, live multimodal chat: text, one picture, voice), then Alex vs GPT-6 Luna (high and xhigh) head-to-head and engineering receipts, catalog receipts, illustrative Knowledge Areas vs. Frontier preview, and four-chamber directory |
 | `/alexandria/models/` | 25 model cards with tier filters, search, pricing, and receipts |
 | `/alexandria/benchmarks/` | Canonical 3-pillar `alex-bench.json` (Realism Mark v2.0, Unfold Bench v0.1.3 upstream summary, Artificial Analysis), Alex vs GPT-6 Luna head-to-head, illustrative Knowledge Areas interactive ledger, Realism Mark shootout, and the hardware gate |
 | `/alexandria/calculator/` | RTX 5090 reference GPU rent, buy, and payback estimates (`rig_class === "standard_single_gpu"` default), with local Worthit import and an opt-in for specialty rigs |
@@ -88,7 +122,8 @@ or benchmark feeds from Alexandria's `dev` branch for the current visit. `alexan
 checks the pages, snapshots, assets, OFL fonts, Knowledge Areas, and calculator, while
 `verify-alexandria.mjs` checks all five pages in Chrome at desktop and phone sizes, through
 `verify-browser.mjs` or alone (`node apps/landing/verify-alexandria.mjs`; `ALEXANDRIA_QA=<folder>`
-also saves the hero, chat and Alex-Bench in both themes at 1440×900 and 390×844).
+also saves the idle hero, a multimodal turn with its live speed receipt, the proof below the fold
+and Alex-Bench, in both themes at 1440×900 and 390×844).
 
 ## Navigation
 

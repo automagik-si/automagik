@@ -1,11 +1,11 @@
 import {
   alexBenchPillarSummary, FORBIDDEN_MAX_RE, isVerifiedPillarStatus, loadAlexBench, loadEngineRanking,
   loadGPUEconomics, loadModelCatalog,
-} from './catalogs.js?v=280fc226'
-import { badge, byId, cell, choiceButton, definition, link, metricList, node, number, usd } from './dom.js?v=280fc226'
-import { headToHead, renderHeadToHead } from './headtohead.js?v=280fc226'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=280fc226'
-import { mountRefresh } from './refresh.js?v=280fc226'
+} from './catalogs.js?v=201de437'
+import { badge, byId, cell, choiceButton, definition, link, metricList, node, number, usd } from './dom.js?v=201de437'
+import { headToHead, renderHeadToHead } from './headtohead.js?v=201de437'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=201de437'
+import { mountRefresh } from './refresh.js?v=201de437'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 

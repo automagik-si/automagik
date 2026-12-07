@@ -452,23 +452,24 @@ nav a[aria-current="page"]::after { transform: scaleX(1); }
 }
 
 /* =========================================================================
-   OVERVIEW HERO: THE HOLOGRAPHIC LIBRARY, THE CLAIM AND THE LIVE ALEX CHAT
-   The picture fills the hero edge to edge and melts into the ground through masks, so it is
-   never a rectangle on the page. Copy and chat sit in its calm left third.
+   OVERVIEW HERO: ALEX, LIVE
+   The hero is the assistant and nothing else: one viewport tall, a living orb over a quiet sky
+   (one full-bleed canvas, alex-orb.js), a short greeting, the conversation, and a dotted pill to
+   type, attach a picture or talk. Before the first message the orb and greeting hold the room;
+   once a conversation starts the greeting folds away, the orb draws in and the replies take it.
    ========================================================================= */
-.hero-split {
+.alex-hero {
+  --hero-offset: calc(var(--header-height) + 1px);
   position: relative;
   isolation: isolate;
-  display: grid;
-  grid-template-columns: minmax(0, 37rem) minmax(0, 1fr);
-  grid-template-areas: "copy ." "console actions";
-  align-content: center;
-  gap: 18px clamp(28px, 4vw, 56px);
-  min-height: calc(100svh - var(--header-height) - 1px);
-  padding-block: clamp(18px, 2.6vh, 34px) clamp(18px, 2.6vh, 30px);
+  display: flex;
+  flex-direction: column;
+  height: calc(100svh - var(--hero-offset));
+  min-height: 540px;
 }
 
-.holo-stage {
+/* The sky runs edge to edge behind the hero and melts into the page at its foot */
+.alex-sky {
   position: absolute;
   z-index: -1;
   top: 0;
@@ -477,80 +478,405 @@ nav a[aria-current="page"]::after { transform: scaleX(1); }
   right: calc(50% - 50vw);
   overflow: hidden;
   pointer-events: none;
+  background: radial-gradient(58% 46% at 50% 22%, rgb(var(--lapis-rgb) / 0.09), transparent 72%);
+  -webkit-mask-image: linear-gradient(180deg, #000 0, #000 84%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0, #000 84%, transparent 100%);
+}
+[data-theme="day"] .alex-sky {
+  background: radial-gradient(58% 46% at 50% 22%, rgb(var(--gold-rgb) / 0.1), transparent 72%);
+}
+.alex-canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+
+.alex {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: min(100%, 760px);
+  min-height: 0;
+  margin-inline: auto;
+  padding-block: clamp(10px, 2.2vh, 26px) 8px;
 }
 
-.holo-image {
-  position: absolute;
-  top: 0;
-  /* Anchored to the right edge of the copy column, at every width: the library starts 45% into
-     its picture, so pulling the picture back 41% of its own width keeps it clear of the text. */
-  left: calc(max(var(--gutter), 50vw - 640px) + 37rem);
-  height: 100%;
-  aspect-ratio: 1376 / 768;
-  background: url("/alexandria/assets/alexandria-hologram-night.webp") center / cover no-repeat;
-  transform: translateX(-41%);
-  -webkit-mask-image: linear-gradient(90deg, transparent 25%, #000 52%, #000 86%, transparent 100%), linear-gradient(180deg, transparent 0, #000 13%, #000 76%, transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 25%, #000 52%, #000 86%, transparent 100%), linear-gradient(180deg, transparent 0, #000 13%, #000 76%, transparent 100%);
-  -webkit-mask-composite: source-in;
-  mask-composite: intersect;
+.alex-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  gap: clamp(8px, 2.2vh, 22px);
+  min-height: 0;
+  text-align: center;
+  transition: flex-grow 700ms cubic-bezier(0.65, 0, 0.35, 1), gap 700ms cubic-bezier(0.65, 0, 0.35, 1);
 }
-[data-theme="day"] .holo-image {
-  background-image: url("/alexandria/assets/alexandria-hologram-day.webp");
-  /* The dome starts 35% into the Day picture */
-  transform: translateX(-31%);
-  -webkit-mask-image: linear-gradient(90deg, transparent 10%, #000 40%, #000 78%, transparent 96%), linear-gradient(180deg, transparent 0, #000 12%, #000 80%, transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 10%, #000 40%, #000 78%, transparent 96%), linear-gradient(180deg, transparent 0, #000 12%, #000 80%, transparent 100%);
+.alex[data-started] .alex-head { flex-grow: 0; gap: 4px; }
+
+/* The orb's place. The canvas behind draws the rosette exactly here and follows it as it moves. */
+.alex-orb {
+  flex: none;
+  width: clamp(120px, 19vh, 168px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  transition: width 700ms cubic-bezier(0.65, 0, 0.35, 1);
 }
+.alex[data-started] .alex-orb { width: 58px; }
 
-.alex-dust { position: absolute; inset: 0; width: 100%; height: 100%; }
-
-.hero-copy { grid-area: copy; min-width: 0; }
-.console { grid-area: console; min-width: 0; }
-
-.hero-split .eyebrow {
-  margin-bottom: 0;
-  color: var(--gold-ink);
-  font: 500 0.72rem/1.5 var(--mono);
-  letter-spacing: 0.26em;
-}
-
-.hero-split h1 {
-  margin-top: 10px;
-  font-size: clamp(2.5rem, 4.5vw, 4.05rem);
-  line-height: 1;
-  letter-spacing: -0.032em;
+.alex-hero h1 {
+  max-height: 2.6em;
+  padding-bottom: 0.1em;
+  overflow: hidden;
+  font-size: clamp(2.5rem, 5.4vw, 4.1rem);
+  line-height: 1.06;
+  letter-spacing: -0.03em;
   color: var(--melan);
+  transition: max-height 700ms cubic-bezier(0.65, 0, 0.35, 1), opacity 320ms ease, padding 700ms ease;
 }
+.alex[data-started] h1 { max-height: 0; padding-bottom: 0; opacity: 0; }
 
-.hero-split h1 .nowrap {
-  white-space: nowrap;
-  font-style: italic;
-  padding-inline-end: 0.08em;
-  background: var(--headline-accent);
+/* One quiet line under the orb: silent before the first message, then what Alex is doing */
+.alex-presence {
+  min-height: 1.5em;
+  color: var(--ochre);
+  font: 500 0.64rem/1.5 var(--mono);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  transition: opacity 300ms ease, color 300ms ease;
+}
+.alex[data-phase="ready"]:not([data-voice]):not([data-started]) .alex-presence { opacity: 0; }
+.alex:not([data-phase="ready"]) .alex-presence, .alex[data-voice] .alex-presence { color: var(--aegean); }
+
+/* The conversation: no frame, no card. It opens when the first message is sent. */
+.chat-log {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 0px;
+  gap: 24px;
+  min-height: 0;
+  padding-inline: 2px 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+  transition: flex-grow 700ms cubic-bezier(0.65, 0, 0.35, 1);
+}
+.alex[data-started] .chat-log {
+  flex-grow: 1;
+  padding-block: 16px 22px;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 16px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 16px, #000 calc(100% - 18px), transparent 100%);
+}
+.chat-log:focus-visible { outline-offset: -3px; }
+
+/* Your words: a dotted, see-through pill on the right. Alex: serif prose beside one thin rule,
+   with a mono receipt under it that counts while the reply streams. */
+.turn { display: grid; flex: none; gap: 9px; min-width: 0; animation: turn-in 420ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+@keyframes turn-in { from { opacity: 0; transform: translateY(10px); } }
+.turn-who { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.turn-user { justify-items: end; }
+.turn-user .turn-body {
+  display: grid;
+  gap: 9px;
+  justify-items: end;
+  max-width: 82%;
+  padding: 9px 19px 10px;
+  border: 2px dotted rgb(var(--faint-rgb) / 0.62);
+  border-radius: 23px;
+  background: rgb(var(--ground-rgb) / 0.56);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  color: var(--melan);
+  font: 400 1.14rem/1.45 var(--display);
+}
+.turn-thumb {
+  display: block;
+  max-width: min(220px, 100%);
+  height: auto;
+  margin-top: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+}
+.turn-alex { justify-items: start; }
+.turn-alex .turn-body {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 0 7px 24px;
+  border-inline-start: 2px solid var(--gold-line);
+  color: var(--melan);
+  font: 400 1.2rem/1.55 var(--display);
+}
+.turn-body p { white-space: pre-wrap; }
+.turn-body ul, .turn-body ol { display: grid; gap: 5px; margin: 0; padding-inline-start: 22px; }
+.turn-body code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgb(var(--faint-rgb) / 0.18);
+  font: 500 0.78em var(--mono);
+}
+.turn-body .chat-code {
+  margin: 0;
+  padding: 11px 13px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--code-ground);
+  color: var(--code-ink);
+  font: 500 0.8rem/1.55 var(--mono);
+  white-space: pre;
+}
+.turn-body .chat-code code { padding: 0; background: none; font: inherit; color: inherit; }
+/* The block cursor at the end of the reply while it streams */
+.turn-alex.is-streaming .turn-body > :last-child::after {
+  content: "▍";
+  margin-inline-start: 2px;
+  color: var(--gold);
+  opacity: 0.7;
+  animation: cursor-blink 1s steps(2) infinite;
+}
+@keyframes cursor-blink { 50% { opacity: 0; } }
+.turn-wait { color: var(--ochre); font-style: italic; }
+/* Thinking: the words carry a slow cyan-and-gold shimmer; no reasoning text is ever shown */
+.turn-wait.is-thinking {
+  width: fit-content;
+  background: linear-gradient(90deg, var(--aegean), var(--gold-ink), var(--aegean)) 0 0 / 200% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  animation: think-shimmer 1.8s linear infinite;
 }
-
-.hero-spec {
+@keyframes think-shimmer { to { background-position: -200% 0; } }
+.turn-note { color: var(--bronze-ink); font: 400 0.84rem/1.45 var(--interface); }
+.turn-alex > .turn-note { padding-inline-start: 2px; }
+.turn-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 0;
-  margin-top: 14px;
-  color: var(--umber);
-  font: 500 0.78rem/1.5 var(--mono);
-  letter-spacing: 0.03em;
+  color: var(--ochre);
+  font: 500 0.66rem/1.75 var(--mono);
+  letter-spacing: 0.17em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
 }
-.hero-spec span:not(:last-child)::after { content: "·"; margin-inline: 10px; color: var(--gold); }
-.hero-spec span:first-child { color: var(--melan); }
+.turn-meta span:not(:last-child)::after { content: "·"; margin-inline: 9px; color: var(--gold); }
+/* While the reply streams, its speed is the lit figure */
+.turn-alex.is-streaming .turn-meta span:nth-child(2) { color: var(--aegean); }
 
-.hero-lead {
-  max-width: 56ch;
-  margin-top: 8px;
-  font-size: 1rem;
-  line-height: 1.5;
+.chat-status {
+  flex: none;
+  margin: 0 0 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--bronze-line);
+  border-inline-start: 2px solid var(--bronze);
+  border-radius: 12px;
+  background: var(--bronze-soft);
+  color: var(--umber);
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+.chat-status strong { color: var(--melan); }
+.chat-status.error, .chat-status.limited {
+  border-color: var(--rubric);
+  background: var(--rubric-soft);
+  color: var(--rubric);
+}
+.chat-status.error strong, .chat-status.limited strong { color: var(--rubric); }
+.chat-retry { min-height: 30px; margin-inline-start: 6px; padding: 3px 12px; font-size: 0.8rem; }
+
+/* Starter prompts: whisper-quiet, and gone once the conversation begins */
+.chips { display: flex; flex: none; flex-wrap: wrap; justify-content: center; gap: 8px; min-width: 0; padding-bottom: 14px; }
+.chips .chip {
+  flex: none;
+  min-height: 32px;
+  padding: 4px 14px;
+  border: 1px dotted rgb(var(--faint-rgb) / 0.6);
+  background: none;
+  color: var(--umber);
+  font-size: 0.82rem;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.chips .chip:hover {
+  border-style: solid;
+  border-color: var(--gold-line);
+  background: rgb(var(--gold-rgb) / 0.08);
+  color: var(--melan);
+}
+.alex[data-started] .chips { display: none; }
+
+/* The composer: one dotted pill. A cue, the words, then a picture, a microphone, a hands-free
+   conversation and send. */
+.chat-form { display: grid; flex: none; gap: 8px; min-width: 0; }
+.chatbar {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-height: 64px;
+  padding: 6px 6px 6px 24px;
+  border: 2px dotted rgb(var(--faint-rgb) / 0.72);
+  border-radius: 34px;
+  background: rgb(var(--ground-rgb) / 0.62);
+  -webkit-backdrop-filter: blur(10px) saturate(120%);
+  backdrop-filter: blur(10px) saturate(120%);
+  transition: border-color 200ms ease, box-shadow 200ms ease;
+}
+.chatbar:focus-within { border-color: var(--gold-line); box-shadow: 0 0 0 4px rgb(var(--gold-rgb) / 0.08); }
+.alex[data-drop] .chatbar { border-style: dashed; border-color: var(--aegean); box-shadow: 0 0 0 4px rgb(var(--lapis-rgb) / 0.14); }
+.chatbar-cue {
+  flex: none;
+  padding-block-end: 13px;
+  color: var(--gold-ink);
+  font: 500 1.02rem/1.4 var(--mono);
+}
+.chatbar textarea {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  height: 50px;
+  min-height: 50px;
+  max-height: 132px;
+  padding: 13px 0 11px 8px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--melan);
+  font: 400 0.98rem/1.5 var(--mono);
+  resize: none;
+}
+.chatbar textarea::placeholder { color: var(--ochre); opacity: 1; }
+.chatbar textarea:focus-visible { outline: none; }
+.chatbar-tools { display: flex; flex: none; align-items: center; gap: 2px; }
+.chatbar-tool, .chatbar-talk {
+  flex: none;
+  height: 50px;
+  min-height: 0;
+  border: 0;
+  background: none;
   color: var(--umber);
 }
+.chatbar-tool { width: 42px; padding: 0; border-radius: 50%; }
+.chatbar-talk { gap: 8px; padding: 0 16px 0 12px; font: 400 1.04rem/1 var(--display); letter-spacing: 0.01em; }
+.chatbar-tool:hover, .chatbar-talk:hover { background: rgb(var(--faint-rgb) / 0.14); color: var(--melan); }
+.chatbar-tool svg, .chatbar-talk svg, .attachment-remove svg {
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.chatbar-tool svg circle { fill: currentColor; stroke: none; }
+/* The bars beside "Conversation" appear, and move, only while it is on */
+.chatbar-talk svg { display: none; }
+.chatbar-talk[aria-pressed="true"] svg { display: block; animation: talk-wave 1.1s ease-in-out infinite; }
+@keyframes talk-wave { 50% { transform: scaleY(0.55); } }
+.chatbar-tool[aria-pressed="true"], .chatbar-talk[aria-pressed="true"] {
+  background: rgb(var(--lapis-rgb) / 0.16);
+  color: var(--melan);
+}
+.chatbar-send, .chatbar-stop {
+  flex: none;
+  width: 50px;
+  height: 50px;
+  min-height: 0;
+  margin-inline-start: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--line-strong);
+  color: var(--melan);
+}
+.chatbar-send:hover, .chatbar-stop:hover { background: var(--fill); color: var(--fill-ink); }
+.chatbar-send:disabled { background: var(--line); color: var(--ochre); opacity: 1; }
+.chatbar-send svg, .chatbar-stop svg { width: 21px; height: 21px; }
+.chatbar-send svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.chatbar-stop svg { fill: currentColor; }
+
+/* The picture waiting to be sent: a small dotted pill above the composer */
+.attachment {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 10px;
+  margin-inline-start: 18px;
+  padding: 5px 6px 5px 5px;
+  border: 2px dotted rgb(var(--faint-rgb) / 0.72);
+  border-radius: 17px;
+  background: rgb(var(--ground-rgb) / 0.62);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.attachment-thumb { display: block; width: auto; height: 44px; max-width: 78px; border-radius: 12px; }
+.attachment-name {
+  color: var(--umber);
+  font: 500 0.64rem/1.3 var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.attachment-remove { width: 30px; height: 30px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--umber); }
+.attachment-remove:hover { background: rgb(var(--faint-rgb) / 0.14); color: var(--melan); }
+.attachment-remove svg { width: 16px; height: 16px; }
+
+/* Under the composer: the route, quietly, and Clear once there is something to clear */
+.alex-controls { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; padding-inline: 14px 8px; }
+.modes { display: inline-flex; flex: none; gap: 2px; min-width: 0; }
+.modes .mode {
+  min-height: 28px;
+  padding: 4px 11px;
+  border: 0;
+  background: transparent;
+  color: var(--ochre);
+  font: 500 0.64rem/1 var(--mono);
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.modes .mode:hover { background: rgb(var(--faint-rgb) / 0.12); color: var(--melan); }
+.modes .mode[aria-pressed="true"],
+.modes .mode[aria-pressed="true"]:hover { background: rgb(var(--faint-rgb) / 0.2); color: var(--melan); }
+.modes .mode:disabled { opacity: 0.5; }
+.modes .mode[aria-pressed="true"]:disabled { opacity: 1; }
+.modes .mode:focus-visible { outline-offset: 1px; }
+/* The note (the route's thinking) is read out and shown as the button's title */
+.mode-note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.voice-lang, .alex-clear {
+  flex: none;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 0;
+  background: none;
+  color: var(--ochre);
+  font: 500 0.64rem/1 var(--mono);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.voice-lang { margin-inline-start: auto; border: 1px dotted rgb(var(--faint-rgb) / 0.6); }
+.alex-clear { margin-inline-start: auto; }
+.voice-lang:not([hidden]) + .alex-clear { margin-inline-start: 0; }
+.voice-lang:hover, .alex-clear:hover { background: none; color: var(--melan); }
+.voice-status { padding-inline: 16px; color: var(--umber); font-size: 0.8rem; line-height: 1.45; }
+.voice-status.error { color: var(--rubric); }
+
+.disclosure { flex: none; margin-top: 8px; color: var(--ochre); font-size: 0.7rem; line-height: 1.4; text-align: center; }
+.disclosure a { color: inherit; }
+
+/* The way down to the receipts */
+.alex-cue {
+  flex: none;
+  align-self: center;
+  margin-top: 4px;
+  padding: 6px 12px;
+  color: var(--umber);
+  font: 500 0.64rem/1.5 var(--mono);
+  letter-spacing: 0.15em;
+  text-align: center;
+  text-decoration: none;
+  text-transform: uppercase;
+  transition: color 200ms ease;
+}
+.alex-cue:hover { color: var(--gold-ink); }
+.alex-cue span { display: inline-block; margin-inline-start: 4px; animation: cue-bob 2.4s ease-in-out infinite; }
+@keyframes cue-bob { 50% { transform: translateY(3px); } }
 
 .proof-figures {
   display: grid;
@@ -582,410 +908,6 @@ nav a[aria-current="page"]::after { transform: scaleX(1); }
 }
 .proof-note { color: var(--umber); font-size: 0.78rem; line-height: 1.4; }
 
-/* In the hero the four figures are a tight strip: the figure first, its label and receipt under it */
-.hero-copy .proof-figures { margin-top: 14px; grid-template-columns: 0.94fr 1fr 1fr 1.12fr; }
-.hero-copy .proof-figure { grid-template-rows: auto auto 1fr; padding-top: 10px; }
-.hero-copy .proof-figure dt, .hero-copy .proof-note { white-space: nowrap; }
-.hero-copy .proof-figure dt { font-size: 0.58rem; letter-spacing: 0.1em; }
-.hero-copy .proof-figure dt { order: 2; }
-.hero-copy .proof-value { order: 1; margin-top: 0; font-size: clamp(1.18rem, 1.75vw, 1.5rem); }
-.hero-copy .proof-figure:first-child .proof-value { color: var(--gold-ink); }
-.hero-copy .proof-note { order: 3; font-size: 0.68rem; line-height: 1.35; color: var(--ochre); }
-
-.hero-split .hero-actions {
-  grid-area: actions;
-  align-self: end;
-  justify-self: end;
-  gap: 10px;
-}
-.hero-split .hero-actions .button {
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
-}
-.hero-split .hero-actions .button:not(.primary) { background: var(--card); }
-
-/* The chat stage: one sheet of frosted glass with a hairline edge and a gold-to-cyan sheen */
-.console {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--card);
-  -webkit-backdrop-filter: blur(22px) saturate(130%);
-  backdrop-filter: blur(22px) saturate(130%);
-  border: 1px solid var(--glass-line);
-  border-radius: 22px;
-  box-shadow: 0 34px 90px -46px rgb(var(--shadow-rgb) / 0.85), inset 0 1px 0 rgb(255 255 255 / 0.04);
-}
-.console::before {
-  content: "";
-  position: absolute;
-  z-index: 1;
-  inset: 0 0 auto;
-  height: 1px;
-  background: linear-gradient(90deg, transparent 4%, var(--gold) 26%, var(--holo-cyan) 64%, transparent 96%);
-  opacity: 0.8;
-  pointer-events: none;
-}
-
-.console-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 14px;
-  padding: 13px 14px 12px 18px;
-  border-bottom: 1px solid var(--line);
-}
-
-.presence { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 190px; }
-.presence-text { min-width: 0; }
-.console-head h2 {
-  font: 400 1.1rem/1.2 var(--display);
-  letter-spacing: -0.01em;
-}
-.presence-status {
-  overflow: hidden;
-  color: var(--ochre);
-  font: 500 0.62rem/1.5 var(--mono);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.console:not([data-phase="ready"]) .presence-status { color: var(--aegean); }
-
-/* Alex's orb: a small holographic sphere that breathes, quickens while thinking and steadies
-   while the reply streams */
-.orb {
-  position: relative;
-  flex: none;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 34% 30%, #fff5d6 0%, #e9c978 17%, #5fd3ec 50%, #3f76dc 76%, #1b2757 100%);
-  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.14), 0 0 16px rgb(56 203 232 / 0.42), 0 0 32px rgb(217 180 90 / 0.18);
-  animation: orb-breathe 4.8s ease-in-out infinite;
-}
-.orb::after {
-  content: "";
-  position: absolute;
-  inset: -5px;
-  border-radius: 50%;
-  border: 1px solid transparent;
-  border-top-color: var(--gold);
-  border-right-color: var(--holo-cyan);
-  opacity: 0;
-  transition: opacity 300ms ease;
-}
-.console[data-phase="connecting"] .orb, .console[data-phase="thinking"] .orb { animation-duration: 1.5s; }
-.console[data-phase="streaming"] .orb { animation-duration: 0.95s; }
-.console:not([data-phase="ready"]) .orb::after { opacity: 0.9; animation: orb-turn 1.3s linear infinite; }
-@keyframes orb-breathe {
-  0%, 100% { transform: scale(1); filter: brightness(1); }
-  50% { transform: scale(1.07); filter: brightness(1.18); }
-}
-@keyframes orb-turn { to { transform: rotate(360deg); } }
-
-.modes {
-  display: inline-flex;
-  flex: none;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: rgb(var(--ground-rgb) / 0.55);
-}
-.modes .mode {
-  min-height: 30px;
-  padding: 5px 10px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--umber);
-  font: 500 0.68rem/1 var(--mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-.modes .mode:hover { background: rgb(var(--faint-rgb) / 0.14); color: var(--melan); }
-.modes .mode[aria-pressed="true"],
-.modes .mode[aria-pressed="true"]:hover { background: var(--fill); color: var(--fill-ink); }
-.modes .mode:focus-visible { outline-offset: 1px; }
-/* The note (the route's thinking) is read out and shown as the button's title */
-.mode-note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-
-/* The stage keeps one height. Before the first message the chips fill it under one quiet line;
-   once a conversation starts they fold into a single row and the replies take the room. */
-.console-stage {
-  display: flex;
-  flex-direction: column;
-  height: clamp(196px, calc(100svh - 664px), 400px);
-  min-height: 0;
-}
-.chat-log {
-  display: grid;
-  align-content: start;
-  gap: 13px;
-  flex: 1 1 0;
-  min-height: 0;
-  padding: 16px 18px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
-}
-.chat-log:focus-visible { outline-offset: -3px; }
-.chat-empty {
-  color: var(--umber);
-  font: italic 300 1.22rem/1.4 var(--display);
-  letter-spacing: -0.01em;
-}
-
-/* Your words: a soft raised bubble on the right. Alex: plain prose under a 2px gold rule. */
-.turn { display: grid; gap: 5px; min-width: 0; }
-.turn-who {
-  color: var(--ochre);
-  font: 500 0.62rem/1.3 var(--mono);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-.turn-user { justify-items: end; }
-.turn-user .turn-who { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.turn-user .turn-body {
-  max-width: 80%;
-  padding: 8px 14px;
-  border: 1px solid var(--line);
-  border-radius: 21px 21px 5px 21px;
-  background: var(--surface-raised);
-  color: var(--melan);
-  font-size: 0.94rem;
-}
-.turn-alex { justify-items: start; }
-.turn-alex .turn-who, .turn-alex .turn-meta, .turn-alex > .turn-note { padding-inline-start: 23px; }
-.turn-alex .turn-body {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  max-width: 96%;
-  padding: 4px 0 4px 21px;
-  border-inline-start: 2px solid var(--gold-line);
-  color: var(--melan);
-  font-size: 0.95rem;
-  line-height: 1.6;
-}
-.turn-body p { white-space: pre-wrap; }
-.turn-body ul, .turn-body ol { display: grid; gap: 4px; margin: 0; padding-inline-start: 20px; }
-.turn-body code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgb(var(--faint-rgb) / 0.18);
-  font: 500 0.84em var(--mono);
-}
-.turn-body .chat-code {
-  margin: 0;
-  padding: 10px 12px;
-  overflow-x: auto;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--code-ground);
-  color: var(--code-ink);
-  font: 500 0.78rem/1.55 var(--mono);
-  white-space: pre;
-}
-.turn-body .chat-code code { padding: 0; background: none; font: inherit; color: inherit; }
-/* The block cursor at the end of the reply while it streams */
-.turn-alex.is-streaming .turn-body > :last-child::after {
-  content: "▍";
-  margin-inline-start: 2px;
-  color: var(--gold);
-  opacity: 0.7;
-  animation: cursor-blink 1s steps(2) infinite;
-}
-@keyframes cursor-blink { 50% { opacity: 0; } }
-.turn-wait { color: var(--ochre); font-style: italic; }
-/* Thinking: the words carry a slow cyan-and-gold shimmer; no reasoning text is ever shown */
-.turn-wait.is-thinking {
-  width: fit-content;
-  background: linear-gradient(90deg, var(--aegean), var(--gold-ink), var(--aegean)) 0 0 / 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: think-shimmer 1.8s linear infinite;
-}
-@keyframes think-shimmer { to { background-position: -200% 0; } }
-.turn-note { color: var(--bronze-ink); font-size: 0.8rem; }
-.turn-meta {
-  display: flex;
-  flex-wrap: wrap;
-  color: var(--ochre);
-  font: 500 0.62rem/1.6 var(--mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.turn-meta span:not(:last-child)::after { content: "·"; margin-inline: 8px; color: var(--gold); }
-
-.chat-status {
-  margin: 0 18px 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--bronze-line);
-  border-inline-start: 2px solid var(--bronze);
-  border-radius: 10px;
-  background: var(--bronze-soft);
-  color: var(--umber);
-  font-size: 0.84rem;
-  line-height: 1.45;
-}
-.chat-status strong { color: var(--melan); }
-.chat-status.error, .chat-status.limited {
-  border-color: var(--rubric);
-  background: var(--rubric-soft);
-  color: var(--rubric);
-}
-.chat-status.error strong, .chat-status.limited strong { color: var(--rubric); }
-.chat-retry { min-height: 30px; margin-inline-start: 6px; padding: 3px 12px; font-size: 0.8rem; }
-
-/* Discovery chips: what to ask to see what Alex is up to */
-.chips-row { display: grid; flex: none; gap: 8px; padding: 0 18px; min-width: 0; }
-.chips-label {
-  color: var(--ochre);
-  font: 500 0.6rem/1.3 var(--mono);
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-}
-.chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.chips .chip {
-  flex: none;
-  min-height: 30px;
-  padding: 4px 12px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 999px;
-  background: none;
-  color: var(--umber);
-  font-size: 0.78rem;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.chips .chip:hover {
-  border-style: solid;
-  border-color: var(--gold-line);
-  background: rgb(var(--gold-rgb) / 0.08);
-  color: var(--melan);
-}
-/* Before the first message the log is just its one line and the chips sit right under it */
-.console:not([data-started]) .chat-log { flex: none; padding-bottom: 12px; overflow: visible; }
-/* Once a conversation is under way, or a notice is showing, the chips fold into one row */
-.console[data-started] .chips-label, .chat-status:not([hidden]) + .chips-row .chips-label { display: none; }
-.console[data-started] .chips, .chat-status:not([hidden]) + .chips-row .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-.console[data-started] .chips::-webkit-scrollbar, .chat-status:not([hidden]) + .chips-row .chips::-webkit-scrollbar { display: none; }
-
-/* The composer: one sculpted pill, a gold "> _" cue, and a round send inside it */
-.chat-form { padding: 10px 14px 12px; }
-.chatbar {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  min-height: 56px;
-  padding: 5px 5px 5px 20px;
-  border: 1px solid var(--line-strong);
-  border-radius: 9999px;
-  background: var(--surface-raised);
-  transition: border-color 200ms ease, box-shadow 200ms ease;
-}
-.chatbar:has(textarea:not(:placeholder-shown)) { border-radius: 28px; }
-.chatbar:focus-within { border-color: var(--gold-line); box-shadow: 0 0 0 3px rgb(var(--gold-rgb) / 0.12); }
-.chatbar-cue {
-  flex: none;
-  padding-block-end: 12px;
-  color: var(--gold-ink);
-  font: 500 0.95rem/1.35 var(--mono);
-  white-space: pre;
-}
-.chatbar-caret { margin-inline-start: 0.5ch; animation: caret-rest 1.8s ease-in-out infinite; }
-@keyframes caret-rest { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
-.chatbar:focus-within .chatbar-caret,
-.chatbar:has(textarea:not(:placeholder-shown)) .chatbar-caret { display: none; }
-.chatbar textarea {
-  flex: 1;
-  width: auto;
-  min-width: 0;
-  height: 44px;
-  min-height: 44px;
-  max-height: 132px;
-  padding: 10px 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  color: var(--melan);
-  font: 400 0.98rem/1.5 var(--interface);
-  resize: none;
-}
-.chatbar textarea:focus-visible { outline: none; }
-.chatbar-send, .chatbar-stop {
-  flex: none;
-  width: 44px;
-  height: 44px;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: var(--fill);
-  color: var(--fill-ink);
-}
-.chatbar-send:hover, .chatbar-stop:hover { background: var(--fill-hover); color: var(--fill-ink); }
-.chatbar-send:disabled { background: var(--line-strong); color: var(--ochre); opacity: 1; }
-.chatbar-send svg, .chatbar-stop svg { width: 20px; height: 20px; }
-.chatbar-send svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.chatbar-stop svg { fill: currentColor; }
-
-/* Live telemetry for the latest reply: a quiet mono strip */
-.telemetry {
-  display: grid;
-  grid-template-columns: 0.8fr 1fr 1.3fr 1fr;
-  margin: 0;
-  border-top: 1px solid var(--line);
-}
-.telemetry > div { min-width: 0; padding: 8px 14px 7px; }
-.telemetry > div + div { border-inline-start: 1px solid var(--line); }
-.telemetry dt {
-  color: var(--ochre);
-  font: 500 0.56rem/1.3 var(--mono);
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-}
-.telemetry dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.telemetry dd:not(.tm-note) {
-  margin-top: 2px;
-  color: var(--melan);
-  font: 500 0.9rem/1.35 var(--mono);
-  font-variant-numeric: tabular-nums;
-}
-.telemetry #tm-model { font-size: 0.7rem; line-height: 1.75; }
-.console[data-state="streaming"] #tm-ttft { color: var(--aegean); }
-.tm-note { color: var(--ochre); font-size: 0.66rem; line-height: 1.35; }
-
-.console-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px 12px;
-  padding: 4px 8px 6px 18px;
-  border-top: 1px solid var(--line);
-}
-.disclosure { color: var(--ochre); font-size: 0.68rem; line-height: 1.4; }
-.disclosure a { color: inherit; }
-.console-clear {
-  flex: none;
-  min-height: 30px;
-  padding: 4px 10px;
-  border: 0;
-  background: none;
-  color: var(--ochre);
-  font: 500 0.62rem/1 var(--mono);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
-.console-clear:hover { background: none; color: var(--melan); }
-
 /* Head to head: Alex against GPT-6 Luna */
 .h2h-scroll {
   overflow-x: auto;
@@ -1011,6 +933,9 @@ nav a[aria-current="page"]::after { transform: scaleX(1); }
 }
 .h2h-notes { max-width: 92ch; margin-top: 12px; color: var(--umber); font-size: 0.82rem; line-height: 1.5; }
 .proof-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 28px; }
+/* The four headline figures above the table: the price is the lit one */
+.proof-headline { margin-bottom: 26px; }
+.proof-headline .proof-figure:nth-child(3) .proof-value { color: var(--gold-ink); }
 
 /* =========================================================================
    HERO II: MONUMENTAL PTOLEMAIC STELA HEADER (Subpages)
@@ -3188,12 +3113,10 @@ td button { font-size: 0.8rem; }
 /* =========================================================================
    RESPONSIVE BREAKPOINTS (1280px desktop -> tablet -> 390px mobile)
    ========================================================================= */
-/* A narrow two-column hero: the header stays one row, and the links sit under the chat */
+/* A narrow desktop: the header stays one row */
 @media (max-width: 1100px) {
   nav { gap: 2px; font-size: 0.66rem; letter-spacing: 0.1em; }
   .site-name { font-size: 0.94rem; letter-spacing: 0.12em; }
-  .hero-split { grid-template-areas: "copy ." "console ." "actions ."; }
-  .hero-split .hero-actions { justify-self: start; }
 }
 
 /* Narrower still: the switch keeps its sun or moon and drops its word, so the row holds */
@@ -3215,37 +3138,6 @@ td button { font-size: 0.8rem; }
 }
 
 @media (max-width: 859px) {
-  /* One column: the hologram rises behind the headline, the chat follows straight after */
-  .hero-split {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "copy" "console" "actions";
-    align-content: start;
-    gap: 16px;
-    min-height: 0;
-    padding-block: clamp(150px, 48vw, 300px) 22px;
-  }
-  .holo-image, [data-theme="day"] .holo-image {
-    top: 0;
-    right: 0;
-    left: 0;
-    height: auto;
-    aspect-ratio: 16 / 10;
-    max-height: 520px;
-    transform: none;
-    background-image: url("/alexandria/assets/alexandria-hologram-night-960.webp");
-    background-position: 74% center;
-    -webkit-mask-image: linear-gradient(180deg, #000 0, #000 40%, transparent 92%);
-    mask-image: linear-gradient(180deg, #000 0, #000 40%, transparent 92%);
-  }
-  [data-theme="day"] .holo-image {
-    background-image: url("/alexandria/assets/alexandria-hologram-day-960.webp");
-    background-position: center;
-  }
-  .hero-split h1 { font-size: clamp(2.2rem, 9.6vw, 3.2rem); }
-  .hero-split .hero-actions { justify-self: start; }
-  .console-stage { height: auto; }
-  .chat-log { flex: none; height: clamp(150px, 30svh, 300px); }
-  .console:not([data-started]) .chat-log { height: auto; }
   .ka-grid, .ka-summary, .wave3-grid, .aa-split, .composite-banner, .quant-findings, .quant-arms-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -3257,6 +3149,15 @@ td button { font-size: 0.8rem; }
 }
 
 @media (max-width: 640px) {
+  /* The composer is two rows: the words, then the tools with send at the far end */
+  .chatbar { flex-wrap: wrap; align-items: flex-start; gap: 0 6px; padding: 4px 8px 8px 18px; border-radius: 28px; }
+  .chatbar-cue { padding-block: 12px 0; }
+  .chatbar textarea { flex: 1 1 0; height: 46px; min-height: 46px; padding-block: 11px 9px; }
+  .chatbar-tools { flex: 1 1 100%; margin-inline-start: -10px; }
+  .chatbar-tool, .chatbar-talk { height: 44px; }
+  .chatbar-talk { margin-inline-start: auto; }
+  .chatbar-send, .chatbar-stop { width: 44px; height: 44px; }
+  .attachment { margin-inline-start: 10px; }
   .h2h-scroll { overflow: visible; }
   .h2h-table, .h2h-table tbody, .h2h-table tr, .h2h-table th, .h2h-table td { display: block; }
   .h2h-table { min-width: 0; }
@@ -3288,29 +3189,26 @@ td button { font-size: 0.8rem; }
 @media (max-width: 520px) {
   .hero-monument::before { opacity: 0.3; }
   [data-theme="day"] .hero-monument::before { opacity: 0.26; }
-  .console { border-radius: 18px; }
-  .console-head { padding: 12px 12px 10px 14px; }
-  .chat-log { padding-inline: 14px; }
-  .chat-form { padding-inline: 10px; }
-  .chips-row { padding-inline: 14px; }
-  .chat-status { margin-inline: 14px; }
-  .modes { flex: 1 1 100%; }
-  .modes .mode { flex: 1 1 0; padding-inline: 4px; letter-spacing: 0.04em; }
-  /* On a phone the chips are always one row to swipe, so the composer stays on the first screen */
-  .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -14px; padding-inline: 14px; }
+  /* The header is two rows on a phone (the links wrap under the brand), so the hero is shorter */
+  .alex-hero { --hero-offset: 93px; min-height: 520px; }
+  .alex { padding-block: 6px 6px; }
+  .alex-orb { width: clamp(104px, 16vh, 136px); }
+  .alex-hero h1 { font-size: clamp(2.3rem, 11vw, 3rem); }
+  .turn-user .turn-body { max-width: 90%; font-size: 1.04rem; }
+  .turn-alex .turn-body { padding-inline-start: 16px; font-size: 1.08rem; }
+  .turn-meta { letter-spacing: 0.12em; }
+  /* The starter prompts are one row to swipe, so the composer stays on the first screen */
+  .chips { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); padding-bottom: 10px; }
   .chips::-webkit-scrollbar { display: none; }
-  .telemetry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .telemetry > div:nth-child(3) { border-inline-start: 0; }
-  .telemetry > div:nth-child(n + 3) { border-top: 1px solid var(--line); }
-  .console-foot { padding-inline-start: 14px; }
+  .alex-controls { padding-inline: 6px 2px; }
+  .modes .mode { padding-inline: 8px; letter-spacing: 0.1em; }
+  .voice-status { padding-inline: 8px; }
+  .disclosure { margin-top: 4px; font-size: 0.66rem; }
+  .alex-cue { margin-top: 0; padding-block: 4px; letter-spacing: 0.1em; }
   .proof-figures { grid-template-columns: minmax(0, 1fr); }
   .proof-figure, .proof-figure + .proof-figure { padding: 10px 0; border-inline-start: 0; }
   .proof-figure + .proof-figure { border-top: 1px solid var(--line); }
-  .hero-copy .proof-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
-  .hero-copy .proof-figure, .hero-copy .proof-figure + .proof-figure { padding: 9px 0 8px; }
-  .hero-copy .proof-figure:nth-child(2) { border-top: 0; }
   .proof-strip { grid-template-columns: minmax(0, 1fr); }
-  .hero-split .hero-actions { display: grid; grid-template-columns: minmax(0, 1fr); justify-self: stretch; }
   .header-inner { gap: 6px 12px; }
   .brand img { height: 24px; }
   .site-name { font-size: 0.86rem; letter-spacing: 0.12em; }
