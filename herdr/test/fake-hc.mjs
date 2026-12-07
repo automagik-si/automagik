@@ -70,8 +70,8 @@ const ownPrefix = (prefix) => twoCore && Boolean(prefix) && [state.core?.id, sta
 const machineAt = (name) => (state.machines ?? []).find((m) => m.name === name || (twoCore && (m.id ?? `core-${m.name}`) === name));
 const remotePane = (m, pane) => ({ ...pane, address: `${m.name}/${pane.address}`,
   parent: pane.parent?.startsWith(`${m.peerName}/`) ? pane.parent.slice(m.peerName.length + 1) : pane.parent });
-const allPanes = () => [...state.terminals, ...(state.machines ?? [])
-  .filter((m) => m.remoteState && m.state === "connected")
+const allPanes = (labels = []) => [...state.terminals, ...(state.machines ?? [])
+  .filter((m) => m.remoteState && m.state === "connected" && !labels.includes(m.omitPaneListFor))
   .flatMap((m) => readState(m.remoteState).terminals.map((pane) => remotePane(m, pane)))];
 function pauseAt(path) {
   writeFileSync(`${path}.ready`, "");
@@ -226,7 +226,7 @@ switch (words[0]) {
     for (let i = 1; i < words.length; i += 1) if (words[i] === "--label") want.push(words[++i]);
     // --all: finished terminals too (a removed one, hc rm, is in neither list).
     const all = words.includes("--all");
-    const rows = allPanes().filter((t) => (all || t.state !== "finished") && want.every((kv) => {
+    const rows = allPanes(want).filter((t) => (all || t.state !== "finished") && want.every((kv) => {
       const [k, v] = [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)];
       return (t.labels ?? {})[k] === v;
     }));
@@ -266,9 +266,18 @@ switch (words[0]) {
     const [machine, terminal] = words[1]?.split("/") ?? [];
     const m = machineAt(machine);
     if (terminal && m?.remoteState) {
-      const pane = readState(m.remoteState).terminals.find((p) => p.address === terminal);
+      const remote = readState(m.remoteState);
+      const pane = remote.terminals.find((p) => p.address === terminal);
       if (!pane) fail(JSON.stringify({ error: { kind: "not_found", message: `no terminal "${words[1]}"` } }), 3);
       out(remotePane(m, pane));
+      if (state.moveAfterGet?.from === words[1]) {
+        const { remoteState: destination } = machineAt(state.moveAfterGet.to);
+        const next = readState(destination);
+        next.terminals.push(pane);
+        saveState(destination, next);
+        remote.terminals = remote.terminals.filter((p) => p !== pane);
+        saveState(m.remoteState, remote);
+      }
       break;
     }
     const t = find(nameAddress(words[1]));
@@ -669,7 +678,7 @@ switch (words[0]) {
       const m = state.machines.find((m) => m.name === state.relinkOnList.name);
       if (m) { m.id = state.relinkOnList.id; save(); }
     }
-    out({ machines: (state.machines ?? []).map(({ name, id, state: s, temporary = false, target = null, since_ms = null }) => ({ name, id: id ?? `core-${name}`, host: name, state: s, temporary, target: target ?? name, since_ms })) });
+    out({ machines: (state.machines ?? []).map(({ name, id, host = name, state: s, temporary = false, target = null, since_ms = null }) => ({ name, id: id ?? `core-${name}`, host, state: s, temporary, target: target ?? name, since_ms })) });
     break;
   }
   case "exec": {
