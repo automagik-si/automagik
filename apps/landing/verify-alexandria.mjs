@@ -33,9 +33,20 @@ const qaDir = process.env.ALEXANDRIA_QA ? resolve(process.env.ALEXANDRIA_QA) : n
 // A stand-in for llm.automagik.si: an OpenAI-style SSE stream, with reasoning first when the
 // request asked for thinking. The real proxy (functions/api/alexandria/chat.js) sits between it
 // and the page, so the browser sees exactly what production would send.
-function fakeUpstream(sent, key = {}) {
+function fakeUpstream(sent, key = {}, noteCalls = []) {
   return async (_url, init) => {
     const body = JSON.parse(init.body)
+    if (body.stream === false) {
+      noteCalls.push(body)
+      const stats = JSON.parse(body.messages.at(-1).content)
+      const note = stats.locale === 'pt-BR'
+        ? `Este turno gastou apenas ${stats.energy_mwh} mWh (${stats.energy_joules} J) — quase o mesmo que um cérebro humano em ${stats.physics_equivalents.human_brain_20w_seconds}s.`
+        : `This reply took ${stats.energy_mwh} mWh (${stats.energy_joules} J) — roughly enough to lift 1 kg by ${stats.physics_equivalents.lift_1kg_meters} meters.`
+      return new Response(JSON.stringify({ choices: [{ message: { content: note } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
     sent.push(body)
     // A demo key whose allowlist does not name alex-fast yet: the upstream refuses the model.
     if (key.refuseTurbo && body.model === 'alex-fast') {
@@ -77,14 +88,14 @@ function fakeUpstream(sent, key = {}) {
 }
 
 // Answers the page's POST with the real proxy, configured (env) or not.
-function proxyRoute(env, sent, key) {
+function proxyRoute(env, sent, key, noteCalls = []) {
   return async route => {
     const request = route.request()
     resetRateLimitForTests()
     const response = await chatProxy({
       request: new Request(request.url(), { method: request.method(), headers: request.headers(), body: request.postData() }),
       env,
-      fetchImpl: fakeUpstream(sent, key),
+      fetchImpl: fakeUpstream(sent, key, noteCalls),
     })
     await route.fulfill({
       status: response.status,
@@ -204,12 +215,13 @@ async function verifyHeroChat(page, context, desktop, origin) {
   assert.ok(first.h2h.top >= first.hero.bottom - 1 && first.proof.top >= first.vh, 'the proof sits below the fold')
 
   const sent = []
+  const noteCalls = []
   const statuses = []
   const requests = []
   const key = { refuseTurbo: false }
   page.on('response', response => { if (response.url().endsWith('/api/alexandria/chat')) statuses.push(response.status()) })
   page.on('request', request => { if (request.url().endsWith('/api/alexandria/chat')) requests.push(request.postDataJSON()) })
-  const live = proxyRoute({ ALEX_HERO_API_KEY: 'browser-test-key' }, sent, key)
+  const live = proxyRoute({ ALEX_HERO_API_KEY: 'browser-test-key' }, sent, key, noteCalls)
   await page.route(chatURL, live)
   try {
     // Instant, by default, from a prompt chip.
@@ -228,10 +240,15 @@ async function verifyHeroChat(page, context, desktop, origin) {
     assert.equal(await lastReply.locator('li code').textContent(), 'OrderedDict')
     assert.equal(await lastReply.locator('li strong').textContent(), 'oldest')
     assert.equal(await page.locator('#chat-stop').isVisible(), false)
-    // The reply carries its live speed + energy receipt, Lavoisier knowledge phrase, and session meter.
+    // The reply carries its live speed + energy receipt, model-generated energy closing note, and session meter.
     assert.match(await receiptOf(lastReply), RECEIPT('alex-voice', '\\$0\\.0521/1M'))
+    assert.equal(noteCalls.length, 1)
+    assert.equal(noteCalls[0].model, 'alex-voice')
+    assert.equal(noteCalls[0].stream, false)
+    assert.equal(noteCalls[0].store, false)
+    assert.ok(!noteCalls[0].messages[1].content.includes(prompts[0]), 'raw stats prompt carries zero user text')
     assert.match(await lastReply.locator('.turn-lavoisier').innerText(),
-      /Nothing is created, everything is transformed[\s\S]*m?Wh[\s\S]*9W LED bulb for [\d.]+ seconds?\?/)
+      /This reply took [\d.]+ mWh \([\d.]+ J\) — roughly enough to lift 1 kg by [\d.]+ meters\./)
     assert.equal(await page.locator('#chat-meter').isVisible(), true)
     assert.match(await page.locator('#chat-meter').innerText(), /SESSION[\s\S]*COST \$[\s\S]*ENERGY [\d.,]+ M?WH[\s\S]*BR HYDRO[\s\S]*SILICON 22\.7% \(77\.3% HEADROOM\)/i)
     assert.match(await lastReply.locator('.turn-meta').getAttribute('title'), /^48 tokens in \d+ ms · [\s\S]*Qwen\/Qwen4-35B-A3B \(Apache-2\.0\)$/)
@@ -268,7 +285,7 @@ async function verifyHeroChat(page, context, desktop, origin) {
       await page.getByLabel('Message Alex').press('Enter')
       await page.locator('#chat-log .turn-alex').nth(replies).filter({ hasText: waitFor }).waitFor()
       await idle(page)
-      assert.deepEqual(Object.keys(requests.at(-1)).sort(), ['effort', 'locale', 'messages', 'model'])
+      assert.deepEqual(Object.keys(requests.at(-1)).sort(), ['effort', 'energy_note', 'locale', 'messages', 'model'])
       assert.equal(await page.getByLabel('Message Alex').inputValue(), '')
     }
 
@@ -419,7 +436,7 @@ async function verifyHeroChat(page, context, desktop, origin) {
     assert.equal(await page.locator('#voice-lang').textContent(), 'PT-BR')
     assert.equal(await page.locator('#chat-log .turn-alex').last().locator('.turn-who').textContent(), 'Aléx · Instant')
     assert.match(await page.locator('#chat-log .turn-alex').last().locator('.turn-lavoisier').innerText(),
-      /Nada se cria, tudo se transforma[\s\S]*lâmpada LED de 9W/)
+      /Este turno gastou apenas [\d.]+ mWh \([\d.]+ J\) — quase o mesmo que um cérebro humano em [\d.]+s\./)
     assert.match(await page.locator('#chat-meter').innerText(), /SESSÃO[\s\S]*CUSTO \$[\s\S]*ENERGIA/i)
     await page.locator('#voice-lang').click()
     assert.equal(await page.locator('#voice-lang').textContent(), 'EN')
@@ -1056,7 +1073,16 @@ async function verifyVoice(browser, origin) {
 // the speeds in these pictures are this machine's, not production's.
 async function captureQA(browser, origin) {
   const reply = 'That is a sunset: deep indigo at the top melting through rose into gold at the horizon, with one pale disc low on the right. No people, text or landmarks that I can make out.'
-  const upstream = async () => {
+  const upstream = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    if (body.stream === false) {
+      const stats = JSON.parse(body.messages.at(-1).content)
+      const note = `Reading this image took ${stats.energy_mwh} mWh (${stats.energy_joules} J) — roughly ${stats.physics_equivalents.human_brain_20w_seconds} seconds of human brain power.`
+      return new Response(JSON.stringify({ choices: [{ message: { content: note } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
     const encoder = new TextEncoder()
     const lines = [
       ...reply.match(/\S+\s*/g).map(word => `data: ${JSON.stringify({ choices: [{ delta: { content: word } }] })}\n\n`),

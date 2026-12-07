@@ -30,6 +30,11 @@ const MAX_MESSAGES = 6
 const MAX_CONTENT_CHARS = 1200
 const MAX_TOKENS = 384
 const DEEP_MAX_TOKENS = 512
+const ENERGY_NOTE_MAX_TOKENS = 96
+const ENERGY_NOTE_TEMPERATURE = 0.85
+const ENERGY_NOTE_TIMEOUT_MS = 5000
+const ENERGY_NOTE_MAX_BYTES = 16384
+const ENERGY_NOTE_MAX_CHARS = 240
 const MAX_SSE_LINE_BYTES = 65536
 const MAX_STREAM_CHARS = 32768
 const TEMPERATURE = 0.6
@@ -170,6 +175,158 @@ export const SYSTEM_MSG = SYSTEM_MSG_EN
 
 const VOICE_CADENCE_EN = 'Voice call active: answer in crisp, natural spoken sentences with zero markdown, bullets, headers, or code fences.'
 const VOICE_CADENCE_PT_BR = 'Chamada de voz ativa: responda em frases curtas, naturais e faladas, sem markdown, marcadores, títulos ou blocos de código.'
+
+export const ENERGY_NOTE_ANGLES = Object.freeze([
+  'led_9w_seconds',
+  'human_brain_20w_seconds',
+  'wifi_router_6w_seconds',
+  'lift_1kg_meters',
+  'silicon_eff_pct',
+  'energy_joules',
+])
+
+export const ENERGY_NOTE_SYSTEM_EN = Object.freeze({
+  role: 'system',
+  content: [
+    'You are Alex. Given ONLY the raw JSON telemetry from the reply you just generated, write one short, original closing sentence (12-26 words, plain text, no markdown, no bullets, no emojis, no greeting) reflecting on the physical energy, cost, speed, silicon efficiency, or carbon footprint of this turn.',
+    'Ground it in one or two exact numbers from the JSON — favor the suggested_angle metric when natural (from physics_equivalents or top-level telemetry).',
+    'Vary your phrasing and perspective every time (everyday physics, conservation of energy, quiet curiosity, or silicon optimization headroom). Never repeat a fixed slogan or template, never invent numbers outside the JSON, and never mention any GPU model name.',
+  ].join(' '),
+})
+
+export const ENERGY_NOTE_SYSTEM_PT_BR = Object.freeze({
+  role: 'system',
+  content: [
+    'Você é o Aléx. A partir APENAS do JSON bruto de telemetria da resposta que você acabou de gerar, escreva uma única frase curta e original de fechamento (12-26 palavras, texto puro, sem markdown, sem bullets, sem emojis, sem saudação) comentando a energia física, custo, velocidade, eficiência no silício ou pegada de carbono deste turno.',
+    'Use um ou dois números exatos do JSON — dê preferência à métrica em suggested_angle quando soar natural (de physics_equivalents ou da telemetria principal).',
+    'Varie o estilo e o ângulo a cada turno (física do cotidiano, conservação de energia, curiosidade ou margem de otimização no silício). Nunca repita fórmula pronta, nunca invente números fora do JSON e nunca cite nomes de GPUs.',
+  ].join(' '),
+})
+
+function pickEnergyAngle(angleOverride = null) {
+  if (typeof angleOverride === 'string' && ENERGY_NOTE_ANGLES.includes(angleOverride)) return angleOverride
+  const buf = new Uint32Array(1)
+  crypto.getRandomValues(buf)
+  return ENERGY_NOTE_ANGLES[buf[0] % ENERGY_NOTE_ANGLES.length]
+}
+
+// Raw server-measured telemetry and exact SI physical equivalents passed to the closing-note prompt.
+export function buildEnergyNoteStats({
+  locale = 'en-US',
+  persona = 'Alex',
+  route = DEFAULT_MODEL,
+  completionTokens = 0,
+  promptTokens = null,
+  tokPerS = 0,
+  ttftMs = null,
+  elapsedMs = 0,
+  energyWh = 0,
+  listCostUsd = null,
+  co2GBr = 0,
+  siliconEffPct = null,
+  siliconHeadroomPct = null,
+  whPer1mOut = null,
+  suggestedAngle = null,
+} = {}) {
+  const safeWh = Number.isFinite(energyWh) && energyWh > 0 ? energyWh : 0
+  const energyJ = +(safeWh * 3600).toFixed(2)
+  return {
+    locale,
+    persona,
+    route,
+    suggested_angle: pickEnergyAngle(suggestedAngle),
+    completion_tokens: completionTokens,
+    prompt_tokens: promptTokens,
+    tok_per_s: tokPerS,
+    ttft_ms: ttftMs,
+    elapsed_ms: elapsedMs,
+    energy_wh: safeWh,
+    energy_mwh: +(safeWh * 1000).toFixed(2),
+    energy_joules: energyJ,
+    wh_per_1m_out: whPer1mOut,
+    list_cost_usd: listCostUsd,
+    visitor_cost_usd: 0,
+    co2_mg_br: Number.isFinite(co2GBr) && co2GBr >= 0 ? +(co2GBr * 1000).toFixed(2) : 0,
+    silicon_eff_pct: siliconEffPct,
+    silicon_headroom_pct: siliconHeadroomPct,
+    physics_equivalents: {
+      led_9w_seconds: +(energyJ / 9).toFixed(1),
+      human_brain_20w_seconds: +(energyJ / 20).toFixed(1),
+      wifi_router_6w_seconds: +(energyJ / 6).toFixed(1),
+      smartphone_battery_pct: +((safeWh / 15) * 100).toFixed(4),
+      lift_1kg_meters: +(energyJ / 9.80665).toFixed(1),
+    },
+  }
+}
+
+export function sanitizeEnergyNote(raw, secret = '') {
+  if (typeof raw !== 'string') return null
+  let text = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/[*`_#]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[“”"'«»]+|[“”"'«»]+$/g, '')
+    .trim()
+  if (text.length < 12) return null
+  if (text.startsWith('{') || text.startsWith('[')) return null
+  if (secret && text.includes(secret)) return null
+  if (text.length > ENERGY_NOTE_MAX_CHARS) {
+    const cut = text.slice(0, ENERGY_NOTE_MAX_CHARS)
+    const sentenceEnd = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! '))
+    if (sentenceEnd >= 40) {
+      text = cut.slice(0, sentenceEnd + 1).trim()
+    } else {
+      const space = cut.lastIndexOf(' ')
+      text = `${(space > 40 ? cut.slice(0, space) : cut).trim()}…`
+    }
+  }
+  return text || null
+}
+
+async function generateEnergyNote({ fetchImpl, upstreamUrl, apiKey, stats, signal }) {
+  const timeoutSignal = AbortSignal.timeout(ENERGY_NOTE_TIMEOUT_MS)
+  const noteSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+  const systemMsg = stats.locale === 'pt-BR' ? ENERGY_NOTE_SYSTEM_PT_BR : ENERGY_NOTE_SYSTEM_EN
+  let res
+  try {
+    res = await fetchImpl(upstreamUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        model: DEFAULT_MODEL,
+        messages: [systemMsg, { role: 'user', content: JSON.stringify(stats) }],
+        stream: false,
+        max_tokens: ENERGY_NOTE_MAX_TOKENS,
+        temperature: ENERGY_NOTE_TEMPERATURE,
+        reasoning_effort: 'none',
+        chat_template_kwargs: { enable_thinking: false },
+        store: false,
+      }),
+      // Same workerd-safe no-redirect guard as main chat stream.
+      redirect: 'manual',
+      signal: noteSignal,
+    })
+  } catch {
+    return null
+  }
+  if (!res || !res.ok || !/^application\/json\b/i.test(res.headers?.get('content-type') ?? '')) {
+    res?.body?.cancel?.().catch(() => {})
+    return null
+  }
+  try {
+    const rawBody = await boundedBody(res, ENERGY_NOTE_MAX_BYTES)
+    const parsed = JSON.parse(rawBody)
+    const content = parsed?.choices?.[0]?.message?.content
+    return sanitizeEnergyNote(content, apiKey)
+  } catch {
+    return null
+  }
+}
 
 const burstBuckets = new Map()
 
@@ -402,6 +559,14 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
     voiceMode = body.voice_mode
   }
 
+  let includeEnergyNote = false
+  if (body.energy_note != null) {
+    if (typeof body.energy_note !== 'boolean') {
+      return jsonResponse({ error: 'invalid_energy_note' }, 400)
+    }
+    includeEnergyNote = body.energy_note
+  }
+
   if (!Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > MAX_MESSAGES) {
     return jsonResponse({ error: 'invalid_messages' }, 400)
   }
@@ -568,6 +733,8 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
 
   const reader = upstream.body.getReader()
   const decoder = new TextDecoder('utf-8')
+  let streamCancelled = false
+  const noteAbort = new AbortController()
 
   const stream = new ReadableStream({
     async start(controller) {
@@ -738,6 +905,41 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
           route_usd_per_1m: price,
           fair_blended_usd_per_1m: FAIR_BLENDED_USD_PER_1M,
         }))
+
+        // Release the main stream reader immediately before optional closing-note generation.
+        await reader.cancel().catch(() => {})
+
+        if (includeEnergyNote && !streamCancelled && contentChars > 0 && energyWh > 0) {
+          const noteStats = buildEnergyNoteStats({
+            locale: personaInfo.locale,
+            persona: personaInfo.persona,
+            route: served,
+            completionTokens,
+            promptTokens: usagePromptTokens,
+            tokPerS,
+            ttftMs,
+            elapsedMs,
+            energyWh,
+            listCostUsd,
+            co2GBr,
+            siliconEffPct,
+            siliconHeadroomPct,
+            whPer1mOut,
+          })
+          const noteSignal = request.signal
+            ? AbortSignal.any([request.signal, noteAbort.signal])
+            : noteAbort.signal
+          const note = await generateEnergyNote({
+            fetchImpl,
+            upstreamUrl,
+            apiKey,
+            stats: noteStats,
+            signal: noteSignal,
+          })
+          if (note && !streamCancelled) {
+            controller.enqueue(sseLine({ type: 'energy_note', text: note }))
+          }
+        }
         controller.close()
       } catch {
         try {
@@ -750,6 +952,8 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
       }
     },
     cancel() {
+      streamCancelled = true
+      noteAbort.abort()
       return reader.cancel().catch(() => {})
     },
   })

@@ -1,4 +1,4 @@
-import { byId } from './dom.js?v=119c7819'
+import { byId } from './dom.js?v=1ace4018'
 
 export function mountRefresh(load, render, describe, { alertId } = {}) {
   const refresh = byId('refresh-feeds')
