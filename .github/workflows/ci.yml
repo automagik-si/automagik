@@ -432,14 +432,23 @@ jobs:
           fi
           echo "ran: ${OUTCOMES}"
 
-  id:
+  id-workers:
     # Only when apps/id/ changed, or this workflow or the apt mirror script it runs: the
     # `changes` job's id output decides it before this job takes a runner.
-    name: Automagik ID (local Workers runtime)
+    name: Automagik ID (${{ matrix.shard }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.id != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 31
+    # The full browser baseline and each mutation shard have their own runner and budget.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [baseline, '1/2', '2/2']
+    outputs:
+      baseline: ${{ steps.coverage.outputs.baseline }}
+      shard_1: ${{ steps.coverage.outputs.shard_1 }}
+      shard_2: ${{ steps.coverage.outputs.shard_2 }}
     env:
       WRANGLER_SEND_METRICS: 'false'
       # The pages are tested in a real Chromium; without this their browser tests would skip.
@@ -460,6 +469,7 @@ jobs:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile --ignore-scripts
       - id: check
+        if: matrix.shard == 'baseline'
         run: bun run check
 
       # A browser hit skips both the Chromium download and Playwright's apt step; a browser
@@ -644,22 +654,32 @@ jobs:
             fail_phase "browser download" "${status}"
           fi
       - id: test
+        if: matrix.shard == 'baseline'
         run: bun run test
       - id: mutations
-        run: node scripts/mutations.mjs
+        if: matrix.shard != 'baseline'
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: node scripts/mutations.mjs "${SHARD}"
 
       # The change check and this assertion read the same diff in two independent steps: a skip
       # in the first one cannot hide a change from the second (#895, as usagemeter's).
       - name: Assert the steps ran
+        id: coverage
         if: always()
         working-directory: .
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          OUTCOMES: check=${{ steps.check.outcome }} test=${{ steps.test.outcome }} mutations=${{ steps.mutations.outcome }}
+          EVENT: ${{ github.event_name }}
+          SHARD: ${{ matrix.shard }}
+          CHECK: ${{ steps.check.outcome }}
+          TEST: ${{ steps.test.outcome }}
+          MUTATIONS: ${{ steps.mutations.outcome }}
         run: |
           set -euo pipefail
           changed=false
-          if [[ -z "${BASE}" || "${BASE}" =~ ^0+$ ]] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+          if [[ "${EVENT}" != pull_request || -z "${BASE}" || "${BASE}" =~ ^0+$ ]] ||
+            ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
             changed=true
           else
             diff_file="${RUNNER_TEMP}/id-assert.txt"
@@ -679,15 +699,62 @@ jobs:
             echo "apps/id/ unchanged: no steps expected"
             exit 0
           fi
+          case "${SHARD}" in
+            baseline) completed=baseline; outcomes=("check=${CHECK}" "test=${TEST}") ;;
+            1/2|2/2) completed="shard_${SHARD%/*}"; outcomes=("mutations=${MUTATIONS}") ;;
+            *) echo "::error::Unknown Automagik ID matrix entry (${SHARD})"; exit 1 ;;
+          esac
           missing=''
-          for outcome in ${OUTCOMES}; do
+          for outcome in "${outcomes[@]}"; do
             [[ "${outcome#*=}" == success ]] || missing="${missing} ${outcome%%=*}"
           done
           if [[ -n "${missing}" ]]; then
             echo "::error::apps/id/ changed but these steps did not succeed:${missing}"
             exit 1
           fi
-          echo "ran: ${OUTCOMES}"
+          echo "ran: ${outcomes[*]}"
+          # Each matrix leg writes a distinct output only after its expected steps succeed.
+          printf '%s=success\n' "${completed}" >> "${GITHUB_OUTPUT}"
+
+  id:
+    # Keep one stable check that requires the full baseline and both mutation shards.
+    name: Automagik ID (local Workers runtime)
+    needs: [changes, id-workers]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the ID baseline and both mutation shards
+        env:
+          EVENT: ${{ github.event_name }}
+          DETECTION: ${{ needs.changes.result }}
+          CHANGED: ${{ needs.changes.outputs.id }}
+          TESTS: ${{ needs.id-workers.result }}
+          BASELINE: ${{ needs.id-workers.outputs.baseline }}
+          SHARD_1: ${{ needs.id-workers.outputs.shard_1 }}
+          SHARD_2: ${{ needs.id-workers.outputs.shard_2 }}
+        run: |
+          set -euo pipefail
+          case "${DETECTION}:${CHANGED}:${TESTS}" in
+            success:true:success)
+              if [[ "${BASELINE}:${SHARD_1}:${SHARD_2}" != success:success:success ]]; then
+                echo "::error::Automagik ID coverage missing (baseline=${BASELINE}, shard 1=${SHARD_1}, shard 2=${SHARD_2})"
+                exit 1
+              fi
+              echo "Automagik ID baseline and both mutation shards passed"
+              ;;
+            success:false:skipped)
+              if [[ "${EVENT}" != pull_request ]]; then
+                echo "::error::Automagik ID coverage is required on ${EVENT}"
+                exit 1
+              fi
+              echo "Automagik ID unchanged: no worker runners needed"
+              ;;
+            *)
+              echo "::error::Automagik ID coverage missing (detection=${DETECTION}, changed=${CHANGED}, tests=${TESTS})"
+              exit 1
+              ;;
+          esac
 
   privacy:
     # The whole repository, on every pull request and push, whatever changed: a docs-only or
@@ -2554,7 +2621,7 @@ jobs:
     # other job, so add new jobs here too (scripts/ci-result.test.ts fails until they are listed).
     # A pull request can skip an unchanged area. On every other event, a skip fails the check.
     name: CI result
-    needs: [changes, nodes, repo, landing, brand-font, id, privacy, herdr, scheduler, am, am-linked-native, herdr-macos-doctor,
+    needs: [changes, nodes, repo, landing, brand-font, id-workers, id, privacy, herdr, scheduler, am, am-linked-native, herdr-macos-doctor,
             runner-vm, pocket, pocket-link, pocket-link-required, meter, usagemeter, dsh-sandbox,
             plugin, reservations-macos, acp-image-read, pets, desktop, acp-windows, vault-keychain-macos, acp-macos, boot]
     if: always()
@@ -2587,7 +2654,7 @@ jobs:
             [meter]=meter
             [usagemeter]=usagemeter
             [dsh-sandbox]=sandbox
-            [id]=id
+            [id-workers]=id
             [brand-font]=font
           )
           report="${RUNNER_TEMP}/ci-result.md"

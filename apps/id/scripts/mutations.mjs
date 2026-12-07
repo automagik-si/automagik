@@ -591,12 +591,20 @@ function killedBy(failed, name) {
     Array.isArray(test.errors) && test.errors.includes('AssertionError'));
 }
 
+const [shard, ...extraArgs] = process.argv.slice(2);
+if (extraArgs.length || (shard !== undefined && shard !== '1/2' && shard !== '2/2')) {
+  throw new Error('Usage: node scripts/mutations.mjs [1/2|2/2]');
+}
 const selectedMutation = process.env.ID_MUTATION;
+if (shard && selectedMutation) throw new Error('ID_MUTATION cannot narrow a mutation shard');
+const parity = shard === '2/2' ? 1 : 0;
 if (selectedMutation && !mutations.some(mutation => mutation.name === selectedMutation)) {
   throw new Error('Unknown mutation name');
 }
 await mkdir('.wrangler', { recursive: true });
 for (const [index, mutation] of mutations.entries()) {
+  // Alternate through the catalog to balance similar cases and keep global report numbers.
+  if (shard && index % 2 !== parity) continue;
   if (selectedMutation && mutation.name !== selectedMutation) continue;
   const announcement = `Mutation check: ${mutation.name}.`;
   process.stdout.write(`${announcement}\n`);

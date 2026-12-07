@@ -30,7 +30,7 @@ const GATED: Record<string, string> = {
   usagemeter: 'usagemeter',
   'dsh-sandbox': 'sandbox',
   'runner-vm': 'runnervm',
-  id: 'id',
+  'id-workers': 'id',
   'brand-font': 'font',
 };
 const AREAS = Object.values(GATED);
@@ -205,18 +205,61 @@ describe('the changes job', () => {
     try {
       const { outputs } = decide({ base, head, cwd: dir });
       for (const area of AREAS) expect(outputs[area]).toBe(area === 'id' ? 'true' : 'false');
+      const workers = ci.jobs['id-workers'];
+      expect(workers.strategy).toEqual({
+        'fail-fast': false,
+        matrix: { shard: ['baseline', '1/2', '2/2'] },
+      });
+      expect(workers.env.ID_PAGES_BROWSER).toBe('required');
+      const steps = workers.steps;
+      // The second read of the diff (#895) needs the base commit, so the checkout keeps history.
+      expect(steps[0].with['fetch-depth']).toBe(0);
+      const assert = steps.find((step: any) => step.name === 'Assert the steps ran');
+      expect(assert.if).toBe('always()');
+      expect(assert.run).toContain('grep -E "${ID_CHANGED_PATHS}"');
+      for (const [id, run] of [['check', 'bun run check'], ['test', 'bun run test']]) {
+        const step = steps.find((step: any) => step.id === id);
+        expect(step.run).toBe(run);
+        expect(step.if).toBe("matrix.shard == 'baseline'");
+        expect(assert.env[id.toUpperCase()]).toBe('${{ steps.' + id + '.outcome }}');
+      }
+      const mutations = steps.find((step: any) => step.id === 'mutations');
+      expect(mutations.if).toBe("matrix.shard != 'baseline'");
+      expect(mutations.env.SHARD).toBe('${{ matrix.shard }}');
+      expect(mutations.run).toBe('node scripts/mutations.mjs "${SHARD}"');
+      expect(assert.env.MUTATIONS).toBe('${{ steps.mutations.outcome }}');
+
+      expect(assert.id).toBe('coverage');
+      const outputFile = join(dir, 'coverage');
+      for (const [shard, output, expected] of [
+        ['baseline', 'baseline', ['CHECK', 'TEST']],
+        ['1/2', 'shard_1', ['MUTATIONS']],
+        ['2/2', 'shard_2', ['MUTATIONS']],
+      ] as const) {
+        expect(workers.outputs[output]).toBe('${{ steps.coverage.outputs.' + output + ' }}');
+        const env = {
+          ...process.env, EVENT: 'pull_request', BASE: base, SHARD: shard,
+          CHECK: '', TEST: '', MUTATIONS: '', ID_CHANGED_PATHS: ci.env.ID_CHANGED_PATHS,
+          GITHUB_OUTPUT: outputFile, RUNNER_TEMP: dir,
+          ...Object.fromEntries(expected.map(id => [id, 'success'])),
+        };
+        const run = (overrides = {}) => {
+          writeFileSync(outputFile, '');
+          return spawnSync('bash', ['-c', assert.run], {
+            cwd: dir, env: { ...env, ...overrides },
+          }).status;
+        };
+        expect(run()).toBe(0);
+        expect(readFileSync(outputFile, 'utf8')).toBe(`${output}=success\n`);
+        for (const id of expected) {
+          for (const outcome of ['failure', 'cancelled', 'skipped', '']) {
+            expect(run({ [id]: outcome })).toBe(1);
+            expect(readFileSync(outputFile, 'utf8')).toBe('');
+          }
+        }
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
-    }
-    const steps = ci.jobs.id.steps;
-    // The second read of the diff (#895) needs the base commit, so the checkout keeps history.
-    expect(steps[0].with['fetch-depth']).toBe(0);
-    const assert = steps.find((step: any) => step.name === 'Assert the steps ran');
-    expect(assert.if).toBe('always()');
-    expect(assert.run).toContain('grep -E "${ID_CHANGED_PATHS}"');
-    for (const id of ['check', 'test', 'mutations']) {
-      expect(steps.some((step: any) => step.id === id)).toBe(true);
-      expect(assert.env.OUTCOMES).toContain(`${id}=\${{ steps.${id}.outcome }}`);
     }
   });
 
@@ -381,6 +424,46 @@ describe('the brand font gate', () => {
     expect(assert.run).toContain('grep -E "${BRAND_FONT_CHANGED_PATHS}"');
     expect(steps.some((step: any) => step.id === 'rebuild')).toBe(true);
     expect(assert.env.OUTCOMES).toBe('rebuild=${{ steps.rebuild.outcome }}');
+  });
+});
+
+describe('the Automagik ID aggregate', () => {
+  test('requires all worker legs except for a proven unchanged pull request', () => {
+    const required = ci.jobs.id;
+    expect(required.needs).toEqual(['changes', 'id-workers']);
+    expect(required.if).toBe('always()');
+    const step = required.steps[0];
+    expect(step.env).toEqual({
+      EVENT: '${{ github.event_name }}',
+      DETECTION: '${{ needs.changes.result }}',
+      CHANGED: '${{ needs.changes.outputs.id }}',
+      TESTS: '${{ needs.id-workers.result }}',
+      BASELINE: '${{ needs.id-workers.outputs.baseline }}',
+      SHARD_1: '${{ needs.id-workers.outputs.shard_1 }}',
+      SHARD_2: '${{ needs.id-workers.outputs.shard_2 }}',
+    });
+    const run = (overrides = {}) => spawnSync('bash', ['-c', step.run], {
+      cwd: REPO,
+      env: {
+        ...process.env, EVENT: 'pull_request', DETECTION: 'success', CHANGED: 'true', TESTS: 'success',
+        BASELINE: 'success', SHARD_1: 'success', SHARD_2: 'success',
+        ...overrides,
+      },
+    }).status;
+    expect(run()).toBe(0);
+    const unchanged = { CHANGED: 'false', TESTS: 'skipped', BASELINE: '', SHARD_1: '', SHARD_2: '' };
+    expect(run(unchanged)).toBe(0);
+    for (const output of ['BASELINE', 'SHARD_1', 'SHARD_2']) {
+      expect(run({ [output]: '' })).toBe(1);
+    }
+    for (const TESTS of ['failure', 'cancelled', 'skipped', '']) {
+      expect(run({ TESTS })).toBe(1);
+    }
+    for (const EVENT of ['push', 'workflow_dispatch', 'merge_group']) {
+      expect(run({ ...unchanged, EVENT })).toBe(1);
+    }
+    expect(run({ ...unchanged, DETECTION: 'failure' })).toBe(1);
+    expect(run({ CHANGED: '' })).toBe(1);
   });
 });
 

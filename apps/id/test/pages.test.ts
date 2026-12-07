@@ -151,7 +151,7 @@ describe('pages: files', () => {
 
   test('the CI job runs the browser tests', async () => {
     const workflow = await readFile(resolve('..', '..', '.github', 'workflows', 'ci.yml'), 'utf8');
-    const job = workflow.slice(workflow.indexOf('\n  id:\n'), workflow.indexOf('\n  privacy:\n'));
+    const job = workflow.slice(workflow.indexOf('\n  id-workers:\n'), workflow.indexOf('\n  id:\n'));
     expect(job).toContain('working-directory: apps/id');
     expect(job).toMatch(/\n {6}ID_PAGES_BROWSER: required\n/);
     expect(job).toMatch(/playwright-core\/cli\.js install --with-deps chromium/);
