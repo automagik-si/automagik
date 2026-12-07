@@ -203,7 +203,9 @@ export async function onRequest({ request, env, fetchImpl = fetch, nowFn = now }
         voice: persona.voice_id,
         response_format: responseFormat,
       }),
-      redirect: 'error',
+      // Cloudflare Pages workerd rejects redirect: 'error' unless fetch_redirect_error is enabled;
+      // 'manual' prevents following redirects and !upstream.ok rejects all 3xx statuses fail-closed.
+      redirect: 'manual',
       signal: upstreamSignal,
     })
   } catch {

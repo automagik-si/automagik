@@ -2621,7 +2621,7 @@ test('Alexandria chat proxy takes one validated picture on alex-vision and refus
     assert.equal(db.calls.length, 1, 'one hourly quota deduction, taken before the upstream call')
     const [{ target, init, payload }] = sent
     assert.equal(target, 'https://llm.automagik.si/v1/chat/completions')
-    assert.equal(init.redirect, 'error')
+    assert.equal(init.redirect, 'manual')
     assert.ok(init.signal instanceof AbortSignal)
     assert.equal(init.headers.Authorization ?? init.headers.authorization, `Bearer ${secretKey}`)
     assert.equal(payload.model, 'alex-vision')
@@ -2882,7 +2882,7 @@ test('Alexandria chat proxy rejects non-SSE upstream, enforces line/stream bound
   const secretKey = 'test-hero-key-hardening-888'
   const confirmSecret = 'test-confirm-secret-hmac-999'
 
-  // 1. Non-text/event-stream 200 upstream returns 502 and cancels upstream body; redirect is error.
+  // 1. Non-text/event-stream 200 upstream returns 502 and cancels upstream body; redirect is manual.
   let cancelled = false
   let seenInit = null
   const nonSseBody = new ReadableStream({
@@ -2907,8 +2907,25 @@ test('Alexandria chat proxy rejects non-SSE upstream, enforces line/stream bound
   assert.equal(nonSseRes.status, 502)
   assert.deepEqual(await nonSseRes.json(), { error: 'upstream_unavailable' })
   assert.equal(cancelled, true)
-  assert.equal(seenInit.redirect, 'error')
+  assert.equal(seenInit.redirect, 'manual')
   assert.ok(seenInit.signal instanceof AbortSignal)
+
+  // 1b. 302 redirect upstream is never followed and fails closed with 502.
+  let redirectCancelled = false
+  const redirectRes = await chatOnRequest({
+    request: makeChatRequest({ ip: '198.51.100.75' }),
+    env: { ALEX_HERO_API_KEY: secretKey },
+    fetchImpl: async (_url, init) => {
+      assert.equal(init.redirect, 'manual')
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode('redirect')) },
+        cancel() { redirectCancelled = true },
+      }), { status: 302, headers: { location: 'https://evil.example/leak' } })
+    },
+  })
+  assert.equal(redirectRes.status, 502)
+  assert.deepEqual(await redirectRes.json(), { error: 'upstream_unavailable' })
+  assert.equal(redirectCancelled, true)
 
   // 2a. Oversized SSE line (>64 KiB without newline) aborts cleanly without emitting done.
   let oversizedLineCancelled = false
@@ -3201,7 +3218,7 @@ test('Alexandria speech proxy enforces Option A FACL v1.0 isolation, persona voi
     })
     assert.equal(res.status, 200, locale)
     assert.equal(seenUrl, 'https://voice.automagik.si/v1/audio/speech')
-    assert.equal(seenInit.redirect, 'error')
+    assert.equal(seenInit.redirect, 'manual')
     assert.equal(seenInit.headers['X-Alex-License-Scope'], 'product-assistant-voice')
     assert.equal(seenInit.headers.Authorization, `Bearer ${secretKey}`)
     assert.deepEqual(JSON.parse(seenInit.body), {
@@ -3229,6 +3246,18 @@ test('Alexandria speech proxy enforces Option A FACL v1.0 isolation, persona voi
   const nonAudioText = await nonAudio.text()
   assert.deepEqual(JSON.parse(nonAudioText), { error: 'tts_upstream_unavailable' })
   assert.ok(!nonAudioText.includes(secretKey))
+
+  // 302 redirect upstream is never followed and fails closed with 502.
+  const ttsRedirect = await speechOnRequest({
+    request: makeSpeechReq({ ip: '203.0.113.203' }),
+    env,
+    fetchImpl: async (_url, init) => {
+      assert.equal(init.redirect, 'manual')
+      return new Response(null, { status: 302, headers: { location: 'https://evil.example/tts' } })
+    },
+  })
+  assert.equal(ttsRedirect.status, 502)
+  assert.deepEqual(await ttsRedirect.json(), { error: 'tts_upstream_unavailable' })
 })
 
 test('voice controller plays Drama 3 Web Audio with live level & usage, falling back cleanly to browser speech', async () => {
