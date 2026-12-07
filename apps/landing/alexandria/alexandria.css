@@ -967,6 +967,85 @@ nav a[aria-current="page"]::after { transform: scaleX(1); }
 .proof-headline .proof-figure:nth-child(3) .proof-value { color: var(--gold-ink); }
 
 /* =========================================================================
+   SILICON ROOFLINE EFFICIENCY & LIVE ENERGY EVOLUTION CHART
+   ========================================================================= */
+.silicon-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 20px; }
+.silicon-kpis .proof-figure:nth-child(1) .proof-value { color: var(--olive); }
+.silicon-kpis .proof-figure:nth-child(2) .proof-value { color: var(--gold-ink); }
+.silicon-kpis .proof-figure:nth-child(3) .proof-value { color: var(--lapis); }
+.silicon-toggle { margin-bottom: 14px; }
+.silicon-stage {
+  padding: clamp(14px, 2vw, 22px);
+  background: var(--vellum);
+  border: 1px solid var(--travertine);
+  border-radius: 12px;
+}
+.silicon-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.silicon-grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 4; }
+.silicon-axis-label { fill: var(--ochre); font: 500 10.5px/1 var(--mono); }
+.silicon-headroom-band { fill: rgb(var(--gold-rgb) / 0.14); }
+.silicon-limit-line { stroke: var(--gold); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.silicon-limit-label { fill: var(--gold-ink); font: 600 10.5px/1 var(--mono); }
+.silicon-area { fill: rgb(var(--lapis-rgb) / 0.14); }
+.silicon-curve { fill: none; stroke: var(--lapis); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.silicon-point { cursor: pointer; outline: none; }
+.silicon-hit { fill: transparent; }
+.silicon-ring { fill: none; stroke: var(--gold); stroke-width: 1.5; }
+.silicon-dot { fill: var(--vellum); stroke: var(--lapis); stroke-width: 2.5; }
+.silicon-point.is-current .silicon-dot { fill: var(--olive); stroke: var(--olive); }
+.silicon-point.is-selected .silicon-dot { fill: var(--gold); stroke: var(--melan); }
+.silicon-point:focus-visible .silicon-ring { stroke: var(--melan); stroke-width: 2; }
+.silicon-val-label { fill: var(--melan); font: 600 11px/1 var(--mono); }
+.silicon-stage-label { fill: var(--umber); font: 600 10.5px/1 var(--mono); }
+.silicon-eff-mini { fill: var(--olive); font: 500 10px/1 var(--mono); }
+
+.silicon-bars { display: grid; gap: 10px; }
+.silicon-bar-row {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--papyrus);
+  text-align: start;
+  color: var(--melan);
+}
+.silicon-bar-row:hover,
+.silicon-bar-row.is-selected { border-color: var(--gold-line); background: rgb(var(--gold-rgb) / 0.08); }
+.silicon-bar-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.silicon-bar-name { font: 600 0.86rem/1.3 var(--interface); color: var(--melan); }
+.silicon-bar-stat { font: 500 0.74rem/1.3 var(--mono); color: var(--umber); font-variant-numeric: tabular-nums; }
+.silicon-bar-svg { display: block; width: 100%; height: 8px; }
+.silicon-bar-bg { fill: var(--line); }
+.silicon-bar-fill { fill: var(--lapis); }
+.silicon-bar-row.is-current .silicon-bar-fill { fill: var(--olive); }
+
+.silicon-readout {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--travertine);
+  border-inline-start: 3px solid var(--olive);
+  border-radius: 10px;
+  background: var(--vellum);
+  display: grid;
+  gap: 10px;
+}
+.silicon-readout-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; }
+.silicon-readout-tag { font: 500 0.74rem/1.3 var(--mono); color: var(--ochre); }
+.silicon-readout-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 16px; }
+.silicon-readout-grid dt { color: var(--ochre); font: 600 0.68rem/1.3 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.silicon-readout-val { margin-top: 2px; color: var(--melan); font: 600 0.96rem/1.25 var(--mono); font-variant-numeric: tabular-nums; }
+.silicon-readout-note { margin-top: 2px; color: var(--umber); font-size: 0.76rem; line-height: 1.35; }
+.silicon-note { margin-top: 10px; }
+
+/* =========================================================================
    HERO II: MONUMENTAL PTOLEMAIC STELA HEADER (Subpages)
    ========================================================================= */
 .hero-monument {
@@ -3161,7 +3240,7 @@ td button { font-size: 0.8rem; }
   .proof-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .proof-strip .proof-figure:nth-child(3) { padding-inline-start: 0; border-inline-start: 0; }
   .model-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .highlight-grid, .spotlight-metrics, .pareto-readout-grid, .unfold-strip, .fidelity-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .highlight-grid, .spotlight-metrics, .pareto-readout-grid, .unfold-strip, .fidelity-grid, .silicon-readout-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .policy-grid, .reference-stack-metrics { grid-template-columns: minmax(0, 1fr); }
   .benchmark-grid, .scoreboard-grid { grid-template-columns: minmax(0, 1fr); }
 }
@@ -3250,7 +3329,7 @@ td button { font-size: 0.8rem; }
   .theme-sw { width: 36px; min-height: 36px; margin-inline-start: auto; padding: 0; }
   .theme-sw #theme-switch-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .verdict-metrics { grid-template-columns: minmax(0, 1fr); }
-  .preview-grid, .ledger-grid, .pledge-data, .highlight-grid, .spotlight-metrics, .pareto-readout-grid, .unfold-strip, .fidelity-grid { grid-template-columns: minmax(0, 1fr); }
+  .preview-grid, .ledger-grid, .pledge-data, .highlight-grid, .spotlight-metrics, .pareto-readout-grid, .unfold-strip, .fidelity-grid, .silicon-kpis, .silicon-readout-grid { grid-template-columns: minmax(0, 1fr); }
   .think-track-row { grid-template-columns: 78px minmax(0, 1fr) 40px; gap: 8px; }
 }
 

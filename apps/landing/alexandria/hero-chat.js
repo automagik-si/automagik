@@ -2,8 +2,8 @@
 // POST /api/alexandria/chat; when the endpoint is down this module says so and never writes a
 // reply of its own. An attached image is shrunk in the browser and sent with its turn only, to
 // the alex-vision route. Voice is the browser's own speech recognition and synthesis (voice.js).
-import { byId, node } from './dom.js?v=0e2a6995'
-import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=0e2a6995'
+import { byId, node } from './dom.js?v=50a1f45e'
+import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=50a1f45e'
 
 export const ENDPOINT = '/api/alexandria/chat'
 export const SPEECH_ENDPOINT = '/api/alexandria/speech'
@@ -18,6 +18,13 @@ export const ROUTE_WH_PER_1M_OUT = Object.freeze({
   'alex-eco': 14.45,
   'alex-vision': 209.86,
   'alex-free': 25.46,
+})
+export const ROUTE_SILICON_EFF_PCT = Object.freeze({
+  'alex-eco': 65.1,
+  'alex-free': 58.4,
+  'alex-fast': 48.5,
+  'alex-voice': 22.7,
+  'alex-vision': 13.6,
 })
 
 // The proxy's body limits (functions/api/alexandria/chat.js; a unit test keeps them equal): the
@@ -138,9 +145,9 @@ export function formatLavoisierNote({ energyWh, costUsd = null, locale = 'en-US'
   return `“Nothing is created, everything is transformed” — this reply took ${energyText}${costPart} to generate. Did you know that would light a ${bulbWatts}W LED bulb for ${bulbText}?`
 }
 
-// Live session/call billing cost & energy readout shown while chatting or in voice conversation.
+// Live session/call billing cost, energy & physical silicon efficiency readout.
 export function formatMeterParts({
-  costUsd = 0, energyWh = 0, co2G = 0, voiceSeconds = 0, voiceSource = null, attribution = null, locale = 'en-US',
+  costUsd = 0, energyWh = 0, co2G = 0, siliconEffPct = null, voiceSeconds = 0, voiceSource = null, attribution = null, locale = 'en-US',
 } = {}) {
   const pt = locale === 'pt-BR'
   const parts = [
@@ -149,6 +156,12 @@ export function formatMeterParts({
     pt ? `Energia ${formatEnergy(energyWh, locale)}` : `Energy ${formatEnergy(energyWh, locale)}`,
     `${pt ? 'Hidro BR' : 'BR hydro'} ${formatCo2(co2G, locale)}`,
   ]
+  if (Number.isFinite(siliconEffPct) && siliconEffPct > 0) {
+    const headroom = Math.max(0, 100 - siliconEffPct)
+    parts.push(pt
+      ? `Silício ${fmtNum(siliconEffPct, 1, locale)}% (${fmtNum(headroom, 1, locale)}% otimizável)`
+      : `Silicon ${fmtNum(siliconEffPct, 1, locale)}% (${fmtNum(headroom, 1, locale)}% headroom)`)
+  }
   if (Number.isFinite(voiceSeconds) && voiceSeconds > 0) {
     if (voiceSource === 'drama3') {
       parts.push(`${pt ? 'Voz' : 'Voice'} ${fmtNum(voiceSeconds, 1, locale)}s`)
@@ -475,8 +488,8 @@ export function mountHeroChat({ orb } = {}) {
   let silences = 0
   let lang = defaultLang(globalThis.navigator?.language)
   let speechAvailable = false
-  let session = { costUsd: 0, energyWh: 0, co2G: 0, voiceSeconds: 0, voiceSource: null, attribution: null }
-  let liveTurn = { costUsd: 0, energyWh: 0, co2G: 0 }
+  let session = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null, voiceSeconds: 0, voiceSource: null, attribution: null }
+  let liveTurn = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null }
 
   const routePrice = model => {
     const entry = prices[model]
@@ -495,6 +508,7 @@ export function mountHeroChat({ orb } = {}) {
       costUsd: totalCost,
       energyWh: totalEnergy,
       co2G: totalCo2,
+      siliconEffPct: liveTurn.siliconEffPct ?? session.siliconEffPct,
       voiceSeconds: session.voiceSeconds,
       voiceSource: session.voiceSource,
       attribution: session.attribution,
@@ -754,7 +768,7 @@ export function mountHeroChat({ orb } = {}) {
       ? (msg.content.find(part => part.type === 'text')?.text?.length ?? 0) + 1600
       : String(msg.content).length), 0)
     const estPromptTokens = Math.max(1, Math.round(estPromptChars / 4))
-    liveTurn = { costUsd: 0, energyWh: 0, co2G: 0 }
+    liveTurn = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: ROUTE_SILICON_EFF_PCT[turnMode.model] ?? null }
     setBusy(true)
     setPhase('connecting')
     renderMeter()
@@ -776,12 +790,15 @@ export function mountHeroChat({ orb } = {}) {
       return entry ? { input: entry.input_usd_per_1m, output: entry.output_usd_per_1m } : { input: 0.023221, output: 0.046587 }
     }
     const routeWh = () => (Number.isFinite(meta?.wh_per_1m_out) ? meta.wh_per_1m_out : (ROUTE_WH_PER_1M_OUT[meta?.route ?? turnMode.model] ?? 14.45))
+    const routeSiliconEff = () => (Number.isFinite(meta?.silicon_eff_pct)
+      ? meta.silicon_eff_pct
+      : (ROUTE_SILICON_EFF_PCT[meta?.route ?? turnMode.model] ?? null))
     const updateLiveEstimate = () => {
       const estCompTokens = answer.length > 0 ? Math.max(1, Math.round(answer.length / 4)) : 0
       const rates = routeRates()
       const costUsd = (estPromptTokens * rates.input + estCompTokens * rates.output) / 1e6
       const energyWh = ((estCompTokens + 0.35 * estPromptTokens) / 1e6) * routeWh() * PUE_OVERHEAD
-      liveTurn = { costUsd, energyWh, co2G: (energyWh / 1000) * BR_GRID_GCO2E_PER_KWH }
+      liveTurn = { costUsd, energyWh, co2G: (energyWh / 1000) * BR_GRID_GCO2E_PER_KWH, siliconEffPct: routeSiliconEff() }
       renderMeter()
     }
     // The receipt under the reply, redrawn as the reply arrives.
@@ -903,7 +920,8 @@ export function mountHeroChat({ orb } = {}) {
         session.costUsd += Math.max(0, turnCostUsd)
         session.energyWh += Math.max(0, turnEnergyWh)
         session.co2G += Math.max(0, turnCo2G)
-        liveTurn = { costUsd: 0, energyWh: 0, co2G: 0 }
+        session.siliconEffPct = Number.isFinite(done.silicon_eff_pct) ? done.silicon_eff_pct : routeSiliconEff()
+        liveTurn = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null }
         renderMeter()
       }
       receipt.replaceChildren(...receiptParts({
@@ -937,7 +955,7 @@ export function mountHeroChat({ orb } = {}) {
         : 'The stream was interrupted.'))
     } finally {
       clearInterval(ticker)
-      liveTurn = { costUsd: 0, energyWh: 0, co2G: 0 }
+      liveTurn = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null }
       alexTurn.turn.classList.remove('is-streaming')
       if (answer.trim() && !stale()) history.push({ role: 'assistant', content: answer })
       controller = null
@@ -1168,7 +1186,7 @@ export function mountHeroChat({ orb } = {}) {
     }
   })
   root.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && (voice.speaking || voice.listening)) {
+    if (event.key === 'Escape' && (conversation || dictating || voice.speaking || voice.listening)) {
       interrupt()
       endVoice()
     }
@@ -1183,8 +1201,8 @@ export function mountHeroChat({ orb } = {}) {
     controller?.abort()
     history = []
     measured = {}
-    session = { costUsd: 0, energyWh: 0, co2G: 0, voiceSeconds: 0, voiceSource: null, attribution: null }
-    liveTurn = { costUsd: 0, energyWh: 0, co2G: 0 }
+    session = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null, voiceSeconds: 0, voiceSource: null, attribution: null }
+    liveTurn = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null }
     for (const turn of el.log.querySelectorAll('.turn')) turn.remove()
     showStarted()
     renderMeter()

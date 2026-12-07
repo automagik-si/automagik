@@ -232,7 +232,7 @@ async function verifyHeroChat(page, context, desktop, origin) {
     assert.match(await lastReply.locator('.turn-lavoisier').innerText(),
       /Nothing is created, everything is transformed[\s\S]*m?Wh[\s\S]*9W LED bulb for [\d.]+ seconds?\?/)
     assert.equal(await page.locator('#chat-meter').isVisible(), true)
-    assert.match(await page.locator('#chat-meter').innerText(), /SESSION[\s\S]*COST \$[\s\S]*ENERGY [\d.,]+ M?WH[\s\S]*BR HYDRO/i)
+    assert.match(await page.locator('#chat-meter').innerText(), /SESSION[\s\S]*COST \$[\s\S]*ENERGY [\d.,]+ M?WH[\s\S]*BR HYDRO[\s\S]*SILICON 22\.7% \(77\.3% HEADROOM\)/i)
     assert.match(await lastReply.locator('.turn-meta').getAttribute('title'), /^48 tokens in \d+ ms · [\s\S]*Qwen\/Qwen4-35B-A3B \(Apache-2\.0\)$/)
     assert.match(await page.locator('#chat-presence').textContent(), /^Ready · TTFT \d+ ms · \d+ tok\/s$/)
     assert.equal(await chat.getAttribute('data-phase'), 'ready')
@@ -1124,6 +1124,15 @@ async function captureQA(browser, origin) {
         await page.locator('#h2h-table table').waitFor()
         await page.waitForTimeout(400)
         await shot('below-fold')
+        if (width === 1440) {
+          await page.evaluate(() => {
+            const header = document.querySelector('.site-header').getBoundingClientRect().height
+            window.scrollTo({ top: document.querySelector('#silicon-efficiency').getBoundingClientRect().top + scrollY - header - 12, behavior: 'instant' })
+          })
+          await page.locator('#silicon-efficiency-home svg.silicon-svg').waitFor()
+          await page.waitForTimeout(300)
+          await shot('silicon')
+        }
         await page.goto(origin + '/alexandria/benchmarks/', { waitUntil: 'networkidle' })
         await page.locator('#h2h-table table').waitFor()
         await page.locator('#wave3-grid .wave3-card').first().waitFor()
@@ -1165,6 +1174,20 @@ async function verifyHome(page, context, desktop, origin) {
   assert.match(highlights, /3 Alex-Bench pillars/)
   assert.match(highlights, /Unfold 92\.3 · AA 25\.0 · Realism 41\.6 · 3\/3 verified/)
   assert.match(highlights, /\$0\.0291\/1M at-cost launch[\s\S]*0% launch margin · 15% steady-state cap \(10% reserve \+ 5% Commons\) · 0 crypto tokens/)
+
+  // Live Silicon Efficiency % & Energy Evolution SVG chart on Overview (below the fold).
+  const silicon = page.locator('#silicon-efficiency-home')
+  await silicon.locator('svg.silicon-svg').waitFor()
+  const siliconText = await silicon.innerText()
+  assert.match(siliconText, /65\.1%[\s\S]*34\.9%[\s\S]*14\.5×[\s\S]*-93\.1%/)
+  assert.equal(await silicon.locator('.silicon-point').count(), 7)
+  await silicon.getByRole('button', { name: 'Silicon % vs Physical Headroom' }).click()
+  assert.equal(await silicon.locator('.silicon-bar-row').count(), 7)
+  await silicon.locator('.silicon-bar-row').first().click()
+  assert.match(await silicon.locator('.silicon-readout').innerText(), /13\.6%[\s\S]*86\.4%[\s\S]*209\.86 Wh\/1M/)
+  await silicon.getByRole('button', { name: 'Energy Evolution (Wh / 1M)' }).click()
+  await silicon.locator('.silicon-point').last().click()
+  assert.match(await silicon.locator('.silicon-readout').innerText(), /65\.1%[\s\S]*34\.9%[\s\S]*14\.45 Wh\/1M/)
 
   const kaSection = await text(page, '#knowledge-areas-home')
   assert.match(kaSection, /Illustrative preview · Mocked evolution targets/)
@@ -1610,6 +1633,8 @@ async function verifyOpenBooks(page, origin) {
   assert.match(await text(page, '#open-economics'), /^\s*Launch pricing\s*At-cost launch · \$0\.0291\/1M blended\s*0% launch margin over our \$0\.029\/1M RTX PRO 6000 compute floor \(\$0\.0232 in · \$0\.0023 cached · \$0\.0466 out\)\. Applicable taxes & 6\.38% Brazil intl card IOF are itemized at checkout\. The steady-state 15% Open Books cap stays published and applies with 30 days’ notice when the launch ends\.[\s\S]*Fair margin/i)
   assert.match(await text(page, '#open-economics'), /0% at-cost launch \(15% steady-state cap\)[\s\S]*10% infrastructure reserve, capped at 6 months[\s\S]*5% for Commons/)
   assert.match(await text(page, '#open-economics'), /50% to users \/ 50% to the reserve[\s\S]*100%[\s\S]*Checkout taxes & IOF[\s\S]*Itemized at checkout \(0% in token list price\) · 6\.38% Brazil intl card IOF \(0% PIX\)[\s\S]*10% of the uncached input price/)
+  await page.locator('#silicon-efficiency-open svg.silicon-svg').waitFor()
+  assert.match(await text(page, '#silicon-efficiency-open'), /65\.1%[\s\S]*34\.9%[\s\S]*14\.5×/)
   assert.match(await text(page, '#open-ledger'), /0 verified tonnes retired[\s\S]*Zero Crypto Tokens[\s\S]*None yet[\s\S]*draft 0\.19[\s\S]*SHA-256 [a-f0-9]{64}/)
   assert.equal(await page.getByRole('link', { name: 'Read draft 0.19' }).getAttribute('href'), 'https://weunfold.ai/manifesto.html')
   const dataLink = page.getByRole('link', { name: 'Open transparency feed (open.json)' })

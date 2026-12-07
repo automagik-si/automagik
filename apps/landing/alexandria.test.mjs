@@ -12,7 +12,8 @@ import {
   isRecipeCatalog, referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
 } from './alexandria/catalogs.js'
 import {
-  MAX_BODY_BYTES as PROXY_MAX_BODY_BYTES, MAX_IMAGE_BODY_BYTES as PROXY_MAX_IMAGE_BODY_BYTES, ROUTE_WH_PER_1M_OUT,
+  MAX_BODY_BYTES as PROXY_MAX_BODY_BYTES, MAX_IMAGE_BODY_BYTES as PROXY_MAX_IMAGE_BODY_BYTES,
+  ROUTE_SILICON_EFF_PCT, ROUTE_WH_PER_1M_OUT,
   SYSTEM_MSG, SYSTEM_MSG_EN, SYSTEM_MSG_PT_BR, detectLocale, isSpeechConfigured, isValidImageDataUrl,
   onRequest as chatOnRequest, personaForLocale, resetRateLimitForTests, resolveSpeechUrl,
 } from './functions/api/alexandria/chat.js'
@@ -29,10 +30,14 @@ import { launchCopy, selectTopRealismJudge } from './alexandria/overview.js'
 import {
   BR_GRID_GCO2E_PER_KWH, ENDPOINT, IMAGE_PROMPT, IMAGE_TYPES, LED_BULB_WATTS, MAX_BODY_BYTES, MAX_CHARS,
   MAX_IMAGE_BODY_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, MAX_MESSAGES, MODES, PROMPTS, PROMPTS_BY_LOCALE,
-  PUE_OVERHEAD, SPEECH_ENDPOINT, VISION_MODE, blendedPrice, buildPayload, dataUrlBytes, detectHeroLocale, fitWithin,
-  formatBulbDuration, formatCo2, formatEnergy, formatLavoisierNote, formatMeterParts, formatMs, formatRate, formatUsd,
-  isImageDataUrl, liveRate, parseSSE, payloadBytes, personaName, presenceLine, receiptParts,
+  PUE_OVERHEAD, ROUTE_SILICON_EFF_PCT as HERO_SILICON_EFF_PCT, SPEECH_ENDPOINT, VISION_MODE, blendedPrice, buildPayload,
+  dataUrlBytes, detectHeroLocale, fitWithin, formatBulbDuration, formatCo2, formatEnergy, formatLavoisierNote,
+  formatMeterParts, formatMs, formatRate, formatUsd, isImageDataUrl, liveRate, parseSSE, payloadBytes, personaName,
+  presenceLine, receiptParts,
 } from './alexandria/hero-chat.js'
+import {
+  GPU_BANDWIDTH_GBS, ROOFLINE_CONSTANTS, buildSiliconEfficiencySeries, computeSiliconRoofline,
+} from './alexandria/silicon-efficiency.js'
 import {
   ENERGY, FOCAL, MAX_PIXEL_RATIO, PALETTES, SHELLS, STRIDE, VOICE_ENERGY, analyzeFrame, makeScene, mountOrb, paintScene,
   project, ringLayout, rotation, sceneCounts, stepScene, wheelColor,
@@ -2199,6 +2204,8 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
     license: 'Apache-2.0',
     route_usd_per_1m: { input: 0.023221, output: 0.046587, blended: 0.0291 },
     wh_per_1m_out: 14.45,
+    silicon_eff_pct: 65.1,
+    silicon_headroom_pct: 34.9,
     fair_blended_usd_per_1m: 0.0291,
     cost_usd: 0,
   })
@@ -2227,6 +2234,8 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
     list_cost_usd: 0.00000209,
     energy_wh: 0.000648,
     wh_per_1m_out: 14.45,
+    silicon_eff_pct: 65.1,
+    silicon_headroom_pct: 34.9,
     co2_g_br: 0.000058,
     route_usd_per_1m: { input: 0.023221, output: 0.046587, blended: 0.0291 },
     fair_blended_usd_per_1m: 0.0291,
@@ -3074,12 +3083,12 @@ test('Real-time cost & energy meter, Lavoisier physics phrase, and automatic Ale
 
   // Real-time session meter formatting (Drama 3 with Fish Audio attribution vs browser $0 fallback).
   assert.deepEqual(formatMeterParts({
-    costUsd: 0.000042, energyWh: 0.025, co2G: 0.00225, voiceSeconds: 3.5, voiceSource: 'drama3',
+    costUsd: 0.000042, energyWh: 0.025, co2G: 0.00225, siliconEffPct: 65.1, voiceSeconds: 3.5, voiceSource: 'drama3',
     attribution: FISH_ATTRIBUTION, locale: 'en-US',
-  }), ['Session', 'Cost $0.000042 (free here)', 'Energy 25.0 mWh', 'BR hydro 2.3 mg CO₂e', 'Voice 3.5s', 'Built with Fish Audio'])
+  }), ['Session', 'Cost $0.000042 (free here)', 'Energy 25.0 mWh', 'BR hydro 2.3 mg CO₂e', 'Silicon 65.1% (34.9% headroom)', 'Voice 3.5s', 'Built with Fish Audio'])
   assert.deepEqual(formatMeterParts({
-    costUsd: 0.000019, energyWh: 0.0165, co2G: 0.00148, voiceSeconds: 2.1, voiceSource: 'browser', locale: 'pt-BR',
-  }), ['Sessão', 'Custo $0.000019 (grátis aqui)', 'Energia 16,5 mWh', 'Hidro BR 1,5 mg CO₂e', 'Voz local do navegador ($0)'])
+    costUsd: 0.000019, energyWh: 0.0165, co2G: 0.00148, siliconEffPct: 65.1, voiceSeconds: 2.1, voiceSource: 'browser', locale: 'pt-BR',
+  }), ['Sessão', 'Custo $0.000019 (grátis aqui)', 'Energia 16,5 mWh', 'Hidro BR 1,5 mg CO₂e', 'Silício 65,1% (34,9% otimizável)', 'Voz local do navegador ($0)'])
 
   // Chat proxy switches to SYSTEM_MSG_PT_BR (Aléx) + spoken cadence on PT-BR & voice_mode, and validates bad locale/voice_mode.
   resetRateLimitForTests()
@@ -3319,4 +3328,36 @@ test('voice controller plays Drama 3 Web Audio with live level & usage, falling 
   assert.equal(usage[1].costUsd, 0)
   assert.equal(usage[1].energyWh, 0)
   v.stop()
+})
+
+test('Silicon roofline efficiency % and live energy efficiency evolution derive directly from bundled gpu-economics.json', () => {
+  const bannedRe = /\b(?:D[1-9]|GTM|rail|lanes?)\b/i
+  assert.doesNotMatch(read('./alexandria/silicon-efficiency.js'), bannedRe)
+  assert.deepEqual(HERO_SILICON_EFF_PCT, ROUTE_SILICON_EFF_PCT)
+  assert.equal(GPU_BANDWIDTH_GBS['rtx-pro-6000-maxq-96gb'], 1792)
+  assert.equal(ROOFLINE_CONSTANTS.wTotal4BitGb, 23.4)
+
+  const series = buildSiliconEfficiencySeries(economics)
+  assert.ok(series)
+  assert.equal(series.points.length, 7)
+  // Monotonic energy drop from earliest baseline (209.86 Wh/1M) to live floor (14.45 Wh/1M).
+  for (let i = 1; i < series.points.length; i += 1) {
+    assert.ok(series.points[i].measuredWhPer1m < series.points[i - 1].measuredWhPer1m, `stage ${i + 1} improves Wh/1M`)
+  }
+  assert.equal(series.baseline.measuredWhPer1m, 209.86)
+  assert.equal(series.baseline.siliconEfficiencyPct, 13.6)
+  assert.equal(series.baseline.physicalHeadroomPct, 86.4)
+  assert.equal(series.current.measuredWhPer1m, 14.45)
+  assert.equal(series.current.idealWhPer1m, 9.4)
+  assert.equal(series.current.siliconEfficiencyPct, 65.1)
+  assert.equal(series.current.physicalHeadroomPct, 34.9)
+  assert.equal(series.reductionPct, 93.1)
+  assert.equal(series.improvementMultiple, 14.5)
+  for (const point of series.points) {
+    assert.ok(point.siliconEfficiencyPct > 0 && point.siliconEfficiencyPct <= 100)
+    assert.ok(Math.abs((point.siliconEfficiencyPct + point.physicalHeadroomPct) - 100) < 1e-9)
+    assert.ok(point.idealWhPer1m <= point.measuredWhPer1m)
+  }
+  assert.equal(computeSiliconRoofline({ bandwidthGbs: 0, watts: 200, concurrency: 1, measuredTps: 100 }), null)
+  assert.equal(buildSiliconEfficiencySeries({ entries: [] }), null)
 })
