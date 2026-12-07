@@ -422,11 +422,11 @@ differs from Claude Code and Codex:
 
 ### Grok Build
 
-Turn on `grok` in Coding agents, then click **Install**. Automagik uses its managed copy and
-updates it when a newer release is available. Each installation keeps Grok Build in its own
-home, with the sign-in stored in `$GROK_HOME/auth.json`. **Sign in** opens a Bot's chat and
-shows the CLI's `cursor.com` link without a code. The ACP client authenticates with
-`cached_token` when the agent offers it.
+Turn on `grok` in Coding agents, then click **Install**. Automagik installs its managed copy
+from `https://x.ai/cli/stable` and updates it when a newer release is available. Each
+installation keeps Grok Build in its own home, with the sign-in stored in
+`$GROK_HOME/auth.json`. **Sign in** opens a Bot's chat and shows xAI's sign-in link and code.
+The ACP client authenticates with `cached_token` when the agent offers it.
 
 The picker shows only the included model IDs that the signed-in account reports. Before
 each turn Automagik confirms the model and requires proof that the turn stays within the

@@ -1368,10 +1368,10 @@ November 22 and November 23 native-tools amendments. Those amendments record the
 ## Amendment: Grok Build (2026-12-06)
 
 - `acp-grok` is optional and off by default. The first install requires a click. Automagik
-  uses its managed binary and applies only newer updates, keeping the binary of any running
-  session in place.
-- Grok Build uses the installation's own home. Sign-in from a Bot's chat shows the CLI's
-  `cursor.com` link without a code. ACP uses `cached_token` only when offered, and sign-in
+  installs its managed binary from `https://x.ai/cli/stable` and applies only newer updates,
+  keeping the binary of any running session in place.
+- Grok Build uses the installation's own home. Sign-in from a Bot's chat shows xAI's sign-in
+  link and code. ACP uses `cached_token` only when offered, and sign-in
   requires `auth.json` in that home. Signing out or switching accounts retires the home.
 - The catalog lists only included model IDs reported by the signed-in account. Every turn
   must confirm the selected model and prove that the account cannot incur a charge beyond
