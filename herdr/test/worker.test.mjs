@@ -639,6 +639,53 @@ test("worker: the bot's worker defaults are used, and per-task --agent/--model/-
   assert.deepEqual(freshClaude(after(s.runs()[1])), ["claude", "--permission-mode", "auto", "--model", "opus", "--effort", "max", "review it"]);
 });
 
+test("#2413 refuses explicit and inherited Antigravity Opus before making a worktree", (t) => {
+  for (const flags of [[], ["--model", "opus"], ["--agent", "agy", "--model", "claude-opus-5-5-high"], ["--template", "agy-opus"]]) {
+    const file = team();
+    file.bots[2].worker = { agent: "antigravity", model: flags.length ? "claude-sonnet-5-5-high" : "claude-opus-5-5-low" };
+    const templates = [...TEMPLATES, { name: "agy-opus", command: "exec agy -model=claude-opus-5-5-medium # --model claude-sonnet-5-5-high" }];
+    const s = scene(t, { file, templates });
+    const r = s.cli(["worker", "do the task", "--branch", "feat/blocked-opus", ...flags, "--json"]);
+    assert.equal(r.code, 1, flags.join(" "));
+    assert.equal(r.json().refused, "opus-via-antigravity");
+    assert.match(r.err, /Use --agent claude --model claude-opus-5-5\./);
+    assert.equal(git(s.project, "branch", "--list", "feat/blocked-opus"), "");
+    assert.deepEqual(s.runs(), []);
+    assert.deepEqual(s.ledger(), []);
+    assert.deepEqual(s.bots(), file);
+  }
+});
+
+test("#2413 worker launches use the configured default only when unpinned", (t) => {
+  const file = team();
+  file.bots[2].worker = { agent: "antigravity" };
+  const templates = [...TEMPLATES, { name: "agy-default", command: "exec agy" }];
+  const s = scene(t, { file, templates });
+  const settings = join(s.env.HOME, ".gemini/antigravity-cli");
+  mkdirSync(settings, { recursive: true });
+  writeFileSync(join(settings, "settings.json"), JSON.stringify({ model: "Claude Opus 5.5 (High)" }));
+  for (const flags of [[], ["--template", "agy-default"]]) {
+    const r = s.cli(["worker", "do the task", "--branch", "feat/blocked-opus", ...flags, "--json"]);
+    assert.equal(r.code, 1, flags.join(" "));
+    assert.equal(r.json().refused, "opus-via-antigravity");
+  }
+  assert.equal(git(s.project, "branch", "--list", "feat/blocked-opus"), "");
+  assert.deepEqual(s.runs(), []);
+  assert.deepEqual(s.ledger(), []);
+  const r = s.cli(["worker", "do the task", "--branch", "feat/direct", "--model", "claude-sonnet-5-5-high", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(runArgv(s.runs()[0]).includes("claude-sonnet-5-5-high"));
+});
+
+test("#2413 an Opus mention in a shell comment leaves the template's Sonnet launch alone", (t) => {
+  const command = "# old recipe; agy --model opus\nexec agy --model claude-sonnet-5-5-high";
+  const templates = [...TEMPLATES, { name: "agy-sonnet", command }];
+  const s = scene(t, { templates });
+  const r = s.cli(["worker", "do the task", "--branch", "feat/template", "--template", "agy-sonnet", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(s.hcState().terminals.find((p) => p.address === r.json().terminal).argv, ["sh", "-c", command]);
+});
+
 test("worker #1125: a bot's codexAuto false no longer opts out (#946 retired): its Codex workers run the launch mode", (t) => {
   const file = team();
   file.bots[2].codexAuto = false;
@@ -4750,6 +4797,18 @@ test("bots.json worker.swap: validated like the worker's agent, model and effort
   const good = parseBots(JSON.stringify(ok));
   assert.deepEqual(good.warnings, []);
   assert.deepEqual(good.file.bots[2].worker.swap, { agent: "claude", model: "claude-opus-5-5", effort: "high" });
+  for (const [agent, model, swap, refused] of [
+    ["claude", "sonnet", { agent: "agy", model: "opus" }, true],
+    ["antigravity", "sonnet", { model: "opus" }, true],
+    ["antigravity", "opus", { effort: "high" }, true],
+    ["claude", "opus", { agent: "agy" }, false],
+  ]) {
+    const f = team();
+    f.bots[2].worker = { agent, model, swap };
+    const parsed = parseBots(JSON.stringify(f));
+    assert.equal(parsed.warnings.some((w) => /Dev's worker swap: Claude Opus/.test(w)), refused, JSON.stringify(f.bots[2].worker));
+    assert.deepEqual(parsed.file.bots[2].worker, f.bots[2].worker);
+  }
   const cases = [
     [[], /worker swap is not an object/],
     [{}, /worker swap names no agent, model or effort/],

@@ -6,7 +6,7 @@
 // briefing hook share it. Apache-2.0.
 
 import { AGENTS, AGY_MODE_DEFAULT, CODEX_LOGIN_SHELL, CODEX_NETWORK, agyModeArgs, agyModeOf, agyModeProblem, agyGuarded, agySettingsArgs, codexClean, codexCleanNote, codexDirVar, codexDirsExact, codexOptionArity, effortArgs,
-  hasEffortFlag, launchRun, modelArgs, modelRefusal, promptArgs, resolveAgent, tierArgs } from "./models.js";
+  antigravityModelRefusal, detectModel, hasEffortFlag, launchRun, modelArgs, modelRefusal, promptArgs, resolveAgent, tierArgs } from "./models.js";
 import { TEMPLATE_SHAPE, agentHomeAgent, agentHomePathProblem, workerTierValueProblem } from "./model.js";
 import { envWords } from "./logins.js";
 import { loginPolicyWords } from "./loginWords.js";
@@ -288,7 +288,7 @@ export function workerLaunchArgv(agent, run, bot, { model, effort, tier, agyMode
  * Herdr starts from. A Codex worker runs the pack's Codex launch mode (#1125); its source's own
  * approval and sandbox words are left out with a warning naming them (`where`: the launch's
  * models.js codexWhere, so an --add-dir of the home folder or an app home goes too, by any alias).
- * Returns { template, agent, model, effort, tier, tierSource, agyMode, argv, warnings } or { error }.
+ * Returns { template, agent, model, effort, tier, tierSource, agyMode, argv, warnings } or { error, refused? }.
  */
 export function workerPlan(bot, pick = {}, agents = AGENTS, where = null) {
   const warnings = [];
@@ -348,6 +348,8 @@ export function workerPlan(bot, pick = {}, agents = AGENTS, where = null) {
     if (agent === fallback) model = defaults.model;
     else warnings.push(`${bot.name}'s worker model ${defaults.model} is for ${fallback}; ${agent} runs its own default.`);
   }
+  const modelProblem = antigravityModelRefusal(agent, model);
+  if (modelProblem) return modelProblem;
   if (model && optionLike(model)) return { error: `"${model}" isn't a model: it starts with a dash, so ${agent} would read it as an option.` };
   let effort = pick.effort || (defaults.effort && (agent === fallback || !refusal) ? defaults.effort : null) || null;
   if (!pick.effort && defaults.effort && agent !== fallback && refusal) {
@@ -476,8 +478,9 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /**
  * A shell command string's simple commands: each a word list, split on ; & | ( ) < > and
- * newlines outside quotes. Quotes group a word and are dropped, a backslash escapes the next
- * character. Never throws on an unclosed quote.
+ * newlines outside quotes. An unquoted # at the start of a word begins a comment through the
+ * end of the line. Quotes group a word and are dropped, a backslash escapes the next character.
+ * Never throws on an unclosed quote.
  */
 function shellCommands(text) {
   const commands = [];
@@ -492,7 +495,17 @@ function shellCommands(text) {
       word += ch; has = true; continue;
     }
     if (ch === '"' || ch === "'") { quote = ch; has = true; continue; }
-    if (ch === "\\" && i + 1 < text.length) { word += text[++i]; has = true; continue; }
+    if (ch === "\\" && i + 1 < text.length) {
+      const next = text[++i];
+      if (next !== "\n") { word += next; has = true; }
+      continue;
+    }
+    if (ch === "#" && !has) {
+      const newline = text.indexOf("\n", i);
+      if (newline === -1) break;
+      i = newline - 1;
+      continue;
+    }
     if (SEPARATORS.has(ch)) { endCommand(); continue; }
     if (/\s/.test(ch)) { endWord(); continue; }
     word += ch; has = true;
@@ -562,6 +575,13 @@ export function templateAgent(command, agents = AGENTS) {
     if (key) found.add(key);
   }
   return found.size === 1 ? [...found][0] : null;
+}
+
+/** Each Antigravity command's model pin. An unpinned command contributes null. */
+export function templateAntigravityModels(command, agents = AGENTS) {
+  return commandRuns(String(command ?? ""))
+    .filter(({ program }) => agentOfProgram(program, agents) === "antigravity")
+    .map(({ program, args }) => detectModel([program, ...args], "antigravity"));
 }
 
 // The Codex options a template could mean for its launch: when one comes after the run's `--`,

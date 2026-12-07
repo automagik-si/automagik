@@ -842,6 +842,34 @@ function agyScene(t, { appHome = true } = {}) {
 const agySeatFile = (s) => join(vmApp(s), "automagik-herdr", "agy-settings", `${ATLAS}-seat.json`);
 const LOCAL_AGY_DIR = (s) => join(s.app, "automagik-herdr", "agy-settings");
 
+test("#2413 linked launches check the target's Antigravity default", (t) => {
+  const s = agyScene(t);
+  const setDefault = (home, model) => {
+    const settings = join(home, ".gemini/antigravity-cli");
+    mkdirSync(settings, { recursive: true });
+    writeFileSync(join(settings, "settings.json"), JSON.stringify({ model }));
+  };
+  setDefault(join(s.root, "vm"), "Claude Opus 5.5 (High)");
+  for (const verb of ["start", "restart"]) {
+    const r = s.cli([verb, "Atlas", ...s.on, "--json"]);
+    assert.equal(r.code, 1, verb);
+    assert.equal(r.json().refused, "opus-via-antigravity");
+  }
+  writeFileSync(join(s.app, "programs.json"), JSON.stringify({ programs: {
+    antigravity: { run: ["agy-unavailable", "--model", "claude-sonnet-5-5-high"] },
+  } }));
+  const fallback = s.cli(["start", "Atlas", ...s.on, "--json"]);
+  assert.equal(fallback.code, 1, fallback.err);
+  assert.equal(fallback.json().refused, "opus-via-antigravity");
+  noLaunchOrKill(s);
+  assert.equal(existsSync(agySeatFile(s)), false);
+  setDefault(s.home, "Claude Opus 5.5 (High)");
+  setDefault(join(s.root, "vm"), "Claude Sonnet 5.5 (High)");
+  const r = s.cli(["start", "Atlas", ...s.on, "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(s.calls().some(([verb]) => verb === "run"));
+});
+
 test("start --machine of an Antigravity bot: the permissions and workspace briefing are private on the target", (t) => {
   const s = agyScene(t);
   const r = s.cli(["start", "Atlas", ...s.on, "--json"]);
