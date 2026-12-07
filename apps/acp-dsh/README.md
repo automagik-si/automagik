@@ -440,7 +440,8 @@ Grok Build offers no ACP session modes, so Automagik starts it in ask mode with
 
 A new Bot starts with native tools off. Automagik launches Grok Build with `--deny '*'`,
 disables web search and subagents, and stops the reply if a tool call still reaches ACP.
-With native tools on, DSH answers Grok Build's permission requests under the Bot's level.
+With native tools on, DSH answers Grok Build's permission requests under the Bot's level,
+while `image_gen`, `image_edit`, `image_to_video` and `reference_to_video` remain denied.
 Grok Build uses no DSH tool bridge and cannot be a Solver.
 
 `dshTools` (live, no schema default) is the bridge, its DSH approval, the drift detector and live

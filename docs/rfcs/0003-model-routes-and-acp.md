@@ -1385,4 +1385,5 @@ November 22 and November 23 native-tools amendments. Those amendments record the
   the session's `_meta` to start in ask mode. OFF passes `--deny '*'`, disables web search and
   subagents, and stops the reply on a tool notification. OFF verification on the installed
   version is pending Stage 6. ON uses Grok Build's ask mode with DSH approvals under the Bot's
-  level. Grok Build has no DSH tool bridge and cannot be a Solver.
+  level, while `image_gen`, `image_edit`, `image_to_video` and `reference_to_video` stay
+  denied. Grok Build has no DSH tool bridge and cannot be a Solver.

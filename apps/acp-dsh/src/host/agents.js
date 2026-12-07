@@ -284,6 +284,7 @@ export const AGENTS = Object.freeze({
     launch: Object.freeze({ kind: 'native', args: Object.freeze([
       '--no-auto-update', '--no-subagents', '--permission-mode', 'default',
       '--deny', 'image_gen', '--deny', 'image_edit', '--deny', 'image_to_video',
+      '--deny', 'reference_to_video',
       'agent', '--no-leader', 'stdio',
     ]) }),
     nativeSwitch: 'args',
