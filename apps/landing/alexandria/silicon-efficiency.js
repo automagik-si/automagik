@@ -3,7 +3,7 @@
 // memory-bandwidth roofline equations (tools/economics/qwen4_roofline.py v2.1), so every
 // efficiency %, remaining physical headroom %, and Wh/1M milestone stays grounded in real
 // hardware receipts and updates automatically as engines improve.
-import { node, number } from './dom.js?v=7c9fdf4a'
+import { node, number } from './dom.js?v=7c4e36df'
 
 // Physical memory bandwidth (GB/s) from published NVIDIA silicon specifications.
 export const GPU_BANDWIDTH_GBS = Object.freeze({
@@ -38,8 +38,8 @@ const MILESTONE_SPECS = Object.freeze([
     recipeId: 'qwen4-35b-a3b/cmp-170hx-64gb/strata-6x131k-fp16kv',
     slot: '6',
     powerKey: 'saturated',
-    shortLabel: 'S1 · Strata FP16 KV',
-    hardwareLabel: '1× CMP 170HX',
+    shortLabel: 'S1 · FP16 KV Baseline',
+    stackClass: 'Baseline FP16 KV (c=6)',
     optimization: 'Baseline FP16 KV cache (c=6)',
   }),
   Object.freeze({
@@ -47,17 +47,17 @@ const MILESTONE_SPECS = Object.freeze([
     recipeId: 'qwen4-35b-a3b/rtx-5090-32gb/strata-w24-batch24',
     slot: '1',
     powerKey: 'solo',
-    shortLabel: 'S2 · Strata Solo Q4',
-    hardwareLabel: '1× RTX 5090',
-    optimization: 'Q4_0 KV + solo Blackwell stream (c=1)',
+    shortLabel: 'S2 · Solo Q4 KV',
+    stackClass: 'Single-stream Q4 KV (c=1)',
+    optimization: 'Q4_0 KV + solo speculative decode (c=1)',
   }),
   Object.freeze({
     id: 'S3',
     recipeId: 'qwen4-35b-a3b/rtx-5090-32gb/strata-w24-batch24',
     slot: '6',
     powerKey: 'saturated',
-    shortLabel: 'S3 · Strata Swarm',
-    hardwareLabel: '1× RTX 5090',
+    shortLabel: 'S3 · Batched Q4 KV',
+    stackClass: 'Continuous batching (c=6)',
     optimization: 'Batched 6-slot continuous decode (c=6)',
   }),
   Object.freeze({
@@ -65,36 +65,36 @@ const MILESTONE_SPECS = Object.freeze([
     recipeId: 'qwen4-35b-a3b/rtx-5090-32gb/sglang-nvfp4-s64',
     slot: '64',
     powerKey: 'saturated',
-    shortLabel: 'S4 · SGLang NVFP4',
-    hardwareLabel: '1× RTX 5090',
-    optimization: 'Native SM120 NVFP4 + FP8 KV (c=64)',
+    shortLabel: 'S4 · NVFP4 Batch 64',
+    stackClass: 'Native NVFP4 + FP8 KV (c=64)',
+    optimization: 'Native NVFP4 + FP8 KV (c=64)',
   }),
   Object.freeze({
     id: 'S5',
     recipeId: 'qwen4-35b-a3b/rtx-pro-5000-48gb/sglang-nvfp4-s64',
     slot: '64',
     powerKey: 'saturated',
-    shortLabel: 'S5 · PRO 5000 NVFP4',
-    hardwareLabel: '1× RTX PRO 5000',
-    optimization: '48 GB VRAM headroom + 977K FP8 KV (c=64)',
+    shortLabel: 'S5 · NVFP4 High-KV',
+    stackClass: 'Expanded KV pool (c=64)',
+    optimization: 'Expanded 977K FP8 KV headroom (c=64)',
   }),
   Object.freeze({
     id: 'S6',
     recipeId: 'qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv',
     slot: '64',
     powerKey: 'saturated',
-    shortLabel: 'S6 · SM80 Marlin HBM',
-    hardwareLabel: '1× CMP 170HX',
-    optimization: 'SM80 Marlin W4A16 + pure BF16 KV (c=64)',
+    shortLabel: 'S6 · Marlin BF16 KV',
+    stackClass: 'W4A16 + pure BF16 KV (c=64)',
+    optimization: 'Marlin W4A16 + pure BF16 KV (c=64)',
   }),
   Object.freeze({
     id: 'S7',
     recipeId: 'qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-nvfp4-s128',
     slot: '128',
     powerKey: 'saturated',
-    shortLabel: 'S7 · PRO 6000 Floor',
-    hardwareLabel: '1× RTX PRO 6000',
-    optimization: 'SM120 NVFP4 + 3.28M FP8 KV (c=128 · live floor)',
+    shortLabel: 'S7 · NVFP4 Floor',
+    stackClass: 'Live production floor (c=128)',
+    optimization: 'Native NVFP4 + 3.28M FP8 KV (c=128 · live floor)',
   }),
 ])
 
@@ -174,7 +174,6 @@ export function buildSiliconEfficiencySeries(economics) {
     points.push({
       ...spec,
       gpuId: entry.gpu,
-      gpuName: economics.gpus?.[entry.gpu]?.name ?? spec.hardwareLabel,
       engine: entry.engine,
       weightsQuant: entry.weights_quant,
       kvQuant: entry.kv_quant ?? 'fp8',
@@ -300,7 +299,7 @@ function renderEvolutionSvg(series, selectedIndex, onSelect) {
       role: 'button',
       tabindex: '0',
       'aria-pressed': String(isSelected),
-      'aria-label': `${point.shortLabel} on ${point.hardwareLabel}: ${number(point.measuredWhPer1m, 2, 2)} Wh per 1M output tokens, ${number(point.siliconEfficiencyPct, 1, 1)}% silicon efficiency, ${number(point.physicalHeadroomPct, 1, 1)}% physical headroom left`,
+      'aria-label': `${point.shortLabel} (${point.stackClass}): ${number(point.measuredWhPer1m, 2, 2)} Wh per 1M output tokens, ${number(point.siliconEfficiencyPct, 1, 1)}% silicon efficiency, ${number(point.physicalHeadroomPct, 1, 1)}% physical headroom left`,
     })
     group.append(svgNode('circle', { class: 'silicon-hit', cx, cy, r: 16 }))
     if (isSelected || isCurrent) group.append(svgNode('circle', { class: 'silicon-ring', cx, cy, r: isSelected ? 10 : 8 }))
@@ -329,7 +328,7 @@ function renderHeadroomBars(series, selectedIndex, onSelect) {
     row.setAttribute('aria-pressed', String(isSelected))
     const head = node('div', 'silicon-bar-head')
     head.append(
-      node('span', 'silicon-bar-name', `${point.shortLabel} · ${point.hardwareLabel}`),
+      node('span', 'silicon-bar-name', `${point.shortLabel} · ${point.engine}`),
       node('span', 'silicon-bar-stat', `${number(point.siliconEfficiencyPct, 1, 1)}% silicon · ${number(point.physicalHeadroomPct, 1, 1)}% headroom left`),
     )
     const track = svgNode('svg', {
@@ -350,15 +349,15 @@ function renderHeadroomBars(series, selectedIndex, onSelect) {
 function renderReadout(host, point) {
   const head = node('div', 'silicon-readout-head')
   head.append(
-    node('strong', '', `${point.shortLabel} — ${point.gpuName}`),
+    node('strong', '', `${point.shortLabel} — ${point.stackClass}`),
     node('span', 'silicon-readout-tag', `${point.engine} · ${point.weightsQuant} / ${point.kvQuant} KV · c=${point.concurrency}`),
   )
   const grid = node('dl', 'silicon-readout-grid')
   grid.append(
     metricItem('Silicon efficiency', `${number(point.siliconEfficiencyPct, 1, 1)}%`, `${number(point.measuredTps, 1, 1)} of ${number(point.idealTps, 0)} tok/s roofline`),
-    metricItem('Physical headroom left', `${number(point.physicalHeadroomPct, 1, 1)}%`, `Before hitting ${number(point.bandwidthGbs, 0)} GB/s chip bandwidth`),
+    metricItem('Physical headroom left', `${number(point.physicalHeadroomPct, 1, 1)}%`, `Before hitting ${number(point.bandwidthGbs, 0)} GB/s memory ceiling`),
     metricItem('Measured energy', `${number(point.measuredWhPer1m, 2, 2)} Wh/1M`, `100% silicon floor: ${number(point.idealWhPer1m, 2, 2)} Wh/1M`),
-    metricItem('Optimization step', point.optimization, `${number(point.watts, 1, 1)} W measured GPU load`),
+    metricItem('Optimization step', point.optimization, `${number(point.watts, 1, 1)} W measured load`),
   )
   host.replaceChildren(head, grid)
 }
@@ -382,9 +381,9 @@ export function mountSiliconEfficiency(host, economics) {
   const kpis = node('dl', 'proof-figures silicon-kpis')
   kpis.append(
     kpiCard(`${number(series.current.siliconEfficiencyPct, 1, 1)}%`, 'Silicon roofline efficiency',
-      `${series.current.hardwareLabel} · ${number(series.current.measuredWhPer1m, 2, 2)} vs ${number(series.current.idealWhPer1m, 2, 2)} Wh/1M physical floor`),
+      `Live floor · ${number(series.current.measuredWhPer1m, 2, 2)} vs ${number(series.current.idealWhPer1m, 2, 2)} Wh/1M physical limit`),
     kpiCard(`${number(series.current.physicalHeadroomPct, 1, 1)}%`, 'Physical optimization left',
-      'Fused MoE kernels, CUDA Graphs & MTP decode before hitting GDDR7 bandwidth physics'),
+      'Fused MoE kernels, CUDA Graphs & MTP decode before hitting memory-bandwidth physics'),
     kpiCard(`${number(series.improvementMultiple, 1, 1)}×`, 'Energy efficiency shipped',
       `-${number(series.reductionPct, 1, 1)}% energy (${number(series.baseline.measuredWhPer1m, 2, 2)} → ${number(series.current.measuredWhPer1m, 2, 2)} Wh/1M across ${series.points.length} stacks)`),
   )
@@ -396,7 +395,7 @@ export function mountSiliconEfficiency(host, economics) {
   const readout = node('div', 'silicon-readout')
   readout.setAttribute('aria-live', 'polite')
   const methodology = node('p', 'h2h-notes silicon-note',
-    'Physics method: 100% silicon roofline divides each GPU’s published GDDR7/HBM2e memory bandwidth by exact Qwen/Qwen4-35B-A3B active MoE weight + Gated-DeltaNet + KV byte movement per decode step (zero kernel or scheduler overhead). Every Wh/1M bar is computed live from bundled gpu-economics.json telemetry.')
+    'Physics method: 100% silicon roofline divides memory bandwidth by Qwen/Qwen4-35B-A3B active MoE weight + Gated-DeltaNet + KV byte movement per decode step. For hardware-specific configurations, see Local Models → GPU Recipes.')
 
   const buttons = [
     ['evolution', 'Energy Evolution (Wh / 1M)'],

@@ -1,4 +1,4 @@
-import { DEFAULT_ECONOMICS } from './gpu-economics.js?v=7c9fdf4a'
+import { DEFAULT_ECONOMICS } from './gpu-economics.js?v=7c4e36df'
 
 export const licenseLabels = new Map([
   ['apache-2.0', 'Apache-2.0'],
@@ -607,11 +607,12 @@ export const loadAlexBench = (fresh = false) => loadJSON('./data/alex-bench.json
   fresh ? 'intelligence-score/alex-bench.json' : null)
 export const loadOpenBooks = () => loadJSON('./open.json', isOpenBooks)
 export const loadGPUEconomics = () => loadJSON('./data/gpu-economics.json', isGPUCatalog)
+export const loadRecipes = () => loadJSON('./data/recipes.json', isRecipeCatalog)
 
 export async function loadCalculatorCatalogs() {
   const [economics, recipes] = await Promise.all([
     loadGPUEconomics(),
-    loadJSON('./data/recipes.json', isRecipeCatalog),
+    loadRecipes(),
   ])
 
   const recipesById = new Map(recipes.recipes.map(recipe => [recipe.id, recipe]))

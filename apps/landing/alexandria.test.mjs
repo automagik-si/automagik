@@ -40,6 +40,8 @@ import {
 } from './alexandria/silicon-efficiency.js'
 import { buildRoutingArchitecture } from './alexandria/routing-visual.js'
 import { buildLeaderboardRows, parseSpeedSort, sortLeaderboardRows } from './alexandria/models.js'
+import { frontierHighEffortModels, price as formatFrontierPrice } from './alexandria/frontier-chart.js'
+import { buildRecipeDirectory } from './alexandria/recipes.js'
 import {
   ENERGY, FOCAL, MAX_PIXEL_RATIO, PALETTES, SHELLS, STRIDE, VOICE_ENERGY, analyzeFrame, makeScene, mountOrb, paintScene,
   project, ringLayout, rotation, sceneCounts, stepScene, wheelColor,
@@ -48,7 +50,6 @@ import {
   VOICE_ERRORS, VOICE_LANGS, createVoice, defaultLang, makeBargeIn, pickVoice, rmsLevel, speechChunks, voiceError,
   voiceSupport,
 } from './alexandria/voice.js'
-import { headToHead, renderHeadToHead, renderHeroProof } from './alexandria/headtohead.js'
 import {
   KNOWLEDGE_AREAS, KNOWLEDGE_AREAS_BADGE, KNOWLEDGE_AREAS_DISCLOSURE, KNOWLEDGE_AREAS_SUMMARY, disciplineStats,
   renderKnowledgeAreas,
@@ -202,41 +203,10 @@ test('the Luna headline savings follow from the canonical at-cost launch floor',
   assert.match(benchText, /6\.38% international card IOF/)
 })
 
-test('the head-to-head and Open Books render the at-cost launch from the feeds', () => {
-  const makeEl = tag => ({
-    tagName: tag.toUpperCase(),
-    className: '',
-    children: [],
-    dataset: {},
-    _text: '',
-    get textContent() {
-      return this._text + this.children.map(child => typeof child === 'string' ? child : child.textContent).join('')
-    },
-    set textContent(value) { this._text = String(value); this.children = [] },
-    append(...nodes) { this.children.push(...nodes) },
-    replaceChildren(...nodes) { this._text = ''; this.children = [...nodes] },
-  })
-  const previousDocument = globalThis.document
-  globalThis.document = { createElement: makeEl }
-  try {
-    const data = headToHead(alexBench, feed)
-    const proof = makeEl('div')
-    renderHeroProof(proof, data)
-    const price = proof.children[2].textContent
-    assert.equal(price, 'per 1M · at-cost launch$0.029185% under Luna’s $0.20')
-    const table = makeEl('div')
-    renderHeadToHead(table, data)
-    assert.match(table.textContent, /\$0\.0291 \$0 on alex-free/)
-    assert.match(table.textContent,
-      /Alex's price is the at-cost launch rate: 0% margin over the measured RTX PRO 6000 compute floor \(\$0\.0291\/1M raw blended\)\. Applicable taxes & 6\.38% Brazil intl card IOF are itemized at checkout\./)
-  } finally {
-    if (previousDocument === undefined) delete globalThis.document
-    else globalThis.document = previousDocument
-  }
-
+test('Open Books launch copy renders the at-cost launch cleanly without GPU SKU names', () => {
   assert.deepEqual(launchCopy(feed), {
     value: 'At-cost launch · $0.0291/1M blended',
-    note: '0% launch margin over our $0.029/1M RTX PRO 6000 compute floor ($0.0232 in · $0.0023 cached · $0.0466 out).'
+    note: '0% launch margin over our $0.029/1M production compute floor ($0.0232 in · $0.0023 cached · $0.0466 out).'
       + ' Applicable taxes & 6.38% Brazil intl card IOF are itemized at checkout.'
       + ' The steady-state 15% Open Books cap stays published and applies with 30 days’ notice when the launch ends.',
     highlight: '$0.0291/1M at-cost launch',
@@ -246,6 +216,7 @@ test('the head-to-head and Open Books render the at-cost launch from the feeds',
     ...feed,
     fair_economics: { ...feed.fair_economics, pricing_phase: 'steady_state' },
   }), null)
+  assert.equal(formatFrontierPrice(0.0291), '$0.0291')
 })
 
 test('verified stages in both snapshots are backed by passing model-card receipts', () => {
@@ -628,7 +599,7 @@ test('Schema 2.0 alex-bench.json carries live 3/3 composite, #1 RTX 5090 stack, 
     ['UD-IQ4_XS / FP16 KV', 92.3, 82.6, 9.7],
     ['FP8 / BF16 KV', 91.5, null, null],
     ['NVFP4 / BF16 KV', 91.4, 77.6, 13.8],
-    ['UD-IQ4_XS / Q4_0 KV · RTX 5090', 91.0, 80.2, 10.8],
+    ['UD-IQ4_XS / Q4_0 KV', 91.0, 80.2, 10.8],
   ])
 
   assert.equal(lead.pillars.artificial_analysis.intelligence_index_0_100, 25.0)
@@ -813,7 +784,7 @@ test('Pareto Y bounds, signed deltas, judge/GPU formatting, and overview max sel
       thinking: false, expression_score: 90.0,
     },
   ])
-  assert.equal(customPairs[0].label, 'FP8 / BF16 KV · 1× NVIDIA H100 80GB')
+  assert.equal(customPairs[0].label, 'FP8 / BF16 KV')
   assert.equal(customPairs[0].delta, -1.8)
 
   const unsortedPartial = selectTopRealismJudge(
@@ -933,11 +904,12 @@ const pages = [
   ['', 'home', 'Overview'],
   ['models/', 'models', 'Models'],
   ['benchmarks/', 'benchmarks', 'Alex-Bench'],
+  ['recipes/', 'recipes', 'GPU Recipes'],
   ['calculator/', 'calculator', 'Calculator'],
   ['open/', 'open', 'Open Books'],
 ]
 
-test('all five Alexandria pages share the public HTML, navigation, brand, and discovery contract', () => {
+test('all six Alexandria pages share the public HTML, Local Models dropdown nav, brand, and discovery contract', () => {
   const svg = read('./assets/brand/open-intelligence/open-intelligence-tag.svg').trim()
   const llms = read('./llms.txt')
   const sitemap = read('./sitemap.xml')
@@ -965,9 +937,11 @@ test('all five Alexandria pages share the public HTML, navigation, brand, and di
     assert.ok(html.includes(`rel="canonical" href="https://automagik.si${path}"`), path)
     assert.ok(html.includes(`<link rel="stylesheet" href="/alexandria/alexandria.css?v=${version.css}">`), path)
     const nav = html.match(/<nav aria-label="Alexandria">([\s\S]*?)<\/nav>/)[1]
-    assert.deepEqual([...nav.matchAll(/<a href="([^"]+)"( aria-current="page")?>([^<]+)<\/a>/g)]
-      .map(([, href, current, label]) => [href, Boolean(current), label]),
-    pages.map(([navPath, navId, label]) => [`/alexandria/${navPath}`, id === navId, label]), path)
+    assert.match(nav, /<details class="nav-menu"[^>]*>[\s\S]*?<summary class="nav-menu-trigger">Local Models/)
+    for (const expectedHref of ['/alexandria/', '/alexandria/models/', '/alexandria/benchmarks/', '/alexandria/recipes/#local-readiness', '/alexandria/recipes/', '/alexandria/calculator/', '/alexandria/open/']) {
+      assert.ok(nav.includes(`href="${expectedHref}"`), `${path} nav links ${expectedHref}`)
+    }
+    assert.ok(nav.includes(`href="${path}" aria-current="page"`), `${path} marks current nav link`)
     const footer = html.slice(html.indexOf('<footer'))
     assert.ok(footer.includes(svg), path)
     const footerText = footer.replace(svg, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ')
@@ -1001,7 +975,7 @@ test('all five Alexandria pages share the public HTML, navigation, brand, and di
   // The hero is Alex: one centred column over a full-bleed living canvas, and nothing else.
   const hero = homeHtml.match(/<header class="alex-hero" aria-labelledby="hero-title">([\s\S]*?)<\/header>/)?.[1]
   assert.ok(hero, 'the overview opens with the Alex hero')
-  assert.ok(homeHtml.indexOf('<header class="alex-hero"') < homeHtml.indexOf('<section id="head-to-head"'))
+  assert.ok(homeHtml.indexOf('<header class="alex-hero"') < homeHtml.indexOf('<section id="alex-proof"'))
   assert.match(hero, /^\s*<div class="alex-sky" aria-hidden="true"><canvas id="alex-canvas" class="alex-canvas"><\/canvas><\/div>\s*<section id="hero-chat" class="alex" aria-label="Talk to Alex" data-state="idle" data-phase="ready">/)
   assert.match(hero, /<div class="alex-head">\s*<div id="alex-orb" class="alex-orb" aria-hidden="true"><\/div>\s*<h1 id="hero-title">Hi, I’m Alex\.<\/h1>\s*<p id="chat-presence" class="alex-presence">Ready · Instant · alex-voice<\/p>\s*<p id="chat-meter" class="alex-meter" role="status" aria-live="polite" hidden><\/p>\s*<\/div>/)
   assert.match(hero, /<div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-busy="false" aria-label="Conversation with Alex" tabindex="0"><\/div>/)
@@ -1027,25 +1001,25 @@ test('all five Alexandria pages share the public HTML, navigation, brand, and di
   const alexModel = feed.models.find(model => model.model_id === 'alex')
   const launchRounded = +((3 * alexModel.input_usd_per_1m + alexModel.output_usd_per_1m) / 4).toFixed(2)
   assert.equal(launchRounded, 0.03)
-  assert.ok(hero.includes(`<a class="alex-cue" href="#head-to-head">Explore benchmarks, ${formatUsd(launchRounded)}/1M pricing &amp; Open Books <span aria-hidden="true">↓</span></a>`))
+  assert.ok(hero.includes(`<a class="alex-cue" href="#alex-proof">Explore benchmarks, ${formatUsd(launchRounded)}/1M pricing &amp; Open Books <span aria-hidden="true">↓</span></a>`))
   // No brochure: no split, no sales headline, no figures, no picture and no button row in the hero.
   assert.doesNotMatch(hero, /hero-split|hero-copy|hero-spec|hero-actions|holo-|console|telemetry|proof-figure|eyebrow|<img\b|<dl\b|<h2\b|class="button/)
   assert.doesNotMatch(hero, /GPT-6|Luna|Open weights|tok\/s|\bTTFT\b/)
   assert.doesNotMatch(homeHtml, /Open weights, ahead of|hologram|alex-dust|id="tm-|chat-empty|chips-label/)
   // The static page carries no reply: every assistant turn comes from the live stream.
   assert.doesNotMatch(homeHtml, /turn-alex|hero-sanctuary|hero-artwork|alexandria-library-hero/)
-  // The four headline figures open the head-to-head, below the fold.
-  const h2hSection = homeHtml.match(/<section id="head-to-head"[\s\S]*?<\/section>/)[0]
-  assert.match(h2hSection, /<dl id="hero-proof" class="proof-figures proof-headline" aria-label="Alex against GPT-6 Luna, in four figures"><\/dl>\s*<div id="h2h-table" class="h2h"><\/div>\s*<dl id="proof-strip"/)
-  const below = ['id="head-to-head"', 'Verified catalog receipts', 'id="knowledge-areas-home"', 'Explore Alexandria'].map(mark => homeHtml.indexOf(mark))
+  // Below-the-fold proof + frontier chart (no direct GPT-6 Luna comparison hype, no GPU names outside Recipes/Calculator).
+  const proofSection = homeHtml.match(/<section id="alex-proof"[\s\S]*?<\/section>/)[0]
+  assert.match(proofSection, /<dl id="hero-proof" class="proof-figures proof-headline" aria-label="Alexandria in four figures"><\/dl>\s*<div id="frontier-overview"><\/div>\s*<dl id="proof-strip"/)
+  const below = ['id="alex-proof"', 'id="alex-routing"', 'Verified catalog receipts', 'id="silicon-efficiency"', 'id="knowledge-areas-home"', 'Explore Alexandria'].map(mark => homeHtml.indexOf(mark))
   assert.ok(below.every((at, index) => at > 0 && (index === 0 || at > below[index - 1])), `below the fold, in order: ${below}`)
-  for (const page of [homeHtml, read('./alexandria/benchmarks/index.html')]) {
-    assert.match(page, /<section id="head-to-head" class="section h2h-section" aria-labelledby="h2h-title">/)
-    assert.match(page, /<h2 id="h2h-title">Alex against GPT-6 Luna<\/h2>/)
-    assert.ok(page.includes('<div id="h2h-table" class="h2h"></div>'))
-  }
-  assert.ok(homeHtml.indexOf('id="head-to-head"') < homeHtml.indexOf('id="highlights"'), 'head-to-head sits right below the hero')
+  assert.ok(homeHtml.indexOf('id="alex-proof"') < homeHtml.indexOf('id="highlights"'), 'proof sits right below the hero')
   for (const [route] of pages) assert.doesNotMatch(read(`./alexandria/${route}index.html`), /lang="el"/, route)
+  // Non-recipe public pages never name GPU SKUs or direct "against GPT-6 Luna" comparisons.
+  const gpuOrLunaRe = /against GPT-6 Luna|RTX 5090|RTX PRO 6000|RTX PRO 5000|CMP 170HX/i
+  for (const route of ['', 'models/', 'benchmarks/', 'open/']) {
+    assert.doesNotMatch(read(`./alexandria/${route}index.html`), gpuOrLunaRe, `/alexandria/${route}`)
+  }
   assert.ok(homeHtml.includes('Verified catalog receipts'))
   assert.doesNotMatch(homeHtml, /Live Telemetry Plinth|Plinth</)
   assert.ok(homeHtml.includes('publishes weights it trains on Hugging Face under a permissive license'))
@@ -1925,48 +1899,48 @@ test('voice is feature-detected, degrades to a plain sentence, and never throws 
 })
 
 
-test('the head-to-head figures come straight from the bundled receipts and never name a Max tier', () => {
-  const data = headToHead(alexBench, feed)
-  assert.equal(data.alex.index, 25)
-  assert.deepEqual(data.luna.map(({ effort, name, index, delta, blended }) => [effort, name, index, delta, blended]), [
-    ['xhigh', 'GPT-6 Luna (xhigh)', 23, 2, 0.2],
-    ['high', 'GPT-6 Luna (high)', 21, 4, 0.2],
-  ])
-  assert.equal(data.luna[0].speed, '~119 tok/s')
-  assert.equal(data.alex.soloSpeed, '391–568 tok/s solo (1x RTX 5090)')
-  assert.equal(data.alex.clusterSpeed, '4,681 tok/s cluster')
-  assert.equal(data.alex.peak, 568)
-  assert.equal(data.lunaMedian, 119)
-  assert.equal(data.speedRatio, 4.77)
-  assert.equal(data.savingsPct, 85.45)
-  assert.deepEqual([data.alex.blended, data.alex.input, data.alex.output], [0.0291, 0.0232, 0.0466])
-  assert.deepEqual(data.launch, {
-    margin: 0, hardware: '1x NVIDIA RTX PRO 6000 96GB', floorBlended: 0.0291, blended: 0.0291, iofRate: 0.0638,
-  })
-  assert.equal(headToHead(alexBench, {
-    ...feed,
-    fair_economics: { ...feed.fair_economics, pricing_phase: 'steady_state' },
-  }).launch, null)
-  assert.deepEqual(data.bench, { composite: 52.97, pillars: '3/3', realism: 41.6, unfold: 92.3, aime: 90 })
-  assert.equal(data.cluster.peak_combined_tps, 4681.8)
-  assert.equal(data.cluster.http_200, 548)
-  assert.equal(data.cluster.cot_leaks, 0)
-  assert.equal(data.radix.warmed_8k_prefix_hit_pct, 99.4)
-  assert.doesNotMatch(JSON.stringify(data), FORBIDDEN_MAX_RE)
+test('frontierHighEffortModels normalizes non-open reference models strictly to high effort and excludes GPU names & Max', () => {
+  const rows = frontierHighEffortModels(alexBench, feed, economics)
+  assert.equal(rows.length, 9)
+  const closed = rows.filter(r => !r.openWeights)
+  assert.equal(closed.length, 6)
+  // Every non-open reference model uses strictly real-world `high` reasoning (zero xhigh, zero Max).
+  for (const item of closed) {
+    assert.equal(item.effort, 'high', item.model)
+    assert.match(item.model, /\(high\)$/, item.model)
+    assert.doesNotMatch(item.model, /xhigh|\(\s*max\s*\)/i, item.model)
+  }
+  assert.deepEqual(
+    closed.map(r => [r.model, r.intelligence]),
+    [
+      ['GPT-6.2 Sol (high)', 55],
+      ['Claude Opus 5.5 (high)', 52],
+      ['Gemini 4 Hydrogen (high)', 51],
+      ['Claude Sonnet 5.5 (high)', 41],
+      ['Claude Haiku 5.5 (high)', 30],
+      ['GPT-6 Luna (high)', 21],
+    ],
+  )
+  const alex = rows.find(r => r.isAlex)
+  assert.ok(alex)
+  assert.equal(alex.intelligence, 25)
+  assert.equal(alex.speedDisplay, '391–568 tok/s solo')
+  assert.equal(alex.speedSub, '4,681 tok/s fleet')
+  assert.doesNotMatch(JSON.stringify(rows), /RTX 5090|RTX PRO 6000|CMP 170HX/i)
+  assert.doesNotMatch(JSON.stringify(rows), FORBIDDEN_MAX_RE)
 
-  for (const mutate of [
-    copy => { copy.frontier_landscape.forbid_max_effort = false },
-    copy => { copy.frontier_landscape.models.find(m => m.id === 'gpt-6-luna-high').model = 'GPT-6 Luna (Max)' },
-    copy => { delete copy.frontier_landscape.headline_comparisons.vs_gpt_6_luna_high },
-    copy => { copy.frontier_landscape.models = copy.frontier_landscape.models.filter(m => !m.is_alex_served) },
-  ]) {
-    const copy = structuredClone(alexBench)
-    mutate(copy)
-    assert.equal(headToHead(copy, feed), null)
-  }
-  for (const file of ['./alexandria/headtohead.js', './alexandria/hero-chat.js']) {
+  const bannedRe = /\b(?:D[1-9]|GTM|rail|lanes?)\b/i
+  for (const file of ['./alexandria/frontier-chart.js', './alexandria/recipes.js', './alexandria/hero-chat.js']) {
     assert.doesNotMatch(read(file), /\bmax(?:imum)? effort\b|\(\s*max\s*\)/i, file)
+    assert.doesNotMatch(read(file), bannedRe, file)
   }
+
+  // GPU Recipes directory lives strictly in /alexandria/recipes/ and maps recipes + economics cleanly.
+  const dir = buildRecipeDirectory(recipes, economics)
+  assert.equal(dir.length, recipes.recipes.length)
+  assert.ok(dir.some(item => item.isStandard && /RTX 5090/i.test(item.gpuName)))
+  assert.ok(dir.some(item => /RTX PRO 6000/i.test(item.gpuName) && item.whPer1m === 14.5))
+  assert.ok(dir.every(item => item.gpuName && item.engine))
 })
 
 function makeChatRequest({
@@ -2728,8 +2702,10 @@ test('Alexandria chat proxy takes one validated picture on alex-vision and refus
   resetRateLimitForTests()
 })
 
-test('what Alex and Aléx say about themselves is the published receipts, in US English and Brazilian Portuguese', () => {
-  const data = headToHead(alexBench, feed)
+test('what Alex and Aléx say about themselves is the published receipts, without Luna hype or GPU SKUs', () => {
+  const rows = frontierHighEffortModels(alexBench, feed, economics)
+  const alex = rows.find(r => r.isAlex)
+  const lead = alexBench.models[0]
   const text = SYSTEM_MSG.content
   const ptText = SYSTEM_MSG_PT_BR.content
   assert.equal(SYSTEM_MSG, SYSTEM_MSG_EN)
@@ -2737,19 +2713,16 @@ test('what Alex and Aléx say about themselves is the published receipts, in US 
   assert.equal(SYSTEM_MSG_PT_BR.role, 'system')
   assert.ok(Object.isFrozen(SYSTEM_MSG))
   assert.ok(Object.isFrozen(SYSTEM_MSG_PT_BR))
-  const [xhigh, high] = data.luna
-  const fixed = value => value.toFixed(1)
   for (const fact of [
     'Qwen/Qwen4-35B-A3B (Apache-2.0 open weights)',
-    `${fixed(data.alex.index)} on the Artificial Analysis Intelligence Index v5.0.2`,
-    `GPT-6 Luna at xhigh (${fixed(xhigh.index)}) and high (${fixed(high.index)}) effort`,
-    `Alex-Bench composite ${data.bench.composite}/100 with ${data.bench.pillars} pillars verified`,
-    `${data.alex.soloSpeed.match(/^[\d–]+ tok\/s/)[0]} for one stream on a single RTX 5090`,
-    `${data.alex.clusterSpeed.match(/^[\d,]+ tok\/s/)[0]} fleet peak`,
-    `$${data.alex.blended} per 1M tokens blended (about $0.03/1M, 3:1 input:output)`,
-    `at the at-cost launch rate: $${data.alex.input} input, $0.0023 cached input and $${data.alex.output} output per 1M`,
+    `${alex.intelligence.toFixed(1)} on the Artificial Analysis Intelligence Index v5.0.2`,
+    `Alex-Bench composite ${lead.alex_bench_mean_100}/100 with ${lead.pillars_complete} pillars verified`,
+    '391–568 tok/s for one stream',
+    '4,681 tok/s fleet peak',
+    `$${alex.blendedUsd} per 1M tokens blended (about $0.03/1M, 3:1 input:output)`,
+    `at the at-cost launch rate: $${alex.inputUsd} input, $0.0023 cached input and $${alex.outputUsd} output per 1M`,
     '6.38% Brazil international card IOF',
-    `${data.radix.warmed_8k_prefix_hit_pct}% warmed-prefix cache hits`,
+    '99.4% warmed-prefix cache hits',
     `${feed.fair_economics.steady_state_fair_margin_cap * 100}% fair margin cap (${feed.fair_economics.fair_margin_split.infrastructure_reserve_rate * 100}% infrastructure reserve, ${feed.fair_economics.fair_margin_split.commons_training_and_free_energy_rate * 100}% Commons)`,
     'zero crypto tokens',
     'store: false',
@@ -2759,19 +2732,20 @@ test('what Alex and Aléx say about themselves is the published receipts, in US 
   ]) assert.ok(text.includes(fact), fact)
   assert.equal(prices(feed)['alex-free'].input_usd_per_1m, 0)
   assert.ok(text.includes('$0 on alex-free'))
-  assert.ok(text.includes('0% launch margin over the measured RTX PRO 6000 compute floor'))
+  assert.ok(text.includes('0% launch margin over our measured production compute floor'))
   assert.ok(text.includes('the launch is sold at cost (0% launch margin); the steady-state formula stays published'))
   assert.doesNotMatch(text, /\$0\.06\b|\$0\.1485|\$0\.1786/, 'no retired price')
-  // What ships now, as the launch brief states it: the CLI and the assistant voice.
+  assert.doesNotMatch(text, /GPT-6 Luna|RTX 5090|RTX PRO 6000/i, 'no Luna hype or GPU SKU names in chat prompt')
+  assert.doesNotMatch(ptText, /GPT-6 Luna|RTX 5090|RTX PRO 6000/i, 'no Luna hype or GPU SKU names in PT-BR prompt')
   for (const fact of [
     'alex v0.3.0, an 8.57 MiB serverless-first Rust CLI',
     'FishAudio Drama 3 as the primary self-hosted assistant voice',
     'FACL v1.0, first-party assistant use',
     '40.7 ms plain and 52.1 ms cloned time to first audio',
-    '50.4x real time on one RTX 5090',
+    '50.4x real time',
     'attach one picture to a message',
+    '/alexandria/recipes/',
   ]) assert.ok(text.includes(fact), fact)
-  // Brazilian Portuguese persona: Aléx with authentic cadence & exact published receipts.
   for (const fact of [
     'Você é o Aléx',
     'ginga',
@@ -2780,8 +2754,8 @@ test('what Alex and Aléx say about themselves is the published receipts, in US 
     '6,38%',
     'FishAudio Drama 3',
     'store: false',
+    '/alexandria/recipes/',
   ]) assert.ok(ptText.includes(fact), fact)
-  // Nothing promised that no receipt holds, and no retired tier name.
   assert.doesNotMatch(text, FORBIDDEN_MAX_RE)
   assert.doesNotMatch(ptText, FORBIDDEN_MAX_RE)
   assert.doesNotMatch(text, /sub-400|370–568|used for training/i)
@@ -3394,7 +3368,7 @@ test('Unified model: alex automatic expert routing visual builds directly from b
   assert.equal(buildRoutingArchitecture({ cards: [] }, feed, alexBench, economics), null)
 })
 
-test('Artificial Analysis-style Models leaderboard builds, sorts, enriches silicon energy, and enforces Zero-Max', () => {
+test('Artificial Analysis-style Models leaderboard builds 9 high-effort models, sorts, enriches silicon energy, and enforces Zero-Max', () => {
   assert.equal(parseSpeedSort('391–568 tok/s solo (1x RTX 5090)'), 479.5)
   assert.equal(parseSpeedSort('391–568 tok/s solo', 568), 568)
   assert.equal(parseSpeedSort('~119 tok/s'), 119)
@@ -3402,7 +3376,7 @@ test('Artificial Analysis-style Models leaderboard builds, sorts, enriches silic
   assert.equal(parseSpeedSort(null), null)
 
   const rows = buildLeaderboardRows(alexBench, feed, economics)
-  assert.equal(rows.length, 10)
+  assert.equal(rows.length, 9)
   const alexRow = rows.find(r => r.isAlex)
   assert.ok(alexRow)
   assert.equal(alexRow.intelligence, 25.0)
@@ -3412,14 +3386,13 @@ test('Artificial Analysis-style Models leaderboard builds, sorts, enriches silic
   assert.equal(alexRow.verified, true)
   assert.equal(alexRow.proofLine, 'AIME 90.0% · GPQA 84.3% · Unfold 92.3')
   assert.equal(rows.filter(r => r.openWeights).length, 3)
-  assert.equal(rows.filter(r => !r.openWeights).length, 7)
+  assert.equal(rows.filter(r => !r.openWeights).length, 6)
 
-  // Sorting: Intelligence desc -> Opus 5.5 first; Blended $/1M asc -> Alex first; Speed desc -> Alex first; Energy asc -> Alex first.
-  assert.equal(sortLeaderboardRows(rows, 'intelligence', 'desc')[0].id, 'claude-opus-5.5-xhigh')
+  // Sorting: Intelligence desc -> GPT-6.2 Sol (high, 55.0) first; Blended $/1M asc -> Alex first; Speed desc -> Alex first; Energy asc -> Alex first.
+  assert.equal(sortLeaderboardRows(rows, 'intelligence', 'desc')[0].id, 'gpt-6.2-sol-high')
   assert.equal(sortLeaderboardRows(rows, 'blendedUsd', 'asc')[0].id, 'alex-qwen4-35b-a3b')
   assert.equal(sortLeaderboardRows(rows, 'speedSort', 'desc')[0].id, 'alex-qwen4-35b-a3b')
   assert.equal(sortLeaderboardRows(rows, 'whPer1m', 'asc')[0].id, 'alex-qwen4-35b-a3b')
-  // Nulls always sink to the bottom regardless of sort direction.
   assert.equal(sortLeaderboardRows(rows, 'blendedUsd', 'asc').at(-1).blendedUsd, null)
   assert.equal(sortLeaderboardRows(rows, 'blendedUsd', 'desc').at(-1).blendedUsd, null)
 
@@ -3429,7 +3402,7 @@ test('Artificial Analysis-style Models leaderboard builds, sorts, enriches silic
     id: 'bad-max', model: 'Claude Opus 5.5 (Max)', provider: 'Anthropic', open_weights: false,
     license: 'proprietary', aa_intelligence_index_v5_0_2: 65,
   })
-  assert.equal(buildLeaderboardRows(polluted, feed, economics).length, 10)
+  assert.equal(buildLeaderboardRows(polluted, feed, economics).length, 9)
   polluted.frontier_landscape.forbid_max_effort = false
   assert.deepEqual(buildLeaderboardRows(polluted, feed, economics), [])
 })

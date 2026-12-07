@@ -1,14 +1,14 @@
-import { mountOrb } from './alex-orb.js?v=7c9fdf4a'
+import { mountOrb } from './alex-orb.js?v=7c4e36df'
 import {
   accessBreakdown, alexBenchPillarSummary, isLiveVerified, loadAlexBench, loadEngineRanking, loadGPUEconomics,
-  loadModelCatalog, loadOpenBooks, referenceGPU,
-} from './catalogs.js?v=7c9fdf4a'
-import { badge, byId, definition, link, node, number, usd } from './dom.js?v=7c9fdf4a'
-import { mountHeadToHead, price, shortGpu } from './headtohead.js?v=7c9fdf4a'
-import { mountHeroChat } from './hero-chat.js?v=7c9fdf4a'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=7c9fdf4a'
-import { mountRoutingVisual } from './routing-visual.js?v=7c9fdf4a'
-import { mountSiliconEfficiency } from './silicon-efficiency.js?v=7c9fdf4a'
+  loadModelCatalog, loadOpenBooks,
+} from './catalogs.js?v=7c4e36df'
+import { badge, byId, definition, link, node, number, usd } from './dom.js?v=7c4e36df'
+import { price, renderOverviewProof } from './frontier-chart.js?v=7c4e36df'
+import { mountHeroChat } from './hero-chat.js?v=7c4e36df'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=7c4e36df'
+import { mountRoutingVisual } from './routing-visual.js?v=7c4e36df'
+import { mountSiliconEfficiency } from './silicon-efficiency.js?v=7c4e36df'
 
 const percent = value => `${number(value * 100, 2)}%`
 
@@ -27,7 +27,7 @@ export function launchCopy(open) {
     const launchMargin = `${percent(launch.launch_margin_rate)} launch margin`
     return {
       value: `At-cost launch · ${price(rate.blended_3_to_1)}/1M blended`,
-      note: `${launchMargin} over our ${usd(floor.raw_blended_3_to_1_usd_per_1m, 3)}/1M ${shortGpu(floor.hardware)} compute floor`
+      note: `${launchMargin} over our ${usd(floor.raw_blended_3_to_1_usd_per_1m, 3)}/1M production compute floor`
         + ` (${price(rate.input)} in · ${price(rate.cache_read)} cached · ${price(rate.output)} out).`
         + ` The steady-state ${steadyMargin} Open Books formula below stays published and applies when the launch ends.`,
       highlight: `${price(rate.blended_3_to_1)}/1M at-cost launch`,
@@ -47,7 +47,7 @@ export function launchCopy(open) {
     : ''
   return {
     value: `At-cost launch · ${price(blended)}/1M blended`,
-    note: `${launchMargin} over our ${usd(blended, 3)}/1M RTX PRO 6000 compute floor`
+    note: `${launchMargin} over our ${usd(blended, 3)}/1M production compute floor`
       + ` (${price(alex.input_usd_per_1m)} in · ${price(alex.cache_read_usd_per_1m)} cached · ${price(alex.output_usd_per_1m)} out).`
       + `${taxSentence}`
       + ` The steady-state ${steadyMargin} Open Books cap stays published and applies with 30 days’ notice when the launch ends.`,
@@ -102,13 +102,11 @@ export async function mountHome() {
   ])
   // open.json is validated on load, but the chat must never depend on that: no roster, no prices.
   chat?.setPrices(Object.fromEntries((Array.isArray(open.models) ? open.models : []).map(entry => [entry.model_id, entry])))
-  mountHeadToHead(alexBench, open)
+  renderOverviewProof(alexBench, open, economics)
   mountRoutingVisual(byId('alex-routing-home'), models, open, alexBench, economics)
   mountSiliconEfficiency(byId('silicon-efficiency-home'), economics)
   const live = models.cards.filter(isLiveVerified)
-  const { gpu, strata } = referenceGPU(economics)
   const { fair_margin_rate: margin, fair_margin_split: split } = open.fair_economics
-  const gpuDetails = `${number(strata)} tok/s solo · ${usd(gpu.config_price_usd, 0)} · ${usd(gpu.rent_usd_per_hr, 3)}/hr`
   const crypto = open.sustainability_ledger.zero_crypto_tokens ? ' · 0 crypto tokens' : ''
   const launch = launchCopy(open)
   const leadModel = alexBench.models[0]
@@ -123,7 +121,7 @@ export async function mountHome() {
 
   byId('highlights').replaceChildren(
     definition('Unified API', 'model: alex', `Auto-routed · ${accessBreakdown(models)} · ${live.length} live verified`),
-    definition('Reference GPU', gpu.name, gpuDetails),
+    definition('Local Self-Hosting', 'Single-GPU ready', 'Compare API, rent, and local ownership in Local Models → GPU Recipes & Calculator'),
     definition('Alex-Bench', `${alexBench.composite_policy.total_pillars} Alex-Bench pillars`,
       `Unfold ${number(leadUnfold.score_0_100, 1, 1)} · AA ${number(leadAA.intelligence_index_0_100, 1, 1)} · ${realismSummary} · ${pillarSummary.label} verified`),
     launch
@@ -143,7 +141,6 @@ export async function mountHome() {
     node('strong', '', realismSummary),
     compositeSuffix,
   )
-  byId('calculator-preview').replaceChildren(gpu.name, ' · ', node('strong', '', gpuDetails))
   byId('home-status').hidden = true
 }
 

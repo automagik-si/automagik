@@ -2,13 +2,13 @@
 // Expert Pool Registry. Powered directly by bundled alex-bench.json, open.json, gpu-economics.json,
 // and model-cards.json (with live fail-closed GitHub refresh for the 25-expert catalog).
 import {
-  FORBIDDEN_MAX_RE, accessBreakdown, accessLabels, isLiveVerified, licenseLabels, loadAlexBench,
+  accessBreakdown, accessLabels, isLiveVerified, licenseLabels, loadAlexBench,
   loadGPUEconomics, loadModelCatalog, loadOpenBooks, stageLabels,
-} from './catalogs.js?v=7c9fdf4a'
-import { badge, byId, choiceButton, link, node, number, usd } from './dom.js?v=7c9fdf4a'
-import { price } from './headtohead.js?v=7c9fdf4a'
-import { mountRefresh } from './refresh.js?v=7c9fdf4a'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=7c9fdf4a'
+} from './catalogs.js?v=7c4e36df'
+import { badge, byId, choiceButton, link, node, number, usd } from './dom.js?v=7c4e36df'
+import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=7c4e36df'
+import { mountRefresh } from './refresh.js?v=7c4e36df'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=7c4e36df'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}) {
@@ -34,81 +34,12 @@ function inlineBar(pct, variant = '') {
   return svg
 }
 
-// Parse a numeric decode speed (tok/s) from frontier_landscape entries for deterministic sorting.
-export function parseSpeedSort(speedText, peakOverride = null) {
-  if (Number.isFinite(peakOverride) && peakOverride > 0) return peakOverride
-  if (typeof speedText !== 'string' || !speedText.trim()) return null
-  const range = speedText.match(/([\d,]+(?:\.\d+)?)\s*[–-]\s*([\d,]+(?:\.\d+)?)\s*tok\/s/i)
-  if (range) {
-    const low = Number(range[1].replaceAll(',', ''))
-    const high = Number(range[2].replaceAll(',', ''))
-    if (Number.isFinite(low) && Number.isFinite(high)) return +((low + high) / 2).toFixed(1)
-  }
-  const single = speedText.match(/([\d,]+(?:\.\d+)?)\s*tok\/s/i)
-  if (single) {
-    const value = Number(single[1].replaceAll(',', ''))
-    if (Number.isFinite(value)) return value
-  }
-  return null
-}
+export { parseSpeedSort }
 
-// Build normalized rows for the Artificial Analysis-style Frontier & Open-Weight Leaderboard.
+// Build normalized rows for the Artificial Analysis-style Frontier & Open-Weight Leaderboard
+// (all non-open reference models strictly at real-world `high` reasoning effort).
 export function buildLeaderboardRows(alexBench, open, economics) {
-  const landscape = alexBench?.frontier_landscape
-  if (!landscape || landscape.forbid_max_effort !== true || !Array.isArray(landscape.models)) return []
-  const alexModel = Array.isArray(open?.models) ? open.models.find(item => item.model_id === 'alex') : null
-  const silicon = buildSiliconEfficiencySeries(economics)
-  const lead = alexBench?.models?.[0]
-  const mirror = lead?.pillars?.artificial_analysis?.open_aa_mirror?.completed_receipts ?? []
-  const aime = mirror.find(receipt => /^AIME 2025 \(32K\b/.test(receipt.benchmark))
-  const gpqa = mirror.find(receipt => /^GPQA-Diamond\b/.test(receipt.benchmark))
-  const unfold = lead?.pillars?.unfold_bench?.score_0_100 ?? null
-  const peakSolo = landscape.headline_comparisons?.vs_gpt_6_luna_xhigh?.alex_solo_peak_tok_s ?? null
-
-  const rows = []
-  for (const item of landscape.models) {
-    if (!item || typeof item.model !== 'string' || FORBIDDEN_MAX_RE.test(item.model)) continue
-    const isAlex = item.is_alex_served === true
-    const pricing = item.pricing_usd_per_1m
-    const [soloLabel, clusterLabel] = String(item.speed_tok_s ?? '').split(' · ')
-    const speedDisplay = isAlex ? soloLabel.replace(/\s*\([^)]*\)/, '').trim() : (item.speed_tok_s ?? null)
-    const speedSub = isAlex && clusterLabel ? clusterLabel.trim() : null
-    const speedSort = parseSpeedSort(item.speed_tok_s, isAlex ? peakSolo : null)
-    const licenseDisplay = licenseLabels.get(item.license)
-      ?? (item.open_weights ? 'Open Weight' : 'Proprietary')
-    const proofLine = isAlex
-      ? [
-          aime ? `AIME ${number(aime.score_pct, 1, 1)}%` : null,
-          gpqa ? `GPQA ${number(gpqa.score_pct, 1, 1)}%` : null,
-          Number.isFinite(unfold) ? `Unfold ${number(unfold, 1, 1)}` : null,
-        ].filter(Boolean).join(' · ')
-      : null
-
-    rows.push({
-      id: item.id,
-      model: isAlex ? 'Alex · Qwen/Qwen4-35B-A3B' : item.model,
-      provider: isAlex ? 'Alexandria' : item.provider,
-      openWeights: Boolean(item.open_weights),
-      isAlex,
-      license: licenseDisplay,
-      intelligence: Number.isFinite(item.aa_intelligence_index_v5_0_2) ? item.aa_intelligence_index_v5_0_2 : null,
-      speedDisplay,
-      speedSub,
-      speedSort,
-      blendedUsd: Number.isFinite(pricing?.blended_3_to_1) ? pricing.blended_3_to_1 : null,
-      inputUsd: Number.isFinite(pricing?.input) ? pricing.input : null,
-      outputUsd: Number.isFinite(pricing?.output) ? pricing.output : null,
-      cacheReadUsd: Number.isFinite(pricing?.cache_read) ? pricing.cache_read : null,
-      whPer1m: isAlex && Number.isFinite(alexModel?.wh_per_1m_out) ? alexModel.wh_per_1m_out : null,
-      siliconEffPct: isAlex && Number.isFinite(silicon?.current?.siliconEfficiencyPct)
-        ? silicon.current.siliconEfficiencyPct
-        : null,
-      verified: item.verification_status === 'alexandria_verified',
-      proofLine,
-      searchable: [item.id, item.model, item.provider, licenseDisplay, isAlex ? 'alex open weights' : ''].join(' ').toLowerCase(),
-    })
-  }
-  return rows
+  return frontierHighEffortModels(alexBench, open, economics)
 }
 
 export function sortLeaderboardRows(rows, sortKey = 'intelligence', sortDir = 'desc') {
@@ -470,15 +401,17 @@ export async function mountModels() {
   const lbTab = viewTabs.querySelector('button[value="leaderboard"]')
   if (lbTab) lbTab.textContent = `Leaderboard (${allLeaderboardRows.length})`
 
-  // Crisp 4-KPI strip at top of Models page
+  // Crisp 4-KPI strip at top of Models page (standalone metrics, zero single-competitor hype)
   const alexRow = allLeaderboardRows.find(r => r.isAlex)
   const kpiHost = byId('models-kpis')
   if (kpiHost && alexRow) {
     const silicon = buildSiliconEfficiencySeries(economics)
+    const lead = alexBench?.models?.[0]
     kpiHost.replaceChildren(
       kpiCell('Unified API', 'model: alex', `Auto-routed · ${expertEntries.length || 25} open experts`),
-      kpiCell('AA Intelligence v5.0.2', number(alexRow.intelligence, 1, 1), '+2.0 vs Luna xhigh · +4.0 vs high'),
-      kpiCell('At-Cost Blended / 1M', price(alexRow.blendedUsd), '85% under Luna · $0.00 spare capacity'),
+      kpiCell('AA Intelligence v5.0.2', number(alexRow.intelligence, 1, 1),
+        lead?.alex_bench_mean_100 != null ? `Alex-Bench ${number(lead.alex_bench_mean_100, 2, 2)}/100 · ${lead.pillars_complete} verified` : 'Apache-2.0 open weights'),
+      kpiCell('At-Cost Blended / 1M', price(alexRow.blendedUsd), '0% launch margin · $0.00 spare capacity'),
       kpiCell('Silicon Efficiency', silicon ? `${number(silicon.current.siliconEfficiencyPct, 1, 1)}%` : '—',
         silicon ? `${number(silicon.current.measuredWhPer1m, 2, 2)} Wh/1M · ${number(silicon.current.physicalHeadroomPct, 1, 1)}% headroom` : 'Measured'),
     )
