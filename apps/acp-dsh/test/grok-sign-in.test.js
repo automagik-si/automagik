@@ -174,7 +174,9 @@ test('startup recovery clears Grok ownership with Windows Job exit proof', async
 const unixOnly = { skip: process.platform === 'win32' && 'the fake CLI uses a POSIX shebang' }
 for (const [label, control, file, expected] of [
   ['method absent', { cachedToken: false }, true, false],
-  ['authenticate succeeds with file', { cachedToken: true }, true, true],
+  ['authenticate succeeds with file', { cachedToken: true, authMeta: {
+    team_name: 'Test team', is_team_principal: true, backend_billed: true, subscription_tier: 'Test tier',
+  } }, true, true],
   ['authenticate succeeds without file', { cachedToken: true }, false, 'outside'],
   ['authentication required', { cachedToken: true, auth: 'required' }, true, false],
   ['other authentication failure', { cachedToken: true, auth: 'error' }, true, undefined],
@@ -196,6 +198,15 @@ for (const [label, control, file, expected] of [
       constructor(spec) {
         assert.equal(spec.startMs, 15_000)
         super({ ...spec, startMs: control.auth === 'wait' ? 1000 : spec.startMs })
+      }
+      async start(options) {
+        await super.start(options)
+        if (control.authMeta) {
+          assert.deepEqual(this.grokAuthMeta, {
+            team_name: 'team', is_team_principal: true, backend_billed: true, auth_mode: undefined,
+          })
+          assert.throws(() => this.conn.readGrokBilling('session/prompt'), /Unsupported Grok Build billing method/)
+        }
       }
     }
     assert.equal(await grokSignedIn(cli, env, { Run }), expected)

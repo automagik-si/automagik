@@ -24,7 +24,7 @@ import { HOME_ENV, VERSION_ENV } from './cli-homes.js'
 import { GENERATION_ENV } from './cli-generations.js'
 import { AGY_NOT_LOADED_TEXT, AGY_TOOLS_OFF_TEXT } from './agy-off.js'
 import { GROK_INCLUDED_MODELS } from './agents.js'
-import { GROK_USAGE_TEXT, grokUsageCheck, hasGrokAuthFile } from './grok-account.js'
+import { GROK_BILLING_TEXT, GROK_USAGE_TEXT, grokUsageCheck, hasGrokAuthFile } from './grok-account.js'
 import { ACP_USAGE_LIMIT_CODES } from './usage-limit.js'
 import { advertise, bridgeCallId, bridgeRefusalText, contentOf, offeredTools, openStepOf, recordDrift, refusedText, routeOf } from './backchannel.js'
 import { DEFAULT_MODEL } from './catalog.js'
@@ -3766,9 +3766,10 @@ export class AcpAdapter extends LlmAdapter {
         const problem = await this.grokPromptProblem(live.run, options.model, options.signal)
         if (archived()) return yield finish('stop')
         if (startChanged() || live.held !== undefined || this.live.get(sessionId) !== live
-          || options.signal?.aborted || !uploadValid()) return yield* stopChanged()
+          || options.signal?.aborted) return yield* stopChanged()
         if (live.nativeOff !== true && this.teamManaged() && !ompNativeAllowed()) return yield* stopForNativeChange()
         if (problem !== undefined) return yield problem
+        if (!uploadValid()) return yield* stopChanged()
         if (readPolicy().ok !== true) return yield stopPolicy()
       }
       // Written, and on disk, before the prompt is: from here a restart cannot tell whether the
@@ -4187,15 +4188,15 @@ export class AcpAdapter extends LlmAdapter {
   async grokPromptProblem(run, model, signal) {
     if (!grokModelOffered(run, model)) return finish('error', grokModelRefused(model), GROK_UNPROVEN)
     if (run.acknowledgedModel() !== model) return finish('error', GROK_MODEL_UNCONFIRMED, GROK_UNPROVEN)
-    const { command, env } = run.spec
-    const usage = await grokUsageCheck(command, env, { signal, rule: this.grokUsageRule })
+    const usage = await grokUsageCheck(run, { signal, rule: this.grokUsageRule })
     if (!usage.ok) {
       this.warn(`Grok Build usage check: ${usage.why}`)
-      return finish('error', GROK_USAGE_TEXT, GROK_UNPROVEN)
+      const text = usage.why === 'credit' || usage.why === 'team' ? GROK_BILLING_TEXT : GROK_USAGE_TEXT
+      return finish('error', text, GROK_UNPROVEN)
     }
     if (!grokModelOffered(run, model)) return finish('error', grokModelRefused(model), GROK_UNPROVEN)
     if (run.acknowledgedModel() !== model) return finish('error', GROK_MODEL_UNCONFIRMED, GROK_UNPROVEN)
-    if (!run.alive || !hasGrokAuthFile(env)) return finish('error', GROK_USAGE_TEXT, GROK_UNPROVEN)
+    if (!run.alive || !hasGrokAuthFile(run.spec.env)) return finish('error', GROK_USAGE_TEXT, GROK_UNPROVEN)
   }
 
   /**

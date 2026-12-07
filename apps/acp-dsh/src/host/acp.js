@@ -245,6 +245,21 @@ function stopped(what) {
   return Object.assign(error, { code: STOPPED })
 }
 
+// Retain only the account claims the per-turn gate needs. Team names and other
+// account details from the authenticate reply never need to live on the run.
+function grokAuthMeta(meta) {
+  if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) return undefined
+  const { team_name, is_team_principal, backend_billed, auth_mode } = meta
+  if ((team_name != null && typeof team_name !== 'string')
+    || (is_team_principal !== undefined && typeof is_team_principal !== 'boolean')
+    || (backend_billed !== undefined && typeof backend_billed !== 'boolean')
+    || (auth_mode !== undefined && typeof auth_mode !== 'string')) return undefined
+  return {
+    team_name: team_name ? 'team' : '', is_team_principal: is_team_principal === true,
+    backend_billed: backend_billed === true, auth_mode: auth_mode === 'ApiKey' ? 'ApiKey' : undefined,
+  }
+}
+
 export class AgentRun {
   /**
    * @param {{ command: string, args?: string[], env?: Record<string, string>, cwd: string,
@@ -459,7 +474,8 @@ export class AgentRun {
         if (!offered.some(method => method?.id === this.spec.sessionAuth)) {
           throw Object.assign(new Error('Authentication required'), { code: -32000 })
         }
-        await this.conn.authenticate({ methodId: this.spec.sessionAuth, _meta: { headless: true } })
+        const reply = await this.conn.authenticate({ methodId: this.spec.sessionAuth, _meta: { headless: true } })
+        this.grokAuthMeta = grokAuthMeta(reply?._meta)
       }
       if (initializeOnly) return
       // A sign-in run (`authenticate`, a method id the agent offers) or a sign-out run
@@ -1803,7 +1819,7 @@ export class AgentRun {
 /**
  * This plugin's side of one ACP connection (SDK 2.x: an app with typed handlers, and the peer
  * context for what it asks the agent). The returned object keeps one named method per request
- * the plugin makes, so a caller never spells a wire method name.
+ * the plugin makes, plus the allowlisted Grok billing reads.
  * @param {AgentRun} run
  * @param {import('@agentclientprotocol/sdk/unstable').Stream} stream
  */
@@ -1829,6 +1845,12 @@ function connect(run, stream) {
     setSessionConfigOption: params => agent.request(session.setConfigOption, params),
     // The SDK names no method for a session's own model list (Hermes): sent by its wire name.
     setSessionModel: params => agent.request('session/set_model', params),
+    readGrokBilling(method) {
+      if (method !== '_x.ai/billing' && method !== '_x.ai/auto-topup-rule') {
+        throw new Error('Unsupported Grok Build billing method')
+      }
+      return agent.request(method, {})
+    },
     prompt: params => agent.request(session.prompt, params),
     cancel: params => agent.notify(session.cancel, params),
   }

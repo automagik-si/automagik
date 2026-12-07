@@ -3,9 +3,10 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { AgentRun } from '../src/host/acp.js'
 import { AGENTS } from '../src/host/agents.js'
 import { CliHomes } from '../src/host/cli-homes.js'
-import { grokLaunch } from '../src/host/grok-account.js'
+import { GROK_BILLING_TEXT, GROK_USAGE_RULE, GROK_USAGE_TEXT, grokLaunch, grokUsageCheck } from '../src/host/grok-account.js'
 import { cliBytes, GROK, grokWorld, OFF_ARGS, until } from './fixtures/grok-world.js'
 import { nativeWorld } from './fixtures/managed-native-world.js'
 
@@ -16,9 +17,17 @@ const ownerOn = { name: 'Test Bot', nativeTools: true, nativeToolsAgent: GROK }
 const onArgs = ['--no-auto-update', '--no-subagents',
   '--deny', 'image_gen', '--deny', 'image_edit', '--deny', 'image_to_video',
   'agent', '--no-leader', 'stdio']
+const billingMethods = ['_x.ai/billing', '_x.ai/auto-topup-rule']
+
+// Grok Build 1.0.45 billing.rs wire shapes. M2 measured only signed-out errors on 1.0.104.
+const periodEnd = '2026-12-07T00:00:00Z'
+const period = { currentPeriod: { start: '2026-11-30T00:00:00Z', end: periodEnd } }
+const billing = { config: { ...period, creditUsagePercent: 25, prepaidBalance: {} } }
+const topup = { rule: { minBeforeHittingSl: { val: 100 }, topupAmount: { val: 500 }, maxAmountPerMonth: { val: 1500 } } }
+const auth = { team_name: '', is_team_principal: false, backend_billed: false }
 
 function world(t, {
-  read = () => ownerOn, managed = true, control = {}, rule = () => ({ ok: true }),
+  read = () => ownerOn, managed = true, control = {},
 } = {}) {
   const w = nativeWorld(t, { managed, identity: (_id, options) => options?.policy
     ? { solverPolicy: { state: 'none' } } : read() })
@@ -29,16 +38,17 @@ function world(t, {
   writeFileSync(join(env.GROK_HOME, 'auth.json'), '{}')
   const cli = join(w.dir, 'grok')
   writeFileSync(cli, cliBytes(w.dir, '9.9.9'), { mode: 0o755 })
-  writeFileSync(join(w.dir, 'acp-test-config.json'), JSON.stringify(control))
-  w.adapter.grokUsageRule = rule
+  const setControl = value => writeFileSync(join(w.dir, 'acp-test-config.json'), JSON.stringify(value))
+  setControl(control)
   w.adapter.agents.set(GROK, {
     ...AGENTS[GROK], installed: () => true, bridge: false,
     catalog: w.claude.catalog, spawn: context => grokLaunch(cli, env, context),
   })
   const path = join(w.dir, 'trace.jsonl')
   const trace = () => readFileSync(path, 'utf8').trim().split('\n').map(JSON.parse)
-  return { ...w, trace,
+  return { ...w, env, setControl, trace,
     starts: () => trace().filter(event => event.cli === 'agent'),
+    billingReads: () => trace().filter(event => billingMethods.includes(event.method)),
     prompts: () => trace().filter(event => event.method === 'session/prompt') }
 }
 
@@ -112,24 +122,81 @@ for (const [label, requested, control, expected] of [
     assert.match(textOf(result), expected)
     assert.equal(result.at(-1).reason.failure.code, 'acp/grok-unproven')
     assert.equal(w.prompts().length, 0)
-    assert.equal(w.trace().some(event => event.cli === 'usage'), false)
+    assert.deepEqual(w.billingReads(), [])
   })
 }
 
 test('Grok checks usage again on a resumed turn and a scheduled turn', unixOnly, async t => {
-  let proven = true
-  const w = world(t, { rule: text => ({
-    ok: proven && text.trim() === 'SIMULATED: included usage only', why: 'credit',
-  }) })
+  const w = world(t)
   const chat = w.chat('chat')
   assert.match(textOf(await chat.turn('First', GROK, [], model)), /SIMULATED Grok reply/)
-  proven = false
+  w.setControl({ billing: { config: { ...period, prepaidBalance: { val: 500 } } } })
   for (const source of [{ kind: 'user', handoff: true, resume: true }, { kind: 'schedule' }]) {
     const message = createUserMessage({ content: [{ type: 'text', text: 'Next' }], source })
     const result = await chat.turn(message, GROK, [], model)
-    assert.match(textOf(result), /could not confirm that this message stays within/)
+    assert.ok(textOf(result).includes(GROK_BILLING_TEXT))
     assert.equal(result.at(-1).reason.failure.code, 'acp/grok-unproven')
     assert.equal(w.prompts().length, 1)
   }
-  assert.equal(w.trace().filter(event => event.cli === 'usage').length, 3)
+  const [prompt] = w.prompts()
+  assert.deepEqual(w.billingReads().map(({ method, pid }) => [method, pid]),
+    [...billingMethods, ...billingMethods, ...billingMethods].map(method => [method, prompt.pid]))
+  assert.deepEqual(w.trace().filter(({ method }) => method === 'session/prompt' || billingMethods.includes(method))
+    .map(({ method }) => method), [...billingMethods, 'session/prompt', ...billingMethods, ...billingMethods])
 })
+
+test('Grok declines a 1.0.104 billing RPC error before the prompt', unixOnly, async t => {
+  const w = world(t, { control: { billingRefused: true } })
+  const result = await w.chat('chat').turn('Hello', GROK, [], model)
+  assert.ok(textOf(result).includes(GROK_USAGE_TEXT))
+  assert.equal(result.at(-1).reason.failure.code, 'acp/grok-unproven')
+  assert.deepEqual(w.billingReads().map(event => event.method), billingMethods)
+  assert.deepEqual(w.prompts(), [])
+})
+
+for (const [label, values, why] of [
+  ['omitted and empty amounts with disabled top-up', {}],
+  ['explicit zero and the legacy period end', {
+    billing: { config: { billingPeriodEnd: periodEnd, prepaidBalance: { val: 0 }, onDemandCap: { val: 0 } } },
+    topup: { rule: { enabled: false } },
+  }],
+  ['nested result envelopes and no top-up rule', { billing: { result: billing }, topup: { result: {} } }],
+  ['prepaid credit', { billing: { config: { ...period, prepaidBalance: { val: 500 } } } }, 'credit'],
+  ['pay-as-you-go cap', { billing: { config: { ...period, onDemandCap: { val: 1000 } } } }, 'credit'],
+  ['auto top-up with zero credit', { topup: { rule: { ...topup.rule, enabled: true } } }, 'credit'],
+  ['team name', { auth: { ...auth, team_name: 'Billing team' } }, 'team'],
+  ['team principal', { auth: { ...auth, is_team_principal: true } }, 'team'],
+  ['backend billing', { auth: { ...auth, backend_billed: true } }, 'refused'],
+  ['API key', { auth: { ...auth, auth_mode: 'ApiKey' } }, 'refused'],
+  ['missing auth metadata', { auth: undefined }, 'unrecognized'],
+  ['missing period', { billing: { config: { prepaidBalance: {} } } }, 'unrecognized'],
+  ['unknown amount', { billing: { config: { ...period, prepaidBalance: { val: '0' } } } }, 'unrecognized'],
+  ['raw top-up', { topup: { raw: '{}' } }, 'unrecognized'],
+  ['malformed top-up flag', { topup: { rule: { enabled: 'false' } } }, 'unrecognized'],
+]) {
+  test(`Grok usage rule with 1.0.45 shapes: ${label}`, () => {
+    assert.deepEqual(GROK_USAGE_RULE({ auth, billing, topup, ...values }),
+      why === undefined ? { ok: true } : { ok: false, why })
+  })
+}
+
+for (const [label, why] of [['shared deadline', 'timeout'], ['turn stop signal', 'refused']]) {
+  test(`Grok billing reads honor the ${label}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { env } = world(t)
+    const run = new AgentRun({ env })
+    const dispose = t.mock.method(run, 'dispose')
+    const controller = new AbortController()
+    const methods = []
+    run.conn = { readGrokBilling: method => {
+      methods.push(method)
+      return new Promise(() => {})
+    } }
+    const check = grokUsageCheck(run, { signal: controller.signal })
+    assert.deepEqual(methods, billingMethods)
+    if (why === 'timeout') t.mock.timers.tick(20_000)
+    else controller.abort()
+    assert.deepEqual(await check, { ok: false, why })
+    assert.equal(dispose.mock.callCount(), 1)
+  })
+}
