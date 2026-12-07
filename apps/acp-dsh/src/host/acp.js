@@ -271,6 +271,9 @@ export class AgentRun {
     this.turn = new Set()
     this.retired = new Set()
     this.didIgnore = false
+    // How many questions this turnless run answered cancelled itself (onPermission): the catalog
+    // probe reads it around a model switch to tell its own cancel from the agent's refusal.
+    this.turnlessCancels = 0
     this.stderr = ''
     this.prompting = undefined
     this.exited = undefined
@@ -1699,6 +1702,7 @@ export class AgentRun {
     // once, as a question nobody will answer is below, not left until a request wait ends it.
     if (this.spec.turnless === true && this.promptEnded === undefined) {
       tool.unanswerable = true
+      this.turnlessCancels += 1
       return Promise.resolve(CANCELLED)
     }
     // A call first seen in its permission request is the agent's answer, as a `tool_call` is.

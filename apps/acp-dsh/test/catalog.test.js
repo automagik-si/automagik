@@ -566,7 +566,11 @@ test('a refresh that fails during effort reads restores the last complete catalo
   h.reads.at(-1).reject(new Error('efforts unavailable'))
   await refresh
   assert.deepEqual(made.current(), complete)
-  assert.equal(readFileSync(made.file, 'utf8'), disk)
+  // The whole list stays as it was; only the count of partial reads in a row is added (B4).
+  const after = JSON.parse(readFileSync(made.file, 'utf8'))
+  assert.equal(after.partialReads?.count, 1)
+  delete after.partialReads
+  assert.deepEqual(after, JSON.parse(disk))
 })
 
 for (const [label, failure] of [
