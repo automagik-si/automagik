@@ -2501,7 +2501,7 @@ const OPTIONS = {
   queued: { type: "boolean" }, cancel: { type: "boolean" }, "run-queued": { type: "string" },
   self: { type: "boolean" }, handoff: { type: "string" },
   stop: { type: "boolean" }, detach: { type: "boolean" }, "confirm-helpers": { type: "boolean" }, "expect-helpers": { type: "string" },
-  "expect-no-pane": { type: "boolean" },
+  "expect-no-pane": { type: "boolean" }, "except-machine": { type: "string" },
   "expect-ledger": { type: "boolean" },
   "read-only": { type: "boolean" },
   "reassign-to-main": { type: "boolean" },
@@ -2578,6 +2578,7 @@ Usage: am <command> [options]                   (every command takes --json and 
              [--expect-no-pane]         save on this computer only after checking for bot and worker panes
                                        (including exited panes) and open attachments; cannot use --start
                                        --json gives a refusal code when a check fails
+             [--except-machine M]      with --expect-no-pane, skip bot panes on one linked machine
              [--no-lead-project] [--no-cross-members] [--rank=] [--effort=] [--tier=]
              [--restart-at N | --no-restart-at]   a context threshold in tokens (#1556):
                                        a main bot defaults to 250000, a member has none
@@ -2609,9 +2610,12 @@ Usage: am <command> [options]                   (every command takes --json and 
   rm <bot> [--stop | --detach] [--reassign-to-main]
                                 delete a bot definition; --stop ends its pane, --detach keeps it running
                                 --stop takes --force for busy panes and --confirm-helpers for helpers
-  rm <bot> --expect-no-pane     delete on this computer only after checking for live or exited bot
+  rm <bot> --expect-no-pane [--except-machine M]
+                                delete on this computer only after checking for live or exited bot
                                 and worker panes, open attachments and another Main Bot if deleting the main
                                 --json gives a refusal code when a check fails
+  --except-machine M            edit/rm with --expect-no-pane only; choose a linked machine with hc machine ls
+                                worker panes still count; on success --json lists skipped bot panes as ignoredPanes
   stop <bot> [--force] [--confirm-helpers] [--machine M]
                                 end the bot's attached pane and keep its definition and wake
                                 --expect-pane pins the pane; --expect-helpers pins the confirmed count
@@ -4301,8 +4305,9 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
     const why = startRefusal(parseBots(botsText(raw)).file, bot.id);
     if (why) throw new CliError(why);
   }
+  let ignoredPanes;
   if (opts["expect-no-pane"]) {
-    await saveWithoutPane(project, bot, raw, { instructionsExpectation });
+    ignoredPanes = await saveWithoutPane(project, bot, raw, { instructionsExpectation, exceptMachine: opts["except-machine"] });
     listProject(project.key);
   } else {
     await saveProject(project, raw, { instructionsExpectation });
@@ -4320,7 +4325,7 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
   warnCrossLinkAfterSave(project, raw, bot.id);
   const relabelled = project.machine ? [] : await relabelAfter(project.file, raw, bot.id);
   const wake = await saveWake(project, bot.id, opts);
-  const result = { id: bot.id, ...placeOf(project), bot: entry, relabelled, ...wake };
+  const result = { id: bot.id, ...placeOf(project), bot: entry, relabelled, ...wake, ignoredPanes };
   if (opts.start) {
     try {
       const started = await cmdStart({ project: project.key, machine: project.machine ?? undefined, json: true },
@@ -4787,20 +4792,61 @@ async function listedPanesFor(bot, label) {
   return panes;
 }
 
-async function proveNoPane(bot) {
+async function paneGuardMachineId(name) {
+  let reply;
+  try { reply = await hcJson(["machine", "ls"]); }
+  catch (e) { throw paneGuardRefusal("hc-unavailable", `Couldn't list linked machines: ${e.message}`); }
+  if (!Array.isArray(reply?.machines) || reply.partial
+      || reply.machines.some((row) => typeof row?.name !== "string" || !row.name)) {
+    throw paneGuardRefusal("machine-list-invalid", "hc machine ls returned an incomplete machine list.");
+  }
+  const matches = reply.machines.filter((row) => row.name === name);
+  if (matches.length > 1 || (matches.length === 1 && (typeof matches[0].id !== "string" || !matches[0].id.trim()))) {
+    throw paneGuardRefusal("machine-list-invalid", "Couldn't identify the linked machine in hc machine ls.");
+  }
+  return matches[0]?.id;
+}
+
+async function ignoredBotPanes(bot, panes, machine, expectedId) {
+  // The summary returned by hc ls does not carry labels. Confirm the details before skipping a pane.
+  const ignored = [];
+  for (const { address, state } of panes) {
+    let get;
+    try { get = await hcJson(["get", address]); }
+    catch (e) { throw paneGuardRefusal("hc-unavailable", `Couldn't verify the pane at ${address}: ${e.message}`); }
+    if (get?.address !== address || get.state !== state || !object(get.labels) || get.labels[BOT_LABEL] !== bot.id
+        || Object.values(get.labels).some((value) => typeof value !== "string")) {
+      throw paneGuardRefusal("pane-list-invalid", `Couldn't confirm the state and labels of the pane at ${address}.`);
+    }
+    ignored.push({ terminal: address, machine, state, labels: get.labels });
+  }
+  if (ignored.length && await paneGuardMachineId(machine) !== expectedId) {
+    throw paneGuardRefusal("machine-changed", "The linked machine changed during the pane check. Run the command again.");
+  }
+  return ignored;
+}
+
+async function proveNoPane(bot, exceptMachine, exceptId) {
   // hc applies each label filter. A finished pane counts until hc removes it from the list.
-  const [pane] = await listedPanesFor(bot, BOT_LABEL);
+  const panes = await listedPanesFor(bot, BOT_LABEL);
+  const onExceptedMachine = ({ address }) => {
+    const [machine, terminal, extra] = address.split("/");
+    return machine === exceptMachine && isHcTerminalId(terminal) && extra === undefined;
+  };
+  const pane = exceptMachine === undefined ? panes[0] : panes.find((row) => !onExceptedMachine(row));
   if (pane) {
     const live = pane.state === "live";
     throw new CliError(`${bot.name} has ${live ? "a live pane" : "an exited pane still listed"} at ${pane.address}.`,
       1, { refused: live ? "pane-live" : "pane-exited", terminal: pane.address });
   }
+  const ignoredPanes = exceptMachine === undefined ? undefined : await ignoredBotPanes(bot, panes, exceptMachine, exceptId);
   const [worker] = await listedPanesFor(bot, WORKER_OF_LABEL);
   if (worker) {
     const state = worker.state === "live" ? "a live worker pane" : "an exited worker pane still listed";
     throw new CliError(`${bot.name} has ${state} at ${worker.address}.`,
       1, { refused: "worker-pane", terminal: worker.address });
   }
+  return ignoredPanes;
 }
 
 function localPaneAppHome(key, ledgerName) {
@@ -4827,12 +4873,19 @@ function localLedgerHomes(key, ledgerName) {
   return homes;
 }
 
-async function saveWithoutPane(project, bot, raw, { replacement, instructionsExpectation } = {}) {
+async function saveWithoutPane(project, bot, raw, { replacement, instructionsExpectation, exceptMachine } = {}) {
   const errors = checkBots(raw, project.text);
   if (errors.length) throw paneGuardRefusal("roster-invalid", `Not saved: ${errors.join("; ")}`);
   const paths = localLedgerHomes(project.key, "attach").map(attachPath).sort();
   try { await pinIdentityCore(); }
   catch (e) { throw paneGuardRefusal("hc-unavailable", `Couldn't reach herdr-core to check for ${bot.name}'s pane: ${e.message}`); }
+  let exceptId;
+  if (exceptMachine !== undefined) {
+    exceptId = await paneGuardMachineId(exceptMachine);
+    if (!exceptId || exceptId === await coreId()) {
+      throw paneGuardRefusal("usage", "--except-machine needs a linked machine other than this computer (hc machine ls).", 2);
+    }
+  }
 
   const absent = new Set();
   const ledgerDirExists = (path) => {
@@ -4857,7 +4910,7 @@ async function saveWithoutPane(project, bot, raw, { replacement, instructionsExp
         throw paneGuardRefusal(e instanceof LockHeld ? "ledger-busy" : "ledger-unreadable", `Couldn't lock the attach ledger: ${e.message}`);
       }
     }
-    await proveNoPane(bot);
+    const ignoredPanes = await proveNoPane(bot, exceptMachine, exceptId);
     for (const path of paths) {
       if (absent.has(path) && ledgerDirExists(path)) {
         throw paneGuardRefusal("ledger-changed", "An attach ledger folder appeared during the pane check. Run the command again.");
@@ -4877,10 +4930,12 @@ async function saveWithoutPane(project, bot, raw, { replacement, instructionsExp
       if (e.detail?.refused) throw e;
       throw paneGuardRefusal("roster-save-failed", e.message);
     }
+    return ignoredPanes;
   };
   // Hold the same locks that start and attach use through the final pane check and roster write.
-  await lock(0);
+  const ignoredPanes = await lock(0);
   if (project.dir !== project.key) report([worktreeNote(project, await changesIn(project.key, project.dir))]);
+  return ignoredPanes;
 }
 
 async function cmdRm(opts, [ref]) {
@@ -4918,6 +4973,7 @@ async function cmdRm(opts, [ref]) {
     delete reassigned.leadProject;
     return reassigned;
   }) };
+  let ignoredPanes;
   if (prove) {
     if (project.expected === null) throw paneGuardRefusal("roster-changed", `Run the removal in the checkout that has ${BOTS_PATH}.`);
     const index = project.raw.bots.findIndex((row) => row?.id === bot.id);
@@ -4925,7 +4981,7 @@ async function cmdRm(opts, [ref]) {
     if (!replacement || others.length !== project.raw.bots.length - 1) {
       throw paneGuardRefusal("roster-invalid", "Couldn't identify a single bot definition to remove.");
     }
-    await saveWithoutPane(project, bot, raw, { replacement });
+    ignoredPanes = await saveWithoutPane(project, bot, raw, { replacement, exceptMachine: opts["except-machine"] });
   } else if (raw) checkBotsForSave(raw, project.text);
   const save = () => saveProject(project, raw, { list: false, confirmUnchanged: true });
   const target = machine ? await connectedMachine(machine) : null;
@@ -4940,7 +4996,8 @@ async function cmdRm(opts, [ref]) {
     label: labelIo.label,
   } : labelIo);
   if (last) report([`${bot.name} was the project's last bot: ${fileName(project)} was deleted.`]);
-  return opts.json ? { removed: bot.id, ...placeOf(project), deletedFile: last, attachedTerminals: [] } : `${bot.name} (${bot.id}) removed.`;
+  return opts.json ? { removed: bot.id, ...placeOf(project), deletedFile: last, attachedTerminals: [], ignoredPanes }
+    : `${bot.name} (${bot.id}) removed.`;
 }
 
 async function cmdCategory(opts, [verb, ...rest]) {
@@ -19622,6 +19679,13 @@ async function dispatch(argv, io) {
   }
   const { values: opts, positionals, tokens } = parsed;
   const [command, ...rest] = positionals;
+  if (opts["except-machine"] !== undefined && (!opts["expect-no-pane"] || !["rm", "edit"].includes(command)
+      || !MACHINE_NAME.test(opts["except-machine"]) || tokens.filter((t) => t.name === "except-machine").length !== 1)) {
+    const error = "Use --except-machine M once with am edit or am rm --expect-no-pane (hc machine ls).";
+    report([error]);
+    if (opts.json) process.stdout.write(`${JSON.stringify({ error, refused: "usage" })}\n`);
+    return 2;
+  }
   if (command === "stop") {
     const invalid = stopUsageError(opts, rest, tokens);
     if (invalid) return reportStopError(new CliError(invalid, 2), opts.json);
