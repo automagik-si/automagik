@@ -9,11 +9,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { runInNewContext } from 'node:vm'
+import { gzipSync } from 'node:zlib'
 import { COOKIE, cookieSecret, createOwner, IDLE_MS, principalOf, readOwner, SessionStore, sessionCookie } from '../gate-store.mjs'
 import { createSigner } from '../gate-caller.mjs'
 import { verifyAssertion } from '../../apps/multiuser-dsh/src/assertion.js'
 import { CLOUD_RENEW_PATH, createGate, pinOrigin } from '../gate.mjs'
+import { credentialedManifest } from '../gate-frontend.mjs'
 import { probeDsh } from '../gate-mux.mjs'
 import { DSH_HOST, DshCredentials } from '../gate-upstream.mjs'
 import routeFixture from './fixtures/caller-role-paths.json' with { type: 'json' }
@@ -64,12 +67,12 @@ async function rawRequest(port, line, headers, body = '') {
 }
 const websocketHeaders = { origin: ORIGIN, connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': randomBytes(16).toString('base64'), 'sec-websocket-version': '13' }
 
-async function fixture(t, { handleRequest, handleUpgrade, callbackTimeoutMs } = {}) {
+async function fixture(t, { handleRequest, handleUpgrade, callbackTimeoutMs, upstreamTimeoutMs, sessionLifetimeMs } = {}) {
   let now = 1000
-  const state = store(t, { now: () => now })
+  const state = store(t, { now: () => now, memory: sessionLifetimeMs !== undefined })
   const owner = createOwner(state.dir)
   const principal = principalOf(owner)
-  const issued = state.sessions.issue(ORIGIN, principal)
+  const issued = state.sessions.issue(ORIGIN, principal, { expires: sessionLifetimeMs === undefined ? undefined : now + sessionLifetimeMs })
   const seen = []
   let generation = 1
   let exchanges = 0
@@ -102,7 +105,7 @@ async function fixture(t, { handleRequest, handleUpgrade, callbackTimeoutMs } = 
   })
   const port = await listen(upstream)
   const credentials = new DshCredentials({ launchFile, port })
-  const gate = createGate({ origin: ORIGIN, sessions: state.sessions, credentials, callbackTimeoutMs })
+  const gate = createGate({ origin: ORIGIN, sessions: state.sessions, credentials, callbackTimeoutMs, upstreamTimeoutMs })
   const gatePort = await listen(gate)
   t.after(async () => { await gate.closeGate(); upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
   return { ...state, owner, principal, issued, credentials, gate, gatePort, seen, headers: { cookie: `${COOKIE}=${issued.secret}`, origin: ORIGIN }, advance: ms => { now += ms }, restart: () => { generation++; launch() }, exchanges: () => exchanges }
@@ -110,7 +113,7 @@ async function fixture(t, { handleRequest, handleUpgrade, callbackTimeoutMs } = 
 
 test('all paths and methods and upgrades refuse without a session before any DSH connection', async t => {
   const f = await fixture(t)
-  const routes = ['/', '/index.html', '/assets/client.js', '/connect', '/api', '/api/remote.mux', '/unknown', '/_gate/sessions', '/_gate/session/renew', '/_gate/sign-out-everywhere', '//other.invalid/path', '/?token=placeholder']
+  const routes = ['/', '/index.html', '/manifest.webmanifest', '/assets/client.js', '/connect', '/api', '/api/remote.mux', '/unknown', '/_gate/sessions', '/_gate/session/renew', '/_gate/sign-out-everywhere', '//other.invalid/path', '/?token=placeholder']
   for (const path of routes) {
     for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH', 'TRACE', 'CONNECT']) {
       assert.equal((await request(f.gatePort, path, { method })).status, 401, `${method} ${path}`)
@@ -161,6 +164,159 @@ test('DSH sees only gate credentials and the generated principal; browser never 
     assert.equal((await request(f.gatePort, path, { headers: f.headers })).status, 401)
   }
 })
+
+const manifestLink = '<link rel="manifest" href="./manifest.webmanifest" />'
+const credentialedLink = '<link rel="manifest" href="./manifest.webmanifest" crossorigin="use-credentials" />'
+const ignoredManifestLinks = [
+  '<link rel="manifest" href="https://evil.invalid/manifest.webmanifest" />',
+  '<link rel="manifest" href="//evil.invalid/manifest.webmanifest" />',
+  '<link rel="manifest" href="&#47;&#47;evil.invalid/manifest.webmanifest" />',
+  `<!-- ${manifestLink} -->`,
+  `<script>const tag = '${manifestLink}'</script>`,
+  `<style>/* ${manifestLink} */</style>`,
+  `<title>${manifestLink}</title>`,
+  `<textarea>${manifestLink}</textarea>`,
+].join('\n')
+
+test('manifest credentials apply to the first same-origin link outside comments and text elements', () => {
+  const existing = "<LINK REL='MANIFEST' HREF='/manifest.webmanifest' CROSSORIGIN='anonymous'>"
+  const after = "<LINK REL='MANIFEST' HREF='/manifest.webmanifest' crossorigin=\"use-credentials\">"
+  assert.equal(credentialedManifest(ignoredManifestLinks), ignoredManifestLinks)
+  assert.equal(credentialedManifest(`${ignoredManifestLinks}\n${manifestLink}\n${existing}`),
+    `${ignoredManifestLinks}\n${credentialedLink}\n${existing}`)
+  assert.equal(credentialedManifest(`${existing}\n${manifestLink}`), `${after}\n${manifestLink}`)
+})
+
+test('both owner indexes request identity encoding and credential the same-origin manifest', async t => {
+  const html = `<!doctype html><title>Résumé</title>\n${ignoredManifestLinks}\n${manifestLink}`
+  const manifest = '{"name":"Fixture"}'
+  const f = await fixture(t, { handleRequest(req, res) {
+    if (req.url === '/manifest.webmanifest') {
+      res.writeHead(200, { 'content-type': 'application/manifest+json' }).end(manifest)
+    } else if (req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(html), etag: '"upstream"' }).end(html)
+    } else {
+      res.writeHead(200, { 'content-type': 'Text/HTML', etag: '"upstream"' })
+      res.write(html.slice(0, -10))
+      res.end(html.slice(-10))
+    }
+    return true
+  } })
+  const headers = { cookie: f.headers.cookie, 'accept-encoding': 'gzip, br' }
+  for (const path of ['/', '/index.html']) {
+    const reply = await request(f.gatePort, path, { headers })
+    assert.equal(reply.status, 200, path)
+    assert.equal(reply.body, html.slice(0, -manifestLink.length) + credentialedLink, path)
+    assert.equal(reply.headers['content-length'], String(Buffer.byteLength(reply.body)), path)
+    assert.equal(reply.headers['transfer-encoding'], undefined, path)
+    assert.equal(reply.headers.etag, undefined, path)
+    assert.equal(f.seen.at(-1).headers['accept-encoding'], 'identity', path)
+  }
+  assert.equal((await request(f.gatePort, '/manifest.webmanifest')).status, 401)
+  const reply = await request(f.gatePort, '/manifest.webmanifest', { headers })
+  assert.equal(reply.status, 200)
+  assert.equal(reply.body, manifest)
+  assert.equal(f.seen.at(-1).headers['accept-encoding'], 'gzip, br')
+})
+
+test('owner index passthrough preserves status, body and metadata when no rewrite applies', async t => {
+  const gzip = gzipSync(manifestLink)
+  const cases = [
+    ['/?plain', 200, 'text/plain', manifestLink],
+    ['/?error', 404, 'text/html', manifestLink],
+    ['/?encoded', 200, 'text/html', gzip, 'gzip'],
+    ['/?identity', 200, 'text/html', manifestLink, 'identity'],
+    ['/?unchanged', 200, 'text/html', ignoredManifestLinks],
+    ['/other.html', 200, 'text/html', manifestLink],
+  ]
+  const f = await fixture(t, { handleRequest(req, res) {
+    const [, status, type, body, encoding] = cases.find(([path]) => path === req.url)
+    const headers = { 'content-type': type, 'content-length': Buffer.byteLength(body), etag: '"upstream"' }
+    if (encoding) headers['content-encoding'] = encoding
+    res.writeHead(status, headers).end(body)
+    return true
+  } })
+  const headers = { ...f.headers, 'accept-encoding': 'gzip' }
+  for (const [path, status, type, body, encoding] of cases) {
+    const reply = await request(f.gatePort, path, { headers })
+    assert.equal(reply.status, status, path)
+    assert.equal(reply.body, body.toString(), path)
+    assert.equal(reply.headers['content-type'], type, path)
+    assert.equal(reply.headers['content-encoding'], encoding, path)
+    assert.equal(reply.headers['content-length'], String(Buffer.byteLength(body)), path)
+    assert.equal(reply.headers.etag, '"upstream"', path)
+    assert.equal(f.seen.at(-1).headers['accept-encoding'], path === '/other.html' ? 'gzip' : 'identity', path)
+  }
+})
+
+test('owner HEAD on both indexes streams no body and omits stale validators without changing request encoding', async t => {
+  const f = await fixture(t, { handleRequest(_req, res) {
+    res.writeHead(200, { 'content-type': 'text/html', 'content-length': Buffer.byteLength(manifestLink), etag: '"upstream"' }).end()
+    return true
+  } })
+  for (const path of ['/', '/index.html']) {
+    const headers = { ...f.headers, 'accept-encoding': 'gzip' }
+    const reply = await request(f.gatePort, path, { headers, method: 'HEAD' })
+    assert.equal(reply.status, 200, path)
+    assert.equal(reply.body, '', path)
+    assert.equal(reply.headers['content-length'], undefined, path)
+    assert.equal(reply.headers.etag, undefined, path)
+    assert.equal(f.seen.at(-1).method, 'HEAD', path)
+    assert.equal(f.seen.at(-1).headers['accept-encoding'], 'gzip', path)
+  }
+})
+
+test('the index buffer rejects both declared and streamed oversized HTML', async t => {
+  const f = await fixture(t, { handleRequest(req, res) {
+    if (req.url === '/?declared') {
+      res.writeHead(200, { 'content-type': 'text/html', 'content-length': 1_048_577 }).flushHeaders()
+    } else {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.write(manifestLink)
+      res.write(Buffer.alloc(1_048_576, ' '))
+    }
+    return true
+  } })
+  for (const path of ['/?declared', '/?streamed']) {
+    const reply = await request(f.gatePort, path, { headers: f.headers })
+    assert.equal(reply.status, 502, path)
+    assert.deepEqual(JSON.parse(reply.body), { error: 'DSH unavailable' }, path)
+  }
+})
+
+test('an interrupted upstream index answers 502 before any partial HTML is sent', async t => {
+  const f = await fixture(t, { handleRequest(_req, res) {
+    res.writeHead(200, { 'content-type': 'text/html' })
+    res.write(manifestLink, () => res.destroy())
+    return true
+  } })
+  const reply = await request(f.gatePort, '/', { headers: f.headers })
+  assert.equal(reply.status, 502)
+  assert.deepEqual(JSON.parse(reply.body), { error: 'DSH unavailable' })
+})
+
+for (const interruption of ['revocation', 'expiry', 'browser disconnect']) {
+  test(`${interruption} closes both connections during owner index buffering`, { timeout: 5000 }, async t => {
+    const held = Promise.withResolvers()
+    const f = await fixture(t, { sessionLifetimeMs: 1000, handleRequest(_req, res) {
+      const closed = once(res, 'close')
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.write(manifestLink, () => held.resolve({ res, closed }))
+      return true
+    } })
+    const abort = new AbortController()
+    const response = request(f.gatePort, '/', { headers: f.headers, signal: abort.signal })
+    const closed = assert.rejects(response, { code: interruption === 'browser disconnect' ? 'ABORT_ERR' : 'ECONNRESET' })
+    const upstream = await held.promise
+    if (interruption === 'revocation') f.sessions.revoke(f.issued.family)
+    else if (interruption === 'expiry') {
+      f.advance(1000)
+      upstream.res.end('</html>')
+    } else abort.abort()
+    await closed
+    await upstream.closed
+  })
+}
 
 test('Slack callback forwards top-level owner navigations with the raw query and Gate credentials', async t => {
   const relayHeaders = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'" }
@@ -389,14 +545,78 @@ test('random owner ids persist; unknown, corrupt or linked records never reopen 
   }
 })
 
-test('a DSH restart re-reads the launch credential; failed POST is never replayed', async t => {
+test('a DSH restart refreshes the owner credential before POST and WebSocket forwarding', async t => {
   const f = await fixture(t)
   assert.equal((await request(f.gatePort, '/', { headers: f.headers })).status, 200)
   f.restart()
-  assert.equal((await request(f.gatePort, '/api/mutate', { method: 'POST', body: 'once', headers: f.headers })).status, 401)
-  assert.equal((await request(f.gatePort, '/', { headers: f.headers })).status, 200)
-  assert.equal(f.exchanges(), 2)
-  assert.equal(f.seen.filter(r => r.method === 'POST').length, 1)
+  const post = await request(f.gatePort, '/api/omni-ui', { method: 'POST', body: 'once', headers: f.headers })
+  assert.deepEqual([post.status, post.body], [200, 'once'])
+  f.restart()
+  const ws = await request(f.gatePort, '/api/remote.mux', { headers: { ...websocketHeaders, ...f.headers }, upgrade: true })
+  ws.socket?.destroy()
+  assert.equal(ws.status, 101)
+  assert.equal(f.exchanges(), 3)
+  assert.deepEqual(f.seen.map(hop => [hop.url, hop.headers.cookie]), [
+    ['/', 'dsh-credential=1'], ['/api/omni-ui', 'dsh-credential=2'], ['/api/remote.mux', 'dsh-credential=3'],
+  ])
+})
+
+test('an in-flight owner POST refused after a DSH restart is never replayed', async t => {
+  const bodies = []
+  const f = await fixture(t, { handleRequest(req, res) {
+    if (req.url !== '/api/omni-ui') return false
+    req.setEncoding('utf8')
+    req.on('data', chunk => bodies.push(chunk))
+    req.on('end', () => { f.restart(); res.writeHead(401).end() })
+    return true
+  } })
+  const post = await request(f.gatePort, '/api/omni-ui', { method: 'POST', body: 'once', headers: f.headers })
+  assert.equal(post.status, 401)
+  assert.equal(f.exchanges(), 1)
+  assert.deepEqual(f.seen.map(hop => hop.method), ['POST'])
+  assert.equal(bodies.join(''), 'once')
+})
+
+test('owner HTTP times out before a slow non-SSE upstream answers', async t => {
+  const f = await fixture(t, { upstreamTimeoutMs: 35, handleRequest: () => true })
+  const reply = await request(f.gatePort, '/slow', { headers: f.headers, signal: AbortSignal.timeout(1000) })
+  assert.deepEqual([reply.status, JSON.parse(reply.body)], [502, { error: 'DSH unavailable' }])
+})
+
+test('owner SSE flushes headers, survives both idle timeouts and closes with the session', async t => {
+  const upstreamTimeoutMs = 35
+  for (const reason of ['revocation', 'hard expiry']) await t.test(reason, async t => {
+    const expires = reason === 'hard expiry'
+    if (expires) t.mock.timers.enable({ apis: ['setInterval'] })
+    const held = Promise.withResolvers()
+    const f = await fixture(t, { upstreamTimeoutMs, sessionLifetimeMs: expires ? 500 : undefined, handleRequest(req, res) {
+      assert.equal(req.url, '/plugins/events')
+      const closed = once(res, 'close')
+      res.writeHead(200, { 'content-type': 'Text/Event-Stream; charset=utf-8' }).flushHeaders()
+      held.resolve({ res, closed })
+      return true
+    } })
+    f.gate.timeout = upstreamTimeoutMs
+    const response = await new Promise((resolve, reject) => {
+      http.get({ hostname: DSH_HOST, port: f.gatePort, path: '/plugins/events', headers: { host: HOST, ...f.headers },
+        signal: AbortSignal.timeout(1000) }, resolve).on('error', reject)
+    })
+    assert.equal(response.statusCode, 200, 'headers arrive before any SSE frame')
+    const browserClosed = new Promise(resolve => response.once('close', resolve))
+    const events = response.setEncoding('utf8')[Symbol.asyncIterator]()
+    const upstream = await held.promise
+    for (const event of ['first', 'after idle']) {
+      upstream.res.write(`data: ${event}\n\n`)
+      assert.deepEqual(await events.next(), { value: `data: ${event}\n\n`, done: false })
+      if (event === 'first') await delay(upstreamTimeoutMs * 3)
+    }
+    if (expires) {
+      f.advance(500)
+      t.mock.timers.tick(1000)
+    } else f.sessions.revoke(f.issued.family)
+    await Promise.all([browserClosed, upstream.closed])
+    await assert.rejects(events.next(), { code: 'ECONNRESET' })
+  })
 })
 
 test('authenticated upgrades carry the principal and close on logout, replay and idle expiry', async t => {
@@ -1062,18 +1282,68 @@ test('a late owner HTTP 401 clears the cookie without minting after revocation',
   assert.equal(mint.mock.callCount(), 2)
 })
 
-test('an owner upgrade 401 leaves minting to the next authorized request', async t => {
-  const f = await fixture(t)
-  const mint = t.mock.method(f.credentials, 'mint')
-  assert.equal((await request(f.gatePort, '/', { headers: f.headers })).status, 200)
-  assert.equal(mint.mock.callCount(), 1)
-  f.restart()
+function refuseUpgrade(socket) {
+  socket.end('HTTP/1.1 401 Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+  return true
+}
+
+test('an in-flight DSH restart retries an owner upgrade once with the fresh cookie', async t => {
+  const f = await fixture(t, { handleUpgrade(_req, socket) {
+    if (f.seen.length !== 1) return false
+    f.restart()
+    return refuseUpgrade(socket)
+  } })
+  const response = await request(f.gatePort, '/api/remote.mux', { headers: { ...websocketHeaders, ...f.headers }, upgrade: true })
+  response.socket?.destroy()
+  assert.equal(response.status, 101)
+  assert.equal(f.exchanges(), 2)
+  assert.deepEqual(f.seen.map(hop => hop.headers.cookie), ['dsh-credential=1', 'dsh-credential=2'])
+})
+
+test('an owner upgrade stops after a second 401 and clears the refused cookie', async t => {
+  const f = await fixture(t, { handleUpgrade: (_req, socket) => refuseUpgrade(socket) })
   const response = await request(f.gatePort, '/api/remote.mux', { headers: { ...websocketHeaders, ...f.headers }, upgrade: true })
   assert.equal(response.status, 401)
-  assert.equal(mint.mock.callCount(), 1)
+  assert.equal(f.exchanges(), 2)
+  assert.equal(f.seen.length, 2)
   assert.equal(f.credentials.cached, undefined)
-  assert.equal((await request(f.gatePort, '/', { headers: f.headers })).status, 200)
-  assert.equal(mint.mock.callCount(), 2)
+})
+
+test('an owner upgrade returns 502 when DSH cannot mint the retry credential', async t => {
+  const f = await fixture(t, { handleUpgrade(_req, socket) {
+    f.restart()
+    rmSync(f.credentials.launchFile)
+    return refuseUpgrade(socket)
+  } })
+  const response = await request(f.gatePort, '/api/remote.mux', { headers: { ...websocketHeaders, ...f.headers }, upgrade: true })
+  assert.equal(response.status, 502)
+  assert.equal(f.exchanges(), 1)
+  assert.equal(f.seen.length, 1)
+  assert.equal(f.credentials.cached, undefined)
+})
+
+test('revoking an owner during the retry mint prevents the second upgrade', { timeout: 5000 }, async t => {
+  const f = await fixture(t, { handleUpgrade: (_req, socket) => refuseUpgrade(socket) })
+  await f.credentials.cookie()
+  const minting = Promise.withResolvers(), release = Promise.withResolvers()
+  t.after(release.resolve)
+  const exchange = f.credentials.request.bind(f.credentials)
+  t.mock.method(f.credentials, 'request', async path => {
+    minting.resolve()
+    await release.promise
+    return exchange(path)
+  })
+  const response = request(f.gatePort, '/api/remote.mux', { headers: { ...websocketHeaders, ...f.headers }, upgrade: true })
+  const closed = assert.rejects(response, { code: 'ECONNRESET' })
+  await minting.promise
+  f.sessions.revoke(f.issued.family)
+  await closed
+  const pending = f.credentials.pending
+  release.resolve()
+  await pending
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(f.exchanges(), 2)
+  assert.equal(f.seen.length, 1)
 })
 
 test('revoking an owner while DSH holds the upgrade closes the client without minting', async t => {
@@ -1106,10 +1376,7 @@ test('revoking an owner while DSH holds the upgrade closes the client without mi
 })
 
 test('an owner upgrade 401 that arrives after the family went inactive starts no mint', async t => {
-  const f = await fixture(t, { handleUpgrade(_req, socket) {
-    socket.end('HTTP/1.1 401 Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
-    return true
-  } })
+  const f = await fixture(t, { handleUpgrade: (_req, socket) => refuseUpgrade(socket) })
   const mint = t.mock.method(f.credentials, 'mint')
   const originalRequest = http.request
   t.mock.method(http, 'request', (options, ...args) => {
@@ -1125,7 +1392,6 @@ test('an owner upgrade 401 that arrives after the family went inactive starts no
   assert.equal(response.status, 401)
   assert.equal(f.seen.length, 1)
   assert.equal(f.credentials.cached, undefined)
-  // On origin/dev, the upgrade response callback calls credentials.cookie(true), starting a second mint.
   assert.equal(mint.mock.callCount(), 1)
 })
 
@@ -1142,6 +1408,17 @@ test('DshCredentials invalidates only the matching cached cookie without exchang
   assert.equal(f.exchanges(), 1)
   f.restart()
   assert.notEqual(await f.credentials.cookie(), cookie)
+  assert.equal(f.exchanges(), 2)
+})
+
+test('DshCredentials retains a cached cookie while the launch file is unreadable', async t => {
+  const f = await fixture(t)
+  const cookie = await f.credentials.cookie()
+  rmSync(f.credentials.launchFile)
+  assert.equal(await f.credentials.cookie(), cookie)
+  f.restart()
+  const next = await Promise.all([f.credentials.cookie(), f.credentials.cookie()])
+  assert.deepEqual(next, ['dsh-credential=2', 'dsh-credential=2'])
   assert.equal(f.exchanges(), 2)
 })
 

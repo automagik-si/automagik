@@ -429,7 +429,7 @@ test('gate validates signed-ahead inventory and keeps an unfinished trial unheal
   }
 })
 
-test('gate upstream defaults to the view and rereads its launch URL on refresh', async t => {
+test('gate upstream defaults to the view and rereads a newly published launch URL', async t => {
   assert.equal(new DshCredentials().launchFile, '/dsh-view/launch-url')
   const { dshHome, viewDir } = fixture(t)
   const credentials = new DshCredentials({ launchFile: join(viewDir, 'launch-url') })
@@ -440,10 +440,11 @@ test('gate upstream defaults to the view and rereads its launch URL on refresh',
   recordLaunch(dshHome, viewDir, 'https://ignored.invalid/?token=first')
   assert.equal(await credentials.cookie(), 'dsh-session=first')
   recordLaunch(dshHome, viewDir, 'https://ignored.invalid/?token=second')
-  assert.equal(await credentials.cookie(), 'dsh-session=first')
+  assert.equal(await credentials.cookie(), 'dsh-session=second')
+  assert.equal(await credentials.cookie(), 'dsh-session=second')
   assert.equal(await credentials.cookie(true), 'dsh-session=second')
   assert.deepEqual(request.mock.calls.map(call => call.arguments), [
-    ['/?token=first'], ['/?token=second'],
+    ['/?token=first'], ['/?token=second'], ['/?token=second'],
   ])
 })
 

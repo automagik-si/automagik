@@ -3,8 +3,8 @@
 // thresholds answering whether it is time to stay on API, rent a dedicated GPU, or buy local.
 import {
   hydrateFeedsWithMeta, isGPUCatalog, isRecipeCatalog, loadGPUEconomics, loadRecipes, standardGPUIds,
-} from './catalogs.js?v=9f7b4baa'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=9f7b4baa'
+} from './catalogs.js?v=be7ed8d6'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=be7ed8d6'
 
 function copyText(text, button) {
   if (!navigator.clipboard?.writeText) {

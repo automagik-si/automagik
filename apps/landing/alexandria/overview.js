@@ -1,15 +1,15 @@
-import { mountOrb } from './alex-orb.js?v=9f7b4baa'
+import { mountOrb } from './alex-orb.js?v=be7ed8d6'
 import {
   accessBreakdown, alexBenchPillarSummary, hydrateFeedsWithMeta, isAlexBench, isEngineRanking, isGPUCatalog,
   isLiveVerified, isModelCatalog, isOpenBooks, isPowerTrioBench, loadAlexBench, loadEngineRanking,
   loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=9f7b4baa'
-import { badge, byId, definition, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=9f7b4baa'
-import { price, renderOverviewProof } from './frontier-chart.js?v=9f7b4baa'
-import { mountHeroChat } from './hero-chat.js?v=9f7b4baa'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=9f7b4baa'
-import { mountRoutingVisual } from './routing-visual.js?v=9f7b4baa'
-import { mountSiliconEfficiency } from './silicon-efficiency.js?v=9f7b4baa'
+} from './catalogs.js?v=be7ed8d6'
+import { badge, byId, definition, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=be7ed8d6'
+import { price, renderOverviewProof } from './frontier-chart.js?v=be7ed8d6'
+import { mountHeroChat } from './hero-chat.js?v=be7ed8d6'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=be7ed8d6'
+import { mountRoutingVisual } from './routing-visual.js?v=be7ed8d6'
+import { mountSiliconEfficiency } from './silicon-efficiency.js?v=be7ed8d6'
 
 const percent = value => `${number(value * 100, 2)}%`
 
@@ -129,7 +129,7 @@ export async function mountHome() {
       definition('Unified API', 'model: alex', `Auto-routed · ${accessBreakdown(models)} · ${live.length} live verified`),
       definition('Local Self-Hosting', 'Single-GPU ready', 'Compare API, rent, and local ownership in Local Models → GPU Recipes & Calculator'),
       definition('Alex-Bench', `${alexBench.composite_policy.total_pillars} Alex-Bench pillars`,
-        `Unfold ${number(leadUnfold.score_0_100, 1, 1)} · AA ${number(leadAA.intelligence_index_0_100, 1, 1)} · ${realismSummary} · ${pillarSummary.label} verified`),
+        `Unfold ${number(leadUnfold.score_0_100, 1, 1)} · AA ${number(leadAA.intelligence_index_0_100, 1, 1)} (solo base) · ${realismSummary} · ${pillarSummary.label} verified`),
       launch
         ? definition('Open Books', launch.highlight, launch.highlightNote)
         : definition('Open Books', `${percent(margin)} fair margin`,
@@ -142,7 +142,7 @@ export async function mountHome() {
     byId('benchmark-preview').replaceChildren(
       node('strong', '', `Unfold ${number(leadUnfold.score_0_100, 1, 1)}`),
       ' · ',
-      node('strong', '', `AA ${number(leadAA.intelligence_index_0_100, 1, 1)}`),
+      node('strong', '', `AA ${number(leadAA.intelligence_index_0_100, 1, 1)} (solo base)`),
       ' · ',
       node('strong', '', realismSummary),
       compositeSuffix,
