@@ -1,8 +1,9 @@
 // A probe reads each model's efforts by switching the agent to it. Hermes refuses some switches
-// outside a turn: a guarded pick asks a permission the probe never answers (no turn, no card), a
-// declined one fails with model_switch_cancelled, and a model it lists but cannot resolve fails
-// with model_resolution_failed, both as JSON-RPC -32603 "Internal error". Each leaves that one
-// model with no effort levels: the rest are read and the catalog is still kept.
+// outside a turn: a guarded pick asks a permission the probe answers cancelled at once (no turn,
+// no card), and the switch then fails with model_switch_cancelled, as a declined one does; a
+// model it lists but cannot resolve fails with model_resolution_failed, both as JSON-RPC -32603
+// "Internal error". Each leaves that one model with no effort levels: the rest are read and the
+// catalog is still kept.
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -54,12 +55,19 @@ async function assertKeptWithout(t, refusal, why) {
   return traced()
 }
 
-test('a guarded switch whose question the probe never answers leaves that model with no efforts', async (t) => {
-  // The probe opens no turn: acp-dsh keeps the agent's question for a card nobody shows, so the
-  // switch goes unanswered until the request wait (15 s) ends it.
-  const trace = await assertKeptWithout(t, { FAKE_ACP_SWITCH_GUARDED: 'm-refused' }, /did not answer while taking its model/)
+test('a guarded switch asks a question the probe cancels at once, and that model has no efforts', async (t) => {
+  // The probe opens no turn, so no card will ever ask the agent's question: it is answered
+  // cancelled at once, the agent refuses the switch (model_switch_cancelled), and the next
+  // switch is sent only after that answer, never while the agent still waits on one.
+  const began = performance.now()
+  const trace = await assertKeptWithout(t, { FAKE_ACP_SWITCH_GUARDED: 'm-refused' }, /Internal error \(model_switch_cancelled\)/)
+  const took = performance.now() - began
+  assert.ok(took < 1000, `the probe took ${Math.round(took)} ms`)
   assert.equal(trace.filter(entry => entry.event === 'switch-ask' && entry.value === 'm-refused').length, 1, 'the agent asked')
-  assert.equal(trace.some(entry => entry.event === 'switch-asked' && entry.outcome?.optionId === 'allow_once'), false, 'nobody approved it')
+  const asked = trace.filter(entry => entry.event === 'switch-asked' && entry.value === 'm-refused')
+  assert.deepEqual(asked.map(entry => entry.outcome), [{ outcome: 'cancelled' }], 'the question was answered cancelled')
+  const order = trace.map(entry => entry.event === 'set-config' ? `set:${entry.value}` : entry.event)
+  assert.ok(order.indexOf('switch-asked') < order.indexOf('set:m-after'), `order: ${order.join(' ')}`)
 })
 
 test('a switch the agent declines (model_switch_cancelled, "Internal error") leaves that model with no efforts', async (t) => {
