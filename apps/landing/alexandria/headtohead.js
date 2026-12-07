@@ -1,7 +1,7 @@
 // Alex against GPT-6 Luna at its real production tiers (high and xhigh, never Max), built only
 // from the bundled receipts: alex-bench.json's frontier landscape and open.json's measured runs.
-import { FORBIDDEN_MAX_RE } from './catalogs.js?v=50a1f45e'
-import { byId, node, number } from './dom.js?v=50a1f45e'
+import { FORBIDDEN_MAX_RE } from './catalogs.js?v=71713e62'
+import { byId, node, number } from './dom.js?v=71713e62'
 
 const LUNA_TIERS = [['xhigh', 'vs_gpt_6_luna_xhigh', 'gpt-6-luna-xhigh'], ['high', 'vs_gpt_6_luna_high', 'gpt-6-luna-high']]
 

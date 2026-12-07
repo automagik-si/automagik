@@ -99,6 +99,18 @@ ${h2h('The model answering in the chat above, against OpenAI’s GPT-6 Luna at t
       <dl id="proof-strip" class="proof-figures proof-strip" aria-label="Engineering receipts"></dl>
     </section>
 
+    <section id="alex-routing" class="section routing-section" aria-labelledby="routing-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">One Model · Automatic Expert Routing</p>
+          <h2 id="routing-title">One Alex. Automatic Expert Routing.</h2>
+          <p>You call one API model — <code>model: "alex"</code> — instead of choosing between dozens of variants. Our compact decision router dispatches each prompt to specialized open-weight experts while keeping 99.4% prefix cache warm.</p>
+        </div>
+        <a class="button" href="/alexandria/models/">Models &amp; Benchmarks →</a>
+      </div>
+      <div id="alex-routing-home"></div>
+    </section>
+
     <section class="highlights plinth" aria-labelledby="highlights-title">
       <div class="plinth-head">
         <h2 id="highlights-title">Verified catalog receipts</h2>
@@ -138,10 +150,9 @@ ${h2h('The model answering in the chat above, against OpenAI’s GPT-6 Luna at t
       </div>
       <div class="preview-grid">
         <article class="preview">
-          <h3>Model Cards</h3>
-          <p>Open weights, licenses and measured receipts for every role.</p>
-          <ul id="verified-preview" class="role-list" aria-label="Live verified roles"></ul>
-          <a href="/alexandria/models/">View all 25 roles →</a>
+          <h3>Models &amp; Benchmarks</h3>
+          <p>Compare frontier APIs and open-weight experts side by side by AA v5.0.2 intelligence, speed, blended $/1M, energy, and silicon efficiency.</p>
+          <a href="/alexandria/models/">Open Models Leaderboard →</a>
         </article>
         <article class="preview">
           <h3>Alex-Bench</h3>
@@ -163,46 +174,94 @@ ${h2h('The model answering in the chat above, against OpenAI’s GPT-6 Luna at t
       </div>
     </section>`
 
-const models = `    <header class="hero hero-monument">
-      <p class="epigraph">Open Intelligence Model Cards</p>
-      <h1>Model Cards</h1>
-      <p class="intro">Explore the models, licenses, economics, and measured receipts behind Alexandria’s Open Intelligence catalog.</p>
+const models = `    <header class="hero hero-monument models-hero">
+      <p class="epigraph">Open Intelligence Leaderboard</p>
+      <h1>Models</h1>
+      <p class="intro">Benchmark intelligence, decode speed, 3:1 blended pricing, and silicon energy across frontier APIs and the open-weight experts behind <code>model: alex</code>.</p>
     </header>
 
-    <section class="pledge" aria-labelledby="pledge-title">
-      <h2 id="pledge-title">The Open Intelligence pledge</h2>
-      <p>We show the open weights behind each Alex role, with pricing and measured results where
-        available (Proposal for roles still in catalog_seed or specialist_target). When we train
-        or fine-tune our own weights, we’ll publish them on Hugging Face under a permissive
-        license and credit upstream contributors.</p>
-      <dl class="pledge-data">
-        <div><dt>Catalog roles</dt><dd id="model-count">—</dd></div>
-        <div><dt>Effective tax rate</dt><dd id="tax-rate">—</dd></div>
+    <dl id="models-kpis" class="proof-figures models-kpis" aria-label="Alex leaderboard highlights"></dl>
+
+    <section class="models-meta-bar" aria-label="Catalog metadata and refresh controls">
+      <dl class="models-meta-strip">
+        <div><dt>Expert pool</dt><dd id="model-count">—</dd></div>
+        <div><dt>List tax</dt><dd id="tax-rate">—</dd></div>
         <div><dt>Price version</dt><dd id="price-version">—</dd></div>
       </dl>
-      <p class="carbon"><strong>2× Carbon Removal</strong> <span class="badge proposal">Proposal</span> until the first public receipt.</p>
-      <p><a href="/alexandria/open.json">Open transparency feed (open.json)</a></p>
-    </section>
-
-    <section class="section" aria-labelledby="models-title">
-      <div class="section-heading">
-        <div>
-          <h2 id="models-title">Browse models</h2>
-        </div>
+      <div class="models-meta-actions">
+        <a class="models-feed-link" href="/alexandria/open.json">open.json</a>
         <button id="refresh-feeds" type="button" disabled>Refresh from GitHub</button>
       </div>
-      <p id="feed-status" class="muted" role="status">Loading the bundled catalogs…</p>
-      <noscript><p>Enable JavaScript to browse and filter model cards.</p></noscript>
-      <div id="model-controls" hidden>
-        <div class="filter-bar">
-          <div id="tiers" class="choices" role="group" aria-label="Model tier"></div>
-          <label class="search" for="model-search">Search models
-            <input id="model-search" type="search" placeholder="Role, name, repo, or license" aria-controls="cards">
+    </section>
+    <p id="feed-status" class="muted models-feed-status" role="status">Loading the bundled catalogs…</p>
+    <noscript><p>Enable JavaScript to sort benchmarks and filter open-weight experts.</p></noscript>
+
+    <section class="section models-board-section" aria-labelledby="models-title">
+      <div class="models-toolbar">
+        <div id="models-view-tabs" class="choices" role="group" aria-label="Models page view">
+          <button type="button" value="leaderboard" aria-pressed="true">Leaderboard (10)</button>
+          <button id="experts" type="button" value="experts" aria-pressed="false">Expert Pool (25)</button>
+        </div>
+        <h2 id="models-title" class="sr-only">Model benchmarks and open-weight expert registry</h2>
+      </div>
+
+      <div id="leaderboard-panel">
+        <div class="filter-bar models-filter-bar">
+          <div id="lb-scope" class="choices" role="group" aria-label="Model license scope"></div>
+          <label class="search" for="lb-search">Filter models
+            <input id="lb-search" type="search" placeholder="Model, provider, or license" aria-controls="lb-rows">
           </label>
         </div>
-        <p id="results-count" class="muted" role="status"></p>
+        <p id="lb-count" class="muted models-count" role="status"></p>
+        <div class="table-scroll aa-table-scroll" tabindex="0" role="region" aria-label="Models benchmark and pricing leaderboard, scroll for more columns">
+          <table class="aa-table">
+            <caption class="sr-only">Frontier and open-weight models ranked by AA Intelligence Index v5.0.2, decode speed, 3:1 blended price, and silicon energy</caption>
+            <thead id="lb-head">
+              <tr>
+                <th scope="col" data-sort="model" aria-sort="none"><button type="button" class="sort-btn" data-sort="model">Model <span class="sort-dir" aria-hidden="true">↕</span></button></th>
+                <th scope="col" data-sort="intelligence" aria-sort="descending"><button type="button" class="sort-btn" data-sort="intelligence">Intelligence <span class="sort-sub">AA v5.0.2</span> <span class="sort-dir" aria-hidden="true">↓</span></button></th>
+                <th scope="col" data-sort="speedSort" aria-sort="none"><button type="button" class="sort-btn" data-sort="speedSort">Speed <span class="sort-sub">tok/s</span> <span class="sort-dir" aria-hidden="true">↕</span></button></th>
+                <th scope="col" data-sort="blendedUsd" aria-sort="none"><button type="button" class="sort-btn" data-sort="blendedUsd">Blended $/1M <span class="sort-sub">3:1</span> <span class="sort-dir" aria-hidden="true">↕</span></button></th>
+                <th scope="col">In / Out ($/1M)</th>
+                <th scope="col" data-sort="whPer1m" aria-sort="none"><button type="button" class="sort-btn" data-sort="whPer1m">Energy &amp; Silicon <span class="sort-dir" aria-hidden="true">↕</span></button></th>
+                <th scope="col">Audit</th>
+              </tr>
+            </thead>
+            <tbody id="lb-rows"></tbody>
+          </table>
+        </div>
+        <p class="h2h-notes models-footnote">AA Intelligence Index v5.0.2 (production high &amp; xhigh effort only). 3:1 blended price = (3×in + out)/4. External provider scores and list prices come from Artificial Analysis and official rate cards and are not audited by Alexandria.</p>
       </div>
-      <div id="cards" class="model-grid"></div>
+
+      <div id="experts-panel" hidden>
+        <div id="model-controls" hidden>
+          <div class="filter-bar models-filter-bar">
+            <div id="tiers" class="choices" role="group" aria-label="Expert category"></div>
+            <label class="search" for="model-search">Filter experts
+              <input id="model-search" type="search" placeholder="Expert ID, repo, or license" aria-controls="cards">
+            </label>
+          </div>
+          <p id="results-count" class="muted models-count" role="status"></p>
+        </div>
+        <div class="table-scroll aa-table-scroll" tabindex="0" role="region" aria-label="Underlying open-weight expert pool behind model: alex, scroll for more columns">
+          <table class="experts-table">
+            <caption class="sr-only">Underlying open-weight experts routed automatically behind model: alex</caption>
+            <thead>
+              <tr>
+                <th scope="col">Expert</th>
+                <th scope="col">Open Weights</th>
+                <th scope="col">Status</th>
+                <th scope="col">Measured Speed</th>
+                <th scope="col">Price ($/1M)</th>
+                <th scope="col">Energy</th>
+                <th scope="col">Sources</th>
+              </tr>
+            </thead>
+            <tbody id="cards"></tbody>
+          </table>
+        </div>
+        <p class="h2h-notes models-footnote">Open Intelligence pledge: every expert behind <code>model: alex</code> runs permissive open weights with pricing and measured results where available (Proposal for roles still in catalog_seed or specialist_target); any weights Alexandria trains or fine-tunes are published to Hugging Face under a permissive license. <strong>2× Carbon Removal</strong> remains <span class="badge proposal">Proposal</span> until the first public retirement receipt.</p>
+      </div>
     </section>`
 
 const benchmarks = `    <header class="hero hero-monument bench-hero">
@@ -542,8 +601,8 @@ const open = `    <header class="hero hero-monument">
     </section>`
 
 const pages = [
-  { file: '', id: 'home', nav: 'Overview', title: 'Alexandria', description: 'Open Intelligence model cards and measured GPU economics.', body: home },
-  { file: 'models/', id: 'models', nav: 'Models', title: 'Model Cards', description: 'Open Intelligence model weights, licenses, prices, and live receipts.', body: models },
+  { file: '', id: 'home', nav: 'Overview', title: 'Alexandria', description: 'Open Intelligence unified model: alex automatically routed across open-weight experts, with live benchmarks and silicon economics.', body: home },
+  { file: 'models/', id: 'models', nav: 'Models', title: 'Models', description: 'Open Intelligence models leaderboard ranked by AA v5.0.2 intelligence, speed, 3:1 blended price, energy, and silicon efficiency.', body: models },
   { file: 'benchmarks/', id: 'benchmarks', nav: 'Alex-Bench', title: 'Alex-Bench', description: 'Open Intelligence benchmarks from Unfold Bench, Realism Mark, and Artificial Analysis.', body: benchmarks },
   { file: 'calculator/', id: 'calculator', nav: 'Calculator', title: 'GPU Rent-vs-Buy Calculator', description: 'Open Intelligence GPU rent, buy, and payback estimates starting with the RTX 5090.', body: calculator },
   { file: 'open/', id: 'open', nav: 'Open Books', title: 'Open Books', description: 'Open Intelligence pricing, the Commons, and Charter commitments.', body: open },
