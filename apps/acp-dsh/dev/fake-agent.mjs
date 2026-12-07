@@ -90,7 +90,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { PROTOCOL_VERSION, RequestError, ndJsonStream } from '@agentclientprotocol/sdk/unstable'
@@ -114,7 +114,17 @@ const START_MODEL = MODELS.find(entry => entry.value === process.env.FAKE_ACP_ST
 // same answer at once, as after a declined question. FAKE_ACP_SWITCH_FAIL=<model>: a model it
 // lists and then cannot resolve, the owner's `model_resolution_failed`
 // (hermes_cli/gateway_mutations.py:46-50) sent the same way.
+// FAKE_ACP_SWITCH_CLOSE=<model>: the agent's output closes while that switch is in flight and
+// its exit comes only seconds later (or when the client ends it): a dead connection, not a refusal.
 async function hermesSwitch(sessionId, value) {
+  if (process.env.FAKE_ACP_SWITCH_CLOSE === value) {
+    trace({ event: 'switch-close', sessionId, value })
+    process.stdout.destroy()
+    try { closeSync(1) } catch {}
+    setTimeout(() => process.exit(0), 5000).unref?.()
+    setInterval(() => {}, 1000)
+    return new Promise(() => {})
+  }
   if (process.env.FAKE_ACP_SWITCH_FAIL === value) {
     trace({ event: 'switch-fail', sessionId, value })
     throw RequestError.internalError({ details: 'model_resolution_failed' })

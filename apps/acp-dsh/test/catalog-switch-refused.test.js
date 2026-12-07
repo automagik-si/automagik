@@ -79,3 +79,16 @@ test('a listed model the agent cannot resolve (model_resolution_failed, "Interna
   const trace = await assertKeptWithout(t, { FAKE_ACP_SWITCH_FAIL: 'm-refused' }, /Internal error \(model_resolution_failed\)/)
   assert.equal(trace.filter(entry => entry.event === 'switch-fail').length, 1)
 })
+
+test('an agent whose output closes during a switch fails the whole probe, not that one model', async (t) => {
+  // Its exit has not come yet: the closed output alone says the connection is gone. Every
+  // switch after it would fail the same way, so no model is read as refusing and nothing is kept.
+  const { made, home, logs, warns, traced } = probeWith(t, { FAKE_ACP_SWITCH_CLOSE: 'm-refused' })
+  made.kick()
+  await made.probing
+  assert.equal(traced().filter(entry => entry.event === 'switch-close').length, 1, 'the output closed during the switch')
+  assert.notEqual(made.failedAt, undefined, 'the probe failed')
+  assert.match(logs.join('\n'), /could not read Test agent's models/)
+  assert.deepEqual(warns, [], 'no model is reported as refusing its switch')
+  assert.throws(() => readFileSync(join(home, 'acp-test.json')), { code: 'ENOENT' })
+})
