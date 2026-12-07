@@ -449,8 +449,27 @@ export function laneMemory(home, publisher = 'automagik') {
 /** The version `publisher`'s lane has waiting, if any. */
 export const stagedVersion = (home, publisher) => lanesOf(stagedOf(home))[publisher]?.version
 
-/** One look at a publisher's lane: fetch, verify, decide. */
-export async function checkLane({ publisher, fetch = globalThis.fetch, onDecision = () => {}, ...context }) {
+// The lane versions this run of the app has told the update log it refuses for the app's line,
+// as <publisher>@<version>. In memory alone, like `refused`: a new run of the app tells it once more.
+const toldLines = new Set()
+
+/**
+ * The update log's line for a lane refused because the app is on another line (laneDecision's
+ * 'app-line'), or null: once per lane version and publisher in `told`, never again at the later
+ * looks that see that same version; a newer refused version is told again. A copy installed from
+ * the deb downloads no app (update.js 'notify'), so without it the log only says a release is out
+ * and never why the plugins do not move.
+ */
+export function appLineNotice(decision, { publisher, version, appVersion }, told = toldLines) {
+  if (decision?.reason !== 'app-line') return null
+  const key = `${publisher}@${version}`
+  if (told.has(key)) return null
+  told.add(key)
+  return `lane: ${publisher} ${version} needs the app on ${decision.line}; this app is ${appVersion} (line ${line(appVersion)}), so its plugins wait`
+}
+
+/** One look at a publisher's lane: fetch, verify, decide; a refusal for the app's line goes to `log`. */
+export async function checkLane({ publisher, fetch = globalThis.fetch, onDecision = () => {}, log = () => {}, told = toldLines, ...context }) {
   const get = async (url) => {
     const response = await fetch(url, { headers: { 'user-agent': 'automagik-desktop' }, signal: AbortSignal.timeout(TIMEOUT_MS) })
     if (!response.ok) throw fail(`${url}: HTTP ${response.status}`)
@@ -460,5 +479,7 @@ export async function checkLane({ publisher, fetch = globalThis.fetch, onDecisio
   const lane = verifyLane(bytes, signature.toString('utf8'), publisher.keys)
   const decision = laneDecision(lane, { publisher, ...context })
   onDecision(decision, lane.version)
+  const notice = appLineNotice(decision, { publisher: publisher.publisher, version: lane.version, appVersion: context.appVersion }, told)
+  if (notice) log(notice)
   return decision.update
 }
