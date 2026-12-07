@@ -36,6 +36,28 @@ test('parseGatewayEnv validates URL, parses CSV models, and normalizes default m
   assert.equal(normalizeDefaultModel('bad model id'), null)
 })
 
+test('parseGatewayEnv accepts bounded integer capacity overrides and ignores invalid values', () => {
+  const cases = [
+    [' 1024 ', '256', 1024, 256],
+    ['10000000', '1000000', 10_000_000, 1_000_000],
+    ['1023', '255', undefined, undefined],
+    ['10000001', '1000001', undefined, undefined],
+    ['1024.5', '256.5', undefined, undefined],
+    ['128000tokens', '0x100', undefined, undefined],
+  ]
+  for (const [contextEnv, outputEnv, contextWindow, maxTokens] of cases) {
+    assert.deepEqual(parseGatewayEnv({
+      ...gatewayEnv,
+      AUTOMAGIK_LLM_GATEWAY_CONTEXT_WINDOW: contextEnv,
+      AUTOMAGIK_LLM_GATEWAY_MAX_TOKENS: outputEnv,
+    }), {
+      ...parseGatewayEnv(gatewayEnv),
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+    })
+  }
+})
+
 test('seedGateway discovers /models, keeps key out of credentials file, sets default model, and marks Connect AI done', async () => {
   const savedDefaults = []
   const fake = fakeContext({
@@ -74,8 +96,8 @@ test('seedGateway discovers /models, keeps key out of credentials file, sets def
     baseURL: 'https://gateway.example/v1',
     apiKeyEnv: GATEWAY_KEY_REF,
     models: [
-      { id: 'claude-sonnet-4-5', name: 'claude-sonnet-4-5' },
-      { id: 'gpt-5', name: 'gpt-5' },
+      { id: 'claude-sonnet-4-5', name: 'claude-sonnet-4-5', contextWindow: 128_000, maxTokens: 16_384 },
+      { id: 'gpt-5', name: 'gpt-5', contextWindow: 128_000, maxTokens: 16_384 },
     ],
   })
   assert.deepEqual(savedDefaults, [{ provider: 'gateway', model: 'claude-sonnet-4-5' }])
@@ -97,6 +119,110 @@ test('seedGateway discovers /models, keeps key out of credentials file, sets def
     on: true,
     found: 'Connected by workspace',
   })
+})
+
+test('seedGateway keeps valid per-model capacities when moving the default model first', async () => {
+  const fake = fakeContext({ entries: withPiAi() })
+  const gateway = fakeGateway({ body: { data: [
+    { id: 'length-model', context_length: 96_000, max_completion_tokens: 4096 },
+    { id: 'window-model', context_window: 200_000, max_output_tokens: 8192 },
+    { id: 'native-model', contextWindow: 150_000, context_window: 100_000, maxTokens: 2048, max_output_tokens: 4096 },
+    { id: 'limit-model', contextWindow: 1023, max_model_len: 64_000, maxTokens: 255, max_output_tokens: 1024 },
+    { id: 'input-model', context_length: 10_000_001, max_input_tokens: 32_000, max_tokens: 8192 },
+    { id: 'nested-input-model', model_info: { max_input_tokens: 80_000, max_tokens: 70_000, max_output_tokens: 256 } },
+    { id: 'nested-total-model', model_info: { max_tokens: 60_000 } },
+    { id: 'equal-limits-model', context_length: 4096, max_output_tokens: 4096 },
+    { id: 'excess-output-model', context_length: 4096, max_output_tokens: 8192 },
+    { id: 'invalid-limits-model', context_window: 1024.5, max_output_tokens: 1_000_001, max_completion_tokens: 256.5 },
+  ] } })
+  const env = { ...gatewayEnv, AUTOMAGIK_LLM_DEFAULT_MODEL: 'gateway/window-model' }
+  const outcome = await seedGateway(fake.ctx, { env, fetch: gateway.fetch, retryDelays: [] })
+  const models = [
+    { id: 'window-model', contextWindow: 200_000, maxTokens: 8192 },
+    { id: 'length-model', contextWindow: 96_000, maxTokens: 4096 },
+    { id: 'native-model', contextWindow: 150_000, maxTokens: 2048 },
+    { id: 'limit-model', contextWindow: 64_000, maxTokens: 1024 },
+    { id: 'input-model', contextWindow: 32_000, maxTokens: 8000 },
+    { id: 'nested-input-model', contextWindow: 80_000, maxTokens: 256 },
+    { id: 'nested-total-model', contextWindow: 60_000, maxTokens: 15_000 },
+    { id: 'equal-limits-model', contextWindow: 4096, maxTokens: 1024 },
+    { id: 'excess-output-model', contextWindow: 4096, maxTokens: 1024 },
+    { id: 'invalid-limits-model', contextWindow: 128_000, maxTokens: 16_384 },
+  ]
+  assert.equal(outcome.seeded, true)
+  assert.deepEqual(outcome.models, models.map(model => model.id))
+  assert.deepEqual(fake.valueOf('llm-pi-ai').providers.gateway.models, models.map(model => ({ ...model, name: model.id })))
+  assert.equal(gateway.requests.length, 1)
+})
+
+test('seedGateway applies capacity overrides only from the process environment', async () => {
+  const capacityEnv = {
+    AUTOMAGIK_LLM_GATEWAY_CONTEXT_WINDOW: '256000',
+    AUTOMAGIK_LLM_GATEWAY_MAX_TOKENS: '16000',
+  }
+  const cases = [
+    ['process', capacityEnv, { contextWindow: 256_000, maxTokens: 16_000 }],
+    ['project-env', capacityEnv, { contextWindow: 160_000, maxTokens: 8192 }],
+    ['process', { ...capacityEnv, AUTOMAGIK_LLM_GATEWAY_CONTEXT_WINDOW: '16000' }, { contextWindow: 16_000, maxTokens: 8192 }],
+    ['process', { ...capacityEnv, AUTOMAGIK_LLM_GATEWAY_CONTEXT_WINDOW: '8192' }, { contextWindow: 8192, maxTokens: 2048 }],
+  ]
+  for (const [source, overrides, expected] of cases) {
+    const fake = fakeContext({
+      entries: withPiAi(),
+      services: {
+        launchEnvironment: {
+          getFrom(name, sources) {
+            if (sources.includes(source) && Object.hasOwn(overrides, name)) {
+              return { value: overrides[name], source }
+            }
+            if (sources.includes('process') && Object.hasOwn(gatewayEnv, name)) {
+              return { value: gatewayEnv[name], source: 'process' }
+            }
+          },
+        },
+      },
+    })
+    const gateway = fakeGateway({ body: { data: [{ id: 'gpt-5', context_length: 160_000, max_output_tokens: 8192 }] } })
+    assert.equal((await seedGateway(fake.ctx, { fetch: gateway.fetch, retryDelays: [] })).seeded, true)
+    assert.deepEqual(fake.valueOf('llm-pi-ai').providers.gateway.models, [{ id: 'gpt-5', name: 'gpt-5', ...expected }])
+  }
+})
+
+test('seedGateway upgrades an old route and rewrites it only when model capacity changes', async () => {
+  const oldModel = { id: 'gpt-5', name: 'gpt-5' }
+  const gateway = {
+    displayName: 'Workspace AI',
+    api: 'openai-completions',
+    baseURL: 'https://gateway.example/v1',
+    apiKeyEnv: GATEWAY_KEY_REF,
+    models: [oldModel],
+  }
+  const fake = fakeContext({ entries: withPiAi({ gateway }, { connectAiDone: true }) })
+  const env = { ...gatewayEnv, AUTOMAGIK_LLM_GATEWAY_MODELS: oldModel.id }
+  const seed = async (overrides = {}) => {
+    assert.equal((await seedGateway(fake.ctx, { env: { ...env, ...overrides }, retryDelays: [] })).seeded, true)
+  }
+  const models = () => fake.valueOf('llm-pi-ai').providers.gateway.models
+
+  await seed()
+  assert.deepEqual(models(), [{ ...oldModel, contextWindow: 128_000, maxTokens: 16_384 }])
+  assert.equal(fake.updates.length, 1)
+
+  await seed()
+  assert.equal(fake.updates.length, 1)
+
+  const contextOverride = { AUTOMAGIK_LLM_GATEWAY_CONTEXT_WINDOW: '256000' }
+  await seed(contextOverride)
+  assert.deepEqual(models(), [{ ...oldModel, contextWindow: 256_000, maxTokens: 16_384 }])
+  assert.equal(fake.updates.length, 2)
+
+  await seed({ ...contextOverride, AUTOMAGIK_LLM_GATEWAY_MAX_TOKENS: '4096' })
+  assert.deepEqual(models(), [{ ...oldModel, contextWindow: 256_000, maxTokens: 4096 }])
+  assert.equal(fake.updates.length, 3)
+
+  await seed({ AUTOMAGIK_LLM_GATEWAY_CONTEXT_WINDOW: '16384' })
+  assert.deepEqual(models(), [{ ...oldModel, contextWindow: 16_384, maxTokens: 4096 }])
+  assert.equal(fake.updates.length, 4)
 })
 
 test('configured gateway models re-enable without probing or changing the default', async () => {
@@ -128,6 +254,8 @@ test('configured gateway models re-enable without probing or changing the defaul
   assert.deepEqual(savedDefaults, [])
   const models = fake.valueOf('llm-pi-ai').providers.gateway.models
   assert.deepEqual(models.map(m => m.id), ['gpt-5', 'claude-sonnet-4-5'])
+  assert.deepEqual(models.map(m => m.contextWindow), [128_000, 128_000])
+  assert.deepEqual(models.map(m => m.maxTokens), [16_384, 16_384])
 })
 
 test('seedGateway falls back to AUTOMAGIK_LLM_DEFAULT_MODEL when /models is unreachable and assigns waiting Bots on team done', async () => {
@@ -160,6 +288,9 @@ test('seedGateway falls back to AUTOMAGIK_LLM_DEFAULT_MODEL when /models is unre
   })
   const res = await gatewaySeed()
   assert.equal(res.seeded, true)
+  assert.deepEqual(fake.valueOf('llm-pi-ai').providers.gateway.models, [
+    { id: 'claude-sonnet-4-5', name: 'claude-sonnet-4-5', contextWindow: 128_000, maxTokens: 16_384 },
+  ])
   assert.deepEqual(assigned, [['main', 'gateway/claude-sonnet-4-5'], ['omni', 'gateway/claude-sonnet-4-5']])
 
   // A Genie Bot added later during omni-team also receives the model when omni-team finishes.

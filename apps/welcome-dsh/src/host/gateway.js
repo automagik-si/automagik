@@ -1,10 +1,16 @@
 // Auto-provisioning an OpenAI-compatible LLM gateway from environment variables on boot.
 //
-//   AUTOMAGIK_LLM_GATEWAY_URL        required http(s):// base URL (bare origin gets /v1)
-//   AUTOMAGIK_LLM_GATEWAY_KEY        API key in RAM (entrypoint reads AUTOMAGIK_LLM_GATEWAY_KEY_FILE)
-//   AUTOMAGIK_LLM_GATEWAY_NAME       optional display name (default "AI Gateway")
-//   AUTOMAGIK_LLM_GATEWAY_MODELS     optional comma-separated model ids (else GET <baseURL>/models)
-//   AUTOMAGIK_LLM_DEFAULT_MODEL      optional initial default model id
+//   AUTOMAGIK_LLM_GATEWAY_URL             required http(s):// base URL (bare origin gets /v1)
+//   AUTOMAGIK_LLM_GATEWAY_KEY             API key in RAM (entrypoint reads AUTOMAGIK_LLM_GATEWAY_KEY_FILE)
+//   AUTOMAGIK_LLM_GATEWAY_NAME            optional display name (default "AI Gateway")
+//   AUTOMAGIK_LLM_GATEWAY_MODELS          optional comma-separated model ids (else GET <baseURL>/models)
+//   AUTOMAGIK_LLM_GATEWAY_CONTEXT_WINDOW  optional context override (1,024 to 10,000,000 tokens)
+//   AUTOMAGIK_LLM_GATEWAY_MAX_TOKENS      optional output override (256 to 1,000,000 tokens)
+//   AUTOMAGIK_LLM_DEFAULT_MODEL           optional initial default model id
+//
+// Valid host overrides take priority over discovered capacities. The context falls back to
+// 128,000 tokens. The output limit must fit strictly within the context and falls back to
+// 16,384 tokens or one quarter of the context, rounded down, whichever is smaller.
 //
 // The key never enters settings, credentials storage, replies or logs: the pi-ai route
 // references AUTOMAGIK_LLM_GATEWAY_KEY via `apiKeyEnv`, resolved per request from the process
@@ -13,11 +19,15 @@ export const PI_AI = 'llm-pi-ai'
 export const GATEWAY_ROUTE_ID = 'gateway'
 export const GATEWAY_KEY_REF = 'AUTOMAGIK_LLM_GATEWAY_KEY'
 export const DEFAULT_GATEWAY_NAME = 'AI Gateway'
+export const DEFAULT_GATEWAY_CONTEXT_WINDOW = 128_000
+export const DEFAULT_GATEWAY_MAX_TOKENS = 16_384
 
 const GATEWAY_ENV_NAMES = [
   'AUTOMAGIK_LLM_GATEWAY_URL',
   'AUTOMAGIK_LLM_GATEWAY_NAME',
   'AUTOMAGIK_LLM_GATEWAY_MODELS',
+  'AUTOMAGIK_LLM_GATEWAY_CONTEXT_WINDOW',
+  'AUTOMAGIK_LLM_GATEWAY_MAX_TOKENS',
   'AUTOMAGIK_LLM_DEFAULT_MODEL',
   GATEWAY_KEY_REF,
 ]
@@ -53,6 +63,8 @@ const TIMEOUT_MS = 15_000
 const MAX_MODELS = 500
 const MAX_ID = 200
 const MAX_NAME = 64
+const CONTEXT_WINDOW_RANGE = [1024, 10_000_000]
+const MAX_TOKENS_RANGE = [256, 1_000_000]
 // A model listing is small; a gateway that sends more is not read past this.
 const MAX_BODY = 2 * 1024 * 1024
 const DEFAULT_RETRY_DELAYS = Object.freeze([2_000, 5_000])
@@ -75,15 +87,35 @@ export function cleanBaseUrl(text) {
   return `${url.origin}${path === '' ? '/v1' : path}`
 }
 
-// Model ids from an OpenAI-style listing ({ data: [{ id }] }), unique, in its order.
-export function modelIdsOf(body) {
-  const ids = []
+function firstTokenLimit([min, max], ...values) {
+  return values.find(value => Number.isInteger(value) && value >= min && value <= max)
+}
+
+function tokenLimitFromEnv(raw, range) {
+  const value = typeof raw === 'string' ? raw.trim() : ''
+  return /^\d+$/.test(value) ? firstTokenLimit(range, Number(value)) : undefined
+}
+
+// Model ids and capacities from an OpenAI-style listing, in first-seen order.
+function modelSpecsOf(body) {
+  const specs = new Map()
   for (const item of Array.isArray(body?.data) ? body.data : []) {
     const id = typeof item?.id === 'string' ? item.id.trim() : ''
-    if (id !== '' && id.length <= MAX_ID && !ids.includes(id)) ids.push(id)
-    if (ids.length === MAX_MODELS) break
+    if (id === '' || id.length > MAX_ID || specs.has(id)) continue
+    const contextWindow = firstTokenLimit(CONTEXT_WINDOW_RANGE,
+      item.contextWindow, item.context_window, item.context_length, item.max_model_len,
+      item.max_input_tokens, item.model_info?.max_input_tokens, item.model_info?.max_tokens)
+    // Gateways may report total context as max_tokens, so only use explicit output limits.
+    const maxTokens = firstTokenLimit(MAX_TOKENS_RANGE,
+      item.maxTokens, item.max_output_tokens, item.max_completion_tokens, item.model_info?.max_output_tokens)
+    specs.set(id, { id, contextWindow, maxTokens })
+    if (specs.size === MAX_MODELS) break
   }
-  return ids
+  return [...specs.values()]
+}
+
+export function modelIdsOf(body) {
+  return modelSpecsOf(body).map(model => model.id)
 }
 
 // The body as text, refused past MAX_BODY without reading the rest.
@@ -105,7 +137,7 @@ async function cappedText(response) {
   return new TextDecoder().decode(Buffer.concat(chunks))
 }
 
-export async function listModels(fetchImpl, baseURL, apiKey, signal) {
+async function listModelSpecs(fetchImpl, baseURL, apiKey, signal) {
   const signals = [AbortSignal.timeout(TIMEOUT_MS), ...(signal ? [signal] : [])]
   let response
   try {
@@ -125,10 +157,14 @@ export async function listModels(fetchImpl, baseURL, apiKey, signal) {
     throw Object.assign(refused(`The gateway at ${baseURL} answered HTTP ${response.status} for /models.`), { status: response.status })
   }
   try {
-    return modelIdsOf(JSON.parse(await cappedText(response)))
+    return modelSpecsOf(JSON.parse(await cappedText(response)))
   } catch {
     throw refused(`The gateway at ${baseURL} did not answer /models with a JSON model list.`)
   }
+}
+
+export async function listModels(fetchImpl, baseURL, apiKey, signal) {
+  return (await listModelSpecs(fetchImpl, baseURL, apiKey, signal)).map(model => model.id)
 }
 
 function cleanModelId(raw) {
@@ -165,7 +201,13 @@ export function parseGatewayEnv(env = process.env) {
   const name = rawName ? rawName.slice(0, MAX_NAME) : DEFAULT_GATEWAY_NAME
   const models = parseModelsCsv(env?.AUTOMAGIK_LLM_GATEWAY_MODELS)
   const defaultModel = normalizeDefaultModel(env?.AUTOMAGIK_LLM_DEFAULT_MODEL)
-  return { baseURL, name, models, defaultModel }
+  const contextWindow = tokenLimitFromEnv(env?.AUTOMAGIK_LLM_GATEWAY_CONTEXT_WINDOW, CONTEXT_WINDOW_RANGE)
+  const maxTokens = tokenLimitFromEnv(env?.AUTOMAGIK_LLM_GATEWAY_MAX_TOKENS, MAX_TOKENS_RANGE)
+  return {
+    baseURL, name, models, defaultModel,
+    ...(contextWindow === undefined ? {} : { contextWindow }),
+    ...(maxTokens === undefined ? {} : { maxTokens }),
+  }
 }
 
 const sameRoute = (existing, next) => existing !== null && typeof existing === 'object'
@@ -175,7 +217,10 @@ const sameRoute = (existing, next) => existing !== null && typeof existing === '
   && existing.apiKeyEnv === next.apiKeyEnv
   && Array.isArray(existing.models)
   && existing.models.length === next.models.length
-  && existing.models.every((item, i) => item?.id === next.models[i].id && item?.name === next.models[i].name)
+  && existing.models.every((item, i) => item?.id === next.models[i].id
+    && item?.name === next.models[i].name
+    && item?.contextWindow === next.models[i].contextWindow
+    && item?.maxTokens === next.models[i].maxTokens)
 
 const sleep = (ms, signal) => new Promise((resolve) => {
   if (signal?.aborted) return resolve()
@@ -239,13 +284,13 @@ export async function seedGateway(ctx, {
     return { seeded: false, reason: 'no-key' }
   }
 
-  let models = [...parsed.models]
-  if (models.length === 0) {
+  let modelSpecs = parsed.models.map(id => ({ id }))
+  if (modelSpecs.length === 0) {
     const attempts = 1 + retryDelays.length
     for (let attempt = 0; attempt < attempts; attempt++) {
       if (signal?.aborted) return { seeded: false, reason: 'aborted' }
       try {
-        models = await listModels(fetchImpl, parsed.baseURL, apiKey, signal)
+        modelSpecs = await listModelSpecs(fetchImpl, parsed.baseURL, apiKey, signal)
         break
       } catch (error) {
         if (signal?.aborted) return { seeded: false, reason: 'aborted' }
@@ -264,9 +309,10 @@ export async function seedGateway(ctx, {
   }
 
   if (parsed.defaultModel !== null) {
-    models = [parsed.defaultModel, ...models.filter(id => id !== parsed.defaultModel)]
+    const defaultSpec = modelSpecs.find(model => model.id === parsed.defaultModel) ?? { id: parsed.defaultModel }
+    modelSpecs = [defaultSpec, ...modelSpecs.filter(model => model.id !== parsed.defaultModel)]
   }
-  if (models.length === 0) {
+  if (modelSpecs.length === 0) {
     ctx.logger?.warn?.('omni-ai: gateway at %s listed no models', parsed.baseURL)
     return { seeded: false, reason: 'no-models' }
   }
@@ -289,7 +335,12 @@ export async function seedGateway(ctx, {
     api: 'openai-completions',
     baseURL: parsed.baseURL,
     apiKeyEnv: GATEWAY_KEY_REF,
-    models: models.map(id => ({ id, name: id })),
+    models: modelSpecs.map(model => {
+      const contextWindow = parsed.contextWindow ?? model.contextWindow ?? DEFAULT_GATEWAY_CONTEXT_WINDOW
+      const maxTokens = [parsed.maxTokens, model.maxTokens].find(limit => limit !== undefined && limit < contextWindow)
+        ?? Math.min(DEFAULT_GATEWAY_MAX_TOKENS, Math.floor(contextWindow / 4))
+      return { id: model.id, name: model.id, contextWindow, maxTokens }
+    }),
   }
 
   const existing = entry.value?.providers?.[GATEWAY_ROUTE_ID]
@@ -302,7 +353,8 @@ export async function seedGateway(ctx, {
     }
   }
 
-  const defaultModelId = parsed.defaultModel ?? models[0]
+  const models = route.models.map(model => model.id)
+  const defaultModelId = models[0]
   const defaultModelRef = `${GATEWAY_ROUTE_ID}/${defaultModelId}`
   const result = { seeded: true, route: GATEWAY_ROUTE_ID, baseURL: parsed.baseURL, models, defaultModel: defaultModelRef }
   if (interactive) return result
