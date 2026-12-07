@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -13,9 +12,7 @@ import { CliStore } from '../../src/host/clis.js'
 export const GROK = 'acp-grok'
 export const OFF_ARGS = ['--no-auto-update', '--no-subagents', '--disable-web-search', '--deny', '*',
   'agent', '--no-leader', 'stdio']
-export const recordedLink = readFileSync(new URL(
-  './grok-login-device-auth-stderr-2.0.13.redacted.txt', import.meta.url,
-), 'utf8').match(/https:\/\/\S+/)[0]
+export { grokLoginUrl as recordedLink } from './grok-sign-in-cases.mjs'
 const cli = join(import.meta.dirname, 'fake-grok-cli.mjs')
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`
 export const cliBytes = (dir, version) => Buffer.from(`#!/bin/sh\nexec ${[
@@ -41,18 +38,14 @@ export function grokWorld(t, { grokUsageRule } = {}) {
   writeFileSync(join(bin, 'grok'), cliBytes(dir, '1.0.0'), { mode: 0o755 })
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const target = String(url)
-    const base = 'https://x.ai/cli/unified/'
+    const base = 'https://x.ai/cli/'
     assert.ok(target.startsWith(base), 'only the fake Grok feed is available')
     assert.equal(options.redirect, 'error')
     const object = target.slice(base.length)
     feed.calls.push(object)
-    if (object === 'latest') return new Response(`${feed.version}\n`)
+    if (object === 'stable') return new Response(`${feed.version}\n`)
     const bytes = cliBytes(dir, feed.version)
-    const name = `agent-host-${feed.version}-linux-x86_64`
-    if (object === `${name}.sha256`) {
-      return new Response(`${createHash('sha256').update(bytes).digest('hex')}  ${name}\n`)
-    }
-    assert.equal(object, `${name}.gz`)
+    assert.equal(object, `grok-${feed.version}-linux-x86_64.gz`)
     return new Response(gzipSync(bytes))
   })
   const feed = { version: '9.9.9', calls: [] }

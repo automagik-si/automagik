@@ -92,10 +92,12 @@ export function callbackTokens(reading) {
   }
   return tokens
 }
+const GROK_DEVICE_URLS = ['accounts.x.ai/oauth2/device']
+const GROK_USER_CODE = /^[A-Z0-9-]{4,64}$/
 const URL_PATHS = {
   'acp-codex': new Set(['auth.openai.com/codex/device']),
   'acp-claude': new Set(['claude.com/cai/oauth/authorize', 'claude.ai/oauth/authorize', 'platform.claude.com/oauth/authorize', 'console.anthropic.com/oauth/authorize']),
-  'acp-grok': new Set(['cursor.com/api/auth/login']),
+  'acp-grok': new Set(GROK_DEVICE_URLS),
 }
 const failure = (code, message) => Object.assign(new Error(message), { code: `acp-login/${code}` })
 const failedMessage = 'Sign-in did not finish. Try again.'
@@ -168,24 +170,14 @@ export function isLoginUrl(id, value) {
 }
 
 export function isGrokSignInUrl(value) {
-  const exactKeys = (params, keys) => params.size === keys.length && keys.every(key => params.has(key))
-  if (typeof value !== 'string' || value.length > 2048 || /[\s\p{Cc}#\\]/u.test(value)
-    || !/^https:\/\/cursor\.com\/api\/auth\/login\?/i.test(value)) return false
+  if (typeof value !== 'string' || value.length > 2048 || /[\s\p{Cc}#\\]/u.test(value)) return false
+  // Check the printed authority and path before URL parsing can normalize them.
+  const address = /^https:\/\/([^/?]+)(\/[^?]*)/i.exec(value)
+  if (!address || !GROK_DEVICE_URLS.includes(address[1].toLowerCase() + address[2])) return false
   try {
-    const outer = new URL(value)
-    if (outer.pathname !== '/api/auth/login') return false
-    const params = outer.searchParams
-    if (!exactKeys(params, ['redirect_uri', 'force_authkit']) || params.get('force_authkit') !== '1') return false
-    const redirect = params.get('redirect_uri')
-    if (!redirect.startsWith('/loginDeepControl?') || /[\s\p{Cc}#\\]/u.test(redirect)) return false
-    const inner = new URL(redirect, 'https://cursor.com')
-    if (inner.origin !== 'https://cursor.com' || inner.pathname !== '/loginDeepControl') return false
-    const query = inner.searchParams
-    return exactKeys(query, ['challenge', 'uuid', 'mode', 'redirectTarget', 'surface', 'signInStarted'])
-      && /^[A-Za-z0-9_-]{43}$/.test(query.get('challenge'))
-      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(query.get('uuid'))
-      && query.get('mode') === 'login' && query.get('redirectTarget') === 'cli'
-      && query.get('surface') === 'grok-build' && query.get('signInStarted') === '1'
+    const { search, searchParams } = new URL(value)
+    return !search || (searchParams.size === 1
+      && GROK_USER_CODE.test(searchParams.get('user_code') ?? ''))
   } catch {
     return false
   }
@@ -833,11 +825,22 @@ export class CliLogins {
   grok(flow) {
     let buffer = ''
     let bytes = 0
-    const inspectLink = (ended = false) => {
-      const match = stripVTControlCharacters(buffer).match(ended ? /https:\/\/\S+/ : /https:\/\/\S+(?=\s)/)
-      if (match) {
+    const inspectPrompt = (ended = false) => {
+      const text = stripVTControlCharacters(ended ? `${buffer}\n` : buffer)
+      const url = text.match(/https?:\/\/\S+(?=\s)/i)?.[0]
+      if (url && !isGrokSignInUrl(url)) {
+        this.finish(flow, 'failed', unsupportedLinkMessage)
+        return
+      }
+      const prompt = text.split(/^Confirm this code in your browser:\r?\n/m, 2)[1]
+      const code = prompt?.match(/^(?:[ \t]*\r?\n)*[ \t]*(\S[^\r\n]*)\r?\n/)?.[1].trim()
+      if (url && GROK_USER_CODE.test(code ?? '')
+        && new URL(url).searchParams.get('user_code') === code) {
         buffer = ''
-        this.waiting(flow, match[0], {})
+        flow.userCode = code
+        this.waiting(flow, url)
+      } else if (code || (ended && url) || /^Waiting for authorization\.\.\.\r?$/m.test(text)) {
+        this.finish(flow, 'failed', unsupportedLinkMessage)
       }
     }
     flow.child.stdout.resume()
@@ -850,9 +853,11 @@ export class CliLogins {
         return
       }
       buffer += chunk
-      inspectLink()
+      inspectPrompt()
     })
-    flow.child.stderr.on('end', () => { if (this.active(flow) && !flow.linkShown) inspectLink(true) })
+    flow.child.stderr.on('end', () => {
+      if (this.active(flow) && !flow.linkShown) inspectPrompt(true)
+    })
     flow.cancelProtocol = () => { buffer = '' }
   }
 

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import {
-  existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync,
+  existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,12 +24,18 @@ const scratch = t => {
   return dir
 }
 const binaryName = (key, release = version) =>
-  `agent-host-${release}-${key}${key.startsWith('windows-') ? '.exe' : ''}`
-const manifest = (bytes, key, release = version) => ({
+  `grok-${release}-${key}${key.startsWith('windows-') ? '.exe' : ''}`
+const manifest = (key, release = version) => ({
   version: release,
-  sha256: createHash('sha256').update(bytes).digest('hex'),
   url: `${GROK_FEED}/${binaryName(key, release)}.gz`,
 })
+
+function corruptGzip(bytes) {
+  const gzip = gzipSync(bytes)
+  // The first byte of the CRC is eight bytes from the end of the gzip member.
+  gzip[gzip.length - 8] ^= 1
+  return gzip
+}
 
 test('Grok feed keys cover supported platforms and reject unsupported hosts', () => {
   for (const [platform, os] of [['linux', 'linux'], ['darwin', 'macos'], ['win32', 'windows']]) {
@@ -45,28 +50,22 @@ test('Grok feed keys cover supported platforms and reject unsupported hosts', ()
   }
 })
 
-test('manifest reads the right pointer and checksum with redirects disabled', async () => {
-  for (const key of ['linux-x86_64', 'windows-aarch64']) {
-    const expected = manifest('fake binary', key)
-    const name = binaryName(key)
+test('manifest reads only the stable pointer with redirects disabled', async () => {
+  for (const key of ['linux-x86_64', 'linux-aarch64', 'macos-x86_64', 'macos-aarch64',
+    'windows-x86_64', 'windows-aarch64']) {
     const calls = []
     const fetch = async (url, options) => {
       assert.equal(options.redirect, 'error')
       calls.push(url)
-      return new Response(calls.length === 1 ? `${version}\n` : `${expected.sha256}  ${name}\n`)
+      return new Response(`${version}\n`)
     }
-    assert.deepEqual(await fetchGrokManifest(key, { fetch }), expected)
-    assert.deepEqual(calls, [
-      `${GROK_FEED}/${key.startsWith('windows-') ? 'latest-windows' : 'latest'}`,
-      `${GROK_FEED}/${name}.sha256`,
-    ])
+    assert.deepEqual(await fetchGrokManifest(key, { fetch }), manifest(key))
+    assert.deepEqual(calls, ['https://x.ai/cli/stable'])
   }
 })
 
-test('manifest refuses invalid pointers, redirects and malformed checksums', async () => {
+test('manifest refuses invalid pointers and redirects', async () => {
   const key = 'linux-x86_64'
-  const name = binaryName(key)
-  const hash = 'ab'.repeat(32)
   for (const pointer of ['1'.repeat(65), '9.9.9\n\n', '09.9.9']) {
     await assert.rejects(fetchGrokManifest(key, { fetch: async () => new Response(pointer) }),
       /too large|version was unreadable/)
@@ -74,22 +73,13 @@ test('manifest refuses invalid pointers, redirects and malformed checksums', asy
   const redirected = new Response(version)
   Object.defineProperty(redirected, 'redirected', { value: true })
   await assert.rejects(fetchGrokManifest(key, { fetch: async () => redirected }),
-    /could not provide latest/)
-  for (const line of [
-    `${hash} wrong-name`, `${hash} ${name} extra`, `${hash.toUpperCase()} ${name}`, 'x'.repeat(257),
-  ]) {
-    let count = 0
-    await assert.rejects(fetchGrokManifest(key, {
-      fetch: async () => new Response(++count === 1 ? version : line),
-    }), /checksum was unreadable|too large/)
-    assert.equal(count, 2)
-  }
+    /could not provide stable/)
 })
 
-test('decoded cap and checksum failures leave the staging folder empty', async t => {
+test('decoded cap and corrupt gzip failures leave the staging folder empty', async t => {
   const dir = scratch(t)
   const bytes = Buffer.from('decoded fake binary')
-  const expected = manifest(bytes, 'linux-x86_64')
+  const expected = manifest('linux-x86_64')
   const fetch = async (url, { redirect }) => {
     assert.equal(url, expected.url)
     assert.equal(redirect, 'error')
@@ -98,19 +88,22 @@ test('decoded cap and checksum failures leave the staging folder empty', async t
   await assert.rejects(installGrok(dir, spec, expected, { fetch, maxDecoded: bytes.length - 1 }),
     /decoded download was too large/)
   assert.deepEqual(readdirSync(dir), [])
-  await assert.rejects(installGrok(dir, spec, { ...expected, sha256: '00'.repeat(32) }, { fetch }),
-    /did not match its published checksum/)
+  await assert.rejects(installGrok(dir, spec, expected, {
+    fetch: async () => new Response(corruptGzip(bytes)),
+  }), { code: 'Z_DATA_ERROR' })
   assert.deepEqual(readdirSync(dir), [])
 })
 
-test('Unix layout uses an executable and a relative symlink', unixOnly, async t => {
+test('Unix layout uses a single executable', unixOnly, async t => {
   const dir = scratch(t)
   const bytes = cliBytes(dir, version)
-  await installGrok(dir, spec, manifest(bytes, 'linux-x86_64'),
+  await installGrok(dir, spec, manifest('linux-x86_64'),
     { platform: 'linux', fetch: async () => new Response(gzipSync(bytes)) })
-  assert.equal(readlinkSync(join(dir, 'bin', 'grok')), 'agent-host')
-  assert.equal(statSync(join(dir, 'bin', 'agent-host')).mode & 0o777, 0o755)
-  assert.deepEqual(readFileSync(join(dir, 'bin', 'grok')), bytes)
+  const bin = join(dir, 'bin', 'grok')
+  assert.deepEqual(readdirSync(join(dir, 'bin')), ['grok'])
+  assert.equal(lstatSync(bin).isFile(), true)
+  assert.equal(lstatSync(bin).mode & 0o777, 0o755)
+  assert.deepEqual(readFileSync(bin), bytes)
 })
 
 const signature = { Status: 'Valid', Subject: signer, TimeStamper: true }
@@ -127,12 +120,12 @@ for (const [label, result] of [
   test(`Windows signature: ${label}`, async t => {
     const dir = scratch(t)
     const bytes = Buffer.from('fake PE bytes')
-    const expected = manifest(bytes, 'windows-x86_64')
+    const expected = manifest('windows-x86_64')
     const calls = []
     const run = (command, args, { env, timeout }, done) => {
-      calls.push({ command, args, env, timeout,
-        launcherExists: existsSync(join(dir, 'bin', 'grok.exe')) })
+      calls.push({ command, args, env, timeout })
       if (command !== 'powershell.exe') return done(null, `grok ${version}\n`)
+      assert.deepEqual(readFileSync(env.AUTOMAGIK_SIGNED_PATH), bytes)
       const output = typeof result === 'string' ? result : JSON.stringify(result)
       done(result instanceof Error ? result : null, output)
     }
@@ -141,7 +134,8 @@ for (const [label, result] of [
         platform: 'win32', fetch: async () => new Response(gzipSync(bytes)), run,
       })
       const bin = join(dir, 'bin', 'grok.exe')
-      assert.deepEqual(readFileSync(bin), readFileSync(join(dir, 'bin', 'agent-host.exe')))
+      assert.deepEqual(readdirSync(join(dir, 'bin')), ['grok.exe'])
+      assert.deepEqual(readFileSync(bin), bytes)
       await checkGrokVersion(bin, version, { scratch: dir, run })
       return bin
     }
@@ -156,16 +150,15 @@ for (const [label, result] of [
       assert.deepEqual(calls.map(call => call.command), ['powershell.exe'])
       assert.deepEqual(readdirSync(dir), [])
     }
-    const [{ args, env, timeout, launcherExists }] = calls
+    const [{ args, env, timeout }] = calls
     assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'])
     assert.match(args[3], /Get-AuthenticodeSignature -LiteralPath \$env:AUTOMAGIK_SIGNED_PATH/)
     assert.match(args[3], /Status = \[string\]\$s\.Status/)
     assert.match(args[3], /Subject = \[string\]\$s\.SignerCertificate\.Subject/)
     assert.match(args[3], /TimeStamper = \[bool\]\$s\.TimeStamperCertificate/)
-    assert.equal(env.AUTOMAGIK_SIGNED_PATH, join(dir, 'bin', 'agent-host.exe'))
+    assert.equal(env.AUTOMAGIK_SIGNED_PATH, join(dir, 'bin', 'grok.exe'))
     assert.equal(args[3].includes(env.AUTOMAGIK_SIGNED_PATH), false)
     assert.equal(timeout, 15_000)
-    assert.equal(launcherExists, false)
   })
 }
 
@@ -195,7 +188,7 @@ test('managed-only discovery and app triggers require the first click', unixOnly
   assert.equal(row.cli.state, 'ready')
   assert.equal(row.cli.managed, true)
   assert.equal(row.cli.updates, 'app')
-  assert.equal(w.feed.calls.filter(name => name === 'latest').length, 1)
+  assert.equal(w.feed.calls.filter(name => name === 'stable').length, 1)
   assert.equal(w.trace().some(event => event.version === '1.0.0'), false)
   const [folder] = readdirSync(join(w.home, 'grok')).filter(name => /^\d/.test(name))
   assert.deepEqual(readdirSync(join(w.home, 'grok', folder)), ['bin'])
@@ -206,8 +199,7 @@ test('managed-only discovery and app triggers require the first click', unixOnly
 function storeWorld(t) {
   const dir = scratch(t)
   const calls = []
-  const feed = { release: version, binaryVersion: undefined, download: undefined,
-    checksum: undefined }
+  const feed = { release: version, binaryVersion: undefined, download: undefined, corrupt: false }
   const key = grokPlatform(linux)
   const store = new CliStore({
     home: dir, platform: linux, versionEnv: () => ({}),
@@ -215,16 +207,15 @@ function storeWorld(t) {
       platform: grokPlatform,
       manifest: async () => {
         calls.push(['manifest', feed.release])
-        const bytes = cliBytes(dir, feed.binaryVersion ?? feed.release)
-        const release = manifest(bytes, key, feed.release)
-        return { ...release, sha256: feed.checksum ?? release.sha256 }
+        return manifest(key, feed.release)
       },
       install: async (stage, row, release, options) => {
         calls.push(['download', release.version])
         await feed.download?.(options.signal)
         const bytes = cliBytes(dir, feed.binaryVersion ?? release.version)
+        const gzip = feed.corrupt ? corruptGzip(bytes) : gzipSync(bytes)
         return installGrok(stage, row, release, {
-          ...options, fetch: async () => new Response(gzipSync(bytes)),
+          ...options, fetch: async () => new Response(gzip),
         })
       },
       version: checkGrokVersion,
@@ -236,16 +227,16 @@ function storeWorld(t) {
   return { calls, feed, folders, store }
 }
 
-test('a wrong version, checksum mismatch or quit publishes nothing', unixOnly, async t => {
+test('a wrong version, corrupt gzip or quit publishes nothing', unixOnly, async t => {
   const { feed, folders, store } = storeWorld(t)
   feed.binaryVersion = '1.0.0'
   await assert.rejects(store.ensure(spec, undefined, { click: true }), /version check/)
   assert.deepEqual(folders(), [])
   feed.binaryVersion = undefined
-  feed.checksum = '00'.repeat(32)
-  await assert.rejects(store.ensure(spec, undefined, { click: true }), /published checksum/)
+  feed.corrupt = true
+  await assert.rejects(store.ensure(spec, undefined, { click: true }), /incorrect data check/)
   assert.deepEqual(folders(), [])
-  feed.checksum = undefined
+  feed.corrupt = false
   const entered = Promise.withResolvers()
   feed.download = signal => new Promise((resolve, reject) => {
     const abort = () => reject(new Error('install stopped: DSH is quitting'))

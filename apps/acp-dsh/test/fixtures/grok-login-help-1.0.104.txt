@@ -8,7 +8,7 @@ Options:
 
       --device-auth
           Use device-code authentication for headless/remote environments
-
+          
           [aliases: --device-code]
 
       --debug
@@ -22,5 +22,5 @@ Options:
 
       --leader-socket <PATH>
           Use a custom leader socket path instead of the default `~/.grok/leader.sock`.
-
+          
           A local/branch build can thus run an isolated leader without colliding with the default one already running on the machine. Name it `~/.grok/leader-*.sock` to keep `grok leader list/kill` able to find it; any other location works but won't be auto-discovered. When the leader runs a shared daemon, the daemon listens beside PATH at `PATH.daemon`

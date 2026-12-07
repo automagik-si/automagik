@@ -1,13 +1,12 @@
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { chmod, copyFile, mkdir, rm, symlink } from 'node:fs/promises'
+import { chmod, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGunzip } from 'node:zlib'
 
-export const GROK_FEED = 'https://x.ai/cli/unified'
+export const GROK_FEED = 'https://x.ai/cli'
 const OS = { linux: 'linux', darwin: 'macos', win32: 'windows' }
 const ARCH = { x64: 'x86_64', arm64: 'aarch64' }
 const PLATFORMS = new Set(Object.values(OS).flatMap(os => Object.values(ARCH).map(arch => `${os}-${arch}`)))
@@ -56,24 +55,18 @@ export async function fetchGrokManifest(key, { signal, fetch = globalThis.fetch 
   if (!PLATFORMS.has(key)) throw new Error('Grok Build has no release for this platform')
   const windows = key.startsWith('windows-')
   const request = { fetch, signal: withTimeout(signal, 15_000) }
-  const version = await readSmall(await getGrokObject(windows ? 'latest-windows' : 'latest', request), 64)
+  const version = await readSmall(await getGrokObject('stable', request), 64)
   if (!VERSION.test(version) || version.includes('\n')) throw new Error("Grok Build's release version was unreadable")
-  const name = `agent-host-${version}-${key}${windows ? '.exe' : ''}`
-  const line = await readSmall(await getGrokObject(`${name}.sha256`, request), 256)
-  const fields = line.split(/ +/)
-  if (fields.length !== 2 || !/^[a-f0-9]{64}$/.test(fields[0]) || fields[1] !== name) {
-    throw new Error("Grok Build's published checksum was unreadable")
-  }
-  return { version, sha256: fields[0], url: `${GROK_FEED}/${name}.gz` }
+  const name = `grok-${version}-${key}${windows ? '.exe' : ''}`
+  return { version, url: `${GROK_FEED}/${name}.gz` }
 }
 
-function limitBytes(limit, description, hash) {
+function limitBytes(limit, description) {
   let size = 0
   return new Transform({
     transform(chunk, _encoding, done) {
       size += chunk.byteLength
       if (size > limit) return done(new Error(`Grok Build's ${description} download was too large`))
-      hash?.update(chunk)
       done(null, chunk)
     },
   })
@@ -107,25 +100,17 @@ export async function installGrok(dir, spec, manifest, { signal, platform = proc
   const windows = platform === 'win32'
   const suffix = windows ? '.exe' : ''
   const bin = join(dir, 'bin')
-  const name = `agent-host${suffix}`
-  const path = join(bin, name)
-  const launcher = join(bin, `${spec.cli}${suffix}`)
+  const path = join(bin, `${spec.cli}${suffix}`)
   const limited = withTimeout(signal, 15 * 60 * 1000)
-  const hash = createHash('sha256')
   await mkdir(bin, { mode: 0o700 })
   try {
     const body = await getGrokObject(manifest.url.slice(GROK_FEED.length + 1), { fetch, signal: limited })
     await pipeline(Readable.fromWeb(body), limitBytes(maxCompressed, 'compressed'), createGunzip(),
-      limitBytes(maxDecoded, 'decoded', hash), createWriteStream(path, { flags: 'wx', mode: 0o600 }),
+      limitBytes(maxDecoded, 'decoded'), createWriteStream(path, { flags: 'wx', mode: 0o600 }),
       { signal: limited })
-    if (hash.digest('hex') !== manifest.sha256) {
-      throw new Error('Grok Build did not match its published checksum')
-    }
     if (windows) await checkSignature(path, { run, signal: limited })
     limited.throwIfAborted()
     await chmod(path, 0o755)
-    if (windows) await copyFile(path, launcher)
-    else await symlink(name, launcher)
   } catch (error) {
     await rm(bin, { recursive: true, force: true })
     throw error

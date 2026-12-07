@@ -1,59 +1,41 @@
 import { readFileSync } from 'node:fs'
 
-export const grokLoginUrl = readFileSync(new URL(
-  './grok-login-device-auth-stderr-2.0.13.redacted.txt', import.meta.url,
-), 'utf8').match(/https:\/\/\S+/)[0]
+export const grokLoginOutput = readFileSync(new URL(
+  './grok-login-device-auth-stderr-1.0.104.redacted.txt', import.meta.url,
+), 'utf8')
+export const grokLoginUrl = grokLoginOutput.match(/https:\/\/\S+/)[0]
+export const grokUserCode = grokLoginOutput.match(/^  ([A-Z0-9-]{4,64})$/m)[1]
+export const grokLoginUrlWithoutCode = grokLoginUrl.split('?')[0]
 
-function outer(change) {
-  const url = new URL(grokLoginUrl)
-  change(url.searchParams)
-  return url.href
-}
-
-function inner(change) {
-  return outer(params => {
-    const nested = new URL(params.get('redirect_uri'), 'https://cursor.com')
-    change(nested.searchParams)
-    params.set('redirect_uri', nested.pathname + nested.search)
-  })
-}
-
-const redirectTo = value => outer(params => params.set('redirect_uri', value))
+const oldRedirect = '/loginDeepControl?challenge=M0fakeChallenge-000000000000000000000000000'
+  + '&uuid=00000000-0000-4000-8000-000000000000&mode=login&redirectTarget=cli'
+  + '&surface=grok-build&signInStarted=1'
+export const cursorLoginUrl = 'https://cursor.com/api/auth/login?'
+  + new URLSearchParams({ redirect_uri: oldRedirect, force_authkit: '1' })
+const withQuery = query => `${grokLoginUrlWithoutCode}?${query}`
+const linkWithCredentials = new URL(grokLoginUrl)
+linkWithCredentials.username = 'ada'
 
 export const invalidGrokLoginUrls = [
+  ['Cursor sign-in', cursorLoginUrl],
   ['wrong scheme', grokLoginUrl.replace('https:', 'http:')],
-  ['wrong host', grokLoginUrl.replace('cursor.com', 'cursor.example.test')],
-  ['wrong path', grokLoginUrl.replace('/api/auth/login', '/api/auth/other')],
-  ['port', grokLoginUrl.replace('cursor.com', 'cursor.com:8443')],
-  ['default port', grokLoginUrl.replace('cursor.com', 'cursor.com:443')],
-  ['credentials', grokLoginUrl.replace('cursor.com', 'user@cursor.com')],
+  ['wrong host', grokLoginUrl.replace('accounts.x.ai', 'auth.x.ai')],
+  ['wrong path', grokLoginUrl.replace('/oauth2/device', '/oauth2/other')],
+  ['normalized path', grokLoginUrl.replace('/oauth2/', '/other/../oauth2/')],
+  ['port', grokLoginUrl.replace('accounts.x.ai', 'accounts.x.ai:8443')],
+  ['default port', grokLoginUrl.replace('accounts.x.ai', 'accounts.x.ai:443')],
+  ['credentials', linkWithCredentials.href],
+  ['empty credentials', grokLoginUrl.replace('accounts.x.ai', '@accounts.x.ai')],
   ['fragment', grokLoginUrl + '#'],
   ['whitespace', grokLoginUrl + '\n'],
   ['control', grokLoginUrl + '\u0000'],
   ['length', grokLoginUrl + '0'.repeat(2048)],
-  ['extra outer key', outer(params => params.set('extra', '1'))],
-  ['bad outer flag', outer(params => params.set('force_authkit', '0'))],
-  ['extra inner key', inner(params => params.set('extra', '1'))],
-  ['encoded // in redirect', redirectTo('//cursor.com/loginDeepControl?')],
-  ['other redirect origin', redirectTo('https://example.test/loginDeepControl?')],
-  ['wrong redirect path', outer(params => params.set('redirect_uri',
-    params.get('redirect_uri').replace('/loginDeepControl', '/other')))],
-  ['nested fragment', outer(params => params.set('redirect_uri', `${params.get('redirect_uri')}#`))],
+  ['extra key', grokLoginUrl + '&extra=1'],
+  ['wrong key', withQuery(`code=${grokUserCode}`)],
+  ['duplicate key', grokLoginUrl + `&user_code=${grokUserCode}`],
+  ['empty code', withQuery('user_code=')],
+  ['short code', withQuery('user_code=ABC')],
+  ['long code', withQuery(`user_code=${'A'.repeat(65)}`)],
+  ['lowercase code', withQuery(`user_code=${grokUserCode.toLowerCase()}`)],
+  ['control in code', grokLoginUrl + '%0A'],
 ]
-
-for (const [edit, keys] of [
-  [outer, ['redirect_uri', 'force_authkit']],
-  [inner, ['challenge', 'uuid', 'mode', 'redirectTarget', 'surface', 'signInStarted']],
-]) {
-  for (const key of keys) {
-    invalidGrokLoginUrls.push(
-      [`missing ${key}`, edit(params => params.delete(key))],
-      [`duplicate ${key}`, edit(params => params.append(key, params.get(key)))],
-    )
-  }
-}
-
-for (const [key, bad] of [
-  ['challenge', 'a'.repeat(42)], ['challenge', '+'.repeat(43)], ['uuid', 'NOT-A-UUID'],
-  ['mode', 'signup'], ['redirectTarget', 'web'], ['surface', 'other'], ['signInStarted', '0'],
-]) invalidGrokLoginUrls.push([`invalid ${key}`, inner(params => params.set(key, bad))])

@@ -1,4 +1,4 @@
-// Replays sanitized M0 records while signed out. All signed-in replies are SIMULATED.
+// Replays masked M1-STABLE records while signed out. All signed-in replies are SIMULATED.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -17,10 +17,10 @@ const cli = args.includes('--version') ? 'version'
 trace({ cli, version, args, env, hasApiKey: 'XAI_API_KEY' in process.env })
 
 if (cli === 'version') {
-  process.stdout.write(read('grok-version-2.0.13.txt').replace('2.0.13', version))
+  process.stdout.write(read('grok-version-1.0.104.txt').replace('1.0.104', version))
   process.exitCode = 0
 } else if (cli === 'login') {
-  process.stderr.write(read('grok-login-device-auth-stderr-2.0.13.redacted.txt'))
+  process.stderr.write(read('grok-login-device-auth-stderr-1.0.104.redacted.txt'))
   const confirmation = join(world, 'confirm')
   const end = Date.now() + 12_000
   while (!existsSync(confirmation) && Date.now() < end) await sleep(20)
@@ -33,8 +33,8 @@ if (cli === 'version') {
 } else if (cli === 'usage') {
   process.stdout.write('SIMULATED: included usage only\n')
 } else {
-  const initialize = JSON.parse(read('grok-acp-initialize-2.0.13.json')).result
-  const signedOut = JSON.parse(read('grok-acp-session-new-signed-out-2.0.13.wire.jsonl')).error
+  const initialize = JSON.parse(read('grok-acp-initialize-1.0.104.json')).result
+  const signedOut = JSON.parse(read('grok-acp-session-new-signed-out-1.0.104.wire.jsonl')).error
   const signedIn = env.GROK_HOME && existsSync(join(env.GROK_HOME, 'auth.json'))
   const controlPath = join(world, 'acp-test-config.json')
   const control = existsSync(controlPath) ? JSON.parse(readFileSync(controlPath, 'utf8')) : {}

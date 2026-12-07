@@ -10,7 +10,10 @@ import { CliHomes, HOME_ENV } from '../src/host/cli-homes.js'
 import { grokLaunch, grokSignedIn } from '../src/host/grok-account.js'
 import { CliLogins, isLoginUrl, LINK_TTL_MS, STARTUP_MS } from '../src/host/login.js'
 import { AGENTS } from '../src/host/agents.js'
-import { grokLoginUrl, invalidGrokLoginUrls } from './fixtures/grok-sign-in-cases.mjs'
+import {
+  cursorLoginUrl, grokLoginOutput, grokLoginUrl, grokLoginUrlWithoutCode, grokUserCode,
+  invalidGrokLoginUrls,
+} from './fixtures/grok-sign-in-cases.mjs'
 import { cliBytes, OFF_ARGS } from './fixtures/grok-world.js'
 import { plantWindowsRecord, proved } from './support/windows-record.js'
 
@@ -22,8 +25,9 @@ const scratch = t => {
   return dir
 }
 
-test('the measured Grok link is accepted with exact outer and nested parameters', () => {
+test('the measured xAI device link is accepted with an optional user_code parameter', () => {
   assert.equal(isLoginUrl(id, grokLoginUrl), true)
+  assert.equal(isLoginUrl(id, grokLoginUrlWithoutCode), true)
   for (const [label, value] of invalidGrokLoginUrls) {
     assert.equal(isLoginUrl(id, value), false, label)
   }
@@ -78,16 +82,20 @@ async function attempt(t, confirmation = true) {
     cancel: () => logins.cancel(id, started.attemptId) }
 }
 
-test('Grok reads a split ANSI link on stderr and confirms only after exit zero', async t => {
+test('Grok reads the split device prompt on stderr and confirms only after exit zero', async t => {
   const h = await attempt(t)
   h.child.stdout.write('https://example.test/ignored\n')
   assert.equal(h.view().status, 'starting')
-  const output = `Open this URL\n\x1b[32m${grokLoginUrl}\x1b[0m\n`
+  const [prefix, prompt] = grokLoginOutput.split('Confirm this code in your browser:')
+  h.child.stderr.write(prefix)
+  assert.equal(h.view().status, 'starting')
+  assert.equal(h.view().url, undefined)
+  const output = `Confirm this code in your browser:${prompt}`
   for (let at = 0; at < output.length; at += 7) h.child.stderr.write(output.slice(at, at + 7))
   const waiting = h.view()
   assert.equal(waiting.status, 'waiting')
   assert.equal(waiting.url, grokLoginUrl)
-  assert.equal(waiting.userCode, undefined)
+  assert.equal(waiting.userCode, grokUserCode)
   assert.equal(waiting.prompt, undefined)
   assert.equal(waiting.expiresBy, 'app')
   assert.equal(waiting.expiresAt, Date.now() + LINK_TTL_MS)
@@ -97,13 +105,28 @@ test('Grok reads a split ANSI link on stderr and confirms only after exit zero',
   await settle()
   assert.equal(h.view().status, 'ready')
   assert.equal(h.view().url, undefined)
+  assert.equal(h.view().userCode, undefined)
   assert.equal(h.checks.length, 2)
 })
 
+for (const [label, output] of [
+  ['Cursor link', `${cursorLoginUrl}\n${grokLoginOutput}`],
+  ['missing printed code', grokLoginOutput.replace(`  ${grokUserCode}\n`, '')],
+  ['mismatched printed code', grokLoginOutput.replace(`  ${grokUserCode}\n`, '  WXYZ-ABCD\n')],
+  ['link without a code parameter', grokLoginOutput.replace(grokLoginUrl, grokLoginUrlWithoutCode)],
+]) {
+  test(`Grok refuses a ${label}`, async t => {
+    const h = await attempt(t)
+    h.child.stderr.write(output)
+    assert.equal(h.view().status, 'failed')
+    assert.equal(h.view().cause, 'unsupported sign-in link')
+    assert.equal(h.view().url, undefined)
+    assert.equal(h.view().userCode, undefined)
+    assert.equal(h.checks.length, 1)
+  })
+}
+
 for (const [label, action, status, checks] of [
-  ['first stderr link is foreign', h => {
-    h.child.stderr.write(`https://example.test/foreign\n${grokLoginUrl}\n`)
-  }, 'failed', 1],
   ['startup timeout', () => {}, 'failed', 1],
   ['nonzero exit', h => h.close(1), 'failed', 1],
   ['sign-in outside the home', h => h.close(0), 'failed', 2],
@@ -113,8 +136,8 @@ for (const [label, action, status, checks] of [
   test(`Grok login ends on ${label}`, async t => {
     const outside = label === 'sign-in outside the home'
     const h = await attempt(t, outside ? 'outside' : true)
-    if (label !== 'startup timeout' && label !== 'first stderr link is foreign') {
-      h.child.stderr.write(`${grokLoginUrl}\n`)
+    if (label !== 'startup timeout') {
+      h.child.stderr.write(grokLoginOutput)
       assert.equal(h.view().status, 'waiting')
     }
     action(h)
