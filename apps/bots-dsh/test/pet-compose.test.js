@@ -196,15 +196,28 @@ test('solid contact and four bodies in three quadrants refuse the sheet', () => 
   assert.match(refusalOf(() => split(misplaced)), /poses/i)
 })
 
-test('registration uses the core width, shares scale, and keeps feet and filter support inside the cell', () => {
+test('registration sizes by body area when the arms move and the sheet is drawn at another resolution', () => {
   const base = rgba(300, 300)
-  const poses = rgba(600, 600)
   rectangle(base, 135, 65, 30, 125)
-  for (const [x, y] of [[150, 140], [450, 140], [150, 440], [450, 440]]) {
-    rectangle(poses, x - 15, y - 75, 30, 180)
+  rectangle(base, 165, 116, 14, 40)
+  for (const scale of [1, 1.6]) {
+    const sheet = rgba(600, 600)
+    for (const [x, y, raised] of [[100, 80, true], [400, 80, true], [100, 380, false], [400, 380, false]]) {
+      const bodyWidth = Math.round(30 * scale)
+      const armWidth = Math.round(14 * scale)
+      rectangle(sheet, x, y, bodyWidth, Math.round(125 * scale))
+      rectangle(sheet, x + bodyWidth, y + Math.round((raised ? 5 : 51) * scale), armWidth, Math.round(40 * scale))
+    }
+    const registered = compose.registerPoses(compose.extractPose(compose.matteImage(base)), split(sheet))
+    assert.equal(registered.base.scale, 1.2)
+    for (const pose of [registered.waving, registered.jumping, registered.failed, registered.asleep]) {
+      assert.ok(Math.abs(pose.scale - 1.2 / scale) < 0.01, String(pose.scale))
+    }
+    if (scale === 1) assert.equal(compose.composeFrames(base, sheet).blink, 1)
   }
-  const registered = compose.registerPoses?.(compose.extractPose?.(compose.matteImage(base)), split(poses))
-  assert.ok(Math.abs((registered?.base.scale ?? 0) - (registered?.waving.scale ?? 1)) < 0.01)
+})
+
+test('registration shares scale and keeps feet and filter support inside the cell', () => {
   const { base: art, poses: sheet } = drawings()
   const result = compose.composeFrames(art, sheet)
   assert.equal(bounds(cell(result.sheet, 0, 0)).bottom + 1, 196)
@@ -215,6 +228,43 @@ test('registration uses the core width, shares scale, and keeps feet and filter 
   }))
   rectangle(sheet, 50, 230, 87, 130)
   assert.match(refusalOf(() => compose.composeFrames(art, sheet)), /different sizes/i)
+})
+
+test('a sleeper drawn at another size lines up for a blink within the sheet limits', () => {
+  for (const scale of [0.84, 0.90, 1.10, 1.20, 1.30, 0.78, 1.40]) {
+    const { base, poses } = drawings()
+    rectangle(poses, 200, 200, 200, 200, clear)
+    const x = value => Math.round(300 + (value - 300) * scale)
+    const y = value => Math.round(367 + (value - 367) * scale)
+    for (const [left, top, w, h, color] of [
+      [281, 235, 38, 125], [269, 241, 21, 37], [295, 359, 13, 8], [302, 262, 9, 3, [219, 177, 98, 255]],
+    ]) {
+      rectangle(poses, x(left), y(top), x(left + w) - x(left), y(top + h) - y(top), color)
+    }
+    if (scale === 0.78 || scale === 1.40) {
+      assert.throws(() => compose.composeFrames(base, poses), scale === 0.78 ? /different sizes/i : /poses touch each other/i)
+      continue
+    }
+    const result = compose.composeFrames(base, poses)
+    assert.ok(result.blink > 0.98, `${scale}: ${result.blink}`)
+    const blink = bounds(cell(result.sheet, 0, 3))
+    assert.equal(blink.bottom - blink.top + 1, 151, String(scale))
+  }
+})
+
+test('a much larger waving pose still refuses registration', () => {
+  const { base, poses } = drawings()
+  rectangle(poses, 51, 26, 80, 150)
+  assert.throws(() => compose.composeFrames(base, poses), /different sizes/i)
+})
+
+test('a sleeper with a cap can use the sheet scale when it lines up better', () => {
+  for (const [w, h] of [[16, 10], [16, 20], [16, 30], [38, 20]]) {
+    const { base, poses } = drawings()
+    rectangle(poses, 300 - Math.floor(w / 2), 235 - h, w, h)
+    const result = compose.composeFrames(base, poses)
+    assert.ok(result.blink >= 0.80, `${w}×${h}: ${result.blink}`)
+  }
 })
 
 test('4×4 premultiplied filtering keeps half-covered white white', () => {
