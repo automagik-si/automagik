@@ -3575,6 +3575,9 @@ var ZH2 = {
   "Side chat": "侧边对话",
   "New browser tab": "新建浏览器页",
   Terminal: "终端",
+  "File tools": "文件工具",
+  "its coding agent’s own tools": "其编程代理自带的工具",
+  "Full access is saved, but these tools are off for this Bot: {tools}. It runs only with the tools it keeps.": "已保存完全访问权限，但此 Bot 的这些工具已关闭：{tools}。它只使用保留下来的工具运行。",
   Files: "文件树",
   "Close side chat": "关闭侧边对话",
   "Delete side chat": "删除侧边对话",
@@ -25910,7 +25913,8 @@ function BotSettingsForm({ bot, roster = {}, actions, run: run3 }) {
       (0, import_react48.createElement)(SwitchRow, {
         label: t("Shell access"),
         hint: t("A Bot with shell access can read what the operating-system user can read."),
-        on: bot.shell !== false,
+        // The effective deny list: a denied bash reads off, and turning it on lifts that denial.
+        on: bot.shell !== false && !(Array.isArray(bot.denyTools) && bot.denyTools.includes("bash")),
         onChange: (value) => save({ shell: value })
       }),
       (0, import_react48.createElement)(
@@ -36505,7 +36509,7 @@ function PermissionList({ catalog, saved, onPick, repick = false, disabled = fal
     }, onCancel: cancel }) : null
   );
 }
-function PermissionSelect({ catalog, saved, onPick, repick = false, disabled = false, name, cli, remote = false, askedOf, replaced, judge }) {
+function PermissionSelect({ catalog, saved, onPick, repick = false, disabled = false, name, cli, note, remote = false, askedOf, replaced, judge }) {
   const { current, pick: pick4, confirming, asks, cancel } = usePermissionPick({ saved, onPick, askedOf, repick, confirmFull: true });
   const { isOpen, shownPlace, leaving, button: button2, menu, open, close } = useAnchoredMenu({ minWidth: Math.min(380, window.innerWidth - 24) });
   (0, import_react71.useEffect)(() => {
@@ -36562,8 +36566,8 @@ function PermissionSelect({ catalog, saved, onPick, repick = false, disabled = f
     }
   };
   const level = presetName(current, catalog);
-  const text2 = catalog.options.some((option) => option.value === current) ? presetText(current, catalog, cli, remote) : "";
   const danger = presetDanger(current);
+  const text2 = danger && note ? note : catalog.options.some((option) => option.value === current) ? presetText(current, catalog, cli, remote) : "";
   return (0, import_react71.createElement)(
     import_react71.Fragment,
     null,
@@ -48326,6 +48330,31 @@ function PermissionChoiceDock({ sessionId, useRoster, actions }) {
   return (0, import_react107.createElement)("div", { className: "bt-q-dock" }, (0, import_react107.createElement)(PermissionCard, { key: bot.id, bot, catalog, roster, actions, onClose: close, onSaved: close }));
 }
 
+// src/shared/file-tools.js
+var FILE_TOOLS = Object.freeze([
+  "apply_patch",
+  "edit",
+  "glob",
+  "grep",
+  "office_convert",
+  "office_recalculate",
+  "office_render",
+  "read",
+  "read_image",
+  "str_replace_editor",
+  "write"
+]);
+
+// src/shared/access-cut.js
+function accessCut(bot) {
+  const denied = Array.isArray(bot?.denyTools) ? bot.denyTools : [];
+  const cut = [];
+  if (NATIVE_AGENTS.includes(effectiveMarkOf(bot)) && bot?.nativeToolsBlock !== void 0) cut.push("native");
+  if (bot?.shell === false || denied.includes("bash")) cut.push("terminal");
+  if (FILE_TOOLS.some((name) => denied.includes(name))) cut.push("files");
+  return cut;
+}
+
 // src/client/details-drawer.js
 var import_react108 = require("react");
 addStrings(nativeToolsZh);
@@ -48390,18 +48419,29 @@ var hostOf2 = (url) => {
 };
 var shortUrl = (url) => String(url ?? "").replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
 var EMPTY_TABS = { ids: [], active: null };
+var CUT_LABELS = { native: "its coding agent’s own tools", terminal: "Terminal", files: "File tools" };
+function permissionCopyOf(bot, saved) {
+  const cut = presetDanger(saved) ? accessCut(bot) : [];
+  const cli = cut.includes("native") ? void 0 : cliOfBot(bot);
+  const note = cut.length === 0 ? void 0 : t(
+    "Full access is saved, but these tools are off for this Bot: {tools}. It runs only with the tools it keeps.",
+    { tools: cut.map((key) => t(CUT_LABELS[key])).join(", ") }
+  );
+  return { cli, note, cut };
+}
 function PermissionRow({ bot, roster, actions, run: run3 }) {
   const catalog = roster.permissions;
   if (!catalog?.options?.length) {
     return bot.permissionNotOffered === true ? (0, import_react108.createElement)("div", { className: "bt-drawer-permission" }, (0, import_react108.createElement)("div", { className: "bt-section-title" }, t("Permissions")), (0, import_react108.createElement)(PermissionFallback, { owner: bot, catalog })) : null;
   }
+  const copy2 = permissionCopyOf(bot, savedLevelOf(bot, catalog));
   return (0, import_react108.createElement)(
     "div",
     { className: "bt-drawer-permission" },
     (0, import_react108.createElement)("div", { className: "bt-section-title" }, t("Permissions")),
     // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
     // The select explains the current level; its menu lets even a view-only window read every level.
-    (0, import_react108.createElement)(PermissionSelect, { judge: { ...bot.autoJudge, agent: String(bot.model ?? "").split("/")[0] }, catalog: levelsOf(catalog, bot), name: bot.name, saved: savedLevelOf(bot, catalog), askedOf: () => ({ id: bot.id, rev: bot.permissionRev ?? 0 }), replaced: presetName(bot.permission ?? catalog.defaultPreset, catalog), repick: bot.permission === void 0, disabled: Boolean(roster.readOnly), cli: cliOfBot(bot), remote: remoteOfBot(bot), onPick: (permission, asked2) => run3(pickLevel(actions, bot, permission, asked2)) }),
+    (0, import_react108.createElement)(PermissionSelect, { judge: { ...bot.autoJudge, agent: String(bot.model ?? "").split("/")[0] }, catalog: levelsOf(catalog, bot), name: bot.name, saved: savedLevelOf(bot, catalog), askedOf: () => ({ id: bot.id, rev: bot.permissionRev ?? 0 }), replaced: presetName(bot.permission ?? catalog.defaultPreset, catalog), repick: bot.permission === void 0, disabled: Boolean(roster.readOnly), cli: copy2.cli, note: copy2.note, remote: remoteOfBot(bot), onPick: (permission, asked2) => run3(pickLevel(actions, bot, permission, asked2)) }),
     (0, import_react108.createElement)(PermissionFallback, { fallback: bot.permissionFallback, owner: bot, catalog }),
     (0, import_react108.createElement)(AutoMissingNote, { bot, roster }),
     roster.readOnly ? null : (0, import_react108.createElement)("button", { type: "button", className: "bt-more", style: remoteOfBot(bot) ? { textDecoration: "underline", textUnderlineOffset: "0.2em" } : void 0, onClick: () => reopenPermissionChoice(bot.id) }, t("Choose in the chat"))

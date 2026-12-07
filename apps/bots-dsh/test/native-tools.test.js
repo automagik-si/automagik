@@ -67,13 +67,14 @@ test('multiuser, managed, restricted and unknown or Read only levels block eligi
   }
   const rt = runtime()
   rt.omniLinked = () => true
-  assert.equal(rt.nativeToolsBlock(rt.botOf('a')), 'managed')
+  // RFC 0050 amendment: a linked Omni never manages the chief's own tools.
+  assert.notEqual(rt.nativeToolsBlock(rt.botOf('a')), 'managed')
   assert.equal(rt.nativeToolsBlock(rt.botOf('b')), undefined)
   const linked = runtime(RETIRED)
   linked.omniLinked = () => true
-  assert.equal(linked.nativeToolsBlock(linked.botOf('a')), 'managed')
-  assert.equal(linked.nativeToolsFor('group-a'), false)
-  assert.equal(linked.nativeToolsBotOn('a'), false)
+  assert.equal(linked.nativeToolsBlock(linked.botOf('a')), undefined)
+  assert.equal(linked.nativeToolsFor('group-a'), true)
+  assert.equal(linked.nativeToolsBotOn('a'), true)
   assert.equal(linked.nativeToolsBotOn('b'), true)
   t.mock.method(rt, 'omniLinked', () => false)
   t.mock.method(rt.ctx, 'get', () => undefined)

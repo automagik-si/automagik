@@ -201,7 +201,7 @@ test('owner cannot enable native tools for restricted or multiuser Bots, nor sha
 
 // #1564 follow-up (R): once the one-time upgrade has run, the lock it removed no longer refuses ON.
 // A Bot that operates Omni or that another plugin manages stays locked: Omni's plugin takes its
-// tools.
+// tools. The chief is never such a Bot (RFC 0050 amendment), Omni linked or not.
 test('after the upgrade, shared and LiveShare Bots save ON; managed do not', async t => {
   const h = await host(t)
   assert.equal(h.rt.nativeToolsBlock(h.rt.botOf('a')), undefined)
@@ -211,6 +211,9 @@ test('after the upgrade, shared and LiveShare Bots save ON; managed do not', asy
   const cases = [
     ['b', 'shared', () => { h.rt.botOf('b').people = { mode: 'allowlist', allow: ['visitor'] } }, () => { delete h.rt.botOf('b').people }],
     ['b', 'LiveShare', () => { h.ctx.registry.set('sharing', { name: 'liveshare-host', fibers: [fiber] }) }, () => { h.ctx.registry.delete('sharing') }],
+    // RFC 0050 amendment: a linked Omni no longer manages the chief's own tools.
+    ['a', 'Main Bot with Omni linked', () => { h.rt.omniLinked = () => true },
+      () => { h.rt.omniLinked = omniLinked }],
   ]
   for (const [id, label, set, unset] of cases) {
     set()
@@ -226,8 +229,6 @@ test('after the upgrade, shared and LiveShare Bots save ON; managed do not', asy
     }
   }
   const managed = [
-    ['a', 'Main Bot with Omni linked', () => { h.rt.omniLinked = () => true },
-      () => { h.rt.omniLinked = omniLinked }],
     ['b', 'Omni Bot', () => { h.rt.botOf('b').kind = 'omni' },
       () => { delete h.rt.botOf('b').kind }],
     ['b', 'Genie', () => { h.rt.botOf('b').kind = 'genie' }, () => { delete h.rt.botOf('b').kind }],

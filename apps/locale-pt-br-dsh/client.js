@@ -4357,7 +4357,10 @@ const pack = createPack({
     "Only the team owner, signed in to this Automagik Cloud workspace, can change Bitwarden here.": "Só o dono da equipe, conectado a este espaço de trabalho do Automagik Cloud, pode alterar o Bitwarden aqui.",
     "Set Bitwarden up in Settings on this computer.": "Configure o Bitwarden nas Configurações deste computador.",
     "Change Bitwarden in Settings on this computer.": "Altere o Bitwarden nas Configurações deste computador.",
-    "Turn on Vault and Secrets Manager in one click, then enter the access token.": "Ligue o Cofre e o Secrets Manager com um clique e depois digite o token de acesso."
+    "Turn on Vault and Secrets Manager in one click, then enter the access token.": "Ligue o Cofre e o Secrets Manager com um clique e depois digite o token de acesso.",
+    "File tools": "Ferramentas de arquivo",
+    "its coding agent’s own tools": "as ferramentas próprias do agente de código",
+    "Full access is saved, but these tools are off for this Bot: {tools}. It runs only with the tools it keeps.": "O acesso total está salvo, mas estas ferramentas estão desligadas para este Bot: {tools}. Ele roda só com as ferramentas que mantém."
   }
 })
 return Object.defineProperty({ ...pack }, Symbol.toStringTag, { value: 'Module' })

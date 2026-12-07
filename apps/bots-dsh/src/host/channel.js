@@ -5,7 +5,7 @@ import { FILE_TOOLS, filesDenyMirror, filesMirrorState, switchPatch, switchesOf 
 import { createHash, randomUUID } from 'node:crypto'
 import { withGrantHold } from './grants.js'
 import { shellHoldModelOf } from '../shared/routes.js'
-import { coverLegacyOmni, hasLegacyOmniCoverage } from './positions.js'
+import { carriesLegacyOmniStrip, coverLegacyOmni, fullAccessSeat, hasLegacyOmniCoverage, holdsOrchestratorRole, releaseLegacyOmni } from './positions.js'
 import { registryAttachment } from '../shared/roles.js'
 import { createSpaceReads } from './agent-space.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -246,7 +246,7 @@ export function install(rt) {
     ].join('')).join(','),
     rt.cachedDefault() ?? '', rt.cachedBackground?.() ?? '', rt.permissionKey?.() ?? '',
     rt.modelsEpoch?.() ?? 0,
-    Object.values(state.bots).map(bot => [bot.nativeTools === true, rt.nativeToolsBlock(bot) ?? ''].join('/')).join(','),
+    Object.values(state.bots).map(bot => [bot.nativeTools === true || rt.nativeToolsDefaultOn?.(bot) === true, rt.nativeToolsBlock(bot) ?? ''].join('/')).join(','),
     // Antigravity's Details lines (the checked agy version, hooks, plugins, Switch account).
     Object.values(state.bots).map(bot => {
       const notes = antigravityNotes(bot)
@@ -319,6 +319,8 @@ export function install(rt) {
         ...rt.autoViewOf?.(bot),
         ...runningOf(bot),
         ...(nativeToolsBlock === undefined ? {} : { nativeToolsBlock }),
+        // A default ON reads as the switch ON (native-tools.js nativeByDefault).
+        ...(rt.nativeToolsDefaultOn?.(source) === true ? { nativeTools: true, nativeToolsAgent: effectiveMarkOf(source) } : {}),
         ...agyNotes,
         ...(ownTools(bot.model ?? bot.appliedModel) ? { ownTools: true } : {}),
         // A Solver's last delivery: which review the host saw (review-mark.js).
@@ -525,13 +527,16 @@ export function install(rt) {
     && rt.roleRegistry?.of('omni')?.version === state.omniOperator.version
     && operatorPolicyReady(state.omniOperator)
     && rt.teamAvailable?.() === true && (rt.stateWriteProof?.() ?? 'steady') === 'steady'
+  // The chief (any Main Bot) and an Orchestrator keep full access: never a legacy operator.
+  const fullAccess = id => fullAccessSeat(state, id)
+  rt.fullAccessSeat = fullAccess
   const legacyOperator = id => {
     const bot = rt.botOf(id)
-    return bot !== undefined && (rt.isMain(id) || bot.kind === 'omni') && !rt.omniRolePolicyReady(id)
+    return bot !== undefined && bot.kind === 'omni' && !fullAccess(id) && !rt.omniRolePolicyReady(id)
   }
-  const legacyOmniRecorded = id => (state.legacyOmniFromRetired !== true
+  const legacyOmniRecorded = id => !fullAccess(id) && ((state.legacyOmniFromRetired !== true
     && state.positionsFrom?.omni?.operators?.includes(id) === true)
-    || rt.botOf(id)?.legacyOmniCovered === true
+    || rt.botOf(id)?.legacyOmniCovered === true)
   rt.recordedOmniOperator = id => legacyOmniRecorded(id) && !rt.omniRolePolicyReady(id)
   rt.legacyOmniRestrictions = id => rt.recordedOmniOperator(id) || (legacyOperator(id)
     && (omniLinked() || omniFileLinked()))
@@ -559,8 +564,11 @@ export function install(rt) {
   const needsLegacyOmniUnlinkReconcile = () => !legacyReconcileBlocked()
     && omniConfirmedUnlinked()
     && legacyOmniHistory()
-  const reconcileMode = () => needsLegacyOmniLinkReconcile() ? 'link'
-    : needsLegacyOmniUnlinkReconcile() ? 'unlink' : null
+  // A team saved while the strip covered its chief or an Orchestrator gets it back once.
+  const releaseCandidates = () => Object.keys(state.bots).filter(id => fullAccess(id) && carriesLegacyOmniStrip(state, id))
+  const reconcileMode = () => !handoffInProgress && releaseCandidates().length > 0 ? 'release'
+    : needsLegacyOmniLinkReconcile() ? 'link'
+      : needsLegacyOmniUnlinkReconcile() ? 'unlink' : null
   rt.needsLegacyOmniReconcile = () => state.positions === 1 && reconcileMode() !== null
   const securityWatchOf = ids => ids.map(id => {
     const bot = rt.botOf(id)
@@ -568,11 +576,58 @@ export function install(rt) {
   })
   const reconcileLegacyOmniOnce = async () => {
     if (state.positions !== 1 || rt.chiefRecovery?.() || rt.holdsLock?.() !== true
-      || rt.teamAvailable?.() !== true || (rt.stateWriteProof?.() ?? 'steady') !== 'steady'
-      || legacyReconcileBlocked()) return false
+      || rt.teamAvailable?.() !== true || (rt.stateWriteProof?.() ?? 'steady') !== 'steady') return false
     const mode = reconcileMode()
     if (mode === null) return false
     const attemptKey = `${state.revision}:${mode}`
+    if (mode === 'release') {
+      const proof = rt.teamGeneration()
+      const ids = releaseCandidates()
+      const baseline = JSON.stringify(securityWatchOf(ids))
+      const check = () => {
+        if (state.positions !== 1 || rt.chiefRecovery?.() || !rt.sameTeam(proof) || handoffInProgress
+          || (rt.stateWriteProof?.() ?? 'steady') !== 'steady'
+          || JSON.stringify(securityWatchOf(ids)) !== baseline) {
+          throw refusal('The team changed while lifting the legacy Omni strip.')
+        }
+      }
+      const release = team => {
+        const released = []
+        for (const id of ids) {
+          const bot = team.bots[id]
+          if (!bot) continue
+          const { bot: next, staleFiles } = releaseLegacyOmni(bot)
+          for (const key of Object.keys(bot)) if (!Object.hasOwn(next, key)) delete bot[key]
+          Object.assign(bot, next)
+          released.push([id, staleFiles])
+        }
+        const operators = team.positionsFrom?.omni?.operators
+        if (Array.isArray(operators)) team.positionsFrom.omni.operators = operators.filter(id => !ids.includes(id))
+        return released
+      }
+      let released = []
+      try {
+        await withGrantHold(rt, { all: true }, () => securityWatchOf(ids), async () => {
+          await rt.saveCopy(copy => { check(); release(copy) }, { durable: true, beforeCommit: check, afterWrite: () => {
+            released = release(state)
+            for (const [id] of released) rt.dropGrantsForBot?.(id)
+          } })
+        })
+      } catch (error) {
+        failedReconcileKey = attemptKey
+        rt.warn('ds-bot: lifting the legacy Omni strip from the chief failed: %s', error)
+        return false
+      }
+      failedReconcileKey = null
+      for (const [id, staleFiles] of released) {
+        if (staleFiles) {
+          rt.warn('ds-bot: %s keeps its file denials: their Files provenance is stale, so only the legacy Omni denials were lifted. Review the Advanced denied tools list.', id)
+        }
+      }
+      await rt.refreshPositionTools()
+      return true
+    }
+    if (legacyReconcileBlocked()) return false
     if (mode === 'link') {
       const proof = rt.teamGeneration()
       const candidates = Object.keys(state.bots).filter(id => legacyOperator(id)
@@ -604,7 +659,7 @@ export function install(rt) {
           const skipped = []
           for (const id of candidates) {
             const bot = rt.botOf(id)
-            if (!bot || !(state.mainBotIds.includes(id) || bot.kind === 'omni') || rt.omniRolePolicyReady(id)) continue
+            if (!bot || bot.kind !== 'omni' || fullAccess(id) || rt.omniRolePolicyReady(id)) continue
             if (hasLegacyOmniCoverage(bot)) {
               if (!rt.recordedOmniOperator(id)) planned.set(id, {})
               continue
@@ -785,7 +840,7 @@ export function install(rt) {
     }
   }, 'ds-bot: Omni task masks')
   rt.coverNewOmni = bot => {
-    if (state.positions !== 1 || bot.kind !== 'omni') return
+    if (state.positions !== 1 || bot.kind !== 'omni' || holdsOrchestratorRole(bot)) return
     const linked = rt.positionOmniLink()
     if (linked === undefined || (linked && !rt.positionOmniProvider())) throw refusal('Omni linkage could not be verified.')
     if (linked) {
@@ -934,7 +989,9 @@ export function install(rt) {
       return switches
     }
     const partial = FILE_TOOLS.some(name => !LEGACY_OMNI_FILE_TRIM.has(name) && !denied.has(name))
-    return { ...switches, terminal: switches.terminal && (omniLinked() || rt.recordedOmniOperator(bot.id)) ? legacyTerminal(bot, denied) : switches.terminal,
+    // The held bash is the strip's, not the owner's: Terminal reads the other terminal tools.
+    const shell = bot.shell !== false
+    return { ...switches, terminal: shell && (omniLinked() || rt.recordedOmniOperator(bot.id)) ? legacyTerminal(bot, denied) : switches.terminal,
       files: partial ? 'partial' : false,
       ...(partial ? { filesHeldByOmni: [...LEGACY_OMNI_FILE_TRIM] } : {}) }
   }

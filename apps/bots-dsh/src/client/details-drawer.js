@@ -27,6 +27,7 @@ import { nativeSwitchView, nativeToolsCopy, nativeToolsZh } from './native-tools
 import { BotPills } from './capability-pills.js'
 import { GrantList } from './grants.js'
 import { effectiveMarkOf } from '../shared/native-tools.js'
+import { accessCut } from '../shared/access-cut.js'
 import { OWN_TOOLS_NOTICE, ownToolsNotice } from '../shared/own-tools.js'
 import { guardLevelOf, reviewGuardView, reviewMarkText, solverAutoView } from './solver-draft.js'
 import { REVIEW_GUARD_COPY } from '../shared/review-guard.js'
@@ -84,8 +85,20 @@ const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '
 const shortUrl = url => String(url ?? '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
 const EMPTY_TABS = { ids: [], active: null }
 
+// What Details says of a full-access level: the CLI's own mode only while no policy locks
+// the CLI's own tools, and never full access while any of the Bot's tools are cut.
+const CUT_LABELS = { native: 'its coding agent’s own tools', terminal: 'Terminal', files: 'File tools' }
+export function permissionCopyOf(bot, saved) {
+  const cut = presetDanger(saved) ? accessCut(bot) : []
+  const cli = cut.includes('native') ? undefined : cliOfBot(bot)
+  const note = cut.length === 0 ? undefined
+    : t('Full access is saved, but these tools are off for this Bot: {tools}. It runs only with the tools it keeps.',
+      { tools: cut.map(key => t(CUT_LABELS[key])).join(', ') })
+  return { cli, note, cut }
+}
+
 // The Bot's permission preset, from the presets DeepSeek Harness offers.
-function PermissionRow({ bot, roster, actions, run }) {
+export function PermissionRow({ bot, roster, actions, run }) {
   const catalog = roster.permissions
   // With no level to choose from, a saved level that is no longer offered is still told.
   if (!catalog?.options?.length) {
@@ -93,11 +106,12 @@ function PermissionRow({ bot, roster, actions, run }) {
       ? h('div', { className: 'bt-drawer-permission' }, h('div', { className: 'bt-section-title' }, t('Permissions')), h(PermissionFallback, { owner: bot, catalog }))
       : null
   }
+  const copy = permissionCopyOf(bot, savedLevelOf(bot, catalog))
   return h('div', { className: 'bt-drawer-permission' },
     h('div', { className: 'bt-section-title' }, t('Permissions')),
     // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
     // The select explains the current level; its menu lets even a view-only window read every level.
-    h(PermissionSelect, { judge: { ...bot.autoJudge, agent: String(bot.model ?? '').split('/')[0] }, catalog: levelsOf(catalog, bot), name: bot.name, saved: savedLevelOf(bot, catalog), askedOf: () => ({ id: bot.id, rev: bot.permissionRev ?? 0 }), replaced: presetName(bot.permission ?? catalog.defaultPreset, catalog), repick: bot.permission === undefined, disabled: Boolean(roster.readOnly), cli: cliOfBot(bot), remote: remoteOfBot(bot), onPick: (permission, asked) => run(pickLevel(actions, bot, permission, asked)) }),
+    h(PermissionSelect, { judge: { ...bot.autoJudge, agent: String(bot.model ?? '').split('/')[0] }, catalog: levelsOf(catalog, bot), name: bot.name, saved: savedLevelOf(bot, catalog), askedOf: () => ({ id: bot.id, rev: bot.permissionRev ?? 0 }), replaced: presetName(bot.permission ?? catalog.defaultPreset, catalog), repick: bot.permission === undefined, disabled: Boolean(roster.readOnly), cli: copy.cli, note: copy.note, remote: remoteOfBot(bot), onPick: (permission, asked) => run(pickLevel(actions, bot, permission, asked)) }),
     h(PermissionFallback, { fallback: bot.permissionFallback, owner: bot, catalog }),
     h(AutoMissingNote, { bot, roster }),
     roster.readOnly ? null : h('button', { type: 'button', className: 'bt-more', style: remoteOfBot(bot) ? { textDecoration: 'underline', textUnderlineOffset: '0.2em' } : undefined, onClick: () => reopenPermissionChoice(bot.id) }, t('Choose in the chat')))
