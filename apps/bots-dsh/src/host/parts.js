@@ -55,7 +55,7 @@ import { checkShownView, normalizeView, readViewReply, viewCardText, viewReply, 
 // (runtime context, a working-directory notice), an earlier handoff package and the request
 // for a handoff note an agent switch sends the outgoing agent are not.
 export function saidSomething(messages) {
-  return (messages ?? []).some(message => message?.role === 'user'
+  return (messages ?? []).some(message => (message?.role === 'user' || (message?.role === undefined && opensTurn(message)))
     && message.source?.handoff !== true
     && message.source?.role !== 'handoff-note'
     && message.source?.role !== 'kickoff'
@@ -66,7 +66,7 @@ export function saidSomething(messages) {
 // Source kinds that describe the environment of this part, plus the Bot's own memory recall.
 const CROSSING_CONTEXT = new Set([
   'runtime-context', 'working-directory', 'time-context', 'tmux-context', 'agent-instructions',
-  'skill-catalog', 'plan-mode', 'ds-bot-time-context', 'ds-bot-memory-recall',
+  'skill-catalog', 'plan-mode', 'ds-bot-time-context', 'ds-bot-memory-recall', 'ds-bot-group-memory',
 ])
 // DSH's modelSwitchNotice and the Bot's fallbackNotice share the source kind and form.
 // Only DSH's route notice has this text framing. The fallback notice carries turn content.
@@ -412,15 +412,27 @@ export function install(rt) {
   }
   const tokensOf = session => tokenUsage(session).tokens ?? undefined
   const clock = createClock(config.timeZone)
-  // Replacing a handoff must shrink the request, not just create another Session.
+  // A replacement must make room even when the provider's real window is unknown.
   async function canMakeRoom(agent, carry = []) {
     const session = agent.session
     const messages = session.deriveMessages()
-    if (!messages.some(message => message.source?.handoff === true)) return true
     const place = placeOf(agent.id)
-    const room = rt.roomOf(place.roomId)
+    if (place === undefined) return false
     const parts = partsOf(place.botId, place.roomId)
     const previous = parts.at(-2)
+    const replaceable = message => message.role !== 'system' && message.role !== 'developer'
+      && !CROSSING_CONTEXT.has(message.source?.kind)
+    const historyMessages = messages.filter(replaceable)
+    const handoff = historyMessages.some(message => message.source?.handoff === true)
+    const base = historyMessages.length < messages.length || historyMessages.some(message => message.source?.role === 'kickoff')
+    // A first part with no recorded base or handoff can still use the ordinary recovery path.
+    if (!handoff && !base && previous?.fallback !== 'overflow') return true
+    // Kickoff, a prior handoff, and its synthetic reply cannot justify another recovery.
+    // A real pending request may still fit if the existing handoff is shortened.
+    if (!saidSomething(historyMessages) && !saidSomething(carry.filter(replaceable))
+      && !historyMessages.some(message => message.role === 'tool' || (message.role === 'assistant' && textOf(message.content) !== HANDOFF_ACK))) return false
+
+    const room = rt.roomOf(place.roomId)
     const lines = await contextLines(session).catch(() => undefined)
     const recentTokens = policyOf(session.id).recentTokens
     const budget = Math.min(recentTokens, Math.floor((lines?.check ?? 4 * recentTokens) / 4))
@@ -438,12 +450,17 @@ export function install(rt) {
     const measured = usage.measurement
     // Images in the replaced history must use the same route pricing as the total.
     const history = measured?.nodes === undefined
-      ? messages.filter(message => message.role !== 'system').reduce((total, message) => total + size(message), 0)
-      : measured.nodes.filter(node => session.eventAt(node.seq).type !== 'system/message').reduce((total, node) => total + node.tokens, 0)
+      ? historyMessages.reduce((total, message) => total + size(message), 0)
+      : measured.nodes.reduce((total, node) => {
+        const event = session.eventAt(node.seq)
+        if (event?.type === 'system/message' || event?.type === 'developer/message'
+          || (event?.type === 'user/message' && CROSSING_CONTEXT.has(event.data.source?.kind))) return total
+        return total + node.tokens
+      }, 0)
     const pending = carry.reduce((total, message) => total + size(message), 0)
     const replacement = size({ role: 'user', content: [{ type: 'text', text }] }) + pending
     const tokens = usage.tokens ?? undefined
-    // The system prompt and tool definitions stay; pending input is forwarded whole.
+    // The prompts, tools, and injected context stay; pending input is forwarded whole.
     return replacement < history + pending
       && (lines === undefined || tokens === undefined || tokens - history + replacement <= lines.usable)
   }
@@ -582,6 +599,7 @@ export function install(rt) {
   const toolHistoryRecovered = new Map()
   const autoSwitchStreak = new Map()
   const localAgentLostStreak = new Map()
+  const syntheticTurnEnds = new Set()
   const forgetSessionParts = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
     agents.delete(sessionId)
@@ -593,6 +611,7 @@ export function install(rt) {
     switchRanges.delete(sessionId)
     rescued.delete(sessionId)
     toolHistoryRecovered.delete(sessionId)
+    syntheticTurnEnds.delete(sessionId)
     keptRoutes.delete(sessionId)
   }
   rt.onSessionReleased?.(forgetSessionParts)
@@ -1817,7 +1836,7 @@ export function install(rt) {
       const place = placeOf(agentId)
       if (place === undefined || switches.has(agentId) || checkpoints.has(agentId) || readOnly() || pinned(agentId)) return false
       const ownerKey = place.roomId === undefined ? place.botId : `${place.roomId}:${place.botId ?? 'room'}`
-      if (failed !== undefined) {
+      if (failed !== undefined || overflow) {
         const streak = (autoSwitchStreak.get(ownerKey) ?? 0) + 1
         autoSwitchStreak.set(ownerKey, streak)
         if (streak > AUTO_SWITCH_RESUME_LIMIT) {
@@ -3283,9 +3302,11 @@ export function install(rt) {
   // turn as completed, where a reject ends it as blocked, which other listeners read as
   // a failure. Later in a turn an empty batch would run another model step, and a turn
   // carried through a steer cut keeps its reject, since a completed turn reads as answered.
-  const takeOverStep = (agent, payload) => (payload.step === 1 && rt.live.get(agent.id)?.carried !== true
-    ? { kind: 'enter', messages: [] }
-    : { kind: 'reject' })
+  const takeOverStep = (agent, payload) => {
+    if (payload.step !== 1 || rt.live.get(agent.id)?.carried === true) return { kind: 'reject' }
+    syntheticTurnEnds.add(agent.id)
+    return { kind: 'enter', messages: [] }
+  }
 
   // Runs first: an earlier part hands its input on, a part past the hard line makes
   // room before the step (condensed in place, or it stops and goes on in a fresh
@@ -3570,12 +3591,14 @@ export function install(rt) {
   }, { prepend: true })
 
   ctx.on('session/event', (session, event) => {
+    if (session?.id && event?.type === 'turn/start') syntheticTurnEnds.delete(session.id)
     if (session?.id && event?.type === 'turn/end') {
+      const synthetic = syntheticTurnEnds.delete(session.id)
       const reason = event.data?.reason
       const place = placeOf(session.id)
       const ownerKey = place === undefined ? undefined : (place.roomId === undefined ? place.botId : `${place.roomId}:${place.botId ?? 'room'}`)
       if (reason?.kind === 'completed' && ownerKey !== undefined) {
-        autoSwitchStreak.delete(ownerKey)
+        if (!synthetic) autoSwitchStreak.delete(ownerKey)
         localAgentLostStreak.delete(ownerKey)
       } else if (reason?.kind === 'error' && normalizeFailureCode(reason.error) === 'LOCAL_AGENT_SESSION_LOST' && ownerKey !== undefined) {
         const nextLost = (localAgentLostStreak.get(ownerKey) ?? 0) + 1
@@ -3730,6 +3753,7 @@ export function install(rt) {
     const opened = batch.filter(message => message.source?.role !== 'handoff-note' && opensTurn(message))
     const bare = !noting && opened.length > 0 && opened.every(message => message.source.kind === SOURCE_KIND && message.source.handoff === true && message.source.resume !== true)
     if (!bare) return next()
+    syntheticTurnEnds.add(options.sessionId)
     if (awaiting.has(options.sessionId)) acked.add(options.sessionId)
     return (async function* acknowledge() {
       yield { type: 'block-start', index: 0, blockType: 'text' }

@@ -11,7 +11,7 @@ import { apply } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { install as installTurns } from '../src/host/turns.js'
 import { install as installParts } from '../src/host/parts.js'
-import { HANDOFF_ACK, SOURCE_KIND, SWITCH_CUT } from '../src/host/constants.js'
+import { AUTO_SWITCH_RESUME_LIMIT, HANDOFF_ACK, SOURCE_KIND, SWITCH_CUT } from '../src/host/constants.js'
 import { estimateTokens } from '../src/host/text.js'
 
 let rt
@@ -980,6 +980,143 @@ test('a failed turn past the hard line keeps the real error instead of switching
   assert.equal(made, 0)
   assert.equal(agent.session.eventAt(1).data.reason.error, error)
 })
+
+for (const contextWindow of [undefined, 128_000]) {
+  for (const path of ['meter nodes', 'derived messages']) {
+    test(`oversized re-injected context stays in the same part (${contextWindow ?? 'unknown window'}, ${path})`, async (t) => {
+      const { ctx, agentOf, fire, stop } = await start(team())
+      t.after(stop)
+      const meterCtx = new Context()
+      meterCtx.provide('sessionProjections', { register() {} })
+      await meterCtx.plugin(TokenMeter)
+      t.after(() => meterCtx.fiber.dispose())
+      const meter = meterCtx.tokenMeter
+      const get = ctx.get
+      ctx.get = name => name === 'tokenMeter' ? {
+        measure(session) {
+          const { totalTokens, nodes } = meter.measure(session)
+          return path === 'meter nodes' ? { totalTokens, nodes } : { totalTokens }
+        },
+        estimateMessage: message => meter.estimateMessage(message),
+      } : get(name)
+      ctx.llm.resolveModelInfo = async () => ({ context: { contextWindow } })
+      let made = 0
+      ctx.sessionController.create = async () => ({ sessionId: `s${++made}` })
+      const agent = agentOf('b')
+      const bot = rt.botOf('b')
+
+      for (const history of ['kickoff', 'handoff only', 'short request', 'overflow without handoff']) {
+        const session = Session.create(agent.id)
+        agent.session = session
+        const surface = { surfaceOp: 'append' }
+        const user = (source, text) => session.append('user/message', { role: 'user', source, content: textBlock(text) }, surface)
+        session.append('request/header', { header: { config: { provider: 'custom', model: 'model' } } })
+        for (const kind of ['skill-catalog', 'agent-instructions', 'runtime-context']) user({ kind }, kind.padEnd(30_000, 'x'))
+        bot.segments = history === 'kickoff' ? [] : [{ sessionId: 'old', tokens: 30_426, fallback: 'overflow', endedAt: 1 }]
+        if (history === 'kickoff' || history === 'overflow without handoff') user({ kind: SOURCE_KIND, role: 'kickoff' }, 'Start setup.')
+        if (history === 'handoff only') user({ kind: SOURCE_KIND, handoff: true, resume: true }, 'Reference. '.padEnd(8_000, 'x'))
+        if (history === 'short request') {
+          user({ kind: SOURCE_KIND, handoff: true, resume: true }, 'Previous part.')
+          user({ kind: 'user' }, 'Continue.')
+        }
+        const system = { role: 'system', content: textBlock('x'.repeat(4 * (30_426 - meter.measure(session).totalTokens - 4))) }
+        session.append('system/message', { turn: 1, step: 1, message: system }, surface)
+        const tokens = meter.measure(session).totalTokens
+        assert.equal(tokens, 30_426)
+        const providerLimit = 30_000
+        assert.ok(tokens > providerLimit && (contextWindow === undefined || tokens < contextWindow))
+        const failure = { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'The provider rejected the request size.' }
+        await fire('agent/request-error', { agent, failure, signal: AbortSignal.timeout(60_000) })
+        const jobs = [...rt.switchJobs()]
+        await Promise.all(jobs.map(job => job.finished))
+        assert.equal(jobs.length, 0, history)
+        assert.equal(bot.sessionId, agent.id, history)
+        assert.equal(made, 0, history)
+      }
+    })
+  }
+}
+
+for (const completion of ['handoff acknowledgement', 'pre-step takeover', 'model reply']) {
+  test(`overflow recovery across a ${completion}`, async (t) => {
+    const { ctx, agentOf, emit, fire, stop } = await start(team())
+    t.after(stop)
+    let made = 0
+    ctx.sessionController.create = async () => ({ sessionId: `s${++made}` })
+    const bot = rt.botOf('b')
+    const failure = { code: 'CONTEXT_WINDOW_EXCEEDED' }
+    const overflow = agent => fire('agent/request-error', { agent, failure, signal: AbortSignal.timeout(60_000) })
+    const completed = { kind: 'completed' }
+    const preStep = ctx.listeners.get('agent/pre-step').find(listener => listener.toString().includes('switchBeforeStep'))
+    const acknowledge = ctx.listeners.get('llm/stream').find(listener => listener.toString().includes('HANDOFF_ACK'))
+    const limit = AUTO_SWITCH_RESUME_LIMIT + (completion === 'model reply' ? 1 : 0)
+
+    for (let attempt = 1; attempt <= limit; attempt += 1) {
+      const id = bot.sessionId
+      const agent = agentOf(id)
+      const idle = Promise.withResolvers()
+      if (completion === 'pre-step takeover') agent.whenIdle = () => idle.promise
+      try {
+        emit(id, 'turn/start', { turn: 2 })
+        emit(id, 'user/message', { source: { kind: 'user' }, content: textBlock('New request. '.padEnd(8_000, 'x')) })
+        await overflow(agent)
+        emit(id, 'turn/end', { turn: 2, reason: { kind: 'error', error: failure } })
+        if (completion === 'pre-step takeover') {
+          emit(id, 'turn/start', { turn: 3 })
+          const result = await preStep({ agent, step: 1, messages: [] }, async () => 'next')
+          assert.deepEqual(result, { kind: 'enter', messages: [] })
+          emit(id, 'turn/end', { turn: 3, reason: completed })
+        }
+      } finally { idle.resolve() }
+
+      const next = `s${attempt}`
+      await settled(() => bot.sessionId === next && [...rt.switchJobs()].length === 0)
+      assert.equal(bot.sessionId, next)
+      assert.equal(bot.segments.at(-1).fallback, 'overflow')
+      const handoff = agentOf(next).calls.find(([, message]) => message.source?.handoff)?.[1]
+      assert.ok(handoff)
+      if (completion === 'handoff acknowledgement') {
+        const opening = { ...handoff, source: { ...handoff.source, resume: false } }
+        emit(next, 'turn/start', { turn: 1 })
+        emit(next, 'user/message', opening)
+        const stream = acknowledge({ sessionId: next, messages: [opening] }, () => assert.fail('synthetic handoff called the model'))
+        const chunks = await Array.fromAsync(stream)
+        const reply = chunks.find(chunk => chunk.type === 'text-delta')?.text
+        assert.equal(reply, HANDOFF_ACK)
+        emit(next, 'assistant/message', assistantText(reply))
+        emit(next, 'turn/end', { turn: 1, reason: completed })
+      } else {
+        emit(next, 'user/message', handoff)
+        if (completion === 'model reply' && attempt === 1) {
+          emit(next, 'turn/start', { turn: 1 })
+          emit(next, 'assistant/message', assistantText('Done.'))
+          emit(next, 'turn/end', { turn: 1, reason: completed })
+        }
+      }
+    }
+
+    const id = bot.sessionId
+    const agent = agentOf(id)
+    agent.session.deriveMessages().push({ role: 'user', source: { kind: 'user' }, content: textBlock('Earlier request. '.padEnd(8_000, 'x')) })
+    const greeting = { text: 'Start setup.' }
+    bot.kickoff = greeting
+    bot.model = 'custom/model'
+    rt.waitForModel = async () => bot.model
+    assert.equal(await rt.releaseKickoff(bot), true)
+    const kickoffs = () => agent.calls.filter(([, message]) => message.source?.role === 'kickoff')
+    await settled(() => kickoffs().length > 0)
+    assert.equal(kickoffs().length, 1)
+    emit(id, 'turn/start', { turn: 2 })
+    emit(id, 'user/message', kickoffs()[0][1])
+    await overflow(agent)
+    emit(id, 'turn/end', { turn: 2, reason: { kind: 'error', error: failure } })
+    await Promise.all([...rt.switchJobs()].map(job => job.finished))
+    assert.equal(bot.blocked?.code, 'TURN_PAUSED_SWITCH_LIMIT')
+    assert.deepEqual(bot.kickoff, greeting)
+    assert.equal(kickoffs().length, 1)
+    assert.equal(made, limit)
+  })
+}
 
 for (const id of ['b', 'gb']) {
   test(`model-priced images after a handoff can make room by switching (${id})`, async (t) => {
