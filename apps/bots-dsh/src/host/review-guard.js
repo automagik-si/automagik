@@ -28,7 +28,7 @@ export const actualSolver = bot => !!bot && (isSolverBot(bot) || isWrittenSolver
 export const OPEN_TEAM_TOOLS = Object.freeze([
   'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors', 'read_own_chat',
   'read_group_chat', 'read_browser', 'recall', 'remember', 'forget', 'load_skill',
-  'ask_user', 'request_secret', 'request_connector', 'show_view', 'show_settings', 'propose_bot_change',
+  'ask_user', 'request_secret', 'request_connector', 'show_view', 'show_settings', 'connect_bitwarden', 'propose_bot_change',
   'update_bot', 'message_bot', 'solver_progress',
 ])
 // The team tools held while the plan waits: they change the team, act outside it or start work.

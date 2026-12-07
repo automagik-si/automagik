@@ -140,7 +140,14 @@ test('with Vault off or absent, a mapped-only row stays visible and offers no ac
     assert.equal(status.length, 1)
     assert.equal(text(status[0]), notice)
     assert.match(text(rendered), /FIXTURE_KEYVault purposeUnavailableFrom a vault/)
-    assert.equal(nodes(rendered, node => node.type === 'button' || node.type === 'a'
+    // Connect Bitwarden (bitwarden-card.js) is the page's setup entry, the way to turn Vault on,
+    // so it stays offered; the mapped-only row and the rest of the page offer no action.
+    const bitwarden = node => node?.props?.key === 'bitwarden'
+    assert.equal(nodes(rendered, bitwarden).length, 1)
+    const outside = node => Array.isArray(node) ? node.flatMap(outside)
+      : !node || typeof node !== 'object' || bitwarden(node) ? []
+        : [node, ...outside(node.props.children)]
+    assert.equal(outside(rendered).filter(node => node.type === 'button' || node.type === 'a'
       || typeof node.props.onClick === 'function').length, 0)
   }
 })
