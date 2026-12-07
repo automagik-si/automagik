@@ -1,5 +1,5 @@
-import { hydrateFeedsWithMeta } from './catalogs.js?v=156dcf17'
-import { byId, renderLiveMetricsBadge } from './dom.js?v=156dcf17'
+import { hydrateFeedsWithMeta } from './catalogs.js?v=9f7b4baa'
+import { byId, renderLiveMetricsBadge } from './dom.js?v=9f7b4baa'
 
 export function mountRefresh(load, render, describe, { alertId, hydrateSpecs, bundledTimestamp } = {}) {
   const refresh = byId('refresh-feeds')

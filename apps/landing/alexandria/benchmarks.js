@@ -12,11 +12,11 @@ import {
   alexBenchPillarSummary, isAlexBench, isDecisionRouters, isEngineRanking, isGPUCatalog, isModelCatalog,
   isOpenBooks, isPowerTrioBench, isVerifiedPillarStatus, loadAlexBench, loadDecisionRouters,
   loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=156dcf17'
-import { badge, byId, cell, choiceButton, definition, node, number, usd } from './dom.js?v=156dcf17'
-import { mountFrontierChart } from './frontier-chart.js?v=156dcf17'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=156dcf17'
-import { mountRefresh } from './refresh.js?v=156dcf17'
+} from './catalogs.js?v=9f7b4baa'
+import { badge, byId, cell, choiceButton, definition, node, number, usd } from './dom.js?v=9f7b4baa'
+import { mountFrontierChart } from './frontier-chart.js?v=9f7b4baa'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=9f7b4baa'
+import { mountRefresh } from './refresh.js?v=9f7b4baa'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -834,6 +834,12 @@ export function buildPowerTrioComparison(powerTrio) {
   }
 }
 
+export function formatLeakGuardVerdict(leakPct) {
+  if (!Number.isFinite(leakPct) || leakPct < 0) return { passed: false, label: 'Leak check unavailable' }
+  if (leakPct === 0) return { passed: true, label: '0.0% leak verified (anti-collision PASS)' }
+  return { passed: false, label: `${number(leakPct, 1, 1)}% cross-image leak (FAIL)` }
+}
+
 function mountPowerTrioSection(powerTrio, state) {
   const kpiHost = byId('powertrio-kpis')
   const tabsHost = byId('powertrio-tabs')
@@ -893,10 +899,17 @@ function mountPowerTrioSection(powerTrio, state) {
         const y = pad.top + idx * rowH
         svg.append(svgNode('text', { class: 'frontier-bar-label', x: pad.left - 10, y: y + 20, 'text-anchor': 'end' }, row.label))
         if (row.isZeroGuard) {
-          svg.append(
-            svgNode('rect', { class: 'frontier-bar-track', x: pad.left, y: y + 10, width: plotW, height: 14, rx: 3 }),
-            svgNode('text', { class: 'think-svg-delta', x: pad.left + 8, y: y + 21 }, '0.0% leak verified (anti-collision PASS)'),
-          )
+          const verdict = formatLeakGuardVerdict(row.after)
+          svg.append(svgNode('rect', { class: 'frontier-bar-track', x: pad.left, y: y + 10, width: plotW, height: 14, rx: 3 }))
+          if (!verdict.passed && row.after > 0) {
+            const leakW = Math.max(4, (Math.min(100, row.after) / 100) * plotW)
+            svg.append(
+              svgNode('rect', { class: 'powertrio-bar-before', x: pad.left, y: y + 10, width: +leakW.toFixed(1), height: 14, rx: 3 }),
+              svgNode('text', { class: 'powertrio-leak-fail', x: pad.left + leakW + 8, y: y + 21 }, verdict.label),
+            )
+          } else {
+            svg.append(svgNode('text', { class: 'think-svg-delta', x: pad.left + 8, y: y + 21 }, verdict.label))
+          }
         } else {
           const afterW = Math.max(3, (row.after / 100) * plotW)
           svg.append(

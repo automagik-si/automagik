@@ -176,6 +176,16 @@ function normalizeEtag(value) {
   return value.trim().replace(/^W\//i, '').replace(/^"|"$/g, '')
 }
 
+function etagMatches(ifNoneMatchHeader, etag) {
+  if (typeof ifNoneMatchHeader !== 'string' || !ifNoneMatchHeader.trim() || !etag) return false
+  const target = normalizeEtag(etag)
+  if (!target) return false
+  return ifNoneMatchHeader.split(',').some(part => {
+    const trimmed = part.trim()
+    return trimmed === '*' || normalizeEtag(trimmed) === target
+  })
+}
+
 function canonicalCacheRequest(requestUrl, feed) {
   try {
     const origin = new URL(requestUrl).origin
@@ -249,13 +259,12 @@ export async function onRequest({
 
     const cache = edgeCache()
     const cacheKey = cache ? canonicalCacheRequest(request.url, feed) : null
-    const ifNoneMatch = normalizeEtag(request.headers.get('if-none-match'))
+    const ifNoneMatchHeader = request.headers.get('if-none-match') ?? ''
     if (cache && cacheKey) {
       try {
         const cached = await cache.match(cacheKey)
         if (cached) {
-          const cachedEtag = normalizeEtag(cached.headers.get('etag'))
-          if (ifNoneMatch && cachedEtag && ifNoneMatch === cachedEtag) {
+          if (etagMatches(ifNoneMatchHeader, cached.headers.get('etag'))) {
             return new Response(null, { status: 304, headers: cached.headers })
           }
           return method === 'HEAD'
@@ -286,7 +295,7 @@ export async function onRequest({
         }
         const body = JSON.stringify({ source: 'd1', feeds })
         const etag = await hash(body)
-        if (ifNoneMatch && ifNoneMatch === etag) {
+        if (etagMatches(ifNoneMatchHeader, etag)) {
           return new Response(null, {
             status: 304,
             headers: apiHeaders({
@@ -316,7 +325,7 @@ export async function onRequest({
         return withNoStore({ error: 'feed_not_published', feed }, 404)
       }
       const etag = String(row.sha256 ?? '')
-      if (etag && ifNoneMatch && ifNoneMatch === etag) {
+      if (etagMatches(ifNoneMatchHeader, etag)) {
         return new Response(null, {
           status: 304,
           headers: apiHeaders({

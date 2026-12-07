@@ -31,7 +31,8 @@ import {
 import { hash } from './waitlist/lib/shared.js'
 import {
   buildDecisionRouterRows, buildPowerTrioComparison, computeParetoFrontier, formatBenchFeedStatus, formatJudgeName,
-  formatQuantArmExtra, gpuHourlyRent, isReference5090Run, niceBounds, normalizeGpuName, pairUnfoldVoiceArms, signed,
+  formatLeakGuardVerdict, formatQuantArmExtra, gpuHourlyRent, isReference5090Run, niceBounds, normalizeGpuName,
+  pairUnfoldVoiceArms, signed,
 } from './alexandria/benchmarks.js'
 import { launchCopy, selectTopRealismJudge } from './alexandria/overview.js'
 import {
@@ -3663,6 +3664,8 @@ test('Power-Trio (+27.8pp / MM 0%->95%) and 9-model Apache-2.0 Decision Router f
   assert.equal(pt.routerAccPct, 97.6)
   assert.equal(pt.domainRows.length, 5)
   assert.equal(pt.mmRows.length, 6)
+  assert.deepEqual(formatLeakGuardVerdict(0), { passed: true, label: '0.0% leak verified (anti-collision PASS)' })
+  assert.deepEqual(formatLeakGuardVerdict(4.5), { passed: false, label: '4.5% cross-image leak (FAIL)' })
   assert.doesNotMatch(JSON.stringify(pt), /RTX 5090|RTX PRO 6000|CMP 170HX/i)
 
   const routers = buildDecisionRouterRows(decisionRouters)
@@ -3834,7 +3837,7 @@ test('Public Metrics DB API serves edge-cached feeds with ETag/304 and enforces 
     const notModified = await metricsOnRequest({
       request: new Request(`https://automagik.si/api/alexandria/metrics/${feedName}`, {
         method: 'GET',
-        headers: { 'if-none-match': etag },
+        headers: { 'if-none-match': `"stale-etag", W/${etag}` },
       }),
       env: { ALEXANDRIA_METRICS_DB: db },
     })
