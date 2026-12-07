@@ -1,8 +1,8 @@
 // Local Models & GPU Recipes page (/alexandria/recipes/).
 // Hardware SKU names live here (and in /alexandria/calculator/), paired with clear decision
 // thresholds answering whether it is time to stay on API, rent a dedicated GPU, or buy local.
-import { loadGPUEconomics, loadRecipes, standardGPUIds } from './catalogs.js?v=7c4e36df'
-import { badge, byId, choiceButton, link, node, number, usd } from './dom.js?v=7c4e36df'
+import { loadGPUEconomics, loadRecipes, standardGPUIds } from './catalogs.js?v=119c7819'
+import { badge, byId, choiceButton, link, node, number, usd } from './dom.js?v=119c7819'
 
 function copyText(text, button) {
   if (!navigator.clipboard?.writeText) {
@@ -18,6 +18,34 @@ function copyText(text, button) {
   })
 }
 
+function bestVerifiedSaturated(metrics) {
+  if (!metrics || typeof metrics !== 'object') return { tps: null, slot: null }
+  let best = null
+  for (const [key, value] of Object.entries(metrics)) {
+    const match = /^c(\d+)_(?:e2e|steady)_tps$/.exec(key)
+    if (!match || !Number.isFinite(value) || value <= 0) continue
+    const slot = Number(match[1])
+    if (!best || slot > best.slot) best = { tps: value, slot }
+  }
+  if (best) return best
+  if (Number.isFinite(metrics.swarm_live_tps) && metrics.swarm_live_tps > 0) {
+    return { tps: metrics.swarm_live_tps, slot: Number.isFinite(metrics.swarm_live_slots) ? metrics.swarm_live_slots : null }
+  }
+  return { tps: null, slot: null }
+}
+
+function bestVerifiedWhPer1m(metrics) {
+  if (!metrics || typeof metrics !== 'object') return null
+  let best = null
+  for (const [key, value] of Object.entries(metrics)) {
+    const match = /^c(\d+)_wh_per_1m$/.exec(key)
+    if (!match || !Number.isFinite(value) || value <= 0) continue
+    const slot = Number(match[1])
+    if (!best || slot > best.slot) best = { wh: value, slot }
+  }
+  return best?.wh ?? null
+}
+
 export function buildRecipeDirectory(recipeCatalog, economics) {
   const recipes = Array.isArray(recipeCatalog?.recipes) ? recipeCatalog.recipes : []
   const econById = new Map((economics?.entries ?? []).map(entry => [entry.recipe_id, entry]))
@@ -29,16 +57,21 @@ export function buildRecipeDirectory(recipeCatalog, economics) {
     const gpuSlug = recipe.hardware?.gpu_slug ?? econ?.gpu ?? ''
     const gpuInfo = gpus[gpuSlug] ?? null
     const decodePoints = econ?.measured?.decode_tps ?? {}
+    const vm = recipe.verified_metrics ?? {}
     const soloTps = decodePoints['1']
-      ?? recipe.verified_metrics?.c1_decode_tps
-      ?? recipe.verified_metrics?.c1_code_en_tps
+      ?? vm.c1_decode_tps
+      ?? vm.c1_code_dec_tps
+      ?? vm.c1_code_en_tps
+      ?? vm.c1_chat_en_tps
       ?? null
-    const satSlot = Object.keys(decodePoints).map(Number).filter(Number.isFinite).sort((a, b) => b - a)[0]
-    const satTps = satSlot != null ? decodePoints[String(satSlot)] : (recipe.verified_metrics?.c128_e2e_tps ?? recipe.verified_metrics?.swarm_live_tps ?? null)
-    const satWatts = econ?.measured?.wall_watts?.saturated ?? recipe.verified_metrics?.c128_gpu_watts ?? null
+    const econSatSlot = Object.keys(decodePoints).map(Number).filter(Number.isFinite).sort((a, b) => b - a)[0]
+    const fallbackSat = bestVerifiedSaturated(vm)
+    const satSlot = econSatSlot ?? fallbackSat.slot
+    const satTps = econSatSlot != null ? decodePoints[String(econSatSlot)] : fallbackSat.tps
+    const satWatts = econ?.measured?.wall_watts?.saturated ?? vm.c128_gpu_watts ?? vm.c64_gpu_watts ?? null
     const whPer1m = Number.isFinite(satWatts) && Number.isFinite(satTps) && satTps > 0
       ? +((satWatts * 1e6) / (satTps * 3600)).toFixed(1)
-      : (recipe.verified_metrics?.c128_wh_per_1m ?? null)
+      : bestVerifiedWhPer1m(vm)
     const isStandard = standardSet.has(gpuSlug)
     return {
       id: recipe.id,

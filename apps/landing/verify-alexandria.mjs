@@ -1432,10 +1432,17 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   await page.locator('#pareto-quant').getByRole('button', { name: 'All Quants' }).click()
   assert.equal(await paretoSvg.locator('.pareto-point').count(), 6)
   const firstParetoBtn = paretoSvg.getByRole('button').first()
+  const firstParetoId = await firstParetoBtn.getAttribute('data-pareto-id')
   await firstParetoBtn.focus()
   await page.keyboard.press('Enter')
-  assert.equal(await firstParetoBtn.evaluate(el => el.classList.contains('is-selected')), true)
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-pareto-id')), firstParetoId)
+  assert.equal(await paretoSvg.getByRole('button').first().evaluate(el => el.classList.contains('is-selected')), true)
   assert.doesNotMatch(await text(page, '#pareto-readout'), /RTX 5090|RTX PRO 6000|CMP 170HX/i)
+
+  const frontierBtn = page.locator('#frontier-bench-chart [data-point-id="gpt-6.2-sol-high"]')
+  await frontierBtn.focus()
+  await page.keyboard.press('Enter')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-point-id')), 'gpt-6.2-sol-high')
 
   // 4. Visual Quantization Fidelity SVG Bar Chart
   const quantTabs = page.locator('#quant-suite-tabs button')
@@ -1445,11 +1452,18 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   await page.locator('#quant-suite-tabs').getByRole('button', { name: 'AIME 2025' }).click()
   assert.equal(await page.locator('#quant-suite-panel .quant-bar-group').count(), 6)
   assert.match(await text(page, '#quant-suite-panel'), /90\.0%[\s\S]*27\/30 solved/)
+  await page.locator('#quant-suite-panel .quant-bar-group').nth(1).click()
+  assert.doesNotMatch(await text(page, '#quant-suite-panel'), /undefined/i)
+  assert.match(await text(page, '#quant-suite-panel'), /30\/30 items/)
   await page.locator('#quant-suite-tabs').getByRole('button', { name: 'GPQA-Diamond' }).click()
   assert.equal(await page.locator('#quant-suite-panel .quant-bar-group').count(), 8)
   assert.match(await page.locator('#quant-suite-panel svg.quant-svg').textContent(), /Creator card 86\.9%/)
+  await page.locator('#quant-suite-panel .quant-bar-group').nth(5).click()
+  assert.doesNotMatch(await text(page, '#quant-suite-panel'), /undefined/i)
   await page.locator('#quant-suite-tabs').getByRole('button', { name: 'Unfold Voice' }).click()
   assert.equal(await page.locator('#quant-suite-panel .quant-bar-group').count(), 5)
+  assert.match(await text(page, '#quant-suite-panel'), /98\.1% say accuracy[\s\S]*100% PT-BR/)
+  assert.doesNotMatch(await text(page, '#quant-suite-panel'), /undefined/i)
   assert.match(await text(page, '#sovereign-archive-receipt'), /44 raw JSONL files · 7,214 requests · 26\.81M tokens/)
 
   // 5. Visual Thinking ON vs OFF SVG Chart
@@ -1462,8 +1476,10 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.equal(await page.locator('#knowledge-areas-bench .ka-card').count(), 8)
 
   // 7. Collapsed Methodology, Hardware Gate & Open Receipts Drawer
-  await drawer.locator('summary').click()
+  await page.locator('a[href="#methodology-drawer"]').first().click()
   assert.equal(await drawer.evaluate(el => el.open), true)
+  assert.doesNotMatch(await text(page, '#feed-status'), /undefined/i)
+  assert.match(await text(page, '#feed-status'), /Alex-Bench v2\.0 · receipts updated 2026-/)
   const gate = page.locator('#speed-rows tr')
   assert.equal(await gate.count(), 4)
   assert.deepEqual(await gate.locator('th').allTextContents(), ['alex', 'alex-free', 'alex-fast', 'alex-cx'])

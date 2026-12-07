@@ -11,11 +11,11 @@
 import {
   alexBenchPillarSummary, isVerifiedPillarStatus, loadAlexBench, loadEngineRanking,
   loadGPUEconomics, loadModelCatalog, loadOpenBooks,
-} from './catalogs.js?v=7c4e36df'
-import { badge, byId, cell, choiceButton, definition, node, number, usd } from './dom.js?v=7c4e36df'
-import { mountFrontierChart } from './frontier-chart.js?v=7c4e36df'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=7c4e36df'
-import { mountRefresh } from './refresh.js?v=7c4e36df'
+} from './catalogs.js?v=119c7819'
+import { badge, byId, cell, choiceButton, definition, node, number, usd } from './dom.js?v=119c7819'
+import { mountFrontierChart } from './frontier-chart.js?v=119c7819'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=119c7819'
+import { mountRefresh } from './refresh.js?v=119c7819'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -346,7 +346,7 @@ function mountParetoChart(runs, economics, state, { canonicalJudge } = {}) {
     quantKey: quantGroupKey(run.weights_quant, run.kv_quant),
   }))
 
-  function draw() {
+  function draw({ restoreFocusId = null } = {}) {
     for (const b of xHost.children) b.setAttribute('aria-pressed', String(b.value === state.xAxis))
     for (const b of quantHost.children) b.setAttribute('aria-pressed', String(b.value === state.quant))
     const axis = xAxes.find(a => a.id === state.xAxis) ?? xAxes[0]
@@ -442,6 +442,7 @@ function mountParetoChart(runs, economics, state, { canonicalJudge } = {}) {
         class: `pareto-point${isFrontier ? ' is-frontier' : ''}${isSelected ? ' is-selected' : ''}`,
         role: 'button',
         tabindex: '0',
+        'data-pareto-id': point.id,
         'aria-pressed': String(isSelected),
         'aria-label': `${point.title}: quality ${number(point.y, 1, 1)}, ${axis.fmt(point.x)}`,
       })
@@ -455,13 +456,18 @@ function mountParetoChart(runs, economics, state, { canonicalJudge } = {}) {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           state.selectedId = point.id
-          draw()
+          draw({ restoreFocusId: point.id })
         }
       })
       svg.append(g)
     }
 
     chartHost.replaceChildren(svg)
+    if (restoreFocusId) {
+      const target = [...chartHost.querySelectorAll('[data-pareto-id]')]
+        .find(el => el.getAttribute('data-pareto-id') === restoreFocusId)
+      target?.focus?.({ preventScroll: true })
+    }
     const selected = visible.find(p => p.id === state.selectedId) ?? visible[0]
     const head = node('div', 'pareto-readout-head')
     head.append(
@@ -479,19 +485,62 @@ function mountParetoChart(runs, economics, state, { canonicalJudge } = {}) {
     readoutHost.replaceChildren(head, grid)
   }
 
-  xHost.addEventListener('click', event => {
+  xHost.onclick = event => {
     const button = event.target.closest('button')
     if (!button) return
     state.xAxis = button.value
     draw()
-  })
-  quantHost.addEventListener('click', event => {
+  }
+  quantHost.onclick = event => {
     const button = event.target.closest('button')
     if (!button) return
     state.quant = button.value
     draw()
-  })
+  }
   draw()
+}
+
+export function formatQuantArmExtra(suiteId, arm) {
+  if (!arm || typeof arm !== 'object') return ''
+  if (suiteId === 'ifbench') {
+    return [
+      Number.isFinite(arm.loose_pct) ? `${number(arm.loose_pct, 1, 1)}% loose` : null,
+      Number.isFinite(arm.items_completed) && Number.isFinite(arm.items_total)
+        ? `${arm.items_completed}/${arm.items_total}` : null,
+    ].filter(Boolean).join(' · ')
+  }
+  if (suiteId === 'aime_2025') {
+    return Number.isFinite(arm.solved)
+      ? `${arm.solved}/${arm.items_total} solved`
+      : `${arm.items_completed ?? arm.items_total}/${arm.items_total} items`
+  }
+  if (suiteId === 'gpqa_diamond') {
+    return [
+      Number.isFinite(arm.solved)
+        ? `${arm.solved}/${arm.items_total} solved`
+        : `${arm.items_completed ?? arm.items_total}/${arm.items_total} items`,
+      Number.isFinite(arm.non_truncated_pct) ? `${number(arm.non_truncated_pct, 1, 1)}% non-trunc` : null,
+    ].filter(Boolean).join(' · ')
+  }
+  if (suiteId === 'unfold_voice_expression_t0') {
+    const say = arm.say_acc_pct ?? arm.say_accuracy_pct
+    return [
+      Number.isFinite(say) ? `${number(say, 1, 1)}% say accuracy` : null,
+      Number.isFinite(arm.pt_br_pct) ? `${number(arm.pt_br_pct, 0)}% PT-BR` : null,
+      Number.isFinite(arm.items_completed) && Number.isFinite(arm.items_total)
+        ? `${arm.items_completed}/${arm.items_total} items` : null,
+    ].filter(Boolean).join(' · ')
+  }
+  return ''
+}
+
+export function formatBenchFeedStatus(alexBench) {
+  const version = alexBench?.schema_version ?? '2.0'
+  const raw = typeof alexBench?.updated_at_utc === 'string' && alexBench.updated_at_utc
+    ? alexBench.updated_at_utc
+    : (typeof alexBench?.updated_at === 'string' ? alexBench.updated_at : '')
+  const datePart = raw ? raw.slice(0, 10) : 'current'
+  return `Alex-Bench v${version} · receipts updated ${datePart}.`
 }
 
 // Chart 3: Visual SVG Quantization Fidelity Horizontal Bar Chart
@@ -505,16 +554,16 @@ function mountQuantCurveChart(alexBench, state) {
   if (!suitesObj) return
 
   const suiteDefs = [
-    { id: 'ifbench', label: 'IFBench', unit: '%', ref: null, read: a => a.strict_pct, extra: a => `${number(a.loose_pct, 1, 1)}% loose · ${a.items_completed}/${a.items_total}` },
-    { id: 'aime_2025', label: 'AIME 2025', unit: '%', ref: null, read: a => a.score_pct, extra: a => `${a.solved}/${a.items_total} solved` },
-    { id: 'gpqa_diamond', label: 'GPQA-Diamond', unit: '%', ref: qb.creator_card_baseline?.gpqa_diamond ?? null, read: a => a.score_pct, extra: a => `${a.solved}/${a.items_total} solved · ${number(a.non_truncated_pct, 1, 1)}% non-trunc` },
-    { id: 'unfold_voice_expression_t0', label: 'Unfold Voice', unit: '', ref: null, read: a => a.expression_score, extra: a => `${number(a.say_accuracy_pct, 1, 1)}% say accuracy` },
+    { id: 'ifbench', label: 'IFBench', unit: '%', ref: null, read: a => a.strict_pct },
+    { id: 'aime_2025', label: 'AIME 2025', unit: '%', ref: null, read: a => a.score_pct },
+    { id: 'gpqa_diamond', label: 'GPQA-Diamond', unit: '%', ref: qb.creator_card_baseline?.gpqa_diamond ?? null, read: a => a.score_pct },
+    { id: 'unfold_voice_expression_t0', label: 'Unfold Voice', unit: '', ref: null, read: a => a.expression_score },
   ].filter(def => suitesObj[def.id]?.arms?.length)
 
   if (!suiteDefs.some(s => s.id === state.quantSuite)) state.quantSuite = suiteDefs[0]?.id ?? 'ifbench'
   tabsHost.replaceChildren(...suiteDefs.map(def => choiceButton(def.label, def.id)))
 
-  function draw() {
+  function draw({ restoreFocusIdx = null } = {}) {
     for (const b of tabsHost.children) b.setAttribute('aria-pressed', String(b.value === state.quantSuite))
     const def = suiteDefs.find(s => s.id === state.quantSuite) ?? suiteDefs[0]
     const arms = (suitesObj[def.id]?.arms ?? [])
@@ -565,6 +614,7 @@ function mountQuantCurveChart(alexBench, state) {
         class: `quant-bar-group${isQ4Kv ? ' is-warn' : idx === 0 ? ' is-best' : ''}${isSelected ? ' is-selected' : ''}`,
         role: 'button',
         tabindex: '0',
+        'data-quant-idx': String(idx),
         'aria-pressed': String(isSelected),
         'aria-label': `${label}: ${number(score, 1, 1)}${def.unit}`,
       })
@@ -580,33 +630,38 @@ function mountQuantCurveChart(alexBench, state) {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           state.selectedQuantArm = idx
-          draw()
+          draw({ restoreFocusIdx: idx })
         }
       })
       svg.append(g)
     })
 
     const picked = arms[state.selectedQuantArm] ?? arms[0]
+    const extraText = formatQuantArmExtra(def.id, picked.arm)
     const detail = node('div', 'quant-detail-strip')
     detail.append(
       node('strong', '', `${picked.arm.weights_quant} / ${String(picked.arm.kv_dtype ?? '').toUpperCase()} KV`),
       node('span', 'quant-chip', `${number(picked.score, 1, 1)}${def.unit}`),
-      node('span', 'quant-chip', def.extra(picked.arm)),
+      ...(extraText ? [node('span', 'quant-chip', extraText)] : []),
       ...(picked.arm.raw_jsonl_sha256 ? [node('span', 'quant-sha', `sha256: ${picked.arm.raw_jsonl_sha256.slice(0, 8)}`)] : []),
     )
 
     const stage = node('div', 'silicon-stage')
     stage.append(svg)
     panelHost.replaceChildren(stage, detail)
+    if (restoreFocusIdx != null) {
+      const target = panelHost.querySelector(`[data-quant-idx="${restoreFocusIdx}"]`)
+      target?.focus?.({ preventScroll: true })
+    }
   }
 
-  tabsHost.addEventListener('click', event => {
+  tabsHost.onclick = event => {
     const button = event.target.closest('button')
     if (!button) return
     state.quantSuite = button.value
     state.selectedQuantArm = 0
     draw()
-  })
+  }
   draw()
 
   if (archiveHost && qb.sovereign_archive_receipt) {
@@ -727,9 +782,12 @@ function renderDrawer(alexBench, models) {
   const lead = alexBench.models[0]
   const policyHost = byId('alex-bench-policy')
   if (policyHost) {
+    const compositeText = lead.alex_bench_sum_300 != null && lead.alex_bench_mean_100 != null
+      ? `${number(lead.alex_bench_sum_300, 1)} / 300 (${number(lead.alex_bench_mean_100, 2, 2)} mean)`
+      : 'Pending 3/3 verified pillars'
     policyHost.replaceChildren(
       definition('Canonical Judge', `${alexBench.clean_baseline_policy.canonical_judge} · >= ${alexBench.clean_baseline_policy.min_run_utc}`),
-      definition('Composite Formula', `${number(lead.alex_bench_sum_300, 1)} / 300 (${number(lead.alex_bench_mean_100, 2, 2)} mean)`),
+      definition('Composite Formula', compositeText),
       definition('Reference Effort', 'Non-open reference models normalized to high reasoning effort only'),
     )
   }
@@ -763,6 +821,12 @@ export function mountBenchmarks() {
     quantSuite: 'ifbench',
     selectedQuantArm: 0,
   }
+  const drawer = byId('methodology-drawer')
+  if (drawer) {
+    for (const anchor of document.querySelectorAll('a[href="#methodology-drawer"]')) {
+      anchor.addEventListener('click', () => { drawer.open = true })
+    }
+  }
   renderKnowledgeAreas(byId('knowledge-areas-bench'), { interactive: true })
 
   return mountRefresh(
@@ -790,7 +854,7 @@ export function mountBenchmarks() {
       renderCreatorBenchBars(alexBench)
       renderDrawer(alexBench, models)
     },
-    ({ alexBench }) => `Alex-Bench receipts dated ${alexBench.updated_at}.`,
+    ({ alexBench }) => formatBenchFeedStatus(alexBench),
     { alertId: 'benchmarks-status' },
   )
 }

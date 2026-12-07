@@ -23,8 +23,8 @@ import {
 } from './functions/api/alexandria/speech.js'
 import { hash } from './waitlist/lib/shared.js'
 import {
-  computeParetoFrontier, formatJudgeName, gpuHourlyRent, isReference5090Run, niceBounds,
-  normalizeGpuName, pairUnfoldVoiceArms, signed,
+  computeParetoFrontier, formatBenchFeedStatus, formatJudgeName, formatQuantArmExtra, gpuHourlyRent,
+  isReference5090Run, niceBounds, normalizeGpuName, pairUnfoldVoiceArms, signed,
 } from './alexandria/benchmarks.js'
 import { launchCopy, selectTopRealismJudge } from './alexandria/overview.js'
 import {
@@ -3405,4 +3405,42 @@ test('Artificial Analysis-style Models leaderboard builds 9 high-effort models, 
   assert.equal(buildLeaderboardRows(polluted, feed, economics).length, 9)
   polluted.frontier_landscape.forbid_max_effort = false
   assert.deepEqual(buildLeaderboardRows(polluted, feed, economics), [])
+})
+
+test('buildRecipeDirectory preserves verified throughput and energy metrics for unmatched recipes', () => {
+  const rows = buildRecipeDirectory(recipes, economics)
+  assert.equal(rows.length, recipes.recipes.length)
+  for (const row of rows) {
+    assert.ok(Number.isFinite(row.soloTps) && row.soloTps > 0, `${row.id} missing soloTps`)
+  }
+  const dedicated = rows.find(r => r.id === 'qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k')
+  assert.ok(dedicated)
+  assert.equal(dedicated.soloTps, 391.3)
+  assert.equal(dedicated.satTps, 664.7)
+  assert.equal(dedicated.satSlot, 6)
+  const voice6000 = rows.find(r => r.id === 'qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-voice-16k-bf16kv')
+  assert.ok(voice6000)
+  assert.equal(voice6000.soloTps, 175.4)
+  assert.equal(voice6000.satTps, 5306.7)
+  assert.equal(voice6000.satSlot, 128)
+  assert.equal(voice6000.whPer1m, 14.5)
+})
+
+test('Alex-Bench status uses updated_at_utc and quantization readouts guard optional solved & say_acc_pct fields', () => {
+  const status = formatBenchFeedStatus(alexBench)
+  assert.match(status, /^Alex-Bench v2\.0 · receipts updated 2026-\d{2}-\d{2}\.$/)
+  assert.doesNotMatch(status, /undefined/i)
+
+  const suites = alexBench.quant_benchmarks.models['Qwen/Qwen4-35B-A3B'].suites
+  for (const [suiteId, suite] of Object.entries(suites)) {
+    for (const arm of suite.arms) {
+      const extra = formatQuantArmExtra(suiteId, arm)
+      assert.ok(extra.length > 0, `${suiteId}/${arm.arm_id} empty extra`)
+      assert.doesNotMatch(extra, /undefined|NaN|—%/i, `${suiteId}/${arm.arm_id}: ${extra}`)
+    }
+  }
+  assert.match(formatQuantArmExtra('aime_2025', { items_completed: 30, items_total: 30 }), /^30\/30 items$/)
+  assert.match(formatQuantArmExtra('aime_2025', { solved: 27, items_total: 30 }), /^27\/30 solved$/)
+  assert.match(formatQuantArmExtra('unfold_voice_expression_t0', { say_acc_pct: 98.1, pt_br_pct: 100, items_completed: 160, items_total: 160 }), /98\.1% say accuracy · 100% PT-BR · 160\/160 items/)
+  assert.equal(formatQuantArmExtra('unfold_voice_expression_t0', { items_completed: 160, items_total: 160 }), '160/160 items')
 })

@@ -2,9 +2,9 @@
 // reasoning effort — what teams run in production) plus interactive visual SVG charts
 // (Intelligence vs Price log-scale scatter & Intelligence bar comparison) and standalone
 // Overview proof figures without direct single-competitor hype or GPU hardware names.
-import { FORBIDDEN_MAX_RE, licenseLabels } from './catalogs.js?v=7c4e36df'
-import { badge, byId, node, number } from './dom.js?v=7c4e36df'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=7c4e36df'
+import { FORBIDDEN_MAX_RE, licenseLabels } from './catalogs.js?v=119c7819'
+import { badge, byId, node, number } from './dom.js?v=119c7819'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=119c7819'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
@@ -234,6 +234,7 @@ function renderScatterSvg(rows, selectedId, onSelect) {
       class: `frontier-point${row.isAlex ? ' is-alex' : row.openWeights ? ' is-open' : ' is-closed'}${isSelected ? ' is-selected' : ''}`,
       role: 'button',
       tabindex: '0',
+      'data-point-id': row.id,
       'aria-pressed': String(isSelected),
       'aria-label': `${row.model}: AA Intelligence ${number(row.intelligence, 1, 1)}, ${price(row.blendedUsd)} per 1M blended`,
     })
@@ -246,7 +247,7 @@ function renderScatterSvg(rows, selectedId, onSelect) {
     g.addEventListener('keydown', event => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
-        onSelect(row.id)
+        onSelect(row.id, { restoreFocus: true })
       }
     })
     svg.append(g)
@@ -283,6 +284,7 @@ function renderBarsSvg(rows, selectedId, onSelect) {
       class: `frontier-bar-group${row.isAlex ? ' is-alex' : row.openWeights ? ' is-open' : ' is-closed'}${isSelected ? ' is-selected' : ''}`,
       role: 'button',
       tabindex: '0',
+      'data-point-id': row.id,
       'aria-pressed': String(isSelected),
       'aria-label': `${row.model}: AA Intelligence ${number(row.intelligence, 1, 1)}${row.blendedUsd != null ? `, ${price(row.blendedUsd)} per 1M` : ''}`,
     })
@@ -298,7 +300,7 @@ function renderBarsSvg(rows, selectedId, onSelect) {
     g.addEventListener('keydown', event => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
-        onSelect(row.id)
+        onSelect(row.id, { restoreFocus: true })
       }
     })
     svg.append(g)
@@ -382,9 +384,14 @@ export function mountFrontierChart(host, alexBench, open, economics, { defaultVi
   })
   toggle.replaceChildren(...buttons)
 
-  const select = id => {
+  const select = (id, { restoreFocus = false } = {}) => {
     selectedId = id
     paint()
+    if (restoreFocus) {
+      const target = [...stage.querySelectorAll('[data-point-id]')]
+        .find(el => el.getAttribute('data-point-id') === id)
+      target?.focus?.({ preventScroll: true })
+    }
   }
 
   function paint() {
