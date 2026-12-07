@@ -1266,12 +1266,34 @@ async function captureQA(browser, origin) {
           })
           await page.waitForTimeout(200)
           await shot('benchmarks-quant')
+          await page.evaluate(() => {
+            const header = document.querySelector('.site-header').getBoundingClientRect().height
+            window.scrollTo({ top: document.querySelector('#power-trio-section').getBoundingClientRect().top + scrollY - header - 8, behavior: 'instant' })
+          })
+          await page.locator('#powertrio-chart-host svg.powertrio-svg').waitFor()
+          await page.waitForTimeout(200)
+          await shot('benchmarks-powertrio')
+          await page.evaluate(() => {
+            const header = document.querySelector('.site-header').getBoundingClientRect().height
+            window.scrollTo({ top: document.querySelector('#decision-router-section').getBoundingClientRect().top + scrollY - header - 8, behavior: 'instant' })
+          })
+          await page.locator('#router-chart-host svg.router-svg').waitFor()
+          await page.waitForTimeout(200)
+          await shot('benchmarks-routers')
         }
         await page.goto(origin + '/alexandria/recipes/', { waitUntil: 'networkidle' })
         await page.locator('#recipes-grid .recipe-card').first().waitFor()
         await page.evaluate(() => document.fonts.ready)
         await page.waitForTimeout(250)
         await shot('recipes')
+        if (width === 1440) {
+          await page.evaluate(() => {
+            const header = document.querySelector('.site-header').getBoundingClientRect().height
+            window.scrollTo({ top: document.querySelector('#recipes-catalog').getBoundingClientRect().top + scrollY - header - 8, behavior: 'instant' })
+          })
+          await page.waitForTimeout(200)
+          await shot('recipes-grid')
+        }
       } finally {
         await context.close()
       }
@@ -1305,7 +1327,7 @@ async function verifyHome(page, context, desktop, origin) {
   await verifyTheme(page)
   await verifyHeroChat(page, context, desktop, origin)
   const highlights = await text(page, '#highlights')
-  assert.match(highlights, /model: alex[\s\S]*25 \(23 open access, 2 verified accounts\) · 4 live verified/)
+  assert.match(highlights, /model: alex[\s\S]*25 \(23 open access, 2 verified accounts\) · 5 live verified/)
   assert.match(highlights, /Single-GPU ready[\s\S]*Local Models/)
   assert.match(highlights, /3 Alex-Bench pillars/)
   assert.match(highlights, /Unfold 92\.3 · AA 25\.0 · Realism 41\.6 · 3\/3 verified/)
@@ -1314,14 +1336,19 @@ async function verifyHome(page, context, desktop, origin) {
   // Interactive visual `model: alex` automatic expert routing diagram replaces frontpage model-card lists.
   const routing = page.locator('#alex-routing-home')
   assert.equal(await routing.locator('svg.routing-svg .routing-expert').count(), 5)
-  assert.match(await routing.locator('svg.routing-svg').textContent(), /model: "alex"[\s\S]*alex-decide[\s\S]*99\.4% KV hit[\s\S]*25 open experts/)
-  assert.match(await routing.locator('.routing-readout').innerText(), /Reasoning & Code[\s\S]*Qwen\/Qwen4-35B-A3B[\s\S]*\$0\.0291\/1M/)
+  assert.match(await routing.locator('svg.routing-svg').textContent(), /model: "alex"[\s\S]*alex-decide[\s\S]*97\.6% acc · 99\.4% KV hit[\s\S]*25 open experts · 5 live/)
+  assert.match(await routing.locator('.routing-readout').innerText(), /Reasoning & Code[\s\S]*Qwen\/Qwen4-35B-A3B[\s\S]*\+27\.8 pp Power-Trio[\s\S]*\$0\.0291\/1M/)
   await routing.locator('.routing-pills').getByRole('button', { name: 'Free Spare Capacity' }).click()
   assert.match(await routing.locator('.routing-readout').innerText(), /Free Spare Capacity[\s\S]*110\.3 tok\/s[\s\S]*\$0\.00\/1M/)
   await routing.locator('.routing-pills').getByRole('button', { name: 'Instant & Voice' }).click()
   assert.match(await routing.locator('.routing-readout').innerText(), /Instant & Voice[\s\S]*443\.7 tok\/s/)
   await routing.locator('.routing-pills').getByRole('button', { name: 'Memory, Retrieval & Guard' }).click()
-  assert.match(await routing.locator('.routing-readout').innerText(), /Specialist target[\s\S]*PROPOSED OPEN WEIGHTS[\s\S]*TARGET SLA \/ CAPABILITY[\s\S]*ECONOMICS & ENERGY \(ESTIMATED\)/i)
+  assert.match(await routing.locator('.routing-readout').innerText(), /Live verified[\s\S]*newsbang\/adjudex-4b-v7[\s\S]*82\/84 live routing \(97\.6%\)[\s\S]*105\.0 ms co-res p95 \(29\.6 ms isolated\)/i)
+  const routingNode = routing.locator('[data-routing-idx="2"]')
+  await routingNode.focus()
+  await page.keyboard.press('Enter')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-routing-idx')), '2')
+  assert.match(await routing.locator('.routing-readout').innerText(), /95\.0% unseen-PNG prefix hit/)
   assert.equal(await page.locator('#verified-preview').count(), 0)
 
   // Live Silicon Efficiency % & Energy Evolution SVG chart on Overview (below the fold).
@@ -1402,12 +1429,16 @@ async function verifyModels(page, context, desktop) {
   const row = id => page.locator(`tr.expert-row[data-model="${id}"]`)
   const visible = page.locator('tr.expert-row:visible')
   assert.equal(await visible.count(), 25)
-  assert.equal(await page.locator('tr.expert-row .badge.live').count(), 4)
+  assert.equal(await page.locator('tr.expert-row .badge.live').count(), 5)
   assert.equal(await row('alex').locator('.badge.live').textContent(), 'Live verified')
   assert.match(await row('alex').innerText(), /PASS 5\/5[\s\S]*421\.4 tok\/s/)
+  assert.equal(await row('alex-decide').locator('.badge.live').textContent(), 'Live verified')
+  assert.match(await row('alex-decide').innerText(), /newsbang\/adjudex-4b-v7[\s\S]*PASS 82\/84[\s\S]*105\.0 ms co-res p95[\s\S]*29\.6 ms isolated p95/)
+  assert.doesNotMatch(await row('alex-decide').innerText(), /0\.0 tok\/s/)
   assert.match(await row('alex-eco').innerText(), /REJECT — tuning/)
   assert.equal(await row('alex-eco').locator('.badge.live').count(), 0)
   assert.equal(await row('alex-swarm').getByText('Live deployed', { exact: true }).count(), 1)
+  assert.equal(await row('alex-stt').getByText('Live deployed', { exact: true }).count(), 1)
   for (const id of ['alex-stt', 'alex-guard']) {
     assert.equal(await row(id).locator('.badge.proposal').textContent(), 'Estimated')
   }
@@ -1482,6 +1513,8 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   await page.locator('#pareto-chart-host svg.pareto-svg').waitFor()
   await page.locator('#quant-suite-panel svg.quant-svg').waitFor()
   await page.locator('#thinking-bars svg.thinking-svg').waitFor()
+  await page.locator('#powertrio-chart-host svg.powertrio-svg').waitFor()
+  await page.locator('#router-chart-host svg.router-svg').waitFor()
 
   // Drawer collapsed by default; zero GPU SKU names, zero "against GPT-6 Luna" hype, zero xhigh closed models.
   const drawer = page.locator('#methodology-drawer')
@@ -1561,6 +1594,29 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.match(thinkingSvgText, /\+9\.7 pts gain[\s\S]*\+13\.8 pts gain[\s\S]*\+10\.8 pts gain/)
   assert.doesNotMatch(thinkingSvgText, /RTX 5090/i)
 
+  // 5b. Power-Trio Compound Routing (+27.8 pp) & Multimodal Prefix Cache (0% -> 95%)
+  const ptKpis = await text(page, '#powertrio-kpis')
+  assert.match(ptKpis, /\+27\.8 pp[\s\S]*67\.5%[\s\S]*100\.0%[\s\S]*95\.0%/)
+  assert.match(await page.locator('#powertrio-chart-host svg.powertrio-svg').textContent(), /Trio 86\.1%[\s\S]*Solo 58\.3%/)
+  await page.locator('#powertrio-tabs').getByRole('button', { name: /Multimodal Prefix Cache/ }).click()
+  assert.match(await page.locator('#powertrio-chart-host svg.powertrio-svg').textContent(), /After 95\.0%[\s\S]*0\.0% leak verified/)
+  await page.locator('#powertrio-tabs').getByRole('button', { name: /4-Domain Live E2E/ }).click()
+  assert.match(await text(page, '#powertrio-summary'), /82\/84 \(97\.6%\)[\s\S]*225\.3 ms live SSE TTFT[\s\S]*160\/160/)
+
+  // 5c. Interactive 9-Model Apache-2.0 Decision Router Shootout (with keyboard focus preservation)
+  const routerSvg = page.locator('#router-chart-host svg.router-svg')
+  assert.equal(await routerSvg.locator('.pareto-point').count(), 9)
+  assert.match(await text(page, '#router-readout'), /newsbang\/adjudex-4b-v7[\s\S]*Production Router \(alex-decide\)[\s\S]*97\.6% live 84-prompt/)
+  const nanoPoint = routerSvg.locator('[data-router-repo="vllm-sr/d3.1-nano"]')
+  await nanoPoint.focus()
+  await page.keyboard.press('Enter')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-router-repo')), 'vllm-sr/d3.1-nano')
+  assert.match(await text(page, '#router-readout'), /vllm-sr\/d3\.1-nano[\s\S]*Edge Voice Router[\s\S]*100\.0% order invariance/)
+  await page.locator('#router-view-tabs').getByRole('button', { name: 'Ranked Accuracy Bars' }).click()
+  assert.equal(await page.locator('#router-chart-host .quant-bar-group').count(), 9)
+  await page.locator('#router-view-tabs').getByRole('button', { name: 'Accuracy vs. Latency' }).click()
+  assert.doesNotMatch(await text(page, '#decision-router-section'), /RTX 5090|RTX PRO 6000|CMP 170HX/i)
+
   // 6. Creator Model-Card Visual Mini-Bar Strip & Knowledge Areas
   assert.equal(await page.locator('#creator-fidelity-strip .fidelity-tile').count(), 12)
   assert.equal(await page.locator('#knowledge-areas-bench .ka-card').count(), 8)
@@ -1571,8 +1627,9 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.doesNotMatch(await text(page, '#feed-status'), /undefined/i)
   assert.match(await text(page, '#feed-status'), /Alex-Bench v2\.0 · receipts updated 2026-/)
   const gate = page.locator('#speed-rows tr')
-  assert.equal(await gate.count(), 4)
-  assert.deepEqual(await gate.locator('th').allTextContents(), ['alex', 'alex-free', 'alex-fast', 'alex-cx'])
+  assert.equal(await gate.count(), 5)
+  assert.deepEqual(await gate.locator('th').allTextContents(), ['alex', 'alex-free', 'alex-fast', 'alex-cx', 'alex-decide'])
+  assert.match(await gate.nth(4).innerText(), /82\/84[\s\S]*Single-pass[\s\S]*104\.99 ms co-res/)
   assert.match(await text(page, '#alex-bench-policy'), /gemini-4-neon-medium[\s\S]*158\.9 \/ 300 \(52\.97 mean\)/)
 
   if (!desktop) {
@@ -1630,7 +1687,9 @@ async function verifyBenchmarks(page, context, desktop, origin) {
     await page.getByText('GitHub catalogs', { exact: false }).waitFor()
     assert.match(await text(page, '#realism-hero-score'), /^54\.0\s+\/ 100 avg$/)
     assert.match(await text(page, '#alex-bench-policy'), /171\.3 \/ 300 \(57\.10 mean\)/)
-    assert.deepEqual(requested.sort(), ['alex-bench.json', 'engine-quality-ranking.json', 'model-cards.json'])
+    assert.deepEqual(requested.sort(), [
+      'alex-bench.json', 'decision-routers.json', 'engine-quality-ranking.json', 'model-cards.json', 'power-trio-bench.json',
+    ])
   } finally {
     await context.unroute(refreshURL, mockBenchmarks)
     await drawer.locator('summary').click()
@@ -1658,11 +1717,17 @@ async function verifyRecipes(page) {
   assert.match(readinessText, /Stay on API[\s\S]*Rent a Dedicated GPU[\s\S]*Buy Local Hardware/)
   const cards = page.locator('#recipes-grid .recipe-card')
   const total = await cards.count()
-  assert.ok(total >= 10, `expected verified GPU recipes, got ${total}`)
-  assert.match(await text(page, '#recipes-grid'), /RTX 5090[\s\S]*RTX PRO 6000/)
+  assert.equal(total, 33, `expected 33 verified GPU recipes, got ${total}`)
+  const gridText = await text(page, '#recipes-grid')
+  assert.match(gridText, /RTX 5090[\s\S]*RTX PRO 6000[\s\S]*A100-SXM4-80GB[\s\S]*B200 180GB/)
+  assert.doesNotMatch(gridText, /\bundefined\b|\bNaN\b/)
   await page.locator('#recipe-filters').getByRole('button', { name: /Single-GPU/ }).click()
   const singleCount = await cards.count()
   assert.ok(singleCount > 0 && singleCount < total)
+  await page.locator('#recipe-filters').getByRole('button', { name: /Voice, Routers & Trio/ }).click()
+  const specCount = await cards.count()
+  assert.ok(specCount >= 5 && specCount < total)
+  assert.match(await text(page, '#recipes-grid'), /Power-Trio[\s\S]*Decision Router[\s\S]*Telephony STT/)
   await page.locator('#recipe-filters').getByRole('button', { name: /All recipes/ }).click()
   assert.equal(await cards.count(), total)
   await page.locator('#recipe-search').fill('PRO 6000')
@@ -1830,6 +1895,11 @@ export async function verifyAlexandria(browser, origin, evidence) {
         })
         assert.deepEqual(brand, { width: 170, height: 32, font: true, cinzel: true, garamond: true, spectral: true, mono: true, headline: 'Spectral' })
         await page.locator(ready[id]).first().waitFor()
+        // Honest data-source indicator: offline HTTP pages always show Bundled snapshot (never fake Live).
+        const livePill = page.locator('#live-metrics-status .metrics-pill')
+        await livePill.waitFor()
+        assert.equal(await livePill.getAttribute('data-metrics-source'), 'bundled', route)
+        assert.match(await livePill.innerText(), /^Bundled snapshot/, route)
         assert.ok(assets.some(path => path.startsWith('/alexandria/alexandria.css?v=')), route)
         assert.ok(assets.some(path => path.startsWith('/alexandria/theme.js?v=')), route)
         assert.ok(assets.some(path => path.startsWith('/alexandria/alexandria.js?v=')), route)

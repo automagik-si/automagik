@@ -9,13 +9,14 @@
 //   7. Collapsible Methodology, Hardware Gate & Open Receipts drawer
 // Hardware GPU names are intentionally omitted here and live exclusively in Local Models -> GPU Recipes.
 import {
-  alexBenchPillarSummary, isVerifiedPillarStatus, loadAlexBench, loadEngineRanking,
-  loadGPUEconomics, loadModelCatalog, loadOpenBooks,
-} from './catalogs.js?v=b29161bb'
-import { badge, byId, cell, choiceButton, definition, node, number, usd } from './dom.js?v=b29161bb'
-import { mountFrontierChart } from './frontier-chart.js?v=b29161bb'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=b29161bb'
-import { mountRefresh } from './refresh.js?v=b29161bb'
+  alexBenchPillarSummary, isAlexBench, isDecisionRouters, isEngineRanking, isGPUCatalog, isModelCatalog,
+  isOpenBooks, isPowerTrioBench, isVerifiedPillarStatus, loadAlexBench, loadDecisionRouters,
+  loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
+} from './catalogs.js?v=9f7b4baa'
+import { badge, byId, cell, choiceButton, definition, node, number, usd } from './dom.js?v=9f7b4baa'
+import { mountFrontierChart } from './frontier-chart.js?v=9f7b4baa'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=9f7b4baa'
+import { mountRefresh } from './refresh.js?v=9f7b4baa'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -752,7 +753,569 @@ function renderThinkingBars(alexBench) {
   host.replaceChildren(stage)
 }
 
-// Chart 5: Creator-Card Benchmarks Visual Mini-Bar Grid
+// Chart 5: Power-Trio Compound Routing (+27.8 pp) & Multimodal Prefix Cache (0% -> 95%)
+export function buildPowerTrioComparison(powerTrio) {
+  const live = powerTrio?.live_production_e2e_rtx_pro_6000_96gb
+  const scores = live?.live_e2e_scores
+  const mm = live?.multimodal_prefix_cache_rescue_verified_gateway
+  if (!scores) return null
+  const baseArm = (powerTrio.controlled_5domain_shootout ?? []).find(a => a.arm === '01_qwen4_35b_base')
+  const domainRows = [
+    {
+      id: 'ifbench',
+      label: 'Strict Instructions (IFBench-40)',
+      trio: scores.d1_ifbench40_strict_pct,
+      solo: baseArm?.d1_ifbench40?.strict_pct ?? null,
+    },
+    {
+      id: 'prose',
+      label: 'Clean Prose (Prose-16)',
+      trio: scores.d3_prose16_clean_pct,
+      solo: baseArm?.d3_prose16?.clean_pass_pct ?? null,
+    },
+    {
+      id: 'stem',
+      label: 'Hard STEM (STEM-16)',
+      trio: scores.d4_stem16_acc_pct,
+      solo: baseArm?.d4_stem16?.acc_pct ?? null,
+    },
+    {
+      id: 'coding',
+      label: 'Agentic Coding (Coding-12)',
+      trio: scores.d5_coding12_pass_pct,
+      solo: baseArm?.d5_coding12_rb2560?.pass_pct ?? null,
+    },
+    {
+      id: 'mean',
+      label: '4-Domain Live Mean',
+      trio: scores.mean_4domain_live_pct,
+      solo: scores.solo_qwen4_base_4domain_mean_pct,
+      isMean: true,
+    },
+  ].filter(row => Number.isFinite(row.trio))
+
+  const mmRows = mm ? [
+    { id: 'warm-text', label: 'Warm Text System Prefix', before: null, after: mm.t1b_warm_text_pct },
+    { id: 'png1', label: 'Unseen PNG #1 (First Turn)', before: mm.t2_unseen_png1_before_pct, after: mm.t2_unseen_png1_after_pct, note: mm.t2_unseen_png1_ms ? `${mm.t2_unseen_png1_ms} ms` : null },
+    { id: 'png1-text', label: 'PNG #1 + Follow-up Text', before: mm.t3_png1_plus_text_before_pct, after: mm.t3_png1_plus_text_after_pct },
+    { id: 'png2', label: 'Unseen PNG #2 (New Image)', before: mm.t4_unseen_png2_before_pct, after: mm.t4_unseen_png2_after_pct },
+    { id: 'repeat', label: 'Repeated Image Turn', before: null, after: mm.t5_repeat_t4_pct },
+    { id: 'leak', label: 'Cross-Image Leak Guard', before: null, after: mm.t6_anti_collision_cross_image_leak_pct, isZeroGuard: true },
+  ].filter(row => Number.isFinite(row.after)) : []
+
+  const suites = live.live_router_audit_84_prompts?.suites ?? {}
+  let routedCorrect = 0
+  let routedTotal = 0
+  for (const s of Object.values(suites)) {
+    if (!s || !Number.isFinite(s.n)) continue
+    routedTotal += s.n
+    const hit = s.expected === 'flint_strict_if' ? s.routed_flint : s.routed_qwen4
+    if (Number.isFinite(hit)) routedCorrect += hit
+  }
+
+  return {
+    domainRows,
+    mmRows,
+    liveMeanPct: scores.mean_4domain_live_pct,
+    soloMeanPct: scores.solo_qwen4_base_4domain_mean_pct,
+    deltaPp: scores.live_delta_over_solo_pp,
+    ifbenchPct: scores.d1_ifbench40_strict_pct,
+    ifbenchEmptyTrunc: scores.d1_ifbench40_empty_trunc ?? 0,
+    proseCleanPct: scores.d3_prose16_clean_pct,
+    proseEmDashes: scores.d3_prose16_em_dashes_per_1k ?? 0,
+    unseenPngHitPct: mm?.t4_unseen_png2_after_pct ?? null,
+    crossImageLeakPct: mm?.t6_anti_collision_cross_image_leak_pct ?? 0,
+    sseTtftMs: live.live_streaming_and_hysteresis?.sse_ttft_ms ?? null,
+    routedCorrect,
+    routedTotal,
+    routerAccPct: routedTotal > 0 ? +((routedCorrect / routedTotal) * 100).toFixed(1) : null,
+    mergeMatched: powerTrio.lossless_bf16_in_nvfp4_merge?.targets_matched_pure_bf16 ?? null,
+    mergeTouchedQuant: powerTrio.lossless_bf16_in_nvfp4_merge?.quantized_targets_touched ?? 0,
+  }
+}
+
+export function formatLeakGuardVerdict(leakPct) {
+  if (!Number.isFinite(leakPct) || leakPct < 0) return { passed: false, label: 'Leak check unavailable' }
+  if (leakPct === 0) return { passed: true, label: '0.0% leak verified (anti-collision PASS)' }
+  return { passed: false, label: `${number(leakPct, 1, 1)}% cross-image leak (FAIL)` }
+}
+
+function mountPowerTrioSection(powerTrio, state) {
+  const kpiHost = byId('powertrio-kpis')
+  const tabsHost = byId('powertrio-tabs')
+  const chartHost = byId('powertrio-chart-host')
+  const summaryHost = byId('powertrio-summary')
+  if (!kpiHost || !tabsHost || !chartHost || !summaryHost) return
+  const model = buildPowerTrioComparison(powerTrio)
+  if (!model) return
+
+  const kpi = (label, value, note) => {
+    const item = node('div', 'proof-figure')
+    item.append(node('dt', '', label), node('dd', 'proof-value', value), node('dd', 'proof-note', note))
+    return item
+  }
+  kpiHost.replaceChildren(
+    kpi('Live Compound Gain', `+${number(model.deltaPp, 1, 1)} pp`,
+      `${number(model.liveMeanPct, 1, 1)}% vs ${number(model.soloMeanPct, 1, 1)}% solo Qwen4 Base`),
+    kpi('Strict IFBench-40', `${number(model.ifbenchPct, 1, 1)}%`,
+      `${model.ifbenchEmptyTrunc} empty truncations · zero-truncation budget`),
+    kpi('Clean Prose-16', `${number(model.proseCleanPct, 1, 1)}%`,
+      `${number(model.proseEmDashes, 1, 1)} em-dashes / 1k · lossless BF16 merge`),
+    kpi('Unseen-PNG Prefix Hit', model.unseenPngHitPct != null ? `${number(model.unseenPngHitPct, 1, 1)}%` : '—',
+      `Rescued from 0.0% · ${number(model.crossImageLeakPct, 1, 1)}% cross-image leak`),
+  )
+
+  const views = [
+    ['domains', `4-Domain Live E2E (+${number(model.deltaPp, 1, 1)} pp)`],
+    ...(model.mmRows.length ? [['mm', 'Multimodal Prefix Cache (0% → 95%)']] : []),
+  ]
+  if (!views.some(([id]) => id === state.powerTrioView)) state.powerTrioView = 'domains'
+  tabsHost.replaceChildren(...views.map(([id, label]) => choiceButton(label, id)))
+
+  function draw() {
+    for (const b of tabsHost.children) b.setAttribute('aria-pressed', String(b.value === state.powerTrioView))
+    const width = 760
+    const pad = { top: 26, right: 112, bottom: 20, left: 256 }
+    const plotW = width - pad.left - pad.right
+    const xAt = val => pad.left + (Math.max(0, Math.min(100, val)) / 100) * plotW
+
+    if (state.powerTrioView === 'mm' && model.mmRows.length) {
+      const rowH = 44
+      const height = pad.top + pad.bottom + model.mmRows.length * rowH
+      const svg = svgNode('svg', {
+        class: 'powertrio-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        role: 'group',
+        'aria-label': 'Multimodal prefix cache hit rate before and after SGLang v2 fix',
+      })
+      for (const tick of [0, 25, 50, 75, 100]) {
+        const x = xAt(tick)
+        svg.append(
+          svgNode('line', { class: 'pareto-gridline', x1: x, y1: pad.top - 4, x2: x, y2: height - pad.bottom }),
+          svgNode('text', { class: 'pareto-tick', x, y: pad.top - 9, 'text-anchor': 'middle' }, `${tick}%`),
+        )
+      }
+      model.mmRows.forEach((row, idx) => {
+        const y = pad.top + idx * rowH
+        svg.append(svgNode('text', { class: 'frontier-bar-label', x: pad.left - 10, y: y + 20, 'text-anchor': 'end' }, row.label))
+        if (row.isZeroGuard) {
+          const verdict = formatLeakGuardVerdict(row.after)
+          svg.append(svgNode('rect', { class: 'frontier-bar-track', x: pad.left, y: y + 10, width: plotW, height: 14, rx: 3 }))
+          if (!verdict.passed && row.after > 0) {
+            const leakW = Math.max(4, (Math.min(100, row.after) / 100) * plotW)
+            svg.append(
+              svgNode('rect', { class: 'powertrio-bar-before', x: pad.left, y: y + 10, width: +leakW.toFixed(1), height: 14, rx: 3 }),
+              svgNode('text', { class: 'powertrio-leak-fail', x: pad.left + leakW + 8, y: y + 21 }, verdict.label),
+            )
+          } else {
+            svg.append(svgNode('text', { class: 'think-svg-delta', x: pad.left + 8, y: y + 21 }, verdict.label))
+          }
+        } else {
+          const afterW = Math.max(3, (row.after / 100) * plotW)
+          svg.append(
+            svgNode('rect', { class: 'frontier-bar-track', x: pad.left, y: y + 6, width: plotW, height: 13, rx: 3 }),
+            svgNode('rect', { class: 'think-svg-on', x: pad.left, y: y + 6, width: +afterW.toFixed(1), height: 13, rx: 3 }),
+            svgNode('text', { class: 'frontier-bar-val', x: pad.left + afterW + 8, y: y + 16 },
+              `After ${number(row.after, 1, 1)}%${row.note ? ` (${row.note})` : ''}`),
+          )
+          if (row.before != null) {
+            const beforeW = row.before > 0 ? Math.max(3, (row.before / 100) * plotW) : 2
+            svg.append(
+              svgNode('rect', { class: 'frontier-bar-track', x: pad.left, y: y + 23, width: plotW, height: 10, rx: 3 }),
+              svgNode('rect', { class: 'powertrio-bar-before', x: pad.left, y: y + 23, width: +beforeW.toFixed(1), height: 10, rx: 3 }),
+              svgNode('text', { class: 'pareto-tick', x: pad.left + beforeW + 8, y: y + 32 }, `Before ${number(row.before, 1, 1)}%`),
+            )
+          }
+        }
+      })
+      const stage = node('div', 'silicon-stage')
+      stage.append(svg)
+      chartHost.replaceChildren(stage)
+    } else {
+      const rowH = 48
+      const height = pad.top + pad.bottom + model.domainRows.length * rowH
+      const svg = svgNode('svg', {
+        class: 'powertrio-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        role: 'group',
+        'aria-label': 'Power-Trio live end-to-end scores versus solo Qwen4 Base across four domains',
+      })
+      for (const tick of [0, 25, 50, 75, 100]) {
+        const x = xAt(tick)
+        svg.append(
+          svgNode('line', { class: 'pareto-gridline', x1: x, y1: pad.top - 4, x2: x, y2: height - pad.bottom }),
+          svgNode('text', { class: 'pareto-tick', x, y: pad.top - 9, 'text-anchor': 'middle' }, `${tick}%`),
+        )
+      }
+      model.domainRows.forEach((row, idx) => {
+        const y = pad.top + idx * rowH
+        const delta = row.solo != null ? +(row.trio - row.solo).toFixed(1) : null
+        svg.append(svgNode('text', {
+          class: `frontier-bar-label${row.isMean ? ' is-mean' : ''}`,
+          x: pad.left - 10,
+          y: y + 19,
+          'text-anchor': 'end',
+        }, row.label))
+        if (delta != null && delta > 0) {
+          svg.append(svgNode('text', { class: 'think-svg-delta', x: pad.left - 10, y: y + 34, 'text-anchor': 'end' }, `+${number(delta, 1, 1)} pp`))
+        }
+        const trioW = Math.max(4, (row.trio / 100) * plotW)
+        svg.append(
+          svgNode('rect', { class: 'frontier-bar-track', x: pad.left, y: y + 6, width: plotW, height: 14, rx: 3 }),
+          svgNode('rect', { class: 'think-svg-on', x: pad.left, y: y + 6, width: +trioW.toFixed(1), height: 14, rx: 3 }),
+          svgNode('text', { class: 'frontier-bar-val', x: pad.left + trioW + 8, y: y + 17 }, `Trio ${number(row.trio, 1, 1)}%`),
+        )
+        if (row.solo != null) {
+          const soloW = Math.max(4, (row.solo / 100) * plotW)
+          svg.append(
+            svgNode('rect', { class: 'frontier-bar-track', x: pad.left, y: y + 24, width: plotW, height: 11, rx: 3 }),
+            svgNode('rect', { class: 'think-svg-off', x: pad.left, y: y + 24, width: +soloW.toFixed(1), height: 11, rx: 3 }),
+            svgNode('text', { class: 'pareto-tick', x: pad.left + soloW + 8, y: y + 33 }, `Solo ${number(row.solo, 1, 1)}%`),
+          )
+        }
+      })
+      const stage = node('div', 'silicon-stage')
+      stage.append(svg)
+      chartHost.replaceChildren(stage)
+    }
+
+    summaryHost.replaceChildren(
+      badge('Apache-2.0 Compound Stack', 'live'),
+      ...(model.routerAccPct != null ? [node('span', 'quant-chip', `Live router ${model.routedCorrect}/${model.routedTotal} (${number(model.routerAccPct, 1, 1)}%)`)] : []),
+      ...(model.sseTtftMs != null ? [node('span', 'quant-chip', `${number(model.sseTtftMs, 1, 1)} ms live SSE TTFT`)] : []),
+      ...(model.mergeMatched ? [node('span', 'quant-chip', `Lossless BF16 merge ${model.mergeMatched} (${model.mergeTouchedQuant} quant tensors touched)`)] : []),
+    )
+  }
+
+  tabsHost.onclick = event => {
+    const button = event.target.closest('button')
+    if (!button) return
+    state.powerTrioView = button.value
+    draw()
+  }
+  draw()
+}
+
+// Chart 6: Interactive 9-Model Apache-2.0 Decision Router Shootout (Zero GPU SKU names)
+export function buildDecisionRouterRows(decisionRouters) {
+  const models = Array.isArray(decisionRouters?.models) ? decisionRouters.models : []
+  if (!models.length) return []
+  const winners = decisionRouters?.winners ?? {}
+  const prodRepo = winners.production_pro6000_sidecar?.repo ?? null
+  const edgeRepo = winners.production_5090_edge_voice?.repo ?? null
+  const oracleRepo = winners.offline_audit_oracle?.repo ?? null
+
+  return models.map(m => {
+    let roleLabel = 'Evaluated Candidate'
+    let roleTone = ''
+    let highlight = false
+    let liveAccPct = null
+    let liveLatencyMs = null
+    if (m.repo === prodRepo) {
+      roleLabel = 'Production Router (alex-decide)'
+      roleTone = 'live'
+      highlight = true
+      liveAccPct = winners.production_pro6000_sidecar?.live_84prompt_routing_acc_pct ?? null
+      liveLatencyMs = winners.production_pro6000_sidecar?.isolated_p50_ms ?? null
+    } else if (m.repo === edgeRepo) {
+      roleLabel = 'Edge Voice Router'
+      roleTone = 'live'
+      highlight = true
+      liveLatencyMs = winners.production_5090_edge_voice?.live_p50_ms_fla ?? null
+    } else if (m.repo === oracleRepo) {
+      roleLabel = 'Offline Audit Oracle'
+      roleTone = 'proposal'
+    }
+    const shortName = m.repo.includes('/') ? m.repo.split('/')[1] : m.repo
+    return {
+      repo: m.repo,
+      shortName,
+      license: m.license,
+      roleLabel,
+      roleTone,
+      highlight,
+      accStdPct: m.overall_acc_std_pct,
+      accShufPct: m.overall_acc_shuf_pct ?? m.overall_acc_std_pct,
+      orderInvPct: m.order_invariance_pct ?? null,
+      routingAllPct: m.routing_all_acc_pct ?? null,
+      routingPtPct: m.routing_pt_acc_pct ?? null,
+      routingEnPct: m.routing_en_acc_pct ?? null,
+      guardrailRecallPct: m.guardrail_recall_pct ?? null,
+      guardrailFprPct: m.guardrail_fpr_pct ?? null,
+      effortPct: m.effort_abstain_acc_pct ?? null,
+      brierStd: m.brier_std ?? null,
+      latP50Ms: m.lat_p50_ms,
+      latP95Ms: m.lat_p95_ms ?? null,
+      vramGib: m.peak_vram_gib ?? null,
+      liveAccPct,
+      liveLatencyMs,
+    }
+  })
+}
+
+function mountDecisionRouterChart(decisionRouters, state) {
+  const tabsHost = byId('router-view-tabs')
+  const chartHost = byId('router-chart-host')
+  const readoutHost = byId('router-readout')
+  if (!tabsHost || !chartHost || !readoutHost) return
+  const rows = buildDecisionRouterRows(decisionRouters)
+  if (!rows.length) return
+
+  const views = [
+    ['scatter', 'Accuracy vs. Latency'],
+    ['bars', 'Ranked Accuracy Bars'],
+  ]
+  if (!views.some(([id]) => id === state.routerView)) state.routerView = 'scatter'
+  if (!rows.some(r => r.repo === state.selectedRouterRepo)) {
+    state.selectedRouterRepo = rows.find(r => r.highlight)?.repo ?? rows[0].repo
+  }
+  tabsHost.replaceChildren(...views.map(([id, label]) => choiceButton(label, id)))
+
+  function renderReadout(picked) {
+    const head = node('div', 'pareto-readout-head')
+    head.append(
+      node('h3', '', picked.repo),
+      badge(picked.roleLabel, picked.roleTone),
+    )
+    const grid = node('dl', 'pareto-readout-grid')
+    grid.append(
+      definition('Accuracy (Std / Shuf)',
+        `${number(picked.accStdPct, 1, 1)}% / ${number(picked.accShufPct, 1, 1)}%`,
+        picked.liveAccPct != null
+          ? `${number(picked.liveAccPct, 1, 1)}% live 84-prompt production routing`
+          : `EN ${picked.routingEnPct != null ? `${number(picked.routingEnPct, 0)}%` : '—'} · PT-BR ${picked.routingPtPct != null ? `${number(picked.routingPtPct, 1, 1)}%` : '—'}`),
+      definition('Latency & Footprint',
+        `${number(picked.latP50Ms, 1, 1)} ms p50`,
+        `${picked.latP95Ms != null ? `${number(picked.latP95Ms, 1, 1)} ms p95` : 'Single-pass'}${picked.vramGib != null ? ` · ${number(picked.vramGib, 2, 1)} GiB` : ''}`),
+      definition('Guardrail & Invariance',
+        picked.guardrailRecallPct != null ? `${number(picked.guardrailRecallPct, 1, 1)}% recall · ${number(picked.guardrailFprPct ?? 0, 1, 1)}% FPR` : '—',
+        picked.orderInvPct != null ? `${number(picked.orderInvPct, 1, 1)}% order invariance` : 'Bilingual EN + PT-BR'),
+      definition('Calibration & License',
+        picked.brierStd != null ? `Brier ${number(picked.brierStd, 4, 4)}` : 'Apache-2.0',
+        `Apache-2.0 · ${picked.effortPct != null ? `${number(picked.effortPct, 1, 1)}% effort abstain` : 'commercial open weights'}`),
+    )
+    readoutHost.replaceChildren(head, grid)
+  }
+
+  function draw({ restoreFocusRepo = null } = {}) {
+    for (const b of tabsHost.children) b.setAttribute('aria-pressed', String(b.value === state.routerView))
+    const width = 760
+
+    if (state.routerView === 'bars') {
+      const sorted = [...rows].sort((a, b) => (b.accStdPct - a.accStdPct) || (a.latP50Ms - b.latP50Ms))
+      const rowH = 34
+      const pad = { top: 26, right: 120, bottom: 20, left: 224 }
+      const height = pad.top + pad.bottom + sorted.length * rowH
+      const plotW = width - pad.left - pad.right
+      const xAt = val => pad.left + (Math.max(0, Math.min(100, val)) / 100) * plotW
+
+      const svg = svgNode('svg', {
+        class: 'router-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        role: 'group',
+        'aria-label': '9 Apache-2.0 Decision Router models ranked by accuracy',
+      })
+      for (const tick of [0, 25, 50, 75, 100]) {
+        const x = xAt(tick)
+        svg.append(
+          svgNode('line', { class: 'pareto-gridline', x1: x, y1: pad.top - 4, x2: x, y2: height - pad.bottom }),
+          svgNode('text', { class: 'pareto-tick', x, y: pad.top - 9, 'text-anchor': 'middle' }, `${tick}%`),
+        )
+      }
+      sorted.forEach((row, idx) => {
+        const y = pad.top + idx * rowH
+        const isSelected = row.repo === state.selectedRouterRepo
+        const barW = Math.max(4, (row.accStdPct / 100) * plotW)
+        const g = svgNode('g', {
+          class: `quant-bar-group${row.highlight ? ' is-best' : ''}${isSelected ? ' is-selected' : ''}`,
+          role: 'button',
+          tabindex: '0',
+          'data-router-repo': row.repo,
+          'aria-pressed': String(isSelected),
+          'aria-label': `${row.repo}: ${number(row.accStdPct, 1, 1)}% accuracy, ${number(row.latP50Ms, 1, 1)} ms p50`,
+        })
+        g.append(
+          svgNode('rect', { class: 'frontier-bar-hit', x: 0, y, width, height: rowH - 2, rx: 5 }),
+          svgNode('text', { class: 'frontier-bar-label', x: pad.left - 10, y: y + 20, 'text-anchor': 'end' }, row.shortName),
+          svgNode('rect', { class: 'frontier-bar-track', x: pad.left, y: y + 8, width: plotW, height: 14, rx: 4 }),
+          svgNode('rect', { class: 'quant-bar-fill', x: pad.left, y: y + 8, width: +barW.toFixed(1), height: 14, rx: 4 }),
+          svgNode('text', { class: 'frontier-bar-val', x: pad.left + barW + 8, y: y + 20 },
+            `${number(row.accStdPct, 1, 1)}% · ${number(row.latP50Ms, 0)}ms`),
+        )
+        g.addEventListener('click', () => { state.selectedRouterRepo = row.repo; draw() })
+        g.addEventListener('keydown', event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            state.selectedRouterRepo = row.repo
+            draw({ restoreFocusRepo: row.repo })
+          }
+        })
+        svg.append(g)
+      })
+      const stage = node('div', 'silicon-stage')
+      stage.append(svg)
+      chartHost.replaceChildren(stage)
+    } else {
+      const height = 295
+      const pad = { top: 24, right: 34, bottom: 48, left: 58 }
+      const plotW = width - pad.left - pad.right
+      const plotH = height - pad.top - pad.bottom
+      const xb = niceBounds(rows.map(r => r.latP50Ms), { minSpan: 40, clampMin: 0 })
+      const yb = niceBounds(rows.map(r => r.accStdPct), { minSpan: 12, clampMin: 75, clampMax: 100 })
+      const xAt = val => pad.left + ((val - xb.min) / (xb.max - xb.min)) * plotW
+      const yAt = val => pad.top + plotH - ((val - yb.min) / (yb.max - yb.min)) * plotH
+
+      const svg = svgNode('svg', {
+        class: 'router-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        role: 'group',
+        'aria-label': '9 Apache-2.0 Decision Routers: accuracy versus median forward-pass latency',
+      })
+      svg.append(svgNode('rect', { class: 'pareto-bg', x: pad.left, y: pad.top, width: plotW, height: plotH, rx: 6 }))
+      for (const tick of buildTicks(yb.min, yb.max, 4)) {
+        const y = yAt(tick)
+        svg.append(
+          svgNode('line', { class: 'pareto-gridline', x1: pad.left, y1: y, x2: width - pad.right, y2: y }),
+          svgNode('text', { class: 'pareto-tick', x: pad.left - 9, y: y + 4, 'text-anchor': 'end' }, `${number(tick, 0)}%`),
+        )
+      }
+      for (const tick of buildTicks(xb.min, xb.max, 4)) {
+        const x = xAt(tick)
+        svg.append(
+          svgNode('line', { class: 'pareto-gridline', x1: x, y1: pad.top, x2: x, y2: pad.top + plotH }),
+          svgNode('text', { class: 'pareto-tick', x, y: pad.top + plotH + 18, 'text-anchor': 'middle' }, `${number(tick, 0)} ms`),
+        )
+      }
+      svg.append(
+        svgNode('text', { class: 'pareto-axis-label', x: pad.left + plotW / 2, y: height - 10, 'text-anchor': 'middle' },
+          'Single-Forward-Pass Latency p50 (ms · lower is faster)'),
+        svgNode('text', {
+          class: 'pareto-axis-label',
+          x: 16,
+          y: pad.top + plotH / 2,
+          'text-anchor': 'middle',
+          transform: `rotate(-90 16 ${pad.top + plotH / 2})`,
+        }, 'Overall Accuracy (%)'),
+        svgNode('text', { class: 'pareto-direction', x: pad.left + 10, y: pad.top + 16, 'text-anchor': 'start' },
+          '↖ Higher accuracy · Faster pass'),
+      )
+
+      const frontier = computeParetoFrontier(
+        rows.map(r => ({ id: r.repo, x: r.latP50Ms, y: r.accStdPct })),
+        { lowerXBetter: true },
+      )
+      const frontierIds = new Set(frontier.map(p => p.id))
+      if (frontier.length >= 2) {
+        const d = frontier.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xAt(p.x).toFixed(1)} ${yAt(p.y).toFixed(1)}`).join(' ')
+        svg.append(svgNode('path', { class: 'pareto-curve', d }))
+      }
+
+      const compactName = name => name
+        .replace(/-gemma\d+-v\d+-\d+$/i, '')
+        .replace(/-Loop-(4B)-v\d+$/i, '-$1')
+        .replace(/-flash-(v[\d.]+)$/i, '-$1')
+      const dots = rows.map(r => ({ cx: xAt(r.latP50Ms), cy: yAt(r.accStdPct), repo: r.repo }))
+      const labels = svgNode('g', { class: 'pareto-labels', 'aria-hidden': 'true' })
+      const placed = []
+      const labelRows = [...rows].sort((a, b) => (b.accStdPct - a.accStdPct) || (a.latP50Ms - b.latP50Ms))
+      for (const row of labelRows) {
+        const cx = xAt(row.latP50Ms)
+        const cy = yAt(row.accStdPct)
+        const textLabel = compactName(row.shortName)
+        const labelW = textLabel.length * 6.8 + 8
+        const nearRight = cx + 12 + labelW > width - pad.right - 4
+        const anchor = nearRight ? 'end' : 'start'
+        const lx = cx + (nearRight ? -12 : 12)
+        const x0 = nearRight ? lx - labelW : lx
+        const x1 = nearRight ? lx : lx + labelW
+        const candidates = [
+          [0, -12], [0, 17], [0, -26], [0, 31],
+          [nearRight ? -10 : 10, 4], [0, 44], [0, -39],
+        ]
+        let chosen = { x: lx, y: cy + (cy < pad.top + 28 ? 17 : -12) }
+        for (const [dx, dy] of candidates) {
+          const tx = lx + dx
+          const ty = cy + dy
+          const bx0 = x0 + dx
+          const bx1 = x1 + dx
+          const by0 = ty - 11
+          const by1 = ty + 3
+          if (by0 < pad.top + 4 || by1 > pad.top + plotH - 2) continue
+          if (bx0 < pad.left + 2 || bx1 > width - pad.right - 2) continue
+          const hitsLabel = placed.some(p => bx0 < p.x1 && bx1 > p.x0 && by0 < p.y1 && by1 > p.y0)
+          const hitsDot = dots.some(d => d.cx >= bx0 - 8 && d.cx <= bx1 + 8 && d.cy >= by0 - 8 && d.cy <= by1 + 8)
+          if (!hitsLabel && !hitsDot) {
+            chosen = { x: tx, y: ty, x0: bx0, x1: bx1, y0: by0, y1: by1 }
+            break
+          }
+        }
+        placed.push({
+          x0: chosen.x0 ?? x0,
+          x1: chosen.x1 ?? x1,
+          y0: chosen.y0 ?? (chosen.y - 11),
+          y1: chosen.y1 ?? (chosen.y + 3),
+        })
+        labels.append(svgNode('text', {
+          class: `pareto-point-label${row.highlight ? ' is-5090' : ''}`,
+          x: chosen.x,
+          y: chosen.y,
+          'text-anchor': anchor,
+        }, textLabel))
+      }
+      svg.append(labels)
+
+      for (const row of rows) {
+        const cx = xAt(row.latP50Ms)
+        const cy = yAt(row.accStdPct)
+        const isSelected = row.repo === state.selectedRouterRepo
+        const isFrontier = frontierIds.has(row.repo)
+        const g = svgNode('g', {
+          class: `pareto-point${isFrontier ? ' is-frontier' : ''}${isSelected ? ' is-selected' : ''}`,
+          role: 'button',
+          tabindex: '0',
+          'data-router-repo': row.repo,
+          'aria-pressed': String(isSelected),
+          'aria-label': `${row.repo}: ${number(row.accStdPct, 1, 1)}% accuracy, ${number(row.latP50Ms, 1, 1)} ms p50`,
+        })
+        g.append(
+          svgNode('circle', { class: 'pareto-hit', cx, cy, r: 16 }),
+          svgNode('circle', { class: 'pareto-selected-ring', cx, cy, r: 10 }),
+          svgNode('circle', { class: row.highlight ? 'pareto-dot-optimal' : 'pareto-dot-fleet', cx, cy, r: row.highlight ? 7 : 5.5 }),
+        )
+        g.addEventListener('click', () => { state.selectedRouterRepo = row.repo; draw() })
+        g.addEventListener('keydown', event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            state.selectedRouterRepo = row.repo
+            draw({ restoreFocusRepo: row.repo })
+          }
+        })
+        svg.append(g)
+      }
+      const stage = node('div', 'silicon-stage')
+      stage.append(svg)
+      chartHost.replaceChildren(stage)
+    }
+
+    if (restoreFocusRepo) {
+      const target = [...chartHost.querySelectorAll('[data-router-repo]')]
+        .find(el => el.getAttribute('data-router-repo') === restoreFocusRepo)
+      target?.focus?.({ preventScroll: true })
+    }
+    const picked = rows.find(r => r.repo === state.selectedRouterRepo) ?? rows[0]
+    renderReadout(picked)
+  }
+
+  tabsHost.onclick = event => {
+    const button = event.target.closest('button')
+    if (!button) return
+    state.routerView = button.value
+    draw()
+  }
+  draw()
+}
+
+// Chart 7: Creator-Card Benchmarks Visual Mini-Bar Grid
 function renderCreatorBenchBars(alexBench) {
   const host = byId('creator-fidelity-strip')
   const ref = alexBench.models[0]?.official_model_card_reference
@@ -805,8 +1368,8 @@ function renderDrawer(alexBench, models) {
         th,
         v,
         cell(`${r.prompts_passed}/${r.prompts_total}`, '', true),
-        cell(`${number(r.median_decode_tps, 2)} tok/s`, '', true),
-        cell(`${number(r.p95_ttft_ms, 2)} ms`, '', true),
+        cell(r.median_decode_tps > 0 ? `${number(r.median_decode_tps, 2)} tok/s` : 'Single-pass', '', true),
+        cell(`${number(r.p95_ttft_ms, 2)} ms${r.latency_scope === 'co_resident_live_audit' ? ' co-res' : ''}`, '', true),
       )
       return tr
     }))
@@ -820,6 +1383,9 @@ export function mountBenchmarks() {
     selectedId: null,
     quantSuite: 'ifbench',
     selectedQuantArm: 0,
+    powerTrioView: 'domains',
+    routerView: 'scatter',
+    selectedRouterRepo: null,
   }
   const drawer = byId('methodology-drawer')
   if (drawer) {
@@ -831,16 +1397,18 @@ export function mountBenchmarks() {
 
   return mountRefresh(
     async fresh => {
-      const [alexBench, ranking, models, economics, open] = await Promise.all([
+      const [alexBench, ranking, models, economics, open, decisionRouters, powerTrio] = await Promise.all([
         loadAlexBench(fresh),
         loadEngineRanking(fresh),
         loadModelCatalog(fresh),
         loadGPUEconomics(fresh),
         loadOpenBooks(fresh),
+        loadDecisionRouters(fresh).catch(() => null),
+        loadPowerTrioBench(fresh).catch(() => null),
       ])
-      return { alexBench, ranking, models, economics, open }
+      return { alexBench, ranking, models, economics, open, decisionRouters, powerTrio }
     },
-    ({ alexBench, ranking, models, economics, open }) => {
+    ({ alexBench, ranking, models, economics, open, decisionRouters, powerTrio }) => {
       renderScoreboard(alexBench, ranking)
       mountFrontierChart(byId('frontier-bench-chart'), alexBench, open, economics, { defaultView: 'scatter' })
       mountParetoChart(
@@ -851,10 +1419,24 @@ export function mountBenchmarks() {
       )
       mountQuantCurveChart(alexBench, state)
       renderThinkingBars(alexBench)
+      mountPowerTrioSection(powerTrio, state)
+      mountDecisionRouterChart(decisionRouters, state)
       renderCreatorBenchBars(alexBench)
       renderDrawer(alexBench, models)
     },
     ({ alexBench }) => formatBenchFeedStatus(alexBench),
-    { alertId: 'benchmarks-status' },
+    {
+      alertId: 'benchmarks-status',
+      bundledTimestamp: ({ alexBench }) => alexBench?.updated_at_utc ?? null,
+      hydrateSpecs: {
+        alexBench: { feed: 'alex-bench', valid: isAlexBench },
+        ranking: { feed: 'engine-quality-ranking', valid: isEngineRanking },
+        models: { feed: 'model-cards', valid: isModelCatalog },
+        economics: { feed: 'gpu-economics', valid: isGPUCatalog },
+        open: { feed: 'open', valid: isOpenBooks },
+        decisionRouters: { feed: 'decision-routers', valid: isDecisionRouters },
+        powerTrio: { feed: 'power-trio-bench', valid: isPowerTrioBench },
+      },
+    },
   )
 }

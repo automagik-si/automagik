@@ -1,6 +1,10 @@
-import { gpuCatalogForComparison, loadCalculatorCatalogs, referenceGPU } from './catalogs.js?v=b29161bb'
-import { badge, byId, cell, choiceButton, definition, metricList, node, number, usd } from './dom.js?v=b29161bb'
-import { WORKLOAD_PRESETS, evaluateGPUEconomics, parseWorthitExport } from './gpu-economics.js?v=b29161bb'
+import {
+  gpuCatalogForComparison, hydrateFeedsWithMeta, isGPUCatalog, isRecipeCatalog, loadCalculatorCatalogs, referenceGPU,
+} from './catalogs.js?v=9f7b4baa'
+import {
+  badge, byId, cell, choiceButton, definition, metricList, node, number, renderLiveMetricsBadge, usd,
+} from './dom.js?v=9f7b4baa'
+import { WORKLOAD_PRESETS, evaluateGPUEconomics, parseWorthitExport } from './gpu-economics.js?v=9f7b4baa'
 
 const payback = months => months === null ? 'No cash payback' : `${number(months)} mo cash payback`
 const rigs = count => `${number(count, 0)} rig${count === 1 ? '' : 's'}`
@@ -186,22 +190,45 @@ export async function mountCalculator() {
     }
   })
 
-  const { economics } = catalogs
-  const refGPU = referenceGPU(economics)
-  const { gpu, strata, sglang } = refGPU
-  byId('reference-title').textContent = gpu.name
-  byId('reference-metrics').replaceChildren(
-    definition('Memory', `${number(gpu.vram_gib_total, 0)} GB VRAM`),
-    definition('GPU purchase', usd(gpu.config_price_usd, 0)),
-    definition('Cloud rent', `${usd(gpu.rent_usd_per_hr, 3)}/hr`),
-    definition('Measured solo decode', `${number(strata)} tok/s with Strata`, `${number(sglang)} tok/s with SGLang NVFP4`),
-  )
-  electricity.value = economics.defaults.kwh_rate_usd
-  missRate.value = economics.defaults.local_cache_miss_rate * 100
-  byId('methodology').textContent =
-    `${economics.model} · receipts dated ${economics.updated_at}. Monthly buy cost includes amortized hardware and `
-    + 'electricity. Cash payback compares the upfront cost with replaceable API spend minus electricity.'
+  let refGPU = referenceGPU(catalogs.economics)
+  function applyCatalogMeta() {
+    const { economics } = catalogs
+    refGPU = referenceGPU(economics)
+    const { gpu, strata, sglang } = refGPU
+    byId('reference-title').textContent = gpu.name
+    byId('reference-metrics').replaceChildren(
+      definition('Memory', `${number(gpu.vram_gib_total, 0)} GB VRAM`),
+      definition('GPU purchase', usd(gpu.config_price_usd, 0)),
+      definition('Cloud rent', `${usd(gpu.rent_usd_per_hr, 3)}/hr`),
+      definition('Measured solo decode', `${number(strata)} tok/s with Strata`, `${number(sglang)} tok/s with SGLang NVFP4`),
+    )
+    byId('methodology').textContent =
+      `${economics.model} · receipts dated ${economics.updated_at}. Monthly buy cost includes amortized hardware and `
+      + 'electricity. Cash payback compares the upfront cost with replaceable API spend minus electricity.'
+  }
+  applyCatalogMeta()
+  electricity.value = catalogs.economics.defaults.kwh_rate_usd
+  missRate.value = catalogs.economics.defaults.local_cache_miss_rate * 100
   renderCalculator()
   byId('calculator-status').hidden = true
   byId('calculator-content').hidden = false
+
+  const liveHost = byId('live-metrics-status')
+  renderLiveMetricsBadge(liveHost, { source: 'bundled', timestampUtc: catalogs.economics.updated_at })
+  hydrateFeedsWithMeta({
+    economics: { feed: 'gpu-economics', valid: isGPUCatalog },
+    recipes: { feed: 'recipes', valid: isRecipeCatalog },
+  }).then(res => {
+    if (!res) return
+    const nextEcon = res.data.economics ?? catalogs.economics
+    const nextRecipesById = res.data.recipes
+      ? new Map(res.data.recipes.recipes.map(r => [r.id, r]))
+      : catalogs.recipesById
+    if (nextEcon.entries.some(entry => !nextRecipesById.has(entry.recipe_id))) return
+    catalogs.economics = nextEcon
+    catalogs.recipesById = nextRecipesById
+    applyCatalogMeta()
+    renderCalculator()
+    renderLiveMetricsBadge(liveHost, { source: 'live', timestampUtc: res.meta.timestampUtc })
+  }).catch(() => {})
 }
