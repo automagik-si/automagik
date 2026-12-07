@@ -95,7 +95,7 @@ export function useDrowsy(enabled = true) {
   return enabled && drowsy
 }
 
-const quiet = () => typeof document !== 'undefined' && (document.body?.dataset.btMotion === 'quiet' || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true)
+export const quiet = () => typeof document !== 'undefined' && (document.body?.dataset?.btMotion === 'quiet' || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true)
 
 function usePageVisible() {
   const [visible, setVisible] = useState(() => (typeof document === 'undefined' ? true : !document.hidden))
@@ -176,8 +176,12 @@ function useLook(ref, enabled) {
  * still); `gaze` turns it toward the pointer at rest, on a pet with look rows. `onOnce`
  * hears a row that plays once (a wave, a jump) end.
  * `row` pins one atlas row (ROWS) whatever the state: the Pets page plays each row the pet has.
+ * `frame` lets a shared clock choose the cell; `onFrame` reports the cell shown.
+ * `look` pins one look direction at rest, and `delay` staggers the first tick of the row.
  */
-export function PetSprite({ pet, size, state = 'idle', row: pinned, live = false, gaze = false, onOnce }) {
+export function PetSprite({
+  pet, size, state = 'idle', row: pinned, live = false, gaze = false, onOnce, frame: controlledFrame, onFrame, look, delay = 0,
+}) {
   const ref = useRef(null)
   const asleep = state === 'sleeping' && pet.sleep !== undefined
   // A Bot that cannot run does not fidget: its mark stays on the idle frame (mark.js's
@@ -188,14 +192,21 @@ export function PetSprite({ pet, size, state = 'idle', row: pinned, live = false
   const visible = usePageVisible()
   const inView = useInView(ref, live && !off)
   const active = live && visible && inView
-  const look = useLook(ref, active && gaze && pet.version === 2)
+  const pointerLook = useLook(ref, active && gaze && look === undefined && pet.version === 2)
   const resting = row === 'idle' && !asleep && !off
-  const direction = resting && look !== undefined ? look : undefined
+  const direction = resting && pet.version === 2 ? look ?? pointerLook : undefined
   const onceRef = useRef(onOnce)
+  const frameRef = useRef(onFrame)
+  const firstTick = useRef(true)
   onceRef.current = onOnce
-  useEffect(() => { setFrame(0) }, [row, asleep])
+  frameRef.current = onFrame
+  const controlled = controlledFrame !== undefined
   useEffect(() => {
-    if (!active || off || direction !== undefined) return undefined
+    firstTick.current = true
+    if (!controlled) setFrame(0)
+  }, [row, asleep, controlled])
+  useEffect(() => {
+    if (controlled || !active || off || direction !== undefined) return undefined
     const { ms } = asleep ? SLEEP : ROWS[row]
     // Reduced motion shows one frame: a loop rests on its first cell. A row that plays once
     // holds its first cell for the row's length and then hands back, so the mark is not left
@@ -206,20 +217,26 @@ export function PetSprite({ pet, size, state = 'idle', row: pinned, live = false
       return () => clearTimeout(held)
     }
     const slow = state === 'sleeping' && !asleep ? 3 : 1
+    const stagger = firstTick.current && frame === 0 ? delay : 0
     const timer = setTimeout(() => {
+      firstTick.current = false
       const next = frame + 1
       if (next >= ms.length && ONCE.includes(row)) { onceRef.current?.(row); return }
       setFrame(next % ms.length)
-    }, ms[frame % ms.length] * slow)
+    }, ms[frame % ms.length] * slow + stagger)
     return () => clearTimeout(timer)
-  }, [active, off, row, asleep, frame, direction, state])
+  }, [active, off, row, asleep, frame, direction, state, controlled, delay])
   const scale = size / CELL.height
   const width = CELL.width * scale
-  const cell = cellOf(row, frame, direction)
+  const shownFrame = controlledFrame ?? frame
+  const cell = cellOf(row, shownFrame, direction)
+  const index = asleep ? shownFrame % SLEEP.ms.length : cell.frame
+  const shownRow = asleep ? 'sleep' : direction !== undefined ? 'look' : row
+  useEffect(() => { frameRef.current?.(index) }, [shownRow, cell.row, index])
   const style = asleep
-    ? { backgroundImage: `url("${pet.sleep}")`, backgroundSize: `${width * SLEEP.ms.length}px ${size}px`, backgroundPosition: `${-(frame % SLEEP.ms.length) * width}px 0` }
+    ? { backgroundImage: `url("${pet.sleep}")`, backgroundSize: `${width * SLEEP.ms.length}px ${size}px`, backgroundPosition: `${-index * width}px 0` }
     : { backgroundImage: `url("${pet.sheet}")`, backgroundSize: `${width * CELL.columns}px ${size * rowsOf(pet.version)}px`, backgroundPosition: `${-cell.frame * width}px ${-cell.row * size}px` }
-  return h('span', { ref, className: 'bt-pet', 'data-row': asleep ? 'sleep' : direction !== undefined ? 'look' : row, style: { width: size, height: size } },
+  return h('span', { ref, className: 'bt-pet', 'data-row': shownRow, style: { width: size, height: size } },
     h('span', { className: 'bt-pet-cell', style: { width, height: size, ...style } }))
 }
 

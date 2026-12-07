@@ -1,8 +1,11 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronLeftIcon, ChevronRightIcon, PlusIcon } from './icons.js'
+import { ChevronLeftIcon, PlusIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
+import { LogoPaints } from './image-cell.js'
 import { servedPet } from './mark.js'
-import { PetSprite } from './pet.js'
+import { Segmented } from './motion.js'
+import { ONCE, PetSprite, petRowOf, quiet } from './pet.js'
+import { PetStage, StagePet, poseTimes, themeFor, usePoseClock, useScrub } from './pet-stage.js'
 import { PetStudio, useBackgroundStudioDraw } from './pet-studio.js'
 import { onPetLibraryChange, petLibrary } from './pet-studio-api.js'
 import { canManagePets, madePets, PetLibraryForm } from './pet-library.js'
@@ -29,6 +32,7 @@ const animationsOf = pet => [
   ...(pet.sleep ? [['sleep', t('Sleep'), { state: 'sleeping' }]] : []),
   ...(pet.version === 2 ? [['look', t('Look'), { gaze: true }]] : []),
 ]
+const STILL = { waving: 1, jumping: 2, sleep: 2 }
 
 export function PetsPage({ roster, actions, Section, Row }) {
   const manage = canManagePets()
@@ -43,6 +47,15 @@ export function PetsPage({ roster, actions, Section, Row }) {
   const [studio, setStudio] = useState(null)      // { trigger, petId }
   const [focusTo, setFocusTo] = useState(null)    // { row: id } | { to: 'create' | 'back' | 'rename' | 'delete' }, ifLost?
   const [plays, setPlays] = useState({})          // replays of the once-rows (waving, jumping)
+  const [pinned, setPinned] = useState('idle')
+  const [hovered, setHovered] = useState(null)
+  const [backdrop, setBackdrop] = useState('stage')
+  const [jumping, setJumping] = useState(false)
+  const [scrubbing, setScrubbing] = useState(false)
+  const [dip, setDip] = useState(false)
+  const [shelfStates, setShelfStates] = useState({})
+  const [shelfFrames, setShelfFrames] = useState({})
+  const [newcomer, setNewcomer] = useState(null)
   const drawing = useBackgroundStudioDraw()
   const alive = useRef(true)
   const requestId = useRef(0)
@@ -51,6 +64,8 @@ export function PetsPage({ roster, actions, Section, Row }) {
   const createButton = useRef(null)
   const backButton = useRef(null)
   const actionButtons = useRef({})
+  const previewReturn = useRef()
+  const lastWave = useRef(new Map())
 
   const load = () => {
     const id = ++requestId.current
@@ -92,6 +107,38 @@ export function PetsPage({ roster, actions, Section, Row }) {
 
   // The open pet left the list (deleted in another card, in Choose a character or in another window).
   const shown = openId === null || pets === null ? undefined : pets.find(pet => pet.id === openId)
+  const served = shown && servedPet(shown)
+  const animations = served ? animationsOf(served) : []
+  const pose = change?.action === 'rename' ? 'idle'
+    : change?.action === 'delete' ? 'failed'
+      : jumping ? 'jumping' : hovered ?? pinned
+  const [animation, poseLabel, poseProps] = animations.find(([id]) => id === pose) ?? animations[0] ?? []
+  const row = animation === 'look' ? 'idle' : animation
+  const length = poseTimes(row).length
+  const [frame, setFrame] = usePoseClock(row, {
+    running: !scrubbing, once: ONCE.includes(row), onOnce: jumping ? () => setJumping(false) : undefined,
+  })
+  const jump = () => {
+    if (change || quiet()) return
+    setFrame(0)
+    setJumping(true)
+  }
+  const scrub = useScrub(length, frame, setFrame, setScrubbing, jump)
+  const lively = document.body?.dataset?.btMotion === 'lively' && !quiet()
+  const newIndex = newcomer === null ? -1 : (pets?.findIndex(pet => pet.id === newcomer) ?? -1)
+  useLayoutEffect(() => {
+    if (!animation || quiet()) { setDip(false); return undefined }
+    setDip(true)
+    const timer = setTimeout(() => setDip(false), 60)
+    return () => clearTimeout(timer)
+  }, [animation])
+  useEffect(() => () => clearTimeout(previewReturn.current), [])
+  useEffect(() => {
+    if (newcomer === null) return undefined
+    const timer = setTimeout(() => setNewcomer(null), 1200)
+    return () => clearTimeout(timer)
+  }, [newcomer])
+
   if (openId !== null && pets !== null && shown === undefined) {
     form.current++
     setOpenId(null)
@@ -106,6 +153,12 @@ export function PetsPage({ roster, actions, Section, Row }) {
     setChange(null)
     setError('')
     setNote('')
+    clearTimeout(previewReturn.current)
+    setPinned('idle')
+    setHovered(null)
+    setJumping(false)
+    setScrubbing(false)
+    setFrame(0)
     setFocusTo({ to: 'back' })
   }
   const closePet = () => {
@@ -120,6 +173,7 @@ export function PetsPage({ roster, actions, Section, Row }) {
     setChange({ action, id: shown.id })
     setName(shown.name)
     setError('')
+    setJumping(false)
   }
   const cancel = () => {
     if (busy || !change) return
@@ -127,6 +181,10 @@ export function PetsPage({ roster, actions, Section, Row }) {
     setFocusTo({ to: change.action })
     setChange(null)
     setError('')
+    if (change.action === 'delete' && !quiet()) {
+      setFrame(0)
+      setJumping(true)
+    }
   }
   const submit = async (event) => {
     event.preventDefault()
@@ -173,7 +231,40 @@ export function PetsPage({ roster, actions, Section, Row }) {
     if (list === undefined) setPets(current => [...(current ?? []).filter(item => item.id !== pet.id), pet])
     setNote(exportError ?? '')
     setStudio(null)
-    if (created) setFocusTo({ row: pet.id })
+    if (created) {
+      if (!quiet()) {
+        setShelfStates(current => ({ ...current, [pet.id]: 'done' }))
+        setNewcomer(pet.id)
+      }
+      setFocusTo({ row: pet.id })
+    }
+  }
+
+  const wave = (id) => {
+    const now = Date.now()
+    if (quiet() || newcomer === id || Object.hasOwn(shelfStates, id) || now - (lastWave.current.get(id) ?? -Infinity) < 8000) return
+    lastWave.current.set(id, now)
+    setShelfStates(current => ({ ...current, [id]: 'poked' }))
+  }
+  const stopShelfPose = (id) => setShelfStates(current => {
+    const next = { ...current }
+    delete next[id]
+    return next
+  })
+  const previewPose = (id) => {
+    clearTimeout(previewReturn.current)
+    setHovered(id)
+  }
+  const leavePose = () => {
+    clearTimeout(previewReturn.current)
+    previewReturn.current = setTimeout(() => setHovered(null), 300)
+  }
+  const pinPose = (id) => {
+    clearTimeout(previewReturn.current)
+    setHovered(null)
+    setJumping(false)
+    setPinned(id)
+    if (ONCE.includes(id)) setFrame(0)
   }
 
   // Create focuses the new pet's row (focusHatched); Edit hands focus back to its Edit button (the studio's own close).
@@ -185,51 +276,91 @@ export function PetsPage({ roster, actions, Section, Row }) {
   const actionRef = key => (node) => { actionButtons.current[key] = node }
 
   if (shown !== undefined) {
-    const served = servedPet(shown)
+    const mode = backdrop === 'stage' ? null : themeFor(roster.prefs?.theme)[backdrop]
+    const actionGroup = manage && !change ? h('div', { className: 'bt-actions', role: 'group', 'aria-label': shown.name },
+      h('button', { ref: actionRef('edit'), type: 'button', className: 'bt-soft bt-soft-sm bt-pets-primary',
+        onClick: event => setStudio({ trigger: event.currentTarget, petId: shown.id }) }, t('Edit')),
+      h('button', { ref: actionRef('rename'), type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => ask('rename') }, t('Rename')),
+      h('button', { ref: actionRef('delete'), type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => ask('delete') }, t('Delete'))) : null
     return [
       h('div', { key: 'pet', className: 'bt-app-sub', 'data-pet-view': shown.id, onKeyDown: onViewKeyDown },
         h('div', { className: 'bt-app-sub-head' },
           h('button', { ref: backButton, type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: closePet }, h(ChevronLeftIcon)),
-          h('h3', null, shown.name)),
+          h('h3', null, shown.name), actionGroup),
+        manage && change ? h(PetLibraryForm, { change, name, setName, busy, error, onSubmit: submit, onCancel: cancel }) : null,
         // The list's load error, here too (a failed refresh keeps this view); "Try again" hands focus to Back.
         loadError ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, loadError) : null,
         loadError ? h('div', { className: 'bt-actions' },
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { setLoadError(''); setFocusTo({ to: 'back' }); void load() } }, t('Try again'))) : null,
-        h('div', { className: 'bt-cs-proof-art' }, animationsOf(served).map(([id, label, play]) =>
-          h('div', { key: id, 'data-animation': id },
-            h(PetSprite, { key: `${id}:${plays[id] ?? 0}`, pet: served, size: 104, live: true, ...play,
+        h(PetStage, {
+          ...scrub, className: 'bt-pet-hero', tabIndex: 0, 'aria-label': poseLabel, mood: row, backdrop,
+          style: mode ? {
+            background: mode.bg, color: mode.text, '--pet-proof-card': mode.card, '--pet-proof-selected': mode.bubble, '--bt-accent': mode.accent,
+          } : undefined,
+        },
+        h('div', { className: 'bt-pet-hero-top' },
+          h('span', { className: 'bt-pstage-tag' }, poseLabel),
+          h(Segmented, { label: t('Stage'), value: backdrop },
+            [['stage', t('Stage')], ['light', t('On light')], ['dark', t('On dark')]].map(([id, label]) =>
+              h('button', { key: id, type: 'button', 'aria-pressed': id === backdrop, onClick: () => setBackdrop(id) }, label)))),
+        h(StagePet, { row, frame, size: 214, dip }, h(PetSprite, {
+          pet: served, size: 214, live: true, ...poseProps, frame,
+          gaze: animation === 'look' && !scrubbing && !quiet(),
+          look: change?.action === 'rename' && !quiet() ? 14 : undefined,
+        })),
+        h('div', { className: 'bt-pet-dots', 'aria-hidden': true }, Array.from({ length }, (_, index) =>
+          h('i', { key: index, 'data-current': index === frame || undefined })))),
+        shown.description ? h('p', { className: 'bt-pet-description' }, shown.description) : null,
+        h('div', { className: 'bt-pet-deck' }, animations.map(([id, label, play]) =>
+          h('button', {
+            key: id, type: 'button', 'data-animation': id, 'aria-pressed': id === pinned,
+            onPointerEnter: () => previewPose(id), onPointerLeave: leavePose,
+            onFocus: () => previewPose(id), onBlur: leavePose, onClick: () => pinPose(id),
+          },
+            h(PetSprite, { key: `${id}:${plays[id] ?? 0}`, pet: served, size: 54, live: lively, ...play,
+              frame: lively ? undefined : STILL[id] ?? 0,
               onOnce: () => setPlays(current => ({ ...current, [id]: (current[id] ?? 0) + 1 })) }),
-            h('div', null, label)))),
-        manage && change ? h(PetLibraryForm, { change, name, setName, busy, error, onSubmit: submit, onCancel: cancel }) : null,
-        manage && !change ? h('div', { className: 'bt-actions', role: 'group', 'aria-label': shown.name },
-          h('button', { ref: actionRef('edit'), type: 'button', className: 'bt-soft bt-soft-sm',
-            onClick: event => setStudio({ trigger: event.currentTarget, petId: shown.id }) }, t('Edit')),
-          h('button', { ref: actionRef('rename'), type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => ask('rename') }, t('Rename')),
-          h('button', { ref: actionRef('delete'), type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => ask('delete') }, t('Delete'))) : null,
+            h('span', null, label)))),
         noteLine),
       studioLayer,
     ]
   }
+  const drawingStatus = manage && drawing ? h('span', { className: 'bt-set-hint', role: 'status' }, t('Drawing…')) : null
+  const notes = pets?.filter(pet => pet.description) ?? []
   return [
     manage ? h('div', { key: 'new', className: 'bt-actions' },
-      h('button', { ref: createButton, type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'aria-busy': drawing || undefined,
+      h('button', { ref: createButton, type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon bt-pets-primary', 'aria-busy': drawing || undefined,
         onClick: event => setStudio({ trigger: event.currentTarget, petId: undefined }) }, h(PlusIcon), t('Create')),
-      drawing ? h('span', { className: 'bt-set-hint', role: 'status' }, t('Drawing…')) : null) : null,
+      loadError && pets === null ? drawingStatus : null) : null,
     noteLine,
     loadError ? h('div', { key: 'error', className: 'bt-error', role: 'alert', style: { padding: 0 } }, loadError) : null,
     loadError ? h('div', { key: 'retry', className: 'bt-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { setLoadError(''); void load() } }, t('Try again'))) : null,
     pets !== null || !loadError ? h(Section, { key: 'pets', title: t('Your pets') },
-      pets === null ? h('p', { className: 'bt-set-hint', role: 'status' }, t('Loading…'))
-        : pets.length === 0 ? h(Row, { label: t('No pets yet.') })
-          : pets.map(pet => h('button', {
-            key: pet.id, type: 'button', className: 'bt-set-row', 'data-pet-row': pet.id, onClick: () => openPet(pet.id),
+      h(PetStage, { className: 'bt-pshelf' },
+        pets === null ? h('p', { className: 'bt-set-hint', role: 'status' }, t('Loading…'))
+          : pets.length === 0 ? h(Row, { label: t('No pets yet.') }) : null,
+        pets?.map((pet, index) => {
+          const state = quiet() || !Object.hasOwn(shelfStates, pet.id) ? 'idle' : shelfStates[pet.id]
+          const shelfFrame = Object.hasOwn(shelfFrames, pet.id) ? shelfFrames[pet.id] : 0
+          const look = newIndex >= 0 && newIndex !== index && !quiet() ? (index < newIndex ? 4 : 12) : undefined
+          return h('button', {
+            key: pet.id, type: 'button', 'data-pet-row': pet.id, onClick: () => openPet(pet.id),
+            onPointerEnter: () => wave(pet.id), onFocus: () => wave(pet.id),
             ref: (node) => { if (node) rows.current.set(pet.id, node); else rows.current.delete(pet.id) },
           },
-          h('span', { className: 'bt-set-bot' },
-            h(PetSprite, { pet: servedPet(pet), size: 28 }),
-            h('span', { className: 'bt-row-title' }, pet.name)),
-          h('span', { className: 'bt-chevron' }, h(ChevronRightIcon))))) : null,
+          h(StagePet, { row: petRowOf(state), frame: shelfFrame, size: 152 },
+            h(PetSprite, {
+              pet: servedPet(pet), size: 152, state, live: true, gaze: !quiet(), look,
+              delay: state === 'idle' ? index * 180 : 0,
+              onOnce: () => stopShelfPose(pet.id),
+              onFrame: index => setShelfFrames(current => current[pet.id] === index ? current : { ...current, [pet.id]: index }),
+            })),
+          h('span', { className: 'bt-pstage-tag bt-row-title' }, pet.name))
+        }),
+        drawingStatus ? h('div', { className: 'bt-pshelf-painter' }, h(LogoPaints, { size: 44 }), drawingStatus) : null),
+      notes.length ? h('div', { className: 'bt-pshelf-notes' }, notes.map(pet =>
+        h('article', { key: pet.id }, h('strong', null, pet.name), h('p', null, pet.description)))) : null) : null,
     studioLayer,
   ]
 }

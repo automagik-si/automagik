@@ -48,10 +48,10 @@ const { CELL, ONCE, PetSprite, ROWS, SLEEP, rowsOf, FACES, GENIE_PET, servedPet 
 
 // One render of Genie's sprite at `frame`: its cell's style, the row it names, and the timers it set.
 const GENIE = { sheet: 'genie-sheet', sleep: 'genie-sleep', version: 2 }
-function draw(state, { frame = 0, live = true, size = CELL.height, onOnce } = {}) {
+function draw(state, { frame = 0, controlledFrame, live = true, size = CELL.height, ...props } = {}) {
   states.length = 0; sets.length = 0; timers.length = 0
   states.push(frame)
-  const sprite = PetSprite({ pet: GENIE, size, state, live, onOnce })
+  const sprite = PetSprite({ pet: GENIE, size, state, live, frame: controlledFrame, ...props })
   return { row: sprite.props['data-row'], style: sprite.children[0].props.style, timers: [...timers], sets: [...sets] }
 }
 
@@ -177,6 +177,36 @@ test('reduced motion shows one frame of every state, and a row that plays once s
   assert.equal(draw('sleeping').timers.length, 1)
   // A mark that is not live (a transcript's) never moves, whatever the motion setting.
   assert.deepEqual(draw('working', { live: false }).timers, [])
+})
+
+test('a controlled sprite shows and reports the requested cell without running its own timer', () => {
+  const frames = []
+  const onFrame = index => frames.push(index)
+  const jumping = draw('done', { controlledFrame: 3, onFrame })
+  assert.equal(jumping.style.backgroundPosition, '-576px -832px')
+  assert.equal(jumping.timers.length, 0)
+  const sleep = draw('sleeping', { controlledFrame: 2, onFrame })
+  assert.equal(sleep.style.backgroundPosition, '-384px 0')
+  assert.equal(sleep.timers.length, 0)
+  assert.deepEqual(frames, [3, 2])
+})
+
+test('a pinned look uses the v2 direction cells only when the pet is resting', () => {
+  const idle = draw('idle', { look: 14 })
+  assert.equal(idle.row, 'look')
+  assert.equal(idle.style.backgroundPosition, '-1152px -2080px')
+  assert.equal(idle.timers.length, 0)
+  assert.equal(draw('done', { look: 14 }).row, 'jumping')
+  const v1 = draw('idle', { look: 14, pet: { ...GENIE, version: 1 } })
+  assert.equal(v1.row, 'idle')
+})
+
+test('a stagger delays the first tick and leaves later ticks and Quiet unchanged', (t) => {
+  t.after(() => { motion.level = undefined })
+  assert.equal(draw('idle', { delay: 180 }).timers[0].ms, ROWS.idle.ms[0] + 180)
+  assert.equal(draw('idle', { delay: 180, frame: 1 }).timers[0].ms, ROWS.idle.ms[1])
+  motion.level = 'quiet'
+  assert.equal(draw('idle', { delay: 180 }).timers.length, 0)
 })
 
 test('a look kept from Genie\'s v1 atlas is served as the v2 Genie shipped now', () => {

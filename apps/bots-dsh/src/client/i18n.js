@@ -78,6 +78,7 @@ const ZH = {
   "Running left": "向左跑",
   "Reviewing": "审阅中",
   "On light": "浅色背景",
+  "Stage": "Stage",
   "On dark": "深色背景",
   "Sidebar size": "侧栏尺寸",
   "Stage size": "舞台尺寸",

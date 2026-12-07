@@ -5,10 +5,9 @@ import { hostText, t } from './i18n.js'
 import { LogoPaints } from './image-cell.js'
 import { reducedMotion, Segmented } from './motion.js'
 import { PetSprite } from './pet.js'
+import { PET_STAGE_CSS, themeFor } from './pet-stage.js'
 import { petStudio, REFERENCE_TYPES, studioPreview, studioReference } from './pet-studio-api.js'
 import { StudioPicker, studioModels, useStudioReasoning } from './pet-studio-picker.js'
-import { STORAGE } from './storage.js'
-import { allThemes } from './themes.js'
 
 const MODEL_KEY = 'bt-pet-studio-model'
 const LEGACY_READER_KEY = 'bt-pet-studio-reader'
@@ -38,12 +37,6 @@ const pause = (ms = 200) => new Promise(resolve => setTimeout(resolve, ms))
 
 function remembered(key) {
   try { return localStorage.getItem(key) } catch { return null }
-}
-
-function themeFor(id) {
-  const themes = allThemes()
-  try { id ??= JSON.parse(remembered(STORAGE.prefs))?.theme } catch { /* A saved theme is optional. */ }
-  return Object.hasOwn(themes, id) ? themes[id] : themes.deepseek
 }
 
 function segments(label, value, options, pick, disabled = false) {
@@ -810,4 +803,5 @@ export const PET_STUDIO_CSS = `
 .bt-cs-studio .bt-mp-row-hint{white-space:normal;max-width:55%;text-align:right}
 body[data-bt-motion=quiet] .bt-cs-studio .bt-cs-stage[data-picking]:after{display:none}
 @media (max-width:760px){.bt-cs-studio .bt-cs{grid-template-rows:minmax(0,1fr) minmax(0,1fr)}.bt-cs-studio .bt-cs-fighter{height:auto;margin-top:0}.bt-cs-studio .bt-cs-fighter img{height:auto;max-height:256px}}
+${PET_STAGE_CSS}
 `
