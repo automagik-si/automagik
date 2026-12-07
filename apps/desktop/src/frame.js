@@ -86,22 +86,23 @@ export const WINDOW_ACTIONS = new Set(['minimize', 'maximize', 'close', 'menu'])
  * Given `mode` (update.js updateMode) and `waiting` (the lane's decision, lane.js laneDecision),
  * a copy installed from the deb (`notify`: it downloads nothing) whose plugins the lane holds for
  * the app's line ('app-line') says so where the app's update is out: the available phase carries
- * `notice`, "Plugins 3.191 wait for the app 3.191. Install the package to update." Any other
- * mode, reason or phase stays exactly as it was.
+ * `notice: { code: 'app-line', line }`, which the Bot team's pill words in the reader's language
+ * ("Plugins 3.191 wait for the app 3.191. Install the package to update."). Any other mode,
+ * reason or phase stays exactly as it was.
  */
 export function updatePresentation(update, { checking = false, failed = false, plugins, fetching, lane, mode, waiting } = {}) {
-  const notice = appLineText({ mode, waiting })
+  const notice = appLineNotice({ mode, waiting })
   const legacy = lane?.applying ? { phase: 'installing', version: plugins, kind: 'plugins' } : legacyPresentation(update, { checking, failed, plugins, fetching, notice })
   if (!lane) return legacy
   return { ...legacy, app: legacyPresentation(update, { checking, failed, notice }), plugins: pluginsPresentation({ lane, fetching }) }
 }
 
-// What the deb's sidebar says of plugins the lane holds for the app's line, or null. The line is
-// shown only when it is a line (3.N), never text the lane could put there.
-function appLineText({ mode, waiting }) {
+// What the deb's sidebar is told of plugins the lane holds for the app's line, or null: the reason
+// and the line, never a sentence. The line goes only when it is a line (3.N), never text the lane
+// could put there.
+function appLineNotice({ mode, waiting }) {
   if (mode !== 'notify' || waiting?.reason !== 'app-line') return null
-  const wanted = typeof waiting.line === 'string' && /^\d{1,9}\.\d{1,9}$/.test(waiting.line) ? waiting.line : null
-  return wanted ? `Plugins ${wanted} wait for the app ${wanted}. Install the package to update.` : null
+  return typeof waiting.line === 'string' && /^\d{1,9}\.\d{1,9}$/.test(waiting.line) ? { code: 'app-line', line: waiting.line } : null
 }
 
 const VERSION_TEXT = /^\d+\.\d+\.\d+[0-9A-Za-z.+-]{0,40}$/

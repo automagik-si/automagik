@@ -4276,6 +4276,7 @@ var ZH2 = {
   "DeepSeek requests always carry an anonymous id, which no setting removes. It stays the same across launches, as in DSH. Switched off, Automagik makes a new one every time it starts; DeepSeek still knows your account from your key or sign-in.": "DeepSeek 请求总会带一个匿名 id，没有设置可以去掉它。它在多次启动之间保持不变，和 DSH 一样。关闭后，Automagik 每次启动都会换一个新的；DeepSeek 仍然能从你的密钥或登录知道你的账号。",
   "Automagik {version} is out": "Automagik {version} 已发布",
   "An update is out": "有新的更新",
+  "Plugins {line} wait for the app {line}. Install the package to update.": "插件 {line} 在等待应用 {line}。请安装安装包以更新。",
   "Updating · {percent}%": "正在更新 · {percent}%",
   "Restart to update to {version}": "重启以更新到 {version}",
   "Installing the update…": "正在安装更新…",
@@ -40342,13 +40343,18 @@ function downloadPill(state2) {
   const label = t("Updating · {percent}% · {done} of {total} MB", { percent: percent3, ...size });
   return { label, title: label, busy: true };
 }
+function appLinePill(notice2) {
+  if (notice2?.code !== "app-line" || typeof notice2.line !== "string" || !/^\d{1,9}\.\d{1,9}$/.test(notice2.line)) return null;
+  const label = t("Plugins {line} wait for the app {line}. Install the package to update.", { line: notice2.line });
+  return { label, title: label, primary: true };
+}
 function updatePill(state2) {
   const version = state2?.version;
   switch (state2?.phase) {
     case "checking":
       return { label: t("Checking for updates…"), busy: true };
     case "available":
-      return { label: version ? t("Automagik {version} is out", { version }) : t("An update is out"), primary: true };
+      return appLinePill(state2.notice) ?? { label: version ? t("Automagik {version} is out", { version }) : t("An update is out"), primary: true };
     case "downloading":
       return downloadPill(state2);
     case "ready":
