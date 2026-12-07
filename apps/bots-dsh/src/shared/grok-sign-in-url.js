@@ -1,24 +1,17 @@
 // Keep this rule in step with acp-dsh/src/host/login.js.
 /* eslint-disable no-control-regex -- Reject controls in sign-in links. */
+const GROK_DEVICE_URLS = ['accounts.x.ai/oauth2/device']
+const GROK_USER_CODE = /^[A-Z0-9-]{4,64}$/
+
 export function isGrokSignInUrl(value) {
-  const exactKeys = (params, keys) => params.size === keys.length && keys.every(key => params.has(key))
-  if (typeof value !== 'string' || value.length > 2048 || /[\s\p{Cc}#\\]/u.test(value)
-    || !/^https:\/\/cursor\.com\/api\/auth\/login\?/i.test(value)) return false
+  if (typeof value !== 'string' || value.length > 2048 || /[\s\p{Cc}#\\]/u.test(value)) return false
+  // Check the printed authority and path before URL parsing can normalize them.
+  const address = /^https:\/\/([^/?]+)(\/[^?]*)/i.exec(value)
+  if (!address || !GROK_DEVICE_URLS.includes(address[1].toLowerCase() + address[2])) return false
   try {
-    const outer = new URL(value)
-    if (outer.pathname !== '/api/auth/login') return false
-    const params = outer.searchParams
-    if (!exactKeys(params, ['redirect_uri', 'force_authkit']) || params.get('force_authkit') !== '1') return false
-    const redirect = params.get('redirect_uri')
-    if (!redirect.startsWith('/loginDeepControl?') || /[\s\p{Cc}#\\]/u.test(redirect)) return false
-    const inner = new URL(redirect, 'https://cursor.com')
-    if (inner.origin !== 'https://cursor.com' || inner.pathname !== '/loginDeepControl') return false
-    const query = inner.searchParams
-    return exactKeys(query, ['challenge', 'uuid', 'mode', 'redirectTarget', 'surface', 'signInStarted'])
-      && /^[A-Za-z0-9_-]{43}$/.test(query.get('challenge'))
-      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(query.get('uuid'))
-      && query.get('mode') === 'login' && query.get('redirectTarget') === 'cli'
-      && query.get('surface') === 'grok-build' && query.get('signInStarted') === '1'
+    const { search, searchParams } = new URL(value)
+    return !search || (searchParams.size === 1
+      && GROK_USER_CODE.test(searchParams.get('user_code') ?? ''))
   } catch {
     return false
   }

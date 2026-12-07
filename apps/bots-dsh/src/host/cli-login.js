@@ -234,7 +234,10 @@ export function cliLoginView(value, provider, attemptId) {
       if (url === undefined) throw failed('The sign-in link could not be verified. Start again.')
       view.url = url
     }
-    if (provider === 'acp-codex' && typeof value.userCode === 'string' && /^[A-Za-z0-9-]{4,64}$/.test(value.userCode)) view.userCode = value.userCode
+    if ((provider === 'acp-codex' || provider === 'acp-grok')
+      && typeof value.userCode === 'string' && /^[A-Za-z0-9-]{4,64}$/.test(value.userCode)) {
+      view.userCode = value.userCode
+    }
     if (provider === 'acp-claude' && value.status === 'waiting' && value.prompt?.secret === true && typeof value.prompt.id === 'string' && PROMPT.test(value.prompt.id)) {
       view.prompt = { id: value.prompt.id, label: 'Authorization code', secret: true }
     }

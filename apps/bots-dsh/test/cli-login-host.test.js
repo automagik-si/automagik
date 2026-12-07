@@ -13,7 +13,7 @@ import { createCliLogin } from '../src/client/cli-login-state.js'
 import { teamActions } from '../src/client/team-actions.js'
 import { isSignInUrl as welcomeSignInUrl } from '../../welcome-dsh/src/host/sign-in-url.js'
 import {
-  grokLoginUrl, invalidGrokLoginUrls,
+  grokLoginUrl, grokLoginUrlWithoutCode, grokUserCode, invalidGrokLoginUrls,
 } from '../../acp-dsh/test/fixtures/grok-sign-in-cases.mjs'
 import { CLAUDE, CODEX, reservationAcp } from './fixtures/account-reservations.js'
 
@@ -635,23 +635,26 @@ const PASTED = 'http://localhost:41234/auth/callback?code=4%2F0Abc-secret&state=
 
 test('Grok Build uses the same exact link rule as the ACP sign-in reader', () => {
   assert.equal(cliLoginUrl(grokLoginUrl, 'acp-grok'), grokLoginUrl)
+  assert.equal(cliLoginUrl(grokLoginUrlWithoutCode, 'acp-grok'), grokLoginUrlWithoutCode)
   for (const [label, value] of invalidGrokLoginUrls) {
     assert.equal(cliLoginUrl(value, 'acp-grok'), undefined, label)
   }
 })
 
-test('Grok Build chat sign-in carries the link and retires on a fresh account', async () => {
+test('Grok chat sign-in carries the device code and retires on a fresh account', async () => {
   const h = fixture()
   const id = 'acp-grok'
   const body = { botId: 'a', provider: id }
   h.bots.a.model = `${id}/grok-4.7`
   h.acp.authScope = 'isolated'
   h.acp.freshChatLogin = true
-  const waiting = { id, attemptId: ATTEMPT, status: 'waiting', url: grokLoginUrl }
+  const waiting = {
+    id, attemptId: ATTEMPT, status: 'waiting', url: grokLoginUrl, userCode: grokUserCode,
+  }
   const ready = { id, attemptId: ATTEMPT, status: 'ready' }
   h.acp.loginStart = async (...args) => {
     h.calls.push(['start', ...args])
-    return { ...waiting, prompt: { id: 'claude-code', secret: true }, userCode: 'SYNTHETIC' }
+    return { ...waiting, prompt: { id: 'claude-code', secret: true } }
   }
   h.acp.loginStatus = async () => ready
   h.acp.account = async (...args) => {

@@ -51863,13 +51863,22 @@ function Attempt({ bot, row: row2, roster, manager, secretPending, fieldRef }) {
       (0, import_react113.createElement)(CopyLink, { url }),
       attempt?.expiresAt ? (0, import_react113.createElement)("span", { className: "bt-cli-subtle" }, t("Expires at {time}", { time: timeOf2(attempt.expiresAt) })) : null
     ) : null,
-    row2.provider === "acp-codex" && attempt?.userCode ? (0, import_react113.createElement)(
+    (row2.provider === "acp-codex" || row2.provider === "acp-grok") && attempt?.userCode ? (0, import_react113.createElement)(
       import_react113.Fragment,
       null,
-      (0, import_react113.createElement)("p", null, t("Enter this code on that page:"), " ", (0, import_react113.createElement)("code", { className: "bt-cli-code-text" }, attempt.userCode)),
-      (0, import_react113.createElement)("p", { className: "bt-cli-subtle" }, t("Waiting for {name} to confirm…", { name }))
+      (0, import_react113.createElement)(
+        "p",
+        null,
+        t("Enter this code on that page:"),
+        " ",
+        (0, import_react113.createElement)("code", { className: "bt-cli-code-text" }, attempt.userCode)
+      ),
+      (0, import_react113.createElement)(
+        "p",
+        { className: "bt-cli-subtle" },
+        t("Waiting for {name} to confirm…", { name })
+      )
     ) : null,
-    row2.provider === "acp-grok" && url ? (0, import_react113.createElement)("p", { className: "bt-cli-subtle" }, t("Waiting for {name} to confirm…", { name })) : null,
     row2.provider === "acp-claude" && attempt?.checking ? (0, import_react113.createElement)("p", { className: "bt-cli-subtle" }, t("Checking the code…")) : null,
     agy && attempt?.checking ? (0, import_react113.createElement)("p", { className: "bt-cli-subtle" }, t("Finishing the sign-in to {name}…", { name })) : null,
     step2 ? (0, import_react113.createElement)(
