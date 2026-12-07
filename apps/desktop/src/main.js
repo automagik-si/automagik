@@ -807,7 +807,7 @@ const presentUpdate = () => ({ ...updatePresentation(update, {
   checking, failed: checkFailed, plugins: laneReady?.version, fetching: laneFetching,
   lane: { changes: laneApplying ?? laneWaiting, auto: readAutoApply(settingsFileOf(home)), applying: Boolean(laneApplying) },
   mode: updateMode({ packaged: app.isPackaged, platform: process.platform, env: process.env }),
-  waiting: [...laneDecisions.values()].find(decision => decision.reason === 'app-line'),
+  waiting: [...laneDecisions.values()].find(decision => decision.reason === 'app-line'), appVersion: app.getVersion(),
 }), ...(forceState ? { force: forceState } : {}) })
 function publishUpdate() {
   if (page && !page.webContents.isDestroyed()) page.webContents.send('automagik-updates', presentUpdate())
