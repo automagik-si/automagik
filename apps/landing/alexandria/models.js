@@ -4,11 +4,11 @@
 import {
   accessBreakdown, accessLabels, hydrateFeedsWithMeta, isAlexBench, isGPUCatalog, isLiveVerified, isModelCatalog,
   isOpenBooks, licenseLabels, loadAlexBench, loadGPUEconomics, loadModelCatalog, loadOpenBooks, stageLabels,
-} from './catalogs.js?v=c6f7d321'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=c6f7d321'
-import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=c6f7d321'
-import { mountRefresh } from './refresh.js?v=c6f7d321'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=c6f7d321'
+} from './catalogs.js?v=e871683a'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=e871683a'
+import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=e871683a'
+import { mergeLiveHydration, mountRefresh } from './refresh.js?v=e871683a'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=e871683a'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}) {
@@ -446,7 +446,7 @@ export async function mountModels() {
     economics: { feed: 'gpu-economics', valid: isGPUCatalog },
   }).then(res => {
     if (!res) return
-    Object.assign(lbState, res.data)
+    Object.assign(lbState, mergeLiveHydration(lbState, res.data))
     applyLeaderboardFeeds(lbState)
     renderLiveMetricsBadge(byId('live-metrics-status'), { source: 'live', timestampUtc: res.meta.timestampUtc })
   }).catch(() => {})
