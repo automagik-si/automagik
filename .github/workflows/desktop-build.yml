@@ -111,8 +111,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_LINUX_RUNNER, '[') && fromJSON(vars.CI_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_LINUX_RUNNER))
+          || (startsWith(vars.CI_LINUX_RUNNER, '"') && fromJSON(vars.CI_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 5
@@ -180,8 +181,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_LINUX_RUNNER, '[') && fromJSON(vars.CI_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_LINUX_RUNNER))
+          || (startsWith(vars.CI_LINUX_RUNNER, '"') && fromJSON(vars.CI_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
         ) || matrix.os
       }}
     timeout-minutes: 60
@@ -384,8 +386,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_LINUX_RUNNER, '[') && fromJSON(vars.CI_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_LINUX_RUNNER))
+          || (startsWith(vars.CI_LINUX_RUNNER, '"') && fromJSON(vars.CI_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 15

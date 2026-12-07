@@ -140,8 +140,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_LINUX_RUNNER, '[') && fromJSON(vars.CI_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_LINUX_RUNNER))
+          || (startsWith(vars.CI_LINUX_RUNNER, '"') && fromJSON(vars.CI_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 90
@@ -480,8 +481,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_LINUX_RUNNER, '[') && fromJSON(vars.CI_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_LINUX_RUNNER))
+          || (startsWith(vars.CI_LINUX_RUNNER, '"') && fromJSON(vars.CI_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 30
@@ -667,8 +669,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_LINUX_RUNNER, '[') && fromJSON(vars.CI_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_LINUX_RUNNER))
+          || (startsWith(vars.CI_LINUX_RUNNER, '"') && fromJSON(vars.CI_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 10
@@ -759,8 +762,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_LINUX_RUNNER, '[') && fromJSON(vars.CI_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_LINUX_RUNNER))
+          || (startsWith(vars.CI_LINUX_RUNNER, '"') && fromJSON(vars.CI_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 10

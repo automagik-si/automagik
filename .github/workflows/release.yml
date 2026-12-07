@@ -203,7 +203,7 @@ jobs:
     runs-on: >-
       ${{
         (
-          vars.CI_LINUX_RUNNER != '' && (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
             github.event_name == 'push' ||
             github.event_name == 'merge_group' ||
             github.event_name == 'workflow_dispatch' ||
@@ -218,8 +218,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     # Verification jobs can finish out of order. Queue every publisher and admit only the current tip.
@@ -666,7 +667,7 @@ jobs:
     runs-on: >-
       ${{
         (
-          vars.CI_LINUX_RUNNER != '' && (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
             github.event_name == 'push' ||
             github.event_name == 'merge_group' ||
             github.event_name == 'workflow_dispatch' ||
@@ -681,8 +682,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 5
@@ -712,7 +714,7 @@ jobs:
     runs-on: >-
       ${{
         (
-          vars.CI_LINUX_RUNNER != '' && (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
             github.event_name == 'push' ||
             github.event_name == 'merge_group' ||
             github.event_name == 'workflow_dispatch' ||
@@ -727,8 +729,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 5
@@ -754,7 +757,7 @@ jobs:
     runs-on: >-
       ${{
         (
-          vars.CI_LINUX_RUNNER != '' && (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
             github.event_name == 'push' ||
             github.event_name == 'merge_group' ||
             github.event_name == 'workflow_dispatch' ||
@@ -769,8 +772,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 30
@@ -863,7 +867,7 @@ jobs:
     runs-on: >-
       ${{
         (
-          vars.CI_LINUX_RUNNER != '' && (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
             github.event_name == 'push' ||
             github.event_name == 'merge_group' ||
             github.event_name == 'workflow_dispatch' ||
@@ -878,8 +882,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 10
@@ -923,7 +928,7 @@ jobs:
     runs-on: >-
       ${{
         (
-          vars.CI_LINUX_RUNNER != '' && (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
             github.event_name == 'push' ||
             github.event_name == 'merge_group' ||
             github.event_name == 'workflow_dispatch' ||
@@ -938,8 +943,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 10
@@ -1039,7 +1045,7 @@ jobs:
       ${{
         (
           matrix.os == 'ubuntu-24.04' &&
-          vars.CI_LINUX_RUNNER != '' && (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
             github.event_name == 'push' ||
             github.event_name == 'merge_group' ||
             github.event_name == 'workflow_dispatch' ||
@@ -1054,8 +1060,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
         ) || matrix.os
       }}
     timeout-minutes: 30
@@ -1128,7 +1135,7 @@ jobs:
     runs-on: >-
       ${{
         (
-          vars.CI_LINUX_RUNNER != '' && (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
             github.event_name == 'push' ||
             github.event_name == 'merge_group' ||
             github.event_name == 'workflow_dispatch' ||
@@ -1143,8 +1150,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 10
@@ -1205,7 +1213,7 @@ jobs:
     runs-on: >-
       ${{
         (
-          vars.CI_LINUX_RUNNER != '' && (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
             github.event_name == 'push' ||
             github.event_name == 'merge_group' ||
             github.event_name == 'workflow_dispatch' ||
@@ -1220,8 +1228,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 10
@@ -1299,7 +1308,7 @@ jobs:
     runs-on: >-
       ${{
         (
-          vars.CI_LINUX_RUNNER != '' && (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
             github.event_name == 'push' ||
             github.event_name == 'merge_group' ||
             github.event_name == 'workflow_dispatch' ||
@@ -1314,8 +1323,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 5
@@ -1355,7 +1365,7 @@ jobs:
     runs-on: >-
       ${{
         (
-          vars.CI_LINUX_RUNNER != '' && (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
             github.event_name == 'push' ||
             github.event_name == 'merge_group' ||
             github.event_name == 'workflow_dispatch' ||
@@ -1370,8 +1380,9 @@ jobs:
             )
           )
         ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
-          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 10
