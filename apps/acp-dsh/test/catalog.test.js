@@ -303,7 +303,7 @@ test('signed-out failures keep the complete list in memory and on disk', async t
   assert.equal(readFileSync(kept.file, 'utf8'), disk)
 })
 
-test('a first effort failure keeps the native model list with one notice', async t => {
+test('a model whose switch fails is listed with no efforts, and the rest are read and kept', async t => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const made = catalog(home, { spawn: () => ({ ...fake, env: {
@@ -317,16 +317,21 @@ test('a first effort failure keeps the native model list with one notice', async
     ['default', 'Test agent'], ['fake-large', 'Fake Large'],
     ['fake-small', 'Fake Small'], ['fake-plain', 'Fake Plain'],
   ])
-  assert.equal(made.live.complete, false)
+  assert.equal(made.live.complete, true)
+  assert.equal(made.failedAt, undefined)
   assert.equal(made.live.models.find(model => model.id === 'fake-small').probed, true)
-  assert.equal(made.live.models.find(model => model.id === 'fake-plain').probed, false)
+  const plain = made.live.models.find(model => model.id === 'fake-plain')
+  assert.equal(plain.probed, true)
+  assert.equal(plain.reasoning, undefined)
   // The agent's own reason, not the bare "Internal error" its SDK answered with.
-  assert.match(made.logs.join('\n'), /it could not switch to fake-plain: model_resolution_failed/)
-  assert.equal(notices.length, 1)
+  assert.match(made.logs.join('\n'), /would not switch to fake-plain.*it could not switch to fake-plain: model_resolution_failed/)
+  assert.doesNotMatch(made.logs.join('\n'), /Internal error/)
+  assert.equal(made.logs.some(line => line.startsWith('could not read')), false)
   assert.deepEqual(made.current().map(({ probed, ...model }) => model),
-    notices[0].map(({ probed, ...model }) => model))
-  assert.equal(made.saved, undefined)
-  assert.throws(() => readFileSync(made.file), { code: 'ENOENT' })
+    notices.at(-1).map(({ probed, ...model }) => model))
+  const kept = JSON.parse(readFileSync(made.file, 'utf8'))
+  assert.deepEqual(kept.models.map(model => model.id), ['default', 'fake-large', 'fake-small', 'fake-plain'])
+  assert.equal(kept.models.find(model => model.id === 'fake-plain').reasoning, undefined)
 })
 
 test('a throwing change callback is logged and the probe still completes', async t => {
@@ -555,6 +560,8 @@ test('a refresh that fails during effort reads restores the last complete catalo
   h.starts.at(-1).resolve()
   await h.tick()
   assert.ok(made.current().some(model => model.id === 'someone'))
+  // The agent ends during the effort reads: the read fails, not just that model.
+  h.runs.at(-1).exited = 1
   h.reads.at(-1).reject(new Error('efforts unavailable'))
   await refresh
   assert.deepEqual(made.current(), complete)
