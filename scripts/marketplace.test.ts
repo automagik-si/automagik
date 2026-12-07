@@ -116,7 +116,7 @@ describe('market index', () => {
     });
     // only plugins with a market block join (ACP agents, the pt-BR pack); the Bot team and the
     // welcome are listed by hand
-    expect(pinned.plugins.map((plugin) => plugin.name)).toEqual(['@automagik/acp-dsh', '@automagik/locale-pt-br-dsh', '@automagik/vault-dsh']);
+    expect(pinned.plugins.map((plugin) => plugin.name)).toEqual(['@automagik/acp-dsh', '@automagik/alex-dsh', '@automagik/locale-pt-br-dsh', '@automagik/vault-dsh']);
     expect(checkIndex(pinned, repoDir)).toEqual([]);
   });
 
@@ -131,5 +131,29 @@ describe('market index', () => {
 
   test('a vetted fork passes at its commit, proven by dsh-marketplace', () => {
     expect(checkIndex(indexWith({ type: 'git', url: VETTED[0], commit: 'a'.repeat(40) }, '1.0.0'), repoDir)).toEqual([]);
+  });
+
+  test('alex repository is a vetted git source while unfold plugins remain unlisted', () => {
+    const alexUrl = 'https://github.com/automagik-si/alex';
+    expect(VETTED).toContain(alexUrl);
+    const alexIndex = {
+      format: 1,
+      title: { en: 'Test' },
+      plugins: [{
+        name: '@automagik/alex-harness-dsh',
+        versions: [{ version: '1.0.0', publishTimestamp: 1, source: { type: 'git', url: alexUrl, commit: 'a'.repeat(40) } }],
+      }],
+    };
+    expect(checkIndex(alexIndex, repoDir)).toEqual([]);
+    const unfoldFromAlex = {
+      format: 1,
+      title: { en: 'Test' },
+      plugins: [{
+        name: '@automagik/unfold-bot-dsh',
+        versions: [{ version: '1.0.0', publishTimestamp: 1, source: { type: 'git', url: alexUrl, commit: 'a'.repeat(40) } }],
+      }],
+    };
+    expect(unlisted('@automagik/unfold-bot-dsh')).toBe(true);
+    expect(checkIndex(unfoldFromAlex, repoDir)).toContain('@automagik/unfold-bot-dsh: is unlisted, so the index must not carry it');
   });
 });

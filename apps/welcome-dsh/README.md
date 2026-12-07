@@ -66,17 +66,17 @@ says so; it can still be added to the team.
 The Automagik desktop app passes the product it was opened for (`omni desktop` →
 `--preload=omni`, `genie desktop` → `--preload=genie`) to DSH as `AUTOMAGIK_PRELOAD`, which
 `state` reports as `preload` (`src/host/preload.js`; anything but `omni`, `genie` or
-`unfold` is none). That card comes first and starts chosen: Omni's powers on by itself, through the
+`alex` is none). That card comes first and starts chosen: Omni's powers on by itself, through the
 same box and steps as a press, and Remove still sends it back to sleep; Genie's starts on
 the team. The other card stays to add, then or later. Without a preload Omni comes first
 and nothing is chosen. Opening the team step on purpose skips the preload power-on.
 
-Unfold's card is shown only in Unfold's own Automagik instance. Anywhere else the team step has
-no Unfold card and `unfold-plugin-install` is refused, so the welcome installs no `unfold-*`
-plugin. Unfold's own Automagik instance starts DSH with `AUTOMAGIK_HOST=unfold` or
-`AUTOMAGIK_PRELOAD=unfold` (either one names it: `src/host/host.js`, the same rule as the Bot
-team's and the Unfold Bot's). There Unfold's card comes first and is on the team from the start,
-because the Unfold Bot is the instance's Main Bot, so the companion step is done (Unfold leads)
+Alex's card is shown only in Alex's own Automagik instance. Anywhere else the team step has
+no Alex card and `alex-plugin-install` is refused, so the welcome installs no Alex harness
+plugin. Alex's own Automagik instance starts DSH with `AUTOMAGIK_HOST=alex` or
+`AUTOMAGIK_PRELOAD=alex` (either one names it: `src/host/host.js`, the same rule as the Bot
+team's and the Alex Bot's). There Alex's card comes first and is on the team from the start,
+because the Alex Bot is the instance's Main Bot, so the companion step is done (Alex leads)
 and no other Bot is made. `state` reports it as `host`, and Omni and Genie come with the
 instance: Omni's card offers no new Omni of its own, and Genie's names the command line the
 instance brought instead of the line that installs one.
@@ -102,13 +102,13 @@ Where the Bot team runs, the welcome puts each built-in Bot's power in that Bot'
 settings, through the Bot team's `botSettings` registry: `@automagik/bots-dsh/client` is in
 `dsh.client.external` and in the build's `external`, and is looked up only when the plugin
 applies, so a DSH without the Bot team gets no card and no error. A card titled Power shows
-that Bot's state and one switch: Omni powers on or off, and Genie and Unfold stay on once
+that Bot's state and one switch: Omni powers on or off, and Genie and Alex stay on once
 their Bot joins the team, as their boxes in the team step hold them. The card uses the Bot
 team's own `Card`, `Row` and `SwitchRow`, the team step's state words (`On · Connected`,
 `Powered off`, `Installing Genie · 2 of 3 · Bot team`), and the shared power store
 (`src/client/power-store.js`), so a power-on keeps going when the settings page closes. A read-only
 team gets the state line only. The card is registered for the Bot kinds `omni`, `genie` and
-`unfold`; a Bot of any other kind gets no card.
+`alex`; a Bot of any other kind gets no card.
 
 A built-in Bot that is not installed has no settings page, so install does not move with
 the power. The Bot team's Apps page (Settings → Apps, Automagik official) installs it in
@@ -301,7 +301,7 @@ The shape was read from DSH 0.2.1-rc.2:
 
 | Endpoint | Payload | Does |
 |---|---|---|
-| `state` | none | The flags; `deepseek` (a `DEEPSEEK_API_KEY` or a DeepSeek account sign-in is stored); `piAiRoutes`; `aiConnected`; `preload` (`omni`, `genie`, `unfold` or null); `host` (`unfold`, only when set); `machine` (`{ os, remoteHint? }`: the OS family DSH runs on, `macos`, `windows`, `linux` or `other`, and `remoteHint: true` when DSH was launched over SSH; never the hostname, user or home). |
+| `state` | none | The flags; `deepseek` (a `DEEPSEEK_API_KEY` or a DeepSeek account sign-in is stored); `piAiRoutes`; `aiConnected`; `preload` (`omni`, `genie`, `alex` or null); `host` (`alex`, only when set); `machine` (`{ os, remoteHint? }`: the OS family DSH runs on, `macos`, `windows`, `linux` or `other`, and `remoteHint: true` when DSH was launched over SSH; never the hostname, user or home). |
 | `done` | `{ stepId, connected? }` | Sets the flag for `omni-welcome`, `omni-connect-ai` or `omni-connect`. Connect AI's Continue sends `connected: true`: the companion and the Omni Bot, made without a model, then get the team's default model (DSH's default model when it is served and has its key, else the first model that can run), and their held greetings go out. Skip sets nothing. |
 | `cliproxy` | `{ baseURL, apiKey }` | The route above; answers `{ route, baseURL, models }`. |
 | `ais` | none | Every row: `{ id, name, via, kind, ready, on, found, signIn?, keyUrl?, needs?, duplicates? }`, and dsh-subscriptions' accounts and hidden vendors. Names and states only. |
@@ -368,7 +368,7 @@ The welcome checks that the GitHub tag resolves to the pinned commit and that it
 
 The Omni root is `OMNI_HOME` or `~/.omni`. It holds the sandbox in `sandbox/`, Bun in `automagik-bun/`, and the packaged CLI in `packages/`. The installer removes its temporary checkout under `automagik-build/` after the build and install processes stop. The image publishes `sandbox/automagik-supervised.json` after a successful install so the supervisor can start the sandbox. On desktop, Omni can adopt an existing sandbox once its process has stopped. Omni starts at login when the desktop has a usable login service and starts its own detached supervisor on Linux without one. Omni manages cleanup inside the sandbox home.
 
-DSH, Bots and Omni share the workspace identity. Omni's build scripts can read files accessible to that user. The local installer is unavailable in multiuser mode and in Unfold's instance. The channels plugin runs its own Bun probe when it prepares a terminal install. Omni's inner runtime install drops proxy settings, so a proxy-only network can block that step. The build and embedded runtime were exercised on Linux x64 with glibc.
+DSH, Bots and Omni share the workspace identity. Omni's build scripts can read files accessible to that user. The local installer is unavailable in multiuser mode and in Alex's instance. The channels plugin runs its own Bun probe when it prepares a terminal install. Omni's inner runtime install drops proxy settings, so a proxy-only network can block that step. The build and embedded runtime were exercised on Linux x64 with glibc.
 
 ## Develop
 

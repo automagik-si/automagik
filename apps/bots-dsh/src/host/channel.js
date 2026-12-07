@@ -47,6 +47,7 @@ import { isSolverLooks } from '../shared/solver-look-policy.js'
 import { SOLVER_WEARS, solverDefaultShape } from '../shared/solver-looks.js'
 import { isGuardGroupRefusal, refusal } from './refusal.js'
 import { tokenProviders } from './secrets.js'
+import { cloudOwner, cloudWorkspace, createBitwardenSetup, forwardedPrincipal, OWNER_ONLY, SECRETS_MANAGER, SETUP_LOCAL_ONLY, tokenAction } from './bitwarden-cloud.js'
 
 const publicBot = bot => {
   if (!bot || (!Object.hasOwn(bot, 'waitingRole') && !Object.hasOwn(bot, 'reviewerMade') && !Object.hasOwn(bot, 'reviewerModelChoices'))) return bot
@@ -156,7 +157,8 @@ export function install(rt) {
     error: { code, message, details: {},
       ...(isGuardGroupRefusal({ code, reason })
         || (code === 'bot/refused' && (['needs-new-conversation', 'reply-running', ROLES_OFF_REASON].includes(reason)
-          || endpoint === 'vault-login' && reason === 'code'))
+          || endpoint === 'vault-login' && reason === 'code'
+          || endpoint === 'bitwarden-setup' && typeof reason === 'string' && /^setup-[a-z]+$/.test(reason)))
         ? { reason } : {}) },
   })
   // Keep native holds and releases for one Bot in order across all browser controls.
@@ -1018,6 +1020,9 @@ export function install(rt) {
   ])
   const VAULT_LOCAL = new Set(['vault-unlock', 'vault-token-set', 'vault-token-clear', 'vault-login', 'vault-signout'])
   const VAULT = new Set(['vault-status', 'vault-lock', 'vault-items', 'vault-fields', ...VAULT_LOCAL])
+  // RFC 0034 Q10 amendment: the token actions a Cloud owner session may take for Bitwarden Secrets Manager. Endpoint
+  // names stay literal in this file so the caller inventory (test/caller-policy.test.js) reads every owner endpoint.
+  const BITWARDEN_TOKEN = new Set(['vault-token-set', 'vault-token-clear', 'vault-signout'])
   // The endpoints whose text reaches a Bot or a model: one that carries a Claude sign-in state
   // acp-dsh showed is refused before anything is queued (cli-login.js, loginTextMatches).
   const CODE_GUARDED = new Set(['send', 'side-ask', 'answer-question', 'view-reply', 'memory-ask',
@@ -1202,7 +1207,8 @@ export function install(rt) {
     'agent-adopt', 'bot-session-adopt', 'agent-bot-adopt', 'agent-bot-rollback', 'role-attach', 'role-detach',
     'role-install', 'role-uninstall', 'role-grant', 'role-settings', 'role-settings-set'])
   const spaceReads = rt.spaceReads ?? createSpaceReads(rt)
-  const handle = async (endpoint, payload, signal, windowSeen = false, ticket, caller, updateRole) => {
+  const bitwardenSetup = createBitwardenSetup(rt, { ctx })
+  const handle = async (endpoint, payload, signal, windowSeen = false, ticket, caller, updateRole, actor) => {
     try {
       const body = payload ?? {}
       const web = inWebHost()
@@ -1229,6 +1235,20 @@ export function install(rt) {
       if (web && endpoint === 'app-versions') {
         if (!updateOwner && updateRole !== 'admin') return fail('This is not available to you.', 'bot/refused')
         return ok(await appVersions(rt, { fresh: body.fresh === true }))
+      }
+      // RFC 0034 Q10 amendment: a Secrets Manager token action the Cloud owner's session took, audited (bitwarden-cloud.js).
+      // A local Settings action keeps its own path below, unchanged.
+      if (BITWARDEN_TOKEN.has(endpoint) && body.provider === SECRETS_MANAGER && actor?.route === 'cloud-owner') {
+        const readOnly = endpoint === 'vault-signout' ? rt.readOnly() : undefined
+        if (readOnly !== undefined) return fail(readOnly, 'bot/read-only')
+        return ok(await rt.vaultTokenAction(endpoint, body, actor))
+      }
+      if (endpoint === 'bitwarden-setup') {
+        if (actor === undefined) return fail(SETUP_LOCAL_ONLY, 'bot/refused')
+        const readOnly = rt.readOnly()
+        if (readOnly !== undefined) return fail(readOnly, 'bot/read-only')
+        if (rt.updateHoldView?.() === true) return fail('An update is running. Try again when it is done.', 'bot/update-running')
+        return ok(await bitwardenSetup.run({ signal }))
       }
       if (endpoint === 'vault-unlock' || endpoint === 'vault-token-set'
         || (endpoint === 'vault-token-clear' && tokenProviders.has(body.provider))) {
@@ -2653,7 +2673,23 @@ export function install(rt) {
       const ticket = endpoint === 'grant-approval' ? mint(request, body?.payload) : undefined
       const dispatch = () => {
         const confirmingVaultSource = endpoint === 'secret-source-set' && body?.payload?.confirm === true
-        if (VAULT_LOCAL.has(endpoint) || confirmingVaultSource) {
+        // RFC 0034 Q10 amendment (owner, 2026-12-06): on Automagik Cloud, setting up Bitwarden and setting,
+        // replacing or clearing the Secrets Manager token are taken remotely, and only from the team owner's
+        // authenticated session for this workspace. Every other caller is refused, and the refusal is audited.
+        const cloudBitwarden = cloudWorkspace() !== undefined && (endpoint === 'bitwarden-setup'
+          || (BITWARDEN_TOKEN.has(endpoint) && body?.payload?.provider === SECRETS_MANAGER))
+        if (cloudBitwarden) {
+          const owner = cloudOwner(request)
+          if (owner === undefined) {
+            // The refusal is recorded (best effort) before it is answered; the setup holds no token and is not.
+            const person = forwardedPrincipal(request)
+            const recorded = endpoint === 'bitwarden-setup' ? undefined : rt.auditVaultToken?.({ action: tokenAction(endpoint),
+              result: 'refused', actor: { route: 'cloud-refused', ...(person === undefined ? {} : { issuer: person.issuer, subject: person.subject }) } })
+            return Promise.resolve(recorded).catch(() => {}).then(() => fail(OWNER_ONLY, 'bot/refused'))
+          }
+          return handle(endpoint, payload, request.signal, proof, ticket, viewer, updateRole, { route: 'cloud-owner', ...owner })
+        }
+        if (VAULT_LOCAL.has(endpoint) || confirmingVaultSource || endpoint === 'bitwarden-setup') {
           // DSH rebuilds the request on an internal URL (http://dsh.internal), so the page's own
           // origin is read from what the browser sent: Origin, else Host. Neither means refuse.
           let page
@@ -2676,7 +2712,8 @@ export function install(rt) {
             return fail(provider.reasons.get('cloud'), 'bot/refused')
           }
         }
-        return handle(endpoint, payload, request.signal, proof, ticket, viewer, updateRole)
+        return handle(endpoint, payload, request.signal, proof, ticket, viewer, updateRole,
+          endpoint === 'bitwarden-setup' ? { route: 'local' } : undefined)
       }
       const leave = enterRequestOwnership(endpoint, body?.payload)
       let result
@@ -2687,7 +2724,7 @@ export function install(rt) {
         desk.voidTicket(ticket)
         revokeWindowProof(proof)
       }
-      const noStore = skillRequest || CLI_LOGIN.has(endpoint) || VAULT.has(endpoint) || VOICE_ACTIONS.has(endpoint) || PET_STUDIO.has(endpoint)
+      const noStore = skillRequest || CLI_LOGIN.has(endpoint) || VAULT.has(endpoint) || endpoint === 'bitwarden-setup' || VOICE_ACTIONS.has(endpoint) || PET_STUDIO.has(endpoint)
         || endpoint === 'secret-source-set' && body?.payload?.confirm === true
         || ['automations-entry', 'accounts-codex'].includes(endpoint)
         || ['secret-source-detail', 'secret-import', 'secret-import-update', 'secret-import-remove'].includes(endpoint)

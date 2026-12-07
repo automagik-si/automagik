@@ -220,9 +220,9 @@ test('present plugins keep their versions and switched-off plugins are only enab
 })
 
 for (const key of ['AUTOMAGIK_HOST', 'AUTOMAGIK_PRELOAD']) {
-  test(`${key}=unfold never resolves or installs missing plugins`, async () => {
+  test(`${key}=alex never resolves or installs missing plugins`, async () => {
     const manager = fakeManager({ bundles: [row(botTeam)] })
-    const fake = host({ manager, env: { [key]: 'unfold' } })
+    const fake = host({ manager, env: { [key]: 'alex' } })
     await fake.call('omni-plugins-install')
     assert.equal((await settle(fake)).install.phase, 'failed')
     await fake.call('genie-plugin-install')

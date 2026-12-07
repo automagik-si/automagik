@@ -9,6 +9,17 @@
     "disabled": false
   },
   {
+    "clientId": "alex-cli",
+    "name": "Alex CLI",
+    "applicationType": "native",
+    "tokenEndpointAuthMethod": "none",
+    "redirectUris": ["http://127.0.0.1:49152/callback"],
+    "scopes": ["openid", "profile", "offline_access"],
+    "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],
+    "skipConsent": false,
+    "disabled": false
+  },
+  {
     "clientId": "automagik-cloud",
     "name": "Automagik Cloud",
     "applicationType": "web",
@@ -41,6 +52,17 @@
     "applicationType": "web",
     "tokenEndpointAuthMethod": "client_secret_basic",
     "redirectUris": [],
+    "skipConsent": false,
+    "disabled": true
+  },
+  {
+    "clientId": "realism-bench",
+    "name": "Realism Bench",
+    "applicationType": "web",
+    "tokenEndpointAuthMethod": "client_secret_basic",
+    "redirectUris": [],
+    "scopes": ["openid"],
+    "grantTypes": ["authorization_code"],
     "skipConsent": false,
     "disabled": true
   },

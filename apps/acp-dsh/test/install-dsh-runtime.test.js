@@ -14,8 +14,8 @@ import { AdapterStore, platformPackages } from '../src/host/install.js'
 
 const VERSION = '1.2.3'
 const ENTRY = 'dist/index.js'
-const CLAUDE = '@agentclientprotocol/claude-agent-acp'
-const CODEX = '@agentclientprotocol/codex-acp'
+const CLAUDE = '@fixture/acp-claude'
+const CODEX = '@fixture/acp-codex'
 const SDK = '@anthropic-ai/claude-agent-sdk'
 const LAUNCHER = '@openai/codex'
 const suffix = `${process.platform}-${process.arch}`
@@ -145,7 +145,7 @@ test('DSH pnpm 11 looks up, installs and repairs both adapter dependency shapes 
   const storeDir = join(root, 'empty pnpm store')
   const cacheDir = join(root, 'pnpm cache')
   mkdirSync(home)
-  writeFileSync(join(home, '.npmrc'), `registry=${registry}/default/\n@agentclientprotocol:registry=${registry}/scoped/\n`)
+  writeFileSync(join(home, '.npmrc'), `registry=${registry}/default/\n@fixture:registry=${registry}/scoped/\n`)
   const env = {
     SystemRoot: process.env.SystemRoot, PATH: '', HOME: home, USERPROFILE: home,
     XDG_CACHE_HOME: home, XDG_CONFIG_HOME: home, XDG_DATA_HOME: home,

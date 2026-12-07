@@ -170,13 +170,13 @@ test('Omni\'s and Genie\'s cards draw their own lockup and keep the name as text
   }
 })
 
-test('Unfold has no lockup in the set: its card keeps its name as text', () => {
-  const unfold = render(team.UnfoldCard({ power: { phase: 'ready', detail: null, toggle: () => {} }, host: null }))
-  const headings = findAll(unfold, byType('h2'))
+test('Alex has no lockup in the set: its card keeps its name as text', () => {
+  const alex = render(team.AlexCard({ power: { phase: 'ready', detail: null, toggle: () => {} }, host: null }))
+  const headings = findAll(alex, byType('h2'))
   assert.equal(headings.length, 1)
   assert.deepEqual(classes(headings[0]), [])
-  assert.deepEqual(headings[0].children, ['Unfold'])
-  assert.equal(findAll(unfold, byClass('oai-lockup')).length, 0)
+  assert.deepEqual(headings[0].children, ['Alex'])
+  assert.equal(findAll(alex, byClass('oai-lockup')).length, 0)
 })
 
 test('the welcome\'s styles include the lockups, and the hidden name\'s class exists', () => {

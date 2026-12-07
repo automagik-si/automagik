@@ -166,6 +166,16 @@ h1:focus-visible{outline:0}
 .ask span{display:block;font-size:.9rem;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
 .ask code{font:600 .92em/1.3 ui-monospace,SFMono-Regular,Menlo,monospace}
 
+/* Connect a device: one code to type, as the terminal shows it, and the account it is for. */
+.field-label{display:block;margin-bottom:8px;font:800 .72rem/1.4 var(--head);letter-spacing:.16em;word-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+.code-field{display:block;width:100%;min-height:62px;padding:12px 16px;border-radius:14px;border:1px solid var(--line-2);background:var(--sunk);box-shadow:var(--hollow);font:800 1.6rem/1.2 var(--head);letter-spacing:.18em;text-align:center;text-transform:uppercase;font-variant-numeric:tabular-nums}
+.code-field::placeholder{color:var(--muted);opacity:.5}
+.code-field[aria-invalid="true"]{border-color:var(--bad)}
+.code-field+.stack{margin-top:16px}
+.who{display:flex;align-items:center;gap:10px;margin-bottom:14px;padding:10px 14px;border-radius:14px;background:var(--hover);font:600 .92rem/1.35 var(--head);word-spacing:.04em;overflow-wrap:anywhere}
+.who::before{content:"";flex:none;width:10px;height:10px;border-radius:50%;background:#2fbfea;box-shadow:var(--clay)}
+.who+.note{margin-bottom:12px}
+
 /* Loading: the card keeps its shape */
 .sk{display:block;border-radius:14px;background:var(--hover)}
 .sk.block{height:54px}
@@ -184,6 +194,7 @@ noscript p{margin-top:16px;color:var(--muted)}
   .button svg{width:20px;height:20px}
   .link{font-size:.88rem;padding-inline:4px}
   .letter-text strong{font-size:1.5rem}
+  .code-field{font-size:1.35rem;letter-spacing:.12em}
 }
 @media (max-width:479px){
   .proof.with-qr{grid-template-columns:minmax(0,1fr);justify-items:center;gap:14px}

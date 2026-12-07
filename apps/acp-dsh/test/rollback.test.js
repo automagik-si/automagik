@@ -9,14 +9,14 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { AcpAdapter } from '../src/host/adapter.js'
-import { AGENTS } from '../src/host/agents.js'
 import { Catalog } from '../src/host/catalog.js'
 import { HANDSHAKE_TIMEOUT_MS, handshake } from '../src/host/handshake.js'
 import { AdapterStore, BAD_TTL_MS, CHECK_EVERY_MS, CHECK_TICK_MS } from '../src/host/install.js'
 
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
-const { legacyAdapter: PKG, bin: BIN } = AGENTS['acp-claude']
-const FOLDER = 'agentclientprotocol__claude-agent-acp'
+const PKG = '@fixture/acp-connector'
+const BIN = 'dist/index.js'
+const FOLDER = 'fixture__acp-connector'
 
 function scratch(t) {
   const home = mkdtempSync(join(tmpdir(), 'acp-rollback-'))

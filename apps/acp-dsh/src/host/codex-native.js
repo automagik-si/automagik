@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk/unstable'
 import { AgentRun } from './acp.js'
-import { checkFeatures, checkOffered, codexCli, configArgs, MCP_LIST_TIMEOUT_MS, mcpServerNames, readFeatures, readOffered, toToml } from './image.js'
+import { checkFeatures, checkOffered, codexCli, configArgs, IMAGE_TITLE, MCP_LIST_TIMEOUT_MS, mcpServerNames, readFeatures, readOffered, toToml } from './image.js'
 import { lineSplitter } from './lines.js'
 import { BRIDGE_NAME, mcpName } from './names.js'
 
@@ -508,13 +508,16 @@ function codexConfigFromEnv(env = {}, extraExcluded = []) {
   return Object.keys(parsed).length > 0 ? configArgs(parsed) : []
 }
 
-function buildCodexModelOptions(models = [], currentModelId, currentEffort, fastOn = false) {
+function buildCodexModelOptions(models = [], currentModelId, currentEffort, fastOn = false, { allowTransient = false } = {}) {
   if (!Array.isArray(models) || models.length === 0) return []
   const modelChoices = models.map(m => ({
     value: String(m.id ?? m.model ?? ''),
     name: String(m.displayName ?? m.id ?? m.model ?? ''),
     ...(typeof m.description === 'string' && m.description !== '' ? { description: m.description } : {}),
   })).filter(c => c.value !== '')
+  if (allowTransient && currentModelId && !modelChoices.some(c => c.value === currentModelId)) {
+    modelChoices.push({ value: currentModelId, name: currentModelId })
+  }
   const fallbackDefault = models.find(m => m.isDefault === true)
   const currentValue = currentModelId && modelChoices.some(c => c.value === currentModelId)
     ? currentModelId
@@ -691,6 +694,7 @@ export function attachCodexDriver(run) {
   let activePrompt
   let modelsData = []
   let currentModelId
+  let reportedModelId
   let currentEffort
   let currentFast = false
   const baseMode = run.spec.nativeOff === true ? 'read-only' : 'workspace-write'
@@ -917,7 +921,7 @@ export function attachCodexDriver(run) {
         return {
           sessionUpdate: phase === 'started' ? 'tool_call' : 'tool_call_update',
           toolCallId: id,
-          title: 'Image Generation',
+          title: IMAGE_TITLE,
           kind: 'other',
           status,
           ...(base64 ? {
@@ -1194,6 +1198,18 @@ export function attachCodexDriver(run) {
         }, activeThreadId)
         break
       }
+      case 'model/rerouted': {
+        if (typeof params?.threadId === 'string' && params.threadId !== activeThreadId) {
+          break
+        }
+        const toModel = params?.toModel ?? params?.model
+        if (typeof toModel === 'string' && toModel !== '' && reportedModelId !== toModel) {
+          reportedModelId = toModel
+          const built = buildCodexModelOptions(modelsData, toModel, currentEffort, currentFast, { allowTransient: true })
+          void run.onUpdate({ sessionUpdate: 'config_option_update', configOptions: built }, activeThreadId)
+        }
+        break
+      }
       case 'turn/completed': {
         if (typeof params?.threadId === 'string' && activeThreadId !== undefined && params.threadId !== activeThreadId) {
           break
@@ -1273,6 +1289,7 @@ export function attachCodexDriver(run) {
     }
     activeThreadId = resp?.thread?.id ?? resp?.thread?.sessionId
     activeProfileApplied = policy.permissionProfileId
+    reportedModelId = undefined
     if (!currentModelId && typeof resp?.model === 'string') currentModelId = resp.model
     if (!currentEffort && typeof resp?.reasoningEffort === 'string') currentEffort = resp.reasoningEffort
     return resp
@@ -1294,12 +1311,14 @@ export function attachCodexDriver(run) {
       } catch {
         requiresSignIn = false
       }
+      const supportsImage = modelsData.length === 0
+        || modelsData.some(m => !Array.isArray(m?.inputModalities) || m.inputModalities.includes('image'))
       return {
         protocolVersion: PROTOCOL_VERSION,
         agentInfo: { name: 'codex', version: 'app-server' },
         agentCapabilities: {
           loadSession: true,
-          promptCapabilities: { image: true, embeddedContext: true },
+          promptCapabilities: { image: supportsImage, embeddedContext: true },
           mcpCapabilities: {},
           sessionCapabilities: { resume: {}, fork: {}, systemPrompt: {} },
         },
@@ -1366,8 +1385,13 @@ export function attachCodexDriver(run) {
     },
 
     async closeSession(params) {
-      if (params?.sessionId === undefined || params.sessionId === activeThreadId) {
+      const target = params?.sessionId ?? activeThreadId
+      if (target !== undefined && target === activeThreadId) {
         activeTurnId = undefined
+        if (initialized && !disposed && child && !child.killed) {
+          await rpc('thread/unsubscribe', { threadId: target }).catch(() => {})
+        }
+        if (activeThreadId === target) activeThreadId = undefined
       }
     },
 
@@ -1402,6 +1426,7 @@ export function attachCodexDriver(run) {
     async setSessionConfigOption({ configId, value }) {
       if (configId === 'model') {
         currentModelId = value
+        reportedModelId = undefined
         const found = modelsData.find(m => (m.id ?? m.model) === value)
         const supported = (found?.supportedReasoningEfforts ?? []).map(e => e.reasoningEffort)
         if (currentEffort && !supported.includes(currentEffort)) currentEffort = found?.defaultReasoningEffort
@@ -1419,6 +1444,7 @@ export function attachCodexDriver(run) {
       const threadId = sessionId || activeThreadId
       if (!threadId) throw new Error(`${run.spec.name} thread is not open`)
       turnUsage = undefined
+      reportedModelId = undefined
       const policy = codexModePolicy(currentMode, run.spec.cwd, run.spec.extraDirs)
       return new Promise((resolve, reject) => {
         activePrompt = { resolve, reject }

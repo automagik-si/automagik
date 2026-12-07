@@ -127,7 +127,9 @@ test('status and invalidations require the exact grant credential and survive is
     expect(status.status).toBe(200);
     expect(status.headers.get('cache-control')).toContain('no-store');
   }
-  for (const path of ['/oauth2/introspect', '/oauth2/register', '/device/code']) {
+  // `/device/code` is offered (RFC 8628, test/cli-device-auth.test.ts); its first-party
+  // session route `/device/token` is not.
+  for (const path of ['/oauth2/introspect', '/oauth2/register', '/device/token']) {
     expect((await id.request('/api/auth' + path, { form: {} })).status).toBe(404);
   }
 });

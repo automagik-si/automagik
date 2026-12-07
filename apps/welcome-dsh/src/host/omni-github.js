@@ -154,8 +154,8 @@ export async function atLoginUsable({ env, platform, run = runCommand }) {
 }
 
 function restriction(env, platform, arch) {
-  if ([env.AUTOMAGIK_HOST, env.AUTOMAGIK_PRELOAD].some(value => String(value ?? '').trim().toLowerCase() === 'unfold')) {
-    return "Use the Omni bundled with Unfold's instance."
+  if ([env.AUTOMAGIK_HOST, env.AUTOMAGIK_PRELOAD].some(value => String(value ?? '').trim().toLowerCase() === 'alex')) {
+    return "Use the Omni bundled with Alex's instance."
   }
   if (env.AUTOMAGIK_MULTIUSER === '1') return 'Installing Omni here builds third-party code as the workspace user and is unavailable in multiuser mode.'
   if (!Object.hasOwn(BUN, platform + '-' + arch)) return 'Installing Omni here requires Linux or macOS on x64 or arm64.'

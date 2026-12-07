@@ -785,7 +785,9 @@ export async function chooseSpeed(run, speed, { signal } = {}) {
     await run.setOption('speed', value, { signal })
   } catch (error) {
     if (isUnanswered(error) || isStopped(error)) throw error
-    throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), { speed })
+    const { category, usageLimit, reason } = error ?? {}
+    throw Object.assign(new Error(error?.message ?? String(error), { cause: error }),
+      { speed, category, ...(usageLimit === true ? { usageLimit, reason } : {}) })
   }
   const now = run.option('speed')?.currentValue
   if (now !== value) throw Object.assign(new Error(`it kept Fast mode ${now ?? 'off'}`), { speed })
@@ -1039,8 +1041,25 @@ export class AcpAdapter extends LlmAdapter {
           : bridgeRefusalText(request.toolName, outcome, policy))
       return outcome
     }
-    const result = next()
-    return typeof result?.then === 'function' ? result.then(recordOutcome) : recordOutcome(result)
+    const watch = pending.watch
+    if (watch !== undefined) watch.waitingOn = 'approval'
+    const answered = (outcome) => {
+      if (watch !== undefined && watch.waitingOn === 'approval') watch.waitingOn = 'run'
+      return recordOutcome(outcome)
+    }
+    let result
+    try {
+      result = next()
+    } catch (error) {
+      if (watch !== undefined && watch.waitingOn === 'approval') watch.waitingOn = 'run'
+      throw error
+    }
+    return typeof result?.then === 'function'
+      ? result.then(answered, (error) => {
+        if (watch !== undefined && watch.waitingOn === 'approval') watch.waitingOn = 'run'
+        throw error
+      })
+      : answered(result)
   }
 
   /**
@@ -1299,7 +1318,9 @@ export class AcpAdapter extends LlmAdapter {
       // wait for the next model step behind that card: Hermes's bridge calls take the bridge's own
       // path instead (Backchannel.call: DSH's approval, the offered check, rows in the open step).
       ...(only === undefined && provider !== 'acp-hermes' && {
-        onCall: ({ name: toolName, arguments: args, callId, signal }) => new Promise((resolve, reject) => {
+        // `watch.waitingOn` tells the back-channel what the call waits on (backchannel.js
+        // WAITING_ON): the turn until a step hands it to DSH, then its run, or its approval.
+        onCall: ({ name: toolName, arguments: args, callId, signal, watch }) => new Promise((resolve, reject) => {
           if (live.open !== true || live.run?.busy !== true) {
             resolve({ content: [{ type: 'text', text: 'The turn is no longer active.' }], isError: true })
             return
@@ -1321,6 +1342,7 @@ export class AcpAdapter extends LlmAdapter {
             name: toolName,
             args,
             dshCallId,
+            watch,
             detached: false,
             emitted: false,
             resolve: finishCall,
@@ -3243,7 +3265,20 @@ export class AcpAdapter extends LlmAdapter {
         if (refused !== undefined) return yield refused
         const left = this.abandoned(sessionId, live, agent, error, `taking ${options.model}`)
         if (left !== undefined) return yield left
-        const at = options.reasoningEffort ? ` at ${options.reasoningEffort} effort` : ''
+        // The agent's quota ran out as it switched (claude-agent-acp's `setModel` rethrows Claude
+        // Code's refusal): the same code and words as a limit met during a prompt.
+        const limit = error?.usageLimit === true && Object.hasOwn(ACP_USAGE_LIMIT_CODES, options.provider)
+        if (limit) {
+          const owner = agent.name.replace(/ \(ACP\)$/, '')
+          return yield finish('error', `${owner}'s ${options.model} quota is used up${error.reason ? `: ${error.reason}` : ''}`,
+            ACP_USAGE_LIMIT_CODES[options.provider])
+        }
+        // DSH fills in the model's own effort when the Bot chose none, and the adapter cannot
+        // tell that from a Bot choosing the same: the effort is named only when it is not the
+        // model's own, or when it is the effort the agent refused.
+        const effort = options.reasoningEffort
+        const own = effort ? agent.catalog?.ownEffort?.(options.model) : undefined
+        const at = effort && (error?.category === 'thought_level' || effort !== own) ? ` at ${effort} effort` : ''
         const reason = error?.message ?? error
         const why = error?.speed === 'fast' ? `${agent.name} would not run ${options.model} in Fast mode: ${reason}`
           : error?.speed === 'standard' ? `${agent.name} would not run ${options.model} at Standard speed: ${reason}`
@@ -3944,6 +3979,7 @@ export class AcpAdapter extends LlmAdapter {
           if (item.pending) {
             item.pending.emitted = true
             item.pending.ptc = usePtc
+            if (item.pending.watch !== undefined) item.pending.watch.waitingOn = 'run'
           }
           const emitName = usePtc ? 'run_code' : item.name
           const emitArgs = usePtc

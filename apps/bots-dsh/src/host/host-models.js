@@ -1,5 +1,5 @@
 // Bots whose model menu belongs to the plugin that hosts them. A plugin that runs a Bot kind on
-// its own engine, not on a DSH model (the Unfold Bot answers through its app), registers that
+// its own engine, not on a DSH model (the Alex Bot answers through its host), registers that
 // kind with `rt.hooks.botModels(kind, source)` (extend.js). The team then never selects a DSH
 // model on those Bots' Sessions (models.js), their menu lists only what the source lists, and
 // a pick goes to the source. Without a registration nothing here shows: no state field, no menu.

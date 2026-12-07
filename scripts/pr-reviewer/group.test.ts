@@ -27,7 +27,7 @@ const matrixJobs = [
   'Pocket Link bridge (macos-latest)',
   'usagemeter (ubuntu-24.04)',
   'usagemeter (macos-latest)',
-  ...['acp-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'multiuser-dsh', 'vault-dsh', 'welcome-dsh']
+  ...['acp-dsh', 'alex-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'multiuser-dsh', 'vault-dsh', 'welcome-dsh']
     .map(app => `${app} (plugin tests)`),
   'Desktop (main-process tests)',
   'Desktop (main-process tests, windows)',

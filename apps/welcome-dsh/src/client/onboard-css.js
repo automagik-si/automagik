@@ -11,7 +11,6 @@ export const ONBOARD_CSS = `
 .oai-hero{width:132px;height:132px;display:grid;place-items:center;animation:oai-float 4.5s ease-in-out infinite}
 .oai-hero svg{width:132px;height:132px;filter:drop-shadow(0 10px 8px var(--oai-cast)) drop-shadow(0 22px 22px var(--oai-cast-far))}
 .oai-hero .oai-octo{width:126px;height:126px;animation:none}
-.oai-hero .oai-unfold-hero{width:120px;height:130px}
 .oai-hero-img{width:132px;height:132px;object-fit:cover;border-radius:30px 34px 29px 33px;box-shadow:0 5px 0 color-mix(in srgb,var(--oai-clay) var(--oai-ledge),var(--oai-umber)),0 12px 16px var(--oai-cast)}
 .oai-hatch{animation:oai-hatch 1s cubic-bezier(.2,1.4,.4,1) both}
 @keyframes oai-hatch{0%{transform:scale(.6) rotate(-8deg)}60%{transform:scale(1.18) rotate(3deg)}100%{transform:scale(1)}}
@@ -99,9 +98,9 @@ body[data-ds-dark-theme] .oai-box.oai-is-asleep{${recessed('var(--oai-niche)')}}
 .oai-genie-wrap{align-self:center;justify-self:center;width:118px;height:128px}
 .oai-genie-pet{width:100%;height:100%;animation:oai-float 5s ease-in-out infinite}
 .oai-genie-pet[data-face=asleep]{animation-duration:6.5s}
-.oai-unfold-wrap{align-self:center;justify-self:center;width:118px;height:128px}
-.oai-unfold-pet{width:100%;height:100%;animation:oai-float 5s ease-in-out infinite}
-.oai-unfold-pet[data-face=asleep]{animation-duration:6.5s}
+.oai-alex-wrap{align-self:center;justify-self:center;width:118px;height:128px;display:grid;place-items:center}
+.oai-alex-pet{width:100%;height:100%;display:grid;place-items:center;animation:oai-float 5s ease-in-out infinite}
+.oai-alex-pet[data-face=asleep]{animation-duration:6.5s}
 .oai-zzz i{position:absolute;left:57%;top:46%;font:var(--bt-weight-title,800) 15px/1 var(--oai-head);font-style:normal;color:var(--oai-ink2);opacity:0;animation:oai-z 3.6s ease-in infinite}
 .oai-zzz i:nth-child(2){animation-delay:1.2s;font-size:12px}.oai-zzz i:nth-child(3){animation-delay:2.4s;font-size:10px}
 @keyframes oai-z{0%{transform:translate(0,0);opacity:0}20%{opacity:.85}100%{transform:translate(24px,-54px);opacity:0}}

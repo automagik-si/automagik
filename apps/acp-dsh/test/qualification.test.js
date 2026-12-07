@@ -13,7 +13,7 @@ import { writeReceipt } from '../scripts/acp-receipts.mjs'
 import { qualify } from '../scripts/acp-qualify.mjs'
 import { cliVersionOf, continuityFor, qualificationOf, qualificationPath, readQualification, recordQualification, REQUIRED_PHASES, revokeQualification } from '../src/host/qualification.js'
 
-const tuple = { route: 'acp-claude', scenario: 'synthetic-backend', backend: 'loopback-stub', sdk: '2.12.0', adapter: { name: '@agentclientprotocol/claude-agent-acp', version: '0.113.0' }, cli: { version: '2.1.332 (Claude Code)' }, platform: 'darwin-arm64', node: 'v24.13.1' }
+const tuple = { route: 'acp-claude', scenario: 'synthetic-backend', backend: 'loopback-stub', sdk: '2.12.0', adapter: { name: 'claude-native', version: '2.1.332' }, cli: { version: '2.1.332 (Claude Code)' }, platform: 'darwin-arm64', node: 'v24.13.1' }
 const passed = Object.fromEntries(REQUIRED_PHASES.map(phase => [phase, 'passed']))
 const home = (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'acp-qualification-'))
@@ -52,9 +52,11 @@ test('the record: the same tuple replaces its entry, revoke removes it, an unrea
 
 test('the app takes a session back only for the exact tuple, and only while the setting is qualified', () => {
   const entries = [{ route: 'acp-claude', adapter: tuple.adapter, cli: { version: '2.1.332' }, platform: 'darwin-arm64', policy: 'bridged', method: 'resume' }]
-  const launch = { setting: 'qualified', route: 'acp-claude', adapterVersion: '0.113.0', cliVersion: '2.1.332', platform: 'darwin-arm64' }
+  const launch = { setting: 'qualified', route: 'acp-claude', adapterName: 'claude-native', adapterVersion: '2.1.332', cliVersion: '2.1.332', platform: 'darwin-arm64' }
   assert.deepEqual(continuityFor(entries, launch), { methods: ['resume'] })
-  for (const [name, change] of [['off', { setting: 'off' }], ['no setting', { setting: undefined }], ['adapter', { adapterVersion: '0.113.1' }], ['cli', { cliVersion: '2.1.333' }],
+  for (const [name, change] of [['off', { setting: 'off' }], ['no setting', { setting: undefined }], ['adapter name omitted', { adapterName: undefined }],
+    ['adapter name empty', { adapterName: '' }], ['adapter name mismatch', { adapterName: 'codex-native' }],
+    ['adapter', { adapterVersion: '2.1.333' }], ['cli', { cliVersion: '2.1.333' }],
     ['cli unknown', { cliVersion: undefined }], ['platform', { platform: 'linux-x64' }], ['route', { route: 'acp-codex' }]]) {
     assert.equal(continuityFor(entries, { ...launch, ...change }), undefined, name)
   }
@@ -67,14 +69,14 @@ test('acp-qualify: a passing scenario records the tuple, a failing one records n
     writeReceipt(env.ACP_RECEIPT_DIR, { ...tuple, phases: status === 0 ? passed : { ...passed, continuity: 'failed' } })
     return { status, stdout: '' }
   }
-  assert.equal(qualify({ route: 'acp-claude', adapter: '/a', cli: '/c', home: dir, run: run(1), log: line => lines.push(line) }).qualified, false)
+  assert.equal(qualify({ route: 'acp-claude', cli: '/c', home: dir, run: run(1), log: line => lines.push(line) }).qualified, false)
   assert.deepEqual(readQualification(qualificationPath(dir)), [])
-  assert.equal(qualify({ route: 'acp-claude', adapter: '/a', cli: '/c', home: dir, run: run(0), log: line => lines.push(line) }).qualified, true)
-  assert.equal(qualify({ route: 'acp-claude', adapter: '/a', cli: '/c', home: dir, run: run(0), log: line => lines.push(line) }).qualified, true)
+  assert.equal(qualify({ route: 'acp-claude', cli: '/c', home: dir, run: run(0), log: line => lines.push(line) }).qualified, true)
+  assert.equal(qualify({ route: 'acp-claude', cli: '/c', home: dir, run: run(0), log: line => lines.push(line) }).qualified, true)
   const entries = JSON.parse(readFileSync(qualificationPath(dir), 'utf8')).entries
   assert.equal(entries.length, 1)
   assert.equal(entries[0].backend, 'loopback-stub')
-  assert.match(lines.at(-1), /qualified @agentclientprotocol\/claude-agent-acp 0\.113\.0 with CLI 2\.1\.332/)
+  assert.match(lines.at(-1), /qualified claude-native 2\.1\.332 with CLI 2\.1\.332/)
 })
 
 test('continuityOf ignores stale legacy wrapper directories under adapters for native drivers', async (t) => {
@@ -150,10 +152,11 @@ test('qualificationOf normalizes raw native CLI --version lines for continuityFo
   const dir = home(t)
   const acpEnvKeys = ['AUTOMAGIK_TEST_CLAUDE_ACP', 'AUTOMAGIK_TEST_CODEX_ACP']
   const savedAcpEnv = acpEnvKeys.map(k => process.env[k])
-  for (const k of acpEnvKeys) delete process.env[k]
+  for (const k of acpEnvKeys) process.env[k] = `/stale-${k.toLowerCase()}`
   t.after(() => {
     acpEnvKeys.forEach((k, i) => {
-      if (savedAcpEnv[i] !== undefined) process.env[k] = savedAcpEnv[i]
+      if (savedAcpEnv[i] === undefined) delete process.env[k]
+      else process.env[k] = savedAcpEnv[i]
     })
   })
   const cases = [
@@ -168,7 +171,7 @@ test('qualificationOf normalizes raw native CLI --version lines for continuityFo
     {
       route: 'acp-codex',
       driver: 'codex-native',
-      legacyAdapter: '@zed-industries/codex-acp',
+      legacyAdapter: '@agentclientprotocol/codex-acp',
       raw: 'codex-cli 0.172.0',
       expected: '0.172.0',
       cliEnvKey: 'AUTOMAGIK_TEST_CODEX',

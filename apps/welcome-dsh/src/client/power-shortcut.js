@@ -2,20 +2,20 @@ import { createElement as h } from 'react'
 import { call } from './api.js'
 import { t } from './i18n.js'
 import { WORKING, powerOf, startPower, subscribePower, usePowerState } from './power-store.js'
-import { geniePowerOn, genieStatusOf, powerLocked, powerOff, powerOn, resumeServer, statusOf, unfoldPowerOn, unfoldStatusOf } from './team.js'
+import { alexPowerOn, alexStatusOf, geniePowerOn, genieStatusOf, powerLocked, powerOff, powerOn, resumeServer, statusOf } from './team.js'
 export { resumeServer }
 
-// Omni's, Genie's and Unfold's power, as the welcome's team step and each built-in Bot's
+// Omni's, Genie's and Alex's power, as the welcome's team step and each built-in Bot's
 // settings read it: one state table (powerRow), one set of words, and the kind's own run
-// (team.js powerOn, geniePowerOn, unfoldPowerOn) in the shared power store. The Bot team draws
+// (team.js powerOn, geniePowerOn, alexPowerOn) in the shared power store. The Bot team draws
 // the settings card through its botSettings registry (@automagik/bots-dsh/client); it wears that
 // settings page's own pieces (Card, Row, SwitchRow), so it follows every theme.
 
-const NAMES = { omni: 'Omni', genie: 'Genie', unfold: 'Unfold' }
+const NAMES = { omni: 'Omni', genie: 'Genie', alex: 'Alex' }
 // What powering on leaves for the person: Omni found or not found, where it should live.
 const CHOOSE = new Set(['found', 'none'])
 
-const statusText = (kind, phase, detail) => (kind === 'omni' ? statusOf(phase, detail) : kind === 'unfold' ? unfoldStatusOf(phase, detail) : genieStatusOf(phase, detail))
+const statusText = (kind, phase, detail) => (kind === 'omni' ? statusOf(phase, detail) : kind === 'alex' ? alexStatusOf(phase, detail) : genieStatusOf(phase, detail))
 
 // Genie's install steps (bot-types.js runGenieInstall), as the line names them.
 const GENIE_STEPS = { git: () => t('Checking git'), team: () => t('Bot team'), genie: () => t('Genie plugin') }
@@ -65,7 +65,7 @@ function botOf(roster, kind) {
  * (off, power, install, retry, choose, add, plugins) or null, and `secondary` (add) beside it. `pressed` says the action is the power button's off (aria-pressed), `locked` that it is held
  * as the team step's own box holds it. `power` is its phase in the power store, `status` the
  * welcome host's omni-plugins or genie-plugin answer (null until the card read it). A read-only
- * team, and Unfold (shown only in its own instance), get text only.
+ * team, and Alex (shown only in its own instance), get text only.
  */
 export function powerRow(kind, power, { roster = {}, status = null } = {}) {
   const { phase, detail } = power ?? { phase: 'asleep', detail: null }
@@ -76,7 +76,7 @@ export function powerRow(kind, power, { roster = {}, status = null } = {}) {
     kind, name, state, text, action: null, secondary: null, alert: null, note: null, pressed: false, locked: false, bot, ...extra,
     ...(readOnly ? { action: null, secondary: null } : { action, secondary: extra.secondary ?? null }),
   })
-  if (kind === 'unfold') return { ...row(bot ? 'on' : 'off', statusText(kind, bot ? 'ready' : 'asleep')), action: null }
+  if (kind === 'alex') return { ...row(bot ? 'on' : 'off', statusText(kind, bot ? 'ready' : 'asleep')), action: null }
   if (WORKING.has(phase)) {
     // An install keeps going on the host: its power is held, as the team step's box holds it.
     const held = powerLocked(kind, phase)
@@ -115,8 +115,8 @@ export const actionLabel = row => (row.action ? ACTION_LABEL[row.action](row.nam
 export const secondaryLabel = row => (row.secondary ? ACTION_LABEL[row.secondary](row.name) : null)
 
 // The three Bots whose power this plugin owns, and each one's own run.
-const POWER_KINDS = new Set(['omni', 'genie', 'unfold'])
-const POWER_ON = { omni: powerOn, genie: geniePowerOn, unfold: unfoldPowerOn }
+const POWER_KINDS = new Set(['omni', 'genie', 'alex'])
+const POWER_ON = { omni: powerOn, genie: geniePowerOn, alex: alexPowerOn }
 
 export const installRunning = status => status?.install?.phase === 'installing'
 
@@ -191,7 +191,7 @@ export function togglePowerSettings(kind, next, { start = startPower, stop = pow
  * One Bot's power, as its settings page draws it: the Bot team's Card, Row and SwitchRow, the
  * same state table and words as the team step's box, and one switch (team.js powerOff, or the
  * kind's own power-on). A Bot of another kind gets no card; a read-only team gets the state line
- * only. Genie and Unfold stay on once their Bot is on the team, so their switch is shown held.
+ * only. Genie and Alex stay on once their Bot is on the team, so their switch is shown held.
  */
 export function PowerSettingsCard({ bot, roster, Card, Row, SwitchRow, start = startPower, stop = powerOff }) {
   const kind = POWER_KINDS.has(bot?.kind) ? bot.kind : null
@@ -199,7 +199,7 @@ export function PowerSettingsCard({ bot, roster, Card, Row, SwitchRow, start = s
   if (kind === null || typeof Card !== 'function' || typeof Row !== 'function' || typeof SwitchRow !== 'function') return null
   const row = powerRow(kind, power, { roster })
   const readOnly = Boolean(roster?.readOnly)
-  // Genie's and Unfold's Bots stay once they join the team, as their boxes hold them.
+  // Genie's and Alex's Bots stay once they join the team, as their boxes hold them.
   const stays = kind !== 'omni' && row.bot !== null && row.state === 'on'
   // `pressed` is the state table's own "the next press is off": on, working, looking, pairing.
   const on = row.state === 'on' || row.pressed === true

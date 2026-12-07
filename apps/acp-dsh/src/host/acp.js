@@ -17,6 +17,7 @@ import { processBirth } from './process-identity.js'
 import { descendants, signalTree, snapshotBudget, supportsTree, treeStates }
   from './process-tree.js'
 import { usageLimitOf } from './usage-limit.js'
+import { reasonOf, saidOf } from './agent-reason.js'
 import { pinOf, pinWire } from './model-identity.js'
 import { observeTerminal, vetoClaudeTerminalIdentity } from './terminal-evidence.js'
 import { CLIENT_CAPABILITIES, Plans, SessionRows, contextOf, planOf, promptUsageOf, reattachMethodOf } from './features.js'
@@ -970,9 +971,8 @@ export class AgentRun {
         // ends the session on it (adapter.js `abandoned`), which a wrapped error would hide.
         if (isUnanswered(error) || isStopped(error)) throw error
         // An agent can list a model it then cannot resolve (seen with Hermes: "Internal error",
-        // the reason only in the error's data). Say which model and, when it is a plain word, why.
-        const details = typeof error?.data?.details === 'string' && /^[\w .:-]{1,80}$/.test(error.data.details) ? ` (${error.data.details})` : ''
-        throw new Error(`it could not switch to ${value}: ${error?.message ?? error}${details}`, { cause: error })
+        // the reason only in the error's data). Say which model and why.
+        throw this.optionRefusal(category, value, error, `it could not switch to ${value}: ${saidOf(error)}`)
       }
       if (Array.isArray(answer?.configOptions) || answer?.models) {
         this.takeOptions(answer.configOptions ?? [], answer.models, modelStateOf(this.options))
@@ -983,7 +983,15 @@ export class AgentRun {
     }
     const readOrder = this.captureConfigOrder()
     const configSeq = ++this.nextConfigSeq
-    const answer = await this.held(() => this.conn.setSessionConfigOption({ sessionId: this.sessionId, configId: option.id, value }), { signal, what: `taking its ${category}` })
+    let answer
+    try {
+      answer = await this.held(() => this.conn.setSessionConfigOption({ sessionId: this.sessionId, configId: option.id, value }), { signal, what: `taking its ${category}` })
+    } catch (error) {
+      if (isUnanswered(error) || isStopped(error)) throw error
+      // claude-agent-acp rethrows Claude Code's own refusal (a used-up quota among them), which
+      // the SDK answers as a bare "Internal error" with the words only in the error's data.
+      throw this.optionRefusal(category, value, error, saidOf(error))
+    }
     // The answer is the whole set: a new model may bring other efforts.
     if (Array.isArray(answer?.configOptions) || answer?.models) {
       const order = readOrder()
@@ -994,6 +1002,21 @@ export class AgentRun {
     } else if (category !== 'model' || !this.reportedModel) {
       this.options = this.options.map(other => (other.id === option.id ? { ...other, currentValue: value } : other))
     }
+  }
+
+  /**
+   * The error for an option the agent refused: what it said (agent-reason.js: cleaned, its raw data
+   * kept only as the cause), the setting and value it refused, and, when it was the account's quota
+   * (usage-limit.js), `usageLimit` with the agent's own words as `reason`.
+   */
+  optionRefusal(category, value, error, message) {
+    const usageLimit = this.exited === undefined && usageLimitOf(this.spec.provider, error)
+    return Object.assign(new Error(message, { cause: error }), {
+      category, value,
+      ...(error?.code === undefined ? {} : { code: error.code }),
+      // The Claude SDK's own `rate_limit: ` label is no part of what Claude Code said.
+      ...(usageLimit ? { usageLimit: true, reason: reasonOf(error)?.replace(/^rate_limit(?:_error)?: /, '') } : {}),
+    })
   }
 
   canSteer() {

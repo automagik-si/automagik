@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { OPTIONAL_BUNDLE_PLUGINS, OPTIONAL_PLUGINS } from '../profile-state.mjs'
 import {
   applyAllowlist, BILLING_RULES, configHits, DATA_DIRS, hitOf, LABELS, loadAllowlist,
   nameHits, ownCode, scanRepo, scanTree, sha256,
@@ -222,6 +223,32 @@ test('ACP offline-cache examples require the exact cache path, match and complet
   }
 })
 
+// The image follows the signed omni-lane's latest channel, so Omni's bundle bytes change with
+// every Omni release: these entries pin the exact example strings, not one release's digest.
+test('Omni bundle examples are exempted by exact string, for any Omni release, and nothing else', () => {
+  const OMNI = 'opt/omni/sandbox/runtime/node_modules/@automagik/omni/dist/'
+  const entries = loadAllowlist().filter(entry => entry.file.startsWith(OMNI))
+  // Built from parts, so this file holds no whole credential-shaped string of its own.
+  const media = ['https://${hostname}${MEDIA_PATH_MAP[mediaType]}/${fileEncSha256B64}?auth=${auth}&', 'token=${fileEncSha256B64}`;'].join('')
+  const reviewed = [
+    [`${OMNI}index.js`, 'home-path', ['', 'home', 'user'].join('/')],
+    [`${OMNI}server/index.js`, 'home-path', ['', 'home', 'user'].join('/')],
+    [`${OMNI}server/index.js`, 'token-url', media],
+    [`${OMNI}server/index.js`, 'git-credentials', ['http://user', 'pass@'].join(':')],
+  ]
+  assert.equal(entries.length, reviewed.length)
+  for (const [file, rule, raw] of reviewed) {
+    const found = entries.filter(entry => entry.file === file && entry.rule === rule && (entry.sha256 ?? sha256(entry.match)) === sha256(raw))
+    assert.equal(found.length, 1, `${file}: one exact ${rule} entry`)
+    assert.equal(found[0].fileSha256, undefined, 'no single Omni release digest')
+    assert.match(found[0].reason, /omni-lane/)
+    const hit = { file, rule, raw, match: raw, fileSha256: randomBytes(32).toString('hex') }
+    assert.equal(applyAllowlist([hit], entries).kept.length, 0, 'any Omni release bytes')
+    assert.equal(applyAllowlist([{ ...hit, raw: `${raw}x` }], entries).kept.length, 1, 'another string is refused')
+    assert.equal(applyAllowlist([{ ...hit, file: `${file}.other` }], entries).kept.length, 1, 'another file is refused')
+  }
+})
+
 test('the CLI scans a rootfs, writes the inventory, and exits 1 on a hit', () => {
   const clean = rootfs()
   const cleanInventory = join(clean, 'inventory')
@@ -420,6 +447,37 @@ test('the image scripts and the shipped allowlist pass the billing rules', () =>
   cpSync(join(HERE, '..', 'profile'), join(dir, 'opt/automagik/profile'), { recursive: true })
   assert.deepEqual(scanTree(dir, undefined, []).hits, [])
   assert.ok(loadAllowlist().every((item) => !BILLING_RULES.has(item.rule)))
+})
+
+test('optional image plugins carry no secrecy or RFC 0025 billing findings in their shipped files', () => {
+  const root = join(HERE, '..', '..')
+  const dir = rootfs()
+  const packages = [...new Set([...OPTIONAL_PLUGINS, ...OPTIONAL_BUNDLE_PLUGINS])]
+  assert.ok(packages.length > 0)
+  for (const name of packages) {
+    assert.ok(name.startsWith('@automagik/'), `unexpected optional plugin scope: ${name}`)
+    const slug = name.slice('@automagik/'.length)
+    const pkgDir = join(root, 'apps', slug)
+    const manifest = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'))
+    const patterns = (manifest.files ?? []).map((entry) => entry.replace(/^\.\//, '').replace(/\/+$/, ''))
+    let tracked
+    try {
+      tracked = execFileSync('git', ['-C', pkgDir, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+        .split('\0').filter(Boolean)
+    } catch {
+      tracked = walk(pkgDir).filter((item) => item.kind === 'file' && !/(?:^|\/)(?:node_modules|target|dist|\.git)\//.test(item.file)).map((item) => item.file)
+    }
+    const shipped = tracked.filter((file) => file === 'package.json' || patterns.some((pat) => file === pat || file.startsWith(`${pat}/`)))
+    assert.ok(shipped.length > 1, `${name}: expected shipped files under apps/${slug}`)
+    const targetRoot = join(dir, 'opt/automagik/profile/node_modules', ...name.split('/'))
+    for (const file of shipped) {
+      const dst = join(targetRoot, file)
+      mkdirSync(dirname(dst), { recursive: true })
+      cpSync(join(pkgDir, file), dst)
+    }
+  }
+  const { hits } = scanTree(dir, undefined, [])
+  assert.deepEqual(hits.map((hit) => `${hit.file}:${hit.line}: ${hit.rule}: ${hit.match}`), [])
 })
 
 test('--repo refuses a Stripe key, price or account id in a tracked file, and this repository has none', () => {

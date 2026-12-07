@@ -254,6 +254,6 @@ test('launchedTuple normalizes native driver version lines for qualification and
     assert.ok(qualified.entry, JSON.stringify(qualified))
     assert.equal(qualified.entry.adapter.version, expected)
     assert.equal(qualified.entry.cli.version, expected)
-    assert.deepEqual(continuityFor([qualified.entry], { setting: 'qualified', route: id, adapterVersion: expected, cliVersion: expected }), { methods: ['resume'] })
+    assert.deepEqual(continuityFor([qualified.entry], { setting: 'qualified', route: id, adapterName: spec.driver, adapterVersion: expected, cliVersion: expected }), { methods: ['resume'] })
   }
 })

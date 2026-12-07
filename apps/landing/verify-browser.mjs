@@ -6,6 +6,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
+import { verifyAlexandria } from './verify-alexandria.mjs'
 import { routes, rootFiles, platforms, offered, used } from './scripts/build-pages.mjs'
 import { fixture } from './waitlist/d1-fixture.mjs'
 import { onRequest as waitlist } from './functions/api/waitlist.js'
@@ -15,7 +16,7 @@ import { CONSENT_VERSION, hash, now } from './waitlist/lib/shared.js'
 
 const root = dirname(fileURLToPath(import.meta.url))
 const evidence = resolve(process.env.LANDING_EVIDENCE ?? join(root, '../../.cache/landing-evidence'))
-const types = { '.js': 'text/javascript', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml' }
+const types = { '.js': 'text/javascript', '.json': 'application/json', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml' }
 const isolated = fixture()
 let bindingMode = 'missing', origin
 const server = createServer(async (req, res) => {
@@ -65,6 +66,7 @@ try {
   }
   console.log('PASS root discovery files: 200, generated content, indexable')
   browser = await chromium.launch({ executablePath: process.env.LANDING_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true })
+  await verifyAlexandria(browser, origin, evidence)
   for (const route of routes) for (const colorScheme of ['light', 'dark']) for (const width of [1440, 1024, 880, 390, 320]) {
     const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, colorScheme, reducedMotion: 'reduce' })
     try {

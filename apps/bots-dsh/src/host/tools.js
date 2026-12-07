@@ -1192,6 +1192,30 @@ export function install(rt) {
     },
   }))
 
+  // The Connect Bitwarden card in the Bot's own chat (client/bitwarden-card.js): the user runs the setup
+  // (bitwarden-setup), then types the Secrets Manager access token and picks the server there. The token
+  // goes from that card to the host's vault entry point only: this tool takes no token, its result never
+  // carries one, and the card's progress never comes back to the Bot. It changes nothing itself.
+  rt.teamTools.push(defineTool({
+    name: 'connect_bitwarden',
+    description: 'Show the user the Connect Bitwarden card in your own chat, to set up Bitwarden Secrets Manager: one click turns on Vault and fetches bws, then the user enters the access token and server there. You never see the token: never ask for it in chat, and never accept one typed to you. Once connected, the card lists the projects the token sees, with how many secrets each holds. On Automagik Cloud only the team owner can complete it. It changes nothing itself and does not end your turn.',
+    parameters: {
+      note: { type: 'string', description: 'One short line shown on the card: why you need Bitwarden' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const id = exec.agent?.id
+      if (rt.groupOwners.has(id)) return 'The Connect Bitwarden card only works in your own chat. In a group, say you will ask in your own chat.'
+      if (!rt.chatOwners.has(id)) return 'Only Bots on the team can use connect_bitwarden.'
+      const readOnly = rt.readOnly()
+      if (readOnly !== undefined) return `No card can be shown now. ${readOnly}`
+      const note = String(args.note ?? '').trim()
+      if (note.length > 200) return 'Keep the note to one short line (200 characters at most).'
+      return 'Showing the Connect Bitwarden card in the chat. The user sets Bitwarden up and enters the access token there; you never see the token, and nothing has changed yet.'
+    },
+  }))
+
   // A change to a Bot's setup, proposed as a card that shows each field as it is and as it
   // would be (settings-card.js). Nothing changes until the user presses Apply there, which
   // saves through the same path as the Bot's settings form, as the user. What only the user

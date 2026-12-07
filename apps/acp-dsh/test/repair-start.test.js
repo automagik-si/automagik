@@ -122,15 +122,12 @@ for (const [code, message] of [
   })
 }
 
-function plugin(t, { legacy = false, windows = false, legacyAdapters = false } = {}) {
+function plugin(t) {
   const w = { repairs: [], updates: [], warnings: [], published: 0 }
-  const base = windows ? 'C:\\adapters\\pkg\\1.0.0' : '/adapters/pkg/1.0.0'
-  const entry = windows ? '\\node_modules\\@agentclientprotocol\\claude-agent-acp\\dist\\index.js' : '/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js'
-  w.installed = legacyAdapters ? { path: base + entry, version: '1.0.0' } : undefined
   const store = {
-    binOf: () => w.installed,
+    binOf: () => undefined,
     update: async (...args) => { w.updates.push(args) },
-    ...(legacy ? {} : { repair: async (...args) => { w.repairs.push(args); await w.wait; if (w.next) w.installed = w.next } }),
+    repair: async (...args) => { w.repairs.push(args) },
   }
   w.store = store
   const ctx = {
@@ -149,7 +146,7 @@ function plugin(t, { legacy = false, windows = false, legacyAdapters = false } =
     logger: { warn: line => w.warnings.push(line), info: () => {} },
   }
   apply(ctx, { dshTools: false, hermes: true }, {
-    store, legacyAdapters, find: name => ['claude', 'hermes'].includes(name) ? `/bin/${name}` : undefined,
+    store, find: name => ['claude', 'hermes'].includes(name) ? `/bin/${name}` : undefined,
     signedIn: async () => undefined,
   })
   w.agent = w.adapter.agents.get('acp-claude')
@@ -167,40 +164,4 @@ test('native CLI drivers do not run npm connector repair or rollback', async (t)
   const connector = (await w.service.status()).agents.find(agent => agent.id === 'acp-claude').connector
   assert.deepEqual(connector, { state: 'ready', direct: true, driver: 'claude-native' })
   assert.equal(connector.native, undefined)
-})
-
-for (const windows of [false, true]) {
-  test(`automatic repair requires the selected folder, once per release (${windows ? 'Windows' : 'POSIX'}, legacy opt-in)`, async (t) => {
-    const w = plugin(t, { windows, legacyAdapters: true })
-    assert.equal(w.agent.repair(new Error('MODULE_NOT_FOUND')), false)
-    assert.equal(w.agent.repair({ missingModule: 'Cannot find module in /external/cli' }), false)
-    assert.equal(w.agent.repair({ missingModule: 'Cannot find module in /adapters/pkg/1.0.01/node_modules/x' }), false)
-    const opposite = windows ? w.installed.path.replace(/\\/g, '/') : w.installed.path.replace(/\//g, '\\')
-    const error = { missingModule: `Cannot find module 'lost'\nRequire stack:\n- ${opposite}` }
-    assert.equal(w.agent.repair(error), true)
-    assert.equal(w.agent.repair(error), false)
-    assert.equal(w.repairs.length, 1)
-    assert.equal(w.warnings.filter(line => line.includes('looks damaged')).length, 1)
-    assert.equal(w.warnings.some(line => line.includes('Require stack')), false)
-    assert.equal(w.adapter.agents.get('acp-hermes').repair, undefined)
-  })
-}
-
-test('Retry reinstalls a legacy connector whose start failed, and a changed path republishes it (legacy opt-in)', async (t) => {
-  const w = plugin(t, { legacyAdapters: true })
-  await w.service.retry('acp-claude')
-  assert.equal(w.repairs.length, 0)
-  assert.equal(w.updates.length, 1)
-  assert.equal(w.agent.repair(new Error('it exited (1)')), false)
-  let finish
-  w.wait = new Promise(resolve => { finish = resolve })
-  const key = w.agent.catalog.spec.key()
-  w.next = { ...w.installed, path: w.installed.path.replace('1.0.0', '1.0.0_r2000') }
-  await w.service.retry('acp-claude')
-  assert.equal(w.repairs.length, 1)
-  assert.equal(w.published, 0)
-  finish()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(w.published, 1)
-  assert.notEqual(w.agent.catalog.spec.key(), key)
 })

@@ -435,11 +435,11 @@ test('refuses an existing build directory owned by another user', async (t) => {
   }
 })
 
-test('refuses unsupported, Unfold, multiuser, old images and requested versions newer than the pin without npm', async (t) => {
+test('refuses unsupported, Alex, multiuser, old images and requested versions newer than the pin without npm', async (t) => {
   for (const [options, message] of [
     [{ platform: 'win32' }, /Linux or macOS/],
     [{ arch: 'riscv64' }, /Linux or macOS/],
-    [{ env: { AUTOMAGIK_PRELOAD: 'Unfold' } }, /bundled with Unfold/],
+    [{ env: { AUTOMAGIK_PRELOAD: 'Alex' } }, /bundled with Alex/],
     [{ env: { AUTOMAGIK_MULTIUSER: '1' } }, /multiuser mode/],
     [{ env: { AUTOMAGIK_GATE_IMAGE: '1' } }, /This server image cannot keep Omni running; update the image/],
   ]) {
@@ -624,7 +624,7 @@ test('capability check preserves legacy replies and advertises only a route the 
     [{ env: { AUTOMAGIK_GATE_IMAGE: '1' } }, older, { ok: false, reason: 'no-systemd', version: older, npmHas: false, fallback: null, ...unreachable }],
     [{ login: true, env: { AUTOMAGIK_MULTIUSER: '1' } }, older, { ok: true, fallback: null, ...unreachable }],
     [{ env: { ...image, AUTOMAGIK_MULTIUSER: '1' } }, newer, { ok: false, reason: 'no-systemd', version: newer, npmHas: false, fallback: null, ...unreachable }],
-    [{ login: true, env: { AUTOMAGIK_HOST: 'unfold' } }, older, { ok: true, fallback: null, ...unreachable }],
+    [{ login: true, env: { AUTOMAGIK_HOST: 'alex' } }, older, { ok: true, fallback: null, ...unreachable }],
   ]
   for (const [settings, version, expected] of cases) {
     const f = fixture(t, settings)

@@ -14,7 +14,7 @@ import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { checkBots, parseBots, PROJECTS_FILE } from "../mods/am-sidebar/model.js";
+import { checkBots, MAX_INSTRUCTIONS, parseBots, PROJECTS_FILE } from "../mods/am-sidebar/model.js";
 import { writeBotsFile, findBot, CliError, listProject, causeLine, main } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
 import { GUARD_DIR, KILL_GUARD_DIR, ledgerPath, readLedger } from "../mods/am-sidebar/workers.js";
 import { AGY_FIXED_DENY, AGY_SHELL_READ, CLAUDE_PERSON_SETTINGS, agySettingsDir, agySettingsFile, withoutBriefing } from "../mods/am-sidebar/models.js";
@@ -683,17 +683,17 @@ test("create --project names the project itself outside git, never the parent pr
   assert.equal(existsSync(join(repos, "nope")), false);
 });
 
-test("create refuses instructions over 4,000 characters, from the flag, a file or stdin", (t) => {
+test("create refuses instructions over the limit, from the flag, a file or stdin", (t) => {
   const s = scene(t);
-  const long = "x".repeat(4001);
+  const long = "x".repeat(MAX_INSTRUCTIONS + 1);
   const r = s.cli(["create", "--name", "Genie", "--agent", "claude", "--instructions", long]);
   assert.equal(r.code, 1);
-  assert.match(r.err, /4001 characters; the limit is 4000/);
+  assert.ok(r.err.includes(`${long.length} characters; the limit is ${MAX_INSTRUCTIONS}`), r.err);
   assert.equal(existsSync(s.botsPath), false);
   assert.equal(s.cli(["create", "--name", "Genie", "--agent", "claude", "--instructions-file", "-"], { input: long }).code, 1);
-  const ok = s.cli(["create", "--name", "Genie", "--agent", "claude", "--instructions-file", "-"], { input: `${"y".repeat(4000)}\n` });
+  const ok = s.cli(["create", "--name", "Genie", "--agent", "claude", "--instructions-file", "-"], { input: `${"y".repeat(MAX_INSTRUCTIONS)}\n` });
   assert.equal(ok.code, 0, ok.err);
-  assert.equal(s.bots().bots[0].instructions.length, 4000);
+  assert.equal(s.bots().bots[0].instructions.length, MAX_INSTRUCTIONS);
 });
 
 test("create: lead, category, planned, look, model pin from the agent's list only", (t) => {
@@ -745,18 +745,161 @@ test("Antigravity (#793): a pin comes from `agy models`, cached once; the settin
   assert.deepEqual(readdirSync(join(s.app, "automagik-herdr")).filter((n) => n.startsWith("antigravity-models.json")),
     ["antigravity-models.json"], "the temp file was renamed into place");
   // The cache is fresh: a second CLI run reads it and never runs agy.
-  const second = s.cli(["create", "--name", "Ag2", "--agent", "antigravity", "--model", "claude-opus-5-5-medium", "--json"]);
+  const second = s.cli(["create", "--name", "Ag2", "--agent", "antigravity", "--model", "claude-sonnet-5-5-high", "--json"]);
   assert.equal(second.code, 0, second.err);
   assert.deepEqual(s.agyCalls(), ["models"], "no second `agy models`");
   // The settings.json label is not a --model value; the refusal lists the ids it may take.
   const label = s.cli(["create", "--name", "Ag3", "--agent", "antigravity", "--model", "Gemini 4 Argon (High)"]);
   assert.equal(label.code, 1);
   assert.match(label.err, /isn't a known antigravity model\. Pick one of: .*gemini-4-argon-high/);
-  assert.match(label.err, /claude-opus-5-5-high/, "the Claude ids are offered too");
+  assert.match(label.err, /claude-sonnet-5-5-high/, "Sonnet is offered too");
   // Editing a bot onto antigravity keeps or replaces its pin only from that list.
   const edit = s.cli(["edit", "Genie", "--agent", "antigravity"]);
   assert.equal(edit.code, 0, edit.err);
   assert.equal(s.bots().bots[0].agent, "antigravity");
+});
+
+test("#2413 refuses Antigravity Opus in create, edit, start and restart before saving or launching", (t) => {
+  const s = scene(t);
+  const file = team();
+  Object.assign(file.bots[0], { agent: "antigravity", worker: { agent: "claude", model: "opus" } });
+  Object.assign(file.bots[1], { model: "claude-opus-5-5", worker: { model: "opus" } });
+  s.seed(file);
+  const before = readFileSync(s.botsPath, "utf8");
+  const opus = "claude-opus-5-5-medium";
+  for (const args of [
+    ["create", "--name", "New", "--agent", "antigravity", "--model", opus],
+    ["create", "--name", "New", "--agent", "claude", "--worker-agent", "antigravity", "--worker-model", opus],
+    ["edit", "Genie", "--model", "Claude Opus 5.5 (High)"],
+    ["edit", "Captain", "--agent", "antigravity"],
+    ["edit", "Genie", "--worker-agent", "agy"],
+    ["edit", "Genie", "--worker-agent="],
+    ["edit", "Captain", "--agent", "antigravity", "--no-model"],
+    ["edit", "Genie", "--worker-agent", "antigravity", "--worker-model", opus],
+    ["start", "Genie", "--model", opus],
+    ["start", "Genie", "--agent", "claude", "--model", opus],
+    ["restart", "Genie", "--model", opus, "--save"],
+    ["restart", "Captain", "--agent", "antigravity", "--model", opus],
+  ]) {
+    const r = s.cli([...args, "--json"]);
+    assert.notEqual(r.code, 0, args.join(" "));
+    assert.equal(r.json().refused, "opus-via-antigravity", args.join(" "));
+    assert.match(r.err, /Use --agent claude --model claude-opus-5-5\./);
+    assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  }
+  assert.deepEqual(s.agyCalls(), [], "refusal does not refresh the model cache");
+  assert.equal(s.calls().some(([verb]) => ["run", "kill"].includes(verb)), false);
+  const allowed = s.cli(["start", "Captain", "--agent", "antigravity", "--model", opus, "--json"]);
+  assert.equal(allowed.code, 0, allowed.err);
+  const words = agentWords(runCall(s.calls()));
+  assert.equal(words[0], "claude");
+  assert.ok(words.includes("claude-opus-5-5"));
+});
+
+test("#2413 refuses a configured Opus default and keeps explicit launch pins", (t) => {
+  const s = scene(t);
+  const file = team();
+  file.bots[0].agent = "antigravity";
+  s.seed(file);
+  const before = readFileSync(s.botsPath, "utf8");
+  const settings = join(s.home, ".gemini/antigravity-cli");
+  mkdirSync(settings, { recursive: true });
+  writeFileSync(join(settings, "settings.json"), JSON.stringify({ model: "Claude Opus 5.5 (High)" }));
+  for (const args of [["start", "Genie"], ["restart", "Genie"], ["edit", "Genie", "--role", "new role", "--start"]]) {
+    const r = s.cli([...args, "--json"]);
+    assert.equal(r.code, 1, args.join(" "));
+    assert.equal(r.json().refused, "opus-via-antigravity");
+  }
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  assert.equal(s.calls().some(([verb]) => ["run", "kill"].includes(verb)), false);
+  const sonnet = "claude-sonnet-5-5-high";
+  const r = s.cli(["restart", "Genie", "--model", sonnet, "--json"]);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(agentWords(runCall(s.calls())).includes(sonnet));
+});
+
+test("#2413 restart checks the Antigravity default in the seat's recorded home", (t) => {
+  const s = scene(t);
+  const file = team();
+  file.bots[0].agent = "antigravity";
+  s.seed(file);
+  const callerHome = join(s.root, "caller");
+  const setDefault = (home, model) => {
+    const path = join(home, ".gemini/antigravity-cli/settings.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ model }));
+  };
+  const sonnet = "Claude Sonnet 5.5 (High)", opus = "Claude Opus 5.5 (High)";
+  setDefault(s.home, sonnet);
+  setDefault(callerHome, opus);
+  const started = s.cli(["start", "Genie", "--json"]);
+  assert.equal(started.code, 0, started.err);
+
+  const restart = () => s.cli(["restart", "Genie", "--force", "--json"], { env: { HOME: callerHome } });
+  const allowed = restart();
+  assert.equal(allowed.code, 0, allowed.err);
+  const replacement = s.calls().filter(([verb]) => verb === "run")[1];
+  assert.ok(agentParts(replacement).env.includes(`HOME=${s.home}`));
+  assert.ok(!agentWords(replacement).includes("--model"));
+
+  setDefault(s.home, opus);
+  setDefault(callerHome, sonnet);
+  const from = s.calls().length;
+  const refused = restart();
+  assert.equal(refused.code, 1, refused.err);
+  assert.equal(refused.json().refused, "opus-via-antigravity");
+  assert.equal(s.calls().slice(from).some(([verb]) => ["run", "kill"].includes(verb)), false);
+});
+
+test("#2413 warns about stored Opus pins and omits them from the Antigravity model list", (t) => {
+  const s = scene(t);
+  const file = team();
+  Object.assign(file.bots[0], { agent: "antigravity", model: "claude-opus-5-5-high", worker: { model: "opus" } });
+  s.seed(file);
+  const before = readFileSync(s.botsPath, "utf8");
+  const shown = s.cli(["show", "Genie", "--json"]);
+  assert.equal(shown.code, 0, shown.err);
+  assert.match(shown.err, /Genie.*model pin.*Claude Opus/);
+  assert.match(shown.err, /Genie.*worker default.*Claude Opus/);
+  for (const args of [["start", "Genie"], ["restart", "Genie"], ["edit", "Genie", "--start", "--role", "new role"]]) {
+    const r = s.cli([...args, "--json"]);
+    assert.notEqual(r.code, 0);
+    assert.equal(r.json().refused, "opus-via-antigravity");
+  }
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  assert.equal(s.calls().some(([verb]) => ["run", "kill"].includes(verb)), false);
+  const dir = join(s.app, "automagik-herdr");
+  mkdirSync(dir, { recursive: true });
+  const allowed = ["gemini-4-argon-high", "claude-sonnet-5-5-high"];
+  writeFileSync(join(dir, "antigravity-models.json"), JSON.stringify({ models: [...allowed, file.bots[0].model] }));
+  const settings = join(s.home, ".gemini/antigravity-cli");
+  mkdirSync(settings, { recursive: true });
+  writeFileSync(join(settings, "settings.json"), JSON.stringify({ model: "Claude Opus 5.5 (High)" }));
+  const listed = s.cli(["models", "--agent", "antigravity", "--json"]);
+  assert.deepEqual(listed.json(), { def: null, models: allowed, accepted: allowed });
+  const edited = s.cli(["edit", "Genie", "--role", "new role"]);
+  assert.equal(edited.code, 0, edited.err);
+  assert.equal(s.bots().bots[0].model, file.bots[0].model);
+  assert.deepEqual(s.bots().bots[0].worker, file.bots[0].worker);
+});
+
+test("#2413 a temporary Gemini restart keeps the roster's Claude worker defaults", (t) => {
+  const s = scene(t);
+  const file = team();
+  file.bots[0].worker = { model: "opus" };
+  s.seed(file);
+  const before = readFileSync(s.botsPath, "utf8");
+  const args = ["restart", "Genie", "--agent", "antigravity", "--model", "gemini-4-argon-high", "--json"];
+  const saved = s.cli([...args, "--save"]);
+  assert.notEqual(saved.code, 0);
+  assert.equal(saved.json().refused, "opus-via-antigravity");
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  assert.equal(runCall(s.calls()), undefined);
+  assert.deepEqual(s.agyCalls(), []);
+  const temporary = s.cli(args);
+  assert.equal(temporary.code, 0, temporary.err);
+  assert.ok(agentWords(runCall(s.calls())).includes("gemini-4-argon-high"));
+  assert.equal(readFileSync(s.botsPath, "utf8"), before);
 });
 
 test("Antigravity (#793): a pin already in the cache starts without running agy, even when the cache is old", (t) => {
@@ -1415,6 +1558,23 @@ test("edit: partial changes keep the rest; --unplanned, --no-model; a lead cycle
   assert.equal(cap.name, "Captain");
 });
 
+test("edit saves instructions at the limit and leaves the roster intact on refusal", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const atLimit = "x".repeat(MAX_INSTRUCTIONS);
+  const saved = s.cli(["edit", "Captain", "--instructions-file", "-"], { input: `${atLimit}\n` });
+  assert.equal(saved.code, 0, saved.err);
+  assert.equal(s.bots().bots.find((b) => b.id === ID.cap).instructions, atLimit);
+
+  const before = readFileSync(s.botsPath);
+  const overLimit = atLimit + "y";
+  const refused = s.cli(["edit", "Captain", "--instructions-file", "-"], { input: `${overLimit}\n` });
+  assert.equal(refused.code, 1);
+  assert.ok(refused.err.includes(`Instructions are ${overLimit.length} characters; the limit is ${MAX_INSTRUCTIONS}. Nothing was saved.`),
+    refused.err);
+  assert.deepEqual(readFileSync(s.botsPath), before);
+});
+
 test("rm: a main bot with members and a lead with members are refused; a member goes; the last bot deletes the file", (t) => {
   const s = scene(t);
   s.seed(team());
@@ -1450,6 +1610,95 @@ test("category add, edit, order, rm (refused while used); ls --json lists them",
 });
 
 // ---- the stale-snapshot rule ----
+
+const instructionsDigest = (text) => createHash("sha256").update(text).digest("hex");
+
+test("am edit checks the instructions SHA-256 against the UTF-8 text am show reported", (t) => {
+  const s = scene(t);
+  const file = team();
+  file.bots[2].instructions = "  Review café 🧪\r\nKeep the whitespace.\n\n";
+  s.seed(file);
+  const show = s.cli(["show", "Dev", "--json"]);
+  assert.equal(show.code, 0, show.err);
+  assert.equal(show.json().instructions, file.bots[2].instructions);
+  const args = ["edit", "Dev", "--expect-instructions-sha256", instructionsDigest(show.json().instructions).toUpperCase(),
+    "--instructions-file", "-", "--json"];
+  const saved = s.cli(args, { input: "New instructions.\n" });
+  assert.equal(saved.code, 0, saved.err);
+  assert.equal(s.bots().bots[2].instructions, "New instructions.");
+  const before = readFileSync(s.botsPath);
+  const stale = s.cli(args, { input: "Stale replacement.\n" });
+  assert.equal(stale.code, 1, stale.err);
+  assert.equal(stale.json().refused, "instructions-changed");
+  assert.deepEqual(readFileSync(s.botsPath), before);
+});
+
+test("am edit can populate absent instructions with the empty-string SHA-256", (t) => {
+  const s = scene(t);
+  const file = team();
+  delete file.bots[2].instructions;
+  s.seed(file);
+  const show = s.cli(["show", "Dev", "--json"]);
+  assert.equal(show.code, 0, show.err);
+  assert.equal(show.json().instructions, "");
+  const saved = s.cli(["edit", "Dev", "--expect-instructions-sha256", instructionsDigest(""),
+    "--instructions", "First instructions.", "--expect-no-pane", "--json"]);
+  assert.equal(saved.code, 0, saved.err);
+  assert.equal(s.bots().bots[2].instructions, "First instructions.");
+});
+
+test("am edit rejects invalid instructions SHA-256 usage and refuses linked edits before contacting the target", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const before = readFileSync(s.botsPath);
+  const flag = "--expect-instructions-sha256";
+  const hash = instructionsDigest("i");
+  for (const args of [
+    ["edit", "Dev", flag, hash, "--role", "changed"],
+    ["edit", "Dev", flag, hash.slice(1), "--instructions", ""],
+    ["edit", "Dev", flag, "g".repeat(64), "--instructions", ""],
+    ["edit", "Dev", flag, "", "--instructions", ""],
+    ["create", "--name", "New", "--agent", "claude", flag, hash, "--instructions", ""],
+  ]) {
+    const r = s.cli(args);
+    assert.equal(r.code, 2, r.err);
+    assert.match(r.err, /--expect-instructions-sha256/);
+  }
+  const linked = s.cli(["edit", "Dev", flag, hash, "--instructions", "", "--machine", "linked", "--project", s.project, "--json"]);
+  assert.equal(linked.code, 2, linked.err);
+  assert.equal(linked.json().refused, "machine-unsupported");
+  assert.deepEqual(readFileSync(s.botsPath), before);
+  assert.deepEqual(s.calls(), []);
+});
+
+for (const inherited of [false, true]) {
+  test(`am edit checks the instructions SHA-256 on the final ${inherited ? "inherited roster" : "roster"} read`, (t) => {
+    const s = scene(t);
+    const cwd = inherited ? join(s.root, "wt") : s.project;
+    if (inherited) git(s.project, "worktree", "add", "-q", cwd);
+    s.seed(team());
+    const updated = team();
+    updated.bots[2].instructions = "A concurrent edit.";
+    const theirs = `${JSON.stringify(updated, null, 2)}\n`;
+    const hook = join(s.root, "change-instructions.mjs");
+    writeFileSync(hook, `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const read = fs.readFileSync;
+let reads = 0;
+fs.readFileSync = (path, ...args) => {
+  if (path === ${JSON.stringify(s.botsPath)} && ++reads === 2) fs.writeFileSync(path, ${JSON.stringify(theirs)});
+  return read(path, ...args);
+};
+syncBuiltinESMExports();
+`);
+    const r = s.cli(["edit", "Dev", "--expect-instructions-sha256", instructionsDigest("i"),
+      "--instructions", "Replacement.", "--json"], { cwd, env: { NODE_OPTIONS: `--import=${hook}` } });
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "instructions-changed");
+    assert.equal(readFileSync(s.botsPath, "utf8"), theirs);
+    if (inherited) assert.equal(existsSync(join(cwd, ".herdr/bots.json")), false);
+  });
+}
 
 test("writeBotsFile refuses a stale snapshot and a file that appeared, writing nothing", (t) => {
   const s = scene(t);

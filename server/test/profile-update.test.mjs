@@ -176,6 +176,20 @@ test('signed ownership includes lane plugins added to an image-managed workspace
   assert.equal(signedUpdate(profile, baseline, store), null)
 })
 
+test('signed ownership is preserved when @automagik/alex-dsh is installed outside the supervisor lane', t => {
+  const { profile, store } = fixture(t), alex = '@automagik/alex-dsh'
+  mkdirSync(profile, { recursive: true })
+  const baseline = { dependencies: { [BOTS]: 'image-bots' }, dsh: { profile: { bundles: [BOTS] } } }
+  const manifest = structuredClone(baseline)
+  manifest.dependencies[alex] = '3.189.9'
+  manifest.dsh.profile.bundles.push(alex)
+  writeFileSync(join(profile, 'package.json'), JSON.stringify(manifest))
+  const { current } = installSignedProfile(profile, V)
+  assert.equal(Object.hasOwn(current.entries, alex), false)
+  assert.equal(Object.hasOwn(current.base, alex), false)
+  assert.equal(signedUpdate(profile, baseline, store), V)
+})
+
 test('a signed lane update owns the provider only with a matching record, archive and installed version', t => {
   const { home, profile, store } = fixture(t), provider = '@automagik/vault-onepassword-dsh'
   const source = join(home, 'image')

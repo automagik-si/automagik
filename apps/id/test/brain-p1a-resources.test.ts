@@ -1,18 +1,30 @@
 import { expect, test } from 'vitest';
 import { jwtVerify } from 'jose';
-import { localDeviceResources, localDeviceClientIds } from '../src/oauth-resources';
+import { identityResources, localDeviceResources, localDeviceClientIds } from '../src/oauth-resources';
 import { desktop, issuer, jsonOK, p1aWorker, type Tokens } from './brain-p1a';
 
 const id = p1aWorker();
 
 test('seed installs the two local-device resources, both native links, and a closed Studio provisioning entry', async () => {
   const db = await id.db();
-  const resources = await db.prepare('SELECT identifier, accessTokenTtl FROM oauthResource ORDER BY identifier').all();
+  const brain = "identifier LIKE 'urn:automagik:brain:%'";
+  const resources = await db.prepare(`SELECT identifier, accessTokenTtl FROM oauthResource WHERE ${brain} ORDER BY identifier`).all();
   expect(resources.results).toEqual(localDeviceResources.map(({ identifier }) =>
     ({ identifier, accessTokenTtl: 300 })).reverse());
-  const links = await db.prepare('SELECT clientId, resourceId FROM oauthClientResource ORDER BY clientId, resourceId').all();
+  const links = await db.prepare(`SELECT clientId, resourceId FROM oauthClientResource
+    WHERE resourceId LIKE 'urn:automagik:brain:%' ORDER BY clientId, resourceId`).all();
   expect(links.results).toEqual([...localDeviceClientIds].sort().flatMap(clientId =>
     localDeviceResources.map(({ identifier: resourceId }) => ({ clientId, resourceId })).reverse()));
+  // Every other resource is an identity-only one, linked to its own reviewed clients and no Brain client.
+  const others = await db.prepare(`SELECT identifier, accessTokenTtl FROM oauthResource WHERE NOT ${brain} ORDER BY identifier`).all();
+  expect(others.results).toEqual(identityResources.map(({ identifier, accessTokenTtl }) => ({ identifier, accessTokenTtl })));
+  const otherLinks = await db.prepare(`SELECT clientId, resourceId FROM oauthClientResource
+    WHERE resourceId NOT LIKE 'urn:automagik:brain:%' ORDER BY clientId, resourceId`).all();
+  expect(otherLinks.results).toEqual(identityResources.flatMap(({ identifier: resourceId, clientIds }) =>
+    clientIds.map(clientId => ({ clientId, resourceId }))));
+  for (const { clientIds } of identityResources) {
+    for (const clientId of clientIds) expect(localDeviceClientIds, clientId).not.toContain(clientId);
+  }
   const studio = await db.prepare("SELECT tokenEndpointAuthMethod, disabled FROM oauthClient WHERE clientId = 'brain'").first();
   expect(studio).toEqual({ tokenEndpointAuthMethod: 'private_key_jwt', disabled: 1 });
 });

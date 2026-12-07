@@ -3250,7 +3250,20 @@ test('Native omp accepts direct person Auto while the host withholds Done withou
 
 const configuredSolver = 'acp-codex/gpt-6-sol'
 const configuredReviewer = 'acp-claude/claude-sonnet-5-5'
-const wireFixture = fileURLToPath(new URL('./fixtures/solver-identity-acp.mjs', import.meta.url))
+const wireFixture = fileURLToPath(new URL('./fixtures/solver-identity-native.mjs', import.meta.url))
+
+function makeNativeCli(dir, name, args) {
+  const path = join(dir, process.platform === 'win32' ? `${name}.cmd` : name)
+  if (process.platform === 'win32') {
+    const quoted = [process.execPath, wireFixture, ...args].map(v => `"${v}"`).join(' ')
+    writeFileSync(path, `@echo off\r\n${quoted} %*\r\n`)
+  } else {
+    const q = v => `'${v.replaceAll("'", "'\\''")}'`
+    const cmd = [process.execPath, wireFixture, ...args].map(q).join(' ')
+    writeFileSync(path, `#!/bin/sh\nexec ${cmd} "$@"\n`, { mode: 0o700 })
+  }
+  return path
+}
 
 async function pickDialogModel(node, provider, label, withLevel) {
   const component = node.type(node.props)
@@ -3278,14 +3291,9 @@ async function pickDialogModel(node, provider, label, withLevel) {
 function wireHost(t, home = mkdtempSync(join(tmpdir(), 'solver-pin-wire-')), acknowledgement = 'selected', configure, codexAcknowledgement = 'selected') {
   const traces = Object.fromEntries(['acp-claude', 'acp-codex'].map(provider => [provider, join(home, provider + '.jsonl')]))
   for (const path of Object.values(traces)) writeFileSync(path, '')
-  const connector = (provider, ack) => {
-    const path = join(home, provider + '.mjs')
-    writeFileSync(path, `process.argv.splice(2, Infinity, ...${JSON.stringify([traces[provider], provider, ack])}); await import(${JSON.stringify(wireFixture)});\n`)
-    return path
-  }
-  const connectors = {
-    '@agentclientprotocol/claude-agent-acp': connector('acp-claude', acknowledgement),
-    '@agentclientprotocol/codex-acp': connector('acp-codex', codexAcknowledgement),
+  const clis = {
+    claude: makeNativeCli(home, 'fake-claude', [traces['acp-claude'], 'acp-claude', acknowledgement]),
+    codex: makeNativeCli(home, 'fake-codex', [traces['acp-codex'], 'acp-codex', codexAcknowledgement]),
   }
   let adapter
   let serial = 0
@@ -3307,9 +3315,9 @@ function wireHost(t, home = mkdtempSync(join(tmpdir(), 'solver-pin-wire-')), ack
     ctx.llm.listModels = (provider) => adapter.listModels(provider)
     ctx.llm.resolveModelInfo = (provider, model) => adapter.resolveModel(provider, model)
     applyAcp(ctx, { dshTools: false }, {
-      store: { binOf: pkg => connectors[pkg] ? { path: connectors[pkg], version: '1.0.0' } : undefined, update: async () => {} },
-      legacyAdapters: true,
-      find: name => ['claude', 'codex'].includes(name) ? '/bin/false' : undefined,
+      store: { binOf: () => undefined, update: async () => {} },
+      profileCheck: () => false,
+      find: name => clis[name],
       signedIn: async () => true,
     })
     adapter = ctx.adapters?.at(-1)?.adapter
@@ -3545,9 +3553,10 @@ test('New Solver picks the live Claude option and delivers Done once for that RE
 })
 
 test('New Solver requires Claude wire acknowledgement in its answering session', async t => {
-  for (const outcome of ['echo-only', 'different', 'already-current']) {
+  for (const outcome of ['rejected', 'different', 'already-current']) {
     await t.test(outcome, async t => {
       const f = await dialogWire(t, outcome)
+      if (outcome === 'rejected') writeFileSync(join(f.h.home, 'acp-claude.jsonl.reject'), '')
       const answer = await f.prompt(f.reviewer.id, { content: content('Review this.'), source: { kind: 'user' } })
       const wire = f.wire('acp-claude')
       if (outcome === 'already-current') {
@@ -3555,10 +3564,11 @@ test('New Solver requires Claude wire acknowledgement in its answering session',
         assert.ok(wire.some(row => row.method === 'session/prompt' && row.selected === 'sonnet'))
         assert.equal(f.adapter.live.get(f.reviewer.id).run.acknowledgedModel(), 'claude-sonnet-5-5')
       } else {
-        assert.match(answer.chunks.at(-1).reason.failure.message, /did not acknowledge the pinned Sonnet/)
+        assert.match(answer.chunks.at(-1).reason.failure.message,
+          outcome === 'rejected' ? /Model switch rejected/ : /did not acknowledge the pinned Sonnet/)
         assert.equal(wire.filter(row => row.method === 'session/prompt').length, 0)
         assert.equal(f.adapter.live.get(f.reviewer.id).run.acknowledgedModel(), undefined)
-        assert.equal(f.adapter.live.get(f.reviewer.id).run.option('model').currentValue, outcome === 'echo-only' ? 'sonnet' : 'default')
+        assert.equal(f.adapter.live.get(f.reviewer.id).run.option('model').currentValue, 'default')
       }
     })
   }
@@ -4416,14 +4426,12 @@ function answeringReviewer(t, h, { native = false, capable = true, shared = fals
   let adapter, readWire
   if (wire) {
     const trace = join(h.home, 'reviewer-wire.jsonl')
-    const connector = join(h.home, 'reviewer-connector.mjs')
-    const args = [trace, provider, wireImage ? 'result-image' : 'result-text']
+    const codexCli = makeNativeCli(h.home, 'reviewer-codex', [trace, provider, wireImage ? 'result-image' : 'result-text'])
     writeFileSync(trace, '')
-    writeFileSync(connector, `process.argv.splice(2, Infinity, ...${JSON.stringify(args)}); await import(${JSON.stringify(wireFixture)});\n`)
     applyAcp(h.ctx, { dshTools: false }, {
-      store: { binOf: pkg => pkg === '@agentclientprotocol/codex-acp' ? { path: connector, version: '1.0.0' } : undefined, update: async () => {} },
-      legacyAdapters: true,
-      find: name => name === 'codex' ? '/bin/false' : undefined,
+      store: { binOf: () => undefined, update: async () => {} },
+      profileCheck: () => false,
+      find: name => name === 'codex' ? codexCli : undefined,
       signedIn: async () => true,
     })
     adapter = h.ctx.adapters.at(-1).adapter

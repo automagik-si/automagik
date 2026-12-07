@@ -28,7 +28,7 @@ import('node:fs').then(({ appendFileSync }) => {
 })
 `, 0o755)
 
-function fixture(t, { external = {}, adaptersReady = false, latest = () => '2.0.0', installFailure = () => false, afterPayload = async () => {} } = {}) {
+function fixture(t, { external = {}, latest = () => '2.0.0', installFailure = () => false, afterPayload = async () => {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'automagik-required-clis-'))
   const audit = join(home, 'version-checks.jsonl')
   const saved = [
@@ -67,7 +67,6 @@ function fixture(t, { external = {}, adaptersReady = false, latest = () => '2.0.
     return store
   }
   let cliStore = createCliStore()
-  const bins = new Map(adaptersReady ? specs.map(spec => [spec.adapter, { path: '/fixture/adapter.js', version: '1.0.0' }]) : [])
   const adapterInstalls = []
   const routes = []
   const services = {}
@@ -93,12 +92,11 @@ function fixture(t, { external = {}, adaptersReady = false, latest = () => '2.0.
     effect: setup => cleanups.push(setup()),
   }
   const store = {
-    binOf: pkg => bins.get(pkg),
+    binOf: () => undefined,
     busy: () => false,
     lastFailure: () => undefined,
     update: async pkg => {
       adapterInstalls.push(pkg)
-      bins.set(pkg, { path: '/fixture/adapter.js', version: '1.0.0' })
     },
     dispose() {},
   }
@@ -160,7 +158,7 @@ test('first desktop activation installs both required CLIs and offers their exis
 
 test('activation after an update fills a missing CLI with both models off and no onboarding reset', unixOnly, async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
-  const f = fixture(t, { external: { claude: '3.0.0' }, adaptersReady: true })
+  const f = fixture(t, { external: { claude: '3.0.0' } })
   const config = { claude: false, codex: false }
   const service = f.start(config)
   t.mock.timers.tick(5000)
@@ -181,7 +179,7 @@ test('activation after an update fills a missing CLI with both models off and no
 test('every app startup checks both releases and upgrades installed managed CLIs without a fifteen-minute wait', unixOnly, async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   let latest = '1.0.0'
-  const f = fixture(t, { latest: () => latest, adaptersReady: true })
+  const f = fixture(t, { latest: () => latest })
   const config = { claude: false, codex: false }
   f.start(config)
   t.mock.timers.tick(5000)
@@ -221,7 +219,7 @@ test('every app startup checks both releases and upgrades installed managed CLIs
 test('a live plugin update checks and upgrades both CLIs immediately even with both model switches off', unixOnly, async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   let latest = '1.0.0'
-  const f = fixture(t, { latest: () => latest, adaptersReady: true })
+  const f = fixture(t, { latest: () => latest })
   const service = f.start({ claude: false, codex: false })
   t.mock.timers.tick(5000)
   await f.settle()
@@ -284,7 +282,7 @@ test('a plugin update arriving during downloads queues a fresh check after the a
 
 test('older user CLIs receive verified managed upgrades while their binaries and credentials stay unchanged', unixOnly, async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
-  const f = fixture(t, { external: { claude: '1.0.0', codex: '1.1.0' }, adaptersReady: true })
+  const f = fixture(t, { external: { claude: '1.0.0', codex: '1.1.0' } })
   const service = f.start({ claude: false, codex: false })
   t.mock.timers.tick(5000)
   await f.settle()
@@ -296,7 +294,7 @@ test('older user CLIs receive verified managed upgrades while their binaries and
 
 test('an unverifiable user wrapper gets a verified managed fallback without replacing a newer personal CLI', unixOnly, async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
-  const f = fixture(t, { external: { claude: 'future-wrapper', codex: '3.0.0' }, adaptersReady: true })
+  const f = fixture(t, { external: { claude: 'future-wrapper', codex: '3.0.0' } })
   const service = f.start({ claude: false, codex: false })
   t.mock.timers.tick(5000)
   await f.settle()
@@ -315,7 +313,7 @@ test('offline startup chooses the newer local CLI in either direction without to
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   let offline = false
   const f = fixture(t, {
-    external: { claude: '1.0.0', codex: '3.0.0' }, adaptersReady: true,
+    external: { claude: '1.0.0', codex: '3.0.0' },
     latest: () => {
       if (offline) throw new Error('fixture registry unavailable')
       return '2.0.0'

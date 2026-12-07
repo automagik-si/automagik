@@ -9,11 +9,21 @@ import { inbound, readChallenge, whatsappEnabled } from './whatsapp';
 import { passkeySiteName } from './site';
 import { ADD_PASSKEY_HEADER, ADD_PASSKEY_ROUTES, PASSKEY_ACCOUNT_ROUTES, RECOVER_PASSKEY_ROUTES,
   RECOVERY_CONTEXT_PREFIX, freshPasskeySession, FRESH_SIGN_IN_MS, passkeyView } from './passkeys';
-import { cleanupOrphanUsers } from './cleanup';
+import { cleanupExpiredDeviceCodes, cleanupOrphanUsers } from './cleanup';
 import { authorizeCredential, checkRecovery, checkTicket, passkeyAdmissionFailure, recoveryRefusal,
   recoveryState, refusal } from './gate';
 import { ADMISSION_HEADER, ADMISSION_MESSAGES, DEFAULT_USER_NAME } from './admission';
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from './strict-oauth-grants';
+import { DEVICE_ROUTES, deviceDecision, deviceRoute, type DeviceSession } from './device-authorization';
+import clients from '../clients.json';
+
+// The pages the Worker serves, each at its own address only.
+const PAGES = new Set(['/sign-in', '/consent', '/device', '/signed-in']);
+
+// Names a page may show for a native app: the reviewed clients.json entries, nothing typed into
+// an address. A loopback CLI sends the browser to /signed-in?app=<client id> when it is done.
+const NATIVE_APP_NAMES: ReadonlyMap<string, string> = new Map(clients
+  .filter(client => client.applicationType === 'native').map(client => [client.clientId, client.name]));
 
 function publicData(value: unknown, hidden: readonly string[] = ['email', 'emailVerified']): unknown {
   if (Array.isArray(value)) return value.map(entry => publicData(entry, hidden));
@@ -41,10 +51,12 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
 
 // Copies the response so its headers can change; status, body, Location and every Set-Cookie
 // stay as they were.
-function withSecurityHeaders(response: Response): Response {
+// A device code or a decision about one is never stored, whatever answered it (a refusal included).
+function withSecurityHeaders(response: Response, noStore = false): Response {
   if (response.status === 101) return response;
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
+  if (noStore) headers.set('cache-control', 'no-store');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
@@ -54,7 +66,7 @@ function internalServerError(): Response {
   });
 }
 
-// The pages answer only at /sign-in and /consent, where the Worker adds their headers.
+// The pages answer only at their own addresses (PAGES), where the Worker adds their headers.
 // A direct .html path, however it is spelled, is not a page.
 function directPage(pathname: string): boolean {
   try {
@@ -94,7 +106,7 @@ const router = {
       });
     }
     const url = new URL(request.url);
-    if (url.pathname === '/sign-in' || url.pathname === '/consent') {
+    if (PAGES.has(url.pathname)) {
       if (env.PAGES) {
         const page = new URL(`${url.pathname.slice(1)}.html`, url.origin);
         const response = await env.PAGES.fetch(new Request(page, request));
@@ -110,6 +122,11 @@ const router = {
     const whatsappOn = whatsappEnabled(env);
     if (url.pathname === '/api/id/config') {
       return Response.json({ phoneEnabled: false, whatsappEnabled: whatsappOn });
+    }
+    if (url.pathname === '/api/id/app') {
+      const name = NATIVE_APP_NAMES.get(url.searchParams.get('client_id') ?? '');
+      if (request.method !== 'GET' || !name) return new Response('Not found', { status: 404 });
+      return Response.json({ client_id: url.searchParams.get('client_id'), client_name: name });
     }
     if (url.pathname === '/api/omni/inbound') {
       if (!whatsappOn || request.method !== 'POST') return new Response('Not found', { status: 404 });
@@ -170,6 +187,14 @@ const router = {
       await authorizeCredential(env.DB, userId, credentialId, { purpose: 'signup' });
       verifiedSignup = { userId, credentialId };
     }, recovery);
+    const deviceAction = DEVICE_ROUTES.get(url.pathname);
+    if (deviceAction) {
+      // Read from the database, never a cookie cache; a failed read throws and changes nothing.
+      const session = async () => await auth.api.getSession({
+        headers: request.headers, query: { disableCookieCache: true, disableRefresh: true },
+      }) as DeviceSession | null;
+      return deviceDecision(request, env.DB, new URL(env.BETTER_AUTH_URL).origin, deviceAction, session);
+    }
     if (url.pathname === '/.well-known/openid-configuration' ||
         url.pathname === '/api/auth/.well-known/openid-configuration') {
       return withStepUpMetadata(await oauthProviderOpenIdConfigMetadata(auth)(request));
@@ -186,6 +211,10 @@ const router = {
       '/oauth2/authorize', '/oauth2/token', '/oauth2/userinfo', '/oauth2/revoke',
       '/oauth2/end-session', '/oauth2/end-session/confirm', '/oauth2/consent', '/oauth2/continue',
       '/oauth2/public-client-prelogin', GRANT_STATUS, GRANT_INVALIDATIONS,
+      // RFC 8628: codes only. The device page answers them at DEVICE_ROUTES. The provider's
+      // `/device`, `/device/approve` and `/device/deny` read, then update by id, and
+      // `/device/token` would start a first-party session: none is offered.
+      '/device/code',
       ...(whatsappOn ? ['/whatsapp/start', '/whatsapp/status'] : []),
       ...ADD_PASSKEY_ROUTES.keys(), ...RECOVER_PASSKEY_ROUTES.keys(), ...PASSKEY_ACCOUNT_ROUTES,
     ]);
@@ -293,9 +322,9 @@ const router = {
       const text = await response.text();
       if (!text) return new Response(null, response);
       // The list holds the person's other sessions: their tokens would let a script take them over.
-      const body = addTarget === '/passkey/verify-registration' && response.ok ?
-        passkeyView(JSON.parse(text)) : publicData(JSON.parse(text),
-          path === '/list-sessions' ? ['email', 'emailVerified', 'token'] : undefined);
+      const parsed = JSON.parse(text);
+      const body = addTarget === '/passkey/verify-registration' && response.ok ? passkeyView(parsed) :
+        publicData(parsed, path === '/list-sessions' ? ['email', 'emailVerified', 'token'] : undefined);
       return new Response(JSON.stringify(body), response);
     }
     return response;
@@ -304,19 +333,27 @@ const router = {
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    let noStore = false;
     try {
-      return withSecurityHeaders(await router.route(request, env, ctx));
+      noStore = deviceRoute(new URL(request.url).pathname);
+      return withSecurityHeaders(await router.route(request, env, ctx), noStore);
     } catch {
       // A dependency error can include request data. Surface only the HTTP failure.
-      return withSecurityHeaders(internalServerError());
+      return withSecurityHeaders(internalServerError(), noStore);
     }
   },
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
-    try {
-      const removed = await cleanupOrphanUsers(env.DB);
-      if (removed > 0) console.info('Automagik ID orphan cleanup', { removed });
-    } catch {
-      throw new Error('Automagik ID orphan cleanup failed');
+    // Each sweep runs whatever the other one does; a failure is reported after both.
+    const [orphans, deviceCodes] = await Promise.allSettled([
+      cleanupOrphanUsers(env.DB), cleanupExpiredDeviceCodes(env.DB),
+    ]);
+    if (orphans.status === 'fulfilled' && orphans.value > 0) {
+      console.info('Automagik ID orphan cleanup', { removed: orphans.value });
     }
+    if (deviceCodes.status === 'fulfilled' && deviceCodes.value > 0) {
+      console.info('Automagik ID device code cleanup', { removed: deviceCodes.value });
+    }
+    if (orphans.status === 'rejected') throw new Error('Automagik ID orphan cleanup failed');
+    if (deviceCodes.status === 'rejected') throw new Error('Automagik ID device code cleanup failed');
   },
 } satisfies ExportedHandler<Env>;

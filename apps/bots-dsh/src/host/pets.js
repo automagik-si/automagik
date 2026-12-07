@@ -12,7 +12,6 @@ import { direntKind, readDirWithFallback } from './dirent-kind.js'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { inUnfoldInstance } from './constants.js'
 import { isWindowsReservedName } from '../shared/windows-names.js'
 
 export const MARKET = 'https://codex-pets.net'
@@ -150,7 +149,7 @@ function manifestOf(raw, fallbackId) {
   return { id, name, description: String(raw?.description ?? '').trim().slice(0, 240), sheet, from: typeof raw?.from === 'string' ? raw.from : undefined }
 }
 
-export function createPets({ home, codexHome = join(homedir(), '.codex'), builtinDir = BUILTIN, fetch: get = globalThis.fetch, warn = () => {}, unfold = inUnfoldInstance, canRecover = () => true }) {
+export function createPets({ home, codexHome = join(homedir(), '.codex'), builtinDir = BUILTIN, fetch: get = globalThis.fetch, warn = () => {}, canRecover = () => true }) {
   // The team's home may be settled after the channel is made, so it is read on use.
   const teamDirOf = () => join(typeof home === 'function' ? home() : home, 'pets')
   const dirOf = source => (source === 'builtin' ? builtinDir : source === 'team' ? teamDirOf() : join(codexHome, 'pets'))
@@ -251,9 +250,7 @@ export function createPets({ home, codexHome = join(homedir(), '.codex'), builti
       listIn('codex'),
     ])
     const kept = new Set(team.map(pet => pet.id))
-    // Unfold's pet is listed only in Unfold's own instance; the character select follows this list.
-    const ours = unfold() ? builtin : builtin.filter(pet => pet.id !== 'unfold')
-    return [...ours, ...team, ...codex.filter(pet => !kept.has(pet.id))].map(view)
+    return [...builtin, ...team, ...codex.filter(pet => !kept.has(pet.id))].map(view)
   }
 
   /** A pet's sheet (or `part: 'sleep'`, its sleep strip) for the route, or undefined. */

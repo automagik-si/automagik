@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { refusal } from './refusal.js'
 import { join } from 'node:path'
-import { inDesktopApp, inUnfoldInstance } from './constants.js'
+import { inDesktopApp, inAlexInstance } from './constants.js'
 import { cleanVersion } from './supervisor/records.js'
 
 export { cleanVersion } from './supervisor/records.js'
@@ -113,8 +113,8 @@ export const STARS_TTL_MS = 60 * 60_000
 
 export function install(rt) {
   const { ctx, config } = rt
-  // Unfold's own instance updates with Unfold, so it never asks.
-  const enabled = config.updateCheck !== false && !inUnfoldInstance()
+  // Alex's own instance updates with Alex, so it never asks.
+  const enabled = config.updateCheck !== false && !inAlexInstance()
   const manager = () => ctx.get?.('pluginManager')
 
   const status = {
@@ -158,13 +158,13 @@ export function install(rt) {
   })
 
   // Asked only while the About page is open, so a closed page never calls GitHub (and never
-  // in Unfold's own instance, which asks nothing of GitHub).
+  // in Alex's own instance, which asks nothing of GitHub).
   // A failed answer keeps the last count and is asked again next time.
   let stars = { count: null, at: 0 }
   let starring = null
   async function repoStars() {
     const repo = repoSlug()
-    if (repo === null || inUnfoldInstance()) return null
+    if (repo === null || inAlexInstance()) return null
     if (Date.now() - stars.at < STARS_TTL_MS) return stars.count
     starring ??= fetchJson(`https://api.github.com/repos/${repo}`, { 'user-agent': `${PKG.name}/${PKG.version}` })
       .then((info) => { if (Number.isInteger(info?.stargazers_count)) stars = { count: info.stargazers_count, at: Date.now() } })

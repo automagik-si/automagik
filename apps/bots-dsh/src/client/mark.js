@@ -104,7 +104,6 @@ const FIDGETS = ['hop', 'sway', 'stretch', 'look']
 // Genie is the approved full-body figure (dev/art/genie-approved-v5): a v2 atlas under the id
 // teams already keep.
 export const GENIE_PET = Object.freeze({ source: 'builtin', id: 'genie-clay', version: 2, sleep: true })
-export const UNFOLD_PET = Object.freeze({ source: 'builtin', id: 'unfold', version: 2, sleep: true })
 // The pet's version is part of its address (`v`; the route does not read it). The host lets
 // the browser keep a sheet for an hour, and the app comes back on the same origin after an
 // update: without it, a new atlas under an id teams keep (Genie's v2 over its v1) would be
@@ -118,15 +117,14 @@ export const servedPet = (pet) => {
   const worn = shipped(pet)
   return { sheet: petUrl(worn), sleep: worn.sleep ? petUrl(worn, 'sleep') : undefined, version: worn.version }
 }
-/** The pet a mark wears: its own, Genie's or Unfold's, or (moving marks only) its character baked; else null. */
+/** The pet a mark wears: its own, Genie's, or (moving marks only) its character baked; else null. */
 export function petOf(bot, look, { live, size }) {
   if (look.image) return null
   if (look.pet) return { served: look.pet }
   if (bot?.kind === 'genie' && size > 28) return { served: GENIE_PET }
-  if (bot?.kind === 'unfold' && size > 28) return { served: UNFOLD_PET }
   if (!live || size <= 20) return null
   const art = clayArtOf(bot, look)
-  if (art === 'genie' || art === 'unfold') return null
+  if (art === 'genie') return null
   return { bake: art === 'omni' ? { clay: 'omni' } : { shape: shapeId(look.shape), color: look.color } }
 }
 export function useBaked(wanted) {
@@ -146,7 +144,7 @@ export function BotMark(props) {
   // Keep the carrier's look and the owner's saved look. A new Genie holder can
   // wear the shipped figure when the mark has no custom look of its own.
   const bot = props.bot
-  const genie = bot?.kind === 'genie' || (!props.look && !bot?.avatar?.shape && bot?.kind !== 'unfold'
+  const genie = bot?.kind === 'genie' || (!props.look && !bot?.avatar?.shape
     && clientRoles.hasRole(props.roster, bot?.id, 'genie'))
   const markBot = genie && bot.kind !== 'genie' ? { ...bot, kind: 'genie' } : bot
   const size = props.size ?? 36

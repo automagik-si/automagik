@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { waitlistForm, waitlistIntro, privacyNote, supportPrivacy } from '../waitlist/lib/ui.js'
+import { alexandriaDiscovery, alexandriaPages } from './alexandria-pages.mjs'
 
 // The pages this site builds. /arca/ is not one of them: that address is Arca's own page,
 // served by Arca's Worker (RFC 0027). This site links to it and carries no file there.
@@ -490,6 +491,7 @@ export function rootFiles() {
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${routes.map(route => `<url><loc>https://automagik.si${route}</loc></url>`).join('\n')}
 ${arcaSitemap}
+${alexandriaDiscovery.map(([path]) => `<url><loc>https://automagik.si${path}</loc></url>`).join('\n')}
 </urlset>
 `],
     ['llms.txt', `# Automagik
@@ -505,6 +507,7 @@ ${arcaSitemap}
 - [Cloud](https://automagik.si/cloud/): coming soon; register your interest.
 - [Automagik Arca, the page](https://automagik.si/arca/)
 - [Automagik Arca, for an assistant](https://automagik.si/arca/llms.txt)
+${alexandriaDiscovery.map(([path, label, description]) => `- [${label}](https://automagik.si${path}): ${description}`).join('\n')}
 - [Mykes](https://automagik.si/mykes/): coming soon.
 
 ## Privacy
@@ -519,7 +522,7 @@ All crawlers are allowed, including AI training crawlers, and every page may be 
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const files = [...pages()].map(([route, html]) => [`${route.slice(1)}index.html`, html])
-  for (const [path, text] of [...files, ...rootFiles()]) {
+  for (const [path, text] of [...files, ...alexandriaPages(weUnfold), ...rootFiles()]) {
     const target = new URL(`../${path}`, import.meta.url)
     if (process.argv[2] === '--check') assert.equal(await readFile(target, 'utf8'), text, `Regenerate ${path}`)
     else { await mkdir(new URL('.', target), { recursive: true }); await writeFile(target, text) }

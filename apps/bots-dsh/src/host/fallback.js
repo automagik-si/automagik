@@ -31,7 +31,9 @@ import { MODEL_ACCESS_REQUIRED, switchFailure, switchPending } from './model-sta
 // it on), the person stopped it, an image has to leave the request first, or the model's
 // account needs a sign-in (an agent whose CLI is signed out: model-state.js; the Bot stays on
 // its pick and the person is asked to sign in, never moved silently to another model). Any
-// other failure of an agent (ACP_AGENT) can fall back on the same harness, with its notice.
+// other failure of an agent (ACP_AGENT, or a used-up quota, ACP_CLAUDE_USAGE_LIMIT or
+// ACP_CODEX_USAGE_LIMIT, met in a prompt or as the agent takes its model) can fall back on the
+// same harness, with its notice.
 export const KEEP_CODES = new Set(['CONTEXT_WINDOW_EXCEEDED', 'ABORTED', 'IMAGE_OFFLOAD_REQUIRED', MODEL_ACCESS_REQUIRED, NO_BOT_RUNNER, 'REMOTE_HERMES'])
 
 const sameRoute = (a, b) => a?.provider === b?.provider && a?.model === b?.model

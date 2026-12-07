@@ -47,7 +47,8 @@ function fixture({ present = true, readOnly, hostname = 'localhost', protocol = 
 }
 
 test('only a registered provider shows its section, and insecure or read-only pages cannot unlock', async () => {
-  assert.equal(text(fixture({ present: false }).render()).includes('Bitwarden'), false)
+  // Connect Bitwarden (bitwarden-card.js) is the setup entry, not a provider section: it stays, since it turns Vault on.
+  assert.equal(text(fixture({ present: false }).render()).replaceAll('Connect Bitwarden', '').includes('Bitwarden'), false)
   const insecure = fixture({ hostname: 'fixture.example.test' })
   await insecure.ready()
   assert.equal(insecure.input('Bitwarden master password'), undefined)

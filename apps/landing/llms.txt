@@ -11,6 +11,13 @@
 - [Cloud](https://automagik.si/cloud/): coming soon; register your interest.
 - [Automagik Arca, the page](https://automagik.si/arca/)
 - [Automagik Arca, for an assistant](https://automagik.si/arca/llms.txt)
+- [Alexandria](https://automagik.si/alexandria/): Open Intelligence unified model: alex automatically routed across open-weight experts, with live benchmarks and silicon economics.
+- [Alexandria Models](https://automagik.si/alexandria/models/): Open Intelligence models leaderboard ranked by AA v5.0.2 intelligence, speed, 3:1 blended price, energy, and silicon efficiency.
+- [Alexandria Alex-Bench](https://automagik.si/alexandria/benchmarks/): Open Intelligence visual benchmarks across Realism Mark, Unfold Bench, and Artificial Analysis quantization curves.
+- [Alexandria Local Models & GPU Recipes](https://automagik.si/alexandria/recipes/): Open Intelligence local-model readiness guide and verified GPU self-hosting recipes.
+- [Alexandria GPU Rent-vs-Buy Calculator](https://automagik.si/alexandria/calculator/): Open Intelligence GPU rent, buy, and payback estimates starting with the RTX 5090.
+- [Alexandria Open Books](https://automagik.si/alexandria/open/): Open Intelligence pricing, the Commons, and Charter commitments.
+- [Alexandria open.json](https://automagik.si/alexandria/open.json): Machine-readable Open Intelligence transparency feed for Fair Economics, open-weight provenance, and Charter commitments.
 - [Mykes](https://automagik.si/mykes/): coming soon.
 
 ## Privacy

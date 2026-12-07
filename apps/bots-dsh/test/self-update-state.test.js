@@ -724,10 +724,10 @@ test('multiuser admits only the exact principal-free supervisor health requests'
   }
 })
 
-test('Desktop and Unfold keep their status and unknown endpoint paths', requiresStore, async t => {
+test('Desktop and Alex keep their status and unknown endpoint paths', requiresStore, async t => {
   const { home, profileDir } = fixture(t)
   announceSupervisor(t, { DSH_HOME: home, AUTOMAGIK_HOST: '', AUTOMAGIK_SUPERVISOR_ROLLBACK: bootId })
-  for (const local of [{ OMNI_CLIENT_ID: 'omni-desktop' }, { OMNI_CLIENT_ID: '', AUTOMAGIK_HOST: 'unfold' }]) {
+  for (const local of [{ OMNI_CLIENT_ID: 'omni-desktop' }, { OMNI_CLIENT_ID: '', AUTOMAGIK_HOST: 'alex' }]) {
     Object.assign(process.env, local)
     const { rt, post, dispose } = statusChannel(profileDir, join(home, 'team'))
     try {

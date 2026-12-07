@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en" data-theme="night">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alexandria | Open Intelligence</title>
+  <meta name="description" content="Open Intelligence unified model: alex automatically routed across open-weight experts, with live benchmarks and silicon economics.">
+  <link rel="canonical" href="https://automagik.si/alexandria/">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <meta name="theme-color" content="#0b0d12">
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=27e3f6e5">
+  <script src="/alexandria/theme.js?v=b29161bb"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=b29161bb"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <div class="brand-group">
+        <a class="brand" href="/" aria-label="Automagik home">
+          <img class="brand-ink" src="/assets/brand/automagik-lockup-three-colours-ink-header.svg" alt="Automagik" width="192" height="31">
+          <img class="brand-cream" src="/assets/brand/automagik-lockup-three-colours-cream-header.svg" alt="Automagik" width="192" height="31">
+        </a>
+        <a class="site-name" href="/alexandria/">Alexandria</a>
+      </div>
+      <nav aria-label="Alexandria">
+        <a href="/alexandria/" aria-current="page">Overview</a>
+        <a href="/alexandria/models/">Models</a>
+        <a href="/alexandria/benchmarks/">Alex-Bench</a>
+        <details class="nav-menu">
+          <summary class="nav-menu-trigger">Local Models <span class="nav-caret" aria-hidden="true">▾</span></summary>
+          <div class="nav-menu-panel">
+            <a href="/alexandria/recipes/#local-readiness"><strong>Is It Time to Go Local?</strong><span>API vs rent vs buy decision guide</span></a>
+            <a href="/alexandria/recipes/"><strong>GPU Recipes</strong><span>Verified hardware configs &amp; deploy commands</span></a>
+            <a href="/alexandria/calculator/"><strong>Rent-vs-Buy Calculator</strong><span>Compare API, rental, and local ownership</span></a>
+          </div>
+        </details>
+        <a href="/alexandria/open/">Open Books</a>
+      </nav>
+      <button id="theme-switch" class="theme-sw" type="button" aria-label="Switch to Day theme" data-mode-now="night"><span class="ts-ico" aria-hidden="true"></span><span id="theme-switch-label">Day</span></button>
+    </div>
+  </header>
+
+  <main id="main" class="wrap" data-alex-page="home">
+    <header class="alex-hero" aria-labelledby="hero-title">
+      <div class="alex-sky" aria-hidden="true"><canvas id="alex-canvas" class="alex-canvas"></canvas></div>
+
+      <section id="hero-chat" class="alex" aria-label="Talk to Alex" data-state="idle" data-phase="ready">
+        <div class="alex-head">
+          <div id="alex-orb" class="alex-orb" aria-hidden="true"></div>
+          <h1 id="hero-title">Hi, I’m Alex.</h1>
+          <p id="chat-presence" class="alex-presence">Ready · Instant · alex-voice</p>
+          <p id="chat-meter" class="alex-meter" role="status" aria-live="polite" hidden></p>
+        </div>
+        <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-busy="false" aria-label="Conversation with Alex" tabindex="0"></div>
+        <p id="chat-status" class="chat-status" role="status" hidden></p>
+        <div id="chat-prompts" class="chips" role="group" aria-label="Things to ask Alex"></div>
+        <form id="chat-form" class="chat-form">
+          <div id="chat-attachment" class="attachment" hidden>
+            <span id="chat-attachment-name" class="attachment-name"></span>
+            <button id="chat-attachment-remove" class="attachment-remove" type="button" aria-label="Remove image" title="Remove image"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M6 6l8 8M14 6l-8 8"/></svg></button>
+          </div>
+          <div class="chatbar">
+            <span class="chatbar-cue" aria-hidden="true">&gt;</span>
+            <label class="sr-only" for="chat-input">Message Alex</label>
+            <textarea id="chat-input" rows="1" maxlength="1200" placeholder="Ask Alex anything…" autocomplete="off"></textarea>
+            <div class="chatbar-tools">
+              <button id="chat-attach" class="chatbar-tool" type="button" aria-label="Attach an image" title="Attach an image, or paste or drop one"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="3" y="4" width="14" height="12" rx="2.5"/><circle cx="7.4" cy="8.4" r="1.3"/><path d="M3.6 14.2l3.9-3.5 2.8 2.4 2.5-2.1 3.6 3.2"/></svg></button>
+              <button id="chat-mic" class="chatbar-tool" type="button" aria-label="Dictate a message" aria-pressed="false" title="Dictate a message"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5"/></svg></button>
+              <button id="chat-conversation" class="chatbar-talk" type="button" aria-pressed="false" title="Talk with Alex, hands-free"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 8.5v3M6.5 6v8M10 3.5v13M13.5 6.5v7M17 8.5v3"/></svg><span>Conversation</span></button>
+              <button id="chat-stop" class="chatbar-stop" type="button" aria-label="Stop" title="Stop" hidden><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="6" y="6" width="8" height="8" rx="1.5"/></svg></button>
+              <button id="chat-send" class="chatbar-send" type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 15.5V4.5M5.5 9 10 4.5 14.5 9"/></svg></button>
+            </div>
+          </div>
+          <input id="chat-file" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Choose an image" hidden>
+          <div class="alex-controls">
+            <div id="chat-modes" class="modes" role="group" aria-label="Reasoning mode"></div>
+            <button id="voice-lang" class="voice-lang" type="button" aria-label="Language and persona: Alex (English)">EN</button>
+            <button id="chat-clear" class="alex-clear" type="button" hidden>Clear</button>
+          </div>
+          <p id="voice-status" class="voice-status" role="status" hidden></p>
+        </form>
+        <p class="disclosure">AI-generated by Qwen/Qwen4-35B-A3B (Apache-2.0) · Zero private chat storage · <a href="/privacy/">/privacy/</a></p>
+        <a class="alex-cue" href="#alex-proof">Explore benchmarks, $0.03/1M pricing &amp; Open Books <span aria-hidden="true">↓</span></a>
+      </section>
+    </header>
+
+    <section id="alex-proof" class="section h2h-section" aria-labelledby="proof-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Frontier Context · AA Intelligence Index v5.0.2 · High Reasoning</p>
+          <h2 id="proof-title">Open-Weight Performance &amp; Frontier Context</h2>
+          <p>Alexandria’s open-weight intelligence, speed, and economics plotted alongside closed reference models at real-world high reasoning effort.</p>
+        </div>
+        <a class="button" href="/alexandria/benchmarks/">Explore Alex-Bench →</a>
+      </div>
+      <dl id="hero-proof" class="proof-figures proof-headline" aria-label="Alexandria in four figures"></dl>
+      <div id="frontier-overview"></div>
+      <dl id="proof-strip" class="proof-figures proof-strip" aria-label="Engineering receipts"></dl>
+    </section>
+
+    <section id="alex-routing" class="section routing-section" aria-labelledby="routing-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">One Model · Automatic Expert Routing</p>
+          <h2 id="routing-title">One Alex. Automatic Expert Routing.</h2>
+          <p>You call one API model — <code>model: "alex"</code> — instead of choosing between dozens of variants. Our compact decision router dispatches each prompt to specialized open-weight experts while keeping 99.4% prefix cache warm.</p>
+        </div>
+        <a class="button" href="/alexandria/models/">Models Leaderboard →</a>
+      </div>
+      <div id="alex-routing-home"></div>
+    </section>
+
+    <section class="highlights plinth" aria-labelledby="highlights-title">
+      <div class="plinth-head">
+        <h2 id="highlights-title">Verified catalog receipts</h2>
+      </div>
+      <p id="home-status" class="muted" role="status">Loading the bundled receipts…</p>
+      <dl id="highlights" class="highlight-grid"></dl>
+    </section>
+
+    <section id="silicon-efficiency" class="section silicon-section" aria-labelledby="silicon-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Sustainability · Physical Silicon Roofline</p>
+          <h2 id="silicon-title">Silicon Efficiency &amp; Energy Evolution</h2>
+          <p>How close Alexandria runs to the physical memory-bandwidth ceiling — showing both the 14.5× energy gain already shipped and the exact physical headroom still left to optimize.</p>
+        </div>
+        <a class="button" href="/alexandria/open/#silicon-efficiency">Open Books energy ledger →</a>
+      </div>
+      <div id="silicon-efficiency-home"></div>
+    </section>
+
+    <section id="knowledge-areas" class="section knowledge-section" aria-labelledby="knowledge-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="knowledge-title">Knowledge Areas We Evolved — Alexandria vs. Frontier</h2>
+          <p>How Alexandria specializes open-weight disciplines against closed frontier models and publishes weights it trains on Hugging Face under a permissive license.</p>
+        </div>
+        <a class="button" href="/alexandria/benchmarks/#knowledge-areas">Inspect full ledger →</a>
+      </div>
+      <div id="knowledge-areas-home"></div>
+    </section>
+
+    <section class="section directory-section" aria-labelledby="directory-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="directory-title">Explore Alexandria</h2>
+        </div>
+      </div>
+      <div class="preview-grid">
+        <article class="preview">
+          <h3>Models &amp; Benchmarks</h3>
+          <p>Compare closed reference models (high reasoning) and open-weight experts by AA v5.0.2 intelligence, speed, blended $/1M, energy, and silicon efficiency.</p>
+          <a href="/alexandria/models/">Open Models Leaderboard →</a>
+        </article>
+        <article class="preview">
+          <h3>Alex-Bench</h3>
+          <p>Visual open-weight benchmarks across Realism Mark, Unfold Bench, and Artificial Analysis quantization curves.</p>
+          <p id="benchmark-preview"></p>
+          <a href="/alexandria/benchmarks/">See the charts →</a>
+        </article>
+        <article class="preview">
+          <h3>Local Models &amp; GPU Recipes</h3>
+          <p>Decide whether to stay on API, rent dedicated compute, or run local hardware — with verified GPU recipes and a rent-vs-buy calculator.</p>
+          <div class="card-links"><a href="/alexandria/recipes/">GPU Recipes &amp; Local Guide →</a><a href="/alexandria/calculator/">Rent-vs-Buy Calculator →</a></div>
+        </article>
+        <article class="preview">
+          <h3>Open Books</h3>
+          <p>Pricing, the Commons contribution and public receipts. The carbon removal proposal stays inactive until the first verified retirement receipt is published.</p>
+          <div class="card-links"><a href="/alexandria/open/">Read the Open Books →</a><a href="/alexandria/open.json">Open transparency feed (open.json)</a></div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div>
+        <p>Automagik is part of <a href="https://weunfold.ai/">we unfold</a>, the home of the Open Intelligence movement.</p>
+        <p>Open Intelligence: a future more people can understand, question, and shape.</p>
+      </div>
+      <a class="oi-tag" href="https://weunfold.ai/initiatives/alexandria/">
+        <svg id="oi-badge-ink-kit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 64" width="340" height="64" role="img" aria-label="Open Intelligence badge, one colour"><rect x="1.5" y="1.5" width="337" height="61" rx="30.5" fill="none" stroke="currentColor" stroke-width="2"></rect><g transform="translate(34 32) scale(0.27) translate(-100 -100)"><path d="M78.04 110.98 A3.66 3.66 0 0 1 80.19 111.68" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M79.44 111.26 A3.66 3.66 0 0 1 81.16 112.73" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M80.63 112.05 A3.66 3.66 0 0 1 81.66 114.07" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M81.42 113.24 A3.66 3.66 0 0 1 81.60 115.49" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M81.70 114.64 A3.66 3.66 0 0 1 81.00 116.79" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M81.42 116.04 A3.66 3.66 0 0 1 79.95 117.76" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M80.63 117.23 A3.66 3.66 0 0 1 78.61 118.25" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M79.44 118.02 A3.66 3.66 0 0 1 77.19 118.20" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M78.04 118.30 A3.66 3.66 0 0 1 75.89 117.60" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M76.64 118.02 A3.66 3.66 0 0 1 74.92 116.55" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M75.45 117.23 A3.66 3.66 0 0 1 74.43 115.21" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M74.66 116.04 A3.66 3.66 0 0 1 74.48 113.78" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M74.38 114.64 A3.66 3.66 0 0 1 75.08 112.49" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M74.66 113.24 A3.66 3.66 0 0 1 76.13 111.52" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M75.45 112.05 A3.66 3.66 0 0 1 77.47 111.02" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M76.64 111.26 A3.66 3.66 0 0 1 78.90 111.08" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M81.70 114.64 A3.66 3.66 0 0 1 81.00 116.79" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M81.42 116.04 A3.66 3.66 0 0 1 79.95 117.76" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M80.63 117.23 A3.66 3.66 0 0 1 78.61 118.25" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M79.44 118.02 A3.66 3.66 0 0 1 77.19 118.20" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M78.04 118.30 A3.66 3.66 0 0 1 75.89 117.60" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M76.64 118.02 A3.66 3.66 0 0 1 74.92 116.55" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M75.45 117.23 A3.66 3.66 0 0 1 74.43 115.21" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M74.66 116.04 A3.66 3.66 0 0 1 74.48 113.78" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M74.38 114.64 A3.66 3.66 0 0 1 75.08 112.49" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M74.66 113.24 A3.66 3.66 0 0 1 76.13 111.52" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M75.45 112.05 A3.66 3.66 0 0 1 77.47 111.02" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M76.64 111.26 A3.66 3.66 0 0 1 78.90 111.08" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M78.04 110.98 A3.66 3.66 0 0 1 80.19 111.68" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M79.44 111.26 A3.66 3.66 0 0 1 81.16 112.73" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M80.63 112.05 A3.66 3.66 0 0 1 81.66 114.07" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M81.42 113.24 A3.66 3.66 0 0 1 81.60 115.49" fill="none" stroke="currentColor" stroke-width="0.86"></path><path d="M78.04 118.30 A7.32 7.32 0 0 1 73.74 116.90" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M75.24 117.74 A7.32 7.32 0 0 1 71.80 114.80" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M72.87 116.16 A7.32 7.32 0 0 1 70.81 112.12" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M71.28 113.78 A7.32 7.32 0 0 1 70.92 109.27" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M70.72 110.98 A7.32 7.32 0 0 1 72.12 106.68" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M71.28 108.18 A7.32 7.32 0 0 1 74.22 104.74" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M72.87 105.80 A7.32 7.32 0 0 1 76.90 103.75" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M75.24 104.22 A7.32 7.32 0 0 1 79.75 103.86" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M78.04 103.66 A7.32 7.32 0 0 1 82.34 105.06" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M80.84 104.22 A7.32 7.32 0 0 1 84.28 107.15" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M83.22 105.80 A7.32 7.32 0 0 1 85.27 109.83" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M84.80 108.18 A7.32 7.32 0 0 1 85.16 112.69" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M85.36 110.98 A7.32 7.32 0 0 1 83.96 115.28" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M84.80 113.78 A7.32 7.32 0 0 1 81.87 117.22" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M83.22 116.16 A7.32 7.32 0 0 1 79.19 118.21" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M80.84 117.74 A7.32 7.32 0 0 1 76.33 118.10" fill="none" stroke="currentColor" stroke-width="1.73"></path><path d="M70.72 110.98 A10.98 10.98 0 0 1 72.82 104.53" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M71.56 106.78 A10.98 10.98 0 0 1 75.96 101.62" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M73.94 103.22 A10.98 10.98 0 0 1 79.98 100.14" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M77.50 100.84 A10.98 10.98 0 0 1 84.26 100.30" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M81.70 100.00 A10.98 10.98 0 0 1 88.15 102.10" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M85.90 100.84 A10.98 10.98 0 0 1 91.06 105.24" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M89.46 103.22 A10.98 10.98 0 0 1 92.55 109.26" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M91.84 106.78 A10.98 10.98 0 0 1 92.38 113.54" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M92.68 110.98 A10.98 10.98 0 0 1 90.58 117.43" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M91.84 115.18 A10.98 10.98 0 0 1 87.44 120.34" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M89.46 118.74 A10.98 10.98 0 0 1 83.42 121.82" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M85.90 121.12 A10.98 10.98 0 0 1 79.14 121.66" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M81.70 121.96 A10.98 10.98 0 0 1 75.25 119.86" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M77.50 121.12 A10.98 10.98 0 0 1 72.34 116.72" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M73.94 118.74 A10.98 10.98 0 0 1 70.86 112.70" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M71.56 115.18 A10.98 10.98 0 0 1 71.02 108.42" fill="none" stroke="currentColor" stroke-width="2.59"></path><path d="M81.70 100.00 A18.30 18.30 0 0 1 92.46 103.49" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M88.70 101.39 A18.30 18.30 0 0 1 97.30 108.74" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M94.64 105.36 A18.30 18.30 0 0 1 99.77 115.44" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M98.61 111.30 A18.30 18.30 0 0 1 99.49 122.57" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M100.00 118.30 A18.30 18.30 0 0 1 96.51 129.06" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M98.61 125.30 A18.30 18.30 0 0 1 91.26 133.90" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M94.64 131.24 A18.30 18.30 0 0 1 84.56 136.37" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M88.70 135.21 A18.30 18.30 0 0 1 77.43 136.09" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M81.70 136.60 A18.30 18.30 0 0 1 70.94 133.10" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M74.70 135.21 A18.30 18.30 0 0 1 66.10 127.86" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M68.76 131.24 A18.30 18.30 0 0 1 63.63 121.16" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M64.79 125.30 A18.30 18.30 0 0 1 63.91 114.03" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M63.40 118.30 A18.30 18.30 0 0 1 66.90 107.54" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M64.79 111.30 A18.30 18.30 0 0 1 72.14 102.70" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M68.76 105.36 A18.30 18.30 0 0 1 78.84 100.23" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M74.70 101.39 A18.30 18.30 0 0 1 85.97 100.51" fill="none" stroke="currentColor" stroke-width="4.32"></path><path d="M100.00 118.30 A29.28 29.28 0 0 1 95.03 134.62" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M98.02 128.88 A29.28 29.28 0 0 1 87.49 142.30" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M92.36 138.02 A29.28 29.28 0 0 1 77.69 146.74" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M83.77 144.51 A29.28 29.28 0 0 1 66.94 147.33" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M73.42 147.45 A29.28 29.28 0 0 1 56.71 144.01" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M62.71 146.46 A29.28 29.28 0 0 1 48.37 137.21" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M53.08 141.66 A29.28 29.28 0 0 1 43.05 127.86" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M45.83 133.71 A29.28 29.28 0 0 1 41.46 117.22" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M41.94 123.68 A29.28 29.28 0 0 1 43.83 106.72" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M41.94 112.92 A29.28 29.28 0 0 1 49.83 97.79" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M45.83 102.89 A29.28 29.28 0 0 1 58.65 91.63" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M53.08 94.93 A29.28 29.28 0 0 1 69.10 89.07" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M62.71 90.14 A29.28 29.28 0 0 1 79.77 90.45" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M73.42 89.15 A29.28 29.28 0 0 1 89.22 95.60" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M83.77 92.09 A29.28 29.28 0 0 1 96.17 103.82" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M92.36 98.57 A29.28 29.28 0 0 1 99.68 113.99" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M98.02 107.72 A29.28 29.28 0 0 1 99.28 124.74" fill="none" stroke="currentColor" stroke-width="6.91"></path><path d="M70.72 147.58 A47.58 47.58 0 0 1 48.80 142.23" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M56.70 145.46 A47.58 47.58 0 0 1 37.33 133.89" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M43.92 139.31 A47.58 47.58 0 0 1 28.82 122.55" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M33.52 129.66 A47.58 47.58 0 0 1 24.04 109.19" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M26.43 117.38 A47.58 47.58 0 0 1 23.40 95.03" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M23.28 103.56 A47.58 47.58 0 0 1 26.97 81.30" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M24.34 89.41 A47.58 47.58 0 0 1 34.43 69.24" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M29.52 76.21 A47.58 47.58 0 0 1 45.11 59.91" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M38.36 65.12 A47.58 47.58 0 0 1 58.06 54.14" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M50.08 57.13 A47.58 47.58 0 0 1 72.14 52.44" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M63.63 52.95 A47.58 47.58 0 0 1 86.10 54.98" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M77.81 52.95 A47.58 47.58 0 0 1 98.69 61.51" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M91.36 57.13 A47.58 47.58 0 0 1 108.79 71.46" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M103.08 65.12 A47.58 47.58 0 0 1 115.51 83.95" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M111.92 76.21 A47.58 47.58 0 0 1 118.25 97.87" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M117.11 89.41 A47.58 47.58 0 0 1 116.77 111.97" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M118.17 103.56 A47.58 47.58 0 0 1 111.19 125.01" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M115.01 117.38 A47.58 47.58 0 0 1 102.02 135.83" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M107.92 129.66 A47.58 47.58 0 0 1 90.07 143.46" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M97.52 139.31 A47.58 47.58 0 0 1 76.40 147.24" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M84.75 145.46 A47.58 47.58 0 0 1 62.23 146.81" fill="none" stroke="currentColor" stroke-width="11.23"></path><path d="M23.14 100.00 A76.86 76.86 0 0 1 28.41 72.04" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M25.22 82.28 A76.86 76.86 0 0 1 36.79 56.28" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M31.32 65.51 A76.86 76.86 0 0 1 48.57 42.88" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M41.12 50.60 A76.86 76.86 0 0 1 63.13 32.56" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M54.10 38.35 A76.86 76.86 0 0 1 79.68 25.88" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M69.56 29.43 A76.86 76.86 0 0 1 97.32 23.19" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M86.65 24.31 A76.86 76.86 0 0 1 115.10 24.64" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M104.47 23.27 A76.86 76.86 0 0 1 132.08 30.16" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M122.04 26.37 A76.86 76.86 0 0 1 147.32 39.44" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M138.43 33.44 A76.86 76.86 0 0 1 160.01 51.98" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M152.74 44.10 A76.86 76.86 0 0 1 169.47 67.11" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M164.21 57.77 A76.86 76.86 0 0 1 175.18 84.02" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M172.22 73.71 A76.86 76.86 0 0 1 176.84 101.79" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M176.34 91.08 A76.86 76.86 0 0 1 174.35 119.46" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M176.34 108.92 A76.86 76.86 0 0 1 167.86 136.08" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M172.22 126.29 A76.86 76.86 0 0 1 157.71 150.76" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M164.21 142.23 A76.86 76.86 0 0 1 144.45 162.70" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M152.74 155.90 A76.86 76.86 0 0 1 128.79 171.26" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M138.43 166.56 A76.86 76.86 0 0 1 111.58 175.98" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M122.04 173.63 A76.86 76.86 0 0 1 93.75 176.60" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M104.47 176.73 A76.86 76.86 0 0 1 76.25 173.09" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M86.65 175.69 A76.86 76.86 0 0 1 60.03 165.65" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M69.56 170.57 A76.86 76.86 0 0 1 45.97 154.66" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M54.10 161.65 A76.86 76.86 0 0 1 34.82 140.73" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M41.12 149.40 A76.86 76.86 0 0 1 27.19 124.60" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M31.32 134.49 A76.86 76.86 0 0 1 23.48 107.14" fill="none" stroke="currentColor" stroke-width="18.14"></path><path d="M25.22 117.72 A76.86 76.86 0 0 1 23.89 89.30" fill="none" stroke="currentColor" stroke-width="18.14"></path></g><text x="68" y="39" font-family="IBM Plex Mono, monospace" font-size="18" font-weight="600" letter-spacing="3.2" fill="currentColor">OPEN INTELLIGENCE</text></svg>
+      </a>
+    </div>
+  </footer>
+</body>
+</html>

@@ -11,6 +11,7 @@ import { useDockHold } from './card-hold.js'
 import { heldCardKey } from './sources.js'
 import { CellEmpty } from './cell-empty.js'
 import { GITHUB_FIELDS, githubPermissions, githubTokenUrl } from '../shared/github-token.js'
+import { BitwardenEntry } from './bitwarden-card.js'
 
 const MIN_VALUE = 4
 const NONE = {}
@@ -1354,6 +1355,9 @@ export function SecretsPage({ roster, actions, run, Section, Switch }) {
       !vaultOff && !managed && importing ? h(ImportBitwarden, { roster, actions, run, onDone: () => setImporting(false) })
         : !managed && roster.secretSourcesPresent && roster.readOnly == null ? h('div', { className: 'bt-set-row' },
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setImporting(true) }, t('Import from Bitwarden'))) : null) : null,
+    // The Connect Bitwarden card, the same one a Bot shows with connect_bitwarden: setup, token, projects.
+    roster.readOnly == null ? h(Section, { key: 'bitwarden', title: t('Connect Bitwarden') },
+      h(BitwardenEntry, { actions })) : null,
     ...(managed ? providers.map(provider => h(ManagedVaultSection, { key: provider, provider, roster, actions, run, Section, Switch }))
       : roster.secretSourcesPresent ? [h(VaultSection, { key: 'vault', roster, actions, run, Section })] : []),
   ]

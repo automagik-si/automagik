@@ -3,13 +3,13 @@
 // default look. Pure: no `herdr`, `gpui-kit`, `gpui-base` or `fs`, so `node --test` runs it.
 // Apache-2.0.
 
-import { AGY_MODES, LEGACY_AGENTS, agyRuleProblem, codexEffortProblem, normalizeAgyPermissions, permissionModeProblem, resolveAgent, tierProblem } from "./models.js";
+import { AGY_MODES, LEGACY_AGENTS, agyRuleProblem, antigravityModelRefusal, codexEffortProblem, normalizeAgyPermissions, permissionModeProblem, resolveAgent, tierProblem } from "./models.js";
 import { hermesPairProblem, hermesPairConflict } from "./hermesPair.js";
 
 /** The hc label key that ties a terminal to a bot; its value is the bot id (A9). */
 export const BOT_LABEL = "bot";
 /** The longest `instructions` a bot may carry. */
-export const MAX_INSTRUCTIONS = 4000;
+export const MAX_INSTRUCTIONS = 5000;
 /** A project's definitions file, relative to its key folder. */
 export const BOTS_PATH = ".herdr/bots.json";
 export const KINDS = ["main", "member"];
@@ -438,6 +438,18 @@ export function parseBots(text) {
       }
       const tail = dropped.length ? ` (${dropped.join(" and ")} dropped)` : "";
       warnings.push(`${where}: agent ${old} is retired; it runs on ${LEGACY_AGENTS[old]}${tail}`);
+    }
+    const seatRefusal = antigravityModelRefusal(resolveAgent(bot.agent), bot.model);
+    if (seatRefusal) warnings.push(`${where}: ${bot.name}'s model pin: ${seatRefusal.error}`);
+    const workerAgent = workerAgentOf(bot);
+    const workerRefusal = antigravityModelRefusal(workerAgent, bot.worker?.model);
+    if (workerRefusal) warnings.push(`${where}: ${bot.name}'s worker default: ${workerRefusal.error}`);
+    const swap = bot.worker?.swap;
+    if (swap) {
+      const swapAgent = resolveAgent(swap.agent) ?? workerAgent;
+      const swapModel = swap.model ?? (swapAgent === workerAgent ? bot.worker.model : null);
+      const swapRefusal = antigravityModelRefusal(swapAgent, swapModel);
+      if (swapRefusal) warnings.push(`${where}: ${bot.name}'s worker swap: ${swapRefusal.error}`);
     }
     if (bot.rank !== undefined && !RANKS.includes(bot.rank)) {
       warnings.push(`${where}: unknown rank ${JSON.stringify(bot.rank)}; ignored (one of ${RANKS.join(", ")})`);

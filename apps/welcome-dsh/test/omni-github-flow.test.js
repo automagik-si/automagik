@@ -911,7 +911,7 @@ test('explicit team mount and Omni preload each read plugins once and resume the
   for (const explicit of [true, false]) {
     const c = client({
       state: { preload: 'omni' }, 'bot-type': {}, 'omni-overview': {},
-      'genie-plugin': {}, 'unfold-plugin': {},
+      'genie-plugin': {}, 'alex-plugin': {},
       'omni-plugins': { ready: true, server: running },
     })
     const view = c.mount({ explicit })
@@ -928,7 +928,7 @@ test('explicit team mount and Omni preload each read plugins once and resume the
 async function clickInstallTile(answers, locale) {
   const c = client({
     ...terminalAnswers, state: { preload: null }, 'bot-type': {}, 'omni-overview': {},
-    'genie-plugin': {}, 'unfold-plugin': {}, 'omni-plugins': { ready: true }, ...answers,
+    'genie-plugin': {}, 'alex-plugin': {}, 'omni-plugins': { ready: true }, ...answers,
   })
   if (locale) c.ui.installLocale(locale)
   c.ui.showPower('omni', 'none')

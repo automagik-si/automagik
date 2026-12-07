@@ -40,7 +40,7 @@ import { isHcTerminalId } from "../hcProxy.mjs";
 import { PANE_ENV_PATH, agentOnMachine, interpreterPath, paneEnvOf } from "../agentPath.mjs";
 import { amPartEntryPath, amPartRunnerPath, briefingFilePath, briefingPath, installHook, launchBriefingText, runnerPath, screenTail, stableBriefingPath, withExclude } from "../briefingText.mjs";
 import { gatherBriefing } from "../briefing.mjs";
-import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, offeredModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, resolveAgent, resumeAfterTurn, resumesById,
+import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, antigravityModelRefusal, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, offeredModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, resolveAgent, resumeAfterTurn, resumesById,
   AGY_BRIEFINGS_DIR, promptArgs, promptByMessage, sessionIdArgs, shownModel, withAgyBriefingTrust, withAgySettings, withBriefing, withOverrides } from "../models.js";
 import { AG_MODELS_TIMEOUT_MS, agModelsSpawnResult, refreshAgModelsSync } from "../modelCache.js";
 import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, WORKER_OF_LABEL, WORKER_ROLE_LABEL, WORKER_TEMPLATE_LABEL, WORKTREES_EXCLUDE,
@@ -49,7 +49,7 @@ import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, 
   prAskDue, prBranchKey, prBranches, prChecksPath, prChecksText, prLikely, prRowsFor, readPrChecks, forgeHost, forgeOf, workerTaskText,
   sessionRow, stableGuardDir, stableKillDir, stableRootOf, workerIntent, unresolvedWorker,
   parseWorktrees, runsTemplate, startRow, swapArm, swapByte,
-  taskIdProblem, taskWorkerName, TEMPLATE_SHAPE, codexTemplateRefusal, codexTemplateWarning, templateAgent, workerArgs, workerBranch, workerKillRefusal, workerPlan, workerRole, worktreeFolder,
+  taskIdProblem, taskWorkerName, TEMPLATE_SHAPE, codexTemplateRefusal, codexTemplateWarning, templateAgent, templateAntigravityModels, workerArgs, workerBranch, workerKillRefusal, workerPlan, workerRole, worktreeFolder,
   workLeft, writesWorktree } from "../workers.js";
 import { SESSION_MASK, carriedLabels, maskSession, commandArgv, continueRefusal, contextTokensOf, doomedHelpers, helperArgs, helperCwd, helperPlan, launchChange, ledgerSession, maskedArgv,
   isPaneIdle, keptLaunch, pendingDialog, paneCommand, planText as restartText, rateLimitDialog, rateLimitLine, restartAnswer, restartPlan, sharedFresh, claudeSlug, claudeTranscriptPath, paneSession, restartRefusal, sameSessions, sessionFor, sessionId, sharedFolders, wakeWait } from "../restart.js";
@@ -970,9 +970,9 @@ async function writeRemoteBots(project, raw, { preview, confirmUnchanged }) {
  * only: a linked machine's shows in the sidebar from its open space, or once the sidebar
  * itself has written it.
  */
-async function saveProject(project, raw, { list = true, preview, confirmUnchanged } = {}) {
+async function saveProject(project, raw, { list = true, preview, confirmUnchanged, instructionsExpectation } = {}) {
   if (project.machine) return writeRemoteBots(project, raw, { preview, confirmUnchanged });
-  writeBotsFile(project.dir, raw, project.expected, fsIo, project.text, preview);
+  writeBotsFile(project.dir, raw, project.expected, fsIo, project.text, preview, { instructionsExpectation });
   if (list) listProject(project.key);
   if (project.dir !== project.key) report([worktreeNote(project, await changesIn(project.key, project.dir))]);
 }
@@ -1071,18 +1071,35 @@ function checkBotsForSave(raw, before, preview) {
  * `raw === null` deletes the file (the project's last bot removed). `before`, for checkBots, is
  * the text the edit started from when that isn't the file written (a worktree's first edit).
  */
-export function writeBotsFile(key, raw, expected, io = fsIo, before = expected, preview, { guarded, replacement } = {}) {
+export function writeBotsFile(key, raw, expected, io = fsIo, before = expected, preview, { guarded, replacement, instructionsExpectation } = {}) {
   if (expected === undefined) throw new Error("writeBotsFile: pass the text the edit started from (null for a new file)");
   const path = under(key, BOTS_PATH);
   if (raw !== null) checkBotsForSave(raw, before, preview);
-  let now;
-  try { now = io.read(path); } catch (e) {
-    throw new CliError(`Not saved: can't read ${path} again: ${e?.message ?? e}`, 1,
-      guarded ? { refused: "roster-unreadable" } : null);
+  const coded = guarded || instructionsExpectation;
+  let now, current, currentBot;
+  let readPath = path;
+  try {
+    now = io.read(path);
+    current = now;
+    if (now === null && instructionsExpectation?.inheritedPath) {
+      // A worktree's first edit uses the main checkout's roster as its starting point.
+      readPath = instructionsExpectation.inheritedPath;
+      current = io.read(readPath);
+    }
+    if (instructionsExpectation && current !== null) {
+      currentBot = parseBots(current).file.bots.find((bot) => bot.id === instructionsExpectation.botId);
+    }
+  } catch (e) {
+    throw new CliError(`Not saved: can't read ${readPath} again: ${e?.message ?? e}`, 1,
+      coded ? { refused: "roster-unreadable" } : null);
   }
-  if (now !== expected) {
-    throw new CliError(`Not saved: ${path} changed since it was read (another edit landed first). Run the command again.`, 1,
-      guarded ? { refused: "roster-changed" } : null);
+  if (currentBot && createHash("sha256").update(currentBot.instructions).digest("hex") !== instructionsExpectation.sha256) {
+    throw new CliError(`Not saved: ${currentBot.name}'s stored instructions changed. Read them again before editing.`,
+      1, { refused: "instructions-changed" });
+  }
+  if (now !== expected || (readPath !== path && current !== before)) {
+    throw new CliError(`Not saved: ${readPath} changed since it was read (another edit landed first). Run the command again.`, 1,
+      coded ? { refused: "roster-changed" } : null);
   }
   try {
     if (raw === null) return io.remove(path);
@@ -1090,7 +1107,7 @@ export function writeBotsFile(key, raw, expected, io = fsIo, before = expected, 
     if (expected === null) { io.mkdir(under(key, ".herdr")); io.create(path, text); } else io.replace(path, text);
   } catch (e) {
     if (e?.code === "EEXIST") throw new CliError(`Not saved: ${path} appeared since it was read. Run the command again.`, 1,
-      guarded ? { refused: "roster-changed" } : null);
+      coded ? { refused: "roster-changed" } : null);
     throw new CliError(`Not saved: ${e?.message ?? e}`);
   }
 }
@@ -2454,6 +2471,7 @@ const OPTIONS = {
   json: { type: "boolean" }, all: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean" },
   project: { type: "string" }, "app-home": { type: "boolean" }, name: { type: "string" }, agent: { type: "string" }, kind: { type: "string" },
   role: { type: "string" }, instructions: { type: "string" }, "instructions-file": { type: "string" },
+  "expect-instructions-sha256": { type: "string" },
   code: { type: "string" },
   lead: { type: "string" }, "lead-project": { type: "string" }, "no-lead-project": { type: "boolean" },
   "old-lead": { type: "string" },
@@ -2553,6 +2571,10 @@ Usage: am <command> [options]                   (every command takes --json and 
                                        drops it unless given again (empty on edit clears it)
   edit <bot> [the create options] [--code true|false] [--unplanned] [--no-model] [--no-category]
              [--start]                  start the bot once the edit is saved
+             [--expect-instructions-sha256 HEX]
+                                       with --instructions or --instructions-file, require the SHA-256 of
+                                       the stored UTF-8 instructions (am show --json); local edits only
+                                       --json gives refused: "instructions-changed" on a mismatch
              [--expect-no-pane]         save on this computer only after checking for bot and worker panes
                                        (including exited panes) and open attachments; cannot use --start
                                        --json gives a refusal code when a check fails
@@ -3014,8 +3036,47 @@ function modelList(agent, pin = null, codexHome = undefined) {
 // Whether this CLI run has already looked at `agy models`: one refresh a run at most.
 let agModelsLooked = false;
 
+function refuseAntigravityModel(agent, model) {
+  const refusal = antigravityModelRefusal(agent, model);
+  if (refusal) throw new CliError(refusal.error, 1, { refused: refusal.refused });
+}
+
+async function refuseAntigravityDefaultOn(machine) {
+  const targetHome = await homeOn(machine);
+  if (!targetHome) return;
+  const settings = await readRemoteText(remoteIo, machine, configPaths(targetHome).antigravitySettings).catch(() => null);
+  refuseAntigravityModel("antigravity", defaultModelFrom("antigravity", { antigravitySettings: settings }));
+}
+
+function refuseAntigravityLaunch(agent, argv, { template = null, machine = null, requestedModel = null, launchHome = home() } = {}) {
+  const agents = agentTable();
+  const shell = template ?? paneCommand({ argv })?.shell;
+  let models = [];
+  if (shell) {
+    models = templateAntigravityModels(shell, agents);
+  } else if (agent === "antigravity" || agentKeyOfArgv(argv, agents) === "antigravity") {
+    models = [detectModel(argv, "antigravity")];
+  }
+  if (!models.length) return;
+  refuseAntigravityModel("antigravity", requestedModel);
+  for (const model of models) refuseAntigravityModel("antigravity", model);
+  if (models.includes(null)) {
+    if (machine) return refuseAntigravityDefaultOn(machine);
+    const settings = modelIo().read(configPaths(launchHome).antigravitySettings);
+    refuseAntigravityModel("antigravity", defaultModelFrom("antigravity", { antigravitySettings: settings }));
+  }
+}
+
+function refuseAntigravityStart(bot, options) {
+  const agents = agentTable();
+  const agent = resolveAgent(bot.agent, agents);
+  refuseAntigravityModel(agent, bot.model);
+  return refuseAntigravityLaunch(agent, [...(agents[agent]?.run ?? []), ...modelArgs(agent, bot.model)], options);
+}
+
 function checkModel(agent, model, listOf = null) {
   if (!agent) throw new CliError("A model pin needs a coding agent (--agent).", 2);
+  refuseAntigravityModel(resolveAgent(agent, agentTable()), model);
   if (modelRefusal(agent)) throw new CliError(modelRefusal(agent), 2);
   const list = listOf ? listOf(agent, model) : modelList(agent, model);
   // A linked machine's own list could not be read: its launch is left to judge the pin (#1173).
@@ -3073,9 +3134,11 @@ async function cmdModels(opts) {
   const texts = opts.machine !== undefined
     ? await modelTextsOnMachine(opts.machine, await remoteKeyOf(opts), agent)
     : { ...configTexts(home(), modelIo().read), antigravityModels: modelIo().read(agModelsPath(appHome())) };
-  const def = defaultModelFrom(agent, texts);
-  const models = offeredModelsFrom(agent, texts);
-  return opts.json ? { def, models, accepted: knownModelsFrom(agent, texts) }
+  const allowed = (model) => !antigravityModelRefusal(agent, model);
+  const configured = defaultModelFrom(agent, texts);
+  const def = allowed(configured) ? configured : null;
+  const models = offeredModelsFrom(agent, texts).filter(allowed);
+  return opts.json ? { def, models, accepted: knownModelsFrom(agent, texts).filter(allowed) }
     : [def ? `Default: ${def}` : "Default", ...models].join("\n");
 }
 
@@ -3119,7 +3182,7 @@ function launchAgyMode(bot, agentKey) {
  * The entry create or edit writes: `base` (the stored raw entry, or a new one) with the
  * options given applied and checked against the project. Throws a CliError on a refusal.
  */
-export function entryFrom(opts, base, project, { creating, listOf = null }) {
+export function entryFrom(opts, base, project, { creating, listOf = null, saving = true }) {
   const { file } = project;
   const entry = JSON.parse(JSON.stringify(base));
   if (opts.name !== undefined) {
@@ -3183,6 +3246,9 @@ export function entryFrom(opts, base, project, { creating, listOf = null }) {
     const key = resolveAgent(opts.agent, agents);
     if (!key) throw new CliError(`"${opts.agent}" isn't a coding agent Herdr knows. Known: ${Object.keys(agents).join(", ")}.`);
     entry.agent = key;
+    if (saving && entry.agent !== base.agent && opts["worker-agent"] === undefined && opts["worker-model"] === undefined) {
+      refuseWorkerDefaultModel(entry, entry.worker, base);
+    }
   }
   // Claude Code's person-at-the-keyboard features (#1558): off by default for a bot seat, and
   // this keeps them for a seat a person talks to all day. Other agents ignore the field.
@@ -3220,6 +3286,7 @@ export function entryFrom(opts, base, project, { creating, listOf = null }) {
   if (opts["no-model"]) delete entry.model;
   if (opts.model !== undefined) { checkModel(entry.agent, opts.model, listOf); entry.model = opts.model; }
   else if (entry.model && opts.agent !== undefined) {
+    refuseAntigravityModel(entry.agent, entry.model);
     const list = listOf ? listOf(entry.agent, entry.model) : modelList(entry.agent, entry.model);
     // null: that machine's own list could not be read; the launch there judges the pin (#1173).
     if (list !== null && !list.includes(entry.model)) {
@@ -3515,12 +3582,13 @@ function workerDefaults(opts, entry, previous) {
   }
   const model = opts["worker-model"];
   if (model === "") delete w.model;
-  else if (model !== undefined) {
+  else if (model !== undefined) w.model = model;
+  if (model !== undefined || agentText !== undefined) refuseWorkerDefaultModel(entry, w);
+  if (model) {
     if (optionLike(model)) throw new CliError(`--worker-model: "${model}" starts with a dash, so an agent would read it as an option.`, 2);
     const agent = w.agent ?? entry.agent;
     const list = agent ? modelList(agent, model) : [];
     if (list.length && !list.includes(model)) throw new CliError(`--worker-model: ${model} isn't a known ${agent} model. Pick one of: ${list.join(", ")}.`);
-    w.model = model;
   }
   // dsh-tui workers take neither (#598): refused here, as workerPlan refuses them at a worker's start.
   const refusal = modelRefusal(w.agent ?? entry.agent);
@@ -3538,6 +3606,14 @@ function workerDefaults(opts, entry, previous) {
   const tierWhy = tier === undefined && workerTierClearsOnEdit(previous, updated) ? null : workerTierProblem(updated);
   if (tierWhy) throw new CliError(`--worker-tier: ${tierWhy}. Use --worker-tier= to clear it.`, 2);
   entry.worker = w; // empty: applyBotEdit removes it
+}
+
+function refuseWorkerDefaultModel(entry, worker, previous = null) {
+  if (!worker?.model) return;
+  const agents = agentTable();
+  const agent = resolveAgent(worker.agent, agents) ?? resolveAgent(entry.agent, agents);
+  if (previous && agent === (resolveAgent(previous.worker?.agent, agents) ?? resolveAgent(previous.agent, agents))) return;
+  refuseAntigravityModel(agent, worker.model);
 }
 
 // ---- commands ----
@@ -4195,7 +4271,17 @@ async function cmdCreate(opts) {
 }
 
 async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
+  const sha256 = opts["expect-instructions-sha256"]?.toLowerCase();
+  if (sha256 !== undefined && opts.machine !== undefined) {
+    throw new CliError("Run am edit --expect-instructions-sha256 on the machine that holds the bot definition.",
+      2, { refused: "machine-unsupported" });
+  }
   const { project, bot } = await botEditTarget(opts, ref);
+  const instructionsExpectation = sha256 === undefined ? undefined : {
+    botId: bot.id,
+    sha256,
+    inheritedPath: project.dir !== project.key && project.expected === null ? under(project.key, BOTS_PATH) : undefined,
+  };
   const stored = project.raw.bots.find((b) => b?.id === bot.id);
   const agent = opts.agent === undefined ? bot.agent : resolveAgent(opts.agent, agentTable());
   const modelEdit = opts.model !== undefined || (opts.agent !== undefined && stored?.model && !opts["no-model"]);
@@ -4208,6 +4294,7 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
     workerTierGiven: opts["worker-tier"] !== undefined,
   });
   if (opts.start) {
+    await refuseAntigravityStart(entry, { machine: project.machine });
     if (project.dir && project.dir !== project.key) {
       throw new CliError("Save and start from the project's main checkout.", 2);
     }
@@ -4215,9 +4302,12 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
     if (why) throw new CliError(why);
   }
   if (opts["expect-no-pane"]) {
-    await saveWithoutPane(project, bot, raw);
+    await saveWithoutPane(project, bot, raw, { instructionsExpectation });
     listProject(project.key);
-  } else await saveProject(project, raw);
+  } else {
+    await saveProject(project, raw, { instructionsExpectation });
+    if (instructionsExpectation && !opts.start) repairCliLinks?.();
+  }
   const saved = raw.bots.find((b) => b?.id === bot.id);
   if (entry.worker?.tier !== undefined && saved.worker?.tier === undefined) {
     if (saved.worker) entry.worker = saved.worker; else delete entry.worker;
@@ -4737,7 +4827,7 @@ function localLedgerHomes(key, ledgerName) {
   return homes;
 }
 
-async function saveWithoutPane(project, bot, raw, replacement) {
+async function saveWithoutPane(project, bot, raw, { replacement, instructionsExpectation } = {}) {
   const errors = checkBots(raw, project.text);
   if (errors.length) throw paneGuardRefusal("roster-invalid", `Not saved: ${errors.join("; ")}`);
   const paths = localLedgerHomes(project.key, "attach").map(attachPath).sort();
@@ -4779,7 +4869,10 @@ async function saveWithoutPane(project, bot, raw, replacement) {
         && (row.project == null || row.project === project.key));
       if (open) throw paneGuardRefusal("attached", `${bot.name} still has an open attachment in ${path}.`);
     }
-    try { writeBotsFile(project.dir, raw, project.expected, fsIo, project.text, undefined, { guarded: true, replacement }); }
+    try {
+      writeBotsFile(project.dir, raw, project.expected, fsIo, project.text, undefined,
+        { guarded: true, replacement, instructionsExpectation });
+    }
     catch (e) {
       if (e.detail?.refused) throw e;
       throw paneGuardRefusal("roster-save-failed", e.message);
@@ -4832,7 +4925,7 @@ async function cmdRm(opts, [ref]) {
     if (!replacement || others.length !== project.raw.bots.length - 1) {
       throw paneGuardRefusal("roster-invalid", "Couldn't identify a single bot definition to remove.");
     }
-    await saveWithoutPane(project, bot, raw, replacement);
+    await saveWithoutPane(project, bot, raw, { replacement });
   } else if (raw) checkBotsForSave(raw, project.text);
   const save = () => saveProject(project, raw, { list: false, confirmUnchanged: true });
   const target = machine ? await connectedMachine(machine) : null;
@@ -6306,6 +6399,8 @@ async function cmdStart(opts, [ref], warnedRelabels, repairCliLinks) {
   if (localOnly && !bot) throw localStartRefusal("not-in-roster", `No bot ${ref} in ${fileName(project)}.`);
   if (project.machine && loginPolicyActive(process.env)) refuseLinkedLogin(agentTable()[bot.agent]?.run, bot.agent);
   warnProject(project, bot.id);
+  // Start uses the roster's agent and pin. Check a model from the shared options against that agent.
+  await refuseAntigravityStart(bot, { requestedModel: opts.model, machine: returnTo?.targetCore ?? project.machine });
   const why = startRefusal(file, bot.id);
   if (why) throw localOnly ? localStartRefusal("not-startable", why) : new CliError(why);
   // launch.js checks the folder Start launches in against the project (attachRefusal on
@@ -6955,6 +7050,7 @@ async function seatOnMachine(project, bot, over = {}) {
     if (returnTo) refuseLinkedCaller(machine, e.message);
     throw e;
   });
+  if (there.argv !== command) await refuseAntigravityLaunch(agentKey, there.argv, { machine: target });
   // #1509 over #1914: under the Bot login policy a Claude or Codex launch on a linked machine is
   // refused here, before any remote call; with the policy off the managed login runs as before.
   refuseLinkedLogin(there.argv, agentKey);
@@ -7588,6 +7684,7 @@ async function restartOnMachine(opts, project, bot, entry, observed) {
     newSession: newSessionId(),
   };
   let plan = restartPlan(planned);
+  await refuseAntigravityLaunch(plan.agent, plan.argv, { machine });
   let cwd = key;
   const oldCwd = old?.foreground?.cwd ?? old?.cwd ?? null;
   if (oldCwd && oldCwd !== key) { try { if ((await remoteProjectOf(machine, oldCwd)).key === key) cwd = oldCwd; } catch { /* the project's */ } }
@@ -9137,6 +9234,7 @@ async function treePlans({ project, bot, old, helpers, view, ledger, agents, kno
       agents, fresh: neverGuess, bot: agyBot, agy: { appHomeDir: appHome(), bot: agyBot, realpath: realDir, homeDir: home() },
       launchAgent: revive && isBareShell(h), grants: grantPlan?.dirs ?? [], where: localWhere() });
     if (planned.loginProblem) throw loginRefusal(planned.loginProblem);
+    if (!planned.error) refuseAntigravityLaunch(planned.agent, planned.argv, { launchHome: homeEnv?.HOME });
     if (revive && !known && (agentKey === "codex" || agentKey === "kimi") && !planned.error
       && ["sh", "bash", "dash", "zsh"].includes(basename(planned.argv?.[0] ?? "")) && planned.argv[1] === "-c") {
       const flag = latestResumeIn(agentKey, planned.argv[2]);
@@ -11842,6 +11940,9 @@ async function cmdRestart(opts, rest, _warnedRelabels, repairCliLinks) {
     refuseLinkedLogin(agents[agent]?.run, agent, opts.tree);
   }
   if (!opts._selfHandoff) warnProject(project, bot.id);
+  const targetAgent = resolveAgent(opts.agent ?? bot.agent, agentTable());
+  const pinModel = opts.model ?? (opts["no-model"] || (opts.agent !== undefined && targetAgent !== bot.agent) ? null : bot.model);
+  refuseAntigravityModel(targetAgent, pinModel);
   const why = startRefusal(file, bot.id);
   if (why) throw new CliError(why);
   // #1432: a bot whose live pane is on a holder restarts there, through the machine path.
@@ -11952,7 +12053,7 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       const list = await modelsOnMachine(project.machine, key, target);
       listOf = (agent, pin) => (agent === target ? list : modelList(agent, pin));
     }
-    entry = entryFrom(edit, stored, project, { creating: false, listOf });
+    entry = entryFrom(edit, stored, project, { creating: false, listOf, saving: opts.save === true });
   } else if (bot.model) {
     const list = project.machine ? await modelsOnMachine(project.machine, key, bot.agent) : modelList(bot.agent, bot.model);
     if (list !== null && !list.includes(bot.model)) {
@@ -12090,6 +12191,11 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     newSession: newSessionId(),
   };
   let plan = restartPlan(planned);
+  // #1490: the replacement keeps the old launch's own home when it recorded one (a resume found
+  // under it must be found under it again); a launch with no record starts under this one's.
+  const seatLaunch = was ? seatHomeOf(plan.agent, { argv: old?.argv, record: old ? startOf(old) : ghost }) : null;
+  const sessionEnv = discoversSession(plan.agent) ? seatLaunch?.env : undefined;
+  refuseAntigravityLaunch(plan.agent, plan.argv, { launchHome: sessionEnv?.HOME });
   const shouldQueue = old && (opts._selfHandoff || opts._queueDue
     || (!opts.force && !isPaneIdle(old, screen)
     && (["working", "blocked"].includes(old.status?.state) || pendingDialog(screen) || rateLimitDialog(screen))));
@@ -12132,10 +12238,6 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
     plan = { ...restartPlan({ ...planned, fresh: true }), note };
     sharedNote = note;
   }
-  // #1490: the replacement keeps the old launch's own home when it recorded one (a resume found
-  // under it must be found under it again); a launch with no record starts under this one's.
-  const seatLaunch = known || was ? seatHomeOf(plan.agent, { argv: old?.argv, record: old ? startOf(old) : ghost }) : null;
-  const sessionEnv = discoversSession(plan.agent) && seatLaunch ? seatLaunch.env : undefined;
   const { tree, treeWarnings } = old && opts.tree
     ? await treePlans({ project, bot, old, helpers, view, ledger, agents, knownSession, force: opts.force, freshShared: opts["fresh-shared"], revive: Boolean(opts.revive),
       run: { who: bot.name, agent: plan.agent, cwd, session: resumeId, mode: plan.mode } })
@@ -16788,7 +16890,7 @@ async function cmdWorker(opts, rest) {
   }
   const override = !swap && Object.values(given).some((v) => v !== undefined);
   const plan = workerPlan(bot, pick, agents, localWhere());
-  if (plan.error) throw new CliError(plan.error, 2);
+  if (plan.error) throw new CliError(plan.error, plan.refused ? 1 : 2, plan.refused ? { refused: plan.refused } : null);
   warnings.push(...plan.warnings);
   const loginPolicy = loginPolicyActive(process.env);
   if (loginPolicy && plan.template) throw loginRefusal(DIRECT_LOGIN_PROBLEM);
@@ -16803,6 +16905,7 @@ async function cmdWorker(opts, rest) {
   let templateCommand = null;
   const t = plan.template ? await templateRuns(plan.template, agents) : null;
   if (t) { templateCommand = t.command?.trim() ? t.command : null; runs = t.runs; }
+  refuseAntigravityLaunch(runs, plan.argv, { template: templateCommand });
   // #1278 cause 5: the worker is sent back with a clean worktree, so the sweep never has to
   // keep its worktree for uncommitted changes. #2057: it is also taught the needs-owner Question
   // chip, except a Hermes worker (#1747), told by its key, its program or a template command
@@ -19532,6 +19635,17 @@ async function dispatch(argv, io) {
     report(["--expect-no-pane goes with am rm or am edit."]);
     return 2;
   }
+  const expectedInstructions = opts["expect-instructions-sha256"];
+  if (expectedInstructions !== undefined) {
+    if (command !== "edit" || (opts.instructions === undefined && opts["instructions-file"] === undefined)) {
+      report(["--expect-instructions-sha256 goes with am edit and requires --instructions or --instructions-file."]);
+      return 2;
+    }
+    if (!/^[0-9a-f]{64}$/i.test(expectedInstructions)) {
+      report(["--expect-instructions-sha256 needs 64 hexadecimal digits."]);
+      return 2;
+    }
+  }
   if (opts["expect-ledger"] && command !== "workers") {
     report(["--expect-ledger goes with am workers only."]);
     return 2;
@@ -19614,7 +19728,7 @@ async function dispatch(argv, io) {
     // The accounts read is read-only on every machine (RFC 0043), so it repairs nothing either;
     // nor does the reader's read-only login --check (#1509), nor a linked machine's install (#206).
     // A caller's linked launch may be refused, including after automatic holder selection.
-    if (!preview && !readOnly && !callerAction && !endingWorker && !opts["expect-no-pane"]
+    if (!preview && !readOnly && !callerAction && !endingWorker && !opts["expect-no-pane"] && expectedInstructions === undefined
         && !["accounts", "models", "proxy", "stop", "watch", "workers"].includes(command)
         && (command !== "login" || !opts.check))
       io.repairCliLinks?.();
@@ -19659,7 +19773,7 @@ async function dispatch(argv, io) {
     const out = command === "proxy" ? await run(opts, rest, io)
       : linkedInstall ? await run(opts, rest, { ...io, machineCount: tokens.filter((t) => t.kind === "option" && t.name === "machine").length })
       : command === "attach" ? await run(opts, rest, warnedRelabels, { skipRelabels })
-      : await run(opts, rest, warnedRelabels, callerAction ? io.repairCliLinks : undefined);
+      : await run(opts, rest, warnedRelabels, callerAction || expectedInstructions !== undefined ? io.repairCliLinks : undefined);
     if (out === PRINTED) return exitAfter.code;
     const tidyBeforeJson = warnedRelabels !== undefined && opts.json && !out?.partial;
     const tidyOptions = { localOnly: opts["local-only"], skipRelabels };

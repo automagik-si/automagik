@@ -1,6 +1,7 @@
 import Schema from '@deepseek-ai/schemastery'
 import { createHash, randomUUID } from 'node:crypto'
 import { sweepBitwardenScratch } from './src/scratch.js'
+import { ensureManagedCli } from './src/clis/ensure.js'
 import { checkSetToken, decodeLegacyToken } from './src/secrets-manager-token.js'
 import { createKeychain, createStoreKeys, keychainIdentity } from './src/keychain/index.js'
 
@@ -16,7 +17,7 @@ export const Config = Schema.object({
     .description('Minutes after unlocking or reading a field before the vault locks.'),
 })
 
-export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
+export function apply(ctx, config = {}, { keychain = createKeychain(), ensure = ensureManagedCli } = {}) {
   const storeKeys = createStoreKeys(keychain)
   const legacyIdentity = keychainIdentity(ctx)
   const adapters = new Map()
@@ -164,6 +165,15 @@ export function apply(ctx, config = {}, { keychain = createKeychain() } = {}) {
     } },
   })
   Object.defineProperty(service, 'checkSetToken', { value: checkSetToken })
+  // The host's Bitwarden setup (RFC 0034 Q10 amendment) fetches the pinned bws through the same installer the
+  // provider uses: the pins and the sha256 stay Vault's own, and an installed, verified copy is reused as it is.
+  Object.defineProperty(service, 'ensureCli', { value: async ({ id, signal } = {}) => {
+    if (disposed || id !== 'bws') return refused()
+    try {
+      const result = await ensure(id, { signal })
+      return result?.ok === true ? { ok: true } : { ok: false, code: typeof result?.code === 'string' ? result.code : 'disk' }
+    } catch { return { ok: false, code: 'disk' } }
+  } })
   Object.defineProperty(service, 'checkToken', { value: ({ provider, ...options } = {}) => {
     const adapter = adapters.get(provider)
     return tokenProvider(provider, adapter) && (checkTokenOf(provider, adapter)?.call(adapter, options) ?? false)

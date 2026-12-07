@@ -1,0 +1,693 @@
+import { createHash } from 'node:crypto'
+import { readdirSync, readFileSync } from 'node:fs'
+
+const base = '/alexandria/'
+const assetRoot = new URL('../alexandria/', import.meta.url)
+
+// CACHE BUSTING. automagik.si serves .css and .js with `max-age=14400`, so a browser keeps a
+// stylesheet or a module for four hours after a deploy while the HTML (max-age=0) is new at
+// once: new markup met an old stylesheet and the page came out unstyled. Every address below
+// therefore carries `?v=` and the first 8 hex digits of a SHA-256 of what it serves, so a
+// changed file is a new address and an unchanged one stays cached.
+const sha8 = (...parts) => {
+  const hash = createHash('sha256')
+  for (const part of parts) hash.update(part)
+  return hash.digest('hex').slice(0, 8)
+}
+// A relative module address in a static import, a re-export or a dynamic import().
+const MODULE_ADDRESS = /(\b(?:from|import)\s*\(?\s*)(['"])(\.\/[\w.-]+\.js)(?:\?v=[0-9a-f]{8})?\2/g
+export const unstampModules = source => source.replace(MODULE_ADDRESS, '$1$2$3$2')
+export const stampModules = (source, version) => source.replace(MODULE_ADDRESS, `$1$2$3?v=${version}$2`)
+
+export function alexandriaAssetVersions() {
+  const modules = readdirSync(assetRoot).filter(name => name.endsWith('.js')).sort()
+    .map(name => [name, unstampModules(readFileSync(new URL(name, assetRoot), 'utf8'))])
+  return {
+    css: sha8(readFileSync(new URL('alexandria.css', assetRoot))),
+    js: sha8(...modules.flatMap(([name, source]) => [name, '\0', source, '\0'])),
+    modules,
+  }
+}
+const tag = readFileSync(new URL('../assets/brand/open-intelligence/open-intelligence-tag.svg', import.meta.url), 'utf8').trim()
+
+const home = `    <header class="alex-hero" aria-labelledby="hero-title">
+      <div class="alex-sky" aria-hidden="true"><canvas id="alex-canvas" class="alex-canvas"></canvas></div>
+
+      <section id="hero-chat" class="alex" aria-label="Talk to Alex" data-state="idle" data-phase="ready">
+        <div class="alex-head">
+          <div id="alex-orb" class="alex-orb" aria-hidden="true"></div>
+          <h1 id="hero-title">Hi, I’m Alex.</h1>
+          <p id="chat-presence" class="alex-presence">Ready · Instant · alex-voice</p>
+          <p id="chat-meter" class="alex-meter" role="status" aria-live="polite" hidden></p>
+        </div>
+        <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-busy="false" aria-label="Conversation with Alex" tabindex="0"></div>
+        <p id="chat-status" class="chat-status" role="status" hidden></p>
+        <div id="chat-prompts" class="chips" role="group" aria-label="Things to ask Alex"></div>
+        <form id="chat-form" class="chat-form">
+          <div id="chat-attachment" class="attachment" hidden>
+            <span id="chat-attachment-name" class="attachment-name"></span>
+            <button id="chat-attachment-remove" class="attachment-remove" type="button" aria-label="Remove image" title="Remove image"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M6 6l8 8M14 6l-8 8"/></svg></button>
+          </div>
+          <div class="chatbar">
+            <span class="chatbar-cue" aria-hidden="true">&gt;</span>
+            <label class="sr-only" for="chat-input">Message Alex</label>
+            <textarea id="chat-input" rows="1" maxlength="1200" placeholder="Ask Alex anything…" autocomplete="off"></textarea>
+            <div class="chatbar-tools">
+              <button id="chat-attach" class="chatbar-tool" type="button" aria-label="Attach an image" title="Attach an image, or paste or drop one"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="3" y="4" width="14" height="12" rx="2.5"/><circle cx="7.4" cy="8.4" r="1.3"/><path d="M3.6 14.2l3.9-3.5 2.8 2.4 2.5-2.1 3.6 3.2"/></svg></button>
+              <button id="chat-mic" class="chatbar-tool" type="button" aria-label="Dictate a message" aria-pressed="false" title="Dictate a message"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5"/></svg></button>
+              <button id="chat-conversation" class="chatbar-talk" type="button" aria-pressed="false" title="Talk with Alex, hands-free"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 8.5v3M6.5 6v8M10 3.5v13M13.5 6.5v7M17 8.5v3"/></svg><span>Conversation</span></button>
+              <button id="chat-stop" class="chatbar-stop" type="button" aria-label="Stop" title="Stop" hidden><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="6" y="6" width="8" height="8" rx="1.5"/></svg></button>
+              <button id="chat-send" class="chatbar-send" type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 15.5V4.5M5.5 9 10 4.5 14.5 9"/></svg></button>
+            </div>
+          </div>
+          <input id="chat-file" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Choose an image" hidden>
+          <div class="alex-controls">
+            <div id="chat-modes" class="modes" role="group" aria-label="Reasoning mode"></div>
+            <button id="voice-lang" class="voice-lang" type="button" aria-label="Language and persona: Alex (English)">EN</button>
+            <button id="chat-clear" class="alex-clear" type="button" hidden>Clear</button>
+          </div>
+          <p id="voice-status" class="voice-status" role="status" hidden></p>
+        </form>
+        <p class="disclosure">AI-generated by Qwen/Qwen4-35B-A3B (Apache-2.0) · Zero private chat storage · <a href="/privacy/">/privacy/</a></p>
+        <a class="alex-cue" href="#alex-proof">Explore benchmarks, $0.03/1M pricing &amp; Open Books <span aria-hidden="true">↓</span></a>
+      </section>
+    </header>
+
+    <section id="alex-proof" class="section h2h-section" aria-labelledby="proof-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Frontier Context · AA Intelligence Index v5.0.2 · High Reasoning</p>
+          <h2 id="proof-title">Open-Weight Performance &amp; Frontier Context</h2>
+          <p>Alexandria’s open-weight intelligence, speed, and economics plotted alongside closed reference models at real-world high reasoning effort.</p>
+        </div>
+        <a class="button" href="/alexandria/benchmarks/">Explore Alex-Bench →</a>
+      </div>
+      <dl id="hero-proof" class="proof-figures proof-headline" aria-label="Alexandria in four figures"></dl>
+      <div id="frontier-overview"></div>
+      <dl id="proof-strip" class="proof-figures proof-strip" aria-label="Engineering receipts"></dl>
+    </section>
+
+    <section id="alex-routing" class="section routing-section" aria-labelledby="routing-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">One Model · Automatic Expert Routing</p>
+          <h2 id="routing-title">One Alex. Automatic Expert Routing.</h2>
+          <p>You call one API model — <code>model: "alex"</code> — instead of choosing between dozens of variants. Our compact decision router dispatches each prompt to specialized open-weight experts while keeping 99.4% prefix cache warm.</p>
+        </div>
+        <a class="button" href="/alexandria/models/">Models Leaderboard →</a>
+      </div>
+      <div id="alex-routing-home"></div>
+    </section>
+
+    <section class="highlights plinth" aria-labelledby="highlights-title">
+      <div class="plinth-head">
+        <h2 id="highlights-title">Verified catalog receipts</h2>
+      </div>
+      <p id="home-status" class="muted" role="status">Loading the bundled receipts…</p>
+      <dl id="highlights" class="highlight-grid"></dl>
+    </section>
+
+    <section id="silicon-efficiency" class="section silicon-section" aria-labelledby="silicon-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Sustainability · Physical Silicon Roofline</p>
+          <h2 id="silicon-title">Silicon Efficiency &amp; Energy Evolution</h2>
+          <p>How close Alexandria runs to the physical memory-bandwidth ceiling — showing both the 14.5× energy gain already shipped and the exact physical headroom still left to optimize.</p>
+        </div>
+        <a class="button" href="/alexandria/open/#silicon-efficiency">Open Books energy ledger →</a>
+      </div>
+      <div id="silicon-efficiency-home"></div>
+    </section>
+
+    <section id="knowledge-areas" class="section knowledge-section" aria-labelledby="knowledge-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="knowledge-title">Knowledge Areas We Evolved — Alexandria vs. Frontier</h2>
+          <p>How Alexandria specializes open-weight disciplines against closed frontier models and publishes weights it trains on Hugging Face under a permissive license.</p>
+        </div>
+        <a class="button" href="/alexandria/benchmarks/#knowledge-areas">Inspect full ledger →</a>
+      </div>
+      <div id="knowledge-areas-home"></div>
+    </section>
+
+    <section class="section directory-section" aria-labelledby="directory-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="directory-title">Explore Alexandria</h2>
+        </div>
+      </div>
+      <div class="preview-grid">
+        <article class="preview">
+          <h3>Models &amp; Benchmarks</h3>
+          <p>Compare closed reference models (high reasoning) and open-weight experts by AA v5.0.2 intelligence, speed, blended $/1M, energy, and silicon efficiency.</p>
+          <a href="/alexandria/models/">Open Models Leaderboard →</a>
+        </article>
+        <article class="preview">
+          <h3>Alex-Bench</h3>
+          <p>Visual open-weight benchmarks across Realism Mark, Unfold Bench, and Artificial Analysis quantization curves.</p>
+          <p id="benchmark-preview"></p>
+          <a href="/alexandria/benchmarks/">See the charts →</a>
+        </article>
+        <article class="preview">
+          <h3>Local Models &amp; GPU Recipes</h3>
+          <p>Decide whether to stay on API, rent dedicated compute, or run local hardware — with verified GPU recipes and a rent-vs-buy calculator.</p>
+          <div class="card-links"><a href="/alexandria/recipes/">GPU Recipes &amp; Local Guide →</a><a href="/alexandria/calculator/">Rent-vs-Buy Calculator →</a></div>
+        </article>
+        <article class="preview">
+          <h3>Open Books</h3>
+          <p>Pricing, the Commons contribution and public receipts. The carbon removal proposal stays inactive until the first verified retirement receipt is published.</p>
+          <div class="card-links"><a href="/alexandria/open/">Read the Open Books →</a><a href="/alexandria/open.json">Open transparency feed (open.json)</a></div>
+        </article>
+      </div>
+    </section>`
+
+const models = `    <header class="hero hero-monument models-hero">
+      <p class="epigraph">Open Intelligence Leaderboard</p>
+      <h1>Models</h1>
+      <p class="intro">Benchmark intelligence, decode speed, 3:1 blended pricing, and silicon energy across high-reasoning reference models and the open-weight experts behind <code>model: alex</code>.</p>
+    </header>
+
+    <dl id="models-kpis" class="proof-figures models-kpis" aria-label="Alex leaderboard highlights"></dl>
+
+    <section class="models-meta-bar" aria-label="Catalog metadata and refresh controls">
+      <dl class="models-meta-strip">
+        <div><dt>Expert pool</dt><dd id="model-count">—</dd></div>
+        <div><dt>List tax</dt><dd id="tax-rate">—</dd></div>
+        <div><dt>Price version</dt><dd id="price-version">—</dd></div>
+      </dl>
+      <div class="models-meta-actions">
+        <a class="models-feed-link" href="/alexandria/open.json">open.json</a>
+        <button id="refresh-feeds" type="button" disabled>Refresh from GitHub</button>
+      </div>
+    </section>
+    <p id="feed-status" class="muted models-feed-status" role="status">Loading the bundled catalogs…</p>
+    <noscript><p>Enable JavaScript to sort benchmarks and filter open-weight experts.</p></noscript>
+
+    <section class="section models-board-section" aria-labelledby="models-title">
+      <div class="models-toolbar">
+        <div id="models-view-tabs" class="choices" role="group" aria-label="Models page view">
+          <button type="button" value="leaderboard" aria-pressed="true">Leaderboard (9)</button>
+          <button id="experts" type="button" value="experts" aria-pressed="false">Expert Pool (25)</button>
+        </div>
+        <h2 id="models-title" class="sr-only">Model benchmarks and open-weight expert registry</h2>
+      </div>
+
+      <div id="leaderboard-panel">
+        <div class="filter-bar models-filter-bar">
+          <div id="lb-scope" class="choices" role="group" aria-label="Model license scope"></div>
+          <label class="search" for="lb-search">Filter models
+            <input id="lb-search" type="search" placeholder="Model, provider, or license" aria-controls="lb-rows">
+          </label>
+        </div>
+        <p id="lb-count" class="muted models-count" role="status"></p>
+        <div class="table-scroll aa-table-scroll" tabindex="0" role="region" aria-label="Models benchmark and pricing leaderboard, scroll for more columns">
+          <table class="aa-table">
+            <caption class="sr-only">Frontier reference models (high reasoning) and open-weight models ranked by AA Intelligence Index v5.0.2, decode speed, 3:1 blended price, and silicon energy</caption>
+            <thead id="lb-head">
+              <tr>
+                <th scope="col" data-sort="model" aria-sort="none"><button type="button" class="sort-btn" data-sort="model">Model <span class="sort-dir" aria-hidden="true">↕</span></button></th>
+                <th scope="col" data-sort="intelligence" aria-sort="descending"><button type="button" class="sort-btn" data-sort="intelligence">Intelligence <span class="sort-sub">AA v5.0.2</span> <span class="sort-dir" aria-hidden="true">↓</span></button></th>
+                <th scope="col" data-sort="speedSort" aria-sort="none"><button type="button" class="sort-btn" data-sort="speedSort">Speed <span class="sort-sub">tok/s</span> <span class="sort-dir" aria-hidden="true">↕</span></button></th>
+                <th scope="col" data-sort="blendedUsd" aria-sort="none"><button type="button" class="sort-btn" data-sort="blendedUsd">Blended $/1M <span class="sort-sub">3:1</span> <span class="sort-dir" aria-hidden="true">↕</span></button></th>
+                <th scope="col">In / Out ($/1M)</th>
+                <th scope="col" data-sort="whPer1m" aria-sort="none"><button type="button" class="sort-btn" data-sort="whPer1m">Energy &amp; Silicon <span class="sort-dir" aria-hidden="true">↕</span></button></th>
+                <th scope="col">Audit</th>
+              </tr>
+            </thead>
+            <tbody id="lb-rows"></tbody>
+          </table>
+        </div>
+        <p class="h2h-notes models-footnote">AA Intelligence Index v5.0.2. Non-open reference models use high reasoning effort only (real-world production default). 3:1 blended price = (3×in + out)/4. External provider scores and list prices come from Artificial Analysis and official rate cards and are not audited by Alexandria.</p>
+      </div>
+
+      <div id="experts-panel" hidden>
+        <div id="model-controls" hidden>
+          <div class="filter-bar models-filter-bar">
+            <div id="tiers" class="choices" role="group" aria-label="Expert category"></div>
+            <label class="search" for="model-search">Filter experts
+              <input id="model-search" type="search" placeholder="Expert ID, repo, or license" aria-controls="cards">
+            </label>
+          </div>
+          <p id="results-count" class="muted models-count" role="status"></p>
+        </div>
+        <div class="table-scroll aa-table-scroll" tabindex="0" role="region" aria-label="Underlying open-weight expert pool behind model: alex, scroll for more columns">
+          <table class="experts-table">
+            <caption class="sr-only">Underlying open-weight experts routed automatically behind model: alex</caption>
+            <thead>
+              <tr>
+                <th scope="col">Expert</th>
+                <th scope="col">Open Weights</th>
+                <th scope="col">Status</th>
+                <th scope="col">Measured Speed</th>
+                <th scope="col">Price ($/1M)</th>
+                <th scope="col">Energy</th>
+                <th scope="col">Sources</th>
+              </tr>
+            </thead>
+            <tbody id="cards"></tbody>
+          </table>
+        </div>
+        <p class="h2h-notes models-footnote">Open Intelligence pledge: every expert behind <code>model: alex</code> runs permissive open weights with pricing and measured results where available (Proposal for roles still in catalog_seed or specialist_target); any weights Alexandria trains or fine-tunes are published to Hugging Face under a permissive license. <strong>2× Carbon Removal</strong> remains <span class="badge proposal">Proposal</span> until the first public retirement receipt.</p>
+      </div>
+    </section>`
+
+const benchmarks = `    <header class="hero hero-monument bench-hero">
+      <p class="epigraph">Visual Open-Weight Benchmarks</p>
+      <h1>Alex-Bench</h1>
+      <p class="intro">Chart-first measurements for <strong>Qwen/Qwen4-35B-A3B</strong> across agentic craft, bilingual agency, and quantization fidelity — with closed reference models at high reasoning effort.</p>
+    </header>
+    <p id="benchmarks-status" class="load-alert" role="alert" hidden></p>
+
+    <section class="scoreboard-plinth" aria-labelledby="scoreboard-title">
+      <div class="scoreboard-head">
+        <div>
+          <p class="eyebrow">3-Pillar Scoreboard</p>
+          <h2 id="scoreboard-title">Alex-Bench at a Glance</h2>
+        </div>
+        <a class="scoreboard-drawer-link" href="#methodology-drawer">Methodology &amp; Raw Feeds ↓</a>
+      </div>
+      <div id="composite-banner" class="composite-banner" aria-label="Alex-Bench live composite summary"></div>
+      <div id="scoreboard-grid" class="scoreboard-grid">
+        <article id="pillar-card-realism" class="score-card score-card-realism" aria-labelledby="realism-pillar-title">
+          <div class="score-card-top">
+            <p class="card-index">Pillar I · Agentic Craft</p>
+            <span id="realism-pillar-status" class="badge proposal">Wave 3 Live</span>
+          </div>
+          <h3 id="realism-pillar-title">Realism Mark v2.0</h3>
+          <p id="realism-judge-sublabel" class="score-sublabel">Full-Think · Gemini 4 Neon Medium</p>
+          <p id="realism-hero-score" class="score-hero">—</p>
+          <p id="realism-hero-meta" class="score-meta">Loading…</p>
+          <div class="card-links">
+            <a href="#pareto-section">Pareto chart ↓</a>
+            <a href="https://realism.automagik.si" rel="noopener noreferrer">realism.automagik.si ↗</a>
+          </div>
+        </article>
+        <article id="pillar-card-unfold" class="score-card score-card-unfold" aria-labelledby="unfold-title">
+          <div class="score-card-top">
+            <p class="card-index">Pillar II · Personal Agency (MIT)</p>
+            <span id="unfold-pillar-status" class="badge live">Live verified</span>
+          </div>
+          <h3 id="unfold-title">Unfold Bench</h3>
+          <p class="score-sublabel">Bilingual EN + PT-BR · Voice &amp; Memory</p>
+          <p id="unfold-hero-score" class="score-hero">—</p>
+          <p id="unfold-hero-meta" class="score-meta">Loading…</p>
+          <div class="card-links">
+            <a href="#thinking-comparator">Thinking chart ↓</a>
+            <a href="https://weunfold.github.io/" rel="noopener noreferrer">weunfold.github.io ↗</a>
+          </div>
+        </article>
+        <article id="pillar-card-aa" class="score-card score-card-aa" aria-labelledby="aa-title">
+          <div class="score-card-top">
+            <p class="card-index">Pillar III · General Intelligence</p>
+            <span id="aa-pillar-status" class="badge live">Live verified</span>
+          </div>
+          <h3 id="aa-title">Artificial Analysis</h3>
+          <p class="score-sublabel">AA Index v5.0.2 + Quantization Curve</p>
+          <p id="aa-hero-score" class="score-hero">—</p>
+          <p id="aa-hero-meta" class="score-meta">Loading…</p>
+          <div class="card-links">
+            <a href="#quant-curve-section">Quant curve ↓</a>
+            <a href="https://artificialanalysis.ai/" rel="noopener noreferrer">artificialanalysis.ai ↗</a>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="frontier-section" class="section" aria-labelledby="frontier-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Frontier Reference · High Reasoning Only</p>
+          <h2 id="frontier-title">Intelligence vs. Cost</h2>
+        </div>
+        <a class="button" href="/alexandria/models/">Sortable Models Table →</a>
+      </div>
+      <div id="frontier-bench-chart"></div>
+    </section>
+
+    <section id="pareto-section" class="section pareto-section" aria-labelledby="pareto-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Quality vs. Speed &amp; Economics</p>
+          <h2 id="pareto-title">Inference Pareto Frontier</h2>
+        </div>
+        <a class="button" href="/alexandria/recipes/">Self-Host GPU Recipes →</a>
+      </div>
+      <div class="pareto-controls">
+        <div class="control-group">
+          <span class="control-label" id="pareto-xaxis-label">X-Axis</span>
+          <div id="pareto-xaxis" class="choices" role="group" aria-labelledby="pareto-xaxis-label"></div>
+        </div>
+        <div class="control-group">
+          <span class="control-label" id="pareto-quant-label">Precision</span>
+          <div id="pareto-quant" class="choices" role="group" aria-labelledby="pareto-quant-label"></div>
+        </div>
+      </div>
+      <div class="pareto-stage">
+        <div id="pareto-chart-host" class="pareto-chart-host"></div>
+        <ul class="pareto-legend" aria-label="Pareto chart legend">
+          <li><span class="pareto-swatch pareto-swatch-frontier" aria-hidden="true"></span>Pareto frontier</li>
+          <li><span class="pareto-swatch pareto-swatch-optimal" aria-hidden="true"></span>Frontier stack</li>
+          <li><span class="pareto-swatch pareto-swatch-fleet" aria-hidden="true"></span>Wave 3 stack</li>
+        </ul>
+      </div>
+      <div id="pareto-readout" class="pareto-readout" aria-live="polite" aria-label="Selected stack details"></div>
+    </section>
+
+    <section id="quant-curve-section" class="section quant-curve-section" aria-labelledby="quant-curve-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Weight &amp; KV Precision Fidelity</p>
+          <h2 id="quant-curve-title">Quantization Curve</h2>
+        </div>
+      </div>
+      <div id="quant-suite-tabs" class="choices quant-suite-tabs" role="group" aria-label="Select quantization benchmark suite"></div>
+      <div id="quant-suite-panel" class="quant-suite-panel"></div>
+      <div id="sovereign-archive-receipt" class="sovereign-archive" aria-label="Sovereign archive cryptographic receipt"></div>
+    </section>
+
+    <section id="thinking-comparator" class="section comparator-section" aria-labelledby="comparator-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Unfold Bench · Voice Expression</p>
+          <h2 id="comparator-title">Thinking ON vs. OFF</h2>
+        </div>
+      </div>
+      <div id="thinking-bars"></div>
+    </section>
+
+    <section id="creator-section" class="section" aria-labelledby="creator-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Published Upstream Reference</p>
+          <h2 id="creator-title">Creator Model-Card Benchmarks</h2>
+        </div>
+      </div>
+      <div id="creator-fidelity-strip"></div>
+    </section>
+
+    <section id="knowledge-areas" class="section knowledge-section" aria-labelledby="bench-knowledge-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Discipline Evolution Preview</p>
+          <h2 id="bench-knowledge-title">Knowledge Areas</h2>
+        </div>
+      </div>
+      <div id="knowledge-areas-bench"></div>
+    </section>
+
+    <section class="section drawer-section" aria-label="Methodology and open receipts">
+      <details id="methodology-drawer" class="methodology-drawer">
+        <summary>Methodology, Hardware Gate &amp; Raw Feeds</summary>
+        <div class="methodology-body">
+          <div class="methodology-actions">
+            <button id="refresh-feeds" type="button" disabled>Refresh from GitHub</button>
+            <p id="feed-status" class="muted" role="status"></p>
+          </div>
+          <dl id="alex-bench-policy" class="policy-grid"></dl>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Passing hardware gate receipts, scroll for more columns">
+            <table class="speed-table">
+              <caption class="sr-only">Passing measured hardware gate receipts by role</caption>
+              <thead><tr><th scope="col">Role</th><th scope="col">Verdict</th><th scope="col">Prompts</th><th scope="col">Median decode</th><th scope="col">WAN TTFT p95</th></tr></thead>
+              <tbody id="speed-rows"></tbody>
+            </table>
+          </div>
+          <div class="methodology-feeds">
+            <h3>Raw Canonical Feeds</h3>
+            <ul class="data-links">
+              <li><a href="/alexandria/data/alex-bench.json">alex-bench.json</a></li>
+              <li><a href="/alexandria/data/engine-quality-ranking.json">engine-quality-ranking.json</a></li>
+              <li><a href="/alexandria/data/model-cards.json">model-cards.json</a></li>
+              <li><a href="/alexandria/open.json">open.json</a></li>
+            </ul>
+          </div>
+        </div>
+      </details>
+    </section>`
+
+const recipes = `    <header class="hero hero-monument models-hero">
+      <p class="epigraph">Self-Hosting &amp; Hardware Recipes</p>
+      <h1>Local Models &amp; GPU Recipes</h1>
+      <p class="intro">Everything you need to decide whether to stay on API, rent a dedicated GPU, or run open-weight models on your own hardware.</p>
+    </header>
+
+    <section id="local-readiness" class="section" aria-labelledby="readiness-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Decision Guide</p>
+          <h2 id="readiness-title">Is It Time to Run Local Models?</h2>
+          <p>Start with your real monthly token bill (run <code>npx worthit workload</code> locally to measure it), then match your spend and privacy profile:</p>
+        </div>
+        <a class="button" href="/alexandria/calculator/">Open Rent-vs-Buy Calculator →</a>
+      </div>
+      <div class="readiness-grid">
+        <article class="readiness-card">
+          <p class="eyebrow">Under $100 / month</p>
+          <h3>Stay on API</h3>
+          <p>Use <code>model: alex</code> at $0.0291/1M blended ($0.00 on spare capacity). Zero hardware ops, zero idle power draw, instant bursting.</p>
+          <a href="/alexandria/models/">Compare API economics →</a>
+        </article>
+        <article class="readiness-card">
+          <p class="eyebrow">$100 – $350 / month or burst privacy</p>
+          <h3>Rent a Dedicated GPU</h3>
+          <p>Spin up an isolated single-GPU instance from $0.18–$1.22/hr when active and sleep when idle — zero upfront CapEx with full context control.</p>
+          <a href="/alexandria/calculator/">Simulate rental vs API →</a>
+        </article>
+        <article class="readiness-card is-highlight">
+          <p class="eyebrow">Over $350 / month or offline sovereignty</p>
+          <h3>Buy Local Hardware</h3>
+          <p>32–96 GB single-GPU workstations fit <code>Qwen/Qwen4-35B-A3B</code> in 4-bit with BF16/FP8 KV — cash payback under 12 months on heavy team workloads.</p>
+          <a href="/alexandria/calculator/">Calculate exact payback →</a>
+        </article>
+      </div>
+    </section>
+
+    <section id="recipes-catalog" class="section" aria-labelledby="recipes-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Verified Hardware Configurations</p>
+          <h2 id="recipes-title">GPU Recipes</h2>
+          <p>Every measured single-GPU, multi-GPU, and datacenter recipe — exact GPU SKU, VRAM, engine, quantization, decode speed, power, and deploy command.</p>
+        </div>
+      </div>
+      <p id="recipes-status" class="muted" role="status">Loading verified GPU recipes…</p>
+      <div id="recipes-controls" hidden>
+        <div class="filter-bar models-filter-bar">
+          <div id="recipe-filters" class="choices" role="group" aria-label="Filter GPU recipes"></div>
+          <label class="search" for="recipe-search">Search GPU recipes
+            <input id="recipe-search" type="search" placeholder="RTX 5090, PRO 6000, SGLang, Strata, vision…" aria-controls="recipes-grid">
+          </label>
+        </div>
+        <p id="recipes-count" class="muted models-count" role="status"></p>
+      </div>
+      <div id="recipes-grid" class="recipes-grid"></div>
+    </section>`
+
+const calculator = `    <header class="hero hero-monument">
+      <p class="epigraph">Local Models · Hardware Economics</p>
+      <h1>GPU Rent-vs-Buy Calculator</h1>
+      <p class="intro">Compare replaceable API spend, GPU rental, and local ownership on your exact workload and duty cycle — starting with the RTX 5090.</p>
+    </header>
+    <p id="calculator-status" class="muted" role="status">Loading measured GPU configurations…</p>
+    <noscript><p>Enable JavaScript to calculate GPU costs.</p></noscript>
+    <div id="calculator-content" hidden>
+      <section class="spotlight" aria-labelledby="reference-title">
+        <div>
+          <p class="eyebrow">Reference GPU · <a href="/alexandria/recipes/">Browse all GPU Recipes →</a></p>
+          <h2 id="reference-title"></h2>
+        </div>
+        <dl class="spotlight-metrics" id="reference-metrics"></dl>
+      </section>
+      <div class="calculator-grid">
+        <div class="settings">
+          <h2>Workload</h2>
+          <div id="presets" class="choices" role="group" aria-label="Workload preset"></div>
+          <p id="workload-summary" class="muted"></p>
+
+          <details class="import-panel">
+            <summary>Import a Worthit workload</summary>
+            <p id="worthit-help">Paste JSON from <code>npx worthit workload</code>. The export stays in this browser.</p>
+            <label for="worthit-json">Worthit JSON</label>
+            <textarea id="worthit-json" rows="5" spellcheck="false" autocomplete="off" aria-describedby="worthit-help"></textarea>
+            <button id="import-workload" type="button">Apply workload</button>
+            <div id="import-status" role="status"></div>
+          </details>
+
+          <div id="calculator-controls" class="calculator-controls">
+            <label for="replaceable">Replaceable API spend <output id="replaceable-value" for="replaceable">80%</output></label>
+            <input id="replaceable" type="range" min="0" max="100" value="80">
+            <fieldset class="duty">
+              <legend>Duty cycle</legend>
+              <label><input type="radio" name="duty" value="sleep" checked> On-demand / sleep</label>
+              <label><input type="radio" name="duty" value="always"> 24/7 always-on</label>
+            </fieldset>
+            <label class="check"><input id="host-rig" type="checkbox" checked> Include host rig</label>
+            <div class="numeric-settings">
+              <label for="electricity">Electricity ($/kWh)
+                <input id="electricity" type="number" min="0" step="any" required>
+              </label>
+              <label for="cache-miss">Cache miss rate (%)
+                <input id="cache-miss" type="number" min="0" max="100" step="any" required>
+              </label>
+            </div>
+            <p id="settings-status" class="warning" role="status" hidden></p>
+          </div>
+        </div>
+        <section id="verdict" class="verdict" aria-label="Calculator verdict" aria-live="polite"></section>
+      </div>
+
+      <div class="section-heading comparison-heading">
+        <div>
+          <h2>Measured GPU configurations</h2>
+          <p id="methodology"></p>
+        </div>
+        <div class="comparison-options">
+          <label class="check"><input id="include-niche" type="checkbox"> Include multi-GPU, modded &amp; mining rigs</label>
+          <label class="check"><input id="show-incompatible" type="checkbox" checked> Show incompatible GPUs</label>
+        </div>
+      </div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="GPU comparison, scroll for more columns">
+        <table>
+          <caption class="sr-only">Monthly GPU costs, measured decode rates, and self-host recipes</caption>
+          <thead>
+            <tr>
+              <th scope="col">GPU</th>
+              <th scope="col">Engine / quant</th>
+              <th scope="col">Fit / rigs</th>
+              <th scope="col">Decode tok/s</th>
+              <th scope="col">Rent / mo</th>
+              <th scope="col">Buy / mo &amp; payback</th>
+              <th scope="col">Cost / 1M out</th>
+              <th scope="col">Wh / 1M out</th>
+              <th scope="col">Self-host</th>
+            </tr>
+          </thead>
+          <tbody id="gpu-rows"></tbody>
+        </table>
+      </div>
+      <p id="recipe-status" class="muted" role="status"></p>
+    </div>`
+
+const open = `    <header class="hero hero-monument">
+      <p class="epigraph">Open Books &amp; Charter Honesty</p>
+      <h1>Open Books</h1>
+      <p class="intro">See how Alexandria prices inference, shares savings, and reports its commitments under the Open Intelligence Charter.</p>
+    </header>
+    <p id="open-status" class="muted" role="status">Loading the transparency feed…</p>
+
+    <section class="section" aria-labelledby="economics-title">
+      <div class="section-heading"><h2 id="economics-title">Fair Economics</h2></div>
+      <dl id="open-economics" class="ledger-grid"></dl>
+    </section>
+    <section id="silicon-efficiency" class="section silicon-section" aria-labelledby="silicon-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Sustainability · Physical Silicon Roofline</p>
+          <h2 id="silicon-title">Silicon Efficiency &amp; Energy Evolution</h2>
+          <p>Measured watt-hours per 1M output tokens compared directly against the 100% physical memory-bandwidth ceiling, showing how much optimization room remains in silicon physics.</p>
+        </div>
+      </div>
+      <div id="silicon-efficiency-open"></div>
+    </section>
+    <section class="section" aria-labelledby="ledger-title">
+      <div class="section-heading"><h2 id="ledger-title">Charter Honesty Ledger</h2></div>
+      <dl id="open-ledger" class="ledger-grid"></dl>
+    </section>
+    <section class="section" aria-labelledby="data-title">
+      <div class="section-heading"><h2 id="data-title">Public feeds and source</h2></div>
+      <ul class="data-links">
+        <li><a href="/alexandria/open.json">Open transparency feed (open.json)</a></li>
+        <li><a href="/alexandria/data/model-cards.json">Model cards</a></li>
+        <li><a href="/alexandria/data/alex-bench.json">Alex-Bench ledger</a></li>
+        <li><a href="/alexandria/data/gpu-economics.json">GPU economics</a></li>
+        <li><a href="/alexandria/data/engine-quality-ranking.json">Realism Mark ranking</a></li>
+        <li><a href="https://github.com/automagik-si/alexandria">Alexandria on GitHub ↗</a></li>
+      </ul>
+    </section>`
+
+const pages = [
+  { file: '', id: 'home', nav: 'Overview', title: 'Alexandria', description: 'Open Intelligence unified model: alex automatically routed across open-weight experts, with live benchmarks and silicon economics.', body: home },
+  { file: 'models/', id: 'models', nav: 'Models', title: 'Models', description: 'Open Intelligence models leaderboard ranked by AA v5.0.2 intelligence, speed, 3:1 blended price, energy, and silicon efficiency.', body: models },
+  { file: 'benchmarks/', id: 'benchmarks', nav: 'Alex-Bench', title: 'Alex-Bench', description: 'Open Intelligence visual benchmarks across Realism Mark, Unfold Bench, and Artificial Analysis quantization curves.', body: benchmarks },
+  { file: 'recipes/', id: 'recipes', nav: 'GPU Recipes', title: 'Local Models & GPU Recipes', description: 'Open Intelligence local-model readiness guide and verified GPU self-hosting recipes.', body: recipes },
+  { file: 'calculator/', id: 'calculator', nav: 'Calculator', title: 'GPU Rent-vs-Buy Calculator', description: 'Open Intelligence GPU rent, buy, and payback estimates starting with the RTX 5090.', body: calculator },
+  { file: 'open/', id: 'open', nav: 'Open Books', title: 'Open Books', description: 'Open Intelligence pricing, the Commons, and Charter commitments.', body: open },
+]
+
+function renderNav(activeId) {
+  const localActive = activeId === 'recipes' || activeId === 'calculator'
+  return `        <a href="${base}"${activeId === 'home' ? ' aria-current="page"' : ''}>Overview</a>
+        <a href="${base}models/"${activeId === 'models' ? ' aria-current="page"' : ''}>Models</a>
+        <a href="${base}benchmarks/"${activeId === 'benchmarks' ? ' aria-current="page"' : ''}>Alex-Bench</a>
+        <details class="nav-menu"${localActive ? ' data-active="true"' : ''}>
+          <summary class="nav-menu-trigger">Local Models <span class="nav-caret" aria-hidden="true">▾</span></summary>
+          <div class="nav-menu-panel">
+            <a href="${base}recipes/#local-readiness"><strong>Is It Time to Go Local?</strong><span>API vs rent vs buy decision guide</span></a>
+            <a href="${base}recipes/"${activeId === 'recipes' ? ' aria-current="page"' : ''}><strong>GPU Recipes</strong><span>Verified hardware configs &amp; deploy commands</span></a>
+            <a href="${base}calculator/"${activeId === 'calculator' ? ' aria-current="page"' : ''}><strong>Rent-vs-Buy Calculator</strong><span>Compare API, rental, and local ownership</span></a>
+          </div>
+        </details>
+        <a href="${base}open/"${activeId === 'open' ? ' aria-current="page"' : ''}>Open Books</a>`
+}
+
+export const alexandriaDiscovery = [
+  ...pages.map(({ file, title, description }) => [base + file, file ? `Alexandria ${title}` : title, description]),
+  [`${base}open.json`, 'Alexandria open.json', 'Machine-readable Open Intelligence transparency feed for Fair Economics, open-weight provenance, and Charter commitments.'],
+]
+
+export function alexandriaPages(weUnfold) {
+  const version = alexandriaAssetVersions()
+  const stamped = version.modules.map(([name, source]) => [`alexandria/${name}`, stampModules(source, version.js)])
+  return [...stamped, ...pages.map(({ file, id, title, description, body }) => [
+    `alexandria/${file}index.html`,
+    `<!doctype html>
+<html lang="en" data-theme="night">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${id === 'home' ? 'Alexandria | Open Intelligence' : `${title} | Alexandria`}</title>
+  <meta name="description" content="${description}">
+  <link rel="canonical" href="https://automagik.si${base}${file}">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <meta name="theme-color" content="#0b0d12">
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=${version.css}">
+  <script src="/alexandria/theme.js?v=${version.js}"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=${version.js}"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <div class="brand-group">
+        <a class="brand" href="/" aria-label="Automagik home">
+          <img class="brand-ink" src="/assets/brand/automagik-lockup-three-colours-ink-header.svg" alt="Automagik" width="192" height="31">
+          <img class="brand-cream" src="/assets/brand/automagik-lockup-three-colours-cream-header.svg" alt="Automagik" width="192" height="31">
+        </a>
+        <a class="site-name" href="/alexandria/">Alexandria</a>
+      </div>
+      <nav aria-label="Alexandria">
+${renderNav(id)}
+      </nav>
+      <button id="theme-switch" class="theme-sw" type="button" aria-label="Switch to Day theme" data-mode-now="night"><span class="ts-ico" aria-hidden="true"></span><span id="theme-switch-label">Day</span></button>
+    </div>
+  </header>
+
+  <main id="main" class="wrap" data-alex-page="${id}">
+${body}
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div>
+        <p>${weUnfold.partOf.replace(weUnfold.name, `<a href="${weUnfold.url}">${weUnfold.name}</a>`)}</p>
+        <p>${weUnfold.openIntelligence}</p>
+      </div>
+      <a class="oi-tag" href="https://weunfold.ai/initiatives/alexandria/">
+        ${tag}
+      </a>
+    </div>
+  </footer>
+</body>
+</html>
+`,
+  ])]
+}

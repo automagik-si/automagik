@@ -530,29 +530,25 @@
     "file": "opt/omni/sandbox/runtime/node_modules/@automagik/omni/dist/index.js",
     "rule": "home-path",
     "match": "/home/user",
-    "fileSha256": "4ec9dabb95a7a0bfaaf78a773f649745e7ddc57a5678229c52ed9c6e47584e7d",
-    "reason": "Omni CLI --project-path help example string, not a host account; exact pinned Omni 2.261204.4 digest"
+    "reason": "Omni CLI provider create help example strings (--project-path and --base-url), not a host account; reviewed in Omni 2.261205.2, 2.261207.1 and 2.261207.7. No file digest: the image follows the signed omni-lane latest channel, which moves several times a day, so the exact string is the pin"
   },
   {
     "file": "opt/omni/sandbox/runtime/node_modules/@automagik/omni/dist/server/index.js",
     "rule": "home-path",
     "match": "/home/user",
-    "fileSha256": "e3115983390bb6b46c324a25d7ef70fefb3ad3b5ce6673e5b7e85e2fe1c69dd2",
-    "reason": "Omni server bundle CLI help example string, not a host account; exact pinned Omni 2.261204.4 digest"
+    "reason": "Omni server bundle OpenAPI provider schema example strings, not a host account; reviewed in Omni 2.261205.2, 2.261207.1 and 2.261207.7. No file digest: the image follows the signed omni-lane latest channel, which moves several times a day, so the exact string is the pin"
   },
   {
     "file": "opt/omni/sandbox/runtime/node_modules/@automagik/omni/dist/server/index.js",
     "rule": "token-url",
     "sha256": "d778bb06fad2ad2478e9de5877045b60397800495b3fdf2388d2400f161d3ec9",
-    "fileSha256": "e3115983390bb6b46c324a25d7ef70fefb3ad3b5ce6673e5b7e85e2fe1c69dd2",
-    "reason": "Bundled Baileys template literal for WhatsApp media upload URL construction, not a static credential; exact pinned Omni 2.261204.4 digest"
+    "reason": "Bundled Baileys template literal for WhatsApp media upload URL construction, not a static credential; reviewed in Omni 2.261205.2, 2.261207.1 and 2.261207.7. No file digest: the image follows the signed omni-lane latest channel, which moves several times a day, so the exact string is the pin"
   },
   {
     "file": "opt/omni/sandbox/runtime/node_modules/@automagik/omni/dist/server/index.js",
     "rule": "git-credentials",
     "match": "http://user:pass@",
-    "fileSha256": "e3115983390bb6b46c324a25d7ef70fefb3ad3b5ce6673e5b7e85e2fe1c69dd2",
-    "reason": "Bundled URL-parsing example string in Omni server bundle, not a credential; exact pinned Omni 2.261204.4 digest"
+    "reason": "Bundled URL-inspection example string in Omni server bundle, not a credential; reviewed in Omni 2.261205.2, 2.261207.1 and 2.261207.7. No file digest: the image follows the signed omni-lane latest channel, which moves several times a day, so the exact string is the pin"
   },
   {
     "file": "opt/omni/sandbox/runtime/node_modules/@opentelemetry/semantic-conventions/dist/experimental_attributes.cjs",

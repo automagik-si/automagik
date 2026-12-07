@@ -7,10 +7,9 @@ import { OMNI_PLUGINS } from '../src/host/bot-types.js'
 export const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 export const V = PKG.version
 export const RELEASE = `https://github.com/automagik-si/automagik/releases/download/v${V}/`
-// This repository's release carries none of Unfold's plugins (Refs marketplace/unfold): they are
-// built and tested here, Unfold's own release ships them, and Unfold's own instance brings them
-// bundled. The release fixture serves and lists only what this repository's release carries: the
-// Bot team, which the Unfold flow installs after the welcome.
+// This repository's release carries none of Alex's plugin: Alex's own release ships it, and
+// Alex's own instance brings it bundled. The release fixture serves and lists only what this
+// repository's release carries: the Bot team, which the Alex flow installs after the welcome.
 export const SHIPPED = [OMNI_PLUGINS[0]]
 export const urlOf = plugin => `${RELEASE}automagik-${plugin.dir}-${V}.tgz`
 
