@@ -12,10 +12,12 @@ import {
   isRecipeCatalog, referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
 } from './alexandria/catalogs.js'
 import {
+  ENERGY_NOTE_ANGLES, ENERGY_NOTE_SYSTEM_EN, ENERGY_NOTE_SYSTEM_PT_BR,
   MAX_BODY_BYTES as PROXY_MAX_BODY_BYTES, MAX_IMAGE_BODY_BYTES as PROXY_MAX_IMAGE_BODY_BYTES,
   ROUTE_SILICON_EFF_PCT, ROUTE_WH_PER_1M_OUT,
-  SYSTEM_MSG, SYSTEM_MSG_EN, SYSTEM_MSG_PT_BR, detectLocale, isSpeechConfigured, isValidImageDataUrl,
-  onRequest as chatOnRequest, personaForLocale, resetRateLimitForTests, resolveSpeechUrl,
+  SYSTEM_MSG, SYSTEM_MSG_EN, SYSTEM_MSG_PT_BR, buildEnergyNoteStats, detectLocale, isSpeechConfigured,
+  isValidImageDataUrl, onRequest as chatOnRequest, personaForLocale, resetRateLimitForTests, resolveSpeechUrl,
+  sanitizeEnergyNote,
 } from './functions/api/alexandria/chat.js'
 import {
   DRAMA3_USD_PER_AUDIO_HR, DRAMA3_WH_PER_1000_AUDIO_S, FISH_ATTRIBUTION, MAX_SPEECH_BODY_BYTES, MAX_SPEECH_CHARS,
@@ -28,10 +30,10 @@ import {
 } from './alexandria/benchmarks.js'
 import { launchCopy, selectTopRealismJudge } from './alexandria/overview.js'
 import {
-  BR_GRID_GCO2E_PER_KWH, ENDPOINT, IMAGE_PROMPT, IMAGE_TYPES, LED_BULB_WATTS, MAX_BODY_BYTES, MAX_CHARS,
+  BR_GRID_GCO2E_PER_KWH, ENDPOINT, IMAGE_PROMPT, IMAGE_TYPES, MAX_BODY_BYTES, MAX_CHARS,
   MAX_IMAGE_BODY_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, MAX_MESSAGES, MODES, PROMPTS, PROMPTS_BY_LOCALE,
   PUE_OVERHEAD, ROUTE_SILICON_EFF_PCT as HERO_SILICON_EFF_PCT, SPEECH_ENDPOINT, VISION_MODE, blendedPrice, buildPayload,
-  dataUrlBytes, detectHeroLocale, fitWithin, formatBulbDuration, formatCo2, formatEnergy, formatLavoisierNote,
+  dataUrlBytes, detectHeroLocale, fitWithin, formatCo2, formatEnergy,
   formatMeterParts, formatMs, formatRate, formatUsd, isImageDataUrl, liveRate, parseSSE, payloadBytes, personaName,
   presenceLine, receiptParts,
 } from './alexandria/hero-chat.js'
@@ -3030,9 +3032,8 @@ test('Alexandria chat proxy rejects non-SSE upstream, enforces line/stream bound
   assert.deepEqual(mockDb.deletes[1].args, [hour2Sec])
 })
 
-test('Real-time cost & energy meter, Lavoisier physics phrase, and automatic Alex <-> Aléx persona swap', async () => {
+test('Real-time cost & energy meter, model-generated energy closing note, and automatic Alex <-> Aléx persona swap', async () => {
   assert.equal(SPEECH_ENDPOINT, '/api/alexandria/speech')
-  assert.equal(LED_BULB_WATTS, 9)
   assert.equal(PUE_OVERHEAD, 1.15)
   assert.equal(BR_GRID_GCO2E_PER_KWH, 90)
   assert.equal(personaName('en-US'), 'Alex')
@@ -3040,6 +3041,9 @@ test('Real-time cost & energy meter, Lavoisier physics phrase, and automatic Ale
   assert.deepEqual(personaForLocale('pt-BR'), { locale: 'pt-BR', persona: 'Aléx', voice_id: 'alex-ptbr' })
   assert.deepEqual(personaForLocale('en-US'), { locale: 'en-US', persona: 'Alex', voice_id: 'alex-en' })
   assert.equal(PROMPTS_BY_LOCALE['pt-BR'].length, 4)
+  assert.deepEqual(buildPayload(MODES[0], [], 'hi', null, { locale: 'pt-BR', energyNote: true }), {
+    model: 'alex-voice', effort: 'off', messages: [{ role: 'user', content: 'hi' }], locale: 'pt-BR', energy_note: true,
+  })
 
   // Bilingual detection switches automatically on Portuguese vs English, preserving fallback on neutral text.
   for (const fn of [detectLocale, detectHeroLocale]) {
@@ -3051,28 +3055,55 @@ test('Real-time cost & energy meter, Lavoisier physics phrase, and automatic Ale
     assert.equal(fn('12345', 'en-US'), 'en-US')
   }
 
-  // Real physics for Lavoisier × Alexandria knowledge phrase (9W LED bulb: Wh / 9 * 3600 s).
+  // Raw energy formatting and exact SI physical equivalents fed to the dynamic closing-note prompt.
   assert.equal(formatEnergy(0.0194, 'en-US'), '19.4 mWh')
   assert.equal(formatEnergy(0.0194, 'pt-BR'), '19,4 mWh')
   assert.equal(formatEnergy(43, 'en-US'), '43.0 Wh')
   assert.equal(formatCo2(0.00174, 'en-US'), '1.7 mg CO₂e')
-  assert.equal(formatBulbDuration(27, 'en-US'), '3.0 hours')
-  assert.equal(formatBulbDuration(27, 'pt-BR'), '3,0 horas')
-  assert.equal(formatBulbDuration(0.45, 'en-US'), '3.0 minutes')
-  assert.equal(formatBulbDuration(0.0647, 'en-US'), '26 seconds')
-  assert.equal(formatBulbDuration(0.0165, 'en-US'), '6.6 seconds')
-  assert.equal(formatBulbDuration(0.0165, 'pt-BR'), '6,6 segundos')
 
-  const enLavoisier = formatLavoisierNote({ energyWh: 0.0165, costUsd: 0.000019, locale: 'en-US' })
-  assert.match(enLavoisier, /Nothing is created, everything is transformed/)
-  assert.match(enLavoisier, /16\.5 mWh \(\$0\.000019\)/)
-  assert.match(enLavoisier, /light a 9W LED bulb for 6\.6 seconds\?/)
+  const stats = buildEnergyNoteStats({
+    locale: 'pt-BR',
+    persona: 'Aléx',
+    route: 'alex-eco',
+    completionTokens: 48,
+    promptTokens: 120,
+    tokPerS: 320.5,
+    ttftMs: 410,
+    elapsedMs: 560,
+    energyWh: 0.0165,
+    listCostUsd: 0.000019,
+    co2GBr: 0.001485,
+    siliconEffPct: 65.1,
+    siliconHeadroomPct: 34.9,
+    whPer1mOut: 14.45,
+    suggestedAngle: 'led_9w_seconds',
+  })
+  assert.equal(stats.energy_mwh, 16.5)
+  assert.equal(stats.energy_joules, 59.4)
+  assert.equal(stats.co2_mg_br, 1.49)
+  assert.equal(stats.physics_equivalents.led_9w_seconds, 6.6)
+  assert.equal(stats.physics_equivalents.human_brain_20w_seconds, 3)
+  assert.equal(stats.physics_equivalents.wifi_router_6w_seconds, 9.9)
+  assert.equal(stats.physics_equivalents.lift_1kg_meters, 6.1)
+  assert.equal(stats.suggested_angle, 'led_9w_seconds')
+  assert.ok(ENERGY_NOTE_ANGLES.includes(buildEnergyNoteStats({ energyWh: 0.01 }).suggested_angle))
 
-  const ptLavoisier = formatLavoisierNote({ energyWh: 0.0165, costUsd: 0.000019, locale: 'pt-BR' })
-  assert.match(ptLavoisier, /Nada se cria, tudo se transforma/)
-  assert.match(ptLavoisier, /16,5 mWh \(\$0\.000019\)/)
-  assert.match(ptLavoisier, /lâmpada LED de 9W por 6,6 segundos\?/)
-  assert.equal(formatLavoisierNote({ energyWh: 0 }), '')
+  // Sanitizer strips CoT/markdown/quotes, rejects secrets and raw JSON, and bounds length.
+  assert.equal(
+    sanitizeEnergyNote('<think>hidden</think> “This reply used **59.4 J** — enough to lift 1 kg by 6.1 meters.”', 'sk-secret'),
+    'This reply used 59.4 J — enough to lift 1 kg by 6.1 meters.',
+  )
+  assert.equal(
+    sanitizeEnergyNote('This turn used 59.4 J at 65.1% silicon.<think>truncated internal CoT', 'sk-secret'),
+    'This turn used 59.4 J at 65.1% silicon.',
+  )
+  assert.equal(sanitizeEnergyNote('<think>truncated before any answer', 'sk-secret'), null)
+  assert.equal(sanitizeEnergyNote('too short', 'sk-secret'), null)
+  assert.equal(sanitizeEnergyNote('{"raw":"json"}', 'sk-secret'), null)
+  assert.equal(sanitizeEnergyNote('Leaked sk-secret inside closing line!', 'sk-secret'), null)
+  assert.doesNotMatch(ENERGY_NOTE_SYSTEM_EN.content, /RTX\s*5090|PRO\s*6000|CMP\s*170HX/i)
+  assert.doesNotMatch(ENERGY_NOTE_SYSTEM_PT_BR.content, /RTX\s*5090|PRO\s*6000|CMP\s*170HX/i)
+  assert.doesNotMatch(read('./alexandria/hero-chat.js'), /Nada se cria, tudo se transforma|Nothing is created, everything is transformed/)
 
   // Real-time session meter formatting (Drama 3 with Fish Audio attribution vs browser $0 fallback).
   assert.deepEqual(formatMeterParts({
@@ -3082,6 +3113,92 @@ test('Real-time cost & energy meter, Lavoisier physics phrase, and automatic Ale
   assert.deepEqual(formatMeterParts({
     costUsd: 0.000019, energyWh: 0.0165, co2G: 0.00148, siliconEffPct: 65.1, voiceSeconds: 2.1, voiceSource: 'browser', locale: 'pt-BR',
   }), ['Sessão', 'Custo $0.000019 (grátis aqui)', 'Energia 16,5 mWh', 'Hidro BR 1,5 mg CO₂e', 'Silício 65,1% (34,9% otimizável)', 'Voz local do navegador ($0)'])
+
+  // Chat proxy rejects invalid energy_note type fail-closed.
+  resetRateLimitForTests()
+  const badNoteRes = await chatOnRequest({
+    request: makeChatRequest({
+      ip: '198.51.100.119',
+      body: JSON.stringify({ model: 'alex-voice', effort: 'off', energy_note: 'yes', messages: [{ role: 'user', content: 'hi' }] }),
+    }),
+    env: { ALEX_HERO_API_KEY: 'test-key-bilingual' },
+  })
+  assert.equal(badNoteRes.status, 400)
+  assert.deepEqual(await badNoteRes.json(), { error: 'invalid_energy_note' })
+
+  // With energy_note: true, proxy emits done immediately and then calls alex-voice with ONLY raw telemetry JSON (no user text).
+  const noteTestKey = 'test-key-energy-note-999'
+  const noteFlowBodies = []
+  const noteFlowInits = []
+  const resWithNote = await chatOnRequest({
+    request: makeChatRequest({
+      ip: '198.51.100.121',
+      body: JSON.stringify({
+        model: 'alex-eco',
+        effort: 'low',
+        energy_note: true,
+        messages: [{ role: 'user', content: 'TOP_SECRET_USER_TEXT_DO_NOT_FORWARD_TO_NOTE' }],
+      }),
+    }),
+    env: { ALEX_HERO_API_KEY: noteTestKey },
+    fetchImpl: async (_url, init) => {
+      const parsed = JSON.parse(init.body)
+      noteFlowBodies.push(parsed)
+      noteFlowInits.push(init)
+      if (parsed.stream === false) {
+        const passedStats = JSON.parse(parsed.messages[1].content)
+        return new Response(JSON.stringify({
+          choices: [{
+            message: {
+              content: `This answer used ${passedStats.energy_joules} J at ${passedStats.silicon_eff_pct}% silicon efficiency.`,
+            },
+          }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(makeSSEStream([
+        'data: {"choices":[{"delta":{"content":"Here is the answer."},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":40}}\n\n',
+        'data: [DONE]\n\n',
+      ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    },
+  })
+  assert.equal(resWithNote.status, 200)
+  const noteEvents = parseSSEEvents(await resWithNote.text())
+  assert.deepEqual(noteEvents.map(e => e.type), ['meta', 'delta', 'done', 'energy_note'])
+  assert.equal(noteFlowBodies.length, 2)
+  assert.equal(noteFlowBodies[1].model, 'alex-voice')
+  assert.equal(noteFlowBodies[1].stream, false)
+  assert.equal(noteFlowBodies[1].store, false)
+  assert.equal(noteFlowBodies[1].reasoning_effort, 'none')
+  assert.equal(noteFlowInits[1].redirect, 'manual')
+  assert.ok(!noteFlowBodies[1].messages[1].content.includes('TOP_SECRET_USER_TEXT_DO_NOT_FORWARD_TO_NOTE'))
+  const sentStats = JSON.parse(noteFlowBodies[1].messages[1].content)
+  assert.equal(sentStats.silicon_eff_pct, 65.1)
+  assert.ok(sentStats.energy_joules > 0 && sentStats.physics_equivalents.led_9w_seconds >= 0)
+  assert.match(noteEvents.at(-1).text, /^This answer used [\d.]+ J at 65\.1% silicon efficiency\.$/)
+
+  // If the 2nd prompt fails or leaks a secret, the main done response still succeeds cleanly with no energy_note.
+  const resFailedNote = await chatOnRequest({
+    request: makeChatRequest({
+      ip: '198.51.100.122',
+      body: JSON.stringify({ model: 'alex-voice', effort: 'off', energy_note: true, messages: [{ role: 'user', content: 'Hello!' }] }),
+    }),
+    env: { ALEX_HERO_API_KEY: noteTestKey },
+    fetchImpl: async (_url, init) => {
+      const parsed = JSON.parse(init.body)
+      if (parsed.stream === false) {
+        return new Response(JSON.stringify({ choices: [{ message: { content: `Bad ${noteTestKey} leak` } }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(makeSSEStream([
+        'data: {"choices":[{"delta":{"content":"Hi there."},"finish_reason":"stop"}],"usage":{"prompt_tokens":40,"completion_tokens":10}}\n\n',
+        'data: [DONE]\n\n',
+      ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    },
+  })
+  assert.equal(resFailedNote.status, 200)
+  const rawFailedNote = await resFailedNote.text()
+  assert.ok(!rawFailedNote.includes(noteTestKey))
+  assert.deepEqual(parseSSEEvents(rawFailedNote).map(e => e.type), ['meta', 'delta', 'done'])
 
   // Chat proxy switches to SYSTEM_MSG_PT_BR (Aléx) + spoken cadence on PT-BR & voice_mode, and validates bad locale/voice_mode.
   resetRateLimitForTests()

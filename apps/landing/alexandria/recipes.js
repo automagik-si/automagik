@@ -1,8 +1,8 @@
 // Local Models & GPU Recipes page (/alexandria/recipes/).
 // Hardware SKU names live here (and in /alexandria/calculator/), paired with clear decision
 // thresholds answering whether it is time to stay on API, rent a dedicated GPU, or buy local.
-import { loadGPUEconomics, loadRecipes, standardGPUIds } from './catalogs.js?v=119c7819'
-import { badge, byId, choiceButton, link, node, number, usd } from './dom.js?v=119c7819'
+import { loadGPUEconomics, loadRecipes, standardGPUIds } from './catalogs.js?v=b29161bb'
+import { badge, byId, choiceButton, link, node, number, usd } from './dom.js?v=b29161bb'
 
 function copyText(text, button) {
   if (!navigator.clipboard?.writeText) {

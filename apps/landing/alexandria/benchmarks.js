@@ -11,11 +11,11 @@
 import {
   alexBenchPillarSummary, isVerifiedPillarStatus, loadAlexBench, loadEngineRanking,
   loadGPUEconomics, loadModelCatalog, loadOpenBooks,
-} from './catalogs.js?v=119c7819'
-import { badge, byId, cell, choiceButton, definition, node, number, usd } from './dom.js?v=119c7819'
-import { mountFrontierChart } from './frontier-chart.js?v=119c7819'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=119c7819'
-import { mountRefresh } from './refresh.js?v=119c7819'
+} from './catalogs.js?v=b29161bb'
+import { badge, byId, cell, choiceButton, definition, node, number, usd } from './dom.js?v=b29161bb'
+import { mountFrontierChart } from './frontier-chart.js?v=b29161bb'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=b29161bb'
+import { mountRefresh } from './refresh.js?v=b29161bb'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 

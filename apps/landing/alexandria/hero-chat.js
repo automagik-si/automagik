@@ -2,14 +2,13 @@
 // POST /api/alexandria/chat; when the endpoint is down this module says so and never writes a
 // reply of its own. An attached image is shrunk in the browser and sent with its turn only, to
 // the alex-vision route. Voice is the browser's own speech recognition and synthesis (voice.js).
-import { byId, node } from './dom.js?v=119c7819'
-import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=119c7819'
+import { byId, node } from './dom.js?v=b29161bb'
+import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=b29161bb'
 
 export const ENDPOINT = '/api/alexandria/chat'
 export const SPEECH_ENDPOINT = '/api/alexandria/speech'
 export const MAX_MESSAGES = 6
 export const MAX_CHARS = 1200
-export const LED_BULB_WATTS = 9
 export const PUE_OVERHEAD = 1.15
 export const BR_GRID_GCO2E_PER_KWH = 90
 export const ROUTE_WH_PER_1M_OUT = Object.freeze({
@@ -109,42 +108,6 @@ export function formatCo2(grams, locale = 'en-US') {
   return `${fmtNum(grams * 1000, 1, locale)} mg CO₂e`
 }
 
-// Real physics: duration a LED bulb of `bulbWatts` stays lit on `wh` watt-hours.
-export function formatBulbDuration(wh, locale = 'en-US', bulbWatts = LED_BULB_WATTS) {
-  if (!Number.isFinite(wh) || wh <= 0 || !Number.isFinite(bulbWatts) || bulbWatts <= 0) return '—'
-  const pt = locale === 'pt-BR'
-  const seconds = (wh / bulbWatts) * 3600
-  if (seconds >= 3600) {
-    const hours = seconds / 3600
-    const unit = pt ? (hours < 1.05 ? 'hora' : 'horas') : (hours < 1.05 ? 'hour' : 'hours')
-    return `${fmtNum(hours, 1, locale)} ${unit}`
-  }
-  if (seconds >= 60) {
-    const minutes = seconds / 60
-    const unit = pt ? (minutes < 1.05 ? 'minuto' : 'minutos') : (minutes < 1.05 ? 'minute' : 'minutes')
-    return `${fmtNum(minutes, 1, locale)} ${unit}`
-  }
-  if (seconds >= 10) {
-    const rounded = Math.round(seconds)
-    return `${rounded} ${pt ? 'segundos' : 'seconds'}`
-  }
-  const small = Math.max(0.1, seconds)
-  const unit = pt ? (small < 1.05 ? 'segundo' : 'segundos') : (small < 1.05 ? 'second' : 'seconds')
-  return `${fmtNum(small, 1, locale)} ${unit}`
-}
-
-// Lavoisier × Alexandria knowledge phrase closing each reply with real measured energy math.
-export function formatLavoisierNote({ energyWh, costUsd = null, locale = 'en-US', bulbWatts = LED_BULB_WATTS } = {}) {
-  if (!Number.isFinite(energyWh) || energyWh <= 0) return ''
-  const energyText = formatEnergy(energyWh, locale)
-  const bulbText = formatBulbDuration(energyWh, locale, bulbWatts)
-  const costPart = Number.isFinite(costUsd) && costUsd > 0 ? ` (${formatUsd(costUsd)})` : ''
-  if (locale === 'pt-BR') {
-    return `“Nada se cria, tudo se transforma” — esta mensagem usou ${energyText}${costPart} para nascer. Sabia que isso acenderia uma lâmpada LED de ${bulbWatts}W por ${bulbText}?`
-  }
-  return `“Nothing is created, everything is transformed” — this reply took ${energyText}${costPart} to generate. Did you know that would light a ${bulbWatts}W LED bulb for ${bulbText}?`
-}
-
 // Live session/call billing cost, energy & physical silicon efficiency readout.
 export function formatMeterParts({
   costUsd = 0, energyWh = 0, co2G = 0, siliconEffPct = null, voiceSeconds = 0, voiceSource = null, attribution = null, locale = 'en-US',
@@ -215,6 +178,7 @@ export function buildPayload(mode, history, text, image = null, options = {}) {
   const payload = { model: route.model, effort: route.effort, messages }
   if (options?.locale === 'en-US' || options?.locale === 'pt-BR') payload.locale = options.locale
   if (options?.voiceMode === true) payload.voice_mode = true
+  if (options?.energyNote === true) payload.energy_note = true
   if (image) {
     const last = messages.at(-1)
     last.content = [{ type: 'text', text: last.content }, { type: 'image_url', image_url: { url: image } }]
@@ -474,6 +438,7 @@ export function mountHeroChat({ orb } = {}) {
   let mode = MODES[0]
   let history = []
   let controller = null
+  const noteControllers = new Set()
   let generation = 0
   let countdown = null
   let blockedUntil = 0
@@ -744,7 +709,11 @@ export function mountHeroChat({ orb } = {}) {
     const turnLocale = lang
     const turnPersona = personaName(turnLocale)
     const turnMode = image ? VISION_MODE : mode
-    const payload = buildPayload(turnMode, history, text, image?.url ?? null, { locale: turnLocale, voiceMode: Boolean(speak) })
+    const payload = buildPayload(turnMode, history, text, image?.url ?? null, {
+      locale: turnLocale,
+      voiceMode: Boolean(speak),
+      energyNote: true,
+    })
     const userTurn = addTurn('user', turnLocale === 'pt-BR' ? 'Você' : 'You')
     if (image) userTurn.body.append(thumbnail(image.canvas, 220, 'turn-thumb'))
     userTurn.body.append(node('p', '', text))
@@ -761,7 +730,8 @@ export function mountHeroChat({ orb } = {}) {
     }
     if (image && image === attachment) setAttachment(null)
 
-    controller = new AbortController()
+    const turnController = new AbortController()
+    controller = turnController
     const turnGeneration = generation
     const stale = () => turnGeneration !== generation
     const estPromptChars = 1900 + payload.messages.reduce((sum, msg) => sum + (Array.isArray(msg.content)
@@ -780,6 +750,13 @@ export function mountHeroChat({ orb } = {}) {
     let done = null
     let meta = null
     let frame = 0
+    let finalized = false
+    let historyCommitted = false
+    const commitHistory = () => {
+      if (historyCommitted) return
+      historyCommitted = true
+      if (answer.trim() && !stale()) history.push({ role: 'assistant', content: answer })
+    }
     const price = () => {
       const blended = meta?.route_usd_per_1m?.blended
       return Number.isFinite(blended) ? blended : routePrice(meta?.route ?? turnMode.model)
@@ -836,7 +813,7 @@ export function mountHeroChat({ orb } = {}) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
           body: JSON.stringify(payload),
-          signal: controller.signal,
+          signal: turnController.signal,
         })
       } catch (error) {
         if (error?.name === 'AbortError') throw error
@@ -855,6 +832,73 @@ export function mountHeroChat({ orb } = {}) {
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ''
+      let energyNoteEl = null
+      const finalizeTurn = () => {
+        if (finalized || !done) return
+        finalized = true
+        clearInterval(ticker)
+        if (frame) {
+          cancelAnimationFrame(frame)
+          frame = 0
+        }
+        paint()
+        say(true)
+        alexTurn.turn.classList.remove('is-streaming')
+        if (!stale()) measured = { ttftMs: done.ttft_ms, rate: done.tok_per_s }
+        if (!answer.trim()) {
+          alexTurn.body.replaceChildren(node('p', 'turn-note', done.finish_reason === 'length'
+            ? 'No answer: the whole token budget went to reasoning. Try Think or a narrower question.'
+            : 'Alex returned an empty reply.'))
+        } else if (done.finish_reason === 'length') {
+          alexTurn.body.append(node('p', 'turn-note', 'Cut at the demo’s length limit.'))
+        }
+        // The receipt settles on what the proxy measured: the route that served the turn, its
+        // decode speed, its time to the first token, its price and its energy.
+        const served = done.route ?? meta?.route ?? turnMode.model
+        const blended = done.route_usd_per_1m?.blended
+        const turnEnergyWh = Number.isFinite(done.energy_wh) && done.energy_wh > 0
+          ? done.energy_wh
+          : (((done.completion_tokens ?? 0) + 0.35 * (done.prompt_tokens ?? estPromptTokens)) / 1e6) * routeWh() * PUE_OVERHEAD
+        const turnCostUsd = Number.isFinite(done.list_cost_usd) ? done.list_cost_usd : liveTurn.costUsd
+        const turnCo2G = Number.isFinite(done.co2_g_br) ? done.co2_g_br : ((turnEnergyWh / 1000) * BR_GRID_GCO2E_PER_KWH)
+        if (!stale()) {
+          session.costUsd += Math.max(0, turnCostUsd)
+          session.energyWh += Math.max(0, turnEnergyWh)
+          session.co2G += Math.max(0, turnCo2G)
+          session.siliconEffPct = Number.isFinite(done.silicon_eff_pct) ? done.silicon_eff_pct : routeSiliconEff()
+          liveTurn = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null }
+          renderMeter()
+        }
+        receipt.replaceChildren(...receiptParts({
+          route: served,
+          rate: done.tok_per_s,
+          ttftMs: Number.isFinite(done.ttft_ms) ? done.ttft_ms : firstToken,
+          blended: Number.isFinite(blended) ? blended : price(),
+          energyWh: turnEnergyWh,
+          locale: turnLocale,
+        }).map(part => node('span', '', part)))
+        receipt.title = [
+          `${done.completion_tokens} tokens in ${formatMs(done.elapsed_ms)}`,
+          Number.isFinite(done.reasoning_ms) ? `thought ${formatMs(done.reasoning_ms)}` : '',
+          Number.isFinite(done.list_cost_usd) ? `this turn at list price ${formatUsd(done.list_cost_usd)}` : '',
+          turnEnergyWh > 0 ? `energy ${formatEnergy(turnEnergyWh, turnLocale)}` : '',
+          `${meta?.model ?? 'Qwen/Qwen4-35B-A3B'} (${meta?.license ?? 'Apache-2.0'})`,
+        ].filter(Boolean).join(' · ')
+        receipt.dataset.final = 'true'
+        if (done.fallback) {
+          alexTurn.turn.append(node('p', 'turn-note',
+            `${turnMode.label} (${done.requested_route}) is not enabled on this demo key yet, so ${served} answered.`))
+        }
+        el.log.scrollTop = el.log.scrollHeight
+        commitHistory()
+        if (controller === turnController) {
+          controller = null
+          setBusy(false)
+          renderMeter()
+          resume()
+        }
+        noteControllers.add(turnController)
+      }
       const handleEvent = event => {
         if (event.type === 'meta') {
           meta = event
@@ -876,6 +920,14 @@ export function mountHeroChat({ orb } = {}) {
           if (!frame) frame = requestAnimationFrame(paint)
         } else if (event.type === 'done') {
           done = event
+          finalizeTurn()
+        } else if (event.type === 'energy_note' && typeof event.text === 'string') {
+          const noteText = event.text.trim()
+          if (noteText && !energyNoteEl && !stale()) {
+            energyNoteEl = node('p', 'turn-lavoisier', noteText)
+            receipt.after(energyNoteEl)
+            el.log.scrollTop = el.log.scrollHeight
+          }
         }
       }
       for (;;) {
@@ -893,75 +945,37 @@ export function mountHeroChat({ orb } = {}) {
         for (const event of parsed.events) handleEvent(event)
       }
       if (frame) cancelAnimationFrame(frame)
-      paint()
-      say(true)
-      if (!done) {
-        alexTurn.body.append(node('p', 'turn-note', 'The stream ended before Alex finished.'))
-        return
+      if (!finalized) {
+        paint()
+        say(true)
+        if (!done) {
+          alexTurn.body.append(node('p', 'turn-note', 'The stream ended before Alex finished.'))
+          return
+        }
+        finalizeTurn()
       }
-      if (!stale()) measured = { ttftMs: done.ttft_ms, rate: done.tok_per_s }
-      if (!answer.trim()) {
-        alexTurn.body.replaceChildren(node('p', 'turn-note', done.finish_reason === 'length'
-          ? 'No answer: the whole token budget went to reasoning. Try Think or a narrower question.'
-          : 'Alex returned an empty reply.'))
-      } else if (done.finish_reason === 'length') {
-        alexTurn.body.append(node('p', 'turn-note', 'Cut at the demo’s length limit.'))
-      }
-      // The receipt settles on what the proxy measured: the route that served the turn, its
-      // decode speed, its time to the first token, its price and its energy.
-      const served = done.route ?? meta?.route ?? turnMode.model
-      const blended = done.route_usd_per_1m?.blended
-      const turnEnergyWh = Number.isFinite(done.energy_wh) && done.energy_wh > 0
-        ? done.energy_wh
-        : (((done.completion_tokens ?? 0) + 0.35 * (done.prompt_tokens ?? estPromptTokens)) / 1e6) * routeWh() * PUE_OVERHEAD
-      const turnCostUsd = Number.isFinite(done.list_cost_usd) ? done.list_cost_usd : liveTurn.costUsd
-      const turnCo2G = Number.isFinite(done.co2_g_br) ? done.co2_g_br : ((turnEnergyWh / 1000) * BR_GRID_GCO2E_PER_KWH)
-      if (!stale()) {
-        session.costUsd += Math.max(0, turnCostUsd)
-        session.energyWh += Math.max(0, turnEnergyWh)
-        session.co2G += Math.max(0, turnCo2G)
-        session.siliconEffPct = Number.isFinite(done.silicon_eff_pct) ? done.silicon_eff_pct : routeSiliconEff()
-        liveTurn = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null }
-        renderMeter()
-      }
-      receipt.replaceChildren(...receiptParts({
-        route: served,
-        rate: done.tok_per_s,
-        ttftMs: Number.isFinite(done.ttft_ms) ? done.ttft_ms : firstToken,
-        blended: Number.isFinite(blended) ? blended : price(),
-        energyWh: turnEnergyWh,
-        locale: turnLocale,
-      }).map(part => node('span', '', part)))
-      receipt.title = [
-        `${done.completion_tokens} tokens in ${formatMs(done.elapsed_ms)}`,
-        Number.isFinite(done.reasoning_ms) ? `thought ${formatMs(done.reasoning_ms)}` : '',
-        Number.isFinite(done.list_cost_usd) ? `this turn at list price ${formatUsd(done.list_cost_usd)}` : '',
-        turnEnergyWh > 0 ? `energy ${formatEnergy(turnEnergyWh, turnLocale)}` : '',
-        `${meta?.model ?? 'Qwen/Qwen4-35B-A3B'} (${meta?.license ?? 'Apache-2.0'})`,
-      ].filter(Boolean).join(' · ')
-      receipt.dataset.final = 'true'
-      const lavoisier = formatLavoisierNote({ energyWh: turnEnergyWh, costUsd: turnCostUsd, locale: turnLocale })
-      if (lavoisier) alexTurn.turn.append(node('p', 'turn-lavoisier', lavoisier))
-      if (done.fallback) {
-        alexTurn.turn.append(node('p', 'turn-note',
-          `${turnMode.label} (${done.requested_route}) is not enabled on this demo key yet, so ${served} answered.`))
-      }
-      el.log.scrollTop = el.log.scrollHeight
     } catch (error) {
       if (frame) cancelAnimationFrame(frame)
-      paint()
-      alexTurn.body.append(node('p', 'turn-note', error?.name === 'AbortError'
-        ? 'Stopped.'
-        : 'The stream was interrupted.'))
+      if (!finalized) {
+        paint()
+        alexTurn.body.append(node('p', 'turn-note', error?.name === 'AbortError'
+          ? 'Stopped.'
+          : 'The stream was interrupted.'))
+      }
     } finally {
       clearInterval(ticker)
-      liveTurn = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null }
-      alexTurn.turn.classList.remove('is-streaming')
-      if (answer.trim() && !stale()) history.push({ role: 'assistant', content: answer })
-      controller = null
-      setBusy(false)
-      renderMeter()
-      resume()
+      noteControllers.delete(turnController)
+      if (!finalized) {
+        liveTurn = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null }
+        alexTurn.turn.classList.remove('is-streaming')
+        commitHistory()
+        if (controller === turnController) {
+          controller = null
+          setBusy(false)
+          renderMeter()
+          resume()
+        }
+      }
     }
   }
 
@@ -1199,6 +1213,8 @@ export function mountHeroChat({ orb } = {}) {
     generation += 1
     voice.cancelSpeech()
     controller?.abort()
+    for (const pending of noteControllers) pending.abort()
+    noteControllers.clear()
     history = []
     measured = {}
     session = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null, voiceSeconds: 0, voiceSource: null, attribution: null }
