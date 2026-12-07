@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0",
   "name": "Alex-Bench",
-  "updated_at_utc": "2026-12-07T20:31:22.487173+00:00",
+  "updated_at_utc": "2026-12-07T20:42:32.449180+00:00",
   "canonical_repo": "https://github.com/automagik-si/alexandria",
   "platform_spec": "intelligence-score/open-benchmarks-platform-spec.json",
   "reference_gpu_default": "rtx-5090-32gb",
@@ -70,8 +70,8 @@
     "schema_version": "1.0",
     "section_id": "alex-bench-ptbr-v1",
     "title": "Alex-Bench PT-BR — Dedicated Brazilian Portuguese Open Intelligence Benchmark",
-    "updated_at_utc": "2026-12-07T18:25:00Z",
-    "status": "active_spec_awaiting_full_eval_runs",
+    "updated_at_utc": "2026-12-07T20:42:00Z",
+    "status": "live_partial_verified",
     "global_composite_policy": {
       "zero_ptbr_bias_in_global_score": true,
       "global_composite_ptbr_weight": 0.0,
@@ -85,8 +85,9 @@
         "attribution": "Maritaca AI / UNICAMP (Silveira et al. / Nunes et al.)",
         "source_url": "https://huggingface.co/datasets/eduagarcia/enem_challenge",
         "metric": "exact_match_accuracy_pct",
-        "status": "planned_clean_eval",
-        "latest_measured_score": null
+        "status": "live_verified",
+        "latest_measured_score": 86.0,
+        "receipt_note": "Clean Power-Trio (model: alex) 172/200 = 86.0% (0 errors); GLM-5.3-Flash 320.8B MIT 192/200 = 96.0%; Flint-v1.1-NVFP4 163/200 = 81.5% (inference-recipes@cf0565d)."
       },
       {
         "id": "bluex",
@@ -164,8 +165,9 @@
     "honesty_rule": "Composite Alex-Bench PT-BR mean remains strictly null until every academic benchmark slice carries a verified measured receipt — never inferred from English scores or zero-shot guesses."
   },
   "alex_evolution": {
-    "schema_version": "1.0",
-    "updated_at_utc": "2026-12-07T20:15:00Z",
+    "schema_version": "1.1",
+    "updated_at_utc": "2026-12-07T20:42:00Z",
+    "source_receipt_commit": "namastex888/inference-recipes@cf0565d",
     "product_model": "alex",
     "thesis": "Grow Open Intelligence by combining and distributing specialized open-weight models, not betting everything on one model.",
     "milestones": [
@@ -183,15 +185,17 @@
         "ifbench_300_receipt_ref": "quant_benchmarks.json#qwen4-fp8-bf16kv (best solo strict; NVFP4 t=0.0 solo = 43.3%)",
         "ifbench_300_raw_sha256": "1e4ed6bb4e14a3f3b7779921fb091fe131c6b9ccefa3c1e49aef69c064466ad0",
         "gpqa_diamond_pct": null,
+        "ptbr_enem_200_pct": null,
         "unfold_voice_score": 90.3,
         "unfold_memory_pct": 100.0,
         "unslop_clarity_pct": 46.4,
         "slop_v2_score": 53.6,
-        "aa_v5_0_2_score": 25.0,
+        "aa_v5_0_2_score": 24.71,
         "aa_verification_status": "official_external_solo_base",
-        "wh_per_1m_out": 209.9,
+        "wh_per_1m_out": 34.2,
+        "wh_serving_note": "Matched c=16..32 Pure BF16 KV reasoning serving (14.45 Wh/1M batched NVFP4 floor via engine/batching, tracked separately in Silicon Efficiency)",
         "blended_usd_per_1m": 0.0291,
-        "highlight": "Single open-weight baseline (AA v5.0.2 = 25.0, AIME 28/30, best solo IFBench strict 45.0%)"
+        "highlight": "Single open-weight baseline (AA v5.0.2 = 24.71, AIME 28/30, best solo IFBench strict 45.0%)"
       },
       {
         "id": "U1",
@@ -205,17 +209,21 @@
         "aime_2025_solved": "29/30 (100% non-truncated, 0 misroutes)",
         "ifbench_300_strict_pct": 69.33,
         "gpqa_diamond_pct": null,
+        "ptbr_enem_200_pct": 86.0,
+        "ptbr_enem_200_solved": "172/200 (0 errors)",
         "unfold_voice_score": 90.3,
         "unfold_memory_pct": 100.0,
         "unslop_clarity_pct": 88.7,
         "slop_v2_score": 11.29,
         "ifbench_slop_v2_score": 5.43,
         "ifbench_clarity_pct": 94.57,
-        "aa_v5_0_2_score": 25.0,
+        "aa_v5_0_2_score": 24.71,
         "aa_verification_status": "self_evaluated_unverified",
-        "wh_per_1m_out": 14.45,
+        "wh_per_1m_out": 34.2,
+        "batched_nvfp4_floor_wh_per_1m": 14.45,
+        "wh_serving_note": "Matched c=16..32 Pure BF16 KV reasoning pool (34.2 Wh/1M); batched c=128 NVFP4 floor 14.45 Wh/1M via SGLang engine optimization",
         "blended_usd_per_1m": 0.0291,
-        "highlight": "+24.3 pp IFBench 300 strict vs best solo, 29/30 AIME (96.7%), 0/30 misroutes, 14.5x lower Wh/1M"
+        "highlight": "+24.3 pp IFBench 300 strict vs best solo, 29/30 AIME (96.7%, +20 pp vs 320B GLM-5.3), ENEM 86.0%, 0/30 misroutes"
       }
     ],
     "next_waves": [
@@ -223,13 +231,13 @@
         "id": "U2",
         "short_label": "U2 · + GPQA-D, TB4 & Omniscience",
         "status": "in_progress",
-        "detail": "Clean Power-Trio GPQA-Diamond, 63-task Terminal-Bench 4.1, and AA-Omniscience Public v1.1 running now."
+        "detail": "Clean Power-Trio GPQA-Diamond (198), 66-task Terminal-Bench 4.1, and AA-Omniscience Public v1.1 (300) running now."
       },
       {
         "id": "U3",
         "short_label": "U3 · + 320B & Hybrid Open Experts",
         "status": "in_progress",
-        "detail": "Adding GLM-5.3-Flash (MIT) and Inkling-2-Small (Apache-2.0) into the distributed Alex mesh."
+        "detail": "Integrating GLM-5.3-Flash 320.8B (MIT, 96.0% ENEM) and Inkling-2-Small (Apache-2.0) into the distributed Alex mesh."
       }
     ],
     "alex_rankings": [
@@ -278,7 +286,7 @@
             "name": "model: alex (Power-Trio)",
             "tag": "Distributed · Live",
             "score": 96.67,
-            "detail": "29/30 raw · 29/29 (100%) non-truncated · 0 misroutes",
+            "detail": "29/30 raw · 29/29 (100%) non-truncated · +20.0 pp vs 320.8B GLM-5.3",
             "kind": "alex"
           },
           {
@@ -296,11 +304,50 @@
             "kind": "expert"
           },
           {
+            "name": "GLM-5.3-Flash 320.8B (MIT)",
+            "tag": "Open 320B Ref",
+            "score": 76.67,
+            "detail": "23/30 raw · 5 hit 32K cap · 604.6 Wh/1M ($4.59/1M)",
+            "kind": "reference"
+          },
+          {
             "name": "AntiSlop-0.75 on Pool A",
             "tag": "Rolled Back",
             "score": 53.57,
             "detail": "15/28 · -39.7 pp truncation -> isolated strictly to voice",
             "kind": "warning"
+          }
+        ]
+      },
+      {
+        "suite_id": "enem_ptbr",
+        "label": "ENEM 200 (PT-BR)",
+        "metric_label": "Exact Match %",
+        "unit": "%",
+        "max_value": 100,
+        "higher_is_better": true,
+        "subtitle": "Brazilian national exam (200/200, 0 errors · dedicated PT-BR track)",
+        "entries": [
+          {
+            "name": "GLM-5.3-Flash 320.8B (MIT)",
+            "tag": "Open 320B Ref",
+            "score": 96.0,
+            "detail": "192/200 · candidate open expert for U3 mesh",
+            "kind": "reference"
+          },
+          {
+            "name": "model: alex (Power-Trio)",
+            "tag": "Distributed · Live",
+            "score": 86.0,
+            "detail": "172/200 · 0 errors · 35B+9B distributed mesh",
+            "kind": "alex"
+          },
+          {
+            "name": "Flint-v1.1-NVFP4",
+            "tag": "Solo Tool Expert",
+            "score": 81.5,
+            "detail": "163/200 · 783 tok/s agg · 75.1 Wh/1M",
+            "kind": "expert"
           }
         ]
       },
@@ -385,97 +432,26 @@
     ]
   },
   "aa_v502_self_eval": {
-    "schema_version": "aa-v5.0.2-self-eval-v1",
+    "schema_version": "aa-v5.0.2-exact-10term-v2",
     "verification_status": "self_evaluated_unverified",
-    "disclaimer": "Self-evaluated using Artificial Analysis Intelligence Index v5.0.2 published weights (4 pillars x 25% = 9 evaluations). Unmeasured/private components (40% of AA v5.0.2) stay frozen at +0.0 delta vs verified solo Base Qwen4-35B-A3B (25.0). Marked Unverified until official Artificial Analysis evaluation.",
-    "base_anchor_model": "Base Qwen4-35B-A3B (official AA v5.0.2)",
-    "base_anchor_aa_v5_0_2": 25.0,
+    "formula_verification": "Verified across 30 official AA v5.0.2 models (0.000000 diff on frozen Elo; -0.0054 on Qwen4-35B-A3B: 24.7092 vs 24.7146).",
+    "disclaimer": "Self-evaluated using Artificial Analysis Intelligence Index v5.0.2 exact published 10-term formula (4 pillars x 25%). Unmeasured/private terms (45% private) conservatively inherit verified solo Base Qwen4-35B-A3B (24.71 -> 25) with +0.0 delta. Marked Unverified until official Artificial Analysis submission.",
+    "base_anchor_model": "Qwen4-35B-A3B (official AA v5.0.2)",
+    "base_anchor_aa_v5_0_2": 24.71,
     "measured_public_weight_pct": 0.0,
-    "max_public_runnable_weight_pct": 60.0,
+    "max_public_runnable_weight_pct": 55.0,
     "weighted_delta_vs_base_pts": 0.0,
-    "aa_v5_0_2_self_evaluated_unverified": 25.0,
+    "aa_v5_0_2_self_evaluated_unverified": 24.71,
     "components": [
       {
-        "key": "terminal_bench_4_1",
-        "name": "Terminal-Bench 4.1",
-        "pillar": "coding",
-        "weight_pct": 10.0,
-        "public_runnable": true,
-        "dataset_ref": "harbor / terminal-bench-4.1",
-        "base_score": 21.2,
-        "candidate_score": null,
-        "weighted_delta_pts": 0.0,
-        "status": "pending_public_eval"
-      },
-      {
-        "key": "terminal_bench_science_0_1",
-        "name": "Terminal-Bench-Science 0.1",
-        "pillar": "science",
-        "weight_pct": 15.0,
-        "public_runnable": true,
-        "dataset_ref": "harborframework/terminal-bench-science",
-        "base_score": null,
-        "candidate_score": null,
-        "weighted_delta_pts": 0.0,
-        "status": "pending_public_eval"
-      },
-      {
-        "key": "critpt_v2",
-        "name": "CritPt v2 (Hard Subset)",
-        "pillar": "science",
-        "weight_pct": 10.0,
-        "public_runnable": true,
-        "dataset_ref": "CritPt-Benchmark/CritPt",
-        "base_score": 13.5,
-        "candidate_score": null,
-        "weighted_delta_pts": 0.0,
-        "status": "pending_public_eval"
-      },
-      {
-        "key": "aa_omniscience_v1_1",
-        "name": "AA-Omniscience v1.1",
-        "pillar": "general",
-        "weight_pct": 15.0,
-        "public_runnable": true,
-        "dataset_ref": "ArtificialAnalysis/AA-Omniscience-Public-v1.1 (r=0.991)",
-        "base_score": 2.0,
-        "candidate_score": null,
-        "weighted_delta_pts": 0.0,
-        "status": "pending_public_eval"
-      },
-      {
-        "key": "hle_diamond",
-        "name": "HLE-Diamond",
-        "pillar": "general",
-        "weight_pct": 10.0,
-        "public_runnable": true,
-        "dataset_ref": "cais/hle-diamond",
-        "base_score": 11.1,
-        "candidate_score": null,
-        "weighted_delta_pts": 0.0,
-        "status": "pending_public_eval"
-      },
-      {
-        "key": "aa_briefcase_v1_1",
-        "name": "AA-Briefcase v1.1",
+        "key": "aa_briefcase_v1_1_norm",
+        "name": "AA-Briefcase v1.1 (Elo norm)",
         "pillar": "knowledge_work",
         "weight_pct": 15.0,
         "public_runnable": false,
-        "dataset_ref": "artificialanalysis.ai (private)",
-        "base_score": null,
-        "candidate_score": null,
-        "weighted_delta_pts": 0.0,
-        "status": "anchored_base_private"
-      },
-      {
-        "key": "frontiercode_aa_2_0",
-        "name": "FrontierCode-AA 2.0",
-        "pillar": "coding",
-        "weight_pct": 15.0,
-        "public_runnable": false,
-        "dataset_ref": "artificialanalysis.ai / Cognition (private)",
-        "base_score": null,
-        "candidate_score": null,
+        "dataset_ref": "artificialanalysis.ai (private; Elo=1485.08)",
+        "base_qwen4_pct": 49.254,
+        "candidate_pct": null,
         "weighted_delta_pts": 0.0,
         "status": "anchored_base_private"
       },
@@ -486,22 +462,106 @@
         "weight_pct": 5.0,
         "public_runnable": false,
         "dataset_ref": "artificialanalysis.ai (private)",
-        "base_score": null,
-        "candidate_score": null,
+        "base_qwen4_pct": 57.888,
+        "candidate_pct": null,
         "weighted_delta_pts": 0.0,
         "status": "anchored_base_private"
       },
       {
         "key": "gdp_pdf",
-        "name": "GDP.pdf",
+        "name": "GDP.pdf (All-Pass)",
         "pillar": "knowledge_work",
         "weight_pct": 5.0,
+        "public_runnable": true,
+        "dataset_ref": "surgeai/GDP.pdf (100 tasks)",
+        "base_qwen4_pct": 15.6,
+        "candidate_pct": null,
+        "weighted_delta_pts": 0.0,
+        "status": "pending_public_eval"
+      },
+      {
+        "key": "frontiercode_aa_2_0",
+        "name": "FrontierCode-AA 2.0",
+        "pillar": "coding",
+        "weight_pct": 15.0,
         "public_runnable": false,
-        "dataset_ref": "artificialanalysis.ai (private)",
-        "base_score": null,
-        "candidate_score": null,
+        "dataset_ref": "artificialanalysis.ai / Cognition (private)",
+        "base_qwen4_pct": 16.055,
+        "candidate_pct": null,
         "weighted_delta_pts": 0.0,
         "status": "anchored_base_private"
+      },
+      {
+        "key": "terminal_bench_4_1",
+        "name": "Terminal-Bench 4.1",
+        "pillar": "coding",
+        "weight_pct": 10.0,
+        "public_runnable": true,
+        "dataset_ref": "harbor-framework/terminal-bench (66 tasks)",
+        "base_qwen4_pct": 21.212,
+        "candidate_pct": null,
+        "weighted_delta_pts": 0.0,
+        "status": "pending_public_eval"
+      },
+      {
+        "key": "terminal_bench_science_0_1",
+        "name": "Terminal-Bench-Science 0.1",
+        "pillar": "science",
+        "weight_pct": 15.0,
+        "public_runnable": true,
+        "dataset_ref": "harbor-framework/terminal-bench-science (70 tasks)",
+        "base_qwen4_pct": 5.238,
+        "candidate_pct": null,
+        "weighted_delta_pts": 0.0,
+        "status": "pending_public_eval"
+      },
+      {
+        "key": "critpt_v2_hard",
+        "name": "CritPt v2 (Hard Subset)",
+        "pillar": "science",
+        "weight_pct": 10.0,
+        "public_runnable": false,
+        "dataset_ref": "CritPt-Benchmark/CritPt (private hard grader)",
+        "base_qwen4_pct": 13.5,
+        "candidate_pct": null,
+        "weighted_delta_pts": 0.0,
+        "status": "anchored_base_private"
+      },
+      {
+        "key": "aa_omniscience_accuracy",
+        "name": "AA-Omniscience v1.1 Accuracy",
+        "pillar": "general",
+        "weight_pct": 10.0,
+        "public_runnable": true,
+        "dataset_ref": "ArtificialAnalysis/AA-Omniscience-Public-v1.1 (r=0.994)",
+        "base_qwen4_pct": 18.933,
+        "candidate_pct": null,
+        "weighted_delta_pts": 0.0,
+        "status": "pending_public_eval"
+      },
+      {
+        "key": "aa_omniscience_non_hallucination",
+        "name": "AA-Omniscience v1.1 (1 - Hallucination)",
+        "pillar": "general",
+        "weight_pct": 5.0,
+        "public_runnable": true,
+        "dataset_ref": "ArtificialAnalysis/AA-Omniscience-Public-v1.1 (r=0.993)",
+        "base_qwen4_pct": 79.564,
+        "candidate_pct": null,
+        "weighted_delta_pts": 0.0,
+        "status": "pending_public_eval"
+      },
+      {
+        "key": "hle_diamond",
+        "name": "HLE-Diamond",
+        "pillar": "general",
+        "weight_pct": 10.0,
+        "public_runnable": true,
+        "dataset_ref": "cais/hle-diamond (1,000 Qs)",
+        "base_qwen4_pct": 11.1,
+        "candidate_pct": null,
+        "weighted_delta_pts": 0.0,
+        "status": "pending_public_eval"
       }
     ]
   },

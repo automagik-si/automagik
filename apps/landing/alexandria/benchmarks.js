@@ -12,12 +12,12 @@ import {
   alexBenchPillarSummary, isAlexBench, isDecisionRouters, isEngineRanking, isGPUCatalog, isModelCatalog,
   isOpenBooks, isPowerTrioBench, isVerifiedPillarStatus, loadAlexBench, loadDecisionRouters,
   loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=820ac392'
-import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=820ac392'
-import { mountAlexEvolution } from './alex-evolution.js?v=820ac392'
-import { mountFrontierChart } from './frontier-chart.js?v=820ac392'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=820ac392'
-import { mountRefresh } from './refresh.js?v=820ac392'
+} from './catalogs.js?v=e871683a'
+import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=e871683a'
+import { mountAlexEvolution } from './alex-evolution.js?v=e871683a'
+import { mountFrontierChart } from './frontier-chart.js?v=e871683a'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=e871683a'
+import { mountRefresh } from './refresh.js?v=e871683a'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -1388,10 +1388,11 @@ function renderFinalAnswerUnslop(alexBench) {
     const right = node('div', 'evo-bar-right')
     right.append(node('strong', 'evo-bar-score number', number(entry.score, 1, 1)), node('span', 'evo-bar-detail', entry.detail))
     head.append(left, right)
+    const safeScore = Number.isFinite(entry.score) ? entry.score : 0
     const bar = svgNode('svg', { class: 'evo-bar-svg', viewBox: '0 0 600 8', preserveAspectRatio: 'none', 'aria-hidden': 'true' })
     bar.append(
       svgNode('rect', { class: 'evo-bar-bg', x: 0, y: 0, width: 600, height: 8, rx: 4 }),
-      svgNode('rect', { class: `evo-bar-fill fill-${tone}`, x: 0, y: 0, width: +(Math.max(1.5, Math.min(100, entry.score)) * 6).toFixed(1), height: 8, rx: 4 }),
+      svgNode('rect', { class: `evo-bar-fill fill-${tone}`, x: 0, y: 0, width: +(Math.max(1.5, Math.min(100, safeScore)) * 6).toFixed(1), height: 8, rx: 4 }),
     )
     row.append(head, bar)
     bars.append(row)

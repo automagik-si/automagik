@@ -1,7 +1,7 @@
 // Visual-first Alex Evolution & Artificial-Analysis-style Ranked Bar Charts.
 // Renders dynamically from intelligence-score/alex-bench.json (`alex_evolution` + `aa_v502_self_eval`)
 // so every new distributed Alex update published to the Public Metrics DB updates the climb live.
-import { badge, choiceButton, node, number } from './dom.js?v=820ac392'
+import { badge, choiceButton, node, number } from './dom.js?v=e871683a'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
@@ -208,6 +208,7 @@ function renderEvolutionClimbSvg(model, selectedIndex, onSelect) {
     const isSelected = idx === selectedIndex
     const g = svgNode('g', {
       class: `silicon-point${isLatest ? ' is-current' : ''}${isSelected ? ' is-selected' : ''}`,
+      'data-evo-idx': String(idx),
       tabindex: '0',
       role: 'button',
       'aria-label': `${m.short_label}: ${number(m.open_mirror_mean_2suite_pct, 1, 1)}% Open Mirror mean, ${number(m.ifbench_300_strict_pct, 1, 1)}% IFBench 300, ${number(m.aime_2025_pct, 1, 1)}% AIME 2025`,
@@ -223,11 +224,11 @@ function renderEvolutionClimbSvg(model, selectedIndex, onSelect) {
       y: (y - 14).toFixed(1),
       'text-anchor': idx === 0 ? 'start' : 'middle',
     }, `${number(m.open_mirror_mean_2suite_pct, 1, 1)}%`))
-    g.addEventListener('click', () => onSelect(idx))
+    g.addEventListener('click', () => onSelect(idx, false))
     g.addEventListener('keydown', event => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
-        onSelect(idx)
+        onSelect(idx, true)
       }
     })
     svg.append(g)
@@ -308,21 +309,25 @@ function renderAaSelfEvalPanel(model) {
   if (!se || !Array.isArray(se.components)) return wrap
 
   const strip = node('div', 'quant-detail-strip')
+  const privatePct = Math.max(0, 100 - (se.max_public_runnable_weight_pct ?? 55))
   strip.append(
-    badge(`AA v5.0.2 (Self-Evaluated · Unverified): ${number(se.aa_v5_0_2_self_evaluated_unverified, 1, 1)}`, 'proposal'),
-    node('span', 'quant-chip', `Base anchor: ${number(se.base_anchor_aa_v5_0_2, 1, 1)}`),
+    badge(`AA v5.0.2 (Self-Evaluated · Unverified): ${number(se.aa_v5_0_2_self_evaluated_unverified, 2, 2)}`, 'proposal'),
+    node('span', 'quant-chip', `Base anchor: ${number(se.base_anchor_aa_v5_0_2, 2, 2)}`),
     node('span', 'quant-chip', `Public runnable: ${number(se.measured_public_weight_pct, 0)}% / ${number(se.max_public_runnable_weight_pct, 0)}%`),
-    node('span', 'quant-chip', '40% private frozen at +0.0'),
+    node('span', 'quant-chip', `${number(privatePct, 0)}% private frozen at +0.0`),
   )
 
+  const ordered = [...se.components].sort((a, b) => Number(Boolean(b.public_runnable)) - Number(Boolean(a.public_runnable)))
   const bars = node('div', 'evo-bars')
-  for (const comp of se.components) {
-    const hasCand = Number.isFinite(comp.candidate_score)
-    const hasBase = Number.isFinite(comp.base_score)
-    const displayScore = hasCand ? comp.candidate_score : (hasBase ? comp.base_score : 0)
+  for (const comp of ordered) {
+    const cand = comp.candidate_pct ?? comp.candidate_score
+    const base = comp.base_qwen4_pct ?? comp.base_score
+    const hasCand = Number.isFinite(cand)
+    const hasBase = Number.isFinite(base)
+    const displayScore = hasCand ? cand : (hasBase ? base : 0)
     const scoreText = hasCand
-      ? `${number(comp.candidate_score, 1, 1)}%`
-      : (hasBase ? `${number(comp.base_score, 1, 1)}% base` : 'Frozen +0.0')
+      ? `${number(cand, 1, 1)}%`
+      : (hasBase ? `${number(base, 1, 1)}% base` : 'Frozen +0.0')
     const deltaLabel = comp.public_runnable
       ? (hasCand ? `${comp.weighted_delta_pts >= 0 ? '+' : ''}${number(comp.weighted_delta_pts, 2)} pts` : `${number(comp.weight_pct, 0)}% wt · Running`)
       : `${number(comp.weight_pct, 0)}% wt · Private (+0.0)`
@@ -340,7 +345,7 @@ function renderAaSelfEvalPanel(model) {
   wrap.append(
     strip,
     bars,
-    node('p', 'evo-suite-meta', '4 pillars × 25% = 9 evaluations. Unmeasured/private slices stay frozen at +0.0 delta until official Artificial Analysis verification.'),
+    node('p', 'evo-suite-meta', `4 pillars × 25% = ${se.components.length} exact terms (verified across 30 official AA models). Unmeasured/private terms (${number(privatePct, 0)}% private) stay frozen at +0.0 delta until official AA submission.`),
   )
   return wrap
 }
@@ -367,7 +372,7 @@ export function mountAlexEvolution(host, alexBench, state) {
       kpiCell(
         'IFBench 300',
         `${number(latest.ifbench_300_strict_pct, 1, 1)}%`,
-        ifDelta != null ? `+${number(ifDelta, 1, 1)} pp vs solo base` : 'Strict prompt',
+        ifDelta != null ? `${ifDelta >= 0 ? '+' : ''}${number(ifDelta, 1, 1)} pp vs solo base` : 'Strict prompt',
       ),
       kpiCell(
         'AIME 2025',
@@ -381,20 +386,23 @@ export function mountAlexEvolution(host, alexBench, state) {
       ),
       kpiCell(
         'AA v5.0.2',
-        number(aaSelfEval?.aa_v5_0_2_self_evaluated_unverified ?? latest.aa_v5_0_2_score, 1, 1),
+        number(aaSelfEval?.aa_v5_0_2_self_evaluated_unverified ?? latest.aa_v5_0_2_score, 2, 2),
         aaSelfEval
           ? `Self-eval · ${number(aaSelfEval.measured_public_weight_pct, 0)}%/${number(aaSelfEval.max_public_runnable_weight_pct, 0)}% public`
-          : (energyMultiple ? `${number(energyMultiple, 1, 1)}× lower Wh/1M` : 'Unverified'),
+          : 'Unverified',
       ),
     )
 
     const tabs = node('div', 'choices evo-tabs')
     tabs.setAttribute('role', 'group')
     tabs.setAttribute('aria-label', 'Select Alex Evolution visual view')
+    const aaTabLabel = aaSelfEval
+      ? `AA v5.0.2 (${aaSelfEval.components.length} Terms · ${number(aaSelfEval.max_public_runnable_weight_pct, 0)}% Public)`
+      : 'AA v5.0.2 (10 Terms · 55% Public)'
     for (const [id, label] of [
       ['climb', 'Intelligence Climb'],
       ['rankings', 'Alex in the Ranking'],
-      ['aa502', 'AA v5.0.2 (9 Evals · 60% Public)'],
+      ['aa502', aaTabLabel],
     ]) {
       tabs.append(makeTabButton(label, id, state.evoTab === id, () => {
         state.evoTab = id
@@ -417,9 +425,10 @@ export function mountAlexEvolution(host, alexBench, state) {
       }
       card.append(
         legend,
-        renderEvolutionClimbSvg(model, state.evoSelected, idx => {
+        renderEvolutionClimbSvg(model, state.evoSelected, (idx, restoreFocus) => {
           state.evoSelected = idx
           rerender()
+          if (restoreFocus) host.querySelector(`[data-evo-idx="${idx}"]`)?.focus()
         }),
       )
       const sel = model.milestones[state.evoSelected] ?? latest
