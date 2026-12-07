@@ -200,7 +200,28 @@ jobs:
     name: Cut v<version> on dev
     needs: preflight
     if: needs.preflight.outputs.release == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
+          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+        ) || 'ubuntu-24.04'
+      }}
     # Verification jobs can finish out of order. Queue every publisher and admit only the current tip.
     timeout-minutes: 45
     concurrency:
@@ -642,7 +663,28 @@ jobs:
     name: Find or start the successor release
     needs: [preflight, cut]
     if: needs.cut.outputs.successor != ''
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
+          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 5
     concurrency:
       group: release-handoff-${{ needs.cut.outputs.successor }}
@@ -667,7 +709,28 @@ jobs:
     name: Dispatch the release's server image
     needs: cut
     if: needs.cut.outputs.version != '' && needs.cut.outputs.plugins == 'true' && inputs.prerelease != true
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
+          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 5
     continue-on-error: true
     permissions:
@@ -688,7 +751,28 @@ jobs:
     name: Pocket
     needs: cut
     if: needs.cut.outputs.version != '' && needs.cut.outputs.pocket == 'yes'
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
+          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 30
     # No concurrency group: every release that rebuilt Pocket gets its APK and latest.json, never
     # dropped for a newer run. Only the small pocket-lane job below takes turns. On vX.Y.Z this job
@@ -776,7 +860,28 @@ jobs:
     # so the lane still ends on the newest build. It never moves to a lower versionCode either.
     # herdr-lane (the cut job) and plugin-lane are other releases with other files.
     if: needs.cut.outputs.version != '' && needs.cut.outputs.pocket == 'yes' && inputs.prerelease != true
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
+          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 10
     concurrency:
       group: pocket-lane
@@ -815,7 +920,28 @@ jobs:
     name: Post the signed am lane
     needs: cut
     if: needs.cut.outputs.version != '' && needs.cut.outputs.am_sign == 'yes'
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
+          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 10
     concurrency:
       group: am-lane
@@ -909,7 +1035,29 @@ jobs:
           - { os: macos-latest, target: x86_64-apple-darwin, asset: usagemeter-darwin-x86_64, run: false }
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, asset: usagemeter-linux-x86_64, run: true }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, asset: usagemeter-linux-aarch64, run: true }
-    runs-on: ${{ matrix.os }}
+    runs-on: >-
+      ${{
+        (
+          matrix.os == 'ubuntu-24.04' &&
+          vars.CI_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
+          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+        ) || matrix.os
+      }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -977,7 +1125,28 @@ jobs:
     name: Attach usagemeter to v${{ needs.cut.outputs.version }}
     needs: [cut, meter]
     if: needs.cut.outputs.version != '' && needs.cut.outputs.meter == 'yes' && needs.cut.outputs.meter_sign == 'yes'
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
+          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 10
     permissions:
       contents: write
@@ -1033,7 +1202,28 @@ jobs:
     name: Post the signed meter lane
     needs: [cut, meter-attach]
     if: needs.cut.outputs.version != '' && needs.cut.outputs.meter == 'yes' && needs.cut.outputs.meter_sign == 'yes' && inputs.prerelease != true
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
+          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 10
     concurrency:
       group: meter-lane
@@ -1106,7 +1296,28 @@ jobs:
     # has no desktop feed. The publish job refuses a second feed, so a retry can never replace one.
     # No run is re-run: the dispatch builds the tag again and publishes the feed it was missing.
     if: ${{ !cancelled() && needs.cut.outputs.version != '' && needs.desktop.result == 'failure' }}
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
+          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 5
     permissions:
       actions: write
@@ -1141,7 +1352,28 @@ jobs:
     name: List it in the market index; main follows
     needs: cut
     if: needs.cut.outputs.version != ''
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && fromJSON(vars.CI_LINUX_RUNNER)
+          || !(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 10
     concurrency:
       group: release-list
