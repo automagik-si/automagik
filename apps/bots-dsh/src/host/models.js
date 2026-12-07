@@ -718,9 +718,10 @@ export function install(rt) {
       ? bot.appliedModel : pickDefault(eligible, configured, captured)
   }
   // Whether the Bot's saved model is on an agent over ACP whose provider still lists a model.
+  // The two coding CLIs keep their own rule (the last model the CLI ran, the Full-access stay).
   const acpProviderListed = (bot, entries) => {
     const provider = splitRef(bot.model)?.provider
-    return routeOf(provider).connectedBy === 'acp' && entries.some(entry => entry.provider === provider)
+    return routeOf(provider).connectedBy === 'acp' && !cliRoute(provider) && entries.some(entry => entry.provider === provider)
   }
   const plainModel = async (bot, noCommands) => {
     // Keep a Claude Code pin through a catalog outage so ACP can refuse it at dispatch.
