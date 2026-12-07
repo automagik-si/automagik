@@ -2,7 +2,7 @@ import http from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { Transform } from 'node:stream'
 import { COOKIE, cookieDigest, cookieSecret, IDLE_MS, LOCAL_TRUST_NOTICE, sessionCookie, sessionHash } from './gate-store.mjs'
-import { frontendPath } from './gate-frontend.mjs'
+import { credentialedManifest, frontendPath } from './gate-frontend.mjs'
 import { agentMcpHeaders, callerHeaders, callerUpgradeHeaders, DSH_HOST, ownerAssertionHeaders,
   responseHeaders, upstreamHeaders, validBodyFraming } from './gate-upstream.mjs'
 import { MEMBER_UPGRADE_PATH, memberStatus, probeDsh } from './gate-mux.mjs'
@@ -21,6 +21,7 @@ const MAX_RENEW_BODY = 4096
 const MAX_RENEW_HISTORY = 4096
 const RENEWED_ROTATIONS = 4 // earlier cookies of a renewed session (plain rotation) a finish may still carry
 const MAX_REVOCATION_BODY = 4096
+const MAX_OWNER_INDEX_BYTES = 1_048_576
 const MAX_EARLY_UPGRADE_BYTES = 1_048_576 + 1024 * 14 // One max-size mux message, with frame headers.
 // Match the adapter's socket limits while the gate is still holding the handshake.
 const MAX_PENDING_UPGRADES_PER_PERSON = 4
@@ -600,9 +601,11 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
       const owner = ownerFamily(family, multiuser)
       if (!owner && (slackCallback || !multiuser)) { answer(res, 403, { error: 'Owner access required' }); return }
       if (!sessions.active(family)) { sessionRequired(req, res); return }
+      const ownerIndex = owner && (url.pathname === '/' || url.pathname === '/index.html')
+      const rewriteOwnerIndex = ownerIndex && req.method === 'GET'
       let path = req.url, headers, cookie, probe, record
       if (owner) {
-        if (multiuser) {
+        if (multiuser || rewriteOwnerIndex) {
           record = trackRequest(req, res, family, true)
           if (!httpRequests.has(record)) return
         }
@@ -611,6 +614,7 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
         if (!sessions.active(family)) { sessionRequired(req, res); return }
         if (record && !httpRequests.has(record)) return
         headers = upstreamHeaders(req, credentials, cookie, family.principal)
+        if (rewriteOwnerIndex) headers['accept-encoding'] = 'identity'
         if (multiuser && req.method === 'POST' && req.url === '/api/omni-ui' &&
             sessions.active(family) && !cloud?.drops(family)) {
           ownerAssertionHeaders(req, headers, limit => caller.signOwner({
@@ -684,6 +688,16 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
           proxy.setTimeout(0)
           req.socket.setTimeout?.(0)
         }
+        if (ownerIndex && upstream.statusCode === 200 && /^text\/html(?:[;\s]|$)/i.test(upstream.headers['content-type'] ?? '')) {
+          if (rewriteOwnerIndex && !upstream.headers['content-encoding']) {
+            void sendOwnerIndex(upstream, response, record)
+            return
+          }
+          if (req.method === 'HEAD') {
+            delete response['content-length']
+            delete response.etag
+          }
+        }
         res.writeHead(upstream.statusCode, response)
         if (sse) res.flushHeaders?.()
         if (record) upstream.pipe(activeStream(family, false, () => endRequest(record, true))).pipe(res)
@@ -694,7 +708,7 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
       proxy.on('timeout', () => proxy.destroy(new Error('DSH timeout')))
       // A member's probed connection that breaks before an answer (a DSH restart) is a 503.
       proxy.on('error', () => {
-        if (res.destroyed) return
+        if (res.destroyed || res.writableEnded) return
         if (!res.headersSent) answer(res, owner ? 502 : 503, { error: 'DSH unavailable' })
         else res.destroy()
       })
@@ -764,11 +778,39 @@ export function createGate({ origin: value, sessions, credentials, access, cloud
       if (response.statusCode !== 401) { refuseSocket(socket, 502); return }
       credentials.invalidate(cookie)
       // Only a bodyless owner handshake can be sent again after a DSH restart race.
-      if (retry) proxyOwnerUpgrade(req, record, head, false).catch(() => { if (!socket.destroyed) refuseSocket(socket) })
+      if (retry) proxyOwnerUpgrade(req, record, head, false).catch(() => { if (!socket.destroyed) refuseSocket(socket, 502) })
       else refuseSocket(socket)
     })
     relay(record, socket, head, proxy)
     proxy.end()
+  }
+  async function sendOwnerIndex(upstream, headers, record) {
+    const { family, res } = record
+    const active = () => !res.destroyed && httpRequests.has(record) && sessions.active(family)
+    try {
+      const chunks = []
+      let size = 0
+      if (Number(upstream.headers['content-length']) > MAX_OWNER_INDEX_BYTES) throw new Error('DSH index too large')
+      for await (const chunk of upstream) {
+        if (!active()) { endRequest(record, true); return }
+        size += chunk.length
+        if (size > MAX_OWNER_INDEX_BYTES) throw new Error('DSH index too large')
+        chunks.push(chunk)
+      }
+      if (!active()) { endRequest(record, true); return }
+      const bytes = Buffer.concat(chunks, size)
+      const html = bytes.toString('utf8')
+      const body = credentialedManifest(html)
+      if (body !== html) {
+        headers['content-length'] = String(Buffer.byteLength(body))
+        delete headers['transfer-encoding']
+        delete headers.etag
+      }
+      res.writeHead(upstream.statusCode, headers).end(body === html ? bytes : body)
+    } catch {
+      if (!active() || res.headersSent) endRequest(record, true)
+      else if (!res.writableEnded) answer(res, 502, { error: 'DSH unavailable' })
+    }
   }
   function activeStream(family, touch, close) {
     return new Transform({
