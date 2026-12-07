@@ -307,7 +307,7 @@ const benchmarks = `    <header class="hero hero-monument bench-hero">
             <span id="aa-pillar-status" class="badge live">Live verified</span>
           </div>
           <h3 id="aa-title">Artificial Analysis</h3>
-          <p class="score-sublabel">AA Index v5.0.2 + Quantization Curve</p>
+          <p class="score-sublabel">Solo Base Qwen4 · External AA v5.0.2 + Open AA-Mirror</p>
           <p id="aa-hero-score" class="score-hero">—</p>
           <p id="aa-hero-meta" class="score-meta">Loading…</p>
           <div class="card-links">
@@ -405,6 +405,26 @@ const benchmarks = `    <header class="hero hero-monument bench-hero">
       <div id="router-view-tabs" class="choices quant-suite-tabs" role="group" aria-label="Select decision router chart view"></div>
       <div id="router-chart-host" class="quant-suite-panel"></div>
       <div id="router-readout" class="pareto-readout" aria-live="polite" aria-label="Selected decision router details"></div>
+    </section>
+
+    <section id="unslop-section" class="section unslop-section" aria-labelledby="unslop-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Post-Thinking Naturalness · Zero Hardcoded Word Lists</p>
+          <h2 id="unslop-title">Final-Answer Unslop v2</h2>
+        </div>
+      </div>
+      <div id="unslop-policy-panel" class="unslop-panel"></div>
+    </section>
+
+    <section id="ptbr-section" class="section ptbr-section" aria-labelledby="ptbr-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Dedicated Brazilian Portuguese Benchmark · 0% Weight in Global Composite</p>
+          <h2 id="ptbr-title">Alex-Bench PT-BR</h2>
+        </div>
+      </div>
+      <div id="ptbr-bench-panel" class="ptbr-panel"></div>
     </section>
 
     <section id="creator-section" class="section" aria-labelledby="creator-title">

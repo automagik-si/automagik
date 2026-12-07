@@ -12,11 +12,11 @@ import {
   alexBenchPillarSummary, isAlexBench, isDecisionRouters, isEngineRanking, isGPUCatalog, isModelCatalog,
   isOpenBooks, isPowerTrioBench, isVerifiedPillarStatus, loadAlexBench, loadDecisionRouters,
   loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=9f7b4baa'
-import { badge, byId, cell, choiceButton, definition, node, number, usd } from './dom.js?v=9f7b4baa'
-import { mountFrontierChart } from './frontier-chart.js?v=9f7b4baa'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=9f7b4baa'
-import { mountRefresh } from './refresh.js?v=9f7b4baa'
+} from './catalogs.js?v=be7ed8d6'
+import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=be7ed8d6'
+import { mountFrontierChart } from './frontier-chart.js?v=be7ed8d6'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=be7ed8d6'
+import { mountRefresh } from './refresh.js?v=be7ed8d6'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -298,17 +298,17 @@ function renderScoreboard(alexBench, ranking) {
   byId('unfold-hero-meta').textContent =
     `${signed(bestArm?.delta_vs_upstream_top_local, 1)} vs #1 local · ${number(bestArm?.pt_br_pct, 0)}% PT-BR · ${ub.memory_decide.decisions_ok}/${ub.memory_decide.decisions_total} memory`
 
-  // Pillar III: Artificial Analysis
+  // Pillar III: Artificial Analysis (explicitly distinguish solo base external AA v5.0.2 from Power-Trio Open AA-Mirror)
   const aaMirror = aa.open_aa_mirror?.completed_receipts ?? []
   const aime = aaMirror.find(r => /^AIME 2025 \(32K\b/.test(r.benchmark))
   const aaHero = byId('aa-hero-score')
   aaHero.replaceChildren(
     node('strong', 'score-num', number(aa.intelligence_index_0_100, 1, 1)),
-    node('span', 'score-unit', ' AA v5.0.2'),
+    node('span', 'score-unit', ' AA v5.0.2 (solo base)'),
   )
   byId('aa-hero-meta').textContent = aime
-    ? `AIME 2025: ${number(aime.score_pct, 1, 1)}% (${aime.solved}/${aime.total}) · 5-arm quant curve`
-    : 'AA v5.0.2 + Open AA-Mirror'
+    ? `AIME 2025: ${number(aime.score_pct, 1, 1)}% (${aime.solved}/${aime.total}) · 60% private AA evals; Power-Trio measured via Open AA-Mirror`
+    : 'Solo base Qwen4 snapshot · Power-Trio measured via Open AA-Mirror'
 }
 
 // Chart 2: Hardware-agnostic Inference Pareto Frontier SVG
@@ -860,7 +860,7 @@ function mountPowerTrioSection(powerTrio, state) {
     kpi('Strict IFBench-40', `${number(model.ifbenchPct, 1, 1)}%`,
       `${model.ifbenchEmptyTrunc} empty truncations · zero-truncation budget`),
     kpi('Clean Prose-16', `${number(model.proseCleanPct, 1, 1)}%`,
-      `${number(model.proseEmDashes, 1, 1)} em-dashes / 1k · lossless BF16 merge`),
+      `${number(model.proseEmDashes, 1, 1)} em-dashes / 1k · prose/voice specialist only`),
     kpi('Unseen-PNG Prefix Hit', model.unseenPngHitPct != null ? `${number(model.unseenPngHitPct, 1, 1)}%` : '—',
       `Rescued from 0.0% · ${number(model.crossImageLeakPct, 1, 1)}% cross-image leak`),
   )
@@ -983,7 +983,7 @@ function mountPowerTrioSection(powerTrio, state) {
       badge('Apache-2.0 Compound Stack', 'live'),
       ...(model.routerAccPct != null ? [node('span', 'quant-chip', `Live router ${model.routedCorrect}/${model.routedTotal} (${number(model.routerAccPct, 1, 1)}%)`)] : []),
       ...(model.sseTtftMs != null ? [node('span', 'quant-chip', `${number(model.sseTtftMs, 1, 1)} ms live SSE TTFT`)] : []),
-      ...(model.mergeMatched ? [node('span', 'quant-chip', `Lossless BF16 merge ${model.mergeMatched} (${model.mergeTouchedQuant} quant tensors touched)`)] : []),
+      node('span', 'quant-chip', 'Pool A: pristine Base Qwen4-NVFP4 (AntiSlop-0.75 isolated to voice/prose after -39.7 pp AIME 2025 catch)'),
     )
   }
 
@@ -1316,6 +1316,165 @@ function mountDecisionRouterChart(decisionRouters, state) {
 }
 
 // Chart 7: Creator-Card Benchmarks Visual Mini-Bar Grid
+const UNSLOP_SIGNAL_CARDS = [
+  {
+    id: 'pre2022_reference_corpus_log_odds_and_kl',
+    kicker: 'Signal 01 · Corpus Statistics',
+    title: 'Pre-2022 Human Reference Divergence',
+    detail: 'Monroe et al. (2008) Informative Dirichlet Prior log-odds z-scores & full-support KL divergence against open pre-2022 human corpora — returns null honestly when unprovided.',
+  },
+  {
+    id: 'cross_prompt_opener_shannon_entropy',
+    kicker: 'Signal 02 · Information Theory',
+    title: 'Cross-Prompt Opener Entropy',
+    detail: 'Normalized Shannon entropy & top-opener concentration across unrelated prompts — catches repetitive chatbot openers in any language from tokens alone.',
+  },
+  {
+    id: 'cross_prompt_ngram_template_reuse_and_distinct_n',
+    kicker: 'Signal 03 · Diversity',
+    title: 'N-Gram Template Collapse',
+    detail: 'Cross-document trigram & 4-gram reuse rate plus Distinct-2 / Distinct-3 lexical diversity — detects stock AI boilerplate without hardcoded phrase lists.',
+  },
+  {
+    id: 'token_punctuation_formatting_and_script_density',
+    kicker: 'Signal 04 · Structural Density',
+    title: 'Punctuation, Formatting & Script Density',
+    detail: 'Em-dashes, headings, bold bullets, and exclamations per 1k prose tokens (CommonMark code fences & inline code excluded) plus Unicode script-leak detection.',
+  },
+]
+
+export function buildFinalAnswerUnslopView(alexBench) {
+  const policy = alexBench?.final_answer_slop_policy
+  if (!policy || typeof policy !== 'object') return null
+  const activeSignals = new Set(Array.isArray(policy.signals) ? policy.signals : [])
+  const signals = UNSLOP_SIGNAL_CARDS.filter(card => !activeSignals.size || activeSignals.has(card.id))
+  return {
+    scorerId: policy.scorer_id ?? 'alex-bench-final-answer-slop-v2-data-driven',
+    zeroHardcodedWordLists: policy.zero_hardcoded_word_lists === true,
+    deterministicZeroJudge: policy.deterministic_zero_llm_judge === true,
+    finalAnswerOnly: policy.final_answer_only_after_think === true,
+    zeroPtbrGlobalBias: policy.zero_ptbr_bias_in_global_score === true,
+    antiLobotomyRule: policy.anti_lobotomy_rule ?? '',
+    signals,
+  }
+}
+
+function renderFinalAnswerUnslop(alexBench) {
+  const host = byId('unslop-policy-panel')
+  if (!host) return
+  const view = buildFinalAnswerUnslopView(alexBench)
+  if (!view) {
+    host.replaceChildren()
+    return
+  }
+  const chips = node('div', 'quant-detail-strip')
+  chips.append(
+    badge('Zero Hardcoded Word Lists', 'live'),
+    ...(view.finalAnswerOnly ? [node('span', 'quant-chip', 'Scored strictly post-</think>')] : []),
+    ...(view.deterministicZeroJudge ? [node('span', 'quant-chip', 'Zero LLM judge · 100% deterministic')] : []),
+    node('span', 'quant-chip', view.scorerId),
+  )
+
+  const grid = node('div', 'unslop-signals')
+  for (const sig of view.signals) {
+    const card = node('article', 'unslop-signal-card')
+    card.append(
+      node('p', 'card-index', sig.kicker),
+      node('h3', '', sig.title),
+      node('p', 'unslop-signal-detail', sig.detail),
+    )
+    grid.append(card)
+  }
+
+  const parts = [chips, grid]
+  if (view.antiLobotomyRule) {
+    const ruleBox = node('p', 'fidelity-policy unslop-guardrail')
+    ruleBox.append(node('strong', '', 'Anti-Lobotomy Guardrail: '), view.antiLobotomyRule)
+    parts.push(ruleBox)
+  }
+  host.replaceChildren(...parts)
+}
+
+export function buildPtbrBenchmarkRows(alexBench) {
+  const ptbr = alexBench?.alex_bench_ptbr
+  if (!ptbr || !Array.isArray(ptbr.datasets) || !ptbr.datasets.length) return null
+  return {
+    sectionId: ptbr.section_id ?? 'alex-bench-ptbr-v1',
+    globalWeight: ptbr.global_composite_policy?.global_composite_ptbr_weight ?? 0,
+    rationale: ptbr.global_composite_policy?.rationale ?? '',
+    honestyRule: ptbr.honesty_rule ?? '',
+    datasets: ptbr.datasets.map(ds => {
+      const isLive = ds.status === 'live_verified' && Number.isFinite(ds.latest_measured_score)
+      const statusLabel = isLive
+        ? 'Live verified'
+        : (ds.status === 'ready_for_brwac_reference_profile' ? 'Reference ready' : 'Planned eval')
+      return {
+        id: ds.id,
+        name: ds.name,
+        domain: ds.domain,
+        attribution: ds.attribution,
+        sourceUrl: ds.source_url ?? null,
+        metric: ds.metric,
+        status: ds.status,
+        statusLabel,
+        isLive,
+        score: isLive ? ds.latest_measured_score : null,
+      }
+    }),
+  }
+}
+
+function renderPtbrSection(alexBench) {
+  const host = byId('ptbr-bench-panel')
+  if (!host) return
+  const model = buildPtbrBenchmarkRows(alexBench)
+  if (!model) {
+    host.replaceChildren()
+    return
+  }
+
+  const headStrip = node('div', 'quant-detail-strip')
+  headStrip.append(
+    badge(`${number(model.globalWeight * 100, 0)}% Weight in Global Composite`, 'live'),
+    node('span', 'quant-chip', `${model.datasets.length} Brazilian Portuguese benchmarks`),
+    node('span', 'quant-chip', `${model.datasets.filter(d => d.isLive).length} live · ${model.datasets.filter(d => !d.isLive).length} planned`),
+  )
+
+  const grid = node('div', 'ptbr-grid')
+  for (const ds of model.datasets) {
+    const card = node('article', `ptbr-card${ds.isLive ? ' is-live' : ''}`)
+    const top = node('div', 'ptbr-card-top')
+    top.append(
+      node('strong', 'ptbr-card-name', ds.name),
+      badge(ds.statusLabel, ds.isLive ? 'live' : 'proposal'),
+    )
+    const scoreLine = node('div', 'ptbr-card-score')
+    if (ds.isLive) {
+      const pct = Math.max(0, Math.min(100, ds.score))
+      const bar = svgNode('svg', { class: 'ptbr-bar', viewBox: '0 0 100 6', preserveAspectRatio: 'none', 'aria-hidden': 'true' })
+      bar.append(
+        svgNode('rect', { class: 'ptbr-bar-bg', x: 0, y: 0, width: 100, height: 6, rx: 3 }),
+        svgNode('rect', { class: 'ptbr-bar-fill', x: 0, y: 0, width: +pct.toFixed(1), height: 6, rx: 3 }),
+      )
+      scoreLine.append(node('strong', 'number', `${number(ds.score, 1, 1)}%`), bar)
+    } else {
+      scoreLine.append(node('span', 'ptbr-score-pending', '— · Awaiting clean eval receipt'))
+    }
+    const domain = node('p', 'ptbr-card-domain', ds.domain)
+    const footer = node('div', 'ptbr-card-meta')
+    footer.append(node('span', '', ds.attribution))
+    if (ds.sourceUrl) footer.append(link('Dataset ↗', ds.sourceUrl))
+    card.append(top, scoreLine, domain, footer)
+    grid.append(card)
+  }
+
+  const parts = [headStrip]
+  if (model.rationale) parts.push(node('p', 'h2h-notes ptbr-rationale', model.rationale))
+  parts.push(grid)
+  if (model.honestyRule) parts.push(node('p', 'h2h-notes ptbr-honesty', model.honestyRule))
+  host.replaceChildren(...parts)
+}
+
 function renderCreatorBenchBars(alexBench) {
   const host = byId('creator-fidelity-strip')
   const ref = alexBench.models[0]?.official_model_card_reference
@@ -1421,6 +1580,8 @@ export function mountBenchmarks() {
       renderThinkingBars(alexBench)
       mountPowerTrioSection(powerTrio, state)
       mountDecisionRouterChart(decisionRouters, state)
+      renderFinalAnswerUnslop(alexBench)
+      renderPtbrSection(alexBench)
       renderCreatorBenchBars(alexBench)
       renderDrawer(alexBench, models)
     },

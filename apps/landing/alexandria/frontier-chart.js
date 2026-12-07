@@ -2,9 +2,9 @@
 // reasoning effort — what teams run in production) plus interactive visual SVG charts
 // (Intelligence vs Price log-scale scatter & Intelligence bar comparison) and standalone
 // Overview proof figures without direct single-competitor hype or GPU hardware names.
-import { FORBIDDEN_MAX_RE, licenseLabels } from './catalogs.js?v=9f7b4baa'
-import { badge, byId, node, number } from './dom.js?v=9f7b4baa'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=9f7b4baa'
+import { FORBIDDEN_MAX_RE, licenseLabels } from './catalogs.js?v=be7ed8d6'
+import { badge, byId, node, number } from './dom.js?v=be7ed8d6'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=be7ed8d6'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
@@ -354,7 +354,7 @@ export function mountFrontierChart(host, alexBench, open, economics, { defaultVi
   const legend = node('ul', 'pareto-legend')
   legend.setAttribute('aria-label', 'Frontier chart legend')
   for (const [cls, label] of [
-    ['frontier-swatch-alex', 'Alex (Apache-2.0 · Verified)'],
+    ['frontier-swatch-alex', 'Alex Base · Qwen4-35B-A3B (Apache-2.0 · Verified)'],
     ['frontier-swatch-open', 'Other Open Weights'],
     ['frontier-swatch-closed', 'Closed API (high reasoning only)'],
   ]) {
@@ -367,7 +367,7 @@ export function mountFrontierChart(host, alexBench, open, economics, { defaultVi
   const readout = node('div', 'silicon-readout')
   readout.setAttribute('aria-live', 'polite')
   const footnote = node('p', 'h2h-notes silicon-note',
-    'Non-open reference models use high reasoning effort only (real-world production default). External AA v5.0.2 scores and API rates are published snapshots and not audited by Alexandria.')
+    'Non-open reference models use high reasoning effort only (real-world production default). External AA v5.0.2 plots solo base Qwen4-35B-A3B (25.0; 60% private AA evals — compound Power-Trio is measured via Open AA-Mirror). External scores and API rates are published snapshots and not audited by Alexandria.')
 
   const buttons = [
     ['scatter', 'Intelligence vs Price'],
@@ -429,7 +429,7 @@ export function renderOverviewProof(alexBench, open, economics) {
   if (heroHost && alex) {
     const [, range = ''] = String(alex.speedDisplay ?? '').match(/^([\d.,–-]+)\s*tok\/s/) ?? []
     heroHost.replaceChildren(
-      figure(number(alex.intelligence, 1, 1), 'AA Intelligence v5.0.2', 'Apache-2.0 open weights'),
+      figure(number(alex.intelligence, 1, 1), 'AA Intelligence v5.0.2', 'Solo base Qwen4 · Apache-2.0 open weights'),
       figure(range || `${number(alex.speedSort, 0)}`, 'tok/s · single stream',
         alex.speedSub ? `${alex.speedSub} saturation` : 'Measured live'),
       figure(price(alex.blendedUsd), 'per 1M · at-cost launch', '0% launch margin · $0.00 spare capacity'),
