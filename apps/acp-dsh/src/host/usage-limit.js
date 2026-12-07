@@ -19,8 +19,18 @@ export const CLAUDE_USAGE_LIMIT_PREFIXES = Object.freeze([
   "Your seat type doesn't include extra usage",
 ])
 
+// The text fallback: a prefix at the start, after one "Internal error: " wrapper, or after the
+// Claude SDK's own `rate_limit: ` label.
+const limitText = text => {
+  const plain = text.replace(/^Internal error: /, '').trim().replace(/^rate_limit(?:_error)?: /, '')
+  return CLAUDE_USAGE_LIMIT_PREFIXES.some(prefix => plain.startsWith(prefix))
+}
+
 export function usageLimitOf(provider, error) {
   try {
+    // An option the agent refused for its quota, already read from its own error (acp.js
+    // `optionRefusal`), which keeps no raw data of its own.
+    if (Object.hasOwn(ACP_USAGE_LIMIT_CODES, provider) && error?.usageLimit === true) return true
     if (provider === 'acp-codex') {
       const info = error?.data?.codexErrorInfo
       if (info === 'usageLimitExceeded') return true
@@ -35,8 +45,12 @@ export function usageLimitOf(provider, error) {
     if (kind === 'rate_limit' && data.rateLimit?.status === 'rejected') return true
     const message = error?.message
     if (typeof message !== 'string') return false
-    const text = message.replace(/^Internal error: /, '').trim()
-    return CLAUDE_USAGE_LIMIT_PREFIXES.some(prefix => text.startsWith(prefix))
+    if (limitText(message)) return true
+    // A bare "Internal error" whose reason the SDK put in the error's data (agent-reason.js
+    // `reasonOf`): a handler's thrown message, or the fields of one that was JSON.
+    if (message.trim() !== 'Internal error') return false
+    return [data?.details, data?.message, data?.error?.message]
+      .some(text => typeof text === 'string' && limitText(text.trim()))
   } catch {
     return false
   }

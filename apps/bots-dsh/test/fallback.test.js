@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { registerHooks } from 'node:module'
-import { fallbackFor, fallbackNotice, install, KEEP_CODES } from '../src/host/fallback.js'
+import { fallbackFor, fallbackNotice, install, KEEP_CODES, STAYS_ON_CLI } from '../src/host/fallback.js'
 
 const OPENAI = { provider: 'openai', model: 'gpt-5.4-mini', reasoningEffort: 'high' }
 const DEEPSEEK = { provider: 'deepseek-official', model: 'deepseek-flash' }
@@ -95,6 +95,41 @@ test('a signed-out agent never moves to the fallback; any other agent failure mo
   assert.equal(agentError.followed.length, 1, 'the move is said in the chat')
   assert.equal(agentError.followed[0].source.form, 'notice')
   assert.match(agentError.followed[0].content[0].text, /failed \(ACP_AGENT: Codex: the agent exited\)/)
+})
+
+// acp-dsh reports a quota that runs out as the agent takes its model or effort with the same
+// usage-limit codes as one met in a prompt, where it used to say ACP_AGENT: Internal error.
+// Neither code is kept, so it falls back as ACP_AGENT did, and at Full access on the Bot's own
+// coding CLI it stays there with the chat's notice, as any failure does.
+test('a used-up quota as the agent takes its model falls back like any agent failure, and stays at Full access', async () => {
+  for (const code of ['ACP_CLAUDE_USAGE_LIMIT', 'ACP_CODEX_USAGE_LIMIT']) assert.equal(KEEP_CODES.has(code), false, code)
+  const CLAUDE = { provider: 'acp-claude', model: 'claude-fable-5-2' }
+  const failure = { code: 'ACP_CLAUDE_USAGE_LIMIT', message: "Claude Code's claude-fable-5-2 quota is used up: You've hit your Fable limit · resets 4pm (UTC)" }
+  assert.deepEqual(fallbackFor({ failure, failed: CLAUDE, fallback: DEEPSEEK }), DEEPSEEK)
+  const hooks = new Map()
+  const warnings = []
+  const appended = []
+  const selected = []
+  const followed = []
+  install({
+    ctx: { on: (name, listener) => hooks.set(name, listener) }, config: {},
+    isBotSession: () => true, defaultModel: async () => 'deepseek-official/deepseek-flash',
+    selfOf: () => 'bot-1', botOf: () => ({ name: 'Ops', model: 'acp-claude/claude-fable-5-2' }),
+    sessionWide: () => true, warn: (...args) => warnings.push(args),
+  })
+  const agent = {
+    id: 'bot-1',
+    model: { current: () => CLAUDE, select: selection => selected.push(selection) },
+    followup: message => followed.push(message),
+    session: { id: 'bot-1', requestHeader: () => ({ config: CLAUDE }), append: (_type, message) => appended.push(message) },
+  }
+  const decided = await hooks.get('agent/request-error')({ agent, turn: 3, step: 1, failure, signal: { aborted: false } }, async () => undefined)
+  assert.equal(decided, undefined)
+  assert.deepEqual(selected, [], 'no other model takes over at Full access')
+  assert.deepEqual(followed, [])
+  assert.equal(appended.length, 1)
+  assert.equal(appended[0].content[0].text, STAYS_ON_CLI)
+  assert.match(String(warnings[0]?.[3]), /ACP_CLAUDE_USAGE_LIMIT/)
 })
 
 // F1: DSH latches no wake for a followup sent while the failed turn still runs, so the notice

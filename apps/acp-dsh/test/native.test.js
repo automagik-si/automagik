@@ -307,7 +307,7 @@ test('a model the agent lists and cannot resolve fails the turn with the model a
   const h = host(t, { config: { hermes: true }, clis: { hermes: cli } })
   const chunks = await step(h.adapter, 'acp-hermes', 'plain', { model: 'fake-plain' })
   assert.equal(chunks.at(-1).reason.kind, 'error')
-  assert.match(chunks.at(-1).reason.failure.message, /^Hermes \(ACP\) would not take fake-plain: it could not switch to fake-plain: Internal error \(model_resolution_failed\)$/)
+  assert.match(chunks.at(-1).reason.failure.message, /^Hermes \(ACP\) would not take fake-plain: it could not switch to fake-plain: model_resolution_failed$/)
 })
 
 test('withModels makes the model option from the session list only when the agent has none of its own', () => {

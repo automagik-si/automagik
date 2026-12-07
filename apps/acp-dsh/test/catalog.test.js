@@ -320,7 +320,8 @@ test('a first effort failure keeps the native model list with one notice', async
   assert.equal(made.live.complete, false)
   assert.equal(made.live.models.find(model => model.id === 'fake-small').probed, true)
   assert.equal(made.live.models.find(model => model.id === 'fake-plain').probed, false)
-  assert.match(made.logs.join('\n'), /Internal error/i)
+  // The agent's own reason, not the bare "Internal error" its SDK answered with.
+  assert.match(made.logs.join('\n'), /it could not switch to fake-plain: model_resolution_failed/)
   assert.equal(notices.length, 1)
   assert.deepEqual(made.current().map(({ probed, ...model }) => model),
     notices[0].map(({ probed, ...model }) => model))
