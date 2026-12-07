@@ -47170,6 +47170,7 @@ function PetsPage({ roster, actions, Section: Section3, Row: Row3 }) {
   const [shelfStates, setShelfStates] = (0, import_react103.useState)({});
   const [shelfFrames, setShelfFrames] = (0, import_react103.useState)({});
   const [newcomer, setNewcomer] = (0, import_react103.useState)(null);
+  const [lookDir, setLookDir] = (0, import_react103.useState)(void 0);
   const drawing = useBackgroundStudioDraw();
   const alive = (0, import_react103.useRef)(true);
   const requestId = (0, import_react103.useRef)(0);
@@ -47179,6 +47180,9 @@ function PetsPage({ roster, actions, Section: Section3, Row: Row3 }) {
   const backButton = (0, import_react103.useRef)(null);
   const actionButtons = (0, import_react103.useRef)({});
   const previewReturn = (0, import_react103.useRef)();
+  const previewEnter = (0, import_react103.useRef)();
+  const viewRef = (0, import_react103.useRef)(null);
+  const lastPointer = (0, import_react103.useRef)(null);
   const lastWave = (0, import_react103.useRef)(/* @__PURE__ */ new Map());
   const load = () => {
     const id = ++requestId.current;
@@ -47225,9 +47229,10 @@ function PetsPage({ roster, actions, Section: Section3, Row: Row3 }) {
   const [animation, poseLabel, poseProps] = animations.find(([id]) => id === pose2) ?? animations[0] ?? [];
   const row2 = animation === "look" ? "idle" : animation;
   const length = poseTimes(row2).length;
+  const heroLook = change?.action === "rename" && !quiet() ? 14 : animation === "look" && !scrubbing && !quiet() && !change ? lookDir : void 0;
   const [frame, setFrame] = usePoseClock(row2, {
-    running: !scrubbing,
-    once: ONCE.includes(row2),
+    running: !scrubbing && heroLook === void 0,
+    once: jumping,
     onOnce: jumping ? () => setJumping(false) : void 0
   });
   const jump = () => {
@@ -47247,7 +47252,30 @@ function PetsPage({ roster, actions, Section: Section3, Row: Row3 }) {
     const timer = setTimeout(() => setDip(false), 60);
     return () => clearTimeout(timer);
   }, [animation]);
-  (0, import_react103.useEffect)(() => () => clearTimeout(previewReturn.current), []);
+  (0, import_react103.useEffect)(() => () => {
+    clearTimeout(previewEnter.current);
+    clearTimeout(previewReturn.current);
+  }, []);
+  (0, import_react103.useEffect)(() => {
+    if (!shown2) {
+      lastPointer.current = null;
+      setLookDir(void 0);
+      return void 0;
+    }
+    const lookToward = (point) => {
+      const box = viewRef.current?.querySelector(".bt-pet-hero")?.getBoundingClientRect?.();
+      if (!point || !box || !box.width) return void 0;
+      return directionOf(point.x - box.left - box.width / 2, point.y - box.top - box.height / 2);
+    };
+    const looking = animation === "look" && !scrubbing && !quiet() && !change;
+    setLookDir(looking ? lookToward(lastPointer.current) ?? 4 : void 0);
+    const onMove = (event) => {
+      lastPointer.current = { x: event.clientX, y: event.clientY };
+      if (looking) setLookDir(lookToward(lastPointer.current));
+    };
+    window.addEventListener("pointermove", onMove, { passive: true });
+    return () => window.removeEventListener("pointermove", onMove);
+  }, [shown2?.id, animation, scrubbing, change?.action]);
   (0, import_react103.useEffect)(() => {
     if (newcomer === null) return void 0;
     const timer = setTimeout(() => setNewcomer(null), 1200);
@@ -47266,9 +47294,11 @@ function PetsPage({ roster, actions, Section: Section3, Row: Row3 }) {
     setChange(null);
     setError("");
     setNote("");
+    clearTimeout(previewEnter.current);
     clearTimeout(previewReturn.current);
     setPinned("idle");
     setHovered(null);
+    setLookDir(void 0);
     setJumping(false);
     setScrubbing(false);
     setFrame(0);
@@ -47359,15 +47389,26 @@ function PetsPage({ roster, actions, Section: Section3, Row: Row3 }) {
     return next;
   });
   const previewPose = (id) => {
+    if (change) return;
+    clearTimeout(previewEnter.current);
     clearTimeout(previewReturn.current);
-    setHovered(id);
+    if (hovered !== null) setHovered(id);
+    else previewEnter.current = setTimeout(() => setHovered(id), 120);
   };
   const leavePose = () => {
+    clearTimeout(previewEnter.current);
     clearTimeout(previewReturn.current);
     previewReturn.current = setTimeout(() => setHovered(null), 300);
   };
   const pinPose = (id) => {
+    if (busy) return;
+    clearTimeout(previewEnter.current);
     clearTimeout(previewReturn.current);
+    if (change) {
+      form.current++;
+      setChange(null);
+      setError("");
+    }
     setHovered(null);
     setJumping(false);
     setPinned(id);
@@ -47403,7 +47444,7 @@ function PetsPage({ roster, actions, Section: Section3, Row: Row3 }) {
     return [
       (0, import_react103.createElement)(
         "div",
-        { key: "pet", className: "bt-app-sub", "data-pet-view": shown2.id, onKeyDown: onViewKeyDown },
+        { key: "pet", ref: viewRef, className: "bt-app-sub", "data-pet-view": shown2.id, onKeyDown: onViewKeyDown },
         (0, import_react103.createElement)(
           "div",
           { className: "bt-app-sub-head" },
@@ -47457,8 +47498,8 @@ function PetsPage({ roster, actions, Section: Section3, Row: Row3 }) {
             live: true,
             ...poseProps,
             frame,
-            gaze: animation === "look" && !scrubbing && !quiet(),
-            look: change?.action === "rename" && !quiet() ? 14 : void 0
+            gaze: animation === "idle" && !scrubbing && !quiet() && change?.action !== "delete",
+            look: heroLook
           })),
           (0, import_react103.createElement)("div", { className: "bt-pet-dots", "aria-hidden": true }, Array.from({ length }, (_, index) => (0, import_react103.createElement)("i", { key: index, "data-current": index === frame || void 0 })))
         ),
@@ -47472,8 +47513,6 @@ function PetsPage({ roster, actions, Section: Section3, Row: Row3 }) {
             "aria-pressed": id === pinned,
             onPointerEnter: () => previewPose(id),
             onPointerLeave: leavePose,
-            onFocus: () => previewPose(id),
-            onBlur: leavePose,
             onClick: () => pinPose(id)
           },
           (0, import_react103.createElement)(PetSprite, {
