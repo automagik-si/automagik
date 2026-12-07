@@ -1373,9 +1373,13 @@ November 22 and November 23 native-tools amendments. Those amendments record the
 - Grok Build uses the installation's own home. Sign-in from a Bot's chat shows xAI's sign-in
   link and code. ACP uses `cached_token` only when offered, and sign-in
   requires `auth.json` in that home. Signing out or switching accounts retires the home.
-- The catalog lists only included model IDs reported by the signed-in account. Every turn
-  must confirm the selected model and prove that the account cannot incur a charge beyond
-  its plan. The usage rule refuses turns until the installed CLI's output is qualified in M1.
+- The catalog lists only included model IDs reported by the signed-in account. Before each
+  turn the client confirms the model and reads `_x.ai/billing` and `_x.ai/auto-topup-rule`
+  over the live ACP connection, with a shared 20-second deadline and the turn's Stop signal.
+  The gate requires an individual account with zero prepaid credit, zero pay-as-you-go cap
+  and Auto Top-up disabled. It refuses team, backend-billed and API-key accounts, and any
+  error, timeout or unrecognized reply. Billing replies are used for that turn only and the
+  host log records only the fixed refusal class.
 - Native tools start off for a new Bot. OFF passes `--deny '*'`, disables web search and
   subagents, and stops the reply on a tool notification. OFF verification on the installed
   version is pending Stage 6. ON uses Grok Build's ask mode with DSH approvals under the Bot's

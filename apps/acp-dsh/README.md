@@ -429,9 +429,10 @@ installation keeps Grok Build in its own home, with the sign-in stored in
 The ACP client authenticates with `cached_token` when the agent offers it.
 
 The picker shows only the included model IDs that the signed-in account reports. Before
-each turn Automagik confirms the model and requires proof that the turn stays within the
-plan's included usage. Until the usage rule is qualified, every turn stops before sending
-the message.
+each turn Automagik confirms the model and reads billing and Auto Top-up over the same
+ACP connection. The message is sent only for an individual account with no prepaid credit,
+Auto Top-up or pay-as-you-go cap. An error, timeout or unrecognized reply stops the turn.
+You can review these settings at `grok.com/dashboard/billing`.
 
 A new Bot starts with native tools off. Automagik launches Grok Build with `--deny '*'`,
 disables web search and subagents, and stops the reply if a tool call still reaches ACP.
