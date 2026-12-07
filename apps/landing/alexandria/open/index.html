@@ -8,9 +8,9 @@
   <link rel="canonical" href="https://automagik.si/alexandria/open/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
-  <link rel="stylesheet" href="/alexandria/alexandria.css?v=27e3f6e5">
-  <script src="/alexandria/theme.js?v=b29161bb"></script>
-  <script type="module" src="/alexandria/alexandria.js?v=b29161bb"></script>
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=a3d5887b">
+  <script src="/alexandria/theme.js?v=156dcf17"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=156dcf17"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -50,7 +50,10 @@
     <p id="open-status" class="muted" role="status">Loading the transparency feed…</p>
 
     <section class="section" aria-labelledby="economics-title">
-      <div class="section-heading"><h2 id="economics-title">Fair Economics</h2></div>
+      <div class="section-heading">
+        <h2 id="economics-title">Fair Economics</h2>
+        <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
+      </div>
       <dl id="open-economics" class="ledger-grid"></dl>
     </section>
     <section id="silicon-efficiency" class="section silicon-section" aria-labelledby="silicon-title">
@@ -73,8 +76,11 @@
         <li><a href="/alexandria/open.json">Open transparency feed (open.json)</a></li>
         <li><a href="/alexandria/data/model-cards.json">Model cards</a></li>
         <li><a href="/alexandria/data/alex-bench.json">Alex-Bench ledger</a></li>
+        <li><a href="/alexandria/data/power-trio-bench.json">Power-Trio &amp; MM cache bench</a></li>
+        <li><a href="/alexandria/data/decision-routers.json">Decision Router shootout</a></li>
         <li><a href="/alexandria/data/gpu-economics.json">GPU economics</a></li>
         <li><a href="/alexandria/data/engine-quality-ranking.json">Realism Mark ranking</a></li>
+        <li><a href="/api/alexandria/metrics">Live Metrics DB API</a></li>
         <li><a href="https://github.com/automagik-si/alexandria">Alexandria on GitHub ↗</a></li>
       </ul>
     </section>

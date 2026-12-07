@@ -8,9 +8,9 @@
   <link rel="canonical" href="https://automagik.si/alexandria/benchmarks/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
-  <link rel="stylesheet" href="/alexandria/alexandria.css?v=27e3f6e5">
-  <script src="/alexandria/theme.js?v=b29161bb"></script>
-  <script type="module" src="/alexandria/alexandria.js?v=b29161bb"></script>
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=a3d5887b">
+  <script src="/alexandria/theme.js?v=156dcf17"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=156dcf17"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -55,7 +55,10 @@
           <p class="eyebrow">3-Pillar Scoreboard</p>
           <h2 id="scoreboard-title">Alex-Bench at a Glance</h2>
         </div>
-        <a class="scoreboard-drawer-link" href="#methodology-drawer">Methodology &amp; Raw Feeds ↓</a>
+        <div class="scoreboard-actions">
+          <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
+          <a class="scoreboard-drawer-link" href="#methodology-drawer">Methodology &amp; Raw Feeds ↓</a>
+        </div>
       </div>
       <div id="composite-banner" class="composite-banner" aria-label="Alex-Bench live composite summary"></div>
       <div id="scoreboard-grid" class="scoreboard-grid">
@@ -166,6 +169,33 @@
       <div id="thinking-bars"></div>
     </section>
 
+    <section id="power-trio-section" class="section powertrio-section" aria-labelledby="powertrio-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Compound Open-Weight Routing · Live Production E2E</p>
+          <h2 id="powertrio-title">Power-Trio &amp; Multimodal Prefix Cache</h2>
+        </div>
+        <a class="button" href="/alexandria/recipes/">Power-Trio Hardware Recipe →</a>
+      </div>
+      <dl id="powertrio-kpis" class="proof-figures powertrio-kpis" aria-label="Power-Trio live production figures"></dl>
+      <div id="powertrio-tabs" class="choices quant-suite-tabs" role="group" aria-label="Select compound routing benchmark view"></div>
+      <div id="powertrio-chart-host" class="quant-suite-panel"></div>
+      <div id="powertrio-summary" class="quant-detail-strip" aria-live="polite"></div>
+    </section>
+
+    <section id="decision-router-section" class="section router-bench-section" aria-labelledby="router-bench-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Single-Forward-Pass Routing · 9 Commercial Apache-2.0 Models</p>
+          <h2 id="router-bench-title">Decision Router Shootout</h2>
+        </div>
+        <a class="button" href="/alexandria/models/#experts">Inspect Expert Pool →</a>
+      </div>
+      <div id="router-view-tabs" class="choices quant-suite-tabs" role="group" aria-label="Select decision router chart view"></div>
+      <div id="router-chart-host" class="quant-suite-panel"></div>
+      <div id="router-readout" class="pareto-readout" aria-live="polite" aria-label="Selected decision router details"></div>
+    </section>
+
     <section id="creator-section" class="section" aria-labelledby="creator-title">
       <div class="section-heading">
         <div>
@@ -207,8 +237,11 @@
             <ul class="data-links">
               <li><a href="/alexandria/data/alex-bench.json">alex-bench.json</a></li>
               <li><a href="/alexandria/data/engine-quality-ranking.json">engine-quality-ranking.json</a></li>
+              <li><a href="/alexandria/data/power-trio-bench.json">power-trio-bench.json</a></li>
+              <li><a href="/alexandria/data/decision-routers.json">decision-routers.json</a></li>
               <li><a href="/alexandria/data/model-cards.json">model-cards.json</a></li>
               <li><a href="/alexandria/open.json">open.json</a></li>
+              <li><a href="/api/alexandria/metrics">Live Metrics DB API</a></li>
             </ul>
           </div>
         </div>

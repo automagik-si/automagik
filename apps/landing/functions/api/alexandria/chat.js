@@ -79,6 +79,53 @@ function routePrice(input, output) {
   return Object.freeze({ input, output, blended: +((3 * input + output) / 4).toFixed(4) })
 }
 
+const LIVE_ECONOMICS_TTL_S = 60
+const liveEconomicsCache = new WeakMap()
+
+export function resetLiveEconomicsCacheForTests(db = null) {
+  if (db) liveEconomicsCache.delete(db)
+}
+
+export async function loadLiveRouteEconomics(env, currentSec = now()) {
+  const fallback = { pricing: ROUTE_PRICING, whPer1mOut: ROUTE_WH_PER_1M_OUT, fairBlendedUsd: FAIR_BLENDED_USD_PER_1M }
+  const db = env?.ALEXANDRIA_METRICS_DB
+  if (!db || typeof db.prepare !== 'function') return fallback
+  const cached = liveEconomicsCache.get(db)
+  if (cached && currentSec < cached.expiresAt) return cached.value
+  try {
+    const rows = await db
+      .prepare("SELECT feed_name, payload_json FROM metrics_feeds WHERE feed_name IN ('pricing', 'open')")
+      .all()
+    const byName = new Map((rows?.results ?? []).map(r => [r.feed_name, r.payload_json]))
+    const raw = byName.get('pricing') ?? byName.get('open')
+    if (typeof raw !== 'string' || !raw) {
+      liveEconomicsCache.set(db, { value: fallback, expiresAt: currentSec + LIVE_ECONOMICS_TTL_S })
+      return fallback
+    }
+    const parsed = JSON.parse(raw)
+    const models = Array.isArray(parsed?.models) ? parsed.models : []
+    const pricing = { ...ROUTE_PRICING }
+    const whPer1mOut = { ...ROUTE_WH_PER_1M_OUT }
+    for (const item of models) {
+      if (!item || typeof item !== 'object' || !ALLOWED_MODELS.has(item.model_id)) continue
+      if (Number.isFinite(item.input_usd_per_1m) && item.input_usd_per_1m >= 0
+        && Number.isFinite(item.output_usd_per_1m) && item.output_usd_per_1m >= 0) {
+        pricing[item.model_id] = routePrice(item.input_usd_per_1m, item.output_usd_per_1m)
+      }
+      if (Number.isFinite(item.wh_per_1m_out) && item.wh_per_1m_out > 0) {
+        whPer1mOut[item.model_id] = item.wh_per_1m_out
+      }
+    }
+    const eco = pricing['alex-eco']
+    const fairBlendedUsd = eco ? eco.blended : FAIR_BLENDED_USD_PER_1M
+    const value = { pricing: Object.freeze(pricing), whPer1mOut: Object.freeze(whPer1mOut), fairBlendedUsd }
+    liveEconomicsCache.set(db, { value, expiresAt: currentSec + LIVE_ECONOMICS_TTL_S })
+    return value
+  } catch {
+    return fallback
+  }
+}
+
 const PT_DIACRITICS_RE = /[ãõçáéíóúâêôà]/gi
 const PT_CUES_RE = /\b(?:ol[aá]|oi|tudo\s+bem|voc[eê]s?|fale|fala|portugu[eê]s|brasil(?:eiro)?|obrigad[oa]|por\s+favor|como|onde|quando|porque|por\s+que|quais|qual|pode|posso|quero|preciso|explic[ae]|fazer|falar|mensagem|imagem|foto|pre[cç]o|energia|custo|quanto|custa|muito|tamb[eé]m|aqui|agora|isso|ess[ae]|est[ae]|n[aã]o|sim|ent[aã]o|beleza|valeu|cara|opa|salve|massa|bora|t[aá]|t[oô]|pra|pro|comigo|sobre|l[aâ]mpada)\b/gi
 const EN_CUES_RE = /\b(?:hello|hi|hey|what|how|why|where|when|which|please|thanks?|can\s+you|could|would|should|explain|tell\s+me|this|that|these|those|with|from|about|your|you|fast|price|cost|energy|image|picture|photo|voice|speak|english|tokens|build|write|code|switch)\b/gi
@@ -708,8 +755,10 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
     upstream.body?.cancel?.().catch(() => {})
     return jsonResponse({ error: 'vision_unavailable' }, 503)
   }
-  const price = ROUTE_PRICING[served]
-  const whPer1mOut = ROUTE_WH_PER_1M_OUT[served] ?? ROUTE_WH_PER_1M_OUT['alex-eco']
+  const liveEcon = await loadLiveRouteEconomics(env, currentSec)
+  const price = liveEcon.pricing[served] ?? ROUTE_PRICING[served]
+  const whPer1mOut = liveEcon.whPer1mOut[served] ?? ROUTE_WH_PER_1M_OUT[served] ?? ROUTE_WH_PER_1M_OUT['alex-eco']
+  const fairBlendedUsd = liveEcon.fairBlendedUsd ?? FAIR_BLENDED_USD_PER_1M
   const siliconEffPct = ROUTE_SILICON_EFF_PCT[served] ?? ROUTE_SILICON_EFF_PCT['alex-eco']
   const siliconHeadroomPct = +(100 - siliconEffPct).toFixed(1)
   const fallback = served !== model
@@ -821,7 +870,7 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
           wh_per_1m_out: whPer1mOut,
           silicon_eff_pct: siliconEffPct,
           silicon_headroom_pct: siliconHeadroomPct,
-          fair_blended_usd_per_1m: FAIR_BLENDED_USD_PER_1M,
+          fair_blended_usd_per_1m: fairBlendedUsd,
           cost_usd: 0,
         }))
 
@@ -904,7 +953,7 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
           silicon_headroom_pct: siliconHeadroomPct,
           co2_g_br: co2GBr,
           route_usd_per_1m: price,
-          fair_blended_usd_per_1m: FAIR_BLENDED_USD_PER_1M,
+          fair_blended_usd_per_1m: fairBlendedUsd,
         }))
 
         // Release the main stream reader immediately before optional closing-note generation.

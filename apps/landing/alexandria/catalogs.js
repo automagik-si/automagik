@@ -1,4 +1,4 @@
-import { DEFAULT_ECONOMICS } from './gpu-economics.js?v=b29161bb'
+import { DEFAULT_ECONOMICS } from './gpu-economics.js?v=156dcf17'
 
 export const licenseLabels = new Map([
   ['apache-2.0', 'Apache-2.0'],
@@ -587,7 +587,28 @@ export function isOpenBooks(feed) {
     && text(manifesto.draft) && /^[a-f0-9]{64}$/.test(manifesto.sha256) && Boolean(safeHref(manifesto.url))
 }
 
+export function isDecisionRouters(feed) {
+  return record(feed) && feed.schema_version === '1.0' && text(feed.updated_at)
+    && text(feed.benchmark) && record(feed.winners)
+    && Array.isArray(feed.models) && feed.models.length > 0
+    && feed.models.every(m => record(m) && text(m.repo) && text(m.license)
+      && nonnegative(m.lat_p50_ms) && nonnegative(m.overall_acc_std_pct) && m.overall_acc_std_pct <= 100
+      && (m.overall_acc_shuf_pct == null || (nonnegative(m.overall_acc_shuf_pct) && m.overall_acc_shuf_pct <= 100))
+      && (m.order_invariance_pct == null || (nonnegative(m.order_invariance_pct) && m.order_invariance_pct <= 100)))
+    && unique(feed.models.map(m => m.repo))
+}
+
+export function isPowerTrioBench(feed) {
+  return record(feed) && feed.schema_version === '1.0' && text(feed.updated_at) && text(feed.title)
+    && Array.isArray(feed.controlled_5domain_shootout) && feed.controlled_5domain_shootout.length > 0
+    && record(feed.live_production_e2e_rtx_pro_6000_96gb)
+    && record(feed.live_production_e2e_rtx_pro_6000_96gb.live_e2e_scores)
+    && nonnegative(feed.live_production_e2e_rtx_pro_6000_96gb.live_e2e_scores.mean_4domain_live_pct)
+}
+
+export const METRICS_API_BASE = '/api/alexandria/metrics'
 const rawBase = 'https://raw.githubusercontent.com/automagik-si/alexandria/dev/'
+
 async function loadJSON(file, valid, remotePath) {
   const url = remotePath ? rawBase + remotePath : new URL(file, import.meta.url)
   const response = await fetch(url, {
@@ -599,12 +620,113 @@ async function loadJSON(file, valid, remotePath) {
   return data
 }
 
+export async function fetchMetricsManifest(fetchImpl = globalThis.fetch) {
+  if (typeof fetchImpl !== 'function') return null
+  try {
+    const res = await fetchImpl(METRICS_API_BASE, {
+      signal: AbortSignal.timeout(3500),
+      credentials: 'omit',
+      redirect: 'manual',
+      cache: 'no-cache',
+    })
+    if (!res || !res.ok) return null
+    const parsed = await res.json()
+    if (!record(parsed) || parsed.source !== 'd1' || !record(parsed.feeds)) return null
+    return parsed.feeds
+  } catch {
+    return null
+  }
+}
+
+export async function fetchLiveMetricsFeed(feedName, valid, fetchImpl = globalThis.fetch) {
+  if (typeof fetchImpl !== 'function' || !text(feedName)) return null
+  try {
+    const res = await fetchImpl(`${METRICS_API_BASE}/${encodeURIComponent(feedName)}`, {
+      signal: AbortSignal.timeout(4000),
+      credentials: 'omit',
+      redirect: 'manual',
+      cache: 'no-cache',
+    })
+    if (!res || !res.ok) return null
+    const data = await res.json()
+    if (!valid(data)) return null
+    return {
+      data,
+      sha256: res.headers?.get?.('x-alexandria-metrics-sha256') ?? null,
+      updatedAt: res.headers?.get?.('x-alexandria-metrics-updated') ?? null,
+      publishedAt: res.headers?.get?.('x-alexandria-metrics-published') ?? null,
+    }
+  } catch {
+    return null
+  }
+}
+
+function newestIsoTimestamp(candidates) {
+  let bestStr = null
+  let bestMs = -Infinity
+  for (const raw of candidates) {
+    if (!text(raw)) continue
+    const ms = Date.parse(raw)
+    if (Number.isFinite(ms) && ms > bestMs) {
+      bestMs = ms
+      bestStr = raw.trim()
+    }
+  }
+  return bestStr
+}
+
+// Silent background auto-hydration from Public Metrics DB (/api/alexandria/metrics).
+// Runs automatically on live HTTPS pages (or when force=true in tests) after instant bundled first paint.
+// Returns both validated payloads and truthful DB timestamps for the live status indicator.
+export async function hydrateFeedsWithMeta(feedSpecs, { fetchImpl = globalThis.fetch, force = false } = {}) {
+  const isHttps = globalThis.location?.protocol === 'https:'
+  if (!force && !isHttps) return null
+  const manifest = await fetchMetricsManifest(fetchImpl)
+  if (!manifest) return null
+  const available = Object.entries(feedSpecs).filter(([, spec]) => Boolean(manifest[spec.feed]))
+  if (!available.length) return null
+  const results = await Promise.all(available.map(async ([key, spec]) => {
+    const live = await fetchLiveMetricsFeed(spec.feed, spec.valid, fetchImpl)
+    if (!live) return null
+    const mEntry = manifest[spec.feed] ?? {}
+    return [key, {
+      data: live.data,
+      updatedAt: live.updatedAt ?? mEntry.updated_at_utc ?? null,
+      publishedAt: live.publishedAt ?? mEntry.published_at_utc ?? null,
+      sha256: live.sha256 ?? mEntry.sha256 ?? null,
+    }]
+  }))
+  const okEntries = results.filter(Boolean)
+  if (!okEntries.length) return null
+  const data = Object.fromEntries(okEntries.map(([key, item]) => [key, item.data]))
+  const publishedAtUtc = newestIsoTimestamp(okEntries.map(([, item]) => item.publishedAt))
+  const updatedAtUtc = newestIsoTimestamp(okEntries.map(([, item]) => item.updatedAt))
+  return {
+    data,
+    meta: {
+      source: 'd1',
+      publishedAtUtc,
+      updatedAtUtc,
+      timestampUtc: publishedAtUtc ?? updatedAtUtc,
+    },
+  }
+}
+
+export async function hydrateFeeds(feedSpecs, options = {}) {
+  const res = await hydrateFeedsWithMeta(feedSpecs, options)
+  return res?.data ?? null
+}
+
 export const loadModelCatalog = (fresh = false) => loadJSON('./data/model-cards.json', isModelCatalog,
   fresh ? 'web/model-cards/model-cards.json' : null)
 export const loadEngineRanking = (fresh = false) => loadJSON('./data/engine-quality-ranking.json', isEngineRanking,
   fresh ? 'intelligence-score/engine-quality-ranking.json' : null)
 export const loadAlexBench = (fresh = false) => loadJSON('./data/alex-bench.json', isAlexBench,
   fresh ? 'intelligence-score/alex-bench.json' : null)
+export const loadDecisionRouters = (fresh = false) => loadJSON('./data/decision-routers.json', isDecisionRouters,
+  fresh ? 'intelligence-score/decision-routers.json' : null)
+export const loadPowerTrioBench = (fresh = false) => loadJSON('./data/power-trio-bench.json', isPowerTrioBench,
+  fresh ? 'intelligence-score/power-trio-bench.json' : null)
 export const loadOpenBooks = () => loadJSON('./open.json', isOpenBooks)
 export const loadGPUEconomics = () => loadJSON('./data/gpu-economics.json', isGPUCatalog)
 export const loadRecipes = () => loadJSON('./data/recipes.json', isRecipeCatalog)

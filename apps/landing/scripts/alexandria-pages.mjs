@@ -102,6 +102,7 @@ const home = `    <header class="alex-hero" aria-labelledby="hero-title">
     <section class="highlights plinth" aria-labelledby="highlights-title">
       <div class="plinth-head">
         <h2 id="highlights-title">Verified catalog receipts</h2>
+        <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
       </div>
       <p id="home-status" class="muted" role="status">Loading the bundled receipts…</p>
       <dl id="highlights" class="highlight-grid"></dl>
@@ -176,6 +177,7 @@ const models = `    <header class="hero hero-monument models-hero">
         <div><dt>Price version</dt><dd id="price-version">—</dd></div>
       </dl>
       <div class="models-meta-actions">
+        <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
         <a class="models-feed-link" href="/alexandria/open.json">open.json</a>
         <button id="refresh-feeds" type="button" disabled>Refresh from GitHub</button>
       </div>
@@ -264,7 +266,10 @@ const benchmarks = `    <header class="hero hero-monument bench-hero">
           <p class="eyebrow">3-Pillar Scoreboard</p>
           <h2 id="scoreboard-title">Alex-Bench at a Glance</h2>
         </div>
-        <a class="scoreboard-drawer-link" href="#methodology-drawer">Methodology &amp; Raw Feeds ↓</a>
+        <div class="scoreboard-actions">
+          <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
+          <a class="scoreboard-drawer-link" href="#methodology-drawer">Methodology &amp; Raw Feeds ↓</a>
+        </div>
       </div>
       <div id="composite-banner" class="composite-banner" aria-label="Alex-Bench live composite summary"></div>
       <div id="scoreboard-grid" class="scoreboard-grid">
@@ -375,6 +380,33 @@ const benchmarks = `    <header class="hero hero-monument bench-hero">
       <div id="thinking-bars"></div>
     </section>
 
+    <section id="power-trio-section" class="section powertrio-section" aria-labelledby="powertrio-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Compound Open-Weight Routing · Live Production E2E</p>
+          <h2 id="powertrio-title">Power-Trio &amp; Multimodal Prefix Cache</h2>
+        </div>
+        <a class="button" href="/alexandria/recipes/">Power-Trio Hardware Recipe →</a>
+      </div>
+      <dl id="powertrio-kpis" class="proof-figures powertrio-kpis" aria-label="Power-Trio live production figures"></dl>
+      <div id="powertrio-tabs" class="choices quant-suite-tabs" role="group" aria-label="Select compound routing benchmark view"></div>
+      <div id="powertrio-chart-host" class="quant-suite-panel"></div>
+      <div id="powertrio-summary" class="quant-detail-strip" aria-live="polite"></div>
+    </section>
+
+    <section id="decision-router-section" class="section router-bench-section" aria-labelledby="router-bench-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Single-Forward-Pass Routing · 9 Commercial Apache-2.0 Models</p>
+          <h2 id="router-bench-title">Decision Router Shootout</h2>
+        </div>
+        <a class="button" href="/alexandria/models/#experts">Inspect Expert Pool →</a>
+      </div>
+      <div id="router-view-tabs" class="choices quant-suite-tabs" role="group" aria-label="Select decision router chart view"></div>
+      <div id="router-chart-host" class="quant-suite-panel"></div>
+      <div id="router-readout" class="pareto-readout" aria-live="polite" aria-label="Selected decision router details"></div>
+    </section>
+
     <section id="creator-section" class="section" aria-labelledby="creator-title">
       <div class="section-heading">
         <div>
@@ -416,8 +448,11 @@ const benchmarks = `    <header class="hero hero-monument bench-hero">
             <ul class="data-links">
               <li><a href="/alexandria/data/alex-bench.json">alex-bench.json</a></li>
               <li><a href="/alexandria/data/engine-quality-ranking.json">engine-quality-ranking.json</a></li>
+              <li><a href="/alexandria/data/power-trio-bench.json">power-trio-bench.json</a></li>
+              <li><a href="/alexandria/data/decision-routers.json">decision-routers.json</a></li>
               <li><a href="/alexandria/data/model-cards.json">model-cards.json</a></li>
               <li><a href="/alexandria/open.json">open.json</a></li>
+              <li><a href="/api/alexandria/metrics">Live Metrics DB API</a></li>
             </ul>
           </div>
         </div>
@@ -468,13 +503,14 @@ const recipes = `    <header class="hero hero-monument models-hero">
           <h2 id="recipes-title">GPU Recipes</h2>
           <p>Every measured single-GPU, multi-GPU, and datacenter recipe — exact GPU SKU, VRAM, engine, quantization, decode speed, power, and deploy command.</p>
         </div>
+        <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
       </div>
       <p id="recipes-status" class="muted" role="status">Loading verified GPU recipes…</p>
       <div id="recipes-controls" hidden>
         <div class="filter-bar models-filter-bar">
           <div id="recipe-filters" class="choices" role="group" aria-label="Filter GPU recipes"></div>
           <label class="search" for="recipe-search">Search GPU recipes
-            <input id="recipe-search" type="search" placeholder="RTX 5090, PRO 6000, SGLang, Strata, vision…" aria-controls="recipes-grid">
+            <input id="recipe-search" type="search" placeholder="RTX 5090, PRO 6000, A100, B200, Power-Trio, Adjudex, Drama 3…" aria-controls="recipes-grid">
           </label>
         </div>
         <p id="recipes-count" class="muted models-count" role="status"></p>
@@ -541,6 +577,7 @@ const calculator = `    <header class="hero hero-monument">
           <p id="methodology"></p>
         </div>
         <div class="comparison-options">
+          <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
           <label class="check"><input id="include-niche" type="checkbox"> Include multi-GPU, modded &amp; mining rigs</label>
           <label class="check"><input id="show-incompatible" type="checkbox" checked> Show incompatible GPUs</label>
         </div>
@@ -575,7 +612,10 @@ const open = `    <header class="hero hero-monument">
     <p id="open-status" class="muted" role="status">Loading the transparency feed…</p>
 
     <section class="section" aria-labelledby="economics-title">
-      <div class="section-heading"><h2 id="economics-title">Fair Economics</h2></div>
+      <div class="section-heading">
+        <h2 id="economics-title">Fair Economics</h2>
+        <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
+      </div>
       <dl id="open-economics" class="ledger-grid"></dl>
     </section>
     <section id="silicon-efficiency" class="section silicon-section" aria-labelledby="silicon-title">
@@ -598,8 +638,11 @@ const open = `    <header class="hero hero-monument">
         <li><a href="/alexandria/open.json">Open transparency feed (open.json)</a></li>
         <li><a href="/alexandria/data/model-cards.json">Model cards</a></li>
         <li><a href="/alexandria/data/alex-bench.json">Alex-Bench ledger</a></li>
+        <li><a href="/alexandria/data/power-trio-bench.json">Power-Trio &amp; MM cache bench</a></li>
+        <li><a href="/alexandria/data/decision-routers.json">Decision Router shootout</a></li>
         <li><a href="/alexandria/data/gpu-economics.json">GPU economics</a></li>
         <li><a href="/alexandria/data/engine-quality-ranking.json">Realism Mark ranking</a></li>
+        <li><a href="/api/alexandria/metrics">Live Metrics DB API</a></li>
         <li><a href="https://github.com/automagik-si/alexandria">Alexandria on GitHub ↗</a></li>
       </ul>
     </section>`

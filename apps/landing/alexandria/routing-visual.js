@@ -2,10 +2,10 @@
 // routing automatically through `alex-decide` to specialized open-weight experts.
 // Every metric is computed directly from bundled model-cards.json, open.json, alex-bench.json,
 // and gpu-economics.json receipts.
-import { isLiveVerified, licenseLabels, stageLabels } from './catalogs.js?v=b29161bb'
-import { badge, link, node, number } from './dom.js?v=b29161bb'
-import { price } from './frontier-chart.js?v=b29161bb'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=b29161bb'
+import { isLiveVerified, licenseLabels, stageLabels } from './catalogs.js?v=156dcf17'
+import { badge, link, node, number } from './dom.js?v=156dcf17'
+import { price } from './frontier-chart.js?v=156dcf17'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=156dcf17'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
@@ -22,7 +22,7 @@ const blended3to1 = econ => {
   return +((3 * econ.input_usd_per_1m + econ.output_usd_per_1m) / 4).toFixed(4)
 }
 
-export function buildRoutingArchitecture(catalog, open, alexBench, economics) {
+export function buildRoutingArchitecture(catalog, open, alexBench, economics, powerTrio = null) {
   const cards = Array.isArray(catalog?.cards) ? catalog.cards : []
   if (!cards.length) return null
   const byId = new Map(cards.map(card => [card.model_id, card]))
@@ -34,11 +34,14 @@ export function buildRoutingArchitecture(catalog, open, alexBench, economics) {
     ?.find(receipt => /^AIME 2025 \(32K\b/.test(receipt.benchmark))
   const gpqa = lead?.pillars?.artificial_analysis?.open_aa_mirror?.completed_receipts
     ?.find(receipt => /^GPQA-Diamond\b/.test(receipt.benchmark))
+  const liveE2e = powerTrio?.live_production_e2e_rtx_pro_6000_96gb?.live_e2e_scores ?? null
+  const mmRescue = powerTrio?.live_production_e2e_rtx_pro_6000_96gb?.multimodal_prefix_cache_rescue_verified_gateway ?? null
 
   const pick = ids => ids.map(id => byId.get(id)).filter(Boolean)
   const alex = byId.get('alex')
   const fast = byId.get('alex-fast')
   const voice = byId.get('alex-voice')
+  const stt = byId.get('alex-stt')
   const vision = byId.get('alex-vision')
   const ocr = byId.get('alex-ocr')
   const decide = byId.get('alex-decide')
@@ -48,50 +51,69 @@ export function buildRoutingArchitecture(catalog, open, alexBench, economics) {
   const fastTps = fast?.live_receipt?.median_decode_tps ?? alex?.live_receipt?.median_decode_tps ?? null
   const alexTps = alex?.live_receipt?.median_decode_tps ?? null
   const freeTps = free?.live_receipt?.median_decode_tps ?? null
+  const decideReceipt = decide?.live_receipt ?? null
+  const decideAccPct = decideReceipt && Number.isFinite(decideReceipt.quality_pass_rate)
+    ? +(decideReceipt.quality_pass_rate * 100).toFixed(1)
+    : null
+  const decideCoResP95Ms = decideReceipt && Number.isFinite(decideReceipt.p95_ttft_ms)
+    ? decideReceipt.p95_ttft_ms
+    : null
+  const decideIsoP95Ms = decideReceipt && Number.isFinite(decideReceipt.isolated_p95_ms)
+    ? decideReceipt.isolated_p95_ms
+    : null
+  const sttLive = stt?.stage === 'live_verified' || stt?.stage === 'live_deployed'
+  const powerTrioGain = Number.isFinite(liveE2e?.live_delta_over_solo_pp) ? liveE2e.live_delta_over_solo_pp : null
+  const mmPrefixHitPct = Number.isFinite(mmRescue?.t4_unseen_png2_after_pct) ? mmRescue.t4_unseen_png2_after_pct : null
 
   const groups = [
     {
       id: 'reasoning',
       title: 'Reasoning & Code',
-      trigger: 'Multi-step math, code, architecture, and deep analysis',
+      trigger: 'Multi-step math, code, architecture, and compound Power-Trio routing',
       badge: alexBlended != null ? `${price(alexBlended)}/1M` : 'At-cost floor',
       subline: `${alex?.economics?.wh_per_1m_out != null ? `${number(alex.economics.wh_per_1m_out, 2, 2)} Wh/1M` : '14.45 Wh/1M'}${floorEff != null ? ` · ${number(floorEff, 1, 1)}% silicon` : ''}`,
       primaryCard: alex,
       memberIds: pick(['alex', 'alex-eco', 'alex-code', 'alex-finops', 'alex-cx']).map(c => c.model_id),
-      performance: `${alexTps ? `${number(alexTps, 1, 1)} tok/s live` : 'Verified'}${aime ? ` · AIME ${number(aime.score_pct, 1, 1)}%` : ''}${gpqa ? ` · GPQA ${number(gpqa.score_pct, 1, 1)}%` : ''}`,
+      performance: `${alexTps ? `${number(alexTps, 1, 1)} tok/s live` : 'Verified'}${powerTrioGain != null ? ` · +${number(powerTrioGain, 1, 1)} pp Power-Trio` : ''}${aime ? ` · AIME ${number(aime.score_pct, 1, 1)}%` : ''}${gpqa ? ` · GPQA ${number(gpqa.score_pct, 1, 1)}%` : ''}`,
       economics: `${alexBlended != null ? `${price(alexBlended)}/1M blended` : '—'} · ${alex?.economics?.wh_per_1m_out != null ? `${number(alex.economics.wh_per_1m_out, 2, 2)} Wh/1M` : '—'}`,
     },
     {
       id: 'instant',
       title: 'Instant & Voice',
-      trigger: 'Sub-second replies, live speech turns, and interactive chat',
+      trigger: 'Sub-second replies, live Drama 3 speech, and 4-way PT-BR STT',
       badge: fastTps ? `${number(fastTps, 1, 1)} tok/s` : 'Low latency',
-      subline: `${voice?.live_receipt?.p95_ttft_ms ? `${number(voice.live_receipt.p95_ttft_ms, 0)} ms TTFT` : 'Fast stream'} · EN & PT-BR`,
+      subline: `${voice?.live_receipt?.p95_ttft_ms ? `${number(voice.live_receipt.p95_ttft_ms, 0)} ms TTFT` : 'Fast stream'} · EN & PT-BR${sttLive ? ' · Live STT' : ''}`,
       primaryCard: fast ?? voice ?? alex,
       memberIds: pick(['alex-fast', 'alex-voice', 'alex-swarm', 'alex-turn', 'alex-stt']).map(c => c.model_id),
-      performance: `${fastTps ? `${number(fastTps, 1, 1)} tok/s median` : 'Measured'}${fast?.live_receipt?.p95_ttft_ms ? ` · ${number(fast.live_receipt.p95_ttft_ms, 0)} ms WAN TTFT p95` : ''}`,
+      performance: `${fastTps ? `${number(fastTps, 1, 1)} tok/s median` : 'Measured'}${fast?.live_receipt?.p95_ttft_ms ? ` · ${number(fast.live_receipt.p95_ttft_ms, 0)} ms WAN TTFT p95` : ''}${sttLive ? ' · PT-BR telephony STT deployed' : ''}`,
       economics: `${voice ? `${price(blended3to1(voice.economics))}/1M voice` : '—'}${fast ? ` · ${price(blended3to1(fast.economics))}/1M turbo` : ''}`,
     },
     {
       id: 'vision',
       title: 'Vision & Document OCR',
       trigger: 'Images, screenshots, charts, tables, and dense PDFs',
-      badge: 'Multimodal',
+      badge: mmPrefixHitPct != null ? `${number(mmPrefixHitPct, 0)}% MM hit` : 'Multimodal',
       subline: `${vision?.current_open_choice?.repo ?? 'Qwen/Qwen4-35B-A3B'} + Docling`,
       primaryCard: vision ?? ocr ?? alex,
       memberIds: pick(['alex-vision', 'alex-ocr', 'alex-ocr-triage']).map(c => c.model_id),
-      performance: 'Native image & chart reasoning + layout-preserving OCR',
+      performance: mmPrefixHitPct != null
+        ? `Native image & chart reasoning · ${number(mmPrefixHitPct, 1, 1)}% unseen-PNG prefix hit`
+        : 'Native image & chart reasoning + layout-preserving OCR',
       economics: `${vision ? `${price(blended3to1(vision.economics))}/1M vision` : '—'}${ocr ? ` · ${number(ocr.economics.wh_per_1m_out, 1, 1)} Wh/1M OCR` : ''}`,
     },
     {
       id: 'cognition',
       title: 'Memory, Retrieval & Guard',
-      trigger: 'Routing, embeddings, reranking, temporal facts, and safety',
-      badge: decide?.economics?.wh_per_1m_out != null ? `${number(decide.economics.wh_per_1m_out, 2, 2)} Wh/1M` : '< 1 Wh/1M',
-      subline: 'Compact sub-1B specialists · < 15 ms',
+      trigger: 'Single-forward-pass routing, embeddings, reranking, and safety',
+      badge: decideAccPct != null ? `${number(decideAccPct, 1, 1)}% acc` : (decide?.economics?.wh_per_1m_out != null ? `${number(decide.economics.wh_per_1m_out, 2, 2)} Wh/1M` : '< 1 Wh/1M'),
+      subline: decideIsoP95Ms != null
+        ? `${number(decideIsoP95Ms, 1, 1)} ms isolated · ${number(decideCoResP95Ms, 0)} ms co-res p95`
+        : (decideCoResP95Ms != null ? `${number(decideCoResP95Ms, 1, 1)} ms co-res p95` : 'Single-forward-pass specialists'),
       primaryCard: decide ?? byId.get('alex-guard') ?? alex,
       memberIds: pick(['alex-decide', 'alex-decide-pro', 'alex-date', 'alex-memory-guard', 'alex-embed-v1', 'alex-embed-omni-v1', 'alex-rerank', 'alex-guard']).map(c => c.model_id),
-      performance: `${alex?.speed_sla?.max_router_overhead_ms ? `<= ${number(alex.speed_sla.max_router_overhead_ms, 0)} ms router budget` : '< 15 ms budget'} · ${radix ? `${number(radix.warmed_8k_prefix_hit_pct, 1, 1)}% prefix KV hit` : 'Radix cached'}`,
+      performance: decideReceipt
+        ? `${decideReceipt.prompts_passed}/${decideReceipt.prompts_total} live routing (${number(decideAccPct, 1, 1)}%) · ${number(decideCoResP95Ms, 1, 1)} ms co-res p95${decideIsoP95Ms != null ? ` (${number(decideIsoP95Ms, 1, 1)} ms isolated)` : ''}`
+        : `${alex?.speed_sla?.max_router_overhead_ms ? `<= ${number(alex.speed_sla.max_router_overhead_ms, 0)} ms router budget` : '< 30 ms budget'} · ${radix ? `${number(radix.warmed_8k_prefix_hit_pct, 1, 1)}% prefix KV hit` : 'Radix cached'}`,
       economics: `${decide ? `${price(decide.economics.input_usd_per_1m)}/1M input · ${number(decide.economics.wh_per_1m_out, 2, 2)} Wh/1M` : 'Sub-cent specialists'}`,
     },
     {
@@ -119,9 +141,13 @@ export function buildRoutingArchitecture(catalog, open, alexBench, economics) {
   return {
     totalExperts: cards.length,
     liveVerified: cards.filter(isLiveVerified).length,
-    routerRepo: decide?.current_open_choice?.repo ?? 'hindsight-ai/hs-decide-1-flash',
-    routerOverheadMs: alex?.speed_sla?.max_router_overhead_ms ?? 25,
+    routerRepo: decide?.current_open_choice?.repo ?? 'newsbang/adjudex-4b-v7',
+    routerAccPct: decideAccPct,
+    routerOverheadMs: decideCoResP95Ms ?? alex?.speed_sla?.max_router_overhead_ms ?? 25,
+    routerIsolatedP95Ms: decideIsoP95Ms,
     prefixCachePct: radix?.warmed_8k_prefix_hit_pct ?? 99.4,
+    powerTrioGainPp: powerTrioGain,
+    mmPrefixHitPct,
     groups,
   }
 }
@@ -184,8 +210,11 @@ function renderRoutingSvg(arch, selectedIndex, onSelect) {
     svgNode('rect', { class: 'routing-box routing-box-router', x: rtrX, y: rtrY, width: rtrW, height: rtrH, rx: 12 }),
     svgNode('text', { class: 'routing-kicker', x: rtrX + 16, y: rtrY + 25 }, 'DECISION ROUTER'),
     svgNode('text', { class: 'routing-title', x: rtrX + 16, y: rtrY + 50 }, 'alex-decide'),
-    svgNode('text', { class: 'routing-sub', x: rtrX + 16, y: rtrY + 72 }, `<= ${number(arch.routerOverheadMs, 0)} ms · ${number(arch.prefixCachePct, 1, 1)}% KV hit`),
-    svgNode('text', { class: 'routing-sub-mono', x: rtrX + 16, y: rtrY + 92 }, `${arch.totalExperts} open experts`),
+    svgNode('text', { class: 'routing-sub', x: rtrX + 16, y: rtrY + 72 },
+      arch.routerAccPct != null
+        ? `${number(arch.routerAccPct, 1, 1)}% acc · ${number(arch.prefixCachePct, 1, 1)}% KV hit`
+        : `<= ${number(arch.routerOverheadMs, 0)} ms · ${number(arch.prefixCachePct, 1, 1)}% KV hit`),
+    svgNode('text', { class: 'routing-sub-mono', x: rtrX + 16, y: rtrY + 92 }, `${arch.totalExperts} open experts · ${arch.liveVerified} live`),
   )
   svg.append(routerGroup)
 
@@ -233,6 +262,7 @@ function renderRoutingSvg(arch, selectedIndex, onSelect) {
       class: `routing-expert${isSelected ? ' is-selected' : ''}`,
       role: 'button',
       tabindex: '0',
+      'data-routing-idx': String(index),
       'aria-pressed': String(isSelected),
       'aria-label': `${group.title}: ${group.badge}. ${group.trigger}`,
     })
@@ -246,7 +276,7 @@ function renderRoutingSvg(arch, selectedIndex, onSelect) {
     g.addEventListener('keydown', event => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
-        onSelect(index)
+        onSelect(index, { restoreFocus: true })
       }
     })
     svg.append(g)
@@ -315,9 +345,9 @@ function renderRoutingReadout(host, group) {
   host.replaceChildren(head, grid)
 }
 
-export function mountRoutingVisual(host, catalog, open, alexBench, economics) {
+export function mountRoutingVisual(host, catalog, open, alexBench, economics, powerTrio = null) {
   if (!host) return null
-  const arch = buildRoutingArchitecture(catalog, open, alexBench, economics)
+  const arch = buildRoutingArchitecture(catalog, open, alexBench, economics, powerTrio)
   if (!arch) {
     host.replaceChildren(node('p', 'muted', 'Routing architecture telemetry could not be loaded.'))
     return null
@@ -330,9 +360,9 @@ export function mountRoutingVisual(host, catalog, open, alexBench, economics) {
   const readout = node('div', 'routing-readout')
   readout.setAttribute('aria-live', 'polite')
 
-  const select = index => {
+  const select = (index, { restoreFocus = false } = {}) => {
     selected = index
-    paint()
+    paint({ restoreFocusIdx: restoreFocus ? index : null })
   }
 
   const buttons = arch.groups.map((group, index) => {
@@ -344,10 +374,13 @@ export function mountRoutingVisual(host, catalog, open, alexBench, economics) {
   })
   pills.replaceChildren(...buttons)
 
-  function paint() {
+  function paint({ restoreFocusIdx = null } = {}) {
     buttons.forEach((button, index) => button.setAttribute('aria-pressed', String(index === selected)))
     stage.replaceChildren(renderRoutingSvg(arch, selected, select))
     renderRoutingReadout(readout, arch.groups[selected])
+    if (restoreFocusIdx != null) {
+      stage.querySelector(`[data-routing-idx="${restoreFocusIdx}"]`)?.focus?.({ preventScroll: true })
+    }
   }
 
   paint()

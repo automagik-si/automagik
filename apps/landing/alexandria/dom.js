@@ -1,4 +1,4 @@
-import { safeHref } from './catalogs.js?v=b29161bb'
+import { safeHref } from './catalogs.js?v=156dcf17'
 
 export const byId = id => document.getElementById(id)
 export const number = (value, digits = 1, minimumFractionDigits = 0) => Number.isFinite(value)
@@ -61,4 +61,58 @@ export function cell(primary, secondary, numeric = false) {
   const result = node('td', numeric ? 'number' : '', primary)
   if (secondary) result.append(node('small', '', secondary))
   return result
+}
+
+export function formatUtcStamp(raw) {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed
+  const ms = Date.parse(trimmed)
+  if (!Number.isFinite(ms)) return ''
+  const iso = new Date(ms).toISOString()
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`
+}
+
+export function formatRelativeAge(raw, nowMs = Date.now()) {
+  if (typeof raw !== 'string' || !raw.includes('T')) return ''
+  const ms = Date.parse(raw)
+  if (!Number.isFinite(ms)) return ''
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000))
+  if (diffSec < 60) return 'just now'
+  const mins = Math.floor(diffSec / 60)
+  if (mins < 60) return `${mins}m ago`
+  const hours = Math.floor(mins / 60)
+  if (hours < 48) return `${hours}h ago`
+  return `${Math.floor(hours / 24)}d ago`
+}
+
+export function formatLiveMetricsBadge({ source = 'bundled', timestampUtc = null, nowMs = Date.now() } = {}) {
+  const stamp = formatUtcStamp(timestampUtc)
+  if (source === 'live') {
+    const age = formatRelativeAge(timestampUtc, nowMs)
+    return {
+      isLive: true,
+      label: stamp ? `Live · Updated ${stamp}${age ? ` (${age})` : ''}` : 'Live · Public Metrics DB',
+      title: timestampUtc ? `${timestampUtc} · Live Public Metrics DB` : 'Live Public Metrics DB',
+    }
+  }
+  return {
+    isLive: false,
+    label: stamp ? `Bundled snapshot · ${stamp}` : 'Bundled snapshot',
+    title: 'Bundled snapshot · updates automatically when live Metrics DB is reachable',
+  }
+}
+
+export function renderLiveMetricsBadge(host, info = {}) {
+  if (!host) return null
+  const formatted = formatLiveMetricsBadge(info)
+  const pill = node('span', `metrics-pill ${formatted.isLive ? 'is-live' : 'is-bundled'}`)
+  pill.dataset.metricsSource = formatted.isLive ? 'live' : 'bundled'
+  pill.title = formatted.title
+  const dot = node('span', 'metrics-dot')
+  dot.setAttribute('aria-hidden', 'true')
+  pill.append(dot, document.createTextNode(formatted.label))
+  host.replaceChildren(pill)
+  return formatted
 }

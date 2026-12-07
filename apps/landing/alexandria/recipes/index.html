@@ -8,9 +8,9 @@
   <link rel="canonical" href="https://automagik.si/alexandria/recipes/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
-  <link rel="stylesheet" href="/alexandria/alexandria.css?v=27e3f6e5">
-  <script src="/alexandria/theme.js?v=b29161bb"></script>
-  <script type="module" src="/alexandria/alexandria.js?v=b29161bb"></script>
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=a3d5887b">
+  <script src="/alexandria/theme.js?v=156dcf17"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=156dcf17"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -86,13 +86,14 @@
           <h2 id="recipes-title">GPU Recipes</h2>
           <p>Every measured single-GPU, multi-GPU, and datacenter recipe — exact GPU SKU, VRAM, engine, quantization, decode speed, power, and deploy command.</p>
         </div>
+        <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
       </div>
       <p id="recipes-status" class="muted" role="status">Loading verified GPU recipes…</p>
       <div id="recipes-controls" hidden>
         <div class="filter-bar models-filter-bar">
           <div id="recipe-filters" class="choices" role="group" aria-label="Filter GPU recipes"></div>
           <label class="search" for="recipe-search">Search GPU recipes
-            <input id="recipe-search" type="search" placeholder="RTX 5090, PRO 6000, SGLang, Strata, vision…" aria-controls="recipes-grid">
+            <input id="recipe-search" type="search" placeholder="RTX 5090, PRO 6000, A100, B200, Power-Trio, Adjudex, Drama 3…" aria-controls="recipes-grid">
           </label>
         </div>
         <p id="recipes-count" class="muted models-count" role="status"></p>

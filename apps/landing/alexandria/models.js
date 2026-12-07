@@ -2,13 +2,13 @@
 // Expert Pool Registry. Powered directly by bundled alex-bench.json, open.json, gpu-economics.json,
 // and model-cards.json (with live fail-closed GitHub refresh for the 25-expert catalog).
 import {
-  accessBreakdown, accessLabels, isLiveVerified, licenseLabels, loadAlexBench,
-  loadGPUEconomics, loadModelCatalog, loadOpenBooks, stageLabels,
-} from './catalogs.js?v=b29161bb'
-import { badge, byId, choiceButton, link, node, number, usd } from './dom.js?v=b29161bb'
-import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=b29161bb'
-import { mountRefresh } from './refresh.js?v=b29161bb'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=b29161bb'
+  accessBreakdown, accessLabels, hydrateFeedsWithMeta, isAlexBench, isGPUCatalog, isLiveVerified, isModelCatalog,
+  isOpenBooks, licenseLabels, loadAlexBench, loadGPUEconomics, loadModelCatalog, loadOpenBooks, stageLabels,
+} from './catalogs.js?v=156dcf17'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=156dcf17'
+import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=156dcf17'
+import { mountRefresh } from './refresh.js?v=156dcf17'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=156dcf17'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}) {
@@ -190,13 +190,22 @@ function expertRow(card) {
     statusCell.append(node('span', `exp-receipt${passed ? ' is-pass' : ' is-warn'}`, verdictLabel))
   }
 
-  // 4. Measured Speed & TTFT
+  // 4. Measured Speed & TTFT (single-forward-pass routers report co-resident & isolated p95 explicitly)
   const speedCell = node('td', 'exp-col-num')
   speedCell.dataset.label = 'Measured Speed'
-  if (liveReceipt) {
+  if (liveReceipt && liveReceipt.median_decode_tps > 0) {
     speedCell.append(
       node('span', 'aa-val', `${number(liveReceipt.median_decode_tps, 1, 1)} tok/s`),
       node('span', 'aa-sub', `${number(liveReceipt.p95_ttft_ms, 0)} ms p95 TTFT`),
+    )
+  } else if (liveReceipt && liveReceipt.p95_ttft_ms > 0) {
+    const scopeLabel = liveReceipt.latency_scope === 'co_resident_live_audit' ? 'co-res p95' : 'p95'
+    const subLabel = Number.isFinite(liveReceipt.isolated_p95_ms)
+      ? `${number(liveReceipt.isolated_p95_ms, 1, 1)} ms isolated p95`
+      : `${number(liveReceipt.quality_pass_rate * 100, 1, 1)}% pass rate`
+    speedCell.append(
+      node('span', 'aa-val', `${number(liveReceipt.p95_ttft_ms, 1, 1)} ms ${scopeLabel}`),
+      node('span', 'aa-sub', subLabel),
     )
   } else {
     speedCell.append(node('span', 'aa-val aa-na', '—'))
@@ -387,37 +396,59 @@ export async function mountModels() {
     loadAlexBench(),
     loadOpenBooks(),
     loadGPUEconomics(),
-    mountRefresh(loadModelCatalog, renderExperts, feed => `Catalog & receipts dated ${feed.updated_at}.`),
+    mountRefresh(
+      loadModelCatalog,
+      renderExperts,
+      feed => `Catalog & receipts dated ${feed.updated_at}.`,
+      {
+        hydrateSpecs: { feed: 'model-cards', valid: isModelCatalog },
+        bundledTimestamp: feed => feed.updated_at,
+      },
+    ),
   ])
 
-  allLeaderboardRows = buildLeaderboardRows(alexBench, open, economics)
-  const openCount = allLeaderboardRows.filter(r => r.openWeights).length
-  const closedCount = allLeaderboardRows.length - openCount
-  lbScope.replaceChildren(
-    choiceButton(`All (${allLeaderboardRows.length})`, 'all'),
-    choiceButton(`Alex & Open Weights (${openCount})`, 'open'),
-    choiceButton(`Closed Frontier (${closedCount})`, 'closed'),
-  )
-  const lbTab = viewTabs.querySelector('button[value="leaderboard"]')
-  if (lbTab) lbTab.textContent = `Leaderboard (${allLeaderboardRows.length})`
-
-  // Crisp 4-KPI strip at top of Models page (standalone metrics, zero single-competitor hype)
-  const alexRow = allLeaderboardRows.find(r => r.isAlex)
-  const kpiHost = byId('models-kpis')
-  if (kpiHost && alexRow) {
-    const silicon = buildSiliconEfficiencySeries(economics)
-    const lead = alexBench?.models?.[0]
-    kpiHost.replaceChildren(
-      kpiCell('Unified API', 'model: alex', `Auto-routed · ${expertEntries.length || 25} open experts`),
-      kpiCell('AA Intelligence v5.0.2', number(alexRow.intelligence, 1, 1),
-        lead?.alex_bench_mean_100 != null ? `Alex-Bench ${number(lead.alex_bench_mean_100, 2, 2)}/100 · ${lead.pillars_complete} verified` : 'Apache-2.0 open weights'),
-      kpiCell('At-Cost Blended / 1M', price(alexRow.blendedUsd), '0% launch margin · $0.00 spare capacity'),
-      kpiCell('Silicon Efficiency', silicon ? `${number(silicon.current.siliconEfficiencyPct, 1, 1)}%` : '—',
-        silicon ? `${number(silicon.current.measuredWhPer1m, 2, 2)} Wh/1M · ${number(silicon.current.physicalHeadroomPct, 1, 1)}% headroom` : 'Measured'),
+  const lbState = { alexBench, open, economics }
+  function applyLeaderboardFeeds(cur) {
+    allLeaderboardRows = buildLeaderboardRows(cur.alexBench, cur.open, cur.economics)
+    const openCount = allLeaderboardRows.filter(r => r.openWeights).length
+    const closedCount = allLeaderboardRows.length - openCount
+    lbScope.replaceChildren(
+      choiceButton(`All (${allLeaderboardRows.length})`, 'all'),
+      choiceButton(`Alex & Open Weights (${openCount})`, 'open'),
+      choiceButton(`Closed Frontier (${closedCount})`, 'closed'),
     )
+    const lbTab = viewTabs.querySelector('button[value="leaderboard"]')
+    if (lbTab) lbTab.textContent = `Leaderboard (${allLeaderboardRows.length})`
+
+    // Crisp 4-KPI strip at top of Models page (standalone metrics, zero single-competitor hype)
+    const alexRow = allLeaderboardRows.find(r => r.isAlex)
+    const kpiHost = byId('models-kpis')
+    if (kpiHost && alexRow) {
+      const silicon = buildSiliconEfficiencySeries(cur.economics)
+      const lead = cur.alexBench?.models?.[0]
+      kpiHost.replaceChildren(
+        kpiCell('Unified API', 'model: alex', `Auto-routed · ${expertEntries.length || 25} open experts`),
+        kpiCell('AA Intelligence v5.0.2', number(alexRow.intelligence, 1, 1),
+          lead?.alex_bench_mean_100 != null ? `Alex-Bench ${number(lead.alex_bench_mean_100, 2, 2)}/100 · ${lead.pillars_complete} verified` : 'Apache-2.0 open weights'),
+        kpiCell('At-Cost Blended / 1M', price(alexRow.blendedUsd), '0% launch margin · $0.00 spare capacity'),
+        kpiCell('Silicon Efficiency', silicon ? `${number(silicon.current.siliconEfficiencyPct, 1, 1)}%` : '—',
+          silicon ? `${number(silicon.current.measuredWhPer1m, 2, 2)} Wh/1M · ${number(silicon.current.physicalHeadroomPct, 1, 1)}% headroom` : 'Measured'),
+      )
+    }
+    renderLeaderboard()
   }
 
-  renderLeaderboard()
+  applyLeaderboardFeeds(lbState)
+  hydrateFeedsWithMeta({
+    alexBench: { feed: 'alex-bench', valid: isAlexBench },
+    open: { feed: 'open', valid: isOpenBooks },
+    economics: { feed: 'gpu-economics', valid: isGPUCatalog },
+  }).then(res => {
+    if (!res) return
+    Object.assign(lbState, res.data)
+    applyLeaderboardFeeds(lbState)
+    renderLiveMetricsBadge(byId('live-metrics-status'), { source: 'live', timestampUtc: res.meta.timestampUtc })
+  }).catch(() => {})
 }
 
 function kpiCell(label, value, note) {

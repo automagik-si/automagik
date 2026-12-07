@@ -1,6 +1,6 @@
 {
   "schema_version": "1.1",
-  "updated_at": "2026-12-05",
+  "updated_at": "2026-12-07",
   "model": "Qwen/Qwen4-35B-A3B",
   "catalog_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/recipes.json",
   "methodology_note": "All throughput, TTFT, and GPU power values are directly measured receipts (200 ms nvidia-smi telemetry, temperature=1.0, reasoning_effort=high on coding workloads; Open Tokens = tokens produced by open-weight models during inference, never a tradable crypto token). Entries without a completed Realism-Bench v2.0 run set bench=null rather than fabricating scores.",
@@ -9,7 +9,7 @@
     "kwh_rate_usd": 0.15,
     "power_overhead": 1.1,
     "horizon_months": 24,
-    "residual_pct": 0.30,
+    "residual_pct": 0.3,
     "rent_idle_factor": 1.3,
     "rent_storage_usd_month": 5,
     "local_cache_miss_rate": 0.05,
@@ -121,6 +121,35 @@
       "rent_sku_match": "exact",
       "price_as_of": "2026-12-05",
       "price_source": "Vast.ai 4× CMP 170HX 64GB cluster per-GPU ($0.431/h; live 1× floor $0.373/h); secondary salvage broker estimate ~$1,200 (no retail MSRP)"
+    },
+    "a100-sxm4-80gb": {
+      "name": "1× NVIDIA A100-SXM4-80GB (HBM2e 2,039 GB/s)",
+      "arch": "Ampere SM80",
+      "vram_gib_total": 80,
+      "tdp_watts_total": 400,
+      "config_price_usd": 12000,
+      "host_rig_price_usd": 2000,
+      "rent_usd_per_hr": 0.485,
+      "rent_all_in_usd_per_hr": 0.594,
+      "rent_kind": "spot_interruptible",
+      "rent_sku_match": "exact",
+      "price_as_of": "2026-12-06",
+      "price_source": "Vast.ai live measured 1× A100-SXM4-80GB ($0.485/h GPU spot, $0.594/h all-in incl. disk)",
+      "rig_class": "datacenter_gpu"
+    },
+    "b200-180gb": {
+      "name": "1× NVIDIA B200 180GB (HBM3e 8,000 GB/s)",
+      "arch": "Blackwell SM100",
+      "vram_gib_total": 180,
+      "tdp_watts_total": 1000,
+      "config_price_usd": 38000,
+      "host_rig_price_usd": 4000,
+      "rent_usd_per_hr": 5.005,
+      "rent_kind": "spot_interruptible",
+      "rent_sku_match": "exact",
+      "price_as_of": "2026-12-06",
+      "price_source": "Vast.ai live measured 1× NVIDIA B200 180GB ($5.005/h GPU spot)",
+      "rig_class": "datacenter_gpu"
     }
   },
   "entries": [
@@ -653,6 +682,46 @@
         }
       },
       "bench": null
+    }
+  ],
+  "tts_entries": [
+    {
+      "recipe_id": "fishaudio-drama-3/rtx-5090-32gb/sglang-omni-int4-streaming",
+      "gpu": "rtx-5090-32gb",
+      "model": "fishaudio/drama-3-int4",
+      "license_scope": "product-assistant-voice",
+      "engine": "SGLang-Omni",
+      "engine_version": "v0.2.0 (hongccc/sglang-omni:dev, torch 2.14.1+cu130, CUDA 13.0 SM120)",
+      "weights_quant": "Hybrid W4A16 GPTQ-Marlin routed experts/attn + BF16 shared expert & audio decoder",
+      "kv_quant": "bf16",
+      "fit": {
+        "parallel_slots": 16,
+        "kv_tokens_bf16": 50606,
+        "peak_vram_mib": 29913,
+        "total_vram_mib": 32607,
+        "sample_rate_hz": 44100
+      },
+      "measured": {
+        "measured_at": "2026-12-06",
+        "c1_plain_ttfa_p50_ms": 40.7,
+        "c1_plain_ttfa_p95_ms": 41.6,
+        "c1_plain_rtf_mean": 0.119,
+        "c1_cloned_ttfa_p50_ms": 52.1,
+        "c4_cloned_ttfa_p50_ms": 64.5,
+        "c8_plain_ttfa_p50_ms": 71.0,
+        "c16_plain_ttfa_p50_ms": 228.8,
+        "c16_plain_rtf_mean": 0.267,
+        "c16_aggregate_x_realtime": 50.37,
+        "barge_in_cancel_p50_ms": 0.13,
+        "barge_in_cancel_p95_ms": 0.19,
+        "wh_per_1000_audio_s_c16": 1.855,
+        "wh_per_speech_hr_c16": 6.68,
+        "avg_watts_c16": 336.0,
+        "peak_watts_c16": 368.0,
+        "usd_per_speech_hr_br_5090_at_0_7611": 0.0151,
+        "usd_per_speech_hr_us_5090_at_0_59": 0.0117,
+        "receipt_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/fishaudio-drama3/gpus/rtx-5090-32gb/BENCHMARKS.md"
+      }
     }
   ]
 }

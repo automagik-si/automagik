@@ -1,0 +1,366 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-07",
+  "title": "Alex 1-GPU Power-Trio 5-Domain Specialist Ceiling & Live Production E2E Receipt",
+  "license": "apache-2.0",
+  "zero_thinking_truncation_proof": {
+    "model": "Qwen/Qwen4-35B-A3B (UD-Q4_K_XL, IFBench-40, max_tokens=4096)",
+    "without_reasoning_budget": {
+      "empty_trunc": 20,
+      "strict_pct": 22.5,
+      "loose_pct": 25.0
+    },
+    "with_reasoning_budget_2560": {
+      "empty_trunc": 0,
+      "strict_pct": 37.5,
+      "loose_pct": 45.0
+    },
+    "delta_strict_pp": 15.0,
+    "delta_loose_pp": 20.0
+  },
+  "lossless_bf16_in_nvfp4_merge": {
+    "base": "RadixArk/Qwen4-35B-A3B-NVFP4",
+    "adapter": "Sypher760/Qwen4-35B-A3B-AntiSlop-LoRA",
+    "scale": 0.75,
+    "targets_matched_pure_bf16": "160/160",
+    "quantized_targets_touched": 0,
+    "cpu_merge_wall_s": 28.8,
+    "re_quantization_required": false
+  },
+  "controlled_5domain_shootout": [
+    {
+      "arm": "01_qwen4_35b_base",
+      "repo": "Qwen/Qwen4-35B-A3B (UD-Q4_K_XL)",
+      "license": "Apache-2.0",
+      "vram_mib_pro5000": 24888,
+      "decode_tps_per_slot_c6": "54.6-87.6",
+      "d1_ifbench40": {
+        "n": 40,
+        "strict_pct": 37.5,
+        "loose_pct": 45.0,
+        "empty_trunc": 0,
+        "strict_ok": 15,
+        "loose_ok": 18
+      },
+      "d2_unfold_pt77": {
+        "expr_pt": 91.2,
+        "say_pt": 98.7,
+        "real_cjk_leaks": 1,
+        "empty": 0
+      },
+      "d3_prose16": {
+        "n": 16,
+        "clean_pass_pct": 18.8,
+        "em_dashes_per_1k": 15.34,
+        "slop_per_1k": 0.0,
+        "hdr_prompts": 3,
+        "cjk_leaks": 0
+      },
+      "d4_stem16": {
+        "n": 16,
+        "acc_pct": 93.75,
+        "correct": 15,
+        "empty": 0,
+        "missed": [
+          "math_03(3/2!=2)"
+        ]
+      },
+      "d5_coding12_rb2560": {
+        "n": 12,
+        "passed": 10,
+        "pass_pct": 83.33,
+        "avg_comp_tok": 2755.3,
+        "avg_wall_ms": 35435.9,
+        "failed": [
+          "swe_04_kv_radix_tree",
+          "swe_05_streaming_sse_parser"
+        ]
+      }
+    },
+    {
+      "arm": "02_qwen4_35b_pi_agent",
+      "repo": "jamesarslan/Qwen4-35B-A3B-Pi-Agent-LoRA v2.0",
+      "license": "Apache-2.0",
+      "d1_ifbench40": {
+        "n": 40,
+        "strict_pct": 37.5,
+        "loose_pct": 45.0,
+        "empty_trunc": 0,
+        "strict_ok": 15,
+        "loose_ok": 18
+      },
+      "d2_unfold_pt77": {
+        "expr_pt": 88.9,
+        "say_pt": 97.4,
+        "real_cjk_leaks": 0
+      },
+      "d3_prose16": {
+        "n": 16,
+        "clean_pass_pct": 18.8,
+        "em_dashes_per_1k": 13.24,
+        "slop_per_1k": 0.0,
+        "hdr_prompts": 3,
+        "cjk_leaks": 0
+      },
+      "d4_stem16": {
+        "n": 16,
+        "acc_pct": 93.75,
+        "correct": 15,
+        "empty": 0,
+        "missed": [
+          "math_03(3/2!=2)"
+        ]
+      },
+      "d5_coding12_rb2560": null,
+      "verdict": "REJECTED (0 gain on IFBench/Prose/STEM; -2.3 regression on Unfold PT-77)"
+    },
+    {
+      "arm": "03_qwen4_35b_mlfix",
+      "repo": "LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA v3.1 (lm_head)",
+      "license": "Apache-2.0",
+      "d1_ifbench40": {
+        "n": 40,
+        "strict_pct": 32.5,
+        "loose_pct": 47.5,
+        "empty_trunc": 0,
+        "strict_ok": 13,
+        "loose_ok": 19
+      },
+      "d2_unfold_pt77": {
+        "expr_pt": 88.6,
+        "say_pt": 96.1,
+        "real_cjk_leaks": 0
+      },
+      "d3_prose16": {
+        "n": 16,
+        "clean_pass_pct": 18.8,
+        "em_dashes_per_1k": 12.13,
+        "slop_per_1k": 0.0,
+        "hdr_prompts": 2,
+        "cjk_leaks": 0
+      },
+      "d4_stem16": {
+        "n": 16,
+        "acc_pct": 93.75,
+        "correct": 15,
+        "empty": 0,
+        "missed": [
+          "math_03(3/2!=2)"
+        ]
+      },
+      "d5_coding12_rb2560": null,
+      "verdict": "SUPERSEDED by AntiSlop 0.75 (AntiSlop already hits 0 real CJK leaks + beats MLFix on Unfold, Prose, STEM)"
+    },
+    {
+      "arm": "04_qwen4_35b_antislop",
+      "repo": "Sypher760/Qwen4-35B-A3B-AntiSlop-LoRA (scale=0.75, 16.7MB GGUF)",
+      "license": "Apache-2.0",
+      "d1_ifbench40": {
+        "n": 40,
+        "strict_pct": 35.0,
+        "loose_pct": 37.5,
+        "empty_trunc": 0,
+        "strict_ok": 14,
+        "loose_ok": 15
+      },
+      "d2_unfold_pt77": {
+        "expr_pt": 91.8,
+        "say_pt": 94.8,
+        "real_cjk_leaks": 0,
+        "empty": 0
+      },
+      "d3_prose16": {
+        "n": 16,
+        "clean_pass_pct": 100.0,
+        "em_dashes_per_1k": 0.0,
+        "slop_per_1k": 0.0,
+        "hdr_prompts": 0,
+        "cjk_leaks": 0
+      },
+      "d4_stem16": {
+        "n": 16,
+        "acc_pct": 100.0,
+        "correct": 16,
+        "empty": 0,
+        "missed": []
+      },
+      "d5_coding12_rb2560": {
+        "n": 12,
+        "passed": 11,
+        "pass_pct": 91.67,
+        "avg_comp_tok": 1346.3,
+        "avg_wall_ms": 18158.7,
+        "failed": [
+          "swe_04_kv_radix_tree"
+        ]
+      },
+      "verdict": "CORE WINNER (#1 on Unfold PT-77 91.8, Prose 100%, Hard STEM 100%, Coding-12 91.7%, AND faster/shorter CoT!)"
+    },
+    {
+      "arm": "05_flint_v11_nvfp4",
+      "repo": "RecursiveSI/flint-v1.1 (Flint-v1.1-NVFP4.gguf, 39.8B/2.5B active)",
+      "license": "Apache-2.0",
+      "vram_mib_pro5000": 23632,
+      "decode_tps_per_slot_c6": "90.8-122.8",
+      "d1_ifbench40": {
+        "n": 40,
+        "strict_pct": 72.5,
+        "loose_pct": 72.5,
+        "empty_trunc": 0,
+        "strict_ok": 29,
+        "loose_ok": 29
+      },
+      "d2_unfold_pt77": {
+        "expr_pt": 77.2,
+        "say_pt": 81.8,
+        "real_cjk_leaks": 0,
+        "empty": 16,
+        "note": "15 length-truncated at max_tokens=2048 < rb=2560; also misidentified PT-BR 'oi ta ai' as Irish Gaelic"
+      },
+      "d3_prose16": {
+        "n": 16,
+        "clean_pass_pct": 68.8,
+        "em_dashes_per_1k": 1.72,
+        "slop_per_1k": 0.43,
+        "hdr_prompts": 1,
+        "cjk_leaks": 0
+      },
+      "d4_stem16": {
+        "n": 16,
+        "acc_pct": 93.75,
+        "correct": 15,
+        "empty": 0,
+        "missed": [
+          "math_03(3/2!=2)"
+        ]
+      },
+      "d5_coding12_rb2560": {
+        "n": 12,
+        "passed": 9,
+        "pass_pct": 75.0,
+        "avg_comp_tok": 2889.6,
+        "avg_wall_ms": 29166.1,
+        "failed": [
+          "swe_06_json_patch_rfc6902",
+          "swe_07_regex_glob_matcher",
+          "swe_11_diff_hunk_applier"
+        ]
+      },
+      "d5_coding12_rb4800": {
+        "n": 12,
+        "passed": 10,
+        "pass_pct": 83.33,
+        "avg_comp_tok": 4795.9,
+        "avg_wall_ms": 49852.5,
+        "failed": [
+          "swe_04_kv_radix_tree",
+          "swe_11_diff_hunk_applier"
+        ]
+      },
+      "verdict": "SPECIALIST WINNER FOR IFBENCH / STRICT CONSTRAINTS (+35 pp over Qwen4 Base: 72.5% vs 37.5% strict, 23.6 GiB VRAM, ~100-122 tok/s/slot!)"
+    },
+    {
+      "arm": "06_qwen4_opus_distilled",
+      "repo": "rico03/Qwen4-35B-A3B-Claude-Opus-Reasoning-Distilled",
+      "license": "Apache-2.0",
+      "status": "SKIPPED_FORMAT_INCOMPATIBLE",
+      "reason": "Uses Unsloth proprietary 3D fused MoE expert LoRA layout (unsloth_fused_expert_lora on 256 experts, peft 0.22.0); unsupported by llama.cpp convert_lora_to_gguf.py and stock SGLang/vLLM LoRA — requires BF16 merge (~70GB) + NVFP4 re-quantization."
+    }
+  ],
+  "theoretical_compound_1gpu_pro6000": {
+    "router": "newsbang/adjudex-4b-v7 (8.8 GiB, 28.2 ms, 95.0% std / 96.7% shuf, 100% Guard/Effort, Apache-2.0)",
+    "pool_a_general_voice_prose_stem_code": "Qwen4-35B-A3B-NVFP4 + Sypher760 AntiSlop 0.75 (~23 GiB, Apache-2.0)",
+    "pool_b_strict_if_constraints_fallback": "RecursiveSI/flint-v1.1 NVFP4 (~23.6 GiB, 2.5B active, Apache-2.0)",
+    "total_weights_gib": 55.4,
+    "free_bf16_kv_gib_on_pro6000_96gb": 40.6,
+    "compound_5domain_scores": {
+      "d1_ifbench40_strict_pct": 72.5,
+      "d2_unfold_pt77_expr": 91.8,
+      "d3_prose16_clean_pct": 100.0,
+      "d4_stem16_acc_pct": 100.0,
+      "d5_coding12_pass_pct": 91.67,
+      "mean_5domain_pct": 91.19
+    },
+    "solo_qwen4_base_5domain_mean_pct": 64.92,
+    "solo_antislop_5domain_mean_pct": 83.69,
+    "solo_flint_5domain_mean_pct": 79.12
+  },
+  "live_production_e2e_rtx_pro_6000_96gb": {
+    "architecture": {
+      "pool_a": "Qwen4-35B-A3B-AntiSlop-0.75-NVFP4 (SGLang #55182 HEAD + #55858 + #55449 + #52703 MM fix, 568,384 BF16 KV tokens, 326 Mamba slots, 65 max reqs)",
+      "pool_b": "RecursiveSI/flint-v1.1-NVFP4 (llama-server SM120, 6 slots, --reasoning-budget 2560, 23.3 GiB VRAM)",
+      "router": "newsbang/adjudex-4b-v7 (FLA 0.6.1, 8.58 GiB VRAM, p50=89.4ms, p95=105.0ms)",
+      "gateway": "Unified model='alex' OpenAI SSE streaming proxy with 4-class intent routing + multi-turn session hysteresis (0 MiB VRAM)",
+      "total_vram_mib": 85720,
+      "free_vram_mib": 11530
+    },
+    "live_router_audit_84_prompts": {
+      "suites": {
+        "d1_ifbench40": {
+          "n": 40,
+          "expected": "flint_strict_if",
+          "routed_flint": 38,
+          "routed_qwen4": 2,
+          "acc_pct": 95.0,
+          "p50_ms": 89.53
+        },
+        "d3_prose16": {
+          "n": 16,
+          "expected": "qwen4_antislop",
+          "routed_flint": 0,
+          "routed_qwen4": 16,
+          "acc_pct": 100.0,
+          "p50_ms": 85.5
+        },
+        "d4_stem16": {
+          "n": 16,
+          "expected": "qwen4_antislop",
+          "routed_flint": 0,
+          "routed_qwen4": 16,
+          "acc_pct": 100.0,
+          "p50_ms": 93.73
+        },
+        "d5_coding12": {
+          "n": 12,
+          "expected": "qwen4_antislop",
+          "routed_flint": 0,
+          "routed_qwen4": 12,
+          "acc_pct": 100.0,
+          "p50_ms": 89.8
+        }
+      },
+      "p50_ms": 89.41,
+      "p95_ms": 104.99
+    },
+    "live_streaming_and_hysteresis": {
+      "sse_chunks": 45,
+      "sse_ttft_ms": 225.3,
+      "sse_pool": "qwen4_antislop_prose_chat_voice",
+      "hysteresis_pool": "qwen4_antislop_hysteresis"
+    },
+    "live_e2e_scores": {
+      "d1_ifbench40_strict_pct": 67.5,
+      "d1_ifbench40_empty_trunc": 0,
+      "d3_prose16_clean_pct": 100.0,
+      "d3_prose16_em_dashes_per_1k": 0.0,
+      "d4_stem16_acc_pct": 93.75,
+      "d5_coding12_pass_pct": 83.33,
+      "mean_4domain_live_pct": 86.14,
+      "solo_qwen4_base_4domain_mean_pct": 58.34,
+      "live_delta_over_solo_pp": 27.8
+    },
+    "multimodal_prefix_cache_rescue_verified_gateway": {
+      "endpoint": "https://llm.automagik.si/v1 (alex-bench-nvfp4)",
+      "t1b_warm_text_pct": 98.0,
+      "t2_unseen_png1_before_pct": 0.0,
+      "t2_unseen_png1_after_pct": 91.3,
+      "t2_unseen_png1_ms": 638,
+      "t3_png1_plus_text_before_pct": 88.5,
+      "t3_png1_plus_text_after_pct": 95.6,
+      "t4_unseen_png2_before_pct": 0.0,
+      "t4_unseen_png2_after_pct": 95.0,
+      "t5_repeat_t4_pct": 99.6,
+      "t6_anti_collision_cross_image_leak_pct": 0.0
+    }
+  }
+}

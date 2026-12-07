@@ -1,8 +1,10 @@
 // Local Models & GPU Recipes page (/alexandria/recipes/).
 // Hardware SKU names live here (and in /alexandria/calculator/), paired with clear decision
 // thresholds answering whether it is time to stay on API, rent a dedicated GPU, or buy local.
-import { loadGPUEconomics, loadRecipes, standardGPUIds } from './catalogs.js?v=b29161bb'
-import { badge, byId, choiceButton, link, node, number, usd } from './dom.js?v=b29161bb'
+import {
+  hydrateFeedsWithMeta, isGPUCatalog, isRecipeCatalog, loadGPUEconomics, loadRecipes, standardGPUIds,
+} from './catalogs.js?v=156dcf17'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=156dcf17'
 
 function copyText(text, button) {
   if (!navigator.clipboard?.writeText) {
@@ -18,11 +20,28 @@ function copyText(text, button) {
   })
 }
 
+function classifyRecipe(recipe) {
+  const id = String(recipe?.id ?? '')
+  if (id.startsWith('alex-power-trio/')) return 'compound'
+  if (id.startsWith('decision-router/')) return 'router'
+  if (id.startsWith('fishaudio-drama-3/')) return 'tts'
+  if (id.startsWith('stt-ptbr-multistt/')) return 'stt'
+  return 'llm'
+}
+
+function categoryBadge(category) {
+  if (category === 'compound') return ['Power-Trio', 'live']
+  if (category === 'router') return ['Decision Router', 'live']
+  if (category === 'tts') return ['Voice TTS', 'proposal']
+  if (category === 'stt') return ['Telephony STT', 'live']
+  return null
+}
+
 function bestVerifiedSaturated(metrics) {
   if (!metrics || typeof metrics !== 'object') return { tps: null, slot: null }
   let best = null
   for (const [key, value] of Object.entries(metrics)) {
-    const match = /^c(\d+)_(?:e2e|steady)_tps$/.exec(key)
+    const match = /^(?:roofline_\d+_\d+_)?c(\d+)_(?:e2e|steady|out|agg)_tps$/.exec(key)
     if (!match || !Number.isFinite(value) || value <= 0) continue
     const slot = Number(match[1])
     if (!best || slot > best.slot) best = { tps: value, slot }
@@ -31,11 +50,17 @@ function bestVerifiedSaturated(metrics) {
   if (Number.isFinite(metrics.swarm_live_tps) && metrics.swarm_live_tps > 0) {
     return { tps: metrics.swarm_live_tps, slot: Number.isFinite(metrics.swarm_live_slots) ? metrics.swarm_live_slots : null }
   }
+  if (Number.isFinite(metrics.peak_e2e_tps) && metrics.peak_e2e_tps > 0) {
+    return { tps: metrics.peak_e2e_tps, slot: null }
+  }
   return { tps: null, slot: null }
 }
 
 function bestVerifiedWhPer1m(metrics) {
   if (!metrics || typeof metrics !== 'object') return null
+  if (Number.isFinite(metrics.roofline_1302_384_wh_per_1m_out) && metrics.roofline_1302_384_wh_per_1m_out > 0) {
+    return metrics.roofline_1302_384_wh_per_1m_out
+  }
   let best = null
   for (const [key, value] of Object.entries(metrics)) {
     const match = /^c(\d+)_wh_per_1m$/.exec(key)
@@ -46,6 +71,76 @@ function bestVerifiedWhPer1m(metrics) {
   return best?.wh ?? null
 }
 
+function buildRoleStats(category, recipe, vm, { soloTps, satTps, satSlot, whPer1m, rentHr, buyUsd }) {
+  const rentBuy = `${rentHr != null ? `${usd(rentHr, 3)}/hr` : '—'} · ${buyUsd != null ? usd(buyUsd, 0) : '—'}`
+  const ctxSlots = `${recipe.context_window ? `${Math.round(recipe.context_window / 1024)}K` : '—'} × ${recipe.parallel_slots ?? '—'}`
+
+  if (category === 'compound') {
+    return [
+      ['Live 4-Domain', Number.isFinite(vm.live_4domain_mean_pct)
+        ? `${number(vm.live_4domain_mean_pct, 1, 1)}% (+${number(vm.live_gain_pp, 1, 1)} pp)`
+        : '—'],
+      ['Router Acc', Number.isFinite(vm.live_router_acc_84prompts_pct)
+        ? `${number(vm.live_router_acc_84prompts_pct, 1, 1)}% (${number(vm.live_router_p50_ms, 1, 1)} ms)`
+        : '—'],
+      ['MM Prefix Hit', Number.isFinite(vm.live_mm_unseen_png_prefix_hit_pct)
+        ? `${number(vm.live_mm_unseen_png_prefix_hit_pct, 0)}% unseen PNG`
+        : '—'],
+      ['Rent / Buy', rentBuy],
+      ['Context × Slots', ctxSlots],
+    ]
+  }
+
+  if (category === 'router') {
+    const p50 = vm.isolated_p50_ms ?? vm.live_p50_ms_fla ?? null
+    const vram = vm.peak_vram_gib ?? vm.vram_gib ?? null
+    const inv = vm.order_invariance_pct
+    return [
+      ['Accuracy (Std/Shuf)', Number.isFinite(vm.acc_std_pct)
+        ? `${number(vm.acc_std_pct, 1, 1)}% / ${number(vm.acc_shuf_pct ?? vm.acc_std_pct, 1, 1)}%`
+        : '—'],
+      ['Latency p50', p50 != null ? `${number(p50, 1, 1)} ms` : '—'],
+      ['Order Inv / VRAM', `${Number.isFinite(inv) ? `${number(inv, 1, 1)}%` : '—'} · ${vram != null ? `${number(vram, 2, 1)} GiB` : '—'}`],
+      ['Rent / Buy', rentBuy],
+      ['Context × Slots', ctxSlots],
+    ]
+  }
+
+  if (category === 'tts') {
+    return [
+      ['First Audio p50', Number.isFinite(vm.c1_ttfa_p50_ms) ? `${number(vm.c1_ttfa_p50_ms, 1, 1)} ms` : '—'],
+      ['Throughput', Number.isFinite(vm.c16_aggregate_x_realtime) ? `${number(vm.c16_aggregate_x_realtime, 1, 1)}× RT (c=16)` : '—'],
+      ['Energy / 1k s', Number.isFinite(vm.c16_wh_per_1000_audio_s) ? `${number(vm.c16_wh_per_1000_audio_s, 2, 2)} Wh` : '—'],
+      ['Rent / Buy', rentBuy],
+      ['Audio × Slots', `${vm.sample_rate_hz ? `${number(vm.sample_rate_hz / 1000, 1, 1)} kHz` : '44.1 kHz'} × ${recipe.parallel_slots ?? '—'}`],
+    ]
+  }
+
+  if (category === 'stt') {
+    return [
+      ['Parakeet p50', Number.isFinite(vm.parakeet_g711_p50_ms)
+        ? `${number(vm.parakeet_g711_p50_ms, 1, 1)} ms (${number(vm.parakeet_g711_pt_itn_wer_pct, 2, 2)}% WER)`
+        : '—'],
+      ['4-Way PT-BR WER', Number.isFinite(vm['4way_consolidator_g711_pt_itn_wer_pct'])
+        ? `${number(vm['4way_consolidator_g711_pt_itn_wer_pct'], 2, 2)}% ITN-WER`
+        : '—'],
+      ['Entity Accuracy', Number.isFinite(vm.entity_slot_acc_itn_pct)
+        ? `${number(vm.entity_slot_acc_itn_pct, 0)}% · < 4 GiB`
+        : '—'],
+      ['Rent / Buy', rentBuy],
+      ['Pipeline', `${recipe.parallel_slots ?? 4} engines · G.711`],
+    ]
+  }
+
+  return [
+    ['Solo decode', soloTps != null ? `${number(soloTps, 1, 1)} tok/s` : '—'],
+    ['Saturated', satTps != null ? `${number(satTps, 0)} tok/s${satSlot ? ` (c=${satSlot})` : ''}` : '—'],
+    ['Energy / 1M', whPer1m != null ? `${number(whPer1m, 1, 1)} Wh` : '—'],
+    ['Rent / Buy', rentBuy],
+    ['Context × Slots', ctxSlots],
+  ]
+}
+
 export function buildRecipeDirectory(recipeCatalog, economics) {
   const recipes = Array.isArray(recipeCatalog?.recipes) ? recipeCatalog.recipes : []
   const econById = new Map((economics?.entries ?? []).map(entry => [entry.recipe_id, entry]))
@@ -53,6 +148,7 @@ export function buildRecipeDirectory(recipeCatalog, economics) {
   const standardSet = new Set(standardGPUIds(economics))
 
   return recipes.map(recipe => {
+    const category = classifyRecipe(recipe)
     const econ = econById.get(recipe.id) ?? null
     const gpuSlug = recipe.hardware?.gpu_slug ?? econ?.gpu ?? ''
     const gpuInfo = gpus[gpuSlug] ?? null
@@ -60,6 +156,7 @@ export function buildRecipeDirectory(recipeCatalog, economics) {
     const vm = recipe.verified_metrics ?? {}
     const soloTps = decodePoints['1']
       ?? vm.c1_decode_tps
+      ?? vm.roofline_1302_384_c1_usr_tps
       ?? vm.c1_code_dec_tps
       ?? vm.c1_code_en_tps
       ?? vm.c1_chat_en_tps
@@ -73,8 +170,12 @@ export function buildRecipeDirectory(recipeCatalog, economics) {
       ? +((satWatts * 1e6) / (satTps * 3600)).toFixed(1)
       : bestVerifiedWhPer1m(vm)
     const isStandard = standardSet.has(gpuSlug)
+    const rentHr = Number.isFinite(vm.cloud_rent_usd_per_hr) ? vm.cloud_rent_usd_per_hr : (gpuInfo?.rent_usd_per_hr ?? null)
+    const buyUsd = gpuInfo?.config_price_usd ?? null
+    const stats = buildRoleStats(category, recipe, vm, { soloTps, satTps, satSlot, whPer1m, rentHr, buyUsd })
     return {
       id: recipe.id,
+      category,
       gpuSlug,
       gpuName: recipe.hardware?.gpus ?? gpuInfo?.name ?? gpuSlug,
       arch: recipe.hardware?.arch ?? gpuInfo?.arch ?? '',
@@ -87,19 +188,21 @@ export function buildRecipeDirectory(recipeCatalog, economics) {
       parallelSlots: recipe.parallel_slots,
       vision: Boolean(recipe.vision),
       isStandard,
+      isSpecialist: category !== 'llm' || recipe.id.includes('voice'),
       soloTps,
       satTps,
       satSlot: satSlot ?? recipe.parallel_slots ?? null,
       whPer1m,
-      rentHr: gpuInfo?.rent_usd_per_hr ?? null,
-      buyUsd: gpuInfo?.config_price_usd ?? null,
+      rentHr,
+      buyUsd,
+      stats,
       deployCmd: recipe.deploy_cmd ?? null,
       agentPrompt: recipe.agent_prompt ?? null,
       recipeUrl: recipe.recipe_card_url ?? null,
       benchUrl: recipe.benchmarks_url ?? null,
       searchable: [
         recipe.id, recipe.hardware?.gpus, recipe.engine, recipe.weights_quant,
-        recipe.kv_quant, recipe.badge, recipe.vision ? 'vision multimodal' : '',
+        recipe.kv_quant, recipe.badge, category, recipe.vision ? 'vision multimodal' : '',
       ].join(' ').toLowerCase(),
     }
   })
@@ -108,32 +211,29 @@ export function buildRecipeDirectory(recipeCatalog, economics) {
 function recipeCard(item) {
   const card = node('article', `recipe-card${item.isStandard ? ' is-standard' : ''}`)
   card.dataset.recipeId = item.id
+  card.dataset.category = item.category
 
   const head = node('div', 'recipe-card-head')
   const titleWrap = node('div')
+  const kvPart = item.kvQuant && item.kvQuant !== 'none' ? ` · ${String(item.kvQuant).toUpperCase()} KV` : ''
   titleWrap.append(
-    node('p', 'recipe-engine', `${item.engine} · ${item.weightsQuant} · ${String(item.kvQuant ?? '').toUpperCase()} KV`),
+    node('p', 'recipe-engine', `${item.engine} · ${item.weightsQuant}${kvPart}`),
     node('h3', '', item.gpuName),
   )
   const badges = node('div', 'badges')
+  const catBadge = categoryBadge(item.category)
+  if (catBadge) badges.append(badge(catBadge[0], catBadge[1]))
   if (item.vramGib) badges.append(badge(`${item.vramGib} GB VRAM`))
   if (item.isStandard) badges.append(badge('Single-GPU', 'live'))
   if (item.vision) badges.append(badge('Vision', 'proposal'))
   head.append(titleWrap, badges)
 
   const stats = node('dl', 'recipe-stats')
-  const stat = (label, value) => {
+  for (const [label, value] of item.stats) {
     const wrap = node('div')
     wrap.append(node('dt', '', label), node('dd', '', value))
-    return wrap
+    stats.append(wrap)
   }
-  stats.append(
-    stat('Solo decode', item.soloTps != null ? `${number(item.soloTps, 1, 1)} tok/s` : '—'),
-    stat('Saturated', item.satTps != null ? `${number(item.satTps, 0)} tok/s${item.satSlot ? ` (c=${item.satSlot})` : ''}` : '—'),
-    stat('Energy / 1M', item.whPer1m != null ? `${number(item.whPer1m, 1, 1)} Wh` : '—'),
-    stat('Rent / Buy', `${item.rentHr != null ? `${usd(item.rentHr, 3)}/hr` : '—'} · ${item.buyUsd != null ? usd(item.buyUsd, 0) : '—'}`),
-    stat('Context × Slots', `${item.contextWindow ? `${Math.round(item.contextWindow / 1024)}K` : '—'} × ${item.parallelSlots ?? '—'}`),
-  )
 
   const foot = node('div', 'recipe-foot')
   const links = node('div', 'exp-links')
@@ -155,7 +255,8 @@ function recipeCard(item) {
 
 export async function mountRecipes() {
   const [recipeCatalog, economics] = await Promise.all([loadRecipes(), loadGPUEconomics()])
-  const allItems = buildRecipeDirectory(recipeCatalog, economics)
+  const state = { recipeCatalog, economics }
+  let allItems = buildRecipeDirectory(recipeCatalog, economics)
   const filterHost = byId('recipe-filters')
   const searchInput = byId('recipe-search')
   const gridHost = byId('recipes-grid')
@@ -164,23 +265,27 @@ export async function mountRecipes() {
 
   let activeFilter = 'all'
 
-  const filters = [
-    ['all', `All recipes (${allItems.length})`],
-    ['standard', `Single-GPU (${allItems.filter(i => i.isStandard).length})`],
-    ['multi', `Multi-GPU & Datacenter (${allItems.filter(i => !i.isStandard).length})`],
-    ['sglang', `SGLang (${allItems.filter(i => i.engine.toLowerCase() === 'sglang').length})`],
-    ['strata', `Strata (${allItems.filter(i => i.engine.toLowerCase() === 'strata').length})`],
-    ['vision', `Vision (${allItems.filter(i => i.vision).length})`],
-  ]
-  filterHost.replaceChildren(...filters.map(([id, label]) => choiceButton(label, id)))
+  function rebuildFilters() {
+    const filters = [
+      ['all', `All recipes (${allItems.length})`],
+      ['standard', `Single-GPU (${allItems.filter(i => i.isStandard).length})`],
+      ['multi', `Datacenter & Multi-GPU (${allItems.filter(i => !i.isStandard).length})`],
+      ['sglang', `SGLang (${allItems.filter(i => i.engine.toLowerCase().includes('sglang')).length})`],
+      ['strata', `Strata (${allItems.filter(i => i.engine.toLowerCase().includes('strata')).length})`],
+      ['specialist', `Voice, Routers & Trio (${allItems.filter(i => i.isSpecialist).length})`],
+      ['vision', `Vision (${allItems.filter(i => i.vision).length})`],
+    ]
+    filterHost.replaceChildren(...filters.map(([id, label]) => choiceButton(label, id)))
+  }
 
   function render() {
     const query = searchInput.value.toLowerCase().trim()
     const shown = allItems.filter(item => {
       if (activeFilter === 'standard' && !item.isStandard) return false
       if (activeFilter === 'multi' && item.isStandard) return false
-      if (activeFilter === 'sglang' && item.engine.toLowerCase() !== 'sglang') return false
-      if (activeFilter === 'strata' && item.engine.toLowerCase() !== 'strata') return false
+      if (activeFilter === 'sglang' && !item.engine.toLowerCase().includes('sglang')) return false
+      if (activeFilter === 'strata' && !item.engine.toLowerCase().includes('strata')) return false
+      if (activeFilter === 'specialist' && !item.isSpecialist) return false
       if (activeFilter === 'vision' && !item.vision) return false
       return !query || item.searchable.includes(query)
     })
@@ -203,7 +308,22 @@ export async function mountRecipes() {
   })
   searchInput.addEventListener('input', render)
 
+  rebuildFilters()
   byId('recipes-controls').hidden = false
   if (statusHost) statusHost.hidden = true
   render()
+
+  const liveHost = byId('live-metrics-status')
+  renderLiveMetricsBadge(liveHost, { source: 'bundled', timestampUtc: recipeCatalog.updated_at ?? economics.updated_at })
+  hydrateFeedsWithMeta({
+    recipeCatalog: { feed: 'recipes', valid: isRecipeCatalog },
+    economics: { feed: 'gpu-economics', valid: isGPUCatalog },
+  }).then(res => {
+    if (!res) return
+    Object.assign(state, res.data)
+    allItems = buildRecipeDirectory(state.recipeCatalog, state.economics)
+    rebuildFilters()
+    render()
+    renderLiveMetricsBadge(liveHost, { source: 'live', timestampUtc: res.meta.timestampUtc })
+  }).catch(() => {})
 }
