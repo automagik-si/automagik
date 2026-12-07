@@ -505,7 +505,7 @@ test('the real Web App keeps the owner fallback while the carrier serves the sam
   const owner = person('owner', 'owner')
   const control = await request('/', 'GET', owner)
   assert.equal(control.status, 200)
-  assert.match(control.bytes.toString(), /<link rel="manifest" href="\.\/manifest\.webmanifest" \/>/)
+  assert.match(control.bytes.toString(), /<link rel="manifest" href="\.\/manifest\.webmanifest" crossorigin="use-credentials" \/>/)
   assert.equal(stock.mock.callCount(), 1)
 
   await f.activate()

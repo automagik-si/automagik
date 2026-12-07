@@ -36,3 +36,29 @@ export function frontendPath(url) {
   if (target.split(/[,/\\]/).some(part => part === '..' || part.toLowerCase().endsWith('.map'))) return undefined
   return 'static'
 }
+
+// Keep manifest link handling in sync with multiuser-dsh/src/frontend.js.
+const shellOrigin = 'https://dsh.invalid'
+const linkTags = /<!--[\s\S]*?-->|<(script|style|title|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>|<link\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi
+
+export function credentialedManifest(html) {
+  let rewritten = false
+  return html.replace(linkTags, tag => {
+    if (rewritten || !/^<link\b/i.test(tag)) return tag
+    const attributes = [...tag.slice(5).matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)]
+    const attribute = name => attributes.find(match => match[1].toLowerCase() === name)
+    const value = match => match?.[2] ?? match?.[3] ?? match?.[4]
+    const href = value(attribute('href'))?.trim().replace(/[\t\r\n]/g, '')
+    if (value(attribute('rel'))?.toLowerCase() !== 'manifest' || !href ||
+        /^(?:[a-z][a-z\d+.-]*:|[\\/]{2})/i.test(href) || href.split(/[?#]/, 1)[0].includes('&') ||
+        URL.parse(href, shellOrigin)?.origin !== shellOrigin) return tag
+    rewritten = true
+    const existing = attribute('crossorigin')
+    const credentials = 'crossorigin="use-credentials"'
+    if (existing) {
+      const start = 5 + existing.index
+      return tag.slice(0, start) + credentials + tag.slice(start + existing[0].length)
+    }
+    return tag.replace(/(\s*\/?>)$/, ' ' + credentials + '$1')
+  })
+}
