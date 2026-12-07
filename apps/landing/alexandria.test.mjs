@@ -30,9 +30,9 @@ import {
 } from './functions/api/alexandria/speech.js'
 import { hash } from './waitlist/lib/shared.js'
 import {
-  buildDecisionRouterRows, buildPowerTrioComparison, computeParetoFrontier, formatBenchFeedStatus, formatJudgeName,
-  formatLeakGuardVerdict, formatQuantArmExtra, gpuHourlyRent, isReference5090Run, niceBounds, normalizeGpuName,
-  pairUnfoldVoiceArms, signed,
+  buildDecisionRouterRows, buildFinalAnswerUnslopView, buildPowerTrioComparison, buildPtbrBenchmarkRows,
+  computeParetoFrontier, formatBenchFeedStatus, formatJudgeName, formatLeakGuardVerdict, formatQuantArmExtra,
+  gpuHourlyRent, isReference5090Run, niceBounds, normalizeGpuName, pairUnfoldVoiceArms, signed,
 } from './alexandria/benchmarks.js'
 import { launchCopy, selectTopRealismJudge } from './alexandria/overview.js'
 import {
@@ -4040,4 +4040,32 @@ test('catalogs.js hydrateFeeds silently hydrates live Metrics DB feeds and fails
   assert.equal(bundledBadge.isLive, false)
   assert.equal(bundledBadge.label, 'Bundled snapshot · 2026-12-07')
   assert.doesNotMatch(bundledBadge.label, /\bLive\b/)
+})
+
+test('Final-Answer Unslop v2 (zero word lists) and dedicated Alex-Bench PT-BR (0% global weight) render cleanly from alex-bench.json', () => {
+  const unslop = buildFinalAnswerUnslopView(alexBench)
+  assert.ok(unslop)
+  assert.equal(unslop.scorerId, 'alex-bench-final-answer-slop-v2-data-driven')
+  assert.equal(unslop.zeroHardcodedWordLists, true)
+  assert.equal(unslop.deterministicZeroJudge, true)
+  assert.equal(unslop.finalAnswerOnly, true)
+  assert.equal(unslop.zeroPtbrGlobalBias, true)
+  assert.equal(unslop.signals.length, 4)
+  assert.match(unslop.antiLobotomyRule, /2\.0 pp/)
+
+  const ptbr = buildPtbrBenchmarkRows(alexBench)
+  assert.ok(ptbr)
+  assert.equal(ptbr.sectionId, 'alex-bench-ptbr-v1')
+  assert.equal(ptbr.globalWeight, 0)
+  assert.equal(ptbr.datasets.length, 8)
+  const byId = new Map(ptbr.datasets.map(d => [d.id, d]))
+  for (const id of ['enem', 'bluex', 'oab', 'revalida', 'assin2', 'poeta']) {
+    assert.equal(byId.get(id)?.isLive, false, id)
+    assert.equal(byId.get(id)?.score, null, id)
+  }
+  assert.equal(byId.get('unfold_voice_ptbr')?.isLive, true)
+  assert.equal(byId.get('unfold_voice_ptbr')?.score, 90.9)
+  assert.equal(byId.get('ptbr_final_answer_unslop_brwac')?.isLive, false)
+  assert.equal(buildFinalAnswerUnslopView({}), null)
+  assert.equal(buildPtbrBenchmarkRows({}), null)
 })
