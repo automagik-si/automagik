@@ -9,6 +9,7 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileS
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AgentRun, isStopped, isUnanswered, mergeModelEvidence, parseModelListing, valuesOf } from './acp.js'
+import { saidOf } from './agent-reason.js'
 import { launchCommand, probeEnv, runProbeCommand } from './discover.js'
 import { isAuthRequired } from './names.js'
 
@@ -166,12 +167,11 @@ function partialReadsOf(value) {
   return { key: value.key, at: value.at, count: value.count, unread: [...value.unread] }
 }
 
-// Why a switch failed, for the log: the error's first line with no link, and its data's reason
-// when that is a plain word (Hermes sends `Internal error` with `model_switch_cancelled` there).
+// Why a switch failed, for the log: what the agent said (agent-reason.js, the one reader of the
+// reason Hermes puts in an "Internal error"'s data; setOption's refusal already carries it), its
+// first line with no link.
 function switchWhy(error) {
-  const text = String(error?.message ?? error).split('\n')[0].replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<link>').slice(0, 200)
-  const details = error?.data?.details
-  return typeof details === 'string' && /^[\w .:-]{1,80}$/.test(details) && !text.includes(details) ? `${text} (${details})` : text
+  return saidOf(error).split('\n')[0].replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<link>').slice(0, 200)
 }
 
 export class Catalog {
