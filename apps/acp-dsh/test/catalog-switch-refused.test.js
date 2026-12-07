@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Catalog } from '../src/host/catalog.js'
+import { Catalog, STALE_MS } from '../src/host/catalog.js'
 
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
 const MODELS = 'm-start,m-refused,m-after'
@@ -308,4 +308,45 @@ test('partial reads that leave different models unread still stop the ten-minute
   assert.equal(spawned, 3)
   assert.equal(limitWarns(warns).length, 1, `one limit warning: ${warns.join(' | ')}`)
   assert.match(limitWarns(warns)[0], /m-c/)
+})
+
+test('a complete read clears the count of partial reads, and the next read waits a day', async (t) => {
+  // Two partial reads, then a whole one: the count goes from the file, so a later partial read
+  // starts over at one, and the whole list is read again only after a day, not ten minutes.
+  let now = 1_000_000
+  const { made, home } = probeWith(t, {}, { now: () => now })
+  const failing = ['m-refused', 'm-refused', '']
+  let spawned = 0
+  const spawn = made.spec.spawn
+  made.spec.spawn = () => {
+    const launch = spawn()
+    const fail = failing[Math.min(spawned, failing.length - 1)]
+    spawned++
+    return { ...launch, env: { ...launch.env, FAKE_ACP_SWITCH_FAIL: fail } }
+  }
+  for (let read = 1; read <= 2; read++) {
+    made.kick()
+    assert.notEqual(made.probing, undefined, `partial read ${read} starts`)
+    await made.probing
+    assert.equal(keptFile(home).partialReads?.count, read, `the file counts partial read ${read}`)
+    now += TEN_MIN + 60_000
+  }
+  made.kick()
+  assert.notEqual(made.probing, undefined, 'the complete read starts')
+  await made.probing
+  assert.equal(spawned, 3)
+  const kept = keptFile(home)
+  assert.equal(kept.unread, undefined, 'the third read is complete')
+  assert.equal('partialReads' in kept, false, `a complete read clears the count: ${JSON.stringify(kept.partialReads)}`)
+  now += TEN_MIN + 60_000
+  made.kick()
+  assert.equal(made.probing, undefined, 'ten minutes after a complete read no new probe starts')
+  now += STALE_MS - TEN_MIN - 2 * 60_000
+  made.kick()
+  assert.equal(made.probing, undefined, 'a minute short of a day no new probe starts')
+  now += 2 * 60_000
+  made.kick()
+  assert.notEqual(made.probing, undefined, 'a day after the complete read it is read again')
+  await made.probing
+  assert.equal(spawned, 4)
 })

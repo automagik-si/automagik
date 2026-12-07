@@ -166,7 +166,6 @@ function partialReadsOf(value) {
   return { key: value.key, at: value.at, count: value.count, unread: [...value.unread] }
 }
 
-
 // Why a switch failed, for the log: the error's first line with no link, and its data's reason
 // when that is a plain word (Hermes sends `Internal error` with `model_switch_cancelled` there).
 function switchWhy(error) {
