@@ -38,6 +38,8 @@ import {
 import {
   GPU_BANDWIDTH_GBS, ROOFLINE_CONSTANTS, buildSiliconEfficiencySeries, computeSiliconRoofline,
 } from './alexandria/silicon-efficiency.js'
+import { buildRoutingArchitecture } from './alexandria/routing-visual.js'
+import { buildLeaderboardRows, parseSpeedSort, sortLeaderboardRows } from './alexandria/models.js'
 import {
   ENERGY, FOCAL, MAX_PIXEL_RATIO, PALETTES, SHELLS, STRIDE, VOICE_ENERGY, analyzeFrame, makeScene, mountOrb, paintScene,
   project, ringLayout, rotation, sceneCounts, stepScene, wheelColor,
@@ -993,7 +995,7 @@ test('all five Alexandria pages share the public HTML, navigation, brand, and di
     assert.ok(sitemap.includes(`<url><loc>https://automagik.si${path}</loc></url>`), path)
     assert.ok(llms.includes(`(https://automagik.si${path}): Open Intelligence`), path)
   }
-  assert.ok(llms.includes('- [Alexandria](https://automagik.si/alexandria/): Open Intelligence model cards and measured GPU economics.'))
+  assert.ok(llms.includes('- [Alexandria](https://automagik.si/alexandria/): Open Intelligence unified model: alex automatically routed across open-weight experts, with live benchmarks and silicon economics.'))
   for (const [term] of llms.matchAll(/open intelligence/gi)) assert.equal(term, 'Open Intelligence')
   const homeHtml = read('./alexandria/index.html')
   // The hero is Alex: one centred column over a full-bleed living canvas, and nothing else.
@@ -3360,4 +3362,74 @@ test('Silicon roofline efficiency % and live energy efficiency evolution derive 
   }
   assert.equal(computeSiliconRoofline({ bandwidthGbs: 0, watts: 200, concurrency: 1, measuredTps: 100 }), null)
   assert.equal(buildSiliconEfficiencySeries({ entries: [] }), null)
+})
+
+test('Unified model: alex automatic expert routing visual builds directly from bundled feeds with zero banned copy', () => {
+  const bannedRe = /\b(?:D[1-9]|GTM|rail|lanes?)\b/i
+  assert.doesNotMatch(read('./alexandria/routing-visual.js'), bannedRe)
+  assert.doesNotMatch(read('./alexandria/index.html'), bannedRe)
+  assert.doesNotMatch(read('./alexandria/models/index.html'), bannedRe)
+  assert.doesNotMatch(read('./alexandria/routing-visual.js'), FORBIDDEN_MAX_RE)
+
+  const arch = buildRoutingArchitecture(cards, feed, alexBench, economics)
+  assert.ok(arch)
+  assert.equal(arch.totalExperts, 25)
+  assert.equal(arch.liveVerified, 4)
+  assert.equal(arch.routerRepo, 'hindsight-ai/hs-decide-1-flash')
+  assert.equal(arch.prefixCachePct, 99.4)
+  assert.deepEqual(arch.groups.map(g => g.id), ['reasoning', 'instant', 'vision', 'cognition', 'free'])
+  assert.match(arch.groups[0].badge, /\$0\.0291\/1M/)
+  assert.match(arch.groups[0].subline, /14\.45 Wh\/1M · 65\.1% silicon/)
+  assert.equal(arch.groups[0].verified, true)
+  assert.equal(arch.groups[0].isProposal, false)
+  assert.equal(arch.groups[0].isEstimated, false)
+  assert.match(arch.groups[1].badge, /443\.7 tok\/s/)
+  assert.equal(arch.groups[1].verified, true)
+  assert.equal(arch.groups[2].hasPassReceipt, false)
+  assert.equal(arch.groups[3].isProposal, true)
+  assert.equal(arch.groups[3].isEstimated, true)
+  assert.equal(arch.groups[3].stageLabel, 'Specialist target')
+  assert.equal(arch.groups[4].badge, '$0.00/1M')
+  assert.equal(arch.groups[4].verified, true)
+  assert.equal(buildRoutingArchitecture({ cards: [] }, feed, alexBench, economics), null)
+})
+
+test('Artificial Analysis-style Models leaderboard builds, sorts, enriches silicon energy, and enforces Zero-Max', () => {
+  assert.equal(parseSpeedSort('391–568 tok/s solo (1x RTX 5090)'), 479.5)
+  assert.equal(parseSpeedSort('391–568 tok/s solo', 568), 568)
+  assert.equal(parseSpeedSort('~119 tok/s'), 119)
+  assert.equal(parseSpeedSort('~112–127 tok/s'), 119.5)
+  assert.equal(parseSpeedSort(null), null)
+
+  const rows = buildLeaderboardRows(alexBench, feed, economics)
+  assert.equal(rows.length, 10)
+  const alexRow = rows.find(r => r.isAlex)
+  assert.ok(alexRow)
+  assert.equal(alexRow.intelligence, 25.0)
+  assert.equal(alexRow.blendedUsd, 0.0291)
+  assert.equal(alexRow.whPer1m, 14.45)
+  assert.equal(alexRow.siliconEffPct, 65.1)
+  assert.equal(alexRow.verified, true)
+  assert.equal(alexRow.proofLine, 'AIME 90.0% · GPQA 84.3% · Unfold 92.3')
+  assert.equal(rows.filter(r => r.openWeights).length, 3)
+  assert.equal(rows.filter(r => !r.openWeights).length, 7)
+
+  // Sorting: Intelligence desc -> Opus 5.5 first; Blended $/1M asc -> Alex first; Speed desc -> Alex first; Energy asc -> Alex first.
+  assert.equal(sortLeaderboardRows(rows, 'intelligence', 'desc')[0].id, 'claude-opus-5.5-xhigh')
+  assert.equal(sortLeaderboardRows(rows, 'blendedUsd', 'asc')[0].id, 'alex-qwen4-35b-a3b')
+  assert.equal(sortLeaderboardRows(rows, 'speedSort', 'desc')[0].id, 'alex-qwen4-35b-a3b')
+  assert.equal(sortLeaderboardRows(rows, 'whPer1m', 'asc')[0].id, 'alex-qwen4-35b-a3b')
+  // Nulls always sink to the bottom regardless of sort direction.
+  assert.equal(sortLeaderboardRows(rows, 'blendedUsd', 'asc').at(-1).blendedUsd, null)
+  assert.equal(sortLeaderboardRows(rows, 'blendedUsd', 'desc').at(-1).blendedUsd, null)
+
+  // Zero-Max fail-closed: injected (Max) rows are stripped, and forbid_max_effort !== true returns [].
+  const polluted = structuredClone(alexBench)
+  polluted.frontier_landscape.models.push({
+    id: 'bad-max', model: 'Claude Opus 5.5 (Max)', provider: 'Anthropic', open_weights: false,
+    license: 'proprietary', aa_intelligence_index_v5_0_2: 65,
+  })
+  assert.equal(buildLeaderboardRows(polluted, feed, economics).length, 10)
+  polluted.frontier_landscape.forbid_max_effort = false
+  assert.deepEqual(buildLeaderboardRows(polluted, feed, economics), [])
 })

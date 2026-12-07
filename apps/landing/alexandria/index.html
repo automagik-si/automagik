@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Alexandria | Open Intelligence</title>
-  <meta name="description" content="Open Intelligence model cards and measured GPU economics.">
+  <meta name="description" content="Open Intelligence unified model: alex automatically routed across open-weight experts, with live benchmarks and silicon economics.">
   <link rel="canonical" href="https://automagik.si/alexandria/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
-  <link rel="stylesheet" href="/alexandria/alexandria.css?v=bb9da1a7">
-  <script src="/alexandria/theme.js?v=50a1f45e"></script>
-  <script type="module" src="/alexandria/alexandria.js?v=50a1f45e"></script>
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=b364ac6b">
+  <script src="/alexandria/theme.js?v=7c9fdf4a"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=7c9fdf4a"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -92,6 +92,18 @@
       <dl id="proof-strip" class="proof-figures proof-strip" aria-label="Engineering receipts"></dl>
     </section>
 
+    <section id="alex-routing" class="section routing-section" aria-labelledby="routing-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">One Model · Automatic Expert Routing</p>
+          <h2 id="routing-title">One Alex. Automatic Expert Routing.</h2>
+          <p>You call one API model — <code>model: "alex"</code> — instead of choosing between dozens of variants. Our compact decision router dispatches each prompt to specialized open-weight experts while keeping 99.4% prefix cache warm.</p>
+        </div>
+        <a class="button" href="/alexandria/models/">Models &amp; Benchmarks →</a>
+      </div>
+      <div id="alex-routing-home"></div>
+    </section>
+
     <section class="highlights plinth" aria-labelledby="highlights-title">
       <div class="plinth-head">
         <h2 id="highlights-title">Verified catalog receipts</h2>
@@ -131,10 +143,9 @@
       </div>
       <div class="preview-grid">
         <article class="preview">
-          <h3>Model Cards</h3>
-          <p>Open weights, licenses and measured receipts for every role.</p>
-          <ul id="verified-preview" class="role-list" aria-label="Live verified roles"></ul>
-          <a href="/alexandria/models/">View all 25 roles →</a>
+          <h3>Models &amp; Benchmarks</h3>
+          <p>Compare frontier APIs and open-weight experts side by side by AA v5.0.2 intelligence, speed, blended $/1M, energy, and silicon efficiency.</p>
+          <a href="/alexandria/models/">Open Models Leaderboard →</a>
         </article>
         <article class="preview">
           <h3>Alex-Bench</h3>

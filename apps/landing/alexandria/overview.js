@@ -1,13 +1,14 @@
-import { mountOrb } from './alex-orb.js?v=50a1f45e'
+import { mountOrb } from './alex-orb.js?v=7c9fdf4a'
 import {
   accessBreakdown, alexBenchPillarSummary, isLiveVerified, loadAlexBench, loadEngineRanking, loadGPUEconomics,
   loadModelCatalog, loadOpenBooks, referenceGPU,
-} from './catalogs.js?v=50a1f45e'
-import { badge, byId, definition, link, node, number, usd } from './dom.js?v=50a1f45e'
-import { mountHeadToHead, price, shortGpu } from './headtohead.js?v=50a1f45e'
-import { mountHeroChat } from './hero-chat.js?v=50a1f45e'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=50a1f45e'
-import { mountSiliconEfficiency } from './silicon-efficiency.js?v=50a1f45e'
+} from './catalogs.js?v=7c9fdf4a'
+import { badge, byId, definition, link, node, number, usd } from './dom.js?v=7c9fdf4a'
+import { mountHeadToHead, price, shortGpu } from './headtohead.js?v=7c9fdf4a'
+import { mountHeroChat } from './hero-chat.js?v=7c9fdf4a'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=7c9fdf4a'
+import { mountRoutingVisual } from './routing-visual.js?v=7c9fdf4a'
+import { mountSiliconEfficiency } from './silicon-efficiency.js?v=7c9fdf4a'
 
 const percent = value => `${number(value * 100, 2)}%`
 
@@ -102,6 +103,7 @@ export async function mountHome() {
   // open.json is validated on load, but the chat must never depend on that: no roster, no prices.
   chat?.setPrices(Object.fromEntries((Array.isArray(open.models) ? open.models : []).map(entry => [entry.model_id, entry])))
   mountHeadToHead(alexBench, open)
+  mountRoutingVisual(byId('alex-routing-home'), models, open, alexBench, economics)
   mountSiliconEfficiency(byId('silicon-efficiency-home'), economics)
   const live = models.cards.filter(isLiveVerified)
   const { gpu, strata } = referenceGPU(economics)
@@ -120,7 +122,7 @@ export async function mountHome() {
     : `Realism Wave 3 up to ${number(topJudge, 2, 1)}`
 
   byId('highlights').replaceChildren(
-    definition('Catalog roles', accessBreakdown(models), `${live.length} live verified`),
+    definition('Unified API', 'model: alex', `Auto-routed · ${accessBreakdown(models)} · ${live.length} live verified`),
     definition('Reference GPU', gpu.name, gpuDetails),
     definition('Alex-Bench', `${alexBench.composite_policy.total_pillars} Alex-Bench pillars`,
       `Unfold ${number(leadUnfold.score_0_100, 1, 1)} · AA ${number(leadAA.intelligence_index_0_100, 1, 1)} · ${realismSummary} · ${pillarSummary.label} verified`),
@@ -129,7 +131,6 @@ export async function mountHome() {
       : definition('Open Books', `${percent(margin)} fair margin`,
         `${percent(split.infrastructure_reserve_rate)} reserve + ${percent(split.commons_training_and_free_energy_rate)} Commons${crypto}`),
   )
-  byId('verified-preview').replaceChildren(...live.slice(0, 4).map(card => node('li', '', card.model_id)))
   const activeArms = ranking.full_runs_count + ranking.partial_runs_count
   const compositeSuffix = pillarSummary.complete && leadModel.alex_bench_mean_100 != null
     ? ` (${activeArms} clean Wave 3 arms · ${pillarSummary.label} verified · composite ${number(leadModel.alex_bench_mean_100, 2, 2)}/100)`
