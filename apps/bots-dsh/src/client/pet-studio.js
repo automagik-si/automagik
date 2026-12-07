@@ -3,9 +3,9 @@ import { createPortal } from 'react-dom'
 import { CheckIcon, CloseIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 import { LogoPaints } from './image-cell.js'
-import { reducedMotion, Segmented } from './motion.js'
-import { PetSprite } from './pet.js'
-import { PET_STAGE_CSS, themeFor } from './pet-stage.js'
+import { Segmented } from './motion.js'
+import { directionOf, PetSprite, petRowOf, quiet } from './pet.js'
+import { PET_STAGE_CSS, PetStage, StagePet, poseTimes, themeFor, usePoseClock, useScrub } from './pet-stage.js'
 import { petStudio, REFERENCE_TYPES, studioPreview, studioReference } from './pet-studio-api.js'
 import { StudioPicker, studioModels, useStudioReasoning } from './pet-studio-picker.js'
 
@@ -29,6 +29,7 @@ const PHASES = {
   queued: 'Drawing the poses', drawing: 'Drawing the poses', 'cutting-out': 'Cutting out',
   animating: 'Animating', checking: 'Checking',
 }
+const PHASE_INDEX = { queued: 0, drawing: 0, 'cutting-out': 1, animating: 2, checking: 3 }
 const POSES = [
   ['Idle', 'idle'], ['Waving', 'poked'], ['Jumping', 'done'], ['Failed', 'failed'],
   ['Running', 'working'], ['Sleep', 'sleeping'], ['Look', 'idle'],
@@ -247,10 +248,15 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
   const [job, setJob] = useState(null)
   const [reading, setReading] = useState(false)
   const [error, setError] = useState('')
+  const [assemblyFailed, setAssemblyFailed] = useState(false)
   const [askDiscard, setAskDiscard] = useState(false)
   const [preview, setPreview] = useState(null)
   const [pose, setPose] = useState('Idle')
   const [flash, setFlash] = useState(false)
+  const [details, showDetails] = useState(false)
+  const [nameFocused, setNameFocused] = useState(false)
+  const [proofLook, setProofLook] = useState(undefined)
+  const [scrubbing, setScrubbing] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [exportToCodex, setExportToCodex] = useState(false)
@@ -297,6 +303,23 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
   }, [preview])
 
   const activeConcept = concepts.find(concept => concept.id === chosen)
+  const revealing = flash && !quiet()
+  const spriteState = revealing ? 'done' : POSES.find(([label]) => label === pose)[1]
+  const proofRow = spriteState === 'sleeping' ? 'sleep' : petRowOf(spriteState)
+  const [proofFrame, setProofFrame] = usePoseClock(preview ? proofRow : undefined, {
+    running: !scrubbing, once: revealing, onOnce: () => setFlash(false),
+  })
+  const scrubProof = useScrub(poseTimes(proofRow).length, proofFrame, setProofFrame, setScrubbing)
+  const lookAtPointer = (event) => {
+    if (pose !== 'Look' || scrubbing || quiet()) return
+    const box = event.currentTarget.getBoundingClientRect()
+    setProofLook(directionOf(event.clientX - box.left - box.width / 2, event.clientY - box.top - box.height / 2))
+  }
+  const proofDirection = quiet() ? undefined : nameFocused ? 12 : pose === 'Look' && !scrubbing ? proofLook : undefined
+  const chooseConcept = (id) => {
+    setChosen(id)
+    setAssemblyFailed(false)
+  }
   const windows = !sources.some(row => row.draws) && sources.some(row => row.state === WINDOWS)
 
   const draftOf = async () => {
@@ -312,6 +335,7 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
     working.current = true
     setBusy(true)
     setError('')
+    setAssemblyFailed(false)
     try { await action() } catch (error) {
       if (alive.current) setError(error.message)
     } finally {
@@ -379,7 +403,7 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
     }
     if (event.key === 'Tab') {
       const focusable = [...layer.current.querySelectorAll('button, input, select, textarea, [tabindex]')]
-        .filter(node => !node.disabled && node.tabIndex >= 0 && !node.closest('[hidden]'))
+        .filter(node => !node.disabled && node.tabIndex >= 0 && !node.closest('[hidden],[inert]'))
       const last = focusable.length - 1
       const index = focusable.indexOf(event.target)
       if (index < 0 || index === (event.shiftKey ? 0 : last)) {
@@ -396,7 +420,7 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
     if (offset === undefined) return
     event.preventDefault()
     const next = tiles[Math.max(0, Math.min(index + offset, tiles.length - 1))]
-    setChosen(next.dataset.concept)
+    chooseConcept(next.dataset.concept)
     next.focus()
   }
 
@@ -432,6 +456,7 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
     setRefs(view.refs)
     setConcepts(view.concepts)
     setChosen(view.chosen ?? view.concepts[0]?.id ?? null)
+    setAssemblyFailed(view.job?.phase === 'failed' && view.job?.step === 'sheet')
     setStyle(view.style ?? 'freeform')
     setPrompt(view.brief ? '' : view.prompt ?? '')
     if (view.brief) useBrief(view.brief)
@@ -501,9 +526,15 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
   }
 
   const showPreview = ({ preview, report }) => {
-    setPreview({ pet: studioPreview(preview), report })
+    const reveal = !quiet()
+    setPreview({ pet: studioPreview(preview), report, reveal })
+    setAssemblyFailed(false)
+    setNameFocused(false)
+    setProofLook(undefined)
+    setScrubbing(false)
+    showDetails(false)
     setPose('Idle')
-    setFlash(!reducedMotion() && document.body.dataset.btMotion !== 'quiet')
+    setFlash(reveal)
   }
 
   const followAssembly = async pending => {
@@ -527,6 +558,9 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
           }
         }
       }
+    } catch (error) {
+      if (alive.current) setAssemblyFailed(true)
+      throw error
     } finally {
       run.current = null
       if (alive.current) setJob(null)
@@ -637,19 +671,19 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
   const emptyReason = !models.length && !loading && !listsError
     ? t(sources.find(row => /^(?:Sign in|Confirm|Update)/.test(row.state))?.state
       ?? 'Choose a drawing source that can draw and edit.') : undefined
-  const showGaze = pose === 'Idle' || pose === 'Look'
-  const spriteState = POSES.find(([label]) => label === pose)[1]
   const conceptTile = concept => h('button', {
     key: concept.id, type: 'button', className: 'bt-cs-tile', 'data-concept': concept.id,
     'data-focus': concept.id === chosen || undefined, 'aria-pressed': concept.id === chosen,
-    onClick: () => setChosen(concept.id),
+    onClick: () => chooseConcept(concept.id),
   },
   h('span', { className: 'bt-cs-face' }, concept.image
     ? h('img', { className: 'bt-cs-poster', src: concept.image, alt: t('Concept {number}', { number: concepts.indexOf(concept) + 1 }) })
     : h('span', { className: 'bt-cs-note' }, hostText(concept.previewError))),
   concept.id === chosen ? h('span', { className: 'bt-cs-p1', 'aria-hidden': true }, 'P1') : null)
 
-  const references = h('section', { className: 'bt-cs-sec' },
+  const translatedRead = t('Read images')
+  const readLabel = translatedRead === 'Read images' ? 'Read' : translatedRead
+  const references = h('section', { className: 'bt-cs-sec bt-cs-card bt-cs-references' },
     h('h3', { className: 'bt-cs-label' }, t('References')),
     h('button', { type: 'button', className: 'bt-cs-browse', disabled: busy,
       onClick: () => fileInput.current?.click(), onDragOver: event => event.preventDefault(),
@@ -660,13 +694,14 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
     h('p', { className: 'bt-cs-note' }, t('Up to 4 images. They go only to the model you choose.')),
     refs.length ? h('div', { className: 'bt-cs-grid' }, refs.map(ref => h('div', { className: 'bt-cs-tile', key: ref.id },
       h('span', { className: 'bt-cs-face' }, h('img', { className: 'bt-cs-poster', src: ref.thumb, alt: t('Reference image') })),
-      h('button', { type: 'button', className: 'bt-icon-btn', disabled: busy, 'aria-label': t('Remove reference'), onClick: () => void removeRef(ref.id) }, h(CloseIcon))))) : null)
+      h('button', { type: 'button', className: 'bt-icon-btn', disabled: busy, 'aria-label': t('Remove reference'), onClick: () => void removeRef(ref.id) }, h(CloseIcon))))) : null,
+    h('div', { className: 'bt-actions' }, reading ? stopLink : h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
+      disabled: !canRead, title: readReason, onClick: () => void read() }, readLabel)),
+    refs.length > 0 && readReason ? h('p', { className: 'bt-cs-note' }, readReason) : null)
   const briefField = (label, control, fields) => h('label', { className: 'bt-field' },
     h('span', { className: 'bt-field-label' }, t(label)),
     h(control, { className: 'bt-input', 'aria-label': t(label), disabled: busy, ...fields }))
-  const translatedRead = t('Read images')
-  const readLabel = translatedRead === 'Read images' ? 'Read' : translatedRead
-  const describe = h('section', { className: 'bt-cs-sec' },
+  const describe = h(Fragment, null, h('section', { className: 'bt-cs-sec bt-cs-card' },
     brief ? h(Fragment, null,
       briefField('Name', 'input', { maxLength: 60, value: name, onChange: event => setName(event.target.value) }),
       briefField('Description', 'textarea', { maxLength: 240, rows: 3, value: description, onChange: event => setDescription(event.target.value) }),
@@ -677,57 +712,92 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
     : h('label', { className: 'bt-field' },
       h('span', { className: 'bt-field-label' }, t('Describe your character')),
       h('textarea', { className: 'bt-input', 'aria-label': t('Describe your character'), rows: 3, value: prompt,
-        onChange: event => setPrompt(event.target.value) })),
-    segments('Style', style, [['freeform', 'Freeform'], ['clay', 'Automagik clay']], setStyle, busy),
-    references,
-    reading ? stopLink : h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
-      disabled: !canRead, title: readReason, onClick: () => void read() }, readLabel),
-    refs.length > 0 && readReason ? h('p', { className: 'bt-cs-note' }, readReason) : null,
-    h('div', { className: 'bt-cs-label' }, t('Concepts')),
-    segments('Concepts', count, [[1, '1'], [2, '2'], [3, '3']], setCount, busy))
+        onChange: event => setPrompt(event.target.value) }))),
+    h('section', { className: 'bt-cs-sec bt-cs-card' },
+      h('h3', { className: 'bt-cs-label' }, t('Style')),
+      h('div', { className: 'bt-cs-styles', role: 'group', 'aria-label': t('Style') },
+        [['freeform', t('Freeform')], ['clay', t('Automagik clay')]].map(([id, label]) =>
+          h('button', { key: id, type: 'button', 'aria-pressed': id === style, disabled: busy, onClick: () => setStyle(id) },
+            h('i', { 'data-style': id, 'aria-hidden': true }), label)))),
+    references)
 
   const pick = h(Fragment, null,
-    h('section', { className: 'bt-cs-sec' },
+    h('section', { className: 'bt-cs-sec bt-cs-card' },
       h('h3', { className: 'bt-cs-label' }, t('Concepts')),
-      h('div', { className: 'bt-cs-grid', ref: conceptGrid }, concepts.map(conceptTile),
+      h('div', { className: 'bt-cs-grid bt-cs-casting', ref: conceptGrid }, concepts.map(conceptTile),
         job && job.step !== 'sheet' ? h('div', { className: 'bt-cs-tile bt-cs-drawing-tile' },
           h('div', { className: 'bt-cs-drawing-art' }, job.partial
             ? h('img', { className: 'bt-cs-poster', src: job.partial, alt: t('Drawing in progress') })
             : h(Fragment, null, h(LogoPaints, { size: DRAWING_MARK_SIZE }), h(LogoPaints, { size: DRAWING_MARK_NARROW }))),
           h('span', { className: 'bt-cs-tile-name', role: 'status' }, t('Drawing…'), ' ', elapsed),
-          stopLink) : null)),
-    concepts.length ? h('section', { className: 'bt-cs-sec' },
+          stopLink) : concepts.length ? h('button', { type: 'button', className: 'bt-cs-draw-more', disabled: !canDescribe,
+            title: drawReason, onClick: () => void draw('concepts') }, t('Draw more')) : null)),
+    concepts.length ? h('section', { className: 'bt-cs-sec bt-cs-card bt-cs-composer' },
       h('label', { className: 'bt-field' },
         h('span', { className: 'bt-field-label' }, t('Change it')),
         h('textarea', { className: 'bt-input', rows: 2, value: change, onChange: event => setChange(event.target.value) })),
-      h('div', { className: 'bt-actions' },
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canDraw || !chosen || !change.trim(), title: drawReason, onClick: () => void draw('refine') }, t('Redraw')),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canDescribe, title: drawReason, onClick: () => void draw('concepts') }, t('Draw more')))) : null)
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canDraw || !chosen || !change.trim(),
+        title: drawReason, onClick: () => void draw('refine') }, t('Redraw'))) : null)
 
   const variants = preview && themeFor(theme)
+  const proofSprite = size => h(PetSprite, {
+    pet: preview.pet, size, state: spriteState, live: true, frame: proofFrame, look: proofDirection,
+  })
+  const proofs = preview && h('div', {
+    className: 'bt-cs-stage bt-cs-proofs', 'data-picking': revealing || undefined,
+    onPointerMove: lookAtPointer, onPointerLeave: () => setProofLook(undefined),
+  },
+  [['On light', variants.light], ['On dark', variants.dark]].map(([label, mode], index) =>
+    h('section', {
+      key: label, className: 'bt-cs-proof', style: { background: mode.bg, color: mode.text }, ...scrubProof,
+    },
+    h('h3', { className: 'bt-cs-label' }, t(label)),
+    h('div', { className: 'bt-cs-proof-art' },
+      h('div', null,
+        h('div', { className: 'bt-cs-proof-sidebar', style: { background: mode.sidebar } },
+          proofSprite(48), name.trim() ? h('strong', null, name.trim()) : null),
+        h('div', { className: 'bt-cs-caption' }, t('Sidebar size'))),
+      h('div', null,
+        h('div', { className: index === 0 ? 'bt-cs-fighter' : undefined },
+          h(StagePet, { row: proofRow, frame: proofFrame, size: 138 }, proofSprite(138))),
+        h('div', { className: 'bt-cs-caption' }, t('Stage size')))))),
+  preview.reveal ? h('div', { className: 'bt-cs-reveal', 'aria-hidden': true }, h('i'), h('i'), h('i')) : null)
   const previewCards = preview && h(Fragment, null,
-    segments('Preview', pose, POSES.map(([label]) => [label, label]), setPose),
-    [['On light', variants.light], ['On dark', variants.dark]].map(([label, mode]) =>
-      h('section', { key: label, className: 'bt-cs-sec bt-cs-proof' },
-        h('h3', { className: 'bt-cs-label' }, t(label)),
-        h('div', { className: 'bt-cs-proof-art', style: { background: mode.bg, color: mode.text } },
-          [[48, 'Sidebar size'], [256, 'Stage size']].map(([size, caption]) =>
-            h('div', { key: size }, h(PetSprite, { pet: preview.pet, size, state: spriteState, live: true, gaze: pose === 'Look', key: pose }),
-              h('div', null, t(caption))))))),
-    h('ul', { className: 'bt-cs-checks' }, preview.report.map(line =>
-      h('li', { className: 'bt-note', key: line.id }, line.ok ? h(CheckIcon) : null, t(line.text)))),
-    h('div', { className: 'bt-actions' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canDraw, title: drawReason, onClick: () => void draw('sheet') }, t('Redo the poses')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => { setPreview(null); setFlash(false) } }, t('Back to concepts'))),
-    h('label', { className: 'bt-field' }, h('span', { className: 'bt-field-label' }, t('Name')),
-      h('input', { className: 'bt-input', 'aria-label': t('Name'), maxLength: 60, value: name, onChange: event => setName(event.target.value) })),
-    h('label', { className: 'bt-field' }, h('span', { className: 'bt-field-label' }, t('Description')),
-      h('textarea', { className: 'bt-input', rows: 2, maxLength: 240, value: description, onChange: event => setDescription(event.target.value) })),
-    h('label', { className: 'bt-note' },
-      h('input', { type: 'checkbox', checked: exportToCodex, onChange: event => setExportToCodex(event.target.checked) }),
-      t("Also add to Codex's pets")))
+    segments('Preview', pose, POSES.map(([label]) => [label, label]), (value) => {
+      setFlash(false)
+      setProofFrame(0)
+      setProofLook(undefined)
+      setPose(value)
+    }),
+    h('section', { className: 'bt-cs-sec bt-cs-card' },
+      h('div', { className: 'bt-cs-quality' },
+        h('h3', { className: 'bt-cs-label' }, t('Quality checks')),
+        h('span', { className: 'bt-cs-ticks', 'aria-hidden': true },
+          preview.report.map(line => line.ok ? h(CheckIcon, { key: line.id }) : null)),
+        h('button', { type: 'button', className: 'bt-cs-link', 'aria-expanded': details,
+          onClick: () => showDetails(!details) }, t('Details'))),
+      details ? h('ul', { className: 'bt-cs-checks' }, preview.report.map(line =>
+        h('li', { className: 'bt-note', key: line.id }, line.ok ? h(CheckIcon) : null, t(line.text)))) : null,
+      h('div', { className: 'bt-actions' },
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canDraw, title: drawReason, onClick: () => void draw('sheet') }, t('Redo the poses')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+          onClick: () => { setPreview(null); setFlash(false) } }, t('Back to concepts')))),
+    h('section', { className: 'bt-cs-sec bt-cs-card' },
+      h('label', { className: 'bt-field' }, h('span', { className: 'bt-field-label' }, t('Name')),
+        h('input', { className: 'bt-input', 'aria-label': t('Name'), maxLength: 60, value: name,
+          onFocus: () => setNameFocused(true), onBlur: () => setNameFocused(false), onChange: event => setName(event.target.value) })),
+      h('label', { className: 'bt-field' }, h('span', { className: 'bt-field-label' }, t('Description')),
+        h('textarea', { className: 'bt-input', rows: 2, maxLength: 240, value: description, onChange: event => setDescription(event.target.value) })),
+      h('label', { className: 'bt-note' },
+        h('input', { type: 'checkbox', checked: exportToCodex, onChange: event => setExportToCodex(event.target.checked) }),
+        t("Also add to Codex's pets"))))
 
   const picking = concepts.length > 0 || !!job
+  const step = preview ? 'review' : picking ? 'concepts' : 'describe'
+  const assembling = job?.step === 'sheet'
+  const phase = assembling ? PHASE_INDEX[job.phase] : undefined
+  const briefLength = (brief ? `${name} ${description}` : prompt).trim().length
+  const conceptImage = activeConcept?.image ?? job?.partial
   const hasSavedPoses = !!chosen && chosen === savedSheetConcept.current
   const primary = preview
     ? { label: 'Hatch', enabled: !busy && !!name.trim(), act: hatch }
@@ -738,51 +808,139 @@ export function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatche
   return createPortal(h('div', { className: 'bt-cs-layer bt-cs-studio', ref: layer, onKeyDown },
     h('div', { className: 'bt-scrim', onMouseDown: close }),
     h('div', { className: 'bt-cs', role: 'dialog', 'aria-modal': true, 'aria-label': t('Customized') },
-      h('div', { className: 'bt-cs-stage', 'data-picking': flash || undefined },
-        h('div', { className: 'bt-cs-spot', 'aria-hidden': true }),
-        h('div', { className: 'bt-cs-floor', 'aria-hidden': true }),
-        h('div', { className: 'bt-cs-fighter' }, preview
-          ? h(PetSprite, { key: flash ? 'hatch' : pose, pet: preview.pet, size: 256, state: flash ? 'done' : spriteState,
-            live: true, gaze: !flash && showGaze, onOnce: flash ? () => setFlash(false) : undefined })
-          : activeConcept?.image || job?.partial ? h('img', { src: activeConcept?.image ?? job.partial, alt: t('Character concept') })
-            : activeConcept?.previewError ? h('p', { className: 'bt-cs-note', role: 'status' }, hostText(activeConcept.previewError)) : null),
-        h('div', { className: 'bt-cs-plate' }, name.trim() ? h('div', { className: 'bt-cs-name' }, name.trim()) : null),
-        job?.step === 'sheet' ? h(Fragment, null,
-          h('p', { className: 'bt-cs-note', role: 'status', 'aria-live': 'polite' }, t(PHASES[job.phase]), ' ', elapsed), stopLink) : null,
-        h('button', { type: 'button', className: 'bt-cs-go', disabled: !primary.enabled || askDiscard, title: primary.label === 'Draw' && descriptionHint ? descriptionHint
-          : !preview && !hasSavedPoses ? drawReason : undefined, onClick: () => void primary.act() }, t(primary.label)),
-        primary.label === 'Draw' && descriptionHint ? h('p', { className: 'bt-cs-note' }, descriptionHint) : null),
-      h('div', { className: 'bt-cs-roster' },
-        h('div', { className: 'bt-cs-head' },
-          h('h2', { className: 'bt-cs-title' }, t('Customized')),
-          h('button', { ref: closeButton, type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close'), onClick: close }, h(CloseIcon))),
-        h('div', { className: 'bt-cs-scroll' },
+      h('div', { className: 'bt-cs-head' },
+        h('h2', { className: 'bt-cs-title' }, t('Customized')),
+        h('ol', { className: 'bt-cs-steps' },
+          [['describe', t('Describe')], ['concepts', t('Concepts')], ['review', t('Review')]].map(([id, label]) =>
+            h('li', { key: id, 'aria-current': id === step ? 'step' : undefined }, label))),
+        h(StudioPicker, {
+          rows: models, value, reasoning, loading, error: listsError, errorPart, emptyReason, layer,
+          onPick: setPicked, onRetry: retry,
+        }),
+        h('button', { ref: closeButton, type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close'), onClick: close }, h(CloseIcon))),
+      h('div', { className: 'bt-cs-body' },
+        h('div', { className: 'bt-cs-scroll', inert: assembling || undefined, 'data-dimmed': assembling || undefined },
           askDiscard ? h('section', { className: 'bt-cs-sec' },
             h('p', { className: 'bt-note' }, t('Discard this character?')),
             h('div', { className: 'bt-actions' },
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onClose }, t('Discard')),
               h('button', { ref: keepEditing, type: 'button', className: 'bt-soft bt-soft-sm', onClick: resume }, t('Keep editing')))) : null,
-          error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
-          h(StudioPicker, {
-            rows: models, value, reasoning, loading, error: listsError, errorPart, emptyReason, layer,
-            onPick: setPicked,
-            onRetry: retry,
-          }),
+          error ? h('div', { className: 'bt-error', role: 'alert' }, error,
+            assemblyFailed ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canDraw,
+              title: drawReason, onClick: () => void draw('sheet') }, t('Redo the poses')) : null) : null,
           emptyReason ? h('p', { className: 'bt-cs-note' }, emptyReason) : null,
           drawReason && !windows ? h('p', { className: 'bt-cs-note' }, drawReason) : null,
           windows ? h('p', { className: 'bt-note' }, t(WINDOWS)) : null,
           sources.filter(row => row.note).map(row => h('p', { key: row.id, className: 'bt-note' }, t(row.note))),
-          preview ? previewCards : picking ? pick : describe)))), document.body)
+          preview ? previewCards : picking ? pick : describe),
+        h('div', { className: 'bt-cs-stage-col' },
+          proofs || h(PetStage, {
+            className: 'bt-cs-stage', style: step === 'describe' ? { '--key-op': 0.55 + Math.min(briefLength, 80) / 80 * 0.45 } : undefined,
+            mood: assemblyFailed ? 'failed' : undefined, dim: phase === undefined ? undefined : phase + 1,
+          },
+          step === 'describe' ? h(Fragment, null,
+            h('div', { className: 'bt-cs-spots', 'data-style': style, 'aria-hidden': true },
+              Array.from({ length: count }, (_, index) => h('div', { key: index }, `P${index + 1}`, h('i')))),
+            refs.length ? h('div', { className: 'bt-cs-prints', 'aria-hidden': true },
+              refs.map(ref => h('img', { key: ref.id, src: ref.thumb, alt: '' }))) : null)
+            : h(Fragment, null,
+              h('div', { className: 'bt-cs-fighter' }, conceptImage
+                ? h(StagePet, { size: 228 }, h('img', { src: conceptImage, alt: t('Character concept') }))
+                : activeConcept?.previewError ? h('p', { className: 'bt-cs-note', role: 'status' }, hostText(activeConcept.previewError)) : null),
+              name.trim() ? h('div', { className: 'bt-cs-name bt-pstage-tag' }, name.trim()) : null)),
+          h('div', { className: 'bt-cs-stage-foot', 'data-step': step },
+            step === 'describe' ? h('div', { className: 'bt-cs-count' },
+              h('span', { className: 'bt-cs-label' }, t('Concepts')),
+              segments('Concepts', count, [[1, '1'], [2, '2'], [3, '3']], setCount, busy)) : null,
+            assembling ? h('div', { className: 'bt-cs-phase' },
+              h('div', { className: 'bt-cs-beads', 'aria-hidden': true },
+                Array.from({ length: 4 }, (_, index) => h('i', { key: index, 'data-filled': index <= phase || undefined }))),
+              h('p', { className: 'bt-cs-note', role: 'status', 'aria-live': 'polite' }, t(PHASES[job.phase]), ' ', elapsed),
+              stopLink) : null,
+            h('button', { type: 'button', className: 'bt-cs-go', disabled: !primary.enabled || askDiscard,
+              title: primary.label === 'Draw' && descriptionHint ? descriptionHint : !preview && !hasSavedPoses ? drawReason : undefined,
+              onClick: () => void primary.act() }, t(primary.label)),
+            primary.label === 'Draw' && descriptionHint ? h('p', { className: 'bt-cs-note' }, descriptionHint) : null))))), document.body)
 }
 
 export const PET_STUDIO_CSS = `
 .bt-cs-studio{z-index:76}
-.bt-cs-studio .bt-cs-stage{overflow:auto}
-.bt-cs-studio .bt-cs-fighter{flex:none}
-.bt-cs-studio .bt-cs-fighter img{display:block;width:min(256px,100%);height:100%;object-fit:contain}
+.bt-cs-studio .bt-cs{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);border-radius:var(--st-r-dialog,22px)}
+.bt-cs-studio .bt-cs-head{align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:8px;padding:10px 16px;
+  background:var(--st-raised,var(--bt-sidebar));border-bottom:1px solid var(--st-line,var(--bt-line))}
+.bt-cs-studio .bt-cs-head>.bt-field{min-width:0;margin-inline-start:auto}
+.bt-cs-studio .bt-cs-head>.bt-field>.bt-field-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;
+  overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.bt-cs-studio .bt-cs-head .bt-model-trigger[data-wide]{width:auto;max-width:100%;min-height:32px;padding:4px 10px;
+  border:1px solid var(--st-line-2,var(--bt-line-2));border-radius:999px;background:var(--st-paper,var(--bt-card));color:var(--bt-ink)}
+.bt-cs-studio .bt-cs-head .bt-model-copy{display:flex;flex-direction:row;align-items:center;gap:6px;min-width:0}
+.bt-cs-studio .bt-cs-head :is(.bt-model-name,.bt-model-provider){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-cs-studio .bt-cs-steps{display:flex;flex-wrap:wrap;gap:4px;margin:0;padding:0;list-style:none;color:var(--bt-ink-2)}
+.bt-cs-studio .bt-cs-steps li{padding:4px 9px;border-radius:999px;font:var(--bt-weight-strong,600) 12px/16px var(--bt-head-font,var(--bt-font))}
+.bt-cs-studio .bt-cs-steps li[aria-current=step]{background:var(--st-lilac,var(--bt-bubble));color:var(--st-lilac-ink,var(--bt-ink))}
+.bt-cs-studio .bt-cs-body{display:grid;grid-template-columns:minmax(0,55fr) minmax(0,45fr);min-height:0}
+.bt-cs-studio .bt-cs-scroll{border-inline-end:1px solid var(--st-line,var(--bt-line));padding:16px;gap:10px;transition:opacity .22s ease}
+.bt-cs-studio .bt-cs-scroll[data-dimmed]{opacity:.62}
+.bt-cs-studio .bt-cs-stage-col{display:flex;flex-direction:column;min-width:0;min-height:0}
+.bt-cs-studio .bt-cs-stage{flex:1;min-height:0;justify-content:center;padding:12px;color:var(--bt-ink);background:var(--st-stage,var(--bt-bubble))}
+.bt-cs-studio .bt-cs-stage:before,.bt-cs-studio .bt-cs-stage[data-picking]:after{display:none}
+.bt-cs-studio .bt-cs-stage .bt-cs-note{color:var(--bt-ink-2)}
+.bt-cs-studio .bt-cs-fighter{flex:none;height:auto;max-width:100%;margin:0;filter:none}
+.bt-cs-studio .bt-cs-fighter img{display:block;width:228px;height:228px;max-width:100%;object-fit:contain}
+.bt-cs-studio .bt-cs-name{max-width:100%;overflow-wrap:anywhere;font:var(--bt-weight-strong,600) 14px/20px var(--bt-head-font,var(--bt-font));
+  letter-spacing:normal;text-transform:none;background:var(--st-tag,var(--bt-card));color:var(--bt-ink);filter:none}
+.bt-cs-studio .bt-cs-stage-foot{display:grid;gap:6px;padding:12px;border-top:1px solid var(--st-line,var(--bt-line));
+  background:var(--st-paper,var(--bt-card))}
+.bt-cs-studio .bt-cs-stage-foot[data-step=describe]{grid-template-columns:1fr auto;align-items:center}
+.bt-cs-studio .bt-cs-stage-foot>.bt-cs-note{grid-column:1/-1;text-align:center}
+.bt-cs-studio .bt-cs-count,.bt-cs-studio .bt-cs-phase{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bt-cs-studio .bt-cs-phase>.bt-cs-link{margin-inline-start:auto;color:var(--bt-ink)}
+.bt-cs-studio .bt-cs-beads{display:flex;gap:4px}
+.bt-cs-studio .bt-cs-beads i{width:8px;height:8px;border-radius:50%;background:var(--st-line-2,var(--bt-line-2))}
+.bt-cs-studio .bt-cs-beads i[data-filled]{background:var(--st-work,var(--bt-accent))}
+.bt-cs-studio .bt-cs-go{margin:0;min-width:0;min-height:34px;padding:6px 18px;border:1px solid transparent;border-radius:8px;
+  box-shadow:none;background:var(--bt-ink);color:var(--bt-main);font:var(--bt-weight-strong,600) 14px/20px var(--bt-head-font,var(--bt-font));
+  letter-spacing:normal;text-transform:none;transition:background .12s ease}
+.bt-cs-studio .bt-cs-go:hover:not(:disabled){transform:none;filter:none;
+  background:color-mix(in srgb,var(--bt-ink),var(--st-ring,var(--bt-accent)) 10%)}
+.bt-cs-studio .bt-cs-card{padding:12px;border:1px solid var(--st-line,var(--bt-line));border-radius:12px;background:var(--st-paper,var(--bt-card))}
+.bt-cs-studio .bt-cs-scroll>.bt-error{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px;
+  border:1px solid var(--st-bad,var(--bt-danger));border-radius:12px;color:var(--st-bad,var(--bt-danger));
+  background:color-mix(in srgb,var(--st-bad,var(--bt-danger)) 12%,var(--st-paper,var(--bt-card)))}
 .bt-cs-studio textarea.bt-input{height:auto;resize:vertical}
+.bt-cs-studio .bt-cs-styles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.bt-cs-studio .bt-cs-styles button{display:flex;align-items:center;gap:8px;min-width:0;padding:8px;border-radius:12px;
+  border:1px solid var(--st-line,var(--bt-line));background:var(--st-paper,var(--bt-card));color:var(--bt-ink);text-align:start;font:inherit;cursor:pointer}
+.bt-cs-studio .bt-cs-styles button[aria-pressed=true]{border-color:var(--bt-accent);background:var(--bt-bubble)}
+.bt-cs-studio .bt-cs-styles i{flex:none;width:24px;height:24px;border-radius:8px;background:var(--st-stage,var(--bt-bubble))}
+.bt-cs-studio .bt-cs-styles i[data-style=clay]{box-shadow:var(--st-clay,inset 0 0 0 1px var(--bt-line))}
+.bt-cs-studio .bt-cs-references .bt-cs-browse{align-self:flex-start;width:auto;padding:5px 10px;border-radius:8px}
+.bt-cs-studio .bt-cs .bt-cs-references .bt-cs-grid{grid-template-columns:repeat(4,minmax(0,60px));gap:6px}
+.bt-cs-studio .bt-cs .bt-cs-references .bt-cs-tile{aspect-ratio:auto;min-width:0;flex-direction:row;justify-content:center;gap:0;padding:4px;border-radius:8px}
+.bt-cs-studio .bt-cs .bt-cs-references .bt-cs-poster{width:100%;height:30px}
+.bt-cs-studio .bt-cs .bt-cs-references .bt-icon-btn{width:20px;height:20px;flex:none}
+.bt-cs-studio .bt-cs-prints{position:absolute;inset:auto 12px 10%;display:flex;justify-content:center;gap:6px}
+.bt-cs-studio .bt-cs-prints img{width:34px;height:42px;padding:3px;border-radius:4px;object-fit:cover;background:var(--st-paper,var(--bt-card));box-shadow:var(--st-lift,none)}
+.bt-cs-studio .bt-cs-prints img:nth-child(odd){transform:rotate(-5deg)}
+.bt-cs-studio .bt-cs-prints img:nth-child(even){transform:rotate(5deg)}
+.bt-cs-studio .bt-cs-spots{display:flex;justify-content:center;gap:clamp(8px,2vw,24px);width:100%;text-align:center;color:var(--bt-ink-2)}
+.bt-cs-studio .bt-cs-spots>div{display:grid;gap:12px;justify-items:center;width:min(22%,90px);
+  font:var(--bt-weight-strong,600) 14px/20px var(--bt-head-font,var(--bt-font))}
+.bt-cs-studio .bt-cs-spots i{width:100%;height:14px;border-radius:50%;background:var(--st-cast,rgba(0,0,0,.26));filter:blur(4px)}
+.bt-cs-studio .bt-cs-spots[data-style=clay] i{background:var(--st-paper,var(--bt-card));box-shadow:var(--st-clay,none);filter:none}
+.bt-cs-studio .bt-cs .bt-cs-casting{grid-template-columns:repeat(4,minmax(0,1fr))}
+.bt-cs-studio .bt-cs-casting .bt-cs-tile{border-radius:12px;background:var(--st-paper,var(--bt-card));box-shadow:inset 0 0 0 1px var(--st-line,var(--bt-line))}
+.bt-cs-studio .bt-cs-casting .bt-cs-tile[data-focus]{transform:none;animation:none;
+  box-shadow:inset 0 0 0 2px var(--bt-accent),var(--st-lift,none)}
+.bt-cs-studio .bt-cs-casting .bt-cs-tile:focus-visible,.bt-cs-studio .bt-cs-draw-more:focus-visible{outline:3px solid var(--st-ring,var(--bt-accent));outline-offset:3px}
+.bt-cs-studio .bt-cs-p1{top:6px;left:6px;background:var(--st-lilac,var(--bt-bubble));color:var(--st-lilac-ink,var(--bt-ink));font-style:normal}
+.bt-cs-studio .bt-cs-draw-more{aspect-ratio:1/1.08;min-width:0;padding:4px;border:1px dashed var(--st-line-2,var(--bt-line-2));
+  border-radius:12px;background:none;color:var(--bt-ink-2);font:inherit;cursor:pointer}
+.bt-cs-studio .bt-cs-draw-more:disabled,.bt-cs-studio .bt-cs-styles button:disabled{opacity:.6;cursor:default}
+.bt-cs-studio .bt-cs-composer{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end}
 .bt-cs-studio .bt-cs-tile .bt-cs-link{color:var(--bt-ink)}
 .bt-cs-studio .bt-cs-drawing-tile{box-sizing:border-box}
+.bt-cs-studio .bt-cs-drawing-tile.bt-cs-tile{background:var(--st-sunk,var(--bt-sidebar));color:var(--bt-ink-2)}
 .bt-cs-studio .bt-cs-drawing-tile>.bt-cs-tile-name:last-child{margin-bottom:${CANCEL_SLOT}px}
 .bt-cs-studio .bt-cs-drawing-art{position:relative;flex:1;min-height:0;width:min(76px,100%);display:grid;container:bt-cs-drawing/size}
 .bt-cs-studio .bt-cs-drawing-art .bt-img-paint{grid-template-rows:minmax(0,1fr)}
@@ -795,13 +953,42 @@ export const PET_STUDIO_CSS = `
 .bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:last-child .bt-img-mark{width:100%;height:100%}
 @container bt-cs-drawing (height < ${LARGE_MARK_ROOM}px){.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:first-child{display:none}.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:last-child{display:grid}}
 .bt-cs-studio .bt-cs-drawing-art>.bt-cs-poster{align-self:end;justify-self:center;width:min(58px,100cqmin);height:min(58px,100cqmin)}
-.bt-cs-proof-art{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:center;gap:10px;text-align:center}
-.bt-cs-checks{display:grid;gap:4px;margin:0;padding:0;list-style:none}
-.bt-cs-checks li{display:flex;gap:6px;align-items:center}
-.bt-cs-checks svg{width:16px;height:16px;flex:none}
+.bt-cs-studio .bt-cs-proofs{display:grid;grid-template-rows:repeat(2,minmax(0,1fr));padding:0;gap:0;align-items:stretch;justify-content:stretch}
+.bt-cs-studio .bt-cs-proof{display:flex;flex-direction:column;justify-content:center;min-width:0;padding:8px 12px;
+  cursor:ew-resize;touch-action:pan-y;user-select:none}
+.bt-cs-studio .bt-cs-proof .bt-cs-label,.bt-cs-studio .bt-cs-caption{color:color-mix(in srgb,currentColor 74%,transparent)}
+.bt-cs-studio .bt-cs-proof-art{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;text-align:center}
+.bt-cs-studio .bt-cs-proof-sidebar{display:flex;align-items:center;gap:4px;text-align:start;border-radius:999px;padding-inline:4px 10px;
+  border:1px solid color-mix(in srgb,currentColor 12%,transparent);font:var(--bt-weight-strong,600) 13px/18px var(--bt-head-font,var(--bt-font))}
+.bt-cs-studio .bt-cs-proof-sidebar strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-cs-studio .bt-cs-caption{font-size:11px;line-height:16px}
+.bt-cs-studio .bt-cs-quality{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.bt-cs-studio .bt-cs-quality .bt-cs-link{margin-inline-start:auto;color:var(--bt-ink)}
+.bt-cs-studio .bt-cs-ticks{display:flex;gap:2px;color:var(--st-ok,var(--bt-green))}
+.bt-cs-studio .bt-cs-checks{display:grid;gap:4px;margin:0;padding:0;list-style:none}
+.bt-cs-studio .bt-cs-checks li{display:flex;gap:6px;align-items:center}
+.bt-cs-studio :is(.bt-cs-checks,.bt-cs-ticks) svg{width:14px;height:14px;flex:none}
+.bt-cs-studio .bt-cs-checks svg{color:var(--st-ok,var(--bt-green))}
+.bt-cs-studio .bt-cs-reveal{position:absolute;inset:0;pointer-events:none}
+.bt-cs-studio .bt-cs-reveal i{position:absolute;width:12px;height:12px;border-radius:50%;opacity:0;box-shadow:var(--st-clay,none);
+  animation:bt-cs-reveal .9s cubic-bezier(.3,1.5,.5,1) both}
+.bt-cs-studio .bt-cs-reveal i:nth-child(1){inset:25% 12% auto auto;background:var(--st-cyan,var(--bt-accent))}
+.bt-cs-studio .bt-cs-reveal i:nth-child(2){inset:39% 40% auto auto;background:var(--st-lilac,var(--bt-bubble));animation-delay:80ms}
+.bt-cs-studio .bt-cs-reveal i:nth-child(3){inset:64% 12% auto auto;background:var(--bt-user);animation-delay:160ms}
+@keyframes bt-cs-reveal{0%{opacity:0;transform:translateY(8px) scale(.4)}25%{opacity:1;transform:translateY(0) scale(1)}100%{opacity:0;transform:translateY(-14px) scale(.8)}}
 .bt-cs-studio .bt-seg{flex-wrap:wrap}
 .bt-cs-studio .bt-mp-row-hint{white-space:normal;max-width:55%;text-align:right}
-body[data-bt-motion=quiet] .bt-cs-studio .bt-cs-stage[data-picking]:after{display:none}
-@media (max-width:760px){.bt-cs-studio .bt-cs{grid-template-rows:minmax(0,1fr) minmax(0,1fr)}.bt-cs-studio .bt-cs-fighter{height:auto;margin-top:0}.bt-cs-studio .bt-cs-fighter img{height:auto;max-height:256px}}
+body[data-bt-motion=quiet] .bt-cs-studio :is(.bt-cs,.bt-cs-reveal i,.bt-cs-tile,.bt-cs-go,.bt-cs-scroll){animation:none;transition:none}
+@media (prefers-reduced-motion:reduce){
+  .bt-cs-studio :is(.bt-cs,.bt-cs-reveal i,.bt-cs-tile,.bt-cs-go,.bt-cs-scroll){animation:none;transition:none}}
+@media (max-width:760px){
+  .bt-cs-studio .bt-cs-body{display:flex;flex-direction:column;overflow-y:auto}
+  .bt-cs-studio .bt-cs-scroll{flex:none;overflow:visible;border-inline-end:0}
+  .bt-cs-studio .bt-cs-stage-col{order:-1;flex:none}
+  .bt-cs-studio .bt-cs-stage{min-height:250px}
+  .bt-cs-studio .bt-cs-proofs{min-height:370px}}
+@media (max-width:640px){
+  .bt-cs-studio .bt-cs{width:100vw;max-width:100vw;height:100dvh;border-radius:0;border:0}
+  .bt-cs-studio .bt-cs-head>.bt-field{max-width:calc(100% - 44px)}}
 ${PET_STAGE_CSS}
 `
