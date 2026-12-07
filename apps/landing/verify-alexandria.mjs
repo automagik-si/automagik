@@ -247,6 +247,7 @@ async function verifyHeroChat(page, context, desktop, origin) {
     assert.equal(noteCalls[0].stream, false)
     assert.equal(noteCalls[0].store, false)
     assert.ok(!noteCalls[0].messages[1].content.includes(prompts[0]), 'raw stats prompt carries zero user text')
+    await lastReply.locator('.turn-lavoisier').waitFor()
     assert.match(await lastReply.locator('.turn-lavoisier').innerText(),
       /This reply took [\d.]+ mWh \([\d.]+ J\) — roughly enough to lift 1 kg by [\d.]+ meters\./)
     assert.equal(await page.locator('#chat-meter').isVisible(), true)
@@ -435,11 +436,74 @@ async function verifyHeroChat(page, context, desktop, origin) {
     assert.match(sent.at(-1).messages[0].content, /^Você é o Aléx/)
     assert.equal(await page.locator('#voice-lang').textContent(), 'PT-BR')
     assert.equal(await page.locator('#chat-log .turn-alex').last().locator('.turn-who').textContent(), 'Aléx · Instant')
+    await page.locator('#chat-log .turn-alex').last().locator('.turn-lavoisier').waitFor()
     assert.match(await page.locator('#chat-log .turn-alex').last().locator('.turn-lavoisier').innerText(),
       /Este turno gastou apenas [\d.]+ mWh \([\d.]+ J\) — quase o mesmo que um cérebro humano em [\d.]+s\./)
     assert.match(await page.locator('#chat-meter').innerText(), /SESSÃO[\s\S]*CUSTO \$[\s\S]*ENERGIA/i)
     await page.locator('#voice-lang').click()
     assert.equal(await page.locator('#voice-lang').textContent(), 'EN')
+
+    // Composer unlocks immediately on 'done' even while a slow trailing 'energy_note' is still pending,
+    // accepts a follow-up turn with committed history, and attaches the late note to the prior turn.
+    await page.evaluate(() => {
+      const origFetch = window.fetch.bind(window)
+      const enc = new TextEncoder()
+      let turnIndex = 0
+      window.__delayedNoteTest = { origFetch, sentBodies: [], releaseFirstNote: null }
+      window.fetch = async (url, init) => {
+        if (String(url).endsWith('/api/alexandria/chat')) {
+          const parsed = JSON.parse(init.body)
+          window.__delayedNoteTest.sentBodies.push(parsed)
+          const idx = ++turnIndex
+          const meta = { type: 'meta', route: 'alex-voice', requested_route: 'alex-voice', fallback: false, effort: 'off', locale: 'en-US', persona: 'Alex', voice_id: 'alex-en', speech_enabled: false, model: 'Qwen/Qwen4-35B-A3B', license: 'Apache-2.0', route_usd_per_1m: { input: 0.02763, output: 0.125517, blended: 0.0521 }, wh_per_1m_out: 109.96, silicon_eff_pct: 22.7, silicon_headroom_pct: 77.3, fair_blended_usd_per_1m: 0.0291, cost_usd: 0 }
+          const done = { type: 'done', route: 'alex-voice', requested_route: 'alex-voice', fallback: false, effort: 'off', locale: 'en-US', persona: 'Alex', voice_id: 'alex-en', ttft_ms: 42, reasoning_ms: null, elapsed_ms: 60, prompt_tokens: 40, completion_tokens: 8, finish_reason: 'stop', tok_per_s: 300, cost_usd: 0, list_cost_usd: 0.000002, energy_wh: 0.0028, wh_per_1m_out: 109.96, silicon_eff_pct: 22.7, silicon_headroom_pct: 77.3, co2_g_br: 0.00025, route_usd_per_1m: meta.route_usd_per_1m, fair_blended_usd_per_1m: 0.0291 }
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(enc.encode(`data: ${JSON.stringify(meta)}\n\ndata: ${JSON.stringify({ type: 'delta', text: idx === 1 ? 'First reply done.' : 'Second reply done.' })}\n\ndata: ${JSON.stringify(done)}\n\n`))
+              if (idx === 1) {
+                window.__delayedNoteTest.releaseFirstNote = () => {
+                  controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'energy_note', text: 'Late trailing note for turn one (10.1 J).' })}\n\n`))
+                  controller.close()
+                }
+              } else {
+                controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'energy_note', text: 'Immediate note for turn two (10.1 J).' })}\n\n`))
+                controller.close()
+              }
+            },
+          })
+          return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        }
+        return origFetch(url, init)
+      }
+    })
+    try {
+      const before = await page.locator('#chat-log .turn-alex').count()
+      await page.getByLabel('Message Alex').fill('Turn one with slow note')
+      await page.getByLabel('Message Alex').press('Enter')
+      const firstDelayedTurn = page.locator('#chat-log .turn-alex').nth(before)
+      await firstDelayedTurn.locator('.turn-meta[data-final="true"]').waitFor()
+      await idle(page)
+      assert.equal(await page.locator('#chat-stop').isVisible(), false)
+      assert.equal(await firstDelayedTurn.locator('.turn-lavoisier').count(), 0, 'note still pending while composer is already idle')
+      // Send a second turn BEFORE turn 1's trailing energy_note arrives.
+      await page.getByLabel('Message Alex').fill('Turn two while turn one note pending')
+      await page.getByLabel('Message Alex').press('Enter')
+      const secondDelayedTurn = page.locator('#chat-log .turn-alex').nth(before + 1)
+      await secondDelayedTurn.locator('.turn-meta[data-final="true"]').waitFor()
+      await secondDelayedTurn.locator('.turn-lavoisier').waitFor()
+      assert.equal(await secondDelayedTurn.locator('.turn-lavoisier').innerText(), 'Immediate note for turn two (10.1 J).')
+      const secondPayloadMessages = await page.evaluate(() => window.__delayedNoteTest.sentBodies[1].messages)
+      assert.ok(secondPayloadMessages.some(m => m.role === 'assistant' && m.content === 'First reply done.'), 'turn 1 assistant reply committed to history before turn 2')
+      // Now release turn 1's late energy_note and verify it attaches strictly to turn 1.
+      await page.evaluate(() => window.__delayedNoteTest.releaseFirstNote())
+      await firstDelayedTurn.locator('.turn-lavoisier').waitFor()
+      assert.equal(await firstDelayedTurn.locator('.turn-lavoisier').innerText(), 'Late trailing note for turn one (10.1 J).')
+    } finally {
+      await page.evaluate(() => {
+        if (window.__delayedNoteTest?.origFetch) window.fetch = window.__delayedNoteTest.origFetch
+        delete window.__delayedNoteTest
+      })
+    }
 
     await page.getByRole('button', { name: 'Clear', exact: true }).click()
     assert.equal(await page.locator('#chat-log .turn').count(), 0)

@@ -263,6 +263,7 @@ export function sanitizeEnergyNote(raw, secret = '') {
   if (typeof raw !== 'string') return null
   let text = raw
     .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/<think>[\s\S]*$/i, '')
     .replace(/[*`_#]+/g, '')
     .replace(/\s+/g, ' ')
     .trim()

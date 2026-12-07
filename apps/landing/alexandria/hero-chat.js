@@ -2,8 +2,8 @@
 // POST /api/alexandria/chat; when the endpoint is down this module says so and never writes a
 // reply of its own. An attached image is shrunk in the browser and sent with its turn only, to
 // the alex-vision route. Voice is the browser's own speech recognition and synthesis (voice.js).
-import { byId, node } from './dom.js?v=1ace4018'
-import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=1ace4018'
+import { byId, node } from './dom.js?v=b29161bb'
+import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=b29161bb'
 
 export const ENDPOINT = '/api/alexandria/chat'
 export const SPEECH_ENDPOINT = '/api/alexandria/speech'
@@ -438,6 +438,7 @@ export function mountHeroChat({ orb } = {}) {
   let mode = MODES[0]
   let history = []
   let controller = null
+  const noteControllers = new Set()
   let generation = 0
   let countdown = null
   let blockedUntil = 0
@@ -729,7 +730,8 @@ export function mountHeroChat({ orb } = {}) {
     }
     if (image && image === attachment) setAttachment(null)
 
-    controller = new AbortController()
+    const turnController = new AbortController()
+    controller = turnController
     const turnGeneration = generation
     const stale = () => turnGeneration !== generation
     const estPromptChars = 1900 + payload.messages.reduce((sum, msg) => sum + (Array.isArray(msg.content)
@@ -749,6 +751,12 @@ export function mountHeroChat({ orb } = {}) {
     let meta = null
     let frame = 0
     let finalized = false
+    let historyCommitted = false
+    const commitHistory = () => {
+      if (historyCommitted) return
+      historyCommitted = true
+      if (answer.trim() && !stale()) history.push({ role: 'assistant', content: answer })
+    }
     const price = () => {
       const blended = meta?.route_usd_per_1m?.blended
       return Number.isFinite(blended) ? blended : routePrice(meta?.route ?? turnMode.model)
@@ -805,7 +813,7 @@ export function mountHeroChat({ orb } = {}) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
           body: JSON.stringify(payload),
-          signal: controller.signal,
+          signal: turnController.signal,
         })
       } catch (error) {
         if (error?.name === 'AbortError') throw error
@@ -882,6 +890,14 @@ export function mountHeroChat({ orb } = {}) {
             `${turnMode.label} (${done.requested_route}) is not enabled on this demo key yet, so ${served} answered.`))
         }
         el.log.scrollTop = el.log.scrollHeight
+        commitHistory()
+        if (controller === turnController) {
+          controller = null
+          setBusy(false)
+          renderMeter()
+          resume()
+        }
+        noteControllers.add(turnController)
       }
       const handleEvent = event => {
         if (event.type === 'meta') {
@@ -948,13 +964,18 @@ export function mountHeroChat({ orb } = {}) {
       }
     } finally {
       clearInterval(ticker)
-      liveTurn = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null }
-      alexTurn.turn.classList.remove('is-streaming')
-      if (answer.trim() && !stale()) history.push({ role: 'assistant', content: answer })
-      controller = null
-      setBusy(false)
-      renderMeter()
-      resume()
+      noteControllers.delete(turnController)
+      if (!finalized) {
+        liveTurn = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null }
+        alexTurn.turn.classList.remove('is-streaming')
+        commitHistory()
+        if (controller === turnController) {
+          controller = null
+          setBusy(false)
+          renderMeter()
+          resume()
+        }
+      }
     }
   }
 
@@ -1192,6 +1213,8 @@ export function mountHeroChat({ orb } = {}) {
     generation += 1
     voice.cancelSpeech()
     controller?.abort()
+    for (const pending of noteControllers) pending.abort()
+    noteControllers.clear()
     history = []
     measured = {}
     session = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null, voiceSeconds: 0, voiceSource: null, attribution: null }

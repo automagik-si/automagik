@@ -1,14 +1,14 @@
-import { mountOrb } from './alex-orb.js?v=1ace4018'
+import { mountOrb } from './alex-orb.js?v=b29161bb'
 import {
   accessBreakdown, alexBenchPillarSummary, isLiveVerified, loadAlexBench, loadEngineRanking, loadGPUEconomics,
   loadModelCatalog, loadOpenBooks,
-} from './catalogs.js?v=1ace4018'
-import { badge, byId, definition, link, node, number, usd } from './dom.js?v=1ace4018'
-import { price, renderOverviewProof } from './frontier-chart.js?v=1ace4018'
-import { mountHeroChat } from './hero-chat.js?v=1ace4018'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=1ace4018'
-import { mountRoutingVisual } from './routing-visual.js?v=1ace4018'
-import { mountSiliconEfficiency } from './silicon-efficiency.js?v=1ace4018'
+} from './catalogs.js?v=b29161bb'
+import { badge, byId, definition, link, node, number, usd } from './dom.js?v=b29161bb'
+import { price, renderOverviewProof } from './frontier-chart.js?v=b29161bb'
+import { mountHeroChat } from './hero-chat.js?v=b29161bb'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=b29161bb'
+import { mountRoutingVisual } from './routing-visual.js?v=b29161bb'
+import { mountSiliconEfficiency } from './silicon-efficiency.js?v=b29161bb'
 
 const percent = value => `${number(value * 100, 2)}%`
 

@@ -3093,6 +3093,11 @@ test('Real-time cost & energy meter, model-generated energy closing note, and au
     sanitizeEnergyNote('<think>hidden</think> “This reply used **59.4 J** — enough to lift 1 kg by 6.1 meters.”', 'sk-secret'),
     'This reply used 59.4 J — enough to lift 1 kg by 6.1 meters.',
   )
+  assert.equal(
+    sanitizeEnergyNote('This turn used 59.4 J at 65.1% silicon.<think>truncated internal CoT', 'sk-secret'),
+    'This turn used 59.4 J at 65.1% silicon.',
+  )
+  assert.equal(sanitizeEnergyNote('<think>truncated before any answer', 'sk-secret'), null)
   assert.equal(sanitizeEnergyNote('too short', 'sk-secret'), null)
   assert.equal(sanitizeEnergyNote('{"raw":"json"}', 'sk-secret'), null)
   assert.equal(sanitizeEnergyNote('Leaked sk-secret inside closing line!', 'sk-secret'), null)
