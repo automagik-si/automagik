@@ -9,8 +9,10 @@ import { dmSansLatin, fredokaLatin } from './art/inline.js'
 // 16, 20, 28, 40. The owner's direction C mockups (stage, bench, live rail) are the reference;
 // the clay sheet (clay.js) stays as the `clay` theme.
 
-export const STAGE_LIGHT = Object.freeze({ bg: '#f6eee2', sidebar: '#fbf6ee', bubble: '#dcf0f3', card: '#fffdf9', text: '#3c3049', user: '#f6d8ec', userText: '#3c3049', accent: '#007087' })
-export const STAGE_DARK = Object.freeze({ bg: '#1e1923', sidebar: '#262029', bubble: '#22414a', card: '#2b2431', text: '#f3e9dd', user: '#5c3556', userText: '#fdf0f8', accent: '#7fd8ea' })
+const LIGHT_STAGE = 'linear-gradient(170deg,#d3eff4 0%,#e4dcf5 55%,#f7d9ea 100%)'
+const DARK_STAGE = 'linear-gradient(170deg,#173840 0%,#2a2440 55%,#3d2234 100%)'
+export const STAGE_LIGHT = Object.freeze({ bg: '#f6eee2', sidebar: '#fbf6ee', bubble: '#dcf0f3', card: '#fffdf9', text: '#3c3049', user: '#f6d8ec', userText: '#3c3049', accent: '#007087', stage: LIGHT_STAGE })
+export const STAGE_DARK = Object.freeze({ bg: '#1e1923', sidebar: '#262029', bubble: '#22414a', card: '#2b2431', text: '#f3e9dd', user: '#5c3556', userText: '#fdf0f8', accent: '#7fd8ea', stage: DARK_STAGE })
 
 // Standalone Stage Clay Card tokens for document-owned surfaces (e.g. self-update) that survive shell teardown.
 export const STAGE_LIGHT_TOKENS = `

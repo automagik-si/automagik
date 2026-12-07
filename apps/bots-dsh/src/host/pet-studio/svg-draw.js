@@ -250,8 +250,10 @@ const CLAY = 'Use soft 3D polymer-clay volume. Use multi-stop off-center radialG
   + 'Layer soft-opacity body and chin occlusion ellipses and radial cheek blush fading with stop-opacity="0". '
   + 'Give glossy layered eyes two white catchlights each. Avoid harsh black outlines.'
 const SHEET = 'Draw an exact 2×2 sheet. Center each pose in its own 512×512 quarter with at least 40 px of clearance '
-  + 'from every edge and midline. Use the same scale and baseline. Top-left wave, top-right jump, bottom-left failed. '
-  + 'Bottom-right asleep must reuse the exact front base body silhouette with closed eyes.'
+  + 'from every edge and midline. Use the same scale and baseline; every pose stands upright. '
+  + 'Top-left wave, top-right jump, bottom-left failed; no hand or arm rises above the top of the head. '
+  + 'Bottom-right asleep must reuse the exact front base body silhouette with closed eyes and nothing added: '
+  + 'no Z marks, no nightcap, no pillow, no props, not lying down.'
 
 // Resolve only bare aliases through the shared Claude pins. Keep concrete IDs exact.
 const claudeModelId = model => /^[a-z]+$/.test(model) ? chosenIdentity('acp-claude', model).split('/')[1] : model

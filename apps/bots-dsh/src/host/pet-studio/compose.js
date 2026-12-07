@@ -355,7 +355,8 @@ function cropPose(image, labels, [body, ...pieces]) {
     if (fraction >= 0.35 && fraction <= 0.75 && rowRight >= 0) coreRows.push(rowRight - rowLeft + 1)
   }
   return {
-    ...crop, mode: image.mode, key: image.key, bodyHeight, coreWidth: coreRows.length ? median(coreRows) : body.right - body.left + 1,
+    ...crop, mode: image.mode, key: image.key, bodyHeight, bodyArea: body.size,
+    coreWidth: coreRows.length ? median(coreRows) : body.right - body.left + 1,
     anchorX: lowerX / lowerPixels - left, anchorY: body.bottom + 1.5 - top,
   }
 }
@@ -509,16 +510,20 @@ function fit(poses) {
   return { factor, sheetFrames }
 }
 
+// The side of a square holding the main body's pixels. Raising an arm can shrink
+// the middle-band width without changing the body's size (#2431).
+const sizeOf = pose => Math.sqrt(pose.bodyArea)
+
 export function registerPoses(base, [waving, jumping, failed, asleep]) {
   const baseScale = BODY / base.bodyHeight
-  const ratios = [waving, jumping, asleep].map(pose => base.coreWidth / pose.coreWidth)
+  const ratios = [waving, jumping, asleep].map(pose => sizeOf(base) / sizeOf(pose))
   const ratio = median(ratios)
-  if ([...ratios, base.coreWidth / failed.coreWidth].some(value => Math.abs(value / ratio - 1) > 0.25)) {
+  if ([...ratios, sizeOf(base) / sizeOf(failed)].some(value => Math.abs(value / ratio - 1) > 0.25)) {
     throw refuse(POSES_SCALE)
   }
   const scale = baseScale * ratio
   return { base: { ...base, scale: baseScale }, waving: { ...waving, scale }, jumping: { ...jumping, scale },
-    failed: { ...failed, scale }, asleep: { ...asleep, scale } }
+    failed: { ...failed, scale }, asleep: { ...asleep, scale: BODY / asleep.bodyHeight, shared: scale } }
 }
 
 export function resample(source, width, height, transform) {
@@ -646,6 +651,12 @@ function silhouetteIoU(a, b) {
 export function composeFrames(base, sheet, { baseKey, sheetKey, onPhase = () => {} } = {}) {
   onPhase('cutting-out')
   const poses = registerPoses(extractPose(matteImage(base, baseKey)), splitSheet(matteImage(sheet, sheetKey)))
+  // A nightcap or a mark joined to the body can make the sleeper's height misleading.
+  const resting = render(poses.base, rest, 1)
+  const shared = { ...poses.asleep, scale: poses.asleep.shared }
+  if (silhouetteIoU(resting, render(shared, rest, 1)) > silhouetteIoU(resting, render(poses.asleep, rest, 1))) {
+    poses.asleep = shared
+  }
   const { factor, sheetFrames: fittedSheetFrames } = fit(poses)
   onPhase('animating')
   const atlas = makeImage(...SHEET_SIZE), sleep = makeImage(...SLEEP_SIZE)

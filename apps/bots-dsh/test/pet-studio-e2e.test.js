@@ -559,7 +559,7 @@ test('Flow A draws from one reference, checks and hatches the chosen concept, th
   assert.equal(digest(Buffer.from(f.calls[2][1].image.base64, 'base64')), digest(f.png.second))
   for (const label of ['On light', 'On dark']) {
     const card = [...ui.studio().querySelectorAll('h3')].find(node => node.textContent === label).parentElement
-    assert.deepEqual([...card.querySelectorAll('.bt-pet')].map(sprite => sprite.style.height), ['48px', '256px'])
+    assert.deepEqual([...card.querySelectorAll('.bt-pet')].map(sprite => sprite.style.height), ['48px', '138px'])
   }
   for (const pose of ['Idle', 'Waving', 'Jumping', 'Failed', 'Running', 'Sleep', 'Look']) assert.ok(ui.button(pose), pose)
   ui.input(ui.studio().querySelector('input[aria-label="Name"]'), 'Test Pal')
@@ -617,10 +617,9 @@ test('the studio traps focus and keys, returns focus, and leaves both parent vie
   const ui = mount(t, f)
   ui.choose()
   const trigger = ui.open()
-  // Filter after querying because jsdom groups these selectors by type when using :not().
-  const last = [...ui.studio().querySelectorAll('button, textarea, select')]
-    .filter(node => !node.hidden && !node.matches(':disabled')).at(-1)
-  const first = ui.button('Close')
+  const focusable = [...ui.studio().querySelectorAll('button, input, select, textarea, [tabindex]')]
+    .filter(node => !node.disabled && node.tabIndex >= 0 && !node.closest('[hidden]'))
+  const first = focusable[0], last = focusable.at(-1)
   first.focus()
   assert.equal(ui.press('Tab', { shiftKey: true }).defaultPrevented, true)
   assert.ok(ui.document.activeElement === last, 'unexpected keyboard focus')
@@ -668,6 +667,7 @@ test('Solvers can open Customized and reduced motion keeps the preview on one fr
   assert.ok(ui.button('Hatch'))
   ui.click(ui.button('Running'))
   const sprite = ui.studio().querySelector('.bt-cs-fighter .bt-pet-cell')
+  assert.equal(sprite.style.height, '138px')
   const position = sprite.style.backgroundPosition
   await delay(350)
   assert.equal(sprite.style.backgroundPosition, position)

@@ -88,7 +88,7 @@ function pageOf(f, actions) {
 }
 
 const LIBRARY = [
-  { source: 'team', id: 'alpha', name: 'Alpha', made: true, version: 2, sleep: true, rev: 'r1' },
+  { source: 'team', id: 'alpha', name: 'Alpha', description: 'A tiny dancer.', made: true, version: 2, sleep: true, rev: 'r1' },
   { source: 'team', id: 'kept', name: 'Kept', version: 2 },             // adopted from codex-pets.net
   { source: 'team', id: 'old', name: 'Old', version: 1 },               // a legacy team pet
   { source: 'codex', id: 'from-codex', name: 'From Codex', version: 2 },
@@ -99,6 +99,7 @@ const rowsOf = tree => walk(tree, node => node.type === 'button' && node.props['
 const sectionOf = tree => walk(tree, node => node.type?.name === 'SetSection')[0]
 const emptyOf = (tree, label = 'No pets yet.') => walk(tree, node => node.props?.label === label)[0]
 const animationsOf = tree => walk(tree, node => node.props?.['data-animation'])
+const spritesOf = tree => walk(tree, node => node.type?.name === 'PetSprite')
 const labelsOf = tree => Array.from(animationsOf(tree), node => text(node.props.children[1]))
 const errorOf = tree => walk(tree, node => node.props?.className === 'bt-error')[0]
 
@@ -116,6 +117,10 @@ test('Settings Pets lists only pets made in the studio and opens all their anima
   assert.ok(match(tree, 'Beta'))
   assert.ok(match(tree, 'Create'))
   assert.equal(sectionOf(tree)?.props.title, 'Your pets')
+  assert.deepEqual(Array.from(spritesOf(tree), ({ props: { size, live, gaze, delay } }) => [size, live, gaze, delay]), [
+    [152, true, true, 0], [152, true, true, 180],
+  ])
+  assert.deepEqual(Array.from(walk(tree, node => node.type === 'article'), text), ['AlphaA tiny dancer.'])
   for (const label of ['Edit', 'Rename', 'Delete']) assert.equal(match(tree, label), undefined)
 
   match(tree, 'Alpha').props.onClick()
@@ -127,11 +132,21 @@ test('Settings Pets lists only pets made in the studio and opens all their anima
   const atlas = ['idle', 'running-right', 'running-left', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review']
   assert.deepEqual(Array.from(animations, node => node.props['data-animation']), [...atlas, 'sleep', 'look'])
   assert.deepEqual(labelsOf(tree), ['Idle', 'Running right', 'Running left', 'Waving', 'Jumping', 'Failed', 'Waiting', 'Running', 'Reviewing', 'Sleep', 'Look'])
-  const sprites = Array.from(animations, node => walk(node, child => child.type?.name === 'PetSprite')[0])
+  const sprites = Array.from(animations, node => spritesOf(node)[0])
   for (const sprite of sprites) {
-    assert.equal(sprite.props.size, 104)
-    assert.equal(sprite.props.live, true)
+    assert.equal(sprite.props.size, 54)
+    assert.equal(sprite.props.live, false)
   }
+  assert.deepEqual(sprites.map(sprite => sprite.props.frame), [0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0])
+  assert.equal(spritesOf(tree)[0].props.size, 214)
+  assert.equal(spritesOf(tree)[0].props.live, true)
+  assert.equal(spritesOf(tree)[0].props.row, 'idle')
+  assert.equal(animations[0].props['aria-pressed'], true)
+  animations[3].props.onClick()
+  tree = render()
+  assert.equal(spritesOf(tree)[0].props.row, 'waving')
+  assert.equal(animationsOf(tree)[3].props['aria-pressed'], true)
+  assert.equal(animationsOf(tree)[0].props['aria-pressed'], false)
   assert.deepEqual(sprites.slice(0, atlas.length).map(sprite => sprite.props.row), atlas)
   assert.equal(sprites[atlas.length].props.state, 'sleeping')
   assert.equal(sprites[atlas.length + 1].props.gaze, true)
@@ -197,7 +212,7 @@ test('a gated admin sees studio pets and their animations without library contro
   match(tree, 'Alpha').props.onClick()
   tree = render()
   assert.equal(animationsOf(tree).length, 11)
-  assert.equal(walk(tree, node => node.props?.role === 'group').length, 0)
+  assert.equal(walk(tree, node => node.props?.role === 'group' && node.props['aria-label'] === 'Alpha').length, 0)
   for (const label of ['Edit', 'Rename', 'Delete']) assert.equal(match(tree, label), undefined)
 })
 
