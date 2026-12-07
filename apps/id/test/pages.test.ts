@@ -26,6 +26,7 @@ import { resolve } from 'node:path';
 import { migrate } from './migrations';
 import { clientSeedSQL } from '../scripts/client-seed';
 import { admissions, TEST_ISSUER } from './admission';
+import { avatarUploads } from './avatar-fixtures';
 
 const CONTRACT = [
   '/api/id/config', '/api/auth/get-session', '/api/auth/sign-out',
@@ -156,6 +157,34 @@ describe('pages: files', () => {
     expect(job).toMatch(/\n {6}ID_PAGES_BROWSER: required\n/);
     expect(job).toMatch(/playwright-core\/cli\.js install --with-deps chromium/);
     expect(job.indexOf('install --with-deps chromium')).toBeLessThan(job.indexOf('bun run test'));
+  });
+
+  test('the account page keeps the approved lockup and loads only its own external code', async () => {
+    const [html, js, css, signIn] = await Promise.all([
+      read('account.html'), read('account.js'), read('account.css'), read('sign-in.html'),
+    ]);
+    const meta = /<meta http-equiv="Content-Security-Policy"[^>]+>/;
+    const brand = /<header class="brand">.*?<\/header>/;
+    expect(html.match(meta)?.[0]).toBe(signIn.match(meta)?.[0]);
+    expect(html.match(brand)?.[0]).toBe(signIn.match(brand)?.[0]);
+    expect(html.match(/<script\b[^>]*>/g)).toEqual(['<script src="/account.js" defer>']);
+    expect(html.match(/<input\b[^>]*>/g)).toEqual([
+      '<input type="file" id="avatar-file" accept="image/png,image/jpeg,image/webp" hidden>',
+    ]);
+    expect(html.match(/<link rel="stylesheet"[^>]*>/g)).toEqual([
+      '<link rel="stylesheet" href="/id.css">', '<link rel="stylesheet" href="/account.css">',
+    ]);
+    expect(html).not.toMatch(/<style\b|\sstyle=|\son[a-z]+=|javascript:/i);
+    expect(css).not.toMatch(/@import|url\s*\(/i);
+    expect(css).not.toMatch(/\.brand\b/);
+    expect([...html.matchAll(/(?:src|href|srcset)="([^"]+)"/g)].map(match => match[1]))
+      .toEqual(['/assets/icon.png', '/id.css', '/account.css', '/account.js',
+        '/assets/automagik-lockup-three-colours-cream-header.svg',
+        '/assets/automagik-lockup-three-colours-ink-header.svg', '/sign-in']);
+    expect(html + js + css).not.toMatch(
+      /localStorage|sessionStorage|indexedDB|document\.cookie|console\.|innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|https?:\/\//);
+    expect([...new Set([...js.matchAll(/['"](\/api\/[^'"]+)['"]/g)].map(match => match[1]))].sort())
+      .toEqual(['/api/auth/get-session', '/api/auth/sign-out', '/api/id/avatar']);
   });
 });
 
@@ -466,7 +495,7 @@ async function scanned(page: any): Promise<string> {
 describe('pages: the real Worker and its static files', () => {
   test('a page answers only at its own address; its .html file is never served directly', async () => {
     const { origin } = await world();
-    for (const page of PAGES) {
+    for (const page of [...PAGES, 'account']) {
       const served = await fetch(`${origin}/${page}?state=opaque`);
       expect(served.status, page).toBe(200);
       expect(await served.text(), page).toBe(await read(`${page}.html`));
@@ -480,8 +509,15 @@ describe('pages: the real Worker and its static files', () => {
         expect(await response.text(), direct).toBe('Not found');
       }
     }
-    for (const file of ['/id.css', '/id.js', '/assets/genie-faces.webp', '/assets/omni-faces.webp', '/assets/manrope-latin.woff2']) {
+    for (const file of ['/id.css', '/id.js', '/account.css', '/account.js', '/assets/genie-faces.webp',
+      '/assets/omni-faces.webp', '/assets/manrope-latin.woff2']) {
       expect((await fetch(`${origin}${file}`)).status, file).toBe(200);
+    }
+    for (const method of ['GET', 'HEAD']) {
+      const entry = await fetch(origin, { method, redirect: 'manual' });
+      expect(entry.status).toBe(302);
+      expect(entry.headers.get('location')).toBe('/account');
+      expect(entry.headers.get('cache-control')).toBe('no-store');
     }
   });
 });
@@ -504,7 +540,8 @@ describe('security headers', () => {
   test('security headers on every answer: pages, files, .html, API, well-known, unknown', async () => {
     const { origin } = await world();
     const routes: [string, RequestInit, number][] = [
-      ['/sign-in?state=opaque', {}, 200], ['/consent', {}, 200],
+      ['/sign-in?state=opaque', {}, 200], ['/consent', {}, 200], ['/account', {}, 200],
+      ['/account.html', {}, 404],
       ['/device?user_code=ABCD-EFGH', {}, 200], ['/signed-in?app=alex-cli', {}, 200],
       ['/device.html', {}, 404], ['/signed-in.html', {}, 404],
       ['/api/id/app?client_id=alex-cli', {}, 200], ['/api/id/app?client_id=FakeBank', {}, 404],
@@ -622,6 +659,109 @@ describe('pages: a real browser on the real Worker', () => {
     };
     return { context, page, check, landed };
   }
+
+  test('the account page signs in with a real passkey, uploads and removes a profile picture', async ({ skip }) => {
+    if (!(await chromium())) return skip();
+    const { origin, invite } = await world();
+    const { context, page, check } = await visitor(origin, '192.0.2.29');
+    // Enroll locally through the invitation flow, then start as a returning visitor.
+    const accountUrl = `${origin}/account`;
+    try {
+      await page.goto(await invite(`${origin}/sign-in`));
+      await page.locator('#create-passkey').click();
+      await page.locator('#sign-out').waitFor();
+      await context.clearCookies();
+      check();
+
+      const seen = watch(page);
+      const checkLayout = async () => {
+        for (const colorScheme of ['light', 'dark']) {
+          await page.emulateMedia({ colorScheme });
+          for (const width of [1440, 390, 320]) {
+            await page.setViewportSize({ width, height: 844 });
+            expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+              `${colorScheme} at ${width}px`).toBe(true);
+          }
+        }
+      };
+      await page.goto(accountUrl);
+      const signIn = page.getByRole('link', { name: 'Sign in' });
+      await signIn.waitFor();
+      await checkLayout();
+      await signIn.click();
+      await page.locator('#use-passkey').click();
+      await page.locator('#sign-out').waitFor();
+      await page.goto(accountUrl);
+
+      const choose = page.getByRole('button', { name: 'Choose photo' });
+      const file = page.locator('#avatar-file');
+      await choose.waitFor();
+      expect(await page.locator('#account-name').innerText()).toBe('Automagik user');
+      expect(await page.locator('#avatar-monogram').innerText()).toBe('A');
+      expect(await page.locator('#avatar-image').isHidden()).toBe(true);
+      await checkLayout();
+      const chooser = page.waitForEvent('filechooser');
+      await choose.click();
+      await (await chooser).setFiles('test/fixtures/avatar.png');
+      await page.waitForFunction(() => document.querySelector<HTMLImageElement>('#avatar-image')!.naturalWidth > 0);
+      const imagePath = await page.locator('#avatar-image').getAttribute('src');
+      expect(imagePath).toMatch(/^\/avatars\/[0-9a-f-]{36}$/);
+      expect(await page.locator('#account-status').innerText()).toBe('Profile picture updated.');
+      expect(await page.locator('#avatar-monogram').isHidden()).toBe(true);
+      await checkLayout();
+
+      const endpoint = `${origin}/api/id/avatar`;
+      const svg = '<svg onload="alert(1)"></svg>';
+      const writes = () => seen.requests.filter(entry => entry === `PUT ${endpoint}`);
+      const uploads = writes().length;
+      await file.setInputFiles({ name: 'bad.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg) });
+      await page.getByText('Choose a valid PNG, JPEG or WebP image.').waitFor();
+      expect(writes()).toHaveLength(uploads);
+      // Bypass the client file check with the signed-in browser's real cookie jar.
+      const invalid = await context.request.put(endpoint, { data: svg, headers: {
+        origin, 'content-type': 'image/png',
+      } });
+      expect(invalid.status()).toBe(400);
+      expect((await invalid.json()).code).toBe('INVALID_AVATAR');
+
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector<HTMLImageElement>('#avatar-image')!.naturalWidth > 0);
+      expect(await page.locator('#avatar-image').getAttribute('src')).toBe(imagePath);
+      for (const { name, type, image, privateBytes } of await avatarUploads()) {
+        if (!privateBytes.length) continue;
+        const uploaded = page.waitForResponse((response: { url(): string; request(): { method(): string } }) =>
+          response.url() === endpoint && response.request().method() === 'PUT');
+        await file.setInputFiles({ name, mimeType: type, buffer: image });
+        const response = await uploaded;
+        expect(response.status(), name).toBe(200);
+        const { picture } = await response.json();
+        await page.waitForFunction((url: string) =>
+          document.querySelector<HTMLImageElement>('#avatar-image')?.src === url, picture);
+        const dimensions: number[] = await page.locator('#avatar-image').evaluate(
+          async (avatar: HTMLImageElement) => {
+            await avatar.decode();
+            return [avatar.naturalWidth, avatar.naturalHeight];
+          });
+        // Chromium may report the raw WebP dimensions even when EXIF is present.
+        if (type === 'image/webp') dimensions.sort((a, b) => a - b);
+        expect(dimensions, name).toEqual([2, 3]);
+      }
+      await page.getByRole('button', { name: 'Remove photo' }).click();
+      await page.getByText('Profile picture removed.').waitFor();
+      expect(await page.locator('#avatar-image').isHidden()).toBe(true);
+      expect(await page.locator('#avatar-monogram').isVisible()).toBe(true);
+      expect(await page.getByRole('button', { name: 'Remove photo' }).isHidden()).toBe(true);
+      await page.getByRole('button', { name: 'Sign out' }).click();
+      await signIn.waitFor();
+      expect(await page.locator('#account-status').innerText()).toBe('Signed out.');
+      expect(seen.errors).toEqual([]);
+      for (const entry of seen.requests) {
+        expect(new URL(entry.split(' ')[1]).origin, entry).toBe(origin);
+      }
+    } finally {
+      await context.close();
+    }
+  }, 60000);
 
   test('signed-in Create a passkey creates a fresh account and revokes the original session', async ({ skip }) => {
     if (!(await chromium())) return skip();

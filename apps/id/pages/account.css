@@ -1,0 +1,72 @@
+.account-card {
+  text-align: center;
+}
+
+.account-profile {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+}
+
+.avatar-circle {
+  display: grid;
+  place-items: center;
+  width: 96px;
+  height: 96px;
+  overflow: hidden;
+  border-radius: 50%;
+}
+
+.avatar-circle:not(.sk) {
+  background: var(--lilac);
+  color: var(--lilac-ink);
+  box-shadow: var(--hollow);
+  font: 800 2.25rem/1 var(--head);
+}
+
+#avatar-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+#account-name {
+  margin: 0;
+  font: 800 1.25rem/1.3 var(--head);
+  overflow-wrap: anywhere;
+}
+
+.account-name-placeholder {
+  width: 9rem;
+  height: 24px;
+}
+
+.photo-help {
+  margin: 12px auto 0;
+  max-width: 33ch;
+  font-size: .9rem;
+}
+
+.account-actions {
+  margin-top: 16px;
+}
+
+.account-session {
+  margin-top: 18px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.account-status {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font: 600 .9rem/1.4 var(--head);
+}
+
+.account-status:not(:empty) {
+  margin-top: 12px;
+}
+
+.account-status[data-error] {
+  color: var(--bad);
+}

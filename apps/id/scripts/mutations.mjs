@@ -7,6 +7,8 @@ const DEVICE_GRANT = 'node_modules/@better-auth/oauth-provider/dist/index.mjs';
 // The seed's guard that writes a missing link under a fresh row id when another row holds its seed id.
 const SEED_ID_GUARD = 'VALUES (CASE WHEN EXISTS (SELECT 1 FROM "oauthClientResource" WHERE id = ${id})\n' +
   "          THEN ${id} || ':' || lower(hex(randomblob(8))) ELSE ${id} END, ${sqlString(clientId)}";
+// A filtered mutation can still exercise a parameterized suite with real D1 or Chromium.
+const MUTATION_TIMEOUT_MS = 5 * 60_000;
 async function replaceFile(file, text) {
   const temporary = `${file}.mutation-tmp`;
   await writeFile(temporary, text);
@@ -580,6 +582,64 @@ const mutations = [
     edits: [['pages/id.js', '    // Never allowed on load: the person checks the code and answers.\n    enterCode();',
       "    enterCode();\n    if (given) checkCode();"]],
   },
+  {
+    name: 'trust the avatar upload content type without checking image bytes',
+    test: 'avatar upload rejects spoofed, truncated, oversized and non-image payloads',
+    edits: [['src/avatar.ts', 'const avatar = validateAvatar(bytes);', 'const avatar = { contentType, bytes };']],
+  },
+  {
+    name: 'store avatar uploads with their original metadata',
+    test: 'avatar storage strips PNG, JPEG and WebP metadata',
+    edits: [['src/avatar.ts', '.bind(id, userId, contentType, avatar.bytes, updatedAt)',
+      '.bind(id, userId, contentType, bytes, updatedAt)']],
+  },
+  {
+    name: 'drop EXIF orientation when sanitizing avatars',
+    test: 'metadata and retains orientation 6',
+    edits: [['src/avatar.ts', 'return orientation >= 2 && orientation <= 8 ? orientation : null;',
+      'return null;']],
+  },
+  {
+    name: 'write a numeric user updatedAt when uploading an avatar',
+    test: 'avatar upload and removal keep the user updatedAt an ISO timestamp',
+    edits: [['src/avatar.ts', '.bind(picture, new Date(updatedAt).toISOString(), userId)',
+      '.bind(picture, updatedAt, userId)']],
+  },
+  {
+    name: 'write a numeric user updatedAt when removing an avatar',
+    test: 'avatar upload and removal keep the user updatedAt an ISO timestamp',
+    edits: [['src/avatar.ts', '.bind(new Date().toISOString(), userId)', '.bind(Date.now(), userId)']],
+  },
+  {
+    name: 'skip the avatar mutation same-origin check',
+    test: 'avatar mutation rejects missing sessions and cross-origin requests',
+    edits: [['src/avatar.ts', 'if (!sameOrigin(request.headers, origin))', 'if (false)']],
+  },
+  {
+    name: 'emit an external picture URL in ID tokens',
+    test: 'avatar claims honor profile and explicit UserInfo requests',
+    edits: [['src/auth.ts', 'const picture = avatarClaimUrl(user?.image, origin);', 'const picture = user?.image;']],
+  },
+  {
+    name: 'expose the provider’s unfiltered UserInfo picture',
+    test: 'avatar claims honor profile and explicit UserInfo requests',
+    edits: [['src/index.ts', "if (path === '/oauth2/userinfo' && !avatarClaimUrl(data.picture, origin)) delete data.picture;", '']],
+  },
+  {
+    name: 'drop cross-origin resource policy from served avatars',
+    test: 'avatar storage strips PNG, JPEG and WebP metadata',
+    edits: [['src/avatar.ts', "      'cross-origin-resource-policy': 'cross-origin',\n", '']],
+  },
+  {
+    name: 'serve avatars without nosniff',
+    test: 'avatar storage strips PNG, JPEG and WebP metadata',
+    edits: [['src/index.ts', "  'x-content-type-options': 'nosniff',\n", '']],
+  },
+  {
+    name: 'bypass the avatar mutation rate limit',
+    test: 'avatar uploads and deletes share an atomic per-account rate limit',
+    edits: [['src/avatar.ts', '  if (wait) {', '  if (false) {']],
+  },
 ];
 
 async function readReport(file) {
@@ -595,9 +655,24 @@ const selectedMutation = process.env.ID_MUTATION;
 if (selectedMutation && !mutations.some(mutation => mutation.name === selectedMutation)) {
   throw new Error('Unknown mutation name');
 }
+// Collect once before editing any sources. Vitest otherwise imports every test file for
+// every mutation, even though the existing name filter only runs a few tests.
+const collected = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'list', '--json'], {
+  encoding: 'utf8', timeout: MUTATION_TIMEOUT_MS,
+});
+if (collected.status !== 0) {
+  throw new Error(`Cannot collect mutation tests: ${collected.error?.message ?? collected.stderr}`);
+}
+const tests = JSON.parse(collected.stdout);
+
 await mkdir('.wrangler', { recursive: true });
 for (const [index, mutation] of mutations.entries()) {
   if (selectedMutation && mutation.name !== selectedMutation) continue;
+  const pattern = new RegExp(mutation.test);
+  // The JSON display separates suites with " > ". Vitest's name filter uses spaces.
+  const files = [...new Set(tests.filter(({ name }) => pattern.test(name.replaceAll(' > ', ' ')))
+    .map(({ file }) => file))];
+  if (!files.length) throw new Error(`No tests match mutation "${mutation.name}"`);
   const announcement = `Mutation check: ${mutation.name}.`;
   process.stdout.write(`${announcement}\n`);
   const originals = new Map();
@@ -613,12 +688,12 @@ for (const [index, mutation] of mutations.entries()) {
     // miss a real kill.
     const report = `.wrangler/mutation-${index + 1}.json`;
     await rm(report, { force: true });
-    const result = spawnSync('bun', ['run', 'test', '--', '-t', mutation.test,
+    const result = spawnSync('bun', ['run', 'test', '--', ...files, '-t', mutation.test,
       '--reporter=default', '--reporter=./scripts/mutation-reporter.mjs'], {
-      encoding: 'utf8', timeout: 60000,
+      encoding: 'utf8', timeout: MUTATION_TIMEOUT_MS,
       env: { ...process.env, ID_MUTATION_REPORT: report, ...(mutation.pages ? { ID_PAGES_ONLY: mutation.pages } : {}) },
     });
-    const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+    const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}\n${result.error?.message ?? ''}`;
     await writeFile(`.wrangler/mutation-${index + 1}.log`, output);
     // Killed only by the named test's own assertion: another test failing proves nothing here.
     if (result.status !== 1 || !killedBy(await readReport(report), mutation.test)) {
