@@ -10870,6 +10870,91 @@ for (const [command, args] of Object.entries(guardedRosterCommands)) {
       assert.equal(readFileSync(remoteRoster, "utf8"), scenario === "an unreadable project roster" ? "invalid JSON" : before);
     });
   }
+
+  for (const scenario of ["symlinked launch folder", "symlinked roster project", "symlinked launch with an attachment",
+    "symlinked launch when git fails", "symlinked launch with a trailing slash", "case variant", "double leading slash", "physical dot-dot",
+    "unresolvable launch folder", "unresolvable project root", "shared roster file"]) {
+    test(`am ${command} --expect-no-pane refuses a linked pane with ${scenario}`, (t) => {
+      const s = scene(t, { isGit: scenario === "symlinked launch when git fails" });
+      s.seed(team());
+      const before = readFileSync(s.botsPath, "utf8");
+      const link = join(s.root, "project link");
+      const remote = scratchProject(s.root, "linked-project", { isGit: true, bots: before });
+      const machine = { name: "linked", id: "core-linked", state: "connected", home: s.home };
+      const projectArgs = [];
+      let cwd = s.project;
+      let ledger, attachment;
+      switch (scenario) {
+        case "symlinked roster project":
+          symlinkSync(s.project, link);
+          projectArgs.push("--project", link);
+          break;
+        case "case variant":
+          cwd = join(dirname(s.project), "PROJ");
+          // The linked core returns a case variant and has a separate disk. Path equality
+          // must fail closed even when comparing the rosters' inodes cannot identify it.
+          machine.paths = { [cwd]: remote };
+          break;
+        case "double leading slash":
+          // Some shells preserve two leading slashes in pwd -P output.
+          cwd = `/${s.project}`;
+          machine.paths = { [cwd]: remote };
+          break;
+        case "physical dot-dot": {
+          const child = join(s.project, "child");
+          mkdirSync(child);
+          symlinkSync(child, link);
+          cwd = `${link}/..`;
+          break;
+        }
+        case "unresolvable launch folder":
+        case "unresolvable project root":
+          cwd = scenario === "unresolvable launch folder" ? remote : join(remote, "child");
+          mkdirSync(cwd, { recursive: true });
+          break;
+        case "shared roster file": {
+          cwd = remote;
+          const roster = join(remote, ".herdr/bots.json");
+          rmSync(roster);
+          symlinkSync(s.botsPath, roster);
+          break;
+        }
+        default:
+          symlinkSync(s.project, link);
+          cwd = scenario === "symlinked launch with a trailing slash" ? `${link}/` : link;
+          if (scenario === "symlinked launch when git fails") {
+            machine.path = join(s.root, "linked-bin");
+            mkdirSync(machine.path);
+            exe(join(machine.path, "git"), "#!/bin/sh\nexit 128\n");
+          }
+          if (scenario === "symlinked launch with an attachment") {
+            ledger = attachFile(s.app);
+            mkdirSync(dirname(ledger), { recursive: true });
+            attachment = JSON.stringify({ v: 1, event: "attach", bot: ID.dev, project: link,
+              terminal: "t5", core: machine.id, created_ms: 1, at: new Date().toISOString(), by: "attach" }) + "\n";
+            writeFileSync(ledger, attachment, { mode: 0o600 });
+          }
+      }
+      const remoteState = join(s.root, "linked-core.json");
+      const remoteCore = { core: { id: machine.id, name: machine.name }, terminals: [term("t5", { bot: ID.dev, cwd })] };
+      writeFileSync(remoteState, JSON.stringify(remoteCore));
+      changeRemovalScene(s, (core) => {
+        core.machines = [{ ...machine, remoteState }];
+        if (scenario === "unresolvable launch folder") core.execTimedOut = ["pwd -P"];
+        if (scenario === "unresolvable project root") {
+          core.installExecReply = { contains: "pwd -P", nth: 2, code: 0, reply: "relative/folder" };
+        }
+      });
+      const r = s.cli([...args, ...projectArgs], { env: { HC_FAKE_TWO_CORE: "1" } });
+      assert.equal(r.code, 1, r.err || r.out);
+      assert.equal(r.json().refused, "pane-live");
+      assert.equal(r.json().terminal, "linked/t5");
+      assert.equal(readFileSync(s.botsPath, "utf8"), before);
+      assert.equal(readFileSync(join(remote, ".herdr/bots.json"), "utf8"), before);
+      assert.deepEqual(JSON.parse(readFileSync(remoteState, "utf8")), remoteCore);
+      if (ledger) assert.equal(readFileSync(ledger, "utf8"), attachment);
+    });
+  }
 }
 
 test("am rm --expect-no-pane refuses an open attachment even when hc lists no panes", (t) => {

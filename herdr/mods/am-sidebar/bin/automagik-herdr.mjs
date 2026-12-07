@@ -4734,6 +4734,13 @@ async function listedPanesFor(bot, label) {
   return panes;
 }
 
+async function linkedRealDirectory(machine, dir) {
+  if (!isAbsolute(dir) || /[\x00-\x1f\x7f\ufffd]/.test(dir)) return null;
+  const r = await remoteIo.exec("sh", ["-c", 'CDPATH= cd -P -- "$1" && pwd -P', "sh", dir], machine);
+  const path = r.stdout.replace(/\n$/, "");
+  return r.code === 0 && isAbsolute(path) && !/[\x00-\x1f\x7f\ufffd]/.test(path) ? resolvePath(path) : null;
+}
+
 async function otherLinkedPane(project, bot, pane) {
   const [machine, terminal, ...extra] = pane.address.split("/");
   if (pane.state !== "live" || !MACHINE_NAME.test(machine) || !isHcTerminalId(terminal) || extra.length) return null;
@@ -4742,12 +4749,32 @@ async function otherLinkedPane(project, bot, pane) {
     const get = await checkedPane(`${id}/${terminal}`, { expectedAddress: pane.address, strictNotFound: true });
     // Use the launch folder, which hc keeps even if the foreground process changes directory.
     if (!get || get.labels?.[BOT_LABEL] !== bot.id || get.cwd !== pane.cwd
-        || typeof get.cwd !== "string" || !isAbsolute(get.cwd) || /[\x00-\x1f\x7f]/.test(get.cwd)) return null;
-    const isTarget = (dir) => [project.key, project.dir].includes(resolvePath(dir));
+        || typeof get.cwd !== "string") return null;
+
+    const localDirs = [...new Set([project.key, project.dir])];
+    const realLocalDirs = localDirs.map(nativeDir);
+    if (realLocalDirs.includes(null)) return null;
+    const targetDirs = [...new Set([...localDirs, ...realLocalDirs])];
+    // A case-only difference cannot prove two projects are distinct across filesystems.
+    const folderName = (dir) => (dir.replace(/\/+$/, "") || "/").toLowerCase();
+    const targetNames = new Set(targetDirs.map(folderName));
+    const isTarget = (dir) => targetNames.has(folderName(dir));
     if (isTarget(get.cwd)) return null;
-    const { key } = await linkedPaneProject(id, get);
+    const launchDir = await linkedRealDirectory(id, get.cwd);
+    if (!launchDir || isTarget(launchDir)) return null;
+    // Walk up from the physical directory so symlink and dot-dot components use the linked
+    // filesystem's ancestry, including when git does not identify the project.
+    const { key } = await remoteProjectOf(id, launchDir);
     if (isTarget(key)) return null;
-    const roster = await loadRemoteProject(key, id);
+    const realKey = key === launchDir ? launchDir : await linkedRealDirectory(id, key);
+    if (!realKey || isTarget(realKey)) return null;
+
+    // A linked core can share this filesystem. Check for two folders sharing the same roster there.
+    const separateRoster = await remoteIo.exec("sh", ["-c",
+      'roster=$1; shift; for target do test "$roster" -ef "$target"; [ "$?" -eq 1 ] || exit 1; done',
+      "sh", under(realKey, BOTS_PATH), ...targetDirs.map((dir) => under(dir, BOTS_PATH))], id);
+    if (separateRoster.code !== 0) return null;
+    const roster = await loadRemoteProject(realKey, id);
     if (roster.file.bots.some((entry) => entry.id === bot.id)) {
       return { terminal: pane.address, machine, project: key, state: pane.state };
     }
