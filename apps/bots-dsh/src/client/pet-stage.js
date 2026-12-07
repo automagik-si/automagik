@@ -154,8 +154,8 @@ body[data-ds-dark-theme] .bt-pstage[data-mood=sleep]{--stage-light:.80;--stage-s
 .bt-pstage-back,.bt-pstage-shadow{position:absolute;z-index:-1;pointer-events:none}
 .bt-pstage-back{inset:-4% -6% 4%;opacity:0;background:radial-gradient(circle,color-mix(in srgb,var(--bt-ink) 18%,transparent) 0%,
   color-mix(in srgb,var(--bt-accent) 7%,transparent) 42%,transparent 68%)}
-body[data-ds-dark-theme] .bt-pstage-back,.bt-pstage[data-backdrop=dark] .bt-pstage-back{opacity:1}
-body .bt-pstage[data-backdrop=light] .bt-pstage-back{opacity:0}
+body[data-ds-dark-theme] .bt-pstage-back,:is(.bt-pstage,.bt-cs-proof)[data-backdrop=dark] .bt-pstage-back{opacity:1}
+body :is(.bt-pstage,.bt-cs-proof)[data-backdrop=light] .bt-pstage-back{opacity:0}
 .bt-pstage-shadow{left:50%;height:16px;border-radius:50%;background:var(--st-cast,rgba(0,0,0,.26));
   filter:blur(6px);transform:translateX(-50%) scaleX(var(--shadow-scale));opacity:var(--shadow-opacity)}
 .bt-pstage-pet>.bt-pet{transition:opacity 60ms ease,transform .22s cubic-bezier(.3,1.5,.5,1)}

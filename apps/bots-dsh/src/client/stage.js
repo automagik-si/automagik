@@ -9,8 +9,10 @@ import { dmSansLatin, fredokaLatin } from './art/inline.js'
 // 16, 20, 28, 40. The owner's direction C mockups (stage, bench, live rail) are the reference;
 // the clay sheet (clay.js) stays as the `clay` theme.
 
-export const STAGE_LIGHT = Object.freeze({ bg: '#f6eee2', sidebar: '#fbf6ee', bubble: '#dcf0f3', card: '#fffdf9', text: '#3c3049', user: '#f6d8ec', userText: '#3c3049', accent: '#007087' })
-export const STAGE_DARK = Object.freeze({ bg: '#1e1923', sidebar: '#262029', bubble: '#22414a', card: '#2b2431', text: '#f3e9dd', user: '#5c3556', userText: '#fdf0f8', accent: '#7fd8ea' })
+const LIGHT_STAGE = 'linear-gradient(170deg,#d3eff4 0%,#e4dcf5 55%,#f7d9ea 100%)'
+const DARK_STAGE = 'linear-gradient(170deg,#173840 0%,#2a2440 55%,#3d2234 100%)'
+export const STAGE_LIGHT = Object.freeze({ bg: '#f6eee2', sidebar: '#fbf6ee', bubble: '#dcf0f3', card: '#fffdf9', text: '#3c3049', user: '#f6d8ec', userText: '#3c3049', accent: '#007087', stage: LIGHT_STAGE })
+export const STAGE_DARK = Object.freeze({ bg: '#1e1923', sidebar: '#262029', bubble: '#22414a', card: '#2b2431', text: '#f3e9dd', user: '#5c3556', userText: '#fdf0f8', accent: '#7fd8ea', stage: DARK_STAGE })
 
 // Standalone Stage Clay Card tokens for document-owned surfaces (e.g. self-update) that survive shell teardown.
 export const STAGE_LIGHT_TOKENS = `
@@ -22,7 +24,7 @@ export const STAGE_LIGHT_TOKENS = `
   --st-clay:inset 2px 2px 3px rgba(255,255,255,.6),inset -2px -3px 5px rgba(91,59,34,.16),0 2px 0 rgba(91,59,34,.15),0 10px 22px -8px rgba(111,81,53,.36);
   --st-hollow:inset 1px 2px 4px rgba(91,59,34,.12);
   --shadow-window:0 1px 0 rgba(91,59,34,.06),0 30px 70px -28px rgba(60,48,73,.45);
-  --st-stage:linear-gradient(170deg,#d3eff4 0%,#e4dcf5 55%,#f7d9ea 100%)
+  --st-stage:${LIGHT_STAGE}
 `
 export const STAGE_DARK_TOKENS = `
   color-scheme:dark;
@@ -33,7 +35,7 @@ export const STAGE_DARK_TOKENS = `
   --st-clay:inset 2px 2px 3px rgba(255,255,255,.25),inset -2px -3px 5px rgba(0,0,0,.35),0 2px 0 rgba(0,0,0,.35),0 10px 22px -8px rgba(0,0,0,.6);
   --st-hollow:inset 1px 2px 4px rgba(0,0,0,.35);
   --shadow-window:0 1px 0 rgba(0,0,0,.4),0 30px 70px -24px rgba(0,0,0,.75);
-  --st-stage:linear-gradient(170deg,#173840 0%,#2a2440 55%,#3d2234 100%)
+  --st-stage:${DARK_STAGE}
 `
 
 const FONT = '"DM Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif'
@@ -47,7 +49,7 @@ const TOKENS = `
 @font-face{font-family:"Fredoka";font-style:normal;font-weight:300 700;font-display:swap;size-adjust:105%;src:url("${fredokaLatin}") format("woff2")}
 html body{
   --bt-font:var(--dsh-font-family-text,${FONT}),${FONT};--bt-head-font:${HEAD};--bt-weight-title:536;--bt-weight-strong:469;--bt-weight-label:402;--dsh-font-family-text-default:${DSH_TEXT};
-  --st-stage:linear-gradient(170deg,#d3eff4 0%,#e4dcf5 55%,#f7d9ea 100%);--st-spot:rgba(255,253,249,.62);--st-tag:rgba(255,253,249,.92);
+  --st-stage:${LIGHT_STAGE};--st-spot:rgba(255,253,249,.62);--st-tag:rgba(255,253,249,.92);
   --st-raised:#fbf6ee;--st-paper:#fffdf9;--st-sunk:#efe5d6;
   --st-r-stage:26px;--st-r-dialog:24px;--st-r-menu:14px;--st-r-seg:9px;
   --st-line:rgba(60,48,73,.13);--st-line-2:rgba(60,48,73,.24);
@@ -59,7 +61,7 @@ html body{
   --bt-hover:rgba(60,48,73,.06);--bt-active:rgba(60,48,73,.1);--bt-danger:#90040a;--bt-green:#047960;
   --dsw-focus-ring-color:var(--st-ring)}
 html body[data-ds-dark-theme]{
-  --st-stage:linear-gradient(170deg,#173840 0%,#2a2440 55%,#3d2234 100%);--st-spot:rgba(255,245,235,.1);--st-tag:rgba(255,245,235,.14);
+  --st-stage:${DARK_STAGE};--st-spot:rgba(255,245,235,.1);--st-tag:rgba(255,245,235,.14);
   --st-raised:#262029;--st-paper:#2b2431;--st-sunk:#18141c;
   --st-line:rgba(243,233,221,.12);--st-line-2:rgba(243,233,221,.22);
   --st-ok:#91f1be;--st-okdot:#71e8a8;--st-bad:#e8695f;--st-warn:#f4cc7e;--st-warndot:#f4bb43;--st-work:#3faec2;--st-warn-strong:#f4cc7e;--st-bad-strong:#ffa89e;
