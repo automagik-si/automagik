@@ -254,21 +254,31 @@ const models = `    <header class="hero hero-monument models-hero">
     </section>`
 
 const benchmarks = `    <header class="hero hero-monument bench-hero">
-      <p class="epigraph">Visual Open-Weight Benchmarks</p>
+      <p class="epigraph">Distributed Open Intelligence · Live Evolution</p>
       <h1>Alex-Bench</h1>
-      <p class="intro">Chart-first measurements for <strong>Qwen/Qwen4-35B-A3B</strong> across agentic craft, bilingual agency, and quantization fidelity — with closed reference models at high reasoning effort.</p>
+      <p class="intro">Live evolution of <strong>model: alex</strong> — growing Open Intelligence by combining and distributing specialized open-weight models, not betting on one model.</p>
     </header>
     <p id="benchmarks-status" class="load-alert" role="alert" hidden></p>
+
+    <section id="alex-evolution-section" class="section evo-section" aria-labelledby="evo-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Distributed Multi-Model Climb · Update by Update</p>
+          <h2 id="evo-title">Alex Evolution</h2>
+        </div>
+        <div class="scoreboard-actions">
+          <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
+          <a class="scoreboard-drawer-link" href="#methodology-drawer">Methodology &amp; Raw Feeds ↓</a>
+        </div>
+      </div>
+      <div id="alex-evolution-host" class="evo-host"></div>
+    </section>
 
     <section class="scoreboard-plinth" aria-labelledby="scoreboard-title">
       <div class="scoreboard-head">
         <div>
           <p class="eyebrow">3-Pillar Scoreboard</p>
           <h2 id="scoreboard-title">Alex-Bench at a Glance</h2>
-        </div>
-        <div class="scoreboard-actions">
-          <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
-          <a class="scoreboard-drawer-link" href="#methodology-drawer">Methodology &amp; Raw Feeds ↓</a>
         </div>
       </div>
       <div id="composite-banner" class="composite-banner" aria-label="Alex-Bench live composite summary"></div>

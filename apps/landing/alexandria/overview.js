@@ -1,15 +1,16 @@
-import { mountOrb } from './alex-orb.js?v=c6f7d321'
+import { mountOrb } from './alex-orb.js?v=e871683a'
 import {
   accessBreakdown, alexBenchPillarSummary, hydrateFeedsWithMeta, isAlexBench, isEngineRanking, isGPUCatalog,
   isLiveVerified, isModelCatalog, isOpenBooks, isPowerTrioBench, loadAlexBench, loadEngineRanking,
   loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=c6f7d321'
-import { badge, byId, definition, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=c6f7d321'
-import { price, renderOverviewProof } from './frontier-chart.js?v=c6f7d321'
-import { mountHeroChat } from './hero-chat.js?v=c6f7d321'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=c6f7d321'
-import { mountRoutingVisual } from './routing-visual.js?v=c6f7d321'
-import { mountSiliconEfficiency } from './silicon-efficiency.js?v=c6f7d321'
+} from './catalogs.js?v=e871683a'
+import { badge, byId, definition, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=e871683a'
+import { price, renderOverviewProof } from './frontier-chart.js?v=e871683a'
+import { mountHeroChat } from './hero-chat.js?v=e871683a'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=e871683a'
+import { mergeLiveHydration } from './refresh.js?v=e871683a'
+import { mountRoutingVisual } from './routing-visual.js?v=e871683a'
+import { mountSiliconEfficiency } from './silicon-efficiency.js?v=e871683a'
 
 const percent = value => `${number(value * 100, 2)}%`
 
@@ -162,7 +163,7 @@ export async function mountHome() {
     powerTrio: { feed: 'power-trio-bench', valid: isPowerTrioBench },
   }).then(res => {
     if (!res) return
-    Object.assign(state, res.data)
+    Object.assign(state, mergeLiveHydration(state, res.data))
     renderHomeData(state)
     renderLiveMetricsBadge(liveHost, { source: 'live', timestampUtc: res.meta.timestampUtc })
   }).catch(() => {})
@@ -226,7 +227,7 @@ export async function mountOpenBooks() {
     economics: { feed: 'gpu-economics', valid: isGPUCatalog },
   }).then(res => {
     if (!res) return
-    Object.assign(state, res.data)
+    Object.assign(state, mergeLiveHydration(state, res.data))
     renderOpen(state.open, state.economics)
     renderLiveMetricsBadge(liveHost, { source: 'live', timestampUtc: res.meta.timestampUtc })
   }).catch(() => {})

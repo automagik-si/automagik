@@ -1,5 +1,5 @@
-import { hydrateFeedsWithMeta } from './catalogs.js?v=c6f7d321'
-import { byId, renderLiveMetricsBadge } from './dom.js?v=c6f7d321'
+import { hydrateFeedsWithMeta } from './catalogs.js?v=e871683a'
+import { byId, renderLiveMetricsBadge } from './dom.js?v=e871683a'
 
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
@@ -8,8 +8,8 @@ function isPlainObject(value) {
 }
 
 function mergeFeedWithFallback(bundledFeed, liveFeed) {
-  if (!isPlainObject(bundledFeed) || !isPlainObject(liveFeed)) return liveFeed
-  const merged = { ...bundledFeed }
+  if (!isPlainObject(liveFeed)) return liveFeed
+  const merged = isPlainObject(bundledFeed) ? { ...bundledFeed } : {}
   for (const [key, value] of Object.entries(liveFeed)) {
     if (BLOCKED_KEYS.has(key)) continue
     if (value !== undefined) merged[key] = value
