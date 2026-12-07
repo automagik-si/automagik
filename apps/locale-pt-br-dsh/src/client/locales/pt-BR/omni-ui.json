@@ -2189,6 +2189,7 @@
   "DeepSeek requests always carry an anonymous id, which no setting removes. It stays the same across launches, as in DSH. Switched off, Automagik makes a new one every time it starts; DeepSeek still knows your account from your key or sign-in.": "Pedidos ao DeepSeek sempre levam um id anônimo, que nenhuma configuração remove. Esse id é o mesmo entre inicializações, como no DSH. Desligado, o Automagik cria um novo a cada início; o DeepSeek ainda reconhece sua conta pela chave ou login.",
   "Automagik {version} is out": "Automagik {version} está disponível",
   "An update is out": "Há uma atualização disponível",
+  "Plugins {line} wait for the app {line}. Install the package to update.": "Os plugins {line} aguardam o app {line}. Instale o pacote para atualizar.",
   "Updating · {percent}%": "Atualizando · {percent}%",
   "Restart to update to {version}": "Reiniciar para atualizar para {version}",
   "Installing the update…": "Instalando a atualização…",
