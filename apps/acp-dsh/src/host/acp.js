@@ -762,7 +762,7 @@ export class AgentRun {
     this.promptSkillRefusals = new Set()
     this.reviews = { denied: 0, inRow: 0, last: undefined, after: false }
     // Stopgap for Hermes' repeated body and status footer (hermes-reply.js).
-    this.hermesReply = this.spec.provider === 'acp-hermes' ? new HermesReply() : undefined
+    this.hermesReply = this.spec.provider === 'acp-hermes' ? new HermesReply(this.spec.cwd) : undefined
     this.promptEnded = false
     this.forbiddenToolSeen = false
     this.cancelled = false
@@ -859,10 +859,11 @@ export class AgentRun {
       tool.permission?.answer({ outcome: { outcome: 'cancelled' } })
       if (!TERMINAL.has(tool.status)) this.changeTool(tool, { status: tool.status === 'pending' ? 'failed' : 'completed', ended: true })
     }
-    // Hermes' held repeated body and footer: dropped at a normal end, passed on otherwise.
+    // Hermes' held repeated body and footer: dropped at a normal end; at a failure or exit only
+    // the footer goes.
     const hermes = this.hermesReply
     this.hermesReply = undefined
-    for (const held of (event.type === 'end' ? hermes?.end() : hermes?.flush()) ?? []) this.push(held)
+    for (const held of (event.type === 'end' ? hermes?.end() : hermes?.stop()) ?? []) this.push(held)
     this.push(event)
   }
 

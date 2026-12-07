@@ -5,33 +5,49 @@
 // one chunk "\n\n" + [💭 block] + the body again + "\n\n<model> · <N>% · ", then one chunk with
 // the cwd. This removes only those exact shapes, and only when the prompt ends right after them:
 // the copy (the chunk equal to the streamed body, or that body with the 💭 block before it) and
-// the footer. The 💭 text goes to the thought channel unless the agent already sent it as a
-// thought this prompt. Anything else, or anything after them, is passed on as it came.
+// the footer, and the footer only when what follows its start is exactly the run's folder (as
+// the run has it, or with the home folder as ~). The 💭 text goes to the thought channel unless
+// the agent already sent it as a thought this prompt. Anything else, or anything after them, is
+// passed on as it came. A prompt that fails or whose agent exits drops only the footer and
+// folder, never the text before them.
+import { homedir } from 'node:os'
 
-// The footer's start at the end of a chunk: model, integer percent, then the path to come.
+// The footer's start at the end of a chunk: model, integer percent, then the folder to come.
 const FOOTER_START = /\n\n[^\s·]+ · \d+% · $/
-// The whole footer: a single line, its path starting with ~ or /.
-const FOOTER = /^\n\n[^\s·]+ · \d+% · [~/][^\n]*$/
 const THOUGHT_HEAD = '\n\n💭 **Reasoning:**\n```\n'
 const THOUGHT_TAIL = '\n```\n\n'
 
+// The run's folder as the footer can show it: as given, and with the home folder as ~.
+function folderForms(cwd) {
+  if (typeof cwd !== 'string' || cwd === '') return []
+  const home = homedir()
+  const forms = [cwd]
+  if (home !== '' && cwd === home) forms.push('~')
+  else if (home !== '' && cwd.startsWith(`${home}/`)) forms.push(`~${cwd.slice(home.length)}`)
+  return forms
+}
+
 export class HermesReply {
-  constructor() {
+  /** @param {string | undefined} cwd the run's folder, the only path the footer may end in */
+  constructor(cwd) {
+    this.folders = folderForms(cwd)
     // The text shown since the last tool call: what the copy repeats.
     this.said = ''
     // The thoughts sent this prompt.
     this.thoughts = ''
-    // Text held back as a possible copy and footer: { text (as it came), footer, thought }.
+    // Text held back as a possible copy and footer: { text (as it came), head (the copy, or ''),
+    // path (what came after the footer's start), thought }.
     this.held = undefined
   }
 
   /** The events to pass on for one message chunk. */
   text(chunk) {
     if (this.held !== undefined) {
-      // The footer's path, in the chunks after its start.
-      if (!chunk.includes('\n')) {
+      // The run's folder, in the chunks after the footer's start; anything else ends the hold.
+      const path = this.held.path + chunk
+      if (this.folders.some(folder => folder.startsWith(path))) {
         this.held.text += chunk
-        this.held.footer += chunk
+        this.held.path = path
         return []
       }
       return [...this.flush(), ...this.text(chunk)]
@@ -41,10 +57,10 @@ export class HermesReply {
     const head = chunk.slice(0, start.index)
     const copy = this.copyOf(head)
     if (copy !== undefined) {
-      this.held = { text: chunk, footer: start[0], thought: copy.thought }
+      this.held = { text: chunk, head, path: '', thought: copy.thought }
       return []
     }
-    this.held = { text: start[0], footer: start[0], thought: undefined }
+    this.held = { text: start[0], head: '', path: '', thought: undefined }
     return head === '' ? [] : this.say(head)
   }
 
@@ -65,11 +81,24 @@ export class HermesReply {
   /** The prompt ended: a held copy and footer are dropped, its 💭 text kept as a thought. */
   end() {
     const held = this.held
-    if (held === undefined || !FOOTER.test(held.footer)) return this.flush()
+    if (!this.footer(held)) return this.flush()
     this.held = undefined
     this.said = ''
     return held.thought !== undefined && !this.thoughts.includes(held.thought)
       ? [{ type: 'thought', text: held.thought }] : []
+  }
+
+  /** The prompt failed or the agent exited: only a held footer and folder are dropped. */
+  stop() {
+    const held = this.held
+    if (!this.footer(held)) return this.flush()
+    this.held = undefined
+    return held.head === '' ? [] : this.say(held.head)
+  }
+
+  // The held text ends in the footer with exactly the run's folder after it.
+  footer(held) {
+    return held !== undefined && this.folders.includes(held.path)
   }
 
   say(text) {
