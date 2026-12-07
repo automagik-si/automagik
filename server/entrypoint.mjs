@@ -572,10 +572,14 @@ async function main() {
     } catch (error) {
       warn(`first boot: ${error?.message ?? error}; the server starts and am retries on restart`)
     }
+    let seed
     try {
-      await seedBundledOmni({ env, omniHome, botsHome, log, warn })
+      seed = await seedBundledOmni({ env, omniHome, botsHome, log, warn })
     } catch (error) {
       warn(`omni seed: ${error?.message ?? error}; the server starts without pre-seeded Omni`)
+    }
+    if (!stopping && (seed?.seeded || existsSync(join(omniHome, 'sandbox', 'automagik-supervised.json')))) {
+      supervisor.start()
     }
   }
 
@@ -608,7 +612,7 @@ async function main() {
         host, dshHome, gateView, publicArgs, env: { ...env, AUTOMAGIK_OMNI_SUPERVISOR: '1' },
         signal: supervision.signal, observeVendors,
         noteDsh: installClis ? noteDsh : () => {}, refreshView, log, warn,
-        // Omni starts with the first DSH child and keeps running across the supervisor's restarts.
+        // Also start watching for a sandbox that onboarding may install later.
         onChildStart: () => { if (!stopping) supervisor.start() },
       })
       void supervised.then(code => shutdown(code))

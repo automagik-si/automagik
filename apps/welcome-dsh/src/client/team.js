@@ -34,6 +34,8 @@ export const CONNECT_MS = 180_000
 export const STATUS_RETRIES = 5
 // After an install, how long the new plugins may take to come up before a restart is asked.
 export const READY_POLLS = 20
+const SANDBOX_START_MS = 15_000
+const SANDBOX_START_POLLS = 15
 
 const abortError = () => Object.assign(new Error('Omni was switched off'), { name: 'AbortError' })
 export const sleep = (ms, signal) => new Promise((resolve, reject) => {
@@ -51,6 +53,9 @@ export const sleep = (ms, signal) => new Promise((resolve, reject) => {
 })
 
 const serverDone = job => job?.phase === 'done' && job.acknowledged !== true
+const isLinked = link => link?.linked === true || link?.configured === true
+const hasStartingSandbox = found => Array.isArray(found?.omnis) && found.omnis.some(omni =>
+  omni.source === 'sandbox' && omni.local === true && omni.reachable === false)
 
 export function resumeServer(status, start = startPower, { passive = false } = {}) {
   const job = status?.server
@@ -64,11 +69,12 @@ export function resumeServer(status, start = startPower, { passive = false } = {
  * Pressing the power button. `show(phase, detail)` draws each step: waking, installing
  * ({ plugins }), starting ({ plugins }: installed, coming up), looking, then linked ({ origin }), found ({ omnis, sandbox }), none
  * ({ sandbox }), restart ({ plugins }) or failed ({ message }). Returns the last phase.
- * `signal` is the power going off; `quick` (reduced motion) skips the pauses.
+ * `signal` is the power going off; `quick` skips the animation and sandbox poll delays in tests.
  */
-export async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi, wait = sleep, quick = reducedMotion(), resume = null, passive = false }) {
+export async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi, wait = sleep, quick = false, resume = null, passive = false }) {
   const check = () => { if (signal?.aborted) throw abortError() }
-  const pause = ms => wait(quick ? 0 : ms, signal)
+  const skipAnimation = quick || reducedMotion()
+  const pause = ms => wait(skipAnimation ? 0 : ms, signal)
   const end = (phase, detail) => {
     check()
     show(phase, detail)
@@ -106,6 +112,11 @@ export async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi
     if (!plugins.ready) return end('restart', { plugins })
   }
   const server = plugins.server
+  const finishLinked = link => {
+    check()
+    if (serverDone(server)) void claimJob(omniAi, server.id, signal).catch(() => {})
+    return end('linked', { origin: link.origin ?? null })
+  }
   if (server?.phase === 'running') return githubInstall({ show, signal, omniAi, omniUi, wait, resume: server, passive })
   if (passive && serverDone(server)) return end('asleep', null)
   if (serverDone(server)) show('looking', detailOf(server))
@@ -120,15 +131,31 @@ export async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi
     if (error?.code === 'HTTP_404') return end('restart', { plugins })
   }
   check()
-  if (link?.linked === true || link?.configured === true) {
+  if (isLinked(link)) {
     await pause(LOOK_MS / 2)
-    check()
-    if (serverDone(server)) void claimJob(omniAi, server.id, signal).catch(() => {})
-    return end('linked', { origin: link.origin ?? null })
+    return finishLinked(link)
   }
   if (link && serverDone(server)) return githubInstall({ show, signal, omniAi, omniUi, wait, resume: server, linkChecked: true })
-  const found = await omniUi('omni-discover').catch(() => null)
+  let found = await omniUi('omni-discover').catch(() => null)
   check()
+  // A local sandbox can be discovered from disk before its API has started answering.
+  const deadline = Date.now() + SANDBOX_START_MS
+  const read = endpoint => {
+    const remaining = deadline - Date.now()
+    return remaining > 0 ? readBefore(omniUi, endpoint, remaining, signal) : CONNECT_DEADLINE
+  }
+  for (let polls = 0; polls < SANDBOX_START_POLLS && hasStartingSandbox(found); polls += 1) {
+    await wait(quick ? 0 : Math.min(POLL_MS, deadline - Date.now()), signal)
+    check()
+    link = await read('omni-link')
+    check()
+    if (link === CONNECT_DEADLINE) break
+    if (isLinked(link)) return finishLinked(link)
+    const next = await read('omni-discover')
+    check()
+    if (next === CONNECT_DEADLINE) break
+    if (Array.isArray(next?.omnis)) found = next
+  }
   await pause(Math.max(0, LOOK_MS - (Date.now() - started)))
   const omnis = Array.isArray(found?.omnis) ? found.omnis : []
   return end(omnis.length > 0 ? 'found' : 'none', { omnis, sandbox: found?.sandbox ?? null })

@@ -3,18 +3,19 @@
 //
 //   out/bun/bun          pinned Bun 1.4.4 binary verified against its exact sha256
 //   out/sandbox/bin/     nats-server
-//   out/sandbox/autopg/  embedded PostgreSQL runtime
+//   out/sandbox/autopg/  embedded PostgreSQL launcher
+//   out/sandbox/pgserve/bin/  pinned PostgreSQL binaries and libraries
 //   out/sandbox/runtime/ @automagik/omni and its runtime dependencies (pruned, no vendor CLIs)
 //   out/manifest.json    pinned Omni version, commit, autopg version, and Bun digest
 //
-// No state, config, API key, database, cache, or archive is ever placed in `out`. On first boot,
+// No workspace state, config, API key, database, or archive is placed in `out`. On first boot,
 // server/omni-seed.mjs copies these files into /data/.omni and generates fresh per-workspace
 // ports and credentials when embedded Omni autostart/preload is enabled.
 import { execFileSync } from 'node:child_process'
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import {
   chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
-  readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync,
+  readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -221,6 +222,31 @@ export function sandboxAutopgVersion(sandboxMeta) {
   return version
 }
 
+export function assembleSandboxRuntime(buildSandbox, sandbox) {
+  const pgserveBin = join('pgserve', 'bin')
+  if (!lstatSync(join(buildSandbox, pgserveBin), { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error('Omni sandbox install is missing pgserve/bin')
+  }
+  for (const part of ['bin', 'autopg', 'runtime', pgserveBin]) {
+    cpSync(join(buildSandbox, part), join(sandbox, part), { recursive: true, verbatimSymlinks: true })
+  }
+
+  const runtimeModules = join(sandbox, 'runtime', 'node_modules')
+  // Vendor CLIs and nested archives never ship in the server image.
+  rmSync(join(runtimeModules, '@anthropic-ai'), { recursive: true, force: true })
+  rmSync(join(runtimeModules, '@automagik', 'omni', 'dist', 'market'), { recursive: true, force: true })
+  const pruned = pruneNodeModules(runtimeModules)
+  const extras = pruneExtras(runtimeModules)
+  stripForbiddenFiles(sandbox)
+
+  const cache = join(sandbox, pgserveBin)
+  const cacheKeys = readdirSync(cache, { withFileTypes: true })
+  const ready = cacheKeys.some(key => key.isDirectory() && ['.version', 'bin/initdb', 'bin/postgres'].every(file =>
+    statSync(join(cache, key.name, file), { throwIfNoEntry: false })?.isFile()))
+  if (!ready) throw new Error('Omni bundle pgserve/bin is missing a PostgreSQL cache with .version, bin/initdb and bin/postgres')
+  say(`pruned Omni runtime: ${pruned.files} package files, ${extras.files} test/example files`)
+}
+
 export async function assembleOmni({
   out,
   laneUrl = OMNI_LANE_URL,
@@ -296,18 +322,7 @@ export async function assembleOmni({
     mkdirSync(join(out, 'sandbox'), { recursive: true })
     copyFileSync(bunBin, join(out, 'bun', 'bun'))
     chmodSync(join(out, 'bun', 'bun'), 0o755)
-    for (const part of ['bin', 'autopg', 'runtime']) {
-      cpSync(join(buildSandbox, part), join(out, 'sandbox', part), { recursive: true, verbatimSymlinks: true })
-    }
-
-    const runtimeModules = join(out, 'sandbox', 'runtime', 'node_modules')
-    // Vendor CLIs and nested archives never ship in the server image.
-    rmSync(join(runtimeModules, '@anthropic-ai'), { recursive: true, force: true })
-    rmSync(join(runtimeModules, '@automagik', 'omni', 'dist', 'market'), { recursive: true, force: true })
-    const pruned = pruneNodeModules(runtimeModules)
-    const extras = pruneExtras(runtimeModules)
-    stripForbiddenFiles(join(out, 'sandbox'))
-    say(`pruned Omni runtime: ${pruned.files} package files, ${extras.files} test/example files`)
+    assembleSandboxRuntime(buildSandbox, join(out, 'sandbox'))
 
     const manifest = {
       schemaVersion: 1,

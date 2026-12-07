@@ -44,6 +44,7 @@ export const RULES = [
 export const OMNI_PLUGIN_STRINGS = [
   '../test/fixtures/alex-harness-strings.json',
   '../test/fixtures/omni-channels-history-strings.json',
+  '../test/fixtures/omni-channels-connect-strings.json',
 ]
 
 // The omni-ui keys: the Bot team's (its locale hook registers them as the zh dictionary's keys),

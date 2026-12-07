@@ -131,8 +131,7 @@ test('client.js registers its three onboarding steps on settings.onboarding, in 
   })
   assert.deepEqual([...requested].sort(), ['react', 'react-dom'])
   assert.equal(Object.prototype.toString.call(exports), '[object Module]')
-  assert.deepEqual(Object.keys(exports).sort(), ['apply', 'inject'])
-  assert.deepEqual(Array.from(exports.inject), ['slots', 'locale'])
+  assert.deepEqual(Object.keys(exports), ['apply'])
 
   const injected = []
   const registered = []
@@ -140,26 +139,36 @@ test('client.js registers its three onboarding steps on settings.onboarding, in 
   const runs = new Map()
   const registers = []
   const locale = { register: (ns, dicts) => { registers.push([ns, Object.keys(dicts)]); return () => {} }, bind: () => key => key }
-  exports.apply({
+  let provideServices
+  const ctx = {
     effect: (run, label) => { effects.push(label); runs.set(label, run) },
+    inject: (services, activate) => {
+      assert.deepEqual(Array.from(services), ['slots', 'locale'])
+      provideServices = () => activate(ctx)
+    },
     get: name => (name === 'locale' ? locale : undefined),
     slots: {
       inject: (name, register) => { injected.push(name); register() },
       register: (options, component) => { registered.push({ ...options, component: typeof component }); return () => {} },
     },
-  })
+  }
+  exports.apply(ctx)
   assert.deepEqual(effects, [
     'omni-ai: stage styles',
-    'omni-ai: team step copy',
     "omni-ai: the table over DSH's first frame",
+    "omni-ai: power in each Bot's settings",
+    OFFICIAL_INSTALL_EFFECT,
+    'omni-ai: Cloud session renewal (contracts v2)',
+  ])
+  assert.deepEqual(registered, [])
+  provideServices()
+  assert.deepEqual(effects.slice(5), [
+    'omni-ai: team step copy',
     'omni-ai: omni-companion on the rail',
     'omni-ai: omni-team on the rail',
     'omni-ai: omni-migrate on the rail',
     'omni-ai: omni-connect-ai on the rail',
     'omni-ai: Claude Code and Codex in Settings',
-    "omni-ai: power in each Bot's settings",
-    OFFICIAL_INSTALL_EFFECT,
-    'omni-ai: Cloud session renewal (contracts v2)',
   ])
   const dispose = runs.get('omni-ai: Cloud session renewal (contracts v2)')()
   await new Promise(resolve => setImmediate(resolve))
@@ -195,6 +204,7 @@ function botTeamEffect(botTeam, label = "omni-ai: power in each Bot's settings")
   const runs = new Map()
   exports.apply({
     effect: (run, label) => runs.set(label, run),
+    inject: () => {},
     get: () => undefined,
     slots: { inject: () => {}, register: () => () => {} },
   })

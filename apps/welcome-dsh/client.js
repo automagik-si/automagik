@@ -8957,8 +8957,7 @@ ${h12.join(`
 // src/client/index.js
 var index_exports = {};
 __export(index_exports, {
-  apply: () => apply,
-  inject: () => inject
+  apply: () => apply
 });
 module.exports = __toCommonJS(index_exports);
 
@@ -8987,7 +8986,7 @@ var PT_BR = {
   "port {port}": "porta {port}",
   "saved in your Omni CLI": "salvo na sua CLI do Omni",
   "Not answering right now.": "Não está respondendo agora.",
-  "Needs an update first; Connect Omni, next, does it.": "Precisa de uma atualização antes; Connect Omni, o próximo passo, cuida disso.",
+  "Needs an update first; Connect Omni, next, does it.": "Precisa de uma atualização antes. O próximo passo, Conectar o Omni, cuida disso.",
   "Sign-in from devices is off on it.": "O login por dispositivos está desligado nesse Omni.",
   "Channel": "Canal",
   "Use {omni}": "Usar {omni}",
@@ -9025,7 +9024,7 @@ var PT_BR = {
   "Approve": "Aprovar",
   "Cancel": "Cancelar",
   "No WhatsApp on that Omni? Run {command} on its server.": "Sem WhatsApp nesse Omni? Rode {command} no servidor desse Omni.",
-  "That Omni cannot approve this app from here. Connect Omni, next, can use its API key.": "Esse Omni não consegue aprovar este app daqui. Connect Omni, o próximo passo, pode usar a chave de API.",
+  "That Omni cannot approve this app from here. Connect Omni, next, can use its API key.": "Esse Omni não consegue aprovar este app daqui. Você pode usar a chave de API no próximo passo, Conectar o Omni.",
   "The sign-in was denied.": "O login foi negado.",
   "The code expired. Try again for a new one.": "O código expirou. Tente de novo para receber outro.",
   "That is not a link your Omni sends. It looks like https://your-omni/api/login/app?grant=…": "Esse não é um link que seu Omni envia. O formato é https://your-omni/api/login/app?grant=…",
@@ -10058,6 +10057,78 @@ function Egg() {
   );
 }
 
+// src/client/veil.js
+var VEIL_MS = 5e3;
+var FADE_MS = 200;
+var HINT = "automagik.welcome.onboarded:";
+var hintKey = (scope) => HINT + (scope.location?.pathname ?? "");
+var dialogSelector = '[aria-modal="true"]';
+function hasOnboardingHint(scope) {
+  try {
+    return scope.localStorage?.getItem(hintKey(scope)) === "1";
+  } catch {
+    return false;
+  }
+}
+function rememberOnboarding(state, scope = globalThis) {
+  const done = state?.companionDone === true && state?.teamDone === true;
+  if (scope.omniDesktop === void 0) {
+    try {
+      if (done) scope.localStorage?.setItem(hintKey(scope), "1");
+      else scope.localStorage?.removeItem(hintKey(scope));
+    } catch {
+    }
+  }
+  return done;
+}
+function installVeil({ doc = globalThis.document, scope = globalThis, request: request2 = call, wait = VEIL_MS, observe = (target, onChange) => {
+  const observer = new MutationObserver(onChange);
+  observer.observe(target, { childList: true, subtree: true, attributeFilter: ["aria-modal"] });
+  return () => observer.disconnect();
+} } = {}) {
+  if (doc?.body == null) return () => {
+  };
+  const dialogUp = () => doc.querySelector(dialogSelector) !== null;
+  let lift = () => {
+  };
+  let dispose = () => {
+  };
+  if (!dialogUp() && (scope.omniDesktop !== void 0 || !hasOnboardingHint(scope))) {
+    const veil = doc.createElement("div");
+    veil.className = "oai-overlay oai-veil";
+    veil.setAttribute("aria-hidden", "true");
+    doc.body.append(veil);
+    let removal;
+    const stop = observe(doc.body, () => {
+      if (dialogUp()) lift();
+    });
+    const timer = setTimeout(() => lift(), wait);
+    lift = () => {
+      if (removal !== void 0) return;
+      stop();
+      clearTimeout(timer);
+      veil.classList.add("oai-veil-out");
+      removal = setTimeout(() => veil.remove(), FADE_MS);
+    };
+    dispose = () => {
+      stop();
+      clearTimeout(timer);
+      clearTimeout(removal);
+      veil.remove();
+    };
+  }
+  let active = true;
+  request2("state").then((state) => {
+    if (active && rememberOnboarding(state, scope)) lift();
+  }, () => {
+    if (active) lift();
+  });
+  return () => {
+    active = false;
+    dispose();
+  };
+}
+
 // src/client/stage.js
 var import_react2 = require("react");
 var import_react_dom = require("react-dom");
@@ -10078,6 +10149,7 @@ async function gate({ stepId, explicit, complete }, request2 = call) {
   let state = {};
   try {
     state = await request2("state") ?? {};
+    rememberOnboarding(state);
   } catch {
   }
   if (explicit !== true && state[FLAG_OF[stepId]] === true) {
@@ -10899,6 +10971,8 @@ var CONNECT_POLL_MS = 2e3;
 var CONNECT_MS = 18e4;
 var STATUS_RETRIES = 5;
 var READY_POLLS = 20;
+var SANDBOX_START_MS = 15e3;
+var SANDBOX_START_POLLS = 15;
 var abortError = () => Object.assign(new Error("Omni was switched off"), { name: "AbortError" });
 var sleep = (ms2, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) return reject(abortError());
@@ -10914,6 +10988,8 @@ var sleep = (ms2, signal) => new Promise((resolve, reject) => {
   signal?.addEventListener("abort", abort, { once: true });
 });
 var serverDone = (job) => job?.phase === "done" && job.acknowledged !== true;
+var isLinked = (link) => link?.linked === true || link?.configured === true;
+var hasStartingSandbox = (found) => Array.isArray(found?.omnis) && found.omnis.some((omni) => omni.source === "sandbox" && omni.local === true && omni.reachable === false);
 function resumeServer(status, start = startPower, { passive = false } = {}) {
   const job = status?.server;
   if (!job?.id || job.phase !== "running" && (passive || !serverDone(job)) || status.install?.phase === "installing") return null;
@@ -10921,11 +10997,12 @@ function resumeServer(status, start = startPower, { passive = false } = {}) {
   if (detail?.removed === true || WORKING.has(phase) || phase === "pairing" || phase === "linked") return null;
   return start("omni", (options) => githubInstall({ ...options, resume: job, passive }));
 }
-async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi, wait = sleep, quick = reducedMotion(), resume = null, passive = false }) {
+async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi, wait = sleep, quick = false, resume = null, passive = false }) {
   const check = () => {
     if (signal?.aborted) throw abortError();
   };
-  const pause = (ms2) => wait(quick ? 0 : ms2, signal);
+  const skipAnimation = quick || reducedMotion();
+  const pause = (ms2) => wait(skipAnimation ? 0 : ms2, signal);
   const end = (phase, detail) => {
     check();
     show(phase, detail);
@@ -10960,6 +11037,12 @@ async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi, wait 
     if (!plugins.ready) return end("restart", { plugins });
   }
   const server = plugins.server;
+  const finishLinked = (link2) => {
+    check();
+    if (serverDone(server)) void claimJob(omniAi, server.id, signal).catch(() => {
+    });
+    return end("linked", { origin: link2.origin ?? null });
+  };
   if (server?.phase === "running") return githubInstall({ show, signal, omniAi, omniUi, wait, resume: server, passive });
   if (passive && serverDone(server)) return end("asleep", null);
   if (serverDone(server)) show("looking", detailOf(server));
@@ -10972,16 +11055,30 @@ async function powerOn({ show, signal, omniAi = call, omniUi = callOmniUi, wait 
     if (error?.code === "HTTP_404") return end("restart", { plugins });
   }
   check();
-  if (link?.linked === true || link?.configured === true) {
+  if (isLinked(link)) {
     await pause(LOOK_MS / 2);
-    check();
-    if (serverDone(server)) void claimJob(omniAi, server.id, signal).catch(() => {
-    });
-    return end("linked", { origin: link.origin ?? null });
+    return finishLinked(link);
   }
   if (link && serverDone(server)) return githubInstall({ show, signal, omniAi, omniUi, wait, resume: server, linkChecked: true });
-  const found = await omniUi("omni-discover").catch(() => null);
+  let found = await omniUi("omni-discover").catch(() => null);
   check();
+  const deadline = Date.now() + SANDBOX_START_MS;
+  const read = (endpoint) => {
+    const remaining = deadline - Date.now();
+    return remaining > 0 ? readBefore(omniUi, endpoint, remaining, signal) : CONNECT_DEADLINE;
+  };
+  for (let polls = 0; polls < SANDBOX_START_POLLS && hasStartingSandbox(found); polls += 1) {
+    await wait(quick ? 0 : Math.min(POLL_MS, deadline - Date.now()), signal);
+    check();
+    link = await read("omni-link");
+    check();
+    if (link === CONNECT_DEADLINE) break;
+    if (isLinked(link)) return finishLinked(link);
+    const next = await read("omni-discover");
+    check();
+    if (next === CONNECT_DEADLINE) break;
+    if (Array.isArray(next?.omnis)) found = next;
+  }
   await pause(Math.max(0, LOOK_MS - (Date.now() - started)));
   const omnis = Array.isArray(found?.omnis) ? found.omnis : [];
   return end(omnis.length > 0 ? "found" : "none", { omnis, sandbox: found?.sandbox ?? null });
@@ -14473,46 +14570,6 @@ var MIGRATE_CSS = `
 @media (prefers-reduced-motion:reduce){.oai-mig-tool,.oai-mig-arrow,.oai-mig-box,.oai-mig-spin,.oai-mig-statusdot{transition:none!important;animation:none!important}.oai-mig-statusdot{opacity:1}}
 `;
 
-// src/client/veil.js
-var VEIL_MS = 5e3;
-var FADE_MS = 200;
-function installVeil({ doc = globalThis.document, scope = globalThis, request: request2 = call, wait = VEIL_MS, observe = (target, onChange) => {
-  const observer = new MutationObserver(onChange);
-  observer.observe(target, { childList: true });
-  return () => observer.disconnect();
-} } = {}) {
-  if (scope.omniDesktop === void 0 || doc?.body == null) return () => {
-  };
-  const veil = doc.createElement("div");
-  veil.className = "oai-overlay oai-veil";
-  veil.setAttribute("aria-hidden", "true");
-  doc.body.append(veil);
-  let lifted = false;
-  let stop = () => {
-  };
-  let timer;
-  const lift = () => {
-    if (lifted) return;
-    lifted = true;
-    stop();
-    clearTimeout(timer);
-    veil.classList.add("oai-veil-out");
-    setTimeout(() => veil.remove(), FADE_MS);
-  };
-  const dialogUp = () => doc.querySelector('[aria-modal="true"]:not(.oai-veil)') !== null;
-  stop = observe(doc.body, () => {
-    if (dialogUp()) lift();
-  });
-  timer = setTimeout(lift, wait);
-  request2("state").then((state) => {
-    if (state?.companionDone === true && state?.teamDone === true) lift();
-  }, lift);
-  return () => {
-    lift();
-    veil.remove();
-  };
-}
-
 // src/client/power-shortcut.js
 var import_react12 = require("react");
 var NAMES2 = { omni: "Omni", genie: "Genie", alex: "Alex" };
@@ -15005,7 +15062,6 @@ var STEPS = [
   { id: "omni-migrate", order: -230, component: MigrateStep },
   { id: "omni-connect-ai", order: -200, component: ConnectAiStep }
 ];
-var inject = ["slots", "locale"];
 function installStyles() {
   const style = document.createElement("style");
   style.dataset.omniAi = "";
@@ -15015,13 +15071,15 @@ function installStyles() {
 }
 function apply(ctx) {
   ctx.effect(installStyles, "omni-ai: stage styles");
-  ctx.effect(() => installLocale(ctx.get("locale")), "omni-ai: team step copy");
   ctx.effect(() => installVeil(), "omni-ai: the table over DSH's first frame");
-  for (const step of STEPS) {
-    ctx.effect(() => announceStep(step.id), `omni-ai: ${step.id} on the rail`);
-    ctx.slots.inject("settings.onboarding", () => ctx.slots.register({ name: "settings.onboarding", id: step.id, order: step.order }, step.component));
-  }
-  ctx.effect(() => installAcpSection(ctx), "omni-ai: Claude Code and Codex in Settings");
+  ctx.inject(["slots", "locale"], (scope) => {
+    scope.effect(() => installLocale(scope.get("locale")), "omni-ai: team step copy");
+    for (const step of STEPS) {
+      scope.effect(() => announceStep(step.id), `omni-ai: ${step.id} on the rail`);
+      scope.slots.inject("settings.onboarding", () => scope.slots.register({ name: "settings.onboarding", id: step.id, order: step.order }, step.component));
+    }
+    scope.effect(() => installAcpSection(scope), "omni-ai: Claude Code and Codex in Settings");
+  });
   ctx.effect(() => installPowerSettings(), "omni-ai: power in each Bot's settings");
   ctx.effect(() => installOfficialInstall(), "omni-ai: Omni and Genie install on the Apps page");
   ctx.effect(() => startCloudRenewal(), "omni-ai: Cloud session renewal (contracts v2)");

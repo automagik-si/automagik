@@ -7,26 +7,32 @@ import { fileText, scan } from '../../herdr/scripts/privacy-check.mjs'
 import { weUnfold } from './scripts/build-pages.mjs'
 import { alexandriaAssetVersions, alexandriaPages, stampModules, unstampModules } from './scripts/alexandria-pages.mjs'
 import {
-  alexBenchPillarSummary, FORBIDDEN_MAX_RE, gpuCatalogForComparison, isAlexBench, isEngineRanking,
-  isFrontierLandscape, isGPUCatalog, isLaunchPricing, isLiveVerified, isModelCatalog, isOpenBooks, isQuantBenchmarks,
+  alexBenchPillarSummary, fetchLiveMetricsFeed, fetchMetricsManifest, FORBIDDEN_MAX_RE, gpuCatalogForComparison,
+  hydrateFeeds, hydrateFeedsWithMeta, isAlexBench, isDecisionRouters, isEngineRanking, isFrontierLandscape,
+  isGPUCatalog, isLaunchPricing, isLiveVerified, isModelCatalog, isOpenBooks, isPowerTrioBench, isQuantBenchmarks,
   isRecipeCatalog, referenceGPU, referenceGPUId, safeHref, STANDARD_GPU_IDS, standardGPUIds,
 } from './alexandria/catalogs.js'
+import { formatLiveMetricsBadge, formatRelativeAge, formatUtcStamp } from './alexandria/dom.js'
 import {
   ENERGY_NOTE_ANGLES, ENERGY_NOTE_SYSTEM_EN, ENERGY_NOTE_SYSTEM_PT_BR,
   MAX_BODY_BYTES as PROXY_MAX_BODY_BYTES, MAX_IMAGE_BODY_BYTES as PROXY_MAX_IMAGE_BODY_BYTES,
   ROUTE_SILICON_EFF_PCT, ROUTE_WH_PER_1M_OUT,
   SYSTEM_MSG, SYSTEM_MSG_EN, SYSTEM_MSG_PT_BR, buildEnergyNoteStats, detectLocale, isSpeechConfigured,
-  isValidImageDataUrl, onRequest as chatOnRequest, personaForLocale, resetRateLimitForTests, resolveSpeechUrl,
-  sanitizeEnergyNote,
+  isValidImageDataUrl, loadLiveRouteEconomics, onRequest as chatOnRequest, personaForLocale,
+  resetLiveEconomicsCacheForTests, resetRateLimitForTests, resolveSpeechUrl, sanitizeEnergyNote,
 } from './functions/api/alexandria/chat.js'
+import {
+  ALLOWED_METRICS_FEEDS, MAX_METRICS_BODY_BYTES, hasPrivateLeak, onRequest as metricsOnRequest, validateMetricsFeed,
+} from './functions/api/alexandria/metrics/[[feed]].js'
 import {
   DRAMA3_USD_PER_AUDIO_HR, DRAMA3_WH_PER_1000_AUDIO_S, FISH_ATTRIBUTION, MAX_SPEECH_BODY_BYTES, MAX_SPEECH_CHARS,
   onRequest as speechOnRequest, resetSpeechRateLimitForTests,
 } from './functions/api/alexandria/speech.js'
 import { hash } from './waitlist/lib/shared.js'
 import {
-  computeParetoFrontier, formatBenchFeedStatus, formatJudgeName, formatQuantArmExtra, gpuHourlyRent,
-  isReference5090Run, niceBounds, normalizeGpuName, pairUnfoldVoiceArms, signed,
+  buildDecisionRouterRows, buildPowerTrioComparison, computeParetoFrontier, formatBenchFeedStatus, formatJudgeName,
+  formatLeakGuardVerdict, formatQuantArmExtra, gpuHourlyRent, isReference5090Run, niceBounds, normalizeGpuName,
+  pairUnfoldVoiceArms, signed,
 } from './alexandria/benchmarks.js'
 import { launchCopy, selectTopRealismJudge } from './alexandria/overview.js'
 import {
@@ -69,6 +75,8 @@ const economics = json('./alexandria/data/gpu-economics.json')
 const recipes = json('./alexandria/data/recipes.json')
 const ranking = json('./alexandria/data/engine-quality-ranking.json')
 const alexBench = json('./alexandria/data/alex-bench.json')
+const decisionRouters = json('./alexandria/data/decision-routers.json')
+const powerTrio = json('./alexandria/data/power-trio-bench.json')
 const privacyList = json('../../herdr/scripts/privacy-list.json')
 const options = { replaceable_share: .8, always_on: false, need_host_rig: true }
 
@@ -142,7 +150,7 @@ test('the canonical at-cost launch economics and itemized checkout IOF policy ar
   assert.equal(feed.effective_tax_rate, 0)
   assert.equal(cards.effective_tax_rate, 0)
   assert.equal(feed.price_version, cards.price_version)
-  assert.match(feed.price_version, /^alex-price-2026-12-06-[0-9a-f]{10}$/)
+  assert.match(feed.price_version, /^alex-price-2026-12-07-[0-9a-f]{10}$/)
   assert.equal(fair.tax_policy.mode, 'itemized_at_checkout')
   assert.equal(fair.tax_policy.default_tax_rate, 0)
   assert.equal(fair.tax_policy.brazil_international_card_iof_rate, 0.0638)
@@ -515,7 +523,7 @@ test('Schema 2.0 Realism Mark receipts enforce clean Neon Medium baseline, scene
   assert.deepEqual(rentFrontier.map(p => [p.x, p.y]), [[0.431, 41.1], [0.567, 41.6], [1.221, 51.5]])
 
   assert.deepEqual(cards.cards.filter(isLiveVerified).map(card => card.model_id).sort(),
-    ['alex', 'alex-cx', 'alex-fast', 'alex-free'])
+    ['alex', 'alex-cx', 'alex-decide', 'alex-fast', 'alex-free'])
   assert.deepEqual(cards.cards.filter(card => card.live_receipt?.verdict === 'REJECT').map(card => card.model_id),
     ['alex-eco', 'alex-voice'])
 })
@@ -545,7 +553,7 @@ test('the calculator defaults to three standard GPUs with an RTX 5090 verdict an
   assert.equal(defaultResult.verdict, 'rent')
   assert.equal(defaultResult.best_rent.entry.gpu, 'rtx-5090-32gb')
   const expanded = gpuCatalogForComparison(economics, true)
-  assert.equal(Object.keys(expanded.gpus).length, 7)
+  assert.equal(Object.keys(expanded.gpus).length, 9)
   assert.equal(expanded.entries.length, 14)
   assert.equal(expanded, economics)
   const expandedResult = evaluateGPUEconomics(expanded, input, options)
@@ -965,6 +973,10 @@ test('all six Alexandria pages share the public HTML, Local Models dropdown nav,
         continue
       }
       assert.ok(href.startsWith('/') && !href.startsWith('//'), href)
+      if (href === '/api/alexandria/metrics') {
+        assert.ok(statSync(new URL('./functions/api/alexandria/metrics/[[feed]].js', import.meta.url)).isFile(), href)
+        continue
+      }
       const asset = new URL(`.${href}`, import.meta.url)
       assert.ok(statSync(asset.pathname.endsWith('/') ? new URL('index.html', asset) : asset).isFile(), href)
     }
@@ -3491,24 +3503,33 @@ test('Unified model: alex automatic expert routing visual builds directly from b
   assert.doesNotMatch(read('./alexandria/models/index.html'), bannedRe)
   assert.doesNotMatch(read('./alexandria/routing-visual.js'), FORBIDDEN_MAX_RE)
 
-  const arch = buildRoutingArchitecture(cards, feed, alexBench, economics)
+  const arch = buildRoutingArchitecture(cards, feed, alexBench, economics, powerTrio)
   assert.ok(arch)
   assert.equal(arch.totalExperts, 25)
-  assert.equal(arch.liveVerified, 4)
-  assert.equal(arch.routerRepo, 'hindsight-ai/hs-decide-1-flash')
+  assert.equal(arch.liveVerified, 5)
+  assert.equal(arch.routerRepo, 'newsbang/adjudex-4b-v7')
+  assert.equal(arch.routerAccPct, 97.6)
+  assert.equal(arch.routerOverheadMs, 104.99)
+  assert.equal(arch.routerIsolatedP95Ms, 29.57)
+  assert.equal(arch.powerTrioGainPp, 27.8)
+  assert.equal(arch.mmPrefixHitPct, 95)
   assert.equal(arch.prefixCachePct, 99.4)
   assert.deepEqual(arch.groups.map(g => g.id), ['reasoning', 'instant', 'vision', 'cognition', 'free'])
   assert.match(arch.groups[0].badge, /\$0\.0291\/1M/)
   assert.match(arch.groups[0].subline, /14\.45 Wh\/1M · 65\.1% silicon/)
+  assert.match(arch.groups[0].performance, /\+27\.8 pp Power-Trio/)
   assert.equal(arch.groups[0].verified, true)
   assert.equal(arch.groups[0].isProposal, false)
   assert.equal(arch.groups[0].isEstimated, false)
   assert.match(arch.groups[1].badge, /443\.7 tok\/s/)
   assert.equal(arch.groups[1].verified, true)
+  assert.match(arch.groups[2].badge, /95% MM hit/)
   assert.equal(arch.groups[2].hasPassReceipt, false)
-  assert.equal(arch.groups[3].isProposal, true)
+  assert.equal(arch.groups[3].verified, true)
+  assert.equal(arch.groups[3].isProposal, false)
   assert.equal(arch.groups[3].isEstimated, true)
-  assert.equal(arch.groups[3].stageLabel, 'Specialist target')
+  assert.equal(arch.groups[3].stageLabel, 'Live verified')
+  assert.match(arch.groups[3].performance, /82\/84 live routing \(97\.6%\).*105\.0 ms co-res p95 \(29\.6 ms isolated\)/)
   assert.equal(arch.groups[4].badge, '$0.00/1M')
   assert.equal(arch.groups[4].verified, true)
   assert.equal(buildRoutingArchitecture({ cards: [] }, feed, alexBench, economics), null)
@@ -3553,11 +3574,20 @@ test('Artificial Analysis-style Models leaderboard builds 9 high-effort models, 
   assert.deepEqual(buildLeaderboardRows(polluted, feed, economics), [])
 })
 
-test('buildRecipeDirectory preserves verified throughput and energy metrics for unmatched recipes', () => {
+test('buildRecipeDirectory preserves verified throughput, roofline, and role-native metrics across all 33 recipes', () => {
   const rows = buildRecipeDirectory(recipes, economics)
+  assert.equal(rows.length, 33)
   assert.equal(rows.length, recipes.recipes.length)
   for (const row of rows) {
-    assert.ok(Number.isFinite(row.soloTps) && row.soloTps > 0, `${row.id} missing soloTps`)
+    assert.equal(row.stats.length, 5, `${row.id} should have 5 role-native stats`)
+    for (const [label, value] of row.stats) {
+      assert.ok(label.length > 0 && value.length > 0, `${row.id} empty stat`)
+      assert.doesNotMatch(value, /undefined|NaN/i, `${row.id} ${label}=${value}`)
+    }
+    if (row.category === 'llm') {
+      assert.ok((Number.isFinite(row.soloTps) && row.soloTps > 0) || (Number.isFinite(row.satTps) && row.satTps > 0),
+        `${row.id} missing throughput`)
+    }
   }
   const dedicated = rows.find(r => r.id === 'qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k')
   assert.ok(dedicated)
@@ -3570,6 +3600,29 @@ test('buildRecipeDirectory preserves verified throughput and energy metrics for 
   assert.equal(voice6000.satTps, 5306.7)
   assert.equal(voice6000.satSlot, 128)
   assert.equal(voice6000.whPer1m, 14.5)
+  // 2026-12-07 additions: A100, B200, Power-Trio, Adjudex-4B, d3.1-nano, Drama 3 INT4, 4-Way PT-BR STT
+  const b200 = rows.find(r => r.id === 'qwen4-35b-a3b/b200-180gb/sglang-sm100-nvfp4-bf16kv')
+  assert.equal(b200.soloTps, 330.8)
+  assert.equal(b200.satTps, 10151.6)
+  assert.equal(b200.whPer1m, 25.8)
+  const a100 = rows.find(r => r.id === 'qwen4-35b-a3b/a100-sxm4-80gb/sglang-sm80-nvfp4-bf16kv')
+  assert.equal(a100.soloTps, 104.5)
+  assert.equal(a100.satTps, 2210)
+  assert.equal(a100.whPer1m, 47.1)
+  const trio = rows.find(r => r.id === 'alex-power-trio/rtx-pro-6000-maxq-96gb/sglang-v2-flint11-adjudex4b')
+  assert.equal(trio.category, 'compound')
+  assert.match(trio.stats[0][1], /86\.2% \(\+27\.8 pp\)/)
+  assert.match(trio.stats[2][1], /95% unseen PNG/)
+  const adjudex = rows.find(r => r.id === 'decision-router/rtx-pro-6000-maxq-96gb/adjudex-4b-v7-systemone')
+  assert.equal(adjudex.category, 'router')
+  assert.match(adjudex.stats[1][1], /28\.2 ms/)
+  const drama = rows.find(r => r.id === 'fishaudio-drama-3/rtx-5090-32gb/sglang-omni-int4-streaming')
+  assert.equal(drama.category, 'tts')
+  assert.match(drama.stats[0][1], /40\.7 ms/)
+  assert.match(drama.stats[1][1], /50\.4× RT/)
+  const stt = rows.find(r => r.id === 'stt-ptbr-multistt/rtx-pro-6000-maxq-96gb/4way-g711-consolidator')
+  assert.equal(stt.category, 'stt')
+  assert.match(stt.stats[1][1], /0\.00% ITN-WER/)
 })
 
 test('Alex-Bench status uses updated_at_utc and quantization readouts guard optional solved & say_acc_pct fields', () => {
@@ -3589,4 +3642,402 @@ test('Alex-Bench status uses updated_at_utc and quantization readouts guard opti
   assert.match(formatQuantArmExtra('aime_2025', { solved: 27, items_total: 30 }), /^27\/30 solved$/)
   assert.match(formatQuantArmExtra('unfold_voice_expression_t0', { say_acc_pct: 98.1, pt_br_pct: 100, items_completed: 160, items_total: 160 }), /98\.1% say accuracy · 100% PT-BR · 160\/160 items/)
   assert.equal(formatQuantArmExtra('unfold_voice_expression_t0', { items_completed: 160, items_total: 160 }), '160/160 items')
+})
+
+test('Power-Trio (+27.8pp / MM 0%->95%) and 9-model Apache-2.0 Decision Router feeds validate with zero GPU SKU leaks', () => {
+  assert.equal(isDecisionRouters(decisionRouters), true)
+  assert.equal(isPowerTrioBench(powerTrio), true)
+  assert.equal(isDecisionRouters({ ...decisionRouters, models: [] }), false)
+  assert.equal(isPowerTrioBench({ ...powerTrio, live_production_e2e_rtx_pro_6000_96gb: null }), false)
+
+  const pt = buildPowerTrioComparison(powerTrio)
+  assert.ok(pt)
+  assert.equal(pt.deltaPp, 27.8)
+  assert.equal(pt.liveMeanPct, 86.14)
+  assert.equal(pt.soloMeanPct, 58.34)
+  assert.equal(pt.ifbenchPct, 67.5)
+  assert.equal(pt.proseCleanPct, 100)
+  assert.equal(pt.unseenPngHitPct, 95)
+  assert.equal(pt.crossImageLeakPct, 0)
+  assert.equal(pt.routedCorrect, 82)
+  assert.equal(pt.routedTotal, 84)
+  assert.equal(pt.routerAccPct, 97.6)
+  assert.equal(pt.domainRows.length, 5)
+  assert.equal(pt.mmRows.length, 6)
+  assert.deepEqual(formatLeakGuardVerdict(0), { passed: true, label: '0.0% leak verified (anti-collision PASS)' })
+  assert.deepEqual(formatLeakGuardVerdict(4.5), { passed: false, label: '4.5% cross-image leak (FAIL)' })
+  assert.doesNotMatch(JSON.stringify(pt), /RTX 5090|RTX PRO 6000|CMP 170HX/i)
+
+  const routers = buildDecisionRouterRows(decisionRouters)
+  assert.equal(routers.length, 9)
+  const prod = routers.find(r => r.repo === 'newsbang/adjudex-4b-v7')
+  assert.ok(prod)
+  assert.equal(prod.roleLabel, 'Production Router (alex-decide)')
+  assert.equal(prod.liveAccPct, 97.6)
+  assert.equal(prod.latP50Ms, 28.23)
+  const edge = routers.find(r => r.repo === 'vllm-sr/d3.1-nano')
+  assert.ok(edge)
+  assert.equal(edge.roleLabel, 'Edge Voice Router')
+  assert.equal(edge.orderInvPct, 100)
+  const oracle = routers.find(r => r.repo === 'MachinePulseAI/karpo-decision-31B')
+  assert.ok(oracle)
+  assert.equal(oracle.roleLabel, 'Offline Audit Oracle')
+  assert.equal(oracle.accStdPct, 98.33)
+  assert.doesNotMatch(JSON.stringify(routers), /RTX 5090|RTX PRO 6000|CMP 170HX/i)
+})
+
+function makeMockMetricsDb() {
+  const rows = new Map()
+  const history = []
+  let queries = 0
+  return {
+    rows,
+    history,
+    get queries() { return queries },
+    prepare(sql) {
+      let args = []
+      return {
+        bind(...values) { args = values; return this },
+        async all() {
+          queries += 1
+          if (sql.includes("feed_name IN ('pricing', 'open')")) {
+            const results = ['pricing', 'open']
+              .filter(name => rows.has(name))
+              .map(name => ({ feed_name: name, payload_json: rows.get(name).payload_json }))
+            return { results }
+          }
+          const results = [...rows.values()].sort((a, b) => a.feed_name.localeCompare(b.feed_name))
+          return { results }
+        },
+        async first() {
+          queries += 1
+          return rows.get(args[0]) ?? null
+        },
+        async run() {
+          queries += 1
+          const [feed_name, payload_json, sha256, schema_version, updated_at_utc, published_at_utc, source_repo = '', source_commit = '', published_by = ''] = args
+          const entry = {
+            feed_name, payload_json, sha256, schema_version, updated_at_utc, published_at_utc,
+            source_repo, source_commit, published_by,
+          }
+          if (sql.includes('metrics_feed_history')) {
+            history.push(entry)
+          } else {
+            rows.set(feed_name, entry)
+          }
+          return { success: true }
+        },
+      }
+    },
+  }
+}
+
+test('Public Metrics DB API serves edge-cached feeds with ETag/304 and enforces fail-closed authenticated publish', async () => {
+  const secretToken = 'test-metrics-publish-token-32bytes'
+  const db = makeMockMetricsDb()
+
+  // Unconfigured DB returns 200 { source: 'unconfigured' } on manifest and 503 on specific feed.
+  const unconfManifest = await metricsOnRequest({
+    request: new Request('https://automagik.si/api/alexandria/metrics', { method: 'GET' }),
+    env: {},
+  })
+  assert.equal(unconfManifest.status, 200)
+  assert.deepEqual(await unconfManifest.json(), { source: 'unconfigured', feeds: {} })
+  assert.equal(unconfManifest.headers.get('access-control-allow-origin'), '*')
+
+  const unconfFeed = await metricsOnRequest({
+    request: new Request('https://automagik.si/api/alexandria/metrics/open', { method: 'GET' }),
+    env: {},
+  })
+  assert.equal(unconfFeed.status, 503)
+
+  // Method, feed name, auth, media type, body size, and fail-closed schema/privacy guards.
+  assert.equal((await metricsOnRequest({
+    request: new Request('https://automagik.si/api/alexandria/metrics/open', { method: 'DELETE' }),
+    env: { ALEXANDRIA_METRICS_DB: db },
+  })).status, 405)
+  assert.equal((await metricsOnRequest({
+    request: new Request('https://automagik.si/api/alexandria/metrics/unknown-feed', { method: 'GET' }),
+    env: { ALEXANDRIA_METRICS_DB: db },
+  })).status, 404)
+  assert.equal((await metricsOnRequest({
+    request: new Request('https://automagik.si/api/alexandria/metrics/a/b', { method: 'GET' }),
+    env: { ALEXANDRIA_METRICS_DB: db },
+  })).status, 400)
+
+  const postFeed = (name, body, { token = secretToken, contentType = 'application/json', envOverride = null } = {}) => {
+    const headers = new Headers()
+    if (token !== null) headers.set('authorization', `Bearer ${token}`)
+    if (contentType !== null) headers.set('content-type', contentType)
+    return metricsOnRequest({
+      request: new Request(`https://automagik.si/api/alexandria/metrics/${name}`, { method: 'POST', headers, body }),
+      env: envOverride ?? { ALEXANDRIA_METRICS_DB: db, ALEXANDRIA_METRICS_PUBLISH_TOKEN: secretToken },
+      nowFn: () => '2026-12-07T16:30:00.000Z',
+    })
+  }
+
+  assert.equal((await postFeed('open', '{}', { envOverride: { ALEXANDRIA_METRICS_DB: db } })).status, 503)
+  assert.equal((await postFeed('open', '{}', { token: null })).status, 401)
+  assert.equal((await postFeed('open', '{}', { token: 'wrong-token' })).status, 401)
+  assert.equal((await postFeed('open', '{}', { contentType: 'text/plain' })).status, 415)
+  assert.equal((await postFeed('open', '{not-json')).status, 400)
+  assert.equal((await postFeed('open', JSON.stringify({ pad: 'a'.repeat(MAX_METRICS_BODY_BYTES + 32) }))).status, 413)
+
+  // Privacy leak (including Unicode-escaped path evasion), Zero-Max, legacy Opus judge, and schema rejections.
+  const leakedHome = structuredClone(feed)
+  leakedHome.note = ['', 'home', 'tester', 'secret'].join('/')
+  assert.equal((await postFeed('open', JSON.stringify(leakedHome))).status, 422)
+  assert.equal((await postFeed('open', JSON.stringify(feed).replace('"Alexandria"', '"\\u002fhome\\u002ftester"'))).status, 422)
+  assert.equal(hasPrivateLeak('{"host":"box.internal"}'), true)
+  assert.equal(hasPrivateLeak('{"ip":"100.88.12.34"}'), true)
+
+  const badMaxBench = structuredClone(alexBench)
+  badMaxBench.frontier_landscape.models.push({ id: 'bad-max', model: 'Claude (Max)', effort: 'max' })
+  assert.equal((await postFeed('alex-bench', JSON.stringify(badMaxBench))).status, 422)
+
+  const badOpusRank = structuredClone(ranking)
+  badOpusRank.clean_baseline_policy.canonical_judge = 'claude-opus-4-5'
+  assert.equal((await postFeed('engine-quality-ranking', JSON.stringify(badOpusRank))).status, 422)
+
+  assert.equal((await postFeed('recipes', JSON.stringify({ schema_version: '1.0', recipes: [] }))).status, 422)
+
+  // Publish ALL 8 bundled canonical feeds + pricing feed and verify round-trip + ETag/304 + HEAD!
+  const allBundled = [
+    ['open', feed],
+    ['model-cards', cards],
+    ['alex-bench', alexBench],
+    ['engine-quality-ranking', ranking],
+    ['gpu-economics', economics],
+    ['recipes', recipes],
+    ['decision-routers', decisionRouters],
+    ['power-trio-bench', powerTrio],
+    ['pricing', { schema_version: '1.0', price_version: feed.price_version, models: feed.models }],
+  ]
+  assert.deepEqual(allBundled.map(([k]) => k).sort(), [...ALLOWED_METRICS_FEEDS].sort())
+
+  for (const [feedName, payload] of allBundled) {
+    assert.equal(validateMetricsFeed(feedName, payload), true, feedName)
+    const pub = await postFeed(feedName, JSON.stringify(payload))
+    assert.equal(pub.status, 200, feedName)
+    const pubBody = await pub.json()
+    assert.equal(pubBody.ok, true)
+    assert.match(pubBody.sha256, /^[a-f0-9]{64}$/)
+
+    const getRes = await metricsOnRequest({
+      request: new Request(`https://automagik.si/api/alexandria/metrics/${feedName}`, { method: 'GET' }),
+      env: { ALEXANDRIA_METRICS_DB: db },
+    })
+    assert.equal(getRes.status, 200, feedName)
+    assert.equal(getRes.headers.get('x-alexandria-metrics-source'), 'd1')
+    assert.equal(getRes.headers.get('x-alexandria-metrics-sha256'), pubBody.sha256)
+    const etag = getRes.headers.get('etag')
+    assert.equal(etag, `"${pubBody.sha256}"`)
+    assert.deepEqual(await getRes.json(), payload)
+
+    const notModified = await metricsOnRequest({
+      request: new Request(`https://automagik.si/api/alexandria/metrics/${feedName}`, {
+        method: 'GET',
+        headers: { 'if-none-match': `"stale-etag", W/${etag}` },
+      }),
+      env: { ALEXANDRIA_METRICS_DB: db },
+    })
+    assert.equal(notModified.status, 304)
+    assert.equal(await notModified.text(), '')
+  }
+
+  const manifestRes = await metricsOnRequest({
+    request: new Request('https://automagik.si/api/alexandria/metrics', { method: 'GET' }),
+    env: { ALEXANDRIA_METRICS_DB: db },
+  })
+  assert.equal(manifestRes.status, 200)
+  const manifest = await manifestRes.json()
+  assert.equal(manifest.source, 'd1')
+  assert.deepEqual(Object.keys(manifest.feeds).sort(), [...ALLOWED_METRICS_FEEDS].sort())
+
+  const headRes = await metricsOnRequest({
+    request: new Request('https://automagik.si/api/alexandria/metrics/open', { method: 'HEAD' }),
+    env: { ALEXANDRIA_METRICS_DB: db },
+  })
+  assert.equal(headRes.status, 200)
+  assert.equal(await headRes.text(), '')
+  assert.equal(db.history.length, allBundled.length)
+
+  // POST /api/alexandria/metrics/publish envelope contract (used by GitHub Actions & publish-metrics.mjs).
+  const expectedSha = await hash(JSON.stringify(decisionRouters))
+  const envPub = await postFeed('publish', JSON.stringify({
+    feed_name: 'decision-routers',
+    payload: decisionRouters,
+    updated_at_utc: '2026-12-07T16:40:00Z',
+    sha256: expectedSha,
+    source_repo: 'namastex888/inference-recipes',
+    source_commit: 'f284b5e',
+    published_by: 'github-actions',
+  }))
+  assert.equal(envPub.status, 200)
+  const envBody = await envPub.json()
+  assert.equal(envBody.ok, true)
+  assert.equal(envBody.feed, 'decision-routers')
+  assert.equal(envBody.sha256, expectedSha)
+  assert.equal(envBody.source_repo, 'namastex888/inference-recipes')
+  assert.equal(envBody.source_commit, 'f284b5e')
+  assert.equal(envBody.updated_at_utc, '2026-12-07T16:40:00Z')
+  assert.equal(db.history.length, allBundled.length + 1)
+
+  // Envelope rejects tampered sha256, invalid envelope shape, or leaked provenance fail-closed.
+  assert.equal((await postFeed('publish', JSON.stringify({
+    feed_name: 'decision-routers',
+    payload: decisionRouters,
+    sha256: '0'.repeat(64),
+  }))).status, 422)
+  assert.equal((await postFeed('publish', JSON.stringify({ feed_name: 'open' }))).status, 400)
+  assert.equal((await postFeed('publish', JSON.stringify({
+    feed_name: 'open',
+    payload: feed,
+    source_repo: 'box.internal/repo',
+  }))).status, 422)
+})
+
+test('chat.js loadLiveRouteEconomics reads live ALEXANDRIA_METRICS_DB pricing with 60s TTL cache and compiled fallback', async () => {
+  // Unconfigured DB returns compiled defaults cleanly.
+  const fallback = await loadLiveRouteEconomics({}, 1000)
+  assert.equal(fallback.fairBlendedUsd, 0.0291)
+  assert.equal(fallback.whPer1mOut['alex-voice'], 109.96)
+
+  const db = makeMockMetricsDb()
+  const updatedOpen = structuredClone(feed)
+  const eco = updatedOpen.models.find(m => m.model_id === 'alex-eco')
+  eco.input_usd_per_1m = 0.02
+  eco.output_usd_per_1m = 0.04
+  eco.wh_per_1m_out = 12.5
+  const voice = updatedOpen.models.find(m => m.model_id === 'alex-voice')
+  voice.input_usd_per_1m = 0.02
+  voice.output_usd_per_1m = 0.1
+  voice.wh_per_1m_out = 95.0
+  db.rows.set('open', {
+    feed_name: 'open',
+    payload_json: JSON.stringify(updatedOpen),
+    sha256: 'a'.repeat(64),
+    schema_version: '1.0',
+    updated_at_utc: '2026-12-07T00:00:00Z',
+    published_at_utc: '2026-12-07T00:00:00Z',
+  })
+
+  resetLiveEconomicsCacheForTests(db)
+  const first = await loadLiveRouteEconomics({ ALEXANDRIA_METRICS_DB: db }, 2000)
+  assert.equal(first.fairBlendedUsd, 0.025)
+  assert.equal(first.pricing['alex-voice'].blended, 0.04)
+  assert.equal(first.whPer1mOut['alex-voice'], 95.0)
+  assert.equal(first.whPer1mOut['alex-eco'], 12.5)
+  assert.equal(db.queries, 1)
+
+  // Cached hit within 60s TTL performs 0 extra DB queries.
+  const second = await loadLiveRouteEconomics({ ALEXANDRIA_METRICS_DB: db }, 2030)
+  assert.equal(second, first)
+  assert.equal(db.queries, 1)
+
+  // After TTL expires, refreshes from DB (and prefers 'pricing' over 'open').
+  db.rows.set('pricing', {
+    feed_name: 'pricing',
+    payload_json: JSON.stringify({
+      schema_version: '1.0',
+      price_version: 'live-override',
+      models: [{ model_id: 'alex-eco', input_usd_per_1m: 0.016, output_usd_per_1m: 0.032, wh_per_1m_out: 11.2 }],
+    }),
+    sha256: 'b'.repeat(64),
+    schema_version: '1.0',
+    updated_at_utc: '2026-12-07T01:00:00Z',
+    published_at_utc: '2026-12-07T01:00:00Z',
+  })
+  const third = await loadLiveRouteEconomics({ ALEXANDRIA_METRICS_DB: db }, 2061)
+  assert.equal(db.queries, 2)
+  assert.equal(third.fairBlendedUsd, 0.02)
+  assert.equal(third.whPer1mOut['alex-eco'], 11.2)
+  resetLiveEconomicsCacheForTests(db)
+})
+
+test('catalogs.js hydrateFeeds silently hydrates live Metrics DB feeds and fails closed on invalid payloads', async () => {
+  // Without HTTPS (default Node environment) and without force:true, hydrateFeeds does zero network calls.
+  let called = 0
+  const spyFetch = async () => { called += 1; return new Response('{}') }
+  assert.equal(await hydrateFeeds({ open: { feed: 'open', valid: isOpenBooks } }, { fetchImpl: spyFetch }), null)
+  assert.equal(called, 0)
+
+  // Unconfigured manifest returns null cleanly without fetching individual feeds.
+  const unconfFetch = async () => new Response(JSON.stringify({ source: 'unconfigured', feeds: {} }), {
+    status: 200, headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(await fetchMetricsManifest(unconfFetch), null)
+  assert.equal(await hydrateFeeds({ open: { feed: 'open', valid: isOpenBooks } }, { fetchImpl: unconfFetch, force: true }), null)
+
+  // Live D1 manifest hydrates valid feeds and drops invalid ones fail-closed.
+  const liveFetch = async url => {
+    if (String(url).endsWith('/api/alexandria/metrics')) {
+      return new Response(JSON.stringify({
+        source: 'd1',
+        feeds: { open: { sha256: 'a'.repeat(64) }, 'decision-routers': { sha256: 'b'.repeat(64) } },
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (String(url).endsWith('/open')) {
+      return new Response(JSON.stringify(feed), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'x-alexandria-metrics-sha256': 'a'.repeat(64) },
+      })
+    }
+    // Malformed decision-routers payload is rejected fail-closed by validator.
+    return new Response(JSON.stringify({ schema_version: '1.0', models: [] }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })
+  }
+  const single = await fetchLiveMetricsFeed('open', isOpenBooks, liveFetch)
+  assert.equal(single.data.initiative, 'Alexandria')
+  assert.equal(single.sha256, 'a'.repeat(64))
+
+  const hydrated = await hydrateFeeds({
+    open: { feed: 'open', valid: isOpenBooks },
+    decisionRouters: { feed: 'decision-routers', valid: isDecisionRouters },
+  }, { fetchImpl: liveFetch, force: true })
+  assert.deepEqual(Object.keys(hydrated), ['open'])
+  assert.equal(hydrated.open.price_version, feed.price_version)
+
+  const withMeta = await hydrateFeedsWithMeta({
+    open: { feed: 'open', valid: isOpenBooks },
+  }, {
+    force: true,
+    fetchImpl: async url => {
+      if (String(url).endsWith('/api/alexandria/metrics')) {
+        return new Response(JSON.stringify({
+          source: 'd1',
+          feeds: { open: { sha256: 'a'.repeat(64), published_at_utc: '2026-12-07T16:40:00Z' } },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify(feed), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'x-alexandria-metrics-sha256': 'a'.repeat(64),
+          'x-alexandria-metrics-published': '2026-12-07T16:40:00Z',
+        },
+      })
+    },
+  })
+  assert.equal(withMeta.meta.source, 'd1')
+  assert.equal(withMeta.meta.timestampUtc, '2026-12-07T16:40:00Z')
+
+  // Honest Live vs Bundled status badge formatting (never fakes Live when bundled).
+  assert.equal(formatUtcStamp('2026-12-07T16:40:12Z'), '2026-12-07 16:40 UTC')
+  assert.equal(formatUtcStamp('2026-12-07'), '2026-12-07')
+  const nowRef = Date.parse('2026-12-07T16:45:00Z')
+  assert.equal(formatRelativeAge('2026-12-07T16:44:40Z', nowRef), 'just now')
+  assert.equal(formatRelativeAge('2026-12-07T16:40:00Z', nowRef), '5m ago')
+  assert.equal(formatRelativeAge('2026-12-07T13:45:00Z', nowRef), '3h ago')
+  assert.equal(formatRelativeAge('2026-12-04T16:45:00Z', nowRef), '3d ago')
+
+  const liveBadge = formatLiveMetricsBadge({ source: 'live', timestampUtc: '2026-12-07T16:40:00Z', nowMs: nowRef })
+  assert.equal(liveBadge.isLive, true)
+  assert.equal(liveBadge.label, 'Live · Updated 2026-12-07 16:40 UTC (5m ago)')
+
+  const bundledBadge = formatLiveMetricsBadge({ source: 'bundled', timestampUtc: '2026-12-07' })
+  assert.equal(bundledBadge.isLive, false)
+  assert.equal(bundledBadge.label, 'Bundled snapshot · 2026-12-07')
+  assert.doesNotMatch(bundledBadge.label, /\bLive\b/)
 })

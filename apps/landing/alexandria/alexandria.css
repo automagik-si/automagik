@@ -3888,10 +3888,83 @@ td button { font-size: 0.8rem; }
    ========================================================================= */
 .frontier-svg,
 .quant-svg,
-.thinking-svg {
+.thinking-svg,
+.powertrio-svg,
+.router-svg {
   display: block;
   width: 100%;
   height: auto;
+}
+
+.powertrio-kpis {
+  margin-bottom: 14px;
+}
+
+.powertrio-bar-before {
+  fill: var(--rubric);
+  opacity: 0.7;
+}
+
+.powertrio-leak-fail {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  fill: var(--rubric);
+}
+
+.frontier-bar-label.is-mean {
+  fill: var(--olive);
+  font-weight: 700;
+}
+
+.scoreboard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.metrics-pill-host {
+  display: inline-flex;
+  align-items: center;
+}
+
+.metrics-pill-host:empty {
+  display: none;
+}
+
+.metrics-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--travertine);
+  background: var(--vellum);
+  color: var(--umber);
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.metrics-pill.is-live {
+  background: var(--olive-soft);
+  border-color: var(--olive);
+  color: var(--olive);
+}
+
+.metrics-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ochre);
+  flex: 0 0 auto;
+}
+
+.metrics-pill.is-live .metrics-dot {
+  background: var(--olive);
 }
 
 .frontier-point { cursor: pointer; outline: none; }

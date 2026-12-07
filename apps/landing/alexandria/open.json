@@ -11,7 +11,7 @@
     "draft": "0.19",
     "sha256": "25583653ab507d892f096d87ebce6014f1ade65206a79aac76eb1cf0e61cba15"
   },
-  "price_version": "alex-price-2026-12-06-59dea7dfa3",
+  "price_version": "alex-price-2026-12-07-1b85204aab",
   "effective_tax_rate": 0.0,
   "grid_region": "GLOBAL_CONSERVATIVE",
   "fair_economics": {
@@ -353,10 +353,10 @@
     },
     {
       "model_id": "alex-decide",
-      "stage": "specialist_target",
+      "stage": "live_verified",
       "billing_mode": "estimated_until_measured_receipt",
       "pricing_basis": "estimated_until_measured_receipt",
-      "base_model": "hindsight-ai/hs-decide-1-flash",
+      "base_model": "newsbang/adjudex-4b-v7",
       "license": "apache-2.0",
       "wh_per_1m_out": 0.69,
       "gco2e_per_1m_out": 0.32,
@@ -503,7 +503,7 @@
     },
     {
       "model_id": "alex-stt",
-      "stage": "specialist_target",
+      "stage": "live_deployed",
       "billing_mode": "per_audio_second_estimated",
       "pricing_basis": "estimated_until_measured_receipt",
       "base_model": "ai-sage/GigaAM-Multilingual-v2",

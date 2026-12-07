@@ -25,23 +25,36 @@ export class DshCredentials {
     })
   }
   async cookie(refresh = false) {
-    if (refresh) this.cached = undefined
-    if (this.cached) return this.cached
-    if (!this.pending) this.pending = this.mint().finally(() => { this.pending = undefined })
+    if (refresh) this.invalidate(this.cached)
+    let token
+    if (this.cached) {
+      try { token = this.launchToken() } catch { return this.cached }
+      if (token === this.cachedToken) return this.cached
+      this.invalidate(this.cached)
+    }
+    if (!this.pending) this.pending = this.mint(token).finally(() => { this.pending = undefined })
     return this.pending
   }
   // Drop only the refused credential, preserving any newer cookie and in-flight mint without starting an exchange.
-  invalidate(stale) { if (this.cached === stale) this.cached = undefined }
-  async mint() {
+  invalidate(stale) {
+    if (this.cached !== stale) return
+    this.cached = undefined
+    this.cachedToken = undefined
+  }
+  launchToken() {
     const launch = new URL(readFileSync(this.launchFile, 'utf8').trim())
-    const value = launch.searchParams.get('token')
-    if (!value) throw new Error('DSH launch credential unavailable')
+    const token = launch.searchParams.get('token')
+    if (!token) throw new Error('DSH launch credential unavailable')
+    return token
+  }
+  async mint(token = this.launchToken()) {
     // Never follow the launch URL's host or a redirect, even if the volume is tampered with.
-    const query = new URLSearchParams({ token: value })
+    const query = new URLSearchParams({ token })
     const response = await this.request(`/?${query}`)
     const cookies = response.headers['set-cookie']
     if (response.statusCode !== 303 || !cookies?.length) throw new Error('DSH exchange refused')
     this.cached = cookies.map(c => c.split(';', 1)[0]).join('; ')
+    this.cachedToken = token
     return this.cached
   }
 }

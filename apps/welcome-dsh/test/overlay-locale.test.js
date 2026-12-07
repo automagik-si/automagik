@@ -1,6 +1,6 @@
 // #391: the welcome overlay reads its copy through DSH's locale service. The client boot starts
-// plugin entries together, so the welcome declares the service and the shell parks it until a
-// locale exists; a pt-BR page then renders the overlay in Portuguese, and a key the dictionary
+// plugin entries together, so the veil can go up while step registration waits for locale.
+// A pt-BR page then renders the overlay in Portuguese, and a key the dictionary
 // does not carry still reads in English. The slot components rendered here are the ones the
 // plugin registers on DSH's onboarding slot, so the test reads the overlay's own strings.
 import { test } from 'node:test'
@@ -19,7 +19,7 @@ const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 const bundle = await build({
   stdin: {
     contents: [
-      "export { apply, inject } from './src/client/index.js'",
+      "export { apply } from './src/client/index.js'",
       "export { NAMESPACE, PT_BR, t } from './src/client/i18n.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
@@ -43,13 +43,14 @@ const react = {
   useEffect: () => {}, useRef: current => ({ current }), useCallback: fn => fn, useMemo: fn => fn(),
   useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
 }
+const bodyChildren = []
 const doc = {
   documentElement: { lang: 'en' },
   createElement: () => ({
     dataset: {}, setAttribute() {}, append() {}, classList: { add() {}, remove() {} }, remove() {},
   }),
   head: { append() {} },
-  body: { append() {}, querySelector: () => null },
+  body: { append: node => bodyChildren.push(node), querySelector: () => null },
   getElementById: () => null,
   querySelector: () => null,
 }
@@ -60,6 +61,8 @@ runInNewContext(bundle.outputFiles[0].text, {
   setTimeout,
   clearTimeout,
   document: doc,
+  MutationObserver: class { observe() {} disconnect() {} },
+  fetch: async () => ({ ok: true, json: async () => ({ ok: true, value: {} }) }),
   console,
   require: name => ({ react, 'react-dom': { createPortal: node => node } })[name],
 })
@@ -118,16 +121,16 @@ test('the welcome overlay follows the page locale, #318 line included', async ()
   const ctx = new Context()
   const slots = fakeSlots()
   ctx.provide('slots', slots)
-  const activated = ctx.plugin({ inject: [...welcome.inject], apply: welcome.apply })
+  const activated = ctx.plugin(welcome.apply)
   try {
-    await Promise.resolve()
-    // No locale yet: the shell parks the welcome instead of drawing an English overlay.
-    assert.deepEqual(Array.from(welcome.inject), ['slots', 'locale'])
+    await activated
+    // The table is already up while step registration waits for locale.
+    assert.equal(bodyChildren[0]?.className, 'oai-overlay oai-veil')
     assert.deepEqual(slots.registered, [])
 
     const locale = fakeLocale()
     ctx.provide('locale', locale)
-    await activated
+    await ctx.fiber.await()
     assert.deepEqual(locale.calls, [['welcome.team', ['en', 'pt', 'pt-BR', 'zh']]])
 
     // The page is still English, and the overlay reads the same service.
