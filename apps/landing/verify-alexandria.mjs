@@ -1208,6 +1208,8 @@ async function verifyHome(page, context, desktop, origin) {
   assert.match(await routing.locator('.routing-readout').innerText(), /Free Spare Capacity[\s\S]*110\.3 tok\/s[\s\S]*\$0\.00\/1M/)
   await routing.locator('.routing-pills').getByRole('button', { name: 'Instant & Voice' }).click()
   assert.match(await routing.locator('.routing-readout').innerText(), /Instant & Voice[\s\S]*443\.7 tok\/s/)
+  await routing.locator('.routing-pills').getByRole('button', { name: 'Memory, Retrieval & Guard' }).click()
+  assert.match(await routing.locator('.routing-readout').innerText(), /Specialist target[\s\S]*PROPOSED OPEN WEIGHTS[\s\S]*TARGET SLA \/ CAPABILITY[\s\S]*ECONOMICS & ENERGY \(ESTIMATED\)/i)
   assert.equal(await page.locator('#verified-preview').count(), 0)
 
   // Live Silicon Efficiency % & Energy Evolution SVG chart on Overview (below the fold).

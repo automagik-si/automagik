@@ -2,10 +2,10 @@
 // routing automatically through `alex-decide` to specialized open-weight experts.
 // Every metric is computed directly from bundled model-cards.json, open.json, alex-bench.json,
 // and gpu-economics.json receipts.
-import { isLiveVerified, licenseLabels } from './catalogs.js?v=71713e62'
-import { link, node, number } from './dom.js?v=71713e62'
-import { price } from './headtohead.js?v=71713e62'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=71713e62'
+import { isLiveVerified, licenseLabels, stageLabels } from './catalogs.js?v=7c9fdf4a'
+import { badge, link, node, number } from './dom.js?v=7c9fdf4a'
+import { price } from './headtohead.js?v=7c9fdf4a'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=7c9fdf4a'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
@@ -105,7 +105,16 @@ export function buildRoutingArchitecture(catalog, open, alexBench, economics) {
       performance: `${freeTps ? `${number(freeTps, 1, 1)} tok/s live PASS` : 'Live verified'}${free?.live_receipt?.p95_ttft_ms ? ` · ${number(free.live_receipt.p95_ttft_ms, 0)} ms p95 TTFT` : ''}`,
       economics: `$0.00/1M in & out · ${free?.economics?.wh_per_1m_out != null ? `${number(free.economics.wh_per_1m_out, 2, 2)} Wh/1M` : '—'}`,
     },
-  ]
+  ].map(group => {
+    const card = group.primaryCard
+    const verified = Boolean(card && isLiveVerified(card))
+    const hasPassReceipt = card?.live_receipt?.verdict === 'PASS'
+    const isProposal = Boolean(card && (card.stage === 'specialist_target' || card.stage === 'catalog_seed'))
+    const isEstimated = card?.economics?.billing_mode === 'estimated_until_measured_receipt'
+      || card?.economics?.billing_mode === 'per_audio_second_estimated'
+    const stageLabel = card ? (stageLabels.get(card.stage) ?? card.stage) : 'Catalog'
+    return { ...group, verified, hasPassReceipt, isProposal, isEstimated, stageLabel }
+  })
 
   return {
     totalExperts: cards.length,
@@ -250,14 +259,20 @@ function renderRoutingReadout(host, group) {
   const card = group.primaryCard
   const choice = card?.current_open_choice
   const head = node('div', 'routing-readout-head')
-  head.append(
+  const titleLine = node('div', 'routing-readout-title')
+  titleLine.append(
     node('strong', '', `${group.title} — ${group.trigger}`),
+    ' ',
+    badge(group.stageLabel, group.verified ? 'live' : group.isProposal ? 'proposal' : ''),
+  )
+  head.append(
+    titleLine,
     node('span', 'routing-readout-tag', group.memberIds.join(' · ')),
   )
   const grid = node('dl', 'routing-readout-grid')
 
   const weightsItem = node('div')
-  weightsItem.append(node('dt', '', 'Active open weights'))
+  weightsItem.append(node('dt', '', group.isProposal ? 'Proposed open weights' : 'Active open weights'))
   const weightsVal = node('dd', 'routing-readout-val')
   if (choice) {
     weightsVal.append(link(choice.repo, choice.huggingface_url))
@@ -265,20 +280,25 @@ function renderRoutingReadout(host, group) {
     weightsVal.textContent = 'Open weights'
   }
   const licenseText = choice?.license ? (licenseLabels.get(choice.license) ?? choice.license) : 'Permissive'
-  weightsItem.append(weightsVal, node('dd', 'routing-readout-note', `${licenseText} · self-hostable`))
+  weightsItem.append(weightsVal, node('dd', 'routing-readout-note',
+    `${licenseText} · ${group.isProposal ? 'Proposal target' : 'self-hostable'}`))
 
   const perfItem = node('div')
   perfItem.append(
-    node('dt', '', 'Measured performance'),
+    node('dt', '', group.hasPassReceipt ? 'Measured performance' : 'Target SLA / capability'),
     node('dd', 'routing-readout-val', group.performance),
-    node('dd', 'routing-readout-note', 'Automatic routing · zero model switching'),
+    node('dd', 'routing-readout-note', group.hasPassReceipt
+      ? 'Live verified receipt · zero model switching'
+      : 'Proposal / unreceipted — see Expert Pool'),
   )
 
   const econItem = node('div')
   econItem.append(
-    node('dt', '', 'Economics & energy'),
+    node('dt', '', group.isEstimated ? 'Economics & energy (estimated)' : 'Economics & energy'),
     node('dd', 'routing-readout-val', group.economics),
-    node('dd', 'routing-readout-note', 'Published live in open.json'),
+    node('dd', 'routing-readout-note', group.isEstimated
+      ? 'Estimated until measured receipt'
+      : 'Published live in open.json'),
   )
 
   const poolItem = node('div')

@@ -1,14 +1,14 @@
-import { mountOrb } from './alex-orb.js?v=71713e62'
+import { mountOrb } from './alex-orb.js?v=7c9fdf4a'
 import {
   accessBreakdown, alexBenchPillarSummary, isLiveVerified, loadAlexBench, loadEngineRanking, loadGPUEconomics,
   loadModelCatalog, loadOpenBooks, referenceGPU,
-} from './catalogs.js?v=71713e62'
-import { badge, byId, definition, link, node, number, usd } from './dom.js?v=71713e62'
-import { mountHeadToHead, price, shortGpu } from './headtohead.js?v=71713e62'
-import { mountHeroChat } from './hero-chat.js?v=71713e62'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=71713e62'
-import { mountRoutingVisual } from './routing-visual.js?v=71713e62'
-import { mountSiliconEfficiency } from './silicon-efficiency.js?v=71713e62'
+} from './catalogs.js?v=7c9fdf4a'
+import { badge, byId, definition, link, node, number, usd } from './dom.js?v=7c9fdf4a'
+import { mountHeadToHead, price, shortGpu } from './headtohead.js?v=7c9fdf4a'
+import { mountHeroChat } from './hero-chat.js?v=7c9fdf4a'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=7c9fdf4a'
+import { mountRoutingVisual } from './routing-visual.js?v=7c9fdf4a'
+import { mountSiliconEfficiency } from './silicon-efficiency.js?v=7c9fdf4a'
 
 const percent = value => `${number(value * 100, 2)}%`
 

@@ -1967,6 +1967,13 @@ button:disabled { cursor: default; opacity: 0.6; }
   gap: 6px 14px;
 }
 
+.routing-readout-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
 .routing-readout-head strong {
   font-family: var(--interface);
   font-size: 0.94rem;
