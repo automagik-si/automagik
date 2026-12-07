@@ -20614,8 +20614,10 @@ function clayShellTokens({ light: light2, dark: dark2 }) {
 }
 
 // src/client/stage.js
-var STAGE_LIGHT = Object.freeze({ bg: "#f6eee2", sidebar: "#fbf6ee", bubble: "#dcf0f3", card: "#fffdf9", text: "#3c3049", user: "#f6d8ec", userText: "#3c3049", accent: "#007087" });
-var STAGE_DARK = Object.freeze({ bg: "#1e1923", sidebar: "#262029", bubble: "#22414a", card: "#2b2431", text: "#f3e9dd", user: "#5c3556", userText: "#fdf0f8", accent: "#7fd8ea" });
+var LIGHT_STAGE = "linear-gradient(170deg,#d3eff4 0%,#e4dcf5 55%,#f7d9ea 100%)";
+var DARK_STAGE = "linear-gradient(170deg,#173840 0%,#2a2440 55%,#3d2234 100%)";
+var STAGE_LIGHT = Object.freeze({ bg: "#f6eee2", sidebar: "#fbf6ee", bubble: "#dcf0f3", card: "#fffdf9", text: "#3c3049", user: "#f6d8ec", userText: "#3c3049", accent: "#007087", stage: LIGHT_STAGE });
+var STAGE_DARK = Object.freeze({ bg: "#1e1923", sidebar: "#262029", bubble: "#22414a", card: "#2b2431", text: "#f3e9dd", user: "#5c3556", userText: "#fdf0f8", accent: "#7fd8ea", stage: DARK_STAGE });
 var STAGE_LIGHT_TOKENS = `
   color-scheme:light;
   --bt-main:#f6eee2;--bt-ink:#3c3049;--muted:rgba(60,48,73,.72);--bt-accent:#007087;
@@ -20625,7 +20627,7 @@ var STAGE_LIGHT_TOKENS = `
   --st-clay:inset 2px 2px 3px rgba(255,255,255,.6),inset -2px -3px 5px rgba(91,59,34,.16),0 2px 0 rgba(91,59,34,.15),0 10px 22px -8px rgba(111,81,53,.36);
   --st-hollow:inset 1px 2px 4px rgba(91,59,34,.12);
   --shadow-window:0 1px 0 rgba(91,59,34,.06),0 30px 70px -28px rgba(60,48,73,.45);
-  --st-stage:linear-gradient(170deg,#d3eff4 0%,#e4dcf5 55%,#f7d9ea 100%)
+  --st-stage:${LIGHT_STAGE}
 `;
 var STAGE_DARK_TOKENS = `
   color-scheme:dark;
@@ -20636,7 +20638,7 @@ var STAGE_DARK_TOKENS = `
   --st-clay:inset 2px 2px 3px rgba(255,255,255,.25),inset -2px -3px 5px rgba(0,0,0,.35),0 2px 0 rgba(0,0,0,.35),0 10px 22px -8px rgba(0,0,0,.6);
   --st-hollow:inset 1px 2px 4px rgba(0,0,0,.35);
   --shadow-window:0 1px 0 rgba(0,0,0,.4),0 30px 70px -24px rgba(0,0,0,.75);
-  --st-stage:linear-gradient(170deg,#173840 0%,#2a2440 55%,#3d2234 100%)
+  --st-stage:${DARK_STAGE}
 `;
 var FONT2 = '"DM Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
 var HEAD2 = 'Fredoka,"DM Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
@@ -20646,7 +20648,7 @@ var TOKENS2 = `
 @font-face{font-family:"Fredoka";font-style:normal;font-weight:300 700;font-display:swap;size-adjust:105%;src:url("${fredokaLatin}") format("woff2")}
 html body{
   --bt-font:var(--dsh-font-family-text,${FONT2}),${FONT2};--bt-head-font:${HEAD2};--bt-weight-title:536;--bt-weight-strong:469;--bt-weight-label:402;--dsh-font-family-text-default:${DSH_TEXT2};
-  --st-stage:linear-gradient(170deg,#d3eff4 0%,#e4dcf5 55%,#f7d9ea 100%);--st-spot:rgba(255,253,249,.62);--st-tag:rgba(255,253,249,.92);
+  --st-stage:${LIGHT_STAGE};--st-spot:rgba(255,253,249,.62);--st-tag:rgba(255,253,249,.92);
   --st-raised:#fbf6ee;--st-paper:#fffdf9;--st-sunk:#efe5d6;
   --st-r-stage:26px;--st-r-dialog:24px;--st-r-menu:14px;--st-r-seg:9px;
   --st-line:rgba(60,48,73,.13);--st-line-2:rgba(60,48,73,.24);
@@ -20658,7 +20660,7 @@ html body{
   --bt-hover:rgba(60,48,73,.06);--bt-active:rgba(60,48,73,.1);--bt-danger:#90040a;--bt-green:#047960;
   --dsw-focus-ring-color:var(--st-ring)}
 html body[data-ds-dark-theme]{
-  --st-stage:linear-gradient(170deg,#173840 0%,#2a2440 55%,#3d2234 100%);--st-spot:rgba(255,245,235,.1);--st-tag:rgba(255,245,235,.14);
+  --st-stage:${DARK_STAGE};--st-spot:rgba(255,245,235,.1);--st-tag:rgba(255,245,235,.14);
   --st-raised:#262029;--st-paper:#2b2431;--st-sunk:#18141c;
   --st-line:rgba(243,233,221,.12);--st-line-2:rgba(243,233,221,.22);
   --st-ok:#91f1be;--st-okdot:#71e8a8;--st-bad:#e8695f;--st-warn:#f4cc7e;--st-warndot:#f4bb43;--st-work:#3faec2;--st-warn-strong:#f4cc7e;--st-bad-strong:#ffa89e;
@@ -20960,7 +20962,7 @@ function PetStage({ mood, dim, backdrop, style, className, children, onPointerMo
       const x = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)) - 0.5;
       const y = Math.min(1, Math.max(0, (event.clientY - box.top) / box.height)) - 0.5;
       stage.style.setProperty("--key-x", `calc(50% + ${x * 12}px)`);
-      stage.style.setProperty("--key-y", `calc(38% + ${y * 12}px)`);
+      stage.style.setProperty("--key-y", `calc(26% + ${y * 12}px)`);
     }
     onPointerMove?.(event);
   };
@@ -21005,7 +21007,7 @@ function StagePet({ row: row2, frame = 0, size, dip, children }) {
       width: Math.min(144, Math.max(44, size * 0.72)),
       bottom: size * (CELL.height - FLOOR) / CELL.height - 8,
       "--shadow-scale": scale,
-      opacity
+      "--shadow-opacity": opacity
     } }),
     children
   );
@@ -21083,7 +21085,7 @@ function useScrub(length, frame, setFrame, setScrubbing, onTap) {
 }
 var PET_STAGE_CSS = `
 .bt-pstage{position:relative;isolation:isolate;overflow:hidden;background:var(--st-stage,var(--bt-bubble));
-  --key-x:50%;--key-y:38%;--key-w:68%;--key-op:1;--stage-light:1;--stage-saturation:1;
+  --key-x:50%;--key-y:26%;--key-w:68%;--key-op:1;--stage-light:1;--stage-saturation:1;
   filter:brightness(var(--stage-light)) saturate(var(--stage-saturation));transition:filter .22s ease}
 .bt-pstage-key,.bt-pstage-horizon{position:absolute;inset:0;z-index:-1;pointer-events:none;transition:opacity .22s ease}
 .bt-pstage-key{opacity:var(--key-op);background:radial-gradient(ellipse var(--key-w) 60% at var(--key-x) var(--key-y),var(--st-spot,transparent) 0%,transparent 72%)}
@@ -21101,63 +21103,119 @@ body[data-ds-dark-theme] .bt-pstage[data-mood=sleep]{--stage-light:.80;--stage-s
 .bt-pstage:is([data-backdrop=light],[data-backdrop=dark]) :is(.bt-pstage-horizon,.bt-pstage-key){opacity:.14}
 .bt-pstage-pet{position:relative;isolation:isolate;display:inline-flex;justify-content:center;align-items:flex-end}
 .bt-pstage-back,.bt-pstage-shadow{position:absolute;z-index:-1;pointer-events:none}
-.bt-pstage-back{inset:-18%;opacity:0;background:radial-gradient(circle,color-mix(in srgb,var(--st-spot,transparent) 90%,transparent) 0%,
-  color-mix(in srgb,var(--bt-accent) 10%,transparent) 42%,transparent 70%)}
-body[data-ds-dark-theme] .bt-pstage-back,.bt-pstage[data-backdrop=dark] .bt-pstage-back{opacity:1}
-body .bt-pstage[data-backdrop=light] .bt-pstage-back{opacity:0}
+.bt-pstage-back{inset:-4% -6% 4%;opacity:0;background:radial-gradient(circle,color-mix(in srgb,var(--bt-ink) 18%,transparent) 0%,
+  color-mix(in srgb,var(--bt-accent) 7%,transparent) 42%,transparent 68%)}
+body[data-ds-dark-theme] .bt-pstage-back,:is(.bt-pstage,.bt-cs-proof)[data-backdrop=dark] .bt-pstage-back{opacity:1}
+body :is(.bt-pstage,.bt-cs-proof)[data-backdrop=light] .bt-pstage-back{opacity:0}
 .bt-pstage-shadow{left:50%;height:16px;border-radius:50%;background:var(--st-cast,rgba(0,0,0,.26));
-  filter:blur(6px);transform:translateX(-50%) scaleX(var(--shadow-scale))}
+  filter:blur(6px);transform:translateX(-50%) scaleX(var(--shadow-scale));opacity:var(--shadow-opacity)}
 .bt-pstage-pet>.bt-pet{transition:opacity 60ms ease,transform .22s cubic-bezier(.3,1.5,.5,1)}
 .bt-pstage-pet[data-dip]>.bt-pet{opacity:.68;transform:scale(.97)}
-.bt-pstage-tag{padding:4px 12px;border-radius:999px;background:var(--st-tag,var(--bt-card));color:var(--bt-ink);
-  font-family:var(--bt-head-font,var(--bt-font));font-weight:var(--bt-weight-strong,600)}
-html body .bt-soft.bt-pets-primary{background:var(--bt-ink);color:var(--bt-main);border-color:transparent}
-html body .bt-soft.bt-pets-primary:hover:not(:disabled){background:color-mix(in srgb,var(--bt-ink),var(--st-ring,var(--bt-accent)) 10%);color:var(--bt-main);border-color:transparent}
+.bt-pstage-tag{display:inline-flex;align-items:center;padding:5px 14px;border-radius:999px;border:1px solid var(--st-line,var(--bt-line));
+  background:var(--st-tag,var(--bt-card));color:var(--bt-ink);font:var(--bt-weight-title,536) 14px/20px var(--bt-head-font,var(--bt-font));
+  letter-spacing:-.01em;box-shadow:0 3px 12px -5px var(--st-cast,rgba(0,0,0,.25))}
+html body .bt-pshelf .bt-pstage-tag.bt-row-title{font-weight:var(--bt-weight-title,536)}
+html body .bt-soft.bt-pets-primary{height:38px;padding:0 18px;border-radius:12px;background:var(--bt-ink);color:var(--bt-main);border-color:transparent;
+  font:var(--bt-weight-strong,600) 14px/20px var(--bt-head-font,var(--bt-font));box-shadow:0 2px 0 rgba(0,0,0,.18),0 10px 22px -12px var(--st-cast,rgba(0,0,0,.45))}
+html body .bt-soft.bt-pets-primary:hover:not(:disabled){background:color-mix(in srgb,var(--bt-ink),var(--st-ring,var(--bt-accent)) 10%);
+  color:var(--bt-main);border-color:transparent;transform:translateY(-1px)}
 
-.bt-pshelf{display:flex;align-items:center;align-content:center;justify-content:center;flex-wrap:wrap;gap:16px;
-  min-height:392px;padding:24px 12px;border-radius:var(--st-r-dialog,22px);
-  box-shadow:inset 0 -6px 0 color-mix(in srgb,var(--st-paper,var(--bt-card)) 28%,transparent),inset 0 -1px 0 var(--st-cast,rgba(0,0,0,.26))}
-.bt-pshelf>[data-pet-row]{display:flex;flex-direction:column;align-items:center;gap:6px;border:0;border-radius:12px;background:none;
-  color:inherit;font:inherit;padding:8px;cursor:pointer;transition:transform .22s cubic-bezier(.3,1.5,.5,1)}
+.bt-pets-list{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px}
+.bt-pets-list>*{grid-column:1/-1}
+.bt-pets-section{display:contents}
+.bt-pets-section>h3{grid-column:1;grid-row:1;margin:0;padding:0;color:var(--bt-ink);
+  font:var(--bt-weight-strong,600) 15px/22px var(--bt-head-font,var(--bt-font))}
+.bt-pets-create-bar{grid-column:2;grid-row:1;justify-content:flex-end}
+html body .bt-pets-section>.bt-set-card{grid-column:1/-1;border:0;border-radius:0;background:transparent;gap:16px}
+html body .bt-pets-section>.bt-set-card>*+*{border-top:0}
+html body .bt-pets-section .bt-pshelf-notes{margin-top:0}
+
+.bt-pshelf,.bt-pet-hero{border:1px solid var(--st-line,var(--bt-line));border-radius:var(--st-r-dialog,22px);
+  box-shadow:inset 0 2px 0 color-mix(in srgb,var(--st-paper,var(--bt-card)) 55%,transparent),
+    inset 0 -4px 10px color-mix(in srgb,var(--st-cast,rgba(0,0,0,.2)) 35%,transparent),0 18px 34px -22px var(--st-cast,rgba(0,0,0,.45))}
+body[data-ds-dark-theme] :is(.bt-pshelf,.bt-pet-hero){box-shadow:inset 0 1px 0 var(--st-spot,transparent),
+  inset 0 -4px 12px rgba(0,0,0,.38),0 20px 36px -20px rgba(0,0,0,.7)}
+.bt-pshelf{display:flex;align-items:flex-end;align-content:flex-end;justify-content:space-evenly;flex-wrap:wrap;gap:18px 28px;
+  min-height:368px;padding:48px 28px 34px}
+.bt-pshelf:has(>.bt-set-row,>.bt-set-hint){align-items:center;align-content:center}
+.bt-pshelf>.bt-set-row{text-align:center}
+.bt-pshelf::after{content:"";position:absolute;inset:auto 18px 22px;height:10px;border-radius:999px;
+  background:linear-gradient(180deg,var(--st-spot,transparent) 0%,transparent 100%);
+  border-top:1px solid color-mix(in srgb,var(--st-paper,var(--bt-card)) 70%,transparent);pointer-events:none;z-index:0}
+.bt-pshelf>[data-pet-row]{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:10px;
+  border:0;border-radius:12px;background:none;color:inherit;font:inherit;padding:10px 14px 6px;cursor:pointer;
+  transition:transform .22s cubic-bezier(.3,1.5,.5,1)}
 .bt-pshelf>[data-pet-row]:is(:hover,:focus-visible){transform:translateY(-4px)}
 .bt-pshelf>[data-pet-row]:is(:hover,:focus-visible) .bt-pet{transform:scale(1.06);filter:drop-shadow(0 0 1.5px var(--bt-ink))}
+.bt-pshelf>[data-pet-row]:is(:hover,:focus-visible) .bt-pstage-shadow{transform:translateX(-50%) scaleX(.92);opacity:.72}
+.bt-pshelf>[data-pet-row]:is(:hover,:focus-visible) .bt-pstage-tag{background:var(--st-paper,var(--bt-card));border-color:var(--st-ring,var(--bt-accent))}
 .bt-pshelf>[data-pet-row]:focus-visible,.bt-pet-hero:focus-visible,.bt-pet-deck button:focus-visible{outline:3px solid var(--st-ring,var(--bt-accent));outline-offset:3px}
-.bt-pshelf-painter{display:grid;justify-items:center;gap:6px;width:112px;color:var(--bt-ink-2)}
-.bt-pshelf-painter>.bt-img-paint{position:relative;width:112px;height:112px}
-.bt-pshelf-notes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px}
-.bt-pshelf-notes article{padding:12px;border:1px solid var(--st-line,var(--bt-line));border-radius:12px;
+.bt-pshelf-painter{position:relative;z-index:1;display:grid;justify-items:center;gap:6px;width:112px;color:var(--bt-ink-2)}
+.bt-pshelf-painter>.bt-img-paint{position:relative;width:112px;height:112px;border-radius:22px;background:var(--st-paper,var(--bt-card));
+  border:1px solid var(--st-line,var(--bt-line));box-shadow:var(--st-clay,none)}
+.bt-pshelf-painter>[role=status]{font:var(--bt-weight-strong,600) 12px/16px var(--bt-head-font,var(--bt-font))}
+.bt-pshelf-notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:0}
+.bt-pshelf-notes article{padding:12px 14px;border:1px solid var(--st-line,var(--bt-line));border-radius:16px;
   background:var(--st-paper,var(--bt-card));color:var(--bt-ink);overflow-wrap:anywhere}
-.bt-pshelf-notes p,.bt-pet-description{color:var(--bt-ink-2);margin:4px 0 0}
+.bt-pshelf-notes strong{display:block;font:var(--bt-weight-strong,600) 13.5px/18px var(--bt-head-font,var(--bt-font))}
+.bt-pshelf-notes p{font-size:12px;line-height:17px;color:var(--bt-ink-2);margin:4px 0 0}
 .bt-setcard .bt-pshelf-notes{grid-template-columns:1fr}
 @media(max-width:640px){.bt-pshelf-notes{grid-template-columns:1fr}}
 
-.bt-app-sub[data-pet-view] .bt-app-sub-head{flex-wrap:wrap}
+.bt-app-sub[data-pet-view] .bt-app-sub-head{flex-wrap:wrap;gap:10px;margin-left:0}
+.bt-app-sub[data-pet-view] .bt-app-sub-head>.bt-icon-btn{width:34px;height:34px;border-radius:10px;
+  border:1px solid var(--st-line,var(--bt-line));background:var(--st-paper,var(--bt-card));color:var(--bt-ink)}
+.bt-app-sub[data-pet-view] .bt-app-sub-head h3{font:var(--bt-weight-title,536) 22px/28px var(--bt-head-font,var(--bt-font));letter-spacing:-.015em}
 .bt-app-sub[data-pet-view] .bt-app-sub-head .bt-actions{margin-inline-start:auto}
+html body .bt-app-sub[data-pet-view] .bt-app-sub-head .bt-soft:not(.bt-pets-primary){height:36px;padding:0 14px;border-radius:10px;
+  background:var(--st-paper,var(--bt-card));font:var(--bt-weight-strong,600) 13px/20px var(--bt-head-font,var(--bt-font))}
+html body .bt-app-sub[data-pet-view] .bt-app-sub-head .bt-soft:last-child:not(.bt-pets-primary){background:transparent;
+  border-color:var(--st-line,var(--bt-line));color:var(--bt-ink-2)}
+html body .bt-app-sub[data-pet-view] .bt-app-sub-head .bt-soft:last-child:not(.bt-pets-primary):hover:not(:disabled){color:var(--st-bad,var(--bt-danger));
+  border-color:color-mix(in srgb,var(--st-bad,var(--bt-danger)) 45%,transparent);background:color-mix(in srgb,var(--st-bad,var(--bt-danger)) 8%,transparent)}
 .bt-app-sub form[data-pet-library]{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px;border-radius:12px;
-  border:1px solid var(--st-line,var(--bt-line));background:var(--st-paper,var(--bt-card))}
-.bt-pet-hero{height:318px;border-radius:var(--st-r-dialog,22px);display:grid;place-items:center;cursor:ew-resize;touch-action:pan-y;user-select:none}
-.bt-pet-hero-top{position:absolute;inset:12px 12px auto;z-index:1;display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.bt-pet-hero-top .bt-seg{margin-inline-start:auto;border-radius:var(--st-r-seg,8px)}
-.bt-pet-hero-top .bt-pstage-tag,.bt-pet-hero-top .bt-seg{background:var(--st-tag,var(--bt-card));color:var(--bt-ink)}
+  border:1px solid var(--st-line,var(--bt-line));background:var(--st-paper,var(--bt-card));box-shadow:var(--st-lift,none)}
+.bt-app-sub form[data-pet-library]:has(>.bt-note){border-color:color-mix(in srgb,var(--st-bad,var(--bt-danger)) 48%,var(--st-line,var(--bt-line)));
+  background:color-mix(in srgb,var(--st-bad,var(--bt-danger)) 7%,var(--st-paper,var(--bt-card)))}
+.bt-pet-hero{height:318px;display:grid;place-items:center;cursor:ew-resize;touch-action:pan-y;user-select:none}
+.bt-pet-hero-top{position:absolute;inset:14px 18px auto;z-index:1;display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.bt-pet-hero-top .bt-pstage-tag{font-size:12px;line-height:16px;padding:4px 11px}
+html body .bt-pet-hero-top .bt-seg{margin-inline-start:auto;padding:2px;border-radius:999px;
+  border:1px solid var(--st-line,var(--bt-line));background:var(--st-tag,var(--bt-card))}
+html body .bt-pet-hero-top .bt-seg button{flex:none;height:24px;padding:0 10px;white-space:nowrap;border-radius:999px;
+  font:var(--bt-weight-strong,600) 11.5px/24px var(--bt-head-font,var(--bt-font))}
+html body .bt-pet-hero-top .bt-seg>.bt-thumb{border-radius:999px}
+.bt-pet-hero-top .bt-seg:not([data-glide]) button[aria-pressed=true]{border-radius:999px}
 .bt-pet-hero:is([data-backdrop=light],[data-backdrop=dark]) .bt-pet-hero-top :is(.bt-pstage-tag,.bt-seg){background:var(--pet-proof-card);color:inherit}
 .bt-pet-hero:is([data-backdrop=light],[data-backdrop=dark]) .bt-seg button{color:inherit}
 .bt-pet-hero:is([data-backdrop=light],[data-backdrop=dark]) .bt-seg>.bt-thumb,
 .bt-pet-hero:is([data-backdrop=light],[data-backdrop=dark]) .bt-seg:not([data-glide]) button[aria-pressed=true]{background:var(--pet-proof-selected)}
-.bt-pet-dots{position:absolute;inset:auto 12px 14px;display:flex;justify-content:center;gap:5px}
+.bt-pet-dots{position:absolute;inset:auto 18px 16px;display:flex;justify-content:flex-start;gap:5px}
 .bt-pet-dots i{width:6px;height:6px;border-radius:999px;background:var(--bt-ink-2);opacity:.55;transition:width .14s ease}
 .bt-pet-dots i[data-current]{width:16px;background:var(--bt-accent);opacity:1}
+.bt-pet-description{font-size:12.5px;line-height:18px;color:var(--bt-ink-2);margin:0}
 .bt-pet-deck{display:flex;justify-content:center;flex-wrap:wrap;gap:8px}
-.bt-pet-deck button{display:grid;justify-items:center;gap:4px;width:142px;padding:6px;
-  border:1px solid var(--st-line,var(--bt-line));border-radius:12px;background:var(--st-paper,var(--bt-card));
-  color:var(--bt-ink);font:inherit;cursor:pointer}
-.bt-pet-deck button[aria-pressed=true]{background:var(--bt-bubble);border-color:var(--bt-accent)}
+.bt-pet-deck button{display:grid;justify-items:center;gap:5px;width:clamp(118px,calc((100% - 40px)/6),136px);padding:9px 6px 8px;
+  border:1.5px solid var(--st-line,var(--bt-line));border-radius:16px;background:var(--st-paper,var(--bt-card));
+  color:var(--bt-ink);font:var(--bt-weight-strong,600) 12px/16px var(--bt-head-font,var(--bt-font));cursor:pointer;
+  transition:transform .16s ease,background-color .16s ease,border-color .16s ease,box-shadow .16s ease}
+.bt-pet-deck button:hover{transform:translateY(-2px);border-color:var(--st-line-2,var(--bt-line-2));box-shadow:0 8px 18px -12px var(--st-cast,rgba(0,0,0,.3))}
+.bt-pet-deck button[aria-pressed=true]{background:var(--bt-bubble);border-color:var(--bt-accent);
+  box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent),var(--st-lift,0 0 transparent)}
 
-body[data-bt-motion=quiet] :is(.bt-pstage,.bt-pstage-key,.bt-pstage-horizon,.bt-pstage-pet>.bt-pet,.bt-pet-dots i,.bt-pshelf>[data-pet-row]){transition:none}
+body[data-bt-motion=quiet] :is(.bt-pstage,.bt-pstage-key,.bt-pstage-horizon,.bt-pstage-pet>.bt-pet,.bt-pet-dots i,.bt-pshelf>[data-pet-row],.bt-pet-deck button),
+html body[data-bt-motion=quiet] .bt-soft.bt-pets-primary{transition:none}
+html body[data-bt-motion=quiet] .bt-soft.bt-pets-primary:hover:not(:disabled),
+body[data-bt-motion=quiet] .bt-pet-deck button:hover,
 body[data-bt-motion=quiet] .bt-pshelf>[data-pet-row]:is(:hover,:focus-visible),
 body[data-bt-motion=quiet] .bt-pshelf>[data-pet-row]:is(:hover,:focus-visible) .bt-pet{transform:none}
+body[data-bt-motion=quiet] .bt-pshelf>[data-pet-row]:is(:hover,:focus-visible) .bt-pstage-shadow{transform:translateX(-50%) scaleX(var(--shadow-scale))}
 @media(prefers-reduced-motion:reduce){
-  :is(.bt-pstage,.bt-pstage-key,.bt-pstage-horizon,.bt-pstage-pet>.bt-pet,.bt-pet-dots i,.bt-pshelf>[data-pet-row]){transition:none}
-  .bt-pshelf>[data-pet-row]:is(:hover,:focus-visible),.bt-pshelf>[data-pet-row]:is(:hover,:focus-visible) .bt-pet{transform:none}}
+  :is(.bt-pstage,.bt-pstage-key,.bt-pstage-horizon,.bt-pstage-pet>.bt-pet,.bt-pet-dots i,.bt-pshelf>[data-pet-row],.bt-pet-deck button),
+  html body .bt-soft.bt-pets-primary{transition:none}
+  html body .bt-soft.bt-pets-primary:hover:not(:disabled),.bt-pet-deck button:hover,
+  .bt-pshelf>[data-pet-row]:is(:hover,:focus-visible),.bt-pshelf>[data-pet-row]:is(:hover,:focus-visible) .bt-pet{transform:none}
+  .bt-pshelf>[data-pet-row]:is(:hover,:focus-visible) .bt-pstage-shadow{transform:translateX(-50%) scaleX(var(--shadow-scale))}}
 `;
 
 // src/client/pet-studio-api.js
@@ -22400,44 +22458,52 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatched = fal
   const references = (0, import_react38.createElement)(
     "section",
     { className: "bt-cs-sec bt-cs-card bt-cs-references" },
-    (0, import_react38.createElement)("h3", { className: "bt-cs-label" }, t("References")),
-    (0, import_react38.createElement)("button", {
-      type: "button",
-      className: "bt-cs-browse",
-      disabled: busy,
-      onClick: () => fileInput.current?.click(),
-      onDragOver: (event) => event.preventDefault(),
-      onDrop: (event) => {
-        event.preventDefault();
-        void addRefs([...event.dataTransfer.files]);
-      }
-    }, (0, import_react38.createElement)("span", { className: "bt-cs-browse-title" }, t("Add images"))),
-    (0, import_react38.createElement)("input", {
-      ref: fileInput,
-      type: "file",
-      hidden: true,
-      multiple: true,
-      accept: REFERENCE_TYPES,
-      onChange: (event) => {
-        const files = [...event.target.files];
-        event.target.value = "";
-        void addRefs(files);
-      }
-    }),
-    (0, import_react38.createElement)("p", { className: "bt-cs-note" }, t("Up to 4 images. They go only to the model you choose.")),
-    refs.length ? (0, import_react38.createElement)("div", { className: "bt-cs-grid" }, refs.map((ref) => (0, import_react38.createElement)(
+    (0, import_react38.createElement)(
       "div",
-      { className: "bt-cs-tile", key: ref.id },
-      (0, import_react38.createElement)("span", { className: "bt-cs-face" }, (0, import_react38.createElement)("img", { className: "bt-cs-poster", src: ref.thumb, alt: t("Reference image") })),
-      (0, import_react38.createElement)("button", { type: "button", className: "bt-icon-btn", disabled: busy, "aria-label": t("Remove reference"), onClick: () => void removeRef(ref.id) }, (0, import_react38.createElement)(CloseIcon))
-    ))) : null,
-    (0, import_react38.createElement)("div", { className: "bt-actions" }, reading2 ? stopLink : (0, import_react38.createElement)("button", {
-      type: "button",
-      className: "bt-soft bt-soft-sm",
-      disabled: !canRead,
-      title: readReason,
-      onClick: () => void read()
-    }, readLabel)),
+      { className: "bt-cs-ref-head" },
+      (0, import_react38.createElement)("h3", { className: "bt-cs-label" }, t("References")),
+      (0, import_react38.createElement)("p", { className: "bt-cs-note" }, t("Up to 4 images. They go only to the model you choose."))
+    ),
+    (0, import_react38.createElement)(
+      "div",
+      { className: "bt-cs-ref-bar" },
+      (0, import_react38.createElement)("button", {
+        type: "button",
+        className: "bt-cs-browse",
+        disabled: busy,
+        onClick: () => fileInput.current?.click(),
+        onDragOver: (event) => event.preventDefault(),
+        onDrop: (event) => {
+          event.preventDefault();
+          void addRefs([...event.dataTransfer.files]);
+        }
+      }, (0, import_react38.createElement)("span", { className: "bt-cs-browse-title" }, t("Add images"))),
+      (0, import_react38.createElement)("input", {
+        ref: fileInput,
+        type: "file",
+        hidden: true,
+        multiple: true,
+        accept: REFERENCE_TYPES,
+        onChange: (event) => {
+          const files = [...event.target.files];
+          event.target.value = "";
+          void addRefs(files);
+        }
+      }),
+      refs.length ? (0, import_react38.createElement)("div", { className: "bt-cs-grid" }, refs.map((ref) => (0, import_react38.createElement)(
+        "div",
+        { className: "bt-cs-tile", key: ref.id },
+        (0, import_react38.createElement)("span", { className: "bt-cs-face" }, (0, import_react38.createElement)("img", { className: "bt-cs-poster", src: ref.thumb, alt: t("Reference image") })),
+        (0, import_react38.createElement)("button", { type: "button", className: "bt-icon-btn", disabled: busy, "aria-label": t("Remove reference"), onClick: () => void removeRef(ref.id) }, (0, import_react38.createElement)(CloseIcon))
+      ))) : null,
+      (0, import_react38.createElement)("div", { className: "bt-actions" }, reading2 ? stopLink : (0, import_react38.createElement)("button", {
+        type: "button",
+        className: "bt-soft bt-soft-sm",
+        disabled: !canRead,
+        title: readReason,
+        onClick: () => void read()
+      }, readLabel))
+    ),
     refs.length > 0 && readReason ? (0, import_react38.createElement)("p", { className: "bt-cs-note" }, readReason) : null
   );
   const briefField = (label, control2, fields) => (0, import_react38.createElement)(
@@ -22564,7 +22630,8 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatched = fal
       {
         key: label,
         className: "bt-cs-proof",
-        style: { background: mode.bg, color: mode.text },
+        "data-backdrop": index === 0 ? "light" : "dark",
+        style: { background: mode.bg, color: mode.text, "--bt-ink": mode.text, "--bt-accent": mode.accent },
         ...scrubProof
       },
       (0, import_react38.createElement)("h3", { className: "bt-cs-label" }, t(label)),
@@ -22576,7 +22643,7 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatched = fal
           null,
           (0, import_react38.createElement)(
             "div",
-            { className: "bt-cs-proof-sidebar", style: { background: mode.sidebar } },
+            { className: "bt-cs-proof-sidebar", style: { background: mode.stage ?? mode.sidebar } },
             proofSprite(48),
             name.trim() ? (0, import_react38.createElement)("strong", null, name.trim()) : null
           ),
@@ -22765,7 +22832,7 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatched = fal
               (0, import_react38.createElement)(
                 "div",
                 { className: "bt-cs-spots", "data-style": style, "aria-hidden": true },
-                Array.from({ length: count }, (_, index) => (0, import_react38.createElement)("div", { key: index }, `P${index + 1}`, (0, import_react38.createElement)("i")))
+                Array.from({ length: count }, (_, index) => (0, import_react38.createElement)("div", { key: index }, (0, import_react38.createElement)("span", null, `P${index + 1}`), (0, import_react38.createElement)("i")))
               ),
               refs.length ? (0, import_react38.createElement)(
                 "div",
@@ -22794,9 +22861,19 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatched = fal
               (0, import_react38.createElement)(
                 "div",
                 { className: "bt-cs-beads", "aria-hidden": true },
-                Array.from({ length: 4 }, (_, index) => (0, import_react38.createElement)("i", { key: index, "data-filled": index <= phase || void 0 }))
+                Array.from({ length: 4 }, (_, index) => (0, import_react38.createElement)("i", {
+                  key: index,
+                  "data-filled": index <= phase || void 0,
+                  "data-active": index === phase || void 0
+                }))
               ),
-              (0, import_react38.createElement)("p", { className: "bt-cs-note", role: "status", "aria-live": "polite" }, t(PHASES[job.phase]), " ", elapsed),
+              (0, import_react38.createElement)(
+                "p",
+                { className: "bt-cs-note", role: "status", "aria-live": "polite" },
+                t(PHASES[job.phase]),
+                " ",
+                (0, import_react38.createElement)("span", { className: "bt-cs-elapsed" }, elapsed)
+              ),
               stopLink
             ) : null,
             (0, import_react38.createElement)("button", {
@@ -22816,20 +22893,28 @@ function PetStudio({ trigger, theme, onClose, onHatch, petId, focusHatched = fal
 var PET_STUDIO_CSS = `
 .bt-cs-studio{z-index:76}
 .bt-cs-studio .bt-cs{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);border-radius:var(--st-r-dialog,22px)}
-.bt-cs-studio .bt-cs-head{align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:8px;padding:10px 16px;
+.bt-cs-studio .bt-cs-head{align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:12px;padding:12px 18px;
   background:var(--st-raised,var(--bt-sidebar));border-bottom:1px solid var(--st-line,var(--bt-line))}
+.bt-cs-studio .bt-cs-title{font:var(--bt-weight-title,536) 19px/24px var(--bt-head-font,var(--bt-font));letter-spacing:-.015em}
 .bt-cs-studio .bt-cs-head>.bt-field{min-width:0;margin-inline-start:auto}
 .bt-cs-studio .bt-cs-head>.bt-field>.bt-field-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;
   overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.bt-cs-studio .bt-cs-head .bt-model-trigger[data-wide]{width:auto;max-width:100%;min-height:32px;padding:4px 10px;
-  border:1px solid var(--st-line-2,var(--bt-line-2));border-radius:999px;background:var(--st-paper,var(--bt-card));color:var(--bt-ink)}
+.bt-cs-studio .bt-cs-head .bt-model-trigger[data-wide]{width:auto;max-width:100%;min-height:34px;padding:5px 12px;
+  border:1px solid var(--st-line-2,var(--bt-line-2));border-radius:10px;box-shadow:none;background:var(--st-paper,var(--bt-card));color:var(--bt-ink)}
 .bt-cs-studio .bt-cs-head .bt-model-copy{display:flex;flex-direction:row;align-items:center;gap:6px;min-width:0}
 .bt-cs-studio .bt-cs-head :is(.bt-model-name,.bt-model-provider){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-cs-studio .bt-cs-steps{display:flex;flex-wrap:wrap;gap:4px;margin:0;padding:0;list-style:none;color:var(--bt-ink-2)}
-.bt-cs-studio .bt-cs-steps li{padding:4px 9px;border-radius:999px;font:var(--bt-weight-strong,600) 12px/16px var(--bt-head-font,var(--bt-font))}
-.bt-cs-studio .bt-cs-steps li[aria-current=step]{background:var(--st-lilac,var(--bt-bubble));color:var(--st-lilac-ink,var(--bt-ink))}
+.bt-cs-studio .bt-cs-head .bt-model-name{font-size:12.5px;font-weight:600}
+.bt-cs-studio .bt-cs-head .bt-model-provider{font-size:12px;color:var(--bt-ink-2)}
+.bt-cs-studio .bt-cs-head>.bt-icon-btn{width:34px;height:34px;border-radius:10px;
+  border:1px solid var(--st-line,var(--bt-line));background:var(--st-paper,var(--bt-card));color:var(--bt-ink)}
+.bt-cs-studio .bt-cs-steps{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;margin:0;padding:3px;border-radius:12px;
+  list-style:none;background:var(--st-sunk,var(--bt-hover))}
+.bt-cs-studio .bt-cs-steps li{padding:5px 11px;border-radius:var(--st-r-seg,8px);
+  font:var(--bt-weight-strong,600) 12.5px/16px var(--bt-head-font,var(--bt-font));color:var(--bt-ink-2)}
+.bt-cs-studio .bt-cs-steps li[aria-current=step]{background:var(--st-lilac,var(--bt-bubble));color:var(--st-lilac-ink,var(--bt-ink));
+  box-shadow:0 2px 8px -4px var(--st-cast,rgba(0,0,0,.25))}
 .bt-cs-studio .bt-cs-body{display:grid;grid-template-columns:minmax(0,55fr) minmax(0,45fr);min-height:0}
-.bt-cs-studio .bt-cs-scroll{border-inline-end:1px solid var(--st-line,var(--bt-line));padding:16px;gap:10px;transition:opacity .22s ease}
+.bt-cs-studio .bt-cs-scroll{border-inline-end:1px solid var(--st-line,var(--bt-line));padding:16px 20px 18px;gap:12px;transition:opacity .22s ease}
 .bt-cs-studio .bt-cs-scroll[data-dimmed]{opacity:.62}
 .bt-cs-studio .bt-cs-stage-col{display:flex;flex-direction:column;min-width:0;min-height:0}
 .bt-cs-studio .bt-cs-stage{flex:1;min-height:0;justify-content:center;padding:12px;color:var(--bt-ink);background:var(--st-stage,var(--bt-bubble))}
@@ -22839,33 +22924,53 @@ var PET_STUDIO_CSS = `
 .bt-cs-studio .bt-cs-fighter img{display:block;width:228px;height:228px;max-width:100%;object-fit:contain}
 .bt-cs-studio .bt-cs-name{max-width:100%;overflow-wrap:anywhere;font:var(--bt-weight-strong,600) 14px/20px var(--bt-head-font,var(--bt-font));
   letter-spacing:normal;text-transform:none;background:var(--st-tag,var(--bt-card));color:var(--bt-ink);filter:none}
-.bt-cs-studio .bt-cs-stage-foot{display:grid;gap:6px;padding:12px;border-top:1px solid var(--st-line,var(--bt-line));
+.bt-cs-studio .bt-cs-stage-foot{display:grid;gap:8px;padding:13px 18px 15px;border-top:1px solid var(--st-line,var(--bt-line));
   background:var(--st-paper,var(--bt-card))}
 .bt-cs-studio .bt-cs-stage-foot[data-step=describe]{grid-template-columns:1fr auto;align-items:center}
-.bt-cs-studio .bt-cs-stage-foot>.bt-cs-note{grid-column:1/-1;text-align:center}
+.bt-cs-studio .bt-cs-stage-foot>.bt-cs-note{grid-column:1/-1;text-align:end;font-size:11.5px}
 .bt-cs-studio .bt-cs-count,.bt-cs-studio .bt-cs-phase{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bt-cs-studio .bt-cs-count .bt-seg button{min-width:34px;padding:0 10px;font:var(--bt-weight-strong,600) 12.5px/28px var(--bt-head-font,var(--bt-font))}
 .bt-cs-studio .bt-cs-phase>.bt-cs-link{margin-inline-start:auto;color:var(--bt-ink)}
-.bt-cs-studio .bt-cs-beads{display:flex;gap:4px}
-.bt-cs-studio .bt-cs-beads i{width:8px;height:8px;border-radius:50%;background:var(--st-line-2,var(--bt-line-2))}
-.bt-cs-studio .bt-cs-beads i[data-filled]{background:var(--st-work,var(--bt-accent))}
-.bt-cs-studio .bt-cs-go{margin:0;min-width:0;min-height:34px;padding:6px 18px;border:1px solid transparent;border-radius:8px;
-  box-shadow:none;background:var(--bt-ink);color:var(--bt-main);font:var(--bt-weight-strong,600) 14px/20px var(--bt-head-font,var(--bt-font));
+.bt-cs-studio .bt-cs-beads{display:flex;gap:6px;align-items:center}
+.bt-cs-studio .bt-cs-beads i{width:9px;height:9px;border-radius:50%;background:var(--st-sunk,var(--bt-hover));border:1px solid var(--st-line-2,var(--bt-line-2))}
+.bt-cs-studio .bt-cs-beads i[data-filled]{background:var(--st-work,var(--bt-accent));border-color:var(--st-work,var(--bt-accent))}
+.bt-cs-studio .bt-cs-beads i[data-active]{transform:scale(1.22);box-shadow:0 0 0 3px color-mix(in srgb,var(--st-work,var(--bt-accent)) 24%,transparent)}
+.bt-cs-studio .bt-cs-phase>.bt-cs-note{color:var(--bt-ink);font:var(--bt-weight-strong,600) 12.5px/18px var(--bt-head-font,var(--bt-font))}
+.bt-cs-studio .bt-cs-elapsed{font:500 12px/16px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--bt-accent);margin-inline-start:4px}
+.bt-cs-studio .bt-cs-go{margin:0;min-width:128px;min-height:42px;padding:8px 22px;border:1px solid transparent;border-radius:12px;
+  box-shadow:0 2px 0 rgba(0,0,0,.18),0 10px 22px -12px var(--st-cast,rgba(0,0,0,.45));background:var(--bt-ink);
+  color:var(--bt-main);font:var(--bt-weight-strong,600) 14px/20px var(--bt-head-font,var(--bt-font));
   letter-spacing:normal;text-transform:none;transition:background .12s ease}
 .bt-cs-studio .bt-cs-go:hover:not(:disabled){transform:none;filter:none;
   background:color-mix(in srgb,var(--bt-ink),var(--st-ring,var(--bt-accent)) 10%)}
-.bt-cs-studio .bt-cs-card{padding:12px;border:1px solid var(--st-line,var(--bt-line));border-radius:12px;background:var(--st-paper,var(--bt-card))}
-.bt-cs-studio .bt-cs-scroll>.bt-error{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px;
-  border:1px solid var(--st-bad,var(--bt-danger));border-radius:12px;color:var(--st-bad,var(--bt-danger));
-  background:color-mix(in srgb,var(--st-bad,var(--bt-danger)) 12%,var(--st-paper,var(--bt-card)))}
-.bt-cs-studio textarea.bt-input{height:auto;resize:vertical}
-.bt-cs-studio .bt-cs-styles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.bt-cs-studio .bt-cs-styles button{display:flex;align-items:center;gap:8px;min-width:0;padding:8px;border-radius:12px;
-  border:1px solid var(--st-line,var(--bt-line));background:var(--st-paper,var(--bt-card));color:var(--bt-ink);text-align:start;font:inherit;cursor:pointer}
-.bt-cs-studio .bt-cs-styles button[aria-pressed=true]{border-color:var(--bt-accent);background:var(--bt-bubble)}
-.bt-cs-studio .bt-cs-styles i{flex:none;width:24px;height:24px;border-radius:8px;background:var(--st-stage,var(--bt-bubble))}
-.bt-cs-studio .bt-cs-styles i[data-style=clay]{box-shadow:var(--st-clay,inset 0 0 0 1px var(--bt-line))}
-.bt-cs-studio .bt-cs-references .bt-cs-browse{align-self:flex-start;width:auto;padding:5px 10px;border-radius:8px}
-.bt-cs-studio .bt-cs .bt-cs-references .bt-cs-grid{grid-template-columns:repeat(4,minmax(0,60px));gap:6px}
+.bt-cs-studio .bt-cs-go:disabled{opacity:.42;box-shadow:none}
+.bt-cs-studio .bt-cs-card{padding:13px 15px;border:1px solid var(--st-line,var(--bt-line));border-radius:16px;background:var(--st-paper,var(--bt-card))}
+.bt-cs-studio .bt-cs-scroll>.bt-error{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:11px 14px;
+  border:1.5px solid color-mix(in srgb,var(--st-bad,var(--bt-danger)) 52%,transparent);border-radius:12px;color:var(--st-bad,var(--bt-danger));
+  background:color-mix(in srgb,var(--st-bad,var(--bt-danger)) 8%,var(--st-paper,var(--bt-card)));font-size:12.5px;font-weight:600;line-height:1.38}
+.bt-cs-studio :is(.bt-cs-scroll>.bt-error,.bt-cs-composer,.bt-cs-references .bt-actions,.bt-cs-card>.bt-actions) .bt-soft{
+  height:34px;padding:0 14px;background:var(--st-paper,var(--bt-card));font:var(--bt-weight-strong,600) 12.5px/18px var(--bt-head-font,var(--bt-font))}
+.bt-cs-studio .bt-field-label{font:var(--bt-weight-strong,600) 12.5px/18px var(--bt-head-font,var(--bt-font));color:var(--bt-ink)}
+.bt-cs-studio textarea.bt-input{height:auto;min-height:76px;padding:9px 12px;font-size:13.5px;line-height:1.44;resize:vertical}
+.bt-cs-studio textarea.bt-input[rows="2"]{min-height:64px}
+.bt-cs-studio .bt-cs-composer textarea.bt-input{min-height:60px}
+.bt-cs-studio input.bt-input{min-height:38px;padding:0 12px;font-size:13.5px}
+.bt-cs-studio .bt-cs-styles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.bt-cs-studio .bt-cs-styles button{display:flex;align-items:center;gap:10px;min-width:0;padding:11px 12px;border-radius:12px;
+  border:1.5px solid var(--st-line,var(--bt-line));background:var(--st-raised,var(--bt-sidebar));color:var(--bt-ink);text-align:start;
+  font:var(--bt-weight-strong,600) 13.5px/18px var(--bt-head-font,var(--bt-font));cursor:pointer}
+.bt-cs-studio .bt-cs-styles button[aria-pressed=true]{border-color:var(--bt-accent);background:var(--bt-bubble);
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 20%,transparent)}
+.bt-cs-studio .bt-cs-styles i{flex:none;width:34px;height:34px;border-radius:10px;border:1px solid var(--st-line,var(--bt-line));
+  background:linear-gradient(135deg,var(--st-paper,var(--bt-card)) 0%,var(--bt-bubble) 55%,var(--bt-user) 100%)}
+.bt-cs-studio .bt-cs-styles i[data-style=clay]{background:var(--st-stage,var(--bt-bubble));box-shadow:var(--st-clay,none)}
+.bt-cs-studio .bt-cs-ref-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.bt-cs-studio .bt-cs-ref-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bt-cs-studio .bt-cs-ref-bar>.bt-actions{margin-inline-start:auto}
+.bt-cs-studio .bt-cs-references .bt-cs-browse{width:auto;padding:7px 12px;border:1.5px dashed var(--st-line-2,var(--bt-line-2));
+  border-radius:10px;background:var(--st-raised,var(--bt-sidebar));font:var(--bt-weight-strong,600) 12.5px/18px var(--bt-head-font,var(--bt-font))}
+.bt-cs-studio .bt-cs-references .bt-cs-browse-title{font:inherit}
+.bt-cs-studio .bt-cs .bt-cs-references .bt-cs-grid{grid-auto-flow:column;grid-auto-columns:minmax(0,60px);grid-template-columns:none;max-width:100%;gap:6px}
 .bt-cs-studio .bt-cs .bt-cs-references .bt-cs-tile{aspect-ratio:auto;min-width:0;flex-direction:row;justify-content:center;gap:0;padding:4px;border-radius:8px}
 .bt-cs-studio .bt-cs .bt-cs-references .bt-cs-poster{width:100%;height:30px}
 .bt-cs-studio .bt-cs .bt-cs-references .bt-icon-btn{width:20px;height:20px;flex:none}
@@ -22873,19 +22978,30 @@ var PET_STUDIO_CSS = `
 .bt-cs-studio .bt-cs-prints img{width:34px;height:42px;padding:3px;border-radius:4px;object-fit:cover;background:var(--st-paper,var(--bt-card));box-shadow:var(--st-lift,none)}
 .bt-cs-studio .bt-cs-prints img:nth-child(odd){transform:rotate(-5deg)}
 .bt-cs-studio .bt-cs-prints img:nth-child(even){transform:rotate(5deg)}
-.bt-cs-studio .bt-cs-spots{display:flex;justify-content:center;gap:clamp(8px,2vw,24px);width:100%;text-align:center;color:var(--bt-ink-2)}
-.bt-cs-studio .bt-cs-spots>div{display:grid;gap:12px;justify-items:center;width:min(22%,90px);
-  font:var(--bt-weight-strong,600) 14px/20px var(--bt-head-font,var(--bt-font))}
-.bt-cs-studio .bt-cs-spots i{width:100%;height:14px;border-radius:50%;background:var(--st-cast,rgba(0,0,0,.26));filter:blur(4px)}
-.bt-cs-studio .bt-cs-spots[data-style=clay] i{background:var(--st-paper,var(--bt-card));box-shadow:var(--st-clay,none);filter:none}
+.bt-cs-studio .bt-cs-spots{display:flex;align-items:flex-end;justify-content:center;gap:20px;width:100%}
+.bt-cs-studio .bt-cs-spots>div{display:flex;flex-direction:column;align-items:center;gap:10px;min-width:0}
+.bt-cs-studio .bt-cs-spots span{display:grid;place-items:center;width:78px;max-width:100%;height:78px;border-radius:22px;
+  border:1.5px dashed color-mix(in srgb,var(--bt-ink) 24%,transparent);background:color-mix(in srgb,var(--st-spot,transparent) 55%,transparent);
+  font:var(--bt-weight-title,536) 13px/16px var(--bt-head-font,var(--bt-font));color:var(--bt-ink-2)}
+.bt-cs-studio .bt-cs-spots i{width:92px;max-width:100%;height:18px;border-radius:50%;background:var(--st-cast,rgba(0,0,0,.26));
+  filter:blur(5px);transition:all .24s ease}
+.bt-cs-studio .bt-cs-spots[data-style=clay] i{width:98px;height:22px;filter:none;
+  background:linear-gradient(180deg,var(--st-spot,transparent) 0%,color-mix(in srgb,var(--st-paper,var(--bt-card)) 55%,transparent) 100%);
+  border:1px solid color-mix(in srgb,var(--st-paper,var(--bt-card)) 85%,transparent);box-shadow:var(--st-clay,none)}
 .bt-cs-studio .bt-cs .bt-cs-casting{grid-template-columns:repeat(4,minmax(0,1fr))}
 .bt-cs-studio .bt-cs-casting .bt-cs-tile{border-radius:12px;background:var(--st-paper,var(--bt-card));box-shadow:inset 0 0 0 1px var(--st-line,var(--bt-line))}
-.bt-cs-studio .bt-cs-casting .bt-cs-tile[data-focus]{transform:none;animation:none;
-  box-shadow:inset 0 0 0 2px var(--bt-accent),var(--st-lift,none)}
+.bt-cs-studio .bt-cs .bt-cs-casting [data-concept]{background:var(--st-raised,var(--bt-sidebar))}
+.bt-cs-studio .bt-cs .bt-cs-casting [data-concept][data-focus]{transform:none;animation:none;background:var(--bt-bubble);
+  box-shadow:inset 0 0 0 2px var(--bt-accent),var(--st-lift,0 0 transparent)}
+.bt-cs-studio .bt-cs .bt-cs-casting [data-concept] .bt-cs-face{width:100%;border-radius:8px;background:var(--st-stage,var(--bt-bubble));padding:6px}
+.bt-cs-studio .bt-cs .bt-cs-casting [data-concept] .bt-cs-poster{width:84px;height:84px;max-width:100%;max-height:100%}
+.bt-cs-studio .bt-cs .bt-cs-casting [data-concept] .bt-cs-p1{top:10px;left:10px;background:var(--bt-ink);color:var(--bt-main);
+  font:var(--bt-weight-title,536) 10px/14px var(--bt-head-font,var(--bt-font))}
 .bt-cs-studio .bt-cs-casting .bt-cs-tile:focus-visible,.bt-cs-studio .bt-cs-draw-more:focus-visible{outline:3px solid var(--st-ring,var(--bt-accent));outline-offset:3px}
-.bt-cs-studio .bt-cs-p1{top:6px;left:6px;background:var(--st-lilac,var(--bt-bubble));color:var(--st-lilac-ink,var(--bt-ink));font-style:normal}
-.bt-cs-studio .bt-cs-draw-more{aspect-ratio:1/1.08;min-width:0;padding:4px;border:1px dashed var(--st-line-2,var(--bt-line-2));
-  border-radius:12px;background:none;color:var(--bt-ink-2);font:inherit;cursor:pointer}
+.bt-cs-studio .bt-cs-draw-more{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+  aspect-ratio:1/1.08;min-width:0;padding:4px;border:1.5px dashed var(--st-line-2,var(--bt-line-2));border-radius:12px;
+  background:none;color:var(--bt-ink-2);font:var(--bt-weight-strong,600) 12px/16px var(--bt-head-font,var(--bt-font));cursor:pointer}
+.bt-cs-studio .bt-cs-draw-more::before{content:"+" / "";font-size:20px;line-height:1;opacity:.72}
 .bt-cs-studio .bt-cs-draw-more:disabled,.bt-cs-studio .bt-cs-styles button:disabled{opacity:.6;cursor:default}
 .bt-cs-studio .bt-cs-composer{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end}
 .bt-cs-studio .bt-cs-tile .bt-cs-link{color:var(--bt-ink)}
@@ -22904,16 +23020,24 @@ var PET_STUDIO_CSS = `
 @container bt-cs-drawing (height < ${LARGE_MARK_ROOM}px){.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:first-child{display:none}.bt-cs-studio .bt-cs-drawing-art>.bt-img-paint:last-child{display:grid}}
 .bt-cs-studio .bt-cs-drawing-art>.bt-cs-poster{align-self:end;justify-self:center;width:min(58px,100cqmin);height:min(58px,100cqmin)}
 .bt-cs-studio .bt-cs-proofs{display:grid;grid-template-rows:repeat(2,minmax(0,1fr));padding:0;gap:0;align-items:stretch;justify-content:stretch}
-.bt-cs-studio .bt-cs-proof{display:flex;flex-direction:column;justify-content:center;min-width:0;padding:8px 12px;
+.bt-cs-studio .bt-cs-proof{display:flex;flex-direction:column;justify-content:space-between;min-width:0;padding:12px 18px 14px;
   cursor:ew-resize;touch-action:pan-y;user-select:none}
+.bt-cs-studio .bt-cs-proof[data-backdrop=light]{border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent)}
 .bt-cs-studio .bt-cs-proof .bt-cs-label,.bt-cs-studio .bt-cs-caption{color:color-mix(in srgb,currentColor 74%,transparent)}
-.bt-cs-studio .bt-cs-proof-art{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;text-align:center}
-.bt-cs-studio .bt-cs-proof-sidebar{display:flex;align-items:center;gap:4px;text-align:start;border-radius:999px;padding-inline:4px 10px;
-  border:1px solid color-mix(in srgb,currentColor 12%,transparent);font:var(--bt-weight-strong,600) 13px/18px var(--bt-head-font,var(--bt-font))}
+.bt-cs-studio .bt-cs-proof-art{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 156px;gap:12px;align-items:center;text-align:start}
+.bt-cs-studio .bt-cs-proof-art>div:last-child{display:flex;flex-direction:column;align-items:center;text-align:center}
+.bt-cs-studio .bt-cs-proof-sidebar{display:inline-flex;align-items:center;gap:10px;width:fit-content;min-width:156px;max-width:100%;
+  padding:7px 14px 7px 8px;border-radius:16px;border:1px solid color-mix(in srgb,currentColor 12%,transparent);
+  font:600 13.5px/18px var(--bt-font);margin-bottom:4px}
 .bt-cs-studio .bt-cs-proof-sidebar strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-cs-studio .bt-cs-caption{font-size:11px;line-height:16px}
-.bt-cs-studio .bt-cs-quality{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.bt-cs-studio .bt-cs-quality .bt-cs-link{margin-inline-start:auto;color:var(--bt-ink)}
+.bt-cs-studio .bt-cs-scroll>.bt-seg button{font:var(--bt-weight-strong,600) 12px/16px var(--bt-head-font,var(--bt-font))}
+.bt-cs-studio .bt-cs-quality{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid var(--st-line,var(--bt-line))}
+.bt-cs-studio .bt-cs-quality .bt-cs-link{margin-inline-start:auto;padding:4px 10px;color:var(--bt-ink);
+  border:1px solid var(--st-line-2,var(--bt-line-2));border-radius:8px;background:var(--st-raised,var(--bt-sidebar));
+  text-decoration:none;font:var(--bt-weight-strong,600) 12px/16px var(--bt-head-font,var(--bt-font))}
+.bt-cs-studio label.bt-note{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--bt-ink-2);cursor:pointer}
+.bt-cs-studio label.bt-note input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--bt-accent)}
 .bt-cs-studio .bt-cs-ticks{display:flex;gap:2px;color:var(--st-ok,var(--bt-green))}
 .bt-cs-studio .bt-cs-checks{display:grid;gap:4px;margin:0;padding:0;list-style:none}
 .bt-cs-studio .bt-cs-checks li{display:flex;gap:6px;align-items:center}
@@ -22927,10 +23051,11 @@ var PET_STUDIO_CSS = `
 .bt-cs-studio .bt-cs-reveal i:nth-child(3){inset:64% 12% auto auto;background:var(--bt-user);animation-delay:160ms}
 @keyframes bt-cs-reveal{0%{opacity:0;transform:translateY(8px) scale(.4)}25%{opacity:1;transform:translateY(0) scale(1)}100%{opacity:0;transform:translateY(-14px) scale(.8)}}
 .bt-cs-studio .bt-seg{flex-wrap:wrap}
+.bt-cs-studio .bt-cs .bt-seg button[aria-pressed=true]{box-shadow:inset 0 0 0 1.5px var(--bt-accent),var(--st-lift,0 0 transparent)}
 .bt-cs-studio .bt-mp-row-hint{white-space:normal;max-width:55%;text-align:right}
-body[data-bt-motion=quiet] .bt-cs-studio :is(.bt-cs,.bt-cs-reveal i,.bt-cs-tile,.bt-cs-go,.bt-cs-scroll){animation:none;transition:none}
+body[data-bt-motion=quiet] .bt-cs-studio :is(.bt-cs,.bt-cs-reveal i,.bt-cs-tile,.bt-cs-go,.bt-cs-scroll,.bt-cs-spots i){animation:none;transition:none}
 @media (prefers-reduced-motion:reduce){
-  .bt-cs-studio :is(.bt-cs,.bt-cs-reveal i,.bt-cs-tile,.bt-cs-go,.bt-cs-scroll){animation:none;transition:none}}
+  .bt-cs-studio :is(.bt-cs,.bt-cs-reveal i,.bt-cs-tile,.bt-cs-go,.bt-cs-scroll,.bt-cs-spots i){animation:none;transition:none}}
 @media (max-width:760px){
   .bt-cs-studio .bt-cs-body{display:flex;flex-direction:column;overflow-y:auto}
   .bt-cs-studio .bt-cs-scroll{flex:none;overflow:visible;border-inline-end:0}
@@ -22940,6 +23065,9 @@ body[data-bt-motion=quiet] .bt-cs-studio :is(.bt-cs,.bt-cs-reveal i,.bt-cs-tile,
 @media (max-width:640px){
   .bt-cs-studio .bt-cs{width:100vw;max-width:100vw;height:100dvh;border-radius:0;border:0}
   .bt-cs-studio .bt-cs-head>.bt-field{max-width:calc(100% - 44px)}}
+@media (max-width:420px){
+  .bt-cs-studio .bt-cs-proof-art{grid-template-columns:minmax(0,1fr) minmax(0,138px)}
+  .bt-cs-studio .bt-cs-proof-sidebar{min-width:0}}
 ${PET_STAGE_CSS}
 `;
 
@@ -47309,6 +47437,7 @@ function PetsPage({ roster, actions, Section: Section3, Row: Row3 }) {
               color: mode.text,
               "--pet-proof-card": mode.card,
               "--pet-proof-selected": mode.bubble,
+              "--bt-ink": mode.text,
               "--bt-accent": mode.accent
             } : void 0
           },
@@ -47366,75 +47495,79 @@ function PetsPage({ roster, actions, Section: Section3, Row: Row3 }) {
   const drawingStatus = manage && drawing ? (0, import_react103.createElement)("span", { className: "bt-set-hint", role: "status" }, t("Drawing…")) : null;
   const notes = pets?.filter((pet) => pet.description) ?? [];
   return [
-    manage ? (0, import_react103.createElement)(
+    (0, import_react103.createElement)(
       "div",
-      { key: "new", className: "bt-actions" },
-      (0, import_react103.createElement)("button", {
-        ref: createButton,
-        type: "button",
-        className: "bt-soft bt-soft-sm bt-with-icon bt-pets-primary",
-        "aria-busy": drawing || void 0,
-        onClick: (event) => setStudio({ trigger: event.currentTarget, petId: void 0 })
-      }, (0, import_react103.createElement)(PlusIcon), t("Create")),
-      loadError && pets === null ? drawingStatus : null
-    ) : null,
-    noteLine,
-    loadError ? (0, import_react103.createElement)("div", { key: "error", className: "bt-error", role: "alert", style: { padding: 0 } }, loadError) : null,
-    loadError ? (0, import_react103.createElement)(
-      "div",
-      { key: "retry", className: "bt-actions" },
-      (0, import_react103.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
-        setLoadError("");
-        void load();
-      } }, t("Try again"))
-    ) : null,
-    pets !== null || !loadError ? (0, import_react103.createElement)(
-      Section3,
-      { key: "pets", title: t("Your pets") },
-      (0, import_react103.createElement)(
-        PetStage,
-        { className: "bt-pshelf" },
-        pets === null ? (0, import_react103.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Loading…")) : pets.length === 0 ? (0, import_react103.createElement)(Row3, { label: t("No pets yet.") }) : null,
-        pets?.map((pet, index) => {
-          const state2 = quiet() || !Object.hasOwn(shelfStates, pet.id) ? "idle" : shelfStates[pet.id];
-          const shelfFrame = Object.hasOwn(shelfFrames, pet.id) ? shelfFrames[pet.id] : 0;
-          const look = newIndex >= 0 && newIndex !== index && !quiet() ? index < newIndex ? 4 : 12 : void 0;
-          return (0, import_react103.createElement)(
-            "button",
-            {
-              key: pet.id,
-              type: "button",
-              "data-pet-row": pet.id,
-              onClick: () => openPet(pet.id),
-              onPointerEnter: () => wave(pet.id),
-              onFocus: () => wave(pet.id),
-              ref: (node) => {
-                if (node) rows2.current.set(pet.id, node);
-                else rows2.current.delete(pet.id);
-              }
-            },
-            (0, import_react103.createElement)(
-              StagePet,
-              { row: petRowOf(state2), frame: shelfFrame, size: 152 },
-              (0, import_react103.createElement)(PetSprite, {
-                pet: servedPet(pet),
-                size: 152,
-                state: state2,
-                live: true,
-                gaze: !quiet(),
-                look,
-                delay: state2 === "idle" ? index * 180 : 0,
-                onOnce: () => stopShelfPose(pet.id),
-                onFrame: (index2) => setShelfFrames((current) => current[pet.id] === index2 ? current : { ...current, [pet.id]: index2 })
-              })
-            ),
-            (0, import_react103.createElement)("span", { className: "bt-pstage-tag bt-row-title" }, pet.name)
-          );
-        }),
-        drawingStatus ? (0, import_react103.createElement)("div", { className: "bt-pshelf-painter" }, (0, import_react103.createElement)(LogoPaints, { size: 44 }), drawingStatus) : null
-      ),
-      notes.length ? (0, import_react103.createElement)("div", { className: "bt-pshelf-notes" }, notes.map((pet) => (0, import_react103.createElement)("article", { key: pet.id }, (0, import_react103.createElement)("strong", null, pet.name), (0, import_react103.createElement)("p", null, pet.description)))) : null
-    ) : null,
+      { key: "list", className: "bt-pets-list" },
+      manage ? (0, import_react103.createElement)(
+        "div",
+        { className: "bt-actions bt-pets-create-bar" },
+        (0, import_react103.createElement)("button", {
+          ref: createButton,
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-with-icon bt-pets-primary",
+          "aria-busy": drawing || void 0,
+          onClick: (event) => setStudio({ trigger: event.currentTarget, petId: void 0 })
+        }, (0, import_react103.createElement)(PlusIcon), t("Create")),
+        loadError && pets === null ? drawingStatus : null
+      ) : null,
+      noteLine,
+      loadError ? (0, import_react103.createElement)("div", { key: "error", className: "bt-error", role: "alert", style: { padding: 0 } }, loadError) : null,
+      loadError ? (0, import_react103.createElement)(
+        "div",
+        { key: "retry", className: "bt-actions" },
+        (0, import_react103.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+          setLoadError("");
+          void load();
+        } }, t("Try again"))
+      ) : null,
+      pets !== null || !loadError ? (0, import_react103.createElement)(
+        Section3,
+        { title: t("Your pets"), className: "bt-pets-section" },
+        (0, import_react103.createElement)(
+          PetStage,
+          { className: "bt-pshelf" },
+          pets === null ? (0, import_react103.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Loading…")) : pets.length === 0 ? (0, import_react103.createElement)(Row3, { label: t("No pets yet.") }) : null,
+          pets?.map((pet, index) => {
+            const state2 = quiet() || !Object.hasOwn(shelfStates, pet.id) ? "idle" : shelfStates[pet.id];
+            const shelfFrame = Object.hasOwn(shelfFrames, pet.id) ? shelfFrames[pet.id] : 0;
+            const look = newIndex >= 0 && newIndex !== index && !quiet() ? index < newIndex ? 4 : 12 : void 0;
+            return (0, import_react103.createElement)(
+              "button",
+              {
+                key: pet.id,
+                type: "button",
+                "data-pet-row": pet.id,
+                onClick: () => openPet(pet.id),
+                onPointerEnter: () => wave(pet.id),
+                onFocus: () => wave(pet.id),
+                ref: (node) => {
+                  if (node) rows2.current.set(pet.id, node);
+                  else rows2.current.delete(pet.id);
+                }
+              },
+              (0, import_react103.createElement)(
+                StagePet,
+                { row: petRowOf(state2), frame: shelfFrame, size: 152 },
+                (0, import_react103.createElement)(PetSprite, {
+                  pet: servedPet(pet),
+                  size: 152,
+                  state: state2,
+                  live: true,
+                  gaze: !quiet(),
+                  look,
+                  delay: state2 === "idle" ? index * 180 : 0,
+                  onOnce: () => stopShelfPose(pet.id),
+                  onFrame: (index2) => setShelfFrames((current) => current[pet.id] === index2 ? current : { ...current, [pet.id]: index2 })
+                })
+              ),
+              (0, import_react103.createElement)("span", { className: "bt-pstage-tag bt-row-title" }, pet.name)
+            );
+          }),
+          drawingStatus ? (0, import_react103.createElement)("div", { className: "bt-pshelf-painter" }, (0, import_react103.createElement)(LogoPaints, { size: 44 }), drawingStatus) : null
+        ),
+        notes.length ? (0, import_react103.createElement)("div", { className: "bt-pshelf-notes" }, notes.map((pet) => (0, import_react103.createElement)("article", { key: pet.id }, (0, import_react103.createElement)("strong", null, pet.name), (0, import_react103.createElement)("p", null, pet.description)))) : null
+      ) : null
+    ),
     studioLayer
   ];
 }
