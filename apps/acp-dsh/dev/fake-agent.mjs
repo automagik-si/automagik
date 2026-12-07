@@ -111,8 +111,8 @@ const START_MODEL = MODELS.find(entry => entry.value === process.env.FAKE_ACP_ST
 // GatewayClientError('model_switch_cancelled') (set_session_model, :491-493), which the Python
 // ACP SDK sends as JSON-RPC -32603 "Internal error" with data { details: str(exc) }
 // (acp/connection.py:228-233, exceptions.py:33-34). FAKE_ACP_SWITCH_CANCELLED=<model>: that
-// same answer at once, as after a declined question. FAKE_ACP_SWITCH_FAIL=<model>: a model it
-// lists and then cannot resolve, the owner's `model_resolution_failed`
+// same answer at once, as after a declined question. FAKE_ACP_SWITCH_FAIL=<model>[,<model>]: a
+// model it lists and then cannot resolve, the owner's `model_resolution_failed`
 // (hermes_cli/gateway_mutations.py:46-50) sent the same way.
 // FAKE_ACP_SWITCH_CLOSE=<model>: the agent's output closes while that switch is in flight and
 // its exit comes only seconds later (or when the client ends it): a dead connection, not a refusal.
@@ -125,7 +125,7 @@ async function hermesSwitch(sessionId, value) {
     setInterval(() => {}, 1000)
     return new Promise(() => {})
   }
-  if (process.env.FAKE_ACP_SWITCH_FAIL === value) {
+  if ((process.env.FAKE_ACP_SWITCH_FAIL ?? '').split(',').includes(value)) {
     trace({ event: 'switch-fail', sessionId, value })
     throw RequestError.internalError({ details: 'model_resolution_failed' })
   }
