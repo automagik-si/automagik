@@ -4,7 +4,7 @@ import { hostText, t } from './i18n.js'
 import { LogoPaints } from './image-cell.js'
 import { servedPet } from './mark.js'
 import { Segmented } from './motion.js'
-import { ONCE, PetSprite, petRowOf, quiet } from './pet.js'
+import { directionOf, ONCE, PetSprite, petRowOf, quiet } from './pet.js'
 import { PetStage, StagePet, poseTimes, themeFor, usePoseClock, useScrub } from './pet-stage.js'
 import { PetStudio, useBackgroundStudioDraw } from './pet-studio.js'
 import { onPetLibraryChange, petLibrary } from './pet-studio-api.js'
@@ -56,6 +56,7 @@ export function PetsPage({ roster, actions, Section, Row }) {
   const [shelfStates, setShelfStates] = useState({})
   const [shelfFrames, setShelfFrames] = useState({})
   const [newcomer, setNewcomer] = useState(null)
+  const [lookDir, setLookDir] = useState(undefined)
   const drawing = useBackgroundStudioDraw()
   const alive = useRef(true)
   const requestId = useRef(0)
@@ -65,6 +66,9 @@ export function PetsPage({ roster, actions, Section, Row }) {
   const backButton = useRef(null)
   const actionButtons = useRef({})
   const previewReturn = useRef()
+  const previewEnter = useRef()
+  const viewRef = useRef(null)
+  const lastPointer = useRef(null)
   const lastWave = useRef(new Map())
 
   const load = () => {
@@ -115,8 +119,10 @@ export function PetsPage({ roster, actions, Section, Row }) {
   const [animation, poseLabel, poseProps] = animations.find(([id]) => id === pose) ?? animations[0] ?? []
   const row = animation === 'look' ? 'idle' : animation
   const length = poseTimes(row).length
+  const heroLook = change?.action === 'rename' && !quiet() ? 14
+    : animation === 'look' && !scrubbing && !quiet() && !change ? lookDir : undefined
   const [frame, setFrame] = usePoseClock(row, {
-    running: !scrubbing, once: ONCE.includes(row), onOnce: jumping ? () => setJumping(false) : undefined,
+    running: !scrubbing && heroLook === undefined, once: jumping, onOnce: jumping ? () => setJumping(false) : undefined,
   })
   const jump = () => {
     if (change || quiet()) return
@@ -132,7 +138,30 @@ export function PetsPage({ roster, actions, Section, Row }) {
     const timer = setTimeout(() => setDip(false), 60)
     return () => clearTimeout(timer)
   }, [animation])
-  useEffect(() => () => clearTimeout(previewReturn.current), [])
+  useEffect(() => () => {
+    clearTimeout(previewEnter.current)
+    clearTimeout(previewReturn.current)
+  }, [])
+  useEffect(() => {
+    if (!shown) {
+      lastPointer.current = null
+      setLookDir(undefined)
+      return undefined
+    }
+    const lookToward = (point) => {
+      const box = viewRef.current?.querySelector('.bt-pet-hero')?.getBoundingClientRect?.()
+      if (!point || !box || !box.width) return undefined
+      return directionOf(point.x - box.left - box.width / 2, point.y - box.top - box.height / 2)
+    }
+    const looking = animation === 'look' && !scrubbing && !quiet() && !change
+    setLookDir(looking ? lookToward(lastPointer.current) ?? 4 : undefined)
+    const onMove = (event) => {
+      lastPointer.current = { x: event.clientX, y: event.clientY }
+      if (looking) setLookDir(lookToward(lastPointer.current))
+    }
+    window.addEventListener('pointermove', onMove, { passive: true })
+    return () => window.removeEventListener('pointermove', onMove)
+  }, [shown?.id, animation, scrubbing, change?.action])
   useEffect(() => {
     if (newcomer === null) return undefined
     const timer = setTimeout(() => setNewcomer(null), 1200)
@@ -153,9 +182,11 @@ export function PetsPage({ roster, actions, Section, Row }) {
     setChange(null)
     setError('')
     setNote('')
+    clearTimeout(previewEnter.current)
     clearTimeout(previewReturn.current)
     setPinned('idle')
     setHovered(null)
+    setLookDir(undefined)
     setJumping(false)
     setScrubbing(false)
     setFrame(0)
@@ -252,15 +283,26 @@ export function PetsPage({ roster, actions, Section, Row }) {
     return next
   })
   const previewPose = (id) => {
+    if (change) return
+    clearTimeout(previewEnter.current)
     clearTimeout(previewReturn.current)
-    setHovered(id)
+    if (hovered !== null) setHovered(id)
+    else previewEnter.current = setTimeout(() => setHovered(id), 120)
   }
   const leavePose = () => {
+    clearTimeout(previewEnter.current)
     clearTimeout(previewReturn.current)
     previewReturn.current = setTimeout(() => setHovered(null), 300)
   }
   const pinPose = (id) => {
+    if (busy) return
+    clearTimeout(previewEnter.current)
     clearTimeout(previewReturn.current)
+    if (change) {
+      form.current++
+      setChange(null)
+      setError('')
+    }
     setHovered(null)
     setJumping(false)
     setPinned(id)
@@ -283,7 +325,7 @@ export function PetsPage({ roster, actions, Section, Row }) {
       h('button', { ref: actionRef('rename'), type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => ask('rename') }, t('Rename')),
       h('button', { ref: actionRef('delete'), type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => ask('delete') }, t('Delete'))) : null
     return [
-      h('div', { key: 'pet', className: 'bt-app-sub', 'data-pet-view': shown.id, onKeyDown: onViewKeyDown },
+      h('div', { key: 'pet', ref: viewRef, className: 'bt-app-sub', 'data-pet-view': shown.id, onKeyDown: onViewKeyDown },
         h('div', { className: 'bt-app-sub-head' },
           h('button', { ref: backButton, type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: closePet }, h(ChevronLeftIcon)),
           h('h3', null, shown.name), actionGroup),
@@ -306,8 +348,8 @@ export function PetsPage({ roster, actions, Section, Row }) {
               h('button', { key: id, type: 'button', 'aria-pressed': id === backdrop, onClick: () => setBackdrop(id) }, label)))),
         h(StagePet, { row, frame, size: 214, dip }, h(PetSprite, {
           pet: served, size: 214, live: true, ...poseProps, frame,
-          gaze: animation === 'look' && !scrubbing && !quiet(),
-          look: change?.action === 'rename' && !quiet() ? 14 : undefined,
+          gaze: animation === 'idle' && !scrubbing && !quiet() && change?.action !== 'delete',
+          look: heroLook,
         })),
         h('div', { className: 'bt-pet-dots', 'aria-hidden': true }, Array.from({ length }, (_, index) =>
           h('i', { key: index, 'data-current': index === frame || undefined })))),
@@ -316,7 +358,7 @@ export function PetsPage({ roster, actions, Section, Row }) {
           h('button', {
             key: id, type: 'button', 'data-animation': id, 'aria-pressed': id === pinned,
             onPointerEnter: () => previewPose(id), onPointerLeave: leavePose,
-            onFocus: () => previewPose(id), onBlur: leavePose, onClick: () => pinPose(id),
+            onClick: () => pinPose(id),
           },
             h(PetSprite, { key: `${id}:${plays[id] ?? 0}`, pet: served, size: 54, live: lively, ...play,
               frame: lively ? undefined : STILL[id] ?? 0,
