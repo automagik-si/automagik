@@ -327,6 +327,9 @@ test('a model whose switch fails is listed with no efforts, and the rest are rea
   assert.match(made.logs.join('\n'), /would not switch to fake-plain.*it could not switch to fake-plain: model_resolution_failed/)
   assert.doesNotMatch(made.logs.join('\n'), /Internal error/)
   assert.equal(made.logs.some(line => line.startsWith('could not read')), false)
+  // One notice: these session models offer no effort levels, so the finished read changes
+  // nothing the listing already showed.
+  assert.equal(notices.length, 1)
   assert.deepEqual(made.current().map(({ probed, ...model }) => model),
     notices.at(-1).map(({ probed, ...model }) => model))
   const kept = JSON.parse(readFileSync(made.file, 'utf8'))
@@ -560,13 +563,46 @@ test('a refresh that fails during effort reads restores the last complete catalo
   h.starts.at(-1).resolve()
   await h.tick()
   assert.ok(made.current().some(model => model.id === 'someone'))
-  // The agent ends during the effort reads: the read fails, not just that model.
-  h.runs.at(-1).exited = 1
   h.reads.at(-1).reject(new Error('efforts unavailable'))
   await refresh
   assert.deepEqual(made.current(), complete)
   assert.equal(readFileSync(made.file, 'utf8'), disk)
 })
+
+for (const [label, failure] of [
+  ['signed out (auth_required)', Object.assign(new Error('Authentication required'), { code: -32000 })],
+  ['unanswered', Object.assign(new Error('it did not answer while taking its model (15 s)'), { code: 'acp_unanswered' })],
+]) {
+  test(`a switch that fails ${label} fails the whole probe, and the last catalog stays`, async t => {
+    const h = await controlled(t)
+    const home = scratch()
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    const made = catalog(home)
+    t.after(() => made.dispose())
+    const first = made.refresh()
+    await h.tick()
+    await h.finish()
+    await first
+    const complete = structuredClone(made.current())
+    const disk = readFileSync(made.file, 'utf8')
+    const refresh = made.refresh()
+    await h.tick()
+    h.starts.at(-1).resolve()
+    await h.tick()
+    const asked = h.reads.length
+    h.reads.at(-1).reject(failure)
+    await h.tick()
+    // A probe that went on to the next model is let finish, so the check below says why.
+    if (h.reads.length > asked) h.reads.at(-1).resolve()
+    await refresh
+    assert.equal(h.reads.length, asked, 'no model is asked after it')
+    assert.notEqual(made.failedAt, undefined)
+    assert.match(made.logs.join('\n'), /could not read Test agent's models/)
+    assert.equal(made.access, label.startsWith('signed out') ? false : true)
+    assert.deepEqual(made.current(), complete)
+    assert.equal(readFileSync(made.file, 'utf8'), disk)
+  })
+}
 
 test('the models a Codex check measured with no tool block are kept beside the start model, for the release that measured them and a day (#1564 BF-1)', async (t) => {
   const home = scratch()

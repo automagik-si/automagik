@@ -5,7 +5,7 @@
 // "Internal error". Each leaves that one model with no effort levels: the rest are read and the
 // catalog is still kept.
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -14,9 +14,9 @@ import { Catalog } from '../src/host/catalog.js'
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
 const MODELS = 'm-start,m-refused,m-after'
 
-function probeWith(t, refusal) {
-  const home = mkdtempSync(join(tmpdir(), 'acp-dsh-catalog-refused-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+function probeWith(t, refusal, { now, home: given } = {}) {
+  const home = given ?? mkdtempSync(join(tmpdir(), 'acp-dsh-catalog-refused-'))
+  if (given === undefined) t.after(() => rmSync(home, { recursive: true, force: true }))
   const traceFile = join(home, 'trace.jsonl')
   const env = { ...process.env, FAKE_ACP_MODELS: MODELS, FAKE_ACP_START_MODEL: 'm-start', FAKE_ACP_TRACE: traceFile, ...refusal }
   const logs = []
@@ -24,7 +24,7 @@ function probeWith(t, refusal) {
   const made = new Catalog({
     id: 'acp-test', name: 'Test agent', defaultName: 'Test agent', fallback: [{ id: 'default', name: 'Stand-in' }], home,
     key: () => 'v1', spawn: () => ({ command: process.execPath, args: [FAKE], env }),
-    log: line => logs.push(line), warn: line => warns.push(line),
+    log: line => logs.push(line), warn: line => warns.push(line), ...(now ? { now } : {}),
   })
   t.after(() => made.dispose())
   const traced = () => {
@@ -91,4 +91,50 @@ test('an agent whose output closes during a switch fails the whole probe, not th
   assert.match(logs.join('\n'), /could not read Test agent's models/)
   assert.deepEqual(warns, [], 'no model is reported as refusing its switch')
   assert.throws(() => readFileSync(join(home, 'acp-test.json')), { code: 'ENOENT' })
+})
+
+test('a switch that fails keeps the effort levels already known for that model', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'acp-dsh-catalog-refused-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const known = { efforts: [{ id: 'low', name: 'low' }, { id: 'high', name: 'high' }], defaultEffort: 'high' }
+  writeFileSync(join(home, 'acp-test.json'), `${JSON.stringify({ key: 'v0', at: 1, start: 'm-start', models: [
+    { id: 'm-start', name: 'm-start' }, { id: 'm-refused', name: 'm-refused', reasoning: known },
+  ] })}\n`)
+  const { made, warns } = probeWith(t, { FAKE_ACP_SWITCH_FAIL: 'm-refused' }, { home })
+  made.kick()
+  await made.probing
+  assert.equal(made.failedAt, undefined)
+  const kept = JSON.parse(readFileSync(join(home, 'acp-test.json'), 'utf8'))
+  assert.deepEqual(kept.models.find(model => model.id === 'm-refused').reasoning, known, 'the known levels are kept')
+  assert.equal(kept.unread, undefined, 'nothing is missing')
+  assert.deepEqual(made.current().find(model => model.id === 'm-refused').reasoning, known)
+  assert.equal(warns.length, 1)
+  assert.match(warns[0], /m-refused/)
+})
+
+test('a switch that fails with nothing known marks the catalog partial, read again within ten minutes', async (t) => {
+  let now = 1_000_000
+  let spawned = 0
+  const { made, home } = probeWith(t, { FAKE_ACP_SWITCH_FAIL: 'm-refused' }, { now: () => now })
+  const spawn = made.spec.spawn
+  made.spec.spawn = () => { spawned++; return spawn() }
+  made.kick()
+  await made.probing
+  assert.equal(spawned, 1)
+  const kept = JSON.parse(readFileSync(join(home, 'acp-test.json'), 'utf8'))
+  assert.deepEqual(kept.unread, ['m-refused'], 'the kept file names the model it could not read')
+  now += 5 * 60 * 1000
+  made.kick()
+  assert.equal(made.probing, undefined, 'not read again within five minutes')
+  now += 6 * 60 * 1000
+  made.kick()
+  assert.notEqual(made.probing, undefined, 'read again after ten minutes, not a day')
+  await made.probing
+  assert.equal(spawned, 2)
+  // A restart reads the partial mark from disk and also asks again within ten minutes.
+  made.dispose()
+  const next = probeWith(t, { FAKE_ACP_SWITCH_FAIL: 'm-refused' }, { home, now: () => now + 11 * 60 * 1000 })
+  next.made.kick()
+  assert.notEqual(next.made.probing, undefined, 'a partial file is read again after a restart')
+  await next.made.probing
 })
