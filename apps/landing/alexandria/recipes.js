@@ -3,8 +3,9 @@
 // thresholds answering whether it is time to stay on API, rent a dedicated GPU, or buy local.
 import {
   hydrateFeedsWithMeta, isGPUCatalog, isRecipeCatalog, loadGPUEconomics, loadRecipes, standardGPUIds,
-} from './catalogs.js?v=c6f7d321'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=c6f7d321'
+} from './catalogs.js?v=820ac392'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=820ac392'
+import { mergeLiveHydration } from './refresh.js?v=820ac392'
 
 function copyText(text, button) {
   if (!navigator.clipboard?.writeText) {
@@ -320,7 +321,7 @@ export async function mountRecipes() {
     economics: { feed: 'gpu-economics', valid: isGPUCatalog },
   }).then(res => {
     if (!res) return
-    Object.assign(state, res.data)
+    Object.assign(state, mergeLiveHydration(state, res.data))
     allItems = buildRecipeDirectory(state.recipeCatalog, state.economics)
     rebuildFilters()
     render()

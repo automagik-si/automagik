@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0",
   "name": "Alex-Bench",
-  "updated_at_utc": "2026-12-07T18:23:16.778518+00:00",
+  "updated_at_utc": "2026-12-07T20:31:22.487173+00:00",
   "canonical_repo": "https://github.com/automagik-si/alexandria",
   "platform_spec": "intelligence-score/open-benchmarks-platform-spec.json",
   "reference_gpu_default": "rtx-5090-32gb",
@@ -162,6 +162,348 @@
       }
     ],
     "honesty_rule": "Composite Alex-Bench PT-BR mean remains strictly null until every academic benchmark slice carries a verified measured receipt — never inferred from English scores or zero-shot guesses."
+  },
+  "alex_evolution": {
+    "schema_version": "1.0",
+    "updated_at_utc": "2026-12-07T20:15:00Z",
+    "product_model": "alex",
+    "thesis": "Grow Open Intelligence by combining and distributing specialized open-weight models, not betting everything on one model.",
+    "milestones": [
+      {
+        "id": "U0",
+        "short_label": "U0 · Solo Base",
+        "date": "2026-12-05",
+        "status": "live_verified",
+        "architecture": "Single model: Qwen4-35B-A3B",
+        "experts_count": 1,
+        "open_mirror_mean_2suite_pct": 69.17,
+        "aime_2025_pct": 93.33,
+        "aime_2025_solved": "28/30",
+        "ifbench_300_strict_pct": 45.0,
+        "ifbench_300_receipt_ref": "quant_benchmarks.json#qwen4-fp8-bf16kv (best solo strict; NVFP4 t=0.0 solo = 43.3%)",
+        "ifbench_300_raw_sha256": "1e4ed6bb4e14a3f3b7779921fb091fe131c6b9ccefa3c1e49aef69c064466ad0",
+        "gpqa_diamond_pct": null,
+        "unfold_voice_score": 90.3,
+        "unfold_memory_pct": 100.0,
+        "unslop_clarity_pct": 46.4,
+        "slop_v2_score": 53.6,
+        "aa_v5_0_2_score": 25.0,
+        "aa_verification_status": "official_external_solo_base",
+        "wh_per_1m_out": 209.9,
+        "blended_usd_per_1m": 0.0291,
+        "highlight": "Single open-weight baseline (AA v5.0.2 = 25.0, AIME 28/30, best solo IFBench strict 45.0%)"
+      },
+      {
+        "id": "U1",
+        "short_label": "U1 · Alex Power-Trio",
+        "date": "2026-12-07",
+        "status": "live_verified",
+        "architecture": "Distributed mesh: Base Qwen4 + Flint-v1.1 + Adjudex-4B + isolated Voice",
+        "experts_count": 3,
+        "open_mirror_mean_2suite_pct": 83.0,
+        "aime_2025_pct": 96.67,
+        "aime_2025_solved": "29/30 (100% non-truncated, 0 misroutes)",
+        "ifbench_300_strict_pct": 69.33,
+        "gpqa_diamond_pct": null,
+        "unfold_voice_score": 90.3,
+        "unfold_memory_pct": 100.0,
+        "unslop_clarity_pct": 88.7,
+        "slop_v2_score": 11.29,
+        "ifbench_slop_v2_score": 5.43,
+        "ifbench_clarity_pct": 94.57,
+        "aa_v5_0_2_score": 25.0,
+        "aa_verification_status": "self_evaluated_unverified",
+        "wh_per_1m_out": 14.45,
+        "blended_usd_per_1m": 0.0291,
+        "highlight": "+24.3 pp IFBench 300 strict vs best solo, 29/30 AIME (96.7%), 0/30 misroutes, 14.5x lower Wh/1M"
+      }
+    ],
+    "next_waves": [
+      {
+        "id": "U2",
+        "short_label": "U2 · + GPQA-D, TB4 & Omniscience",
+        "status": "in_progress",
+        "detail": "Clean Power-Trio GPQA-Diamond, 63-task Terminal-Bench 4.1, and AA-Omniscience Public v1.1 running now."
+      },
+      {
+        "id": "U3",
+        "short_label": "U3 · + 320B & Hybrid Open Experts",
+        "status": "in_progress",
+        "detail": "Adding GLM-5.3-Flash (MIT) and Inkling-2-Small (Apache-2.0) into the distributed Alex mesh."
+      }
+    ],
+    "alex_rankings": [
+      {
+        "suite_id": "ifbench_300",
+        "label": "IFBench 300",
+        "metric_label": "Strict Prompt %",
+        "unit": "%",
+        "max_value": 100,
+        "higher_is_better": true,
+        "subtitle": "AllenAI official run_eval.py (t=0.0, 300 prompts)",
+        "entries": [
+          {
+            "name": "model: alex (Power-Trio)",
+            "tag": "Distributed · Live",
+            "score": 69.33,
+            "detail": "+24.3 pp vs best solo strict · 267/300 routed to Flint · Slop v2 5.4",
+            "kind": "alex"
+          },
+          {
+            "name": "Qwen4-35B-A3B (FP8 · Best Solo)",
+            "tag": "Solo Base",
+            "score": 45.0,
+            "detail": "Best solo strict_prompt across 5 quants (loose 52.7%)",
+            "kind": "solo"
+          },
+          {
+            "name": "Qwen4-35B-A3B (NVFP4 · Same Quant)",
+            "tag": "Solo Base",
+            "score": 43.3,
+            "detail": "Same-quant NVFP4 + BF16 KV t=0.0 strict_prompt (loose 51.7%)",
+            "kind": "solo"
+          }
+        ]
+      },
+      {
+        "suite_id": "aime_2025",
+        "label": "AIME 2025",
+        "metric_label": "Accuracy %",
+        "unit": "%",
+        "max_value": 100,
+        "higher_is_better": true,
+        "subtitle": "30/30 competition math problems (32K, Pure BF16 KV)",
+        "entries": [
+          {
+            "name": "model: alex (Power-Trio)",
+            "tag": "Distributed · Live",
+            "score": 96.67,
+            "detail": "29/30 raw · 29/29 (100%) non-truncated · 0 misroutes",
+            "kind": "alex"
+          },
+          {
+            "name": "Qwen4-35B-A3B",
+            "tag": "Solo Base",
+            "score": 93.33,
+            "detail": "28/30 raw",
+            "kind": "solo"
+          },
+          {
+            "name": "Flint-v1.1-NVFP4",
+            "tag": "Solo Tool Expert",
+            "score": 86.67,
+            "detail": "26/30 raw · 26/26 (100%) non-truncated · 783 tok/s agg",
+            "kind": "expert"
+          },
+          {
+            "name": "AntiSlop-0.75 on Pool A",
+            "tag": "Rolled Back",
+            "score": 53.57,
+            "detail": "15/28 · -39.7 pp truncation -> isolated strictly to voice",
+            "kind": "warning"
+          }
+        ]
+      },
+      {
+        "suite_id": "unslop_clarity",
+        "label": "Unslop v2 Clarity",
+        "metric_label": "Clean Prose (100 - Slop)",
+        "unit": "",
+        "max_value": 100,
+        "higher_is_better": true,
+        "subtitle": "Deterministic post-</think> clarity · zero hardcoded word lists",
+        "entries": [
+          {
+            "name": "model: alex (Power-Trio · IFBench)",
+            "tag": "Distributed · Live",
+            "score": 94.57,
+            "detail": "Slop v2 = 5.43",
+            "kind": "alex"
+          },
+          {
+            "name": "model: alex-voice (Isolated AntiSlop)",
+            "tag": "Voice Expert · Live",
+            "score": 88.71,
+            "detail": "Slop v2 = 11.29 (-78.9% vs base) · 0.00 em-dash/1k",
+            "kind": "alex"
+          },
+          {
+            "name": "Qwen4-35B-A3B (Solo Base Voice)",
+            "tag": "Solo Base",
+            "score": 46.4,
+            "detail": "Slop v2 = 53.60",
+            "kind": "solo"
+          }
+        ]
+      },
+      {
+        "suite_id": "unfold_agency",
+        "label": "Unfold Agency",
+        "metric_label": "Score (0-100)",
+        "unit": "",
+        "max_value": 100,
+        "higher_is_better": true,
+        "subtitle": "Bilingual voice expression (160 cases) & cold memory decisions (24 tasks)",
+        "entries": [
+          {
+            "name": "model: alex (Memory Decide)",
+            "tag": "Distributed · Live",
+            "score": 100.0,
+            "detail": "24/24 cold memory decisions",
+            "kind": "alex"
+          },
+          {
+            "name": "Celeris 1 Magnus",
+            "tag": "Cloud Ref",
+            "score": 93.9,
+            "detail": "Top closed cloud voice reference (Unfold upstream)",
+            "kind": "reference"
+          },
+          {
+            "name": "model: alex (Voice PT-BR)",
+            "tag": "Distributed · Live",
+            "score": 90.9,
+            "detail": "Brazilian Portuguese voice expression",
+            "kind": "alex"
+          },
+          {
+            "name": "model: alex (Voice Bilingual 160)",
+            "tag": "Distributed · Live",
+            "score": 90.3,
+            "detail": "160/160 EN + PT-BR expression",
+            "kind": "alex"
+          },
+          {
+            "name": "Granite 4.2 8B",
+            "tag": "Local Ref",
+            "score": 64.4,
+            "detail": "Top upstream local voice reference",
+            "kind": "reference"
+          }
+        ]
+      }
+    ]
+  },
+  "aa_v502_self_eval": {
+    "schema_version": "aa-v5.0.2-self-eval-v1",
+    "verification_status": "self_evaluated_unverified",
+    "disclaimer": "Self-evaluated using Artificial Analysis Intelligence Index v5.0.2 published weights (4 pillars x 25% = 9 evaluations). Unmeasured/private components (40% of AA v5.0.2) stay frozen at +0.0 delta vs verified solo Base Qwen4-35B-A3B (25.0). Marked Unverified until official Artificial Analysis evaluation.",
+    "base_anchor_model": "Base Qwen4-35B-A3B (official AA v5.0.2)",
+    "base_anchor_aa_v5_0_2": 25.0,
+    "measured_public_weight_pct": 0.0,
+    "max_public_runnable_weight_pct": 60.0,
+    "weighted_delta_vs_base_pts": 0.0,
+    "aa_v5_0_2_self_evaluated_unverified": 25.0,
+    "components": [
+      {
+        "key": "terminal_bench_4_1",
+        "name": "Terminal-Bench 4.1",
+        "pillar": "coding",
+        "weight_pct": 10.0,
+        "public_runnable": true,
+        "dataset_ref": "harbor / terminal-bench-4.1",
+        "base_score": 21.2,
+        "candidate_score": null,
+        "weighted_delta_pts": 0.0,
+        "status": "pending_public_eval"
+      },
+      {
+        "key": "terminal_bench_science_0_1",
+        "name": "Terminal-Bench-Science 0.1",
+        "pillar": "science",
+        "weight_pct": 15.0,
+        "public_runnable": true,
+        "dataset_ref": "harborframework/terminal-bench-science",
+        "base_score": null,
+        "candidate_score": null,
+        "weighted_delta_pts": 0.0,
+        "status": "pending_public_eval"
+      },
+      {
+        "key": "critpt_v2",
+        "name": "CritPt v2 (Hard Subset)",
+        "pillar": "science",
+        "weight_pct": 10.0,
+        "public_runnable": true,
+        "dataset_ref": "CritPt-Benchmark/CritPt",
+        "base_score": 13.5,
+        "candidate_score": null,
+        "weighted_delta_pts": 0.0,
+        "status": "pending_public_eval"
+      },
+      {
+        "key": "aa_omniscience_v1_1",
+        "name": "AA-Omniscience v1.1",
+        "pillar": "general",
+        "weight_pct": 15.0,
+        "public_runnable": true,
+        "dataset_ref": "ArtificialAnalysis/AA-Omniscience-Public-v1.1 (r=0.991)",
+        "base_score": 2.0,
+        "candidate_score": null,
+        "weighted_delta_pts": 0.0,
+        "status": "pending_public_eval"
+      },
+      {
+        "key": "hle_diamond",
+        "name": "HLE-Diamond",
+        "pillar": "general",
+        "weight_pct": 10.0,
+        "public_runnable": true,
+        "dataset_ref": "cais/hle-diamond",
+        "base_score": 11.1,
+        "candidate_score": null,
+        "weighted_delta_pts": 0.0,
+        "status": "pending_public_eval"
+      },
+      {
+        "key": "aa_briefcase_v1_1",
+        "name": "AA-Briefcase v1.1",
+        "pillar": "knowledge_work",
+        "weight_pct": 15.0,
+        "public_runnable": false,
+        "dataset_ref": "artificialanalysis.ai (private)",
+        "base_score": null,
+        "candidate_score": null,
+        "weighted_delta_pts": 0.0,
+        "status": "anchored_base_private"
+      },
+      {
+        "key": "frontiercode_aa_2_0",
+        "name": "FrontierCode-AA 2.0",
+        "pillar": "coding",
+        "weight_pct": 15.0,
+        "public_runnable": false,
+        "dataset_ref": "artificialanalysis.ai / Cognition (private)",
+        "base_score": null,
+        "candidate_score": null,
+        "weighted_delta_pts": 0.0,
+        "status": "anchored_base_private"
+      },
+      {
+        "key": "automationbench_aa",
+        "name": "AutomationBench-AA",
+        "pillar": "knowledge_work",
+        "weight_pct": 5.0,
+        "public_runnable": false,
+        "dataset_ref": "artificialanalysis.ai (private)",
+        "base_score": null,
+        "candidate_score": null,
+        "weighted_delta_pts": 0.0,
+        "status": "anchored_base_private"
+      },
+      {
+        "key": "gdp_pdf",
+        "name": "GDP.pdf",
+        "pillar": "knowledge_work",
+        "weight_pct": 5.0,
+        "public_runnable": false,
+        "dataset_ref": "artificialanalysis.ai (private)",
+        "base_score": null,
+        "candidate_score": null,
+        "weighted_delta_pts": 0.0,
+        "status": "anchored_base_private"
+      }
+    ]
   },
   "pillars": {
     "realism_mark": {

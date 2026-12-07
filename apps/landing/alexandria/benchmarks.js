@@ -12,11 +12,12 @@ import {
   alexBenchPillarSummary, isAlexBench, isDecisionRouters, isEngineRanking, isGPUCatalog, isModelCatalog,
   isOpenBooks, isPowerTrioBench, isVerifiedPillarStatus, loadAlexBench, loadDecisionRouters,
   loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=c6f7d321'
-import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=c6f7d321'
-import { mountFrontierChart } from './frontier-chart.js?v=c6f7d321'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=c6f7d321'
-import { mountRefresh } from './refresh.js?v=c6f7d321'
+} from './catalogs.js?v=820ac392'
+import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=820ac392'
+import { mountAlexEvolution } from './alex-evolution.js?v=820ac392'
+import { mountFrontierChart } from './frontier-chart.js?v=820ac392'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=820ac392'
+import { mountRefresh } from './refresh.js?v=820ac392'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -1370,26 +1371,49 @@ function renderFinalAnswerUnslop(alexBench) {
   const chips = node('div', 'quant-detail-strip')
   chips.append(
     ...(view.zeroHardcodedWordLists ? [badge('Zero Hardcoded Word Lists', 'live')] : []),
-    ...(view.finalAnswerOnly ? [node('span', 'quant-chip', 'Scored strictly post-</think>')] : []),
-    ...(view.deterministicZeroJudge ? [node('span', 'quant-chip', 'Zero LLM judge · 100% deterministic')] : []),
+    ...(view.finalAnswerOnly ? [node('span', 'quant-chip', 'Post-</think> only')] : []),
+    ...(view.deterministicZeroJudge ? [node('span', 'quant-chip', 'Zero LLM judge')] : []),
     node('span', 'quant-chip', view.scorerId),
   )
 
+  // Visual clarity bars from measured alex_evolution unslop_clarity suite (if present)
+  const unslopSuite = alexBench?.alex_evolution?.alex_rankings?.find(r => r.suite_id === 'unslop_clarity')
+  const bars = node('div', 'evo-bars')
+  for (const entry of unslopSuite?.entries ?? []) {
+    const tone = entry.kind === 'alex' ? 'alex' : 'lapis'
+    const row = node('div', `evo-bar-row is-${tone}`)
+    const head = node('div', 'evo-bar-head')
+    const left = node('div', 'evo-bar-left')
+    left.append(node('strong', 'evo-bar-name', entry.name), badge(entry.tag, tone === 'alex' ? 'live' : 'proposal'))
+    const right = node('div', 'evo-bar-right')
+    right.append(node('strong', 'evo-bar-score number', number(entry.score, 1, 1)), node('span', 'evo-bar-detail', entry.detail))
+    head.append(left, right)
+    const bar = svgNode('svg', { class: 'evo-bar-svg', viewBox: '0 0 600 8', preserveAspectRatio: 'none', 'aria-hidden': 'true' })
+    bar.append(
+      svgNode('rect', { class: 'evo-bar-bg', x: 0, y: 0, width: 600, height: 8, rx: 4 }),
+      svgNode('rect', { class: `evo-bar-fill fill-${tone}`, x: 0, y: 0, width: +(Math.max(1.5, Math.min(100, entry.score)) * 6).toFixed(1), height: 8, rx: 4 }),
+    )
+    row.append(head, bar)
+    bars.append(row)
+  }
+
+  // Compact 4-signal pill strip (no verbose prose walls)
   const grid = node('div', 'unslop-signals')
   for (const sig of view.signals) {
     const card = node('article', 'unslop-signal-card')
     card.append(
       node('p', 'card-index', sig.kicker),
       node('h3', '', sig.title),
-      node('p', 'unslop-signal-detail', sig.detail),
     )
     grid.append(card)
   }
 
-  const parts = [chips, grid]
+  const parts = [chips]
+  if (bars.children.length) parts.push(bars)
+  parts.push(grid)
   if (view.antiLobotomyRule) {
-    const ruleBox = node('p', 'fidelity-policy unslop-guardrail')
-    ruleBox.append(node('strong', '', 'Anti-Lobotomy Guardrail: '), view.antiLobotomyRule)
+    const ruleBox = node('p', 'evo-suite-meta unslop-guardrail')
+    ruleBox.append(node('strong', '', 'Anti-Lobotomy Guardrail: '), '<= 2.0 pp max regression on AIME 2025 / GPQA-D · style adapters stay isolated to voice.')
     parts.push(ruleBox)
   }
   host.replaceChildren(...parts)
@@ -1436,43 +1460,47 @@ function renderPtbrSection(alexBench) {
   const headStrip = node('div', 'quant-detail-strip')
   headStrip.append(
     badge(`${number(model.globalWeight * 100, 0)}% Weight in Global Composite`, 'live'),
-    node('span', 'quant-chip', `${model.datasets.length} Brazilian Portuguese benchmarks`),
-    node('span', 'quant-chip', `${model.datasets.filter(d => d.isLive).length} live · ${model.datasets.filter(d => !d.isLive).length} planned`),
+    node('span', 'quant-chip', `${model.datasets.length} PT-BR benchmarks`),
+    node('span', 'quant-chip', `${model.datasets.filter(d => d.isLive).length} live · ${model.datasets.filter(d => !d.isLive).length} running / planned`),
   )
 
+  // Live verified bars first, then queued/planned Brazilian academic benchmarks as slim horizontal rows
+  const ordered = [...model.datasets].sort((a, b) => Number(b.isLive) - Number(a.isLive))
   const grid = node('div', 'ptbr-grid')
-  for (const ds of model.datasets) {
-    const card = node('article', `ptbr-card${ds.isLive ? ' is-live' : ''}`)
-    const top = node('div', 'ptbr-card-top')
-    top.append(
-      node('strong', 'ptbr-card-name', ds.name),
+  for (const ds of ordered) {
+    const card = node('article', `ptbr-card evo-bar-row${ds.isLive ? ' is-live is-alex' : ' is-pending'}`)
+    const top = node('div', 'evo-bar-head')
+    const left = node('div', 'evo-bar-left')
+    left.append(
+      node('strong', 'ptbr-card-name evo-bar-name', ds.name),
       badge(ds.statusLabel, ds.isLive ? 'live' : 'proposal'),
     )
-    const scoreLine = node('div', 'ptbr-card-score')
+    const right = node('div', 'evo-bar-right')
     if (ds.isLive) {
-      const pct = Math.max(0, Math.min(100, ds.score))
-      const bar = svgNode('svg', { class: 'ptbr-bar', viewBox: '0 0 100 6', preserveAspectRatio: 'none', 'aria-hidden': 'true' })
-      bar.append(
-        svgNode('rect', { class: 'ptbr-bar-bg', x: 0, y: 0, width: 100, height: 6, rx: 3 }),
-        svgNode('rect', { class: 'ptbr-bar-fill', x: 0, y: 0, width: +pct.toFixed(1), height: 6, rx: 3 }),
-      )
-      scoreLine.append(node('strong', 'number', `${number(ds.score, 1, 1)}%`), bar)
+      right.append(node('strong', 'evo-bar-score number', `${number(ds.score, 1, 1)}%`))
     } else {
-      scoreLine.append(node('span', 'ptbr-score-pending', '— · Awaiting clean eval receipt'))
+      right.append(node('span', 'ptbr-score-pending', 'Running / Queued'))
     }
-    const domain = node('p', 'ptbr-card-domain', ds.domain)
-    const footer = node('div', 'ptbr-card-meta')
-    footer.append(node('span', '', ds.attribution))
-    if (ds.sourceUrl) footer.append(link('Dataset ↗', ds.sourceUrl))
-    card.append(top, scoreLine, domain, footer)
+    if (ds.sourceUrl) right.append(link('Dataset ↗', ds.sourceUrl))
+    top.append(left, right)
+
+    const pct = ds.isLive ? Math.max(0, Math.min(100, ds.score)) : 0
+    const bar = svgNode('svg', { class: 'ptbr-bar evo-bar-svg', viewBox: '0 0 600 8', preserveAspectRatio: 'none', 'aria-hidden': 'true' })
+    bar.append(svgNode('rect', { class: 'ptbr-bar-bg evo-bar-bg', x: 0, y: 0, width: 600, height: 8, rx: 4 }))
+    if (ds.isLive) {
+      bar.append(svgNode('rect', { class: 'ptbr-bar-fill evo-bar-fill fill-alex', x: 0, y: 0, width: +(pct * 6).toFixed(1), height: 8, rx: 4 }))
+    }
+
+    const meta = node('span', 'evo-bar-detail ptbr-row-sub', `${ds.attribution} · ${ds.metric}`)
+    card.append(top, bar, meta)
     grid.append(card)
   }
 
-  const parts = [headStrip]
-  if (model.rationale) parts.push(node('p', 'h2h-notes ptbr-rationale', model.rationale))
-  parts.push(grid)
-  if (model.honestyRule) parts.push(node('p', 'h2h-notes ptbr-honesty', model.honestyRule))
-  host.replaceChildren(...parts)
+  host.replaceChildren(
+    headStrip,
+    grid,
+    node('p', 'evo-suite-meta', 'Zero PT-BR bias in global composite (0% weight) · scores populate automatically as verified eval receipts land.'),
+  )
 }
 
 function renderCreatorBenchBars(alexBench) {
@@ -1568,6 +1596,7 @@ export function mountBenchmarks() {
       return { alexBench, ranking, models, economics, open, decisionRouters, powerTrio }
     },
     ({ alexBench, ranking, models, economics, open, decisionRouters, powerTrio }) => {
+      mountAlexEvolution(byId('alex-evolution-host'), alexBench, state)
       renderScoreboard(alexBench, ranking)
       mountFrontierChart(byId('frontier-bench-chart'), alexBench, open, economics, { defaultView: 'scatter' })
       mountParetoChart(

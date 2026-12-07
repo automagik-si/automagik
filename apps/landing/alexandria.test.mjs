@@ -30,6 +30,7 @@ import {
   onRequest as speechOnRequest, resetSpeechRateLimitForTests,
 } from './functions/api/alexandria/speech.js'
 import { hash } from './waitlist/lib/shared.js'
+import { buildAlexEvolutionModel } from './alexandria/alex-evolution.js'
 import {
   buildDecisionRouterRows, buildFinalAnswerUnslopView, buildPowerTrioComparison, buildPtbrBenchmarkRows,
   computeParetoFrontier, formatBenchFeedStatus, formatJudgeName, formatLeakGuardVerdict, formatQuantArmExtra,
@@ -4120,9 +4121,32 @@ test('mergeLiveHydration preserves newer bundled schema sections when live D1 fe
   )
   assert.deepEqual(single, { updated_at_utc: 'live', count: 0, new_section: { ok: true } })
 
-  // Blocks prototype pollution keys
-  const unsafeLive = JSON.parse('{"alexBench":{"updated_at_utc":"live","__proto__":{"polluted":true}}}')
-  const safeMerged = mergeLiveHydration(bundled, unsafeLive, false)
+  // Blocks prototype pollution keys (even when bundled feed is null/absent)
+  const unsafeLive = JSON.parse('{"alexBench":{"updated_at_utc":"live","__proto__":{"polluted":true}},"decisionRouters":{"ok":true,"__proto__":{"polluted2":true}}}')
+  const safeMerged = mergeLiveHydration({ ...bundled, decisionRouters: null }, unsafeLive, false)
   assert.equal(({}).polluted, undefined)
+  assert.equal(({}).polluted2, undefined)
+  assert.equal(Object.hasOwn(safeMerged.decisionRouters, '__proto__'), false)
   assert.equal(safeMerged.alexBench.updated_at_utc, 'live')
+})
+
+test('Alex Evolution model builds live U0->U1 climb, Alex rankings, and 9-eval 60%-public AA v5.0.2 self-eval', () => {
+  const bannedRe = /\b(?:D[1-9]|GTM|rail|lanes?)\b/i
+  assert.doesNotMatch(read('./alexandria/alex-evolution.js'), bannedRe)
+  const evo = buildAlexEvolutionModel(alexBench)
+  assert.ok(evo)
+  assert.equal(evo.productModel, 'alex')
+  assert.equal(evo.milestones.length, 2)
+  assert.equal(evo.latest.id, 'U1')
+  assert.equal(evo.latest.ifbench_300_strict_pct, 69.33)
+  assert.equal(evo.latest.aime_2025_pct, 96.67)
+  assert.equal(evo.ifDelta, 24.33)
+  assert.equal(evo.aimeDelta, 3.34)
+  assert.equal(evo.energyMultiple, 14.5)
+  assert.equal(evo.rankings.length, 4)
+  assert.equal(evo.rankings[0].entries[0].name, 'model: alex (Power-Trio)')
+  assert.equal(evo.aaSelfEval.verification_status, 'self_evaluated_unverified')
+  assert.equal(evo.aaSelfEval.max_public_runnable_weight_pct, 60)
+  assert.equal(evo.aaSelfEval.components.length, 9)
+  assert.equal(buildAlexEvolutionModel({}), null)
 })
