@@ -2,8 +2,8 @@
 // outside a turn: a guarded pick asks a permission the probe answers cancelled at once (no turn,
 // no card), and the switch then fails with model_switch_cancelled, as a declined one does; a
 // model it lists but cannot resolve fails with model_resolution_failed, both as JSON-RPC -32603
-// "Internal error". Each leaves that one model with no effort levels: the rest are read and the
-// catalog is still kept.
+// "Internal error" with the reason only in the error's data. Each leaves that one model with no
+// effort levels: the rest are read, the catalog is still kept, and the warn says the agent's reason.
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -47,10 +47,12 @@ async function assertKeptWithout(t, refusal, why) {
   assert.equal(byId['m-refused'].reasoning, undefined, 'the model that would not switch has no effort levels')
   assert.deepEqual(byId['m-start'].reasoning?.efforts.map(effort => effort.id), ['low', 'medium', 'high'])
   assert.deepEqual(byId['m-after'].reasoning?.efforts.map(effort => effort.id), ['low', 'medium', 'high'], 'the model after it is still read')
-  // One warn names the model and why; it carries no link.
+  // One warn names the model and the agent's own reason, not the SDK's bare "Internal error";
+  // it carries no link.
   assert.equal(warns.length, 1, `warns: ${warns.join(' | ')}`)
   assert.match(warns[0], /m-refused/)
   assert.match(warns[0], why)
+  assert.doesNotMatch(warns[0], /Internal error/)
   assert.doesNotMatch(warns[0], /https?:\/\//)
   return traced()
 }
@@ -60,7 +62,7 @@ test('a guarded switch asks a question the probe cancels at once, and that model
   // cancelled at once, the agent refuses the switch (model_switch_cancelled), and the next
   // switch is sent only after that answer, never while the agent still waits on one.
   const began = performance.now()
-  const trace = await assertKeptWithout(t, { FAKE_ACP_SWITCH_GUARDED: 'm-refused' }, /Internal error \(model_switch_cancelled\)/)
+  const trace = await assertKeptWithout(t, { FAKE_ACP_SWITCH_GUARDED: 'm-refused' }, /: model_switch_cancelled$/)
   const took = performance.now() - began
   assert.ok(took < 1000, `the probe took ${Math.round(took)} ms`)
   assert.equal(trace.filter(entry => entry.event === 'switch-ask' && entry.value === 'm-refused').length, 1, 'the agent asked')
@@ -71,12 +73,12 @@ test('a guarded switch asks a question the probe cancels at once, and that model
 })
 
 test('a switch the agent declines (model_switch_cancelled, "Internal error") leaves that model with no efforts', async (t) => {
-  const trace = await assertKeptWithout(t, { FAKE_ACP_SWITCH_CANCELLED: 'm-refused' }, /Internal error \(model_switch_cancelled\)/)
+  const trace = await assertKeptWithout(t, { FAKE_ACP_SWITCH_CANCELLED: 'm-refused' }, /: model_switch_cancelled$/)
   assert.equal(trace.filter(entry => entry.event === 'switch-cancelled').length, 1)
 })
 
 test('a listed model the agent cannot resolve (model_resolution_failed, "Internal error") leaves that model with no efforts', async (t) => {
-  const trace = await assertKeptWithout(t, { FAKE_ACP_SWITCH_FAIL: 'm-refused' }, /Internal error \(model_resolution_failed\)/)
+  const trace = await assertKeptWithout(t, { FAKE_ACP_SWITCH_FAIL: 'm-refused' }, /: model_resolution_failed$/)
   assert.equal(trace.filter(entry => entry.event === 'switch-fail').length, 1)
 })
 
