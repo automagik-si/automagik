@@ -203,6 +203,7 @@ function powerHost({ plugins = { ready: true }, polls = [], install, link = { li
   return { calls, shown, waits, run: (options = {}) => team.powerOn({ show, omniAi, omniUi, wait, quick: false, ...options }) }
 }
 const phases = shown => shown.map(entry => (Array.isArray(entry) ? entry[0] : entry))
+const startingOmni = { id: 'sandbox', source: 'sandbox', local: true, reachable: false, hasKey: true, url: 'http://127.0.0.1:18882' }
 
 test('power on, with the Omni plugins here: Omni wakes and looks, and offers what it found', async () => {
   const omni = { id: 'cli:default', url: 'http://127.0.0.1:8882', local: true, hasKey: true, version: '2.261023.28' }
@@ -212,6 +213,54 @@ test('power on, with the Omni plugins here: Omni wakes and looks, and offers wha
   assert.deepEqual(fake.calls, ['omni-plugins', 'omni-link', 'omni-discover'])
   assert.deepEqual(fake.shown.at(-1)[1].omnis, [omni])
   assert.equal(fake.waits[0], team.WAKE_MS)
+})
+
+for (const ready of ['linked', 'found', 'unreachable']) {
+  test(`power on waits briefly for a starting sandbox (${ready})`, async () => {
+    const fake = powerHost()
+    const calls = []
+    const omniUi = async endpoint => {
+      calls.push(endpoint)
+      if (endpoint === 'omni-link') {
+        return ready === 'linked' && calls.length > 2 ? { linked: true, origin: '127.0.0.1:18882' } : { linked: false }
+      }
+      return { omnis: [{ ...startingOmni, reachable: ready === 'found' && calls.length > 2 }] }
+    }
+    const phase = ready === 'unreachable' ? 'found' : ready
+    assert.equal(await fake.run({ omniUi, quick: true }), phase)
+    assert.deepEqual(phases(fake.shown), ['waking', 'looking', phase])
+    assert.deepEqual(calls.slice(0, 3), ['omni-link', 'omni-discover', 'omni-link'])
+    assert.ok(fake.waits.every(ms => ms === 0))
+    const [, detail] = fake.shown.at(-1)
+    if (ready === 'linked') {
+      assert.deepEqual(detail, { origin: '127.0.0.1:18882' })
+    } else if (ready === 'found') {
+      assert.equal(detail.omnis[0].reachable, true)
+      assert.equal(team.foundChoice(detail.omnis[0]).action, 'use')
+    } else {
+      assert.ok(calls.length > 3 && calls.length <= 32, `unexpected poll count: ${calls.length}`)
+      assert.match(textOf(card('found', detail)), /Not answering right now/)
+    }
+  })
+}
+
+test('power off aborts an in-flight sandbox poll without showing a result', async () => {
+  const controller = new AbortController()
+  const polling = Promise.withResolvers()
+  const fake = powerHost()
+  let links = 0
+  const omniUi = async endpoint => {
+    if (endpoint === 'omni-discover') return { omnis: [startingOmni] }
+    if (++links === 1) return { linked: false }
+    polling.resolve()
+    return new Promise(() => {})
+  }
+  const power = fake.run({ omniUi, signal: controller.signal, quick: true })
+  const stopped = assert.rejects(power, { name: 'AbortError' })
+  await Promise.race([polling.promise, power])
+  controller.abort()
+  await stopped
+  assert.deepEqual(phases(fake.shown), ['waking', 'looking'])
 })
 
 test('power on, in a plain DSH: the Omni plugins install, start, and then Omni looks', async () => {

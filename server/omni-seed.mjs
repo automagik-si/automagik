@@ -2,13 +2,14 @@
 //
 // Only activates on single-user workspaces that explicitly request pre-seeded embedded Omni
 // (AUTOMAGIK_OMNI_AUTOSTART=1 or AUTOMAGIK_PRELOAD listing "omni") when no sandbox state or
-// install intent exists yet under $OMNI_HOME/sandbox. Never overwrites existing Omni state or
+// install intent exists yet under $OMNI_HOME/sandbox. Existing supervised sandboxes can get a
+// missing PostgreSQL binary cache. Never overwrites existing Omni state or
 // an existing omni.json link, copies real files (no absolute symlinks), picks free loopback
 // ports, generates a fresh per-workspace API key, and writes automagik-supervised.json last so
 // server/omni-supervisor.mjs starts Omni immediately.
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import {
-  chmodSync, copyFileSync, cpSync, lstatSync, mkdirSync,
+  chmodSync, copyFileSync, cpSync, lstatSync, mkdirSync, mkdtempSync,
   readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs'
 import net from 'node:net'
@@ -19,6 +20,8 @@ export const DEFAULT_OMNI_BUNDLE = '/opt/omni'
 const VERSION = /^\d+\.\d+\.\d+(?:[-+][a-z0-9][a-z0-9.+-]*)?$/i
 const SHA256 = /^[a-f0-9]{64}$/i
 const PREFERRED_PORTS = Object.freeze({ api: 18882, pg: 15432, nats: 14222 })
+const PGSERVE_BIN = join('pgserve', 'bin')
+const SANDBOX_RUNTIME = ['bin', 'autopg', 'runtime', PGSERVE_BIN]
 
 const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
 
@@ -46,7 +49,7 @@ function readBundleManifest(bundleRoot) {
   }
   const bunSrc = join(bundleRoot, 'bun', 'bun')
   if (!lstatSync(bunSrc, { throwIfNoEntry: false })?.isFile()) throw new Error('missing bundled Bun binary')
-  for (const part of ['bin', 'autopg', 'runtime']) {
+  for (const part of SANDBOX_RUNTIME) {
     if (!lstatSync(join(bundleRoot, 'sandbox', part), { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error(`missing bundled Omni sandbox/${part}`)
     }
@@ -66,6 +69,30 @@ function ensureOwnedDir(dir, mode = 0o700) {
     return
   }
   mkdirSync(dir, { recursive: true, mode })
+}
+
+function backfillPgserveBin(bundleRoot, sandbox) {
+  const target = join(sandbox, PGSERVE_BIN)
+  if (lstatSync(target, { throwIfNoEntry: false }) ||
+      !['sandbox.json', 'automagik-supervised.json'].every(name =>
+        lstatSync(join(sandbox, name), { throwIfNoEntry: false })?.isFile())) return false
+
+  const pgserve = dirname(target)
+  ensureOwnedDir(pgserve)
+  const staging = mkdtempSync(join(pgserve, '.bin-seed-'))
+  const stagedBin = join(staging, 'bin')
+  try {
+    cpSync(join(bundleRoot, 'sandbox', PGSERVE_BIN), stagedBin, { recursive: true, verbatimSymlinks: true })
+    if (lstatSync(target, { throwIfNoEntry: false })) return false
+    renameSync(stagedBin, target)
+    return true
+  } catch (error) {
+    // Another seed may have published the directory while this copy was in progress.
+    if (['EEXIST', 'ENOTEMPTY'].includes(error.code) && lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) return false
+    throw error
+  } finally {
+    rmSync(staging, { recursive: true, force: true })
+  }
 }
 
 function writeAtomicPrivate(path, content, mode = 0o600) {
@@ -138,7 +165,13 @@ export async function seedBundledOmni({
     if (!sandboxStat.isDirectory() || sandboxStat.uid !== process.getuid()) {
       throw new Error(`unexpected directory at ${sandbox}`)
     }
-    if (readdirSync(sandbox).length > 0) return { seeded: false, reason: 'already-present' }
+    if (readdirSync(sandbox).length > 0) {
+      if (backfillPgserveBin(bundleRoot, sandbox)) {
+        log?.(`omni seed: backfilled pgserve/bin in existing sandbox at ${sandbox}`)
+        return { seeded: false, reason: 'already-present', backfilledPgserve: true }
+      }
+      return { seeded: false, reason: 'already-present' }
+    }
   }
 
   const bunDir = join(omniHome, 'automagik-bun', `${bundle.bun.version}-${bundle.bun.sha256.slice(0, 12)}`)
@@ -165,11 +198,11 @@ export async function seedBundledOmni({
   const staging = join(omniHome, `.sandbox-seed-${process.pid}-${randomUUID()}`)
   try {
     mkdirSync(staging, { recursive: true, mode: 0o700 })
-    for (const part of ['bin', 'autopg', 'runtime']) {
-      cpSync(join(bundleRoot, 'sandbox', part), join(staging, part), { recursive: true, verbatimSymlinks: true })
-    }
     for (const sub of ['config', 'data', 'logs', 'run', 'pgserve']) {
       mkdirSync(join(staging, sub), { recursive: true, mode: 0o700 })
+    }
+    for (const part of SANDBOX_RUNTIME) {
+      cpSync(join(bundleRoot, 'sandbox', part), join(staging, part), { recursive: true, verbatimSymlinks: true })
     }
 
     const ports = await allocatePorts()

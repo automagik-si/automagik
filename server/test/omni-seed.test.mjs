@@ -11,6 +11,8 @@ import test from 'node:test'
 import { seedBundledOmni, shouldSeedBundledOmni } from '../omni-seed.mjs'
 
 const autostart = { AUTOMAGIK_OMNI_AUTOSTART: '1' }
+const pgserveBin = 'pgserve/bin'
+const pgserveCache = `${pgserveBin}/linux-x64`
 
 test('bundled Omni seeding respects multiuser, explicit autostart and exact CSV preload entries', () => {
   for (const env of [
@@ -47,6 +49,9 @@ function fixture(t) {
     'bun/bun': bun,
     'sandbox/bin/nats-server': 'fixture nats',
     'sandbox/autopg/bin/postgres': 'fixture postgres',
+    [`sandbox/${pgserveCache}/.version`]: 'fixture version',
+    [`sandbox/${pgserveCache}/bin/initdb`]: 'fixture initdb',
+    [`sandbox/${pgserveCache}/bin/postgres`]: 'fixture postgres',
     'sandbox/runtime/node_modules/@automagik/omni/bin/omni': 'fixture Omni',
     'manifest.json': JSON.stringify(manifest),
   }
@@ -55,6 +60,7 @@ function fixture(t) {
     mkdirSync(dirname(target), { recursive: true })
     writeFileSync(target, content)
   }
+  symlinkSync('postgres', join(bundleRoot, 'sandbox', pgserveCache, 'bin', 'postmaster'))
   const run = (options = {}) => seedBundledOmni({
     bundleRoot, botsHome, omniHome, env: autostart, now: () => stamp, allocatePorts: async () => ports,
     log: () => {}, warn: assert.fail, ...options,
@@ -111,6 +117,7 @@ test('fresh seed publishes private JSON atomically and writes the supervisor mar
       assert.equal(readFileSync(copied, 'utf8'), content)
     }
   }
+  assert.equal(readlinkSync(join(f.sandbox, pgserveCache, 'bin', 'postmaster')), 'postgres')
   assert.deepEqual(readdirSync(f.omniHome).sort(), ['automagik-bun', 'sandbox'])
   assert.deepEqual(readdirSync(f.botsHome), ['omni.json'])
 
@@ -118,6 +125,43 @@ test('fresh seed publishes private JSON atomically and writes the supervisor mar
   assert.deepEqual(readJson(configPath), config)
   assert.deepEqual(readJson(pairPath), pair)
   assert.equal(writes.length, 4)
+})
+
+test('backfills only the missing pgserve binaries of an already seeded sandbox', async t => {
+  const f = fixture(t)
+  await f.run()
+  const cache = join(f.sandbox, pgserveBin)
+  rmSync(cache, { recursive: true, force: true })
+  const data = join(f.sandbox, 'data', 'pg-state')
+  writeFileSync(data, 'existing database')
+  const pgserveState = join(f.sandbox, 'pgserve', 'db-state')
+  writeFileSync(pgserveState, 'existing pgserve state')
+  const paths = [
+    data, pgserveState, join(f.sandbox, 'config', 'config.json'), join(f.sandbox, 'sandbox.json'),
+    join(f.sandbox, 'automagik-supervised.json'), join(f.botsHome, 'omni.json'),
+  ]
+  const snapshot = () => paths.map(path => [statSync(path).ino, readFileSync(path, 'utf8')])
+  const before = snapshot()
+  const logs = []
+  const renameSync = fs.renameSync
+  t.mock.method(fs, 'renameSync', (source, target) => {
+    assert.equal(target, cache)
+    assert.equal(existsSync(target), false)
+    assert.equal(readFileSync(join(source, 'linux-x64', 'bin', 'postgres'), 'utf8'), 'fixture postgres')
+    return renameSync(source, target)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+
+  const run = () => f.run({ allocatePorts: assert.fail, log: line => logs.push(line) })
+  assert.deepEqual(await run(), { seeded: false, reason: 'already-present', backfilledPgserve: true })
+  assert.equal(readFileSync(join(f.sandbox, pgserveCache, '.version'), 'utf8'), 'fixture version')
+  assert.equal(readlinkSync(join(f.sandbox, pgserveCache, 'bin', 'postmaster')), 'postgres')
+  assert.deepEqual(await run(), { seeded: false, reason: 'already-present' })
+  assert.deepEqual(snapshot(), before)
+  assert.deepEqual(readdirSync(join(f.sandbox, 'pgserve')).sort(), ['bin', 'db-state'])
+  assert.equal(logs.length, 1)
+  assert.match(logs[0], /backfilled.*pgserve\/bin/)
 })
 
 for (const name of ['sandbox.json', 'automagik-supervised.json', 'automagik-install.json']) {
@@ -197,6 +241,16 @@ test('rejects an invalid bundle manifest without changing the workspace', async 
   await assert.rejects(f.run({ allocatePorts: assert.fail }), /invalid bundled Omni manifest/)
   assert.equal(existsSync(f.omniHome), false)
   assert.equal(existsSync(f.botsHome), false)
+})
+
+test('rejects a bundle whose pgserve/bin is absent or is not a directory', async t => {
+  const f = fixture(t)
+  const cache = join(f.bundleRoot, 'sandbox', pgserveBin)
+  rmSync(cache, { recursive: true })
+  await assert.rejects(f.run({ allocatePorts: assert.fail }), /missing bundled Omni sandbox\/pgserve\/bin/)
+  writeFileSync(cache, 'not a directory')
+  await assert.rejects(f.run({ allocatePorts: assert.fail }), /missing bundled Omni sandbox\/pgserve\/bin/)
+  assert.equal(existsSync(f.omniHome), false)
 })
 
 test('disabled seeding and missing bundles leave the workspace untouched', async t => {
