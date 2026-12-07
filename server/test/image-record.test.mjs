@@ -96,7 +96,8 @@ test('every run that pushes records the digest: a release and a dispatch alike',
   // The same condition as the push itself, with no event filter of its own.
   assert.match(record, /\n    if: needs\.image\.outputs\.publish == 'true'\n/)
   assert.match(job('publish'), /\n    if: needs\.image\.outputs\.publish == 'true'\n/)
-  assert.ok(!/github\.event_name/.test(record))
+  const recordWithoutRunner = record.replace(/^    runs-on:[^\n]*(?:\n {6}[^\n]*)*\n/m, '')
+  assert.doesNotMatch(recordWithoutRunner, /github\.event_name/)
   // The digest is the push step's own output, and the record goes on the content release.
   assert.match(job('publish'), /outputs:\n      digest: \$\{\{ steps\.push\.outputs\.digest \}\}/)
   assert.match(record, /DIGEST: \$\{\{ needs\.publish\.outputs\.digest \}\}/)

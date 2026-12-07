@@ -122,7 +122,29 @@ concurrency:
 jobs:
   image:
     name: Server image (build, smoke, scan)
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_LINUX_RUNNER, '[') && fromJSON(vars.CI_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_LINUX_RUNNER))
+          || (startsWith(vars.CI_LINUX_RUNNER, '"') && fromJSON(vars.CI_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 90
     outputs:
       version: ${{ steps.gate.outputs.version }}
@@ -441,7 +463,29 @@ jobs:
     name: Publish ghcr.io/automagik-si/automagik-server
     needs: image
     if: needs.image.outputs.publish == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -607,7 +651,29 @@ jobs:
     name: Record the image digest on the release
     needs: [image, publish]
     if: needs.image.outputs.publish == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 10
     permissions:
       contents: write
@@ -678,7 +744,29 @@ jobs:
     name: Advance the stable server lane
     needs: [image, record]
     if: needs.image.outputs.publish == 'true' && needs.image.outputs.latest == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 10
     concurrency:
       group: server-lane

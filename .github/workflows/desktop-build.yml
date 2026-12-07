@@ -93,7 +93,29 @@ permissions: {}
 jobs:
   version:
     name: Version
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -140,7 +162,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.version.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
+    runs-on: >-
+      ${{
+        (
+          matrix.os == 'ubuntu-24.04' &&
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
+        ) || matrix.os
+      }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -323,7 +368,29 @@ jobs:
     # once the builds are over, whatever they ended as, unless the run itself was cancelled;
     # "Every download is there" still refuses a release without Mac's or Linux's files.
     if: ${{ !cancelled() && needs.version.result == 'success' && inputs.publish != false }}
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{
+        (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
+        ) || 'ubuntu-24.04'
+      }}
     timeout-minutes: 15
     # One publish at a time per version: the guard below reads the release, so a second run that
     # starts after the first must see its feed and refuse it.
