@@ -27,11 +27,6 @@ const STEPS = [
   { id: 'omni-connect-ai', order: -200, component: ConnectAiStep },
 ]
 
-// The welcome's copy comes from DSH's locale service (i18n.js). The client boot starts entries
-// together, so the service can arrive after this plugin applies: declare it, as DSH's own UI
-// plugins do, and the shell parks this one until there is a locale to read.
-export const inject = ['slots', 'locale']
-
 function installStyles() {
   const style = document.createElement('style')
   style.dataset.omniAi = ''
@@ -41,17 +36,19 @@ function installStyles() {
 }
 
 export function apply(ctx) {
+  // DSH activates the client entries before mounting the workspace. Cover it here, even if
+  // slots and locale have yet to arrive, and wait for them only to register the steps.
   ctx.effect(installStyles, 'omni-ai: stage styles')
-  // The welcome's copy, in the DSH language (i18n.js). The locale service is in `inject`, so
-  // it is there when this runs; without one, copy stays English.
-  ctx.effect(() => installLocale(ctx.get('locale')), 'omni-ai: team step copy')
   ctx.effect(() => installVeil(), 'omni-ai: the table over DSH\'s first frame')
-  // ui-settings declares the slot in its own apply, which may run after this one.
-  for (const step of STEPS) {
-    ctx.effect(() => announceStep(step.id), `omni-ai: ${step.id} on the rail`)
-    ctx.slots.inject('settings.onboarding', () => ctx.slots.register({ name: 'settings.onboarding', id: step.id, order: step.order }, step.component))
-  }
-  ctx.effect(() => installAcpSection(ctx), 'omni-ai: Claude Code and Codex in Settings')
+  ctx.inject(['slots', 'locale'], scope => {
+    scope.effect(() => installLocale(scope.get('locale')), 'omni-ai: team step copy')
+    // ui-settings declares the slot in its own apply, which may run after this one.
+    for (const step of STEPS) {
+      scope.effect(() => announceStep(step.id), `omni-ai: ${step.id} on the rail`)
+      scope.slots.inject('settings.onboarding', () => scope.slots.register({ name: 'settings.onboarding', id: step.id, order: step.order }, step.component))
+    }
+    scope.effect(() => installAcpSection(scope), 'omni-ai: Claude Code and Codex in Settings')
+  })
   // Each built-in Bot's power in its own settings, when the Bot team runs here.
   ctx.effect(() => installPowerSettings(), "omni-ai: power in each Bot's settings")
   ctx.effect(() => installOfficialInstall(), 'omni-ai: Omni and Genie install on the Apps page')

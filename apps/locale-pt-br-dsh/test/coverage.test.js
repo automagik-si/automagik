@@ -86,3 +86,21 @@ test('the published locale bundle serves role actions and clash details under DS
       'A ferramenta speak já é fornecida por Voice / Mouth.')
   } finally { ctx.dispose() }
 })
+
+test('the published locale bundle serves Omni connection copy under DSH Portuguese', () => {
+  const locale = fakeLocale({ languages: ['pt-BR'], portuguese: true })
+  const ctx = fakeCtx(locale)
+  loadClient().exports.apply(ctx)
+  try {
+    const copy = locale.bind('omni-ui')
+    assert.equal(locale.getLocale().active, 'pt')
+    assert.equal(copy('Connect your Omni'), 'Conecte seu Omni')
+    assert.equal(copy('Your Omni on this computer'), 'Seu Omni neste computador')
+    assert.equal(copy('Omni on this computer'), 'Omni neste computador')
+    assert.equal(copy('Not answering'), 'Sem resposta')
+    assert.equal(copy('It is not answering right now.'), 'Não está respondendo agora.')
+    assert.equal(copy('Not answering right now.'), 'Não está respondendo agora.')
+    assert.equal(copy('port {port}', { port: 3000 }), 'porta 3000')
+    assert.equal(copy('Done'), 'Concluído')
+  } finally { ctx.dispose() }
+})

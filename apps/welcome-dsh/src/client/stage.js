@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { call } from './api.js'
 import { Hero, useCompanion } from './companion-art.js'
 import { t } from './i18n.js'
+import { rememberOnboarding } from './veil.js'
 
 // What every Omni onboarding step shares: the done-flag gate, the finish, and the stage
 // (octopus, speech bubble, step rail, card). The settings shell paints no chrome for a
@@ -38,6 +39,7 @@ export async function gate({ stepId, explicit, complete }, request = call) {
   let state = {}
   try {
     state = (await request('state')) ?? {}
+    rememberOnboarding(state)
   } catch {}
   if (explicit !== true && state[FLAG_OF[stepId]] === true) {
     complete()

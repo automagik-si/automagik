@@ -17,7 +17,10 @@ function page() {
   const children = []
   const element = () => {
     const classes = new Set()
-    const node = { attrs: {}, classList: { add: name => classes.add(name), has: name => classes.has(name) }, setAttribute: (k, v) => { node.attrs[k] = v }, remove: () => children.splice(children.indexOf(node), 1) }
+    const node = { attrs: {}, classList: { add: name => classes.add(name), has: name => classes.has(name) }, setAttribute: (k, v) => { node.attrs[k] = v }, remove: () => {
+      const index = children.indexOf(node)
+      if (index !== -1) children.splice(index, 1)
+    } }
     Object.defineProperty(node, 'className', { set: value => value.split(' ').forEach(name => classes.add(name)) })
     return node
   }
@@ -33,15 +36,62 @@ function page() {
 const settle = ms => new Promise(done => setTimeout(done, ms))
 const pending = () => new Promise(() => {})
 
-test('outside the desktop app there is no veil', () => {
+function browser() {
+  const hints = new Map()
+  return {
+    hints,
+    localStorage: { getItem: key => hints.get(key), setItem: (key, value) => hints.set(key, value), removeItem: key => hints.delete(key) },
+    location: { pathname: '/workspace/' },
+  }
+}
+
+test('a fresh browser gets a veil synchronously and keeps it after an incomplete state', async () => {
   const { doc, children, observe } = page()
-  installVeil({ doc, scope: {}, request: pending, observe })
+  const scope = browser()
+  const stop = installVeil({ doc, scope, request: async () => ({ companionDone: true, teamDone: false }), observe })
+  assert.equal(children.length, 1)
+  await Promise.resolve()
+  assert.equal(children[0].classList.has('oai-veil-out'), false)
+  assert.equal(scope.hints.size, 0)
+  stop()
   assert.equal(children.length, 0)
+})
+
+test('a browser reload uses the completion hint and an incomplete state clears it', async () => {
+  const { doc, children, observe } = page()
+  const scope = browser()
+  const startup = request => installVeil({ doc, scope, request, observe })
+  const first = startup(async () => ({ companionDone: true, teamDone: true }))
+  await Promise.resolve()
+  assert.equal(scope.hints.size, 1)
+  first()
+
+  const reload = startup(async () => ({ companionDone: true, teamDone: false }))
+  assert.equal(children.length, 0)
+  await Promise.resolve()
+  assert.equal(scope.hints.size, 0)
+  assert.equal(children.length, 0, 'do not insert a veil belatedly')
+  reload()
+  const reset = startup(pending)
+  assert.equal(children.length, 1)
+  reset()
+})
+
+test('a fresh browser with restricted storage still gets a veil and can lift it', async () => {
+  const { doc, children, observe } = page()
+  const scope = { get localStorage() { throw new Error('storage blocked') } }
+  const stop = installVeil({ doc, scope, request: async () => ({ companionDone: true, teamDone: true }), observe })
+  assert.equal(children.length, 1)
+  await Promise.resolve()
+  assert.ok(children[0].classList.has('oai-veil-out'))
+  stop()
 })
 
 test("in the app, the table covers DSH's first frame until a step is up", async () => {
   const { doc, children, observe, changed } = page()
-  installVeil({ doc, scope: { omniDesktop: {} }, request: pending, observe, wait: 10_000 })
+  const scope = { ...browser(), omniDesktop: {} }
+  scope.hints.set('automagik.welcome.onboarded:/workspace/', '1')
+  installVeil({ doc, scope, request: pending, observe, wait: 10_000 })
   assert.equal(children.length, 1)
   assert.equal(children[0].attrs['aria-hidden'], 'true')
   changed()

@@ -64,7 +64,8 @@
   },
   "devDependencies": {
     "@xterm/xterm": "6.0.0",
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "playwright-core": "1.58.2"
   },
   "dependencies": {
     "zod": "4.6.5"
