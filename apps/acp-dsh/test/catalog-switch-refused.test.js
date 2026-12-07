@@ -278,3 +278,34 @@ test('at the limit the partial list replaces the last whole one, keeping the eff
   made.kick()
   assert.equal(made.probing, undefined, 'ten minutes later no new probe starts')
 })
+
+test('partial reads that leave different models unread still stop the ten-minute retry at the third, with one warning', async (t) => {
+  // Transient failures leave a different set unread each read (a model read once keeps its
+  // levels, so the set shrinks): the count is per release, not per unread set, so it still
+  // reaches the limit and the retry ends.
+  let now = 1_000_000
+  const { made, home, warns } = probeWith(t, {}, { now: () => now, models: 'm-start,m-a,m-b,m-c' })
+  const failing = ['m-a,m-b,m-c', 'm-b,m-c', 'm-c']
+  let spawned = 0
+  const spawn = made.spec.spawn
+  made.spec.spawn = () => {
+    const launch = spawn()
+    const fail = failing[Math.min(spawned, failing.length - 1)]
+    spawned++
+    return { ...launch, env: { ...launch.env, FAKE_ACP_SWITCH_FAIL: fail } }
+  }
+  for (let read = 1; read <= 3; read++) {
+    made.kick()
+    assert.notEqual(made.probing, undefined, `partial read ${read} starts`)
+    await made.probing
+    assert.equal(spawned, read)
+    assert.deepEqual(keptFile(home).unread, failing[read - 1].split(','), `read ${read} left ${failing[read - 1]} unread`)
+    assert.equal(keptFile(home).partialReads?.count, read, `the file counts partial read ${read}, whatever was unread`)
+    now += TEN_MIN + 60_000
+  }
+  made.kick()
+  assert.equal(made.probing, undefined, 'ten minutes after the third partial read no new probe starts')
+  assert.equal(spawned, 3)
+  assert.equal(limitWarns(warns).length, 1, `one limit warning: ${warns.join(' | ')}`)
+  assert.match(limitWarns(warns)[0], /m-c/)
+})
