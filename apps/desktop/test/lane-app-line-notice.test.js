@@ -99,7 +99,9 @@ test('the app hands each lane check the update log', () => {
   assert.match(call, /\blog: laneLog\b/)
 })
 
-const NOTICE = 'Plugins 3.191 wait for the app 3.191. Install the package to update.'
+// What the sidebar needs to say it, in the reader's language (bots-dsh desktop-update.js
+// updatePill): the reason and the line, never a finished English sentence.
+const NOTICE = { code: 'app-line', line: '3.191' }
 const out = { version: '3.191.0', state: 'available', page: 'https://github.com/automagik-si/automagik/releases/tag/desktop-v3.191.0' }
 const waiting = laneDecision(lane, context)
 
@@ -107,7 +109,7 @@ test('from the deb, an app update that is out says the plugins wait for it', () 
   assert.deepEqual(updatePresentation(out, { mode: 'notify', waiting }), { phase: 'available', version: '3.191.0', notice: NOTICE })
   const shown = updatePresentation(out, { mode: 'notify', waiting, lane: { changes: [], auto: true } })
   assert.equal(shown.phase, 'available')
-  assert.equal(shown.notice, NOTICE)
+  assert.deepEqual(shown.notice, NOTICE)
   assert.deepEqual(shown.app, { phase: 'available', version: '3.191.0', notice: NOTICE })
   assert.deepEqual(shown.plugins, { phase: 'idle', changes: [], auto: true })
 })
