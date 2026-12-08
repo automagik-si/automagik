@@ -3974,6 +3974,7 @@ const ZH = {
   "1 copy · Updated {time}": "1 copy · Updated {time}",
   "1 copy": "1 copy",
   "{count} copies": "{count} copies",
+  "Hide older revoked keys": "Hide older revoked keys",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the

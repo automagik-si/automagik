@@ -194,7 +194,8 @@ test('a new key is shown once, with a copy button and the warning, and is gone a
   await page.type('Claude Code')
   await page.press('Create key')
   assert.deepEqual(page.calls, [['create', 'Claude Code']])
-  const card = page.find(classed('bt-aa-new'))[0]
+  const [sheet] = page.find(node => node.type === 'dialog' && node.props['aria-label'] === 'Agent access')
+  const [card] = all(sheet, classed('bt-aa-new'))
   assert.match(textOf(card), /Key created for Claude Code/)
   assert.match(textOf(card), /Copy it now\. You will not see this key again\./)
   assert.equal(textOf(page.find(classed('bt-aa-code'))[0]), TOKEN)
@@ -268,6 +269,8 @@ test('older revoked keys fold away behind one row', async () => {
   assert.equal(page.find(classed('bt-aa-key')).length, 4)
   await page.press('Show 3 older revoked keys')
   assert.equal(page.find(classed('bt-aa-key')).length, 7)
+  await page.press('Hide older revoked keys')
+  assert.equal(page.find(classed('bt-aa-key')).length, 4)
 })
 
 test('the access log reads in plain words, with a before and after line and a status pill', async () => {

@@ -3,10 +3,11 @@
 // the listener and the log (src/host/agent-access.js); this page only shows them. A key's
 // value passes through here once, on creation, and is never read back.
 import { createElement as h, useEffect, useRef, useState } from 'react'
-import { CheckIcon, CopyIcon } from './icons.js'
+import { CheckIcon, CopyIcon, ShieldIcon } from './icons.js'
 import { KeyIcon } from './secret-card.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import { titleHeader } from './title-header.js'
+import { Sheet } from './sheet.js'
 
 // The same rule the host applies to a key's name (agent-access.js `create`).
 const NAME = /^[\w .-]{1,60}$/
@@ -214,7 +215,7 @@ function NewKey({ created, onDone }) {
       h('span', { className: 'bt-aa-warn', role: 'note' }, h(WarnIcon),
         failed ? t('Copying did not work here. Select the key and copy it by hand. You will not see it again.')
           : t('Copy it now. You will not see this key again.')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onDone }, t('Done'))))
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-sx-primary', onClick: onDone }, t('Done'))))
 }
 
 function CreateKey({ busy, onCreate }) {
@@ -230,7 +231,7 @@ function CreateKey({ busy, onCreate }) {
   }
   const wrong = asked && !valid
   return h('div', { className: 'bt-set-row bt-set-paste' },
-    h('div', { className: 'bt-aa-create' },
+    h('div', { className: 'bt-aa-create', 'data-label': t('Name for the new key') },
       h('input', {
         ref: input, className: 'bt-input', value: name, maxLength: 60, spellCheck: false, autoComplete: 'off',
         'aria-label': t('Name for the new key'), 'aria-invalid': wrong || undefined, 'aria-describedby': wrong ? 'bt-aa-name-help' : undefined,
@@ -354,50 +355,70 @@ export function AgentAccessPage({ actions, run, roster, Section }) {
     setConfirm(null)
     setCreated(null)
   })
-  const about = h('p', { key: 'about', className: 'bt-aa-about' },
-    t('Let an agent outside Automagik, like Claude Code on your laptop, read your chats and set up your Bots. Each agent gets a key of its own, and you can revoke it at any time.'))
+  const about = h('div', { className: 'bt-sx-intro' },
+    h('p', { className: 'bt-aa-about' },
+      t('Let an agent outside Automagik, like Claude Code on your laptop, read your chats and set up your Bots. Each agent gets a key of its own, and you can revoke it at any time.')),
+    h('span', { className: 'bt-sx-tile' }, h(ShieldIcon)))
   if (!view) {
-    return h('div', { className: 'bt-aa' }, titleHeader({ title: t('Agent access') }), about,
+    return h('div', { className: 'bt-sx bt-aa' }, titleHeader({ title: t('Agent access') }), about,
       h(Section, { title: t('Agent keys') }, h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Loading…')))))
   }
   const { live, revoked } = keyRows(view)
   const shown = older ? revoked : revoked.slice(0, REVOKED_SHOWN)
+  const done = () => setCreated(null)
   const keyRow = row => h(KeyRow, {
     key: row.id, row, audit: view.audit, busy, confirming: confirm === row.id,
     onAsk: () => setConfirm(row.id), onKeep: () => setConfirm(null), onRevoke: () => revoke(row.id),
   })
-  return h('div', { className: 'bt-aa' }, titleHeader({ title: t('Agent access') }), about,
+  return h('div', { className: 'bt-sx bt-aa' }, titleHeader({ title: t('Agent access') }), about,
     h(Section, { title: t('Agent keys · {count}', { count: live.length }) },
       h(CreateKey, { busy, onCreate: create }),
-      created ? h(NewKey, { key: created.id, created, onDone: () => setCreated(null) }) : null,
       view.tokens.length === 0 ? h('div', { className: 'bt-set-row' },
         h('span', { className: 'bt-set-hint' }, t('No keys yet. Create one for each agent you let in, so you can revoke them one by one.'))) : null,
       live.map(keyRow),
       shown.map(keyRow),
-      revoked.length > shown.length ? h('button', { type: 'button', className: 'bt-set-row bt-aa-more', onClick: () => setOlder(true) },
-        t('Show {count} older revoked keys', { count: revoked.length - shown.length })) : null),
+      revoked.length > REVOKED_SHOWN ? h('button', { type: 'button', className: 'bt-set-row bt-aa-more', 'aria-expanded': older,
+        onClick: () => setOlder(value => !value) },
+        older ? t('Hide older revoked keys') : t('Show {count} older revoked keys', { count: revoked.length - REVOKED_SHOWN })) : null),
     h(ConnectSection, { view, Section }),
-    h(LogSection, { view, roster, busy, onRefresh: () => run(refresh()), Section }))
+    h(LogSection, { view, roster, busy, onRefresh: () => run(refresh()), Section }),
+    created ? h(Sheet, { key: created.id, title: t('Agent access'), onClose: done },
+      h(NewKey, { created, onDone: done })) : null)
 }
 
 export const AGENT_ACCESS_CSS = `
-.bt-aa{display:flex;flex-direction:column;gap:20px}
-.bt-aa-about{margin:0;padding:0 4px;max-width:640px;font-size:13px;line-height:19px;color:var(--bt-ink-2)}
+.bt-sx.bt-aa{display:flex;flex-direction:column}
+.bt-aa .bt-aa-about{max-width:46rem}
 .bt-aa :is(.bt-soft,.bt-fb-primary,.bt-select,.bt-aa-more,.bt-aa-pre):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-aa .bt-input:focus-visible{border-color:var(--bt-accent);box-shadow:0 0 0 1px var(--bt-accent)}
-.bt-aa-create{display:flex;align-items:center;gap:8px}
-.bt-aa-create .bt-input{flex:1;min-width:0;height:34px}
-.bt-aa-create .bt-fb-primary{height:34px;padding:0 16px;font-size:13px}
+.bt-aa .bt-set-section+.bt-set-section{margin-top:15px}
+.bt-aa .bt-set-card>.bt-set-row{padding:11px 0}
+.bt-aa .bt-aa-create{display:grid;justify-items:start;gap:5px}
+.bt-aa .bt-aa-create::before{content:attr(data-label) / "";font:var(--bt-weight-strong,469) 15px/1.3 var(--bt-head-font,var(--bt-font))}
+.bt-aa .bt-aa-create .bt-input{box-sizing:border-box;width:100%;min-width:0;height:41px;padding:8px 11px;
+  border:1px solid var(--bt-sx-edge);border-radius:var(--st-r-seg,8px);background:var(--bt-sx-raised);box-shadow:none}
+.bt-aa .bt-aa-create .bt-fb-primary{height:36px;margin-top:25px;padding:7px 13px;border:1px solid transparent;
+  border-radius:var(--st-r-menu,12px);background:var(--bt-ink);color:var(--bt-main);font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font))}
+.bt-aa .bt-aa-create .bt-fb-primary:hover:not(:disabled){box-shadow:var(--st-clay,none),var(--st-lift,none)}
+.bt-aa .bt-aa-key,.bt-aa .bt-aa-line{min-height:58px}
+.bt-aa .bt-aa-name,.bt-aa .bt-aa-line>.bt-set-copy>span:first-child,.bt-aa .bt-aa-example-head>span:first-child,.bt-aa .bt-aa-what{
+  font:var(--bt-weight-title,536) 1.26rem/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
+.bt-aa .bt-aa-key .bt-set-copy{gap:8px}
+.bt-aa .bt-aa-key[data-confirm]{padding:12px;background:var(--bt-sx-pink);border-radius:var(--st-r-menu,12px)}
+.bt-aa .bt-soft.bt-aa-danger{color:var(--st-bad-strong,var(--bt-danger))}
+.bt-aa .bt-aa-pre{border:1px solid var(--bt-sx-line);border-radius:var(--st-r-menu,12px);background:var(--bt-sx-sunk)}
+.bt-aa .bt-aa-more{justify-content:flex-start}
 .bt-aa-problem{font-size:12px;line-height:16px;color:color-mix(in srgb,var(--st-bad-strong,var(--bt-danger)) 72%,var(--bt-ink))}
-.bt-aa-new{display:flex;flex-direction:column;gap:10px;padding:12px;background:color-mix(in srgb,var(--bt-accent) 6%,transparent)}
-.bt-aa-new-head{display:flex;align-items:center;gap:6px;font-size:13px;line-height:18px;font-weight:600}
-.bt-aa-new-head svg{flex:none;color:color-mix(in srgb,var(--bt-green) 70%,var(--bt-ink))}
-.bt-aa-secret{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 12px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-card)}
+.bt-sheet .bt-aa-new{display:flex;flex-direction:column;gap:15px}
+.bt-sheet .bt-aa-new-head{font:var(--bt-weight-title,536) 1.65rem/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
+.bt-sheet .bt-aa-new-head svg{display:none}
+.bt-sheet .bt-aa-secret{display:flex;align-items:center;gap:12px}
 .bt-aa-code{flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:18px;color:var(--bt-ink);overflow-wrap:anywhere;user-select:all}
-.bt-aa-new-foot{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
-.bt-aa-warn{flex:1;min-width:220px;display:flex;align-items:center;gap:6px;font-size:12px;line-height:16px;font-weight:500;color:color-mix(in srgb,var(--bt-star) 58%,var(--bt-ink))}
-.bt-aa-warn svg{flex:none}
-.bt-aa-new-foot .bt-soft{margin-left:auto}
+.bt-sheet .bt-aa-new-foot{display:grid;justify-items:start;gap:15px}
+.bt-sheet .bt-aa-warn{display:flex;align-items:flex-start;gap:9px;padding:10px 13px;width:100%;box-sizing:border-box;
+  border:1px solid var(--bt-sx-edge);border-inline-start:3px solid currentColor;border-radius:var(--st-r-seg,8px);
+  color:var(--st-warn-strong,var(--bt-ink));background:var(--bt-sx-raised);font-size:.875rem;line-height:1.4}
+.bt-aa-warn svg{margin-top:3px;flex:none}
 .bt-aa-copy span{min-width:0}
 .bt-aa-name{display:flex;align-items:center;gap:6px;min-width:0;font-weight:500}
 .bt-aa-name svg{flex:none;color:var(--bt-ink-2)}

@@ -44,7 +44,7 @@ const capitalize = word => word[0].toUpperCase() + word.slice(1)
 // Models is there only in a window without DSH's own settings, which carry the providers.
 export const PAGE_ICONS = {
   ...SETTINGS_ICONS, models: SlidersIcon, accounts: SignInIcon, 'hermes-remote': HermesMark, connectors: ConnectorIcon, capabilities: PlugIcon,
-  browser: GlobeIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, 'agent-access': KeyIcon,
+  browser: GlobeIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, 'agent-access': ShieldIcon,
   privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon,
 }
 

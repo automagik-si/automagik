@@ -4444,5 +4444,6 @@
   "Conflict": "Conflict",
   "1 copy · Updated {time}": "1 copy · Updated {time}",
   "1 copy": "1 copy",
-  "{count} copies": "{count} copies"
+  "{count} copies": "{count} copies",
+  "Hide older revoked keys": "Hide older revoked keys"
 }
