@@ -10,7 +10,7 @@ export function titleHeader({ key, title, count, back, action }) {
 }
 
 export const TITLE_HEADER_CSS = `
-.bt-app-section-head[data-title-head]{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:0;
+.bt-app-section-head[data-title-head]{display:flex;flex:none;align-items:center;justify-content:space-between;gap:12px;min-height:0;
   margin:0;padding:18px calc(var(--bt-title-inset,0px) + var(--bt-title-end-extra,0px)) 18px var(--bt-title-inset,0px);
   background:none;border:0;box-shadow:none}
 .bt-settings-scroll [data-title-head]{--bt-title-end-extra:36px}
