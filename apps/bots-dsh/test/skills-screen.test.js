@@ -630,7 +630,7 @@ test('#2078 Skills shows owner folders, both tree reports, and submits only a to
   assert.match(detailText, /scripts\/run\.sh.*bash/)
   assert.match(detailText, /references\/guide\.md.*Reference file/)
   assert.match(detailText, /Skipped files: 1/)
-  assert.match(detailText, /A Bot receives only the SKILL.md text/)
+  assert.ok(detailText.includes("Bots get this skill's scripts and references in a read-only folder, with its path, each time they use the skill. A script runs only through the Bot's own shell and permissions."))
   const report = walk(preview, node => node.type?.name === 'SkillReport')[0]
   assert.match(text(report.type(report.props)), /A deterministic warning.*A synthetic finding/)
   await match(preview, 'Save').props.onClick()

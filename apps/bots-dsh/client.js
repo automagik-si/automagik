@@ -923,7 +923,7 @@ var ZH2 = {
   "Use a link with a host name that has an IPv4 address. Numeric addresses and IPv6-only hosts are not accepted yet.": "请使用有 IPv4 地址的主机名链接。暂不支持数字地址或仅支持 IPv6 的主机。",
   "Replace from file": "从文件替换",
   "Replace from folder": "从文件夹替换",
-  "Scripts and references are stored with this skill but are not yet available to Bots. A Bot receives only the SKILL.md text.": "脚本和参考文件已随此技能保存，但 Bot 暂时还不能使用。Bot 只会收到 SKILL.md 的正文。",
+  "Bots get this skill's scripts and references in a read-only folder, with its path, each time they use the skill. A script runs only through the Bot's own shell and permissions.": "Bot 每次使用此技能时，都会收到存放其脚本和参考文件的只读文件夹及其路径。脚本只能通过 Bot 自己的 Shell 和权限运行。",
   "{size} bytes": "{size} 字节",
   "Reference file": "参考文件",
   "Skipped files: {count}": "已跳过的文件：{count}",
@@ -8391,6 +8391,23 @@ var SKILL_SOURCE = "automagik-skill";
 var SKILL_NOTICE = "automagik-skill-notice";
 var AGY_OFF_SKILLS_NOTICE = "Skills cannot be loaded in Antigravity with native tools off on this version";
 var SKILL_TOOL = "load_skill";
+var SKILL_FILES_LISTED = 50;
+function skillText(skill) {
+  const folder = skill.folder;
+  if (typeof folder?.path !== "string" || !folder.path || /[\r\n\u0085\u2028\u2029\p{Cc}\p{Cf}]/u.test(folder.path) || !Array.isArray(folder.files) || folder.files.length === 0) return skill.content;
+  const rows2 = folder.files.slice(0, SKILL_FILES_LISTED).map(({ path: path2, interpreter }) => `- ${path2}${interpreter ? ` (script: ${interpreter})` : ""}`);
+  const remaining = folder.files.length - SKILL_FILES_LISTED;
+  if (remaining > 0) rows2.push(`- and ${remaining} more ${remaining === 1 ? "file" : "files"}: list the folder to see them`);
+  return [
+    skill.content,
+    "",
+    "---",
+    "Skill files (read-only folder; the paths below are relative to it):",
+    folder.path,
+    ...rows2,
+    "The files are not executable. Run a script by passing it to its interpreter with your own shell tool."
+  ].join("\n");
+}
 var personParts = (content) => Array.isArray(content) ? content.filter((part) => part?.automagikSkill?.kind !== SKILL_SOURCE) : [];
 function chatPersonParts({ content, source }) {
   const original = source?.automagikSkillOriginalText;
@@ -8860,7 +8877,7 @@ var archiveFile = (name) => /\.(?:zip|tar\.gz|tgz)$/i.test(name);
 var archiveAccept = ".zip,.tar.gz,.tgz";
 var treeSkill = (item) => item?.source?.kind === "folder" || item?.source?.kind === "archive";
 var viewerRole = () => mountedViewer()?.role ?? bootView()?.role ?? "owner";
-var treeNote = () => t("Scripts and references are stored with this skill but are not yet available to Bots. A Bot receives only the SKILL.md text.");
+var treeNote = () => t("Bots get this skill's scripts and references in a read-only folder, with its path, each time they use the skill. A script runs only through the Bot's own shell and permissions.");
 function canManageSkills() {
   if (isRetired()) return false;
   const role = viewerRole();
