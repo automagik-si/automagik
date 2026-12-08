@@ -33,13 +33,13 @@ runInNewContext(outputFiles[0].text, {
 })
 const { SecretsPage } = module.exports
 
-function fixture({ rows, secrets = [], broken = false, present = undefined }) {
+function fixture({ rows, secrets = [], broken = false, present = undefined, vaultInstalled = true }) {
   const calls = []
   const states = new Map()
   const Section = ({ title, children }) => react.createElement('section', {}, title, ...children)
   const props = {
     roster: { byId: {}, bots: [], secrets, secretSources: { rows, broken },
-      ...(present === undefined ? {} : { secretSourcesPresent: present, vaultInstalled: true }) },
+      ...(present === undefined ? {} : { secretSourcesPresent: present, vaultInstalled }) },
     Section,
     actions: {
       secretSourceClear: name => { calls.push(['clear', name]); return Promise.resolve() },
@@ -88,7 +88,7 @@ test('a dual source shows both recovery actions with a stale or duplicated typed
     const h = fixture({ secrets, rows: [{ ...source, definedTwice: true }] })
     const summary = text(h.render())
     assert.match(summary, /Secrets · 1/)
-    assert.match(summary, /FIXTURE_KEYVault purposeDefined twice/)
+    assert.match(summary, /FIXTURE_KEYVault purposeFrom a vaultDefined twice/)
     assert.doesNotMatch(summary, /last used|Stale purpose/)
     assert.equal(nodes(h.render(), node => node.props.className === 'bt-secret-item').length, 1)
 
@@ -130,25 +130,25 @@ test('with Vault off or absent, a mapped-only row stays visible and offers no ac
     [true, 'Vault is off. Your keys are kept but cannot be used until you turn Vault on.'],
     [false, 'Vault is not installed. Install Vault in Settings > Plugins to save and use keys.'],
   ]) {
-    const { render } = fixture({})
-    const rendered = render(react.createElement(SecretsPage, {
-      roster: { secretSourcesPresent: false, vaultInstalled, secretSources: { rows: [source] } },
-      Section: 'section',
-      actions: {},
-    }))
+    const { render, click } = fixture({ rows: [source], present: false, vaultInstalled })
+    const rendered = render()
     const status = nodes(rendered, node => node.props.role === 'status')
     assert.equal(status.length, 1)
     assert.equal(text(status[0]), notice)
-    assert.match(text(rendered), /FIXTURE_KEYVault purposeUnavailableFrom a vault/)
+    assert.match(text(rendered), /FIXTURE_KEYVault purposeFrom a vaultUnavailable/)
     // Connect Bitwarden (bitwarden-card.js) is the page's setup entry, the way to turn Vault on,
-    // so it stays offered; the mapped-only row and the rest of the page offer no action.
+    // so it stays offered; the mapped-only row opens a read-only detail.
     const bitwarden = node => node?.props?.key === 'bitwarden'
     assert.equal(nodes(rendered, bitwarden).length, 1)
     const outside = node => Array.isArray(node) ? node.flatMap(outside)
       : !node || typeof node !== 'object' || bitwarden(node) ? []
         : [node, ...outside(node.props.children)]
-    assert.equal(outside(rendered).filter(node => node.type === 'button' || node.type === 'a'
-      || typeof node.props.onClick === 'function').length, 0)
+    const clickable = outside(rendered).filter(node => node.type === 'button' || node.type === 'a'
+      || typeof node.props.onClick === 'function')
+    assert.deepEqual(Array.from(clickable, node => node.props.className), ['bt-set-row bt-secret-summary'])
+    click(name)
+    const [detail] = nodes(render(), node => node.type === 'dialog')
+    assert.deepEqual(Array.from(nodes(detail, node => node.type === 'button'), node => node.props['aria-label']), ['Close'])
   }
 })
 

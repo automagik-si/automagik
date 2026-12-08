@@ -528,8 +528,11 @@ test('outside-page install stays inert, providers apply when Vault returns and c
   assert.deepEqual(h.scratchLoads, [installedUrl(h.profile, scratchEntry)])
   const copied = await storedCopy(t, h)
   const page = await copied.page()
-  await until(() => page.button('Import from Bitwarden') !== undefined, 'Settings did not offer the Bitwarden picker')
-  page.button('Import from Bitwarden').props.onClick()
+  const personal = page.find(node => node.props.className === 'bt-sx-choice'
+    && node.props.children[1]?.props.children[0] === 'Bitwarden')
+  await page.openProvider(text(personal))
+  await until(() => page.button('Connect') !== undefined, 'Settings did not offer Bitwarden Connect')
+  page.button('Connect').props.onClick()
   await page.ready()
   assert.ok(page.input('Email'))
   assert.ok(page.input('Bitwarden master password'))
@@ -570,8 +573,10 @@ test('outside-page install stays inert, providers apply when Vault returns and c
   await until(() => !provides(h, 'bitwarden'), 'the managed provider did not retire')
   assert.equal(copied.rt.secretValue(copied.name), undefined)
   assert.ok(copied.intact())
-  assert.equal((await copied.page()).button('Import from Bitwarden'), undefined)
-  assert.ok((await copied.page()).button('Import from Bitwarden Secrets Manager'))
+  const remaining = await copied.page()
+  assert.equal(remaining.find(node => node.props.className === 'bt-sx-choice' && node.props.children[1]?.props.children[0] === 'Bitwarden'), undefined)
+  await remaining.openProvider('Bitwarden Secrets Manager')
+  assert.ok(remaining.button('Connect'))
   assert.equal(provides(h, 'bitwarden-secrets'), true)
   await h.set(bitwarden, true)
   await until(() => provides(h, 'bitwarden'), 'the managed provider did not reapply')
@@ -624,8 +629,9 @@ test('shipped Bitwarden Settings imports after email, new-device and EU login an
       await page.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
       await page.ready()
     }
-    await until(() => page.button('Import from Bitwarden') !== undefined, 'Settings did not offer the Bitwarden picker')
-    page.button('Import from Bitwarden').props.onClick()
+    await page.openProvider('Bitwarden')
+    await until(() => page.button('Connect') !== undefined, 'Settings did not offer Bitwarden Connect')
+    page.button('Connect').props.onClick()
     await page.ready()
     const email = 'fixture@example.invalid'
     page.input('Email').props.ref.current.value = email
@@ -695,7 +701,8 @@ test("shipped Secrets Manager Settings lists every project's keys, and an import
   const order = () => visit(page.render(), node => node.props.role === 'heading'
     || node.props.role === 'status' && text(node) === 'No items').map(text)
 
-  page.button(entry).props.onClick()
+  await page.openProvider('Bitwarden Secrets Manager')
+  page.button('Connect').props.onClick()
   page.input('Bitwarden Secrets Manager access token').props.ref.current.value = fakeToken()
   await page.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
   await until(() => switches().length === 203, 'Settings did not list the Secrets Manager keys')
@@ -717,6 +724,7 @@ test("shipped Secrets Manager Settings lists every project's keys, and an import
   assert.ok(page.find(node => node.type === 'code' && text(node) === 'RENAMED'), 'the copy is in the Secrets list')
 
   page = await copied.page()
+  await page.openProvider('Bitwarden Secrets Manager')
   page.button(entry).props.onClick()
   await until(() => switches().length === 202, 'the listing did not hide the copied key')
   assert.deepEqual(order(), ['Alpha', 'Beta', 'No items', 'Gamma'])
@@ -725,6 +733,8 @@ test("shipped Secrets Manager Settings lists every project's keys, and an import
   page.find(node => node.type === 'button' && node.props['aria-expanded'] !== undefined && text(node).includes('RENAMED')).props.onClick()
   page.button('Delete').props.onClick()
   await page.button('Delete').props.onClick()
+  await page.openProvider('Bitwarden Secrets Manager')
+  page.button(entry).props.onClick()
   await until(() => toggle('BETA_KEY')?.props['aria-checked'] === false, 'the key did not come back after its copy was removed')
   assert.equal(copied.rt.secretValue('RENAMED'), undefined)
   assert.equal(switches().length, 203)
@@ -740,6 +750,7 @@ test("shipped Secrets Manager Settings lists every project's keys, and an import
   const { teamTag, storeId, storeRev } = state.secretSources.store
   await copied.call('secret-set', { store: { teamTag, storeId, storeRev }, name: 'TAKEN', value: randomBytes(24).toString('hex') })
   page = await copied.page()
+  await page.openProvider('Bitwarden Secrets Manager')
   page.button(entry).props.onClick()
   await until(() => toggle('BETA_KEY') !== undefined, 'Settings did not reload the key after saving a typed secret')
   copied.remember()
@@ -805,7 +816,8 @@ test('an upgraded profile keeps a component switched off under the renamed row',
   await until(() => provides(h, 'bitwarden-secrets'), 'Secrets Manager did not apply')
   const copied = await storedCopy(t, h)
   const page = await copied.page()
-  page.button('Import from Bitwarden Secrets Manager').props.onClick()
+  await page.openProvider('Bitwarden Secrets Manager')
+  page.button('Connect').props.onClick()
   page.input('Bitwarden Secrets Manager access token').props.ref.current.value = fakeToken()
   await page.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
   await until(() => visit(page.render(), node => node.props.role === 'switch').length === 203, 'Settings did not list the Secrets Manager keys')

@@ -58,8 +58,8 @@ function fixture({ connected = true, items = [[login], [api]], saved = [], listi
     await view.ready()
   }
   const open = async () => {
-    await view.ready()
-    await click('Import from 1Password')
+    await view.openProvider('1Password')
+    await click(connected ? 'Import from 1Password' : 'Connect')
     return view.render()
   }
   return { ...view, open, click, copies, tokens, itemCalls: () => itemCalls }
@@ -90,7 +90,7 @@ test('1Password uses vault headings and the listed field for each import switch'
   const card = fixture()
   const tree = await card.open()
   assert.deepEqual(visit(tree, node => node.props.role === 'heading').map(text), projects.map(row => row.name))
-  const rows = visit(tree, node => node.props.role === 'switch' || node.props.className === 'bt-set-hint')
+  const rows = visit(visit(tree, node => node.type === 'dialog')[0], node => node.props.role === 'switch' || node.props.className === 'bt-set-hint')
   const lastItem = rows.findIndex(node => node.props.role === 'switch' && node.props['aria-label'] === 'API_CREDENTIAL')
   const note = rows.findIndex(node => node.props.className === 'bt-set-hint' && text(node) === disclosure)
   assert.ok(lastItem >= 0 && note > lastItem)
@@ -114,7 +114,8 @@ test('1Password refuses a taken name and suggests a provider-specific fallback',
 
 test('1Password explains its selection after an empty vault list', async () => {
   const card = fixture({ items: [[], []] })
-  const hints = visit(await card.open(), node => node.props.className === 'bt-set-hint').map(text)
+  await card.open()
+  const hints = visit(card.find(node => node.type === 'dialog'), node => node.props.className === 'bt-set-hint').map(text)
   assert.deepEqual(hints.slice(-3), ['No items', 'No items', disclosure])
 })
 
