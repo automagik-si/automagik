@@ -111,9 +111,9 @@ test('the texts on coloured, selected and lifted grounds read the strong shade',
 })
 
 test('every red text reads the strong shade, so a card never shows two text reds', () => {
-  // Dots, fills and tints keep the brand's red. A `color` that reads the red is text, and reads
-  // the strong shade first; the two marks that are icons, not text, are named here.
-  const marks = ['.bt-hw-failed .bt-hw-result-icon', '.bt-mem-changes li svg']
+  // Dots, fills and tints keep the brand's red. A `color` that reads the red is text and reads the
+  // strong shade first; icon marks and the stale `!` status mark beside ink text are named here.
+  const marks = ['.bt-hw-failed .bt-hw-result-icon', '.bt-mem-changes li svg', '.bt-us-stale::before']
   const red = /var\(--(?:bt-danger|st-bad|clay-bad)(?![-\w])/
   const plain = []
   // Owner decision of 2026-12-08: the Secrets V3 surfaces use the approved prototype's exact --st-bad token.

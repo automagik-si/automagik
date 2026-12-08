@@ -3638,6 +3638,10 @@ var ZH2 = {
   "{count} calls without token counts": "{count} 次调用未报告 Token",
   "Tokens not reported · {calls} calls": "未报告 Token · {calls} 次调用",
   "Tokens not reported · 1 call": "未报告 Token · 1 次调用",
+  "1 call": "1 call",
+  "{count} calls": "{count} calls",
+  "Up {percent}%. {compare}": "Up {percent}%. {compare}",
+  "Down {percent}%. {compare}": "Down {percent}%. {compare}",
   "Not reported": "未报告",
   "1 call has no token counts; its tokens are not in these totals.": "有 1 次调用没有 Token 计数，其 Token 未计入这些总数。",
   "{count} calls have no token counts; their tokens are not in these totals.": "有 {count} 次调用没有 Token 计数，其 Token 未计入这些总数。",
@@ -24731,8 +24735,8 @@ function CharacterSelect({ bot, actions, run: run3, onClose, avatarImage: avatar
   const canManage = canManagePets();
   const look = botLookOf(bot);
   const stored = lookOf(bot);
-  const [swatch, setSwatch] = (0, import_react43.useState)(null);
-  const color = swatch ?? look.color;
+  const [swatch2, setSwatch] = (0, import_react43.useState)(null);
+  const color = swatch2 ?? look.color;
   const colorFor = (entry) => solver && entry.shape === "octopus" && color === "deepseek" ? defaultColor(bot.id) : color;
   const [local, setLocal] = (0, import_react43.useState)([]);
   const [browse, setBrowse] = (0, import_react43.useState)(false);
@@ -27280,34 +27284,84 @@ function NumberSetting({ label, value, min, max, integer = false, disabled, onSa
 }
 var COLUMNS = [["input", "Input"], ["output", "Output"], ["cacheRead", "Cache read"], ["cacheWrite", "Cache write"], ["calls", "Calls"], ["attempts", "Attempts"], ["retries", "Retries"]];
 var SCOPES = [["lastRequest", "Last request"], ["lastTurn", "Last turn"], ["session", "Current Session"], ["bot", "Bot total"]];
-function Statistics({ stats }) {
+function Statistics({ stats, action }) {
   const [scopeName, setScopeName] = (0, import_react51.useState)("session");
   const scope = stats?.scopes?.[scopeName];
+  const providers = scope?.byProvider ?? [];
   return (0, import_react51.createElement)(
     "div",
     { className: "bt-advanced-stats" },
-    (0, import_react51.createElement)("label", { className: "bt-advanced-select" }, t("Stats scope"), " ", (0, import_react51.createElement)("select", { "aria-label": t("Stats scope"), value: scopeName, onChange: (event) => setScopeName(event.target.value) }, SCOPES.map(([id, label]) => (0, import_react51.createElement)("option", { key: id, value: id }, t(label))))),
-    !stats ? (0, import_react51.createElement)("p", { className: "bt-set-hint" }, t("Loading…")) : !scope ? (0, import_react51.createElement)("p", { className: "bt-set-hint" }, t("No attributable attempts recorded for this scope.")) : (0, import_react51.createElement)(
+    (0, import_react51.createElement)(
       "div",
-      { className: "bt-advanced-table" },
+      { className: "bt-advanced-stats-tools" },
+      (0, import_react51.createElement)(
+        "label",
+        { className: "bt-advanced-select" },
+        t("Stats scope"),
+        " ",
+        (0, import_react51.createElement)(
+          "select",
+          { "aria-label": t("Stats scope"), value: scopeName, onChange: (event) => setScopeName(event.target.value) },
+          SCOPES.map(([id, label]) => (0, import_react51.createElement)("option", { key: id, value: id }, t(label)))
+        )
+      ),
+      action
+    ),
+    stats && stats.coverage?.status !== "complete" ? (0, import_react51.createElement)(
+      "p",
+      { role: "status", className: "bt-advanced-coverage" },
+      stats.scanning ? t("Accounting refresh in progress; totals may be incomplete.") : t("Partial accounting: some Session history could not be read.")
+    ) : null,
+    !scope ? (0, import_react51.createElement)(
+      "p",
+      { role: "status", className: "bt-advanced-empty" },
+      stats ? t("No attributable attempts recorded for this scope.") : t("Loading…")
+    ) : (0, import_react51.createElement)(
+      "div",
+      {
+        className: "bt-advanced-table",
+        tabIndex: 0,
+        "aria-label": t("Recorded model attempts")
+      },
       (0, import_react51.createElement)(
         "table",
         null,
         (0, import_react51.createElement)("caption", { className: "bt-sr" }, t("Recorded model attempts")),
-        (0, import_react51.createElement)("thead", null, (0, import_react51.createElement)("tr", null, (0, import_react51.createElement)("th", null, t("Use")), COLUMNS.map(([key, label]) => (0, import_react51.createElement)("th", { key, scope: "col" }, t(label))))),
-        (0, import_react51.createElement)("tbody", null, statsRows(scope).map(({ label, totals }) => (0, import_react51.createElement)("tr", { key: label }, (0, import_react51.createElement)("th", { scope: "row" }, label), COLUMNS.map(([key]) => (0, import_react51.createElement)("td", { key }, countText(totals?.[key]))))))
+        (0, import_react51.createElement)("thead", null, (0, import_react51.createElement)(
+          "tr",
+          null,
+          (0, import_react51.createElement)("th", { scope: "col" }, t("Use")),
+          COLUMNS.map(([key, label]) => (0, import_react51.createElement)("th", { key, scope: "col" }, t(label)))
+        )),
+        (0, import_react51.createElement)("tbody", null, statsRows(scope).map(({ label, totals }) => (0, import_react51.createElement)(
+          "tr",
+          { key: label },
+          (0, import_react51.createElement)("th", { scope: "row" }, label),
+          COLUMNS.map(([key]) => (0, import_react51.createElement)(
+            "td",
+            { key, "data-unknown": Number.isFinite(totals?.[key]) ? void 0 : "" },
+            countText(totals?.[key])
+          ))
+        )))
       )
     ),
-    ...(scope?.byProvider ?? []).map((provider, index) => (0, import_react51.createElement)(
-      "p",
-      { key: `${provider.provider}:${provider.semantics}:${index}`, className: "bt-set-hint" },
-      `${provider.provider || t("Unknown provider")} · `,
-      provider.cacheRatio ? `${t("Cache reads")} ${(provider.cacheRatio.ratio * 100).toFixed(1)}% (${countText(provider.cacheRatio.read)} / ${countText(provider.cacheRatio.prompt)} ${t("prompt tokens")}; ${provider.semantics})` : t("Cache ratio unavailable: missing fields or incompatible normalization.")
-    )),
-    (0, import_react51.createElement)("p", { className: "bt-set-hint" }, t("Input is reported input; unknown is not zero. Cache ratios use compatible prompt-token denominators, separately by provider.")),
-    (0, import_react51.createElement)("p", { className: "bt-set-hint" }, t("Request and turn scopes include attributable attempts only. Unlinked memory, steward, checkpoint, handoff and child overhead remain in Session or Bot totals. Scopes overlap; do not add them together.")),
-    stats?.coverage?.status !== "complete" && stats ? (0, import_react51.createElement)("p", { role: "status", className: "bt-set-hint" }, stats.scanning ? t("Accounting refresh in progress; totals may be incomplete.") : t("Partial accounting: some Session history could not be read.")) : null,
-    (0, import_react51.createElement)("p", { className: "bt-set-hint" }, t("Tokens and attempts only. Cache efficiency is not task success; no cost, timing or native-DSH effectiveness comparison is inferred."))
+    providers.length > 0 ? (0, import_react51.createElement)(
+      "div",
+      { className: "bt-advanced-providers" },
+      providers.map((provider, index) => (0, import_react51.createElement)(
+        "div",
+        { key: `${provider.provider}:${provider.semantics}:${index}`, className: "bt-advanced-provider" },
+        (0, import_react51.createElement)("strong", null, provider.provider || t("Unknown provider")),
+        (0, import_react51.createElement)("span", null, provider.cacheRatio ? `${t("Cache reads")} ${(provider.cacheRatio.ratio * 100).toFixed(1)}% (${countText(provider.cacheRatio.read)} / ${countText(provider.cacheRatio.prompt)} ${t("prompt tokens")}; ${provider.semantics})` : t("Cache ratio unavailable: missing fields or incompatible normalization."))
+      ))
+    ) : null,
+    (0, import_react51.createElement)(
+      "div",
+      { className: "bt-advanced-notes" },
+      (0, import_react51.createElement)("p", null, t("Input is reported input; unknown is not zero. Cache ratios use compatible prompt-token denominators, separately by provider.")),
+      (0, import_react51.createElement)("p", null, t("Request and turn scopes include attributable attempts only. Unlinked memory, steward, checkpoint, handoff and child overhead remain in Session or Bot totals. Scopes overlap; do not add them together.")),
+      (0, import_react51.createElement)("p", null, t("Tokens and attempts only. Cache efficiency is not task success; no cost, timing or native-DSH effectiveness comparison is inferred."))
+    )
   );
 }
 function AdvancedSettings({ bot, roster, actions, save, Card: Card3, Row: Row3, SwitchRow: SwitchRow2 }) {
@@ -27415,20 +27469,57 @@ function AdvancedSettings({ bot, roster, actions, save, Card: Card3, Row: Row3, 
         (0, import_react51.createElement)(SwitchRow2, { label: t("Daily memory tidy"), hint: t("Once a day, when this Bot’s own memory has changed, its model merges repeats, retires what is over and moves details into topics. It uses tokens every day, so it is off until you turn it on. The memory panel can undo the latest tidy."), on: memory?.tidy?.enabled === true, disabled: disabled || !memory?.tidy?.allowed || memory.tidy.always === true, onChange: (memoryTidy) => save({ memoryTidy }) }),
         (0, import_react51.createElement)("p", { className: "bt-set-hint bt-advanced-note", role: "status" }, !memory?.tidy ? t("Loading…") : !memory.tidy.allowed ? t("The daily memory tidy is disabled by the host configuration.") : memory.tidy.always ? t("The host configuration runs the daily memory tidy for every memory.") : memory.tidy.enabled ? t("The daily memory tidy is on for this Bot.") : t("The daily memory tidy is off for this Bot."))
       ),
-      (0, import_react51.createElement)(Card3, { title: t("Stats") }, (0, import_react51.createElement)("div", { className: "bt-set-row bt-bs-row bt-bs-stack" }, (0, import_react51.createElement)(Statistics, { stats: shown2?.stats }), (0, import_react51.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setRefresh((value) => value + 1), disabled: pending }, t("Refresh stats"))))
+      (0, import_react51.createElement)(
+        "div",
+        { className: "bt-advanced-stats-card" },
+        (0, import_react51.createElement)(
+          Card3,
+          { title: t("Stats") },
+          (0, import_react51.createElement)(
+            "div",
+            { className: "bt-set-row bt-bs-row bt-bs-stack" },
+            (0, import_react51.createElement)(Statistics, { stats: shown2?.stats, action: (0, import_react51.createElement)("button", {
+              type: "button",
+              className: "bt-soft bt-soft-sm bt-advanced-refresh",
+              onClick: () => setRefresh((value) => value + 1),
+              disabled: pending
+            }, t("Refresh stats")) })
+          )
+        )
+      )
     )
   );
 }
 var ADVANCED_SETTINGS_CSS = `
 .bt-advanced,.bt-advanced-body{display:flex;flex-direction:column;gap:18px;min-width:0}
 .bt-advanced-actions{gap:8px;flex-wrap:wrap}.bt-advanced-note{margin:0;padding:10px 14px}
-.bt-advanced-error{color:var(--st-bad-strong,var(--bt-danger));font-size:13px}.bt-advanced-stats{width:100%;min-width:0}
-.bt-advanced-select{display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px}
-.bt-advanced-select select{max-width:100%;background:var(--bt-main);color:var(--bt-ink);border:1px solid var(--bt-line);border-radius:6px;padding:4px}
-.bt-advanced-table{max-width:100%;overflow-x:auto}.bt-advanced-table table{width:100%;border-collapse:collapse;font-size:11px;font-variant-numeric:tabular-nums}
-.bt-advanced-table th,.bt-advanced-table td{padding:5px 6px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--bt-line)}
-.bt-advanced-table th:first-child{text-align:left}.bt-advanced-table tbody tr:first-child{font-weight:600}
-.bt-advanced-stats p{margin:10px 0 0;overflow-wrap:anywhere}
+.bt-advanced-error{color:var(--st-bad-strong,var(--bt-danger));font-size:13px}
+.bt-advanced-stats-card,.bt-advanced-stats-card *{box-sizing:border-box}
+.bt-advanced-stats-card .bt-set-section{gap:0}
+.bt-advanced-stats-card .bt-set-section>h3{padding:0;margin:0 0 12px;font:var(--bt-weight-strong,469) 23px/1.14 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em;color:var(--bt-ink)}
+.bt-advanced-stats-card .bt-set-card{border-inline:0;border-radius:0;border-block:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)));background:var(--st-paper,var(--bt-card));box-shadow:none;padding-bottom:13px}
+.bt-advanced-stats-card .bt-set-row{padding:0;border-radius:0;gap:0}
+.bt-advanced-stats-card .bt-advanced-stats{width:100%;min-width:0}
+.bt-advanced-stats-card .bt-advanced-stats-tools{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 12px;background:var(--st-raised,var(--bt-main));border-bottom:1px solid var(--st-line,var(--bt-line))}
+.bt-advanced-stats-card .bt-advanced-select{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0;font-size:14px;color:var(--bt-ink)}
+.bt-advanced-stats-card .bt-advanced-select select{max-width:100%;min-height:34px;padding:4px 8px;border:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)));border-radius:var(--st-r-seg,8px);background:var(--st-paper,var(--bt-card));color:var(--bt-ink);font:var(--bt-weight-strong,469) 14px/1.48 var(--bt-head-font,var(--bt-font))}
+.bt-advanced-stats-card .bt-advanced-refresh.bt-soft{min-height:34px;height:auto;padding:4px 9px;border-radius:999px;border:1px solid var(--st-line,var(--bt-line));background:var(--st-raised,var(--bt-main));box-shadow:none;color:var(--bt-ink);font:var(--bt-weight-strong,469) 14px/1.48 var(--bt-head-font,var(--bt-font))}
+.bt-advanced-stats-card .bt-advanced-refresh.bt-soft:hover:not(:disabled){background:var(--bt-hover);box-shadow:none;transform:none}
+.bt-advanced-stats-card .bt-advanced-refresh.bt-soft:disabled{opacity:.62;cursor:wait}
+.bt-advanced-stats-card .bt-advanced-coverage{margin:0;padding:9px 12px;font-size:13px;color:var(--st-warn,var(--bt-star))}
+.bt-advanced-stats-card .bt-advanced-empty{margin:0;padding:12px;font-size:14px;color:var(--bt-us-muted,color-mix(in srgb,var(--bt-ink) 72%,transparent));border-bottom:1px solid var(--st-line,var(--bt-line))}
+.bt-advanced-stats-card .bt-advanced-table{overflow-x:auto;min-width:0}
+.bt-advanced-stats-card table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+.bt-advanced-stats-card .bt-advanced-table :is(th,td){padding:9px;white-space:nowrap;text-align:right;border-bottom:1px solid var(--st-line,var(--bt-line))}
+.bt-advanced-stats-card .bt-advanced-table th:first-child{text-align:left;padding-left:12px}
+.bt-advanced-stats-card .bt-advanced-table thead th{font-weight:var(--bt-weight-title,536)}
+.bt-advanced-stats-card .bt-advanced-table tbody tr:first-child{background:var(--st-raised,var(--bt-main))}
+.bt-advanced-stats-card td[data-unknown]{color:color-mix(in srgb,var(--bt-ink) 72%,transparent)}
+.bt-advanced-stats-card .bt-advanced-providers{display:grid;gap:6px;padding:9px 12px;border-bottom:1px solid var(--st-line,var(--bt-line))}
+.bt-advanced-stats-card .bt-advanced-provider{display:flex;align-items:baseline;gap:12px;font-size:13px}
+.bt-advanced-stats-card .bt-advanced-provider strong{min-width:86px;flex:none;font-family:var(--bt-head-font,var(--bt-font));font-weight:var(--bt-weight-strong,469)}
+.bt-advanced-stats-card .bt-advanced-notes{display:grid;gap:10px;padding:9px 12px;font-size:13px;color:color-mix(in srgb,var(--bt-ink) 72%,transparent)}
+.bt-advanced-stats-card .bt-advanced-notes p{margin:0}
 `;
 
 // src/client/bot-settings.js
@@ -30424,7 +30515,7 @@ function SettingsCard({ target, note, roster, actions, useUpdate, startOpen = fa
   const openInSettings = () => actions.openSettings?.(target.page, target.id);
   return (0, import_react58.createElement)(
     "section",
-    { className: "bt-setcard", "data-open": open || void 0, "aria-label": t("Settings: {title}", { title: target.title }) },
+    { className: "bt-setcard", "data-page": target.page, "data-open": open || void 0, "aria-label": t("Settings: {title}", { title: target.title }) },
     (0, import_react58.createElement)(
       "div",
       { className: "bt-setcard-head" },
@@ -41356,7 +41447,7 @@ async function readFirstRun(signal) {
   });
   if (!response.ok) return false;
   const result = await response.json();
-  return result.ok === true && FLAGS.every((flag) => result.value?.[flag] === true);
+  return result.ok === true && FLAGS.every((flag2) => result.value?.[flag2] === true);
 }
 function OnboardingGate({ explicit, complete, classification, flags, read, current }) {
   const firstRunDone = (0, import_react83.useSyncExternalStore)(flags.subscribe, flags.getSnapshot);
@@ -44608,8 +44699,8 @@ function addRow(sum, row2) {
 function addTo(map, key, row2) {
   map.set(key, addRow(map.get(key) ?? blank2(), row2));
 }
-function summarize(view, range, keep = () => true, seriesOf = () => "all") {
-  const { buckets, from, to, before } = spanOf(range, view.now);
+function bucketIndex(range, now) {
+  const { buckets, from, to, before } = spanOf(range, now);
   const index = new Map(buckets.map((bucket, at) => [bucket.key, at]));
   const weeks = /* @__PURE__ */ new Map();
   const keyOf = (hour) => {
@@ -44621,6 +44712,25 @@ function summarize(view, range, keep = () => true, seriesOf = () => "all") {
     if (week === void 0) weeks.set(day2, week = dayKey(mondayOf(hourMs(day2))));
     return week;
   };
+  return { buckets, from, to, before, index, keyOf };
+}
+function laneSums(view, range, keep = () => true, keysOf) {
+  const { buckets, from, to, index, keyOf } = bucketIndex(range, view.now);
+  const lanes = /* @__PURE__ */ new Map();
+  for (const row2 of view.rows) {
+    const hour = row2[HOUR];
+    if (hour < from || hour > to || !keep(row2)) continue;
+    const at = index.get(keyOf(hour));
+    if (at === void 0) continue;
+    for (const key of keysOf(row2)) {
+      if (!lanes.has(key)) lanes.set(key, Array.from({ length: buckets.length }, blank2));
+      addRow(lanes.get(key)[at], row2);
+    }
+  }
+  return lanes;
+}
+function summarize(view, range, keep = () => true, seriesOf = () => "all") {
+  const { buckets, from, to, before, index, keyOf } = bucketIndex(range, view.now);
   const current = buckets.map((bucket) => ({ ...bucket, sum: blank2(), stacks: /* @__PURE__ */ new Map() }));
   const result = { buckets: current, total: blank2(), previous: 0, owners: /* @__PURE__ */ new Map(), models: /* @__PURE__ */ new Map(), kinds: /* @__PURE__ */ new Map() };
   for (const row2 of view.rows) {
@@ -44663,17 +44773,20 @@ function percent2(part, whole) {
 var import_react96 = require("react");
 var HEAT_WEEKS = 53;
 var TOP_SERIES = 7;
-var RING_R = 42;
-var RING = 2 * Math.PI * RING_R;
 var rangeLabel = (id) => ({ "24h": t("24 hours"), "7d": t("7 days"), "30d": t("30 days"), "12w": t("12 weeks"), "12m": t("12 months") })[id];
 var unitLabel = (unit) => ({ hour: t("Per hour"), day: t("Per day"), week: t("Per week"), month: t("Per month") })[unit];
 var MODEL_INKS = ["deepseek", "tangerine", "green", "violet", "sky", "rose", "yellow", "cyan", "magenta", "brown"];
-var PARTS2 = [["output", 1], ["input", 0.6], ["cacheRead", 0.32]];
-var partLabel = (part) => ({ output: t("Output"), input: t("Input"), cacheRead: t("Cache hit") })[part];
-var soften = (paint, strength = 1) => {
-  const mix = (color) => `color-mix(in srgb, ${color} ${Math.round(88 * strength)}%, var(--bt-card))`;
-  return paint.startsWith("linear-gradient(") ? paint.replace(/#[0-9a-f]{6}/gi, mix) : mix(paint);
-};
+var REST = "var(--bt-us-rest)";
+var MORE = "var(--bt-us-more)";
+function seriesColorOf(kind, face, rank) {
+  if (kind === "bot") return { paint: paintCss(face), solid: inkFill(face) };
+  const paint = kind === "more" ? MORE : kind === "model" && rank !== void 0 ? inkFill(MODEL_INKS[rank % MODEL_INKS.length]) : REST;
+  return { paint, solid: paint };
+}
+var flag = (on) => on ? "" : void 0;
+var paintStyle = ({ paint, solid }) => ({ "--paint": paint, "--paint-solid": solid });
+var emptySum = { total: 0, calls: 0, unreported: 0 };
+var noRange = () => t("Nothing in this range.");
 var full = (count) => new Intl.NumberFormat(dateLocale()).format(Math.round(count));
 var dates = (options) => new Intl.DateTimeFormat(dateLocale(), { timeZone: "UTC", ...options });
 var hourText = (ms) => `${String(new Date(ms).getUTCHours()).padStart(2, "0")}:00`;
@@ -44709,7 +44822,7 @@ function useTween(value) {
   const [shown2, setShown] = (0, import_react96.useState)(0);
   const from = (0, import_react96.useRef)(0);
   (0, import_react96.useEffect)(() => {
-    if (reducedMotion() || typeof requestAnimationFrame !== "function") {
+    if (reducedMotion() || globalThis.document?.body?.dataset?.btMotion === "quiet" || typeof requestAnimationFrame !== "function") {
       from.current = value;
       setShown(value);
       return void 0;
@@ -44729,12 +44842,12 @@ function useTween(value) {
   return shown2;
 }
 var glyphBox = (size, icon3) => (0, import_react96.createElement)("span", { className: "bt-us-glyph", style: { width: size, height: size } }, (0, import_react96.createElement)(icon3));
-function ModelGlyph({ name, paint, size }) {
-  return (0, import_react96.createElement)("span", {
-    className: "bt-us-model",
-    "aria-hidden": true,
-    style: { width: size, height: size, fontSize: Math.round(size * 0.42), background: `color-mix(in srgb, ${paint} 20%, var(--bt-card))`, color: `color-mix(in srgb, ${paint} 72%, var(--bt-ink))` }
-  }, (name.match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase());
+function ModelGlyph({ name, size }) {
+  return (0, import_react96.createElement)(
+    "span",
+    { className: "bt-us-model", "aria-hidden": true, style: { width: size, height: size } },
+    (name.match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase()
+  );
 }
 function ownerFace(owner, roster) {
   if (owner.kind === "bot") {
@@ -44747,8 +44860,7 @@ function ownerFace(owner, roster) {
       kind: "bot",
       name,
       sub: owner.deleted ? t("Deleted") : role.toLowerCase() === name.toLowerCase() ? "" : role,
-      paint: paintCss(colorOf(bot)),
-      stops: GRADIENTS[colorOf(bot)],
+      ...seriesColorOf("bot", colorOf(bot)),
       glyph: (size) => (0, import_react96.createElement)(BotAvatar, { bot, look, size, badge: false, live: false })
     };
   }
@@ -44758,7 +44870,7 @@ function ownerFace(owner, roster) {
       kind: "room",
       name: owner.name || t("Deleted group chat"),
       sub: owner.deleted ? t("Deleted") : t("Group chat"),
-      paint: "var(--bt-us-rest)",
+      ...seriesColorOf(owner.kind),
       glyph: (size) => room2 ? (0, import_react96.createElement)(RoomAvatar, { room: room2, roster, size }) : glyphBox(size, ChatsIcon)
     };
   }
@@ -44767,26 +44879,15 @@ function ownerFace(owner, roster) {
       kind: "agent",
       name: t("Tasks"),
       sub: owner.deleted ? t("Deleted") : "",
-      paint: "var(--bt-us-rest)",
+      ...seriesColorOf(owner.kind),
       glyph: (size) => glyphBox(size, ChatsIcon)
     };
   }
-  return { kind: "other", name: t("Other"), sub: "", paint: "var(--bt-us-rest)", glyph: (size) => glyphBox(size, ChatsIcon) };
+  return { kind: "other", name: t("Other"), sub: "", ...seriesColorOf(owner.kind), glyph: (size) => glyphBox(size, ChatsIcon) };
 }
 function kindLabel(kind, botFocus) {
   const labels = { chat: botFocus ? t("Own chat") : t("Conversations"), group: t("Group chats"), compaction: t("Compaction and handoff"), image: t("Image reading"), memory: t("Memory"), "session-title": t("Titles"), btw: t("Side chat"), side: t("Side chat"), other: t("Other") };
   return labels[kind] ?? kind;
-}
-function Tabs({ label, value, options, onChange, boxRef }) {
-  const names = options.map(([, text2]) => text2).join("\n");
-  const glide = useGlide(`${value}
-${names}`, { box: boxRef });
-  return (0, import_react96.createElement)(
-    "div",
-    { ref: glide.box, className: "bt-us-tabs", role: "group", "aria-label": label },
-    (0, import_react96.createElement)("span", { ref: glide.thumb, className: "bt-thumb", "aria-hidden": true }),
-    options.map(([id, text2, icon3]) => (0, import_react96.createElement)("button", { key: id, type: "button", "aria-pressed": value === id, onClick: () => onChange(id) }, icon3 ? (0, import_react96.createElement)(icon3) : null, text2))
-  );
 }
 var unreportedText = (count) => count === 1 ? t("1 call has no token counts; its tokens are not in these totals.") : t("{count} calls have no token counts; their tokens are not in these totals.", { count: full(count) });
 var callsOf = (sum) => sum.calls + (sum.parts ?? 0);
@@ -44794,184 +44895,92 @@ var callsText = (sum) => callsOf(sum) === 1 ? t("{tokens} tokens · 1 call", { t
 var missingText = (count) => count === 1 ? t("1 call without token counts") : t("{count} calls without token counts", { count: full(count) });
 var unreportedTokensText = (sum) => !(sum.unreported > 0) ? null : tokensUnreported(sum) ? callsOf(sum) === 1 ? t("Tokens not reported · 1 call") : t("Tokens not reported · {calls} calls", { calls: full(callsOf(sum)) }) : `${callsText(sum)} · ${missingText(sum.unreported)}`;
 var tokensTip = (sum = { total: 0, calls: 0, unreported: 0 }) => unreportedTokensText(sum) ?? t("{count} tokens", { count: full(sum.total) });
+var callCount = (sum) => callsOf(sum) === 1 ? t("1 call") : t("{count} calls", { count: full(callsOf(sum)) });
+function Tabs({ label, value, options, onChange, boxRef, picking }) {
+  return (0, import_react96.createElement)(
+    "div",
+    { ref: boxRef, className: `bt-us-tabs${boxRef ? "" : " bt-us-by"}`, role: "group", "aria-label": label },
+    options.map(([id, text2, icon3]) => (0, import_react96.createElement)("button", {
+      key: id,
+      type: "button",
+      "aria-pressed": value === id,
+      onClick: () => onChange(id),
+      ...id === "custom" ? { "aria-haspopup": "dialog", "aria-expanded": picking } : {}
+    }, icon3 ? (0, import_react96.createElement)(icon3) : null, text2))
+  );
+}
 function Stats({ range, total, previous }) {
   const shown2 = useTween(total.total);
-  const change = previous > 0 ? Math.round((total.total - previous) / previous * 100) : null;
-  const unreported = tokensUnreported(total);
-  const cell = (label, value) => (0, import_react96.createElement)("div", { className: "bt-us-stat" }, (0, import_react96.createElement)("span", { className: "bt-us-stat-label" }, label), (0, import_react96.createElement)("span", { className: "bt-us-stat-value" }, value));
-  return (0, import_react96.createElement)(
-    "section",
-    { className: "bt-us-stats", style: { "--i": 0 } },
-    (0, import_react96.createElement)(
-      "div",
-      { className: "bt-us-stat bt-us-stat-main" },
-      (0, import_react96.createElement)("span", { className: "bt-us-stat-label" }, lastText(range)),
-      unreported ? (0, import_react96.createElement)("span", { className: "bt-us-stat-value" }, t("Not reported")) : (0, import_react96.createElement)(
-        "span",
-        { className: "bt-us-stat-value" },
-        compact(shown2),
-        (0, import_react96.createElement)("small", null, t("tokens")),
-        change === null ? null : (0, import_react96.createElement)(
-          "span",
-          { className: "bt-us-delta", title: compareText(range) },
-          `${change >= 0 ? "↑" : "↓"} ${Math.abs(change)}%`
-        )
-      )
-    ),
-    cell(t("Cache reporting"), t("Unknown")),
-    cell(t("Output"), unreported ? t("Not reported") : compact(total.output)),
-    cell(t("Attempts"), full(total.calls)),
-    total.unreported > 0 ? (0, import_react96.createElement)("p", { className: "bt-set-hint", style: { gridColumn: "1 / -1", margin: 0 } }, unreportedText(total.unreported)) : null,
-    (0, import_react96.createElement)("p", { className: "bt-set-hint", style: { gridColumn: "1 / -1", margin: 0 } }, t("Legacy aggregates may omit provider fields. Use Bot Advanced Stats for compatible cache ratios and coverage."))
+  const missing = tokensUnreported(total);
+  const change = !missing && previous > 0 ? Math.round((total.total - previous) / previous * 100) : null;
+  const compare = change === null ? "" : compareText(range);
+  const cell = (label, value) => (0, import_react96.createElement)(
+    "div",
+    { className: "bt-us-stat" },
+    (0, import_react96.createElement)("span", { className: "bt-us-stat-label" }, label),
+    (0, import_react96.createElement)("strong", { className: "bt-us-stat-value" }, value)
   );
-}
-function niceTop(max) {
-  if (!(max > 0)) return 1;
-  const step2 = 10 ** Math.floor(Math.log10(max));
-  return [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((scale) => scale * step2).find((value) => value >= max);
-}
-function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick }) {
-  const [hover, setHover] = (0, import_react96.useState)(null);
-  const top = niceTop(Math.max(0, ...columns2.map((column) => column.total)));
-  const count = columns2.length;
-  const fillOf = new Map(series.map((entry) => [entry.key, entry.fill]));
-  const tipOf = new Map(tipSeries.map((entry) => [entry.key, entry]));
-  const tip = hover === null ? null : columns2[hover];
-  const tipSide = hover !== null && hover >= count / 2 ? { right: `calc(${(count - hover) / count * 100}% + 8px)` } : { left: `calc(${(hover + 1) / count * 100}% + 8px)` };
   return (0, import_react96.createElement)(
-    "section",
-    { className: "bt-us-card bt-us-chart", style: { "--i": 1 } },
+    "div",
+    { className: "bt-us-head" },
     (0, import_react96.createElement)(
       "div",
-      { className: "bt-us-card-head" },
-      (0, import_react96.createElement)("h3", null, t("Tokens over time"), (0, import_react96.createElement)("span", null, unitLabel(range.unit))),
-      onBy ? (0, import_react96.createElement)(Tabs, { label: t("Group usage by"), value: by, onChange: onBy, options: [["bot", t("By Bot")], ["model", t("By model")]] }) : null
-    ),
-    (0, import_react96.createElement)(
-      "div",
-      { className: "bt-us-chart-body" },
+      { className: "bt-us-stats" },
       (0, import_react96.createElement)(
         "div",
-        { className: "bt-us-plot", "data-hover": hover === null ? void 0 : "", onMouseLeave: () => setHover(null) },
-        [1, 0.5].map((level) => (0, import_react96.createElement)("div", { key: level, className: "bt-us-grid", style: { bottom: `${level * 100}%` } }, (0, import_react96.createElement)("span", null, compact(top * level)))),
-        (0, import_react96.createElement)("div", { className: "bt-us-grid bt-us-base", style: { bottom: 0 } }, (0, import_react96.createElement)("span", null, "0")),
+        { className: "bt-us-stat bt-us-stat-main" },
+        (0, import_react96.createElement)("div", { className: "bt-us-stat-label" }, lastText(range)),
         (0, import_react96.createElement)(
           "div",
-          { className: "bt-us-cols" },
-          columns2.map((column, at) => (0, import_react96.createElement)("div", {
-            key: `${range.from ? `${range.from}~${range.to}` : range.id}:${column.key}`,
-            className: "bt-us-col",
-            "data-on": hover === at ? "" : void 0,
-            onMouseEnter: () => setHover(at)
-          }, column.total > 0 ? (0, import_react96.createElement)(
-            "div",
-            { className: "bt-us-stack", style: { height: `${column.total / top * 100}%`, "--i": at } },
-            column.parts.map(([key, value]) => value > 0 ? (0, import_react96.createElement)("i", { key, style: { flexGrow: value, background: fillOf.get(key) } }) : null)
-          ) : (0, import_react96.createElement)("div", { className: "bt-us-stub" })))
-        ),
-        tip ? (0, import_react96.createElement)(
-          "div",
-          { className: "bt-us-tip", style: tipSide },
-          (0, import_react96.createElement)("div", { className: "bt-us-tip-title" }, tip.title),
-          (0, import_react96.createElement)("div", { className: "bt-us-tip-total" }, tokensTip(tip.sum)),
-          tip.tip.filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]).map(([key, value]) => (0, import_react96.createElement)(
-            "div",
-            { key, className: "bt-us-tip-row" },
-            (0, import_react96.createElement)("i", { className: "bt-us-dot", style: { background: tipOf.get(key)?.fill } }),
-            (0, import_react96.createElement)("span", null, tipOf.get(key)?.name),
-            (0, import_react96.createElement)("b", null, compact(value))
-          ))
-        ) : null
+          { className: "bt-us-stat-value" },
+          (0, import_react96.createElement)(
+            "strong",
+            { className: "bt-us-hero-num", "data-missing": flag(missing), title: missing ? t("Not reported") : full(total.total) },
+            missing ? t("Not reported") : compact(shown2)
+          ),
+          missing ? null : (0, import_react96.createElement)("span", null, t("tokens")),
+          change === null ? null : (0, import_react96.createElement)("span", {
+            className: "bt-us-delta",
+            tabIndex: 0,
+            title: compare,
+            "aria-label": change >= 0 ? t("Up {percent}%. {compare}", { percent: change, compare }) : t("Down {percent}%. {compare}", { percent: -change, compare })
+          }, `${change >= 0 ? "↑" : "↓"} ${Math.abs(change)}%`)
+        )
       ),
-      (0, import_react96.createElement)(
-        "div",
-        { className: "bt-us-ticks", "aria-hidden": true },
-        // A preset counts its labels back from now; a picked span forward from its first day.
-        columns2.map((column, at) => (0, import_react96.createElement)(
-          "span",
-          { key: column.key, "data-now": at === count - 1 && range.ends !== false ? "" : void 0 },
-          (range.from ? at : count - 1 - at) % range.stride === 0 ? column.tick : ""
-        ))
-      )
+      cell(t("Output"), missing ? t("Not reported") : compact(total.output)),
+      cell(t("Attempts"), full(total.calls))
     ),
-    series.length > 1 || series[0]?.pick ? (0, import_react96.createElement)(
-      "div",
-      { className: "bt-us-legend" },
-      series.map((entry) => (0, import_react96.createElement)(entry.pick ? "button" : "span", {
-        key: entry.key,
-        className: "bt-us-key",
-        ...entry.pick ? { type: "button", onClick: () => onPick(entry.pick) } : {}
-      }, (0, import_react96.createElement)("i", { className: "bt-us-dot", style: { background: entry.fill } }), entry.name))
-    ) : null
-  );
-}
-function Row2({ kind, glyph, name, sub, sum, whole, fill: fill3, index, onClick }) {
-  const width = whole > 0 ? Math.max(sum.total > 0 ? 2 : 0, sum.total / whole * 100) : 0;
-  const unreported = tokensUnreported(sum);
-  return (0, import_react96.createElement)(
-    onClick ? "button" : "div",
-    {
-      className: "bt-us-row",
-      "data-kind": kind,
-      style: { "--i": index },
-      title: unreportedTokensText(sum) ?? callsText(sum),
-      ...onClick ? { type: "button", onClick } : {}
-    },
-    glyph ? (0, import_react96.createElement)("span", { className: "bt-us-row-glyph" }, glyph) : null,
     (0, import_react96.createElement)(
-      "span",
-      { className: "bt-us-row-body" },
-      (0, import_react96.createElement)(
-        "span",
-        { className: "bt-us-row-line" },
-        (0, import_react96.createElement)("span", { className: "bt-us-row-name" }, name),
-        sub ? (0, import_react96.createElement)("span", { className: "bt-us-row-sub" }, sub) : null
-      ),
-      (0, import_react96.createElement)("span", { className: "bt-us-track" }, (0, import_react96.createElement)("span", { style: { width: `${width}%`, background: fill3 } }))
-    ),
-    unreported ? (0, import_react96.createElement)("span", { className: "bt-us-row-num" }, (0, import_react96.createElement)("small", null, t("Not reported"))) : (0, import_react96.createElement)("span", { className: "bt-us-row-num" }, (0, import_react96.createElement)("b", null, compact(sum.total)), (0, import_react96.createElement)("small", null, `${percent2(sum.total, whole)}%`))
-  );
-}
-function ListCard({ title, count, index, children }) {
-  return (0, import_react96.createElement)(
-    "section",
-    { className: "bt-us-card", style: { "--i": index } },
-    (0, import_react96.createElement)("div", { className: "bt-us-card-head" }, (0, import_react96.createElement)("h3", null, title, count === void 0 ? null : (0, import_react96.createElement)("span", null, count))),
-    (0, import_react96.createElement)("div", { className: "bt-us-rows" }, children)
+      "div",
+      { className: "bt-us-accounting" },
+      total.unreported > 0 ? (0, import_react96.createElement)("p", { className: "bt-us-missing" }, (0, import_react96.createElement)("i", { "aria-hidden": true }), unreportedText(total.unreported)) : null,
+      (0, import_react96.createElement)("p", null, (0, import_react96.createElement)("strong", null, t("Cache reporting")), ` · ${t("Unknown")}`),
+      (0, import_react96.createElement)("p", null, t("Legacy aggregates may omit provider fields. Use Bot Advanced Stats for compatible cache ratios and coverage."))
+    )
   );
 }
 function Profile({ face, share, range, total }) {
-  const arc = Math.max(0, Math.min(1, share)) * RING;
+  const copy2 = tokensUnreported(total) ? tokensTip(total) : range.from ? t("{share}% of all usage from {span}", { share: percent2(share, 1), span: spanText(range.from, range.to) }) : t("{share}% of all usage in the last {range}", { share: percent2(share, 1), range: rangeLabel(range.id) });
   return (0, import_react96.createElement)(
-    "section",
-    { className: "bt-us-profile" },
+    "div",
+    { className: "bt-us-profile", style: paintStyle(face) },
     (0, import_react96.createElement)(
-      "span",
-      { className: "bt-us-ring" },
-      (0, import_react96.createElement)(
-        "svg",
-        { viewBox: "0 0 96 96", "aria-hidden": true },
-        face.stops ? (0, import_react96.createElement)("defs", null, (0, import_react96.createElement)(
-          "linearGradient",
-          { id: "bt-us-ring-paint", x1: 0, y1: 1, x2: 1, y2: 0 },
-          face.stops.map(([offset, color]) => (0, import_react96.createElement)("stop", { key: offset, offset, stopColor: color }))
-        )) : null,
-        (0, import_react96.createElement)("circle", { className: "bt-us-ring-track", cx: 48, cy: 48, r: RING_R }),
-        arc > 0 ? (0, import_react96.createElement)("circle", { className: "bt-us-ring-arc", cx: 48, cy: 48, r: RING_R, style: { stroke: face.stops ? "url(#bt-us-ring-paint)" : face.paint, strokeDasharray: `${arc} ${RING}` } }) : null
-      ),
-      (0, import_react96.createElement)("span", { className: "bt-us-ring-face" }, face.glyph(64))
+      "div",
+      { className: "bt-us-ring", style: { "--paint": face.solid, "--share": `${share * 100}%` } },
+      (0, import_react96.createElement)("div", { className: "bt-us-ring-face" }, face.glyph(48))
     ),
     (0, import_react96.createElement)(
       "div",
-      { className: "bt-us-profile-copy" },
-      (0, import_react96.createElement)("h3", null, face.name),
-      face.sub ? (0, import_react96.createElement)("span", { className: "bt-us-profile-sub" }, face.sub) : null,
-      (0, import_react96.createElement)("span", { className: "bt-us-profile-share" }, tokensUnreported(total) ? unreportedTokensText(total) : range.from ? t("{share}% of all usage from {span}", { share: percent2(share, 1), span: spanText(range.from, range.to) }) : t("{share}% of all usage in the last {range}", { share: percent2(share, 1), range: rangeLabel(range.id) }))
+      null,
+      (0, import_react96.createElement)("h2", null, face.name),
+      face.sub ? (0, import_react96.createElement)("p", null, face.sub) : null,
+      (0, import_react96.createElement)("p", { className: "bt-us-profile-share" }, copy2)
     )
   );
 }
 var monthOf = (ms) => Date.UTC(yearOf(ms), new Date(ms).getUTCMonth(), 1);
 var addMonths = (ms, count) => Date.UTC(yearOf(ms), new Date(ms).getUTCMonth() + count, 1);
+var dayFormat = () => dates({ month: "long", day: "numeric", weekday: "short" }).format;
 function SpanPicker({ span, today, oldest, active: active2, near, onPick, onClose }) {
   const box = (0, import_react96.useRef)(null);
   const todayMs = hourMs(today);
@@ -44980,14 +44989,17 @@ function SpanPicker({ span, today, oldest, active: active2, near, onPick, onClos
   const [anchor, setAnchor] = (0, import_react96.useState)(null);
   const [hover, setHover] = (0, import_react96.useState)(null);
   (0, import_react96.useEffect)(() => {
+    box.current?.focus();
+    const focusCustom = () => near.current?.querySelector("[aria-haspopup=dialog]")?.focus();
     const onDown = (event) => {
       if (![box, near].some((ref) => ref.current?.contains(event.target))) onClose();
     };
     const onKey = (event) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onClose();
-      }
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      focusCustom();
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey, true);
@@ -44995,172 +45007,439 @@ function SpanPicker({ span, today, oldest, active: active2, near, onPick, onClos
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, []);
-  const [low, high] = anchor ? [anchor, hover ?? anchor].sort() : span ? [span.from, span.to] : [null, null];
+  }, [near, onClose]);
   const press = (key) => {
-    if (!anchor) {
+    if (anchor) {
+      const [from, to] = [anchor, key].sort();
+      onPick(from, to);
+    } else {
       setAnchor(key);
-      return;
+      setHover(key);
     }
-    const [from, to] = [anchor, key].sort();
-    onPick(from, to);
   };
+  const preview = anchor ? [anchor, hover ?? anchor].sort() : span ? [span.from, span.to] : null;
   const weekdays = (0, import_react96.useMemo)(() => Array.from({ length: 7 }, (_, at) => dates({ weekday: "narrow" }).format(Date.UTC(2024, 0, 1 + at))), []);
-  const month = (start2, side) => {
-    const length = new Date(addMonths(start2, 1) - DAY_MS).getUTCDate();
+  const dateText = dayFormat();
+  const month = (start2) => {
+    const length = (addMonths(start2, 1) - start2) / DAY_MS;
     const lead = (new Date(start2).getUTCDay() + 6) % 7;
-    const cells = Array.from({ length: lead }, (_, at) => (0, import_react96.createElement)("span", { key: `b${at}` }));
-    for (let day2 = 1; day2 <= length; day2 += 1) {
-      const ms = start2 + (day2 - 1) * DAY_MS;
-      const key = dayKey(ms);
-      const weekday = (lead + day2 - 1) % 7;
-      const flag = (on) => on ? "" : void 0;
-      cells.push((0, import_react96.createElement)("button", {
-        key,
-        type: "button",
-        className: "bt-us-day",
-        disabled: ms > todayMs,
-        "aria-label": dates({ year: "numeric", month: "long", day: "numeric", weekday: "short" }).format(ms),
-        "aria-pressed": key === low || key === high,
-        "data-in": flag(low !== null && key >= low && key <= high),
-        "data-start": flag(key === low),
-        "data-end": flag(key === high),
-        "data-l": flag(weekday === 0 || day2 === 1),
-        "data-r": flag(weekday === 6 || day2 === length),
-        "data-today": flag(key === today),
-        "data-has": flag(active2.has(key)),
-        onMouseEnter: () => setHover(key),
-        onClick: () => press(key)
-      }, (0, import_react96.createElement)("b", null, day2)));
-    }
-    const nav2 = side === "left" ? (0, import_react96.createElement)("button", { type: "button", className: "bt-us-month-nav", "data-side": "left", "aria-label": t("Previous month"), disabled: start2 <= oldest, onClick: () => setRight(addMonths(right, -1)) }, (0, import_react96.createElement)(ChevronLeftIcon)) : (0, import_react96.createElement)("button", { type: "button", className: "bt-us-month-nav", "data-side": "right", "aria-label": t("Next month"), disabled: start2 >= thisMonth, onClick: () => setRight(addMonths(right, 1)) }, (0, import_react96.createElement)(ChevronRightIcon));
     return (0, import_react96.createElement)(
-      "div",
+      "section",
       { key: start2, className: "bt-us-month" },
-      (0, import_react96.createElement)("div", { className: "bt-us-month-head" }, nav2, (0, import_react96.createElement)("span", null, dates({ year: "numeric", month: "long" }).format(start2))),
-      (0, import_react96.createElement)("div", { className: "bt-us-weekdays", "aria-hidden": true }, weekdays.map((name, at) => (0, import_react96.createElement)("span", { key: at }, name))),
-      (0, import_react96.createElement)("div", { className: "bt-us-days", onMouseLeave: () => setHover(null) }, cells)
+      (0, import_react96.createElement)("h3", null, dates({ year: "numeric", month: "long" }).format(start2)),
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-us-days" },
+        weekdays.map((name, at) => (0, import_react96.createElement)("span", { key: `w${at}`, "aria-hidden": true }, name)),
+        Array.from({ length: lead }, (_, at) => (0, import_react96.createElement)("span", { key: `b${at}` })),
+        Array.from({ length }, (_, at) => {
+          const ms = start2 + at * DAY_MS;
+          const key = dayKey(ms);
+          return (0, import_react96.createElement)("button", {
+            key,
+            type: "button",
+            className: "bt-us-day",
+            disabled: ms > todayMs,
+            "aria-label": dateText(ms),
+            "aria-current": key === today ? "date" : void 0,
+            "aria-pressed": Boolean(span && span.from <= key && key <= span.to),
+            "data-preview": flag(anchor && preview[0] <= key && key <= preview[1]),
+            "data-has": flag(active2.has(key)),
+            onMouseEnter: () => setHover(key),
+            onFocus: () => setHover(key),
+            onClick: () => press(key)
+          }, at + 1);
+        })
+      )
     );
   };
   const shortcuts = [
-    ["month", t("This month"), dayKey(thisMonth), today],
-    ["last", t("Last month"), dayKey(addMonths(thisMonth, -1)), dayKey(thisMonth - DAY_MS)],
-    ["year", t("This year"), `${today.slice(0, 4)}-01-01`, today]
+    [t("This month"), dayKey(thisMonth), today],
+    [t("Last month"), dayKey(addMonths(thisMonth, -1)), dayKey(thisMonth - DAY_MS)],
+    [t("This year"), `${today.slice(0, 4)}-01-01`, today]
   ];
-  const count = low === null ? 0 : Math.round((hourMs(high) - hourMs(low)) / DAY_MS) + 1;
+  const move2 = (step2, event) => {
+    const next = addMonths(right, step2);
+    if (step2 < 0 ? addMonths(next, -1) <= oldest : next >= thisMonth) box.current?.focus();
+    else event.currentTarget.focus();
+    setRight(next);
+  };
   return (0, import_react96.createElement)(
-    "div",
-    { ref: box, className: "bt-us-pick", role: "dialog", "aria-label": t("Custom range") },
+    "section",
+    { ref: box, className: "bt-us-pick", role: "dialog", tabIndex: -1, "aria-label": t("Custom range") },
     (0, import_react96.createElement)(
       "div",
-      { className: "bt-us-pick-quick" },
-      shortcuts.map(([id, label, from, to]) => (0, import_react96.createElement)("button", {
-        key: id,
-        type: "button",
-        "aria-pressed": span?.from === from && span?.to === to,
-        onClick: () => onPick(from, to)
-      }, label))
+      { className: "bt-us-pick-top" },
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-us-pick-quick" },
+        shortcuts.map(([label, from, to]) => (0, import_react96.createElement)("button", { key: label, type: "button", onClick: () => onPick(from, to) }, label))
+      ),
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-us-pick-nav" },
+        (0, import_react96.createElement)("button", { type: "button", className: "bt-us-month-nav", "aria-label": t("Previous month"), disabled: addMonths(right, -1) <= oldest, onClick: (event) => move2(-1, event) }, (0, import_react96.createElement)(ChevronLeftIcon)),
+        (0, import_react96.createElement)("button", { type: "button", className: "bt-us-month-nav", "aria-label": t("Next month"), disabled: right >= thisMonth, onClick: (event) => move2(1, event) }, (0, import_react96.createElement)(ChevronRightIcon))
+      )
     ),
-    (0, import_react96.createElement)("div", { className: "bt-us-pick-months" }, month(addMonths(right, -1), "left"), month(right, "right")),
+    (0, import_react96.createElement)("div", { className: "bt-us-pick-months" }, month(addMonths(right, -1)), month(right)),
     (0, import_react96.createElement)(
-      "div",
-      { className: "bt-us-pick-foot", role: "status" },
-      (0, import_react96.createElement)("span", null, anchor ? t("Pick the last day") : t("Pick the first day")),
-      low === null ? null : (0, import_react96.createElement)("span", null, (0, import_react96.createElement)("b", null, spanText(low, high)), ` · ${daysText(count)}`)
+      "footer",
+      { className: "bt-us-pick-foot", "aria-live": "polite" },
+      (0, import_react96.createElement)("strong", null, anchor ? t("Pick the last day") : t("Pick the first day")),
+      (0, import_react96.createElement)("span", null, preview ? `${spanText(...preview)} · ${daysText(spanRange(...preview).days)}` : "")
     )
   );
 }
-function Heat({ view, keep, paint, index }) {
-  const [hover, setHover] = (0, import_react96.useState)(null);
-  const today = hourMs(`${view.now.slice(0, 10)} 00`);
-  const first = mondayOf(today) - (HEAT_WEEKS - 1) * 7 * DAY_MS;
-  const from = dayKey(first);
-  const daily = /* @__PURE__ */ new Map();
-  for (const row2 of view.rows) {
-    const day2 = row2[HOUR].slice(0, 10);
-    if (day2 < from || !keep(row2)) continue;
-    const sum = daily.get(day2) ?? { total: 0, calls: 0, unreported: 0, parts: 0 };
-    sum.total += tokensOf(row2);
-    sum.calls += row2[CALLS];
-    sum.unreported += unreportedOf(row2);
-    sum.parts += partsOf(row2);
-    daily.set(day2, sum);
+function moveInspection(event, step2 = 1) {
+  const { key, currentTarget: target } = event;
+  const deltas = step2 === 7 ? { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1 } : { ArrowLeft: -1, ArrowRight: 1 };
+  if (key !== "Home" && key !== "End" && !Object.hasOwn(deltas, key)) return;
+  const peers = [...target.parentElement.querySelectorAll("[data-pos]")];
+  const next = key === "Home" ? peers[0] : key === "End" ? peers.at(-1) : peers.find((peer) => Number(peer.dataset.pos) === Number(target.dataset.pos) + deltas[key]);
+  if (!next) return;
+  peers.find((peer) => peer.tabIndex === 0)?.setAttribute("tabindex", "-1");
+  next.tabIndex = 0;
+  next.focus();
+  event.preventDefault();
+}
+function measureChart(part) {
+  const calls = tokensUnreported(part.total);
+  const valueOf = (bucket) => calls ? callsOf(bucket.sum) : bucket.sum.total;
+  const max = Math.max(0, ...part.buckets.map(valueOf));
+  const step2 = max > 0 ? 10 ** Math.floor(Math.log10(max)) : 1;
+  const top = calls ? Math.max(1, max) : [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((n) => n * step2).find((n) => n >= max) ?? max;
+  const labels = calls ? [top, ...top > 1 ? [Math.floor(top / 2)] : [], 0] : max > 1 ? [top, top / 2, 0] : max > 0 ? [top, 0] : [0];
+  return { calls, valueOf, top, labels };
+}
+var swatch = (paint) => (0, import_react96.createElement)("i", { className: "bt-us-dot", "aria-hidden": true, style: { "--paint": paint } });
+var stub = (sum) => (0, import_react96.createElement)("span", { className: sum.unreported ? "bt-us-stub bt-us-hatched" : "bt-us-stub" });
+function Inspector({ part, columns: columns2, active: active2, laneTotals }) {
+  const column = active2 && columns2[active2.index];
+  let contents = counted(part.total) ? "" : noRange();
+  if (column) {
+    const sum = active2.lane === null ? column.sum : laneTotals.get(active2.lane)?.[active2.index] ?? emptySum;
+    const parts = active2.lane === null ? column.parts.filter((piece) => piece.value > 0).sort((a, b) => b.value - a.value) : [];
+    contents = [
+      (0, import_react96.createElement)(
+        "div",
+        { key: "head", className: "bt-us-tip-head" },
+        (0, import_react96.createElement)("strong", null, column.title),
+        (0, import_react96.createElement)("span", { className: "bt-us-tip-total" }, tokensTip(sum))
+      ),
+      parts.length > 0 ? (0, import_react96.createElement)(
+        "div",
+        { key: "parts", className: "bt-us-tip-parts" },
+        parts.map((piece) => (0, import_react96.createElement)("span", { key: piece.key }, swatch(piece.paint), piece.name, (0, import_react96.createElement)("strong", null, compact(piece.value))))
+      ) : null
+    ];
   }
-  const most = Math.max(0, ...[...daily.values()].map((sum) => sum.total));
-  const levels = [0.3, 0.52, 0.76, 1];
-  const months = [];
-  const cells = [];
-  for (let week = 0; week < HEAT_WEEKS; week += 1) {
-    const monday = first + week * 7 * DAY_MS;
-    if (week > 0 && new Date(monday).getUTCMonth() !== new Date(monday - 7 * DAY_MS).getUTCMonth()) {
-      months.push((0, import_react96.createElement)("span", { key: week, style: { gridColumn: week + 1 } }, dates({ month: "short" }).format(monday)));
-    }
-    for (let day2 = 0; day2 < 7; day2 += 1) {
-      const ms = monday + day2 * DAY_MS;
-      const value = daily.get(dayKey(ms))?.total ?? 0;
-      const level = value > 0 ? Math.max(1, Math.ceil(4 * Math.sqrt(value / most))) : 0;
-      cells.push((0, import_react96.createElement)("span", {
-        key: ms,
-        className: "bt-us-cell",
-        style: { "--w": week },
-        "data-on": hover?.ms === ms ? "" : void 0,
-        "data-future": ms > today ? "" : void 0,
-        "data-today": ms === today ? "" : void 0,
-        onMouseEnter: ms > today ? void 0 : () => setHover({ ms, week, day: day2 })
-      }, level > 0 ? (0, import_react96.createElement)("i", { style: { background: soften(paint, levels[level - 1]) } }) : null));
-    }
-  }
-  const tipSide = hover ? {
-    ...hover.week >= HEAT_WEEKS / 2 ? { right: `calc(${(HEAT_WEEKS - hover.week) / HEAT_WEEKS * 100}% + 8px)` } : { left: `calc(${(hover.week + 1) / HEAT_WEEKS * 100}% + 8px)` },
-    ...hover.day < 4 ? { top: `calc(${hover.day / 7 * 100}% - 2px)` } : { top: "auto", bottom: `calc(${(6 - hover.day) / 7 * 100}% - 2px)` }
-  } : null;
-  const active2 = [...daily.values()].filter(counted).length;
-  const summary = active2 === 1 ? t("Active on 1 day in the last year") : t("Active on {count} days in the last year", { count: active2 });
+  return (0, import_react96.createElement)("div", { className: "bt-us-tip", "aria-live": "polite", "data-active": flag(column) }, contents);
+}
+function Chart({ range, part, columns: columns2, face, by, onBy, active: active2, inspect, laneTotals, highlight, plotKey }) {
+  const { calls, valueOf, top, labels } = measureChart(part);
+  const title = calls ? t("Calls") : t("Tokens over time");
+  const last = columns2.length - 1;
   return (0, import_react96.createElement)(
-    "section",
-    { className: "bt-us-card bt-us-heat", style: { "--i": index } },
-    (0, import_react96.createElement)("div", { className: "bt-us-card-head" }, (0, import_react96.createElement)("h3", null, t("Activity")), (0, import_react96.createElement)("span", { className: "bt-us-head-note" }, summary)),
-    (0, import_react96.createElement)("div", { className: "bt-us-heat-months", "aria-hidden": true }, months),
+    "div",
+    { className: "bt-us-chart" },
     (0, import_react96.createElement)(
       "div",
-      { className: "bt-us-heat-plot", onMouseLeave: () => setHover(null) },
-      (0, import_react96.createElement)("div", { className: "bt-us-heat-grid", role: "img", "aria-label": summary }, cells),
-      hover ? (0, import_react96.createElement)(
-        "div",
-        { className: "bt-us-tip bt-us-heat-tip", style: tipSide },
-        (0, import_react96.createElement)("div", { className: "bt-us-tip-title" }, dates({ month: "long", day: "numeric", weekday: "short" }).format(hover.ms)),
-        (0, import_react96.createElement)("div", { className: "bt-us-tip-total" }, tokensTip(daily.get(dayKey(hover.ms))))
-      ) : null
+      { className: "bt-us-chart-copy" },
+      (0, import_react96.createElement)("div", { className: "bt-us-chart-title" }, (0, import_react96.createElement)("h2", null, title), (0, import_react96.createElement)("span", null, unitLabel(range.unit))),
+      face ? null : (0, import_react96.createElement)(Tabs, { label: t("Group usage by"), value: by, onChange: onBy, options: [["bot", t("By Bot")], ["model", t("By model")]] }),
+      (0, import_react96.createElement)(Inspector, { part, columns: columns2, active: active2, laneTotals })
     ),
     (0, import_react96.createElement)(
       "div",
-      { className: "bt-us-heat-scale", "aria-hidden": true },
-      t("Light"),
-      levels.map((level) => (0, import_react96.createElement)("span", { key: level, className: "bt-us-cell" }, (0, import_react96.createElement)("i", { style: { background: soften(paint, level) } }))),
-      t("Heavy")
+      { key: plotKey, className: "bt-us-plot", "data-calls": flag(calls), style: { "--n": columns2.length } },
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-us-yaxis", "aria-hidden": true },
+        labels.map((value) => (0, import_react96.createElement)("span", { key: value, style: { "--y": `${value / top * 100}%` } }, calls ? full(value) : compact(value)))
+      ),
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-us-cols", role: "group", "aria-label": title },
+        columns2.map((column, index) => {
+          const value = valueOf(column);
+          const segments2 = calls ? [{ key: "calls", paint: face?.paint ?? "var(--st-warn,var(--bt-star))", value }] : column.segments;
+          return (0, import_react96.createElement)("button", {
+            key: column.key,
+            type: "button",
+            className: "bt-us-col",
+            "data-lit": flag(active2?.index === index),
+            "aria-label": `${column.title} · ${tokensTip(column.sum)}`,
+            ...inspect(index, null)
+          }, value > 0 ? (0, import_react96.createElement)(
+            "span",
+            { className: "bt-us-stack", style: { "--height": `${value / top * 100}%` } },
+            segments2.filter((piece) => piece.value > 0).map((piece) => (0, import_react96.createElement)("i", {
+              key: piece.key,
+              "data-track": piece.track,
+              "data-dim": flag(piece.track && highlight && highlight !== piece.track),
+              style: { "--paint": piece.paint, "--amount": `${piece.value / value * 100}%` }
+            }))
+          ) : stub(column.sum));
+        })
+      ),
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-us-ticks", "aria-hidden": true },
+        columns2.map((column, index) => (range.from ? index : last - index) % range.stride === 0 ? (0, import_react96.createElement)("span", { key: column.key, "data-now": flag(index === last && !range.from), style: { gridColumn: index + 1 } }, column.tick) : null)
+      )
+    )
+  );
+}
+function Row2({ glyph, name, sub, sum, whole, colors, flat, onClick, onHighlight }) {
+  const unreported = tokensUnreported(sum);
+  const clearHighlight = () => onHighlight?.(false);
+  return (0, import_react96.createElement)(
+    onClick ? "button" : "div",
+    {
+      className: "bt-us-row",
+      "data-flat": flag(flat),
+      style: paintStyle(colors),
+      title: unreportedTokensText(sum) ?? callsText(sum),
+      ...onClick ? {
+        type: "button",
+        onClick,
+        onMouseEnter: () => onHighlight?.(true),
+        onFocus: () => onHighlight?.(true),
+        onMouseLeave: (event) => {
+          if (!event.currentTarget.matches(":focus-visible")) clearHighlight();
+        },
+        onBlur: clearHighlight
+      } : {}
+    },
+    (0, import_react96.createElement)(
+      "span",
+      { className: "bt-us-row-id" },
+      glyph ? (0, import_react96.createElement)("span", { className: "bt-us-row-glyph" }, glyph) : null,
+      (0, import_react96.createElement)(
+        "span",
+        null,
+        (0, import_react96.createElement)("strong", { className: "bt-us-row-name" }, name),
+        sub ? (0, import_react96.createElement)("small", { className: "bt-us-row-sub" }, sub) : null
+      )
+    ),
+    (0, import_react96.createElement)(
+      "span",
+      { className: "bt-us-row-num", "data-unreported": flag(unreported) },
+      (0, import_react96.createElement)("strong", null, unreported ? t("Not reported") : compact(sum.total)),
+      (0, import_react96.createElement)("small", null, unreported ? callCount(sum) : `${percent2(sum.total, whole)}%`)
+    ),
+    flat && !unreported ? (0, import_react96.createElement)(
+      "span",
+      { className: "bt-us-track", "aria-hidden": true },
+      (0, import_react96.createElement)("span", { style: { "--fill": `${whole > 0 ? sum.total / whole * 100 : 0}%` } })
+    ) : null
+  );
+}
+function LaneRow({ columns: columns2, sums, active: active2, inspect, lane, inSeries, plotKey, ...row2 }) {
+  const peak = Math.max(1, ...sums.map((sum) => sum.total));
+  return (0, import_react96.createElement)(
+    "div",
+    { className: "bt-us-line", "data-series": flag(inSeries) },
+    (0, import_react96.createElement)(Row2, row2),
+    (0, import_react96.createElement)(
+      "div",
+      { key: plotKey, className: "bt-us-lane", role: "group", "aria-label": row2.name, style: { ...paintStyle(row2.colors), "--n": columns2.length } },
+      columns2.map((column, index) => {
+        const sum = sums[index];
+        return (0, import_react96.createElement)(
+          "button",
+          {
+            key: column.key,
+            type: "button",
+            className: "bt-us-lane-cell",
+            "data-lit": flag(active2?.index === index),
+            "aria-label": `${column.title} · ${tokensTip(sum)}`,
+            ...inspect(index, lane)
+          },
+          sum.total > 0 ? (0, import_react96.createElement)("i", { className: "bt-us-lane-bar", style: { "--height": `${sum.total / peak * 100}%` } }) : stub(sum),
+          sum.total > 0 && sum.unreported > 0 ? (0, import_react96.createElement)("i", { className: "bt-us-lane-mark" }) : null
+        );
+      })
+    )
+  );
+}
+function ListCard({ title, count, flat, children }) {
+  return (0, import_react96.createElement)(
+    "section",
+    { className: `bt-us-card ${flat ? "bt-us-secondary" : "bt-us-lanes"}` },
+    (0, import_react96.createElement)("div", { className: "bt-us-card-head" }, (0, import_react96.createElement)("h3", null, title, count === void 0 ? null : (0, import_react96.createElement)("span", null, count))),
+    flat ? (0, import_react96.createElement)("div", { className: "bt-us-secondary-grid" }, children) : children
+  );
+}
+function Heat({ view, days, solid }) {
+  const [hover, setHover] = (0, import_react96.useState)(null);
+  const [focused, setFocused] = (0, import_react96.useState)(null);
+  const [pinned, setPinned] = (0, import_react96.useState)(null);
+  const scroller = (0, import_react96.useRef)(null);
+  (0, import_react96.useEffect)(() => {
+    if (scroller.current) scroller.current.scrollLeft = scroller.current.scrollWidth;
+  }, [view]);
+  const today = hourMs(view.now.slice(0, 10));
+  const first = mondayOf(today) - (HEAT_WEEKS - 1) * 7 * DAY_MS;
+  const months = [];
+  const monthLabel = dates({ month: "short" });
+  const dateText = dayFormat();
+  for (let month = monthOf(today); month >= monthOf(first) && months.length < 12; month = addMonths(month, -1)) {
+    const column = 1 + Math.floor((Math.max(first, mondayOf(month)) - first) / (7 * DAY_MS));
+    months.push((0, import_react96.createElement)("span", { key: month, style: { gridColumn: `${column} / span 3` } }, monthLabel.format(month)));
+  }
+  const daily = Array.from({ length: HEAT_WEEKS * 7 }, (_, index) => days.get(dayKey(first + index * DAY_MS)) ?? emptySum);
+  const most = Math.max(1, ...daily.map((sum) => sum.total));
+  const active2 = daily.filter(counted).length;
+  const selected = hover ?? focused ?? pinned;
+  return (0, import_react96.createElement)(
+    "section",
+    { className: "bt-us-heat", style: { "--paint-solid": solid } },
+    (0, import_react96.createElement)(
+      "div",
+      { className: "bt-us-heat-label" },
+      (0, import_react96.createElement)("h2", null, t("Activity")),
+      (0, import_react96.createElement)("p", { className: "bt-us-head-note" }, active2 === 1 ? t("Active on 1 day in the last year") : t("Active on {count} days in the last year", { count: active2 })),
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-us-day-tip", "aria-live": "polite" },
+        selected === null ? null : (0, import_react96.createElement)("strong", { className: "bt-us-tip-total" }, `${dateText(selected)} · ${tokensTip(days.get(dayKey(selected)))}`)
+      ),
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-us-heat-legend" },
+        (0, import_react96.createElement)("span", null, t("Light")),
+        [1, 2, 3, 4].map((level) => (0, import_react96.createElement)("i", { key: level, className: "bt-us-cell", "data-level": level, "aria-hidden": true })),
+        (0, import_react96.createElement)("span", null, t("Heavy"))
+      )
+    ),
+    (0, import_react96.createElement)(
+      "div",
+      { className: "bt-us-heat-scroll", ref: scroller },
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-us-heat-inner" },
+        (0, import_react96.createElement)("div", { className: "bt-us-heat-months", "aria-hidden": true }, months),
+        (0, import_react96.createElement)(
+          "div",
+          { className: "bt-us-heat-grid", role: "group", "aria-label": t("Activity") },
+          daily.map((sum, index) => {
+            const ms = first + index * DAY_MS;
+            if (ms > today) return (0, import_react96.createElement)("span", { key: ms, className: "bt-us-cell", "data-future": "", "aria-hidden": true });
+            return (0, import_react96.createElement)("button", {
+              key: ms,
+              type: "button",
+              className: "bt-us-cell",
+              "data-pos": index,
+              tabIndex: ms === today ? 0 : -1,
+              "data-level": Math.ceil(4 * Math.sqrt(sum.total / most)),
+              "data-hatched": flag(tokensUnreported(sum)),
+              "aria-current": ms === today ? "date" : void 0,
+              "aria-label": `${dateText(ms)} · ${tokensTip(sum)}`,
+              onMouseEnter: () => setHover(ms),
+              onMouseLeave: () => setHover(null),
+              onFocus: () => setFocused(ms),
+              onBlur: () => setFocused(null),
+              onClick: () => setPinned(ms),
+              onKeyDown: (event) => moveInspection(event, 7)
+            });
+          })
+        )
+      )
     )
   );
 }
 function Skeleton2() {
+  const skel = () => (0, import_react96.createElement)("i", { className: "bt-us-skel" });
   return (0, import_react96.createElement)(
     "div",
-    { className: "bt-us", "aria-busy": true },
-    (0, import_react96.createElement)("div", { className: "bt-us-skel", style: { height: 32, width: "min(320px, 100%)", borderRadius: 999 } }),
+    { className: "bt-us" },
     (0, import_react96.createElement)(
       "div",
-      { className: "bt-us-sheet bt-us-skel-sheet" },
-      (0, import_react96.createElement)("div", { className: "bt-us-skel", style: { height: 94 } }),
-      (0, import_react96.createElement)("div", { className: "bt-us-skel", style: { height: 318 } }),
+      { className: "bt-us-loading", role: "status", "aria-busy": true, "aria-label": t("Loading…") },
+      (0, import_react96.createElement)("span", { className: "bt-us-skel bt-us-load-strip" }),
+      (0, import_react96.createElement)("div", { className: "bt-us-load-figures" }, skel(), skel(), skel()),
       (0, import_react96.createElement)(
         "div",
-        { className: "bt-us-pair" },
-        (0, import_react96.createElement)("div", { className: "bt-us-skel", style: { height: 200 } }),
-        (0, import_react96.createElement)("div", { className: "bt-us-skel", style: { height: 200 } })
+        { className: "bt-us-sheet" },
+        Array.from({ length: 7 }, (_, key) => (0, import_react96.createElement)("div", { key, className: "bt-us-load-lane" }, skel(), skel()))
       )
     )
   );
 }
 var focusOf = (id) => typeof id !== "string" ? null : id.startsWith("model:") ? { kind: "model", key: id.slice("model:".length) } : id.startsWith("owner:") ? { kind: "owner", key: id.slice("owner:".length) } : null;
+var ownerLane = (at) => `o${at}`;
+var modelLane = (at) => `m${at}`;
+var kindLane = (at) => `k${at}`;
+var isBot = (owner) => owner?.kind === "bot" || owner?.kind === "agent";
+var ranked = (sums) => [...sums].filter(([, sum]) => counted(sum)).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls);
+function shapeUsage(view, range, roster, focusId, by) {
+  const focus = focusOf(focusId);
+  const faces = view.owners.map((owner) => ownerFace(owner, roster));
+  const lifetime = /* @__PURE__ */ new Map();
+  for (const row2 of view.rows) lifetime.set(row2[MODEL], (lifetime.get(row2[MODEL]) ?? 0) + tokensOf(row2));
+  const modelRanks = new Map([...lifetime].sort((a, b) => b[1] - a[1]).map(([model], rank) => [model, rank]));
+  const models = view.models.map((model, at) => {
+    const name = model.name || model.model || t("Unknown model");
+    return { name, sub: model.providerName ?? model.provider, ...seriesColorOf("model", null, modelRanks.get(at)), glyph: (size) => (0, import_react96.createElement)(ModelGlyph, { name, size }) };
+  });
+  const ownerAt = focus?.kind === "owner" ? view.owners.findIndex((owner) => owner.key === focus.key) : -1;
+  const modelAt = focus?.kind === "model" ? view.models.findIndex((model) => model.key === focus.key) : -1;
+  const face = ownerAt >= 0 ? faces[ownerAt] : modelAt >= 0 ? models[modelAt] : null;
+  const keep = ownerAt >= 0 ? (row2) => row2[OWNER] === ownerAt : modelAt >= 0 ? (row2) => row2[MODEL] === modelAt : () => true;
+  const all = summarize(view, range, void 0, (row2) => by === "model" ? modelLane(row2[MODEL]) : isBot(faces[row2[OWNER]]) ? ownerLane(row2[OWNER]) : "rest");
+  const part = face ? summarize(view, range, keep) : all;
+  const days = /* @__PURE__ */ new Map();
+  let first = view.now;
+  for (const row2 of view.rows) {
+    const hour = row2[HOUR];
+    if (hour < first) first = hour;
+    if (!keep(row2)) continue;
+    const day2 = hour.slice(0, 10);
+    const sum = days.get(day2) ?? { ...emptySum, parts: 0 };
+    sum.total += tokensOf(row2);
+    sum.calls += row2[CALLS];
+    sum.unreported += unreportedOf(row2);
+    sum.parts += partsOf(row2);
+    days.set(day2, sum);
+  }
+  const activeDays = new Set([...days].filter(([, sum]) => counted(sum)).map(([day2]) => day2));
+  const oldest = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12));
+  const owners = ranked(part.owners);
+  const bots = owners.filter(([at]) => isBot(faces[at]));
+  const rest2 = owners.filter(([at]) => !isBot(faces[at]));
+  const usedModels = ranked(part.models);
+  const kinds = ranked(part.kinds);
+  const series = [];
+  if (!face) {
+    const byModel = by === "model";
+    const charted = (byModel ? usedModels : bots).filter(([, sum]) => sum.total > 0);
+    for (const [at] of charted.slice(0, TOP_SERIES)) {
+      const track = byModel ? modelLane(at) : ownerLane(at);
+      const entry = byModel ? models[at] : faces[at];
+      series.push({ key: track, name: entry.name, paint: entry.paint, track });
+    }
+    if (charted.length > TOP_SERIES) series.push({ key: "more", name: byModel ? t("More models") : t("More Bots"), ...seriesColorOf("more") });
+    if (!byModel && rest2.some(([, sum]) => sum.total > 0)) series.push({ key: "rest", name: t("Other"), ...seriesColorOf("other") });
+  }
+  const seriesKeys = new Set(series.filter((entry) => entry.track).map((entry) => entry.track));
+  const columns2 = part.buckets.map((bucket) => {
+    const segments2 = face ? [{ key: "all", paint: face.paint, value: bucket.sum.total }] : series.map((entry) => ({
+      ...entry,
+      value: entry.key === "more" ? [...bucket.stacks].filter(([key]) => key !== "rest" && !seriesKeys.has(key)).reduce((sum, [, value]) => sum + value, 0) : bucket.stacks.get(entry.key) ?? 0
+    }));
+    const parts = face ? [
+      { key: "output", name: t("Output"), paint: face.solid, value: bucket.sum.output },
+      { key: "input", name: t("Input"), paint: `color-mix(in srgb,${face.solid} 65%,var(--st-paper,var(--bt-card)))`, value: bucket.sum.input },
+      { key: "cacheRead", name: t("Cache hit"), paint: `color-mix(in srgb,${face.solid} 42%,var(--st-paper,var(--bt-card)))`, value: bucket.sum.cacheRead }
+    ] : segments2;
+    return { ...bucket, tick: tickOf(range, bucket), title: titleOf2(range, bucket), segments: segments2, parts };
+  });
+  const keysOf = face ? (row2) => [ownerAt >= 0 ? modelLane(row2[MODEL]) : ownerLane(row2[OWNER]), kindLane(row2[KIND])] : by === "model" ? (row2) => [modelLane(row2[MODEL])] : (row2) => [ownerLane(row2[OWNER])];
+  const laneTotals = laneSums(view, range, keep, keysOf);
+  return { faces, models, ownerAt, face, all, part, series, seriesKeys, columns: columns2, laneTotals, owners, bots, rest: rest2, usedModels, kinds, days, activeDays, oldest };
+}
 function UsagePage({ roster, actions, focusId }) {
   const [view, setView] = (0, import_react96.useState)(null);
   const [error, setError] = (0, import_react96.useState)("");
@@ -45168,8 +45447,11 @@ function UsagePage({ roster, actions, focusId }) {
   const [span, setSpan] = (0, import_react96.useState)(null);
   const [picking, setPicking] = (0, import_react96.useState)(false);
   const [by, setBy] = (0, import_react96.useState)("bot");
+  const [hover, setHover] = (0, import_react96.useState)(null);
+  const [focused, setFocused] = (0, import_react96.useState)(null);
+  const [pinned, setPinned] = (0, import_react96.useState)(null);
+  const [highlight, setHighlight] = (0, import_react96.useState)(null);
   const tabs = (0, import_react96.useRef)(null);
-  const focus = focusOf(focusId);
   (0, import_react96.useEffect)(() => {
     let stopped = false;
     let timer;
@@ -45193,373 +45475,399 @@ function UsagePage({ roster, actions, focusId }) {
     };
   }, []);
   const today = view?.now.slice(0, 10);
-  const range = rangeId === "custom" && span ? { ...spanRange(span.from, span.to), ends: span.to >= today } : RANGES.find((item) => item.id === rangeId);
-  const shaped = (0, import_react96.useMemo)(() => {
-    if (!view) return null;
-    const faces2 = view.owners.map((owner) => ownerFace(owner, roster));
-    const lifetime = /* @__PURE__ */ new Map();
-    for (const row2 of view.rows) lifetime.set(row2[MODEL], (lifetime.get(row2[MODEL]) ?? 0) + tokensOf(row2));
-    const modelPaint = new Map([...lifetime].sort((a, b) => b[1] - a[1]).map(([model], rank) => [model, `var(--bt-ink-${MODEL_INKS[rank % MODEL_INKS.length]})`]));
-    const models2 = view.models.map((model, at) => {
-      const name = model.name || model.model || t("Unknown model");
-      const paint = modelPaint.get(at) ?? "var(--bt-us-rest)";
-      return { kind: "model", name, sub: model.providerName ?? model.provider, paint, glyph: (size) => (0, import_react96.createElement)(ModelGlyph, { name, paint, size }) };
-    });
-    const ownerAt2 = focus?.kind === "owner" ? view.owners.findIndex((owner) => owner.key === focus.key) : -1;
-    const modelAt = focus?.kind === "model" ? view.models.findIndex((model) => model.key === focus.key) : -1;
-    const isBot2 = (at) => ["bot", "agent"].includes(view.owners[at]?.kind);
-    const all2 = summarize(view, range, void 0, (row2) => by === "bot" ? isBot2(row2[OWNER]) ? `o${row2[OWNER]}` : "rest" : `m${row2[MODEL]}`);
-    const keep2 = ownerAt2 >= 0 ? (row2) => row2[OWNER] === ownerAt2 : modelAt >= 0 ? (row2) => row2[MODEL] === modelAt : () => true;
-    const face2 = ownerAt2 >= 0 ? faces2[ownerAt2] : modelAt >= 0 ? models2[modelAt] : null;
-    const part2 = face2 ? summarize(view, range, keep2) : all2;
-    const activeDays2 = /* @__PURE__ */ new Set();
-    let first = view.now;
-    for (const row2 of view.rows) {
-      if (row2[HOUR] < first) first = row2[HOUR];
-      if (keep2(row2) && (row2[CALLS] > 0 || tokensOf(row2) > 0 || partsOf(row2) > 0)) activeDays2.add(row2[HOUR].slice(0, 10));
-    }
-    const oldest2 = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12));
-    const ranked2 = (map) => [...map].filter(([, sum]) => counted(sum)).sort((a, b) => b[1].total - a[1].total || b[1].calls - a[1].calls);
-    const charted = (map) => ranked2(map).filter(([, sum]) => sum.total > 0);
-    let series2;
-    if (face2) {
-      series2 = [{ key: "all", name: face2.name, fill: soften(face2.paint) }];
-    } else {
-      if (by === "bot") {
-        const bots = charted(all2.owners).filter(([at]) => isBot2(at));
-        series2 = bots.slice(0, TOP_SERIES).map(([at]) => ({ key: `o${at}`, name: faces2[at].name, paint: faces2[at].paint, pick: { kind: "owner", key: view.owners[at].key } }));
-        if (bots.length > TOP_SERIES) series2.push({ key: "more", name: t("More Bots"), paint: "var(--bt-us-more)" });
-        if (charted(all2.owners).some(([at]) => !isBot2(at))) series2.push({ key: "rest", name: t("Other"), paint: "var(--bt-us-rest)" });
-      } else {
-        const used = charted(all2.models);
-        series2 = used.slice(0, TOP_SERIES).map(([at]) => ({ key: `m${at}`, name: models2[at].name, paint: models2[at].paint, pick: { kind: "model", key: view.models[at].key } }));
-        if (used.length > TOP_SERIES) series2.push({ key: "more", name: t("More models"), paint: "var(--bt-us-more)" });
-      }
-      const repeats = /* @__PURE__ */ new Map();
-      for (const entry of series2) {
-        const seen = repeats.get(entry.paint) ?? 0;
-        repeats.set(entry.paint, seen + 1);
-        entry.fill = soften(entry.paint, [1, 0.6, 0.36][seen % 3]);
-      }
-    }
-    const tipSeries2 = face2 ? PARTS2.map(([key, strength]) => ({ key, name: partLabel(key), fill: soften(face2.paint, strength) })) : series2;
-    const fillOf2 = new Map(series2.map((entry) => [entry.key, entry.fill]));
-    const shownKeys = new Set(series2.map((entry) => entry.key));
-    const columns3 = part2.buckets.map((bucket) => {
-      const parts = face2 ? [["all", bucket.sum.total]] : series2.map((entry) => [entry.key, entry.key === "more" ? [...bucket.stacks].filter(([key]) => key !== "rest" && !shownKeys.has(key)).reduce((sum, [, value]) => sum + value, 0) : bucket.stacks.get(entry.key) ?? 0]);
-      const tip = face2 ? PARTS2.map(([key]) => [key, bucket.sum[key]]) : parts;
-      return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, sum: bucket.sum, parts, tip };
-    });
-    return { faces: faces2, models: models2, ownerAt: ownerAt2, modelAt, face: face2, keep: keep2, all: all2, part: part2, series: series2, tipSeries: tipSeries2, fillOf: fillOf2, columns: columns3, ranked: ranked2, isBot: isBot2, activeDays: activeDays2, oldest: oldest2 };
-  }, [view, rangeId, span, by, focusId, roster]);
+  const range = (0, import_react96.useMemo)(() => rangeId === "custom" && span ? spanRange(span.from, span.to) : RANGES.find((item) => item.id === rangeId), [rangeId, span]);
+  const shaped = (0, import_react96.useMemo)(() => view ? shapeUsage(view, range, roster, focusId, by) : null, [view, range, roster, focusId, by]);
   const root = (0, import_react96.useRef)(null);
+  const closePicker = (0, import_react96.useCallback)(() => setPicking(false), []);
+  const resetInspection = () => {
+    setHover(null);
+    setFocused(null);
+    setPinned(null);
+    setHighlight(null);
+  };
   (0, import_react96.useEffect)(() => {
+    resetInspection();
+    closePicker();
     root.current?.closest(".bt-settings-scroll")?.scrollTo?.({ top: 0 });
-  }, [focusId]);
-  if (!view) {
-    return error ? (0, import_react96.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : (0, import_react96.createElement)(Skeleton2);
-  }
+  }, [focusId, closePicker]);
+  if (!view) return error ? (0, import_react96.createElement)(
+    "div",
+    { className: "bt-us" },
+    (0, import_react96.createElement)("div", { className: "bt-us-error", role: "alert" }, (0, import_react96.createElement)("strong", null, error))
+  ) : (0, import_react96.createElement)(Skeleton2);
   if (view.rows.length === 0) {
     return (0, import_react96.createElement)(
       "div",
       { className: "bt-us" },
       (0, import_react96.createElement)(
-        "div",
+        "section",
         { className: "bt-us-empty" },
-        (0, import_react96.createElement)(BotMark, { look: MAIN_LOOK, size: 56, live: true }),
-        (0, import_react96.createElement)("b", null, view.scanning ? t("Reading your chats…") : t("No usage yet.")),
-        (0, import_react96.createElement)("span", null, t("Token usage shows up here after a model is called."))
+        (0, import_react96.createElement)(
+          "div",
+          null,
+          (0, import_react96.createElement)(BotMark, { look: MAIN_LOOK, size: 56, live: true }),
+          (0, import_react96.createElement)("h2", null, view.scanning ? t("Reading your chats…") : t("No usage yet."))
+        ),
+        (0, import_react96.createElement)("p", null, t("Token usage shows up here after a model is called."))
       )
     );
   }
-  const { faces, models, ownerAt, face, keep, all, part, series, tipSeries, fillOf, columns: columns2, ranked, isBot, activeDays, oldest } = shaped;
-  const pick4 = (next) => actions.openSettings("usage", `${next.kind}:${next.key}`);
+  const {
+    faces,
+    models,
+    ownerAt,
+    face,
+    all,
+    part,
+    series,
+    seriesKeys,
+    columns: columns2,
+    laneTotals,
+    owners,
+    bots,
+    rest: rest2,
+    usedModels,
+    kinds,
+    days,
+    activeDays,
+    oldest
+  } = shaped;
   const chooseRange = (id) => {
-    if (id !== "custom") {
+    resetInspection();
+    if (id === "custom") {
+      if (span) setRangeId("custom");
+      setPicking((open) => !open);
+    } else {
       setRangeId(id);
-      setPicking(false);
-      return;
+      closePicker();
     }
-    if (span) setRangeId("custom");
-    setPicking((open) => !open);
   };
   const pickSpan = (from, to) => {
+    resetInspection();
     setSpan({ from, to });
     setRangeId("custom");
-    setPicking(false);
+    closePicker();
+    tabs.current?.querySelector("[aria-haspopup=dialog]")?.focus();
   };
-  const rangeOptions = [
-    ...RANGES.map((item) => [item.id, rangeLabel(item.id)]),
-    ["custom", rangeId === "custom" && span ? spanText(span.from, span.to) : t("Custom"), CalendarIcon]
-  ];
+  const chooseBy = (value) => {
+    resetInspection();
+    setBy(value);
+  };
+  const inspect = (index, lane) => {
+    const hit = { index, lane };
+    return {
+      "data-pos": index,
+      tabIndex: index === 0 ? 0 : -1,
+      onMouseEnter: () => setHover(hit),
+      onMouseLeave: () => setHover(null),
+      onFocus: () => setFocused(hit),
+      onBlur: () => setFocused(null),
+      onClick: () => setPinned((current) => current?.index === index && current?.lane === lane ? null : hit),
+      onKeyDown: moveInspection
+    };
+  };
+  const active2 = hover ?? focused ?? pinned;
   const whole = part.total.total;
-  const ownerRow = ([at, sum], index, total = whole) => (0, import_react96.createElement)(Row2, {
-    key: `o${at}`,
-    kind: faces[at].kind,
-    glyph: faces[at].glyph(32),
-    name: faces[at].name,
-    sub: faces[at].sub,
-    sum,
-    whole: total,
-    index,
-    fill: face ? soften(face.paint, 0.8) : fillOf.get(`o${at}`) ?? soften(faces[at].paint),
-    onClick: () => pick4({ kind: "owner", key: view.owners[at].key })
-  });
-  const modelRow = ([at, sum], index) => (0, import_react96.createElement)(Row2, {
-    key: `m${at}`,
-    kind: "model",
-    glyph: models[at].glyph(32),
-    name: models[at].name,
-    sub: models[at].sub,
-    sum,
-    whole,
-    index,
-    fill: face ? soften(face.paint, 0.8) : fillOf.get(`m${at}`) ?? soften(models[at].paint),
-    onClick: () => pick4({ kind: "model", key: view.models[at].key })
-  });
-  const nothing = (0, import_react96.createElement)("div", { className: "bt-us-none" }, t("Nothing in this range."));
-  let body;
-  if (face) {
-    const kinds = ranked(part.kinds);
-    const usedModels = ranked(part.models);
-    const owners = ranked(part.owners);
-    body = [
-      (0, import_react96.createElement)(Profile, { key: "profile", face, range, total: part.total, share: all.total.total > 0 ? whole / all.total.total : 0 }),
-      (0, import_react96.createElement)(
-        "div",
-        { key: "sheet", className: "bt-us-sheet" },
-        (0, import_react96.createElement)(Stats, { key: "stats", range, total: part.total, previous: part.previous }),
-        (0, import_react96.createElement)(Chart, { key: "chart", range, columns: columns2, series, tipSeries, onPick: pick4 }),
-        (0, import_react96.createElement)(
-          "div",
-          { key: "pair", className: "bt-us-pair" },
-          ownerAt >= 0 ? (0, import_react96.createElement)(ListCard, { title: t("Models"), count: usedModels.length, index: 2 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing) : (0, import_react96.createElement)(ListCard, { title: t("Who used it"), count: owners.length, index: 2 }, owners.length > 0 ? owners.map((entry, index) => ownerRow(entry, index)) : nothing),
-          (0, import_react96.createElement)(
-            ListCard,
-            { title: t("What for"), index: 3 },
-            kinds.length > 0 ? kinds.map(([at, sum], index) => (0, import_react96.createElement)(Row2, { key: at, name: kindLabel(view.kinds[at], ownerAt >= 0 && isBot(ownerAt)), sum, whole, index, fill: soften(face.paint, 0.8) })) : nothing
-          )
-        ),
-        (0, import_react96.createElement)(Heat, { key: "heat", view, keep, paint: face.paint, index: 4 })
-      )
-    ];
-  } else {
-    const owners = ranked(all.owners);
-    const bots = owners.filter(([at]) => isBot(at));
-    const rest2 = owners.filter(([at]) => !isBot(at));
-    const usedModels = ranked(all.models);
-    body = [
-      (0, import_react96.createElement)(
-        "div",
-        { key: "sheet", className: "bt-us-sheet" },
-        (0, import_react96.createElement)(Stats, { key: "stats", range, total: all.total, previous: all.previous }),
-        (0, import_react96.createElement)(Chart, { key: "chart", range, columns: columns2, series, tipSeries, by, onBy: setBy, onPick: pick4 }),
-        (0, import_react96.createElement)(
-          "div",
-          { key: "pair", className: "bt-us-pair" },
-          (0, import_react96.createElement)(
-            ListCard,
-            { title: t("Bots"), count: bots.length, index: 2 },
-            owners.length > 0 ? null : nothing,
-            bots.map((entry, index) => ownerRow(entry, index)),
-            bots.length > 0 && rest2.length > 0 ? (0, import_react96.createElement)("div", { className: "bt-us-split", role: "separator" }) : null,
-            rest2.map((entry, index) => ownerRow(entry, bots.length + index))
-          ),
-          (0, import_react96.createElement)(ListCard, { title: t("Models"), count: usedModels.length, index: 3 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)
-        ),
-        (0, import_react96.createElement)(Heat, { key: "heat", view, keep, paint: "var(--bt-accent)", index: 4 })
-      )
-    ];
-  }
+  const plotKey = `${rangeId}:${range.from ?? ""}:${range.to ?? ""}:${by}`;
+  const renderRow = (lane, props, flat) => flat ? (0, import_react96.createElement)(Row2, { key: lane, ...props, whole, flat }) : (0, import_react96.createElement)(LaneRow, { key: lane, ...props, whole, lane, columns: columns2, sums: laneTotals.get(lane), active: active2, inspect, plotKey, inSeries: seriesKeys.has(lane) });
+  const hoverSeries = (lane) => (enabled2) => setHighlight(enabled2 && seriesKeys.has(lane) ? lane : null);
+  const ownerRow = ([at, sum], flat) => {
+    const lane = ownerLane(at);
+    return renderRow(lane, {
+      name: faces[at].name,
+      sub: faces[at].sub,
+      glyph: faces[at].glyph(24),
+      colors: faces[at],
+      sum,
+      onClick: () => actions.openSettings("usage", `owner:${view.owners[at].key}`),
+      onHighlight: hoverSeries(lane)
+    }, flat);
+  };
+  const modelRow = ([at, sum], flat) => {
+    const lane = modelLane(at);
+    return renderRow(lane, {
+      name: models[at].name,
+      sub: models[at].sub,
+      glyph: models[at].glyph(24),
+      colors: models[at],
+      sum,
+      onClick: () => actions.openSettings("usage", `model:${view.models[at].key}`),
+      onHighlight: hoverSeries(lane)
+    }, flat);
+  };
+  const nothing = (0, import_react96.createElement)("p", { className: "bt-us-none" }, noRange());
+  const ownerList = ({ flat = false, focus = false } = {}) => (0, import_react96.createElement)(ListCard, {
+    key: "owners",
+    title: focus ? t("Who used it") : t("Bots"),
+    count: focus ? owners.length : bots.length,
+    flat
+  }, owners.length === 0 ? nothing : focus ? owners.map((entry) => ownerRow(entry, flat)) : [
+    ...bots.map((entry) => ownerRow(entry, flat)),
+    bots.length > 0 && rest2.length > 0 ? (0, import_react96.createElement)("div", { key: "split", className: "bt-us-split", role: "separator" }) : null,
+    ...rest2.map((entry) => ownerRow(entry, flat))
+  ]);
+  const modelList = (flat = false) => (0, import_react96.createElement)(
+    ListCard,
+    { key: "models", title: t("Models"), count: usedModels.length, flat },
+    usedModels.length > 0 ? usedModels.map((entry) => modelRow(entry, flat)) : nothing
+  );
+  const kindList = () => (0, import_react96.createElement)(
+    ListCard,
+    { key: "kinds", title: t("What for") },
+    kinds.length > 0 ? kinds.map(([at, sum]) => renderRow(kindLane(at), {
+      name: kindLabel(view.kinds[at], ownerAt >= 0 && isBot(face)),
+      colors: face,
+      sum
+    })) : nothing
+  );
+  const lists = face ? [ownerAt >= 0 ? modelList() : ownerList({ focus: true }), kindList()] : by === "model" ? [modelList(), ownerList({ flat: true })] : [ownerList(), modelList(true)];
+  const aggregates = series.filter((entry) => !entry.track);
   return (0, import_react96.createElement)(
     "div",
     { ref: root, className: "bt-us", key: focusId ?? "all" },
     (0, import_react96.createElement)(
       "div",
       { className: "bt-us-top" },
-      (0, import_react96.createElement)(Tabs, { label: t("Time range"), value: rangeId, onChange: chooseRange, options: rangeOptions, boxRef: tabs }),
-      view.scanning ? (0, import_react96.createElement)("span", { className: "bt-us-note", role: "status" }, t("Still reading older chats; totals may grow.")) : null,
-      picking ? (0, import_react96.createElement)(SpanPicker, { span, today, oldest, active: activeDays, near: tabs, onPick: pickSpan, onClose: () => setPicking(false) }) : null
+      (0, import_react96.createElement)(Tabs, { label: t("Time range"), value: rangeId, onChange: chooseRange, boxRef: tabs, picking, options: [
+        ...RANGES.map((item) => [item.id, rangeLabel(item.id)]),
+        ["custom", rangeId === "custom" && span ? spanText(span.from, span.to) : t("Custom"), CalendarIcon]
+      ] }),
+      view.scanning ? (0, import_react96.createElement)("p", { className: "bt-us-note", role: "status" }, t("Still reading older chats; totals may grow.")) : null
     ),
-    error ? (0, import_react96.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null,
-    body
+    face ? (0, import_react96.createElement)(Profile, { face, range, total: part.total, share: all.total.total > 0 ? whole / all.total.total : 0 }) : null,
+    (0, import_react96.createElement)(Stats, { range, total: part.total, previous: part.previous }),
+    (0, import_react96.createElement)(
+      "article",
+      { className: "bt-us-sheet" },
+      error ? (0, import_react96.createElement)("p", { className: "bt-us-stale", role: "alert" }, error) : null,
+      picking ? (0, import_react96.createElement)(
+        "div",
+        { className: "bt-us-drawer" },
+        (0, import_react96.createElement)(SpanPicker, { span, today, oldest, active: activeDays, near: tabs, onPick: pickSpan, onClose: closePicker })
+      ) : null,
+      (0, import_react96.createElement)(Chart, { range, part, columns: columns2, face, by, onBy: chooseBy, active: active2, inspect, laneTotals, highlight, plotKey }),
+      lists,
+      aggregates.length > 0 ? (0, import_react96.createElement)("div", { className: "bt-us-legend" }, aggregates.map((entry) => (0, import_react96.createElement)("span", { key: entry.key, className: "bt-us-key" }, swatch(entry.paint), entry.name))) : null,
+      (0, import_react96.createElement)(Heat, { key: plotKey, view, days, solid: face?.solid ?? "var(--bt-accent)" })
+    )
   );
 }
 var USAGE_CSS = `
-.bt-us{--bt-us-ease:cubic-bezier(.22,1,.36,1);--bt-us-rest:color-mix(in srgb,var(--bt-ink) 30%,var(--bt-card));--bt-us-more:color-mix(in srgb,var(--bt-ink) 16%,var(--bt-card));display:flex;flex-direction:column;gap:14px;padding-bottom:4px}
-.bt-us-top{position:relative;z-index:4;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
-/* Scrolls instead of running past the page when the column is narrower than the tabs. */
-.bt-us-tabs{position:relative;display:inline-flex;flex:none;max-width:100%;overflow-x:auto;scrollbar-width:none;padding:3px;border-radius:999px;background:var(--bt-hover)}
-.bt-us-tabs::-webkit-scrollbar{display:none}
-.bt-us-tabs button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-us-tabs button{position:relative;z-index:1;display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:26px;white-space:nowrap;cursor:pointer;transition:color .15s ease}
-.bt-us-tabs button svg{flex:none;width:13px;height:13px;margin-left:-2px}
-.bt-us-pick{position:absolute;top:calc(100% + 8px);left:0;max-width:100%;box-sizing:border-box;padding:14px 16px 12px;border-radius:18px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:0 22px 50px -18px rgba(0,0,0,.32),0 2px 8px rgba(0,0,0,.05);transform-origin:24px 0;animation:bt-us-drop .2s var(--bt-us-ease)}
-.bt-us-pick-quick{display:flex;gap:6px;margin-bottom:12px}
-.bt-us-pick-quick button{height:26px;padding:0 11px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.bt-us-pick-quick button:hover{background:var(--bt-active);color:var(--bt-ink)}
-.bt-us-pick-quick button[aria-pressed=true]{background:color-mix(in srgb,var(--bt-accent) 14%,transparent);color:var(--bt-accent)}
-.bt-us-pick-months{display:flex;flex-wrap:wrap;gap:8px 28px}
-.bt-us-month{width:252px;animation:bt-us-fade .22s ease}
-.bt-us-month-head{position:relative;display:flex;align-items:center;justify-content:center;height:28px;margin-bottom:4px;font-size:13px;line-height:18px;font-weight:600}
-.bt-us-month-nav{position:absolute;top:0;width:28px;height:28px;padding:0;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease}
-.bt-us-month-nav[data-side=left]{left:0}
-.bt-us-month-nav[data-side=right]{right:0}
-.bt-us-month-nav:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
-.bt-us-month-nav:disabled{opacity:.3;cursor:default}
-.bt-us-weekdays,.bt-us-days{display:grid;grid-template-columns:repeat(7,36px)}
-.bt-us-weekdays span{height:24px;font-size:11px;line-height:24px;text-align:center;color:var(--bt-ink-3)}
-.bt-us-day{position:relative;height:36px;padding:0;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:12px;font-variant-numeric:tabular-nums;cursor:pointer}
-.bt-us-day::before{content:'';position:absolute;top:4px;bottom:4px;left:0;right:0;transition:background-color .12s ease}
-.bt-us-day>b{position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;font-weight:400;transition:background-color .12s ease,color .12s ease}
-.bt-us-day:hover:not(:disabled)>b{background:var(--bt-hover)}
-.bt-us-day[data-today]>b{color:var(--bt-accent);font-weight:600}
-.bt-us-day[data-has]::after{content:'';position:absolute;z-index:2;left:50%;bottom:6px;width:3px;height:3px;margin-left:-1.5px;border-radius:50%;background:var(--bt-ink-3)}
-.bt-us-day[data-in]::before{background:color-mix(in srgb,var(--bt-accent) 13%,transparent)}
-.bt-us-day[data-in][data-l]::before{left:4px;border-radius:14px 0 0 14px}
-.bt-us-day[data-in][data-r]::before{right:4px;border-radius:0 14px 14px 0}
-.bt-us-day[data-in][data-l][data-r]::before{border-radius:14px}
-.bt-us-day[data-in][data-start]::before{left:50%;border-radius:0}
-.bt-us-day[data-in][data-end]::before{right:50%;border-radius:0}
-.bt-us-day[data-in][data-start][data-r]::before,.bt-us-day[data-in][data-end][data-l]::before,.bt-us-day[data-in][data-start][data-end]::before{display:none}
-.bt-us-day[data-start]>b,.bt-us-day[data-end]>b,.bt-us-day[data-start]:hover>b,.bt-us-day[data-end]:hover>b{background:var(--bt-accent);color:var(--bt-accent-ink,#fff);font-weight:600}
-.bt-us-day[data-start][data-has]::after,.bt-us-day[data-end][data-has]::after{background:color-mix(in srgb,var(--bt-accent-ink,#fff) 75%,transparent)}
-.bt-us-day:disabled{color:var(--bt-ink-3);opacity:.45;cursor:default}
-.bt-us-pick-foot{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:8px;padding-top:10px;border-top:1px solid var(--bt-line);font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
-.bt-us-pick-foot b{color:var(--bt-ink);font-weight:500}
-.bt-us-tabs button:hover,.bt-us-tabs button[aria-pressed=true]{color:var(--bt-ink)}
-.bt-us-tabs:not([data-glide]) button[aria-pressed=true]{background:var(--bt-card)}
-.bt-us-tabs>.bt-thumb{top:3px;bottom:3px;border-radius:999px;background:var(--bt-card);box-shadow:0 1px 3px rgba(0,0,0,.08),0 0 0 .5px var(--bt-line-2)}
-.bt-us-note{display:inline-flex;align-items:center;gap:8px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
-.bt-us-note::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--bt-accent);animation:bt-us-pulse 1.4s ease-in-out infinite}
-.bt-us-sheet{display:flex;flex-direction:column;gap:4px}
-.bt-us-sheet>.bt-us-stats,.bt-us-sheet>.bt-us-card,.bt-us-sheet>.bt-us-pair>.bt-us-card{border-radius:0}
-.bt-us-sheet>:first-child{border-radius:16px 16px 0 0}
-.bt-us-sheet>:last-child{border-radius:0 0 16px 16px}
-.bt-us-stats{display:grid;grid-template-columns:1.6fr 1fr 1fr 1fr;border-radius:16px;border:1px solid var(--bt-line);background:var(--bt-card);animation:bt-us-in .45s var(--bt-us-ease) backwards}
-.bt-us-stat{display:flex;flex-direction:column;justify-content:flex-end;gap:6px;min-width:0;padding:16px 18px}
-.bt-us-stat+.bt-us-stat{border-left:1px solid var(--bt-line)}
-.bt-us-stat-label{overflow:hidden;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;text-overflow:ellipsis}
-.bt-us-stat-value{display:flex;align-items:baseline;gap:6px;min-width:0;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.01em;font-variant-numeric:tabular-nums;white-space:nowrap}
-.bt-us-stat-main .bt-us-stat-value{font-size:34px;line-height:40px;letter-spacing:-.025em}
-.bt-us-stat-value small{font-size:13px;font-weight:400;letter-spacing:0;color:var(--bt-ink-3)}
-.bt-us-delta{align-self:center;margin-left:2px;padding:0 8px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-ink-2);font-size:11px;line-height:20px;font-weight:500;letter-spacing:0}
-.bt-us-card{display:flex;flex-direction:column;gap:12px;min-width:0;padding:14px 18px 16px;border-radius:16px;border:1px solid var(--bt-line);background:var(--bt-card);animation:bt-us-in .45s var(--bt-us-ease) backwards;animation-delay:calc(var(--i,0) * 45ms)}
-.bt-us-card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px}
-.bt-us-card-head h3{display:flex;align-items:baseline;gap:8px;min-width:0;margin:0;font-size:13px;line-height:18px;font-weight:600}
-.bt-us-card-head h3 span,.bt-us-head-note{font-size:12px;font-weight:400;color:var(--bt-ink-3)}
-.bt-us-chart-body{display:flex;flex-direction:column;gap:8px;padding-top:6px}
-.bt-us-plot{position:relative;height:200px;margin-left:40px}
-.bt-us-grid{position:absolute;left:0;right:0;border-top:1px dashed var(--bt-line-2);pointer-events:none}
-.bt-us-grid.bt-us-base{border-top:1px solid var(--bt-line-2)}
-.bt-us-grid span{position:absolute;right:calc(100% + 8px);top:-8px;font-size:10px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
-.bt-us-cols{position:absolute;inset:0;display:flex;align-items:flex-end}
-.bt-us-col{position:relative;flex:1 1 0;min-width:0;height:100%;display:flex;align-items:flex-end;justify-content:center}
-.bt-us-stack{display:flex;flex-direction:column-reverse;gap:2px;width:56%;min-width:4px;max-width:28px;transform-origin:50% 100%;animation:bt-us-grow .6s var(--bt-us-ease) backwards;animation-delay:calc(var(--i,0) * 14ms);transition:height .45s var(--bt-us-ease),opacity .18s ease}
-.bt-us-stack>i{flex:1 1 0;min-height:2px;border-radius:5px;transition:flex-grow .45s var(--bt-us-ease)}
-.bt-us-plot[data-hover] .bt-us-col:not([data-on]) .bt-us-stack{opacity:.3}
-.bt-us-stub{width:4px;height:4px;margin-bottom:-2px;border-radius:50%;background:var(--bt-line-2)}
-.bt-us-ticks{display:flex;margin-left:40px;font-size:11px;line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
-.bt-us-ticks span{flex:1 1 0;min-width:0;text-align:center;white-space:nowrap}
-.bt-us-ticks span[data-now]{color:var(--bt-ink);font-weight:500}
-.bt-us-tip{position:absolute;top:6px;z-index:3;min-width:160px;max-width:240px;padding:10px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:color-mix(in srgb,var(--bt-card) 90%,transparent);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);box-shadow:0 14px 34px -12px rgba(0,0,0,.28);font-size:12px;line-height:16px;pointer-events:none;animation:bt-us-pop .16s var(--bt-us-ease)}
-.bt-us-tip-title{color:var(--bt-ink-3)}
-.bt-us-tip-total{margin:2px 0 8px;font-size:15px;line-height:20px;font-weight:600;font-variant-numeric:tabular-nums}
-.bt-us-tip-total:last-child{margin-bottom:0}
-.bt-us-tip-row{display:flex;align-items:center;gap:8px;color:var(--bt-ink-2)}
-.bt-us-tip-row+.bt-us-tip-row{margin-top:5px}
-.bt-us-tip-row span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-us-tip-row b{font-weight:500;color:var(--bt-ink);font-variant-numeric:tabular-nums}
-.bt-us-legend{display:flex;flex-wrap:wrap;gap:6px}
-.bt-us-key{display:inline-flex;align-items:center;gap:6px;min-width:0;height:24px;padding:0 10px 0 8px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:24px}
-button.bt-us-key{cursor:pointer;transition:background-color .12s ease,color .12s ease}
-button.bt-us-key:hover{background:var(--bt-active);color:var(--bt-ink)}
-.bt-us-dot{flex:none;width:8px;height:8px;border-radius:50%}
-.bt-us-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:4px}
-.bt-us-rows{display:flex;flex-direction:column;margin:0 -8px}
-.bt-us-row{display:flex;align-items:center;gap:12px;width:100%;box-sizing:border-box;padding:8px;border:0;border-radius:12px;background:none;color:var(--bt-ink);font:inherit;text-align:left;animation:bt-us-in .4s var(--bt-us-ease) backwards;animation-delay:calc(var(--i,0) * 35ms + 90ms)}
-button.bt-us-row{cursor:pointer;transition:background-color .12s ease}
-button.bt-us-row:hover{background:var(--bt-hover)}
-.bt-us-row-glyph{flex:none;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px}
-.bt-us-row-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:7px}
-.bt-us-row-line{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:13px;line-height:18px}
-.bt-us-row-name{flex:0 1 auto;min-width:0;overflow:hidden;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
-.bt-us-row-sub{flex:0 1 auto;min-width:0;overflow:hidden;font-size:12px;color:var(--bt-ink-3);text-overflow:ellipsis;white-space:nowrap}
-.bt-us-track{display:block;height:4px;border-radius:999px;background:var(--bt-hover);overflow:hidden}
-.bt-us-track>span{display:block;height:100%;border-radius:inherit;transform-origin:0 50%;animation:bt-us-fill .7s var(--bt-us-ease) backwards;animation-delay:calc(var(--i,0) * 35ms + 140ms);transition:width .45s var(--bt-us-ease)}
-.bt-us-row-num{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:1px;min-width:52px;font-variant-numeric:tabular-nums}
-.bt-us-row-num b{font-size:13px;line-height:18px;font-weight:600}
-.bt-us-row-num small{font-size:11px;line-height:14px;color:var(--bt-ink-3)}
-.bt-us-split{height:1px;margin:6px 8px;background:var(--bt-line)}
-.bt-us-none{padding:18px 8px;font-size:12px;color:var(--bt-ink-3);text-align:center}
-.bt-us-glyph{display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:var(--bt-hover);color:var(--bt-ink-2)}
-.bt-us-model{display:inline-flex;align-items:center;justify-content:center;border-radius:30%;font-weight:600;line-height:1}
-.bt-us-profile{display:flex;align-items:center;gap:20px;padding:6px 4px 2px;animation:bt-us-in .45s var(--bt-us-ease) backwards}
-.bt-us-ring{position:relative;flex:none;width:96px;height:96px}
-.bt-us-ring>svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
-.bt-us-ring>svg circle{fill:none;stroke-width:4}
-.bt-us-ring-track{stroke:var(--bt-line)}
-.bt-us-ring-arc{stroke-linecap:round;transition:stroke-dasharray .6s var(--bt-us-ease);animation:bt-us-ring 1s var(--bt-us-ease) .1s backwards}
-.bt-us-ring-face{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
-.bt-us-profile-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
-.bt-us-profile-copy h3{margin:0;overflow:hidden;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.01em;text-overflow:ellipsis;white-space:nowrap}
-.bt-us-profile-sub{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
-.bt-us-profile-share{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
-.bt-us-heat{gap:8px}
-.bt-us-heat-months,.bt-us-heat-grid{display:grid;grid-template-columns:repeat(${HEAT_WEEKS},1fr);gap:3px}
-.bt-us-heat-months{height:14px;font-size:10px;line-height:14px;color:var(--bt-ink-3)}
-.bt-us-heat-months span{white-space:nowrap}
-.bt-us-heat-plot{position:relative}
+.bt-settings-head:has(+ .bt-settings-usage:not([data-off])){display:none}
+.bt-settings-scroll.bt-settings-usage{gap:0}
+.bt-us,.bt-us *,.bt-us *::before,.bt-us *::after,.bt-us-back,.bt-us-tabs button,.bt-us-month-nav{box-sizing:border-box}
+.bt-us-back,.bt-us{--bt-us-motion:230ms cubic-bezier(.2,.75,.25,1)}
+.bt-us-back{display:flex;align-items:center;gap:3px;padding:7px 9px 7px 4px;border:0;background:none;border-radius:var(--st-r-seg,8px);color:var(--bt-accent);font:var(--bt-weight-strong,469) 14px/1.48 var(--bt-head-font,var(--bt-font));white-space:nowrap;cursor:pointer;transition:background var(--bt-us-motion),transform var(--bt-us-motion)}
+.bt-us-back svg{flex:none}
+.bt-us-back:hover{background:var(--bt-hover)}
+.bt-us-back:active:not(:disabled){transform:translateY(1px)}
+.bt-us-back:focus-visible,.bt-us :focus-visible{outline:3px solid var(--st-ring,var(--bt-accent));outline-offset:3px;z-index:2}
+
+.bt-us{--bt-us-muted:color-mix(in srgb,var(--bt-ink) 72%,transparent);--bt-us-rest:color-mix(in srgb,var(--bt-ink) 30%,var(--bt-card));--bt-us-more:color-mix(in srgb,var(--bt-ink) 16%,var(--bt-card));container:bt-us / inline-size;color:var(--bt-ink);font:400 14px/1.48 var(--bt-font);min-width:0;padding-bottom:12px}
+.bt-us :is(h2,h3,strong,button,select){font-family:var(--bt-head-font,var(--bt-font));font-weight:var(--bt-weight-strong,469)}
+.bt-us :is(h2,h3,p){margin:0}
+.bt-us h2{font-size:23px;letter-spacing:-.016em;line-height:1.14}
+.bt-us h3{font-size:17px;line-height:1.2}
+.bt-us small{font-size:12px;color:var(--bt-us-muted)}
+.bt-us :is(strong,.bt-us-row-num,.bt-us-stat,.bt-us-delta,.bt-us-ticks,.bt-us-yaxis){font-variant-numeric:tabular-nums}
+.bt-us button{color:inherit;font-size:inherit;cursor:pointer;padding:0;background:none;border:0;transition:background var(--bt-us-motion),box-shadow var(--bt-us-motion),transform var(--bt-us-motion),opacity var(--bt-us-motion)}
+.bt-us button:disabled{cursor:default;opacity:.43}
+.bt-us button:active:not(:disabled){transform:translateY(1px)}
+.bt-us button svg{flex:none}
+
+.bt-us-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;border-block:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)))}
+.bt-us-tabs{display:flex;align-items:center;gap:0;flex-wrap:wrap;width:fit-content}
+.bt-us-tabs button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:0 11px;border:0;border-bottom:2px solid transparent;border-radius:3px;background:none;color:inherit;font:var(--bt-weight-strong,469) 14px/1.48 var(--bt-head-font,var(--bt-font));white-space:nowrap;cursor:pointer}
+.bt-us-tabs button:hover{background:var(--bt-hover)}
+.bt-us-tabs button[aria-pressed=true]{border-bottom-color:var(--bt-accent);color:var(--bt-accent);background:var(--bt-hover)}
+.bt-us .bt-us-note{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:13px;color:var(--bt-ink)}
+.bt-us-note::before{content:'';width:8px;height:8px;flex:none;border-radius:50%;background:var(--st-work,var(--bt-accent));animation:bt-us-pulse 1.7s ease-in-out infinite}
+
+.bt-us-profile{display:flex;align-items:center;gap:14px;min-width:0;margin-top:14px}
+.bt-us-ring{position:relative;flex:none;display:grid;place-items:center;width:65px;height:65px;border-radius:50%;background:conic-gradient(var(--paint) var(--share),var(--st-line-2,var(--bt-line-2,var(--bt-line))) var(--share))}
+.bt-us-ring::before{position:absolute;content:'';inset:3px;border-radius:inherit;background:var(--st-raised,var(--bt-main))}
+.bt-us-ring-face{position:relative;z-index:1;display:grid;place-items:center;width:48px;height:48px}
+.bt-us-profile h2{font:var(--bt-weight-title,536) 29px/1.04 var(--bt-head-font,var(--bt-font));overflow-wrap:anywhere}
+.bt-us-profile p{color:var(--bt-us-muted);font-size:13px;margin-top:3px}
+.bt-us-profile .bt-us-profile-share{color:var(--bt-ink);font-size:13px;margin-top:3px}
+
+.bt-us-head{padding:16px 0 14px;animation:bt-us-arrive var(--bt-us-motion) both}
+.bt-us-stats{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:end}
+.bt-us-stat:not(.bt-us-stat-main){border-left:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)));padding-inline-start:14px}
+.bt-us-stat-label{display:block;color:var(--bt-us-muted);text-transform:uppercase;font:var(--bt-weight-title,536) 11px/1.4 var(--bt-head-font,var(--bt-font));letter-spacing:.12em}
+.bt-us-stat-main .bt-us-stat-value{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px}
+.bt-us .bt-us-hero-num{font-weight:var(--bt-weight-title,536);letter-spacing:-.033em;line-height:1.01;font-size:clamp(38px,7.2vw,86px)}
+.bt-us .bt-us-hero-num[data-missing]{letter-spacing:-.018em;font-size:clamp(32px,6vw,66px)}
+.bt-us-delta{background:var(--st-lilac,var(--bt-active));color:var(--st-lilac-ink,var(--bt-ink));border-radius:999px;padding:3px 8px;font-weight:600;font-size:12px;white-space:nowrap}
+.bt-us-stat:not(.bt-us-stat-main) .bt-us-stat-value{display:block;font-family:var(--bt-head-font,var(--bt-font));font-weight:var(--bt-weight-strong,469);font-size:24px;line-height:1.15;margin-top:3px;overflow-wrap:normal}
+.bt-us-accounting{display:grid;gap:4px;padding-top:10px;font-size:12px;color:var(--bt-us-muted)}
+.bt-us-accounting strong{color:var(--bt-ink)}
+.bt-us-missing{display:flex;gap:7px;align-items:baseline;color:var(--st-warn,var(--bt-star));font-weight:600}
+.bt-us-missing i,.bt-us-hatched,.bt-us-lane-mark{background:repeating-linear-gradient(135deg,var(--st-warn,var(--bt-star)) 0 1px,transparent 1px 3px);border:1px solid var(--st-warn,var(--bt-star))}
+.bt-us-missing i{width:10px;height:10px;flex:none;border-radius:3px}
+
+.bt-us-sheet{--lead:clamp(240px,31%,350px);--g:16px;position:relative;background:var(--st-paper,var(--bt-card));border:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)));border-radius:10px;overflow:clip;min-width:0}
+.bt-us-stale{border-bottom:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)));padding:8px var(--g);background:var(--st-sunk,var(--bt-hover));color:var(--bt-ink);font-weight:600}
+.bt-us-stale::before{content:'!';margin-right:8px;font-weight:700;color:var(--st-bad,var(--bt-danger))}
+.bt-us-drawer{display:grid;justify-content:end;background:var(--st-raised,var(--bt-main));border-bottom:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)));padding:10px}
+.bt-us-pick{width:min(100%,580px);min-width:0;background:var(--st-paper,var(--bt-card));padding:16px;border:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)));border-radius:7px;animation:bt-us-arrive var(--bt-us-motion) both}
+.bt-us-pick-top,.bt-us-pick-quick,.bt-us-pick-nav{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.bt-us-pick-top{justify-content:space-between}
+.bt-us-month-nav,.bt-us button.bt-us-month-nav,.bt-us-pick-quick button{min-height:34px;background:var(--st-raised,var(--bt-main));border:1px solid var(--st-line,var(--bt-line));border-radius:999px;padding:4px 9px;font:var(--bt-weight-strong,469) 14px/1.48 var(--bt-head-font,var(--bt-font));color:var(--bt-ink);cursor:pointer}
+.bt-us-month-nav{display:grid;place-items:center;min-width:34px}
+.bt-us .bt-us-month-nav:hover:not(:disabled),.bt-us-pick-quick button:hover{background:var(--bt-hover)}
+.bt-us-pick-months{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-top:12px}
+.bt-us-month h3{margin:3px 0 8px;font-size:17px;line-height:1.2}
+.bt-us-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;text-align:center}
+.bt-us-days>span{color:var(--bt-us-muted);font-size:12px}
+.bt-us button.bt-us-day{min-width:0;min-height:30px;display:grid;place-items:center;position:relative;border-radius:5px;font-variant-numeric:tabular-nums}
+.bt-us .bt-us-day:is(:not(:disabled):hover,[data-preview],[aria-pressed=true]){background:var(--st-lilac,var(--bt-active));color:var(--st-lilac-ink,var(--bt-ink))}
+.bt-us-day[aria-current=date]{box-shadow:inset 0 0 0 1px var(--bt-accent)}
+.bt-us-day[data-has]::after{content:'';position:absolute;bottom:3px;width:3px;height:3px;border-radius:50%;background:var(--bt-accent)}
+.bt-us-pick-foot{color:var(--bt-us-muted);border-top:1px solid var(--st-line,var(--bt-line));margin-top:12px;padding-top:9px;display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 9px}
+
+.bt-us-chart,.bt-us-line,.bt-us-heat{display:grid;grid-template-columns:var(--lead) minmax(0,1fr);padding:0 var(--g);gap:var(--g);align-items:center}
+.bt-us-chart{padding-block:13px 10px;border-bottom:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)))}
+.bt-us-chart-copy{display:grid;align-content:start;gap:6px;min-width:0}
+.bt-us-chart-title{display:block;min-width:0}
+.bt-us-chart-title>span{color:var(--bt-us-muted);font-size:12px}
+.bt-us-by{margin:1px 0;border-bottom:1px solid var(--st-line,var(--bt-line))}
+.bt-us-tip{padding:6px 8px;min-height:35px;color:var(--bt-us-muted);font-size:13px}
+.bt-us-tip[data-active]{background:var(--st-sunk,var(--bt-hover));border-left:2px solid var(--bt-accent);color:var(--bt-ink)}
+.bt-us-tip-head{display:grid;gap:2px}
+.bt-us-tip-head strong{font-size:15px}
+.bt-us-tip-total{font-size:13px}
+.bt-us-tip-parts{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:12px;margin-top:2px}
+.bt-us-tip-parts span{display:inline-flex;align-items:center;gap:4px}
+.bt-us-plot{--plot-height:128px;--axis-width:36px;position:relative;min-width:0;padding:9px 0 0 var(--axis-width)}
+.bt-us-yaxis{color:var(--bt-us-muted);position:absolute;inset:9px 0 auto 0;height:var(--plot-height);pointer-events:none;font-size:11px}
+.bt-us-yaxis span{position:absolute;bottom:var(--y);width:100%;text-align:right;padding-right:calc(100% - var(--axis-width) + 7px);line-height:1;transform:translateY(50%)}
+.bt-us-yaxis span::after{content:'';position:absolute;inset-inline:var(--axis-width) 0;top:50%;border-top:1px dashed var(--st-line-2,var(--bt-line-2,var(--bt-line)))}
+.bt-us-yaxis span:last-child::after{border-top-style:solid}
+.bt-us-cols,.bt-us-ticks{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr))}
+.bt-us-cols{height:var(--plot-height)}
+.bt-us-col{min-width:0;position:relative;display:flex;align-items:flex-end;justify-content:center}
+.bt-us .bt-us-col[data-lit],.bt-us .bt-us-lane-cell[data-lit]{background:var(--bt-hover)}
+.bt-us .bt-us-col:focus-visible,.bt-us .bt-us-lane-cell:focus-visible{outline-offset:-2px}
+.bt-us-stack{display:flex;flex-direction:column-reverse;height:var(--height);width:min(56%,38px);min-width:2px;max-width:100%;transform-origin:bottom;animation:bt-us-grow 350ms cubic-bezier(.18,.8,.25,1) both}
+.bt-us-stack>i{height:var(--amount);min-height:1px;background:var(--paint);width:100%;display:block;transition:opacity var(--bt-us-motion)}
+.bt-us-plot[data-calls] .bt-us-stack>i{width:35%;min-width:3px;align-self:center}
+.bt-us [data-track][data-dim]{opacity:.24}
+.bt-us-stub{width:4px;height:4px;border-radius:50%;background:var(--st-line-2,var(--bt-line-2,var(--bt-line)))}
+.bt-us-stub.bt-us-hatched{width:7px;height:7px;border-radius:2px;background:repeating-linear-gradient(135deg,var(--st-warn,var(--bt-star)) 0 1px,transparent 1px 3px)}
+.bt-us-ticks{color:var(--bt-us-muted);font-size:11px;text-align:center;padding-top:6px}
+.bt-us-ticks span{justify-self:center;white-space:nowrap}
+.bt-us-ticks [data-now]{color:var(--bt-ink);font-weight:700}
+
+.bt-us-lanes{position:relative}
+.bt-us-card-head{padding:9px var(--g);background:var(--st-raised,var(--bt-main));border-bottom:1px solid var(--st-line,var(--bt-line))}
+.bt-us-card-head h3{font:var(--bt-weight-strong,469) 19px/1.14 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
+.bt-us-card-head h3>span{margin-inline-start:4px;background:var(--st-sunk,var(--bt-hover));color:var(--bt-ink);border-radius:999px;padding:2px 7px;font:400 12px/1.48 var(--bt-font);letter-spacing:0}
+.bt-us-line{min-height:46px;border-bottom:1px solid var(--st-line,var(--bt-line))}
+.bt-us-line:is(:hover,:focus-within){background:var(--st-raised,var(--bt-main))}
+.bt-us .bt-us-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(66px,auto);gap:4px 7px;min-width:0;width:100%;padding:5px 0;align-items:center;text-align:left}
+.bt-us-row-id{display:flex;align-items:center;gap:8px;min-width:0;border-inline-start:3px solid var(--paint-solid);padding-inline-start:6px}
+.bt-us-row-id>span{min-width:0;overflow-wrap:anywhere}
+.bt-us-row-name,.bt-us-row-sub{display:block}
+.bt-us-row-glyph{flex:none;display:grid;place-items:center;width:24px;height:24px}
+.bt-us-model,.bt-us-glyph{display:grid;place-items:center;border-radius:10px;background:color-mix(in srgb,var(--paint-solid) 13%,var(--st-paper,var(--bt-card)));color:var(--bt-ink);font:var(--bt-weight-title,536) 17px/1 var(--bt-head-font,var(--bt-font))}
+.bt-us-row-num{text-align:right;min-width:0}
+.bt-us-row-num strong,.bt-us-row-num small{display:block}
+.bt-us-row-num small{font-size:11px;line-height:1.12;margin-top:2px}
+.bt-us-row-num[data-unreported] strong{color:var(--st-warn,var(--bt-star));font-size:13px}
+.bt-us-lane{display:grid;height:38px;padding-inline-start:36px;grid-template-columns:repeat(var(--n),minmax(0,1fr));align-items:stretch}
+.bt-us button.bt-us-lane-cell{height:100%;display:flex;justify-content:center;align-items:flex-end;position:relative;border-bottom:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)))}
+.bt-us-lane-bar{border-radius:1px 1px 0 0;display:block;width:min(50%,28px);min-width:2px;height:var(--height);background:var(--paint);transform-origin:bottom;animation:bt-us-grow 300ms ease-out both}
+.bt-us-lane-mark{position:absolute;width:7px;height:5px;border-radius:1px;bottom:0}
+.bt-us-split{border-top:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)));margin:0}
+.bt-us-secondary-grid .bt-us-split{grid-column:1 / -1;margin:5px 0}
+.bt-us .bt-us-none{color:var(--bt-us-muted);padding:12px var(--g)}
+.bt-us-secondary-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 var(--g);padding:0 var(--g)}
+.bt-us .bt-us-row[data-flat]{border-bottom:1px solid var(--st-line,var(--bt-line))}
+.bt-us .bt-us-row[data-flat]:hover{background:var(--bt-hover)}
+.bt-us-track{grid-column:1 / -1;height:2px;width:100%;display:block;background:var(--st-sunk,var(--bt-hover));border-radius:999px;overflow:hidden}
+.bt-us-track>span{display:block;height:100%;border-radius:inherit;background:var(--paint);width:var(--fill)}
+.bt-us-legend{display:flex;flex-wrap:wrap;align-items:center;padding:6px var(--g);background:var(--st-raised,var(--bt-main));border-block:1px solid var(--st-line,var(--bt-line))}
+.bt-us-key{display:inline-flex;gap:6px;align-items:center;padding:4px 7px}
+.bt-us-dot{width:9px;height:9px;border-radius:50%;background:var(--paint);flex:none;display:inline-block}
+
+.bt-us-heat{padding-block:12px;border-top:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)))}
+.bt-us-heat-label .bt-us-head-note{color:var(--bt-us-muted);margin-top:3px;font-size:13px}
+.bt-us-day-tip{min-height:21px;font-size:13px;color:var(--bt-ink)}
+.bt-us-heat-legend{display:flex;align-items:center;gap:4px;justify-content:flex-start;font-size:11px;color:var(--bt-us-muted)}
+.bt-us-heat-legend i{width:9px;height:9px}
+.bt-us-heat-scroll{overflow:auto;padding:4px 4px 8px;min-width:0}
+.bt-us-heat-inner{min-width:530px}
+.bt-us-heat-months,.bt-us-heat-grid{display:grid;grid-template-columns:repeat(53,minmax(0,1fr));gap:3px}
+.bt-us-heat-months{margin-bottom:4px;color:var(--bt-us-muted);font-size:11px}
+.bt-us-heat-months span{grid-row:1;white-space:nowrap}
 .bt-us-heat-grid{grid-template-rows:repeat(7,auto);grid-auto-flow:column}
-.bt-us-heat-grid .bt-us-cell[data-on]{outline:1.5px solid var(--bt-ink-2);outline-offset:1px}
-.bt-us-heat-tip{min-width:0;white-space:nowrap}
-.bt-us-cell{position:relative;aspect-ratio:1;border-radius:3px;background:var(--bt-hover);overflow:hidden}
-.bt-us-heat-grid .bt-us-cell{animation:bt-us-cell .5s var(--bt-us-ease) backwards;animation-delay:calc(var(--w,0) * 7ms + 120ms)}
-.bt-us-cell>i{position:absolute;inset:0}
-.bt-us-cell[data-today]{outline:1.5px solid var(--bt-ink-3);outline-offset:1px}
-.bt-us-cell[data-future]{visibility:hidden}
-.bt-us-heat-scale{display:flex;align-items:center;justify-content:flex-end;gap:4px;font-size:11px;line-height:14px;color:var(--bt-ink-3)}
-.bt-us-heat-scale .bt-us-cell{width:10px}
-.bt-us-skel{border-radius:16px;background:linear-gradient(90deg,var(--bt-hover) 0%,var(--bt-active) 50%,var(--bt-hover) 100%);background-size:200% 100%;animation:bt-us-shine 1.4s ease-in-out infinite}
-.bt-us-skel-sheet>.bt-us-skel:first-child{border-radius:16px 16px 0 0}
-.bt-us-skel-sheet>.bt-us-skel:not(:first-child){border-radius:0}
-.bt-us-skel-sheet>.bt-us-pair>.bt-us-skel:first-child{border-radius:0 0 0 16px}
-.bt-us-skel-sheet>.bt-us-pair>.bt-us-skel:last-child{border-radius:0 0 16px 0}
-.bt-us-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:72px 16px;text-align:center;font-size:13px;line-height:18px;color:var(--bt-ink-3)}
-.bt-us-empty b{margin-top:6px;font-size:15px;font-weight:600;color:var(--bt-ink)}
-@keyframes bt-us-in{from{opacity:0;transform:translateY(6px)}}
-@keyframes bt-us-grow{from{transform:scaleY(0)}}
-@keyframes bt-us-fill{from{transform:scaleX(0)}}
-@keyframes bt-us-pop{from{opacity:0;transform:translateY(3px) scale(.97)}}
-@keyframes bt-us-drop{from{opacity:0;transform:translateY(-4px) scale(.96)}}
-@keyframes bt-us-fade{from{opacity:0}}
-@keyframes bt-us-cell{from{opacity:0;transform:scale(.5)}}
-@keyframes bt-us-ring{from{stroke-dasharray:0 ${Math.ceil(RING)}}}
-@keyframes bt-us-pulse{50%{opacity:.25}}
-@keyframes bt-us-shine{from{background-position:200% 0}to{background-position:-200% 0}}
-@media (prefers-reduced-motion:reduce){.bt-us *,.bt-us *::before{animation:none!important;transition:none!important}}
-/* Phone-width viewports: the page is full width but its fixed parts are not —
-   stats take two columns, the calendar and heat map shrink or scroll. */
-@media (max-width:640px){
-  .bt-us-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .bt-us-stat{padding:12px}
-  .bt-us-stat:nth-child(odd){border-left:0}
-  .bt-us-stat:nth-child(n+3){border-top:1px solid var(--bt-line)}
-  .bt-us-stat-value{font-size:19px;line-height:24px;white-space:normal;flex-wrap:wrap}
-  .bt-us-stat-main .bt-us-stat-value{font-size:26px;line-height:32px}
-  .bt-us-month{width:min(252px,100%)}
-  .bt-us-pick-foot{flex-wrap:wrap;gap:6px 16px;white-space:normal}
-  .bt-us-ticks{font-size:10px}
-  .bt-us-ticks span{overflow:hidden;text-overflow:ellipsis}
-  .bt-us-weekdays,.bt-us-days{grid-template-columns:repeat(7,minmax(0,1fr))}
-  .bt-us-pair{grid-template-columns:1fr}
-  .bt-us-heat{overflow-x:auto}
-  .bt-us-heat-months,.bt-us-heat-grid{grid-template-columns:repeat(${HEAT_WEEKS},minmax(8px,1fr))}
+.bt-us-cell,.bt-us button.bt-us-cell{display:block;width:100%;aspect-ratio:1;min-width:0;border-radius:3px;background:var(--st-line,var(--bt-line))}
+.bt-us .bt-us-cell[data-future]{visibility:hidden;background:none}
+.bt-us .bt-us-cell[data-level="1"]{background:color-mix(in srgb,var(--paint-solid) 30%,var(--st-paper,var(--bt-card)))}
+.bt-us .bt-us-cell[data-level="2"]{background:color-mix(in srgb,var(--paint-solid) 52%,var(--st-paper,var(--bt-card)))}
+.bt-us .bt-us-cell[data-level="3"]{background:color-mix(in srgb,var(--paint-solid) 76%,var(--st-paper,var(--bt-card)))}
+.bt-us .bt-us-cell[data-level="4"]{background:var(--paint-solid)}
+.bt-us .bt-us-cell[data-hatched]{background:repeating-linear-gradient(135deg,var(--st-warn,var(--bt-star)) 0 1px,transparent 1px 3px)}
+.bt-us-cell:is([aria-current=date],:hover){box-shadow:0 0 0 1px var(--bt-ink)}
+
+.bt-us-load-strip{height:32px;width:min(430px,80%)}
+.bt-us-load-figures{display:grid;grid-template-columns:2fr 1fr 1fr;gap:22px;margin:20px 0;align-items:end}
+.bt-us-load-figures i{height:35px}
+.bt-us-load-figures i:first-child{height:64px}
+.bt-us-load-lane{border-bottom:1px solid var(--st-line,var(--bt-line));display:grid;grid-template-columns:1fr 2fr;gap:14%;padding:12px 16px}
+.bt-us-load-lane i{height:22px}
+.bt-us-skel{display:block;border-radius:7px;background:var(--st-sunk,var(--bt-hover));animation:bt-us-pulse 1.8s ease-in-out infinite}
+.bt-us-empty{min-height:230px;display:grid;padding:24px 2px;align-content:center;border-block:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)));animation:bt-us-arrive var(--bt-us-motion) both}
+.bt-us-empty div{display:flex;align-items:center;gap:12px}
+.bt-us-empty p{padding:12px 0 0;border-top:1px solid var(--st-line,var(--bt-line));color:var(--bt-us-muted)}
+.bt-us-error{display:flex;align-items:center;min-height:65px;padding:12px 4px;border-block:2px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)));animation:bt-us-arrive var(--bt-us-motion) both}
+.bt-us-error strong{padding-left:12px;border-left:3px solid var(--st-bad,var(--bt-danger));font-size:21px}
+
+@container bt-us (max-width:690px){
+  .bt-us-sheet{--lead:180px;--g:10px}
+  .bt-us-heat{grid-template-columns:minmax(0,1fr)}
 }
-@media (hover:none), (pointer:coarse){
-  .bt-us-tabs button,.bt-us-month-nav,.bt-us-month-head{min-height:40px}
+@container bt-us (max-width:515px){
+  .bt-us-pick-months{grid-template-columns:minmax(0,1fr)}
+  .bt-us-plot{--axis-width:34px}
+  .bt-us-ticks{font-size:9px}
+}
+@container bt-us (max-width:488px){
+  .bt-us-top .bt-us-tabs button{padding-inline:8px}
+  .bt-us-stats{grid-template-columns:1fr 1fr}
+  .bt-us-stat-main{grid-column:1 / -1}
+  .bt-us-chart{grid-template-columns:minmax(0,1fr)}
+  .bt-us-line{grid-template-columns:minmax(110px,40%) minmax(0,1fr);gap:5px}
+  .bt-us-line .bt-us-row{grid-template-columns:minmax(0,1fr)}
+  .bt-us-line .bt-us-row-num{text-align:left;display:flex;align-items:baseline;gap:5px;padding-inline-start:9px}
+  .bt-us-lane{padding-inline-start:0}
+  .bt-us-secondary-grid{grid-template-columns:minmax(0,1fr)}
+}
+@media (hover:none),(pointer:coarse){
+  .bt-us-tabs button,.bt-us-month-nav,.bt-us button.bt-us-month-nav,.bt-us button.bt-us-day,.bt-us button.bt-us-lane-cell{min-height:40px}
   .bt-us-tabs button,.bt-us-month-nav{min-width:40px}
 }
+@keyframes bt-us-pulse{50%{opacity:.52;transform:scale(.82)}}
+@keyframes bt-us-arrive{from{opacity:.55;transform:translateY(5px)}}
+@keyframes bt-us-grow{from{transform:scaleY(.15)}}
+@media (prefers-reduced-motion:reduce){
+  .bt-us-back,.bt-us *,.bt-us *::before,.bt-us *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+body[data-bt-motion=quiet] .bt-us-back,body[data-bt-motion=quiet] .bt-us *,body[data-bt-motion=quiet] .bt-us *::before,body[data-bt-motion=quiet] .bt-us *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+
+.bt-setcard[data-page=usage]{max-width:none;border-inline:0;border-radius:0;border-block:1px solid var(--st-line-2,var(--bt-line-2,var(--bt-line)));background:transparent}
+.bt-setcard[data-page=usage] .bt-setcard-head{justify-content:space-between;flex-wrap:wrap;gap:8px;padding:5px 0;border-bottom:1px solid var(--st-line,var(--bt-line))}
+.bt-setcard[data-page=usage] .bt-setcard-toggle{flex:0 1 auto;min-height:34px;padding:4px 9px;gap:6px;border-radius:3px;font:var(--bt-weight-strong,469) 14px/1.48 var(--bt-head-font,var(--bt-font))}
+.bt-setcard[data-page=usage] .bt-setcard-toggle:hover{background:var(--bt-hover)}
+.bt-setcard[data-page=usage] .bt-setcard-icon{width:auto;height:auto;background:none;color:inherit;border-radius:0}
+.bt-setcard[data-page=usage] .bt-setcard-title{font-weight:var(--bt-weight-strong,469)}
+.bt-setcard[data-page=usage] :is(.bt-setcard-kicker,.bt-setcard-chev){display:none}
+.bt-setcard[data-page=usage] .bt-setcard-head>.bt-soft{min-height:34px;height:auto;padding:4px 9px;border:0;border-radius:3px;background:transparent;box-shadow:none;color:var(--bt-accent);font:var(--bt-weight-strong,469) 14px/1.48 var(--bt-head-font,var(--bt-font))}
+.bt-setcard[data-page=usage] .bt-setcard-head>.bt-soft:hover:not(:disabled){background:var(--bt-hover);transform:none;box-shadow:none}
+.bt-setcard[data-page=usage] .bt-setcard-body{padding:15px 0 0;border-top:0}
+.bt-setcard-body .bt-us-hero-num{font-size:clamp(38px,7.2cqi,86px)}
+.bt-setcard-body .bt-us-hero-num[data-missing]{font-size:clamp(32px,6cqi,66px)}
 `;
 
 // src/host/connectors/official.js
@@ -49781,7 +50089,7 @@ var PageBoundary = class extends import_react107.Component {
     console.error("omni-ui: a settings page failed", error);
   }
   render() {
-    return this.state.failed ? (0, import_react107.createElement)("div", { className: "bt-error", role: "alert" }, t("This page could not be shown.")) : this.props.children;
+    return this.state.failed ? this.props.fallback ?? (0, import_react107.createElement)("div", { className: "bt-error", role: "alert" }, t("This page could not be shown.")) : this.props.children;
   }
 };
 var OWN_TITLE = /* @__PURE__ */ new Set(["secrets", "agent-access", "pets"]);
@@ -49808,7 +50116,13 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false 
   const shown2 = pages2.some(([key]) => key === page) ? page : "general";
   const usageFocus = shown2 === "usage" && id ? id : null;
   const label = pluginPage ? pluginPage.label : t(pages2.find(([key]) => key === shown2)[1]);
-  const back = bot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : null;
+  const back = bot ? t("Back to Bots") : room2 ? t("Back to group chats") : null;
+  const usageHead = titleHeader({
+    key: "usage-title",
+    title: t("Usage"),
+    back: usageFocus ? (0, import_react107.createElement)("button", { type: "button", className: "bt-us-back", onClick: () => actions.openSettings("usage") }, (0, import_react107.createElement)(ChevronLeftIcon), (0, import_react107.createElement)("span", null, t("All usage"))) : void 0
+  });
+  const usageFailed = (0, import_react107.createElement)("div", { className: "bt-us" }, (0, import_react107.createElement)("div", { className: "bt-us-error", role: "alert" }, (0, import_react107.createElement)("strong", null, t("This page could not be shown."))));
   const shownOf = ([key, text2]) => {
     const raw = key.startsWith("plugin:") ? text2 : t(text2);
     return [key, text2, raw == null ? "" : String(raw)];
@@ -49869,7 +50183,7 @@ ${order}`, { axis: "y" });
           { className: "bt-settings-head" },
           back ? (0, import_react107.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": back, title: back, onClick: () => actions.openSettings(shown2) }, (0, import_react107.createElement)(ChevronLeftIcon)) : null,
           // A plugin's page draws its own title, as in DSH's settings.
-          pluginPage ? null : (0, import_react107.createElement)("h2", { key: bot?.id ?? room2?.id ?? shown2 }, bot?.name ?? room2?.name ?? label)
+          pluginPage || shown2 === "usage" ? null : (0, import_react107.createElement)("h2", { key: bot?.id ?? room2?.id ?? shown2 }, bot?.name ?? room2?.name ?? label)
         ),
         shown2 === "usage" ? null : (0, import_react107.createElement)(
           "div",
@@ -49881,8 +50195,9 @@ ${order}`, { axis: "y" });
         usageOpened ? (0, import_react107.createElement)(
           "div",
           { key: "usage", className: "bt-settings-scroll bt-settings-usage", "data-off": shown2 === "usage" ? void 0 : "", "aria-hidden": shown2 === "usage" ? void 0 : true },
+          usageHead,
           shown2 === "usage" ? errorLine : null,
-          (0, import_react107.createElement)(PageBoundary, { reset: shown2 }, (0, import_react107.createElement)(UsagePage, { roster, actions, focusId: usageFocus }))
+          (0, import_react107.createElement)(PageBoundary, { reset: shown2, fallback: usageFailed }, (0, import_react107.createElement)(UsagePage, { roster, actions, focusId: usageFocus }))
         ) : null
       ),
       (0, import_react107.createElement)("button", { type: "button", className: "bt-settings-close", "aria-label": t("Close settings"), onClick: close }, (0, import_react107.createElement)(CloseIcon))
