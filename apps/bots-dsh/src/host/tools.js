@@ -1216,6 +1216,33 @@ export function install(rt) {
     },
   }))
 
+  // The Sign in with Automagik ID card in the Bot's own chat (client/alex-card.js), for the Automagik
+  // Alex models (@automagik/alex-dsh). The user signs in there, or pastes an Alex API key; the host runs
+  // the login (alex-login.js). This tool takes nothing secret, its result never carries the sign-in
+  // code or the key, and it changes nothing itself.
+  rt.teamTools.push(defineTool({
+    name: 'connect_alex',
+    description: 'Show the user the Sign in with Automagik ID card in your own chat, to connect Automagik Alex and its 12 models. The user opens the Automagik ID link the card shows and confirms there, or pastes an Alex API key on the card instead. You never see either: never ask for them in chat, and never accept one typed to you. Use it when the user wants the Alex models and they are not in list_bot_models. It changes nothing itself and does not end your turn.',
+    parameters: {
+      note: { type: 'string', description: 'One short line shown on the card: why you want the Alex models' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const id = exec.agent?.id
+      if (rt.groupOwners.has(id)) return 'The Sign in with Automagik ID card only works in your own chat. In a group, say you will ask in your own chat.'
+      if (!rt.chatOwners.has(id)) return 'Only Bots on the team can use connect_alex.'
+      const readOnly = rt.readOnly()
+      if (readOnly !== undefined) return `No card can be shown now. ${readOnly}`
+      const note = String(args.note ?? '').trim()
+      if (note.length > 200) return 'Keep the note to one short line (200 characters at most).'
+      const status = await rt.alexLoginStatus?.()
+      if (status?.available !== true) return 'Automagik Alex is not installed in this DSH, so there is no sign-in card. Ask the user to install Automagik Alex from the plugin market first.'
+      if (status.connected === true) return 'Automagik Alex is already connected: its models are in list_bot_models. Nothing was shown.'
+      return 'Showing the Sign in with Automagik ID card in the chat. The user signs in there or pastes an Alex API key; you never see the sign-in code or the key, and nothing has changed yet.'
+    },
+  }))
+
   // A change to a Bot's setup, proposed as a card that shows each field as it is and as it
   // would be (settings-card.js). Nothing changes until the user presses Apply there, which
   // saves through the same path as the Bot's settings form, as the user. What only the user

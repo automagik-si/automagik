@@ -577,6 +577,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     vaultSignout: payload => after(call('vault-signout', payload)),
     // Bitwarden setup (host/bitwarden-cloud.js): Vault on, bws fetched, the Secrets Manager provider on. No token.
     bitwardenSetup: signal => call('bitwarden-setup', {}, signal),
+    // Automagik Alex sign-in (host/alex-login.js): the host runs the Automagik ID device login and answers
+    // with the link, the user code and the state only. A pasted key goes out here and never comes back.
+    alexLoginStatus: (attemptId, signal) => call('alex-login-status', attemptId === undefined ? {} : { attemptId }, signal),
+    alexLoginStart: () => call('alex-login-start', {}),
+    alexLoginCancel: attemptId => call('alex-login-cancel', attemptId === undefined ? {} : { attemptId }),
+    alexLoginKey: apiKey => call('alex-login-key', { apiKey }),
     vaultUnlock: (password, connection, provider = 'bitwarden') => call('vault-unlock', { provider, password, connection }),
     vaultUnlockSaved: (provider, connection, credentialRevision) => call('vault-unlock', { provider, connection,
       ...(credentialRevision === undefined ? {} : { credentialRevision }) }),

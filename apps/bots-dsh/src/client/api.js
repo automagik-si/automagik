@@ -14,7 +14,8 @@ export const isRefusal = code => REFUSALS.has(code) || code === 'bot/review-guar
 export const call = async (endpoint, payload, signal) => {
   const active = requestViewer(endpoint)
   const viewer = active?.viewer?.id
-  const vault = endpoint.startsWith('vault-') || endpoint === 'bitwarden-setup'
+  // Credential endpoints: their failures are never noted in the client's diagnostics.
+  const vault = endpoint.startsWith('vault-') || endpoint === 'bitwarden-setup' || endpoint === 'alex-login-key'
   let response
   try {
     // Document-relative so the Web UI keeps working under a mounted base path.

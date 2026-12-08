@@ -68,6 +68,7 @@ import { createBotBrowsers, serveBrowserReads } from './bot-browsers.js'
 import { BROWSER_CSS } from './browser-pane.js'
 import { SECRET_CSS, SecretDock } from './secret-card.js'
 import { BITWARDEN_CARD_CSS } from './bitwarden-card.js'
+import { ALEX_CARD_CSS } from './alex-card.js'
 import { PermissionChoiceDock } from './permission-card.js'
 import { MODEL_CSS, ModelChoiceDock, ModelChoiceTail, ModelLineTail, DeepSeekSignIn } from './model-menu.js'
 import { MODEL_SWITCH_CSS, ModelSwitchNotice } from './model-switch.js'
@@ -1390,7 +1391,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => installCompiledStyles(SIDEBAR_CSS, 'sidebar'),
     () => installCompiledStyles(LEFT_BAR_CSS, 'left-bar'),
     () => installBarWidth(),
-    () => installCompiledStyles(SECRET_CSS + BITWARDEN_CARD_CSS + CONNECTOR_CSS + CONNECTORS_PAGE_CSS, 'secrets'),
+    () => installCompiledStyles(SECRET_CSS + BITWARDEN_CARD_CSS + ALEX_CARD_CSS + CONNECTOR_CSS + CONNECTORS_PAGE_CSS, 'secrets'),
     () => installCompiledStyles(LEARNING_CSS, 'learning'),
     () => installCompiledStyles(MODEL_CSS + CLI_LOGIN_CSS + FOLDER_CSS + BOT_SETTINGS_CSS + GROUP_SETTINGS_CSS + AVATAR_LIBRARY_CSS, 'models'),
     () => installCompiledStyles(USAGE_CSS, 'usage'),

@@ -1011,6 +1011,7 @@ export function install(rt) {
   READS.add('skill-library-get')
   READS.add('pet-studio-sources')
   READS.add('pet-studio-progress')
+  READS.add('alex-login-status')
   // Sign-in (cli-login.js): its replies are never cached by the browser.
   const CLI_LOGIN = new Set([
     'cli-login-start', 'cli-login-current', 'cli-login-status', 'cli-login-answer',
@@ -1018,6 +1019,9 @@ export function install(rt) {
     'cli-login-noticed', 'cli-login-switch', 'cli-login-signout', 'cli-login-reset',
     'cli-login-reserve', 'cli-login-release',
   ])
+  // Automagik Alex sign-in (alex-login.js): the device login runs host-side, and a reply carries only the
+  // Automagik ID link, the user code and the state; never cached by the browser.
+  const ALEX_LOGIN = new Set(['alex-login-status', 'alex-login-start', 'alex-login-cancel', 'alex-login-key'])
   const VAULT_LOCAL = new Set(['vault-unlock', 'vault-token-set', 'vault-token-clear', 'vault-login', 'vault-signout'])
   const VAULT = new Set(['vault-status', 'vault-lock', 'vault-items', 'vault-fields', ...VAULT_LOCAL])
   // RFC 0034 Q10 amendment: the token actions a Cloud owner session may take for Bitwarden Secrets Manager. Endpoint
@@ -1328,6 +1332,7 @@ export function install(rt) {
       }
       if (CODE_GUARDED.has(endpoint) && textsOf(body).some(text => rt.loginTextMatches?.(text) === true)) return fail(CODE_REFUSED, 'bot/refused')
       if (CLI_LOGIN.has(endpoint)) return ok(await rt.cliLoginActions[endpoint](body))
+      if (ALEX_LOGIN.has(endpoint)) return ok(await rt.alexLoginActions[endpoint](body))
       if (VAULT.has(endpoint)) return ok(await rt.vaultEndpoint(endpoint, body))
       if (endpoint.startsWith('space-')) return ok(await spaceReads.read(endpoint, body, handle))
       switch (endpoint) {
@@ -2724,7 +2729,7 @@ export function install(rt) {
         desk.voidTicket(ticket)
         revokeWindowProof(proof)
       }
-      const noStore = skillRequest || CLI_LOGIN.has(endpoint) || VAULT.has(endpoint) || endpoint === 'bitwarden-setup' || VOICE_ACTIONS.has(endpoint) || PET_STUDIO.has(endpoint)
+      const noStore = skillRequest || CLI_LOGIN.has(endpoint) || ALEX_LOGIN.has(endpoint) || VAULT.has(endpoint) || endpoint === 'bitwarden-setup' || VOICE_ACTIONS.has(endpoint) || PET_STUDIO.has(endpoint)
         || endpoint === 'secret-source-set' && body?.payload?.confirm === true
         || ['automations-entry', 'accounts-codex'].includes(endpoint)
         || ['secret-source-detail', 'secret-import', 'secret-import-update', 'secret-import-remove'].includes(endpoint)
