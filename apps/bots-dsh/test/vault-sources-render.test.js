@@ -47,8 +47,8 @@ function fixture({ rows, secrets = [], broken = false, present = undefined, vaul
     },
     run: async promise => { await promise; return true },
   }
-  function render(node = react.createElement(SecretsPage, props), path = '') {
-    if (Array.isArray(node)) return node.map((child, i) => render(child, `${path}/${child?.props?.key ?? i}`))
+  function paint(node, path) {
+    if (Array.isArray(node)) return node.map((child, i) => paint(child, `${path}/${child?.props?.key ?? i}`))
     if (!node || typeof node !== 'object') return node
     if (typeof node.type === 'function') {
       let index = 0
@@ -57,10 +57,11 @@ function fixture({ rows, secrets = [], broken = false, present = undefined, vaul
         if (!states.has(key)) states.set(key, initial)
         return [states.get(key), next => states.set(key, next)]
       }
-      return render(node.type(node.props), path)
+      return paint(node.type(node.props), path)
     }
-    return { ...node, props: { ...node.props, children: render(node.props.children, path) } }
+    return { ...node, props: { ...node.props, children: paint(node.props.children, path) } }
   }
+  const render = () => paint(react.createElement(SecretsPage, props), '')
   const click = label => {
     const button = nodes(render(), child => child.type === 'button' && text(child).includes(label))[0]
     assert.ok(button, `button labeled ${label}`)
