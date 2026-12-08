@@ -220,6 +220,8 @@ html body .bt-menu button:hover,html body .bt-option[aria-selected=true]{backgro
 html body :is(.bt-settings,.bt-mem){border:1px solid var(--st-line);border-radius:var(--st-r-dialog);background:var(--bt-main);box-shadow:var(--st-lift)}
 @media (max-width:640px){html body :is(.bt-settings,.bt-mem){border:0;border-radius:0}}
 html body :is(.bt-settings-item,.bt-settings-nav button,.bt-settings nav button)[aria-current=page],html body :is(.bt-settings-item,.bt-settings-nav button,.bt-settings nav button)[aria-selected=true]{background:var(--st-lilac)!important;color:var(--st-lilac-ink);box-shadow:inset 3px 0 0 #6b4f99}
+html body .bt-sheet{--shadow-window:0 1px 0 rgba(91,59,34,.06),0 30px 70px -28px rgba(60,48,73,.45)}
+html body[data-ds-dark-theme] .bt-sheet{--shadow-window:0 1px 0 rgba(0,0,0,.4),0 30px 70px -24px rgba(0,0,0,.75)}
 html body .bt-sheet::backdrop{background:color-mix(in srgb,var(--st-plum) 65%,transparent)}
 html body .bt-set-card{border:1px solid var(--st-line);border-radius:16px;background:var(--st-paper);box-shadow:none}
 html body .bt-mem-row{border:0;border-bottom:1px solid var(--st-line);border-radius:0;background:transparent;box-shadow:none}
