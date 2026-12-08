@@ -250,3 +250,9 @@ test('Settings Pets uses the Chinese and Brazilian Portuguese labels for the lis
     for (const label of buttons) assert.ok(match(view, label), id)
   }
 })
+
+test('Settings Pets keeps full scroll width for the four-pet shelf without touching other pages', () => {
+  const stage = readFileSync(new URL('../src/client/pet-stage.js', import.meta.url), 'utf8')
+  assert.match(stage, /\.bt-settings-scroll:has\(>\.bt-pets-list\)\{gap:0;scrollbar-width:none\}/)
+  assert.match(stage, /\.bt-settings-scroll:has\(>\.bt-pets-list\)::-webkit-scrollbar\{display:none\}/)
+})

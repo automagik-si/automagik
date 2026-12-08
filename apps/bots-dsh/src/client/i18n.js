@@ -3971,6 +3971,14 @@ const ZH = {
   "Allowed {name}": "已允许 {name}",
   "Saved to a private 0600 temporary file (24-hour TTL) that {bot} can read or pass by path.": "将保存到仅限本人权限（0600）的临时文件（有效期 24 小时），{bot} 可以直接读取或按路径传递。",
   "{bot} never sees the value. {bot} receives a one-time secret-ref handle (24-hour TTL) for saving a capability. Pending refs and Vault-off admitted ref secrets are stored encrypted on disk with 0600 permissions for up to 24 hours.": "{bot} 看不到密钥的值。{bot} 会收到一个一次性 secret-ref 句柄（有效期 24 小时）用于保存能力。待处理的引用以及 Vault 关闭时已准入的引用密钥会以 0600 权限加密保存在磁盘上，最长 24 小时。",
+  "Bots never see the values of saved keys. They use them as ": "Bots never see the values of saved keys. They use them as ",
+  "Bot access": "Bot access",
+  "To use a saved key, a Bot needs you to send its exact name in that conversation.": "To use a saved key, a Bot needs you to send its exact name in that conversation.",
+  "Conflict": "Conflict",
+  "1 copy · Updated {time}": "1 copy · Updated {time}",
+  "1 copy": "1 copy",
+  "{count} copies": "{count} copies",
+  "Hide older revoked keys": "Hide older revoked keys",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the

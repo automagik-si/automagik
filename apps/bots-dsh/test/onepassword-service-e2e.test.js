@@ -256,7 +256,8 @@ test('1Password service-account copies through Settings, the worker and a Bot co
   const expectedValues = [h.login, h.api, h.duplicate].map(item => digest(item.value))
   const imported = (name, item) => ({ name, item: item.vaultId + '/' + item.id, field: item.field, purpose: '' })
 
-  await button(importLabel)
+  await page.openProvider('1Password')
+  await button('Connect')
   await submitToken(page, original)
   const initial = await app.status()
   assert.equal(initial.connected, true)
@@ -273,7 +274,7 @@ test('1Password service-account copies through Settings, the worker and a Bot co
   assert.deepEqual(structuredClone(app.imports), [imported(loginKey, h.login), imported(apiKey, h.api)])
   assert.ok(saved(loginKey), 'The Login copy is in Secrets')
   assert.ok(saved(apiKey), 'The API Credential copy is in Secrets')
-  const rows = visit(page.render(), node => node.props.role === 'switch' || node.props.className === 'bt-set-hint')
+  const rows = visit(page.find(node => node.type === 'dialog'), node => node.props.role === 'switch' || node.props.className === 'bt-set-hint')
   const lastItem = rows.findLastIndex(node => node.props.role === 'switch')
   assert.ok(lastItem >= 0 && rows.findIndex(node => text(node) === disclosure) > lastItem)
 
@@ -290,6 +291,7 @@ test('1Password service-account copies through Settings, the worker and a Bot co
   assert.equal(await app.use(), '[secret:' + loginKey + ']')
   assert.deepEqual(app.deliveries, [digest(h.login.value)])
 
+  await page.openProvider('1Password')
   await until(() => page.button(importLabel), 'Settings did not offer Import after restart')
   await button(importLabel)
   await until(() => toggle(loginKey), 'The other item with the same title did not appear')
@@ -330,6 +332,7 @@ test('1Password service-account copies through Settings, the worker and a Bot co
 
   // Start the rate check with a card whose status comes from the replacement connection.
   page = await app.page()
+  await page.openProvider('1Password')
   await until(() => page.button(importLabel), 'Settings did not offer Import after replacement')
   h.rateNextListing()
   await button(importLabel)
@@ -344,9 +347,9 @@ test('1Password service-account copies through Settings, the worker and a Bot co
   await button('Sign out')
   assert.equal((await app.status()).connected, false)
   assert.equal(app.vault.connectionOf(provider), undefined)
-  await until(() => page.button(importLabel), 'Sign out did not return to Import')
-  await button(importLabel)
-  await until(() => page.input(tokenLabel), 'Import did not ask for a token after Sign out')
+  await until(() => page.button('Connect'), 'Sign out did not return to Connect')
+  await button('Connect')
+  await until(() => page.input(tokenLabel), 'Connect did not ask for a token after Sign out')
   assert.deepEqual(savedValues(), expectedValues)
   assert.equal(await app.use(), '[secret:' + loginKey + ']')
   assert.deepEqual(app.deliveries, [digest(h.login.value), digest(h.login.value)])

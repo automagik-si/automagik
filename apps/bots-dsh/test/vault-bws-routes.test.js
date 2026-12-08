@@ -13,7 +13,7 @@ import { completed, digest, fakeSpawn, fakeToken, memoryKeychain } from '../../v
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { managerRefusal, namedVaultUse, needsName, pauseVaultFile } from './fixtures/named-vault-use.mjs'
-import { renderVaultSettings } from './fixtures/vault-settings-render.mjs'
+import { renderVaultSettings, text } from './fixtures/vault-settings-render.mjs'
 
 const provider = 'bitwarden-secrets'
 const providers = ['bitwarden', 'onepassword', provider]
@@ -612,7 +612,6 @@ function windowsKeychain({ afterStore } = {}) {
 }
 
 async function settings(h) {
-  const errors = []
   const requests = []
   let pendingStatus
   const view = renderVaultSettings({
@@ -626,16 +625,14 @@ async function settings(h) {
       if (endpoint === 'vault-status') pendingStatus = pending
       return pending
     },
-    async run(promise) {
-      try { await promise; return true } catch (error) { errors.push(error.message); return false }
-    },
   })
   const ready = async () => { view.render(); await pendingStatus; await view.ready() }
+  await view.openProvider('Vault')
   await ready()
   view.fill('Vault provider', provider)
   await ready()
   const click = async label => { await view.button(label).props.onClick(); await ready() }
-  return { ...view, click, errors, requests }
+  return { ...view, click, requests }
 }
 
 test('rendered Settings can Set, Unlock and Clear an unmapped Work label across a restart', async t => {
@@ -649,7 +646,7 @@ test('rendered Settings can Set, Unlock and Clear an unmapped Work label across 
   original.fill(label, connection)
   original.input('Bitwarden Secrets Manager access token').props.ref.current.value = old.setPayload().token
   await original.click('Set token')
-  assert.deepEqual(original.errors, [])
+  assert.equal(original.find(node => node.props.role === 'alert'), undefined)
   assert.equal(original.input(label), undefined)
   assert.equal((await old.status()).connectionKnown, true)
   assert.equal((await old.call('vault-lock')).ok, true)
@@ -665,7 +662,7 @@ test('rendered Settings can Set, Unlock and Clear an unmapped Work label across 
   assert.equal(fresh.connectionKnown, false)
   assert.equal(fresh.credentialRevision, undefined)
   await restarted.click('Clear token')
-  assert.deepEqual(restarted.errors, ['No saved token for this connection.'])
+  assert.equal(text(restarted.find(node => node.props.role === 'alert')), 'No saved token for this connection.')
   assert.deepEqual(calls.slice(before), [['exists', h.identity.item(provider)]])
   assert.equal(typeof (await h.status()).credentialRevision, 'string')
   assert.equal(entries.has(id), true)
@@ -677,7 +674,7 @@ test('rendered Settings can Set, Unlock and Clear an unmapped Work label across 
   assert.equal(restarted.input(label).props.value, connection)
   const clearing = calls.length
   await restarted.click('Clear token')
-  assert.deepEqual(restarted.errors, ['No saved token for this connection.'])
+  assert.equal(restarted.find(node => node.props.role === 'alert'), undefined)
   assert.deepEqual(calls.slice(clearing), [['exists', id], ['clear', id], ['exists', id]])
   assert.deepEqual(await keychain.lookup(id), { ok: true })
   assert.equal(entries.has(id), false)
@@ -704,7 +701,7 @@ test('rendered Settings requires the token to be entered again after a label or 
   view.input(field).props.ref.current.value = h.setPayload().token
   await view.click('Set token')
   assert.equal(view.requests.filter(endpoint => endpoint === 'vault-token-set').length, 1)
-  assert.deepEqual(view.errors, [])
+  assert.equal(view.find(node => node.props.role === 'alert'), undefined)
   assert.equal(h.keychain.entries.has(h.identity.item('Personal')), true)
 })
 
@@ -716,7 +713,7 @@ test('a stale rendered Secrets Manager Lock leaves Bitwarden unlocked and legacy
   assert.equal((await h.call('vault-lock', { provider })).ok, true)
   h.states.bitwarden = 'unlocked'
   await lock()
-  assert.deepEqual(stale.errors, [])
+  assert.equal(stale.find(node => node.props.role === 'alert'), undefined)
   assert.equal((await h.call('vault-status', { provider: 'bitwarden' })).value.state, 'unlocked')
   assert.equal((await h.call('vault-lock')).ok, true)
   assert.equal((await h.call('vault-status', { provider: 'bitwarden' })).value.state, 'locked')

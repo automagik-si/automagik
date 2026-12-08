@@ -122,24 +122,27 @@ describe('the CI result job', () => {
     expect(result.status).toBe(0);
   });
 
-  for (const event of ['push', 'workflow_dispatch', 'merge_group']) {
-    test(`fails a skipped area on ${event}`, () => {
+  for (const event of ['pull_request', 'push', 'workflow_dispatch', 'merge_group']) {
+    test(`accepts a skip for unchanged Boot only on pull_request (event: ${event})`, () => {
+      const needs = Object.fromEntries(JOBS.map((id) => [id, { result: 'success' }]));
       const result = runResult(event, {
-        changes: { result: 'success', outputs: { pocket: 'false' } },
-        pocket: { result: 'skipped' },
+        ...needs,
+        changes: { result: 'success', outputs: { boot: 'false' } },
+        boot: { result: 'skipped' },
       });
-      expect(result.status).toBe(1);
-      expect(result.stdout).toMatch(/::error::.*pocket \(skipped\)/);
+      expect(result.status).toBe(event === 'pull_request' ? 0 : 1);
+      expect(result.stdout).toContain('| boot | skipped |');
+      if (event !== 'pull_request') expect(result.stdout).toMatch(/::error::.*boot \(skipped\)/);
     });
   }
 
   test('fails a skipped ungated job on a pull request', () => {
     const result = runResult('pull_request', {
       changes: { result: 'success', outputs: areaOutputs('false') },
-      boot: { result: 'skipped' },
+      repo: { result: 'skipped' },
     });
     expect(result.status).toBe(1);
-    expect(result.stdout).toMatch(/::error::.*boot \(skipped\)/);
+    expect(result.stdout).toMatch(/::error::.*repo \(skipped\)/);
   });
 
   test('fails a skipped area on a pull request without the string false', () => {

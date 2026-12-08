@@ -50,16 +50,16 @@ test('only a registered provider shows its section, and insecure or read-only pa
   // Connect Bitwarden (bitwarden-card.js) is the setup entry, not a provider section: it stays, since it turns Vault on.
   assert.equal(text(fixture({ present: false }).render()).replaceAll('Connect Bitwarden', '').includes('Bitwarden'), false)
   const insecure = fixture({ hostname: 'fixture.example.test' })
-  await insecure.ready()
+  await insecure.openProvider('Bitwarden')
   assert.equal(insecure.input('Bitwarden master password'), undefined)
   assert.equal(text(insecure.render()).includes('Unlock the vault in Settings on this computer.'), true)
   // RFC 0034 Q10: an HTTPS page on another host (Pocket, remote) may not unlock either.
   const remote = fixture({ hostname: 'fixture.example.test', protocol: 'https:' })
-  await remote.ready()
+  await remote.openProvider('Bitwarden')
   assert.equal(remote.input('Bitwarden master password'), undefined)
   assert.equal(text(remote.render()).includes('Unlock the vault in Settings on this computer.'), true)
   const readOnly = fixture({ readOnly: 'fixture' })
-  await readOnly.ready()
+  await readOnly.openProvider('Bitwarden')
   assert.equal(readOnly.button('Unlock'), undefined)
   assert.equal(readOnly.button('Import from Bitwarden'), undefined)
   const unsigned = fixture({ initial: 'unauthenticated' })
@@ -70,8 +70,11 @@ test('only a registered provider shows its section, and insecure or read-only pa
 test('unlock clears the uncontrolled password on failure and success, then lock hides the picker', async () => {
   const h = fixture()
   await h.ready()
+  await h.openProvider('Bitwarden')
   assert.equal(h.input('Bitwarden master password'), undefined)
-  const section = h.find(node => node.type === 'section' && node.props.children[0] === 'Bitwarden')
+  const section = providerDetail(h)
+  assert.equal(text(visit(section, node => node.type === 'h2')[0]), 'Bitwarden')
+  assert.equal(text(visit(section, node => node.props.role === 'status')[0]), 'Locked')
   assert.deepEqual(visit(section, node => node.type === 'button').map(text), ['Sign out', 'Import from Bitwarden'])
   h.button('Import from Bitwarden').props.onClick()
   await h.ready()
@@ -97,7 +100,7 @@ test('unlock clears the uncontrolled password on failure and success, then lock 
 
 test('an open import panel survives a failed status poll', async () => {
   const h = fixture({ initial: 'unlocked' })
-  await h.ready()
+  await h.openProvider('Bitwarden')
   h.button('Import from Bitwarden').props.onClick()
   await h.ready()
   assert.ok(h.input('Search the vault'))
@@ -116,7 +119,7 @@ test('an open import panel survives a failed status poll', async () => {
 test('an open import panel closes when the vault locks and keeps its draft across one failed poll', async () => {
   // On 4d1b8f021 the Import selected items button is still present after the lock poll.
   const h = fixture({ initial: 'unlocked' })
-  await h.ready()
+  await h.openProvider('Bitwarden')
   h.button('Import from Bitwarden').props.onClick()
   await h.ready()
   h.fill('What it is for', 'Use the sample')
@@ -156,8 +159,8 @@ test('Secrets Manager Connect keeps a typed token when Region changes to EU', as
     },
     run: promise => promise,
   })
-  await h.ready()
-  h.button('Import from Bitwarden Secrets Manager').props.onClick()
+  await h.openProvider('Bitwarden Secrets Manager')
+  h.button('Connect').props.onClick()
   await h.ready()
   const label = 'Bitwarden Secrets Manager access token'
   h.input(label).props.ref.current.value = token
@@ -194,16 +197,16 @@ for (const [operation, endpoint, message] of [
       },
       run: promise => promise.then(() => true, error => { dialogErrors.push(error.message); return false }),
     })
-    await h.ready()
-    if (!connected) h.button('Import from Bitwarden Secrets Manager').props.onClick()
+    await h.openProvider('Bitwarden Secrets Manager')
+    if (!connected) h.button('Connect').props.onClick()
     const submit = () => {
       if (connected) return h.button('Unlock').props.onClick()
       h.input('Bitwarden Secrets Manager access token').props.ref.current.value = 'fixture-token'
       return h.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
     }
     await submit()
-    const section = h.find(node => node.type === 'section' && node.props.children[0] === 'Bitwarden Secrets Manager')
-    const [row] = visit(section, node => connected ? node.props.className === 'bt-set-row'
+    const section = providerDetail(h)
+    const [row] = visit(section, node => connected ? node.props.className === 'bt-set-row bt-sx-provider-actions'
       && visit(node, child => child.type === 'button' && text(child) === 'Unlock').length > 0 : node.type === 'form')
     assert.ok(row)
     const alert = node => node.props.role === 'alert'
@@ -248,8 +251,8 @@ function loginRender({ methods } = {}) {
     await h.ready()
   }
   const start = async (server = 'us') => {
-    await h.ready()
-    h.button('Import from Bitwarden').props.onClick()
+    await h.openProvider('Bitwarden')
+    h.button('Connect').props.onClick()
     await h.ready()
     if (server === 'eu') h.fill('Region', 'eu')
     h.input('Email').props.ref.current.value = 'fixture@example.invalid'
@@ -312,7 +315,7 @@ for (const [method, label, hint, code] of [
 
 test('the picker imports only the selected exact field and gives new keys empty access', async () => {
   const h = fixture({ initial: 'unlocked' })
-  await h.ready()
+  await h.openProvider('Bitwarden')
   h.button('Import from Bitwarden').props.onClick()
   await h.ready()
   h.fill('What it is for', 'Use the sample')
@@ -368,7 +371,7 @@ for (const [mode, provider] of [['compatibility', 'bitwarden'], ['managed', 'bit
     })
     const h = renderVaultSettings({ roster, call, after,
       run: async promise => { try { await promise; return true } catch { return false } } })
-    await h.ready()
+    if (mode === 'managed') await h.openProvider('Bitwarden')
     h.button('Import from Bitwarden').props.onClick()
     await h.ready()
     const pick = async (item, suggested, rename) => {
@@ -434,25 +437,17 @@ function stackedFormChildren(h) {
   return form.props.children.filter(Boolean)
 }
 
-function assertFormActions(row, submitLabel, { region = false } = {}) {
+function assertFormActions(row, submitLabel) {
   assert.equal(row.type, 'div')
   assert.equal(row.props.className, 'bt-secret-row-actions')
   const children = row.props.children.filter(Boolean)
-  if (region) {
-    const label = children.shift()
-    assert.equal(label.type, 'label')
-    assert.equal(label.props.className, 'bt-set-hint')
-    assert.equal(label.props.children[0], 'Region')
-    const [select] = visit(label, node => node.type === 'select')
-    assert.equal(select.props['aria-label'], 'Region')
-  }
   assert.deepEqual(children.map(node => [node.type, node.props.type, text(node)]), [
     ['button', 'button', 'Cancel'],
     ['button', 'submit', submitLabel],
   ])
 }
 
-test('the Secrets Manager connect form puts the token on its own row and Region, Cancel and Connect on the next', async () => {
+test('the Secrets Manager connect form puts the token and Region above Cancel and Connect', async () => {
   const provider = 'bitwarden-secrets'
   const h = renderVaultSettings({
     roster: { byId: {}, bots: [], secretSourcesPresent: true, secretSources: { providers: [provider], rows: [] } },
@@ -462,37 +457,35 @@ test('the Secrets Manager connect form puts the token on its own row and Region,
     },
     run: promise => promise,
   })
-  await h.ready()
-  h.button('Import from Bitwarden Secrets Manager').props.onClick()
+  await h.openProvider('Bitwarden Secrets Manager')
+  h.button('Connect').props.onClick()
 
   const children = stackedFormChildren(h)
-  assert.equal(children.length, 2)
-  const [token, actions] = children
-  assert.equal(token.type, 'input')
+  assert.equal(children.length, 3)
+  const [tokenField, region, actions] = children
+  const [token] = visit(tokenField, node => node.type === 'input')
   assert.equal(token.props['aria-label'], 'Bitwarden Secrets Manager access token')
   assert.equal(token.props.type, 'password')
-  assertFormActions(actions, 'Connect', { region: true })
+  assert.equal(visit(region, node => node.type === 'select')[0].props['aria-label'], 'Region')
+  assertFormActions(actions, 'Connect')
 
-  const section = h.find(node => node.type === 'section' && node.props.children[0] === 'Bitwarden Secrets Manager')
-  const rows = section.props.children.slice(1).filter(Boolean)
-  for (const row of rows) {
-    assert.notEqual(row.type, 'button')
-    assert.ok(row.props.className.split(' ').includes('bt-set-row'))
-  }
-  const [status] = visit(rows[0], node => node.props.role === 'status')
+  const section = providerDetail(h)
+  const [head] = visit(section, node => node.props.className === 'bt-set-row bt-sx-provider-head')
+  assert.equal(text(visit(head, node => node.type === 'h2')[0]), 'Bitwarden Secrets Manager')
+  const [status] = visit(head, node => node.props.role === 'status')
   assert.equal(text(status), 'Connect an account')
 })
 
 test('the personal Bitwarden forms use the same rows', async () => {
   const h = loginRender()
-  await h.ready()
-  h.button('Import from Bitwarden').props.onClick()
+  await h.openProvider('Bitwarden')
+  h.button('Connect').props.onClick()
   const credentials = stackedFormChildren(h)
-  assert.equal(credentials.length, 3)
-  assert.deepEqual(credentials.slice(0, 2).map(node => [node.type, node.props['aria-label']]), [
-    ['input', 'Email'], ['input', 'Bitwarden master password'],
-  ])
-  assertFormActions(credentials[2], 'Connect', { region: true })
+  assert.equal(credentials.length, 4)
+  assert.deepEqual(visit(credentials.slice(0, 2), node => node.type === 'input').map(node => node.props['aria-label']),
+    ['Email', 'Bitwarden master password'])
+  assert.equal(visit(credentials[2], node => node.type === 'select')[0].props['aria-label'], 'Region')
+  assertFormActions(credentials[3], 'Connect')
 
   h.input('Email').props.ref.current.value = 'fixture@example.invalid'
   h.input('Bitwarden master password').props.ref.current.value = 'fixture password'
@@ -516,7 +509,7 @@ test('the personal Bitwarden forms use the same rows', async () => {
 })
 
 for (const [name, state, managed, open] of [
-  ['connect', 'unauthenticated', true, 'Import from Bitwarden Secrets Manager'],
+  ['connect', 'unauthenticated', true, 'Connect'],
   ['replace', 'locked', true, 'Replace token'],
   ['compatibility set token', 'locked', false, null],
 ]) {
@@ -535,7 +528,7 @@ for (const [name, state, managed, open] of [
       },
       run: promise => promise,
     })
-    await h.ready()
+    await h.openProvider(managed ? 'Bitwarden Secrets Manager' : 'Vault')
     if (open) h.button(open).props.onClick()
     h.input('Bitwarden Secrets Manager access token').props.ref.current.value = ' ' + token + '\n'
     if (managed) await h.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
@@ -546,8 +539,8 @@ for (const [name, state, managed, open] of [
 
 test('personal Bitwarden Connect preserves trailing whitespace in the master password', async () => {
   const h = loginRender()
-  await h.ready()
-  h.button('Import from Bitwarden').props.onClick()
+  await h.openProvider('Bitwarden')
+  h.button('Connect').props.onClick()
   h.input('Email').props.ref.current.value = 'fixture@example.invalid'
   h.input('Bitwarden master password').props.ref.current.value = 'fixture password '
   await h.submit()
@@ -644,7 +637,7 @@ function managerKeys({ projects = [alpha], keys = { alpha: [copiedKey] }, secret
     description: name => within(name, node => node.props['aria-label'] === 'What it is for'),
     alert: name => within(name, node => node.props.role === 'alert'),
     async open() {
-      await h.ready()
+      await h.openProvider('Bitwarden Secrets Manager')
       h.button(managerEntry).props.onClick()
       await h.ready()
     },
@@ -985,7 +978,7 @@ for (const target of ['projects', alpha.id]) {
     await h.open()
     waiting.reject(new Error('Wrong token or region.'))
     await h.ready()
-    const openText = text(h.render())
+    const openText = text(providerDetail(h))
     assert.ok(h.button('Try again'))
     assert.ok(h.find(node => node.props.role === 'status' && text(node) === 'Wrong token or region.'))
     assert.equal(openText.match(/Wrong token or region\./g)?.length, 1)
@@ -994,7 +987,7 @@ for (const target of ['projects', alpha.id]) {
     await h.ready()
     h.status({ state: 'locked' })
     await h.poll()
-    const lockedText = text(h.render())
+    const lockedText = text(providerDetail(h))
     assert.deepEqual(h.switches(), [])
     assert.equal(h.button('Hide'), undefined)
     assert.equal(h.button('Try again'), undefined)
@@ -1020,14 +1013,14 @@ test('a refused Secrets Manager token met by the re-read after an import shows i
   await h.ready()
 
   assert.equal(text(h.alert('COPIED_KEY')), 'Wrong token or region.')
-  const openText = text(h.render())
+  const openText = text(providerDetail(h))
   assert.equal(openText.match(/Wrong token or region\./g)?.length, 1)
   assert.doesNotMatch(openText, /The vault items could not be listed\./)
 
   await h.ready()
   h.status({ state: 'locked' })
   await h.poll()
-  const lockedText = text(h.render())
+  const lockedText = text(providerDetail(h))
   assert.deepEqual(h.switches(), [])
   assert.equal(h.button('Hide'), undefined)
   assert.ok(h.find(node => node.props.role === 'status' && text(node) === 'Locked'))
@@ -1072,7 +1065,7 @@ for (const [state, label] of [['locked', 'Locked'], ['unauthenticated', 'Connect
 }
 
 async function submitPersonalImport(h) {
-  await h.ready()
+  await h.openProvider('Bitwarden')
   h.button('Import from Bitwarden').props.onClick()
   await h.ready()
   h.fill('What it is for', 'Use the sample')
@@ -1118,9 +1111,9 @@ for (const [event, change] of [['lock', 'lockVault'], ['sign-out', 'signOut']]) 
   })
 }
 
-const managerSection = h => h.find(node => node.type === 'section' && node.props.children[0] === 'Bitwarden Secrets Manager')
+const providerDetail = h => h.find(node => node.type === 'section' && node.props.className === 'bt-sx-provider-detail')
 const buttonsIn = node => visit(node, entry => entry.type === 'button').map(text)
-const managerStatusButtons = h => buttonsIn(visit(managerSection(h), node => node.props.className === 'bt-set-row')[0])
+const managerStatusButtons = h => buttonsIn(visit(providerDetail(h), node => node.props.className === 'bt-set-row bt-sx-provider-actions')[0])
 
 function savedManagerControls({ reason } = {}) {
   const unlocks = []
@@ -1141,7 +1134,7 @@ function savedManagerControls({ reason } = {}) {
 
 test('a connected locked Secrets Manager offers direct Unlock and a cancellable token replacement', async () => {
   const h = savedManagerControls()
-  await h.ready()
+  await h.openProvider('Bitwarden Secrets Manager')
   const lockedButtons = ['Unlock', 'Replace token', 'Sign out']
   assert.deepEqual(managerStatusButtons(h), lockedButtons)
   assert.equal(h.button(managerEntry), undefined)
@@ -1166,14 +1159,14 @@ test('a connected locked Secrets Manager offers direct Unlock and a cancellable 
 test('a refused saved Secrets Manager token offers Replace first and shows one reason after a failed Unlock', async () => {
   const reason = 'Token expired or revoked.'
   const h = savedManagerControls({ reason })
-  await h.ready()
+  await h.openProvider('Bitwarden Secrets Manager')
   assert.deepEqual(managerStatusButtons(h), ['Replace token', 'Unlock', 'Sign out'])
-  assert.equal(text(managerSection(h)).split(reason).length - 1, 1)
+  assert.equal(text(providerDetail(h)).split(reason).length - 1, 1)
   await h.button('Unlock').props.onClick()
   await h.ready()
   assert.deepEqual(h.unlocks, [{ provider: manager, credentialRevision: 'r' }])
-  assert.equal(text(managerSection(h)).split(reason).length - 1, 1)
-  assert.equal(visit(managerSection(h), node => node.props.role === 'alert').length, 0)
+  assert.equal(text(providerDetail(h)).split(reason).length - 1, 1)
+  assert.equal(visit(providerDetail(h), node => node.props.role === 'alert').length, 0)
   h.button('Replace token').props.onClick()
   assert.ok(h.input('Bitwarden Secrets Manager access token'))
   assert.ok(h.button('Set token'))
@@ -1187,14 +1180,14 @@ test('an expired Secrets Manager token is named in the picker and kept once in t
   waiting.reject(new Error(reason))
   await h.ready()
   assert.ok(h.find(node => node.props.role === 'status' && text(node) === reason))
-  assert.equal(text(managerSection(h)).split(reason).length - 1, 1)
-  assert.doesNotMatch(text(managerSection(h)), /The vault items could not be listed\./)
+  assert.equal(text(providerDetail(h)).split(reason).length - 1, 1)
+  assert.doesNotMatch(text(providerDetail(h)), /The vault items could not be listed\./)
   await h.ready()
   h.status({ state: 'locked' })
   await h.poll()
   assert.ok(h.find(node => node.props.role === 'alert' && text(node) === reason))
-  assert.equal(text(managerSection(h)).split(reason).length - 1, 1)
-  assert.doesNotMatch(text(managerSection(h)), /The vault items could not be listed\./)
+  assert.equal(text(providerDetail(h)).split(reason).length - 1, 1)
+  assert.doesNotMatch(text(providerDetail(h)), /The vault items could not be listed\./)
 })
 
 for (const [provider, message] of [

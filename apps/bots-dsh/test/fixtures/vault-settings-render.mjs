@@ -61,7 +61,7 @@ export function renderVaultSettings({ roster, actions, call, after = promise => 
     clearTimeout(id) { scheduled.delete(id) },
   })
   const props = { roster, actions: actions ?? module.exports.teamActions({ call, after }), run, Switch: module.exports.Switch,
-    Section: ({ title, children }) => react.createElement('section', {}, title, ...children) }
+    Section: ({ title, className, children }) => react.createElement('section', { className }, title, ...children) }
   const paint = (node, path, inputs) => {
     if (Array.isArray(node)) return node.map((child, i) => paint(child, path + '/' + (child?.props?.key ?? i), inputs))
     if (node === null || typeof node !== 'object') return node
@@ -96,7 +96,11 @@ export function renderVaultSettings({ roster, actions, call, after = promise => 
   const input = label => find(node => node.props['aria-label'] === label)
   const fill = (label, value) => input(label).props.onChange({ target: { value } })
   const ready = async () => { render(); await tick(); render() }
-  return { render, ready, button, input, fill, find,
+  const openProvider = async label => {
+    find(node => node.type === 'button' && node.props.className === 'bt-sx-choice' && text(node).startsWith(label)).props.onClick()
+    await ready()
+  }
+  return { render, ready, button, input, fill, find, openProvider,
     async poll() {
       const pending = [...scheduled.values()]
       scheduled.clear()

@@ -11,6 +11,7 @@ export function useEscape(onClose) {
   const ref = useRef(onClose)
   ref.current = onClose
   useEffect(() => {
+    if (typeof window === 'undefined') return
     if (escapeLayers.length === 0) window.addEventListener('keydown', onEscapeKey)
     escapeLayers.push(ref)
     return () => {
