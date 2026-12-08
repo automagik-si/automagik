@@ -742,7 +742,9 @@ test('the hourly cleanup removes expired device codes in bounded batches and kee
     `INSERT INTO deviceCode (id, deviceCode, userCode, expiresAt, status, clientId, oauthClientId)
      VALUES (?, ?, ?, ?, ?, 'alex-cli', 'alex-cli')`).bind(`old-${index}`, `device-${index}`, `USER${index}`, past,
     ['pending', 'approved', 'denied'][index % 3]));
-  await db.batch(rows);
+  for (let start = 0; start < rows.length; start += 50) {
+    await db.batch(rows.slice(start, start + 50));
+  }
   const worker = await id.isolate().getWorker();
   const run = () => worker.scheduled({ cron: '17 * * * *', scheduledTime: new Date() });
   await run();
