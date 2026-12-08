@@ -47,7 +47,7 @@ export function sameFiles(files) {
 }
 
 // No home/config writes. The same restricted grants as the managed base plus exact paths.
-export function sessionFileConfig(env, { sandbox, files = [] }, profileModes) {
+export function sessionFileConfig(env, { sandbox, files = [] }, profileModes, skillsRoot) {
   if (!['read-only', 'workspace-write'].includes(sandbox) || typeof env.CODEX_HOME !== 'string') throw new Error('No restricted chat profile is available.')
   const runtime = codexRuntimeRoot(env.CODEX_PATH)
   if (!runtime) throw new Error('The Codex runtime for the restricted chat profile is unavailable.')
@@ -64,7 +64,7 @@ export function sessionFileConfig(env, { sandbox, files = [] }, profileModes) {
     const prefix = sandbox === 'workspace-write' ? 'workspace' : 'read'
     if (typeof mode !== 'string' || !new RegExp(`^permission-profile:automagik-${prefix}-[0-9a-f]{32}$`).test(mode)) throw new Error('The managed image profile is unavailable.')
     const id = mode.slice('permission-profile:'.length)
-    const filesystem = restrictedChatGrants(env.CODEX_HOME, sandbox === 'workspace-write' ? 'write' : 'read', runtime)
+    const filesystem = restrictedChatGrants(env.CODEX_HOME, sandbox === 'workspace-write' ? 'write' : 'read', runtime, skillsRoot)
     for (const file of files) filesystem[file.canonical] = 'read'
     config.permissions = { ...overrides.permissions, [id]: { description: 'Exact image files approved for this chat session', filesystem } }
   }

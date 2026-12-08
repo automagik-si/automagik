@@ -15,6 +15,7 @@ import { AcpAdapter } from '../src/host/adapter.js'
 import { AGENTS } from '../src/host/agents.js'
 import { canRunProfile, chatProfileModesFor, chatProfileModes, chatProfilesConfig, codexRuntimeRoot, ensureChatProfiles } from '../src/host/codex-chat-profiles.js'
 import * as profiles from '../src/host/codex-chat-profiles.js'
+import { toToml } from '../src/host/image.js'
 import { PermissionDiagnostics } from '../src/host/permission-diagnostics.js'
 
 const HEX = '0123456789abcdef0123456789abcdef'
@@ -79,6 +80,31 @@ test('#2134 K4a gate table grants only the workspace, minimal files and runtime'
     "':root' = 'deny'", "':minimal' = 'read'", "':workspace_roots' = 'read'", "'/fake/runtime' = 'read'",
   ])
   assert.deepEqual(Object.keys(PROFILE_MODES), ['read-only', 'workspace-write'])
+})
+
+test('#2480 only the two restricted chat profiles grant read to the team skills root', t => {
+  const home = directory(t)
+  const skillsRoot = join(home, 'team', 'skills')
+  const path = join(home, 'config.toml')
+  const modes = ensureChatProfiles(home, { platform })
+  const hex = modes['read-only'].slice(-32)
+  const baseline = readFileSync(path, 'utf8')
+  assert.equal(baseline, chatProfilesConfig(home, hex))
+  assert.equal(existsSync(skillsRoot), false)
+  assert.deepEqual(ensureChatProfiles(home, { platform, skillsRoot }), modes)
+  const config = readFileSync(path, 'utf8')
+  assert.equal(config, chatProfilesConfig(home, hex, undefined, skillsRoot))
+
+  const [top, read, workspace, gate, image] = config.split(/^\[permissions\.automagik-(?:read|workspace|gate|image)-[0-9a-f]{32}\]\n/m)
+  const grant = `${toToml(skillsRoot)} = 'read'\n`
+  assert.ok(read.includes(grant))
+  assert.ok(workspace.includes(grant))
+  assert.ok([top, gate, image].every(section => !section.includes(grant)))
+  assert.equal(config.replaceAll(grant, ''), baseline)
+  assert.equal(chatProfilesConfig(home, hex, undefined, 'relative/path'), baseline)
+  assert.equal(chatProfilesConfig(home, hex, undefined, skillsRoot + '\n'), baseline)
+  assert.deepEqual(ensureChatProfiles(home, { platform }), modes)
+  assert.equal(readFileSync(path, 'utf8'), baseline)
 })
 
 function gateProbeFixture(t) {
