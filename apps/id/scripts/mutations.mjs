@@ -1,9 +1,15 @@
-import { readFile, writeFile, mkdir, rename, rm } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
+import {
+  copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile,
+} from 'node:fs/promises';
+import { execFile, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 // node_modules files may be hard links into the package manager's cache: replace, never rewrite.
-const PLUGIN = 'node_modules/@better-auth/oauth-provider/dist/authorize-PV1rSogq.mjs';
-const DEVICE_GRANT = 'node_modules/@better-auth/oauth-provider/dist/index.mjs';
+const PROVIDER = 'node_modules/@better-auth/oauth-provider';
+const PLUGIN = `${PROVIDER}/dist/authorize-PV1rSogq.mjs`;
+const DEVICE_GRANT = `${PROVIDER}/dist/index.mjs`;
+const CI_WORKFLOW = '../../.github/workflows/ci.yml';
 // The seed's guard that writes a missing link under a fresh row id when another row holds its seed id.
 const SEED_ID_GUARD = 'VALUES (CASE WHEN EXISTS (SELECT 1 FROM "oauthClientResource" WHERE id = ${id})\n' +
   "          THEN ${id} || ':' || lower(hex(randomblob(8))) ELSE ${id} END, ${sqlString(clientId)}";
@@ -169,7 +175,7 @@ const mutations = [
   {
     name: 'let CI skip the page browser tests',
     test: 'the CI job runs the browser tests',
-    edits: [['../../.github/workflows/ci.yml', 'ID_PAGES_BROWSER: required', 'ID_PAGES_BROWSER: optional']],
+    edits: [[CI_WORKFLOW, 'ID_PAGES_BROWSER: required', 'ID_PAGES_BROWSER: optional']],
   },
   {
     name: 'drop the Content-Security-Policy',
@@ -651,56 +657,150 @@ function killedBy(failed, name) {
     Array.isArray(test.errors) && test.errors.includes('AssertionError'));
 }
 
+const project = process.cwd();
+const vitest = 'node_modules/vitest/vitest.mjs';
+const outputDir = resolve('.wrangler');
+const concurrency = Math.trunc(Number(process.env.ID_MUTATION_CONCURRENCY || 4));
+const workerCount = Math.min(4, Math.max(1, concurrency || 1));
+
+async function createWorker(checkout) {
+  const cwd = join(checkout, 'apps', 'id');
+  await mkdir(cwd, { recursive: true });
+  // The pages suite reads the CI workflow relative to apps/id, including when it is mutated.
+  const workflow = resolve(cwd, CI_WORKFLOW);
+  await mkdir(dirname(workflow), { recursive: true });
+  await copyFile(resolve(project, CI_WORKFLOW), workflow);
+  // Admission's checkout guard only looks for the marker, so no Git metadata is needed.
+  await mkdir(join(checkout, '.git'));
+  await mkdir(join(cwd, '.wrangler'));
+  for (const entry of ['src', 'pages', 'test', 'scripts', 'migrations', 'patches', 'package.json',
+    'tsconfig.json', 'vitest.config.ts', 'wrangler.toml', 'clients.json', 'PAGES-CONTRACT.md']) {
+    await cp(join(project, entry), join(cwd, entry), { recursive: true });
+  }
+  // Keep dependency resolution local to this copy. Only the provider is writable here.
+  const dependencies = join(cwd, 'node_modules');
+  await mkdir(join(dependencies, '@better-auth'), { recursive: true });
+  for (const entry of await readdir(join(project, 'node_modules'))) {
+    if (entry.startsWith('.') || entry === '@better-auth') continue;
+    await symlink(join(project, 'node_modules', entry), join(dependencies, entry));
+  }
+  for (const entry of await readdir(join(project, 'node_modules', '@better-auth'))) {
+    const path = join('node_modules', '@better-auth', entry);
+    if (path === PROVIDER) {
+      await cp(join(project, path), join(cwd, path), { recursive: true, dereference: true });
+    } else {
+      await symlink(join(project, path), join(cwd, path));
+    }
+  }
+  return cwd;
+}
+
+function runTests(cwd, files, mutation, report) {
+  return new Promise(done => {
+    execFile(process.execPath, [vitest, 'run', ...files, '-t', mutation.test,
+      '--reporter=default', '--reporter=./scripts/mutation-reporter.mjs'], {
+      cwd, encoding: 'utf8', timeout: MUTATION_TIMEOUT_MS,
+      env: { ...process.env, ID_TEST_WORKERS: '1', ID_MUTATION_REPORT: report,
+        ...(mutation.pages ? { ID_PAGES_ONLY: mutation.pages } : {}) },
+    }, (error, stdout, stderr) => {
+      const status = error ? error.code : 0;
+      done({ status, stdout, stderr, error: typeof status === 'number' ? undefined : error });
+    });
+  });
+}
+
+async function runMutation(cwd, checkout, { index, mutation, files }) {
+  process.stdout.write(`Mutation check: ${mutation.name}.\n`);
+  const originals = new Map();
+  try {
+    for (const [file, before, after] of mutation.edits) {
+      const target = resolve(cwd, file);
+      if (!target.startsWith(checkout + sep) || await realpath(target) !== target) {
+        throw new Error(`Mutation target is outside the worker's private files: ${file}`);
+      }
+      const current = await readFile(target, 'utf8');
+      if (!originals.has(target)) originals.set(target, current);
+      if (current.split(before).length !== 2) throw new Error(`Ambiguous mutation in ${file}`);
+      await replaceFile(target, current.replace(before, after));
+    }
+    // The reporter captures the names and error types without depending on console formatting.
+    const stem = `mutation-${index + 1}`;
+    const report = join(cwd, '.wrangler', `${stem}.json`);
+    const result = await runTests(cwd, files, mutation, report);
+    const output = `${result.stdout}\n${result.stderr}\n${result.error?.message ?? ''}`;
+    await writeFile(join(outputDir, `${stem}.log`), output);
+    const savedReport = join(outputDir, `${stem}.json`);
+    try {
+      await copyFile(report, savedReport);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      await rm(savedReport, { force: true });
+    }
+    // Killed only by the named test's own assertion: another test failing proves nothing here.
+    if (result.status !== 1 || !killedBy(await readReport(report), mutation.test)) {
+      throw new Error(`${mutation.name}: survived or infrastructure failed; see ${stem}.log`);
+    }
+  } catch (error) {
+    return error;
+  } finally {
+    // A failed restoration rejects this worker, so it cannot test another job on dirty files.
+    for (const [file, original] of originals) await replaceFile(file, original);
+  }
+}
+
 const selectedMutation = process.env.ID_MUTATION;
 if (selectedMutation && !mutations.some(mutation => mutation.name === selectedMutation)) {
   throw new Error('Unknown mutation name');
 }
 // Collect once before editing any sources. Vitest otherwise imports every test file for
 // every mutation, even though the existing name filter only runs a few tests.
-const collected = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'list', '--json'], {
-  encoding: 'utf8', timeout: MUTATION_TIMEOUT_MS,
+const collected = spawnSync(process.execPath, [vitest, 'list', '--json'], {
+  encoding: 'utf8', timeout: MUTATION_TIMEOUT_MS, env: { ...process.env, ID_TEST_WORKERS: '1' },
 });
 if (collected.status !== 0) {
   throw new Error(`Cannot collect mutation tests: ${collected.error?.message ?? collected.stderr}`);
 }
 const tests = JSON.parse(collected.stdout);
 
-await mkdir('.wrangler', { recursive: true });
+const jobs = [];
 for (const [index, mutation] of mutations.entries()) {
   if (selectedMutation && mutation.name !== selectedMutation) continue;
   const pattern = new RegExp(mutation.test);
   // The JSON display separates suites with " > ". Vitest's name filter uses spaces.
   const files = [...new Set(tests.filter(({ name }) => pattern.test(name.replaceAll(' > ', ' ')))
-    .map(({ file }) => file))];
+    .map(({ file }) => relative(project, resolve(file))))];
   if (!files.length) throw new Error(`No tests match mutation "${mutation.name}"`);
-  const announcement = `Mutation check: ${mutation.name}.`;
-  process.stdout.write(`${announcement}\n`);
-  const originals = new Map();
-  try {
-    for (const [file, before, after] of mutation.edits) {
-      const current = await readFile(file, 'utf8');
-      if (!originals.has(file)) originals.set(file, current);
-      if (current.split(before).length !== 2) throw new Error(`Ambiguous mutation in ${file}`);
-      await replaceFile(file, current.replace(before, after));
+  jobs.push({ index, mutation, files });
+}
+
+await mkdir(outputDir, { recursive: true });
+const scratch = await realpath(await mkdtemp(join(tmpdir(), 'id-mut-workers-')));
+let next = 0;
+let killed = 0;
+const failures = [];
+try {
+  const workers = Array.from({ length: Math.min(workerCount, jobs.length) }, async (_, index) => {
+    const checkout = join(scratch, `w${index}`);
+    const cwd = await createWorker(checkout);
+    while (next < jobs.length) {
+      const job = jobs[next++];
+      const failure = await runMutation(cwd, checkout, job);
+      if (failure) {
+        // Keep running the other mutations so a failure cannot hide their results.
+        failures[job.index] = failure;
+      } else {
+        killed++;
+        process.stdout.write(`${job.mutation.name}: KILLED (assertion failed)\n`);
+      }
     }
-    // The verdict comes from the failed tests' own errors (scripts/mutation-reporter.mjs), never the
-    // console text: CI colours that text (GitHub Actions run 47701142540), and a pattern over it can
-    // miss a real kill.
-    const report = `.wrangler/mutation-${index + 1}.json`;
-    await rm(report, { force: true });
-    const result = spawnSync('bun', ['run', 'test', '--', ...files, '-t', mutation.test,
-      '--reporter=default', '--reporter=./scripts/mutation-reporter.mjs'], {
-      encoding: 'utf8', timeout: MUTATION_TIMEOUT_MS,
-      env: { ...process.env, ID_MUTATION_REPORT: report, ...(mutation.pages ? { ID_PAGES_ONLY: mutation.pages } : {}) },
-    });
-    const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}\n${result.error?.message ?? ''}`;
-    await writeFile(`.wrangler/mutation-${index + 1}.log`, output);
-    // Killed only by the named test's own assertion: another test failing proves nothing here.
-    if (result.status !== 1 || !killedBy(await readReport(report), mutation.test)) {
-      throw new Error(`${mutation.name}: survived or infrastructure failed; see mutation-${index + 1}.log`);
-    }
-    process.stdout.write(`${mutation.name}: KILLED (assertion failed)\n`);
-  } finally {
-    for (const [file, original] of originals) await replaceFile(file, original);
+  });
+  for (const result of await Promise.allSettled(workers)) {
+    if (result.status === 'rejected') failures.push(result.reason);
   }
+} finally {
+  await rm(scratch, { recursive: true, force: true });
+}
+process.stdout.write(`${killed}/${jobs.length} mutations killed\n`);
+if (failures.length) {
+  throw new AggregateError(failures.filter(Boolean), 'Mutation checks failed');
 }

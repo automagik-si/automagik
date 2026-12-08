@@ -53,8 +53,8 @@ beforeEach(async () => {
   runtimes = [];
   mf = instance();
   db = await mf.getD1Database('DB');
-  for (const sql of unstable_splitSqlQuery(schema)) await db.prepare(sql).run();
   await db.batch([
+    ...unstable_splitSqlQuery(schema).map(sql => db.prepare(sql)),
     db.prepare('INSERT INTO oauthResource (id,identifier,name,allowedScopes) VALUES (?,?,?,?),(?,?,?,?)')
       .bind('local', localResource, 'Local', JSON.stringify(resourceScope.split(' ')),
         'remote', remoteResource, 'Remote', JSON.stringify(resourceScope.split(' '))),

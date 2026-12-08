@@ -15,7 +15,7 @@
 // ID_PAGES_SHOTS=<folder> also writes a picture of every state at 1440 and 390, light and
 // dark (and at 320, light), with an INDEX.md and a recording of the WhatsApp flow at phone
 // width; ID_PAGES_ONLY=<text,text> keeps the states whose name holds one.
-import { afterAll, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, describe, expect, test } from 'vitest';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { createHash, randomUUID } from 'node:crypto';
@@ -274,10 +274,8 @@ async function world(options: { whatsapp?: boolean } = {}) {
   await mf.ready;
   const db = await mf.getD1Database('DB');
   await migrate(db);
-  for (const sql of clientSeedSQL(digest('test-only-cloud-client-secret-never-deployed')).split(';').filter(Boolean)) {
-    await db.prepare(sql).run();
-  }
-  await db.prepare(`INSERT INTO oauthClient
+  const seed = clientSeedSQL(digest('test-only-cloud-client-secret-never-deployed')).split(';').filter(Boolean);
+  const thirdParty = db.prepare(`INSERT INTO oauthClient
     (id, clientId, name, applicationType, tokenEndpointAuthMethod, redirectUris,
      scopes, grantTypes, responseTypes, skipConsent, requirePKCE)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
@@ -285,7 +283,8 @@ async function world(options: { whatsapp?: boolean } = {}) {
     JSON.stringify(['https://third.example.com/callback']),
     JSON.stringify(['openid', 'profile']), JSON.stringify(['authorization_code']),
     JSON.stringify(['code']), 0, 1,
-  ).run();
+  );
+  await db.batch([...seed.map(sql => db.prepare(sql)), thirdParty]);
   // A message as the service's receiver gets it from WhatsApp: server to server, never from
   // a page. The answer is the reply the sender gets, or null when the service stays silent.
   const send = async (from: string, text: string): Promise<string | null> => {
@@ -304,9 +303,12 @@ async function world(options: { whatsapp?: boolean } = {}) {
 const RECEIVING = '15555550100';
 const INBOUND_TOKEN = 'test-only-inbound-token-placeholder-not-deployed';
 
+afterEach(async () => {
+  await Promise.all(worlds.splice(0).map(mf => mf.dispose()));
+});
+
 afterAll(async () => {
   await browser?.close();
-  await Promise.all(worlds.map(mf => mf.dispose()));
   if (root) await rm(root, { recursive: true, force: true });
 });
 
