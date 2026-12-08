@@ -225,7 +225,7 @@ for (const [title, provider, message, savedName = 'C', submittedName = savedName
       after: promise => promise,
     })
     const render = settingsTree(() => ({ roster, actions, Section: ({ title, children }) => [title, children] }))
-    const button = label => render().find(node => node.type === 'button' && text(node) === label)
+    const button = label => render().find(node => node.type === 'button' && text(node).trim() === label)
     const input = label => render().find(node => node.type === 'input' && node.props['aria-label'] === label)
     button('Add a key').props.onClick()
     input('Key name').props.onChange({ target: { value: submittedName } })
