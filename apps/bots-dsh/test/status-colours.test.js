@@ -111,18 +111,27 @@ test('the texts on coloured, selected and lifted grounds read the strong shade',
 })
 
 test('every red text reads the strong shade, so a card never shows two text reds', () => {
-  // Dots, fills and tints keep the brand's red. A `color` that reads the red is text, and reads
-  // the strong shade first; the two marks that are icons, not text, are named here.
-  const marks = ['.bt-hw-failed .bt-hw-result-icon', '.bt-mem-changes li svg']
+  // Dots, fills and tints keep the brand's red. A `color` that reads the red is text and reads the
+  // strong shade first; icon marks and the stale `!` status mark beside ink text are named here.
+  const marks = ['.bt-hw-failed .bt-hw-result-icon', '.bt-mem-changes li svg', '.bt-us-stale::before']
   const red = /var\(--(?:bt-danger|st-bad|clay-bad)(?![-\w])/
   const plain = []
+  // Owner decision of 2026-12-08: the Secrets V3 surfaces use the approved prototype's exact --st-bad token.
+  const secretsV3 = [
+    '.bt-secret .bt-secret-error',
+    ':is(.bt-sx,.bt-sheet) .bt-tag[data-tone=bad]',
+    '.bt-sx .bt-sx-notices>[data-tone=bad],:is(.bt-sx,.bt-sheet) .bt-secret-warn[data-tone=bad],.bt-sheet .bt-error',
+    ':is(.bt-sx,.bt-sheet) .bt-soft.bt-secret-danger',
+    '.bt-sheet .bt-bwcard .bt-bwcard-step[data-state=failed] .bt-bwcard-mark,.bt-sheet .bt-bwcard .bt-bwcard-why',
+    '.bt-aa .bt-soft.bt-aa-danger',
+  ]
   let strong = 0
   for (const name of readdirSync(new URL('../src/client/', import.meta.url)).filter(name => name.endsWith('.js'))) {
     const text = readFileSync(new URL(`../src/client/${name}`, import.meta.url), 'utf8').replace(/\$\{[^}]*\}/g, '')
     for (const [, selector, body] of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       for (const line of body.split(';')) {
         const value = /^\s*color:(.*)$/s.exec(line)?.[1]
-        if (!value || !red.test(value) || marks.includes(selector.trim())) continue
+        if (!value || !red.test(value) || marks.includes(selector.trim()) || secretsV3.includes(selector.trim())) continue
         if (value.includes('var(--st-bad-strong,var(--bt-danger')) strong += 1
         else plain.push(`${name}: ${selector.trim()}`)
       }

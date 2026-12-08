@@ -194,7 +194,8 @@ test('a new key is shown once, with a copy button and the warning, and is gone a
   await page.type('Claude Code')
   await page.press('Create key')
   assert.deepEqual(page.calls, [['create', 'Claude Code']])
-  const card = page.find(classed('bt-aa-new'))[0]
+  const [sheet] = page.find(node => node.type === 'dialog' && node.props['aria-label'] === 'Agent access')
+  const [card] = all(sheet, classed('bt-aa-new'))
   assert.match(textOf(card), /Key created for Claude Code/)
   assert.match(textOf(card), /Copy it now\. You will not see this key again\./)
   assert.equal(textOf(page.find(classed('bt-aa-code'))[0]), TOKEN)
@@ -268,6 +269,8 @@ test('older revoked keys fold away behind one row', async () => {
   assert.equal(page.find(classed('bt-aa-key')).length, 4)
   await page.press('Show 3 older revoked keys')
   assert.equal(page.find(classed('bt-aa-key')).length, 7)
+  await page.press('Hide older revoked keys')
+  assert.equal(page.find(classed('bt-aa-key')).length, 4)
 })
 
 test('the access log reads in plain words, with a before and after line and a status pill', async () => {
@@ -384,7 +387,11 @@ test('every word the page shows has its Chinese text, and the page ships its own
   assert.deepEqual([...api.LOG_COPY].filter(key => !Object.hasOwn(DICTIONARY.zh, key)), [])
   const css = api.AGENT_ACCESS_CSS
   assert.match(css, /@media \(max-width:640px\)/)
-  assert.match(css, /:focus-visible\{outline:2px solid var\(--bt-accent\)/)
+  assert.match(css, /:focus-visible\{outline:3px solid var\(--st-ring,var\(--bt-accent\)\);outline-offset:3px\}/)
+  assert.match(css, /\.bt-aa-code\{[^}]*font-size:\.91em;line-height:1\.5/)
+  assert.match(css, /\.bt-aa-address\{[^}]*font-size:\.91em;line-height:1\.5/)
+  assert.match(css, /\.bt-aa \.bt-soft\.bt-aa-danger\{color:var\(--st-bad,var\(--bt-danger\)\)\}/)
+  assert.match(css, /\.bt-aa \.bt-aa-confirm \.bt-soft:not\(\.bt-aa-danger\)\{color:var\(--bt-user-ink,var\(--bt-ink\)\)\}/)
   const index = readFileSync(new URL('../src/client/index.js', import.meta.url), 'utf8')
   assert.match(index, /installCompiledStyles\(AGENT_ACCESS_CSS, 'agent-access'\)/)
 })

@@ -116,7 +116,7 @@ for (const { provider, heading, hint } of [
     assert.match(text(summary), /Unavailable/)
     summary.props.onClick()
     const expanded = render()
-    const source = expanded.find(node => node.props.className === 'bt-set-copy' && text(node).includes('1 copies · Updated'))
+    const source = expanded.find(node => node.props.className === 'bt-set-copy' && text(node).includes('1 copy · Updated'))
     assert.ok(source)
     const title = source.props.children.find(node => node.props.className === 'bt-secret-title')
     assert.equal(text(title), heading)
@@ -153,7 +153,7 @@ for (const [unavailable, hint] of [
       Section: ({ title, children }) => [title, children] }))
     render().find(node => node.type === 'button' && text(node).includes('COPIED_KEY')).props.onClick()
     const expanded = render()
-    const source = expanded.find(node => node.props.className === 'bt-set-copy' && text(node).includes('1 copies · Updated'))
+    const source = expanded.find(node => node.props.className === 'bt-set-copy' && text(node).includes('1 copy · Updated'))
     assert.equal(text(source.props.children[0]), '1Password')
     assert.ok(expanded.some(node => node.type === 'button' && text(node) === 'Update'))
     const editor = expanded.find(node => node.props.className === 'bt-secret-edit')
@@ -224,20 +224,16 @@ for (const [title, provider, message, savedName = 'C', submittedName = savedName
       },
       after: promise => promise,
     })
-    let shownError, pending
-    const render = settingsTree(() => ({ roster, actions, Section: ({ title, children }) => [title, children],
-      run: promise => (pending = promise.then(() => true, failure => { shownError = failure.message; return false })),
-    }))
-    const button = label => render().find(node => node.type === 'button' && text(node) === label)
+    const render = settingsTree(() => ({ roster, actions, Section: ({ title, children }) => [title, children] }))
+    const button = label => render().find(node => node.type === 'button' && text(node).trim() === label)
     const input = label => render().find(node => node.type === 'input' && node.props['aria-label'] === label)
     button('Add a key').props.onClick()
     input('Key name').props.onChange({ target: { value: submittedName } })
     input('Value').props.onChange({ target: { value: 'fixture-value' } })
     const save = button('Save key')
     assert.equal(save.props.disabled, false)
-    save.props.onClick()
-    assert.equal(await pending, false)
-    assert.equal(shownError, message)
+    await save.props.onClick()
+    assert.equal(text(render().find(node => node.props.role === 'alert')), message)
     assert.ok(button('Save key'), 'the refused form stays open')
   })
 }
@@ -269,7 +265,6 @@ test('settings-interactions-follow-reviewed-generation', async () => {
   let next = 1
   let failedRefresh = true
   let pulls = 0
-  let pending
   const sent = []
   const call = async (endpoint, { store, name, sourceId, value }) => {
     sent.push({ endpoint, store: structuredClone(store), target: name ?? sourceId, valueSupplied: typeof value === 'string' })
@@ -282,7 +277,7 @@ test('settings-interactions-follow-reviewed-generation', async () => {
     return value
   })
   const actions = teamActions({ call, after })
-  const render = settingsTree(() => ({ roster, actions, run: promise => (pending = promise), Section: ({ title, children }) => [title, children] }))
+  const render = settingsTree(() => ({ roster, actions, run: promise => promise, Section: ({ title, children }) => [title, children] }))
   const button = (nodes, label, exact = true) => {
     const found = nodes.find(node => node.type === 'button' && (exact ? text(node) === label : text(node).includes(label)))
     assert.ok(found, 'button ' + label)
@@ -326,8 +321,7 @@ test('settings-interactions-follow-reviewed-generation', async () => {
   await button(render(), 'Remove').props.onClick()
   assert.deepEqual(sent[2], { endpoint: 'secret-import-remove', store: identity('after-delete'), target: 'same-source', valueSupplied: false })
   field(render()).props.onChange({ target: { value: 'fixture-new-draft' } })
-  button(render(), 'Replace').props.onClick()
-  await pending
+  await button(render(), 'Replace').props.onClick()
   assert.deepEqual(sent[3], { endpoint: 'secret-set', store: identity('after-remove'), target: 'SHARED', valueSupplied: true })
   assert.equal(pulls, 4)
   assert.ok(render().some(node => node.type === 'span' && text(node) === 'Purpose after-save'))

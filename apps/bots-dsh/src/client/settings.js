@@ -12,6 +12,7 @@ import { CreateBot } from './create-bot.js'
 import { KeptPrivateSection } from './kept-private.js'
 import { KeyIcon, SecretsPage } from './secret-card.js'
 import { UsagePage } from './usage-page.js'
+import { titleHeader } from './title-header.js'
 import { ConnectorsPage } from './connectors-page.js'
 import { CapabilitiesPage } from './capability-settings.js'
 import { BrowserPage } from './browser-settings.js'
@@ -44,7 +45,7 @@ const capitalize = word => word[0].toUpperCase() + word.slice(1)
 // Models is there only in a window without DSH's own settings, which carry the providers.
 export const PAGE_ICONS = {
   ...SETTINGS_ICONS, models: SlidersIcon, accounts: SignInIcon, 'hermes-remote': HermesMark, connectors: ConnectorIcon, capabilities: PlugIcon,
-  browser: GlobeIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, 'agent-access': KeyIcon,
+  browser: GlobeIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, 'agent-access': ShieldIcon,
   privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon,
 }
 
@@ -342,8 +343,10 @@ export class PageBoundary extends Component {
   static getDerivedStateFromError() { return { failed: true } }
   componentDidUpdate(previous) { if (this.state.failed && previous.reset !== this.props.reset) this.setState({ failed: false }) }
   componentDidCatch(error) { console.error('omni-ui: a settings page failed', error) }
-  render() { return this.state.failed ? h('div', { className: 'bt-error', role: 'alert' }, t('This page could not be shown.')) : this.props.children }
+  render() { return this.state.failed ? this.props.fallback ?? h('div', { className: 'bt-error', role: 'alert' }, t('This page could not be shown.')) : this.props.children }
 }
+
+const OWN_TITLE = new Set(['secrets', 'agent-access', 'pets'])
 
 // While `leaving`, the dialog plays its exit and takes no input.
 export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false }) {
@@ -368,7 +371,15 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const shown = pages.some(([key]) => key === page) ? page : 'general'
   const usageFocus = shown === 'usage' && id ? id : null
   const label = pluginPage ? pluginPage.label : t(pages.find(([key]) => key === shown)[1])
-  const back = bot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : null
+  const back = bot ? t('Back to Bots') : room ? t('Back to group chats') : null
+  const usageHead = titleHeader({
+    key: 'usage-title',
+    title: t('Usage'),
+    back: usageFocus
+      ? h('button', { type: 'button', className: 'bt-us-back', onClick: () => actions.openSettings('usage') }, h(ChevronLeftIcon), h('span', null, t('All usage')))
+      : undefined,
+  })
+  const usageFailed = h('div', { className: 'bt-us' }, h('div', { className: 'bt-us-error', role: 'alert' }, h('strong', null, t('This page could not be shown.'))))
   // The nav's own order; `pages` keeps its order for `shown` and the heading. Every page but
   // About is sorted by the text it shows, read once: that text is both sorted and drawn.
   const shownOf = ([key, text]) => {
@@ -417,10 +428,10 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         }, h(SlidersIcon), t('Harness settings')) : null,
         tail.map(navItem)),
       h('div', { className: 'bt-settings-main' },
-        h('div', { className: 'bt-settings-head' },
+        OWN_TITLE.has(shown) ? null : h('div', { className: 'bt-settings-head' },
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: () => actions.openSettings(shown) }, h(ChevronLeftIcon)) : null,
           // A plugin's page draws its own title, as in DSH's settings.
-          pluginPage ? null : h('h2', { key: bot?.id ?? room?.id ?? shown }, bot?.name ?? room?.name ?? label)),
+          pluginPage || shown === 'usage' ? null : h('h2', { key: bot?.id ?? room?.id ?? shown }, bot?.name ?? room?.name ?? label)),
         shown === 'usage' ? null : h('div', { key: pageKey, className: 'bt-settings-scroll bt-settings-page', 'data-move': last.current.move },
           errorLine,
           // Called, not mounted: it holds no state, and the dialog's tree stays as it was.
@@ -428,8 +439,9 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
             : shown === 'accounts' ? h(AccountsPage, { Section: SetSection })
             : SettingsPage({ shown, id, bot, room, pluginPage, roster, actions, run, useUpdate, close }))),
         usageOpened ? h('div', { key: 'usage', className: 'bt-settings-scroll bt-settings-usage', 'data-off': shown === 'usage' ? undefined : '', 'aria-hidden': shown === 'usage' ? undefined : true },
+          usageHead,
           shown === 'usage' ? errorLine : null,
-          h(PageBoundary, { reset: shown }, h(UsagePage, { roster, actions, focusId: usageFocus }))) : null),
+          h(PageBoundary, { reset: shown, fallback: usageFailed }, h(UsagePage, { roster, actions, focusId: usageFocus }))) : null),
       h('button', { type: 'button', className: 'bt-settings-close', 'aria-label': t('Close settings'), onClick: close }, h(CloseIcon))))
 }
 

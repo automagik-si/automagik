@@ -2,7 +2,7 @@
 // Bot never sees. The settings page lists the saved keys. Values only travel from these
 // inputs to the host; nothing here reads one back.
 import { createElement as h, useEffect, useId, useRef, useState } from 'react'
-import { CheckIcon, CloseIcon, PencilIcon, TrashIcon } from './icons.js'
+import { CheckIcon, ChevronDownIcon, ChevronUpIcon, CloseIcon, ConnectorIcon, MessageIcon, PencilIcon, PlugIcon, PlusIcon, TrashIcon } from './icons.js'
 import { BotMark } from './mark.js'
 import { contentText, currentPart } from './text.js'
 import { dateLocale, hostText, t } from './i18n.js'
@@ -11,7 +11,10 @@ import { useDockHold } from './card-hold.js'
 import { heldCardKey } from './sources.js'
 import { CellEmpty } from './cell-empty.js'
 import { GITHUB_FIELDS, githubPermissions, githubTokenUrl } from '../shared/github-token.js'
-import { BitwardenEntry } from './bitwarden-card.js'
+import { BitwardenCard, BitwardenEntry } from './bitwarden-card.js'
+import { titleHeader } from './title-header.js'
+import { Sheet } from './sheet.js'
+import { vault as vaultArt } from './art/inline.js'
 
 const MIN_VALUE = 4
 const NONE = {}
@@ -46,8 +49,9 @@ const insecure = () => typeof location !== 'undefined'
 
 const when = time => (Number.isFinite(time) ? new Date(time).toLocaleString(dateLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '')
 
-export function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = false, disabled = false, passwordType = false, multiline = false }) {
+export function MaskedInput({ value, onChange, onEnter, label, placeholder, inputRef, autoFocus = false, disabled = false, passwordType = false, multiline = false }) {
   const maskByCss = MASK_BY_CSS && !passwordType
+  const hint = placeholder ?? label ?? t('Paste or type the key')
   if (multiline) {
     return h('textarea', {
       className: 'bt-secret-input bt-secret-textarea',
@@ -66,7 +70,7 @@ export function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFoc
       'data-bwignore': '',
       'data-form-type': 'other',
       'aria-label': label,
-      placeholder: label ?? t('Paste or type the key'),
+      placeholder: hint,
       onChange: onChange === undefined ? undefined : event => onChange(event.target.value),
     })
   }
@@ -87,7 +91,7 @@ export function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFoc
     'data-bwignore': '',
     'data-form-type': 'other',
     'aria-label': label,
-    placeholder: label ?? t('Paste or type the key'),
+    placeholder: hint,
     onChange: onChange === undefined ? undefined : event => onChange(event.target.value),
     onKeyDown: (event) => {
       if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
@@ -97,12 +101,12 @@ export function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFoc
   })
 }
 
-function SecretHead({ bot, title, detail, name, onClose }) {
+function SecretHead({ bot, title, name, onClose }) {
   return h('div', { className: 'bt-q-head bt-secret-head' },
-    h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 28 }), h('span', { className: 'bt-secret-lock' }, h(LockIcon))),
+    h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 36 })),
     h('div', { className: 'bt-q-text' },
-      h('p', { className: 'bt-q-title' }, title),
-      h('div', { className: 'bt-q-detail' }, h('code', { className: 'bt-secret-name' }, name), detail ? ` · ${detail}` : '')),
+      h('h2', { className: 'bt-q-title' }, title),
+      h('div', { className: 'bt-q-detail' }, h('code', { className: 'bt-secret-name' }, name))),
     onClose ? h('button', { type: 'button', className: 'bt-q-x', 'aria-label': t('Cancel the request'), title: t('Cancel'), onClick: onClose }, h(CloseIcon)) : null)
 }
 
@@ -150,18 +154,20 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   if (!dockableRequest(request)) return h(CellEmpty)
   const groupPrivate = isGroupPrivate(request)
   const roomName = request.roomId ? (roster.roomsById?.[request.roomId]?.name ?? t('a group chat')) : undefined
-  const groupNote = groupPrivate ? h('div', { className: 'bt-secret-note' }, t('Asked privately from {room}. Only you can see or approve this.', { room: roomName })) : null
+  const groupNote = groupPrivate ? h('div', { className: 'bt-secret-note bt-secret-private', role: 'note' },
+    h(LockIcon), t('Asked privately from {room}. Only you can see or approve this.', { room: roomName })) : null
+  const purpose = request.purpose ? h('div', { className: 'bt-secret-purpose' }, request.purpose) : null
   if (allowRequest(request)) {
     const allow = () => { if (!busy) void run(() => actions.secretAllow({ requestId: request.id, store: storeProof(roster) })) }
     return h('div', { className: 'bt-q bt-secret', role: 'group', 'aria-describedby': noteId, 'data-kind': request.kind, onFocusCapture: hold, onPointerDownCapture: hold },
       h(SecretHead, {
         bot,
         title: t('{name} wants to use a saved key', { name: bot.name }),
-        detail: request.purpose,
         name: request.name,
         onClose: busy ? undefined : cancel,
       }),
       groupNote,
+      purpose,
       h('div', { className: 'bt-secret-note', id: noteId },
         t('{bot} can use {name} without seeing the value.', { bot: bot.name, name: request.name })),
       error ? h('div', { className: 'bt-secret-error', role: 'alert' }, error) : null,
@@ -180,22 +186,29 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     h(SecretHead, {
       bot,
       title: t('{name} needs a key', { name: bot.name }),
-      detail: request.purpose,
       name: request.name,
       onClose: busy ? undefined : cancel,
     }),
     groupNote,
+    purpose,
     Array.isArray(request.github) && request.github.length > 0 ? h(GitHubSteps, { bot, work: request.github }) : null,
-    h('div', { className: 'bt-secret-body' },
-      h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value, multiline: request.delivery === 'file', onChange: next => { hold(); setValue(next) }, onEnter: save, label: t('Value of {name}', { name: request.name }) }))),
-    h('div', { className: 'bt-secret-note', id: noteId },
-      deliveryNote,
-      value !== '' && !long ? t(' At least {count} characters.', { count: MIN_VALUE }) : ''),
     warn,
+    h('div', { className: 'bt-secret-body bt-secret-well' },
+      h('label', { className: 'bt-q-field bt-secret-field' },
+        h('span', { className: 'bt-secret-field-label' }, t('Value of {name}', { name: request.name })),
+        h(MaskedInput, { value, multiline: request.delivery === 'file', onChange: next => { hold(); setValue(next) }, onEnter: save,
+          label: t('Value of {name}', { name: request.name }) })),
+      h('p', { className: 'bt-secret-note' }, t('At least {count} characters.', { count: MIN_VALUE }))),
+    h('div', { className: 'bt-secret-note', id: noteId }, deliveryNote),
     error ? h('div', { className: 'bt-secret-error', role: 'alert' }, error) : null,
     h('div', { className: 'bt-q-foot' },
       h('button', { type: 'button', className: 'bt-q-btn', disabled: busy, onClick: cancel }, t('Cancel')),
       h('button', { type: 'button', className: 'bt-q-submit', disabled: !long || busy, onClick: save }, busy ? t('Saving…') : t('Save'))))
+}
+
+function withCode(rendered, name) {
+  const parts = rendered.split('\0')
+  return parts.length === 2 ? [parts[0], h('code', null, name), parts[1]] : rendered
 }
 
 function SettledSecret({ bot, request }) {
@@ -203,11 +216,15 @@ function SettledSecret({ bot, request }) {
   const text = canceled ? t('{bot} asked for {name}', { bot: bot.name, name: request.name })
     : request.status === 'allowed' ? t('Allowed {name}', { name: request.name })
       : t('Saved {name}', { name: request.name })
+  const title = withCode(canceled ? t('{bot} asked for {name}', { bot: bot.name, name: '\0' })
+    : request.status === 'allowed' ? t('Allowed {name}', { name: '\0' })
+      : t('Saved {name}', { name: '\0' }), request.name)
   return h('div', { className: 'bt-q bt-q-settled bt-secret bt-secret-done', role: 'group', 'aria-label': text, 'data-status': request.status },
     h('div', { className: 'bt-q-head' },
-      h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 22 })),
-      h('div', { className: 'bt-q-text' }, h('p', { className: 'bt-q-title' }, text)),
-      canceled ? h('span', { className: 'bt-q-badge' }, t('Canceled')) : h('span', { className: 'bt-q-check bt-secret-check', title: t('Done') }, h(CheckIcon))))
+      h('span', { className: 'bt-secret-who' }, h(canceled ? KeyIcon : CheckIcon)),
+      h('div', { className: 'bt-q-text' }, h('h2', { className: 'bt-q-title' }, title)),
+      canceled ? h('span', { className: 'bt-q-badge', 'data-tone': 'warn' }, t('Canceled'))
+        : h('span', { className: 'bt-q-badge bt-secret-check', 'data-tone': 'ok' }, t('Done'))))
 }
 
 function RequestView({ sessionId, bot, request, roster, actions }) {
@@ -270,19 +287,49 @@ function ValueEditor({ secret, onSave }) {
   const long = value.trim().length >= MIN_VALUE
   const save = () => {
     if (!long) return
-    void Promise.resolve(onSave(value)).then(ok => { if (ok) { setValue(''); setReplaced(true) } })
+    return Promise.resolve(onSave(value)).then(ok => { if (ok) { setValue(''); setReplaced(true) } })
   }
   const edit = next => { setValue(next); setReplaced(false) }
   return h('div', { className: 'bt-secret-edit-block' },
     h('div', { className: 'bt-secret-edit-label' }, t('Replace the value')),
     h('div', { className: 'bt-secret-inline' },
       h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value, onChange: edit, onEnter: save, label: t('New value of {name}', { name: secret.name }) })),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !long, onClick: save }, t('Replace'))),
-    value !== '' && !long ? h('div', { className: 'bt-set-hint' }, t('At least {count} characters.', { count: MIN_VALUE }))
-      : replaced ? h('div', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), t('Replaced. Bots get the new value from their next command.')) : null)
+      h('div', { className: 'bt-set-hint' }, t('At least {count} characters.', { count: MIN_VALUE })),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-sx-primary', disabled: !long, onClick: save }, t('Replace'))),
+    replaced ? h('div', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), t('Replaced. Bots get the new value from their next command.')) : null)
 }
 
-export function SecretRow({ secret, roster, actions, run, open, onToggle }) {
+const secretSign = (icon, tone) => h('span', { className: 'bt-sx-sign', 'data-tone': tone }, icon)
+const vaultSign = () => secretSign(h('img', { src: vaultArt, alt: '' }))
+const secretPill = (label, tone) => h('span', { key: label, className: 'bt-tag', 'data-tone': tone }, t(label))
+const secretPills = pills => h('span', { className: 'bt-sx-pills' }, pills)
+
+function secretSummary({ sign, name, purpose, pills, open, onToggle }) {
+  return h('button', { type: 'button', className: 'bt-set-row bt-secret-summary', 'aria-expanded': open, onClick: onToggle },
+    h('span', { className: 'bt-set-copy' },
+      h('span', { className: 'bt-secret-title' }, sign,
+        h('span', { className: 'bt-sx-row-info' }, h('code', { className: 'bt-secret-name' }, name),
+          purpose ? h('span', { className: 'bt-secret-purpose' }, purpose) : null))),
+    pills.some(Boolean) ? secretPills(pills) : null,
+    h('span', { className: 'bt-sx-chevron' }, h(ChevronDownIcon)))
+}
+
+function secretDetailHead({ sign, name, pills }) {
+  return h('div', { className: 'bt-sx-detail-head' }, sign,
+    h('div', null, secretPills(pills), h('h2', null, h('code', { className: 'bt-secret-name' }, name))))
+}
+
+function botAccess(name = 'NAME') {
+  return h('div', { className: 'bt-sx-access' },
+    h('h3', null, h(MessageIcon), t('Bot access')),
+    h('p', null, t('To use a saved key, a Bot needs you to send its exact name in that conversation.')),
+    h('div', { className: 'bt-sx-pills' }, h('code', null, `$DSH_SECRET_${name}`), h('code', null, `[secret:${name}]`)))
+}
+
+const storeUsable = roster => !roster.secretSources?.store?.keyUnavailable && !roster.secretSources?.broken
+const sheetAlert = error => error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null
+
+export function SecretRow({ secret, roster, actions, run, open, onToggle, error }) {
   const [confirm, setConfirm] = useState(null)
   const store = storeProof(roster)
   const readOnly = roster.secretSourcesPresent === false
@@ -311,32 +358,39 @@ export function SecretRow({ secret, roster, actions, run, open, onToggle }) {
       : t('not used yet')
   const meta = [t('Asked by {name}', { name: asker }),
     t('added {time}', { time: when(secret.createdAt) }), state].join(' · ')
+  const sign = secretSign(h(KeyIcon), secret.importedFrom ? undefined : 'cyan')
+  const pills = [
+    held ? secretPill('Held', 'warn') : null,
+    secret.conflict ? secretPill('Conflict', 'warn') : null,
+    readOnly || secret.unavailable || !storeUsable(roster) ? secretPill('Unavailable', 'warn') : null,
+  ]
   return h('div', { className: 'bt-secret-item', 'data-open': open ? '' : undefined },
-    h(readOnly ? 'div' : 'button', { className: 'bt-set-row bt-secret-summary',
-      ...(!readOnly && { type: 'button', 'aria-expanded': open, onClick: onToggle }) },
-      h('span', { className: 'bt-set-copy' },
-        h('span', { className: 'bt-secret-title' }, h(KeyIcon), h('code', { className: 'bt-secret-name' }, secret.name), secret.purpose ? h('span', { className: 'bt-secret-purpose' }, secret.purpose) : null),
-        h('span', { className: 'bt-set-hint' }, meta)),
-      secret.unavailable ? h('span', { className: 'bt-set-control' }, h('span', { className: 'bt-tag' }, t('Unavailable'))) : null),
-    open && !readOnly ? h('div', { className: 'bt-secret-edit' },
-      !secret.conflict && !secret.unavailable ? h(PurposeEditor, { key: secret.purpose ?? '', secret, onSave: purpose => run(actions.secretUpdate(secret.name, { purpose, store })) }) : null,
-      held ? h('div', { className: 'bt-secret-warn', role: 'note' }, h(WarnIcon),
-        t('Held: nothing uses this key until you save a value of at least {count} characters.',
-          { count: MIN_VALUE })) : null,
-      imported ? copyHint && h('div', { className: 'bt-set-hint' }, copyHint)
-        : (!secret.unavailable || secret.conflict) && !unsupportedCopyProvider(source?.provider)
-          ? h(ValueEditor, { secret, onSave: value => run(actions.secretSet({ name: secret.name, value, store })) }) : null,
-      h('div', { className: 'bt-secret-row-actions' },
-        confirm
-          ? [
-              h('span', { key: 'q', className: 'bt-set-hint' }, t('Delete {name}? Bots lose it at once.', { name: secret.name })),
-              h('button', { key: 'no', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setConfirm(null) }, t('Keep')),
-              h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', onClick: () => run(actions.secretDelete(confirm.name, confirm.store)) }, t('Delete')),
-            ]
-          : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', onClick: () => setConfirm({ name: secret.name, store }) }, h(TrashIcon), t('Delete')))) : null)
+    secretSummary({ sign, name: secret.name, purpose: secret.purpose, pills, open, onToggle }),
+    open ? h(Sheet, { title: t('Secrets'), onClose: onToggle }, h('div', { className: 'bt-secret-edit' },
+      secretDetailHead({ sign, name: secret.name, pills: [secretPill(vaultProviderLabel(source?.provider) ?? 'Vault'), ...pills] }),
+      h('p', { className: 'bt-sx-meta' }, meta),
+      ...(readOnly ? [] : [
+        !secret.conflict && !secret.unavailable ? h(PurposeEditor, { key: secret.purpose ?? '', secret, onSave: purpose => run(actions.secretUpdate(secret.name, { purpose, store })) }) : null,
+        held ? h('div', { className: 'bt-secret-warn', role: 'note', 'data-tone': 'warn' }, h(WarnIcon),
+          t('Held: nothing uses this key until you save a value of at least {count} characters.',
+            { count: MIN_VALUE })) : null,
+        imported ? copyHint && h('div', { className: 'bt-set-hint' }, copyHint)
+          : (!secret.unavailable || secret.conflict) && !unsupportedCopyProvider(source?.provider)
+            ? h(ValueEditor, { secret, onSave: value => run(actions.secretSet({ name: secret.name, value, store })) }) : null,
+        h('div', { className: 'bt-secret-row-actions' },
+          confirm
+            ? [
+                h('span', { key: 'q', className: 'bt-set-hint' }, t('Delete {name}? Bots lose it at once.', { name: secret.name })),
+                h('button', { key: 'no', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setConfirm(null) }, t('Keep')),
+                h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', onClick: () => run(actions.secretDelete(confirm.name, confirm.store)) }, t('Delete')),
+              ]
+            : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', onClick: () => setConfirm({ name: secret.name, store }) }, h(TrashIcon), t('Delete'))),
+      ]),
+      sheetAlert(error),
+      !readOnly && !held && !secret.unavailable && !secret.conflict && storeUsable(roster) ? botAccess(secret.name) : null)) : null)
 }
 
-function VaultSourceRow({ source, present, roster, actions, run, open, onToggle }) {
+function VaultSourceRow({ source, present, roster, actions, run, open, onToggle, error }) {
   const [confirm, setConfirm] = useState(null)
   const { name, purpose, definedTwice } = source
   const needsConfirmation = source.confirmation !== undefined
@@ -355,43 +409,53 @@ function VaultSourceRow({ source, present, roster, actions, run, open, onToggle 
       identity: confirm.identity, registration: confirm.registration, generation: confirm.generation, store: confirm.store })
     : actions.secretDelete(confirm.name, confirm.store))
     .then(ok => { if (ok) setConfirm(null) })
+  const readOnly = present === false
+  const sign = secretSign(h(ConnectorIcon))
+  const pills = [
+    secretPill('From a vault'),
+    definedTwice ? secretPill('Defined twice', 'bad') : null,
+    needsConfirmation ? secretPill('Needs confirmation', 'warn') : null,
+    readOnly || unavailable || !storeUsable(roster) ? secretPill('Unavailable', 'warn') : null,
+  ]
   return h('div', { className: 'bt-secret-item', 'data-open': open ? '' : undefined },
-    h(present === false ? 'div' : 'button', { className: 'bt-set-row bt-secret-summary',
-      ...(present !== false && { type: 'button', 'aria-expanded': open, onClick: onToggle }) },
-      h('span', { className: 'bt-set-copy' },
-        h('span', { className: 'bt-secret-title' }, h(KeyIcon), h('code', { className: 'bt-secret-name' }, name),
-          purpose ? h('span', { className: 'bt-secret-purpose' }, purpose) : null),
-        present === false || definedTwice || needsConfirmation || unavailable ? h('span', { className: 'bt-set-hint' },
-          present === false ? t('Unavailable') : definedTwice ? t('Defined twice') : needsConfirmation ? t('Needs confirmation') : t('Unavailable')) : null),
-      h('span', { className: 'bt-set-control' }, h('span', { className: 'bt-tag' }, t('From a vault')))),
-    open && present !== false ? h('div', { className: 'bt-secret-edit' },
-      definedTwice ? h('div', { className: 'bt-secret-warn', role: 'note' }, h(WarnIcon),
-        t('Defined twice: this name is also mapped to a vault item, so no Bot can use it. Delete one of them.')) : null,
-      unavailable && unsupportedCopyProvider(source.provider) ? h('p', { className: 'bt-set-hint' },
-        t('{manager} is not available in this version. Keep this key until it returns as a plugin, or delete it.', { manager: t(vaultProviders[source.provider]) })) : null,
-      h('div', { className: 'bt-secret-row-actions' },
-        confirm === null ? [
-          h('button', { key: 'clear', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setConfirm({ kind: 'clear' }) },
-            definedTwice ? t('Remove the vault mapping') : unavailable || needsConfirmation ? t('Delete') : t('Remove the mapping')),
-          needsConfirmation && !insecure() && roster.readOnly == null ? h('button', { key: 'bind', type: 'button',
-            className: 'bt-soft bt-soft-sm', onClick: account }, t('Confirm Bitwarden account')) : null,
-          definedTwice ? h('button', { key: 'delete', type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', onClick: () => setConfirm({ kind: 'delete', name, store: storeProof(roster) }) },
-            h(TrashIcon), t('Delete the typed key')) : null,
-        ] : [
-          h('span', { key: 'q', className: 'bt-set-hint' }, confirm.kind === 'clear'
-            ? t('Remove the mapping for {name}?', { name }) : confirm.kind === 'bind'
-              ? t('Does {name} belong to {account}?', { name, account: confirm.identity })
-              : t('Delete {name}? Bots lose it at once.', { name })),
-          h('button', { key: 'no', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setConfirm(null) }, t('Keep')),
-          h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', onClick: remove },
-            confirm.kind === 'bind' ? t('Confirm') : confirm.kind === 'clear' && !unavailable && !needsConfirmation ? t('Remove the mapping') : t('Delete')),
-        ])) : null)
+    secretSummary({ sign, name, purpose, pills, open, onToggle }),
+    open ? h(Sheet, { title: t('Secrets'), onClose: onToggle }, h('div', { className: 'bt-secret-edit' },
+      secretDetailHead({ sign, name, pills }),
+      ...(readOnly ? [] : [
+        definedTwice ? h('div', { className: 'bt-secret-warn', role: 'note', 'data-tone': 'bad' }, h(WarnIcon),
+          t('Defined twice: this name is also mapped to a vault item, so no Bot can use it. Delete one of them.')) : null,
+        unavailable && unsupportedCopyProvider(source.provider) ? h('p', { className: 'bt-set-hint' },
+          t('{manager} is not available in this version. Keep this key until it returns as a plugin, or delete it.', { manager: t(vaultProviders[source.provider]) })) : null,
+        h('div', { className: 'bt-secret-row-actions' },
+          confirm === null ? [
+            h('button', { key: 'clear', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setConfirm({ kind: 'clear' }) },
+              definedTwice ? t('Remove the vault mapping') : unavailable || needsConfirmation ? t('Delete') : t('Remove the mapping')),
+            needsConfirmation && !insecure() && roster.readOnly == null ? h('button', { key: 'bind', type: 'button',
+              className: 'bt-soft bt-soft-sm', onClick: account }, t('Confirm Bitwarden account')) : null,
+            definedTwice ? h('button', { key: 'delete', type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', onClick: () => setConfirm({ kind: 'delete', name, store: storeProof(roster) }) },
+              h(TrashIcon), t('Delete the typed key')) : null,
+          ] : [
+            h('span', { key: 'q', className: 'bt-set-hint' }, confirm.kind === 'clear'
+              ? t('Remove the mapping for {name}?', { name }) : confirm.kind === 'bind'
+                ? t('Does {name} belong to {account}?', { name, account: confirm.identity })
+                : t('Delete {name}? Bots lose it at once.', { name })),
+            h('button', { key: 'no', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setConfirm(null) }, t('Keep')),
+            h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', onClick: remove },
+              confirm.kind === 'bind' ? t('Confirm') : confirm.kind === 'clear' && !unavailable && !needsConfirmation ? t('Remove the mapping') : t('Delete')),
+          ]),
+      ]),
+      sheetAlert(error),
+      !readOnly && !definedTwice && !needsConfirmation && !unavailable && storeUsable(roster) ? botAccess(name) : null)) : null)
 }
+
+const sheetField = (label, field) => h('label', { className: 'bt-sx-field' }, h('span', null, label), field)
 
 function AddSecret({ roster, actions, run, onDone }) {
   const [name, setName] = useState('')
   const [purpose, setPurpose] = useState('')
   const [value, setValue] = useState('')
+  const nameInput = useRef(null)
+  useEffect(() => { nameInput.current?.focus?.() }, [])
   const ready = typedKeyName.test(name.trim()) && value.trim().length >= MIN_VALUE
   const save = () => {
     if (!ready) return
@@ -408,15 +472,18 @@ function AddSecret({ roster, actions, run, onDone }) {
       }
       throw failure
     })
-    void run(saving).then(ok => { if (ok) { setValue(''); onDone() } })
+    return run(saving).then(ok => { if (ok) { setValue(''); onDone() } })
   }
   return h('div', { className: 'bt-set-row bt-set-paste bt-secret-add' },
-    h('input', { className: 'bt-input', 'aria-label': t('Key name'), placeholder: t('NAME, e.g. GITHUB_TOKEN'), value: name, spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: event => setName(event.target.value.toUpperCase()) }),
-    h('input', { className: 'bt-input', 'aria-label': t('What it is for'), placeholder: t('What it is for'), value: purpose, autoComplete: 'off', onChange: event => setPurpose(event.target.value) }),
-    h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value, onChange: setValue, onEnter: save, label: t('Value') })),
+    sheetField(t('Key name'), h('input', { ref: nameInput, className: 'bt-input', 'aria-label': t('Key name'), placeholder: t('NAME, e.g. GITHUB_TOKEN'), value: name,
+      spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: event => setName(event.target.value.toUpperCase()) })),
+    sheetField(t('What it is for'), h('input', { className: 'bt-input', 'aria-label': t('What it is for'), value: purpose,
+      autoComplete: 'off', onChange: event => setPurpose(event.target.value) })),
+    sheetField(t('Value'), h('span', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value, onChange: setValue, onEnter: save, label: t('Value'), placeholder: '' }))),
+    h('p', { className: 'bt-set-hint' }, t('At least {count} characters.', { count: MIN_VALUE })),
     h('div', { className: 'bt-secret-row-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onDone }, t('Cancel')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: save }, t('Save key'))))
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-sx-primary', disabled: !ready, onClick: save }, t('Save key'))))
 }
 
 function AddVaultKey({ actions, provider, connection, credentialRevision, managed = false, run, onDone, onPick, fallbackName }) {
@@ -798,10 +865,12 @@ function CopiedSource({ source, roster, actions, run }) {
     const { identity, registration, generation } = status
     return actions.secretImportUpdate({ ...reviewed, identity, registration, generation })
   }
-  return h('div', { className: 'bt-set-row' },
-    h('span', { className: 'bt-set-copy' },
-      h('span', { className: 'bt-secret-title' }, t(vaultProviderLabel(source.provider) ?? 'From a vault')),
-      h('span', { className: 'bt-set-hint' }, t('{count} copies · Updated {time}', { count: source.count, time: when(source.updatedAt) }))),
+  return h('div', { className: 'bt-set-row bt-sx-copy-source' },
+    h('div', { className: 'bt-sx-provider-title' }, vaultSign(),
+      h('span', { className: 'bt-set-copy' },
+        h('span', { className: 'bt-secret-title' }, t(vaultProviderLabel(source.provider) ?? 'From a vault')),
+        h('span', { className: 'bt-set-hint' }, t(source.count === 1 ? '1 copy · Updated {time}' : '{count} copies · Updated {time}',
+          { count: source.count, time: when(source.updatedAt) })))),
     roster.secretSourcesPresent === false ? null : h('div', { className: 'bt-secret-row-actions' },
       confirm ? h('span', { className: 'bt-set-hint' }, t('Remove every copy from this source?')) : null,
       confirm || !unsupportedCopyProvider(source.provider) ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || roster.readOnly != null,
@@ -1091,7 +1160,13 @@ function ManagerKeys({ provider, status, roster, actions, Switch, onHold, onRefu
   return [...rows, ...note]
 }
 
-function ManagedVaultSection({ provider, roster, actions, run, Section, Switch }) {
+function providerChoice({ key, title, sign, status, open, onOpen }) {
+  return h('button', { key, type: 'button', className: 'bt-sx-choice', 'aria-expanded': open, onClick: onOpen },
+    sign, h('span', { className: 'bt-sx-choice-info' }, title, status ? h('small', null, status) : null),
+    h('span', { className: 'bt-sx-chevron' }, h(open ? ChevronUpIcon : ChevronDownIcon)))
+}
+
+function ManagedVaultSection({ provider, roster, actions, run, Section, Switch, open, onOpen, onClose, children, sheetError }) {
   const [status, setStatus] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -1175,6 +1250,12 @@ function ManagedVaultSection({ provider, roster, actions, run, Section, Switch }
     setStep(null)
     setImporting(false)
   }
+  // The provider stays mounted for the rail poll when its sheet is replaced.
+  useEffect(() => {
+    if (open || (!importing && !replacing && step === null && error === null)) return
+    cancelImport()
+    setReplacing(false)
+  }, [open, importing, replacing, step, error])
   const login = async payload => {
     try {
       const answer = await actions.vaultLogin({ provider, ...payload })
@@ -1254,60 +1335,92 @@ function ManagedVaultSection({ provider, roster, actions, run, Section, Switch }
       onClick: () => { cancelImport(); return perform(() => actions.vaultLock(provider)) } }, t('Lock')) : null,
     // An open import without a form keeps Cancel in the status row.
     !stepping && connecting && !credentialForm ? h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: cancelImport }, t('Cancel')) : null,
-    canImport && !replacing && !importing && !(machine && connected && locked) ? h('button', { key: 'import', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
-      onClick: () => setImporting(true) }, t(entry)) : null,
+    canImport && !replacing && !importing && !(machine && connected && locked) ? h('button', { key: 'import', type: 'button',
+      className: connected ? 'bt-soft bt-soft-sm' : 'bt-soft bt-soft-sm bt-sx-primary', disabled: busy,
+      onClick: () => setImporting(true) }, t(connected ? entry : 'Connect')) : null,
     machine && importPanel ? h('button', { key: 'hide', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
       onClick: cancelImport }, t('Hide')) : null,
   ].filter(Boolean)
   const cancel = h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: cancelImport }, t('Cancel'))
 
-  return h(Section, { title: t(vaultProviders[provider]) },
-    h('div', { className: 'bt-set-row' },
-      h('div', { className: 'bt-set-copy' },
-        h('span', { role: 'status' }, t(statusText)),
-        !local && !readOnly ? h('span', { className: 'bt-set-hint' }, t('Unlock the vault in Settings on this computer.')) : null,
-        credentialForm ? null : errorLine),
-      rowButtons.length > 0 ? h('div', { className: 'bt-secret-row-actions' }, rowButtons) : null),
-    stepping ? h('form', { key: step.step, className: 'bt-set-row bt-set-paste bt-secret-add', onSubmit: submit },
-      h('span', { className: 'bt-set-hint' }, t(step.step === 'method' ? 'Choose how to get the Bitwarden code.'
-        : step.step === 'device' ? 'Bitwarden sent a code to your email to confirm this new device. Enter it here.'
-          : codeHints[step.method] ?? 'Enter the Bitwarden verification code.')),
-      step.step === 'method' ? h('select', { ref: verification, className: 'bt-input',
-        'aria-label': t('Verification method'), defaultValue: step.methods[0] },
-        step.methods.map(value => h('option', { key: value, value }, t(methodLabels[value]))))
-        : h('input', { ref: verification, className: 'bt-input', autoFocus: true, autoComplete: 'off', required: true,
-          inputMode: step.method === 0 || step.method === 1 ? 'numeric' : undefined,
-          'aria-label': t('Bitwarden verification code'), placeholder: t('Bitwarden verification code') }),
-      h('div', { className: 'bt-secret-row-actions' },
-        cancel,
-        h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t(step.step === 'method' ? 'Continue' : 'Connect')))) : null,
-    credentialForm ? h('form', { className: 'bt-set-row bt-set-paste bt-secret-add', onSubmit: submit },
-      isOnePassword ? h('span', { className: 'bt-set-hint' }, t('Enter your 1Password service account token.')) : null,
-      !machine && !connected ? h('input', { ref: email, type: 'email', className: 'bt-input', required: true,
-        defaultValue: address, autoComplete: 'off', 'aria-label': t('Email'), placeholder: t('Email') }) : null,
-      h('input', { ref: credential, type: 'password', className: 'bt-input', required: true, autoComplete: 'new-password',
-        'aria-label': t(tokenLabel), placeholder: t(tokenLabel) }),
-      h('div', { className: 'bt-secret-row-actions' },
-        tokenVault?.region || (!machine && !connected) ? h('label', { className: 'bt-set-hint' }, t('Region'), ' ',
-          h('select', { className: 'bt-input', 'aria-label': t('Region'), value: server, onChange: event => setServer(event.target.value) },
-            h('option', { value: 'us' }, 'US'), h('option', { value: 'eu' }, 'EU'))) : null,
-        connecting ? cancel : machine && replacing ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
-          onClick: () => { setError(null); setReplacing(false) } }, t('Cancel')) : null,
-        h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t(replacing ? 'Set token' : connected ? 'Unlock' : 'Connect'))),
-      errorLine) : null,
-    canImport && importPanel ? machine
-      ? h(ManagerKeys, { key: JSON.stringify([status.identity, status.registration, status.generation]), provider, status, roster, actions, Switch, onHold,
-        // The adapter locks on a refused token, which closes this list: keep the reason in the provider's row.
-        onRefused: reason => { setError({ message: reason, listing: true }); setStatusVersion(version => version + 1) },
-      })
-      : h(ImportBitwarden, { provider, managed: true, roster, actions, run, onHold,
-        onDone: () => { if (importReview.current === review) cancelImport() } }) : null)
+  const title = t(vaultProviders[provider])
+  const copies = (roster.secretSources?.store?.sources ?? [])
+    .filter(source => source.provider === provider).reduce((count, source) => count + source.count, 0)
+  const statusTone = unlocked ? 'ok' : unavailable || refused ? 'bad' : (connected && locked) || Boolean(status?.reason) ? 'warn' : undefined
+  const closeSheet = () => {
+    cancelImport()
+    setReplacing(false)
+    onClose()
+  }
+
+  return [
+    providerChoice({ key: 'choice', title, sign: vaultSign(), open, onOpen,
+      status: t(statusText) + (copies > 0 ? ` · ${t(copies === 1 ? '1 copy' : '{count} copies', { count: copies })}` : '') }),
+    open ? h(Sheet, { key: 'sheet', title, onClose: closeSheet },
+      h(Section, { title: null, className: 'bt-sx-provider-detail' },
+        h('div', { className: 'bt-set-row bt-sx-provider-head' },
+          h('div', { className: 'bt-sx-provider-title' }, vaultSign(), h('h2', null, title)),
+          h('span', { className: 'bt-tag', 'data-tone': statusTone, role: 'status' }, t(statusText))),
+        !local && !readOnly ? h('div', { className: 'bt-secret-warn', role: 'note', 'data-tone': 'warn' },
+          h(WarnIcon), t('Unlock the vault in Settings on this computer.')) : null,
+        !credentialForm && (rowButtons.length > 0 || errorLine) ? h('div', { className: 'bt-set-row bt-sx-provider-actions' },
+          h('div', { className: 'bt-secret-row-actions' }, rowButtons), errorLine) : null,
+        !connected && !credentialForm && children ? h('div', { className: 'bt-sx-connect' }, children) : null,
+        stepping ? h('form', { key: step.step, className: 'bt-set-row bt-set-paste bt-secret-add', onSubmit: submit },
+          h('span', { className: 'bt-set-hint' }, t(step.step === 'method' ? 'Choose how to get the Bitwarden code.'
+            : step.step === 'device' ? 'Bitwarden sent a code to your email to confirm this new device. Enter it here.'
+              : codeHints[step.method] ?? 'Enter the Bitwarden verification code.')),
+          step.step === 'method' ? h('select', { ref: verification, className: 'bt-input',
+            'aria-label': t('Verification method'), defaultValue: step.methods[0] },
+            step.methods.map(value => h('option', { key: value, value }, t(methodLabels[value]))))
+            : h('input', { ref: verification, className: 'bt-input', autoFocus: true, autoComplete: 'off', required: true,
+              inputMode: step.method === 0 || step.method === 1 ? 'numeric' : undefined,
+              'aria-label': t('Bitwarden verification code'), placeholder: t('Bitwarden verification code') }),
+          h('div', { className: 'bt-secret-row-actions' },
+            cancel,
+            h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t(step.step === 'method' ? 'Continue' : 'Connect')))) : null,
+        credentialForm ? h('form', { className: 'bt-set-row bt-set-paste bt-secret-add', onSubmit: submit },
+          isOnePassword ? h('span', { className: 'bt-set-hint' }, t('Enter your 1Password service account token.')) : null,
+          !machine && !connected ? sheetField(t('Email'), h('input', { ref: email, type: 'email', className: 'bt-input', required: true,
+            defaultValue: address, autoComplete: 'off', 'aria-label': t('Email'), placeholder: t('Email') })) : null,
+          sheetField(t(tokenLabel), h('span', { className: 'bt-q-field bt-secret-field' },
+            h(MaskedInput, { inputRef: credential, label: t(tokenLabel), onEnter: () => credential.current?.form?.requestSubmit() }))),
+          tokenVault?.region || (!machine && !connected) ? sheetField(t('Region'),
+            h('select', { className: 'bt-input', 'aria-label': t('Region'), value: server, onChange: event => setServer(event.target.value) },
+              h('option', { value: 'us' }, 'US'), h('option', { value: 'eu' }, 'EU'))) : null,
+          h('div', { className: 'bt-secret-row-actions' },
+            connecting ? cancel : machine && replacing ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+              onClick: () => { setError(null); setReplacing(false) } }, t('Cancel')) : null,
+            h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: busy }, t(replacing ? 'Set token' : connected ? 'Unlock' : 'Connect'))),
+          errorLine) : null,
+        canImport && importPanel ? machine
+          ? h(ManagerKeys, { key: JSON.stringify([status.identity, status.registration, status.generation]), provider, status, roster, actions, Switch, onHold,
+            // The adapter locks on a refused token, which closes this list: keep the reason in the provider's row.
+            onRefused: reason => { setError({ message: reason, listing: true }); setStatusVersion(version => version + 1) },
+          })
+          : h(ImportBitwarden, { provider, managed: true, roster, actions, run, onHold,
+            onDone: () => { if (importReview.current === review) cancelImport() } }) : null),
+      sheetAlert(sheetError)) : null,
+  ]
 }
 
 export function SecretsPage({ roster, actions, run, Section, Switch }) {
-  const [open, setOpen] = useState(null)
-  const [adding, setAdding] = useState(false)
+  const [sheet, setSheet] = useState(null)
+  const [sheetError, setSheetError] = useState('')
   const [importing, setImporting] = useState(false)
+  const activeSheet = useRef(sheet)
+  const showSheet = next => {
+    activeSheet.current = next
+    setSheetError('')
+    setSheet(next)
+  }
+  const closeSheet = () => { if (activeSheet.current === sheet) showSheet(null) }
+  const sheetRun = promise => Promise.resolve(promise)
+    .then(() => { if (activeSheet.current === sheet) setSheetError(''); return true })
+    .catch(failure => {
+      if (activeSheet.current === sheet) setSheetError(failure?.message ?? String(failure))
+      return false
+    })
   const sources = roster.secretSources?.rows ?? []
   const store = roster.secretSources?.store
   const providers = roster.secretSources?.providers
@@ -1322,52 +1435,90 @@ export function SecretsPage({ roster, actions, run, Section, Switch }) {
   const secrets = [...rows.values()].filter(secret => !mapped.has(secret.name))
     .map(secret => vaultOff ? { ...secret, unavailable: true } : secret)
   const count = secrets.length + sources.length
-  const toggle = name => () => setOpen(open === name ? null : name)
-  return [
-    h('p', { key: 'about', className: 'bt-secret-about' },
-      t('Keys your Bots asked for. Bots never see the values: they use them as '), h('code', null, '$DSH_SECRET_NAME'),
-      t(' in their shell, and every value is replaced by '), h('code', null, '[secret:NAME]'), t(' before anything goes to a model.')),
-    h(Section, { key: 'list', title: t('Secrets · {count}', { count }) },
-      vaultOff ? h('div', { className: 'bt-set-row' },
+  const addOpen = sheet?.kind === 'add'
+  const legacyOpen = sheet?.kind === 'legacy'
+  const connectOpen = sheet?.kind === 'connect'
+  const canOpenPlugins = vaultOff && !roster.vaultInstalled && actions.hasPlugins?.() && typeof actions.openPlugins === 'function'
+  const pluginsButton = () => h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openPlugins() }, h(PlugIcon), t('Plugins'))
+  const connectInRail = roster.readOnly == null && (vaultOff || !managed || !providers.includes('bitwarden-secrets'))
+  const rowProps = name => {
+    const open = sheet?.kind === 'key' && sheet.name === name
+    return { roster, actions, run: sheetRun, open, error: open ? sheetError : undefined,
+      onToggle: () => open ? closeSheet() : showSheet({ kind: 'key', name }) }
+  }
+  const catalog = [
+    ...secrets.map(secret => ({ name: secret.name,
+      row: h(SecretRow, { key: reviewedKey(roster, secret.name, secret.conflict, secret.unavailable), secret, ...rowProps(secret.name) }) })),
+    ...sources.map(source => ({ name: source.name,
+      row: h(VaultSourceRow, { key: reviewedKey(roster, source.name, source.definedTwice), source, present: roster.secretSourcesPresent, ...rowProps(source.name) }) })),
+  ].sort((a, b) => a.name.localeCompare(b.name))
+
+  return h('div', { className: 'bt-sx' },
+    titleHeader({ title: t('Secrets'), count }),
+    h('div', { className: 'bt-sx-intro' },
+      h('div', { className: 'bt-sx-intro-copy' },
+        h('p', { className: 'bt-secret-about' },
+          t('Bots never see the values of saved keys. They use them as '), h('code', null, '$DSH_SECRET_NAME'),
+          t(' in their shell, and every value is replaced by '), h('code', null, '[secret:NAME]'), t(' before anything goes to a model.')),
+        !vaultOff ? h('button', { type: 'button', className: 'bt-sx-primary', onClick: () => showSheet({ kind: 'add' }) },
+          h(PlusIcon), t('Add a key')) : null),
+      h('span', { className: 'bt-sx-tile' }, h(KeyIcon))),
+    h('div', { className: 'bt-sx-notices' },
+      vaultOff ? h('div', { className: 'bt-set-row', 'data-tone': 'warn' },
         h('span', { className: 'bt-set-hint', role: 'status' }, t(roster.vaultInstalled
           ? 'Vault is off. Your keys are kept but cannot be used until you turn Vault on.'
           : 'Vault is not installed. Install Vault in Settings > Plugins to save and use keys.'))) : null,
-      !vaultOff && store?.keyStore === 'file' ? h('div', { className: 'bt-set-row' },
+      canOpenPlugins ? h('div', { className: 'bt-sx-notice-action' }, pluginsButton()) : null,
+      !vaultOff && store?.keyStore === 'file' ? h('div', { className: 'bt-set-row', 'data-tone': 'warn' },
         h('span', { className: 'bt-set-hint', role: 'status' },
           t('No system keychain found. Your secrets are encrypted with a key file in the Bot team folder, which is weaker.'))) : null,
-      !vaultOff && store?.keyUnavailable ? h('div', { className: 'bt-set-row' },
+      !vaultOff && store?.keyUnavailable ? h('div', { className: 'bt-set-row', 'data-tone': 'bad' },
         h('span', { className: 'bt-set-hint', role: 'status' },
           t('The system keychain that holds the key for your secrets is not answering. Unlock it and reload.'))) : null,
-      !vaultOff && replaceableConflicts.length > 0 ? h('div', { className: 'bt-set-row' },
+      !vaultOff && replaceableConflicts.length > 0 ? h('div', { className: 'bt-set-row', 'data-tone': 'warn' },
         h('span', { className: 'bt-set-hint', role: 'status' },
           t('Some saved secrets could not be moved to the encrypted file and are not used: {names}. Save or delete each one again.', { names: replaceableConflicts.join(', ') }))) : null,
-      !vaultOff && roster.secretSources?.broken ? h('div', { className: 'bt-secret-warn', role: 'note' }, h(WarnIcon),
-        t('The vault mapping file could not be read; no secret can be used until it is fixed.')) : null,
-      !vaultOff && count === 0 && !adding ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No keys yet. When a Bot needs one, it shows a card in its chat.'))) : null,
-      secrets.map(secret => h(SecretRow, { key: reviewedKey(roster, secret.name, secret.conflict, secret.unavailable), secret, roster, actions, run, open: open === secret.name, onToggle: toggle(secret.name) })),
-      sources.map(source => h(VaultSourceRow, { key: reviewedKey(roster, source.name, source.definedTwice), source, present: roster.secretSourcesPresent, roster, actions, run, open: open === source.name, onToggle: toggle(source.name) })),
-      !vaultOff && adding ? h(AddSecret, { key: reviewedKey(roster), roster, actions, run, onDone: () => setAdding(false) }) : null),
-    vaultOff || adding ? null : h('div', { key: 'add', className: 'bt-actions' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setAdding(true) }, t('Add a key'))),
-    !vaultOff && store && ((!managed && roster.secretSourcesPresent) || store.sources?.length > 0) ? h(Section, { key: 'copies', title: t(managed || hasOtherSource ? 'Imported secrets' : 'Bitwarden copies') },
-      store.sources?.length > 0 ? h('div', { className: 'bt-set-row' },
-        h('span', { className: 'bt-set-hint' }, t('Copies keep their saved values until you press Update.'))) : null,
-      store.sources?.map(source => h(CopiedSource, { key: reviewedKey(roster, source.id), source, roster, actions, run })),
-      !vaultOff && !managed && importing ? h(ImportBitwarden, { roster, actions, run, onDone: () => setImporting(false) })
-        : !managed && roster.secretSourcesPresent && roster.readOnly == null ? h('div', { className: 'bt-set-row' },
-          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setImporting(true) }, t('Import from Bitwarden'))) : null) : null,
-    // The Connect Bitwarden card, the same one a Bot shows with connect_bitwarden: setup, token, projects.
-    roster.readOnly == null ? h(Section, { key: 'bitwarden', title: t('Connect Bitwarden') },
-      h(BitwardenEntry, { actions })) : null,
-    ...(managed ? providers.map(provider => h(ManagedVaultSection, { key: provider, provider, roster, actions, run, Section, Switch }))
-      : roster.secretSourcesPresent ? [h(VaultSection, { key: 'vault', roster, actions, run, Section })] : []),
-  ]
+      !vaultOff && roster.secretSources?.broken ? h('div', { className: 'bt-secret-warn', role: 'note', 'data-tone': 'bad' }, h(WarnIcon),
+        t('The vault mapping file could not be read; no secret can be used until it is fixed.')) : null),
+    h('div', { className: 'bt-sx-catalog' },
+      h(Section, { key: 'list', title: t('Secrets · {count}', { count }) },
+        !vaultOff && count === 0 ? h('div', { className: 'bt-sx-empty' }, secretSign(h(KeyIcon), 'cyan'),
+          h('p', null, t('No keys yet. When a Bot needs one, it shows a card in its chat.'))) : null,
+        catalog.map(({ row }) => row),
+        botAccess()),
+      h('aside', { className: 'bt-sx-rail' },
+        h(Section, { key: 'vault', title: t('Vault') },
+          h('div', { className: 'bt-sx-strip' },
+            !vaultOff && managed ? providers.map(provider => {
+              const open = sheet?.kind === 'provider' && sheet.id === provider
+              return h(ManagedVaultSection, { key: `provider:${provider}`, provider, roster, actions, run: sheetRun, Section, Switch,
+                open, onOpen: () => showSheet({ kind: 'provider', id: provider }), onClose: closeSheet, sheetError: open ? sheetError : undefined },
+              provider === 'bitwarden-secrets' && roster.readOnly == null ? h(BitwardenEntry, { actions }) : null)
+            }) : null,
+            !managed && roster.secretSourcesPresent ? providerChoice({ key: 'legacy', title: t('Vault'), sign: vaultSign(),
+              open: legacyOpen, onOpen: () => showSheet({ kind: 'legacy' }) }) : null,
+            connectInRail ? h('div', { key: 'bitwarden' }, providerChoice({ title: t('Connect Bitwarden'), sign: secretSign(h(PlugIcon)),
+              open: connectOpen, onOpen: () => showSheet({ kind: 'connect' }) })) : null,
+            canOpenPlugins ? pluginsButton() : null)),
+        !vaultOff && store && ((!managed && roster.secretSourcesPresent) || store.sources?.length > 0)
+          ? h(Section, { key: 'copies', title: t(managed || hasOtherSource ? 'Imported secrets' : 'Bitwarden copies') },
+            store.sources?.length > 0 ? h('div', { className: 'bt-set-row' },
+              h('span', { className: 'bt-set-hint' }, t('Copies keep their saved values until you press Update.'))) : null,
+            store.sources?.map(source => h(CopiedSource, { key: reviewedKey(roster, source.id), source, roster, actions, run })),
+            !managed && importing ? h(ImportBitwarden, { roster, actions, run, onDone: () => setImporting(false) })
+              : !managed && roster.secretSourcesPresent && roster.readOnly == null ? h('div', { className: 'bt-set-row' },
+                h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setImporting(true) }, t('Import from Bitwarden'))) : null) : null)),
+    !vaultOff && addOpen ? h(Sheet, { title: t('Add a key'), onClose: closeSheet },
+      h('h2', { className: 'bt-sx-sheet-heading' }, t('Add a key')),
+      h(AddSecret, { key: reviewedKey(roster), roster, actions, run: sheetRun, onDone: closeSheet }),
+      sheetAlert(sheetError)) : null,
+    !managed && roster.secretSourcesPresent && legacyOpen ? h(Sheet, { title: t('Vault'), onClose: closeSheet },
+      h(VaultSection, { roster, actions, run: sheetRun, Section }), sheetAlert(sheetError)) : null,
+    connectInRail && connectOpen ? h(Sheet, { title: t('Bitwarden Secrets Manager'), onClose: closeSheet },
+      h(BitwardenCard, { actions, inSettings: true })) : null)
 }
 
 export const SECRET_CSS = `
-.bt-secret-head{align-items:center;gap:10px}
-.bt-secret-who{position:relative;flex:none;display:inline-flex}
-.bt-secret-lock{position:absolute;right:-5px;bottom:-4px;width:16px;height:16px;border-radius:50%;background:var(--bt-main);color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;box-shadow:0 0 0 1.5px var(--bt-bubble)}
-.bt-secret-lock svg{width:11px;height:11px}
 .bt-secret-name{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:16px;padding:1px 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink)}
 .bt-secret-body{display:flex;flex-direction:column;gap:8px}
 .bt-secret-field{align-items:center;min-height:36px}
@@ -1385,7 +1536,7 @@ export const SECRET_CSS = `
 [data-step-process]:has(.bt-secret)>div:first-child{display:none!important}
 [data-step-process]:has(.bt-secret)>[data-step-process-body]{display:block!important;content-visibility:visible!important;max-height:none!important;overflow:visible!important;mask-image:none!important;scrollbar-gutter:auto!important}
 .bt-secret-ok{display:flex;align-items:center;gap:4px;margin-top:6px;animation:bt-secret-in .22s cubic-bezier(.22,1,.36,1)}
-.bt-secret-ok svg{width:13px;height:13px;color:#16a34a}
+.bt-secret-ok svg{width:13px;height:13px;color:var(--st-ok,var(--bt-green))}
 @keyframes bt-secret-in{from{opacity:0;transform:translateY(-2px)}}
 .bt-secret-saved{display:flex;align-items:center;gap:6px;font-size:13px;line-height:18px;color:var(--bt-ink-2)}
 .bt-secret-note{font-size:12px;line-height:17px;color:var(--bt-ink-3)}
@@ -1395,19 +1546,66 @@ export const SECRET_CSS = `
 .bt-secret-steps a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 .bt-secret-steps code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px}
 .bt-secret-note code,.bt-secret-about code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}
-.bt-secret-warn{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;font-size:12px;line-height:16px;color:#b25e09;background:color-mix(in srgb,#f59e0b 12%,transparent)}
+.bt-secret-warn{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;font-size:12px;line-height:16px;color:var(--st-warn-strong,var(--bt-ink));background:var(--st-raised,var(--bt-sidebar))}
 .bt-secret-error{font-size:12px;line-height:16px;color:var(--st-bad-strong,var(--bt-danger))}
-.bt-secret .bt-q-btn:disabled{opacity:.5;cursor:default}
-.bt-secret-done .bt-q-head{align-items:center}
-.bt-secret-done .bt-q-title{font-size:13px;line-height:18px;color:var(--bt-ink-2);font-weight:500}
 .bt-secret-scope-tag{font-weight:400;color:var(--bt-ink-3)}
-.bt-secret-check{color:var(--bt-green,#22a06b);animation:bt-secret-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
+.bt-secret-check{color:var(--bt-green);animation:bt-secret-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
 .bt-secret-done{animation:bt-secret-settle .32s cubic-bezier(.22,1,.36,1) backwards}
 @keyframes bt-secret-pop{from{opacity:0;transform:scale(.4)}}
 @keyframes bt-secret-settle{from{opacity:.4;transform:scale(.985)}}
 .bt-secret-event{display:inline-flex;align-items:center;gap:5px}
 .bt-secret-dock{flex-direction:column;align-items:center}
-.bt-secret-dock .bt-q{max-width:min(550px,calc(100% - 32px))}
+.bt-q.bt-secret{--bt-secret-radius:28px;--bt-sx-muted:color-mix(in srgb,var(--bt-ink) 72%,transparent);display:flex;gap:15px;padding:clamp(16px,2.4vw,26px);width:min(100%,760px);
+  border:1px solid var(--st-line,var(--bt-line));border-radius:var(--bt-secret-radius);background:var(--st-paper,var(--bt-card));box-shadow:none;
+  font-size:15px;line-height:1.5}
+.bt-q-inline .bt-q.bt-secret{margin-inline:auto;max-width:var(--dsh-chat-content-width,760px)}
+.bt-secret-dock .bt-q.bt-secret{max-width:min(760px,calc(100% - 32px),var(--dsh-chat-content-width,760px))}
+.bt-secret .bt-secret-head,.bt-secret-done .bt-q-head{align-items:center;gap:10px}
+.bt-secret .bt-secret-who{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:12px}
+.bt-secret .bt-q-title{font:var(--bt-weight-title,536) clamp(1.52rem,3.2vw,2.22rem)/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
+.bt-secret .bt-q-detail{margin-top:3px}
+.bt-secret .bt-q-detail .bt-secret-name,.bt-secret .bt-q-badge{display:inline-flex;align-items:center;gap:6px;width:fit-content;
+  max-width:100%;height:auto;padding:4px 8px;border:0;border-radius:999px;background:var(--st-sunk,var(--bt-sidebar));
+  color:var(--bt-ink);font-family:var(--bt-font);font-size:.75rem;line-height:1.28;overflow-wrap:anywhere}
+.bt-secret .bt-q-x{width:36px;height:36px;border-radius:var(--st-r-seg,8px)}
+.bt-secret .bt-secret-purpose{padding:11px 14px;border-radius:var(--st-r-menu,12px);background:var(--st-lilac,var(--bt-active));
+  color:var(--st-lilac-ink,var(--bt-ink));font-size:15px;line-height:1.52;white-space:normal;overflow-wrap:anywhere}
+.bt-secret .bt-secret-note{margin:0;font-size:.875rem;line-height:1.45;color:var(--bt-sx-muted);overflow-wrap:anywhere}
+.bt-secret .bt-secret-private,.bt-secret .bt-secret-warn{display:flex;align-items:flex-start;gap:9px;padding:10px 13px;
+  border:1px solid var(--st-line-2,var(--bt-line-2));border-inline-start:3px solid currentColor;border-radius:var(--st-r-seg,8px)}
+.bt-secret .bt-secret-warn{color:var(--st-warn,var(--bt-ink))}
+.bt-secret .bt-secret-error{color:var(--st-bad,var(--bt-danger))}
+.bt-secret .bt-secret-private{background:var(--bt-user);color:var(--bt-user-ink,var(--bt-ink))}
+.bt-secret :is(.bt-secret-warn,.bt-secret-private) svg{margin-top:3px;flex:none}
+.bt-secret .bt-secret-well{display:grid;gap:8px;padding:15px;min-width:0;background:var(--st-sunk,var(--bt-sidebar));
+  border:1px solid var(--st-line,var(--bt-line));border-inline-start:4px solid var(--st-cyan,var(--bt-accent));border-radius:var(--st-r-menu,12px)}
+.bt-secret .bt-q-field.bt-secret-field{display:block;height:auto;padding:0;border:0;background:none;box-shadow:none}
+.bt-secret .bt-secret-field-label{display:block;margin-bottom:5px;overflow-wrap:anywhere;
+  font:var(--bt-weight-strong,469) 15px/1.3 var(--bt-head-font,var(--bt-font))}
+.bt-secret .bt-secret-input{display:block;box-sizing:border-box;min-height:41px;height:auto;padding:8px 11px;background:var(--st-raised,var(--bt-card));
+  border:1px solid var(--st-line-2,var(--bt-line-2));border-radius:var(--st-r-seg,8px);font:400 15px/1.4 var(--bt-font);letter-spacing:0}
+.bt-secret .bt-secret-textarea{min-height:114px;max-height:360px;resize:vertical}
+.bt-secret .bt-secret-input:focus-visible{outline:3px solid var(--st-ring,var(--bt-accent));outline-offset:3px}
+.bt-secret .bt-q-foot{justify-content:flex-start;flex-wrap:wrap}
+.bt-secret .bt-q-btn,.bt-secret .bt-q-submit{min-height:36px;height:auto;padding:7px 13px;border:1px solid var(--st-line-2,var(--bt-line-2));
+  border-radius:var(--st-r-seg,8px);background:var(--st-paper,var(--bt-card));color:var(--bt-ink);box-shadow:none;
+  font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font))}
+.bt-secret .bt-q-btn:hover:not(:disabled){background:var(--st-raised,var(--bt-sidebar));box-shadow:var(--st-lift,none)}
+.bt-secret .bt-q-submit:not(:disabled){background:var(--bt-ink);color:var(--bt-main);border-color:transparent;box-shadow:none}
+.bt-secret .bt-q-submit:hover:not(:disabled){opacity:1;box-shadow:var(--st-clay,none),var(--st-lift,none)}
+.bt-secret :is(.bt-q-btn,.bt-q-submit):disabled{background:var(--st-sunk,var(--bt-sidebar));color:var(--bt-sx-muted);box-shadow:none;opacity:1;cursor:default}
+.bt-secret-done .bt-q-head{flex-wrap:wrap}
+.bt-secret-done .bt-q-title code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.91em;font-weight:inherit;overflow-wrap:anywhere}
+.bt-secret-done .bt-secret-who{background:var(--st-lilac,var(--bt-active));color:var(--st-lilac-ink,var(--bt-ink))}
+.bt-secret-done:not([data-status=canceled]) .bt-secret-who{background:var(--st-cyan,var(--bt-active));color:var(--st-cyan-ink,var(--bt-ink))}
+.bt-secret-done .bt-q-badge[data-tone=warn]{background:var(--st-raised,var(--bt-sidebar));color:var(--st-warn,var(--bt-ink))}
+.bt-secret-done .bt-q-badge[data-tone=ok]{background:var(--st-raised,var(--bt-sidebar));color:var(--st-ok,var(--bt-green))}
+.bt-secret-done .bt-q-badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+body[data-bt-motion=quiet] :is(.bt-q.bt-secret,.bt-secret .bt-q-submit,.bt-secret-check){animation:none}
+body[data-bt-motion=quiet] .bt-secret :is(.bt-q-submit,.bt-q-btn,.bt-q-x){transition:none}
+@media (prefers-reduced-motion:reduce){
+  .bt-secret :is(.bt-q-submit,.bt-q-btn,.bt-q-x){transition:none}
+}
 .bt-secret-about{margin:0 0 12px;padding:0 4px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
 .bt-secret-title{display:flex;align-items:center;gap:6px;min-width:0;color:var(--bt-ink)}
 .bt-secret-title svg{flex:none;color:var(--bt-ink-2)}
@@ -1439,5 +1637,171 @@ export const SECRET_CSS = `
 .bt-secret-danger{color:var(--st-bad-strong,var(--bt-danger));display:inline-flex;align-items:center;gap:4px}
 .bt-secret-danger svg{width:13px;height:13px}
 .bt-secret-add .bt-input{height:34px}
+.bt-sx{container-type:inline-size}
+.bt-sx-intro{display:flex;align-items:center;justify-content:space-between;gap:22px;margin-bottom:18px}
+.bt-sx-intro-copy{display:grid;justify-items:start;gap:13px;min-width:0}
+.bt-sx .bt-secret-about,.bt-sx .bt-aa-about{margin:0;padding:0;color:var(--bt-ink);font-size:15px;line-height:1.52}
+.bt-sx-intro code{background:var(--bt-sx-paper);border-radius:6px;padding:2px 5px;font-size:.92em}
+.bt-sx-tile{display:grid;place-items:center;flex:none;width:62px;aspect-ratio:1;box-sizing:border-box;
+  border:1px solid var(--bt-sx-line);border-radius:16px;background:var(--bt-sx-lilac);color:var(--st-lilac-ink,var(--bt-ink))}
+.bt-sx-tile svg{width:32px;height:32px}
+.bt-sx-catalog{display:grid;grid-template-columns:minmax(0,1fr) 255px;gap:14px;align-items:start}
+.bt-sx-rail{display:grid;gap:15px;align-content:start;min-width:0}
+.bt-sx .bt-set-section{min-width:0;gap:15px;padding:clamp(16px,2.4vw,26px);border:1px solid var(--bt-sx-line);
+  border-radius:var(--bt-sx-radius);background:var(--bt-sx-paper);overflow-wrap:anywhere}
+.bt-sx .bt-set-section>h3,.bt-sheet .bt-set-section>h3,.bt-sheet .bt-sx-sheet-heading,.bt-sheet .bt-sx-provider-head h2{
+  margin:0;padding:0;color:var(--bt-ink);font:var(--bt-weight-title,536) 1.65rem/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
+.bt-sx .bt-set-card,.bt-sheet .bt-set-card{min-width:0;border:0;border-radius:0;background:none;box-shadow:none}
+.bt-sx .bt-secret-item+.bt-secret-item{border-top:1px solid var(--bt-sx-line)}
+.bt-sx .bt-secret-summary{display:grid;grid-template-columns:36px minmax(0,1fr) auto;align-items:center;gap:11px;
+  min-height:61px;padding:10px 12px;border:1px solid transparent;border-radius:var(--st-r-menu,12px);
+  background:none;font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font));
+  transition:background .16s ease,border-color .16s ease}
+.bt-sx .bt-secret-summary>.bt-set-copy{grid-area:1/1/2/3}
+.bt-sx .bt-secret-summary .bt-secret-title{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:11px}
+.bt-sx .bt-secret-summary .bt-sx-row-info{display:grid;gap:3px;min-width:0}
+.bt-sx .bt-secret-summary .bt-secret-purpose{overflow:visible;white-space:normal;overflow-wrap:anywhere;
+  font:400 .82rem/1.35 var(--bt-font);color:var(--bt-sx-muted)}
+.bt-sx .bt-secret-summary>.bt-sx-pills{grid-area:2/2/3/-1}
+.bt-sx .bt-secret-summary>.bt-sx-chevron{grid-area:1/3;justify-self:end}
+.bt-sx .bt-secret-summary[aria-expanded=true],.bt-sx .bt-secret-summary:hover{background:var(--bt-bubble);border-color:var(--bt-sx-line)}
+.bt-sx .bt-secret-summary .bt-secret-name{background:none;padding:0;border-radius:0;font-size:.85rem;font-weight:inherit;line-height:inherit;white-space:nowrap;overflow-x:auto}
+.bt-sx-chevron{display:flex;color:var(--bt-sx-muted)}
+.bt-sx-sign{width:36px;height:36px;display:grid;place-items:center;flex:none;border-radius:12px;
+  background:var(--bt-sx-lilac);color:var(--st-lilac-ink,var(--bt-ink))}
+.bt-sx-sign[data-tone=cyan]{background:var(--bt-sx-cyan);color:var(--st-cyan-ink,var(--bt-ink))}
+.bt-sx-sign[data-tone=pink]{background:var(--bt-sx-pink);color:var(--bt-user-ink,var(--bt-ink))}
+.bt-sx-sign img{width:23px;height:23px;object-fit:contain}
+.bt-sx-sign svg{width:20px;height:20px;color:inherit}
+.bt-sx-pills{display:flex;align-items:center;gap:9px;min-width:0;flex-wrap:wrap}
+.bt-sx :is(.bt-sx-pills,.bt-set-card) .bt-tag,.bt-sheet .bt-tag{display:inline-flex;align-items:center;gap:6px;width:fit-content;
+  max-width:100%;padding:4px 8px;border:0;border-radius:999px;background:var(--bt-sx-sunk);color:var(--bt-ink);
+  font:inherit;font-size:.75rem;line-height:1.28;overflow-wrap:anywhere}
+:is(.bt-sx,.bt-sheet) .bt-tag:is([data-tone=ok],[data-tone=warn],[data-tone=bad]){background:var(--bt-sx-raised)}
+:is(.bt-sx,.bt-sheet) .bt-tag[data-tone=ok]{color:var(--st-ok,var(--bt-green))}
+:is(.bt-sx,.bt-sheet) .bt-tag[data-tone=warn]{color:var(--st-warn,var(--bt-ink))}
+:is(.bt-sx,.bt-sheet) .bt-tag[data-tone=bad]{color:var(--st-bad,var(--bt-danger))}
+:is(.bt-sx,.bt-sheet) .bt-tag:is([data-tone=ok],[data-tone=warn],[data-tone=bad])::before{
+  content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+:is(.bt-sx,.bt-sheet) .bt-set-hint{color:var(--bt-sx-muted);font-size:.875rem;line-height:1.5}
+:is(.bt-sx,.bt-sheet) p.bt-set-hint{margin:0}
+.bt-sx-notices{display:grid;gap:8px}
+.bt-sx-notices:not(:empty){margin-bottom:14px}
+.bt-sx .bt-sx-notices>:not(.bt-sx-notice-action),:is(.bt-sx,.bt-sheet) .bt-secret-warn,.bt-sheet .bt-error{
+  display:flex;align-items:flex-start;gap:9px;padding:10px 13px;border:1px solid var(--bt-sx-edge);
+  border-inline-start:3px solid currentColor;border-radius:var(--st-r-seg,8px);
+  background:var(--bt-sx-raised);color:var(--bt-ink);font-size:.875rem;line-height:1.4}
+.bt-sx .bt-sx-notices>[data-tone=warn],:is(.bt-sx,.bt-sheet) .bt-secret-warn[data-tone=warn]{color:var(--st-warn,var(--bt-ink))}
+.bt-sx .bt-sx-notices>[data-tone=bad],:is(.bt-sx,.bt-sheet) .bt-secret-warn[data-tone=bad],.bt-sheet .bt-error{color:var(--st-bad,var(--bt-danger))}
+.bt-sx .bt-sx-notices .bt-set-hint{font:inherit;color:inherit}
+:is(.bt-sx,.bt-sheet) .bt-secret-warn svg{margin-top:3px;flex:none}
+.bt-sx .bt-sx-access,.bt-sheet .bt-sx-access{display:grid;gap:8px;padding:16px;background:var(--bt-bubble);
+  border:1px solid var(--bt-sx-line);border-radius:var(--st-r-menu,12px)}
+.bt-sx .bt-sx-access{margin-top:15px}
+.bt-sx-access h3{display:flex;align-items:center;gap:10px;margin:0;
+  font:var(--bt-weight-title,536) 1.26rem/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
+.bt-sx-access p{margin:0;font-size:.92rem}
+.bt-sx-access code{width:fit-content;background:var(--bt-sx-paper);border-radius:6px;padding:3px 6px}
+.bt-sx-empty{min-height:136px;display:grid;align-content:center;justify-items:start;gap:12px;color:var(--bt-sx-muted)}
+.bt-sx-empty .bt-sx-sign{width:48px;height:48px}
+.bt-sx-empty p,.bt-sx-meta{margin:0}
+.bt-sheet .bt-sx-meta{color:var(--bt-sx-muted);font-size:.875rem}
+.bt-sx-strip{display:grid;gap:6px;min-width:0}
+.bt-sx .bt-sx-choice{display:flex;align-items:center;justify-content:flex-start;gap:11px;min-height:58px;padding:7px;width:100%;
+  text-align:start;background:var(--bt-sx-paper);border:1px solid var(--bt-sx-edge);border-radius:13px;
+  color:var(--bt-ink);font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font));cursor:pointer;
+  transition:background .16s ease,box-shadow .16s ease}
+.bt-sx .bt-sx-choice[aria-expanded=true],.bt-sx .bt-sx-choice:hover{background:var(--bt-bubble)}
+.bt-sx-choice .bt-sx-sign{width:29px;height:29px}
+.bt-sx-choice .bt-sx-sign img{width:21px;height:21px}
+.bt-sx-choice-info{display:grid;gap:3px;flex:1;min-width:0}
+.bt-sx-choice-info small{font:400 .78rem/1.14 var(--bt-font);color:var(--bt-sx-muted)}
+.bt-sx .bt-sx-copy-source{flex-direction:column;align-items:stretch;gap:8px;padding:11px 0}
+.bt-sx .bt-sx-copy-source:last-child{padding-bottom:0}
+.bt-sx .bt-sx-copy-source .bt-secret-row-actions{justify-content:flex-start}
+.bt-sheet .bt-secret-edit{gap:15px;padding:0;animation:none}
+.bt-sx-detail-head,.bt-sx-provider-title{display:flex;align-items:center;gap:10px;min-width:0}
+.bt-sx-detail-head{gap:12px}
+.bt-sx-detail-head>div{display:grid;gap:8px;min-width:0}
+.bt-sx-detail-head h2{margin:0;font:var(--bt-weight-title,536) 1.65rem/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
+.bt-sx-detail-head .bt-secret-name{padding:0;border-radius:0;background:none;font-size:.91em;line-height:inherit;overflow-wrap:anywhere}
+.bt-sx .bt-sheet .bt-set-section,.bt-sheet .bt-set-section{padding:0;border:0;border-radius:0;background:none}
+.bt-sheet .bt-sx-provider-detail{gap:0;min-width:0}
+.bt-sheet .bt-sx-provider-head,.bt-sheet .bt-sx-provider-actions{justify-content:space-between;flex-wrap:wrap;padding:0;border:0}
+.bt-sheet .bt-sx-provider-detail>.bt-set-card{gap:15px}
+.bt-sheet .bt-sx-provider-detail>.bt-set-card>.bt-sx-connect,.bt-sheet .bt-sx-provider-detail>.bt-set-card>.bt-set-row+.bt-set-row{border-top:0}
+.bt-sheet .bt-sx-provider-detail:has(.bt-bwcard)>.bt-set-card>:not(:has(.bt-bwcard)){display:none}
+.bt-sheet .bt-sx-provider-head .bt-tag{margin-inline-start:auto}
+.bt-sx .bt-soft,.bt-sheet .bt-soft,.bt-sx .bt-sx-primary,.bt-sheet .bt-bwcard .bt-q-submit{display:inline-flex;align-items:center;justify-content:center;
+  gap:7px;min-height:36px;height:auto;padding:7px 13px;border:1px solid var(--bt-sx-edge);border-radius:var(--st-r-seg,8px);
+  background:var(--bt-sx-paper);color:var(--bt-ink);box-shadow:none;font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font));cursor:pointer}
+.bt-sx .bt-soft:hover:not(:disabled),.bt-sheet .bt-soft:hover:not(:disabled){background:var(--bt-sx-raised);box-shadow:var(--st-lift,none)}
+:is(.bt-sx,.bt-sheet) .bt-soft.bt-secret-danger{color:var(--st-bad,var(--bt-danger))}
+:is(.bt-sx,.bt-sheet) .bt-sx-primary:not(:disabled),.bt-sheet .bt-bwcard .bt-q-submit:not(:disabled){
+  background:var(--bt-ink);color:var(--bt-main);border-color:transparent;box-shadow:none}
+:is(.bt-sx,.bt-sheet) .bt-sx-primary:hover:not(:disabled),.bt-sheet .bt-bwcard .bt-q-submit:hover:not(:disabled){
+  background:var(--bt-ink);box-shadow:var(--st-clay,none),var(--st-lift,none)}
+:is(.bt-sx,.bt-sheet) .bt-soft:disabled,.bt-sheet .bt-bwcard .bt-q-submit:disabled{background:var(--bt-sx-sunk);color:var(--bt-sx-muted);box-shadow:none;opacity:1;cursor:default}
+:is(.bt-sx,.bt-sheet) .bt-secret-row-actions:has(>.bt-set-hint){justify-content:flex-start;gap:8px 9px;padding:12px;background:var(--bt-sx-pink);
+  color:var(--bt-user-ink,var(--bt-ink));border-radius:var(--st-r-menu,12px)}
+:is(.bt-sx,.bt-sheet) .bt-secret-row-actions:has(>.bt-set-hint)>.bt-set-hint{flex:1 0 100%;color:inherit;font-size:15px;line-height:1.5}
+:is(.bt-sx,.bt-sheet) .bt-secret-row-actions:has(>.bt-set-hint) .bt-soft:not(.bt-secret-danger){color:var(--bt-user-ink,var(--bt-ink))}
+:is(.bt-sx,.bt-sheet) .bt-secret-row-actions:has(>.bt-set-hint) .bt-secret-danger{background:var(--bt-sx-paper)}
+.bt-sheet .bt-secret-add,.bt-sheet .bt-secret-edit form{padding:0;border:0;gap:13px}
+.bt-sheet .bt-sx-field{display:grid;gap:5px;min-width:0;font:var(--bt-weight-strong,469) 15px/1.3 var(--bt-head-font,var(--bt-font))}
+.bt-sheet .bt-secret-edit-block{padding-top:13px;border-top:1px solid var(--bt-sx-line);gap:5px}
+.bt-sheet .bt-secret-edit-label{font:var(--bt-weight-strong,469) 15px/1.3 var(--bt-head-font,var(--bt-font));color:var(--bt-ink)}
+.bt-sheet .bt-secret-edit-block .bt-secret-inline{display:grid;justify-items:start;gap:15px}
+.bt-sheet .bt-secret-edit-block .bt-input{width:100%;height:41px;flex:none}
+.bt-sheet .bt-secret-edit-block .bt-set-hint,.bt-sheet .bt-secret-add .bt-set-hint{margin:0}
+.bt-sheet .bt-secret-edit .bt-secret-row-actions{justify-content:flex-start}
+.bt-sheet .bt-secret-edit-block .bt-q-field{flex:1}
+.bt-sheet .bt-sx-field .bt-input,.bt-sheet .bt-secret-edit .bt-input{
+  box-sizing:border-box;width:100%;min-height:41px;border:1px solid var(--bt-sx-edge);border-radius:var(--st-r-seg,8px);
+  background:var(--bt-sx-raised);padding:8px 11px;box-shadow:none;font:400 15px/1.4 var(--bt-font)}
+.bt-sheet .bt-q-field{box-sizing:border-box;width:100%;height:41px;min-height:41px;border:1px solid var(--bt-sx-edge);
+  border-radius:var(--st-r-seg,8px);background:var(--bt-sx-raised);padding:0;box-shadow:none;font:400 15px/1.4 var(--bt-font)}
+.bt-sheet .bt-q-field .bt-secret-input{box-sizing:border-box;width:100%;height:100%;padding:8px 11px;border-radius:inherit;
+  font:400 15px/1.4 var(--bt-font);letter-spacing:0}
+:is(.bt-sx,.bt-sheet,.bt-q.bt-secret) :is(input,textarea)::placeholder{
+  color:var(--bt-sx-muted,color-mix(in srgb,var(--bt-ink) 72%,transparent));opacity:1}
+.bt-sheet .bt-secret-add>.bt-secret-row-actions{justify-content:flex-start;margin-top:16px}
+.bt-sheet .bt-bwcard{margin:0;border:0;border-radius:0;background:none;box-shadow:none}
+.bt-sheet .bt-bwcard .bt-setcard-head,.bt-sheet .bt-bwcard .bt-bwcard-body{padding:0;border:0}
+.bt-sheet .bt-bwcard .bt-bwcard-body,.bt-sheet .bt-bwcard .bt-bwcard-form{gap:15px}
+.bt-sheet .bt-bwcard .bt-setcard-head{margin-bottom:15px}
+.bt-sheet .bt-bwcard .bt-setcard-icon{width:36px;height:36px;border-radius:12px;background:var(--bt-sx-lilac);color:var(--st-lilac-ink,var(--bt-ink))}
+.bt-sheet .bt-bwcard .bt-setcard-icon img{width:23px;height:23px;object-fit:contain}
+.bt-sheet .bt-bwcard .bt-setcard-title{font:var(--bt-weight-title,536) 1.65rem/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
+.bt-sheet .bt-bwcard .bt-setcard-kicker{font:var(--bt-weight-strong,469) .74rem/1.3 var(--bt-head-font,var(--bt-font));
+  text-transform:uppercase;letter-spacing:.12em;color:var(--bt-sx-muted)}
+.bt-sheet .bt-bwcard .bt-bwcard-field{gap:5px}
+.bt-sheet .bt-bwcard .bt-bwcard-label{font:var(--bt-weight-strong,469) 15px/1.3 var(--bt-head-font,var(--bt-font));color:var(--bt-ink)}
+.bt-sheet .bt-bwcard .bt-bwcard-hint,.bt-sheet .bt-bwcard .bt-bwcard-note{font-size:.875rem;line-height:1.5;color:var(--bt-sx-muted)}
+.bt-sheet .bt-bwcard .bt-bwcard-field .bt-input{height:41px;padding:8px 11px;border:1px solid var(--bt-sx-edge);
+  border-radius:var(--st-r-seg,8px);background:var(--bt-sx-raised);color:var(--bt-ink);box-shadow:none;font:400 15px/1.4 var(--bt-font)}
+.bt-sheet .bt-bwcard .bt-bwcard-token{height:41px;min-height:41px;padding:0;border:1px solid var(--bt-sx-edge);
+  border-radius:var(--st-r-seg,8px);background:var(--bt-sx-raised);box-shadow:none}
+.bt-sheet .bt-bwcard .bt-bwcard-step[data-state=failed] .bt-bwcard-mark,.bt-sheet .bt-bwcard .bt-bwcard-why{color:var(--st-bad,var(--bt-danger))}
+.bt-sheet .bt-bwcard .bt-bwcard-actions{justify-content:flex-start}
+html body :is(.bt-sx,.bt-sheet,.bt-q.bt-secret) :is(a,button,input,select,textarea,summary,[tabindex]):focus-visible{
+  outline:3px solid var(--st-ring,var(--bt-accent));outline-offset:3px}
+html body :is(.bt-sx,.bt-sheet,.bt-q.bt-secret) :is(.bt-input,.bt-textarea,.bt-q-field):is(:focus,:focus-within){
+  border-color:var(--bt-sx-edge);box-shadow:none}
+body[data-bt-motion=quiet] :is(.bt-sx,.bt-sheet) :is(.bt-soft,.bt-sx-choice,.bt-sx-primary,.bt-secret-summary){transition:none}
+@media (prefers-reduced-motion:reduce){
+  :is(.bt-sx,.bt-sheet) :is(.bt-soft,.bt-sx-choice,.bt-sx-primary,.bt-secret-summary){transition:none}
+}
+@container (max-width:680px){
+  .bt-sx .bt-sx-catalog{grid-template-columns:minmax(0,1fr)}
+  .bt-sx .bt-sx-tile{display:none}
+}
+@container (max-width:490px){
+  .bt-sx .bt-secret-summary{grid-template-columns:26px minmax(0,1fr);padding:8px 5px;gap:6px}
+  .bt-sx .bt-secret-summary .bt-secret-title{column-gap:6px}
+  .bt-sx .bt-secret-summary .bt-sx-sign{width:26px;height:26px}
+  .bt-sx .bt-secret-summary .bt-tag{max-width:105px}
+  .bt-sx .bt-secret-summary .bt-sx-chevron{display:none}
+}
 @media (prefers-reduced-motion:reduce){.bt-secret-glide{transition:none}.bt-secret-check,.bt-secret-done,.bt-secret-ok,.bt-secret-edit{animation:none}}
 `

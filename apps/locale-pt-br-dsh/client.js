@@ -1820,6 +1820,10 @@ const pack = createPack({
     "{count} calls without token counts": "{count} chamadas sem contagem de tokens",
     "Tokens not reported · {calls} calls": "Tokens não informados · {calls} chamadas",
     "Tokens not reported · 1 call": "Tokens não informados · 1 chamada",
+    "1 call": "1 call",
+    "{count} calls": "{count} calls",
+    "Up {percent}%. {compare}": "Up {percent}%. {compare}",
+    "Down {percent}%. {compare}": "Down {percent}%. {compare}",
     "Not reported": "Não informado",
     "1 call has no token counts; its tokens are not in these totals.": "1 chamada não tem contagem de tokens; esses tokens não entram nestes totais.",
     "{count} calls have no token counts; their tokens are not in these totals.": "{count} chamadas não têm contagem de tokens; esses tokens não entram nestes totais.",
@@ -4489,7 +4493,15 @@ const pack = createPack({
     "Paste the whole API key.": "Cole a chave de API inteira.",
     "Give the address of the Omni, like omni.example.com": "Informe o endereço do Omni, como omni.example.com",
     "Omni did not accept that key.": "O Omni recusou essa chave.",
-    "Omni did not accept that key. Check the key and try again.": "O Omni recusou essa chave. Verifique a chave e tente de novo."
+    "Omni did not accept that key. Check the key and try again.": "O Omni recusou essa chave. Verifique a chave e tente de novo.",
+    "Bots never see the values of saved keys. They use them as ": "Bots never see the values of saved keys. They use them as ",
+    "Bot access": "Bot access",
+    "To use a saved key, a Bot needs you to send its exact name in that conversation.": "To use a saved key, a Bot needs you to send its exact name in that conversation.",
+    "Conflict": "Conflict",
+    "1 copy · Updated {time}": "1 copy · Updated {time}",
+    "1 copy": "1 copy",
+    "{count} copies": "{count} copies",
+    "Hide older revoked keys": "Hide older revoked keys"
   }
 })
 return Object.defineProperty({ ...pack }, Symbol.toStringTag, { value: 'Module' })

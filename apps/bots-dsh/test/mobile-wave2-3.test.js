@@ -163,9 +163,11 @@ test('Code stacks through 700px and leaves the 720px split intact', async (t) =>
 test('phone dialogs fill the viewport, popovers are capped, and Usage stays readable', async (t) => {
   const page = await render(t, `
     <section class="bt-us">
-      <div class="bt-us-stats">${'<div class="bt-us-stat">Tokens</div>'.repeat(4)}</div>
+      <div class="bt-us-stats"><div class="bt-us-stat bt-us-stat-main">Tokens</div><div class="bt-us-stat">Output</div><div class="bt-us-stat">Attempts</div></div>
       <div class="bt-us-pick-foot"><span>${label}</span><span>${label}</span></div>
-      <div class="bt-us-ticks">${'<span>Midnight</span>'.repeat(24)}</div>
+      <div class="bt-us-sheet"><div class="bt-us-chart"><div class="bt-us-plot">
+        <div class="bt-us-ticks" style="--n:24">${[6, 12, 18, 24].map(column => `<span style="grid-column:${column}">12:00</span>`).join('')}</div>
+      </div></div></div>
     </section>
     <div class="bt-menu bt-worker-pop"></div><div class="bt-update-pop"></div><div class="bt-menu bt-mem-menu"></div>
     <div class="bt-cs-layer"><div class="bt-cs"><div class="bt-cs-stage"><div class="bt-cs-plate"><div class="bt-cs-name">${value}</div></div></div></div></div>
@@ -175,27 +177,33 @@ test('phone dialogs fill the viewport, popovers are capped, and Usage stays read
   const result = await page.evaluate(() => {
     const all = selector => [...document.querySelectorAll(selector)]
     const css = node => getComputedStyle(node)
+    const ticks = document.querySelector('.bt-us-ticks')
+    const sheet = ticks.closest('.bt-us-sheet').getBoundingClientRect()
     return {
       borders: all('.bt-us-stat').map(node => [css(node).borderLeftWidth, css(node).borderTopWidth]),
       footer: css(document.querySelector('.bt-us-pick-foot')).flexWrap,
-      ticksFit: all('.bt-us-ticks span').every(node => css(node).overflowX === 'hidden' && css(node).textOverflow === 'ellipsis'),
+      tickSize: css(ticks).fontSize,
+      ticksFit: all('.bt-us-ticks span').every(node => {
+        const tick = node.getBoundingClientRect()
+        return tick.left >= sheet.left && tick.right <= sheet.right
+      }),
       popovers: all('.bt-worker-pop,.bt-update-pop,.bt-mem-menu').map(node => css(node).maxWidth),
       pickers: all('.bt-cs').map(node => [node.offsetWidth, node.offsetHeight, css(node).borderRadius]),
       nameFits: all('.bt-cs-name').every(node => node.scrollWidth <= node.clientWidth && parseFloat(css(node).fontSize) < 34),
     }
   })
   assert.deepEqual(result, {
-    borders: [['0px', '0px'], ['1px', '0px'], ['0px', '1px'], ['1px', '1px']],
-    footer: 'wrap', ticksFit: true, popovers: ['336px', '336px', '336px'],
+    borders: [['0px', '0px'], ['1px', '0px'], ['1px', '0px']],
+    footer: 'wrap', tickSize: '9px', ticksFit: true, popovers: ['336px', '336px', '336px'],
     pickers: [[360, 640, '0px'], [360, 640, '0px']], nameFits: true,
   })
-  assert.match(readFileSync(new URL('../src/client/usage-page.js', import.meta.url), 'utf8'), /width: 'min\(320px, 100%\)'/)
+  assert.match(readFileSync(new URL('../src/client/usage-page.js', import.meta.url), 'utf8'), /\.bt-us-load-strip\{[^}]*width:min\(430px,80%\)/)
 })
 
 const targets = {
   'bt-settings-close': 32, 'bt-icon-btn': 28, 'bt-x': 24, 'bt-q-x': 20, 'bt-palette-clear': 18,
   'bt-news-x': 20, 'bt-mem-remove': 28, 'bt-mem-place': 28, 'bt-task-remove': 26,
-  'bt-task-day': 30, 'bt-ptab': 32, 'bt-ptab-new': 32, 'bt-us-month-nav': 28,
+  'bt-task-day': 30, 'bt-ptab': 32, 'bt-ptab-new': 32, 'bt-us-month-nav': 34,
 }
 
 const controls = `
@@ -270,7 +278,7 @@ test('mouse sizes and hover behavior stay compact at 1280, 960, 720 and 450px', 
     assert.deepEqual(sizes.composer, [28, 28, 28, 28, 28])
     assert.deepEqual(sizes.sidebar, [30, 32, 26, 25, 0])
     assert.deepEqual(sizes.targets, Object.values(targets))
-    assert.equal(sizes.usageTabs, 26)
+    assert.equal(sizes.usageTabs, 36)
     assert.equal(sizes.switchHeight, 20)
     assert.equal(sizes.hitsSwitch, false)
     assert.deepEqual(sizes.inputs.slice(3), ['14px', '14px', '13px', '17px'])

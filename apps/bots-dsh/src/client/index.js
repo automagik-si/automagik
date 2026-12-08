@@ -47,6 +47,8 @@ import { installBarWidth } from './left-bar-width.js'
 import { PRIVACY_CSS } from './privacy.js'
 import { AGENT_ACCESS_CSS } from './agent-access.js'
 import { PET_CSS } from './pet.js'
+import { TITLE_HEADER_CSS } from './title-header.js'
+import { SHEET_CSS } from './sheet.js'
 import { CHARACTER_SELECT_CSS } from './character-select.js'
 import { VOICE_SETTINGS_CSS } from './voice-settings.js'
 import { IMAGE_CELL_CSS } from './image-cell.js'
@@ -1409,6 +1411,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => installCompiledStyles(PRIVACY_CSS, 'privacy'),
     () => installCompiledStyles(AGENT_ACCESS_CSS, 'agent-access'),
     () => installCompiledStyles(PET_CSS, 'pet'),
+    () => installCompiledStyles(TITLE_HEADER_CSS + SHEET_CSS, 'title-header'),
     () => installCompiledStyles(CHARACTER_SELECT_CSS, 'character-select'),
     () => installCompiledStyles(VOICE_SETTINGS_CSS, 'voice-settings'),
     () => installCompiledStyles(IMAGE_CELL_CSS, 'image-cell'),

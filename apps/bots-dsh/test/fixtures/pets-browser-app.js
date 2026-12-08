@@ -3,6 +3,7 @@ import { createElement as h, Fragment } from 'react'
 import { SHELL_CSS } from '../../src/client/styles.js'
 import { CHARACTER_SELECT_CSS } from '../../src/client/character-select.js'
 import { PET_CSS } from '../../src/client/pet.js'
+import { TITLE_HEADER_CSS } from '../../src/client/title-header.js'
 import { SETTINGS_CARD_CSS, SettingsCard, setSettingsPages, settingsTarget } from '../../src/client/settings-card.js'
 import { CONNECTORS_PAGE_CSS } from '../../src/client/connectors-page.js'
 import { PAGE_ICONS, PageBoundary, SettingsDialog, SettingsPage } from '../../src/client/settings.js'
@@ -10,7 +11,7 @@ import { allThemes, themeCss } from '../../src/client/themes.js'
 
 const { createRoot } = window.nativeSeeds['react-dom/client']
 const style = document.createElement('style')
-style.textContent = SHELL_CSS + CHARACTER_SELECT_CSS + PET_CSS + SETTINGS_CARD_CSS + CONNECTORS_PAGE_CSS + themeCss(allThemes().deepseek)
+style.textContent = SHELL_CSS + CHARACTER_SELECT_CSS + PET_CSS + SETTINGS_CARD_CSS + CONNECTORS_PAGE_CSS + themeCss(allThemes().deepseek) + TITLE_HEADER_CSS
 document.head.append(style)
 setSettingsPages({ PAGE_ICONS, PageBoundary, SettingsPage })
 

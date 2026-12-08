@@ -157,6 +157,20 @@ function dialog({ page = 'general', id = null, sections, items = [], actions = {
   return { tree, calls, drawn }
 }
 
+test('Usage has one flat title and shows a back action only when focused', () => {
+  const { tree } = dialog({ page: 'usage' })
+  const headers = walk(tree, node => node.type === 'header' && Object.hasOwn(node.props, 'data-title-head'))
+  assert.equal(headers.length, 1)
+  assert.equal(textOf(walk(headers[0], node => node.type === 'h1')[0]), 'Usage')
+  assert.equal(walk(tree, node => node.type === 'h2').length, 0)
+  assert.equal(walk(tree, node => node.props.className === 'bt-us-back').length, 0)
+
+  const focused = dialog({ page: 'usage', id: 'owner:ada' }).tree
+  const [back] = walk(focused, node => node.props.className === 'bt-us-back')
+  assert.equal(textOf(back), 'All usage')
+  assert.equal(walk(focused, node => node.type === 'h2').length, 0)
+})
+
 test('a DSH page that left the ledger falls back to General', () => {
   const { tree, drawn } = dialog({ page: 'dsh', id: 'gone' })
   assert.equal(textOf(walk(tree, node => node.type === 'h2')[0]), 'General')

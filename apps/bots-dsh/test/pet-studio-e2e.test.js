@@ -1731,7 +1731,7 @@ test('Settings → Pets creates a pet with no Bot, opens it, edits, renames and 
   const ui = mount(t, f)
   const pets = petsUi(t, f, ui)
   const settings = pets.scope()
-  assert.equal(settings.querySelector('.bt-settings-head h2').textContent, 'Pets')
+  assert.equal(settings.querySelector('header[data-title-head] h1').textContent, 'Pets')
   const nav = ui.button('Pets', settings.querySelector('.bt-settings-nav'))
   assert.ok(nav)
   assert.equal(nav.getAttribute('aria-current'), 'page')
@@ -2187,7 +2187,7 @@ test('Settings → Pets: the studio opens frontmost over Settings and over a car
 
   await mountView('dialog')
   const settings = page.locator('.bt-settings')
-  assert.equal(await settings.locator('.bt-settings-head h2').textContent(), 'Pets')
+  assert.equal(await settings.locator('header[data-title-head] h1').textContent(), 'Pets')
   const create = byName(settings, 'Create')
   await create.click()
   assert.ok(await frontmost())

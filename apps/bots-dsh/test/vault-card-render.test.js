@@ -165,14 +165,14 @@ test('the mapped-only settings hint follows service presence without overriding 
   const render = renderer(() => react.createElement(SecretsPage, { roster, actions: {}, Section }))
   const tree = render()
   assert.doesNotMatch(contents(tree), /Each use asks you first|New keys are for all Bots|All Bots|No Bot/)
-  assert.match(contents(tree), /DUAL_FIXTUREDefined twice/)
+  assert.match(contents(tree), /DUAL_FIXTUREFrom a vaultDefined twice/)
   for (const name of ['TYPED_ALL', 'TYPED_NONE']) {
     const [row] = find(render(), node => node.type === 'button' && node.props.className?.includes('bt-secret-summary') && contents(node).startsWith(name))
     row.props.onClick()
     assert.doesNotMatch(contents(render()), /Who may use|All Bots|No Bot/)
   }
   roster.secretSourcesPresent = false
-  assert.match(contents(render()), /VAULT_FIXTUREMapped fixtureUnavailable/)
+  assert.match(contents(render()), /VAULT_FIXTUREMapped fixtureFrom a vaultUnavailable/)
 })
 
 test('vault documentation describes verified exact names and command-local mapped values', () => {

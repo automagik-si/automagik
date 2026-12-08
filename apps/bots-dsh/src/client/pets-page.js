@@ -9,6 +9,7 @@ import { PetStage, StagePet, poseTimes, themeFor, usePoseClock, useScrub } from 
 import { PetStudio, useBackgroundStudioDraw } from './pet-studio.js'
 import { onPetLibraryChange, petLibrary } from './pet-studio-api.js'
 import { canManagePets, madePets, PetLibraryForm } from './pet-library.js'
+import { titleHeader } from './title-header.js'
 
 // -------------------------------------------------------------------------
 // Settings → Pets: the pets made in Customized, one row each, as the Bots page lists Bots. A row opens
@@ -325,6 +326,7 @@ export function PetsPage({ roster, actions, Section, Row }) {
       h('button', { ref: actionRef('rename'), type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => ask('rename') }, t('Rename')),
       h('button', { ref: actionRef('delete'), type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => ask('delete') }, t('Delete'))) : null
     return [
+      titleHeader({ key: 'title', title: t('Pets') }),
       h('div', { key: 'pet', ref: viewRef, className: 'bt-app-sub', 'data-pet-view': shown.id, onKeyDown: onViewKeyDown },
         h('div', { className: 'bt-app-sub-head' },
           h('button', { ref: backButton, type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: closePet }, h(ChevronLeftIcon)),
@@ -371,6 +373,7 @@ export function PetsPage({ roster, actions, Section, Row }) {
   const drawingStatus = manage && drawing ? h('span', { className: 'bt-set-hint', role: 'status' }, t('Drawing…')) : null
   const notes = pets?.filter(pet => pet.description) ?? []
   return [
+    titleHeader({ key: 'title', title: t('Pets') }),
     h('div', { key: 'list', className: 'bt-pets-list' },
       manage ? h('div', { className: 'bt-actions bt-pets-create-bar' },
         h('button', { ref: createButton, type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon bt-pets-primary', 'aria-busy': drawing || undefined,

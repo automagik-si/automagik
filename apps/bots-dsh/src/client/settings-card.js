@@ -54,7 +54,7 @@ export function SettingsCard({ target, note, roster, actions, useUpdate, startOp
   const [error, setError] = useState('')
   const Icon = pages?.PAGE_ICONS[target.page] ?? PlugIcon
   const openInSettings = () => actions.openSettings?.(target.page, target.id)
-  return h('section', { className: 'bt-setcard', 'data-open': open || undefined, 'aria-label': t('Settings: {title}', { title: target.title }) },
+  return h('section', { className: 'bt-setcard', 'data-page': target.page, 'data-open': open || undefined, 'aria-label': t('Settings: {title}', { title: target.title }) },
     h('div', { className: 'bt-setcard-head' },
       h('button', { type: 'button', className: 'bt-setcard-toggle', 'aria-expanded': open, onClick: () => setOpen(value => !value) },
         h('span', { className: 'bt-setcard-icon', 'aria-hidden': true }, h(Icon)),
