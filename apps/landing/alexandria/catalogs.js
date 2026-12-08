@@ -1,4 +1,4 @@
-import { DEFAULT_ECONOMICS } from './gpu-economics.js?v=e871683a'
+import { DEFAULT_ECONOMICS } from './gpu-economics.js?v=b4a67112'
 
 export const licenseLabels = new Map([
   ['apache-2.0', 'Apache-2.0'],

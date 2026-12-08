@@ -30,7 +30,7 @@ import {
   onRequest as speechOnRequest, resetSpeechRateLimitForTests,
 } from './functions/api/alexandria/speech.js'
 import { hash } from './waitlist/lib/shared.js'
-import { buildAlexEvolutionModel } from './alexandria/alex-evolution.js'
+import { buildAlexEvolutionModel, formatCompactAxisSub, resolveSelectedMilestoneIndex } from './alexandria/alex-evolution.js'
 import {
   buildDecisionRouterRows, buildFinalAnswerUnslopView, buildPowerTrioComparison, buildPtbrBenchmarkRows,
   computeParetoFrontier, formatBenchFeedStatus, formatJudgeName, formatLeakGuardVerdict, formatQuantArmExtra,
@@ -4061,12 +4061,14 @@ test('Final-Answer Unslop v2 (zero word lists) and dedicated Alex-Bench PT-BR (0
   assert.equal(ptbr.globalWeight, 0)
   assert.equal(ptbr.datasets.length, 8)
   const byId = new Map(ptbr.datasets.map(d => [d.id, d]))
-  for (const id of ['bluex', 'oab', 'revalida', 'assin2', 'poeta']) {
+  for (const id of ['oab', 'revalida', 'assin2', 'poeta']) {
     assert.equal(byId.get(id)?.isLive, false, id)
     assert.equal(byId.get(id)?.score, null, id)
   }
   assert.equal(byId.get('enem')?.isLive, true)
-  assert.equal(byId.get('enem')?.score, 86.0)
+  assert.equal(byId.get('enem')?.score, 94.5)
+  assert.equal(byId.get('bluex')?.isLive, true)
+  assert.equal(byId.get('bluex')?.score, 91.0)
   assert.equal(byId.get('unfold_voice_ptbr')?.isLive, true)
   assert.equal(byId.get('unfold_voice_ptbr')?.score, 90.9)
   assert.equal(byId.get('ptbr_final_answer_unslop_brwac')?.isLive, false)
@@ -4132,25 +4134,43 @@ test('mergeLiveHydration preserves newer bundled schema sections when live D1 fe
   assert.equal(safeMerged.alexBench.updated_at_utc, 'live')
 })
 
-test('Alex Evolution model builds live U0->U1 climb, Alex rankings, and 10-term 55%-public AA v5.0.2 self-eval', () => {
+test('Alex Evolution model builds live U0->U3 climb, Alex rankings, compact X-axis labels, and live auto-selection', () => {
   const bannedRe = /\b(?:D[1-9]|GTM|rail|lanes?)\b/i
   assert.doesNotMatch(read('./alexandria/alex-evolution.js'), bannedRe)
   const evo = buildAlexEvolutionModel(alexBench)
   assert.ok(evo)
   assert.equal(evo.productModel, 'alex')
-  assert.equal(evo.milestones.length, 2)
-  assert.equal(evo.latest.id, 'U1')
+  assert.equal(evo.milestones.length, 4)
+  assert.equal(evo.latest.id, 'U3')
   assert.equal(evo.latest.ifbench_300_strict_pct, 69.33)
   assert.equal(evo.latest.aime_2025_pct, 96.67)
-  assert.equal(evo.latest.ptbr_enem_200_pct, 86.0)
+  assert.equal(evo.latest.gpqa_diamond_pct, 86.36)
+  assert.equal(evo.latest.ptbr_enem_200_pct, 94.5)
+  assert.equal(evo.latest.ptbr_bluex_200_pct, 91.0)
   assert.equal(evo.ifDelta, 24.33)
   assert.equal(evo.aimeDelta, 3.34)
-  assert.equal(evo.rankings.length, 5)
-  assert.equal(evo.rankings[0].entries[0].name, 'model: alex (Power-Trio)')
+  assert.equal(evo.rankings.length, 7)
+  assert.ok(evo.rankings.some(r => r.suite_id === 'gpqa_diamond_198'))
+  assert.ok(evo.rankings.some(r => r.suite_id === 'bluex_ptbr'))
   assert.equal(evo.aaSelfEval.schema_version, 'aa-v5.0.2-exact-10term-v2')
   assert.equal(evo.aaSelfEval.verification_status, 'self_evaluated_unverified')
   assert.equal(evo.aaSelfEval.base_anchor_aa_v5_0_2, 24.71)
+  assert.equal(evo.aaSelfEval.measured_public_weight_pct, 15)
+  assert.equal(evo.aaSelfEval.aa_v5_0_2_self_evaluated_unverified, 24.75)
   assert.equal(evo.aaSelfEval.max_public_runnable_weight_pct, 55)
   assert.equal(evo.aaSelfEval.components.length, 10)
   assert.equal(buildAlexEvolutionModel({}), null)
+
+  // Compact X-axis labels stay within slot budget for 6+ update waves
+  assert.equal(formatCompactAxisSub('U3 · Power-Trio v2', 16), 'Power-Trio v2')
+  assert.equal(formatCompactAxisSub('U4 · + IFBench v2 & TB4 66/66', 16), 'IFBench v2 & TB…')
+  assert.ok(formatCompactAxisSub('U5 · + 320B & Hybrid Experts', 16).length <= 16)
+
+  // Live hydration auto-advances to newest milestone unless the user pinned an earlier dot
+  const autoState = { evoSelected: 1 }
+  assert.equal(resolveSelectedMilestoneIndex(autoState, 4), 3)
+  const pinnedState = { evoSelected: 1, evoUserSelected: true }
+  assert.equal(resolveSelectedMilestoneIndex(pinnedState, 4), 1)
+  // Out-of-range pinned index still recovers cleanly to latest
+  assert.equal(resolveSelectedMilestoneIndex({ evoSelected: 9, evoUserSelected: true }, 4), 3)
 })
