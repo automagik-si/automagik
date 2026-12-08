@@ -230,17 +230,22 @@ test('registration shares scale and keeps feet and filter support inside the cel
   assert.match(refusalOf(() => compose.composeFrames(art, sheet)), /different sizes/i)
 })
 
+function drawingsWithSleeper(scale) {
+  const { base, poses } = drawings()
+  rectangle(poses, 200, 200, 200, 200, clear)
+  const x = value => Math.round(300 + (value - 300) * scale)
+  const y = value => Math.round(367 + (value - 367) * scale)
+  for (const [left, top, w, h, color] of [
+    [281, 235, 38, 125], [269, 241, 21, 37], [295, 359, 13, 8], [302, 262, 9, 3, [219, 177, 98, 255]],
+  ]) {
+    rectangle(poses, x(left), y(top), x(left + w) - x(left), y(top + h) - y(top), color)
+  }
+  return { base, poses }
+}
+
 test('a sleeper drawn at another size lines up for a blink within the sheet limits', () => {
   for (const scale of [0.84, 0.90, 1.10, 1.20, 1.30, 0.78, 1.40]) {
-    const { base, poses } = drawings()
-    rectangle(poses, 200, 200, 200, 200, clear)
-    const x = value => Math.round(300 + (value - 300) * scale)
-    const y = value => Math.round(367 + (value - 367) * scale)
-    for (const [left, top, w, h, color] of [
-      [281, 235, 38, 125], [269, 241, 21, 37], [295, 359, 13, 8], [302, 262, 9, 3, [219, 177, 98, 255]],
-    ]) {
-      rectangle(poses, x(left), y(top), x(left + w) - x(left), y(top + h) - y(top), color)
-    }
+    const { base, poses } = drawingsWithSleeper(scale)
     if (scale === 0.78 || scale === 1.40) {
       assert.throws(() => compose.composeFrames(base, poses), scale === 0.78 ? /different sizes/i : /poses touch each other/i)
       continue
@@ -265,6 +270,24 @@ test('a sleeper with a cap can use the sheet scale when it lines up better', () 
     const result = compose.composeFrames(base, poses)
     assert.ok(result.blink >= 0.80, `${w}×${h}: ${result.blink}`)
   }
+})
+
+test('a smaller sleeper with a tuft lines up by its own body area', () => {
+  const { base, poses } = drawingsWithSleeper(0.84)
+  rectangle(poses, 296, 236, 8, 20)
+  const result = compose.composeFrames(base, poses)
+  assert.ok(result.blink >= 0.85, String(result.blink))
+  assert.ok(!cell(result.sheet, 0, 3).data.equals(cell(result.sheet, 0, 0).data))
+})
+
+test('a sleeper whose feet centre moved slides sideways onto the resting pose', () => {
+  const { base, poses } = drawings()
+  rectangle(poses, 319, 336, 24, 14)
+  const result = compose.composeFrames(base, poses)
+  assert.ok(result.blink >= 0.85, String(result.blink))
+  const idle = cell(result.sheet, 0, 0), blink = cell(result.sheet, 0, 3)
+  assert.ok(!blink.data.equals(idle.data))
+  assert.ok(Math.abs(bounds(blink).left - bounds(idle).left) <= 1, `${bounds(blink).left} against ${bounds(idle).left}`)
 })
 
 test('4×4 premultiplied filtering keeps half-covered white white', () => {

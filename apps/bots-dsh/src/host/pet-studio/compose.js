@@ -15,6 +15,8 @@ const FRINGE_RADIUS = 5
 const FILTER_SUPPORT = 2
 const CELL_MARGIN = 1 + FILTER_SUPPORT
 const MIN_FIT = 0.85
+const BLINK = 0.80
+const SLEEPER_SHIFTS = Array.from({ length: 17 }, (_, i) => (i % 2 ? -1 : 1) * Math.ceil(i / 2))
 const POSES_TOUCH = 'The poses touch each other. Draw the poses again.'
 const POSES_MISSING = 'Draw the poses again with one full body in each quarter.'
 const POSES_SCALE = 'The poses came out at different sizes.'
@@ -523,7 +525,8 @@ export function registerPoses(base, [waving, jumping, failed, asleep]) {
   }
   const scale = baseScale * ratio
   return { base: { ...base, scale: baseScale }, waving: { ...waving, scale }, jumping: { ...jumping, scale },
-    failed: { ...failed, scale }, asleep: { ...asleep, scale: BODY / asleep.bodyHeight, shared: scale } }
+    failed: { ...failed, scale },
+    asleep: { ...asleep, scale: BODY / asleep.bodyHeight, shared: scale, area: baseScale * ratios[2] } }
 }
 
 export function resample(source, width, height, transform) {
@@ -638,10 +641,14 @@ function placeFrames(target, frames, poses, factor) {
   })
 }
 
-function silhouetteIoU(a, b) {
+// `shift` slides b that many whole pixels to the right before comparing.
+function silhouetteIoU(a, b, shift = 0) {
+  const { width } = a
   let both = 0, either = 0
-  for (let i = 3; i < a.data.length; i += 4) {
-    const aa = a.data[i] > BODY_ALPHA, ab = b.data[i] > BODY_ALPHA
+  for (let pixel = 0; pixel < a.data.length / 4; pixel++) {
+    const from = pixel % width - shift
+    const aa = a.data[pixel * 4 + 3] > BODY_ALPHA
+    const ab = from >= 0 && from < width && b.data[(pixel - shift) * 4 + 3] > BODY_ALPHA
     if (aa || ab) either++
     if (aa && ab) both++
   }
@@ -653,9 +660,28 @@ export function composeFrames(base, sheet, { baseKey, sheetKey, onPhase = () => 
   const poses = registerPoses(extractPose(matteImage(base, baseKey)), splitSheet(matteImage(sheet, sheetKey)))
   // A nightcap or a mark joined to the body can make the sleeper's height misleading.
   const resting = render(poses.base, rest, 1)
-  const shared = { ...poses.asleep, scale: poses.asleep.shared }
-  if (silhouetteIoU(resting, render(shared, rest, 1)) > silhouetteIoU(resting, render(poses.asleep, rest, 1))) {
+  const { asleep } = poses
+  const shared = { ...asleep, scale: asleep.shared }
+  let overlap = silhouetteIoU(resting, render(asleep, rest, 1))
+  const sharedOverlap = silhouetteIoU(resting, render(shared, rest, 1))
+  if (sharedOverlap > overlap) {
     poses.asleep = shared
+    overlap = sharedOverlap
+  }
+  // Still short of a blink. A quarter drawn at another size with a tuft or drooping ears misleads both
+  // rulers: try the sleeper's own body area. A tail or a turned foot moves the feet centre it stands on:
+  // slide it sideways. Keep what covers the resting pose best (#2431).
+  if (overlap < BLINK) {
+    for (const scale of [asleep.scale, asleep.shared, asleep.area]) {
+      const cell = render({ ...asleep, scale }, rest, 1)
+      for (const shift of SLEEPER_SHIFTS) {
+        const moved = silhouetteIoU(resting, cell, shift)
+        if (moved > overlap) {
+          overlap = moved
+          poses.asleep = { ...asleep, scale, anchorX: asleep.anchorX - shift / scale }
+        }
+      }
+    }
   }
   const { factor, sheetFrames: fittedSheetFrames } = fit(poses)
   onPhase('animating')
@@ -741,7 +767,7 @@ export function validateComposition(frames, { sheetBytes, sleepBytes, decodedShe
     reportLine('V7', samePixels(sheet, decodedSheet) && samePixels(sleep, decodedSleep), 'Lossless WebP round trip'),
     ...(manifest !== undefined ? [reportLine('V8', validStudioManifest(manifest, petId), 'Pet manifest')] : []),
     reportLine('V9', sizes && sleepRows.length === SLEEP_FRAMES.length && sleepRows.every(row => row.body >= 50), 'Six sleep frames with a visible pet'),
-    reportLine('V10', frames.blink >= 0.80, 'Sleep and resting poses line up for the blink'),
+    reportLine('V10', frames.blink >= BLINK, 'Sleep and resting poses line up for the blink'),
   ]
 }
 
