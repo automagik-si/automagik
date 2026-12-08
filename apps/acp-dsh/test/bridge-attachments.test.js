@@ -344,7 +344,7 @@ test('#2483 ready gives up with one warn line: the last bridge start-up status, 
       }),
     ]).finally(() => clearTimeout(watchdog))
   }
-  const startup = { status: 'failed', error: `MCP startup failed: /home/p/cli-homes/b/.codex/x http://127.0.0.1:1/mcp/${h.record.credential} ${h.record.credential}` }
+  const startup = { status: 'failed', error: `MCP startup failed: /home/u/cli-homes/b/.codex/x http://127.0.0.1:1/mcp/${h.record.credential} ${h.record.credential}` }
   await waitFail({ bridge: h.record, run: { bridgeStartup: startup } })
   assert.equal(warns.length, 1)
   assert.match(warns[0], /^acp-dsh: Codex \(ACP\): the dsh bridge did not list its tools within 30 ms; its last start-up status was failed: MCP startup failed: <path> <url> <credential>$/)
@@ -360,7 +360,7 @@ test('#2483 ready gives up with one warn line: the last bridge start-up status, 
 
   // Formatter edge cases: file:// URL, Windows path, dot-relative/tilde path, preserved MCP/HTTP tokens, non-string status.
   assert.equal(
-    bridgeStartupText({ status: 'failed', error: `tools/list HTTP/1.1 file:///home/p/.codex/x C:\\Users\\p\\.codex\\x ./bridge.js ../.codex/y ~/.codex/z http://127.0.0.1:1/mcp/${h.record.credential}` }, h.record.credential),
+    bridgeStartupText({ status: 'failed', error: `tools/list HTTP/1.1 file:///home/u/.codex/x C:\\Users\\p\\.codex\\x ./bridge.js ../.codex/y ~/.codex/z http://127.0.0.1:1/mcp/${h.record.credential}` }, h.record.credential),
     'its last start-up status was failed: tools/list HTTP/1.1 <url> <path> <path> <path> <path> <url>',
   )
   assert.equal(
@@ -368,7 +368,7 @@ test('#2483 ready gives up with one warn line: the last bridge start-up status, 
     'its last start-up status was failed: <path>',
   )
   assert.equal(
-    bridgeStartupText({ status: 'failed', error: '/home/a b/.codex/x' }),
+    bridgeStartupText({ status: 'failed', error: '/home/u b/.codex/x' }),
     'its last start-up status was failed: <path>',
   )
   assert.equal(bridgeStartupText({ status: undefined, error: 'boom' }), 'its last start-up status was unknown: boom')
