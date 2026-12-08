@@ -169,6 +169,8 @@ html body .bt-soft.bt-pets-primary{height:38px;padding:0 18px;border-radius:12px
 html body .bt-soft.bt-pets-primary:hover:not(:disabled){background:color-mix(in srgb,var(--bt-ink),var(--st-ring,var(--bt-accent)) 10%);
   color:var(--bt-main);border-color:transparent;transform:translateY(-1px)}
 
+.bt-settings-scroll:has(>.bt-pets-list){gap:0;scrollbar-width:none}
+.bt-settings-scroll:has(>.bt-pets-list)::-webkit-scrollbar{display:none}
 .bt-pets-list{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px}
 .bt-pets-list>*{grid-column:1/-1}
 .bt-pets-section{display:contents}
