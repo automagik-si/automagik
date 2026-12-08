@@ -5,7 +5,6 @@ import { BotAvatar, BotMark, catalogueLookOf, RoomAvatar } from './mark.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { reducedMotion } from './motion.js'
 import { dateLocale, t } from './i18n.js'
-import { TITLE_HEADER_CSS } from './title-header.js'
 import { CALLS, DAY_MS, HOUR, HOUR_MS, KIND, MODEL, OWNER, RANGES, compact, counted, dayKey, hourMs, laneSums, mondayOf, partsOf, percent, spanRange, summarize, tokensOf, tokensUnreported, unreportedOf } from './usage-data.js'
 
 // Usage page: the host's ledger as hourly rows, summed here by hour, day, week, or
@@ -708,7 +707,7 @@ export function UsagePage({ roster, actions, focusId }) {
       h(Heat, { key: plotKey, view, days, solid: face?.solid ?? 'var(--bt-accent)' })))
 }
 
-export const USAGE_CSS = TITLE_HEADER_CSS + `
+export const USAGE_CSS = `
 .bt-settings-head:has(+ .bt-settings-usage:not([data-off])){display:none}
 .bt-settings-scroll.bt-settings-usage{gap:0}
 .bt-us,.bt-us *,.bt-us *::before,.bt-us *::after,.bt-us-back,.bt-us-tabs button,.bt-us-month-nav{box-sizing:border-box}
