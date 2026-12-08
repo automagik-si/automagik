@@ -18,8 +18,9 @@ import {
   ENERGY_NOTE_ANGLES, ENERGY_NOTE_SYSTEM_EN, ENERGY_NOTE_SYSTEM_PT_BR,
   MAX_BODY_BYTES as PROXY_MAX_BODY_BYTES, MAX_IMAGE_BODY_BYTES as PROXY_MAX_IMAGE_BODY_BYTES,
   ROUTE_SILICON_EFF_PCT, ROUTE_WH_PER_1M_OUT,
-  SYSTEM_MSG, SYSTEM_MSG_EN, SYSTEM_MSG_PT_BR, buildEnergyNoteStats, detectLocale, isSpeechConfigured,
-  isValidImageDataUrl, loadLiveRouteEconomics, onRequest as chatOnRequest, personaForLocale,
+  SYSTEM_MSG, SYSTEM_MSG_EN, SYSTEM_MSG_PT_BR, SYSTEM_MSG_RECIPES_EN, SYSTEM_MSG_RECIPES_PT_BR,
+  buildEnergyNoteStats, detectLocale, isSpeechConfigured,
+  isValidImageDataUrl, loadLiveRecipesDigest, loadLiveRouteEconomics, onRequest as chatOnRequest, personaForLocale,
   resetLiveEconomicsCacheForTests, resetRateLimitForTests, resolveSpeechUrl, sanitizeEnergyNote,
 } from './functions/api/alexandria/chat.js'
 import {
@@ -52,7 +53,7 @@ import {
 import { buildRoutingArchitecture } from './alexandria/routing-visual.js'
 import { buildLeaderboardRows, parseSpeedSort, sortLeaderboardRows } from './alexandria/models.js'
 import { frontierHighEffortModels, price as formatFrontierPrice } from './alexandria/frontier-chart.js'
-import { buildRecipeDirectory } from './alexandria/recipes.js'
+import { buildRecipeDirectory, filterRecipeDirectory, sortRecipeDirectory } from './alexandria/recipes.js'
 import {
   ENERGY, FOCAL, MAX_PIXEL_RATIO, PALETTES, SHELLS, STRIDE, VOICE_ENERGY, analyzeFrame, makeScene, mountOrb, paintScene,
   project, ringLayout, rotation, sceneCounts, stepScene, wheelColor,
@@ -3582,11 +3583,10 @@ test('buildRecipeDirectory preserves verified throughput, roofline, and role-nat
   assert.equal(rows.length, 33)
   assert.equal(rows.length, recipes.recipes.length)
   for (const row of rows) {
-    assert.equal(row.stats.length, 5, `${row.id} should have 5 role-native stats`)
-    for (const [label, value] of row.stats) {
-      assert.ok(label.length > 0 && value.length > 0, `${row.id} empty stat`)
-      assert.doesNotMatch(value, /undefined|NaN/i, `${row.id} ${label}=${value}`)
-    }
+    assert.ok(row.benchPrimary && row.benchPrimary !== '—', `${row.id} missing benchPrimary`)
+    assert.ok(row.vramNeededLabel && row.vramNeededLabel !== '—', `${row.id} missing vramNeededLabel`)
+    assert.ok(row.shortGpu.length > 0 && row.shortEngine.length > 0, `${row.id} missing GPU or engine`)
+    assert.doesNotMatch(`${row.benchPrimary} ${row.benchSecondary}`, /undefined|NaN/i, `${row.id} malformed readout`)
     if (row.category === 'llm') {
       assert.ok((Number.isFinite(row.soloTps) && row.soloTps > 0) || (Number.isFinite(row.satTps) && row.satTps > 0),
         `${row.id} missing throughput`)
@@ -3603,6 +3603,7 @@ test('buildRecipeDirectory preserves verified throughput, roofline, and role-nat
   assert.equal(voice6000.satTps, 5306.7)
   assert.equal(voice6000.satSlot, 128)
   assert.equal(voice6000.whPer1m, 14.5)
+  assert.match(voice6000.shortGpu, /RTX PRO 6000 Max-Q 96GB/)
   // 2026-12-07 additions: A100, B200, Power-Trio, Adjudex-4B, d3.1-nano, Drama 3 INT4, 4-Way PT-BR STT
   const b200 = rows.find(r => r.id === 'qwen4-35b-a3b/b200-180gb/sglang-sm100-nvfp4-bf16kv')
   assert.equal(b200.soloTps, 330.8)
@@ -3614,18 +3615,17 @@ test('buildRecipeDirectory preserves verified throughput, roofline, and role-nat
   assert.equal(a100.whPer1m, 47.1)
   const trio = rows.find(r => r.id === 'alex-power-trio/rtx-pro-6000-maxq-96gb/sglang-v2-flint11-adjudex4b')
   assert.equal(trio.category, 'compound')
-  assert.match(trio.stats[0][1], /86\.2% \(\+27\.8 pp\)/)
-  assert.match(trio.stats[2][1], /95% unseen PNG/)
+  assert.match(trio.benchPrimary, /86\.9% v2 \(v1 84\.1%\)/)
+  assert.match(trio.shortGpu, /RTX PRO 6000 Max-Q 96GB/)
   const adjudex = rows.find(r => r.id === 'decision-router/rtx-pro-6000-maxq-96gb/adjudex-4b-v7-systemone')
   assert.equal(adjudex.category, 'router')
-  assert.match(adjudex.stats[1][1], /28\.2 ms/)
+  assert.match(adjudex.benchPrimary, /95\.0% acc · 28\.2 ms p50/)
   const drama = rows.find(r => r.id === 'fishaudio-drama-3/rtx-5090-32gb/sglang-omni-int4-streaming')
   assert.equal(drama.category, 'tts')
-  assert.match(drama.stats[0][1], /40\.7 ms/)
-  assert.match(drama.stats[1][1], /50\.4× RT/)
+  assert.match(drama.benchPrimary, /40\.7 ms TTFA · 50\.4× RT/)
   const stt = rows.find(r => r.id === 'stt-ptbr-multistt/rtx-pro-6000-maxq-96gb/4way-g711-consolidator')
   assert.equal(stt.category, 'stt')
-  assert.match(stt.stats[1][1], /0\.00% ITN-WER/)
+  assert.match(stt.benchPrimary, /0\.00% 4-Way ITN-WER/)
 })
 
 test('Alex-Bench status uses updated_at_utc and quantization readouts guard optional solved & say_acc_pct fields', () => {
@@ -4220,4 +4220,139 @@ test('AA visual benchmarks model enforces Zero-Max, Vanilla Qwen4 comparisons, P
     { label: 'top', x: 3.0, y: 60.0 },
   ], true)
   assert.deepEqual(front.map(p => p.label), ['alex', 'mid', 'top'])
+})
+
+test('filterRecipeDirectory & sortRecipeDirectory curate 14 non-repeating recommended setups and rank all 33 runs', () => {
+  const rows = buildRecipeDirectory(recipes, economics)
+  assert.equal(rows.length, 33)
+
+  // Default Recommended Setups: 14 curated setups, ZERO repeated GPUs within Qwen4-35B-A3B
+  const recommended = filterRecipeDirectory(rows, { scope: 'recommended' })
+  assert.equal(recommended.length, 14)
+  const qwen4Rec = recommended.filter(r => r.modelGroup === 'qwen4')
+  assert.equal(qwen4Rec.length, 9)
+  assert.equal(new Set(qwen4Rec.map(r => r.gpuSlug)).size, 9, 'each GPU appears at most once in curated Qwen4 setups')
+
+  // Scope 'all' surfaces all 33 measured runs
+  const allShown = filterRecipeDirectory(rows, { scope: 'all' })
+  assert.equal(allShown.length, 33)
+
+  // Model filter groups cleanly across all curated families
+  assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'compound' }).length, 1)
+  assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'tts' }).length, 1)
+  assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'router' }).length, 2)
+  assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'stt' }).length, 1)
+
+  // Solo ranking puts RTX 5090 391.3 tok/s #1
+  const bySolo = sortRecipeDirectory(rows, 'solo')
+  assert.equal(bySolo[0].id, 'qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k')
+  assert.equal(bySolo[0].soloTps, 391.3)
+
+  // Swarm ranking puts B200 10,151.6 tok/s #1 and RTX PRO 6000 5,306.7 #2
+  const bySwarm = sortRecipeDirectory(rows, 'swarm')
+  assert.equal(bySwarm[0].id, 'qwen4-35b-a3b/b200-180gb/sglang-sm100-nvfp4-bf16kv')
+  assert.equal(bySwarm[1].satTps, 5306.7)
+
+  // Lowest energy ranking puts RTX PRO 6000 14.5 Wh/1M #1
+  const byEnergy = sortRecipeDirectory(rows, 'energy')
+  assert.equal(byEnergy[0].whPer1m, 14.5)
+
+  // Lowest rent surfaces self-hosted $0/hr contributor node then $0.18/hr 2x RTX 4060 Ti; lowest buy is $900
+  const byRent = sortRecipeDirectory(rows, 'rent')
+  assert.equal(byRent[0].rentHr, 0)
+  assert.ok(byRent.some(r => r.rentHr === 0.18))
+  const byBuy = sortRecipeDirectory(rows, 'buy')
+  assert.equal(byBuy[0].buyUsd, 900)
+
+  // VRAM tier filters cover <= 32 GB, 48-64 GB, 80-96 GB, 180 GB, Pure BF16/FP16 KV, and search
+  assert.ok(filterRecipeDirectory(rows, { scope: 'all', filter: 'vram32' }).every(r => r.vramSortGib <= 32))
+  assert.ok(filterRecipeDirectory(rows, { scope: 'all', filter: 'vram48_64' }).every(r => r.vramGib >= 48 && r.vramGib <= 64))
+  assert.ok(filterRecipeDirectory(rows, { scope: 'all', filter: 'vram80_96' }).every(r => r.vramGib >= 80 && r.vramGib <= 96))
+  assert.ok(filterRecipeDirectory(rows, { scope: 'all', filter: 'vram180' }).every(r => r.vramGib >= 180))
+  assert.ok(filterRecipeDirectory(rows, { scope: 'all', filter: 'purekv' }).every(r => r.pureKv))
+  assert.ok(filterRecipeDirectory(rows, { scope: 'all', query: '5090' }).length >= 5)
+  assert.deepEqual(filterRecipeDirectory([{ engine: null, searchable: '' }], { scope: 'all', filter: 'sglang' }), [])
+
+  // Recipes page HTML carries big curated table + Inference Alex with ZERO confusing card wall
+  const recipesHtml = read('./alexandria/recipes/index.html')
+  for (const id of ['inference-alex', 'recipes-chat-form', 'recipes-chat-prompts', 'recipes-table-body', 'recipe-scope-tabs', 'recipe-model-filters', 'recipe-filters', 'recipe-sort', 'local-readiness']) {
+    assert.ok(recipesHtml.includes(`id="${id}"`), `recipes/index.html missing #${id}`)
+  }
+  assert.equal(recipesHtml.includes('id="recipes-grid"'), false, 'card wall should be removed in favor of the big curated table')
+  assert.ok(recipesHtml.includes('https://github.com/automagik-si/alexandria/tree/dev/recipes'))
+})
+
+test('Inference Alex (context: recipes) validates context, grounds in live/fallback recipes, and streams EN/PT-BR', async () => {
+  resetRateLimitForTests()
+  const env = { ALEX_HERO_API_KEY: 'test-key', ALEX_HERO_API_BASE: 'https://llm.automagik.si/v1' }
+
+  // Invalid context rejected fail-closed with 400
+  const badRes = await chatOnRequest({
+    request: new Request('https://automagik.si/api/alexandria/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://automagik.si' },
+      body: JSON.stringify({ model: 'alex-voice', effort: 'off', context: 'admin', messages: [{ role: 'user', content: 'hi' }] }),
+    }),
+    env,
+  })
+  assert.equal(badRes.status, 400)
+  assert.deepEqual(await badRes.json(), { error: 'invalid_context' })
+
+  // Valid recipes context injects Inference Alex system prompt + live DB recipes digest and higher token cap
+  const fakeDb = {
+    prepare: () => ({
+      all: async () => ({
+        results: [
+          { feed_name: 'recipes', payload_json: JSON.stringify(recipes) },
+          { feed_name: 'gpu-economics', payload_json: JSON.stringify(economics) },
+        ],
+      }),
+    }),
+  }
+  resetLiveEconomicsCacheForTests(fakeDb)
+  const digest = await loadLiveRecipesDigest({ ALEXANDRIA_METRICS_DB: fakeDb }, 1000)
+  assert.match(digest, /Live verified Alexandria GPU recipes \(33 recipes/)
+  assert.match(digest, /qwen4-35b-a3b\/rtx-5090-32gb\/strata-dedicated-6x131k/)
+
+  let upstreamBody = null
+  const streamRes = await chatOnRequest({
+    request: new Request('https://automagik.si/api/alexandria/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://automagik.si' },
+      body: JSON.stringify({
+        model: 'alex-eco',
+        effort: 'high',
+        context: 'recipes',
+        locale: 'pt-BR',
+        messages: [{ role: 'user', content: 'Qual a melhor receita para 2x RTX 4060 Ti 16GB?' }],
+      }),
+    }),
+    env: { ...env, ALEXANDRIA_METRICS_DB: fakeDb },
+    fetchImpl: async (_url, init) => {
+      upstreamBody = JSON.parse(init.body)
+      const enc = new TextEncoder()
+      return new Response(new ReadableStream({
+        start(c) {
+          c.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"Use Strata 6x131K Piped-MTP."}}]}\n\n'))
+          c.enqueue(enc.encode('data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":12}}\n\n'))
+          c.enqueue(enc.encode('data: [DONE]\n\n'))
+          c.close()
+        },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    },
+  })
+  assert.equal(streamRes.status, 200)
+  const sseText = await streamRes.text()
+  const { events } = parseSSE(sseText)
+  assert.equal(events[0].type, 'meta')
+  assert.equal(events[0].context, 'recipes')
+  assert.equal(events[0].locale, 'pt-BR')
+  assert.equal(upstreamBody.max_tokens, 896)
+  assert.ok(upstreamBody.messages[0].content.startsWith(SYSTEM_MSG_RECIPES_PT_BR.content))
+  assert.match(upstreamBody.messages[0].content, /qwen4-35b-a3b\/rtx-4060-ti-16gb-x2/)
+  assert.match(SYSTEM_MSG_RECIPES_EN.content, /Inference Alex/)
+  assert.equal(buildPayload(MODES[0], [], 'hi', null, { context: 'recipes' }).context, 'recipes')
+  const staticDigest = await loadLiveRecipesDigest({})
+  assert.match(staticDigest, /\.\/deploy\.sh --model qwen4 --profile/)
+  assert.doesNotMatch(staticDigest, /\.\/deploy\.sh --recipe/)
 })
