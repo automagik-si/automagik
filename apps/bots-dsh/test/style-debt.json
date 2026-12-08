@@ -78,6 +78,9 @@
       "3px": 2,
       "5px": 1
     },
+    "secret-card.js": {
+      "13px": 1
+    },
     "sidebar.js": {
       "14px": 1
     },
