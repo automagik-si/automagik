@@ -387,7 +387,11 @@ test('every word the page shows has its Chinese text, and the page ships its own
   assert.deepEqual([...api.LOG_COPY].filter(key => !Object.hasOwn(DICTIONARY.zh, key)), [])
   const css = api.AGENT_ACCESS_CSS
   assert.match(css, /@media \(max-width:640px\)/)
-  assert.match(css, /:focus-visible\{outline:2px solid var\(--bt-accent\)/)
+  assert.match(css, /:focus-visible\{outline:3px solid var\(--st-ring,var\(--bt-accent\)\);outline-offset:3px\}/)
+  assert.match(css, /\.bt-aa-code\{[^}]*font-size:\.91em;line-height:1\.5/)
+  assert.match(css, /\.bt-aa-address\{[^}]*font-size:\.91em;line-height:1\.5/)
+  assert.match(css, /\.bt-aa \.bt-soft\.bt-aa-danger\{color:var\(--st-bad,var\(--bt-danger\)\)\}/)
+  assert.match(css, /\.bt-aa \.bt-aa-confirm \.bt-soft:not\(\.bt-aa-danger\)\{color:var\(--bt-user-ink,var\(--bt-ink\)\)\}/)
   const index = readFileSync(new URL('../src/client/index.js', import.meta.url), 'utf8')
   assert.match(index, /installCompiledStyles\(AGENT_ACCESS_CSS, 'agent-access'\)/)
 })
