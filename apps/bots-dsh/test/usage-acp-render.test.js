@@ -42,7 +42,7 @@ const { outputFiles } = await build({
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 10))
 
-async function renderUsage(t, view, focusId) {
+async function renderUsage(t, view, focusId, { usage = async () => view, ready = '.bt-us-stats', schedulePoll } = {}) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' })
   // Reduced motion: the totals show their value at once, never mid-tween on a busy machine.
   dom.window.matchMedia = query => ({ matches: query === '(prefers-reduced-motion: reduce)', media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })
@@ -56,23 +56,27 @@ async function renderUsage(t, view, focusId) {
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     // Each frame lands a second later, so the totals ease to their final value in one frame.
     requestAnimationFrame: fn => setTimeout(() => fn(performance.now() + 1000), 0), cancelAnimationFrame: clearTimeout,
-    console, setTimeout, clearTimeout, Promise, Map, Set, Intl, performance,
+    console, setTimeout: schedulePoll ?? setTimeout, clearTimeout, Promise, Map, Set, Intl, performance,
   })
   const roster = { ready: true, byId: { w: { id: 'w', name: 'Writer' }, c: { id: 'c', name: 'Coder' } } }
-  const actions = { usage: async () => view, openSettings: () => {} }
+  const actions = { usage, openSettings: () => {} }
   const root = createRoot(dom.window.document.getElementById('root'))
   flushSync(() => root.render(React.createElement(module.exports.UsagePage, { roster, actions, focusId })))
-  for (let tries = 0; dom.window.document.querySelector('.bt-us-stats') === null; tries += 1) {
-    assert.ok(tries < 200, 'the page never showed its totals')
-    await tick()
-  }
-  await tick()
   t.after(() => {
     flushSync(() => root.unmount())
     dom.window.close()
     globals.forEach((key, index) => saved[index] ? Object.defineProperty(globalThis, key, saved[index]) : delete globalThis[key])
   })
+  await waitForUsage(dom.window.document, ready)
+  await tick()
   return dom.window.document
+}
+
+async function waitForUsage(document, selector) {
+  for (let tries = 0; !document.querySelector(selector); tries += 1) {
+    assert.ok(tries < 200, `the page never showed ${selector}`)
+    await tick()
+  }
 }
 
 async function hostView(t, logsAt = time => ({ 's-w': claudeLog(time), 's-c': codexLog(time) })) {
@@ -93,7 +97,9 @@ const listRows = (document, title) => {
   assert.ok(card, `the ${title} list is on the page`)
   return [...card.querySelectorAll('.bt-us-row')].map(row => [row.querySelector('.bt-us-row-name').textContent, row.querySelector('.bt-us-row-num').textContent])
 }
-const hints = document => [...document.querySelectorAll('.bt-us-stats .bt-set-hint')].map(hint => hint.textContent)
+const chartSeries = document => [...document.querySelectorAll('.bt-us-line[data-series] .bt-us-row-name, .bt-us-legend .bt-us-key')]
+  .map(node => node.textContent)
+const hints = document => [...document.querySelectorAll('.bt-us-accounting p')].map(hint => hint.textContent)
 // Hovers each chart bar or each past day of the Activity map, as a pointer would (React's
 // enter rides on mouseover), and returns what each tooltip's total line says.
 async function hoverTips(document, targets, tipSelector) {
@@ -117,10 +123,10 @@ test('the overview counts Claude Code\'s tokens and both agents\' attempts, and 
   assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, `${compact(CLAUDE_TOTAL)}tokens`)
   assert.equal(stat(document, 'Attempts'), String(CLAUDE.turns + CODEX.turns))
   assert.deepEqual(hints(document)[0], `${CODEX.turns} calls have no token counts; their tokens are not in these totals.`)
-  assert.deepEqual(listRows(document, 'Models'), [['sonnet', `${compact(CLAUDE_TOTAL)}100%`], ['gpt-5', 'Not reported']])
-  assert.deepEqual(listRows(document, 'Bots'), [['Writer', `${compact(CLAUDE_TOTAL)}100%`], ['Coder', 'Not reported']])
+  assert.deepEqual(listRows(document, 'Models'), [['sonnet', `${compact(CLAUDE_TOTAL)}100%`], ['gpt-5', 'Not reported2 calls']])
+  assert.deepEqual(listRows(document, 'Bots'), [['Writer', `${compact(CLAUDE_TOTAL)}100%`], ['Coder', 'Not reported2 calls']])
   // The chart draws Claude Code; Codex has no tokens to draw, so it is no series.
-  const legend = [...document.querySelectorAll('.bt-us-legend .bt-us-key')].map(key => key.textContent)
+  const legend = chartSeries(document)
   assert.ok(!legend.includes('Coder'), `the chart draws no Codex series: ${legend}`)
   assert.equal(document.querySelectorAll('.bt-us-stack').length, 1, 'one bar holds the range\'s tokens')
   assert.deepEqual(legend, ['Writer'])
@@ -133,7 +139,7 @@ test('the overview counts Claude Code\'s tokens and both agents\' attempts, and 
   const byModel = [...document.querySelectorAll('.bt-us-chart .bt-us-tabs button')].find(button => button.textContent === 'By model')
   flushSync(() => byModel.click())
   await tick()
-  assert.deepEqual([...document.querySelectorAll('.bt-us-legend .bt-us-key')].map(key => key.textContent), ['sonnet'])
+  assert.deepEqual(chartSeries(document), ['sonnet'])
 })
 
 test('a Bot that ran only on Codex shows its attempts and its model, with its tokens not reported, never zero', async (t) => {
@@ -142,7 +148,7 @@ test('a Bot that ran only on Codex shows its attempts and its model, with its to
   assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, 'Not reported')
   assert.equal(stat(document, 'Output'), 'Not reported')
   assert.equal(stat(document, 'Attempts'), String(CODEX.turns))
-  assert.deepEqual(listRows(document, 'Models'), [['gpt-5', 'Not reported']])
+  assert.deepEqual(listRows(document, 'Models'), [['gpt-5', 'Not reported2 calls']])
   // Hovering the bar or the day its attempts ran says their tokens are not reported, never
   // "0 tokens"; a bar or a day with no attempts still reads 0.
   const notReported = `Tokens not reported · ${CODEX.turns} calls`
@@ -209,7 +215,7 @@ test('a reported zero beside an unreported attempt shows the zero and how many a
   assert.equal(stat(document, 'Attempts'), '2')
   assert.deepEqual(hints(document)[0], '1 call has no token counts; its tokens are not in these totals.')
   // Both have one attempt and no counted tokens, so their order is a tie: compare them as a set.
-  assert.deepEqual(listRows(document, 'Models').sort(), [['gpt-5', 'Not reported'], ['sonnet', '00%']])
+  assert.deepEqual(listRows(document, 'Models').sort(), [['gpt-5', 'Not reported1 call'], ['sonnet', '00%']])
   const mixed = '0 tokens · 2 calls · 1 call without token counts'
   assert.deepEqual((await dayTips(document)).filter(tip => tip !== '0 tokens'), [mixed])
 })
@@ -227,7 +233,7 @@ test('a turn whose model changed while it ran shows both models with their token
   const byModel = [...document.querySelectorAll('.bt-us-chart .bt-us-tabs button')].find(button => button.textContent === 'By model')
   flushSync(() => byModel.click())
   await tick()
-  assert.deepEqual([...document.querySelectorAll('.bt-us-legend .bt-us-key')].map(key => key.textContent), ['opus', 'sonnet'])
+  assert.deepEqual(chartSeries(document), ['opus', 'sonnet'])
 })
 
 test('a model whose counted tokens come from a turn that changed away from it shows them, beside its unreported attempt', async (t) => {
@@ -259,7 +265,7 @@ test('a turn that ran an unreported prompt on one agent, then a counted one on a
   assert.equal(stat(document, 'Attempts'), '1')
   assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, '13tokens')
   assert.equal(hints(document)[0], '1 call has no token counts; its tokens are not in these totals.')
-  assert.deepEqual(listRows(document, 'Models'), [['sonnet', '13100%'], ['gpt-5', 'Not reported']])
+  assert.deepEqual(listRows(document, 'Models'), [['sonnet', '13100%'], ['gpt-5', 'Not reported1 call']])
 })
 
 test('a measured zero stays listed when a later prompt of its turn has no counts', async (t) => {
@@ -273,7 +279,7 @@ test('a measured zero stays listed when a later prompt of its turn has no counts
   assert.equal(stat(document, 'Attempts'), '1')
   assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, '0tokens')
   // The attempt (Codex's, unreported) ranks first; the zero Claude Code measured stays listed.
-  assert.deepEqual(listRows(document, 'Models'), [['gpt-5', 'Not reported'], ['sonnet', '00%']])
+  assert.deepEqual(listRows(document, 'Models'), [['gpt-5', 'Not reported1 call'], ['sonnet', '00%']])
 })
 
 test('a prompt that reported nothing stays listed, under its own agent and model, beside a counted one', async (t) => {
@@ -286,7 +292,7 @@ test('a prompt that reported nothing stays listed, under its own agent and model
   assert.equal(stat(document, 'Attempts'), '1')
   assert.equal(document.querySelector('.bt-us-stat-main .bt-us-stat-value').textContent, '13tokens')
   assert.equal(hints(document)[0], '1 call has no token counts; its tokens are not in these totals.')
-  assert.deepEqual(listRows(document, 'Models'), [['sonnet', '13100%'], ['gpt-5', 'Not reported']])
+  assert.deepEqual(listRows(document, 'Models'), [['sonnet', '13100%'], ['gpt-5', 'Not reported1 call']])
 })
 
 test('a turn with two prompts and no token counts says two calls in its hint and its hover, and one attempt', async (t) => {
@@ -299,3 +305,67 @@ test('a turn with two prompts and no token counts says two calls in its hint and
   assert.equal(hints(document)[0], '2 calls have no token counts; their tokens are not in these totals.')
   assert.deepEqual((await barTips(document)).filter(tip => tip !== '0 tokens'), ['Tokens not reported · 2 calls'])
 })
+
+
+// Component render fixtures exercise the client states without a host.
+const renderView = {
+  now: '2026-10-09 10',
+  owners: [{ kind: 'bot', key: 'w', id: 'w', name: 'Writer' }],
+  models: [{ key: 'test-model', name: 'Test model' }],
+  kinds: ['chat'],
+  rows: [['2026-10-09 09', 0, 0, 0, 6, 0, 0, 4, 1]],
+}
+
+for (const [scanning, heading] of [[false, 'No usage yet.'], [true, 'Reading your chats…']]) {
+  test(`Usage renders its empty state with scanning=${scanning}`, async t => {
+    const document = await renderUsage(t, { ...renderView, rows: [], scanning }, undefined, { ready: '.bt-us-empty' })
+    assert.equal(document.querySelector('.bt-us-empty h2').textContent, heading)
+    assert.equal(document.querySelector('.bt-us-empty p').textContent, 'Token usage shows up here after a model is called.')
+  })
+}
+
+test('the populated page discloses scanning and reports unknown cache accounting below the stats', async t => {
+  const document = await renderUsage(t, { ...renderView, scanning: true })
+  assert.equal(document.querySelector('.bt-us-top .bt-us-note[role=status]').textContent, 'Still reading older chats; totals may grow.')
+  assert.equal(stat(document, 'Cache reporting'), undefined)
+  assert.ok(hints(document).includes('Cache reporting · Unknown'))
+})
+
+test('the initial Usage error shows the failure message', async t => {
+  const document = await renderUsage(t, null, undefined, {
+    usage: async () => { throw new Error('Usage read failed') },
+    ready: '.bt-us-error[role=alert]',
+  })
+  assert.equal(document.querySelector('.bt-us-error strong').textContent, 'Usage read failed')
+})
+
+test('a failed Usage poll shows the stale warning above the retained chart', async t => {
+  let poll
+  let reads = 0
+  const document = await renderUsage(t, null, undefined, {
+    usage: async () => {
+      if (reads++ === 0) return renderView
+      throw new Error('Usage refresh failed')
+    },
+    schedulePoll(callback, delay) {
+      if (delay === 20000) poll = callback
+    },
+  })
+  assert.equal(typeof poll, 'function')
+  await poll()
+  await waitForUsage(document, '.bt-us-stale')
+  const sheet = document.querySelector('.bt-us-sheet')
+  assert.equal(sheet.firstElementChild.textContent, 'Usage refresh failed')
+  assert.ok(sheet.firstElementChild.matches('.bt-us-stale[role=alert]'))
+  assert.ok(sheet.querySelector('.bt-us-chart .bt-us-stack'))
+  assert.equal(stat(document, 'Attempts'), '1')
+})
+
+for (const [calls, labels] of [[1, ['1', '0']], [3, ['3', '1', '0']]]) {
+  test(`the Calls plot has integer axis labels for a peak of ${calls}`, async t => {
+    const view = { ...renderView, rows: [['2026-10-09 09', 0, 0, 0, 0, 0, 0, 0, calls, calls]] }
+    const document = await renderUsage(t, view, 'owner:w')
+    assert.equal(document.querySelector('.bt-us-chart-title h2').textContent, 'Calls')
+    assert.deepEqual([...document.querySelectorAll('.bt-us-plot[data-calls] .bt-us-yaxis span')].map(tick => tick.textContent), labels)
+  })
+}
