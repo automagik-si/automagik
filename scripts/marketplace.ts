@@ -15,7 +15,7 @@
  * automagik-si/dsh-marketplace reads this file at each release (`v<version>`) for the titles,
  * categories and paths, and lists the plugins at that release's commit.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseMarketIndex } from '@deepseek-ai/dsh-plugin-market-index';
@@ -73,7 +73,14 @@ interface MarketBlock {
 interface Index {
   plugins: IndexPlugin[];
 }
+interface PackageManifest {
+  name?: string;
+  version?: string;
+  engines?: { dsh?: string };
+  automagik?: { market?: MarketBlock };
+}
 
+const COMMIT = /^[0-9a-f]{40}$/;
 const isOurs = (source: IndexVersion['source']): source is GitSource =>
   source.type === 'git' && REPO_URLS.includes(source.url.replace(/\.git$/, ''));
 const isVetted = (source: IndexVersion['source']): source is GitSource =>
@@ -90,12 +97,69 @@ function gitOk(cwd: string, args: string[], timeout?: number): boolean {
     return false;
   }
 }
-function packageAt(cwd: string, commit: string, path: string): { name?: string; version?: string; engines?: { dsh?: string }; automagik?: { market?: MarketBlock } } | null {
+function packageAt(cwd: string, commit: string, path: string): PackageManifest | null {
   try {
     return JSON.parse(git(cwd, ['show', `${commit}:${path === '.' ? '' : `${path}/`}package.json`]));
   } catch {
     return null;
   }
+}
+
+const packageTree = ({ commit, path = '.' }: GitSource) => `${commit}:${path === '.' ? '' : path}`;
+const packageSpec = (tree: string) => `${tree}${tree.endsWith(':') ? '' : '/'}package.json`;
+
+function hasRegularPackage(tree: Buffer): boolean {
+  // Raw Git tree entries are "<mode> <name>\0" followed by the 20-byte object ID.
+  for (let offset = 0; offset < tree.length;) {
+    const end = tree.indexOf(0, offset);
+    if (end < 0) return false;
+    if (/^100[0-7]{3} package\.json$/.test(tree.toString('utf8', offset, end))) return true;
+    offset = end + 1 + 20;
+  }
+  return false;
+}
+
+function packagesAt(cwd: string, trees: Set<string>): Map<string, PackageManifest | null> {
+  const manifests = new Map<string, PackageManifest | null>();
+  if (trees.size === 0) return manifests;
+
+  // The index parser restricts paths to safe segments, so each spec occupies one request line.
+  // Git stores symlinks as blobs too. Request the parent tree to verify the file mode.
+  const specs = new Set([...trees].flatMap((tree) => [tree, packageSpec(tree)]));
+  const output = execFileSync('git', ['cat-file', '--batch'], {
+    cwd,
+    input: [...specs].join('\n') + '\n',
+    maxBuffer: 128 * 1024 * 1024,
+  });
+  const objects = new Map<string, { type: string; data: Buffer }>();
+  let offset = 0;
+  for (const spec of specs) {
+    const end = output.indexOf(10, offset);
+    if (end < 0) throw new Error(`incomplete git cat-file header for ${spec}`);
+    const header = output.toString('utf8', offset, end);
+    offset = end + 1;
+    if (header === `${spec} missing`) continue;
+    const match = /^[0-9a-f]{40} (blob|tree|commit|tag) (\d+)$/.exec(header);
+    if (!match) throw new Error(`unexpected git cat-file header for ${spec}`);
+    const [, type, size] = match;
+    const bodyEnd = offset + Number(size);
+    if (output[bodyEnd] !== 10) throw new Error(`incomplete git cat-file body for ${spec}`);
+    objects.set(spec, { type, data: output.subarray(offset, bodyEnd) });
+    offset = bodyEnd + 1;
+  }
+  if (offset !== output.length) throw new Error('unexpected trailing git cat-file output');
+
+  for (const tree of trees) {
+    const parent = objects.get(tree);
+    const manifest = objects.get(packageSpec(tree));
+    if (parent?.type !== 'tree' || manifest?.type !== 'blob' || !hasRegularPackage(parent.data)) continue;
+    try {
+      manifests.set(tree, JSON.parse(manifest.data.toString('utf8').trim()));
+    } catch {
+      manifests.set(tree, null);
+    }
+  }
+  return manifests;
 }
 
 /** Every problem with the index, empty when it is fit to serve. */
@@ -105,8 +169,24 @@ export function checkIndex(value: unknown, repoDir: string): string[] {
   } catch (error) {
     return [`index: ${(error as Error).message}`];
   }
+  const { plugins } = value as Index;
+  const sources = plugins.flatMap((plugin) => plugin.versions.map((entry) => entry.source))
+    .filter(isOurs);
+  const commits = new Set(sources.map(({ commit }) => commit).filter((commit) => COMMIT.test(commit)));
+  let reachable = new Set<string>();
+  if (commits.size > 0) {
+    const log = spawnSync('git', ['rev-list', 'HEAD'], {
+      cwd: repoDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+    });
+    if (log.error) throw log.error;
+    // An unborn HEAD has no ancestors. Keep the per-entry diagnostics in that case.
+    if (log.status === 0) reachable = new Set(log.stdout.trim().split('\n'));
+  }
+  const trees = new Set(sources.filter(({ commit }) => reachable.has(commit)).map(packageTree));
+  const manifests = packagesAt(repoDir, trees);
   const problems: string[] = [];
-  for (const plugin of (value as Index).plugins) {
+  let shallow: boolean | undefined;
+  for (const plugin of plugins) {
     if (unlisted(plugin.name)) problems.push(`${plugin.name}: is unlisted, so the index must not carry it`);
     if (plugin.versions.length === 0) problems.push(`${plugin.name}: lists no version`);
     for (const entry of plugin.versions) {
@@ -117,12 +197,12 @@ export function checkIndex(value: unknown, repoDir: string): string[] {
         continue;
       }
       const { commit, path = '.' } = entry.source;
-      if (!/^[0-9a-f]{40}$/.test(commit) || !gitOk(repoDir, ['merge-base', '--is-ancestor', commit, 'HEAD'])) {
-        const shallow = git(repoDir, ['rev-parse', '--is-shallow-repository']) === 'true';
+      if (!COMMIT.test(commit) || !reachable.has(commit)) {
+        shallow ??= git(repoDir, ['rev-parse', '--is-shallow-repository']) === 'true';
         problems.push(`${at}: commit ${commit} is not reachable from HEAD${shallow ? ' (this clone is shallow)' : ''}`);
         continue;
       }
-      const manifest = packageAt(repoDir, commit, path);
+      const manifest = manifests.get(packageTree(entry.source));
       if (!manifest) problems.push(`${at}: ${commit} has no ${path}/package.json`);
       else if (manifest.name !== plugin.name || manifest.version !== entry.version)
         problems.push(`${at}: ${commit.slice(0, 9)}:${path}/package.json is ${manifest.name}@${manifest.version}`);
