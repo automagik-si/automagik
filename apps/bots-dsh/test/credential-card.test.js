@@ -10,7 +10,7 @@ import { PT_BR, ptBrLocale } from './fixtures/pt-br-locale.js'
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { SecretCard, GitHubSteps } from './src/client/secret-card.js'",
+      "export { SecretCard, SecretToolCell, GitHubSteps, SECRET_CSS } from './src/client/secret-card.js'",
       "export { installLocale } from './src/client/i18n.js'",
     ].join('\n'),
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
@@ -35,7 +35,7 @@ runInNewContext(outputFiles[0].text, {
   HTMLInputElement: class {}, HTMLTextAreaElement: class {}, HTMLSelectElement: class {}, HTMLElement: class {},
   URL, URLSearchParams,
 })
-const { SecretCard, GitHubSteps, installLocale } = module.exports
+const { SecretCard, SecretToolCell, GitHubSteps, SECRET_CSS, installLocale } = module.exports
 
 const all = (node, check) => {
   if (Array.isArray(node)) return node.flatMap(child => all(child, check))
@@ -98,4 +98,32 @@ test('a card with no declared GitHub work, or for another key, stays the plain c
   const legacyApproval = card({ ...github, kind: 'allow' })
   assert.equal(steps(legacyApproval).length, 0)
   assert.equal(text(legacyApproval), '')
+})
+
+test('settled and canceled secret cards wrap key name in code and carry V3 fidelity styles', () => {
+  const renderSettled = status => {
+    const request = { id: 'r2', callId: 'c1', sessionId: 'b2', name: 'DEPLOY_TOKEN', kind: 'fill', status }
+    const cell = SecretToolCell({ sessionId: 'b2', callId: 'c1', name: 'DEPLOY_TOKEN', done: true, content: '', roster: { byId: { b2: bot }, secretRequests: { b2: [request] } }, actions })
+    const [requestView] = all(cell, node => typeof node.type === 'function')
+    const settled = requestView.type(requestView.props)
+    return settled.type(settled.props)
+  }
+  const saved = renderSettled('saved')
+  const [savedTitle] = all(saved, node => node.type === 'h2')
+  const [savedCode] = all(savedTitle, node => node.type === 'code')
+  assert.equal(text(savedTitle), 'Saved DEPLOY_TOKEN')
+  assert.equal(text(savedCode), 'DEPLOY_TOKEN')
+  assert.equal(saved.props['aria-label'], 'Saved DEPLOY_TOKEN')
+
+  const canceled = renderSettled('canceled')
+  const [canceledTitle] = all(canceled, node => node.type === 'h2')
+  const [canceledCode] = all(canceledTitle, node => node.type === 'code')
+  assert.equal(text(canceledTitle), 'Coder asked for DEPLOY_TOKEN')
+  assert.equal(text(canceledCode), 'DEPLOY_TOKEN')
+
+  assert.match(SECRET_CSS, /\.bt-q\.bt-secret\{[^}]*font-size:15px;line-height:1\.5/)
+  assert.match(SECRET_CSS, /\.bt-secret \.bt-q-detail \.bt-secret-name,\.bt-secret \.bt-q-badge\{[^}]*height:auto;[^}]*border:0;[^}]*font-family:var\(--bt-font\)/)
+  assert.match(SECRET_CSS, /\.bt-secret \.bt-q-btn,\.bt-secret \.bt-q-submit\{[^}]*border-radius:var\(--st-r-seg,8px\)[^}]*box-shadow:none/)
+  assert.match(SECRET_CSS, /\.bt-secret :is\(\.bt-q-btn,\.bt-q-submit\):disabled\{[^}]*box-shadow:none/)
+  assert.match(SECRET_CSS, /\.bt-secret-done \.bt-q-title code\{[^}]*font-size:\.91em;font-weight:400/)
 })

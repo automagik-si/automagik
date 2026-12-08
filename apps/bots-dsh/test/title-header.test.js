@@ -44,6 +44,8 @@ test('titleHeader keeps its title, slots and optional count in the screen tree',
 
 test('the shared header sits flat on the page', () => {
   assert.doesNotMatch(TITLE_HEADER_CSS, /gradient|--st-stage/)
+  assert.match(TITLE_HEADER_CSS, /\.bt-app-section-head\[data-title-head\]\{[^}]*flex:none/)
   assert.match(TITLE_HEADER_CSS, /\.bt-app-section-head\[data-title-head\]\{[^}]*background:none/)
+  assert.match(SHELL_CSS, /\.bt-skb\{[^}]*background:var\(--bt-skb-raised\)/)
   assert.ok(!SHELL_CSS.includes('.bt-skb .bt-app-section-head{'))
 })
