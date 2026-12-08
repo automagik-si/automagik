@@ -12,6 +12,7 @@ import { DESCRIPTION_FAILED, PENDING_DESCRIPTION, withDescription, writeSkillDes
 import { runSkillReview } from './skill-review.js'
 import { ARCHIVE_BASE64_MAX, ARCHIVE_INPUT_MAX, readSkillArchive, skillArchiveKind } from './skill-archive.js'
 import { readSkillFolder } from './skill-folder.js'
+import { removeSkillFolder, skillFolderPath, skillFolderStamp, verifySkillFolder, writeSkillFolder } from './skill-folders.js'
 import { fetchSkillLink, parseSkillLink, validLinkSource } from './skill-link.js'
 import { pathOrder, SKILL_MD, validateSkillTree } from './skill-tree.js'
 
@@ -319,6 +320,8 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
   const previews = new Map()
   const epochs = new Map()
   const treeChecks = new Map()
+  const folderProofs = new Map()
+  const folderWarnings = new Set()
   let previewing = false
   let fetchingLink = false
   let reviewing
@@ -720,6 +723,7 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
           try { await replaceSnapshot(name, bytes, check) } catch (error) { recordFailure(error) }
         }
       }
+      reconcileSkillFolders(input, authority, recordFailure)
       authority()
       if (!failed) published = input ? publicationKey(input) : REVOKED
     } catch (error) {
@@ -1035,6 +1039,146 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
   function verifiedDocument(name, record) {
     const document = storedDocument(name, record, treeChecks)
     return document?.valid ? document : undefined
+  }
+
+  const safeFolderDir = info => info?.isDirectory() && owned(info) && (windows || privateMode(info))
+  const folderId = info => info && `${info.dev}:${info.ino}`
+
+  function makeSkillsRoot() {
+    try { fs.mkdirSync(workerSkills, { mode: 0o700 }) } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+    }
+  }
+
+  function warnFolder(name, error) {
+    folderProofs.delete(name)
+    const key = `${name}:${error.code ?? error.message}`
+    if (!folderWarnings.has(key)) rt.warn?.('Skill folder %s: %s', name, error)
+    folderWarnings.add(key)
+  }
+
+  function ensureSkillFolder(name, record, data, authority) {
+    if (!(record.tree?.length > 1) || record.held) return
+    const { hash } = record
+    const target = skillFolderPath(workerSkills, name, hash)
+    const dir = join(workerSkills, name)
+    let rootInfo = stat(workerSkills)
+    if (rootInfo && !safeFolderDir(rootInfo)) throw new Error('The skill files root is unavailable')
+    let dirInfo = rootInfo && stat(dir)
+    if (dirInfo && !safeFolderDir(dirInfo)) throw new Error('The skill folder parent is unavailable')
+
+    const paths = record.tree.map(entry => entry.path)
+    const proof = folderProofs.get(name)
+    if (proof?.hash === hash && proof.rootId === folderId(rootInfo) && proof.dirId === folderId(dirInfo) &&
+        skillFolderStamp(proof.path, paths) === proof.stamp) return { path: proof.path, files: proof.files }
+
+    const remember = verified => {
+      const scripts = new Map(record.scripts?.map(({ path, interpreter }) => [path, interpreter]))
+      const files = paths.filter(path => path !== SKILL_MD).map(path => {
+        const interpreter = scripts.get(path)
+        return { path, ...(interpreter && { interpreter }) }
+      })
+      const { path, stamp } = verified
+      folderProofs.set(name, { hash, path, stamp, files, rootId: folderId(rootInfo), dirId: folderId(dirInfo) })
+      for (const key of folderWarnings) if (key.startsWith(name + ':')) folderWarnings.delete(key)
+      return { path, files }
+    }
+    const verified = dirInfo && verifySkillFolder(target, hash, paths, { platform })
+    if (verified) {
+      if (!sameInode(rootInfo, stat(workerSkills)) || !sameInode(dirInfo, stat(dir))) throw new Error('The skill folder changed')
+      return remember(verified)
+    }
+    folderProofs.delete(name)
+
+    if (authority) authority()
+    else if (rt.readOnly() !== undefined || rt.teamCurrent?.() === false || rt.holdsLock?.() === false) {
+      warnFolder(name, new Error('The read-only skill folder could not be verified'))
+      return
+    }
+    if (!rootInfo) {
+      makeSkillsRoot()
+      rootInfo = stat(workerSkills)
+    }
+    if (!safeFolderDir(rootInfo)) throw new Error('The skill files root is unavailable')
+    const document = verifiedDocument(name, own(data.skills, name))
+    if (!document) return
+    const written = writeSkillFolder(workerSkills, name, hash, document.entries, { platform })
+    if (!sameInode(rootInfo, stat(workerSkills))) throw new Error('The skill files root changed')
+    dirInfo = stat(dir)
+    if (!safeFolderDir(dirInfo)) throw new Error('The skill folder parent is unavailable')
+    return remember(written)
+  }
+
+  function skillFolder(name, record, data) {
+    try { return ensureSkillFolder(name, record, data) } catch (error) { warnFolder(name, error) }
+  }
+
+  function reconcileSkillFolders(input, authority, recordFailure) {
+    const wanted = new Map()
+    for (const [name, record] of input?.skills ?? []) {
+      if (!record.held && record.tree?.length > 1) wanted.set(name, record)
+    }
+    for (const name of folderProofs.keys()) if (!wanted.has(name)) folderProofs.delete(name)
+
+    let parentInfo = stat(workerSkills)
+    if (!parentInfo && !wanted.size) return
+    if (!parentInfo) {
+      authority()
+      makeSkillsRoot()
+      parentInfo = stat(workerSkills)
+    }
+    if (!safeFolderDir(parentInfo)) {
+      recordFailure(new Error('The skill files root is unavailable'))
+      return
+    }
+    const checkParent = () => {
+      authority()
+      const live = stat(workerSkills)
+      if (!safeFolderDir(live) || !sameInode(parentInfo, live)) throw new Error('The skill files root changed')
+    }
+    for (const [name, record] of wanted) {
+      try {
+        checkParent()
+        ensureSkillFolder(name, record, input.data, authority)
+      } catch (error) { recordFailure(error) }
+    }
+    try {
+      checkParent()
+      for (const name of fs.readdirSync(workerSkills)) {
+        if (!skillName(name)) continue
+        try {
+          checkParent()
+          const dir = join(workerSkills, name)
+          const record = wanted.get(name)
+          if (!record) {
+            removeSkillFolder(dir, { platform })
+            continue
+          }
+          const dirInfo = stat(dir)
+          if (!safeFolderDir(dirInfo)) {
+            if (dirInfo?.isDirectory()) throw new Error('The skill folder parent is unavailable')
+            removeSkillFolder(dir, { platform })
+            ensureSkillFolder(name, record, input.data, authority)
+            continue
+          }
+          for (const child of fs.readdirSync(dir)) {
+            if (child === record.hash) continue
+            checkParent()
+            const live = stat(dir)
+            if (!safeFolderDir(live) || !sameInode(dirInfo, live)) throw new Error('The skill folder parent changed')
+            removeSkillFolder(join(dir, child), { platform })
+          }
+        } catch (error) { recordFailure(error) }
+      }
+    } catch (error) { recordFailure(error) }
+  }
+
+  function filesRoot() {
+    try {
+      const info = stat(workerSkills)
+      if (info) return safeFolderDir(info) ? fs.realpathSync.native(workerSkills) : undefined
+      if (stat(rt.home)?.isDirectory()) return join(fs.realpathSync.native(rt.home), 'skills')
+    } catch { return undefined }
   }
 
   async function readLink(link, generation, ref) {
@@ -1460,8 +1604,10 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
       const keys = worker ? assignmentKeys(own(data.active, botId)) : undefined
       return activeAssignments(data, skills, botId)
         .map(({ name, mode }) => {
-          const { tree, scripts, references, ...record } = skills.get(name)
-          return { ...record, mode,
+          const skill = skills.get(name)
+          const { tree, scripts, references, ...record } = skill
+          const folder = skillFolder(name, skill, data)
+          return { ...record, mode, ...(folder && { folder }),
             ...(worker && { assignment: keys.get(name) ?? null, revision: own(data.skills, name)?.workerRevision ?? null }) }
         })
     } catch { return [] }
@@ -1580,7 +1726,7 @@ export function install(rt, { holdPreexistingTyped = HOLD_PREEXISTING_TYPED, pla
 
   rt.holdLockUntil?.(() => queue)
   rt.skillLibrary = {
-    endpoint, active, duringBotDeletion, reviewSkill,
+    endpoint, active, duringBotDeletion, reviewSkill, filesRoot,
     settled: () => queue.then(() => {}),
     async clearOrphan(id) {
       const generation = rt.teamGeneration()
