@@ -5581,7 +5581,7 @@ function titleHeader({ key, title, count, back, action }) {
   );
 }
 var TITLE_HEADER_CSS = `
-.bt-app-section-head[data-title-head]{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:0;
+.bt-app-section-head[data-title-head]{display:flex;flex:none;align-items:center;justify-content:space-between;gap:12px;min-height:0;
   margin:0;padding:18px calc(var(--bt-title-inset,0px) + var(--bt-title-end-extra,0px)) 18px var(--bt-title-inset,0px);
   background:none;border:0;box-shadow:none}
 .bt-settings-scroll [data-title-head]{--bt-title-end-extra:36px}
@@ -11097,7 +11097,7 @@ function BitwardenCard({ actions, note, inSettings = false, initial }) {
     (0, import_react13.createElement)(
       "div",
       { className: "bt-setcard-head" },
-      (0, import_react13.createElement)("span", { className: "bt-setcard-icon", "aria-hidden": true }, connected ? (0, import_react13.createElement)(CheckIcon) : (0, import_react13.createElement)(KeyIcon)),
+      (0, import_react13.createElement)("span", { className: "bt-setcard-icon", "aria-hidden": true }, inSettings ? (0, import_react13.createElement)("img", { src: vault, alt: "" }) : connected ? (0, import_react13.createElement)(CheckIcon) : (0, import_react13.createElement)(KeyIcon)),
       (0, import_react13.createElement)(
         "span",
         { className: "bt-setcard-text" },
@@ -11253,18 +11253,21 @@ function Sheet({ title, onClose, children }) {
     onClose();
   };
   useEscape(requestClose);
-  (0, import_react15.useEffect)(() => {
+  (0, import_react15.useLayoutEffect)(() => {
     const opener = typeof document !== "undefined" ? document.activeElement : null;
     const node = ref.current;
     if (typeof node?.showModal === "function" && !node.open) node.showModal();
-    if (typeof document !== "undefined" && node && (!document.activeElement || !node.contains?.(document.activeElement))) {
-      closeBtn.current?.focus?.();
-    }
     return () => {
       closed.current = true;
       if (typeof node?.close === "function" && node.open) node.close();
       if (opener && typeof opener.focus === "function") opener.focus();
     };
+  }, []);
+  (0, import_react15.useEffect)(() => {
+    const node = ref.current;
+    if (typeof document !== "undefined" && node && (!document.activeElement || !node.contains?.(document.activeElement))) {
+      closeBtn.current?.focus?.();
+    }
   }, []);
   return (0, import_react15.createElement)(
     "dialog",
@@ -11288,21 +11291,20 @@ function Sheet({ title, onClose, children }) {
   );
 }
 var SHEET_CSS = `
-.bt-sx,.bt-sheet{--bt-sx-paper:var(--st-paper,var(--bt-card));--bt-sx-raised:var(--st-raised,var(--bt-sidebar));
+.bt-sx,.bt-sheet{font-size:15px;line-height:1.5;
+  --bt-sx-paper:var(--st-paper,var(--bt-card));--bt-sx-raised:var(--st-raised,var(--bt-sidebar));
   --bt-sx-sunk:var(--st-sunk,var(--bt-sidebar));--bt-sx-line:var(--st-line,var(--bt-line));--bt-sx-edge:var(--st-line-2,var(--bt-line-2));
   --bt-sx-muted:color-mix(in srgb,var(--bt-ink) 72%,transparent);
-  --bt-sx-lilac:color-mix(in srgb,var(--st-lilac,var(--bt-active)) 72%,var(--bt-sx-paper));
-  --bt-sx-cyan:color-mix(in srgb,var(--st-cyan,var(--bt-active)) 34%,var(--bt-sx-paper));
-  --bt-sx-pink:color-mix(in srgb,var(--bt-user) 70%,var(--bt-sx-paper));--bt-sx-radius:28px}
-body[data-ds-dark-theme] :is(.bt-sx,.bt-sheet){--bt-sx-cyan:color-mix(in srgb,var(--st-cyan,var(--bt-active)) 22%,var(--bt-sx-paper));
-  --bt-sx-pink:color-mix(in srgb,var(--bt-user) 55%,var(--bt-sx-paper))}
+  --bt-sx-lilac:var(--st-lilac,var(--bt-active));
+  --bt-sx-cyan:var(--st-cyan,var(--bt-active));
+  --bt-sx-pink:var(--bt-user);--bt-sx-radius:28px}
 .bt-sheet{color:var(--bt-ink);background:var(--bt-sx-paper);border:1px solid var(--bt-sx-edge);border-radius:var(--st-r-dialog,16px);
   box-shadow:var(--shadow-window,var(--st-lift,none));box-sizing:border-box;width:min(655px,calc(100% - 28px));max-height:calc(100dvh - 42px);padding:0;overflow:auto}
 .bt-sheet[open]{animation:bt-sheet-rise .22s cubic-bezier(.2,.7,.3,1) both}
 .bt-sheet::backdrop{background:rgba(0,0,0,.5);backdrop-filter:blur(3px);animation:bt-sheet-fade .22s ease-out both}
 .bt-sheet-top{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 17px;background:var(--bt-sx-raised);border-bottom:1px solid var(--bt-sx-line)}
 .bt-sheet-title{font:var(--bt-weight-strong,469) .74rem/1.3 var(--bt-head-font,var(--bt-font));letter-spacing:.12em;text-transform:uppercase;color:var(--bt-sx-muted)}
-.bt-sheet-top .bt-icon-btn{width:36px;height:36px}
+.bt-sheet-top .bt-icon-btn{width:36px;height:36px;border:1px solid transparent;border-radius:var(--st-r-seg,8px);color:var(--bt-ink)}
 .bt-sheet-content{padding:clamp(16px,2.4vw,26px);display:grid;gap:15px;min-width:0;overflow-wrap:anywhere}
 @keyframes bt-sheet-rise{from{opacity:.25;transform:translateY(14px) scale(.99)}to{opacity:1;transform:none}}
 @keyframes bt-sheet-fade{from{opacity:0}}
@@ -11348,8 +11350,9 @@ var WarnIcon = () => (0, import_react16.createElement)(
 var MASK_BY_CSS = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("-webkit-text-security", "disc");
 var insecure = () => typeof location !== "undefined" && !/^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(location.hostname);
 var when = (time) => Number.isFinite(time) ? new Date(time).toLocaleString(dateLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
-function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = false, disabled = false, passwordType = false, multiline = false }) {
+function MaskedInput({ value, onChange, onEnter, label, placeholder: placeholder2, inputRef, autoFocus = false, disabled = false, passwordType = false, multiline = false }) {
   const maskByCss = MASK_BY_CSS && !passwordType;
+  const hint3 = placeholder2 ?? label ?? t("Paste or type the key");
   if (multiline) {
     return (0, import_react16.createElement)("textarea", {
       className: "bt-secret-input bt-secret-textarea",
@@ -11368,7 +11371,7 @@ function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = fa
       "data-bwignore": "",
       "data-form-type": "other",
       "aria-label": label,
-      placeholder: label ?? t("Paste or type the key"),
+      placeholder: hint3,
       onChange: onChange === void 0 ? void 0 : (event) => onChange(event.target.value)
     });
   }
@@ -11389,7 +11392,7 @@ function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFocus = fa
     "data-bwignore": "",
     "data-form-type": "other",
     "aria-label": label,
-    placeholder: label ?? t("Paste or type the key"),
+    placeholder: hint3,
     onChange: onChange === void 0 ? void 0 : (event) => onChange(event.target.value),
     onKeyDown: (event) => {
       if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
@@ -11544,9 +11547,14 @@ function SecretCard({ sessionId, bot, request, roster, actions, inline = false }
     )
   );
 }
+function withCode(rendered, name) {
+  const parts = rendered.split("\0");
+  return parts.length === 2 ? [parts[0], (0, import_react16.createElement)("code", null, name), parts[1]] : rendered;
+}
 function SettledSecret({ bot, request }) {
   const canceled = request.status === "canceled";
   const text2 = canceled ? t("{bot} asked for {name}", { bot: bot.name, name: request.name }) : request.status === "allowed" ? t("Allowed {name}", { name: request.name }) : t("Saved {name}", { name: request.name });
+  const title = withCode(canceled ? t("{bot} asked for {name}", { bot: bot.name, name: "\0" }) : request.status === "allowed" ? t("Allowed {name}", { name: "\0" }) : t("Saved {name}", { name: "\0" }), request.name);
   return (0, import_react16.createElement)(
     "div",
     { className: "bt-q bt-q-settled bt-secret bt-secret-done", role: "group", "aria-label": text2, "data-status": request.status },
@@ -11554,7 +11562,7 @@ function SettledSecret({ bot, request }) {
       "div",
       { className: "bt-q-head" },
       (0, import_react16.createElement)("span", { className: "bt-secret-who" }, (0, import_react16.createElement)(canceled ? KeyIcon : CheckIcon)),
-      (0, import_react16.createElement)("div", { className: "bt-q-text" }, (0, import_react16.createElement)("h2", { className: "bt-q-title" }, text2)),
+      (0, import_react16.createElement)("div", { className: "bt-q-text" }, (0, import_react16.createElement)("h2", { className: "bt-q-title" }, title)),
       canceled ? (0, import_react16.createElement)("span", { className: "bt-q-badge", "data-tone": "warn" }, t("Canceled")) : (0, import_react16.createElement)("span", { className: "bt-q-badge bt-secret-check", "data-tone": "ok" }, t("Done"))
     )
   );
@@ -11628,9 +11636,10 @@ function ValueEditor({ secret, onSave }) {
       "div",
       { className: "bt-secret-inline" },
       (0, import_react16.createElement)("label", { className: "bt-q-field bt-secret-field" }, (0, import_react16.createElement)(MaskedInput, { value, onChange: edit, onEnter: save, label: t("New value of {name}", { name: secret.name }) })),
-      (0, import_react16.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !long, onClick: save }, t("Replace"))
+      (0, import_react16.createElement)("div", { className: "bt-set-hint" }, t("At least {count} characters.", { count: MIN_VALUE })),
+      (0, import_react16.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-sx-primary", disabled: !long, onClick: save }, t("Replace"))
     ),
-    value !== "" && !long ? (0, import_react16.createElement)("div", { className: "bt-set-hint" }, t("At least {count} characters.", { count: MIN_VALUE })) : replaced ? (0, import_react16.createElement)("div", { className: "bt-set-hint bt-secret-ok", role: "status" }, (0, import_react16.createElement)(CheckIcon), t("Replaced. Bots get the new value from their next command.")) : null
+    replaced ? (0, import_react16.createElement)("div", { className: "bt-set-hint bt-secret-ok", role: "status" }, (0, import_react16.createElement)(CheckIcon), t("Replaced. Bots get the new value from their next command.")) : null
   );
 }
 var secretSign = (icon3, tone) => (0, import_react16.createElement)("span", { className: "bt-sx-sign", "data-tone": tone }, icon3);
@@ -11648,12 +11657,16 @@ function secretSummary({ sign, name, purpose, pills, open, onToggle }) {
         "span",
         { className: "bt-secret-title" },
         sign,
-        (0, import_react16.createElement)("code", { className: "bt-secret-name" }, name),
-        purpose ? (0, import_react16.createElement)("span", { className: "bt-secret-purpose" }, purpose) : null
+        (0, import_react16.createElement)(
+          "span",
+          { className: "bt-sx-row-info" },
+          (0, import_react16.createElement)("code", { className: "bt-secret-name" }, name),
+          purpose ? (0, import_react16.createElement)("span", { className: "bt-secret-purpose" }, purpose) : null
+        )
       )
     ),
     pills.some(Boolean) ? secretPills(pills) : null,
-    (0, import_react16.createElement)("span", { className: "bt-sx-chevron" }, (0, import_react16.createElement)(ChevronRightIcon))
+    (0, import_react16.createElement)("span", { className: "bt-sx-chevron" }, (0, import_react16.createElement)(ChevronDownIcon))
   );
 }
 function secretDetailHead({ sign, name, pills }) {
@@ -11845,6 +11858,10 @@ function AddSecret({ roster, actions, run: run3, onDone }) {
   const [name, setName] = (0, import_react16.useState)("");
   const [purpose, setPurpose] = (0, import_react16.useState)("");
   const [value, setValue] = (0, import_react16.useState)("");
+  const nameInput = (0, import_react16.useRef)(null);
+  (0, import_react16.useEffect)(() => {
+    nameInput.current?.focus?.();
+  }, []);
   const ready = typedKeyName.test(name.trim()) && value.trim().length >= MIN_VALUE;
   const save = () => {
     if (!ready) return;
@@ -11871,6 +11888,7 @@ function AddSecret({ roster, actions, run: run3, onDone }) {
     "div",
     { className: "bt-set-row bt-set-paste bt-secret-add" },
     sheetField(t("Key name"), (0, import_react16.createElement)("input", {
+      ref: nameInput,
       className: "bt-input",
       "aria-label": t("Key name"),
       placeholder: t("NAME, e.g. GITHUB_TOKEN"),
@@ -11887,7 +11905,7 @@ function AddSecret({ roster, actions, run: run3, onDone }) {
       autoComplete: "off",
       onChange: (event) => setPurpose(event.target.value)
     })),
-    sheetField(t("Value"), (0, import_react16.createElement)("span", { className: "bt-q-field bt-secret-field" }, (0, import_react16.createElement)(MaskedInput, { value, onChange: setValue, onEnter: save, label: t("Value") }))),
+    sheetField(t("Value"), (0, import_react16.createElement)("span", { className: "bt-q-field bt-secret-field" }, (0, import_react16.createElement)(MaskedInput, { value, onChange: setValue, onEnter: save, label: t("Value"), placeholder: "" }))),
     (0, import_react16.createElement)("p", { className: "bt-set-hint" }, t("At least {count} characters.", { count: MIN_VALUE })),
     (0, import_react16.createElement)(
       "div",
@@ -12811,7 +12829,7 @@ function providerChoice({ key, title, sign, status, open, onOpen }) {
     { key, type: "button", className: "bt-sx-choice", "aria-expanded": open, onClick: onOpen },
     sign,
     (0, import_react16.createElement)("span", { className: "bt-sx-choice-info" }, title, status ? (0, import_react16.createElement)("small", null, status) : null),
-    (0, import_react16.createElement)("span", { className: "bt-sx-chevron" }, (0, import_react16.createElement)(open ? ChevronDownIcon : ChevronRightIcon))
+    (0, import_react16.createElement)("span", { className: "bt-sx-chevron" }, (0, import_react16.createElement)(open ? ChevronUpIcon : ChevronDownIcon))
   );
 }
 function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Section3, Switch: Switch2, open, onOpen, onClose, children, sheetError }) {
@@ -13021,7 +13039,7 @@ function ManagedVaultSection({ provider, roster, actions, run: run3, Section: Se
   const cancel = (0, import_react16.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: cancelImport }, t("Cancel"));
   const title = t(vaultProviders[provider]);
   const copies = (roster.secretSources?.store?.sources ?? []).filter((source) => source.provider === provider).reduce((count, source) => count + source.count, 0);
-  const statusTone = unlocked ? "ok" : unavailable2 || refused2 ? "bad" : locked ? "warn" : void 0;
+  const statusTone = unlocked ? "ok" : unavailable2 || refused2 ? "bad" : connected && locked || Boolean(status?.reason) ? "warn" : void 0;
   const closeSheet = () => {
     cancelImport();
     setReplacing(false);
@@ -13430,7 +13448,8 @@ var SECRET_CSS = `
 .bt-secret-event{display:inline-flex;align-items:center;gap:5px}
 .bt-secret-dock{flex-direction:column;align-items:center}
 .bt-q.bt-secret{--bt-secret-radius:28px;display:flex;gap:15px;padding:clamp(16px,2.4vw,26px);width:min(100%,760px);
-  border:1px solid var(--st-line,var(--bt-line));border-radius:var(--bt-secret-radius);background:var(--st-paper,var(--bt-card));box-shadow:none}
+  border:1px solid var(--st-line,var(--bt-line));border-radius:var(--bt-secret-radius);background:var(--st-paper,var(--bt-card));box-shadow:none;
+  font-size:15px;line-height:1.5}
 .bt-q-inline .bt-q.bt-secret{margin-inline:auto;max-width:var(--dsh-chat-content-width,760px)}
 .bt-secret-dock .bt-q.bt-secret{max-width:min(760px,calc(100% - 32px),var(--dsh-chat-content-width,760px))}
 .bt-secret .bt-secret-head,.bt-secret-done .bt-q-head{align-items:center;gap:10px}
@@ -13438,8 +13457,8 @@ var SECRET_CSS = `
 .bt-secret .bt-q-title{font:var(--bt-weight-title,536) clamp(1.52rem,3.2vw,2.22rem)/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
 .bt-secret .bt-q-detail{margin-top:3px}
 .bt-secret .bt-q-detail .bt-secret-name,.bt-secret .bt-q-badge{display:inline-flex;align-items:center;gap:6px;width:fit-content;
-  max-width:100%;padding:4px 8px;border-radius:999px;background:var(--st-sunk,var(--bt-sidebar));
-  color:var(--bt-ink);font-size:.75rem;line-height:1.28;overflow-wrap:anywhere}
+  max-width:100%;height:auto;padding:4px 8px;border:0;border-radius:999px;background:var(--st-sunk,var(--bt-sidebar));
+  color:var(--bt-ink);font-family:var(--bt-font);font-size:.75rem;line-height:1.28;overflow-wrap:anywhere}
 .bt-secret .bt-q-x{width:36px;height:36px;border-radius:var(--st-r-seg,8px)}
 .bt-secret .bt-secret-purpose{padding:11px 14px;border-radius:var(--st-r-menu,12px);background:var(--st-lilac,var(--bt-active));
   color:var(--st-lilac-ink,var(--bt-ink));font-size:15px;line-height:1.52;white-space:normal;overflow-wrap:anywhere}
@@ -13459,13 +13478,14 @@ var SECRET_CSS = `
 .bt-secret .bt-secret-input:focus-visible{outline:3px solid var(--st-ring,var(--bt-accent));outline-offset:3px}
 .bt-secret .bt-q-foot{justify-content:flex-start;flex-wrap:wrap}
 .bt-secret .bt-q-btn,.bt-secret .bt-q-submit{min-height:36px;height:auto;padding:7px 13px;border:1px solid var(--st-line-2,var(--bt-line-2));
-  border-radius:var(--st-r-menu,12px);background:var(--st-paper,var(--bt-card));color:var(--bt-ink);
+  border-radius:var(--st-r-seg,8px);background:var(--st-paper,var(--bt-card));color:var(--bt-ink);box-shadow:none;
   font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font))}
 .bt-secret .bt-q-btn:hover:not(:disabled){background:var(--st-raised,var(--bt-sidebar));box-shadow:var(--st-lift,none)}
-.bt-secret .bt-q-submit:not(:disabled){background:var(--bt-ink);color:var(--bt-main);border-color:transparent}
+.bt-secret .bt-q-submit:not(:disabled){background:var(--bt-ink);color:var(--bt-main);border-color:transparent;box-shadow:none}
 .bt-secret .bt-q-submit:hover:not(:disabled){opacity:1;box-shadow:var(--st-clay,none),var(--st-lift,none)}
-.bt-secret :is(.bt-q-btn,.bt-q-submit):disabled{background:var(--st-sunk,var(--bt-sidebar));color:var(--bt-ink-2);opacity:1;cursor:default}
+.bt-secret :is(.bt-q-btn,.bt-q-submit):disabled{background:var(--st-sunk,var(--bt-sidebar));color:var(--bt-ink-2);box-shadow:none;opacity:1;cursor:default}
 .bt-secret-done .bt-q-head{flex-wrap:wrap}
+.bt-secret-done .bt-q-title code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.91em;font-weight:400;overflow-wrap:anywhere}
 .bt-secret-done .bt-secret-who{background:var(--st-lilac,var(--bt-active));color:var(--st-lilac-ink,var(--bt-ink))}
 .bt-secret-done:not([data-status=canceled]) .bt-secret-who{background:var(--st-cyan,var(--bt-active));color:var(--st-cyan-ink,var(--bt-ink))}
 .bt-secret-done .bt-q-badge[data-tone=warn]{background:var(--st-raised,var(--bt-sidebar));color:var(--st-warn-strong,var(--bt-ink))}
@@ -13525,17 +13545,17 @@ body[data-bt-motion=quiet] .bt-secret :is(.bt-q-submit,.bt-q-btn,.bt-q-x){transi
 .bt-sx .bt-secret-item+.bt-secret-item{border-top:1px solid var(--bt-sx-line)}
 .bt-sx .bt-secret-summary{display:grid;grid-template-columns:36px minmax(0,1fr) auto;align-items:center;gap:11px;
   min-height:61px;padding:10px 12px;border:1px solid transparent;border-radius:var(--st-r-menu,12px);
-  background:none;transition:background .16s ease,border-color .16s ease}
+  background:none;font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font));
+  transition:background .16s ease,border-color .16s ease}
 .bt-sx .bt-secret-summary>.bt-set-copy{grid-area:1/1/2/3}
-.bt-sx .bt-secret-summary .bt-secret-title{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:3px 11px}
-.bt-sx .bt-secret-summary .bt-sx-sign{grid-area:1/1/span 2}
-.bt-sx .bt-secret-summary .bt-secret-name{grid-area:1/2}
-.bt-sx .bt-secret-summary .bt-secret-purpose{grid-area:2/2;overflow:visible;white-space:normal;overflow-wrap:anywhere;
+.bt-sx .bt-secret-summary .bt-secret-title{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:11px}
+.bt-sx .bt-secret-summary .bt-sx-row-info{display:grid;gap:3px;min-width:0}
+.bt-sx .bt-secret-summary .bt-secret-purpose{overflow:visible;white-space:normal;overflow-wrap:anywhere;
   font:400 .82rem/1.35 var(--bt-font);color:var(--bt-sx-muted)}
 .bt-sx .bt-secret-summary>.bt-sx-pills{grid-area:2/2/3/-1}
 .bt-sx .bt-secret-summary>.bt-sx-chevron{grid-area:1/3;justify-self:end}
 .bt-sx .bt-secret-summary[aria-expanded=true],.bt-sx .bt-secret-summary:hover{background:var(--bt-bubble);border-color:var(--bt-sx-line)}
-.bt-sx .bt-secret-summary .bt-secret-name{background:none;padding:0;font-size:.85rem;white-space:nowrap;overflow-x:auto}
+.bt-sx .bt-secret-summary .bt-secret-name{background:none;padding:0;border-radius:0;font-size:.85rem;font-weight:inherit;line-height:inherit;white-space:nowrap;overflow-x:auto}
 .bt-sx-chevron{display:flex;color:var(--bt-sx-muted)}
 .bt-sx-sign{width:36px;height:36px;display:grid;place-items:center;flex:none;border-radius:12px;
   background:var(--bt-sx-lilac);color:var(--st-lilac-ink,var(--bt-ink))}
@@ -13576,7 +13596,7 @@ body[data-bt-motion=quiet] .bt-secret :is(.bt-q-submit,.bt-q-btn,.bt-q-x){transi
 .bt-sheet .bt-sx-meta{color:var(--bt-sx-muted);font-size:.875rem}
 .bt-sx-strip{display:grid;gap:6px;min-width:0}
 .bt-sx .bt-sx-choice{display:flex;align-items:center;justify-content:flex-start;gap:11px;min-height:58px;padding:7px;width:100%;
-  text-align:start;background:var(--bt-sx-paper);border:1px solid var(--bt-sx-edge);border-radius:var(--st-r-menu,12px);
+  text-align:start;background:var(--bt-sx-paper);border:1px solid var(--bt-sx-edge);border-radius:13px;
   color:var(--bt-ink);font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font));cursor:pointer;
   transition:background .16s ease,box-shadow .16s ease}
 .bt-sx .bt-sx-choice[aria-expanded=true],.bt-sx .bt-sx-choice:hover{background:var(--bt-bubble)}
@@ -13591,8 +13611,9 @@ body[data-bt-motion=quiet] .bt-secret :is(.bt-q-submit,.bt-q-btn,.bt-q-x){transi
 .bt-sx-detail-head,.bt-sx-provider-title{display:flex;align-items:center;gap:10px;min-width:0}
 .bt-sx-detail-head{gap:12px}
 .bt-sx-detail-head>div{display:grid;gap:8px;min-width:0}
-.bt-sx-detail-head h2{margin:0;font-size:1.65rem;line-height:1.13}
-.bt-sx-detail-head .bt-secret-name{padding:2px 6px;font-size:inherit;line-height:inherit;overflow-wrap:anywhere}
+.bt-sx-detail-head h2{margin:0;font:var(--bt-weight-title,536) 1.65rem/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
+.bt-sx-detail-head .bt-secret-name{padding:0;border-radius:0;background:none;font-size:.91em;line-height:inherit;overflow-wrap:anywhere}
+.bt-sx .bt-sheet .bt-set-section,.bt-sheet .bt-set-section{padding:0;border:0;border-radius:0;background:none}
 .bt-sheet .bt-sx-provider-detail{gap:0;min-width:0}
 .bt-sheet .bt-sx-provider-head,.bt-sheet .bt-sx-provider-actions{justify-content:space-between;flex-wrap:wrap;padding:0;border:0}
 .bt-sheet .bt-sx-provider-detail>.bt-set-card{gap:15px}
@@ -13600,20 +13621,27 @@ body[data-bt-motion=quiet] .bt-secret :is(.bt-q-submit,.bt-q-btn,.bt-q-x){transi
 .bt-sheet .bt-sx-provider-detail:has(.bt-bwcard)>.bt-set-card>:not(:has(.bt-bwcard)){display:none}
 .bt-sheet .bt-sx-provider-head .bt-tag{margin-inline-start:auto}
 .bt-sx .bt-soft,.bt-sheet .bt-soft,.bt-sx .bt-sx-primary,.bt-sheet .bt-bwcard .bt-q-submit{display:inline-flex;align-items:center;justify-content:center;
-  gap:7px;min-height:36px;height:auto;padding:7px 13px;border:1px solid var(--bt-sx-edge);border-radius:var(--st-r-menu,12px);
-  background:var(--bt-sx-paper);color:var(--bt-ink);font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font));cursor:pointer}
+  gap:7px;min-height:36px;height:auto;padding:7px 13px;border:1px solid var(--bt-sx-edge);border-radius:var(--st-r-seg,8px);
+  background:var(--bt-sx-paper);color:var(--bt-ink);box-shadow:none;font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font));cursor:pointer}
 .bt-sx .bt-soft:hover:not(:disabled),.bt-sheet .bt-soft:hover:not(:disabled){background:var(--bt-sx-raised);box-shadow:var(--st-lift,none)}
 :is(.bt-sx,.bt-sheet) .bt-soft.bt-secret-danger{color:var(--st-bad-strong,var(--bt-danger))}
 :is(.bt-sx,.bt-sheet) .bt-sx-primary:not(:disabled),.bt-sheet .bt-bwcard .bt-q-submit:not(:disabled){
-  background:var(--bt-ink);color:var(--bt-main);border-color:transparent}
+  background:var(--bt-ink);color:var(--bt-main);border-color:transparent;box-shadow:none}
 :is(.bt-sx,.bt-sheet) .bt-sx-primary:hover:not(:disabled),.bt-sheet .bt-bwcard .bt-q-submit:hover:not(:disabled){
   background:var(--bt-ink);box-shadow:var(--st-clay,none),var(--st-lift,none)}
-:is(.bt-sx,.bt-sheet) .bt-soft:disabled{background:var(--bt-sx-sunk);color:var(--bt-sx-muted);opacity:1;cursor:default}
-:is(.bt-sx,.bt-sheet) .bt-secret-row-actions:has(>.bt-set-hint){padding:12px;background:var(--bt-sx-pink);
+:is(.bt-sx,.bt-sheet) .bt-soft:disabled,.bt-sheet .bt-bwcard .bt-q-submit:disabled{background:var(--bt-sx-sunk);color:var(--bt-sx-muted);box-shadow:none;opacity:1;cursor:default}
+:is(.bt-sx,.bt-sheet) .bt-secret-row-actions:has(>.bt-set-hint){justify-content:flex-start;gap:8px 9px;padding:12px;background:var(--bt-sx-pink);
   color:var(--bt-user-ink,var(--bt-ink));border-radius:var(--st-r-menu,12px)}
-:is(.bt-sx,.bt-sheet) .bt-secret-row-actions:has(>.bt-set-hint)>.bt-set-hint{flex:1 0 100%;color:inherit;font-size:.875rem}
+:is(.bt-sx,.bt-sheet) .bt-secret-row-actions:has(>.bt-set-hint)>.bt-set-hint{flex:1 0 100%;color:inherit;font-size:15px;line-height:1.5}
+:is(.bt-sx,.bt-sheet) .bt-secret-row-actions:has(>.bt-set-hint) .bt-secret-danger{background:var(--bt-sx-paper)}
 .bt-sheet .bt-secret-add,.bt-sheet .bt-secret-edit form{padding:0;border:0;gap:13px}
 .bt-sheet .bt-sx-field{display:grid;gap:5px;min-width:0;font:var(--bt-weight-strong,469) 15px/1.3 var(--bt-head-font,var(--bt-font))}
+.bt-sheet .bt-secret-edit-block{padding-top:13px;border-top:1px solid var(--bt-sx-line);gap:5px}
+.bt-sheet .bt-secret-edit-label{font:var(--bt-weight-strong,469) 15px/1.3 var(--bt-head-font,var(--bt-font));color:var(--bt-ink)}
+.bt-sheet .bt-secret-edit-block .bt-secret-inline{display:grid;justify-items:start;gap:15px}
+.bt-sheet .bt-secret-edit-block .bt-input{width:100%;height:41px;flex:none}
+.bt-sheet .bt-secret-edit-block .bt-set-hint{margin:0;color:var(--bt-sx-muted);font-size:.875rem}
+.bt-sheet .bt-secret-edit .bt-secret-row-actions{justify-content:flex-start}
 .bt-sheet .bt-secret-edit-block .bt-q-field{flex:1}
 .bt-sheet .bt-sx-field .bt-input,.bt-sheet .bt-secret-edit .bt-input,.bt-sheet .bt-q-field{
   box-sizing:border-box;width:100%;min-height:41px;border:1px solid var(--bt-sx-edge);border-radius:var(--st-r-seg,8px);
@@ -13624,6 +13652,7 @@ body[data-bt-motion=quiet] .bt-secret :is(.bt-q-submit,.bt-q-btn,.bt-q-x){transi
 .bt-sheet .bt-bwcard .bt-setcard-head,.bt-sheet .bt-bwcard .bt-bwcard-body{padding:0;border:0}
 .bt-sheet .bt-bwcard .bt-setcard-head{margin-bottom:15px}
 .bt-sheet .bt-bwcard .bt-setcard-icon{width:36px;height:36px;border-radius:12px;background:var(--bt-sx-lilac);color:var(--st-lilac-ink,var(--bt-ink))}
+.bt-sheet .bt-bwcard .bt-setcard-icon img{width:23px;height:23px;object-fit:contain}
 .bt-sheet .bt-bwcard .bt-setcard-title{font:var(--bt-weight-title,536) 1.65rem/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
 .bt-sheet .bt-bwcard .bt-setcard-kicker{text-transform:uppercase;letter-spacing:.12em}
 .bt-sheet .bt-bwcard .bt-bwcard-actions{justify-content:flex-start}
@@ -22215,6 +22244,8 @@ html body .bt-menu button:hover,html body .bt-option[aria-selected=true]{backgro
 html body :is(.bt-settings,.bt-mem){border:1px solid var(--st-line);border-radius:var(--st-r-dialog);background:var(--bt-main);box-shadow:var(--st-lift)}
 @media (max-width:640px){html body :is(.bt-settings,.bt-mem){border:0;border-radius:0}}
 html body :is(.bt-settings-item,.bt-settings-nav button,.bt-settings nav button)[aria-current=page],html body :is(.bt-settings-item,.bt-settings-nav button,.bt-settings nav button)[aria-selected=true]{background:var(--st-lilac)!important;color:var(--st-lilac-ink);box-shadow:inset 3px 0 0 #6b4f99}
+html body .bt-sheet{--shadow-window:0 1px 0 rgba(91,59,34,.06),0 30px 70px -28px rgba(60,48,73,.45)}
+html body[data-ds-dark-theme] .bt-sheet{--shadow-window:0 1px 0 rgba(0,0,0,.4),0 30px 70px -24px rgba(0,0,0,.75)}
 html body .bt-sheet::backdrop{background:color-mix(in srgb,var(--st-plum) 65%,transparent)}
 html body .bt-set-card{border:1px solid var(--st-line);border-radius:16px;background:var(--st-paper);box-shadow:none}
 html body .bt-mem-row{border:0;border-bottom:1px solid var(--st-line);border-radius:0;background:transparent;box-shadow:none}
@@ -33360,6 +33391,7 @@ html body .bt-bsk [data-mode=manual] .bt-bsk-ribbon button[aria-pressed=true]{co
   --bt-skb-paper:var(--st-paper,var(--bt-card));--bt-skb-line:var(--st-line,var(--bt-line));
   --bt-skb-edge:var(--st-line-2,var(--bt-line-2));--bt-skb-sunk:var(--st-sunk,var(--bt-sidebar));
   --bt-skb-raised:var(--st-raised,var(--bt-sidebar));
+  background:var(--bt-skb-raised);
   --bt-skb-muted:color-mix(in srgb,var(--bt-ink) 72%,transparent);
   --bt-skb-control-edge:color-mix(in srgb,var(--bt-ink) 45%,transparent);
   --bt-skb-warn:var(--st-warn-strong,var(--st-warn,var(--bt-star)));
@@ -40717,12 +40749,24 @@ function KeyRow({ row: row2, audit, busy, confirming, onAsk, onKeep, onRevoke })
       "div",
       { className: "bt-set-copy" },
       (0, import_react81.createElement)("span", { className: "bt-aa-name" }, (0, import_react81.createElement)(KeyIcon), (0, import_react81.createElement)("span", null, row2.name), revoked ? (0, import_react81.createElement)("span", { className: "bt-tag" }, t("Revoked")) : null),
-      confirming ? (0, import_react81.createElement)("span", { className: "bt-aa-ask" }, t("Revoke {name}? The agent using it loses access at once.", { name: row2.name })) : (0, import_react81.createElement)("span", { className: "bt-set-hint" }, meta.join(" · "))
+      (0, import_react81.createElement)("span", { className: "bt-set-hint" }, meta.join(" · "))
     ),
-    revoked ? null : (0, import_react81.createElement)("div", { className: "bt-set-control" }, confirming ? [
-      (0, import_react81.createElement)("button", { key: "no", type: "button", className: "bt-soft bt-soft-sm", autoFocus: true, onClick: onKeep }, t("Keep")),
-      (0, import_react81.createElement)("button", { key: "yes", type: "button", className: "bt-soft bt-soft-sm bt-aa-danger", "data-confirm": "", disabled: busy, onClick: onRevoke }, t("Revoke"))
-    ] : (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-aa-danger", disabled: busy, "aria-label": t("Revoke {name}", { name: row2.name }), onClick: onAsk }, t("Revoke")))
+    revoked || confirming ? null : (0, import_react81.createElement)(
+      "div",
+      { className: "bt-set-control" },
+      (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-aa-danger", disabled: busy, "aria-label": t("Revoke {name}", { name: row2.name }), onClick: onAsk }, t("Revoke"))
+    ),
+    !revoked && confirming ? (0, import_react81.createElement)(
+      "div",
+      { className: "bt-aa-confirm" },
+      (0, import_react81.createElement)("p", { className: "bt-aa-ask" }, t("Revoke {name}? The agent using it loses access at once.", { name: row2.name })),
+      (0, import_react81.createElement)(
+        "div",
+        { className: "bt-set-control" },
+        (0, import_react81.createElement)("button", { key: "no", type: "button", className: "bt-soft bt-soft-sm", autoFocus: true, onClick: onKeep }, t("Keep")),
+        (0, import_react81.createElement)("button", { key: "yes", type: "button", className: "bt-soft bt-soft-sm bt-aa-danger", "data-confirm": "", disabled: busy, onClick: onRevoke }, t("Revoke"))
+      )
+    ) : null
   );
 }
 function Address({ label, address, hint: hint3, reach }) {
@@ -40932,20 +40976,27 @@ var AGENT_ACCESS_CSS = `
 .bt-aa .bt-input:focus-visible{border-color:var(--bt-accent);box-shadow:0 0 0 1px var(--bt-accent)}
 .bt-aa .bt-set-section+.bt-set-section{margin-top:15px}
 .bt-aa .bt-set-card>.bt-set-row{padding:11px 0}
-.bt-aa .bt-aa-create{display:grid;justify-items:start;gap:5px}
-.bt-aa .bt-aa-create::before{content:attr(data-label) / "";font:var(--bt-weight-strong,469) 15px/1.3 var(--bt-head-font,var(--bt-font))}
+.bt-aa .bt-aa-create{display:grid;justify-items:start;gap:15px}
+.bt-aa .bt-aa-create::before{content:attr(data-label) / "";margin-bottom:-10px;font:var(--bt-weight-strong,469) 15px/1.3 var(--bt-head-font,var(--bt-font))}
 .bt-aa .bt-aa-create .bt-input{box-sizing:border-box;width:100%;min-width:0;height:41px;padding:8px 11px;
   border:1px solid var(--bt-sx-edge);border-radius:var(--st-r-seg,8px);background:var(--bt-sx-raised);box-shadow:none}
-.bt-aa .bt-aa-create .bt-fb-primary{height:36px;margin-top:25px;padding:7px 13px;border:1px solid transparent;
-  border-radius:var(--st-r-menu,12px);background:var(--bt-ink);color:var(--bt-main);font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font))}
+.bt-aa .bt-aa-create .bt-fb-primary{height:36px;margin-top:0;padding:7px 13px;border:1px solid transparent;
+  border-radius:var(--st-r-seg,8px);background:var(--bt-ink);color:var(--bt-main);font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font))}
 .bt-aa .bt-aa-create .bt-fb-primary:hover:not(:disabled){box-shadow:var(--st-clay,none),var(--st-lift,none)}
 .bt-aa .bt-aa-key,.bt-aa .bt-aa-line{min-height:58px}
 .bt-aa .bt-aa-name,.bt-aa .bt-aa-line>.bt-set-copy>span:first-child,.bt-aa .bt-aa-example-head>span:first-child,.bt-aa .bt-aa-what{
   font:var(--bt-weight-title,536) 1.26rem/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
 .bt-aa .bt-aa-key .bt-set-copy{gap:8px}
-.bt-aa .bt-aa-key[data-confirm]{padding:12px;background:var(--bt-sx-pink);border-radius:var(--st-r-menu,12px)}
+.bt-aa .bt-aa-key[data-confirm]{flex-direction:column;align-items:stretch;gap:8px}
+.bt-aa .bt-aa-confirm{display:grid;gap:8px;padding:12px;border:0;border-radius:var(--st-r-menu,12px);
+  background:var(--bt-sx-pink);color:var(--bt-user-ink,var(--bt-ink));box-sizing:border-box}
+.bt-aa .bt-aa-confirm .bt-aa-ask{margin:0;font-size:15px;line-height:1.5;color:inherit}
+.bt-aa .bt-aa-confirm .bt-set-control{justify-content:flex-start;gap:9px}
 .bt-aa .bt-soft.bt-aa-danger{color:var(--st-bad-strong,var(--bt-danger))}
-.bt-aa .bt-aa-pre{border:1px solid var(--bt-sx-line);border-radius:var(--st-r-menu,12px);background:var(--bt-sx-sunk)}
+.bt-aa .bt-aa-confirm .bt-soft.bt-aa-danger[data-confirm]{background:var(--bt-sx-paper)}
+.bt-aa .bt-aa-confirm .bt-soft.bt-aa-danger[data-confirm]:hover:not(:disabled){background:var(--bt-sx-raised)}
+.bt-aa .bt-aa-pre{padding:13px;border:1px solid var(--bt-sx-line);border-radius:var(--st-r-menu,12px);
+  background:var(--bt-sx-sunk);font-size:.83rem;line-height:1.5;white-space:pre-wrap}
 .bt-aa .bt-aa-more{justify-content:flex-start}
 .bt-aa-problem{font-size:12px;line-height:16px;color:color-mix(in srgb,var(--st-bad-strong,var(--bt-danger)) 72%,var(--bt-ink))}
 .bt-sheet .bt-aa-new{display:flex;flex-direction:column;gap:15px}
@@ -40990,7 +41041,6 @@ var AGENT_ACCESS_CSS = `
 @media (max-width:640px){
   .bt-set-row.bt-aa-line,.bt-set-row.bt-aa-key:not([data-confirm]){flex-direction:row;align-items:flex-start;gap:12px}
   .bt-set-row.bt-aa-line>.bt-set-copy,.bt-set-row.bt-aa-key:not([data-confirm])>.bt-set-copy{width:auto}
-  .bt-aa-key[data-confirm] .bt-set-control{justify-content:flex-end}
   .bt-aa-tools{justify-content:space-between}
   .bt-aa-filter{flex:1;max-width:none}
   .bt-aa-example-head{align-items:flex-start}

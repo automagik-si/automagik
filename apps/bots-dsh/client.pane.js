@@ -15473,6 +15473,7 @@ html body .bt-bsk [data-mode=manual] .bt-bsk-ribbon button[aria-pressed=true]{co
   --bt-skb-paper:var(--st-paper,var(--bt-card));--bt-skb-line:var(--st-line,var(--bt-line));
   --bt-skb-edge:var(--st-line-2,var(--bt-line-2));--bt-skb-sunk:var(--st-sunk,var(--bt-sidebar));
   --bt-skb-raised:var(--st-raised,var(--bt-sidebar));
+  background:var(--bt-skb-raised);
   --bt-skb-muted:color-mix(in srgb,var(--bt-ink) 72%,transparent);
   --bt-skb-control-edge:color-mix(in srgb,var(--bt-ink) 45%,transparent);
   --bt-skb-warn:var(--st-warn-strong,var(--st-warn,var(--bt-star)));
