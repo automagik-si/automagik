@@ -3583,11 +3583,10 @@ test('buildRecipeDirectory preserves verified throughput, roofline, and role-nat
   assert.equal(rows.length, 33)
   assert.equal(rows.length, recipes.recipes.length)
   for (const row of rows) {
-    assert.equal(row.stats.length, 5, `${row.id} should have 5 role-native stats`)
-    for (const [label, value] of row.stats) {
-      assert.ok(label.length > 0 && value.length > 0, `${row.id} empty stat`)
-      assert.doesNotMatch(value, /undefined|NaN/i, `${row.id} ${label}=${value}`)
-    }
+    assert.ok(row.benchPrimary && row.benchPrimary !== '—', `${row.id} missing benchPrimary`)
+    assert.ok(row.vramNeededLabel && row.vramNeededLabel !== '—', `${row.id} missing vramNeededLabel`)
+    assert.ok(row.shortGpu.length > 0 && row.shortEngine.length > 0, `${row.id} missing GPU or engine`)
+    assert.doesNotMatch(`${row.benchPrimary} ${row.benchSecondary}`, /undefined|NaN/i, `${row.id} malformed readout`)
     if (row.category === 'llm') {
       assert.ok((Number.isFinite(row.soloTps) && row.soloTps > 0) || (Number.isFinite(row.satTps) && row.satTps > 0),
         `${row.id} missing throughput`)
@@ -3604,6 +3603,7 @@ test('buildRecipeDirectory preserves verified throughput, roofline, and role-nat
   assert.equal(voice6000.satTps, 5306.7)
   assert.equal(voice6000.satSlot, 128)
   assert.equal(voice6000.whPer1m, 14.5)
+  assert.match(voice6000.shortGpu, /RTX PRO 6000 Max-Q 96GB/)
   // 2026-12-07 additions: A100, B200, Power-Trio, Adjudex-4B, d3.1-nano, Drama 3 INT4, 4-Way PT-BR STT
   const b200 = rows.find(r => r.id === 'qwen4-35b-a3b/b200-180gb/sglang-sm100-nvfp4-bf16kv')
   assert.equal(b200.soloTps, 330.8)
@@ -3615,18 +3615,17 @@ test('buildRecipeDirectory preserves verified throughput, roofline, and role-nat
   assert.equal(a100.whPer1m, 47.1)
   const trio = rows.find(r => r.id === 'alex-power-trio/rtx-pro-6000-maxq-96gb/sglang-v2-flint11-adjudex4b')
   assert.equal(trio.category, 'compound')
-  assert.match(trio.stats[0][1], /84\.1% \(v2 86\.9%\)/)
-  assert.match(trio.stats[2][1], /95% unseen PNG/)
+  assert.match(trio.benchPrimary, /86\.9% v2 \(v1 84\.1%\)/)
+  assert.match(trio.shortGpu, /RTX PRO 6000 Max-Q 96GB/)
   const adjudex = rows.find(r => r.id === 'decision-router/rtx-pro-6000-maxq-96gb/adjudex-4b-v7-systemone')
   assert.equal(adjudex.category, 'router')
-  assert.match(adjudex.stats[1][1], /28\.2 ms/)
+  assert.match(adjudex.benchPrimary, /95\.0% acc · 28\.2 ms p50/)
   const drama = rows.find(r => r.id === 'fishaudio-drama-3/rtx-5090-32gb/sglang-omni-int4-streaming')
   assert.equal(drama.category, 'tts')
-  assert.match(drama.stats[0][1], /40\.7 ms/)
-  assert.match(drama.stats[1][1], /50\.4× RT/)
+  assert.match(drama.benchPrimary, /40\.7 ms TTFA · 50\.4× RT/)
   const stt = rows.find(r => r.id === 'stt-ptbr-multistt/rtx-pro-6000-maxq-96gb/4way-g711-consolidator')
   assert.equal(stt.category, 'stt')
-  assert.match(stt.stats[1][1], /0\.00% ITN-WER/)
+  assert.match(stt.benchPrimary, /0\.00% 4-Way ITN-WER/)
 })
 
 test('Alex-Bench status uses updated_at_utc and quantization readouts guard optional solved & say_acc_pct fields', () => {

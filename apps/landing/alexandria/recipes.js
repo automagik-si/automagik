@@ -4,10 +4,10 @@
 // paired with the dedicated Inference Alex hardware advisor.
 import {
   hydrateFeedsWithMeta, isGPUCatalog, isRecipeCatalog, loadGPUEconomics, loadRecipes, standardGPUIds,
-} from './catalogs.js?v=6b25bdd5'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=6b25bdd5'
-import { mountRecipesChat } from './recipes-chat.js?v=6b25bdd5'
-import { mergeLiveHydration } from './refresh.js?v=6b25bdd5'
+} from './catalogs.js?v=064b1d25'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=064b1d25'
+import { mountRecipesChat } from './recipes-chat.js?v=064b1d25'
+import { mergeLiveHydration } from './refresh.js?v=064b1d25'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -155,7 +155,7 @@ function shortGpuName(raw) {
   return String(raw ?? '')
     .replace(/NVIDIA GeForce /g, '')
     .replace(/NVIDIA /g, '')
-    .replace(/Blackwell Max-Q /g, '')
+    .replace(/Blackwell Max-Q /g, 'Max-Q ')
     .replace(/Blackwell /g, '')
     .replace(/\s*\(co-resident[^)]*\)/gi, '')
     .replace(/\s*\(<4 GiB VRAM\)/gi, '')
@@ -242,76 +242,6 @@ function bestVerifiedWhPer1m(metrics) {
   return best?.wh ?? null
 }
 
-function buildRoleStats(category, recipe, vm, { soloTps, satTps, satSlot, whPer1m, rentHr, buyUsd }) {
-  const rentBuy = `${rentHr != null ? `${usd(rentHr, 3)}/hr` : '—'} · ${buyUsd != null ? usd(buyUsd, 0) : '—'}`
-  const ctxSlots = `${recipe.context_window ? `${Math.round(recipe.context_window / 1024)}K` : '—'} × ${recipe.parallel_slots ?? '—'}`
-
-  if (category === 'compound') {
-    return [
-      ['Open AA-Mirror', Number.isFinite(vm.open_aa_mirror_3suite_mean_pct)
-        ? `${number(vm.open_aa_mirror_3suite_mean_pct, 1, 1)}% (v2 86.9%)`
-        : '—'],
-      ['Router Acc', Number.isFinite(vm.live_router_acc_84prompts_pct)
-        ? `${number(vm.live_router_acc_84prompts_pct, 1, 1)}% (${number(vm.live_router_p50_ms, 1, 1)} ms)`
-        : '—'],
-      ['MM Prefix Hit', Number.isFinite(vm.live_mm_unseen_png_prefix_hit_pct)
-        ? `${number(vm.live_mm_unseen_png_prefix_hit_pct, 0)}% unseen PNG`
-        : '—'],
-      ['Rent / Buy', rentBuy],
-      ['Context × Slots', ctxSlots],
-    ]
-  }
-
-  if (category === 'router') {
-    const p50 = vm.isolated_p50_ms ?? vm.live_p50_ms_fla ?? null
-    const vram = vm.peak_vram_gib ?? vm.vram_gib ?? null
-    const inv = vm.order_invariance_pct
-    return [
-      ['Accuracy (Std/Shuf)', Number.isFinite(vm.acc_std_pct)
-        ? `${number(vm.acc_std_pct, 1, 1)}% / ${number(vm.acc_shuf_pct ?? vm.acc_std_pct, 1, 1)}%`
-        : '—'],
-      ['Latency p50', p50 != null ? `${number(p50, 1, 1)} ms` : '—'],
-      ['Order Inv / VRAM', `${Number.isFinite(inv) ? `${number(inv, 1, 1)}%` : '—'} · ${vram != null ? `${number(vram, 2, 1)} GiB` : '—'}`],
-      ['Rent / Buy', rentBuy],
-      ['Context × Slots', ctxSlots],
-    ]
-  }
-
-  if (category === 'tts') {
-    return [
-      ['First Audio p50', Number.isFinite(vm.c1_ttfa_p50_ms) ? `${number(vm.c1_ttfa_p50_ms, 1, 1)} ms` : '—'],
-      ['Throughput', Number.isFinite(vm.c16_aggregate_x_realtime) ? `${number(vm.c16_aggregate_x_realtime, 1, 1)}× RT (c=16)` : '—'],
-      ['Energy / 1k s', Number.isFinite(vm.c16_wh_per_1000_audio_s) ? `${number(vm.c16_wh_per_1000_audio_s, 2, 2)} Wh` : '—'],
-      ['Rent / Buy', rentBuy],
-      ['Audio × Slots', `${vm.sample_rate_hz ? `${number(vm.sample_rate_hz / 1000, 1, 1)} kHz` : '44.1 kHz'} × ${recipe.parallel_slots ?? '—'}`],
-    ]
-  }
-
-  if (category === 'stt') {
-    return [
-      ['Parakeet p50', Number.isFinite(vm.parakeet_g711_p50_ms)
-        ? `${number(vm.parakeet_g711_p50_ms, 1, 1)} ms (${number(vm.parakeet_g711_pt_itn_wer_pct, 2, 2)}% WER)`
-        : '—'],
-      ['4-Way PT-BR WER', Number.isFinite(vm['4way_consolidator_g711_pt_itn_wer_pct'])
-        ? `${number(vm['4way_consolidator_g711_pt_itn_wer_pct'], 2, 2)}% ITN-WER`
-        : '—'],
-      ['Entity Accuracy', Number.isFinite(vm.entity_slot_acc_itn_pct)
-        ? `${number(vm.entity_slot_acc_itn_pct, 0)}% · < 4 GiB`
-        : '—'],
-      ['Rent / Buy', rentBuy],
-      ['Pipeline', `${recipe.parallel_slots ?? 4} engines · G.711`],
-    ]
-  }
-
-  return [
-    ['Solo decode', soloTps != null ? `${number(soloTps, 1, 1)} tok/s` : '—'],
-    ['Saturated', satTps != null ? `${number(satTps, 0)} tok/s${satSlot ? ` (c=${satSlot})` : ''}` : '—'],
-    ['Energy / 1M', whPer1m != null ? `${number(whPer1m, 1, 1)} Wh` : '—'],
-    ['Rent / Buy', rentBuy],
-    ['Context × Slots', ctxSlots],
-  ]
-}
-
 function buildBenchmarkHeadline(category, vm, { soloTps, satTps, satSlot, whPer1m, curated }) {
   if (category === 'compound') {
     const mean = Number.isFinite(vm.open_aa_mirror_3suite_mean_pct)
@@ -383,7 +313,6 @@ export function buildRecipeDirectory(recipeCatalog, economics) {
     const buyUsd = gpuInfo?.config_price_usd ?? null
     const vramInfo = vramNeededInfo(category, recipe, gpuInfo, vm)
     const kv = kvLabel(recipe.kv_quant)
-    const stats = buildRoleStats(category, recipe, vm, { soloTps, satTps, satSlot, whPer1m, rentHr, buyUsd })
     const bench = buildBenchmarkHeadline(category, vm, { soloTps, satTps, satSlot, whPer1m, curated })
     const ctxSlots = recipe.context_window
       ? `${Math.round(recipe.context_window / 1024)}K${recipe.parallel_slots ? ` × ${recipe.parallel_slots}` : ''}`
@@ -430,7 +359,6 @@ export function buildRecipeDirectory(recipeCatalog, economics) {
       whPer1m,
       rentHr,
       buyUsd,
-      stats,
       deployCmd: recipe.deploy_cmd ?? null,
       agentPrompt: recipe.agent_prompt ?? null,
       recipeUrl: recipe.recipe_card_url ?? null,

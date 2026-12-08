@@ -1785,8 +1785,24 @@ async function verifyRecipes(page, desktop) {
   assert.doesNotMatch(tableText, /\bundefined\b|\bNaN\b/)
   assert.doesNotMatch(tableText, /Wh\/1M · [0-9.]+ Wh\/1M/)
   if (desktop) {
-    const tableOverflow = await page.locator('#recipes-table-wrap').evaluate(el => el.scrollWidth - el.clientWidth)
-    assert.ok(tableOverflow <= 2, `desktop curated table clips columns horizontally by ${tableOverflow}px`)
+    const tableMetrics = await page.locator('#recipes-table-wrap').evaluate(el => {
+      const pills = [...el.querySelectorAll('.rcp-rank-pill')].map(p => ({
+        text: p.textContent.trim(),
+        h: Math.round(p.getBoundingClientRect().height),
+      }))
+      const vramSubs = [...el.querySelectorAll('.rcp-col-vram .aa-sub')].map(s => ({
+        text: s.textContent.trim(),
+        h: Math.round(s.getBoundingClientRect().height),
+      }))
+      return {
+        overflow: el.scrollWidth - el.clientWidth,
+        wrappedPills: pills.filter(p => p.h > 30),
+        wrappedVram: vramSubs.filter(s => s.h > 24),
+      }
+    })
+    assert.ok(tableMetrics.overflow <= 2, `desktop curated table clips columns horizontally by ${tableMetrics.overflow}px`)
+    assert.deepEqual(tableMetrics.wrappedPills, [], `rank pills wrapped onto multiple lines: ${JSON.stringify(tableMetrics.wrappedPills)}`)
+    assert.deepEqual(tableMetrics.wrappedVram, [], `VRAM sub-labels wrapped onto multiple lines: ${JSON.stringify(tableMetrics.wrappedVram)}`)
   }
 
   // 2) Filter by Curated Model -> Power-Trio (1), Voice TTS (1), back to All Curated Models (14)
