@@ -130,7 +130,7 @@ test("the CLI wrapper, through an absolute or a relative link, runs the CLI with
 });
 
 // The CLI and briefing.mjs under bun: the whole CLI and briefing suites run with
-// AUTOMAGIK_HERDR_TEST_RUNTIME=$(command -v bun) node --test test/cli.test.mjs test/briefing.test.mjs;
+// AUTOMAGIK_HERDR_TEST_RUNTIME=$(command -v bun) node --test test/cli.test.mjs test/cli-restart.test.mjs test/cli-handoff.test.mjs test/cli-rate-limit.test.mjs test/cli-grants-removal.test.mjs test/briefing.test.mjs;
 // this one runs on every machine that has bun.
 const BUN = [spawnSync("/bin/sh", ["-c", "command -v bun"], { encoding: "utf8" }).stdout.trim(),
   join(process.env.HOME ?? "/nonexistent", ".bun/bin/bun")].find((p) => p && existsSync(p));
