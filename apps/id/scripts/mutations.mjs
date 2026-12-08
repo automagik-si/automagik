@@ -594,7 +594,7 @@ const mutations = [
   },
   {
     name: 'drop PKCE enforcement for Workit MCP',
-    test: 'Workit MCP, enabled by its seed overrides, completes client_secret_basic with S256 PKCE',
+    test: 'Workit MCP requirePKCE refuses a request without PKCE at runtime',
     edits: [['scripts/client-seed.ts', 'requirePKCE: true', 'requirePKCE: false']],
   },
   {

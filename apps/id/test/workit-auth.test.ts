@@ -49,6 +49,20 @@ async function seed(overrides: ClientSeedOverrides = {}) {
   const statements = clientSeedSQL(digest('re-seed'), overrides).split(';').filter(sql => sql.trim());
   await db.batch(statements.map(sql => db.prepare(sql)));
 }
+/** Enables the confidential Workit MCP as its operator does, and returns its new secret. */
+async function enableMcp() {
+  const secret = randomBytes(32).toString('base64url');
+  await seed({ 'workit-mcp': { redirectUris: [mcpCallback], secretHash: digest(secret), disabled: false } });
+  return secret;
+}
+/** Where a Workit MCP authorization request with no PKCE at all ends. */
+const mcpWithoutPkce = async (fields: Record<string, string>) => id.redirect(await id.request(
+  '/api/auth/oauth2/authorize?' + new URLSearchParams({ ...workitMcp, response_type: 'code', state: 'test-state', ...fields })));
+const count = async (sql: string, ...values: string[]) =>
+  (await id.db()).prepare(`SELECT count(*) AS n FROM ${sql}`).bind(...values).first<number>('n');
+/** The authorization codes issued and not yet redeemed, for one client or for all. */
+const issuedCodes = (clientId = '%') => count(
+  `verification WHERE json_extract(value, '$.type') = 'authorization_code' AND json_extract(value, '$.query.client_id') LIKE ?`, clientId);
 
 /** A Workit access token: a five-minute EdDSA at+jwt for the resource, naming the client that got it. */
 async function expectWorkitAccess(accessToken: string, { clientId = workitCli.client_id, scope = all, passkey = true } = {}) {
@@ -266,9 +280,12 @@ test('cross-client isolation: Alex CLI and the desktop app get neither the Worki
   await oauthError(await refresh(alexTokens.refresh_token!, { client_id: alex.client_id, resource: workit }), 400, 'invalid_target');
   // A Workit code is its own client's: Alex CLI cannot redeem it.
   const workitCode = await id.code({ ...workitCli, scope: all, resource: workit });
-  const stolen = await id.exchange(workitCode, { ...alex, resource: workit });
-  expect(stolen.status).toBeGreaterThanOrEqual(400);
-  expect(await stolen.json()).not.toHaveProperty('access_token');
+  await oauthError(await id.exchange(workitCode, { ...alex, resource: workit }), 400, 'invalid_grant');
+  await oauthError(await id.exchange(workitCode, alex), 400, 'invalid_grant');
+  // Nor the other way round: an Alex CLI code is not Workit CLI's to redeem.
+  const foreignCode = await id.code({ ...alex, scope: identity, resource: llm });
+  await oauthError(await id.exchange(foreignCode, { ...workitCli, resource: llm }), 400, 'invalid_grant');
+  await oauthError(await id.exchange(foreignCode, workitCli), 400, 'invalid_grant');
 
   // Stray links, added by hand or by an older seed, open the resource until the next seed removes them.
   await db.prepare(`INSERT INTO oauthClientResource (id, clientId, resourceId)
@@ -318,8 +335,7 @@ test('Workit MCP stays disabled in the untouched seed', async () => {
 
 test('Workit MCP, enabled by its seed overrides, completes client_secret_basic with S256 PKCE and refuses a request without PKCE', async () => {
   const db = await id.db();
-  const secret = randomBytes(32).toString('base64url');
-  await seed({ 'workit-mcp': { redirectUris: [mcpCallback], secretHash: digest(secret), disabled: false } });
+  const secret = await enableMcp();
   expect(await db.prepare(`SELECT tokenEndpointAuthMethod, redirectUris, requirePKCE, skipConsent, disabled, clientSecret
     FROM oauthClient WHERE clientId = 'workit-mcp'`).first()).toEqual({
     tokenEndpointAuthMethod: 'client_secret_basic', redirectUris: JSON.stringify([mcpCallback]), requirePKCE: 1,
@@ -334,9 +350,7 @@ test('Workit MCP, enabled by its seed overrides, completes client_secret_basic w
   // No PKCE at all, with or without the resource: no code.
   const unprotected: Record<string, string>[] = [{ scope: identity }, { scope: all, resource: workit }];
   for (const fields of unprotected) {
-    const missing = await id.redirect(await id.request('/api/auth/oauth2/authorize?' + new URLSearchParams({
-      ...workitMcp, response_type: 'code', state: 'test-state', ...fields,
-    })));
+    const missing = await mcpWithoutPkce(fields);
     expect(missing.searchParams.get('error'), fields.scope).toBe('invalid_request');
     expect(missing.searchParams.get('error_description'), fields.scope).toContain('pkce');
     expect(missing.searchParams.has('code'), fields.scope).toBe(false);
@@ -394,6 +408,72 @@ test('Workit MCP, enabled by its seed overrides, completes client_secret_basic w
     expect(refused.searchParams.get('error'), resource).toBe('invalid_target');
   }
   await oauthError(await deviceCode({ client_id: 'workit-mcp' }), 400, 'invalid_client');
+});
+
+test('Workit MCP requirePKCE refuses a request without PKCE at runtime, with no offline_access or with an OIDC nonce', async () => {
+  await enableMcp();
+  await id.signup();
+  // The provider refuses offline_access without PKCE or an OIDC nonce for every client, whatever its
+  // requirePKCE. These requests pass that rule, so the client's own requirePKCE is what refuses them.
+  const unprotected: Record<string, string>[] = [
+    { scope: 'openid workit:read', resource: workit }, { scope: 'openid' }, { scope: 'workit:read workit:write', resource: workit },
+    { scope: all, resource: workit, nonce: 'test-nonce' },
+  ];
+  for (const fields of unprotected) {
+    const label = JSON.stringify(fields);
+    const refused = await mcpWithoutPkce(fields);
+    expect(refused.origin + refused.pathname, label).toBe(mcpCallback);
+    expect(refused.searchParams.get('error'), label).toBe('invalid_request');
+    expect(refused.searchParams.get('error_description'), label).toBe('pkce is required for this client');
+    expect(refused.searchParams.get('state'), label).toBe('test-state');
+    expect(refused.searchParams.has('code'), label).toBe(false);
+  }
+  // With offline_access and no nonce, the provider's own rule answers first.
+  const offline = await mcpWithoutPkce({ scope: all, resource: workit });
+  expect(offline.searchParams.get('error')).toBe('invalid_request');
+  expect(offline.searchParams.get('error_description')).toBe('pkce or OIDC nonce is required when requesting offline_access scope');
+  // None of them reached consent, and none left a code behind.
+  expect(await count('oauthConsent')).toBe(0);
+  expect(await issuedCodes()).toBe(0);
+});
+
+test('first-time consent: Workit CLI and Workit MCP stop at /consent with no authorization code until the account approves', async () => {
+  const secret = await enableMcp();
+  await id.signup();
+  const clients: { client: typeof workitMcp; headers?: Record<string, string> }[] = [
+    { client: workitCli },
+    { client: workitMcp, headers: { authorization: 'Basic ' + Buffer.from(`workit-mcp:${secret}`).toString('base64') } },
+  ];
+  for (const { client, headers } of clients) {
+    const label = client.client_id;
+    const consents = () => count('oauthConsent WHERE clientId = ?', label);
+    // Asked twice: an unanswered request leaves nothing behind that a second one could use.
+    let consent!: URL;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      consent = await authorized({ ...client, scope: all, resource: workit });
+      expect(consent.origin, label).toBe(origin);
+      expect(consent.pathname, label).toBe('/consent');
+      expect(consent.searchParams.get('client_id'), label).toBe(label);
+      expect(consent.searchParams.get('scope'), label).toBe(all);
+      expect(consent.searchParams.has('code'), label).toBe(false);
+      expect(consent.searchParams.has('error'), label).toBe(false);
+      expect(await consents(), label).toBe(0);
+      expect(await issuedCodes(label), label).toBe(0);
+    }
+    // Only the account's approval issues the code, to the client's own callback.
+    const approved = await id.redirect(await id.request('/api/auth/oauth2/consent', {
+      json: { accept: true, oauth_query: consent.search.slice(1) },
+    }));
+    expect(approved.origin + approved.pathname, label).toBe(client.redirect_uri);
+    expect(approved.searchParams.get('state'), label).toBe('test-state');
+    const code = approved.searchParams.get('code')!;
+    expect(code, label).toBeTruthy();
+    expect(await consents(), label).toBe(1);
+    expect(await issuedCodes(label), label).toBe(1);
+    const tokens = await jsonOK<Tokens>(await token(
+      { grant_type: 'authorization_code', ...client, code, code_verifier: verifier, resource: workit }, headers));
+    await expectWorkitAccess(tokens.access_token, { clientId: label });
+  }
 });
 
 test('the signed-in page names Workit CLI, and never the confidential Workit MCP', async () => {
