@@ -180,7 +180,11 @@ function fixture({ hostname = 'localhost', mapped = false, mappedProvider = 'one
     input.ref.current.value = token
     return input.ref.current
   }
-  return { ready, render, find, label, button, fill, enter, calls, observed, item, sectionField, project, projectItem,
+  const openProvider = async title => {
+    find(node => node.type === 'button' && node.props.className === 'bt-sx-choice' && text(node).startsWith(title)).props.onClick()
+    await ready()
+  }
+  return { ready, render, find, label, button, fill, enter, openProvider, calls, observed, item, sectionField, project, projectItem,
     credentialPairs, accept: () => { acceptsToken = true },
     async pollAs(provider, connection) { polledPair = { provider, connection }; await poll(); render() },
     async poll() { await poll(); render() } }
@@ -231,8 +235,8 @@ test("each retired manager's saved mapping shows its name, is unavailable and ca
 
 test("Secrets Manager connects with the selected region, then lists every project's keys on Import", async () => {
   const h = fixture({ machineAccount: true, managed: true })
-  await h.ready()
-  h.button('Import from Bitwarden Secrets Manager').props.onClick()
+  await h.openProvider('Bitwarden Secrets Manager')
+  h.button('Connect').props.onClick()
   await h.ready()
   h.fill('Region', 'eu')
   const input = h.enter()
@@ -259,7 +263,7 @@ test('a second Secrets Manager window drops its stale token input on poll', asyn
   const manager = { state: 'unlocked', revision }
   const first = fixture({ machineAccount: true, manager, managed: true })
   const second = fixture({ machineAccount: true, manager, managed: true })
-  await Promise.all([first.ready(), second.ready()])
+  await Promise.all([first.openProvider('Bitwarden Secrets Manager'), second.openProvider('Bitwarden Secrets Manager')])
   first.button('Replace token').props.onClick()
   second.button('Replace token').props.onClick()
   const stale = second.enter()
@@ -277,7 +281,7 @@ test('a second Secrets Manager window drops its stale token input on poll', asyn
 
 test('a status poll changing the credential pair to bitwarden/work drops typed text before Enter', async () => {
   const h = fixture()
-  await h.ready()
+  await h.openProvider('Vault')
   const input = h.enter()
   await h.pollAs('bitwarden', 'work')
   const after = h.label('Bitwarden master password').props
@@ -294,7 +298,7 @@ test('a status poll changing the credential pair to bitwarden/work drops typed t
 test('removed providers are absent and remote and Cloud windows hide BWS token entry', async () => {
   for (const options of [{ hostname: 'fixture.invalid' }, { cloud: true }]) {
     const h = fixture({ ...options, machineAccount: true, managed: true, mapped: true })
-    await h.ready()
+    await h.openProvider('Bitwarden Secrets Manager')
     assert.equal(h.label('Vault provider'), undefined)
     assert.equal(h.label('Bitwarden Secrets Manager access token'), undefined)
     if (options.hostname !== undefined) assert.equal(h.button('Connect'), undefined)

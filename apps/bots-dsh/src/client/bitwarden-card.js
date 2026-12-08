@@ -16,6 +16,7 @@ import { CheckIcon, CloseIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 import { CellEmpty } from './cell-empty.js'
 import { KeyIcon, MaskedInput } from './secret-card.js'
+import { vault as vaultArt } from './art/inline.js'
 import { BITWARDEN_SERVERS, OWNER_ONLY, SETUP_LOCAL_ONLY, SETUP_STEPS, TOKEN_LOCAL_ONLY } from '../shared/bitwarden-setup.js'
 
 export const PROVIDER = 'bitwarden-secrets'
@@ -251,7 +252,7 @@ export function BitwardenCard({ actions, note, inSettings = false, initial }) {
   const connected = phase === 'connected'
   return h('section', { className: 'bt-setcard bt-bwcard', 'data-phase': phase, 'data-settings': inSettings || undefined, 'aria-label': t('Connect Bitwarden') },
     h('div', { className: 'bt-setcard-head' },
-      h('span', { className: 'bt-setcard-icon', 'aria-hidden': true }, connected ? h(CheckIcon) : h(KeyIcon)),
+      h('span', { className: 'bt-setcard-icon', 'aria-hidden': true }, inSettings ? h('img', { src: vaultArt, alt: '' }) : connected ? h(CheckIcon) : h(KeyIcon)),
       h('span', { className: 'bt-setcard-text' },
         h('span', { className: 'bt-setcard-kicker' }, t('Bitwarden Secrets Manager')),
         h('span', { className: 'bt-setcard-title' }, t('Connect Bitwarden')),

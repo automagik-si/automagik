@@ -289,10 +289,10 @@ test('Settings › Secrets carries the same card, and a read-only window does no
   const Section = ({ title, children }) => ({ type: 'section', props: { title, children } })
   const roster = { secrets: [], secretSources: { rows: [], providers: ['bitwarden-secrets'] }, secretSourcesPresent: true }
   const page = card.SecretsPage({ roster, actions: {}, run: async () => true, Section, Switch: () => null })
-  const sections = walk(page, node => node.type === Section)
-  const entry = sections.find(node => node.props.title === 'Connect Bitwarden')
-  assert.ok(entry, 'a Connect Bitwarden section')
-  const entries = walk(entry, node => node.type === card.BitwardenEntry)
+  assert.equal(walk(page, node => node.type === Section && node.props.title === 'Connect Bitwarden').length, 0)
+  const [provider] = walk(page, node => node.props?.key === 'provider:bitwarden-secrets')
+  assert.ok(provider)
+  const entries = walk(provider, node => node.type === card.BitwardenEntry)
   assert.equal(entries.length, 1)
   // Closed, it is one button, so the page's own Vault section keeps its fields to itself.
   const closed = render(entries[0])
@@ -302,9 +302,12 @@ test('Settings › Secrets carries the same card, and a read-only window does no
   const opened = entries[0].type(entries[0].props)
   assert.equal(opened.type, card.BitwardenCard)
   assert.equal(opened.props.inSettings, true)
-  assert.equal(walk(render(opened), node => node.props?.className === 'bt-setcard bt-bwcard').length, 1)
+  const openedTree = render(opened)
+  assert.equal(walk(openedTree, node => node.props?.className === 'bt-setcard bt-bwcard').length, 1)
+  const [icon] = walk(openedTree, node => node.props?.className === 'bt-setcard-icon')
+  assert.equal(walk(icon, node => node.type === 'img').length, 1)
   const readOnly = card.SecretsPage({ roster: { ...roster, readOnly: 'Read only.' }, actions: {}, run: async () => true, Section, Switch: () => null })
-  assert.equal(walk(readOnly, node => node.type === Section && node.props.title === 'Connect Bitwarden').length, 0)
+  assert.equal(walk(readOnly, node => node.type === card.BitwardenEntry).length, 0)
 })
 
 // The host side of the tool: its result is fixed text; a token typed into a call is never echoed.

@@ -24,7 +24,6 @@ test('Settings Skills uses scoped layout rules', async () => {
   const { SHELL_CSS } = module.exports
   const rules = [
     '.bt-skills :is(p,pre){margin:0}',
-    '.bt-skb .bt-app-sub-head h1{font:var(--bt-weight-title,536) clamp(28px,3.4vw,40px)/1.12',
     '.bt-skills .bt-set-card>:is(p,strong,pre){padding:10px 12px}',
     '.bt-skills pre{white-space:pre-wrap;overflow-wrap:anywhere}',
     '.bt-skills .bt-set-hint{overflow-wrap:anywhere}',

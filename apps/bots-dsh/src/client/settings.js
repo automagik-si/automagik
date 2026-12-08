@@ -44,7 +44,7 @@ const capitalize = word => word[0].toUpperCase() + word.slice(1)
 // Models is there only in a window without DSH's own settings, which carry the providers.
 export const PAGE_ICONS = {
   ...SETTINGS_ICONS, models: SlidersIcon, accounts: SignInIcon, 'hermes-remote': HermesMark, connectors: ConnectorIcon, capabilities: PlugIcon,
-  browser: GlobeIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, 'agent-access': KeyIcon,
+  browser: GlobeIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, 'agent-access': ShieldIcon,
   privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon,
 }
 
@@ -345,6 +345,8 @@ export class PageBoundary extends Component {
   render() { return this.state.failed ? h('div', { className: 'bt-error', role: 'alert' }, t('This page could not be shown.')) : this.props.children }
 }
 
+const OWN_TITLE = new Set(['secrets', 'agent-access', 'pets'])
+
 // While `leaving`, the dialog plays its exit and takes no input.
 export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false }) {
   const [error, setError] = useState('')
@@ -417,7 +419,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         }, h(SlidersIcon), t('Harness settings')) : null,
         tail.map(navItem)),
       h('div', { className: 'bt-settings-main' },
-        h('div', { className: 'bt-settings-head' },
+        OWN_TITLE.has(shown) ? null : h('div', { className: 'bt-settings-head' },
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: () => actions.openSettings(shown) }, h(ChevronLeftIcon)) : null,
           // A plugin's page draws its own title, as in DSH's settings.
           pluginPage ? null : h('h2', { key: bot?.id ?? room?.id ?? shown }, bot?.name ?? room?.name ?? label)),

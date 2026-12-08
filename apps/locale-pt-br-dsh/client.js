@@ -4489,7 +4489,15 @@ const pack = createPack({
     "Paste the whole API key.": "Cole a chave de API inteira.",
     "Give the address of the Omni, like omni.example.com": "Informe o endereço do Omni, como omni.example.com",
     "Omni did not accept that key.": "O Omni recusou essa chave.",
-    "Omni did not accept that key. Check the key and try again.": "O Omni recusou essa chave. Verifique a chave e tente de novo."
+    "Omni did not accept that key. Check the key and try again.": "O Omni recusou essa chave. Verifique a chave e tente de novo.",
+    "Bots never see the values of saved keys. They use them as ": "Bots never see the values of saved keys. They use them as ",
+    "Bot access": "Bot access",
+    "To use a saved key, a Bot needs you to send its exact name in that conversation.": "To use a saved key, a Bot needs you to send its exact name in that conversation.",
+    "Conflict": "Conflict",
+    "1 copy · Updated {time}": "1 copy · Updated {time}",
+    "1 copy": "1 copy",
+    "{count} copies": "{count} copies",
+    "Hide older revoked keys": "Hide older revoked keys"
   }
 })
 return Object.defineProperty({ ...pack }, Symbol.toStringTag, { value: 'Module' })
