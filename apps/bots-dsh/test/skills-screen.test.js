@@ -680,9 +680,9 @@ test('#2078 Skills shows owner folders, both tree reports, and submits only a to
     return text(detail.type(detail.props))
   }
   locale.setLocale('zh')
-  assert.match(treeNote(), /Bot 只会收到 SKILL.md 的正文/)
+  assert.match(treeNote(), /Bot 每次使用此技能时，都会收到存放其脚本和参考文件的只读文件夹及其路径/)
   locale.setLocale('pt-BR')
-  assert.match(treeNote(), /O Bot recebe só o texto do SKILL.md/)
+  assert.match(treeNote(), /Os Bots recebem os scripts e as referências desta skill em uma pasta somente leitura, com o caminho, sempre que usam a skill/)
 })
 
 test('#2078 Skills presents archive upload to admins and keeps the folder picker owner-only', async t => {
