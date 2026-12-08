@@ -3,7 +3,7 @@
 // memory-bandwidth roofline equations (tools/economics/qwen4_roofline.py v2.1), so every
 // efficiency %, remaining physical headroom %, and Wh/1M milestone stays grounded in real
 // hardware receipts and updates automatically as engines improve.
-import { node, number } from './dom.js?v=3e8173dd'
+import { node, number } from './dom.js?v=152e5618'
 
 // Physical memory bandwidth (GB/s) from published NVIDIA silicon specifications.
 export const GPU_BANDWIDTH_GBS = Object.freeze({

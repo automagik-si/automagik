@@ -12,15 +12,15 @@ import {
   alexBenchPillarSummary, isAlexBench, isDecisionRouters, isEngineRanking, isGPUCatalog, isModelCatalog,
   isOpenBooks, isPowerTrioBench, isVerifiedPillarStatus, loadAlexBench, loadDecisionRouters,
   loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=3e8173dd'
-import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=3e8173dd'
+} from './catalogs.js?v=152e5618'
+import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=152e5618'
 import {
   mountAaParetoStudio, mountCodingHarnessesStudio, mountHeadToHead3Up, mountMultiModelStudio,
-} from './aa-charts.js?v=3e8173dd'
-import { mountAlexEvolution } from './alex-evolution.js?v=3e8173dd'
-import { mountFrontierChart } from './frontier-chart.js?v=3e8173dd'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=3e8173dd'
-import { mountRefresh } from './refresh.js?v=3e8173dd'
+} from './aa-charts.js?v=152e5618'
+import { mountAlexEvolution } from './alex-evolution.js?v=152e5618'
+import { mountFrontierChart } from './frontier-chart.js?v=152e5618'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=152e5618'
+import { mountRefresh } from './refresh.js?v=152e5618'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 

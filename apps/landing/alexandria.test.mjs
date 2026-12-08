@@ -14,7 +14,7 @@ import {
 } from './alexandria/catalogs.js'
 import { formatLiveMetricsBadge, formatRelativeAge, formatUtcStamp } from './alexandria/dom.js'
 import { mergeLiveHydration } from './alexandria/refresh.js'
-import { parseStreamdownTokens, tableToCsv } from './alexandria/streamdown.js'
+import { parseStreamdownTokens, safeMarkdownHref, tableToCsv } from './alexandria/streamdown.js'
 import {
   ENERGY_NOTE_ANGLES, ENERGY_NOTE_SYSTEM_EN, ENERGY_NOTE_SYSTEM_PT_BR,
   MAX_BODY_BYTES as PROXY_MAX_BODY_BYTES, MAX_IMAGE_BODY_BYTES as PROXY_MAX_IMAGE_BODY_BYTES,
@@ -4384,11 +4384,41 @@ test('Streamdown (remend + marked) heals incomplete streams, parses GFM tables, 
   const fullTable = parseStreamdownTokens('| Model | Notes |\n|---|---|\n| **Qwen4-35B** | Fast, "open" |\n')[0]
   assert.equal(tableToCsv(fullTable), 'Model,Notes\nQwen4-35B,"Fast, ""open"""')
 
-  // Vendored licenses & zero innerHTML/eval across all three Streamdown engine files
+  // Hardened href validator rejects protocol-relative, backslash-bypass, and script schemes
+  assert.equal(safeMarkdownHref('https://automagik.si/alexandria/'), 'https://automagik.si/alexandria/')
+  assert.equal(safeMarkdownHref('/alexandria/recipes/'), '/alexandria/recipes/')
+  assert.equal(safeMarkdownHref('#recipes-catalog'), '#recipes-catalog')
+  assert.equal(safeMarkdownHref('streamdown:incomplete-link'), 'streamdown:incomplete-link')
+  assert.equal(safeMarkdownHref('//evil.com'), null)
+  assert.equal(safeMarkdownHref('/\\evil.com'), null)
+  assert.equal(safeMarkdownHref('/ok\\../evil'), null)
+  assert.equal(safeMarkdownHref('javascript:alert(1)'), null)
+  assert.equal(safeMarkdownHref('data:text/html,<script>alert(1)</script>'), null)
+
+  // Deeply nested pathological blockquotes degrade safely without throwing RangeError
+  const nested = parseStreamdownTokens('>'.repeat(4000))
+  assert.equal(nested.length, 1)
+  assert.equal(nested[0].type, 'paragraph')
+
+  // Reference link definitions resolve cleanly
+  const refTokens = parseStreamdownTokens('Read [docs][r]\n\n[r]: https://automagik.si/alexandria/')
+  assert.equal(refTokens.length, 1)
+  assert.equal(refTokens[0].tokens.find(t => t.type === 'link')?.href, 'https://automagik.si/alexandria/')
+
+  // Streamdown CSS uses strictly existing brand/theme custom properties (zero invented hexes or raw white rgba)
+  const css = read('./alexandria/alexandria.css')
+  const sdStart = css.indexOf('/* Streamdown streaming Markdown blocks')
+  const sdEnd = css.indexOf('@keyframes cursor-blink', sdStart)
+  const sdCss = css.slice(sdStart, sdEnd)
+  assert.ok(sdStart > 0 && sdEnd > sdStart)
+  assert.doesNotMatch(sdCss, /#[0-9a-fA-F]{3,8}\b|rgba\(\s*255\s*,\s*255\s*,\s*255/)
+
+  // Vendored licenses (full Apache-2.0 text + MIT) & zero unsafe DOM APIs across Streamdown modules
   for (const file of ['remend.js', 'marked.js', 'streamdown.js']) {
     const src = read(`./alexandria/${file}`)
     assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function/, file)
   }
-  assert.ok(statSync(new URL('./alexandria/LICENSE-remend.txt', import.meta.url)).isFile())
+  assert.doesNotMatch(read('./alexandria/marked.js'), /sourceMappingURL=/)
+  assert.match(read('./alexandria/LICENSE-remend.txt'), /Apache License\s+Version 2\.0/i)
   assert.ok(statSync(new URL('./alexandria/LICENSE-marked.txt', import.meta.url)).isFile())
 })

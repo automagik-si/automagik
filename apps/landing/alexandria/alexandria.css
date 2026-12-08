@@ -785,8 +785,15 @@ nav a[aria-current="page"]::after,
   list-style: none;
   margin-inline-start: -18px;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 4px 8px;
+}
+
+.sd-root .sd-task-item > ul,
+.sd-root .sd-task-item > ol {
+  flex-basis: 100%;
+  margin-top: 2px;
 }
 
 .sd-checkbox {
@@ -842,13 +849,13 @@ nav a[aria-current="page"]::after,
   justify-content: space-between;
   gap: 10px;
   padding: 6px 12px;
-  background: rgba(255, 255, 255, 0.045);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  background: color-mix(in srgb, var(--code-ink) 6%, var(--code-ground));
+  border-bottom: 1px solid color-mix(in srgb, var(--code-ink) 14%, var(--code-ground));
   font-family: var(--mono);
   font-size: 0.7rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: #b8c2d6;
+  color: var(--moon);
 }
 
 .sd-code-lang {
@@ -884,19 +891,19 @@ nav a[aria-current="page"]::after,
 }
 
 .sd-code-head .sd-copy-btn {
-  border-color: rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.08);
-  color: #eef3fb;
+  border-color: color-mix(in srgb, var(--code-ink) 28%, var(--code-ground));
+  background: color-mix(in srgb, var(--code-ink) 10%, var(--code-ground));
+  color: var(--code-ink);
 }
 
 .sd-code-head .sd-copy-btn:hover {
-  border-color: #89c4ff;
-  color: #89c4ff;
+  border-color: var(--holo-blue);
+  color: var(--holo-blue);
 }
 
 .sd-code-head .sd-copy-btn[data-copied="true"] {
-  border-color: #6fe3ba;
-  color: #6fe3ba;
+  border-color: var(--holo-sea);
+  color: var(--holo-sea);
 }
 
 .turn-body .sd-code-block .chat-code {
@@ -910,11 +917,11 @@ nav a[aria-current="page"]::after,
   white-space: pre;
 }
 
-.sd-tok-cmt { color: #9aa6be; font-style: italic; }
-.sd-tok-str { color: #8fe3b8; }
-.sd-tok-flag { color: #f3cf7a; }
-.sd-tok-kw { color: #89c4ff; }
-.sd-tok-num { color: #d0bfff; }
+.sd-tok-cmt { color: color-mix(in srgb, var(--code-ink) 74%, var(--code-ground)); font-style: italic; }
+.sd-tok-str { color: var(--holo-sea); }
+.sd-tok-flag { color: var(--gold); }
+.sd-tok-kw { color: var(--holo-blue); }
+.sd-tok-num { color: var(--holo-violet); }
 
 .sd-table-wrap {
   width: 100%;

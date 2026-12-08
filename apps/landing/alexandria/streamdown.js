@@ -2,24 +2,40 @@
 // Built on Vercel's official remend@1.5.1 (Apache-2.0) streaming repair engine
 // and marked@18.2.0 (MIT) GFM lexer, rendered strictly through safe DOM nodes
 // (safe createElement/textContent only, hardened links, block memoization).
-import { node } from './dom.js?v=3e8173dd'
-import { marked } from './marked.js?v=3e8173dd'
-import remend from './remend.js?v=3e8173dd'
+import { node } from './dom.js?v=152e5618'
+import { marked } from './marked.js?v=152e5618'
+import remend from './remend.js?v=152e5618'
 
 const INCOMPLETE_LINK_HREF = 'streamdown:incomplete-link'
-const SAFE_PROTOCOL_RE = /^(?:https?:|mailto:)/i
+const SAFE_BASE_ORIGIN = 'https://automagik.si'
 const HOST_CACHE = new WeakMap()
 
 // Lightweight syntax tokenizer for safe DOM highlighting (preserves exact code.textContent).
 const TOKEN_RE = /(#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?<=^|\s)--?[a-zA-Z][\w-]*|(?<![.\w-])(?:const|let|var|function|return|async|await|import|export|from|class|def|pass|if|else|elif|for|while|in|try|except|catch|finally|throw|new|true|false|null|None|True|False|sudo|docker|python3?|bash|sh|curl|git|export)(?![\w-])|(?<![.\w-])\d+(?:\.\d+)?(?:x|ms|s|GB|GiB|MB|KB|K|M|%|W|Wh)?(?![\w-]))/gm
 
-function safeHref(raw) {
+export function safeMarkdownHref(raw) {
   const value = String(raw ?? '').trim()
   if (!value || /[\u0000-\u001f\u007f]/.test(value)) return null
   if (value === INCOMPLETE_LINK_HREF) return INCOMPLETE_LINK_HREF
-  if (value.startsWith('//')) return null
-  if (value.startsWith('/') || value.startsWith('#')) return value
-  return SAFE_PROTOCOL_RE.test(value) ? value : null
+  if (value.startsWith('#')) return value
+  if (value.startsWith('/')) {
+    if (value.startsWith('//') || value.includes('\\')) return null
+    try {
+      const resolved = new URL(value, SAFE_BASE_ORIGIN)
+      return resolved.origin === SAFE_BASE_ORIGIN ? value : null
+    } catch {
+      return null
+    }
+  }
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+      return value
+    }
+  } catch {
+    // Reject malformed or non-absolute relative schemes.
+  }
+  return null
 }
 
 function attachCopyAction(button, getText, idleLabel) {
@@ -133,7 +149,7 @@ function renderInlineTokens(target, tokens) {
         target.append(node('br'))
         break
       case 'link': {
-        const href = safeHref(tok.href)
+        const href = safeMarkdownHref(tok.href)
         if (href === INCOMPLETE_LINK_HREF) {
           const span = node('span', 'sd-link is-pending')
           if (tok.tokens?.length) renderInlineTokens(span, tok.tokens)
@@ -160,7 +176,7 @@ function renderInlineTokens(target, tokens) {
       case 'image': {
         // Never emit remote <img> tags from untrusted LLM markdown (prevents tracking pixels & CSP violations).
         const label = tok.text || tok.title || 'Image'
-        const href = safeHref(tok.href)
+        const href = safeMarkdownHref(tok.href)
         if (href && href !== INCOMPLETE_LINK_HREF && /^https?:/i.test(href)) {
           const a = node('a', 'sd-link', label)
           a.href = href
@@ -358,15 +374,35 @@ function renderBlockToken(tok) {
   }
 }
 
-export function parseStreamdownTokens(rawText) {
+function lexStreamdown(rawText) {
   const input = String(rawText ?? '')
-  if (!input) return []
-  const healed = remend(input)
-  return marked.lexer(healed, { gfm: true, breaks: false }).filter(t => {
-    if (t.type === 'space' || t.type === 'def') return false
-    if ((t.type === 'html' || t.type === 'text') && !String(t.text ?? t.raw ?? '').trim()) return false
-    return true
-  })
+  if (!input) return { tokens: [], hasDef: false }
+  try {
+    const healed = remend(input)
+    const rawTokens = marked.lexer(healed, { gfm: true, breaks: false })
+    let hasDef = false
+    const tokens = []
+    for (const t of rawTokens) {
+      if (t.type === 'def') {
+        hasDef = true
+        continue
+      }
+      if (t.type === 'space') continue
+      if ((t.type === 'html' || t.type === 'text') && !String(t.text ?? t.raw ?? '').trim()) continue
+      tokens.push(t)
+    }
+    return { tokens, hasDef }
+  } catch {
+    // Deeply nested pathological markdown (e.g. thousands of nested blockquotes) degrades cleanly.
+    return {
+      tokens: [{ type: 'paragraph', raw: input, text: input, tokens: [{ type: 'text', text: input }] }],
+      hasDef: false,
+    }
+  }
+}
+
+export function parseStreamdownTokens(rawText) {
+  return lexStreamdown(rawText).tokens
 }
 
 export function renderStreamdown(host, rawText, { streaming = false } = {}) {
@@ -374,36 +410,42 @@ export function renderStreamdown(host, rawText, { streaming = false } = {}) {
   host.classList.add('sd-root')
   host.dataset.streaming = streaming ? 'true' : 'false'
 
-  const tokens = parseStreamdownTokens(rawText)
-  if (!tokens.length) {
+  try {
+    const { tokens, hasDef } = lexStreamdown(rawText)
+    if (!tokens.length) {
+      HOST_CACHE.delete(host)
+      host.replaceChildren()
+      return
+    }
+
+    const prev = hasDef ? [] : (HOST_CACHE.get(host) ?? [])
+    let shared = 0
+    while (
+      shared < prev.length
+      && shared < tokens.length
+      && prev[shared].key === `${tokens[shared].type}:${tokens[shared].raw}`
+      && host.childNodes[shared] === prev[shared].el
+    ) {
+      shared += 1
+    }
+
+    // Remove stale trailing nodes while preserving already-completed memoized blocks in place.
+    while (host.childNodes.length > shared) {
+      host.lastChild.remove()
+    }
+
+    const nextCache = prev.slice(0, shared)
+    for (let i = shared; i < tokens.length; i += 1) {
+      const tok = tokens[i]
+      const el = renderBlockToken(tok)
+      if (!el) continue
+      host.append(el)
+      nextCache.push({ key: `${tok.type}:${tok.raw}`, el })
+    }
+    HOST_CACHE.set(host, nextCache)
+  } catch {
     HOST_CACHE.delete(host)
-    host.replaceChildren()
-    return
+    const fallback = String(rawText ?? '')
+    host.replaceChildren(...(fallback ? [node('p', 'sd-p', fallback)] : []))
   }
-
-  const prev = HOST_CACHE.get(host) ?? []
-  let shared = 0
-  while (
-    shared < prev.length
-    && shared < tokens.length
-    && prev[shared].key === `${tokens[shared].type}:${tokens[shared].raw}`
-    && host.childNodes[shared] === prev[shared].el
-  ) {
-    shared += 1
-  }
-
-  // Remove stale trailing nodes while preserving already-completed memoized blocks in place.
-  while (host.childNodes.length > shared) {
-    host.lastChild.remove()
-  }
-
-  const nextCache = prev.slice(0, shared)
-  for (let i = shared; i < tokens.length; i += 1) {
-    const tok = tokens[i]
-    const el = renderBlockToken(tok)
-    if (!el) continue
-    host.append(el)
-    nextCache.push({ key: `${tok.type}:${tok.raw}`, el })
-  }
-  HOST_CACHE.set(host, nextCache)
 }
