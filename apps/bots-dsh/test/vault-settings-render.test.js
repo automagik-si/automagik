@@ -371,7 +371,7 @@ for (const [mode, provider] of [['compatibility', 'bitwarden'], ['managed', 'bit
     })
     const h = renderVaultSettings({ roster, call, after,
       run: async promise => { try { await promise; return true } catch { return false } } })
-    await h.openProvider('Bitwarden')
+    if (mode === 'managed') await h.openProvider('Bitwarden')
     h.button('Import from Bitwarden').props.onClick()
     await h.ready()
     const pick = async (item, suggested, rename) => {
