@@ -45652,7 +45652,7 @@ function UsagePage({ roster, actions, focusId }) {
     )
   );
 }
-var USAGE_CSS = TITLE_HEADER_CSS + `
+var USAGE_CSS = `
 .bt-settings-head:has(+ .bt-settings-usage:not([data-off])){display:none}
 .bt-settings-scroll.bt-settings-usage{gap:0}
 .bt-us,.bt-us *,.bt-us *::before,.bt-us *::after,.bt-us-back,.bt-us-tabs button,.bt-us-month-nav{box-sizing:border-box}
