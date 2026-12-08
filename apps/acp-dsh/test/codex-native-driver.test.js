@@ -10,6 +10,7 @@ import {
   CodexNativeRun,
   classifyCodexError,
   codexMcpConfigArgs,
+  nativeOffOverrides,
   toCodexUserInputs,
 } from '../src/host/codex-native.js'
 import { IMAGE_TITLE } from '../src/host/image.js'
@@ -676,6 +677,76 @@ test('CodexNativeRun: MCP collision shim uses 0700 dir, 0600 files, ELECTRON_RUN
 
   await run.stop()
   assert.equal(existsSync(mcpDir), false, 'collision shim temp dir must be cleaned up on exit/stop')
+})
+
+for (const [label, servers, table] of [
+  ['no server of its own', [], 'mcp_servers={}'],
+  ['one server of its own', ['personal'], 'mcp_servers={ personal = { enabled = false } }'],
+]) {
+  test(`#2483 CodexNativeRun: own tools off with ${label} keeps the bridge's entries after the mcp_servers table on argv`, async t => {
+    const dir = scratch(t)
+    const { file, argvLog } = fakeCodexBinary(dir)
+    const run = new CodexNativeRun({
+      name: 'Codex', driver: 'codex-native', command: process.execPath, args: [file], cwd: dir,
+      env: { CODEX_CONFIG: JSON.stringify(nativeOffOverrides({ servers })) },
+      mcpServers: [{ name: 'dsh', command: process.execPath, args: ['/tmp/bridge.js'], env: [{ name: 'DSH_BRIDGE_CREDENTIAL', value: 'tok-xyz' }] }],
+      startMs: 5000, requestMs: 5000,
+    })
+    t.after(() => run.stop().catch(() => {}))
+    await run.start()
+    const argv = readFileSync(argvLog, 'utf8').trim().split('\n').map(l => JSON.parse(l)).at(-1)
+    const at = argv.indexOf(table)
+    assert.notEqual(at, -1, 'the checked table is sent as it was checked')
+    assert.equal(argv.filter(a => a.startsWith('mcp_servers=')).length, 1)
+    for (const key of ['command', 'args', 'env_vars', 'startup_timeout_sec', 'tool_timeout_sec']) {
+      const entry = argv.findIndex(a => a.startsWith(`mcp_servers.dsh.${key}=`))
+      assert.ok(entry > at, `mcp_servers.dsh.${key} comes after the whole-table override, so Codex keeps it`)
+    }
+    assert.equal(argv.join(' ').includes('tok-xyz'), false)
+  })
+}
+
+test('#2483 CodexNativeRun: remembers the last bridge startupStatus, ignores other servers, and clears on respawn', async t => {
+  const dir = scratch(t)
+  const flagFile = join(dir, 'emit-status')
+  writeFileSync(flagFile, '1')
+  const bin = join(dir, 'fake-codex-startup-status.mjs')
+  writeFileSync(bin, `
+import { existsSync } from 'node:fs'
+import * as readline from 'node:readline'
+
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+rl.on('close', () => process.exit(0))
+rl.on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.id === undefined) return
+  if (msg.method === 'initialize') return send({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex-cli/0.173.0' } })
+  if (msg.method === 'model/list') return send({ jsonrpc: '2.0', id: msg.id, result: { data: [{ id: 'gpt-6-sol', model: 'gpt-6-sol', isDefault: true }] } })
+  if (msg.method === 'account/read') return send({ jsonrpc: '2.0', id: msg.id, result: { account: { email: 'fixture@example.test' }, requiresOpenaiAuth: false } })
+  if (msg.method === 'thread/start') {
+    if (existsSync(${JSON.stringify(flagFile)})) {
+      send({ jsonrpc: '2.0', method: 'mcpServer/startupStatus/updated', params: { name: 'dsh', status: 'starting', error: null } })
+      send({ jsonrpc: '2.0', method: 'mcpServer/startupStatus/updated', params: { name: 'dsh', status: 'failed', error: 'spawn ENOENT' } })
+      send({ jsonrpc: '2.0', method: 'mcpServer/startupStatus/updated', params: { name: 'person_server', status: 'failed', error: 'other server' } })
+    }
+    return send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr_1' }, model: 'gpt-6-sol' } })
+  }
+  send({ jsonrpc: '2.0', id: msg.id, result: {} })
+})
+`)
+  const mcpServers = [{ name: 'dsh', command: process.execPath, args: ['/tmp/bridge.js'] }]
+  const run = new CodexNativeRun({
+    name: 'Codex', driver: 'codex-native', command: process.execPath, args: [bin], cwd: dir,
+    mcpServers, startMs: 5000, requestMs: 5000,
+  })
+  t.after(() => run.stop().catch(() => {}))
+  await run.start()
+  assert.deepEqual(run.bridgeStartup, { status: 'failed', error: 'spawn ENOENT' })
+  rmSync(flagFile)
+  await run.fork({ cwd: dir, mcpServers })
+  assert.equal(run.bridgeStartup, undefined)
 })
 
 test('CodexNativeRun handles inputModalities, IMAGE_TITLE imageGeneration, model/rerouted and closeSession unsubscribe', async (t) => {
