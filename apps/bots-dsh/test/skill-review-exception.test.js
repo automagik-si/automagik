@@ -27,6 +27,17 @@ const stop = { type: 'finish', reason: { kind: 'stop' } }
 const finding = (area, file = 'SKILL.md') => JSON.stringify({ file, line: null, area, severity: 'low', reason: 'Synthetic classification.' })
 const report = area => `{"findings":[${finding(area)}],"overflow":false}`
 const read = path => JSON.parse(fs.readFileSync(path, 'utf8'))
+function findNode(node, matches) {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findNode(child, matches)
+      if (found) return found
+    }
+    return undefined
+  }
+  if (matches(node)) return node
+  return node?.props?.children && findNode(node.props.children, matches)
+}
 
 function home(t) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'skill-exception-'))
@@ -283,11 +294,11 @@ for (const warn of [false, true]) {
     const screen = mountComponent(owner)
     screen()
     await tick()
-    const formView = screen().props.children.find(child => child?.type?.name === 'SkillForm')
+    const formView = findNode(screen(), child => child?.type?.name === 'SkillForm')
     assert.equal(formView.props.report.needsConfirm, warning.needsConfirm)
     const renderForm = mountComponent(formView)
     const rendered = renderForm()
-    const instructions = rendered.props.children.find(child => child?.props?.label === 'Skill instructions')
+    const instructions = findNode(rendered, child => child?.props?.label === 'Skill instructions')
     assert.equal(instructions.props.value, input.content)
     await rendered.props.onSubmit({ preventDefault() {} })
     const submitted = web.calls.findLast(row => row.body.endpoint === 'skill-library-save' && !row.body.payload.poll)

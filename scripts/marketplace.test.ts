@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { INDEX_PATH, LEGACY_REPO_URL, REPO_URL, REPO_URLS, VETTED, checkIndex, pinIndex, unlisted } from './marketplace';
 import { pluginNames } from './release-plugins';
 
@@ -17,7 +19,96 @@ const indexWith = (source: Record<string, unknown>, version = team.version, engi
 
 type IndexPlugin = { name: string; versions: { source: { url: string; path?: string } }[] };
 
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', [
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args,
+  ], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function withGitRepo(testRepo: (repo: string, root: string) => void): void {
+  const root = mkdtempSync(join(tmpdir(), 'marketplace-test-'));
+  try {
+    const repo = join(root, 'repo');
+    git(root, 'init', '--object-format=sha1', '--initial-branch=main', repo);
+    testRepo(repo, root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 describe('market index', () => {
+  test('checks the complete published index', () => {
+    expect(checkIndex(JSON.parse(readFileSync(INDEX_PATH, 'utf8')), repoDir)).toEqual([]);
+  });
+
+  test('accepts an ancestor but rejects an existing commit outside HEAD and a shallow boundary', () => {
+    withGitRepo((repo, root) => {
+      writeFileSync(join(repo, 'package.json'), JSON.stringify(team));
+      git(repo, 'add', 'package.json');
+      git(repo, 'commit', '-m', 'Add package');
+      const ancestor = git(repo, 'rev-parse', 'HEAD');
+      git(repo, 'commit', '--allow-empty', '-m', 'Move HEAD forward');
+      const tip = git(repo, 'rev-parse', 'HEAD');
+      const unrelated = git(repo, 'commit-tree', 'HEAD^{tree}', '-m', 'Unrelated commit');
+      const indexAt = (commit: string) => indexWith({ type: 'git', url: REPO_URL, commit });
+      const unreachable = (commit: string) => `${team.name}@${team.version}: commit ${commit} is not reachable from HEAD`;
+      expect(checkIndex(indexAt(ancestor), repo)).toEqual([]);
+      expect(checkIndex(indexAt(unrelated), repo)).toEqual([unreachable(unrelated)]);
+
+      const shallow = join(root, 'shallow');
+      git(root, 'clone', '--depth=1', pathToFileURL(repo).href, shallow);
+      expect(checkIndex(indexAt(tip), shallow)).toEqual([]);
+      expect(checkIndex(indexAt(ancestor), shallow)).toEqual([`${unreachable(ancestor)} (this clone is shallow)`]);
+    });
+  });
+
+  test('checks shared manifests per entry and preserves the order of manifest errors', () => {
+    withGitRepo((repo) => {
+      const manifest = { name: team.name, version: '1.0.0', engines: { dsh: '^1.0.0' }, description: 'Olá' };
+      for (const folder of ['valid', 'broken', 'tree/package.json', 'link']) {
+        mkdirSync(join(repo, folder), { recursive: true });
+      }
+      writeFileSync(join(repo, 'valid/package.json'), JSON.stringify(manifest, null, 2) + '\n');
+      writeFileSync(join(repo, 'broken/package.json'), '{"name":\n');
+      writeFileSync(join(repo, 'tree/package.json/child'), 'a file in the tree');
+      // Even a symlink whose blob bytes are valid manifest JSON must fail the file-mode check.
+      symlinkSync(JSON.stringify(manifest), join(repo, 'link/package.json'));
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-m', 'Add manifest fixtures');
+      const commit = git(repo, 'rev-parse', 'HEAD');
+      const versionAt = (path: string, version: string, dsh = '^1.0.0') => ({
+        version, publishTimestamp: 1, engines: { dsh }, source: { type: 'git', url: REPO_URL, commit, path },
+      });
+      const index = {
+        format: 1,
+        title: { en: 'Test' },
+        plugins: [{
+          name: team.name,
+          versions: [
+            versionAt('missing', '1.0.1'),
+            versionAt('valid', '1.0.0', '^2.0.0'),
+            versionAt('broken', '1.0.2'),
+            versionAt('valid', '1.0.3'),
+            versionAt('tree', '1.0.4'),
+          ],
+        }, {
+          name: '@automagik/other-dsh',
+          versions: [versionAt('valid', '1.0.0')],
+        }],
+      };
+      expect(checkIndex(index, repo)).toEqual([
+        `${team.name}@1.0.1: ${commit} has no missing/package.json`,
+        `${team.name}@1.0.0: lists dsh ^2.0.0 but its package.json declares ^1.0.0`,
+        `${team.name}@1.0.2: ${commit} has no broken/package.json`,
+        `${team.name}@1.0.3: ${commit.slice(0, 9)}:valid/package.json is ${team.name}@1.0.0`,
+        `${team.name}@1.0.4: ${commit} has no tree/package.json`,
+        `@automagik/other-dsh@1.0.0: ${commit.slice(0, 9)}:valid/package.json is ${team.name}@1.0.0`,
+      ]);
+      const link = { ...index, plugins: [{ name: team.name, versions: [versionAt('link', '1.0.0')] }] };
+      expect(checkIndex(link, repo)).toEqual([`${team.name}@1.0.0: ${commit} has no link/package.json`]);
+    });
+  });
+
   test('lists every plugin of this repository, by its folder, and otherwise only vetted forks', () => {
     const index = JSON.parse(readFileSync(INDEX_PATH, 'utf8'));
     const ours = index.plugins.filter((plugin: IndexPlugin) => REPO_URLS.includes(plugin.versions[0]?.source.url));

@@ -579,8 +579,10 @@ test('G6 a Session left behind follows the next pick; a change in place makes gr
 // the closing line stay); the same follow onto a native model is whole.
 const longGroupLog = (b) => {
   const events = []
+  // Ordinary words keep these lines long enough for the replay cap and cheap to redact.
+  const padding = 'log entry '.repeat(298) + 'log entry.'
   for (let n = 0; n < 60; n += 1) {
-    events.push({ type: 'user/message', seq: 2 * n + 1, time: n, data: { content: [{ type: 'text', text: `[Group chat] round ${n} ${'x'.repeat(2990)}` }], source: ROOM_CALL } })
+    events.push({ type: 'user/message', seq: 2 * n + 1, time: n, data: { content: [{ type: 'text', text: `[Group chat] round ${n} ${padding}` }], source: ROOM_CALL } })
     events.push({ type: 'assistant/message', seq: 2 * n + 2, time: n, data: { message: { content: [{ type: 'text', text: `answer ${n}` }] } } })
   }
   b.logOf.set('g1', events)

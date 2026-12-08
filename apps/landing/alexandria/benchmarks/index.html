@@ -8,9 +8,9 @@
   <link rel="canonical" href="https://automagik.si/alexandria/benchmarks/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
-  <link rel="stylesheet" href="/alexandria/alexandria.css?v=ed3378d6">
-  <script src="/alexandria/theme.js?v=b4a67112"></script>
-  <script type="module" src="/alexandria/alexandria.js?v=b4a67112"></script>
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=5b4e22ff">
+  <script src="/alexandria/theme.js?v=0811a265"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=0811a265"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -43,11 +43,36 @@
 
   <main id="main" class="wrap" data-alex-page="benchmarks">
     <header class="hero hero-monument bench-hero">
-      <p class="epigraph">Distributed Open Intelligence · Live Evolution</p>
+      <p class="epigraph">Distributed Open Intelligence · Live Multi-Model Benchmarks</p>
       <h1>Alex-Bench</h1>
-      <p class="intro">Live evolution of <strong>model: alex</strong> — growing Open Intelligence by combining and distributing specialized open-weight models, not betting on one model.</p>
+      <p class="intro">Visual comparisons of <strong>model: alex</strong> against Vanilla Qwen4-35B, open-weight peers, frontier models, and 14 coding agent harnesses.</p>
     </header>
     <p id="benchmarks-status" class="load-alert" role="alert" hidden></p>
+
+    <nav id="bench-section-nav" class="bench-section-nav" aria-label="Jump to benchmark chart section">
+      <a href="#aa-3up-section">3-Up Snapshot</a>
+      <a href="#alex-evolution-section">Alex Evolution</a>
+      <a href="#aa-multi-model-section">Multi-Model Charts</a>
+      <a href="#aa-pareto-section">Pareto Frontier</a>
+      <a href="#coding-harnesses-section">Coding Harnesses</a>
+      <a href="#ptbr-section">PT-BR Exams</a>
+      <a href="#unslop-section">Unslop v2</a>
+      <a href="#quant-curve-section">Quant &amp; Routers</a>
+    </nav>
+
+    <section id="aa-3up-section" class="section aa3-section" aria-labelledby="aa3-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Side-by-Side Comparison · Alex vs. Vanilla Qwen4 &amp; Frontier</p>
+          <h2 id="aa3-title">Intelligence, Energy &amp; Price at a Glance</h2>
+        </div>
+        <div class="scoreboard-actions">
+          <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
+          <a class="scoreboard-drawer-link" href="#methodology-drawer">Methodology &amp; Raw Feeds ↓</a>
+        </div>
+      </div>
+      <div id="aa-3up-host" class="aa3-host"></div>
+    </section>
 
     <section id="alex-evolution-section" class="section evo-section" aria-labelledby="evo-title">
       <div class="section-heading">
@@ -55,12 +80,42 @@
           <p class="eyebrow">Distributed Multi-Model Climb · Update by Update</p>
           <h2 id="evo-title">Alex Evolution</h2>
         </div>
-        <div class="scoreboard-actions">
-          <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
-          <a class="scoreboard-drawer-link" href="#methodology-drawer">Methodology &amp; Raw Feeds ↓</a>
-        </div>
+        <a class="scoreboard-drawer-link" href="#aa-multi-model-section">All 22-Model Charts ↓</a>
       </div>
       <div id="alex-evolution-host" class="evo-host"></div>
+    </section>
+
+    <section id="aa-multi-model-section" class="section aa-studio-section" aria-labelledby="aa-multi-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">22 Models · Zero-Max Production Effort · Local Receipts + Official AA v5.0.2</p>
+          <h2 id="aa-multi-title">Multi-Model Leaderboards &amp; Economics</h2>
+        </div>
+        <a class="button" href="/alexandria/models/">Sortable Models Table →</a>
+      </div>
+      <div id="aa-multi-model-host" class="aa-studio-host"></div>
+    </section>
+
+    <section id="aa-pareto-section" class="section aa-studio-section" aria-labelledby="aa-pareto-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Intelligence vs. Price, Task Time &amp; Measured Energy</p>
+          <h2 id="aa-pareto-title">Multi-Model Pareto Frontier</h2>
+        </div>
+        <a class="button" href="/alexandria/open/#silicon-efficiency">Silicon Energy Ledger →</a>
+      </div>
+      <div id="aa-pareto-host" class="aa-studio-host"></div>
+    </section>
+
+    <section id="coding-harnesses-section" class="section aa-studio-section" aria-labelledby="coding-harnesses-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">14 Harnesses on GLM-5.3-Flash · Live alex 0.5.0 TB 4.1 Run</p>
+          <h2 id="coding-harnesses-title">Coding Agent Harness Comparisons</h2>
+        </div>
+        <a class="scoreboard-drawer-link" href="https://artificialanalysis.ai/agents/coding-agents?coding-agents-harness-model=glm-5-3-flash" rel="noopener noreferrer">Artificial Analysis ↗</a>
+      </div>
+      <div id="coding-harnesses-host" class="aa-studio-host"></div>
     </section>
 
     <section class="scoreboard-plinth" aria-labelledby="scoreboard-title">

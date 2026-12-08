@@ -190,7 +190,7 @@ denied except for local dispatch of the provider's own
 JWKS lookup for logout verification. No Cloudflare credentials are needed.
 The cross-runtime limiter test uses two independent workerd runtimes sharing D1.
 
-`test/service.test.ts` follows an account owner adding a second passkey,
+`test/service-passkeys.test.ts` follows an account owner adding a second passkey,
 signing in with it, listing both passkeys, renaming one and deleting it.
 It checks the fields returned to the owner and the responses for a missing or
 stale session, another account's passkey and deletion of the last sign-in method.

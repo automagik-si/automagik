@@ -64,9 +64,8 @@ beforeEach(async () => {
   });
   const db = await runtime.getD1Database('DB');
   await migrate(db);
-  for (const sql of clientSeedSQL(digest(cloudSecret)).split(';').filter(Boolean)) {
-    await db.prepare(sql).run();
-  }
+  const seed = clientSeedSQL(digest(cloudSecret)).split(';').filter(Boolean);
+  await db.batch(seed.map(sql => db.prepare(sql)));
   cookie = '';
   ip = 1;
 });

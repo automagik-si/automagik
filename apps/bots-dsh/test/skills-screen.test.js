@@ -23,6 +23,7 @@ const { outputFiles } = await build({
   stdin: { contents: `
     export { AccountLauncher } from './src/client/sidebar.js'
     export { SkillsScreen, skillFileBytes } from './src/client/skills-screen.js'
+    export { filterSkills } from './src/client/skills-board.js'
     export { BotSkills } from './src/client/bot-skills.js'
     export { hostText, installLocale } from './src/client/i18n.js'
     export { teamActions } from './src/client/team-actions.js'
@@ -41,6 +42,15 @@ const text = node => Array.isArray(node) ? node.map(text).join('')
   : typeof node === 'string' ? node : node?.props ? text(node.props.children) : ''
 const match = (node, label) => walk(node, entry => entry.props?.['aria-label'] === label ||
   (entry.type === 'button' && text(entry) === label))[0]
+const view = (render, name) => walk(render(), node => node.type?.name === name)[0]
+const skillButton = (tree, name) => walk(tree, node => node.props?.className === 'bt-skb-open' &&
+  walk(node, child => child.props?.className === 'bt-skb-skill-name' && text(child) === name).length)[0]
+const openSkill = (render, name) => skillButton(render(), name).props.onClick()
+function mountView(fixture, render, name) {
+  const node = view(render, name)
+  assert.ok(node, name)
+  return fixture.mount(node.type, node.props)
+}
 const group = () => ({ skills: [], active: {} })
 const flush = () => new Promise(resolve => setImmediate(resolve))
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
@@ -102,7 +112,7 @@ test('the Account menu opens the keyed Skills screen for the owner', t => {
     const { AccountLauncher, mount } = fixture(t, role)
     const selected = []
     const render = mount(AccountLauncher, { seat: false, actions: {
-      selectPanel: id => selected.push(id), signInEntry: () => null,
+      closePanel: () => selected.push('close'), selectPanel: id => selected.push(id), signInEntry: () => null,
     } })
     const button = match(render(), 'Account')
     button.props.ref.current = { getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0 }) }
@@ -110,7 +120,7 @@ test('the Account menu opens the keyed Skills screen for the owner', t => {
     const item = match(render(), 'Skills')
     if (role === 'owner') item.props.onClick()
     else assert.equal(item, undefined)
-    assert.deepEqual(selected, role === 'owner' ? ['automagik-skills'] : [])
+    assert.deepEqual(selected, role === 'owner' ? ['close', 'automagik-skills'] : [])
   }
 })
 
@@ -136,17 +146,22 @@ test('the Skills screen submits text and the original file bytes', async t => {
   const title = walk(sub, node => node.type === 'h1')[0]
   assert.equal(text(title), 'Skills')
   assert.equal(title.props.className, undefined)
-  assert.equal(add.type, 'button')
-  assert.equal(text(add), 'New skill')
-  const empty = walk(render(), node => node.props?.className === 'bt-set-card' && text(node) === 'No skills yet.')
-  assert.equal(empty.length, 1)
-  const line = [empty[0].props.children].flat().filter(Boolean)[0]
-  assert.equal(line.type, 'div')
-  assert.equal(line.props.className, 'bt-set-row')
-  assert.equal(line.props.children[0].type, 'span')
-  assert.equal(line.props.children[0].props.className, 'bt-set-hint')
-  assert.equal(walk(render(), node => node.type === 'p' && text(node) === 'No skills yet.').length, 0)
-  match(render(), 'New skill').props.onClick()
+  assert.equal(add, undefined)
+  const empty = walk(main, node => node.props?.className === 'bt-skb-empty')[0]
+  assert.equal(text(walk(empty, node => node.type === 'h2')[0]), 'No skills yet.')
+  const create = walk(main, node => node.type === 'button' && text(node) === 'New skill')
+  assert.equal(create.length, 1)
+  assert.equal(create[0], match(empty, 'New skill'))
+  assert.equal(create[0].props.className, 'bt-skb-btn bt-skb-primary')
+  assert.equal(create[0].props.children[0].type.name, 'PlusIcon')
+  for (const label of ['From text', 'From file', 'From link', 'From folder']) assert.ok(match(empty, label))
+  assert.equal(walk(main, node => node.type === 'table').length, 0)
+  assert.equal(match(main, 'Search skills'), undefined)
+  create[0].props.onClick()
+  const composing = render()
+  assert.equal(walk(composing, node => node.type === 'table' || node.props?.className === 'bt-skb-empty').length, 0)
+  const banner = walk(composing, node => node.props?.className === 'bt-skb-draft-row')[0]
+  assert.match(text(banner), /New skill.*Draft · unassigned/)
   const form = walk(render(), entry => typeof entry.type === 'function' && entry.type.name === 'SkillForm')[0]
   const renderForm = f.mount(form.type, form.props)
   const fields = () => walk(renderForm(), entry => typeof entry.type === 'function' && entry.type.name === 'Field')
@@ -160,12 +175,15 @@ test('the Skills screen submits text and the original file bytes', async t => {
     const button = match(segmented(), label)
     assert.equal(button.type, 'button')
     assert.equal(button.props.className, undefined)
+    assert.equal(button.props.children[0].type().type, 'svg')
   }
   assert.equal(match(segmented(), 'From folder'), undefined)
-  assert.ok(match(renderForm(), 'From folder'))
+  assert.equal(match(renderForm(), 'From folder').props.children[0].type().type, 'svg')
   match(renderForm(), 'From link').props.onClick()
   assert.equal(segmented().props.value, 'link')
   assert.equal(match(segmented(), 'From link').props['aria-pressed'], true)
+  const updatedBanner = walk(render(), node => node.props?.className === 'bt-skb-draft-row')[0]
+  assert.equal(walk(updatedBanner, node => node.props?.className === 'bt-skb-glyph')[0].props['data-kind'], 'link')
   match(renderForm(), 'From text').props.onClick()
   for (const [label, value] of [['Name', 'fixture'], ['Skill instructions', 'Fixture body']]) {
     fields().find(field => field.props.label === label).props.onChange(value)
@@ -194,7 +212,7 @@ test('Bot and Solver Details both add and remove and show a nonblocking warning'
     const warning = 'Many active skills use more of the model’s context.'
     const changes = []
     const props = { bot: { id: 'a', role }, roster: {}, actions: {
-      skillLibrary: async () => ({ skills: [{ name: 'fixture' }], active: { a: [...active] } }),
+      skillLibrary: async () => ({ skills: [{ name: 'fixture', description: 'Fixture description' }], active: { a: [...active] } }),
       setBotSkill: async (id, name, attached, mode) => {
         changes.push([id, name, attached, mode])
         if (attached) active.push({ name, mode })
@@ -213,19 +231,25 @@ test('Bot and Solver Details both add and remove and show a nonblocking warning'
     await flush()
     const modeInput = (tree, label) => walk(tree, node => typeof node.type === 'function' && node.props.label === label)[0]
     assert.equal(modeInput(render(), 'New skill mode').props.mode, 'manual')
+    assert.equal(modeInput(render(), 'New skill mode').props.ribbon, undefined)
     match(render(), 'Add skill').props.onChange({ target: { value: 'fixture' } })
     await flush()
     assert.doesNotMatch(text(render()), /Many active skills/)
+    assert.equal(modeInput(render(), 'Mode for fixture').props.ribbon, true)
+    const ribbon = modeInput(render(), 'Mode for fixture')
+    assert.equal(ribbon.type(ribbon.props).props.children[0].props.className, 'bt-bsk-ribbon')
+    assert.equal(walk(render(), node => node.props?.className === 'bt-bsk-desc').length, 1)
     modeInput(render(), 'Mode for fixture').props.onChange('automatic')
     await flush()
     assert.match(text(render()), /Many active skills/)
+    assert.equal(match(render(), 'Remove').props.className, 'bt-bsk-quiet')
     match(render(), 'Remove').props.onClick()
     await flush()
     assert.deepEqual(changes, [['a', 'fixture', true, 'manual'], ['a', 'fixture', 'automatic'], ['a', 'fixture', false, undefined]])
   }
 })
 
-test('Antigravity OFF localizes the nonblocking warning beside Add skill and active skills', async t => {
+test('Antigravity OFF localizes one nonblocking warning after the add controls', async t => {
   const f = fixture(t)
   const locale = fakeLocale()
   locale.addLanguage({ id: 'pt-BR', label: 'Português (Brasil)', fallback: 'en' })
@@ -256,12 +280,12 @@ test('Antigravity OFF localizes the nonblocking warning beside Add skill and act
   await flush()
   const warnings = tree => walk(tree, node => node.props?.role === 'status' && text(node) === guidance)
   const tree = render()
-  const [before, after] = warnings(tree)
-  assert.equal(warnings(tree).length, 2)
+  const [before] = warnings(tree)
+  assert.equal(warnings(tree).length, 1)
   const add = match(tree, locale.bind('omni-ui')('Add skill'))
   const children = tree.props.children
   assert.equal(children.indexOf(before), children.findIndex(node => walk(node, child => child === add).length > 0) + 1)
-  assert.equal(children.indexOf(after), children.findIndex(node => Array.isArray(node) && text(node).includes('first')) + 1)
+  assert.equal(children[children.indexOf(before) - 1].props.className, 'bt-bsk-add')
   assert.equal(add.props.disabled, false)
   add.props.onChange({ target: { value: 'second' } })
   await flush()
@@ -426,8 +450,8 @@ test('owner Edit reconfirms a held checker warning from the saved file', { timeo
   const render = ui.mount(screen.type, screen.props)
   render()
   await flush()
-  match(render(), 'Edit').props.onClick()
-  await flush()
+  await openSkill(render, name)
+  match(mountView(ui, render, 'SkillDetails')(), 'Edit').props.onClick()
   const editor = walk(render(), entry => entry.type?.name === 'SkillForm')[0]
   assert.equal(editor.props.item.content, content, 'the authenticated Edit GET includes the saved instructions')
   assert.equal(editor.props.item.description, description)
@@ -533,20 +557,22 @@ test('a held row reviews stored bytes in one click and exposes all findings with
   const render = f.mount(screen.type, screen.props)
   render()
   await flush()
-  assert.match(text(render()), /model has not reviewed/)
-  match(render(), 'Review skill').props.onClick()
+  await openSkill(render, item.name)
+  const detail = () => mountView(f, render, 'SkillDetails')()
+  assert.match(text(detail()), /model has not reviewed/)
+  match(detail(), 'Review skill').props.onClick()
   await flush()
   assert.deepEqual(JSON.parse(JSON.stringify(submissions)), [{ name: 'notes', edit: true, reviewHash: item.hash }])
-  const body = text(render())
+  const body = text(detail())
   assert.ok(body.includes(blocked))
   assert.match(body, /A deterministic warning.*SKILL.md:5/)
   assert.match(body, /Prompt injection.*A synthetic finding.*SKILL.md:7/)
-  assert.equal(match(render(), 'Save changes'), undefined)
+  assert.equal(match(detail(), 'Save changes'), undefined)
 
   next = { refused: true, message: noModel, findings: [] }
-  match(render(), 'Review skill').props.onClick()
+  match(detail(), 'Review skill').props.onClick()
   await flush()
-  assert.ok(text(render()).includes(noModel))
+  assert.ok(text(detail()).includes(noModel))
   const locale = fakeLocale()
   locale.addLanguage({ id: 'pt-BR', label: 'Português (Brasil)', fallback: 'en' })
   locale.register('omni-ui', 'pt-BR', JSON.parse(readFileSync(
@@ -626,8 +652,7 @@ test('#2078 Skills shows owner folders, both tree reports, and submits only a to
   const second = f.mount(owner.type, owner.props)
   second()
   await flush()
-  match(second(), 'Edit').props.onClick()
-  await flush()
+  await openSkill(second, row.name)
   const edit = walk(second(), node => node.type?.name === 'TreeForm')[0]
   const renderEdit = f.mount(edit.type, edit.props)
   const input = walk(renderEdit(), node => node.props?.type === 'file')[0]
@@ -640,7 +665,9 @@ test('#2078 Skills shows owner folders, both tree reports, and submits only a to
   assert.match(text(refusal.type(refusal.props)), /Not saved: prompt injection.*Prompt injection/)
   const diff = walk(refused, node => node.type?.name === 'TreeDiff')[0]
   const renderedDiff = diff.type(diff.props)
-  assert.match(text(renderedDiff), /Changed files.*- old guide\n\+ new guide/)
+  assert.match(text(renderedDiff), /Changed files/)
+  const changed = walk(renderedDiff, node => node.props?.className?.startsWith('bt-skb-sheet-line bt-skb-diff-'))
+  assert.deepEqual(changed.map(text), ['1- old guide', '2+ new guide'])
   assert.deepEqual(walk(renderedDiff, node => node.type?.name === 'SkillReport').map(node => node.props.title), ['New findings', 'Gone findings'])
 
   const locale = fakeLocale()
@@ -648,10 +675,14 @@ test('#2078 Skills shows owner folders, both tree reports, and submits only a to
   locale.register('omni-ui', 'pt-BR', JSON.parse(readFileSync(
     new URL('../../locale-pt-br-dsh/src/client/locales/pt-BR/omni-ui.json', import.meta.url), 'utf8')))
   t.after(f.installLocale(locale))
+  const treeNote = () => {
+    const detail = walk(mountView(f, second, 'TreeForm')(), node => node.type?.name === 'TreeDetails')[0]
+    return text(detail.type(detail.props))
+  }
   locale.setLocale('zh')
-  assert.match(text(second()), /Bot 只会收到 SKILL.md 的正文/)
+  assert.match(treeNote(), /Bot 只会收到 SKILL.md 的正文/)
   locale.setLocale('pt-BR')
-  assert.match(text(second()), /O Bot recebe só o texto do SKILL.md/)
+  assert.match(treeNote(), /O Bot recebe só o texto do SKILL.md/)
 })
 
 test('#2078 Skills presents archive upload to admins and keeps the folder picker owner-only', async t => {
@@ -734,11 +765,19 @@ test('#2079 F1a recovers a clean update card, applies its original token and dro
   const ui = linkScreen(t, { recovered: recoverLink(linkReport), row: linkRow, save: () => ({ saved: true }) })
   ui.render()
   await flush()
-  assert.match(text(ui.render()), /Held: prompt injection/)
+  assert.ok(walk(ui.render(), node => node.props?.['data-status'] === 'held').length)
   const update = ui.child('LinkUpdate')
   const card = update()
-  assert.match(text(card), /New endpoints.*api\.changed\.example.*New scripts.*scripts\/run\.sh.*Fixture Bot/)
-  assert.ok(walk(card, node => node.type?.name === 'TreeDiff')[0])
+  assert.match(text(card), /Fixture Bot.*New endpoints.*api\.changed\.example.*New scripts.*scripts\/run\.sh/)
+  const chips = walk(card, node => node.props?.className === 'bt-skb-revision').slice(1)
+  assert.deepEqual(chips.map(revision => walk(revision, node => node.type === 'code').map(text)), [
+    [linkSource.host, linkSource.ref, 'a'.repeat(12)], [linkSource.host, linkSource.ref, 'b'.repeat(12)],
+  ])
+  assert.ok(walk(card, node => node.type === 'dl' && node.props?.className === 'bt-skb-delta')[0])
+  const diff = walk(card, node => node.type?.name === 'TreeDiff')[0]
+  const diffCard = diff.type(diff.props)
+  assert.ok(walk(diffCard, node => node.type === 'details' && node.props?.className === 'bt-skb-disclosure')[0])
+  assert.ok(walk(diffCard, node => node.props?.className === 'bt-skb-sheet-line bt-skb-diff-add')[0])
   await match(card, 'Apply').props.onClick()
   assert.deepEqual(ui.requests, [{ update: 'apply', token: 'original-token', name: linkRow.name }])
 
@@ -754,11 +793,14 @@ test('#2079 F1a recovers Up to date on a held link and keeps Check without re-ac
   const ui = linkScreen(t, { recovered: recoverLink({ upToDate: true, held: linkRow.held, checkedAt: linkSource.fetchedAt }), row: linkRow })
   ui.render()
   await flush()
-  assert.match(text(ui.render()), /Up to date.*checked/)
-  assert.match(text(ui.render()), /Held: prompt injection/)
-  assert.ok(match(ui.render(), 'Check for update'))
-  assert.ok(match(ui.render(), 'Delete'))
-  assert.equal(match(ui.render(), 'Review skill'), undefined)
+  assert.doesNotMatch(text(ui.render()), /Up to date.*checked/)
+  await openSkill(ui.render, linkRow.name)
+  const detail = ui.child('LinkDetails')()
+  assert.match(text(detail), /Held: prompt injection/)
+  assert.match(text(detail), /Up to date.*checked/)
+  assert.ok(match(detail, 'Check for update'))
+  assert.ok(match(detail, 'Delete'))
+  assert.equal(match(detail, 'Review skill'), undefined)
   assert.deepEqual(ui.requests, [])
 })
 
@@ -870,7 +912,8 @@ test('#2079 source damaged link Check renders the verified files and Apply write
   f.upstream('LINK-BODY-2')
   const render = f.panel()
   await flush()
-  await match(render(), 'Check for update').props.onClick()
+  await openSkill(render, f.name)
+  await match(mountView(f.ui, render, 'LinkDetails')(), 'Check for update').props.onClick()
   const update = walk(render(), node => node.type?.name === 'LinkUpdate')[0]
   assert.ok(update)
   const card = f.ui.mount(update.type, update.props)()
@@ -893,7 +936,8 @@ test('#2079 source Check completed with the panel closed recovers its original t
   f.delayOpen(() => { opened.resolve(); return release.promise })
   const first = f.panel()
   await flush()
-  const checking = match(first(), 'Check for update').props.onClick()
+  await openSkill(first, f.name)
+  const checking = match(mountView(f.ui, first, 'LinkDetails')(), 'Check for update').props.onClick()
   await opened.promise
   const id = f.requests.find(request => request.update === 'check').operation
   match(first(), 'Back').props.onClick()
@@ -935,7 +979,7 @@ test('#2079 source link create preview renders declared key names before Save', 
   assert.ok(match(card, 'Save'))
 })
 
-test('2160 fallback review names the model in the library row and confirmation report', async t => {
+test('2160 fallback review names the model in the workbench and confirmation report', async t => {
   const f = fixture(t, 'owner')
   const fallback = { status: 'done', via: 'fallback', model: 'fixture/model', modelName: 'Fixture Model' }
   const owner = f.mount(f.SkillsScreen, {
@@ -944,6 +988,7 @@ test('2160 fallback review names the model in the library row and confirmation r
         { name: 'fallback-item', description: 'Fixture.', review: fallback },
         { name: 'background-item', description: 'Fixture.', review: { status: 'done', model: 'fixture/background' } },
       ] }),
+      getSkill: async name => ({ name, description: 'Fixture.', review: name === 'fallback-item' ? fallback : { status: 'done' } }),
       saveSkill: async () => ({ needsConfirm: 'fixture-receipt', findings: [{ severity: 'medium', reason: 'Fixture warning.' }], review: fallback }),
     },
     rosterSource: { subscribe() {}, getSnapshot: () => ({}) },
@@ -951,24 +996,25 @@ test('2160 fallback review names the model in the library row and confirmation r
   const render = f.mount(owner.type, owner.props)
   render()
   await flush()
-  const rows = walk(render(), node => node.props?.className === 'bt-connector bt-skill-row')
+  const rows = walk(render(), node => node.type === 'tr' && !!walk(node, child => child.props?.className === 'bt-skb-skill-name').length)
   assert.equal(rows.length, 2)
   for (const [index, name] of ['fallback-item', 'background-item'].entries()) {
-    const kids = [rows[index].props.children].flat().filter(Boolean)
-    assert.deepEqual(kids.map(kid => kid.props.className), ['bt-connector-text', 'bt-actions'])
-    const lines = [kids[0].props.children].flat().filter(Boolean)
-    assert.deepEqual(lines.map(line => line.type), ['span', 'span', 'span'])
-    assert.deepEqual(lines.map(line => line.props.className), ['bt-connector-name', 'bt-connector-status', 'bt-set-hint'])
-    assert.equal(text(lines[0]), name)
-    assert.equal(text(lines[1]), 'Fixture.')
-    assert.match(text(lines[2]), /^From text · Verified/)
-    assert.equal(text(lines[2]).includes('Fixture.'), false)
-    assert.ok(match(kids[1], 'Edit'))
-    assert.ok(match(kids[1], 'Delete'))
+    const row = rows[index]
+    const open = skillButton(row, name)
+    assert.ok(walk(open, node => node.props?.className === 'bt-skb-glyph')[0])
+    assert.equal(walk(row, node => node.type === 'p').length, 0)
+    const meta = walk(row, node => node.props?.className === 'bt-skb-meta')[0]
+    assert.equal(text(meta), 'Verified')
+    assert.equal(walk(meta, node => node.props?.['data-status'] === 'verified').length, 1)
+    await openSkill(render, name)
+    const detail = mountView(f, render, 'SkillDetails')()
+    assert.ok(match(detail, 'Edit'))
+    assert.ok(match(detail, 'Delete'))
+    assert.match(text(detail), /Fixture\./)
+    assert.match(text(detail), index === 0 ? /Reviewed by Fixture Model \(fallback\)/ : /Reviewed by a model/)
   }
   assert.equal(walk(render(), node => String(node.props?.className ?? '').includes('bt-connector-head')).length, 0)
-  assert.match(text(render()), /Reviewed by Fixture Model \(fallback\)/)
-  assert.match(text(render()), /Reviewed by a model/)
+  assert.doesNotMatch(text(render()), /Reviewed by/)
   match(render(), 'New skill').props.onClick()
   const form = walk(render(), node => node.type?.name === 'SkillForm')[0]
   const renderForm = f.mount(form.type, form.props)
@@ -985,6 +1031,7 @@ test('a description refusal appears as a localized alert', async t => {
     rosterSource: { subscribe() {}, getSnapshot: () => ({}) },
   })()
   const screen = f.mount(owner.type, owner.props)
+  screen()
   await flush()
   match(screen(), 'New skill').props.onClick()
   const form = walk(screen(), node => node.type?.name === 'SkillForm')[0]
@@ -1015,6 +1062,7 @@ test('a deleted skill drops immediately and an older library response cannot bri
   const deleted = []
   const call = async (action, input) => {
     if (action === 'skill-library') return [Promise.resolve(original), older.promise, latest.promise][reads++]
+    if (action === 'skill-library-get') return beta
     if (action === 'state') { pulls++; return state.promise }
     assert.equal(action, 'skill-library-delete')
     deleted.push(input.name)
@@ -1026,15 +1074,16 @@ test('a deleted skill drops immediately and an older library response cannot bri
     rosterSource: { subscribe() {}, getSnapshot: () => ({}) },
   })()
   const screen = f.mount(owner.type, owner.props)
-  const rows = () => walk(screen(), node => node.props.className === 'bt-connector-name').map(text)
+  const rows = () => walk(screen(), node => node.props.className === 'bt-skb-skill-name').map(text)
   screen()
   await flush()
   assert.deepEqual(rows(), ['alpha', 'beta'])
   match(screen(), 'New skill').props.onClick()
   const form = walk(screen(), node => node.type?.name === 'SkillForm')[0]
   const refreshing = form.props.saved()
-  walk(screen(), node => node.type === 'button' && text(node) === 'Delete')[1].props.onClick()
-  match(screen(), 'Click again to delete.').props.onClick()
+  await openSkill(screen, beta.name)
+  match(mountView(f, screen, 'SkillDetails')(), 'Delete').props.onClick()
+  match(mountView(f, screen, 'SkillDetails')(), 'Click again to delete.').props.onClick()
   await flush()
   assert.deepEqual(deleted, ['beta'])
   assert.deepEqual(rows(), ['alpha', 'beta'])
@@ -1058,11 +1107,13 @@ test('a pending Save disables Cancel and closes only the form that submitted it'
   const f = fixture(t)
   const response = Promise.withResolvers()
   const owner = f.mount(f.SkillsScreen, {
-    actions: { skillLibrary: async () => group(), saveSkill: () => response.promise },
+    actions: { skillLibrary: async () => ({ skills: [{ name: 'existing' }], active: {} }), saveSkill: () => response.promise },
     rosterSource: { subscribe() {}, getSnapshot: () => ({}) },
   })()
   const screen = f.mount(owner.type, owner.props)
   const form = () => walk(screen(), node => node.type?.name === 'SkillForm')[0]
+  screen()
+  await flush()
   match(screen(), 'New skill').props.onClick()
   const first = form()
   const render = f.mount(first.type, first.props)
@@ -1108,8 +1159,8 @@ test('Edit then Save leaves an uploaded file and its local review intact', async
   const screen = f.mount(owner.type, owner.props)
   screen()
   await flush()
-  match(screen(), 'Edit').props.onClick()
-  await flush()
+  await openSkill(screen, name)
+  match(mountView(f, screen, 'SkillDetails')(), 'Edit').props.onClick()
   const form = () => walk(screen(), node => node.type?.name === 'SkillForm')[0]
   const edit = form()
   const render = f.mount(edit.type, edit.props)
@@ -1121,4 +1172,185 @@ test('Edit then Save leaves an uploaded file and its local review intact', async
   assert.equal(descriptions, 1)
   const saved = read()
   for (const key of ['frontmatter', 'source', 'hash', 'review', 'reviewSeal']) assert.deepEqual(saved[key], original[key], key)
+})
+
+function boardFixture(f, actions, roster = {}) {
+  const owner = f.mount(f.SkillsScreen, {
+    actions, rosterSource: { subscribe() {}, getSnapshot: () => roster },
+  })()
+  return f.mount(owner.type, owner.props)
+}
+
+test('the board writes add, mode and remove serially and waits for the library', async t => {
+  const f = fixture(t)
+  const bots = [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta', hidden: true },
+    { id: 'c', name: 'Ceto', hidden: true }, { id: 'm', name: 'Main', hidden: true }]
+  const roster = { bots, mainBotIds: ['m'], byId: Object.fromEntries(bots.map(bot => [bot.id, bot])) }
+  const skills = [{ name: 'notes' }, { name: 'held', held: 'Fixture held reason' }]
+  const active = { a: [], c: ['held'], missing: [{ name: 'notes' }] }
+  const added = Promise.withResolvers()
+  const calls = []
+  const render = boardFixture(f, {
+    skillLibrary: async () => ({ skills, active }),
+    setBotSkill: async (...args) => {
+      calls.push(args)
+      if (args[2]) await added.promise
+      active.a = args[2] ? [{ name: args[1], mode: args[3] }] : []
+      return {}
+    },
+    setBotSkillMode: async (...args) => {
+      calls.push(args)
+      active.a = [{ name: args[1], mode: args[2] }]
+      return { warning: 'Many active skills use more of the model’s context.' }
+    },
+  }, roster)
+  render()
+  await flush()
+  const cell = label => match(render(), label)
+  assert.equal(cell('Alpha · held · Held').props.disabled, true)
+  assert.ok(cell('Ceto · held · Only when I call'))
+  assert.ok(cell('missing · notes · Only when I call'))
+  assert.ok(cell('Main · notes · Add skill'))
+  assert.equal(cell('Beta · notes · Add skill'), undefined)
+  cell('Ceto · held · Only when I call').props.onClick({})
+  assert.match(text(render()), /Fixture held reason/)
+  assert.equal(match(render(), 'Mode for held'), undefined)
+  assert.ok(match(render(), 'Remove'))
+  match(render(), 'Close').props.onClick()
+  assert.equal(cell('Ceto · held · Only when I call').props['aria-pressed'], 'false')
+
+  cell('Alpha · notes · Add skill').props.onClick({})
+  assert.equal(cell('Alpha · notes · Add skill').props['aria-pressed'], 'true')
+  assert.equal(cell('Main · notes · Add skill').props['aria-pressed'], 'false')
+  const content = walk(render(), node => node.props?.className === 'bt-skb-board-content')[0]
+  const sections = walk(content, node => ['bt-skb-filters', 'bt-skb-assignment', 'bt-skb-board'].includes(node.props?.className))
+  assert.deepEqual(sections.map(node => node.props.className), ['bt-skb-filters', 'bt-skb-assignment', 'bt-skb-board'])
+  const field = walk(content, node => node.props?.className === 'bt-skb-field bt-skb-assignment-field')[0]
+  assert.equal(text(walk(field, node => node.props?.className === 'bt-skb-field-label')[0]), 'Mode for notes')
+  const choose = mode => match(render(), 'Mode for notes').props.onChange({ target: { value: mode } })
+  const trigger = match(render(), 'Mode for notes').props.onChange
+  choose('manual')
+  trigger({ target: { value: 'automatic' } })
+  assert.deepEqual(calls, [['a', 'notes', true, 'manual']])
+  assert.equal(cell('Alpha · notes · Add skill').props['aria-busy'], true)
+  assert.equal(cell('Main · notes · Add skill').props.disabled, true)
+  assert.equal(match(render(), 'Mode for notes').props.disabled, true)
+  added.resolve()
+  await flush()
+  assert.ok(cell('Alpha · notes · Only when I call'))
+  assert.equal(match(render(), 'Mode for notes').props.value, 'manual')
+  choose('automatic')
+  await flush()
+  assert.ok(cell('Alpha · notes · Automatic'))
+  assert.match(text(render()), /Many active skills/)
+  await match(render(), 'Remove').props.onClick()
+  assert.equal(cell('Alpha · notes · Add skill').props['aria-pressed'], 'false')
+  assert.equal(match(render(), 'Mode for notes'), undefined)
+  assert.deepEqual(calls, [['a', 'notes', true, 'manual'], ['a', 'notes', 'automatic'], ['a', 'notes', false]])
+})
+
+test('the board filters by search, source and review status', async t => {
+  const f = fixture(t)
+  const skills = [{ name: 'plain', description: 'Write notes' },
+    { name: 'link-notes', source: { kind: 'link' }, check: { verdict: 'warn' } },
+    { name: 'held-notes', source: { kind: 'file' }, held: 'Fixture held reason' }]
+  const names = filters => Array.from(f.filterSkills(skills, { search: '', source: '', status: '', ...filters }), skill => skill.name)
+  assert.deepEqual(names({ search: '  WRITE  ', source: 'text', status: 'verified' }), ['plain'])
+  assert.deepEqual(names({ search: 'notes', source: 'link', status: 'warnings' }), ['link-notes'])
+  assert.deepEqual(names({ search: 'notes', status: 'held' }), ['held-notes'])
+  assert.deepEqual(names({ search: 'notes', status: 'held', source: 'link' }), [])
+  const render = boardFixture(f, { skillLibrary: async () => ({ skills, active: {} }) })
+  render()
+  await flush()
+  for (const [label, value] of [['Search skills', 'notes'], ['Sources', 'link'], ['Review status', 'held']]) {
+    match(render(), label).props.onChange({ target: { value } })
+  }
+  assert.match(text(render()), /No matching skills\./)
+  assert.doesNotMatch(text(render()), /No skills yet\./)
+})
+
+test('the library shows a loading matrix until the first refresh settles', async t => {
+  const f = fixture(t)
+  for (const failure of [false, true]) {
+    const pending = Promise.withResolvers()
+    const render = boardFixture(f, { skillLibrary: () => pending.promise }, { bots: [{ id: 'a', name: 'Alpha' }] })
+    const loading = render()
+    assert.ok(match(loading, 'Skills by Bot'))
+    assert.match(text(loading), /Alpha.*Loading skills…/)
+    assert.equal(walk(loading, node => node.props?.className === 'bt-skb-skeleton').length, 3)
+    assert.equal(match(loading, 'New skill'), undefined)
+    assert.equal(match(loading, 'Search skills'), undefined)
+    assert.doesNotMatch(text(loading), /No skills yet\./)
+    if (failure) pending.reject(new Error('Fixture library error'))
+    else pending.resolve(group())
+    await flush()
+    assert.doesNotMatch(text(render()), /Loading skills…/)
+    assert.match(text(render()), /No skills yet\./)
+    if (failure) assert.match(text(render()), /Fixture library error/)
+  }
+  assert.match(text(boardFixture(f, {})()), /No skills yet\./)
+})
+
+test('text details show a numbered sheet, return from Edit, and delete on confirmation', async t => {
+  const f = fixture(t)
+  const item = { name: 'notes', content: 'First line\nSecond line', description: 'Fixture' }
+  const list = { skills: [item], active: {} }
+  const deleted = []
+  const render = boardFixture(f, {
+    skillLibrary: async () => list,
+    getSkill: async () => item,
+    deleteSkill: async name => { deleted.push(name); list.skills = [] },
+  })
+  render()
+  await flush()
+  await openSkill(render, item.name)
+  const detail = () => mountView(f, render, 'SkillDetails')()
+  const sheet = walk(detail(), node => node.props?.className === 'bt-skb-sheet')[0]
+  assert.match(text(sheet), /SKILL\.md.*1First line.*2Second line/)
+  assert.equal(walk(detail(), node => node.props?.className?.includes('bt-skb-facts')).length, 0)
+  match(detail(), 'Edit').props.onClick()
+  const edit = mountView(f, render, 'SkillForm')
+  assert.equal(text(walk(edit(), node => node.type === 'h2')[0]), item.name)
+  assert.match(text(edit()), /Edit.*notes.*Verified.*Fixture/)
+  const name = walk(edit(), node => node.type?.name === 'Field' && node.props.label === 'Name')[0]
+  assert.equal(name.props.readOnly, true)
+  match(edit(), 'Cancel').props.onClick()
+  assert.ok(view(render, 'SkillDetails'))
+  match(detail(), 'Delete').props.onClick()
+  assert.equal(match(detail(), 'Click again to delete.').props.className, 'bt-skb-btn bt-skb-danger bt-skb-armed')
+  assert.deepEqual(deleted, [])
+  await match(detail(), 'Click again to delete.').props.onClick()
+  assert.deepEqual(deleted, ['notes'])
+  assert.equal(view(render, 'SkillDetails'), undefined)
+  assert.equal(skillButton(render(), item.name), undefined)
+})
+
+test('the board groups Antigravity guidance into one status', async t => {
+  const f = fixture(t)
+  const bots = ['Alpha', 'Beta'].map(name => ({ id: name, name, model: 'acp-antigravity/default', nativeToolsSkillsUnavailable: true }))
+  const render = boardFixture(f, { skillLibrary: async () => ({ skills: [{ name: 'notes' }], active: {} }) }, { bots })
+  render()
+  await flush()
+  const guidance = 'Turn on Native tools to use Automatic skills in Antigravity.'
+  const statuses = walk(render(), node => node.props?.role === 'status')
+  assert.deepEqual(statuses.map(text), [`Alpha, Beta · ${guidance}`])
+  assert.equal(walk(render(), node => node.props?.title === guidance).length, 2)
+  assert.equal(match(render(), 'Alpha · notes · Add skill').props.disabled, false)
+})
+
+test('Bot Details opens the library after closing its panel when navigation is available', t => {
+  const f = fixture(t)
+  const calls = []
+  const section = actions => {
+    const card = f.mount(f.BotSkills, { bot: { id: 'a' }, roster: {},
+      actions: { skillLibrary: async () => group(), ...actions } })()
+    return f.mount(card.type, card.props)()
+  }
+  const withLibrary = section({ closePanel: () => calls.push('close'), selectPanel: id => calls.push(id) })
+  const library = match(withLibrary, 'Manage skills library')
+  assert.equal(library.props.className, 'bt-bsk-quiet bt-bsk-library')
+  assert.equal(library.props.children[0].type.name, 'SparkIcon')
+  library.props.onClick()
+  assert.deepEqual(calls, ['close', 'automagik-skills'])
+  assert.equal(match(section({}), 'Manage skills library'), undefined)
 })

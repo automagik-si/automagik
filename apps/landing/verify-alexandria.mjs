@@ -1617,12 +1617,42 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   await page.locator('#router-view-tabs').getByRole('button', { name: 'Accuracy vs. Latency' }).click()
   assert.doesNotMatch(await text(page, '#decision-router-section'), /RTX 5090|RTX PRO 6000|CMP 170HX/i)
 
-  // 5d. Alex Evolution Hero Climb + Ranked Bars + AA v5.0.2 Self-Eval + Unslop v2 & PT-BR Bars
+  // 5d. Artificial-Analysis-Style 3-Up, Multi-Model Charts, Pareto Frontier & 14 Coding Harnesses
+  assert.equal(await page.locator('#bench-section-nav a').count(), 8)
+  assert.equal(await page.locator('#aa-3up-host .aa3-card').count(), 3)
+  assert.match(await text(page, '#aa-3up-host'), /86\.9%[\s\S]*74\.9%[\s\S]*69\.2%[\s\S]*34\.2[\s\S]*\$0\.029/)
+
+  const multiHost = page.locator('#aa-multi-model-host')
+  assert.equal(await multiHost.locator('svg.aa-vbar-svg .aa-vbar-col').count(), 22)
+  assert.match(await multiHost.innerText(), /model: alex[\s\S]*Vanilla Qwen4-35B/)
+  await multiHost.getByRole('button', { name: 'IFBench 300' }).click()
+  assert.match(await multiHost.innerText(), /77\.7%[\s\S]*model: alex v2[\s\S]*45\.0%[\s\S]*Vanilla Qwen4 FP8/)
+  await multiHost.getByRole('button', { name: 'Output Tokens (k)' }).click()
+  assert.match(await multiHost.innerText(), /Reasoning Tokens[\s\S]*Answer Tokens[\s\S]*205k/)
+  await multiHost.getByRole('button', { name: 'Alex vs. Vanilla Qwen4 & Local' }).click()
+  await multiHost.getByRole('button', { name: 'All Models' }).click()
+  await multiHost.getByRole('button', { name: 'Intelligence v5.0.2' }).click()
+
+  const aaParetoHost = page.locator('#aa-pareto-host')
+  assert.match(await aaParetoHost.locator('svg.aa-pareto-svg').textContent(), /Most attractive quadrant/)
+  assert.ok(await aaParetoHost.locator('svg.aa-pareto-svg .aa-scatter-pt').count() >= 18)
+  await aaParetoHost.getByRole('button', { name: /Energy \(Wh\/1M\)/ }).click()
+  assert.equal(await aaParetoHost.locator('svg.aa-pareto-svg .aa-scatter-pt').count(), 6)
+  await aaParetoHost.getByRole('button', { name: /Price/ }).click()
+
+  const harnessHost = page.locator('#coding-harnesses-host')
+  assert.equal(await harnessHost.locator('svg.aa-vbar-svg .aa-vbar-col').count(), 14)
+  assert.match(await harnessHost.innerText(), /38\.9[\s\S]*Claude Code[\s\S]*Opencode[\s\S]*alex 0\.5\.0 · Running 66\/66 TB 4\.1/)
+  await harnessHost.getByRole('button', { name: 'Token Usage (Stacked)' }).click()
+  assert.match(await harnessHost.innerText(), /Cached Input[\s\S]*Uncached Input/)
+  await harnessHost.getByRole('button', { name: 'Coding Agent Index' }).click()
+
+  // 5e. Alex Evolution Hero Climb + Ranked Bars + AA v5.0.2 Self-Eval + Unslop v2 & PT-BR Bars
   const evoHost = page.locator('#alex-evolution-host')
-  assert.match(await evoHost.innerText(), /69\.3%[\s\S]*96\.7%[\s\S]*94\.6[\s\S]*24\.75/)
-  assert.equal(await evoHost.locator('svg.evo-svg .silicon-point').count(), 4)
+  assert.match(await evoHost.innerText(), /77\.7%[\s\S]*96\.7%[\s\S]*93\.4[\s\S]*24\.75/)
+  assert.equal(await evoHost.locator('svg.evo-svg .silicon-point').count(), 6)
   await evoHost.getByRole('button', { name: 'Alex in the Ranking' }).click()
-  assert.match(await evoHost.innerText(), /Flint-v1\.1-NVFP4[\s\S]*80\.7%[\s\S]*model: alex \(Power-Trio v1\)[\s\S]*69\.3%[\s\S]*Qwen4-35B-A3B[\s\S]*45\.0%/)
+  assert.match(await evoHost.innerText(), /Flint-v1\.1-NVFP4[\s\S]*80\.7%[\s\S]*model: alex \(Power-Trio v2\)[\s\S]*77\.7%[\s\S]*Qwen4-35B-A3B[\s\S]*45\.0%/)
   await evoHost.getByRole('button', { name: 'GPQA-Diamond' }).click()
   assert.match(await evoHost.innerText(), /86\.9%[\s\S]*model: alex \(Power-Trio\)[\s\S]*86\.4%[\s\S]*GLM-5\.3-Flash[\s\S]*81\.3%[\s\S]*76\.3%/)
   await evoHost.getByRole('button', { name: 'AIME 2025' }).click()
@@ -1636,11 +1666,11 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   await evoHost.getByRole('button', { name: 'Intelligence Climb' }).click()
 
   assert.equal(await page.locator('#unslop-policy-panel .unslop-signal-card').count(), 4)
-  assert.equal(await page.locator('#unslop-policy-panel .evo-bar-row').count(), 4)
-  assert.match(await text(page, '#unslop-policy-panel'), /Zero Hardcoded Word Lists[\s\S]*100\.0[\s\S]*94\.6[\s\S]*Anti-Lobotomy Guardrail[\s\S]*2\.0 pp/)
+  assert.equal(await page.locator('#unslop-policy-panel .evo-bar-row').count(), 6)
+  assert.match(await text(page, '#unslop-policy-panel'), /Zero Hardcoded Word Lists[\s\S]*100\.0[\s\S]*94\.6[\s\S]*93\.4[\s\S]*Anti-Lobotomy Guardrail[\s\S]*2\.0 pp/)
   assert.equal(await page.locator('#ptbr-bench-panel .ptbr-card').count(), 8)
-  assert.equal(await page.locator('#ptbr-bench-panel .ptbr-card.is-live').count(), 3)
-  assert.match(await text(page, '#ptbr-bench-panel'), /0% Weight in Global Composite[\s\S]*ENEM[\s\S]*94\.5%[\s\S]*BLUEX[\s\S]*91\.0%[\s\S]*90\.9%[\s\S]*OAB[\s\S]*Revalida[\s\S]*ASSIN 2[\s\S]*Poeta/)
+  assert.equal(await page.locator('#ptbr-bench-panel .ptbr-card.is-live').count(), 5)
+  assert.match(await text(page, '#ptbr-bench-panel'), /0% Weight in Global Composite[\s\S]*ENEM[\s\S]*94\.5%[\s\S]*BLUEX[\s\S]*91\.0%[\s\S]*OAB[\s\S]*58\.5%[\s\S]*ASSIN 2[\s\S]*96\.5%[\s\S]*90\.9%[\s\S]*Revalida[\s\S]*Poeta/)
 
   // 6. Creator Model-Card Visual Mini-Bar Strip & Knowledge Areas
   assert.equal(await page.locator('#creator-fidelity-strip .fidelity-tile').count(), 12)
@@ -1835,7 +1865,7 @@ async function verifyOpenBooks(page, origin) {
   assert.equal((await response.json()).initiative, 'Alexandria')
 }
 
-export async function verifyAlexandria(browser, origin, evidence) {
+export async function verifyAlexandria(browser, origin, evidence, pass = console.log) {
   if (qaDir) await mkdir(qaDir, { recursive: true })
   for (const [width, height] of [[1280, 900], [390, 844]]) {
     const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
@@ -1948,18 +1978,18 @@ export async function verifyAlexandria(browser, origin, evidence) {
       await page.waitForURL(origin + '/alexandria/')
       await page.locator('#alex-routing-home svg.routing-svg').waitFor()
       assert.deepEqual([consoleErrors, pageErrors, failedRequests, outside], [[], [], [], []])
-      console.log(`PASS Alexandria ${width}×${height}: all 5 pages and navigation; full-viewport Alex hero (one centred column over a full-bleed living orb canvas, no split, no sales headline, no figures above the fold) with Night/Day switch and content-hashed assets; live Alex chat (Instant, Turbo with alex-voice fallback, Think, Deep; one picture by file, paste or drop to alex-vision with a truthful refusal when the key lacks it; a live speed receipt at $0.03/1M on every reply; 4 chips; retry and clear); 25 model cards; visual-first Open Artificial Analysis benchmarks (3-pillar scoreboard, Pareto SVG, Thinking comparator, 6 Wave 3 stacks, AA v5.0.2 Zero-Max + 5-arm quantization curve, 4 PASS hardware receipts + drawer); RTX 5090 default, 7-GPU opt-in and Worthit import; Open Books and open.json HTTP 200; zero console errors, page errors, failed local requests, outbound network requests or page overflow`)
+      pass(`PASS Alexandria ${width}×${height}: all 5 pages and navigation; full-viewport Alex hero (one centred column over a full-bleed living orb canvas, no split, no sales headline, no figures above the fold) with Night/Day switch and content-hashed assets; live Alex chat (Instant, Turbo with alex-voice fallback, Think, Deep; one picture by file, paste or drop to alex-vision with a truthful refusal when the key lacks it; a live speed receipt at $0.03/1M on every reply; 4 chips; retry and clear); 25 model cards; visual-first Open Artificial Analysis benchmarks (3-pillar scoreboard, Pareto SVG, Thinking comparator, 6 Wave 3 stacks, AA v5.0.2 Zero-Max + 5-arm quantization curve, 4 PASS hardware receipts + drawer); RTX 5090 default, 7-GPU opt-in and Worthit import; Open Books and open.json HTTP 200; zero console errors, page errors, failed local requests, outbound network requests or page overflow`)
     } finally {
       await context.close()
     }
   }
   const renderers = await verifyOrb(browser, origin)
-  console.log(`PASS Alexandria orb (${renderers.join(', then ')}): animates when motion is allowed, leans to the pointer, speeds up while Alex works, sparks on tokens, stops off screen and in a hidden tab, pixel ratio capped at 2, one still frame with reduced motion, Night and Day palettes`)
+  pass(`PASS Alexandria orb (${renderers.join(', then ')}): animates when motion is allowed, leans to the pointer, speeds up while Alex works, sparks on tokens, stops off screen and in a hidden tab, pixel ratio capped at 2, one still frame with reduced motion, Night and Day palettes`)
   await verifyVoice(browser, origin)
-  console.log('PASS Alexandria voice: never throws in this browser, says so when there is no speech API, and on stand-ins runs the hands-free conversation (heard, sent, spoken by sentence, orb level from a real AnalyserNode, barge-in, PT-BR, rest after silence) and dictation')
+  pass('PASS Alexandria voice: never throws in this browser, says so when there is no speech API, and on stand-ins runs the hands-free conversation (heard, sent, spoken by sentence, orb level from a real AnalyserNode, barge-in, PT-BR, rest after silence) and dictation')
   if (qaDir) {
     const shots = await captureQA(browser, origin)
-    console.log(`PASS Alexandria visual review: ${shots.length} screenshots in ${qaDir}`)
+    pass(`PASS Alexandria visual review: ${shots.length} screenshots in ${qaDir}`)
   }
 }
 

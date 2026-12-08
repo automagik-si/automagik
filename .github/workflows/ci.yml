@@ -1145,13 +1145,28 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           all=(test/*.test.mjs)
-          slow=(test/cli.test.mjs test/worker.test.mjs)
+          slow=(
+            test/cli.test.mjs
+            test/cli-restart.test.mjs
+            test/cli-handoff.test.mjs
+            test/cli-rate-limit.test.mjs
+            test/cli-grants-removal.test.mjs
+            test/worker.test.mjs
+            test/worker-report.test.mjs
+            test/worker-reap-skills.test.mjs
+          )
           rest=()
           for file in "${all[@]}"; do
-            case "$file" in
-              "${slow[0]}"|"${slow[1]}") ;;
-              *) rest+=("$file") ;;
-            esac
+            in_slow=0
+            for s in "${slow[@]}"; do
+              if [[ "$file" == "$s" ]]; then
+                in_slow=1
+                break
+              fi
+            done
+            if (( ! in_slow )); then
+              rest+=("$file")
+            fi
           done
           # Sort without deduplicating so missing and duplicate files both fail the Tests step.
           if (( ${#rest[@]} == 0 )) ||
