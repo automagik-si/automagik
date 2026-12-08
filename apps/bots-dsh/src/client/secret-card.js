@@ -100,12 +100,12 @@ export function MaskedInput({ value, onChange, onEnter, label, inputRef, autoFoc
   })
 }
 
-function SecretHead({ bot, title, detail, name, onClose }) {
+function SecretHead({ bot, title, name, onClose }) {
   return h('div', { className: 'bt-q-head bt-secret-head' },
-    h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 28 }), h('span', { className: 'bt-secret-lock' }, h(LockIcon))),
+    h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 36 })),
     h('div', { className: 'bt-q-text' },
-      h('p', { className: 'bt-q-title' }, title),
-      h('div', { className: 'bt-q-detail' }, h('code', { className: 'bt-secret-name' }, name), detail ? ` · ${detail}` : '')),
+      h('h2', { className: 'bt-q-title' }, title),
+      h('div', { className: 'bt-q-detail' }, h('code', { className: 'bt-secret-name' }, name))),
     onClose ? h('button', { type: 'button', className: 'bt-q-x', 'aria-label': t('Cancel the request'), title: t('Cancel'), onClick: onClose }, h(CloseIcon)) : null)
 }
 
@@ -153,18 +153,20 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   if (!dockableRequest(request)) return h(CellEmpty)
   const groupPrivate = isGroupPrivate(request)
   const roomName = request.roomId ? (roster.roomsById?.[request.roomId]?.name ?? t('a group chat')) : undefined
-  const groupNote = groupPrivate ? h('div', { className: 'bt-secret-note' }, t('Asked privately from {room}. Only you can see or approve this.', { room: roomName })) : null
+  const groupNote = groupPrivate ? h('div', { className: 'bt-secret-note bt-secret-private', role: 'note' },
+    h(LockIcon), t('Asked privately from {room}. Only you can see or approve this.', { room: roomName })) : null
+  const purpose = request.purpose ? h('div', { className: 'bt-secret-purpose' }, request.purpose) : null
   if (allowRequest(request)) {
     const allow = () => { if (!busy) void run(() => actions.secretAllow({ requestId: request.id, store: storeProof(roster) })) }
     return h('div', { className: 'bt-q bt-secret', role: 'group', 'aria-describedby': noteId, 'data-kind': request.kind, onFocusCapture: hold, onPointerDownCapture: hold },
       h(SecretHead, {
         bot,
         title: t('{name} wants to use a saved key', { name: bot.name }),
-        detail: request.purpose,
         name: request.name,
         onClose: busy ? undefined : cancel,
       }),
       groupNote,
+      purpose,
       h('div', { className: 'bt-secret-note', id: noteId },
         t('{bot} can use {name} without seeing the value.', { bot: bot.name, name: request.name })),
       error ? h('div', { className: 'bt-secret-error', role: 'alert' }, error) : null,
@@ -183,18 +185,20 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     h(SecretHead, {
       bot,
       title: t('{name} needs a key', { name: bot.name }),
-      detail: request.purpose,
       name: request.name,
       onClose: busy ? undefined : cancel,
     }),
     groupNote,
+    purpose,
     Array.isArray(request.github) && request.github.length > 0 ? h(GitHubSteps, { bot, work: request.github }) : null,
-    h('div', { className: 'bt-secret-body' },
-      h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value, multiline: request.delivery === 'file', onChange: next => { hold(); setValue(next) }, onEnter: save, label: t('Value of {name}', { name: request.name }) }))),
-    h('div', { className: 'bt-secret-note', id: noteId },
-      deliveryNote,
-      value !== '' && !long ? t(' At least {count} characters.', { count: MIN_VALUE }) : ''),
     warn,
+    h('div', { className: 'bt-secret-body bt-secret-well' },
+      h('label', { className: 'bt-q-field bt-secret-field' },
+        h('span', { className: 'bt-secret-field-label' }, t('Value of {name}', { name: request.name })),
+        h(MaskedInput, { value, multiline: request.delivery === 'file', onChange: next => { hold(); setValue(next) }, onEnter: save,
+          label: t('Value of {name}', { name: request.name }) })),
+      h('p', { className: 'bt-secret-note' }, t('At least {count} characters.', { count: MIN_VALUE }))),
+    h('div', { className: 'bt-secret-note', id: noteId }, deliveryNote),
     error ? h('div', { className: 'bt-secret-error', role: 'alert' }, error) : null,
     h('div', { className: 'bt-q-foot' },
       h('button', { type: 'button', className: 'bt-q-btn', disabled: busy, onClick: cancel }, t('Cancel')),
@@ -208,9 +212,10 @@ function SettledSecret({ bot, request }) {
       : t('Saved {name}', { name: request.name })
   return h('div', { className: 'bt-q bt-q-settled bt-secret bt-secret-done', role: 'group', 'aria-label': text, 'data-status': request.status },
     h('div', { className: 'bt-q-head' },
-      h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 22 })),
-      h('div', { className: 'bt-q-text' }, h('p', { className: 'bt-q-title' }, text)),
-      canceled ? h('span', { className: 'bt-q-badge' }, t('Canceled')) : h('span', { className: 'bt-q-check bt-secret-check', title: t('Done') }, h(CheckIcon))))
+      h('span', { className: 'bt-secret-who' }, h(canceled ? KeyIcon : CheckIcon)),
+      h('div', { className: 'bt-q-text' }, h('h2', { className: 'bt-q-title' }, text)),
+      canceled ? h('span', { className: 'bt-q-badge', 'data-tone': 'warn' }, t('Canceled'))
+        : h('span', { className: 'bt-q-badge bt-secret-check', 'data-tone': 'ok' }, t('Done'))))
 }
 
 function RequestView({ sessionId, bot, request, roster, actions }) {
@@ -1502,10 +1507,6 @@ export function SecretsPage({ roster, actions, run, Section, Switch }) {
 }
 
 export const SECRET_CSS = `
-.bt-secret-head{align-items:center;gap:10px}
-.bt-secret-who{position:relative;flex:none;display:inline-flex}
-.bt-secret-lock{position:absolute;right:-5px;bottom:-4px;width:16px;height:16px;border-radius:50%;background:var(--bt-main);color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;box-shadow:0 0 0 1.5px var(--bt-bubble)}
-.bt-secret-lock svg{width:11px;height:11px}
 .bt-secret-name{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:16px;padding:1px 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink)}
 .bt-secret-body{display:flex;flex-direction:column;gap:8px}
 .bt-secret-field{align-items:center;min-height:36px}
@@ -1535,9 +1536,6 @@ export const SECRET_CSS = `
 .bt-secret-note code,.bt-secret-about code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}
 .bt-secret-warn{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;font-size:12px;line-height:16px;color:var(--st-warn-strong,var(--bt-ink));background:var(--st-raised,var(--bt-sidebar))}
 .bt-secret-error{font-size:12px;line-height:16px;color:var(--st-bad-strong,var(--bt-danger))}
-.bt-secret .bt-q-btn:disabled{opacity:.5;cursor:default}
-.bt-secret-done .bt-q-head{align-items:center}
-.bt-secret-done .bt-q-title{font-size:13px;line-height:18px;color:var(--bt-ink-2);font-weight:500}
 .bt-secret-scope-tag{font-weight:400;color:var(--bt-ink-3)}
 .bt-secret-check{color:var(--bt-green);animation:bt-secret-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
 .bt-secret-done{animation:bt-secret-settle .32s cubic-bezier(.22,1,.36,1) backwards}
@@ -1545,7 +1543,53 @@ export const SECRET_CSS = `
 @keyframes bt-secret-settle{from{opacity:.4;transform:scale(.985)}}
 .bt-secret-event{display:inline-flex;align-items:center;gap:5px}
 .bt-secret-dock{flex-direction:column;align-items:center}
-.bt-secret-dock .bt-q{max-width:min(550px,calc(100% - 32px))}
+.bt-q.bt-secret{--bt-secret-radius:28px;display:flex;gap:15px;padding:clamp(16px,2.4vw,26px);width:min(100%,760px);
+  border:1px solid var(--st-line,var(--bt-line));border-radius:var(--bt-secret-radius);background:var(--st-paper,var(--bt-card));box-shadow:none}
+.bt-q-inline .bt-q.bt-secret{margin-inline:auto;max-width:var(--dsh-chat-content-width,760px)}
+.bt-secret-dock .bt-q.bt-secret{max-width:min(760px,calc(100% - 32px),var(--dsh-chat-content-width,760px))}
+.bt-secret .bt-secret-head,.bt-secret-done .bt-q-head{align-items:center;gap:10px}
+.bt-secret .bt-secret-who{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:12px}
+.bt-secret .bt-q-title{font:var(--bt-weight-title,536) clamp(1.52rem,3.2vw,2.22rem)/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
+.bt-secret .bt-q-detail{margin-top:3px}
+.bt-secret .bt-q-detail .bt-secret-name,.bt-secret .bt-q-badge{display:inline-flex;align-items:center;gap:6px;width:fit-content;
+  max-width:100%;padding:4px 8px;border-radius:999px;background:var(--st-sunk,var(--bt-sidebar));
+  color:var(--bt-ink);font-size:.75rem;line-height:1.28;overflow-wrap:anywhere}
+.bt-secret .bt-q-x{width:36px;height:36px;border-radius:var(--st-r-seg,8px)}
+.bt-secret .bt-secret-purpose{padding:11px 14px;border-radius:var(--st-r-menu,12px);background:var(--st-lilac,var(--bt-active));
+  color:var(--st-lilac-ink,var(--bt-ink));font-size:15px;line-height:1.52;white-space:normal;overflow-wrap:anywhere}
+.bt-secret .bt-secret-note{margin:0;font-size:.875rem;line-height:1.45;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-secret .bt-secret-private,.bt-secret .bt-secret-warn{display:flex;align-items:flex-start;gap:9px;padding:10px 13px;
+  border:1px solid var(--st-line-2,var(--bt-line-2));border-inline-start:3px solid currentColor;border-radius:var(--st-r-seg,8px)}
+.bt-secret .bt-secret-private{background:var(--bt-user);color:var(--bt-user-ink,var(--bt-ink))}
+.bt-secret :is(.bt-secret-warn,.bt-secret-private) svg{margin-top:3px;flex:none}
+.bt-secret .bt-secret-well{display:grid;gap:8px;padding:15px;min-width:0;background:var(--st-sunk,var(--bt-sidebar));
+  border:1px solid var(--st-line,var(--bt-line));border-inline-start:4px solid var(--st-cyan,var(--bt-accent));border-radius:var(--st-r-menu,12px)}
+.bt-secret .bt-q-field.bt-secret-field{display:block;height:auto;padding:0;border:0;background:none;box-shadow:none}
+.bt-secret .bt-secret-field-label{display:block;margin-bottom:5px;overflow-wrap:anywhere;
+  font:var(--bt-weight-strong,469) 15px/1.3 var(--bt-head-font,var(--bt-font))}
+.bt-secret .bt-secret-input{display:block;box-sizing:border-box;min-height:41px;height:auto;padding:8px 11px;background:var(--st-raised,var(--bt-card));
+  border:1px solid var(--st-line-2,var(--bt-line-2));border-radius:var(--st-r-seg,8px);font:400 15px/1.4 var(--bt-font);letter-spacing:0}
+.bt-secret .bt-secret-textarea{min-height:114px;max-height:360px;resize:vertical}
+.bt-secret .bt-secret-input:focus-visible{outline:3px solid var(--st-ring,var(--bt-accent));outline-offset:3px}
+.bt-secret .bt-q-foot{justify-content:flex-start;flex-wrap:wrap}
+.bt-secret .bt-q-btn,.bt-secret .bt-q-submit{min-height:36px;height:auto;padding:7px 13px;border:1px solid var(--st-line-2,var(--bt-line-2));
+  border-radius:var(--st-r-menu,12px);background:var(--st-paper,var(--bt-card));color:var(--bt-ink);
+  font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font))}
+.bt-secret .bt-q-btn:hover:not(:disabled){background:var(--st-raised,var(--bt-sidebar));box-shadow:var(--st-lift,none)}
+.bt-secret .bt-q-submit:not(:disabled){background:var(--bt-ink);color:var(--bt-main);border-color:transparent}
+.bt-secret .bt-q-submit:hover:not(:disabled){opacity:1;box-shadow:var(--st-clay,none),var(--st-lift,none)}
+.bt-secret :is(.bt-q-btn,.bt-q-submit):disabled{background:var(--st-sunk,var(--bt-sidebar));color:var(--bt-ink-2);opacity:1;cursor:default}
+.bt-secret-done .bt-q-head{flex-wrap:wrap}
+.bt-secret-done .bt-secret-who{background:var(--st-lilac,var(--bt-active));color:var(--st-lilac-ink,var(--bt-ink))}
+.bt-secret-done:not([data-status=canceled]) .bt-secret-who{background:var(--st-cyan,var(--bt-active));color:var(--st-cyan-ink,var(--bt-ink))}
+.bt-secret-done .bt-q-badge[data-tone=warn]{background:var(--st-raised,var(--bt-sidebar));color:var(--st-warn-strong,var(--bt-ink))}
+.bt-secret-done .bt-q-badge[data-tone=ok]{background:var(--st-raised,var(--bt-sidebar));color:var(--st-ok,var(--bt-green))}
+.bt-secret-done .bt-q-badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+body[data-bt-motion=quiet] :is(.bt-q.bt-secret,.bt-secret .bt-q-submit,.bt-secret-check){animation:none}
+body[data-bt-motion=quiet] .bt-secret :is(.bt-q-submit,.bt-q-btn,.bt-q-x){transition:none}
+@media (prefers-reduced-motion:reduce){
+  .bt-secret :is(.bt-q-submit,.bt-q-btn,.bt-q-x){transition:none}
+}
 .bt-secret-about{margin:0 0 12px;padding:0 4px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
 .bt-secret-title{display:flex;align-items:center;gap:6px;min-width:0;color:var(--bt-ink)}
 .bt-secret-title svg{flex:none;color:var(--bt-ink-2)}
