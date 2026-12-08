@@ -4223,9 +4223,26 @@ test('AA visual benchmarks model enforces Zero-Max, Vanilla Qwen4 comparisons, P
   assert.deepEqual(front.map(p => p.label), ['alex', 'mid', 'top'])
 })
 
-test('filterRecipeDirectory & sortRecipeDirectory rank all 33 recipes by hardware tier, speed, energy, and cost', () => {
+test('filterRecipeDirectory & sortRecipeDirectory curate 14 non-repeating recommended setups and rank all 33 runs', () => {
   const rows = buildRecipeDirectory(recipes, economics)
   assert.equal(rows.length, 33)
+
+  // Default Recommended Setups: 14 curated setups, ZERO repeated GPUs within Qwen4-35B-A3B
+  const recommended = filterRecipeDirectory(rows, { scope: 'recommended' })
+  assert.equal(recommended.length, 14)
+  const qwen4Rec = recommended.filter(r => r.modelGroup === 'qwen4')
+  assert.equal(qwen4Rec.length, 9)
+  assert.equal(new Set(qwen4Rec.map(r => r.gpuSlug)).size, 9, 'each GPU appears at most once in curated Qwen4 setups')
+
+  // Scope 'all' surfaces all 33 measured runs
+  const allShown = filterRecipeDirectory(rows, { scope: 'all' })
+  assert.equal(allShown.length, 33)
+
+  // Model filter groups cleanly across all curated families
+  assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'compound' }).length, 1)
+  assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'tts' }).length, 1)
+  assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'router' }).length, 2)
+  assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'stt' }).length, 1)
 
   // Solo ranking puts RTX 5090 391.3 tok/s #1
   const bySolo = sortRecipeDirectory(rows, 'solo')
@@ -4248,20 +4265,21 @@ test('filterRecipeDirectory & sortRecipeDirectory rank all 33 recipes by hardwar
   const byBuy = sortRecipeDirectory(rows, 'buy')
   assert.equal(byBuy[0].buyUsd, 900)
 
-  // VRAM tier filters cover consumer 32 GB, 48-64 GB, 80-96 GB, 180 GB, Pure BF16/FP16 KV, and search
-  assert.ok(filterRecipeDirectory(rows, { filter: 'vram32' }).every(r => r.vramGib === 32))
-  assert.ok(filterRecipeDirectory(rows, { filter: 'vram48_64' }).every(r => r.vramGib >= 48 && r.vramGib <= 64))
-  assert.ok(filterRecipeDirectory(rows, { filter: 'vram80_96' }).every(r => r.vramGib >= 80 && r.vramGib <= 96))
-  assert.ok(filterRecipeDirectory(rows, { filter: 'vram180' }).every(r => r.vramGib >= 180))
-  assert.ok(filterRecipeDirectory(rows, { filter: 'purekv' }).every(r => r.pureKv))
-  assert.ok(filterRecipeDirectory(rows, { query: '5090' }).length >= 5)
-  assert.deepEqual(filterRecipeDirectory([{ engine: null, searchable: '' }], { filter: 'sglang' }), [])
+  // VRAM tier filters cover <= 32 GB, 48-64 GB, 80-96 GB, 180 GB, Pure BF16/FP16 KV, and search
+  assert.ok(filterRecipeDirectory(rows, { scope: 'all', filter: 'vram32' }).every(r => r.vramSortGib <= 32))
+  assert.ok(filterRecipeDirectory(rows, { scope: 'all', filter: 'vram48_64' }).every(r => r.vramGib >= 48 && r.vramGib <= 64))
+  assert.ok(filterRecipeDirectory(rows, { scope: 'all', filter: 'vram80_96' }).every(r => r.vramGib >= 80 && r.vramGib <= 96))
+  assert.ok(filterRecipeDirectory(rows, { scope: 'all', filter: 'vram180' }).every(r => r.vramGib >= 180))
+  assert.ok(filterRecipeDirectory(rows, { scope: 'all', filter: 'purekv' }).every(r => r.pureKv))
+  assert.ok(filterRecipeDirectory(rows, { scope: 'all', query: '5090' }).length >= 5)
+  assert.deepEqual(filterRecipeDirectory([{ engine: null, searchable: '' }], { scope: 'all', filter: 'sglang' }), [])
 
-  // Recipes page HTML carries both Inference Alex panel and Ranked Table with consolidated GitHub link
+  // Recipes page HTML carries big curated table + Inference Alex with ZERO confusing card wall
   const recipesHtml = read('./alexandria/recipes/index.html')
-  for (const id of ['inference-alex', 'recipes-chat-form', 'recipes-chat-prompts', 'recipes-table-body', 'recipe-filters', 'recipe-sort', 'recipe-view-tabs', 'local-readiness']) {
+  for (const id of ['inference-alex', 'recipes-chat-form', 'recipes-chat-prompts', 'recipes-table-body', 'recipe-scope-tabs', 'recipe-model-filters', 'recipe-filters', 'recipe-sort', 'local-readiness']) {
     assert.ok(recipesHtml.includes(`id="${id}"`), `recipes/index.html missing #${id}`)
   }
+  assert.equal(recipesHtml.includes('id="recipes-grid"'), false, 'card wall should be removed in favor of the big curated table')
   assert.ok(recipesHtml.includes('https://github.com/automagik-si/alexandria/tree/dev/recipes'))
 })
 

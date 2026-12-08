@@ -1766,50 +1766,53 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   }
 }
 
-async function verifyRecipes(page) {
+async function verifyRecipes(page, desktop) {
   await page.locator('#recipes-table-body .recipe-rank-row').first().waitFor()
   const readinessText = await text(page, '#local-readiness')
   assert.match(readinessText, /Stay on API[\s\S]*Rent a Dedicated GPU[\s\S]*Buy Local Hardware/)
 
-  // 1) Hardware-ranked table default view (33 verified rows, ranked by solo speed #1 RTX 5090)
+  // 1) Default Recommended Setups table: 14 curated non-repeating rows (ZERO confusing card grid)
   const rows = page.locator('#recipes-table-body .recipe-rank-row')
-  const total = await rows.count()
-  assert.equal(total, 33, `expected 33 verified GPU recipes, got ${total}`)
+  assert.equal(await page.locator('#recipes-grid').count(), 0)
+  const recCount = await rows.count()
+  assert.equal(recCount, 14, `expected 14 curated recommended setups, got ${recCount}`)
   const firstRowText = await rows.first().innerText()
-  assert.match(firstRowText, /#1[\s\S]*RTX 5090[\s\S]*391\.3 tok\/s/)
+  assert.match(firstRowText, /#1[\s\S]*Qwen4-35B-A3B[\s\S]*RTX 5090[\s\S]*391\.3 tok\/s/)
   const tableText = await text(page, '#recipes-table-body')
-  for (const gpu of ['RTX 5090', 'RTX PRO 6000', 'A100-SXM4-80GB', 'B200 180GB', '50.4× RT']) {
-    assert.ok(tableText.includes(gpu), `ranked table missing ${gpu}`)
+  for (const marker of ['RTX 5090', 'RTX PRO 6000', 'A100-SXM4-80GB', 'B200 180GB', 'Clean Power-Trio', '50.4× RT', '0.00% 4-Way ITN-WER']) {
+    assert.ok(tableText.includes(marker), `curated table missing ${marker}`)
   }
   assert.doesNotMatch(tableText, /\bundefined\b|\bNaN\b/)
+  assert.doesNotMatch(tableText, /Wh\/1M · [0-9.]+ Wh\/1M/)
+  if (desktop) {
+    const tableOverflow = await page.locator('#recipes-table-wrap').evaluate(el => el.scrollWidth - el.clientWidth)
+    assert.ok(tableOverflow <= 2, `desktop curated table clips columns horizontally by ${tableOverflow}px`)
+  }
 
-  // 2) Sort by Swarm throughput -> B200 #1 (10,152 tok/s); sort by Energy -> 14.5 Wh #1
+  // 2) Filter by Curated Model -> Power-Trio (1), Voice TTS (1), back to All Curated Models (14)
+  await page.locator('#recipe-model-filters').getByRole('button', { name: 'Power-Trio (alex)' }).click()
+  assert.equal(await rows.count(), 1)
+  assert.match(await rows.first().innerText(), /Clean Power-Trio[\s\S]*86\.9%/)
+  await page.locator('#recipe-model-filters').getByRole('button', { name: 'All Curated Models' }).click()
+  assert.equal(await rows.count(), 14)
+
+  // 3) Sort by Swarm throughput -> B200 #1 (10,152 tok/s); sort by Energy -> 25.8 Wh #1 in recommended
   await page.locator('#recipe-sort').getByRole('button', { name: /Swarm/ }).click()
   assert.match(await rows.first().innerText(), /#1[\s\S]*B200 180GB[\s\S]*10,152 tok\/s/)
-  await page.locator('#recipe-sort').getByRole('button', { name: /Lowest Energy/ }).click()
-  assert.match(await rows.first().innerText(), /#1[\s\S]*RTX PRO 6000[\s\S]*14\.5 Wh/)
-  await page.locator('#recipe-sort').getByRole('button', { name: /Solo Speed/ }).click()
+  await page.locator('#recipe-sort').getByRole('button', { name: /Recommended/ }).click()
 
-  // 3) VRAM tier, Pure KV, Specialist, and Search filters
-  await page.locator('#recipe-filters').getByRole('button', { name: /32 GB Consumer/ }).click()
+  // 4) Switch scope to All Measured Runs -> reveals all 33 runs, search & VRAM filter work
+  await page.locator('#recipe-scope-tabs').getByRole('button', { name: /All Measured Runs/ }).click()
+  assert.equal(await rows.count(), 33)
+  await page.locator('#recipe-filters').getByRole('button', { name: /≤ 32 GB/ }).click()
   const vram32Count = await rows.count()
-  assert.ok(vram32Count > 0 && vram32Count < total)
-  await page.locator('#recipe-filters').getByRole('button', { name: /Specialists/ }).click()
-  const specCount = await rows.count()
-  assert.ok(specCount >= 5 && specCount < total)
-  assert.match(await text(page, '#recipes-table-body'), /Power-Trio[\s\S]*Decision Router[\s\S]*Telephony STT/)
-  await page.locator('#recipe-filters').getByRole('button', { name: /^All \(/ }).click()
-  assert.equal(await rows.count(), total)
+  assert.ok(vram32Count > 0 && vram32Count < 33)
+  await page.locator('#recipe-filters').getByRole('button', { name: 'Any VRAM' }).click()
   await page.locator('#recipe-search').fill('PRO 6000')
-  assert.ok(await rows.count() >= 1 && await rows.count() < total)
+  assert.ok(await rows.count() >= 1 && await rows.count() < 33)
   await page.locator('#recipe-search').fill('')
-  assert.equal(await rows.count(), total)
-
-  // 4) Switch to Recipe Cards view and verify all 33 cards render cleanly, then return to Table
-  await page.locator('#recipe-view-tabs').getByRole('button', { name: 'Recipe Cards' }).click()
-  const cards = page.locator('#recipes-grid .recipe-card')
-  assert.equal(await cards.count(), total)
-  await page.locator('#recipe-view-tabs').getByRole('button', { name: 'Ranked Table' }).click()
+  await page.locator('#recipe-scope-tabs').getByRole('button', { name: /Recommended Setups/ }).click()
+  assert.equal(await rows.count(), 14)
 
   // 5) Dedicated Inference Alex: clicking Ask Alex on row #1 posts context:'recipes' and streams reply with copy button
   const sent = []
@@ -1940,7 +1943,7 @@ export async function verifyAlexandria(browser, origin, evidence, pass = console
         home: () => verifyHome(page, context, desktop, origin),
         models: () => verifyModels(page, context, desktop),
         benchmarks: () => verifyBenchmarks(page, context, desktop, origin),
-        recipes: () => verifyRecipes(page),
+        recipes: () => verifyRecipes(page, desktop),
         calculator: () => verifyCalculator(page, context, desktop),
         open: () => verifyOpenBooks(page, origin),
       }

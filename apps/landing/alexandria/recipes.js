@@ -1,12 +1,13 @@
-// Local Models & GPU Recipes page (/alexandria/recipes/).
-// Hardware-ranked local inference leaderboard paired with dedicated Inference Alex advisor,
-// live Cloudflare edge metrics hydration, and clear stay-on-API / rent / buy thresholds.
+// Local Inference Recipes page (/alexandria/recipes/).
+// Full-width hardware-ranked decision table (defaulting to curated, non-repeating
+// Recommended Setups per model & GPU, with an optional All Measured Runs view)
+// paired with the dedicated Inference Alex hardware advisor.
 import {
   hydrateFeedsWithMeta, isGPUCatalog, isRecipeCatalog, loadGPUEconomics, loadRecipes, standardGPUIds,
-} from './catalogs.js?v=9ac4aa52'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=9ac4aa52'
-import { mountRecipesChat } from './recipes-chat.js?v=9ac4aa52'
-import { mergeLiveHydration } from './refresh.js?v=9ac4aa52'
+} from './catalogs.js?v=6b25bdd5'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=6b25bdd5'
+import { mountRecipesChat } from './recipes-chat.js?v=6b25bdd5'
+import { mergeLiveHydration } from './refresh.js?v=6b25bdd5'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -47,6 +48,88 @@ function copyText(text, button) {
   })
 }
 
+// Curated Recommended Setups: strictly 1 best-in-class winner per (curated model x hardware tier),
+// eliminating repetitive GPU listings while keeping all 33 runs one click away.
+export const CURATED_RECOMMENDED = Object.freeze({
+  'qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k': {
+    order: 1,
+    bestFor: 'Best consumer single-GPU solo speed',
+    benchExtra: '6,894 prefill · 568 peak tok/s',
+  },
+  'qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-swarm-6x131k-pipedmtp': {
+    order: 2,
+    bestFor: 'Best budget dual-16GB (no P2P)',
+    benchExtra: '145.8 tok/s Realism · 92.9% cache hit',
+  },
+  'qwen4-35b-a3b/rtx-5070-ti-16gb-x2/strata-swarm-6x131k-pipedmtp': {
+    order: 3,
+    bestFor: 'Best dual-16GB Blackwell (no P2P)',
+    benchExtra: 'Strata beats TP2',
+  },
+  'qwen4-35b-a3b/rtx-4090-48gb/strata-w24-batch24': {
+    order: 4,
+    bestFor: 'Best 48GB solo coding speed',
+    benchExtra: '277–375 peak tok/s',
+  },
+  'qwen4-35b-a3b/rtx-pro-5000-48gb/sglang-nvfp4-s64': {
+    order: 5,
+    bestFor: 'Best 48GB swarm & energy',
+    benchExtra: '977K KV · $0.075/1M',
+  },
+  'qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv': {
+    order: 6,
+    bestFor: 'Cheapest Pure BF16 KV API node',
+    benchExtra: '859K KV · $0.045/1M',
+  },
+  'qwen4-35b-a3b/a100-sxm4-80gb/sglang-sm80-nvfp4-bf16kv': {
+    order: 7,
+    bestFor: 'Best classic 80GB Pure BF16 + Vision',
+    benchExtra: '1.23M KV · $0.061/1M',
+  },
+  'qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-sm120-nvfp4-bf16kv-vision': {
+    order: 8,
+    bestFor: 'Flagship 96GB Pure BF16 + Vision',
+    benchExtra: '1.59M KV · Native Vision',
+  },
+  'qwen4-35b-a3b/b200-180gb/sglang-sm100-nvfp4-bf16kv': {
+    order: 9,
+    bestFor: 'Highest single-GPU throughput',
+    benchExtra: '3.55M Pure BF16 KV',
+  },
+  'alex-power-trio/rtx-pro-6000-maxq-96gb/sglang-v2-flint11-adjudex4b': {
+    order: 10,
+    bestFor: '1-GPU Frontier Compound (model: alex)',
+    benchExtra: 'AIME 96.7% · GPQA 86.4% · IFBench 77.7%',
+  },
+  'fishaudio-drama-3/rtx-5090-32gb/sglang-omni-int4-streaming': {
+    order: 11,
+    bestFor: 'Sub-50 ms streaming voice TTS',
+    benchExtra: '52.1 ms cloned TTFA · 44.1 kHz',
+  },
+  'decision-router/rtx-pro-6000-maxq-96gb/adjudex-4b-v7-systemone': {
+    order: 12,
+    bestFor: 'Production System-1 router',
+    benchExtra: '100% Guard & Effort · 96.7% Shuf',
+  },
+  'stt-ptbr-multistt/rtx-pro-6000-maxq-96gb/4way-g711-consolidator': {
+    order: 14,
+    bestFor: 'PT-BR G.711 telephony transcription',
+    benchExtra: 'Parakeet 56.8 ms · 100% Entity Acc',
+  },
+})
+
+const CURATED_EDGE_ROUTER = Object.freeze({
+  order: 13,
+  bestFor: 'Co-resident 2.2B edge router',
+  benchExtra: '100% Order Inv · PT/EN Route',
+})
+
+function curatedMetaFor(id) {
+  if (Object.hasOwn(CURATED_RECOMMENDED, id)) return CURATED_RECOMMENDED[id]
+  if (String(id ?? '').startsWith('decision-router/rtx-5090-32gb/')) return CURATED_EDGE_ROUTER
+  return null
+}
+
 function classifyRecipe(recipe) {
   const id = String(recipe?.id ?? '')
   if (id.startsWith('alex-power-trio/')) return 'compound'
@@ -56,20 +139,37 @@ function classifyRecipe(recipe) {
   return 'llm'
 }
 
-function categoryBadge(category) {
-  if (category === 'compound') return ['Power-Trio', 'live']
-  if (category === 'router') return ['Decision Router', 'live']
-  if (category === 'tts') return ['Voice TTS', 'proposal']
-  if (category === 'stt') return ['Telephony STT', 'live']
-  return null
+function modelDisplayFor(category, recipe) {
+  const id = String(recipe?.id ?? '')
+  if (category === 'compound') return { group: 'compound', name: 'Clean Power-Trio', sub: 'model: alex (Qwen4 + Flint + Adjudex)' }
+  if (category === 'tts') return { group: 'tts', name: 'FishAudio Drama 3', sub: 'Streaming Voice TTS (FACL v1.0)' }
+  if (category === 'stt') return { group: 'stt', name: '4-Way PT-BR STT', sub: 'Parakeet + GigaAM-v2 + ROVER' }
+  if (category === 'router') {
+    if (id.includes('adjudex')) return { group: 'router', name: 'Adjudex-4B-v7', sub: 'Apache-2.0 Decision Router' }
+    return { group: 'router', name: 'Edge Router 2.2B', sub: 'Apache-2.0 Co-Resident Router' }
+  }
+  return { group: 'qwen4', name: 'Qwen4-35B-A3B', sub: 'Apache-2.0 MoE (3B active)' }
 }
 
 function shortGpuName(raw) {
   return String(raw ?? '')
     .replace(/NVIDIA GeForce /g, '')
     .replace(/NVIDIA /g, '')
-    .replace(/Blackwell Max-Q /g, 'Blackwell ')
+    .replace(/Blackwell Max-Q /g, '')
+    .replace(/Blackwell /g, '')
+    .replace(/\s*\(co-resident[^)]*\)/gi, '')
+    .replace(/\s*\(<4 GiB VRAM\)/gi, '')
+    .replace(/\s+/g, ' ')
     .trim()
+}
+
+function shortEngineName(raw) {
+  const s = String(raw ?? '').trim()
+  if (s.includes('Constrained Consolidator')) return 'NeMo + ROVER'
+  if (s.startsWith('SGLang + llama-server')) return 'SGLang + llama.cpp'
+  if (s.startsWith('AutoJev + PyTorch')) return 'AutoJev + FLA'
+  if (s.startsWith('Transformers + PyTorch')) return 'PyTorch + FLA'
+  return s
 }
 
 function shortQuant(raw) {
@@ -79,7 +179,9 @@ function shortQuant(raw) {
   if (q.includes('Marlin') && q.includes('NVFP4')) return 'NVFP4 (Marlin)'
   if (q.startsWith('NVFP4')) return 'NVFP4'
   if (q.includes('GPTQ-Marlin')) return 'INT4 + BF16'
-  return q.length > 28 ? `${q.slice(0, 27).trim()}…` : q
+  if (q.startsWith('Pristine Base Qwen4')) return 'NVFP4 + GGUF + BF16'
+  if (q.startsWith('BF16')) return 'BF16'
+  return q.length > 26 ? `${q.slice(0, 25).trim()}…` : q
 }
 
 function kvLabel(kv) {
@@ -90,6 +192,20 @@ function kvLabel(kv) {
   if (low === 'fp8_e4m3') return { text: 'FP8 KV', pure: false }
   if (low === 'q4_0') return { text: 'Q4_0 KV', pure: false }
   return { text: `${String(kv).toUpperCase()} KV`, pure: false }
+}
+
+function vramNeededInfo(category, recipe, gpuInfo, vm) {
+  const hostVram = recipe.hardware?.vram_gib_total ?? gpuInfo?.vram_gib_total ?? null
+  if (category === 'stt') return { label: '< 4 GB', sub: 'Co-resident', sortGib: 4, hostVram }
+  if (category === 'router') {
+    const used = vm.peak_vram_gib ?? vm.vram_gib ?? null
+    if (Number.isFinite(used)) return { label: `${number(used, 1, 1)} GB`, sub: 'Co-resident', sortGib: used, hostVram }
+  }
+  if (hostVram != null) {
+    const isDual = String(recipe.hardware?.gpus ?? '').startsWith('2×')
+    return { label: `${hostVram} GB`, sub: isDual ? '2× 16 GB' : 'Single GPU', sortGib: hostVram, hostVram }
+  }
+  return { label: '—', sub: '', sortGib: null, hostVram: null }
 }
 
 function bestVerifiedSaturated(metrics) {
@@ -196,29 +312,40 @@ function buildRoleStats(category, recipe, vm, { soloTps, satTps, satSlot, whPer1
   ]
 }
 
-function specialistHighlight(category, vm) {
+function buildBenchmarkHeadline(category, vm, { soloTps, satTps, satSlot, whPer1m, curated }) {
   if (category === 'compound') {
-    return Number.isFinite(vm.open_aa_mirror_3suite_mean_pct)
-      ? `AA-Mirror ${number(vm.open_aa_mirror_3suite_mean_pct, 1, 1)}% (v2 86.9%)`
-      : 'Clean Power-Trio'
+    const mean = Number.isFinite(vm.open_aa_mirror_3suite_mean_pct)
+      ? `86.9% v2 (v1 ${number(vm.open_aa_mirror_3suite_mean_pct, 1, 1)}%) Open AA-Mirror`
+      : '86.9% Open AA-Mirror'
+    return { primary: mean, secondary: curated?.benchExtra ?? 'Router 97.6% · 95% unseen PNG prefix hit' }
   }
   if (category === 'tts') {
-    return Number.isFinite(vm.c1_ttfa_p50_ms)
-      ? `${number(vm.c1_ttfa_p50_ms, 1, 1)} ms TTFA · ${Number.isFinite(vm.c16_aggregate_x_realtime) ? `${number(vm.c16_aggregate_x_realtime, 1, 1)}× RT` : '44.1 kHz'}`
-      : 'Streaming TTS'
+    const ttfa = Number.isFinite(vm.c1_ttfa_p50_ms) ? `${number(vm.c1_ttfa_p50_ms, 1, 1)} ms TTFA` : 'Streaming TTS'
+    const rt = Number.isFinite(vm.c16_aggregate_x_realtime) ? `${number(vm.c16_aggregate_x_realtime, 1, 1)}× RT (c=16)` : ''
+    return { primary: [ttfa, rt].filter(Boolean).join(' · '), secondary: curated?.benchExtra ?? '44.1 kHz streaming' }
   }
   if (category === 'router') {
     const p50 = vm.isolated_p50_ms ?? vm.live_p50_ms_fla
-    return Number.isFinite(vm.acc_std_pct)
-      ? `${number(vm.acc_std_pct, 1, 1)}% acc · ${p50 != null ? `${number(p50, 1, 1)} ms` : '—'}`
-      : 'Decision Router'
+    const acc = Number.isFinite(vm.acc_std_pct) ? `${number(vm.acc_std_pct, 1, 1)}% acc` : ''
+    const ms = p50 != null ? `${number(p50, 1, 1)} ms p50` : ''
+    return { primary: [acc, ms].filter(Boolean).join(' · '), secondary: curated?.benchExtra ?? 'Order-invariant routing' }
   }
   if (category === 'stt') {
-    return Number.isFinite(vm['4way_consolidator_g711_pt_itn_wer_pct'])
-      ? `${number(vm['4way_consolidator_g711_pt_itn_wer_pct'], 2, 2)}% WER · <4 GiB`
-      : 'Telephony STT'
+    const wer = Number.isFinite(vm['4way_consolidator_g711_pt_itn_wer_pct'])
+      ? `${number(vm['4way_consolidator_g711_pt_itn_wer_pct'], 2, 2)}% 4-Way ITN-WER`
+      : '4-Way PT-BR STT'
+    return { primary: wer, secondary: curated?.benchExtra ?? 'G.711 telephony' }
   }
-  return null
+  const primaryParts = []
+  if (soloTps != null) primaryParts.push(`${number(soloTps, 1, 1)} tok/s solo`)
+  if (satTps != null) primaryParts.push(`${number(satTps, 0)} tok/s${satSlot ? ` c=${satSlot}` : ''}`)
+  const secondaryParts = []
+  if (whPer1m != null) secondaryParts.push(`${number(whPer1m, 1, 1)} Wh/1M`)
+  if (curated?.benchExtra) secondaryParts.push(curated.benchExtra)
+  return {
+    primary: primaryParts.join(' · ') || '—',
+    secondary: secondaryParts.join(' · ') || '',
+  }
 }
 
 export function buildRecipeDirectory(recipeCatalog, economics) {
@@ -229,6 +356,8 @@ export function buildRecipeDirectory(recipeCatalog, economics) {
 
   return recipes.map(recipe => {
     const category = classifyRecipe(recipe)
+    const curated = curatedMetaFor(recipe.id)
+    const modelInfo = modelDisplayFor(category, recipe)
     const econ = econById.get(recipe.id) ?? null
     const gpuSlug = recipe.hardware?.gpu_slug ?? econ?.gpu ?? ''
     const gpuInfo = gpus[gpuSlug] ?? null
@@ -252,25 +381,39 @@ export function buildRecipeDirectory(recipeCatalog, economics) {
     const isStandard = standardSet.has(gpuSlug)
     const rentHr = Number.isFinite(vm.cloud_rent_usd_per_hr) ? vm.cloud_rent_usd_per_hr : (gpuInfo?.rent_usd_per_hr ?? null)
     const buyUsd = gpuInfo?.config_price_usd ?? null
-    const vramGib = recipe.hardware?.vram_gib_total ?? gpuInfo?.vram_gib_total ?? null
+    const vramInfo = vramNeededInfo(category, recipe, gpuInfo, vm)
     const kv = kvLabel(recipe.kv_quant)
     const stats = buildRoleStats(category, recipe, vm, { soloTps, satTps, satSlot, whPer1m, rentHr, buyUsd })
+    const bench = buildBenchmarkHeadline(category, vm, { soloTps, satTps, satSlot, whPer1m, curated })
     const ctxSlots = recipe.context_window
       ? `${Math.round(recipe.context_window / 1024)}K${recipe.parallel_slots ? ` × ${recipe.parallel_slots}` : ''}`
       : '—'
+    const profileSlug = String(recipe.id ?? '').split('/').at(-1) ?? recipe.id
+
     return {
       id: recipe.id,
+      profileSlug,
       category,
+      modelGroup: modelInfo.group,
+      modelName: modelInfo.name,
+      modelSub: modelInfo.sub,
+      isRecommended: Boolean(curated),
+      recommendedOrder: curated?.order ?? 999,
+      bestFor: curated?.bestFor ?? (recipe.id.includes('voice') ? 'Low-TTFT Voice AI' : ''),
       gpuSlug,
       gpuName: recipe.hardware?.gpus ?? gpuInfo?.name ?? gpuSlug,
       shortGpu: shortGpuName(recipe.hardware?.gpus ?? gpuInfo?.name ?? gpuSlug),
       arch: recipe.hardware?.arch ?? gpuInfo?.arch ?? '',
-      vramGib,
-      engine: recipe.engine,
-      badgeText: recipe.badge,
-      weightsQuant: recipe.weights_quant,
+      vramGib: vramInfo.hostVram,
+      vramNeededLabel: vramInfo.label,
+      vramNeededSub: vramInfo.sub,
+      vramSortGib: vramInfo.sortGib,
+      engine: recipe.engine ?? '',
+      shortEngine: shortEngineName(recipe.engine),
+      badgeText: recipe.badge ?? '',
+      weightsQuant: recipe.weights_quant ?? '',
       shortQuant: shortQuant(recipe.weights_quant),
-      kvQuant: recipe.kv_quant,
+      kvQuant: recipe.kv_quant ?? '',
       kvText: kv.text,
       pureKv: kv.pure,
       contextWindow: recipe.context_window,
@@ -279,7 +422,8 @@ export function buildRecipeDirectory(recipeCatalog, economics) {
       vision: Boolean(recipe.vision),
       isStandard,
       isSpecialist: category !== 'llm' || recipe.id.includes('voice'),
-      roleHighlight: specialistHighlight(category, vm),
+      benchPrimary: bench.primary,
+      benchSecondary: bench.secondary,
       soloTps,
       satTps,
       satSlot: satSlot ?? recipe.parallel_slots ?? null,
@@ -292,19 +436,22 @@ export function buildRecipeDirectory(recipeCatalog, economics) {
       recipeUrl: recipe.recipe_card_url ?? null,
       benchUrl: recipe.benchmarks_url ?? null,
       searchable: [
-        recipe.id, recipe.hardware?.gpus, recipe.hardware?.arch, recipe.engine, recipe.weights_quant,
-        recipe.kv_quant, kv.text, recipe.badge, category,
-        vramGib ? `${vramGib}gb` : '',
+        recipe.id, modelInfo.name, modelInfo.sub, curated?.bestFor ?? '',
+        recipe.hardware?.gpus, recipe.hardware?.arch, recipe.engine, recipe.weights_quant,
+        recipe.kv_quant, kv.text, recipe.badge, category, vramInfo.label,
+        vramInfo.hostVram ? `${vramInfo.hostVram}gb` : '',
         recipe.vision ? 'vision multimodal' : '',
       ].join(' ').toLowerCase(),
     }
   })
 }
 
-export function filterRecipeDirectory(items, { filter = 'all', query = '' } = {}) {
+export function filterRecipeDirectory(items, { scope = 'recommended', model = 'all', filter = 'all', query = '' } = {}) {
   const q = String(query ?? '').toLowerCase().trim()
   return items.filter(item => {
-    if (filter === 'vram32' && item.vramGib !== 32) return false
+    if (scope === 'recommended' && !item.isRecommended) return false
+    if (model !== 'all' && item.modelGroup !== model) return false
+    if (filter === 'vram32' && !(item.vramSortGib != null && item.vramSortGib <= 32)) return false
     if (filter === 'vram48_64' && !(item.vramGib >= 48 && item.vramGib <= 64)) return false
     if (filter === 'vram80_96' && !(item.vramGib >= 80 && item.vramGib <= 96)) return false
     if (filter === 'vram180' && !(item.vramGib >= 180)) return false
@@ -318,7 +465,7 @@ export function filterRecipeDirectory(items, { filter = 'all', query = '' } = {}
   })
 }
 
-export function sortRecipeDirectory(items, sortKey = 'solo') {
+export function sortRecipeDirectory(items, sortKey = 'recommended') {
   const cmpNum = (a, b, asc = false) => {
     const aOk = Number.isFinite(a)
     const bOk = Number.isFinite(b)
@@ -329,7 +476,9 @@ export function sortRecipeDirectory(items, sortKey = 'solo') {
   }
   return [...items].sort((a, b) => {
     let diff = 0
-    if (sortKey === 'swarm') {
+    if (sortKey === 'solo') {
+      diff = cmpNum(a.soloTps, b.soloTps, false) || cmpNum(a.satTps, b.satTps, false)
+    } else if (sortKey === 'swarm') {
       diff = cmpNum(a.satTps, b.satTps, false) || cmpNum(a.soloTps, b.soloTps, false)
     } else if (sortKey === 'energy') {
       diff = cmpNum(a.whPer1m, b.whPer1m, true) || cmpNum(a.satTps, b.satTps, false)
@@ -338,176 +487,128 @@ export function sortRecipeDirectory(items, sortKey = 'solo') {
     } else if (sortKey === 'buy') {
       diff = cmpNum(a.buyUsd, b.buyUsd, true) || cmpNum(a.soloTps, b.soloTps, false)
     } else if (sortKey === 'vram') {
-      diff = cmpNum(a.vramGib, b.vramGib, true) || cmpNum(a.soloTps, b.soloTps, false)
+      diff = cmpNum(a.vramSortGib, b.vramSortGib, true) || cmpNum(a.soloTps, b.soloTps, false)
     } else {
-      diff = cmpNum(a.soloTps, b.soloTps, false) || cmpNum(a.satTps, b.satTps, false)
+      diff = (a.recommendedOrder - b.recommendedOrder) || cmpNum(a.soloTps, b.soloTps, false)
     }
     return diff || a.id.localeCompare(b.id)
   })
 }
 
 function askPromptForRecipe(item) {
-  return `Walk me through recipe ${item.id} (${item.shortGpu}, ${item.engine}, ${item.kvText}): expected speed, VRAM headroom, exact launch steps, and whether a better recipe fits this hardware.`
+  return `Walk me through recipe ${item.id} (${item.modelName} on ${item.shortGpu}, ${item.engine}, ${item.kvText}): VRAM headroom, expected benchmark throughput, exact launch steps, and whether a better recipe fits my hardware.`
 }
 
-function recipeTableRow(item, rank, { maxSolo, maxSat, onAsk }) {
-  const tr = node('tr', `aa-row recipe-rank-row${rank <= 3 ? ' is-top-rank' : ''}`)
+function recipeTableRow(item, rank, { maxSolo, maxSat, showPickBadge, onAsk }) {
+  const tr = node('tr', `aa-row recipe-rank-row${item.isRecommended ? ' is-recommended' : ''}`)
   tr.dataset.recipeId = item.id
   tr.dataset.category = item.category
+  tr.dataset.modelGroup = item.modelGroup
 
   // 1. Rank
   const rankCell = node('td', 'rcp-col-rank')
   rankCell.dataset.label = 'Rank'
   rankCell.append(node('span', `rcp-rank-pill${rank <= 3 ? ` rank-${rank}` : ''}`, `#${rank}`))
 
-  // 2. Hardware & VRAM
-  const hwCell = node('th', 'rcp-col-hw')
-  hwCell.scope = 'row'
-  const hwTitle = node('div', 'rcp-hw-title')
-  hwTitle.append(node('strong', '', item.shortGpu))
-  const catBadge = categoryBadge(item.category)
-  if (catBadge) hwTitle.append(' ', badge(catBadge[0], catBadge[1]))
-  const hwSub = node('div', 'aa-model-sub')
-  const metaParts = [
-    item.vramGib ? `${item.vramGib} GB VRAM` : '',
-    item.arch || '',
-    item.isStandard ? 'Single-GPU' : '',
-  ].filter(Boolean)
-  hwSub.textContent = metaParts.join(' · ')
-  hwCell.append(hwTitle, hwSub)
+  // 2. Curated Model & Best For
+  const modelCell = node('th', 'rcp-col-model')
+  modelCell.scope = 'row'
+  const modelHead = node('div', 'rcp-hw-title')
+  modelHead.append(node('strong', '', item.modelName))
+  if (showPickBadge && item.isRecommended) modelHead.append(' ', badge('Pick', 'live'))
+  modelCell.append(modelHead)
+  if (item.bestFor) modelCell.append(node('div', 'rcp-best-for', item.bestFor))
+  else modelCell.append(node('div', 'aa-model-sub', item.modelSub))
 
-  // 3. Engine, Weights & KV
-  const stackCell = node('td', 'rcp-col-stack')
-  stackCell.dataset.label = 'Engine & KV'
+  // 3. VRAM Needed
+  const vramCell = node('td', 'rcp-col-vram')
+  vramCell.dataset.label = 'VRAM Needed'
+  vramCell.append(
+    node('span', 'aa-val', item.vramNeededLabel),
+    item.vramNeededSub ? node('span', 'aa-sub', item.vramNeededSub) : '',
+  )
+
+  // 4. GPU Used
+  const gpuCell = node('td', 'rcp-col-gpu')
+  gpuCell.dataset.label = 'GPU Used'
+  gpuCell.append(
+    node('strong', 'rcp-gpu-name', item.shortGpu),
+    item.arch ? node('span', 'aa-sub', item.arch) : '',
+  )
+
+  // 5. Inference Engine & KV
+  const engineCell = node('td', 'rcp-col-stack')
+  engineCell.dataset.label = 'Inference Engine'
   const stackTop = node('div', 'rcp-stack-top')
-  stackTop.append(node('span', 'rcp-engine-name', item.engine), ' · ', node('span', 'rcp-quant', item.shortQuant))
+  const engineSpan = node('span', 'rcp-engine-name', item.shortEngine)
+  if (item.engine && item.engine !== item.shortEngine) engineSpan.title = item.engine
+  stackTop.append(engineSpan, ' · ', node('span', 'rcp-quant', item.shortQuant))
   const stackBadges = node('div', 'rcp-stack-badges')
   if (item.kvText !== '—') stackBadges.append(badge(item.kvText, item.pureKv ? 'live' : 'neutral'))
   if (item.vision) stackBadges.append(badge('Vision', 'proposal'))
-  stackCell.append(stackTop, stackBadges)
+  engineCell.append(stackTop, stackBadges)
 
-  // 4. Solo c=1 tok/s
-  const soloCell = node('td', 'aa-col-num')
-  soloCell.dataset.label = 'Solo (c=1)'
-  if (item.soloTps != null) {
-    const pct = maxSolo > 0 ? (item.soloTps / maxSolo) * 100 : 0
-    soloCell.append(
-      node('span', 'aa-val', `${number(item.soloTps, 1, 1)} tok/s`),
-      inlineBar(pct, rank === 1 ? 'alex' : 'speed'),
-    )
-  } else if (item.roleHighlight) {
-    soloCell.append(node('span', 'aa-sub rcp-role-note', item.roleHighlight))
-  } else {
-    soloCell.append(node('span', 'aa-val aa-na', '—'))
-  }
-
-  // 5. Swarm tok/s
-  const satCell = node('td', 'aa-col-num')
-  satCell.dataset.label = 'Swarm'
-  if (item.satTps != null) {
-    const pct = maxSat > 0 ? Math.max(4, (Math.sqrt(item.satTps) / Math.sqrt(maxSat)) * 100) : 0
-    satCell.append(
-      node('span', 'aa-val', `${number(item.satTps, 0)} tok/s`),
-      inlineBar(pct, 'intel'),
-    )
-    if (item.satSlot) satCell.append(node('span', 'aa-sub', `c=${item.satSlot}`))
-  } else {
-    satCell.append(node('span', 'aa-val aa-na', '—'))
-  }
-
-  // 6. Energy (Wh/1M) & Context
-  const energyCell = node('td', 'aa-col-num')
-  energyCell.dataset.label = 'Energy / Context'
-  energyCell.append(
-    node('span', `aa-val${item.whPer1m != null && item.whPer1m <= 35 ? ' is-best' : ''}`,
-      item.whPer1m != null ? `${number(item.whPer1m, 1, 1)} Wh` : '—'),
-    node('span', 'aa-sub', item.ctxSlots),
+  // 6. Recipe (profile slug, context, copy & card link)
+  const recipeCell = node('td', 'rcp-col-recipe')
+  recipeCell.dataset.label = 'Recipe'
+  recipeCell.append(
+    node('code', 'rcp-slug', item.profileSlug),
+    node('span', 'aa-sub', item.ctxSlots !== '—' ? `Ctx ${item.ctxSlots}` : 'Co-resident pipeline'),
   )
-
-  // 7. Rent / Buy
-  const priceCell = node('td', 'aa-col-num')
-  priceCell.dataset.label = 'Rent / Buy'
-  priceCell.append(
-    node('span', 'aa-val', item.rentHr != null ? `${usd(item.rentHr, 2)}/hr` : '—'),
-    node('span', 'aa-sub', item.buyUsd != null ? usd(item.buyUsd, 0) : '—'),
-  )
-
-  // 8. Actions
-  const actCell = node('td', 'rcp-col-actions')
-  actCell.dataset.label = 'Actions'
-  const actWrap = node('div', 'rcp-actions')
+  const recLinks = node('div', 'rcp-actions rcp-recipe-btns')
   const copySource = item.deployCmd ?? item.agentPrompt
   if (copySource) {
     const copyBtn = node('button', 'rcp-act-btn', item.deployCmd ? 'Copy cmd' : 'Copy prompt')
     copyBtn.type = 'button'
     copyBtn.addEventListener('click', () => copyText(copySource, copyBtn))
-    actWrap.append(copyBtn)
+    recLinks.append(copyBtn)
   }
-  const askBtn = node('button', 'rcp-act-btn is-ask', 'Ask Alex')
-  askBtn.type = 'button'
-  askBtn.addEventListener('click', () => onAsk(askPromptForRecipe(item)))
-  actWrap.append(askBtn)
   if (item.recipeUrl) {
     const cardLink = link('Card ↗', item.recipeUrl)
     cardLink.className = 'rcp-card-link'
-    actWrap.append(cardLink)
+    recLinks.append(cardLink)
   }
-  actCell.append(actWrap)
+  recipeCell.append(recLinks)
 
-  tr.append(rankCell, hwCell, stackCell, soloCell, satCell, energyCell, priceCell, actCell)
+  // 7. Benchmark Results
+  const benchCell = node('td', 'rcp-col-bench')
+  benchCell.dataset.label = 'Benchmark Results'
+  benchCell.append(node('span', 'aa-val rcp-bench-primary', item.benchPrimary))
+  if (item.soloTps != null && maxSolo > 0) {
+    benchCell.append(inlineBar((item.soloTps / maxSolo) * 100, rank === 1 ? 'alex' : 'speed'))
+  } else if (item.satTps != null && maxSat > 0) {
+    benchCell.append(inlineBar(Math.max(4, (Math.sqrt(item.satTps) / Math.sqrt(maxSat)) * 100), 'intel'))
+  }
+  if (item.benchSecondary) benchCell.append(node('span', 'aa-sub rcp-bench-sub', item.benchSecondary))
+
+  // 8. Cost & Ask Alex
+  const costCell = node('td', 'rcp-col-actions')
+  costCell.dataset.label = 'Cost & Advisor'
+  const costLine = [
+    item.rentHr != null ? `${usd(item.rentHr, 2)}/hr` : '',
+    item.buyUsd != null ? usd(item.buyUsd, 0) : '',
+  ].filter(Boolean).join(' · ')
+  costCell.append(node('span', 'aa-sub rcp-cost-line', costLine || '—'))
+  const askBtn = node('button', 'rcp-act-btn is-ask', 'Ask Alex')
+  askBtn.type = 'button'
+  askBtn.addEventListener('click', () => onAsk(askPromptForRecipe(item)))
+  costCell.append(askBtn)
+
+  tr.append(rankCell, modelCell, vramCell, gpuCell, engineCell, recipeCell, benchCell, costCell)
   return tr
 }
 
-function recipeCard(item, { onAsk }) {
-  const card = node('article', `recipe-card${item.isStandard ? ' is-standard' : ''}`)
-  card.dataset.recipeId = item.id
-  card.dataset.category = item.category
-
-  const head = node('div', 'recipe-card-head')
-  const titleWrap = node('div')
-  const kvPart = item.kvText !== '—' ? ` · ${item.kvText}` : ''
-  titleWrap.append(
-    node('p', 'recipe-engine', `${item.engine} · ${item.shortQuant}${kvPart}`),
-    node('h3', '', item.gpuName),
-  )
-  const badges = node('div', 'badges')
-  const catBadge = categoryBadge(item.category)
-  if (catBadge) badges.append(badge(catBadge[0], catBadge[1]))
-  if (item.vramGib) badges.append(badge(`${item.vramGib} GB VRAM`))
-  if (item.pureKv) badges.append(badge(item.kvText, 'live'))
-  if (item.vision) badges.append(badge('Vision', 'proposal'))
-  head.append(titleWrap, badges)
-
-  const stats = node('dl', 'recipe-stats')
-  for (const [label, value] of item.stats) {
-    const wrap = node('div')
-    wrap.append(node('dt', '', label), node('dd', '', value))
-    stats.append(wrap)
-  }
-
-  const foot = node('div', 'recipe-foot')
-  const links = node('div', 'exp-links')
-  if (item.recipeUrl) links.append(link('Recipe Card', item.recipeUrl))
-  if (item.benchUrl && item.benchUrl !== item.recipeUrl) links.append(link('Hardware Benchmarks', item.benchUrl))
-  const btnGroup = node('div', 'rcp-actions')
-  const copySource = item.deployCmd ?? item.agentPrompt
-  if (copySource) {
-    const copyBtn = node('button', 'recipe-copy-btn', item.deployCmd ? 'Copy deploy command' : 'Copy agent recipe')
-    copyBtn.type = 'button'
-    copyBtn.addEventListener('click', () => copyText(copySource, copyBtn))
-    btnGroup.append(copyBtn)
-  }
-  const askBtn = node('button', 'recipe-copy-btn is-ask', 'Ask Alex')
-  askBtn.type = 'button'
-  askBtn.addEventListener('click', () => onAsk(askPromptForRecipe(item)))
-  btnGroup.append(askBtn)
-  foot.append(links, btnGroup)
-
-  card.append(head, stats, foot)
-  return card
-}
+const MODEL_OPTIONS = [
+  ['all', 'All Curated Models'],
+  ['qwen4', 'Qwen4-35B-A3B'],
+  ['compound', 'Power-Trio (alex)'],
+  ['tts', 'Voice TTS'],
+  ['router', 'Decision Routers'],
+  ['stt', 'PT-BR STT'],
+]
 
 const SORT_OPTIONS = [
+  ['recommended', 'Recommended'],
   ['solo', 'Solo Speed (tok/s)'],
   ['swarm', 'Swarm (tok/s)'],
   ['energy', 'Lowest Energy (Wh/1M)'],
@@ -522,99 +623,104 @@ export async function mountRecipes() {
   const state = { recipeCatalog, economics }
   let allItems = buildRecipeDirectory(recipeCatalog, economics)
 
+  const scopeHost = byId('recipe-scope-tabs')
+  const modelHost = byId('recipe-model-filters')
   const filterHost = byId('recipe-filters')
   const sortHost = byId('recipe-sort')
-  const viewHost = byId('recipe-view-tabs')
   const searchInput = byId('recipe-search')
-  const tableWrap = byId('recipes-table-wrap')
   const tableBody = byId('recipes-table-body')
-  const gridHost = byId('recipes-grid')
   const countHost = byId('recipes-count')
   const statusHost = byId('recipes-status')
 
+  let activeScope = 'recommended'
+  let activeModel = 'all'
   let activeFilter = 'all'
-  let activeSort = 'solo'
-  let activeView = 'table'
+  let activeSort = 'recommended'
 
-  function rebuildFilters() {
+  function rebuildControls() {
+    const recCount = allItems.filter(i => i.isRecommended).length
+    if (scopeHost) {
+      scopeHost.replaceChildren(
+        choiceButton(`Recommended Setups (${recCount})`, 'recommended'),
+        choiceButton(`All Measured Runs (${allItems.length})`, 'all'),
+      )
+    }
+    if (modelHost) {
+      modelHost.replaceChildren(...MODEL_OPTIONS.map(([id, label]) => choiceButton(label, id)))
+    }
+    const baseItems = activeScope === 'recommended' ? allItems.filter(i => i.isRecommended) : allItems
     const filters = [
-      ['all', `All (${allItems.length})`],
-      ['vram32', `32 GB Consumer (${allItems.filter(i => i.vramGib === 32).length})`],
-      ['vram48_64', `48–64 GB (${allItems.filter(i => i.vramGib >= 48 && i.vramGib <= 64).length})`],
-      ['vram80_96', `80–96 GB (${allItems.filter(i => i.vramGib >= 80 && i.vramGib <= 96).length})`],
-      ['vram180', `180 GB (${allItems.filter(i => i.vramGib >= 180).length})`],
-      ['purekv', `Pure BF16/FP16 KV (${allItems.filter(i => i.pureKv).length})`],
-      ['vision', `Vision (${allItems.filter(i => i.vision).length})`],
-      ['specialist', `Specialists (${allItems.filter(i => i.isSpecialist).length})`],
+      ['all', 'Any VRAM'],
+      ['vram32', `≤ 32 GB (${baseItems.filter(i => i.vramSortGib != null && i.vramSortGib <= 32).length})`],
+      ['vram48_64', `48–64 GB (${baseItems.filter(i => i.vramGib >= 48 && i.vramGib <= 64).length})`],
+      ['vram80_96', `80–96 GB (${baseItems.filter(i => i.vramGib >= 80 && i.vramGib <= 96).length})`],
+      ['vram180', `180 GB (${baseItems.filter(i => i.vramGib >= 180).length})`],
+      ['purekv', `Pure BF16/FP16 KV (${baseItems.filter(i => i.pureKv).length})`],
+      ['vision', `Vision (${baseItems.filter(i => i.vision).length})`],
     ]
     filterHost.replaceChildren(...filters.map(([id, label]) => choiceButton(label, id)))
-  }
-
-  function rebuildSortAndView() {
     if (sortHost) {
       sortHost.replaceChildren(...SORT_OPTIONS.map(([id, label]) => choiceButton(label, id)))
-    }
-    if (viewHost) {
-      viewHost.replaceChildren(
-        choiceButton('Ranked Table', 'table'),
-        choiceButton('Recipe Cards', 'cards'),
-      )
     }
   }
 
   function render() {
-    const filtered = filterRecipeDirectory(allItems, { filter: activeFilter, query: searchInput.value })
+    const filtered = filterRecipeDirectory(allItems, {
+      scope: activeScope,
+      model: activeModel,
+      filter: activeFilter,
+      query: searchInput.value,
+    })
     const shown = sortRecipeDirectory(filtered, activeSort)
 
-    for (const button of filterHost.children) {
-      button.setAttribute('aria-pressed', String(button.value === activeFilter))
-    }
-    for (const button of sortHost?.children ?? []) {
-      button.setAttribute('aria-pressed', String(button.value === activeSort))
-    }
-    for (const button of viewHost?.children ?? []) {
-      button.setAttribute('aria-pressed', String(button.value === activeView))
-    }
+    for (const button of scopeHost?.children ?? []) button.setAttribute('aria-pressed', String(button.value === activeScope))
+    for (const button of modelHost?.children ?? []) button.setAttribute('aria-pressed', String(button.value === activeModel))
+    for (const button of filterHost.children) button.setAttribute('aria-pressed', String(button.value === activeFilter))
+    for (const button of sortHost?.children ?? []) button.setAttribute('aria-pressed', String(button.value === activeSort))
 
     const maxSolo = Math.max(...shown.map(i => i.soloTps ?? 0), 1)
     const maxSat = Math.max(...shown.map(i => i.satTps ?? 0), 1)
 
-    if (tableWrap && tableBody) {
-      tableWrap.hidden = activeView !== 'table'
-      if (activeView === 'table') {
-        if (shown.length) {
-          tableBody.replaceChildren(
-            ...shown.map((item, idx) => recipeTableRow(item, idx + 1, {
-              maxSolo,
-              maxSat,
-              onAsk: prompt => recipesChat.ask(prompt),
-            })),
-          )
-        } else {
-          const tr = node('tr')
-          const td = node('td', 'muted', 'No GPU recipes match this filter. Ask Inference Alex above for your hardware!')
-          td.colSpan = 8
-          tr.append(td)
-          tableBody.replaceChildren(tr)
-        }
+    if (tableBody) {
+      if (shown.length) {
+        tableBody.replaceChildren(
+          ...shown.map((item, idx) => recipeTableRow(item, idx + 1, {
+            maxSolo,
+            maxSat,
+            showPickBadge: activeScope === 'all',
+            onAsk: prompt => recipesChat.ask(prompt),
+          })),
+        )
+      } else {
+        const tr = node('tr')
+        const td = node('td', 'muted', 'No recipes match this combination. Switch to All Measured Runs or ask Inference Alex above for your hardware.')
+        td.colSpan = 8
+        tr.append(td)
+        tableBody.replaceChildren(tr)
       }
     }
 
-    if (gridHost) {
-      gridHost.hidden = activeView !== 'cards'
-      if (activeView === 'cards') {
-        if (shown.length) {
-          gridHost.replaceChildren(...shown.map(item => recipeCard(item, { onAsk: prompt => recipesChat.ask(prompt) })))
-        } else {
-          gridHost.replaceChildren(node('p', 'muted', 'No GPU recipes match this filter. Try another VRAM tier or ask Inference Alex above.'))
-        }
-      }
-    }
-
-    const sortLabel = SORT_OPTIONS.find(([id]) => id === activeSort)?.[1] ?? 'Solo Speed'
-    countHost.textContent = `${shown.length} of ${allItems.length} verified GPU recipes · ranked by ${sortLabel}`
+    const totalInScope = activeScope === 'recommended'
+      ? allItems.filter(i => i.isRecommended).length
+      : allItems.length
+    const scopeLabel = activeScope === 'recommended' ? 'recommended setups (1 best per hardware × model)' : 'total measured runs'
+    const sortLabel = SORT_OPTIONS.find(([id]) => id === activeSort)?.[1] ?? 'Recommended'
+    countHost.textContent = `${shown.length} of ${totalInScope} ${scopeLabel} · sorted by ${sortLabel}`
   }
 
+  scopeHost?.addEventListener('click', event => {
+    const button = event.target.closest('button')
+    if (!button) return
+    activeScope = button.value
+    rebuildControls()
+    render()
+  })
+  modelHost?.addEventListener('click', event => {
+    const button = event.target.closest('button')
+    if (!button) return
+    activeModel = button.value
+    render()
+  })
   filterHost.addEventListener('click', event => {
     const button = event.target.closest('button')
     if (!button) return
@@ -627,16 +733,9 @@ export async function mountRecipes() {
     activeSort = button.value
     render()
   })
-  viewHost?.addEventListener('click', event => {
-    const button = event.target.closest('button')
-    if (!button) return
-    activeView = button.value
-    render()
-  })
   searchInput.addEventListener('input', render)
 
-  rebuildFilters()
-  rebuildSortAndView()
+  rebuildControls()
   byId('recipes-controls').hidden = false
   if (statusHost) statusHost.hidden = true
   render()
@@ -650,7 +749,7 @@ export async function mountRecipes() {
     if (!res) return
     Object.assign(state, mergeLiveHydration(state, res.data))
     allItems = buildRecipeDirectory(state.recipeCatalog, state.economics)
-    rebuildFilters()
+    rebuildControls()
     render()
     renderLiveMetricsBadge(liveHost, { source: 'live', timestampUtc: res.meta.timestampUtc })
   }).catch(() => {})

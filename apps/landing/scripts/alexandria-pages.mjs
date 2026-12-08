@@ -594,53 +594,57 @@ const recipes = `    <header class="hero hero-monument models-hero">
     <section id="recipes-catalog" class="section" aria-labelledby="recipes-title">
       <div class="section-heading">
         <div>
-          <p class="eyebrow">Hardware-Ranked Leaderboard · Q4+ Weights Only</p>
-          <h2 id="recipes-title">GPU Recipes Ranking</h2>
-          <p>Filter by your VRAM tier, rank by solo speed, multi-agent swarm throughput, energy efficiency, or hardware cost — copy the launch command or click <strong>Ask Alex</strong> on any row.</p>
+          <p class="eyebrow">Curated Hardware Matrix · Zero Duplicate GPUs · Q4+ Weights Only</p>
+          <h2 id="recipes-title">Recommended Local Inference Setups</h2>
+          <p>One curated best recipe per model and GPU tier — showing VRAM needed, GPU used, inference engine, exact recipe, and real benchmark results. Switch to <strong>All Measured Runs</strong> to inspect every alternate profile.</p>
         </div>
         <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
       </div>
-      <p id="recipes-status" class="muted" role="status">Loading verified GPU recipes…</p>
+      <p id="recipes-status" class="muted" role="status">Loading curated GPU recipes…</p>
       <div id="recipes-controls" hidden>
         <div class="recipes-toolbar">
+          <div class="recipes-control-row recipes-top-row">
+            <div class="recipes-sort-group">
+              <span class="control-label" id="recipe-scope-label">Table Scope</span>
+              <div id="recipe-scope-tabs" class="choices" role="group" aria-labelledby="recipe-scope-label"></div>
+            </div>
+            <label class="search recipes-search" for="recipe-search">Search model, GPU, engine, or recipe
+              <input id="recipe-search" type="search" placeholder="RTX 5090, 4060 Ti, Strata, Qwen4…" aria-controls="recipes-table-body">
+            </label>
+          </div>
           <div class="recipes-control-row">
-            <span class="control-label" id="recipe-filter-label">Hardware / Filter</span>
+            <span class="control-label" id="recipe-model-label">Curated Model</span>
+            <div id="recipe-model-filters" class="choices" role="group" aria-labelledby="recipe-model-label"></div>
+          </div>
+          <div class="recipes-control-row">
+            <span class="control-label" id="recipe-filter-label">VRAM / Capability</span>
             <div id="recipe-filters" class="choices" role="group" aria-labelledby="recipe-filter-label"></div>
           </div>
-          <div class="recipes-control-row recipes-sort-row">
-            <div class="recipes-sort-group">
-              <span class="control-label" id="recipe-sort-label">Rank By</span>
-              <div id="recipe-sort" class="choices" role="group" aria-labelledby="recipe-sort-label"></div>
-            </div>
-            <div class="recipes-view-group">
-              <div id="recipe-view-tabs" class="choices" role="group" aria-label="Recipes layout"></div>
-              <label class="search recipes-search" for="recipe-search">Search GPU recipes
-                <input id="recipe-search" type="search" placeholder="RTX 5090, 4060 Ti, PRO 6000, A100, B200, BF16, Drama 3…" aria-controls="recipes-table-body">
-              </label>
-            </div>
+          <div class="recipes-control-row">
+            <span class="control-label" id="recipe-sort-label">Rank By</span>
+            <div id="recipe-sort" class="choices" role="group" aria-labelledby="recipe-sort-label"></div>
           </div>
         </div>
         <p id="recipes-count" class="muted models-count" role="status"></p>
       </div>
-      <div id="recipes-table-wrap" class="table-scroll aa-table-scroll recipes-table-scroll" tabindex="0" role="region" aria-label="Hardware-ranked GPU inference recipes">
+      <div id="recipes-table-wrap" class="table-scroll aa-table-scroll recipes-table-scroll" tabindex="0" role="region" aria-label="Curated local GPU inference recipes ranking table">
         <table class="aa-table recipes-rank-table">
-          <caption class="sr-only">Verified local GPU inference recipes ranked by speed, energy, and hardware cost</caption>
+          <caption class="sr-only">Curated local inference setups ranked by model, VRAM needed, GPU used, inference engine, recipe, and measured benchmark results</caption>
           <thead>
             <tr>
-              <th scope="col">Rank</th>
-              <th scope="col">Hardware &amp; VRAM</th>
-              <th scope="col">Engine, Weights &amp; KV</th>
-              <th scope="col">Solo (c=1)</th>
-              <th scope="col">Swarm</th>
-              <th scope="col">Energy / Ctx</th>
-              <th scope="col">Rent / Buy</th>
-              <th scope="col">Actions</th>
+              <th scope="col" class="rcp-col-rank">#</th>
+              <th scope="col" class="rcp-col-model">Model &amp; Best For</th>
+              <th scope="col" class="rcp-col-vram">VRAM</th>
+              <th scope="col" class="rcp-col-gpu">GPU Used</th>
+              <th scope="col" class="rcp-col-stack">Engine</th>
+              <th scope="col" class="rcp-col-recipe">Recipe</th>
+              <th scope="col" class="rcp-col-bench">Benchmark Results</th>
+              <th scope="col" class="rcp-col-actions">Cost &amp; Alex</th>
             </tr>
           </thead>
           <tbody id="recipes-table-body"></tbody>
         </table>
       </div>
-      <div id="recipes-grid" class="recipes-grid" hidden></div>
     </section>
 
     <section id="local-readiness" class="section" aria-labelledby="readiness-title">
