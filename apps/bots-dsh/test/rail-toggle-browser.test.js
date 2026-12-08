@@ -105,8 +105,19 @@ const look = page => page.evaluate(() => {
 })
 
 const settle = async (page) => {
-  await page.waitForTimeout(450)
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  // SidebarRoot switches to the rail in a timer after the wide content fades.
+  await page.waitForFunction(() => {
+    const frame = document.querySelector('#frame')
+    const sidebar = frame.querySelector('[data-slot=sidebar]>[class*="_root"]')
+    const rail = frame.hasAttribute('data-sidebar-collapsed') && !frame.hasAttribute('data-sidebar-drawer')
+    return sidebar && sidebar.matches('[class*="_collapsed"]') === rail
+  })
+  await page.evaluate(async () => {
+    const animations = document.getAnimations().filter(animation =>
+      animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime))
+    await Promise.all(animations.map(animation => animation.finished.catch(() => {})))
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
 }
 const near = (a, b, label) => {
   for (const key of ['left', 'top', 'width', 'height']) assert.ok(Math.abs(a[key] - b[key]) <= 0.5, `${label}: ${key} ${a[key]} vs ${b[key]}`)
@@ -114,12 +125,12 @@ const near = (a, b, label) => {
 const middle = box => box.left + box.width / 2
 const close = (a, b, label) => assert.ok(Math.abs(a - b) <= 0.5, `${label}: ${a} vs ${b}`)
 const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`) }) }
-test('the toggle is centred under the tiles when open and in the card on the rail, at one height, under every footer entry', async (t) => {
-  for (const size of SIZES) {
+test('the toggle is centred under the tiles when open and in the card on the rail, at one height, under every footer entry', { concurrency: SIZES.length }, async (t) => {
+  await Promise.all(SIZES.map(size => t.test(`${size.width}x${size.height}`, async (t) => {
     for (const [theme, dark] of [['deepseek', false], ['deepseek', true], ['clay', false]]) {
+      const page = await fixture(t, { ...size, theme, dark })
+      if (!page) return
       for (const extra of [0, 1, 3]) {
-        const page = await fixture(t, { ...size, theme, dark })
-        if (!page) return
         const label = `${size.width}x${size.height} ${theme}${dark ? ' dark' : ''} extra ${extra}`
         await page.evaluate(extra => window.mount({ extra }), extra)
         await settle(page)
@@ -170,16 +181,17 @@ test('the toggle is centred under the tiles when open and in the card on the rai
         // On the rail, the account and every other entry sit above it.
         for (const other of rail.above) assert.ok(other.bottom <= rail.box.top, `${label} rail: footer entry above the toggle`)
         assert.equal(rail.badge, true, `${label} rail: the toggle keeps its badge`)
-        await page.close()
       }
+      await page.close()
     }
-  }
+  })))
 })
 
 test('the toggle never leaves its seat while the bar folds and unfolds, quickly or not', async (t) => {
   for (const reducedMotion of [false, true]) {
     const page = await fixture(t, { html: { reducedMotion } })
     if (!page) return
+    assert.equal(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches), reducedMotion)
     // AppFrame animates the sidebar track for 300ms while SidebarRoot puts the rail in at 150ms:
     // replayed here, so a toggle placed against the still-folding card's width would slide.
     await page.addStyleTag({ content: '#frame{transition:grid-template-columns .3s ease-in-out}' })
@@ -194,6 +206,12 @@ test('the toggle never leaves its seat while the bar folds and unfolds, quickly 
     const seats = { foot: open, shell: folded }
     close(open.top, folded.top, 'the two seats share one height')
     close(open.left - folded.left, 8, 'the open seat is 8px right of the rail seat')
+    await page.evaluate(() => {
+      window.frameTransitionRan = false
+      document.querySelector('#frame').addEventListener('transitionrun', (event) => {
+        if (event.propertyName === 'grid-template-columns') window.frameTransitionRan = true
+      })
+    })
     // Each frame of the fold, then an unfold before the rail settles, then a full unfold.
     const frames = async (count) => {
       const out = []
@@ -218,6 +236,8 @@ test('the toggle never leaves its seat while the bar folds and unfolds, quickly 
     }
     // The watch did see the rail's toggle while the card was still wider than the settled rail.
     assert.ok(watch.some(frame => frame.count === 1 && frame.kinds[0] === 'shell' && frame.card.width > 60), `the track was still folding under the rail's toggle${reducedMotion ? ' (reduced motion)' : ''}`)
+    assert.equal(await page.evaluate(() => window.frameTransitionRan), true,
+      'the frame ran a CSS grid transition')
   }
 })
 
@@ -226,10 +246,10 @@ test('the rail centres the Account in the card, in the settings seat and in the 
   // the shell's own settings trigger beside it or with nothing there.
   const SEATS = [['settings seat', { seated: true }], ['footer seat, empty settings seat', {}], ['footer seat, shell trigger', { trigger: true }]]
   for (const extra of [0, 1]) {
+    const page = await fixture(t)
+    if (!page) return
     const bottoms = {}
     for (const [seat, options] of SEATS) {
-      const page = await fixture(t)
-      if (!page) return
       const label = `${seat}, extra ${extra}`
       await page.evaluate(options => window.mount(options), { ...options, extra, collapsed: true })
       await settle(page)
@@ -250,10 +270,10 @@ test('the rail centres the Account in the card, in the settings seat and in the 
       if (trigger) assert.ok(account.bottom <= trigger.top || trigger.bottom <= account.top, `${label}: the Account and the trigger do not overlap`)
       if (seat === 'footer seat, empty settings seat') assert.equal(at.settingsShown, false, `${label}: the empty settings seat takes no row`)
       bottoms[seat] = account.bottom
-      await page.close()
     }
     // An empty settings seat adds no row gap: the footer Account stands where the seated one does.
     close(bottoms['footer seat, empty settings seat'], bottoms['settings seat'], `extra ${extra}: the footer Account's bottom`)
+    await page.close()
   }
 })
 
