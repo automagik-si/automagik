@@ -1,7 +1,7 @@
 // Visual-first Alex Evolution & Artificial-Analysis-style Ranked Bar Charts.
 // Renders dynamically from intelligence-score/alex-bench.json (`alex_evolution` + `aa_v502_self_eval`)
 // so every new distributed Alex update published to the Public Metrics DB updates the climb live.
-import { badge, choiceButton, node, number } from './dom.js?v=b4a67112'
+import { badge, choiceButton, node, number } from './dom.js?v=0811a265'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
@@ -119,17 +119,17 @@ function renderEvolutionClimbSvg(model, selectedIndex, onSelect) {
     svg.append(svgNode('text', { class: 'silicon-axis-label', x: pad.left - 10, y: y + 4, 'text-anchor': 'end' }, `${pct}%`))
   }
 
-  // Solo Base Qwen4 2-suite mean reference line
+  // Solo Base Qwen4 2-suite mean reference line (label placed below dashed line so U5 77.7% stays clear)
   const baseMean = model.base.open_mirror_mean_2suite_pct
   if (Number.isFinite(baseMean)) {
     const baseY = yAt(baseMean)
     svg.append(svgNode('line', { class: 'silicon-limit-line', x1: pad.left, y1: baseY, x2: width - pad.right, y2: baseY }))
     svg.append(svgNode('text', {
       class: 'silicon-limit-label',
-      x: width - pad.right - 4,
-      y: baseY - 6,
+      x: width - pad.right - 2,
+      y: baseY + 14,
       'text-anchor': 'end',
-    }, `Solo Base Qwen4 mean · ${number(baseMean, 1, 1)}%`))
+    }, `Solo Base · ${number(baseMean, 1, 1)}%`))
   }
 
   // Shaded area + hero curve for 2-suite Open AA-Mirror Mean
@@ -237,11 +237,16 @@ function renderEvolutionClimbSvg(model, selectedIndex, onSelect) {
       g.append(svgNode('circle', { class: 'silicon-ring', cx: x.toFixed(1), cy: y.toFixed(1), r: 11 }))
     }
     g.append(svgNode('circle', { class: 'silicon-dot', cx: x.toFixed(1), cy: y.toFixed(1), r: isLatest ? 7 : 6 }))
+    const tightToAime = Number.isFinite(m.aime_2025_pct)
+      && (m.aime_2025_pct - m.open_mirror_mean_2suite_pct) <= 11.5
+    const valX = idx === 0 ? x + 6 : (tightToAime && isLatest ? x + 11 : x)
+    const valY = tightToAime && isLatest ? y - 8 : (tightToAime ? y + 18 : y - 14)
+    const valAnchor = (idx === 0 || (tightToAime && isLatest)) ? 'start' : 'middle'
     g.append(svgNode('text', {
       class: 'silicon-val-label',
-      x: (idx === 0 ? x + 6 : x).toFixed(1),
-      y: (y - 14).toFixed(1),
-      'text-anchor': idx === 0 ? 'start' : 'middle',
+      x: valX.toFixed(1),
+      y: valY.toFixed(1),
+      'text-anchor': valAnchor,
     }, `${number(m.open_mirror_mean_2suite_pct, 1, 1)}%`))
     g.addEventListener('click', () => onSelect(idx, false))
     g.addEventListener('keydown', event => {

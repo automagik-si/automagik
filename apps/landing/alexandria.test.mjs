@@ -30,6 +30,7 @@ import {
   onRequest as speechOnRequest, resetSpeechRateLimitForTests,
 } from './functions/api/alexandria/speech.js'
 import { hash } from './waitlist/lib/shared.js'
+import { buildAaVisualBenchmarksModel, computeParetoPoints } from './alexandria/aa-charts.js'
 import { buildAlexEvolutionModel, formatCompactAxisSub, resolveSelectedMilestoneIndex } from './alexandria/alex-evolution.js'
 import {
   buildDecisionRouterRows, buildFinalAnswerUnslopView, buildPowerTrioComparison, buildPtbrBenchmarkRows,
@@ -4061,7 +4062,7 @@ test('Final-Answer Unslop v2 (zero word lists) and dedicated Alex-Bench PT-BR (0
   assert.equal(ptbr.globalWeight, 0)
   assert.equal(ptbr.datasets.length, 8)
   const byId = new Map(ptbr.datasets.map(d => [d.id, d]))
-  for (const id of ['oab', 'revalida', 'assin2', 'poeta']) {
+  for (const id of ['revalida', 'poeta']) {
     assert.equal(byId.get(id)?.isLive, false, id)
     assert.equal(byId.get(id)?.score, null, id)
   }
@@ -4069,6 +4070,10 @@ test('Final-Answer Unslop v2 (zero word lists) and dedicated Alex-Bench PT-BR (0
   assert.equal(byId.get('enem')?.score, 94.5)
   assert.equal(byId.get('bluex')?.isLive, true)
   assert.equal(byId.get('bluex')?.score, 91.0)
+  assert.equal(byId.get('oab')?.isLive, true)
+  assert.equal(byId.get('oab')?.score, 58.5)
+  assert.equal(byId.get('assin2')?.isLive, true)
+  assert.equal(byId.get('assin2')?.score, 96.5)
   assert.equal(byId.get('unfold_voice_ptbr')?.isLive, true)
   assert.equal(byId.get('unfold_voice_ptbr')?.score, 90.9)
   assert.equal(byId.get('ptbr_final_answer_unslop_brwac')?.isLive, false)
@@ -4134,24 +4139,29 @@ test('mergeLiveHydration preserves newer bundled schema sections when live D1 fe
   assert.equal(safeMerged.alexBench.updated_at_utc, 'live')
 })
 
-test('Alex Evolution model builds live U0->U3 climb, Alex rankings, compact X-axis labels, and live auto-selection', () => {
+test('Alex Evolution model builds live U0->U5 climb, Alex rankings, compact X-axis labels, and live auto-selection', () => {
   const bannedRe = /\b(?:D[1-9]|GTM|rail|lanes?)\b/i
   assert.doesNotMatch(read('./alexandria/alex-evolution.js'), bannedRe)
+  assert.doesNotMatch(read('./alexandria/aa-charts.js'), bannedRe)
   const evo = buildAlexEvolutionModel(alexBench)
   assert.ok(evo)
   assert.equal(evo.productModel, 'alex')
-  assert.equal(evo.milestones.length, 4)
-  assert.equal(evo.latest.id, 'U3')
-  assert.equal(evo.latest.ifbench_300_strict_pct, 69.33)
+  assert.equal(evo.milestones.length, 6)
+  assert.equal(evo.latest.id, 'U5')
+  assert.equal(evo.latest.ifbench_300_strict_pct, 77.67)
   assert.equal(evo.latest.aime_2025_pct, 96.67)
   assert.equal(evo.latest.gpqa_diamond_pct, 86.36)
   assert.equal(evo.latest.ptbr_enem_200_pct, 94.5)
   assert.equal(evo.latest.ptbr_bluex_200_pct, 91.0)
-  assert.equal(evo.ifDelta, 24.33)
+  assert.equal(evo.latest.ptbr_oab_200_pct, 58.5)
+  assert.equal(evo.latest.ptbr_assin2_200_pct, 96.5)
+  assert.equal(evo.ifDelta, 32.67)
   assert.equal(evo.aimeDelta, 3.34)
-  assert.equal(evo.rankings.length, 7)
+  assert.equal(evo.rankings.length, 9)
   assert.ok(evo.rankings.some(r => r.suite_id === 'gpqa_diamond_198'))
   assert.ok(evo.rankings.some(r => r.suite_id === 'bluex_ptbr'))
+  assert.ok(evo.rankings.some(r => r.suite_id === 'oab_ptbr'))
+  assert.ok(evo.rankings.some(r => r.suite_id === 'assin2_ptbr'))
   assert.equal(evo.aaSelfEval.schema_version, 'aa-v5.0.2-exact-10term-v2')
   assert.equal(evo.aaSelfEval.verification_status, 'self_evaluated_unverified')
   assert.equal(evo.aaSelfEval.base_anchor_aa_v5_0_2, 24.71)
@@ -4168,9 +4178,46 @@ test('Alex Evolution model builds live U0->U3 climb, Alex rankings, compact X-ax
 
   // Live hydration auto-advances to newest milestone unless the user pinned an earlier dot
   const autoState = { evoSelected: 1 }
-  assert.equal(resolveSelectedMilestoneIndex(autoState, 4), 3)
+  assert.equal(resolveSelectedMilestoneIndex(autoState, 6), 5)
   const pinnedState = { evoSelected: 1, evoUserSelected: true }
-  assert.equal(resolveSelectedMilestoneIndex(pinnedState, 4), 1)
+  assert.equal(resolveSelectedMilestoneIndex(pinnedState, 6), 1)
   // Out-of-range pinned index still recovers cleanly to latest
-  assert.equal(resolveSelectedMilestoneIndex({ evoSelected: 9, evoUserSelected: true }, 4), 3)
+  assert.equal(resolveSelectedMilestoneIndex({ evoSelected: 9, evoUserSelected: true }, 6), 5)
+})
+
+test('AA visual benchmarks model enforces Zero-Max, Vanilla Qwen4 comparisons, Pareto frontier, and 14 coding harnesses', () => {
+  const vm = buildAaVisualBenchmarksModel(alexBench)
+  assert.ok(vm)
+  assert.equal(vm.landscape.length, 22)
+  assert.ok(vm.landscape.some(m => m.is_alex && m.short_name === 'model: alex'))
+  assert.ok(vm.landscape.some(m => m.is_vanilla_base && m.short_name === 'Vanilla Qwen4-35B'))
+  for (const m of vm.landscape) {
+    assert.equal(FORBIDDEN_MAX_RE.test(m.name), false, m.name)
+    assert.equal(FORBIDDEN_MAX_RE.test(m.short_name), false, m.short_name)
+  }
+  assert.ok(vm.headToHead3Up.intelligence_open_mirror.entries.length >= 4)
+  assert.ok(vm.headToHead3Up.energy_wh_per_1m.entries.length >= 4)
+  assert.ok(vm.headToHead3Up.cost_usd_per_1m.entries.length >= 5)
+  assert.ok(vm.evals.ifbench.entries.length >= 15)
+  assert.ok(vm.evals.gpqa_diamond.entries.length >= 14)
+  assert.ok(vm.evals.aime_2025.entries.length >= 14)
+  assert.equal(vm.codingHarnesses.harnesses.length, 14)
+  assert.equal(vm.codingHarnesses.alex_harness_status.index_score, null)
+
+  // Fail-closed Zero-Max filter drops any injected Max model
+  const tampered = structuredClone(alexBench)
+  tampered.aa_visual_benchmarks.aa_models_landscape.push({
+    name: 'Claude Mythos (max)', short_name: 'Mythos (max)', aa_v502: 75,
+  })
+  assert.equal(buildAaVisualBenchmarksModel(tampered).landscape.length, 22)
+  assert.equal(buildAaVisualBenchmarksModel({}), null)
+
+  // Pareto frontier calculation (lower X is better, higher Y is better)
+  const front = computeParetoPoints([
+    { label: 'alex', x: 0.03, y: 24.8 },
+    { label: 'dominated', x: 0.5, y: 20.0 },
+    { label: 'mid', x: 0.4, y: 42.0 },
+    { label: 'top', x: 3.0, y: 60.0 },
+  ], true)
+  assert.deepEqual(front.map(p => p.label), ['alex', 'mid', 'top'])
 })

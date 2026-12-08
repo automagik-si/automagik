@@ -12,12 +12,15 @@ import {
   alexBenchPillarSummary, isAlexBench, isDecisionRouters, isEngineRanking, isGPUCatalog, isModelCatalog,
   isOpenBooks, isPowerTrioBench, isVerifiedPillarStatus, loadAlexBench, loadDecisionRouters,
   loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=b4a67112'
-import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=b4a67112'
-import { mountAlexEvolution } from './alex-evolution.js?v=b4a67112'
-import { mountFrontierChart } from './frontier-chart.js?v=b4a67112'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=b4a67112'
-import { mountRefresh } from './refresh.js?v=b4a67112'
+} from './catalogs.js?v=0811a265'
+import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=0811a265'
+import {
+  mountAaParetoStudio, mountCodingHarnessesStudio, mountHeadToHead3Up, mountMultiModelStudio,
+} from './aa-charts.js?v=0811a265'
+import { mountAlexEvolution } from './alex-evolution.js?v=0811a265'
+import { mountFrontierChart } from './frontier-chart.js?v=0811a265'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=0811a265'
+import { mountRefresh } from './refresh.js?v=0811a265'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -1574,6 +1577,13 @@ export function mountBenchmarks() {
     powerTrioView: 'domains',
     routerView: 'scatter',
     selectedRouterRepo: null,
+    aaMetricTab: 'aa_v502',
+    aaScope: 'all',
+    aaSelectedIdx: 0,
+    aaParetoMode: 'price',
+    aaParetoSel: 0,
+    harnessTab: 'index',
+    harnessSel: 0,
   }
   const drawer = byId('methodology-drawer')
   if (drawer) {
@@ -1597,7 +1607,11 @@ export function mountBenchmarks() {
       return { alexBench, ranking, models, economics, open, decisionRouters, powerTrio }
     },
     ({ alexBench, ranking, models, economics, open, decisionRouters, powerTrio }) => {
+      mountHeadToHead3Up(byId('aa-3up-host'), alexBench)
       mountAlexEvolution(byId('alex-evolution-host'), alexBench, state)
+      mountMultiModelStudio(byId('aa-multi-model-host'), alexBench, state)
+      mountAaParetoStudio(byId('aa-pareto-host'), alexBench, state)
+      mountCodingHarnessesStudio(byId('coding-harnesses-host'), alexBench, state)
       renderScoreboard(alexBench, ranking)
       mountFrontierChart(byId('frontier-bench-chart'), alexBench, open, economics, { defaultView: 'scatter' })
       mountParetoChart(
