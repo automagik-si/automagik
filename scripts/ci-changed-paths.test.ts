@@ -103,6 +103,11 @@ const CROSS = [
   ['LANDING_CHANGED_PATHS', 'herdr/scripts/privacy-list.json'],
   ['LANDING_CHANGED_PATHS', 'apps/bots-dsh/src/client/stage.js'],
   ['LANDING_CHANGED_PATHS', 'apps/bots-dsh/src/client/art/inline.js'],
+  ['LANDING_CHANGED_PATHS', 'apps/bots-dsh/src/client/art/lamp.webp'],
+  ['LANDING_CHANGED_PATHS', 'apps/bots-dsh/src/client/art/genie-expressions.webp'],
+  ['LANDING_CHANGED_PATHS', 'apps/bots-dsh/src/client/art/omni-expressions.webp'],
+  ['LANDING_CHANGED_PATHS', 'apps/bots-dsh/src/host/pets/automagik/spritesheet.webp'],
+  ['LANDING_CHANGED_PATHS', 'apps/desktop/assets/dmg-source/genie.png'],
   ['LANDING_CHANGED_PATHS', 'package.json'],
   ['LANDING_CHANGED_PATHS', 'bun.lock'],
   ['PETS_CHANGED_PATHS', 'apps/bots-dsh/src/client/characters.js'],
@@ -173,6 +178,8 @@ const CROSS = [
   ['PLUGINS_CHANGED_PATHS', 'docs/cloud/0024-reservations-setup.md'],
   ['PLUGINS_CHANGED_PATHS', 'package.json'],
   ['PLUGINS_CHANGED_PATHS', 'scripts/test-guard.mjs'],
+  ['PLUGINS_CHANGED_PATHS', 'scripts/test-guard-flush.mjs'],
+  ['PLUGINS_CHANGED_PATHS', 'scripts/test-guard-reporter.mjs'],
   ['PLUGINS_CHANGED_PATHS', 'scripts/integration-gate.mjs'],
   ['PLUGINS_CHANGED_PATHS', 'scripts/integration-groups.json'],
   ['PLUGINS_CHANGED_PATHS', 'scripts/integration-gate-reporter.mjs'],
@@ -576,7 +583,18 @@ describe('a gated job', () => {
       expect(paths.run).toContain(`grep_area ${area} "\${${name}}"`);
     }
     for (const [name, path] of CROSS) {
-      expect(new RegExp(ci.env[name]).test(path)).toBe(true);
+      expect(new RegExp(ci.env[name]).test(path), `${name} must match ${path}`).toBe(true);
+    }
+  });
+
+  test('the landing rule covers every derived-art source in the manifest', () => {
+    const manifest = JSON.parse(
+      readFileSync(join(REPO, 'apps/landing/assets/art/manifest.json'), 'utf8'),
+    ) as { files: Record<string, { source: string }> };
+    const sources = new Set(Object.values(manifest.files).map((entry) => entry.source));
+    const pattern = new RegExp(ci.env.LANDING_CHANGED_PATHS);
+    for (const source of sources) {
+      expect(pattern.test(source), source).toBe(true);
     }
   });
 });
