@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0",
   "name": "Alex-Bench",
-  "updated_at_utc": "2026-12-07T20:42:32.449180+00:00",
+  "updated_at_utc": "2026-12-08T00:17:10.106839+00:00",
   "canonical_repo": "https://github.com/automagik-si/alexandria",
   "platform_spec": "intelligence-score/open-benchmarks-platform-spec.json",
   "reference_gpu_default": "rtx-5090-32gb",
@@ -70,7 +70,7 @@
     "schema_version": "1.0",
     "section_id": "alex-bench-ptbr-v1",
     "title": "Alex-Bench PT-BR — Dedicated Brazilian Portuguese Open Intelligence Benchmark",
-    "updated_at_utc": "2026-12-07T20:42:00Z",
+    "updated_at_utc": "2026-12-08T00:15:00Z",
     "status": "live_partial_verified",
     "global_composite_policy": {
       "zero_ptbr_bias_in_global_score": true,
@@ -86,8 +86,8 @@
         "source_url": "https://huggingface.co/datasets/eduagarcia/enem_challenge",
         "metric": "exact_match_accuracy_pct",
         "status": "live_verified",
-        "latest_measured_score": 86.0,
-        "receipt_note": "Clean Power-Trio (model: alex) 172/200 = 86.0% (0 errors); GLM-5.3-Flash 320.8B MIT 192/200 = 96.0%; Flint-v1.1-NVFP4 163/200 = 81.5% (inference-recipes@cf0565d)."
+        "latest_measured_score": 94.5,
+        "receipt_note": "Clean Power-Trio v2 (model: alex, 5-class adjudex) 189/200 = 94.5% (+8.5 pp vs v1 86.0%, 0 errors, 0/200 misroutes); GLM-5.3-Flash 320.8B MIT 192/200 = 96.0%; Flint-v1.1-NVFP4 163/200 = 81.5% (inference-recipes@933f62b)."
       },
       {
         "id": "bluex",
@@ -96,8 +96,9 @@
         "attribution": "UNICAMP / Maritaca AI (Almeida et al.)",
         "source_url": "https://huggingface.co/datasets/portuguese-benchmark-datasets/bluex",
         "metric": "exact_match_accuracy_pct",
-        "status": "planned_clean_eval",
-        "latest_measured_score": null
+        "status": "live_verified",
+        "latest_measured_score": 91.0,
+        "receipt_note": "Clean Power-Trio v2 (model: alex, 5-class adjudex) 182/200 = 91.0% (+8.0 pp vs v1 83.0%, 0 errors, 0/200 misroutes); GLM-5.3-Flash 320.8B MIT 188/200 = 94.0%; Flint-v1.1-NVFP4 151/200 = 75.5% (inference-recipes@933f62b)."
       },
       {
         "id": "oab",
@@ -166,8 +167,8 @@
   },
   "alex_evolution": {
     "schema_version": "1.1",
-    "updated_at_utc": "2026-12-07T20:42:00Z",
-    "source_receipt_commit": "namastex888/inference-recipes@cf0565d",
+    "updated_at_utc": "2026-12-08T00:15:00Z",
+    "source_receipt_commit": "namastex888/inference-recipes@933f62b",
     "product_model": "alex",
     "thesis": "Grow Open Intelligence by combining and distributing specialized open-weight models, not betting everything on one model.",
     "milestones": [
@@ -224,20 +225,86 @@
         "wh_serving_note": "Matched c=16..32 Pure BF16 KV reasoning pool (34.2 Wh/1M); batched c=128 NVFP4 floor 14.45 Wh/1M via SGLang engine optimization",
         "blended_usd_per_1m": 0.0291,
         "highlight": "+24.3 pp IFBench 300 strict vs best solo, 29/30 AIME (96.7%, +20 pp vs 320B GLM-5.3), ENEM 86.0%, 0/30 misroutes"
+      },
+      {
+        "id": "U2",
+        "short_label": "U2 · Full Open Mirror",
+        "date": "2026-12-07",
+        "status": "live_verified",
+        "architecture": "Distributed mesh: Base Qwen4 + Flint-v1.1 + Adjudex-4B + isolated Voice",
+        "experts_count": 3,
+        "open_mirror_mean_2suite_pct": 83.0,
+        "open_mirror_mean_3suite_pct": 84.12,
+        "aime_2025_pct": 96.67,
+        "aime_2025_solved": "29/30 (100% non-truncated, 0 misroutes)",
+        "gpqa_diamond_pct": 86.36,
+        "gpqa_diamond_solved": "171/198 (91.9% non-truncated, 0 errors, 0/198 misroutes)",
+        "ifbench_300_strict_pct": 69.33,
+        "ptbr_enem_200_pct": 86.0,
+        "ptbr_enem_200_solved": "172/200 (0 errors)",
+        "ptbr_bluex_200_pct": 83.0,
+        "ptbr_bluex_200_solved": "166/200 (0 errors, 1 truncated)",
+        "unfold_voice_score": 90.3,
+        "unfold_memory_pct": 100.0,
+        "unslop_clarity_pct": 88.7,
+        "slop_v2_score": 11.29,
+        "ifbench_slop_v2_score": 5.43,
+        "ifbench_clarity_pct": 94.57,
+        "aa_v5_0_2_score": 24.71,
+        "aa_verification_status": "self_evaluated_unverified",
+        "wh_per_1m_out": 34.2,
+        "batched_nvfp4_floor_wh_per_1m": 14.45,
+        "wh_serving_note": "Matched c=16..32 Pure BF16 KV reasoning pool (34.2 Wh/1M); batched c=128 NVFP4 floor 14.45 Wh/1M via SGLang engine optimization",
+        "blended_usd_per_1m": 0.0291,
+        "highlight": "Full 3/3 Open AA-Mirror locked (84.1% mean, 0/528 errors, 0/228 misroutes): AIME 96.7%, GPQA-D 86.4% (+10.1 pp vs solo Flint), IFBench 69.3%, BLUEX 83.0%"
+      },
+      {
+        "id": "U3",
+        "short_label": "U3 · Power-Trio v2",
+        "date": "2026-12-08",
+        "status": "live_verified",
+        "architecture": "Distributed mesh v2: Base Qwen4 + Flint-v1.1 (unlimited) + 5-class Adjudex-4B + isolated Voice",
+        "experts_count": 3,
+        "open_mirror_mean_2suite_pct": 83.0,
+        "open_mirror_mean_3suite_pct": 84.12,
+        "aime_2025_pct": 96.67,
+        "aime_2025_solved": "29/30 (100% non-truncated, 0 misroutes)",
+        "gpqa_diamond_pct": 86.36,
+        "gpqa_diamond_solved": "171/198 (91.9% non-truncated, 0/198 misroutes, +5.05 pp vs 320.8B GLM-5.3)",
+        "ifbench_300_strict_pct": 69.33,
+        "ptbr_enem_200_pct": 94.5,
+        "ptbr_enem_200_solved": "189/200 (+8.5 pp vs v1, 0/200 misroutes)",
+        "ptbr_bluex_200_pct": 91.0,
+        "ptbr_bluex_200_solved": "182/200 (+8.0 pp vs v1, 0/200 misroutes)",
+        "unfold_voice_score": 90.3,
+        "unfold_memory_pct": 100.0,
+        "unslop_clarity_pct": 88.7,
+        "slop_v2_score": 11.29,
+        "ifbench_slop_v2_score": 5.43,
+        "ifbench_clarity_pct": 94.57,
+        "aa_v5_0_2_score": 24.75,
+        "aa_v5_0_2_measured_public_weight_pct": 15.0,
+        "aa_verification_status": "self_evaluated_unverified",
+        "realism_mark_v2_4of5_mean": 42.93,
+        "wh_per_1m_out": 34.2,
+        "batched_nvfp4_floor_wh_per_1m": 14.45,
+        "wh_serving_note": "Matched c=16..32 Pure BF16 KV reasoning pool (34.2 Wh/1M, 0 extra $/1M or Wh/1M for v2 router); batched c=128 NVFP4 floor 14.45 Wh/1M",
+        "blended_usd_per_1m": 0.0291,
+        "highlight": "First live AA v5.0.2 slice (15% Omniscience -> 24.75 vs 24.71 base, 0 NVFP4 loss) + 5-class router lifts ENEM 94.5% (+8.5 pp) & BLUEX 91.0% (+8.0 pp) at $0 extra + beats 320.8B GLM-5.3 on GPQA-D (+5.1 pp) & AIME (+20 pp)"
       }
     ],
     "next_waves": [
       {
-        "id": "U2",
-        "short_label": "U2 · + GPQA-D, TB4 & Omniscience",
+        "id": "U4",
+        "short_label": "U4 · + IFBench v2 & TB4 66/66",
         "status": "in_progress",
-        "detail": "Clean Power-Trio GPQA-Diamond (198), 66-task Terminal-Bench 4.1, and AA-Omniscience Public v1.1 (300) running now."
+        "detail": "Power-Trio v2 IFBench 300 (unlimited Pool B — solo Flint hit 80.7%), 66-task Terminal-Bench 4.1 (10% AA v5.0.2), and PT-BR OAB/ASSIN 2 running now."
       },
       {
-        "id": "U3",
-        "short_label": "U3 · + 320B & Hybrid Open Experts",
+        "id": "U5",
+        "short_label": "U5 · + 320B & Hybrid Experts",
         "status": "in_progress",
-        "detail": "Integrating GLM-5.3-Flash 320.8B (MIT, 96.0% ENEM) and Inkling-2-Small (Apache-2.0) into the distributed Alex mesh."
+        "detail": "Integrating GLM-5.3-Flash 320.8B (MIT, 96.0% ENEM / 94.0% BLUEX) and Inkling-2-Small (Apache-2.0) into the distributed Alex mesh."
       }
     ],
     "alex_rankings": [
@@ -251,10 +318,17 @@
         "subtitle": "AllenAI official run_eval.py (t=0.0, 300 prompts)",
         "entries": [
           {
-            "name": "model: alex (Power-Trio)",
+            "name": "Flint-v1.1-NVFP4 (Solo Unlimited)",
+            "tag": "Solo Tool Expert",
+            "score": 80.67,
+            "detail": "80.67% strict / 81.33% loose · Slop v2 0.02 (Clarity 99.98) · Power-Trio v2 IFBench running",
+            "kind": "expert"
+          },
+          {
+            "name": "model: alex (Power-Trio v1)",
             "tag": "Distributed · Live",
             "score": 69.33,
-            "detail": "+24.3 pp vs best solo strict · 267/300 routed to Flint · Slop v2 5.4",
+            "detail": "+24.3 pp vs best solo strict · 267/300 routed to Flint · v2 unlimited Pool B running",
             "kind": "alex"
           },
           {
@@ -270,6 +344,45 @@
             "score": 43.3,
             "detail": "Same-quant NVFP4 + BF16 KV t=0.0 strict_prompt (loose 51.7%)",
             "kind": "solo"
+          }
+        ]
+      },
+      {
+        "suite_id": "gpqa_diamond_198",
+        "label": "GPQA-Diamond",
+        "metric_label": "Accuracy %",
+        "unit": "%",
+        "max_value": 100,
+        "higher_is_better": true,
+        "subtitle": "198/198 graduate science (32K, Pure BF16 KV · 0/198 router misroutes)",
+        "entries": [
+          {
+            "name": "Qwen4-35B-A3B (Creator Card)",
+            "tag": "Creator Card",
+            "score": 86.9,
+            "detail": "Official Alibaba reference card (FP8 32K partial 86.4%)",
+            "kind": "solo"
+          },
+          {
+            "name": "model: alex (Power-Trio)",
+            "tag": "Distributed · Live",
+            "score": 86.36,
+            "detail": "171/198 · 91.9% non-trunc · 0/198 misroutes · +5.05 pp vs 320.8B GLM-5.3 at 17.3x less energy",
+            "kind": "alex"
+          },
+          {
+            "name": "GLM-5.3-Flash 320.8B (MIT)",
+            "tag": "Open 320B Ref",
+            "score": 81.31,
+            "detail": "161/198 · 4-GPU 590 Wh/1M ($4.59/1M) · beaten by 1-GPU Alex (+5.05 pp)",
+            "kind": "reference"
+          },
+          {
+            "name": "Flint-v1.1-NVFP4",
+            "tag": "Solo Tool Expert",
+            "score": 76.26,
+            "detail": "151/198 raw · 79.5% non-truncated · 0 errors · 8 truncated",
+            "kind": "expert"
           }
         ]
       },
@@ -332,21 +445,67 @@
             "name": "GLM-5.3-Flash 320.8B (MIT)",
             "tag": "Open 320B Ref",
             "score": 96.0,
-            "detail": "192/200 · candidate open expert for U3 mesh",
+            "detail": "192/200 · 4-GPU candidate open expert for U5 mesh",
             "kind": "reference"
           },
           {
-            "name": "model: alex (Power-Trio)",
+            "name": "model: alex (Power-Trio v2)",
             "tag": "Distributed · Live",
-            "score": 86.0,
-            "detail": "172/200 · 0 errors · 35B+9B distributed mesh",
+            "score": 94.5,
+            "detail": "189/200 · +8.5 pp vs v1 · 0/200 misroutes · 5-class adjudex ($0 extra)",
             "kind": "alex"
+          },
+          {
+            "name": "model: alex (Power-Trio v1)",
+            "tag": "Previous v1",
+            "score": 86.0,
+            "detail": "172/200 · 4-class router baseline",
+            "kind": "solo"
           },
           {
             "name": "Flint-v1.1-NVFP4",
             "tag": "Solo Tool Expert",
             "score": 81.5,
             "detail": "163/200 · 783 tok/s agg · 75.1 Wh/1M",
+            "kind": "expert"
+          }
+        ]
+      },
+      {
+        "suite_id": "bluex_ptbr",
+        "label": "BLUEX 200 (PT-BR)",
+        "metric_label": "Exact Match %",
+        "unit": "%",
+        "max_value": 100,
+        "higher_is_better": true,
+        "subtitle": "FUVEST & UNICAMP university entrance exams (200/200, 0 errors · dedicated PT-BR track)",
+        "entries": [
+          {
+            "name": "GLM-5.3-Flash 320.8B (MIT)",
+            "tag": "Open 320B Ref",
+            "score": 94.0,
+            "detail": "188/200 · 0 errors · 4-GPU candidate open expert for U5 mesh",
+            "kind": "reference"
+          },
+          {
+            "name": "model: alex (Power-Trio v2)",
+            "tag": "Distributed · Live",
+            "score": 91.0,
+            "detail": "182/200 · +8.0 pp vs v1 · 0/200 misroutes · 5-class adjudex ($0 extra)",
+            "kind": "alex"
+          },
+          {
+            "name": "model: alex (Power-Trio v1)",
+            "tag": "Previous v1",
+            "score": 83.0,
+            "detail": "166/200 · 4-class router baseline",
+            "kind": "solo"
+          },
+          {
+            "name": "Flint-v1.1-NVFP4",
+            "tag": "Solo Tool Expert",
+            "score": 75.5,
+            "detail": "151/200 · 783 tok/s agg · 75.1 Wh/1M",
             "kind": "expert"
           }
         ]
@@ -360,6 +519,13 @@
         "higher_is_better": true,
         "subtitle": "Deterministic post-</think> clarity · zero hardcoded word lists",
         "entries": [
+          {
+            "name": "Flint-v1.1-NVFP4 (IFBench Unlimited)",
+            "tag": "Solo Tool Expert",
+            "score": 99.98,
+            "detail": "Slop v2 = 0.02 · near-zero synthetic prose",
+            "kind": "expert"
+          },
           {
             "name": "model: alex (Power-Trio · IFBench)",
             "tag": "Distributed · Live",
@@ -438,10 +604,10 @@
     "disclaimer": "Self-evaluated using Artificial Analysis Intelligence Index v5.0.2 exact published 10-term formula (4 pillars x 25%). Unmeasured/private terms (45% private) conservatively inherit verified solo Base Qwen4-35B-A3B (24.71 -> 25) with +0.0 delta. Marked Unverified until official Artificial Analysis submission.",
     "base_anchor_model": "Qwen4-35B-A3B (official AA v5.0.2)",
     "base_anchor_aa_v5_0_2": 24.71,
-    "measured_public_weight_pct": 0.0,
+    "measured_public_weight_pct": 15.0,
     "max_public_runnable_weight_pct": 55.0,
-    "weighted_delta_vs_base_pts": 0.0,
-    "aa_v5_0_2_self_evaluated_unverified": 24.71,
+    "weighted_delta_vs_base_pts": 0.04,
+    "aa_v5_0_2_self_evaluated_unverified": 24.75,
     "components": [
       {
         "key": "aa_briefcase_v1_1_norm",
@@ -535,9 +701,9 @@
         "public_runnable": true,
         "dataset_ref": "ArtificialAnalysis/AA-Omniscience-Public-v1.1 (r=0.994)",
         "base_qwen4_pct": 18.933,
-        "candidate_pct": null,
-        "weighted_delta_pts": 0.0,
-        "status": "pending_public_eval"
+        "candidate_pct": 19.67,
+        "weighted_delta_pts": 0.074,
+        "status": "measured_self_eval"
       },
       {
         "key": "aa_omniscience_non_hallucination",
@@ -547,9 +713,9 @@
         "public_runnable": true,
         "dataset_ref": "ArtificialAnalysis/AA-Omniscience-Public-v1.1 (r=0.993)",
         "base_qwen4_pct": 79.564,
-        "candidate_pct": null,
-        "weighted_delta_pts": 0.0,
-        "status": "pending_public_eval"
+        "candidate_pct": 78.84,
+        "weighted_delta_pts": -0.036,
+        "status": "measured_self_eval"
       },
       {
         "key": "hle_diamond",

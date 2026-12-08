@@ -1,5 +1,5 @@
-import { hydrateFeedsWithMeta } from './catalogs.js?v=e871683a'
-import { byId, renderLiveMetricsBadge } from './dom.js?v=e871683a'
+import { hydrateFeedsWithMeta } from './catalogs.js?v=b4a67112'
+import { byId, renderLiveMetricsBadge } from './dom.js?v=b4a67112'
 
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 

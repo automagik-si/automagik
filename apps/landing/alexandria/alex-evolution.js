@@ -1,7 +1,7 @@
 // Visual-first Alex Evolution & Artificial-Analysis-style Ranked Bar Charts.
 // Renders dynamically from intelligence-score/alex-bench.json (`alex_evolution` + `aa_v502_self_eval`)
 // so every new distributed Alex update published to the Public Metrics DB updates the climb live.
-import { badge, choiceButton, node, number } from './dom.js?v=e871683a'
+import { badge, choiceButton, node, number } from './dom.js?v=b4a67112'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
@@ -23,6 +23,21 @@ function makeTabButton(label, value, active, onClick) {
 function clampPct(value, max = 100) {
   if (!Number.isFinite(value) || max <= 0) return 0
   return Math.max(0, Math.min(100, (value / max) * 100))
+}
+
+export function formatCompactAxisSub(shortLabel, maxChars = 16) {
+  const cleaned = String(shortLabel ?? '').replace(/^U\d+\s*·\s*\+?\s*/, '').trim()
+  if (cleaned.length <= maxChars) return cleaned
+  const slice = cleaned.slice(0, Math.max(1, maxChars - 1)).replace(/[\s,&·+-]+$/, '')
+  return `${slice}…`
+}
+
+export function resolveSelectedMilestoneIndex(state, milestoneCount) {
+  if (milestoneCount <= 0) return 0
+  if (!state.evoUserSelected || !Number.isInteger(state.evoSelected) || state.evoSelected < 0 || state.evoSelected >= milestoneCount) {
+    return milestoneCount - 1
+  }
+  return state.evoSelected
 }
 
 export function buildAlexEvolutionModel(alexBench) {
@@ -87,6 +102,9 @@ function renderEvolutionClimbSvg(model, selectedIndex, onSelect) {
   const plotH = height - pad.top - pad.bottom
   const xAt = index => pad.left + 12 + (slots.length <= 1 ? (plotW - 24) / 2 : (index / (slots.length - 1)) * (plotW - 24))
   const yAt = pct => pad.top + plotH - (clampPct(pct, 100) / 100) * plotH
+  const compactAxis = slots.length >= 5
+  const slotPx = slots.length > 1 ? (plotW - 24) / (slots.length - 1) : plotW
+  const maxSubChars = Math.max(9, Math.min(18, Math.floor((slotPx - 14) / 6.8)))
 
   const svg = svgNode('svg', {
     class: 'silicon-svg evo-svg',
@@ -174,8 +192,7 @@ function renderEvolutionClimbSvg(model, selectedIndex, onSelect) {
         y: (height - 22).toFixed(1),
         'text-anchor': 'middle',
       }, s.item.id))
-      const subRaw = s.item.short_label.replace(/^U\d+\s*·\s*/, '')
-      const subClean = subRaw.length > 22 ? `${subRaw.slice(0, 21).replace(/[\s,&]+$/, '')}…` : subRaw
+      const subClean = formatCompactAxisSub(s.item.short_label, compactAxis ? maxSubChars : 20)
       svg.append(svgNode('text', {
         class: 'evo-x-sub',
         x: cx.toFixed(1),
@@ -187,19 +204,21 @@ function renderEvolutionClimbSvg(model, selectedIndex, onSelect) {
 
   // X-axis labels + clickable dots for live milestones
   const axisGroup = svgNode('g', { class: 'silicon-x-axis', 'aria-hidden': 'true' })
-  for (const [x, , m, idx] of meanCoords) {
+  for (const [x, , m] of meanCoords) {
     axisGroup.append(svgNode('text', {
       class: 'silicon-stage-label',
       x: x.toFixed(1),
       y: (height - 22).toFixed(1),
       'text-anchor': 'middle',
-    }, m.short_label))
+    }, compactAxis ? m.id : m.short_label))
     axisGroup.append(svgNode('text', {
       class: 'silicon-eff-mini',
       x: x.toFixed(1),
       y: (height - 8).toFixed(1),
       'text-anchor': 'middle',
-    }, `${m.experts_count} ${m.experts_count === 1 ? 'model' : 'experts'} · ${m.date}`))
+    }, compactAxis
+      ? formatCompactAxisSub(m.short_label, maxSubChars)
+      : `${m.experts_count} ${m.experts_count === 1 ? 'model' : 'experts'} · ${m.date}`))
   }
   svg.append(axisGroup)
 
@@ -359,9 +378,7 @@ export function mountAlexEvolution(host, alexBench, state) {
   }
   if (!state.evoTab) state.evoTab = 'climb'
   if (!state.rankingSuite) state.rankingSuite = model.rankings[0]?.suite_id ?? 'ifbench_300'
-  if (state.evoSelected == null || state.evoSelected >= model.milestones.length) {
-    state.evoSelected = model.milestones.length - 1
-  }
+  state.evoSelected = resolveSelectedMilestoneIndex(state, model.milestones.length)
 
   const rerender = () => {
     const { latest, ifDelta, energyMultiple, aaSelfEval } = model
@@ -426,6 +443,7 @@ export function mountAlexEvolution(host, alexBench, state) {
       card.append(
         legend,
         renderEvolutionClimbSvg(model, state.evoSelected, (idx, restoreFocus) => {
+          state.evoUserSelected = true
           state.evoSelected = idx
           rerender()
           if (restoreFocus) host.querySelector(`[data-evo-idx="${idx}"]`)?.focus()
