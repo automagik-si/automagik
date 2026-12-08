@@ -1200,7 +1200,7 @@ jobs:
                 rest3+=("$file")
                 bytes3=$((bytes3 + size))
               fi
-            done < <(wc -c "${rest[@]}" | awk '$2 != "total" { print $1 "\t" $2 }' |
+            done < <(LC_ALL=C wc -c "${rest[@]}" | awk '$2 != "total" { print $1 "\t" $2 }' |
                        LC_ALL=C sort -t $'\t' -k1,1nr -k2,2)
           fi
           echo "Herdr test shards: 1 has ${#rest1[@]} files (${bytes1} bytes), 2 has ${#slow[@]} files, 3 has ${#rest3[@]} files (${bytes3} bytes)"
