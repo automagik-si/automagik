@@ -738,13 +738,15 @@ test('the hourly cleanup removes expired device codes in bounded batches and kee
   const db = await id.db();
   const live = await jsonOK<DeviceCodes>(await deviceCode());
   const past = new Date(Date.now() - 60_000).toISOString();
-  const rows = Array.from({ length: DEVICE_CODE_BATCH_LIMIT + 3 }, (_, index) => db.prepare(
-    `INSERT INTO deviceCode (id, deviceCode, userCode, expiresAt, status, clientId, oauthClientId)
-     VALUES (?, ?, ?, ?, ?, 'alex-cli', 'alex-cli')`).bind(`old-${index}`, `device-${index}`, `USER${index}`, past,
-    ['pending', 'approved', 'denied'][index % 3]));
-  for (let start = 0; start < rows.length; start += 50) {
-    await db.batch(rows.slice(start, start + 50));
-  }
+  await db.prepare(
+    `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+     INSERT INTO deviceCode (id, deviceCode, userCode, expiresAt, status, clientId, oauthClientId)
+     SELECT 'old-' || i, 'device-' || i, 'USER' || i, ?2,
+            CASE i % 3 WHEN 0 THEN 'pending' WHEN 1 THEN 'approved' ELSE 'denied' END,
+            'alex-cli', 'alex-cli'
+     FROM n`,
+  ).bind(DEVICE_CODE_BATCH_LIMIT + 2, past).run();
+  expect(await db.prepare('SELECT count(*) AS n FROM deviceCode').first('n')).toBe(DEVICE_CODE_BATCH_LIMIT + 4);
   const worker = await id.isolate().getWorker();
   const run = () => worker.scheduled({ cron: '17 * * * *', scheduledTime: new Date() });
   await run();
