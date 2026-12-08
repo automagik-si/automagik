@@ -17,7 +17,7 @@ const routes = [
   ['Overview', '/alexandria/', 'Hi, I’m Alex.', 'home', false],
   ['Models', '/alexandria/models/', 'Models', 'models', false],
   ['Alex-Bench', '/alexandria/benchmarks/', 'Alex-Bench', 'benchmarks', false],
-  ['GPU Recipes', '/alexandria/recipes/', 'Local Models & GPU Recipes', 'recipes', true],
+  ['GPU Recipes', '/alexandria/recipes/', 'Local Inference Recipes', 'recipes', true],
   ['Rent-vs-Buy Calculator', '/alexandria/calculator/', 'GPU Rent-vs-Buy Calculator', 'calculator', true],
   ['Open Books', '/alexandria/open/', 'Open Books', 'open', false],
 ]
@@ -1282,7 +1282,7 @@ async function captureQA(browser, origin) {
           await shot('benchmarks-routers')
         }
         await page.goto(origin + '/alexandria/recipes/', { waitUntil: 'networkidle' })
-        await page.locator('#recipes-grid .recipe-card').first().waitFor()
+        await page.locator('#recipes-table-body .recipe-rank-row').first().waitFor()
         await page.evaluate(() => document.fonts.ready)
         await page.waitForTimeout(250)
         await shot('recipes')
@@ -1292,7 +1292,7 @@ async function captureQA(browser, origin) {
             window.scrollTo({ top: document.querySelector('#recipes-catalog').getBoundingClientRect().top + scrollY - header - 8, behavior: 'instant' })
           })
           await page.waitForTimeout(200)
-          await shot('recipes-grid')
+          await shot('recipes-table')
         }
       } finally {
         await context.close()
@@ -1766,29 +1766,86 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   }
 }
 
-async function verifyRecipes(page) {
-  await page.locator('#recipes-grid .recipe-card').first().waitFor()
+async function verifyRecipes(page, desktop) {
+  await page.locator('#recipes-table-body .recipe-rank-row').first().waitFor()
   const readinessText = await text(page, '#local-readiness')
   assert.match(readinessText, /Stay on API[\s\S]*Rent a Dedicated GPU[\s\S]*Buy Local Hardware/)
-  const cards = page.locator('#recipes-grid .recipe-card')
-  const total = await cards.count()
-  assert.equal(total, 33, `expected 33 verified GPU recipes, got ${total}`)
-  const gridText = await text(page, '#recipes-grid')
-  assert.match(gridText, /RTX 5090[\s\S]*RTX PRO 6000[\s\S]*A100-SXM4-80GB[\s\S]*B200 180GB/)
-  assert.doesNotMatch(gridText, /\bundefined\b|\bNaN\b/)
-  await page.locator('#recipe-filters').getByRole('button', { name: /Single-GPU/ }).click()
-  const singleCount = await cards.count()
-  assert.ok(singleCount > 0 && singleCount < total)
-  await page.locator('#recipe-filters').getByRole('button', { name: /Voice, Routers & Trio/ }).click()
-  const specCount = await cards.count()
-  assert.ok(specCount >= 5 && specCount < total)
-  assert.match(await text(page, '#recipes-grid'), /Power-Trio[\s\S]*Decision Router[\s\S]*Telephony STT/)
-  await page.locator('#recipe-filters').getByRole('button', { name: /All recipes/ }).click()
-  assert.equal(await cards.count(), total)
+
+  // 1) Default Recommended Setups table: 14 curated non-repeating rows (ZERO confusing card grid)
+  const rows = page.locator('#recipes-table-body .recipe-rank-row')
+  assert.equal(await page.locator('#recipes-grid').count(), 0)
+  const recCount = await rows.count()
+  assert.equal(recCount, 14, `expected 14 curated recommended setups, got ${recCount}`)
+  const firstRowText = await rows.first().innerText()
+  assert.match(firstRowText, /#1[\s\S]*Qwen4-35B-A3B[\s\S]*RTX 5090[\s\S]*391\.3 tok\/s/)
+  const tableText = await text(page, '#recipes-table-body')
+  for (const marker of ['RTX 5090', 'RTX PRO 6000', 'A100-SXM4-80GB', 'B200 180GB', 'Clean Power-Trio', '50.4× RT', '0.00% 4-Way ITN-WER']) {
+    assert.ok(tableText.includes(marker), `curated table missing ${marker}`)
+  }
+  assert.doesNotMatch(tableText, /\bundefined\b|\bNaN\b/)
+  assert.doesNotMatch(tableText, /Wh\/1M · [0-9.]+ Wh\/1M/)
+  if (desktop) {
+    const tableMetrics = await page.locator('#recipes-table-wrap').evaluate(el => {
+      const pills = [...el.querySelectorAll('.rcp-rank-pill')].map(p => ({
+        text: p.textContent.trim(),
+        h: Math.round(p.getBoundingClientRect().height),
+      }))
+      const vramSubs = [...el.querySelectorAll('.rcp-col-vram .aa-sub')].map(s => ({
+        text: s.textContent.trim(),
+        h: Math.round(s.getBoundingClientRect().height),
+      }))
+      return {
+        overflow: el.scrollWidth - el.clientWidth,
+        wrappedPills: pills.filter(p => p.h > 30),
+        wrappedVram: vramSubs.filter(s => s.h > 24),
+      }
+    })
+    assert.ok(tableMetrics.overflow <= 2, `desktop curated table clips columns horizontally by ${tableMetrics.overflow}px`)
+    assert.deepEqual(tableMetrics.wrappedPills, [], `rank pills wrapped onto multiple lines: ${JSON.stringify(tableMetrics.wrappedPills)}`)
+    assert.deepEqual(tableMetrics.wrappedVram, [], `VRAM sub-labels wrapped onto multiple lines: ${JSON.stringify(tableMetrics.wrappedVram)}`)
+  }
+
+  // 2) Filter by Curated Model -> Power-Trio (1), Voice TTS (1), back to All Curated Models (14)
+  await page.locator('#recipe-model-filters').getByRole('button', { name: 'Power-Trio (alex)' }).click()
+  assert.equal(await rows.count(), 1)
+  assert.match(await rows.first().innerText(), /Clean Power-Trio[\s\S]*86\.9%/)
+  await page.locator('#recipe-model-filters').getByRole('button', { name: 'All Curated Models' }).click()
+  assert.equal(await rows.count(), 14)
+
+  // 3) Sort by Swarm throughput -> B200 #1 (10,152 tok/s); sort by Energy -> 25.8 Wh #1 in recommended
+  await page.locator('#recipe-sort').getByRole('button', { name: /Swarm/ }).click()
+  assert.match(await rows.first().innerText(), /#1[\s\S]*B200 180GB[\s\S]*10,152 tok\/s/)
+  await page.locator('#recipe-sort').getByRole('button', { name: /Recommended/ }).click()
+
+  // 4) Switch scope to All Measured Runs -> reveals all 33 runs, search & VRAM filter work
+  await page.locator('#recipe-scope-tabs').getByRole('button', { name: /All Measured Runs/ }).click()
+  assert.equal(await rows.count(), 33)
+  await page.locator('#recipe-filters').getByRole('button', { name: /≤ 32 GB/ }).click()
+  const vram32Count = await rows.count()
+  assert.ok(vram32Count > 0 && vram32Count < 33)
+  await page.locator('#recipe-filters').getByRole('button', { name: 'Any VRAM' }).click()
   await page.locator('#recipe-search').fill('PRO 6000')
-  assert.ok(await cards.count() >= 1 && await cards.count() < total)
+  assert.ok(await rows.count() >= 1 && await rows.count() < 33)
   await page.locator('#recipe-search').fill('')
-  assert.equal(await cards.count(), total)
+  await page.locator('#recipe-scope-tabs').getByRole('button', { name: /Recommended Setups/ }).click()
+  assert.equal(await rows.count(), 14)
+
+  // 5) Dedicated Inference Alex: clicking Ask Alex on row #1 posts context:'recipes' and streams reply with copy button
+  const sent = []
+  const liveRoute = proxyRoute({ ALEX_HERO_API_KEY: 'test-key', ALEX_HERO_API_BASE: 'https://llm.automagik.si/v1' }, sent)
+  await page.route(chatURL, liveRoute)
+  try {
+    await rows.first().getByRole('button', { name: 'Ask Alex' }).click()
+    await page.locator('#recipes-chat-log .turn-alex .turn-receipt:not([hidden])').first().waitFor()
+    assert.equal(sent.length, 1)
+    assert.match(sent[0].messages[0].content, /Inference Alex/)
+    assert.match(sent[0].messages[1].content, /strata-dedicated-6x131k/)
+    assert.ok(await page.locator('#recipes-chat-log pre.chat-code .chat-code-copy').count() >= 1)
+    await page.locator('#recipes-chat-clear').click()
+    assert.equal(await page.locator('#recipes-chat-log .turn').count(), 0)
+  } finally {
+    await page.unroute(chatURL, liveRoute)
+  }
 }
 
 async function verifyCalculator(page, context, desktop) {
@@ -1902,7 +1959,7 @@ export async function verifyAlexandria(browser, origin, evidence, pass = console
         home: () => verifyHome(page, context, desktop, origin),
         models: () => verifyModels(page, context, desktop),
         benchmarks: () => verifyBenchmarks(page, context, desktop, origin),
-        recipes: () => verifyRecipes(page),
+        recipes: () => verifyRecipes(page, desktop),
         calculator: () => verifyCalculator(page, context, desktop),
         open: () => verifyOpenBooks(page, origin),
       }
@@ -1910,7 +1967,7 @@ export async function verifyAlexandria(browser, origin, evidence, pass = console
         home: '#highlights dd',
         models: '#lb-rows tr.aa-row',
         benchmarks: '#frontier-bench-chart svg.frontier-svg',
-        recipes: '#recipes-grid .recipe-card',
+        recipes: '#recipes-table-body .recipe-rank-row',
         calculator: '#verdict h2',
         open: '#open-ledger dd',
       }

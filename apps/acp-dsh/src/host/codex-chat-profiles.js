@@ -220,22 +220,23 @@ const gateGrants = runtime => ({
 })
 
 // One source for the restricted base, including the process-local exact-file profiles.
-export function restrictedChatGrants(codexHome, access, runtime) {
+export function restrictedChatGrants(codexHome, access, runtime, skillsRoot) {
   const grants = { ':root': 'deny', ':minimal': 'read', ':workspace_roots': access, ':project_roots': 'read' }
   if (access === 'write') Object.assign(grants, { ':tmpdir': 'write', ':slash_tmp': 'write' })
   grants[join(codexHome, 'skills')] = 'read'
   if (runtime !== undefined) grants[runtime] = 'read'
+  if (typeof skillsRoot === 'string' && isAbsolute(skillsRoot) && !/[\x00-\x1f\x7f]/.test(skillsRoot)) grants[skillsRoot] = 'read'
   return grants
 }
 
-function profilesConfig(codexHome, hex, runtime) {
+function profilesConfig(codexHome, hex, runtime, skillsRoot) {
   const lines = [BOTTOM]
   for (const [id, description, access] of [
     [`automagik-read-${hex}`, 'Automagik Read only: read the chat workspace', 'read'],
     [`automagik-workspace-${hex}`, 'Automagik Workspace: work in the chat workspace', 'write'],
   ]) {
     lines.push(`[permissions.${id}]`, `description = ${toToml(description)}`, `[permissions.${id}.filesystem]`)
-    const grants = restrictedChatGrants(codexHome, access, runtime)
+    const grants = restrictedChatGrants(codexHome, access, runtime, skillsRoot)
     for (const [key, value] of Object.entries(grants)) lines.push(`${toToml(key)} = ${toToml(value)}`)
   }
   const gate = `automagik-gate-${hex}`
@@ -248,8 +249,8 @@ function profilesConfig(codexHome, hex, runtime) {
 }
 
 /** The managed default before any table, and the profiles with their per-home suffix. */
-export function chatProfilesConfig(codexHome, hex, runtime) {
-  return `${defaultConfig(hex)}\n${profilesConfig(codexHome, hex, runtime)}`
+export function chatProfilesConfig(codexHome, hex, runtime, skillsRoot) {
+  return `${defaultConfig(hex)}\n${profilesConfig(codexHome, hex, runtime, skillsRoot)}`
 }
 
 // Only the simple names we own matter here; accept quoted names after a Codex rewrite too.
@@ -308,7 +309,7 @@ function conflicts(text) {
 }
 
 /** Refresh only our content. A refused config must never stop a chat from starting. */
-export function ensureChatProfiles(codexHome, { platform = process.platform, log, codexPath, verify } = {}) {
+export function ensureChatProfiles(codexHome, { platform = process.platform, log, codexPath, verify, skillsRoot } = {}) {
   if (platform === 'win32') return undefined
   let temporary
   const warn = message => { try { log?.(message) } catch {} }
@@ -331,7 +332,7 @@ export function ensureChatProfiles(codexHome, { platform = process.platform, log
     }
     hex ??= randomBytes(16).toString('hex')
     if (remaining && !remaining.endsWith('\n')) remaining += '\n'
-    const next = `${defaultConfig(hex)}${remaining}\n${profilesConfig(codexHome, hex, runtime)}`
+    const next = `${defaultConfig(hex)}${remaining}\n${profilesConfig(codexHome, hex, runtime, skillsRoot)}`
     if (next !== current) {
       mkdirSync(codexHome, { recursive: true })
       temporary = `${config}.${randomUUID()}.tmp`

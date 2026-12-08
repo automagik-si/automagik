@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, existsSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, existsSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -9,12 +9,13 @@ import { rootMember, zip } from './fixtures/skill-archives.js'
 import { assembledReview, CLEAN_REVIEW, FIXTURE_DESCRIPTION, isDescriptionRequest, stubSkillReviewer } from './fixtures/skill-review-model.js'
 import { install } from '../src/host/skill-library.js'
 import { DESCRIPTION_FAILED, DESCRIPTION_REFUSED, PENDING_DESCRIPTION, withDescription } from '../src/host/skill-description.js'
+import { removeSkillFolder } from '../src/host/skill-folders.js'
 import { skillHash, textSkillMd } from '../src/host/skill-library-rules.js'
 import { credentialShapes } from '../src/host/redact.js'
 
 function fixture(t) {
   const home = mkdtempSync(join(tmpdir(), 'skill-library-'))
-  t.after(() => rmSync(home, { recursive: true }))
+  t.after(() => { removeSkillFolder(join(home, 'skills')); rmSync(home, { recursive: true }) })
   const owner = { role: 'owner', id: 'owner' }
   const bots = new Map([['a', { id: 'a' }], ['b', { id: 'b' }]])
   const rt = {
@@ -387,6 +388,80 @@ test('#2078 folder preview reviews the full tree and persists only admitted text
   assert.equal(record.files.some(file => Object.hasOwn(file, 'mode')), false)
   assert.equal(record.files.some(file => file.path === 'scripts/run.sh'), true)
   assert.equal(statSync(f.path).mode & 0o777, 0o600)
+  const published = join(realpathSync.native(f.home), 'skills', 'notes', record.hash)
+  assert.equal(readFileSync(join(published, 'SKILL.md'), 'utf8'), record.frontmatter)
+  await f.add()
+  assert.deepEqual(f.rt.skillLibrary.active('a')[0].folder, {
+    path: published,
+    files: [{ path: 'references/big.md' }, { path: 'references/guide.md' }, { path: 'scripts/run.sh', interpreter: 'bash' }],
+  })
+})
+
+test('#2480 only skills with dependencies get folders, and replacement and deletion prune them', async t => {
+  const f = fixture(t)
+  const save = input => f.call('skill-library-save', input)
+  const archive = (members, extra) => save(archiveInput(members, extra))
+  await f.save({ name: 'typed' })
+  await f.call('bot-skill-add', { id: 'a', name: 'typed' })
+  const single = await archive([treeMd('single')])
+  await save({ token: single.token })
+  await f.call('bot-skill-add', { id: 'a', name: 'single' })
+  assert.equal(f.rt.skillLibrary.active('a').length, 2)
+  assert.ok(f.rt.skillLibrary.active('a').every(skill => skill.folder === undefined))
+
+  const guide = data => ({ path: 'references/guide.md', data })
+  const first = await archive([rootMember, guide('First reference.')])
+  await save({ token: first.token })
+  await f.add()
+  const old = f.rt.skillLibrary.active('a').find(skill => skill.name === 'notes').folder.path
+  const next = await archive([rootMember, guide('Second reference.')], { edit: true, name: 'notes' })
+  await save({ token: next.token, confirm: next.needsConfirm })
+  const current = f.rt.skillLibrary.active('a', { worker: true }).find(skill => skill.name === 'notes').folder.path
+  assert.notEqual(current, old)
+  assert.equal(existsSync(old), false)
+  assert.equal(readFileSync(join(current, 'references', 'guide.md'), 'utf8'), 'Second reference.')
+  await f.call('skill-library-delete', { name: 'notes' })
+  assert.equal(existsSync(join(f.home, 'skills', 'notes')), false)
+})
+
+test('#2480 a reading host leaves a damaged folder alone and the owner rebuilds it on delivery', async t => {
+  const f = fixture(t)
+  const save = input => f.call('skill-library-save', input)
+  const reference = 'Checked reference.'
+  const preview = await save(archiveInput([rootMember, { path: 'references/guide.md', data: reference }]))
+  await save({ token: preview.token })
+  await f.add()
+  const active = () => f.rt.skillLibrary.active('a')[0]
+  const { folder, content } = active()
+  const file = join(folder.path, 'references', 'guide.md')
+  f.rt.holdsLock = () => false
+  assert.deepEqual(active().folder, folder)
+  chmodSync(file, 0o644)
+  writeFileSync(file, 'Changed reference.')
+  chmodSync(file, 0o444)
+  assert.equal(active().content, content)
+  assert.equal(active().folder, undefined)
+  await f.rt.skillLibrary.settled()
+  assert.equal(readFileSync(file, 'utf8'), 'Changed reference.')
+  f.rt.holdsLock = () => true
+  assert.deepEqual(active().folder, folder)
+  assert.equal(readFileSync(file, 'utf8'), reference)
+})
+
+test('#2480 filesRoot returns the canonical path before and after creation and refuses a link', async t => {
+  const f = fixture(t)
+  await f.rt.skillLibrary.settled()
+  const root = join(f.home, 'skills')
+  const canonical = join(realpathSync.native(f.home), 'skills')
+  assert.equal(existsSync(root), false)
+  assert.equal(f.rt.skillLibrary.filesRoot(), canonical)
+  mkdirSync(root, { mode: 0o700 })
+  assert.equal(f.rt.skillLibrary.filesRoot(), canonical)
+  rmSync(root, { recursive: true })
+  const other = join(f.home, 'other')
+  mkdirSync(other, { mode: 0o700 })
+  symlinkSync(other, root, 'junction')
+  assert.equal(f.rt.skillLibrary.filesRoot(), undefined)
 })
 
 test('#2078 replace verifies both manifests, binds the baseline, and guards ordinary edits', async t => {
@@ -452,6 +527,7 @@ test('#2078 stale creates, tampered stored trees and imported trees cannot deliv
   const current = await save(archiveInput([rootMember, { path: 'references/guide.md', data: 'Checked reference.' }]))
   await save({ token: current.token })
   await f.add()
+  const published = f.rt.skillLibrary.active('a')[0].folder.path
 
   const destination = fixture(t)
   mkdirSync(join(destination.home, 'skill-library'), { mode: 0o700 })
@@ -481,6 +557,8 @@ test('#2078 stale creates, tampered stored trees and imported trees cannot deliv
   const held = await f.call('skill-library-get', { name: 'notes' })
   assert.match(held.held, /missing or changed/)
   assert.equal(held.reviewHash, undefined)
+  await f.rt.skillLibrary.settled()
+  assert.equal(existsSync(published), false)
 })
 
 test('#2078 tree injection is a hard block and failed review remains retryable', async t => {

@@ -11,6 +11,7 @@ import { asideWorld } from '../../acp-dsh/test/fixtures/aside-world.mjs'
 import { apply } from '../index.js'
 import { checkSkill } from '../src/host/skill-check.js'
 import { DESCRIPTION_FAILED, PENDING_DESCRIPTION } from '../src/host/skill-description.js'
+import { removeSkillFolder } from '../src/host/skill-folders.js'
 import { install as installLibrary } from '../src/host/skill-library.js'
 import { skillHash, textSkillMd } from '../src/host/skill-library-rules.js'
 import { REVIEW_PROMPT, reviewFrames } from '../src/host/skill-review.js'
@@ -72,7 +73,7 @@ async function setup(t, { provider = 'acp-codex', lead, worldOptions, background
   const home = mkdtempSync(join(tmpdir(), 'skill-review-fallback-'))
   const root = new Context()
   t.after(async () => {
-    try { await root.fiber.dispose() } finally { rmSync(home, { recursive: true, force: true }) }
+    try { await root.fiber.dispose() } finally { removeSkillFolder(join(home, 'skills')); rmSync(home, { recursive: true, force: true }) }
   })
   const reply = worldOptions?.reply ?? { text: clean }
   const world = provider && asideWorld(t, { provider, ...worldOptions, reply })

@@ -357,3 +357,29 @@ test('#1295 a root Session folder confines read, read_image, glob and grep throu
   await h.endpoints['set-session-read-scope']({ sessionId: 'root-a', folder: null })
   assert.match(String((await h.call(rootA, 'read', { file_path: f.targets.absolute.file })).value), /outside harmless/)
 })
+
+test('#2480 a scoped Session can read its Bot’s skill files without opening the attachment scope', async t => {
+  const f = scopeFixture()
+  t.after(() => rmSync(f.base, { recursive: true, force: true }))
+  const h = await scopedHost(t, 'native', f)
+  const rootA = h.add('root-a')
+  const rootB = h.add('root-b')
+  const skillA = join(f.base, 'skills', 'notes-a', 'hash-a')
+  const skillB = join(f.base, 'skills', 'notes-b', 'hash-b')
+  for (const root of [skillA, skillB]) {
+    mkdirSync(root, { recursive: true })
+    writeFileSync(join(root, 'guide.txt'), 'A skill reference.\n')
+  }
+  const skills = new Map([[rootA.id, [skillA]], [rootB.id, [skillB]]])
+  h.rt.skillCalls = { folders: id => skills.get(id) ?? [] }
+  await h.endpoints['set-session-read-scope']({ sessionId: rootA.id, folder: f.inside })
+  const own = await h.call(rootA, 'read', { file_path: join(skillA, 'guide.txt') })
+  assert.match(String(own.value), /A skill reference/)
+  for (const file_path of [join(skillB, 'guide.txt'), f.targets.absolute.file]) {
+    const { refused } = await h.call(rootA, 'read', { file_path })
+    assert.match(String(refused), OUTSIDE)
+    assert.ok(refused.includes(f.inside))
+    assert.ok(!refused.includes(skillA) && !refused.includes(skillB))
+  }
+  assert.equal(await h.attachmentReadable(rootA, join(skillA, 'guide.txt')), false)
+})

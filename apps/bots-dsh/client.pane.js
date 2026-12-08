@@ -9590,7 +9590,7 @@ var ZH2 = {
   "Use a link with a host name that has an IPv4 address. Numeric addresses and IPv6-only hosts are not accepted yet.": "请使用有 IPv4 地址的主机名链接。暂不支持数字地址或仅支持 IPv6 的主机。",
   "Replace from file": "从文件替换",
   "Replace from folder": "从文件夹替换",
-  "Scripts and references are stored with this skill but are not yet available to Bots. A Bot receives only the SKILL.md text.": "脚本和参考文件已随此技能保存，但 Bot 暂时还不能使用。Bot 只会收到 SKILL.md 的正文。",
+  "Bots get this skill's scripts and references in a read-only folder, with its path, each time they use the skill. A script runs only through the Bot's own shell and permissions.": "Bot 每次使用此技能时，都会收到存放其脚本和参考文件的只读文件夹及其路径。脚本只能通过 Bot 自己的 Shell 和权限运行。",
   "{size} bytes": "{size} 字节",
   "Reference file": "参考文件",
   "Skipped files: {count}": "已跳过的文件：{count}",

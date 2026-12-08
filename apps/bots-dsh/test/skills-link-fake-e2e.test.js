@@ -11,6 +11,7 @@ import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deep
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { DeepSeekAdapter, resolveAdapterOptions } from '@deepseek-ai/dsh-llm-deepseek'
 import { apply } from '../index.js'
+import { removeSkillFolder } from '../src/host/skill-folders.js'
 import { directLink, fakeOpen, fakeRequest, folderLink, folderRoutes, publicResolver, response,
   revisionA, revisionB, skillMd } from './fixtures/skill-link-fixtures.js'
 import { CLEAN_REVIEW, FIXTURE_DESCRIPTION, isDescriptionRequest } from './fixtures/skill-review-model.js'
@@ -36,7 +37,7 @@ async function mount(t, initial, reviewer, native) {
   const root = new Context()
   t.after(async () => {
     try { await root.fiber.dispose() }
-    finally { rmSync(home, { recursive: true }) }
+    finally { removeSkillFolder(join(home, 'skills')); rmSync(home, { recursive: true }) }
   })
   const path = join(home, 'skill-library', 'library.json')
   if (initial) initial(home, path)

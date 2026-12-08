@@ -77,8 +77,9 @@ test('process-local offered profiles preserve restricted base and never mutate s
   const before = structuredClone(env)
   const profileModes = chatProfileModesFor('0123456789abcdef0123456789abcdef')
   const mapping = structuredClone(profileModes)
+  const skillsRoot = join(root, 'team', 'skills')
   for (const sandbox of ['read-only', 'workspace-write']) {
-    const result = sessionFileConfig(env, { sandbox, files: [fileIdentity(file)] }, profileModes)
+    const result = sessionFileConfig(env, { sandbox, files: [fileIdentity(file)] }, profileModes, skillsRoot)
     const config = JSON.parse(result.env.CODEX_CONFIG)
     assert.equal(config.features.request_permissions_tool, true); assert.equal(config.features.image_generation, true)
     const profile = config.permissions[result.sessionFileMode.replace('permission-profile:', '')]
@@ -87,7 +88,8 @@ test('process-local offered profiles preserve restricted base and never mutate s
     assert.equal(profile.filesystem[':workspace_roots'], sandbox === 'read-only' ? 'read' : 'write')
     assert.equal(profile.filesystem[':tmpdir'], sandbox === 'read-only' ? undefined : 'write')
     assert.equal(result.sessionFileMode, profileModes[sandbox])
-    assert.deepEqual(profile.filesystem, { ...restrictedChatGrants(env.CODEX_HOME, sandbox === 'read-only' ? 'read' : 'write', join(root, 'bin')), [file]: 'read' })
+    assert.deepEqual(profile.filesystem, { ...restrictedChatGrants(env.CODEX_HOME, sandbox === 'read-only' ? 'read' : 'write', join(root, 'bin')),
+      [skillsRoot]: 'read', [file]: 'read' })
     assert.deepEqual(Object.keys(config.permissions), [result.sessionFileMode.slice('permission-profile:'.length)])
     assert.match(config.developer_instructions, /^existing/)
   }

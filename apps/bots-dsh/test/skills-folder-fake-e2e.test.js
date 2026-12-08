@@ -14,6 +14,7 @@ import { COOKIE, SessionStore } from '../../../server/gate-store.mjs'
 import { apply } from '../index.js'
 import { call as clientCall } from '../src/client/api.js'
 import { teamActions } from '../src/client/team-actions.js'
+import { removeSkillFolder } from '../src/host/skill-folders.js'
 import { textSkillMd } from '../src/host/skill-library-rules.js'
 import { serviceStub } from './caller-fixture.js'
 import { zip } from './fixtures/skill-archives.js'
@@ -37,7 +38,7 @@ async function setup(t, script, { gated = false } = {}) {
   const root = new Context()
   t.after(async () => {
     try { await root.fiber.dispose() }
-    finally { rmSync(home, { recursive: true, force: true }) }
+    finally { removeSkillFolder(join(home, 'skills')); rmSync(home, { recursive: true, force: true }) }
   })
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1, revision: 1, mainBotIds: [botId],
