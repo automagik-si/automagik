@@ -5,6 +5,7 @@ import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, Fil
 import { hostText, t } from './i18n.js'
 import { lineDiff } from './learning-card-model.js'
 import { Segmented } from './motion.js'
+import { titleHeader } from './title-header.js'
 import { botAssignments, fallbackReviewLabel, filterSkills, renderAssignment, renderBoard, renderEmpty, renderFilters,
   renderLegend, renderSkillBots, renderSkillGlyph, renderSkillSeal, shortRevision, skillColumns, skillKind,
   skillSource, skillTime } from './skills-board.js'
@@ -817,16 +818,16 @@ function OwnerSkillsScreen({ actions, roster, onBack }) {
   }
   return h('main', { className: 'bt-drawer-body bt-skills' },
     h('div', { className: 'bt-skb' },
-      h('header', { className: 'bt-app-section-head' },
-        h('div', { className: 'bt-app-sub-head' },
-          h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: () => {
-            stopCheck()
-            onBack()
-          } }, h(ChevronLeftIcon)),
-          h('h1', null, t('Skills')),
-          h('span', { className: 'bt-tag' }, String(library.skills.length))),
-        loaded && !isEmpty ? h('button', { type: 'button', className: 'bt-skb-btn bt-skb-primary',
-          disabled, onClick: () => create() }, h(PlusIcon), t('New skill')) : null),
+      titleHeader({
+        title: t('Skills'),
+        count: library.skills.length,
+        back: h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: () => {
+          stopCheck()
+          onBack()
+        } }, h(ChevronLeftIcon)),
+        action: loaded && !isEmpty ? h('button', { type: 'button', className: 'bt-skb-btn bt-skb-primary',
+          disabled, onClick: () => create() }, h(PlusIcon), t('New skill')) : null,
+      }),
       error ? h('p', { className: 'bt-danger bt-set-hint', role: 'alert' }, error) : null,
       recovered.filter(entry => entry.report && !entry.initial).map(({ report }, index) =>
         h('div', { key: index, className: 'bt-set-card' }, h(SkillReport, { report }))),

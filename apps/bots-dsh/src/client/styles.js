@@ -704,7 +704,6 @@ font:12px/17px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre;overf
    the content-sized one-line segments (.bt-gs-perm .bt-seg button) with the small button's
    padding (.bt-soft-sm), and the Apps about text (13px, ink-2) for the description. */
 .bt-skills :is(p,pre){margin:0}
-.bt-skills .bt-app-sub-head h1{margin:0;font-size:14px;line-height:20px;font-weight:600}
 .bt-skills .bt-set-card>:is(p,strong,pre){padding:10px 12px}
 .bt-skills pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-skills .bt-set-hint{overflow-wrap:anywhere}
@@ -762,18 +761,11 @@ html body .bt-bsk [data-mode=manual] .bt-bsk-ribbon button[aria-pressed=true]{co
   --bt-skb-lilac:color-mix(in srgb,var(--st-lilac,var(--bt-active)) 72%,var(--bt-skb-paper));
   --bt-skb-pink:color-mix(in srgb,var(--bt-user) 70%,var(--bt-skb-paper));
   --bt-skb-bad-bg:color-mix(in srgb,var(--st-bad,var(--bt-danger)) 8%,var(--bt-skb-paper));
-  --bt-skb-ok-bg:color-mix(in srgb,var(--st-ok,var(--bt-green)) 8%,var(--bt-skb-paper))}
+  --bt-skb-ok-bg:color-mix(in srgb,var(--st-ok,var(--bt-green)) 8%,var(--bt-skb-paper));
+  --bt-title-inset:clamp(16px,3vw,32px)}
 body[data-ds-dark-theme] .bt-skb{--bt-skb-cyan:color-mix(in srgb,var(--st-cyan,var(--bt-active)) 22%,var(--bt-skb-paper));
   --bt-skb-pink:color-mix(in srgb,var(--bt-user) 55%,var(--bt-skb-paper))}
 .bt-skb-muted{color:var(--bt-skb-muted);font-size:13px;line-height:1.5}
-.bt-skb .bt-app-section-head{flex:none;gap:12px;padding:18px clamp(16px,3vw,32px);
-  background:var(--st-stage,var(--bt-skb-paper));border-bottom:1px solid var(--bt-skb-line)}
-.bt-skb .bt-app-sub-head{min-width:0;margin:0;gap:10px}
-.bt-skb .bt-app-sub-head h1{font:var(--bt-weight-title,536) clamp(28px,3.4vw,40px)/1.12 var(--bt-head-font,var(--bt-font));letter-spacing:-.02em}
-.bt-skb .bt-app-sub-head .bt-tag{min-width:30px;min-height:30px;padding:4px 8px;border-radius:999px;
-  background:var(--bt-skb-paper);border:1px solid var(--bt-skb-line);color:var(--bt-ink);
-  display:grid;place-items:center;font:var(--bt-weight-strong,469) 16px/1.2 var(--bt-head-font,var(--bt-font));box-sizing:border-box}
-.bt-skb .bt-app-section-head>.bt-skb-btn{flex:none}
 .bt-skb-layout{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);flex:1;min-height:0;gap:0;background:var(--bt-skb-raised)}
 .bt-skb-layout[data-work]{grid-template-columns:minmax(0,1.02fr) minmax(385px,1fr)}
 .bt-skb-board-column{display:grid;align-content:start;gap:10px;min-width:0;min-height:0;overflow-y:auto;padding:16px clamp(14px,2.6vw,32px)}

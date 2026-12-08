@@ -12,6 +12,7 @@ import { heldCardKey } from './sources.js'
 import { CellEmpty } from './cell-empty.js'
 import { GITHUB_FIELDS, githubPermissions, githubTokenUrl } from '../shared/github-token.js'
 import { BitwardenEntry } from './bitwarden-card.js'
+import { titleHeader } from './title-header.js'
 
 const MIN_VALUE = 4
 const NONE = {}
@@ -1324,6 +1325,7 @@ export function SecretsPage({ roster, actions, run, Section, Switch }) {
   const count = secrets.length + sources.length
   const toggle = name => () => setOpen(open === name ? null : name)
   return [
+    titleHeader({ key: 'title', title: t('Secrets'), count }),
     h('p', { key: 'about', className: 'bt-secret-about' },
       t('Keys your Bots asked for. Bots never see the values: they use them as '), h('code', null, '$DSH_SECRET_NAME'),
       t(' in their shell, and every value is replaced by '), h('code', null, '[secret:NAME]'), t(' before anything goes to a model.')),

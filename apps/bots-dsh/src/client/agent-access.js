@@ -6,6 +6,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { CheckIcon, CopyIcon } from './icons.js'
 import { KeyIcon } from './secret-card.js'
 import { dateLocale, hostText, t } from './i18n.js'
+import { titleHeader } from './title-header.js'
 
 // The same rule the host applies to a key's name (agent-access.js `create`).
 const NAME = /^[\w .-]{1,60}$/
@@ -356,7 +357,7 @@ export function AgentAccessPage({ actions, run, roster, Section }) {
   const about = h('p', { key: 'about', className: 'bt-aa-about' },
     t('Let an agent outside Automagik, like Claude Code on your laptop, read your chats and set up your Bots. Each agent gets a key of its own, and you can revoke it at any time.'))
   if (!view) {
-    return h('div', { className: 'bt-aa' }, about,
+    return h('div', { className: 'bt-aa' }, titleHeader({ title: t('Agent access') }), about,
       h(Section, { title: t('Agent keys') }, h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Loading…')))))
   }
   const { live, revoked } = keyRows(view)
@@ -365,7 +366,7 @@ export function AgentAccessPage({ actions, run, roster, Section }) {
     key: row.id, row, audit: view.audit, busy, confirming: confirm === row.id,
     onAsk: () => setConfirm(row.id), onKeep: () => setConfirm(null), onRevoke: () => revoke(row.id),
   })
-  return h('div', { className: 'bt-aa' }, about,
+  return h('div', { className: 'bt-aa' }, titleHeader({ title: t('Agent access') }), about,
     h(Section, { title: t('Agent keys · {count}', { count: live.length }) },
       h(CreateKey, { busy, onCreate: create }),
       created ? h(NewKey, { key: created.id, created, onDone: () => setCreated(null) }) : null,
