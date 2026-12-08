@@ -95,7 +95,7 @@ async function measure(page, credentialLabel) {
     const card = form.closest('.bt-set-card')
     const bounds = box(card.closest('dialog'))
     const credentialField = form.querySelector(`input[aria-label="${label}"]`)
-    const credential = box(credentialField)
+    const credential = box(credentialField.closest('.bt-q-field') ?? credentialField)
     const [cancel, connect] = ['Cancel', 'Connect'].map(text =>
       box([...form.querySelectorAll('button')].find(button => button.textContent === text)))
     const formStyle = getComputedStyle(form)
@@ -140,7 +140,7 @@ test('the Bitwarden connect forms fit wide, narrow and phone Settings panes', as
     for (const [width, height, cardWidth] of [[1000, 800, 640], [1000, 800, 355], [390, 844, 350]]) {
       await t.test(`${provider} at ${cardWidth}px in a ${width}px viewport`, async () => {
         await page.setViewportSize({ width, height })
-        await page.setContent(`<!doctype html><style>${css}html,body{margin:0}.bt-sheet{max-width:${cardWidth}px}</style>${html}`)
+        await page.setContent(`<!doctype html><style>${css}html,body{margin:0}.bt-sheet{max-width:${cardWidth}px}</style><body data-bt-motion="quiet">${html}</body>`)
         const seen = await measure(page, credentialLabel)
         const { bounds, credential, cancel, connect } = seen
         assert.ok(seen.fits, 'the card has no horizontal overflow')
@@ -244,7 +244,7 @@ test('Secrets Manager key rows keep their switch and fields inside wide, narrow 
   for (const [width, height, cardWidth] of [[1000, 800, 640], [1000, 800, 355], [390, 844, 350]]) {
     await t.test(cardWidth + 'px card in a ' + width + 'px viewport', async () => {
       await page.setViewportSize({ width, height })
-      await page.setContent('<!doctype html><style>' + css + 'html,body{margin:0}.bt-sheet{max-width:' + cardWidth + 'px}</style>' + html)
+      await page.setContent('<!doctype html><style>' + css + 'html,body{margin:0}.bt-sheet{max-width:' + cardWidth + 'px}</style><body data-bt-motion="quiet">' + html + '</body>')
       const seen = await measureManagerKeys(page, longName)
       assert.equal(seen.rows.length, 4)
       assert.ok(seen.fits, 'the card has no horizontal overflow')
