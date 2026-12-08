@@ -11,9 +11,17 @@ const script = resolve('scripts/admission.ts');
 const issuer = 'https://cloud.automagik.si';
 const origin = 'https://id.automagik.si';
 let outside: string;
+let insideCheckout: string;
 
-beforeAll(async () => { outside = await mkdtemp(join(tmpdir(), 'id-admission-')); });
-afterAll(async () => { await rm(outside, { recursive: true, force: true }); });
+beforeAll(async () => {
+  outside = await mkdtemp(join(tmpdir(), 'id-admission-'));
+  await mkdir('.wrangler', { recursive: true });
+  insideCheckout = resolve(await mkdtemp('.wrangler/test-admission-'));
+});
+afterAll(async () => {
+  const roots = [outside, insideCheckout].filter(Boolean);
+  await Promise.all(roots.map(dir => rm(dir, { recursive: true, force: true })));
+});
 
 function run(args: string[], env: Record<string, string> = {}) {
   return spawnSync('bun', [script, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
@@ -51,16 +59,15 @@ test('keygen writes the private key with mode 0600 and prints only the public JW
 });
 
 test('keygen refuses a path inside a git checkout, also through a symbolic link', async () => {
-  const inside = resolve('.wrangler', 'admission-test.jwk');
-  await mkdir('.wrangler', { recursive: true });
+  const inside = join(insideCheckout, 'admission-test.jwk');
   const refused = run(['keygen', inside]);
   expect(refused.status).not.toBe(0);
   expect(refused.stderr).toContain('inside a git checkout');
   await expect(stat(inside)).rejects.toThrow();
   const link = join(outside, 'into-checkout');
-  await symlink(resolve('.wrangler'), link);
+  await symlink(insideCheckout, link);
   expect(run(['keygen', join(link, 'admission.jwk')]).status).not.toBe(0);
-  await expect(stat(resolve('.wrangler', 'admission.jwk'))).rejects.toThrow();
+  await expect(stat(join(insideCheckout, 'admission.jwk'))).rejects.toThrow();
   // A folder of its own outside any checkout is fine; a missing one is not.
   const other = join(outside, 'checkout');
   await mkdir(join(other, '.git'), { recursive: true });
