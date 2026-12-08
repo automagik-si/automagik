@@ -881,7 +881,7 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings, openO
       [t('Usage'), GaugeIcon, () => actions.openSettings('usage')],
       [t('Plugins'), PlugIcon, () => actions.selectPanel('plugins')],
       [t('Apps'), ConnectorIcon, () => actions.openConnectors()],
-      ...(canManageSkills() ? [[t('Skills'), SparkIcon, () => actions.selectPanel(SKILLS_PANEL)]] : []),
+      ...(canManageSkills() ? [[t('Skills'), SparkIcon, () => { actions.closePanel?.(); actions.selectPanel(SKILLS_PANEL) }]] : []),
       // Rows other Omni plugins add (extend.js), such as Automations.
       ...navRows.map(row => [row.label(), row.icon, () => row.run(actions)]),
       [t('Bot settings'), GearIcon, () => actions.openSettings('general')],
