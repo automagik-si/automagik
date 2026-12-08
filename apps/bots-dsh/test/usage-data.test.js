@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { RANGES, bucketsOf, compact, percent, spanOf, spanRange, summarize } from '../src/client/usage-data.js'
+import { MODEL, OWNER, RANGES, bucketsOf, compact, laneSums, percent, spanOf, spanRange, summarize } from '../src/client/usage-data.js'
 
 const range = id => RANGES.find(item => item.id === id)
 // [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls]
@@ -55,6 +55,33 @@ test('a summary sums the range, the span before it, and each owner, model, and s
   assert.equal(one.buckets.find(bucket => bucket.key === '2026-08-31').sum.total, 999)
   assert.equal(one.buckets.at(-1).sum.total, 107)
   assert.equal(one.buckets.at(-2).sum.total, 50)
+})
+
+test('lane sums match each entity summary across the same buckets', () => {
+  const view = {
+    now: '2026-10-09 22',
+    rows: [
+      row('2026-06-30 23', 0, 100),
+      ['2026-07-01 00', 0, 1, 0, 10, 4, 3, 2, 1, 0, 2],
+      ['2026-10-08 17', 1, 0, 0, 0, 0, 0, 0, 2, 2, 1],
+      row('2026-10-09 14', 0, 6),
+      row('2026-10-09 23', 1, 100),
+      row('2026-10-10 00', 1, 200),
+    ],
+  }
+  const picked = spanRange('2026-07-01', '2026-10-09')
+  const keep = item => item[0] !== '2026-10-09 23'
+  const lanes = laneSums(view, picked, keep, item => [`owner:${item[OWNER]}`, `model:${item[MODEL]}`])
+  for (const [dimension, name] of [[OWNER, 'owner'], [MODEL, 'model']]) {
+    for (const at of [0, 1]) {
+      const { buckets } = summarize(view, picked, item => keep(item) && item[dimension] === at)
+      const lane = lanes.get(`${name}:${at}`)
+      assert.equal(lane.length, buckets.length)
+      assert.deepEqual(lane, buckets.map(bucket => bucket.sum))
+    }
+  }
+  assert.equal(lanes.get('owner:1').at(-1).unreported, 2)
+  assert.equal(lanes.get('model:1')[0].parts, 2)
 })
 
 test('a picked span sums by hour, day, week, or month by its length', () => {

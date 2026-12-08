@@ -119,10 +119,8 @@ function addTo(map, key, row) {
   map.set(key, addRow(map.get(key) ?? blank(), row))
 }
 
-// One range of the view, narrowed by `keep`. `seriesOf` names the stack a row joins in
-// its bucket's bar. `previous` is the total of the same span just before the range.
-export function summarize(view, range, keep = () => true, seriesOf = () => 'all') {
-  const { buckets, from, to, before } = spanOf(range, view.now)
+function bucketIndex(range, now) {
+  const { buckets, from, to, before } = spanOf(range, now)
   const index = new Map(buckets.map((bucket, at) => [bucket.key, at]))
   const weeks = new Map()
   const keyOf = (hour) => {
@@ -134,6 +132,30 @@ export function summarize(view, range, keep = () => true, seriesOf = () => 'all'
     if (week === undefined) weeks.set(day, week = dayKey(mondayOf(hourMs(day))))
     return week
   }
+  return { buckets, from, to, before, index, keyOf }
+}
+
+// All requested lanes share the chart's bucket boundaries.
+export function laneSums(view, range, keep = () => true, keysOf) {
+  const { buckets, from, to, index, keyOf } = bucketIndex(range, view.now)
+  const lanes = new Map()
+  for (const row of view.rows) {
+    const hour = row[HOUR]
+    if (hour < from || hour > to || !keep(row)) continue
+    const at = index.get(keyOf(hour))
+    if (at === undefined) continue
+    for (const key of keysOf(row)) {
+      if (!lanes.has(key)) lanes.set(key, Array.from({ length: buckets.length }, blank))
+      addRow(lanes.get(key)[at], row)
+    }
+  }
+  return lanes
+}
+
+// One range of the view, narrowed by `keep`. `seriesOf` names the stack a row joins in
+// its bucket's bar. `previous` is the total of the same span just before the range.
+export function summarize(view, range, keep = () => true, seriesOf = () => 'all') {
+  const { buckets, from, to, before, index, keyOf } = bucketIndex(range, view.now)
   const current = buckets.map(bucket => ({ ...bucket, sum: blank(), stacks: new Map() }))
   const result = { buckets: current, total: blank(), previous: 0, owners: new Map(), models: new Map(), kinds: new Map() }
   for (const row of view.rows) {
