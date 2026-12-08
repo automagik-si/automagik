@@ -2,8 +2,8 @@
 // POST /api/alexandria/chat; when the endpoint is down this module says so and never writes a
 // reply of its own. An attached image is shrunk in the browser and sent with its turn only, to
 // the alex-vision route. Voice is the browser's own speech recognition and synthesis (voice.js).
-import { byId, node } from './dom.js?v=0811a265'
-import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=0811a265'
+import { byId, node } from './dom.js?v=f2ba688d'
+import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=f2ba688d'
 
 export const ENDPOINT = '/api/alexandria/chat'
 export const SPEECH_ENDPOINT = '/api/alexandria/speech'
@@ -177,6 +177,7 @@ export function buildPayload(mode, history, text, image = null, options = {}) {
   const route = image ? VISION_MODE : mode
   const payload = { model: route.model, effort: route.effort, messages }
   if (options?.locale === 'en-US' || options?.locale === 'pt-BR') payload.locale = options.locale
+  if (options?.context === 'home' || options?.context === 'recipes') payload.context = options.context
   if (options?.voiceMode === true) payload.voice_mode = true
   if (options?.energyNote === true) payload.energy_note = true
   if (image) {

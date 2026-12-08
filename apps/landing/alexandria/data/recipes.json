@@ -1,9 +1,9 @@
 {
   "schema_version": "1.0",
   "catalog_name": "inference-recipes",
-  "repository": "https://github.com/namastex888/inference-recipes",
-  "raw_base_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev",
-  "updated_at": "2026-12-07",
+  "repository": "https://github.com/automagik-si/alexandria",
+  "raw_base_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev",
+  "updated_at": "2026-12-08",
   "recipes": [
     {
       "id": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-swarm-6x131k-pipedmtp",
@@ -41,8 +41,8 @@
         "effort": "high",
         "max_tokens": 49152,
         "compaction": "Zero-Compaction Swarm (thresholdPercent: 85, midTurnEnabled: true, softRequestBudget: 12)",
-        "models_yml_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/models/qwen4/client-profiles/omp/models.yml",
-        "config_yml_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/models/qwen4/client-profiles/omp/config.yml"
+        "models_yml_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/models/qwen4/client-profiles/omp/models.yml",
+        "config_yml_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/models/qwen4/client-profiles/omp/config.yml"
       },
       "verified_metrics": {
         "c1_chat_en_tps": 95.9,
@@ -58,11 +58,11 @@
         "realism_bench_v2_energy_wh": 136.28,
         "realism_bench_v2_cost_usd": 0.02
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/RECIPE-CARD.md",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/profile-strata-swarm-6x131k-pipedmtp.env",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/RECIPE-CARD.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/profile-strata-swarm-6x131k-pipedmtp.env",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
       "deploy_cmd": "./deploy.sh --model qwen4 --profile strata-swarm-6x131k-pipedmtp --strata-dir /path/to/strata --strata-data-dir /data/qwen4-strata --ple-gguf /data/qwen4-gguf/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-swarm-6x131k-pipedmtp from https://github.com/namastex888/inference-recipes (card: https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/RECIPE-CARD.md). Build official Strata v0.2.28 with -DSTRATA_GEOMETRY=q4_lite and the official-fix/evict-deferred-batch-graphs patch, pack unsloth/Qwen4-35B-A3B-GGUF UD-IQ4_XS + Q4_0 MTP + draft_vocab_en.bin, launch --profile strata-swarm-6x131k-pipedmtp (6x131K Q4_0 KV, 12 GiB RAM prefix cache, STRATA_PIPED_MTP=1), and apply models/qwen4/client-profiles/omp/{models.yml,config.yml}."
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-swarm-6x131k-pipedmtp from https://github.com/automagik-si/alexandria (card: https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/RECIPE-CARD.md). Build official Strata v0.2.28 with -DSTRATA_GEOMETRY=q4_lite and the official-fix/evict-deferred-batch-graphs patch, pack unsloth/Qwen4-35B-A3B-GGUF UD-IQ4_XS + Q4_0 MTP + draft_vocab_en.bin, launch --profile strata-swarm-6x131k-pipedmtp (6x131K Q4_0 KV, 12 GiB RAM prefix cache, STRATA_PIPED_MTP=1), and apply models/qwen4/client-profiles/omp/{models.yml,config.yml}."
     },
     {
       "id": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-262k-mtp-pipe2",
@@ -100,11 +100,11 @@
         "c1_code_edit_tps": 205.4,
         "full_context_admission_tokens": 262003
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/README.md",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/profile-strata-262k-mtp-pipe2.env",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/README.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/profile-strata-262k-mtp-pipe2.env",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
       "deploy_cmd": "./deploy.sh --model qwen4 --profile strata-262k-mtp-pipe2 --strata-dir /path/to/strata --strata-data-dir /data/qwen4-strata --ple-gguf /data/qwen4-gguf/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-262k-mtp-pipe2 from https://github.com/namastex888/inference-recipes for maximum single-stream 262K Pure FP16 KV coding speed (127-205 tok/s) on Strata v0.2.28."
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-262k-mtp-pipe2 from https://github.com/automagik-si/alexandria for maximum single-stream 262K Pure FP16 KV coding speed (127-205 tok/s) on Strata v0.2.28."
     },
     {
       "id": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-w24-batch48",
@@ -119,7 +119,7 @@
       "engine_repo": "https://github.com/Niko1221/Strata",
       "engine_patches": [
         "https://github.com/namastex888/Strata/tree/official-feat/v0228-w24-wide-piped-mtp",
-        "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/patches/strata-w24/strata-w24-ntiles3.patch"
+        "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/patches/strata-w24/strata-w24-ntiles3.patch"
       ],
       "kv_quant": "q4_0",
       "context_window": 8192,
@@ -142,11 +142,11 @@
         "c48_e2e_tps": 427.53,
         "c48_peak_tps": 585.56
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/patches/strata-w24/README.md",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/profile-strata-w24-batch48.env",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/patches/strata-w24/README.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/profile-strata-w24-batch48.env",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
       "deploy_cmd": "./deploy.sh --model qwen4 --profile strata-w24-batch48 --strata-dir /path/to/strata-w24 --strata-data-dir /data/qwen4-strata --ple-gguf /data/qwen4-gguf/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-w24-batch48 from https://github.com/namastex888/inference-recipes using branch official-feat/v0228-w24-wide-piped-mtp of namastex888/Strata (585.56 tok/s peak / 435.75 E2E on Strata)."
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-4060-ti-16gb-x2/strata-w24-batch48 from https://github.com/automagik-si/alexandria using branch official-feat/v0228-w24-wide-piped-mtp of namastex888/Strata (585.56 tok/s peak / 435.75 E2E on Strata)."
     },
     {
       "id": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/sglang-swarm-vision-hicache-s16",
@@ -160,7 +160,7 @@
       "engine_version": "PR #55182 (b69214f) + SM89 patches",
       "engine_repo": "https://github.com/sgl-project/sglang",
       "engine_patches": [
-        "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/patches/sglang-sm89/sm89-qwen4.patch"
+        "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/patches/sglang-sm89/sm89-qwen4.patch"
       ],
       "kv_quant": "fp8_e4m3",
       "context_window": 81920,
@@ -183,11 +183,11 @@
         "vision_5x720p_encode_s": 13.1,
         "hicache_peak_hit_pct": 89.1
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/README.md",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/profile-sglang-swarm-vision-hicache-s16.env",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/README.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/profile-sglang-swarm-vision-hicache-s16.env",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
       "deploy_cmd": "./deploy.sh --model qwen4 --profile sglang-swarm-vision-hicache-s16 --model-dir /data/Qwen4-35B-A3B-NVFP4 --venv /path/to/sglang/.venv --sglang-src /path/to/sglang-qwen4-src",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-4060-ti-16gb-x2/sglang-swarm-vision-hicache-s16 from https://github.com/namastex888/inference-recipes for native multimodal Qwen4 Vision swarms on 2x16GB GPUs (mem-fraction-static 0.86, Host-Only Mamba, 8 GB HiCache, LPM)."
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-4060-ti-16gb-x2/sglang-swarm-vision-hicache-s16 from https://github.com/automagik-si/alexandria for native multimodal Qwen4 Vision swarms on 2x16GB GPUs (mem-fraction-static 0.86, Host-Only Mamba, 8 GB HiCache, LPM)."
     },
     {
       "id": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/sglang-maxtps-s64",
@@ -201,7 +201,7 @@
       "engine_version": "PR #55182 (b69214f) + SM89 patches",
       "engine_repo": "https://github.com/sgl-project/sglang",
       "engine_patches": [
-        "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/patches/sglang-sm89/sm89-qwen4.patch"
+        "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/patches/sglang-sm89/sm89-qwen4.patch"
       ],
       "kv_quant": "fp8_e4m3",
       "context_window": 131072,
@@ -224,11 +224,11 @@
         "c64_e2e_tps": 837.9,
         "c64_peak_tps": 924.59
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/README.md",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/profile-sglang-maxtps-s64.env",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/README.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/profile-sglang-maxtps-s64.env",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
       "deploy_cmd": "./deploy.sh --model qwen4 --profile sglang-maxtps-s64 --model-dir /data/Qwen4-35B-A3B-NVFP4 --venv /path/to/sglang/.venv --sglang-src /path/to/sglang-qwen4-src",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-4060-ti-16gb-x2/sglang-maxtps-s64 from https://github.com/namastex888/inference-recipes for maximum batch throughput (924.59 tok/s peak / 837.9 E2E @ c=64)."
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-4060-ti-16gb-x2/sglang-maxtps-s64 from https://github.com/automagik-si/alexandria for maximum batch throughput (924.59 tok/s peak / 837.9 E2E @ c=64)."
     },
     {
       "id": "qwen4-35b-a3b/rtx-4060-ti-16gb-x2/sglang-131k-nvfp4-s32",
@@ -242,7 +242,7 @@
       "engine_version": "PR #55182 (b69214f) + SM89 patches",
       "engine_repo": "https://github.com/sgl-project/sglang",
       "engine_patches": [
-        "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/patches/sglang-sm89/sm89-qwen4.patch"
+        "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/patches/sglang-sm89/sm89-qwen4.patch"
       ],
       "kv_quant": "bf16",
       "context_window": 131072,
@@ -263,11 +263,11 @@
         "c16_steady_tps": 437.91,
         "c32_steady_tps": 588.63
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/README.md",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/profile-sglang-131k-nvfp4-s32.env",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/README.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/profile-sglang-131k-nvfp4-s32.env",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
       "deploy_cmd": "./deploy.sh --model qwen4 --profile sglang-131k-nvfp4-s32 --model-dir /data/Qwen4-35B-A3B-NVFP4 --venv /path/to/sglang/.venv --sglang-src /path/to/sglang-qwen4-src",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-4060-ti-16gb-x2/sglang-131k-nvfp4-s32 from https://github.com/namastex888/inference-recipes for pure unquantized BF16 KV multi-stream serving (588.63 tok/s @ c=32)."
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-4060-ti-16gb-x2/sglang-131k-nvfp4-s32 from https://github.com/automagik-si/alexandria for pure unquantized BF16 KV multi-stream serving (588.63 tok/s @ c=32)."
     },
     {
       "id": "qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-nvfp4-s128",
@@ -306,9 +306,9 @@
         "c128_gpu_watts": 276.1,
         "c128_wh_per_1m": 14.5
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-nvfp4-s128 from https://github.com/namastex888/inference-recipes using SGLang PR #55182 on RadixArk/Qwen4-35B-A3B-NVFP4 (--tp 1 --kv-cache-dtype fp8_e4m3 --mamba-ssm-dtype bfloat16 --mem-fraction-static 0.90 --context-length 131072 --max-running-requests 128 --trust-remote-code --chat-template .../tokenizer-compat/chat_template.jinja) for 5,306.7 tok/s E2E @ c=128 (14.5 Wh/1M)."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-nvfp4-s128 from https://github.com/automagik-si/alexandria using SGLang PR #55182 on RadixArk/Qwen4-35B-A3B-NVFP4 (--tp 1 --kv-cache-dtype fp8_e4m3 --mamba-ssm-dtype bfloat16 --mem-fraction-static 0.90 --context-length 131072 --max-running-requests 128 --trust-remote-code --chat-template .../tokenizer-compat/chat_template.jinja) for 5,306.7 tok/s E2E @ c=128 (14.5 Wh/1M)."
     },
     {
       "id": "qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/strata-w24-batch24",
@@ -341,8 +341,8 @@
         "c6_e2e_tps": 552.2,
         "c6_wh_per_1m": 118.4
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
       "agent_prompt": "Deploy Strata v0.2.28 (sm_120, STRATA_PIPED_MTP=0) on 1x RTX PRO 6000 Max-Q 96GB per models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md (340-481 tok/s c=1, 552.2 tok/s c=6 @ 118.4 Wh/1M)."
     },
     {
@@ -379,9 +379,9 @@
         "c64_e2e_tps": 2237.8,
         "c32_wh_per_1m": 34.2
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-5000-48gb/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-5000-48gb/BENCHMARKS.md",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-pro-5000-48gb/sglang-nvfp4-s64 from https://github.com/namastex888/inference-recipes using SGLang PR #55182 on RadixArk/Qwen4-35B-A3B-NVFP4 (--tp 1 --kv-cache-dtype fp8_e4m3 --mamba-ssm-dtype bfloat16 --mem-fraction-static 0.88 --context-length 131072 --max-running-requests 64 --trust-remote-code --chat-template .../tokenizer-compat/chat_template.jinja) for 2,245.3 tok/s @ c=32 ($0.075/1M)."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-5000-48gb/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-5000-48gb/BENCHMARKS.md",
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-pro-5000-48gb/sglang-nvfp4-s64 from https://github.com/automagik-si/alexandria using SGLang PR #55182 on RadixArk/Qwen4-35B-A3B-NVFP4 (--tp 1 --kv-cache-dtype fp8_e4m3 --mamba-ssm-dtype bfloat16 --mem-fraction-static 0.88 --context-length 131072 --max-running-requests 64 --trust-remote-code --chat-template .../tokenizer-compat/chat_template.jinja) for 2,245.3 tok/s @ c=32 ($0.075/1M)."
     },
     {
       "id": "qwen4-35b-a3b/rtx-pro-5000-48gb/strata-w24-batch24",
@@ -414,8 +414,8 @@
         "c6_e2e_tps": 505.2,
         "c6_wh_per_1m": 120.0
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-5000-48gb/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-5000-48gb/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-5000-48gb/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-5000-48gb/BENCHMARKS.md",
       "agent_prompt": "Deploy Strata v0.2.28 (sm_120, STRATA_PIPED_MTP=0) on 1x RTX PRO 5000 48GB per models/qwen4/gpus/rtx-pro-5000-48gb/BENCHMARKS.md (304-413 tok/s c=1, 505.2 tok/s c=6)."
     },
     {
@@ -450,9 +450,9 @@
         "c6_per_stream_tps": 117.7,
         "c6_wh_per_1m": 155.2
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-5090-32gb/strata-w24-batch24 from https://github.com/namastex888/inference-recipes (Strata v0.2.28 sm_120, STRATA_PIPED_MTP=0) for 391-568 tok/s solo and 664.7 tok/s c=6 swarm on 1x RTX 5090 32GB."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-5090-32gb/strata-w24-batch24 from https://github.com/automagik-si/alexandria (Strata v0.2.28 sm_120, STRATA_PIPED_MTP=0) for 391-568 tok/s solo and 664.7 tok/s c=6 swarm on 1x RTX 5090 32GB."
     },
     {
       "id": "qwen4-35b-a3b/rtx-5090-32gb/sglang-nvfp4-s64",
@@ -486,9 +486,9 @@
         "c64_e2e_tps": 1241.4,
         "c64_wh_per_1m": 91.5
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-5090-32gb/sglang-nvfp4-s64 from https://github.com/namastex888/inference-recipes using SGLang PR #55182 (--mem-fraction-static 0.88 --disable-prefill-cuda-graph --trust-remote-code --chat-template .../tokenizer-compat/chat_template.jinja) for 1,241.4 tok/s E2E @ c=64 on 1x RTX 5090 32GB."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-5090-32gb/sglang-nvfp4-s64 from https://github.com/automagik-si/alexandria using SGLang PR #55182 (--mem-fraction-static 0.88 --disable-prefill-cuda-graph --trust-remote-code --chat-template .../tokenizer-compat/chat_template.jinja) for 1,241.4 tok/s E2E @ c=64 on 1x RTX 5090 32GB."
     },
     {
       "id": "qwen4-35b-a3b/rtx-5070-ti-16gb-x2/strata-swarm-6x131k-pipedmtp",
@@ -523,9 +523,9 @@
         "c6_per_stream_tps": 109.7,
         "c6_wh_per_1m": 160.4
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-5070-ti-16gb-x2/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-5070-ti-16gb-x2/BENCHMARKS.md",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-5070-ti-16gb-x2/strata-swarm-6x131k-pipedmtp from https://github.com/namastex888/inference-recipes using Strata v0.2.28 (sm_120, --gpu 0,1 --layer-split 22 --split-device 1 --parallel 6 --max-context 131072 --kv q4_0, STRATA_PIPED_MTP=1) for 564.4 tok/s c=6 swarm ($0.179/1M)."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-5070-ti-16gb-x2/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-5070-ti-16gb-x2/BENCHMARKS.md",
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-5070-ti-16gb-x2/strata-swarm-6x131k-pipedmtp from https://github.com/automagik-si/alexandria using Strata v0.2.28 (sm_120, --gpu 0,1 --layer-split 22 --split-device 1 --parallel 6 --max-context 131072 --kv q4_0, STRATA_PIPED_MTP=1) for 564.4 tok/s c=6 swarm ($0.179/1M)."
     },
     {
       "id": "qwen4-35b-a3b/rtx-5070-ti-16gb-x2/sglang-nvfp4-tp2-s64",
@@ -558,8 +558,8 @@
         "c64_e2e_tps": 493.4,
         "c64_wh_per_1m": 164.7
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-5070-ti-16gb-x2/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-5070-ti-16gb-x2/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-5070-ti-16gb-x2/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-5070-ti-16gb-x2/BENCHMARKS.md",
       "agent_prompt": "See models/qwen4/gpus/rtx-5070-ti-16gb-x2/BENCHMARKS.md — on 2x RTX 5070 Ti 16GB without P2P, prefer Strata 6x131K (564.4 tok/s) over SGLang TP2 (493.4 tok/s)."
     },
     {
@@ -594,8 +594,8 @@
         "c24_e2e_tps": 561.1,
         "c24_wh_per_1m": 136.2
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-4090-48gb/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-4090-48gb/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-4090-48gb/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-4090-48gb/BENCHMARKS.md",
       "agent_prompt": "Deploy Strata v0.2.28 (sm_89, STRATA_PIPED_MTP=0) on 1x RTX 4090 48GB per models/qwen4/gpus/rtx-4090-48gb/BENCHMARKS.md (277-375 tok/s c=1, 561.1 tok/s c=24)."
     },
     {
@@ -629,8 +629,8 @@
         "c1_json_dec_tps": 205.5,
         "c6_e2e_tps": 241.7
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
       "agent_prompt": "Deploy 1 independent Strata v0.2.28 instance per CMP 170HX 64GB GPU (STRATA_PIPED_MTP=0, 6x131K Pure FP16 KV) per models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md."
     },
     {
@@ -665,8 +665,8 @@
         "c24_e2e_tps": 349.3,
         "c24_wh_per_1m": 159.0
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
       "agent_prompt": "Deploy Strata v0.2.28 w24 (sm_80, STRATA_PIPED_MTP=0, 24x16K Q4_0 KV) on 1x CMP 170HX 64GB per models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md."
     },
     {
@@ -681,7 +681,7 @@
       "engine_version": "1.0 + PR #55182 + SM80/SM89 patches",
       "engine_repo": "https://github.com/sgl-project/sglang",
       "engine_patches": [
-        "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/patches/sglang-sm89/apply_patches.py"
+        "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/patches/sglang-sm89/apply_patches.py"
       ],
       "kv_quant": "bf16",
       "context_window": 131072,
@@ -706,9 +706,9 @@
         "c64_gpu_watts": 244.6,
         "c64_wh_per_1m": 25.5
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv from https://github.com/namastex888/inference-recipes: apply models/qwen4/patches/sglang-sm89/apply_patches.py (includes SM80 bit-exact FP8 E4M3FN PLE Triton patch), set TRITON_NO_PDL=1 SGLANG_QSA_TRITON_PACKED=1 SGLANG_ENABLE_JIT_DEEPGEMM=0, and launch SGLang PR #55182 on RadixArk/Qwen4-35B-A3B-NVFP4 (--tp 1 --kv-cache-dtype bfloat16 --mamba-ssm-dtype bfloat16 --mem-fraction-static 0.88 --disable-prefill-cuda-graph --trust-remote-code --chat-template .../tokenizer-compat/chat_template.jinja) for 2,669.1 tok/s E2E @ c=64 ($0.0448/1M @ $0.431/h, Pure BF16 KV)."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/cmp-170hx-64gb/sglang-sm80-bf16kv from https://github.com/automagik-si/alexandria: apply models/qwen4/patches/sglang-sm89/apply_patches.py (includes SM80 bit-exact FP8 E4M3FN PLE Triton patch), set TRITON_NO_PDL=1 SGLANG_QSA_TRITON_PACKED=1 SGLANG_ENABLE_JIT_DEEPGEMM=0, and launch SGLang PR #55182 on RadixArk/Qwen4-35B-A3B-NVFP4 (--tp 1 --kv-cache-dtype bfloat16 --mamba-ssm-dtype bfloat16 --mem-fraction-static 0.88 --disable-prefill-cuda-graph --trust-remote-code --chat-template .../tokenizer-compat/chat_template.jinja) for 2,669.1 tok/s E2E @ c=64 ($0.0448/1M @ $0.431/h, Pure BF16 KV)."
     },
     {
       "id": "qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k",
@@ -745,10 +745,10 @@
         "c6_e2e_tps": 664.7,
         "c6_per_stream_tps": 117.7
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/models/qwen4/gpus/rtx-5090-32gb/profile-strata-dedicated-6x131k.env",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k from https://github.com/namastex888/inference-recipes (Strata v0.2.28 sm_120, STRATA_PIPED_MTP=0, 6x131K Q4_0 KV + 12 GiB RAM prefix cache) for dedicated single-user turbo speed (391-568 tok/s) and 6-agent swarm (665 tok/s, 118/s/stream) on 1x RTX 5090 32GB."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/models/qwen4/gpus/rtx-5090-32gb/profile-strata-dedicated-6x131k.env",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-5090-32gb/strata-dedicated-6x131k from https://github.com/automagik-si/alexandria (Strata v0.2.28 sm_120, STRATA_PIPED_MTP=0, 6x131K Q4_0 KV + 12 GiB RAM prefix cache) for dedicated single-user turbo speed (391-568 tok/s) and 6-agent swarm (665 tok/s, 118/s/stream) on 1x RTX 5090 32GB."
     },
     {
       "id": "qwen4-35b-a3b/cmp-170hx-64gb/tqllm-vision-bf16",
@@ -780,9 +780,9 @@
         "c1_png_dec_tps": 149.3,
         "png_ttft_s": 0.24
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/cmp-170hx-64gb/tqllm-vision-bf16 from https://github.com/namastex888/inference-recipes using tqLLM 2.0.0 (tqserve) with UD-IQ4_XS + mmproj-BF16 on 1x CMP 170HX 64GB for 0.24s PNG TTFT native multimodal Vision serving."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/cmp-170hx-64gb/BENCHMARKS.md",
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/cmp-170hx-64gb/tqllm-vision-bf16 from https://github.com/automagik-si/alexandria using tqLLM 2.0.0 (tqserve) with UD-IQ4_XS + mmproj-BF16 on 1x CMP 170HX 64GB for 0.24s PNG TTFT native multimodal Vision serving."
     },
     {
       "id": "qwen4-35b-a3b/rtx-5090-32gb/strata-voice-16x8k-fp16kv",
@@ -818,7 +818,7 @@
         "enable_thinking": false,
         "max_tokens": 256,
         "memory_architecture": "3-Layer Compact Rolling Voice Memory (~1.6K-2.6K active tokens, >=95% prefix cache hit)",
-        "guide_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/client-profiles/pipecat/README.md"
+        "guide_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/client-profiles/pipecat/README.md"
       },
       "verified_metrics": {
         "prefill_7k_tps": 6893.9,
@@ -827,10 +827,10 @@
         "c6_e2e_tps": 664.7,
         "c6_per_stream_tps": 117.7
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/client-profiles/pipecat/README.md",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/models/qwen4/gpus/rtx-5090-32gb/profile-strata-voice-16x8k-fp16kv.env",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-5090-32gb/strata-voice-16x8k-fp16kv from https://github.com/namastex888/inference-recipes (Strata v0.2.28 sm_120, 16x8K Pure FP16 KV, --prefill 512, STRATA_PIPED_MTP=0, enable_thinking=false) in a low-RTT US/BR/EU region for Pipecat Voice AI (~15-25ms warm TTFT, ~55-75ms time-to-first-sentence)."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/client-profiles/pipecat/README.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/models/qwen4/gpus/rtx-5090-32gb/profile-strata-voice-16x8k-fp16kv.env",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-5090-32gb/strata-voice-16x8k-fp16kv from https://github.com/automagik-si/alexandria (Strata v0.2.28 sm_120, 16x8K Pure FP16 KV, --prefill 512, STRATA_PIPED_MTP=0, enable_thinking=false) in a low-RTT US/BR/EU region for Pipecat Voice AI (~15-25ms warm TTFT, ~55-75ms time-to-first-sentence)."
     },
     {
       "id": "qwen4-35b-a3b/rtx-5090-32gb/sglang-voice-8k-bf16kv",
@@ -861,7 +861,7 @@
         "harness": "pipecat",
         "enable_thinking": false,
         "max_tokens": 256,
-        "guide_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/client-profiles/pipecat/README.md"
+        "guide_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/client-profiles/pipecat/README.md"
       },
       "verified_metrics": {
         "prefill_7k_tps": 4694.9,
@@ -869,10 +869,10 @@
         "c16_e2e_tps": 1033.5,
         "c64_e2e_tps": 1241.4
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/client-profiles/pipecat/README.md",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/models/qwen4/gpus/rtx-5090-32gb/profile-sglang-voice-8k-bf16kv.env",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-5090-32gb/sglang-voice-8k-bf16kv from https://github.com/namastex888/inference-recipes using SGLang PR #55182 (--tp 1 --kv-cache-dtype bfloat16 --mamba-ssm-dtype bfloat16 --mem-fraction-static 0.88 --context-length 8192 --chunked-prefill-size 512 --schedule-policy lpm --tool-call-parser qwen4 --disable-multimodal --disable-prefill-cuda-graph) for ultra-low-TTFT Pipecat voice pipelines with native delegation tool calls."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/client-profiles/pipecat/README.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/models/qwen4/gpus/rtx-5090-32gb/profile-sglang-voice-8k-bf16kv.env",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-5090-32gb/BENCHMARKS.md",
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-5090-32gb/sglang-voice-8k-bf16kv from https://github.com/automagik-si/alexandria using SGLang PR #55182 (--tp 1 --kv-cache-dtype bfloat16 --mamba-ssm-dtype bfloat16 --mem-fraction-static 0.88 --context-length 8192 --chunked-prefill-size 512 --schedule-policy lpm --tool-call-parser qwen4 --disable-multimodal --disable-prefill-cuda-graph) for ultra-low-TTFT Pipecat voice pipelines with native delegation tool calls."
     },
     {
       "id": "qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-voice-16k-bf16kv",
@@ -903,7 +903,7 @@
         "harness": "pipecat",
         "enable_thinking": false,
         "max_tokens": 256,
-        "guide_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/client-profiles/pipecat/README.md"
+        "guide_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/client-profiles/pipecat/README.md"
       },
       "verified_metrics": {
         "prefill_7k_tps": 10646.7,
@@ -912,9 +912,9 @@
         "c128_e2e_tps": 5306.7,
         "c128_wh_per_1m": 14.5
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/client-profiles/pipecat/README.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
-      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-voice-16k-bf16kv from https://github.com/namastex888/inference-recipes on 1x RTX PRO 6000 96GB (16K Pure BF16 KV, --chunked-prefill-size 512 --schedule-policy lpm --tool-call-parser qwen4 --disable-multimodal) for high-concurrency Pipecat voice scale-out (500+ concurrent calls/GPU, 10.6K/s prefill)."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/client-profiles/pipecat/README.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
+      "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-voice-16k-bf16kv from https://github.com/automagik-si/alexandria on 1x RTX PRO 6000 96GB (16K Pure BF16 KV, --chunked-prefill-size 512 --schedule-policy lpm --tool-call-parser qwen4 --disable-multimodal) for high-concurrency Pipecat voice scale-out (500+ concurrent calls/GPU, 10.6K/s prefill)."
     },
     {
       "id": "qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-sm120-nvfp4-bf16kv-vision",
@@ -948,8 +948,8 @@
         "roofline_1302_384_usd_per_1m_out": 0.131,
         "vision_png_ms": 320.3
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/MULTI-GPU-RANKING.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/MULTI-GPU-RANKING.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/MULTI-GPU-RANKING.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/MULTI-GPU-RANKING.md",
       "agent_prompt": "Deploy recipe qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-sm120-nvfp4-bf16kv-vision using SGLang v1.0.0 (CUDA 13.0.88, --kv-cache-dtype bfloat16 --mamba-ssm-dtype bfloat16 --mem-fraction-static 0.88 --context-length 131072 --schedule-policy lpm --reasoning-parser qwen4 --tool-call-parser qwen4 --enable-cache-report) for Pure BF16 KV + Native Vision on 1x RTX PRO 6000 96GB."
     },
     {
@@ -985,8 +985,8 @@
         "roofline_1302_384_wh_per_1m_out": 47.1,
         "roofline_1302_384_usd_per_1m_out": 0.061
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/MULTI-GPU-RANKING.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/MULTI-GPU-RANKING.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/MULTI-GPU-RANKING.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/MULTI-GPU-RANKING.md",
       "agent_prompt": "Deploy recipe qwen4-35b-a3b/a100-sxm4-80gb/sglang-sm80-nvfp4-bf16kv using SGLang v1.0.0 + SM80 FP8-PLE patch (Pure BF16 KV 1.23M, 141 slots, 2,210 out / 9,707 tot tok/s, $0.0610/1M out @ $0.485/h spot)."
     },
     {
@@ -1022,8 +1022,8 @@
         "fp8kv_c256_out_tps": 10814.2,
         "fp8kv_wh_per_1m_out": 23.8
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/MULTI-GPU-RANKING.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/MULTI-GPU-RANKING.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/MULTI-GPU-RANKING.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/MULTI-GPU-RANKING.md",
       "agent_prompt": "Deploy recipe qwen4-35b-a3b/b200-180gb/sglang-sm100-nvfp4-bf16kv on 1x NVIDIA B200 180GB using SGLang v1.0.0 (--kv-cache-dtype bfloat16 --mamba-ssm-dtype bfloat16 --mem-fraction-static 0.88) for 10,152 out/s (44,707 tot/s, 25.8 Wh/1M out, 330.8 tok/s solo)."
     },
     {
@@ -1056,8 +1056,8 @@
         "peak_e2e_tps": 588.6,
         "cloud_rent_usd_per_hr": 0.0
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/tools/worker-images/README.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/tools/worker-images/README.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-4060-ti-16gb-x2/BENCHMARKS.md",
       "agent_prompt": "Deploy turnkey arca-alex-node (qwen4-35b-a3b/rtx-4060-ti-16gb-x2/sglang-v1-nvfp4-bf16kv-contributor) on a self-hosted 2x RTX 4060 Ti 16GB workstation with ARCA_CONTRIBUTOR_ID and ARCA_NODE_ID tags to serve Pure BF16 KV Open Tokens (588.6 tok/s, $0/h cloud rent) into the Arca contributor pool."
     },
     {
@@ -1101,18 +1101,18 @@
         "c16_wh_per_1000_audio_s": 1.855,
         "sample_rate_hz": 44100
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/fishaudio-drama3/gpus/rtx-5090-32gb/BENCHMARKS.md",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/models/fishaudio-drama3/profile-sglang-omni-rtx5090-32gb.env",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/fishaudio-drama3/gpus/rtx-5090-32gb/BENCHMARKS.md",
-      "agent_prompt": "Deploy recipe fishaudio-drama-3/rtx-5090-32gb/sglang-omni-int4-streaming from https://github.com/namastex888/inference-recipes using hongccc/sglang-omni:dev (sgl-omni serve --model-path fishaudio/drama-3-int4 --preprocessing.total_reserve_bytes 2GiB --preprocessing.factory.reference_encode_graph_max_seconds 0 --tts_engine.gpu_memory_fraction 0.75 --tts_engine.factory.max_running_requests 16 --tts_engine.factory.max_new_tokens 1024 --vocoder.gpu_memory_fraction 0.15 --vocoder.factory.stream_slot_count 32 --vocoder.factory.non_streaming_cuda_graph_max_frames 0) strictly on a private internal first-party assistant voice route (40.7ms TTFA, 52.1ms cloned TTFA, 50.37x real-time on 1x RTX 5090 32GB)."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/fishaudio-drama3/gpus/rtx-5090-32gb/BENCHMARKS.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/models/fishaudio-drama3/profile-sglang-omni-rtx5090-32gb.env",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/fishaudio-drama3/gpus/rtx-5090-32gb/BENCHMARKS.md",
+      "agent_prompt": "Deploy recipe fishaudio-drama-3/rtx-5090-32gb/sglang-omni-int4-streaming from https://github.com/automagik-si/alexandria using hongccc/sglang-omni:dev (sgl-omni serve --model-path fishaudio/drama-3-int4 --preprocessing.total_reserve_bytes 2GiB --preprocessing.factory.reference_encode_graph_max_seconds 0 --tts_engine.gpu_memory_fraction 0.75 --tts_engine.factory.max_running_requests 16 --tts_engine.factory.max_new_tokens 1024 --vocoder.gpu_memory_fraction 0.15 --vocoder.factory.stream_slot_count 32 --vocoder.factory.non_streaming_cuda_graph_max_frames 0) strictly on a private internal first-party assistant voice route (40.7ms TTFA, 52.1ms cloned TTFA, 50.37x real-time on 1x RTX 5090 32GB)."
     },
     {
       "id": "alex-power-trio/rtx-pro-6000-maxq-96gb/sglang-v2-flint11-adjudex4b",
-      "badge": "1-GPU Power-Trio · Qwen4-AntiSlop-0.75 + Flint-v1.1 + Adjudex-4B · +27.8pp Live",
+      "badge": "1-GPU Clean Power-Trio · Open AA-Mirror 84.1% · AIME 96.7% · GPQA-D 86.4% · IFBench 69.3% (+26.0pp)",
       "status": "winner-compound-intelligence-1gpu",
-      "model": "alex (Qwen4-35B-A3B-AntiSlop-0.75 + RecursiveSI/flint-v1.1 + newsbang/adjudex-4b-v7)",
-      "weights_repo": "RadixArk/Qwen4-35B-A3B-NVFP4 + Sypher760/Qwen4-35B-A3B-AntiSlop-LoRA + Blaze-Workshop/Flint-v1.1-NVFP4-GGUF + newsbang/adjudex-4b-v7",
-      "weights_quant": "Lossless BF16-merged AntiSlop 0.75 in NVFP4 + Flint-v1.1 NVFP4 GGUF + Adjudex-4B BF16",
+      "model": "alex (Pristine Base Qwen4-35B-A3B-NVFP4 + RecursiveSI/flint-v1.1 + newsbang/adjudex-4b-v7)",
+      "weights_repo": "RadixArk/Qwen4-35B-A3B-NVFP4 + ggml-org/Flint-v1.1-GGUF + newsbang/adjudex-4b-v7",
+      "weights_quant": "Pristine Base Qwen4-35B-A3B NVFP4 (Pure BF16 KV) + Flint-v1.1 NVFP4 GGUF + Adjudex-4B BF16 (AntiSlop-0.75 strictly isolated to non-reasoning voice/prose lanes)",
       "engine": "SGLang + llama-server + AutoJev",
       "engine_version": "SGLang #55182 HEAD (#55370/#55371/#55858/#55449/#52703) + llama.cpp SM120 + FLA 0.6.1",
       "engine_repo": "https://github.com/sgl-project/sglang",
@@ -1136,23 +1136,33 @@
         "p2p": false
       },
       "verified_metrics": {
-        "live_4domain_mean_pct": 86.15,
-        "solo_qwen4_base_4domain_mean_pct": 58.35,
-        "live_gain_pp": 27.8,
-        "live_ifbench40_strict_pct": 67.5,
-        "live_prose16_clean_pct": 100.0,
-        "live_stem16_acc_pct": 93.75,
-        "live_coding12_pass_pct": 83.33,
+        "open_aa_mirror_3suite_mean_pct": 84.12,
+        "aime_2025_30_32k_pct": 96.67,
+        "aime_2025_non_truncated_pct": 100.0,
+        "aime_2025_flint_misroutes": 0,
+        "gpqa_diamond_198_32k_pct": 86.36,
+        "gpqa_diamond_non_truncated_pct": 91.94,
+        "gpqa_diamond_flint_misroutes": 0,
+        "ifbench_300_strict_prompt_pct": 69.33,
+        "ifbench_300_loose_prompt_pct": 70.67,
+        "ifbench_300_gain_vs_nvfp4_solo_strict_pp": 26.03,
+        "ifbench_300_gain_vs_fp8_solo_strict_pp": 24.33,
+        "ifbench_300_slop_v2": 5.43,
+        "ifbench_300_clarity_v2": 94.57,
+        "unfold_voice_160_score": 90.3,
+        "memory_decide_24_cold_pct": 100.0,
+        "ptbr_enem_200_pct": 86.0,
+        "ptbr_bluex_200_pct": 83.0,
         "live_router_acc_84prompts_pct": 97.6,
         "live_router_p50_ms": 89.4,
         "live_mm_unseen_png_prefix_hit_pct": 95.0,
         "total_vram_mib": 85720,
         "free_vram_mib": 11530
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md#54-live-production-end-to-end-receipt-1x RTX PRO 6000 96GB production node-model-alex-gateway-8205",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/power-trio-bench.json",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
-      "agent_prompt": "Deploy the 1-GPU Power-Trio on 1x RTX PRO 6000 96GB: lossless CPU-merge Sypher760/Qwen4-35B-A3B-AntiSlop-LoRA (scale=0.75) into RadixArk/Qwen4-35B-A3B-NVFP4 BF16 shards 6..10 on :8000 (SGLang #55182+#55858+#55449+#52703, --mem-fraction-static 0.73, Pure BF16 KV), RecursiveSI/flint-v1.1 NVFP4 GGUF on :8001 (llama-server SM120, -c 49152 -np 6 --reasoning-budget 2560), newsbang/adjudex-4b-v7 on :8200 (FLA 0.6.1), and unified model='alex' gateway on :8205."
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/power-trio-bench.json",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
+      "agent_prompt": "Deploy the 1-GPU Clean Power-Trio on 1x RTX PRO 6000 96GB: pristine Base RadixArk/Qwen4-35B-A3B-NVFP4 on :8000 (SGLang #55182+#55858+#55449+#52703, --mem-fraction-static 0.73, Pure BF16 KV; never merge AntiSlop onto reasoning pools), ggml-org/Flint-v1.1-GGUF NVFP4 on :8001 (llama-server SM120, Pure F16 KV), newsbang/adjudex-4b-v7 on :8200 (FLA 0.6.1), and unified model='alex' gateway on :8205 (FLINT_THRESHOLD=0.25). Isolate AntiSlop-0.75 strictly to non-reasoning voice/prose lanes."
     },
     {
       "id": "qwen4-35b-a3b/rtx-pro-6000-maxq-96gb/sglang-nvfp4-bf16kv-dflash2-radixon",
@@ -1191,9 +1201,9 @@
         "radix_12k_warm_ttft_ms": 114.6,
         "crossover_plain_nvfp4_at_c": 32
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md#3-sglang-10--radixarkqwen4-35b-a3b-dflash2-speculative-decoding-pure-bf16-kv--radix-cache-on-2026-12-07",
-      "profile_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md#3-sglang-10--radixarkqwen4-35b-a3b-dflash2-speculative-decoding-pure-bf16-kv--radix-cache-on-2026-12-07",
+      "profile_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/qwen4/gpus/rtx-pro-6000-maxq-96gb/BENCHMARKS.md",
       "agent_prompt": "Internal engineering benchmark only until upstream confirms DFlash2 license: run SGLang NVFP4 + --speculative-algorithm DFLASH --speculative-draft-model-path RadixArk/Qwen4-35B-A3B-Dflash2 --speculative-dflash-block-size 8 --speculative-draft-kv-cache-dtype bf16 --speculative-use-block-verification with Radix ON for c=1..16 interactive workloads."
     },
     {
@@ -1232,9 +1242,9 @@
         "live_coresident_p50_ms": 89.4,
         "peak_vram_gib": 8.58
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/decision-routers/BENCHMARKS.md",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/decision-routers.json",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/decision-routers/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/decision-routers/BENCHMARKS.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/decision-routers.json",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/decision-routers/BENCHMARKS.md",
       "agent_prompt": "Serve newsbang/adjudex-4b-v7 via AutoJev + FastAPI POST /v1/systemone with flash-linear-attention installed on SM120 (8.6 GiB VRAM, 28.2ms isolated / 89.4ms co-resident, 95.0%/96.7% bilingual accuracy, 100% guardrail/effort)."
     },
     {
@@ -1272,9 +1282,9 @@
         "live_p50_ms_fla": 29.0,
         "vram_gib": 4.19
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/decision-routers/BENCHMARKS.md",
-      "profile_url": "https://raw.githubusercontent.com/namastex888/inference-recipes/dev/decision-routers.json",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/decision-routers/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/decision-routers/BENCHMARKS.md",
+      "profile_url": "https://raw.githubusercontent.com/automagik-si/alexandria/dev/intelligence-score/decision-routers.json",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/decision-routers/BENCHMARKS.md",
       "agent_prompt": "Serve vllm-sr/d3.1-nano via transformers AutoModel (trust_remote_code=True, bfloat16) + flash-linear-attention in the free 8.5 GiB headroom of an RTX 5090 32GB voice node (4.19 GiB VRAM, 29.0ms live, 100% order invariance & PT/EN routing)."
     },
     {
@@ -1311,9 +1321,9 @@
         "4way_consolidator_g711_en_itn_wer_pct": 0.78,
         "entity_slot_acc_itn_pct": 100.0
       },
-      "recipe_card_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/stt-ptbr-multistt/BENCHMARKS.md",
-      "profile_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/stt-ptbr-multistt/BENCHMARKS.md",
-      "benchmarks_url": "https://github.com/namastex888/inference-recipes/blob/dev/models/stt-ptbr-multistt/BENCHMARKS.md",
+      "recipe_card_url": "https://github.com/automagik-si/alexandria/blob/dev/models/stt-ptbr-multistt/BENCHMARKS.md",
+      "profile_url": "https://github.com/automagik-si/alexandria/blob/dev/models/stt-ptbr-multistt/BENCHMARKS.md",
+      "benchmarks_url": "https://github.com/automagik-si/alexandria/blob/dev/models/stt-ptbr-multistt/BENCHMARKS.md",
       "agent_prompt": "Run nvidia/parakeet-tdt-0.6b-v3 (56.8ms p50) or ai-sage/GigaAM-Multilingual-v2 (MIT, 0.60% PT-BR G.711 ITN-WER) as live primary STT, with Qwen3-ASR-1.7B + VAD-gated Whisper-large-v3-turbo in the 4-way ROVER+consolidator offline QA pipeline (0.00% PT-BR G.711 ITN-WER)."
     }
   ]
