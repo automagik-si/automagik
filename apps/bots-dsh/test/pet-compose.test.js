@@ -378,7 +378,7 @@ const broken = {
   V7: (_frames, encoded) => { encoded.decodedSheet = rgba(1536, 2288) },
   V8: (_frames, encoded) => { encoded.manifest = { ...manifest, id: 'other' } },
   V9: frames => { frames.sleepBodyPixels[0] = 0; frames.sleep.data.fill(0) },
-  V10: frames => { frames.blink = 0.79 },
+  V10: frames => { frames.blink = 0.69 },
 }
 
 function cellOffset(image, row, col, channel, value) {
@@ -395,6 +395,13 @@ for (const [id, breakRule] of Object.entries(broken)) {
     }
     if (frames) breakRule(frames, encoded)
     assert.equal(frames && compose.validateComposition(frames, encoded).find(check => check.id === id)?.ok, false)
+    if (id === 'V10') {
+      const accepted = [0.75, 0.70].map(blink => {
+        const report = compose.validateComposition({ ...frames, blink }, encoded)
+        return report.find(check => check.id === id)?.ok
+      })
+      assert.deepEqual(accepted, [true, true])
+    }
   })
 }
 

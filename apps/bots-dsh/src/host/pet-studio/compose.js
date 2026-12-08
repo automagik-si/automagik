@@ -15,7 +15,10 @@ const FRINGE_RADIUS = 5
 const FILTER_SUPPORT = 2
 const CELL_MARGIN = 1 + FILTER_SUPPORT
 const MIN_FIT = 0.85
-const BLINK = 0.80
+// Minimum overlap for V10 to accept the sleeping pose.
+const BLINK = 0.70
+// Try the wider fit below this overlap.
+const BLINK_FIT = 0.80
 const SLEEPER_SHIFTS = Array.from({ length: 17 }, (_, i) => (i % 2 ? -1 : 1) * Math.ceil(i / 2))
 const POSES_TOUCH = 'The poses touch each other. Draw the poses again.'
 const POSES_MISSING = 'Draw the poses again with one full body in each quarter.'
@@ -671,7 +674,7 @@ export function composeFrames(base, sheet, { baseKey, sheetKey, onPhase = () => 
   // Still short of a blink. A quarter drawn at another size with a tuft or drooping ears misleads both
   // rulers: try the sleeper's own body area. A tail or a turned foot moves the feet centre it stands on:
   // slide it sideways. Keep what covers the resting pose best (#2431).
-  if (overlap < BLINK) {
+  if (overlap < BLINK_FIT) {
     for (const scale of [asleep.scale, asleep.shared, asleep.area]) {
       const cell = render({ ...asleep, scale }, rest, 1)
       for (const shift of SLEEPER_SHIFTS) {
