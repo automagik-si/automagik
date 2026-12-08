@@ -1865,7 +1865,7 @@ async function verifyOpenBooks(page, origin) {
   assert.equal((await response.json()).initiative, 'Alexandria')
 }
 
-export async function verifyAlexandria(browser, origin, evidence) {
+export async function verifyAlexandria(browser, origin, evidence, pass = console.log) {
   if (qaDir) await mkdir(qaDir, { recursive: true })
   for (const [width, height] of [[1280, 900], [390, 844]]) {
     const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
@@ -1978,18 +1978,18 @@ export async function verifyAlexandria(browser, origin, evidence) {
       await page.waitForURL(origin + '/alexandria/')
       await page.locator('#alex-routing-home svg.routing-svg').waitFor()
       assert.deepEqual([consoleErrors, pageErrors, failedRequests, outside], [[], [], [], []])
-      console.log(`PASS Alexandria ${width}×${height}: all 5 pages and navigation; full-viewport Alex hero (one centred column over a full-bleed living orb canvas, no split, no sales headline, no figures above the fold) with Night/Day switch and content-hashed assets; live Alex chat (Instant, Turbo with alex-voice fallback, Think, Deep; one picture by file, paste or drop to alex-vision with a truthful refusal when the key lacks it; a live speed receipt at $0.03/1M on every reply; 4 chips; retry and clear); 25 model cards; visual-first Open Artificial Analysis benchmarks (3-pillar scoreboard, Pareto SVG, Thinking comparator, 6 Wave 3 stacks, AA v5.0.2 Zero-Max + 5-arm quantization curve, 4 PASS hardware receipts + drawer); RTX 5090 default, 7-GPU opt-in and Worthit import; Open Books and open.json HTTP 200; zero console errors, page errors, failed local requests, outbound network requests or page overflow`)
+      pass(`PASS Alexandria ${width}×${height}: all 5 pages and navigation; full-viewport Alex hero (one centred column over a full-bleed living orb canvas, no split, no sales headline, no figures above the fold) with Night/Day switch and content-hashed assets; live Alex chat (Instant, Turbo with alex-voice fallback, Think, Deep; one picture by file, paste or drop to alex-vision with a truthful refusal when the key lacks it; a live speed receipt at $0.03/1M on every reply; 4 chips; retry and clear); 25 model cards; visual-first Open Artificial Analysis benchmarks (3-pillar scoreboard, Pareto SVG, Thinking comparator, 6 Wave 3 stacks, AA v5.0.2 Zero-Max + 5-arm quantization curve, 4 PASS hardware receipts + drawer); RTX 5090 default, 7-GPU opt-in and Worthit import; Open Books and open.json HTTP 200; zero console errors, page errors, failed local requests, outbound network requests or page overflow`)
     } finally {
       await context.close()
     }
   }
   const renderers = await verifyOrb(browser, origin)
-  console.log(`PASS Alexandria orb (${renderers.join(', then ')}): animates when motion is allowed, leans to the pointer, speeds up while Alex works, sparks on tokens, stops off screen and in a hidden tab, pixel ratio capped at 2, one still frame with reduced motion, Night and Day palettes`)
+  pass(`PASS Alexandria orb (${renderers.join(', then ')}): animates when motion is allowed, leans to the pointer, speeds up while Alex works, sparks on tokens, stops off screen and in a hidden tab, pixel ratio capped at 2, one still frame with reduced motion, Night and Day palettes`)
   await verifyVoice(browser, origin)
-  console.log('PASS Alexandria voice: never throws in this browser, says so when there is no speech API, and on stand-ins runs the hands-free conversation (heard, sent, spoken by sentence, orb level from a real AnalyserNode, barge-in, PT-BR, rest after silence) and dictation')
+  pass('PASS Alexandria voice: never throws in this browser, says so when there is no speech API, and on stand-ins runs the hands-free conversation (heard, sent, spoken by sentence, orb level from a real AnalyserNode, barge-in, PT-BR, rest after silence) and dictation')
   if (qaDir) {
     const shots = await captureQA(browser, origin)
-    console.log(`PASS Alexandria visual review: ${shots.length} screenshots in ${qaDir}`)
+    pass(`PASS Alexandria visual review: ${shots.length} screenshots in ${qaDir}`)
   }
 }
 

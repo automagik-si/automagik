@@ -17,6 +17,8 @@ import { CONSENT_VERSION, hash, now } from './waitlist/lib/shared.js'
 const root = dirname(fileURLToPath(import.meta.url))
 const evidence = resolve(process.env.LANDING_EVIDENCE ?? join(root, '../../.cache/landing-evidence'))
 const types = { '.js': 'text/javascript', '.json': 'application/json', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml' }
+const CONCURRENCY = Math.min(4, Math.max(1, Number(process.env.LANDING_BROWSER_CONCURRENCY || 3)))
+assert.ok(Number.isInteger(CONCURRENCY), 'LANDING_BROWSER_CONCURRENCY must be an integer')
 const isolated = fixture()
 let bindingMode = 'missing', origin
 const server = createServer(async (req, res) => {
@@ -54,6 +56,34 @@ async function guard(context) {
   await context.route('**/*', route => (new URL(route.request().url()).origin === origin ? route.continue() : (outside.push(route.request().url()), route.abort())))
   return outside
 }
+
+// Run browser contexts concurrently and publish their results in the original check order.
+async function runChecks(checks) {
+  const completed = []
+  let next = 0, published = 0, failure
+  const workers = Array.from({ length: Math.min(CONCURRENCY, checks.length) }, async () => {
+    while (!failure && next < checks.length) {
+      const index = next++
+      const actions = []
+      const publish = action => actions.push(action)
+      const pass = message => publish(() => console.log(message))
+      try {
+        await checks[index](pass, publish)
+        if (failure) return
+        completed[index] = actions
+        while (completed[published]) {
+          for (const action of completed[published++]) action()
+        }
+      } catch (error) {
+        failure ??= { error }
+      }
+    }
+  })
+  // Let active checks close their contexts before the caller closes Chromium and the server.
+  await Promise.all(workers)
+  if (failure) throw failure.error
+}
+
 try {
   await new Promise((done, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', done) })
   origin = `http://127.0.0.1:${server.address().port}`
@@ -66,8 +96,11 @@ try {
   }
   console.log('PASS root discovery files: 200, generated content, indexable')
   browser = await chromium.launch({ executablePath: process.env.LANDING_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true })
-  await verifyAlexandria(browser, origin, evidence)
-  for (const route of routes) for (const colorScheme of ['light', 'dark']) for (const width of [1440, 1024, 880, 390, 320]) {
+  const checks = [
+    // Alexandria's proxy checks reset shared rate-limit state, so keep them in one task.
+    pass => verifyAlexandria(browser, origin, evidence, pass),
+  ]
+  for (const route of routes) for (const colorScheme of ['light', 'dark']) for (const width of [1440, 1024, 880, 390, 320]) checks.push(async (pass, publish) => {
     const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, colorScheme, reducedMotion: 'reduce' })
     try {
       const outside = await guard(context)
@@ -169,10 +202,14 @@ try {
       assert.ok(width > 700 ? layout.tag.right === 0 && layout.tag.beside : layout.tag.left === 0 && layout.tag.under, `The tag ends the footer's last row on a wide screen and sits under it, at the left, on a phone: ${label} ${JSON.stringify(layout.tag)}`)
       assert.ok(layout.tag.logo * 1325 / 1632.34 >= layout.tag.width, `The tag is never bigger than the logo's word: ${label} ${layout.tag.logo}`)
       assert.deepEqual(layout.themed.filter(source => (/(?:-dark(?:-2x)?\.webp|\/automagik-lockup-oi-cream\.svg|\/automagik-lockup-three-colours-cream(?:-header)?\.svg|\/(?:genie-lamp|omni-mark|mykes-clean)(?:-lockup)?-cream(?:-32|-header)?\.svg)$/.test(source) || rowDark.some(file => source.endsWith(file))) !== (colorScheme === 'dark')), [], `App pictures follow the theme: ${label}`)
-      for (const { source, lightness } of layout.captures) {
-        assert.ok(colorScheme === 'dark' ? lightness < captureLightnessThreshold : lightness > captureLightnessThreshold, `App capture lightness follows the theme: ${label} ${source} measured ${lightness.toFixed(1)} (threshold ${captureLightnessThreshold})`)
-        sampledCaptures.add(source)
-      }
+      // Concurrent pages can sample the same source. Check its first sample in report order.
+      publish(() => {
+        for (const { source, lightness } of layout.captures) {
+          if (sampledCaptures.has(source)) continue
+          assert.ok(colorScheme === 'dark' ? lightness < captureLightnessThreshold : lightness > captureLightnessThreshold, `App capture lightness follows the theme: ${label} ${source} measured ${lightness.toFixed(1)} (threshold ${captureLightnessThreshold})`)
+          sampledCaptures.add(source)
+        }
+      })
       if (route === '/') {
         assert.ok(layout.themed.length >= 4, `The home's app pictures have dark captures: ${label}`)
         assert.ok(layout.bubble.bottom <= layout.heroWindow.top && layout.bubble.left >= 0 && layout.bubble.right <= width, `The speech bubble stays off the app window: ${label} ${JSON.stringify([layout.bubble, layout.heroWindow])}`)
@@ -225,10 +262,10 @@ try {
         await comparison.screenshot({ path: join(evidence, `comparison-${slug}-${colorScheme}-${width}.png`) })
         await comparison.close()
       }
-      reports.push({ route, colorScheme, width, ...report, headingBounds, responses, screenshot })
-      console.log(`PASS ${label}: no overflow; images and fonts loaded; local requests`)
+      publish(() => reports.push({ route, colorScheme, width, ...report, headingBounds, responses, screenshot }))
+      pass(`PASS ${label}: no overflow; images and fonts loaded; local requests`)
     } finally { await context.close() }
-  }
+  })
   // The menus, with real clicks and keys. They need no script: the browser's popover opens
   // and closes each panel, keeps the button's expanded state and returns the focus.
   const panelState = (page, id) => page.evaluate(id => {
@@ -272,7 +309,7 @@ try {
     }
     return null
   })
-  for (const colorScheme of ['light', 'dark']) for (const route of ['/', '/genie/', '/mykes/']) {
+  for (const colorScheme of ['light', 'dark']) for (const route of ['/', '/genie/', '/mykes/']) checks.push(async pass => {
     const label = `${route} ${colorScheme}`, slug = route === '/' ? 'home' : route.split('/')[1]
     const desk = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, colorScheme, reducedMotion: 'reduce' })
     try {
@@ -537,13 +574,13 @@ try {
         assert.ok(page.url().endsWith('/#sitemap') && !(await page.locator('[data-family-drawer]').isVisible()) && await page.locator('#sitemap').isVisible(), `With script off the button leads to the sitemap: ${label}`)
       } finally { await plain.close() }
     }
-    console.log(`PASS menus ${label}: click, keyboard, Escape and focus return, hover, one panel at a time, active page, links; the family drawer by click, Enter, Space and Escape, the page pushed and out of reach, its art, script off`)
-  }
+    pass(`PASS menus ${label}: click, keyboard, Escape and focus return, hover, one panel at a time, active page, links; the family drawer by click, Enter, Space and Escape, the page pushed and out of reach, its art, script off`)
+  })
   // The pager, by real clicks: Next from the first product page walks every product page this
   // site builds, once each, and comes back; Previous walks the same round the other way. No
   // step leaves the site's own pages: Arca's page is Arca's own and has no pager that leads
   // back, so the round passes it by.
-  for (const [width, height] of [[1440, 900], [390, 844]]) {
+  for (const [width, height] of [[1440, 900], [390, 844]]) checks.push(async pass => {
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, reducedMotion: 'reduce' })
     try {
       const outside = await guard(context), page = await context.newPage(), round = routes.filter(route => route !== '/' && route !== '/privacy/')
@@ -564,14 +601,14 @@ try {
       }
       assert.deepEqual(outside, [], `No external request from the pager: ${width}px`)
     } finally { await context.close() }
-    console.log(`PASS pager ${width}px: next and previous walk this site's product pages, once each, and come back`)
-  }
+    pass(`PASS pager ${width}px: next and previous walk this site's product pages, once each, and come back`)
+  })
   // The logo in the header and the footer: the kit's lockup for small sizes, the triskle in
   // colour with ink letters on the light page and cream ones on the dark page (read from the
   // name's drawn colour, not only from the file's name), drawn at its own proportions. The triskle (222 of the file's 264 in height) keeps the size and the
   // centred place it had, nothing in the header is pushed aside, and the browser's icons
   // load from the site.
-  for (const colorScheme of ['light', 'dark']) for (const [width, header, footer] of [[1440, 32, 40], [1024, 32, 40], [390, 26, 34], [360, 24, 34], [320, 24, 34]]) {
+  for (const colorScheme of ['light', 'dark']) for (const [width, header, footer] of [[1440, 32, 40], [1024, 32, 40], [390, 26, 34], [360, 24, 34], [320, 24, 34]]) checks.push(async pass => {
     const label = `${colorScheme} ${width}px`
     const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, colorScheme, reducedMotion: 'reduce' })
     try {
@@ -642,9 +679,9 @@ try {
       const ring = await page.evaluate(() => { const link = document.activeElement, style = getComputedStyle(link), box = link.getBoundingClientRect(), word = link.querySelector('img')?.getBoundingClientRect(); return { link: link.className, clears: word && box.bottom + parseFloat(style.outlineOffset) >= word.bottom, style: style.outlineStyle } })
       assert.deepEqual(ring, { link: 'brand', clears: true, style: 'solid' }, `The focus ring goes round the whole logo: ${label} ${JSON.stringify(ring)}`)
       assert.deepEqual(outside, [], `No outside request: ${label}`)
-      console.log(`PASS logo ${label}: the kit's file for the theme, its name drawn in the theme's colour, at its own proportions, header and footer in place, icons load`)
+      pass(`PASS logo ${label}: the kit's file for the theme, its name drawn in the theme's colour, at its own proportions, header and footer in place, icons load`)
     } finally { await context.close() }
-  }
+  })
   // Genie's, Omni's and Mykes's own lockups (the brand's rule 10: each product's own flat mark
   // beside its name, never the triskle): the heading of each one's page and the title of
   // Genie's and Omni's cards on the home page. Omni has a drawing for small sizes, on its
@@ -654,7 +691,7 @@ try {
   // they sit on (Mykes's heading stands on the stage's gradient: every stop of it is tried).
   // Each is drawn at its file's own proportions inside its column, at every width, with
   // nothing drawn over it; and Omni's large drawing is never shown under 56 px high.
-  for (const colorScheme of ['light', 'dark']) for (const width of [1440, 1024, 900, 768, 390, 320]) {
+  for (const colorScheme of ['light', 'dark']) for (const width of [1440, 1024, 900, 768, 390, 320]) checks.push(async pass => {
     const label = `${colorScheme} ${width}px`, tone = colorScheme === 'dark' ? 'cream' : 'ink'
     const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, colorScheme, reducedMotion: 'reduce' })
     try {
@@ -709,16 +746,16 @@ try {
         assert.deepEqual([seen.name, seen.text], [name, ''], `The lockup's text is the product's name, and the heading holds nothing else: ${spot}`)
       }
       assert.deepEqual(outside, [], `No outside request: ${label}`)
-      console.log(`PASS product lockups ${label}: Genie's, Omni's and Mykes's own files for the theme, the mark and the name clear against their ground, unstretched inside the column, page heading and home card`)
+      pass(`PASS product lockups ${label}: Genie's, Omni's and Mykes's own files for the theme, the mark and the name clear against their ground, unstretched inside the column, page heading and home card`)
     } finally { await context.close() }
-  }
+  })
   // The marks alone. In the Products menu each of Omni, Genie and Mykes stands beside its own
   // flat mark from the brand folder (Omni's is the vortex drawn for about 32 px), in ink on
   // the light page and cream on the dark one, drawn clear against the menu's ground: never
   // the triskle, never a pet. The triskle is Automagik's alone: it stands for Automagik's own
   // Cloud, the kit's 32 px drawing beside Cloud in the menu and the large one in Cloud's hero,
   // and no product's own page shows it. No character stands in a menu's picture.
-  for (const colorScheme of ['light', 'dark']) {
+  for (const colorScheme of ['light', 'dark']) checks.push(async pass => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, colorScheme, reducedMotion: 'reduce' })
     try {
       const outside = await guard(context), tone = colorScheme === 'dark' ? 'cream' : 'ink'
@@ -765,14 +802,14 @@ try {
         assert.deepEqual(triskles, [], `No triskle stands on a product's own page or beside its name: ${route} ${colorScheme}`)
       }
       assert.deepEqual(outside, [], `No outside request: marks ${colorScheme}`)
-      console.log(`PASS marks ${colorScheme}: Omni's, Genie's and Mykes's own flat marks in the Products menu, clear against its ground; the triskle only for Automagik's Cloud; no character in a menu's picture`)
+      pass(`PASS marks ${colorScheme}: Omni's, Genie's and Mykes's own flat marks in the Products menu, clear against its ground; the triskle only for Automagik's Cloud; no character in a menu's picture`)
     } finally { await context.close() }
-  }
+  })
   // The drawer's lockup on a narrow phone. The brand's floor for a lockup is 28 px, with one
   // exception: 24 px in the family drawer's phone layout. Here Automagik is the host, so its
   // lockup stands alone in the top block and nothing squeezes it: it is 24 px high or more at
   // 375 and 360 px wide, at its own proportions (396 by 64).
-  for (const width of [375, 360]) {
+  for (const width of [375, 360]) checks.push(async pass => {
     const context = await browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true, reducedMotion: 'reduce' })
     try {
       const outside = await guard(context), page = await context.newPage()
@@ -785,14 +822,14 @@ try {
       const [file, wide, high] = lockups[0]
       assert.ok(/^automagik-lockup-three-colours-ink-(?:48|64|128)\.png$/.test(file) && high >= 24 - 0.05 && Math.abs(wide - high * 396 / 64) <= 0.6, `The drawer's lockup is 24 px high or more on a narrow phone, unstretched: ${width}px ${JSON.stringify(lockups[0])}`)
       assert.deepEqual(outside, [], `No outside request from the drawer: ${width}px`)
-      console.log(`PASS drawer lockup ${width}px: 24 px high or more, at its own proportions`)
+      pass(`PASS drawer lockup ${width}px: 24 px high or more, at its own proportions`)
     } finally { await context.close() }
-  }
+  })
   // The download hook, with real clicks and keys. A live platform opens its sheet: in the
   // middle of a wide window, rising from the bottom edge of a phone. A platform that is
   // coming later is a label: no click, no focus, no file.
   const sheetBehind = page => page.evaluate(() => ({ scroll: getComputedStyle(document.documentElement).overflowY, inert: [...document.querySelectorAll('.top, main, .site-footer')].map(part => getComputedStyle(part).interactivity) }))
-  for (const colorScheme of ['light', 'dark']) for (const [route, ids] of Object.entries(offered)) for (const [width, height] of [[1440, 900], [390, 844], [320, 700]]) {
+  for (const colorScheme of ['light', 'dark']) for (const [route, ids] of Object.entries(offered)) for (const [width, height] of [[1440, 900], [390, 844], [320, 700]]) checks.push(async pass => {
     const label = `${route} ${colorScheme} ${width}px`, slug = route === '/' ? 'home' : route.split('/')[1]
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme, reducedMotion: 'reduce' })
     try {
@@ -879,11 +916,11 @@ try {
       assert.equal(await page.evaluate(() => window.__shift), 0, `The sheets never shift the page: ${label}`)
       assert.deepEqual(outside, [], `No external request from the download hook: ${label}`)
     } finally { await context.close() }
-    console.log(`PASS download hook ${label}: order, alignment, tap targets, soon is a label, sheet in place, file and download, keyboard, Escape, focus return`)
-  }
+    pass(`PASS download hook ${label}: order, alignment, tap targets, soon is a label, sheet in place, file and download, keyboard, Escape, focus return`)
+  })
   // For a visitor who allows motion the sheet eases in (opacity and a short rise) and ends
   // fully shown, in place; with reduced motion it simply appears.
-  for (const reducedMotion of ['no-preference', 'reduce']) for (const [width, height] of [[1440, 900], [390, 844]]) {
+  for (const reducedMotion of ['no-preference', 'reduce']) for (const [width, height] of [[1440, 900], [390, 844]]) checks.push(async () => {
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme: 'light', reducedMotion })
     try {
       const page = await context.newPage()
@@ -899,8 +936,10 @@ try {
       })
       assert.deepEqual(eased, { open: true, moved: reducedMotion === 'reduce' ? [] : ['opacity', 'translate'], opacity: '1', translate: 'none' }, `The sheet's entrance: ${reducedMotion} ${width}px ${JSON.stringify(eased)}`)
     } finally { await context.close() }
-  }
-  console.log('PASS download hook motion: the sheet eases in for visitors who allow motion, appears at once otherwise, and ends in place')
+  })
+  checks.push(pass => {
+    pass('PASS download hook motion: the sheet eases in for visitors who allow motion, appears at once otherwise, and ends in place')
+  })
   // The projects row. Every mark is the project's own file at its own proportions, the dark
   // file on a dark page. For a visitor who allows motion it is one line that drifts (slower on
   // a phone, where every name is whole on screen for at least 7 s as it passes), stops under
@@ -908,7 +947,7 @@ try {
   // it still for a tap, a click or the Space key. With reduced motion it is the still, wrapped
   // list and there is no switch. The copy that fills the gap is never reached.
   const drift = {}
-  for (const colorScheme of ['light', 'dark']) for (const [width, height] of [[1440, 900], [390, 844]]) for (const reducedMotion of ['no-preference', 'reduce']) {
+  for (const colorScheme of ['light', 'dark']) for (const [width, height] of [[1440, 900], [390, 844]]) for (const reducedMotion of ['no-preference', 'reduce']) checks.push(async (_, publish) => {
     const label = `${width}px ${colorScheme} ${reducedMotion}`
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme, reducedMotion, hasTouch: width < 700 })
     try {
@@ -944,7 +983,7 @@ try {
         assert.equal(new Set(state.items.map(item => item.middle)).size, 1, `Every item sits on one centre line: ${label}`)
         // Slow enough to read: the widest item fits whole between the faded edges, with time to spare.
         const speed = state.length / state.lap, widest = Math.max(...state.items.map(item => item.width))
-        drift[width] = speed
+        publish(() => { drift[width] = speed })
         const whole = (state.clear - widest) / speed, least = width < 700 ? 7 : 4
         assert.ok(widest < state.clear && whole >= least, `Each name is whole on screen for at least ${least} s as it passes: ${label} ${speed.toFixed(1)}px/s ${whole.toFixed(1)}s`)
         if (width === 1440) {
@@ -1001,15 +1040,19 @@ try {
       assert.equal(await page.evaluate(() => Boolean(document.activeElement.closest('.we-use'))), false, `The copy is never reached: ${label}`)
       assert.deepEqual(outside, [], `The row asks nothing of another site: ${label}`)
     } finally { await context.close() }
-  }
-  assert.ok(drift[390] < drift[1440] && drift[390] <= 16, `The phone drift is the slower one: ${JSON.stringify(drift)}`)
-  console.log('PASS projects row: own files per theme at their proportions, one drifting line that stops for pointer and keyboard, readable phone drift, still wrapped list with reduced motion, copy out of reach, no outside request')
+  })
+  checks.push((pass, publish) => {
+    publish(() => {
+      assert.ok(drift[390] < drift[1440] && drift[390] <= 16, `The phone drift is the slower one: ${JSON.stringify(drift)}`)
+    })
+    pass('PASS projects row: own files per theme at their proportions, one drifting line that stops for pointer and keyboard, readable phone drift, still wrapped list with reduced motion, copy out of reach, no outside request')
+  })
   // Motion, for a visitor who allows it. Every page is scrolled from top to bottom at desktop
   // and phone width: something moves, nothing shifts the layout (the browser's own layout-shift
   // score stays 0), nothing overflows, and everything that rises into view ends fully shown,
   // down to the last section. Then a link is followed: the page-to-page transition runs to
   // its end, and the menu eases in.
-  for (const [width, height] of [[1440, 900], [390, 844]]) {
+  for (const [width, height] of [[1440, 900], [390, 844]]) checks.push(async pass => {
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme: 'light' })
     try {
       const outside = await guard(context)
@@ -1077,10 +1120,12 @@ try {
       assert.notEqual(await page.locator(eased).evaluate(node => getComputedStyle(node).transitionDuration), '0s', `The menu has an entrance: ${width}px`)
       await page.waitForFunction(selector => { const style = getComputedStyle(document.querySelector(selector)); return style.opacity === '1' && style.translate === 'none' && style.transform === 'none' }, eased)
       assert.deepEqual(outside, []); assert.deepEqual(errors, [])
-      console.log(`PASS motion ${width}px: every page scrolled; scroll-driven and timed motion run; layout shift 0; nothing left dim; page transition and menu entrance`)
+      pass(`PASS motion ${width}px: every page scrolled; scroll-driven and timed motion run; layout shift 0; nothing left dim; page transition and menu entrance`)
     } finally { await context.close() }
-  }
-  // Native form submissions against the actual function, with no real binding/provider.
+  })
+  await runChecks(checks)
+  checks.length = 0
+  // Native form submissions in isolation, against the actual function with no real binding/provider.
   const context = await browser.newContext({ viewport: { width: 390, height: 900 } })
   const outside = await guard(context)
   try {
@@ -1152,7 +1197,7 @@ try {
   } finally { await context.close() }
   // Dedicated /privacy/ page and discreet bottom-right Privacy & AI toast:
   // cookie-free, non-blocking, localStorage persistence, keyboard dismissible, light & dark, 1440/390/320.
-  for (const colorScheme of ['light', 'dark']) for (const [width, height] of [[1440, 900], [390, 844], [320, 700]]) {
+  for (const colorScheme of ['light', 'dark']) for (const [width, height] of [[1440, 900], [390, 844], [320, 700]]) checks.push(async pass => {
     const label = `privacy-toast ${colorScheme} ${width}px`
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme, reducedMotion: 'reduce' })
     try {
@@ -1295,9 +1340,10 @@ try {
       assert.deepEqual(await page.evaluate(() => [localStorage.getItem('automagik_privacy_notice_v1'), document.cookie, document.activeElement?.id ?? null]), ['1', '', 'main'], `Close button persisted in localStorage only: ${label}`)
       assert.deepEqual(outside, [], `No external request: ${label}`)
       assert.deepEqual(errors, [], `No page errors: ${label}`)
-      console.log(`PASS ${label}: bottom-right toast, zero cookies, WCAG AA contrast, /privacy/ navigation, Escape focus hygiene, Got it & close persistence`)
+      pass(`PASS ${label}: bottom-right toast, zero cookies, WCAG AA contrast, /privacy/ navigation, Escape focus hygiene, Got it & close persistence`)
     } finally { await context.close() }
-  }
+  })
+  await runChecks(checks)
   await writeFile(join(evidence, 'browser-report.json'), JSON.stringify(reports, null, 2) + '\n')
 } finally {
   await browser?.close()
