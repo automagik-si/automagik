@@ -552,11 +552,21 @@ export function resolveArcaCxUrl(rawUrl) {
   return resolveUpstreamUrl(rawUrl)
 }
 
+const ARCA_CX_CONNECT_TIMEOUT_MS = 7_000
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/
 
 export async function deriveArcaPersonKey(secret, sessionSeed) {
   const digest = await hmac(secret, `alex-cx:${sessionSeed}`)
   return `cx_web_${digest.slice(0, 32)}`
+}
+
+function randomEphemeralPersonKey() {
+  if (typeof crypto?.randomUUID === 'function') {
+    return `cx_web_${crypto.randomUUID().replaceAll('-', '')}`
+  }
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return `cx_web_${Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')}`
 }
 
 function takeBurstToken(key, currentSec) {
@@ -657,7 +667,10 @@ function sanitizeMessage(item) {
   }
 }
 
-export async function onRequest({ request, env, fetchImpl = fetch, clock = () => performance.now(), nowFn = now }) {
+export async function onRequest({
+  request, env, fetchImpl = fetch, clock = () => performance.now(), nowFn = now,
+  arcaConnectTimeoutMs = ARCA_CX_CONNECT_TIMEOUT_MS,
+}) {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' })
   }
@@ -882,19 +895,19 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
   }
 
   const startedAt = clock()
-  const timeoutSignal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
-  const upstreamSignal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal
 
+  // Never use arcaCxToken as the HMAC key (Arca holds it) and never key by visitor IP (CGNAT mixing).
+  const cxHmacSecret = (typeof env?.ALEX_ARCA_CX_HMAC_SECRET === 'string' && env.ALEX_ARCA_CX_HMAC_SECRET.trim())
+    || (typeof env?.WAITLIST_CONFIRM_SECRET === 'string' && env.WAITLIST_CONFIRM_SECRET.trim())
+    || apiKey
+    || ''
   const arcaPersonKey = hasArcaCx
-    ? await deriveArcaPersonKey(
-        (typeof env?.ALEX_ARCA_CX_HMAC_SECRET === 'string' && env.ALEX_ARCA_CX_HMAC_SECRET.trim())
-          ? env.ALEX_ARCA_CX_HMAC_SECRET.trim()
-          : quotaSecret,
-        visitorSessionId ?? `ip:${prefix}`,
-      )
+    ? (visitorSessionId && cxHmacSecret
+        ? await deriveArcaPersonKey(cxHmacSecret, visitorSessionId)
+        : randomEphemeralPersonKey())
     : null
 
-  const askTarget = (url, token, route, routeEffort, extraHeaders = {}) => fetchImpl(url, {
+  const askTarget = (url, token, route, routeEffort, signal, extraHeaders = {}) => fetchImpl(url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -906,19 +919,41 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
     // Cloudflare Pages workerd rejects redirect: 'error' unless fetch_redirect_error is enabled;
     // 'manual' prevents following redirects and !upstream.ok rejects all 3xx statuses fail-closed.
     redirect: 'manual',
-    signal: upstreamSignal,
+    signal,
   })
-  const askArca = (route, routeEffort) => askTarget(arcaCxUrl, arcaCxToken, route, routeEffort, {
-    'X-Alex-Person-Key': arcaPersonKey,
-    'X-Alex-Context': context,
-  })
-  const askLlm = (route, routeEffort) => askTarget(upstreamUrl, apiKey, route, routeEffort)
+  const makeSignal = (ms, extra = null) => {
+    const signals = [AbortSignal.timeout(ms)]
+    if (request.signal) signals.push(request.signal)
+    if (extra) signals.push(extra)
+    return AbortSignal.any(signals)
+  }
+  const askArca = async (route, routeEffort) => {
+    const connectAbort = new AbortController()
+    const connectTimer = setTimeout(() => connectAbort.abort(), arcaConnectTimeoutMs)
+    const arcaSignal = makeSignal(UPSTREAM_TIMEOUT_MS, connectAbort.signal)
+    try {
+      return await askTarget(arcaCxUrl, arcaCxToken, route, routeEffort, arcaSignal, {
+        'X-Alex-Person-Key': arcaPersonKey,
+        'X-Alex-Context': context,
+      })
+    } finally {
+      // Clear connect timeout once headers arrive so longer streams keep the full UPSTREAM_TIMEOUT_MS.
+      clearTimeout(connectTimer)
+    }
+  }
+  const askLlm = (route, routeEffort) => askTarget(
+    upstreamUrl,
+    apiKey,
+    route,
+    routeEffort,
+    makeSignal(UPSTREAM_TIMEOUT_MS),
+  )
   const isValidSseResponse = res => Boolean(
     res && res.ok && res.body && /^text\/event-stream\b/i.test(res.headers?.get('content-type') ?? ''),
   )
 
   // The route that answers. Prefers Real Alex on Arca when configured, failing over cleanly to
-  // llm.automagik.si if Arca is restarting or unreachable so automagik.si never drops a visitor.
+  // llm.automagik.si with a fresh timeout budget if Arca hangs, restarts, or returns non-SSE.
   let served = model
   let upstream = null
   let usedArcaCx = false
@@ -943,7 +978,7 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
         effort = body.effort != null ? body.effort : (NO_THINKING_MODELS.has(model) ? 'off' : null)
       }
     } catch {
-      if (!hasFallbackLlm) return jsonResponse({ error: 'upstream_unavailable' }, 502)
+      if (request.signal?.aborted || !hasFallbackLlm) return jsonResponse({ error: 'upstream_unavailable' }, 502)
       served = model
       effort = body.effort != null ? body.effort : (NO_THINKING_MODELS.has(model) ? 'off' : null)
     }
@@ -1175,7 +1210,7 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
         // Release the main stream reader immediately before optional closing-note generation.
         await reader.cancel().catch(() => {})
 
-        if (includeEnergyNote && !streamCancelled && contentChars > 0 && energyWh > 0) {
+        if (includeEnergyNote && hasFallbackLlm && !streamCancelled && contentChars > 0 && energyWh > 0) {
           const noteStats = buildEnergyNoteStats({
             locale: personaInfo.locale,
             persona: personaInfo.persona,
@@ -1197,8 +1232,8 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
             : noteAbort.signal
           const note = await generateEnergyNote({
             fetchImpl,
-            upstreamUrl: hasFallbackLlm ? upstreamUrl : arcaCxUrl,
-            apiKey: hasFallbackLlm ? apiKey : arcaCxToken,
+            upstreamUrl,
+            apiKey,
             stats: noteStats,
             signal: noteSignal,
           })

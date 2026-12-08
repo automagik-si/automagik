@@ -4531,7 +4531,68 @@ test('Real Alex CX on Arca BFF routes with zero-PII HMAC X-Alex-Person-Key and f
   assert.equal(fbEvents[0].type, 'meta')
   assert.equal(fbEvents[0].runtime, undefined)
 
-  // presenceLine surfaces Arca only when runtime === 'arca-alex'
+  // B1: Arca connect hang aborts on its own shorter timeout, and LLM fallback gets a fresh non-aborted signal
+  const timeoutCalls = []
+  const timeoutRes = await chatOnRequest({
+    request: new Request('https://automagik.si/api/alexandria/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://automagik.si' },
+      body: JSON.stringify({ model: 'alex-voice', effort: 'off', messages: [{ role: 'user', content: 'ping' }] }),
+    }),
+    env: {
+      ALEX_ARCA_CX_URL: 'https://alex-cx.automagik.si',
+      ALEX_ARCA_CX_TOKEN: 'arca-secret-token',
+      ALEX_HERO_API_KEY: 'llm-fallback-key',
+      ALEX_HERO_API_BASE: 'https://llm.automagik.si/v1',
+    },
+    arcaConnectTimeoutMs: 25,
+    fetchImpl: (url, init) => {
+      timeoutCalls.push({ url, aborted: init.signal?.aborted })
+      if (url.includes('alex-cx.automagik.si')) {
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+        })
+      }
+      return Promise.resolve(arcaStream())
+    },
+  })
+  assert.equal(timeoutRes.status, 200)
+  assert.deepEqual(timeoutCalls, [
+    { url: 'https://alex-cx.automagik.si/v1/chat/completions', aborted: false },
+    { url: 'https://llm.automagik.si/v1/chat/completions', aborted: false },
+  ])
+
+  // B2: Session-less requests & Arca-only deployments without independent HMAC secret get random per-request keys (no IP mixing / no token-keyed HMAC)
+  const keysSeen = []
+  for (let i = 0; i < 2; i += 1) {
+    const r = await chatOnRequest({
+      request: new Request('https://automagik.si/api/alexandria/chat', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://automagik.si',
+          'cf-connecting-ip': '203.0.113.42',
+        },
+        body: JSON.stringify({ model: 'alex-voice', effort: 'off', energy_note: true, messages: [{ role: 'user', content: 'hi' }] }),
+      }),
+      env: { ALEX_ARCA_CX_URL: 'https://alex-cx.automagik.si', ALEX_ARCA_CX_TOKEN: 'arca-only-tok' },
+      fetchImpl: async (_url, init) => {
+        keysSeen.push(init.headers['X-Alex-Person-Key'])
+        return arcaStream()
+      },
+    })
+    assert.equal(r.status, 200)
+    await r.text()
+  }
+  assert.equal(keysSeen.length, 2, 'Arca-only mode skips extra non-SSE energy note call and emits 1 request per turn')
+  assert.match(keysSeen[0], /^cx_web_[0-9a-f]{32}$/)
+  assert.notEqual(keysSeen[0], keysSeen[1], 'session-less requests from same IP never share an Arca person key')
+
+  // B3 + N1: presenceLine surfaces Arca while preserving mode/route on idle, and clears Arca cleanly when runtime is null
+  assert.equal(presenceLine('ready', { mode: MODES[0], runtime: 'arca-alex' }), 'Ready · Arca · Instant · alex-voice')
+  assert.equal(presenceLine('ready', { mode: MODES[0], runtime: null }), 'Ready · Instant · alex-voice')
   assert.match(presenceLine('streaming', { liveRate: 210, runtime: 'arca-alex' }), /Streaming · Arca · ~210 tok\/s/)
   assert.equal(presenceLine('streaming', { liveRate: 210 }), 'Streaming · ~210 tok/s')
+  assert.match(read('./alexandria/hero-chat.js'), /activeRuntime = typeof event\.runtime === 'string' \? event\.runtime : null/)
+  assert.match(read('./alexandria/recipes-chat.js'), /activeRuntime = typeof ev\.runtime === 'string' \? ev\.runtime : null/)
 })

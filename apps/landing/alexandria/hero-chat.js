@@ -2,9 +2,9 @@
 // POST /api/alexandria/chat; when the endpoint is down this module says so and never writes a
 // reply of its own. An attached image is shrunk in the browser and sent with its turn only, to
 // the alex-vision route. Voice is the browser's own speech recognition and synthesis (voice.js).
-import { byId, node } from './dom.js?v=d2178eef'
-import { renderStreamdown } from './streamdown.js?v=d2178eef'
-import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=d2178eef'
+import { byId, node } from './dom.js?v=d56cc308'
+import { renderStreamdown } from './streamdown.js?v=d56cc308'
+import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=d56cc308'
 
 export const ENDPOINT = '/api/alexandria/chat'
 export const SPEECH_ENDPOINT = '/api/alexandria/speech'
@@ -199,6 +199,11 @@ export function createEphemeralSessionId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID()
   }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16)
+    crypto.getRandomValues(bytes)
+    return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+  }
   return `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
 }
 
@@ -216,11 +221,11 @@ export function presenceLine(phase, { mode, ttftMs, liveRate, rate, voice, runti
   if (voice === 'listening') return pt ? 'Ouvindo…' : 'Listening…'
   if (voice === 'speaking') return pt ? 'Falando…' : 'Speaking…'
   const measured = [
-    arcaTag,
     Number.isFinite(ttftMs) ? `TTFT ${formatMs(ttftMs)}` : '',
     Number.isFinite(rate) && rate > 0 ? `${Math.round(rate)} tok/s` : '',
   ].filter(Boolean)
-  return [pt ? 'Pronto' : 'Ready', ...(measured.length ? measured : [`${mode?.label ?? 'Instant'} · ${mode?.model ?? 'alex-voice'}`])].join(' · ')
+  const detail = measured.length ? measured : [`${mode?.label ?? 'Instant'} · ${mode?.model ?? 'alex-voice'}`]
+  return [pt ? 'Pronto' : 'Ready', arcaTag, ...detail].filter(Boolean).join(' · ')
 }
 
 // Splits buffered SSE text into parsed events and the unfinished remainder.
@@ -881,7 +886,7 @@ export function mountHeroChat({ orb } = {}) {
       const handleEvent = event => {
         if (event.type === 'meta') {
           meta = event
-          if (typeof event.runtime === 'string') activeRuntime = event.runtime
+          activeRuntime = typeof event.runtime === 'string' ? event.runtime : null
           if (typeof event.speech_enabled === 'boolean') speechAvailable = event.speech_enabled
         } else if (event.type === 'thinking') {
           waiting.textContent = turnLocale === 'pt-BR' ? 'Pensando…' : 'Thinking…'

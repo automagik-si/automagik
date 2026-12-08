@@ -1,11 +1,11 @@
 // Dedicated Inference Alex specialist panel for /alexandria/recipes/.
 // Reuses the live /api/alexandria/chat SSE proxy with validated context: 'recipes',
 // grounded in live verified GPU recipes and gpu-economics telemetry.
-import { byId, node } from './dom.js?v=d2178eef'
+import { byId, node } from './dom.js?v=d56cc308'
 import {
   ENDPOINT, MAX_CHARS, MODES, buildPayload, createEphemeralSessionId, detectHeroLocale, liveRate, parseSSE,
   presenceLine, receiptParts, renderRichText,
-} from './hero-chat.js?v=d2178eef'
+} from './hero-chat.js?v=d56cc308'
 
 export const RECIPE_PROMPTS = Object.freeze({
   'en-US': Object.freeze([
@@ -217,7 +217,7 @@ export function mountRecipesChat() {
         for (const ev of parsed.events) {
           if (ev.type === 'meta') {
             if (typeof ev.route === 'string') route = ev.route
-            if (typeof ev.runtime === 'string') activeRuntime = ev.runtime
+            activeRuntime = typeof ev.runtime === 'string' ? ev.runtime : null
             if (Number.isFinite(ev.route_usd_per_1m?.blended)) blended = ev.route_usd_per_1m.blended
           } else if (ev.type === 'thinking') {
             root.dataset.phase = 'thinking'
