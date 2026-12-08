@@ -113,7 +113,15 @@ async function hoverTips(document, targets, tipSelector) {
   return tips
 }
 const barTips = document => hoverTips(document, '.bt-us-chart .bt-us-col', '.bt-us-chart')
-const dayTips = document => hoverTips(document, '.bt-us-heat-grid .bt-us-cell:not([data-future])', '.bt-us-heat')
+// The Activity day inspector joins the date and the token line in one element (`<date> · <tokens>`).
+async function dayTips(document) {
+  const tips = await hoverTips(document, '.bt-us-heat-grid .bt-us-cell:not([data-future])', '.bt-us-heat')
+  return tips.map(tip => {
+    const sep = tip?.indexOf(' · ') ?? -1
+    assert.ok(sep > 0, `expected "<date> · <tokens>" in Activity day inspector, got ${JSON.stringify(tip)}`)
+    return tip.slice(sep + 3)
+  })
+}
 const activity = document => document.querySelector('.bt-us-heat .bt-us-head-note').textContent
 const share = document => document.querySelector('.bt-us-profile-share').textContent
 
