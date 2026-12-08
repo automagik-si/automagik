@@ -1,16 +1,16 @@
-import { mountOrb } from './alex-orb.js?v=152e5618'
+import { mountOrb } from './alex-orb.js?v=d2178eef'
 import {
   accessBreakdown, alexBenchPillarSummary, hydrateFeedsWithMeta, isAlexBench, isEngineRanking, isGPUCatalog,
   isLiveVerified, isModelCatalog, isOpenBooks, isPowerTrioBench, loadAlexBench, loadEngineRanking,
   loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=152e5618'
-import { badge, byId, definition, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=152e5618'
-import { price, renderOverviewProof } from './frontier-chart.js?v=152e5618'
-import { mountHeroChat } from './hero-chat.js?v=152e5618'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=152e5618'
-import { mergeLiveHydration } from './refresh.js?v=152e5618'
-import { mountRoutingVisual } from './routing-visual.js?v=152e5618'
-import { mountSiliconEfficiency } from './silicon-efficiency.js?v=152e5618'
+} from './catalogs.js?v=d2178eef'
+import { badge, byId, definition, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=d2178eef'
+import { price, renderOverviewProof } from './frontier-chart.js?v=d2178eef'
+import { mountHeroChat } from './hero-chat.js?v=d2178eef'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=d2178eef'
+import { mergeLiveHydration } from './refresh.js?v=d2178eef'
+import { mountRoutingVisual } from './routing-visual.js?v=d2178eef'
+import { mountSiliconEfficiency } from './silicon-efficiency.js?v=d2178eef'
 
 const percent = value => `${number(value * 100, 2)}%`
 

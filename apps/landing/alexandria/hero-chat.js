@@ -2,9 +2,9 @@
 // POST /api/alexandria/chat; when the endpoint is down this module says so and never writes a
 // reply of its own. An attached image is shrunk in the browser and sent with its turn only, to
 // the alex-vision route. Voice is the browser's own speech recognition and synthesis (voice.js).
-import { byId, node } from './dom.js?v=152e5618'
-import { renderStreamdown } from './streamdown.js?v=152e5618'
-import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=152e5618'
+import { byId, node } from './dom.js?v=d2178eef'
+import { renderStreamdown } from './streamdown.js?v=d2178eef'
+import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=d2178eef'
 
 export const ENDPOINT = '/api/alexandria/chat'
 export const SPEECH_ENDPOINT = '/api/alexandria/speech'
@@ -193,18 +193,30 @@ export function buildPayload(mode, history, text, image = null, options = {}) {
   return payload
 }
 
+// Ephemeral tab-scoped session ID (zero cookies, zero localStorage, rotated on Clear)
+// so Arca FractalCx keeps multi-turn continuity inside one isolated visitor microVM.
+export function createEphemeralSessionId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+}
+
 // The one quiet line under Alex's orb: what it is doing now, with the figures measured here.
-export function presenceLine(phase, { mode, ttftMs, liveRate, rate, voice, locale = 'en-US' } = {}) {
+export function presenceLine(phase, { mode, ttftMs, liveRate, rate, voice, runtime, locale = 'en-US' } = {}) {
   const pt = locale === 'pt-BR'
+  const arcaTag = runtime === 'arca-alex' ? 'Arca' : ''
   if (phase === 'connecting') return pt ? 'Conectando…' : 'Connecting…'
   if (phase === 'thinking') return pt ? 'Pensando…' : 'Thinking…'
   if (phase === 'streaming') {
     const label = pt ? 'Transmitindo' : 'Streaming'
-    return Number.isFinite(liveRate) && liveRate > 0 ? `${label} · ~${Math.round(liveRate)} tok/s` : `${label}…`
+    const parts = [label, arcaTag, Number.isFinite(liveRate) && liveRate > 0 ? `~${Math.round(liveRate)} tok/s` : ''].filter(Boolean)
+    return parts.length > 1 ? parts.join(' · ') : `${label}…`
   }
   if (voice === 'listening') return pt ? 'Ouvindo…' : 'Listening…'
   if (voice === 'speaking') return pt ? 'Falando…' : 'Speaking…'
   const measured = [
+    arcaTag,
     Number.isFinite(ttftMs) ? `TTFT ${formatMs(ttftMs)}` : '',
     Number.isFinite(rate) && rate > 0 ? `${Math.round(rate)} tok/s` : '',
   ].filter(Boolean)
@@ -398,6 +410,8 @@ export function mountHeroChat({ orb } = {}) {
   }
   let mode = MODES[0]
   let history = []
+  let sessionId = createEphemeralSessionId()
+  let activeRuntime = null
   let controller = null
   const noteControllers = new Set()
   let generation = 0
@@ -453,7 +467,7 @@ export function mountHeroChat({ orb } = {}) {
     if (el.presence) {
       // With a picture attached the line names the route it will take, not the last turn's speed.
       el.presence.textContent = presenceLine(phase, {
-        mode: attachment ? VISION_MODE : mode, ...(attachment ? {} : measured), voice: root.dataset.voice, locale: lang, ...live,
+        mode: attachment ? VISION_MODE : mode, ...(attachment ? {} : measured), voice: root.dataset.voice, runtime: activeRuntime, locale: lang, ...live,
       })
     }
   }
@@ -772,7 +786,11 @@ export function mountHeroChat({ orb } = {}) {
       try {
         response = await fetch(ENDPOINT, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
+            'X-Alex-Session': sessionId,
+          },
           body: JSON.stringify(payload),
           signal: turnController.signal,
         })
@@ -863,6 +881,7 @@ export function mountHeroChat({ orb } = {}) {
       const handleEvent = event => {
         if (event.type === 'meta') {
           meta = event
+          if (typeof event.runtime === 'string') activeRuntime = event.runtime
           if (typeof event.speech_enabled === 'boolean') speechAvailable = event.speech_enabled
         } else if (event.type === 'thinking') {
           waiting.textContent = turnLocale === 'pt-BR' ? 'Pensando…' : 'Thinking…'
@@ -1178,6 +1197,8 @@ export function mountHeroChat({ orb } = {}) {
     for (const pending of noteControllers) pending.abort()
     noteControllers.clear()
     history = []
+    sessionId = createEphemeralSessionId()
+    activeRuntime = null
     measured = {}
     session = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null, voiceSeconds: 0, voiceSource: null, attribution: null }
     liveTurn = { costUsd: 0, energyWh: 0, co2G: 0, siliconEffPct: null }

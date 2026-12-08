@@ -1,11 +1,11 @@
 // Dedicated Inference Alex specialist panel for /alexandria/recipes/.
 // Reuses the live /api/alexandria/chat SSE proxy with validated context: 'recipes',
 // grounded in live verified GPU recipes and gpu-economics telemetry.
-import { byId, node } from './dom.js?v=152e5618'
+import { byId, node } from './dom.js?v=d2178eef'
 import {
-  ENDPOINT, MAX_CHARS, MODES, buildPayload, detectHeroLocale, liveRate, parseSSE,
+  ENDPOINT, MAX_CHARS, MODES, buildPayload, createEphemeralSessionId, detectHeroLocale, liveRate, parseSSE,
   presenceLine, receiptParts, renderRichText,
-} from './hero-chat.js?v=152e5618'
+} from './hero-chat.js?v=d2178eef'
 
 export const RECIPE_PROMPTS = Object.freeze({
   'en-US': Object.freeze([
@@ -44,6 +44,8 @@ export function mountRecipesChat() {
   const titleEl = byId('recipes-alex-title')
 
   const history = []
+  let sessionId = createEphemeralSessionId()
+  let activeRuntime = null
   let activeMode = RECIPES_MODES[0]
   let locale = 'en-US'
   let localePinned = false
@@ -175,7 +177,11 @@ export function mountRecipesChat() {
     try {
       const response = await fetch(ENDPOINT, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          'X-Alex-Session': sessionId,
+        },
         body: JSON.stringify(payload),
         signal: activeController.signal,
       })
@@ -211,6 +217,7 @@ export function mountRecipesChat() {
         for (const ev of parsed.events) {
           if (ev.type === 'meta') {
             if (typeof ev.route === 'string') route = ev.route
+            if (typeof ev.runtime === 'string') activeRuntime = ev.runtime
             if (Number.isFinite(ev.route_usd_per_1m?.blended)) blended = ev.route_usd_per_1m.blended
           } else if (ev.type === 'thinking') {
             root.dataset.phase = 'thinking'
@@ -225,7 +232,7 @@ export function mountRecipesChat() {
             renderRichText(assistant.body, accumulated, { streaming: true })
             const elapsedS = (performance.now() - firstTokenAt) / 1000
             const rate = liveRate(accumulated.length, elapsedS)
-            if (presence) presence.textContent = presenceLine('streaming', { mode, liveRate: rate, locale })
+            if (presence) presence.textContent = presenceLine('streaming', { mode, liveRate: rate, runtime: activeRuntime, locale })
             log.scrollTop = log.scrollHeight
           } else if (ev.type === 'done') {
             gotDone = true
@@ -245,7 +252,7 @@ export function mountRecipesChat() {
               assistant.receipt.hidden = false
             }
             if (presence) {
-              presence.textContent = presenceLine('ready', { mode, ttftMs: finalTtft, rate: finalRate, locale })
+              presence.textContent = presenceLine('ready', { mode, ttftMs: finalTtft, rate: finalRate, runtime: activeRuntime, locale })
             }
           } else if (ev.type === 'error') {
             setStatus(locale === 'pt-BR' ? 'A resposta foi interrompida antes do fim.' : 'The reply ended before completion.')
@@ -309,6 +316,8 @@ export function mountRecipesChat() {
     controller = null
     setBusy(false, 'ready')
     history.length = 0
+    sessionId = createEphemeralSessionId()
+    activeRuntime = null
     log?.replaceChildren()
     root.dataset.state = 'idle'
     clearBtn.hidden = true

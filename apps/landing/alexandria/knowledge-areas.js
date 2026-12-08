@@ -1,4 +1,4 @@
-import { badge, choiceButton, node, number } from './dom.js?v=152e5618'
+import { badge, choiceButton, node, number } from './dom.js?v=d2178eef'
 
 export const KNOWLEDGE_AREAS_BADGE = 'Illustrative preview · Mocked evolution targets'
 
