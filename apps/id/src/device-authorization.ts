@@ -19,7 +19,7 @@
 import type { BetterAuthPlugin } from 'better-auth';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { seedClientId } from './client-policy';
-import { identityResources, localDeviceResources } from './oauth-resources';
+import { localDeviceResources, managedResources } from './oauth-resources';
 import clients from '../clients.json';
 
 export const DEVICE_CODE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
@@ -49,7 +49,7 @@ export type DeviceSession = {
 };
 
 const CLIENT_NAMES: ReadonlyMap<string, string> = new Map(clients.map(client => [client.clientId, client.name]));
-const RESOURCE_NAMES: ReadonlyMap<string, string> = new Map([...localDeviceResources, ...identityResources]
+const RESOURCE_NAMES: ReadonlyMap<string, string> = new Map([...localDeviceResources, ...managedResources]
   .map(({ identifier, name }) => [identifier, name]));
 
 const NO_STORE = { 'cache-control': 'no-store', pragma: 'no-cache' };

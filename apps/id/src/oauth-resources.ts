@@ -1,6 +1,8 @@
 export const identityScopes = ['openid', 'profile', 'offline_access'];
+export const brainScopes = ['brain:agent', 'brain:interactive', 'brain:admin', 'brain:diagnostics'];
+export const workitScopes = ['workit:read', 'workit:write'];
 export const oauthResourceOptions = {
-  scopes: [...identityScopes, 'brain:agent', 'brain:interactive', 'brain:admin', 'brain:diagnostics'],
+  scopes: [...identityScopes, ...brainScopes, ...workitScopes],
   enforcePerClientResources: true,
 };
 
@@ -9,6 +11,8 @@ export const localDeviceResources = [
   { identifier: 'urn:automagik:brain:khal:local-device', name: 'Brain Khal org local device' },
 ];
 export const localDeviceClientIds = ['brain-device', 'brain-cli'];
+/** What a Brain local-device resource allows: the identity and Brain scopes, no other product's. */
+export const localDeviceScopes = [...identityScopes, ...brainScopes];
 export const brainAccessTokenTtl = 300;
 
 /**
@@ -21,3 +25,20 @@ export const identityResources = [
     scopes: identityScopes, clientIds: ['alex-cli'],
   },
 ];
+
+/**
+ * RFC 8707 resources of a product, which also carry that product's own scopes. Only the reviewed
+ * clients listed are linked to one, and only they are registered for its scopes (`clients.json`).
+ */
+export const productResources = [
+  {
+    identifier: 'https://workit.automagik.si', name: 'Workit MCP', accessTokenTtl: 300,
+    scopes: [...identityScopes, ...workitScopes], clientIds: ['workit-cli', 'workit-mcp'],
+  },
+];
+
+/**
+ * Every resource the seed links to its reviewed clients only: a re-seed removes any other
+ * client's link to one (`scripts/client-seed.ts`).
+ */
+export const managedResources = [...identityResources, ...productResources];

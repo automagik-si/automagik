@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { jwtVerify } from 'jose';
-import { identityResources, localDeviceResources, localDeviceClientIds } from '../src/oauth-resources';
+import { localDeviceResources, localDeviceClientIds, managedResources } from '../src/oauth-resources';
 import { desktop, issuer, jsonOK, p1aWorker, type Tokens } from './brain-p1a';
 
 const id = p1aWorker();
@@ -15,16 +15,23 @@ test('seed installs the two local-device resources, both native links, and a clo
     WHERE resourceId LIKE 'urn:automagik:brain:%' ORDER BY clientId, resourceId`).all();
   expect(links.results).toEqual([...localDeviceClientIds].sort().flatMap(clientId =>
     localDeviceResources.map(({ identifier: resourceId }) => ({ clientId, resourceId })).reverse()));
-  // Every other resource is an identity-only one, linked to its own reviewed clients and no Brain client.
+  // Every other resource is a managed one (identity-only or a product's), linked to its own reviewed
+  // clients and no Brain client.
+  const byText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   const others = await db.prepare(`SELECT identifier, accessTokenTtl FROM oauthResource WHERE NOT ${brain} ORDER BY identifier`).all();
-  expect(others.results).toEqual(identityResources.map(({ identifier, accessTokenTtl }) => ({ identifier, accessTokenTtl })));
+  expect(others.results).toEqual(managedResources.map(({ identifier, accessTokenTtl }) => ({ identifier, accessTokenTtl }))
+    .sort((a, b) => byText(a.identifier, b.identifier)));
   const otherLinks = await db.prepare(`SELECT clientId, resourceId FROM oauthClientResource
     WHERE resourceId NOT LIKE 'urn:automagik:brain:%' ORDER BY clientId, resourceId`).all();
-  expect(otherLinks.results).toEqual(identityResources.flatMap(({ identifier: resourceId, clientIds }) =>
-    clientIds.map(clientId => ({ clientId, resourceId }))));
-  for (const { clientIds } of identityResources) {
+  expect(otherLinks.results).toEqual(managedResources.flatMap(({ identifier: resourceId, clientIds }) =>
+    clientIds.map(clientId => ({ clientId, resourceId })))
+    .sort((a, b) => byText(a.clientId, b.clientId) || byText(a.resourceId, b.resourceId)));
+  expect(otherLinks.results).toHaveLength(3);
+  for (const { clientIds } of managedResources) {
     for (const clientId of clientIds) expect(localDeviceClientIds, clientId).not.toContain(clientId);
   }
+  expect((await db.prepare(`SELECT count(*) AS n FROM oauthClientResource WHERE resourceId NOT LIKE 'urn:automagik:brain:%'
+    AND clientId IN (${localDeviceClientIds.map(() => '?').join(', ')}, 'brain')`).bind(...localDeviceClientIds).first('n'))).toBe(0);
   const studio = await db.prepare("SELECT tokenEndpointAuthMethod, disabled FROM oauthClient WHERE clientId = 'brain'").first();
   expect(studio).toEqual({ tokenEndpointAuthMethod: 'private_key_jwt', disabled: 1 });
 });

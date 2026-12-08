@@ -127,6 +127,20 @@ session authorized the code or approved the device code and still exists,
 refresh never repeats. A refresh never adds a resource its grant did not carry.
 No other client may ask for that resource, and Alex may not ask for Brain's.
 
+Workit has two reviewed clients, both with consent, and one RFC 8707 resource,
+`https://workit.automagik.si` ("Workit MCP", `productResources` in
+`src/oauth-resources.ts`). Workit CLI (`workit-cli`) is a native public client
+that signs in the two ways Alex CLI does: a loopback redirect on any port or
+the device grant. Workit MCP (`workit-mcp`) is a confidential web client
+(`client_secret_basic`, authorization code and refresh only) that stays disabled
+until a deployment seeds its HTTPS callbacks and secret through the
+`ID_CLIENT_*_WORKIT_MCP` overrides (DEPLOY.md). Only these two are registered for
+the `workit:read` and `workit:write` scopes and linked to the resource: an EdDSA
+`at+jwt` for 300 seconds carrying the granted identity and Workit scopes, with
+the same passkey claims and refresh rules as the gateway's. Neither may ask for
+the LLM gateway or a Brain resource. Each re-seed removes any other client's
+link to a managed resource (`managedResources`: the gateway and Workit).
+
 ## Token lifetimes
 
 These are the contract Desktop and Cloud sessions build on, set as named constants in

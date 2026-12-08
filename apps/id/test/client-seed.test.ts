@@ -12,11 +12,15 @@ const cloudHash = hash(randomBytes(32).toString('base64url'));
 const otherHash = hash(randomBytes(32).toString('base64url'));
 const callback = 'https://app.example.com/v1/oidc/callback';
 const adminCallback = 'https://admin.example.com/admin/oidc/callback';
+const workitDelete = `DELETE FROM "oauthClientResource" WHERE resourceId = 'https://workit.automagik.si' ` +
+  `AND clientId NOT IN ('workit-cli', 'workit-mcp');`;
+const workitScopeList = '["openid","profile","offline_access","workit:read","workit:write"]';
 
 test('seed environment parses reviewed client keys, callbacks, auth methods, digests and enable flags', () => {
   expect(clientEnvKey('automagik-cloud')).toBe('AUTOMAGIK_CLOUD');
   expect(clientEnvKey('llm-gateway')).toBe('LLM_GATEWAY');
   expect(clientEnvKey('realism-bench')).toBe('REALISM_BENCH');
+  expect(clientEnvKey('workit-mcp')).toBe('WORKIT_MCP');
   const directory = mkdtempSync(join(tmpdir(), 'id-secrets-'));
   try {
     const cloudFile = join(directory, 'cloud');
@@ -137,12 +141,12 @@ test('seed SQL installs Alex CLI as a public PKCE client with consent, and links
       `THEN ${id} || ':' || lower(hex(randomblob(8))) ELSE ${id} END, `);
     expect(link).toMatch(/ON CONFLICT\(clientId, resourceId\) DO NOTHING;$/);
   }
-  // A re-seed removes any other client's link to the gateway, whoever added it, before Alex's link is
-  // written; Brain's stay as they are.
+  // A re-seed removes any other client's link to a managed resource (the gateway, Workit), whoever
+  // added it, before the reviewed links are written; Brain's stay as they are.
   const gatewayDelete =
     `DELETE FROM "oauthClientResource" WHERE resourceId = 'https://llm.automagik.si' AND clientId NOT IN ('alex-cli');`;
   expect(sql.match(/DELETE FROM "oauthClientResource"[^;]*;/g)?.map(statement => statement.replace(/\s+/g, ' ')))
-    .toEqual([gatewayDelete]);
+    .toEqual([gatewayDelete, workitDelete]);
   const statements = sql.split(';').map(statement => statement.replace(/\s+/g, ' ').trim());
   const alexGateway = statements.findIndex(statement => statement.startsWith('INSERT INTO "oauthClientResource"') &&
     statement.endsWith(`'alex-cli', 'https://llm.automagik.si') ON CONFLICT(clientId, resourceId) DO NOTHING`));
@@ -151,6 +155,110 @@ test('seed SQL installs Alex CLI as a public PKCE client with consent, and links
   // Its row cannot be overridden from the seed environment: it is a public native client.
   expect(() => parseClientSeedEnv({ ID_CLIENT_ENABLED_ALEX_CLI: 'false' }, () => otherHash))
     .toThrow('secret-based confidential web clients');
+});
+
+test('seed SQL installs Workit CLI as a public PKCE client with consent, and the Workit resource for the Workit clients only', () => {
+  const sql = clientSeedSQL(cloudHash);
+  expect(sql).toContain(
+    `VALUES ('seed:workit-cli', 'workit-cli', 'Workit CLI', 'native', 'none', '["http://127.0.0.1:49152/callback"]', ` +
+    `'${workitScopeList}', ` +
+    `'["authorization_code","urn:ietf:params:oauth:grant-type:device_code","refresh_token"]', 0, 0, NULL, 1, 1, '["code"]')`,
+  );
+  expect(sql).toContain(`VALUES ('seed:https://workit.automagik.si', 'https://workit.automagik.si', 'Workit MCP', 300, ` +
+    `'${workitScopeList}', 0)`);
+  // The Brain resources and the gateway allow no Workit scope.
+  const resources = sql.match(/INSERT INTO "oauthResource"[^;]*;/g) ?? [];
+  expect(resources).toHaveLength(4);
+  expect(resources.filter(statement => statement.includes('workit:'))).toHaveLength(1);
+  const statements = sql.split(';').map(statement => statement.replace(/\s+/g, ' ').trim());
+  const link = (clientId: string) => statements.findIndex(statement => statement.startsWith('INSERT INTO "oauthClientResource"') &&
+    statement.endsWith(`'${clientId}', 'https://workit.automagik.si') ON CONFLICT(clientId, resourceId) DO NOTHING`));
+  // Exclusive: the stray links go first, then the two reviewed links, and no other client is linked.
+  const cleared = statements.indexOf(workitDelete.slice(0, -1));
+  expect(cleared).toBeGreaterThan(-1);
+  expect([link('workit-cli'), link('workit-mcp')]).toEqual([cleared + 1, cleared + 2]);
+  expect(sql.match(/INSERT INTO "oauthClientResource"[^;]*'https:\/\/workit\.automagik\.si'\)/g)
+    ?.map(statement => statement.match(/'seed:([^:]+):/)?.[1])).toEqual(['workit-cli', 'workit-mcp']);
+  // Its row cannot be overridden from the seed environment: it is a public native client.
+  for (const variable of ['ID_CLIENT_ENABLED_WORKIT_CLI', 'ID_CLIENT_REDIRECT_URIS_WORKIT_CLI', 'ID_CLIENT_SECRET_FILE_WORKIT_CLI']) {
+    expect(() => parseClientSeedEnv({ [variable]: variable.includes('ENABLED') ? 'false' : callback }, () => otherHash), variable)
+      .toThrow('secret-based confidential web clients');
+  }
+  expect(() => clientSeedSQL(cloudHash, { 'workit-cli': { disabled: true } })).toThrow('secret-based confidential web clients');
+});
+
+test('seed SQL leaves unconfigured Workit MCP disabled, requires consent, and still links it to Workit', () => {
+  const sql = clientSeedSQL(cloudHash);
+  expect(sql).toContain(
+    `VALUES ('seed:workit-mcp', 'workit-mcp', 'Workit MCP', 'web', 'client_secret_basic', ` +
+    `'[]', '${workitScopeList}', '["authorization_code","refresh_token"]', 0, 1, NULL, 1, 1, '["code"]')`,
+  );
+  expect(sql.replace(/\s+/g, ' ')).toContain(workitDelete);
+});
+
+test('Workit MCP seed uses the owner secret file and its WORKIT_MCP environment overrides', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'id-workit-mcp-'));
+  try {
+    const file = join(directory, 'secret');
+    const secret = randomBytes(32).toString('base64url');
+    writeFileSync(file, secret, { mode: 0o600 });
+    const { overrides } = parseClientSeedEnv({
+      ID_CLIENT_REDIRECT_URIS_WORKIT_MCP: callback + ',' + adminCallback,
+      ID_CLIENT_SECRET_FILE_WORKIT_MCP: file,
+      ID_CLIENT_ENABLED_WORKIT_MCP: 'true',
+    }, readOwnerSecretFile);
+    expect(overrides).toEqual({
+      'workit-mcp': { redirectUris: [callback, adminCallback], secretHash: hash(secret), disabled: false },
+    });
+    const sql = clientSeedSQL(cloudHash, overrides);
+    expect(sql).toContain(
+      'INSERT INTO "oauthClient" ("id", "clientId", "name", "applicationType", "tokenEndpointAuthMethod", ' +
+      '"redirectUris", "scopes", "grantTypes", "skipConsent", "disabled", "clientSecret", ' +
+      '"requirePKCE", "enableEndSession", "responseTypes") ' +
+      `VALUES ('seed:workit-mcp', 'workit-mcp', 'Workit MCP', 'web', 'client_secret_basic', ` +
+      `'["${callback}","${adminCallback}"]', '${workitScopeList}', '["authorization_code","refresh_token"]', ` +
+      `0, 0, '${hash(secret)}', 1, 1, '["code"]')`,
+    );
+    expect(sql).not.toContain(secret);
+    // Callbacks and a secret enable it without the flag; the flag alone can keep it off.
+    expect(clientSeedSQL(cloudHash, { 'workit-mcp': { redirectUris: [callback], secretHash: otherHash } }))
+      .toContain(`'["${callback}"]', '${workitScopeList}', '["authorization_code","refresh_token"]', 0, 0, '${otherHash}'`);
+    const off = parseClientSeedEnv({
+      ID_CLIENT_REDIRECT_URIS_WORKIT_MCP: callback, ID_CLIENT_SECRET_FILE_WORKIT_MCP: file, ID_CLIENT_ENABLED_WORKIT_MCP: 'false',
+    }, readOwnerSecretFile).overrides;
+    expect(clientSeedSQL(cloudHash, off))
+      .toContain(`'["${callback}"]', '${workitScopeList}', '["authorization_code","refresh_token"]', 0, 1, '${hash(secret)}'`);
+    // The Workit links do not depend on the overrides.
+    expect(sql.match(/INSERT INTO "oauthClientResource"[^;]*'https:\/\/workit\.automagik\.si'\)/g)).toHaveLength(2);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  { ID_CLIENT_REDIRECT_URIS_WORKIT_MCP: callback },
+  { ID_CLIENT_SECRET_FILE_WORKIT_MCP: 'secret-file' },
+])('seed SQL refuses to enable Workit MCP with only %j', env => {
+  const { overrides } = parseClientSeedEnv({
+    ...env, ID_CLIENT_ENABLED_WORKIT_MCP: 'true',
+  }, () => otherHash);
+  expect(() => clientSeedSQL(cloudHash, overrides))
+    .toThrow('Enabling workit-mcp requires callbacks and a secret hash');
+});
+
+test.each([
+  ['http://workit.example.com/oauth/callback', 'Invalid redirect URI'],
+  ['http://127.0.0.1:49152/callback', 'Invalid redirect URI'],
+  ['http://localhost/callback', 'Invalid redirect URI'],
+  ['https://workit.example.com/oauth/callback#fragment', 'Invalid redirect URI'],
+  ['https://user:password@workit.example.com/oauth/callback', 'Invalid redirect URI'],
+  ['/oauth/callback', 'Invalid redirect URI'],
+  [' ', 'At least one redirect URI'],
+  [callback + ',' + callback, 'Duplicate redirect URI'],
+])('Workit MCP accepts only unique HTTPS callbacks, not %j', (uris, error) => {
+  expect(() => parseClientSeedEnv({ ID_CLIENT_REDIRECT_URIS_WORKIT_MCP: uris }, () => otherHash)).toThrow(error);
+  const redirectUris = uris.split(',').map(uri => uri.trim()).filter(Boolean);
+  expect(() => clientSeedSQL(cloudHash, { 'workit-mcp': { redirectUris, secretHash: otherHash } })).toThrow(error);
 });
 
 test.each([
@@ -176,6 +284,10 @@ test.each([
   ['ID_CLIENT_ENABLED_BRAIN_CLI', 'true', 'secret-based confidential web clients'],
   ['ID_CLIENT_ENABLED_BRAIN_DEVICE', 'true', 'secret-based confidential web clients'],
   ['ID_CLIENT_ENABLED_BRAIN', 'true', 'secret-based confidential web clients'],
+  ['ID_CLIENT_ENABLED_WORKIT_CLI', 'true', 'secret-based confidential web clients'],
+  ['ID_CLIENT_AUTH_METHOD_WORKIT_MCP', 'none', 'Invalid token endpoint auth method'],
+  ['ID_CLIENT_AUTH_METHOD_WORKIT_MCP', 'private_key_jwt', 'Invalid token endpoint auth method'],
+  ['ID_CLIENT_ENABLED_WORKIT_MCP', 'yes', 'Invalid enabled value'],
   ['ID_CLIENT_SECRET_FILE_BRAIN', 'unused', 'secret-based confidential web clients'],
   ['ID_CLIENT_REDIRECT_URIS_ARCA', ' ', 'At least one redirect URI'],
   ['ID_CLIENT_REDIRECT_URIS_ARCA', 'http://app.example.com/v1/oidc/callback', 'Invalid redirect URI'],
