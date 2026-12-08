@@ -255,15 +255,14 @@ function KeyRow({ row, audit, busy, confirming, onAsk, onKeep, onRevoke }) {
   return h('div', { className: 'bt-set-row bt-aa-key', 'data-revoked': revoked ? '' : undefined, 'data-confirm': confirming ? '' : undefined },
     h('div', { className: 'bt-set-copy' },
       h('span', { className: 'bt-aa-name' }, h(KeyIcon), h('span', null, row.name), revoked ? h('span', { className: 'bt-tag' }, t('Revoked')) : null),
-      confirming
-        ? h('span', { className: 'bt-aa-ask' }, t('Revoke {name}? The agent using it loses access at once.', { name: row.name }))
-        : h('span', { className: 'bt-set-hint' }, meta.join(' · '))),
-    revoked ? null : h('div', { className: 'bt-set-control' }, confirming
-      ? [
-          h('button', { key: 'no', type: 'button', className: 'bt-soft bt-soft-sm', autoFocus: true, onClick: onKeep }, t('Keep')),
-          h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-aa-danger', 'data-confirm': '', disabled: busy, onClick: onRevoke }, t('Revoke')),
-        ]
-      : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-aa-danger', disabled: busy, 'aria-label': t('Revoke {name}', { name: row.name }), onClick: onAsk }, t('Revoke'))))
+      h('span', { className: 'bt-set-hint' }, meta.join(' · '))),
+    revoked || confirming ? null : h('div', { className: 'bt-set-control' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-aa-danger', disabled: busy, 'aria-label': t('Revoke {name}', { name: row.name }), onClick: onAsk }, t('Revoke'))),
+    !revoked && confirming ? h('div', { className: 'bt-aa-confirm' },
+      h('p', { className: 'bt-aa-ask' }, t('Revoke {name}? The agent using it loses access at once.', { name: row.name })),
+      h('div', { className: 'bt-set-control' },
+        h('button', { key: 'no', type: 'button', className: 'bt-soft bt-soft-sm', autoFocus: true, onClick: onKeep }, t('Keep')),
+        h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-aa-danger', 'data-confirm': '', disabled: busy, onClick: onRevoke }, t('Revoke')))) : null)
 }
 
 function Address({ label, address, hint, reach }) {
@@ -393,20 +392,27 @@ export const AGENT_ACCESS_CSS = `
 .bt-aa .bt-input:focus-visible{border-color:var(--bt-accent);box-shadow:0 0 0 1px var(--bt-accent)}
 .bt-aa .bt-set-section+.bt-set-section{margin-top:15px}
 .bt-aa .bt-set-card>.bt-set-row{padding:11px 0}
-.bt-aa .bt-aa-create{display:grid;justify-items:start;gap:5px}
-.bt-aa .bt-aa-create::before{content:attr(data-label) / "";font:var(--bt-weight-strong,469) 15px/1.3 var(--bt-head-font,var(--bt-font))}
+.bt-aa .bt-aa-create{display:grid;justify-items:start;gap:15px}
+.bt-aa .bt-aa-create::before{content:attr(data-label) / "";margin-bottom:-10px;font:var(--bt-weight-strong,469) 15px/1.3 var(--bt-head-font,var(--bt-font))}
 .bt-aa .bt-aa-create .bt-input{box-sizing:border-box;width:100%;min-width:0;height:41px;padding:8px 11px;
   border:1px solid var(--bt-sx-edge);border-radius:var(--st-r-seg,8px);background:var(--bt-sx-raised);box-shadow:none}
-.bt-aa .bt-aa-create .bt-fb-primary{height:36px;margin-top:25px;padding:7px 13px;border:1px solid transparent;
-  border-radius:var(--st-r-menu,12px);background:var(--bt-ink);color:var(--bt-main);font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font))}
+.bt-aa .bt-aa-create .bt-fb-primary{height:36px;margin-top:0;padding:7px 13px;border:1px solid transparent;
+  border-radius:var(--st-r-seg,8px);background:var(--bt-ink);color:var(--bt-main);font:var(--bt-weight-strong,469) 15px/1.2 var(--bt-head-font,var(--bt-font))}
 .bt-aa .bt-aa-create .bt-fb-primary:hover:not(:disabled){box-shadow:var(--st-clay,none),var(--st-lift,none)}
 .bt-aa .bt-aa-key,.bt-aa .bt-aa-line{min-height:58px}
 .bt-aa .bt-aa-name,.bt-aa .bt-aa-line>.bt-set-copy>span:first-child,.bt-aa .bt-aa-example-head>span:first-child,.bt-aa .bt-aa-what{
   font:var(--bt-weight-title,536) 1.26rem/1.13 var(--bt-head-font,var(--bt-font));letter-spacing:-.016em}
 .bt-aa .bt-aa-key .bt-set-copy{gap:8px}
-.bt-aa .bt-aa-key[data-confirm]{padding:12px;background:var(--bt-sx-pink);border-radius:var(--st-r-menu,12px)}
+.bt-aa .bt-aa-key[data-confirm]{flex-direction:column;align-items:stretch;gap:8px}
+.bt-aa .bt-aa-confirm{display:grid;gap:8px;padding:12px;border:0;border-radius:var(--st-r-menu,12px);
+  background:var(--bt-sx-pink);color:var(--bt-user-ink,var(--bt-ink));box-sizing:border-box}
+.bt-aa .bt-aa-confirm .bt-aa-ask{margin:0;font-size:15px;line-height:1.5;color:inherit}
+.bt-aa .bt-aa-confirm .bt-set-control{justify-content:flex-start;gap:9px}
 .bt-aa .bt-soft.bt-aa-danger{color:var(--st-bad-strong,var(--bt-danger))}
-.bt-aa .bt-aa-pre{border:1px solid var(--bt-sx-line);border-radius:var(--st-r-menu,12px);background:var(--bt-sx-sunk)}
+.bt-aa .bt-aa-confirm .bt-soft.bt-aa-danger[data-confirm]{background:var(--bt-sx-paper)}
+.bt-aa .bt-aa-confirm .bt-soft.bt-aa-danger[data-confirm]:hover:not(:disabled){background:var(--bt-sx-raised)}
+.bt-aa .bt-aa-pre{padding:13px;border:1px solid var(--bt-sx-line);border-radius:var(--st-r-menu,12px);
+  background:var(--bt-sx-sunk);font-size:.83rem;line-height:1.5;white-space:pre-wrap}
 .bt-aa .bt-aa-more{justify-content:flex-start}
 .bt-aa-problem{font-size:12px;line-height:16px;color:color-mix(in srgb,var(--st-bad-strong,var(--bt-danger)) 72%,var(--bt-ink))}
 .bt-sheet .bt-aa-new{display:flex;flex-direction:column;gap:15px}
@@ -451,7 +457,6 @@ export const AGENT_ACCESS_CSS = `
 @media (max-width:640px){
   .bt-set-row.bt-aa-line,.bt-set-row.bt-aa-key:not([data-confirm]){flex-direction:row;align-items:flex-start;gap:12px}
   .bt-set-row.bt-aa-line>.bt-set-copy,.bt-set-row.bt-aa-key:not([data-confirm])>.bt-set-copy{width:auto}
-  .bt-aa-key[data-confirm] .bt-set-control{justify-content:flex-end}
   .bt-aa-tools{justify-content:space-between}
   .bt-aa-filter{flex:1;max-width:none}
   .bt-aa-example-head{align-items:flex-start}
