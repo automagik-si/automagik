@@ -40,12 +40,17 @@ const server = createServer((client) => {
         const file = env.HC_FAKE_SOCKET_STATES ? JSON.parse(env.HC_FAKE_SOCKET_STATES)[socket] : env.HC_FAKE_STATE;
         const state = JSON.parse(readFileSync(file, "utf8"));
         const core = state.core ?? { id: "fakecore0000", name: "fake" };
+        const labels = Object.entries(request.params?.labels ?? {});
+        if (request.method === "terminal.list" && labels.some(([key]) => key === state.paneListTimeoutFor)) return;
         const result = request.method === "hello" && !state.proxyTerminal ? { core, you: state.boundTerminal ? { terminal: state.boundTerminal } : undefined }
           : request.method === "proxy.status" && state.proxyTerminal ? { v: 1, terminal: state.proxyTerminal }
           : request.method === "server.status" ? { core }
           : request.method === "machine.list" ? { machines: state.machines ?? [] }
           : request.method === "terminal.get" ? state.terminals.find((pane) => pane.address === request.params.terminal)
-          : request.method === "terminal.list" ? { terminals: state.terminals.filter((pane) => pane.state === "live") } : null;
+          : request.method === "terminal.list" ? state.paneListReply ?? {
+            terminals: state.terminals.filter((pane) => (request.params?.all || pane.state === "live")
+              && labels.every(([key, value]) => pane.labels?.[key] === value)), hidden_finished: 0,
+          } : null;
         if (!result) throw new Error("unsupported method");
         client.end(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result })}\n`);
         return;

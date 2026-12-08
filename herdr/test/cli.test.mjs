@@ -11,7 +11,7 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { linkSync, rmdirSync, unlinkSync } from "node:fs";
 import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { checkBots, MAX_INSTRUCTIONS, parseBots, PROJECTS_FILE } from "../mods/am-sidebar/model.js";
@@ -10945,6 +10945,227 @@ const guardedRosterCommands = {
   rm: ["rm", "Dev", "--expect-no-pane", "--json"],
   edit: ["edit", "Dev", "--planned-wave", "2", "--expect-no-pane", "--json"],
 };
+
+function linkPaneGuardMachine(t, s, name, terminals, id = `core-${name}`) {
+  const remoteState = join(s.root, `${name}.json`);
+  writeFileSync(remoteState, JSON.stringify({ core: { name, id }, terminals }));
+  const remote = startFakeCore(t, { ...s.env, HC_FAKE_STATE: remoteState, HC_FAKE_DIRECT_RPC: "1" });
+  changeRemovalScene(s, (state) => {
+    (state.machines ??= []).push({ name, id, state: "connected", remoteState, home: s.home,
+      execPath: `${dirname(process.execPath)}:/usr/bin:/bin`, env: { HC_SOCKET: remote.env.AUTOMAGIK_HERDR_CORE_SOCKET,
+        AUTOMAGIK_HERDR_TEST_ROOTS: remote.env.AUTOMAGIK_HERDR_TEST_ROOTS } });
+  });
+  return remoteState;
+}
+
+for (const [command, args] of Object.entries(guardedRosterCommands)) {
+  const except = [...args, "--except-machine", "peer"];
+
+  test(`am ${command} --except-machine reports the live and exited bot panes it ignores`, (t) => {
+    const s = scene(t);
+    s.seed(team());
+    const live = term("t5", { bot: ID.dev, cwd: s.project });
+    live.labels.extra = "fixture";
+    const exited = term("t6", { bot: ID.dev, state: "finished" });
+    const remote = linkPaneGuardMachine(t, s, "peer", [live, exited, term("t7", { bot: ID.cap })]);
+    linkPaneGuardMachine(t, s, "peer-other", [term("t8", { bot: ID.cap })]);
+    const remoteBefore = readFileSync(remote, "utf8");
+    const before = readFileSync(s.botsPath, "utf8");
+    const strict = s.cli(args);
+    assert.equal(strict.code, 1, strict.err);
+    assert.equal(strict.json().refused, "pane-live");
+    assert.equal(strict.json().terminal, "peer/t5");
+    assert.equal(Object.hasOwn(strict.json(), "ignoredPanes"), false);
+    assert.equal(readFileSync(s.botsPath, "utf8"), before);
+    assert.equal(s.calls().some(([verb]) => verb === "machine"), false);
+
+    const r = s.cli(except);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.json().ignoredPanes, [live, exited].map(({ address, state, labels }) => ({
+      terminal: `peer/${address}`, machine: "peer", state, labels,
+    })));
+    const saved = s.bots().bots.find((b) => b.id === ID.dev);
+    if (command === "edit") assert.equal(saved.planned.wave, 2);
+    else assert.equal(saved, undefined);
+    assert.equal(readFileSync(remote, "utf8"), remoteBefore);
+  });
+
+  for (const machine of [null, "peer-other"]) {
+    for (const state of ["live", "finished"]) {
+      test(`am ${command} --except-machine still refuses a ${state} bot pane on ${machine ?? "the local core"}`, (t) => {
+        const pane = term("t5", { bot: ID.dev, state });
+        const s = scene(t, { terminals: machine ? [] : [pane] });
+        s.seed(team());
+        linkPaneGuardMachine(t, s, "peer", [term("t5", { bot: ID.dev })]);
+        if (machine) linkPaneGuardMachine(t, s, machine, [pane]);
+        const before = readFileSync(s.botsPath, "utf8");
+        const r = s.cli(except);
+        assert.equal(r.code, 1, r.err);
+        assert.equal(r.json().refused, state === "live" ? "pane-live" : "pane-exited");
+        assert.equal(r.json().terminal, machine ? `${machine}/t5` : "t5");
+        assert.equal(readFileSync(s.botsPath, "utf8"), before);
+      });
+    }
+  }
+
+  test(`am ${command} --except-machine still refuses live and exited worker panes on the named machine`, (t) => {
+    const s = scene(t);
+    s.seed(team());
+    const before = readFileSync(s.botsPath, "utf8");
+    const remote = linkPaneGuardMachine(t, s, "peer", []);
+    const linked = JSON.parse(readFileSync(remote, "utf8"));
+    for (const state of ["live", "finished"]) {
+      linked.terminals = [term("t5", { bot: ID.dev }),
+        { ...term("t6", { state }), labels: { "worker.of": ID.dev } }];
+      writeFileSync(remote, JSON.stringify(linked));
+      const r = s.cli(except);
+      assert.equal(r.code, 1, r.err);
+      assert.equal(r.json().refused, "worker-pane");
+      assert.equal(r.json().terminal, "peer/t6");
+      assert.equal(readFileSync(s.botsPath, "utf8"), before);
+    }
+  });
+
+  for (const [label, owner] of [["worker.of", ID.cap], ["worker.role", "dev"], ["task.lead", ID.cap]]) {
+    test(`am ${command} --except-machine refuses a bot pane marked with ${label}`, (t) => {
+      const s = scene(t);
+      s.seed(team());
+      const pane = term("t5", { bot: ID.dev });
+      pane.labels[label] = owner;
+      linkPaneGuardMachine(t, s, "peer", [pane]);
+      const before = readFileSync(s.botsPath, "utf8");
+      const r = s.cli(except);
+      assert.equal(r.code, 1, r.err);
+      assert.equal(r.json().refused, "worker-pane");
+      assert.equal(r.json().terminal, "peer/t5");
+      assert.equal(readFileSync(s.botsPath, "utf8"), before);
+    });
+  }
+
+  for (const [onExcepted, damage, refused] of [
+    [false, { paneListTimeoutFor: "bot" }, "hc-unavailable"],
+    [false, { paneListReply: { terminals: [], partial: true } }, "pane-list-invalid"],
+    [true, { paneListTimeoutFor: "worker.of" }, "hc-unavailable"],
+  ]) {
+    test(`am ${command} --except-machine refuses an incomplete direct inventory (${onExcepted ? "excepted worker scan" : refused})`, (t) => {
+      const s = scene(t);
+      s.seed(team());
+      const peer = linkPaneGuardMachine(t, s, "peer", [term("t5", { bot: ID.dev })]);
+      const remote = onExcepted ? peer : linkPaneGuardMachine(t, s, "peer-other", []);
+      const linked = JSON.parse(readFileSync(remote, "utf8"));
+      linked.terminals.push(onExcepted ? { ...term("t6"), labels: { "worker.of": ID.dev } } : term("t6", { bot: ID.dev }));
+      writeFileSync(remote, JSON.stringify({ ...linked, ...damage }));
+      changeRemovalScene(s, (state) => {
+        state.machines.find((row) => row.remoteState === remote).omitPaneListFor =
+          onExcepted ? `worker.of=${ID.dev}` : `bot=${ID.dev}`;
+      });
+      const before = readFileSync(s.botsPath, "utf8");
+      const r = s.cli(except);
+      assert.equal(r.code, 1, r.err);
+      assert.equal(r.json().refused, refused);
+      assert.equal(readFileSync(s.botsPath, "utf8"), before);
+    });
+  }
+
+  test(`am ${command} --except-machine catches a handoff after reading the excepted pane`, (t) => {
+    const s = scene(t);
+    s.seed(team());
+    linkPaneGuardMachine(t, s, "peer", [term("t5", { bot: ID.dev })]);
+    const destination = linkPaneGuardMachine(t, s, "peer-other", []);
+    changeRemovalScene(s, (state) => {
+      state.moveAfterGet = { from: "peer/t5", to: "peer-other" };
+      state.machines[1].omitPaneListFor = `bot=${ID.dev}`;
+    });
+    const before = readFileSync(s.botsPath, "utf8");
+    const r = s.cli(except);
+    assert.equal(JSON.parse(readFileSync(destination, "utf8")).terminals[0].labels.bot, ID.dev);
+    assert.equal(r.code, 1, r.err);
+    assert.equal(r.json().refused, "pane-live");
+    assert.equal(r.json().terminal, "peer-other/t5");
+    assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  });
+
+  for (const [kind, host] of [["registered holder"], ["same-host core", hostname()], ["same-host core with a cached hostname", "old-hostname"]]) {
+    test(`am ${command} --except-machine refuses a ${kind} as the exception`, (t) => {
+      const s = scene(t);
+      s.seed(team());
+      linkPaneGuardMachine(t, s, "peer", [term("t5", { bot: ID.dev })]);
+      if (!host) {
+        mkdirSync(join(s.app, "automagik-herdr"), { recursive: true });
+        writeFileSync(join(s.app, "automagik-herdr/holders.json"), JSON.stringify({ holders: ["peer"] }));
+      } else {
+        changeRemovalScene(s, (state) => {
+          state.core = { id: "fakecore0000", name: "old-hostname" };
+          state.machines[0].host = host;
+        });
+      }
+      const before = readFileSync(s.botsPath, "utf8");
+      const r = s.cli(except);
+      assert.equal(r.code, 2, r.err);
+      assert.equal(r.json().refused, "usage");
+      assert.equal(readFileSync(s.botsPath, "utf8"), before);
+    });
+  }
+
+  test(`am ${command} --except-machine rejects invalid usage before writing`, (t) => {
+    const s = scene(t);
+    s.seed(team());
+    linkPaneGuardMachine(t, s, "peer", []);
+    linkPaneGuardMachine(t, s, "self-link", [], "fakecore0000");
+    const before = readFileSync(s.botsPath, "utf8");
+    for (const flags of [args.filter((arg) => arg !== "--expect-no-pane").concat("--except-machine", "peer"),
+      [...except, "--except-machine", "peer"], ...["unknown", "fake", "self-link", ""].map((name) => [...args, "--except-machine", name])]) {
+      const r = s.cli(flags);
+      assert.equal(r.code, 2, r.err);
+      assert.equal(r.json().refused, "usage");
+      assert.equal(readFileSync(s.botsPath, "utf8"), before);
+    }
+  });
+
+  test(`am ${command} --except-machine fails closed on unreadable core replies`, (t) => {
+    const s = scene(t);
+    s.seed(team());
+    linkPaneGuardMachine(t, s, "peer", [term("t5", { bot: ID.dev })]);
+    const original = s.hcState();
+    const before = readFileSync(s.botsPath, "utf8");
+    for (const [damage, refused] of [
+      [{ machineListUnreadable: true }, "hc-unavailable"],
+      [{ lsReply: { terminals: [], partial: true } }, "pane-list-invalid"],
+      [{ failGet: ["peer/t5"] }, "hc-unavailable"],
+      [{ getReply: { "peer/t5": term("peer/t5") } }, "pane-list-invalid"],
+      [{ relinkOnList: { nth: 2, name: "peer", id: "new-core" } }, "machine-changed"],
+    ]) {
+      writeFileSync(join(s.root, "hc.log"), "");
+      writeFileSync(join(s.root, "hc.json"), JSON.stringify({ ...original, ...damage }));
+      const r = s.cli(except);
+      assert.equal(r.code, 1, r.err);
+      assert.equal(r.json().refused, refused);
+      assert.equal(readFileSync(s.botsPath, "utf8"), before);
+    }
+  });
+
+  test(`am ${command} --except-machine still checks attachments and their lock`, (t) => {
+    const s = removalScene(t);
+    changeRemovalScene(s, (state) => { state.terminals = []; });
+    linkPaneGuardMachine(t, s, "peer", [term("t5", { bot: ID.dev })]);
+    const before = readFileSync(s.botsPath, "utf8");
+    const ledger = attachFile(s.app);
+    const attachment = readFileSync(ledger, "utf8");
+    const attached = s.cli(except);
+    assert.equal(attached.code, 1, attached.err);
+    assert.equal(attached.json().refused, "attached");
+    assert.equal(readFileSync(ledger, "utf8"), attachment);
+
+    const lock = `${ledger}.lock`;
+    const holder = `${process.pid} test-holder`;
+    writeFileSync(lock, holder);
+    const busy = s.cli(except, { env: { AUTOMAGIK_HERDR_LOCK_STALE_MS: "60000" } });
+    assert.equal(busy.code, 1, busy.err);
+    assert.equal(busy.json().refused, "ledger-busy");
+    assert.equal(readFileSync(lock, "utf8"), holder);
+    assert.equal(readFileSync(s.botsPath, "utf8"), before);
+  });
+}
 
 for (const [command, args] of Object.entries(guardedRosterCommands)) {
   for (const [state, label, refused] of [
