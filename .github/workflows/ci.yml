@@ -16,10 +16,9 @@ permissions:
   contents: read
 
 # The paths each area is made of, in one place: the `changes` job below reads them at the start
-# of the run, and each gated job's "Assert the steps ran" step reads the same rule a second time,
-# so a skip in the first read cannot hide a change from the second (#895). The values are the
-# rules the gated jobs used to carry in their own first step, unchanged. Two are not just their
-# folder: Pocket's rule covers the pet art and poses the APK bundles
+# of the run, and the primary jobs' "Assert the steps ran" steps read the same rules a second
+# time to check the expected steps (#895). Rules include inputs outside each area's folder.
+# Pocket's rule covers the pet art and poses the APK bundles
 # (apps/pocket/docs/decisions/teams-v1.md), and Pocket Link's covers the shared transcript
 # fixture, its only repository input outside its own folder.
 env:
@@ -41,6 +40,14 @@ env:
   # The brand font rebuild reads only its tool (scripts/brand-font, its own lockfile) and the
   # committed font with its README in docs/brand/fonts.
   BRAND_FONT_CHANGED_PATHS: '^(scripts/brand-font/|docs/brand/fonts/|\.github/workflows/ci\.yml$)'
+  LANDING_CHANGED_PATHS: '^(apps/landing/|docs/brand/|herdr/scripts/privacy-(check\.mjs|list\.json)$|apps/bots-dsh/src/client/(stage\.js$|art/)|apps/bots-dsh/src/host/pets/automagik/|apps/desktop/assets/dmg-source/|package\.json$|bun\.lock$|\.github/workflows/ci\.yml$)'
+  PETS_CHANGED_PATHS: '^(apps/automagik-pets/|apps/bots-dsh/src/client/(characters|inks|pet-poses)\.js$|apps/bots-dsh/src/host/(approval-policy|constants|dirent-kind|folder-access|folders|pets|refusal|text)\.js$|apps/bots-dsh/src/host/pets/|apps/bots-dsh/src/shared/(folder-access|windows-names)\.js$|\.github/workflows/ci\.yml$)'
+  # Desktop's privacy tests load the Bot team's client and its shared modules. The DSH TUI
+  # test loads the installer and verifies the files Desktop copies from am/.
+  DESKTOP_CHANGED_PATHS: '^(apps/desktop/|apps/[^/]+-dsh/(dev/harness/)?package\.json$|apps/bots-dsh/src/(client/|shared/|host/(code-core|code-env|code-tree|constants|core-probe|dirent-kind|privacy)\.js$)|apps/vault-onepassword-dsh/src/sdk-pin\.js$|am/(dshTui\.mjs|approved\.js|workers\.js|models?\.js|logins\.js|loginWords\.js|hermesPair\.js|retired\.js|layoutSafe\.mjs|release\.js|bin/(dsh-sandbox|hc-socket-mask)\.mjs)$|plugin-lane/keys\.json$|package\.json$|\.github/workflows/(ci|boot-check|desktop-build|follow-omni|linux-image|release)\.yml$)'
+  # Plugin tests exercise the copied Pocket Link chat and the sidebar's account modules.
+  PLUGINS_CHANGED_PATHS: '^(apps/[^/]+-dsh/|apps/desktop/|server/|plugin-lane/|herdr/mods/am-sidebar/(accounts(Here|Rows|PlanRecord|Write)|attach|hermesPair|login(Probe|Record|Words|s)|models?|retired)\.js$|herdr/mods/pocket-link/chat/|herdr/test/fixtures/transcript-folder-rule\.json$|herdr/scripts/privacy-(check\.mjs|list\.json)$|am/runner/proto\.mjs$|docs/brand/|docs/rfcs/(README\.md|0002-browser-group-1-completion\.md|0003-model-routes-and-acp\.md|0030-code-mode-in-the-app\.md|0038-cloud-multiuser-caller-principal\.md|fixtures/0033-document-names\.json)$|docs/cloud/0024-reservations-setup\.md$|package\.json$|scripts/(test-guard(-(flush|reporter))?\.mjs|integration-gate(-reporter)?\.mjs|integration-groups\.json)$|\.github/workflows/|\.github/node-versions\.json$)'
+  BOOT_CHANGED_PATHS: '^(apps/[^/]+-dsh/|apps/desktop/(omni\.json$|profile/|test/version\.test\.js$)|scripts/boot-check\.mjs$|package\.json$|bun\.lock$|\.github/workflows/(ci|boot-check)\.yml$)'
 
 # Cancel only pull_request runs: a push to dev or main finishes, and
 # a manual run is never cancelled by a push. A pull request push
@@ -57,7 +64,7 @@ jobs:
     # changes now reads `skipped` instead of claiming a runner to check out and skip.
     # A failed `changes` job must not hide a check: a gated job's `if` skips only an explicit
     # `false` output, so a failed detection (an empty output) runs the area instead (fail-open).
-    # A push, the merge queue and a manual run check every area. Each gated job keeps its own
+    # A push, the merge queue and a manual run check every area. The primary jobs keep their own
     # "Assert the steps ran" step, which reads the same diff a second time (#895). No dev check
     # or release is silently skipped.
     name: Changed paths
@@ -97,6 +104,11 @@ jobs:
       runnervm: ${{ steps.paths.outputs.runnervm }}
       id: ${{ steps.paths.outputs.id }}
       font: ${{ steps.paths.outputs.font }}
+      landing: ${{ steps.paths.outputs.landing }}
+      pets: ${{ steps.paths.outputs.pets }}
+      desktop: ${{ steps.paths.outputs.desktop }}
+      plugins: ${{ steps.paths.outputs.plugins }}
+      boot: ${{ steps.paths.outputs.boot }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -112,12 +124,15 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          areas=(herdr scheduler am pocket meter usagemeter sandbox runnervm link id font)
+          areas=(herdr scheduler am pocket meter usagemeter sandbox runnervm link id font landing pets desktop plugins boot)
           report="${RUNNER_TEMP}/areas.md"
+          outputs="${RUNNER_TEMP}/area-outputs.txt"
           printf '| area | changed |\n| --- | --- |\n' > "${report}"
-          # Every area is written, changed or not: each job-level `if` reads one output.
+          : > "${outputs}"
+          # Publish only after every area has been checked: a failed detector leaves no false
+          # outputs behind for dependent jobs to skip on.
           record() {
-            printf '%s=%s\n' "$1" "$2" >> "${GITHUB_OUTPUT}"
+            printf '%s=%s\n' "$1" "$2" >> "${outputs}"
             printf '| %s | %s |\n' "$1" "$2" >> "${report}"
           }
           every=''
@@ -146,10 +161,11 @@ jobs:
               echo "::error::git diff ${BASE}...${HEAD_SHA} failed"
               exit 1
             fi
-            # Pocket Link's own rule: complete before/after trees, never a rename followed.
-            link_names="${RUNNER_TEMP}/link-changed-names.txt"
+            # Include both sides of a rename for Pocket Link, the VM and the shared inputs
+            # below. Moving an input out of an area still changes that area.
+            all_names="${RUNNER_TEMP}/all-changed-names.txt"
             if ! git diff --no-renames --name-only \
-              "${BASE}...${HEAD_SHA}" > "${link_names}"; then
+              "${BASE}...${HEAD_SHA}" > "${all_names}"; then
               echo "::error::git diff ${BASE}...${HEAD_SHA} failed"
               exit 1
             fi
@@ -174,15 +190,19 @@ jobs:
             grep_area sandbox "${SANDBOX_CHANGED_PATHS}" "${names}"
             grep_area id "${ID_CHANGED_PATHS}" "${names}"
             grep_area font "${BRAND_FONT_CHANGED_PATHS}" "${names}"
-            grep_area link "${POCKET_LINK_CHANGED_PATHS}" "${link_names}"
-            # The runner VM's rule reads both sides of a rename too: moving the VM script away
-            # must still run the job that checks it.
-            grep_area runnervm "${RUNNER_VM_CHANGED_PATHS}" "${link_names}"
+            grep_area link "${POCKET_LINK_CHANGED_PATHS}" "${all_names}"
+            grep_area runnervm "${RUNNER_VM_CHANGED_PATHS}" "${all_names}"
+            grep_area landing "${LANDING_CHANGED_PATHS}" "${all_names}"
+            grep_area pets "${PETS_CHANGED_PATHS}" "${all_names}"
+            grep_area desktop "${DESKTOP_CHANGED_PATHS}" "${all_names}"
+            grep_area plugins "${PLUGINS_CHANGED_PATHS}" "${all_names}"
+            grep_area boot "${BOOT_CHANGED_PATHS}" "${all_names}"
           fi
           cat "${report}"
           if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
             cat "${report}" >> "${GITHUB_STEP_SUMMARY}"
           fi
+          cat "${outputs}" >> "${GITHUB_OUTPUT}"
 
   nodes:
     # The Node versions the herdr and am gates run on, read once from .github/node-versions.json
@@ -295,6 +315,8 @@ jobs:
 
   landing:
     name: Landing page and browser
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.landing != 'false' }}
     runs-on: >-
       ${{
         (
@@ -325,6 +347,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -416,8 +439,10 @@ jobs:
           log "ffmpeg setup finished in $((SECONDS - started))s"
 
       - run: bun install --frozen-lockfile --ignore-scripts
-      - run: node --test apps/landing/landing.test.mjs apps/landing/waitlist.test.mjs apps/landing/alexandria.test.mjs
+      - id: test
+        run: node --test apps/landing/landing.test.mjs apps/landing/waitlist.test.mjs apps/landing/alexandria.test.mjs
       - name: Verify the page in the runner's Chrome
+        id: browser
         shell: bash
         run: |
           set -euo pipefail
@@ -432,6 +457,41 @@ jobs:
           name: landing-browser-evidence
           path: .cache/landing-evidence/
           if-no-files-found: warn
+
+      - name: Assert the steps ran
+        if: always()
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          OUTCOMES: test=${{ steps.test.outcome }} browser=${{ steps.browser.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT}" == pull_request && -n "${BASE}" && ! "${BASE}" =~ ^0+$ ]] &&
+            git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            diff_file="${RUNNER_TEMP}/landing-assert.txt"
+            if ! git diff --no-renames --name-only "${BASE}...${HEAD_SHA}" > "${diff_file}"; then
+              echo "::error::git diff ${BASE}...${HEAD_SHA} failed"
+              exit 1
+            fi
+            grep_status=0
+            grep -E "${LANDING_CHANGED_PATHS}" "${diff_file}" > /dev/null || grep_status=$?
+            case "${grep_status}" in
+              0) ;;
+              1) echo "landing unchanged: no steps expected"; exit 0 ;;
+              *) echo "::error::grep over the changed paths failed (${grep_status})"; exit 1 ;;
+            esac
+          fi
+          missing=''
+          for outcome in ${OUTCOMES}; do
+            [[ "${outcome#*=}" == success ]] || missing="${missing} ${outcome%%=*}"
+          done
+          if [[ -n "${missing}" ]]; then
+            echo "::error::landing checks were required but these steps did not succeed:${missing}"
+            exit 1
+          fi
+          echo "ran: ${OUTCOMES}"
 
   brand-font:
     # The title font in docs/brand/fonts is a subset of an upstream file. This job makes the
@@ -2390,6 +2450,8 @@ jobs:
     # The Bot team and the welcome run on Node, as DSH does: Bun installs each and the DSH
     # release it pins in dev/harness/package.json, which its tests run against.
     name: ${{ matrix.app }} (plugin tests)${{ matrix.shard && format(' [{0}]', matrix.shard) || '' }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.plugins != 'false' }}
     runs-on: >-
       ${{
         (
@@ -2438,6 +2500,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -2581,19 +2644,23 @@ jobs:
             "$root" "${root}/reservations" amres-a amres-b >> "$GITHUB_ENV"
 
       - name: Generated files are current
+        id: generated
         if: ${{ !matrix.shard || matrix.shard == '1/4' }}
         # A package with no browser half has no client to build.
         run: '[ ! -f scripts/build-client.mjs ] || node scripts/build-client.mjs --check'
 
       - name: Lint
+        id: lint
         if: ${{ !matrix.shard || matrix.shard == '1/4' }}
         run: bun run lint
 
       - name: Test
+        id: test
         if: ${{ !matrix.shard }}
         run: bun run test
 
       - name: Test shard
+        id: test_shard
         if: matrix.shard
         env:
           TEST_SHARD: ${{ matrix.shard }}
@@ -2604,10 +2671,50 @@ jobs:
         if: ${{ matrix.app == 'acp-dsh' && !cancelled() }}
         run: node ../../scripts/integration-gate.mjs summary --job "acp-dsh (plugin tests)"
 
+      - name: Assert the steps ran
+        if: always()
+        working-directory: .
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          OUTCOMES: >-
+            ${{ (!matrix.shard || matrix.shard == '1/4') && format('generated={0} lint={1}', steps.generated.outcome, steps.lint.outcome) || '' }}
+            ${{ matrix.shard && format('test_shard={0}', steps.test_shard.outcome) || format('test={0}', steps.test.outcome) }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT}" == pull_request && -n "${BASE}" && ! "${BASE}" =~ ^0+$ ]] &&
+            git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            diff_file="${RUNNER_TEMP}/plugins-assert.txt"
+            if ! git diff --no-renames --name-only "${BASE}...${HEAD_SHA}" > "${diff_file}"; then
+              echo "::error::git diff ${BASE}...${HEAD_SHA} failed"
+              exit 1
+            fi
+            grep_status=0
+            grep -E "${PLUGINS_CHANGED_PATHS}" "${diff_file}" > /dev/null || grep_status=$?
+            case "${grep_status}" in
+              0) ;;
+              1) echo "plugins unchanged: no steps expected"; exit 0 ;;
+              *) echo "::error::grep over the changed paths failed (${grep_status})"; exit 1 ;;
+            esac
+          fi
+          missing=''
+          for outcome in ${OUTCOMES}; do
+            [[ "${outcome#*=}" == success ]] || missing="${missing} ${outcome%%=*}"
+          done
+          if [[ -n "${missing}" ]]; then
+            echo "::error::plugins checks were required but these steps did not succeed:${missing}"
+            exit 1
+          fi
+          echo "ran: ${OUTCOMES}"
+
   reservations-macos:
     # RFC 0024 R4 on a native Mac: the documented macOS setup (dseditgroup, the default
     # /Users/Shared/Automagik/reservations) and the same two-user test as the Linux plugin step.
     name: Machine reservations (native macOS, two OS users)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.plugins != 'false' }}
     runs-on: macos-15
     timeout-minutes: 10
     permissions:
@@ -2671,6 +2778,8 @@ jobs:
 
   acp-image-read:
     name: acp-dsh (real Codex image reads) · required integration
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.plugins != 'false' }}
     runs-on: >-
       ${{
         (
@@ -2802,6 +2911,8 @@ jobs:
     # installs sharp, whose prebuilt binary carries libvips; no browser is needed (the parity
     # check against Chromium skips without one).
     name: automagik-pets (tests)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.pets != 'false' }}
     runs-on: >-
       ${{
         (
@@ -2834,6 +2945,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -2848,7 +2960,44 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Test
+        id: test
         run: bun run test
+
+      - name: Assert the steps ran
+        if: always()
+        working-directory: .
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          OUTCOMES: test=${{ steps.test.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT}" == pull_request && -n "${BASE}" && ! "${BASE}" =~ ^0+$ ]] &&
+            git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            diff_file="${RUNNER_TEMP}/pets-assert.txt"
+            if ! git diff --no-renames --name-only "${BASE}...${HEAD_SHA}" > "${diff_file}"; then
+              echo "::error::git diff ${BASE}...${HEAD_SHA} failed"
+              exit 1
+            fi
+            grep_status=0
+            grep -E "${PETS_CHANGED_PATHS}" "${diff_file}" > /dev/null || grep_status=$?
+            case "${grep_status}" in
+              0) ;;
+              1) echo "pets unchanged: no steps expected"; exit 0 ;;
+              *) echo "::error::grep over the changed paths failed (${grep_status})"; exit 1 ;;
+            esac
+          fi
+          missing=''
+          for outcome in ${OUTCOMES}; do
+            [[ "${outcome#*=}" == success ]] || missing="${missing} ${outcome%%=*}"
+          done
+          if [[ -n "${missing}" ]]; then
+            echo "::error::pets checks were required but these steps did not succeed:${missing}"
+            exit 1
+          fi
+          echo "ran: ${OUTCOMES}"
 
   desktop:
     # The desktop app's main-process logic in plain Node (home layout, profile install and the
@@ -2856,6 +3005,8 @@ jobs:
     # a minimal sharp fixture also checks the real Electron wasm pipeline. On Linux and on
     # Windows, which the app ships on too (desktop-build.yml).
     name: Desktop (main-process tests${{ matrix.os == 'windows-latest' && ', windows' || '' }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.desktop != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -2900,6 +3051,7 @@ jobs:
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -2910,15 +3062,55 @@ jobs:
         run: npm ci --no-fund --no-audit
 
       - name: Test
+        id: test
         run: npm test
 
       - name: Sharp wasm in Electron (minimal runtime fixture)
+        id: sharp
         run: node scripts/smoke-sharp.mjs --fixture
+
+      - name: Assert the steps ran
+        if: always()
+        working-directory: .
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          OUTCOMES: test=${{ steps.test.outcome }} sharp=${{ steps.sharp.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT}" == pull_request && -n "${BASE}" && ! "${BASE}" =~ ^0+$ ]] &&
+            git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            diff_file="${RUNNER_TEMP}/desktop-assert.txt"
+            if ! git diff --no-renames --name-only "${BASE}...${HEAD_SHA}" > "${diff_file}"; then
+              echo "::error::git diff ${BASE}...${HEAD_SHA} failed"
+              exit 1
+            fi
+            grep_status=0
+            grep -E "${DESKTOP_CHANGED_PATHS}" "${diff_file}" > /dev/null || grep_status=$?
+            case "${grep_status}" in
+              0) ;;
+              1) echo "desktop unchanged: no steps expected"; exit 0 ;;
+              *) echo "::error::grep over the changed paths failed (${grep_status})"; exit 1 ;;
+            esac
+          fi
+          missing=''
+          for outcome in ${OUTCOMES}; do
+            [[ "${outcome#*=}" == success ]] || missing="${missing} ${outcome%%=*}"
+          done
+          if [[ -n "${missing}" ]]; then
+            echo "::error::desktop checks were required but these steps did not succeed:${missing}"
+            exit 1
+          fi
+          echo "ran: ${OUTCOMES}"
 
   acp-windows:
     # acp-dsh runs the app's pnpm.cmd and the agents' CLIs (codex.cmd) on Windows through cmd.exe
     # (src/host/batch-spawn.js). Those tests import only Node's own modules: no harness needed.
     name: acp-dsh (Windows spawns)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.plugins != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 10
     defaults:
@@ -2955,6 +3147,8 @@ jobs:
 
   vault-keychain-macos:
     name: vault-keychain-macos
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.plugins != 'false' }}
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
@@ -2979,6 +3173,8 @@ jobs:
     # disposable keychain. Invented credentials only. A seatbelt profile denies outbound network.
     # apps/acp-dsh/README.md, "Credential stores on macOS (#869)".
     name: acp-dsh (native macOS credential stores)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.plugins != 'false' }}
     runs-on: macos-15
     timeout-minutes: 20
     permissions:
@@ -3028,6 +3224,8 @@ jobs:
     # The plugins booted for real with Omni's channels and canvases (the release omni.json
     # pins): boot-check.yml, which Follow Omni also runs on a candidate Omni before carrying it.
     name: Boot
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.boot != 'false' }}
     uses: ./.github/workflows/boot-check.yml
     permissions:
       contents: read
@@ -3094,6 +3292,16 @@ jobs:
             [dsh-sandbox]=sandbox
             [id]=id
             [brand-font]=font
+            [landing]=landing
+            [pets]=pets
+            [desktop]=desktop
+            [plugin]=plugins
+            [reservations-macos]=plugins
+            [acp-image-read]=plugins
+            [acp-windows]=plugins
+            [vault-keychain-macos]=plugins
+            [acp-macos]=plugins
+            [boot]=boot
           )
           report="${RUNNER_TEMP}/ci-result.md"
           printf '| job | result |\n| --- | --- |\n' > "${report}"
