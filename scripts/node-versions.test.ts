@@ -56,6 +56,31 @@ describe('the CI matrix', () => {
     expect(nodes.needs).toBeUndefined();
     expect(nodes.if).toBeUndefined();
   });
+
+  test('the herdr-app check runs on the release leg, read from the file and not a literal', () => {
+    // A hardcoded `matrix.node == '24'` matched no leg once the file dropped the floating 24:
+    // the real herdr-app check would have skipped on every leg with the job still green.
+    const nodes = ci.jobs.nodes;
+    expect(nodes.outputs.release).toBe('${{ steps.read.outputs.release }}');
+    const step = (nodes.steps as any[]).find((candidate) => candidate.id === 'read');
+    expect(step.run).toContain("release=$(jq -r '.release' .github/node-versions.json)");
+    expect(step.run).toContain('echo "release=${release}" >> "$GITHUB_OUTPUT"');
+
+    const herdr = ci.jobs.herdr;
+    const leg = 'matrix.node == needs.nodes.outputs.release && matrix.shard == 1';
+    const app = (herdr.steps as any[]).find((candidate) => candidate.id === 'app');
+    expect(app.run).toContain('herdr-app-check.mjs');
+    expect(app.if).toBe(leg);
+    const tests = (herdr.steps as any[]).find((candidate) => candidate.id === 'tests');
+    expect(tests.env.AUTOMAGIK_HERDR_APP_CHECK).toContain(`\${{ ${leg} &&`);
+    // That leg exists: the release version is a matrix leg (above) and shard 1 is a shard.
+    expect(file.ci).toContain(file.release);
+    expect(herdr.strategy.matrix.shard).toContain(1);
+    // No job that runs the matrix compares its Node to a literal version.
+    for (const id of ['herdr', 'am']) {
+      expect(JSON.stringify(ci.jobs[id]), id).not.toMatch(/matrix\.node\s*[!=]=\s*['"\\\d]/);
+    }
+  });
 });
 
 describe('the release cut', () => {

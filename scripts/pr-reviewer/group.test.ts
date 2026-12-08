@@ -21,7 +21,7 @@ const bootCheck = "Boot / Boot with Omni's plugins";
 // and the called job in boot-check.yml.
 const matrixJobs = [
   ...nodeVersions.ci.flatMap(node =>
-    [1, 2].map(shard => `herdr pack (Node ${node}, shard ${shard}/2)`)),
+    [1, 2, 3].map(shard => `herdr pack (Node ${node}, shard ${shard}/3)`)),
   ...nodeVersions.ci.map(node => `am (Node ${node})`),
   linuxLink,
   'Pocket Link bridge (macos-latest)',

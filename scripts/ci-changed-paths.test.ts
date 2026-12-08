@@ -7,7 +7,9 @@
 // explicit `false`, so a red detector runs the area instead of hiding it behind a skipped check.
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -557,9 +559,9 @@ describe('a gated job', () => {
   test('keeps recognizable names, including distinct Herdr shards', () => {
     for (const id of Object.keys(GATED)) expect(ci.jobs[id].name).toBeDefined();
     expect(ci.jobs.herdr.name).toBe(
-      'herdr pack (Node ${{ matrix.node }}, shard ${{ matrix.shard }}/2)',
+      'herdr pack (Node ${{ matrix.node }}, shard ${{ matrix.shard }}/3)',
     );
-    expect(ci.jobs.herdr.strategy.matrix.shard).toEqual([1, 2]);
+    expect(ci.jobs.herdr.strategy.matrix.shard).toEqual([1, 2, 3]);
     expect(ci.jobs['pocket-link'].name).toBe('Pocket Link bridge (${{ matrix.os }})');
     expect(ci.jobs.usagemeter.name).toBe('usagemeter (${{ matrix.os }})');
     expect(ci.jobs.meter.name).toBe('Meter status line');
@@ -632,5 +634,149 @@ describe('the Pocket Link aggregate', () => {
     expect(step.env.CHANGED).toBe('${{ needs.changes.outputs.link }}');
     expect(step.env.TESTS).toBe('${{ needs.pocket-link.result }}');
     expect(step.run).toContain('false:skipped');
+  });
+});
+
+describe('the Herdr test shards', () => {
+  const herdr = ci.jobs.herdr;
+  const tests = herdr.steps.find((step: any) => step.id === 'tests');
+  const PINNED = 'test/standalone-check.test.mjs';
+  // The eight files #2479 split out: the cli and worker suites, on a runner of their own.
+  const SLOW = [
+    'cli', 'cli-restart', 'cli-handoff', 'cli-rate-limit', 'cli-grants-removal',
+    'worker', 'worker-report', 'worker-reap-skills',
+  ].map((name) => `test/${name}.test.mjs`);
+  const APP_LEG = 'matrix.node == needs.nodes.outputs.release && matrix.shard == 1';
+
+  /**
+   * The Tests step's own script, run in `cwd` (a folder holding `test/`) with a stand-in `node`
+   * first on PATH that prints the files `node --test` was given instead of running them.
+   */
+  function runShard(cwd: string, shard: string | number) {
+    const bin = mkdtempSync(join(tmpdir(), 'ci-herdr-shard-bin-'));
+    try {
+      writeFileSync(
+        join(bin, 'node'),
+        '#!/bin/sh\n[ "$1" = --test ] || exit 64\nshift\nprintf \'ran %s\\n\' "$@"\n',
+        { mode: 0o755 },
+      );
+      const result = spawnSync('bash', ['-c', tests.run], {
+        cwd,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SHARD: String(shard) },
+      });
+      const files = result.stdout.split('\n')
+        .filter((line) => line.startsWith('ran '))
+        .map((line) => line.slice('ran '.length));
+      return { status: result.status, stdout: result.stdout, files };
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
+  }
+
+  /** A scratch pack folder whose `test/` holds the named files, each `bytes` long. */
+  function scratchPack(files: Record<string, number>) {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-herdr-shard-pack-'));
+    mkdirSync(join(dir, 'test'));
+    for (const [file, bytes] of Object.entries(files)) writeFileSync(join(dir, file), 'x'.repeat(bytes));
+    return dir;
+  }
+
+  const slowFiles = Object.fromEntries(SLOW.map((file) => [file, 10]));
+
+  test('three shards, none empty, run every herdr test file exactly once', () => {
+    const cwd = join(REPO, 'herdr');
+    const all = readdirSync(join(cwd, 'test'))
+      .filter((name) => name.endsWith('.test.mjs'))
+      .map((name) => `test/${name}`);
+    const shards = (herdr.strategy.matrix.shard as number[]).map((shard) => runShard(cwd, shard));
+    expect(shards).toHaveLength(3);
+    for (const shard of shards) {
+      expect(shard.status).toBe(0);
+      expect(shard.files.length).toBeGreaterThan(0);
+    }
+    const [rest1, slow, rest3] = shards.map((shard) => shard.files);
+    // Sorted without deduplicating: a file in two shards or in none fails here.
+    expect([...rest1, ...slow, ...rest3].sort()).toEqual([...all].sort());
+    expect(new Set([...rest1, ...slow, ...rest3]).size).toBe(all.length);
+    // The slow shard is still #2479's eight files and nothing else.
+    expect(slow).toEqual(SLOW);
+    // Only shard 1 has the real herdr-app, so the test that needs it is always there, first.
+    expect(rest1[0]).toBe(PINNED);
+    expect(rest3).not.toContain(PINNED);
+    // Balanced by size: giving each file to the lighter shard leaves them at most one file apart.
+    const size = (file: string) => statSync(join(cwd, file)).size;
+    const total = (files: string[]) => files.reduce((sum, file) => sum + size(file), 0);
+    const largest = Math.max(...[...rest1, ...rest3].map(size));
+    expect(Math.abs(total(rest1) - total(rest3))).toBeLessThanOrEqual(largest);
+  });
+
+  test('the split is by size, largest first, with the name breaking a tie', () => {
+    const dir = scratchPack({
+      ...slowFiles,
+      [PINNED]: 5,
+      'test/a.test.mjs': 4,
+      'test/b.test.mjs': 30,
+      'test/c.test.mjs': 20,
+      'test/d.test.mjs': 30,
+    });
+    try {
+      // Largest first is b, d (the name breaks their tie), c, a. Shard 1 starts with the pinned
+      // file (5): b (30) goes to 3, the lighter; d (30) to 1 (35); c (20) to 3 (50); a (4) to
+      // 1 (39).
+      expect(runShard(dir, 1).files).toEqual([PINNED, 'test/d.test.mjs', 'test/a.test.mjs']);
+      expect(runShard(dir, 3).files).toEqual(['test/b.test.mjs', 'test/c.test.mjs']);
+      expect(runShard(dir, 2).files).toEqual(SLOW);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ['the herdr-app test is missing', { ...slowFiles, 'test/a.test.mjs': 3, 'test/b.test.mjs': 2 }],
+    ['a slow file is missing', {
+      ...Object.fromEntries(SLOW.slice(1).map((file) => [file, 10])),
+      [PINNED]: 5,
+      'test/a.test.mjs': 3,
+    }],
+    ['shard 3 would be empty', { ...slowFiles, [PINNED]: 5 }],
+  ] as const)('fails every shard when %s', (_, files) => {
+    const dir = scratchPack(files);
+    try {
+      for (const shard of [1, 2, 3]) {
+        const result = runShard(dir, shard);
+        expect(result.status).toBe(1);
+        expect(result.files).toEqual([]);
+        expect(result.stdout).toContain('must cover every test/*.test.mjs file once');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('refuses a shard the matrix does not name', () => {
+    const result = runShard(join(REPO, 'herdr'), 4);
+    expect(result.status).toBe(1);
+    expect(result.files).toEqual([]);
+    expect(result.stdout).toContain('::error::Unknown Herdr test shard: 4');
+  });
+
+  test('the herdr-app steps run on the release Node leg of shard 1, never a literal version', () => {
+    expect([herdr.needs].flat()).toContain('nodes');
+    const gated = herdr.steps.filter((step: any) => String(step.if ?? '').includes('matrix.'));
+    expect(gated.map((step: any) => step.name)).toEqual([
+      'Prepare the apt archive cache',
+      'Restore the herdr-app package cache',
+      'Point apt at the canonical Ubuntu archive',
+      'herdr-app system libraries',
+      'Every pack mod loads in herdr-app',
+    ]);
+    for (const step of gated) expect(step.if).toBe(APP_LEG);
+    // The real check in the Tests step is on that leg too, in the shard that holds its test.
+    expect(tests.env.SHARD).toBe('${{ matrix.shard }}');
+    expect(tests.env.AUTOMAGIK_HERDR_APP_CHECK).toContain(`\${{ ${APP_LEG} &&`);
+    // A literal such as '24' stops matching when the versions file changes, and the check
+    // would then skip on every leg with the job still green.
+    expect(JSON.stringify(herdr)).not.toMatch(/matrix\.node\s*[!=]=\s*['"\\\d]/);
   });
 });
