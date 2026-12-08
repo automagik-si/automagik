@@ -185,7 +185,7 @@ const CHAT_OWNER_ONLY_TOOLS = new Set([
   'create_group', 'update_group', 'delete_group',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
   'working_directory', 'use_secret', 'request_secret', 'vault_shell', 'bot_shell',
-  'propose_bot_change', 'show_settings', 'connect_bitwarden',
+  'propose_bot_change', 'show_settings', 'connect_bitwarden', 'connect_alex',
   'start_task', 'subagent', 'subagent_fork', 'send_message',
   'team_task_create', 'team_task_update',
   'message_bot', 'post_to_group', 'group_relay', 'group_goal',

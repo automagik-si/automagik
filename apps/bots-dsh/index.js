@@ -24,6 +24,7 @@ import * as models from './src/host/models.js'
 import * as modelState from './src/host/model-state.js'
 import * as modelAccessHooks from './src/host/model-access-hooks.js'
 import * as cliLogin from './src/host/cli-login.js'
+import * as alexLogin from './src/host/alex-login.js'
 import { RESERVATION_FILE } from './src/host/account-reservations.js'
 import { createMachineRecord, reservationsDir } from './src/host/machine-reservations.js'
 import { userName } from './src/host/user-name.js'
@@ -153,6 +154,7 @@ const MODULES = [
     decodeKey: key => Buffer.from(key, 'base64url'),
     instanceId, machine: machineOf(rt),
   }) },
+  alexLogin,
   sharedUploads, images, attachedText, imagegen,
   avatarLibrary, secrets, connectors, capabilities, learning, schedules, browser, browserPlugins, computer, usage,
   update, selfUpdate, selfUpdateCheck, selfUpdateHold, selfUpdateAuto, dshUpdate, thinking, agentSpace, feed, codeSide, codeStart, automations, accounts, genui, channel, appManifest, pocketChat, seatChat, hermesRemote,

@@ -14,6 +14,7 @@ import { OWN_TOOLS_MENU_HINT, OWN_TOOLS_MODEL_TEXT, ownToolsRefused } from '../s
 import { hasSolverSetup, isUnofferedSolverModel } from '../shared/solver-agent.js'
 import { HermesMark, HERMES_MARK_CSS } from './hermes-mark.js'
 import { HermesRemoteConnect } from './hermes-remote.js'
+import { AlexChoice } from './alex-card.js'
 
 const MENU_EXIT_MS = 120
 const noWork = () => () => {}
@@ -1518,7 +1519,9 @@ function useModelChoice({ sessionId, useRoster, actions }, idle) {
       ? t("Hi, I'm {name}. I need a {provider} API key before I can start.", { name: bot.name, provider: keyFor.providerName ?? keyFor.provider })
       : t("Hi, I'm {name}. I don't have a model yet. How do you want to set one up?", { name: bot.name })
   const choices = usable.length === 0
-    ? setupChoices(actions).map(([label, run]) => h('button', { key: label, type: 'button', className: 'bt-model-chip', onClick: run }, label))
+    ? [...setupChoices(actions).map(([label, run]) => h('button', { key: label, type: 'button', className: 'bt-model-chip', onClick: run }, label)),
+        // Automagik Alex, while it is installed and not signed in (alex-card.js).
+        h(AlexChoice, { key: 'alex', actions })]
     : [
         ...groupModels(usable).map(([provider, list]) => h('div', { key: list[0].provider ?? provider, className: 'bt-model-choice-group', role: 'group', 'aria-label': provider },
           h('div', { className: 'bt-model-choice-provider', 'aria-hidden': true }, `${routeName(modelRoute(roster, list[0].ref).route)} · ${provider}`),

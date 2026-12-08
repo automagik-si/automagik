@@ -12,7 +12,7 @@ export function bridgeOriginOf(event) {
 }
 
 const knownTools = new Set([
-  'apply_patch', 'ask_user', 'ask_user_question', 'bash', 'browser_handoff', 'computer_handoff', 'connect_bitwarden',
+  'apply_patch', 'ask_user', 'ask_user_question', 'bash', 'browser_handoff', 'computer_handoff', 'connect_alex', 'connect_bitwarden',
   'create_bot', 'create_group', 'delete_bot', 'delete_group', 'edit', 'fetch', 'forget', 'generate_image',
   'glob', 'grep', 'group_relay', 'list_bots', 'list_dir', 'list_groups', 'list_secrets', 'mail_send',
   'message_bot', 'post_to_group', 'propose_bot_change', 'pwsh', 'read', 'read_file', 'read_group_chat', 'read_image',
