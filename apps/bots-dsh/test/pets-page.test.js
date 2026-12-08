@@ -96,12 +96,13 @@ const LIBRARY = [
   { source: 'team', id: 'beta', name: 'Beta', made: true, version: 2, sleep: true, rev: 'r2' },
 ]
 const rowsOf = tree => walk(tree, node => node.type === 'button' && node.props['data-pet-row']).map(node => node.props['data-pet-row'])
-const sectionOf = tree => walk(tree, node => node.type?.name === 'SetSection')[0]
-const emptyOf = (tree, label = 'No pets yet.') => walk(tree, node => node.props?.label === label)[0]
+const cardOf = (tree, id) => walk(tree, node => node.type === 'button' && node.props['data-pet-row'] === id)[0]
+const headingOf = tree => walk(tree, node => node.type === 'h3')[0]
+const emptyOf = (tree, label = 'No pets yet.') => walk(tree, node => node.props?.className?.split(' ').includes('bt-plist-empty') && text(node) === label)[0]
 const animationsOf = tree => walk(tree, node => node.props?.['data-animation'])
 const spritesOf = tree => walk(tree, node => node.type?.name === 'PetSprite')
 const labelsOf = tree => Array.from(animationsOf(tree), node => text(node.props.children[1]))
-const errorOf = tree => walk(tree, node => node.props?.className === 'bt-error')[0]
+const errorOf = tree => walk(tree, node => node.props?.role === 'alert')[0]
 
 test('Settings Pets lists only pets made in the studio and opens all their animations', async t => {
   const render = pageOf(fixture(t, undefined), { pets: async () => LIBRARY })
@@ -113,17 +114,22 @@ test('Settings Pets lists only pets made in the studio and opens all their anima
 
   tree = render()
   assert.deepEqual(Array.from(rowsOf(tree)), ['alpha', 'beta'])
-  assert.ok(match(tree, 'Alpha'))
-  assert.ok(match(tree, 'Beta'))
+  assert.ok(cardOf(tree, 'alpha'))
+  assert.ok(cardOf(tree, 'beta'))
   assert.ok(match(tree, 'Create'))
-  assert.equal(sectionOf(tree)?.props.title, 'Your pets')
-  assert.deepEqual(Array.from(spritesOf(tree), ({ props: { size, live, gaze, delay } }) => [size, live, gaze, delay]), [
-    [152, true, true, 0], [152, true, true, 180],
+  assert.equal(text(headingOf(tree)), 'Your pets')
+  assert.deepEqual(Array.from(spritesOf(tree), ({ props: { fluid, live, gaze, delay } }) => [fluid, live, gaze, delay]), [
+    [true, true, true, 0], [true, true, true, 180],
   ])
-  assert.deepEqual(Array.from(walk(tree, node => node.type === 'article'), text), ['AlphaA tiny dancer.'])
+  const alpha = cardOf(tree, 'alpha')
+  assert.equal(text(alpha), 'AlphaA tiny dancer.')
+  assert.equal(text(walk(alpha, node => node.props?.id === alpha.props['aria-labelledby'])[0]), 'Alpha')
+  assert.equal(text(walk(alpha, node => node.props?.id === alpha.props['aria-describedby'])[0]), 'A tiny dancer.')
+  assert.equal(cardOf(tree, 'beta').props['aria-describedby'], undefined)
+  assert.deepEqual(Array.from(walk(tree, node => node.type === 'article')), [])
   for (const label of ['Edit', 'Rename', 'Delete']) assert.equal(match(tree, label), undefined)
 
-  match(tree, 'Alpha').props.onClick()
+  cardOf(tree, 'alpha').props.onClick()
   tree = render()
   assert.equal(walk(tree, node => node.props?.['data-pet-view'])[0]?.props['data-pet-view'], 'alpha')
   assert.equal(text(walk(tree, node => node.type === 'h3')[0]), 'Alpha')
@@ -177,14 +183,14 @@ test('Settings Pets shows an empty library and retries a load error within the p
   await flush()
   const failed = render()
   const error = errorOf(failed)
-  assert.equal(error?.type, 'div')
+  assert.equal(error?.type, 'p')
   assert.equal(error.props.role, 'alert')
   assert.equal(text(error), 'The pet library could not be read.')
   const retry = match(failed, 'Try again')
   assert.ok(retry)
   assert.doesNotMatch(text(failed), /Loading…/)
   assert.equal(emptyOf(failed), undefined)
-  assert.equal(sectionOf(failed), undefined)
+  assert.equal(headingOf(failed), undefined)
 
   fail = false
   retry.props.onClick()
@@ -209,7 +215,7 @@ test('a gated admin sees studio pets and their animations without library contro
   let tree = render()
   assert.deepEqual(Array.from(rowsOf(tree)), ['alpha', 'beta'])
   assert.equal(match(tree, 'Create'), undefined)
-  match(tree, 'Alpha').props.onClick()
+  cardOf(tree, 'alpha').props.onClick()
   tree = render()
   assert.equal(animationsOf(tree).length, 11)
   assert.equal(walk(tree, node => node.props?.role === 'group' && node.props['aria-label'] === 'Alpha').length, 0)
@@ -228,7 +234,7 @@ test('Settings Pets uses the Chinese and Brazilian Portuguese labels for the lis
   empty()
   filled()
   await flush()
-  match(filled(), 'Alpha').props.onClick()
+  cardOf(filled(), 'alpha').props.onClick()
 
   const languages = [
     ['zh', '创建', '你的宠物', '还没有宠物。', '后退',
@@ -243,7 +249,7 @@ test('Settings Pets uses the Chinese and Brazilian Portuguese labels for the lis
     const list = empty()
     const view = filled()
     assert.ok(match(list, create), id)
-    assert.equal(sectionOf(list)?.props.title, title, id)
+    assert.equal(text(headingOf(list)), title, id)
     assert.ok(emptyOf(list, emptyLabel), id)
     assert.ok(match(view, back), id)
     assert.deepEqual(labelsOf(view), animations, id)

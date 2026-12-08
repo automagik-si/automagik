@@ -123,6 +123,8 @@ test('every state plays its own row of Genie\'s atlas, cell by cell', () => {
   // A mark is drawn at its own size: the cell keeps 192:208, fit to the mark's height.
   const small = draw('alert', { frame: 2, size: 52 }).style
   assert.deepEqual([small.width, small.height, small.backgroundSize, small.backgroundPosition], [48, 52, '384px 572px', '-96px -312px'])
+  const fluid = draw('alert', { frame: 2, fluid: true }).style
+  assert.deepEqual([fluid.width, fluid.height, fluid.backgroundSize, fluid.backgroundPosition], [undefined, undefined, '800% 1100%', `${2 * 100 / 7}% ${6 * 100 / 10}%`])
 })
 
 test('a loop goes round; the jump after a run and the wave of a poke play once and hand back', () => {

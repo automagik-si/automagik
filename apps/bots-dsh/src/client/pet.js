@@ -176,11 +176,12 @@ function useLook(ref, enabled) {
  * still); `gaze` turns it toward the pointer at rest, on a pet with look rows. `onOnce`
  * hears a row that plays once (a wave, a jump) end.
  * `row` pins one atlas row (ROWS) whatever the state: the Pets page plays each row the pet has.
- * `frame` lets a shared clock choose the cell; `onFrame` reports the cell shown.
+ * `frame` lets a shared clock choose the cell; `onFrame(index, row)` reports the cell shown.
+ * `fluid` leaves sizing to CSS and positions the atlas or sleep strip in percentages.
  * `look` pins one look direction at rest, and `delay` staggers the first tick of the row.
  */
 export function PetSprite({
-  pet, size, state = 'idle', row: pinned, live = false, gaze = false, onOnce, frame: controlledFrame, onFrame, look, delay = 0,
+  pet, size, fluid = false, state = 'idle', row: pinned, live = false, gaze = false, onOnce, frame: controlledFrame, onFrame, look, delay = 0,
 }) {
   const ref = useRef(null)
   const asleep = state === 'sleeping' && pet.sleep !== undefined
@@ -226,18 +227,26 @@ export function PetSprite({
     }, ms[frame % ms.length] * slow + stagger)
     return () => clearTimeout(timer)
   }, [active, off, row, asleep, frame, direction, state, controlled, delay])
-  const scale = size / CELL.height
-  const width = CELL.width * scale
   const shownFrame = controlledFrame ?? frame
   const cell = cellOf(row, shownFrame, direction)
   const index = asleep ? shownFrame % SLEEP.ms.length : cell.frame
   const shownRow = asleep ? 'sleep' : direction !== undefined ? 'look' : row
-  useEffect(() => { frameRef.current?.(index) }, [shownRow, cell.row, index])
-  const style = asleep
-    ? { backgroundImage: `url("${pet.sleep}")`, backgroundSize: `${width * SLEEP.ms.length}px ${size}px`, backgroundPosition: `${-index * width}px 0` }
-    : { backgroundImage: `url("${pet.sheet}")`, backgroundSize: `${width * CELL.columns}px ${size * rowsOf(pet.version)}px`, backgroundPosition: `${-cell.frame * width}px ${-cell.row * size}px` }
-  return h('span', { ref, className: 'bt-pet', 'data-row': shownRow, style: { width: size, height: size } },
-    h('span', { className: 'bt-pet-cell', style: { width, height: size, ...style } }))
+  useEffect(() => { frameRef.current?.(index, shownRow) }, [shownRow, cell.row, index])
+  let style
+  if (fluid) {
+    style = asleep
+      ? { backgroundImage: `url("${pet.sleep}")`, backgroundSize: `${SLEEP.ms.length * 100}% 100%`, backgroundPosition: `${index * 100 / (SLEEP.ms.length - 1)}% 0%` }
+      : { backgroundImage: `url("${pet.sheet}")`, backgroundSize: `${CELL.columns * 100}% ${rowsOf(pet.version) * 100}%`, backgroundPosition: `${cell.frame * 100 / (CELL.columns - 1)}% ${cell.row * 100 / (rowsOf(pet.version) - 1)}%` }
+  } else {
+    const scale = size / CELL.height
+    const width = CELL.width * scale
+    const background = asleep
+      ? { backgroundImage: `url("${pet.sleep}")`, backgroundSize: `${width * SLEEP.ms.length}px ${size}px`, backgroundPosition: `${-index * width}px 0` }
+      : { backgroundImage: `url("${pet.sheet}")`, backgroundSize: `${width * CELL.columns}px ${size * rowsOf(pet.version)}px`, backgroundPosition: `${-cell.frame * width}px ${-cell.row * size}px` }
+    style = { width, height: size, ...background }
+  }
+  return h('span', { ref, className: 'bt-pet', 'data-row': shownRow, style: fluid ? undefined : { width: size, height: size } },
+    h('span', { className: 'bt-pet-cell', style }))
 }
 
 export const PET_CSS = `
