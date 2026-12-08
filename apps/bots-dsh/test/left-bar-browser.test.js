@@ -11,8 +11,10 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { build } from 'esbuild'
-import { browserGuard } from './browser-guard.js'
+import { sharedBrowserPage } from './browser-guard.js'
 import { LEFT_BAR_CSS } from '../src/client/left-bar-css.js'
+
+const browserPage = sharedBrowserPage()
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = join(process.env.DSH_HARNESS, 'node_modules/@deepseek-ai')
@@ -32,11 +34,8 @@ const WIDE = { width: 1440, height: 900 }
 const PHONE = { width: 390, height: 844 }
 
 async function fixture(t, { width, height } = WIDE) {
-  const guard = await browserGuard()
-  if (guard.skip) { t.skip(guard.skip); return null }
-  const browser = await guard.chromium.launch({ executablePath: guard.executablePath, headless: true })
-  t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
+  const page = await browserPage(t, { viewport: { width, height }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
+  if (!page) return null
   page.setDefaultTimeout(6000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
@@ -275,11 +274,8 @@ test('the phone drawer keeps DSH\'s own 280 whatever the wide width was', async 
   // DSH sizes its drawer from the same stored width the wide column uses, so a wide window
   // narrowed to a phone would open a 336 (or kept 392) drawer. The bar's sheet keeps the
   // drawer at DSH's 280; leaving drawer mode lets the remembered wide width show again.
-  const guard = await browserGuard()
-  if (guard.skip) { t.skip(guard.skip); return null }
-  const browser = await guard.chromium.launch({ executablePath: guard.executablePath, headless: true })
-  t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 })
+  const page = await browserPage(t, { viewport: PHONE, deviceScaleFactor: 2 })
+  if (!page) return
   const width = async (wide, drawer = true) => {
     await page.setContent(`<style>${LEFT_BAR_CSS}</style><div class="_frame" ${drawer ? 'data-sidebar-drawer' : ''}><div class="_sidebarCol" style="width:${wide}px;height:200px"><div data-slot="sidebar"><div class="_root"><div class="lb-bar lb-host"></div></div></div></div></div>`)
     return Math.round(await page.locator('._sidebarCol').evaluate(node => node.getBoundingClientRect().width))
@@ -292,11 +288,8 @@ test('the phone drawer keeps DSH\'s own 280 whatever the wide width was', async 
 })
 
 test('a phone header keeps the switch whole beside one More, and its panel in the window', async (t) => {
-  const guard = await browserGuard()
-  if (guard.skip) { t.skip(guard.skip); return null }
-  const browser = await guard.chromium.launch({ executablePath: guard.executablePath, headless: true })
-  t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  const page = await browserPage(t, { viewport: PHONE })
+  if (!page) return
   await page.setContent(`<style>${LEFT_BAR_CSS}</style><header class="_header"><div class="bt-head" style="width:346px"><div class="lb-face"><button class="lb-face-part">Chat</button><button class="lb-face-part">Terminal</button></div><details class="bt-head-more"><summary class="bt-head-details bt-head-more-btn">⋯</summary><div class="bt-head-more-pop"><button class="os-head-btn">Automations<span class="os-head-count">2</span></button><button class="bt-head-details">Live</button><button class="bt-head-details" data-bt-right-sidebar><span class="bt-head-more-word">Right sidebar</span></button><button class="bt-head-details">Details</button></div></details></div></header>`)
   await page.evaluate(() => document.querySelector('.bt-head-more')?.setAttribute('open', ''))
   const layout = await page.evaluate(() => {

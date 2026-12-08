@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { build } from 'esbuild'
-import { browserGuard } from './browser-guard.js'
+import { sharedBrowserPage } from './browser-guard.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = join(process.env.DSH_HARNESS, 'node_modules/@deepseek-ai')
@@ -28,13 +28,11 @@ const scripts = [
   nativeBundle('dsh-client-ui-chat', 'exports.fixture = { ChatView, TurnErrorNodeView }'),
 ]
 const app = await build({ entryPoints: [join(plugin, 'test/fixtures/cli-login-browser-app.js')], bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent', external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'] })
+const browserPage = sharedBrowserPage()
 
 async function fixture(t, { width = 1440, height = 820, dark = false } = {}) {
-  const guard = await browserGuard()
-  if (guard.skip) { t.skip(guard.skip); return null }
-  const browser = await guard.chromium.launch({ executablePath: guard.executablePath, headless: true })
-  t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce' })
+  const page = await browserPage(t, { viewport: { width, height }, reducedMotion: 'reduce' })
+  if (!page) return null
   page.setDefaultTimeout(6000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))

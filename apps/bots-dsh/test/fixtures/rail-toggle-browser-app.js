@@ -123,9 +123,11 @@ function render() {
 }
 
 window.mount = (options = {}) => {
+  // A page can serve several layout cases, each starting with fresh React state.
+  root?.unmount()
   Object.assign(state, DEFAULTS, options)
   Root ??= sidebarRoot()
-  root ??= createRoot(document.querySelector('[data-slot=sidebar]'))
+  root = createRoot(document.querySelector('[data-slot=sidebar]'))
   render()
 }
 window.setState = (options) => { Object.assign(state, options); render() }
