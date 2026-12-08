@@ -4255,6 +4255,7 @@ test('filterRecipeDirectory & sortRecipeDirectory rank all 33 recipes by hardwar
   assert.ok(filterRecipeDirectory(rows, { filter: 'vram180' }).every(r => r.vramGib >= 180))
   assert.ok(filterRecipeDirectory(rows, { filter: 'purekv' }).every(r => r.pureKv))
   assert.ok(filterRecipeDirectory(rows, { query: '5090' }).length >= 5)
+  assert.deepEqual(filterRecipeDirectory([{ engine: null, searchable: '' }], { filter: 'sglang' }), [])
 
   // Recipes page HTML carries both Inference Alex panel and Ranked Table with consolidated GitHub link
   const recipesHtml = read('./alexandria/recipes/index.html')
@@ -4334,4 +4335,7 @@ test('Inference Alex (context: recipes) validates context, grounds in live/fallb
   assert.match(upstreamBody.messages[0].content, /qwen4-35b-a3b\/rtx-4060-ti-16gb-x2/)
   assert.match(SYSTEM_MSG_RECIPES_EN.content, /Inference Alex/)
   assert.equal(buildPayload(MODES[0], [], 'hi', null, { context: 'recipes' }).context, 'recipes')
+  const staticDigest = await loadLiveRecipesDigest({})
+  assert.match(staticDigest, /\.\/deploy\.sh --model qwen4 --profile/)
+  assert.doesNotMatch(staticDigest, /\.\/deploy\.sh --recipe/)
 })

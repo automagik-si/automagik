@@ -1,11 +1,11 @@
 // Dedicated Inference Alex specialist panel for /alexandria/recipes/.
 // Reuses the live /api/alexandria/chat SSE proxy with validated context: 'recipes',
 // grounded in live verified GPU recipes and gpu-economics telemetry.
-import { byId, node } from './dom.js?v=f2ba688d'
+import { byId, node } from './dom.js?v=9ac4aa52'
 import {
   ENDPOINT, MAX_CHARS, MODES, buildPayload, detectHeroLocale, liveRate, parseSSE,
   presenceLine, receiptParts, renderRichText,
-} from './hero-chat.js?v=f2ba688d'
+} from './hero-chat.js?v=9ac4aa52'
 
 export const RECIPE_PROMPTS = Object.freeze({
   'en-US': Object.freeze([
@@ -70,6 +70,7 @@ export function mountRecipesChat() {
   let localePinned = false
   let controller = null
   let busy = false
+  let requestSeq = 0
 
   function updateLocaleUI() {
     const pt = locale === 'pt-BR'
@@ -178,8 +179,9 @@ export function mountRecipesChat() {
     const assistant = appendTurn('assistant', '')
     const mode = activeMode
     const payload = buildPayload(mode, history, text, null, { locale, context: 'recipes' })
-
-    controller = new AbortController()
+    const seq = ++requestSeq
+    const activeController = new AbortController()
+    controller = activeController
     setBusy(true, 'connecting')
     if (presence) presence.textContent = presenceLine('connecting', { mode, locale })
 
@@ -196,8 +198,9 @@ export function mountRecipesChat() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal: activeController.signal,
       })
+      if (seq !== requestSeq) return
       if (!response.ok || !response.body) {
         let code = ''
         try {
@@ -221,6 +224,7 @@ export function mountRecipesChat() {
 
       while (true) {
         const { done, value } = await reader.read()
+        if (seq !== requestSeq) return
         if (done) break
         buffer += decoder.decode(value, { stream: true })
         const parsed = parseSSE(buffer)
@@ -270,6 +274,7 @@ export function mountRecipesChat() {
         }
       }
 
+      if (seq !== requestSeq) return
       if (accumulated.trim()) {
         enhanceCodeBlocks(assistant.body)
         history.push({ role: 'user', content: text }, { role: 'assistant', content: accumulated })
@@ -278,6 +283,7 @@ export function mountRecipesChat() {
         assistant.article.remove()
       }
     } catch (error) {
+      if (seq !== requestSeq) return
       if (error?.name === 'AbortError') {
         if (accumulated.trim()) {
           enhanceCodeBlocks(assistant.body)
@@ -290,10 +296,12 @@ export function mountRecipesChat() {
         setStatus(locale === 'pt-BR' ? 'Erro de conexão com o Aléx de Inferência.' : 'Connection error talking to Inference Alex.')
       }
     } finally {
-      controller = null
-      setBusy(false, 'ready')
-      if (!gotDone && presence) {
-        presence.textContent = presenceLine('ready', { mode, locale })
+      if (seq === requestSeq) {
+        controller = null
+        setBusy(false, 'ready')
+        if (!gotDone && presence) {
+          presence.textContent = presenceLine('ready', { mode, locale })
+        }
       }
     }
   }
@@ -304,7 +312,7 @@ export function mountRecipesChat() {
   })
 
   input?.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault()
       sendMessage(input.value)
     }
@@ -315,7 +323,10 @@ export function mountRecipesChat() {
   })
 
   clearBtn?.addEventListener('click', () => {
+    requestSeq += 1
     if (busy) controller?.abort()
+    controller = null
+    setBusy(false, 'ready')
     history.length = 0
     log?.replaceChildren()
     root.dataset.state = 'idle'
@@ -337,6 +348,16 @@ export function mountRecipesChat() {
   return {
     ask(promptText) {
       root.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      if (busy) {
+        requestSeq += 1
+        controller?.abort()
+        controller = null
+        setBusy(false, 'ready')
+        const lastTurn = log?.lastElementChild
+        if (lastTurn?.classList?.contains('turn-alex') && !lastTurn.querySelector('.turn-body')?.textContent?.trim()) {
+          lastTurn.remove()
+        }
+      }
       sendMessage(promptText)
     },
   }

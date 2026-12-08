@@ -3,10 +3,10 @@
 // live Cloudflare edge metrics hydration, and clear stay-on-API / rent / buy thresholds.
 import {
   hydrateFeedsWithMeta, isGPUCatalog, isRecipeCatalog, loadGPUEconomics, loadRecipes, standardGPUIds,
-} from './catalogs.js?v=f2ba688d'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=f2ba688d'
-import { mountRecipesChat } from './recipes-chat.js?v=f2ba688d'
-import { mergeLiveHydration } from './refresh.js?v=f2ba688d'
+} from './catalogs.js?v=9ac4aa52'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=9ac4aa52'
+import { mountRecipesChat } from './recipes-chat.js?v=9ac4aa52'
+import { mergeLiveHydration } from './refresh.js?v=9ac4aa52'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -310,8 +310,8 @@ export function filterRecipeDirectory(items, { filter = 'all', query = '' } = {}
     if (filter === 'vram180' && !(item.vramGib >= 180)) return false
     if (filter === 'purekv' && !item.pureKv) return false
     if (filter === 'standard' && !item.isStandard) return false
-    if (filter === 'sglang' && !item.engine.toLowerCase().includes('sglang')) return false
-    if (filter === 'strata' && !item.engine.toLowerCase().includes('strata')) return false
+    if (filter === 'sglang' && !String(item.engine ?? '').toLowerCase().includes('sglang')) return false
+    if (filter === 'strata' && !String(item.engine ?? '').toLowerCase().includes('strata')) return false
     if (filter === 'specialist' && !item.isSpecialist) return false
     if (filter === 'vision' && !item.vision) return false
     return !q || item.searchable.includes(q)
