@@ -363,6 +363,14 @@ test('#2483 ready gives up with one warn line: the last bridge start-up status, 
     bridgeStartupText({ status: 'failed', error: `tools/list HTTP/1.1 file:///home/p/.codex/x C:\\Users\\p\\.codex\\x ./bridge.js ../.codex/y ~/.codex/z http://127.0.0.1:1/mcp/${h.record.credential}` }, h.record.credential),
     'its last start-up status was failed: tools/list HTTP/1.1 <url> <path> <path> <path> <path> <url>',
   )
+  assert.equal(
+    bridgeStartupText({ status: 'failed', error: 'C:\\Users\\First Last\\.codex\\x' }),
+    'its last start-up status was failed: <path>',
+  )
+  assert.equal(
+    bridgeStartupText({ status: 'failed', error: '/home/a b/.codex/x' }),
+    'its last start-up status was failed: <path>',
+  )
   assert.equal(bridgeStartupText({ status: undefined, error: 'boom' }), 'its last start-up status was unknown: boom')
   assert.equal(bridgeStartupText({ status: null, error: null }), 'its last start-up status was unknown')
   assert.equal(bridgeStartupText(null), 'the agent reported no start-up status for it')

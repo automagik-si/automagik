@@ -58,16 +58,23 @@ const BRIDGE_READY_MS = 15_000
 const BRIDGE_READY_POLL_MS = 25
 
 // What the agent last said of the bridge's start, for one log line (#2483). No URL and no
-// filesystem path (absolute, tilde or dot-relative) leaves it, and the bridge's credential is cut
-// out by value, so nothing of a sign-in folder or a token can ride on the agent's wording.
+// filesystem path (absolute, tilde or dot-relative, including paths with spaces) leaves it, and
+// the bridge's credential is cut out by value, so nothing of a sign-in folder or a token can ride
+// on the agent's wording.
+const PATH_ROOT = '(?:[A-Za-z]:[\\\\/]|\\.{1,2}[\\\\/]|~[^\\s\'"`\\\\/]*[\\\\/]|[\\\\/])'
+const FILE_URL_RE = new RegExp(`file:\\/\\/[^\\s'"\`<>\\r\\n]+(?:[ \\t]+(?!<|[a-z][a-z0-9+.-]*:\\/\\/|${PATH_ROOT})[^\\s'"\`<>\\r\\n]+)*`, 'gi')
+const QUOTED_PATH_RE = new RegExp(`'${PATH_ROOT}[^'\\r\\n]*'?|"${PATH_ROOT}[^"\\r\\n]*"?|\`${PATH_ROOT}[^\`\\r\\n]*\`?`, 'g')
+const UNQUOTED_PATH_RE = new RegExp(`(^|[\\s(=,:[{;])${PATH_ROOT}[^\\s"\`<>\\r\\n]+(?:[ \\t]+(?!<|${PATH_ROOT})[^\\s"\`<>\\r\\n]+)*`, 'g')
 export function bridgeStartupText(startup, credential) {
   if (startup == null || typeof startup !== 'object') return 'the agent reported no start-up status for it'
   const status = typeof startup.status === 'string' && /^[A-Za-z_-]{1,32}$/.test(startup.status) ? startup.status : 'unknown'
   let error = typeof startup.error === 'string' ? startup.error : ''
   if (typeof credential === 'string' && credential !== '') error = error.replaceAll(credential, '<credential>')
   error = error
+    .replace(FILE_URL_RE, '<url>')
     .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<url>')
-    .replace(/(^|[\s'"`(=,:[{;])(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|~[^\s'"`\\/]*[\\/]|[\\/])[^\s'"`]+/g, '$1<path>')
+    .replace(QUOTED_PATH_RE, match => `${match[0]}<path>${match.length > 1 && match.endsWith(match[0]) ? match[0] : ''}`)
+    .replace(UNQUOTED_PATH_RE, '$1<path>')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 200)

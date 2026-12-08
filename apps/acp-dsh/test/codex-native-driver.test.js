@@ -728,8 +728,8 @@ rl.on('line', line => {
   if (msg.method === 'thread/start') {
     if (existsSync(${JSON.stringify(flagFile)})) {
       send({ jsonrpc: '2.0', method: 'mcpServer/startupStatus/updated', params: { name: 'dsh', status: 'starting', error: null } })
-      send({ jsonrpc: '2.0', method: 'mcpServer/startupStatus/updated', params: { name: 'person_server', status: 'failed', error: 'other server' } })
       send({ jsonrpc: '2.0', method: 'mcpServer/startupStatus/updated', params: { name: 'dsh', status: 'failed', error: 'spawn ENOENT' } })
+      send({ jsonrpc: '2.0', method: 'mcpServer/startupStatus/updated', params: { name: 'person_server', status: 'failed', error: 'other server' } })
     }
     return send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr_1' }, model: 'gpt-6-sol' } })
   }
