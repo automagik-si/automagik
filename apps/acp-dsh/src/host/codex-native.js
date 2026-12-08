@@ -767,6 +767,7 @@ export function attachCodexDriver(run) {
     const baseEnv = run.spec.env ?? {}
     const mcp = codexMcpConfigArgs(mcpServers, baseEnv)
     bridgeServerNames = mcp.bridgeNames
+    run.bridgeStartup = undefined
     const cfgArgs = codexConfigFromEnv(baseEnv, mcp.excludedEnvVars)
     // Remove standalone shell_environment_policy overrides from mcp.args when merged via cfgArgs
     const mcpArgsFiltered = mcp.excludedEnvVars.length > 0
@@ -822,7 +823,10 @@ export function attachCodexDriver(run) {
     const baseArgs = rawArgs.filter((a, i) => !(a === 'app-server' && rawArgs[i + 1] === '--listen')
       && !(a === '--listen' && rawArgs[i - 1] === 'app-server')
       && !(a === 'stdio://' && rawArgs[i - 1] === '--listen'))
-    const args = [...baseArgs, ...mcpArgsFiltered, ...collisionArgs, ...cfgArgs, 'app-server', '--listen', 'stdio://']
+    // CODEX_CONFIG first (#2483). Codex applies `-c` in order and a whole-table override replaces
+    // what earlier dotted keys built: own tools off sends `mcp_servers={...}`, which wiped the
+    // bridge when it came last. The dotted `mcp_servers.<name>.*` keys after it add to that table.
+    const args = [...baseArgs, ...cfgArgs, ...mcpArgsFiltered, ...collisionArgs, 'app-server', '--listen', 'stdio://']
 
     let spawned
     try {
@@ -1228,6 +1232,11 @@ export function attachCodexDriver(run) {
         }
         break
       }
+      case 'mcpServer/startupStatus/updated':
+        // Codex's last word on the bridge's start, for the adapter's one warn line when the
+        // bridge never lists its tools (#2483). Kept in memory, never sent on.
+        if (bridgeServerNames.has(params?.name)) run.bridgeStartup = { status: params.status, error: params.error }
+        break
       default:
         break
     }

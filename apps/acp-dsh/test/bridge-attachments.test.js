@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
-import { AcpAdapter } from '../src/host/adapter.js'
+import { AcpAdapter, bridgeStartupText } from '../src/host/adapter.js'
 import { PermissionDiagnostics } from '../src/host/permission-diagnostics.js'
 import { assertLoadable, bridgeHost, resultsOf, ticks } from './support/bridge-host.js'
 
@@ -329,6 +329,43 @@ test('ready fails when the process exited before its first list', { timeout: 200
 
   const adapter = new AcpAdapter({}, new Map(), { backchannel: h.backchannel })
   await assert.rejects(adapter.ready({ bridgeReadyMs: 60_000 }, { bridge: h.record }), { code: 'acp_bridge_missing' })
+})
+
+test('#2483 ready gives up with one warn line: the last bridge start-up status, no URL, path or credential', { timeout: 2000 }, async t => {
+  const h = host(t)
+  const warns = []
+  const adapter = new AcpAdapter({ logger: { warn: line => warns.push(line) } }, new Map(), { backchannel: h.backchannel })
+  const waitFail = (state) => {
+    let watchdog
+    return Promise.race([
+      assert.rejects(adapter.ready({ name: 'Codex (ACP)', bridgeReadyMs: 30 }, state), { code: 'acp_bridge_missing' }),
+      new Promise((_, reject) => {
+        watchdog = setTimeout(() => reject(new Error('ready did not time out')), 1000)
+      }),
+    ]).finally(() => clearTimeout(watchdog))
+  }
+  const startup = { status: 'failed', error: `MCP startup failed: /home/p/cli-homes/b/.codex/x http://127.0.0.1:1/mcp/${h.record.credential} ${h.record.credential}` }
+  await waitFail({ bridge: h.record, run: { bridgeStartup: startup } })
+  assert.equal(warns.length, 1)
+  assert.match(warns[0], /^acp-dsh: Codex \(ACP\): the dsh bridge did not list its tools within 30 ms; its last start-up status was failed: MCP startup failed: <path> <url> <credential>$/)
+
+  await waitFail({ bridge: h.record })
+  assert.equal(warns.length, 2)
+  assert.match(warns[1], /^acp-dsh: Codex \(ACP\): the dsh bridge did not list its tools within 30 ms; the agent reported no start-up status for it$/)
+
+  // A closed/disconnected exit does not emit the deadline warn line.
+  h.record.disconnected = true
+  await assert.rejects(adapter.ready({ name: 'Codex (ACP)', bridgeReadyMs: 30 }, { bridge: h.record }), { code: 'acp_bridge_missing' })
+  assert.equal(warns.length, 2)
+
+  // Formatter edge cases: file:// URL, Windows path, dot-relative/tilde path, preserved MCP/HTTP tokens, non-string status.
+  assert.equal(
+    bridgeStartupText({ status: 'failed', error: `tools/list HTTP/1.1 file:///home/p/.codex/x C:\\Users\\p\\.codex\\x ./bridge.js ../.codex/y ~/.codex/z http://127.0.0.1:1/mcp/${h.record.credential}` }, h.record.credential),
+    'its last start-up status was failed: tools/list HTTP/1.1 <url> <path> <path> <path> <path> <url>',
+  )
+  assert.equal(bridgeStartupText({ status: undefined, error: 'boom' }), 'its last start-up status was unknown: boom')
+  assert.equal(bridgeStartupText({ status: null, error: null }), 'its last start-up status was unknown')
+  assert.equal(bridgeStartupText(null), 'the agent reported no start-up status for it')
 })
 
 test('the source bridge credential is refused while the fork request is pending', async t => {

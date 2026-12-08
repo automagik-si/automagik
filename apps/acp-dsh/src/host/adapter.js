@@ -56,6 +56,24 @@ const SKILL_BRIDGE_PROVIDERS = new Set(['acp-claude', 'acp-codex', 'acp-antigrav
 const sameTools = (left, right) => left?.size === right.size && [...right].every(name => left.has(name))
 const BRIDGE_READY_MS = 15_000
 const BRIDGE_READY_POLL_MS = 25
+
+// What the agent last said of the bridge's start, for one log line (#2483). No URL and no
+// filesystem path (absolute, tilde or dot-relative) leaves it, and the bridge's credential is cut
+// out by value, so nothing of a sign-in folder or a token can ride on the agent's wording.
+export function bridgeStartupText(startup, credential) {
+  if (startup == null || typeof startup !== 'object') return 'the agent reported no start-up status for it'
+  const status = typeof startup.status === 'string' && /^[A-Za-z_-]{1,32}$/.test(startup.status) ? startup.status : 'unknown'
+  let error = typeof startup.error === 'string' ? startup.error : ''
+  if (typeof credential === 'string' && credential !== '') error = error.replaceAll(credential, '<credential>')
+  error = error
+    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<url>')
+    .replace(/(^|[\s'"`(=,:[{;])(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|~[^\s'"`\\/]*[\\/]|[\\/])[^\s'"`]+/g, '$1<path>')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200)
+  return `its last start-up status was ${status}${error === '' ? '' : `: ${error}`}`
+}
+
 // The MCP bridge script, spawned by the adapter as a child of its own.
 export const BRIDGE_PATH = fileURLToPath(new URL('./bridge.js', import.meta.url))
 // An agent may announce a call before it says what the call does (Claude Code's adapter sends
@@ -1911,9 +1929,11 @@ export class AcpAdapter extends LlmAdapter {
     }
     if (record === undefined) return
     this.backchannel.announce(record)
-    const deadline = Date.now() + (agent.bridgeReadyMs ?? BRIDGE_READY_MS)
+    const waitMs = agent.bridgeReadyMs ?? BRIDGE_READY_MS
+    const deadline = Date.now() + waitMs
     while (!record.listed && !record.closed && !record.disconnected) {
       if (Date.now() > deadline) {
+        this.warn(`${agent.name ?? 'The agent'}: the ${BRIDGE_NAME} bridge did not list its tools within ${waitMs} ms; ${bridgeStartupText(state.run?.bridgeStartup, record.credential)}`)
         const error = new Error(`the ${BRIDGE_NAME} bridge did not reach DSH (a server of that name in the agent's own config skips it)`)
         error.code = 'acp_bridge_missing'
         throw error
