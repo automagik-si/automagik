@@ -674,7 +674,7 @@ test('rendered Settings can Set, Unlock and Clear an unmapped Work label across 
   assert.equal(restarted.input(label).props.value, connection)
   const clearing = calls.length
   await restarted.click('Clear token')
-  assert.equal(text(restarted.find(node => node.props.role === 'alert')), 'No saved token for this connection.')
+  assert.equal(restarted.find(node => node.props.role === 'alert'), undefined)
   assert.deepEqual(calls.slice(clearing), [['exists', id], ['clear', id], ['exists', id]])
   assert.deepEqual(await keychain.lookup(id), { ok: true })
   assert.equal(entries.has(id), false)
