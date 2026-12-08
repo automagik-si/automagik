@@ -208,10 +208,11 @@ export function apply(ctx, config = {}, {
 } = {}) {
   // Desktop and WSLC set APP_BROWSER even if the launcher inherits the image marker.
   const serverImage = platform === 'linux' && process.env.AUTOMAGIK_GATE_IMAGE === '1' && process.env.AUTOMAGIK_APP_BROWSER !== '1'
+  const skillsRoot = () => ctx.get?.('omniTeam')?.skillLibrary?.filesRoot?.()
   const codexProfiles = env => {
     let probe
     const profileModes = ensureChatProfiles(env.CODEX_HOME, {
-      platform, codexPath: env.CODEX_PATH, log: line => warn(ctx, line),
+      platform, codexPath: env.CODEX_PATH, log: line => warn(ctx, line), skillsRoot: skillsRoot(),
       verify: profile => {
         const options = { cwd: env.CODEX_HOME, env }
         if (!serverImage) return profileCheck(env.CODEX_PATH, profile, options)
@@ -651,7 +652,7 @@ export function apply(ctx, config = {}, {
           gateBinding: createGateBinding(env.CODEX_PATH, gateProfileOf(profileModes), env, cliHome, {
             managedClisHome: clisHome(), run: gateProbeRun,
           }),
-          ...(context?.sessionFiles === undefined ? {} : sessionFileConfig(env, context.sessionFiles, profileModes)),
+          ...(context?.sessionFiles === undefined ? {} : sessionFileConfig(env, context.sessionFiles, profileModes, skillsRoot())),
         })
         if (context?.sessionFiles?.files?.length && !(containerBoundary && context.sessionFiles.sandbox === 'workspace-write')) {
           throw new Error('The restricted image profile is unavailable; no image prompt was sent.')

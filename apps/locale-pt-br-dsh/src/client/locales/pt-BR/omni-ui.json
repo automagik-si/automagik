@@ -93,7 +93,7 @@
   "Use a link with a host name that has an IPv4 address. Numeric addresses and IPv6-only hosts are not accepted yet.": "Use um link com nome de host que tenha endereço IPv4. Endereços numéricos e hosts só com IPv6 ainda não são aceitos.",
   "Replace from file": "Substituir por arquivo",
   "Replace from folder": "Substituir por pasta",
-  "Scripts and references are stored with this skill but are not yet available to Bots. A Bot receives only the SKILL.md text.": "Scripts e referências ficam salvos com esta skill, mas ainda não estão disponíveis para os Bots. O Bot recebe só o texto do SKILL.md.",
+  "Bots get this skill's scripts and references in a read-only folder, with its path, each time they use the skill. A script runs only through the Bot's own shell and permissions.": "Os Bots recebem os scripts e as referências desta skill em uma pasta somente leitura, com o caminho, sempre que usam a skill. Um script só roda pelo shell e pelas permissões do próprio Bot.",
   "{size} bytes": "{size} bytes",
   "Reference file": "Arquivo de referência",
   "Skipped files: {count}": "Arquivos ignorados: {count}",

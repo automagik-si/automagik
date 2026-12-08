@@ -274,12 +274,17 @@ export function install(rt) {
   rt.readScopeOrphansForgotten = Promise.resolve().then(() => rt.load()).then(forgetOrphanReadScopes)
     .catch((error) => { rt.warn('ds-bot: earlier deleted Sessions\' file-tool records were not removed: %s', error); return [] })
 
-  function checkFileTool(binding, name, args, agent, toolSet) {
+  function checkFileTool(binding, name, args, agent, toolSet, { skills = false } = {}) {
     const folder = boundFolder(binding)
     if (folder === null) return {}
     const definition = ctx.tools.executable(name, agent, toolSet)
     if (scopedProviderOf(definition) === undefined) return { reason: PROVIDER_REFUSAL }
     const { reason } = scopedArguments(folder, name, args)
+    if (reason !== undefined && skills) {
+      for (const root of rt.skillCalls?.folders?.(agent?.session?.id, agent?.session) ?? []) {
+        if (scopedArguments(root, name, args).reason === undefined) return { reason: undefined, folder: root, definition }
+      }
+    }
     return { reason, folder, definition }
   }
 
@@ -309,7 +314,7 @@ export function install(rt) {
     try {
       const binding = prepared.get(exec.token)
       if (binding === undefined) return deny(BINDING_REFUSAL)
-      const { reason, folder, definition } = checkFileTool(binding, exec.name, exec.arguments, exec.agent, exec.toolSet)
+      const { reason, folder, definition } = checkFileTool(binding, exec.name, exec.arguments, exec.agent, exec.toolSet, { skills: true })
       if (reason !== undefined) return deny(reason)
       if (folder !== undefined) admitScopedRead(exec, folder, definition)
       return undefined

@@ -15,7 +15,7 @@ import { carryPrefixReusableCompaction } from './cache-prefix.js'
 import { skillName } from './skill-library-rules.js'
 import { isTrustedToolRegistration } from './tool-registrations.js'
 
-import { AGY_OFF_SKILLS_NOTICE, personParts, SKILL_SOURCE, SKILL_NOTICE, SKILL_TOOL } from './skill-message.js'
+import { AGY_OFF_SKILLS_NOTICE, personParts, skillText, SKILL_SOURCE, SKILL_NOTICE, SKILL_TOOL } from './skill-message.js'
 export { SKILL_TOOL } from './skill-message.js'
 
 const GESTURE = /(^|\s)\/([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)|\b(?:use the skill|use a skill)\s+([a-z0-9-]+)\b|使用技能\s*([a-z0-9-]+)/gi
@@ -466,7 +466,7 @@ export function projectRoomContent(content, lines, active = emptySet) {
 }
 
 export function skillPart(botId, skill, use = 'person') {
-  return { type: 'text', text: skill.content,
+  return { type: 'text', text: skillText(skill),
     automagikSkill: { kind: SKILL_SOURCE, botId, name: skill.name, hash: skill.hash, use } }
 }
 
@@ -501,7 +501,7 @@ function reviewedRecord(rt, sessionId, name, agent, session) {
   // The library exposes review only after verifying the seal against the current hash.
   const { review } = skill
   if (review?.status === 'done' && review.hash === skill.hash && Array.isArray(review.findings)) {
-    return { botId: owner.botId, name, hash: skill.hash, text: skill.content }
+    return { botId: owner.botId, name, hash: skill.hash, text: skillText(skill) }
   }
 }
 
@@ -639,7 +639,7 @@ export function install(rt) {
         if (!fresh || (logged && (state.turn === undefined || logged.turn !== state.turn ||
           (state.attempt?.turn === logged.turn && state.attempt.seq > logged.seq)))) return false
         const skill = current.get(ref.name)
-        const checked = skill !== undefined && skill.hash === ref.hash && skill.content === part.text &&
+        const checked = skill !== undefined && skill.hash === ref.hash && skillText(skill) === part.text &&
           (ref.use !== 'load' || skill.mode === AUTOMATIC_SKILL_MODE)
         if (checked && ref.use === 'person' && row.role === 'user' && part.type === 'text' && part.text !== '') {
           personCalls?.add(part)
@@ -772,6 +772,13 @@ export function install(rt) {
       }
     },
     load: (sessionId, name) => loadSkill(rt, sessionId, name),
+    folders(sessionId, session) {
+      try {
+        const owner = skillOwner(rt, sessionId, session)
+        if (owner === undefined || !hasCurrentRoot(rt, owner)) return []
+        return recordsOf(rt, owner).flatMap(record => typeof record.folder?.path === 'string' ? [record.folder.path] : [])
+      } catch { return [] }
+    },
     reviewed: (sessionId, name, agent, session) => reviewedSkill(rt, sessionId, name, agent, session),
     unavailable: SKILL_UNAVAILABLE,
     catalog(sessionId) {

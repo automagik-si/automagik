@@ -15,7 +15,7 @@ const archiveFile = name => /\.(?:zip|tar\.gz|tgz)$/i.test(name)
 const archiveAccept = '.zip,.tar.gz,.tgz'
 const treeSkill = item => item?.source?.kind === 'folder' || item?.source?.kind === 'archive'
 const viewerRole = () => mountedViewer()?.role ?? bootView()?.role ?? 'owner'
-const treeNote = () => t('Scripts and references are stored with this skill but are not yet available to Bots. A Bot receives only the SKILL.md text.')
+const treeNote = () => t("Bots get this skill's scripts and references in a read-only folder, with its path, each time they use the skill. A script runs only through the Bot's own shell and permissions.")
 
 export function canManageSkills() {
   if (isRetired()) return false

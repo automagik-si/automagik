@@ -366,6 +366,45 @@ test('call-only skills stay absent until explicitly called and never load autono
   assert.ok(latest.some(row => row.role === 'tool' && row.content[0]?.text === x.content))
 })
 
+test('#2480 a person call and load_skill carry the same read-only folder and file list', async () => {
+  const path = '/team/skills/marker/checked-hash'
+  const folder = { path, files: [
+    { path: 'references/guide.md' },
+    { path: 'scripts/run.sh', interpreter: 'bash' },
+  ] }
+  let record = { ...x, folder }
+  const hooks = new Map()
+  const rt = {
+    ctx: { on: (name, hook) => hooks.set(name, hook) },
+    load: async () => {},
+    selfOf: id => id === 'chat' ? 'bot-a' : undefined,
+    botOf: id => id === 'bot-a' ? { id } : undefined,
+    isBotSession: id => id === 'chat',
+    skillLibrary: { active: () => [record] },
+  }
+  install(rt)
+  const message = user('/marker')
+  const messages = [message]
+  const decision = await hooks.get('agent/pre-step')({ agent: { id: 'chat' }, messages, signal: new AbortController().signal },
+    () => ({ kind: 'enter', messages }))
+  const expected = [
+    x.content, '', '---', 'Skill files (read-only folder; the paths below are relative to it):',
+    path, '- references/guide.md', '- scripts/run.sh (script: bash)',
+    'The files are not executable. Run a script by passing it to its interpreter with your own shell tool.',
+  ].join('\n')
+  assert.deepEqual(decision.messages[0].content, message.content)
+  assert.equal(decision.messages[0].source.automagikSkillParts[0].text, expected)
+  assert.equal(rt.skillCalls.load('chat', x.name).text, expected)
+
+  const files = Array.from({ length: 51 }, (_, index) => ({ path: `references/${100 + index}.md` }))
+  record = { ...record, folder: { path, files } }
+  const loaded = rt.skillCalls.load('chat', x.name).text
+  assert.deepEqual(loaded.split('\n').filter(row => row.startsWith('- ')), [
+    ...files.slice(0, 50).map(file => '- ' + file.path),
+    '- and 1 more file: list the folder to see them',
+  ])
+})
+
 test('2083 follows only established skill lineage and stops on missing, cyclic or deep headers', () => {
   const sessions = new Map()
   const add = (id, parentSession) => sessions.set(id, { header: { id, origin: 'subagent', parentSession } })
