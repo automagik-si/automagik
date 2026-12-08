@@ -14,6 +14,7 @@ import {
 } from './alexandria/catalogs.js'
 import { formatLiveMetricsBadge, formatRelativeAge, formatUtcStamp } from './alexandria/dom.js'
 import { mergeLiveHydration } from './alexandria/refresh.js'
+import { parseStreamdownTokens, tableToCsv } from './alexandria/streamdown.js'
 import {
   ENERGY_NOTE_ANGLES, ENERGY_NOTE_SYSTEM_EN, ENERGY_NOTE_SYSTEM_PT_BR,
   MAX_BODY_BYTES as PROXY_MAX_BODY_BYTES, MAX_IMAGE_BODY_BYTES as PROXY_MAX_IMAGE_BODY_BYTES,
@@ -4355,4 +4356,39 @@ test('Inference Alex (context: recipes) validates context, grounds in live/fallb
   const staticDigest = await loadLiveRecipesDigest({})
   assert.match(staticDigest, /\.\/deploy\.sh --model qwen4 --profile/)
   assert.doesNotMatch(staticDigest, /\.\/deploy\.sh --recipe/)
+})
+
+test('Streamdown (remend + marked) heals incomplete streams, parses GFM tables, and ships zero unsafe DOM APIs', () => {
+  // Streaming healing via Vercel remend@1.5.1: unclosed bold, code, link, code fence, and partial GFM table row
+  const partialTable = '---\n\n### What Fits at Q4+ Weights\n\n| Model | VRAM | Context |\n|---|---|---|\n| **Qwen4'
+  const tokens = parseStreamdownTokens(partialTable)
+  assert.deepEqual(tokens.map(t => t.type), ['hr', 'heading', 'table'])
+  assert.equal(tokens[1].depth, 3)
+  assert.equal(tokens[1].text, 'What Fits at Q4+ Weights')
+  assert.equal(tokens[2].header.length, 3)
+  assert.equal(tokens[2].rows.length, 1)
+  assert.equal(tokens[2].rows[0][0].tokens[0].type, 'strong')
+  assert.equal(tokens[2].rows[0][0].tokens[0].text, 'Qwen4')
+
+  const partialLink = parseStreamdownTokens('Read [recipe card](https://github.com/automagik-si/alex')
+  assert.equal(partialLink[0].type, 'paragraph')
+  const linkTok = partialLink[0].tokens.find(t => t.type === 'link')
+  assert.equal(linkTok?.href, 'streamdown:incomplete-link')
+
+  const unclosedFence = parseStreamdownTokens('```bash\n./deploy.sh --model qwen4 --profile strata')
+  assert.equal(unclosedFence[0].type, 'code')
+  assert.equal(unclosedFence[0].lang, 'bash')
+  assert.match(unclosedFence[0].text, /--profile strata/)
+
+  // CSV serialization escapes commas and quotes cleanly (RFC 4180)
+  const fullTable = parseStreamdownTokens('| Model | Notes |\n|---|---|\n| **Qwen4-35B** | Fast, "open" |\n')[0]
+  assert.equal(tableToCsv(fullTable), 'Model,Notes\nQwen4-35B,"Fast, ""open"""')
+
+  // Vendored licenses & zero innerHTML/eval across all three Streamdown engine files
+  for (const file of ['remend.js', 'marked.js', 'streamdown.js']) {
+    const src = read(`./alexandria/${file}`)
+    assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function/, file)
+  }
+  assert.ok(statSync(new URL('./alexandria/LICENSE-remend.txt', import.meta.url)).isFile())
+  assert.ok(statSync(new URL('./alexandria/LICENSE-marked.txt', import.meta.url)).isFile())
 })

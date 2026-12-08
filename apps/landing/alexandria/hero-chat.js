@@ -2,8 +2,9 @@
 // POST /api/alexandria/chat; when the endpoint is down this module says so and never writes a
 // reply of its own. An attached image is shrunk in the browser and sent with its turn only, to
 // the alex-vision route. Voice is the browser's own speech recognition and synthesis (voice.js).
-import { byId, node } from './dom.js?v=064b1d25'
-import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=064b1d25'
+import { byId, node } from './dom.js?v=3e8173dd'
+import { renderStreamdown } from './streamdown.js?v=3e8173dd'
+import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=3e8173dd'
 
 export const ENDPOINT = '/api/alexandria/chat'
 export const SPEECH_ENDPOINT = '/api/alexandria/speech'
@@ -264,50 +265,9 @@ export function receiptParts({ route, rate, live = false, ttftMs, waitingMs, ble
   ].filter(Boolean)
 }
 
-// Plain text to safe DOM: fenced code, bullet and numbered lists, paragraphs, `code`, **bold**.
-export function renderRichText(host, text) {
-  const nodes = []
-  const fence = /```([\w+-]*)[^\n]*\n?([\s\S]*?)(?:```|$)/g
-  let last = 0
-  for (const match of text.matchAll(fence)) {
-    nodes.push(...blocks(text.slice(last, match.index)))
-    const pre = node('pre', 'chat-code')
-    const code = node('code', '', match[2].replace(/\n$/, ''))
-    if (match[1]) pre.dataset.lang = match[1]
-    pre.append(code)
-    nodes.push(pre)
-    last = match.index + match[0].length
-  }
-  nodes.push(...blocks(text.slice(last)))
-  host.replaceChildren(...nodes)
-}
-
-const LIST_ITEM = /^\s*(?:[-*•]|\d+[.)])\s+/
-
-function blocks(text) {
-  const out = []
-  for (const chunk of text.split(/\n{2,}/)) {
-    const lines = chunk.split('\n').filter(line => line.trim())
-    if (!lines.length) continue
-    if (lines.every(line => LIST_ITEM.test(line))) {
-      const list = node(/^\s*\d/.test(lines[0]) ? 'ol' : 'ul')
-      for (const line of lines) list.append(inline(node('li'), line.replace(LIST_ITEM, '')))
-      out.push(list)
-      continue
-    }
-    out.push(inline(node('p'), lines.map(line => line.replace(/^#{1,6}\s+/, '')).join('\n')))
-  }
-  return out
-}
-
-function inline(element, text) {
-  for (const [index, part] of text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).entries()) {
-    if (!part) continue
-    if (index % 2 === 0) element.append(part)
-    else if (part.startsWith('`')) element.append(node('code', '', part.slice(1, -1)))
-    else element.append(node('strong', '', part.slice(2, -2)))
-  }
-  return element
+// Streaming GFM Markdown to safe DOM via Streamdown (Vercel remend + marked lexer).
+export function renderRichText(host, text, options) {
+  renderStreamdown(host, text, options)
 }
 
 function statusLink(text, href) {
@@ -791,7 +751,7 @@ export function mountHeroChat({ orb } = {}) {
     }, 50)
     const paint = () => {
       frame = 0
-      renderRichText(alexTurn.body, answer)
+      renderRichText(alexTurn.body, answer, { streaming: !done })
       el.log.scrollTop = el.log.scrollHeight
       if (done) return
       updateLiveEstimate()

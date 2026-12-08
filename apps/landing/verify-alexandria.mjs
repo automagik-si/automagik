@@ -60,11 +60,18 @@ function fakeUpstream(sent, key = {}, noteCalls = []) {
     }
     const thinking = body.reasoning_effort === 'low' || body.reasoning_effort === 'high'
     const picture = Array.isArray(body.messages.at(-1).content)
+    const isRecipes = /Inference Alex|Aléx de Inferência/.test(String(body.messages[0]?.content ?? ''))
     const chunks = picture ? [
       'data: {"choices":[{"delta":{"content":"A sunset: deep indigo above, "}}]}\n\n',
       'data: {"choices":[{"delta":{"content":"gold at the horizon, "}}]}\n\n',
       'data: {"choices":[{"delta":{"content":"and one pale disc low on the right."}}]}\n\n',
       'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":640,"completion_tokens":24}}\n\n',
+      'data: [DONE]\n\n',
+    ] : isRecipes ? [
+      ...(thinking ? ['data: {"choices":[{"delta":{"reasoning_content":"PRIVATE_REASONING_TRACE"}}]}\n\n'] : []),
+      'data: {"choices":[{"delta":{"content":"---\\n\\n### What Fits at Q4+ Weights\\n\\n| Model | Weight Size (Q4) | KV Cache Budget | Practical Context |\\n|-------|------------------|-----------------|-------------------|\\n| **Qwen4-35B-A3B**"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":" `UD-IQ4_XS` | ~20–21 GiB | ~2–3 GiB | Tight 4–8K on 24GB |\\n| **RTX 5090 32GB** `strata-dedicated-6x131k` | 32 GiB | 128K × 6 | **391.3 tok/s** solo |\\n\\n> **Tip:** Pair `Strata` on consumer cards without NVLink.\\n\\n```bash\\n./deploy.sh --model qwen4 --profile strata-dedicated-6x131k --dry-run\\n```"}}]}\n\n',
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":180,"completion_tokens":96}}\n\n',
       'data: [DONE]\n\n',
     ] : [
       ...(thinking ? ['data: {"choices":[{"delta":{"reasoning_content":"PRIVATE_REASONING_TRACE"}}]}\n\n'] : []),
@@ -1840,7 +1847,15 @@ async function verifyRecipes(page, desktop) {
     assert.equal(sent.length, 1)
     assert.match(sent[0].messages[0].content, /Inference Alex/)
     assert.match(sent[0].messages[1].content, /strata-dedicated-6x131k/)
-    assert.ok(await page.locator('#recipes-chat-log pre.chat-code .chat-code-copy').count() >= 1)
+    // Streamdown renders real GFM tables, headings, hr dividers, blockquotes, and code headers
+    assert.ok(await page.locator('#recipes-chat-log .sd-hr').count() >= 1)
+    assert.ok(await page.locator('#recipes-chat-log .sd-h3').count() >= 1)
+    assert.equal(await page.locator('#recipes-chat-log .sd-table thead th').count(), 4)
+    assert.equal(await page.locator('#recipes-chat-log .sd-table tbody tr').count(), 2)
+    assert.ok(await page.locator('#recipes-chat-log .sd-table-actions .sd-copy-btn').count() >= 2)
+    assert.ok(await page.locator('#recipes-chat-log .sd-blockquote').count() >= 1)
+    assert.ok(await page.locator('#recipes-chat-log .sd-code-block .chat-code-copy').count() >= 1)
+    assert.doesNotMatch(await text(page, '#recipes-chat-log .turn-alex .turn-body'), /\|---\|/)
     await page.locator('#recipes-chat-clear').click()
     assert.equal(await page.locator('#recipes-chat-log .turn').count(), 0)
   } finally {

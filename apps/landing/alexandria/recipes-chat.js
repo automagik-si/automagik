@@ -1,11 +1,11 @@
 // Dedicated Inference Alex specialist panel for /alexandria/recipes/.
 // Reuses the live /api/alexandria/chat SSE proxy with validated context: 'recipes',
 // grounded in live verified GPU recipes and gpu-economics telemetry.
-import { byId, node } from './dom.js?v=064b1d25'
+import { byId, node } from './dom.js?v=3e8173dd'
 import {
   ENDPOINT, MAX_CHARS, MODES, buildPayload, detectHeroLocale, liveRate, parseSSE,
   presenceLine, receiptParts, renderRichText,
-} from './hero-chat.js?v=064b1d25'
+} from './hero-chat.js?v=3e8173dd'
 
 export const RECIPE_PROMPTS = Object.freeze({
   'en-US': Object.freeze([
@@ -25,27 +25,6 @@ export const RECIPE_PROMPTS = Object.freeze({
 })
 
 const RECIPES_MODES = MODES.filter(m => m.id === 'instant' || m.id === 'think' || m.id === 'deep')
-
-function enhanceCodeBlocks(host) {
-  for (const pre of host.querySelectorAll('pre.chat-code')) {
-    if (pre.querySelector('.chat-code-copy')) continue
-    const code = pre.querySelector('code')?.textContent ?? ''
-    if (!code.trim()) continue
-    const btn = node('button', 'chat-code-copy', 'Copy')
-    btn.type = 'button'
-    btn.addEventListener('click', () => {
-      if (!navigator.clipboard?.writeText) {
-        btn.textContent = 'Unavailable'
-        return
-      }
-      navigator.clipboard.writeText(code).then(() => {
-        btn.textContent = 'Copied!'
-        setTimeout(() => { btn.textContent = 'Copy' }, 1500)
-      }).catch(() => { btn.textContent = 'Unavailable' })
-    })
-    pre.append(btn)
-  }
-}
 
 export function mountRecipesChat() {
   const root = byId('inference-alex')
@@ -151,8 +130,7 @@ export function mountRecipesChat() {
     if (role === 'user') {
       body.append(node('p', '', text))
     } else if (text) {
-      renderRichText(body, text)
-      enhanceCodeBlocks(body)
+      renderRichText(body, text, { streaming: false })
     }
     const receipt = node('p', 'turn-receipt')
     receipt.hidden = true
@@ -177,6 +155,7 @@ export function mountRecipesChat() {
 
     appendTurn('user', text)
     const assistant = appendTurn('assistant', '')
+    assistant.article.classList.add('is-streaming')
     const mode = activeMode
     const payload = buildPayload(mode, history, text, null, { locale, context: 'recipes' })
     const seq = ++requestSeq
@@ -243,7 +222,7 @@ export function mountRecipesChat() {
               root.dataset.phase = 'streaming'
             }
             accumulated += ev.text
-            renderRichText(assistant.body, accumulated)
+            renderRichText(assistant.body, accumulated, { streaming: true })
             const elapsedS = (performance.now() - firstTokenAt) / 1000
             const rate = liveRate(accumulated.length, elapsedS)
             if (presence) presence.textContent = presenceLine('streaming', { mode, liveRate: rate, locale })
@@ -275,8 +254,9 @@ export function mountRecipesChat() {
       }
 
       if (seq !== requestSeq) return
+      assistant.article.classList.remove('is-streaming')
       if (accumulated.trim()) {
-        enhanceCodeBlocks(assistant.body)
+        renderRichText(assistant.body, accumulated, { streaming: false })
         history.push({ role: 'user', content: text }, { role: 'assistant', content: accumulated })
         while (history.length > 6) history.shift()
       } else if (!gotDone) {
@@ -284,9 +264,10 @@ export function mountRecipesChat() {
       }
     } catch (error) {
       if (seq !== requestSeq) return
+      assistant.article.classList.remove('is-streaming')
       if (error?.name === 'AbortError') {
         if (accumulated.trim()) {
-          enhanceCodeBlocks(assistant.body)
+          renderRichText(assistant.body, accumulated, { streaming: false })
           history.push({ role: 'user', content: text }, { role: 'assistant', content: accumulated })
         } else {
           assistant.article.remove()
