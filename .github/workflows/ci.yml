@@ -2718,13 +2718,15 @@ jobs:
             "${dir}/codex-resources/bwrap"
           # Ubuntu restricts unprofiled user namespaces. Allow this runner's bwrap only;
           # its mount/network sandbox and the tested Codex read policy still apply.
-          cat > "${dir}/bwrap.apparmor" <<EOF
+          if [ -d /sys/kernel/security/apparmor ]; then
+            cat > "${dir}/bwrap.apparmor" <<EOF
           abi <abi/4.0>,
           profile image-read-bwrap "${dir}/codex-resources/bwrap" flags=(unconfined) {
             userns,
           }
           EOF
-          sudo apparmor_parser -r "${dir}/bwrap.apparmor"
+            sudo apparmor_parser -r "${dir}/bwrap.apparmor"
+          fi
           # A public 1x1 PNG, installed only in this disposable runner's runtime read root.
           png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9aw'
           printf '%s' "${png}AAAABJRU5ErkJggg==" | base64 --decode > "${dir}/runtime.png"

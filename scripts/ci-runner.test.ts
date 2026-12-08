@@ -233,6 +233,20 @@ test('inspects the workflow directory', () => {
   for (const file of Object.keys(releaseRunnerJobs)) expect(workflowFiles).toContain(file);
 });
 
+test('workflow AppArmor parser calls require AppArmor securityfs', () => {
+  // Remove only the then branch of each directory check, stopping at its first branch boundary.
+  const guard = /^([ \t]*)if \[ -d \/sys\/kernel\/security\/apparmor \]; then[ \t]*\n(?:(?!\1(?:elif|else|fi)\b)[^\n]*\n)*(?=\1(?:elif|else|fi)\b)/gm;
+  for (const file of workflowFiles) {
+    const workflow = Bun.YAML.parse(readFileSync(join(workflowsDir, file), 'utf8')) as Workflow;
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      for (const [index, { run }] of (job.steps ?? []).entries()) {
+        const unguarded = run?.replace(guard, '').match(/^(?![ \t]*#).*\bapparmor_parser\b/m);
+        expect(unguarded?.[0], `${file}:${id} step ${index + 1}`).toBeUndefined();
+      }
+    }
+  }
+});
+
 test('evaluates Actions lookups, literals, and array indexing', () => {
   const context = { Vars: { LABELS: '[]' } };
   const cases = [
