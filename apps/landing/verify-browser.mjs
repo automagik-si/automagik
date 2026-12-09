@@ -1056,12 +1056,16 @@ try {
     try {
       const outside = await guard(context)
       await watchShift(context)
-      await context.addInitScript(() => addEventListener('pagereveal', event => {
-        window.__arrived = event.viewTransition ? 'running' : 'plain'
-        event.viewTransition?.finished.then(() => { window.__arrived = 'finished' }, () => { window.__arrived = 'skipped' })
-      }))
       const page = await context.newPage(), errors = []
-      page.on('pageerror', error => errors.push(error.message))
+      const optInDisabled =
+        'Transition was aborted because of invalid state. ViewTransition opt-in disabled'
+      let walk
+      page.on('pageerror', error => {
+        if (walk && page.url() === origin + '/genie/' && error.name === 'InvalidStateError'
+            && error.message === optInDisabled) {
+          walk.aborts.push(error.message)
+        } else errors.push(error.message)
+      })
       for (const route of routes) {
         const label = `${route} ${width}px`
         await page.goto(origin + route, { waitUntil: 'load' })
@@ -1097,18 +1101,39 @@ try {
       }
       // Page to page: the browser's cross-document transition runs to its end (a name used
       // twice on a page would skip it), and the character named on both pages is one of a kind.
+      await context.addInitScript(() => addEventListener('pagereveal', ({ viewTransition }) => {
+        window.__arrived = viewTransition ? 'running' : 'plain'
+        // A skipped transition can fulfill finished. Require ready to fulfill as well.
+        if (viewTransition) Promise.all([viewTransition.ready, viewTransition.finished]).then(
+          () => { window.__arrived = 'finished' }, () => { window.__arrived = 'skipped' })
+      }))
+      // An opt-in abort occurs before pagereveal exposes a transition. Playwright also reports
+      // script DOMExceptions without stacks, so use Chrome's exception details to tell them apart.
+      const cdp = await context.newCDPSession(page)
+      await cdp.send('Runtime.enable')
+      cdp.on('Runtime.exceptionThrown', ({ exceptionDetails: details }) => {
+        if (walk && details.url === origin + '/genie/' && details.text === 'Uncaught (in promise)'
+            && !details.stackTrace
+            && details.exception?.description === `InvalidStateError: ${optInDisabled}`) {
+          walk.nativeAborts++
+        }
+      })
       const names = () => page.evaluate(() => { const count = {}; for (const element of document.querySelectorAll('*')) { const name = getComputedStyle(element).viewTransitionName; if (name !== 'none') count[name] = (count[name] ?? 0) + 1 } return count })
       // A busy machine can make the browser drop one transition, so the walk gets three tries;
       // a page that breaks transitions fails all three.
+      const walks = []
       let arrived = ''
       for (let attempt = 0; attempt < 3 && arrived !== 'finished'; attempt++) {
         await page.goto(origin + '/', { waitUntil: 'load' })
         assert.deepEqual(await names(), { root: 1, 'site-top': 1, 'fb-bar': 1, genie: 1, omni: 1, pet: 1 }, `Transition names are unique on the home: ${width}px`)
+        walk = { aborts: [], nativeAborts: 0, retried: false }
+        walks.push(walk)
         if (width > 860) { await page.locator('[popovertarget="menu-products"]').click(); await page.locator('#menu-products .menu-item[href="/genie/"]').click() }
         else { await page.locator('[data-family-open]').click(); await page.locator('[data-family-drawer] .fam-item[href="/genie/"]').click() }
         await page.waitForURL(origin + '/genie/')
         await page.waitForFunction(() => window.__arrived === 'finished' || window.__arrived === 'skipped' || window.__arrived === 'plain')
         arrived = await page.evaluate(() => window.__arrived)
+        walk.retried = arrived === 'plain' && attempt < 2
       }
       assert.equal(arrived, 'finished', `The page-to-page transition runs: ${width}px`)
       assert.deepEqual(await names(), { root: 1, 'site-top': 1, 'fb-bar': 1, genie: 1, omni: 1, pet: 1 }, `Transition names are unique on a product page: ${width}px`)
@@ -1118,6 +1143,9 @@ try {
       await page.locator(opener).click()
       assert.notEqual(await page.locator(eased).evaluate(node => getComputedStyle(node).transitionDuration), '0s', `The menu has an entrance: ${width}px`)
       await page.waitForFunction(selector => { const style = getComputedStyle(document.querySelector(selector)); return style.opacity === '1' && style.translate === 'none' && style.transform === 'none' }, eased)
+      for (const { aborts, nativeAborts, retried } of walks) {
+        errors.push(...aborts.slice(retried ? nativeAborts : 0))
+      }
       assert.deepEqual(outside, []); assert.deepEqual(errors, [])
       pass(`PASS motion ${width}px: every page scrolled; scroll-driven and timed motion run; layout shift 0; nothing left dim; page transition and menu entrance`)
     } finally { await context.close() }
