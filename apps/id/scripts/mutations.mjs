@@ -10,11 +10,16 @@ const PROVIDER = 'node_modules/@better-auth/oauth-provider';
 const PLUGIN = `${PROVIDER}/dist/authorize-PV1rSogq.mjs`;
 const DEVICE_GRANT = `${PROVIDER}/dist/index.mjs`;
 const CI_WORKFLOW = '../../.github/workflows/ci.yml';
+const SESSION_RESOURCE_CLAIM_FILTER = `	const {
+		[SIGN_IN_METHOD_CLAIM]: _ignoredMethod, [VERIFIED_DOMAIN_CLAIM]: _ignoredDomain, ...safeClaims
+	} = stripReservedClaims({`;
 // The seed's guard that writes a missing link under a fresh row id when another row holds its seed id.
 const SEED_ID_GUARD = 'VALUES (CASE WHEN EXISTS (SELECT 1 FROM "oauthClientResource" WHERE id = ${id})\n' +
   "          THEN ${id} || ':' || lower(hex(randomblob(8))) ELSE ${id} END, ${sqlString(clientId)}";
 // A filtered mutation can still exercise a parameterized suite with real D1 or Chromium.
 const MUTATION_TIMEOUT_MS = 5 * 60_000;
+// Real browser and D1 tests can share a capped run with three other mutant workers.
+const MUTATION_TEST_TIMEOUT_MS = 120_000;
 async function replaceFile(file, text) {
   const temporary = `${file}.mutation-tmp`;
   await writeFile(temporary, text);
@@ -23,6 +28,40 @@ async function replaceFile(file, text) {
 
 const mutations = [
   {
+    name: 'trust a Google hosted domain without verified email',
+    test: 'Google admission refuses unverified Workspace email',
+    edits: [['src/google.ts',
+      'payload.email_verified === true ? enterpriseDomain(payload.hd) : null',
+      'enterpriseDomain(payload.hd)']],
+  },
+  {
+    name: 'admit a Google hosted domain without an enabled runtime row',
+    test: 'Google admission refuses unlisted Workspace domain',
+    edits: [['src/google.ts',
+      'EXISTS (SELECT 1 FROM enterprise_domain WHERE domain = ? AND enabled = 1)',
+      '(? IS NOT NULL)']],
+  },
+  {
+    name: 'emit a stale Google domain from a passkey session',
+    test: 'a linked passkey session cannot carry the previous Google domain',
+    edits: [['src/sign-in-method.ts',
+      "return { amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey' };",
+      "return { amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey'," +
+        " [VERIFIED_DOMAIN_CLAIM]: verifiedDomain };"]],
+  },
+  {
+    name: 'give Google sessions WebAuthn proof',
+    test: 'Google Workspace admission resumes Workit OAuth',
+    edits: [['src/sign-in-method.ts', "[SIGN_IN_METHOD_CLAIM]: 'google',",
+      "[SIGN_IN_METHOD_CLAIM]: 'google', amr: ['webauthn'],"]],
+  },
+  {
+    name: 'disconnect the only sign-in method',
+    test: 'Google unlink refuses the last sign-in method',
+    edits: [['src/google.ts', 'AND (EXISTS (SELECT 1 FROM passkey WHERE userId = ?1)',
+      'AND (1 OR EXISTS (SELECT 1 FROM passkey WHERE userId = ?1)']],
+  },
+  {
     name: 'let the auth router log unexpected errors',
     test: 'an auth endpoint D1 fault returns a generic 500 without console output',
     edits: [['src/auth.ts', '    onAPIError: { throw: true },\n', '']],
@@ -30,12 +69,9 @@ const mutations = [
   {
     name: 'skip admission diagnostics when the auth handler throws',
     test: 'an auth endpoint D1 fault returns a generic 500 without console output',
-    edits: [['src/index.ts', `    let response: Response | undefined;
-    try {
-      response = await auth.handler(request);
-    } catch {
-      // A thrown provider error still needs the admission diagnostic.
-    }`, '    const response = await auth.handler(request);']],
+    edits: [['src/index.ts',
+      '      // A thrown provider error still needs the admission diagnostic.',
+      '      throw error;']],
   },
   {
     name: 'restore the untrimmed registration cookie name',
@@ -302,14 +338,15 @@ const mutations = [
   {
     name: 'save a recovery credential after the ticket was claimed',
     test: 'recovery credential insert refuses a ticket claimed after preflight',
-    edits: [['migrations/0005_staff_recovery.sql',
+    edits: [['migrations/0010_google_enterprise_domain.sql',
       "SELECT RAISE(ABORT, 'passkey recovery refused') WHERE changes() <> 1",
       "SELECT RAISE(ABORT, 'passkey recovery refused') WHERE 0"]],
   },
   {
     name: 'save a recovery credential after ticket expiry',
     test: 'recovery commit checks ticket expiry with 30 seconds of skew',
-    edits: [['migrations/0005_staff_recovery.sql', 'AND recoveryExpiresAt > (SELECT cutoff FROM admission_clock)', '']],
+    edits: [['migrations/0010_google_enterprise_domain.sql',
+      'AND recoveryExpiresAt > (SELECT cutoff FROM admission_clock)', '']],
   },
   {
     name: 'keep old sessions after recovery',
@@ -432,12 +469,14 @@ const mutations = [
     name: 'trust a redeemed device code without its approving passkey session',
     test: 'a redeemed code says passkey only while its approving passkey session',
     edits: [['src/sign-in-method.ts', '    if (!user || !sessionId) return null;\n',
-      "    if (!user) return null;\n    if (grantType === DEVICE_CODE_GRANT) return 'passkey';\n    if (!sessionId) return null;\n"]],
+      "    if (!user) return null;\n    if (grantType === DEVICE_CODE_GRANT) " +
+        "return { signInMethod: 'passkey', verifiedDomain: null };\n" +
+        "    if (!sessionId) return null;\n"]],
   },
   {
     name: 'trust an approving passkey session that has expired in place',
     test: 'a code approved by a passkey session that has since expired in place',
-    edits: [['src/sign-in-method.ts', '\n        AND expiresAt > ${DB_NOW}`)', '`)']],
+    edits: [['src/sign-in-method.ts', ' AND expiresAt > ${DB_NOW}`)', '`)']],
   },
   {
     name: 'judge a device decision by when the request arrived',
@@ -509,12 +548,12 @@ const mutations = [
   {
     name: 'let a resource policy set the access token amr',
     test: 'a resource\'s own claims never carry amr',
-    edits: [[PLUGIN, `	const { [SIGN_IN_METHOD_CLAIM]: _ignoredMethod, ...safeClaims } = stripReservedClaims({
+    edits: [[PLUGIN, `${SESSION_RESOURCE_CLAIM_FILTER}
 		...extensionClaims,
 		...perRequestClaims ?? {},
 		...pluginClaims,
 		...resourcePolicyClaims
-	});`, `	const { [SIGN_IN_METHOD_CLAIM]: _ignoredMethod, ...strippedClaims } = stripReservedClaims({
+	});`, `${SESSION_RESOURCE_CLAIM_FILTER.replace('...safeClaims', '...strippedClaims')}
 		...extensionClaims,
 		...perRequestClaims ?? {},
 		...pluginClaims
@@ -527,7 +566,7 @@ const mutations = [
   {
     name: 'let a resource policy set the access token sign-in method',
     test: 'a resource\'s own claims never carry amr',
-    edits: [[PLUGIN, '	const { [SIGN_IN_METHOD_CLAIM]: _ignoredMethod, ...safeClaims } = stripReservedClaims({',
+    edits: [[PLUGIN, SESSION_RESOURCE_CLAIM_FILTER,
       '	const safeClaims = stripReservedClaims({']],
   },
   {
@@ -743,6 +782,7 @@ async function createWorker(checkout) {
 function runTests(cwd, files, mutation, report) {
   return new Promise(done => {
     execFile(process.execPath, [vitest, 'run', ...files, '-t', mutation.test,
+      '--testTimeout', String(MUTATION_TEST_TIMEOUT_MS),
       '--reporter=default', '--reporter=./scripts/mutation-reporter.mjs'], {
       cwd, encoding: 'utf8', timeout: MUTATION_TIMEOUT_MS,
       env: { ...process.env, ID_TEST_WORKERS: '1', ID_MUTATION_REPORT: report,

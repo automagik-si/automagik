@@ -6,10 +6,15 @@ import { createAuth, type Env } from './auth';
 import { getCookies } from 'better-auth/cookies';
 import { APIError } from 'better-auth/api';
 import { inbound, readChallenge, whatsappEnabled } from './whatsapp';
-import { passkeySiteName } from './site';
-import { ADD_PASSKEY_HEADER, ADD_PASSKEY_ROUTES, PASSKEY_ACCOUNT_ROUTES, RECOVER_PASSKEY_ROUTES,
-  RECOVERY_CONTEXT_PREFIX, freshPasskeySession, FRESH_SIGN_IN_MS, passkeyView } from './passkeys';
-import { cleanupExpiredDeviceCodes, cleanupExpiredStrictAccess, cleanupOrphanUsers } from './cleanup';
+import { passkeySiteName, workspaceConnectionsUrl } from './site';
+import {
+  ADD_PASSKEY_HEADER, ADD_PASSKEY_ROUTES, PASSKEY_ACCOUNT_ROUTES, RECOVER_PASSKEY_ROUTES,
+  RECOVERY_CONTEXT_PREFIX, passkeyEnrollmentSession, FRESH_SIGN_IN_MS, passkeyView,
+} from './passkeys';
+import {
+  cleanupExpiredDeviceCodes, cleanupExpiredGoogleChallenges, cleanupExpiredStrictAccess,
+  cleanupOrphanUsers,
+} from './cleanup';
 import { authorizeCredential, checkRecovery, checkTicket, passkeyAdmissionFailure, recoveryRefusal,
   recoveryState, refusal } from './gate';
 import { ADMISSION_HEADER, ADMISSION_MESSAGES, DEFAULT_USER_NAME } from './admission';
@@ -17,6 +22,8 @@ import { GRANT_INVALIDATIONS, GRANT_STATUS } from './strict-oauth-grants';
 import { DEVICE_ROUTES, deviceDecision, deviceRoute, type DeviceSession } from './device-authorization';
 import { avatarClaimUrl, mutateAvatar, serveAvatar } from './avatar';
 import clients from '../clients.json';
+import { clearGoogleCookie, googleAccountMethods, googleEnabled, GOOGLE_BEGIN, GOOGLE_CALLBACK,
+  GOOGLE_FINISH, GOOGLE_LINK, GOOGLE_START, GOOGLE_UNLINK, takeGoogleChallenge } from './google';
 
 // The pages the Worker serves, each at its own address only.
 const PAGES = new Set(['/sign-in', '/consent', '/device', '/signed-in', '/account']);
@@ -96,6 +103,58 @@ function admissionError(error: unknown): Response {
   return Response.json(error.body, { status: 403, headers: { 'cache-control': 'no-store' } });
 }
 
+async function googleCallback(request: Request, env: Env, ctx: ExecutionContext) {
+  const callback = await takeGoogleChallenge(env.DB, request);
+  const signIn = (error: string, query?: string | null) =>
+    `/sign-in${query ? `?${query}` : ''}#google_error=${error}`;
+  const headers = new Headers({ 'cache-control': 'no-store' });
+  const redirect = (location: string) => {
+    headers.set('location', location);
+    return new Response(null, { status: 303, headers });
+  };
+  if (!callback) return redirect(signIn('failed'));
+  const { oauthQuery, sessionId } = callback.challenge;
+  headers.append('set-cookie', clearGoogleCookie);
+  const failed = sessionId ? '/account?google=failed' : signIn('failed', oauthQuery);
+  const origin = new URL(env.BETTER_AUTH_URL).origin;
+  const internalHeaders = new Headers(request.headers);
+  internalHeaders.set('origin', origin);
+  internalHeaders.set('content-type', 'application/json');
+  internalHeaders.set('accept', 'text/html');
+  internalHeaders.set('sec-fetch-mode', 'navigate');
+  internalHeaders.set('sec-fetch-site', 'same-origin');
+  internalHeaders.delete('referer');
+  try {
+    // Only this cookie-bound callback reaches the internal endpoint. Better Auth verifies
+    // the saved signed query again and resumes authorization after setting the session cookie.
+    const auth = createAuth(env, ctx, undefined, undefined, callback);
+    const response = await auth.handler(new Request(`${origin}/api/auth${GOOGLE_FINISH}`, {
+      method: 'POST', headers: internalHeaders,
+      body: JSON.stringify(oauthQuery ? { oauth_query: oauthQuery } : {}),
+    }));
+    const location = response.headers.get('location');
+    if (response.status >= 300 && response.status < 400 && location) {
+      for (const cookie of response.headers.getSetCookie()) headers.append('set-cookie', cookie);
+      return redirect(location);
+    }
+    if (!response.ok) return redirect(failed);
+    const data = await response.json() as {
+      googleError?: string; connected?: boolean; signedIn?: boolean;
+    };
+    if (data.googleError === 'invitation') return redirect(signIn('invitation', oauthQuery));
+    if (data.googleError === 'create') return redirect(signIn('create', oauthQuery));
+    if (data.googleError === 'link') return redirect('/account?google=conflict');
+    if (data.connected) return redirect('/account?google=connected');
+    if (data.signedIn) {
+      for (const cookie of response.headers.getSetCookie()) headers.append('set-cookie', cookie);
+      return redirect('/account');
+    }
+  } catch {
+    // Upstream, signature and storage errors never surface response data or credentials.
+  }
+  return redirect(failed);
+}
+
 const router = {
   async route(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     // A service whose host cannot carry the passkey site name answers nothing else.
@@ -141,8 +200,26 @@ const router = {
     }
     if (directPage(url.pathname)) return new Response('Not found', { status: 404 });
     const whatsappOn = whatsappEnabled(env);
+    const googleOn = googleEnabled(env);
     if (url.pathname === '/api/id/config') {
-      return Response.json({ phoneEnabled: false, whatsappEnabled: whatsappOn });
+      const connections = workspaceConnectionsUrl(env.WORKSPACE_CONNECTIONS_URL);
+      return Response.json({
+        phoneEnabled: false, whatsappEnabled: whatsappOn, googleEnabled: googleOn,
+        ...(connections ? { workspaceConnectionsUrl: connections } : {}) });
+    }
+    if (url.pathname === '/api/id/account/methods' && request.method === 'GET') {
+      const current = await createAuth(env, ctx).api.getSession({
+        headers: request.headers, query: { disableCookieCache: true, disableRefresh: true },
+      });
+      const methods = current &&
+        await googleAccountMethods(env.DB, current.user.id, current.session.id);
+      return Response.json(methods, {
+        status: methods ? 200 : 401, headers: { 'cache-control': 'no-store' },
+      });
+    }
+    if (url.pathname === `/api/auth${GOOGLE_CALLBACK}`) {
+      if (!googleOn || request.method !== 'GET') return new Response('Not found', { status: 404 });
+      return googleCallback(request, env, ctx);
     }
     if (url.pathname === '/api/id/app') {
       const name = NATIVE_APP_NAMES.get(url.searchParams.get('client_id') ?? '');
@@ -196,7 +273,7 @@ const router = {
       }
       if (ceremonyContext?.startsWith(RECOVERY_CONTEXT_PREFIX)) throw refusal('INVITATION_INVALID');
       if (addTarget === '/passkey/verify-registration') {
-        const owner = await freshPasskeySession(endpoint);
+        const owner = await passkeyEnrollmentSession(endpoint, env);
         if (owner.user.id !== userId) throw new APIError('FORBIDDEN');
         await authorizeCredential(env.DB, userId, credentialId, { purpose: 'add', sessionId: owner.session.id,
           freshUntil: new Date(owner.session.createdAt).getTime() + FRESH_SIGN_IN_MS });
@@ -236,6 +313,7 @@ const router = {
       // `/device`, `/device/approve` and `/device/deny` read, then update by id, and
       // `/device/token` would start a first-party session: none is offered.
       '/device/code',
+      ...(googleOn ? [GOOGLE_START, GOOGLE_LINK, GOOGLE_UNLINK] : []),
       ...(whatsappOn ? ['/whatsapp/start', '/whatsapp/status'] : []),
       ...ADD_PASSKEY_ROUTES.keys(), ...RECOVER_PASSKEY_ROUTES.keys(), ...PASSKEY_ACCOUNT_ROUTES,
     ]);
@@ -317,10 +395,20 @@ const router = {
       headers.set('content-type', 'application/json');
       request = new Request(url, { method: 'POST', headers, body: JSON.stringify({ token }) });
     }
+    if (path === GOOGLE_START) {
+      request = new Request(new URL(`/api/auth${GOOGLE_BEGIN}`, url), request);
+    }
     let response: Response | undefined;
     try {
       response = await auth.handler(request);
-    } catch {
+    } catch (error) {
+      if ((path === GOOGLE_START || path === GOOGLE_LINK || path === GOOGLE_UNLINK) &&
+          error instanceof APIError && error.statusCode >= 400 && error.statusCode < 500) {
+        const code = error.body?.code ?? 'GOOGLE_REQUEST_REFUSED';
+        return Response.json({ code }, {
+          status: error.statusCode, headers: { 'cache-control': 'no-store' },
+        });
+      }
       // A thrown provider error still needs the admission diagnostic.
     }
     if (recovery && recoverTarget === '/passkey/verify-registration') {
@@ -378,8 +466,9 @@ export default {
   },
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
     // Each sweep runs whatever the others do; a failure is reported after all of them.
-    const [orphans, deviceCodes, strictAccess] = await Promise.allSettled([
+    const [orphans, deviceCodes, strictAccess, googleChallenges] = await Promise.allSettled([
       cleanupOrphanUsers(env.DB), cleanupExpiredDeviceCodes(env.DB), cleanupExpiredStrictAccess(env.DB),
+      cleanupExpiredGoogleChallenges(env.DB),
     ]);
     if (orphans.status === 'fulfilled' && orphans.value > 0) {
       console.info('Automagik ID orphan cleanup', { removed: orphans.value });
@@ -392,6 +481,9 @@ export default {
     }
     if (orphans.status === 'rejected') throw new Error('Automagik ID orphan cleanup failed');
     if (deviceCodes.status === 'rejected') throw new Error('Automagik ID device code cleanup failed');
+    if (googleChallenges.status === 'rejected') {
+      throw new Error('Automagik ID Google challenge cleanup failed');
+    }
     if (strictAccess.status === 'rejected') throw new Error('Automagik ID strict access cleanup failed');
   },
 } satisfies ExportedHandler<Env>;

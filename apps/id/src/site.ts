@@ -39,3 +39,13 @@ export function passkeySiteName(env: { BETTER_AUTH_URL?: string; PASSKEY_RP_ID?:
   }
   return siteName;
 }
+
+/** Only an HTTPS link without embedded credentials may be exposed on the account page. */
+export function workspaceConnectionsUrl(value: string | undefined): string | undefined {
+  try {
+    const url = new URL(value ?? '');
+    if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
+  } catch {
+    // An invalid optional setting is never exposed to a browser.
+  }
+}

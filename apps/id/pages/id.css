@@ -246,3 +246,5 @@ noscript p{margin-top:16px;color:var(--muted)}
   *,*::before,*::after{transition:none !important}
   .spin{animation-duration:1.6s}
 }
+
+.google-offer{margin-top:12px}

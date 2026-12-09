@@ -179,10 +179,50 @@ unknown rows for investigation before taking traffic. Only desktop and Cloud
 skip consent. All entries receive `requirePKCE: true` and the supported grant
 and scope lists.
 
+## Optional Google Workspace sign-in
+
+Provision the Google client and enable production settings only after the owner
+approves the rollout. In Google Cloud, create an OAuth client of type **Web
+application**. Set the authorized redirect URI to
+`https://id.automagik.si/api/auth/callback/google`. Configure only the
+non-sensitive identity scopes `openid profile email` on the consent screen.
+Workspace API scopes and tokens belong to the app that connects Workspace, outside ID.
+
+Apply `0010_google_enterprise_domain.sql` with the other D1 migrations before
+deploying the Worker. Set `GOOGLE_CLIENT_ID` in the operator's environment and
+rerun `bun scripts/configure.ts` to write the Worker variable. Provision
+`GOOGLE_CLIENT_SECRET` from the secret store through Wrangler's stdin.
+
+```sh
+bun x --no-install wrangler secret put GOOGLE_CLIENT_SECRET --config wrangler.local.toml
+```
+
+Both values must be nonempty for the Google routes and controls to appear.
+Optionally pass `WORKSPACE_CONNECTIONS_URL` to the config script with an HTTPS URL
+such as `https://workit.automagik.si`. This enables the account page's link for
+connecting Workspace apps. ID never persists Google access, refresh or ID tokens,
+and keeps only synthetic email placeholders.
+
+Run the owner CLI from `apps/id` with the generated `wrangler.local.toml`.
+Use `--local` for Wrangler's local database. Use `--remote` only with the
+approved Cloudflare account and database. The domain below is an example.
+
+```sh
+bun scripts/enterprise-domain.ts --local add northwind.example
+bun scripts/enterprise-domain.ts --local list
+bun scripts/enterprise-domain.ts --local disable northwind.example
+```
+
+`add` enables or re-enables a lowercase, non-consumer DNS domain. `disable` stops
+new automatic admissions immediately. Existing linked Google subjects can still
+sign in. A fresh signed Google Workspace domain can accompany such a sign-in while
+Google verifies the person's membership. Other new users need an invitation.
+Keep real domain configuration private and supply it at runtime.
+
 ## Admission keys for sign-up and recovery
 
-Sign-up is invite only (RFC 0032, Decided 9). Invitations are Automagik Cloud
-records; this service stores no invitation and no invite code. It creates an
+Except for enabled Google Workspace domains, sign-up is invite only (RFC 0032, Decided 9).
+Invitations are Automagik Cloud records. ID stores admission ticket claims. It creates an
 account only for a request carrying an admission ticket: a compact JWS signed
 with Ed25519 (`alg: EdDSA`, a `kid` in its header) that Cloud issues after it
 redeems an invitation. The ticket's claims are `iss` (exactly `ADMISSION_ISSUER`),
@@ -202,7 +242,7 @@ Two Worker variables configure it, both public:
   (`d`) refuses every ticket.
 - `ADMISSION_ISSUER`: the HTTPS issuer URL the tickets name.
 
-With either missing, sign-up and recovery are unavailable. Passkey sign-in,
+With either missing, ticket-based sign-up and recovery are unavailable. Passkey sign-in,
 WhatsApp sign-in of an existing number and OIDC keep working. Put both in the operator's
 private environment and rerun `bun scripts/configure.ts`, which validates them,
 keeps only the public fields of each key and writes them to `wrangler.local.toml`.
@@ -274,12 +314,13 @@ then sign in with their new passkey.
 
 `wrangler.toml` carries one cron trigger (`17 * * * *`, hourly) that the deploy
 uploads with the Worker. Each run removes up to 100 users created more than
-24 hours ago that have no passkey, no phone number, no OAuth client and no live
+24 hours ago that have no passkey, phone number, Google link, OAuth client or live
 session: accounts left by a passkey ceremony that was never finished. Their
 sessions, accounts and registration challenges go in the same D1 transaction. A
 larger backlog clears over later runs. The same run removes up to 500 device
-authorization codes past their ten-minute expiry, whatever their state. The trigger needs no extra secret or
-permission. To pause it, remove the `[triggers]` table in a reviewed change and
+authorization codes past their ten-minute expiry, whatever their state, and up to
+500 expired Google challenges. The trigger needs no extra secret or permission. To pause it,
+remove the `[triggers]` table in a reviewed change and
 redeploy; the Worker's cron settings in the dashboard show the next run.
 
 ## Upload and check
@@ -305,8 +346,9 @@ sign-in on `https://id.automagik.si`. Confirm D1 migrations and seed records, se
 issuer/audience/nonce checks in each client, and WhatsApp-disabled behavior. Apply every migration, including
 `0002_whatsapp.sql`, `0003_admission.sql`, `0004_session_sign_in_method.sql`,
 `0005_staff_recovery.sql`, `0006_strict_oauth_grants.sql`,
-`0007_whatsapp_admission_name.sql` and `0009_device_authorization.sql` (the device
-grant's codes, and their end on staff recovery), before enabling the new configuration.
+`0007_whatsapp_admission_name.sql`, `0008_user_avatar.sql`,
+`0009_device_authorization.sql` and `0010_google_enterprise_domain.sql`
+before enabling the new configuration.
 Sessions issued before `0004` carry no sign-in method, so they can never add or delete a passkey;
 a new passkey sign-in can. Existing phone-account
 fields remain intact; the service does not migrate or link identities automatically. Never

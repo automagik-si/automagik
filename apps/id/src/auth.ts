@@ -15,6 +15,7 @@ import { sessionSignInMethod } from './sign-in-method';
 import { DEVICE_CODE_EXPIRES_IN, DEVICE_CODE_GRANT, DEVICE_CODE_INTERVAL,
   deviceAuthorizationRules } from './device-authorization';
 import { avatarClaimUrl } from './avatar';
+import { googleEnabled, googlePlugin, type GoogleCallback } from './google';
 
 function strictRedirectUri(uri: string, registered: readonly string[], defaultResult: boolean) {
   const url = new URL(uri);
@@ -43,6 +44,9 @@ export interface Env {
   PASSKEY_RP_ID: string;
   WHATSAPP_RECEIVING_NUMBER?: string;
   OMNI_INBOUND_TOKEN?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  WORKSPACE_CONNECTIONS_URL?: string;
   /** Public keys (a JWKS JSON string) that admission tickets are checked against. */
   ADMISSION_KEYS?: string;
   /** The issuer every admission ticket must name. */
@@ -53,7 +57,7 @@ export interface Env {
 export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
   authorizeRegistration?: (endpoint: GenericEndpointContext, userId: string, credentialId: string,
     ceremonyContext: string | null | undefined) => Promise<void>,
-  recovery?: Awaited<ReturnType<typeof checkRecovery>>) {
+  recovery?: Awaited<ReturnType<typeof checkRecovery>>, googleCallback?: GoogleCallback) {
   if (!env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length < 32) {
     throw new Error('BETTER_AUTH_SECRET must be provisioned');
   }
@@ -151,6 +155,7 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
       }),
       deviceAuthorizationRules(env.DB),
       strictOAuthGrants(env.DB),
+      ...(googleEnabled(env) ? [googlePlugin(env, origin, googleCallback)] : []),
       ...(whatsappEnabled(env) ? [whatsappPlugin(env)] : []),
     ],
   });

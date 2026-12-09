@@ -28,6 +28,7 @@ import { migrate } from './migrations';
 import { clientSeedSQL } from '../scripts/client-seed';
 import { admissions, TEST_ISSUER } from './admission';
 import { avatarUploads } from './avatar-fixtures';
+import { googleAuthorization, googleConfig, googleProvider } from './google-provider';
 
 const CONTRACT = [
   '/api/id/config', '/api/auth/get-session', '/api/auth/sign-out',
@@ -35,8 +36,13 @@ const CONTRACT = [
   '/api/auth/passkey/generate-authenticate-options', '/api/auth/passkey/verify-authentication',
   '/api/auth/passkey/generate-register-options', '/api/auth/passkey/verify-registration',
   '/api/auth/passkey/recover/generate-register-options', '/api/auth/passkey/recover/verify-registration',
-  '/api/auth/whatsapp/start', '/api/auth/whatsapp/status',
+  '/api/auth/whatsapp/start', '/api/auth/whatsapp/status', '/api/auth/sign-in/social',
   '/api/id/device/claim', '/api/id/device/approve', '/api/id/device/deny', '/api/id/app',
+];
+const GOOGLE_ACCOUNT_ROUTES = [
+  '/api/auth/callback/google', '/api/auth/google/link', '/api/auth/google/unlink',
+  '/api/auth/passkey/add/generate-register-options', '/api/auth/passkey/add/verify-registration',
+  '/api/id/account/methods',
 ];
 const PAGES = ['sign-in', 'consent', 'device', 'signed-in'] as const;
 const digest = (value: string) => createHash('sha256').update(value).digest('base64url');
@@ -50,12 +56,13 @@ describe('pages: files', () => {
     const called = [...script.matchAll(/['"`](\/api\/[^'"`?]*)/g)].map(match => match[1]);
     expect(called.length).toBeGreaterThan(8);
     for (const path of called) expect(CONTRACT, path).toContain(path);
-    // The only other addresses it builds are the sign-in page, with the query as it came or
-    // with the device page to come back to, and the device page itself.
+    // Google uses one checked endpoint. Local paths can only target sign-in and device pages.
     const others = [...script.matchAll(/['"`](\/[a-z][^'"`\s]*)/g)].map(match => match[1])
       .filter(path => !path.startsWith('/api/'));
-    expect([...new Set(others)].sort()).toEqual(['/device', '/device?user_code=${encodeURIComponent(code)}',
-      '/sign-in?${oauthQuery}', '/sign-in?return_to=${encodeURIComponent(here)}']);
+    expect([...new Set(others)].sort()).toEqual([
+      '/device', '/device?user_code=${encodeURIComponent(code)}', '/o/oauth2/v2/auth',
+      '/sign-in?${oauthQuery}', '/sign-in?return_to=${encodeURIComponent(here)}',
+    ]);
     // A sign-in goes back only to the device page, and only as this exact shape says.
     expect(script).toContain(String.raw`/^\/device(?:\?user_code=[A-Za-z0-9-]{1,32})?$/.test(back)`);
   });
@@ -185,7 +192,10 @@ describe('pages: files', () => {
     expect(html + js + css).not.toMatch(
       /localStorage|sessionStorage|indexedDB|document\.cookie|console\.|innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|https?:\/\//);
     expect([...new Set([...js.matchAll(/['"](\/api\/[^'"]+)['"]/g)].map(match => match[1]))].sort())
-      .toEqual(['/api/auth/get-session', '/api/auth/sign-out', '/api/id/avatar']);
+      .toEqual(['/api/auth/get-session', '/api/auth/google/link', '/api/auth/google/unlink',
+        '/api/auth/passkey/add/generate-register-options',
+        '/api/auth/passkey/add/verify-registration',
+        '/api/auth/sign-out', '/api/id/account/methods', '/api/id/avatar', '/api/id/config']);
   });
 });
 
@@ -234,7 +244,9 @@ async function freePort(): Promise<number> {
 
 // The real Worker with the real pages as its static assets, on a local port. `localhost` is
 // a secure context, so passkeys work as they do on the deployed origin.
-async function world(options: { whatsapp?: boolean } = {}) {
+async function world(options: {
+  whatsapp?: boolean; google?: Awaited<ReturnType<typeof googleProvider>>;
+} = {}) {
   if (!bundle) {
     await mkdir('.wrangler', { recursive: true });
     root = await mkdtemp('.wrangler/test-pages-');
@@ -259,7 +271,9 @@ async function world(options: { whatsapp?: boolean } = {}) {
       routerConfig: { has_user_worker: true, invoke_user_worker_ahead_of_assets: true },
       assetConfig: { html_handling: 'none' },
     },
-    outboundService: async () => { throw new Error('Unexpected outbound network request'); },
+    outboundService: options.google?.outbound ?? (async () => {
+      throw new Error('Unexpected outbound network request');
+    }),
     bindings: {
       BETTER_AUTH_URL: origin,
       // Local runs only: a passkey for localhost works on localhost and nowhere else.
@@ -268,6 +282,9 @@ async function world(options: { whatsapp?: boolean } = {}) {
       ADMISSION_KEYS: tickets.keys,
       ADMISSION_ISSUER: TEST_ISSUER,
       // The service's own test values: with both set, it offers WhatsApp.
+      ...(options.google ? {
+        ...googleConfig, WORKSPACE_CONNECTIONS_URL: 'https://connections.example/',
+      } : {}),
       ...(options.whatsapp ? { WHATSAPP_RECEIVING_NUMBER: RECEIVING, OMNI_INBOUND_TOKEN: INBOUND_TOKEN } : {}),
     },
   });
@@ -332,7 +349,9 @@ function expectOnlyContract(seen: { requests: string[] }, origin: string, exits:
     const url = new URL(raw);
     expect(url.origin, entry).toBe(origin);
     const fine = PAGES.some(page => url.pathname === `/${page}`) || url.pathname === '/id.css' ||
-      url.pathname === '/id.js' || url.pathname.startsWith('/assets/') || CONTRACT.includes(url.pathname);
+      url.pathname === '/id.js' || url.pathname.startsWith('/assets/') ||
+      CONTRACT.includes(url.pathname) ||
+      ['/account', '/account.js', '/account.css', ...GOOGLE_ACCOUNT_ROUTES].includes(url.pathname);
     expect(fine, entry).toBe(true);
   }
 }
@@ -650,8 +669,9 @@ describe('pages: a real browser on the real Worker', () => {
     } });
     const seen = watch(page);
     const enter = [`GET ${origin}/api/auth/oauth2/authorize`];
-    const check = (refusedCalls = 0) => {
-      expectOnlyContract({ requests: seen.requests.filter(entry => !enter.some(start => entry.startsWith(start))) }, origin, exits);
+    const check = (refusedCalls = 0, extraExits: string[] = []) => {
+      const requests = seen.requests.filter(entry => !enter.some(start => entry.startsWith(start)));
+      expectOnlyContract({ requests }, origin, [...exits, ...extraExits]);
       expectErrors(seen, refusedCalls);
       seen.errors.length = 0;
       seen.requests.length = 0;
@@ -662,6 +682,77 @@ describe('pages: a real browser on the real Worker', () => {
     };
     return { context, page, check, landed };
   }
+
+  test('Google sign-in and account controls follow configuration in Chromium', async ({ skip }) => {
+    if (!(await chromium())) return skip();
+    const disabled = await world();
+    const off = await visitor(disabled.origin, '192.0.2.70');
+    try {
+      await off.page.goto(`${disabled.origin}/sign-in`);
+      await off.page.getByRole('button', { name: 'Continue with a passkey' }).waitFor();
+      expect(await off.page.locator('#use-google').isHidden()).toBe(true);
+    } finally {
+      await off.context.close();
+    }
+    const google = await googleProvider();
+    const { origin, invite } = await world({ google });
+    const { context, page, check } = await visitor(origin, '192.0.2.71');
+    try {
+      await page.route(googleAuthorization + '?*', async (route: Route) => {
+        const callback = await google.callback(new URL(route.request().url()));
+        await route.fulfill({ status: 302, headers: { location: callback.href } });
+      });
+      await page.goto(await invite(`${origin}/sign-in`));
+      const signIn = page.getByRole('button', { name: 'Continue with Google' });
+      await signIn.waitFor();
+      expect(await signIn.isVisible()).toBe(true);
+      // Create the passkey account first, then link Google through the real callback and D1.
+      await page.locator('#create-passkey').click();
+      await page.locator('#sign-out').waitFor();
+      await page.goto(`${origin}/account`);
+      const workspace = page.getByRole('link', { name: 'Connect Workspace apps' });
+      await workspace.waitFor();
+      expect(await workspace.getAttribute('href')).toBe('https://connections.example/');
+      expect(await workspace.getAttribute('rel')).toBe('noopener noreferrer');
+      await page.getByRole('button', { name: 'Connect Google' }).click();
+      await page.getByText('Google connected.').waitFor();
+      expect(await page.locator('#connect-google').isHidden()).toBe(true);
+      await page.getByRole('button', { name: 'Disconnect Google' }).click();
+      await page.getByText('Google disconnected.').waitFor();
+      expect(await page.getByRole('button', { name: 'Connect Google' }).isVisible()).toBe(true);
+      check(0, [googleAuthorization]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('a Google-only user enrolls a passkey on the account page in Chromium', async ({ skip }) => {
+    if (!(await chromium())) return skip();
+    const google = await googleProvider();
+    const { origin, db } = await world({ google });
+    await db.prepare(`INSERT INTO enterprise_domain (domain, createdAt, updatedAt)
+      VALUES ('northwind.example', 0, 0)`).run();
+    const { context, page, check } = await visitor(origin, '192.0.2.72');
+    try {
+      await page.route(googleAuthorization + '?*', async (route: Route) => {
+        const callback = await google.callback(new URL(route.request().url()));
+        await route.fulfill({ status: 302, headers: { location: callback.href } });
+      });
+      await page.goto(`${origin}/sign-in`);
+      await page.getByRole('button', { name: 'Continue with Google' }).click();
+      await page.getByText('Google connected · northwind.example').waitFor();
+      await page.getByRole('button', { name: 'Add a passkey' }).click();
+      await page.getByText('Passkey added.', { exact: false }).waitFor();
+      expect(await page.getByText('1 passkey', { exact: true }).isVisible()).toBe(true);
+      const session = await db.prepare('SELECT signInMethod FROM session').first();
+      expect(session).toEqual({ signInMethod: 'google' });
+      await page.getByRole('button', { name: 'Disconnect Google' }).click();
+      await page.getByText('Google disconnected.').waitFor();
+      check(0, [googleAuthorization]);
+    } finally {
+      await context.close();
+    }
+  });
 
   test('the account page signs in with a real passkey, uploads and removes a profile picture', async ({ skip }) => {
     if (!(await chromium())) return skip();
@@ -1850,7 +1941,11 @@ async function stage(context: any, origin: string, scene: Scene, phone = false) 
   await page.route('https://cloud.example.com/**', (route: any) => route.fulfill({ status: 204 }));
   const seen = watch(page);
   await page.goto(`${origin}/${scene.page}${scene.query ? `?${scene.query}` : ''}${scene.hash ? `#${scene.hash}` : ''}`);
-  if (scene.view !== 'loading') await page.locator('#card[aria-busy="false"]').waitFor();
+  if (scene.view !== 'loading') {
+    await page.locator('#card[aria-busy="false"]').waitFor().catch((error: Error) => {
+      throw new Error(`${scene.name}: ${error.message}\n${seen.errors.join('\n')}`);
+    });
+  }
   await scene.act?.(page);
   // The pointer leaves the card, so no button is pictured or measured under it.
   await page.mouse.move(1, 1);

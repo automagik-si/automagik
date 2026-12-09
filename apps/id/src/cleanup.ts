@@ -21,9 +21,9 @@ export const STRICT_ACCESS_SWEEP_GRACE_MS = 5 * 60 * 1000;
 export const STRICT_ACCESS_BATCH_LIMIT = 500;
 
 // A user is an orphan only when every condition holds: older than the cutoff, no passkey, no
-// verified phone number (WhatsApp accounts have no passkey but sign in by phone), no OAuth
+// verified phone number, no Google account, no OAuth
 // client of its own, and no live session. The live-session guard is explicit rather than
-// relying on the invariant that a real account always has one of the other three: an expired
+// relying on the invariant that a real account always has another sign-in method: an expired
 // session row is cleanup's to remove with its user, a live one is in use. The date columns hold
 // ISO 8601 strings, which compare in time order.
 // The order makes LIMIT pick the same rows in every statement of the batch.
@@ -31,6 +31,7 @@ const ORPHANS = `SELECT u.id FROM "user" u
   WHERE u.createdAt < ?1
     AND NOT EXISTS (SELECT 1 FROM passkey p WHERE p.userId = u.id)
     AND u.phoneNumber IS NULL
+    AND NOT EXISTS (SELECT 1 FROM account a WHERE a.userId = u.id AND a.providerId = 'google')
     AND NOT EXISTS (SELECT 1 FROM oauthClient c WHERE c.userId = u.id)
     AND NOT EXISTS (SELECT 1 FROM session s WHERE s.userId = u.id AND s.expiresAt > ?2)
   ORDER BY u.createdAt, u.id LIMIT ?3`;
@@ -76,4 +77,10 @@ export async function cleanupExpiredStrictAccess(db: D1Database, now = Date.now(
     SELECT digest FROM strictOAuthAccess WHERE expiresAt <= ?1 ORDER BY expiresAt, digest LIMIT ?2
   )`).bind(cutoffSeconds, STRICT_ACCESS_BATCH_LIMIT).run();
   return result.meta.changes ?? 0;
+}
+
+export async function cleanupExpiredGoogleChallenges(db: D1Database, now = Date.now()) {
+  await db.prepare(`DELETE FROM google_challenge WHERE stateHash IN (
+    SELECT stateHash FROM google_challenge
+    WHERE expiresAt <= ? ORDER BY expiresAt LIMIT 500)`).bind(now).run();
 }

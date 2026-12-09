@@ -31,9 +31,11 @@
   let ticket = '';
   let recoveryLink = false;
   let recoveryTicket = '';
+  let googleError = '';
   if (page === 'sign-in' && window.location.hash) {
     const fragment = new URLSearchParams(window.location.hash.slice(1));
     recoveryLink = fragment.has('recover');
+    googleError = fragment.get('google_error') || '';
     const given = fragment.get(recoveryLink ? 'recover' : 'ticket') || '';
     if (/^[A-Za-z0-9_.-]{1,4096}$/.test(given)) {
       if (!recoveryLink) ticket = given;
@@ -169,6 +171,10 @@
   function show(view, focus) {
     for (const part of card.querySelectorAll('[data-view]')) part.hidden = part.dataset.view !== view;
     card.setAttribute('aria-busy', view === 'loading' ? 'true' : 'false');
+    const google = $('google-offer');
+    if (google) {
+      google.hidden = !googleOn || !!returnTo || !['passkey', 'offer', 'google'].includes(view);
+    }
     if (focus) focus.focus({ preventScroll: true });
   }
 
@@ -349,6 +355,7 @@
     !!navigator.credentials && typeof navigator.credentials.get === 'function' &&
     typeof navigator.credentials.create === 'function';
   let whatsappOn = false;
+  let googleOn = false;
   let signedIn = false;
   let proof = null;
 
@@ -442,7 +449,7 @@
     // Connecting a device needs a passkey: WhatsApp is not offered for it.
     $('whatsapp-offer').hidden = !whatsappOn || !!returnTo;
     who('genie');
-    say(line || (returnTo ? T.devicePasskey : T.passkey), tone);
+    say(line || googleFailure() || (returnTo ? T.devicePasskey : T.passkey), tone);
     show('passkey');
   }
   function passkeyTrouble(error, creating, recovering = false) {
@@ -870,6 +877,30 @@
     return true;
   }
 
+  function googleFailure() {
+    if (googleError === 'invitation') return T.invite;
+    if (googleError === 'create') return 'Choose a Google account that is new to Automagik ID.';
+    if (googleError === 'failed') return 'Could not sign in with Google. Try again.';
+    return '';
+  }
+
+  async function startGoogle() {
+    const button = $('use-google');
+    await act(button, 'Opening Google…', async () => {
+      try {
+        const body = hasRequest ? { oauth_query: oauthQuery } : {};
+        const result = await call('/api/auth/sign-in/social', body,
+          ticket ? { [TICKET_HEADER]: ticket } : undefined);
+        const url = new URL(result.url);
+        if (url.protocol !== 'https:' || url.host !== 'accounts.google.com' || url.username ||
+            url.password || url.pathname !== '/o/oauth2/v2/auth') throw problem('service');
+        window.location.assign(url.href);
+      } catch (error) {
+        say(invitation(error.code) || 'Could not sign in with Google. Try again.', 'oops');
+      }
+    });
+  }
+
   async function signIn() {
     if (recoveryLink) {
       if (!recoveryTicket || hasRequest) return recoveryRefused(T.recoverBad);
@@ -892,6 +923,7 @@
     product = name.value;
     // A config failure leaves passkeys usable and the WhatsApp option hidden.
     whatsappOn = config.status === 'fulfilled' && !!config.value && config.value.whatsappEnabled === true;
+    googleOn = config.status === 'fulfilled' && config.value?.googleEnabled === true;
     signedIn = current.status === 'fulfilled' && !!current.value && !!current.value.session;
     if (returnTo) {
       // Only a passkey session can connect a device; any other sign-in uses a passkey first.
@@ -903,7 +935,12 @@
     if (signedIn && !mustCreate && !hasRequest) return done(false);
     if (signedIn && !mustCreate && !mustBeFresh) return session();
     if (!webauthn) {
-      if (whatsappOn) return offer(T.unsupportedWhatsApp);
+      if (whatsappOn) return offer(googleFailure() || T.unsupportedWhatsApp);
+      if (googleOn) {
+        title('Sign in to', product || 'Automagik');
+        say(googleFailure() || 'Continue with your Google account.');
+        return show('google');
+      }
       return stop('Sign in to', product || 'Automagik', T.unsupported, T.unsupportedNote);
     }
     mood('wave');
@@ -1156,6 +1193,7 @@
   on('use-passkey', 'click', usePasskey);
   on('create-passkey', 'click', createPasskey);
   on('recover-passkey', 'click', recoverPasskey);
+  on('use-google', 'click', startGoogle);
   on('use-whatsapp', 'click', () => startWhatsApp($('use-whatsapp')));
   on('start-whatsapp', 'click', () => startWhatsApp($('start-whatsapp')));
   on('offer-passkey', 'click', leaveWhatsApp);

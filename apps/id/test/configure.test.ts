@@ -73,7 +73,7 @@ test('admission keys and issuer are written for the Worker, public parts only', 
 test('without admission keys nothing is written for them, and sign-up stays closed', async () => {
   const run = configure('https://id.automagik.si');
   expect(run.status, run.stderr).toBe(0);
-  expect(run.stderr).toContain('ADMISSION_KEYS is not set: no account can be created');
+  expect(run.stderr).toContain('ADMISSION_KEYS is not set: ticket-based sign-up is unavailable');
   expect(await readFile(resolve(dir, 'wrangler.local.toml'), 'utf8')).not.toContain('ADMISSION_');
 });
 
@@ -145,4 +145,25 @@ test('an invalid origin writes no route', async () => {
     expect(run.status, origin).not.toBe(0);
     await expect(stat(resolve(dir, 'wrangler.local.toml')), origin).rejects.toThrow();
   }
+});
+
+test('local config writes Google settings without the client secret', async () => {
+  const run = configure('https://id.automagik.si', {
+    GOOGLE_CLIENT_ID: ' test-client-id ',
+    GOOGLE_CLIENT_SECRET: 'test-secret',
+    WORKSPACE_CONNECTIONS_URL: 'https://connections.example',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const file = resolve(dir, 'wrangler.local.toml');
+  expect((await readFile(file, 'utf8')) + run.stdout + run.stderr).not.toContain('test-secret');
+  const config = unstable_readConfig({ config: file }, { hideWarnings: true });
+  expect(config.vars).toMatchObject({
+    GOOGLE_CLIENT_ID: 'test-client-id', WORKSPACE_CONNECTIONS_URL: 'https://connections.example/',
+  });
+  expect(config.vars).not.toHaveProperty('GOOGLE_CLIENT_SECRET');
+  const invalid = configure('https://id.automagik.si', {
+    WORKSPACE_CONNECTIONS_URL: 'http://connections.example',
+  });
+  expect(invalid.status).not.toBe(0);
+  expect(invalid.stderr).toContain('WORKSPACE_CONNECTIONS_URL must be an HTTPS URL');
 });

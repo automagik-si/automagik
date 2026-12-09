@@ -14,8 +14,8 @@ person is and nothing more. Products key on the `(issuer, sub)` pair it returns 
 keep their own roles, organisations and entitlements.
 
 It is one Cloudflare Worker with one D1 database, built on Better Auth under its MIT
-license. Passkeys are the sign-in method. There is no email, password, social sign-in
-or sign-up form. Products connect through OpenID Connect with a code flow and S256
+license. Passkeys are the primary sign-in method. Operators can enable Google sign-in
+and inbound WhatsApp proof. Products connect through OpenID Connect with a code flow and S256
 PKCE. Clients come from a reviewed seed list in the repository.
 
 This RFC records what is built, the contracts products may rely on, the
@@ -38,8 +38,11 @@ A small service of our own gives:
 ## Decided
 
 1. **Better Auth in one Worker with D1** (owner). No other provider, no secondary store.
-2. **Passkeys first.** Account creation works without a prior session, but only with
-   an admission ticket (Decided 9). No email, password, social sign-in or sign-up form.
+2. **Passkeys first.** Passkey account creation needs an admission ticket (Decided 9).
+   Google OAuth sign-in is optional and requires both `GOOGLE_CLIENT_ID` and
+   `GOOGLE_CLIENT_SECRET`. It requests only the non-sensitive identity scopes
+   `openid profile email`. Email and password sign-in are outside the public surface.
+   Google linking is always an explicit action on `/account`.
 3. **Passkey site name `automagik.si`** (owner, 2026-11-11), read from a setting. The
    service refuses to start on a host outside it.
 4. **The public name is `id.automagik.si`** (owner, 2026-11-18). It is the issuer
@@ -52,13 +55,15 @@ A small service of our own gives:
 7. **No automatic migration** from another provider's principals.
 8. **The free product stays one human per instance** (owner, 2026-11-18), as RFC 0024's
    Decided 2 says. Many people working together is Cloud.
-9. **Invite only, as Arca** (owner, 2026-11-18). Invitations stay Cloud records:
+9. **Invite only by default** (owner, 2026-11-18). Invitations stay Cloud records:
    single use, with an expiry, revocable, minted by staff and named by project. The ID
-   stores no invitation and no code. It creates an account only when the request
-   carries an admission ticket: a short-lived token Cloud signs after it redeems an
-   invitation, checked against public keys in the ID's config, used once (its id is
-   kept in D1). With no admission key configured, no account can be created. A first
-   phone proof for an unknown number needs a ticket too.
+   stores no invitation and no code. An admission ticket is a short-lived token Cloud
+   signs after it redeems an invitation, checked against public keys in ID's config
+   and used once (its id is kept in D1). A new passkey or WhatsApp account always
+   needs a ticket. A new Google account can sign up without one only when its signed
+   Google ID token has `email_verified: true` and a valid hosted domain (`hd`) that
+   matches an enabled D1 `enterprise_domain` row. The owner configures domains at runtime
+   with `apps/id/scripts/enterprise-domain.ts`.
 10. **Recovery: staff recovery tickets now, recovery codes later** (owner, 2026-11-18).
     A person who lost every passkey asks staff, who check it is them the way they hand
     out invitations, then mint a recovery ticket: the admission ticket naming the
@@ -76,8 +81,8 @@ A small service of our own gives:
   database and zone identifiers never sit in tracked files; `scripts/configure.ts`
   writes an ignored local config from the operator's environment.
 - **One D1 database.** Users, passkeys, sessions, WebAuthn challenges, OAuth codes,
-  grants, consents, refresh tokens, signing keys, rate-limit counters and WhatsApp
-  challenges all live in D1. The session cookie cache is off. There is no other store.
+  grants, consents, refresh tokens, signing keys, rate-limit counters, Workspace
+  admission domains and sign-in challenges all live in D1. The session cookie cache is off.
 - **Better Auth 1.7.21, pinned exactly**, with its passkey plugin, its OAuth provider
   plugin and its JWT plugin, all at 1.7.21. Upgrades are reviewed changes.
 - **OIDC code flow.** Scopes `openid`, `profile` and `offline_access`. Grants
@@ -110,10 +115,18 @@ A small service of our own gives:
   creates one. It never selects or changes the browser's passkey account, so a phone
   identity is a separate identity. Without both settings, the phone routes are 404.
   The older outbound phone-code path is gone.
+- **Optional Google sign-in.** The Worker exchanges the authorization code using
+  S256 PKCE, a one-time state bound to a Secure, HttpOnly, SameSite=Lax cookie, and
+  a nonce. It verifies the Google ID token's RS256 signature against Google's JWKS,
+  issuer, audience, expiry and nonce. ID stores Google's stable subject in the account
+  link and discards all Google tokens. ID uses no Google Workspace APIs. A profile
+  picture may be imported from a Google image host, sanitized and served locally.
 - **The placeholder email.** Better Auth needs a unique email per user, so each
   account gets a random `<uuid>@id.invalid`. It is never mailed. The Worker strips
   `email` and `emailVerified` from every JSON response and replaces any `@id.invalid`
-  string with the display name. No email scope exists.
+  string with the display name. ID never stores or returns a raw user email address.
+  ID's own OIDC provider offers no email scope. Google's inbound identity scope
+  supplies verification status. The address itself is discarded.
 - **Never in a release.** `apps/id/` is deployed by the owner's workflow
   (`apps/id/DEPLOY.md`). No release lane builds or attaches it.
 
@@ -137,10 +150,26 @@ Content-Security-Policy. Without the `PAGES` binding both routes answer 501.
 - **The principal.** `(iss, sub)`. `sub` is the Better Auth user id, stable for the
   life of the database. Products key every record on this pair, never on a name, a
   phone number or an email. A passkey account and a phone account of the same person
-  are two principals until linking exists (question (f)).
+  are separate principals (question (f)).
+- **Linking.** An authenticated person can connect Google from `/account` with a new
+  Google proof bound to the initiating ID session. A Google subject linked to a
+  different ID principal is refused. ID never matches or merges accounts by email.
+  A person can disconnect Google when another usable sign-in method exists. A fresh
+  Google session can enroll the account's first passkey. Subsequent passkey sign-ins
+  keep the same principal.
 - **Claims.** ID token: `iss`, `sub`, `aud`, `exp`, `iat`, `nonce` when sent, and the
-  `profile` claims, whose `name` is the placeholder "Automagik user". No email, no
-  phone number, no groups, no roles. Userinfo returns the same subject and no email.
+  `profile` claims include a display name and a local avatar URL when set. UserInfo
+  returns the same subject. Email, phone number, groups and roles are absent.
+  Both ID tokens under `openid profile` and RFC 9068 `at+jwt` access tokens can
+  carry `https://id.automagik.si/sign_in_method` with `passkey`, `whatsapp` or `google`.
+  The unexpired session that authorized the grant determines the value. Only a passkey
+  ceremony supplies `amr: ["webauthn"]`. Only a Google sign-in session with a verified
+  Workspace domain from that sign-in supplies `https://id.automagik.si/verified_domain`.
+  A later sign-in with a linked passkey carries no domain proof, so a person who has
+  left the Workspace cannot regain automatic membership by signing in with their passkey.
+  Refresh, expired, unknown and legacy sessions supply none of these claims. Client
+  `claims` parameters cannot set them. Device code approval still requires a live
+  passkey session.
 - **The client seed list.** `apps/id/clients.json`: client id, name, type, token
   endpoint auth method, exact redirect URIs, `skipConsent`, `disabled`. Adding or
   changing a client is a reviewed change to that file. Cloud's callback is still an
@@ -292,9 +321,9 @@ Each has a recommendation; the owner's decision is pending.
 
 - **(a) Is the free or self-hosted product one human per instance?** Decided: yes
   (Decided 8).
-- **(b) Open sign-up or invite-only?** Decided: invite-only, as Arca (Decided 9). RFC
-  0024's one-use signup links from an operator job are superseded by the admission
-  ticket: there is no admin key to mint them.
+- **(b) Open sign-up or invite-only?** Decided: invite-only with the runtime Google
+  Workspace exception in Decided 9. Admission tickets replace RFC 0024's
+  one-use signup links.
 - **(c) What does recovery look like?** Decided: a staff recovery ticket now, recovery
   codes later (Decided 10).
 - **(d) What is the public name?** Decided: `id.automagik.si` (Decided 4), before any

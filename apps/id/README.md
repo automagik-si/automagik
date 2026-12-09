@@ -4,15 +4,15 @@ One identity for Automagik products, implemented with Better Auth 1.7.21 (MIT),
 its matching passkey and OAuth provider plugins, and a Cloudflare Worker with D1.
 This service deploys independently; repository releases never package it.
 
-Sign-up is invite only (RFC 0032, Decided 9). Passkey registration creates an
+Sign-up is invite only by default (RFC 0032, Decided 9). Passkey registration creates an
 account without a prior session, but only for a request carrying an admission
 ticket in the `X-Automagik-Admission` header: a short-lived Ed25519 JWS that
 Automagik Cloud signs after it redeems an invitation, checked against the public
 keys in `ADMISSION_KEYS` and the issuer in `ADMISSION_ISSUER`. Invitations stay
 Cloud records. ID records admission ticket claims in D1. Without a
 valid, unused ticket, `generate-register-options` answers 403 before any row is
-written; with no admission key configured, no account can be created, while
-sign-in and OIDC keep working. One ticket reserves one user row: a retry after a
+written. With no admission key configured, ticket-based sign-up is unavailable. One ticket
+reserves one user row: a retry after a
 cancelled prompt reuses it (at most ten ceremonies per ticket), and only the
 first ceremony to finish takes the ticket; the others are refused. The
 credential insert checks the ticket's expiry with the same 30-second clock skew
@@ -28,8 +28,8 @@ header and the refusals.
 Passkey registration needs no prior session. The authenticator
 must support a discoverable credential and user verification. Authentication uses
 discoverable credential options without requiring a username. The pages start the
-authenticator from an explicit passkey action. No email, password, social login
-or public OAuth client registration is exposed.
+authenticator from an explicit passkey action. Email and password sign-in and public
+OAuth client registration are outside the public surface.
 
 For account recovery (RFC 0032, Decided 10), staff verify the person separately
 and send a one-time recovery link. It carries a ticket with `use: "recover"`
@@ -43,15 +43,18 @@ valid until they expire. Self-service recovery codes are later work.
 A signed-in person can add a second passkey to their account, list, rename and
 delete their passkeys (routes in PAGES-CONTRACT.md). These
 routes never create an account; the account-creation routes keep stripping the
-session. Adding and deleting need a fresh sign-in: a session created by a passkey
-ceremony less than five minutes ago. Each session records the ceremony that made
+session. Adding or deleting a passkey requires a passkey session less than five
+minutes old. A fresh, linked Google session can enroll a first passkey. Each session
+records the ceremony that made
 it (`session.signInMethod`, migration `0004`) and `src/passkeys.ts` checks that and
 `session.createdAt` itself. Better Auth's `session.freshAge` is not used: it is one
 global setting, also behind `/list-sessions`, and cannot tell a passkey sign-in
 from a WhatsApp one. An account can delete its last passkey only when WhatsApp
 sign-in is enabled and it has a verified phone number usable for that sign-in.
 Another person's passkey ID answers exactly like a missing one.
-The account page is later work.
+The account page supports explicit Google linking. The Google proof uses
+`openid profile email`. New Google subjects need an invitation unless
+their verified hosted domain is enabled in D1. See [DEPLOY.md](DEPLOY.md).
 
 Better Auth's user schema requires a unique email. Accounts receive a random
 address under the reserved `.invalid` domain solely for that database field.
@@ -95,8 +98,9 @@ all, and Better Auth refuses to touch a session of another person.
 Requesting passkey registration options creates the user row before a passkey
 exists. A scheduled run (hourly cron in `wrangler.toml`, `src/cleanup.ts`) removes
 up to 100 such users per run once they are a day old and still have no passkey,
-phone number, OAuth client or live session, with their sessions, accounts and
-challenges. The same run removes up to 500 expired device authorization codes.
+phone number, Google link, OAuth client or live session, with their sessions, accounts
+and challenges. The same run removes up to 500 expired device codes and 500 expired
+Google challenges.
 
 Sessions, WebAuthn and WhatsApp challenges, admission ticket ids, OAuth codes, grants, signing keys,
 and rate limits live in D1. There is no secondary storage or session cookie cache.

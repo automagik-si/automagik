@@ -3,10 +3,12 @@ import {
 } from 'better-auth/api';
 import type { BetterAuthPlugin, GenericEndpointContext } from 'better-auth';
 import type { Env } from './auth';
+import { GOOGLE_FINISH, googleEnabled } from './google';
 import { whatsappEnabled } from './whatsapp';
 
 // Passkeys on an existing account. Adding or deleting a passkey needs
-// a session created by a passkey ceremony less than five minutes ago. Better Auth's own
+// a fresh passkey session. A fresh Google session can enroll the account's first passkey.
+// Better Auth's own
 // session.freshAge is not used: it is one global setting (it also governs /list-sessions),
 // and it cannot tell a passkey sign-in from a WhatsApp one. So each session records the
 // ceremony that created it, and this file checks that and session.createdAt explicitly.
@@ -34,6 +36,7 @@ const SIGN_IN_METHODS: Record<string, string> = {
   '/passkey/verify-authentication': 'passkey',
   '/passkey/verify-registration': 'passkey',
   '/whatsapp/status': 'whatsapp',
+  [GOOGLE_FINISH]: 'google',
 };
 
 // WhatsApp looks up the verified sender as "+" followed by 8 to 15 digits.
@@ -71,9 +74,16 @@ function requireFreshPasskeySession(session: SessionRecord | null) {
 }
 
 /** The authoritative owner session and its original freshness deadline for a key change. */
-export async function freshPasskeySession(ctx: GenericEndpointContext) {
+export async function passkeyEnrollmentSession(ctx: GenericEndpointContext, env: Env) {
   const session = await getAuthoritativeSessionFromCtx(ctx);
   if (!session) throw unauthorized();
+  const current = (session as SessionRecord).session;
+  if (current.signInMethod === 'google' && googleEnabled(env) &&
+      Date.now() - new Date(current.createdAt).getTime() < FRESH_SIGN_IN_MS &&
+      await env.DB.prepare(`SELECT 1 FROM account WHERE userId = ?1 AND providerId = 'google'
+        AND NOT EXISTS (SELECT 1 FROM passkey WHERE userId = ?1)`).bind(session.user.id).first()) {
+    return session;
+  }
   requireFreshPasskeySession(session as SessionRecord);
   return session;
 }
@@ -89,7 +99,10 @@ function passkeyId(body: unknown, extra: string[] = []): string {
 export function passkeyAccountPlugin(env: Env): BetterAuthPlugin {
   return {
     id: 'automagik-passkey-account',
-    schema: { session: { fields: { signInMethod: { type: 'string', required: false, input: false } } } },
+    schema: { session: { fields: {
+      signInMethod: { type: 'string', required: false, input: false },
+      verifiedDomain: { type: 'string', required: false, input: false, returned: false },
+    } } },
     init: () => ({ options: { databaseHooks: {
       session: { create: { before: async (_session, ctx) => ({
         data: { signInMethod: SIGN_IN_METHODS[ctx?.path ?? ''] ?? null },
@@ -102,7 +115,7 @@ export function passkeyAccountPlugin(env: Env): BetterAuthPlugin {
     hooks: { before: [{
       matcher: ctx => ADD_TARGETS.has(ctx.path ?? '') && Boolean(ctx.headers?.get(ADD_PASSKEY_HEADER)),
       handler: createAuthMiddleware(async ctx => {
-        await freshPasskeySession(ctx);
+        await passkeyEnrollmentSession(ctx, env);
         // Adding a passkey keeps the current session; it never starts another one.
         if (ctx.path === '/passkey/verify-registration') {
           const body = ctx.body && typeof ctx.body === 'object' ? ctx.body : {};
