@@ -436,7 +436,14 @@ function expectErrors(seen: { errors: string[] }, refusedCalls = 0) {
 }
 const heading = (page: any) => page.locator('#title').innerText().then((text: string) => text.replace(/\s+/g, ' ').trim());
 const said = (page: any) => page.locator('#say').innerText().then((text: string) => text.replace(/\u00a0/g, ' '));
-const view = (page: any) => page.locator('#card [data-view]:not([hidden])').getAttribute('data-view');
+// The Google-only screen is no part of the card: the page hides every [data-view] part and leaves
+// the Google offer after its slot. So `google` is the view with no part shown and that offer shown.
+const shownPart = '#card [data-view]:not([hidden])';
+const googleOnly = '#card:not(:has([data-view]:not([hidden]))) #google-offer:not([hidden])';
+const viewAt = (page: any, name: string) =>
+  page.locator(name === 'google' ? googleOnly : `#card [data-view="${name}"]:not([hidden])`);
+const view = (page: any): Promise<string> => page.locator(`${shownPart}, ${googleOnly}`)
+  .evaluate((node: HTMLElement) => node.dataset.view ?? 'google');
 const onPhone = (page: any): Promise<boolean> => page.evaluate(`matchMedia('(hover: none) and (pointer: coarse)').matches`);
 
 // ---- The QR code, read back the way a phone's camera would ---------------------------
@@ -2373,7 +2380,8 @@ const scenes: Scene[] = [
   accountScene('09-added', 'Backup saved. You have 2 ways in now!', { count: 2, label: 'Add a passkey', mood: 'jump' }, {
     api: { ...standby, [LIST]: { json: rows(1) } }, act: addKey,
     more: async (page, calls) => {
-      expect(await page.locator('#keys .key-row-new .new-key').innerText()).toBe('New');
+      // The label as the page wrote it: the approved style shows it in capitals (innerText gives NEW).
+      expect(await page.locator('#keys .key-row-new .new-key').textContent()).toBe('New');
       expect(await page.locator('#key-sky .key-star-new').count()).toBe(1);
       expect(await page.locator('#key-sky .key-line-new').count()).toBe(1);
       const [add] = made(calls, ADD_VERIFY);
@@ -2524,9 +2532,9 @@ const scenes: Scene[] = [
     api: { ...googleOn, ...linked, [SESSION]: sessionReply(290000, 'google') },
     more: async (page, calls) => {
       expect(await page.locator('#key-plus').isEnabled()).toBe(true);
-      await paused(page);
-      await page.clock.runFor(11000);
-      await expect.poll(() => said(page)).toBe(googleOld);
+      // The page set its five-minute timer while loading, before any test clock could be put in
+      // (a clock installed now cannot fire it): the last ten seconds are waited for real.
+      await expect.poll(() => said(page), { timeout: 15000 }).toBe(googleOld);
       expect(await page.locator('#ways-actions').isHidden()).toBe(true);
       expect(made(calls, AUTH_OPTIONS)).toEqual([]);
     },
@@ -2682,7 +2690,7 @@ async function stage(context: any, origin: string, scene: Scene, phone = false) 
   if (scene.destination) await page.waitForURL(`${origin}/${scene.destination}`);
   // The pointer leaves the card, so no button is pictured or measured under it.
   await page.mouse.move(1, 1);
-  await page.locator(`#card [data-view="${scene.view}"]:not([hidden])`).waitFor();
+  await viewAt(page, scene.view).waitFor();
   await expect.poll(() => said(page), { timeout: 10000, message: scene.name }).toBe((phone && scene.sayOnPhone) || scene.say);
   if (scene.ways) {
     const { count, skeletons, status, mood, label, note } = scene.ways;
