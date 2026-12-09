@@ -521,7 +521,7 @@ test('the title face is the brand\'s: Fredoka from docs/brand, at its three weig
   assert.deepEqual(theme.match(/--bt-head-font:[^;]+;/g), ['--bt-head-font:Fredoka,"DM Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;'])
   assert.ok(css.includes('--head:var(--bt-head-font);'))
   // Nothing set in the title face carries a weight of its own: a heavier Fredoka is heavier than the logo.
-  assert.equal(css.match(/font:[^;}]*var\(--head\)/g).length, 44)
+  assert.equal(css.match(/font:[^;}]*var\(--head\)/g).length, 37)
   assert.deepEqual(css.match(/font:[^;}]*var\(--head\)/g).filter(rule => !/^font:var\(--weight-(?:title|strong|label)\) /.test(rule)), [])
   // Each heading's weight, size and line height are the brand's, and its letter spacing reaches its
   // own brand token through the theme's variable, with only the leading zero CSS drops put back.
@@ -849,8 +849,8 @@ test('the family drawer on every page: the piece\'s markup with Automagik in the
     for (const part of ['<main id="main">', '</main>', '<footer class="site-footer">']) assert.ok(wrapped.includes(part), `${route} ${part}`)
     assert.ok(html.endsWith(`\n${drawer}\n${pageScripts}</body></html>\n`), route)
     assert.equal(html.split('data-family-drawer').length, 2, route)
-    // The piece's stylesheet loads before the site's, which holds the host's side, followed by privacy.css.
-    assert.ok(html.includes('<link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/assets/family/family.css"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/privacy.css"></head>'), route)
+    // The piece's stylesheet loads before the site's, which holds the host's side, followed by movement.css and privacy.css.
+    assert.ok(html.includes('<link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/assets/family/family.css"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/movement.css"><link rel="stylesheet" href="/privacy.css"></head>'), route)
     // With script off the button leads to the footer's sitemap, which every page has.
     assert.ok(html.includes('<div id="sitemap" class="wrap footer-grid">'), route)
     // The site sets no theme attribute: the visitor's system picks, in the drawer too.
@@ -1312,4 +1312,21 @@ test('privacy.css isolates privacy page and toast rules and follows brand typogr
   assert.match(privacyCss, /:focus-visible/)
   assert.match(privacyCss, /@media \(prefers-reduced-motion:no-preference\)\{/)
   assert.doesNotMatch(privacyCss, /overflow-x\s*:\s*hidden/i)
+})
+
+test('movement.css isolates movement homepage and Workit/Costit rules using brand tokens only', () => {
+  local('/movement.css')
+  for (const route of routes) {
+    assert.ok(htmlAt(route).includes('<link rel="stylesheet" href="/movement.css">'), `${route} loads /movement.css`)
+  }
+  const movementCss = read('movement.css')
+  const headFonts = movementCss.match(/font:[^;}]*var\(--head\)/g) ?? []
+  assert.equal(headFonts.length, 7, 'movement.css styles headings/pills in var(--head)')
+  assert.deepEqual(headFonts.filter(rule => !/^font:var\(--weight-(?:title|strong|label)\) /.test(rule)), [])
+  assert.doesNotMatch(movementCss, /#[0-9a-f]{3,8}\b|rgba?\(/i, 'movement.css uses brand tokens only (no raw hex or rgb/rgba)')
+  assert.doesNotMatch(movementCss, /arca/i, 'movement.css never styles or animates Arca')
+  const motionBlock = movementCss.indexOf('@media (prefers-reduced-motion:no-preference){')
+  assert.ok(motionBlock > 0, 'movement.css guards motion under prefers-reduced-motion:no-preference')
+  assert.doesNotMatch(movementCss.slice(0, motionBlock), /\banimation\s*:/i, 'no unguarded animations outside prefers-reduced-motion')
+  assert.doesNotMatch(movementCss, /overflow-x\s*:\s*hidden/i)
 })
