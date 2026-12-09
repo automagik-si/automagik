@@ -427,16 +427,31 @@ export function mirrorTool(host) {
               if (captured.decide()) continue
               let outcome
               try {
-                // A nested card's dialog also closes when the agent takes the question back.
-                const signal = nestedRun === undefined || permission.signal === undefined || exec.signal === undefined
-                  ? exec.signal : AbortSignal.any([exec.signal, permission.signal])
+                // The dialog lives as long as both the turn and the question: it also closes when
+                // the agent takes only the question back (acp.js onPermission), while the turn and
+                // other calls go on. A nested card's closes at a newer question too; the card's own
+                // keeps answering the first (acp.js `answered`).
+                const questionEnds = nestedRun === undefined ? permission.answered : permission.signal
+                const signal = questionEnds === undefined || exec.signal === undefined
+                  ? exec.signal ?? questionEnds : AbortSignal.any([exec.signal, questionEnds])
                 outcome = await ask(host, live, tool, exec, permission, { signal })
               } catch (error) {
                 if (!dispatched) throw error
                 outcome = 'rejected'
               }
+              // Stop wins over a decision the dialog already took: a Stop that lands before this
+              // line answers cancelled, never the dialog's allow.
+              if (exec.signal?.aborted === true) {
+                permission.answer({ outcome: { outcome: 'cancelled' } })
+                continue
+              }
               // The agent took this question back during its dialog: cancelled, never a no.
               if (nestedRun !== undefined && permission.signal?.aborted === true && exec.signal?.aborted !== true) {
+                permission.answer({ outcome: { outcome: 'cancelled' } })
+                continue
+              }
+              // The card's own question is already answered (withdrawn): the dialog's answer goes nowhere.
+              if (nestedRun === undefined && permission.answered?.aborted === true && exec.signal?.aborted !== true) {
                 permission.answer({ outcome: { outcome: 'cancelled' } })
                 continue
               }
@@ -470,6 +485,10 @@ export function mirrorTool(host) {
               const signal = question.signal === undefined || exec.signal === undefined
                 ? exec.signal ?? question.signal : AbortSignal.any([exec.signal, question.signal])
               const outcome = await ask(host, live, nested, exec, question, { review: false, signal })
+              if (exec.signal?.aborted === true) {
+                question.answer({ outcome: { outcome: 'cancelled' } })
+                continue
+              }
               if (live.policyManaged === true && outcome === 'allowed-once') captured.answer(outcome)
               else question.answer(optionFor(outcome, question.options))
               continue

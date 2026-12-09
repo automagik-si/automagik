@@ -22,6 +22,9 @@ const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
 const unixOnly = { skip: process.platform === 'win32' ? 'the fake CLIs use a POSIX shebang' : false }
 const NATIVE = Object.keys(AGENTS).filter(id => isNative(AGENTS[id]))
 const PATH_NATIVE = NATIVE.filter(id => AGENTS[id].cliInstall?.managedOnly !== true)
+// The native agents with no bridge: all but a row that proved its tool naming (`bridge: true`,
+// Hermes, hermes-bridge.test.js).
+const NO_BRIDGE = NATIVE.filter(id => AGENTS[id].bridge !== true)
 const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`
 
 // A fake CLI named `name` in `dir`: started with any arguments, it is the fake agent with `env`.
@@ -111,6 +114,7 @@ const row = async (h, id) => (await h.service.status()).agents.find(agent => age
 
 test('the table holds four native rows with a CLI and ACP arguments', () => {
   assert.deepEqual(NATIVE, ['acp-hermes', 'acp-antigravity', 'acp-omp', 'acp-grok'])
+  assert.deepEqual(NO_BRIDGE, ['acp-antigravity', 'acp-omp', 'acp-grok'])
   const nativeLaunches = NATIVE.map(id => {
     const { key, cli, launch } = AGENTS[id]
     return [key, cli, [...launch.args]]
@@ -219,7 +223,7 @@ test('turned on with its CLI here, a native agent is offered at once: no connect
   assert.deepEqual(g.logins, [], 'no CLI status command is run for a native agent')
 })
 
-for (const id of PATH_NATIVE) {
+for (const id of PATH_NATIVE.filter(id => NO_BRIDGE.includes(id))) {
   test(`${id}: a turn runs through its CLI started with "acp", in its default mode, with no bridge even with dshTools on`, unixOnly, async (t) => {
     const spec = AGENTS[id]
     const scratch = mkdtempSync(join(tmpdir(), 'acp-dsh-native-cli-'))
@@ -506,7 +510,7 @@ function loop(session, provider) {
   }
 }
 
-for (const id of PATH_NATIVE) {
+for (const id of PATH_NATIVE.filter(id => NO_BRIDGE.includes(id))) {
   test(`${id}: with dshTools on, its turns put no bridge row and no guard on the Session, and the stored log loads`, unixOnly, async (t) => {
     const spec = AGENTS[id]
     const scratch = mkdtempSync(join(tmpdir(), 'acp-dsh-native-cli-'))

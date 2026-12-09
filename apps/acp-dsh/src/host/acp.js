@@ -1835,8 +1835,13 @@ export class AgentRun {
     return new Promise((resolve) => {
       let done = false
       const lifetime = new AbortController()
+      const answered = new AbortController()
       const permission = {
         signal: lifetime.signal,
+        // Ends only when the question is over (any answer: its dialog's, the agent taking it
+        // back, the turn's end), never at a newer question for the call: the card's own dialog
+        // (tool.js) keeps answering the first while its dialog is up.
+        answered: answered.signal,
         invalidate: () => lifetime.abort(),
         options: params.options ?? [],
         // codex-acp renders execute/pending on the question only before the command starts (dist/index.js:35333).
@@ -1844,6 +1849,7 @@ export class AgentRun {
         answer: (response) => {
           if (done) return
           done = true
+          answered.abort()
           lifetime.abort()
           if (tool.permission === permission) tool.permission = undefined
           resolve(response)
