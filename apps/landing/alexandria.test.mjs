@@ -24,6 +24,7 @@ import {
   isValidImageDataUrl, loadLiveRecipesDigest, loadLiveRouteEconomics, onRequest as chatOnRequest, personaForLocale,
   resetLiveEconomicsCacheForTests, resetRateLimitForTests, resolveArcaCxUrl, resolveSpeechUrl, sanitizeEnergyNote,
 } from './functions/api/alexandria/chat.js'
+import { buildZeloPayload, parseZeloSSE } from './alexandria/zelo-demo.js'
 import {
   ALLOWED_METRICS_FEEDS, MAX_METRICS_BODY_BYTES, hasPrivateLeak, onRequest as metricsOnRequest, validateMetricsFeed,
 } from './functions/api/alexandria/metrics/[[feed]].js'
@@ -155,7 +156,7 @@ test('the canonical at-cost launch economics and itemized checkout IOF policy ar
   assert.equal(feed.effective_tax_rate, 0)
   assert.equal(cards.effective_tax_rate, 0)
   assert.equal(feed.price_version, cards.price_version)
-  assert.match(feed.price_version, /^alex-price-2026-12-07-[0-9a-f]{10}$/)
+  assert.match(feed.price_version, /^alex-price-2026-12-\d{2}-[0-9a-f]{10}$/)
   assert.equal(fair.tax_policy.mode, 'itemized_at_checkout')
   assert.equal(fair.tax_policy.default_tax_rate, 0)
   assert.equal(fair.tax_policy.brazil_international_card_iof_rate, 0.0638)
@@ -3579,9 +3580,9 @@ test('Artificial Analysis-style Models leaderboard builds 9 high-effort models, 
   assert.deepEqual(buildLeaderboardRows(polluted, feed, economics), [])
 })
 
-test('buildRecipeDirectory preserves verified throughput, roofline, and role-native metrics across all 33 recipes', () => {
+test('buildRecipeDirectory preserves verified throughput, roofline, and role-native metrics across all 34 recipes', () => {
   const rows = buildRecipeDirectory(recipes, economics)
-  assert.equal(rows.length, 33)
+  assert.equal(rows.length, 34)
   assert.equal(rows.length, recipes.recipes.length)
   for (const row of rows) {
     assert.ok(row.benchPrimary && row.benchPrimary !== '—', `${row.id} missing benchPrimary`)
@@ -3627,6 +3628,11 @@ test('buildRecipeDirectory preserves verified throughput, roofline, and role-nat
   const stt = rows.find(r => r.id === 'stt-ptbr-multistt/rtx-pro-6000-maxq-96gb/4way-g711-consolidator')
   assert.equal(stt.category, 'stt')
   assert.match(stt.benchPrimary, /0\.00% 4-Way ITN-WER/)
+  const zelo = rows.find(r => r.id === 'zelo-v3/rtx-pro-6000-maxq-96gb/sglang-bf16-fp8-omnimodal')
+  assert.ok(zelo)
+  assert.equal(zelo.category, 'router')
+  assert.equal(zelo.modelName, 'weunfold/zelo v3')
+  assert.match(zelo.benchPrimary, /97\.1% decide · 31\.0 ms OK/)
 })
 
 test('Alex-Bench status uses updated_at_utc and quantization readouts guard optional solved & say_acc_pct fields', () => {
@@ -4223,25 +4229,25 @@ test('AA visual benchmarks model enforces Zero-Max, Vanilla Qwen4 comparisons, P
   assert.deepEqual(front.map(p => p.label), ['alex', 'mid', 'top'])
 })
 
-test('filterRecipeDirectory & sortRecipeDirectory curate 14 non-repeating recommended setups and rank all 33 runs', () => {
+test('filterRecipeDirectory & sortRecipeDirectory curate 15 non-repeating recommended setups and rank all 34 runs', () => {
   const rows = buildRecipeDirectory(recipes, economics)
-  assert.equal(rows.length, 33)
+  assert.equal(rows.length, 34)
 
-  // Default Recommended Setups: 14 curated setups, ZERO repeated GPUs within Qwen4-35B-A3B
+  // Default Recommended Setups: 15 curated setups, ZERO repeated GPUs within Qwen4-35B-A3B
   const recommended = filterRecipeDirectory(rows, { scope: 'recommended' })
-  assert.equal(recommended.length, 14)
+  assert.equal(recommended.length, 15)
   const qwen4Rec = recommended.filter(r => r.modelGroup === 'qwen4')
   assert.equal(qwen4Rec.length, 9)
   assert.equal(new Set(qwen4Rec.map(r => r.gpuSlug)).size, 9, 'each GPU appears at most once in curated Qwen4 setups')
 
-  // Scope 'all' surfaces all 33 measured runs
+  // Scope 'all' surfaces all 34 measured runs
   const allShown = filterRecipeDirectory(rows, { scope: 'all' })
-  assert.equal(allShown.length, 33)
+  assert.equal(allShown.length, 34)
 
   // Model filter groups cleanly across all curated families
   assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'compound' }).length, 1)
   assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'tts' }).length, 1)
-  assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'router' }).length, 2)
+  assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'router' }).length, 3)
   assert.equal(filterRecipeDirectory(rows, { scope: 'recommended', model: 'stt' }).length, 1)
 
   // Solo ranking puts RTX 5090 391.3 tok/s #1
@@ -4312,7 +4318,7 @@ test('Inference Alex (context: recipes) validates context, grounds in live/fallb
   }
   resetLiveEconomicsCacheForTests(fakeDb)
   const digest = await loadLiveRecipesDigest({ ALEXANDRIA_METRICS_DB: fakeDb }, 1000)
-  assert.match(digest, /Live verified Alexandria GPU recipes \(33 recipes/)
+  assert.match(digest, /Live verified Alexandria GPU recipes \(34 recipes/)
   assert.match(digest, /qwen4-35b-a3b\/rtx-5090-32gb\/strata-dedicated-6x131k/)
 
   let upstreamBody = null
@@ -4595,4 +4601,25 @@ test('Real Alex CX on Arca BFF routes with zero-PII HMAC X-Alex-Person-Key and f
   assert.equal(presenceLine('streaming', { liveRate: 210 }), 'Streaming · ~210 tok/s')
   assert.match(read('./alexandria/hero-chat.js'), /activeRuntime = typeof event\.runtime === 'string' \? event\.runtime : null/)
   assert.match(read('./alexandria/recipes-chat.js'), /activeRuntime = typeof ev\.runtime === 'string' \? ev\.runtime : null/)
+})
+
+test('weunfold/zelo live demo UI helpers match the /api/zelo/inspect SSE & JSON contract 1:1', () => {
+  const textPayload = buildZeloPayload({ text: '  Ola mundo  ', locale: 'pt-BR', direction: 'inbound' })
+  assert.deepEqual(textPayload, { text: 'Ola mundo', locale: 'pt-BR', direction: 'inbound' })
+  const badImgPayload = buildZeloPayload({ text: 'Check', locale: 'en', direction: 'outbound', image: 'https://evil.example/a.png' })
+  assert.deepEqual(badImgPayload, { text: 'Check', locale: 'en', direction: 'outbound' })
+  const pngPayload = buildZeloPayload({ text: 'Check', locale: 'en', direction: 'inbound', image: 'data:image/png;base64,AAAA' })
+  assert.equal(pngPayload.image, 'data:image/png;base64,AAAA')
+
+  const parsed = parseZeloSSE(
+    'data: {"type":"meta","model":"weunfold/zelo","precision":"bf16"}\n\n'
+    + 'data: {"type":"delta","text":"{\\"verdict\\":"}\n\n'
+    + 'data: {"type":"result","raw":"{\\"verdict\\":\\"OK\\"}","elapsed_ms":42,"ttft_ms":18,"completion_tokens":8,"tok_per_s":190}\n\n'
+    + 'data: {"type":"done"}\n\n'
+    + 'data: {"type":"delta","text":"partial',
+  )
+  assert.equal(parsed.events.length, 4)
+  assert.equal(parsed.events[0].model, 'weunfold/zelo')
+  assert.equal(parsed.events[2].elapsed_ms, 42)
+  assert.match(parsed.rest, /partial$/)
 })

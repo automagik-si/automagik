@@ -4,11 +4,12 @@
 import {
   accessBreakdown, accessLabels, hydrateFeedsWithMeta, isAlexBench, isGPUCatalog, isLiveVerified, isModelCatalog,
   isOpenBooks, licenseLabels, loadAlexBench, loadGPUEconomics, loadModelCatalog, loadOpenBooks, stageLabels,
-} from './catalogs.js?v=d56cc308'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=d56cc308'
-import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=d56cc308'
-import { mergeLiveHydration, mountRefresh } from './refresh.js?v=d56cc308'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=d56cc308'
+} from './catalogs.js?v=b91a693a'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=b91a693a'
+import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=b91a693a'
+import { mergeLiveHydration, mountRefresh } from './refresh.js?v=b91a693a'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=b91a693a'
+import { mountZeloDemo } from './zelo-demo.js?v=b91a693a'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}) {
@@ -258,6 +259,7 @@ function expertRow(card) {
 }
 
 export async function mountModels() {
+  mountZeloDemo()
   const viewTabs = byId('models-view-tabs')
   const lbPanel = byId('leaderboard-panel')
   const expertsPanel = byId('experts-panel')

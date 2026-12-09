@@ -251,6 +251,18 @@ const models = `    <header class="hero hero-monument models-hero">
         </div>
         <p class="h2h-notes models-footnote">Open Intelligence pledge: every expert behind <code>model: alex</code> runs permissive open weights with pricing and measured results where available (Proposal for roles still in catalog_seed or specialist_target); any weights Alexandria trains or fine-tunes are published to Hugging Face under a permissive license. <strong>2× Carbon Removal</strong> remains <span class="badge proposal">Proposal</span> until the first public retirement receipt.</p>
       </div>
+    </section>
+
+    <section id="zelo-live-demo" class="section zelo-section" aria-labelledby="zelo-demo-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Live Open-Weight Specialist · weunfold/zelo v3</p>
+          <h2 id="zelo-demo-title">Try weunfold/zelo Live</h2>
+          <p>4.54B Apache-2.0 omni-modal System-1 guard for PT-BR/EN LGPD, PII extraction, 7Q triage, safe legal rewrite, and vision inspection. Runs greedy non-thinking decoding with zero private storage.</p>
+        </div>
+        <a class="button" href="/alexandria/recipes/">Serving Recipe (BF16 / FP8) →</a>
+      </div>
+      <div id="zelo-demo-host" class="zelo-demo-host"></div>
     </section>`
 
 const benchmarks = `    <header class="hero hero-monument bench-hero">
