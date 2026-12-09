@@ -4302,8 +4302,12 @@ async function cmdEdit(opts, [ref], warnedRelabels, repairCliLinks) {
     if (project.dir && project.dir !== project.key) {
       throw new CliError("Save and start from the project's main checkout.", 2);
     }
-    const why = startRefusal(parseBots(botsText(raw)).file, bot.id);
+    const edited = parseBots(botsText(raw)).file;
+    const why = startRefusal(edited, bot.id);
     if (why) throw new CliError(why);
+    if (project.machine) {
+      await refuseLinkedFallbackOpus({ ...project, file: edited }, edited.bots.find((b) => b.id === bot.id));
+    }
   }
   let ignoredPanes;
   if (opts["expect-no-pane"]) {
@@ -7117,6 +7121,29 @@ async function windowPlaceOn(machine, key, target = machine) {
 }
 
 /**
+ * #2432: what an edit --start on a linked machine would have its start refuse there, refused before
+ * the save. A seat whose programs.json override here isn't installed there starts from the shipped
+ * run (#612), which drops the override's own words, so that machine's default decides: seatOnMachine
+ * runs as far as that check and writes nothing. Only that refusal stops the edit; anything else
+ * (a seat already running there, a missing agent, an unreachable machine) is left to the start,
+ * after the save, as before.
+ */
+async function refuseLinkedFallbackOpus(project, bot) {
+  // A start from a requesting pane never falls back (seatOnMachine's returnTo, from HC_TERMINAL_ID).
+  if (process.env.HC_TERMINAL_ID) return;
+  const agents = agentTable();
+  const shipped = AGENTS[bot.agent]?.run, run = agents[bot.agent]?.run;
+  // shippedRunFor's own condition: no override with another program, no fallback.
+  if (!shipped?.length || !run?.length || shipped[0] === run[0]) return;
+  if (bot.agent !== "antigravity" && agentKeyOfArgv(shipped, agents) !== "antigravity") return;
+  try {
+    await seatOnMachine(project, bot, { preflight: true });
+  } catch (e) {
+    if (e instanceof CliError && e.detail?.refused === "opus-via-antigravity") throw e;
+  }
+}
+
+/**
  * A bot's pane on the project's linked machine: `hc run --on` with Start's labels and the PATH
  * agentThere checked the agent under (the project's pane-env PATH_PREPEND first), as /usr/bin/env
  * PATH=<it>, and HERDR_APP_HOME=<pane-env's> when it sets one. `returnTo` keeps hc's default
@@ -7196,6 +7223,8 @@ async function seatOnMachine(project, bot, over = {}) {
     throw e;
   });
   if (there.argv !== command) await refuseAntigravityLaunch(agentKey, there.argv, { machine: target });
+  // #2432: edit --start's check before its save stops here, having written nothing there.
+  if (over.preflight) return {};
   // #1509 over #1914: under the Bot login policy a Claude or Codex launch on a linked machine is
   // refused here, before any remote call; with the policy off the managed login runs as before.
   refuseLinkedLogin(there.argv, agentKey);
