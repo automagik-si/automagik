@@ -205,18 +205,17 @@ test('the Skills screen submits text and the original file bytes', async t => {
   assert.deepEqual(Buffer.from(inputs[1].fileBytes, 'base64'), Buffer.from(file))
 })
 
-test('Bot and Solver Details both add and remove and show a nonblocking warning', async t => {
+test('Bot and Solver Details list only active skills, change mode and remove, with a nonblocking warning', async t => {
   for (const role of ['Helper', 'Solver']) {
     const f = fixture(t)
-    const active = []
+    const active = [{ name: 'fixture', mode: 'manual' }]
     const warning = 'Many active skills use more of the model’s context.'
     const changes = []
     const props = { bot: { id: 'a', role }, roster: {}, actions: {
-      skillLibrary: async () => ({ skills: [{ name: 'fixture', description: 'Fixture description' }], active: { a: [...active] } }),
+      skillLibrary: async () => ({ skills: [{ name: 'fixture', description: 'Fixture description' }, { name: 'spare' }], active: { a: [...active] } }),
       setBotSkill: async (id, name, attached, mode) => {
         changes.push([id, name, attached, mode])
-        if (attached) active.push({ name, mode })
-        else active.splice(active.findIndex(item => item.name === name), 1)
+        active.splice(active.findIndex(item => item.name === name), 1)
         return {}
       },
       setBotSkillMode: async (id, name, mode) => {
@@ -230,12 +229,13 @@ test('Bot and Solver Details both add and remove and show a nonblocking warning'
     render()
     await flush()
     const modeInput = (tree, label) => walk(tree, node => typeof node.type === 'function' && node.props.label === label)[0]
-    assert.equal(modeInput(render(), 'New skill mode').props.mode, 'manual')
-    assert.equal(modeInput(render(), 'New skill mode').props.ribbon, undefined)
-    match(render(), 'Add skill').props.onChange({ target: { value: 'fixture' } })
-    await flush()
+    assert.equal(walk(render(), node => node.props?.className === 'bt-bsk-add').length, 0)
+    assert.equal(match(render(), 'Add skill'), undefined)
+    assert.equal(modeInput(render(), 'New skill mode'), undefined)
+    assert.equal(walk(render(), node => node.type === 'select').length, 0)
+    assert.equal(walk(render(), node => node.props?.className === 'bt-bsk-row').length, 1)
+    assert.doesNotMatch(text(render()), /spare/)
     assert.doesNotMatch(text(render()), /Many active skills/)
-    assert.equal(modeInput(render(), 'Mode for fixture').props.ribbon, true)
     const ribbon = modeInput(render(), 'Mode for fixture')
     assert.equal(ribbon.type(ribbon.props).props.children[0].props.className, 'bt-bsk-ribbon')
     assert.equal(walk(render(), node => node.props?.className === 'bt-bsk-desc').length, 1)
@@ -245,11 +245,12 @@ test('Bot and Solver Details both add and remove and show a nonblocking warning'
     assert.equal(match(render(), 'Remove').props.className, 'bt-bsk-quiet')
     match(render(), 'Remove').props.onClick()
     await flush()
-    assert.deepEqual(changes, [['a', 'fixture', true, 'manual'], ['a', 'fixture', 'automatic'], ['a', 'fixture', false, undefined]])
+    assert.deepEqual(changes, [['a', 'fixture', 'automatic'], ['a', 'fixture', false, undefined]])
+    assert.match(text(render()), /No skills are active on this Bot\./)
   }
 })
 
-test('Antigravity OFF localizes one nonblocking warning after the add controls', async t => {
+test('Antigravity OFF localizes one nonblocking warning right under the Skills title', async t => {
   const f = fixture(t)
   const locale = fakeLocale()
   locale.addLanguage({ id: 'pt-BR', label: 'Português (Brasil)', fallback: 'en' })
@@ -260,18 +261,11 @@ test('Antigravity OFF localizes one nonblocking warning after the add controls',
   const guidance = 'Ative as ferramentas nativas para usar skills automáticas no Antigravity.'
   assert.equal(f.hostText('Skills cannot be loaded in Antigravity with native tools off on this version'),
     'Nesta versão do Antigravity, não é possível carregar skills com as ferramentas nativas desligadas')
-  const active = [{ name: 'first', mode: 'manual' }]
-  const changed = []
   const props = {
     bot: { id: 'a', model: 'acp-antigravity/default', nativeToolsSkillsUnavailable: true },
     roster: {},
     actions: {
-      skillLibrary: async () => ({ skills: [{ name: 'first' }, { name: 'second' }], active: { a: [...active] } }),
-      setBotSkill: async (id, name, attached, mode) => {
-        changed.push([id, name, attached, mode])
-        active.push({ name, mode })
-        return {}
-      },
+      skillLibrary: async () => ({ skills: [{ name: 'first' }, { name: 'second' }], active: { a: [{ name: 'first', mode: 'manual' }] } }),
     },
   }
   const card = f.mount(f.BotSkills, props)()
@@ -282,15 +276,13 @@ test('Antigravity OFF localizes one nonblocking warning after the add controls',
   const tree = render()
   const [before] = warnings(tree)
   assert.equal(warnings(tree).length, 1)
-  const add = match(tree, locale.bind('omni-ui')('Add skill'))
   const children = tree.props.children
-  assert.equal(children.indexOf(before), children.findIndex(node => walk(node, child => child === add).length > 0) + 1)
-  assert.equal(children[children.indexOf(before) - 1].props.className, 'bt-bsk-add')
-  assert.equal(add.props.disabled, false)
-  add.props.onChange({ target: { value: 'second' } })
-  await flush()
-  assert.deepEqual(changed, [['a', 'second', true, 'manual']])
-  assert.match(text(render()), /second/)
+  assert.equal(children[0].props.className, 'bt-section-title')
+  assert.equal(children.indexOf(before), 1)
+  assert.equal(match(tree, locale.bind('omni-ui')('Add skill')), undefined)
+  assert.equal(walk(tree, node => node.props?.className === 'bt-bsk-add').length, 0)
+  assert.match(text(tree), /first/)
+  assert.doesNotMatch(text(tree), /second/)
 
   Object.assign(props.bot, { nativeTools: true, nativeToolsAgent: 'acp-antigravity' })
   assert.equal(warnings(render()).length, 0)
