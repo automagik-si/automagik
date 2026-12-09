@@ -1,11 +1,11 @@
 // Interactive live demo for weunfold/zelo v3 (4.54B Apache-2.0 omni-modal System-1 guard).
 // Wired 1:1 to GET /api/zelo/status.json and POST /api/zelo/inspect (SSE or JSON).
 // Never fabricates a model reply while live is false or when the endpoint returns 503.
-import { badge, byId, choiceButton, link, node } from './dom.js?v=b91a693a'
+import { badge, byId, choiceButton, link, node } from './dom.js?v=65c78283'
 
 export const ZELO_STATUS_ENDPOINT = '/api/zelo/status.json'
 export const ZELO_INSPECT_ENDPOINT = '/api/zelo/inspect'
-export const ZELO_MAX_IMAGE_DATA_URL_BYTES = 5600000
+export const ZELO_MAX_IMAGE_FILE_BYTES = 4 * 1024 * 1024
 
 const ZELO_DIRECTIONS = Object.freeze([
   { id: 'inbound', label: 'Inbound (User → Agent)' },
@@ -85,18 +85,21 @@ function readImageAsDataUrl(file) {
       reject(new Error('Use a JPEG, PNG, or WebP image.'))
       return
     }
+    if (Number.isFinite(file.size) && file.size > ZELO_MAX_IMAGE_FILE_BYTES) {
+      reject(new Error('Image exceeds the 4 MiB live demo limit.'))
+      return
+    }
     const reader = new FileReader()
     reader.onerror = () => reject(new Error('Could not read the selected image.'))
-    reader.onload = () => {
-      const result = String(reader.result || '')
-      if (result.length > ZELO_MAX_IMAGE_DATA_URL_BYTES) {
-        reject(new Error('Image exceeds the 4 MiB live demo limit.'))
-        return
-      }
-      resolve(result)
-    }
+    reader.onload = () => resolve(String(reader.result || ''))
     reader.readAsDataURL(file)
   })
+}
+
+function buttonLink(label, url) {
+  const el = link(label, url)
+  el.className = 'button'
+  return el
 }
 
 export function mountZeloDemo({ fetchImpl = fetch } = {}) {
@@ -110,28 +113,31 @@ export function mountZeloDemo({ fetchImpl = fetch } = {}) {
 
   const header = node('div', 'zelo-head')
   const meta = node('div', 'zelo-badges')
-  const livePill = badge('Checking live demo…', 'tier')
+  const livePill = badge('Checking live demo…', 'proposal')
+  livePill.id = 'zelo-live-pill'
   meta.append(
     livePill,
-    badge('Apache-2.0', 'verified'),
-    badge('4.54B Omni-Modal', 'tier'),
-    badge('97.1% Decide · 97.6% Rewrite · 10/10 Vision', 'license'),
-    badge('5.93 GB FP8 · 8.62 GB BF16', 'license'),
+    badge('Apache-2.0', 'live'),
+    badge('4.54B Omni-Modal', 'proposal'),
+    badge('97.1% Decide · 97.6% Rewrite · 10/10 Vision', 'live'),
+    badge('5.93 GB FP8 · 8.62 GB BF16', 'proposal'),
   )
   const links = node('div', 'zelo-links')
   links.append(
-    link('https://huggingface.co/weunfold/zelo', 'Hugging Face Weights ↗', 'button'),
-    link('https://github.com/weunfold/zelo', 'GitHub Repo ↗', 'button'),
+    buttonLink('Hugging Face Weights ↗', 'https://huggingface.co/weunfold/zelo'),
+    buttonLink('GitHub Repo ↗', 'https://github.com/weunfold/zelo'),
   )
   header.append(meta, links)
 
   const controlRow = node('div', 'zelo-option-row')
   const dirGroup = node('div', 'choices zelo-tasks')
+  dirGroup.id = 'zelo-direction-group'
   dirGroup.setAttribute('role', 'group')
   dirGroup.setAttribute('aria-label', 'Select inspection direction')
   const dirButtons = new Map()
 
   const locGroup = node('div', 'choices zelo-locales')
+  locGroup.id = 'zelo-locale-group'
   locGroup.setAttribute('role', 'group')
   locGroup.setAttribute('aria-label', 'Select demo language')
   const locButtons = new Map()
@@ -142,7 +148,8 @@ export function mountZeloDemo({ fetchImpl = fetch } = {}) {
   }
 
   for (const d of ZELO_DIRECTIONS) {
-    const btn = choiceButton(d.label, d.id === activeDirection, () => {
+    const btn = choiceButton(d.label, d.id)
+    btn.addEventListener('click', () => {
       activeDirection = d.id
       syncOptions()
     })
@@ -151,13 +158,15 @@ export function mountZeloDemo({ fetchImpl = fetch } = {}) {
   }
 
   for (const l of ZELO_LOCALES) {
-    const btn = choiceButton(l.label, l.id === activeLocale, () => {
+    const btn = choiceButton(l.label, l.id)
+    btn.addEventListener('click', () => {
       activeLocale = l.id
       syncOptions()
     })
     locButtons.set(l.id, btn)
     locGroup.append(btn)
   }
+  syncOptions()
   controlRow.append(dirGroup, locGroup)
 
   const presetRow = node('div', 'zelo-presets')
@@ -182,17 +191,20 @@ export function mountZeloDemo({ fetchImpl = fetch } = {}) {
   clearImgBtn.type = 'button'
   clearImgBtn.hidden = true
 
-  const runBtn = node('button', 'button button-primary zelo-run-btn', 'Inspect with weunfold/zelo →')
+  const runBtn = node('button', 'button primary zelo-run-btn', 'Inspect with weunfold/zelo →')
+  runBtn.id = 'zelo-run-btn'
   runBtn.type = 'submit'
 
   controls.append(fileLabel, clearImgBtn, imageStatus, runBtn)
   form.append(textarea, controls)
 
   const statusLine = node('p', 'muted zelo-status', 'Non-thinking greedy decoding (temperature 0) · Zero private retention.')
+  statusLine.id = 'zelo-status-line'
   statusLine.setAttribute('role', 'status')
   statusLine.setAttribute('aria-live', 'polite')
 
   const outputBox = node('pre', 'zelo-output')
+  outputBox.id = 'zelo-output-box'
   outputBox.hidden = true
   const outputCode = node('code', '', '')
   outputBox.append(outputCode)
@@ -230,29 +242,32 @@ export function mountZeloDemo({ fetchImpl = fetch } = {}) {
     clearImgBtn.hidden = true
   })
 
-  // Check live status cleanly on HTTPS pages; stays calm on standby on local HTTP or while live === false.
+  // Probe live status on HTTPS pages; on local HTTP tests stay calm on standby (zero 404 noise).
   if (globalThis.location?.protocol === 'https:') {
     Promise.resolve().then(async () => {
       try {
-        const res = await fetchImpl(ZELO_STATUS_ENDPOINT, { headers: { Accept: 'application/json' } })
+        const res = await fetchImpl(ZELO_STATUS_ENDPOINT, {
+          headers: { Accept: 'application/json' },
+          credentials: 'omit',
+        })
         if (!res.ok) throw new Error('standby')
         const data = await res.json()
         if (data && data.live === true) {
-          livePill.textContent = 'Live demo · BF16'
-          livePill.className = 'badge verified'
+          livePill.textContent = 'Live demo'
+          livePill.className = 'badge live'
           return
         }
         livePill.textContent = 'Demo standby'
-        livePill.className = 'badge license'
+        livePill.className = 'badge proposal'
         statusLine.textContent = 'Live Zelo demo is in standby pending activation. Open weights and SGLang recipes are live now.'
       } catch {
         livePill.textContent = 'Demo standby'
-        livePill.className = 'badge license'
+        livePill.className = 'badge proposal'
       }
     }).catch(() => {})
   } else {
     livePill.textContent = 'Demo standby'
-    livePill.className = 'badge license'
+    livePill.className = 'badge proposal'
   }
 
   form.addEventListener('submit', async event => {
@@ -282,6 +297,7 @@ export function mountZeloDemo({ fetchImpl = fetch } = {}) {
           'Content-Type': 'application/json',
           Accept: 'text/event-stream, application/json',
         },
+        credentials: 'omit',
         body: JSON.stringify(payload),
       })
       if (res.status === 503) {
@@ -296,6 +312,14 @@ export function mountZeloDemo({ fetchImpl = fetch } = {}) {
           : 'Rate limit reached — please wait a moment and try again.'
         return
       }
+      if (res.status === 400 || res.status === 413) {
+        const body = await res.json().catch(() => null)
+        const detail = typeof body?.error === 'string' && body.error.trim() ? body.error.trim() : ''
+        statusLine.textContent = detail
+          ? `Input rejected (${detail}). Adjust text or image size and try again.`
+          : 'Input exceeds demo limits. Shorten text or use a smaller image.'
+        return
+      }
       if (!res.ok) {
         statusLine.textContent = 'Zelo inspection returned an error. Please try again shortly.'
         return
@@ -307,6 +331,7 @@ export function mountZeloDemo({ fetchImpl = fetch } = {}) {
         const dec = new TextDecoder()
         let buf = ''
         let streamed = ''
+        let metaPrecision = ''
         let finalResult = null
         let streamErr = null
         outputBox.hidden = false
@@ -317,7 +342,9 @@ export function mountZeloDemo({ fetchImpl = fetch } = {}) {
           const parsed = parseZeloSSE(buf)
           buf = parsed.rest
           for (const ev of parsed.events) {
-            if (ev.type === 'delta' && typeof ev.text === 'string') {
+            if (ev.type === 'meta' && typeof ev.precision === 'string') {
+              metaPrecision = ev.precision.toUpperCase()
+            } else if (ev.type === 'delta' && typeof ev.text === 'string') {
               streamed += ev.text
               outputCode.textContent = streamed
             } else if (ev.type === 'result') {
@@ -337,7 +364,7 @@ export function mountZeloDemo({ fetchImpl = fetch } = {}) {
           outputCode.textContent = typeof shown === 'string' ? shown : JSON.stringify(shown, null, 2)
           outputBox.hidden = false
         }
-        const parts = ['weunfold/zelo', activeDirection]
+        const parts = ['weunfold/zelo', metaPrecision, activeDirection].filter(Boolean)
         if (Number.isFinite(finalResult?.elapsed_ms)) parts.push(`${Math.round(finalResult.elapsed_ms)} ms`)
         if (Number.isFinite(finalResult?.tok_per_s)) parts.push(`${Math.round(finalResult.tok_per_s)} tok/s`)
         statusLine.textContent = `${parts.join(' · ')} · zero retention`

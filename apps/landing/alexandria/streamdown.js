@@ -2,9 +2,9 @@
 // Built on Vercel's official remend@1.5.1 (Apache-2.0) streaming repair engine
 // and marked@18.2.0 (MIT) GFM lexer, rendered strictly through safe DOM nodes
 // (safe createElement/textContent only, hardened links, block memoization).
-import { node } from './dom.js?v=b91a693a'
-import { marked } from './marked.js?v=b91a693a'
-import remend from './remend.js?v=b91a693a'
+import { node } from './dom.js?v=65c78283'
+import { marked } from './marked.js?v=65c78283'
+import remend from './remend.js?v=65c78283'
 
 const INCOMPLETE_LINK_HREF = 'streamdown:incomplete-link'
 const SAFE_BASE_ORIGIN = 'https://automagik.si'

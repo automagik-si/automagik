@@ -4,12 +4,12 @@
 import {
   accessBreakdown, accessLabels, hydrateFeedsWithMeta, isAlexBench, isGPUCatalog, isLiveVerified, isModelCatalog,
   isOpenBooks, licenseLabels, loadAlexBench, loadGPUEconomics, loadModelCatalog, loadOpenBooks, stageLabels,
-} from './catalogs.js?v=b91a693a'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=b91a693a'
-import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=b91a693a'
-import { mergeLiveHydration, mountRefresh } from './refresh.js?v=b91a693a'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=b91a693a'
-import { mountZeloDemo } from './zelo-demo.js?v=b91a693a'
+} from './catalogs.js?v=65c78283'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=65c78283'
+import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=65c78283'
+import { mergeLiveHydration, mountRefresh } from './refresh.js?v=65c78283'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=65c78283'
+import { mountZeloDemo } from './zelo-demo.js?v=65c78283'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}) {

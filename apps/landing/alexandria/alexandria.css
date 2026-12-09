@@ -5486,7 +5486,7 @@ td button { font-size: 0.8rem; }
   padding: clamp(18px, 2.4vw, 28px);
   border-radius: 18px;
   border: 1px solid var(--line);
-  background: var(--panel);
+  background: var(--card);
 }
 .zelo-head, .zelo-option-row {
   display: flex;
@@ -5505,14 +5505,18 @@ td button { font-size: 0.8rem; }
   padding: 6px 12px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background: transparent;
-  color: var(--ink);
+  background: var(--surface);
+  color: var(--text);
   font: inherit;
   font-size: .84rem;
   cursor: pointer;
 }
 .zelo-chip:hover {
   border-color: var(--gold);
+}
+.zelo-file-btn:focus-within {
+  outline: 2px solid var(--lapis);
+  outline-offset: 3px;
 }
 .zelo-form {
   display: grid;

@@ -1465,6 +1465,82 @@ async function verifyModels(page, context, desktop) {
   await page.getByRole('button', { name: 'All experts' }).click()
   assert.equal(await visible.count(), 25)
 
+  // Interactive weunfold/zelo v3 live demo card: real HF/GitHub <a> links, defined surface
+  // background token, standby badge, working direction/locale toggles, and SSE inspect flow.
+  const zeloHost = page.locator('#zelo-demo-host')
+  await zeloHost.locator('#zelo-live-pill').waitFor()
+  assert.equal(await zeloHost.locator('#zelo-live-pill').textContent(), 'Demo standby')
+  const zeloLinks = await zeloHost.locator('.zelo-links a').evaluateAll(anchors =>
+    anchors.map(a => [a.textContent.trim(), a.getAttribute('href'), a.className]),
+  )
+  assert.deepEqual(zeloLinks, [
+    ['Hugging Face Weights ↗', 'https://huggingface.co/weunfold/zelo', 'button'],
+    ['GitHub Repo ↗', 'https://github.com/weunfold/zelo', 'button'],
+  ])
+  const hostBg = await zeloHost.evaluate(el => getComputedStyle(el).backgroundColor)
+  assert.notEqual(hostBg, 'rgba(0, 0, 0, 0)', 'zelo-demo-host uses a real surface token')
+
+  const inboundBtn = zeloHost.locator('#zelo-direction-group button[value="inbound"]')
+  const outboundBtn = zeloHost.locator('#zelo-direction-group button[value="outbound"]')
+  const ptBtn = zeloHost.locator('#zelo-locale-group button[value="pt-BR"]')
+  const enBtn = zeloHost.locator('#zelo-locale-group button[value="en"]')
+  assert.equal(await inboundBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(await outboundBtn.getAttribute('aria-pressed'), 'false')
+  assert.equal(await ptBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(await enBtn.getAttribute('aria-pressed'), 'false')
+  await outboundBtn.click()
+  await enBtn.click()
+  assert.equal(await inboundBtn.getAttribute('aria-pressed'), 'false')
+  assert.equal(await outboundBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(await ptBtn.getAttribute('aria-pressed'), 'false')
+  assert.equal(await enBtn.getAttribute('aria-pressed'), 'true')
+
+  const zeloPosts = []
+  const mockZeloInspect = async route => {
+    const req = route.request()
+    zeloPosts.push(req.postDataJSON())
+    const sse = [
+      'data: {"type":"meta","model":"weunfold/zelo","precision":"bf16"}\n\n',
+      'data: {"type":"delta","text":"{\\"action\\":\\"REDACT\\",\\"entities\\":[\\"CPF\\"]}"}\n\n',
+      'data: {"type":"result","raw":"{\\"action\\":\\"REDACT\\",\\"entities\\":[\\"CPF\\"]}","elapsed_ms":42,"ttft_ms":18,"completion_tokens":14,"tok_per_s":180}\n\n',
+      'data: {"type":"done"}\n\n',
+    ].join('')
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: sse,
+    })
+  }
+  await page.route('**/api/zelo/inspect', mockZeloInspect)
+  try {
+    await zeloHost.locator('#zelo-run-btn').click()
+    await zeloHost.locator('#zelo-output-box:not([hidden])').waitFor()
+    assert.equal(zeloPosts.length, 1)
+    assert.equal(zeloPosts[0].direction, 'outbound')
+    assert.equal(zeloPosts[0].locale, 'en')
+    assert.match(await text(page, '#zelo-output-box'), /REDACT/)
+    assert.match(await text(page, '#zelo-status-line'), /weunfold\/zelo · BF16 · outbound · 42 ms · 180 tok\/s/)
+  } finally {
+    await page.unroute('**/api/zelo/inspect', mockZeloInspect)
+  }
+
+  // Error states get their own page: a 503 response is logged by Chrome as a console error.
+  if (desktop) {
+    const standbyPage = await context.newPage()
+    try {
+      await standbyPage.route('**/api/zelo/inspect', route => route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'zelo_unconfigured' }),
+      }))
+      await standbyPage.goto(page.url(), { waitUntil: 'networkidle' })
+      await standbyPage.locator('#zelo-demo-host #zelo-run-btn').click()
+      await standbyPage.locator('#zelo-status-line').filter({ hasText: 'standby awaiting activation' }).waitFor()
+    } finally {
+      await standbyPage.close()
+    }
+  }
+
   if (!desktop) return
   const originalVersion = await text(page, '#price-version')
   let refreshRequests = 0
