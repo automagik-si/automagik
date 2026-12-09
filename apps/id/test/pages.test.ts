@@ -894,8 +894,12 @@ describe('pages: a real browser on the real Worker', () => {
       const scoped = page.waitForResponse(origin + AUTH_OPTIONS);
       await page.locator('#add-key').click();
       const request = await (await scoped).json();
+      // The service spells an id in base64url, DevTools in padded base64: compare the bytes.
+      const bytes = (id: string) => Buffer.from(id, 'base64url').toString('hex');
+      const first = bytes(enrolled.credentials[0].credentialId);
+      expect(first).not.toBe('');
       expect(Array.isArray(request.allowCredentials) && request.allowCredentials.length === 2 &&
-        request.allowCredentials.some((entry: { id: string }) => entry.id === enrolled.credentials[0].credentialId)).toBe(true);
+        request.allowCredentials.some((entry: { id: string }) => bytes(entry.id) === first)).toBe(true);
       await page.getByText('Passkey saved. You have 3 ways in now!').waitFor();
       const renewed = await get(SESSION);
       expect(renewed.user.id === original.user.id && renewed.session.id !== original.session.id).toBe(true);
@@ -1569,7 +1573,17 @@ const firstKey = {
   [CREATE_OPTIONS]: { json: makeOptions },
   [CREATE_VERIFY]: { json: { id: 'passkey', ...account } },
 };
+// Playwright's clock belongs to the browser context and cannot be taken out of it again: a paused
+// one would stop the timers of every later state staged there. So a context is marked when a state
+// pauses it, stage() refuses a marked one, and the loops over the states replace it (unpaused).
+const stopped = new WeakSet<object>();
+const unpaused = async (context: any, options: object) => {
+  if (!stopped.has(context)) return context;
+  await context.close();
+  return browser.newContext(options);
+};
 const paused = async (page: any) => {
+  stopped.add(page.context());
   const now = new Date();
   await page.clock.install({ time: now });
   await page.clock.pauseAt(new Date(+now + 1000));
@@ -2620,6 +2634,7 @@ const authenticator = (mode: Scene['passkey']) => `(() => {
 })()`;
 
 async function stage(context: any, origin: string, scene: Scene, phone = false) {
+  if (stopped.has(context)) throw new Error(`${scene.name}: staged in a context whose clock an earlier state paused`);
   const page = await context.newPage();
   const calls: Call[] = [];
   const turns: Record<string, number> = {};
@@ -2708,9 +2723,8 @@ describe('pages: every state', () => {
     // Every state in a desk browser's narrow window; the WhatsApp states again on a phone,
     // where a button takes the place of the code to scan.
     for (const phone of [false, true]) {
-      const context = await browser.newContext({
-        viewport: { width: 390, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}),
-      });
+      const options = { viewport: { width: 390, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) };
+      let context = await browser.newContext(options);
       for (const scene of chosen.filter(scene => !phone || scene.name.includes('whatsapp'))) {
         const label = `${scene.name}${phone ? ' on a phone' : ''}`;
         const { page, seen, calls } = await stage(context, origin, scene, phone);
@@ -2730,6 +2744,7 @@ describe('pages: every state', () => {
         expectOnlyContract(seen, origin, ['https://cloud.example.com/auth/callback']);
         expectErrors(seen, scene.refused ?? 0);
         await page.close();
+        context = await unpaused(context, options);
       }
       await context.close();
     }
@@ -2916,16 +2931,18 @@ describe('pages: every state', () => {
     ];
     for (const size of sizes) {
       for (const scheme of size.schemes) {
-        const context = await browser.newContext({
+        const options = {
           viewport: { width: size.width, height: size.height }, deviceScaleFactor: size.scale,
           colorScheme: scheme, hasTouch: size.width < 700, isMobile: size.width < 700,
-        });
+        };
+        let context = await browser.newContext(options);
         for (const scene of chosen) {
           const { page } = await stage(context, origin, scene, size.width < 700);
           await page.waitForTimeout(350);
           await page.screenshot({ path: resolve(shots, `${scene.name}-${size.width}-${scheme}.png`),
             fullPage: size.width === 320 || scene.page === 'account' || scene.destination === 'account' });
           await page.close();
+          context = await unpaused(context, options);
         }
         await context.close();
       }
