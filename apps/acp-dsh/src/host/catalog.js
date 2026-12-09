@@ -451,6 +451,22 @@ export class Catalog {
   }
 
   /**
+   * What a turn's own session lists now. When the model this catalog says the agent starts on
+   * (its `default` row's "Its own setting") is no longer on that list, the catalog is read again,
+   * once for that list, so the menu stops naming a model the agent no longer offers.
+   * @param {string[]} offered
+   */
+  noticeOffered(offered) {
+    if (this.disposed || this.probing !== undefined || !Array.isArray(offered) || offered.length === 0) return
+    const own = this.ownModel()
+    if (own === undefined || offered.includes(own) || !this.current().some(model => model.id === own)) return
+    const key = JSON.stringify([own, [...new Set(offered)].sort()])
+    if (this.noticed === key) return
+    this.noticed = key
+    return this.refresh()
+  }
+
+  /**
    * The models measured kept now: recorded for the release installed now, less than a day ago.
    * `anyAge` (the Details row and the Bot team's ON eligibility, which can only block; #1564
    * BG-3) drops the day, never the release. Anything else, or a failure, is none.
