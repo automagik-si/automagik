@@ -1687,9 +1687,15 @@ const scenes: Scene[] = [
       await expectSavedGoing(page, 0);
       expect(await textAt(page, '#going-text')).toBe('Taking you back to Automagik Cloud…');
       await page.clock.runFor(3999);
+      // The route hears of a call only a moment after the page makes it, so "no call yet" is read
+      // from the page first: the bar is hidden when the pause ends, before the call. Then a request
+      // made after it is answered, so an earlier call would be in the list by now.
+      expect(await page.locator('#saved-progress').isVisible()).toBe(true);
+      await page.evaluate(() => fetch('/api/id/config').then(reply => reply.text()));
       expect(made(calls, CONTINUE)).toEqual([]);
       await page.clock.runFor(1);
       await expect.poll(() => made(calls, CONTINUE).length).toBe(1);
+      expect(await page.locator('#saved-progress').isHidden()).toBe(true);
     } },
   { name: 'sign-in-10-going-back-to-the-product', page: 'sign-in', query: cloud, passkey: 'ok',
     api: {
