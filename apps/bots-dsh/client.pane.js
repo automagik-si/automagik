@@ -11696,6 +11696,11 @@ var ZH2 = {
   "{tokens} tok · Cache hit {hit}%": "{tokens} tok · 缓存命中 {hit}%",
   "1 turn": "1 轮",
   "{count} turns": "{count} 轮",
+  "1 step": "1 步",
+  "{count} steps": "{count} 步",
+  "Model time {model} · Tool time {tools}": "模型用时 {model} · 工具用时 {tools}",
+  "{tokens} tok": "{tokens} tok",
+  "{total} tokens: {input} in ({cached} from cache), {output} out": "{total} tokens：输入 {input}（缓存 {cached}），输出 {output}",
   "{speed} tok/s": "{speed} tok/s",
   "Cache hit {hit}%": "缓存命中 {hit}%",
   "Context {percent}%": "上下文 {percent}%",
@@ -16322,6 +16327,18 @@ body:not([data-bt-advanced]) [data-composer-dock]:not(:has(.bt-btw)){display:non
 .bt-native-note{display:flex;flex-wrap:wrap;gap:6px;font:12px/18px var(--bt-font);color:var(--bt-ink-2)}
 .bt-native-note p{margin:0}
 .bt-native-note button{font:inherit;color:var(--bt-accent);background:none;border:0;cursor:pointer;text-decoration:underline}
+/* Advanced's run stats and its one icon control: the dock's pill metrics in the team's own
+   ink, so they follow light, dark and every theme that sets the --bt tokens. */
+.bt-stats,.bt-native-tools{display:inline-flex;align-items:center;flex:none;min-width:0;font:calc(var(--dsh-content-font-size-secondary,13px) - 1px)/calc(20px + var(--dsh-content-font-delta-secondary,0px)) var(--bt-font)}
+.bt-stats{gap:10px;padding:1px 8px;border-radius:var(--dsw-radius-sm,6px);color:var(--bt-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:default;outline:none}
+.bt-stats:hover,.bt-stats:focus-visible{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-stats:focus-visible,.bt-native-tool:focus-visible{box-shadow:0 0 0 2px var(--bt-accent-soft)}
+.bt-stat{display:inline-flex;align-items:center;gap:4px}
+.bt-stat svg{flex:none;width:13px;height:13px;color:var(--bt-ink-3)}
+.bt-native-tool{display:inline-grid;place-items:center;width:24px;height:22px;padding:0;border:0;border-radius:var(--dsw-radius-sm,6px);background:none;color:var(--bt-ink-2);cursor:pointer;outline:none}
+.bt-native-tool:hover,.bt-native-tool:focus-visible{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-native-tool svg{flex:none;width:14px;height:14px}
+@media (max-width:520px){.bt-stats{gap:8px;padding:1px 6px}.bt-stat[data-stat="time"],.bt-stat[data-stat="tokens"]{display:none}}
 .bt-mic,.bt-voice{flex:none;width:28px;height:28px;border-radius:50%;border:0;padding:0;display:inline-grid;place-items:center;cursor:pointer;transition:background-color .15s ease,color .15s ease,${spring(SPRING_TAP, "scale")}}
 [data-composer-card] .bt-mic{width:28px;background:transparent;box-shadow:none;color:var(--bt-ink-2)}
 .bt-mic{background:color-mix(in srgb,var(--bt-ink) 5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink-2)}
@@ -16715,6 +16732,7 @@ var SwitchIcon = lineIcon(["M4 7h9.5M10.5 3.5L14 7l-3.5 3.5", "M16 13H6.5M9.5 9.
 var SignOutIcon = lineIcon(["M8.5 17H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h2.5", "M10 10h6.5", "M13.5 7l3 3-3 3"]);
 var SignInIcon = lineIcon(["M11.5 3H14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2.5", "M3.5 10H10", "M7 7l3 3-3 3"]);
 var PaperclipIcon = lineIcon(["M15.5 9.5l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l6.1-6.1a2.25 2.25 0 0 1 3.2 3.2l-6 6a1.1 1.1 0 0 1-1.6-1.6l5.5-5.5"]);
+var StepsIcon = lineIcon(["M3.5 15.5h4.25v-4h4.5v-4h4.25"]);
 var ClockIcon = lineIcon(["M10 3.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z", "M10 6.5V10l2.5 1.5"]);
 var GearIcon = lineIcon(["M10 7.4a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2z", "M7.85 4.4l.29-1.87a7.7 7.7 0 0 1 3.72 0l.29 1.87a6 6 0 0 1 1.63.94l1.76-.69a7.7 7.7 0 0 1 1.86 3.23l-1.47 1.18a6 6 0 0 1 0 1.88l1.47 1.18a7.7 7.7 0 0 1-1.86 3.23l-1.76-.69a6 6 0 0 1-1.63.94l-.29 1.87a7.7 7.7 0 0 1-3.72 0l-.29-1.87a6 6 0 0 1-1.63-.94l-1.76.69a7.7 7.7 0 0 1-1.86-3.23l1.47-1.18a6 6 0 0 1 0-1.88L2.6 7.88a7.7 7.7 0 0 1 1.86-3.23l1.76.69a6 6 0 0 1 1.63-.94z"]);
 var PinIcon = lineIcon(["M12.5 3l4.5 4.5-3 1.5-2.5 2.5.5 3.5-1.5 1.5L7 13 3.5 16.5", "M7 13l-3.5-3.5L5 8l3.5.5L11 6l1.5-3"]);

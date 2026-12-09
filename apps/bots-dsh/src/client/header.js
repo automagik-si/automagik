@@ -3,7 +3,7 @@ import { headerButtons, useEntries } from './extend.js'
 import { BotFaceSwitch } from './code-side.js'
 import { createPortal } from 'react-dom'
 import { currentPart, latestMemoryChange } from './text.js'
-import { ArrowUpIcon, CloseIcon, ArrowDownIcon, DotsIcon, GoalIcon, InfoIcon, MemoryIcon } from './icons.js'
+import { ArrowUpIcon, CloseIcon, ArrowDownIcon, DotsIcon, GearIcon, GoalIcon, InfoIcon, MemoryIcon, SlidersIcon } from './icons.js'
 import { botState, BotAvatar, RoomAvatar } from './mark.js'
 import { useApproval } from './approvals.js'
 import { ActivityIndicator } from './activity-row.js'
@@ -151,14 +151,17 @@ export function NativeBotHeader(props) {
   return bot?.advanced === true ? h(HeaderPill, { ...props, native: true }) : null
 }
 
+// Advanced's composer dock carries the run stats (advanced-stats.js) and DSH's context meter,
+// so this is one small icon button beside them, never prose that squeezes them. Model and
+// permissions already have the header's Bot settings button. A DSH Bot compacts natively; any
+// other Bot checkpoints from its Context controls, which the tooltip says.
 export function NativeControlsNote({ sessionId, useRoster, actions }) {
   const bot = useRoster(value => value.byId?.[sessionId])
-  if (bot?.advanced !== true) return null
-  return h('div', { className: 'bt-native-note' },
-    h('p', null, t('Model and permissions are managed in Bot settings.'), ' ',
-      h('button', { type: 'button', onClick: () => actions.openSettings('bots', bot.id) }, t('Bot settings'))),
-    bot.kind !== 'dsh' ? h('p', null, t('Native compaction is unavailable for Bot conversations. Use Bot Context controls to checkpoint safely.'), ' ',
-      h('button', { type: 'button', onClick: () => actions.openSettings('bots', bot.id) }, t('Context controls'))) : null)
+  if (bot?.advanced !== true || bot.kind === 'dsh') return null
+  const why = t('Native compaction is unavailable for Bot conversations. Use Bot Context controls to checkpoint safely.')
+  return h('span', { className: 'bt-native-tools' },
+    h('button', { type: 'button', className: 'bt-native-tool', 'aria-label': t('Context controls'), title: why, onClick: () => actions.openSettings('bots', bot.id) },
+      h(SlidersIcon)))
 }
 
 export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useStore, useConversationViews, selectView, actions, native = false }) {
@@ -289,7 +292,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     // A seat can have a Terminal face. A DSH conversation stays in Chat.
     bot && !away && !native ? h(BotFaceSwitch, { bot }) : null,
     narrow ? more : h(Fragment, null, headButtons, liveButtons, details),
-    native && bot ? h('button', { type: 'button', className: 'bt-head-details', 'aria-label': t('Bot settings'), title: t('Bot settings'), onClick: () => actions.openSettings('bots', bot.id) }, h(InfoIcon)) : null,
+    native && bot ? h('button', { type: 'button', className: 'bt-head-details', 'aria-label': t('Bot settings'), title: t('Model and permissions are managed in Bot settings.'), onClick: () => actions.openSettings('bots', bot.id) }, h(GearIcon)) : null,
     h(NewMessagePills, { key: sessionId, sessionId, useSessions, useUi, useTurnClock }),
     h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, useRoster, useSessionStatus, useSession, useLive, useWork, actions }))
 }

@@ -100,14 +100,28 @@ test('Advanced native action contribution opens Live and canonical Bot settings 
   assert.equal(node.props.className, 'bt-native-head', 'native header never gains the floating replacement marker')
 })
 
-test('Advanced explains model permission ownership and guarded compaction with actual settings actions', () => {
+test('Advanced keeps guarded compaction to one small icon button, its explanation in the tooltip', () => {
   const calls = []
   const node = NativeControlsNote({ sessionId: 'old', useRoster: hook({ byId: { old: { id: 'a', advanced: true } } }), actions: { openSettings: (...args) => calls.push(args) } })
-  const buttons = node.children.flatMap(paragraph => paragraph.children.filter(child => child?.type === 'button'))
-  assert.equal(buttons.length, 2)
-  for (const button of buttons) button.props.onClick()
-  assert.deepEqual(calls, [['bots', 'a'], ['bots', 'a']])
+  assert.equal(node.props.className, 'bt-native-tools')
+  assert.equal(find(node, child => child.type === 'p'), null, 'no inline prose beside the stat pills')
+  const button = find(node, child => child.type === 'button')
+  assert.equal(button.props['aria-label'], 'Context controls')
+  assert.match(button.props.title, /Native compaction is unavailable/)
+  assert.equal(find(button, child => typeof child === 'string'), null, 'the button shows its icon alone')
+  assert.ok(button.children.every(child => typeof child?.type === 'function'), 'only the icon is drawn')
+  button.props.onClick()
+  assert.deepEqual(calls, [['bots', 'a']])
+  // A DSH Bot compacts natively, and a Bot without Advanced keeps the plain dock.
+  assert.equal(NativeControlsNote({ sessionId: 'old', useRoster: hook({ byId: { old: { id: 'a', advanced: true, kind: 'dsh' } } }) }), null)
   assert.equal(NativeControlsNote({ sessionId: 'b', useRoster: hook(roster) }), null)
+})
+
+test('Advanced header Bot settings button carries the model and permissions explanation as its tooltip', () => {
+  const enabled = { ...roster, byId: { a: { id: 'canonical', name: 'Bot', advanced: true } } }
+  const node = header({ openSettings: () => {} }, { native: true, useRoster: hook(enabled) })
+  const button = find(node, child => child.props?.['aria-label'] === 'Bot settings')
+  assert.equal(button.props.title, 'Model and permissions are managed in Bot settings.')
 })
 
 const byClass = (node, className) => {

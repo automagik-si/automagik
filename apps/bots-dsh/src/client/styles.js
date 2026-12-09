@@ -1592,6 +1592,18 @@ body:not([data-bt-advanced]) [data-composer-dock]:not(:has(.bt-btw)){display:non
 .bt-native-note{display:flex;flex-wrap:wrap;gap:6px;font:12px/18px var(--bt-font);color:var(--bt-ink-2)}
 .bt-native-note p{margin:0}
 .bt-native-note button{font:inherit;color:var(--bt-accent);background:none;border:0;cursor:pointer;text-decoration:underline}
+/* Advanced's run stats and its one icon control: the dock's pill metrics in the team's own
+   ink, so they follow light, dark and every theme that sets the --bt tokens. */
+.bt-stats,.bt-native-tools{display:inline-flex;align-items:center;flex:none;min-width:0;font:calc(var(--dsh-content-font-size-secondary,13px) - 1px)/calc(20px + var(--dsh-content-font-delta-secondary,0px)) var(--bt-font)}
+.bt-stats{gap:10px;padding:1px 8px;border-radius:var(--dsw-radius-sm,6px);color:var(--bt-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:default;outline:none}
+.bt-stats:hover,.bt-stats:focus-visible{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-stats:focus-visible,.bt-native-tool:focus-visible{box-shadow:0 0 0 2px var(--bt-accent-soft)}
+.bt-stat{display:inline-flex;align-items:center;gap:4px}
+.bt-stat svg{flex:none;width:13px;height:13px;color:var(--bt-ink-3)}
+.bt-native-tool{display:inline-grid;place-items:center;width:24px;height:22px;padding:0;border:0;border-radius:var(--dsw-radius-sm,6px);background:none;color:var(--bt-ink-2);cursor:pointer;outline:none}
+.bt-native-tool:hover,.bt-native-tool:focus-visible{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-native-tool svg{flex:none;width:14px;height:14px}
+@media (max-width:520px){.bt-stats{gap:8px;padding:1px 6px}.bt-stat[data-stat="time"],.bt-stat[data-stat="tokens"]{display:none}}
 .bt-mic,.bt-voice{flex:none;width:28px;height:28px;border-radius:50%;border:0;padding:0;display:inline-grid;place-items:center;cursor:pointer;transition:background-color .15s ease,color .15s ease,${spring(SPRING_TAP, 'scale')}}
 [data-composer-card] .bt-mic{width:28px;background:transparent;box-shadow:none;color:var(--bt-ink-2)}
 .bt-mic{background:color-mix(in srgb,var(--bt-ink) 5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink-2)}
