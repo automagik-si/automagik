@@ -253,6 +253,8 @@ const models = `    <header class="hero hero-monument models-hero">
       </div>
     </section>
 
+    <section id="alex-context-tax-callout" class="section ct-callout-section" aria-labelledby="alex-context-tax-title" hidden></section>
+
     <section id="zelo-live-demo" class="section zelo-section" aria-labelledby="zelo-demo-title">
       <div class="section-heading">
         <div>
@@ -278,6 +280,7 @@ const benchmarks = `    <header class="hero hero-monument bench-hero">
       <a href="#aa-multi-model-section">Multi-Model Charts</a>
       <a href="#aa-pareto-section">Pareto Frontier</a>
       <a href="#coding-harnesses-section">Coding Harnesses</a>
+      <a href="#context-tax">Context Tax</a>
       <a href="#ptbr-section">PT-BR Exams</a>
       <a href="#unslop-section">Unslop v2</a>
       <a href="#quant-curve-section">Quant &amp; Routers</a>
@@ -339,6 +342,18 @@ const benchmarks = `    <header class="hero hero-monument bench-hero">
         <a class="scoreboard-drawer-link" href="https://artificialanalysis.ai/agents/coding-agents?coding-agents-harness-model=glm-5-3-flash" rel="noopener noreferrer">Artificial Analysis ↗</a>
       </div>
       <div id="coding-harnesses-host" class="aa-studio-host"></div>
+    </section>
+
+    <section id="context-tax" class="section ct-section" aria-labelledby="context-tax-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Long-Context Agent Calibration · 4K–239K Live Measured Silicon</p>
+          <h2 id="context-tax-title">Context Tax Calibrated for Alex</h2>
+          <p>Calibrating LangWatch’s coding-agent Context Tax (<code>C^2.55</code> power law, 220K–240K optimum, post-compaction fog) against <strong>model: alex</strong> running SGLang RadixAttention + <code>fp4_e4m3_block16</code> KV cache.</p>
+        </div>
+        <a class="button" href="/alexandria/models/#alex-context-tax-callout">Alex Model Summary →</a>
+      </div>
+      <div id="context-tax-host" class="ct-host"></div>
     </section>
 
     <section class="scoreboard-plinth" aria-labelledby="scoreboard-title">

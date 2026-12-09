@@ -1467,6 +1467,11 @@ async function verifyModels(page, context, desktop) {
 
   // Interactive weunfold/zelo v3 live demo card: real HF/GitHub <a> links, defined surface
   // background token, standby badge, working direction/locale toggles, and SSE inspect flow.
+  const ctCallout = page.locator('#alex-context-tax-callout')
+  await ctCallout.locator('a[href="/alexandria/benchmarks/#context-tax"]').waitFor()
+  assert.equal(await ctCallout.isVisible(), true)
+  assert.match(await ctCallout.innerText(), /100% agentic & ≥96% RULER-4 to 234K[\s\S]*169× cheaper[\s\S]*184\/184 trials/)
+
   const zeloHost = page.locator('#zelo-demo-host')
   await zeloHost.locator('#zelo-live-pill').waitFor()
   assert.equal(await zeloHost.locator('#zelo-live-pill').textContent(), 'Demo standby')
@@ -1593,6 +1598,7 @@ async function verifyModels(page, context, desktop) {
 
 async function verifyBenchmarks(page, context, desktop, origin) {
   await page.locator('#frontier-bench-chart svg.frontier-svg').waitFor()
+  await page.locator('#context-tax-host svg.ct-svg').waitFor()
   await page.locator('#pareto-chart-host svg.pareto-svg').waitFor()
   await page.locator('#quant-suite-panel svg.quant-svg').waitFor()
   await page.locator('#thinking-bars svg.thinking-svg').waitFor()
@@ -1608,6 +1614,49 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.doesNotMatch(visibleMainText, /\bundefined\b|\bNaN\b/)
 
   // 1. Scoreboard plinth
+  // 0. Context Tax Calibrated for Alex (3-tab interactive SVG chart, focus retention, zero SVG clipping)
+  const ctHost = page.locator('#context-tax-host')
+  assert.match(await ctHost.innerText(), /184 \/ 184[\s\S]*99\.1% RULER-4[\s\S]*169× cheaper[\s\S]*99\.3%[\s\S]*100%/)
+  assert.equal(await ctHost.locator('a[href="https://langwatch.ai/blog/context-tax-when-to-compact"]').count(), 1)
+  assert.equal(await ctHost.locator('svg.ct-svg').getAttribute('role'), 'group')
+  const assertNoSvgClip = async label => {
+    const clipped = await ctHost.locator('svg.ct-svg').evaluate(svg => {
+      const vb = svg.viewBox.baseVal
+      const bad = []
+      for (const el of svg.querySelectorAll('text')) {
+        const box = el.getBBox()
+        if (box.x < -0.5 || box.x + box.width > vb.width + 0.5) {
+          bad.push({ text: el.textContent, x: Math.round(box.x), right: Math.round(box.x + box.width), max: vb.width })
+        }
+      }
+      return bad
+    })
+    assert.deepEqual(clipped, [], `Context Tax SVG text clipped on ${label}`)
+  }
+  await assertNoSvgClip('quality')
+  assert.equal(await ctHost.locator('#context-tax-tabs button[value="quality"]').getAttribute('aria-pressed'), 'true')
+
+  const econBtn = ctHost.locator('#context-tax-tabs button[value="economics"]')
+  await econBtn.focus()
+  await page.keyboard.press('Enter')
+  assert.equal(await econBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('value')), 'economics', 'tab click/Enter preserves keyboard focus')
+  await assertNoSvgClip('economics')
+  assert.match(await text(page, '#context-tax-readout'), /169\.2× cheaper[\s\S]*99\.31%/)
+
+  const firstEconPt = ctHost.locator('svg.ct-svg [data-ct-idx="0"]')
+  await firstEconPt.focus()
+  await page.keyboard.press('Enter')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-ct-idx')), '0', 'point selection preserves keyboard focus')
+  assert.match(await text(page, '#context-tax-readout'), /29\.5× cheaper[\s\S]*95\.55%/)
+
+  const compBtn = ctHost.locator('#context-tax-tabs button[value="compaction"]')
+  await compBtn.click()
+  assert.equal(await compBtn.getAttribute('aria-pressed'), 'true')
+  await assertNoSvgClip('compaction')
+  assert.match(await text(page, '#context-tax-readout'), /4K digest \+ 32K verbatim tail[\s\S]*100%/)
+  await ctHost.locator('#context-tax-tabs button[value="quality"]').click()
+
   const compositeBanner = await text(page, '#composite-banner')
   assert.match(compositeBanner, /Alex-Bench Composite[\s\S]*3\/3 Pillars Verified[\s\S]*52\.97[\s\S]*158\.90 \/ 300/i)
   const scoreboard = await text(page, '#scoreboard-grid')
@@ -1701,7 +1750,7 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.doesNotMatch(await text(page, '#decision-router-section'), /RTX 5090|RTX PRO 6000|CMP 170HX/i)
 
   // 5d. Artificial-Analysis-Style 3-Up, Multi-Model Charts, Pareto Frontier & 14 Coding Harnesses
-  assert.equal(await page.locator('#bench-section-nav a').count(), 8)
+  assert.equal(await page.locator('#bench-section-nav a').count(), 9)
   assert.equal(await page.locator('#aa-3up-host .aa3-card').count(), 3)
   assert.match(await text(page, '#aa-3up-host'), /86\.9%[\s\S]*74\.9%[\s\S]*69\.2%[\s\S]*34\.2[\s\S]*\$0\.029/)
 

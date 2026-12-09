@@ -2,9 +2,9 @@
 // reasoning effort — what teams run in production) plus interactive visual SVG charts
 // (Intelligence vs Price log-scale scatter & Intelligence bar comparison) and standalone
 // Overview proof figures without direct single-competitor hype or GPU hardware names.
-import { FORBIDDEN_MAX_RE, licenseLabels } from './catalogs.js?v=65c78283'
-import { badge, byId, node, number } from './dom.js?v=65c78283'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=65c78283'
+import { FORBIDDEN_MAX_RE, licenseLabels } from './catalogs.js?v=93081821'
+import { badge, byId, node, number } from './dom.js?v=93081821'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=93081821'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
