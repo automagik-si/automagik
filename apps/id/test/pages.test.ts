@@ -26,6 +26,7 @@ import { resolve } from 'node:path';
 import type { Response as BrowserResponse, Route } from 'playwright-core';
 import { migrate } from './migrations';
 import { clientSeedSQL } from '../scripts/client-seed';
+import { FRESH_SIGN_IN_MS } from '../src/passkeys';
 import { admissions, TEST_ISSUER } from './admission';
 import { avatarUploads } from './avatar-fixtures';
 import { googleAuthorization, googleConfig, googleProvider } from './google-provider';
@@ -695,7 +696,7 @@ describe('pages: a real browser on the real Worker', () => {
       await off.context.close();
     }
     const google = await googleProvider();
-    const { origin, invite } = await world({ google });
+    const { origin, db, invite } = await world({ google });
     const { context, page, check } = await visitor(origin, '192.0.2.71');
     try {
       await page.route(googleAuthorization + '?*', async (route: Route) => {
@@ -714,13 +715,26 @@ describe('pages: a real browser on the real Worker', () => {
       await workspace.waitFor();
       expect(await workspace.getAttribute('href')).toBe('https://connections.example/');
       expect(await workspace.getAttribute('rel')).toBe('noopener noreferrer');
-      await page.getByRole('button', { name: 'Connect Google' }).click();
+      const connect = page.getByRole('button', { name: 'Connect Google' });
+      const disconnect = page.getByRole('button', { name: 'Disconnect Google' });
+      const createdAt = await db.prepare('SELECT createdAt FROM session')
+        .first<string | number>('createdAt');
+      const setCreatedAt = db.prepare('UPDATE session SET createdAt = ?');
+      await setCreatedAt.bind(Date.now() - FRESH_SIGN_IN_MS).run();
+      await connect.click();
+      await page.getByText('Sign in again with a passkey before connecting Google.').waitFor();
+      await setCreatedAt.bind(createdAt).run();
+      await connect.click();
       await page.getByText('Google connected.').waitFor();
       expect(await page.locator('#connect-google').isHidden()).toBe(true);
-      await page.getByRole('button', { name: 'Disconnect Google' }).click();
+      await setCreatedAt.bind(Date.now() - FRESH_SIGN_IN_MS).run();
+      await disconnect.click();
+      await page.getByText('Sign in again before disconnecting Google.').waitFor();
+      await setCreatedAt.bind(createdAt).run();
+      await disconnect.click();
       await page.getByText('Google disconnected.').waitFor();
-      expect(await page.getByRole('button', { name: 'Connect Google' }).isVisible()).toBe(true);
-      check(0, [googleAuthorization]);
+      expect(await connect.isVisible()).toBe(true);
+      check(2, [googleAuthorization]);
     } finally {
       await context.close();
     }
@@ -748,6 +762,7 @@ describe('pages: a real browser on the real Worker', () => {
       expect(session).toEqual({ signInMethod: 'google' });
       await page.getByRole('button', { name: 'Disconnect Google' }).click();
       await page.getByText('Google disconnected.').waitFor();
+      expect(await page.locator('#connect-google').isHidden()).toBe(true);
       check(0, [googleAuthorization]);
     } finally {
       await context.close();

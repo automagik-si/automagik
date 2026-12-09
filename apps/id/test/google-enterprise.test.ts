@@ -2,12 +2,13 @@ import { expect, test } from 'vitest';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { enterpriseDomainCommand } from '../scripts/enterprise-domain';
 import { cleanupOrphanUsers, cleanupExpiredGoogleChallenges } from '../src/cleanup';
+import { FRESH_SIGN_IN_MS } from '../src/passkeys';
 import { SIGN_IN_METHOD_CLAIM, VERIFIED_DOMAIN_CLAIM } from '../src/sign-in-method';
 import { SoftwareAuthenticator } from './authenticator';
 import { avatarUploads } from './avatar-fixtures';
 import { googleConfig, googleProvider } from './google-provider';
-import { admit, authorization, cookie, expectError, instance, jsonOK, origin, request, runtime,
-  setCookie, signup, verifier } from './service-harness';
+import { admit, authorization, cookie, deliver, expectError, instance, jsonOK, origin, request,
+  runtime, setCookie, signup, startWhatsApp, verifier } from './service-harness';
 
 const startPath = '/api/auth/sign-in/social';
 const link = '/api/auth/google/link';
@@ -28,10 +29,10 @@ const allow = async () => {
   return (await db()).prepare(command.sql).run();
 };
 
-async function google() {
+async function google(whatsapp = false) {
   const provider = await googleProvider();
   const config = { ...googleConfig, GOOGLE_CLIENT_ID: ` ${googleConfig.GOOGLE_CLIENT_ID} ` };
-  const mf = await instance(false, undefined, false, config, undefined, provider.outbound);
+  const mf = await instance(whatsapp, undefined, false, config, undefined, provider.outbound);
   const send: typeof request = (path, body, options) => request(path, body, { ...options, mf });
   async function begin(body = {}, headers?: Record<string, string>, path = startPath) {
     const response = await send(path, body, { headers });
@@ -51,7 +52,7 @@ async function google() {
     expect(result.headers.get('cache-control')).toBe('no-store');
     return result;
   }
-  return { provider, send, begin, complete };
+  return { mf, provider, send, begin, complete };
 }
 
 type GoogleTest = Awaited<ReturnType<typeof google>>;
@@ -351,6 +352,58 @@ test('Google links explicitly with one owner and rejects cross-origin mutations'
   expect(await jsonOK(await g.send(methods))).toMatchObject({ googleLinked: false });
 });
 
+test('Google link refuses a WhatsApp-only session before it can add a credential', async () => {
+  const g = await google(true);
+  const started = await startWhatsApp(g.mf);
+  expect((await deliver(g.mf, started.code)).status).toBe(200);
+  await jsonOK(await g.send('/api/auth/whatsapp/status'));
+  expect(await jsonOK(await g.send('/api/auth/get-session')))
+    .toMatchObject({ session: { signInMethod: 'whatsapp' } });
+  expect(await jsonOK(await g.send(methods))).toMatchObject({
+    hasPasskey: false, googleLinked: false,
+  });
+  await expectError(await g.send(link, {}), 403, 'SESSION_NOT_FRESH');
+});
+
+test('Google link refuses a passkey session at the freshness cutoff', async () => {
+  const g = await google();
+  await signup();
+  await (await db()).prepare('UPDATE session SET createdAt = ?')
+    .bind(Date.now() - FRESH_SIGN_IN_MS).run();
+  await expectError(await g.send(link, {}), 403, 'SESSION_NOT_FRESH');
+});
+
+test('Google link callback refuses a session that no longer records passkey proof', async () => {
+  const g = await google();
+  await signup();
+  const pending = await g.begin({}, undefined, link);
+  await (await db()).prepare("UPDATE session SET signInMethod = 'whatsapp'").run();
+  expect(out(await g.complete(pending))).toBe('/account?google=conflict');
+  expect(await jsonOK(await g.send(methods))).toMatchObject({ googleLinked: false });
+});
+
+test.each([
+  ['stale passkey', 'passkey', FRESH_SIGN_IN_MS],
+  ['stale Google', 'google', FRESH_SIGN_IN_MS],
+  ['fresh WhatsApp', 'whatsapp', 0],
+] as const)('Google unlink refuses a %s session', async (_label, signInMethod, age) => {
+  const g = await google();
+  await signup();
+  const pending = await g.begin({}, undefined, link);
+  expect(out(await g.complete(pending))).toBe('/account?google=connected');
+  await (await db()).prepare('UPDATE session SET signInMethod = ?, createdAt = ?')
+    .bind(signInMethod, Date.now() - age).run();
+  await expectError(await g.send(unlink, {}), 403, 'SESSION_NOT_FRESH');
+  expect(await jsonOK(await g.send(methods))).toMatchObject({ googleLinked: true });
+});
+
+test('Google link and unlink require an authenticated session', async () => {
+  const g = await google();
+  for (const path of [link, unlink]) {
+    expect((await g.send(path, {})).status).toBe(401);
+  }
+});
+
 test('Google unlink refuses the last sign-in method before first passkey enrollment', async () => {
   const g = await google();
   await allow();
@@ -369,6 +422,7 @@ test('Google unlink refuses the last sign-in method before first passkey enrollm
   await jsonOK(await g.send(unlink, {}));
   expect(await jsonOK(await g.send(methods)))
     .toMatchObject({ googleLinked: false, passkeyCount: 1 });
+  await expectError(await g.send(link, {}), 403, 'SESSION_NOT_FRESH');
 });
 
 test('a linked passkey session cannot carry the previous Google domain', async () => {

@@ -56,6 +56,18 @@ const mutations = [
       "[SIGN_IN_METHOD_CLAIM]: 'google', amr: ['webauthn'],"]],
   },
   {
+    name: 'drop the Google link freshness check',
+    test: 'Google link refuses a WhatsApp-only session',
+    edits: [['src/google.ts', '        requireFreshPasskeySession(session);\n', '']],
+  },
+  {
+    name: 'drop the Google unlink freshness check',
+    test: 'Google unlink refuses a stale Google session',
+    edits: [['src/google.ts',
+      "if (!fresh || (signInMethod !== 'passkey' && signInMethod !== 'google')) {",
+      'if (false) {']],
+  },
+  {
     name: 'disconnect the only sign-in method',
     test: 'Google unlink refuses the last sign-in method',
     edits: [['src/google.ts', 'AND (EXISTS (SELECT 1 FROM passkey WHERE userId = ?1)',

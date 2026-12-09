@@ -36,7 +36,6 @@ const SIGN_IN_METHODS: Record<string, string> = {
   '/passkey/verify-authentication': 'passkey',
   '/passkey/verify-registration': 'passkey',
   '/whatsapp/status': 'whatsapp',
-  [GOOGLE_FINISH]: 'google',
 };
 
 // WhatsApp looks up the verified sender as "+" followed by 8 to 15 digits.
@@ -68,7 +67,7 @@ const invalid = () => new APIError('BAD_REQUEST', { code: 'INVALID_REQUEST', mes
 
 type SessionRecord = { session: { createdAt: string | number | Date; signInMethod?: string | null } };
 
-function requireFreshPasskeySession(session: SessionRecord | null) {
+export function requireFreshPasskeySession(session: SessionRecord | null) {
   if (session?.session.signInMethod !== 'passkey') throw notFresh();
   if (Date.now() - new Date(session.session.createdAt).getTime() >= FRESH_SIGN_IN_MS) throw notFresh();
 }
@@ -105,7 +104,8 @@ export function passkeyAccountPlugin(env: Env): BetterAuthPlugin {
     } } },
     init: () => ({ options: { databaseHooks: {
       session: { create: { before: async (_session, ctx) => ({
-        data: { signInMethod: SIGN_IN_METHODS[ctx?.path ?? ''] ?? null },
+        data: { signInMethod: ctx?.path === GOOGLE_FINISH
+          ? 'google' : SIGN_IN_METHODS[ctx?.path ?? ''] ?? null },
       }) } },
       // An add request never creates an account, even if its session vanished mid-request.
       user: { create: { before: async (_user, ctx) => {

@@ -9,6 +9,7 @@ import { MAX_AVATAR_BYTES, readAvatar, sameOrigin, validateAvatar } from './avat
 import { DB_NOW } from './device-authorization';
 import { enterpriseDomain } from './enterprise-domain';
 import { checkTicket, refusal } from './gate';
+import { FRESH_SIGN_IN_MS, requireFreshPasskeySession } from './passkeys';
 import { whatsappEnabled } from './whatsapp';
 
 export const GOOGLE_START = '/sign-in/social';
@@ -28,7 +29,7 @@ const JWKS = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/ce
 });
 const GOOGLE_ACCOUNT = "SELECT 1 FROM account WHERE providerId = 'google'";
 const ACTIVE_SESSION = `SELECT 1 FROM session
-  WHERE id = ? AND userId = ? AND expiresAt > ${DB_NOW}`;
+  WHERE id = ? AND userId = ? AND expiresAt > ${DB_NOW} AND signInMethod = 'passkey'`;
 
 type Challenge = {
   verifier: string; nonce: string; oauthQuery: string | null; admissionJti: string | null;
@@ -288,12 +289,20 @@ export function googlePlugin(
         csrf(ctx, origin);
         const session = await getAuthoritativeSessionFromCtx(ctx);
         if (!session) throw new APIError('UNAUTHORIZED');
+        requireFreshPasskeySession(session);
         return start(ctx, env, session.session.id);
       }),
       googleUnlink: createAuthEndpoint(GOOGLE_UNLINK, post, async ctx => {
         csrf(ctx, origin);
         const session = await getAuthoritativeSessionFromCtx(ctx);
         if (!session) throw new APIError('UNAUTHORIZED');
+        const { createdAt, signInMethod } = session.session;
+        const fresh = Date.now() - new Date(createdAt).getTime() < FRESH_SIGN_IN_MS;
+        if (!fresh || (signInMethod !== 'passkey' && signInMethod !== 'google')) {
+          throw new APIError('FORBIDDEN', {
+            code: 'SESSION_NOT_FRESH', message: 'Sign in again before disconnecting Google.',
+          });
+        }
         const userId = session.user.id;
         // A single conditional delete makes the lockout check and the write indivisible.
         const deleted = await env.DB.prepare(`DELETE FROM account

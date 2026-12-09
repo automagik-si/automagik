@@ -60,14 +60,19 @@ the first letter of the display name. It uses the standard sign-in page and
 The domain describes the current Google sign-in session. Account methods omit
 email addresses, Google subjects and OAuth tokens.
 
-When Google is enabled, **Connect Google** calls `POST /api/auth/google/link`
-with `{}`. The response is `{url}` for a new Google proof. The callback checks
-that the same ID session is still active and refuses a subject already linked
-to another account. Linking preserves the current session and ID subject.
+When Google is enabled, **Connect Google** is shown on an unlinked account
+signed in with a passkey. It calls `POST /api/auth/google/link` with `{}` and
+requires a passkey sign-in less than five minutes old. The response is `{url}`
+for a new Google proof. The callback checks that the same passkey session is
+still active and refuses a subject already linked to another account. Linking
+preserves the current session and ID subject.
 **Disconnect Google** calls `POST /api/auth/google/unlink` with `{}` and receives
-`{status: true}` on success. HTTP 409 `{code: "LAST_SIGN_IN_METHOD"}` means the person
-must add a passkey before disconnecting. Both POSTs require the service's own
-`Origin` and answer 404 when Google is disabled.
+`{status: true}` on success. It requires a passkey or Google sign-in less than
+five minutes old. HTTP 409 `{code: "LAST_SIGN_IN_METHOD"}` means the person must
+add a passkey before disconnecting. Both POSTs require the service's own `Origin`,
+return 401 without a live session, and return 403 `{code: "SESSION_NOT_FRESH"}`
+when a live session fails the method or freshness requirement. They answer 404
+when Google is disabled.
 
 The optional `workspaceConnectionsUrl` config value enables the **Connect Workspace
 apps** link. The browser checks for HTTPS, sets the label as text and opens the

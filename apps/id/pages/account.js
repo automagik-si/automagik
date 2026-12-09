@@ -149,7 +149,7 @@
     const connected = verifiedDomain ? `Google connected · ${verifiedDomain}` : 'Google connected';
     google.textContent = googleLinked ? connected : 'Google available';
     google.hidden = !settings?.googleEnabled;
-    connect.hidden = !settings?.googleEnabled || googleLinked;
+    connect.hidden = !settings?.googleEnabled || googleLinked || signInMethod !== 'passkey';
     disconnect.hidden = !settings?.googleEnabled || !googleLinked;
     const enrollmentSupported = !!window.PublicKeyCredential?.parseCreationOptionsFromJSON;
     const googleFirstPasskey = settings?.googleEnabled && signInMethod === 'google' && !hasPasskey;
@@ -175,6 +175,9 @@
   connect.addEventListener('click', () => changeMethod(async () => {
     const response = await post('/api/auth/google/link');
     if (response.status === 401) return signedOut('Your session ended. Sign in again.', true);
+    if (response.status === 403) {
+      return announce('Sign in again with a passkey before connecting Google.', true);
+    }
     if (!response.ok) throw new Error();
     const url = new URL((await response.json()).url);
     if (url.protocol !== 'https:' || url.host !== 'accounts.google.com' || url.username ||
@@ -185,6 +188,9 @@
   disconnect.addEventListener('click', () => changeMethod(async () => {
     const response = await post('/api/auth/google/unlink');
     if (response.status === 401) return signedOut('Your session ended. Sign in again.', true);
+    if (response.status === 403) {
+      return announce('Sign in again before disconnecting Google.', true);
+    }
     if (response.status === 409) {
       return announce('Add a passkey before disconnecting Google.', true);
     }
