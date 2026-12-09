@@ -32,9 +32,10 @@ impl Price {
     }
 }
 
-/// Anthropic first-party list prices (2026-10-06) and OpenAI list prices (2026-11-01), USD per
-/// million tokens. Anthropic cache writes are 1.25x (5 minutes) and 2x (1 hour) the input price.
-/// The table's date is its oldest entry's.
+/// Anthropic first-party list prices (2026-10-06; Claude Fable 5.2: 2026-12-09), OpenAI list
+/// prices (2026-11-01; GPT-6.2: 2026-12-09) and Google's Gemini API list price (2026-12-09),
+/// USD per million tokens. Anthropic cache writes are 1.25x (5 minutes) and 2x (1 hour) the
+/// input price. The table's date is its oldest entry's.
 pub const BUNDLED_DATE: &str = "2026-10-06";
 
 const fn p(input: f64, output: f64, cache_read: f64) -> Price {
@@ -48,6 +49,9 @@ const fn p(input: f64, output: f64, cache_read: f64) -> Price {
 }
 
 const BUNDLED: &[(&str, Price)] = &[
+    // Claude Fable 5.2 from https://platform.claude.com/docs/en/about-claude/pricing,
+    // read 2026-12-09.
+    ("claude-fable-5-2", p(8.0, 40.0, 0.20)),
     ("claude-fable-5-1", p(10.0, 50.0, 0.25)),
     ("claude-mythos-5-1", p(10.0, 50.0, 0.25)),
     ("claude-fable-5", p(10.0, 50.0, 1.0)),
@@ -63,12 +67,20 @@ const BUNDLED: &[(&str, Price)] = &[
     ("claude-haiku-5-5", p(0.10, 0.50, 0.01)),
     ("claude-haiku-4-5", p(1.0, 5.0, 0.10)),
     // OpenAI list prices, Standard tier, short context (prompts up to 272K tokens), from
-    // https://developers.openai.com/api/docs/pricing, read 2026-11-01. OpenAI bills no separate
-    // cache write, and Codex reports none: a write is priced as input. Longer prompts cost more,
-    // so these rows can only be underestimates.
+    // https://developers.openai.com/api/docs/pricing, read 2026-11-01 (GPT-6.2: 2026-12-09). The
+    // page lists 30-minute and 12-hour cache writes, which this table's 5-minute and 1-hour fields
+    // do not match, and Codex reports no cache write: a write is priced as input. Longer prompts
+    // cost more, so these rows can only be underestimates.
+    ("gpt-6.2-sol", o(2.0, 10.0, 0.10)),
+    ("gpt-6.2-astra", o(8.0, 40.0, 0.40)),
     ("gpt-6.1-sol", o(2.0, 10.0, 0.10)),
     ("gpt-6-astra", o(10.0, 50.0, 1.0)),
     ("gpt-6.1-terra", o(1.0, 5.0, 0.05)),
+    // Google's Gemini API list price, paid tier, Standard, from
+    // https://ai.google.dev/gemini-api/docs/pricing (served at aistudio.google.com/docs/pricing),
+    // read 2026-12-09. One price for every prompt length; output includes thinking tokens. Implicit
+    // caching only: no cache write or storage is billed, so a write is priced as input.
+    ("gemini-4-neon", o(3.0, 15.0, 0.15)),
 ];
 
 const fn o(input: f64, output: f64, cache_read: f64) -> Price {
@@ -186,6 +198,29 @@ mod tests {
         let t = PriceTable::bundled();
         assert!(t.get("model-nobody-knows").is_none());
         assert!(t.get("claude-opus-5-5").is_some());
+    }
+
+    #[test]
+    fn the_squads_models_have_their_published_prices() {
+        let t = PriceTable::bundled();
+        let price = |m: &str| *t.get(m).unwrap_or_else(|| panic!("{m} has no price"));
+        // Anthropic, read 2026-12-09: $8 in, $10 5m write, $16 1h write, $0.20 cache hit, $40 out.
+        let fable = price("claude-fable-5-2");
+        assert_eq!(fable, p(8.0, 40.0, 0.20));
+        assert_eq!(fable.cache_write_5m, 10.0);
+        assert_eq!(fable.cache_write_1h, 16.0);
+        // OpenAI Standard, short context, and Gemini paid Standard, read 2026-12-09. o(): a cache
+        // write is priced as input.
+        assert_eq!(price("gpt-6.2-sol"), o(2.0, 10.0, 0.10));
+        assert_eq!(price("gpt-6.2-astra"), o(8.0, 40.0, 0.40));
+        assert_eq!(price("gemini-4-neon"), o(3.0, 15.0, 0.15));
+        let c = price("gpt-6.2-astra").cost(&Tokens {
+            input_uncached: 1_000_000,
+            cache_read: 1_000_000,
+            output: 1_000_000,
+            ..Default::default()
+        });
+        assert!((c - (8.0 + 0.40 + 40.0)).abs() < 1e-9);
     }
 
     #[test]
