@@ -240,7 +240,7 @@ export function install(rt) {
       await fiber.await()
       if (stopped || mounts.get(id) !== mount) return
       statuses.delete(id)
-      settleRequests(id)
+      await settleRequests(id).catch(error => rt.warn('omni-ui: connector %s settle failed: %s', id, reason(error)))
     } catch (error) {
       if (attachment?.signal.aborted) return
       await unmount(id)
@@ -261,7 +261,8 @@ export function install(rt) {
   }
   const sync = (force = false) => {
     queue = queue.then(async () => {
-      if (force) { for (const id of mounts.keys()) await unmount(id) }
+      if (force === true) { for (const id of mounts.keys()) await unmount(id) }
+      else if (typeof force === 'string') await unmount(force)
       await reconcile()
     }).catch(error => rt.warn('omni-ui: connectors: %s', reason(error)))
     return queue
@@ -776,10 +777,11 @@ export function install(rt) {
           local.at = Date.now()
           throw refusal(GITHUB_LOCAL_CHANGED)
         }
+        const remount = hasCredential(entry.id) || mounts.has(entry.id)
         await writeSecret(tokenSecretOf(entry.id), found.token, 'GitHub connector')
         await saveState(entry.id, { account, login: account, via: 'gh', connectedAt: Date.now() })
-        statuses.delete(entry.id)
-        await sync()
+        if (remount) statuses.delete(entry.id)
+        await sync(remount ? entry.id : false)
         return connectorsView()
       }
       const token = typeof body.token === 'string' ? body.token.trim() : ''
@@ -791,9 +793,11 @@ export function install(rt) {
         let account
         if (entry.id === 'github') account = (await signIn(token, { api: options.api })).login
         else if (entry.whoami !== undefined) account = await readAccount(entry.id, entry, token)
+        const remount = hasCredential(entry.id) || mounts.has(entry.id)
         await writeSecret(tokenSecretOf(entry.id), token, `${entry.name} connector`)
         await saveState(entry.id, { account, ...(entry.id === 'github' ? { login: account } : {}), connectedAt: Date.now() })
-        await sync()
+        if (remount) statuses.delete(entry.id)
+        await sync(remount ? entry.id : false)
         return connectorsView()
       }
       if (entry.id === 'github' && (entry.auth.client?.id ?? '') === '') throw refusal(GITHUB_NO_SIGN_IN_PAGE)

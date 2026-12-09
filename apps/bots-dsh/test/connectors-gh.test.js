@@ -88,17 +88,20 @@ const TEAM = {
   rooms: {}, exchanges: [], exchangeTurns: {}, questions: {},
 }
 
-function setup(local, github = {}) {
+function setup(local, github = {}, { team = TEAM, failFirstMount = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-connectors-gh-'))
-  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   const mounts = []
   const plugin = { name: 'mcp-client', apply() {} }
   const loader = { import: async () => ({ default: plugin }), unwrapExports: exports => exports.default }
   const ctx = fakeContext({ services: { loader, secretSources: {} } })
   ctx.plugin = (_given, config) => {
     const mount = { config, disposed: false }
-    mounts.push(mount)
-    return { await: async () => {}, dispose: () => { mount.disposed = true } }
+    const attempt = mounts.push(mount)
+    return {
+      await: async () => { if (failFirstMount && attempt === 1) throw new Error('mount failed') },
+      dispose: () => { mount.disposed = true },
+    }
   }
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
@@ -225,4 +228,40 @@ test('github.local: false never offers or reads the machine login', async (t) =>
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   await flush()
   assert.equal(githubRow((await call(ctx, 'state', {})).value).local, undefined)
+})
+
+test('reconnecting via gh or a pasted token remounts and settles pending connector requests', async (t) => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => answer(200, { login: 'octo' })
+  t.after(() => { globalThis.fetch = realFetch })
+  for (const reconnect of [
+    { id: 'github', local: true, login: 'octo' },
+    { id: 'github', token: fresh() },
+  ]) {
+    const team = {
+      ...TEAM,
+      connectorRequests: {
+        m1: [{ id: 'req-1', sessionId: 'm1', connectorId: 'github', name: 'GitHub', purpose: 'Read PRs', status: 'pending', askedAt: 1 }],
+      },
+    }
+    const local = async options => (options?.token === false ? { login: 'octo' } : { login: 'octo', token: fresh() })
+    const { ctx, home, mounts } = setup(local, {}, { team, failFirstMount: true })
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    await flush()
+
+    // First attempt fails to mount, caching the mount fingerprint in error state.
+    const first = await call(ctx, 'connector-connect', { id: 'github', token: fresh() })
+    assert.equal(first.ok, true)
+    assert.equal(githubRow(first.value).state, 'error')
+    assert.equal(mounts.length, 1)
+    assert.equal((await call(ctx, 'state', {})).value.connectorRequests.m1[0].status, 'pending')
+
+    // Reconnecting must force a remount even though the fingerprint is unchanged, settling the request.
+    const second = await call(ctx, 'connector-connect', reconnect)
+    assert.equal(second.ok, true, JSON.stringify(second))
+    assert.equal(githubRow(second.value).state, 'ready')
+    assert.equal(mounts.length, 2)
+    const state = (await call(ctx, 'state', {})).value
+    assert.equal(state.connectorRequests.m1[0].status, 'connected')
+  }
 })
