@@ -70,14 +70,25 @@ export function install(rt) {
   }
   const ownChat = sessionId => rt.chatOwners?.get?.(sessionId)
 
+  const STALE_ANSWER_SAVE = Symbol('stale-answer-save')
+
   // An explicit change (updateBot), before `bot.model` moves: the model to come back to is the
   // last one that answered, already recorded, or the model it leaves when that one answered in
   // this process. A model that only started a call (or failed) is never one to come back to. An
   // earlier failure is over: the person chose again.
-  function noteModelChoice(bot, next) {
+  function noteModelChoice(bot, next, { dryRun = false, keepPrevious = false } = {}) {
     const entry = states.get(bot.id)
-    if (bot.previousModel === undefined && typeof bot.model === 'string' && bot.model !== next && entry?.lastAnswer?.ref === bot.model) bot.previousModel = bot.model
-    if (entry !== undefined) delete entry.lastFailure
+    const committed = rt.optimisticModelOf?.(bot.id, bot) ?? bot
+    if (!keepPrevious && typeof bot.model === 'string' && bot.model !== next
+      && (entry?.confirmed === bot.model || entry?.lastAnswer?.ref === bot.model)) {
+      bot.previousModel = bot.model
+    }
+    if (!dryRun && entry !== undefined) {
+      delete entry.lastFailure
+      if (entry.confirmed !== undefined && entry.confirmed !== bot.model && entry.confirmed !== committed.model) {
+        delete entry.confirmed
+      }
+    }
   }
 
   // The Bot back on `previousModel` after its new model failed to take over. Changes the record
@@ -86,8 +97,12 @@ export function install(rt) {
     if (!switchPending(bot)) return false
     const failed = bot.model
     bot.model = bot.previousModel
+    rt.bumpModelWrite?.(bot.id)
+    rt.bumpConfirmedModelWrite?.(bot.id)
+    const entry = stateOf(bot.id)
+    if (entry.confirmed === failed) delete entry.confirmed
     const code = typeof failure?.code === 'string' && failure.code !== '' ? failure.code : 'UNKNOWN'
-    stateOf(bot.id).lastFailure = { code, text: failureText(code, failed, bot.model, failure), ref: failed, kept: bot.model, at: Date.now() }
+    entry.lastFailure = { code, text: failureText(code, failed, bot.model, failure), ref: failed, kept: bot.model, at: Date.now() }
     rt.warn('ds-bot: %s could not move to %s (%s); it stays on %s', bot.name, failed, code, bot.model)
     return true
   }
@@ -148,10 +163,48 @@ export function install(rt) {
         if (ref === undefined) break
         const entry = stateOf(botId)
         entry.lastAnswer = { ref, at: event.time ?? Date.now() }
-        if (ref === bot.model) delete entry.lastFailure
-        if (ref === bot.model && (switchPending(bot) || bot.previousModel === undefined)) {
-          bot.previousModel = ref
-          void rt.save().catch(error => rt.warn('ds-bot: the model %s answered on was not saved: %s', bot.name, error?.message ?? error))
+        const committed = rt.optimisticModelOf?.(botId, bot) ?? bot
+        if (ref === committed.model) {
+          entry.confirmed = ref
+          delete entry.lastFailure
+        }
+        if (ref === committed.model && (switchPending(committed) || committed.previousModel === undefined)) {
+          if (rt.pickingModel?.(botId)) {
+            let beforePrevious
+            let drafted = false
+            void rt.save({
+              beforeWrite: () => {
+                const current = rt.botOf(botId)
+                if (!current) throw new Error('Unknown Bot')
+                if (drafted && (entry.confirmed !== ref || current.previousModel !== beforePrevious)) {
+                  throw Object.assign(new Error('The answer state changed before saving.'), { [STALE_ANSWER_SAVE]: true })
+                }
+              },
+              botDraft: () => {
+                const current = rt.botOf(botId)
+                if (!current) throw new Error('Unknown Bot')
+                if (entry.confirmed !== ref || current.previousModel === ref) {
+                  throw Object.assign(new Error('The answer state changed before saving.'), { [STALE_ANSWER_SAVE]: true })
+                }
+                beforePrevious = current.previousModel
+                drafted = true
+                const base = rt.optimisticModelOf?.(botId, current) ?? current
+                return { ...base, previousModel: ref }
+              },
+              afterWrite: () => {
+                const current = rt.botOf(botId)
+                if (current && entry.confirmed === ref && current.previousModel === beforePrevious) {
+                  current.previousModel = ref
+                }
+              },
+            }).catch(error => {
+              if (error?.[STALE_ANSWER_SAVE]) return
+              rt.warn('ds-bot: the model %s answered on was not saved: %s', bot.name, error?.message ?? error)
+            })
+          } else {
+            bot.previousModel = ref
+            void rt.save().catch(error => rt.warn('ds-bot: the model %s answered on was not saved: %s', bot.name, error?.message ?? error))
+          }
         }
         break
       }
@@ -205,5 +258,13 @@ export function install(rt) {
     return { ...viewOf(bot), ...(access === undefined ? {} : { access }) }
   }
 
-  Object.assign(rt, { noteModelChoice, revertModel, noteSwitchFailed, modelStateView, modelStateOf })
+  const answeredModelOf = (botId) => {
+    const entry = states.get(botId)
+    return entry?.confirmed ?? entry?.lastAnswer?.ref
+  }
+  const noteModelRollback = (botId, keptModel) => {
+    const entry = states.get(botId)
+    if (entry?.confirmed !== undefined && entry.confirmed !== keptModel) delete entry.confirmed
+  }
+  Object.assign(rt, { noteModelChoice, revertModel, noteSwitchFailed, modelStateView, modelStateOf, answeredModelOf, noteModelRollback })
 }

@@ -341,7 +341,7 @@ test('stop_bot belongs to a Main Bot', async (t) => {
   const { tool, stop } = await start(team())
   t.after(stop)
 
-  await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'b'), { message: 'Only a Main Bot can stop other Bots.' })
+  await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'b'), { message: 'Only the chief of staff can stop other Bots.' })
   await assert.rejects(tool('stop_bot', { bot: 'Omni' }, 'a'), { message: 'You cannot stop yourself.' })
   await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'a'), { message: 'Writer is not running right now, so there is nothing to stop. Use message_bot to reach it.' })
 })

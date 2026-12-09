@@ -104,6 +104,7 @@ for (const permission of ['read-only', 'workspace-write', 'danger-full-access', 
       const child = await rt.createBot({ name: `the test Bot generation ${generation}`, createdBy: parent, main: generation < 3, pickModel: true })
       assert.equal(child.permission, inherited)
       assert.equal(levels.get(child.id), inherited)
+      if (generation < 3) await rt.setChief(child.id)
       parent = child.id
     }
     assert.equal(rt.botOf('test-parent').permission, permission)

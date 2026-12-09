@@ -1226,13 +1226,16 @@ export function install(rt) {
       sessionId: id,
       ...(Number.isSafeInteger(endSeq) ? { endSeq } : {}),
     }
+    rt.bumpBlockedWrite?.(bot.id)
     void rt.save().catch(() => {})
     return true
   }
   const unblockBot = (botId) => {
+    if (botId !== undefined) rt.bumpBlockedWrite?.(botId)
+    const clearedOptimistic = botId !== undefined && rt.clearOptimisticBlock?.(botId) === true
     const bot = rt.botOf(botId)
-    if (bot?.blocked === undefined) return
-    delete bot.blocked
+    if (bot?.blocked === undefined && !clearedOptimistic) return
+    if (bot !== undefined) delete bot.blocked
     void rt.save().catch(() => {})
   }
 
@@ -1248,9 +1251,16 @@ export function install(rt) {
     const fixes = ({ code, provider }) => (signedIn && SIGN_IN_CODES.has(code))
       || (ref !== undefined && KEY_CODES.has(code) && (refs?.get(provider) ?? ref) === ref)
       || (code === 'MISSING_CREDENTIAL' && provider !== undefined && keyed?.has(provider) === true)
+    const clearedPending = rt.notifyUnblockBots?.(fixes) === true
     const lifted = Object.values(state.bots ?? {}).filter(bot => bot.blocked !== undefined && fixes(bot.blocked))
-    if (lifted.length === 0) return
-    for (const bot of lifted) delete bot.blocked
+    if (lifted.length === 0) {
+      if (clearedPending) void rt.save().catch(() => {})
+      return
+    }
+    for (const bot of lifted) {
+      delete bot.blocked
+      rt.bumpBlockedWrite?.(bot.id)
+    }
     void rt.save().catch(() => {})
     for (const bot of lifted) void rt.releaseKickoff(bot).catch(error => rt.warn('omni-ui: greeting of %s not sent again: %s', bot.name, error))
   }
