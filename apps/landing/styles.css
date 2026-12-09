@@ -217,7 +217,7 @@ html:has(.sheet:popover-open) :is(.top,main,.site-footer,.skip){interactivity:in
 /* The clay family ensemble: all seven standing together under the constellation sky. */
 .family-stage{position:relative;z-index:1;max-width:1040px;margin:clamp(28px,4vw,52px) auto 0;text-align:center}
 .family-ensemble{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:end;justify-items:center;gap:clamp(6px,1.4vw,20px);padding-inline:8px}
-.cast-member,.cast-vessel{width:min(100%,134px);height:auto;filter:drop-shadow(0 14px 18px rgba(42,24,52,.26))}
+.cast-member,.cast-vessel{width:min(100%,134px);height:auto}
 .cast-pet{width:min(86%,112px);transform:translateY(-8px)}
 .cast-alex{width:min(100%,144px)}
 .cast-omni{width:min(100%,140px)}
@@ -232,7 +232,8 @@ html:has(.sheet:popover-open) :is(.top,main,.site-footer,.skip){interactivity:in
 .live-doors{padding-block:clamp(24px,4vw,56px) clamp(32px,4vw,64px)}
 .live-doors-list{margin-top:clamp(24px,3vw,36px)}
 /* Workit and Costit product pages: clay hero + in-practice terminal and demo ledger views. */
-.hero-clay{width:min(240px,78%);height:auto;filter:drop-shadow(0 20px 26px rgba(42,24,52,.28))}
+.hero-clay{width:min(240px,78%);height:auto;filter:drop-shadow(0 18px 22px var(--st-cast))}
+code.flag{white-space:nowrap}
 .term-shot{border-radius:18px;overflow:hidden;border:1px solid var(--line);background:var(--plum);color:var(--on-plum);box-shadow:var(--st-lift);margin-bottom:16px}
 .term-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:var(--plum-2);border-bottom:1px solid color-mix(in srgb,var(--on-plum) 12%,transparent);font:var(--weight-strong) .78rem/1.3 var(--head);color:var(--st-cyan)}
 .term-bar code{font-family:var(--mono);font-size:.74rem;color:var(--on-plum);overflow-wrap:anywhere}
@@ -282,10 +283,10 @@ html:has(.sheet:popover-open) :is(.top,main,.site-footer,.skip){interactivity:in
 [data-block="alexandria"] p{color:var(--on-plum-muted);max-width:54ch}
 [data-block="alexandria"] .tile-tag{color:var(--st-cyan)}
 [data-block="alexandria"] .detail-link{color:var(--st-cyan)}
-.tile-alex{width:min(210px,82%);margin:18px auto;filter:drop-shadow(0 22px 26px rgba(0,0,0,.42))}
+.tile-alex{width:min(210px,82%);margin:18px auto;filter:drop-shadow(0 20px 24px var(--st-cast))}
 [data-block="workit"]{grid-column:span 3;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);align-items:center;background:var(--tile-cyan)}
 [data-block="costit"]{grid-column:span 3;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);align-items:center;background:var(--tile-lilac)}
-.tile-workit,.tile-costit{width:min(196px,86%);margin:16px auto;filter:drop-shadow(0 18px 24px rgba(42,24,52,.24))}
+.tile-workit,.tile-costit{width:min(196px,86%);margin:16px auto;filter:drop-shadow(0 16px 20px var(--st-cast))}
 [data-block="desktop"]{grid-column:span 4;display:flex;flex-direction:column;background:linear-gradient(160deg,var(--paper) 40%,color-mix(in srgb,var(--st-lilac) 55%,var(--paper)))}
 [data-block="desktop"] .tile-copy{padding-bottom:8px}
 [data-block="desktop"] .tile-copy p{max-width:52ch}
@@ -718,12 +719,8 @@ input:focus,textarea:focus,select:focus{outline:0;border-color:var(--ring);box-s
   /* Cards answer the pointer. */
   .tile-alex,.tile-workit,.tile-costit,.tile-omni,.tile-genie,.tile-pet,.tile-phone{transition:scale .5s cubic-bezier(.2,.7,.2,1)}
   .bento .product-card:hover :is(.tile-alex,.tile-workit,.tile-costit,.tile-omni,.tile-genie,.tile-pet,.tile-phone){scale:1.05}
-  .cast-member{animation:float 7.5s ease-in-out infinite,pop .6s .45s cubic-bezier(.3,1.5,.5,1) backwards}
-  .cast-workit{animation-delay:.3s,.52s}
-  .cast-omni{animation-delay:.7s,.6s}
-  .cast-pet{animation-delay:.2s,.68s}
-  .cast-alex{animation-delay:.9s,.76s}
-  .cast-costit{animation-delay:.5s,.84s}
+  .cast-genie{animation:float 7s ease-in-out infinite}
+  .cast-omni{animation:float 8s ease-in-out .8s infinite}
   @supports (animation-timeline:view()){
     /* Sections and cards rise into place as they come onto the screen; neighbours follow in turn. */
     :is(.section-heading,.bento>.product-card,.also,.open-copy,.made-copy,.film-still,.way-list,.principles>article,.install-grid>article,.flow-steps>li,.close-copy,.close-phones,.pair-card,.story-copy,.story-art,.canvas-card,.wide-window,.genie-faces,.more-title,.more-list>li,.pager){animation:rise linear both;animation-timeline:view();animation-range:entry 0% entry 240px}
