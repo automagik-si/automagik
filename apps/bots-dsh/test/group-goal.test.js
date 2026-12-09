@@ -224,14 +224,14 @@ test('only the admin or a Main Bot changes a goal; any member can show it', asyn
     r2: { id: 'r2', name: 'Lab', members: ['a', 'c'], mode: 'admin', admin: null, named: true, sessions: {}, log: [], seq: 0, seen: {} },
   })
   assert.equal(await host.tool('group_goal', { action: 'start', objective: 'o', acceptance: 'a', stages: STAGES }, 'gb'),
-    'Only Chief, the admin of "Ops", or a Main Bot changes its goal. Tell the admin in the group.')
+    'Only Chief, the responsible member of "Ops", or the chief of staff changes its goal. Tell the responsible member in the group.')
   assert.match(await host.tool('group_goal', { action: 'show' }, 'gb'), /"Ops" has no goal/)
   assert.match(await host.tool('group_goal', { action: 'start', group: 'Ops', title: 'Ship it', objective: 'o', acceptance: 'a', stages: STAGES }, 'a'), /Started\./)
   assert.match(await host.tool('group_goal', { action: 'show' }, 'gb'), /The group works toward: Ship it/)
   assert.equal(await host.tool('group_goal', { action: 'start', group: 'Lab', objective: 'o', acceptance: 'a', stages: STAGES }, 'a'),
     '"Lab" has no admin, and a goal needs one to run it. Set an admin with update_group first.')
   assert.equal(await host.tool('group_goal', { action: 'stop', group: 'Lab', reason: 'r' }, 'c'),
-    'Only a Main Bot changes the goal of "Lab".')
+    'Only the chief of staff changes the goal of "Lab".')
 })
 
 test('events keep the newest 50 and pastGoals keep 5', async (t) => {

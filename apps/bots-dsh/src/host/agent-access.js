@@ -1196,7 +1196,7 @@ export function createAgentAccess(rt, handle, { now = Date.now, transaction = fn
         }
         const before = snapshot()
         await audit({ ...entry, outcome: 'started' })
-        const result = await handle(definition.endpoint, clean(args), request.signal)
+        const result = await handle(definition.endpoint, clean(args), request.signal, false, undefined, { role: 'agent' })
         const after = snapshot()
         const delta = changes(before, after)
         if (args.id === undefined && definition.endpoint === 'create-bot') {

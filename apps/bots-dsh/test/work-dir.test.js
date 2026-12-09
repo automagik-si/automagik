@@ -556,7 +556,7 @@ test('a group\'s folder holds for every member there; only the user or a Main Bo
   const { call, tool, preStep, created, project, state, stop } = await start({ services })
   t.after(stop)
   // The admin may change the group, but not its folder.
-  assert.equal(await tool('update_group', { group: 'Ops', work_dir: project }, 'gb'), 'Only a Main Bot can set the folder of "Ops".')
+  assert.equal(await tool('update_group', { group: 'Ops', work_dir: project }, 'gb'), 'Only the chief of staff can set the folder of "Ops".')
   assert.equal((await call('update-room', { id: 'r1', workDir: project })).ok, true)
   assert.equal(state().rooms.r1.workDir, project)
   assert.equal(requests.length, 0)
@@ -1405,7 +1405,7 @@ test('in a group with a folder of its own a member stays inside it; without one 
   const inside = await changeDirectory(ctx, service, agentOf('gb'), join(project, 'src'))
   assert.equal(inside.ran, true)
   const out = await changeDirectory(ctx, service, agentOf('gb'), team)
-  assert.deepEqual(out, { error: `Every member of "Ops" works in ${project} here, so you stay inside it. The user or a Main Bot can change the group's folder.`, ran: false })
+  assert.deepEqual(out, { error: `Every member of "Ops" works in ${project} here, so you stay inside it. The user or the chief of staff can change the group's folder.`, ran: false })
   assert.equal(state().bots.b.workDir, undefined)
 
   assert.equal((await call('update-room', { id: 'r1', workDir: '' })).ok, true)
