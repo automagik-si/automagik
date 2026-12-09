@@ -28,3 +28,16 @@ test('the desktop app ships Automagik Alex preinstalled, on, updated by the lane
   assert.ok(FOLLOWING.includes('alex-dsh'))
   assert.match(read('../src/main.js'), /'@automagik\/alex-dsh': 'Automagik Alex'/)
 })
+
+// The build (scripts/prepare-runtime.mjs) packs every @automagik dependency of the profile from
+// this repository's apps/*-dsh folder of that name, so the .deb carries Alex the way it carries
+// ACP agents and the vaults. Signing in to Alex (connect_alex, Settings › Models) is the Bot
+// team's, which the profile also bundles; it needs the `alex` service only Alex provides.
+test('the desktop build packs Alex from this repository, beside the Bot team that signs in to it', () => {
+  const profile = JSON.parse(read('../profile/package.json'))
+  assert.equal(JSON.parse(read('../../alex-dsh/package.json')).name, '@automagik/alex-dsh')
+  assert.match(read('../scripts/prepare-runtime.mjs'), /for \(const \[name, spec\] of Object\.entries\(profileDeps\)\) \{\n\s+if \(own\[name\]\)/)
+  assert.ok(profile.dsh.profile.bundles.includes('@automagik/bots-dsh'))
+  assert.match(read('../../bots-dsh/src/host/tools.js'), /name: 'connect_alex'/)
+  assert.match(read('../../alex-dsh/index.js'), /ctx\.provide\('alex', service\)/)
+})
