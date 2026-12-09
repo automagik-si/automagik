@@ -68,7 +68,8 @@ async function checkError(response, code, error, origin = ORIGIN) {
   assert.deepEqual(await response.json(), { error })
 }
 
-const digest = prefix => createHmac('sha256', fixtureSalt).update(`zelo:${prefix}`).digest('hex')
+const digest = ip => createHmac('sha256', fixtureSalt)
+  .update(`zelo:ip:${ip}`).digest('hex').slice(0, 32)
 const count = (f, key) => f.sqlite.prepare('SELECT count FROM waitlist_quota WHERE key=?').get(key)?.count
 const addQuota = (f, key, count, expires) =>
   f.sqlite.prepare('INSERT INTO waitlist_quota VALUES(?,?,?)').run(key, count, expires)
@@ -99,13 +100,13 @@ async function sseEvents(response) {
 test('Astra 1 shares atomic D1 admission, sweeps expired Zelo rows and charges IP before global before reading', async t => {
   const f = liveFixture(t)
   const expires = (MINUTE + 1) * 60
-  const ipMinute = `zelo:ip:m:${MINUTE}:${digest('192.0.2.0/24')}`
-  const ipHour = `zelo:ip:h:${HOUR}:${digest('192.0.2.0/24')}`
+  const ipMinute = `zelo:ip:m:${MINUTE}:${digest(IP)}`
+  const ipHour = `zelo:ip:h:${HOUR}:${digest(IP)}`
   addQuota(f, 'zelo:expired', 5, TIME)
   addQuota(f, 'waitlist:expired', 2, TIME)
   addQuota(f, 'zelo:future', 1, TIME + 1)
   let reads = 0
-  const requests = Array.from({ length: 10 }, (_, i) => inspection(new ReadableStream({
+  const requests = Array.from({ length: 10 }, () => inspection(new ReadableStream({
     pull(controller) {
       reads++
       assert.ok(count(f, ipMinute) > 0)
@@ -115,7 +116,7 @@ test('Astra 1 shares atomic D1 admission, sweeps expired Zelo rows and charges I
       controller.enqueue(new TextEncoder().encode('{"text":"Olá"}'))
       controller.close()
     },
-  }, { highWaterMark: 0 }), { ip: `192.0.2.${i + 1}` }))
+  }, { highWaterMark: 0 })))
   const responses = await Promise.all(requests.map(request => call(f.env, request, () => upstreamJson())))
   assert.equal(reads, 6)
   for (let i = 0; i < responses.length; i++) {
@@ -154,18 +155,35 @@ test('Astra 1 fails closed for missing bindings, missing trusted address and D1 
   }
 })
 
-test('Astra 1 canonicalizes compressed and expanded IPv6 to the same /48', async t => {
+test('Astra 1 gives each canonical IPv4 and IPv6 address its own bucket', async t => {
   const f = liveFixture(t)
-  for (const ip of ['2001:db8::8', '2001:0DB8:0000:241:1:2:3:4', '2001:db8:1::8']) {
-    assert.equal((await call(f.env, inspection(undefined, { ip }), () => upstreamJson())).status, 200)
+  const keys = []
+  for (const [ip, equivalent, canonical] of [
+    ['203.0.113.10', '203.000.113.010', '203.0.113.10'],
+    ['203.0.113.11', '203.0.113.11', '203.0.113.11'],
+    ['2001:db8::1', '2001:0DB8:0000:0000:0000:0000:0000:0001',
+      '2001:0db8:0000:0000:0000:0000:0000:0001'],
+    ['2001:db8::2', '2001:db8::2', '2001:0db8:0000:0000:0000:0000:0000:0002'],
+  ]) {
+    for (let i = 0; i < 6; i++) {
+      const response = await call(f.env, inspection(undefined, { ip }), () => upstreamJson())
+      assert.equal(response.status, 200)
+    }
+    const response = await call(f.env, inspection(undefined, { ip: equivalent }))
+    assert.equal(response.status, 429)
+    const ipMinute = `zelo:ip:m:${MINUTE}:${digest(canonical)}`
+    const ipHour = `zelo:ip:h:${HOUR}:${digest(canonical)}`
+    assert.equal(count(f, ipMinute), 6)
+    assert.equal(count(f, ipHour), 6)
+    keys.push(ipMinute, ipHour)
   }
-  assert.equal(count(f, `zelo:ip:m:${MINUTE}:${digest('2001:0db8:0000::/48')}`), 2)
-  assert.equal(count(f, `zelo:ip:h:${HOUR}:${digest('2001:0db8:0001::/48')}`), 1)
+  const rows = f.sqlite.prepare("SELECT key FROM waitlist_quota WHERE key LIKE 'zelo:ip:%'").all()
+  assert.deepEqual(rows.map(row => row.key).sort(), keys.sort())
 })
 
 test('Astra 1 checks IP hourly and default or configured global budgets in order', async t => {
   for (const [key, limit, overrides, seconds, untouched] of [
-    [`zelo:ip:h:${HOUR}:${digest('192.0.2.0/24')}`, 30, {}, 3590, `zelo:global:m:${MINUTE}`],
+    [`zelo:ip:h:${HOUR}:${digest(IP)}`, 30, {}, 3590, `zelo:global:m:${MINUTE}`],
     [`zelo:global:m:${MINUTE}`, 30, {}, 50, `zelo:global:h:${HOUR}`],
     [`zelo:global:h:${HOUR}`, 1200, {}, 3590, null],
     [`zelo:global:m:${MINUTE}`, 1, { ZELO_GLOBAL_BURST_LIMIT: '1' }, 50, `zelo:global:h:${HOUR}`],
@@ -258,7 +276,7 @@ test('Astra 3 maps broken SSE to 502 in JSON mode and one terminal error after m
     [[], 'upstream_incomplete_stream'],
     [[event({ error: 'upstream diagnostics', choices: [] }), done], 'upstream_provider_error'],
     [['data: {broken\n\n', done], 'upstream_malformed_event'],
-    [[event({ usage: { completion_tokens: 1 } }), done], 'upstream_missing_choices'],
+    [[event({}), done], 'upstream_missing_choices'],
     [[event(delta('invalid finish', 'tool_calls')), done], 'upstream_incomplete_stream'],
     [[event(delta('output was cut off', 'length')), done], 'upstream_incomplete_stream'],
     [[done], 'upstream_incomplete_stream'],
@@ -311,14 +329,16 @@ test('Astra 3 cancels the reader at stop and rejects any delta crossing 16 KiB',
 })
 
 test('Astra 3 reads validated same-read usage and never substitutes a delta count', async t => {
-  const { env } = liveFixture(t)
   const stop = event(delta('K', 'stop'))
   const usage = tokens => event({ choices: [], usage: { completion_tokens: tokens } })
   const cases = [
     [[stop], null], [[stop, usage(5)], null], [[stop + usage(5) + done], 5],
-    [[stop + usage('5') + done], null], [[stop + usage(257)], null], [[stop + usage(0)], 0],
+    [[stop + usage('5') + done], null], [[stop + usage(257)], null],
+    [[stop + usage(5) + usage(0) + done], null],
+    [[stop + usage(3) + usage(null) + usage(-1) + usage(5) + done + usage(9)], 5],
   ]
   for (const [tail, expected] of cases) {
+    const { env } = liveFixture(t)
     const response = await call(env, inspection(), () => streamResponse([event(delta('O')), ...tail]))
     assert.equal(response.status, 200)
     const result = await response.json()
@@ -327,6 +347,33 @@ test('Astra 3 reads validated same-read usage and never substitutes a delta coun
     if (expected === null) assert.equal(result.tok_per_s, null)
     else assert.equal(typeof result.tok_per_s, 'number')
   }
+})
+
+test('Astra 3 preserves pre-stop usage through absent counts and invalid trailers', async t => {
+  const { env } = liveFixture(t)
+  const usage = event({ usage: { completion_tokens: 5 } })
+  const stop = event(delta('OK', 'stop'))
+  const invalidTrailer = event({ usage: { completion_tokens: -1 } })
+  const request = inspection(undefined, { accept: 'text/event-stream' })
+  const events = await sseEvents(await call(env, request, () => streamResponse([
+    usage, event({ choices: [], usage: null }), event({ usage: { completion_tokens: null } }),
+    event({ usage: [] }), stop + invalidTrailer + done,
+  ])))
+  assert.deepEqual(events.map(e => e.type), ['meta', 'delta', 'result', 'done'])
+  assert.equal(events[2].completion_tokens, 5)
+  assert.equal(typeof events[2].tok_per_s, 'number')
+})
+
+test('Astra 5 accepts null usage throughout an OpenAI-style SSE stream', async t => {
+  const { env } = liveFixture(t)
+  const chunks = [delta('O'), delta('K'), delta(null, 'stop')]
+    .map(chunk => event({ ...chunk, usage: null }))
+  const request = inspection(undefined, { accept: 'text/event-stream' })
+  const events = await sseEvents(await call(env, request, () => streamResponse([...chunks, done])))
+  assert.deepEqual(events.map(e => e.type), ['meta', 'delta', 'delta', 'result', 'done'])
+  assert.equal(events[3].raw, 'OK')
+  assert.equal(events[3].completion_tokens, null)
+  assert.equal(events[3].tok_per_s, null)
 })
 
 test('Astra 3 validates upstream Content-Type and JSON before SSE commitment', async t => {
@@ -414,32 +461,91 @@ test('Astra 4 sanitizes integer and HTTP-date Retry-After values and exposes the
   }
 })
 
-test('Astra 5 enforces the 64 KiB streaming JSON ceiling before parse and caps content at 16 KiB', async t => {
+test('Astra 5 rejects JSON over 64 KiB on the wire or 16 KiB before filtering', async t => {
   const { env } = liveFixture(t)
-  const valid = JSON.stringify({ choices: [{ message: { content: 'x'.repeat(20_000) }, finish_reason: 'stop' }] })
+  const content = 'x'.repeat(16 * 1024)
+  const choice = { message: { content }, finish_reason: 'stop' }
+  const valid = JSON.stringify({ choices: [choice] })
   const exact = await call(env, inspection(), () => streamResponse([valid.padEnd(LIMIT)], 'application/json'))
   assert.equal(exact.status, 200)
-  assert.equal((await exact.json()).raw, 'x'.repeat(16 * 1024))
+  assert.equal((await exact.json()).raw, content)
   for (const accept of ['application/json', 'text/event-stream']) {
-    const response = await call(env, inspection(undefined, { accept }), () =>
+    const ip = accept === 'application/json' ? IP : '192.0.2.79'
+    const request = () => inspection(undefined, { accept, ip })
+    const response = await call(env, request(), () =>
       streamResponse([valid, ' '.repeat(LIMIT - valid.length), ' '], 'application/json'))
     await checkError(response, 502, 'upstream_response_too_large')
+    for (const oversized of [content + 'x', `<think>${content}</think>OK`]) {
+      await checkError(await call(env, request(), () => upstreamJson(oversized)),
+        502, 'upstream_response_too_large')
+    }
   }
 })
 
-test('Astra 5 rejects empty or ill-typed output, preserving only in-budget integer telemetry', async t => {
+test('Astra 5 rejects empty or ill-typed output', async t => {
   const { env } = liveFixture(t)
   for (const content of ['   ', { diagnostic: true }, null]) {
     await checkError(await call(env, inspection(), () => upstreamJson(content)), 502, 'upstream_invalid_content')
   }
-  const samples = [[0, 0], [256, 256], [257, null], [-1, null], [1.5, null], ['1', null], [{ debug: 'hidden' }, null]]
-  for (const [index, [value, expected]] of samples.entries()) {
-    const response = await call(env, inspection(undefined, { ip: `198.51.${index}.2` }), () => upstreamJson(' OK ', value))
-    const result = await response.json()
-    assert.equal(response.status, 200)
-    assert.equal(result.raw, 'OK')
-    assert.equal(result.completion_tokens, expected)
-    if (expected === null) assert.equal(result.tok_per_s, null)
+})
+
+test('Astra 5 matches round-four usage results for JSON and pre-stop SSE', async t => {
+  const cases = [
+    [undefined, null],
+    [null, null],
+    [{ completion_tokens: null }, null],
+    [{ completion_tokens: undefined }, null],
+    [[], null],
+    [1, null],
+    [{ completion_tokens: 0 }, null],
+    [{ completion_tokens: 1 }, 1],
+    [{ completion_tokens: 256 }, 256],
+  ]
+  for (const [usage, expected] of cases) {
+    const { env } = liveFixture(t)
+    const json = () => Response.json({
+      choices: [{ message: { content: ' OK ' }, finish_reason: 'stop' }], usage,
+    })
+    const sse = () => streamResponse([
+      event({ ...delta(' OK '), usage }), event(delta(null, 'stop')), done,
+    ])
+    for (const upstream of [json, sse]) {
+      const response = await call(env, inspection(), upstream)
+      assert.equal(response.status, 200, `usage: ${JSON.stringify(usage)}`)
+      const result = await response.json()
+      assert.equal(result.raw, 'OK')
+      assert.equal(result.completion_tokens, expected)
+      const rate = expected === null
+        ? null : Number((expected * 1000 / result.elapsed_ms).toFixed(1))
+      assert.equal(result.tok_per_s, rate)
+    }
+  }
+})
+
+test('Astra 5 rejects invalid JSON and pre-stop SSE usage', async t => {
+  const code = 'upstream_invalid_telemetry'
+  const choice = JSON.stringify({ message: { content: 'OK' }, finish_reason: 'stop' })
+  for (const value of ['"1"', '1e400', '-1', '1.5', '257']) {
+    const usage = `{"completion_tokens":${value}}`
+    const { env } = liveFixture(t)
+    const jsonWithUsage = () => streamResponse([`{"choices":[${choice}],"usage":${usage}}`],
+      'application/json')
+    const upstreamSse = () => streamResponse([
+      event({ ...delta('partial'), usage: { completion_tokens: 1 } }),
+      `data: {"choices":[],"usage":${usage}}\n\n`,
+      event(delta('OK', 'stop')),
+    ])
+    for (const accept of ['application/json', 'text/event-stream']) {
+      await checkError(await call(env, inspection(undefined, { accept }), jsonWithUsage), 502, code)
+    }
+    await checkError(await call(env, inspection(), upstreamSse), 502, code)
+    const request = inspection(undefined, { accept: 'text/event-stream' })
+    const events = await sseEvents(await call(env, request, upstreamSse))
+    assert.deepEqual(events, [
+      { type: 'meta', model: 'weunfold/zelo', precision: 'bf16' },
+      { type: 'delta', text: 'partial' },
+      { type: 'error', code },
+    ])
   }
 })
 // Real Pillow-generated 16x12 positive fixtures (complete, decodable PNG, JPEG, WebP VP8L, WebP VP8)
@@ -496,7 +602,9 @@ test('Astra 6 forwards complete real PNG, JPEG, lossless and lossy WebP plus a c
     let payload
     const response = await call(env, inspection({ image, model: 'client override', tools: [{}] }), (_url, init) => {
       payload = JSON.parse(init.body)
-      return upstreamJson('Sem dados pessoais.', 193)
+      return Response.json({
+        choices: [{ message: { content: 'Sem dados pessoais.' }, finish_reason: 'stop' }],
+      })
     })
     assert.equal(response.status, 200)
     checkHeaders(response)
@@ -550,18 +658,18 @@ test('Astra 6 rejects incomplete image containers, corrupt headers and mismatche
   }
 })
 
-test('Astra 6 rejects dimension and pixel excess on complete containers and accepts the 4096² boundary', async t => {
+test('Astra 6 rejects excess dimensions and accepts the 16-million-pixel boundary', async t => {
   const { env } = liveFixture(t)
   for (const [mime, bytes] of [
     ['png', pngDimensions(4097, 1)], ['jpeg', jpegDimensions(1, 4097)],
-    ['webp', webpDimensions(4097, 4096)],
+    ['webp', webpDimensions(4097, 4096)], ['png', pngDimensions(4096, 4096)],
   ]) {
     await checkError(await call(env, inspection({ image: dataUrl(mime, bytes) })),
       413, 'image_dimensions_too_large')
   }
   await checkError(await call(env, inspection({ image: dataUrl('png', pngDimensions(0, 1)) })),
     400, 'invalid_image_structure')
-  const atBudget = await call(env, inspection({ image: dataUrl('png', pngDimensions(4096, 4096)) }),
+  const atBudget = await call(env, inspection({ image: dataUrl('png', pngDimensions(4000, 4000)) }),
     () => upstreamJson())
   assert.equal(atBudget.status, 200)
 })
