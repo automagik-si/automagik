@@ -48,35 +48,48 @@ state. Never display raw HTML returned by a failed API call.
 
 ## Account and profile pictures
 
-GET and HEAD `/account` serve the profile page with `Cache-Control: no-store`.
+GET and HEAD `/account` serve the profile and **Ways in** cards with
+`Cache-Control: no-store`.
 The page reads `GET /api/auth/get-session` to show the signed-out view or the
 account's display name and profile picture. The session reports `user.image` as
 a URL on the configured ID origin or `null`. Without a picture the page shows
-the first letter of the display name. It uses the standard sign-in page and
+the first letter of the display name. The signed-out view links to
+`/sign-in?return_to=/account`. Sign out below the cards calls
 `POST /api/auth/sign-out`.
+
+**Ways in** reads the signed-in account's keys from
+`GET /api/auth/passkey/account/list`. It shows the count, names, backup status
+and dates when known, and warns when there is a single key. A failed list can be
+retried without blocking the profile or optional Google controls. A successful
+addition marks the public row **New** for the current account view.
 
 `GET /api/id/account/methods` requires a live session and returns
 `{hasPasskey: boolean, passkeyCount: number, googleLinked: boolean, verifiedDomain: string | null}`.
 The domain describes the current Google sign-in session. Account methods omit
 email addresses, Google subjects and OAuth tokens.
 
-When Google is enabled, **Connect Google** is shown on an unlinked account
-signed in with a passkey. It calls `POST /api/auth/google/link` with `{}` and
+When Google is enabled, the Ways in card shows Google availability or connection
+status and the session's verified domain when present. **Connect Google** is
+shown on an unlinked account signed in with a passkey. It calls
+`POST /api/auth/google/link` with `{}` and
 requires a passkey sign-in less than five minutes old. The response is `{url}`
 for a new Google proof. The callback checks that the same passkey session is
 still active and refuses a subject already linked to another account. Linking
 preserves the current session and ID subject.
-**Disconnect Google** calls `POST /api/auth/google/unlink` with `{}` and receives
+**Disconnect Google** is shown while Google is enabled and linked. It calls
+`POST /api/auth/google/unlink` with `{}` and receives
 `{status: true}` on success. It requires a passkey or Google sign-in less than
 five minutes old. HTTP 409 `{code: "LAST_SIGN_IN_METHOD"}` means the person must
 add a passkey before disconnecting. Both POSTs require the service's own `Origin`,
 return 401 without a live session, and return 403 `{code: "SESSION_NOT_FRESH"}`
 when a live session fails the method or freshness requirement. They answer 404
-when Google is disabled.
+when Google is disabled. Google action and callback results appear in Genie's
+status bubble. Profile picture feedback stays on the profile card.
 
 The optional `workspaceConnectionsUrl` config value enables the **Connect Workspace
-apps** link. The browser checks for HTTPS, sets the label as text and opens the
-link with `rel="noopener noreferrer"`.
+apps** link beside Sign out independently of Google. The browser requires HTTPS
+and a URL without embedded credentials, then opens it with `target="_blank"` and
+`rel="noopener noreferrer"`.
 
 The page accepts PNG, JPEG and WebP photos. It uploads files up to 256 KiB as
 selected and shrinks larger photos in the browser before uploading. Selected
@@ -183,18 +196,27 @@ is returned. Existing users can continue the provider flow or use
 `POST /api/auth/sign-out` with `{}` (response `{success: true}`) to choose another
 account. Treat session fields as data; never persist the returned token.
 
-**Back to the device page.** A standalone sign-in can be asked to return to the
-device page: `/sign-in?return_to=/device` or `/sign-in?return_to=/device?user_code=XXXX-XXXX`
-(URL-encoded). The query must hold `return_to` once and nothing else, and its value
-must be exactly `/device`, optionally followed by `?user_code=` and 1 to 32 letters,
-digits or hyphens. Any other value, a second `return_to` or another parameter is
-ignored: the page is an ordinary standalone sign-in and goes nowhere. With a valid
-`return_to` the page offers passkeys only. After a passkey sign-in, or at once when
-a passkey session is already active, it navigates to that same-origin path.
-Google, WhatsApp and legacy sessions require a passkey sign-in first.
+**Standalone return destinations.** For a return, the query must contain exactly
+one `return_to` and no other parameters.
+
+- The literal `/account` keeps the configured sign-in methods available. An
+  existing session or a returning sign-in goes straight to `/account`. A
+  standalone first-passkey signup shows its saved guidance and backup link.
+- The literal `/device` can include one `?user_code=` suffix with 1 to 32 letters,
+  digits or hyphens (URL-encoded as part of the return value). This flow offers
+  passkeys only. An active or newly verified passkey session returns to that
+  same-origin device path. Other sessions need a passkey sign-in first.
+
+Invalid values, duplicate keys and extra parameters grant no return destination.
 
 Offer **Use a passkey** and **Create a passkey**. The latter creates an account
 through the authenticator, without a sign-up form, email or prior session.
+**Can’t find your passkey?** starts closed and provides three local recovery tips.
+The passkey screen opens the disclosure after a browser cancellation or abort, or
+after `INVITATION_USED` from registration options, registration verification,
+WhatsApp start or Google start. These results keep their sign-in feedback and
+return focus to the action. Other failures preserve the disclosure state. Staff
+recovery has its own prompt and ticket flow.
 
 Authentication:
 
@@ -259,8 +281,16 @@ ignore session identity while retaining the WebAuthn challenge cookie.
    `{session: {...}, user: {id, name, ...}}`; a session cookie is set. Never display
    or store the stored public key, session token or internal technical fields.
    A provider flow can instead return `{redirect: true, url}`.
-4. Resume the provider query as described above. A cancelled or failed ceremony requires new
-   options; challenges are single use. Starting registration with a ticket creates
+4. After successful verification, the page reads the backup-state bit from the
+   just-created credential's authenticator data when available. That determines
+   the synced, this-device-only or unknown guidance. A product signup shows the
+   guidance and account address for 4000 ms before following the server redirect
+   or resuming the signed query. The progress bar is hidden with reduced motion
+   and the pause still lasts 4000 ms. A standalone signup immediately shows the
+   guidance and **Add a backup passkey**, linking to `/account#ways-in`. Returning
+   passkey, WhatsApp and Google sign-ins continue without the pause.
+   A cancelled or failed ceremony requires new options. Challenges are single use.
+   Starting registration with a ticket creates
    one internal user row before successful verification, and every retry on that
    ticket reuses it; there is no signed-in session yet.
 
@@ -377,7 +407,8 @@ invitation not valid or expired, WhatsApp number needs an invitation,
 passkey unavailable, passkey failed with retry, account created, signed in,
 continuing to product, WhatsApp offered only when enabled, waiting for a message,
 expired proof, restart wait, rate limited, service/network error,
-invalid or expired provider request. No email field or social/password buttons.
+invalid or expired provider request. The page conditionally offers Google sign-in
+and has no email or password field.
 
 ## Session management
 
@@ -439,24 +470,36 @@ failure, permission error, rate limit and network error. Never consent on load.
 
 ## Passkeys on an existing account
 
-A signed-in person can add another passkey, list theirs, rename one and delete
-one. The account page offers enrollment. These routes never create an account and are separate
-from **Create a passkey** above, whose routes keep ignoring the session.
+A signed-in person can add and list passkeys on the account page. Rename and
+delete are API-only. These routes act on the current account. The separate
+**Create a passkey** flow keeps ignoring the existing session.
 
 **Fresh sign-in.** Adding and deleting need a session created by a passkey
 ceremony less than five minutes ago. An enabled, linked Google sign-in session
 less than five minutes old can enroll the first passkey. Adding further passkeys
 and deleting any passkey require a fresh passkey sign-in. HTTP 403
 `{code: "SESSION_NOT_FRESH"}` means the current session cannot make the change.
-`get-session` shows `session.signInMethod` (`"passkey"`, `"whatsapp"`, `"google"`
-or `null`). Listing and renaming need only a session.
+`get-session` reports `session.signInMethod` (`"passkey"`, `"whatsapp"`,
+`"google"` or `null`) and the original `session.createdAt`. Listing and renaming
+need only a session.
+
+The account page asks the person to confirm with an existing passkey when they
+have keys but their session method or age requires a fresh proof. It uses a
+20-second margin before the five-minute cutoff. Confirmation uses the sign-in
+options and verification endpoints above with the returned credential scope and
+without an OAuth query. The page checks the verified user ID before enrollment.
+A different user gets a reload for their account and no enrollment request.
+With zero keys, an enabled, linked Google session can enroll throughout the
+full freshness window. An expired Google session with no keys is asked to sign
+in again. If age is unavailable, the server determines freshness. A WhatsApp
+session with no keys sees the empty state without an Add control.
 
 Without a session, every route here answers HTTP 401 `{code: "UNAUTHORIZED"}`.
 
 Adding a passkey:
 
-1. `GET /api/auth/passkey/add/generate-register-options`, no body; the same optional
-   query as account creation. Response is the same
+1. `GET /api/auth/passkey/add/generate-register-options` with no body. The account
+   page sends no OAuth query. Response is the same
    `PublicKeyCredentialCreationOptionsJSON`, for the signed-in account:
    `excludeCredentials` lists the account's existing passkeys so an authenticator
    is not enrolled twice.
@@ -464,16 +507,22 @@ Adding a passkey:
 3. `POST /api/auth/passkey/add/verify-registration` with
    `{response: RegistrationResponseJSON, name?: string}`. The ceremony is bound to
    the session that started it: verifying under another session is refused (401).
-   `createSession` is ignored: the current session stays and no other starts.
-   Success is HTTP 200 with the new passkey as listed below. A failed or cancelled
-   ceremony needs new options.
+   The account page sends neither an OAuth query nor `createSession`. The current
+   session stays. Success is HTTP 200 with the new passkey as listed below. A
+   failed or cancelled ceremony needs new options. Both Add steps can return
+   `SESSION_NOT_FRESH`. The page offers confirmation when there is an existing key
+   and sign-in again when there is only an old Google session. A ceremony rate
+   limit disables both Add controls until the retry countdown finishes.
 
-Listing: `GET /api/auth/passkey/account/list`. Success is an array, oldest first,
-of `{id: string, name: string | null, createdAt: string, deviceType:
-"singleDevice" | "multiDevice", backedUp: boolean}`. `createdAt` is an ISO 8601
-time. `id` is the service's own passkey ID, used only to rename or delete; the
-credential ID, public key, counter, transports and authenticator model are never
-returned.
+Listing via `GET /api/auth/passkey/account/list` returns an array ordered by
+creation time and then ID. Rows are
+`{id: string, name: string | null, createdAt: string | null, deviceType:
+"singleDevice" | "multiDevice", backedUp: boolean}`. The date is ISO 8601 when
+known, and older rows can have a null date or name. The page formats the local
+day and uses **Passkey** as the default name. The public service row ID
+identifies a row across refreshes and names it for rename or delete. The
+credential ID, public key, counter, transports and authenticator model stay
+on the service.
 
 Renaming: `POST /api/auth/passkey/account/rename` with `{id, name}`; the name is
 trimmed and must be 1 to 64 characters. Success is `{passkey: {...}}` as listed.
@@ -482,7 +531,9 @@ Deleting: `POST /api/auth/passkey/account/delete` with `{id}`, behind a fresh
 sign-in. Success is `{status: true}`. Deleting the account's last passkey is
 allowed only when WhatsApp sign-in is enabled and the account has a verified
 phone number usable for WhatsApp sign-in. Otherwise the service returns HTTP
-409 `{code: "LAST_PASSKEY"}`. The person must add another passkey first.
+409 `{code: "LAST_PASSKEY"}`. The person must add another passkey first. A Google
+link alone does not satisfy the delete guard. Google's unlink guard separately
+returns `LAST_SIGN_IN_METHOD`.
 
 A missing ID and another person's ID both answer HTTP 404
 `{code: "PASSKEY_NOT_FOUND", message: "Passkey not found"}`, byte for byte the same.

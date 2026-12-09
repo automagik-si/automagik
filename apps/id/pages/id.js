@@ -16,12 +16,12 @@
   const asked = new URLSearchParams(oauthQuery);
   const clientId = asked.get('client_id') || '';
   const prompts = (asked.get('prompt') || '').split(' ').filter(Boolean);
-  // A standalone sign-in can carry one place on this service to go back to: the device page, with
-  // at most its code. Anything else in `return_to` is ignored, never followed.
+  // A standalone sign-in can return to the account or device page, with at most a device code.
   const named = [...asked.keys()];
   const returnOnly = named.length > 0 && named.every(key => key === 'return_to');
   const back = returnOnly && asked.getAll('return_to').length === 1 ? asked.get('return_to') : '';
   const returnTo = page === 'sign-in' && /^\/device(?:\?user_code=[A-Za-z0-9-]{1,32})?$/.test(back) ? back : '';
+  const toAccount = page === 'sign-in' && back === '/account';
   const hasRequest = oauthQuery !== '' && !returnOnly;
   const mustCreate = prompts.includes('create');
   const mustBeFresh = prompts.includes('login') || asked.has('max_age');
@@ -169,10 +169,16 @@
     $('product').hidden = !name;
   }
   function show(view, focus) {
+    if (page === 'sign-in') {
+      card.closest('.column').dataset.screen = view === 'passkey' ? 'passkey' : 'signin';
+      if (view !== 'going' && view !== 'done') resetSaved();
+    }
     for (const part of card.querySelectorAll('[data-view]')) part.hidden = part.dataset.view !== view;
     card.setAttribute('aria-busy', view === 'loading' ? 'true' : 'false');
     const google = $('google-offer');
     if (google) {
+      if (view === 'passkey') $('stuck-toggle').parentElement.before(google);
+      else $('google-slot').after(google);
       google.hidden = !googleOn || !!returnTo || !['passkey', 'offer', 'google'].includes(view);
     }
     if (focus) focus.focus({ preventScroll: true });
@@ -231,6 +237,7 @@
     setTimeout(() => {
       const spin = card.querySelector('[data-view="going"]:not([hidden]) .spin');
       if (!spin) return;
+      resetSaved();
       spin.hidden = true;
       mood('idle');
       say(product ? T.returned(product) : T.in);
@@ -343,8 +350,10 @@
     trouble(error, 'retry-wait', [button]);
   }
   function going(lead) {
+    resetSaved();
     if (lead) title(lead, '');
     $('going-text').textContent = product ? T.back(product) : T.backPlain;
+    card.querySelector('[data-view="going"] .spin').hidden = false;
     show('going', $('title'));
   }
 
@@ -399,17 +408,72 @@
     };
   }
 
+  const savedNotes = {
+    synced: {
+      going: 'Synced to your other devices. Add a backup any time in your account:',
+      done: 'Your password manager keeps this passkey and syncs it to your other devices. A backup somewhere else keeps you in if you ever lose access to it.',
+    },
+    device: {
+      going: 'Saved on this device only. Add a backup soon in your account:',
+      done: 'This passkey is saved on this device only. If the device is lost or reset, you can’t sign in. Add a backup now, while you’re here.',
+    },
+    unknown: {
+      going: 'Add a backup passkey any time in your account:',
+      done: 'Your browser or password manager keeps this passkey. Add a backup so losing one device never locks you out.',
+    },
+  };
+
+  function savedLocation(credential) {
+    try {
+      const data = credential.response.getAuthenticatorData();
+      if (Object.prototype.toString.call(data) === '[object ArrayBuffer]' && data.byteLength >= 37) {
+        return new Uint8Array(data)[32] & 0x10 ? 'synced' : 'device';
+      }
+    } catch { /* Browsers can omit or refuse authenticator data. */ }
+    return 'unknown';
+  }
+
+  function resetSaved() {
+    if (page !== 'sign-in') return;
+    for (const id of ['going-note', 'saved-chip', 'saved-progress', 'saved-mini', 'backup-link']) $(id).hidden = true;
+    $('account-address').textContent = '';
+    $('done-note').textContent = T.close;
+  }
+
+  function savedGoing(saved) {
+    $('going-note').textContent = savedNotes[saved].going;
+    $('account-address').textContent = window.location.host + '/account';
+    $('going-note').hidden = $('saved-chip').hidden = false;
+    const bar = $('saved-progress');
+    void bar.offsetWidth;
+    bar.hidden = false;
+  }
+
+  function savedDone(saved) {
+    const mini = $('saved-mini');
+    const [star, empty] = mini.querySelectorAll('.key-mark');
+    star.style.setProperty('--x', '9%');
+    star.style.setProperty('--y', '36px');
+    empty.style.setProperty('--x', '28%');
+    empty.style.setProperty('--y', '28px');
+    $('done-note').textContent = savedNotes[saved].done;
+    mini.hidden = $('backup-link').hidden = false;
+  }
+
   // Signed in. The service may already have resumed the request; otherwise ask it to.
-  async function entered(result, created, omitted) {
+  async function entered(result, created, omitted, saved) {
     signedIn = true;
     // A ticket is spent once it has made an account, and kept for nothing else.
     ticket = '';
-    if (!hasRequest) return done(created);
+    if (!hasRequest) return done(created, saved);
     mood('jump');
     say(created ? T.saved : T.in);
     going('You’re signed in');
-    // A new account gets a beat to see that its passkey was saved.
-    if (created) await new Promise(resolve => setTimeout(resolve, 900));
+    if (saved) {
+      savedGoing(saved);
+      await new Promise(resolve => setTimeout(resolve, 4000));
+      $('saved-progress').hidden = true;
+    }
     try {
       if (follow(result)) return;
       const next = await call('/api/auth/oauth2/continue', mustCreate && omitted ?
@@ -421,7 +485,8 @@
       trouble(error, 'session-wait', [$('continue'), $('switch')]);
     }
   }
-  function done(created) {
+  function done(created, saved) {
+    resetSaved();
     title('You’re signed in', '');
     mood('jump');
     say(created ? T.saved : T.in);
@@ -430,10 +495,23 @@
       show('going', $('title'));
       return go(returnTo);
     }
+    if (toAccount && !created) return go('/account');
+    if (saved) savedDone(saved);
     show('done', $('title'));
   }
 
+  function help(open) {
+    const steps = $('stuck-steps');
+    steps.hidden = !open;
+    $('stuck-toggle').setAttribute('aria-expanded', String(open));
+  }
+
+  function invitationHelp(error) {
+    if (error.code === 'INVITATION_USED' && !$('stuck-toggle').closest('[data-view]').hidden) help(true);
+  }
+
   function passkeys(line, tone) {
+    help(false);
     title(mustCreate ? 'Create your account for' : 'Sign in to', product || 'Automagik');
     const use = $('use-passkey');
     const create = $('create-passkey');
@@ -456,7 +534,11 @@
     const controls = recovering ? [$('recover-passkey')] : [$('use-passkey'), $('create-passkey'), $('use-whatsapp')];
     if (error.kind) return trouble(error, recovering ? 'recovery-wait' : 'passkey-wait', controls);
     const name = error && error.name;
-    if (name === 'NotAllowedError' || name === 'AbortError') { mood('hmm'); return say(T.cancelled); }
+    if (name === 'NotAllowedError' || name === 'AbortError') {
+      if (!recovering) help(true);
+      mood('hmm');
+      return say(T.cancelled);
+    }
     mood('fail');
     if (creating && name === 'InvalidStateError') return say(T.already, 'oops');
     if (name === 'NotSupportedError' || name === 'SecurityError' || name === 'ConstraintError') {
@@ -472,7 +554,11 @@
   }
   async function refused(error, creating) {
     if (error.kind !== 'refused') return passkeyTrouble(error, creating);
-    if (invitation(error.code)) { mood('fail'); return say(invitation(error.code), 'oops'); }
+    if (invitation(error.code)) {
+      invitationHelp(error);
+      mood('fail');
+      return say(invitation(error.code), 'oops');
+    }
     if (await requestEnded()) return ended();
     mood('fail');
     say(creating ? T.failedSave : T.failedUse, 'oops');
@@ -515,7 +601,7 @@
           response: credentialJSON(credential), createSession: true,
           ...(hasRequest && !omitted ? { oauth_query: oauthQuery } : {}),
         });
-        await entered(result, true, omitted);
+        await entered(result, true, omitted, savedLocation(credential));
       } catch (error) {
         await refused(error, true);
       }
@@ -628,7 +714,11 @@
           return trouble(error, first ? 'passkey-wait' : 'offer-wait',
             first ? [$('use-passkey'), $('create-passkey'), button] : [button]);
         }
-        if (invitation(error.code)) { mood('fail'); return say(invitation(error.code), 'oops'); }
+        if (invitation(error.code)) {
+          invitationHelp(error);
+          mood('fail');
+          return say(invitation(error.code), 'oops');
+        }
         if (error.status === 403 || await requestEnded()) return ended();
         mood('fail');
         return say(T.broken, 'oops');
@@ -896,6 +986,7 @@
             url.password || url.pathname !== '/o/oauth2/v2/auth') throw problem('service');
         window.location.assign(url.href);
       } catch (error) {
+        invitationHelp(error);
         say(invitation(error.code) || 'Could not sign in with Google. Try again.', 'oops');
       }
     });
@@ -1193,6 +1284,7 @@
   on('use-passkey', 'click', usePasskey);
   on('create-passkey', 'click', createPasskey);
   on('recover-passkey', 'click', recoverPasskey);
+  on('stuck-toggle', 'click', () => help($('stuck-steps').hidden));
   on('use-google', 'click', startGoogle);
   on('use-whatsapp', 'click', () => startWhatsApp($('use-whatsapp')));
   on('start-whatsapp', 'click', () => startWhatsApp($('start-whatsapp')));

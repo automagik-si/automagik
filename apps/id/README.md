@@ -40,12 +40,13 @@ registered so the person can still use their other devices. The person signs in
 again after saving the passkey. Previously issued JWT access tokens can remain
 valid until they expire. Self-service recovery codes are later work.
 
-A signed-in person can add a second passkey to their account, list, rename and
-delete their passkeys (routes in PAGES-CONTRACT.md). These
-routes never create an account; the account-creation routes keep stripping the
-session. Adding or deleting a passkey requires a passkey session less than five
-minutes old. A fresh, linked Google session can enroll a first passkey. Each session
-records the ceremony that made
+A signed-in person can list and add passkeys in **Ways in** on `/account`.
+Rename and delete remain available through the routes in PAGES-CONTRACT.md.
+Adding or deleting a passkey requires a passkey session less than five minutes
+old. A fresh, linked Google session can enroll a first passkey while Google
+sign-in is enabled. When an account already has keys, the page asks for
+confirmation with one of them before enrollment if the current proof is too
+old or used a different method. Each session records the ceremony that made
 it (`session.signInMethod`, migration `0004`) and `src/passkeys.ts` checks that and
 `session.createdAt` itself. Better Auth's `session.freshAge` is not used: it is one
 global setting, also behind `/list-sessions`, and cannot tell a passkey sign-in

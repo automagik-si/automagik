@@ -14,12 +14,15 @@
 <script src="/account.js" defer></script>
 </head>
 <body data-page="account">
-<div class="stage" aria-hidden="true"></div>
+<div class="stage" aria-hidden="true">
+<svg class="sky sky-left" viewBox="0 0 360 520" focusable="false"><path class="sky-line" d="M34 96 150 212 60 318M150 212l150 60"/><path class="sky-arc" d="M96 36c92 60 132 150 118 262"/><circle class="node node-cyan" cx="34" cy="96" r="7"/><circle class="node node-lilac" cx="150" cy="212" r="15"/><circle class="node node-pink" cx="60" cy="318" r="8"/><circle class="node node-cyan" cx="300" cy="272" r="6"/></svg>
+<svg class="sky sky-right" viewBox="0 0 360 520" focusable="false"><path class="sky-line" d="M326 120 214 196l72 132M214 196 70 150"/><path class="sky-arc" d="M300 470C190 430 120 350 110 250"/><circle class="node node-pink" cx="326" cy="120" r="9"/><circle class="node node-cyan" cx="214" cy="196" r="13"/><circle class="node node-lilac" cx="286" cy="328" r="8"/><circle class="node node-pink" cx="70" cy="150" r="5"/></svg>
+</div>
 <main class="shell">
 <div class="column">
   <header class="brand"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/automagik-lockup-three-colours-cream-header.svg"><img src="/assets/automagik-lockup-three-colours-ink-header.svg" width="1632" height="264" alt="Automagik"></picture></header>
 
-  <div class="middle">
+  <div class="middle" id="scene" data-who="genie" data-mood="work">
     <section class="card account-card" id="card" aria-labelledby="title" aria-busy="true">
       <h1 id="title" tabindex="-1">Your account</h1>
       <div class="view" data-view="loading" aria-hidden="true">
@@ -30,8 +33,8 @@
         <div class="stack account-actions"><span class="sk block"></span></div>
       </div>
       <div class="view" data-view="signed-out" hidden>
-        <p class="note">Sign in to manage your profile and sign-in methods.</p>
-        <div class="stack account-actions"><a class="button primary" href="/sign-in">Sign in</a></div>
+        <p class="note">Sign in to manage your profile picture and passkeys.</p>
+        <div class="stack account-actions"><a class="button primary" id="account-sign-in" href="/sign-in?return_to=/account">Sign in</a></div>
       </div>
       <div class="view" data-view="profile" hidden>
         <div class="account-profile">
@@ -41,35 +44,11 @@
           </div>
           <h2 id="account-name"></h2>
         </div>
-        <p class="note photo-help" id="photo-help">Use a PNG, JPEG or WebP photo.
-          Larger photos are resized automatically. Apps you sign in to can display your photo.</p>
+        <p class="note photo-help" id="photo-help">Use a PNG, JPEG or WebP up to 256 KiB. Apps you sign in to can display your photo.</p>
         <input type="file" id="avatar-file" accept="image/png,image/jpeg,image/webp" hidden>
         <div class="stack account-actions">
           <button class="button primary" type="button" id="choose-photo" aria-describedby="photo-help">Choose photo</button>
           <button class="button secondary" type="button" id="remove-photo" hidden disabled>Remove photo</button>
-        </div>
-        <section class="account-session" id="account-methods"
-          aria-labelledby="methods-title" hidden>
-          <h2 id="methods-title">Sign-in methods</h2>
-          <p class="note" id="passkey-count"></p>
-          <p class="note" id="google-status" hidden></p>
-          <div class="stack account-actions">
-            <button class="button secondary" type="button" id="add-passkey" hidden>
-              Add a passkey
-            </button>
-            <button class="button secondary" type="button" id="connect-google" hidden>
-              Connect Google
-            </button>
-            <button class="button secondary" type="button" id="disconnect-google" hidden>
-              Disconnect Google
-            </button>
-          </div>
-        </section>
-        <p class="note account-session" id="workspace-connections" hidden>
-          <a class="link" id="workspace-link" target="_blank" rel="noopener noreferrer"></a>
-        </p>
-        <div class="account-session">
-          <button class="link" type="button" id="account-sign-out">Sign out</button>
         </div>
       </div>
       <div class="view" data-view="retry" hidden>
@@ -78,6 +57,39 @@
       <p class="account-status" id="account-status" role="status" aria-atomic="true"></p>
       <noscript><p>Turn on JavaScript to manage your account.</p></noscript>
     </section>
+
+    <div class="host" id="host" hidden>
+      <div class="pet-spot" aria-hidden="true"><div class="pet" id="pet"></div></div>
+      <p class="bubble" id="say" role="status" aria-atomic="true" hidden></p>
+    </div>
+    <div class="pal" id="pal" aria-hidden="true" hidden></div>
+
+    <section class="card ways-card" id="ways-in" aria-labelledby="ways-title" tabindex="-1" hidden>
+      <div class="ways-head"><h2 id="ways-title">Ways in</h2><p class="keys-count" id="keys-count"></p></div>
+      <div class="key-sky" id="key-sky" hidden></div>
+      <ul class="keys asks" id="keys" aria-label="Passkeys" hidden></ul>
+      <div class="ways-callout" id="ways-callout" hidden><strong>Only one way in</strong><p id="ways-warning"></p></div>
+      <p class="note ways-note" id="ways-note" hidden></p>
+      <div class="stack ways-actions" id="ways-actions" hidden>
+        <button class="button primary" id="add-key" type="button">
+          <svg class="key-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="4.5"/><path d="M12.5 12H21v3.5M17 12v2.6"/></svg>
+          <span class="spin" id="add-spin" aria-hidden="true" hidden></span><span id="add-label"></span>
+        </button>
+        <button class="link" id="not-now" type="button" hidden>Not now</button>
+      </div>
+      <p class="note ways-note" id="create-hint" hidden>Save it somewhere new: another device, a security key or a different password manager.</p>
+      <p class="wait" id="add-wait" hidden></p>
+      <button class="link" id="retry-list" type="button" hidden>Try again</button>
+      <p class="note ways-note" id="google-status" hidden></p>
+      <div class="stack ways-actions" id="google-actions" hidden>
+        <button class="button secondary" type="button" id="connect-google" hidden>Connect Google</button>
+        <button class="button secondary" type="button" id="disconnect-google" hidden>Disconnect Google</button>
+      </div>
+    </section>
+    <div class="account-session" id="account-session" hidden>
+      <button class="link" id="account-sign-out" type="button">Sign out</button>
+      <a class="link" id="workspace-link" target="_blank" rel="noopener noreferrer" hidden>Connect Workspace apps</a>
+    </div>
   </div>
 
   <p class="foot">Automagik ID</p>

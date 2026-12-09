@@ -671,6 +671,30 @@ const mutations = [
       "page === 'sign-in' && back ? back : ''"]],
   },
   {
+    name: 'skip the first passkey saved pause',
+    test: 'each state says what it should',
+    pages: 'sign-in-09',
+    edits: [['pages/id.js', 'setTimeout(resolve, 4000)', 'setTimeout(resolve, 0)']],
+  },
+  {
+    name: 'accept account return path suffixes',
+    test: 'each state says what it should',
+    pages: 'sign-in-43',
+    edits: [['pages/id.js', "back === '/account'", "back.startsWith('/account')"]],
+  },
+  {
+    name: 'keep help closed after a cancelled passkey prompt',
+    test: 'each state says what it should',
+    pages: 'sign-in-05',
+    edits: [['pages/id.js', 'if (!recovering) help(true);', '']],
+  },
+  {
+    name: 'continue adding after a different account confirms',
+    test: 'each state says what it should',
+    pages: 'account-13-switched',
+    edits: [['pages/account.js', 'confirmed.user.id !== startingUserId', 'false']],
+  },
+  {
     name: 'claim a device code with a GET',
     test: 'each state says what it should',
     pages: 'device-06',
