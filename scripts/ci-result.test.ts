@@ -59,14 +59,23 @@ describe('the CI workflow', () => {
     });
   });
 
-  test('runs each Bots DSH shard once without an unsharded matrix entry', () => {
-    const { app, include } = ci.jobs.plugin.strategy.matrix;
-    const entries = include as { app: string; shard?: string }[];
-    const shards = entries.filter((entry) => entry.app === 'bots-dsh').map((entry) => entry.shard);
-    expect(app).not.toContain('bots-dsh');
-    expect(shards.length).toBeGreaterThan(1);
-    const expected = Array.from({ length: shards.length }, (_, i) => `${i + 1}/${shards.length}`);
-    expect(new Set(shards)).toEqual(new Set(expected));
+  test.each([['bots-dsh', 4], ['acp-dsh', 2]] as const)(
+    'runs every %s shard once without an unsharded matrix entry',
+    (plugin, count) => {
+      const { app, include } = ci.jobs.plugin.strategy.matrix;
+      const entries = include as { app: string; shard?: string }[];
+      const shards = entries.filter((entry) => entry.app === plugin).map((entry) => entry.shard);
+      expect(app).not.toContain(plugin);
+      expect(shards.sort()).toEqual(Array.from({ length: count }, (_, i) => `${i + 1}/${count}`));
+    },
+  );
+
+  test('passes each shard to the guarded Node runner before the test glob', () => {
+    const step = ci.jobs.plugin.steps.find((step: any) => step.id === 'test_shard');
+    expect(step.env.TEST_SHARD).toBe('${{ matrix.shard }}');
+    expect(step.env.TEST_TIMEOUT).toBe("${{ matrix.app == 'bots-dsh' && '120000' || '' }}");
+    expect(step.run).toContain('args=(--import ./test/harness-resolve.mjs --test --test-shard="${TEST_SHARD}")');
+    expect(step.run).toContain('node ../../scripts/test-guard.mjs "${args[@]}" "test/*.test.js"');
   });
 
   test('uses the default Pocket debug key on merge groups', () => {

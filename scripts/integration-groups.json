@@ -7,7 +7,7 @@
       "env": ["AUTOMAGIK_TEST_CODEX", "AUTOMAGIK_TEST_CODEX_RUNTIME_IMAGE"],
       "jobs": {
         "acp-dsh (real Codex image reads) · required integration": "required",
-        "acp-dsh (plugin tests)": "optional"
+        "acp-dsh (plugin tests) [1/2]": "optional"
       },
       "expect": {"tests": 7, "pass": 7, "top": 1},
       "note": "Real native Codex filesystem-helper reads, without credentials or a model request."
@@ -17,7 +17,7 @@
       "cwd": "apps/acp-dsh",
       "files": ["test/image-codex.test.js"],
       "env": ["AUTOMAGIK_TEST_CODEX"],
-      "jobs": {"acp-dsh (plugin tests)": "unprovisioned"},
+      "jobs": {"acp-dsh (plugin tests) [1/2]": "unprovisioned"},
       "note": "Native Codex CLI integration.",
       "details": [
         "PR CI installs no Codex / Claude Code.",
@@ -29,7 +29,7 @@
       "cwd": "apps/acp-dsh",
       "files": ["test/image-codex-lock-native.test.js"],
       "env": ["AUTOMAGIK_TEST_CODEX"],
-      "jobs": {"acp-dsh (plugin tests)": "unprovisioned"},
+      "jobs": {"acp-dsh (plugin tests) [1/2]": "unprovisioned"},
       "note": "Linux or macOS; the two read tests also need Linux with bwrap.",
       "details": [
         "PR CI installs no Codex / Claude Code.",
@@ -41,7 +41,7 @@
       "cwd": "apps/acp-dsh",
       "files": ["test/session-files-native.test.js"],
       "env": ["AUTOMAGIK_TEST_CODEX"],
-      "jobs": {"acp-dsh (plugin tests)": "unprovisioned"},
+      "jobs": {"acp-dsh (plugin tests) [1/2]": "unprovisioned"},
       "note": "Native Codex session-file integration.",
       "details": [
         "PR CI installs no Codex / Claude Code.",
@@ -54,7 +54,7 @@
       "files": ["test/real-adapters.test.js"],
       "select": "real Codex:",
       "env": ["AUTOMAGIK_TEST_CODEX"],
-      "jobs": {"acp-dsh (plugin tests)": "unprovisioned"},
+      "jobs": {"acp-dsh (plugin tests) [1/2]": "unprovisioned"},
       "note": "A pass count alone does not prove bridge coverage (real-adapters.test.js:119).",
       "details": [
         "The test can pass while reporting its bridge checks did not run.",
@@ -68,7 +68,7 @@
       "files": ["test/real-adapters.test.js"],
       "select": "real Claude Code:",
       "env": ["AUTOMAGIK_TEST_CLAUDE"],
-      "jobs": {"acp-dsh (plugin tests)": "unprovisioned"},
+      "jobs": {"acp-dsh (plugin tests) [1/2]": "unprovisioned"},
       "note": "A pass count alone does not prove bridge coverage (real-adapters.test.js:119).",
       "details": [
         "The test can pass while reporting its bridge checks did not run.",
@@ -82,7 +82,7 @@
       "files": ["test/real-backend.test.js"],
       "select": "real Claude Code:",
       "env": ["AUTOMAGIK_TEST_CLAUDE"],
-      "jobs": {"acp-dsh (plugin tests)": "unprovisioned"},
+      "jobs": {"acp-dsh (plugin tests) [1/2]": "unprovisioned"},
       "note": "Real Claude Code on the loopback model stub: no account, no model request leaves the machine.",
       "details": [
         "PR CI installs no Claude Code.",
@@ -96,7 +96,7 @@
       "files": ["test/real-backend.test.js"],
       "select": "real Codex:",
       "env": ["AUTOMAGIK_TEST_CODEX"],
-      "jobs": {"acp-dsh (plugin tests)": "unprovisioned"},
+      "jobs": {"acp-dsh (plugin tests) [1/2]": "unprovisioned"},
       "note": "Real Codex on the loopback model stub: no account, no model request leaves the machine.",
       "details": [
         "PR CI installs no Codex.",
@@ -110,7 +110,7 @@
       "files": ["test/real-login.test.js"],
       "select": "real Claude Code:",
       "env": ["AUTOMAGIK_TEST_LIVE_LOGIN", "AUTOMAGIK_TEST_CLAUDE"],
-      "jobs": {"acp-dsh (plugin tests)": "unprovisioned"},
+      "jobs": {"acp-dsh (plugin tests) [1/2]": "unprovisioned"},
       "note": "Claude Code sign-in link-start check in an isolated home.",
       "details": [
         "PR CI installs no Claude Code and does not opt in.",
@@ -123,7 +123,7 @@
       "files": ["test/real-login.test.js"],
       "select": "real Codex:",
       "env": ["AUTOMAGIK_TEST_LIVE_LOGIN", "AUTOMAGIK_TEST_CODEX"],
-      "jobs": {"acp-dsh (plugin tests)": "unprovisioned"},
+      "jobs": {"acp-dsh (plugin tests) [1/2]": "unprovisioned"},
       "note": "Codex sign-in link-start check in an isolated home.",
       "details": [
         "PR CI installs no Codex and does not opt in.",

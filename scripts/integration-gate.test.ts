@@ -236,7 +236,7 @@ describe('the repository contract', () => {
   const ci = readFileSync(join(REPO, '.github', 'workflows', 'ci.yml'), 'utf8');
   const { jobs } = Bun.YAML.parse(ci) as {
     jobs: Record<string, { name: string }> & {
-      plugin: { strategy: { matrix: { app: string[]; include: { app: string }[] } } };
+      plugin: { strategy: { matrix: { app: string[]; include: { app: string; shard?: string }[] } } };
     };
   };
   const known = new Set(Object.values(jobs).map(({ name }) => name));
@@ -244,6 +244,9 @@ describe('the repository contract', () => {
   // Prerequisite-enforced groups name the plugin matrix by app, independent of the shard.
   for (const plugin of [...app, ...include.map((entry) => entry.app)]) {
     known.add(`${plugin} (plugin tests)`);
+  }
+  for (const { app, shard } of include) {
+    if (shard) known.add(`${app} (plugin tests) [${shard}]`);
   }
 
   test('every group names a job ci.yml has, and files that exist', () => {
@@ -301,8 +304,11 @@ describe('the repository contract', () => {
 
   test('the plugin job only reports, it claims no coverage', () => {
     expect(ci).toContain('Integration groups (optional here, not claimed as coverage)');
-    expect(ci).toContain(`if: \${{ matrix.app == 'acp-dsh' && !cancelled() }}`);
-    const md = renderSummary(manifest, 'acp-dsh (plugin tests)', null, '', {});
+    expect(ci).toContain(
+      `if: \${{ matrix.app == 'acp-dsh' && startsWith(matrix.shard, '1/') && !cancelled() }}`,
+    );
+    expect(ci).toContain('--job "acp-dsh (plugin tests) [1/2]"');
+    const md = renderSummary(manifest, 'acp-dsh (plugin tests) [1/2]', null, '', {});
     expect(md).not.toContain('| required |');
     expect(md).toContain('| acp-image-codex | unprovisioned |');
     expect(md).toContain('| acp-image-read | optional |');
