@@ -64,7 +64,9 @@ test('N1 the FULL capture is accepted: overrides, CODEX_CONFIG, the transport on
   assert.equal(launched.nativeOff, true)
   assert.equal(launched.checkedCwd, s.cwd)
   assert.deepEqual(launched.models, ['gpt-6.2-sol', 'gpt-5.6-luna'])
-  assert.deepEqual(config.features.multi_agent_v2, { enabled: false, disable_native_tools: true })
+  assert.deepEqual(config.features.multi_agent_v2, { enabled: false })
+  assert.deepEqual(config.agents, { enabled: false })
+  assert.equal(launched.env.CODEX_CONFIG.includes('disable_native_tools'), false)
   assert.equal(config.features.shell_tool, false)
   assert.equal(config.features.view_image, false)
   for (const name of ['unified_exec', 'image_generation', 'multi_agent', 'code_mode', 'apps', 'plugins', 'goals']) assert.equal(config.features[name], false, name)
@@ -259,6 +261,27 @@ test('BG-1 a setup that fails after a model was measured with no tool block carr
     assert.match(error.message, /in time/)
     assert.equal(error.unverified, undefined)
     return true
+  })
+})
+
+test('#2256 OFF turns Codex multi-agent mode off, proven by its effect', async t => {
+  await t.test('probes the effect of undoing agents.enabled once', async t => {
+    const fake = fakeCodex()
+    await setup(scratch(t), fake)
+    const undoReads = fake.calls.filter(call => call.what === 'debug prompt-input'
+      && call.config.includes('agents={ enabled = true }'))
+    assert.equal(undoReads.length, 1)
+    assert.equal(fake.calls.some(call => (
+      call.config.some(entry => entry.includes('disable_native_tools'))
+    )), false)
+  })
+
+  await t.test('refuses when Codex ignores agents.enabled', async t => {
+    const fake = fakeCodex({
+      answers: { prompt: ({ undone }) => undone === 'collaboration'
+        ? fixture('prompt-full.json') : undefined },
+    })
+    await refused(setup(scratch(t), fake), /Codex ignores agents\.enabled/)
   })
 })
 

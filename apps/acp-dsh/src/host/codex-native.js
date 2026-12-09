@@ -107,7 +107,8 @@ export function keptModel(agent, slug) {
 /** The config overrides of an OFF process, one object for both CODEX_CONFIG and the checks. */
 export function nativeOffOverrides({ servers = [], extras = [], skills = [], project, catalog } = {}) {
   return {
-    features: { ...off(NATIVE_OFF_REQUIRED), ...off(extras), multi_agent_v2: { enabled: false, disable_native_tools: true } },
+    features: { ...off(NATIVE_OFF_REQUIRED), ...off(extras), multi_agent_v2: { enabled: false } },
+    agents: { enabled: false },
     tools: { experimental_request_user_input: { enabled: false } },
     web_search: 'disabled',
     ...(catalog === undefined ? {} : { model_catalog_json: catalog }),
@@ -201,7 +202,8 @@ const EFFECTS = Object.freeze([
   { name: 'shell_tool', undo: o => ({ ...o, features: { ...o.features, shell_tool: true } }), gains: /(^|[._])(exec_command|write_stdin|shell|local_shell|unified_exec)$/ },
   { name: 'view_image', undo: o => ({ ...o, features: { ...o.features, view_image: true } }), gains: /(^|[._])view_image$/ },
   { name: 'model_catalog_json', undo: ({ model_catalog_json: _, ...o }) => o, gains: /(^|[._])apply_patch$/ },
-  { name: 'disable_native_tools', undo: o => ({ ...o, features: { ...o.features, multi_agent_v2: { enabled: false, disable_native_tools: false } } }), gains: /^collaboration\./ },
+  { name: 'agents.enabled', undo: o => ({ ...o, agents: { enabled: true } }),
+    gains: /^collaboration\./ },
   { name: 'experimental_request_user_input', undo: o => ({ ...o, tools: { ...o.tools, experimental_request_user_input: { enabled: true } } }), gains: /(^|[._])request_user_input(_async)?$/ },
 ])
 

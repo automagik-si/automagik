@@ -1108,7 +1108,9 @@ this amendment" lines.
   before, with its own tools.
 - **The check (LQ1, LQ2).** Every OFF spawn runs a check against the Codex it starts (its home,
   its folder) and no verdict is cached. A config (`CODEX_CONFIG`) turns off Codex's features,
-  its v2 sub-agent tools (`multi_agent_v2.disable_native_tools`), its question tool, web search,
+  its sub-agent tools and multi-agent mode (`agents.enabled = false` with `multi_agent_v2` off;
+  `multi_agent_v2.disable_native_tools` made Codex 0.169+ tell the model to read a hosted
+  multi-agent skill it does not have, #2256), its question tool, web search,
   the person's own MCP servers and skills by name, and gives the process a copy of
   `codex debug models` with `apply_patch_tool_type` cleared: the only config path that removes
   the patch tool. What is left is the bridge's transport: `functions.exec`, `functions.wait` and

@@ -24,8 +24,10 @@ else if (what === 'features list') stdout = fixture('features.txt')
 else if (what === 'debug models') stdout = fixture('models.json')
 else if (what === 'debug prompt-input') {
   const undone = has('shell_tool = true') ? 'shell_tool' : has('view_image = true') ? 'view_image'
-    : !has('model_catalog_json=') ? 'catalog' : has('disable_native_tools = false') ? 'collaboration'
-      : has('experimental_request_user_input = { enabled = true }') ? 'user_input' : undefined
+    : !has('model_catalog_json=') ? 'catalog'
+      : (!has('agents={ enabled = false }') && !has('disable_native_tools = true'))
+        ? 'collaboration'
+        : has('experimental_request_user_input = { enabled = true }') ? 'user_input' : undefined
   stdout = model === undefined ? fixture('prompt-model-gpt-5.5.json')
     : undone !== undefined ? fixture(`prompt-undo-${undone}.json`) : fixture(`prompt-model-${model}.json`)
 }
