@@ -30,7 +30,7 @@ const { createRoot } = nativeRequire('react-dom/client')
 const { flushSync } = nativeRequire('react-dom')
 
 const { outputFiles } = await build({
-  stdin: { contents: "export { lockComposer, paneOf, useSwitchLock, LOCK_GRACE_MS } from './header.js'\nexport { CROSSING_DEADLINE_MS } from '../shared/routes.js'", resolveDir: join(plugin, 'src/client') },
+  stdin: { contents: "export { lockComposer, paneOf, useSwitchLock, LOCK_GRACE_MS } from './header.js'\nexport { CROSSING_DEADLINE_MS } from '../shared/routes.js'\nexport { TriggerCell } from './cells.js'", resolveDir: join(plugin, 'src/client') },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -218,4 +218,48 @@ test('T22e (c) a restart that goes back says the failure line once when its lock
   assert.equal(probe.state.locked, false)
   assert.equal(probe.reported.length, 1)
   assert.match(probe.reported[0][0], /could not take over this conversation\. This Bot stays on Default\.$/)
+})
+
+// #2398: the Remote Hermes history of a moved Bot is read in place. The same lock, as a read-only
+// view and no work in progress: inert and the history placeholder on this pane, no aria-busy.
+test('the Remote Hermes history opens in place with the composer read-only, and Open current chat gives it back', async (t) => {
+  const view = page(t)
+  const moved = { id: 'b1', name: 'Ops', sessionId: 's2', parts: ['s1', 's2'], remoteHermesHistory: 's1' }
+  const roster = { byId: { b1: moved, s1: moved, s2: moved }, roomsById: {}, exchangeTurns: {} }
+  const asked = []
+  const actions = { earlier: async (sessionId, cursor) => { asked.push([sessionId, cursor]); return { items: [], cursor: undefined } }, noteTurnPeer: () => {} }
+  const use = value => (select = state => state) => select(value)
+  const root = createRoot(view.document.getElementById('root'))
+  flushSync(() => root.render(React.createElement(view.lib.TriggerCell, {
+    node: { data: { source: { kind: 'bot', handoff: true }, turn: 0 }, location: { turn: { turn: 0, start: { time: 1 } } } },
+    sessionId: 's2', useRoster: use(roster), useSessions: use({ projectionsBySession: {}, byId: {} }), useTurnClock: use({}), useUi: use({ visits: {} }), actions,
+  })))
+  t.after(() => flushSync(() => root.unmount()))
+  await tick()
+  const link = () => view.document.querySelector('.bt-remote-history-link button')
+  const press = () => flushSync(() => link().dispatchEvent(new view.dom.window.MouseEvent('click', { bubbles: true })))
+  assert.equal(link().textContent, 'Open Remote Hermes history')
+  assert.equal(link().className, 'bt-soft bt-soft-sm')
+  assert.equal(view.card().hasAttribute('inert'), false)
+
+  press()
+  await tick()
+  assert.equal(link().textContent, 'Open current chat')
+  assert.equal(view.document.querySelector('[role=dialog]'), null, 'no sheet over the chat')
+  assert.ok(view.document.querySelector('.bt-remote-history[role=region] .bt-earlier'), 'the old transcript is in the chat')
+  // The cursor is an object of the bundle's own realm.
+  assert.equal(JSON.stringify(asked.at(-1)), JSON.stringify(['s2', { remoteHistory: 's1' }]))
+  assert.equal(view.own.hasAttribute('data-remote-history'), true)
+  assert.equal(view.card().getAttribute('inert'), '')
+  assert.equal(view.card().hasAttribute('aria-busy'), false)
+  assert.equal(view.own.style.getPropertyValue('--bt-placeholder'), '"Remote Hermes history"')
+  assert.equal(view.other.querySelector('[data-composer-card]').hasAttribute('inert'), false)
+
+  press()
+  await tick()
+  assert.equal(link().textContent, 'Open Remote Hermes history')
+  assert.equal(view.document.querySelector('.bt-remote-history'), null)
+  assert.equal(view.own.hasAttribute('data-remote-history'), false)
+  assert.equal(view.card().hasAttribute('inert'), false)
+  assert.equal(view.own.style.getPropertyValue('--bt-placeholder'), '')
 })

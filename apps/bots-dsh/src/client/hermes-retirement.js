@@ -17,7 +17,7 @@ export const savedRemote = connection => Boolean(connection?.ssh?.host || connec
 export const remoteComputer = connection => connection?.ssh?.host || connection?.address?.replace(/^https?:\/\//, '').replace(/\/$/, '') || ''
 export const moveText = () => t('Move to Hermes')
 export const RemoteSoft = ({ primary, children, ...props }) => h('button', {
-  type: 'button', className: 'bt-soft', 'data-primary': primary || undefined, ...props,
+  type: 'button', className: 'bt-soft bt-soft-sm', 'data-primary': primary || undefined, ...props,
 }, children)
 export const LocalSetupAction = ({ actions }) => h(RemoteSoft, { onClick: () => openCodingAgents(actions) }, t('Open Coding agents'))
 

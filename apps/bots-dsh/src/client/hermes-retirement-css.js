@@ -15,7 +15,7 @@ html body ${RETIREMENT_ROOTS} :is(button,select,input,textarea,[tabindex]):focus
   outline:3px solid var(--st-ring); outline-offset:3px;
 }
 .bt-remote-strip {
-  min-height:44px; display:flex; align-items:center; gap:8px 10px; padding:6px 10px;
+  box-sizing:border-box; min-height:44px; display:flex; align-items:center; gap:8px 10px; padding:6px 10px;
   border-top:1px solid var(--st-line); border-bottom:1px solid var(--st-line);
   border-radius:15px 15px 0 0; background:var(--st-raised);
 }
@@ -38,9 +38,9 @@ html body .bt-migration-card.bt-retirement .bt-inline {
   color:var(--bt-accent); text-decoration:underline; text-underline-offset:3px;
 }
 html body .bt-migration-card.bt-retirement strong { font:var(--weight-strong) 14px/1.35 var(--bt-head-font) }
-html body .bt-migration-card.bt-retirement { box-shadow:var(--st-lift) }
+html body .bt-migration-card.bt-retirement { box-shadow:var(--st-lift); line-height:1.5 }
 html body ${RETIREMENT_ROOTS} .bt-action-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px 10px }
-html body .bt-migration-card.bt-retirement .bt-inline { font-size:12px }
+html body .bt-migration-card.bt-retirement .bt-inline { font-size:12px; line-height:1.5 }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] {
   position:fixed; z-index:78; min-width:0; padding:6px; margin-top:4px; border-radius:var(--st-r-menu);
   background:var(--st-paper); border:1px solid var(--st-line); box-shadow:var(--st-lift);
@@ -51,9 +51,10 @@ html body .bt-menu.bt-model-menu[data-hermes-retirement] button:focus-visible, h
 }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] button[aria-current=true], html body .bt-menu.bt-model-menu[data-hermes-retirement] button[data-highlighted] { background:var(--bt-hover) }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] button .bt-menu-label { flex:1 }
+html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-model-step > [data-route=hermes-remote] .bt-menu-label { flex:none }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] button .bt-menu-hint { text-align:end }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-model-step > [data-route=hermes-remote] .bt-menu-hint { flex:1 }
-html body .bt-menu.bt-model-menu[data-hermes-retirement] button > svg.ui { margin:0 }
+html body .bt-menu.bt-model-menu[data-hermes-retirement] button > svg { margin:0 }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-model-tick { margin-left:auto }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-model-step button:disabled .bt-menu-label { color:var(--muted) }
 .bt-remote-model-message { padding:6px 8px; color:var(--bt-ink); font-size:12px; line-height:17px }
@@ -64,12 +65,14 @@ html body .bt-menu.bt-model-menu[data-hermes-retirement][data-docked] {
 }
 .bt-mp-model-line { display:flex; align-items:center; min-width:0; flex:none; border-radius:6px }
 .bt-mp-model-line .bt-mp-row { flex:1; min-width:0 }
+html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-model-line :is(.bt-mp-row,.bt-favorite) { border-radius:6px }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-model-line .bt-favorite { flex:none; width:27px; padding:0; justify-content:center; color:var(--muted) }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-model-line .bt-favorite[aria-pressed=true] { color:var(--bt-accent) }
 .bt-mp-list .bt-mp-row, .bt-mp-list .bt-mp-action { width:100%; justify-content:flex-start }
 .bt-mp-list button.bt-mp-row { padding:0 6px 0 8px }
 .bt-mp-list button.bt-mp-action { gap:8px; color:var(--muted) }
 .bt-mp-list button.bt-mp-action[data-move-row] { color:var(--bt-ink) }
+html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-list .bt-mp-action[data-manage-connection] { margin-top:0 }
 .bt-mp-list button:disabled { cursor:default; color:var(--muted) }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-tab { position:relative }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-tab[data-setup] .bt-agent-mark { opacity:.55 }
@@ -85,18 +88,18 @@ html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-tab[data-setup] 
 }
 .bt-mp-setup h3 { margin:0; font:var(--weight-strong) 17px/1.22 var(--bt-head-font) }
 .bt-mp-setup p { margin:0 0 3px; color:var(--muted); font-size:13px; line-height:18px; text-wrap:pretty }
-html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-setup .bt-soft { display:inline-flex; width:auto; padding:5px 13px; min-height:34px; font-family:var(--bt-head-font); font-weight:var(--weight-strong) }
+html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-setup .bt-soft { display:inline-flex; width:auto; gap:4px; padding:5px 13px; min-height:34px; border:0; border-radius:6px; text-align:left; font-family:var(--bt-head-font); font-weight:var(--weight-strong) }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-setup .bt-soft[data-primary] { background:var(--bt-ink); color:var(--bt-main) }
 .bt-hermes-disc {
-  display:grid; place-items:center; flex:none; width:68px; height:68px;
+  box-sizing:border-box; display:grid; place-items:center; flex:none; width:68px; height:68px;
   border-radius:50%; background:var(--st-stage); border:1px solid var(--st-line);
 }
 body[data-bt-motion=lively] .bt-mp-setup .bt-hermes-disc { animation:hermes-breathe 2.4s ease-in-out infinite }
 @keyframes hermes-breathe { 50% { scale:1.03 } }
-html body .bt-settings-layer[data-hermes-retirement]{display:grid;place-items:center;padding:24px max(24px,env(safe-area-inset-right)) 24px max(24px,env(safe-area-inset-left))}
+html body .bt-settings-layer[data-hermes-retirement]{display:grid;place-items:center;place-content:stretch;padding:24px max(24px,env(safe-area-inset-right)) 24px max(24px,env(safe-area-inset-left))}
 html body .bt-settings-layer[data-hermes-retirement] .bt-settings {
   position:relative; --bt-set-w:100%; --bt-set-h:100%; display:flex; width:min(1100px,100%); height:100%;
-  overflow:hidden; background:var(--bt-main); border:1px solid var(--st-line);
+  box-sizing:border-box; overflow:hidden; background:var(--bt-main); border:1px solid var(--st-line);
   border-radius:var(--st-r-dialog); box-shadow:var(--st-lift);
 }
 html body .bt-settings-layer[data-hermes-retirement] .bt-settings-main { flex:1; width:auto; height:100% }
@@ -110,7 +113,7 @@ html body .bt-settings-layer[data-hermes-retirement] .bt-settings-item[data-remo
 html body .bt-settings-layer[data-hermes-retirement] .bt-settings-close { z-index:3 }
 html body .bt-settings-layer[data-hermes-retirement] .bt-set-card { border:1px solid var(--st-line); border-radius:16px; background:var(--st-paper) }
 html body .bt-settings-layer[data-hermes-retirement] .bt-set-card .bt-set-row { overflow-wrap:anywhere }
-html body .bt-set-card.bt-remote-sunset {
+html body .bt-settings-layer[data-hermes-retirement] .bt-set-card.bt-remote-sunset, html body .bt-set-card.bt-remote-sunset {
   display:grid; gap:10px; padding:14px 16px; border-inline-start:3px solid var(--st-warn);
 }
 html body .bt-set-card.bt-remote-sunset > *+* { border:0 }
@@ -122,10 +125,13 @@ html body .bt-set-card.bt-remote-sunset > *+* { border:0 }
 .bt-remote-connection .bt-set-hint { color:var(--muted) }
 html body .bt-settings-layer[data-hermes-retirement] .bt-settings-nav .bt-hermes-mark { width:18px!important; height:18px!important }
 html body .bt-settings-layer[data-hermes-retirement] .bt-settings-page { min-width:0 }
+html body .bt-settings-layer[data-hermes-retirement] .bt-set-section[aria-label] > h3 { font-family:var(--bt-head-font) }
 html body .bt-settings-layer[data-hermes-retirement] .oai-acp[data-focus] { outline:3px solid var(--st-ring); outline-offset:-3px; border-radius:10px }
 html body .bt-settings-layer[data-hermes-retirement] .oai-acp-lines .bt-action-row { margin-top:4px }
-html body .bt-hermes-layer.bt-retirement-layer .bt-hermes-wizard { width:min(736px,100%); max-height:100% }
+html body .bt-hermes-layer.bt-retirement-layer .bt-hermes-wizard { width:min(736px,100%); max-height:100%; font-size:14px; line-height:1.5 }
+html body .bt-hermes-layer.bt-retirement-layer :is(.bt-hermes-wizard,.bt-hermes-wizard *) { box-sizing:border-box }
 html body .bt-hermes-layer.bt-retirement-layer .bt-hw-identity .bt-hw-close { flex:none }
+html body .bt-hermes-layer.bt-retirement-layer .bt-hw-note svg { width:16px; height:16px }
 html body .bt-hermes-layer.bt-retirement-layer .bt-hw-foot > div { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end }
 .bt-hw-step {
   margin:0 0 4px; color:var(--muted); font:var(--weight-label) 11px var(--bt-head-font);
@@ -138,7 +144,7 @@ html body .bt-hermes-layer.bt-retirement-layer .bt-hw-foot > div { display:flex;
 .bt-hw-handoff > span { display:grid; grid-template-rows:50px auto; height:72px; justify-items:center; align-items:center; align-content:center; gap:2px; min-width:0 }
 .bt-hw-handoff small {
   padding:2px 8px; border:1px solid var(--st-line); border-radius:999px;
-  background:var(--st-raised); font-size:11px; white-space:nowrap;
+  background:var(--st-raised); font-size:11px; line-height:1.5; white-space:nowrap;
 }
 .bt-hw-handoff .bt-hermes-disc { width:50px; height:50px }
 .bt-hw-handoff svg { width:100%; height:50px; overflow:visible }
@@ -149,31 +155,25 @@ body[data-bt-motion=lively] .bt-hw-handoff[data-complete] circle { animation:her
 .bt-hw-handoff[data-complete] .bt-hw-origin small { color:var(--muted); transition:color .6s ease-out }
 .bt-hw-bot input { flex:none; width:18px; height:18px; accent-color:var(--bt-accent) }
 .bt-hw-bot:focus-within { outline:3px solid var(--st-ring); outline-offset:-3px }
-.bt-hw-status-line { margin:0; color:var(--st-ok) }
+.bt-hw-status-line { margin:0; color:var(--st-ok); font-size:14px; line-height:1.5 }
 .bt-hw-two label { min-width:0 }
 html body .bt-setcard[data-page=hermes-remote][data-unavailable] {
-  padding:12px; background:var(--st-paper); border:1px solid var(--st-line);
-  border-radius:var(--st-r-menu); width:min(480px,100%);
+  box-sizing:border-box; padding:12px; background:var(--st-paper); border:1px solid var(--st-line);
+  border-radius:var(--st-r-menu); width:min(480px,100%); overflow:visible; font-size:14px; line-height:1.5;
 }
-html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:0 }
 html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-kicker { color:var(--muted); font-size:12px }
-html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-title { font:var(--weight-strong) 16px var(--bt-head-font) }
+html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-title { font:var(--weight-strong) 16px var(--bt-head-font); white-space:normal; overflow:visible }
 html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-missing { margin:8px 0 10px; color:var(--muted); font-size:13px }
 .bt-remote-strip, .bt-remote-model-message, .bt-migration-card.bt-retirement { overflow-wrap:anywhere }
 html body .bt-hermes-layer.bt-retirement-layer{display:grid;place-items:center;padding:10px;z-index:96}
 html body .bt-hermes-layer.bt-retirement-layer .bt-scrim{z-index:0}
 html body .bt-retirement-layer .bt-hw-identity strong{font-weight:var(--weight-strong)}
-html body .bt-retirement-layer .bt-hw-primary:not(:disabled){background:var(--bt-ink);color:var(--bt-main);border-color:var(--bt-ink);box-shadow:var(--st-clay)}
 html body .bt-retirement-layer .bt-hw-content{min-width:0}
 html body .bt-retirement-layer .bt-hw-origin small{max-width:100%;overflow:hidden;text-overflow:ellipsis}
-html body .bt-retirement-layer .bt-remote-history{min-height:0}
-html body .bt-retirement-layer .bt-remote-history .bt-hw-content{overscroll-behavior:contain}
-html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-body{display:block;padding:0}
-html body .bt-migration-card.bt-retirement .bt-action-row .bt-soft,
-html body .bt-remote-strip .bt-soft,
-html body .bt-remote-sunset .bt-soft,
-html body .bt-remote-connection .bt-soft,
-html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-soft{min-height:30px;padding:3px 10px}
+html body [data-conversation-content][data-remote-history] :is([data-chat-flow],[data-chat-group-key]) > :not(:has(.bt-remote-history-link)){display:none!important}
+html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-body{display:block;padding:0;border-top:0;max-height:none;overflow:visible}
+html body .bt-retirement .bt-soft-sm{line-height:1.5}
 html body [data-composer-card][data-composer-card]:has(.bt-remote-strip){
   padding:var(--bt-remote-strip-height,44px) 0 0!important; background:var(--st-raised)!important;
   border:1px solid var(--st-line)!important; border-radius:16px!important; box-shadow:var(--st-hollow)!important;
@@ -193,15 +193,12 @@ html body [data-composer-card]:has(.bt-remote-strip) [data-composer-placeholder]
 html body [data-composer-card]:has(.bt-remote-strip) [data-composer-placeholder]::before{color:var(--muted)!important;opacity:1}
 html body [data-composer-card]:has(.bt-remote-strip) [class*="_tools"]{padding:4px 0 7px 8px}
 html body [data-composer-card]:has(.bt-remote-strip) [class*="_trailing"]{padding:4px 8px 7px 0}
-html body .bt-model-menu[data-hermes-retirement] .bt-menu-label{font-weight:var(--weight-label)}
 html body .bt-model-menu[data-hermes-retirement] .bt-mp-search input{color:var(--bt-ink)}
 html body .bt-model-menu[data-hermes-retirement] .bt-mp-search input::placeholder{color:var(--muted);opacity:1}
 html body .bt-model-menu[data-hermes-retirement] .bt-mp-search input:focus-visible{outline:0}
 html body .bt-model-menu[data-hermes-retirement] .bt-model-step button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 html body .bt-model-menu[data-hermes-retirement] .bt-mp :is(button,[role=option]):focus-visible{outline:2px solid var(--st-ring,var(--bt-accent));outline-offset:-2px}
-html body .bt-model-menu[data-hermes-retirement] .bt-mp-model-line:has(.bt-mp-row:hover),
-html body .bt-model-menu[data-hermes-retirement] .bt-mp-model-line:has(.bt-mp-row[data-highlighted]){background:var(--bt-hover)}
-html body .bt-model-menu[data-hermes-retirement] .bt-favorite{min-height:27px;display:inline-flex;align-items:center}
+html body .bt-model-menu[data-hermes-retirement] .bt-favorite{display:inline-flex;align-items:center}
 html body .bt-model-menu[data-hermes-retirement] .bt-favorite svg{width:14px;height:14px;margin:0}
 @container (max-width:640px) {
   .bt-remote-strip { flex-wrap:wrap; padding:8px }

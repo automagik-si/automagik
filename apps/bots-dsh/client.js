@@ -5883,7 +5883,7 @@ var remoteComputer = (connection) => connection?.ssh?.host || connection?.addres
 var moveText = () => t("Move to Hermes");
 var RemoteSoft = ({ primary, children, ...props }) => (0, import_react5.createElement)("button", {
   type: "button",
-  className: "bt-soft",
+  className: "bt-soft bt-soft-sm",
   "data-primary": primary || void 0,
   ...props
 }, children);
@@ -7766,7 +7766,7 @@ html body ${RETIREMENT_ROOTS} :is(button,select,input,textarea,[tabindex]):focus
   outline:3px solid var(--st-ring); outline-offset:3px;
 }
 .bt-remote-strip {
-  min-height:44px; display:flex; align-items:center; gap:8px 10px; padding:6px 10px;
+  box-sizing:border-box; min-height:44px; display:flex; align-items:center; gap:8px 10px; padding:6px 10px;
   border-top:1px solid var(--st-line); border-bottom:1px solid var(--st-line);
   border-radius:15px 15px 0 0; background:var(--st-raised);
 }
@@ -7789,9 +7789,9 @@ html body .bt-migration-card.bt-retirement .bt-inline {
   color:var(--bt-accent); text-decoration:underline; text-underline-offset:3px;
 }
 html body .bt-migration-card.bt-retirement strong { font:var(--weight-strong) 14px/1.35 var(--bt-head-font) }
-html body .bt-migration-card.bt-retirement { box-shadow:var(--st-lift) }
+html body .bt-migration-card.bt-retirement { box-shadow:var(--st-lift); line-height:1.5 }
 html body ${RETIREMENT_ROOTS} .bt-action-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px 10px }
-html body .bt-migration-card.bt-retirement .bt-inline { font-size:12px }
+html body .bt-migration-card.bt-retirement .bt-inline { font-size:12px; line-height:1.5 }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] {
   position:fixed; z-index:78; min-width:0; padding:6px; margin-top:4px; border-radius:var(--st-r-menu);
   background:var(--st-paper); border:1px solid var(--st-line); box-shadow:var(--st-lift);
@@ -7802,9 +7802,10 @@ html body .bt-menu.bt-model-menu[data-hermes-retirement] button:focus-visible, h
 }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] button[aria-current=true], html body .bt-menu.bt-model-menu[data-hermes-retirement] button[data-highlighted] { background:var(--bt-hover) }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] button .bt-menu-label { flex:1 }
+html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-model-step > [data-route=hermes-remote] .bt-menu-label { flex:none }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] button .bt-menu-hint { text-align:end }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-model-step > [data-route=hermes-remote] .bt-menu-hint { flex:1 }
-html body .bt-menu.bt-model-menu[data-hermes-retirement] button > svg.ui { margin:0 }
+html body .bt-menu.bt-model-menu[data-hermes-retirement] button > svg { margin:0 }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-model-tick { margin-left:auto }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-model-step button:disabled .bt-menu-label { color:var(--muted) }
 .bt-remote-model-message { padding:6px 8px; color:var(--bt-ink); font-size:12px; line-height:17px }
@@ -7815,12 +7816,14 @@ html body .bt-menu.bt-model-menu[data-hermes-retirement][data-docked] {
 }
 .bt-mp-model-line { display:flex; align-items:center; min-width:0; flex:none; border-radius:6px }
 .bt-mp-model-line .bt-mp-row { flex:1; min-width:0 }
+html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-model-line :is(.bt-mp-row,.bt-favorite) { border-radius:6px }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-model-line .bt-favorite { flex:none; width:27px; padding:0; justify-content:center; color:var(--muted) }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-model-line .bt-favorite[aria-pressed=true] { color:var(--bt-accent) }
 .bt-mp-list .bt-mp-row, .bt-mp-list .bt-mp-action { width:100%; justify-content:flex-start }
 .bt-mp-list button.bt-mp-row { padding:0 6px 0 8px }
 .bt-mp-list button.bt-mp-action { gap:8px; color:var(--muted) }
 .bt-mp-list button.bt-mp-action[data-move-row] { color:var(--bt-ink) }
+html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-list .bt-mp-action[data-manage-connection] { margin-top:0 }
 .bt-mp-list button:disabled { cursor:default; color:var(--muted) }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-tab { position:relative }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-tab[data-setup] .bt-agent-mark { opacity:.55 }
@@ -7836,18 +7839,18 @@ html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-tab[data-setup] 
 }
 .bt-mp-setup h3 { margin:0; font:var(--weight-strong) 17px/1.22 var(--bt-head-font) }
 .bt-mp-setup p { margin:0 0 3px; color:var(--muted); font-size:13px; line-height:18px; text-wrap:pretty }
-html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-setup .bt-soft { display:inline-flex; width:auto; padding:5px 13px; min-height:34px; font-family:var(--bt-head-font); font-weight:var(--weight-strong) }
+html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-setup .bt-soft { display:inline-flex; width:auto; gap:4px; padding:5px 13px; min-height:34px; border:0; border-radius:6px; text-align:left; font-family:var(--bt-head-font); font-weight:var(--weight-strong) }
 html body .bt-menu.bt-model-menu[data-hermes-retirement] .bt-mp-setup .bt-soft[data-primary] { background:var(--bt-ink); color:var(--bt-main) }
 .bt-hermes-disc {
-  display:grid; place-items:center; flex:none; width:68px; height:68px;
+  box-sizing:border-box; display:grid; place-items:center; flex:none; width:68px; height:68px;
   border-radius:50%; background:var(--st-stage); border:1px solid var(--st-line);
 }
 body[data-bt-motion=lively] .bt-mp-setup .bt-hermes-disc { animation:hermes-breathe 2.4s ease-in-out infinite }
 @keyframes hermes-breathe { 50% { scale:1.03 } }
-html body .bt-settings-layer[data-hermes-retirement]{display:grid;place-items:center;padding:24px max(24px,env(safe-area-inset-right)) 24px max(24px,env(safe-area-inset-left))}
+html body .bt-settings-layer[data-hermes-retirement]{display:grid;place-items:center;place-content:stretch;padding:24px max(24px,env(safe-area-inset-right)) 24px max(24px,env(safe-area-inset-left))}
 html body .bt-settings-layer[data-hermes-retirement] .bt-settings {
   position:relative; --bt-set-w:100%; --bt-set-h:100%; display:flex; width:min(1100px,100%); height:100%;
-  overflow:hidden; background:var(--bt-main); border:1px solid var(--st-line);
+  box-sizing:border-box; overflow:hidden; background:var(--bt-main); border:1px solid var(--st-line);
   border-radius:var(--st-r-dialog); box-shadow:var(--st-lift);
 }
 html body .bt-settings-layer[data-hermes-retirement] .bt-settings-main { flex:1; width:auto; height:100% }
@@ -7861,7 +7864,7 @@ html body .bt-settings-layer[data-hermes-retirement] .bt-settings-item[data-remo
 html body .bt-settings-layer[data-hermes-retirement] .bt-settings-close { z-index:3 }
 html body .bt-settings-layer[data-hermes-retirement] .bt-set-card { border:1px solid var(--st-line); border-radius:16px; background:var(--st-paper) }
 html body .bt-settings-layer[data-hermes-retirement] .bt-set-card .bt-set-row { overflow-wrap:anywhere }
-html body .bt-set-card.bt-remote-sunset {
+html body .bt-settings-layer[data-hermes-retirement] .bt-set-card.bt-remote-sunset, html body .bt-set-card.bt-remote-sunset {
   display:grid; gap:10px; padding:14px 16px; border-inline-start:3px solid var(--st-warn);
 }
 html body .bt-set-card.bt-remote-sunset > *+* { border:0 }
@@ -7873,10 +7876,13 @@ html body .bt-set-card.bt-remote-sunset > *+* { border:0 }
 .bt-remote-connection .bt-set-hint { color:var(--muted) }
 html body .bt-settings-layer[data-hermes-retirement] .bt-settings-nav .bt-hermes-mark { width:18px!important; height:18px!important }
 html body .bt-settings-layer[data-hermes-retirement] .bt-settings-page { min-width:0 }
+html body .bt-settings-layer[data-hermes-retirement] .bt-set-section[aria-label] > h3 { font-family:var(--bt-head-font) }
 html body .bt-settings-layer[data-hermes-retirement] .oai-acp[data-focus] { outline:3px solid var(--st-ring); outline-offset:-3px; border-radius:10px }
 html body .bt-settings-layer[data-hermes-retirement] .oai-acp-lines .bt-action-row { margin-top:4px }
-html body .bt-hermes-layer.bt-retirement-layer .bt-hermes-wizard { width:min(736px,100%); max-height:100% }
+html body .bt-hermes-layer.bt-retirement-layer .bt-hermes-wizard { width:min(736px,100%); max-height:100%; font-size:14px; line-height:1.5 }
+html body .bt-hermes-layer.bt-retirement-layer :is(.bt-hermes-wizard,.bt-hermes-wizard *) { box-sizing:border-box }
 html body .bt-hermes-layer.bt-retirement-layer .bt-hw-identity .bt-hw-close { flex:none }
+html body .bt-hermes-layer.bt-retirement-layer .bt-hw-note svg { width:16px; height:16px }
 html body .bt-hermes-layer.bt-retirement-layer .bt-hw-foot > div { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end }
 .bt-hw-step {
   margin:0 0 4px; color:var(--muted); font:var(--weight-label) 11px var(--bt-head-font);
@@ -7889,7 +7895,7 @@ html body .bt-hermes-layer.bt-retirement-layer .bt-hw-foot > div { display:flex;
 .bt-hw-handoff > span { display:grid; grid-template-rows:50px auto; height:72px; justify-items:center; align-items:center; align-content:center; gap:2px; min-width:0 }
 .bt-hw-handoff small {
   padding:2px 8px; border:1px solid var(--st-line); border-radius:999px;
-  background:var(--st-raised); font-size:11px; white-space:nowrap;
+  background:var(--st-raised); font-size:11px; line-height:1.5; white-space:nowrap;
 }
 .bt-hw-handoff .bt-hermes-disc { width:50px; height:50px }
 .bt-hw-handoff svg { width:100%; height:50px; overflow:visible }
@@ -7900,31 +7906,25 @@ body[data-bt-motion=lively] .bt-hw-handoff[data-complete] circle { animation:her
 .bt-hw-handoff[data-complete] .bt-hw-origin small { color:var(--muted); transition:color .6s ease-out }
 .bt-hw-bot input { flex:none; width:18px; height:18px; accent-color:var(--bt-accent) }
 .bt-hw-bot:focus-within { outline:3px solid var(--st-ring); outline-offset:-3px }
-.bt-hw-status-line { margin:0; color:var(--st-ok) }
+.bt-hw-status-line { margin:0; color:var(--st-ok); font-size:14px; line-height:1.5 }
 .bt-hw-two label { min-width:0 }
 html body .bt-setcard[data-page=hermes-remote][data-unavailable] {
-  padding:12px; background:var(--st-paper); border:1px solid var(--st-line);
-  border-radius:var(--st-r-menu); width:min(480px,100%);
+  box-sizing:border-box; padding:12px; background:var(--st-paper); border:1px solid var(--st-line);
+  border-radius:var(--st-r-menu); width:min(480px,100%); overflow:visible; font-size:14px; line-height:1.5;
 }
-html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:0 }
 html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-kicker { color:var(--muted); font-size:12px }
-html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-title { font:var(--weight-strong) 16px var(--bt-head-font) }
+html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-title { font:var(--weight-strong) 16px var(--bt-head-font); white-space:normal; overflow:visible }
 html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-missing { margin:8px 0 10px; color:var(--muted); font-size:13px }
 .bt-remote-strip, .bt-remote-model-message, .bt-migration-card.bt-retirement { overflow-wrap:anywhere }
 html body .bt-hermes-layer.bt-retirement-layer{display:grid;place-items:center;padding:10px;z-index:96}
 html body .bt-hermes-layer.bt-retirement-layer .bt-scrim{z-index:0}
 html body .bt-retirement-layer .bt-hw-identity strong{font-weight:var(--weight-strong)}
-html body .bt-retirement-layer .bt-hw-primary:not(:disabled){background:var(--bt-ink);color:var(--bt-main);border-color:var(--bt-ink);box-shadow:var(--st-clay)}
 html body .bt-retirement-layer .bt-hw-content{min-width:0}
 html body .bt-retirement-layer .bt-hw-origin small{max-width:100%;overflow:hidden;text-overflow:ellipsis}
-html body .bt-retirement-layer .bt-remote-history{min-height:0}
-html body .bt-retirement-layer .bt-remote-history .bt-hw-content{overscroll-behavior:contain}
-html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-body{display:block;padding:0}
-html body .bt-migration-card.bt-retirement .bt-action-row .bt-soft,
-html body .bt-remote-strip .bt-soft,
-html body .bt-remote-sunset .bt-soft,
-html body .bt-remote-connection .bt-soft,
-html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-soft{min-height:30px;padding:3px 10px}
+html body [data-conversation-content][data-remote-history] :is([data-chat-flow],[data-chat-group-key]) > :not(:has(.bt-remote-history-link)){display:none!important}
+html body .bt-setcard[data-page=hermes-remote][data-unavailable] .bt-setcard-body{display:block;padding:0;border-top:0;max-height:none;overflow:visible}
+html body .bt-retirement .bt-soft-sm{line-height:1.5}
 html body [data-composer-card][data-composer-card]:has(.bt-remote-strip){
   padding:var(--bt-remote-strip-height,44px) 0 0!important; background:var(--st-raised)!important;
   border:1px solid var(--st-line)!important; border-radius:16px!important; box-shadow:var(--st-hollow)!important;
@@ -7944,15 +7944,12 @@ html body [data-composer-card]:has(.bt-remote-strip) [data-composer-placeholder]
 html body [data-composer-card]:has(.bt-remote-strip) [data-composer-placeholder]::before{color:var(--muted)!important;opacity:1}
 html body [data-composer-card]:has(.bt-remote-strip) [class*="_tools"]{padding:4px 0 7px 8px}
 html body [data-composer-card]:has(.bt-remote-strip) [class*="_trailing"]{padding:4px 8px 7px 0}
-html body .bt-model-menu[data-hermes-retirement] .bt-menu-label{font-weight:var(--weight-label)}
 html body .bt-model-menu[data-hermes-retirement] .bt-mp-search input{color:var(--bt-ink)}
 html body .bt-model-menu[data-hermes-retirement] .bt-mp-search input::placeholder{color:var(--muted);opacity:1}
 html body .bt-model-menu[data-hermes-retirement] .bt-mp-search input:focus-visible{outline:0}
 html body .bt-model-menu[data-hermes-retirement] .bt-model-step button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 html body .bt-model-menu[data-hermes-retirement] .bt-mp :is(button,[role=option]):focus-visible{outline:2px solid var(--st-ring,var(--bt-accent));outline-offset:-2px}
-html body .bt-model-menu[data-hermes-retirement] .bt-mp-model-line:has(.bt-mp-row:hover),
-html body .bt-model-menu[data-hermes-retirement] .bt-mp-model-line:has(.bt-mp-row[data-highlighted]){background:var(--bt-hover)}
-html body .bt-model-menu[data-hermes-retirement] .bt-favorite{min-height:27px;display:inline-flex;align-items:center}
+html body .bt-model-menu[data-hermes-retirement] .bt-favorite{display:inline-flex;align-items:center}
 html body .bt-model-menu[data-hermes-retirement] .bt-favorite svg{width:14px;height:14px;margin:0}
 @container (max-width:640px) {
   .bt-remote-strip { flex-wrap:wrap; padding:8px }
@@ -18330,6 +18327,36 @@ var TASK_CSS = `
 @media (prefers-reduced-motion:reduce){.op-task,.op-task-said,.op-task-summary,.op-orbit,.op-task-bar i{animation:none!important}}
 body[data-bt-motion=quiet] :is(.op-task,.op-task-said,.op-task-summary,.op-orbit,.op-task-bar i){animation:none!important}
 `;
+
+// src/client/composer-lock.js
+function paneOf(node, sessionId) {
+  for (let at = node?.parentElement; at; at = at.parentElement) {
+    const content = [...at.querySelectorAll("[data-conversation-content][data-conversation-session]")].find((item) => item.dataset.conversationSession === sessionId);
+    if (content !== void 0) return content;
+  }
+  return void 0;
+}
+function lockComposer(pane, placeholder2, { busy = true } = {}) {
+  const apply2 = () => {
+    for (const card of pane.querySelectorAll("[data-composer-card]")) {
+      if (card.getAttribute("inert") !== "") card.setAttribute("inert", "");
+      if (busy && card.getAttribute("aria-busy") !== "true") card.setAttribute("aria-busy", "true");
+    }
+  };
+  apply2();
+  if (placeholder2 !== void 0) pane.style.setProperty("--bt-placeholder", JSON.stringify(placeholder2));
+  const Observer = pane.ownerDocument?.defaultView?.MutationObserver ?? globalThis.MutationObserver;
+  const observer = typeof Observer === "function" ? new Observer(apply2) : void 0;
+  observer?.observe(pane, { childList: true, subtree: true });
+  return () => {
+    observer?.disconnect();
+    for (const card of pane.querySelectorAll("[data-composer-card]")) {
+      card.removeAttribute("inert");
+      if (busy) card.removeAttribute("aria-busy");
+    }
+    if (placeholder2 !== void 0) pane.style.removeProperty("--bt-placeholder");
+  };
+}
 
 // src/client/dsh-primitives.js
 var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
@@ -32837,8 +32864,21 @@ function EarlierUser({ row: row2, actions }) {
 }
 function EarlierParts({ sessionId, roster, actions, remoteHistory }) {
   const [historyOpen, setHistoryOpen] = (0, import_react61.useState)(false);
+  const link = (0, import_react61.useRef)(null);
   const owner = roster.byId[sessionId];
-  const historyId = currentPart(owner ?? {}) === sessionId ? owner?.remoteHermesHistory : void 0;
+  const historyId = !remoteHistory && currentPart(owner ?? {}) === sessionId ? owner?.remoteHermesHistory : void 0;
+  const reading2 = Boolean(historyId) && historyOpen;
+  (0, import_react61.useLayoutEffect)(() => {
+    if (!reading2) return void 0;
+    const pane = paneOf(link.current, sessionId);
+    if (pane === void 0) return void 0;
+    pane.setAttribute("data-remote-history", "");
+    const release2 = lockComposer(pane, t("Remote Hermes history"), { busy: false });
+    return () => {
+      release2();
+      pane.removeAttribute("data-remote-history");
+    };
+  }, [reading2, sessionId]);
   const [view, setView] = (0, import_react61.useState)({ pages: [], cursor: void 0, loading: true, failed: false, startedAt: null, switchedTo: null });
   const top = (0, import_react61.useRef)(null);
   const busy = (0, import_react61.useRef)(false);
@@ -32896,7 +32936,7 @@ function EarlierParts({ sessionId, roster, actions, remoteHistory }) {
     }, { root: scrollParent(node), rootMargin: "600px 0px 0px 0px" });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [view.cursor, view.loading, view.failed]);
+  }, [view.cursor, view.loading, view.failed, reading2]);
   const removeBtw = (cardId) => setView((current) => ({
     ...current,
     pages: current.pages.map((page) => ({ ...page, btw: page.btw.filter((card) => card?.id !== cardId) }))
@@ -32911,28 +32951,26 @@ function EarlierParts({ sessionId, roster, actions, remoteHistory }) {
   return (0, import_react61.createElement)(
     "div",
     { className: "bt-earlier", role: "feed", "aria-label": t("Earlier messages"), "aria-busy": view.loading },
-    !remoteHistory && historyId ? (0, import_react61.createElement)(
+    historyId ? (0, import_react61.createElement)(
       "div",
-      { className: "bt-remote-history-link bt-retirement" },
-      (0, import_react61.createElement)(RemoteSoft, { onClick: () => setHistoryOpen(true) }, t("Open Remote Hermes history"))
+      { ref: link, className: "bt-remote-history-link bt-retirement" },
+      (0, import_react61.createElement)(RemoteSoft, { onClick: () => setHistoryOpen((open) => !open) }, reading2 ? t("Open current chat") : t("Open Remote Hermes history"))
     ) : null,
-    !remoteHistory && historyId && historyOpen ? (0, import_react61.createElement)(
-      RetirementModal,
-      {
-        label: t("Remote Hermes history"),
-        close: () => setHistoryOpen(false),
-        dialogClass: "bt-remote-history"
-      },
-      (0, import_react61.createElement)("header", { className: "bt-hw-head" }, (0, import_react61.createElement)(RemoteSoft, { onClick: () => setHistoryOpen(false) }, t("Open current chat"))),
-      (0, import_react61.createElement)("div", { className: "bt-hw-content" }, (0, import_react61.createElement)(EarlierParts, { key: historyId, sessionId, roster, actions, remoteHistory: historyId }))
-    ) : null,
-    (0, import_react61.createElement)(
+    reading2 ? (0, import_react61.createElement)(
       "div",
-      { ref: top, className: "bt-earlier-top" },
-      view.loading ? (0, import_react61.createElement)(Shimmer, null, t("Loading earlier messages…")) : view.failed ? (0, import_react61.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load(view.cursor) }, t("Couldn’t load earlier messages · Retry")) : view.cursor ? (0, import_react61.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load(view.cursor) }, t("Load earlier")) : null
-    ),
-    (0, import_react61.createElement)(ChatRows, { items, sessionId, roster, actions, onBtwDelete: removeBtw }),
-    (0, import_react61.createElement)(PartLine, { time: view.startedAt, switchedTo: view.switchedTo, roster })
+      { className: "bt-remote-history", role: "region", "aria-label": t("Remote Hermes history") },
+      (0, import_react61.createElement)(EarlierParts, { key: historyId, sessionId, roster, actions, remoteHistory: historyId })
+    ) : (0, import_react61.createElement)(
+      import_react61.Fragment,
+      null,
+      (0, import_react61.createElement)(
+        "div",
+        { ref: top, className: "bt-earlier-top" },
+        view.loading ? (0, import_react61.createElement)(Shimmer, null, t("Loading earlier messages…")) : view.failed ? (0, import_react61.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load(view.cursor) }, t("Couldn’t load earlier messages · Retry")) : view.cursor ? (0, import_react61.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load(view.cursor) }, t("Load earlier")) : null
+      ),
+      (0, import_react61.createElement)(ChatRows, { items, sessionId, roster, actions, onBtwDelete: removeBtw }),
+      (0, import_react61.createElement)(PartLine, { time: view.startedAt, switchedTo: view.switchedTo, roster })
+    )
   );
 }
 function ChatRows({ items, sessionId, roster, actions, useUi, clock: clock4 = false, onBtwDelete }) {
@@ -39908,34 +39946,6 @@ function MemoryNotice({ shown: shown2 }) {
   );
 }
 var LOCK_GRACE_MS = 15e3;
-function paneOf(node, sessionId) {
-  for (let at = node?.parentElement; at; at = at.parentElement) {
-    const content = [...at.querySelectorAll("[data-conversation-content][data-conversation-session]")].find((item) => item.dataset.conversationSession === sessionId);
-    if (content !== void 0) return content;
-  }
-  return void 0;
-}
-function lockComposer(pane, placeholder2) {
-  const apply2 = () => {
-    for (const card of pane.querySelectorAll("[data-composer-card]")) {
-      if (card.getAttribute("inert") !== "") card.setAttribute("inert", "");
-      if (card.getAttribute("aria-busy") !== "true") card.setAttribute("aria-busy", "true");
-    }
-  };
-  apply2();
-  if (placeholder2 !== void 0) pane.style.setProperty("--bt-placeholder", JSON.stringify(placeholder2));
-  const Observer = pane.ownerDocument?.defaultView?.MutationObserver ?? globalThis.MutationObserver;
-  const observer = typeof Observer === "function" ? new Observer(apply2) : void 0;
-  observer?.observe(pane, { childList: true, subtree: true });
-  return () => {
-    observer?.disconnect();
-    for (const card of pane.querySelectorAll("[data-composer-card]")) {
-      card.removeAttribute("inert");
-      card.removeAttribute("aria-busy");
-    }
-    if (placeholder2 !== void 0) pane.style.removeProperty("--bt-placeholder");
-  };
-}
 var ownChatPart = (bot, sessionId) => bot !== void 0 && (currentPart(bot) === sessionId || (bot.parts ?? []).includes(sessionId));
 function useSwitchLock({ bot, roster, sessionId, useWork, actions, updateHold, anchor }) {
   const own3 = ownChatPart(bot, sessionId);

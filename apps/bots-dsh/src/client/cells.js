@@ -1,4 +1,5 @@
-import { RemoteSoft, RetirementModal } from './hermes-retirement.js'
+import { RemoteSoft } from './hermes-retirement.js'
+import { lockComposer, paneOf } from './composer-lock.js'
 import { heldText, stopOfCall, stopLine, whyText } from './stops.js'
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
@@ -728,8 +729,20 @@ function EarlierUser({ row, actions }) {
 // part begins, the last one where the current part begins.
 function EarlierParts({ sessionId, roster, actions, remoteHistory }) {
   const [historyOpen, setHistoryOpen] = useState(false)
+  const link = useRef(null)
   const owner = roster.byId[sessionId]
-  const historyId = currentPart(owner ?? {}) === sessionId ? owner?.remoteHermesHistory : undefined
+  const historyId = !remoteHistory && currentPart(owner ?? {}) === sessionId ? owner?.remoteHermesHistory : undefined
+  const reading = Boolean(historyId) && historyOpen
+  // The Remote Hermes history is read in place: while it is open this pane shows the old
+  // transcript alone and its composer takes no input, until "Open current chat".
+  useLayoutEffect(() => {
+    if (!reading) return undefined
+    const pane = paneOf(link.current, sessionId)
+    if (pane === undefined) return undefined
+    pane.setAttribute('data-remote-history', '')
+    const release = lockComposer(pane, t('Remote Hermes history'), { busy: false })
+    return () => { release(); pane.removeAttribute('data-remote-history') }
+  }, [reading, sessionId])
   const [view, setView] = useState({ pages: [], cursor: undefined, loading: true, failed: false, startedAt: null, switchedTo: null })
   const top = useRef(null)
   const busy = useRef(false)
@@ -790,7 +803,7 @@ function EarlierParts({ sessionId, roster, actions, remoteHistory }) {
     }, { root: scrollParent(node), rootMargin: '600px 0px 0px 0px' })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [view.cursor, view.loading, view.failed])
+  }, [view.cursor, view.loading, view.failed, reading])
   const removeBtw = cardId => setView(current => ({
     ...current,
     pages: current.pages.map(page => ({ ...page, btw: page.btw.filter(card => card?.id !== cardId) })),
@@ -803,19 +816,16 @@ function EarlierParts({ sessionId, roster, actions, remoteHistory }) {
     if (notice !== undefined) items.push({ ...notice, name: bot.name, time: notice.at })
   }
   return h('div', { className: 'bt-earlier', role: 'feed', 'aria-label': t('Earlier messages'), 'aria-busy': view.loading },
-    !remoteHistory && historyId ? h('div', { className: 'bt-remote-history-link bt-retirement' },
-      h(RemoteSoft, { onClick: () => setHistoryOpen(true) }, t('Open Remote Hermes history'))) : null,
-    !remoteHistory && historyId && historyOpen ? h(RetirementModal, {
-      label: t('Remote Hermes history'), close: () => setHistoryOpen(false), dialogClass: 'bt-remote-history',
-    },
-    h('header', { className: 'bt-hw-head' }, h(RemoteSoft, { onClick: () => setHistoryOpen(false) }, t('Open current chat'))),
-    h('div', { className: 'bt-hw-content' }, h(EarlierParts, { key: historyId, sessionId, roster, actions, remoteHistory: historyId }))) : null,
-    h('div', { ref: top, className: 'bt-earlier-top' },
-      view.loading ? h(Shimmer, null, t('Loading earlier messages…'))
-        : view.failed ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(view.cursor) }, t('Couldn’t load earlier messages · Retry'))
-          : view.cursor ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(view.cursor) }, t('Load earlier')) : null),
-    h(ChatRows, { items, sessionId, roster, actions, onBtwDelete: removeBtw }),
-    h(PartLine, { time: view.startedAt, switchedTo: view.switchedTo, roster }))
+    historyId ? h('div', { ref: link, className: 'bt-remote-history-link bt-retirement' },
+      h(RemoteSoft, { onClick: () => setHistoryOpen(open => !open) }, reading ? t('Open current chat') : t('Open Remote Hermes history'))) : null,
+    reading ? h('div', { className: 'bt-remote-history', role: 'region', 'aria-label': t('Remote Hermes history') },
+      h(EarlierParts, { key: historyId, sessionId, roster, actions, remoteHistory: historyId })) : h(Fragment, null,
+      h('div', { ref: top, className: 'bt-earlier-top' },
+        view.loading ? h(Shimmer, null, t('Loading earlier messages…'))
+          : view.failed ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(view.cursor) }, t('Couldn’t load earlier messages · Retry'))
+            : view.cursor ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(view.cursor) }, t('Load earlier')) : null),
+      h(ChatRows, { items, sessionId, roster, actions, onBtwDelete: removeBtw }),
+      h(PartLine, { time: view.startedAt, switchedTo: view.switchedTo, roster })))
 }
 
 // A Bot chat's entries as the host lists them (the `earlier` and `chat` endpoints): the
