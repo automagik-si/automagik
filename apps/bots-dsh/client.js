@@ -59195,7 +59195,24 @@ function migrationView(roster, owner) {
   const choices = Array.isArray(recovery?.choices) ? recovery.choices.filter(namedBot) : [];
   return { notices, recovery, choices, readOnly: roster.readOnly };
 }
-function MigrationNotice({ notice: notice2, openRoleSettings }) {
+function MigrationNotice({ notice: notice2, readOnly, openRoleSettings, dismiss }) {
+  const [pending, setPending] = (0, import_react125.useState)(false);
+  const [error, setError] = (0, import_react125.useState)("");
+  const inFlight = (0, import_react125.useRef)(false);
+  const onDismiss = async () => {
+    if (readOnly || inFlight.current) return;
+    inFlight.current = true;
+    setPending(true);
+    setError("");
+    try {
+      await dismiss(notice2.id);
+    } catch (failure) {
+      setError(failure?.message || t("Could not save. Try again."));
+    } finally {
+      inFlight.current = false;
+      setPending(false);
+    }
+  };
   const affected = Array.isArray(notice2.affected) ? notice2.affected.filter(namedBot) : [];
   const target = notice2.action?.kind === "role-settings" && affected.find((bot) => bot.id === notice2.action.botId);
   return (0, import_react125.createElement)(
@@ -59206,11 +59223,17 @@ function MigrationNotice({ notice: notice2, openRoleSettings }) {
       const capabilities = Array.isArray(bot.capabilities) ? bot.capabilities.filter(isText).map(hostText) : [];
       return (0, import_react125.createElement)("li", { key: bot.id }, capabilities.length === 0 ? bot.name : t("{bot} · {capabilities}", { bot: bot.name, capabilities: capabilities.join(", ") }));
     })),
-    target ? (0, import_react125.createElement)(
-      "button",
-      { type: "button", className: "bt-soft bt-soft-sm", onClick: () => openRoleSettings(notice2.id, target.id) },
-      t("Open Role settings for {name}", { name: target.name })
-    ) : null
+    (0, import_react125.createElement)(
+      "div",
+      { className: "bt-actions" },
+      target ? (0, import_react125.createElement)(
+        "button",
+        { type: "button", className: "bt-soft bt-soft-sm", onClick: () => openRoleSettings(notice2.id, target.id) },
+        t("Open Role settings for {name}", { name: target.name })
+      ) : null,
+      (0, import_react125.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: pending || Boolean(readOnly), onClick: onDismiss }, t("Dismiss"))
+    ),
+    error ? (0, import_react125.createElement)("p", { role: "alert" }, error) : null
   );
 }
 function ChiefRecovery({ recovery, choices, readOnly, setChief }) {
@@ -59277,10 +59300,20 @@ function MigrationNotices({ useRoster, readRoster: readRoster2, isOwner, after, 
       if (next.readOnly || !next.choices?.some((bot) => bot.id === id)) throw new Error(t("The recovery choices changed. Choose a Bot again."));
       await after(call("set-chief", { id }));
     } }),
-    notices.map((notice2) => (0, import_react125.createElement)(MigrationNotice, { key: notice2.id, notice: notice2, openRoleSettings: (id, botId) => {
-      const action = current().notices.find((entry) => entry.id === id)?.action;
-      if (action?.kind === "role-settings" && action.botId === botId) actions.openSettings("bots", botId);
-    } }))
+    notices.map((notice2) => (0, import_react125.createElement)(MigrationNotice, {
+      key: notice2.id,
+      notice: notice2,
+      readOnly,
+      openRoleSettings: (id, botId) => {
+        const action = current().notices.find((entry) => entry.id === id)?.action;
+        if (action?.kind === "role-settings" && action.botId === botId) actions.openSettings("bots", botId);
+      },
+      dismiss: async (id) => {
+        const next = current();
+        if (next.readOnly || !next.notices.some((entry) => entry.id === id)) return;
+        await after(call("dismiss-migration-notice", { id }));
+      }
+    }))
   );
 }
 var MIGRATION_NOTICE_CSS = `

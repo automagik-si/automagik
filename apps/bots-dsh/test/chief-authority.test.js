@@ -110,6 +110,65 @@ test('chief authority upgrade persists one versioned owner-only notice, strips a
   assert.equal(readFileSync(f.statePath).equals(beforeBytes), true)
 })
 
+test('the owner dismisses the chief authority notice for good; admins and members cannot', async t => {
+  const id = 'w1-chief-authority-v1'
+  const f = fixture(t, { seed: multiMainSeed() })
+  await f.start()
+  assert.deepEqual(f.saved().migrationNotices.map(notice => notice.id), [id])
+  const before = readFileSync(f.statePath)
+
+  const adminHeaders = principalHeader(['admin'])
+  const adminWho = await f.call('whoami', {}, { headers: adminHeaders })
+  assert.equal(adminWho.ok, true)
+  const admin = await f.call('dismiss-migration-notice', { id }, { headers: adminHeaders, viewer: adminWho.value.viewer.id })
+  assert.equal(admin.ok, false)
+  assert.match(admin.error.message, /Only the owner/)
+  const member = await f.call('dismiss-migration-notice', { id }, { headers: principalHeader(['member']) })
+  assert.equal(member.ok, false)
+  assert.equal(readFileSync(f.statePath).equals(before), true)
+
+  const unknown = await f.call('dismiss-migration-notice', { id: 'no-such-notice' })
+  assert.equal(unknown.ok, true)
+  assert.deepEqual(unknown.value.migrationNotices.map(notice => notice.id), [id])
+  assert.equal(readFileSync(f.statePath).equals(before), true)
+
+  const dismissed = await f.call('dismiss-migration-notice', { id })
+  assert.equal(dismissed.ok, true)
+  assert.deepEqual(dismissed.value.migrationNotices, [])
+  const saved = f.saved()
+  assert.equal(Object.hasOwn(saved, 'migrationNotices'), true)
+  assert.deepEqual(saved.migrationNotices, [])
+  const afterDismiss = readFileSync(f.statePath)
+
+  const ownerHeaders = principalHeader(['owner'])
+  const ownerWho = await f.call('whoami', {}, { headers: ownerHeaders })
+  assert.equal(ownerWho.ok, true)
+  const repeated = await f.call('dismiss-migration-notice', { id }, { headers: ownerHeaders, viewer: ownerWho.value.viewer.id })
+  assert.equal(repeated.ok, true)
+  assert.deepEqual(repeated.value.migrationNotices, [])
+  assert.equal(readFileSync(f.statePath).equals(afterDismiss), true)
+
+  await f.edit(() => {})
+  await f.rt.refresh()
+  await f.rt.committedUpdate()
+  const reloaded = f.saved()
+  assert.equal(Object.hasOwn(reloaded, 'migrationNotices'), true)
+  assert.deepEqual(reloaded.migrationNotices, [])
+  const view = await f.call('state', {})
+  assert.equal(view.ok, true)
+  assert.deepEqual(view.value.migrationNotices, [])
+
+  const f2 = fixture(t, { seed: multiMainSeed() })
+  await f2.start()
+  assert.deepEqual(f2.saved().migrationNotices.map(notice => notice.id), [id])
+  const dismiss = f2.rt.dismissMigrationNotice(id)
+  const copySave = f2.rt.saveCopy(copy => { copy.prefs = { ...copy.prefs, theme: 'dark' } })
+  await Promise.all([dismiss, copySave])
+  const afterCopy = f2.saved()
+  assert.deepEqual(afterCopy.migrationNotices, [])
+  assert.equal(afterCopy.prefs.theme, 'dark')
+})
+
 test('upgrading from a Group 2 state includes live secondary Mains, falls back on blank names, defers during held trials, and survives concurrent saveCopy', async t => {
   const seed = team => Object.assign(team, {
     version: 4,

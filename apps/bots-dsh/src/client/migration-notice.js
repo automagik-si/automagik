@@ -18,7 +18,24 @@ function migrationView(roster, owner) {
   return { notices, recovery, choices, readOnly: roster.readOnly }
 }
 
-function MigrationNotice({ notice, openRoleSettings }) {
+function MigrationNotice({ notice, readOnly, openRoleSettings, dismiss }) {
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const inFlight = useRef(false)
+  const onDismiss = async () => {
+    if (readOnly || inFlight.current) return
+    inFlight.current = true
+    setPending(true)
+    setError('')
+    try {
+      await dismiss(notice.id)
+    } catch (failure) {
+      setError(failure?.message || t('Could not save. Try again.'))
+    } finally {
+      inFlight.current = false
+      setPending(false)
+    }
+  }
   const affected = Array.isArray(notice.affected) ? notice.affected.filter(namedBot) : []
   const target = notice.action?.kind === 'role-settings' && affected.find(bot => bot.id === notice.action.botId)
   return h('section', { className: 'bt-migration-card', 'aria-label': t('Bot team update') },
@@ -28,8 +45,11 @@ function MigrationNotice({ notice, openRoleSettings }) {
       return h('li', { key: bot.id }, capabilities.length === 0 ? bot.name
         : t('{bot} · {capabilities}', { bot: bot.name, capabilities: capabilities.join(', ') }))
     })),
-    target ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => openRoleSettings(notice.id, target.id) },
-      t('Open Role settings for {name}', { name: target.name })) : null)
+    h('div', { className: 'bt-actions' },
+      target ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => openRoleSettings(notice.id, target.id) },
+        t('Open Role settings for {name}', { name: target.name })) : null,
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: pending || Boolean(readOnly), onClick: onDismiss }, t('Dismiss'))),
+    error ? h('p', { role: 'alert' }, error) : null)
 }
 
 function ChiefRecovery({ recovery, choices, readOnly, setChief }) {
@@ -85,10 +105,18 @@ export function MigrationNotices({ useRoster, readRoster, isOwner, after, action
       if (next.readOnly || !next.choices?.some(bot => bot.id === id)) throw new Error(t('The recovery choices changed. Choose a Bot again.'))
       await after(call('set-chief', { id }))
     } }),
-    notices.map(notice => h(MigrationNotice, { key: notice.id, notice, openRoleSettings: (id, botId) => {
-      const action = current().notices.find(entry => entry.id === id)?.action
-      if (action?.kind === 'role-settings' && action.botId === botId) actions.openSettings('bots', botId)
-    } })))
+    notices.map(notice => h(MigrationNotice, {
+      key: notice.id, notice, readOnly,
+      openRoleSettings: (id, botId) => {
+        const action = current().notices.find(entry => entry.id === id)?.action
+        if (action?.kind === 'role-settings' && action.botId === botId) actions.openSettings('bots', botId)
+      },
+      dismiss: async id => {
+        const next = current()
+        if (next.readOnly || !next.notices.some(entry => entry.id === id)) return
+        await after(call('dismiss-migration-notice', { id }))
+      },
+    })))
 }
 
 export const MIGRATION_NOTICE_CSS = `

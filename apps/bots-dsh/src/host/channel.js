@@ -1213,7 +1213,7 @@ export function install(rt) {
   const enterRequestOwnership = (endpoint, payload) => ownershipEndpoints.has(endpoint)
     || (endpoint === 'update-room' && (payload?.workDir !== undefined || payload?.extraDirs !== undefined)) ? rt.enterOwnership() : undefined
   const adminActions = new Set([...AGENT_TOOLS.map(tool => tool.endpoint),
-    'state', 'switch-route', 'duplicate-bot', 'add-agent', 'remove-agent', 'set-flags', 'set-main', 'set-chief', 'set_chief', 'prepare-omni-operator',
+    'state', 'switch-route', 'duplicate-bot', 'add-agent', 'remove-agent', 'set-flags', 'set-main', 'set-chief', 'set_chief', 'dismiss-migration-notice', 'prepare-omni-operator',
     'agent-adopt', 'bot-session-adopt', 'agent-bot-adopt', 'agent-bot-rollback', 'role-attach', 'role-detach',
     'role-install', 'role-uninstall', 'role-grant', 'role-settings', 'role-settings-set'])
   const spaceReads = rt.spaceReads ?? createSpaceReads(rt)
@@ -1645,6 +1645,11 @@ export function install(rt) {
         case 'set_chief':
           if (caller?.role !== undefined && caller.role !== 'owner') throw refusal('Only the owner can select the chief.')
           await rt.setChief(body.id)
+          return ok(await callerView())
+        case 'dismiss-migration-notice':
+          if (caller?.role !== undefined && caller.role !== 'owner') throw refusal('Only the owner can dismiss a Bot team update.')
+          await rt.load()
+          await rt.dismissMigrationNotice(String(body.id ?? ''))
           return ok(await callerView())
         case 'set_main':
         case 'set-main':
