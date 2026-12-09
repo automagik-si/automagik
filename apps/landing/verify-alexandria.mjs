@@ -1465,6 +1465,82 @@ async function verifyModels(page, context, desktop) {
   await page.getByRole('button', { name: 'All experts' }).click()
   assert.equal(await visible.count(), 25)
 
+  // Interactive weunfold/zelo v3 live demo card: real HF/GitHub <a> links, defined surface
+  // background token, standby badge, working direction/locale toggles, and SSE inspect flow.
+  const zeloHost = page.locator('#zelo-demo-host')
+  await zeloHost.locator('#zelo-live-pill').waitFor()
+  assert.equal(await zeloHost.locator('#zelo-live-pill').textContent(), 'Demo standby')
+  const zeloLinks = await zeloHost.locator('.zelo-links a').evaluateAll(anchors =>
+    anchors.map(a => [a.textContent.trim(), a.getAttribute('href'), a.className]),
+  )
+  assert.deepEqual(zeloLinks, [
+    ['Hugging Face Weights ↗', 'https://huggingface.co/weunfold/zelo', 'button'],
+    ['GitHub Repo ↗', 'https://github.com/weunfold/zelo', 'button'],
+  ])
+  const hostBg = await zeloHost.evaluate(el => getComputedStyle(el).backgroundColor)
+  assert.notEqual(hostBg, 'rgba(0, 0, 0, 0)', 'zelo-demo-host uses a real surface token')
+
+  const inboundBtn = zeloHost.locator('#zelo-direction-group button[value="inbound"]')
+  const outboundBtn = zeloHost.locator('#zelo-direction-group button[value="outbound"]')
+  const ptBtn = zeloHost.locator('#zelo-locale-group button[value="pt-BR"]')
+  const enBtn = zeloHost.locator('#zelo-locale-group button[value="en"]')
+  assert.equal(await inboundBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(await outboundBtn.getAttribute('aria-pressed'), 'false')
+  assert.equal(await ptBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(await enBtn.getAttribute('aria-pressed'), 'false')
+  await outboundBtn.click()
+  await enBtn.click()
+  assert.equal(await inboundBtn.getAttribute('aria-pressed'), 'false')
+  assert.equal(await outboundBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(await ptBtn.getAttribute('aria-pressed'), 'false')
+  assert.equal(await enBtn.getAttribute('aria-pressed'), 'true')
+
+  const zeloPosts = []
+  const mockZeloInspect = async route => {
+    const req = route.request()
+    zeloPosts.push(req.postDataJSON())
+    const sse = [
+      'data: {"type":"meta","model":"weunfold/zelo","precision":"bf16"}\n\n',
+      'data: {"type":"delta","text":"{\\"action\\":\\"REDACT\\",\\"entities\\":[\\"CPF\\"]}"}\n\n',
+      'data: {"type":"result","raw":"{\\"action\\":\\"REDACT\\",\\"entities\\":[\\"CPF\\"]}","elapsed_ms":42,"ttft_ms":18,"completion_tokens":14,"tok_per_s":180}\n\n',
+      'data: {"type":"done"}\n\n',
+    ].join('')
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: sse,
+    })
+  }
+  await page.route('**/api/zelo/inspect', mockZeloInspect)
+  try {
+    await zeloHost.locator('#zelo-run-btn').click()
+    await zeloHost.locator('#zelo-output-box:not([hidden])').waitFor()
+    assert.equal(zeloPosts.length, 1)
+    assert.equal(zeloPosts[0].direction, 'outbound')
+    assert.equal(zeloPosts[0].locale, 'en')
+    assert.match(await text(page, '#zelo-output-box'), /REDACT/)
+    assert.match(await text(page, '#zelo-status-line'), /weunfold\/zelo · BF16 · outbound · 42 ms · 180 tok\/s/)
+  } finally {
+    await page.unroute('**/api/zelo/inspect', mockZeloInspect)
+  }
+
+  // Error states get their own page: a 503 response is logged by Chrome as a console error.
+  if (desktop) {
+    const standbyPage = await context.newPage()
+    try {
+      await standbyPage.route('**/api/zelo/inspect', route => route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'zelo_unconfigured' }),
+      }))
+      await standbyPage.goto(page.url(), { waitUntil: 'networkidle' })
+      await standbyPage.locator('#zelo-demo-host #zelo-run-btn').click()
+      await standbyPage.locator('#zelo-status-line').filter({ hasText: 'standby awaiting activation' }).waitFor()
+    } finally {
+      await standbyPage.close()
+    }
+  }
+
   if (!desktop) return
   const originalVersion = await text(page, '#price-version')
   let refreshRequests = 0
@@ -1778,15 +1854,15 @@ async function verifyRecipes(page, desktop) {
   const readinessText = await text(page, '#local-readiness')
   assert.match(readinessText, /Stay on API[\s\S]*Rent a Dedicated GPU[\s\S]*Buy Local Hardware/)
 
-  // 1) Default Recommended Setups table: 14 curated non-repeating rows (ZERO confusing card grid)
+  // 1) Default Recommended Setups table: 15 curated non-repeating rows (ZERO confusing card grid)
   const rows = page.locator('#recipes-table-body .recipe-rank-row')
   assert.equal(await page.locator('#recipes-grid').count(), 0)
   const recCount = await rows.count()
-  assert.equal(recCount, 14, `expected 14 curated recommended setups, got ${recCount}`)
+  assert.equal(recCount, 15, `expected 15 curated recommended setups, got ${recCount}`)
   const firstRowText = await rows.first().innerText()
   assert.match(firstRowText, /#1[\s\S]*Qwen4-35B-A3B[\s\S]*RTX 5090[\s\S]*391\.3 tok\/s/)
   const tableText = await text(page, '#recipes-table-body')
-  for (const marker of ['RTX 5090', 'RTX PRO 6000', 'A100-SXM4-80GB', 'B200 180GB', 'Clean Power-Trio', '50.4× RT', '0.00% 4-Way ITN-WER']) {
+  for (const marker of ['RTX 5090', 'RTX PRO 6000', 'A100-SXM4-80GB', 'B200 180GB', 'Clean Power-Trio', '50.4× RT', '0.00% 4-Way ITN-WER', 'weunfold/zelo v3']) {
     assert.ok(tableText.includes(marker), `curated table missing ${marker}`)
   }
   assert.doesNotMatch(tableText, /\bundefined\b|\bNaN\b/)
@@ -1812,30 +1888,30 @@ async function verifyRecipes(page, desktop) {
     assert.deepEqual(tableMetrics.wrappedVram, [], `VRAM sub-labels wrapped onto multiple lines: ${JSON.stringify(tableMetrics.wrappedVram)}`)
   }
 
-  // 2) Filter by Curated Model -> Power-Trio (1), Voice TTS (1), back to All Curated Models (14)
+  // 2) Filter by Curated Model -> Power-Trio (1), Voice TTS (1), back to All Curated Models (15)
   await page.locator('#recipe-model-filters').getByRole('button', { name: 'Power-Trio (alex)' }).click()
   assert.equal(await rows.count(), 1)
   assert.match(await rows.first().innerText(), /Clean Power-Trio[\s\S]*86\.9%/)
   await page.locator('#recipe-model-filters').getByRole('button', { name: 'All Curated Models' }).click()
-  assert.equal(await rows.count(), 14)
+  assert.equal(await rows.count(), 15)
 
   // 3) Sort by Swarm throughput -> B200 #1 (10,152 tok/s); sort by Energy -> 25.8 Wh #1 in recommended
   await page.locator('#recipe-sort').getByRole('button', { name: /Swarm/ }).click()
   assert.match(await rows.first().innerText(), /#1[\s\S]*B200 180GB[\s\S]*10,152 tok\/s/)
   await page.locator('#recipe-sort').getByRole('button', { name: /Recommended/ }).click()
 
-  // 4) Switch scope to All Measured Runs -> reveals all 33 runs, search & VRAM filter work
+  // 4) Switch scope to All Measured Runs -> reveals all 34 runs, search & VRAM filter work
   await page.locator('#recipe-scope-tabs').getByRole('button', { name: /All Measured Runs/ }).click()
-  assert.equal(await rows.count(), 33)
+  assert.equal(await rows.count(), 34)
   await page.locator('#recipe-filters').getByRole('button', { name: /≤ 32 GB/ }).click()
   const vram32Count = await rows.count()
-  assert.ok(vram32Count > 0 && vram32Count < 33)
+  assert.ok(vram32Count > 0 && vram32Count < 34)
   await page.locator('#recipe-filters').getByRole('button', { name: 'Any VRAM' }).click()
   await page.locator('#recipe-search').fill('PRO 6000')
-  assert.ok(await rows.count() >= 1 && await rows.count() < 33)
+  assert.ok(await rows.count() >= 1 && await rows.count() < 34)
   await page.locator('#recipe-search').fill('')
   await page.locator('#recipe-scope-tabs').getByRole('button', { name: /Recommended Setups/ }).click()
-  assert.equal(await rows.count(), 14)
+  assert.equal(await rows.count(), 15)
 
   // 5) Dedicated Inference Alex: clicking Ask Alex on row #1 posts context:'recipes' and streams reply with copy button
   const sent = []

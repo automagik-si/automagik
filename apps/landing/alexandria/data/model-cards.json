@@ -1,9 +1,9 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-07",
+  "updated_at": "2026-12-08",
   "initiative": "Alexandria",
   "movement": "we unfold / Open Intelligence",
-  "price_version": "alex-price-2026-12-07-0fb9feda28",
+  "price_version": "alex-price-2026-12-08-c98115b858",
   "effective_tax_rate": 0.0,
   "grid_region": "GLOBAL_CONSERVATIVE",
   "carbon_credits_status": "proposal_until_first_public_receipt",
@@ -2156,6 +2156,13 @@
             "license": "apache-2.0",
             "released": "2026-11-27",
             "note": ""
+          },
+          {
+            "name": "weunfold/zelo",
+            "huggingface_url": "https://huggingface.co/weunfold/zelo",
+            "license": "apache-2.0",
+            "released": "2026-12-08",
+            "note": "4.54B omni-modal PT-BR/EN LGPD, PII extraction, 7Q System-1 triage (97.11%), and legal safe-rewrite (97.56%) guard built on maritaca-ai/S5-nano (8.62 GB BF16 / 5.93 GB FP8 SGLang, 27/30 general, 10/10 vision regression check)"
           }
         ],
         "will_publish_own_weights_to_hf": true
@@ -2768,6 +2775,13 @@
             "license": "mit",
             "released": "2026-12-03",
             "note": ""
+          },
+          {
+            "name": "weunfold/zelo",
+            "huggingface_url": "https://huggingface.co/weunfold/zelo",
+            "license": "apache-2.0",
+            "released": "2026-12-08",
+            "note": "4.54B omni-modal PT-BR/EN LGPD, PII extraction, 7Q System-1 triage (97.11%), and legal safe-rewrite (97.56%) guard built on maritaca-ai/S5-nano (8.62 GB BF16 / 5.93 GB FP8 SGLang, 27/30 general, 10/10 vision regression check)"
           }
         ],
         "will_publish_own_weights_to_hf": true

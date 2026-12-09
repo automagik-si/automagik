@@ -2,9 +2,9 @@
 // POST /api/alexandria/chat; when the endpoint is down this module says so and never writes a
 // reply of its own. An attached image is shrunk in the browser and sent with its turn only, to
 // the alex-vision route. Voice is the browser's own speech recognition and synthesis (voice.js).
-import { byId, node } from './dom.js?v=d56cc308'
-import { renderStreamdown } from './streamdown.js?v=d56cc308'
-import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=d56cc308'
+import { byId, node } from './dom.js?v=65c78283'
+import { renderStreamdown } from './streamdown.js?v=65c78283'
+import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=65c78283'
 
 export const ENDPOINT = '/api/alexandria/chat'
 export const SPEECH_ENDPOINT = '/api/alexandria/speech'

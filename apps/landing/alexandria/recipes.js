@@ -4,10 +4,10 @@
 // paired with the dedicated Inference Alex hardware advisor.
 import {
   hydrateFeedsWithMeta, isGPUCatalog, isRecipeCatalog, loadGPUEconomics, loadRecipes, standardGPUIds,
-} from './catalogs.js?v=d56cc308'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=d56cc308'
-import { mountRecipesChat } from './recipes-chat.js?v=d56cc308'
-import { mergeLiveHydration } from './refresh.js?v=d56cc308'
+} from './catalogs.js?v=65c78283'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=65c78283'
+import { mountRecipesChat } from './recipes-chat.js?v=65c78283'
+import { mergeLiveHydration } from './refresh.js?v=65c78283'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -116,6 +116,11 @@ export const CURATED_RECOMMENDED = Object.freeze({
     bestFor: 'PT-BR G.711 telephony transcription',
     benchExtra: 'Parakeet 56.8 ms · 100% Entity Acc',
   },
+  'zelo-v3/rtx-pro-6000-maxq-96gb/sglang-bf16-fp8-omnimodal': {
+    order: 15,
+    bestFor: 'Omni-modal PT-BR/EN guard & PII',
+    benchExtra: '97.1% Decide · 97.6% Rewrite · 10/10 Vision',
+  },
 })
 
 const CURATED_EDGE_ROUTER = Object.freeze({
@@ -134,6 +139,7 @@ function classifyRecipe(recipe) {
   const id = String(recipe?.id ?? '')
   if (id.startsWith('alex-power-trio/')) return 'compound'
   if (id.startsWith('decision-router/')) return 'router'
+  if (id.startsWith('zelo-v3/')) return 'router'
   if (id.startsWith('fishaudio-drama-3/')) return 'tts'
   if (id.startsWith('stt-ptbr-multistt/')) return 'stt'
   return 'llm'
@@ -145,6 +151,7 @@ function modelDisplayFor(category, recipe) {
   if (category === 'tts') return { group: 'tts', name: 'FishAudio Drama 3', sub: 'Streaming Voice TTS (FACL v1.0)' }
   if (category === 'stt') return { group: 'stt', name: '4-Way PT-BR STT', sub: 'Parakeet + GigaAM-v2 + ROVER' }
   if (category === 'router') {
+    if (id.startsWith('zelo-v3/')) return { group: 'router', name: 'weunfold/zelo v3', sub: '4.54B Apache-2.0 Omni-Modal Guard' }
     if (id.includes('adjudex')) return { group: 'router', name: 'Adjudex-4B-v7', sub: 'Apache-2.0 Decision Router' }
     return { group: 'router', name: 'Edge Router 2.2B', sub: 'Apache-2.0 Co-Resident Router' }
   }
@@ -180,6 +187,7 @@ function shortQuant(raw) {
   if (q.startsWith('NVFP4')) return 'NVFP4'
   if (q.includes('GPTQ-Marlin')) return 'INT4 + BF16'
   if (q.startsWith('Pristine Base Qwen4')) return 'NVFP4 + GGUF + BF16'
+  if (q.startsWith('Stock BF16')) return 'BF16 / Online FP8'
   if (q.startsWith('BF16')) return 'BF16'
   return q.length > 26 ? `${q.slice(0, 25).trim()}…` : q
 }
@@ -198,7 +206,7 @@ function vramNeededInfo(category, recipe, gpuInfo, vm) {
   const hostVram = recipe.hardware?.vram_gib_total ?? gpuInfo?.vram_gib_total ?? null
   if (category === 'stt') return { label: '< 4 GB', sub: 'Co-resident', sortGib: 4, hostVram }
   if (category === 'router') {
-    const used = vm.peak_vram_gib ?? vm.vram_gib ?? null
+    const used = vm.peak_vram_gib ?? vm.vram_gib ?? vm.sglang_fp8_weights_gb ?? null
     if (Number.isFinite(used)) return { label: `${number(used, 1, 1)} GB`, sub: 'Co-resident', sortGib: used, hostVram }
   }
   if (hostVram != null) {
@@ -256,6 +264,13 @@ function buildBenchmarkHeadline(category, vm, { soloTps, satTps, satSlot, whPer1
   }
   if (category === 'router') {
     const p50 = vm.isolated_p50_ms ?? vm.live_p50_ms_fla
+    if (p50 == null && Number.isFinite(vm.decide_7q_mean_acc_pct)) {
+      const okMs = Number.isFinite(vm.sglang_bf16_ok_ms) ? `${number(vm.sglang_bf16_ok_ms, 1, 1)} ms OK` : ''
+      return {
+        primary: [`${number(vm.decide_7q_mean_acc_pct, 1, 1)}% decide`, okMs].filter(Boolean).join(' · '),
+        secondary: curated?.benchExtra ?? 'Omni-modal guard',
+      }
+    }
     const acc = Number.isFinite(vm.acc_std_pct) ? `${number(vm.acc_std_pct, 1, 1)}% acc` : ''
     const ms = p50 != null ? `${number(p50, 1, 1)} ms p50` : ''
     return { primary: [acc, ms].filter(Boolean).join(' · '), secondary: curated?.benchExtra ?? 'Order-invariant routing' }
