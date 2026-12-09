@@ -9,7 +9,7 @@ const MAX_TEXT_BODY_BYTES = 64 * 1024
 const MAX_IMAGE_BODY_BYTES = 5_800_000
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024
 const MAX_IMAGE_SIDE = 4096
-const MAX_IMAGE_PIXELS = 16_777_216
+const MAX_IMAGE_PIXELS = 16_000_000
 const MAX_UPSTREAM_JSON_BYTES = 64 * 1024
 const MAX_SSE_LINE_BYTES = 64 * 1024
 const MAX_CONTENT_CHARS = 16 * 1024
@@ -107,10 +107,10 @@ export function zeloRoute(request, env, path, method) {
   return { headers, json }
 }
 
-function clientPrefix(ip) {
+function canonicalClientIp(ip) {
   if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip)) {
     const parts = ip.split('.').map(Number)
-    if (parts.every(part => part <= 255)) return `${parts.slice(0, 3).join('.')}.0/24`
+    return parts.every(part => part <= 255) ? parts.join('.') : null
   }
   if (!ip?.includes(':') || !/^[\da-f:.]+$/i.test(ip)) return null
   try {
@@ -119,8 +119,7 @@ function clientPrefix(ip) {
     const before = left ? left.split(':') : []
     const after = right ? right.split(':') : []
     const expanded = [...before, ...Array(8 - before.length - after.length).fill('0'), ...after]
-    const firstThree = expanded.slice(0, 3).map(part => part.padStart(4, '0')).join(':')
-    return `${firstThree}::/48`
+    return expanded.map(part => part.padStart(4, '0')).join(':')
   } catch {
     return null
   }
@@ -132,11 +131,11 @@ function positiveLimit(value, fallback) {
 }
 
 async function admit(request, env, time) {
-  const prefix = clientPrefix(request.headers.get('CF-Connecting-IP'))
-  if (!prefix) return { error: 'client_ip_missing' }
+  const ip = canonicalClientIp(request.headers.get('CF-Connecting-IP'))
+  if (!ip) return { error: 'client_ip_missing' }
   const db = env.WAITLIST_DB
   try {
-    const ipHash = await hmac(env.ZELO_HMAC_SECRET, `zelo:${prefix}`)
+    const ipHash = (await hmac(env.ZELO_HMAC_SECRET, `zelo:ip:${ip}`)).slice(0, 32)
     const sweep = await db.prepare("DELETE FROM waitlist_quota WHERE key LIKE 'zelo:%' AND expires_at<=?")
       .bind(time).run()
     if (sweep.success !== true) return { error: 'rate_limiter_unavailable' }
@@ -484,8 +483,13 @@ function sseLine(obj) {
   return `data: ${JSON.stringify(obj)}\n\n`;
 }
 
-function completionTokens(raw, budget) {
-  return Number.isInteger(raw) && raw >= 0 && raw <= budget ? raw : null
+// Null marks absent telemetry and undefined marks invalid telemetry.
+function completionTokens(usage, budget) {
+  if (usage === undefined) return null
+  if (!object(usage)) return undefined
+  const raw = usage.completion_tokens
+  if (raw === undefined) return null
+  return Number.isInteger(raw) && raw >= 0 && raw <= budget ? raw : undefined
 }
 
 // Keep a possible split opening or closing tag across deltas. Drop the thought
@@ -595,8 +599,8 @@ function trailingUsage(bytes, budget) {
       if (event === '[DONE]') return null
       const data = JSON.parse(event)
       if (data?.error != null || !object(data?.usage)) return null
-      const tokens = completionTokens(data.usage.completion_tokens, budget)
-      if (tokens !== null) return tokens
+      const tokens = completionTokens(data.usage, budget)
+      if (tokens != null) return tokens
     } catch {
       return null
     }
@@ -621,12 +625,15 @@ async function* parseUpstream(upstream, type, signal, budget, isVision, start) {
       if (!object(data) || data.error != null) return failure('upstream_invalid_envelope')
       const choice = Array.isArray(data.choices) && data.choices[0]
       const content = choice?.message?.content
-      if (typeof content !== 'string' || !content.trim()) return failure('upstream_invalid_content')
+      if (typeof content !== 'string') return failure('upstream_invalid_content')
+      if (content.length > MAX_CONTENT_CHARS) return failure('upstream_response_too_large')
+      if (!content.trim()) return failure('upstream_invalid_content')
       if (choice.finish_reason !== 'stop') {
         return failure('upstream_incomplete_response')
       }
-      raw = filter(content).slice(0, MAX_CONTENT_CHARS)
-      tokens = completionTokens(data.usage?.completion_tokens, budget)
+      tokens = completionTokens(data.usage, budget)
+      if (tokens === undefined) return failure('upstream_invalid_telemetry')
+      raw = filter(content)
     } else {
       let state = 'incomplete'
       let received = 0
@@ -639,11 +646,13 @@ async function* parseUpstream(upstream, type, signal, budget, isVision, start) {
         const data = JSON.parse(event)
         if (!object(data)) return failure('upstream_malformed_event')
         if (data.error != null) return failure('upstream_provider_error')
-        if (!Array.isArray(data.choices)) return failure('upstream_missing_choices')
-        if (object(data.usage)) tokens = completionTokens(data.usage.completion_tokens, budget) ?? tokens
-        // OpenAI-style usage trailers have an empty choices array.
-        if (data.choices.length === 0 && object(data.usage)) continue
-        const choice = data.choices[0]
+        const reportedTokens = completionTokens(data.usage, budget)
+        if (reportedTokens === undefined) return failure('upstream_invalid_telemetry')
+        tokens = reportedTokens ?? tokens
+        const choices = data.choices
+        if (data.usage !== undefined && (choices == null ||
+          (Array.isArray(choices) && choices.length === 0))) continue
+        const choice = Array.isArray(choices) && choices[0]
         if (!object(choice)) return failure('upstream_missing_choices')
         if (choice.finish_reason != null) {
           if (choice.finish_reason !== 'stop') return failure('upstream_incomplete_stream')
