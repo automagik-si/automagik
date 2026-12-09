@@ -548,8 +548,8 @@ const mutations = [
     name: 'issue device tokens without the consumed code\'s session and family',
     test: 'staff recovery ends every device code of the account',
     edits: [[DEVICE_GRANT, `		confirmation,
-		sessionId: typeof claimedDeviceCode.approvingSessionId === "string" ? claimedDeviceCode.approvingSessionId : void 0,
-		authorizationCodeId: \`device:\${claimedDeviceCode.id}\``, '		confirmation']],
+		sessionId,
+		authorizationCodeId`, '		confirmation']],
   },
   {
     name: 'refresh a resourceless grant into the gateway',
@@ -588,7 +588,7 @@ const mutations = [
   },
   {
     name: 'leave other clients linked to the gateway on a re-seed',
-    test: 're-seeding links the LLM gateway to Alex CLI only',
+    test: 're-seeding links the LLM gateway to Alex CLI and Omni install',
     edits: [['scripts/client-seed.ts', 'resource(identifier, name, accessTokenTtl, scopes, clientIds, true)),',
       'resource(identifier, name, accessTokenTtl, scopes, clientIds, false)),']],
   },
@@ -605,8 +605,51 @@ const mutations = [
   {
     name: 'link the LLM gateway to every native client',
     test: 'per-client resources: Alex gets no Brain resource',
-    edits: [['src/oauth-resources.ts', "scopes: identityScopes, clientIds: ['alex-cli'],",
-      "scopes: identityScopes, clientIds: ['alex-cli', 'automagik-desktop', 'brain-cli'],"]],
+    edits: [['src/oauth-resources.ts', "clientIds: ['alex-cli', 'omni-device'],",
+      "clientIds: ['alex-cli', 'omni-device', 'automagik-desktop', 'brain-cli'],"]],
+  },
+  {
+    name: 'link Omni device to Workit',
+    test: 'Omni device and gateway requests stay within their reviewed grants and resources',
+    edits: [['src/oauth-resources.ts', "clientIds: ['workit-cli', 'workit-mcp'],",
+      "clientIds: ['workit-cli', 'workit-mcp', 'omni-device'],"]],
+  },
+  {
+    name: 'link Omni device to Brain local-device resources',
+    test: 'Omni device and gateway requests stay within their reviewed grants and resources',
+    edits: [['src/oauth-resources.ts', "localDeviceClientIds = ['brain-device', 'brain-cli'];",
+      "localDeviceClientIds = ['brain-device', 'brain-cli', 'omni-device'];"]],
+  },
+  {
+    name: 'skip strict device grants on initial issuance',
+    test: 'Omni pairing opens a strict grant with passkey proof',
+    edits: [['src/strict-oauth-grants.ts', "['authorization_code', DEVICE_CODE_GRANT].includes(",
+      "['authorization_code'].includes("]],
+  },
+  {
+    name: 'omit the device grant ID from signed access tokens',
+    test: 'Omni pairing opens a strict grant with passkey proof',
+    edits: [['src/strict-oauth-grants.ts', 'return { grant_id: device.id };', 'return {};']],
+  },
+  {
+    name: 'leave a device grant active after refresh replay',
+    test: 'Omni refresh replay ends only its install',
+    edits: [['src/strict-oauth-grants.ts',
+      '    await store.revoke(grant.id, grant.clientId).catch(() => { throw unavailable(); });',
+      "    if (!grant.id.startsWith('device:')) await store.revoke(grant.id, grant.clientId);"]],
+  },
+  {
+    name: 'keep a device token family when opening its strict grant fails',
+    test: 'an Omni grant receipt failure discards both provider token rows',
+    edits: [['src/strict-oauth-grants.ts', '    await store.discardProviderTokens(grantId).catch(() => { throw unavailable(); });',
+      '    if (!device) await store.discardProviderTokens(grantId).catch(() => { throw unavailable(); });']],
+  },
+  {
+    name: 'open a device grant after its approving session was deleted during issuance',
+    test: 'staff recovery prevents an in-flight Omni exchange',
+    edits: [['src/strict-grant-store.ts',
+      'AND (?7 IS NULL OR EXISTS (SELECT 1 FROM session WHERE id = ?7 AND userId = ?3))',
+      'AND (?7 IS NULL OR ?7 IS NOT NULL)']],
   },
   {
     name: 'link the Workit resource to every native client',

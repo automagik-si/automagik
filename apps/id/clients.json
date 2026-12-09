@@ -58,6 +58,18 @@
     "disabled": true
   },
   {
+    "clientId": "omni-device",
+    "name": "Omni install",
+    "refreshRevocationPolicy": "strict-per-grant",
+    "applicationType": "native",
+    "tokenEndpointAuthMethod": "none",
+    "redirectUris": [],
+    "scopes": ["openid", "profile", "offline_access"],
+    "grantTypes": ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],
+    "skipConsent": false,
+    "disabled": false
+  },
+  {
     "clientId": "llm-gateway",
     "name": "Automagik LLM Gateway",
     "applicationType": "web",

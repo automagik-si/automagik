@@ -86,18 +86,21 @@ export class StrictGrantStore {
       WHERE t.token = ?`, digest).first<{ clientId: string; clientRowId: string | null; strictGrant: number }>();
   }
 
-  async open(grant: Grant, accessDigest: string, accessExpiry: number) {
+  async open(grant: Grant, accessDigest: string, accessExpiry: number, approvingSessionId?: string) {
     const { id, clientId, userId, resource, currentRefreshId, idleExpiresAt } = grant;
     const [created] = await this.db.batch([
       // A concurrent code replay may commit its tombstone before this batch, or delete
       // the provider's refresh row after issuance and before this batch.
+      // A device approval must also survive recovery through the grant write, even without a refresh row.
       this.sql(`INSERT INTO strictOAuthGrant (id, clientId, userId, resource, currentRefreshId, idleExpiresAt)
         SELECT ?1, ?2, ?3, ?4, ?5, ?6
         WHERE NOT EXISTS (SELECT 1 FROM strictOAuthReplay WHERE id = ?1)
           AND (?5 IS NULL OR EXISTS (
             SELECT 1 FROM oauthRefreshToken WHERE id = ?5 AND authorizationCodeId = ?1
               AND clientId = ?2 AND userId = ?3
-          ))`, id, clientId, userId, resource, currentRefreshId, idleExpiresAt),
+          ))
+          AND (?7 IS NULL OR EXISTS (SELECT 1 FROM session WHERE id = ?7 AND userId = ?3))`,
+      id, clientId, userId, resource, currentRefreshId, idleExpiresAt, approvingSessionId ?? null),
       this.receipt(accessDigest, id, accessExpiry, currentRefreshId),
       this.sql(`DELETE FROM strictOAuthCode WHERE id = ?1
         AND EXISTS (SELECT 1 FROM strictOAuthGrant WHERE id = ?1)`, id),

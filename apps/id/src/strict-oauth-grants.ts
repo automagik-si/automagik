@@ -7,6 +7,7 @@ import {
 } from '@better-auth/oauth-provider';
 import { decodeJwt } from 'jose';
 import { refreshRevocationPolicy } from './client-policy';
+import { DEVICE_CODE_GRANT } from './device-authorization';
 import { epochSeconds, StrictGrantStore, type DraftToken, type Grant, type StoredRefresh } from './strict-grant-store';
 
 export const GRANT_STATUS = '/oauth2/grant-status';
@@ -25,6 +26,12 @@ const strict = (client: { id?: string; clientId: string }) =>
 const strictRefresh = (row: StoredRefresh) => strict({ id: row.clientRowId, clientId: row.clientId });
 const bearerToken = (ctx: GenericEndpointContext) =>
   /^(?:Bearer|DPoP) ([^\s]+)$/i.exec(ctx.headers?.get('authorization') ?? '')?.[1];
+
+// Set by the pinned provider patch only after the device code is consumed.
+const deviceGrantKey = Symbol.for('automagik.id.deviceGrant');
+type DeviceGrant = { id: string; client: SchemaClient<string[]>; sessionId?: string };
+const consumedDeviceGrant = (ctx: GenericEndpointContext) =>
+  (ctx.context as typeof ctx.context & { [deviceGrantKey]?: DeviceGrant })[deviceGrantKey];
 
 function options(ctx: GenericEndpointContext) {
   return ctx.context.getPlugin('oauth-provider')?.options as OAuthOptions<string[]>;
@@ -135,7 +142,7 @@ async function rotate(ctx: GenericEndpointContext, store: StrictGrantStore, clie
 }
 
 async function openCodeGrant(ctx: GenericEndpointContext, tokens: OAuthTokenResponse, db: D1Database,
-  store: StrictGrantStore, provider: ReturnType<typeof getOAuthProviderApi>, grantId: string) {
+  store: StrictGrantStore, provider: ReturnType<typeof getOAuthProviderApi>, grantId: string, device?: DeviceGrant) {
   try {
     const accessDigest = await provider.hashToken(tokens.access_token, 'access_token');
     const refresh = tokens.refresh_token ? await store.refresh(await provider.hashToken(tokens.refresh_token, 'refresh_token')) : null;
@@ -148,8 +155,14 @@ async function openCodeGrant(ctx: GenericEndpointContext, tokens: OAuthTokenResp
     if (typeof clientId !== 'string') throw invalidGrant();
     const client = await provider.getClient(clientId);
     if (!client) throw invalidGrant();
-    if (!strict(client)) return;
+    if (!strict(client)) {
+      if (device) throw invalidGrant();
+      return;
+    }
     if (client.disabled || (tokens.refresh_token && !refresh)) throw invalidGrant();
+    if (device && (!device.sessionId || clientId !== device.client.clientId || (jwt && jwt.grant_id !== grantId))) {
+      throw invalidGrant();
+    }
     const userId = refresh?.userId ?? opaque?.userId ?? jwt?.sub;
     if (!userId) throw invalidGrant();
     const audiences = Array.isArray(jwt?.aud) ? jwt.aud : jwt?.aud ? [jwt.aud] : [];
@@ -159,7 +172,7 @@ async function openCodeGrant(ctx: GenericEndpointContext, tokens: OAuthTokenResp
       id: grantId, clientId, userId, resource: resources[0] ?? null, currentRefreshId: refresh?.id ?? null,
       idleExpiresAt: refresh ? Math.floor(new Date(refresh.expiresAt).getTime() / 1000) : tokens.expires_at,
       revokedAt: null,
-    }, accessDigest, tokens.expires_at);
+    }, accessDigest, tokens.expires_at, device?.sessionId);
     if (!stored) throw invalidGrant();
   } catch (error) {
     // The provider spent the code and wrote its token rows before this hook ran.
@@ -192,7 +205,13 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
       extendOAuthProvider(ctx, {
         claims: {
           accessToken: async ({ ctx: endpoint, opts, client, grantType }) => {
-            if (grantType !== 'authorization_code' || !strict(client) || typeof endpoint.body?.code !== 'string') return {};
+            if (!strict(client)) return {};
+            if (grantType === DEVICE_CODE_GRANT) {
+              const device = consumedDeviceGrant(endpoint);
+              if (!device) throw invalidGrant();
+              return { grant_id: device.id };
+            }
+            if (grantType !== 'authorization_code' || typeof endpoint.body?.code !== 'string') return {};
             return { grant_id: await getOAuthProviderApi(endpoint, opts).hashToken(endpoint.body.code, 'authorization_code') };
           },
         },
@@ -312,11 +331,21 @@ export function strictOAuthGrants(db: D1Database): BetterAuthPlugin {
         }),
       }],
       after: [{
-        matcher: ctx => ctx.path === TOKEN && ctx.body?.grant_type?.trim?.() === 'authorization_code',
+        matcher: ctx => ctx.path === TOKEN &&
+          ['authorization_code', DEVICE_CODE_GRANT].includes(ctx.body?.grant_type?.trim?.()),
         handler: createAuthMiddleware(async ctx => {
-          if (typeof ctx.body?.code !== 'string') return;
           const returned: unknown = ctx.context.returned;
           const provider = getOAuthProviderApi(ctx, options(ctx));
+          if (ctx.body.grant_type.trim() === DEVICE_CODE_GRANT) {
+            if (isAPIError(returned)) return;
+            const tokens = returned as OAuthTokenResponse | undefined;
+            if (!tokens?.access_token || typeof tokens.expires_at !== 'number') return;
+            const device = consumedDeviceGrant(ctx);
+            if (!device) throw invalidGrant();
+            if (!strict(device.client)) return;
+            return openCodeGrant(ctx, tokens, db, store, provider, device.id, device);
+          }
+          if (typeof ctx.body?.code !== 'string') return;
           if (isAPIError(returned)) {
             // In 1.7.21 only a missing/spent code reaches this error after client authentication.
             if (returned.statusCode !== 400 || returned.body?.error !== 'invalid_grant' ||

@@ -243,7 +243,10 @@ test('Workit CLI device grant: the review names Workit CLI and Workit MCP, then 
   const tokens = await jsonOK<Tokens>(await poll());
   expect(tokens.expires_in).toBe(300);
   expect(tokens.scope).toBe(all);
-  expect((await expectWorkitAccess(tokens.access_token)).sub).toBe(session.userId);
+  const access = await expectWorkitAccess(tokens.access_token);
+  expect(access.sub).toBe(session.userId);
+  expect(tokens).not.toHaveProperty('grant_id');
+  expect(access).not.toHaveProperty('grant_id');
   expect((await expectIdToken(tokens.id_token!, workitCli.client_id, true)).sub).toBe(session.userId);
   await oauthError(await poll(), 400, 'invalid_grant');
 

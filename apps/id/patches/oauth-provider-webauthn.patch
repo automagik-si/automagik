@@ -139,15 +139,19 @@ index a9603d7..d2faca7 100644
 +					}
  					return await runOAuth2Authorize(ctx);
 diff --git a/dist/index.mjs b/dist/index.mjs
-index eb7e57b..ecea838 100644
+index eb7e57b..fe721d4 100644
 --- a/dist/index.mjs
 +++ b/dist/index.mjs
-@@ -88,13 +88,17 @@ async function exchangeOAuthDeviceCode(input) {
+@@ -88,13 +88,21 @@ async function exchangeOAuthDeviceCode(input) {
  			return resources;
  		}
  	});
 +	// The consumed code names the session that approved it: the grant is that session's, and its
 +	// refresh family is this code's, so a staff recovery keeps the new grant and ends the old ones.
++	const authorizationCodeId = `device:${claimedDeviceCode.id}`;
++	const sessionId = typeof claimedDeviceCode.approvingSessionId === "string" ? claimedDeviceCode.approvingSessionId : void 0;
++	// Share the consumed code's identity with the issuer's claims and post-issuance hooks.
++	ctx.context[Symbol.for("automagik.id.deviceGrant")] = { id: authorizationCodeId, client, sessionId };
  	return provider.issueTokens({
  		client,
  		scopes,
@@ -156,8 +160,8 @@ index eb7e57b..ecea838 100644
  		originalResources: claimedDeviceCode.resources ?? void 0,
 -		confirmation
 +		confirmation,
-+		sessionId: typeof claimedDeviceCode.approvingSessionId === "string" ? claimedDeviceCode.approvingSessionId : void 0,
-+		authorizationCodeId: `device:${claimedDeviceCode.id}`
++		sessionId,
++		authorizationCodeId
  	});
  }
  function buildOAuthDeviceGrant() {
