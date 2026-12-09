@@ -22,10 +22,13 @@
 // On Agent creation or plugin reload it can be rebuilt from the Session log and the Bot's
 // current choice. A return never takes a Session across harnesses.
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { commandCapableAgent, crossesHarness, leavesCli } from '../shared/routes.js'
+import { commandCapableAgent, leavesCli } from '../shared/routes.js'
 import { splitRef } from './text.js'
 import { NO_BOT_RUNNER } from './bot-runner.js'
 import { MODEL_ACCESS_REQUIRED, switchFailure, switchPending } from './model-state.js'
+import { failoverCrosses } from './failover-crossing.js'
+
+export { failoverCrosses }
 
 // Failures another model cannot answer better: the conversation is too long (parts.js moves
 // it on), the person stopped it, an image has to leave the request first, or the model's
@@ -38,13 +41,6 @@ export const KEEP_CODES = new Set(['CONTEXT_WINDOW_EXCEEDED', 'ABORTED', 'IMAGE_
 
 const sameRoute = (a, b) => a?.provider === b?.provider && a?.model === b?.model
 const label = route => `${route.provider}/${route.model}`
-const ref = label
-// A failover may never move a conversation to another harness (RFC 0030, Q7). A local CLI the
-// team carries (`local-*`) runs its own agent, so any provider change from or to one counts too,
-// although routes.js files it under DSH's harness.
-const localCli = provider => typeof provider === 'string' && provider.startsWith('local-')
-export const failoverCrosses = (from, to) => crossesHarness(ref(from), ref(to))
-  || ((localCli(from?.provider) || localCli(to?.provider)) && from?.provider !== to?.provider)
 const known = route => route?.provider !== undefined && route.model !== undefined
 const newestSelection = events => events?.findLastIndex(event => event.type === 'model/selection') ?? -1
 

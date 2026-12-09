@@ -1164,6 +1164,84 @@ test('Claude Code pin proofs populate Solver rows and a saved pin survives a cat
   assert.equal(await rt.desiredModel({ model: 'acp-claude/claude-opus-5-5' }), 'acp-claude/claude-opus-5-5')
 })
 
+// A Hermes listing can briefly drop an account-gated model (its stale cache tier) and list it
+// again on the next probe. A background resync must not move the Bot across to the DSH
+// default (another harness) for that window: the Bot keeps its ACP pick while acp-hermes is
+// still listed, and the agent refuses at dispatch a model that is really gone.
+const ASTRA = 'acp-hermes/openai-codex:gpt-6.2-astra'
+function hermesBench() {
+  const hermes = ['openai-codex:gpt-6.2-astra', 'openai-codex:gpt-6.1-terra']
+  const { rt, selected, providers } = bench({
+    providers: { 'acp-hermes': hermes, 'acp-claude': ['opus'] },
+    fallback: { provider: 'acp-claude', model: 'opus' },
+  })
+  const picks = []
+  rt.ctx.llm.resolveCallConfig = async () => ({})
+  rt.resolveAgent = async sessionId => ({ model: { select: route => picks.push([sessionId, route]) } })
+  const bot = { id: 'b1', name: 'Hermes', model: ASTRA, appliedModel: ASTRA }
+  rt.state.bots = { b1: bot }
+  return { rt, selected, providers, picks, bot }
+}
+
+test('a Bot on an ACP model keeps it through a catalog blip that still lists its provider', async () => {
+  const { rt, selected, providers, picks, bot } = hermesBench()
+  await rt.catalog({ fresh: true })
+  await rt.syncModels()
+  assert.deepEqual([selected, picks], [[], []])
+  providers['acp-hermes'] = ['openai-codex:gpt-6.1-terra']
+  await rt.catalog({ fresh: true })
+  await rt.syncModels()
+  assert.equal(await rt.desiredModel(bot), bot.model)
+  assert.deepEqual(picks.filter(([, route]) => route.provider === 'acp-claude'), [], 'agent.model.select never moves the chat to acp-claude')
+  assert.deepEqual(selected.filter(line => line.includes(':acp-claude/')), [], 'sessionController.selectModel never moves the chat to acp-claude')
+  assert.deepEqual([selected, picks], [[], []])
+  assert.equal(bot.appliedModel, ASTRA)
+})
+
+test('a Bot whose ACP provider is gone entirely still falls back to the default', async () => {
+  const { rt, providers, picks, bot } = hermesBench()
+  await rt.catalog({ fresh: true })
+  await rt.syncModels()
+  delete providers['acp-hermes']
+  await rt.catalog({ fresh: true })
+  await rt.syncModels()
+  assert.equal(await rt.desiredModel(bot), 'acp-claude/opus')
+  assert.deepEqual(picks, [['b1', { provider: 'acp-claude', model: 'opus' }]])
+  assert.equal(bot.appliedModel, 'acp-claude/opus')
+})
+
+test('a group seat on the same Hermes model is not moved to acp-claude by a background resync', async () => {
+  const { rt, providers, picks, bot } = hermesBench()
+  rt.groupSessionsOf = id => (id === 'b1' ? ['g1'] : [])
+  await rt.catalog({ fresh: true })
+  await rt.syncModels()
+  assert.deepEqual(picks, [['g1', { provider: 'acp-hermes', model: 'openai-codex:gpt-6.2-astra' }]])
+  providers['acp-hermes'] = ['openai-codex:gpt-6.1-terra']
+  await rt.catalog({ fresh: true })
+  await rt.syncModels()
+  assert.deepEqual(picks.filter(([, route]) => route.provider === 'acp-claude'), [])
+  assert.equal(bot.appliedModel, ASTRA)
+})
+
+test('a background resync never moves a Bot across harness while its provider is still listed', async () => {
+  const { rt, selected, providers } = bench({
+    providers: { deepseek: ['v4-flash', 'v4-pro'], 'acp-claude': ['opus'] },
+    fallback: { provider: 'acp-claude', model: 'opus' },
+  })
+  const bot = { id: 'b1', name: 'Ops', model: 'deepseek/v4-flash', appliedModel: 'deepseek/v4-flash' }
+  rt.state.bots = { b1: bot }
+  await rt.catalog({ fresh: true })
+  await rt.syncModels()
+  providers.deepseek = ['v4-pro']
+  await rt.catalog({ fresh: true })
+  await rt.syncModels()
+  assert.deepEqual(selected, [], 'no background move from DSH\'s harness to Claude Code')
+  assert.equal(bot.appliedModel, 'deepseek/v4-flash')
+  // A forced apply (the user's own pick, a refusal) still moves it.
+  assert.equal(await rt.applyModel(bot, { force: true }), 'acp-claude/opus')
+  assert.deepEqual(selected, ['b1:acp-claude/opus'])
+})
+
 test('Solver chosen identity matches the four ACP pins and keeps provider, full ID and default', () => {
   assert.equal(CLAUDE_PINS.length, 4)
   for (const { alias, id } of CLAUDE_PINS) {
