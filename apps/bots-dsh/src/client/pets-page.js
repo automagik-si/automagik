@@ -1,11 +1,11 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronLeftIcon, PlusIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
-import { LogoPaints } from './image-cell.js'
+import { markArt } from './clay-art.js'
 import { servedPet } from './mark.js'
 import { Segmented } from './motion.js'
-import { directionOf, ONCE, PetSprite, petRowOf, quiet } from './pet.js'
-import { PetStage, StagePet, poseTimes, themeFor, usePoseClock, useScrub } from './pet-stage.js'
+import { directionOf, ONCE, PetSprite, quiet } from './pet.js'
+import { PetStage, StagePet, cardShadow, poseTimes, themeFor, usePoseClock, useScrub } from './pet-stage.js'
 import { PetStudio, useBackgroundStudioDraw } from './pet-studio.js'
 import { onPetLibraryChange, petLibrary } from './pet-studio-api.js'
 import { canManagePets, madePets, PetLibraryForm } from './pet-library.js'
@@ -35,7 +35,27 @@ const animationsOf = pet => [
 ]
 const STILL = { waving: 1, jumping: 2, sleep: 2 }
 
-export function PetsPage({ roster, actions, Section, Row }) {
+let mounts = 0
+const windowOf = event => event.currentTarget.querySelector('.bt-plist-window')
+const moveKeyLight = (event) => {
+  if (quiet() || event.pointerType === 'touch') return
+  const stage = windowOf(event)
+  const box = stage?.getBoundingClientRect()
+  if (!box?.width) return
+  const x = Math.max(0, Math.min(1, (event.clientX - box.left) / box.width))
+  const y = Math.max(0, Math.min(1, (event.clientY - box.top) / box.height))
+  stage.style.setProperty('--key-x', `calc(50% + ${(x - 0.5) * 12}px)`)
+  stage.style.setProperty('--key-y', `calc(26% + ${(y - 0.5) * 12}px)`)
+}
+const resetKeyLight = (event) => {
+  const stage = windowOf(event)
+  stage?.style.removeProperty('--key-x')
+  stage?.style.removeProperty('--key-y')
+}
+const pressKey = (event) => { if (event.key === ' ' || event.key === 'Enter') event.currentTarget.setAttribute('data-key-press', '') }
+const releaseKey = event => event.currentTarget.removeAttribute('data-key-press')
+
+export function PetsPage({ roster, actions }) {
   const manage = canManagePets()
   const [pets, setPets] = useState(null)          // null until the first list arrives
   const [loadError, setLoadError] = useState('')
@@ -57,12 +77,14 @@ export function PetsPage({ roster, actions, Section, Row }) {
   const [shelfStates, setShelfStates] = useState({})
   const [shelfFrames, setShelfFrames] = useState({})
   const [newcomer, setNewcomer] = useState(null)
+  const [uid] = useState(() => `bt-plist-${++mounts}`)
   const [lookDir, setLookDir] = useState(undefined)
   const drawing = useBackgroundStudioDraw()
   const alive = useRef(true)
   const requestId = useRef(0)
   const form = useRef(0)                           // which form a reply belongs to
   const rows = useRef(new Map())
+  const listScroll = useRef(0)
   const createButton = useRef(null)
   const backButton = useRef(null)
   const actionButtons = useRef({})
@@ -107,7 +129,13 @@ export function PetsPage({ roster, actions, Section, Row }) {
       : focusTo.to === 'create' ? createButton.current
         : focusTo.to === 'back' ? backButton.current
           : actionButtons.current[focusTo.to]
-    node?.focus()
+    if (focusTo.scroll !== undefined && node) {
+      const pane = node.closest('.bt-settings-scroll, .bt-setcard-body')
+      if (pane) pane.scrollTop = focusTo.scroll
+      node.focus({ preventScroll: true })
+    } else {
+      node?.focus()
+    }
   }, [focusTo])
 
   // The open pet left the list (deleted in another card, in Choose a character or in another window).
@@ -178,6 +206,9 @@ export function PetsPage({ roster, actions, Section, Row }) {
   }
 
   const openPet = (id) => {
+    const pane = rows.current.get(id)?.closest('.bt-settings-scroll, .bt-setcard-body')
+    listScroll.current = pane?.scrollTop ?? 0
+    if (pane) pane.scrollTop = 0
     form.current++
     setOpenId(id)
     setChange(null)
@@ -195,7 +226,7 @@ export function PetsPage({ roster, actions, Section, Row }) {
   }
   const closePet = () => {
     form.current++
-    setFocusTo({ row: openId })
+    setFocusTo({ row: openId, scroll: listScroll.current })
     setOpenId(null)
     setChange(null)
     setError('')
@@ -370,44 +401,69 @@ export function PetsPage({ roster, actions, Section, Row }) {
       studioLayer,
     ]
   }
-  const drawingStatus = manage && drawing ? h('span', { className: 'bt-set-hint', role: 'status' }, t('Drawing…')) : null
-  const notes = pets?.filter(pet => pet.description) ?? []
+  const drawingStatus = manage && drawing ? h('span', { className: 'bt-plist-copy', role: 'status' }, t('Drawing…')) : null
+  const section = pets !== null || !loadError
+  const stageArt = [h('span', { key: 'glow', className: 'bt-plist-glow' }), h('span', { key: 'shadow', className: 'bt-plist-shadow' })]
+  const painterTile = section && drawingStatus ? h('div', { key: 'painter', className: 'bt-plist-tile bt-plist-painter-tile' },
+    h('span', { className: 'bt-plist-window' },
+      h('span', { className: 'bt-plist-painter', 'aria-hidden': true }, h('i'), h('i'), h('i'), h('i'),
+        h('img', { src: markArt(44), width: 44, height: 44, alt: '', draggable: false }))),
+    h('div', { className: 'bt-plist-caption' }, drawingStatus)) : null
   return [
     titleHeader({ key: 'title', title: t('Pets') }),
     h('div', { key: 'list', className: 'bt-pets-list' },
-      manage ? h('div', { className: 'bt-actions bt-pets-create-bar' },
-        h('button', { ref: createButton, type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon bt-pets-primary', 'aria-busy': drawing || undefined,
-          onClick: event => setStudio({ trigger: event.currentTarget, petId: undefined }) }, h(PlusIcon), t('Create')),
-        loadError && pets === null ? drawingStatus : null) : null,
-      noteLine,
-      loadError ? h('div', { key: 'error', className: 'bt-error', role: 'alert', style: { padding: 0 } }, loadError) : null,
-      loadError ? h('div', { key: 'retry', className: 'bt-actions' },
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { setLoadError(''); void load() } }, t('Try again'))) : null,
-      pets !== null || !loadError ? h(Section, { title: t('Your pets'), className: 'bt-pets-section' },
-        h(PetStage, { className: 'bt-pshelf' },
-          pets === null ? h('p', { className: 'bt-set-hint', role: 'status' }, t('Loading…'))
-            : pets.length === 0 ? h(Row, { label: t('No pets yet.') }) : null,
-          pets?.map((pet, index) => {
-            const state = quiet() || !Object.hasOwn(shelfStates, pet.id) ? 'idle' : shelfStates[pet.id]
-            const shelfFrame = Object.hasOwn(shelfFrames, pet.id) ? shelfFrames[pet.id] : 0
-            const look = newIndex >= 0 && newIndex !== index && !quiet() ? (index < newIndex ? 4 : 12) : undefined
-            return h('button', {
-              key: pet.id, type: 'button', 'data-pet-row': pet.id, onClick: () => openPet(pet.id),
-              onPointerEnter: () => wave(pet.id), onFocus: () => wave(pet.id),
-              ref: (node) => { if (node) rows.current.set(pet.id, node); else rows.current.delete(pet.id) },
-            },
-            h(StagePet, { row: petRowOf(state), frame: shelfFrame, size: 152 },
+      h('div', { className: 'bt-plist-bar' },
+        section ? h('h3', null, t('Your pets')) : null,
+        manage ? h('div', { className: 'bt-plist-create' },
+          h('button', { ref: createButton, type: 'button', className: 'bt-plist-control bt-plist-primary', 'aria-busy': drawing || undefined,
+            onClick: event => setStudio({ trigger: event.currentTarget, petId: undefined }) }, h(PlusIcon), t('Create')),
+          section ? null : drawingStatus) : null),
+      note ? h('div', { className: 'bt-plist-strip' }, h('p', { className: 'bt-plist-copy', role: 'status' }, note)) : null,
+      loadError ? h('div', { className: 'bt-plist-strip bt-plist-error' },
+        h('p', { className: 'bt-plist-copy', role: 'alert' }, loadError),
+        h('button', { type: 'button', className: 'bt-plist-control',
+          onClick: () => { setLoadError(''); if (manage) setFocusTo({ to: 'create' }); void load() } }, t('Try again'))) : null,
+      section && pets === null ? h('p', { className: 'bt-plist-copy bt-plist-loading', role: 'status' }, t('Loading…')) : null,
+      section && pets === null ? h('div', { className: 'bt-plist-grid' },
+        [0, 1, 2, 3].map(key => h('div', { key, className: 'bt-plist-tile bt-plist-ghost', 'aria-hidden': true }, h('span', { className: 'bt-plist-window' }))),
+        painterTile) : null,
+      pets?.length === 0 ? h('div', { className: 'bt-plist-tile bt-plist-empty' },
+        h('span', { className: 'bt-plist-window', 'aria-hidden': true }, h('span', { className: 'bt-plist-actor' }, stageArt)),
+        h('span', { className: 'bt-plist-caption' }, t('No pets yet.'))) : null,
+      pets?.length === 0 && painterTile ? h('div', { className: 'bt-plist-grid' }, painterTile) : null,
+      pets?.length ? h('div', { className: 'bt-plist-grid' },
+        pets.map((pet, index) => {
+          const state = quiet() || !Object.hasOwn(shelfStates, pet.id) ? 'idle' : shelfStates[pet.id]
+          const [shownFrame, shownRow] = Object.hasOwn(shelfFrames, pet.id) ? shelfFrames[pet.id] : [0, 'idle']
+          const [shadowScale, shadowOpacity] = cardShadow(shownRow, shownFrame)
+          const look = newIndex >= 0 && newIndex !== index && !quiet() ? (index < newIndex ? 4 : 12) : undefined
+          const nameId = `${uid}-${pet.id}-name`
+          const descriptionId = pet.description ? `${uid}-${pet.id}-description` : undefined
+          return h('button', {
+            key: pet.id, type: 'button', className: 'bt-plist-tile bt-plist-card', 'data-pet-row': pet.id,
+            'aria-labelledby': nameId, 'aria-describedby': descriptionId,
+            'data-arriving': newcomer === pet.id ? '' : undefined,
+            style: { '--shadow-scale': shadowScale, '--shadow-opacity': shadowOpacity },
+            onClick: () => openPet(pet.id),
+            onPointerEnter: (event) => { if (event.pointerType !== 'touch') wave(pet.id) }, onFocus: () => wave(pet.id),
+            onPointerMove: moveKeyLight, onPointerLeave: resetKeyLight,
+            onKeyDown: pressKey, onKeyUp: releaseKey, onBlur: releaseKey,
+            ref: (node) => { if (node) rows.current.set(pet.id, node); else rows.current.delete(pet.id) },
+          },
+          h('span', { className: 'bt-plist-window', 'aria-hidden': true },
+            h('span', { className: 'bt-plist-actor' }, stageArt,
               h(PetSprite, {
-                pet: servedPet(pet), size: 152, state, live: true, gaze: !quiet(), look,
+                key: 'pet', pet: servedPet(pet), fluid: true, state, live: true, gaze: !quiet(), look,
                 delay: state === 'idle' ? index * 180 : 0,
                 onOnce: () => stopShelfPose(pet.id),
-                onFrame: index => setShelfFrames(current => current[pet.id] === index ? current : { ...current, [pet.id]: index }),
-              })),
-            h('span', { className: 'bt-pstage-tag bt-row-title' }, pet.name))
-          }),
-          drawingStatus ? h('div', { className: 'bt-pshelf-painter' }, h(LogoPaints, { size: 44 }), drawingStatus) : null),
-        notes.length ? h('div', { className: 'bt-pshelf-notes' }, notes.map(pet =>
-          h('article', { key: pet.id }, h('strong', null, pet.name), h('p', null, pet.description)))) : null) : null),
+                onFrame: (frame, row) => setShelfFrames(current => (current[pet.id]?.[0] === frame && current[pet.id]?.[1] === row
+                  ? current : { ...current, [pet.id]: [frame, row] })),
+              }))),
+          h('span', { className: 'bt-plist-caption' },
+            h('span', { className: 'bt-plist-name', id: nameId }, pet.name),
+            pet.description ? h('span', { className: 'bt-plist-desc', id: descriptionId }, pet.description) : null))
+        }),
+        painterTile) : null),
     studioLayer,
   ]
 }

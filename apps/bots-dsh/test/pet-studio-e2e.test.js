@@ -64,6 +64,7 @@ const { outputFiles } = await build({
     "export { clientErrors } from './src/client/diagnostics.js'",
     "export { CHARACTER_SELECT_CSS } from './src/client/character-select.js'",
     "export { IMAGE_CELL_CSS, LogoPaints } from './src/client/image-cell.js'",
+    "export { PET_STAGE_CSS } from './src/client/pet-stage.js'",
     "export { PET_STUDIO_CSS } from './src/client/pet-studio.js'",
     "export { SHELL_CSS } from './src/client/styles.js'",
     "export { allThemes, themeCss } from './src/client/themes.js'",
@@ -1120,11 +1121,14 @@ test('the drawing card keeps one art box for both painters and a partial, and on
     }
   })
 
-  const { CHARACTER_SELECT_CSS, PET_STUDIO_CSS } = ui.exports
+  const { CHARACTER_SELECT_CSS, PET_STAGE_CSS, PET_STUDIO_CSS } = ui.exports
   const prefix = '.bt-cs-studio .bt-cs-drawing-'
   assert.ok(PET_STUDIO_CSS.includes('.bt-cs-studio .bt-cs-drawing-tile{box-sizing:border-box}'))
   assert.ok(PET_STUDIO_CSS.includes('@container bt-cs-drawing (height < 53px){'))
-  for (const line of PET_STUDIO_CSS.split('\n').filter(line => /bt-cs-drawing|cq|container/.test(line))) {
+  const stageStart = PET_STUDIO_CSS.lastIndexOf(PET_STAGE_CSS)
+  assert.ok(stageStart >= 0, 'PET_STUDIO_CSS includes PET_STAGE_CSS')
+  const studioOwnCss = PET_STUDIO_CSS.slice(0, stageStart)
+  for (const line of studioOwnCss.split('\n').filter(line => /bt-cs-drawing|cq|container/.test(line))) {
     if (line.startsWith(prefix)) continue
     assert.ok(line.startsWith('@container bt-cs-drawing '), line)
     const rules = line.slice(line.indexOf('{') + 1, line.lastIndexOf('}'))
@@ -1775,7 +1779,7 @@ test('Settings → Pets creates a pet with no Bot, opens it, edits, renames and 
   assert.ok(Object.values(f.saved().bots).every(bot => bot.avatar?.pet?.id !== 'test-pal'))
   assert.ok(!f.requests.some(request => ['create-bot', 'pet-use'].includes(request.endpoint)))
   assert.doesNotMatch(settings.textContent, /No pets yet\./)
-  assert.equal(row.textContent, 'Test Pal')
+  assert.equal(row.querySelector('.bt-plist-name')?.textContent, 'Test Pal')
 
   ui.click(row)
   const view = () => pets.view()
@@ -1985,7 +1989,7 @@ test('Settings → Pets: two cards and the dialog stay right, keep their own for
   ui.input(field(0), 'Test Pal Two')
   ui.click(ui.button('Save', form(0)))
   await until(() => nameIn(0) === 'Test Pal Two', 'the renaming card did not update')
-  await until(() => nameIn(1) === 'Test Pal Two' && pets.row('test-pal').textContent === 'Test Pal Two',
+  await until(() => nameIn(1) === 'Test Pal Two' && pets.row('test-pal').querySelector('.bt-plist-name')?.textContent === 'Test Pal Two',
     'the other card and dialog did not update after Rename')
 
   const window = ui.document.defaultView
@@ -1996,7 +2000,7 @@ test('Settings → Pets: two cards and the dialog stay right, keep their own for
   holding = false
   await f.postOwner('pet-rename', { id: 'test-pal', name: 'Fresh Name' })
   ui.document.dispatchEvent(new window.Event('visibilitychange'))
-  const fresh = () => [nameIn(0), nameIn(1), pets.row('test-pal')?.textContent].every(name => name === 'Fresh Name')
+  const fresh = () => [nameIn(0), nameIn(1), pets.row('test-pal')?.querySelector('.bt-plist-name')?.textContent].every(name => name === 'Fresh Name')
   await until(fresh, 'the visibility refresh did not show the new name')
   for (const gate of gates) gate.resolve()
   await delay(100)
@@ -2004,12 +2008,12 @@ test('Settings → Pets: two cards and the dialog stay right, keep their own for
 
   failing = 3
   focus()
-  const errorIn = index => pets.scope(index).querySelector('.bt-error[role="alert"]')
+  const errorIn = index => pets.scope(index).querySelector('[role="alert"]')
   await until(() => [undefined, 0, 1].every(i =>
     errorIn(i)?.textContent === message && ui.button('Try again', pets.scope(i)) && (pets.row('test-pal', i) || pets.view(i))),
   'each surface should keep its contents and offer its own retry')
   const settings = pets.scope()
-  assert.ok(!settings.querySelector('.bt-settings-page').firstElementChild?.matches('.bt-error'))
+  assert.ok(!settings.querySelector('.bt-settings-page').firstElementChild?.matches('.bt-error, .bt-plist-error'))
   const nav = settings.querySelector('.bt-settings-nav')
   ui.click(ui.button('General', nav))
   assert.ok(!settings.textContent.includes(message))
