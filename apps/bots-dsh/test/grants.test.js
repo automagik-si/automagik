@@ -521,12 +521,12 @@ test('rfc0039 D4 E8s failure after seat publication ends its grant [H]', async t
   r.rt.roomInbox.set(room.id, [{ text: '@Cy check the fixtures' }])
   await relay.execute({}, { agent: r.agents.get(room.id) })
   try {
-    await until(() => applications === 2, { ms: 1800, poll: immediate })
+    await until(() => applications === 2, { poll: immediate })
     assert.equal(room.sessions.c, id)
     assert.deepEqual(r.rt.groupOwners.get(id), { botId: 'c', roomId: room.id })
     await r.grant(id)
   } finally { second.reject(new Error('second permission application failed')) }
-  await until(() => archived.includes(id), { ms: 1800, poll: immediate })
+  await until(() => archived.includes(id), { poll: immediate })
   await Promise.all(r.rt.roomRounds(room.id))
   assert.equal(room.sessions.c, undefined)
   assert.equal(r.rt.groupOwners.has(id), false)
@@ -537,7 +537,7 @@ test('rfc0039 D4 E8s failure after seat publication ends its grant [H]', async t
   let outcome
   void ask.answer.then(answer => { outcome = answer })
   await until(() => outcome !== undefined || r.records.some(row => row.callId === ask.key),
-    { ms: 1800, poll: immediate })
+    { poll: immediate })
   assert.equal(outcome, undefined, 'the failed seat replayed its old grant')
   const card = await r.held(ask)
   assert.equal(card.grantable, true)
