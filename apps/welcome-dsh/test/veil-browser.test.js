@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { after, before, test } from 'node:test'
 import { bootInjections } from '@deepseek-ai/dsh-client-modules'
 import { renderIndexInjections } from '@deepseek-ai/dsh-host-webserver'
 import { chromium } from 'playwright-core'
@@ -53,13 +53,29 @@ const html = renderIndexInjections(frontendHtml, bootInjections({
   ],
 }))
 
+const explicitChrome = process.env.CHROME ?? process.env.CHROME_BIN
+const executablePath = explicitChrome ?? ['/usr/bin/google-chrome', '/usr/bin/chromium', chromium.executablePath()].find(existsSync)
+
+// Starting Chrome is not what the test below times. A job's first Chrome start can take most
+// of that test's 20 s on a hosted CI runner, and the 4 s page limit never covers the launch.
+// So Chrome starts here, under its own limit, and opens its first page (the first renderer)
+// here too: the test's 20 s and its 4 s steps then time the page alone.
+const START_MS = 60_000
+let browser
+let startedIn
+before(async () => {
+  if (!executablePath || !existsSync(executablePath)) return
+  const from = performance.now()
+  browser = await chromium.launch({ executablePath, headless: true, timeout: START_MS })
+  await (await browser.newPage()).close()
+  startedIn = Math.round(performance.now() - from)
+}, { timeout: START_MS + 30_000 })
+after(() => browser?.close())
+
 test('the first workspace frames are veiled until onboarding, and an onboarded reload has no veil', { timeout: 20_000 }, async t => {
-  const explicitChrome = process.env.CHROME ?? process.env.CHROME_BIN
-  const executablePath = explicitChrome ?? ['/usr/bin/google-chrome', '/usr/bin/chromium', chromium.executablePath()].find(existsSync)
   if (!executablePath && !process.env.CI) return t.skip('Set CHROME to a Chromium executable')
   assert.ok(executablePath && existsSync(executablePath), 'Chromium must be available')
-  const browser = await chromium.launch({ executablePath, headless: true })
-  t.after(() => browser.close())
+  t.diagnostic(`Chrome started in ${startedIn} ms, before this test's 20 s`)
   const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
   page.setDefaultTimeout(4000)
   const errors = []
