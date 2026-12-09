@@ -23,6 +23,8 @@ import { createServer } from 'node:net';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import type { Response as BrowserResponse, Route } from 'playwright-core';
 import { migrate } from './migrations';
 import { clientSeedSQL } from '../scripts/client-seed';
@@ -43,6 +45,7 @@ const CONTRACT = [
 const GOOGLE_ACCOUNT_ROUTES = [
   '/api/auth/callback/google', '/api/auth/google/link', '/api/auth/google/unlink',
   '/api/auth/passkey/add/generate-register-options', '/api/auth/passkey/add/verify-registration',
+  '/api/auth/passkey/account/list',
   '/api/id/account/methods',
 ];
 const PAGES = ['sign-in', 'consent', 'device', 'signed-in'] as const;
@@ -57,14 +60,14 @@ describe('pages: files', () => {
     const called = [...script.matchAll(/['"`](\/api\/[^'"`?]*)/g)].map(match => match[1]);
     expect(called.length).toBeGreaterThan(8);
     for (const path of called) expect(CONTRACT, path).toContain(path);
-    // Google uses one checked endpoint. Local paths can only target sign-in and device pages.
+    // Google uses one checked endpoint. Keep the local navigation allowlist literal.
     const others = [...script.matchAll(/['"`](\/[a-z][^'"`\s]*)/g)].map(match => match[1])
       .filter(path => !path.startsWith('/api/'));
     expect([...new Set(others)].sort()).toEqual([
-      '/device', '/device?user_code=${encodeURIComponent(code)}', '/o/oauth2/v2/auth',
+      '/account', '/device', '/device?user_code=${encodeURIComponent(code)}', '/o/oauth2/v2/auth',
       '/sign-in?${oauthQuery}', '/sign-in?return_to=${encodeURIComponent(here)}',
     ]);
-    // A sign-in goes back only to the device page, and only as this exact shape says.
+    // The exact device return still carries at most one code.
     expect(script).toContain(String.raw`/^\/device(?:\?user_code=[A-Za-z0-9-]{1,32})?$/.test(back)`);
   });
 
@@ -98,7 +101,7 @@ describe('pages: files', () => {
     expect(loaded.size).toBeGreaterThan(5);
     for (const path of loaded) {
       expect(path.startsWith('/') && !path.startsWith('//'), path).toBe(true);
-      expect(existsSync(resolve('pages', path.slice(1))), path).toBe(true);
+      expect(existsSync(resolve('pages', path === '/account#ways-in' ? 'account.html' : path.slice(1))), path).toBe(true);
     }
   });
 
@@ -189,14 +192,82 @@ describe('pages: files', () => {
     expect([...html.matchAll(/(?:src|href|srcset)="([^"]+)"/g)].map(match => match[1]))
       .toEqual(['/assets/icon.png', '/id.css', '/account.css', '/account.js',
         '/assets/automagik-lockup-three-colours-cream-header.svg',
-        '/assets/automagik-lockup-three-colours-ink-header.svg', '/sign-in']);
+        '/assets/automagik-lockup-three-colours-ink-header.svg', '/sign-in?return_to=/account']);
     expect(html + js + css).not.toMatch(
       /localStorage|sessionStorage|indexedDB|document\.cookie|console\.|innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|https?:\/\//);
     expect([...new Set([...js.matchAll(/['"](\/api\/[^'"]+)['"]/g)].map(match => match[1]))].sort())
       .toEqual(['/api/auth/get-session', '/api/auth/google/link', '/api/auth/google/unlink',
+        '/api/auth/passkey/account/list',
         '/api/auth/passkey/add/generate-register-options',
         '/api/auth/passkey/add/verify-registration',
+        '/api/auth/passkey/generate-authenticate-options',
+        '/api/auth/passkey/verify-authentication',
         '/api/auth/sign-out', '/api/id/account/methods', '/api/id/avatar', '/api/id/config']);
+  });
+
+  // Run the shipped declarations in isolation and give them a controlled clock and timezone.
+  async function calculation(file: string, name: string, context = {}) {
+    const script = ts.createSourceFile(file, await read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    let declaration: ts.FunctionDeclaration | undefined;
+    function visit(node: ts.Node) {
+      if (ts.isFunctionDeclaration(node) && node.name?.text === name) declaration = node;
+      ts.forEachChild(node, visit);
+    }
+    visit(script);
+    expect(declaration, name).toBeDefined();
+    return runInNewContext(`(${declaration!.getText(script)})`, context);
+  }
+
+  test('first-key guidance uses only the browser backup state', async () => {
+    const savedLocation = await calculation('id.js', 'savedLocation');
+    const data = new Uint8Array(37);
+    const credential = (length = 37) => ({ response: { getAuthenticatorData: () => data.slice(0, length).buffer } });
+    data[32] = 0x08;
+    expect(savedLocation(credential())).toBe('device');
+    data[32] = 0x18;
+    expect(savedLocation(credential())).toBe('synced');
+    expect(savedLocation(credential(36))).toBe('unknown');
+    expect(savedLocation({ response: {} })).toBe('unknown');
+    expect(savedLocation({ response: { getAuthenticatorData() { throw new Error(); } } })).toBe('unknown');
+  });
+
+  test('Ways in uses original session time and the correct prompt margin', async () => {
+    const freshSession = await calculation('account.js', 'freshSession');
+    const now = Date.parse('2026-12-09T12:00:00Z');
+    const atAge = (age: number) => new Date(now - age).toISOString();
+    expect(freshSession(atAge(279999), 20000, now)).toBe(true);
+    expect(freshSession(atAge(280000), 20000, now)).toBe(false);
+    expect(freshSession(atAge(290000), 0, now)).toBe(true);
+    expect(freshSession(atAge(300000), 0, now)).toBe(false);
+    expect(freshSession(atAge(-1), 0, now)).toBe(false);
+    for (const timestamp of [null, '', 'invalid', {}]) expect(freshSession(timestamp, 0, now)).toBe(null);
+  });
+
+  test('passkey rows use an English local date and optional device name', async () => {
+    const passkeyDate = await calculation('account.js', 'passkeyDate', { Intl: {
+      // A plain function, like the real one: callable with `new` (the page's way) and without.
+      DateTimeFormat: function (locale: string, options: Intl.DateTimeFormatOptions) {
+        return new Intl.DateTimeFormat(locale, { ...options, timeZone: 'America/Sao_Paulo' });
+      },
+    } });
+    const passkeyName = await calculation('account.js', 'passkeyName');
+    expect(passkeyDate('2026-12-10T00:30:00Z')).toBe('9 Dec 2026');
+    expect(passkeyDate(null)).toBe('');
+    expect(passkeyDate('never')).toBe('');
+    expect(passkeyName('cross-platform', 'unknown')).toBe('Security key or phone');
+    expect(passkeyName('platform', 'Mozilla/5.0 (Macintosh) Chrome/143.0 Safari/537.36')).toBe('Chrome on Mac');
+    expect(passkeyName('platform', 'Unknown Browser')).toBe(undefined);
+  });
+
+  test('the approved Ways and saved rules follow the shared cascade', async () => {
+    const css = await read('id.css');
+    for (const [first, last] of [['.asks li:nth-child', '.keys li:nth-child'], ['.key-mark{', '.key-plus span,.key-empty{'],
+      ['.key-sky{', '.saved-mini{']]) {
+      expect(css.indexOf(first), first).toBeGreaterThan(-1);
+      expect(css.indexOf(last), last).toBeGreaterThan(css.lastIndexOf(first));
+    }
+    expect(css).toContain('--saved-pause:4000ms');
+    expect(css).toContain('.saved-progress{display:none}');
   });
 });
 
@@ -351,6 +422,7 @@ function expectOnlyContract(seen: { requests: string[] }, origin: string, exits:
     expect(url.origin, entry).toBe(origin);
     const fine = PAGES.some(page => url.pathname === `/${page}`) || url.pathname === '/id.css' ||
       url.pathname === '/id.js' || url.pathname.startsWith('/assets/') ||
+      /^\/avatars\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(url.pathname) ||
       CONTRACT.includes(url.pathname) ||
       ['/account', '/account.js', '/account.css', ...GOOGLE_ACCOUNT_ROUTES].includes(url.pathname);
     expect(fine, entry).toBe(true);
@@ -364,7 +436,14 @@ function expectErrors(seen: { errors: string[] }, refusedCalls = 0) {
 }
 const heading = (page: any) => page.locator('#title').innerText().then((text: string) => text.replace(/\s+/g, ' ').trim());
 const said = (page: any) => page.locator('#say').innerText().then((text: string) => text.replace(/\u00a0/g, ' '));
-const view = (page: any) => page.locator('#card [data-view]:not([hidden])').getAttribute('data-view');
+// The Google-only screen is no part of the card: the page hides every [data-view] part and leaves
+// the Google offer after its slot. So `google` is the view with no part shown and that offer shown.
+const shownPart = '#card [data-view]:not([hidden])';
+const googleOnly = '#card:not(:has([data-view]:not([hidden]))) #google-offer:not([hidden])';
+const viewAt = (page: any, name: string) =>
+  page.locator(name === 'google' ? googleOnly : `#card [data-view="${name}"]:not([hidden])`);
+const view = (page: any): Promise<string> => page.locator(`${shownPart}, ${googleOnly}`)
+  .evaluate((node: HTMLElement) => node.dataset.view ?? 'google');
 const onPhone = (page: any): Promise<boolean> => page.evaluate(`matchMedia('(hover: none) and (pointer: coarse)').matches`);
 
 // ---- The QR code, read back the way a phone's camera would ---------------------------
@@ -664,10 +743,11 @@ describe('pages: a real browser on the real Worker', () => {
     }
     const devtools = await context.newCDPSession(page);
     await devtools.send('WebAuthn.enable');
-    await devtools.send('WebAuthn.addVirtualAuthenticator', { options: {
+    const addAuthenticator = async () => (await devtools.send('WebAuthn.addVirtualAuthenticator', { options: {
       protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
       isUserVerified: true, automaticPresenceSimulation: true,
-    } });
+    } })).authenticatorId as string;
+    const authenticatorId = await addAuthenticator();
     const seen = watch(page);
     const enter = [`GET ${origin}/api/auth/oauth2/authorize`];
     const check = (refusedCalls = 0, extraExits: string[] = []) => {
@@ -681,7 +761,7 @@ describe('pages: a real browser on the real Worker', () => {
       await page.waitForURL((url: URL) => url.href.startsWith(exit));
       return new URL(page.url()).searchParams;
     };
-    return { context, page, check, landed };
+    return { context, page, check, landed, devtools, authenticatorId, addAuthenticator };
   }
 
   test('Google sign-in and account controls follow configuration in Chromium', async ({ skip }) => {
@@ -715,6 +795,7 @@ describe('pages: a real browser on the real Worker', () => {
       await workspace.waitFor();
       expect(await workspace.getAttribute('href')).toBe('https://connections.example/');
       expect(await workspace.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(await workspace.getAttribute('target')).toBe('_blank');
       const connect = page.getByRole('button', { name: 'Connect Google' });
       const disconnect = page.getByRole('button', { name: 'Disconnect Google' });
       const createdAt = await db.prepare('SELECT createdAt FROM session')
@@ -726,6 +807,10 @@ describe('pages: a real browser on the real Worker', () => {
       await setCreatedAt.bind(createdAt).run();
       await connect.click();
       await page.getByText('Google connected.').waitFor();
+      expect(await page.locator('#say').innerText()).toBe('Google connected.');
+      const linked = await db.prepare('SELECT userId FROM account WHERE providerId = ?')
+        .bind('google').first<string>('userId');
+      expect(linked === await db.prepare('SELECT userId FROM session').first('userId')).toBe(true);
       expect(await page.locator('#connect-google').isHidden()).toBe(true);
       await setCreatedAt.bind(Date.now() - FRESH_SIGN_IN_MS).run();
       await disconnect.click();
@@ -755,19 +840,84 @@ describe('pages: a real browser on the real Worker', () => {
       await page.goto(`${origin}/sign-in`);
       await page.getByRole('button', { name: 'Continue with Google' }).click();
       await page.getByText('Google connected · northwind.example').waitFor();
-      await page.getByRole('button', { name: 'Add a passkey' }).click();
+      await page.getByText('0 passkeys', { exact: true }).waitFor();
+      const sql = 'SELECT id, userId, signInMethod FROM session';
+      const original = await db.prepare(sql).first();
+      expect(original).toMatchObject({ signInMethod: 'google' });
+      await page.locator('#disconnect-google').click();
+      await page.getByText('Add a passkey before disconnecting Google.').waitFor();
+      await page.locator('#add-key').click();
       await page.getByText('Passkey added.', { exact: false }).waitFor();
       expect(await page.getByText('1 passkey', { exact: true }).isVisible()).toBe(true);
-      const session = await db.prepare('SELECT signInMethod FROM session').first();
-      expect(session).toEqual({ signInMethod: 'google' });
+      expect(await db.prepare(sql).first()).toEqual(original);
       await page.getByRole('button', { name: 'Disconnect Google' }).click();
       await page.getByText('Google disconnected.').waitFor();
       expect(await page.locator('#connect-google').isHidden()).toBe(true);
-      check(0, [googleAuthorization]);
+      check(1, [googleAuthorization]);
     } finally {
       await context.close();
     }
   });
+
+  test('fresh backup and stale confirmation add passkeys for the same account in Chromium', async ({ skip }) => {
+    if (!(await chromium())) return skip();
+    const { origin, db, invite } = await world();
+    const { context, page, check, devtools, authenticatorId, addAuthenticator } = await visitor(origin, '192.0.2.73');
+    const get = (path: string) => page.request.get(origin + path).then((response: BrowserResponse) => response.json());
+    const credentials = (id: string) => devtools.send('WebAuthn.getCredentials', { authenticatorId: id });
+    const removeAuthenticator = (id: string) => devtools.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId: id });
+    try {
+      await page.goto(await invite(`${origin}/sign-in`));
+      await page.locator('#create-passkey').click();
+      await page.locator('#backup-link').click();
+      await page.waitForURL(`${origin}/account#ways-in`);
+      await page.getByText('You just made your passkey, so this takes one step.').waitFor();
+      const original = await get(SESSION);
+      expect(Number.isFinite(Date.parse(original.session.createdAt))).toBe(true);
+      const enrolled = await credentials(authenticatorId);
+      expect(enrolled.credentials.length).toBe(1);
+
+      // The current authenticator is excluded. Registration succeeds on a distinct one.
+      await page.locator('#key-plus').click();
+      await page.getByText('This device already has your passkey.', { exact: false }).waitFor();
+      await removeAuthenticator(authenticatorId);
+      const backupId = await addAuthenticator();
+      await page.locator('#key-plus').click();
+      await page.getByText('Backup saved. You have 2 ways in now!').waitFor();
+      expect(await get(SESSION)).toMatchObject({ session: { id: original.session.id }, user: { id: original.user.id } });
+      expect(await get(LIST)).toHaveLength(2);
+      expect((await credentials(backupId)).credentials.length).toBe(1);
+
+      await db.prepare('UPDATE session SET createdAt = ? WHERE id = ?')
+        .bind(Date.now() - FRESH_SIGN_IN_MS - 1000, original.session.id).run();
+      await page.reload();
+      await page.locator('#add-key').click();
+      await page.getByText('First, confirm it’s you with a passkey you already have.').waitFor();
+      await page.route(origin + AUTH_VERIFY, async (route: Route) => {
+        await removeAuthenticator(backupId);
+        await addAuthenticator();
+        await route.continue();
+      }, { times: 1 });
+      const scoped = page.waitForResponse(origin + AUTH_OPTIONS);
+      await page.locator('#add-key').click();
+      const request = await (await scoped).json();
+      // The service spells an id in base64url, DevTools in padded base64: compare the bytes.
+      const bytes = (id: string) => Buffer.from(id, 'base64url').toString('hex');
+      const first = bytes(enrolled.credentials[0].credentialId);
+      expect(first).not.toBe('');
+      expect(Array.isArray(request.allowCredentials) && request.allowCredentials.length === 2 &&
+        request.allowCredentials.some((entry: { id: string }) => bytes(entry.id) === first)).toBe(true);
+      await page.getByText('Passkey saved. You have 3 ways in now!').waitFor();
+      const renewed = await get(SESSION);
+      expect(renewed.user.id === original.user.id && renewed.session.id !== original.session.id).toBe(true);
+      expect(await get(LIST)).toHaveLength(3);
+      expect(await db.prepare('SELECT count(*) AS n FROM passkey WHERE userId = ?')
+        .bind(original.user.id).first('n')).toBe(3);
+      check();
+    } finally {
+      await context.close();
+    }
+  }, 60000);
 
   test('the account page signs in with a real passkey, uploads and removes a profile picture', async ({ skip }) => {
     if (!(await chromium())) return skip();
@@ -799,8 +949,7 @@ describe('pages: a real browser on the real Worker', () => {
       await checkLayout();
       await signIn.click();
       await page.locator('#use-passkey').click();
-      await page.locator('#sign-out').waitFor();
-      await page.goto(accountUrl);
+      await page.waitForURL(accountUrl);
 
       const choose = page.getByRole('button', { name: 'Choose photo' });
       const file = page.locator('#avatar-file');
@@ -1275,15 +1424,19 @@ describe('pages: a real browser on the real Worker', () => {
 // `json` may be a function, called when the answer is made; a list of replies is given in
 // turn, the last one again for every call after it.
 type Reply = { status?: number; json?: unknown; body?: string; headers?: Record<string, string>; hang?: true; drop?: true };
+type Prompt = 'pending' | 'cancel' | 'abort' | 'duplicate' | 'ok' | 'none';
 interface Scene {
   name: string;
-  page: typeof PAGES[number];
+  page: typeof PAGES[number] | 'account';
+  destination?: 'account';
+  localAvatar?: boolean;
   query?: string;
   /** The address's fragment, such as an invitation's `ticket=…`. */
   hash?: string;
   api?: Record<string, Reply | Reply[]>;
-  passkey?: 'pending' | 'cancel' | 'ok' | 'none';
-  act?: (page: any) => Promise<void>;
+  passkey?: Prompt | { get: Prompt; create: Prompt; flags?: number };
+  ways?: { count?: number; skeletons?: number; mood?: string; label?: string; note?: string; status?: string };
+  act?: (page: any, calls: Call[]) => Promise<void>;
   title: string;
   say: string;
   /** What the host says instead where the device is a phone. */
@@ -1346,13 +1499,139 @@ const signedOutOfDevice = 'Use your passkey to connect the device.';
 const alexDone = 'You’re signed in to Alex CLI — you can close this tab and return to your terminal.';
 const closeTab = 'You can close this tab and return to your terminal.';
 
+const SESSION = '/api/auth/get-session';
+const LIST = '/api/auth/passkey/account/list';
+const AUTH_OPTIONS = '/api/auth/passkey/generate-authenticate-options';
+const AUTH_VERIFY = '/api/auth/passkey/verify-authentication';
+const ADD_OPTIONS = '/api/auth/passkey/add/generate-register-options';
+const ADD_VERIFY = '/api/auth/passkey/add/verify-registration';
+const CREATE_OPTIONS = '/api/auth/passkey/generate-register-options';
+const CREATE_VERIFY = '/api/auth/passkey/verify-registration';
+const CONTINUE = '/api/auth/oauth2/continue';
+const METHODS = '/api/id/account/methods';
+const CONFIG = '/api/id/config';
+const SOCIAL = '/api/auth/sign-in/social';
+const retryRefused = (status: number, code?: string): Reply => ({ status, json: { code } });
+const expiredProof = retryRefused(403, 'SESSION_NOT_FRESH');
+const spentInvitation = retryRefused(403, 'INVITATION_USED');
+const signingIn = { [AUTH_OPTIONS]: { json: options }, [AUTH_VERIFY]: { json: account } };
+const row = (id: number, backedUp = id > 1, name: string | null = id === 1 ? null : `Key ${id}`) => ({
+  id: `row-${id}`, name, createdAt: id === 1 ? '2026-12-09T12:00:00' : null,
+  deviceType: backedUp ? 'multiDevice' : 'singleDevice', backedUp,
+});
+const rows = (count: number) => Array.from({ length: count }, (_, index) => row(index + 1));
+const sessionReply = (age = 0, method = 'passkey', user = passkeyAccount.user): Reply => ({
+  json: () => ({ session: { id: 'session', userId: user.id, signInMethod: method,
+    createdAt: new Date(Date.now() - age).toISOString() }, user }),
+});
+const addKey = (page: any) => page.locator('#add-key').click();
+const confirmKey = async (page: any) => {
+  await addKey(page);
+  await page.locator('#not-now:visible').waitFor();
+  await addKey(page);
+};
+const standby = { [ADD_OPTIONS]: { json: makeOptions }, [ADD_VERIFY]: { json: row(2) } };
+const confirmApi = { [AUTH_OPTIONS]: { json: { ...options, allowCredentials: [] } }, [AUTH_VERIFY]: sessionReply() };
+const oneWay = 'One passkey is one way in. Let’s add a backup.';
+const oldProof = 'It’s been a few minutes. Confirm it’s you first.';
+const startConfirm = 'Quick check first: use a passkey you already have.';
+const confirmLabel = 'Confirm with a passkey';
+const googleOld = 'Sign in again before adding a passkey.';
+const googleAdded = 'Passkey added. Sign in with it when a device or app asks for a passkey.';
+const endedAccount = 'Your session ended. Sign in again.';
+const workspace = 'https://connections.example/';
+const alternatePhoto = '/avatars/1ebd875d-7e20-4bc5-ab0a-dfa105ce1350';
+const googleOn = { [CONFIG]: { json: { googleEnabled: true } } };
+const linked = { [METHODS]: { json: { googleLinked: true, verifiedDomain: 'northwind.example' } } };
+const accountScene = (name: string, say: string, ways: NonNullable<Scene['ways']>, scene: Partial<Scene> = {}): Scene => ({
+  name: `account-${name}`, page: 'account', title: 'Your account', view: 'profile', say, ways, passkey: 'ok',
+  ...scene,
+  api: { [SESSION]: sessionReply(), [LIST]: { json: rows(ways.count ?? 1) }, ...scene.api },
+});
+const textAt = (page: any, selector: string) => page.locator(selector).innerText();
+const focused = (page: any) => page.evaluate('document.activeElement.id');
+const shownHelp = async (page: any, open: boolean) => {
+  expect(await page.locator('#stuck-toggle').getAttribute('aria-expanded')).toBe(String(open));
+  expect(await page.locator('#stuck-steps').isVisible()).toBe(open);
+};
+const helpSteps = [
+  'Try the device, browser profile or password manager where you made it.',
+  'Made it on your phone? In the browser’s prompt, choose to use a phone or tablet and scan the code.',
+  'Still stuck? Ask the person who invited you, or Automagik support, for a one-time recovery link.',
+];
+const showHelp = async (page: any) => {
+  const tops = () => page.locator('[data-view=passkey] .button:visible').evaluateAll(
+    (buttons: Element[]) => buttons.map(button => button.getBoundingClientRect().top),
+  );
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.evaluate('document.fonts.ready.then(() => true)');
+  const before = await tops();
+  const toggle = page.locator('#stuck-toggle');
+  await toggle.click();
+  await shownHelp(page, true);
+  expect(await page.locator('#stuck-steps li').allInnerTexts()).toEqual(helpSteps);
+  expect(await tops()).toEqual(before);
+  await toggle.press('Space');
+  await shownHelp(page, false);
+  await toggle.press('Enter');
+  expect(await tops()).toEqual(before);
+};
+const firstKey = {
+  [CREATE_OPTIONS]: { json: makeOptions },
+  [CREATE_VERIFY]: { json: { id: 'passkey', ...account } },
+};
+// Playwright's clock belongs to the browser context and cannot be taken out of it again: a paused
+// one would stop the timers of every later state staged there. So a context is marked when a state
+// pauses it, stage() refuses a marked one, and the loops over the states replace it (unpaused).
+const stopped = new WeakSet<object>();
+const unpaused = async (context: any, options: object) => {
+  if (!stopped.has(context)) return context;
+  await context.close();
+  return browser.newContext(options);
+};
+const paused = async (page: any) => {
+  stopped.add(page.context());
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(+now + 1000));
+};
+const pressCreate = (page: any) => page.locator('#create-passkey').click();
+const savedGoing = [
+  'Add a backup passkey any time in your account:',
+  'Synced to your other devices. Add a backup any time in your account:',
+  'Saved on this device only. Add a backup soon in your account:',
+];
+const savedDone = [
+  'Your browser or password manager keeps this passkey. Add a backup so losing one device never locks you out.',
+  'Your password manager keeps this passkey and syncs it to your other devices. A backup somewhere else keeps you in if you ever lose access to it.',
+  'This passkey is saved on this device only. If the device is lost or reset, you can’t sign in. Add a backup now, while you’re here.',
+];
+const expectSavedGoing = async (page: any, index: number) => {
+  expect(await textAt(page, '#going-note')).toBe(savedGoing[index]);
+  expect(await textAt(page, '#account-address')).toBe(new URL(page.url()).host + '/account');
+  expect(await page.locator('#saved-progress').isVisible()).toBe(index !== 2);
+  expect(await page.locator('#card > #saved-progress').count()).toBe(1);
+};
+const expectSavedDone = async (page: any, index: number) => {
+  expect(await textAt(page, '#done-note')).toBe(savedDone[index]);
+  expect(await page.locator('#saved-mini .node-cyan').getAttribute('r')).toBe('8');
+  expect(await page.locator('#saved-mini .open-line').count()).toBe(1);
+  expect(await page.locator('#saved-mini .key-empty').count()).toBe(1);
+  expect(await page.locator('#backup-link').getAttribute('href')).toBe('/account#ways-in');
+  expect(await page.locator('#sign-out').isVisible()).toBe(true);
+};
+const returnAccount = 'return_to=/account';
+
 const scenes: Scene[] = [
   { name: 'sign-in-01-loading', page: 'sign-in', query: cloud,
     api: { '/api/auth/oauth2/public-client-prelogin': { hang: true } },
     title: 'Sign in', say: 'One moment…', view: 'loading' },
   { name: 'sign-in-02-passkey', page: 'sign-in', query: cloud,
     title: 'Sign in to Automagik Cloud', say: passkeyLine, view: 'passkey',
-    more: async (page) => { expect(await page.locator('#whatsapp-offer').isHidden()).toBe(true); } },
+    more: async (page) => {
+      expect(await page.locator('#whatsapp-offer').isHidden()).toBe(true);
+      await shownHelp(page, false);
+    } },
   { name: 'sign-in-03-passkey-with-whatsapp-on', page: 'sign-in', query: cloud, api: whatsappOn,
     title: 'Sign in to Automagik Cloud', say: passkeyLine, view: 'passkey',
     more: async (page) => {
@@ -1372,7 +1651,13 @@ const scenes: Scene[] = [
     api: { '/api/auth/passkey/generate-authenticate-options': { json: options } },
     act: page => page.locator('#use-passkey').click(),
     title: 'Sign in to Automagik Cloud', say: 'Cancelled. Try again whenever you’re ready.', view: 'passkey',
-    more: async (page) => { expect(await page.locator('#use-passkey').isEnabled()).toBe(true); } },
+    more: async (page, calls) => {
+      expect(await page.locator('#use-passkey').isEnabled()).toBe(true);
+      await shownHelp(page, true);
+      expect(await focused(page)).toBe('use-passkey');
+      expect(calls.map(call => call.path).slice(-1)).toEqual([AUTH_OPTIONS]);
+      expect(made(calls, AUTH_VERIFY)).toEqual([]);
+    } },
   { name: 'sign-in-06-passkey-failed', page: 'sign-in', query: cloud, passkey: 'ok', refused: 1,
     api: {
       '/api/auth/passkey/generate-authenticate-options': { json: options },
@@ -1385,7 +1670,7 @@ const scenes: Scene[] = [
       '/api/auth/passkey/generate-register-options': { json: makeOptions },
       '/api/auth/passkey/verify-registration': { status: 400, json: { code: 'FAILED_TO_VERIFY_REGISTRATION' } },
     },
-    act: page => page.locator('#create-passkey').click(),
+    act: pressCreate,
     title: 'Sign in to Automagik Cloud', say: 'The passkey wasn’t saved. Try again.', view: 'passkey' },
   { name: 'sign-in-08-no-passkeys-in-this-browser', page: 'sign-in', query: cloud, passkey: 'none',
     title: 'Sign in to Automagik Cloud', say: 'This browser can’t use passkeys.', view: 'stop',
@@ -1396,24 +1681,45 @@ const scenes: Scene[] = [
       '/api/auth/passkey/verify-registration': { json: { id: 'passkey', ...account } },
       '/api/auth/oauth2/continue': { hang: true },
     },
-    act: page => page.locator('#create-passkey').click(),
+    act: async page => { await paused(page); await pressCreate(page); },
     title: 'You’re signed in', say: 'Passkey saved. You’re in!', view: 'going',
-    more: async (page) => { expect(await page.locator('#going-text').innerText()).toBe('Taking you back to Automagik Cloud…'); } },
+    more: async (page, calls) => {
+      await expectSavedGoing(page, 0);
+      expect(await textAt(page, '#going-text')).toBe('Taking you back to Automagik Cloud…');
+      await page.clock.runFor(3999);
+      // The route hears of a call only a moment after the page makes it, so "no call yet" is read
+      // from the page first: the bar is hidden when the pause ends, before the call. Then a request
+      // made after it is answered, so an earlier call would be in the list by now.
+      expect(await page.locator('#saved-progress').isVisible()).toBe(true);
+      await page.evaluate(() => fetch('/api/id/config').then(reply => reply.text()));
+      expect(made(calls, CONTINUE)).toEqual([]);
+      await page.clock.runFor(1);
+      await expect.poll(() => made(calls, CONTINUE).length).toBe(1);
+      expect(await page.locator('#saved-progress').isHidden()).toBe(true);
+    } },
   { name: 'sign-in-10-going-back-to-the-product', page: 'sign-in', query: cloud, passkey: 'ok',
     api: {
       '/api/auth/passkey/generate-authenticate-options': { json: options },
       '/api/auth/passkey/verify-authentication': { json: account },
       '/api/auth/oauth2/continue': { hang: true },
     },
-    act: page => page.locator('#use-passkey').click(),
-    title: 'You’re signed in', say: 'You’re in!', view: 'going' },
+    act: async page => { await paused(page); await page.locator('#use-passkey').click(); },
+    title: 'You’re signed in', say: 'You’re in!', view: 'going',
+    more: async (page, calls) => {
+      await expect.poll(() => made(calls, CONTINUE).length).toBe(1);
+      for (const id of ['going-note', 'saved-progress', 'saved-chip']) expect(await page.locator(`#${id}`).isHidden()).toBe(true);
+    } },
   { name: 'sign-in-11-signed-in-no-product', page: 'sign-in', passkey: 'ok',
     api: {
       '/api/auth/passkey/generate-authenticate-options': { json: options },
       '/api/auth/passkey/verify-authentication': { json: account },
     },
     act: page => page.locator('#use-passkey').click(),
-    title: 'You’re signed in', say: 'You’re in!', view: 'done' },
+    title: 'You’re signed in', say: 'You’re in!', view: 'done',
+    more: async page => {
+      expect(await textAt(page, '#done-note')).toBe('You can close this page.');
+      expect(await page.locator('#backup-link').isHidden()).toBe(true);
+    } },
   { name: 'sign-in-12-already-signed-in', page: 'sign-in', query: cloud,
     api: { '/api/auth/get-session': { json: account } },
     title: 'Continue to Automagik Cloud', say: 'You’re already signed in on this browser.', view: 'session' },
@@ -1595,6 +1901,7 @@ const scenes: Scene[] = [
     title: 'Sign in to Automagik Cloud', say: passkeyLine, view: 'passkey',
     more: async (page, calls) => {
       // Leaving stops the asking.
+      await shownHelp(page, false);
       await page.waitForTimeout(300);
       const asked = made(calls, STATUS).length;
       await page.waitForTimeout(2600);
@@ -1639,11 +1946,13 @@ const scenes: Scene[] = [
   { name: 'sign-in-37-invitation-already-used', page: 'sign-in', query: cloud, hash: invited, passkey: 'ok', refused: 1,
     api: { '/api/auth/passkey/generate-register-options': { status: 403, json: { code: 'INVITATION_USED', message: '<b>raw</b>' } } },
     act: page => page.locator('#create-passkey').click(),
-    title: 'Sign in to Automagik Cloud', say: 'That invitation was already used. Sign in instead.', view: 'passkey' },
+    title: 'Sign in to Automagik Cloud', say: 'That invitation was already used. Sign in instead.', view: 'passkey',
+    more: async page => shownHelp(page, true) },
   { name: 'sign-in-38-invitation-not-valid', page: 'sign-in', query: cloud, hash: invited, passkey: 'ok', refused: 1,
     api: { '/api/auth/passkey/generate-register-options': { status: 403, json: { code: 'INVITATION_INVALID' } } },
     act: page => page.locator('#create-passkey').click(),
-    title: 'Sign in to Automagik Cloud', say: 'That invitation isn’t valid or has run out. Ask for a new one.', view: 'passkey' },
+    title: 'Sign in to Automagik Cloud', say: 'That invitation isn’t valid or has run out. Ask for a new one.', view: 'passkey',
+    more: async page => shownHelp(page, false) },
   { name: 'sign-in-39-whatsapp-new-number-needs-an-invitation', page: 'sign-in', query: cloud,
     api: { ...waiting, [STATUS]: { json: { status: 'invitation_required' } } },
     act: page => page.locator('#use-whatsapp').click(),
@@ -1656,7 +1965,10 @@ const scenes: Scene[] = [
     api: { ...waiting, [START]: { status: 403, json: { code: 'INVITATION_USED' } } }, refused: 1,
     act: page => page.locator('#use-whatsapp').click(),
     title: 'Sign in to Automagik Cloud', say: 'That invitation was already used. Sign in instead.', view: 'passkey',
-    more: async (page, calls) => { expect(made(calls, START)[0].ticket).toBe('stub.ticket.value'); } },
+    more: async (page, calls) => {
+      expect(made(calls, START)[0].ticket).toBe('stub.ticket.value');
+      await shownHelp(page, true);
+    } },
 
   { name: 'recovery-ready', page: 'sign-in', hash: recovery,
     title: 'Recover your account', say: 'Save a new passkey. This signs your account out on all devices.', view: 'recovery',
@@ -1675,12 +1987,14 @@ const scenes: Scene[] = [
     more: async (page, calls) => {
       expect(await page.locator('#recover-passkey').isEnabled()).toBe(true);
       expect(made(calls, RECOVERY_VERIFY)).toHaveLength(0);
+      expect(await page.locator('#stuck-steps').isHidden()).toBe(true);
     } },
   { name: 'recovery-saved', page: 'sign-in', hash: recovery, passkey: 'ok', act: recoverClick,
     api: { [RECOVERY_OPTIONS]: { json: makeOptions }, [RECOVERY_VERIFY]: { json: { status: true } } },
     title: 'Sign in to Automagik', say: 'New passkey saved. Use it to sign in again.', view: 'passkey',
     more: async (page, calls) => {
       expect(await page.locator('#card .button:visible').count()).toBe(1);
+      await shownHelp(page, false);
       expect(calls.map(call => [call.path, call.method, call.ticket])).toEqual([
         [RECOVERY_OPTIONS, 'GET', 'stub.recovery.value'], [RECOVERY_VERIFY, 'POST', 'stub.recovery.value'],
       ]);
@@ -1902,30 +2216,439 @@ const scenes: Scene[] = [
   { name: 'sign-in-43-return-to-elsewhere-is-never-followed', page: 'sign-in', query: 'return_to=%2Fsigned-in', api: deviceSignedIn,
     title: 'You’re signed in', say: 'You’re in!', view: 'done',
     more: async (page) => {
-      for (const elsewhere of ['//evil.example/', 'https://evil.example/', '/\\evil.example', '/device/../consent', '/devices', '/device?user_code=AB&next=%2F%2Fevil',
-        '/device?user_code=<b>', 'javascript:alert(1)', '/device#x']) {
-        await page.goto(page.url().split('?')[0] + '?' + new URLSearchParams({ return_to: elsewhere }));
-        await page.locator('#card [data-view="done"]:not([hidden])').waitFor();
-        expect(new URL(page.url()).pathname, elsewhere).toBe('/sign-in');
+      const signIn = new URL('/sign-in', page.url()).href;
+      const invalid = ['//evil.example/', 'https://evil.example/', '/\\evil.example', '/device/../consent', '/devices',
+        '/device?user_code=AB&next=%2F%2Fevil', '/device?user_code=<b>', 'javascript:alert(1)', '/device#x',
+        '/account/', '/account?x=1', '/account#ways-in', '/accounts', '/account%2F'];
+      for (const query of [...invalid.map(return_to => new URLSearchParams({ return_to }).toString()),
+        `${backToDevice}&return_to=%2Fdevice`, `${returnAccount}&return_to=%2Faccount`, `${returnAccount}&${cloud}`]) {
+        await page.goto(`${signIn}?${query}`);
+        await expect.poll(async () => {
+          const path = new URL(page.url()).pathname;
+          if (path !== '/sign-in') return path;
+          const screen = await view(page).catch(() => '');
+          return screen === 'loading' ? 'loading' : (screen === 'going' ? 'redirecting' : '/sign-in');
+        }, { message: query }).toBe('/sign-in');
+        expect(new URL(page.url()).pathname, query).toBe('/sign-in');
       }
-      await page.goto(page.url().split('?')[0] + `?${backToDevice}&return_to=%2Fdevice`);
-      await page.locator('#card [data-view="done"]:not([hidden])').waitFor();
-      expect(new URL(page.url()).pathname).toBe('/sign-in');
     } },
+  { name: 'sign-in-44-back-to-account-existing', page: 'sign-in', destination: 'account', query: returnAccount,
+    api: { [SESSION]: sessionReply(), [LIST]: { json: rows(1) } },
+    title: 'Your account', say: oneWay, view: 'profile', ways: { count: 1 } },
+  { name: 'sign-in-44-back-to-account-interactive', page: 'sign-in', destination: 'account', query: returnAccount, passkey: 'ok',
+    api: { ...signingIn, [SESSION]: [{ json: null }, sessionReply()], [LIST]: { json: rows(1) } },
+    act: page => page.locator('#use-passkey').click(),
+    title: 'Your account', say: oneWay, view: 'profile', ways: { count: 1 } },
+  ...[1, 2].map((index): Scene => ({
+    name: index === 1 ? 'sign-in-45-saved-going-synced' : 'sign-in-46-saved-going-device',
+    page: 'sign-in', query: cloud, hash: invited,
+    passkey: { get: 'ok', create: 'ok', flags: index === 1 ? 0x18 : 0x08 },
+    api: { ...firstKey, [CREATE_VERIFY]: { json: { ...account, redirect: true, url: 'https://cloud.example.com/auth/callback' } } },
+    act: async page => {
+      if (index === 2) await page.emulateMedia({ reducedMotion: 'reduce' });
+      await paused(page);
+      await pressCreate(page);
+    },
+    title: 'You’re signed in', say: 'Passkey saved. You’re in!', view: 'going',
+    more: async (page, calls) => {
+      await expectSavedGoing(page, index);
+      let redirects = 0;
+      await page.route('https://cloud.example.com/**', (route: Route) => {
+        redirects++;
+        return route.fulfill({ status: 204 });
+      });
+      await page.clock.runFor(3999);
+      expect(redirects).toBe(0);
+      await page.clock.runFor(1);
+      await expect.poll(() => redirects).toBe(1);
+      expect(made(calls, CONTINUE)).toEqual([]);
+    },
+  })),
+  ...[1, 2, 0].map((index, order): Scene => ({
+    name: `sign-in-${47 + order}-saved-done-${['unknown', 'synced', 'device'][index]}`, page: 'sign-in',
+    query: returnAccount, hash: invited, passkey: { get: 'ok', create: 'ok', flags: [undefined, 0x18, 0x08][index] },
+    api: firstKey, act: async page => { await paused(page); await pressCreate(page); },
+    title: 'You’re signed in', say: 'Passkey saved. You’re in!', view: 'done',
+    more: async page => {
+      expect(new URL(page.url()).pathname).toBe('/sign-in');
+      await expectSavedDone(page, index);
+    },
+  })),
+  { name: 'sign-in-50-help-open', page: 'sign-in', query: cloud, act: showHelp,
+    title: 'Sign in to Automagik Cloud', say: passkeyLine, view: 'passkey' },
+  { name: 'sign-in-51-help-open-whatsapp', page: 'sign-in', query: cloud, api: whatsappOn, act: showHelp,
+    title: 'Sign in to Automagik Cloud', say: passkeyLine, view: 'passkey' },
+  { name: 'sign-in-52-passkey-aborted', page: 'sign-in', query: cloud, hash: invited,
+    passkey: { get: 'ok', create: 'abort' }, api: firstKey, act: pressCreate,
+    title: 'Sign in to Automagik Cloud', say: 'Cancelled. Try again whenever you’re ready.', view: 'passkey',
+    more: async (page, calls) => {
+      await shownHelp(page, true);
+      expect(await focused(page)).toBe('create-passkey');
+      expect(made(calls, CREATE_VERIFY)).toEqual([]);
+    } },
+  { name: 'sign-in-53-signed-out', page: 'sign-in', api: { [SESSION]: sessionReply(), '/api/auth/sign-out': { json: {} } },
+    act: page => page.locator('#sign-out').click(), title: 'Sign in to Automagik', say: 'Signed out.', view: 'passkey',
+    more: async page => shownHelp(page, false) },
+  { name: 'sign-in-saved-returned', page: 'sign-in', query: cloud, hash: invited, passkey: 'ok',
+    api: { ...firstKey, [CONTINUE]: { json: { redirect: true, url: 'https://cloud.example.com/auth/callback' } } },
+    act: async page => {
+      const target = page.waitForRequest('https://cloud.example.com/auth/callback');
+      await paused(page);
+      await pressCreate(page);
+      await page.locator('#saved-progress:visible').waitFor();
+      await page.clock.runFor(4000);
+      await target;
+      await page.clock.runFor(6000);
+    },
+    title: 'You’re signed in', say: 'All set. You can go back to Automagik Cloud.', view: 'going',
+    more: async page => {
+      for (const id of ['going-note', 'saved-chip', 'saved-progress']) expect(await page.locator(`#${id}`).isHidden()).toBe(true);
+    } },
+  { name: 'sign-in-help-used-at-verification', page: 'sign-in', query: cloud, hash: invited, passkey: 'ok',
+    api: { ...firstKey, [CREATE_VERIFY]: spentInvitation }, refused: 1, act: pressCreate,
+    title: 'Sign in to Automagik Cloud', say: 'That invitation was already used. Sign in instead.', view: 'passkey',
+    more: async page => shownHelp(page, true) },
+  { name: 'sign-in-help-stays-open-on-other-refusal', page: 'sign-in', query: cloud, hash: invited, refused: 1,
+    api: { [CREATE_OPTIONS]: retryRefused(403, 'INVITATION_INVALID') },
+    act: async page => { await page.locator('#stuck-toggle').click(); await pressCreate(page); },
+    title: 'Sign in to Automagik Cloud', say: 'That invitation isn’t valid or has run out. Ask for a new one.', view: 'passkey',
+    more: async page => shownHelp(page, true) },
+  { name: 'sign-in-help-google-open', page: 'sign-in', query: cloud, hash: invited, refused: 1,
+    api: { ...googleOn, [SOCIAL]: spentInvitation }, act: async page => {
+      await showHelp(page);
+      await page.locator('#stuck-toggle').click();
+      await page.locator('#use-google').click();
+    },
+    title: 'Sign in to Automagik Cloud', say: 'That invitation was already used. Sign in instead.', view: 'passkey',
+    more: async page => {
+      await shownHelp(page, true);
+      expect(await page.locator('[data-view=passkey] #use-google').count()).toBe(1);
+      expect(await page.locator('#use-google').count()).toBe(1);
+    } },
+  { name: 'sign-in-help-google-only', page: 'sign-in', query: cloud, hash: invited, refused: 1, passkey: 'none',
+    api: { ...googleOn, [SOCIAL]: spentInvitation }, act: page => page.locator('#use-google').click(),
+    title: 'Sign in to Automagik Cloud', say: 'That invitation was already used. Sign in instead.', view: 'google',
+    more: async (page, calls) => {
+      expect(await page.locator('#stuck-toggle').isHidden()).toBe(true);
+      expect(made(calls, SOCIAL)).toHaveLength(1);
+    } },
+  accountScene('01-loading', '', { skeletons: 2, mood: 'work' },
+    { api: { [LIST]: { hang: true } } }),
+  accountScene('02-one', oneWay, { count: 1, label: 'Add a backup passkey', mood: 'wave' }, {
+    more: async page => {
+      expect(await textAt(page, '#keys strong')).toBe('Passkey');
+      expect(await textAt(page, '#keys .ask > span')).toBe('On one device · Added 9 Dec 2026');
+      expect(await textAt(page, '#ways-callout strong')).toBe('Only one way in');
+      expect(await textAt(page, '#ways-warning')).toBe('It lives on one device. If that device is lost or reset, you can’t sign in. Add a backup on another device.');
+      expect(await page.locator('#key-plus').isEnabled()).toBe(true);
+    },
+  }),
+  accountScene('03-two', 'You have 2 ways in.', { count: 2, label: 'Add a passkey', mood: 'wave' }, {
+    more: async page => {
+      expect(await page.locator('#key-plus').isEnabled()).toBe(true);
+      expect(await page.locator('#ways-callout').isHidden()).toBe(true);
+    },
+  }),
+  accountScene('04-fresh', 'You just made your passkey, so this takes one step.', { count: 1, label: 'Add a backup passkey' },
+    { hash: 'ways-in', more: async page => { expect(await focused(page)).toBe('ways-in'); } }),
+  accountScene('05-confirm', startConfirm, { count: 1, label: confirmLabel,
+    note: 'First, confirm it’s you with a passkey you already have.' }, {
+    api: { [SESSION]: sessionReply(280000) }, act: addKey,
+    more: async (page, calls) => {
+      expect(await focused(page)).toBe('add-key');
+      expect(await page.locator('#key-plus').isDisabled()).toBe(true);
+      expect(made(calls, ADD_OPTIONS)).toEqual([]);
+      await page.locator('#not-now').click();
+      expect(await page.locator('#not-now').isHidden()).toBe(true);
+      expect(await focused(page)).toBe('add-key');
+    },
+  }),
+  accountScene('06-confirming', 'Follow the prompt on your device.', { count: 1, label: 'Waiting for your passkey…', mood: 'work' }, {
+    api: { [SESSION]: sessionReply(300000), ...confirmApi }, passkey: { get: 'pending', create: 'ok' }, act: confirmKey,
+    more: async (page, calls) => {
+      expect(await page.locator('#add-key').isDisabled()).toBe(true);
+      expect(made(calls, ADD_OPTIONS)).toEqual([]);
+    },
+  }),
+  accountScene('07-creating', 'Follow the prompt to save your new passkey.', { count: 1, label: 'Follow the prompt…', mood: 'work' }, {
+    api: standby, passkey: { get: 'ok', create: 'pending' },
+    act: async page => {
+      await page.evaluate(`document.getElementById('key-plus').click(); document.getElementById('add-key').click();`);
+    },
+    more: async (page, calls) => {
+      expect(await textAt(page, '#create-hint')).toBe('Save it somewhere new: another device, a security key or a different password manager.');
+      expect(made(calls, ADD_OPTIONS)).toHaveLength(1);
+      expect(made(calls, ADD_VERIFY)).toEqual([]);
+    },
+  }),
+  accountScene('08-saving', 'Checking…', { count: 1, label: 'Saving…', mood: 'work' },
+    { api: { ...standby, [ADD_VERIFY]: { hang: true } }, act: addKey }),
+  accountScene('09-added', 'Backup saved. You have 2 ways in now!', { count: 2, label: 'Add a passkey', mood: 'jump' }, {
+    api: { ...standby, [LIST]: { json: rows(1) } }, act: addKey,
+    more: async (page, calls) => {
+      // The label as the page wrote it: the approved style shows it in capitals (innerText gives NEW).
+      expect(await page.locator('#keys .key-row-new .new-key').textContent()).toBe('New');
+      expect(await page.locator('#key-sky .key-star-new').count()).toBe(1);
+      expect(await page.locator('#key-sky .key-line-new').count()).toBe(1);
+      const [add] = made(calls, ADD_VERIFY);
+      expect(add.method).toBe('POST');
+      expect(add.search).toBe('');
+      expect(Object.keys(JSON.parse(add.body)).every(key => ['response', 'name'].includes(key))).toBe(true);
+    },
+  }),
+  accountScene('10-cancelled', 'Cancelled. Nothing was added.', { count: 1, label: 'Add a backup passkey', mood: 'hmm' }, {
+    api: standby, passkey: 'cancel', act: addKey, more: async (page, calls) => {
+      expect(await page.locator('#add-key').isEnabled()).toBe(true);
+      expect(made(calls, ADD_VERIFY)).toEqual([]);
+    },
+  }),
+  accountScene('10-cancelled-confirmation', 'Cancelled. Nothing was added.', { count: 1, label: 'Add a backup passkey' },
+    { api: { ...confirmApi, [SESSION]: sessionReply(300000) }, passkey: 'abort', act: confirmKey,
+      more: async (_page, calls) => { expect(made(calls, ADD_OPTIONS)).toEqual([]); } }),
+  accountScene('11-duplicate', 'This device already has your passkey. Save the backup somewhere else.', { count: 1, mood: 'fail' }, {
+    api: standby, passkey: 'duplicate', act: addKey,
+    more: async page => { expect(await page.locator('#say').getAttribute('data-tone')).toBe('oops'); },
+  }),
+  accountScene('12-expired', oldProof, { count: 1, label: confirmLabel },
+    { api: { [ADD_OPTIONS]: expiredProof }, act: addKey, refused: 1 }),
+  accountScene('12-expired-verification', oldProof, { count: 1, label: confirmLabel },
+    { api: { ...standby, [ADD_VERIFY]: expiredProof }, act: addKey, refused: 1 }),
+  accountScene('13-switched', 'That passkey is for another account. You’re signed in to it now.', { count: 2, mood: 'hmm' }, {
+    localAvatar: true,
+    api: { ...standby, [SESSION]: [sessionReply(300000), { json: (origin: string) => {
+      const details = sessionReply(0, 'passkey', { id: 'ada', name: 'Ada Lovelace' }).json as () => object;
+      return { ...details(), user: { id: 'ada', name: 'Ada Lovelace', image: origin + alternatePhoto } };
+    } }],
+      [LIST]: [{ json: rows(1) }, { json: [row(4), row(5)] }], ...confirmApi,
+      [AUTH_VERIFY]: sessionReply(0, 'passkey', { id: 'ada', name: 'Ada Lovelace' }) },
+    act: async (page, calls) => {
+      await confirmKey(page);
+      await expect.poll(() => made(calls, ADD_OPTIONS).length > 0 || made(calls, SESSION).length > 1).toBe(true);
+      expect(made(calls, ADD_OPTIONS)).toEqual([]);
+    },
+    more: async (page, calls) => {
+      expect(await textAt(page, '#account-name')).toBe('Ada Lovelace');
+      expect(await page.locator('#avatar-image').getAttribute('src')).toBe(alternatePhoto);
+      expect(await page.locator('#keys strong').allInnerTexts()).toEqual(['Key 4', 'Key 5']);
+      expect(await page.locator('#keys .new-key').count()).toBe(0);
+      expect(await focused(page)).toBe('title');
+      expect(made(calls, METHODS)).toHaveLength(2);
+      expect(made(calls, ADD_OPTIONS)).toEqual([]);
+    },
+  }),
+  accountScene('14-failed', 'The passkey wasn’t saved. Try again.', { count: 1, label: 'Add a backup passkey', mood: 'fail' },
+    { api: { ...standby, [ADD_VERIFY]: retryRefused(403, 'OTHER') }, act: addKey, refused: 1 }),
+  accountScene('15-rate', 'Too many tries. Take a short break.', { count: 1, mood: 'fail' }, {
+    api: { [ADD_OPTIONS]: [{ status: 429, headers: { 'X-Retry-After': '42' } }, { json: makeOptions }] },
+    act: async page => { await paused(page); await addKey(page); }, refused: 1,
+    more: async page => {
+      expect(await textAt(page, '#add-wait')).toBe('Try again in 42 s');
+      expect(await page.locator('#key-plus').isDisabled()).toBe(true);
+      await page.clock.runFor(41000);
+      expect(await textAt(page, '#add-wait')).toBe('Try again in 1 s');
+      expect(await page.locator('#add-key').isDisabled()).toBe(true);
+      await page.clock.runFor(1000);
+      expect(await page.locator('#key-plus').isEnabled()).toBe(true);
+      expect(await page.locator('#add-key').isEnabled()).toBe(true);
+    },
+  }),
+  accountScene('16-offline', 'Can’t reach Automagik. Check your connection.', { count: 1, mood: 'fail' },
+    { api: { [ADD_OPTIONS]: { drop: true } }, act: addKey, refused: 1 }),
+  accountScene('17-ended', '', { status: endedAccount },
+    { view: 'signed-out', api: { [ADD_OPTIONS]: retryRefused(401) }, act: addKey, refused: 1 }),
+  accountScene('18-unsupported', 'This browser can’t use passkeys.', { count: 1, mood: 'hmm',
+    note: 'Open this page in an up-to-date Safari, Chrome, Edge or Firefox to add a passkey.' },
+    { passkey: 'none', more: async page => {
+      expect(await page.locator('#key-plus').count()).toBe(0);
+      expect(await page.locator('#key-sky .key-empty').count()).toBe(1);
+      expect(await page.locator('#add-key').isHidden()).toBe(true);
+    } }),
+  accountScene('19-list-failed', '', { mood: 'hmm', note: 'Couldn’t load your passkeys.' }, {
+    api: { [LIST]: [retryRefused(500), { json: rows(1) }] }, refused: 1,
+    more: async (page, calls) => {
+      expect(await page.locator('#key-sky').isHidden()).toBe(true);
+      expect(await textAt(page, '#keys-count')).toBe('');
+      await page.locator('#retry-list').click();
+      await expect.poll(() => textAt(page, '#keys-count')).toBe('1 passkey');
+      expect(await focused(page)).toBe('ways-in');
+      expect(made(calls, LIST)).toHaveLength(2);
+    },
+  }),
+  accountScene('20-empty', '', { count: 0, note: 'No passkeys yet. You sign in with WhatsApp.' }, {
+    api: { [SESSION]: sessionReply(0, 'whatsapp') },
+    more: async page => {
+      expect(await page.locator('#key-sky .key-empty').count()).toBe(1);
+      expect(await page.locator('#ways-actions').isHidden()).toBe(true);
+    },
+  }),
+  accountScene('legacy-empty', '', { count: 0, note: 'No passkeys yet.' }, {
+    api: { [SESSION]: { json: account } },
+    more: async page => { expect(await page.locator('#ways-actions').isHidden()).toBe(true); },
+  }),
+  accountScene('legacy-confirm', startConfirm, { count: 1, label: confirmLabel }, {
+    api: { [SESSION]: { json: account } }, act: addKey,
+    more: async (_page, calls) => { expect(made(calls, ADD_OPTIONS)).toEqual([]); },
+  }),
+  accountScene('malformed-confirmation', 'That passkey didn’t work here. Try again.', { count: 1 }, {
+    api: { [SESSION]: sessionReply(300000), ...confirmApi, [AUTH_VERIFY]: { json: { user: { id: '' } } } },
+    act: confirmKey, more: async (_page, calls) => { expect(made(calls, ADD_OPTIONS)).toEqual([]); },
+  }),
+  accountScene('rejected-confirmation', 'That passkey didn’t work here. Try again.', { count: 1 }, {
+    api: { [SESSION]: sessionReply(300000), ...confirmApi, [AUTH_VERIFY]: retryRefused(401, 'AUTHENTICATION_FAILED') },
+    act: confirmKey, refused: 1,
+    more: async (page, calls) => {
+      expect(made(calls, SESSION)).toHaveLength(2);
+      expect(made(calls, ADD_OPTIONS)).toEqual([]);
+      expect(await page.locator('#add-key').isEnabled()).toBe(true);
+    },
+  }),
+  accountScene('21-synced', oneWay, { count: 1, mood: 'wave' }, {
+    api: { [LIST]: { json: [row(1, true)] } },
+    more: async page => {
+      expect(await page.locator('#keys .key-status.synced').count()).toBe(1);
+      expect(await textAt(page, '#ways-warning')).toBe('It’s synced to your other devices. Add a backup somewhere else in case you lose access to your password manager.');
+    },
+  }),
+  accountScene('22-added-more', 'Passkey saved. You have 3 ways in now!', { count: 3, label: 'Add a passkey', mood: 'jump' },
+    { api: { ...standby, [LIST]: { json: rows(2) }, [ADD_VERIFY]: { json: row(3) } }, act: addKey }),
+  accountScene('23-three', 'You have 3 ways in.', { count: 3, label: 'Add a passkey' }, {
+    more: async page => {
+      expect(await page.locator('#key-sky svg.key-mark').count()).toBe(3);
+      expect(await page.locator('#key-plus').count()).toBe(0);
+    },
+  }),
+  accountScene('24-many', 'You have 8 ways in.', { count: 8, label: 'Add a passkey' }, {
+    more: async page => {
+      expect(await page.locator('#key-sky svg.key-mark').count()).toBe(6);
+      expect(await textAt(page, '.key-overflow')).toBe('+2');
+    },
+  }),
+  accountScene('25-signed-out', '', { status: 'Signed out.' }, {
+    view: 'signed-out', act: page => page.locator('#account-sign-out').click(), api: { '/api/auth/sign-out': { json: {} } },
+  }),
+  accountScene('26-google-connected', oneWay, { count: 1 }, {
+    api: { ...linked, [CONFIG]: { json: { googleEnabled: true, workspaceConnectionsUrl: workspace } } },
+    more: async page => {
+      expect(await textAt(page, '#ways-in #google-status')).toBe('Google connected · northwind.example');
+      expect(await page.locator('#ways-in #disconnect-google').isVisible()).toBe(true);
+      expect(await page.locator('#account-sign-out + #workspace-link').getAttribute('href')).toBe(workspace);
+    },
+  }),
+  accountScene('27-google-first-passkey', '', { count: 0, label: 'Add a passkey', note: 'No passkeys yet. You sign in with Google.' }, {
+    api: { ...googleOn, ...linked, [SESSION]: sessionReply(290000, 'google') },
+    more: async (page, calls) => {
+      expect(await page.locator('#key-plus').isEnabled()).toBe(true);
+      // The page set its five-minute timer while loading, before any test clock could be put in
+      // (a clock installed now cannot fire it): the last ten seconds are waited for real.
+      await expect.poll(() => said(page), { timeout: 15000 }).toBe(googleOld);
+      expect(await page.locator('#ways-actions').isHidden()).toBe(true);
+      expect(made(calls, AUTH_OPTIONS)).toEqual([]);
+    },
+  }),
+  accountScene('28-google-first-stale', googleOld, { count: 0, note: 'No passkeys yet. You sign in with Google.' }, {
+    api: { ...googleOn, ...linked, [SESSION]: sessionReply(300000, 'google') },
+    more: async (page, calls) => {
+      expect(await page.locator('#ways-actions').isHidden()).toBe(true);
+      expect(await page.locator('#key-plus').count()).toBe(0);
+      expect(made(calls, AUTH_OPTIONS)).toEqual([]);
+    },
+  }),
+  ...[ADD_OPTIONS, ADD_VERIFY].map((path, index) => accountScene(`28-google-first-refused-${index}`, googleOld, { count: 0 }, {
+    api: { ...googleOn, ...linked, ...standby, [SESSION]: sessionReply(0, 'google'), [LIST]: { json: [] }, [path]: expiredProof },
+    act: addKey, refused: 1,
+    more: async (page, calls) => {
+      expect(await page.locator('#ways-actions').isHidden()).toBe(true);
+      expect(made(calls, AUTH_OPTIONS)).toEqual([]);
+    },
+  })),
+  accountScene('29-google-first-added', googleAdded, { count: 1, label: 'Add a backup passkey' }, {
+    api: { ...googleOn, ...linked, ...standby, [LIST]: { json: [] }, [SESSION]: sessionReply(0, 'google') }, act: addKey,
+    more: async (page, calls) => {
+      expect(await page.locator('.new-key').count()).toBe(1);
+      expect(made(calls, AUTH_OPTIONS)).toEqual([]);
+      await addKey(page);
+      await expect.poll(() => textAt(page, '#add-label')).toBe(confirmLabel);
+      expect(made(calls, ADD_OPTIONS)).toHaveLength(1);
+    },
+  }),
+  accountScene('30-google-available', oneWay, { count: 1 }, {
+    api: { ...googleOn, [METHODS]: { json: { googleLinked: false } } },
+    more: async page => {
+      expect(await textAt(page, '#google-status')).toBe('Google available');
+      expect(await page.locator('#connect-google').isVisible()).toBe(true);
+      expect(await page.locator('#workspace-link').isHidden()).toBe(true);
+    },
+  }),
+  accountScene('31-workspace-only', oneWay, { count: 1 }, {
+    api: { [CONFIG]: { json: { googleEnabled: false, workspaceConnectionsUrl: workspace } } },
+    more: async page => {
+      expect(await page.locator('#workspace-link').getAttribute('target')).toBe('_blank');
+      expect(await page.locator('#google-status').isHidden()).toBe(true);
+      expect(await page.locator('#connect-google').isHidden()).toBe(true);
+    },
+  }),
+  ...[
+    ['connected', 'Google connected.'], ['conflict', 'That Google account could not be linked.'],
+    ['failed', 'Could not connect Google. Try again.'],
+  ].map(([state, message]) => accountScene(`google-result-${state}`, message, { count: 1 }, {
+    query: `google=${state}`, api: { ...googleOn, ...linked },
+    more: async page => { expect(new URL(page.url()).search).toBe(''); },
+  })),
+  ...[
+    ['disconnected', 'unlink', 200, 'Google disconnected.'],
+    ['connect-stale', 'link', 403, 'Sign in again with a passkey before connecting Google.'],
+    ['disconnect-stale', 'unlink', 403, 'Sign in again before disconnecting Google.'],
+    ['last-method', 'unlink', 409, 'Add a passkey before disconnecting Google.'],
+  ].map(([name, operation, status, message]) => accountScene(`google-${name}`, String(message), { count: 1 }, {
+    api: { ...googleOn, ...linked, [METHODS]: status === 200
+      ? [{ json: { googleLinked: true } }, { json: { googleLinked: false } }]
+      : { json: { googleLinked: operation === 'unlink' } },
+      [`/api/auth/google/${operation}`]: status === 200 ? { json: {} } : retryRefused(Number(status)) },
+    act: page => page.locator(operation === 'link' ? '#connect-google' : '#disconnect-google').click(),
+    refused: status === 200 ? 0 : 1,
+  })),
+  accountScene('google-linked-no-domain-list-error', '', { note: 'Couldn’t load your passkeys.' }, {
+    api: { [CONFIG]: { json: { googleEnabled: true, workspaceConnectionsUrl: 'https://user@connections.example/' } },
+      [METHODS]: { json: { googleLinked: true } }, [LIST]: retryRefused(500) }, refused: 1,
+    more: async page => {
+      await expect.poll(() => textAt(page, '#google-status')).toBe('Google connected');
+      expect(await page.locator('#disconnect-google').isVisible()).toBe(true);
+      expect(await page.locator('#workspace-link').isHidden()).toBe(true);
+    },
+  }),
+  accountScene('google-methods-error', oneWay, { count: 1 }, {
+    api: { [METHODS]: retryRefused(500), [CONFIG]: { json: { googleEnabled: true, workspaceConnectionsUrl: workspace } } },
+    refused: 1, more: async page => {
+      expect(await page.locator('#workspace-link').isVisible()).toBe(true);
+      expect(await page.locator('#connect-google').locator('..').isHidden()).toBe(true);
+    },
+  }),
+  accountScene('google-config-error', oneWay, { count: 1 },
+    { api: { ...linked, [CONFIG]: retryRefused(500) }, refused: 1 }),
 ];
 
 // The browser's own passkey prompt cannot be pictured, so each state scripts its outcome.
-const authenticator = (mode: string) => `(() => {
-  const mode = ${JSON.stringify(mode)};
-  if (mode === 'none') { delete window.PublicKeyCredential; return; }
-  const credential = { toJSON: () => ({ id: 'stub', rawId: 'stub', type: 'public-key', response: {}, clientExtensionResults: {} }) };
-  const answer = () => mode === 'pending' ? new Promise(() => {}) :
-    mode === 'cancel' ? Promise.reject(new DOMException('The request was cancelled.', 'NotAllowedError')) :
-    Promise.resolve(credential);
-  Object.defineProperty(navigator, 'credentials', { configurable: true, value: { get: answer, create: answer } });
+const authenticator = (mode: Scene['passkey']) => `(() => {
+  const fixture = ${JSON.stringify(typeof mode === 'object' ? mode : { get: mode, create: mode })};
+  if (fixture.get === 'none') { delete window.PublicKeyCredential; return; }
+  const credential = {
+    response: fixture.flags === undefined ? {} : { getAuthenticatorData: () => {
+      const data = new Uint8Array(37);
+      data[32] = fixture.flags;
+      return data.buffer;
+    } },
+    toJSON: () => ({ id: 'stub', rawId: 'stub', type: 'public-key', response: {}, clientExtensionResults: {} })
+  };
+  const errors = { cancel: 'NotAllowedError', abort: 'AbortError', duplicate: 'InvalidStateError' };
+  const answer = mode => () => mode === 'pending' ? new Promise(() => {}) :
+    errors[mode] ? Promise.reject(new DOMException('Test prompt result', errors[mode])) : Promise.resolve(credential);
+  Object.defineProperty(navigator, 'credentials', {
+    configurable: true, value: { get: answer(fixture.get), create: answer(fixture.create) }
+  });
 })()`;
 
 async function stage(context: any, origin: string, scene: Scene, phone = false) {
+  if (stopped.has(context)) throw new Error(`${scene.name}: staged in a context whose clock an earlier state paused`);
   const page = await context.newPage();
   const calls: Call[] = [];
   const turns: Record<string, number> = {};
@@ -1933,6 +2656,7 @@ async function stage(context: any, origin: string, scene: Scene, phone = false) 
   const healthy: Record<string, Reply> = {
     '/api/id/config': { json: { phoneEnabled: false, whatsappEnabled: false } },
     '/api/auth/get-session': { json: null },
+    [METHODS]: { json: { hasPasskey: false, passkeyCount: 0, googleLinked: false, verifiedDomain: null } },
     '/api/auth/oauth2/public-client-prelogin': { json: { client_id: 'automagik-cloud', client_name: 'Automagik Cloud' } },
   };
   await page.route(`${origin}/api/**`, (route: any) => {
@@ -1944,13 +2668,17 @@ async function stage(context: any, origin: string, scene: Scene, phone = false) 
     const reply = Array.isArray(scripted) ? scripted[Math.min(turn, scripted.length) - 1] : scripted;
     if (reply.hang) return undefined;
     if (reply.drop) return route.abort('failed');
-    const json = typeof reply.json === 'function' ? reply.json() : reply.json;
+    const json = typeof reply.json === 'function' ? reply.json(origin) : reply.json;
     return route.fulfill({
       status: reply.status ?? 200, headers: reply.headers,
       contentType: reply.body === undefined ? 'application/json' : 'text/html',
       body: reply.body ?? JSON.stringify(json ?? null),
     });
   });
+  if (scene.localAvatar) {
+    await page.route(origin + alternatePhoto,
+      (route: Route) => route.fulfill({ path: resolve('pages/assets/icon.png'), contentType: 'image/png' }));
+  }
   // The product's callback is not this service: answer with no content, so the browser
   // stays on the page and its last state can be seen.
   await page.route('https://cloud.example.com/**', (route: any) => route.fulfill({ status: 204 }));
@@ -1961,11 +2689,41 @@ async function stage(context: any, origin: string, scene: Scene, phone = false) 
       throw new Error(`${scene.name}: ${error.message}\n${seen.errors.join('\n')}`);
     });
   }
-  await scene.act?.(page);
+  if (scene.page === 'account' && scene.act) {
+    await page.locator('#ways-in[aria-busy=false]:visible').waitFor();
+  }
+  await scene.act?.(page, calls);
+  if (scene.destination) await page.waitForURL(`${origin}/${scene.destination}`);
   // The pointer leaves the card, so no button is pictured or measured under it.
   await page.mouse.move(1, 1);
-  await page.locator(`#card [data-view="${scene.view}"]:not([hidden])`).waitFor();
-  await expect.poll(() => said(page), { timeout: 10000 }).toBe((phone && scene.sayOnPhone) || scene.say);
+  await viewAt(page, scene.view).waitFor();
+  await expect.poll(() => said(page), { timeout: 10000, message: scene.name }).toBe((phone && scene.sayOnPhone) || scene.say);
+  if (scene.ways) {
+    const { count, skeletons, status, mood, label, note } = scene.ways;
+    if (status) {
+      await expect.poll(() => textAt(page, '#account-status')).toBe(status);
+      for (const id of ['host', 'ways-in', 'account-session', 'workspace-link']) {
+        expect(await page.locator(`#${id}`).isHidden()).toBe(true);
+      }
+      expect(await page.locator('#account-sign-in').getAttribute('href')).toBe('/sign-in?return_to=/account');
+    } else {
+      const loading = skeletons !== undefined;
+      await page.locator(`#ways-in[aria-busy=${loading}]:visible`).waitFor();
+      if (skeletons !== undefined) {
+        expect(await page.locator('#keys .key-skeleton').count()).toBe(skeletons);
+        expect(await page.locator('#key-sky').isHidden()).toBe(true);
+        expect(await page.locator('#ways-actions').isHidden()).toBe(true);
+      }
+      if (count !== undefined) {
+        expect(await textAt(page, '#keys-count')).toBe(`${count} ${count === 1 ? 'passkey' : 'passkeys'}`);
+        expect(await page.locator('#keys .key-name').count()).toBe(count);
+      }
+      if (mood) expect(await page.locator('#scene').getAttribute('data-mood')).toBe(mood);
+      if (label) await expect.poll(() => textAt(page, '#add-label')).toBe(label);
+      if (note) await expect.poll(() => textAt(page, '#ways-note')).toBe(note);
+      if (!scene.say) expect(await page.locator('#say').isHidden()).toBe(true);
+    }
+  }
   await page.evaluate('document.fonts.ready.then(() => true)');
   return { page, seen, calls };
 }
@@ -1979,9 +2737,8 @@ describe('pages: every state', () => {
     // Every state in a desk browser's narrow window; the WhatsApp states again on a phone,
     // where a button takes the place of the code to scan.
     for (const phone of [false, true]) {
-      const context = await browser.newContext({
-        viewport: { width: 390, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}),
-      });
+      const options = { viewport: { width: 390, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) };
+      let context = await browser.newContext(options);
       for (const scene of chosen.filter(scene => !phone || scene.name.includes('whatsapp'))) {
         const label = `${scene.name}${phone ? ' on a phone' : ''}`;
         const { page, seen, calls } = await stage(context, origin, scene, phone);
@@ -1993,13 +2750,15 @@ describe('pages: every state', () => {
           await page.setViewportSize({ width, height: 700 });
           const overflow = await page.evaluate('document.documentElement.scrollWidth - window.innerWidth');
           expect(overflow, `${label} at ${width}`).toBeLessThanOrEqual(0);
-          const clipped = await page.evaluate(`[...document.querySelectorAll('#card .button, #card .link, #card h1, #say, #wa-code')]
+          const clipped = await page.evaluate(`[...document.querySelectorAll(
+            '#card .button, #card .link, #card h1, #say, #wa-code, #ways-in .button, #ways-in .link, #account-session .link')]
             .filter(node => node.offsetParent && node.scrollWidth > node.clientWidth + 1).map(node => node.id)`);
           expect(clipped, `${label} at ${width}`).toEqual([]);
         }
         expectOnlyContract(seen, origin, ['https://cloud.example.com/auth/callback']);
         expectErrors(seen, scene.refused ?? 0);
         await page.close();
+        context = await unpaused(context, options);
       }
       await context.close();
     }
@@ -2186,15 +2945,18 @@ describe('pages: every state', () => {
     ];
     for (const size of sizes) {
       for (const scheme of size.schemes) {
-        const context = await browser.newContext({
+        const options = {
           viewport: { width: size.width, height: size.height }, deviceScaleFactor: size.scale,
           colorScheme: scheme, hasTouch: size.width < 700, isMobile: size.width < 700,
-        });
+        };
+        let context = await browser.newContext(options);
         for (const scene of chosen) {
           const { page } = await stage(context, origin, scene, size.width < 700);
           await page.waitForTimeout(350);
-          await page.screenshot({ path: resolve(shots, `${scene.name}-${size.width}-${scheme}.png`), fullPage: size.width === 320 });
+          await page.screenshot({ path: resolve(shots, `${scene.name}-${size.width}-${scheme}.png`),
+            fullPage: size.width === 320 || scene.page === 'account' || scene.destination === 'account' });
           await page.close();
+          context = await unpaused(context, options);
         }
         await context.close();
       }

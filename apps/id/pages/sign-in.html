@@ -50,7 +50,7 @@
     <div class="view" data-view="passkey" hidden>
       <div class="stack">
         <button class="button primary" id="use-passkey" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="4.5"/><path d="M12.5 12H21v3.5M17 12v2.6"/></svg>
+          <svg class="key-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="4.5"/><path d="M12.5 12H21v3.5M17 12v2.6"/></svg>
           <span data-label>Continue with a passkey</span>
         </button>
         <button class="button secondary" id="create-passkey" type="button">
@@ -68,8 +68,17 @@
         </div>
       </div>
       <p class="wait" id="passkey-wait" hidden></p>
+      <div class="passkey-help">
+        <button class="link" id="stuck-toggle" type="button" aria-expanded="false" aria-controls="stuck-steps">Can’t find your passkey?</button>
+        <ol class="steps" id="stuck-steps" role="list" hidden>
+          <li>Try the device, browser profile or password manager where you made it.</li>
+          <li>Made it on your phone? In the browser’s prompt, choose to use a phone or tablet and scan the code.</li>
+          <li>Still stuck? Ask the person who invited you, or Automagik support, for a one-time recovery link.</li>
+        </ol>
+      </div>
     </div>
 
+    <template id="google-slot"></template>
     <div class="stack google-offer" id="google-offer" hidden>
       <button class="button secondary" id="use-google" type="button">
         <span data-label>Continue with Google</span>
@@ -123,13 +132,33 @@
 
     <!-- Signed in, on the way back to the product. -->
     <div class="view" data-view="going" hidden>
+      <p class="note" id="going-note" hidden></p>
+      <p class="who saved-chip" id="saved-chip" hidden>
+        <svg class="key-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="4.5"/><path d="M12.5 12H21v3.5M17 12v2.6"/></svg>
+        <span id="account-address"></span>
+      </p>
       <p class="going"><span class="spin" aria-hidden="true"></span><span id="going-text">Taking you back…</span></p>
     </div>
 
+    <div class="saved-progress" id="saved-progress" aria-hidden="true" hidden></div>
+
     <!-- Signed in with nowhere to go back to. -->
     <div class="view" data-view="done" hidden>
-      <p class="note">You can close this page.</p>
+      <div class="key-sky saved-mini" id="saved-mini" aria-hidden="true" hidden>
+        <svg class="key-sky-art" viewBox="0 0 100 64" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+          <path class="sky-line open-line" d="M9 36 L28 28"/>
+        </svg>
+        <svg class="key-mark" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+          <circle class="node node-cyan" cx="10" cy="10" r="8"/>
+        </svg>
+        <span class="key-empty key-mark"></span>
+      </div>
+      <p class="note" id="done-note">You can close this page.</p>
       <div class="stack">
+        <a class="button primary" id="backup-link" hidden href="/account#ways-in">
+          <svg class="key-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="4.5"/><path d="M12.5 12H21v3.5M17 12v2.6"/></svg>
+          <span>Add a backup passkey</span>
+        </a>
         <button class="button secondary" id="sign-out" type="button"><span data-label>Sign out</span></button>
       </div>
     </div>

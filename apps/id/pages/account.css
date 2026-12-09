@@ -70,13 +70,3 @@
 .account-status[data-error] {
   color: var(--bad);
 }
-
-.account-session h2 {
-  margin: 8px 0;
-  font: 800 1.05rem/1.3 var(--head);
-}
-
-.account-session .note {
-  margin: 4px 0;
-  overflow-wrap: anywhere;
-}
