@@ -290,7 +290,7 @@ test("release preflight runs the strict app gate; PR CI keeps the default", () =
   assert.doesNotMatch(step("ci.yml", "Every pack mod loads in herdr-app"), /--strict/);
 });
 
-test("CI hands the standalone check the kept herdr-app on the Node 24 leg only; the release does not opt in", () => {
+test("CI hands the standalone check the kept herdr-app on the release Node leg only; the release does not opt in", () => {
   const text = readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8");
   const job = text.slice(text.indexOf("\n  herdr:\n"), text.indexOf("\n  scheduler:\n"));
   const step = (name) => {
@@ -300,10 +300,10 @@ test("CI hands the standalone check the kept herdr-app on the Node 24 leg only; 
   };
   const app = step("Every pack mod loads in herdr-app");
   assert.match(app, /^        id: app$/m);
-  assert.match(app, /^        if: matrix.node == '24' && matrix.shard == 1$/m);
+  assert.match(app, /^        if: matrix\.node == needs\.nodes\.outputs\.release && matrix\.shard == 1$/m);
   const tests = step("Tests");
   assert.ok(tests.includes("AUTOMAGIK_HERDR_APP_CHECK: >-\n"
-    + "            ${{ matrix.node == '24' && matrix.shard == 1 &&\n"
+    + "            ${{ matrix.node == needs.nodes.outputs.release && matrix.shard == 1 &&\n"
     + "                steps.app.outputs.outcome != 'unverified' && '1' || '' }}"));
   assert.ok(tests.includes("HERDR_APP_BIN: ${{ steps.app.outputs.bin }}"));
   for (const file of [".github/workflows/release.yml", ".github/workflows/release-verify.yml", "scripts/release-verification.mjs", "scripts/release-gates.sh"]) {

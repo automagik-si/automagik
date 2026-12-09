@@ -10,6 +10,6 @@
     "scripts/node-versions.test.ts enforces the file, the matrix expression and the release pin",
     "together; do not add a Node pin to either workflow outside this file."
   ],
-  "ci": ["22", "24", "24.9.0"],
+  "ci": ["22", "24.9.0"],
   "release": "24.9.0"
 }

@@ -238,6 +238,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.read.outputs.matrix }}
+      # The exact release version, so a job can name the release leg without a second literal.
+      release: ${{ steps.read.outputs.release }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -260,6 +262,7 @@ jobs:
             exit 1
           fi
           echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+          echo "release=${release}" >> "$GITHUB_OUTPUT"
 
   repo:
     # One version everywhere, release tooling tests and lint, and the market index: DSH's own
@@ -935,7 +938,7 @@ jobs:
     # module.registerHooks (22.15+).
     # Only when herdr/ changed, or the workflows and lane tooling that test and pack it: the
     # `changes` job's herdr output decides it before this job takes a runner.
-    name: herdr pack (Node ${{ matrix.node }}, shard ${{ matrix.shard }}/2)
+    name: herdr pack (Node ${{ matrix.node }}, shard ${{ matrix.shard }}/3)
     needs: [changes, nodes]
     if: ${{ !cancelled() && needs.changes.outputs.herdr != 'false' }}
     runs-on: >-
@@ -961,15 +964,17 @@ jobs:
           || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
         ) || 'ubuntu-24.04'
       }}
-    # Unsharded legs reached 30 minutes (run 46153520338). Splitting out cli and worker gives
-    # each Node version two runners, with the 30-minute limit covering runner and apt variance.
+    # Unsharded legs reached 30 minutes (run 46153520338), and so did the Node 22 legs of the
+    # two-way split. Three shards give each Node version three runners: cli and worker on one,
+    # the other files balanced by size over two, with the 30-minute limit covering runner and
+    # apt variance.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       # One list for CI and the release (#1645): .github/node-versions.json.
       matrix:
         node: ${{ fromJSON(needs.nodes.outputs.matrix) }}
-        shard: [1, 2]
+        shard: [1, 2, 3]
     defaults:
       run:
         working-directory: herdr
@@ -987,7 +992,7 @@ jobs:
       # of fetching them again; the key carries the hosted image (ImageOS/ImageVersion) and a
       # suffix to bump when this step changes. A miss still installs, bounded below.
       - name: Prepare the apt archive cache
-        if: matrix.node == '24' && matrix.shard == 1
+        if: matrix.node == needs.nodes.outputs.release && matrix.shard == 1
         id: image
         run: |
           set -euo pipefail
@@ -1000,7 +1005,7 @@ jobs:
           sudo chmod -R u+rwX /var/cache/apt/archives
 
       - name: Restore the herdr-app package cache
-        if: matrix.node == '24' && matrix.shard == 1
+        if: matrix.node == needs.nodes.outputs.release && matrix.shard == 1
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /var/cache/apt/archives
@@ -1010,16 +1015,18 @@ jobs:
       # regional mirror that is down (run 44534018166). Rewrite the host to the canonical
       # archive before `apt-get update` so a dead mirror cannot red this job.
       - name: Point apt at the canonical Ubuntu archive
-        if: matrix.node == '24' && matrix.shard == 1
+        if: matrix.node == needs.nodes.outputs.release && matrix.shard == 1
         run: bash "$GITHUB_WORKSPACE/.github/scripts/apt-canonical-sources.sh"
 
       # The app's own mod loader, not a stand-in: every PACK_MODS mod of the pack built from this
       # commit must load in the pinned Linux herdr-app. #624's node:url import passed the pack's
       # tests and failed only here, so this runs before them and prints herdr-app's own output.
-      # One matrix leg is enough: the loader does not depend on the job's Node. libxkbcommon-x11-0
+      # One matrix leg is enough: the loader does not depend on the job's Node. It is the release
+      # Node's leg, named by the `nodes` job's output and never by a literal, so a change to
+      # .github/node-versions.json cannot leave this check with no leg to run on. libxkbcommon-x11-0
       # is the app's one missing library (libxcb-xkb1 comes with it); check needs no X server.
       - name: herdr-app system libraries
-        if: matrix.node == '24' && matrix.shard == 1
+        if: matrix.node == needs.nodes.outputs.release && matrix.shard == 1
         run: |
           set -euo pipefail
           sudo chown -R _apt:root /var/cache/apt/archives
@@ -1124,7 +1131,7 @@ jobs:
       # standalone check.
       - name: Every pack mod loads in herdr-app
         id: app
-        if: matrix.node == '24' && matrix.shard == 1
+        if: matrix.node == needs.nodes.outputs.release && matrix.shard == 1
         working-directory: .
         run: node .github/scripts/herdr-app-check.mjs --keep-app
 
@@ -1138,7 +1145,7 @@ jobs:
           # AUTOMAGIK_HERDR_APP_CHECK=1 and HERDR_APP_BIN naming the app. It lives in shard 1, which
           # runs the pinned build on the app-check leg. An unverified feed skips the real check.
           AUTOMAGIK_HERDR_APP_CHECK: >-
-            ${{ matrix.node == '24' && matrix.shard == 1 &&
+            ${{ matrix.node == needs.nodes.outputs.release && matrix.shard == 1 &&
                 steps.app.outputs.outcome != 'unverified' && '1' || '' }}
           HERDR_APP_BIN: ${{ steps.app.outputs.bin }}
         run: |
@@ -1155,8 +1162,16 @@ jobs:
             test/worker-report.test.mjs
             test/worker-reap-skills.test.mjs
           )
+          # standalone-check.test.mjs goes to shard 1 first: only that shard has the real herdr-app
+          # (AUTOMAGIK_HERDR_APP_CHECK above). Every other file outside `slow` goes, largest first
+          # (byte size, then name in the C locale), to whichever of shards 1 and 3 holds fewer
+          # bytes so far: the same files always give the same split.
+          pinned=test/standalone-check.test.mjs
           rest=()
           for file in "${all[@]}"; do
+            if [[ "$file" == "$pinned" ]]; then
+              continue
+            fi
             in_slow=0
             for s in "${slow[@]}"; do
               if [[ "$file" == "$s" ]]; then
@@ -1168,16 +1183,38 @@ jobs:
               rest+=("$file")
             fi
           done
+          rest1=("$pinned")
+          rest3=()
+          bytes1=0
+          if [[ -f "$pinned" ]]; then
+            bytes1=$(($(wc -c < "$pinned")))
+          fi
+          bytes3=0
+          if (( ${#rest[@]} > 0 )); then
+            # One `wc` for every file; it adds a `total` line when it is given more than one.
+            while IFS=$'\t' read -r size file; do
+              if (( bytes1 <= bytes3 )); then
+                rest1+=("$file")
+                bytes1=$((bytes1 + size))
+              else
+                rest3+=("$file")
+                bytes3=$((bytes3 + size))
+              fi
+            done < <(LC_ALL=C wc -c "${rest[@]}" | awk '$2 != "total" { print $1 "\t" $2 }' |
+                       LC_ALL=C sort -t $'\t' -k1,1nr -k2,2)
+          fi
+          echo "Herdr test shards: 1 has ${#rest1[@]} files (${bytes1} bytes), 2 has ${#slow[@]} files, 3 has ${#rest3[@]} files (${bytes3} bytes)"
           # Sort without deduplicating so missing and duplicate files both fail the Tests step.
-          if (( ${#rest[@]} == 0 )) ||
-              ! diff -u <(printf '%s\n' "${all[@]}" | sort) \
-                        <(printf '%s\n' "${rest[@]}" "${slow[@]}" | sort); then
+          if (( ${#rest1[@]} == 0 || ${#rest3[@]} == 0 )) ||
+              ! diff -u <(printf '%s\n' "${all[@]}" | LC_ALL=C sort) \
+                        <(printf '%s\n' "${rest1[@]}" "${slow[@]}" "${rest3[@]}" | LC_ALL=C sort); then
             echo '::error::The Herdr test shards must cover every test/*.test.mjs file once'
             exit 1
           fi
           case "$SHARD" in
-            1) exec node --test "${rest[@]}" ;;
+            1) exec node --test "${rest1[@]}" ;;
             2) exec node --test "${slow[@]}" ;;
+            3) exec node --test "${rest3[@]}" ;;
             *) echo "::error::Unknown Herdr test shard: $SHARD"; exit 1 ;;
           esac
 
