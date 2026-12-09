@@ -1470,7 +1470,7 @@ async function verifyModels(page, context, desktop) {
   const ctCallout = page.locator('#alex-context-tax-callout')
   await ctCallout.locator('a[href="/alexandria/benchmarks/#context-tax"]').waitFor()
   assert.equal(await ctCallout.isVisible(), true)
-  assert.match(await ctCallout.innerText(), /Zero measured context rot to 234K[\s\S]*169× cheaper[\s\S]*184 trials/)
+  assert.match(await ctCallout.innerText(), /100% agentic & ≥96% RULER-4 to 234K[\s\S]*169× cheaper[\s\S]*184\/184 trials/)
 
   const zeloHost = page.locator('#zelo-demo-host')
   await zeloHost.locator('#zelo-live-pill').waitFor()
@@ -1614,16 +1614,46 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.doesNotMatch(visibleMainText, /\bundefined\b|\bNaN\b/)
 
   // 1. Scoreboard plinth
-  // 0. Context Tax Calibrated for Alex (3-tab interactive SVG chart + LangWatch attribution)
+  // 0. Context Tax Calibrated for Alex (3-tab interactive SVG chart, focus retention, zero SVG clipping)
   const ctHost = page.locator('#context-tax-host')
-  assert.match(await ctHost.innerText(), /184 \/ 184[\s\S]*169× cheaper[\s\S]*99\.3%[\s\S]*100%/)
+  assert.match(await ctHost.innerText(), /184 \/ 184[\s\S]*99\.1% RULER-4[\s\S]*169× cheaper[\s\S]*99\.3%[\s\S]*100%/)
   assert.equal(await ctHost.locator('a[href="https://langwatch.ai/blog/context-tax-when-to-compact"]').count(), 1)
+  assert.equal(await ctHost.locator('svg.ct-svg').getAttribute('role'), 'group')
+  const assertNoSvgClip = async label => {
+    const clipped = await ctHost.locator('svg.ct-svg').evaluate(svg => {
+      const vb = svg.viewBox.baseVal
+      const bad = []
+      for (const el of svg.querySelectorAll('text')) {
+        const box = el.getBBox()
+        if (box.x < -0.5 || box.x + box.width > vb.width + 0.5) {
+          bad.push({ text: el.textContent, x: Math.round(box.x), right: Math.round(box.x + box.width), max: vb.width })
+        }
+      }
+      return bad
+    })
+    assert.deepEqual(clipped, [], `Context Tax SVG text clipped on ${label}`)
+  }
+  await assertNoSvgClip('quality')
   assert.equal(await ctHost.locator('#context-tax-tabs button[value="quality"]').getAttribute('aria-pressed'), 'true')
-  await ctHost.locator('#context-tax-tabs button[value="economics"]').click()
-  assert.equal(await ctHost.locator('#context-tax-tabs button[value="economics"]').getAttribute('aria-pressed'), 'true')
+
+  const econBtn = ctHost.locator('#context-tax-tabs button[value="economics"]')
+  await econBtn.focus()
+  await page.keyboard.press('Enter')
+  assert.equal(await econBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('value')), 'economics', 'tab click/Enter preserves keyboard focus')
+  await assertNoSvgClip('economics')
   assert.match(await text(page, '#context-tax-readout'), /169\.2× cheaper[\s\S]*99\.31%/)
-  await ctHost.locator('#context-tax-tabs button[value="compaction"]').click()
-  assert.equal(await ctHost.locator('#context-tax-tabs button[value="compaction"]').getAttribute('aria-pressed'), 'true')
+
+  const firstEconPt = ctHost.locator('svg.ct-svg [data-ct-idx="0"]')
+  await firstEconPt.focus()
+  await page.keyboard.press('Enter')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-ct-idx')), '0', 'point selection preserves keyboard focus')
+  assert.match(await text(page, '#context-tax-readout'), /29\.5× cheaper[\s\S]*95\.55%/)
+
+  const compBtn = ctHost.locator('#context-tax-tabs button[value="compaction"]')
+  await compBtn.click()
+  assert.equal(await compBtn.getAttribute('aria-pressed'), 'true')
+  await assertNoSvgClip('compaction')
   assert.match(await text(page, '#context-tax-readout'), /4K digest \+ 32K verbatim tail[\s\S]*100%/)
   await ctHost.locator('#context-tax-tabs button[value="quality"]').click()
 

@@ -4637,8 +4637,11 @@ test('Context Tax calibration for Alex validates bundled receipts, summary math,
   const summary = contextTaxSummary(cal)
   assert.ok(summary)
   assert.equal(summary.totalTrials, 184)
+  assert.equal(summary.completedTrials, 184)
   assert.equal(summary.totalErrors, 0)
   assert.ok(summary.rulerMean >= 99.0 && summary.rulerMean <= 100.0)
+  assert.equal(summary.rulerMin, 96.25)
+  assert.equal(summary.agenticMin, 100)
   assert.equal(formatContextK(summary.maxContextTested), '234K')
   assert.equal(summary.deepestEcon.cost_advantage_x, 169.2)
   assert.equal(formatMicroUsd(summary.deepestEcon.self_hosted_usd_per_step), '$0.00046')
@@ -4646,7 +4649,9 @@ test('Context Tax calibration for Alex validates bundled receipts, summary math,
   assert.equal(summary.tailArm.recent_verbatim_pct, 100)
   assert.ok(summary.kvReduction > 4.9 && summary.kvReduction < 5.2)
 
-  // Null/partial payload degrades cleanly without throwing.
+  // Null/partial payload (including missing model/reference) degrades cleanly without throwing.
   assert.equal(contextTaxSummary(null), null)
   assert.equal(contextTaxSummary({ ruler_curve: [] }), null)
+  assert.equal(contextTaxSummary({ ...cal, model: null }), null)
+  assert.equal(contextTaxSummary({ ...cal, reference: null }), null)
 })

@@ -5639,7 +5639,7 @@ td button { font-size: 0.8rem; }
   stroke-dasharray: 4 3;
 }
 .ct-band-label {
-  fill: var(--gold);
+  fill: var(--text);
   font-family: "IBM Plex Mono", ui-monospace, monospace;
   font-size: 10.5px;
   font-weight: 600;
