@@ -428,8 +428,10 @@ test("#2451 a template redirect before its pin keeps the pin and still refuses O
     const r = s.cli(args);
     assert.equal(r.code, code, `${command}: ${r.err}`);
     if (code === 0) {
-      const pane = s.hcState().terminals.find((p) => p.address === r.json().terminal);
-      assert.deepEqual(pane.argv, ["sh", "-c", command]);
+      const run = s.runs()[0];
+      const cwd = run[run.indexOf("--cwd") + 1];
+      const path = agySettingsFile(agySettingsDir(s.app), ID.dev, "worker", "dev", cwd);
+      assert.deepEqual(runArgv(run), ["/usr/bin/env", "sh", "-c", `${command} "$@"`, "sh", "--settings", path, "do the task"]);
     } else {
       assert.equal(r.json().refused, "opus-via-antigravity");
       assert.equal(git(s.project, "branch", "--list", branch), "");
