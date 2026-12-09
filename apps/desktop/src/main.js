@@ -615,7 +615,7 @@ async function lookOnce() {
   if (!app.isPackaged || !laneProfile || !laneDsh || laneTrial === 'applied' || laneTrial === 'trial' || laneApplying) return Boolean(laneReady)
   for (const publisher of PUBLISHERS) {
     try {
-      const found = await checkLane({ publisher, onDecision: (decision, version) => laneDecisions.set(publisher.publisher, { ...decision, version }), appVersion: app.getVersion(), dshVersion: laneDsh, installed: installedVersions(laneProfile, publisher.plugins), ...laneMemory(home, publisher.publisher) })
+      const found = await checkLane({ publisher, onDecision: (decision, version) => laneDecisions.set(publisher.publisher, { ...decision, version }), log: laneLog, appVersion: app.getVersion(), dshVersion: laneDsh, installed: installedVersions(laneProfile, publisher.plugins), ...laneMemory(home, publisher.publisher) })
       publishUpdate()
       if (!found || stagedVersion(home, publisher.publisher) === found.version) continue
       laneLog(`lane: ${publisher.publisher} ${found.version} is out; downloading ${found.plugins.map(plugin => `${plugin.name} ${plugin.version}`).join(', ')}`)
@@ -801,10 +801,13 @@ function watchUpdates() {
 }
 
 // The update shows in the page's sidebar (the Bot team's, bottom left, as in DSH's own app),
-// through the page's preload (preload.cjs `omniDesktop.updates`).
+// through the page's preload (preload.cjs `omniDesktop.updates`). From the deb, a lane held for
+// the app's line says so beside the release that is out (frame.js updatePresentation).
 const presentUpdate = () => ({ ...updatePresentation(update, {
   checking, failed: checkFailed, plugins: laneReady?.version, fetching: laneFetching,
   lane: { changes: laneApplying ?? laneWaiting, auto: readAutoApply(settingsFileOf(home)), applying: Boolean(laneApplying) },
+  mode: updateMode({ packaged: app.isPackaged, platform: process.platform, env: process.env }),
+  waiting: [...laneDecisions.values()].find(decision => decision.reason === 'app-line'), appVersion: app.getVersion(),
 }), ...(forceState ? { force: forceState } : {}) })
 function publishUpdate() {
   if (page && !page.webContents.isDestroyed()) page.webContents.send('automagik-updates', presentUpdate())

@@ -82,11 +82,42 @@ export const WINDOW_ACTIONS = new Set(['minimize', 'maximize', 'close', 'menu'])
  * failure? }, the app alone) and `plugins` ({ phase, changes, auto, percent? }, phase one of
  * idle, downloading, ready, installing). The fields above stay as they were, for a Bot team that
  * reads only those.
+ *
+ * Given `mode` (update.js updateMode), `waiting` (the lane's decision, lane.js laneDecision) and
+ * `appVersion` (this app's), a copy installed from the deb (`notify`: it downloads nothing) whose
+ * plugins the lane holds for a newer line than the app's ('app-line') says so where the release
+ * of that line is out: the available phase carries `notice: { code: 'app-line', line, app }`,
+ * which the Bot team's pill words in the reader's language ("Plugins 3.191 wait for the app 3.191.
+ * Install the package to update."). Any other mode, reason or phase stays exactly as it was.
  */
-export function updatePresentation(update, { checking = false, failed = false, plugins, fetching, lane } = {}) {
-  const legacy = lane?.applying ? { phase: 'installing', version: plugins, kind: 'plugins' } : legacyPresentation(update, { checking, failed, plugins, fetching })
+export function updatePresentation(update, { checking = false, failed = false, plugins, fetching, lane, mode, waiting, appVersion } = {}) {
+  const notice = appLineNotice({ mode, waiting, appVersion, release: update?.version })
+  const legacy = lane?.applying ? { phase: 'installing', version: plugins, kind: 'plugins' } : legacyPresentation(update, { checking, failed, plugins, fetching, notice })
   if (!lane) return legacy
-  return { ...legacy, app: legacyPresentation(update, { checking, failed }), plugins: pluginsPresentation({ lane, fetching }) }
+  return { ...legacy, app: legacyPresentation(update, { checking, failed, notice }), plugins: pluginsPresentation({ lane, fetching }) }
+}
+
+// What the deb's sidebar is told of plugins the lane holds for the app's line, or null: the reason,
+// the lane's line and the app's, never a sentence. Only where installing the release that is out
+// moves the plugins: the lane's line is after the app's (a lane for an older line, from a
+// prerelease or another channel, waits for nothing a package brings), and that release is on the
+// lane's line. A line goes only when it is a line (3.N), never text the lane could put there.
+function appLineNotice({ mode, waiting, appVersion, release }) {
+  if (mode !== 'notify' || waiting?.reason !== 'app-line') return null
+  const wanted = typeof waiting.line === 'string' && LINE.test(waiting.line) ? waiting.line : null
+  const app = lineOf(appVersion)
+  if (!wanted || !app || !laterLine(wanted, app) || lineOf(release) !== wanted) return null
+  return { code: 'app-line', line: wanted, app }
+}
+
+const LINE = /^\d{1,9}\.\d{1,9}$/
+// The 3.N line of a version, or null.
+const lineOf = version => /^(\d{1,9})\.(\d{1,9})\./.exec(typeof version === 'string' ? version : '')?.slice(1, 3).join('.') ?? null
+// Whether line `a` comes after line `b`, as numbers: 3.10 is after 3.9.
+const laterLine = (a, b) => {
+  const [major, minor] = a.split('.').map(Number)
+  const [otherMajor, otherMinor] = b.split('.').map(Number)
+  return major !== otherMajor ? major > otherMajor : minor > otherMinor
 }
 
 const VERSION_TEXT = /^\d+\.\d+\.\d+[0-9A-Za-z.+-]{0,40}$/
@@ -147,14 +178,14 @@ function bytesOf(update) {
   return Number.isFinite(transferred) && Number.isFinite(total) && total > 0 ? { transferred, total } : {}
 }
 
-function legacyPresentation(update, { checking, failed, plugins, fetching }) {
+function legacyPresentation(update, { checking, failed, plugins, fetching, notice }) {
   const version = update?.version ? { version: update.version } : {}
   if (update?.state === 'restarting') return { phase: 'installing', ...version }
   if (update?.state === 'ready') return { phase: 'ready', ...version }
   // Plugins the lane staged (lane.js) are ready too: a start puts them in, in a few seconds.
   if (plugins && update?.state !== 'downloading' && update?.state !== 'available') return { phase: 'ready', version: plugins, kind: 'plugins' }
   if (update?.state === 'downloading') return { phase: 'downloading', ...version, percent: Math.floor(update.percent ?? 0), ...bytesOf(update) }
-  if (update?.state === 'available') return { phase: 'available', ...version }
+  if (update?.state === 'available') return { phase: 'available', ...version, ...(notice ? { notice } : {}) }
   // Plugins the lane is downloading: the sidebar shows them coming, not only once staged.
   if (fetching) return { phase: 'downloading', version: fetching.version, percent: Math.floor(fetching.percent ?? 0), kind: 'plugins' }
   if (checking) return { phase: 'checking' }

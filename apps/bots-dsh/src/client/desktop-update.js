@@ -55,12 +55,33 @@ function downloadPill(state) {
   return { label, title: label, busy: true }
 }
 
+// A copy installed from the deb downloads no app update, and the plugin lane waits for the app's
+// line (apps/desktop src/frame.js updatePresentation `notice: { code: 'app-line', line, app }`):
+// the pill says why the plugins do not move and what updates them. Worded here, in the reader's
+// language. Only where installing the release that is out moves them: the lane's line is after
+// the app's (as numbers, 3.10 after 3.9) and that release (`version`) is on it. A line that is not
+// 3.N is not shown.
+const LINE = /^\d{1,9}\.\d{1,9}$/
+const lineOf = version => /^(\d{1,9})\.(\d{1,9})\./.exec(typeof version === 'string' ? version : '')?.slice(1, 3).join('.') ?? null
+const laterLine = (a, b) => {
+  const [major, minor] = a.split('.').map(Number)
+  const [otherMajor, otherMinor] = b.split('.').map(Number)
+  return major !== otherMajor ? major > otherMajor : minor > otherMinor
+}
+function appLinePill(notice, version) {
+  if (notice?.code !== 'app-line' || typeof notice.line !== 'string' || typeof notice.app !== 'string') return null
+  if (!LINE.test(notice.line) || !LINE.test(notice.app) || !laterLine(notice.line, notice.app) || lineOf(version) !== notice.line) return null
+  const label = t('Plugins {line} wait for the app {line}. Install the package to update.', { line: notice.line })
+  // The label is one line and a narrow sidebar cuts it: the whole of it is the title too.
+  return { label, title: label, primary: true }
+}
+
 /** The pill for one presentation: { label, busy, primary }, or null when there is nothing to say. */
 export function updatePill(state) {
   const version = state?.version
   switch (state?.phase) {
     case 'checking': return { label: t('Checking for updates…'), busy: true }
-    case 'available': return { label: version ? t('Automagik {version} is out', { version }) : t('An update is out'), primary: true }
+    case 'available': return appLinePill(state.notice, version) ?? { label: version ? t('Automagik {version} is out', { version }) : t('An update is out'), primary: true }
     case 'downloading': return downloadPill(state)
     case 'ready': return { label: version ? t('Restart to update to {version}', { version }) : t('Restart to update'), primary: true }
     case 'installing': return { label: t('Installing the update…'), busy: true }
