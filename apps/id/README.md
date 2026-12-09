@@ -130,7 +130,13 @@ EdDSA `at+jwt` for 300 seconds carrying the identity scopes, and, when a passkey
 session authorized the code or approved the device code and still exists,
 `amr: ["webauthn"]` and the `https://id.automagik.si/sign_in_method` claim, which a
 refresh never repeats. A refresh never adds a resource its grant did not carry.
-No other client may ask for that resource, and Alex may not ask for Brain's.
+Only Alex CLI and Omni install may request the LLM gateway.
+
+Omni install (`omni-device`) is a public client for headless installs. It pairs
+through the RFC 8628 flow above with explicit passkey approval and supports the
+identity scopes and the LLM gateway. Each pairing creates a separate grant.
+Revoking a token or replaying a rotated refresh token ends that pairing alone,
+even when multiple installs belong to the same account.
 
 Workit has two reviewed clients, both with consent, and one RFC 8707 resource,
 `https://workit.automagik.si` ("Workit MCP", `productResources` in
@@ -168,9 +174,9 @@ refresh token at `/oauth2/revoke` ends it; another client's revocation request h
 no effect. Each refresh starts a fresh 30-day lifetime for the new token.
 
 The reviewed seed's `refreshRevocationPolicy` flag selects `strict-per-grant`
-for Brain Studio (`brain`), the foreground CLI (`brain-cli`) and device login
-(`brain-device`). Omitting the flag selects RFC 0032. Strict refresh replay
-and revocation invalidate one grant. Brain's two RFC 8707 local-device
+for Omni install (`omni-device`), Brain Studio (`brain`), the foreground CLI
+(`brain-cli`) and Brain device login (`brain-device`). Omitting the flag selects
+RFC 0032. Strict refresh replay and revocation invalidate one grant. Brain's two RFC 8707 local-device
 resources issue 300-second access tokens. The CLI stays disabled until the
 provisioning stop, Studio requires its reviewed callback and public JWKS,
 and device login awaits its separate grant delivery. [Local P1a evidence](docs/brain-p1a-evidence.md)

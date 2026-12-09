@@ -15,6 +15,7 @@ const llm = 'https://llm.automagik.si';
 const alex = { client_id: 'alex-cli', redirect_uri: 'http://127.0.0.1:54321/callback' };
 const identity = 'openid profile offline_access';
 const deviceGrant = 'urn:ietf:params:oauth:grant-type:device_code';
+const gatewayClients = [{ clientId: 'alex-cli' }, { clientId: 'omni-device' }];
 type DeviceCodes = {
   device_code: string; user_code: string; verification_uri: string; verification_uri_complete: string;
   expires_in: number; interval: number;
@@ -115,8 +116,8 @@ test('the seed installs Alex CLI as a reviewed native PKCE client linked to the 
     .bind(llm).first()).toEqual({
     identifier: llm, name: 'Automagik LLM Gateway', accessTokenTtl: 300, allowedScopes: JSON.stringify(identity.split(' ')), disabled: 0,
   });
-  expect((await db.prepare('SELECT clientId FROM oauthClientResource WHERE resourceId = ?').bind(llm).all()).results)
-    .toEqual([{ clientId: 'alex-cli' }]);
+  expect((await db.prepare('SELECT clientId FROM oauthClientResource WHERE resourceId = ? ORDER BY clientId')
+    .bind(llm).all()).results).toEqual(gatewayClients);
   expect((await db.prepare('SELECT resourceId FROM oauthClientResource WHERE clientId = ?').bind('alex-cli').all()).results)
     .toEqual([{ resourceId: llm }]);
   expect(identityResources.map(({ identifier }) => identifier)).toEqual([llm]);
@@ -163,7 +164,7 @@ test('a WhatsApp session signs no WebAuthn proof into the gateway token', async 
   expect(await expectIdToken(tokens.id_token!, false)).toMatchObject({ [SIGN_IN_METHOD_CLAIM]: 'whatsapp' });
 });
 
-test('per-client resources: Alex gets no Brain resource, and no other client gets the gateway', async () => {
+test('per-client resources: Alex gets no Brain resource, and unlinked clients get no gateway', async () => {
   await id.signup();
   for (const { identifier: resource } of localDeviceResources) {
     const refused = await id.redirect(await id.authorize({ ...alex, scope: identity, resource }));
@@ -305,6 +306,8 @@ test('only a live passkey session claims and approves a code; then Alex gets a p
 
   const tokens = await jsonOK<Tokens>(await pollNow(codes));
   const access = await expectLlmAccess(tokens.access_token, true);
+  expect(tokens).not.toHaveProperty('grant_id');
+  expect(access).not.toHaveProperty('grant_id');
   expect(access.sub).toBe(session.userId);
   const idToken = await expectIdToken(tokens.id_token!, true);
   expect(idToken.sub).toBe(session.userId);
@@ -606,7 +609,7 @@ test('a resource\'s own claims never carry amr, the sign-in method or another se
   await noSignIn(await jsonOK<Tokens>(await refresh(tokens.refresh_token!)));
 });
 
-test('re-seeding links the LLM gateway to Alex CLI only, and removes any other link', async () => {
+test('re-seeding links the LLM gateway to Alex CLI and Omni install and removes stray links', async () => {
   const db = await id.db();
   await db.prepare(`INSERT INTO oauthClientResource (id, clientId, resourceId)
     VALUES ('stray-desktop', 'automagik-desktop', ?1), ('seed:brain-cli:https://llm.automagik.si', 'brain-cli', ?1)`)
@@ -620,8 +623,8 @@ test('re-seeding links the LLM gateway to Alex CLI only, and removes any other l
 
   const seed = clientSeedSQL(digest('re-seed')).split(';').filter(sql => sql.trim());
   await db.batch(seed.map(sql => db.prepare(sql)));
-  expect((await db.prepare('SELECT clientId FROM oauthClientResource WHERE resourceId = ?').bind(llm).all()).results)
-    .toEqual([{ clientId: 'alex-cli' }]);
+  expect((await db.prepare('SELECT clientId FROM oauthClientResource WHERE resourceId = ? ORDER BY clientId')
+    .bind(llm).all()).results).toEqual(gatewayClients);
   expect(await brainLinks()).toBe(brainBefore);
   const refused = await id.redirect(await id.authorize({ ...desktop, scope: 'openid profile', resource: llm }));
   expect(refused.searchParams.get('error')).toBe('invalid_target');
@@ -636,8 +639,11 @@ test('re-seeding keeps an Alex gateway link made under another row id, and still
   const seed = clientSeedSQL(digest('re-seed')).split(';').filter(sql => sql.trim());
   const failure = await db.batch(seed.map(sql => db.prepare(sql))).then(() => null, (error: unknown) => String(error));
   expect(failure).toBeNull();
-  expect((await db.prepare('SELECT id, clientId FROM oauthClientResource WHERE resourceId = ?').bind(llm).all()).results)
-    .toEqual([{ id: 'legacy-manual-link-id', clientId: 'alex-cli' }]);
+  expect((await db.prepare('SELECT id, clientId FROM oauthClientResource WHERE resourceId = ? ORDER BY clientId')
+    .bind(llm).all()).results).toEqual([
+    { id: 'legacy-manual-link-id', clientId: 'alex-cli' },
+    { id: `seed:omni-device:${llm}`, clientId: 'omni-device' },
+  ]);
   await id.signup();
   const tokens = await jsonOK<Tokens>(await id.exchange(await id.code({ ...alex, scope: identity, resource: llm }),
     { ...alex, resource: llm }));
@@ -658,8 +664,11 @@ test('re-seeding relinks Alex CLI to the gateway when a stray link holds its see
   const seed = clientSeedSQL(digest('re-seed')).split(';').filter(sql => sql.trim());
   const failure = await db.batch(seed.map(sql => db.prepare(sql))).then(() => null, (error: unknown) => String(error));
   expect(failure).toBeNull();
-  expect((await db.prepare('SELECT id, clientId FROM oauthClientResource WHERE resourceId = ?').bind(llm).all()).results)
-    .toEqual([{ id: alexSeedLink, clientId: 'alex-cli' }]);
+  expect((await db.prepare('SELECT id, clientId FROM oauthClientResource WHERE resourceId = ? ORDER BY clientId')
+    .bind(llm).all()).results).toEqual([
+    { id: alexSeedLink, clientId: 'alex-cli' },
+    { id: `seed:omni-device:${llm}`, clientId: 'omni-device' },
+  ]);
   expect(await brainRows()).toEqual(brainBefore);
   // Seeding again changes nothing.
   const allLinks = async () => (await db.prepare('SELECT * FROM oauthClientResource ORDER BY id').all()).results;
@@ -686,9 +695,9 @@ test('re-seeding links Alex CLI to the gateway when a Brain link holds its seed 
   const seed = clientSeedSQL(digest('re-seed')).split(';').filter(sql => sql.trim());
   const failure = await db.batch(seed.map(sql => db.prepare(sql))).then(() => null, (error: unknown) => String(error));
   expect(failure).toBeNull();
-  const gateway = (await db.prepare('SELECT id, clientId FROM oauthClientResource WHERE resourceId = ?').bind(llm)
+  const gateway = (await db.prepare('SELECT id, clientId FROM oauthClientResource WHERE resourceId = ? ORDER BY clientId').bind(llm)
     .all<{ id: string; clientId: string }>()).results;
-  expect(gateway.map(link => link.clientId)).toEqual(['alex-cli']);
+  expect(gateway.map(({ clientId }) => ({ clientId }))).toEqual(gatewayClients);
   expect(gateway[0].id).toMatch(new RegExp(`^${alexSeedLink.replace(/[.:/]/g, '\\$&')}:[0-9a-f]{16}$`));
   expect(await brainRows()).toEqual(brainBefore);
   await id.signup();

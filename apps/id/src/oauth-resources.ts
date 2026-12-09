@@ -22,7 +22,7 @@ export const brainAccessTokenTtl = 300;
 export const identityResources = [
   {
     identifier: 'https://llm.automagik.si', name: 'Automagik LLM Gateway', accessTokenTtl: 300,
-    scopes: identityScopes, clientIds: ['alex-cli'],
+    scopes: identityScopes, clientIds: ['alex-cli', 'omni-device'],
   },
 ];
 

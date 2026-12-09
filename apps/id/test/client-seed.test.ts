@@ -129,7 +129,7 @@ test('seed SQL installs Alex CLI as a public PKCE client with consent, and links
   expect(sql).toContain(`VALUES ('seed:https://llm.automagik.si', 'https://llm.automagik.si', 'Automagik LLM Gateway', 300, ` +
     `'["openid","profile","offline_access"]', 0)`);
   expect(sql.match(/INSERT INTO "oauthClientResource"[^;]*'https:\/\/llm\.automagik\.si'\)/g)?.map(link => link.match(/'seed:([^:]+):/)?.[1]))
-    .toEqual(['alex-cli']);
+    .toEqual(['alex-cli', 'omni-device']);
   // A link is its (clientId, resourceId) pair: one already there under another row id is kept, not an error,
   // and a missing one is written under a fresh row id when another row holds its seed id.
   const links = sql.match(/INSERT INTO "oauthClientResource"[^;]*;/g) ?? [];
@@ -144,7 +144,8 @@ test('seed SQL installs Alex CLI as a public PKCE client with consent, and links
   // A re-seed removes any other client's link to a managed resource (the gateway, Workit), whoever
   // added it, before the reviewed links are written; Brain's stay as they are.
   const gatewayDelete =
-    `DELETE FROM "oauthClientResource" WHERE resourceId = 'https://llm.automagik.si' AND clientId NOT IN ('alex-cli');`;
+    `DELETE FROM "oauthClientResource" WHERE resourceId = 'https://llm.automagik.si' ` +
+    `AND clientId NOT IN ('alex-cli', 'omni-device');`;
   expect(sql.match(/DELETE FROM "oauthClientResource"[^;]*;/g)?.map(statement => statement.replace(/\s+/g, ' ')))
     .toEqual([gatewayDelete, workitDelete]);
   const statements = sql.split(';').map(statement => statement.replace(/\s+/g, ' ').trim());
