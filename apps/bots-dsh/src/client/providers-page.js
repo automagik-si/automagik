@@ -7,6 +7,7 @@ import { KeyIcon, MaskedInput } from './secret-card.js'
 import { Segmented, SPRING_SHAPE } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { HermesRemoteSettings } from './hermes-remote.js'
+import { AlexSettings } from './alex-card.js'
 
 const PROTOCOL_NAMES = {
   'openai-completions': 'OpenAI Chat Completions',
@@ -35,6 +36,8 @@ export function ProvidersPage({ actions, run, Section, advanced = null }) {
   if (!view.available) return h(HermesRemoteSettings, { run, Section })
   return [
     h(HermesRemoteSettings, { key: 'hermes-remote', run, Section }),
+    // Automagik Alex's sign-in (alex-card.js), while it is installed and not signed in.
+    h(AlexSettings, { key: 'alex', actions, Section }),
     h(Section, { key: 'list', title: t('Model providers · {count}', { count: view.providers.length }) },
       view.providers.map(provider => h(ProviderRow, {
         key: provider.id, provider, apply, actions,

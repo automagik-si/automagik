@@ -37,6 +37,7 @@ import { CanvasSlot } from './canvas-slot.js'
 import { TaskCard, endLabel } from './task-card.js'
 import { ProposalCall, SettingsCall } from './settings-card.js'
 import { BitwardenCall } from './bitwarden-card.js'
+import { AlexCall } from './alex-card.js'
 import { agentNameOf } from './model-menu.js'
 import { toolCards } from './extend.js'
 import { READ_SCOPE_CODE } from '../shared/read-scope.js'
@@ -1579,6 +1580,8 @@ function renderCall(call, { sessionId, roster, actions, useUi, useWork, useSessi
       return h(SettingsCall, { args: { text: arg, value: argValue }, done, content: done ? contentText(call.content) : '', isError: call.isError, roster, actions, fallback })
     case 'connect_bitwarden':
       return h(BitwardenCall, { args: { text: arg, value: argValue }, done, content: done ? contentText(call.content) : '', isError: call.isError, actions, fallback })
+    case 'connect_alex':
+      return h(AlexCall, { args: { text: arg, value: argValue }, done, content: done ? contentText(call.content) : '', isError: call.isError, actions, fallback })
     case 'propose_bot_change':
       return h(ProposalCall, { done, content: done ? contentText(call.content) : '', isError: call.isError, roster, actions, fallback })
     case 'generate_image':

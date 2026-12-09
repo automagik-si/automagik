@@ -23,6 +23,10 @@
     "credentials": [
       "agent-token-create",
       "agent-token-revoke",
+      "alex-login-cancel",
+      "alex-login-key",
+      "alex-login-start",
+      "alex-login-status",
       "bitwarden-setup",
       "cli-login-accounts",
       "cli-login-answer",
