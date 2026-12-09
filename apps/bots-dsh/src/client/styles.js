@@ -714,8 +714,7 @@ font:12px/17px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre;overf
 
 .bt-bsk .bt-section-title,.bt-bsk-row-head,.bt-bsk-row-actions{display:flex;align-items:center;gap:8px}
 .bt-bsk .bt-section-title,.bt-bsk-row-head{justify-content:space-between}
-.bt-bsk-add,.bt-bsk-add label,.bt-bsk-row{display:grid;gap:8px;min-width:0}
-.bt-bsk-add .bt-select{width:100%;min-width:0}
+.bt-bsk-row{display:grid;gap:8px;min-width:0}
 .bt-bsk-row{padding:8px 0 12px;border:0;border-bottom:1px solid var(--st-line,var(--bt-line));border-radius:0;background:transparent}
 .bt-bsk-row:last-child{border-bottom:0}
 .bt-bsk-row strong,.bt-bsk-row p{overflow-wrap:anywhere}

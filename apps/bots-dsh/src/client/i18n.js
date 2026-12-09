@@ -203,7 +203,6 @@ const ZH = {
   [LOOK_INVALID]: '这个形象无效。请选择其他角色。',
   "Automatic": "自动",
   "Only when I call": "仅在我调用时",
-  "New skill mode": "新技能模式",
   "Manage skills library": "Manage skills library",
   "Held": "Held",
   "Search skills": "Search skills",

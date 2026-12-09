@@ -839,7 +839,6 @@ var ZH2 = {
   [LOOK_INVALID]: "这个形象无效。请选择其他角色。",
   "Automatic": "自动",
   "Only when I call": "仅在我调用时",
-  "New skill mode": "新技能模式",
   "Manage skills library": "Manage skills library",
   "Held": "Held",
   "Search skills": "Search skills",
@@ -33584,8 +33583,7 @@ font:12px/17px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre;overf
 
 .bt-bsk .bt-section-title,.bt-bsk-row-head,.bt-bsk-row-actions{display:flex;align-items:center;gap:8px}
 .bt-bsk .bt-section-title,.bt-bsk-row-head{justify-content:space-between}
-.bt-bsk-add,.bt-bsk-add label,.bt-bsk-row{display:grid;gap:8px;min-width:0}
-.bt-bsk-add .bt-select{width:100%;min-width:0}
+.bt-bsk-row{display:grid;gap:8px;min-width:0}
 .bt-bsk-row{padding:8px 0 12px;border:0;border-bottom:1px solid var(--st-line,var(--bt-line));border-radius:0;background:transparent}
 .bt-bsk-row:last-child{border-bottom:0}
 .bt-bsk-row strong,.bt-bsk-row p{overflow-wrap:anywhere}
@@ -50924,8 +50922,8 @@ var import_react109 = require("react");
 function BotSkills({ bot, roster, actions }) {
   return canManageSkills() && typeof actions?.skillLibrary === "function" ? (0, import_react109.createElement)(OwnerBotSkills, { key: bot.id, bot, roster, actions }) : null;
 }
-function SkillMode({ label, mode, onChange, disabled, ribbon }) {
-  if (ribbon) return (0, import_react109.createElement)(
+function SkillMode({ label, mode, onChange, disabled }) {
+  return (0, import_react109.createElement)(
     "div",
     { "data-mode": mode },
     (0, import_react109.createElement)(
@@ -50959,27 +50957,12 @@ function SkillMode({ label, mode, onChange, disabled, ribbon }) {
       )
     )
   );
-  return (0, import_react109.createElement)(
-    "select",
-    {
-      className: "bt-select",
-      "aria-label": label,
-      value: mode,
-      disabled,
-      onChange: (event) => onChange(event.target.value)
-    },
-    (0, import_react109.createElement)("option", { value: DEFAULT_SKILL_MODE }, t("Only when I call")),
-    (0, import_react109.createElement)("option", { value: AUTOMATIC_SKILL_MODE }, t("Automatic"))
-  );
 }
 function OwnerBotSkills({ bot, roster, actions }) {
   const { library, error, setError, refresh } = useSkillLibrary(actions);
-  const [mode, setMode] = (0, import_react109.useState)(DEFAULT_SKILL_MODE);
   const [warning, setWarning] = (0, import_react109.useState)("");
   const [busy, setBusy] = (0, import_react109.useState)(false);
   const active2 = Object.hasOwn(library.active, bot.id) ? library.active[bot.id] : [];
-  const attached = new Set(active2.map((item) => item.name));
-  const choices = library.skills.filter((skill) => !skill.held && !attached.has(skill.name));
   const disabled = busy || !!roster.readOnly;
   const availability = nativeSwitchView(bot, roster)?.skillsUnavailable ? t(AGY_OFF_SKILLS_GUIDANCE) : void 0;
   const save = async (action) => {
@@ -51014,39 +50997,10 @@ function OwnerBotSkills({ bot, roster, actions }) {
         }
       }, (0, import_react109.createElement)(SparkIcon), t("Library")) : null
     ),
-    (0, import_react109.createElement)(
-      "div",
-      { className: "bt-bsk-add" },
-      (0, import_react109.createElement)(
-        "label",
-        null,
-        (0, import_react109.createElement)("span", { className: "bt-set-hint" }, t("New skill mode")),
-        (0, import_react109.createElement)(SkillMode, { label: t("New skill mode"), mode, disabled: disabled || choices.length === 0, onChange: setMode })
-      ),
-      (0, import_react109.createElement)(
-        "select",
-        {
-          className: "bt-select",
-          "aria-label": t("Add skill"),
-          disabled: disabled || choices.length === 0,
-          value: "",
-          onChange: (event) => {
-            const name = event.target.value;
-            if (name) void save(async () => {
-              const added = await actions.setBotSkill(bot.id, name, true, mode);
-              setMode(DEFAULT_SKILL_MODE);
-              return added;
-            });
-          }
-        },
-        (0, import_react109.createElement)("option", { value: "" }, t("Add skill")),
-        choices.map(({ name }) => (0, import_react109.createElement)("option", { key: name, value: name }, name))
-      )
-    ),
     availability ? (0, import_react109.createElement)("p", { className: "bt-set-hint bt-bsk-guidance", role: "status" }, (0, import_react109.createElement)(InfoIcon), availability) : null,
     warning ? (0, import_react109.createElement)("p", { className: "bt-set-hint", role: "status" }, warning) : null,
     error ? (0, import_react109.createElement)("p", { className: "bt-danger bt-set-hint", role: "alert" }, error) : null,
-    active2.length ? active2.map(({ name, mode: mode2 }) => {
+    active2.length ? active2.map(({ name, mode }) => {
       const item = library.skills.find((skill) => skill.name === name);
       return (0, import_react109.createElement)(
         "div",
@@ -51071,8 +51025,7 @@ function OwnerBotSkills({ bot, roster, actions }) {
         item?.held ? (0, import_react109.createElement)("p", { className: "bt-set-hint" }, hostText(item.held)) : null,
         (0, import_react109.createElement)(SkillMode, {
           label: t("Mode for {name}", { name }),
-          mode: mode2,
-          ribbon: true,
+          mode,
           disabled: disabled || !!item?.held,
           onChange: (next) => void save(() => actions.setBotSkillMode(bot.id, name, next))
         })

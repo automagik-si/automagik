@@ -46,13 +46,14 @@ test('Settings Skills uses scoped layout rules', async () => {
     '.bt-skb-cell[aria-pressed=true]{outline:2px solid var(--st-ring,var(--bt-accent));',
     '.bt-skb-table tr[data-selected]>th,.bt-skb-table tr[data-selected]>td{background:var(--bt-skb-lilac)}',
     '@keyframes bt-skb-in{from{transform:translateY(4px)}to{transform:none}}',
-    '.bt-bsk-add .bt-select{width:100%;min-width:0}',
+    '.bt-bsk-row{display:grid;gap:8px;min-width:0}',
     'html body .bt-bsk [data-mode=automatic] .bt-bsk-ribbon > .bt-thumb,',
     'html body .bt-bsk [data-mode=manual] .bt-bsk-ribbon > .bt-thumb,',
     'html body .bt-bsk .bt-bsk-ribbon button:first-of-type{flex:1.3}',
     'html body .bt-bsk .bt-bsk-ribbon button[aria-pressed=false]{background:var(--st-paper,var(--bt-card));',
   ]
   for (const rule of rules) assert.ok(SHELL_CSS.includes(rule), rule)
+  assert.equal(SHELL_CSS.includes('.bt-bsk-add'), false)
   assert.ok(SHELL_CSS.indexOf('.bt-skills :is(p,pre){margin:0}') > SHELL_CSS.indexOf('.bt-mail-rule-name{'))
   assert.ok(SHELL_CSS.includes('.bt-connector-status{font-size:12px;line-height:16px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'))
   assert.ok(SHELL_CSS.includes('.bt-seg button{position:relative;z-index:1;flex:1;height:30px;border:0;border-radius:8px;background:none;font:inherit;font-size:13px;'))

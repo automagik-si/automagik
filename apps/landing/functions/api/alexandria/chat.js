@@ -545,6 +545,30 @@ function resolveUpstreamUrl(base) {
   }
 }
 
+// Optional Real Alex on Arca (permanent alex-serve + FractalCx per-visitor microVM dispatcher).
+// Strictly requires https:// (or loopback http://127.0.0.1 for local tests) and zero credentials.
+export function resolveArcaCxUrl(rawUrl) {
+  if (rawUrl == null || String(rawUrl).trim() === '') return null
+  return resolveUpstreamUrl(rawUrl)
+}
+
+const ARCA_CX_CONNECT_TIMEOUT_MS = 7_000
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/
+
+export async function deriveArcaPersonKey(secret, sessionSeed) {
+  const digest = await hmac(secret, `alex-cx:${sessionSeed}`)
+  return `cx_web_${digest.slice(0, 32)}`
+}
+
+function randomEphemeralPersonKey() {
+  if (typeof crypto?.randomUUID === 'function') {
+    return `cx_web_${crypto.randomUUID().replaceAll('-', '')}`
+  }
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return `cx_web_${Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')}`
+}
+
 function takeBurstToken(key, currentSec) {
   const existing = burstBuckets.get(key)
   if (existing && existing.resetAt > currentSec) {
@@ -643,7 +667,10 @@ function sanitizeMessage(item) {
   }
 }
 
-export async function onRequest({ request, env, fetchImpl = fetch, clock = () => performance.now(), nowFn = now }) {
+export async function onRequest({
+  request, env, fetchImpl = fetch, clock = () => performance.now(), nowFn = now,
+  arcaConnectTimeoutMs = ARCA_CX_CONNECT_TIMEOUT_MS,
+}) {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' })
   }
@@ -659,12 +686,13 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
   }
 
   const apiKey = typeof env?.ALEX_HERO_API_KEY === 'string' ? env.ALEX_HERO_API_KEY.trim() : ''
-  if (!apiKey) {
-    return jsonResponse({ error: 'hero_chat_unconfigured' }, 503)
-  }
-
-  const upstreamUrl = resolveUpstreamUrl(env?.ALEX_HERO_API_BASE)
-  if (!upstreamUrl) {
+  const upstreamUrl = apiKey ? resolveUpstreamUrl(env?.ALEX_HERO_API_BASE) : null
+  const arcaCxRaw = typeof env?.ALEX_ARCA_CX_URL === 'string' ? env.ALEX_ARCA_CX_URL.trim() : ''
+  const arcaCxUrl = arcaCxRaw ? resolveArcaCxUrl(arcaCxRaw) : null
+  const arcaCxToken = typeof env?.ALEX_ARCA_CX_TOKEN === 'string' ? env.ALEX_ARCA_CX_TOKEN.trim() : ''
+  const hasArcaCx = Boolean(arcaCxUrl && arcaCxToken)
+  const hasFallbackLlm = Boolean(apiKey && upstreamUrl)
+  if (!hasArcaCx && !hasFallbackLlm) {
     return jsonResponse({ error: 'hero_chat_unconfigured' }, 503)
   }
 
@@ -744,6 +772,16 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
     context = body.context
   }
 
+  const headerSession = request.headers.get('x-alex-session')
+  const rawSession = headerSession != null && headerSession.trim() !== '' ? headerSession.trim() : body.session_id
+  let visitorSessionId = null
+  if (rawSession != null) {
+    if (typeof rawSession !== 'string' || !SESSION_ID_RE.test(rawSession)) {
+      return jsonResponse({ error: 'invalid_session_id' }, 400)
+    }
+    visitorSessionId = rawSession
+  }
+
   if (!Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > MAX_MESSAGES) {
     return jsonResponse({ error: 'invalid_messages' }, 400)
   }
@@ -777,7 +815,7 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
   const prefix = networkPrefix(request.headers.get('cf-connecting-ip') ?? '') ?? 'unknown'
   const quotaSecret = (typeof env?.WAITLIST_CONFIRM_SECRET === 'string' && env.WAITLIST_CONFIRM_SECRET.trim())
     ? env.WAITLIST_CONFIRM_SECRET.trim()
-    : apiKey
+    : (apiKey || arcaCxToken)
   const burstBucket = Math.floor(currentSec / BURST_WINDOW_S)
   const burstKey = await hmac(quotaSecret, `alex-chat:b:${burstBucket}:${prefix}`)
 
@@ -857,34 +895,107 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
   }
 
   const startedAt = clock()
-  const timeoutSignal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
-  const upstreamSignal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal
-  const ask = (route, routeEffort) => fetchImpl(upstreamUrl, {
+
+  // Never use arcaCxToken as the HMAC key (Arca holds it) and never key by visitor IP (CGNAT mixing).
+  const cxHmacSecret = (typeof env?.ALEX_ARCA_CX_HMAC_SECRET === 'string' && env.ALEX_ARCA_CX_HMAC_SECRET.trim())
+    || (typeof env?.WAITLIST_CONFIRM_SECRET === 'string' && env.WAITLIST_CONFIRM_SECRET.trim())
+    || apiKey
+    || ''
+  const arcaPersonKey = hasArcaCx
+    ? (visitorSessionId && cxHmacSecret
+        ? await deriveArcaPersonKey(cxHmacSecret, visitorSessionId)
+        : randomEphemeralPersonKey())
+    : null
+
+  const askTarget = (url, token, route, routeEffort, signal, extraHeaders = {}) => fetchImpl(url, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
+      ...extraHeaders,
     },
     body: JSON.stringify(payloadFor(route, routeEffort)),
     // Cloudflare Pages workerd rejects redirect: 'error' unless fetch_redirect_error is enabled;
     // 'manual' prevents following redirects and !upstream.ok rejects all 3xx statuses fail-closed.
     redirect: 'manual',
-    signal: upstreamSignal,
+    signal,
   })
-  // The route that answers. It differs from `model` only when alex-fast was refused.
-  let served = model
-  let upstream
-  try {
-    upstream = await ask(model, effort)
-    if (model === 'alex-fast' && upstream && !upstream.ok && FALLBACK_STATUSES.has(upstream.status)) {
-      upstream.body?.cancel?.().catch(() => {})
-      served = FALLBACK_MODEL
-      effort = 'off'
-      upstream = await ask(served, effort)
+  const makeSignal = (ms, extra = null) => {
+    const signals = [AbortSignal.timeout(ms)]
+    if (request.signal) signals.push(request.signal)
+    if (extra) signals.push(extra)
+    return AbortSignal.any(signals)
+  }
+  const askArca = async (route, routeEffort) => {
+    const connectAbort = new AbortController()
+    const connectTimer = setTimeout(() => connectAbort.abort(), arcaConnectTimeoutMs)
+    const arcaSignal = makeSignal(UPSTREAM_TIMEOUT_MS, connectAbort.signal)
+    try {
+      return await askTarget(arcaCxUrl, arcaCxToken, route, routeEffort, arcaSignal, {
+        'X-Alex-Person-Key': arcaPersonKey,
+        'X-Alex-Context': context,
+      })
+    } finally {
+      // Clear connect timeout once headers arrive so longer streams keep the full UPSTREAM_TIMEOUT_MS.
+      clearTimeout(connectTimer)
     }
-  } catch {
-    return jsonResponse({ error: 'upstream_unavailable' }, 502)
+  }
+  const askLlm = (route, routeEffort) => askTarget(
+    upstreamUrl,
+    apiKey,
+    route,
+    routeEffort,
+    makeSignal(UPSTREAM_TIMEOUT_MS),
+  )
+  const isValidSseResponse = res => Boolean(
+    res && res.ok && res.body && /^text\/event-stream\b/i.test(res.headers?.get('content-type') ?? ''),
+  )
+
+  // The route that answers. Prefers Real Alex on Arca when configured, failing over cleanly to
+  // llm.automagik.si with a fresh timeout budget if Arca hangs, restarts, or returns non-SSE.
+  let served = model
+  let upstream = null
+  let usedArcaCx = false
+
+  if (hasArcaCx) {
+    try {
+      let res = await askArca(model, effort)
+      if (model === 'alex-fast' && res && !res.ok && FALLBACK_STATUSES.has(res.status)) {
+        res.body?.cancel?.().catch(() => {})
+        served = FALLBACK_MODEL
+        effort = 'off'
+        res = await askArca(served, effort)
+      }
+      if (isValidSseResponse(res)) {
+        upstream = res
+        usedArcaCx = true
+      } else if (res?.status === 429 || !hasFallbackLlm) {
+        upstream = res
+      } else {
+        res?.body?.cancel?.().catch(() => {})
+        served = model
+        effort = body.effort != null ? body.effort : (NO_THINKING_MODELS.has(model) ? 'off' : null)
+      }
+    } catch {
+      if (request.signal?.aborted || !hasFallbackLlm) return jsonResponse({ error: 'upstream_unavailable' }, 502)
+      served = model
+      effort = body.effort != null ? body.effort : (NO_THINKING_MODELS.has(model) ? 'off' : null)
+    }
+  }
+
+  if (!usedArcaCx && !upstream && hasFallbackLlm) {
+    try {
+      upstream = await askLlm(model, effort)
+      if (model === 'alex-fast' && upstream && !upstream.ok && FALLBACK_STATUSES.has(upstream.status)) {
+        upstream.body?.cancel?.().catch(() => {})
+        served = FALLBACK_MODEL
+        effort = 'off'
+        upstream = await askLlm(served, effort)
+      }
+    } catch {
+      return jsonResponse({ error: 'upstream_unavailable' }, 502)
+    }
   }
   // alex-vision has no stand-in: no other route can see the picture. When the upstream refuses
   // the model (the demo key's allowlist does not name it yet), the page is told exactly that.
@@ -994,6 +1105,7 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
         controller.enqueue(sseLine({
           type: 'meta',
           ...(context !== 'home' ? { context } : {}),
+          ...(usedArcaCx ? { runtime: 'arca-alex' } : {}),
           route: served,
           requested_route: model,
           fallback,
@@ -1067,6 +1179,7 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
 
         controller.enqueue(sseLine({
           type: 'done',
+          ...(usedArcaCx ? { runtime: 'arca-alex' } : {}),
           route: served,
           requested_route: model,
           fallback,
@@ -1097,7 +1210,7 @@ export async function onRequest({ request, env, fetchImpl = fetch, clock = () =>
         // Release the main stream reader immediately before optional closing-note generation.
         await reader.cancel().catch(() => {})
 
-        if (includeEnergyNote && !streamCancelled && contentChars > 0 && energyWh > 0) {
+        if (includeEnergyNote && hasFallbackLlm && !streamCancelled && contentChars > 0 && energyWh > 0) {
           const noteStats = buildEnergyNoteStats({
             locale: personaInfo.locale,
             persona: personaInfo.persona,

@@ -80,7 +80,6 @@ const pack = createPack({
     "The recovery choices changed. Choose a Bot again.": "As opções de recuperação mudaram. Escolha um Bot novamente.",
     "Automatic": "Automático",
     "Only when I call": "Só quando eu chamar",
-    "New skill mode": "Modo da nova skill",
     "Manage skills library": "Manage skills library",
     "Held": "Held",
     "Search skills": "Search skills",
