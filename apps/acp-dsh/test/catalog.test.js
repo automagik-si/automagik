@@ -303,7 +303,7 @@ test('signed-out failures keep the complete list in memory and on disk', async t
   assert.equal(readFileSync(kept.file, 'utf8'), disk)
 })
 
-test('a first effort failure keeps the native model list with one notice', async t => {
+test('a model whose switch fails is listed with no efforts, and the rest are read and kept', async t => {
   const home = scratch()
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const made = catalog(home, { spawn: () => ({ ...fake, env: {
@@ -317,16 +317,24 @@ test('a first effort failure keeps the native model list with one notice', async
     ['default', 'Test agent'], ['fake-large', 'Fake Large'],
     ['fake-small', 'Fake Small'], ['fake-plain', 'Fake Plain'],
   ])
-  assert.equal(made.live.complete, false)
+  assert.equal(made.live.complete, true)
+  assert.equal(made.failedAt, undefined)
   assert.equal(made.live.models.find(model => model.id === 'fake-small').probed, true)
-  assert.equal(made.live.models.find(model => model.id === 'fake-plain').probed, false)
+  const plain = made.live.models.find(model => model.id === 'fake-plain')
+  assert.equal(plain.probed, true)
+  assert.equal(plain.reasoning, undefined)
   // The agent's own reason, not the bare "Internal error" its SDK answered with.
-  assert.match(made.logs.join('\n'), /it could not switch to fake-plain: model_resolution_failed/)
+  assert.match(made.logs.join('\n'), /would not switch to fake-plain.*it could not switch to fake-plain: model_resolution_failed/)
+  assert.doesNotMatch(made.logs.join('\n'), /Internal error/)
+  assert.equal(made.logs.some(line => line.startsWith('could not read')), false)
+  // One notice: these session models offer no effort levels, so the finished read changes
+  // nothing the listing already showed.
   assert.equal(notices.length, 1)
   assert.deepEqual(made.current().map(({ probed, ...model }) => model),
-    notices[0].map(({ probed, ...model }) => model))
-  assert.equal(made.saved, undefined)
-  assert.throws(() => readFileSync(made.file), { code: 'ENOENT' })
+    notices.at(-1).map(({ probed, ...model }) => model))
+  const kept = JSON.parse(readFileSync(made.file, 'utf8'))
+  assert.deepEqual(kept.models.map(model => model.id), ['default', 'fake-large', 'fake-small', 'fake-plain'])
+  assert.equal(kept.models.find(model => model.id === 'fake-plain').reasoning, undefined)
 })
 
 test('a throwing change callback is logged and the probe still completes', async t => {
@@ -558,8 +566,47 @@ test('a refresh that fails during effort reads restores the last complete catalo
   h.reads.at(-1).reject(new Error('efforts unavailable'))
   await refresh
   assert.deepEqual(made.current(), complete)
-  assert.equal(readFileSync(made.file, 'utf8'), disk)
+  // The whole list stays as it was; only the count of partial reads in a row is added (B4).
+  const after = JSON.parse(readFileSync(made.file, 'utf8'))
+  assert.equal(after.partialReads?.count, 1)
+  delete after.partialReads
+  assert.deepEqual(after, JSON.parse(disk))
 })
+
+for (const [label, failure] of [
+  ['signed out (auth_required)', Object.assign(new Error('Authentication required'), { code: -32000 })],
+  ['unanswered', Object.assign(new Error('it did not answer while taking its model (15 s)'), { code: 'acp_unanswered' })],
+]) {
+  test(`a switch that fails ${label} fails the whole probe, and the last catalog stays`, async t => {
+    const h = await controlled(t)
+    const home = scratch()
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    const made = catalog(home)
+    t.after(() => made.dispose())
+    const first = made.refresh()
+    await h.tick()
+    await h.finish()
+    await first
+    const complete = structuredClone(made.current())
+    const disk = readFileSync(made.file, 'utf8')
+    const refresh = made.refresh()
+    await h.tick()
+    h.starts.at(-1).resolve()
+    await h.tick()
+    const asked = h.reads.length
+    h.reads.at(-1).reject(failure)
+    await h.tick()
+    // A probe that went on to the next model is let finish, so the check below says why.
+    if (h.reads.length > asked) h.reads.at(-1).resolve()
+    await refresh
+    assert.equal(h.reads.length, asked, 'no model is asked after it')
+    assert.notEqual(made.failedAt, undefined)
+    assert.match(made.logs.join('\n'), /could not read Test agent's models/)
+    assert.equal(made.access, label.startsWith('signed out') ? false : true)
+    assert.deepEqual(made.current(), complete)
+    assert.equal(readFileSync(made.file, 'utf8'), disk)
+  })
+}
 
 test('the models a Codex check measured with no tool block are kept beside the start model, for the release that measured them and a day (#1564 BF-1)', async (t) => {
   const home = scratch()

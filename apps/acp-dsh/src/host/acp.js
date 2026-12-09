@@ -293,6 +293,9 @@ export class AgentRun {
     this.turn = new Set()
     this.retired = new Set()
     this.didIgnore = false
+    // How many questions this turnless run answered cancelled itself (onPermission): the catalog
+    // probe reads it around a model switch to tell its own cancel from the agent's refusal.
+    this.turnlessCancels = 0
     this.stderr = ''
     this.prompting = undefined
     this.exited = undefined
@@ -351,6 +354,7 @@ export class AgentRun {
     this.child = child
     this.ending = false
     this.exited = undefined
+    this.childError = undefined
     this.chatStopSnapshot = undefined
     this.grouped = process.platform !== 'win32'
     if (supportsTree(process.platform)) this.birth = processBirth(child.pid)
@@ -367,6 +371,7 @@ export class AgentRun {
     const gone = new Promise((_, fail) => {
       child.on('error', error => {
         if (this.child !== child) return
+        this.childError = error
         fail(error)
       })
       child.once('exit', (code, signal) => {
@@ -762,6 +767,14 @@ export class AgentRun {
 
   // A disposed run is over at once, though its process may take a moment to exit.
   get alive() { return this.child !== undefined && this.exited === undefined && this.disposed !== true }
+  // Whether it can still be asked anything: alive, and neither its output, its connection nor
+  // the process itself ('error') has failed. Those come a moment before its exit is reported.
+  get reachable() {
+    if (!this.alive || this.childError !== undefined) return false
+    const output = this.child.stdout
+    if (output?.readableEnded || output?.destroyed) return false
+    return this.conn?.connection?.signal?.aborted !== true
+  }
   get busy() { return this.prompting !== undefined }
 
   push(event) {
@@ -1740,6 +1753,14 @@ export class AgentRun {
     }
     const tool = known ?? this.seeTool({ status: 'pending', ...params.toolCall }, undefined, params.sessionId)
     if (tool === undefined) return Promise.resolve(CANCELLED)
+    // A run that is never prompted (`spec.turnless`: the catalog probe) has no turn whose card
+    // could ask this (Hermes asks before a guarded model pick): it is answered cancelled at
+    // once, as a question nobody will answer is below, not left until a request wait ends it.
+    if (this.spec.turnless === true && this.promptEnded === undefined) {
+      tool.unanswerable = true
+      this.turnlessCancels += 1
+      return Promise.resolve(CANCELLED)
+    }
     // A call first seen in its permission request is the agent's answer, as a `tool_call` is.
     if (known === undefined) this.confirmPromptDelivery()
     // The question's own title ("Run command?") names the question, not the call the card shows.

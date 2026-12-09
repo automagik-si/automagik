@@ -8,7 +8,8 @@
 import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { AgentRun, mergeModelEvidence, parseModelListing, valuesOf } from './acp.js'
+import { AgentRun, isStopped, isUnanswered, mergeModelEvidence, parseModelListing, valuesOf } from './acp.js'
+import { saidOf } from './agent-reason.js'
 import { launchCommand, probeEnv, runProbeCommand } from './discover.js'
 import { isAuthRequired } from './names.js'
 
@@ -22,6 +23,10 @@ const RETRY_MS = 10 * 60 * 1000
 // A kept catalog older than this is read again in the background (the picker answers from it
 // meanwhile): it carries the person's own effort settings, which they may have changed.
 export const STALE_MS = 24 * 60 * 60 * 1000
+// How many partial reads in a row (same release, whichever models were unread) are retried after
+// RETRY_MS: after that the models left unread are taken as never readable, the partial list is
+// kept and the next read waits STALE_MS (B4), so the probe does not come back every ten minutes.
+export const PARTIAL_LIMIT = 3
 // How long a sign-in question waits on the probe that answers it (`signedIn`): an agent's first
 // start can take a while (Hermes loads its whole toolset).
 export const ACCESS_WAIT_MS = 30_000
@@ -55,9 +60,11 @@ export function reasoningOf(option) {
  * Read what one agent offers. `seen` gets the model list as soon as the session is open (each
  * model with `probed: false` until its efforts are read) and again after each model.
  * @param {AgentRun} run - started, never prompted.
- * @param {{ defaultName: string, seen?(state: CatalogState): void, stopped?(): boolean }} options
+ * `failed` is told of each model the agent would not switch to; `known` gives what an earlier
+ * catalog read for a model ({ reasoning, fast }), else undefined.
+ * @param {{ defaultName: string, seen?(state: CatalogState): void, stopped?(): boolean, failed?(model: string, error: any): void }} options
  */
-export async function readCatalog(run, { defaultName, includedModels, seen = () => {}, stopped = () => false }) {
+export async function readCatalog(run, { defaultName, includedModels, seen = () => {}, stopped = () => false, failed = () => {}, known = () => undefined }) {
   const modelOption = run.option('model')
   const startEffort = reasoningOf(run.option('thought_level'))
   // The models that offer a speed option (category `speed`: codex-acp's `fast-mode`,
@@ -89,7 +96,30 @@ export async function readCatalog(run, { defaultName, includedModels, seen = () 
   for (const model of models) {
     if (model.probed) continue
     if (stopped()) return state
-    await run.setOption('model', model.id)
+    const cancelsBefore = run.turnlessCancels ?? 0
+    try {
+      await run.setOption('model', model.id)
+    } catch (error) {
+      // One model the agent will not switch to (Hermes: a guarded pick, whose question the probe
+      // cancels, or a model it lists and cannot resolve) keeps what an earlier catalog read for
+      // it, else it is listed with no effort levels and named unread; the others are still read.
+      // A run that ended or lost its connection, a sign-in the agent asks for, a request it did
+      // not answer (held: nothing more is asked) or a Stop is the probe's failure.
+      if (stopped()) return state
+      if (isAuthRequired(error) || isUnanswered(error) || isStopped(error)) throw error
+      // The probe itself cancelled a question the agent asked during this switch (Hermes's
+      // guarded pick, answered at once with no turn): that refusal is what every probe will
+      // get, a settled answer, not a model left to read again (B4). It is never named unread.
+      const settled = (run.turnlessCancels ?? 0) > cancelsBefore
+      const kept = known(model.id)
+      model.reasoning = kept?.reasoning
+      model.probed = true
+      if (kept === undefined && !settled) state.unread = [...(state.unread ?? []), model.id]
+      else if (kept?.fast) state.fast.push(model.id)
+      failed(model.id, error, kept !== undefined)
+      seen(state)
+      continue
+    }
     if (stopped()) return state
     model.reasoning = reasoningOf(run.option('thought_level'))
     if (run.option('speed') !== undefined) state.fast.push(model.id)
@@ -103,7 +133,7 @@ export async function readCatalog(run, { defaultName, includedModels, seen = () 
 
 /**
  * @typedef {{ id: string, name: string, description?: string, reasoning?: { efforts: { id: string, name: string, description?: string }[], defaultEffort?: string }, probed?: boolean }} CatalogModel
- * @typedef {{ models: CatalogModel[], complete: boolean, start?: string | null, defaultModel?: string }} CatalogState
+ * @typedef {{ models: CatalogModel[], complete: boolean, start?: string | null, defaultModel?: string, unread?: string[] }} CatalogState
  */
 
 const isText = value => typeof value === 'string' && value.length > 0
@@ -131,12 +161,27 @@ function measuredOf(value) {
   return { key: value.key, at: value.at, models: [...value.models] }
 }
 
+/** The partial reads in a row as `probe` keeps them ({ key, at, count, unread }), else undefined. */
+function partialReadsOf(value) {
+  if (value === null || typeof value !== 'object' || !isText(value.key) || !Number.isFinite(value.at)) return undefined
+  if (!Number.isInteger(value.count) || value.count < 1) return undefined
+  if (!Array.isArray(value.unread) || value.unread.length === 0 || !value.unread.every(isText)) return undefined
+  return { key: value.key, at: value.at, count: value.count, unread: [...value.unread] }
+}
+
+// Why a switch failed, for the log: what the agent said (agent-reason.js, the one reader of the
+// reason Hermes puts in an "Internal error"'s data; setOption's refusal already carries it), its
+// first line with no link.
+function switchWhy(error) {
+  return saidOf(error).split('\n')[0].replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<link>').slice(0, 200)
+}
+
 export class Catalog {
   /**
    * @param {{
    *   id: string, name: string, defaultName: string, fallback: CatalogModel[],
    *   key(): string | undefined, spawn(): { command: string, args?: string[], env?: Record<string, string> } | Promise<any>,
-   *   home?: string, log?(message: string): void, waitMs?: number, now?(): number, announceIdentity?: boolean,
+   *   home?: string, log?(message: string): void, warn?(message: string): void, waitMs?: number, now?(): number, announceIdentity?: boolean,
    *   onChange?(catalog: Catalog): void,
    * }} spec - `key` names what the probe ran (the adapter's release); a new one probes again.
    */
@@ -150,6 +195,9 @@ export class Catalog {
     // (Codex, codex-native.js; #1564 B1-4): kept beside the start model, so the Details row reads
     // them right after a restart. Read for the release that measured them, and for a day.
     this.measured = measuredOf(this.saved?.measured)
+    // How many reads in a row left the same models unread on the same release (B4), kept in the
+    // file so a restart does not start the count over.
+    this.partialReads = partialReadsOf(this.saved?.partialReads)
     this.live = undefined
     this.probing = undefined
     this.listed = undefined
@@ -178,26 +226,33 @@ export class Catalog {
     try {
       const saved = JSON.parse(readFileSync(this.file, 'utf8'))
       const start = saved?.start === undefined || saved.start === null || isText(saved.start)
-      if (!Array.isArray(saved?.models) || saved.models.length === 0 || !saved.models.every(isModel) || !start) return undefined
+      const unread = saved?.unread === undefined || (Array.isArray(saved.unread) && saved.unread.every(isText))
+      if (!Array.isArray(saved?.models) || saved.models.length === 0 || !saved.models.every(isModel) || !start || !unread) return undefined
       const included = this.spec.includedModels
       if (!included) return saved
       if (saved.key !== this.spec.key()) return undefined
       return { ...saved, models: saved.models.filter(model => included.includes(model.id)),
         start: included.includes(saved.start) ? saved.start : null,
-        fast: Array.isArray(saved.fast) ? saved.fast.filter(id => included.includes(id)) : undefined }
+        fast: Array.isArray(saved.fast) ? saved.fast.filter(id => included.includes(id)) : undefined,
+        ...(Array.isArray(saved.unread) ? { unread: saved.unread.filter(id => included.includes(id)) } : {}) }
     } catch {
       return undefined
     }
   }
 
-  write(key, models, start = null, at = this.now(), fast) {
+  write(key, models, start = null, at = this.now(), fast, unread) {
     if (this.file === undefined) return
     try {
       mkdirSync(this.spec.home, { recursive: true })
       const tmp = `${this.file}.${process.pid}.tmp`
       const measured = this.measured === undefined ? {} : { measured: this.measured }
       const speeds = Array.isArray(fast) ? { fast } : {}
-      writeFileSync(tmp, `${JSON.stringify({ key, at, start, models: models.map(({ probed, ...model }) => model), ...speeds, ...measured }, null, 2)}\n`)
+      // The models a probe could not read (their switch failed, nothing known for them): the
+      // catalog is partial and is read again after RETRY_MS, not a day (kick), until
+      // PARTIAL_LIMIT reads in a row of this release were partial (partialReads).
+      const partial = Array.isArray(unread) && unread.length > 0 ? { unread } : {}
+      const inRow = this.partialReads === undefined ? {} : { partialReads: this.partialReads }
+      writeFileSync(tmp, `${JSON.stringify({ key, at, start, models: models.map(({ probed, ...model }) => model), ...speeds, ...partial, ...inRow, ...measured }, null, 2)}\n`)
       renameSync(tmp, this.file)
     } catch (error) {
       this.spec.log?.(`could not keep ${this.spec.name}'s models: ${error?.message ?? error}`)
@@ -209,9 +264,13 @@ export class Catalog {
     if (this.probing !== undefined || this.disposed) return
     const key = this.spec.key()
     if (key === undefined) return
+    // PARTIAL_LIMIT partial reads in a row of this release: the next one waits a day (B4).
+    const inRow = this.partialReads
     const fresh = this.failedAt !== undefined
       ? this.now() - this.failedAt < RETRY_MS
-      : this.readAt !== undefined && this.now() - this.readAt < STALE_MS
+      : inRow?.key === key && inRow.count >= PARTIAL_LIMIT
+        ? this.now() - inRow.at < STALE_MS
+        : this.readAt !== undefined && this.now() - this.readAt < (this.saved?.unread?.length > 0 ? RETRY_MS : STALE_MS)
     if (this.probedKey === key && fresh && (!requireLive || this.identityListing || this.failedAt !== undefined)) return
     this.begin(key)
   }
@@ -286,7 +345,8 @@ export class Catalog {
     try {
       const launch = await this.spec.spawn()
       if (!current()) return
-      run = new AgentRun({ ...launch,
+      // Never prompted: a question the agent asks of it is answered cancelled at once (turnless).
+      run = new AgentRun({ ...launch, turnless: true,
         cwd: launch.env?.AUTOMAGIK_BOT_CLI_HOME ?? homedir(), name: this.spec.name })
       this.run = run
       await run.start()
@@ -295,7 +355,21 @@ export class Catalog {
       const state = await readCatalog(run, {
         defaultName: this.spec.defaultName,
         includedModels: this.spec.includedModels,
-        stopped: () => !current() || !run.alive,
+        // A closed output or connection ends the whole probe, as an exit does: every switch
+        // after it would fail the same way, and none of them is that model's refusal.
+        stopped: () => !current() || !run.reachable,
+        known: (id) => {
+          for (const earlier of [previous, this.saved]) {
+            const model = earlier?.models?.find(entry => entry.id === id)
+            if (model === undefined || earlier.unread?.includes(id) || (earlier === previous && !model.probed)) continue
+            return structuredClone({ reasoning: model.reasoning, fast: Array.isArray(earlier.fast) && earlier.fast.includes(id) })
+          }
+        },
+        failed: (model, error, kept) => {
+          if (!current()) return
+          const line = `${this.spec.name} would not switch to ${model}, so it is listed with ${kept ? 'the effort levels last read for it' : 'no effort levels'}: ${switchWhy(error)}`
+          try { (this.spec.warn ?? this.spec.log)?.(line) } catch {}
+        },
         seen: (state) => {
           if (!current()) return
           // readCatalog mutates its state as efforts arrive. Retired reads own no live data.
@@ -308,6 +382,29 @@ export class Catalog {
       })
       if (!current()) return
       if (!state.complete) throw new Error('it stopped before every model was read')
+      // Partial reads in a row: one more for each partial read of this release, whichever models
+      // it left unread (transient failures can hit a different set each time); a new release
+      // starts the count over and a whole read clears it. It is kept in the file with the latest
+      // unread set (B4).
+      const left = [...new Set(state.unread ?? [])].sort()
+      const inRow = this.partialReads
+      this.partialReads = left.length === 0 ? undefined
+        : { key, at: this.now(), count: inRow?.key === key ? inRow.count + 1 : 1, unread: left }
+      const atLimit = this.partialReads !== undefined && this.partialReads.count >= PARTIAL_LIMIT
+      if (this.partialReads?.count === PARTIAL_LIMIT) {
+        const line = `${this.spec.name} could not read ${left.join(', ')} in ${PARTIAL_LIMIT} reads in a row, so its models are read again in a day, not ten minutes`
+        try { (this.spec.warn ?? this.spec.log)?.(line) } catch {}
+      }
+      // A partial read never replaces a whole one of this release: that one stays, and the
+      // models are read again after RETRY_MS (failedAt), as after any failed probe. At the limit
+      // the partial read replaces it (known() kept each model's known effort levels), so a model
+      // the agent dropped goes and a new one shows, and the next read waits a day.
+      const whole = earlier => earlier !== undefined && !(earlier.unread?.length > 0)
+      if (left.length > 0 && !atLimit && (whole(previous) || (this.saved?.key === key && whole(this.saved)))) {
+        const saved = this.saved
+        if (saved !== undefined && saved.start !== undefined && typeof saved.at === 'number') this.write(saved.key, saved.models, saved.start, saved.at, saved.fast, saved.unread)
+        throw new Error(`it could not read ${state.unread.join(', ')}, and the last whole list is kept`)
+      }
       if (Array.isArray(this.spec.modelsArgs) && this.spec.modelsArgs.length > 0 && typeof launch.command === 'string') {
         const listLaunch = launchCommand(launch.command, this.spec.modelsArgs)
         const listing = await runProbeCommand(listLaunch.file, listLaunch.args, {
@@ -323,8 +420,9 @@ export class Catalog {
         }
       }
       this.readAt = this.now()
-      this.saved = { key, at: this.readAt, start: state.start ?? null, models: structuredClone(state.models), fast: [...state.fast] }
-      this.write(key, state.models, state.start ?? null, undefined, state.fast)
+      const unread = state.unread?.length > 0 ? { unread: [...state.unread] } : {}
+      this.saved = { key, at: this.readAt, start: state.start ?? null, models: structuredClone(state.models), fast: [...state.fast], ...unread }
+      this.write(key, state.models, state.start ?? null, this.readAt, state.fast, state.unread)
     } catch (error) {
       if (!current()) return
       this.identityListing = undefined
@@ -494,7 +592,7 @@ export class Catalog {
     if (!isText(key)) return
     this.measured = { key, at: this.now(), models: slugsOf(models) }
     const saved = this.saved
-    if (saved !== undefined && saved.start !== undefined && typeof saved.at === 'number') this.write(saved.key, saved.models, saved.start, saved.at, saved.fast)
+    if (saved !== undefined && saved.start !== undefined && typeof saved.at === 'number') this.write(saved.key, saved.models, saved.start, saved.at, saved.fast, saved.unread)
   }
 
   /** One model by id, or undefined when the agent does not offer it. */

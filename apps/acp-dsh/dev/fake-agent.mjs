@@ -93,7 +93,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { PROTOCOL_VERSION, RequestError, ndJsonStream } from '@agentclientprotocol/sdk/unstable'
@@ -106,6 +106,50 @@ const MODELS = process.env.FAKE_ACP_MODELS ? process.env.FAKE_ACP_MODELS.split('
   { value: 'fake-plain', name: 'Fake Plain', efforts: [], effort: undefined },
 ]
 const START_MODEL = MODELS.find(entry => entry.value === process.env.FAKE_ACP_START_MODEL) ?? MODELS[0]
+
+// A model pick as Hermes's ACP gateway answers it (acp_adapter/gateway_server.py), on the
+// `model` config option. FAKE_ACP_SWITCH_GUARDED=<model>: a guarded pick asks the client a
+// `session/request_permission` first (_model_confirmer, :541-565: a `model-confirm-<hex12>` call
+// of kind other, options allow_once / deny), and any answer but allow_once raises
+// GatewayClientError('model_switch_cancelled') (set_session_model, :491-493), which the Python
+// ACP SDK sends as JSON-RPC -32603 "Internal error" with data { details: str(exc) }
+// (acp/connection.py:228-233, exceptions.py:33-34). FAKE_ACP_SWITCH_CANCELLED=<model>: that
+// same answer at once, as after a declined question. FAKE_ACP_SWITCH_FAIL=<model>[,<model>]: a
+// model it lists and then cannot resolve, the owner's `model_resolution_failed`
+// (hermes_cli/gateway_mutations.py:46-50) sent the same way.
+// FAKE_ACP_SWITCH_CLOSE=<model>: the agent's output closes while that switch is in flight and
+// its exit comes only seconds later (or when the client ends it): a dead connection, not a refusal.
+async function hermesSwitch(sessionId, value) {
+  if (process.env.FAKE_ACP_SWITCH_CLOSE === value) {
+    trace({ event: 'switch-close', sessionId, value })
+    process.stdout.destroy()
+    try { closeSync(1) } catch {}
+    setTimeout(() => process.exit(0), 5000).unref?.()
+    setInterval(() => {}, 1000)
+    return new Promise(() => {})
+  }
+  if ((process.env.FAKE_ACP_SWITCH_FAIL ?? '').split(',').includes(value)) {
+    trace({ event: 'switch-fail', sessionId, value })
+    throw RequestError.internalError({ details: 'model_resolution_failed' })
+  }
+  if (process.env.FAKE_ACP_SWITCH_CANCELLED === value) {
+    trace({ event: 'switch-cancelled', sessionId, value })
+    throw RequestError.internalError({ details: 'model_switch_cancelled' })
+  }
+  if (process.env.FAKE_ACP_SWITCH_GUARDED !== value) return
+  const toolCallId = `model-confirm-${randomBytes(6).toString('hex')}`
+  trace({ event: 'switch-ask', sessionId, value, toolCallId })
+  const { outcome } = await conn.requestPermission({
+    sessionId,
+    toolCall: { toolCallId, title: `Model Selection Warning: ${value}`, kind: 'other', status: 'pending',
+      content: [{ type: 'content', content: { type: 'text', text: `${value} is guarded. Switch anyway?` } }],
+      rawInput: { model: value, provider: null, guards: ['guarded'] } },
+    options: [{ optionId: 'allow_once', kind: 'allow_once', name: 'Switch anyway' }, { optionId: 'deny', kind: 'reject_once', name: 'Cancel' }],
+  })
+  trace({ event: 'switch-asked', sessionId, value, outcome })
+  if (outcome?.outcome === 'selected' && outcome.optionId === 'allow_once') return
+  throw RequestError.internalError({ details: 'model_switch_cancelled' })
+}
 const OFFERS = process.env.FAKE_ACP_NO_OPTIONS !== '1'
 const DEFAULT_ROW = process.env.FAKE_ACP_NO_DEFAULT_EFFORT === '1' ? [] : [{ value: 'default', name: 'Default' }]
 const SKIP_MCP = process.env.FAKE_ACP_SKIP_MCP === '1'
@@ -598,6 +642,7 @@ const implementation = {
     const option = configOptions(session).find(entry => entry.id === configId)
     if (!option?.options.some(entry => entry.value === value)) throw RequestError.invalidParams(undefined, `Invalid value for config option ${configId}: ${value}`)
     trace({ event: 'set-config', sessionId, configId, value })
+    if (configId === 'model') await hermesSwitch(sessionId, value)
     if (FAST_ID !== undefined && configId === FAST_ID) {
       session.fast = value === 'on' && process.env.FAKE_ACP_FAST_REFUSE !== '1'
     } else if (configId === 'model') {
