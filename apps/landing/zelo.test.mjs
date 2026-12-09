@@ -329,14 +329,16 @@ test('Astra 3 cancels the reader at stop and rejects any delta crossing 16 KiB',
 })
 
 test('Astra 3 reads validated same-read usage and never substitutes a delta count', async t => {
-  const { env } = liveFixture(t)
   const stop = event(delta('K', 'stop'))
   const usage = tokens => event({ choices: [], usage: { completion_tokens: tokens } })
   const cases = [
     [[stop], null], [[stop, usage(5)], null], [[stop + usage(5) + done], 5],
-    [[stop + usage('5') + done], null], [[stop + usage(257)], null], [[stop + usage(0)], 0],
+    [[stop + usage('5') + done], null], [[stop + usage(257)], null],
+    [[stop + usage(5) + usage(0) + done], null],
+    [[stop + usage(3) + usage(null) + usage(-1) + usage(5) + done + usage(9)], 5],
   ]
   for (const [tail, expected] of cases) {
+    const { env } = liveFixture(t)
     const response = await call(env, inspection(), () => streamResponse([event(delta('O')), ...tail]))
     assert.equal(response.status, 200)
     const result = await response.json()
@@ -347,17 +349,31 @@ test('Astra 3 reads validated same-read usage and never substitutes a delta coun
   }
 })
 
-test('Astra 3 accepts pre-stop usage-only records and ignores invalid post-stop usage', async t => {
+test('Astra 3 preserves pre-stop usage through absent counts and invalid trailers', async t => {
   const { env } = liveFixture(t)
   const usage = event({ usage: { completion_tokens: 5 } })
   const stop = event(delta('OK', 'stop'))
   const invalidTrailer = event({ usage: { completion_tokens: -1 } })
   const request = inspection(undefined, { accept: 'text/event-stream' })
-  const events = await sseEvents(await call(env, request,
-    () => streamResponse([usage, stop + invalidTrailer + done])))
+  const events = await sseEvents(await call(env, request, () => streamResponse([
+    usage, event({ choices: [], usage: null }), event({ usage: { completion_tokens: null } }),
+    event({ usage: [] }), stop + invalidTrailer + done,
+  ])))
   assert.deepEqual(events.map(e => e.type), ['meta', 'delta', 'result', 'done'])
   assert.equal(events[2].completion_tokens, 5)
   assert.equal(typeof events[2].tok_per_s, 'number')
+})
+
+test('Astra 5 accepts null usage throughout an OpenAI-style SSE stream', async t => {
+  const { env } = liveFixture(t)
+  const chunks = [delta('O'), delta('K'), delta(null, 'stop')]
+    .map(chunk => event({ ...chunk, usage: null }))
+  const request = inspection(undefined, { accept: 'text/event-stream' })
+  const events = await sseEvents(await call(env, request, () => streamResponse([...chunks, done])))
+  assert.deepEqual(events.map(e => e.type), ['meta', 'delta', 'delta', 'result', 'done'])
+  assert.equal(events[3].raw, 'OK')
+  assert.equal(events[3].completion_tokens, null)
+  assert.equal(events[3].tok_per_s, null)
 })
 
 test('Astra 3 validates upstream Content-Type and JSON before SSE commitment', async t => {
@@ -466,36 +482,51 @@ test('Astra 5 rejects JSON over 64 KiB on the wire or 16 KiB before filtering', 
   }
 })
 
-test('Astra 5 rejects empty or ill-typed output and reports valid or absent usage', async t => {
+test('Astra 5 rejects empty or ill-typed output', async t => {
   const { env } = liveFixture(t)
   for (const content of ['   ', { diagnostic: true }, null]) {
     await checkError(await call(env, inspection(), () => upstreamJson(content)), 502, 'upstream_invalid_content')
   }
-  for (const completion_tokens of [undefined, 0, 256]) {
-    const response = await call(env, inspection(), () => Response.json({
-      choices: [{ message: { content: ' OK ' }, finish_reason: 'stop' }],
-      usage: { completion_tokens },
-    }))
-    const result = await response.json()
-    assert.equal(response.status, 200)
-    assert.equal(result.raw, 'OK')
-    assert.equal(result.completion_tokens, completion_tokens ?? null)
-    if (completion_tokens === undefined) assert.equal(result.tok_per_s, null)
+})
+
+test('Astra 5 matches round-four usage results for JSON and pre-stop SSE', async t => {
+  const cases = [
+    [undefined, null],
+    [null, null],
+    [{ completion_tokens: null }, null],
+    [{ completion_tokens: undefined }, null],
+    [[], null],
+    [1, null],
+    [{ completion_tokens: 0 }, null],
+    [{ completion_tokens: 1 }, 1],
+    [{ completion_tokens: 256 }, 256],
+  ]
+  for (const [usage, expected] of cases) {
+    const { env } = liveFixture(t)
+    const json = () => Response.json({
+      choices: [{ message: { content: ' OK ' }, finish_reason: 'stop' }], usage,
+    })
+    const sse = () => streamResponse([
+      event({ ...delta(' OK '), usage }), event(delta(null, 'stop')), done,
+    ])
+    for (const upstream of [json, sse]) {
+      const response = await call(env, inspection(), upstream)
+      assert.equal(response.status, 200, `usage: ${JSON.stringify(usage)}`)
+      const result = await response.json()
+      assert.equal(result.raw, 'OK')
+      assert.equal(result.completion_tokens, expected)
+      const rate = expected === null
+        ? null : Number((expected * 1000 / result.elapsed_ms).toFixed(1))
+      assert.equal(result.tok_per_s, rate)
+    }
   }
-  const response = await call(env, inspection(undefined, { ip: '198.51.100.1' }), () =>
-    Response.json({ choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }] }))
-  assert.equal(response.status, 200)
-  const result = await response.json()
-  assert.equal(result.completion_tokens, null)
-  assert.equal(result.tok_per_s, null)
 })
 
 test('Astra 5 rejects invalid JSON and pre-stop SSE usage', async t => {
   const code = 'upstream_invalid_telemetry'
   const choice = JSON.stringify({ message: { content: 'OK' }, finish_reason: 'stop' })
-  const invalidTokens = ['null', '"1"', '1e400', '-1', '1.5', '257']
-  for (const usage of ['null', '[]', '1', ...invalidTokens.map(value =>
-    `{"completion_tokens":${value}}`)]) {
+  for (const value of ['"1"', '1e400', '-1', '1.5', '257']) {
+    const usage = `{"completion_tokens":${value}}`
     const { env } = liveFixture(t)
     const jsonWithUsage = () => streamResponse([`{"choices":[${choice}],"usage":${usage}}`],
       'application/json')
