@@ -1,5 +1,5 @@
 {
-  "sdk": "2.12.0",
+  "sdk": "2.13.2",
   "note": "One decision per item of scripts/acp-features.mjs (the SDK's runtime exports). implemented/used/consumed/handled rows name what does it and, where one exists, the test; not-advertised/not-used/not-consumed/ignored rows say why.",
   "features": {
     "agent-capability:auth": {
@@ -13,7 +13,7 @@
     },
     "agent-capability:auth.status": {
       "status": "not-consumed",
-      "reason": "unstable; sign-in state is read from the CLI (account.js)"
+      "reason": "sign-in state is read from the CLI (account.js)"
     },
     "agent-capability:loadSession": {
       "status": "consumed",
@@ -56,6 +56,10 @@
     "agent-capability:providers": {
       "status": "not-consumed",
       "reason": "unstable; provider choice is DSH's route"
+    },
+    "agent-capability:quota": {
+      "status": "not-consumed",
+      "reason": "unstable; this plugin reads no agent quota over ACP"
     },
     "agent-capability:sessionCapabilities": {
       "status": "consumed",
@@ -209,7 +213,7 @@
     },
     "method:agent:auth/status": {
       "status": "not-used",
-      "reason": "unstable; sign-in state is read from the CLI"
+      "reason": "sign-in state is read from the CLI (account.js)"
     },
     "method:agent:authenticate": {
       "status": "used",
@@ -239,6 +243,10 @@
     "method:agent:providers/set": {
       "status": "not-used",
       "reason": "unstable; DSH routes choose the provider"
+    },
+    "method:agent:quota/status": {
+      "status": "not-used",
+      "reason": "unstable; this plugin never asks an agent for its quota"
     },
     "method:agent:session/archive": {
       "status": "not-used",
@@ -306,7 +314,7 @@
     },
     "method:client:auth/status_update": {
       "status": "not-advertised",
-      "reason": "unstable; no auth status capability"
+      "reason": "no auth status capability is consumed: sign-in state is read from the CLI (account.js)"
     },
     "method:client:elicitation/complete": {
       "status": "not-advertised",
@@ -328,6 +336,10 @@
     "method:client:mcp/message": {
       "status": "not-advertised",
       "reason": "unstable MCP over ACP; the bridge is stdio"
+    },
+    "method:client:quota/status_update": {
+      "status": "not-advertised",
+      "reason": "unstable; no quota capability is consumed"
     },
     "method:client:session/request_permission": {
       "status": "implemented",

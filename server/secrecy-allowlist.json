@@ -398,6 +398,48 @@
     "reason": "Generated Unix AbsolutePath example in ACP SDK 2.12.0 schema/v2/schema.unstable.json, verified byte for byte against the locked npm tarball."
   },
   {
+    "file": "opt/automagik/offline-store/v10/files/3d/9f2165fb4ddd348b6bca0c1d37812983d7b38d11ac4c763545005f08c90f7e74a783f738c5c0d0eae20ff0c0c5ceaae01d3600bad09c98e3340e1d2c5c8281",
+    "rule": "home-path",
+    "sha256": "b98d692c4574a80e508cf6fa38e6f27ae5348e616448edaa7fe675e363669fd2",
+    "fileSha256": "8aaa90eb252f365ba816367aec80fda1069f03058bfa07d58aa4b0488999dfb6",
+    "reason": "Generated Unix AbsolutePath example in ACP SDK 2.13.2 dist/v2/schema/zod.gen.js, verified byte for byte against the locked npm tarball."
+  },
+  {
+    "file": "opt/automagik/offline-store/v10/files/3d/9f2165fb4ddd348b6bca0c1d37812983d7b38d11ac4c763545005f08c90f7e74a783f738c5c0d0eae20ff0c0c5ceaae01d3600bad09c98e3340e1d2c5c8281",
+    "rule": "home-path",
+    "sha256": "6600e9264f9f11ce58bd63caf7a2ae1f56bee1cda6f13410faf84bf30a80ae3e",
+    "fileSha256": "8aaa90eb252f365ba816367aec80fda1069f03058bfa07d58aa4b0488999dfb6",
+    "reason": "Generated Windows AbsolutePath example in ACP SDK 2.13.2 dist/v2/schema/zod.gen.js, verified byte for byte against the locked npm tarball."
+  },
+  {
+    "file": "opt/automagik/offline-store/v10/files/0e/50bce4b08fc574c1b8aa2c5f0f6de39e99a5141fb875efbfd128b2b0977bc93a4fa4102b4d4bf0fc4e1ac941be4b97b01cd519b50f9ec59681fba36222656e",
+    "rule": "home-path",
+    "sha256": "b98d692c4574a80e508cf6fa38e6f27ae5348e616448edaa7fe675e363669fd2",
+    "fileSha256": "678f4f7446769f3404b62780468e2b7e03d26a9df49330a39a38fece8b0aee2b",
+    "reason": "Generated Unix AbsolutePath example in ACP SDK 2.13.2 dist/v2/unstable/schema/zod.gen.js, verified byte for byte against the locked npm tarball."
+  },
+  {
+    "file": "opt/automagik/offline-store/v10/files/0e/50bce4b08fc574c1b8aa2c5f0f6de39e99a5141fb875efbfd128b2b0977bc93a4fa4102b4d4bf0fc4e1ac941be4b97b01cd519b50f9ec59681fba36222656e",
+    "rule": "home-path",
+    "sha256": "6600e9264f9f11ce58bd63caf7a2ae1f56bee1cda6f13410faf84bf30a80ae3e",
+    "fileSha256": "678f4f7446769f3404b62780468e2b7e03d26a9df49330a39a38fece8b0aee2b",
+    "reason": "Generated Windows AbsolutePath example in ACP SDK 2.13.2 dist/v2/unstable/schema/zod.gen.js, verified byte for byte against the locked npm tarball."
+  },
+  {
+    "file": "opt/automagik/offline-store/v10/files/f4/ac773e394c377875d8afb0951d13b612a0d4d7ce59bfc52f793412d89c14ee46d15e37faa9fa41e9f13925b914a8566d43d5ef730c5b6aa24102a825e3dfdc",
+    "rule": "home-path",
+    "sha256": "b98d692c4574a80e508cf6fa38e6f27ae5348e616448edaa7fe675e363669fd2",
+    "fileSha256": "d79e13e8507c8ddff3cfdc09c8f733033629e89e8ed82f6574302431fabb7d2c",
+    "reason": "Generated Unix AbsolutePath example in ACP SDK 2.13.2 schema/v2/schema.json, verified byte for byte against the locked npm tarball."
+  },
+  {
+    "file": "opt/automagik/offline-store/v10/files/b5/73973114bebb856b32628a44cc7f4b68dd8002a263084d5f42d1a2575c5b4257db27a31d8f1a3b50697d6baa24dddd988fc14a8cb79516b2d53f96ec6ca4d3",
+    "rule": "home-path",
+    "sha256": "b98d692c4574a80e508cf6fa38e6f27ae5348e616448edaa7fe675e363669fd2",
+    "fileSha256": "1b2e7f1fa7db5e94b4b2d0d490e610bd7ea7322e3a65c0a9be0ccae3f5b13561",
+    "reason": "Generated Unix AbsolutePath example in ACP SDK 2.13.2 schema/v2/schema.unstable.json, verified byte for byte against the locked npm tarball."
+  },
+  {
     "file": "opt/automagik/runtime/node_modules/@deepseek-ai/dsh-app-boot/src/config-schema/document.ts",
     "rule": "home-path",
     "sha256": "e60abf6d4fb6d751084c567c804fbf8d6cdb20de66f0999231a0fffd9f4edf88",
