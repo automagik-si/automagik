@@ -63,7 +63,11 @@ export const CREDENTIALS = Object.freeze([
   // as a key with = or :, JSON-quoted keys included.
   [/(\b[A-Z0-9_]*(?:NPM_TOKEN|AUTH_TOKEN)["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"',}]+)/gi, `$1${CREDENTIAL_MARK}`],
   [/(\bhttps?:\/\/)[^/\s]+@/gi, `$1${CREDENTIAL_MARK}@`],
-  [/(["']?(?:(?:[a-z0-9]+[-_.])*(?:api[_-]?key|authorization|x-api-key|x-auth-token|x-amz-security-token|proxy-authorization|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|pwd|secret))["']?\s*[:=]\s*["']?)[^\s"',}]{6,}/gi, `$1${CREDENTIAL_MARK}`],
+  // A key name may follow dotted, dashed or underscored segments (my_api_key, config.stripe.client_secret).
+  // A run of segments starts only where no earlier segment could (the lookbehind), so a long run of letters and
+  // digits is scanned once, not again from each of its characters (#2476). A key name with no segment before it
+  // (mysecret=, password=) still matches anywhere.
+  [/(["']?(?:(?:(?<![a-z0-9][-_.]?)(?:[a-z0-9]+[-_.])+)?(?:api[_-]?key|authorization|x-api-key|x-auth-token|x-amz-security-token|proxy-authorization|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|pwd|secret))["']?\s*[:=]\s*["']?)[^\s"',}]{6,}/gi, `$1${CREDENTIAL_MARK}`],
 ])
 
 /** Remove credential-shaped strings from text before it is stored or shown. */

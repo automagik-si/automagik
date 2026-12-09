@@ -9,6 +9,7 @@ import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { immediate, until } from './until.js'
 import { stripWrittenCalls, writesToolCall } from '../src/host/turns.js'
+import { STEER_CUT } from '../src/host/constants.js'
 
 // Omni in its own chat 'a'; Writer, the admin of group 'r1', speaks there from 'gb'.
 const seed = () => ({
@@ -379,6 +380,57 @@ test('a turn that ended without saying anything says it finished', async (t) => 
   // The work is settled, and the request is not run again.
   await settleState(t, home, () => stateOf(home).works?.[exchangeId] === undefined)
   assert.equal(second.agentOf('b').calls.length, 0)
+})
+
+// A person's skill-only message ("/yolo", an inactive skill) cuts the turn that took a
+// Bot's request: the next turn enters with no messages and completes without a model step.
+const cutRequestThenEmptyTurn = async (host) => {
+  host.rt.markSteerCut('b')
+  host.emit('b', 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'hook', reason: STEER_CUT } } })
+  host.emit('b', 'turn/start', { turn: 2 })
+  host.emit('b', 'user/message', { content: [{ type: 'text', text: '' }], source: { kind: 'user', automagikSkillParsed: true } })
+  host.emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await realDelay(20)
+}
+
+test('a carried request whose next turn ran no model step stays carried, and the next real turn answers it', async (t) => {
+  const home = freshHome(t)
+  const host = await start(home)
+  const request = await askWriter(host, home)
+  const exchangeId = request.source.exchangeId
+  await cutRequestThenEmptyTurn(host)
+  // Nothing was done for the request: the asker is not told it finished.
+  assert.equal(host.agentOf('a').calls.length, 0)
+  assert.equal(host.rt.live.get('b').carry?.info?.exchangeId, exchangeId)
+  // The next turn that runs answers it.
+  host.emit('b', 'turn/start', { turn: 3 })
+  host.emit('b', 'assistant/message', { turn: 3, message: { content: [{ type: 'text', text: 'The plan is drafted.' }] } })
+  host.emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await settle(() => host.agentOf('a').calls.length === 1)
+  const reply = host.agentOf('a').calls[0]
+  assert.deepEqual([reply.source.role, reply.source.replyTo], ['reply', exchangeId])
+  assert.match(text(reply), /The plan is drafted\./)
+  assert.doesNotMatch(text(reply), /finished without a reply/)
+})
+
+test('control: a carried plain person turn that ran no model step keeps no carry and answers no one', async (t) => {
+  const home = freshHome(t)
+  const host = await start(home)
+  run(host, 'b', 1, { content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
+  await cutRequestThenEmptyTurn(host)
+  assert.equal(host.rt.live.get('b').carry, undefined)
+  assert.equal(host.agentOf('a').calls.length, 0)
+})
+
+test('control: a request turn that was not carried and ended silent still says it finished', async (t) => {
+  const home = freshHome(t)
+  const host = await start(home)
+  const request = await askWriter(host, home)
+  host.emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await settle(() => host.agentOf('a').calls.length === 1)
+  const reply = host.agentOf('a').calls[0]
+  assert.deepEqual([reply.source.role, reply.source.replyTo], ['reply', request.source.exchangeId])
+  assert.match(text(reply), /Writer finished without a reply\./)
 })
 
 test('a turn that ended on the token limit gives what it said, marked as not complete', async (t) => {

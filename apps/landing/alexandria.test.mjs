@@ -26,6 +26,7 @@ import {
   resetLiveEconomicsCacheForTests, resetRateLimitForTests, resolveArcaCxUrl, resolveSpeechUrl, sanitizeEnergyNote,
 } from './functions/api/alexandria/chat.js'
 import { buildZeloPayload, parseZeloSSE } from './alexandria/zelo-demo.js'
+import { contextTaxSummary, formatContextK, formatMicroUsd } from './alexandria/context-tax-chart.js'
 import {
   ALLOWED_METRICS_FEEDS, MAX_METRICS_BODY_BYTES, hasPrivateLeak, onRequest as metricsOnRequest, validateMetricsFeed,
 } from './functions/api/alexandria/metrics/[[feed]].js'
@@ -4623,4 +4624,34 @@ test('weunfold/zelo live demo UI helpers match the /api/zelo/inspect SSE & JSON 
   assert.equal(parsed.events[0].model, 'weunfold/zelo')
   assert.equal(parsed.events[2].elapsed_ms, 42)
   assert.match(parsed.rest, /partial$/)
+})
+
+test('Context Tax calibration for Alex validates bundled receipts, summary math, and Zero-GPU/Zero-Max hygiene', () => {
+  const alexBench = JSON.parse(read('./alexandria/data/alex-bench.json'))
+  const cal = alexBench.context_tax_calibration
+  assert.ok(cal && typeof cal === 'object', 'alex-bench.json carries context_tax_calibration')
+  const raw = JSON.stringify(cal)
+  assert.doesNotMatch(raw, /RTX\s*\d+|PRO\s*6000|B200|A100|H100|H200|CMP\s*170HX|\(\s*max\s*\)|qwen4\s+max/i)
+  assert.equal(cal.reference.url, 'https://langwatch.ai/blog/context-tax-when-to-compact')
+
+  const summary = contextTaxSummary(cal)
+  assert.ok(summary)
+  assert.equal(summary.totalTrials, 184)
+  assert.equal(summary.completedTrials, 184)
+  assert.equal(summary.totalErrors, 0)
+  assert.ok(summary.rulerMean >= 99.0 && summary.rulerMean <= 100.0)
+  assert.equal(summary.rulerMin, 96.25)
+  assert.equal(summary.agenticMin, 100)
+  assert.equal(formatContextK(summary.maxContextTested), '234K')
+  assert.equal(summary.deepestEcon.cost_advantage_x, 169.2)
+  assert.equal(formatMicroUsd(summary.deepestEcon.self_hosted_usd_per_step), '$0.00046')
+  assert.equal(summary.lossyArm.recent_verbatim_pct, 0)
+  assert.equal(summary.tailArm.recent_verbatim_pct, 100)
+  assert.ok(summary.kvReduction > 4.9 && summary.kvReduction < 5.2)
+
+  // Null/partial payload (including missing model/reference) degrades cleanly without throwing.
+  assert.equal(contextTaxSummary(null), null)
+  assert.equal(contextTaxSummary({ ruler_curve: [] }), null)
+  assert.equal(contextTaxSummary({ ...cal, model: null }), null)
+  assert.equal(contextTaxSummary({ ...cal, reference: null }), null)
 })

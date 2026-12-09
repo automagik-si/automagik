@@ -422,6 +422,36 @@ test('2083 verified opener and group member bind a snapshot while attribution ca
   assert.ok(!unrelated.session.deriveMessages().some(row => textOf(row).includes('The skill manual-one is not active')))
 })
 
+// A person types "/manual-one" (inactive on Scout) into Scout's chat while Scout's turn
+// carries Pilot's request through a steer cut: the notice runs a model step, so the
+// request is answered, never settled by an empty turn. Without a carried request the
+// skill-only message still ends the turn without a model step.
+test('a skill-only message does not empty a turn that carries a Bot request', async t => {
+  const f = await fixture(t)
+  const modelCalls = () => f.requests.filter(request => request.sessionId === botB).length
+  const before = modelCalls()
+  f.b.followup(prompt('/manual-one'))
+  await f.b.whenIdle()
+  assert.ok(f.b.session.deriveMessages().some(row => textOf(row).includes('The skill manual-one is not active')))
+  assert.equal(modelCalls(), before, 'control: no model step without a carried request')
+
+  const exchangeId = 'x-carried-request'
+  f.team.liveOf(botB).carry = {
+    info: { kind: 'bot', form: 'relay', role: 'request', exchangeId, senderSessionId: botA, senderName: 'Pilot' },
+    joined: [], later: [], texts: [], rawTexts: [], textModels: [], textGenerations: [], shown: 0, answers: false, toolCount: 0,
+  }
+  f.b.followup(prompt('/manual-one'))
+  await f.b.whenIdle()
+  assert.equal(modelCalls(), before + 1, 'the carried request runs a model step')
+  assert.ok(f.b.session.deriveMessages().some(row => row.role === 'assistant' && textOf(row) === 'No marker was loaded.'))
+  assert.equal(f.team.live.get(botB).carry, undefined)
+  // Pilot gets Scout's answer, not "finished without a reply".
+  const reply = await until(() => f.a.session.deriveMessages().find(row => row.source?.replyTo === exchangeId), 'Pilot got the answer')
+  assert.match(textOf(reply), /No marker was loaded\./)
+  assert.doesNotMatch(textOf(reply), /finished without a reply|stopped before it could answer/)
+  await f.a.whenIdle()
+})
+
 async function checkSkillSnapshot(t, roster, checkWrite) {
   const f = await fixture(t, { roster })
   const assertWriter = () => {

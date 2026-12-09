@@ -32,11 +32,10 @@ const wire = text => Buffer.byteLength(JSON.stringify(text)) - 2
 const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const frameError = why => Object.assign(new Error('Skill review cannot frame the supplied bytes'), { why })
 
-// The general assignment rule allows arbitrary segments before its key name.
-// That prefix is copied verbatim. On whole files, scanning from each possible
-// prefix can be quadratic in a long line, so find the same value from the
-// assignment delimiter and check the rule's known key suffix.
-const LABEL_PREFIX = `(["']?(?:(?:[a-z0-9]+[-_.])*(?:`
+// The assignment rule allows segments before its key name. Start at the assignment delimiter
+// and check the rule's key suffix. LABEL_PREFIX must match the exact rule source prefix in
+// redact.js. If it drifts, assignmentEdits falls back to matchAll.
+const LABEL_PREFIX = `(["']?(?:(?:(?<![a-z0-9][-_.]?)(?:[a-z0-9]+[-_.])+)?(?:`
 const LABEL_END = String.raw`))["']?\s*[:=]\s*["']?)[^\s"',}]{6,}`
 function assignmentEdits(text, pattern, replacement) {
   if (!pattern.source.startsWith(LABEL_PREFIX) || !pattern.source.endsWith(LABEL_END)) return
