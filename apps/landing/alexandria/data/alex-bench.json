@@ -5286,5 +5286,310 @@
       "wh_per_1m_out": 25.46,
       "score_per_wh_1m": 97.64
     }
-  ]
+  ],
+  "context_tax_calibration": {
+    "updated_at_utc": "2026-12-09T03:25:22Z",
+    "receipt_paths": [
+      "intelligence-score/context-tax/receipts/ruler4-qwen4-fp4kv-262k.json",
+      "intelligence-score/context-tax/receipts/langwatch-calibration-qwen4-fp4kv-262k.json"
+    ],
+    "reference": {
+      "title": "The Context Tax: When to Compact Your Coding Agent",
+      "author": "Rogerio Chaves (LangWatch)",
+      "url": "https://langwatch.ai/blog/context-tax-when-to-compact",
+      "api_calls": 287748,
+      "sessions": 2451,
+      "compactions": 873,
+      "power_law_exponent": 2.55,
+      "power_law_r2": 0.994,
+      "doubling_cost_multiplier": 6.0,
+      "optimum_range_tokens": [
+        220000,
+        240000
+      ],
+      "recommended_band_tokens": [
+        250000,
+        450000
+      ],
+      "fog_pct": {
+        "lossy_post_compaction": 41.9,
+        "steady_state_baseline": 17.7
+      }
+    },
+    "model": {
+      "id": "alex",
+      "weights": "Qwen/Qwen4-35B-A3B",
+      "quant": "NVFP4 + fp4_e4m3_block16 KV",
+      "runtime": "Single-GPU SGLang RadixAttention (5.14x KV compression)",
+      "max_context": 262144,
+      "kv_pool_tokens": 2668864
+    },
+    "ruler_curve": [
+      {
+        "target_tokens": 4096,
+        "context_tokens": 4070,
+        "score_pct": 100.0,
+        "mk_niah_pct": 100.0,
+        "var_track_pct": 100.0,
+        "agg_freq_pct": 100.0,
+        "policy_qa_pct": 100.0,
+        "ttft_p50_ms": 518,
+        "prefill_tok_s": 7235.2,
+        "trials": 16,
+        "errors": 0
+      },
+      {
+        "target_tokens": 16384,
+        "context_tokens": 14425,
+        "score_pct": 100.0,
+        "mk_niah_pct": 100.0,
+        "var_track_pct": 100.0,
+        "agg_freq_pct": 100.0,
+        "policy_qa_pct": 100.0,
+        "ttft_p50_ms": 1676,
+        "prefill_tok_s": 8446.5,
+        "trials": 16,
+        "errors": 0
+      },
+      {
+        "target_tokens": 32768,
+        "context_tokens": 28245,
+        "score_pct": 96.25,
+        "mk_niah_pct": 100.0,
+        "var_track_pct": 85.0,
+        "agg_freq_pct": 100.0,
+        "policy_qa_pct": 100.0,
+        "ttft_p50_ms": 3055,
+        "prefill_tok_s": 9352.0,
+        "trials": 16,
+        "errors": 0
+      },
+      {
+        "target_tokens": 65536,
+        "context_tokens": 55728,
+        "score_pct": 100.0,
+        "mk_niah_pct": 100.0,
+        "var_track_pct": 100.0,
+        "agg_freq_pct": 100.0,
+        "policy_qa_pct": 100.0,
+        "ttft_p50_ms": 6972,
+        "prefill_tok_s": 7983.1,
+        "trials": 16,
+        "errors": 0
+      },
+      {
+        "target_tokens": 131072,
+        "context_tokens": 111202,
+        "score_pct": 100.0,
+        "mk_niah_pct": 100.0,
+        "var_track_pct": 100.0,
+        "agg_freq_pct": 100.0,
+        "policy_qa_pct": 100.0,
+        "ttft_p50_ms": 11072,
+        "prefill_tok_s": 10903.4,
+        "trials": 16,
+        "errors": 0
+      },
+      {
+        "target_tokens": 196608,
+        "context_tokens": 166406,
+        "score_pct": 100.0,
+        "mk_niah_pct": 100.0,
+        "var_track_pct": 100.0,
+        "agg_freq_pct": 100.0,
+        "policy_qa_pct": 100.0,
+        "ttft_p50_ms": 16659,
+        "prefill_tok_s": 10894.4,
+        "trials": 16,
+        "errors": 0
+      },
+      {
+        "target_tokens": 240000,
+        "context_tokens": 203115,
+        "score_pct": 97.5,
+        "mk_niah_pct": 100.0,
+        "var_track_pct": 90.0,
+        "agg_freq_pct": 100.0,
+        "policy_qa_pct": 100.0,
+        "ttft_p50_ms": 19811,
+        "prefill_tok_s": 11117.7,
+        "trials": 16,
+        "errors": 0
+      }
+    ],
+    "part_a_quality": [
+      {
+        "target_tokens": 16384,
+        "context_tokens": 16621,
+        "verbatim_edit_pct": 100.0,
+        "nolima_pct": 100.0,
+        "override_pct": 100.0,
+        "composite_pct": 100.0,
+        "ttft_p50_ms": 2188,
+        "trials": 12,
+        "errors": 0
+      },
+      {
+        "target_tokens": 32768,
+        "context_tokens": 32971,
+        "verbatim_edit_pct": 100.0,
+        "nolima_pct": 100.0,
+        "override_pct": 100.0,
+        "composite_pct": 100.0,
+        "ttft_p50_ms": 3743,
+        "trials": 12,
+        "errors": 0
+      },
+      {
+        "target_tokens": 65536,
+        "context_tokens": 65773,
+        "verbatim_edit_pct": 100.0,
+        "nolima_pct": 100.0,
+        "override_pct": 100.0,
+        "composite_pct": 100.0,
+        "ttft_p50_ms": 6901,
+        "trials": 12,
+        "errors": 0
+      },
+      {
+        "target_tokens": 131072,
+        "context_tokens": 130834,
+        "verbatim_edit_pct": 100.0,
+        "nolima_pct": 100.0,
+        "override_pct": 100.0,
+        "composite_pct": 100.0,
+        "ttft_p50_ms": 12864,
+        "trials": 12,
+        "errors": 0
+      },
+      {
+        "target_tokens": 196608,
+        "context_tokens": 196041,
+        "verbatim_edit_pct": 100.0,
+        "nolima_pct": 100.0,
+        "override_pct": 100.0,
+        "composite_pct": 100.0,
+        "ttft_p50_ms": 19551,
+        "trials": 12,
+        "errors": 0
+      },
+      {
+        "target_tokens": 235000,
+        "context_tokens": 234467,
+        "verbatim_edit_pct": 100.0,
+        "nolima_pct": 100.0,
+        "override_pct": 100.0,
+        "composite_pct": 100.0,
+        "ttft_p50_ms": 23097,
+        "trials": 12,
+        "errors": 0
+      }
+    ],
+    "part_b_economics": [
+      {
+        "base_depth": 32768,
+        "context_tokens": 37740,
+        "cold_ttft_ms": 2353,
+        "warm_ttft_ms": 339,
+        "decode_tok_s": 70.2,
+        "cached_tokens_pct": 95.55,
+        "self_hosted_usd_per_step": 0.000563,
+        "cloud_c255_usd_per_step": 0.016632,
+        "cost_advantage_x": 29.5
+      },
+      {
+        "base_depth": 65536,
+        "context_tokens": 70467,
+        "cold_ttft_ms": 4374,
+        "warm_ttft_ms": 373,
+        "decode_tok_s": 86.6,
+        "cached_tokens_pct": 97.62,
+        "self_hosted_usd_per_step": 0.000472,
+        "cloud_c255_usd_per_step": 0.02645,
+        "cost_advantage_x": 56.0
+      },
+      {
+        "base_depth": 131072,
+        "context_tokens": 137812,
+        "cold_ttft_ms": 8777,
+        "warm_ttft_ms": 430,
+        "decode_tok_s": 96.7,
+        "cached_tokens_pct": 98.75,
+        "self_hosted_usd_per_step": 0.000517,
+        "cloud_c255_usd_per_step": 0.046654,
+        "cost_advantage_x": 90.2
+      },
+      {
+        "base_depth": 196608,
+        "context_tokens": 204598,
+        "cold_ttft_ms": 13339,
+        "warm_ttft_ms": 505,
+        "decode_tok_s": 97.2,
+        "cached_tokens_pct": 99.17,
+        "self_hosted_usd_per_step": 0.000474,
+        "cloud_c255_usd_per_step": 0.066689,
+        "cost_advantage_x": 140.7
+      },
+      {
+        "base_depth": 230000,
+        "context_tokens": 239469,
+        "cold_ttft_ms": 15756,
+        "warm_ttft_ms": 580,
+        "decode_tok_s": 109.7,
+        "cached_tokens_pct": 99.31,
+        "self_hosted_usd_per_step": 0.000456,
+        "cloud_c255_usd_per_step": 0.077151,
+        "cost_advantage_x": 169.2
+      }
+    ],
+    "part_c_compaction_ab": {
+      "context_tokens": 160000,
+      "arms": [
+        {
+          "id": "raw_160k",
+          "label": "Raw 160K (uncompacted)",
+          "tokens_retained": 161159,
+          "old_decision_pct": 100.0,
+          "recent_verbatim_pct": 100.0,
+          "score_pct": 100.0,
+          "ttft_p50_ms": 10523
+        },
+        {
+          "id": "lossy_digest_4k",
+          "label": "Lossy 4K digest only (0.8% survival)",
+          "tokens_retained": 3950,
+          "old_decision_pct": 100.0,
+          "recent_verbatim_pct": 0.0,
+          "score_pct": 50.0,
+          "ttft_p50_ms": 334
+        },
+        {
+          "id": "digest_plus_32k",
+          "label": "4K digest + 32K verbatim tail",
+          "tokens_retained": 32040,
+          "old_decision_pct": 100.0,
+          "recent_verbatim_pct": 100.0,
+          "score_pct": 100.0,
+          "ttft_p50_ms": 2271
+        }
+      ]
+    },
+    "radix_native_compaction": {
+      "warm_prefix_rule": "When Radix cache hit >= 90% and KV pressure < 50%, defer compaction up to 200K-240K (marginal GPU cost stays flat at ~$0.00046-$0.00056/step).",
+      "cold_or_pressure_rule": "When prefix is evicted (<30% hit) or KV pressure >= 70%, compact immediately to 4K digest + 32K-60K verbatim tail (5x lower KV footprint, 100% verbatim recovery).",
+      "tool_choice_invariant": "Keep byte-identical tools and tool_choice=auto on warm-fork summarization (97.7%-99.5% Radix hit vs 0.0% when tool_choice=none strips <tools> from Block 0)."
+    },
+    "verdict": {
+      "published_server_context_tokens": 262144,
+      "recommended_compaction_tokens": [
+        200000,
+        240000
+      ],
+      "recommended_verbatim_tail_tokens": [
+        32000,
+        60000
+      ],
+      "headline_takeaway": "Zero measured retrieval or verbatim-edit degradation through 234K tokens (184 trials, 0 errors); self-hosted SGLang RadixAttention + fp4_e4m3_block16 KV flattens LangWatch's C^2.55 cloud tax into a ~$0.00046/step constant (169x cheaper at 239K), while 4K digest + 32K verbatim tail eliminates 100% of post-compaction verbatim loss."
+    }
+  }
 }

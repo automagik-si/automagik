@@ -1,10 +1,10 @@
 import {
   gpuCatalogForComparison, hydrateFeedsWithMeta, isGPUCatalog, isRecipeCatalog, loadCalculatorCatalogs, referenceGPU,
-} from './catalogs.js?v=65c78283'
+} from './catalogs.js?v=2f3a1e69'
 import {
   badge, byId, cell, choiceButton, definition, metricList, node, number, renderLiveMetricsBadge, usd,
-} from './dom.js?v=65c78283'
-import { WORKLOAD_PRESETS, evaluateGPUEconomics, parseWorthitExport } from './gpu-economics.js?v=65c78283'
+} from './dom.js?v=2f3a1e69'
+import { WORKLOAD_PRESETS, evaluateGPUEconomics, parseWorthitExport } from './gpu-economics.js?v=2f3a1e69'
 
 const payback = months => months === null ? 'No cash payback' : `${number(months)} mo cash payback`
 const rigs = count => `${number(count, 0)} rig${count === 1 ? '' : 's'}`
