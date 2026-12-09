@@ -1,3 +1,4 @@
+import { remoteShown } from './hermes-retirement.js'
 import { Component, Fragment, createElement as h, useCallback, useEffect, useRef, useState } from 'react'
 import { ACCENT_INKS, INKS } from './inks.js'
 import { isMainOf } from './sources.js'
@@ -349,7 +350,7 @@ export class PageBoundary extends Component {
 const OWN_TITLE = new Set(['secrets', 'agent-access', 'pets'])
 
 // While `leaving`, the dialog plays its exit and takes no input.
-export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false }) {
+export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, backToHermesMove = false }) {
   const [error, setError] = useState('')
   const close = useCallback(() => actions.closeSettings(), [])
   useEscape(close)
@@ -365,12 +366,14 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   own.splice(own.findIndex(([key]) => key === (actions.providers === undefined ? 'general' : 'models')) + 1, 0, ['accounts', 'Accounts'])
   own.splice(own.findIndex(([key]) => key === 'schedules') + 1, 0, ['automations', 'Automations'])
   // Remote Hermes is one more page beside the plugins'; the nav sorts them all (`upper` below).
-  const pluginPages = [...extra.map(section => [`plugin:${section.id}`, section.label]), ['hermes-remote', 'Remote Hermes']]
+  const hasRemote = remoteShown(roster)
+  const pluginPages = [...extra.map(section => [`plugin:${section.id}`, section.label])]
+  if (hasRemote) pluginPages.push(['hermes-remote', 'Remote Hermes'])
   const pages = [...own.filter(([key]) => key !== 'about'), ...pluginPages, ...own.filter(([key]) => key === 'about')]
   const pluginPage = extra.find(section => `plugin:${section.id}` === page)
-  const shown = pages.some(([key]) => key === page) ? page : 'general'
+  const shown = page === 'hermes-remote' || pages.some(([key]) => key === page) ? page : 'general'
   const usageFocus = shown === 'usage' && id ? id : null
-  const label = pluginPage ? pluginPage.label : t(pages.find(([key]) => key === shown)[1])
+  const label = pluginPage ? pluginPage.label : t(pages.find(([key]) => key === shown)?.[1] ?? 'Remote Hermes')
   const back = bot ? t('Back to Bots') : room ? t('Back to group chats') : null
   const usageHead = titleHeader({
     key: 'usage-title',
@@ -399,8 +402,8 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
     nav.box.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [shown, order])
   const navItem = ([key, , shownText]) => h('button', {
-    key, type: 'button', className: 'bt-settings-item', 'aria-current': shown === key ? 'page' : undefined, onClick: () => actions.openSettings(key),
-  }, h(key === 'automations' ? ClockIcon : PAGE_ICONS[key] ?? PlugIcon), shownText)
+    key, type: 'button', className: 'bt-settings-item', 'aria-current': shown === key ? 'page' : undefined, 'data-remote': key === 'hermes-remote' || undefined, onClick: () => actions.openSettings(key),
+  }, key === 'hermes-remote' ? h(HermesMark, { size: 18 }) : h(key === 'automations' ? ClockIcon : PAGE_ICONS[key] ?? PlugIcon), h('span', null, shownText))
   // A page enters from the right when it is one level in, from the left when it comes
   // back out, and from below beside it. Usage keeps its own entrance and its data
   // across its own levels, so they share one page.
@@ -416,7 +419,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const [usageOpened, setUsageOpened] = useState(shown === 'usage')
   if (shown === 'usage' && !usageOpened) setUsageOpened(true)
   const errorLine = error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null
-  return h('div', { className: 'bt-settings-layer', 'data-leaving': leaving || undefined },
+  return h('div', { className: 'bt-settings-layer', 'data-hermes-retirement': ['hermes-remote', 'models', 'plugin:acp-agents'].includes(shown) || undefined, 'data-leaving': leaving || undefined },
     h('div', { className: 'bt-scrim', onMouseDown: close }),
     h('div', { className: 'bt-settings', role: 'dialog', 'aria-modal': true, 'aria-label': t('Omni settings') },
       h('nav', { ref: nav.box, className: 'bt-settings-nav', 'aria-label': t('Settings pages') },
@@ -437,7 +440,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
           // Called, not mounted: it holds no state, and the dialog's tree stays as it was.
           h(PageBoundary, null, shown === 'automations' ? h(AutomationsPage, { Section: SetSection })
             : shown === 'accounts' ? h(AccountsPage, { Section: SetSection })
-            : SettingsPage({ shown, id, bot, room, pluginPage, roster, actions, run, useUpdate, close }))),
+            : SettingsPage({ shown, id, bot, room, pluginPage, roster, actions, run, useUpdate, close, backToHermesMove }))),
         usageOpened ? h('div', { key: 'usage', className: 'bt-settings-scroll bt-settings-usage', 'data-off': shown === 'usage' ? undefined : '', 'aria-hidden': shown === 'usage' ? undefined : true },
           usageHead,
           shown === 'usage' ? errorLine : null,
@@ -448,11 +451,11 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
 // One Settings page, as the dialog draws it and as a chat card shows it (settings-card.js):
 // the same components, saving through the same actions. `bot` and `room` open the Bots and
 // Group chats pages on one Bot's or one group's own form.
-export function SettingsPage({ shown, id, bot, room, pluginPage, roster, actions, run, useUpdate, close }) {
+export function SettingsPage({ shown, id, bot, room, pluginPage, roster, actions, run, useUpdate, close, backToHermesMove }) {
   return h(Fragment, null,
     shown === 'general' ? h(GeneralPage, { roster, actions, run }) : null,
-    shown === 'models' ? h(ProvidersPage, { actions, run, Section: SetSection }) : null,
-    shown === 'hermes-remote' ? h(HermesRemoteSettings, { run, Section: SetSection, actions }) : null,
+    shown === 'models' ? h(ProvidersPage, { roster, actions, run, Section: SetSection }) : null,
+    shown === 'hermes-remote' ? h(HermesRemoteSettings, { roster, run, Section: SetSection, actions }) : null,
     bot ? h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run })) : null,
     shown === 'bots' && !bot ? h(BotsPage, { roster, actions, run }) : null,
     room ? h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run })) : null,
@@ -473,5 +476,8 @@ export function SettingsPage({ shown, id, bot, room, pluginPage, roster, actions
     shown === 'feedback' ? h(FeedbackPage, { actions, run, roster, Section: SetSection, Row: SetRow }) : null,
     shown === 'about' ? h(AboutPage, { useUpdate, actions, run, Section: SetSection, Row: SetRow }) : null,
     // A page another plugin added, drawn as DSH's settings draws it (with `close`).
-    pluginPage ? h('div', { className: 'bt-settings-plugin' }, h(pluginPage.Component, { close })) : null)
+    pluginPage ? h('div', { className: 'bt-settings-plugin' }, h(pluginPage.Component, { close,
+      ...(shown === 'plugin:acp-agents' ? {
+        botRoster: roster, focusId: id, backToHermesMove: backToHermesMove ? actions.returnToHermesMove : undefined,
+      } : {}) })) : null)
 }

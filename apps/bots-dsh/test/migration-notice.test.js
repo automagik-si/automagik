@@ -10,7 +10,7 @@ import { indexRoster } from '../src/client/sources.js'
 const { outputFiles: [bundle] } = await build({
   absWorkingDir: fileURLToPath(new URL('..', import.meta.url)),
   entryPoints: ['src/client/migration-notice.js'],
-  bundle: true, format: 'cjs', platform: 'browser', write: false, external: ['react'],
+  bundle: true, format: 'cjs', platform: 'browser', write: false, external: ['react', 'react-dom'],
 })
 const maya = { id: 'maya', name: '<Maya>' }
 const dev = { id: 'dev', name: 'Dev', private: true }
@@ -56,7 +56,7 @@ function fixture({ role = 'owner', gated = true, view = advertised } = {}) {
   const props = { ...face, useRoster: select => select(face.hooks.roster.getSnapshot()) }
   const render = (node) => {
     if (Array.isArray(node)) return node.flatMap(child => render(child))
-    if (typeof node?.type === 'function') return render(node.type(node.props))
+    if (typeof node?.type === 'function') return render(node.type({ ...node.props, children: node.children }))
     if (!node?.type) return [node]
     return [{ ...node, children: render(node.children) }]
   }
@@ -211,4 +211,21 @@ test('the migration notice and chief picker have Chinese and Brazilian Portugues
     assert.ok(DICTIONARY.zh[copy], `zh: ${copy}`)
     assert.ok(pt[copy], `pt-BR: ${copy}`)
   }
+})
+
+
+test('Remote retirement uses the owner notice and does not render for a gated admin even with a stale projection', async () => {
+  const id = 'hermes-remote-retirement'
+  const notices = [{ id, reason: 'Remote Hermes is being retired', pairing: { bot: 'Maya', computer: 'Work' } }]
+  const page = fixture({ view: { remoteHermes: { shown: true }, migrationNotices: notices } })
+  assert.equal(textOf(page.node('strong')), 'Remote Hermes is being retired')
+  assert.deepEqual(page.nodes('button').map(textOf), ['Move to Hermes', 'Dismiss'])
+  const dismiss = page.nodes('button').at(-1).props.onClick
+  page.setRole('admin')
+  assert.equal(page.node('section'), undefined)
+  await dismiss()
+  assert.deepEqual(page.requests, [])
+  page.setRole('owner')
+  await dismiss()
+  assert.equal(page.requests[0][1].payload.id, id)
 })

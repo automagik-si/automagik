@@ -1,9 +1,10 @@
+import { RemoteSoft, RetirementModal } from './hermes-retirement.js'
 import { heldText, stopOfCall, stopLine, whyText } from './stops.js'
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from './inks.js'
-import { linkMentions, mentionTarget, dayLabel, contentText, stripHeader, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, elapsedLabel, clockLabel, messageClock } from './text.js'
+import { currentPart, linkMentions, mentionTarget, dayLabel, contentText, stripHeader, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, elapsedLabel, clockLabel, messageClock } from './text.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, GoalIcon, MemoryIcon, TasksIcon } from './icons.js'
 import { goalEventText } from './goal.js'
 import { catalogueLookOf, colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
@@ -725,7 +726,10 @@ function EarlierUser({ row, actions }) {
 // The earlier parts of a Bot's own chat, above its current part as one conversation.
 // Pages load from the host as the user scrolls up; a thin line marks where each
 // part begins, the last one where the current part begins.
-function EarlierParts({ sessionId, roster, actions }) {
+function EarlierParts({ sessionId, roster, actions, remoteHistory }) {
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const owner = roster.byId[sessionId]
+  const historyId = currentPart(owner ?? {}) === sessionId ? owner?.remoteHermesHistory : undefined
   const [view, setView] = useState({ pages: [], cursor: undefined, loading: true, failed: false, startedAt: null, switchedTo: null })
   const top = useRef(null)
   const busy = useRef(false)
@@ -738,10 +742,10 @@ function EarlierParts({ sessionId, roster, actions }) {
     // before this one. A group's own Session chains `room.ownParts` + `sessionId`.
     const room = roster.roomsById[sessionId]
     const owner = roster.byId[sessionId] ?? (room === undefined ? undefined : { parts: room.ownParts, sessionId: room.sessionId })
-    const partIndex = partIndexOf(owner, sessionId, cursor)
+    const partIndex = remoteHistory ? owner?.parts?.indexOf(remoteHistory) ?? 0 : partIndexOf(owner, sessionId, cursor)
     busy.current = true
     setView(current => ({ ...current, loading: true, failed: false }))
-    actions.earlier(sessionId, cursor).then((page) => {
+    actions.earlier(sessionId, remoteHistory && !cursor ? { remoteHistory } : cursor).then((page) => {
       if (mine !== generation.current) return
       busy.current = false
       // The chat's scroller does not anchor content prepended above the viewport,
@@ -772,7 +776,7 @@ function EarlierParts({ sessionId, roster, actions }) {
     setView({ pages: [], cursor: undefined, loading: true, failed: false, startedAt: null, switchedTo: null })
     load(undefined)
     return () => { generation.current += 1 }
-  }, [sessionId, closedEarlier])
+  }, [sessionId, closedEarlier, remoteHistory])
   useLayoutEffect(() => {
     const pending = restore.current
     restore.current = null
@@ -794,11 +798,18 @@ function EarlierParts({ sessionId, roster, actions }) {
   const items = []
   const bot = roster.byId[sessionId]
   for (const page of view.pages) {
-    items.push(...withBtwRows(page.items, page.btw))
+    items.push(...(remoteHistory ? page.items : withBtwRows(page.items, page.btw)))
     const notice = guardOffNoticeOf(bot, bot?.parts?.[page.partIndex])
     if (notice !== undefined) items.push({ ...notice, name: bot.name, time: notice.at })
   }
   return h('div', { className: 'bt-earlier', role: 'feed', 'aria-label': t('Earlier messages'), 'aria-busy': view.loading },
+    !remoteHistory && historyId ? h('div', { className: 'bt-remote-history-link bt-retirement' },
+      h(RemoteSoft, { onClick: () => setHistoryOpen(true) }, t('Open Remote Hermes history'))) : null,
+    !remoteHistory && historyId && historyOpen ? h(RetirementModal, {
+      label: t('Remote Hermes history'), close: () => setHistoryOpen(false), dialogClass: 'bt-remote-history',
+    },
+    h('header', { className: 'bt-hw-head' }, h(RemoteSoft, { onClick: () => setHistoryOpen(false) }, t('Open current chat'))),
+    h('div', { className: 'bt-hw-content' }, h(EarlierParts, { key: historyId, sessionId, roster, actions, remoteHistory: historyId }))) : null,
     h('div', { ref: top, className: 'bt-earlier-top' },
       view.loading ? h(Shimmer, null, t('Loading earlier messages…'))
         : view.failed ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(view.cursor) }, t('Couldn’t load earlier messages · Retry'))

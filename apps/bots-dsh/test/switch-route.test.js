@@ -815,3 +815,77 @@ for (const kind of ['schedule', 'tool-jobs', 'user-approval', 'tool-goal', 'goal
     await crossesWithHandoff(b, await b.rt.switchRoute('b1', ROUTE_B), { from: 's2', freshId: 's3' })
   })
 }
+
+test('the confirmed Remote move waits for an empty local chat and moves schedules before completion', async t => {
+  const b = bench()
+  t.after(() => b.ctx.dispose())
+  const model = 'hermes-remote/fixture'
+  Object.assign(b.bot, { model, appliedModel: model })
+  const select = Promise.withResolvers(), entered = Promise.withResolvers()
+  const originalSelect = b.rt.selectSessionModel
+  b.rt.selectSessionModel = async (...args) => { entered.resolve(); await select.promise; return originalSelect(...args) }
+  const tasks = ['active', 'paused', 'ended', 'unrelated'].map((status, i) => ({
+    id: String(i), status, sessionId: status === 'unrelated' ? 'other' : 's1', nextRunAt: 5000,
+  }))
+  b.rt.schedulesView = () => ({ available: true, tasks })
+  b.rt.moveSchedules = async (from, to) => {
+    for (const task of tasks) if (task.sessionId === from && ['active', 'paused'].includes(task.status)) task.sessionId = to
+  }
+  const hermesMove = { botId: b.bot.id, sessionId: 's1', model, schedules: ['0', '1'] }
+  const move = b.rt.switchRoute(b.bot.id, ROUTE_HERMES, undefined, { hermesMove })
+  await Promise.race([entered.promise, move])
+  assert.equal(b.bot.sessionId, 's1')
+  const repeated = b.rt.switchRoute(b.bot.id, ROUTE_HERMES, undefined, { hermesMove })
+  select.resolve()
+  const result = await move
+  assert.deepEqual(await repeated, result)
+  assert.equal(result.status, 'switched')
+  assert.equal(result.sessionId, 's2')
+  assert.equal(b.bot.appliedModel, ROUTE_HERMES)
+  assert.equal(b.bot.segments.at(-1).sessionId, 's1')
+  assert.equal(b.bot.segments.at(-1).hermesHistory, true)
+  assert.deepEqual(b.calls.created, ['s2'])
+  assert.equal(b.calls.notes, 0)
+  assert.ok(!JSON.stringify(b.freshAgent('s2').inbox).includes('ship it'))
+  assert.deepEqual(tasks.map(task => [task.id, task.status, task.sessionId, task.nextRunAt]),
+    [['0', 'active', 's2', 5000], ['1', 'paused', 's2', 5000], ['2', 'ended', 's1', 5000], ['3', 'unrelated', 'other', 5000]])
+})
+
+
+test('the confirmed Remote move refuses stale, changed schedule and busy sources before selecting', async t => {
+  const model = 'hermes-remote/fixture'
+  for (const reason of ['stale', 'schedules', 'busy', 'cancelled']) await t.test(reason, async sub => {
+    const b = bench()
+    sub.after(() => b.ctx.dispose())
+    Object.assign(b.bot, { model, appliedModel: model })
+    const payload = { botId: 'b1', sessionId: reason === 'stale' ? 'old' : 's1', model, schedules: [] }
+    if (reason === 'busy') b.agent.status = 'running'
+    if (reason === 'schedules') b.rt.schedulesView = () => ({ tasks: [{ id: 'new', sessionId: 's1', status: 'paused' }] })
+    const signal = reason === 'cancelled' ? AbortSignal.abort() : undefined
+    await assert.rejects(b.rt.switchRoute('b1', ROUTE_HERMES, undefined, { hermesMove: payload, signal }))
+    assert.equal(b.bot.sessionId, 's1')
+    assert.equal(b.bot.model, model)
+    assert.deepEqual(b.calls.created, [])
+    assert.deepEqual(b.calls.selected, [])
+  })
+})
+
+test('a failed local selection archives the unused fresh chat and leaves the source Retry available', async t => {
+  const b = bench()
+  t.after(() => b.ctx.dispose())
+  const model = 'hermes-remote/fixture'
+  Object.assign(b.bot, { model, appliedModel: model })
+  const pick = b.rt.selectSessionModel
+  b.rt.selectSessionModel = async () => { throw new Error('Selection failed') }
+  const hermesMove = { botId: 'b1', sessionId: 's1', model, schedules: [] }
+  await assert.rejects(b.rt.switchRoute('b1', ROUTE_HERMES, undefined, { hermesMove }), /Selection failed/)
+  assert.equal(b.bot.sessionId, 's1')
+  assert.equal(b.bot.appliedModel, model)
+  assert.equal(b.bot.segments, undefined)
+  assert.deepEqual(b.calls.archived, ['s2'])
+  b.rt.selectSessionModel = pick
+  b.agent.session.deriveMessages = () => []
+  const done = await b.rt.switchRoute('b1', ROUTE_HERMES, undefined, { hermesMove })
+  assert.equal(done.sessionId, 's3')
+  assert.equal(b.bot.segments.at(-1).hermesHistory, false)
+})

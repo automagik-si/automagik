@@ -186,15 +186,12 @@ test('keys: search filters every provider, arrows and Enter pick, ⌘/Ctrl+digit
   assert.equal(await view.evaluate(() => document.activeElement?.dataset.modelPickerProvider), 'acp-codex')
   await view.keyboard.press('ArrowDown')
   await settle(view)
-  // Hermes, Antigravity and omp over ACP are not served yet, and Herdr waits: they sit last
-  // and Down skips them, back round to the favorites.
-  assert.equal(await view.locator('[data-model-picker-provider][aria-pressed=true]').getAttribute('data-model-picker-provider'), 'hermes-remote')
+  // Missing ACP agents offer setup; Herdr is still skipped by the rail keys.
+  assert.equal(await view.locator('[data-model-picker-provider][aria-pressed=true]').getAttribute('data-model-picker-provider'), 'acp-hermes')
+  assert.equal(await view.locator('[data-model-picker-provider=acp-hermes]').getAttribute('aria-label'), 'Hermes · Set up on this computer')
   assert.deepEqual(await view.locator('[data-model-picker-provider]').evaluateAll(tabs => tabs.map(tab => tab.dataset.modelPickerProvider)),
-    ['favorites', 'native', 'acp-claude', 'acp-codex', 'hermes-remote', 'acp-hermes', 'acp-antigravity', 'acp-omp', 'herdr'])
-  await view.keyboard.press('ArrowDown')
-  await settle(view)
-  assert.equal(await view.locator('[data-model-picker-provider][aria-pressed=true]').getAttribute('data-model-picker-provider'), 'favorites')
-  await view.keyboard.press('ArrowUp')
+    ['favorites', 'native', 'acp-claude', 'acp-codex', 'acp-hermes', 'acp-antigravity', 'acp-omp', 'acp-grok', 'herdr'])
+  assert.equal(await view.getByRole('button', { name: 'Set up Hermes' }).count(), 1)
   await view.keyboard.press('ArrowUp')
   await view.keyboard.press('ArrowUp')
   await settle(view)
@@ -253,10 +250,10 @@ test('keyboard users can scroll to and favorite a model without selecting it', a
   })
   assert.ok(visible)
   await view.keyboard.press('Tab')
-  assert.equal(await active.locator('.bt-mp-star').evaluate(star => star === document.activeElement), true)
+  assert.equal(await active.locator('..').locator('.bt-mp-star').evaluate(star => star === document.activeElement), true)
   for (const pressed of ['true', 'false']) {
     await view.keyboard.press('Space')
-    assert.equal(await active.locator('.bt-mp-star').getAttribute('aria-pressed'), pressed)
+    assert.equal(await active.locator('..').locator('.bt-mp-star').getAttribute('aria-pressed'), pressed)
   }
   assert.deepEqual(await calls(view), [])
 })
@@ -280,7 +277,7 @@ test('favorites: the star keeps a model on the first tab, in this browser', asyn
   await open(view)
   const row = view.locator('[role=option]', { hasText: 'GPT-6.2-Sol' })
   await row.hover()
-  await row.locator('.bt-mp-star').click()
+  await row.locator('..').locator('.bt-mp-star').click()
   assert.deepEqual(await view.evaluate(() => JSON.parse(localStorage.getItem('bt-model-favorites'))), ['acp-codex/gpt-6.2-sol'])
   assert.deepEqual(await calls(view), [], 'a star picks nothing')
   await view.locator('[data-model-picker-provider=favorites]').click()

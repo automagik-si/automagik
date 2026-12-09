@@ -7,6 +7,7 @@ import { createElement as h } from 'react'
 import { SHELL_CSS } from '../../src/client/styles.js'
 import { allThemes, themeCss } from '../../src/client/themes.js'
 import { MODEL_CSS, ModelMenu } from '../../src/client/model-menu.js'
+import { HERMES_RETIREMENT_CSS } from '../../src/client/hermes-retirement-css.js'
 import { COMPOSER_PACK_CSS } from '../../src/client/composer-pack-cells.js'
 
 const { createRoot } = window.nativeSeeds['react-dom/client']
@@ -14,7 +15,7 @@ const { createRoot } = window.nativeSeeds['react-dom/client']
 const style = document.createElement('style')
 document.head.append(style)
 const setTheme = (dark) => {
-  style.textContent = SHELL_CSS + themeCss(allThemes().deepseek) + MODEL_CSS + COMPOSER_PACK_CSS
+  style.textContent = SHELL_CSS + themeCss(allThemes().deepseek) + MODEL_CSS + COMPOSER_PACK_CSS + HERMES_RETIREMENT_CSS
     + '.fx-composer{position:fixed;left:16px;right:16px;bottom:16px;display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:8px 12px;border-radius:16px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line)}'
   if (dark) document.body.setAttribute('data-ds-dark-theme', '')
   else document.body.removeAttribute('data-ds-dark-theme')
@@ -70,6 +71,7 @@ const actions = {
   efforts: ref => MODELS.find(model => model.ref === ref)?.reasoning ?? { efforts: [] },
   speed: ref => { window.calls.push(['speed', ref]); return { offered: FAST.has(ref) } },
   refreshModels: () => Promise.resolve(),
+  openSettings: (...args) => window.calls.push(['openSettings', ...args]),
   turnRunning: () => window.replyRunning === true,
 }
 

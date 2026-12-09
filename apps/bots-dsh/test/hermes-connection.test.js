@@ -53,7 +53,7 @@ function dashboard(overrides = {}) {
     token: { mode: 'remote', address, authMode: 'token', credential },
     login: { mode: 'remote', address, authMode: 'password', username, password } }
 }
-function runtime(t, fixture, overrides = {}) {
+function runtime(t, fixture, { eligible = false, ...overrides } = {}) {
   const ctx = fakeContext(), endpoints = new Map(), secrets = new Map(), secretCalls = [], snapshots = [], wires = []
   ctx.llm.registerAdapter = () => () => {}
   const rt = { ctx, state: { prefs: {} }, hooks: { endpoint: (name, fn) => endpoints.set(name, fn) },
@@ -69,6 +69,7 @@ function runtime(t, fixture, overrides = {}) {
       return true
     },
   }
+  if (eligible) rt.state.bots = { seed: { id: 'seed', name: 'Seed', model: 'hermes-remote/seed' } }
   class Wire {
     constructor(options) { this.options = options; this.attached = options.attached === true; this.listeners = new Set(); this.secrets = new Set(options.redactionSecrets); this.sent = []; this.sessionIdentities = []; this.modelsCalled = false; wires.push(this) }
     async connect() {
@@ -101,7 +102,7 @@ const sshFetch = async url => url.endsWith('/api/status') ? response({ gateway_s
 test('SSH discovery endpoint projects only four fields and accepts no browser filesystem options', async t => {
   const f = dashboard(), calls = [], controller = new AbortController()
   const row = { alias: 'sample-work', hostname: 'work.example.invalid', user: 'sample-user', port: '2200', identityfile: '/sample/unused', password: randomUUID(), options: { forbidden: true } }
-  const h = runtime(t, f, { sshHosts: async options => { calls.push(options); return { aliases: [row], knownHosts: [{ ...row, alias: 'previous.example.invalid' }], forbidden: true } } })
+  const h = runtime(t, f, { eligible: true, sshHosts: async options => { calls.push(options); return { aliases: [row], knownHosts: [{ ...row, alias: 'previous.example.invalid' }], forbidden: true } } })
   const before = JSON.stringify(h.rt.state)
   const result = await h.endpoints.get('hermes-remote-ssh-hosts')({ sshDir: '/sample/ignored', env: { forbidden: true } }, controller.signal)
   assert.deepEqual(Object.keys(result).sort(), ['aliases', 'knownHosts'])
@@ -114,7 +115,7 @@ test('SSH discovery endpoint projects only four fields and accepts no browser fi
 })
 
 test('SSH discovery failures return an empty list without raw diagnostics', async t => {
-  const h = runtime(t, dashboard(), { sshHosts: async () => { throw Error('Private fixture diagnostic') } })
+  const h = runtime(t, dashboard(), { eligible: true, sshHosts: async () => { throw Error('Private fixture diagnostic') } })
   assert.deepEqual(await h.endpoints.get('hermes-remote-ssh-hosts')({}), { aliases: [], knownHosts: [] })
 })
 
@@ -162,7 +163,7 @@ test('several served profiles default to the one Hermes runs as, then its active
     await c.close()
   })
   await t.test('the connection test hands the page the profiles and that default', async sub => {
-    const f = dashboard({ ...several, active: { active: 'third-profile', current: 'second-profile' } }), h = runtime(sub, f)
+    const f = dashboard({ ...several, active: { active: 'third-profile', current: 'second-profile' } }), h = runtime(sub, f, { eligible: true })
     const answer = await h.endpoints.get('hermes-remote-test')(f.token)
     assert.deepEqual(Object.keys(answer).sort(), ['defaultProfile', 'profiles', 'status', 'testId'])
     assert.equal(answer.defaultProfile, 'second-profile')
@@ -275,7 +276,7 @@ test('test IDs keep the adapter off until selected-profile validation; state sto
 })
 test('progress reflects authenticated REST and contract probing, while refresh never requests the password again', async t => {
   const f = dashboard(), requestId = randomUUID(); let status
-  const h = runtime(t, f, { beforeSession: () => { status = h.endpoints.get('hermes-remote-test-status')({ requestId }) } })
+  const h = runtime(t, f, { eligible: true, beforeSession: () => { status = h.endpoints.get('hermes-remote-test-status')({ requestId }) } })
   const tested = await h.rt.hermesRemote.test({ ...f.login, requestId })
   assert.deepEqual(status, { stage: 'open' })
   assert.deepEqual(h.endpoints.get('hermes-remote-test-status')({ requestId }), { stage: 'connected' })
@@ -377,7 +378,7 @@ test('saved SSH connects serialize and tests-only cancellation preserves the act
 })
 test('a lost completed test response can be cancelled by its preassigned request ID before the client knows a test ID', async t => {
   const f = dashboard(), requestId = randomUUID(), controller = new AbortController(); let closed = 0
-  const h = runtime(t, { ...f, fetch: sshFetch }, {
+  const h = runtime(t, { ...f, fetch: sshFetch }, { eligible: true,
     startSsh: async () => ({ address: 'http://127.0.0.1:12345', credential: f.credential, close: async () => { closed++ } }),
   })
   // The handler completed, but its result/testId was dropped before client delivery.
@@ -776,7 +777,7 @@ for (const rollback of [false, true]) {
 test('hermes-mutation-lock-dropped: simultaneous saves serialize and the second cannot reuse the consumed test', async t => {
   const f = dashboard(), gate = barrier()
   let probes = 0
-  const h = await durableRuntime(t, f, { beforeModels: async () => { probes++; if (probes === 2) { gate.reach(); await gate.held } } })
+  const h = await durableRuntime(t, f, { eligible: true, beforeModels: async () => { probes++; if (probes === 2) { gate.reach(); await gate.held } } })
   const tested = await h.rt.hermesRemote.test(f.token)
   const first = h.endpoints.get('hermes-remote-save')({ testId: tested.testId, profile: 'sample-profile' })
   void first.catch(() => {})
@@ -1112,7 +1113,7 @@ test('an attached SSH test joins Bot Chat, stores the host token only through se
     { id: 'second', name: 'Second', model: 'fixture/other-model', provider: 'fixture', running: false },
   ]
   let closed = 0
-  const h = runtime(t, f, {
+  const h = runtime(t, f, { eligible: true,
     startSsh: async () => ({ attached: true, address: 'http://127.0.0.1:23456', credential, authHeaders: { Authorization: `Bearer ${credential}` }, profiles, defaultProfile: 'default', close: async () => { closed++ } }),
   })
   const request = { mode: 'ssh', ssh: { host: 'example.invalid' }, requestId: randomUUID() }
@@ -1535,4 +1536,24 @@ test('recovery chat becomes live during the probe: refuse busy and leave all ide
     assert.equal(h.wires.length, 1)
     assertConnectOnlyRecoveryProbe(h.wires[0])
   } finally { gate.release(); h.rt.hermesRemote.adapter.live.delete('sample') }
+})
+
+test('retired setup refuses cold and stale callers before touching resources', async t => {
+  const f = dashboard()
+  let loads = 0, probes = 0
+  const { rt, endpoints, secretCalls, snapshots, wires } = runtime(t, f, {
+    sshHosts: async () => { probes++; return { aliases: [{ alias: 'example' }] } },
+    startSsh: async () => { probes++; throw Error('Unexpected probe') },
+  })
+  rt.load = async () => { loads++ }
+  const before = structuredClone(rt.state)
+  for (const operation of ['detect', 'test', 'ssh-trust', 'test-profiles', 'save', 'configure']) {
+    await assert.rejects(Promise.resolve().then(() => endpoints.get('hermes-remote-' + operation)(f.token)),
+      /Remote Hermes setup is retired\. Hermes runs on this computer through Coding agents\./)
+  }
+  assert.deepEqual(await endpoints.get('hermes-remote-ssh-hosts')({}), { aliases: [], knownHosts: [] })
+  assert.ok(loads >= 7)
+  assert.equal(probes, 0)
+  for (const calls of [f.calls, wires, secretCalls, snapshots]) assert.deepEqual(calls, [])
+  assert.deepEqual(rt.state, before)
 })

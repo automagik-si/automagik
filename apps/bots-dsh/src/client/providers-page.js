@@ -6,6 +6,7 @@ import { CheckIcon, ChevronRightIcon, TrashIcon } from './icons.js'
 import { KeyIcon, MaskedInput } from './secret-card.js'
 import { Segmented, SPRING_SHAPE } from './motion.js'
 import { hostText, t } from './i18n.js'
+import { remoteShown } from './hermes-retirement.js'
 import { HermesRemoteSettings } from './hermes-remote.js'
 import { AlexSettings } from './alex-card.js'
 
@@ -25,26 +26,26 @@ const SHOWN_MODELS = 8
 // A failure in the interface language; the dialog's error line shows it.
 const translated = promise => Promise.resolve(promise).catch((failure) => { throw new Error(hostText(failure?.message ?? String(failure))) })
 
-export function ProvidersPage({ actions, run, Section, advanced = null }) {
+export function ProvidersPage({ roster, actions, run, Section, advanced = null }) {
   const [view, setView] = useState(null)
   const [open, setOpen] = useState(null)
   const [adding, setAdding] = useState(false)
   // Resolves true when the host took it; the page then shows the host's new view.
-  const apply = promise => run(translated(promise).then((next) => { if (next?.providers) setView(next) }))
+  const apply = promise => run(translated(promise).then((next) => { if (typeof next?.available === 'boolean') setView(next) }))
   useEffect(() => { void apply(actions.providers()) }, [])
-  if (view === null) return null
-  if (!view.available) return h(HermesRemoteSettings, { run, Section })
+  const available = view?.available === true
   return [
-    h(HermesRemoteSettings, { key: 'hermes-remote', run, Section }),
-    // Automagik Alex's sign-in (alex-card.js), while it is installed and not signed in.
-    h(AlexSettings, { key: 'alex', actions, Section }),
-    h(Section, { key: 'list', title: t('Model providers · {count}', { count: view.providers.length }) },
-      view.providers.map(provider => h(ProviderRow, {
+    remoteShown(roster) ? h('div', { key: 'hermes-remote', className: 'bt-set-section remote-provider' },
+      h(HermesRemoteSettings, { roster, actions, run, Section, providers: true })) : null,
+    h('section', { key: 'list', className: 'bt-set-section', 'aria-label': t('Model providers') },
+      h('h3', null, available ? t('Model providers · {count}', { count: view.providers.length }) : t('Model providers')),
+      available ? view.providers.map(provider => h(ProviderRow, {
         key: provider.id, provider, apply, actions,
         open: open === provider.id, onToggle: () => setOpen(open === provider.id ? null : provider.id),
-      })),
-      adding ? h(AddProvider, { key: 'add', view, apply, actions, onDone: () => setAdding(false) }) : null),
-    adding ? null : h('div', { key: 'add', className: 'bt-actions' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setAdding(true) }, t('Add a provider'))),
+      })) : view === null ? null : h('p', { className: 'bt-set-row bt-set-hint' }, t('This DSH cannot set up model providers.')),
+      !available ? null : adding ? h(AddProvider, { key: 'add', view, apply, actions, onDone: () => setAdding(false) })
+        : h('div', { className: 'bt-actions' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setAdding(true) }, t('Add a provider')))),
+    h(AlexSettings, { key: 'alex', actions, Section }),
     // DSH's own Models page: each model's context, output, inputs, thinking levels and order.
     advanced ? h('div', { key: 'advanced', className: 'bt-set-card' },
       h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-advanced', onClick: advanced },
@@ -64,7 +65,7 @@ function ProviderRow({ provider, apply, actions, open, onToggle }) {
   const state = keyState(provider.key)
   const shown = provider.models.slice(0, SHOWN_MODELS)
   const hint = provider.error ?? (provider.models.length === 0 ? t('No models') : t('{count} models', { count: provider.models.length }))
-  return h('div', { className: 'bt-secret-item bt-provider', 'data-open': open ? '' : undefined },
+  return h('div', { className: 'bt-set-card bt-secret-item bt-provider', 'data-open': open ? '' : undefined },
     h('button', { type: 'button', className: 'bt-set-row bt-secret-summary', 'aria-expanded': open, onClick: onToggle },
       h('span', { className: 'bt-set-copy' },
         h('span', { className: 'bt-secret-title' }, provider.name, provider.name !== provider.id ? h('span', { className: 'bt-provider-id' }, provider.id) : null),

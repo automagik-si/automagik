@@ -2121,3 +2121,27 @@ for (const [type, field] of [['error', 'message'], ['message.complete', 'error']
     assert.ok(detail.isWellFormed())
   })
 }
+
+test('only existing Remote usage makes the setup visible', async () => {
+  const { remoteHermesShown } = await import('../src/host/hermes-remote.js')
+  const config = hermesRemote => ({ prefs: { hermesRemote } })
+  for (const state of [
+    config({ enabled: false, mode: 'ssh', ssh: { host: 'fixture' } }),
+    config({ enabled: false, address: 'https://remote.invalid' }),
+    config({ profile: 'work' }),
+    config({ pairedBotId: 'a' }),
+    { bots: { a: { model: 'hermes-remote/default', appliedModel: 'acp-hermes/default' } } },
+    { bots: { a: { model: 'acp-hermes/default', appliedModel: 'hermes-remote/default' } } },
+    { hermesSessions: { a: { pendingSubmit: { id: 'pending' } } } },
+    { hermesSessions: { a: { uncertain: true } } },
+  ]) assert.equal(remoteHermesShown(Object.freeze(state)), true)
+  for (const state of [
+    {}, { prefs: { hermesRemoteNotice: { dismissed: true } } },
+    config({ enabled: true, address: ' ', profile: '', ssh: { host: '' }, models: [{ id: 'remote' }] }),
+    { bots: { a: { model: 'acp-hermes/default' } }, hermesSessions: { a: { storedSessionId: 'idle' } } },
+  ]) {
+    const before = structuredClone(state)
+    assert.equal(remoteHermesShown(Object.freeze(state)), false)
+    assert.deepEqual(state, before)
+  }
+})

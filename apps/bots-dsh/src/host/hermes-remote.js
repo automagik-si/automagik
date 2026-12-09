@@ -1,3 +1,4 @@
+import { isRemoteHermes } from '../shared/hermes-retirement.js'
 import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { readFile } from 'node:fs/promises'
@@ -124,6 +125,15 @@ const connectionFailure = (error, native = false) => error?.cleanupUnknown === t
   ? refusal(CONNECTION_ERRORS[error.code], { code: error.code })
   : refusal(native && error?.code === 'bot/hermes' ? error.message : 'Remote Hermes could not connect.')
 
+const nonempty = value => typeof value === 'string' && value.trim() !== ''
+
+export function remoteHermesShown(state) {
+  const config = state?.prefs?.hermesRemote
+  return [config?.ssh?.host, config?.address, config?.profile, config?.pairedBotId].some(nonempty)
+    || Object.values(state?.bots ?? {}).some(bot => isRemoteHermes(bot?.model) || isRemoteHermes(bot?.appliedModel))
+    || Object.values(state?.hermesSessions ?? {}).some(session => Boolean(session?.pendingSubmit || session?.uncertain))
+}
+
 export function install(rt, { transport = options => new HermesTransport(options), fetch: fetcher = globalThis.fetch, startSsh, detectHermes = async (...args) => (await import('./hermes-detect.js')).detectHermesBots(...args), trustSsh = async (...args) => (await import('./hermes-ssh.js')).trustHermesSshHostKey(...args), sshHosts = discoverSshHosts, now = Date.now, deadlines = HERMES_DEADLINES, testLifetime = TEST_LIFETIME } = {}) {
   const { ctx, state } = rt
   // The last failed SSH connection of each wizard request, kept in memory for its own
@@ -147,6 +157,20 @@ export function install(rt, { transport = options => new HermesTransport(options
     return entry
   }
   const record = () => state.prefs?.hermesRemote ?? { enabled: false, models: [] }
+  const shown = () => remoteHermesShown(state)
+  const requireSetup = () => {
+    if (!shown()) throw refusal('Remote Hermes setup is retired. Hermes runs on this computer through Coding agents.')
+  }
+  const setupEndpoint = work => async (body, signal) => {
+    await rt.load()
+    requireSetup()
+    const generation = rt.teamGeneration?.()
+    const check = () => {
+      if (rt.sameTeam?.(generation) === false) throw refusal('The Bot team changed. Open its settings again.')
+      requireSetup()
+    }
+    return work(body, signal, check)
+  }
   // Every saved SSH connection is an attached connection now; records written before this
   // feature carry no `attached` flag. Their models/profiles are rebuilt from the live
   // connection on first use, never trusted from the old remote-address list.
@@ -652,7 +676,8 @@ export function install(rt, { transport = options => new HermesTransport(options
     if (previous) await previous.lease.close()
     if (pending) await Promise.allSettled([pending.task])
   }
-  async function testDraft(draft, signal, startup = budget(signal)) {
+  async function testDraft(draft, signal, startup, check) {
+    check?.()
     if (disposed) throw fail('Connection setup is no longer available.')
     const cancelling = cancelTests(), owner = testGeneration, started = Date.now()
     const controller = startup.controller
@@ -661,7 +686,7 @@ export function install(rt, { transport = options => new HermesTransport(options
     pending.task = (async () => {
       await cancelling
       if (owner !== testGeneration || controller.signal.aborted) throw fail('Connection setup was cancelled.')
-      await rt.load(); await rt.loadSecrets()
+      await rt.load(); check?.(); await rt.loadSecrets(); check?.()
       if (owner !== testGeneration || controller.signal.aborted) throw fail('Connection setup was cancelled.')
       const source = reusableToken(draft)
       const checkedFetch = source ? async (...args) => {
@@ -781,13 +806,13 @@ export function install(rt, { transport = options => new HermesTransport(options
       } else wire.close()
     }
   }
-  async function saveTest(body, signal, startup = budget(signal)) {
-    try { return await saveTestWithin(body, startup) }
+  async function saveTest(body, signal, startup, check) {
+    try { return await saveTestWithin(body, startup, check) }
     catch (error) { throw error?.cleanupUnknown === true ? connectionFailure(error) : error }
     finally { startup.finish() }
   }
-  async function saveTestWithin(body, startup) {
-    await rt.load(); await rt.loadSecrets()
+  async function saveTestWithin(body, startup, check) {
+    await rt.load(); check?.(); await rt.loadSecrets(); check?.()
     const entry = tested
     if (!entry || entry.id !== body?.testId || entry.expires <= now() || entry.lease.closed) throw fail('This connection waited too long and was closed. Connect again.', 'expired')
     const signal = AbortSignal.any([startup.signal, entry.controller.signal])
@@ -807,6 +832,7 @@ export function install(rt, { transport = options => new HermesTransport(options
     const attachment = writesSecret ? rt.requireVault() : undefined
     requireReplaceable()
     const models = await probe(entry.lease, profile, signal, startup.until)
+    check?.()
     entry.checkSource?.()
     if (tested !== entry || disposed || signal?.aborted || entry.expires <= now()) throw fail('This connection waited too long or was cancelled. Connect again.', 'expired')
     const old = record(), oldSessions = state.hermesSessions
@@ -824,6 +850,7 @@ export function install(rt, { transport = options => new HermesTransport(options
       await stopLive()
       if (tested !== entry || disposed || signal?.aborted || generation !== saveGeneration) throw fail('Connection setup was cancelled.')
       entry.checkSavedSource?.()
+      check?.()
       requireReplaceable()
       if (writesSecret) await rt.secretEndpoint('secret-set', {
         name, value: JSON.stringify(entry.lease.connection.secret), scope: [],
@@ -831,6 +858,7 @@ export function install(rt, { transport = options => new HermesTransport(options
       })
       if (tested !== entry || disposed || signal?.aborted || generation !== saveGeneration) throw fail('Connection setup was cancelled.')
       entry.checkSavedSource?.()
+      check?.()
       state.prefs ??= {}
       installed = { ...next, models, ...(attached ? { attached: true, profiles: entry.lease.connection.profiles } : {}), ...(name ? { credentialRef: name } : {}) }
       state.prefs.hermesRemote = installed
@@ -859,8 +887,8 @@ export function install(rt, { transport = options => new HermesTransport(options
     publish()
     return view()
   }
-  async function configure(body, credential, signal) {
-    await rt.load(); await rt.loadSecrets()
+  async function configure(body, credential, signal, check) {
+    await rt.load(); check?.(); await rt.loadSecrets(); check?.()
     if (record().pairedBotId) throw fail('Disconnect the paired Bot before replacing its Hermes configuration.', 'pairing')
     if (signal?.aborted) throw fail('Connection setup was cancelled or timed out.', 'timeout')
     if (typeof body.enabled !== 'boolean') throw refusal('Choose whether Remote Hermes is on.')
@@ -879,6 +907,7 @@ export function install(rt, { transport = options => new HermesTransport(options
     try {
       await stopLive()
       if (signal?.aborted) throw fail('Connection setup was cancelled or timed out.', 'timeout')
+      check?.()
       requireReplaceable()
       if (credential !== undefined) await rt.secretEndpoint('secret-set', { name: CREDENTIAL_REF, value: credential, purpose: 'Remote Hermes connection credential', scope: [] })
       if (signal?.aborted) throw fail('Connection setup was cancelled or timed out.', 'timeout')
@@ -1001,23 +1030,30 @@ export function install(rt, { transport = options => new HermesTransport(options
     return { profiles }
   }
 
+  const test = (draft, signal, check) => {
+    interruptTests()
+    return action(startup => testDraft(draft, startup.signal, startup, check), signal, { test: true, requestId: draft?.requestId })
+  }
+  const save = (body, signal, check) => action(startup => saveTest(body, startup.signal, startup, check), signal, { test: true, testId: body?.testId, requestId: tested?.id === body?.testId ? tested.requestId : undefined })
+  const edit = async (body, signal, check) => {
+    const credential = body.credential === '' ? undefined : body.credential
+    // Interrupting a test takes effect before the queued configuration can run.
+    if (credential !== undefined) rt.requireVault()
+    interruptTests()
+    return action(startup => configure(body, credential, startup.signal, check), signal, {}, deadlines.control)
+  }
+  const testProfiles = (body, signal, check) => action(startup => {
+    check?.()
+    return refreshProfiles(body, startup.signal, startup)
+  }, signal, { test: true, testId: body?.testId })
   const api = {
-    view,
-    test: (draft, signal) => {
-      interruptTests()
-      return action(startup => testDraft(draft, startup.signal, startup), signal, { test: true, requestId: draft?.requestId })
-    },
-    save: (body, signal) => action(startup => saveTest(body, startup.signal, startup), signal, { test: true, testId: body?.testId, requestId: tested?.id === body?.testId ? tested.requestId : undefined }),
-    configure: async (body, signal) => {
-      const credential = body.credential === '' ? undefined : body.credential
-      // Interrupting a test takes effect before the queued configuration can run.
-      if (credential !== undefined) rt.requireVault()
-      interruptTests()
-      return action(startup => configure(body, credential, startup.signal), signal, {}, deadlines.control)
-    },
+    view, shown,
+    test: (body, signal) => test(body, signal),
+    save: (body, signal) => save(body, signal),
+    configure: (body, signal) => edit(body, signal),
     discover: signal => action(startup => discover(startup.signal, startup), signal),
     connect: (body, signal) => action(startup => connect(body, startup.signal, startup), signal),
-    refreshProfiles: (body, signal) => action(startup => refreshProfiles(body, startup.signal, startup), signal, { test: true, testId: body?.testId }),
+    refreshProfiles: (body, signal) => testProfiles(body, signal),
     disconnect: body => {
       const filter = body?.testsOnly ? body : {}
       const matched = interruptTests(filter)
@@ -1057,6 +1093,8 @@ export function install(rt, { transport = options => new HermesTransport(options
   rt.hooks.endpoint('hermes-remote', async () => { await rt.load(); await rt.loadSecrets(); return view() }, { read: true })
   rt.hooks.endpoint('hermes-remote-recover', (_body, signal) => action(startup => recoverSessions(startup.signal, startup), signal))
   rt.hooks.endpoint('hermes-remote-ssh-hosts', async (_body, signal) => {
+    await rt.load()
+    if (!shown()) return { aliases: [], knownHosts: [] }
     try {
       const found = await sshHosts({ signal })
       const project = rows => Array.isArray(rows) ? rows.flatMap(row => {
@@ -1066,20 +1104,23 @@ export function install(rt, { transport = options => new HermesTransport(options
       return { aliases: project(found?.aliases), knownHosts: project(found?.knownHosts) }
     } catch { return { aliases: [], knownHosts: [] } }
   }, { read: true })
-  rt.hooks.endpoint('hermes-remote-detect', (body, signal) => action(startup => detectBots(body, startup.signal, startup), signal, {}))
-  rt.hooks.endpoint('hermes-remote-test', (body, signal) => api.test(body, signal))
+  rt.hooks.endpoint('hermes-remote-detect', setupEndpoint((body, signal, check) => action(startup => {
+    check()
+    return detectBots(body, startup.signal, startup)
+  }, signal)))
+  rt.hooks.endpoint('hermes-remote-test', setupEndpoint(test))
   rt.hooks.endpoint('hermes-remote-test-status', body => {
     const failure = failureOf(body?.connect === true ? 'connect' : body?.requestId)?.view
     return { stage: pendingTest?.requestId && pendingTest.requestId === body?.requestId
       ? pendingTest.stage : tested?.requestId && tested.requestId === body?.requestId ? 'connected' : 'reach', ...(failure ? { failure } : {}) }
   }, { read: true })
-  rt.hooks.endpoint('hermes-remote-ssh-trust', (body, signal) => trustHostKey(body, signal))
-  rt.hooks.endpoint('hermes-remote-test-profiles', (body, signal) => api.refreshProfiles(body, signal))
-  rt.hooks.endpoint('hermes-remote-save', (body, signal) => api.save(body, signal))
+  rt.hooks.endpoint('hermes-remote-ssh-trust', setupEndpoint(trustHostKey))
+  rt.hooks.endpoint('hermes-remote-test-profiles', setupEndpoint(testProfiles))
+  rt.hooks.endpoint('hermes-remote-save', setupEndpoint(save))
   rt.hooks.endpoint('hermes-remote-connect', (body, signal) => api.connect(body, signal))
   rt.hooks.endpoint('hermes-remote-pair', (body, signal) => action(startup => pairBot(body, startup.signal), signal))
   rt.hooks.endpoint('hermes-remote-disconnect', api.disconnect)
-  rt.hooks.endpoint('hermes-remote-configure', api.configure)
+  rt.hooks.endpoint('hermes-remote-configure', setupEndpoint(edit))
   rt.hooks.endpoint('hermes-remote-discover', (_body, signal) => api.discover(signal))
   rt.hooks.endpoint('hermes-remote-reconcile', (body, signal) => action(async startup => {
     signal = startup.signal

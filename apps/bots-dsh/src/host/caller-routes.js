@@ -72,7 +72,7 @@ export function install(rt) {
           const { issuer, subject } = principal.person
           return ok({ role, identity: { issuer, subject }, multiuser: true, viewer })
         }
-        case 'state': return ok({ revision: state.revision, bots: rt.callerBots(principal), viewer })
+        case 'state': return ok({ revision: state.revision, bots: rt.callerBots(principal), remoteHermes: { shown: rt.hermesRemote?.shown?.() === true }, viewer })
         case 'list-bots': return ok(rt.callerBots(principal))
         case 'get-bot':
           if (!bounded(payload?.id, 512)) return invalid()

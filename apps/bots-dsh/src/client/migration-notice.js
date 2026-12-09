@@ -1,3 +1,5 @@
+import { HERMES_REMOTE_NOTICE, RETIREMENT_DETAIL, RETIREMENT_TITLE } from '../shared/hermes-retirement.js'
+import { RemoteSoft, moveText } from './hermes-retirement.js'
 import { createElement as h, useRef, useState } from 'react'
 import { call } from './api.js'
 import { hostText, t } from './i18n.js'
@@ -18,7 +20,7 @@ function migrationView(roster, owner) {
   return { notices, recovery, choices, readOnly: roster.readOnly }
 }
 
-function MigrationNotice({ notice, readOnly, openRoleSettings, dismiss }) {
+function MigrationNotice({ notice, readOnly, openRoleSettings, openMove, dismiss }) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const inFlight = useRef(false)
@@ -35,6 +37,15 @@ function MigrationNotice({ notice, readOnly, openRoleSettings, dismiss }) {
       inFlight.current = false
       setPending(false)
     }
+  }
+  if (notice.id === HERMES_REMOTE_NOTICE) {
+    return h('section', { className: 'bt-migration-card bt-retirement', 'aria-label': t('Bot team update') },
+      h('strong', null, t(RETIREMENT_TITLE)), h('p', null, t(RETIREMENT_DETAIL)),
+      notice.pairing ? h('ul', null, h('li', null, t('{bot} · paired with {computer}', notice.pairing))) : null,
+      h('div', { className: 'bt-action-row' },
+        h(RemoteSoft, { disabled: Boolean(readOnly), onClick: openMove }, moveText()),
+        h('button', { type: 'button', className: 'bt-inline', disabled: pending || Boolean(readOnly), onClick: onDismiss }, t('Dismiss'))),
+      error ? h('p', { role: 'alert' }, error) : null)
   }
   const affected = Array.isArray(notice.affected) ? notice.affected.filter(namedBot) : []
   const target = notice.action?.kind === 'role-settings' && affected.find(bot => bot.id === notice.action.botId)
@@ -86,20 +97,30 @@ function ChiefRecovery({ recovery, choices, readOnly, setChief }) {
     error ? h('p', { role: 'alert' }, error) : null)
 }
 
-export function migrationFace({ actions, roster, gated, mountedViewer, after }) {
+export function migrationFace({ actions, roster, ui, gated, mountedViewer, after }) {
   return {
-    actions, hooks: { roster }, readRoster: roster.getSnapshot,
+    actions, hooks: { roster, ...(ui === undefined ? {} : { ui }) }, readRoster: roster.getSnapshot,
     isOwner: () => !gated || ['owner', 'admin'].includes(mountedViewer()?.role),
+    isNoticeOwner: () => !gated || mountedViewer()?.role === 'owner',
+    retirementCovered: () => {
+      const state = ui?.getSnapshot()
+      return Boolean(state?.settings || state?.hermesMove || state?.details)
+    },
     after,
   }
 }
 
-export function MigrationNotices({ useRoster, readRoster, isOwner, after, actions }) {
+export function MigrationNotices({ useRoster, readRoster, isOwner, isNoticeOwner = isOwner, retirementCovered = () => false, useUi, after, actions }) {
   const roster = useRoster(value => value)
-  const { notices, recovery, choices, readOnly } = migrationView(roster, isOwner())
+  useUi?.(value => Boolean(value.settings || value.hermesMove || value.details))
+  const visible = value => {
+    const result = migrationView(value, isOwner())
+    return isNoticeOwner() && !retirementCovered() ? result : { ...result, notices: result.notices.filter(entry => entry.id !== HERMES_REMOTE_NOTICE) }
+  }
+  const { notices, recovery, choices, readOnly } = visible(roster)
   if (notices.length === 0 && recovery === undefined) return null
-  const current = () => migrationView(readRoster(), isOwner())
-  return h('div', { className: 'bt-migration' },
+  const current = () => visible(readRoster())
+  return h(notices.some(entry => entry.id === HERMES_REMOTE_NOTICE) ? 'aside' : 'div', { className: 'bt-migration' },
     recovery === undefined ? null : h(ChiefRecovery, { recovery, choices, readOnly, setChief: async id => {
       const next = current()
       if (next.readOnly || !next.choices?.some(bot => bot.id === id)) throw new Error(t('The recovery choices changed. Choose a Bot again.'))
@@ -107,6 +128,10 @@ export function MigrationNotices({ useRoster, readRoster, isOwner, after, action
     } }),
     notices.map(notice => h(MigrationNotice, {
       key: notice.id, notice, readOnly,
+      openMove: () => {
+        const next = current()
+        if (!next.readOnly && next.notices.some(entry => entry.id === HERMES_REMOTE_NOTICE)) actions.openHermesMove?.()
+      },
       openRoleSettings: (id, botId) => {
         const action = current().notices.find(entry => entry.id === id)?.action
         if (action?.kind === 'role-settings' && action.botId === botId) actions.openSettings('bots', botId)

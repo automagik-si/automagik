@@ -84,7 +84,7 @@ async function failedScreen(t, { facts, message = PLAIN, statusReadFails = false
   })
   const props = menu ? {
     bot: { id: 'alpha', name: 'Alpha Bot' },
-    roster: { models: [{ ref: 'sample/model', provider: 'sample', name: 'Sample model' }] },
+    roster: { remoteHermes: { shown: true }, models: [{ ref: 'sample/model', provider: 'sample', name: 'Sample model' }] },
     actions: { refreshModels: async () => {} },
   } : { initialView: view, onConnected: () => assert.fail('a refused connection cannot open a chat'), onClose() {} }
   flushSync(() => root.render(React.createElement(module.exports[menu ? 'ModelMenu' : 'HermesRemoteConnect'], props)))

@@ -195,3 +195,65 @@ test('a handoff-note request closes no caller part', () => {
   assert.equal(closesPart(request('handoff-note')), false)
   assert.equal(closesPart(request('request')), true)
 })
+
+
+test('the current chat stops pagination at a Remote move and authorized history stays in the earlier part', async t => {
+  const f = fixture(t, { seed(team) {
+    Object.assign(team.bots.b, { sessionId: 'local-chat', model: 'acp-hermes/default', appliedModel: 'acp-hermes/default',
+      segments: [
+        { sessionId: 'b', endedAt: 4 },
+        { sessionId: 'remote-chat', endedAt: 5, switchedTo: 'acp-hermes/default', hermesHistory: true, hermesMoveTo: 'local-chat' },
+      ] })
+    team.prefs.hermesRemote = { pairedBotId: 'b', profile: 'fixture' }
+  } })
+  await f.start()
+  assert.deepEqual((await f.call('state', {})).value.remoteHermes, { shown: true })
+  assert.equal((await f.call('state', {})).value.bots.find(bot => bot.id === 'b').remoteHermesHistory, 'remote-chat')
+  const before = f.saved()
+  const current = await f.call('earlier', { sessionId: 'local-chat' })
+  assert.deepEqual(current.value.items, [])
+  assert.equal(current.value.cursor, null)
+  const previous = await f.call('earlier', { sessionId: 'local-chat', cursor: { remoteHistory: 'remote-chat' } })
+  assert.equal(previous.ok, true)
+  assert.equal(previous.value.cursor, null)
+  assert.ok([...f.reads, ...f.verificationReads].includes('remote-chat'))
+  assert.ok(![...f.reads, ...f.verificationReads].includes('b'))
+  assert.deepEqual(f.saved(), before)
+  assert.equal(f.rt.chatOf('b'), 'local-chat')
+})
+
+test('the switch-route request commits the fresh Hermes chat and keeps the paired source', async t => {
+  const f = fixture(t, { seed(team) {
+    Object.assign(team.bots.b, { model: 'hermes-remote/fixture', appliedModel: 'hermes-remote/fixture' })
+    team.prefs.hermesRemote = { pairedBotId: 'b', profile: 'fixture' }
+  } })
+  const selected = [], ref = 'acp-hermes/default'
+  f.ctx.llm.listProviders = () => [{ id: 'acp-hermes', name: 'Hermes' }]
+  f.ctx.llm.listModels = async () => [{ id: 'default', name: 'Hermes' }]
+  f.ctx.sessionController.selectModel = async pick => { selected.push(pick); return { selected: pick } }
+  const resolve = f.rt.resolveAgent
+  f.rt.resolveAgent = async id => {
+    const agent = await resolve(id)
+    agent.inbox.prepend = (_queue, message) => agent.inbox.nextTurn.unshift(message)
+    agent.send = message => f.event(id, 'user/message', message)
+    if (id === 'b') {
+      agent.session.deriveMessages = () => [{ role: 'user', content: [{ type: 'text', text: 'Old Remote transcript' }] }]
+      agent.model = { current: () => ({ provider: 'hermes-remote', model: 'fixture' }) }
+    }
+    return agent
+  }
+  await f.start()
+  const before = f.saved()
+  const hermesMove = { botId: 'b', sessionId: 'b', model: 'hermes-remote/fixture', schedules: [] }
+  const result = await f.call('switch-route', { id: 'b', model: ref, hermesMove })
+  assert.equal(result.ok, true, JSON.stringify(result.error))
+  assert.deepEqual(result.value, { id: 'b', model: ref, sessionId: 'fresh-1', status: 'switched' })
+  const after = f.saved()
+  assert.equal(after.bots.b.sessionId, 'fresh-1')
+  assert.equal(after.bots.b.appliedModel, ref)
+  assert.equal(after.bots.b.segments[0].sessionId, 'b')
+  assert.deepEqual(after.prefs.hermesRemote, before.prefs.hermesRemote)
+  assert.deepEqual(after.bots.a, before.bots.a)
+  assert.ok(selected.some(pick => pick.sessionId === 'fresh-1' && pick.provider === 'acp-hermes' && pick.model === 'default'))
+  assert.ok(!JSON.stringify(f.logs.get('fresh-1')).includes('Old Remote transcript'))
+})

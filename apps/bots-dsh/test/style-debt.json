@@ -85,6 +85,9 @@
       "3px": 2,
       "5px": 1
     },
+    "hermes-retirement-css.js": {
+      "15px": 2
+    },
     "secret-card.js": {
       "13px": 1
     },

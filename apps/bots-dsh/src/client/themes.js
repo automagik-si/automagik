@@ -1,3 +1,4 @@
+import { RETIREMENT_ROOTS } from './hermes-retirement-css.js'
 import { ACCENT_INKS, INKS, isHex, luminance } from './inks.js'
 import { SHAPES, markupCache, maskCache } from './characters.js'
 import { createSource } from './sources.js'
@@ -39,6 +40,9 @@ const accentInk = accent => ((luminance(accent) + 0.05) ** 2 > 1.05 * (luminance
 const rgba = (hex, alpha) => `rgba(${[1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16)).join(',')},${alpha})`
 function themeVars(mode, dark, accent = mode.accent) {
   return {
+    '--retirement-card': mode.card, '--retirement-bg': mode.bg, '--retirement-line': rgba(mode.text, 0.08), '--retirement-line-2': rgba(mode.text, 0.15),
+    '--retirement-accent-ink': accentInk(accent), '--retirement-dialog': '24px', '--retirement-menu': '14px',
+    '--retirement-warning': dark ? '#f4cc7e' : '#945e06', '--retirement-dot': dark ? '#f4bb43' : '#e39a1f',
     '--bt-ink': mode.text, '--bt-ink-2': rgba(mode.text, 0.6), '--bt-ink-3': rgba(mode.text, 0.36),
     '--bt-bubble': mode.bubble, '--bt-sidebar': mode.sidebar, '--bt-main': mode.bg, '--bt-card': mode.card,
     '--bt-line': rgba(mode.text, 0.08), '--bt-line-2': rgba(mode.text, 0.15),
@@ -62,9 +66,34 @@ const darkAccent = (accent) => {
 const accentPieces = (theme, accent) => (theme.css && accent ? `
 html body{--clay-cyan:color-mix(in srgb,${accent} 50%,#fff);--clay-cyan-ink:color-mix(in srgb,${accent} 35%,#000);--st-cyan:var(--clay-cyan);--st-cyan-ink:var(--clay-cyan-ink)}
 html body[data-ds-dark-theme]{--clay-cyan:color-mix(in srgb,${darkAccent(accent)} 70%,#000);--clay-cyan-ink:color-mix(in srgb,${darkAccent(accent)} 20%,#fff);--st-cyan:var(--clay-cyan);--st-cyan-ink:var(--clay-cyan-ink)}` : '')
+// Other themes publish their own colors on the body. Give the affected surfaces
+// the Stage aliases they use, leaving any token supplied by that theme inherited.
+const retirementAliases = theme => {
+  if (theme === THEMES.deepseek) return ''
+  const clay = theme === THEMES.clay
+  const aliases = {
+    '--st-paper': 'var(--retirement-card)', '--st-raised': 'var(--bt-sidebar)', '--st-sunk': clay ? 'var(--clay-niche)' : 'var(--retirement-bg)',
+    '--st-line': 'var(--retirement-line)', '--st-line-2': 'var(--retirement-line-2)',
+    '--st-ring': clay ? 'var(--clay-ring)' : 'var(--bt-accent)',
+    '--st-stage': clay ? 'linear-gradient(170deg,var(--clay-cyan),var(--clay-lilac),var(--clay-pink))' : 'linear-gradient(170deg,var(--bt-sidebar),var(--bt-bubble))',
+    '--st-ok': 'var(--bt-green)', '--st-bad': 'var(--bt-danger)', '--st-warn': 'var(--retirement-warning)', '--st-warndot': 'var(--retirement-dot)',
+    '--st-cyan': clay ? 'var(--clay-cyan)' : 'var(--bt-accent)', '--st-cyan-ink': clay ? 'var(--clay-cyan-ink)' : 'var(--retirement-accent-ink)',
+    '--st-lilac': clay ? 'var(--clay-lilac)' : 'var(--bt-active)', '--st-lilac-ink': clay ? 'var(--clay-lilac-ink)' : 'var(--bt-ink)',
+    '--st-lift': clay ? '0 10px 28px var(--clay-cast)' : 'var(--shadow-window,var(--bt-glass-shadow))',
+    '--st-clay': clay ? '0 2px 8px var(--clay-cast)' : 'var(--bt-glass-shadow)',
+    '--st-hollow': clay ? 'inset 0 2px 8px var(--clay-cast)' : 'var(--bt-glass-shadow)',
+    '--st-r-dialog': 'var(--retirement-dialog)', '--st-r-menu': 'var(--retirement-menu)',
+    '--bt-head-font': 'Fredoka,var(--bt-font)',
+  }
+  const provided = new Set([...String(theme.css ?? '').matchAll(/(--[\w-]+)\s*:/g)].map(match => match[1]))
+  const missing = Object.fromEntries(Object.entries(aliases).filter(([token]) => !provided.has(token)))
+  return `html body {--retirement-muted:${rgba(theme.light.text, .72)}}
+html body[data-ds-dark-theme]{--retirement-muted:${rgba(theme.dark.text, .72)}}
+html body ${RETIREMENT_ROOTS}{${declarations(missing)}}`
+}
 export const themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, accent ?? theme.light.accent))}}
 html body[data-ds-dark-theme]{${declarations(themeVars(theme.dark, true, darkAccent(accent) ?? theme.dark.accent))}}
-${theme.css ?? ''}${accentPieces(theme, accent)}`
+${theme.css ?? ''}${accentPieces(theme, accent)}${retirementAliases(theme)}`
 // DSH paints its own surfaces (the running "Deep diving" line, the stop and send buttons,
 // its pages) from one blue scale; each step is drawn from the theme's accent instead, the
 // light steps toward white and the dark ones toward black.

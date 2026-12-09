@@ -290,3 +290,22 @@ test('an answer without part ids removes nothing and still resolves', async () =
     assert.deepEqual(removed, [])
   }
 })
+
+
+test('a single sheet survives Coding agents and sends explicit move consent without a stop option', async () => {
+  const { actions, ui, sent } = bench()
+  actions.openSettings('hermes-remote')
+  actions.openHermesMove('chief')
+  const sheet = ui.getSnapshot().hermesMove
+  assert.equal(ui.getSnapshot().settings, null)
+  actions.hermesMoveSetup(sheet)
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'plugin:acp-agents', id: 'acp-hermes' })
+  actions.returnToHermesMove()
+  assert.equal(ui.getSnapshot().settings, null)
+  assert.equal(ui.getSnapshot().hermesMove, sheet)
+  const hermesMove = { botId: 'chief', sessionId: 'remote', model: 'hermes-remote/default', schedules: ['task'] }
+  await actions.switchRouteInChat('chief', 'acp-hermes/default', {}, { hermesMove })
+  assert.deepEqual(sent, [['switch-route', { id: 'chief', model: 'acp-hermes/default', hermesMove }]])
+  actions.closeHermesMove(sheet)
+  assert.equal(ui.getSnapshot().settings.page, 'hermes-remote')
+})

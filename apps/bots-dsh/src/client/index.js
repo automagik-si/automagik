@@ -1,3 +1,6 @@
+import { HERMES_REMOTE_CSS } from './hermes-remote.js'
+import { RemoteComposerStrip, RemoteMoveOverlay } from './hermes-retirement.js'
+import { HERMES_RETIREMENT_CSS } from './hermes-retirement-css.js'
 import { createElement as h } from 'react'
 import { SKILLS_PANEL, SkillsScreen } from './skills-screen.js'
 import { SessionFileApproval, selectSessionFileApproval } from './session-file-approval.js'
@@ -309,7 +312,7 @@ function applyOwner(ctx, { gated = false } = {}) {
   let seenAt = seenStore.read()
   // `details` is the panel's subject (a Session id); `view` picks details or the
   // subject Bot's browser inside it.
-  const emptyUi = { details: null, view: 'details', renaming: false, tab: null, side: null, newChat: null, exchange: null, menu: null, voice: null, palette: null, quote: null, settings: null, memory: null, toast: null, signIn: null, renameAgent: null, unread: {}, reactions: {}, visits: {}, panelYield: false, bootFailed: false, goalCompose: null, goalOpen: null }
+  const emptyUi = { details: null, view: 'details', renaming: false, tab: null, side: null, newChat: null, exchange: null, menu: null, voice: null, palette: null, quote: null, settings: null, hermesMove: null, memory: null, toast: null, signIn: null, renameAgent: null, unread: {}, reactions: {}, visits: {}, panelYield: false, bootFailed: false, goalCompose: null, goalOpen: null }
   const ui = createSource({ ...emptyUi, unread: unreadStore.read(), reactions: reactionStore.read() })
   // The window's width, which the Bot panel's fit rule reads (frame-layout.js). The team's bar
   // sits in the shell's own sidebar, which keeps its own track: no column of ours takes room.
@@ -458,6 +461,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     // other Omni plugins add to every answer (the host's extend.js), such as the events
     // Omni listens to: an unchanged answer carries only those.
     const live = {}
+    if (value.remoteHermes !== undefined && value.remoteHermes.shown !== current.remoteHermes?.shown) live.remoteHermes = value.remoteHermes
     if (value.connectors !== undefined && JSON.stringify(value.connectors) !== JSON.stringify(current.connectors ?? [])) live.connectors = value.connectors
     if (value.secretSources !== undefined && JSON.stringify(value.secretSources) !== JSON.stringify(current.secretSources)) live.secretSources = value.secretSources
     if (value.secretSourcesPresent !== undefined && value.secretSourcesPresent !== current.secretSourcesPresent) live.secretSourcesPresent = value.secretSourcesPresent
@@ -1447,6 +1451,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => installViewportWatch(),
     () => installFrameSync(),
     () => installTheme(),
+    () => installCompiledStyles(HERMES_REMOTE_CSS + HERMES_RETIREMENT_CSS, 'hermes-retirement'),
     () => shadow('sidebar.workspaces', { priority: BOT_PRIORITY, inject: face }, TeamSidebar),
     // The seat's rendered face is a keyed main panel, not a Session (RFC 0022 1L): the bar
     // picks it, and opening any Session (or Back) puts the conversation back.
@@ -1478,7 +1483,10 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => shadow('shell.overlay', { id: 'bot-computer', order: 40, inject: face }, ComputerIndicator),
     () => shadow('shell.overlay', { id: 'bot', order: 50, inject: face }, Overlays),
     () => shadow('shell.overlay', { id: 'bot-signin', order: 55, inject: face }, DeepSeekSignIn),
-    () => shadow('shell.overlay', { id: 'bot-migration', order: 58, inject: () => migrationFace({ actions, roster, gated, mountedViewer, after }) }, MigrationNotices),
+    () => shadow('shell.overlay', { id: 'bot-hermes-move', order: 57, inject: () => ({
+      ...face(), canMove: () => !gated || ['owner', 'admin'].includes(mountedViewer()?.role),
+    }) }, RemoteMoveOverlay),
+    () => shadow('shell.overlay', { id: 'bot-migration', order: 58, inject: () => migrationFace({ actions, roster, ui, gated, mountedViewer, after }) }, MigrationNotices),
     () => shadow('shell.overlay', { id: 'bot-toast', order: 60, inject: face }, ErrorToast),
   ]
   // DSH draws the user's own messages itself here (no projectUserText), so each one gets the
@@ -1593,6 +1601,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => shadow('conversation.composer.dock', { id: 'activity', order: 0, priority: BOT_PRIORITY, inject: face }, AdvancedStats),
     () => shadow('conversation.composer.dock', { id: 'usage', order: 1, priority: BOT_PRIORITY }, Nothing),
     () => shadow('conversation.composer.dock', { id: 'btw', order: 2, priority: BOT_PRIORITY, inject: face }, BtwDock),
+    () => shadow('conversation.input.overlay', { id: 'bot-hermes-retirement', order: -100, inject: face }, RemoteComposerStrip),
     () => shadow('conversation.input.left', { id: 'bot-plus', order: -100, inject: face }, ComposerPlus),
     () => shadow('conversation.input.left', { id: 'bot-permission-chip', order: -99, inject: face }, ComposerPermission),
     () => shadow('conversation.input.left', { id: 'session-read-scope', order: -98 }, ReadScopeControl),
