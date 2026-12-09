@@ -15,6 +15,7 @@
   const avatarPath = /^\/avatars\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\s\S])/;
   const allowedTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
   const maxBytes = 256 * 1024;
+  const maxInputBytes = 25 * 1024 * 1024;
   const invalidPhoto = 'Choose a valid PNG, JPEG or WebP image.';
   const largePhoto = 'Choose a photo no larger than 256 KiB.';
   let picture = null;
@@ -113,12 +114,83 @@
     }, wait * 1000);
   }
 
+  function decodePhoto(selected) {
+    if (typeof createImageBitmap === 'function') return createImageBitmap(selected);
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = reader.onabort = reject;
+      reader.onload = () => {
+        const photo = new Image();
+        photo.onload = () => resolve(photo);
+        photo.onerror = reject;
+        photo.src = reader.result;
+      };
+      reader.readAsDataURL(selected);
+    });
+  }
+
+  async function shrinkPhoto(source) {
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    const width = source.naturalWidth ?? source.width;
+    const height = source.naturalHeight ?? source.height;
+    const longest = Math.max(width, height);
+    const encodings = [
+      ['image/webp', [0.86, 0.76, 0.64, 0.52]],
+      ['image/jpeg', [0.84, 0.72, 0.58]],
+    ];
+    let previousEdge = 0;
+    for (const limit of [512, 384, 256, 192]) {
+      const edge = Math.min(limit, longest);
+      if (edge === previousEdge) continue;
+      previousEdge = edge;
+      canvas.width = Math.max(1, Math.round(width * edge / longest));
+      canvas.height = Math.max(1, Math.round(height * edge / longest));
+      context.drawImage(source, 0, 0, canvas.width, canvas.height);
+
+      for (const [type, qualities] of encodings) {
+        if (type === 'image/jpeg') {
+          context.globalCompositeOperation = 'destination-over';
+          context.fillStyle = 'white';
+          context.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        for (const quality of qualities) {
+          const blob = await new Promise(resolve => canvas.toBlob(resolve, type, quality));
+          if (blob && allowedTypes.has(blob.type) && blob.size > 0 && blob.size <= maxBytes) return blob;
+          // Unsupported encoders return PNG, whose size does not depend on quality.
+          if (blob?.type === 'image/png') break;
+        }
+      }
+    }
+    return null;
+  }
+
   async function changePhoto(selected) {
     if (busy || waiting) return;
+    if (selected && (!allowedTypes.has(selected.type) || !selected.size)) return announce(invalidPhoto, true);
+    if (selected?.size > maxInputBytes) return announce(largePhoto, true);
     busy = true;
     controls();
-    announce(selected ? 'Uploading photo…' : 'Removing photo…');
     try {
+      if (selected?.size > maxBytes) {
+        announce('Shrinking photo…');
+        let source;
+        try {
+          source = await decodePhoto(selected);
+        } catch {
+          return announce(invalidPhoto, true);
+        }
+        let shrunk;
+        try {
+          shrunk = await shrinkPhoto(source);
+        } finally {
+          source.close?.();
+        }
+        if (!shrunk) return announce(largePhoto, true);
+        selected = shrunk;
+      }
+      announce(selected ? 'Uploading photo…' : 'Removing photo…');
       const response = await call('/api/id/avatar', selected ? {
         method: 'PUT', headers: { 'Content-Type': selected.type }, body: selected,
       } : { method: 'DELETE' });
@@ -145,10 +217,7 @@
   file.addEventListener('change', () => {
     const selected = file.files?.[0];
     file.value = '';
-    if (!selected) return;
-    if (!allowedTypes.has(selected.type) || !selected.size) return announce(invalidPhoto, true);
-    if (selected.size > maxBytes) return announce(largePhoto, true);
-    void changePhoto(selected);
+    if (selected) void changePhoto(selected);
   });
   remove.addEventListener('click', async () => {
     if (await changePhoto()) choose.focus();

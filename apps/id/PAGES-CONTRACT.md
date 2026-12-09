@@ -55,6 +55,10 @@ a URL on the configured ID origin or `null`. Without a picture the page shows
 the first letter of the display name. It uses the standard sign-in page and
 `POST /api/auth/sign-out`.
 
+The page accepts PNG, JPEG and WebP photos. It uploads files up to 256 KiB as
+selected and shrinks larger photos in the browser before uploading. Selected
+files over 25 MiB are refused before decoding.
+
 - `PUT /api/id/avatar` takes raw image bytes with a matching `Content-Type` of
   `image/png`, `image/jpeg`, or `image/webp`. Files must be 1 to 262,144 bytes
   with dimensions from 1 to 4,096 pixels. Success returns HTTP 200 and

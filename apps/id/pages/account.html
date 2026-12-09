@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'">
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
@@ -41,7 +41,8 @@
           </div>
           <h2 id="account-name"></h2>
         </div>
-        <p class="note photo-help" id="photo-help">Use a PNG, JPEG or WebP up to 256 KiB. Apps you sign in to can display your photo.</p>
+        <p class="note photo-help" id="photo-help">Use a PNG, JPEG or WebP photo.
+          Larger photos are resized automatically. Apps you sign in to can display your photo.</p>
         <input type="file" id="avatar-file" accept="image/png,image/jpeg,image/webp" hidden>
         <div class="stack account-actions">
           <button class="button primary" type="button" id="choose-photo" aria-describedby="photo-help">Choose photo</button>

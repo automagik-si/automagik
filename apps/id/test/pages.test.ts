@@ -23,6 +23,7 @@ import { createServer } from 'node:net';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import type { Response as BrowserResponse, Route } from 'playwright-core';
 import { migrate } from './migrations';
 import { clientSeedSQL } from '../scripts/client-seed';
 import { admissions, TEST_ISSUER } from './admission';
@@ -165,7 +166,7 @@ describe('pages: files', () => {
     ]);
     const meta = /<meta http-equiv="Content-Security-Policy"[^>]+>/;
     const brand = /<header class="brand">.*?<\/header>/;
-    expect(html.match(meta)?.[0]).toBe(signIn.match(meta)?.[0]);
+    expect(html.match(meta)?.[0]).toBe(signIn.match(meta)?.[0].replace("img-src 'self';", "img-src 'self' data:;"));
     expect(html.match(brand)?.[0]).toBe(signIn.match(brand)?.[0]);
     expect(html.match(/<script\b[^>]*>/g)).toEqual(['<script src="/account.js" defer>']);
     expect(html.match(/<input\b[^>]*>/g)).toEqual([
@@ -298,7 +299,7 @@ async function world(options: { whatsapp?: boolean } = {}) {
   // An invitation link: the address with a fresh admission ticket in its fragment.
   const invite = async (address: string) => `${address}#ticket=${await tickets.mint()}`;
   const recover = async (sub: string) => `${origin}/sign-in#recover=${await tickets.mint({ use: 'recover', sub })}`;
-  return { origin, send, invite, recover };
+  return { origin, db, send, invite, recover };
 }
 const RECEIVING = '15555550100';
 const INBOUND_TOKEN = 'test-only-inbound-token-placeholder-not-deployed';
@@ -703,8 +704,15 @@ describe('pages: a real browser on the real Worker', () => {
       expect(await page.locator('#avatar-image').isHidden()).toBe(true);
       await checkLayout();
       const chooser = page.waitForEvent('filechooser');
+      const endpoint = `${origin}/api/id/avatar`;
+      const uploaded = page.waitForResponse((response: BrowserResponse) =>
+        response.url() === endpoint && response.request().method() === 'PUT');
       await choose.click();
       await (await chooser).setFiles('test/fixtures/avatar.png');
+      const response = await uploaded;
+      expect(response.status()).toBe(200);
+      expect(response.request().headers()['content-type']).toBe('image/png');
+      expect(response.request().postDataBuffer()).toEqual(await readFile('test/fixtures/avatar.png'));
       await page.waitForFunction(() => document.querySelector<HTMLImageElement>('#avatar-image')!.naturalWidth > 0);
       const imagePath = await page.locator('#avatar-image').getAttribute('src');
       expect(imagePath).toMatch(/^\/avatars\/[0-9a-f-]{36}$/);
@@ -712,7 +720,6 @@ describe('pages: a real browser on the real Worker', () => {
       expect(await page.locator('#avatar-monogram').isHidden()).toBe(true);
       await checkLayout();
 
-      const endpoint = `${origin}/api/id/avatar`;
       const svg = '<svg onload="alert(1)"></svg>';
       const writes = () => seen.requests.filter(entry => entry === `PUT ${endpoint}`);
       const uploads = writes().length;
@@ -764,6 +771,105 @@ describe('pages: a real browser on the real Worker', () => {
       await context.close();
     }
   }, 60000);
+
+  test.for(['bitmap', 'data URL'])('the account page shrinks an oversized PNG using %s',
+    { timeout: 60000 }, async (decoder, { skip }) => {
+    if (!(await chromium())) return skip();
+    const { origin, db, invite } = await world();
+    const { context, page } = await visitor(origin, '192.0.2.30');
+    try {
+      await page.goto(await invite(`${origin}/sign-in`));
+      await page.locator('#create-passkey').click();
+      await page.locator('#sign-out').waitFor();
+      const png = Buffer.from(await page.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1024;
+        canvas.height = 640;
+        const context = canvas.getContext('2d')!;
+        const pixels = context.createImageData(canvas.width, canvas.height);
+        let state = 1;
+        for (let offset = 0; offset < pixels.data.length; offset += 4) {
+          state ^= state << 13;
+          state ^= state >>> 17;
+          state ^= state << 5;
+          pixels.data[offset] = state & 255;
+          pixels.data[offset + 1] = (state >>> 8) & 255;
+          pixels.data[offset + 2] = (state >>> 16) & 255;
+          pixels.data[offset + 3] = offset < 64 * canvas.width * 4 ? 0 : 255;
+        }
+        context.putImageData(pixels, 0, 0);
+        return canvas.toDataURL('image/png').split(',')[1];
+      }), 'base64');
+      expect(png.length).toBeGreaterThan(300 * 1024);
+
+      if (decoder === 'data URL') {
+        await page.addInitScript(() => { Reflect.deleteProperty(window, 'createImageBitmap'); });
+      }
+      const documentResponse = await page.goto(`${origin}/account`);
+      expect(documentResponse.headers()['content-security-policy']).toContain("img-src 'self' data:;");
+      expect(await page.evaluate(() => typeof createImageBitmap)).toBe(decoder === 'bitmap' ? 'function' : 'undefined');
+      await page.locator('#choose-photo').waitFor();
+      const seen = watch(page);
+      const endpoint = `${origin}/api/id/avatar`;
+      const file = page.locator('#avatar-file');
+      const photo = { name: 'large.png', mimeType: 'image/png', buffer: png };
+      const uploads: BrowserResponse[] = [];
+      page.on('response', (response: BrowserResponse) => {
+        if (response.url() === endpoint && response.request().method() === 'PUT') uploads.push(response);
+      });
+      await file.setInputFiles(photo);
+      await page.waitForFunction(() => {
+        const status = document.querySelector('#account-status');
+        return status?.hasAttribute('data-error') || status?.textContent === 'Profile picture updated.';
+      });
+      expect(await page.locator('#account-status').innerText()).toBe('Profile picture updated.');
+      expect(uploads).toHaveLength(1);
+      const [response] = uploads;
+      expect(response.status()).toBe(200);
+      expect(response.request().headers()['content-type']).toBe('image/webp');
+      const sent = response.request().postDataBuffer()!;
+      expect(sent.length).toBeGreaterThan(0);
+      expect(sent.length).toBeLessThanOrEqual(256 * 1024);
+
+      const { picture } = await response.json();
+      const stored = await db.prepare(`SELECT "contentType", length("data") AS bytes
+        FROM "user_avatar" WHERE "id" = ?`).bind(picture.split('/').at(-1))
+        .first<{ contentType: string; bytes: number }>();
+      expect(stored?.contentType).toBe('image/webp');
+      expect(stored?.bytes).toBeGreaterThan(0);
+      expect(stored?.bytes).toBeLessThanOrEqual(256 * 1024);
+
+      const avatar = page.locator('#avatar-image');
+      expect(await avatar.isVisible()).toBe(true);
+      expect(await avatar.evaluate(async (image: HTMLImageElement) => {
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        const context = canvas.getContext('2d')!;
+        context.drawImage(image, 0, 0);
+        return [image.src, image.naturalWidth, image.naturalHeight, context.getImageData(0, 0, 1, 1).data[3]];
+      })).toEqual([picture, 512, 320, 0]);
+
+      const writes = () => seen.requests.filter(entry => entry === `PUT ${endpoint}`);
+      expect(writes()).toHaveLength(1);
+      await file.setInputFiles({ ...photo, buffer: Buffer.alloc(300 * 1024, 0x41) });
+      await page.getByText('Choose a valid PNG, JPEG or WebP image.', { exact: true }).waitFor();
+      expect(writes()).toHaveLength(1);
+      expect(await page.locator('#choose-photo').isEnabled()).toBe(true);
+      expect(seen.errors).toEqual([]);
+
+      // Send an oversized body to the real Worker to exercise the page's HTTP 413 handling.
+      await page.route(endpoint, (route: Route) => route.continue({ postData: png }), { times: 1 });
+      await file.setInputFiles('test/fixtures/avatar.png');
+      await page.getByText('Choose a photo no larger than 256 KiB.', { exact: true }).waitFor();
+      expect(uploads.map(upload => upload.status())).toEqual([200, 413]);
+      expect(writes()).toHaveLength(2);
+      expect(await avatar.getAttribute('src')).toBe(new URL(picture).pathname);
+      expectErrors(seen, 1);
+    } finally {
+      await context.close();
+    }
+  });
 
   test('signed-in Create a passkey creates a fresh account and revokes the original session', async ({ skip }) => {
     if (!(await chromium())) return skip();
