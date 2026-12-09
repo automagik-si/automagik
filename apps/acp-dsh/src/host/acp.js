@@ -10,6 +10,7 @@ import { Readable, Writable } from 'node:stream'
 // update it does not know, and the whole notification with it).
 import { PROTOCOL_VERSION, client, methods, ndJsonStream } from '@agentclientprotocol/sdk/unstable'
 import { batchSafe } from './batch-spawn.js'
+import { HermesReply } from './hermes-reply.js'
 import { launchCommand, probeEnv, runProbeCommand } from './discover.js'
 import { HOME_ENV, releaseRun, trackRun } from './cli-homes.js'
 import { agyBridgeName, BRIDGE_NAME, HISTORY_TOOL_NAME, isBridgeName, mcpName, ompBridgeName } from './names.js'
@@ -259,6 +260,9 @@ function grokAuthMeta(meta) {
     backend_billed: backend_billed === true, auth_mode: auth_mode === 'ApiKey' ? 'ApiKey' : undefined,
   }
 }
+
+// The updates after which Hermes text held back is passed on (hermes-reply.js).
+const HERMES_BOUNDARY = new Set(['agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan', 'plan_update', 'plan_removed'])
 
 export class AgentRun {
   /**
@@ -792,6 +796,8 @@ export class AgentRun {
     this.rows.delete('suggestions')
     this.promptSkillRefusals = new Set()
     this.reviews = { denied: 0, inRow: 0, last: undefined, after: false }
+    // Stopgap for Hermes' repeated body and status footer (hermes-reply.js).
+    this.hermesReply = this.spec.provider === 'acp-hermes' ? new HermesReply(this.spec.cwd) : undefined
     this.promptEnded = false
     this.forbiddenToolSeen = false
     this.cancelled = false
@@ -888,6 +894,11 @@ export class AgentRun {
       tool.permission?.answer({ outcome: { outcome: 'cancelled' } })
       if (!TERMINAL.has(tool.status)) this.changeTool(tool, { status: tool.status === 'pending' ? 'failed' : 'completed', ended: true })
     }
+    // Hermes' held repeated body and footer: dropped at a normal end; at a failure or exit only
+    // the footer goes.
+    const hermes = this.hermesReply
+    this.hermesReply = undefined
+    for (const held of (event.type === 'end' ? hermes?.end() : hermes?.stop()) ?? []) this.push(held)
     this.push(event)
   }
 
@@ -1304,18 +1315,26 @@ export class AgentRun {
     }
     const observedAt = isTool ? performance.now() : undefined
     let firstSight = false
+    // Hermes text held back as a possible repeated body and footer is no footer when anything
+    // shown comes after it (hermes-reply.js).
+    if (this.hermesReply !== undefined && HERMES_BOUNDARY.has(update?.sessionUpdate)) {
+      for (const event of this.hermesReply.flush({ toolCall: isTool })) this.push(event)
+    }
     switch (update?.sessionUpdate) {
       case 'agent_message_chunk': {
         const text = contentText(update.content)
         if (text) this.confirmPromptDelivery()
         if (text && this.reviews?.last) this.reviews.after = true
-        if (text) this.push({ type: 'text', text })
+        if (text) {
+          for (const event of this.hermesReply?.text(text) ?? [{ type: 'text', text }]) this.push(event)
+        }
         break
       }
       case 'agent_thought_chunk': {
         const text = contentText(update.content)
         if (text) this.confirmPromptDelivery()
         if (text && this.reviews?.last) this.reviews.after = true
+        if (text) this.hermesReply?.thought(text)
         if (text) this.push({ type: 'thought', text })
         break
       }
