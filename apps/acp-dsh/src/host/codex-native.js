@@ -682,6 +682,12 @@ function approvalOptionsFor(kind = 'standard') {
   ]
 }
 
+const RESUME_WRITER_WAIT_MS = 4_000
+const RESUME_WRITER_STEP_MS = 100
+const isActiveWriterRefusal = err => err?.code === -32600
+  && typeof err?.message === 'string'
+  && /already has an active writer/i.test(err.message)
+
 export function attachCodexDriver(run) {
   let child
   let splitter
@@ -706,7 +712,26 @@ export function attachCodexDriver(run) {
   let bridgeServerNames = new Set()
   let turnUsage
   let activeCompactWaiter
+  const resumeWaiters = new Set()
   let requiresSignIn = false
+
+  const cancelResumeWaiters = () => {
+    for (const waiter of [...resumeWaiters]) waiter.cancel()
+  }
+  const waitResumeRetry = (ms) => new Promise((resolve) => {
+    if (disposed || !initialized || !child || child.killed) return resolve(false)
+    const wake = (ok) => {
+      if (!resumeWaiters.delete(entry)) return
+      run.timers.clearTimeout(entry.timer)
+      resolve(ok)
+    }
+    const entry = {
+      cancel: () => wake(false),
+      timer: run.timers.setTimeout(() => wake(true), ms),
+    }
+    entry.timer.unref?.()
+    resumeWaiters.add(entry)
+  })
 
   const sendJson = msg => {
     if (!child || child.killed || !child.stdin?.writable) {
@@ -747,6 +772,7 @@ export function attachCodexDriver(run) {
   }
 
   const teardownProcess = () => {
+    cancelResumeWaiters()
     for (const entry of pendingRpc.values()) {
       entry.reject(new Error(`${run.spec.name} stopped`))
     }
@@ -837,7 +863,12 @@ export function attachCodexDriver(run) {
     }
     const currentChild = spawned.child
     child = currentChild
-    const cleanOnExit = () => { if (child === currentChild) cleanupMcpTemp() }
+    const cleanOnExit = () => {
+      if (child === currentChild) {
+        cancelResumeWaiters()
+        cleanupMcpTemp()
+      }
+    }
     spawned.gone.then(cleanOnExit, cleanOnExit)
     splitter = lineSplitter(handleLine)
     child.stdout.setEncoding('utf8')
@@ -1344,7 +1375,32 @@ export function attachCodexDriver(run) {
       const wantPromptText = params?.systemPrompt?.content?.map(b => b?.text ?? '').join('')
       developerInstructions = wantPromptText || developerInstructions
       resumedThread = true
-      await startThread({ resumeId: params.sessionId, mode: currentMode, cwd: params.cwd, developerText: developerInstructions })
+      const budgetMs = Number.isFinite(run.spec.resumeWriterWaitMs) && run.spec.resumeWriterWaitMs >= 0
+        ? run.spec.resumeWriterWaitMs
+        : RESUME_WRITER_WAIT_MS
+      const stepMs = Number.isFinite(run.spec.resumeWriterStepMs) && run.spec.resumeWriterStepMs > 0
+        ? run.spec.resumeWriterStepMs
+        : RESUME_WRITER_STEP_MS
+      const deadline = Date.now() + budgetMs
+      for (;;) {
+        try {
+          await startThread({
+            resumeId: params.sessionId,
+            mode: currentMode,
+            cwd: params.cwd,
+            developerText: developerInstructions,
+          })
+          break
+        } catch (err) {
+          const remaining = deadline - Date.now()
+          if (!isActiveWriterRefusal(err) || disposed || !initialized || !child || child.killed
+            || remaining <= 0) {
+            throw err
+          }
+          const ok = await waitResumeRetry(Math.min(stepMs, remaining))
+          if (!ok) throw err
+        }
+      }
       applyOptions()
       return { modes: run.modes, configOptions: run.options }
     },
@@ -1517,6 +1573,7 @@ export function attachCodexDriver(run) {
     dispose() {
       if (disposed) return
       disposed = true
+      cancelResumeWaiters()
       for (const entry of pendingRpc.values()) {
         entry.reject(new Error(`${run.spec.name} disposed`))
       }

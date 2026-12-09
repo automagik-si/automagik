@@ -583,7 +583,8 @@ export class AgentRun {
    * cancelled unseen. Answers the agent's answer, or undefined to open a new session: when
    * nothing fits or the agent refused with a JSON-RPC error. A request it never answers, or an
    * exit, is thrown: the caller ends this process and starts a fresh one (`held`'s rule).
-   * `this.continuity` says what happened, for the log and the chat's binding.
+   * `this.continuity` says what happened, for the log and the chat's binding (and keeps the
+   * agent's own refusal text in memory for diagnostics; do not log `message` raw without redaction).
    */
   async reattach({ cwd, mcpServers }) {
     const want = this.spec.continuity
@@ -611,7 +612,15 @@ export class AgentRun {
     } catch (error) {
       this.sessionId = undefined
       if (Number.isInteger(error?.code)) {
-        this.continuity = { outcome: 'fresh', reason: 'refused', method, code: error.code }
+        this.continuity = {
+          outcome: 'fresh',
+          reason: 'refused',
+          method,
+          code: error.code,
+          ...(typeof error?.message === 'string' && error.message !== ''
+            ? { message: error.message.slice(0, 300) }
+            : {}),
+        }
         return undefined
       }
       this.continuity = { outcome: 'failed', method, reason: 'no-answer' }

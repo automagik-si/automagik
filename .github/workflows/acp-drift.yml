@@ -254,15 +254,10 @@ jobs:
           set -uo pipefail
           export ACP_RECEIPT_DIR="${RUNNER_TEMP}/acp-receipts"
           export ACP_RECEIPT_RUN="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-daily-${RUNNER_OS}"
-          if npm test > "${RUNNER_TEMP}/acp-daily.log" 2>&1; then
+          if npm test 2>&1 | tee "${RUNNER_TEMP}/acp-daily.log"; then
             code=0
           else
             code=$?
-          fi
-          if [ -f "${RUNNER_TEMP}/acp-daily.log" ]; then
-            tail -n 60 "${RUNNER_TEMP}/acp-daily.log"
-          else
-            echo 'no output: the step failed before the suite ran'
           fi
           echo "code=${code}" >> "$GITHUB_OUTPUT"
           for agent in 'Claude Code' 'Codex'; do

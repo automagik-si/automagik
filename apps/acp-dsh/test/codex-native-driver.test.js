@@ -50,6 +50,7 @@ let currentThreadId
 let activeTurnId
 let activeSteer = []
 let failedResumeOnce = false
+let writerLockFails = Number(process.env.FAKE_WRITER_LOCK_FAILS ?? 0)
 
 rl.on('line', line => {
   if (!line.trim()) return
@@ -83,6 +84,14 @@ rl.on('line', line => {
   if (method === 'thread/resume') {
     if (params?.threadId === 'missing-thread') {
       send({ jsonrpc: '2.0', id, error: { code: -32600, message: 'thread not found' } })
+      return
+    }
+    if (writerLockFails > 0) {
+      writerLockFails--
+      send({ jsonrpc: '2.0', id, error: {
+        code: -32600,
+        message: 'thread ' + params.threadId + ' already has an active writer',
+      } })
       return
     }
     if (process.env.FAKE_FAIL_RESUME_ONCE === '1' && params?.config?.default_permissions && !failedResumeOnce) {
@@ -360,8 +369,109 @@ test('CodexNativeRun app-server lifecycle, Guardian mode, cards, userInput elici
   })
   t.after(() => fallback.dispose())
   await fallback.start()
-  assert.equal(fallback.continuity?.outcome, 'fresh')
+  assert.deepEqual(fallback.continuity, {
+    outcome: 'fresh',
+    reason: 'refused',
+    method: 'resume',
+    code: -32600,
+    message: 'thread not found',
+  })
   assert.equal(fallback.sessionId, 'thr_1')
+})
+
+test('CodexNativeRun resumes after a transient active writer refusal', async (t) => {
+  const dir = scratch(t)
+  const { file, rpcLog } = fakeCodexBinary(dir)
+  const run = new CodexNativeRun({
+    name: 'Codex',
+    command: process.execPath,
+    args: [file],
+    cwd: dir,
+    env: { FAKE_WRITER_LOCK_FAILS: '2' },
+    continuity: { sessionId: 'prior-thread', methods: ['resume'] },
+    resumeWriterWaitMs: 1000,
+    resumeWriterStepMs: 10,
+  })
+  t.after(() => run.dispose())
+
+  await run.start()
+  assert.deepEqual(run.continuity, { outcome: 'resumed', method: 'resume' })
+  assert.equal(run.sessionId, 'prior-thread')
+  const calls = readFileSync(rpcLog, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(calls.filter(call => call.method === 'thread/resume').length, 3)
+})
+
+test('CodexNativeRun opens a fresh thread after the writer retry budget expires', async (t) => {
+  const dir = scratch(t)
+  const { file, rpcLog } = fakeCodexBinary(dir)
+  const run = new CodexNativeRun({
+    name: 'Codex',
+    command: process.execPath,
+    args: [file],
+    cwd: dir,
+    env: { FAKE_WRITER_LOCK_FAILS: '99' },
+    continuity: { sessionId: 'prior-thread', methods: ['resume'] },
+    resumeWriterWaitMs: 60,
+    resumeWriterStepMs: 15,
+  })
+  t.after(() => run.dispose())
+
+  await run.start()
+  assert.deepEqual(run.continuity, {
+    outcome: 'fresh',
+    reason: 'refused',
+    method: 'resume',
+    code: -32600,
+    message: 'thread prior-thread already has an active writer',
+  })
+  assert.equal(run.sessionId, 'thr_1')
+  const calls = readFileSync(rpcLog, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.ok(calls.filter(call => call.method === 'thread/resume').length > 1)
+})
+
+test('CodexNativeRun stops promptly during the writer retry wait', async (t) => {
+  const dir = scratch(t)
+  const { file } = fakeCodexBinary(dir)
+  const controller = new AbortController()
+  const retryStepMs = 1000
+  const { promise: retryStarted, resolve: markRetryStarted } = Promise.withResolvers()
+  let retryTimer
+  let retryCleared = false
+  const run = new CodexNativeRun({
+    name: 'Codex',
+    command: process.execPath,
+    args: [file],
+    cwd: dir,
+    env: { FAKE_WRITER_LOCK_FAILS: '99' },
+    continuity: { sessionId: 'prior-thread', methods: ['resume'] },
+    resumeWriterWaitMs: 5000,
+    resumeWriterStepMs: retryStepMs,
+    timers: {
+      setTimeout(fn, ms) {
+        const timer = setTimeout(fn, ms)
+        if (ms === retryStepMs) {
+          retryTimer = timer
+          markRetryStarted(true)
+        }
+        return timer
+      },
+      clearTimeout(timer) {
+        if (retryTimer !== undefined && timer === retryTimer) retryCleared = true
+        clearTimeout(timer)
+      },
+    },
+  })
+  t.after(() => run.dispose())
+
+  const starting = run.start({ signal: controller.signal })
+  const waiting = await Promise.race([retryStarted, starting.then(() => false)])
+  assert.equal(waiting, true, 'startup should wait for the thread writer to exit')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const abortAt = performance.now()
+  controller.abort()
+  await assert.rejects(starting, { code: 'acp_stopped' })
+  assert.ok(performance.now() - abortAt < 500, 'Stop should interrupt the retry wait')
+  assert.equal(retryCleared, true)
 })
 
 test('CodexNativeRun updates run.sessionId on profiled setSessionMode, tracks Guardian denials, and avoids external dsh fallback', async (t) => {
