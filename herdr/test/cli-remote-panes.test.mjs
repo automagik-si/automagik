@@ -692,6 +692,45 @@ test("#2413 linked launches check the target's Antigravity default", (t) => {
   assert.ok(s.calls().some(([verb]) => verb === "run"));
 });
 
+test("#2432 a refused linked edit --start writes nothing, and an allowed one saves and starts", (t) => {
+  const s = agyScene(t);
+  const setDefault = (home, model) => {
+    const settings = join(home, ".gemini/antigravity-cli");
+    mkdirSync(settings, { recursive: true });
+    writeFileSync(join(settings, "settings.json"), JSON.stringify({ model }));
+  };
+  setDefault(join(s.root, "vm"), "Claude Opus 5.5 (High)");
+  writeFileSync(join(s.app, "programs.json"), JSON.stringify({ programs: {
+    antigravity: { run: ["agy-unavailable", "--model", "claude-sonnet-5-5-high"] },
+  } }));
+
+  const roster = join(s.project, ".herdr/bots.json");
+  const before = readFileSync(roster);
+  const refused = s.cli(["edit", "Atlas", "--role", "New role", "--start", ...s.on, "--json"]);
+  assert.equal(refused.code, 1, refused.err);
+  assert.equal(refused.json().refused, "opus-via-antigravity");
+  assert.equal(refused.json().saved, undefined);
+  assert.deepEqual(readFileSync(roster), before);
+  noLaunchOrKill(s);
+  assert.equal(existsSync(agySeatFile(s)), false);
+
+  setDefault(s.home, "Claude Opus 5.5 (High)");
+  setDefault(join(s.root, "vm"), "Claude Sonnet 5.5 (High)");
+  const allowed = s.cli(["edit", "Atlas", "--role", "New role", "--start", ...s.on, "--json"]);
+  assert.equal(allowed.code, 0, allowed.err);
+  assert.equal(allowed.json().saved, true);
+  assert.equal(JSON.parse(readFileSync(roster, "utf8")).bots.find((b) => b.id === ATLAS).role, "New role");
+  assert.equal(s.calls().filter(([verb]) => verb === "run").length, 1);
+
+  setDefault(join(s.root, "vm"), "Claude Opus 5.5 (High)");
+  const running = s.cli(["edit", "Atlas", "--role", "Third role", "--start", ...s.on, "--json"]);
+  assert.equal(running.code, 0, running.err);
+  assert.equal(running.json().saved, true);
+  assert.equal(running.json().running, "t100");
+  assert.equal(JSON.parse(readFileSync(roster, "utf8")).bots.find((b) => b.id === ATLAS).role, "Third role");
+  assert.equal(s.calls().filter(([verb]) => verb === "run").length, 1);
+});
+
 test("start --machine of an Antigravity bot: the permissions and workspace briefing are private on the target", (t) => {
   const s = agyScene(t);
   const r = s.cli(["start", "Atlas", ...s.on, "--json"]);

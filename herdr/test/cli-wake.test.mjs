@@ -438,6 +438,35 @@ test("a lost put reply is verified, and an unreadable read-back after a lost rm 
   assert.deepEqual(argsOf(s.there), [["ls", "--json"], ["rm", wakeName(s.linked)], ["ls", "--json"]]);
 });
 
+test("#2432 a linked edit --start whose start fails keeps the saved edit and its wake change", (t) => {
+  const s = scene(t);
+  writeJson(rosterPath(s.linked), roster({
+    ...BOT, agent: "antigravity", agyPermissions: { allow: ["command(npm publish)"], deny: [] },
+  }));
+  writeJson(join(s.root, "app", "programs.json"), { programs: {
+    antigravity: { run: ["agy-unavailable", "--model", "claude-sonnet-5-5-high"] },
+  } });
+
+  const set = s.edit("--role", "New role", "--wake", SPEC, "--start", ...s.on);
+  assert.equal(set.code, 1, set.err);
+  assert.equal(set.json().saved, true);
+  assert.match(set.json().error, /^Saved, but couldn't start: /);
+  assert.equal(set.json().refused, undefined);
+  assert.equal(readJson(rosterPath(s.linked)).bots[0].role, "New role");
+  assert.equal(readJson(rosterPath(s.linked)).bots[0].wake, SPEC);
+  assert.deepEqual(s.there.config().automations.map((a) => a.name), [wakeName(s.linked)]);
+
+  s.there.resetCalls();
+  const clear = s.edit("--no-wake", "--start", ...s.on);
+  assert.equal(clear.code, 1, clear.err);
+  assert.equal(clear.json().saved, true);
+  assert.match(clear.json().error, /^Saved, but couldn't start: /);
+  assert.equal(Object.hasOwn(readJson(rosterPath(s.linked)).bots[0], "wake"), false);
+  assert.deepEqual(s.there.config().automations, []);
+  assert.ok(argsOf(s.there).some((a) => a[0] === "rm" && a[1] === wakeName(s.linked)));
+  assert.equal(s.hcCalls().some(([verb]) => verb === "run"), false);
+});
+
 test("reconciliation follows intervening roster edits for at most two passes", (t) => {
   const s = scene(t);
   const path = rosterPath(s.project);
