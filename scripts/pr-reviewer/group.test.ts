@@ -27,8 +27,12 @@ const matrixJobs = [
   'Pocket Link bridge (macos-latest)',
   'usagemeter (ubuntu-24.04)',
   'usagemeter (macos-latest)',
-  ...['acp-dsh', 'alex-dsh', 'bots-dsh', 'locale-pt-br-dsh', 'multiuser-dsh', 'vault-dsh', 'welcome-dsh']
-    .map(app => `${app} (plugin tests)`),
+  ...[
+    'alex-dsh', 'locale-pt-br-dsh', 'multiuser-dsh', 'vault-dsh', 'vault-bitwarden-dsh',
+    'vault-bitwarden-secrets-dsh', 'vault-onepassword-dsh', 'welcome-dsh',
+  ].map(app => `${app} (plugin tests)`),
+  ...[1, 2].map(shard => `acp-dsh (plugin tests) [${shard}/2]`),
+  ...[1, 2, 3, 4].map(shard => `bots-dsh (plugin tests) [${shard}/4]`),
   'Desktop (main-process tests)',
   'Desktop (main-process tests, windows)',
 ];

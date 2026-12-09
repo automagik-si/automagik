@@ -45,7 +45,7 @@ const GATED: Record<string, string> = {
   'acp-macos': 'plugins',
   boot: 'boot',
 };
-const AREAS = [...new Set(Object.values(GATED))];
+const AREAS = [...new Set(Object.values(GATED)), 'scripts'];
 
 const UNCHANGED = Object.fromEntries(AREAS.map((area) => [area, 'false']));
 
@@ -70,10 +70,27 @@ const RULES: Record<string, [string, string, string]> = {
   desktop: ['DESKTOP_CHANGED_PATHS', 'apps/desktop/src/dsh.js', 'am/bin/am'],
   plugins: ['PLUGINS_CHANGED_PATHS', 'apps/welcome-dsh/index.js', 'apps/landing/index.html'],
   boot: ['BOOT_CHANGED_PATHS', 'scripts/boot-check.mjs', 'apps/desktop/src/dsh.js'],
+  scripts: ['SCRIPTS_CHANGED_PATHS', 'scripts/lane.ts', 'docs/example.md'],
 };
 
 /** The inputs each rule carries beyond its own folder, which must still count as a change. */
 const CROSS = [
+  ['SCRIPTS_CHANGED_PATHS', 'package.json'],
+  ['SCRIPTS_CHANGED_PATHS', 'bun.lock'],
+  ['SCRIPTS_CHANGED_PATHS', '.automagik-toolchain.json'],
+  ['SCRIPTS_CHANGED_PATHS', '.github/node-versions.json'],
+  ['SCRIPTS_CHANGED_PATHS', '.claude/skills/automagik-brand/SKILL.md'],
+  ['SCRIPTS_CHANGED_PATHS', 'docs/brand/logo/README.md'],
+  ['SCRIPTS_CHANGED_PATHS', 'docs/rfcs/README.md'],
+  ['SCRIPTS_CHANGED_PATHS', 'plugin-lane/keys.json'],
+  ['SCRIPTS_CHANGED_PATHS', 'marketplace/index.json'],
+  ['SCRIPTS_CHANGED_PATHS', 'apps/landing/styles.css'],
+  ['SCRIPTS_CHANGED_PATHS', 'apps/desktop/scripts/after-sign.cjs'],
+  ['SCRIPTS_CHANGED_PATHS', 'apps/bots-dsh/src/host/role-catalog.js'],
+  ['SCRIPTS_CHANGED_PATHS', 'am/copies.json'],
+  ['SCRIPTS_CHANGED_PATHS', 'herdr/test/parts-manifest.test.mjs'],
+  ['SCRIPTS_CHANGED_PATHS', 'meter/schema/query/v1/envelope.schema.json'],
+  ['SCRIPTS_CHANGED_PATHS', 'server/fetch-plugins.mjs'],
   ['HERDR_CHANGED_PATHS', 'herdr-layout/layouts/automagik.json'],
   ['HERDR_CHANGED_PATHS', 'scripts/lane.ts'],
   ['HERDR_CHANGED_PATHS', '.github/node-versions.json'],
@@ -260,7 +277,7 @@ function scratchRepo(trees: Record<string, string>[]) {
 }
 
 describe('the changes job', () => {
-  test('writes one output per gated area, and is the only job that decides paths', () => {
+  test('publishes one output per area, including the repo job’s full script suite', () => {
     expect(Object.keys(changes.outputs).sort()).toEqual([...AREAS].sort());
     for (const area of AREAS) {
       expect(changes.outputs[area]).toBe(`\${{ steps.paths.outputs.${area} }}`);
@@ -341,6 +358,7 @@ describe('the changes job', () => {
       expect(status).toBe(0);
       expect(outputs).toEqual({
         ...UNCHANGED,
+        scripts: 'true',
         ...Object.fromEntries(expected.map((area) => [area, 'true'])),
       });
     } finally {
@@ -372,7 +390,7 @@ describe('the changes job', () => {
       git(dir, 'commit', '-q', '-m', 'move the Stage theme');
       const head = git(dir, 'rev-parse', 'HEAD');
       const { outputs } = decide({ base, head, cwd: dir });
-      expect(outputs).toEqual({ ...UNCHANGED, landing: 'true', desktop: 'true', plugins: 'true', boot: 'true' });
+      expect(outputs).toEqual({ ...UNCHANGED, landing: 'true', desktop: 'true', plugins: 'true', boot: 'true', scripts: 'true' });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -498,11 +516,31 @@ describe('a gated job', () => {
     }
   });
 
-  test('repo, privacy and nodes run independently of the changed paths', () => {
-    for (const id of ['repo', 'privacy', 'nodes']) {
+  test('privacy and nodes run independently of the changed paths', () => {
+    for (const id of ['privacy', 'nodes']) {
       expect(ci.jobs[id].needs).toBeUndefined();
       expect(ci.jobs[id].if).toBeUndefined();
     }
+  });
+
+  test('full-history checkouts filter blobs only when they read current files and trees', () => {
+    const historical = ['am', 'desktop', 'herdr', 'repo'];
+    const blobless = [
+      'brand-font', 'changes', 'dsh-sandbox', 'id', 'landing', 'meter', 'pets',
+      'plugin', 'pocket', 'runner-vm', 'scheduler', 'usagemeter',
+    ];
+    const fullHistory: string[] = [];
+    for (const [id, job] of Object.entries<any>(ci.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.startsWith('actions/checkout@') || step.with?.['fetch-depth'] !== 0) {
+          continue;
+        }
+        fullHistory.push(id);
+        expect(step.with['persist-credentials'], id).toBe(false);
+        expect(step.with.filter, id).toBe(blobless.includes(id) ? 'blob:none' : undefined);
+      }
+    }
+    expect(fullHistory.sort()).toEqual([...historical, ...blobless].sort());
   });
 
   test.each([
@@ -532,6 +570,8 @@ describe('a gated job', () => {
     ['2/4', ['test_shard']],
     ['3/4', ['test_shard']],
     ['4/4', ['test_shard']],
+    ['1/2', ['generated', 'lint', 'test_shard']],
+    ['2/2', ['test_shard']],
   ] as const)('the plugin assertion requires the checks for shard %s', (shard, required) => {
     const assert = ci.jobs.plugin.steps.find((step: any) => step.name === 'Assert the steps ran');
     const outcomes = Object.fromEntries(
@@ -540,9 +580,18 @@ describe('a gated job', () => {
     // The expression uses the same operators as JavaScript and GitHub's numbered format slots.
     const format = (template: string, ...values: string[]) =>
       template.replace(/\{(\d+)\}/g, (_, index) => values[Number(index)]);
+    const startsWith = (value: string | undefined, prefix: string) => (value ?? '').startsWith(prefix);
+    const evaluate = (expression: string) =>
+      new Function('matrix', 'steps', 'format', 'startsWith', `return (${expression});`)(
+        { shard }, outcomes, format, startsWith,
+      );
+    for (const id of ['generated', 'lint', 'test', 'test_shard'] as const) {
+      const step = ci.jobs.plugin.steps.find((step: any) => step.id === id);
+      const condition = step.if.replace(/^\$\{\{ (.*) \}\}$/, '$1');
+      expect(Boolean(evaluate(condition)), id).toBe(required.some((requiredId) => requiredId === id));
+    }
     const render = () => (assert.env.OUTCOMES as string)
-      .replace(/\$\{\{ (.*?) \}\}/g, (_, expression) =>
-        new Function('matrix', 'steps', 'format', `return (${expression});`)({ shard }, outcomes, format))
+      .replace(/\$\{\{ (.*?) \}\}/g, (_, expression) => evaluate(expression))
       .trim();
     expect(render()).toBe(required.map((id) => `${id}=skipped`).join(' '));
     const run = () => spawnSync('bash', ['-c', assert.run], {
@@ -601,6 +650,66 @@ describe('a gated job', () => {
   });
 });
 
+describe('the repo job', () => {
+  const repo = ci.jobs.repo;
+  const full = repo.steps.find((step: any) => step.id === 'script_tests');
+  const assertion = repo.steps.find((step: any) => step.name === 'Assert the steps ran');
+
+  test('always runs the required checks and skips the full suite only on explicit false', () => {
+    expect(repo.name).toBe('Versions and market index');
+    expect(repo.needs).toBe('changes');
+    expect(repo.if).toBe('${{ !cancelled() }}');
+    const lint = repo.steps.find((step: any) => step.name === 'Lint release scripts');
+    expect(lint.if).toBeUndefined();
+    expect(lint.run).toContain('shellcheck scripts/release-gates.sh scripts/release-cut.sh');
+    for (const run of [
+      'bun scripts/version.ts check', 'bun scripts/marketplace.ts check', 'bun scripts/lane.ts check-roles',
+      'bun test scripts/ci-changed-paths.test.ts scripts/ci-result.test.ts scripts/ci-runner.test.ts ' +
+        'scripts/node-versions.test.ts scripts/pr-reviewer/group.test.ts',
+    ]) {
+      const step = repo.steps.find((step: any) => step.run?.trim() === run);
+      expect(step).toBeDefined();
+      expect(step.if).toBeUndefined();
+    }
+    expect(full.run).toBe('bun test scripts');
+    expect(full.if).toBe("needs.changes.outputs.scripts != 'false'");
+    expect(assertion.if).toBe('always()');
+    expect(assertion.env.OUTCOME).toBe('${{ steps.script_tests.outcome }}');
+  });
+
+  test('independent assertion requires success for moved inputs and uncomparable or non-PR runs', () => {
+    const { dir, commits: [base, docsOnly] } = scratchRepo([
+      { 'scripts/example.ts': 'export {};\n' },
+      { 'docs/example.md': '# Example\n' },
+    ]);
+    try {
+      git(dir, 'mv', 'scripts/example.ts', 'docs/example.ts');
+      git(dir, 'commit', '-q', '-m', 'move a script input');
+      const moved = git(dir, 'rev-parse', 'HEAD');
+      expect(decide({ base, head: moved, cwd: dir }).outputs.scripts).toBe('true');
+
+      const run = (head: string, outcome = 'skipped', env = {}) =>
+        spawnSync('bash', ['-c', assertion.run], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            ...process.env, ...ci.env, BASE: base, HEAD_SHA: head, EVENT: 'pull_request',
+            RUNNER_TEMP: dir, OUTCOME: outcome, ...env,
+          },
+        });
+      expect(run(docsOnly).status).toBe(0);
+      expect(run(moved).status).toBe(1);
+      expect(run(moved, 'success').status).toBe(0);
+      expect(run(docsOnly, 'skipped', { BASE: '0'.repeat(40) }).status).toBe(1);
+      expect(run(docsOnly, 'skipped', { EVENT: 'merge_group' }).status).toBe(1);
+      expect(run('missing-head', 'success').status).toBe(1);
+      expect(run(moved, 'success', { SCRIPTS_CHANGED_PATHS: '[' }).status).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('the brand font gate', () => {
   test('a font-only pull request checks the font rebuild and its consumers', () => {
     const { dir, commits: [base, head] } = scratchRepo([
@@ -609,7 +718,7 @@ describe('the brand font gate', () => {
     ]);
     try {
       const { outputs } = decide({ base, head, cwd: dir });
-      expect(outputs).toEqual({ ...UNCHANGED, font: 'true', landing: 'true', plugins: 'true' });
+      expect(outputs).toEqual({ ...UNCHANGED, font: 'true', landing: 'true', plugins: 'true', scripts: 'true' });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
