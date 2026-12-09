@@ -733,6 +733,31 @@ describe('the brand font gate', () => {
   });
 });
 
+test('Pocket CI runs the full Gradle gate with separate dependency and build caches', () => {
+  const steps = ci.jobs.pocket.steps;
+  const caches = steps.filter((step: any) => step.uses?.startsWith('actions/cache@'));
+  expect(caches.map((step: any) => step.with.path.trim().split('\n'))).toEqual([
+    ['~/.gradle/caches', '~/.gradle/wrapper'],
+    ['${{ runner.temp }}/pocket-gradle-build-cache'],
+  ]);
+  expect(caches[1].with.key).toContain("hashFiles('apps/pocket/android/**', 'package.json',");
+  expect(caches[1].with.key).not.toContain('github.sha');
+  expect(caches[1].with['restore-keys'].trim()).toBe('pocket-gradle-build-v1-${{ runner.os }}-${{ runner.arch }}-');
+  expect(steps.find((step: any) => step.uses?.startsWith('gradle/actions/setup-gradle@')).with['cache-disabled']).toBe(true);
+  expect(steps.find((step: any) => step.id === 'debug_key').run).toContain('store="$RUNNER_TEMP/pocket-debug.keystore"');
+
+  const build = steps.find((step: any) => step.id === 'build').run;
+  expect(build.match(/\bargs=\(([^)]*)\)/)?.[1].trim().split(/\s+/)).toEqual([
+    '--no-daemon', '--max-workers=4', '--build-cache', '--stacktrace',
+    '--init-script', '"$RUNNER_TEMP/pocket-cache.init.gradle"',
+    ':app:assembleGithubDebug', ':app:testGithubDebugUnitTest', ':app:lintGithubDebug',
+    ':app:testPlayDebugUnitTest', ':app:lintPlayDebug',
+  ]);
+  expect(build).toContain("new File(System.getenv('RUNNER_TEMP'), 'pocket-gradle-build-cache')");
+  expect(build).toContain("name.startsWith('signingConfigWriter')");
+  expect(build).toContain('tasks.withType(Test).configureEach');
+});
+
 describe('the Pocket Link aggregate', () => {
   test('still fails when detection or coverage is missing, and still skips a safe skip', () => {
     const required = ci.jobs['pocket-link-required'];

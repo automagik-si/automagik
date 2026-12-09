@@ -1986,8 +1986,20 @@ jobs:
           restore-keys: |
             gradle-pocket-${{ runner.os }}-
 
-      # Wrapper checksum validation only: the explicit cache above owns ~/.gradle, and setup-gradle
-      # stands down when that directory already exists, so its own cache is off here (#1675).
+      # Keep task outputs outside ~/.gradle so the dependency cache retains its existing paths and keys.
+      - name: Cache Gradle task outputs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pocket-gradle-build-cache
+          key: >-
+            pocket-gradle-build-v1-${{ runner.os }}-${{ runner.arch }}-${{
+            hashFiles('apps/pocket/android/**', 'package.json',
+            'apps/bots-dsh/src/host/pets/genie-clay/**', 'apps/bots-dsh/src/client/pet.js',
+            'apps/bots-dsh/src/client/pet-poses.js', 'meter/schema/fixtures/**') }}
+          restore-keys: |
+            pocket-gradle-build-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      # Wrapper checksum validation only: the explicit dependency cache owns ~/.gradle (#1675).
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           cache-disabled: true
@@ -2017,7 +2029,25 @@ jobs:
         working-directory: apps/pocket/android
         run: |
           set -euo pipefail
-          args=(--no-daemon --max-workers=2 --stacktrace :app:assembleGithubDebug
+          cat > "$RUNNER_TEMP/pocket-cache.init.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              settings.buildCache {
+                  local { directory = new File(System.getenv('RUNNER_TEMP'), 'pocket-gradle-build-cache') }
+              }
+          }
+          allprojects {
+              tasks.configureEach {
+                  if (name.startsWith('signingConfigWriter')) {
+                      outputs.doNotCacheIf('Signing configuration can contain credentials') { true }
+                  }
+              }
+              tasks.withType(Test).configureEach {
+                  outputs.doNotCacheIf('Pocket tests read checkout files outside Gradle inputs') { true }
+              }
+          }
+          GRADLE
+          args=(--no-daemon --max-workers=4 --build-cache --stacktrace
+            --init-script "$RUNNER_TEMP/pocket-cache.init.gradle" :app:assembleGithubDebug
             :app:testGithubDebugUnitTest :app:lintGithubDebug :app:testPlayDebugUnitTest :app:lintPlayDebug)
           first="$RUNNER_TEMP/gradle-first-attempt.log"
           status=0
