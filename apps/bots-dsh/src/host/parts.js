@@ -2910,6 +2910,8 @@ export function install(rt) {
     }
     // The model it leaves is the way back only if it answered (model-state.js).
     rt.noteModelChoice?.(bot, job.target)
+    rt.bumpModelWrite?.(bot.id)
+    rt.bumpConfirmedModelWrite?.(bot.id)
     bot.model = job.target
     if (job.crossing.effort === null) delete bot.effort
     else if (job.crossing.effortGiven && job.crossing.effort !== undefined) bot.effort = job.crossing.effort
@@ -4261,13 +4263,13 @@ export function install(rt) {
 
   // A held route is never asked to generate a handoff. Keep the hold published until
   // the replacement state is on disk, and retain the earlier parts for reading.
-  function leaveShellHold(bot, model, effort, entry) {
+  function leaveShellHold(bot, model, effort, entry, checkActor) {
     return withGrantHold(rt, { botId: bot.id },
       () => [...grantModelFields(bot), bot.shellHeld, rt.chatOf(bot.id)],
-      () => leaveShellHoldHeld(bot, model, effort, entry))
+      () => leaveShellHoldHeld(bot, model, effort, entry, checkActor))
   }
 
-  async function leaveShellHoldHeld(bot, model, effort, entry = 'switch-route') {
+  async function leaveShellHoldHeld(bot, model, effort, entry = 'switch-route', checkActor) {
     const leave = rt.enterOwnership?.() ?? (() => {})
     try {
       if (rt.pickingModel?.(bot.id)) throw refused('busy', `${bot.name} is already changing models.`)
@@ -4279,6 +4281,7 @@ export function install(rt) {
         const pinned = bot.sessionPinned === true
         const { shellHeld, model: previousModel, appliedModel: previousApplied, workDir } = bot
         const check = () => {
+          checkActor?.()
           if (rt.botOf(bot.id) !== bot || bot.shellHeld !== shellHeld || bot.shell !== false || rt.chatOf(bot.id) !== oldId
             || bot.model !== previousModel || bot.appliedModel !== previousApplied || bot.workDir !== workDir || (bot.sessionPinned === true) !== pinned
             || rt.chatOwners.get(oldId) !== bot.id || rt.groupOwners.has(oldId) || rt.taskOwners.has(oldId) || readOnly()) {
@@ -4343,6 +4346,9 @@ export function install(rt) {
             beforeCommit: validate,
             afterWrite: () => {
               apply(state)
+              rt.bumpModelWrite?.(bot.id)
+              rt.bumpConfirmedModelWrite?.(bot.id)
+              rt.bumpBlockedWrite?.(bot.id)
               rt.dropGrantsForBot?.(bot.id)
               rt.indexSessions()
             },
@@ -4452,13 +4458,14 @@ export function install(rt) {
 
   // `stopReply`: the person agreed to stop the reply running in the chat (the selector's
   // question); without it a running reply refuses the crossing with reason 'reply-running'.
-  async function switchRouteHeld(botId, model, effort, { entry = 'switch-route', stopReply = false } = {}) {
+  async function switchRouteHeld(botId, model, effort, { entry = 'switch-route', stopReply = false, checkActor } = {}) {
     const bot = rt.botOf(botId)
     if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
     if (readOnly()) throw Object.assign(new Error(rt.readOnly()), { code: 'bot/read-only' })
+    checkActor?.()
     if (bot.shellHeld !== undefined) {
       if (commandCapableAgent(model)) throw refused('shell', shellHoldText(bot))
-      return leaveShellHold(bot, model, effort, entry)
+      return leaveShellHold(bot, model, effort, entry, checkActor)
     }
     const current = bot.model ?? bot.appliedModel
     const note = routeAttempt(bot, current, model, entry)
@@ -4525,6 +4532,7 @@ export function install(rt) {
       throw refused('refused', `${bot.name}'s conversation is run by a host that cannot move it.`)
     }
     const checkCurrent = () => {
+      checkActor?.()
       if (bot.sessionPinned === true) refusePinned()
       checkShell(target)
       checkOwnTools(target)
@@ -4601,40 +4609,218 @@ export function install(rt) {
       note('accepted')
       return { id: botId, model: target, ...(effortId == null ? {} : { effort: effortId }), status: 'switching' }
     }
+    const modelWriteBefore = rt.modelWriteOf?.(bot.id)
     await rt.assertReadableRoute?.(bot, target)
     checkCurrent()
-    await rt.clearAuto?.(bot)
+    await rt.clearAuto?.(bot, checkActor ? checkCurrent : undefined)
     checkCurrent()
-    const previous = { model: bot.model, effort: bot.effort, appliedModel: bot.appliedModel, appliedEffort: bot.appliedEffort, previousModel: bot.previousModel, shellHeld: bot.shellHeld }
-    const restore = () => {
-      for (const key of ['model', 'effort', 'appliedModel', 'appliedEffort', 'previousModel']) {
-        if (previous[key] === undefined) delete bot[key]
-        else bot[key] = previous[key]
+    const committedBot = rt.optimisticModelOf?.(bot.id, bot) ?? bot
+    const priorFields = { model: committedBot.model, effort: committedBot.effort, speed: committedBot.speed, appliedModel: committedBot.appliedModel, appliedEffort: committedBot.appliedEffort, previousModel: committedBot.previousModel, shellHeld: committedBot.shellHeld }
+    const restore = (fields = priorFields) => {
+      for (const key of ['model', 'effort', 'speed', 'appliedModel', 'appliedEffort', 'previousModel']) {
+        if (fields[key] === undefined) delete bot[key]
+        else bot[key] = fields[key]
       }
-      if (previous.shellHeld === undefined) delete bot.shellHeld
-      else bot.shellHeld = previous.shellHeld
+      if (Object.hasOwn(fields, 'shellHeld')) {
+        if (fields.shellHeld === undefined) delete bot.shellHeld
+        else bot.shellHeld = fields.shellHeld
+      }
+      rt.noteModelRollback?.(bot.id, bot.model)
+      if (bot.model !== undefined && rt.answeredModelOf?.(bot.id) === bot.model) {
+        bot.previousModel = bot.model
+      }
     }
-    const putRoute = () => {
-      bot.model = target
-      if (effortId === null) delete bot.effort
-      else if (effortId !== undefined) bot.effort = effortId
+    const putRoute = (targetBot = bot, noteChoice = true, meta) => {
+      const useDrafted = noteChoice && meta !== undefined
+      if (useDrafted && meta.draftedPrevious !== undefined) {
+        targetBot.previousModel = meta.draftedPrevious
+      }
+      rt.noteModelChoice?.(targetBot, target, { dryRun: !noteChoice, keepPrevious: useDrafted })
+      targetBot.model = target
+      if (effortId === null) delete targetBot.effort
+      else if (effortId !== undefined) targetBot.effort = effortId
       // A route change to a model that uses DSH's tools lifts a load-time shell hold.
-      if (bot.shellHeld !== undefined && (bot.shell === true || !commandCapableAgent(target))) delete bot.shellHeld
+      if (targetBot.shellHeld !== undefined && (targetBot.shell === true || !commandCapableAgent(target))) delete targetBot.shellHeld
+      return noteChoice ? rt.bumpModelWrite?.(targetBot.id) : undefined
     }
-    rt.noteModelChoice?.(bot, target)
+    let committedByApply = false
+    let myModelWriteToken
     const takeRoute = async () => {
-      putRoute()
+      if (!checkActor) {
+        const token = putRoute()
+        const opt = rt.trackOptimisticModel?.(bot.id, priorFields, targetBot => putRoute(targetBot, false))
+        const superseded = () => token !== undefined && rt.modelWriteOf?.(bot.id) !== token
+        let pendingLeftover
+        let confirmedBefore
+        let confirmedMoved
+        let confirmedBlock
+        let confirmedWriteBefore
+        let confirmedWriteToken
+        let savedInApply = false
+        const confirmOpt = (applied) => {
+          if (superseded()) {
+            pendingLeftover = opt?.cancel() ?? pendingLeftover
+            return
+          }
+          if (applied?.willSave) savedInApply = true
+          if (!opt?.wasConfirmed()) {
+            const base = opt?.baseline() ?? priorFields
+            confirmedBefore = { ...base }
+            confirmedBlock = opt?.snapshotBlock?.()
+            if (base.model !== undefined && bot.model !== base.model && rt.answeredModelOf?.(bot.id) === base.model) {
+              bot.previousModel = base.model
+            }
+            const shared = opt?.movedSessions()
+            if (shared && shared.size > 0) confirmedMoved = new Map(shared)
+            confirmedWriteBefore = rt.confirmedModelWriteOf?.(bot.id)
+            confirmedWriteToken = rt.bumpConfirmedModelWrite?.(bot.id)
+          }
+          opt?.confirm(applied)
+        }
+        const restoreMoved = async (fields, movedMap) => {
+          const parsedFallback = fields.model ? splitRef(fields.model) : undefined
+          const fallback = parsedFallback?.provider && parsedFallback?.model
+            ? { ...parsedFallback, ...(fields.effort === undefined ? {} : { reasoningEffort: fields.effort }) }
+            : undefined
+          for (const [movedId, moved] of movedMap) {
+            if (moved?.gen !== undefined && rt.sessionSelectGenOf?.(movedId) !== moved.gen) continue
+            const prior = moved?.prior
+            const priorRoute = prior?.provider && prior?.model ? prior : fallback
+            if (priorRoute) {
+              await rt.selectSessionModel?.(movedId, priorRoute, undefined,
+                moved?.gen === undefined ? undefined : { expectedGen: moved.gen, ...(moved.to ? { expectedCurrent: moved.to } : {}), ...(moved.before ? { expectedBefore: moved.before } : {}) }).catch(() => {})
+            }
+          }
+        }
+        try {
+          await rt.applyModel(bot, {
+            force: true,
+            requireReadable: true,
+            requireSave: true,
+            confirmOptimistic: confirmOpt,
+            superseded,
+            selected: info => opt?.noteMoved(info),
+          })
+          confirmOpt()
+          if (pendingLeftover !== undefined) {
+            await restoreMoved(pendingLeftover.before, pendingLeftover.movedSessions)
+          } else if (!superseded() && !savedInApply) {
+            await rt.save({ required: true })
+          }
+        } catch (error) {
+          const rollbackFields = opt?.wasConfirmed() ? (confirmedBefore ?? priorFields) : (opt?.baseline() ?? priorFields)
+          const ownsWrite = token === undefined || rt.modelWriteOf?.(bot.id) === token
+          const sharedSource = opt?.wasConfirmed() ? confirmedMoved : opt?.movedSessions()
+          const sharedMoved = ownsWrite && sharedSource && sharedSource.size > 0 ? new Map(sharedSource) : undefined
+          let restoreToken
+          if (ownsWrite) {
+            if (opt?.wasConfirmed()) {
+              opt.revertBaseline(rollbackFields, confirmedBlock)
+              if (confirmedWriteToken !== undefined) rt.restoreConfirmedModelWrite?.(bot.id, confirmedWriteToken, confirmedWriteBefore)
+            }
+            restore(rollbackFields)
+            restoreToken = rt.bumpModelWrite?.(bot.id)
+          }
+          const leftover = opt?.cancel()
+          if (sharedMoved && sharedMoved.size > 0) {
+            await restoreMoved(rollbackFields, sharedMoved)
+          } else if (leftover !== undefined) {
+            await restoreMoved(leftover.before, leftover.movedSessions)
+          }
+          const answeredChanged = bot.previousModel !== rollbackFields.previousModel
+          if (ownsWrite && (opt?.wasConfirmed() || answeredChanged) && rt.modelWriteOf?.(bot.id) === restoreToken) {
+            await rt.save().catch(() => {})
+          }
+          note('rolled back', 'in-place selection failed')
+          throw error
+        } finally {
+          opt?.cancel()
+        }
+        return
+      }
+      checkCurrent()
+      const checkSelection = () => {
+        checkCurrent()
+        if (!committedByApply && modelWriteBefore !== undefined && rt.modelWriteOf?.(bot.id) !== modelWriteBefore) {
+          throw refused('busy', `${bot.name} changed models while switching routes.`)
+        }
+      }
+      const preview = { ...bot }
+      putRoute(preview, false)
+      const movedSessions = new Map()
+      const commit = (meta) => {
+        if (committedByApply) return false
+        if (meta !== undefined && modelWriteBefore !== undefined && rt.modelWriteOf?.(bot.id) !== modelWriteBefore) {
+          committedByApply = true
+          myModelWriteToken = modelWriteBefore
+          return false
+        }
+        committedByApply = true
+        myModelWriteToken = putRoute(bot, true, meta)
+        rt.bumpConfirmedModelWrite?.(bot.id)
+        return true
+      }
       try {
-        await rt.applyModel(bot, { force: true, requireReadable: true })
+        await rt.applyModel(bot, {
+          force: true,
+          requireReadable: true,
+          preview,
+          applyDraft: draft => putRoute(draft, false),
+          commit,
+          checkChoice: checkSelection,
+          selected: (info) => {
+            if (info?.sessionId && !movedSessions.has(info.sessionId)) movedSessions.set(info.sessionId, { prior: info.prior, gen: info.gen, to: info.to, before: info.before })
+          },
+        })
+        if (!committedByApply) {
+          let draftedPrevious
+          await rt.save({
+            required: true,
+            beforeWrite: checkSelection,
+            botDraft: () => {
+              const draft = { ...bot }
+              putRoute(draft, false)
+              draftedPrevious = draft.previousModel
+              return draft
+            },
+            afterWrite: () => commit({ draftedPrevious }),
+          })
+        }
       } catch (error) {
-        restore()
+        const expectedToken = committedByApply ? myModelWriteToken : modelWriteBefore
+        const ownsWrite = expectedToken === undefined || rt.modelWriteOf?.(bot.id) === expectedToken
+        let restoreToken
+        if (committedByApply && ownsWrite) {
+          restore()
+          restoreToken = rt.bumpModelWrite?.(bot.id)
+        }
+        if (movedSessions.size > 0) {
+          const parsedFallback = ownsWrite && priorFields.model ? splitRef(priorFields.model) : undefined
+          const fallback = parsedFallback?.provider && parsedFallback?.model
+            ? { ...parsedFallback, ...(priorFields.effort === undefined ? {} : { reasoningEffort: priorFields.effort }) }
+            : undefined
+          for (const [movedId, moved] of movedSessions) {
+            if (moved?.gen !== undefined && rt.sessionSelectGenOf?.(movedId) !== moved.gen) continue
+            const prior = moved?.prior
+            const priorRoute = prior?.provider && prior?.model ? prior : fallback
+            if (priorRoute) {
+              await rt.selectSessionModel?.(movedId, priorRoute, undefined,
+                moved?.gen === undefined ? undefined : { expectedGen: moved.gen, ...(moved.to ? { expectedCurrent: moved.to } : {}), ...(moved.before ? { expectedBefore: moved.before } : {}) }).catch(() => {})
+            }
+          }
+          if (committedByApply && ownsWrite && rt.modelWriteOf?.(bot.id) === restoreToken) {
+            restore()
+            await rt.save().catch(() => {})
+          }
+        } else if (committedByApply && ownsWrite && rt.modelWriteOf?.(bot.id) === restoreToken) {
+          await rt.save().catch(() => {})
+        }
         note('rolled back', 'in-place selection failed')
         throw error
       }
     }
     if (rt.whilePicking) await rt.whilePicking(bot, takeRoute)
     else await takeRoute()
-    await rt.save()
     note('completed', 'conversation had no exchange to hand off')
     // A group conversation with history that the change in place left on its route follows
     // with a switch of its own.
@@ -4876,6 +5062,8 @@ export function install(rt) {
         throw Object.assign(new Error(`${bot.name} is already moving to a new conversation.`), { code: 'bot/refused' })
       }
       delete bot.blocked
+      rt.bumpBlockedWrite?.(botId)
+      rt.clearOptimisticBlock?.(botId)
       rt.clearRunawayGuard?.(targetId)
       rt.clearSessionFailures?.(targetId)
       toolHistoryRecovered.delete(targetId)

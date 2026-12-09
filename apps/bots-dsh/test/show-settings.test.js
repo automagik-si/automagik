@@ -117,7 +117,7 @@ test('a proposal is checked, carries only what changes, and changes nothing', as
 test('a Main Bot proposes for another Bot; any other Bot only for itself', async (t) => {
   const show = start(t)
   assert.equal(parseProposal((await show.propose({ bot: 'writer', role: 'Editor' }, 'm1')).text)?.bot, 'b2')
-  assert.match((await show.propose({ bot: 'Omni', role: 'Boss' }, 'b2')).text, /^Only a Main Bot can propose changes to another Bot/)
+  assert.match((await show.propose({ bot: 'Omni', role: 'Boss' }, 'b2')).text, /^Only the chief of staff can propose changes to another Bot/)
   assert.equal((await show.propose({ bot: 'Nobody', role: 'x' }, 'm1')).text, 'No Bot named Nobody.')
 })
 

@@ -21,6 +21,7 @@ import { isGuardGroupRefusal, refusal } from './refusal.js'
 import { registerTrustedTool } from './tool-registrations.js'
 import { deniesAcpTool } from '../shared/own-tools.js'
 import { REVIEW_AFTER_CHECKS, verdictFirstLine } from '../shared/solver-method.js'
+import { approvalPolicyOf } from './approval-policy.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
 
@@ -125,7 +126,7 @@ const DENY_TOOLS_PARAM = {
     + 'List schedule_create or schedule_edit to deny that tool explicitly. '
     + 'Managed Bots can schedule only for this_session when the host verifies the Session belongs to the Bot. '
     + 'An existing Bot\'s list changes only through the user\'s settings: no Bot can set or clear '
-    + 'its own, and no Main Bot can set it for another Bot.',
+    + 'its own, and not even the chief of staff can set it for another Bot.',
 }
 
 export function install(rt) {
@@ -177,8 +178,8 @@ export function install(rt) {
     ].filter(Boolean)
     return `- "${room.name}" — ${parts.join('; ')}`
   }
-  // Main Bots see every group; other Bots see the groups they are in.
-  const visibleRooms = self => Object.values(state.rooms).filter(room => rt.isMain(self) || room.members.includes(self))
+  // The chief of staff sees every group; other Bots see the groups they are in.
+  const visibleRooms = self => Object.values(state.rooms).filter(room => rt.isChief(self) || room.members.includes(self))
 
   rt.teamTools.push(defineTool({
     name: 'list_bots',
@@ -198,7 +199,7 @@ export function install(rt) {
         const answering = hosted ? rt.hostAnsweringOf?.(bot) : undefined
         const denied = Array.isArray(bot.denyTools) && bot.denyTools.length > 0 ? `denies ${bot.denyTools.join(', ')}` : ''
         const section = sectionNameOf(bot.sectionId)
-        const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', answering ? `answers with ${answering}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', denied, rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
+        const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', answering ? `answers with ${answering}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', denied, rt.isChief(bot.id) ? 'chief of staff' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
         const job = bot.instructions ? ` — ${bot.instructions.split('\n')[0].slice(0, 120)}` : ''
         const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id)}`
         return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${now}`
@@ -257,7 +258,7 @@ export function install(rt) {
   // exactly as an "@Name" line would, and never reaches a Bot outside the group.
   const groupRefusal = (room, sender, target) => {
     if (room.members.includes(target.id)) return undefined
-    const add = rt.isMain(sender.id) || rt.isAdminOf(room, sender.id) ? ', or add it yourself with update_group first' : ''
+    const add = rt.isChief(sender.id) || rt.isAdminOf(room, sender.id) ? ', or add it yourself with update_group first' : ''
     return `Not sent: ${target.name} is not in "${room.name}", and work for this group stays in it. Ask the user to add ${target.name} to the group${add}.`
   }
 
@@ -507,7 +508,7 @@ export function install(rt) {
         // Messages reach a Bot's own chat only; work in a group goes on without them.
         const groups = activeSessions(target.id).running.filter(sessionId => sessionId !== chat)
         if (groups.length === 0) return out
-        const stop = rt.isMain(sender.id) ? ' If it must not go on there, use stop_bot.' : ''
+        const stop = rt.isChief(sender.id) ? ' If it must not go on there, use stop_bot.' : ''
         return `${out} Your message does not reach its work in ${groups.map(whereOf).join(' and ')}.${stop}`
       }
       return request === undefined ? await send() : answer(await rt.admitRequest(request, send))
@@ -516,7 +517,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'stop_bot',
-    description: 'Main Bot only. Stop another Bot\'s running turn immediately — when it must not finish a dangerous action and a message_bot warning is not enough. Its queued messages are dropped with the turn. It is then told why in a new turn, whose reply comes back to you.',
+    description: 'Chief of staff only. Stop another Bot\'s running turn immediately — when it must not finish a dangerous action and a message_bot warning is not enough. Its queued messages are dropped with the turn. It is then told why in a new turn, whose reply comes back to you.',
     parameters: {
       bot: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
       reason: { type: 'string', description: 'Why it was stopped; it reads this afterwards' },
@@ -525,7 +526,7 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const sender = callerBot(exec)
-      if (sender === undefined || !rt.isMain(sender.id)) refuse('Only a Main Bot can stop other Bots.')
+      if (sender === undefined || !rt.isChief(sender.id)) refuse('Only the chief of staff can stop other Bots.')
       const target = rt.findBot(args.bot)
       if (target === undefined) refuse(`No Bot named ${args.bot}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`)
       if (target.id === sender.id) refuse('You cannot stop yourself.')
@@ -543,7 +544,7 @@ export function install(rt) {
 
   const createBotTool = defineTool({
     name: 'create_bot',
-    description: 'Main Bot only. Create a new Bot on the user\'s team. It appears in the sidebar and greets the user.',
+    description: 'Chief of staff only. Create a new Bot on the user\'s team. It appears in the sidebar and greets the user.',
     parameters: {
       name: { type: 'string', required: true, description: 'Short display name, e.g. "Researcher" or "Editor"' },
       role: { type: 'string', required: true, description: 'Two-to-four character role label shown under the name' },
@@ -563,7 +564,7 @@ export function install(rt) {
       if (Object.hasOwn(args, 'solverAuto')) throw refusal('Only the person can turn Auto on or off for a Solver.')
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
-      if (!rt.isMain(self)) return 'Only the Main Bot can create Bots. Ask the Main Bot instead.'
+      if (!rt.isChief(self)) return 'Only the chief of staff can create Bots. Ask the chief of staff instead.'
       try {
         const supplied = Object.hasOwn(args, 'avatar') && args.avatar !== undefined
         const avatar = supplied ? await readAvatar(args.avatar, { baseDir: rt.sessionFolder?.(exec.agent?.session ?? exec.agent), isData: rt.inData }) : undefined
@@ -629,7 +630,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'update_bot',
-    description: 'Change a Bot\'s name, role, color, profile picture, model, thinking level, working folder, or instructions. Every Bot may change itself; only a Main Bot may change another Bot.',
+    description: 'Change a Bot\'s name, role, color, profile picture, model, thinking level, working folder, or instructions. Every Bot may change itself; only the chief of staff may change another Bot.',
     parameters: {
       bot: { type: 'string', description: 'Current name of the Bot to change; leave out to change yourself' },
       name: { type: 'string', description: 'New name' },
@@ -643,7 +644,7 @@ export function install(rt) {
       extra_dirs: EXTRA_DIRS_PARAM,
       deny_tools: DENY_TOOLS_PARAM,
       denyTools: DENY_TOOLS_PARAM,
-      section: { ...SECTION_PARAM, description: `${SECTION_PARAM.description}; an empty string removes the Bot from its section (Main Bot only)` },
+      section: { ...SECTION_PARAM, description: `${SECTION_PARAM.description}; an empty string removes the Bot from its section (chief of staff only)` },
     },
     output,
     async execute(args, exec) {
@@ -660,7 +661,8 @@ export function install(rt) {
         if (caller === undefined) return 'Only Bots on the team can use update_bot.'
         const bot = args.bot ? rt.findBot(args.bot) : caller
         if (bot === undefined) return `No Bot named ${args.bot}.`
-        if (bot.id !== caller.id && !rt.isMain(self)) return 'Only a Main Bot can change another Bot. Leave out bot to change yourself, or ask a Main Bot with message_bot.'
+        if (bot.id !== caller.id && !rt.isChief(self)) return 'Only the chief of staff can change another Bot. Leave out bot to change yourself, or ask the chief of staff with message_bot.'
+        if (args.section !== undefined && !rt.isChief(self)) return 'Only the chief of staff can move Bots between sidebar sections.'
         try {
           const { name: newName, role, instructions, color, model, effort, section } = args
           let image
@@ -673,6 +675,8 @@ export function install(rt) {
           const extraDirs = args.extra_dirs === undefined ? undefined : await rt.cleanExtraDirs(args.extra_dirs)
           if (moving && workDir !== bot.workDir) await rt.approveFolder(exec, { path: workDir, sessions: rt.sessionsOfBot(bot.id), who: { en: bot.name, zh: ` ${bot.name} ` } })
           if (extraDirs !== undefined) await rt.approveExtraDirs(exec, { paths: extraDirs, before: bot.extraDirs, botId: bot.id, extra: true, who: { en: bot.name, zh: ` ${bot.name} ` } })
+          if (bot.id !== caller.id && !rt.isChief(self)) return 'Only the chief of staff can change another Bot. Leave out bot to change yourself, or ask the chief of staff with message_bot.'
+          if (args.section !== undefined && !rt.isChief(self)) return 'Only the chief of staff can move Bots between sidebar sections.'
           // The photo rides on the Bot's other avatar fields, as the settings page's upload
           // does: setting one keeps a custom character, and clearing removes only the image.
           // They are read here, after the waits above, so a change made meanwhile stays.
@@ -704,7 +708,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'delete_bot',
-    description: 'Main Bot only. Delete a Bot from the team for good, only when the user explicitly asks to delete that Bot. Its memory and conversations are archived, its secrets are deleted, and it leaves every group chat; its tasks go on without it and its folder stays on disk. A Main Bot cannot be deleted, and neither can an adopted DSH bot.',
+    description: 'Chief of staff only. Delete a Bot from the team for good, only when the user explicitly asks to delete that Bot. Its memory and conversations are archived, its secrets are deleted, and it leaves every group chat; its tasks go on without it and its folder stays on disk. The chief of staff cannot be deleted, and neither can an adopted DSH bot.',
     parameters: {
       bot: { type: 'string', required: true, description: 'Exact Bot name from list_bots; this Bot is permanently removed from the team' },
     },
@@ -712,10 +716,11 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
-      if (!rt.isMain(self)) refuse('Only a Main Bot can delete Bots.')
+      if (!rt.isChief(self)) refuse('Only the chief of staff can delete Bots.')
       const target = rt.findBot(args.bot)
       if (target === undefined) refuse(`No Bot named ${args.bot}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`)
       if (target.id === self) refuse('You cannot delete yourself.')
+      if (rt.isChief(target.id)) refuse('The chief of staff cannot be deleted.')
       // The same host deletion the sidebar's Delete calls: its own checks refuse a Main Bot
       // and an adopted DSH bot, and it removes membership, secrets and archived sessions.
       await rt.deleteBot(target.id)
@@ -746,7 +751,7 @@ export function install(rt) {
     // Even an in-place move inside the workspace must stay out of protected data.
     const workDir = await rt.workFolder(target)
     if (home === undefined || within(target, await rt.real(home))) return next()
-    if (room?.workDir) throw new Error(`Every member of "${room.name}" works in ${room.workDir} here, so you stay inside it. The user or a Main Bot can change the group's folder.`)
+    if (room?.workDir) throw new Error(`Every member of "${room.name}" works in ${room.workDir} here, so you stay inside it. The user or the chief of staff can change the group's folder.`)
     const readOnly = rt.readOnly()
     if (readOnly !== undefined) throw new Error(`Your working folder cannot change now: ${readOnly}`)
     // Saved folders are trimmed like typed ones, so such a name would save another folder.
@@ -819,25 +824,27 @@ export function install(rt) {
     const matches = rt.findRooms(ref).filter(room => visibleRooms(self).includes(room))
     if (matches.length === 1) return { room: matches[0] }
     if (matches.length > 1) return { error: `Several group chats are called "${unquote(ref)}". Rename one first.` }
-    return { error: `No group chat called "${unquote(ref)}" that you can see. Groups: ${groupNames(self)}.` }
+    const hint = rt.isChief(self) ? '' : ' Only the chief of staff can reach groups it is not in.'
+    return { error: `No group chat called "${unquote(ref)}" that you can see. Groups: ${groupNames(self)}.${hint}` }
   }
 
   rt.teamTools.push(defineTool({
     name: 'create_group',
-    description: 'Main Bot only. Create a group chat with the user and some Bots. You join it as its admin unless you name another member.',
+    description: 'Create a group chat with the user and some Bots. You join it as the responsible member unless you name another member.',
     parameters: {
       members: { type: 'array', required: true, items: { type: 'string' }, description: 'Exact names of the other Bots to add; you are added automatically' },
       name: { type: 'string', description: 'Group name; defaults to the member names' },
       notice: { type: 'string', description: 'Shared instructions every member reads before speaking in this group; at most 2000 characters' },
       admin: { type: 'string', description: 'Member who leads the group; defaults to you' },
       mode: MODE_PARAM,
-      section: SECTION_PARAM,
+      section: { ...SECTION_PARAM, description: `${SECTION_PARAM.description} (chief of staff only)` },
     },
     output,
     async execute(args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
-      if (!rt.isMain(self)) return 'Only a Main Bot can create group chats. Ask a Main Bot instead.'
+      if (rt.botOf(self) === undefined) return 'Only Bots on the team can create group chats.'
+      if (args.section !== undefined && !rt.isChief(self)) return 'Only the chief of staff can place group chats in sidebar sections.'
       const { bots, unknown } = resolveBots(args.members)
       if (unknown.length > 0) return `No Bot named ${unknown.join(', ')}. Team: ${teamNames()}`
       const admin = args.admin ? rt.findBot(args.admin) : rt.botOf(self)
@@ -845,7 +852,7 @@ export function install(rt) {
       const members = [...new Set([self, ...bots.map(bot => bot.id), admin.id])]
       try {
         const room = await rt.createRoom({ members, name: args.name, notice: args.notice, mode: args.mode, admin: admin.id, section: args.section, createdBy: self })
-        return `Created group "${room.name}" with ${room.members.map(id => rt.botOf(id).name).join(', ')}. ${admin.id === self ? 'You are' : `${admin.name} is`} its admin. It is in the user's sidebar; use post_to_group to start a discussion there.`
+        return `Created group "${room.name}" with ${room.members.map(id => rt.botOf(id).name).join(', ')}. ${admin.id === self ? 'You are' : `${admin.name} is`} the responsible member. It is in the user's sidebar; use post_to_group to start a discussion there.`
       } catch (error) {
         if (isGuardGroupRefusal(error)) return error.message
         return `Could not create the group: ${error.message}`
@@ -855,18 +862,18 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'update_group',
-    description: 'Change a group chat: rename it, set its notice, add or remove members, change its admin or reply mode. Main Bots may change any group; a group\'s admin may change its own group.',
+    description: 'Change a group chat: rename it, set its notice, add or remove members, change its responsible member or reply mode. The chief of staff may change any group; a group\'s responsible member may change its own group.',
     parameters: {
       group: GROUP_REF,
       name: { type: 'string', description: 'New group name; an empty string names it after its members again' },
       notice: { type: 'string', description: 'Replacement notice, the shared instructions every member reads; an empty string clears it; at most 2000 characters' },
       add_members: { type: 'array', items: { type: 'string' }, description: 'Exact names of Bots to add' },
       remove_members: { type: 'array', items: { type: 'string' }, description: 'Exact names of Bots to remove' },
-      admin: { type: 'string', description: 'Member to make the admin; "none" leaves the group without one (Main Bots only)' },
+      admin: { type: 'string', description: 'Member to make the responsible member; "none" leaves the group without one (chief of staff only)' },
       mode: MODE_PARAM,
-      work_dir: { ...WORK_DIR_PARAM, description: `${WORK_DIR_PARAM.description}. Every member works there in this group; an empty string lets each member work in its own folder again (Main Bots only)` },
-      extra_dirs: { ...EXTRA_DIRS_PARAM, description: `${EXTRA_DIRS_PARAM.description} (Main Bots only)` },
-      section: { ...SECTION_PARAM, description: `${SECTION_PARAM.description}; an empty string removes the group from its section (Main Bots only)` },
+      work_dir: { ...WORK_DIR_PARAM, description: `${WORK_DIR_PARAM.description}. Every member works there in this group; an empty string lets each member work in its own folder again (chief of staff only)` },
+      extra_dirs: { ...EXTRA_DIRS_PARAM, description: `${EXTRA_DIRS_PARAM.description} (chief of staff only)` },
+      section: { ...SECTION_PARAM, description: `${SECTION_PARAM.description}; an empty string removes the group from its section (chief of staff only)` },
     },
     output,
     async execute(args, exec) {
@@ -877,10 +884,13 @@ export function install(rt) {
         if (rt.botOf(self) === undefined) return 'Only Bots on the team can use update_group.'
         const { room, error } = pickRoom(args.group, self)
         if (error) return error
+        const chief = rt.isChief(self)
+        const responsible = rt.isAdminOf(room, self)
+        if (!chief && !responsible) return `Only the chief of staff or the responsible member of "${room.name}" can change it.`
         const moving = typeof args.work_dir === 'string'
         const changingExtras = args.extra_dirs !== undefined
-        if ((moving || changingExtras) && !rt.isMain(self)) return `Only a Main Bot can set the folder of "${room.name}".`
-        if (args.section !== undefined && !rt.isMain(self)) return `Only a Main Bot can move "${room.name}" between sidebar sections.`
+        if ((moving || changingExtras) && !chief) return `Only the chief of staff can set the folder of "${room.name}".`
+        if (args.section !== undefined && !chief) return `Only the chief of staff can move "${room.name}" between sidebar sections.`
         const add = resolveBots(args.add_members)
         const remove = resolveBots(args.remove_members)
         const unknown = [...add.unknown, ...remove.unknown]
@@ -892,6 +902,10 @@ export function install(rt) {
             admin = rt.findBot(args.admin)?.id
             if (admin === undefined) return `No Bot named ${args.admin}. Team: ${teamNames()}`
           }
+        }
+        if (!chief && admin === null) return 'Hand the responsible member role to another member instead of leaving the group without one.'
+        if (!chief && remove.bots.some(b => b.id === self) && (admin === undefined || admin === self)) {
+          return 'Hand the responsible member role to another member before leaving the group.'
         }
         try {
           const seats = { add: add.bots.map(bot => bot.id), remove: remove.bots.map(bot => bot.id) }
@@ -937,24 +951,74 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'delete_group',
-    description: 'Main Bot only. Delete a group chat; its history is archived. Only when the user asks.',
+    description: 'Delete a group chat; its history is archived. Only when the user asks. The chief of staff can delete any group; the responsible member needs the user\'s confirmation.',
     parameters: { group: GROUP_REF },
     output,
     async execute(args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
-      if (!rt.isMain(self)) return 'Only a Main Bot can delete group chats.'
+      const caller = rt.botOf(self)
+      if (caller === undefined) return 'Only Bots on the team can delete group chats.'
       const { room, error } = pickRoom(args.group, self)
       if (error) return error
+      const chief = rt.isChief(self)
+      const responsible = state.positions === 1 && rt.isAdminOf(room, self)
+      if (!chief && !responsible) return `Only the chief of staff or the responsible member of "${room.name}" can delete it.`
       if (rt.roomBusy(room.id)) return `"${room.name}" is in the middle of a round. Delete it after the round ends.`
-      await rt.deleteRoom(room.id)
-      return `Deleted "${room.name}". Its history is archived.`
+      const roomId = room.id
+      const roomName = room.name
+      const generation = rt.teamGeneration?.()
+      const deleteStateError = () => {
+        const live = rt.roomOf(roomId)
+        const authorized = chief
+          ? rt.isChief(self)
+          : rt.isChief(self) || (state.positions === 1 && rt.isAdminOf(live, self))
+        if (live === undefined || live !== room || live.name !== roomName || rt.sameTeam?.(generation) === false
+          || rt.botOf(self) === undefined || !authorized) {
+          return `Not deleted: your authority or "${roomName}" changed before deletion.`
+        }
+        if (rt.roomBusy(live.id)) return `"${live.name}" is in the middle of a round. Delete it after the round ends.`
+      }
+      if (!chief) {
+        const approval = ctx.get?.('approval')
+        if (typeof approval?.request !== 'function' || exec.agent?.session === undefined
+          || approvalPolicyOf(approval, exec.agent.session) !== 'ask') {
+          return `Deleting "${roomName}" requires owner confirmation, which is not available right now.`
+        }
+        const outcome = await approval.request({
+          agent: exec.agent,
+          toolName: exec.name ?? 'delete_group',
+          ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
+          reason: `${caller.name} (responsible member) wants to delete the group chat "${roomName}" (id ${roomId}).`,
+          displayReason: {
+            en: `${caller.name} wants to delete the group chat "${roomName}".`,
+            zh: `${caller.name} 想要删除群聊“${roomName}”。`,
+          },
+          ...(exec.signal ? { signal: exec.signal } : {}),
+        })
+        exec.signal?.throwIfAborted()
+        if (outcome !== 'allowed-once') return `Not deleted: the user declined deleting "${roomName}".`
+        const problem = deleteStateError()
+        if (problem !== undefined) return problem
+      }
+      try {
+        await rt.deleteRoom(roomId, {
+          check: () => {
+            const problem = deleteStateError()
+            if (problem !== undefined) throw refusal(problem)
+          },
+        })
+      } catch (failure) {
+        if (failure?.code === 'bot/refused') return failure.message
+        throw failure
+      }
+      return `Deleted "${roomName}". Its history is archived.`
     },
   }))
 
   rt.teamTools.push(defineTool({
     name: 'post_to_group',
-    description: 'Post a message into a group chat as yourself. A Main Bot may post into any group, any other Bot into a group it is in. A Main Bot\'s or the group admin\'s post starts a round: members reply in the group, where the user reads them. Another member\'s post calls only the members it names with "@Name"; without one it is only written into the group.',
+    description: 'Post a message into a group chat as yourself. The chief of staff may post into any group, any other Bot into a group it is in. The chief of staff\'s or the responsible member\'s post starts a round: members reply in the group, where the user reads them. Another member\'s post calls only the members it names with "@Name"; without one it is only written into the group.',
     parameters: {
       group: GROUP_REF,
       message: { type: 'string', required: true, description: 'What to say; write "@Name" to choose who answers, and a name without "@" to only mention a member' },
@@ -969,7 +1033,7 @@ export function install(rt) {
       const { room, error } = pickRoom(args.group, self)
       if (error) return error
       // An ordinary member's post calls only the members it names (openingSpeakers).
-      const member = !rt.isMain(self) && !rt.isAdminOf(room, self)
+      const member = !rt.isChief(self) && !rt.isAdminOf(room, self)
       const info = rt.live.get(exec.agent?.id)?.info
       if (info?.role === 'room' && info.roomId === room.id) return `You are speaking in "${room.name}" right now. Write your message as your reply instead.`
       const text = absoluteLinks(String(args.message ?? '').trim(), rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
@@ -1222,7 +1286,7 @@ export function install(rt) {
   // may set (the tools a Bot is denied, private, browser grants) is never in a proposal.
   rt.teamTools.push(defineTool({
     name: 'propose_bot_change',
-    description: 'Propose a change to a Bot\'s setup as a card in your own chat: each field as it is now and as it would be, with Apply and Dismiss. Nothing changes until the user presses Apply, so use it instead of update_bot when the user should see and approve the change first, or when several fields change together. Leave out bot to propose a change to yourself; only a Main Bot proposes changes to other Bots. It does not end your turn.',
+    description: 'Propose a change to a Bot\'s setup as a card in your own chat: each field as it is now and as it would be, with Apply and Dismiss. Nothing changes until the user presses Apply, so use it instead of update_bot when the user should see and approve the change first, or when several fields change together. Leave out bot to propose a change to yourself; only the chief of staff proposes changes to other Bots. It does not end your turn.',
     parameters: {
       bot: { type: 'string', description: 'Exact Bot name from list_bots; leave out for yourself' },
       name: { type: 'string', description: 'New name' },
@@ -1244,7 +1308,7 @@ export function install(rt) {
       if (caller === undefined) return 'Only Bots on the team can use propose_bot_change.'
       const bot = args.bot ? rt.findBot(String(args.bot)) : caller
       if (bot === undefined) return `No Bot named ${args.bot}.`
-      if (bot.id !== caller.id && !rt.isMain(self)) return 'Only a Main Bot can propose changes to another Bot. Leave out bot to propose a change to yourself.'
+      if (bot.id !== caller.id && !rt.isChief(self)) return 'Only the chief of staff can propose changes to another Bot. Leave out bot to propose a change to yourself.'
       const note = String(args.note ?? '').trim()
       if (note.length > 200) return 'Keep the note to one short line (200 characters at most).'
       const asked = {}
@@ -2025,10 +2089,10 @@ export function install(rt) {
   for (const [name, endpoint, verb] of [['attach_capability', 'attach', 'Attached'], ['detach_capability', 'detach', 'Detached']]) {
     rt.teamTools.push(defineTool({
       name,
-      description: `${verb} a shared capability to yourself, or to another Bot if you are a Main Bot.`,
+      description: `${verb} a shared capability to yourself, or to another Bot if you are the chief of staff.`,
       parameters: {
         name: { type: 'string', required: true, description: 'Capability name from list_capabilities' },
-        bot: { type: 'string', description: 'Optional Bot name; only a Main Bot may change another Bot' },
+        bot: { type: 'string', description: 'Optional Bot name; only the chief of staff may change another Bot' },
       },
       output,
       async execute(args, exec) {

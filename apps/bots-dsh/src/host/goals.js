@@ -670,7 +670,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'group_goal',
-    description: 'Set and run a group chat\'s goal: one outcome for the whole group, how to check it is done, and stages whose tasks go to members. Only the group\'s admin or a Main Bot changes it; any member can show it. Inside that group\'s own conversation the group is implied; elsewhere name it. Actions: show; draft (you are aligning the goal with the user before writing it); start (write it and begin stage 1); revise (change it when the user corrects the direction; reason required); task (set one member\'s task status or note); pass (the current stage meets its check; evidence required); rework (the current stage falls short; reason required); complete (every stage passed and the overall check is met; evidence and summary required); pause; resume; stop (reason required).',
+    description: 'Set and run a group chat\'s goal: one outcome for the whole group, how to check it is done, and stages whose tasks go to members. Only the group\'s responsible member or the chief of staff changes it; any member can show it. Inside that group\'s own conversation the group is implied; elsewhere name it. Actions: show; draft (you are aligning the goal with the user before writing it); start (write it and begin stage 1); revise (change it when the user corrects the direction; reason required); task (set one member\'s task status or note); pass (the current stage meets its check; evidence required); rework (the current stage falls short; reason required); complete (every stage passed and the overall check is met; evidence and summary required); pause; resume; stop (reason required).',
     parameters: {
       group: { type: 'string', description: 'Exact group chat name from list_bots; leave out inside that group' },
       action: { type: 'string', required: true, enum: ['show', 'draft', 'start', 'revise', 'task', 'pass', 'rework', 'complete', 'pause', 'resume', 'stop'], description: 'What to do' },
@@ -728,10 +728,10 @@ export function install(rt) {
       }
       const admin = room.members.map(rt.botOf).filter(Boolean).find(bot => rt.isAdminOf(room, bot.id))
       const change = action !== 'show'
-      if (change && !rt.isMain(self) && !rt.isAdminOf(room, self)) {
+      if (change && !rt.isChief(self) && !rt.isAdminOf(room, self)) {
         return admin !== undefined
-          ? `Only ${admin.name}, the admin of "${room.name}", or a Main Bot changes its goal. Tell the admin in the group.`
-          : `Only a Main Bot changes the goal of "${room.name}".`
+          ? `Only ${admin.name}, the responsible member of "${room.name}", or the chief of staff changes its goal. Tell the responsible member in the group.`
+          : `Only the chief of staff changes the goal of "${room.name}".`
       }
       if ((action === 'draft' || action === 'start') && admin === undefined) {
         return `"${room.name}" has no admin, and a goal needs one to run it. Set an admin with update_group first.`

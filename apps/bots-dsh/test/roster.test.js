@@ -1336,7 +1336,7 @@ test('a non-Main Bot still cannot change another Bot\u2019s thinking level', asy
   const writer = (await call('create-bot', { name: 'Writer', model: 'deepseek/deepseek-v4-flash', effort: 'high' })).value
   await until(() => sent.some(entry => entry.sessionId === writer.id))
   const exec = { agent: { id: writer.id } }
-  assert.match(await rt.teamTools.find(d => d.name === 'update_bot').execute({ bot: 'Omni', effort: 'low' }, exec), /^Only a Main Bot can change another Bot/)
+  assert.match(await rt.teamTools.find(d => d.name === 'update_bot').execute({ bot: 'Omni', effort: 'low' }, exec), /^Only the chief of staff can change another Bot/)
   // Its own level it may change.
   assert.equal(await rt.teamTools.find(d => d.name === 'update_bot').execute({ effort: 'low' }, exec), 'Updated Writer.')
   assert.equal((await call('state', {})).value.bots.find(bot => bot.id === writer.id).effort, 'low')
@@ -1451,7 +1451,7 @@ test('a photo that cannot be read changes nothing, and a non-Main Bot cannot set
   await until(() => sent.some(entry => entry.sessionId === writer.id))
   const mine = { agent: { id: writer.id } }
   // Another Bot's photo is a Main Bot's to change, as its other settings are.
-  assert.match(await rt.teamTools.find(d => d.name === 'update_bot').execute({ bot: 'Omni', avatar: PNG_DATA_URL }, mine), /^Only a Main Bot can change another Bot/)
+  assert.match(await rt.teamTools.find(d => d.name === 'update_bot').execute({ bot: 'Omni', avatar: PNG_DATA_URL }, mine), /^Only the chief of staff can change another Bot/)
   assert.equal((await call('state', {})).value.bots.find(bot => bot.id === chief).avatar?.image, undefined)
   // Its own it may set; a later bad photo leaves the good one alone.
   assert.equal(await rt.teamTools.find(d => d.name === 'update_bot').execute({ avatar: PNG_DATA_URL }, mine), 'Updated Writer.')
@@ -1614,7 +1614,7 @@ test('a Bot wears a pet Genie ships with; a photo set after it wins, and a pet f
 
 const SOLVER_BY_PERSON = 'Only the person can make a Bot a Solver.'
 const LOOK_INVALID = 'That look is not valid. Choose another character.'
-const MAIN_ONLY = 'Could not create the Bot: Only the Main Bot can create Bots. Ask the Main Bot instead.'
+const MAIN_ONLY = 'Could not create the Bot: Only the chief of staff can create Bots. Ask the chief of staff instead.'
 const solverProfile = () => ({ role: 'Solver', instructions: solverInstructions() })
 
 function lookRoster(t, team = OLD_TEAM, options) {

@@ -39,13 +39,13 @@ export function install(rt) {
     return typeof owner === 'string' && owner !== '' ? owner : undefined
   }
 
-  const deriveItems = () => {
+  const deriveItems = ({ ownerOnly = true } = {}) => {
     const items = []
     const bots = state?.bots ?? {}
     const rooms = state?.rooms ?? {}
 
     // --- DECIDE: pending human approvals, questions, views, secrets, connectors, mail, computer, handoffs, goals ---
-    for (const approval of safe(() => rt.approvalsView?.(), [])) {
+    for (const approval of safe(() => rt.approvalsView?.({ ownerOnly }), [])) {
       if (!approval || approval?.review?.status === 'satisfied') continue
       const bot = approval.botId ? bots[approval.botId] : undefined
       const room = approval.roomId ? rooms[approval.roomId] : undefined
@@ -398,8 +398,8 @@ export function install(rt) {
     return items
   }
 
-  const inboxView = () => {
-    const items = deriveItems()
+  const inboxView = ({ ownerOnly = true } = {}) => {
+    const items = deriveItems({ ownerOnly })
     let decideCount = 0
     let fixCount = 0
     let suggestCount = 0
