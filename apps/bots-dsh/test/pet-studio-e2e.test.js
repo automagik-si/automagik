@@ -64,6 +64,7 @@ const { outputFiles } = await build({
     "export { clientErrors } from './src/client/diagnostics.js'",
     "export { CHARACTER_SELECT_CSS } from './src/client/character-select.js'",
     "export { IMAGE_CELL_CSS, LogoPaints } from './src/client/image-cell.js'",
+    "export { PET_STAGE_CSS } from './src/client/pet-stage.js'",
     "export { PET_STUDIO_CSS } from './src/client/pet-studio.js'",
     "export { SHELL_CSS } from './src/client/styles.js'",
     "export { allThemes, themeCss } from './src/client/themes.js'",
@@ -1120,11 +1121,14 @@ test('the drawing card keeps one art box for both painters and a partial, and on
     }
   })
 
-  const { CHARACTER_SELECT_CSS, PET_STUDIO_CSS } = ui.exports
+  const { CHARACTER_SELECT_CSS, PET_STAGE_CSS, PET_STUDIO_CSS } = ui.exports
   const prefix = '.bt-cs-studio .bt-cs-drawing-'
   assert.ok(PET_STUDIO_CSS.includes('.bt-cs-studio .bt-cs-drawing-tile{box-sizing:border-box}'))
   assert.ok(PET_STUDIO_CSS.includes('@container bt-cs-drawing (height < 53px){'))
-  for (const line of PET_STUDIO_CSS.split('\n').filter(line => /bt-cs-drawing|cq|container/.test(line))) {
+  const stageStart = PET_STUDIO_CSS.lastIndexOf(PET_STAGE_CSS)
+  assert.ok(stageStart >= 0, 'PET_STUDIO_CSS includes PET_STAGE_CSS')
+  const studioOwnCss = PET_STUDIO_CSS.slice(0, stageStart)
+  for (const line of studioOwnCss.split('\n').filter(line => /bt-cs-drawing|cq|container/.test(line))) {
     if (line.startsWith(prefix)) continue
     assert.ok(line.startsWith('@container bt-cs-drawing '), line)
     const rules = line.slice(line.indexOf('{') + 1, line.lastIndexOf('}'))
