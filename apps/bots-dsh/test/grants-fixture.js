@@ -353,7 +353,7 @@ export async function bench(t, options = {}) {
     await until(() => {
       card = records.find(row => row.kind === 'open' && row.callId === asking.key)
       return card !== undefined
-    }, { ms: 1800, poll: immediate })
+    }, { poll: immediate })
     assert.ok(card?.answerable, 'the asking step must leave an answerable card')
     return card
   }
@@ -362,7 +362,7 @@ export async function bench(t, options = {}) {
     let outcome
     void asking.answer.then(value => { outcome = value })
     const opened = () => records.some(row => row.kind === 'open' && row.callId === asking.key)
-    await until(() => outcome !== undefined || opened(), { ms: 1800, poll: immediate })
+    await until(() => outcome !== undefined || opened(), { poll: immediate })
     assert.equal(opened(), false, 'replay opened an approval for ' + id)
     return asking.answer
   }

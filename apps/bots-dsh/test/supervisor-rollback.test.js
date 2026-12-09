@@ -183,7 +183,10 @@ async function rollback(f, { cutAt, frozenCheck, ...hooks } = {}) {
 async function recoverThroughDriver(f, expected = 'rolledBack') {
   const { home, profile, command } = f
   command[command.indexOf('--port') + 1] = '3080'
-  const options = { ...lane(f), home, profile, command, version: FROM, tarballs: [] }
+  // The recovered child is a real Node process, and health retries every 250 ms: the driver's
+  // 500 ms fake-transport window gives it one retry, at about 250 ms, which a loaded runner
+  // misses. This window only stops a child that never announces; one that does passes at once.
+  const options = { ...lane(f), home, profile, command, version: FROM, tarballs: [], healthTimeout: 3500 }
   const stderrPath = join(f.root, 'recovered.stderr')
   const stderr = fs.openSync(stderrPath, 'w')
   let child
