@@ -558,6 +558,51 @@ const mutations = [
       "scopes: identityScopes, clientIds: ['alex-cli', 'automagik-desktop', 'brain-cli'],"]],
   },
   {
+    name: 'link the Workit resource to every native client',
+    test: 'cross-client isolation: Alex CLI and the desktop app get neither the Workit resource',
+    edits: [['src/oauth-resources.ts', "clientIds: ['workit-cli', 'workit-mcp'],",
+      "clientIds: ['workit-cli', 'workit-mcp', 'alex-cli', 'automagik-desktop'],"]],
+  },
+  {
+    name: 'register Alex CLI for the Workit scopes',
+    test: 'cross-client isolation: Alex CLI and the desktop app get neither the Workit resource',
+    edits: [['clients.json', `"scopes": ["openid", "profile", "offline_access"],
+    "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],`,
+    `"scopes": ["openid", "profile", "offline_access", "workit:read", "workit:write"],
+    "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],`]],
+  },
+  {
+    name: 'leave other clients linked to Workit on a re-seed',
+    test: 'cross-client isolation: Alex CLI and the desktop app get neither the Workit resource',
+    edits: [['scripts/client-seed.ts', 'resource(identifier, name, accessTokenTtl, scopes, clientIds, true)),',
+      'resource(identifier, name, accessTokenTtl, scopes, clientIds, false)),']],
+  },
+  {
+    name: 'name only the identity resources on the device review',
+    test: 'Workit CLI device grant: the review names Workit CLI and Workit MCP',
+    edits: [
+      ['src/device-authorization.ts', "import { localDeviceResources, managedResources } from './oauth-resources';",
+        "import { identityResources, localDeviceResources } from './oauth-resources';"],
+      ['src/device-authorization.ts', 'new Map([...localDeviceResources, ...managedResources]',
+        'new Map([...localDeviceResources, ...identityResources]'],
+    ],
+  },
+  {
+    name: 'issue Workit access tokens for the default lifetime',
+    test: 'Workit CLI loopback PKCE on any port',
+    edits: [['src/oauth-resources.ts', "name: 'Workit MCP', accessTokenTtl: 300,", "name: 'Workit MCP', accessTokenTtl: 900,"]],
+  },
+  {
+    name: 'drop PKCE enforcement for Workit MCP',
+    test: 'Workit MCP requirePKCE refuses a request without PKCE at runtime',
+    edits: [['scripts/client-seed.ts', 'requirePKCE: true', 'requirePKCE: false']],
+  },
+  {
+    name: 'name the confidential Workit MCP on the signed-in page',
+    test: 'the signed-in page names Workit CLI, and never the confidential Workit MCP',
+    edits: [['src/index.ts', ".filter(client => client.applicationType === 'native')", '.filter(() => true)']],
+  },
+  {
     name: 'keep expired device codes',
     test: 'the hourly cleanup removes expired device codes',
     edits: [['src/cleanup.ts', 'WHERE expiresAt < ?1 ORDER BY expiresAt', 'WHERE expiresAt < ?1 AND 0 ORDER BY expiresAt']],

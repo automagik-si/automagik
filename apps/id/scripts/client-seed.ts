@@ -3,8 +3,8 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, typ
 import clients from '../clients.json';
 import { seedClientId } from '../src/client-policy';
 import {
-  brainAccessTokenTtl, identityResources, identityScopes, localDeviceClientIds, localDeviceResources,
-  oauthResourceOptions,
+  brainAccessTokenTtl, identityScopes, localDeviceClientIds, localDeviceResources, localDeviceScopes,
+  managedResources,
 } from '../src/oauth-resources';
 
 const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
@@ -218,8 +218,8 @@ export function clientSeedSQL(cloudSecretHash: string, overrides: ClientSeedOver
   };
   const resources = [
     ...localDeviceResources.flatMap(({ identifier, name }) =>
-      resource(identifier, name, brainAccessTokenTtl, oauthResourceOptions.scopes, localDeviceClientIds)),
-    ...identityResources.flatMap(({ identifier, name, accessTokenTtl, scopes, clientIds }) =>
+      resource(identifier, name, brainAccessTokenTtl, localDeviceScopes, localDeviceClientIds)),
+    ...managedResources.flatMap(({ identifier, name, accessTokenTtl, scopes, clientIds }) =>
       resource(identifier, name, accessTokenTtl, scopes, clientIds, true)),
   ];
   return [...clientStatements, ...resources].join('\n');
