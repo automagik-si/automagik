@@ -41,7 +41,8 @@ const downloads = [...['Mac.dmg', 'Linux.deb', 'Linux.AppImage'].map(name => `${
 const allowed = new Set([repo, alexandria, docs, ...downloads, ...routes.map(route => `https://automagik.si${route}`), 'mailto:privacy@automagik.si', weUnfold.url, ...used.map(project => project.href)])
 // Text as a reader gets it: inline tags vanish, block tags become a space.
 const plain = html => html.replace(/<\/?(?:a|span|strong)\b[^>]*>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
-const productOrder = ['/desktop/', '/mobile/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
+const productOrder = ['/alexandria/', '/desktop/', '/mobile/', '/workit/', '/costit/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
+const siteProductOrder = ['/desktop/', '/mobile/', '/workit/', '/costit/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
 // Arca's page is Arca's own, served by Arca's Worker at this address (RFC 0027): a product in
 // every list here, linked in the same tab, and never a page this site builds.
 const arcaPath = '/arca/'
@@ -56,7 +57,7 @@ const familyScript = '<script src="/assets/family/family.js" defer></script>'
 const toastScript = '<script src="/privacy-toast.js" defer></script>'
 const pageScripts = `${familyScript}${toastScript}`
 test('approved umbrella map, one h1 per page, generated sources current, two local deferred scripts', () => {
-  assert.deepEqual(routes, ['/', ...productOrder.filter(route => route !== arcaPath), '/privacy/'])
+  assert.deepEqual(routes, ['/', ...siteProductOrder.filter(route => route !== arcaPath), '/privacy/'])
   for (const route of routes) {
     const html = htmlAt(route)
     assert.equal(html, generated.get(route), `Regenerate ${route}`)
@@ -77,13 +78,13 @@ test('approved umbrella map, one h1 per page, generated sources current, two loc
   }
   const home = htmlAt('/')
   assert.match(home, /id="film"/); assert.match(home, /id="blocks"/)
-  assert.equal((home.match(/class="product-card"/g) ?? []).length, 7)
+  assert.equal((home.match(/class="product-card"/g) ?? []).length, 10)
   assert.equal([...generated.values()].join('').match(/data-film=/g).length, 1)
   assert.match(home, /data-film="placeholder"/)
 })
 
 test('the download hook: live platforms open a sheet with the exact file, soon ones are not controls', () => {
-  assert.deepEqual(Object.keys(offered), ['/', '/desktop/', '/mobile/'])
+  assert.deepEqual(Object.keys(offered), ['/desktop/', '/mobile/'])
   assert.deepEqual(Object.keys(platforms).filter(id => platforms[id].soon), ['windows', 'iphone'])
   for (const [route, ids] of Object.entries(offered)) {
     const html = htmlAt(route)
@@ -133,7 +134,7 @@ test('the download hook: live platforms open a sheet with the exact file, soon o
   assert.equal(platforms.android.download[1], release.url)
   assert.match(release.url, /^https:\/\/github.com\/automagik-si\/automagik\/releases\/download\/v[0-9.]+\/automagik-pocket-[0-9.]+\.apk$/)
   assert.match(release.sha256, /^[a-f0-9]{64}$/)
-  for (const html of [mobile, htmlAt('/')]) assert.ok(html.replaceAll('<wbr>', '').includes(`<code class="sum">${release.sha256}</code>`))
+  for (const html of [mobile]) assert.ok(html.replaceAll('<wbr>', '').includes(`<code class="sum">${release.sha256}</code>`))
   // Herdr and DSH: two short entries after the downloads, each with one link to its guide and no commands.
   const ways = desktop.match(/<ul class="way-list">(.*?)<\/ul>/)[1]
   assert.ok(desktop.indexOf('class="get-row"') < desktop.indexOf('class="way-list"'))
@@ -217,8 +218,8 @@ test('the projects row: eleven projects in the approved order, each with its own
   assert.deepEqual(used.map(project => project.name), ['DeepSeek Harness', 'Herdr', 'Agent Client Protocol', 'Model Context Protocol', 'A2A', 'Hermes Agent', 'Oh My Pi', 'Pi', 'NATS', 'iroh', 'Better Auth'])
   // Only the home carries the row, once, between the hero and the blocks.
   for (const route of routes) assert.equal(htmlAt(route).split('class="we-use"').length - 1, route === '/' ? 1 : 0, route)
-  const row = home.slice(home.indexOf('<section class="we-use"'), home.indexOf('<section id="blocks"'))
-  assert.ok(home.indexOf('<section class="we-use"') > home.indexOf('class="scene"') && row.length > 0)
+  const row = home.slice(home.indexOf('<section class="we-use"'), home.indexOf('<section id="brand"'))
+  assert.ok(home.indexOf('<section class="we-use"') > home.indexOf('id="film"') && row.length > 0)
   assert.match(row, /<h2 id="we-use-title" class="we-use-title">Things that made our stack possible<\/h2>/)
   assert.ok(row.endsWith(`<p class="we-use-note wrap">${usedCredit}</p></section>\n`))
   assert.equal(usedCredit, 'Each name and logo belongs to its project; none endorses Automagik.')
@@ -520,7 +521,7 @@ test('the title face is the brand\'s: Fredoka from docs/brand, at its three weig
   assert.deepEqual(theme.match(/--bt-head-font:[^;]+;/g), ['--bt-head-font:Fredoka,"DM Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;'])
   assert.ok(css.includes('--head:var(--bt-head-font);'))
   // Nothing set in the title face carries a weight of its own: a heavier Fredoka is heavier than the logo.
-  assert.equal(css.match(/font:[^;}]*var\(--head\)/g).length, 37)
+  assert.equal(css.match(/font:[^;}]*var\(--head\)/g).length, 44)
   assert.deepEqual(css.match(/font:[^;}]*var\(--head\)/g).filter(rule => !/^font:var\(--weight-(?:title|strong|label)\) /.test(rule)), [])
   // Each heading's weight, size and line height are the brand's, and its letter spacing reaches its
   // own brand token through the theme's variable, with only the leading zero CSS drops put back.
@@ -859,7 +860,7 @@ test('the family drawer on every page: the piece\'s markup with Automagik in the
     let back = drawer
     const undo = (from, to, times = 1) => { assert.equal(back.split(from).length - 1, times, `${route}: ${from}`); back = back.replaceAll(from, to) }
     // 1. The mark on the page being read.
-    if (!['/', '/cloud/', '/privacy/'].includes(route)) undo(`href="${route}" aria-current="page" data-family-product=`, `href="${route}" data-family-product=`)
+    if (!['/', '/workit/', '/costit/', '/cloud/', '/privacy/'].includes(route)) undo(`href="${route}" aria-current="page" data-family-product=`, `href="${route}" data-family-product=`)
     // 2. The list under the top block: this site's pages, where the piece has Arca's sections.
     const links = familyLinks.map(([href, name]) => { const [path, place] = href.split('#'); return `<li><a href="${place && path === route ? `#${place}` : href}"${href === route ? ' aria-current="page"' : ''}>${name}</a></li>` }).join('')
     undo(`<ul class="fam-links" data-family-links aria-label="Sections">${links}</ul>`, piece.match(/<ul class="fam-links" data-family-links aria-label="Sections">.*?<\/ul>/)[0])
@@ -956,7 +957,7 @@ test('the family drawer, the host is Automagik: its lockup once, Desktop and Mob
     const own = [...menu.matchAll(/<a class="fam-(?:item|chip)[^"]*" href="([^"]+)"/g)].map(match => match[1])
     for (const [href] of familyLinks) assert.ok(!own.includes(href), `${route}: ${href} already has its place in the menu`)
   }
-  assert.deepEqual(familyLinks.map(([href]) => href), ['/cloud/', '/desktop/#install', '/privacy/'])
+  assert.deepEqual(familyLinks.map(([href]) => href), ['/workit/', '/costit/', '/cloud/', '/desktop/#install', '/privacy/'])
   assert.equal(familyHost.arcaLine, arca.line)
   // The two rules this case needs are in the piece's own stylesheet since issue 12 (they were
   // in the package's README before, for the host to add). Here they are, word for word: the
@@ -1037,8 +1038,8 @@ test('navigation: menus, footer sitemap, breadcrumb and previous/next on every p
     const panel = id => html.match(new RegExp(`id="menu-${id}" popover>([\\s\\S]*?)</div></div></li>`))[1]
     const drawer = family(route), footer = html.slice(html.indexOf('<footer'), html.indexOf('</footer>'))
     const group = (source, label, end) => source.slice(source.indexOf(`>${label}</`), end ? source.indexOf(`>${end}</`) : undefined)
-    // Products: the seven, in one order, in the menu and the footer.
-    assert.deepEqual(hrefs(panel('products')).slice(0, 7), productOrder, route)
+    // Products: the full family, in one order, in the menu and the footer.
+    assert.deepEqual(hrefs(panel('products')).slice(0, productOrder.length), productOrder, route)
     assert.deepEqual(hrefs(group(footer, 'Products', 'Resources')), productOrder, route)
     // Resources and Company: the same links in the menu and the footer.
     const resources = hrefs(panel('resources')), company = hrefs(panel('company')).slice(0, 3)
@@ -1074,7 +1075,7 @@ test('navigation: menus, footer sitemap, breadcrumb and previous/next on every p
     assert.ok(html.includes(`<nav class="crumbs wrap" aria-label="Breadcrumb"><ol><li><a href="/#blocks">All products</a></li><li><span aria-current="page">${name}</span></li></ol></nav>`), route)
     // The pager walks the pages this site builds: Arca's page is Arca's own and has no pager
     // that leads back, so the round passes it by (after Cloud comes Mykes).
-    const round = productOrder.filter(href => href !== arcaPath)
+    const round = siteProductOrder.filter(href => href !== arcaPath)
     const at = round.indexOf(route), step = by => round[(at + by + round.length) % round.length]
     const pager = html.match(/<nav class="pager"[^>]*>.*?<\/nav>/s)[0]
     assert.deepEqual(hrefs(pager), [step(-1), '/#blocks', step(1)], `${route}: previous and next are the neighbours among this site's pages`)

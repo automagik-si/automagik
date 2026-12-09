@@ -6,9 +6,11 @@
 
 - [Automagik Desktop](https://automagik.si/desktop/): Mac and Linux downloads; install on Herdr or DSH.
 - [Automagik Mobile](https://automagik.si/mobile/): the Android companion for your own machines.
+- [Workit](https://automagik.si/workit/): safe Google Workspace CLI for agents (18+ services, headless OAuth, read-only & dry-run).
+- [Costit](https://automagik.si/costit/): local token efficiency and cost per merged PR intelligence.
 - [Omni](https://automagik.si/omni/): connect chat apps to your agent team.
 - [Genie](https://automagik.si/genie/): a wish, a branch, a test run and a report.
-- [Cloud](https://automagik.si/cloud/): coming soon; register your interest.
+- [Cloud · Akasha](https://automagik.si/cloud/): coming soon; register your interest.
 - [Automagik Arca, the page](https://automagik.si/arca/)
 - [Automagik Arca, for an assistant](https://automagik.si/arca/llms.txt)
 - [Alexandria](https://automagik.si/alexandria/): Open Intelligence unified model: alex automatically routed across open-weight experts, with live benchmarks and silicon economics.

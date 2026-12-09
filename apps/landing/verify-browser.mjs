@@ -188,7 +188,7 @@ try {
           holds: [...tagLink.childNodes].map(node => node.nodeName), href: tagLink.href, words: tagLink.querySelector('text').textContent,
           font: document.fonts.check('600 18px "IBM Plex Mono"'), logo: document.querySelector('.footer-brand .brand img').getBoundingClientRect().width,
         }
-        return { tag, brokenWords, unsized, film: film ? area(film) : 0, largest: Math.max(0, ...shown.filter(image => !image.closest('[data-film]')).map(area)), themed, captures, bubble: box('.bubble'), heroWindow: box('.scene-window img') }
+        return { tag, brokenWords, unsized, film: film ? area(film) : 0, largest: Math.max(0, ...shown.filter(image => !image.closest('[data-film]')).map(area)), themed, captures, ensemble: box('.family-ensemble'), caption: box('.family-caption'), castCount: document.querySelectorAll('.family-ensemble img').length }
       }, [...sampledCaptures])
       await page.keyboard.press('Tab')
       const focus = await page.evaluate(() => ({ skip: document.activeElement?.classList.contains('skip'), outline: getComputedStyle(document.activeElement).outlineStyle }))
@@ -211,10 +211,9 @@ try {
         }
       })
       if (route === '/') {
-        assert.ok(layout.themed.length >= 4, `The home's app pictures have dark captures: ${label}`)
-        assert.ok(layout.bubble.bottom <= layout.heroWindow.top && layout.bubble.left >= 0 && layout.bubble.right <= width, `The speech bubble stays off the app window: ${label} ${JSON.stringify([layout.bubble, layout.heroWindow])}`)
-        const real = width > 700 ? 1100 : 390
-        assert.ok(layout.heroWindow.width >= real * 0.7, `The hero shows the app near its real size: ${label} ${layout.heroWindow.width}px of ${real}px`)
+        assert.ok(layout.themed.length >= 3, `The home's app pictures have dark captures: ${label}`)
+        assert.equal(layout.castCount, 7, `The home hero shows all seven public clay family members: ${label}`)
+        assert.ok(layout.ensemble && layout.caption && layout.ensemble.left >= 0 && layout.ensemble.right <= width && layout.caption.top >= layout.ensemble.bottom - 2, `The clay family ensemble and caption stay inside the viewport without overlapping: ${label} ${JSON.stringify([layout.ensemble, layout.caption])}`)
       }
       if (layout.film) assert.ok(layout.film < layout.largest, `The film still must not be the biggest picture: ${label} ${layout.film} vs ${layout.largest}`)
       assert.ok(focus.skip && focus.outline !== 'none' && nextFocus !== 'none', `Keyboard focus is visible: ${label}`)
@@ -324,7 +323,7 @@ try {
       assert.ok(state.open && state.shown, `Click opens Products: ${label}`)
       assert.equal(await expanded(cdp, 'Products'), true, `Products is announced expanded: ${label}`)
       assert.ok(state.box.left >= 0 && state.box.right <= 1440 && Math.abs(state.box.top - (header.y + header.height)) <= 2 && state.overflow === 0, `Products panel sits under the header: ${label} ${JSON.stringify(state.box)}`)
-      assert.equal(await page.locator('#menu-products .menu-item').count(), 7)
+      assert.equal(await page.locator('#menu-products .menu-item').count(), 10)
       await page.screenshot({ path: join(evidence, `menu-products-${slug}-${colorScheme}.png`) })
       await button('products').click()
       assert.ok(!(await panelState(page, 'menu-products')).open && await expanded(cdp, 'Products') === false, `A second click closes Products: ${label}`)
@@ -439,7 +438,7 @@ try {
         assert.ok(now.inert && now.ariaHidden === 'true' && now.expanded === 'true' && now.scroll === 'hidden' && now.focus === 'drawer', `The page behind is out of reach and the focus is in the drawer: ${about} ${JSON.stringify(now)}`)
         // What assistive technology is offered: the drawer's own things and nothing of the page.
         const phone = width <= 860
-        const names = ['Automagik', 'Desktop', 'Mobile', ...(phone ? ['Cloud', 'Get the app', 'Privacy'] : []), 'Arca', 'Omni', 'Genie', 'Mykes', 'Support', 'Close']
+        const names = ['Automagik', 'Desktop', 'Mobile', ...(phone ? ['Workit', 'Costit', 'Cloud', 'Get the app', 'Privacy'] : []), 'Arca', 'Omni', 'Genie', 'Mykes', 'Support', 'Close']
         // (The tree lists them in its own order, with a label's capitals as they are drawn.)
         const offered = (await cdp.send('Accessibility.getFullAXTree')).nodes.filter(node => !node.ignored && ['link', 'button'].includes(node.role?.value)).map(node => (node.name?.value ?? '').toLowerCase())
         const unmatched = [...offered]
@@ -492,7 +491,7 @@ try {
         assert.deepEqual(seen.rows, ['Be your own cloud. Infrastructure for AI agents.', 'Your chat apps, connected.', 'A wish, a branch, a report.', 'Coming soon.'], `Each product's line, "Coming soon." under Mykes: ${about}`)
         assert.equal(seen.here, 'Open building blocks of superintelligence.You are here', `The top block is Automagik: ${about}`)
         assert.equal(seen.hereCurrent, route === '/' ? 'page' : 'true')
-        assert.deepEqual(seen.links, phone ? ['/cloud/', '/desktop/#install', '/privacy/'] : [], `The site's other pages show in the drawer only where the header has no room: ${about}`)
+        assert.deepEqual(seen.links, phone ? ['/workit/', '/costit/', '/cloud/', '/desktop/#install', '/privacy/'] : [], `The site's other pages show in the drawer only where the header has no room: ${about}`)
         assert.deepEqual(seen.current, route === '/' ? [] : [route], `The drawer marks the page being read: ${about}`)
         assert.equal(seen.inside, 0, `Nothing in the drawer is wider than it: ${about}`)
         // Opened, the drawer gives an address only to the pictures shown on this ground: the
@@ -924,7 +923,7 @@ try {
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme: 'light', reducedMotion })
     try {
       const page = await context.newPage()
-      await page.goto(origin + '/', { waitUntil: 'load' })
+      await page.goto(origin + '/desktop/', { waitUntil: 'load' })
       const eased = await page.evaluate(async () => {
         const sheet = document.getElementById('get-mac')
         document.querySelector('[popovertarget="get-mac"]').click()
