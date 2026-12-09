@@ -11,6 +11,9 @@
   const remove = byId('remove-photo');
   const signOut = byId('account-sign-out');
   const status = byId('account-status');
+  const addPasskey = byId('add-passkey');
+  const connect = byId('connect-google');
+  const disconnect = byId('disconnect-google');
   const views = [...card.querySelectorAll('[data-view]')];
   const avatarPath = /^\/avatars\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\s\S])/;
   const allowedTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -43,7 +46,7 @@
   function controls() {
     choose.disabled = busy || waiting;
     remove.disabled = busy || waiting || !picture;
-    signOut.disabled = busy;
+    for (const button of [signOut, addPasskey, connect, disconnect]) button.disabled = busy;
   }
 
   function fallback() {
@@ -68,7 +71,7 @@
 
   function call(path, options) {
     return fetch(path, {
-      credentials: 'include', cache: 'no-store', ...options,
+      credentials: 'include', cache: 'no-store', redirect: 'manual', ...options,
       headers: { Accept: 'application/json', ...options?.headers },
     });
   }
@@ -84,6 +87,8 @@
   async function load() {
     show('loading');
     announce('');
+    byId('account-methods').hidden = true;
+    byId('workspace-connections').hidden = true;
     try {
       const response = await call('/api/auth/get-session');
       if (response.status === 401) return signedOut();
@@ -95,11 +100,121 @@
       monogram.textContent = Array.from(display)[0].toLocaleUpperCase();
       preview(safePath(session.user.image));
       show('profile');
+      await loadMethods(session.session?.signInMethod);
+      const feedback = new URLSearchParams(window.location.search).get('google');
+      if (feedback) {
+        window.history.replaceState(null, '', window.location.pathname);
+        if (feedback === 'connected') announce('Google connected.');
+        if (feedback === 'conflict') announce('That Google account could not be linked.', true);
+        if (feedback === 'failed') announce('Could not connect Google. Try again.', true);
+      }
     } catch {
       show('retry');
       announce('Could not load your account. Try again.', true);
     }
   }
+
+  function post(path, body = {}) {
+    return call(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+  }
+
+  async function read(path) {
+    const response = await call(path);
+    return response.ok ? response.json() : null;
+  }
+
+  async function loadMethods(signInMethod) {
+    const [config, methods] = await Promise.allSettled([
+      read('/api/id/config'), read('/api/id/account/methods'),
+    ]);
+    const settings = config.status === 'fulfilled' ? config.value : null;
+    if (settings?.workspaceConnectionsUrl) {
+      try {
+        const url = new URL(settings.workspaceConnectionsUrl);
+        if (url.protocol === 'https:' && !url.username && !url.password) {
+          const link = byId('workspace-link');
+          link.href = url.href;
+          link.textContent = 'Connect Workspace apps';
+          byId('workspace-connections').hidden = false;
+        }
+      } catch { /* Malformed configuration has no link. */ }
+    }
+    if (methods.status !== 'fulfilled' || !methods.value) return;
+    const { hasPasskey, passkeyCount, googleLinked, verifiedDomain } = methods.value;
+    const count = passkeyCount === 1 ? '1 passkey' : `${passkeyCount} passkeys`;
+    byId('passkey-count').textContent = count;
+    const google = byId('google-status');
+    const connected = verifiedDomain ? `Google connected · ${verifiedDomain}` : 'Google connected';
+    google.textContent = googleLinked ? connected : 'Google available';
+    google.hidden = !settings?.googleEnabled;
+    connect.hidden = !settings?.googleEnabled || googleLinked || signInMethod !== 'passkey';
+    disconnect.hidden = !settings?.googleEnabled || !googleLinked;
+    const enrollmentSupported = !!window.PublicKeyCredential?.parseCreationOptionsFromJSON;
+    const googleFirstPasskey = settings?.googleEnabled && signInMethod === 'google' && !hasPasskey;
+    addPasskey.hidden = !enrollmentSupported || !(signInMethod === 'passkey' || googleFirstPasskey);
+    byId('account-methods').hidden = false;
+  }
+
+  async function changeMethod(action, failure) {
+    if (busy) return;
+    busy = true;
+    controls();
+    announce('');
+    try {
+      await action();
+    } catch (error) {
+      announce(error.name === 'NotAllowedError' ? 'Passkey setup cancelled.' : failure, true);
+    } finally {
+      busy = false;
+      controls();
+    }
+  }
+
+  connect.addEventListener('click', () => changeMethod(async () => {
+    const response = await post('/api/auth/google/link');
+    if (response.status === 401) return signedOut('Your session ended. Sign in again.', true);
+    if (response.status === 403) {
+      return announce('Sign in again with a passkey before connecting Google.', true);
+    }
+    if (!response.ok) throw new Error();
+    const url = new URL((await response.json()).url);
+    if (url.protocol !== 'https:' || url.host !== 'accounts.google.com' || url.username ||
+        url.password || url.pathname !== '/o/oauth2/v2/auth') throw new Error();
+    window.location.assign(url.href);
+  }, 'Could not connect Google. Try again.'));
+
+  disconnect.addEventListener('click', () => changeMethod(async () => {
+    const response = await post('/api/auth/google/unlink');
+    if (response.status === 401) return signedOut('Your session ended. Sign in again.', true);
+    if (response.status === 403) {
+      return announce('Sign in again before disconnecting Google.', true);
+    }
+    if (response.status === 409) {
+      return announce('Add a passkey before disconnecting Google.', true);
+    }
+    if (!response.ok) throw new Error();
+    await load();
+    announce('Google disconnected.');
+  }, 'Could not disconnect Google. Try again.'));
+
+  addPasskey.addEventListener('click', () => changeMethod(async () => {
+    const options = await call('/api/auth/passkey/add/generate-register-options');
+    if (options.status === 401) return signedOut('Your session ended. Sign in again.', true);
+    if (options.status === 403) return announce('Sign in again before adding a passkey.', true);
+    if (!options.ok) throw new Error();
+    const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(await options.json());
+    const credential = await navigator.credentials.create({ publicKey });
+    if (!credential) throw new Error();
+    const response = await post('/api/auth/passkey/add/verify-registration', {
+      response: credential.toJSON(),
+    });
+    if (response.status === 403) return announce('Sign in again before adding a passkey.', true);
+    if (!response.ok) throw new Error();
+    await load();
+    announce('Passkey added. Sign in with it when a device or app asks for a passkey.');
+  }, 'Could not add the passkey. Try again.'));
 
   function waitToRetry(response) {
     const seconds = Number(response.headers.get('x-retry-after'));

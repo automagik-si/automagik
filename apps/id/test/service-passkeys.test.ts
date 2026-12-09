@@ -100,9 +100,11 @@ describe('passkeys on an existing account', () => {
       await db.prepare(`INSERT INTO "${table}" (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`)
         .bind(...Object.values(record)).run();
     }
-    // The device grant's table, which the current Worker needs on every request, follows the
-    // admission migrations as it does on every database: its recovery trigger is on their tickets.
-    await migrate(db, ['0003_admission.sql', '0005_staff_recovery.sql', '0009_device_authorization.sql']);
+    await migrate(db, [
+      '0003_admission.sql', '0005_staff_recovery.sql', '0006_strict_oauth_grants.sql',
+      '0007_whatsapp_admission_name.sql', '0008_user_avatar.sql', '0009_device_authorization.sql',
+      '0010_google_enterprise_domain.sql',
+    ]);
     await createQueryLog(db);
     expect((await signIn(authenticator)).user.id).toBe(userId);
     const { authenticator: second } = await addPasskey();

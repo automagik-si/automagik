@@ -232,7 +232,7 @@ describe('Worker + D1 identity', () => {
     }
     const mf = await instance(true);
     expect(await jsonOK(await request('/api/id/config', undefined, { mf })))
-      .toEqual({ phoneEnabled: false, whatsappEnabled: true });
+      .toEqual({ phoneEnabled: false, whatsappEnabled: true, googleEnabled: false });
     for (const path of ['/phone-number/send-otp', '/phone-number/verify', '/sign-in/phone-number']) {
       expect((await request(`/api/auth${path}`, {}, { mf })).status).toBe(404);
     }
@@ -334,7 +334,8 @@ describe('Worker + D1 identity', () => {
       expect(response.status).toBe(501);
       expect(await response.text()).toBe('page not built yet');
     }
-    expect(await jsonOK(await request('/api/id/config'))).toEqual({ phoneEnabled: false, whatsappEnabled: false });
+    expect(await jsonOK(await request('/api/id/config')))
+      .toEqual({ phoneEnabled: false, whatsappEnabled: false, googleEnabled: false });
     for (const path of ['/phone-number/send-otp', '/phone-number/verify']) {
       expect((await request(`/api/auth${path}`, {})).status).toBe(404);
     }

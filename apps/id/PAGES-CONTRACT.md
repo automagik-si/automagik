@@ -55,6 +55,29 @@ a URL on the configured ID origin or `null`. Without a picture the page shows
 the first letter of the display name. It uses the standard sign-in page and
 `POST /api/auth/sign-out`.
 
+`GET /api/id/account/methods` requires a live session and returns
+`{hasPasskey: boolean, passkeyCount: number, googleLinked: boolean, verifiedDomain: string | null}`.
+The domain describes the current Google sign-in session. Account methods omit
+email addresses, Google subjects and OAuth tokens.
+
+When Google is enabled, **Connect Google** is shown on an unlinked account
+signed in with a passkey. It calls `POST /api/auth/google/link` with `{}` and
+requires a passkey sign-in less than five minutes old. The response is `{url}`
+for a new Google proof. The callback checks that the same passkey session is
+still active and refuses a subject already linked to another account. Linking
+preserves the current session and ID subject.
+**Disconnect Google** calls `POST /api/auth/google/unlink` with `{}` and receives
+`{status: true}` on success. It requires a passkey or Google sign-in less than
+five minutes old. HTTP 409 `{code: "LAST_SIGN_IN_METHOD"}` means the person must
+add a passkey before disconnecting. Both POSTs require the service's own `Origin`,
+return 401 without a live session, and return 403 `{code: "SESSION_NOT_FRESH"}`
+when a live session fails the method or freshness requirement. They answer 404
+when Google is disabled.
+
+The optional `workspaceConnectionsUrl` config value enables the **Connect Workspace
+apps** link. The browser checks for HTTPS, sets the label as text and opens the
+link with `rel="noopener noreferrer"`.
+
 The page accepts PNG, JPEG and WebP photos. It uploads files up to 256 KiB as
 selected and shrinks larger photos in the browser before uploading. Selected
 files over 25 MiB are refused before decoding.
@@ -123,7 +146,7 @@ queries must show an error and ask the user to restart from the product. Do not
 load an untrusted logo or turn arbitrary metadata into HTML.
 
 For sign-in requests, include `oauth_query` in the passkey verification POST body
-or the WhatsApp start body. The provider verifies it and resumes authorization when
+or the WhatsApp or Google start body. The provider verifies it and resumes authorization when
 the session cookie is set. A successful verification can therefore return
 `{redirect: true, url: string}` instead of the ordinary credential/session result.
 Navigate to that server-returned URL. This is required for `prompt=login` and
@@ -145,10 +168,14 @@ the signed-in state and no invented destination.
 ## Sign-in page
 
 On load, call `GET /api/id/config`. Response:
-`{phoneEnabled: false, whatsappEnabled: boolean}`. Show the WhatsApp option only
-when `whatsappEnabled` is true. The person sends a prefilled message from the
+```ts
+{ phoneEnabled: false, whatsappEnabled: boolean, googleEnabled: boolean,
+  workspaceConnectionsUrl?: string }
+```
+Show each optional sign-in method only when its flag is true. With WhatsApp, the person
+sends a prefilled message from the
 returned link or QR code; the page collects no phone number or code. A config
-failure should leave the passkey option usable and the WhatsApp option hidden.
+failure leaves passkey sign-in available with the optional methods hidden.
 
 Optionally call `GET /api/auth/get-session`. Response is `null` when signed out,
 or `{session: {id, userId, expiresAt, ...}, user: {id, name, ...}}`. No email
@@ -162,10 +189,9 @@ device page: `/sign-in?return_to=/device` or `/sign-in?return_to=/device?user_co
 must be exactly `/device`, optionally followed by `?user_code=` and 1 to 32 letters,
 digits or hyphens. Any other value, a second `return_to` or another parameter is
 ignored: the page is an ordinary standalone sign-in and goes nowhere. With a valid
-`return_to` the page offers passkeys only (no WhatsApp, as connecting a device needs a
-passkey), and after a passkey sign-in, or at once when a passkey session is already
-active, it navigates to that same-origin path. A WhatsApp or older session signs in
-with a passkey first.
+`return_to` the page offers passkeys only. After a passkey sign-in, or at once when
+a passkey session is already active, it navigates to that same-origin path.
+Google, WhatsApp and legacy sessions require a passkey sign-in first.
 
 Offer **Use a passkey** and **Create a passkey**. The latter creates an account
 through the authenticator, without a sign-up form, email or prior session.
@@ -275,6 +301,21 @@ WebAuthn asks the person to open the link in a browser that supports passkeys.
 For browsers without the WebAuthn JSON conversion helpers, use the matching
 Better Auth passkey client or a WebAuthn JSON adapter. Do not send a raw
 `PublicKeyCredential` to JSON.stringify; its binary fields will be lost.
+
+### Google sign-in
+
+**Continue with Google** calls `POST /api/auth/sign-in/social` with `{}` or
+`{oauth_query}` for an active signed authorization request. Send an available
+invitation in `X-Automagik-Admission` only. Follow the returned `{url}` only to
+Google's HTTPS authorization endpoint. Google redirects the browser to
+`GET /api/auth/callback/google`. The Worker checks the single-use state against the
+browser cookie, exchanges the code using S256 PKCE and verifies the ID token
+before reading the subject or hosted domain. It resumes the signed authorization
+request or redirects a standalone sign-in to `/account`. A `prompt=create` request
+resumes only when the Google proof creates an account. A refused sign-in goes
+back to `/sign-in` with a fixed error marker in the fragment. The browser displays
+its own text and removes the fragment from the address. Both routes return 404
+when Google is disabled.
 
 WhatsApp inbound proof, only when `whatsappEnabled` is true:
 
@@ -399,16 +440,16 @@ failure, permission error, rate limit and network error. Never consent on load.
 ## Passkeys on an existing account
 
 A signed-in person can add another passkey, list theirs, rename one and delete
-one. The account page does not expose these routes yet. They never
-create an account and are separate from **Create a passkey** above, whose routes
-keep ignoring the session.
+one. The account page offers enrollment. These routes never create an account and are separate
+from **Create a passkey** above, whose routes keep ignoring the session.
 
 **Fresh sign-in.** Adding and deleting need a session created by a passkey
-ceremony (passkey sign-in, or creating the account with a passkey) less than five
-minutes ago. A WhatsApp sign-in session, an older session or one issued before this
-rule is refused with HTTP 403 `{code: "SESSION_NOT_FRESH"}`: ask the person to use a
-passkey again, then retry. `get-session` shows `session.signInMethod` (`"passkey"`,
-`"whatsapp"` or `null`). Listing and renaming need only a session.
+ceremony less than five minutes ago. An enabled, linked Google sign-in session
+less than five minutes old can enroll the first passkey. Adding further passkeys
+and deleting any passkey require a fresh passkey sign-in. HTTP 403
+`{code: "SESSION_NOT_FRESH"}` means the current session cannot make the change.
+`get-session` shows `session.signInMethod` (`"passkey"`, `"whatsapp"`, `"google"`
+or `null`). Listing and renaming need only a session.
 
 Without a session, every route here answers HTTP 401 `{code: "UNAUTHORIZED"}`.
 

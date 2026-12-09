@@ -291,7 +291,7 @@ function sanitizeWebp(bytes: Uint8Array<ArrayBuffer>, view: DataView) {
     webpChunks(bytes, view, 12, bytes.length) ? bytes : null;
 }
 
-function validateAvatar(bytes: Uint8Array<ArrayBuffer>) {
+export function validateAvatar(bytes: Uint8Array<ArrayBuffer>) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const png = sanitizePng(bytes, view);
   if (png) return { contentType: 'image/png', bytes: png };
@@ -302,7 +302,9 @@ function validateAvatar(bytes: Uint8Array<ArrayBuffer>) {
   return null;
 }
 
-async function readAvatar(request: Request): Promise<Uint8Array<ArrayBuffer> | null> {
+export async function readAvatar(
+  request: Request | Response,
+): Promise<Uint8Array<ArrayBuffer> | null> {
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const bytes = new Uint8Array(MAX_AVATAR_BYTES + 1);
@@ -324,7 +326,7 @@ async function readAvatar(request: Request): Promise<Uint8Array<ArrayBuffer> | n
   }
 }
 
-function sameOrigin(headers: Headers, origin: string): boolean {
+export function sameOrigin(headers: Headers, origin: string): boolean {
   const site = headers.get('sec-fetch-site');
   if (site !== null && site !== 'same-origin' && site !== 'none') return false;
   const suppliedOrigin = headers.get('origin');

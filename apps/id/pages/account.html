@@ -30,7 +30,7 @@
         <div class="stack account-actions"><span class="sk block"></span></div>
       </div>
       <div class="view" data-view="signed-out" hidden>
-        <p class="note">Sign in to manage your profile picture.</p>
+        <p class="note">Sign in to manage your profile and sign-in methods.</p>
         <div class="stack account-actions"><a class="button primary" href="/sign-in">Sign in</a></div>
       </div>
       <div class="view" data-view="profile" hidden>
@@ -48,6 +48,26 @@
           <button class="button primary" type="button" id="choose-photo" aria-describedby="photo-help">Choose photo</button>
           <button class="button secondary" type="button" id="remove-photo" hidden disabled>Remove photo</button>
         </div>
+        <section class="account-session" id="account-methods"
+          aria-labelledby="methods-title" hidden>
+          <h2 id="methods-title">Sign-in methods</h2>
+          <p class="note" id="passkey-count"></p>
+          <p class="note" id="google-status" hidden></p>
+          <div class="stack account-actions">
+            <button class="button secondary" type="button" id="add-passkey" hidden>
+              Add a passkey
+            </button>
+            <button class="button secondary" type="button" id="connect-google" hidden>
+              Connect Google
+            </button>
+            <button class="button secondary" type="button" id="disconnect-google" hidden>
+              Disconnect Google
+            </button>
+          </div>
+        </section>
+        <p class="note account-session" id="workspace-connections" hidden>
+          <a class="link" id="workspace-link" target="_blank" rel="noopener noreferrer"></a>
+        </p>
         <div class="account-session">
           <button class="link" type="button" id="account-sign-out">Sign out</button>
         </div>

@@ -111,7 +111,8 @@ beforeAll(async () => {
 afterAll(async () => { await rm(root, { recursive: true, force: true }); });
 
 export async function instance(whatsapp = false, _unused?: undefined, pages = false, config: Record<string, string> = {},
-  handleRuntimeStdio?: MiniflareOptions['handleRuntimeStdio']) {
+  handleRuntimeStdio?: MiniflareOptions['handleRuntimeStdio'],
+  external?: (request: Pick<Request, 'method' | 'url' | 'text'>) => Promise<Response>) {
   const mf = new Miniflare({
     modules: [{ type: 'ESModule', path: bundle }],
     compatibilityDate: '2025-11-18', compatibilityFlags: ['nodejs_compat'],
@@ -123,6 +124,7 @@ export async function instance(whatsapp = false, _unused?: undefined, pages = fa
       if (request.method === 'GET' && request.url === `${origin}/api/auth/jwks`) {
         return mf.dispatchFetch(request.url);
       }
+      if (external) return external(request);
       throw new Error('Unexpected outbound network request');
     },
     serviceBindings: pages ? {
