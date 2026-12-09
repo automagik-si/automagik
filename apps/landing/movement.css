@@ -60,7 +60,7 @@ code.flag{white-space:nowrap}
 [data-block="costit"]{grid-column:span 3;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);align-items:center;background:var(--tile-lilac)}
 .tile-workit,.tile-costit{width:min(196px,86%);margin:16px auto;filter:drop-shadow(0 16px 20px var(--st-cast))}
 
-@media (max-width:740px){
+@media (max-width:700px){
   .family-ensemble{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 10px;max-width:340px;margin-inline:auto}
   .cast-member,.cast-vessel{width:min(100%,76px)}
   .cast-pet{width:min(90%,68px);transform:none}

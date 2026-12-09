@@ -1325,6 +1325,7 @@ test('movement.css isolates movement homepage and Workit/Costit rules using bran
   assert.deepEqual(headFonts.filter(rule => !/^font:var\(--weight-(?:title|strong|label)\) /.test(rule)), [])
   assert.doesNotMatch(movementCss, /#[0-9a-f]{3,8}\b|rgba?\(/i, 'movement.css uses brand tokens only (no raw hex or rgb/rgba)')
   assert.doesNotMatch(movementCss, /arca/i, 'movement.css never styles or animates Arca')
+  assert.ok(movementCss.includes('@media (max-width:700px){'), 'movement.css aligns mobile breakpoint to 700px')
   const motionBlock = movementCss.indexOf('@media (prefers-reduced-motion:no-preference){')
   assert.ok(motionBlock > 0, 'movement.css guards motion under prefers-reduced-motion:no-preference')
   assert.doesNotMatch(movementCss.slice(0, motionBlock), /\banimation\s*:/i, 'no unguarded animations outside prefers-reduced-motion')
