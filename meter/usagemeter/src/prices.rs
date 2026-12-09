@@ -32,10 +32,11 @@ impl Price {
     }
 }
 
-/// Anthropic first-party list prices (2026-10-06; Claude Fable 5.2: 2026-12-09), OpenAI list
-/// prices (2026-11-01; GPT-6.2: 2026-12-09) and Google's Gemini API list price (2026-12-09),
-/// USD per million tokens. Anthropic cache writes are 1.25x (5 minutes) and 2x (1 hour) the
-/// input price. The table's date is its oldest entry's.
+/// Anthropic first-party list prices (2026-10-06), OpenAI list prices (2026-11-01, with GPT-6.2
+/// checked 2026-12-09) and Google's Gemini API list price (2026-12-09), USD per million tokens.
+/// Claude Fable 5.2 prices and Claude Sonnet 5.5 cache reads were checked on 2026-12-09.
+/// Anthropic cache writes are 1.25x (5 minutes) and 2x (1 hour) the input price. The table's date
+/// is its oldest entry's.
 pub const BUNDLED_DATE: &str = "2026-10-06";
 
 const fn p(input: f64, output: f64, cache_read: f64) -> Price {
@@ -61,7 +62,7 @@ const BUNDLED: &[(&str, Price)] = &[
     ("claude-opus-4-8", p(5.0, 25.0, 0.50)),
     ("claude-opus-4-7", p(5.0, 25.0, 0.50)),
     ("claude-opus-4-6", p(5.0, 25.0, 0.50)),
-    ("claude-sonnet-5-5", p(2.0, 10.0, 0.20)),
+    ("claude-sonnet-5-5", p(2.0, 10.0, 0.10)),
     ("claude-sonnet-5", p(2.0, 10.0, 0.20)),
     ("claude-sonnet-4-6", p(3.0, 15.0, 0.30)),
     ("claude-haiku-5-5", p(0.10, 0.50, 0.01)),
@@ -221,6 +222,21 @@ mod tests {
             ..Default::default()
         });
         assert!((c - (8.0 + 0.40 + 40.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sonnet_5_5_and_sonnet_5_cache_read_prices() {
+        let table = PriceTable::bundled();
+        let sonnet_5_5 = table.get("claude-sonnet-5-5[1m]").unwrap();
+        let sonnet_5 = table.get("claude-sonnet-5").unwrap();
+        assert_eq!(*sonnet_5_5, p(2.0, 10.0, 0.10));
+        assert_eq!(*sonnet_5, p(2.0, 10.0, 0.20));
+
+        let cost = sonnet_5_5.cost(&Tokens {
+            cache_read: 1_000_000,
+            ..Default::default()
+        });
+        assert!((cost - 0.10).abs() < 1e-9);
     }
 
     #[test]
