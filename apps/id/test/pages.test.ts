@@ -245,8 +245,10 @@ describe('pages: files', () => {
 
   test('passkey rows use an English local date and optional device name', async () => {
     const passkeyDate = await calculation('account.js', 'passkeyDate', { Intl: {
-      DateTimeFormat: (locale: string, options: Intl.DateTimeFormatOptions) =>
-        new Intl.DateTimeFormat(locale, { ...options, timeZone: 'America/Sao_Paulo' }),
+      // A plain function, like the real one: callable with `new` (the page's way) and without.
+      DateTimeFormat: function (locale: string, options: Intl.DateTimeFormatOptions) {
+        return new Intl.DateTimeFormat(locale, { ...options, timeZone: 'America/Sao_Paulo' });
+      },
     } });
     const passkeyName = await calculation('account.js', 'passkeyName');
     expect(passkeyDate('2026-12-10T00:30:00Z')).toBe('9 Dec 2026');
