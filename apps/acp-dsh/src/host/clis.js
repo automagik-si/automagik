@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { batchSafe } from './batch-spawn.js'
 import { cliIdOf, isExecutable, launchCommand, withProbeEnv } from './agents.js'
-import { agyPlatform, checkAgyVersion, fetchAgyManifest, installAgy, renameRetry } from './agy-source.js'
+import { agyPlatform, checkAgyVersion, fetchAgyManifest, hostMusl, installAgy, renameRetry } from './agy-source.js'
 import { CliHomes, HOME_ENV } from './cli-homes.js'
 import { checkGrokVersion, fetchGrokManifest, grokPlatform, installGrok } from './grok-source.js'
 import { AdapterStore, latestVersion, runInstall } from './install.js'
@@ -57,7 +57,7 @@ export function cliVersion(path, { env = process.env, run = execFile, signal, pl
   })
 }
 
-export function cliPlatform({ platform = process.platform, arch = process.arch, musl = platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime, translated } = {}) {
+export function cliPlatform({ platform = process.platform, arch = process.arch, musl = platform === 'linux' && hostMusl(), translated } = {}) {
   if (platform === 'darwin' && arch === 'x64') {
     // A desktop started under Rosetta still needs ARM Claude: its x64 build requires AVX.
     if (translated === undefined) {

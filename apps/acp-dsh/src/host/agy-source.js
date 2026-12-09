@@ -36,6 +36,27 @@ const RENAME_TRIES = 6
 const RENAME_WAIT_MS = 200
 const RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
 
+let glibc
+/**
+ * Whether this Linux runs on musl rather than glibc, read once: the C library does not change
+ * while the process runs. The report is made without its network section, which looks up the
+ * peer name of every open socket and, with registry connections open, held the event loop for
+ * about a second per report.
+ */
+export function hostMusl() {
+  if (glibc === undefined) {
+    const report = process.report
+    const before = report.excludeNetwork
+    report.excludeNetwork = true
+    try {
+      glibc = Boolean(report.getReport().header.glibcVersionRuntime)
+    } finally {
+      report.excludeNetwork = before
+    }
+  }
+  return !glibc
+}
+
 /**
  * The manifest name for this desktop: the scripts' own `<os>_<arch>[_musl]`. A desktop that is
  * not one of them gets Antigravity's own refusal, never the Claude Code and Codex one.
@@ -45,7 +66,7 @@ export function agyPlatform({ platform = process.platform, arch = process.arch, 
   if (!['darwin', 'linux', 'win32'].includes(platform) || !['x64', 'arm64'].includes(arch)) {
     throw new Error(`Antigravity does not support ${platform}/${arch}`)
   }
-  if (platform === 'linux' && musl === undefined) musl = !process.report.getReport().header.glibcVersionRuntime
+  if (platform === 'linux' && musl === undefined) musl = hostMusl()
   if (platform === 'darwin' && arch === 'x64') {
     // A desktop started under Rosetta takes the native arm64 build, as install.sh does.
     if (translated === undefined) {

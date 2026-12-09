@@ -14,6 +14,10 @@ import { pathToFileURL } from 'node:url'
 const testHome = mkdtempSync(join(tmpdir(), 'acp-test-home-'))
 process.env.AUTOMAGIK_HOME = testHome
 process.on('exit', () => rmSync(testHome, { recursive: true, force: true }))
+// A shell opened from the desktop app inherits these; either makes apply() build the real
+// CliStore, whose checks ask the npm registry. A test that wants them sets them itself.
+delete process.env.AUTOMAGIK_APP_BROWSER
+delete process.env.AUTOMAGIK_PNPM
 
 const plugin = resolve(import.meta.dirname, '..')
 const above = (start) => {
