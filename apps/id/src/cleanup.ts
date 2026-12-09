@@ -14,6 +14,12 @@ export const ORPHAN_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 /** At most this many users are removed per run, so one run stays short on a large backlog. */
 export const ORPHAN_BATCH_LIMIT = 100;
 
+/** Leave expired access receipts in place for five minutes to allow for clock skew. */
+export const STRICT_ACCESS_SWEEP_GRACE_MS = 5 * 60 * 1000;
+
+/** Bound the number of access receipts removed by one sweep. */
+export const STRICT_ACCESS_BATCH_LIMIT = 500;
+
 // A user is an orphan only when every condition holds: older than the cutoff, no passkey, no
 // verified phone number (WhatsApp accounts have no passkey but sign in by phone), no OAuth
 // client of its own, and no live session. The live-session guard is explicit rather than
@@ -61,5 +67,13 @@ export async function cleanupExpiredDeviceCodes(db: D1Database, now = Date.now()
   const result = await db.prepare(`DELETE FROM deviceCode WHERE id IN (SELECT id FROM deviceCode
     WHERE expiresAt < ?1 ORDER BY expiresAt, id LIMIT ?2)`)
     .bind(new Date(now).toISOString(), DEVICE_CODE_BATCH_LIMIT).run();
+  return result.meta.changes ?? 0;
+}
+
+export async function cleanupExpiredStrictAccess(db: D1Database, now = Date.now()): Promise<number> {
+  const cutoffSeconds = Math.floor((now - STRICT_ACCESS_SWEEP_GRACE_MS) / 1000);
+  const result = await db.prepare(`DELETE FROM strictOAuthAccess WHERE digest IN (
+    SELECT digest FROM strictOAuthAccess WHERE expiresAt <= ?1 ORDER BY expiresAt, digest LIMIT ?2
+  )`).bind(cutoffSeconds, STRICT_ACCESS_BATCH_LIMIT).run();
   return result.meta.changes ?? 0;
 }
