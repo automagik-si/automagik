@@ -22,7 +22,7 @@ import { parseArgs, stripVTControlCharacters } from "node:util";
 import { Worker } from "node:worker_threads";
 import { hermesPairEnv } from "../hermesPair.js";
 import { actionError } from "../actionError.js";
-import { coreSocketDiscovery, coreSockets, coreStatus, inTestRoots, inTestRootsReal,
+import { coreSocketDiscovery, coreSockets, coreStatus, inTestRoots, inTestRootsReal, machineKey,
   readBoundedFile, realPathPrefix, userCoreSockets } from "../coreSocket.mjs";
 
 import { BOT_LABEL, BOTS_PATH, CHARACTERS, COLOURS, KINDS, MAX_INSTRUCTIONS, OMNI_LOOK, applyBotEdit, checkBots, restartAtOf,
@@ -4857,13 +4857,13 @@ const localPaneGuardMachine = () =>
 // Ask a linked core's own socket. The aggregate hc ls can omit a timed-out peer even
 // while its line says connected. A socket read also avoids hc's lazy core startup.
 const PANE_GUARD_PROBE = `
-const [id, session, bot] = process.argv.slice(1);
+const [id, session, bot, identity] = process.argv.slice(1);
 const env = { ...process.env, HC_SESSION: session, AUTOMAGIK_HERDR_CORE_SOCKET: "" };
 const { status, socket } = await coreStatus(env);
 if (status?.core?.id !== id) process.exit(1);
 async function list(label) {
   const { status: reply } = await coreStatus(env, { sockets: [socket], method: "terminal.list",
-    params: { all: true, labels: { [label]: bot } }, timeoutMs: 5000 });
+    params: { all: true, labels: { [label]: bot } }, timeoutMs: 5000, maxBytes: 8 * 1024 * 1024 });
   if (!Array.isArray(reply?.terminals)) return reply;
   // hc includes this core's links in a local RPC. Only its own bare addresses count here.
   return { ...reply, machines: undefined, terminals: reply.terminals
@@ -4871,7 +4871,8 @@ async function list(label) {
     .map((p) => p && ({ address: p.address, state: p.state, labels: p.labels })) };
 }
 const [panes, workers] = await Promise.all([list("bot"), list("worker.of")]);
-console.log(JSON.stringify({ core: status.core, panes, workers }));
+console.log(JSON.stringify({ core: status.core, panes, workers,
+  ...(identity === "machine-key" ? { machineKey: machineKey(env) } : {}) }));
 `;
 
 async function linkedPaneGuardInventory(machine, session, bot, localHosts) {
@@ -4879,14 +4880,21 @@ async function linkedPaneGuardInventory(machine, session, bot, localHosts) {
   if (machine.state !== "connected") throw unavailable();
   const source = readFileSync(new URL("../coreSocket.mjs", import.meta.url), "utf8") + PANE_GUARD_PROBE;
   const run = "unset NODE_OPTIONS NODE_PATH\n" + readFileSync(new URL("./run.sh", import.meta.url), "utf8");
-  const result = await remoteIo.exec("sh", ["-c", run, "sh", "--input-type=module", "-e", source, "--",
-    machine.id, machine.session ?? session ?? "", bot.id], machine.name, { timeout: 12 }).catch(() => null);
+  const args = ["-c", run, "sh", "--input-type=module", "-e", source, "--",
+    machine.id, machine.session ?? session ?? "", bot.id, ...(localHosts ? ["machine-key"] : [])];
+  const result = await remoteIo.exec("sh", args, machine.name, { timeout: 12 }).catch(() => null);
   let reply;
   if (result?.code === 0) {
     try { reply = JSON.parse(result.stdout); } catch { /* no verified reply */ }
   }
   if (reply?.core?.id !== machine.id || typeof reply.core.name !== "string" || !reply.core.name) throw unavailable();
-  if (localHosts?.has(reply.core.name)) throw localPaneGuardMachine();
+  if (localHosts) {
+    const localKey = machineKey();
+    const sameMachine = localKey && typeof reply.machineKey === "string" && /^[0-9a-f]{64}$/.test(reply.machineKey)
+      ? localKey === reply.machineKey
+      : localHosts.has(machine.host) || localHosts.has(reply.core.name);
+    if (sameMachine) throw localPaneGuardMachine();
+  }
   const inventory = (list, label) => {
     if (!list) throw unavailable();
     if (list.partial || list.hidden_finished !== 0 || !Array.isArray(list.terminals)
@@ -4920,7 +4928,7 @@ async function ignoredBotPanes(bot, panes, machine) {
         || Object.values(get.labels).some((value) => typeof value !== "string")) {
       throw paneGuardRefusal("pane-list-invalid", `Couldn't confirm the state and labels of the pane at ${address}.`);
     }
-    if (Object.keys(get.labels).some((key) => key === "worker" || key.startsWith("worker.")
+    if (Object.keys(get.labels).some((key) => key === "worker" || (key.startsWith("worker.") && key !== WORKER_TEMPLATE_LABEL)
       || key === "branch" || key === "task" || key.startsWith("task."))) refuseListedPane(bot, get, true);
     ignored.push({ terminal: address, machine, state, labels: get.labels });
   }
@@ -4949,23 +4957,38 @@ async function proveNoPaneExcept(bot, { excepted, machines, holders, localHosts 
     throw paneGuardRefusal("pane-list-invalid", "The excepted machine's pane list changed or was incomplete.");
   }
   const ignored = await ignoredBotPanes(bot, panes, excepted.name);
+  const verified = new Set(ignored.map((row) => row.terminal));
+  const otherMachines = machines.filter((m) => m !== excepted);
 
   // Start every final check after the last excepted pane read, to catch a handoff.
   // The aggregate includes this core's own rows even when a peer times out.
-  const [bots, workers, ...linked] = await Promise.all([
-    listedPanesFor(bot, BOT_LABEL), listedPanesFor(bot, WORKER_OF_LABEL),
-    ...machines.filter((m) => m !== excepted).map((m) => linkedPaneGuardInventory(m, holders.get(m.name)?.session, bot)),
-  ]);
-  refuseListedPane(bot, bots.find((p) => !onExceptedMachine(p)));
-  refuseListedPane(bot, workers[0], true);
-  for (const inventory of linked) {
-    refuseListedPane(bot, inventory.panes[0]);
-    refuseListedPane(bot, inventory.workers[0], true);
+  for (let canCatchUp = true; ; canCatchUp = false) {
+    const [bots, workers, ...linked] = await Promise.all([
+      listedPanesFor(bot, BOT_LABEL), listedPanesFor(bot, WORKER_OF_LABEL),
+      ...otherMachines.map((m) => linkedPaneGuardInventory(m, holders.get(m.name)?.session, bot)),
+    ]);
+    refuseListedPane(bot, bots.find((p) => !onExceptedMachine(p)));
+    refuseListedPane(bot, workers[0], true);
+    for (const inventory of linked) {
+      refuseListedPane(bot, inventory.panes[0]);
+      refuseListedPane(bot, inventory.workers[0], true);
+    }
+    if (JSON.stringify(await paneGuardMachines()) !== JSON.stringify(machines)) {
+      throw paneGuardRefusal("machine-changed", "The linked machines changed during the pane check. Run the command again.");
+    }
+    const pending = new Map();
+    for (const pane of bots) {
+      if (!verified.has(pane.address) && !pending.has(pane.address)) pending.set(pane.address, pane);
+    }
+    if (!pending.size) return ignored;
+    if (!canCatchUp) {
+      throw paneGuardRefusal("pane-list-invalid", "Panes kept appearing on the excepted machine. Run the command again.");
+    }
+    for (const row of await ignoredBotPanes(bot, pending.values(), excepted.name)) {
+      verified.add(row.terminal);
+      ignored.push(row);
+    }
   }
-  if (JSON.stringify(await paneGuardMachines()) !== JSON.stringify(machines)) {
-    throw paneGuardRefusal("machine-changed", "The linked machines changed during the pane check. Run the command again.");
-  }
-  return ignored;
 }
 
 function localPaneAppHome(key, ledgerName) {
@@ -5004,16 +5027,17 @@ async function saveWithoutPane(project, bot, raw, { replacement, instructionsExp
     const machines = await paneGuardMachines();
     const excepted = machines.find((m) => m.name === exceptMachine);
     const originId = await coreId();
-    if (!excepted || excepted.id === originId || excepted.host === hostname()) throw localPaneGuardMachine();
+    if (!excepted || excepted.id === originId) throw localPaneGuardMachine();
     const { status } = await localCoreStatus();
     if (status?.core?.id !== originId || typeof status.core.name !== "string" || !status.core.name) {
       throw paneGuardRefusal("hc-unavailable", "Couldn't verify this computer's core.");
     }
     const localHosts = new Set([status.core.name, hostname()]);
-    if (localHosts.has(excepted.host)) throw localPaneGuardMachine();
     const holders = new Map();
     for (const home of homes) {
-      const pool = readHolders({ strict: true, path: join(home, HOLDERS_FILE) });
+      let pool;
+      try { pool = readHolders({ strict: true, path: join(home, HOLDERS_FILE) }); }
+      catch (e) { throw paneGuardRefusal("machine-list-invalid", `Couldn't verify this computer's holders: ${e.message}`); }
       for (const holder of pool.holders) if (holder.machine) holders.set(holder.machine, holder);
       if (holders.has(exceptMachine)) throw localPaneGuardMachine();
       if (pool.warnings.length) throw paneGuardRefusal("machine-list-invalid", "Couldn't verify this computer's holders.");

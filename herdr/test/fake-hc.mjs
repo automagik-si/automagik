@@ -270,6 +270,13 @@ switch (words[0]) {
       const pane = remote.terminals.find((p) => p.address === terminal);
       if (!pane) fail(JSON.stringify({ error: { kind: "not_found", message: `no terminal "${words[1]}"` } }), 3);
       out(remotePane(m, pane));
+      const added = state.addAfterGet?.[words[1]];
+      if (added) {
+        remote.terminals.push(added);
+        saveState(m.remoteState, remote);
+        delete state.addAfterGet[words[1]];
+        save();
+      }
       if (state.moveAfterGet?.from === words[1]) {
         const { remoteState: destination } = machineAt(state.moveAfterGet.to);
         const next = readState(destination);

@@ -2,6 +2,8 @@
 // answers. The pack's core-id lookup talks JSON-RPC straight to the socket and
 // never runs a program.
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, relative } from "node:path";
 import { createConnection } from "node:net";
@@ -103,6 +105,40 @@ export function readBoundedFile(path, maxBytes, { noFollow = false, checkStat } 
     if (size > maxBytes) throw invalid("Bounded file exceeds its size limit.");
     return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size);
   } finally { closeSync(fd); }
+}
+
+/** Private physical-machine identity for the pane guard. Test inputs live inside each scratch home. */
+export function machineKey(env = process.env, { platform = process.platform } = {}) {
+  const testing = Boolean(env.AUTOMAGIK_HERDR_TEST_ROOTS);
+  if (testing && !inTestRootsReal(env.HOME, env)) return null;
+  const read = (path, maxBytes) => {
+    if (testing) {
+      path = join(env.HOME, path);
+      if (!inTestRootsReal(path, { AUTOMAGIK_HERDR_TEST_ROOTS: env.HOME })) return "";
+    }
+    try { return readBoundedFile(path, maxBytes).toString("utf8"); }
+    catch { return ""; }
+  };
+  const keyOf = (id) => /^[0-9a-f]{32}$/i.test(id) && id !== "0".repeat(32)
+    ? createHash("sha256").update(`automagik-pane-guard\0${id.toLowerCase()}`).digest("hex")
+    : null;
+
+  if (platform === "linux") {
+    return keyOf(read("/etc/machine-id", 128).trim()) ?? keyOf(read("/var/lib/dbus/machine-id", 128).trim());
+  }
+  if (platform !== "darwin") return null;
+  const maxBuffer = 64 * 1024;
+  let output;
+  try {
+    output = testing ? read("/usr/sbin/ioreg.stdout", maxBuffer)
+      : execFileSync("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], {
+        encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000, killSignal: "SIGKILL", maxBuffer,
+      });
+  } catch { return null; }
+  const properties = [...output.matchAll(/^[\t |]*"IOPlatformUUID"[\t ]*=[\t ]*(.*)$/gm)];
+  if (properties.length !== 1) return null;
+  const uuid = /^"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"$/i.exec(properties[0][1].trim())?.[1];
+  return uuid ? keyOf(uuid.replaceAll("-", "")) : null;
 }
 
 function readConfig(path) {
@@ -282,7 +318,9 @@ export function userCoreSockets(env = process.env, { platform = process.platform
 }
 
 /** A direct core RPC with one deadline. Only a failed connection permits trying another socket. */
-export async function coreStatus(env = process.env, { timeoutMs = 3000, sockets, strict = false, method = "server.status", params = {} } = {}) {
+export async function coreStatus(env = process.env, {
+  timeoutMs = 3000, sockets, strict = false, method = "server.status", params = {}, maxBytes = 64 * 1024,
+} = {}) {
   const paths = sockets ?? coreSockets(env);
   const until = Date.now() + timeoutMs;
   const tried = [];
@@ -290,7 +328,8 @@ export async function coreStatus(env = process.env, { timeoutMs = 3000, sockets,
     if (!inTestRootsReal(path, env)) continue;
     tried.push(path);
     const answer = await new Promise((done) => {
-      let socket, timer, finished = false, connected = false, buffer = Buffer.alloc(0);
+      let socket, timer, finished = false, connected = false, size = 0;
+      const chunks = [];
       const finish = (value) => {
         if (finished) return;
         finished = true;
@@ -310,12 +349,17 @@ export async function coreStatus(env = process.env, { timeoutMs = 3000, sockets,
           socket.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) + "\n");
         });
         socket.on("data", (chunk) => {
-          buffer = Buffer.concat([buffer, chunk]);
-          const newline = buffer.indexOf(10);
-          if ((newline < 0 ? buffer.length : newline) > 64 * 1024) return error("reply exceeds 64 KiB");
+          const newline = chunk.indexOf(10);
+          const part = newline < 0 ? chunk : chunk.subarray(0, newline);
+          size += part.length;
+          if (size > maxBytes) {
+            const limit = maxBytes % 1024 === 0 ? `${maxBytes / 1024} KiB` : `${maxBytes} bytes`;
+            return error(`reply exceeds ${limit}`);
+          }
+          chunks.push(part);
           if (newline < 0) return;
           let reply;
-          try { reply = JSON.parse(buffer.subarray(0, newline).toString("utf8")); } catch { return error("reply is not JSON"); }
+          try { reply = JSON.parse(Buffer.concat(chunks, size).toString("utf8")); } catch { return error("reply is not JSON"); }
           if (reply?.id !== 1) return error("reply id is not 1");
           if (Object.hasOwn(reply, "error")) return finish({ error: reply.error?.message ?? String(reply.error) });
           finish({ status: reply.result, socket: path });
