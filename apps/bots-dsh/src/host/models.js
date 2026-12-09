@@ -8,6 +8,7 @@ import { cliRoute, commandCapableAgent, leavesCli, piAiRoutes, routeOf } from '.
 import { hasSolverSetup, isUnofferedSolverModel } from '../shared/solver-agent.js'
 import { CHOOSE_CONCRETE, CHOOSE_DIFFERENT, chosenIdentityOf } from '../shared/solver-model.js'
 import { refusal } from './refusal.js'
+import { failoverCrosses } from './failover-crossing.js'
 import { normalize, splitRef } from './text.js'
 import { install as installHostModels } from './host-models.js'
 import { PI_AI_CLAUDE, claudeFamilyOf, supersededClaude } from './claude-models.js'
@@ -716,10 +717,21 @@ export function install(rt) {
     return eligible.some(entry => entry.ref === bot.appliedModel && entry.needsKey !== true)
       ? bot.appliedModel : pickDefault(eligible, configured, captured)
   }
+  // Whether the Bot's saved model is on an agent over ACP whose provider still lists a model.
+  // The two coding CLIs keep their own rule (the last model the CLI ran, the Full-access stay).
+  const acpProviderListed = (bot, entries) => {
+    const provider = splitRef(bot.model)?.provider
+    return routeOf(provider).connectedBy === 'acp' && !cliRoute(provider) && entries.some(entry => entry.provider === provider)
+  }
   const plainModel = async (bot, noCommands) => {
     // Keep a Claude Code pin through a catalog outage so ACP can refuse it at dispatch.
     if (!noCommands && CLAUDE_PIN_REFS.has(bot.model)) return bot.model
-    return plainModelIn(bot, await catalog({ noCommands }))
+    const entries = await catalog({ noCommands })
+    // An agent's listing can drop a model for one probe (Hermes serves a stale list without its
+    // account-gated models): keep the saved pick while its provider lists any model. The agent
+    // refuses at dispatch a model that is really gone.
+    if (!noCommands && acpProviderListed(bot, entries)) return bot.model
+    return plainModelIn(bot, entries)
   }
   // A role task uses the same choice as desiredModel's aside route, from the
   // captured Bot and the catalog already read for the eligibility scan.
@@ -1086,7 +1098,14 @@ export function install(rt) {
 
   // Group Sessions already logged as keeping their route, so the warning comes once.
   const keptGroupRoutes = new Set()
-  async function applyModelHeld(bot, { force = false, requireReadable = false, requireSave = false, modelEntry, checkChoice, selected, preview, applyDraft, commit, confirmOptimistic, superseded } = {}) {
+  // Bots already logged as kept off a cross-harness background move, by Bot and target.
+  const keptAcross = new Set()
+  const crossesWhileListed = (bot, ref) => {
+    const from = splitRef(bot.model)
+    if (!from?.provider || !failoverCrosses(from, splitRef(ref))) return false
+    return catalogCache.value.some(entry => entry.provider === from.provider)
+  }
+  async function applyModelHeld(bot, { force = false, background = false, requireReadable = false, requireSave = false, modelEntry, checkChoice, selected, preview, applyDraft, commit, confirmOptimistic, superseded } = {}) {
     const pinned = modelEntry !== undefined
     const guard = !pinned && (typeof checkChoice === 'function' || typeof superseded === 'function')
       ? { check: checkChoice, selected, superseded }
@@ -1140,6 +1159,17 @@ export function install(rt) {
       }
       return ref
     }
+    // A background resync never moves the chat or its group seats to another harness while the
+    // Bot's own provider is still listed (RFC 0030, Q7, as fallback.js keeps it): a listing
+    // that dropped the model for a moment must not carry the conversation across.
+    if (background && !force && crossesWhileListed(subject, ref)) {
+      if (!keptAcross.has(`${bot.id}:${ref}`)) {
+        keptAcross.add(`${bot.id}:${ref}`)
+        rt.warn?.('ds-bot: %s is not listed now; %s keeps its route, not moved across to %s', subject.model, bot.name, ref)
+      }
+      return undefined
+    }
+    keptAcross.delete(`${bot.id}:${ref}`)
     // A move off the Bot's coding CLI skips each Session that is at Full access; the others
     // take the model as before. When every one stays, nothing moved and the record stands.
     const chat = rt.chatOf(bot.id)
@@ -1275,7 +1305,7 @@ export function install(rt) {
   }
   async function syncAll() {
     for (const bot of Object.values(state.bots)) {
-      await applyModel(bot).catch(error => rt.warn('omni-ui: model for %s not applied: %s', bot.name, error))
+      await applyModel(bot, { background: true }).catch(error => rt.warn('omni-ui: model for %s not applied: %s', bot.name, error))
     }
   }
 
