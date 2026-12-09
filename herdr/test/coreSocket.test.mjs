@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createServer } from "node:net";
@@ -101,6 +102,64 @@ async function serving(t, answer, path = join(shortSocketDir(t, "hc-rpc-"), "cor
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(path, resolve); });
   return { path, env: { AUTOMAGIK_HERDR_CORE_SOCKET: path, AUTOMAGIK_HERDR_TEST_ROOTS: dir }, connections: () => connections };
 }
+
+test("machineKey normalizes complete Linux IDs and falls back to the scratch D-Bus file", async (t) => {
+  const { machineKey } = await import("../mods/am-sidebar/coreSocket.mjs");
+  const root = scratchRoot(t, "machine-id-");
+  const home = join(root, "home");
+  const env = { HOME: home, AUTOMAGIK_HERDR_TEST_ROOTS: root };
+  const key = () => machineKey(env, { platform: "linux" });
+  const primary = join(home, "etc/machine-id");
+  const fallback = join(home, "var/lib/dbus/machine-id");
+  const id = "de12ab349abc47de8fab0123456789cd";
+  const expected = createHash("sha256").update(`automagik-pane-guard\0${id}`).digest("hex");
+  for (const path of [primary, fallback]) mkdirSync(dirname(path), { recursive: true });
+  assert.equal(key(), null);
+  writeFileSync(primary, ` ${id.toUpperCase()}\n`);
+  writeFileSync(fallback, "93cf107b28404de8aea6f120da56b347\n");
+  assert.equal(key(), expected);
+
+  writeFileSync(fallback, `${id}\n`);
+  unlinkSync(primary);
+  assert.equal(key(), expected);
+  const invalidIds = ["0".repeat(32), id.slice(0, -1), `${id}\nextra`, id + " ".repeat(1024)];
+  for (const invalid of invalidIds) {
+    writeFileSync(primary, invalid);
+    assert.equal(key(), expected);
+  }
+  unlinkSync(fallback);
+  for (const invalid of invalidIds) {
+    writeFileSync(primary, invalid);
+    assert.equal(key(), null);
+  }
+  const outside = join(scratchRoot(t, "outside-id-"), "machine-id");
+  writeFileSync(outside, id);
+  unlinkSync(primary);
+  symlinkSync(outside, primary);
+  assert.equal(key(), null);
+  assert.equal(machineKey({ ...env, HOME: dirname(outside) }, { platform: "linux" }), null);
+});
+
+test("machineKey parses only one complete macOS platform UUID from scratch ioreg output", async (t) => {
+  const { machineKey } = await import("../mods/am-sidebar/coreSocket.mjs");
+  const root = scratchRoot(t, "ioreg-id-");
+  const env = { HOME: root, AUTOMAGIK_HERDR_TEST_ROOTS: root };
+  const path = join(root, "usr/sbin/ioreg.stdout");
+  const key = () => machineKey(env, { platform: "darwin" });
+  const uuid = "DE12AB34-9ABC-47DE-8FAB-0123456789CD";
+  const property = (value) => `    |   "IOPlatformUUID" = "${value}"\n`;
+  const expected = createHash("sha256").update(`automagik-pane-guard\0${uuid.replaceAll("-", "").toLowerCase()}`).digest("hex");
+  mkdirSync(dirname(path), { recursive: true });
+  assert.equal(key(), null);
+  writeFileSync(path, `+-o Fixture\n${property(uuid)}    | }\n`);
+  assert.equal(key(), expected);
+  assert.equal(machineKey(env, { platform: "win32" }), null);
+  for (const invalid of [property("00000000-0000-0000-0000-000000000000"), property(uuid.slice(0, -1)),
+    property(uuid) + property(uuid), property(uuid).slice(0, -2), property(uuid) + " ".repeat(128 * 1024)]) {
+    writeFileSync(path, invalid);
+    assert.equal(key(), null);
+  }
+});
 
 const configFile = (dir) => join(dir, "herdr-core/config.toml");
 function writeConfig(dir, text) {
@@ -471,6 +530,13 @@ test("coreStatus sends exactly one status request and reads one reply line", asy
   });
   assert.deepEqual(await coreStatus(s.env), { status: { core: { id: "fake" } }, socket: s.path });
   assert.deepEqual(requests, ['{"jsonrpc":"2.0","id":1,"method":"server.status","params":{}}\n']);
+});
+test("coreStatus accepts a large reply only with a larger explicit limit", async (t) => {
+  const status = { core: { id: "fake", name: "x".repeat(100 * 1024) } };
+  const reply = JSON.stringify({ jsonrpc: "2.0", id: 1, result: status }) + "\n";
+  const s = await serving(t, (client) => client.end(reply));
+  assert.match((await coreStatus(s.env)).error, /exceeds 64 KiB/);
+  assert.deepEqual(await coreStatus(s.env, { maxBytes: 1024 * 1024 }), { status, socket: s.path });
 });
 test("coreStatus skips missing and non-socket candidates, then reads the lock socket", async (t) => {
   const s = await serving(t, (client) => client.end('{"id":1,"result":{"core":{"id":"lock"}}}\n'));
