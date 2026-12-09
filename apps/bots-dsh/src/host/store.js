@@ -1062,6 +1062,25 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     return stagingChiefAuthority = stageChiefAuthorityOnce().finally(() => { stagingChiefAuthority = undefined })
   }
 
+  // The owner's Dismiss: the notice leaves the saved team for good. The list stays saved
+  // (empty when none is left), so stageChiefAuthority never stages it again (Object.hasOwn).
+  const dismissMigrationNotice = async id => {
+    if (!Array.isArray(state.migrationNotices) || !state.migrationNotices.some(n => n.id === id)) return false
+    await writeSnapshot(() => {
+      const copy = credentials.clone(state)
+      copy.migrationNotices = (Array.isArray(state.migrationNotices) ? state.migrationNotices : []).filter(n => n.id !== id)
+      copy.revision = copy.autoStamp = Math.max(state.revision, lastWrittenRevision) + 1
+      return copy
+    }, {
+      required: true, durable: true, admitted: rt.teamGeneration(),
+      afterWrite: data => {
+        state.revision = state.autoStamp = Math.max(state.revision, data.revision)
+        state.migrationNotices = data.migrationNotices
+      },
+    })
+    return true
+  }
+
   // A linked provider may register after the first roster read. A definitive
   // transition can retry through the regular writer, never from the unknown
   // signal and never while required legacy work or trial proof is pending.
@@ -1896,6 +1915,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
   } })
   rt.stagePositions = stagePositions
   rt.stageChiefAuthority = stageChiefAuthority
+  rt.dismissMigrationNotice = dismissMigrationNotice
   rt.chiefAuthorityNoticePending = team => buildChiefAuthorityNotice(team) !== undefined
   rt.recoverChief = (id, beforeCommit) => writeSnapshot(preimage => {
     beforeCommit?.()

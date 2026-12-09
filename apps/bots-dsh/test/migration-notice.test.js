@@ -98,6 +98,57 @@ test('the owner sees only advertised notices and can open the named Bot’s Role
   assert.deepEqual(page.requests, [])
 })
 
+test('the owner can dismiss a notice beside its settings button, also when it has none', async () => {
+  const { id, reason, affected } = notice
+  for (const [entry, labels] of [
+    [notice, ['Open Role settings for <Maya>', 'Dismiss']],
+    [{ id, reason, affected }, ['Dismiss']],
+  ]) {
+    const page = fixture({ view: { migrationNotices: [entry] } })
+    const buttons = page.nodes('button')
+    assert.deepEqual(buttons.map(textOf), labels)
+    assert.ok(buttons.every(button => button.props.className === 'bt-soft bt-soft-sm'))
+    const rows = page.nodes('div').filter(node => node.props.className === 'bt-actions')
+    assert.equal(rows.length, 1)
+    assert.deepEqual(rows[0].children.filter(node => node?.type === 'button').map(textOf), labels)
+
+    await buttons.at(-1).props.onClick()
+    assert.deepEqual(page.requests, [['api/omni-ui', { endpoint: 'dismiss-migration-notice', payload: { id } }]])
+    assert.equal(page.refreshed(), 1)
+    page.update({ migrationNotices: [] })
+    assert.equal(page.node('section'), undefined)
+  }
+})
+
+test('Dismiss shows a refusal, waits while read-only and sends nothing from a stale view', async () => {
+  const view = { migrationNotices: [notice] }
+  const page = fixture({ view })
+  page.response(async () => ({ ok: false, error: { code: 'bot/refused', message: 'The lock was lost.' } }))
+  const dismissButton = () => page.nodes('button').find(node => textOf(node) === 'Dismiss')
+  const button = dismissButton()
+  assert.ok(button)
+  const dismiss = button.props.onClick
+  const pending = dismiss()
+  assert.equal(dismissButton().props.disabled, true)
+  await dismiss()
+  await pending
+  assert.deepEqual(page.requests, [['api/omni-ui', { endpoint: 'dismiss-migration-notice', payload: { id: notice.id } }]])
+  assert.equal(page.refreshed(), 0)
+  assert.ok(page.nodes('p').some(node => node.props.role === 'alert' && textOf(node) === 'The lock was lost.'))
+  assert.ok(page.node('section'))
+
+  page.update({ ...view, readOnly: 'Another window owns the team.' })
+  assert.equal(dismissButton().props.disabled, true)
+  await dismissButton().props.onClick()
+  await dismiss()
+  assert.equal(page.requests.length, 1)
+
+  page.update(view)
+  page.setRole('member')
+  await dismiss()
+  assert.equal(page.requests.length, 1)
+})
+
 test('a gated admin can use the advertised picker and loses it when the mounted viewer changes', async () => {
   const page = fixture({ role: 'admin' })
   assert.ok(page.node('form'))

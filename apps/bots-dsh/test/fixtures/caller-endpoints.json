@@ -225,6 +225,7 @@
       "code-start",
       "create-bot",
       "delete-bot",
+      "dismiss-migration-notice",
       "drafts-swept",
       "duplicate-bot",
       "memory-forget",
