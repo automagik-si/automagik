@@ -3045,8 +3045,48 @@ function refuseAntigravityModel(agent, model) {
   if (refusal) throw new CliError(refusal.error, 1, { refused: refusal.refused });
 }
 
-async function refuseAntigravityDefaultOn(machine) {
-  const targetHome = await homeOn(machine);
+// Shells and wrappers can change HOME or --model after the env prefix.
+const LAUNCH_WRAPPERS = new Set([
+  "sh", "bash", "zsh", "dash", "ksh", "ash", "nice", "sudo", "time", "nohup", "exec", "timeout",
+]);
+
+/**
+ * #2451: the absolute HOME an Antigravity argv's own `env` prefix sets, or null when it sets
+ * none (or an unreadable/wrapped prefix prevents proving the effective HOME). Peels chained
+ * `env` prefixes via `launchEnvOf` so an outer `HOME=` cannot mask an inner `env HOME=…` or
+ * `env -u HOME`.
+ */
+function antigravityLaunchHome(argv) {
+  let words = unwrapKeep(Array.isArray(argv) ? argv : []);
+  let homeDir = null;
+  let seenEnv = false;
+  while (words.length && basename(String(words[0] ?? "")) === "env") {
+    seenEnv = true;
+    const env = launchEnvOf(words);
+    if (env === null) return null;
+    if (Object.hasOwn(env, "HOME")) homeDir = env.HOME;
+    let i = 1;
+    for (; i < words.length; i += 1) {
+      const w = words[i];
+      if (typeof w !== "string" || !w.startsWith("-")) break;
+      if (w === "--") { i += 1; break; }
+      if (w === "-u" || w === "--unset") i += 1;
+    }
+    while (i < words.length && typeof words[i] === "string"
+      && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i += 1;
+    words = words.slice(i);
+  }
+  if (!seenEnv || !words.length) return null;
+  if (LAUNCH_WRAPPERS.has(basename(String(words[0] ?? "")))) return null;
+  // eslint-disable-next-line no-control-regex
+  if (typeof homeDir !== "string" || !homeDir.startsWith("/") || /[\x00-\x1f\x7f]/.test(homeDir)) {
+    return null;
+  }
+  return homeDir.length > 1 ? homeDir.replace(/\/+$/, "") || "/" : homeDir;
+}
+
+async function refuseAntigravityDefaultOn(machine, launchHome = null) {
+  const targetHome = launchHome ?? await homeOn(machine);
   if (!targetHome) return;
   const settings = await readRemoteText(remoteIo, machine, configPaths(targetHome).antigravitySettings).catch(() => null);
   refuseAntigravityModel("antigravity", defaultModelFrom("antigravity", { antigravitySettings: settings }));
@@ -3065,8 +3105,10 @@ function refuseAntigravityLaunch(agent, argv, { template = null, machine = null,
   refuseAntigravityModel("antigravity", requestedModel);
   for (const model of models) refuseAntigravityModel("antigravity", model);
   if (models.includes(null)) {
-    if (machine) return refuseAntigravityDefaultOn(machine);
-    const settings = modelIo().read(configPaths(launchHome).antigravitySettings);
+    // #2451: a launch with its own HOME= reads agy's default there. Templates replace the argv.
+    const ownHome = template ? null : antigravityLaunchHome(argv);
+    if (machine) return refuseAntigravityDefaultOn(machine, ownHome);
+    const settings = modelIo().read(configPaths(ownHome ?? launchHome).antigravitySettings);
     refuseAntigravityModel("antigravity", defaultModelFrom("antigravity", { antigravitySettings: settings }));
   }
 }

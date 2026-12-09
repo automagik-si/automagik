@@ -10,7 +10,15 @@ import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { MAX_INSTRUCTIONS, applyBotEdit, checkBots, parseBots, swapProblem } from "../mods/am-sidebar/model.js";
 import { AGENTS, AGY_FIXED_DENY, AGY_SHELL_READ, CLAUDE_PERSON_SETTINGS, agySettingsDir, agySettingsFile, effortArgs, promptArgs } from "../mods/am-sidebar/models.js";
-import { ENV, GUARD_DIR, WORKER_OF_LABEL, stableGuardDir, stableHelper, stableRunner, baseCandidates, hcProxyEnabled, branchNamesTask, branchSlug, parseWorktrees, readLedger, runsTemplate, sessionChange, startRow, swapArm, swapByte, templateAgent, KILL_GUARD_DIR, workerArgs, workerBranch, workerPlan, workerRole, workerTaskId, writesWorktree, PR_ASK_MAX_MS, PR_ASK_MIN_MS, PR_QUIET_EVERY_MS, PR_QUIET_FIRST_MS, PR_QUIET_WATCH_MS, PR_STATES, PR_WATCH_MS, endRow, finishedEnds, prAskDue, prBranchKey, prBranches, prChecksPath, prChecksText, prLikely, prRow, prRowsFor, prTime, prWatch, readPrChecks } from "../mods/am-sidebar/workers.js";
+import {
+  ENV, GUARD_DIR, WORKER_OF_LABEL, stableGuardDir, stableHelper, stableRunner, baseCandidates,
+  hcProxyEnabled, branchNamesTask, branchSlug, parseWorktrees, readLedger, runsTemplate,
+  sessionChange, startRow, swapArm, swapByte, templateAgent, templateAntigravityModels,
+  KILL_GUARD_DIR, workerArgs, workerBranch, workerPlan, workerRole, workerTaskId, writesWorktree,
+  PR_ASK_MAX_MS, PR_ASK_MIN_MS, PR_QUIET_EVERY_MS, PR_QUIET_FIRST_MS, PR_QUIET_WATCH_MS, PR_STATES,
+  PR_WATCH_MS, endRow, finishedEnds, prAskDue, prBranchKey, prBranches, prChecksPath, prChecksText,
+  prLikely, prRow, prRowsFor, prTime, prWatch, readPrChecks,
+} from "../mods/am-sidebar/workers.js";
 import { recordFileOf } from "../mods/am-sidebar/approved.js";
 import { loginFixture, loginPointerFixture, privateFixtureHome } from "./login-fixture.mjs";
 import { POINTER_VAR, REQUIRED_VAR } from "../mods/am-sidebar/loginRecord.js";
@@ -396,6 +404,76 @@ test("#2413 an Opus mention in a shell comment leaves the template's Sonnet laun
   const r = s.cli(["worker", "do the task", "--branch", "feat/template", "--template", "agy-sonnet", "--json"]);
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(s.hcState().terminals.find((p) => p.address === r.json().terminal).argv, ["sh", "-c", command]);
+});
+
+test("#2451 a template redirect before its pin keeps the pin and still refuses Opus", (t) => {
+  const S = "claude-sonnet-5-5-high";
+  const O = "claude-opus-5-5-high";
+  const sonnet = "Claude Sonnet 5.5 (High)";
+  const opus = "Claude Opus 5.5 (High)";
+  const branch = "feat/agy-redir";
+  for (const [command, model, code] of [
+    [`exec agy 2>>log --model ${S}`, opus, 0],
+    [`exec agy 2>>log --model ${O}`, sonnet, 1],
+    [`exec agy &>>log --model ${S}`, opus, 1],
+    [`bash -c 'exec agy &>>log --model ${S}'`, opus, 0],
+  ]) {
+    const templates = [...TEMPLATES, { name: "agy-redir", command }];
+    const s = scene(t, { templates });
+    const settings = join(s.env.HOME, ".gemini/antigravity-cli");
+    mkdirSync(settings, { recursive: true });
+    writeFileSync(join(settings, "settings.json"), JSON.stringify({ model }));
+
+    const args = ["worker", "do the task", "--branch", branch, "--template", "agy-redir", "--json"];
+    const r = s.cli(args);
+    assert.equal(r.code, code, `${command}: ${r.err}`);
+    if (code === 0) {
+      const pane = s.hcState().terminals.find((p) => p.address === r.json().terminal);
+      assert.deepEqual(pane.argv, ["sh", "-c", command]);
+    } else {
+      assert.equal(r.json().refused, "opus-via-antigravity");
+      assert.equal(git(s.project, "branch", "--list", branch), "");
+      assert.deepEqual(s.runs(), []);
+      assert.deepEqual(s.ledger(), []);
+    }
+  }
+
+  for (const command of [
+    `agy 2>>log --model ${S}`,
+    `agy 2>log --model ${S}`,
+    `agy 2>&1 --model ${S}`,
+    `agy >log --model ${S}`,
+    `agy >>log --model ${S}`,
+    `agy < /dev/null --model ${S}`,
+    `agy 2>>"a b" --model ${S}`,
+    `agy>log --model ${S}`,
+    `agy <<< "hi" --model ${S}`,
+    `agy --prompt "a > b" --model ${S}`,
+    `2>>log agy --model ${S}`,
+    `bash -c 'agy &>>log --model ${S}'`,
+  ]) {
+    assert.deepEqual(templateAntigravityModels(command), [S], command);
+  }
+  for (const command of [
+    `agy 2>>log --model ${O}`,
+    `agy>log --model ${O}`,
+    `agy >log1>log2 --model ${O}`,
+    `agy 2>&1>log --model ${O}`,
+    `agy <<<hi --model ${O}`,
+    `agy --prompt "a > b" --model ${O}`,
+    `2>>log agy --model ${O}`,
+    `agy 2>>"" --model ${O}`,
+    `agy --model 2>log ${O}`,
+    `bash -c 'agy &>/dev/null --model ${O}'`,
+    `agy &>>log --model ${O}`,
+    `true &>/dev/null agy --model ${O}`,
+  ]) {
+    assert.ok(templateAntigravityModels(command).includes(O), command);
+  }
+  assert.deepEqual(templateAntigravityModels("agy 2>>log"), [null]);
+  assert.ok(templateAntigravityModels(`agy &>>log --model ${S}`).includes(null));
+  assert.deepEqual(templateAntigravityModels(`agy <(echo hi) --model ${S}`), [null]);
+  assert.ok(templateAntigravityModels(`agy <(agy --model ${O})`).includes(O));
 });
 
 test("worker #1125: a bot's codexAuto false no longer opts out (#946 retired): its Codex workers run the launch mode", (t) => {

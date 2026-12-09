@@ -473,20 +473,36 @@ const shellBase = (p) => String(p ?? "").split("/").pop();
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
 
 // The characters that end a simple command in a shell command string.
-const SEPARATORS = new Set([";", "&", "|", "(", ")", "<", ">", "\n"]);
+const SEPARATORS = new Set([";", "&", "|", "(", ")", "\n"]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const REDIR_OPS = ["<<<", "<<-", ">>", ">|", ">&", "<<", "<>", "<&", ">", "<"];
+const AMP_REDIR_OPS = ["&>>", "&>"];
+const BASH_LIKE_SHELLS = new Set(["bash", "zsh"]);
 
 /**
- * A shell command string's simple commands: each a word list, split on ; & | ( ) < > and
- * newlines outside quotes. An unquoted # at the start of a word begins a comment through the
- * end of the line. Quotes group a word and are dropped, a backslash escapes the next character.
+ * A shell command string's simple commands: each a word list, split on ; & | ( ) and newlines
+ * outside quotes. Redirections and their targets are dropped. Process substitutions (`<(` and
+ * `>(`) still split commands. An unquoted # at the start of a word begins a line comment.
+ * Quotes group a word and are dropped, a backslash escapes the next character.
  * Never throws on an unclosed quote.
  */
-function shellCommands(text) {
+function shellCommands(text, { ampRedir = false } = {}) {
   const commands = [];
   let words = [], word = "", quote = null, has = false;
-  const endWord = () => { if (has) { words.push(word); word = ""; has = false; } };
-  const endCommand = () => { endWord(); if (words.length) { commands.push(words); words = []; } };
+  let quoted = false, dropTarget = false;
+  const endWord = () => {
+    if (!has) return;
+    if (dropTarget) dropTarget = false;
+    else words.push(word);
+    word = "";
+    has = false;
+    quoted = false;
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length) { commands.push(words); words = []; }
+    dropTarget = false;
+  };
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     if (quote) {
@@ -494,16 +510,37 @@ function shellCommands(text) {
       if (ch === "\\" && quote === '"' && i + 1 < text.length) { word += text[++i]; has = true; continue; }
       word += ch; has = true; continue;
     }
-    if (ch === '"' || ch === "'") { quote = ch; has = true; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; has = true; quoted = true; continue; }
     if (ch === "\\" && i + 1 < text.length) {
       const next = text[++i];
-      if (next !== "\n") { word += next; has = true; }
+      if (next !== "\n") { word += next; has = true; quoted = true; }
       continue;
     }
     if (ch === "#" && !has) {
       const newline = text.indexOf("\n", i);
       if (newline === -1) break;
       i = newline - 1;
+      continue;
+    }
+    if (ch === "<" || ch === ">") {
+      if (text[i + 1] === "(") { endCommand(); continue; }
+      if (has && !quoted && !dropTarget && /^\d+$/.test(word)) {
+        word = "";
+        has = false;
+        quoted = false;
+      } else {
+        endWord();
+      }
+      const op = REDIR_OPS.find((op) => text.startsWith(op, i));
+      i += op.length - 1;
+      dropTarget = true;
+      continue;
+    }
+    if (ampRedir && ch === "&" && text[i + 1] === ">") {
+      endWord();
+      const op = AMP_REDIR_OPS.find((op) => text.startsWith(op, i));
+      i += op.length - 1;
+      dropTarget = true;
       continue;
     }
     if (SEPARATORS.has(ch)) { endCommand(); continue; }
@@ -519,9 +556,9 @@ function shellCommands(text) {
  * assignments and the wrappers env, exec and nohup; a shell's `-c` script is followed the same
  * way, a few levels deep. A word in argument position is never a program.
  */
-function commandRuns(text, depth = 0) {
+function commandRuns(text, depth = 0, { ampRedir = false } = {}) {
   const out = [];
-  const commands = shellCommands(text);
+  const commands = shellCommands(text, { ampRedir });
   commands.forEach((words, n) => {
     let i = 0;
     for (;;) {
@@ -538,7 +575,10 @@ function commandRuns(text, depth = 0) {
       }
       if (name === "exec" || name === "nohup") { i += 1; continue; }
       if (SHELLS.has(name) && words[i + 1] === "-c" && typeof words[i + 2] === "string") {
-        if (depth < 4) out.push(...commandRuns(words[i + 2], depth + 1));
+        const childAmpRedir = BASH_LIKE_SHELLS.has(name) ? true : name === "sh" ? ampRedir : false;
+        if (depth < 4) {
+          out.push(...commandRuns(words[i + 2], depth + 1, { ampRedir: childAmpRedir }));
+        }
         i = words.length;
         break;
       }
@@ -579,9 +619,19 @@ export function templateAgent(command, agents = AGENTS) {
 
 /** Each Antigravity command's model pin. An unpinned command contributes null. */
 export function templateAntigravityModels(command, agents = AGENTS) {
-  return commandRuns(String(command ?? ""))
+  const text = String(command ?? "");
+  const modelsOf = (runs) => runs
     .filter(({ program }) => agentOfProgram(program, agents) === "antigravity")
     .map(({ program, args }) => detectModel([program, ...args], "antigravity"));
+  const models = modelsOf(commandRuns(text));
+  // Bash and zsh parse `&>` and `&>>` as redirects. POSIX sh splits the command at `&`.
+  // Check both parses for Opus because the template can run under either shell.
+  if (/&>/.test(text)) {
+    for (const model of modelsOf(commandRuns(text, 0, { ampRedir: true }))) {
+      if (!models.includes(model)) models.push(model);
+    }
+  }
+  return models;
 }
 
 // The Codex options a template could mean for its launch: when one comes after the run's `--`,
