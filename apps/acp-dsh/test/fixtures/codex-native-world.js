@@ -58,8 +58,10 @@ export function fakeCodex({ answers = {}, delayMs = 1, homeDefault } = {}) {
     else if (what === 'debug models') stdout = answers.models ?? fixture('models.json')
     else if (what === 'debug prompt-input') {
       const undone = has('shell_tool = true') ? 'shell_tool' : has('view_image = true') ? 'view_image'
-        : !has('model_catalog_json=') ? 'catalog' : has('disable_native_tools = false') ? 'collaboration'
-          : has('experimental_request_user_input = { enabled = true }') ? 'user_input' : undefined
+        : !has('model_catalog_json=') ? 'catalog'
+          : (!has('agents={ enabled = false }') && !has('disable_native_tools = true'))
+            ? 'collaboration'
+            : has('experimental_request_user_input = { enabled = true }') ? 'user_input' : undefined
       stdout = answers.prompt?.({ undone, model, config, calls: calls.slice(0, -1) })
         ?? (model === undefined && homeDefault !== undefined ? fixture(`prompt-model-${homeDefault}.json`)
           : undone !== undefined ? fixture(`prompt-undo-${undone}.json`)
