@@ -761,9 +761,17 @@ export async function choose(run, model, effort, ownEffort, { signal, standIns =
   const substituted = model !== DEFAULT_MODEL && standIns.includes(model) && !offered.includes(model)
     && (option === undefined || offered.includes(ownModel))
   const target = wire ?? (substituted || model === DEFAULT_MODEL ? ownModel : model)
+  // An agent can start on a model it does not list (Hermes names its configured model when it
+  // cannot list that provider's): DSH's `default` leaves it there and asks for no model, never a
+  // switch the agent would refuse. Moved off it by an earlier pick, it cannot go back: say so.
+  const unlisted = model === DEFAULT_MODEL && wire === undefined && option !== undefined
+    && target !== undefined && !offered.includes(target)
+  if (unlisted && option.currentValue !== target) {
+    throw new Error(`its own model ${target} is no longer on its list, so it cannot go back to it (it offers ${offered.join(', ') || 'none'})`)
+  }
   if (option === undefined) {
     if (!substituted && model !== DEFAULT_MODEL) throw new Error(`it offers no choice of model, so not ${model}`)
-  } else if (target !== undefined) {
+  } else if (target !== undefined && !unlisted) {
     await run.setOption('model', target, { signal, ...(pin || requireReported ? { requireReported: true } : {}) })
   }
   if (bindModel && !substituted && model !== DEFAULT_MODEL) run.bindModel(model, target, pin)
@@ -3286,6 +3294,8 @@ export class AcpAdapter extends LlmAdapter {
       if (grok && !grokModelOffered(live.run, options.model)) {
         return yield finish('error', grokModelRefused(options.model), GROK_UNPROVEN)
       }
+      // A session that no longer lists the model the menu's Default names reads the catalog again.
+      try { agent.catalog?.noticeOffered?.(valuesOf(live.run.option('model')).map(choice => choice.value)) } catch {}
       try {
         if (pin && !wire) throw new Error(`the pinned ${pin.family} model is not offered`)
         substitution = await choose(
