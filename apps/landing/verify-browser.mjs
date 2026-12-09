@@ -17,7 +17,7 @@ import { CONSENT_VERSION, hash, now } from './waitlist/lib/shared.js'
 const root = dirname(fileURLToPath(import.meta.url))
 const evidence = resolve(process.env.LANDING_EVIDENCE ?? join(root, '../../.cache/landing-evidence'))
 const types = { '.js': 'text/javascript', '.json': 'application/json', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml' }
-const CONCURRENCY = Math.min(4, Math.max(1, Number(process.env.LANDING_BROWSER_CONCURRENCY || 3)))
+const CONCURRENCY = Math.min(4, Math.max(1, Number(process.env.LANDING_BROWSER_CONCURRENCY || 2)))
 assert.ok(Number.isInteger(CONCURRENCY), 'LANDING_BROWSER_CONCURRENCY must be an integer')
 const isolated = fixture()
 let bindingMode = 'missing', origin
@@ -96,10 +96,8 @@ try {
   }
   console.log('PASS root discovery files: 200, generated content, indexable')
   browser = await chromium.launch({ executablePath: process.env.LANDING_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true })
-  const checks = [
-    // Alexandria's proxy checks reset shared rate-limit state, so keep them in one task.
-    pass => verifyAlexandria(browser, origin, evidence, pass),
-  ]
+  await verifyAlexandria(browser, origin, evidence)
+  const checks = []
   for (const route of routes) for (const colorScheme of ['light', 'dark']) for (const width of [1440, 1024, 880, 390, 320]) checks.push(async (pass, publish) => {
     const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, colorScheme, reducedMotion: 'reduce' })
     try {
