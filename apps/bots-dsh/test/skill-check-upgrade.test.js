@@ -16,13 +16,14 @@ const stamp = version => ({ version, fingerprint: SKILL_CHECK_HISTORY[version] }
 const confirmation = 'Review the warnings, then save again to confirm.'
 const reviewNeeded = 'A model has not reviewed this skill yet. Review the stored skill to continue.'
 
-test('checker 4 preserves the shipped history fingerprints', () => {
-  assert.equal(SKILL_CHECK_VERSION, 4)
+test('checker 5 preserves the shipped history fingerprints', () => {
+  assert.equal(SKILL_CHECK_VERSION, 5)
   assert.deepEqual(SKILL_CHECK_HISTORY, {
     1: '420fd71f94985003644b18c79ecb92d34cd0a33e613686032a7234219ceb3cb6',
     2: 'ac081b74af656d1f6e08d8330d63420dd51037bc795a94910a395015260c85e8',
     3: 'e1cafb02e58b7af53dc5508839c9b0bebd1454a74613f4fd577c891f9ed75f98',
-    4: SKILL_CHECK_FINGERPRINT,
+    4: '208f30433dcff5edd89a3992bec60e6edc17f7ead7aa56f10b96eaf4ccf369dc',
+    5: SKILL_CHECK_FINGERPRINT,
   })
 })
 
@@ -94,11 +95,11 @@ const library = (rows, reviews = {}) => ({ version: 1,
   skills: Object.fromEntries(rows.map(row => [row.name, row])), active: { bot: rows.map(row => row.name) }, reviews })
 
 for (const source of sources) {
-  test(`checker 3 → 4 carries clean ${source.kind} reviews and requires fresh acceptance`, async t => {
+  test(`checker 4 → 5 carries clean ${source.kind} reviews and requires fresh acceptance`, async t => {
     const f = fixture(t)
-    const clean = sealedRow('clean-notes', source, 3)
-    const old = ['gate', 'model'].map(finding => sealedRow(finding + '-notes', source, 3, finding))
-    const current = ['gate', 'model'].map(finding => sealedRow(finding + '-notes', source, 4, finding))
+    const clean = sealedRow('clean-notes', source, 4)
+    const old = ['gate', 'model'].map(finding => sealedRow(finding + '-notes', source, 4, finding))
+    const current = ['gate', 'model'].map(finding => sealedRow(finding + '-notes', source, 5, finding))
     const reviews = Object.fromEntries(old.map(row => [row.hash, { review: row.review, seal: row.reviewSeal }]))
     f.write(library([clean, ...current], reviews))
     assert.deepEqual(f.active(), [clean.name, ...current.map(row => row.name)])
@@ -125,7 +126,7 @@ for (const source of sources) {
       assert.deepEqual(stored.source, row.source)
       assert.deepEqual(stored.review, row.review)
       assert.deepEqual(stored.reviewSeal, row.reviewSeal)
-      assert.equal(stored.check.version, 4)
+      assert.equal(stored.check.version, 5)
       assert.equal(stored.check.fingerprint, SKILL_CHECK_FINGERPRINT)
       assert.equal(stored.acceptanceSeal, current.find(item => item.name === row.name).acceptanceSeal)
     }
@@ -136,9 +137,9 @@ for (const source of sources) {
 
 test('tampered acceptance seals and missing reviews stay held', async t => {
   const f = fixture(t)
-  const tampered = [3, 4].map(version => ({ ...sealedRow(`tampered-${version}`, sources[0], version, 'gate'),
+  const tampered = [4, 5].map(version => ({ ...sealedRow(`tampered-${version}`, sources[0], version, 'gate'),
     acceptanceSeal: '0'.repeat(64) }))
-  const { review, reviewSeal, ...unreviewed } = sealedRow('unreviewed', sources[0], 3)
+  const { review, reviewSeal, ...unreviewed } = sealedRow('unreviewed', sources[0], 4)
   f.write(library([...tampered, unreviewed]))
   for (const row of tampered) assert.equal((await f.get(row.name)).held, confirmation)
   assert.equal((await f.get(unreviewed.name)).held, reviewNeeded)
@@ -148,7 +149,7 @@ test('tampered acceptance seals and missing reviews stay held', async t => {
 
 test('local provenance admits only stamps 1 and 2, and the import mark holds them too', async t => {
   const f = fixture(t, { holdPreexistingTyped: false })
-  const rows = [1, 2, 3, 4].map(version => {
+  const rows = [1, 2, 3, 4, 5].map(version => {
     const { review, reviewSeal, ...row } = sealedRow(`legacy-${version}`, sources[0], version)
     row.localProvenance = mac('local-legacy-v1', realpathSync(f.home), row.name, row.hash, row.check.fingerprint)
     return row
