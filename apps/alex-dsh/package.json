@@ -1,6 +1,6 @@
 {
   "name": "@automagik/alex-dsh",
-  "version": "3.196.6",
+  "version": "3.196.7",
   "description": "Automagik Alex provider plugin for DeepSeek Harness: registers all 12 Alex models, Automagik ID device-code and API-key authentication, and Alex Cyber playbooks.",
   "keywords": [
     "dsh-plugin",
