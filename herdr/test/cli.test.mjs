@@ -705,6 +705,57 @@ test("#2413 a temporary Gemini restart keeps the roster's Claude worker defaults
   assert.equal(readFileSync(s.botsPath, "utf8"), before);
 });
 
+test("#2451 start reads the Antigravity default in the home the configured launch sets", (t) => {
+  const sonnet = "Claude Sonnet 5.5 (High)";
+  const opus = "Claude Opus 5.5 (High)";
+  const setDefault = (home, model) => {
+    const path = join(home, ".gemini/antigravity-cli/settings.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ model }));
+  };
+  const homes = scratchRoot(t, "hb-agy-homes-");
+  const sonnetEnv = `HOME=${join(homes, "sonnet")}`;
+  const opusEnv = `HOME=${join(homes, "opus")}`;
+  setDefault(join(homes, "sonnet"), sonnet);
+  setDefault(join(homes, "opus"), opus);
+
+  for (const [callerModel, envArgs, code] of [
+    [opus, [sonnetEnv], 0],
+    [sonnet, [opusEnv], 1],
+    [opus, ["-i", sonnetEnv], 0],
+    [sonnet, ["-i", opusEnv], 1],
+    [sonnet, [sonnetEnv, opusEnv], 1],
+    [opus, [opusEnv, sonnetEnv], 0],
+    [sonnet, [sonnetEnv, "/usr/bin/env", opusEnv], 1],
+    [opus, ["HOME=seat"], 1],
+    [opus, ["HOME=~/seat"], 1],
+    [opus, ["-i"], 1],
+    [opus, ["-u", "HOME"], 1],
+    [opus, [sonnetEnv, "/usr/bin/env", "-u", "HOME"], 1],
+  ]) {
+    const s = scene(t);
+    const file = team();
+    file.bots[0].agent = "antigravity";
+    s.seed(file);
+    setDefault(s.home, callerModel);
+    const run = ["/usr/bin/env", ...envArgs, "agy"];
+    writeFileSync(join(s.app, "programs.json"), JSON.stringify({
+      programs: { antigravity: { run } },
+    }));
+
+    const before = readFileSync(s.botsPath);
+    const r = s.cli(["start", "Genie", "--json"]);
+    assert.equal(r.code, code, `${run.join(" ")} with ${callerModel}: ${r.err}`);
+    if (code === 0) {
+      assert.deepEqual(agentWords(runCall(s.calls())).slice(0, run.length), run);
+    } else {
+      assert.equal(r.json().refused, "opus-via-antigravity");
+      assert.equal(s.calls().some(([verb]) => ["run", "kill"].includes(verb)), false);
+      assert.deepEqual(readFileSync(s.botsPath), before);
+    }
+  }
+});
+
 test("Antigravity (#793): a pin already in the cache starts without running agy, even when the cache is old", (t) => {
   const s = scene(t);
   const f = team();

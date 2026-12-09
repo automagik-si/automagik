@@ -731,6 +731,36 @@ test("#2432 a refused linked edit --start writes nothing, and an allowed one sav
   assert.equal(s.calls().filter(([verb]) => verb === "run").length, 1);
 });
 
+test("#2451 a linked start reads the Antigravity default in the home its launch sets", (t) => {
+  const sonnet = "Claude Sonnet 5.5 (High)";
+  const opus = "Claude Opus 5.5 (High)";
+  const setDefault = (home, model) => {
+    const settings = join(home, ".gemini/antigravity-cli");
+    mkdirSync(settings, { recursive: true });
+    writeFileSync(join(settings, "settings.json"), JSON.stringify({ model }));
+  };
+  for (const [vmModel, seatModel, code] of [[opus, sonnet, 0], [sonnet, opus, 1]]) {
+    const s = agyScene(t);
+    const vmSeat = join(s.root, "vm-seat");
+    setDefault(join(s.root, "vm"), vmModel);
+    setDefault(vmSeat, seatModel);
+    const run = ["/usr/bin/env", `HOME=${vmSeat}`, "agy"];
+    writeFileSync(join(s.app, "programs.json"), JSON.stringify({
+      programs: { antigravity: { run } },
+    }));
+
+    const r = s.cli(["start", "Atlas", ...s.on, "--json"]);
+    assert.equal(r.code, code, r.err);
+    if (code === 0) {
+      assert.deepEqual(agentPart(startedWith(s)).slice(0, run.length), run);
+    } else {
+      assert.equal(r.json().refused, "opus-via-antigravity");
+      noLaunchOrKill(s);
+      assert.equal(existsSync(agySeatFile(s)), false);
+    }
+  }
+});
+
 test("start --machine of an Antigravity bot: the permissions and workspace briefing are private on the target", (t) => {
   const s = agyScene(t);
   const r = s.cli(["start", "Atlas", ...s.on, "--json"]);
