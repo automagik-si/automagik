@@ -106,6 +106,110 @@
       "height": 208,
       "sha256": "a5b8001e9b43fd5210ede45211a07c17a16ccb5875c0a7c5aa28a49994269ef3"
     },
+    "alex.webp": {
+      "source": "apps/landing/assets/clay/alex.png",
+      "sourceSha256": "4f536de0277165ff66106deedf6ee45e7cc4be43c64d4d55ccbae14629b7d5b3",
+      "rect": [
+        205,
+        103,
+        613,
+        820
+      ],
+      "width": 220,
+      "height": 294,
+      "sha256": "93f71a8c1b82a7c7ed26a68b66234659b789e30050b411c5f5421e435dfdcfda"
+    },
+    "alex-2x.webp": {
+      "source": "apps/landing/assets/clay/alex.png",
+      "sourceSha256": "4f536de0277165ff66106deedf6ee45e7cc4be43c64d4d55ccbae14629b7d5b3",
+      "rect": [
+        205,
+        103,
+        613,
+        820
+      ],
+      "width": 440,
+      "height": 589,
+      "sha256": "07a1689c7107b8957fb7c39fe53adcc49bbd825dfef84e2da666d6ecf521eab3"
+    },
+    "workit.webp": {
+      "source": "apps/landing/assets/clay/workit.png",
+      "sourceSha256": "ef9090430a52e80f9ef84cbc8f3196ed7f45550e7196e8db1944ffc8f7e7edb5",
+      "rect": [
+        82,
+        166,
+        868,
+        713
+      ],
+      "width": 220,
+      "height": 181,
+      "sha256": "7400c6dbe5d73de28769c5e5f8064f2c72ccea6b08a73fa0e0eb879509a25431"
+    },
+    "workit-2x.webp": {
+      "source": "apps/landing/assets/clay/workit.png",
+      "sourceSha256": "ef9090430a52e80f9ef84cbc8f3196ed7f45550e7196e8db1944ffc8f7e7edb5",
+      "rect": [
+        82,
+        166,
+        868,
+        713
+      ],
+      "width": 440,
+      "height": 361,
+      "sha256": "54dc0ec8e5d4a23f8c9577c77527bc4dcc23847acad5bb6b8c3355dea949cb98"
+    },
+    "arca-clay.webp": {
+      "source": "apps/landing/assets/clay/arca-clay.png",
+      "sourceSha256": "20a92d1b42760a4fe0d2c47301cd7c3673599a87950f04cf37975815b7d0a711",
+      "rect": [
+        136,
+        130,
+        752,
+        764
+      ],
+      "width": 220,
+      "height": 224,
+      "sha256": "b5fbe52a946ce7b5e116ea90da8470eaebbdea25cd867b236a14a5b8b6b804cf"
+    },
+    "arca-clay-2x.webp": {
+      "source": "apps/landing/assets/clay/arca-clay.png",
+      "sourceSha256": "20a92d1b42760a4fe0d2c47301cd7c3673599a87950f04cf37975815b7d0a711",
+      "rect": [
+        136,
+        130,
+        752,
+        764
+      ],
+      "width": 440,
+      "height": 447,
+      "sha256": "f857c94e642b9b0a19d529f30b335502e6bd24c23d1347956f90e8d650df14cc"
+    },
+    "costit.webp": {
+      "source": "apps/landing/assets/clay/costit.png",
+      "sourceSha256": "5b796bd0548f94ed1b16e407cb8a29ed529a72ea20cf774c5bffcb9f87a2e685",
+      "rect": [
+        200,
+        117,
+        737,
+        824
+      ],
+      "width": 220,
+      "height": 246,
+      "sha256": "9907e054f0a602f81b123704b76861cff570dc5e5f4e779907a4b7a0a43d94ef"
+    },
+    "costit-2x.webp": {
+      "source": "apps/landing/assets/clay/costit.png",
+      "sourceSha256": "5b796bd0548f94ed1b16e407cb8a29ed529a72ea20cf774c5bffcb9f87a2e685",
+      "rect": [
+        200,
+        117,
+        737,
+        824
+      ],
+      "width": 440,
+      "height": 492,
+      "sha256": "c32ef4aa4d9b036ca9a3032aae0af08b0a9f7056b2ea4e9cc038523b5be3cf6e"
+    },
     "app-icon.webp": {
       "source": "apps/landing/assets/brand/app-icon.png",
       "sourceSha256": "075aa39c1c4895a8598bbb738c639f23a8a7f6bcaf7239b93fd63515048c74c4",
