@@ -1,6 +1,6 @@
 {
   "name": "@automagik/vault-dsh",
-  "version": "3.196.4",
+  "version": "3.196.5",
   "description": "Encrypted secret storage and import from Bitwarden and Bitwarden Secrets Manager.",
   "icon": "./icon.svg",
   "keywords": [
