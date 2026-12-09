@@ -458,7 +458,7 @@ export function SettingsPage({ shown, id, bot, room, pluginPage, roster, actions
     room ? h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run })) : null,
     shown === 'groups' && !room ? h(GroupsPage, { roster, actions, run }) : null,
     shown === 'pets' ? h(PetsPage, { roster, actions, Section: SetSection, Row: SetRow }) : null,
-    shown === 'connectors' ? h(ConnectorsPage, { roster, actions }) : null,
+    shown === 'connectors' ? h(ConnectorsPage, { roster, actions, id }) : null,
     shown === 'capabilities' ? h(CapabilitiesPage, { roster, actions, run }) : null,
     shown === 'browser' ? h(BrowserPage, { roster, actions, run, Section: SetSection, Row: SetRow }) : null,
     shown === 'computer' ? h(ComputerPage, { roster, actions, run, Section: SetSection, Row: SetRow, Switch }) : null,

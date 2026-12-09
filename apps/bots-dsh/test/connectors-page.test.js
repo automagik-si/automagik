@@ -19,7 +19,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { MailCatalogRow, MailToolCell } from './src/client/connectors.js'",
+      "export { MailCatalogRow, MailToolCell, ConnectorToolCell } from './src/client/connectors.js'",
       "export { ConnectorsPage } from './src/client/connectors-page.js'",
       "export { officialInstall } from './src/client/extend.js'",
       "export { installLocale } from './src/client/i18n.js'",
@@ -98,7 +98,7 @@ runInNewContext(outputFiles[0].text, {
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
 const {
-  MailCatalogRow, MailToolCell, ConnectorsPage, officialInstall, installLocale,
+  MailCatalogRow, MailToolCell, ConnectorToolCell, ConnectorsPage, officialInstall, installLocale,
 } = module.exports
 const render = () => { active = () => expand(MailCatalogRow(props)); rerender() }
 const renderCell = (cellProps) => { slots.length = 0; active = () => expand(MailToolCell(cellProps)); rerender() }
@@ -380,6 +380,201 @@ test('a sign-in found after a reload is drawn once, and a browser sign-in says w
   slots.length = 0
   renderPage(pageWith(github({ state: 'connecting', pending: { kind: 'browser', url: 'https://github.com/login/oauth' } })))
   assert.equal(pageText().split('Finish signing in in your browser.').length - 1, 1)
+})
+
+// GitHub's ways in (connectors.js GitHubWays), one order everywhere: Sign in with GitHub (device
+// flow, when the build carries Automagik's GitHub app), then the machine's gh account, then a token.
+// What the build lacks drops out; nothing says NOT SET UP while another way works.
+const noAppAuth = { kind: 'oauth', scopes: ['repo', 'read:org'], client: { id: '', deviceFlow: true }, token: true }
+const deviceAuth = { ...noAppAuth, client: { id: 'client', deviceFlow: true } }
+const ways = () => collect(n => n.type === 'button' && typeof n.props?.['data-way'] === 'string').map(n => n.props['data-way'])
+const DEAD_END = /NOT SET UP|needs an app client ID|Client ID/
+// The bundle runs in its own realm: compare what it was called with as plain data.
+const plain = value => JSON.parse(JSON.stringify(value))
+
+test('no client id and gh signed in: the gh account is offered, never the NOT SET UP dead end', async () => {
+  slots.length = 0
+  const calls = []
+  const actions = { connectorConnect: (id, body) => { calls.push([id, body]); return Promise.resolve({}) } }
+  const page = pageWith(github({ auth: noAppAuth, local: { login: 'octo' } }), actions)
+  renderPage(page)
+  // The tile says nothing is missing, and opens the app's view instead of a sign-in it cannot start.
+  assert.doesNotMatch(pageText(), DEAD_END)
+  sectionButton('Developer', 'Connect').props.onClick()
+  assert.deepEqual(calls, [], 'the tile adopts nothing on its own')
+  assert.doesNotMatch(pageText(), DEAD_END)
+  assert.deepEqual(ways(), ['gh', 'token'], 'no device sign-in without the app; gh first, the token last')
+  // The app's own view, drawn fresh (the stand-in React numbers hooks by render order).
+  slots.length = 0
+  renderPage({ ...page, id: 'github' })
+  assert.deepEqual(ways(), ['gh', 'token'])
+  assert.doesNotMatch(pageText(), DEAD_END)
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Sign in with GitHub').length, 0)
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Connect').length, 0, 'no Connect that would hit a dead end')
+  const gh = collect(n => n.props?.['data-way'] === 'gh')[0]
+  assert.equal(gh.props.title, 'Use the GitHub account already signed in on this machine (octo)')
+  click('Use octo (gh)')
+  await flush()
+  assert.deepEqual(plain(calls), [['github', { local: true, login: 'octo' }]], 'adopts only on the click, naming the login it showed')
+  click('Use a token instead')
+  assert.match(pageText(), /Create a token on GitHub/)
+})
+
+test('a connector card opens the Apps page straight on the app it asks for', () => {
+  slots.length = 0
+  renderPage({ ...pageWith(github({ auth: noAppAuth, local: { login: 'octo' } })), id: 'github' })
+  assert.deepEqual(ways(), ['gh', 'token'])
+})
+
+test('GitHub with no sign-in app and no machine login offers the token, never NOT SET UP', () => {
+  slots.length = 0
+  const calls = []
+  const page = pageWith(github({ auth: noAppAuth }), { connectorConnect: (...args) => { calls.push(args); return Promise.resolve({}) } })
+  renderPage(page)
+  assert.doesNotMatch(pageText(), DEAD_END)
+  // The tile opens the app's own view: nothing asks the host for a sign-in page it cannot open.
+  sectionButton('Developer', 'Connect').props.onClick()
+  assert.deepEqual(ways(), ['token'])
+  slots.length = 0
+  renderPage({ ...page, id: 'github' })
+  click('Paste a token')
+  assert.match(pageText(), /Create a token on GitHub/)
+  assert.deepEqual(calls, [])
+})
+
+test('GitHub with its sign-in app offers the device sign-in first, then gh, then a token, and follows it to the account', async () => {
+  slots.length = 0
+  opened.length = 0
+  clipboard.writeText = () => Promise.resolve()
+  const calls = []
+  const pending = github({ auth: deviceAuth, ...devicePending('ABCD-1234') })
+  const page = { ...pageWith(github({ auth: deviceAuth, local: { login: 'octo' } }), { connectorConnect: (id, body) => { calls.push([id, body]); return Promise.resolve({ connectors: [pending] }) } }), id: 'github' }
+  renderPage(page)
+  assert.deepEqual(ways(), ['device', 'gh', 'token'])
+  assert.ok(collect(n => n.props?.['data-way'] === 'device')[0].props.className.includes('bt-connector-primary'), 'the device sign-in is the primary way')
+  click('Sign in with GitHub')
+  await flush()
+  assert.deepEqual(plain(calls), [['github', {}]], 'the device sign-in sends no token and no login')
+  // The host's answer: the code to enter, the page to enter it on, and the wait.
+  page.roster = pageWith({ ...pending }).roster
+  rerender()
+  assert.equal(flatten(has('bt-connector-code')[0]).join(''), 'ABCD-1234')
+  assert.match(pageText(), /Waiting for sign-in…/)
+  assert.match(pageText(), /github\.com\/login\/device/)
+  assert.deepEqual(ways(), [], 'the ways step aside while the sign-in runs')
+  click('Open again')
+  assert.deepEqual(opened.slice(-1), ['https://github.com/login/device'])
+  // Signed in: the row names the account.
+  page.roster = pageWith(github({ auth: deviceAuth, state: 'ready', account: 'octo' })).roster
+  rerender()
+  assert.match(pageText(), /Connected as octo/)
+  assert.deepEqual(ways(), [])
+})
+
+test('a GitHub tile with a machine login opens its view instead of starting a sign-in', () => {
+  slots.length = 0
+  const calls = []
+  renderPage(pageWith(github({ auth: deviceAuth, local: { login: 'octo' } }), { connectorConnect: (...args) => { calls.push(args); return Promise.resolve({}) } }))
+  sectionButton('Developer', 'Connect').props.onClick()
+  assert.deepEqual(calls, [])
+  assert.deepEqual(ways(), ['device', 'gh', 'token'])
+})
+
+test('GitHub that must sign in again offers the same ways in, beside Disconnect', () => {
+  slots.length = 0
+  renderPage({ ...pageWith(github({ auth: deviceAuth, state: 'needs-sign-in', account: 'octo', local: { login: 'octo' } })), id: 'github' })
+  assert.deepEqual(ways(), ['device', 'gh', 'token'])
+  assert.ok(collect(n => n.type === 'button' && flatten(n).join('') === 'Disconnect').length > 0)
+  assert.doesNotMatch(pageText(), DEAD_END)
+})
+
+// The in-chat request_connector card (cells.js → ConnectorToolCell) draws GitHubWays itself.
+const requestRoster = (row, request = {}) => ({
+  byId: { s1: { id: 'b1', name: 'Chief' } },
+  connectors: { connectors: [row], mail: { accounts: [] } },
+  connectorRequests: { b1: [{ id: 'q1', callId: 'c1', sessionId: 's1', connectorId: 'github', name: 'GitHub', purpose: 'To read the **issues**', status: 'pending', ...request }] },
+})
+const renderRequest = (roster, actions) => { slots.length = 0; active = () => expand(ConnectorToolCell({ sessionId: 's1', callId: 'c1', done: false, roster, actions })); rerender() }
+
+test('the request_connector card offers the same ways in, in the same order, as Settings', () => {
+  for (const [auth, local, expected] of [
+    [deviceAuth, { login: 'octo' }, ['device', 'gh', 'token']],
+    [deviceAuth, undefined, ['device', 'token']],
+    [noAppAuth, { login: 'octo' }, ['gh', 'token']],
+    [noAppAuth, undefined, ['token']],
+  ]) {
+    const row = github({ auth, ...(local ? { local } : {}) })
+    renderRequest(requestRoster(row), {})
+    const inCard = ways()
+    assert.doesNotMatch(pageText(), DEAD_END)
+    slots.length = 0
+    renderPage({ ...pageWith(row), id: 'github' })
+    assert.deepEqual(ways(), inCard, 'Settings and the card agree')
+    assert.deepEqual(inCard, expected)
+  }
+})
+
+test('the GitHub request card adopts gh only on the click, runs the device sign-in in place, and dismisses', async () => {
+  opened.length = 0
+  clipboard.writeText = () => Promise.resolve()
+  const calls = []
+  const cancels = []
+  const pending = github({ auth: deviceAuth, ...devicePending('CARD-0001') })
+  const actions = {
+    connectorConnect: (id, body) => { calls.push([id, body]); return Promise.resolve({ connectors: [pending] }) },
+    connectorRequestCancel: (id) => { cancels.push(id); return Promise.resolve() },
+    openConnectors: () => { throw new Error('the GitHub card signs in where it is') },
+  }
+  const roster = requestRoster(github({ auth: deviceAuth, local: { login: 'octo' } }))
+  renderRequest(roster, actions)
+  // The Bot's purpose is plain text: nothing in it renders.
+  assert.equal(flatten(has('bt-connector-purpose')[0]).join(''), 'To read the **issues**')
+  assert.deepEqual(calls, [], 'drawing the card adopts nothing')
+  click('Use octo (gh)')
+  await flush()
+  assert.deepEqual(plain(calls), [['github', { local: true, login: 'octo' }]])
+  click('Sign in with GitHub')
+  await flush()
+  assert.deepEqual(plain(calls.at(-1)), ['github', {}])
+  // The host's answer reaches the card: the code, GitHub's page, and the live wait.
+  roster.connectors.connectors = [pending]
+  rerender()
+  assert.equal(flatten(has('bt-connector-code')[0]).join(''), 'CARD-0001')
+  assert.match(pageText(), /Waiting for sign-in…/)
+  assert.deepEqual(ways(), [])
+  click('Open again')
+  assert.deepEqual(opened.slice(-1), ['https://github.com/login/device'])
+  // Signed in: the host settles the request and the card ends on the account.
+  roster.connectors.connectors = [github({ auth: deviceAuth, state: 'ready', account: 'octo' })]
+  roster.connectorRequests.b1[0].status = 'connected'
+  renderRequest(roster, actions)
+  const said = collect(n => typeof n.props?.text === 'string').map(n => n.props.text).join(' ')
+  assert.match(said, /Connected as octo/)
+  // A pending card can be dismissed from its head.
+  roster.connectorRequests.b1[0].status = 'pending'
+  roster.connectors.connectors = [github({ auth: deviceAuth })]
+  renderRequest(roster, actions)
+  collect(n => n.type === 'button' && n.props?.className === 'dv-q-x')[0].props.onClick()
+  assert.deepEqual(plain(cancels), ['q1'])
+})
+
+test('a GitHub request card pastes a token as the last way in', async () => {
+  const calls = []
+  renderRequest(requestRoster(github({ auth: noAppAuth })), { connectorConnect: (id, body) => { calls.push([id, body]); return Promise.resolve({}) } })
+  click('Paste a token')
+  const input = collect(n => n.type === 'input')[0]
+  assert.ok(input, 'the token field')
+  assert.match(pageText(), /Create a token on GitHub/)
+  assert.deepEqual(calls, [])
+})
+
+test('another connector\'s request card still opens Settings on that app', () => {
+  let openedId = null
+  const roster = requestRoster({ id: 'notion', name: 'Notion', category: 'docs', auth: { kind: 'oauth' }, state: 'off' }, { connectorId: 'notion', name: 'Notion' })
+  renderRequest(roster, { openConnectors: (id) => { openedId = id }, connectorRequestCancel: () => Promise.resolve() })
+  assert.deepEqual(ways(), [])
+  click('Connect')
+  assert.equal(openedId, 'notion')
 })
 
 // --- the real Apps page: the Automagik overlay on top of upstream ----------

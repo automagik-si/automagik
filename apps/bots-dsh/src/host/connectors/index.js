@@ -14,6 +14,8 @@ import { CREDENTIAL_UNAVAILABLE } from './credential-key.js'
 import { credentialParts } from './credential-fields.js'
 import * as oauth from './oauth.js'
 import { createGateway, parseConnectorUrl } from './gateway.js'
+import { readLocalGitHub, readLocalLogin } from './github-local.js'
+import { withGitHubApp } from './github-app.js'
 import { sendCallbackPage } from './callback-page.js'
 import { install as installMail } from './mail/index.js'
 import { CONNECTOR_IDS } from '../capabilities.js'
@@ -26,6 +28,12 @@ const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const CHECK_TIMEOUT_MS = 15_000
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000
 const MAX_REQUESTS = 20
+// How often a view may re-read gh's hosts.yml for the login it offers (a file read, no gh run).
+const LOCAL_PROBE_MS = 10_000
+// Said instead of a dead end when this build carries no GitHub sign-in app.
+export const GITHUB_NO_SIGN_IN_PAGE = 'GitHub sign-in in the browser is not available in this build. Use the GitHub account on this machine or paste a token.'
+export const GITHUB_LOCAL_GONE = 'GitHub is no longer signed in on this machine. Sign in another way.'
+export const GITHUB_LOCAL_CHANGED = 'The GitHub account on this machine has changed. Check it and try again.'
 
 // Asks GitHub who the token belongs to. Any token GitHub accepts passes.
 export async function signIn(token, { api = 'https://api.github.com', fetch: request = fetch } = {}) {
@@ -57,17 +65,19 @@ export function install(rt) {
   const pendings = new Map()
   const refreshes = new Map()
   const gateways = { gw: null }
+  // The login gh is signed in to on this machine (never its token): { login, at, probing }.
+  const local = { login: null, at: 0, probing: null }
   const pluginP = { p: null }
 
   const entries = () => {
-    const list = [...CATALOG.filter(entry => entry.id !== 'github' || options !== null)]
+    const list = CATALOG.filter(entry => entry.id !== 'github' || options !== null).map(entry => withGitHubApp(entry))
     for (const [id, saved] of Object.entries(state.connectors ?? {})) {
       if (saved?.custom) list.push({ id, name: saved.custom.name, category: 'custom', about: saved.custom.url ?? saved.custom.command ?? '', auth: { kind: 'custom' }, custom: saved.custom })
     }
     return list
   }
   const entryFor = (id) => {
-    const catalog = entryOf(id)
+    const catalog = withGitHubApp(entryOf(id))
     // rt.config.github keeps its url/api overrides from the old single connector.
     if (catalog !== undefined && id === 'github' && options?.url !== undefined) {
       return { ...catalog, remote: { url: options.url } }
@@ -230,7 +240,7 @@ export function install(rt) {
       await fiber.await()
       if (stopped || mounts.get(id) !== mount) return
       statuses.delete(id)
-      settleRequests(id)
+      await settleRequests(id).catch(error => rt.warn('omni-ui: connector %s settle failed: %s', id, reason(error)))
     } catch (error) {
       if (attachment?.signal.aborted) return
       await unmount(id)
@@ -251,7 +261,8 @@ export function install(rt) {
   }
   const sync = (force = false) => {
     queue = queue.then(async () => {
-      if (force) { for (const id of mounts.keys()) await unmount(id) }
+      if (force === true) { for (const id of mounts.keys()) await unmount(id) }
+      else if (typeof force === 'string') await unmount(force)
       await reconcile()
     }).catch(error => rt.warn('omni-ui: connectors: %s', reason(error)))
     return queue
@@ -432,10 +443,7 @@ export function install(rt) {
   async function beginSignIn(id) {
     const entry = known(id)
     if (entry.auth.kind !== 'oauth') throw refusal('This connector does not sign in')
-    if (entry.auth.client?.deviceFlow && !entry.auth.client.id) {
-      statuses.set(id, { state: 'needs-client', error: 'NOT SET UP: configure an Automagik sign-in app' })
-      return
-    }
+    if (entry.auth.client?.deviceFlow && !entry.auth.client.id) throw refusal(GITHUB_NO_SIGN_IN_PAGE)
     if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
     await rt.loadSecrets()
     if (pendings.has(id)) await endPending(id)
@@ -676,8 +684,9 @@ export function install(rt) {
   const rowFor = (entry) => {
     const saved = state.connectors?.[entry.id]
     const status = rt.connectorCredentialsUnavailable(entry.custom) ? { state: 'error', error: CREDENTIAL_UNAVAILABLE }
-      : statuses.get(entry.id) ?? (entry.auth.client?.deviceFlow && !entry.auth.client.id && !hasCredential(entry.id) ? { state: 'needs-client', error: 'NOT SET UP: configure an Automagik sign-in app' } : undefined)
+      : statuses.get(entry.id)
     const connected = hasCredential(entry.id)
+    const localLogin = entry.id === 'github' && (!connected || status?.state === 'needs-sign-in') ? localGitHub() : null
     const remote = entry.custom === undefined || entry.custom.url !== undefined
     const state_ = status?.state ?? (connected && mounts.has(entry.id) ? 'ready' : connected ? 'connecting' : 'off')
     return {
@@ -695,7 +704,33 @@ export function install(rt) {
       tools: gateways.gw?.toolCount?.(entry.id) ?? 0,
       ...(entry.custom !== undefined ? { custom: true } : {}),
       ...(pendings.has(entry.id) ? { pending: pendings.get(entry.id).row } : {}),
+      ...(localLogin ? { local: { login: localLogin } } : {}),
     }
+  }
+
+  // --- the GitHub login already on this machine ----------------------------
+
+  // `github.local` (tests): a function standing in for gh, or false to never offer it.
+  // { token: false } asks only who is signed in; the real reader then never touches the token.
+  const readLocal = ({ token = true } = {}) => typeof options?.local === 'function' ? options.local({ token })
+    : token ? readLocalGitHub() : readLocalLogin()
+  // Who gh is signed in as, for the card: read now and then, never blocking a view.
+  // Only the login is read and kept; nothing reaches GitHub until the user clicks.
+  const probeLocal = (force = false) => {
+    if (options === null || options.local === false || stopped) return Promise.resolve(local.login)
+    if (local.probing !== null) return local.probing
+    if (!force && Date.now() - local.at < LOCAL_PROBE_MS) return Promise.resolve(local.login)
+    local.at = Date.now()
+    local.probing = (async () => {
+      const found = await readLocal({ token: false }).catch(() => undefined)
+      local.login = typeof found?.login === 'string' && found.login !== '' ? found.login : null
+      return local.login
+    })().finally(() => { local.probing = null })
+    return local.probing
+  }
+  const localGitHub = () => {
+    void probeLocal().catch(() => {})
+    return local.login
   }
 
   const connectorsView = () => ({
@@ -723,6 +758,32 @@ export function install(rt) {
         await sync()
         return connectorsView()
       }
+      // One click on "use the GitHub account already signed in on this machine".
+      if (entry.id === 'github' && body.local === true) {
+        // The same address checks as a pasted token, before gh's token is read at all.
+        const remote = entry.remote?.url
+        if (remote !== undefined && insecure(remote)) throw refusal('Connector addresses must start with https://')
+        if (options?.api !== undefined && insecure(options.api)) throw refusal('GitHub addresses must start with https://')
+        await rt.loadSecrets()
+        const found = await readLocal().catch(() => undefined)
+        if (typeof found?.token !== 'string' || found.token === '') {
+          local.login = null
+          throw refusal(GITHUB_LOCAL_GONE)
+        }
+        // GitHub says whose token it is; the card named an account, and only that one is taken.
+        const account = (await signIn(found.token, { api: options.api })).login
+        if (typeof body.login !== 'string' || body.login === '' || body.login !== account) {
+          local.login = account
+          local.at = Date.now()
+          throw refusal(GITHUB_LOCAL_CHANGED)
+        }
+        const remount = hasCredential(entry.id) || mounts.has(entry.id)
+        await writeSecret(tokenSecretOf(entry.id), found.token, 'GitHub connector')
+        await saveState(entry.id, { account, login: account, via: 'gh', connectedAt: Date.now() })
+        if (remount) statuses.delete(entry.id)
+        await sync(remount ? entry.id : false)
+        return connectorsView()
+      }
       const token = typeof body.token === 'string' ? body.token.trim() : ''
       if (token !== '') {
         const remote = entry.remote?.url
@@ -732,12 +793,14 @@ export function install(rt) {
         let account
         if (entry.id === 'github') account = (await signIn(token, { api: options.api })).login
         else if (entry.whoami !== undefined) account = await readAccount(entry.id, entry, token)
+        const remount = hasCredential(entry.id) || mounts.has(entry.id)
         await writeSecret(tokenSecretOf(entry.id), token, `${entry.name} connector`)
         await saveState(entry.id, { account, ...(entry.id === 'github' ? { login: account } : {}), connectedAt: Date.now() })
-        await sync()
+        if (remount) statuses.delete(entry.id)
+        await sync(remount ? entry.id : false)
         return connectorsView()
       }
-      if (entry.id === 'github' && (entry.auth.client?.id ?? '') === '') throw refusal('NOT SET UP: configure an Automagik sign-in app or paste a token')
+      if (entry.id === 'github' && (entry.auth.client?.id ?? '') === '') throw refusal(GITHUB_NO_SIGN_IN_PAGE)
       await beginSignIn(entry.id)
       return connectorsView()
     },
@@ -900,6 +963,7 @@ export function install(rt) {
   ctx.effect(() => {
     stopped = false
     void rt.load().then(() => rt.loadSecrets()).then(() => sync())
+    void probeLocal(true).catch(() => {})
     return () => {
       stopped = true
       for (const pending of pendings.values()) if (pending.timer !== undefined) clearTimeout(pending.timer)
