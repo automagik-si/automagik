@@ -451,6 +451,12 @@ fn merge_usage_row(
     coverage_partial: bool,
 ) -> Value {
     let mut out = rows[0].clone();
+    // A query row's optional pull request and working folder's repo (issue 2542) are one
+    // machine's view: fleet contract 1 carries neither.
+    if let Some(o) = out.as_object_mut() {
+        o.remove("pr");
+        o.remove("cwd_repo");
+    }
     let contributing: Vec<&Value> = rows
         .iter()
         .copied()

@@ -1109,6 +1109,79 @@ fn otter_claude(cwd: &str) -> Usage {
     .cheap(HAIKU, [3, 12, 0, 0, 9948, 0])
 }
 
+/// A `pr` row as Herdr's sweep writes it for the checkout at [`ROOT`], with the fields the meter
+/// must never read (title, author, address).
+pub fn pr_row(branch: &str, pr: i64, state: &str, opened: &str, at: &str) -> String {
+    serde_json::json!({
+        "event": "pr", "project": ROOT, "branch": branch, "task": null, "pr": pr, "state": state,
+        "first_commit_at": null, "opened_at": opened, "merged_at": null, "closed_at": null,
+        "core": MACHINE, "at": at,
+        "title": "FAKE-PR-TITLE", "author": "fake-author",
+        "url": format!("https://example.com/acme/widgets/pull/{pr}")
+    })
+    .to_string()
+}
+
+/// The branches `branch-pr.json` names: with a pull request and usage, usage alone, a pull
+/// request alone, and neither.
+pub const BRANCH_PR_BRANCHES: [&str; 4] = [
+    "feat/gn-81-both",
+    "feat/gn-82-usage",
+    "feat/gn-83-pr",
+    "feat/gn-84-none",
+];
+
+/// `branch-pr.json` (issue 2542): branch rows carry the branch's pull request and the repo the
+/// usage was counted under where the store knows them. The first branch had a pull request
+/// opened, closed and another opened after it: the earliest opened is the one named.
+pub fn branch_prs() -> Scene {
+    let mut s = Scene::migrated("2026-09-11T23:30:00Z", &[]);
+    let [both, usage, pr_only, _] = BRANCH_PR_BRANCHES;
+    s.add(
+        Usage::new(
+            H::Claude,
+            "s-pr-81",
+            ROOT,
+            Some(both),
+            at(&["2026-11-03T10", "2026-11-04T10", "2026-11-05T10"]),
+        )
+        .tokens([30000, 600000, 20000, 0, 15000, 3000]),
+    );
+    s.add(
+        Usage::new(
+            H::Claude,
+            "s-pr-82",
+            ROOT,
+            Some(usage),
+            at(&["2026-11-06T14", "2026-11-07T14"]),
+        )
+        .tokens([12000, 200000, 8000, 0, 6000, 1000]),
+    );
+    s.ledger_row(pr_row(
+        both,
+        185,
+        "open",
+        "2026-11-06T09:00:00Z",
+        "2026-11-06T09:05:00Z",
+    ));
+    s.ledger_row(pr_row(
+        both,
+        181,
+        "closed",
+        "2026-11-04T12:00:00Z",
+        "2026-11-05T08:00:00Z",
+    ));
+    s.ledger_row(pr_row(
+        pr_only,
+        183,
+        "open",
+        "2026-11-07T16:00:00Z",
+        "2026-11-07T16:05:00Z",
+    ));
+    s.sync();
+    s
+}
+
 /// `actor-ledger-branch.json`: one branch, a Claude worker's logged usage (its session) beside a
 /// dsh-tui worker's, whose branch comes from its start row (its worktree).
 pub fn ledger_branch() -> Scene {
@@ -1526,6 +1599,7 @@ pub fn answer(name: &str) -> Option<(u8, String)> {
         "task-rows" => tasks().query(&task_args(&["feat/gn-41-pager", "feat/gn-42-cache"])),
         "task-ambiguous" => tasks_ambiguous().query(&task_args(&["feat/gn-51-a", "feat/gn-51-b"])),
         "task-no-labels" => tasks_no_labels().query(&task_args(&["feat/gn-60-plain"])),
+        "branch-pr" => branch_prs().query(&args(false, &BRANCH_PR_BRANCHES)),
         _ => return None,
     })
 }

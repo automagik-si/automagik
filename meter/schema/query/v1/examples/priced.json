@@ -191,7 +191,8 @@
           "claude-code"
         ]
       },
-      "incomplete_sources": []
+      "incomplete_sources": [],
+      "cwd_repo": "example.com/acme/widgets"
     },
     {
       "branch": "fix/gn-14-retry",
@@ -284,7 +285,8 @@
           "codex"
         ]
       },
-      "incomplete_sources": []
+      "incomplete_sources": [],
+      "cwd_repo": "example.com/acme/widgets"
     }
   ]
 }

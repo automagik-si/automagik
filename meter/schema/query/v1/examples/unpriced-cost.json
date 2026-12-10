@@ -191,7 +191,8 @@
           "claude-code"
         ]
       },
-      "incomplete_sources": []
+      "incomplete_sources": [],
+      "cwd_repo": "example.com/acme/widgets"
     }
   ]
 }

@@ -699,3 +699,17 @@ fn error_caps_carry_omitted_group_counts_and_event_counts() {
     assert_eq!(e["by_task_omitted_count"], 15);
     assert_eq!(e["run_failed"]["state"], "partial");
 }
+
+/// A query row's optional pull request and working folder's repo (issue 2542) are one machine's
+/// view: the merged row carries neither, so fleet contract 1 is unchanged.
+#[test]
+fn merged_rows_carry_no_pr_or_cwd_repo() {
+    let mut a = usage_input("branch", "machine-a1b2c3");
+    a["rows"][0]["pr"] = json!(181);
+    assert!(a["rows"][0]["cwd_repo"].is_string(), "{a}");
+    let b = usage_input("branch", "machine-d4e5f6");
+    let v = usage(&[a, b], &[]);
+    for r in v["rows"].as_array().unwrap() {
+        assert!(r.get("pr").is_none() && r.get("cwd_repo").is_none(), "{r}");
+    }
+}

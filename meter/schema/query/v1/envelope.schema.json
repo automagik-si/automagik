@@ -678,9 +678,22 @@
           }
         },
         "activity": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/activity" }] },
-        "incomplete_sources": { "type": "array", "items": { "type": "string" } }
+        "incomplete_sources": { "type": "array", "items": { "type": "string" } },
+        "pr": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional (issue 2542): the branch's pull request number as Herdr recorded it in the store, whatever the row's state; with several on the branch, the earliest opened, as usagemeter outcomes picks. Absent when the store records none."
+        },
+        "cwd_repo": {
+          "$ref": "#/$defs/repo",
+          "description": "Optional (issue 2542): the repo the row's usage was counted under, as the meter resolved it from each call's working folder: query.repo or one of its aliases. Absent when the row has no usage, when its usage came from more than one of them, or when the row's 2,304-byte bound has no room left for it once every model is out (a branch and a repo at their longest)."
+        }
       },
       "allOf": [
+        {
+          "if": { "required": ["cwd_repo"] },
+          "then": { "properties": { "tokens": { "type": "object", "properties": { "total": { "minimum": 1 } } } } }
+        },
         {
           "if": { "anyOf": [{ "properties": { "state": { "const": "zero" } } }, { "properties": { "tokens": { "type": "null" } } }] },
           "then": { "properties": { "models": { "type": "array", "maxItems": 0 }, "models_omitted": { "const": 0 } } }
