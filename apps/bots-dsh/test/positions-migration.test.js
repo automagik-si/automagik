@@ -44,11 +44,12 @@ test('linked legacy operators retain preferences and explicit role decisions', (
   assert.equal(bot.computer.level, 'view')
   assert.deepEqual(bot.roles, [pin])
   assert.deepEqual(patch.legacyTaskStart, [])
-  assert.deepEqual(patch.positionsFrom.omni.operators, ['a'])
-  assert.ok(bot.denyTools.includes('bash'))
+  // RFC 0050 amendment: the chief is never a legacy Omni operator; it keeps only its own denials.
+  assert.deepEqual(patch.positionsFrom.omni.operators, [])
+  assert.ok(!bot.denyTools.includes('bash'))
   assert.ok(bot.denyTools.includes('schedule_edit'))
-  assert.ok(bot.denyTools.includes('office_render'))
-  assert.ok(!bot.filesMirror.added.includes('read'))
+  assert.ok(!bot.denyTools.includes('office_render'))
+  assert.ok(!(bot.filesMirror?.added ?? []).includes('read'))
   assert.ok(!bot.denyTools.includes('start_task'))
 })
 

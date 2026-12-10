@@ -245,6 +245,16 @@ seat `kind: "main"` retain their meanings.
   force. Show an existing pin whose provider is unavailable as missing and withhold its grants. During
   migration, write a new attachment only when a shipped provider or compatible host adapter can serve it
   under the committed policy. Otherwise retain the compatible legacy entry and recheck on registration.
+- **The chief keeps full access (amendment).** The chief (every Main Bot) and any Bot with the Orchestrator
+  role are never legacy Omni operators: the linked selector, the recorded operator set, the reconciler and
+  the native-tools lock skip them, so they keep Terminal, Files, subagents, workflows, jobs and their CLI's
+  native tools while Omni is linked. Only `kind: 'omni'` Bots keep the legacy strip until a certified
+  provider takes over. A team saved with the strip on such a Bot has it lifted once, durably, on load:
+  only the names the strip recorded (`legacyOmniDenials`, and the Files mirror's `added` while its digest
+  matches) leave the deny list; an owner-written denial stays, and a stale Files mirror keeps its file
+  denials for the owner to review. A full-access chief or Orchestrator on a coding CLI runs with the CLI's
+  own tools by default until the owner turns the switch off, and Details never promises full access while
+  any of its tools are cut.
 - **Provider handoff.** New Omni channels and canvas use `rt.omniRolePolicyReady(botId)` to check a compatible
   registered provider and current committed host policy for that Bot. It is independent of role membership and
   false at startup until proven, or after authority is lost. A certified Bot without Omni receives no legacy

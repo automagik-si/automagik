@@ -2604,10 +2604,12 @@ test('Omni handoff requires provider-owned methods and supplies a frozen policy 
   assert.ok(Object.isFrozen(received) && Object.isFrozen(received.provider))
 })
 
+// RFC 0050 amendment: the chief is never a legacy operator; a kind omni Bot carries the coverage.
 test('linked legacy Omni keeps durable coverage after provider disappearance', async t => {
   const h = start({ version: 2, mainBotIds: ['a'], bots: {
     a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1, shell: true, denyTools: ['bash'], computer: { level: 'view' } },
     b: { id: 'b', name: 'Beta', sessionId: 'b', createdAt: 2 },
+    o: { id: 'o', name: 'Omni', sessionId: 'o', createdAt: 3, kind: 'omni', shell: true, computer: { level: 'view' } },
   } })
   t.after(h.stop)
   let provider = { omniNamed: () => true }
@@ -2617,20 +2619,23 @@ test('linked legacy Omni keeps durable coverage after provider disappearance', a
   const path = join(h.home, 'state.json')
   const saved = () => JSON.parse(readFileSync(path))
   assert.equal(saved().positions, 1)
-  assert.deepEqual(saved().positionsFrom.omni.operators, ['a'])
-  assert.equal(saved().bots.a.shell, true)
-  assert.equal(saved().bots.a.computer.level, 'view')
-  assert.ok(saved().bots.a.denyTools.includes('bash'))
+  assert.deepEqual(saved().positionsFrom.omni.operators, ['o'])
+  assert.deepEqual(saved().bots.a.denyTools, ['bash'])
+  assert.equal(saved().bots.a.legacyOmniDenials, undefined)
+  assert.equal(saved().bots.o.shell, true)
+  assert.equal(saved().bots.o.computer.level, 'view')
+  assert.ok(saved().bots.o.denyTools.includes('bash'))
   assert.equal(rt.legacyTaskAuthority('a'), false)
   const before = readFileSync(path)
   assert.equal((await h.call('set-chief', { id: 'b' })).ok, false)
   assert.deepEqual(readFileSync(path), before)
   provider = undefined
-  assert.equal(rt.recordedOmniOperator('a'), true)
-  assert.equal(rt.effectiveBotSwitches(rt.botOf('a')).files, false)
-  const withoutBash = saved().bots.a.denyTools.filter(name => name !== 'bash')
-  for (const patch of [{ switches: { files: true } }, { denyTools: [] }, { denyTools: null }, { denyTools: withoutBash }, { name: 'Alpha', denyTools: [] }, { name: 'Alpha', denyTools: withoutBash }]) {
-    assert.equal((await h.call('update-bot', { id: 'a', ...patch })).ok, false)
+  assert.equal(rt.recordedOmniOperator('a'), false)
+  assert.equal(rt.recordedOmniOperator('o'), true)
+  assert.equal(rt.effectiveBotSwitches(rt.botOf('o')).files, false)
+  const withoutBash = saved().bots.o.denyTools.filter(name => name !== 'bash')
+  for (const patch of [{ switches: { files: true } }, { denyTools: [] }, { denyTools: null }, { denyTools: withoutBash }, { name: 'Omni', denyTools: [] }, { name: 'Omni', denyTools: withoutBash }]) {
+    assert.equal((await h.call('update-bot', { id: 'o', ...patch })).ok, false)
   }
   assert.deepEqual(readFileSync(path), before)
 })
@@ -2643,22 +2648,31 @@ const omniRetrySeed = () => ({
 })
 
 test('late Omni registration retries durable positions and refreshes resolved tool scopes', async t => {
-  const h = start(omniRetrySeed(), { config: { omni: { url: 'http://127.0.0.1:1' } } })
+  // RFC 0050 amendment: the scopes narrow for the kind omni Bot, never for the chief.
+  const seed = omniRetrySeed()
+  seed.bots.c.kind = 'omni'
+  const h = start(seed, { config: { omni: { url: 'http://127.0.0.1:1' } } })
   t.after(h.stop)
   let provider
   const installed = { omniNamed: () => true }
   const served = ['bash', 'office_render', 'start_task', 'fixture_noop']
   const masks = new Set()
-  const agent = { id: 'a', session: { id: 'a' }, ctx: { tools: {
-    restrict({ deny }) {
-      const held = new Set(deny)
-      masks.add(held)
-      return () => masks.delete(held)
-    },
-  } } }
-  const hidden = name => [...masks].some(mask => mask.has(name))
+  const scoped = id => {
+    const held = new Set()
+    return { held, agent: { id, session: { id }, ctx: { tools: {
+      restrict({ deny }) {
+        for (const name of deny) held.add(name)
+        masks.add(held)
+        return () => masks.delete(held)
+      },
+    } } } }
+  }
+  const omni = scoped('c')
+  const chief = scoped('a')
+  const agent = omni.agent
+  const hidden = name => omni.held.has(name) && masks.has(omni.held)
   const get = h.ctx.get
-  h.ctx.get = name => name === 'omniChannels' ? provider : name === 'agents' ? { list: () => [agent] } : get(name)
+  h.ctx.get = name => name === 'omniChannels' ? provider : name === 'agents' ? { list: () => [omni.agent, chief.agent] } : get(name)
   h.ctx.tools.view = () => ({ restrictableNames: served, knownNames: served })
   h.ctx.tools.schemas = () => served.filter(name => !hidden(name)).map(name => ({ name }))
   const path = join(h.home, 'state.json')
@@ -2691,6 +2705,9 @@ test('late Omni registration retries durable positions and refreshes resolved to
   const snapshot = JSON.parse(committed)
   assert.equal(snapshot.chiefId, 'a')
   assert.equal(snapshot.positions, 1)
+  assert.deepEqual(snapshot.positionsFrom.omni.operators, ['c'])
+  assert.equal(snapshot.bots.a.legacyOmniDenials, undefined)
+  for (const name of ['bash', 'office_render', 'start_task']) assert.equal(chief.held.has(name), false, name)
   for (const name of ['bash', 'office_render', 'start_task']) assert.equal(hidden(name), true, name)
   assert.equal(hidden('fixture_noop'), false)
   const guard = h.ctx.listeners.get('tools/execute')[0]
@@ -3183,7 +3200,8 @@ test('a Solver refuses a local library pet before and after ordinary adoption', 
   assert.deepEqual(host.state().bots.w2.avatar, { shape: 'frog' })
 })
 
-test('linking Omni after positions v1 reconciles Chief coverage in-process without blocking non-computer tools', async t => {
+// RFC 0050 amendment: linking Omni no longer covers the chief; its tools stay whole.
+test('linking Omni after positions v1 leaves the Chief its tools in-process', async t => {
   const h = start()
   t.after(h.stop)
   let linked = false
@@ -3220,36 +3238,34 @@ test('linking Omni after positions v1 reconciles Chief coverage in-process witho
   // Omni links mid-process while omniChannels is already loaded (no restart, no internal/service).
   writeFileSync(join(h.home, 'omni.json'), JSON.stringify({ url: 'http://127.0.0.1:8882' }))
   linked = true
-  assert.equal(rt.omniPolicyUnavailable(chiefId), true)
-  // First non-computer tool call reconciles legacy Omni coverage durably and succeeds.
+  assert.equal(rt.omniPolicyUnavailable(chiefId), false)
   assert.equal(await guard(exec('fixture_noop'), noEffect), 'ran')
   assert.equal(dispatched, 1)
-  assert.equal(rt.omniPolicyUnavailable(chiefId), false)
-  assert.equal(rt.recordedOmniOperator(chiefId), true)
-  assert.equal(rt.effectiveBotSwitches(rt.botOf(chiefId)).files, false)
-  const covered = JSON.parse(readFileSync(path))
-  assert.equal(covered.bots[chiefId].legacyOmniCovered, true)
-  assert.ok(covered.bots[chiefId].denyTools.includes('bash'))
-  // Computer tools and start_task stay denied.
-  await assert.rejects(guard(exec('bash'), noEffect), /bash/)
-  await assert.rejects(guard(exec('office_render'), noEffect), /office_render/)
-  await assert.rejects(taskGuard(exec('start_task'), noEffect), /Omni policy/)
-  assert.equal(dispatched, 1)
+  assert.equal(rt.recordedOmniOperator(chiefId), false)
+  const kept = JSON.parse(readFileSync(path))
+  assert.equal(kept.bots[chiefId].legacyOmniCovered, undefined)
+  assert.equal(kept.bots[chiefId].legacyOmniDenials, undefined)
+  assert.ok(!(kept.bots[chiefId].denyTools ?? []).includes('bash'))
+  // Computer tools and start_task stay the chief's.
+  assert.equal(await guard(exec('bash'), noEffect), 'ran')
+  assert.equal(await guard(exec('office_render'), noEffect), 'ran')
+  assert.equal(await taskGuard(exec('start_task'), noEffect), 'ran')
+  assert.equal(dispatched, 4)
+  for (const name of ['bash', 'office_render', 'start_task']) assert.equal(hidden(name), false, name)
 
-  // Provider disappearance (even with omni.json absent) preserves durable coverage and fails closed on set-chief.
+  // Provider disappearance (even with omni.json absent) changes nothing for the chief.
   rmSync(join(h.home, 'omni.json'))
   provider = undefined
-  assert.equal(rt.positionOmniLink(), undefined)
-  assert.equal(rt.recordedOmniOperator(chiefId), true)
+  // No Bot was ever covered: no legacy history, so the link reads as unlinked.
+  assert.equal(rt.positionOmniLink(), false)
+  assert.equal(rt.recordedOmniOperator(chiefId), false)
   assert.equal(rt.omniPolicyUnavailable(chiefId), false)
   assert.equal(await guard(exec('fixture_noop'), noEffect), 'ran')
-  assert.equal(dispatched, 2)
-  assert.equal((await h.call('update-bot', { id: chiefId, switches: { files: true } })).ok, false)
-  const other = await rt.createBot({ name: 'Beta', pickModel: true })
-  assert.equal((await h.call('set-chief', { id: other.id })).ok, false)
+  assert.equal(dispatched, 5)
 })
 
-test('omni.json without omniChannels fails closed until provider registers or omni.json is removed', async t => {
+// RFC 0050 amendment: the chief is never held while Omni's linkage is unknown.
+test('omni.json without omniChannels does not hold the Chief, before or after the provider registers', async t => {
   const h = start()
   t.after(h.stop)
   let provider
@@ -3265,28 +3281,31 @@ test('omni.json without omniChannels fails closed until provider registers or om
   const noEffect = async () => 'ran'
 
   writeFileSync(join(h.home, 'omni.json'), '{}')
-  assert.equal(rt.omniPolicyUnavailable(chiefId), true)
-  await assert.rejects(guard(exec('fixture_noop'), noEffect), /could not confirm this Session's rules/)
+  assert.equal(rt.omniPolicyUnavailable(chiefId), false)
+  assert.equal(await guard(exec('fixture_noop'), noEffect), 'ran')
   assert.deepEqual(readFileSync(path), before)
 
-  // Removing omni.json while never covered immediately unblocks the Chief.
   rmSync(join(h.home, 'omni.json'))
   assert.equal(rt.omniPolicyUnavailable(chiefId), false)
   assert.equal(await guard(exec('fixture_noop'), noEffect), 'ran')
 
-  // Re-creating omni.json and registering omniChannels reconciles coverage durably.
+  // Re-creating omni.json and registering omniChannels covers no one: the chief keeps bash.
   writeFileSync(join(h.home, 'omni.json'), '{}')
   provider = { omniNamed: () => true }
   await h.ctx.emitAsync('internal/service', 'omniChannels')
   assert.equal(rt.omniPolicyUnavailable(chiefId), false)
   assert.equal(await guard(exec('fixture_noop'), noEffect), 'ran')
-  await assert.rejects(guard(exec('bash'), noEffect), /bash/)
+  assert.equal(await guard(exec('bash'), noEffect), 'ran')
+  assert.equal(JSON.parse(readFileSync(path)).bots[chiefId].legacyOmniCovered, undefined)
 })
 
-test('confirmed Omni unlink requires durable persistence, does not resurrect demoted operators, and re-covers on re-link', async t => {
+// RFC 0050 amendment: Main Bots are never covered, linked or not; a kind omni Bot carries the
+// legacy coverage through unlink and re-link.
+test('confirmed Omni unlink requires durable persistence, never covers Main Bots, and re-covers the omni Bot on re-link', async t => {
   const h = start({ version: 2, mainBotIds: ['a', 'b'], bots: {
     a: { id: 'a', name: 'Alpha', sessionId: 'a', createdAt: 1, shell: true, computer: { level: 'view' } },
     b: { id: 'b', name: 'Beta', sessionId: 'b', createdAt: 2, shell: true },
+    o: { id: 'o', name: 'Omni', sessionId: 'o', createdAt: 3, kind: 'omni', shell: true },
   } })
   t.after(h.stop)
   let linked = true
@@ -3296,57 +3315,54 @@ test('confirmed Omni unlink requires durable persistence, does not resurrect dem
   await rt.load()
   const path = join(h.home, 'state.json')
   assert.equal(JSON.parse(readFileSync(path)).positions, 1)
-  assert.equal(rt.recordedOmniOperator('a'), true)
-  assert.equal(rt.recordedOmniOperator('b'), true)
-  // Demote secondary Main Bot b while linked (b stays recorded until unlink).
+  assert.equal(rt.recordedOmniOperator('a'), false)
+  assert.equal(rt.recordedOmniOperator('b'), false)
+  assert.equal(rt.recordedOmniOperator('o'), true)
   assert.equal((await h.call('set-main', { id: 'b', main: false })).ok, true)
-  assert.equal((await h.call('update-bot', { id: 'a', switches: { files: true } })).ok, false)
+  assert.equal(rt.recordedOmniOperator('b'), false)
+  assert.equal((await h.call('update-bot', { id: 'o', switches: { files: true } })).ok, false)
 
   // While stateWriteProof is held, confirmed unlink cannot persist and must NOT lift restrictions.
   linked = false
   assert.equal(rt.omniConfirmedUnlinked(), true)
   const proof = rt.stateWriteProof
   rt.stateWriteProof = () => 'held'
-  assert.equal((await h.call('update-bot', { id: 'a', switches: { files: true } })).ok, false)
-  assert.equal(rt.recordedOmniOperator('a'), true)
+  assert.equal((await h.call('update-bot', { id: 'o', switches: { files: true } })).ok, false)
+  assert.equal(rt.recordedOmniOperator('o'), true)
   rt.stateWriteProof = proof
 
-  // Once steady, owner updates persist legacyOmniFromRetired durably and succeed for both a and demoted b.
-  const withoutBashA = rt.botOf('a').denyTools.filter(name => name !== 'bash')
-  const withoutBashB = rt.botOf('b').denyTools.filter(name => name !== 'bash')
-  assert.equal((await h.call('update-bot', { id: 'a', denyTools: withoutBashA })).ok, true)
+  // Once steady, owner updates persist legacyOmniFromRetired durably and succeed.
+  const withoutBash = rt.botOf('o').denyTools.filter(name => name !== 'bash')
+  assert.equal((await h.call('update-bot', { id: 'o', denyTools: withoutBash })).ok, true)
+  assert.equal((await h.call('update-bot', { id: 'o', switches: { files: true } })).ok, true)
   assert.equal((await h.call('update-bot', { id: 'a', switches: { files: true } })).ok, true)
-  assert.equal((await h.call('update-bot', { id: 'b', denyTools: withoutBashB })).ok, true)
-  assert.equal((await h.call('update-bot', { id: 'b', switches: { files: true } })).ok, true)
   const afterUnlink = JSON.parse(readFileSync(path))
   assert.equal(afterUnlink.legacyOmniFromRetired, true)
+  assert.equal(afterUnlink.bots.o.legacyOmniCovered, undefined)
   assert.equal(afterUnlink.bots.a.legacyOmniCovered, undefined)
-  assert.equal(afterUnlink.bots.b.legacyOmniCovered, undefined)
 
-  // Removing the omniChannels plugin after confirmed unlink must not re-brick the Chief or demoted b.
+  // Removing the omniChannels plugin after confirmed unlink must not re-brick anyone.
   provider = undefined
   assert.equal(rt.positionOmniLink(), false)
-  assert.equal(rt.recordedOmniOperator('a'), false)
-  assert.equal(rt.recordedOmniOperator('b'), false)
-  assert.equal(rt.omniPolicyUnavailable('a'), false)
-  assert.equal(rt.omniPolicyUnavailable('b'), false)
+  for (const id of ['a', 'b', 'o']) {
+    assert.equal(rt.recordedOmniOperator(id), false, id)
+    assert.equal(rt.omniPolicyUnavailable(id), false, id)
+  }
   const guard = h.ctx.listeners.get('tools/execute')[0]
   const exec = (id, name) => ({ name, agent: { id, session: { id } }, callId: 'fixture', arguments: {} })
-  assert.equal(await guard(exec('a', 'fixture_noop'), async () => 'ran'), 'ran')
-  assert.equal(await guard(exec('b', 'fixture_noop'), async () => 'ran'), 'ran')
+  for (const id of ['a', 'b', 'o']) assert.equal(await guard(exec(id, 'fixture_noop'), async () => 'ran'), 'ran', id)
 
-  // Re-linking Omni covers active Main Bot a without resurrecting demoted ordinary bot b.
+  // Re-linking Omni covers the omni Bot again, never a Main Bot or the demoted b.
   provider = { omniNamed: () => true }
   await h.ctx.emitAsync('internal/service', 'omniChannels')
   const relinked = JSON.parse(readFileSync(path))
   assert.equal(relinked.legacyOmniFromRetired, true)
-  assert.equal(relinked.bots.a.legacyOmniCovered, true)
+  assert.equal(relinked.bots.o.legacyOmniCovered, true)
+  assert.ok(relinked.bots.o.denyTools.includes('bash'))
+  assert.equal(relinked.bots.a.legacyOmniCovered, undefined)
   assert.equal(relinked.bots.b.legacyOmniCovered, undefined)
-  assert.ok(relinked.bots.a.denyTools.includes('bash'))
-  assert.equal(rt.omniPolicyUnavailable('a'), false)
-  assert.equal(rt.omniPolicyUnavailable('b'), false)
-  assert.equal(rt.recordedOmniOperator('b'), false)
-  assert.equal(await guard(exec('a', 'fixture_noop'), async () => 'ran'), 'ran')
+  for (const id of ['a', 'b', 'o']) assert.equal(rt.omniPolicyUnavailable(id), false, id)
+  assert.equal(await guard(exec('a', 'bash'), async () => 'ran'), 'ran')
   assert.equal(await guard(exec('b', 'fixture_noop'), async () => 'ran'), 'ran')
-  await assert.rejects(guard(exec('a', 'bash'), async () => 'ran'), /bash/)
+  await assert.rejects(guard(exec('o', 'bash'), async () => 'ran'), /bash/)
 })

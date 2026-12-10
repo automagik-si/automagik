@@ -129,8 +129,8 @@ test('(a2) managed Bots are not written by the upgrade and stay locked after it'
 
 // EDD-1: a Main Bot with Omni configured is written off once by the upgrade, even while the
 // `omniChannels` service is not registered yet at host start (`omniLinked()` still false), so a
-// stored ON cannot reach its groups, tasks or scheduled Sessions in that window. The `managed`
-// line itself stays as it was.
+// stored ON cannot reach its groups, tasks or scheduled Sessions in that window. Since the
+// RFC 0050 amendment a linked Omni no longer locks the chief (`managed`): the switch stays its own.
 test('(a3) a Main Bot with Omni configured is written off once, even before Omni is linked',
   async t => {
   const cases = [
@@ -141,7 +141,7 @@ test('(a3) a Main Bot with Omni configured is written off once, even before Omni
     ['Omni URL in the config', h => {
       h.rt.config = { omni: { url: 'http://omni.invalid' } }
     }, undefined],
-    ['Omni linked', h => { h.rt.omniLinked = () => true }, 'managed'],
+    ['Omni linked', h => { h.rt.omniLinked = () => true }, undefined],
   ]
   for (const [label, configure, block] of cases) {
     const main = on('main')
@@ -334,4 +334,16 @@ test('(e) until the check runs where the team is written, the old locks stay', a
   assert.equal(broken.rt.nativeToolsBlock(broken.rt.botOf('omni')), 'managed')
   assert.equal(broken.rt.botOf('omni').nativeTools, true)
   assert.equal(broken.rt.nativeToolsFor('chat-omni'), false)
+})
+
+test('(f) nativeToolsBotOn is read-only: it does not run the upgrade, save, or warn', async t => {
+  const h = host(t, { bots: [{ id: 'plain', model: CLAUDE }, on('shared', SHARED)] })
+  delete h.rt.ctx.registry
+  assert.equal(h.rt.nativeToolsBotOn('plain'), false)
+  assert.equal(h.rt.nativeToolsBotOn('shared'), false)
+  assert.equal(h.rt.state.nativeToolsLocksRetired, undefined)
+  assert.equal(h.rt.botOf('shared').nativeTools, true)
+  assert.equal(h.warns.length, 0)
+  await Promise.resolve()
+  assert.equal(h.saves.length, 0)
 })

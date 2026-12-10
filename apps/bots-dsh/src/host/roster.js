@@ -1126,6 +1126,18 @@ export function install(rt) {
     return model || setup ? withModelChange(id, run, speed || effortOnly || hasCompanion || setup || options?.admit !== undefined || actorId !== undefined) : run()
   }
 
+  // Terminal on lifts an owner bash denial: the switch reads it (switchesOf), so one source
+  // of truth. Files keeps its own mirror rules (filesDenyMirror, filesMirrorState).
+  function switchOnDenials(bot, settings) {
+    const denied = Array.isArray(bot.denyTools) ? bot.denyTools : []
+    if (settings.shell !== true || !denied.includes('bash')) return undefined
+    const mirror = filesMirrorState(bot)
+    if (mirror === 'stale') return undefined
+    const explicit = mirror === 'off' ? denied.filter(name => !bot.filesMirror.added.includes(name)) : denied
+    const next = explicit.filter(name => name !== 'bash')
+    return next.length > 0 ? next : null
+  }
+
   function submittedDenials(bot, value) {
     const names = cleanDenyTools(value)
     if (!Array.isArray(names) || filesMirrorState(bot) !== 'off') return names
@@ -1142,7 +1154,8 @@ export function install(rt) {
     const omniHeldDenials = id => rt.recordedOmniOperator?.(id)
       || (state.positions === 1 && (rt.legacyOmniRestrictions?.(id) || rt.omniPolicyUnavailable?.(id)))
     const settings = switchPatch(patch)
-    const replacement = submittedDenials(bot, patch.denyTools)
+    const replacement = patch.denyTools === undefined && !omniHeldDenials(bot.id)
+      ? switchOnDenials(bot, settings) : submittedDenials(bot, patch.denyTools)
     if (replacement !== undefined && omniHeldDenials(bot.id)
       && LEGACY_OMNI_DENIALS.some(name => !(replacement ?? []).includes(name))) {
       throw refusal('Update Omni or unlink it before changing the required denied tools.')
@@ -1191,6 +1204,7 @@ export function install(rt) {
       if (computer) target.computer = structuredClone(computer.next)
     }
     if (!Object.keys(settings).length && replacement === undefined) return bot
+    const nativeBefore = bot.nativeTools === true || rt.nativeToolsBotOn?.(bot.id) === true
     computer?.contain()
     previous[3] = bot.computer
     try {
@@ -1207,7 +1221,7 @@ export function install(rt) {
     } finally {
       await computer?.finish()
     }
-    if (bot.nativeTools === true && (settings.shell !== undefined || mirrors)) rt.endNativeTools?.(bot)
+    if (nativeBefore && (settings.shell !== undefined || mirrors)) rt.endNativeTools?.(bot)
     await rt.applyToolDeny?.(bot)
     if (mirrors && bot.permissionAuto) rt.endAuto?.(bot)
     rt.reapplyToolMasks?.()
@@ -1304,9 +1318,10 @@ export function install(rt) {
     const browserGrants = patch.browserGrants === undefined ? undefined : cleanBrowserGrants(patch.browserGrants)
     // The tool deny list is checked with the rest, before anything is written: a name this
     // DSH does not serve refuses the update, so a typo cannot quietly weaken the list.
-    const explicitDeny = submittedDenials(bot, patch.denyTools)
     const heldDenials = rt.recordedOmniOperator?.(bot.id)
       || (state.positions === 1 && (rt.legacyOmniRestrictions?.(bot.id) || rt.omniPolicyUnavailable?.(bot.id)))
+    const explicitDeny = patch.denyTools === undefined && patch.shell === true && actorId === undefined && !heldDenials
+      ? switchOnDenials(bot, { shell: true }) : submittedDenials(bot, patch.denyTools)
     if (explicitDeny !== undefined && heldDenials
       && LEGACY_OMNI_DENIALS.some(name => !(explicitDeny ?? []).includes(name))) {
       throw refusal('Update Omni or unlink it before changing the required denied tools.')
@@ -1496,7 +1511,7 @@ export function install(rt) {
       if (!bot.permissionAuto && bot.permissionRev === revBefore
         && (markOf(bot.model) !== markBefore || (clearsAuto && deferEmptyRev))) rt.movePermissionRev(bot)
     }
-    if (patch.denyTools !== undefined && bot.permissionRev === revBefore) rt.movePermissionRev(bot)
+    if (denyTools !== undefined && bot.permissionRev === revBefore) rt.movePermissionRev(bot)
     const modelChanged = patch.model !== undefined || patch.effort !== undefined || patch.speed !== undefined
     const modelBefore = modelChanged ? (optimisticModels.has(bot.id) ? { ...optimisticModels.get(bot.id).before } : modelFields(bot)) : undefined
     const switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, modelWriteToken: undefined, confirmedWriteToken: undefined, modelBefore, movedSessions: new Map() }
@@ -1519,6 +1534,7 @@ export function install(rt) {
     const roleBefore = bot.role
     const instructionsBefore = bot.instructions
     let unapplied
+    let nativeBefore = false
     let denyBefore
     let mirrorBefore
     let holdBefore
@@ -1544,6 +1560,7 @@ export function install(rt) {
         if (modelChanged) await restoreModel(bot, switchState.modelBefore ?? modelBefore, restoreBlocked, switchState.movedSessions, switchState.confirmedWriteToken)
         throw error
       }
+      nativeBefore = bot.nativeTools === true || rt.nativeToolsBotOn?.(bot.id) === true
       denyBefore = bot.denyTools
       mirrorBefore = bot.filesMirror
       if (denyTools !== undefined) {
@@ -1796,7 +1813,7 @@ export function install(rt) {
       if (pendingBlock) pendingClearedBlocks.delete(pendingBlock)
       if (modelChanged) settle(id, -1)
     }
-    if (bot.nativeTools === true && (shell !== undefined || denyTools !== undefined || patch.permission !== undefined)) {
+    if (nativeBefore && (shell !== undefined || denyTools !== undefined || patch.permission !== undefined)) {
       rt.endNativeTools(bot)
     }
     // The list or the shell changed: every Session of this Bot is lifted and re-set from
@@ -2961,20 +2978,30 @@ export function install(rt) {
         if (people.mode === 'workspace') chosen.people = { ...people, mode: 'allowlist' }
       }
     }
+    const demotedNativeBefore = next => state.mainBotIds
+      .filter(member => !next.includes(member) && rt.nativeToolsBotOn?.(member) === true)
+    const endDemotedNative = nativeBefore => {
+      for (const member of nativeBefore) {
+        const demoted = rt.botOf(member)
+        if (demoted !== undefined && rt.nativeToolsBotOn?.(member) !== true) rt.endNativeTools?.(demoted)
+      }
+    }
     const prior = JSON.stringify(state.mainBotIds)
-    const commit = next => {
+    const commit = async next => {
+      const nativeBefore = demotedNativeBefore(next)
       const check = () => {
         if (rt.botOf(id) !== bot || deletions.has(id) || (main && bot.private)
           || JSON.stringify(state.mainBotIds) !== prior || rt.chiefRecovery?.()) throw refusal('The Bot team changed. Try again.')
         checkOmniMembership(next)
       }
-      return rt.saveCopy(team => {
+      await rt.saveCopy(team => {
         check()
         apply(team, next)
       }, { beforeCommit: check, afterWrite: () => {
         apply(state, next)
         if (sharing) rt.accessChanged()
       } })
+      endDemotedNative(nativeBefore)
     }
     if (main && replace !== undefined) {
       const unavailable = rt.readOnly()
@@ -3000,8 +3027,10 @@ export function install(rt) {
     }
     // With caller access active, the role and its narrower grant reach disk together.
     if (sharing || state.positions === 1 || enlargesLegacyOmni(next)) return commit(next)
+    const nativeBefore = demotedNativeBefore(next)
     apply(state, next)
     await rt.save()
+    endDemotedNative(nativeBefore)
   }
 
   // #376: a second deleteBot of a Bot whose deletion still runs gets that deletion, so it

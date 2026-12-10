@@ -343,6 +343,7 @@ export function installRoles(rt, deps = {}) {
     if (!attach && roleId !== undefined && !detaching && !effective.includes(roleId)
       && detachedMarker === undefined) return effective
     const ids = activationFor(attach ? next ?? [] : raw)
+    const nativeBefore = !attach && rt.nativeToolsBotOn?.(id) === true
     const write = () => commit((team) => {
       const target = rt.own(team.bots, id)
       if (target === undefined) {
@@ -363,6 +364,10 @@ export function installRoles(rt, deps = {}) {
     // write and re-read the Bot there, including any conversation crossing under way.
     if (attach && !provider && roleId === SOLVER_ROLE_ID) await rt.withModelChange(id, write, true)
     else await write()
+    if (nativeBefore && rt.nativeToolsBotOn?.(id) !== true) {
+      const live = rt.own(state.bots, id)
+      if (live !== undefined) rt.endNativeTools?.(live)
+    }
     if (attach && next?.length) {
       lastAttachmentTime.set(id, Date.parse(next.at(-1).attachedAt))
       await runtime.ready(id)

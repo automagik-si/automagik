@@ -4590,7 +4590,10 @@ const pack = createPack({
     "1 copy · Updated {time}": "1 copy · Updated {time}",
     "1 copy": "1 copy",
     "{count} copies": "{count} copies",
-    "Hide older revoked keys": "Hide older revoked keys"
+    "Hide older revoked keys": "Hide older revoked keys",
+    "File tools": "Ferramentas de arquivo",
+    "its coding agent’s own tools": "as ferramentas próprias do agente de código",
+    "Full access is saved, but these tools are off for this Bot: {tools}. It runs only with the tools it keeps.": "O acesso total está salvo, mas estas ferramentas estão desligadas para este Bot: {tools}. O Bot roda só com as ferramentas que mantém."
   }
 })
 return Object.defineProperty({ ...pack }, Symbol.toStringTag, { value: 'Module' })

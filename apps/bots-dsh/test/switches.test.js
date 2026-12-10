@@ -92,9 +92,10 @@ test('owner switch writes persist provenance before acknowledgment and refuse Bo
 
 test('a saved Omni link reports its legacy switch limits before provider registration', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-legacy-switches-'))
+  // RFC 0050 amendment: the operator is a kind omni Bot; the chief keeps its switches.
   writeFileSync(join(home, 'state.json'), JSON.stringify({
-    version: 2, revision: 1, mainBotIds: ['b'],
-    bots: { b: { id: 'b', name: 'Operator', sessionId: 'b' } },
+    version: 2, revision: 1, mainBotIds: ['a'],
+    bots: { a: { id: 'a', name: 'Chief', sessionId: 'a' }, b: { id: 'b', name: 'Operator', sessionId: 'b', kind: 'omni' } },
   }))
   writeFileSync(join(home, 'omni.json'), '{}')
   const ctx = fakeContext()
@@ -105,6 +106,8 @@ test('a saved Omni link reports its legacy switch limits before provider registr
   assert.equal(rt.omniRolePolicyReady('b'), false)
   assert.deepEqual(rt.effectiveBotSwitches(rt.botOf('b')),
     { terminal: true, files: 'partial', computerUse: 'off', filesHeldByOmni: ['read', 'write', 'edit', 'glob', 'grep'] })
+  assert.equal(rt.effectiveBotSwitches(rt.botOf('a')).files, true)
+  assert.equal(rt.effectiveBotSwitches(rt.botOf('a')).filesHeldByOmni, undefined)
   await rt.updateBot('b', { shell: true })
   await assert.rejects(rt.updateBot('b', { switches: { files: true } }), /holds read, write, edit, glob and grep/)
   assert.equal(rt.botOf('b').filesMirror, undefined)
