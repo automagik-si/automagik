@@ -69,7 +69,11 @@ html body[data-ds-dark-theme]{--clay-cyan:color-mix(in srgb,${darkAccent(accent)
 // Other themes publish their own colors on the body. Give the affected surfaces
 // the Stage aliases they use, leaving any token supplied by that theme inherited.
 const retirementAliases = theme => {
-  if (theme === THEMES.deepseek) return ''
+  // The muted ink is set on the surfaces themselves for every theme, Stage too: the landing page
+  // is generated from the Stage tokens, so this one stays out of them.
+  const muted = `html body ${RETIREMENT_ROOTS}{--retirement-muted:${rgba(theme.light.text, .72)}}
+html body[data-ds-dark-theme] ${RETIREMENT_ROOTS}{--retirement-muted:${rgba(theme.dark.text, .72)}}`
+  if (theme === THEMES.deepseek) return muted
   const clay = theme === THEMES.clay
   const aliases = {
     '--st-paper': 'var(--retirement-card)', '--st-raised': 'var(--bt-sidebar)', '--st-sunk': clay ? 'var(--clay-niche)' : 'var(--retirement-bg)',
@@ -87,8 +91,7 @@ const retirementAliases = theme => {
   }
   const provided = new Set([...String(theme.css ?? '').matchAll(/(--[\w-]+)\s*:/g)].map(match => match[1]))
   const missing = Object.fromEntries(Object.entries(aliases).filter(([token]) => !provided.has(token)))
-  return `html body {--retirement-muted:${rgba(theme.light.text, .72)}}
-html body[data-ds-dark-theme]{--retirement-muted:${rgba(theme.dark.text, .72)}}
+  return `${muted}
 html body ${RETIREMENT_ROOTS}{${declarations(missing)}}`
 }
 export const themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, accent ?? theme.light.accent))}}

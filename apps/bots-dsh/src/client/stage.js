@@ -17,7 +17,7 @@ export const STAGE_DARK = Object.freeze({ bg: '#1e1923', sidebar: '#262029', bub
 // Standalone Stage Clay Card tokens for document-owned surfaces (e.g. self-update) that survive shell teardown.
 export const STAGE_LIGHT_TOKENS = `
   color-scheme:light;
-  --bt-main:#f6eee2;--bt-ink:#3c3049;--muted:rgba(60,48,73,.72);--retirement-muted:var(--muted);--bt-accent:#007087;
+  --bt-main:#f6eee2;--bt-ink:#3c3049;--muted:rgba(60,48,73,.72);--bt-accent:#007087;
   --st-paper:#fffdf9;--st-raised:#fbf6ee;--st-sunk:#efe5d6;--st-ring:#a73d83;
   --st-line:rgba(60,48,73,.13);--st-line-2:rgba(60,48,73,.24);--bt-hover:rgba(60,48,73,.06);--bt-active:rgba(60,48,73,.1);
   --st-ok:#047960;--st-bad:#90040a;--st-warn:#945e06;--st-work:#00859d;
@@ -28,7 +28,7 @@ export const STAGE_LIGHT_TOKENS = `
 `
 export const STAGE_DARK_TOKENS = `
   color-scheme:dark;
-  --bt-main:#1e1923;--bt-ink:#f3e9dd;--muted:rgba(243,233,221,.72);--retirement-muted:var(--muted);--bt-accent:#7fd8ea;
+  --bt-main:#1e1923;--bt-ink:#f3e9dd;--muted:rgba(243,233,221,.72);--bt-accent:#7fd8ea;
   --st-paper:#2b2431;--st-raised:#262029;--st-sunk:#18141c;--st-ring:#f2a6dc;
   --st-line:rgba(243,233,221,.12);--st-line-2:rgba(243,233,221,.22);--bt-hover:rgba(255,240,225,.07);--bt-active:rgba(255,240,225,.12);
   --st-ok:#91f1be;--st-bad:#e8695f;--st-warn:#f4cc7e;--st-work:#3faec2;
@@ -48,7 +48,6 @@ const TOKENS = `
 @font-face{font-family:"DM Sans";font-style:normal;font-weight:100 1000;font-display:swap;src:url("${dmSansLatin}") format("woff2")}
 @font-face{font-family:"Fredoka";font-style:normal;font-weight:300 700;font-display:swap;size-adjust:105%;src:url("${fredokaLatin}") format("woff2")}
 html body{
-  --retirement-muted:rgba(60,48,73,.72);
   --bt-font:var(--dsh-font-family-text,${FONT}),${FONT};--bt-head-font:${HEAD};--bt-weight-title:536;--bt-weight-strong:469;--bt-weight-label:402;--dsh-font-family-text-default:${DSH_TEXT};
   --st-stage:linear-gradient(170deg,#d3eff4 0%,#e4dcf5 55%,#f7d9ea 100%);--st-spot:rgba(255,253,249,.62);--st-tag:rgba(255,253,249,.92);
   /* Plum backdrop from docs/brand/tokens/tokens.css. */
@@ -64,7 +63,6 @@ html body{
   --bt-hover:rgba(60,48,73,.06);--bt-active:rgba(60,48,73,.1);--bt-danger:#90040a;--bt-green:#047960;
   --dsw-focus-ring-color:var(--st-ring)}
 html body[data-ds-dark-theme]{
-  --retirement-muted:rgba(243,233,221,.72);
   --st-stage:linear-gradient(170deg,#173840 0%,#2a2440 55%,#3d2234 100%);--st-spot:rgba(255,245,235,.1);--st-tag:rgba(255,245,235,.14);
   --st-plum:#2f2238;
   --st-raised:#262029;--st-paper:#2b2431;--st-sunk:#18141c;
