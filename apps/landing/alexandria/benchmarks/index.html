@@ -8,9 +8,9 @@
   <link rel="canonical" href="https://automagik.si/alexandria/benchmarks/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
-  <link rel="stylesheet" href="/alexandria/alexandria.css?v=3b116e60">
-  <script src="/alexandria/theme.js?v=93081821"></script>
-  <script type="module" src="/alexandria/alexandria.js?v=93081821"></script>
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=ac9d63cf">
+  <script src="/alexandria/theme.js?v=be0b9ce3"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=be0b9ce3"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -37,299 +37,238 @@
         </details>
         <a href="/alexandria/open/">Open Books</a>
       </nav>
-      <button id="theme-switch" class="theme-sw" type="button" aria-label="Switch to Day theme" data-mode-now="night"><span class="ts-ico" aria-hidden="true"></span><span id="theme-switch-label">Day</span></button>
+      <div class="bt-header-tools">
+        <div class="bt-lang-flags" role="group" aria-label="Page language">
+          <button type="button" class="bt-flag-btn" data-set-lang="pt-BR" aria-pressed="false" title="Português (Brasil)" aria-label="Português (Brasil)">
+            <svg viewBox="0 0 24 16" aria-hidden="true"><rect width="24" height="16" fill="#009b3a"/><polygon points="12,2 22,8 12,14 2,8" fill="#ffdf00"/><circle cx="12" cy="8" r="3.4" fill="#002776"/><path d="M9 7.6c2-.7 4.2-.5 6 .6" stroke="#fff" stroke-width="0.9" fill="none"/></svg>
+          </button>
+          <button type="button" class="bt-flag-btn" data-set-lang="en" aria-pressed="true" title="English" aria-label="English">
+            <svg viewBox="0 0 24 16" aria-hidden="true"><rect width="24" height="16" fill="#b22234"/><path d="M0 2.4h24M0 5.4h24M0 8.4h24M0 11.4h24M0 14.4h24" stroke="#fff" stroke-width="1.3"/><rect width="10.5" height="8.5" fill="#3c3b6e"/></svg>
+          </button>
+          <button type="button" class="bt-flag-btn" data-set-lang="es" aria-pressed="false" title="Español" aria-label="Español">
+            <svg viewBox="0 0 24 16" aria-hidden="true"><rect width="24" height="16" fill="#aa151b"/><rect y="4" width="24" height="8" fill="#f1bf00"/></svg>
+          </button>
+        </div>
+        <button id="theme-switch" class="theme-sw" type="button" aria-label="Switch to Day theme" data-mode-now="night"><span class="ts-ico" aria-hidden="true"></span><span id="theme-switch-label">Day</span></button>
+      </div>
     </div>
   </header>
 
-  <main id="main" class="wrap" data-alex-page="benchmarks">
-    <header class="hero hero-monument bench-hero">
-      <p class="epigraph">Distributed Open Intelligence · Live Multi-Model Benchmarks</p>
-      <h1>Alex-Bench</h1>
-      <p class="intro">Visual comparisons of <strong>model: alex</strong> against Vanilla Qwen4-35B, open-weight peers, frontier models, and 14 coding agent harnesses.</p>
-    </header>
+  <main id="main" class="wrap bt-main" data-alex-page="benchmarks">
+    <canvas id="bt-field" class="bt-field" aria-hidden="true"></canvas>
     <p id="benchmarks-status" class="load-alert" role="alert" hidden></p>
 
-    <nav id="bench-section-nav" class="bench-section-nav" aria-label="Jump to benchmark chart section">
-      <a href="#aa-3up-section">3-Up Snapshot</a>
-      <a href="#alex-evolution-section">Alex Evolution</a>
-      <a href="#aa-multi-model-section">Multi-Model Charts</a>
-      <a href="#aa-pareto-section">Pareto Frontier</a>
-      <a href="#coding-harnesses-section">Coding Harnesses</a>
-      <a href="#context-tax">Context Tax</a>
-      <a href="#ptbr-section">PT-BR Exams</a>
-      <a href="#unslop-section">Unslop v2</a>
-      <a href="#quant-curve-section">Quant &amp; Routers</a>
-    </nav>
-
-    <section id="aa-3up-section" class="section aa3-section" aria-labelledby="aa3-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Side-by-Side Comparison · Alex vs. Vanilla Qwen4 &amp; Frontier</p>
-          <h2 id="aa3-title">Intelligence, Energy &amp; Price at a Glance</h2>
-        </div>
-        <div class="scoreboard-actions">
-          <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
-          <a class="scoreboard-drawer-link" href="#methodology-drawer">Methodology &amp; Raw Feeds ↓</a>
+    <header class="bt-hero" id="top">
+      <div class="bt-hero-copy">
+        <button id="bt-hero-pulse" class="bt-hero-pulse" type="button">
+          <span class="bt-pulse-dot" aria-hidden="true"></span>
+          <span id="bt-hero-pulse-text"><strong>Alex got smarter</strong> · loading live receipts…</span>
+          <span id="bt-hero-pulse-date" class="bt-pulse-date">Live feed</span>
+        </button>
+        <h1 id="bt-hero-title" class="bt-hero-title">Meet Alex,<br><i>in real numbers.</i></h1>
+        <p id="bt-hero-lead" class="bt-hero-lead">What it costs, what it burns, and what it gets right — walked through live by Alex himself.</p>
+        <div class="bt-hero-actions">
+          <button id="bt-hero-play" class="bt-hero-play" type="button">
+            <svg viewBox="0 0 14 14" fill="currentColor" aria-hidden="true"><path d="M3 1.5v11l9.5-5.5z"/></svg>
+            <span>Play Alex’s guided tour</span>
+          </button>
+          <span id="bt-scroll-hint" class="bt-scroll-hint">or scroll to explore ↓</span>
         </div>
       </div>
-      <div id="aa-3up-host" class="aa3-host"></div>
-    </section>
 
-    <section id="alex-evolution-section" class="section evo-section" aria-labelledby="evo-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Distributed Multi-Model Climb · Update by Update</p>
-          <h2 id="evo-title">Alex Evolution</h2>
-        </div>
-        <a class="scoreboard-drawer-link" href="#aa-multi-model-section">All 22-Model Charts ↓</a>
+      <div id="bt-hero-alex" class="bt-hero-alex">
+        <button id="bt-hero-orb" class="bt-hero-orb" type="button" aria-label="Start Alex’s guided tour">
+          <img src="/alexandria/assets/alex-rest-2x.webp" alt="Alex clay companion" width="216" height="214">
+        </button>
+        <span id="bt-hero-hint" class="bt-hero-hint">Live · Interactive</span>
+        <p id="bt-hero-wake" class="bt-hero-wake">Hey! Did you see I jumped +8.3 pts on strict rules and +8.5 pts on ENEM in my latest run? Tap me or scroll down — I’ll walk you through it.</p>
       </div>
-      <div id="alex-evolution-host" class="evo-host"></div>
-    </section>
+    </header>
 
-    <section id="aa-multi-model-section" class="section aa-studio-section" aria-labelledby="aa-multi-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">22 Models · Zero-Max Production Effort · Local Receipts + Official AA v5.0.2</p>
-          <h2 id="aa-multi-title">Multi-Model Leaderboards &amp; Economics</h2>
-        </div>
-        <a class="button" href="/alexandria/models/">Sortable Models Table →</a>
-      </div>
-      <div id="aa-multi-model-host" class="aa-studio-host"></div>
-    </section>
-
-    <section id="aa-pareto-section" class="section aa-studio-section" aria-labelledby="aa-pareto-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Intelligence vs. Price, Task Time &amp; Measured Energy</p>
-          <h2 id="aa-pareto-title">Multi-Model Pareto Frontier</h2>
-        </div>
-        <a class="button" href="/alexandria/open/#silicon-efficiency">Silicon Energy Ledger →</a>
-      </div>
-      <div id="aa-pareto-host" class="aa-studio-host"></div>
-    </section>
-
-    <section id="coding-harnesses-section" class="section aa-studio-section" aria-labelledby="coding-harnesses-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">14 Harnesses on GLM-5.3-Flash · Live alex 0.5.0 TB 4.1 Run</p>
-          <h2 id="coding-harnesses-title">Coding Agent Harness Comparisons</h2>
-        </div>
-        <a class="scoreboard-drawer-link" href="https://artificialanalysis.ai/agents/coding-agents?coding-agents-harness-model=glm-5-3-flash" rel="noopener noreferrer">Artificial Analysis ↗</a>
-      </div>
-      <div id="coding-harnesses-host" class="aa-studio-host"></div>
-    </section>
-
-    <section id="context-tax" class="section ct-section" aria-labelledby="context-tax-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Long-Context Agent Calibration · 4K–239K Live Measured Silicon</p>
-          <h2 id="context-tax-title">Context Tax Calibrated for Alex</h2>
-          <p>Calibrating LangWatch’s coding-agent Context Tax (<code>C^2.55</code> power law, 220K–240K optimum, post-compaction fog) against <strong>model: alex</strong> running SGLang RadixAttention + <code>fp4_e4m3_block16</code> KV cache.</p>
-        </div>
-        <a class="button" href="/alexandria/models/#alex-context-tax-callout">Alex Model Summary →</a>
-      </div>
-      <div id="context-tax-host" class="ct-host"></div>
-    </section>
-
-    <section class="scoreboard-plinth" aria-labelledby="scoreboard-title">
-      <div class="scoreboard-head">
-        <div>
-          <p class="eyebrow">3-Pillar Scoreboard</p>
-          <h2 id="scoreboard-title">Alex-Bench at a Glance</h2>
-        </div>
-      </div>
-      <div id="composite-banner" class="composite-banner" aria-label="Alex-Bench live composite summary"></div>
-      <div id="scoreboard-grid" class="scoreboard-grid">
-        <article id="pillar-card-realism" class="score-card score-card-realism" aria-labelledby="realism-pillar-title">
-          <div class="score-card-top">
-            <p class="card-index">Pillar I · Agentic Craft</p>
-            <span id="realism-pillar-status" class="badge proposal">Wave 3 Live</span>
+    <div id="bt-track" class="bt-track">
+      <div class="bt-pin">
+        <aside class="bt-sidebar" aria-label="Tour stops">
+          <p id="bt-sidebar-kicker" class="bt-sidebar-kicker">Tour stops</p>
+          <div class="bt-spine-wrap">
+            <div class="bt-spine-bar" aria-hidden="true"><div id="bt-spine-fill" class="bt-spine-fill"></div></div>
+            <ul id="bt-chapter-nav" class="bt-chapter-nav"></ul>
           </div>
-          <h3 id="realism-pillar-title">Realism Mark v2.0</h3>
-          <p id="realism-judge-sublabel" class="score-sublabel">Full-Think · Gemini 4 Neon Medium</p>
-          <p id="realism-hero-score" class="score-hero">—</p>
-          <p id="realism-hero-meta" class="score-meta">Loading…</p>
-          <div class="card-links">
-            <a href="#pareto-section">Pareto chart ↓</a>
-            <a href="https://realism.automagik.si" rel="noopener noreferrer">realism.automagik.si ↗</a>
+          <button id="bt-auto-btn" class="bt-auto-btn" type="button" aria-pressed="false">
+            <span id="bt-auto-ico" aria-hidden="true"></span>
+            <span id="bt-auto-label">Auto-tour</span>
+          </button>
+        </aside>
+
+        <div class="bt-stage" aria-label="Alex-Bench visual evidence">
+          <section class="bt-scene is-on" data-scene="frontier" aria-labelledby="bt-h-frontier">
+            <p class="bt-eyebrow">01 · Efficiency frontier</p>
+            <h2 id="bt-h-frontier">Frontier intelligence vs. <i>what you pay</i></h2>
+            <p class="bt-scene-sub">Top-left wins: higher general intelligence for less money per million tokens. Hover or tap any model to compare directly against Alex.</p>
+            <div class="bt-chart-card">
+              <div id="bt-pareto-price"></div>
+            </div>
+            <div id="bt-pareto-readout" class="bt-readout" aria-live="polite"></div>
+          </section>
+
+          <section class="bt-scene" data-scene="task-econ" aria-labelledby="bt-h-task-econ">
+            <p class="bt-eyebrow">02 · Real task economics</p>
+            <h2 id="bt-h-task-econ">What finishing a job costs — and <i>how long you wait</i></h2>
+            <p class="bt-scene-sub">Token prices hide rambling. Both charts measure completing an entire benchmark task from start to finish.</p>
+            <div class="bt-dual-grid">
+              <div class="bt-chart-card">
+                <div class="bt-sub-head">
+                  <span class="bt-sub-title">Total cost per task (USD)</span>
+                  <span class="bt-sub-note">Left is cheaper · log scale</span>
+                </div>
+                <div id="bt-pareto-cost"></div>
+              </div>
+              <div class="bt-chart-card">
+                <div class="bt-sub-head">
+                  <span class="bt-sub-title">Time to finish a task (minutes)</span>
+                  <span class="bt-sub-note">Left is faster · linear scale</span>
+                </div>
+                <div id="bt-pareto-time"></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="bt-scene" data-scene="tasks" aria-labelledby="bt-h-tasks">
+            <p class="bt-eyebrow">03 · Real-world skills</p>
+            <h2 id="bt-h-tasks">What Alex is actually good at — <i>test it live</i></h2>
+            <p class="bt-scene-sub">No vanity metrics. Plain human tasks, clean visual comparisons, and a live Try me button that runs a real random test on Alex right now.</p>
+            <div id="bt-cap-grid" class="bt-cap-grid"></div>
+          </section>
+
+          <section class="bt-scene" data-scene="silicon" id="context-tax" aria-labelledby="bt-h-silicon">
+            <p class="bt-eyebrow">04 · Silicon &amp; long sessions</p>
+            <h2 id="bt-h-silicon">Turn 100 costs the same as <i>turn 1</i></h2>
+            <p class="bt-scene-sub">Cloud APIs re-bill your growing chat history every turn. Our prefix cache reuses 99.3% of your session on dedicated silicon, keeping cost flat even at 239,000 tokens.</p>
+            <div class="bt-chart-card">
+              <svg class="bt-silicon-svg" viewBox="0 0 640 206" role="img" aria-label="Per-step cost comparison from 4K to 239K tokens showing flat Alex cost vs rising cloud API cost">
+                <line x1="48" y1="24" x2="48" y2="162" stroke="var(--line)" stroke-width="1"/>
+                <line x1="48" y1="162" x2="612" y2="162" stroke="var(--line)" stroke-width="1"/>
+                <line x1="48" y1="58" x2="612" y2="58" stroke="var(--line)" stroke-dasharray="3 4"/>
+                <line x1="48" y1="110" x2="612" y2="110" stroke="var(--line)" stroke-dasharray="3 4"/>
+                <path d="M56 154 L168 138 L310 106 L462 66 L604 28" fill="none" stroke="var(--rubric)" stroke-width="2.6" stroke-linecap="round"/>
+                <path d="M56 156 L604 155" fill="none" stroke="var(--olive)" stroke-width="3" stroke-linecap="round"/>
+                <circle cx="604" cy="28" r="4.5" fill="var(--rubric)"/>
+                <circle cx="604" cy="155" r="5" fill="var(--olive)"/>
+                <text id="bt-sil-cloud-lbl" x="596" y="20" text-anchor="end" fill="var(--rubric)" font-family="var(--mono)" font-size="11" font-weight="600">Cloud API · $0.0772 / step</text>
+                <text id="bt-sil-alex-lbl" x="596" y="144" text-anchor="end" fill="var(--olive)" font-family="var(--mono)" font-size="11" font-weight="600">Alex · $0.00046 / step (169× cheaper)</text>
+                <text x="56" y="178" fill="var(--text-faint)" font-family="var(--mono)" font-size="10">4K</text>
+                <text x="238" y="178" text-anchor="middle" fill="var(--text-faint)" font-family="var(--mono)" font-size="10">64K</text>
+                <text x="420" y="178" text-anchor="middle" fill="var(--text-faint)" font-family="var(--mono)" font-size="10">131K</text>
+                <text x="604" y="178" text-anchor="end" fill="var(--text-faint)" font-family="var(--mono)" font-size="10">239K</text>
+                <text id="bt-sil-axis-lbl" x="330" y="198" text-anchor="middle" fill="var(--text-muted)" font-family="var(--interface)" font-size="11">Conversation length (tokens) · 99.3% cache reuse · 0.34–0.58s first token</text>
+              </svg>
+            </div>
+            <div class="bt-kpi-row">
+              <div class="bt-mini-kpi"><strong>169×</strong><span>cheaper at 239K tokens</span></div>
+              <div class="bt-mini-kpi"><strong>0.34–0.58s</strong><span>time to first token</span></div>
+              <div class="bt-mini-kpi"><strong>391 tok/s</strong><span>peak solo decode speed</span></div>
+            </div>
+          </section>
+
+          <section class="bt-scene" data-scene="energy" aria-labelledby="bt-h-energy">
+            <p class="bt-eyebrow">05 · Energy &amp; physical footprint</p>
+            <h2 id="bt-h-energy">Ten novels on <i>half a teaspoon</i></h2>
+            <p class="bt-scene-sub">One million output tokens (~10 novels or 2,000 long answers) burns 16.6 Wh at the wall (1.15 PUE). Here is what that looks like in things people actually know:</p>
+            <div class="bt-en-strip">
+              <p id="bt-en-bar-title" class="bt-en-strip-title">Wall-plug electricity per 1M output tokens (left is cleaner)</p>
+              <div class="bt-en-bars">
+                <div class="bt-en-row is-alex"><span>Alex</span><div class="bt-en-track"><div class="bt-en-fill"></div></div><span>16.6 Wh</span></div>
+                <div class="bt-en-row"><span>Open peer</span><div class="bt-en-track"><div class="bt-en-fill is-peer"></div></div><span>~80 Wh</span></div>
+                <div class="bt-en-row"><span>Frontier cloud</span><div class="bt-en-track"><div class="bt-en-fill is-cloud"></div></div><span>~260 Wh</span></div>
+              </div>
+              <p id="bt-en-grid-foot" class="bt-en-foot">Brazil hydro-heavy grid (90 gCO2e/kWh): 1.5 g CO2e per 1M tokens — less than boiling half a cup of tea.</p>
+            </div>
+            <div class="bt-fp-grid">
+              <article class="bt-fp-card">
+                <span class="bt-fp-tag">Cooling water · 1M tokens</span>
+                <p class="bt-fp-val"><em>30 mL</em> — two tablespoons</p>
+                <p class="bt-fp-desc">One 500-token answer uses 0.015 mL — a third of a single drop of water.</p>
+                <div class="bt-fp-vs"><span>Frontier cloud: 540 mL bottle</span><strong>18× less water</strong></div>
+              </article>
+              <article class="bt-fp-card">
+                <span class="bt-fp-tag">Gasoline equivalent · 1M tokens</span>
+                <p class="bt-fp-val"><em>1.9 mL</em> — half a teaspoon</p>
+                <p class="bt-fp-desc">Ten full novels of output equals the fuel to drive an average car 22 meters.</p>
+                <div class="bt-fp-vs"><span>Frontier cloud: ~34 mL (~400 m)</span><strong>18× less fuel</strong></div>
+              </article>
+              <article class="bt-fp-card">
+                <span class="bt-fp-tag">Phone battery · 1M tokens</span>
+                <p class="bt-fp-val"><em>1.1</em> smartphone charges</p>
+                <p class="bt-fp-desc">One reply costs 0.05% of a phone battery and $0.00004 to serve.</p>
+                <div class="bt-fp-vs"><span>Frontier cloud: ~20 phone charges</span><strong>1.1 vs 20</strong></div>
+              </article>
+              <article class="bt-fp-card">
+                <span class="bt-fp-tag">Human brain · 1 reply</span>
+                <p class="bt-fp-val"><em>1.5 sec</em> of human thought</p>
+                <p class="bt-fp-desc">A human brain runs on ~20W. One reply burns 30 joules — 1.5 seconds of thinking.</p>
+                <div class="bt-fp-vs"><span>Shown live on every reply</span><strong>30 J / reply</strong></div>
+              </article>
+            </div>
+          </section>
+
+          <section class="bt-scene" data-scene="evolution" aria-labelledby="bt-h-evolution">
+            <p class="bt-eyebrow">06 · Live daily evolution</p>
+            <h2 id="bt-h-evolution">Did Alex improve <i>today?</i></h2>
+            <p class="bt-scene-sub">Fetched live from signed benchmark feeds — each metric tracks its own day-to-day curve automatically (the only place earlier Alex scores appear).</p>
+            <div id="bt-today-banner" class="bt-today-banner"></div>
+            <div id="bt-evo-grid" class="bt-evo-grid"></div>
+          </section>
+        </div>
+
+        <aside class="bt-chat" aria-label="Live Alex companion">
+          <div id="bt-feed" class="bt-feed" role="log" aria-live="polite" aria-label="Conversation with Alex"></div>
+          <div class="bt-alex-head">
+            <button id="bt-alex-perch" class="bt-alex-perch" type="button" title="Tap Alex to talk about this stop" aria-label="Tap Alex to talk about this stop">
+              <span id="bt-alex-glow" class="bt-alex-glow" aria-hidden="true"></span>
+              <div id="bt-alex-sprite" class="bt-alex-sprite" role="img" aria-label="Alex expression: calm"></div>
+            </button>
+            <div class="bt-presence">
+              <span id="bt-presence-wave" class="bt-presence-wave" hidden><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+              <span id="bt-presence-whisper" class="bt-presence-whisper">Tap Alex or scroll to explore</span>
+            </div>
           </div>
-        </article>
-        <article id="pillar-card-unfold" class="score-card score-card-unfold" aria-labelledby="unfold-title">
-          <div class="score-card-top">
-            <p class="card-index">Pillar II · Personal Agency (MIT)</p>
-            <span id="unfold-pillar-status" class="badge live">Live verified</span>
-          </div>
-          <h3 id="unfold-title">Unfold Bench</h3>
-          <p class="score-sublabel">Bilingual EN + PT-BR · Voice &amp; Memory</p>
-          <p id="unfold-hero-score" class="score-hero">—</p>
-          <p id="unfold-hero-meta" class="score-meta">Loading…</p>
-          <div class="card-links">
-            <a href="#thinking-comparator">Thinking chart ↓</a>
-            <a href="https://weunfold.github.io/" rel="noopener noreferrer">weunfold.github.io ↗</a>
-          </div>
-        </article>
-        <article id="pillar-card-aa" class="score-card score-card-aa" aria-labelledby="aa-title">
-          <div class="score-card-top">
-            <p class="card-index">Pillar III · General Intelligence</p>
-            <span id="aa-pillar-status" class="badge live">Live verified</span>
-          </div>
-          <h3 id="aa-title">Artificial Analysis</h3>
-          <p class="score-sublabel">Solo Base Qwen4 · External AA v5.0.2 + Open AA-Mirror</p>
-          <p id="aa-hero-score" class="score-hero">—</p>
-          <p id="aa-hero-meta" class="score-meta">Loading…</p>
-          <div class="card-links">
-            <a href="#quant-curve-section">Quant curve ↓</a>
-            <a href="https://artificialanalysis.ai/" rel="noopener noreferrer">artificialanalysis.ai ↗</a>
-          </div>
-        </article>
+          <form id="bt-form" class="bt-composer">
+            <div class="bt-composer-row">
+              <label class="sr-only" for="bt-input">Ask Alex anything</label>
+              <input id="bt-input" class="bt-input" type="text" maxlength="1200" placeholder="Ask Alex anything…" autocomplete="off">
+              <button class="bt-send-btn" type="submit" title="Send message" aria-label="Send message">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+              </button>
+            </div>
+            <div class="bt-composer-tools">
+              <button id="bt-quick-try" class="bt-quick-try" type="button" title="Run a random live benchmark task">
+                <span aria-hidden="true">+</span>
+                <span id="bt-try-task-label">Try task</span>
+              </button>
+              <div class="bt-voice-tools">
+                <button id="bt-voice-btn" class="bt-voice-btn" type="button" aria-pressed="false" title="Toggle Alex voice" aria-label="Toggle Alex voice">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+                </button>
+                <button id="bt-stop-voice" class="bt-stop-voice" type="button" hidden title="Stop speaking" aria-label="Stop speaking">×</button>
+              </div>
+            </div>
+          </form>
+        </aside>
       </div>
-    </section>
+    </div>
 
-    <section id="frontier-section" class="section" aria-labelledby="frontier-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Frontier Reference · High Reasoning Only</p>
-          <h2 id="frontier-title">Intelligence vs. Cost</h2>
-        </div>
-        <a class="button" href="/alexandria/models/">Sortable Models Table →</a>
+    <section class="section bt-drawer-section" aria-label="Signed receipts and methodology">
+      <div class="bt-drawer-meta">
+        <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
       </div>
-      <div id="frontier-bench-chart"></div>
-    </section>
-
-    <section id="pareto-section" class="section pareto-section" aria-labelledby="pareto-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Quality vs. Speed &amp; Economics</p>
-          <h2 id="pareto-title">Inference Pareto Frontier</h2>
-        </div>
-        <a class="button" href="/alexandria/recipes/">Self-Host GPU Recipes →</a>
-      </div>
-      <div class="pareto-controls">
-        <div class="control-group">
-          <span class="control-label" id="pareto-xaxis-label">X-Axis</span>
-          <div id="pareto-xaxis" class="choices" role="group" aria-labelledby="pareto-xaxis-label"></div>
-        </div>
-        <div class="control-group">
-          <span class="control-label" id="pareto-quant-label">Precision</span>
-          <div id="pareto-quant" class="choices" role="group" aria-labelledby="pareto-quant-label"></div>
-        </div>
-      </div>
-      <div class="pareto-stage">
-        <div id="pareto-chart-host" class="pareto-chart-host"></div>
-        <ul class="pareto-legend" aria-label="Pareto chart legend">
-          <li><span class="pareto-swatch pareto-swatch-frontier" aria-hidden="true"></span>Pareto frontier</li>
-          <li><span class="pareto-swatch pareto-swatch-optimal" aria-hidden="true"></span>Frontier stack</li>
-          <li><span class="pareto-swatch pareto-swatch-fleet" aria-hidden="true"></span>Wave 3 stack</li>
-        </ul>
-      </div>
-      <div id="pareto-readout" class="pareto-readout" aria-live="polite" aria-label="Selected stack details"></div>
-    </section>
-
-    <section id="quant-curve-section" class="section quant-curve-section" aria-labelledby="quant-curve-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Weight &amp; KV Precision Fidelity</p>
-          <h2 id="quant-curve-title">Quantization Curve</h2>
-        </div>
-      </div>
-      <div id="quant-suite-tabs" class="choices quant-suite-tabs" role="group" aria-label="Select quantization benchmark suite"></div>
-      <div id="quant-suite-panel" class="quant-suite-panel"></div>
-      <div id="sovereign-archive-receipt" class="sovereign-archive" aria-label="Sovereign archive cryptographic receipt"></div>
-    </section>
-
-    <section id="thinking-comparator" class="section comparator-section" aria-labelledby="comparator-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Unfold Bench · Voice Expression</p>
-          <h2 id="comparator-title">Thinking ON vs. OFF</h2>
-        </div>
-      </div>
-      <div id="thinking-bars"></div>
-    </section>
-
-    <section id="power-trio-section" class="section powertrio-section" aria-labelledby="powertrio-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Compound Open-Weight Routing · Live Production E2E</p>
-          <h2 id="powertrio-title">Power-Trio &amp; Multimodal Prefix Cache</h2>
-        </div>
-        <a class="button" href="/alexandria/recipes/">Power-Trio Hardware Recipe →</a>
-      </div>
-      <dl id="powertrio-kpis" class="proof-figures powertrio-kpis" aria-label="Power-Trio live production figures"></dl>
-      <div id="powertrio-tabs" class="choices quant-suite-tabs" role="group" aria-label="Select compound routing benchmark view"></div>
-      <div id="powertrio-chart-host" class="quant-suite-panel"></div>
-      <div id="powertrio-summary" class="quant-detail-strip" aria-live="polite"></div>
-    </section>
-
-    <section id="decision-router-section" class="section router-bench-section" aria-labelledby="router-bench-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Single-Forward-Pass Routing · 9 Commercial Apache-2.0 Models</p>
-          <h2 id="router-bench-title">Decision Router Shootout</h2>
-        </div>
-        <a class="button" href="/alexandria/models/#experts">Inspect Expert Pool →</a>
-      </div>
-      <div id="router-view-tabs" class="choices quant-suite-tabs" role="group" aria-label="Select decision router chart view"></div>
-      <div id="router-chart-host" class="quant-suite-panel"></div>
-      <div id="router-readout" class="pareto-readout" aria-live="polite" aria-label="Selected decision router details"></div>
-    </section>
-
-    <section id="unslop-section" class="section unslop-section" aria-labelledby="unslop-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Post-Thinking Naturalness · Zero Hardcoded Word Lists</p>
-          <h2 id="unslop-title">Final-Answer Unslop v2</h2>
-        </div>
-      </div>
-      <div id="unslop-policy-panel" class="unslop-panel"></div>
-    </section>
-
-    <section id="ptbr-section" class="section ptbr-section" aria-labelledby="ptbr-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Dedicated Brazilian Portuguese Benchmark · 0% Weight in Global Composite</p>
-          <h2 id="ptbr-title">Alex-Bench PT-BR</h2>
-        </div>
-      </div>
-      <div id="ptbr-bench-panel" class="ptbr-panel"></div>
-    </section>
-
-    <section id="creator-section" class="section" aria-labelledby="creator-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Published Upstream Reference</p>
-          <h2 id="creator-title">Creator Model-Card Benchmarks</h2>
-        </div>
-      </div>
-      <div id="creator-fidelity-strip"></div>
-    </section>
-
-    <section id="knowledge-areas" class="section knowledge-section" aria-labelledby="bench-knowledge-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Discipline Evolution Preview</p>
-          <h2 id="bench-knowledge-title">Knowledge Areas</h2>
-        </div>
-      </div>
-      <div id="knowledge-areas-bench"></div>
-    </section>
-
-    <section class="section drawer-section" aria-label="Methodology and open receipts">
       <details id="methodology-drawer" class="methodology-drawer">
-        <summary>Methodology, Hardware Gate &amp; Raw Feeds</summary>
+        <summary id="bt-drawer-summary">Signed receipts, methodology &amp; voice attribution</summary>
         <div class="methodology-body">
           <div class="methodology-actions">
             <button id="refresh-feeds" type="button" disabled>Refresh from GitHub</button>
             <p id="feed-status" class="muted" role="status"></p>
           </div>
-          <dl id="alex-bench-policy" class="policy-grid"></dl>
-          <div class="table-scroll" tabindex="0" role="region" aria-label="Passing hardware gate receipts, scroll for more columns">
-            <table class="speed-table">
-              <caption class="sr-only">Passing measured hardware gate receipts by role</caption>
-              <thead><tr><th scope="col">Role</th><th scope="col">Verdict</th><th scope="col">Prompts</th><th scope="col">Median decode</th><th scope="col">WAN TTFT p95</th></tr></thead>
-              <tbody id="speed-rows"></tbody>
-            </table>
-          </div>
+          <p><strong>Live data:</strong> Fetched dynamically from <a href="/api/alexandria/metrics">Live Metrics DB API</a> with bundled fallback in <code>alex-bench.json</code>. Every tour narration and every <em>Try me</em> answer runs live against <code>model: alex</code> — zero canned answers, zero mocked reasoning traces.</p>
+          <p><strong>Physical equivalents:</strong> Metered wall-plug power is 14.45 Wh/1M output tokens × 1.15 PUE = 16.6 Wh/1M. Cooling water uses 1.8 mL/Wh WUE; gasoline uses 8.9 Wh/mL thermal energy; phone battery uses 15 Wh; human brain uses 20 W.</p>
           <div class="methodology-feeds">
             <h3>Raw Canonical Feeds</h3>
             <ul class="data-links">
@@ -342,6 +281,7 @@
               <li><a href="/api/alexandria/metrics">Live Metrics DB API</a></li>
             </ul>
           </div>
+          <p class="bt-voice-credit">Voice synthesis: Built with Fish Audio.</p>
         </div>
       </details>
     </section>

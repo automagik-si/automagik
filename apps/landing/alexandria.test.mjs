@@ -4655,3 +4655,23 @@ test('Context Tax calibration for Alex validates bundled receipts, summary math,
   assert.equal(contextTaxSummary({ ...cal, model: null }), null)
   assert.equal(contextTaxSummary({ ...cal, reference: null }), null)
 })
+
+test('Alex-Bench Guided Tour preserves CSP safety, EN/PT-BR/ES SVG flags, clean WebP sprites, and zero Drama 3 clutter', () => {
+  const html = read('./alexandria/benchmarks/index.html')
+  const js = read('./alexandria/bench-tour.js')
+  assert.doesNotMatch(js, /\b(?:innerHTML|outerHTML|insertAdjacentHTML|D[1-9]|GTM|rail|lanes?)\b/i)
+  assert.doesNotMatch(js, /[\u{1F300}-\u{1FAFF}]/u)
+  assert.doesNotMatch(html, /Drama\s*3|[\u{1F300}-\u{1FAFF}]/iu)
+  assert.ok(html.includes('id="context-tax"'), 'preserves #context-tax deep link anchor')
+  assert.ok(html.includes('id="methodology-drawer"'), 'keeps collapsible receipts drawer')
+  assert.ok(html.includes('Built with Fish Audio'), 'keeps quiet Fish Audio attribution in drawer')
+  for (const code of ['pt-BR', 'en', 'es']) {
+    assert.ok(html.includes(`data-set-lang="${code}"`), `header flag switcher includes ${code}`)
+  }
+  for (const sprite of ['alex-rest-2x.webp', 'alex-expressions-2x.webp', 'alex-speak-2x.webp']) {
+    const buf = readFileSync(new URL(`./alexandria/assets/${sprite}`, import.meta.url))
+    assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF', sprite)
+    assert.equal(buf.subarray(8, 12).toString('ascii'), 'WEBP', sprite)
+    assert.ok(buf.length > 10_000, `${sprite} non-empty`)
+  }
+})
