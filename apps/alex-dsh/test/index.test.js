@@ -352,6 +352,7 @@ test('child watcher activates automatically on a real Cordis Context once settin
 test('end-to-end Automagik ID device-code login stores provisioned key, wires validated route, and never returns raw apiKey', async () => {
   const env = createDshContext()
   const provisionedKey = 'ak-device-provisioned-key-777'
+  const orgBaseURL = 'https://org-llm.automagik.si/v1'
   let pollCount = 0
 
   const fetchMock = async (url) => {
@@ -374,6 +375,7 @@ test('end-to-end Automagik ID device-code login stores provisioned key, wires va
       }
       return new Response(JSON.stringify({
         api_key: provisionedKey,
+        base_url: `${orgBaseURL}/`,
         profile: { name: 'Alex User', picture: 'https://id.automagik.si/u/alex.png' },
       }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
@@ -394,13 +396,25 @@ test('end-to-end Automagik ID device-code login stores provisioned key, wires va
   })
   assert.equal(completed.connected, true)
   assert.equal(completed.providerId, PROVIDER_ID)
+  assert.equal(completed.baseURL, orgBaseURL)
   assert.equal(completed.models, 12)
   assert.deepEqual(completed.profile, { name: 'Alex User', picture: 'https://id.automagik.si/u/alex.png' })
   assert.equal('apiKey' in completed, false, 'completeDeviceLogin must not return raw API key to UI callers')
 
   assert.equal(env.store[API_KEY_ENV], provisionedKey)
+  assert.equal(env.getRoute()?.baseURL, orgBaseURL)
   assert.equal(env.getRoute()?.apiKeyEnv, API_KEY_ENV)
   assert.equal(env.getRoute()?.models.length, 12)
+  assert.equal((await env.ctx.alex.status()).baseURL, orgBaseURL)
+
+  // Restart from persisted settings and credentials with a new service context.
+  const restartedCtx = env.makeCtx()
+  alexPlugin.apply(restartedCtx, {})
+  const reactivated = await restartedCtx.alex.ready
+  assert.equal(reactivated.activated, true)
+  assert.equal(reactivated.changed, false)
+  assert.equal(env.getRoute()?.baseURL, orgBaseURL)
+  assert.equal((await restartedCtx.alex.status()).baseURL, orgBaseURL)
 
   // Disconnect cleans up both route and key.
   const disc = await env.ctx.alex.disconnect()
@@ -408,4 +422,61 @@ test('end-to-end Automagik ID device-code login stores provisioned key, wires va
   assert.equal(disc.keyRemoved, true)
   assert.equal(env.getRoute(), undefined)
   assert.equal(API_KEY_ENV in env.store, false)
+})
+
+test('completeDeviceLogin prefers an explicit base URL and resets to the configured default on a later login without one', async () => {
+  const env = createDshContext()
+  const orgBaseURL = 'https://org-llm.automagik.si/v1'
+  const explicitBaseURL = 'http://127.0.0.1:4000/v1'
+  const explicitApiKeyEnv = 'ALEX_CUSTOM_API_KEY'
+  const configuredBaseURL = DEFAULT_BASE_URL
+  const login = { deviceCode: 'dc_base_url_1234' }
+  let body = { api_key: 'ak-device-first-key', base_url: orgBaseURL }
+
+  alexPlugin.apply(env.ctx, { baseURL: configuredBaseURL }, {
+    fetch: async () => Response.json(body),
+    allowLocalHttp: false,
+  })
+  await env.ctx.alex.ready
+
+  const overridden = await env.ctx.alex.completeDeviceLogin({
+    ...login,
+    baseURL: explicitBaseURL,
+    apiKeyEnv: explicitApiKeyEnv,
+    allowLocalHttp: true,
+  })
+  assert.equal(overridden.baseURL, explicitBaseURL)
+  assert.equal(env.getRoute()?.baseURL, explicitBaseURL)
+  assert.equal(env.getRoute()?.apiKeyEnv, explicitApiKeyEnv)
+  assert.equal(env.store[explicitApiKeyEnv], body.api_key)
+
+  const selected = await env.ctx.alex.completeDeviceLogin({ ...login, baseURL: undefined })
+  assert.equal(selected.baseURL, orgBaseURL)
+  assert.equal(env.getRoute()?.baseURL, orgBaseURL)
+
+  body = { api_key: 'ak-device-replacement-key' }
+  const completed = await env.ctx.alex.completeDeviceLogin(login)
+  assert.equal(completed.baseURL, configuredBaseURL)
+  assert.equal(env.getRoute()?.baseURL, configuredBaseURL)
+  assert.equal(env.store[API_KEY_ENV], body.api_key)
+})
+
+test('completeDeviceLogin rejects an untrusted returned base URL before writing credentials or settings', async () => {
+  const env = createDshContext({ keys: { [API_KEY_ENV]: 'ak-existing-device-key' } })
+  alexPlugin.apply(env.ctx, {}, {
+    fetch: async () => Response.json({
+      api_key: 'ak-device-replacement-key',
+      base_url: 'https://evil.example.com/v1',
+    }),
+  })
+  await env.ctx.alex.ready
+  const settings = env.services.settings.describe()
+  const credentials = { ...env.store }
+
+  await assert.rejects(
+    env.ctx.alex.completeDeviceLogin({ deviceCode: 'dc_base_url_1234', baseURL: DEFAULT_BASE_URL }),
+    { code: 'alex/device-invalid-base-url' },
+  )
+  assert.deepEqual(env.store, credentials)
+  assert.deepEqual(env.services.settings.describe(), settings)
 })

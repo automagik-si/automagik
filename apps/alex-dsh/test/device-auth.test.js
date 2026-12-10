@@ -186,6 +186,98 @@ test('poll() handles authorization_pending, slow_down backoff, and returns valid
   })
 })
 
+const orgBaseURL = 'https://org-llm.automagik.si/v1'
+const apiKey = 'ak-device-base-url-key'
+const deviceCode = 'dc_base_url_1234'
+
+function pollWithBaseURL(fields, options) {
+  const flow = createDeviceAuthFlow({
+    ...options,
+    fetch: async () => jsonResponse({ api_key: apiKey, ...fields }),
+  })
+  return flow.poll({ deviceCode })
+}
+
+test('poll() normalizes trusted base URLs and accepts either field spelling', async () => {
+  const multiLabelBaseURL = 'https://eu.org-llm.automagik.si/v1'
+  const selfHostedBaseURL = 'https://llm.example.com/v1'
+  const localBaseURL = 'http://127.0.0.1:4000/v1'
+  const cases = [
+    [{ base_url: orgBaseURL }, orgBaseURL],
+    [{ base_url: `${orgBaseURL}/` }, orgBaseURL],
+    [{ baseUrl: multiLabelBaseURL }, multiLabelBaseURL],
+    [{ base_url: `${orgBaseURL}/`, baseUrl: orgBaseURL }, orgBaseURL],
+    [{ base_url: null, baseUrl: orgBaseURL }, orgBaseURL],
+    [{ base_url: orgBaseURL, baseUrl: null }, orgBaseURL],
+    [{ base_url: selfHostedBaseURL }, selfHostedBaseURL, 'https://llm.example.com/'],
+    [{ base_url: localBaseURL }, localBaseURL, 'http://127.0.0.1:4000'],
+  ]
+
+  for (const [fields, baseURL, gatewayOrigin] of cases) {
+    assert.deepEqual(await pollWithBaseURL(fields, { gatewayOrigin }), {
+      apiKey,
+      profile: { name: null, picture: null },
+      baseURL,
+    }, JSON.stringify(fields))
+  }
+})
+
+test('poll() omits baseURL when both fields are absent or null', async () => {
+  for (const fields of [{}, { base_url: null, baseUrl: null }]) {
+    assert.deepEqual(await pollWithBaseURL(fields), { apiKey, profile: { name: null, picture: null } })
+  }
+})
+
+test('poll() rejects invalid base URLs without disclosing the key or device code', async () => {
+  const invalidValues = [
+    'https://evil.example.com/v1',
+    'https://evilautomagik.si/v1',
+    'https://automagik.si.evil.com/v1',
+    'https://automagik.si/v1',
+    'https://org-llm.automagik.si./v1',
+    'https://org_llm.automagik.si/v1',
+    'https://org..automagik.si/v1',
+    'https://-org.automagik.si/v1',
+    `https://${'a'.repeat(64)}.automagik.si/v1`,
+    'http://org-llm.automagik.si/v1',
+    'https://org-llm.automagik.si:8443/v1',
+    'https://127.0.0.1/v1',
+    'http://127.0.0.1:8080/v1',
+    'http://localhost:8080/v1',
+    `https://${apiKey}:${deviceCode}@org-llm.automagik.si/v1`,
+    `${orgBaseURL}?key=${apiKey}`,
+    `${orgBaseURL}#${deviceCode}`,
+    `${orgBaseURL}?`,
+    `${orgBaseURL}#`,
+    'https://org-llm.automagik.si',
+    'https://org-llm.automagik.si/admin',
+    'https://org-llm.automagik.si/V1',
+    `${orgBaseURL}/extra`,
+    'https://org-llm.automagik.si/../v1',
+    'https://org-llm.automagik.si/%2e%2e/v1',
+    `${orgBaseURL}\n`,
+    '',
+    '   ',
+    123,
+    {},
+  ]
+  const cases = [
+    ...invalidValues.map(base_url => [{ base_url }]),
+    [{ base_url: orgBaseURL, baseUrl: '' }],
+    [{ base_url: orgBaseURL, baseUrl: 'https://tenant-llm.automagik.si/v1' }],
+    [{ baseUrl: 'http://127.0.0.1:4001/v1' }, { gatewayOrigin: 'http://127.0.0.1:4000' }],
+  ]
+
+  for (const [fields, options] of cases) {
+    await assert.rejects(pollWithBaseURL(fields, options), (error) => {
+      assert.equal(error.code, 'alex/device-invalid-base-url')
+      assert.equal(error.stack.includes(apiKey), false)
+      assert.equal(error.stack.includes(deviceCode), false)
+      return true
+    }, JSON.stringify(fields))
+  }
+})
+
 test('poll() handles access_denied, expired_token, hard deadline, network errors, invalid keys, and AbortSignal', async () => {
   // access_denied
   const deniedFlow = createDeviceAuthFlow({
