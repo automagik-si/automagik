@@ -451,9 +451,11 @@ Grok Build offers no ACP session modes, so Automagik starts it in ask mode with
 
 A new Bot starts with native tools off. Automagik launches Grok Build with `--deny '*'`,
 disables web search and subagents, and stops the reply if a tool call still reaches ACP.
-With native tools on, DSH answers Grok Build's permission requests under the Bot's level,
-while `image_gen`, `image_edit`, `image_to_video` and `reference_to_video` remain denied.
-Grok Build uses no DSH tool bridge and cannot be a Solver.
+With native tools on, `image_gen` and `image_edit` run on the sign-in under the Bot's level
+and show the image in the chat. Images use the plan's weekly usage. A tool-wide `Edit`
+deny in your own Grok permission rules also blocks image tools. The `image_to_video` and
+`reference_to_video` tools remain denied. Grok Build uses no DSH tool bridge and cannot be
+a Solver.
 
 `dshTools` (live, no schema default) is the bridge, its DSH approval, the drift detector and live
 switching above. Absent means the per-agent default. `acp-claude` bridges because its adapter can
@@ -1084,9 +1086,13 @@ keeper's `start` lets that card count the wait. When the call ends, its PNG is t
 call's own update (an ACP image block, or the image call's `rawOutput.result`; the same for any
 agent's call that answers with an image block, as Claude Code could) and handed to the keeper;
 the call's result names the kept file (`Image generated and saved as <file>.`) and never the
-agent's saved path or the image's bytes. The file under the agent's home is never opened. A call
-that fails, is stopped, answers with something that is not a PNG, or has no keeper ends with its
-reason, and the card says the image was not made. The agent's reply then links the image by the
+agent's saved path or the image's bytes. Grok Build returns only a path over ACP. For `acp-grok`,
+Automagik reads the single regular PNG or JPEG file inside that session's
+`GROK_HOME/sessions/<encoded-cwd>/<sessionId>/images/` folder, with realpath, `O_NOFOLLOW`, inode,
+magic-byte and 12 MiB checks. The Bot team's keeper converts JPEG to PNG. Files under other
+agents' homes are never opened. A call that fails, is stopped, returns an unsupported image
+type, or has no keeper ends with its reason, and the card says the image was not made.
+The agent's reply then links the image by the
 local path it saved it at; that link (a markdown image or link to a local path in a
 `generated_images` folder, or to a path the agent's image call reported) and any bare such path
 leave the text as it streams, before DSH writes it, so neither the chat, the stored reply nor a

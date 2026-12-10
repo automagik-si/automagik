@@ -15,8 +15,7 @@ const model = 'grok-4.7'
 const textOf = chunks => JSON.stringify(chunks)
 const ownerOn = { name: 'Test Bot', nativeTools: true, nativeToolsAgent: GROK }
 const onArgs = ['--no-auto-update', '--no-subagents', '--permission-mode', 'default',
-  '--deny', 'image_gen', '--deny', 'image_edit', '--deny', 'image_to_video',
-  '--deny', 'reference_to_video',
+  '--deny', 'image_to_video', '--deny', 'reference_to_video',
   'agent', '--no-leader', 'stdio']
 const billingMethods = ['_x.ai/billing', '_x.ai/auto-topup-rule']
 
