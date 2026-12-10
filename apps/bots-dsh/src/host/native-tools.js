@@ -129,8 +129,8 @@ export function install(rt) {
     } catch { return false }
   }
 
-  function policyBlock(bot) {
-    retireRemovedLocks()
+  function policyBlock(bot, { retire = true } = {}) {
+    if (retire) retireRemovedLocks()
     if (effectiveMarkOf(bot) === 'acp-antigravity' && !argsSwitchOffered('acp-antigravity')) return 'unoffered'
     if (multiuserMode() || callerService(ctx)) return 'multiuser'
     if (modelKept(bot)) return 'model-kept'
@@ -288,7 +288,7 @@ export function install(rt) {
   // blocks it (a managed Bot, one that operates Omni included, always reads false).
   const nativeToolsBotOn = botId => {
     const bot = rt.botOf(botId)
-    return bot !== undefined && policyBlock(bot) === undefined && onFor(bot)
+    return bot !== undefined && onFor(bot) && policyBlock(bot, { retire: false }) === undefined
   }
 
   Object.assign(rt, {

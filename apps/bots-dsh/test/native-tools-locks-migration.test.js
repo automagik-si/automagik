@@ -335,3 +335,15 @@ test('(e) until the check runs where the team is written, the old locks stay', a
   assert.equal(broken.rt.botOf('omni').nativeTools, true)
   assert.equal(broken.rt.nativeToolsFor('chat-omni'), false)
 })
+
+test('(f) nativeToolsBotOn is read-only: it does not run the upgrade, save, or warn', async t => {
+  const h = host(t, { bots: [{ id: 'plain', model: CLAUDE }, on('shared', SHARED)] })
+  delete h.rt.ctx.registry
+  assert.equal(h.rt.nativeToolsBotOn('plain'), false)
+  assert.equal(h.rt.nativeToolsBotOn('shared'), false)
+  assert.equal(h.rt.state.nativeToolsLocksRetired, undefined)
+  assert.equal(h.rt.botOf('shared').nativeTools, true)
+  assert.equal(h.warns.length, 0)
+  await Promise.resolve()
+  assert.equal(h.saves.length, 0)
+})
