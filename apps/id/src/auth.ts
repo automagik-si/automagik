@@ -12,7 +12,7 @@ import type { checkRecovery } from './gate';
 import { oauthResourceOptions } from './oauth-resources';
 import { strictOAuthGrants } from './strict-oauth-grants';
 import { sessionSignInMethod } from './sign-in-method';
-import { DEVICE_CODE_EXPIRES_IN, DEVICE_CODE_GRANT, DEVICE_CODE_INTERVAL,
+import { DEVICE_CODE_EXPIRES_IN, DEVICE_CODE_GRANT, DEVICE_CODE_INTERVAL, DEVICE_CODE_TOKEN_RATE_LIMIT,
   deviceAuthorizationRules } from './device-authorization';
 import { avatarClaimUrl } from './avatar';
 import { googleEnabled, googlePlugin, type GoogleCallback } from './google';
@@ -128,6 +128,7 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
       oauthProvider({
         loginPage: '/sign-in',
         consentPage: '/consent',
+        rateLimit: { token: DEVICE_CODE_TOKEN_RATE_LIMIT },
         ...oauthResourceOptions,
         extensions: [sessionSignInMethod(env.DB)],
         customIdTokenClaims({ user, scopes }) {
