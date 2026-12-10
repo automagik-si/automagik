@@ -559,7 +559,7 @@ export function install(rt) {
   }
 
   // The person's approval card for a native DSH Bot that would get tools its creator does not
-  // have (roster.js buildBot). The Main Bot reads untrusted messages, so the card is never
+  // have (roster.js buildBot). The chief of staff reads untrusted messages, so the card is never
   // raised from a tainted turn: the memory rule's own signal (memory-seam.js writeContext:
   // isSessionTainted or isOutsideTurn), or a turn the person did not start (a Bot, a channel,
   // a schedule). It is a person-only ask (approvals.js askPersonOnly): one click, once, for

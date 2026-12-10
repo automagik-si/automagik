@@ -637,7 +637,7 @@ export function install(rt) {
     let denied = asking || carried.length === 0 ? denyTools : cleanDenyTools([...new Set([...carried, ...(denyTools ?? [])])])
     let filesMirror = asking ? undefined : carryFilesMirror(source, denied, denyTools)
     // A native DSH Bot never comes out crippled without saying so: with tools to withhold
-    // and no choice made, the Main Bot is told its two ways before a Session exists.
+    // and no choice made, the chief of staff is told its two ways before a Session exists.
     const undecided = withheld => refusal(`${cleanName} would not get these tools, because ${creator.name} does not have them: ${withheld.join(', ')}. `
       + 'Call create_bot again with request_tools: true to ask the person to give them on an approval card, '
       + 'or with request_tools: false to create it without them. Nothing was created.')

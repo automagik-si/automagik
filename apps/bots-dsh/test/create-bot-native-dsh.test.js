@@ -10,10 +10,11 @@ import { DENY_MAX } from '../src/shared/positions.js'
 import { fakeContext } from './fake-ctx.js'
 import { until } from './until.js'
 
-// create_bot can make a native DSH Bot (kind "dsh") on a named agent preset. The Main Bot's
-// own denials (the mandatory Omni-operator strip: no shell tools, Files off) and any tool only
-// the preset serves are withheld unless the person approves on a card; a create that would
-// withhold tools without a choice is refused with their names, never a silently crippled Bot.
+// create_bot can make a native DSH Bot (kind "dsh") on a named agent preset. The chief of
+// staff's own denials (a creator whose denied tools have the shape of the Omni-operator strip:
+// no shell tools, Files off) and any tool only the preset serves are withheld unless the person
+// approves on a card; a create that would withhold tools without a choice is refused with their
+// names, never a silently crippled Bot.
 
 // The tool surface DSH builds each Session from, by the preset it was made on. The Main Bot's
 // chat runs on the standard preset; cordis also serves a plugin manager.
@@ -21,7 +22,11 @@ const BASE = [...new Set(['bash', 'read', 'write', 'edit', 'grep', 'glob', 'suba
   'job_kill', 'job_list', 'job_output', 'todo_write', 'working_directory', ...FILE_TOOLS, 'web_search'])]
 const SURFACES = { standard: BASE, cordis: [...BASE, 'plugin_manager'], plain: BASE }
 
-const operator = (extra = {}) => coverLegacyOmni({ id: 'chief', sessionId: 'chief', name: 'Omni', role: 'Lead', instructions: '', createdAt: 1, ...extra }, DENY_MAX)
+const operator = (extra = {}) => {
+  const bot = coverLegacyOmni({ id: 'chief', sessionId: 'chief', name: 'Omni', role: 'Lead', instructions: '', createdAt: 1, ...extra }, DENY_MAX)
+  delete bot.legacyOmniDenials
+  return bot
+}
 
 function liveAgent(id) {
   return {
@@ -301,4 +306,25 @@ test('an ordinary create_bot is unchanged: the creator\'s denials carry over as 
   assert.equal(created.at(-1).agentPreset, undefined)
   for (const name of [...LEGACY_OMNI_DENIALS, ...FILE_TOOLS]) assert.ok(bot.denyTools.includes(name), name)
   assert.deepEqual(asked, [])
+})
+
+test('in a multi-user team only the owner sees and answers the tools card', async (t) => {
+  const { rt, card, createBot, named } = start(t, { chief: operator() })
+  await rt.load()
+  const pending = createBot({ name: 'Maker', kind: 'dsh', preset: 'cordis', request_tools: true })
+  const open = await card()
+  assert.equal(rt.approvalsView({ ownerOnly: false }).some(entry => entry.id === open.id), false)
+  assert.equal(rt.approvalsView({ ownerOnly: true }).some(entry => entry.id === open.id), true)
+  assert.throws(
+    () => rt.answerApproval(open.id, 'allow', 'web', { ownerOnly: false }),
+    { code: 'bot/refused', message: 'Only the owner can answer this approval.' },
+  )
+  // Refusal leaves the card open for the owner.
+  assert.equal(rt.approvalsView({ ownerOnly: true }).some(entry => entry.id === open.id), true)
+  assert.equal(named('Maker'), undefined)
+  rt.answerApproval(open.id, 'allow', 'web', { ownerOnly: true })
+  assert.match(await pending, /^Created Maker\./)
+  const bot = named('Maker')
+  assert.equal(bot.kind, 'dsh')
+  assert.equal(bot.profile, 'cordis')
 })

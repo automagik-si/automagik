@@ -437,7 +437,7 @@ export function install(rt) {
     })
   }
 
-  const ownerOnlyApproval = entry => entry.tool === 'delete_group' || entry.tool.endsWith('__delete_group')
+  const ownerOnlyApproval = entry => entry.tool === 'delete_group' || entry.tool.endsWith('__delete_group') || entry.personOnly === true || personOnly.has(entry)
   const approvalsView = ({ ownerOnly = true } = {}) => [...pending.values()]
     .filter(entry => ownerOnly || !ownerOnlyApproval(entry))
     .map(pendingEntry => {
@@ -457,10 +457,13 @@ export function install(rt) {
   function answerApproval(id, choice, client = 'web', { ownerOnly = true } = {}) {
     const entry = pending.get(String(id ?? ''))
     if (entry?.answer === undefined) throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
-    if (!ownerOnly && ownerOnlyApproval(entry)) {
-      throw Object.assign(new Error('Only the owner can confirm deleting a group chat.'), { code: 'bot/refused' })
-    }
     const personDecision = personOnly.get(entry)
+    if (!ownerOnly && ownerOnlyApproval(entry)) {
+      const message = personDecision !== undefined
+        ? 'Only the owner can answer this approval.'
+        : 'Only the owner can confirm deleting a group chat.'
+      throw Object.assign(new Error(message), { code: 'bot/refused' })
+    }
     if (personDecision !== undefined) {
       if (!PERSON_CLIENTS.has(client)) throw Object.assign(new Error('Answer this approval in the Automagik window or Pocket.'), { code: 'bot/local-approval' })
       const outcome = OUTCOMES[choice]
