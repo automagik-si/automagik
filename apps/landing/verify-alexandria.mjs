@@ -86,7 +86,8 @@ function fakeUpstream(sent, key = {}, noteCalls = []) {
       async start(controller) {
         for (const chunk of chunks) {
           controller.enqueue(encoder.encode(chunk))
-          await new Promise(done => setTimeout(done, 15))
+          // Leave a measurable turn for the proxy's 80 ms telemetry floor.
+          await new Promise(done => setTimeout(done, 25))
         }
         controller.close()
       },
@@ -239,7 +240,7 @@ async function verifyHeroChat(page, context, desktop, origin) {
     await lastReply.locator('.turn-meta[data-final="true"]').waitFor()
     assert.deepEqual(sent.map(({ model, reasoning_effort: effort, max_tokens: max }) => [model, effort, max]),
       [['alex-voice', 'none', 384]])
-    assert.match(sent[0].messages[0].content, /^You are Alex[\s\S]*25\.0 on the Artificial Analysis Intelligence Index[\s\S]*\$0\.0291 per 1M tokens blended[\s\S]*Brazilian Portuguese/)
+    assert.match(sent[0].messages[0].content, /^You are Alex[\s\S]*24\.75 on the Artificial Analysis Intelligence Index[\s\S]*self-evaluated[\s\S]*\$0\.0291 per 1M tokens blended[\s\S]*Brazilian Portuguese/)
     assert.deepEqual(sent[0].messages.slice(1), [{ role: 'user', content: prompts[0] }])
     assert.equal(await page.locator('#chat-log .turn-user .turn-body').innerText(), prompts[0])
     assert.equal(await lastReply.locator('.turn-who').textContent(), 'Alex · Instant')
@@ -1689,24 +1690,54 @@ async function verifyBenchmarks(page, context, desktop, origin) {
 
   // 4. Stop 03 Try me + composer submit via proxy-shaped SSE (meta/thinking/delta/done with real receipt telemetry)
   const chatReqs = []
+  const speechReqs = []
+  const speechURL = '**/api/alexandria/speech'
+  const chapter = idx => page.locator('#bt-chapter-nav .bt-chapter-btn').nth(idx)
+  const scripts = page.locator('#bt-feed [data-tour-stop]')
+  const mockTourSpeech = async route => {
+    speechReqs.push(route.request().postDataJSON())
+    // Four seconds of silence so the language switch happens during playback.
+    const wav = Buffer.alloc(44 + 4 * 8000 * 2)
+    wav.write('RIFF', 0)
+    wav.writeUInt32LE(wav.length - 8, 4)
+    wav.write('WAVEfmt ', 8)
+    wav.writeUInt32LE(16, 16)
+    wav.writeUInt16LE(1, 20)
+    wav.writeUInt16LE(1, 22)
+    wav.writeUInt32LE(8000, 24)
+    wav.writeUInt32LE(16000, 28)
+    wav.writeUInt16LE(2, 32)
+    wav.writeUInt16LE(16, 34)
+    wav.write('data', 36)
+    wav.writeUInt32LE(wav.length - 44, 40)
+    await route.fulfill({ contentType: 'audio/wav', body: wav })
+  }
+  const listenAfter = async (action, locale) => {
+    const [request] = await Promise.all([
+      page.waitForRequest(req => req.url().endsWith('/api/alexandria/speech') && req.postDataJSON()?.locale === locale),
+      action(),
+    ])
+    return request.postDataJSON().text
+  }
   const mockTourChat = async route => {
     const req = route.request()
     chatReqs.push(JSON.parse(req.postData() || '{}'))
-    const isTryMe = chatReqs.length === 1
+    const isTryMe = chatReqs.length < 3
     await route.fulfill({
       status: 200,
       contentType: 'text/event-stream; charset=utf-8',
       body: [
-        'data: {"type":"meta","route":"alex-eco","speech_enabled":false,"route_usd_per_1m":{"input":0.023221,"output":0.046587},"wh_per_1m_out":14.45}\n\n',
+        'data: {"type":"meta","route":"alex-eco","speech_enabled":true,"route_usd_per_1m":{"input":0.023221,"output":0.046587},"wh_per_1m_out":14.45}\n\n',
         'data: {"type":"thinking"}\n\n',
         isTryMe
-          ? 'data: {"type":"delta","text":"Solar panels drop in price as factories scale and glass wafers thin. {\\"ok\\":true}"}\n\n'
-          : 'data: {"type":"delta","text":"Alex costs $0.0291/1M blended at 16.6 Wh/1M wall-plug."}\n\n',
-        'data: {"type":"done","route":"alex-eco","elapsed_ms":640,"ttft_ms":180,"prompt_tokens":120,"completion_tokens":32,"tok_per_s":188.4,"list_cost_usd":0.00012,"energy_wh":0.0085,"wh_per_1m_out":14.45}\n\n',
+          ? `data: ${JSON.stringify({ type: 'delta', text: chatReqs.length === 1 ? 'Solar panels drop in price as factories scale and glass wafers thin.' : 'The instant skill ran on the eco route.' })}\n\n`
+          : `data: ${JSON.stringify({ type: 'delta', text: '**Alex** costs $0.0291/1M. AA reported 16.6 Wh/1M and 188 tok/s. 零㐀豈\n\n```js\nconst unspoken = 1\n```' })}\n\n`,
+        `data: ${JSON.stringify({ type: 'done', route: 'alex-eco', elapsed_ms: 640, ttft_ms: 180, prompt_tokens: 120, completion_tokens: 32, tok_per_s: isTryMe ? 188.4 : null, list_cost_usd: 0.00012, energy_wh: 0.0085, wh_per_1m_out: 14.45 })}\n\n`,
       ].join(''),
     })
   }
   await context.route(chatURL, mockTourChat)
+  await context.route(speechURL, mockTourSpeech)
   try {
     // Exercise Stop 03 Try me button (rules card, mode='think')
     await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(2).click()
@@ -1715,20 +1746,77 @@ async function verifyBenchmarks(page, context, desktop, origin) {
     assert.equal(await page.locator('#bt-feed details.bt-think-drawer').count(), 0, 'no permanently empty think drawer when proxy strips reasoning text')
     assert.match(await text(page, '#bt-feed'), /\$0\.00012 · 188\.4 tok\/s[\s\S]*1\.53s brain/)
 
-    // Exercise direct composer submit
+    await page.locator('#bt-cap-grid .bt-cap-card').nth(2).locator('.bt-try-btn').click()
+    await page.getByText('The instant skill ran on the eco route.', { exact: true }).waitFor()
+
+    // While Stop 03 is speaking, switch language twice and preserve the narration node and chat.
+    const curStop = scripts.and(page.locator('[data-tour-stop="tasks"]'))
+    const play = page.locator('#bt-auto-btn')
+    assert.match(await listenAfter(() => play.click(), 'en-US'), /77\.7%[\s\S]*66-task/)
+    assert.equal(await play.getAttribute('aria-pressed'), 'true')
+    const enCard = await curStop.elementHandle()
+    for (const [lang, locale, title] of [['pt-BR', 'pt-BR', 'Na prática'], ['es', 'es-ES', 'Habilidades']]) {
+      const spoken = await listenAfter(() => page.locator(`.bt-flag-btn[data-set-lang="${lang}"]`).click(), locale)
+      assert.match(spoken, /77,7%[\s\S]*58,5%/)
+      assert.equal(await play.getAttribute('aria-pressed'), 'false')
+      assert.equal(await curStop.count(), 1)
+      assert.match(await curStop.locator('.bt-ctx-reply strong').innerText(), /03 /)
+      assert.ok((await curStop.locator('.bt-ctx-reply strong').innerText()).includes(title))
+      assert.equal(await curStop.evaluate((node, original) => node === original, enCard), true)
+    }
+    await enCard.dispose()
+    assert.equal(await page.locator('#bt-feed .bt-msg.user').count(), 2)
+    assert.equal(chatReqs.length, 2, 'guided narration never generates chat requests')
+
+    // The composer keeps live Spanish on the eco route, and speaks only normalized prose.
     await page.locator('#bt-input').fill('How cheap is Alex?')
-    await page.locator('#bt-form button[type="submit"]').click()
+    const spoken = await listenAfter(() => page.locator('#bt-form button[type="submit"]').click(), 'es-ES')
     await page.locator('#bt-feed .bt-msg.alex .bt-msg-body', { hasText: '$0.0291/1M' }).waitFor()
-    assert.equal(chatReqs.length, 2)
+    assert.deepEqual(chatReqs.map(({ model, effort, locale }) => [model, effort, locale]), [
+      ['alex-eco', 'low', 'en-US'], ['alex-eco', 'off', 'en-US'], ['alex-eco', 'low', 'es-ES'],
+    ])
+    assert.equal(chatReqs.at(-1).messages.at(-1).content, 'How cheap is Alex?')
+    assert.match(spoken, /2,91 centavos de dólar por millón de tokens.*Artificial Analysis.*vatios hora por millón de tokens.*tokens por segundo/)
+    assert.doesNotMatch(spoken, /[\u3400-\u9FFF\uF900-\uFAFF]|unspoken|[*`]|\bAA\b|Wh\/1M|tok\/s|\$0\.0291/)
     assert.match(await text(page, '#bt-feed'), /How cheap is Alex\?[\s\S]*\$0\.0291\/1M/)
+    const liveReceipt = page.locator('#bt-feed .bt-msg.alex:not([data-tour-stop]) .bt-msg-meta').last()
+    await liveReceipt.waitFor()
+    assert.doesNotMatch(await liveReceipt.innerText(), /tok\/s/)
+
+    const cards = await page.locator('#bt-feed > .bt-msg').evaluateAll(nodes => nodes.map(node => {
+      const { top, bottom } = node.getBoundingClientRect()
+      return { top, bottom, shrink: getComputedStyle(node).flexShrink }
+    }))
+    assert.ok(cards.length >= 6, 'multiple narration and wrapped live messages in the scrollable feed')
+    for (const [i, card] of cards.entries()) {
+      assert.equal(card.shrink, '0')
+      if (i + 1 < cards.length) assert.ok(card.bottom <= cards[i + 1].top + 1, `feed cards ${i} and ${i + 1} overlap`)
+    }
+
+    await listenAfter(() => page.locator('.bt-flag-btn[data-set-lang="en"]').click(), 'en-US')
+    if (desktop) {
+      for (const [idx, fact] of [[0, /275 times[\s\S]*24\.75/], [1, /3\.16 to 6\.44/],
+        [3, /99\.3%[\s\S]*65\.1%/], [4, /16\.6 watt-hours[\s\S]*500-token/], [5, /December 8[\s\S]*8\.3[\s\S]*8\.5/]]) {
+        assert.match(await listenAfter(() => chapter(idx).click(), 'en-US'), fact)
+      }
+      assert.equal(await scripts.count(), 6)
+      assert.equal(chatReqs.length, 3)
+      await listenAfter(() => chapter(0).click(), 'en-US')
+      assert.match(await listenAfter(() => page.locator('#bt-hero-play').click(), 'en-US'), /275 times/)
+      assert.equal(await play.getAttribute('aria-pressed'), 'true')
+    }
+    assert.ok(speechReqs.every(req => req.format === 'wav' && req.text.length <= 420))
+    await page.locator('#bt-voice-btn').click()
   } finally {
     await context.unroute(chatURL, mockTourChat)
+    await context.unroute(speechURL, mockTourSpeech)
   }
 
   // 5. Collapsed Receipts & Methodology drawer + quiet Fish Audio attribution
   await drawer.locator('summary').click()
   assert.equal(await drawer.evaluate(el => el.open), true)
   assert.match(await text(page, '#methodology-drawer'), /Built with Fish Audio/)
+  assert.match(await text(page, '#methodology-drawer'), /live Drama 3 voice reads curated, receipt-verified scripts[\s\S]*Try me task runs live/)
   assert.match(await text(page, '#feed-status'), /Alex-Bench v2\.0 · receipts updated 2026-/)
 
   if (!desktop) {
@@ -1770,6 +1858,7 @@ async function verifyBenchmarks(page, context, desktop, origin) {
     await page.locator('#bt-evo-grid .bt-evo-card').first().waitFor()
     assert.match(await text(page, '#bt-today-banner'), /2026-12-09/)
     assert.match(await text(page, '#bt-evo-grid'), /84\.5%/)
+    assert.match(await scripts.and(page.locator('[data-tour-stop="evolution"]')).locator('.bt-msg-body').innerText(), /December 9[\s\S]*6\.8[\s\S]*1\.5/)
   } finally {
     await context.unroute(refreshURL, mockBenchmarks)
     await drawer.locator('summary').click()

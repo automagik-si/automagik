@@ -12,16 +12,16 @@ import {
   alexBenchPillarSummary, isAlexBench, isDecisionRouters, isEngineRanking, isGPUCatalog, isModelCatalog,
   isOpenBooks, isPowerTrioBench, isVerifiedPillarStatus, loadAlexBench, loadDecisionRouters,
   loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=faa1e565'
-import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=faa1e565'
+} from './catalogs.js?v=cf5db0cf'
+import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=cf5db0cf'
 import {
   mountAaParetoStudio, mountCodingHarnessesStudio, mountHeadToHead3Up, mountMultiModelStudio,
-} from './aa-charts.js?v=faa1e565'
-import { mountAlexEvolution } from './alex-evolution.js?v=faa1e565'
-import { mountContextTaxStudio } from './context-tax-chart.js?v=faa1e565'
-import { mountFrontierChart } from './frontier-chart.js?v=faa1e565'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=faa1e565'
-import { mountRefresh } from './refresh.js?v=faa1e565'
+} from './aa-charts.js?v=cf5db0cf'
+import { mountAlexEvolution } from './alex-evolution.js?v=cf5db0cf'
+import { mountContextTaxStudio } from './context-tax-chart.js?v=cf5db0cf'
+import { mountFrontierChart } from './frontier-chart.js?v=cf5db0cf'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=cf5db0cf'
+import { mountRefresh } from './refresh.js?v=cf5db0cf'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 

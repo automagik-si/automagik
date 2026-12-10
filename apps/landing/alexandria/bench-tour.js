@@ -1,6 +1,6 @@
-import { isAlexBench, loadAlexBench } from './catalogs.js?v=faa1e565'
-import { byId } from './dom.js?v=faa1e565'
-import { mountRefresh } from './refresh.js?v=faa1e565'
+import { isAlexBench, loadAlexBench } from './catalogs.js?v=cf5db0cf'
+import { byId } from './dom.js?v=cf5db0cf'
+import { mountRefresh } from './refresh.js?v=cf5db0cf'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -40,6 +40,7 @@ function svgEl(tag, attrs = {}, children = []) {
 const LANG_KEY = 'alexandria-tour-lang'
 const CHAT_API_URL = '/api/alexandria/chat'
 const SPEECH_API_URL = '/api/alexandria/speech'
+const BENCH_CHAT_MODEL = 'alex-eco'
 
 const EXPR_INDEX = { calm: 0, pleased: 1, delighted: 2, focused: 3, curious: 4, asleep: 5, sad: 6 }
 
@@ -63,13 +64,62 @@ const STOP_DEFS = [
   { id: 'evolution', num: '06', arc: 'olive', icon: 'trend' },
 ]
 
-const STOP_FACTS = {
-  frontier: 'Stop 01 (Price & Speed): Alex costs $0.0291 per 1M blended tokens at ~150 tok/s — 275x cheaper than Claude Opus 5.5, 137x cheaper than Sonnet 5.5 and GPT-6.2 Sol, 18x cheaper than DeepSeek V4.1 Flash, and 4.6x cheaper than Qwen 4 35B-A3B.',
-  'task-econ': 'Stop 02 (Cost & Time per Task): Frontier cloud models cost $3.16-$6.44 and take 15-36 minutes per full benchmark task; Alex is estimated at ~$0.12 and ~8.5 minutes from measured token speed and pricing pending full AA run.',
-  tasks: 'Stop 03 (Real Skills): 77.7% strict rules (IFBench 300), 96.7% AIME 2025 math (29/30), 94.5% ENEM / 91.0% BLUEX / 58.5% OAB (approved) / 96.5% ASSIN 2 in Portuguese, 86.4% GPQA Diamond science, 100% recall across 234K tokens, and a live 66-task Terminal-Bench 4.1 sweep at 98.5%-99.2% KV cache hit.',
-  silicon: 'Stop 04 (Silicon Efficiency): 65.1% physical memory-bandwidth roofline efficiency (34.9% headroom remaining), 99.3% warm prefix cache reuse at 239K tokens, 0.34s-0.58s warm first-token latency, 169x cheaper per step than cloud APIs, and 391 tok/s solo peak speed.',
-  energy: 'Stop 05 (Energy Footprint): 16.6 Wh wall-plug per 1M output tokens (14.45 Wh batched NVFP4 GPU floor at 1.15 PUE) versus ~300 Wh frontier cloud — 30 mL cooling water, 1.9 mL gasoline equivalent (22 meters), 1.1 smartphone charges, and 1.5 seconds of human brain thought (30 J) per reply.',
-  evolution: 'Stop 06 (Daily Growth): Dec 5 baseline -> Dec 7 writing clarity +42.3 pts (88.7%) and AIME +3.3 pts (96.7%) -> Dec 8 strict rules +8.3 pts (77.7%) and ENEM +8.5 pts (94.5%). Matched GPU energy stays steady at 34.2 Wh/1M.',
+const TOUR_SCRIPTS = {
+  en: {
+    frontier: 'I cost about three cents per million blended tokens. Opus 5.5 costs 275 times as much, and Qwen 4 35B-A3B costs 4.6 times as much. My self-evaluated intelligence index is 24.75.',
+    'task-econ': 'I estimate twelve cents and eight and a half minutes per full task. Frontier cloud models took 15 to 36 minutes and cost 3.16 to 6.44 dollars. My full run is pending.',
+    tasks: 'I scored 77.7% on strict IFBench 300 rules, 96.7% on AIME (29 of 30), 94.5% ENEM, 91% BLUEX, 58.5% OAB (50% to pass), and 96.5% ASSIN 2. I recalled everything through 234,000 tokens. My 66-task Terminal-Bench 4.1 run continues.',
+    silicon: 'At 239,000 tokens I reuse 99.3% of the prefix. A step stays at 0.046 cents, 169 times cheaper than cloud. My warm first token takes 0.34–0.58 seconds. I reach 65.1% silicon efficiency, leaving 34.9% headroom.',
+    energy: 'I use 16.6 watt-hours at the wall per million output tokens, one eighteenth of the cloud’s roughly 300. That’s 30 milliliters of water, 1.9 of fuel, or 1.1 phone charges. My 500-token eco reply takes 30 joules, about 1.5 seconds of human thought.',
+    evolution: (date, gains) => gains
+      ? `In my verified results for ${date}, I gained ${gains}. You can trace each score back through the daily receipts to see when it moved.`
+      : `My verified results for ${date} are in. The daily receipts track each score over time so you can see when it last moved.`,
+    pending: 'I’ll show how my scores change as verified results arrive. The daily receipts record each benchmark so you can compare one run with the next.',
+  },
+  'pt-BR': {
+    frontier: 'Custo uns três centavos de dólar por milhão de tokens combinados. O Opus 5.5 custa 275 vezes mais e o Qwen 4 35B-A3B, 4,6 vezes. Meu índice de inteligência autoavaliado é 24,75.',
+    'task-econ': 'Estimo doze centavos de dólar e 8,5 minutos por tarefa completa. Modelos de ponta na nuvem levaram 15 a 36 minutos e custaram 3,16 a 6,44 dólares. Falta minha rodada completa.',
+    tasks: 'Tirei 77,7% nas regras estritas do IFBench 300, 96,7% no AIME (29 de 30), ENEM 94,5%, BLUEX 91%, OAB 58,5% (corte de 50%) e ASSIN 2 96,5%. Lembrei de tudo até 234 mil tokens. Sigo nas 66 tarefas do Terminal-Bench 4.1.',
+    silicon: 'Em 239 mil tokens, reaproveito 99,3% do prefixo. Cada passo fica em 0,046 centavo de dólar, 169 vezes menos que na nuvem. Meu primeiro token com cache leva 0,34–0,58 segundo. Atingo 65,1% de eficiência do silício, com 34,9% de folga.',
+    energy: 'Gasto 16,6 watts-hora na tomada por milhão de tokens gerados, 18 vezes menos que os cerca de 300 da nuvem. São 30 mililitros de água, 1,9 de combustível ou 1,1 carga de celular. Em modo eco, 500 tokens são 30 joules, cerca de 1,5 segundo pensando.',
+    evolution: (date, gains) => gains
+      ? `Nos meus resultados verificados de ${date}, ganhei ${gains}. Dá para ver quando cada nota mudou consultando o histórico diário de resultados.`
+      : `Meus resultados verificados de ${date} já saíram. O histórico diário acompanha cada nota para você ver como ela mudou ao longo dos testes.`,
+    pending: 'Eu mostro como minhas notas mudam à medida que chegam resultados verificados. O histórico diário registra cada teste para você comparar uma rodada com a seguinte.',
+  },
+  es: {
+    frontier: 'Cuesto unos tres centavos de dólar por millón de tokens combinados. Opus 5.5 cuesta 275 veces más y Qwen 4 35B-A3B, 4,6 veces. Mi índice de inteligencia autoevaluado es 24,75.',
+    'task-econ': 'Estimo doce centavos de dólar y 8,5 minutos por tarea completa. Los modelos punteros en la nube tardaron de 15 a 36 minutos y costaron de 3,16 a 6,44 dólares. Falta mi prueba completa.',
+    tasks: 'Logré 77,7% en reglas estrictas de IFBench 300, 96,7% en AIME (29 de 30), ENEM 94,5%, BLUEX 91%, OAB 58,5% (se aprueba con 50%) y ASSIN 2 96,5%. Recordé todo hasta 234.000 tokens. Sigo con 66 tareas de Terminal-Bench 4.1.',
+    silicon: 'A los 239.000 tokens reutilizo el 99,3% del prefijo. Cada paso sigue en 0,046 centavos de dólar, 169 veces menos que la nube. Mi primer token con caché tarda 0,34–0,58 segundos. Alcanzo el 65,1% de eficiencia del silicio, con un 34,9% de margen.',
+    energy: 'Uso 16,6 vatios hora en el enchufe por millón de tokens generados, 18 veces menos que los aproximadamente 300 de la nube. Equivale a 30 mililitros de agua, 1,9 de combustible o 1,1 cargas de móvil. En modo eco, 500 tokens son 30 julios, unos 1,5 segundos de actividad cerebral.',
+    evolution: (date, gains) => gains
+      ? `En mis resultados verificados del ${date}, gané ${gains}. En el historial diario puedes seguir cada puntuación para saber en qué fecha cambió.`
+      : `Ya están disponibles mis resultados verificados del ${date}. El historial diario recoge cada puntuación para que puedas ver cómo ha cambiado de una prueba a otra.`,
+    pending: 'Te muestro cómo cambian mis puntuaciones a medida que se verifican los resultados. En el historial diario puedes comparar cada prueba con la del día anterior.',
+  },
+}
+
+const SPEECH_TERMS = {
+  'en-US': ['2.91 US cents', 'per million tokens', 'watt-hours per million tokens', 'tokens per second', 'Artificial Analysis'],
+  'pt-BR': ['2,91 centavos de dólar', 'por milhão de tokens', 'watts-hora por milhão de tokens', 'tokens por segundo', 'Artificial Analysis'],
+  'es-ES': ['2,91 centavos de dólar', 'por millón de tokens', 'vatios hora por millón de tokens', 'tokens por segundo', 'Artificial Analysis'],
+}
+
+function normalizeForSpeech(text, locale) {
+  const [price, million, energy, speed, index] = SPEECH_TERMS[locale] ?? SPEECH_TERMS['en-US']
+  return String(text ?? '')
+    .replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g, ' ')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^\s*(?:[-*+]\s+|>+\s*|#{1,6}\s+)/gm, '')
+    .replace(/<\/?[a-z][^>]*>|[`*_#~]/gi, '')
+    .replace(/(?:US\s*)?\$0[.,]0291\b(?:\s*\/\s*1M\b)?/gi, match => match.includes('/') ? `${price} ${million}` : price)
+    .replace(/\bWh\s*\/\s*1M\b/gi, energy)
+    .replace(/\btok\s*\/\s*s\b/gi, speed)
+    .replace(/\bAA\b/g, index)
+    .replace(/[\u3400-\u9FFF\uF900-\uFAFF\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
 const I18N = {
@@ -145,7 +195,7 @@ const I18N = {
           { tag: 'Cooling water · 1M tokens', em: '30 mL', rest: ' — two tablespoons', desc: 'One 500-token answer uses 0.015 mL — a third of a single drop of water.', vsL: 'Frontier cloud (~300 Wh): 540 mL bottle', vsR: '18× less water' },
           { tag: 'Gasoline equivalent · 1M tokens', em: '1.9 mL', rest: ' — half a teaspoon', desc: 'Ten full novels of output equals the fuel to drive an average car 22 meters.', vsL: 'Frontier cloud (~300 Wh): ~34 mL (~400 m)', vsR: '18× less fuel' },
           { tag: 'Phone battery · 1M tokens', em: '1.1', rest: ' smartphone charges', desc: 'One reply costs 0.05% of a phone battery and $0.00004 to serve.', vsL: 'Frontier cloud (~300 Wh): ~20 phone charges', vsR: '1.1 vs 20' },
-          { tag: 'Human brain · 1 reply', em: '1.5 sec', rest: ' of human thought', desc: 'A human brain runs on ~20W. One reply burns 30 joules — 1.5 seconds of thinking.', vsL: 'Shown live on every reply', vsR: '30 J / reply' },
+          { tag: 'Human brain · 500-token eco reply', em: '~1.5 sec', rest: ' of human thought', desc: 'At the batched eco rate, 500 output tokens use about 30 joules. A human brain uses that much energy in about 1.5 seconds at 20 W.', vsL: 'Live energy shown on every reply', vsR: '~30 J / 500 tokens' },
         ],
       },
       evolution: {
@@ -253,7 +303,7 @@ const I18N = {
           { tag: 'Água de resfriamento · 1M tokens', em: '30 mL', rest: ' — duas colheres de sopa', desc: 'Uma resposta de 500 tokens usa 0,015 mL — um terço de uma única gota d’água.', vsL: 'Nuvem fronteira (~300 Wh): garrafa de 540 mL', vsR: '18× menos água' },
           { tag: 'Equivalente em gasolina · 1M tokens', em: '1,9 mL', rest: ' — meia colher de chá', desc: 'Dez romances inteiros equivalem ao combustível para dirigir um carro por 22 metros.', vsL: 'Nuvem fronteira (~300 Wh): ~34 mL (~400 m)', vsR: '18× menos combustível' },
           { tag: 'Bateria de celular · 1M tokens', em: '1,1', rest: ' carga de smartphone', desc: 'Uma resposta custa 0,05% de bateria e US$ 0,00004 para servir.', vsL: 'Nuvem fronteira (~300 Wh): ~20 cargas', vsR: '1,1 vs 20' },
-          { tag: 'Cérebro humano · 1 resposta', em: '1,5 seg', rest: ' de pensamento humano', desc: 'Um cérebro humano opera em ~20W. Uma resposta gasta 30 joules — 1,5 segundo pensando.', vsL: 'Medido ao vivo em cada resposta', vsR: '30 J / resposta' },
+          { tag: 'Cérebro humano · resposta eco de 500 tokens', em: '~1,5 s', rest: ' de pensamento humano', desc: 'No modo eco em lote, 500 tokens gerados consomem cerca de 30 joules. A 20 W, o cérebro humano gasta essa energia em cerca de 1,5 segundo.', vsL: 'Consumo mostrado ao vivo em cada resposta', vsR: '~30 J / 500 tokens' },
         ],
       },
       evolution: {
@@ -361,7 +411,7 @@ const I18N = {
           { tag: 'Agua de enfriamiento · 1M tokens', em: '30 mL', rest: ' — dos cucharadas', desc: 'Una respuesta de 500 tokens usa 0,015 mL — un tercio de una sola gota.', vsL: 'Nube frontera (~300 Wh): botella de 540 mL', vsR: '18× menos agua' },
           { tag: 'Equivalente en gasolina · 1M tokens', em: '1,9 mL', rest: ' — media cucharadita', desc: 'Diez novelas completas equivalen al combustible para manejar un auto 22 metros.', vsL: 'Nube frontera (~300 Wh): ~34 mL (~400 m)', vsR: '18× menos gasolina' },
           { tag: 'Batería de teléfono · 1M tokens', em: '1,1', rest: ' cargas de smartphone', desc: 'Una respuesta usa 0,05% de batería y cuesta US$ 0,00004.', vsL: 'Nube frontera (~300 Wh): ~20 cargas', vsR: '1,1 vs 20' },
-          { tag: 'Cerebro humano · 1 respuesta', em: '1,5 seg', rest: ' de pensamiento humano', desc: 'Un cerebro humano funciona a ~20W. Una respuesta consume 30 julios — 1,5 segundos pensando.', vsL: 'Medido en vivo en cada respuesta', vsR: '30 J / respuesta' },
+          { tag: 'Cerebro humano · respuesta eco de 500 tokens', em: '~1,5 s', rest: ' de actividad cerebral', desc: 'En modo eco por lotes, generar 500 tokens consume unos 30 julios. A 20 W, el cerebro humano gasta esa energía en unos 1,5 segundos.', vsL: 'Consumo mostrado en directo en cada respuesta', vsR: '~30 J / 500 tokens' },
         ],
       },
       evolution: {
@@ -395,7 +445,7 @@ const I18N = {
     whisperThinking: 'Pensando…',
     brainUnit: 's cerebro',
     footerSummary: 'Recibos firmados, metodología y atribución de voz',
-    localeApi: 'en-US',
+    localeApi: 'es-ES',
   },
 }
 
@@ -531,16 +581,15 @@ const ROUTE_FALLBACK_RATES = {
   'alex-voice': { input: 0.02763, output: 0.125517, whPer1m: 109.96 },
 }
 
-function computeTelemetry(promptTok, outTok, ttftMs, elapsedMs, doneMeta = null, routeMeta = null, requestedRoute = 'alex-voice') {
+function computeTelemetry(promptTok, outTok, ttftMs, elapsedMs, doneMeta, routeMeta) {
   const pTok = Math.max(0, Number(doneMeta?.prompt_tokens ?? promptTok ?? 0))
   const oTok = Math.max(1, Number(doneMeta?.completion_tokens ?? outTok ?? 1))
   const totalMs = Math.max(1, Number(doneMeta?.elapsed_ms ?? elapsedMs ?? 1))
-  const sec = Math.max(0.05, totalMs / 1000)
   const tokPerS = Number.isFinite(doneMeta?.tok_per_s) && doneMeta.tok_per_s > 0
     ? +doneMeta.tok_per_s.toFixed(1)
-    : +(oTok / sec).toFixed(1)
-  const routeKey = doneMeta?.route ?? routeMeta?.route ?? requestedRoute
-  const fallbackRate = ROUTE_FALLBACK_RATES[routeKey] ?? ROUTE_FALLBACK_RATES['alex-voice']
+    : null
+  const routeKey = doneMeta?.route ?? routeMeta?.route ?? BENCH_CHAT_MODEL
+  const fallbackRate = ROUTE_FALLBACK_RATES[routeKey] ?? ROUTE_FALLBACK_RATES[BENCH_CHAT_MODEL]
   const prices = doneMeta?.route_usd_per_1m ?? routeMeta?.route_usd_per_1m
   const realCostUsd = Number.isFinite(doneMeta?.list_cost_usd) && doneMeta.list_cost_usd >= 0
     ? doneMeta.list_cost_usd
@@ -550,7 +599,7 @@ function computeTelemetry(promptTok, outTok, ttftMs, elapsedMs, doneMeta = null,
   const whPer1m = Number.isFinite(doneMeta?.wh_per_1m_out) && doneMeta.wh_per_1m_out > 0
     ? doneMeta.wh_per_1m_out
     : (Number.isFinite(routeMeta?.wh_per_1m_out) && routeMeta.wh_per_1m_out > 0 ? routeMeta.wh_per_1m_out : fallbackRate.whPer1m)
-  const energyWh = Number.isFinite(doneMeta?.energy_wh) && doneMeta.energy_wh > 0
+  const energyWh = Number.isFinite(doneMeta?.energy_wh) && doneMeta.energy_wh >= 0
     ? doneMeta.energy_wh
     : ((oTok + 0.35 * pTok) / 1_000_000) * whPer1m * 1.15
   const energyMwh = +(energyWh * 1_000).toFixed(2)
@@ -592,6 +641,8 @@ export async function mountBenchTour() {
   let chatInFlight = false
   let activeSeq = 0
   let lastStopKey = ''
+  const stopCards = new Map()
+  let evolutionScript = ''
   let benchData = null
   let voiceLevel = 0
   let scrollProgress = 0
@@ -837,8 +888,8 @@ export async function mountBenchTour() {
     window.requestAnimationFrame(pumpAnalyser)
   }
 
-  async function speakText(text, onEnded = null, { allowRetry = false } = {}) {
-    const clean = String(text || '').replace(/```[\s\S]*?```/g, '').replace(/[`*_#]/g, '').trim().slice(0, 420)
+  async function speakText(text, onEnded = null, { allowRetry = false, locale = I18N[lang].localeApi } = {}) {
+    const clean = normalizeForSpeech(text, locale).slice(0, 420)
     if (!clean) {
       if (onEnded) onEnded()
       return
@@ -866,7 +917,7 @@ export async function mountBenchTour() {
         credentials: 'omit',
         signal: ac.signal,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: clean, locale: L.localeApi, format: 'wav' }),
+        body: JSON.stringify({ text: clean, locale, format: 'wav' }),
       })
       if (speechAbort === ac) speechAbort = null
       if (mySeq !== speakSeq) return
@@ -900,10 +951,7 @@ export async function mountBenchTour() {
         audioCtx = new AC()
       }
       if (audioCtx.state === 'suspended') await audioCtx.resume()
-      if (mySeq !== speakSeq) {
-        stopAudio()
-        return
-      }
+      if (mySeq !== speakSeq) return
       mediaSourceNode = audioCtx.createMediaElementSource(audio)
       analyser = audioCtx.createAnalyser()
       analyser.fftSize = 128
@@ -927,10 +975,7 @@ export async function mountBenchTour() {
       audio.addEventListener('ended', finishPlayback, { once: true })
       audio.addEventListener('error', finishPlayback, { once: true })
       await audio.play()
-      if (mySeq !== speakSeq) {
-        stopAudio()
-        return
-      }
+      if (mySeq !== speakSeq) return
       pumpAnalyser()
     } catch {
       if (speechAbort === ac) speechAbort = null
@@ -950,14 +995,14 @@ export async function mountBenchTour() {
   }
 
   // 3. Safe DOM Message & Sentence Renderer (pure DOM nodes only)
-  function createMsgCard(role, { ctx = null, speakPrompt = '' } = {}) {
+  function createMsgCard(role, { ctx = null, speechLocale } = {}) {
     const box = el('div', { className: `bt-msg ${role}` })
+    let title = null
+    let snippet = null
     if (role === 'alex' && ctx) {
-      const q = el('div', { className: 'bt-ctx-reply' }, [
-        el('strong', {}, [ctx.title]),
-        el('span', {}, [ctx.snippet ? ` · ${ctx.snippet}` : '']),
-      ])
-      box.append(q)
+      title = el('strong', {}, [ctx.title])
+      snippet = el('span', {}, [ctx.snippet ? ` · ${ctx.snippet}` : ''])
+      box.append(el('div', { className: 'bt-ctx-reply' }, [title, snippet]))
     }
 
     const body = el('div', { className: 'bt-msg-body' })
@@ -1007,14 +1052,13 @@ export async function mountBenchTour() {
         title: 'Listen',
         'aria-label': 'Listen',
       }, [makeSpeakerIcon()])
-      speakBtn.hidden = !speakPrompt
+      speakBtn.hidden = true
       speakBtn.addEventListener('click', () => {
+        setAutoTour(false)
         voiceEnabled = true
         syncVoiceUI()
-        const textToSpeak = speakBtn.dataset.text || speakPrompt
-        if (textToSpeak) speakText(textToSpeak, null, { allowRetry: true })
+        speakText(speakBtn.dataset.text, null, { allowRetry: true, locale: speechLocale })
       })
-      if (speakPrompt) speakBtn.dataset.text = speakPrompt
       actions.append(speakBtn)
       tel = el('div', { className: 'bt-msg-meta' })
       tel.hidden = true
@@ -1024,7 +1068,7 @@ export async function mountBenchTour() {
 
     feedEl.append(box)
     feedEl.scrollTop = feedEl.scrollHeight
-    return { box, body, speakBtn, tel, showThinkingStatus, appendReasoningText, closeThinking }
+    return { box, title, snippet, body, speakBtn, tel, showThinkingStatus, appendReasoningText, closeThinking }
   }
 
   function renderTelemetry(telEl, t) {
@@ -1033,8 +1077,9 @@ export async function mountBenchTour() {
     telEl.hidden = false
     const costStr = t.realCostUsd < 0.00001 ? '$0.00001' : `$${t.realCostUsd.toFixed(5)}`
     const inStr = t.promptTok > 2000 ? `${t.promptTok.toLocaleString()} in · ` : ''
+    const rate = t.tokPerS === null ? '' : ` · ${t.tokPerS} tok/s`
     telEl.replaceChildren(
-      el('span', {}, [`${inStr}${costStr} · ${t.tokPerS} tok/s`]),
+      el('span', {}, [`${inStr}${costStr}${rate}`]),
       el('em', {}, [`${t.brainSeconds}${L.brainUnit}`]),
     )
     feedEl.scrollTop = feedEl.scrollHeight
@@ -1148,6 +1193,7 @@ export async function mountBenchTour() {
     if (chatInFlight) return
     chatInFlight = true
     setAutoTour(false)
+    window.clearTimeout(narrateDebounce)
     stopAudio({ restoreWhisper: false })
     const L = I18N[lang] || I18N.en
     const u = createMsgCard('user')
@@ -1155,18 +1201,15 @@ export async function mountBenchTour() {
 
     alexPet.setExpression('focused')
     alexPet.setWhisper(L.whisperThinking)
-    const a = createMsgCard('alex', { ctx })
+    const a = createMsgCard('alex', { ctx, speechLocale: L.localeApi })
     if (mode === 'think') a.showThinkingStatus(L.whisperThinking)
     const renderer = createSentenceRenderer(a.body)
 
-    const rawUserMsg = haystack ? `${buildCompactSessionLog()}\n\n---\n${userPrompt}` : userPrompt
-    const langPrefix = lang === 'es' ? '[Responde en español natural] ' : ''
-    const fullUserMsg = `${langPrefix}${rawUserMsg}`.slice(0, 1180)
+    const fullUserMsg = (haystack ? `${buildCompactSessionLog()}\n\n---\n${userPrompt}` : userPrompt).slice(0, 1180)
     const candidateHistory = haystack
       ? [{ role: 'user', content: fullUserMsg }]
       : [...chatHistory, { role: 'user', content: fullUserMsg }].slice(-6)
     const payloadMsgs = candidateHistory.map(m => ({ role: m.role, content: String(m.content).slice(0, 1180) }))
-    const apiModel = mode === 'think' ? 'alex-eco' : 'alex-voice'
     const apiEffort = mode === 'think' ? 'low' : 'off'
 
     const t0 = performance.now()
@@ -1182,7 +1225,7 @@ export async function mountBenchTour() {
         method: 'POST',
         credentials: 'omit',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: apiModel, effort: apiEffort, locale: L.localeApi, voice_mode: false, messages: payloadMsgs }),
+        body: JSON.stringify({ model: BENCH_CHAT_MODEL, effort: apiEffort, locale: L.localeApi, voice_mode: false, messages: payloadMsgs }),
       })
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
       const reader = res.body.getReader()
@@ -1240,7 +1283,7 @@ export async function mountBenchTour() {
       const ttftMs = doneMeta.ttft_ms ?? (firstAt ? Math.round(firstAt - t0) : elapsedMs)
       const pTok = doneMeta.prompt_tokens ?? usage?.prompt_tokens ?? Math.max(80, Math.round(fullUserMsg.length / 4))
       const oTok = doneMeta.completion_tokens ?? usage?.completion_tokens ?? Math.max(12, Math.round((answerText.length + thinkText.length) / 4))
-      const tel = computeTelemetry(pTok, oTok, ttftMs, elapsedMs, doneMeta, routeMeta, apiModel)
+      const tel = computeTelemetry(pTok, oTok, ttftMs, elapsedMs, doneMeta, routeMeta)
       renderer.finish(() => renderTelemetry(a.tel, tel))
       alexPet.setExpression('pleased')
       alexPet.setWhisper(idleWhisperText())
@@ -1252,8 +1295,9 @@ export async function mountBenchTour() {
         a.speakBtn.dataset.text = answerText
         a.speakBtn.hidden = false
       }
-      const looksCode = answerText.includes('```') || answerText.trim().startsWith('{')
-      if (voiceEnabled && speakAfter && !looksCode) speakText(answerText)
+      if (voiceEnabled && speakAfter && L.localeApi === I18N[lang].localeApi && !answerText.trim().startsWith('{')) {
+        speakText(answerText, null, { locale: L.localeApi })
+      }
     } catch {
       a.closeThinking()
       alexPet.setExpression('sad')
@@ -1268,139 +1312,65 @@ export async function mountBenchTour() {
     }
   }
 
-  async function narrateStop(stopId, { forceSpeak = false, autoNext = false } = {}) {
-    const idx = Math.max(0, STOP_DEFS.findIndex(s => s.id === stopId))
+  function renderStopCard(idx) {
     const stop = STOP_DEFS[idx]
-    const L = I18N[lang] || I18N.en
-    const stopLbl = L.stops[idx]
-    const ctx = { title: `${stop.num} ${stopLbl}`, snippet: L.ctxSnippets[stop.id] || '' }
+    const L = I18N[lang]
+    const title = `${stop.num} ${L.stops[idx]}`
+    const snippet = L.ctxSnippets[stop.id]
+    const script = stop.id === 'evolution'
+      ? evolutionScript || TOUR_SCRIPTS[lang].pending
+      : TOUR_SCRIPTS[lang][stop.id]
+    let card = stopCards.get(stop.id)
+    if (!card) {
+      card = createMsgCard('alex', { ctx: { title, snippet } })
+      card.box.dataset.tourStop = stop.id
+      stopCards.set(stop.id, card)
+    }
+    card.title.textContent = title
+    card.snippet.textContent = snippet ? ` · ${snippet}` : ''
+    card.body.textContent = script
+    card.speakBtn.dataset.text = script
+    card.speakBtn.hidden = false
+    return script
+  }
+
+  function narrateStop(stopId, { forceSpeak = false, autoNext = false } = {}) {
+    const idx = STOP_DEFS.findIndex(stop => stop.id === stopId)
+    const stop = STOP_DEFS[idx]
+    const L = I18N[lang]
+    const shouldSpeak = forceSpeak || (voiceEnabled && !chatInFlight)
+    const key = `${shouldSpeak ? 'voice' : 'quiet'}:${stopId}:${lang}`
+    if (!forceSpeak && lastStopKey === key) return
+    lastStopKey = key
     const seq = ++activeSeq
 
     alexPet.touch()
-    if (!forceSpeak && !voiceEnabled) {
-      if (lastStopKey === `quiet:${stop.id}:${lang}`) return
-      lastStopKey = `quiet:${stop.id}:${lang}`
-      alexPet.setWhisper(L.whisperOn(stop.num, stopLbl))
-      if (stop.id === 'tasks' || stop.id === 'evolution') alexPet.setExpression('pleased')
-      else if (stop.id === 'silicon' || stop.id === 'energy') alexPet.setExpression('curious')
+    alexPet.setWhisper(L.whisperOn(stop.num, L.stops[idx]))
+    if (!shouldSpeak) {
+      if (stopId === 'tasks' || stopId === 'evolution') alexPet.setExpression('pleased')
+      else if (stopId === 'silicon' || stopId === 'energy') alexPet.setExpression('curious')
       else alexPet.setExpression('calm')
-      if (feedEl.children.length === 0) {
-        const card = createMsgCard('alex', { ctx, speakPrompt: STOP_FACTS[stop.id] })
-        const r = createSentenceRenderer(card.body)
-        r.push(STOP_FACTS[stop.id].replace(/^Stop \d+ \([^)]+\):\s*/, ''))
-        r.finish()
-      }
+      if (!feedEl.children.length) renderStopCard(idx)
       return
     }
 
-    if (!forceSpeak && lastStopKey === `voice:${stop.id}:${lang}`) return
-    lastStopKey = `voice:${stop.id}:${lang}`
-    alexPet.setExpression('focused')
-    alexPet.setWhisper(L.whisperThinking)
-    const card = createMsgCard('alex', { ctx })
-    const renderer = createSentenceRenderer(card.body)
-    const langDirective = lang === 'pt-BR'
-      ? 'Respond in natural Brazilian Portuguese in 2 crisp, warm sentences (under 42 words). Zero markdown, zero emojis.'
-      : lang === 'es'
-        ? 'Respond in natural Spanish in 2 crisp, warm sentences (under 42 words). Zero markdown, zero emojis.'
-        : 'Respond in natural English in 2 crisp, warm sentences (under 42 words). Zero markdown, zero emojis.'
-    const prompt = `You are Alex guiding a visitor on your benchmark tour. ${langDirective} React warmly and accurately to: ${STOP_FACTS[stop.id]}`
-
-    const t0 = performance.now()
-    let firstAt = 0
-    let reply = ''
-    let routeMeta = null
-    let doneMeta = null
-    try {
-      const res = await fetch(CHAT_API_URL, {
-        method: 'POST',
-        credentials: 'omit',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'alex-voice',
-          effort: 'off',
-          locale: L.localeApi,
-          voice_mode: true,
-          messages: [{ role: 'user', content: prompt.slice(0, 1180) }],
-        }),
-      })
-      if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
-      const reader = res.body.getReader()
-      const dec = new TextDecoder()
-      let buf = ''
-      const processLine = (raw) => {
-        const line = raw.trim()
-        if (!line.startsWith('data:')) return
-        const d = line.slice(5).trim()
-        if (!d || d === '[DONE]') return
-        let ev
-        try { ev = JSON.parse(d) } catch { return }
-        if (ev.type === 'meta') {
-          routeMeta = ev
-          if (ev.speech_enabled === false) speechAvailable = false
-        }
-        if (ev.type === 'done') doneMeta = ev
-        const chunk = ev.type === 'delta' ? ev.text : ev.choices?.[0]?.delta?.content
-        if (chunk) {
-          if (!firstAt) firstAt = performance.now()
-          reply += chunk
-          renderer.push(chunk)
-        }
+    const script = renderStopCard(idx)
+    const { top, bottom } = stopCards.get(stopId).box.getBoundingClientRect()
+    const feedBounds = feedEl.getBoundingClientRect()
+    if (top < feedBounds.top || bottom > feedBounds.bottom) feedEl.scrollTop += top - feedBounds.top
+    alexPet.setExpression(stopId === 'evolution' ? 'delighted' : 'pleased')
+    speakText(script, () => {
+      if (!autoTour || !autoNext || seq !== activeSeq) return
+      if (idx === STOP_DEFS.length - 1) {
+        setAutoTour(false)
+        return
       }
-      while (true) {
-        const { value, done } = await reader.read()
-        if (seq !== activeSeq) {
-          reader.cancel().catch(() => {})
-          return
-        }
-        if (done) {
-          buf += dec.decode()
-          if (buf) for (const raw of buf.split('\n')) processLine(raw)
-          break
-        }
-        buf += dec.decode(value, { stream: true })
-        const lines = buf.split('\n')
-        buf = lines.pop() || ''
-        for (const raw of lines) processLine(raw)
-      }
-      if (seq !== activeSeq) return
-      if (!doneMeta || !reply) throw new Error('incomplete_stream')
-      const elapsedMs = Math.max(1, Math.round(doneMeta.elapsed_ms ?? (performance.now() - t0)))
-      const ttftMs = doneMeta.ttft_ms ?? (firstAt ? Math.round(firstAt - t0) : elapsedMs)
-      const tel = computeTelemetry(doneMeta.prompt_tokens ?? 190, doneMeta.completion_tokens ?? Math.max(12, Math.round(reply.length / 4)), ttftMs, elapsedMs, doneMeta, routeMeta, 'alex-voice')
-      renderer.finish(() => renderTelemetry(card.tel, tel))
-      alexPet.setExpression(stop.id === 'evolution' ? 'delighted' : 'pleased')
-      alexPet.setWhisper(idleWhisperText())
-      if (card.speakBtn) {
-        card.speakBtn.dataset.text = reply
-        card.speakBtn.hidden = false
-      }
-      if (voiceEnabled) {
-        speakText(reply, () => {
-          if (autoTour && autoNext && seq === activeSeq) {
-            if (idx < STOP_DEFS.length - 1) {
-              if (autoTourTimer) window.clearTimeout(autoTourTimer)
-              autoTourTimer = window.setTimeout(() => {
-                autoTourTimer = null
-                if (autoTour && seq === activeSeq) jumpToStop(idx + 1, { autoNext: true })
-              }, 900)
-            } else {
-              setAutoTour(false)
-            }
-          }
-        })
-      }
-    } catch {
-      if (seq === activeSeq) {
-        clear(card.body)
-        const fallback = STOP_FACTS[stop.id].replace(/^Stop \d+ \([^)]+\):\s*/, '')
-        const fallbackRenderer = createSentenceRenderer(card.body)
-        fallbackRenderer.push(fallback)
-        fallbackRenderer.finish()
-        alexPet.setExpression('calm')
-        alexPet.setWhisper(L.whisperOn(stop.num, stopLbl))
-      }
-    }
+      window.clearTimeout(autoTourTimer)
+      autoTourTimer = window.setTimeout(() => {
+        autoTourTimer = null
+        if (autoTour && seq === activeSeq) jumpToStop(idx + 1, { autoNext: true })
+      }, 900)
+    }, { allowRetry: forceSpeak })
   }
 
   // 5. Build Left Chapter Spine + Scroll-Locked Stage
@@ -1719,15 +1689,16 @@ export async function mountBenchTour() {
   }
 
   function renderEvolution() {
+    evolutionScript = ''
     if (!benchData) return
-    const L = I18N[lang] || I18N.en
+    const L = I18N[lang]
     const milestones = benchData?.alex_evolution?.milestones || []
     const byDate = new Map()
     for (const m of milestones) {
-      if (!m.date) continue
+      if (!m.date || m.status !== 'live_verified') continue
       byDate.set(m.date, {
         iso: m.date,
-        label: new Date(`${m.date}T12:00:00Z`).toLocaleDateString(lang === 'pt-BR' ? 'pt-BR' : lang === 'es' ? 'es-ES' : 'en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }),
+        label: new Date(`${m.date}T12:00:00Z`).toLocaleDateString(L.localeApi, { month: 'short', day: 'numeric', timeZone: 'UTC' }),
         ifbench: m.ifbench_300_strict_pct ?? null,
         aime: m.aime_2025_pct ?? null,
         gpqa: m.gpqa_diamond_pct ?? null,
@@ -1738,7 +1709,10 @@ export async function mountBenchTour() {
       })
     }
     const days = [...byDate.values()].sort((a, b) => a.iso.localeCompare(b.iso))
-    if (!days.length) return
+    if (!days.length) {
+      if (stopCards.has('evolution')) renderStopCard(STOP_DEFS.length - 1)
+      return
+    }
     const latest = days[days.length - 1]
     const prev = days[days.length - 2] || latest
     const GAIN_SPECS = [
@@ -1750,14 +1724,28 @@ export async function mountBenchTour() {
       { key: 'wh', label: 'Energy', unit: 'Wh', lowerBetter: true },
     ]
     const gains = []
+    const spokenGains = []
+    const pointUnit = lang === 'en' ? 'points in' : lang === 'pt-BR' ? 'pontos em' : 'puntos en'
     for (const gs of GAIN_SPECS) {
       if (latest[gs.key] == null || prev[gs.key] == null) continue
       const diff = latest[gs.key] - prev[gs.key]
       const improved = gs.lowerBetter ? diff < -0.05 : diff > 0.05
       if (improved) {
         gains.push(`${diff > 0 ? '+' : ''}${diff.toFixed(1)} ${gs.unit} ${gs.label}`)
+        if (!gs.lowerBetter) {
+          const label = gs.key === 'clarity' ? L.scenes.evolution.metrics[2].toLowerCase() : gs.label
+          const points = diff.toLocaleString(L.localeApi, { maximumFractionDigits: 1 })
+          spokenGains.push(`${points} ${pointUnit} ${label}`)
+        }
       }
     }
+
+    const spokenDate = new Date(`${latest.iso}T12:00:00Z`).toLocaleDateString(L.localeApi, {
+      month: 'long', day: 'numeric', timeZone: 'UTC',
+    })
+    const spokenSummary = new Intl.ListFormat(L.localeApi).format(spokenGains.slice(0, 2))
+    evolutionScript = TOUR_SCRIPTS[lang].evolution(spokenDate, spokenSummary)
+    if (stopCards.has('evolution')) renderStopCard(STOP_DEFS.length - 1)
 
     const pulseText = byId('bt-hero-pulse-text')
     if (pulseText) {
@@ -1951,8 +1939,20 @@ export async function mountBenchTour() {
   // 8. Wire Interactive Controls
   document.querySelectorAll('.bt-flag-btn[data-set-lang]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      const nextLang = btn.dataset.setLang
+      if (nextLang === lang) return
+      setAutoTour(false)
+      activeSeq += 1
+      window.clearTimeout(narrateDebounce)
       stopAudio()
-      applyLanguage(btn.dataset.setLang)
+      lastStopKey = ''
+      applyLanguage(nextLang)
+      STOP_DEFS.forEach((stop, idx) => {
+        if (stopCards.has(stop.id)) renderStopCard(idx)
+      })
+      if (currentStopIdx >= 0 && voiceEnabled && !chatInFlight) {
+        narrateStop(STOP_DEFS[currentStopIdx].id, { forceSpeak: true })
+      }
     })
   })
   const syncThemeLabel = () => {
@@ -1966,11 +1966,20 @@ export async function mountBenchTour() {
   const toggleVoice = () => {
     voiceEnabled = !voiceEnabled
     syncVoiceUI()
-    if (!voiceEnabled) stopAudio()
-    else narrateStop(STOP_DEFS[Math.max(0, currentStopIdx)].id, { forceSpeak: true })
+    if (voiceEnabled) narrateStop(STOP_DEFS[Math.max(0, currentStopIdx)].id, { forceSpeak: true })
+    else {
+      setAutoTour(false)
+      window.clearTimeout(narrateDebounce)
+      stopAudio()
+    }
   }
   voiceBtn?.addEventListener('click', toggleVoice)
-  stopVoiceBtn?.addEventListener('click', () => { activeSeq += 1; setAutoTour(false); stopAudio() })
+  stopVoiceBtn?.addEventListener('click', () => {
+    setAutoTour(false)
+    activeSeq += 1
+    window.clearTimeout(narrateDebounce)
+    stopAudio()
+  })
   byId('bt-alex-perch')?.addEventListener('click', () => {
     alexPet.touch()
     alexPet.setExpression('pleased')
@@ -1981,6 +1990,7 @@ export async function mountBenchTour() {
   byId('bt-hero-play')?.addEventListener('click', () => {
     voiceEnabled = true
     syncVoiceUI()
+    lastStopKey = ''
     setAutoTour(true)
     enteredStageOnce = true
     jumpToStop(0, { autoNext: true })

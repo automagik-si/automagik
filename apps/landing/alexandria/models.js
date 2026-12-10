@@ -4,13 +4,13 @@
 import {
   accessBreakdown, accessLabels, hydrateFeedsWithMeta, isAlexBench, isGPUCatalog, isLiveVerified, isModelCatalog,
   isOpenBooks, licenseLabels, loadAlexBench, loadGPUEconomics, loadModelCatalog, loadOpenBooks, stageLabels,
-} from './catalogs.js?v=faa1e565'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=faa1e565'
-import { mountContextTaxCallout } from './context-tax-chart.js?v=faa1e565'
-import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=faa1e565'
-import { mergeLiveHydration, mountRefresh } from './refresh.js?v=faa1e565'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=faa1e565'
-import { mountZeloDemo } from './zelo-demo.js?v=faa1e565'
+} from './catalogs.js?v=cf5db0cf'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=cf5db0cf'
+import { mountContextTaxCallout } from './context-tax-chart.js?v=cf5db0cf'
+import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=cf5db0cf'
+import { mergeLiveHydration, mountRefresh } from './refresh.js?v=cf5db0cf'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=cf5db0cf'
+import { mountZeloDemo } from './zelo-demo.js?v=cf5db0cf'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}) {
