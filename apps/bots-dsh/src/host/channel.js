@@ -672,6 +672,7 @@ export function install(rt) {
         target.legacyOmniCovered = true
       }
       let wrote = false
+      const nativeBefore = new Set()
       try {
         await withGrantHold(rt, { all: true }, () => securityWatchOf(candidates), async () => {
           const planned = new Map()
@@ -704,6 +705,10 @@ export function install(rt) {
             rt.warn('ds-bot: could not apply legacy Omni coverage to %s: %s', id, error.message)
           }
           if (planned.size === 0) return
+          for (const id of planned.keys()) {
+            const bot = rt.botOf(id)
+            if (bot?.nativeTools === true || rt.nativeToolsBotOn?.(id) === true) nativeBefore.add(id)
+          }
           await rt.saveCopy(copy => {
             check()
             patches.clear()
@@ -730,7 +735,7 @@ export function install(rt) {
       failedReconcileKey = null
       for (const id of patches.keys()) {
         const bot = rt.botOf(id)
-        if (bot?.nativeTools === true) rt.endNativeTools?.(bot)
+        if (bot !== undefined && nativeBefore.has(id)) rt.endNativeTools?.(bot)
         if (bot?.permissionAuto) rt.endAuto?.(bot)
       }
       await rt.refreshPositionTools()
@@ -952,6 +957,7 @@ export function install(rt) {
     try {
       await withGrantHold(rt, { botId: bot.id }, () => [bot.permissionRev, bot.shell, bot.filesMirror, bot.denyTools, bot.computer], async () => {
         check()
+        const nativeBefore = bot.nativeTools === true || rt.nativeToolsBotOn?.(bot.id) === true
         try {
           computer.contain()
           contained()
@@ -972,7 +978,7 @@ export function install(rt) {
         } finally {
           await computer.finish()
         }
-        if (bot.nativeTools === true) rt.endNativeTools?.(bot)
+        if (nativeBefore) rt.endNativeTools?.(bot)
         if (bot.permissionAuto) rt.endAuto?.(bot)
         await rt.applyToolDeny?.(bot)
         try { await rt.revokeNewSchedules?.(bot.id) }

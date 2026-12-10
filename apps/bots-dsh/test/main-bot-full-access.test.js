@@ -306,3 +306,79 @@ test('(g) Details never says full access or bypass permissions while tools are c
   assert.equal(row.props.on, true)
   assert.equal(row.props.disabled, false)
 })
+
+test('(h) narrowing a default-on seat ends its running native Sessions', async t => {
+  const ended = []
+  const seed = team => {
+    const claude = { model: 'acp-claude/opus', appliedModel: 'acp-claude/opus', permission: 'danger-full-access' }
+    const peer = { ...team.bots.b, ...claude }
+    Object.assign(team, {
+      version: 4, stateActivations: ['w1-positions-v1', 'w1-registry-pin-v1'], positions: 1,
+      nativeToolsLocksRetired: true, chiefId: 'a', mainBotIds: ['a', 'm', 's'], legacyTaskStart: [], teams: {},
+      bots: {
+        a: { ...team.bots.a, ...claude },
+        m: { ...peer, id: 'm', name: 'Main', sessionId: 'm', createdAt: 2 },
+        s: { ...peer, id: 's', name: 'Saved', sessionId: 's', createdAt: 3,
+          nativeTools: true, nativeToolsAgent: 'acp-claude' },
+        o: { ...peer, id: 'o', name: 'Orchestrator', sessionId: 'o', createdAt: 4, roles: [ORCHESTRATOR] },
+      },
+    })
+  }
+  const beforeLoad = rt => {
+    rt.ctx.tools.schemas = () => [
+      { name: 'web_search', description: '', parameters: {} },
+      { name: 'bash', description: '', parameters: {} },
+    ]
+    const get = rt.ctx.get
+    const services = {
+      acpAgents: {
+        endNative: id => {
+          ended.push(id)
+          return true
+        },
+        endOmpSession: () => false,
+      },
+      permissionPresets: {
+        resolve: id => id === 'danger-full-access' ? { sandbox: 'danger-full-access' }
+          : id === 'workspace-write' ? { sandbox: 'workspace-write' } : undefined,
+        catalog: () => ({ defaultPreset: 'workspace-write',
+          options: [{ value: 'workspace-write' }, { value: 'danger-full-access' }] }),
+        set: () => {},
+      },
+      sandboxPolicy: { defaultMode: 'workspace-write', resolve: () => ({ mode: 'danger-full-access' }) },
+      sessionPersistence: { open: async () => ({ read: async () => ({ events: [] }), close: async () => {} }) },
+    }
+    rt.ctx.get = name => services[name] ?? get(name)
+  }
+  const f = fixture(t, { service: serviceStub({ multiuser: false }), seed, beforeLoad })
+  await f.start()
+
+  ended.length = 0
+  assert.equal((await f.call('update-bot', { id: 'a', switches: { files: false } })).ok, true)
+  assert.deepEqual(ended, [f.rt.chatOf('a')])
+  assert.equal((await f.call('update-bot', { id: 'a', switches: { files: true } })).ok, true)
+
+  ended.length = 0
+  assert.equal((await f.call('update-bot', { id: 'a', denyTools: ['web_search'] })).ok, true)
+  assert.deepEqual(ended, [f.rt.chatOf('a')])
+  assert.equal((await f.call('update-bot', { id: 'a', denyTools: null })).ok, true)
+
+  ended.length = 0
+  assert.equal((await f.call('update-bot', { id: 'a', permission: 'workspace-write' })).ok, true)
+  assert.deepEqual(ended, [f.rt.chatOf('a')])
+
+  ended.length = 0
+  assert.equal((await f.call('set-main', { id: 'm', main: false })).ok, true)
+  assert.deepEqual(ended, [f.rt.chatOf('m')])
+  assert.equal(f.rt.nativeToolsBotOn('m'), false)
+
+  ended.length = 0
+  assert.equal((await f.call('set-main', { id: 's', main: false })).ok, true)
+  assert.deepEqual(ended, [])
+  assert.equal(f.rt.nativeToolsBotOn('s'), true)
+
+  ended.length = 0
+  assert.equal((await f.call('role-detach', { id: 'o', role: 'orchestrator' })).ok, true)
+  assert.deepEqual(ended, [f.rt.chatOf('o')])
+  assert.equal(f.rt.nativeToolsBotOn('o'), false)
+})
