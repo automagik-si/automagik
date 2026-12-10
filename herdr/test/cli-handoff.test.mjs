@@ -1087,6 +1087,30 @@ test("#2541 show --json reports a member's threshold by its model and where it c
   assert.deepEqual([ls.restartAt, ls.restartAtSource], [null, null]);
 });
 
+test("#2541 am main drops a promoted member's --no-restart-at; demoted, it takes its model's default", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const stored = (id) => {
+    const b = s.bots().bots.find((row) => row.id === id);
+    return [b.kind, b.restartAt, b.noRestartAt];
+  };
+  const shown = (name) => {
+    const j = s.cli(["show", name, "--json"]).json();
+    return [j.restartAt, j.restartAtSource, j.pinnedRestartAt];
+  };
+  assert.equal(s.cli(["edit", "Dev", "--model", "claude-sonnet-5-5"]).code, 0);
+  assert.equal(s.cli(["edit", "Dev", "--no-restart-at"]).code, 0);
+  assert.deepEqual(stored(ID.dev), ["member", undefined, true]);
+  let r = s.cli(["main", "Dev"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(stored(ID.dev), ["main", undefined, undefined], "the promoted main bot holds no noRestartAt");
+  assert.deepEqual(shown("Dev"), [250_000, "default", null]);
+  r = s.cli(["main", "Genie"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(stored(ID.dev), ["member", undefined, undefined], "no stale opt-out comes back");
+  assert.deepEqual(shown("Dev"), [210_000, "model", null], "demoted, it takes its model's default");
+});
+
 test("#2541 restart --due takes a member's threshold from the model its pane runs; --no-restart-at opts out", (t) => {
   const s = restartScene(t);
   attachSeat(s, "Genie", "t5");

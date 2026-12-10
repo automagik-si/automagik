@@ -4452,6 +4452,8 @@ async function cmdMain(opts, [ref]) {
     delete next.leadProject;
     if (!promoted && explicitLead) next.lead = lead.id;
     if (promoted || explicitLead) delete next.category;
+    // #2541: a main bot never holds a member's --no-restart-at opt-out.
+    if (promoted) delete next.noRestartAt;
     changes.push(promoted ? `${describe(row)} becomes the main bot.`
       : `${describe(row)} becomes a member reporting to ${describe(lead)}.`);
     return next;

@@ -656,12 +656,7 @@ test("#2541 --no-restart-at's record passes an older am's check; each transition
   const main = file.bots.find((b) => b.id === ID.main);
   assert.deepEqual(fields(main), [undefined, undefined]);
   assert.equal(restartAtOf(main), DEFAULT_MAIN_RESTART_AT);
-  // A member that becomes the main bot drops its opt-out with it.
-  file = edit(file, ID.dev, none);
-  file = edit(file, ID.main, { kind: "member" });
-  file = edit(file, ID.dev, { kind: "main" });
-  assert.deepEqual(fields(member(file)), [undefined, undefined]);
-  assert.deepEqual(olderCheck(file), []);
+  // A member made the main bot (am main) is covered by the CLI test in cli-handoff.test.mjs.
 });
 
 test("#1556 parseBots drops a malformed restartAt with a warning and checkBots refuses it", () => {
