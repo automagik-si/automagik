@@ -23,6 +23,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import jpeg from 'jpeg-js'
+import { PNG } from 'pngjs'
 import { createEditInput } from './image-input.js'
 import { uploadOsText } from './shared-uploads.js'
 
@@ -592,16 +594,30 @@ export function createImageGen({
   }
 
   // An image an agent makes in a chat with its own tool (acp-dsh's mirror of Codex's image call):
-  // the card follows it like a generate_image call, by the call's id, and its PNG, taken from
-  // the agent's tool update by acp-dsh, is kept here like any other. acp-dsh never hands over a
-  // file the agent saved.
+  // the card follows it like a generate_image call, by the call's id. ACP hands over the image
+  // bytes, and the keeper stores them as PNG.
   const agentImages = {
     start({ callId } = {}) {
       note(callId, { phase: 'generating', via: 'agent', partials: [], started: now(), error: undefined })
     },
-    async keep({ callId, base64 } = {}) {
+    async keep({ callId, base64, mimeType = 'image/png' } = {}) {
       try {
         if (typeof base64 !== 'string' || base64 === '') throw refused('The agent answered without an image.')
+        if (mimeType === 'image/jpeg') {
+          if (base64.length > 4 * Math.ceil(MAX_IMAGE_BYTES / 3)) throw refused('The image is too large to keep. Try again.')
+          const bytes = Buffer.from(base64, 'base64')
+          if (bytes.length > MAX_IMAGE_BYTES) throw refused('The image is too large to keep. Try again.')
+          try {
+            const decoded = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxResolutionInMP: 16, maxMemoryUsageInMB: 256 })
+            if (!(decoded.width > 0 && decoded.height > 0)) throw new Error('Invalid image dimensions')
+            const data = Buffer.from(decoded.data.buffer, decoded.data.byteOffset, decoded.data.byteLength)
+            base64 = PNG.sync.write({ width: decoded.width, height: decoded.height, data }, { colorType: 6 }).toString('base64')
+          } catch {
+            throw refused('The image could not be converted to PNG. Try again.')
+          }
+        } else if (mimeType !== 'image/png') {
+          throw refused('The agent answered with an unsupported image type.')
+        }
         return await keep(base64, { callId, via: 'agent', size: 'auto' })
       } catch (error) {
         note(callId, { phase: 'failed', error: String(error?.message ?? error).slice(0, 300) })

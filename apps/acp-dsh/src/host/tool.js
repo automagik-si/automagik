@@ -9,6 +9,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { contentImages, contentText, isTerminal } from './acp.js'
 import { agentImageOf, isImageCall, isPng, KEPT_TEXT } from './agent-image.js'
 import { openStepOf } from './backchannel.js'
+import { grokImageOf } from './grok-image.js'
 import { terminalResult } from './terminal-evidence.js'
 import { claudeNativeBash, stripsWorkspaceCd } from './workspace-cd.js'
 
@@ -70,15 +71,16 @@ const commandOf = (input) => {
 /** The arguments the adapter writes for one of the agent's calls, as it first shows it. */
 export function callArguments(tool) {
   const diffs = diffsOf(tool.content)
+  const image = isImageCall(tool)
   return {
     id: tool.id,
     title: tool.title,
     kind: tool.kind,
     input: tool.rawInput ?? null,
-    ...(tool.locations?.length ? { locations: tool.locations.map(at => ({ path: at.path, ...(at.line == null ? {} : { line: at.line }) })) } : {}),
+    ...(!image && tool.locations?.length ? { locations: tool.locations.map(at => ({ path: at.path, ...(at.line == null ? {} : { line: at.line }) })) } : {}),
     ...(diffs.length ? { diffs } : {}),
     // An image being made: the chat draws its image card from the first sight of the call.
-    ...(isImageCall(tool) ? { image: true } : {}),
+    ...(image ? { image: true } : {}),
     // A native subagent's call: the agent's id of the Agent/Task call it ran inside, so the
     // card's own row says which worker it belongs to.
     ...(typeof tool.parent === 'string' ? { parent: tool.parent } : {}),
@@ -158,9 +160,14 @@ export function optionFor(outcome, options) {
   return chosen ? { outcome: { outcome: 'selected', optionId: chosen.optionId } } : { outcome: { outcome: 'cancelled' } }
 }
 
-// The answer of a call that makes an image: the PNG from the call's own update goes to the
-// chat's image keeper (agent-image.js), and the result names the kept file, never the agent's
-// own saved path or the image's bytes.
+const GROK_IMAGE_FAILURE = {
+  unreadable: "Grok Build made the image, but Automagik could not read it from Grok Build's own folder. Try again.",
+  'not-image': 'Grok Build answered with something that is not a PNG or JPEG image. Try again.',
+  'too-large': 'Grok Build answered with an image too large to keep. Try again.',
+}
+
+// An image from the call's ACP update or Grok Build's session folder goes to the chat's keeper.
+// The result names the kept file.
 async function imageResult(host, live, tool, exec) {
   const keeper = host.images?.()
   const callId = exec.callId
@@ -172,15 +179,21 @@ async function imageResult(host, live, tool, exec) {
   }
   if (exec.signal?.aborted) return failed('The image was stopped before it was finished.')
   const base64 = agentImageOf(tool)
-  if (base64 === undefined) {
+  let image
+  if (base64 !== undefined) {
+    if (!isPng(base64)) return failed(`${live.name} answered with something that is not a PNG image. Try again.`)
+    image = { base64, mimeType: 'image/png' }
+  } else if (live.run?.spec?.provider === 'acp-grok' && tool.status === 'completed') {
+    image = await grokImageOf(live.run, tool)
+    if (image.why !== undefined) return failed(GROK_IMAGE_FAILURE[image.why])
+  } else {
     return failed(tool.confinedReason ?? tool.lastingReason ?? tool.refusedReason ?? (typeof tool.judgeReason === 'string' ? judgedText(tool) : tool.status === 'failed'
       ? `${live.name} could not make this image. Try again, or describe it differently.`
       : `${live.name} ended without an image. Try again.`))
   }
-  if (!isPng(base64)) return failed(`${live.name} answered with something that is not a PNG image. Try again.`)
   if (keeper === undefined || typeof keeper.keep !== 'function') return failed('The image was made, but this chat has no place to keep it.')
   try {
-    const kept = await keeper.keep({ callId, sessionId, base64, mimeType: 'image/png', via: live.name })
+    const kept = await keeper.keep({ callId, sessionId, ...image, via: live.name })
     if (typeof kept?.file !== 'string' || kept.file === '') return failed('The image could not be kept. Try again.')
     return { ...base, status: 'completed', text: `${KEPT_TEXT} ${kept.file}. It is on screen in the chat, so do not describe it back.` }
   } catch (error) {

@@ -86,3 +86,49 @@ test('a built-in call titled like image generation is not an image call; Codex a
   assert.equal(isImageCall({ title: 'List files', structuredName: 'mcp__studio__generate_image' }), false)
   assert.equal(isImageCall({ structuredName: 'generate_image' }), false)
 })
+
+test('Grok tool identity overrides the title and exposes the flat saved image path', () => {
+  const path = '/isolated/.grok/sessions/cwd/session/images/red-circle.jpg'
+  const image = { title: 'imagine: a red circle', imageTool: true, rawOutput: { path } }
+  const other = { title: 'image_gen', imageTool: false, rawOutput: { path } }
+  assert.equal(isImageCall(image), true)
+  assert.equal(isImageCall(other), false)
+  assert.deepEqual(savedPathsOf([image, other]), [path])
+})
+
+test('Grok image paths and session-relative links are scrubbed as whole targets', () => {
+  const at = '/isolated/.grok/sessions/cwd/session/images/red-circle.jpg'
+  const relative = 'images/red-circle.jpg'
+  const saved = [relative, at]
+  const cases = [
+    [at, 'the image'],
+    ['`' + at + '`', '`the image`'],
+    ['file://' + at, 'the image'],
+    [relative + '.', 'the image.'],
+    ['Generated `' + relative + '`.', 'Generated `the image`.'],
+    ['![a red circle](' + relative + ')', ''],
+    ['[a red circle](' + relative + ')', 'a red circle'],
+    ['[images/red-circle.jpg](' + relative + ')', 'the image'],
+    [relative + '.bak', relative + '.bak'],
+    ['my' + relative, 'my' + relative],
+  ]
+  for (const [reply, expected] of cases) assert.equal(scrubImageLinks(reply, saved), expected, reply)
+})
+
+test('the streamed reply holds Grok image paths across every chunk size', () => {
+  const at = '/isolated homes/.grok/sessions/cwd/session/images/red-circle.jpg'
+  for (const [reply, expected] of [
+    ['Generated `images/red-circle.jpg`.', 'Generated `the image`.'],
+    ['Saved to `' + at + '`. Done.', 'Saved to `the image`. Done.'],
+    ['Saved to file://' + at + '.', 'Saved to the image.'],
+    ['Keep myimages/red-circle.jpg and images/red-circle.jpg.bak.', 'Keep myimages/red-circle.jpg and images/red-circle.jpg.bak.'],
+  ]) {
+    for (let size = 1; size <= reply.length; size++) {
+      const links = new ImageLinks(() => [at])
+      let out = ''
+      for (let pos = 0; pos < reply.length; pos += size) out += links.push(reply.slice(pos, pos + size))
+      out += links.flush()
+      assert.equal(out, expected, reply + ' in chunks of ' + size)
+    }
+  }
+})

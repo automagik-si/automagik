@@ -5,16 +5,17 @@
 // - The picture. The mirror tool (tool.js) takes the PNG from the call's own update: an ACP
 //   PNG image block in its content, or its `rawOutput.result`. Only an image-generation call is
 //   read this way: a Read, a screenshot or a view of an image answers with an image block too,
-//   and keeps its own result. It never opens
-//   the file the agent saved (Codex's `rawOutput.savedPath` under CODEX_HOME). It hands the bytes
-//   to the image keeper a chat plugin registered (`acpAgents.keepImages`, the Bot team's images
-//   folder), and the call's result names the kept file, never the agent's.
+//   and keeps its own result. Grok Build reports a path instead of bytes; the mirror reads it
+//   through grok-image.js. The mirror hands the bytes to the image keeper the chat plugin
+//   registered (`acpAgents.keepImages`, the Bot team's images folder), and the call's result names
+//   the kept file.
 // - The reply. The agent's own words then link the image by the local path it saved it at
 //   (Codex answers `![image](/home/…/.codex/generated_images/….png)`), which no chat can show and
 //   which names a folder on the person's computer. `ImageLinks` takes those links (and a bare path
 //   into a `generated_images` folder) out of the text as it streams, before DSH writes it down, so
 //   the stored reply, the chat and any later replay carry none.
 import { IMAGE_TITLE, isPng } from './image.js'
+import { grokSavedPath } from './grok-image.js'
 
 const IMAGE_HEADERS = new Map([
   ['image/png', Buffer.from('89504e470d0a1a0a', 'hex')],
@@ -48,6 +49,8 @@ const builtInName = tool => (typeof tool?.structuredName === 'string' && tool.st
 
 /** Whether a call is an image-generation call, by what the agent titled or named it. */
 export const isImageCall = (tool) => {
+  if (tool?.imageTool === true) return true
+  if (tool?.imageTool === false) return false
   if (typeof tool?.title !== 'string') return false
   if (tool.title === IMAGE_TITLE || IMAGE_TITLES.test(String(tool.structuredName ?? ''))) return true
   return builtInName(tool) === undefined && IMAGE_TITLES.test(tool.title.trim())
@@ -82,6 +85,26 @@ const HOLD_MAX = 2048
 const PLAIN = 'the image'
 
 const bare = target => target.replace(/^file:\/\//, '')
+const PATH_PREFIX = /[\w/\\~:-]/
+const escapeTarget = target => target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+function imageTargets(saved) {
+  const known = new Set()
+  const knownRelative = new Set()
+  for (const path of saved) {
+    const target = bare(path)
+    if (target === '') continue
+    known.add(target)
+    known.add('file://' + target)
+    const [parent, file] = target.split(/[/\\]/).slice(-2)
+    if (parent === 'images' && file !== '') knownRelative.add('images/' + file)
+  }
+  const targets = [...new Set([...known, ...knownRelative])].sort((a, b) => b.length - a.length)
+  const pattern = targets.length ? new RegExp(
+    '(?<!' + PATH_PREFIX.source + ')(?:' + targets.map(escapeTarget).join('|') + ')(?![\\w/\\\\-]|(?:\\.\\w))', 'g',
+  ) : undefined
+  return { known, knownRelative, targets, pattern }
+}
 
 /**
  * The text with the agent's links to its own saved images taken out: a markdown image to a local
@@ -92,15 +115,21 @@ const bare = target => target.replace(/^file:\/\//, '')
  * @param {Iterable<string>} [saved]
  */
 export function scrubImageLinks(text, saved = []) {
-  const known = new Set([...saved].map(bare))
-  const ours = target => LOCAL.test(target) && (GENERATED.test(bare(target)) || known.has(bare(target)))
-  return String(text)
+  return scrubLinks(String(text), imageTargets(saved))
+}
+
+function scrubLinks(text, { known, knownRelative, pattern }, previous = '') {
+  const ours = target => (LOCAL.test(target) && (GENERATED.test(bare(target)) || known.has(bare(target)))) ||
+    knownRelative.has(target)
+  const scrubbed = text
     .replace(LINK, (whole, image, label, target) => {
       if (!ours(target)) return whole
       if (image === '!') return ''
       return label.trim() === '' || PATH_LIKE.test(label) ? PLAIN : label
     })
     .replace(BARE, PLAIN)
+  return pattern === undefined ? scrubbed
+    : scrubbed.replace(pattern, (target, at) => at === 0 && PATH_PREFIX.test(previous) ? target : PLAIN)
 }
 
 // Where a link or path still being written starts, so it is held until it is whole.
@@ -121,6 +150,19 @@ function pendingFrom(text) {
   return text.length - from > HOLD_MAX ? text.length : from
 }
 
+// Known targets can span spaces or start before the first slash has arrived.
+function pendingTargetFrom(text, targets, cut) {
+  if (targets.length === 0) return cut
+  const starts = new Set(targets.map(target => target[0]))
+  for (let at = Math.max(0, text.length - HOLD_MAX); at < cut; at++) {
+    if (!starts.has(text[at])) continue
+    const tail = text.slice(at)
+    // A completed target can still gain a suffix, including an extension after a period.
+    if (targets.some(target => target.startsWith(tail) || tail === target + '.')) return at
+  }
+  return cut
+}
+
 /**
  * The scrubber for one stream of the agent's text: `push` a chunk and get what is safe to show
  * now; a link or path that may still be completing is held, and `flush` lets it go at the end of
@@ -131,24 +173,31 @@ export class ImageLinks {
   constructor(saved = () => []) {
     this.saved = saved
     this.held = ''
+    this.previous = ''
   }
 
   push(text) {
     const raw = this.held + text
-    let cut = pendingFrom(raw)
+    const known = imageTargets(this.saved())
+    let cut = pendingTargetFrom(raw, known.targets, pendingFrom(raw))
     // A whole link or path is never cut in two: one the cut falls inside waits with the rest.
-    for (const pattern of [LINK, BARE]) {
+    for (const pattern of [LINK, BARE, known.pattern]) {
+      if (pattern === undefined) continue
       for (const match of raw.matchAll(pattern)) {
         if (match.index < cut && cut < match.index + match[0].length) cut = match.index
       }
     }
     this.held = raw.slice(cut)
-    return scrubImageLinks(raw.slice(0, cut), this.saved())
+    const ready = raw.slice(0, cut)
+    const out = scrubLinks(ready, known, this.previous)
+    if (ready !== '') this.previous = ready.at(-1)
+    return out
   }
 
   flush() {
-    const rest = this.held === '' ? '' : scrubImageLinks(this.held, this.saved())
+    const rest = this.held === '' ? '' : scrubLinks(this.held, imageTargets(this.saved()), this.previous)
     this.held = ''
+    this.previous = ''
     return rest
   }
 }
@@ -163,6 +212,8 @@ export function savedPathsOf(tools) {
     if (!isImageCall(tool)) continue
     const saved = tool?.rawOutput?.savedPath ?? tool?.rawOutput?.saved_path
     if (typeof saved === 'string' && saved !== '') paths.push(saved)
+    const grok = grokSavedPath(tool)
+    if (grok !== undefined) paths.push(grok)
     for (const item of Array.isArray(tool?.content) ? tool.content : []) {
       const block = item?.type === 'content' ? item.content : item
       if (block?.type === 'image' && typeof block.uri === 'string' && LOCAL.test(block.uri)) paths.push(block.uri)

@@ -315,6 +315,28 @@ test('Auto: a call its reviewer allowed is answered allow_once with no approval 
   assert.equal(c.call.answers.length, 1)
 })
 
+test('Auto: the permission snapshot keeps the Grok image identity after its title changes', async (t) => {
+  const w = await world(t, { spec: { provider: 'acp-grok' }, answer: 'rejected' })
+  const c = w.chat('s1', [{ title: 'image_gen', kind: 'other', question: false }])
+  const { tool, block } = c.call
+  const _meta = { 'x.ai/tool': { namespace: 'grok_build', name: 'image_gen' } }
+  c.run.changeTool(tool, { _meta, rawInput: { prompt: 'a red circle', filename: 'red-circle.jpg' } })
+  const update = { title: 'imagine: a red circle', _meta,
+    rawInput: { variant: 'ImageGen', prompt: 'a red circle', filename: 'red-circle.jpg' } }
+  c.run.changeTool(tool, update)
+  block.arguments = JSON.stringify(callArguments(tool))
+  const question = c.call.ask(OPTIONS, update)
+  assert.equal(tool.permission.call.imageTool, true)
+  assert.deepEqual(callArguments(tool.permission.call), JSON.parse(block.arguments))
+  const running = c.execute()
+  const answer = await soon(question)
+  c.call.close(answer === 'still waiting' ? CANCELLED : answer)
+  await running
+  assert.deepEqual(answer, picked('yes'))
+  assert.equal(w.reviews.length, 1)
+  assert.equal(w.asked.length, 0)
+})
+
 test('Auto child (auto + never): a step its reviewer allowed runs', async (t) => {
   const w = await world(t, { override: 'never' })
   const c = w.chat('s1')
