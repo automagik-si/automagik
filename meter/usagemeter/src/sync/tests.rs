@@ -272,3 +272,66 @@ fn the_first_sync_after_the_upgrade_rewrites_a_dsh_tui_label_link_at_session_bas
     assert_eq!(dsh_links(dir, "session").len(), 1);
     assert!(dsh_links(dir, "session")[0].1, "a label made it");
 }
+
+/// A Codex state database under `dir`'s home with `n` threads updated an hour before `NOW`, each
+/// with no rollout and each spawned by `p-1`.
+fn codex_threads(dir: &std::path::Path, n: usize) {
+    let home = dir.join("home/.codex");
+    std::fs::create_dir_all(&home).unwrap();
+    let c = rusqlite::Connection::open(home.join("state_5.sqlite")).unwrap();
+    c.execute_batch(
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, tokens_used INTEGER,
+           cwd TEXT, model TEXT, git_branch TEXT, git_origin_url TEXT,
+           updated_at_ms INTEGER, archived INTEGER);
+         CREATE TABLE thread_spawn_edges (parent_thread_id TEXT NOT NULL,
+           child_thread_id TEXT NOT NULL PRIMARY KEY);",
+    )
+    .unwrap();
+    for i in 0..n {
+        let id = format!("t-{i:03}");
+        c.execute(
+            "INSERT INTO threads(id, tokens_used, model, updated_at_ms, archived)
+             VALUES(?1, 10, 'model-x', ?2, 0)",
+            rusqlite::params![id, NOW - 3_600_000],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO thread_spawn_edges VALUES('p-1', ?1)",
+            rusqlite::params![id],
+        )
+        .unwrap();
+    }
+}
+
+/// #2539: a Codex read that reached its bound reports `degraded` with the reason, never `ok`;
+/// one that fits is `ok`, and its subagents keep their parent.
+#[test]
+fn a_codex_read_past_its_bound_is_degraded_not_ok() {
+    for (n, status) in [(codex::ROW_BOUND, "ok"), (codex::ROW_BOUND + 1, "degraded")] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        codex_threads(dir, n);
+        run(&opts(dir, NOW, &[])).unwrap();
+        let s = store(dir);
+        let (got, reason) = source_status(|k| s.meta(k).ok().flatten(), Source::Codex);
+        assert_eq!(got, status, "{n} threads: {reason:?}");
+        assert_eq!(
+            reason
+                .as_deref()
+                .is_some_and(|r| r.contains("threads read reached its bound")),
+            status == "degraded",
+            "{reason:?}"
+        );
+        let parented: i64 = s
+            .conn
+            .query_row(
+                "SELECT count(*) FROM sessions WHERE harness = 'codex'
+                   AND parent_session IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(parented, i64::try_from(codex::ROW_BOUND).unwrap());
+    }
+}

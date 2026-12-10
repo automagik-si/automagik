@@ -2190,8 +2190,12 @@ fn codex_pass(
     };
     let watermark = store.meta_i64("codex_watermark_ms")?;
     let since = watermark.map_or(counted_from, |w| (w - CODEX_SLACK_MS).max(counted_from));
-    let (threads, parents) = match codex::read_state(&db, since) {
-        State::Threads { threads, parents } => (threads, parents),
+    let (threads, parents, cut) = match codex::read_state(&db, since) {
+        State::Threads {
+            threads,
+            parents,
+            cut,
+        } => (threads, parents, cut),
         State::Absent => {
             set_codex_status(store, "absent", "")?;
             return Ok(false);
@@ -2318,7 +2322,7 @@ fn codex_pass(
     }
     let total_bad = store.meta_i64("codex_bad_lines")?.unwrap_or(0) + bad;
     store.set_meta("codex_bad_lines", &total_bad.to_string())?;
-    let mut reasons = Vec::new();
+    let mut reasons = cut;
     if total_bad > 0 {
         reasons.push(format!(
             "{total_bad} token_count lines in an unknown format; their threads count as total_only"
