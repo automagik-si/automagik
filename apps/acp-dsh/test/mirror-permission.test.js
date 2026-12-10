@@ -139,8 +139,9 @@ async function world(t, { preset = 'auto', decision = ALLOW, override = 'ask', a
     run.refuse = (...args) => { refusals.push(args); return refuse.apply(run, args) }
     const live = { provider: providerId, run, name: 'Test ACP', calls: new Set(), toolIds: new Map(), open: true }
     adapter.live.set(session.id, live)
-    const made = calls.map(({ callId = 'acp-call', remote = 'remote-call', path = 'README.md', title = `Read ${path}`, kind = 'read', question = true, known = true, argumentsId }, index) => {
-      const tool = run.seeTool({ toolCallId: remote, title, kind, status: 'pending', rawInput: { path } })
+    const made = calls.map(({ callId = 'acp-call', remote = 'remote-call', path = 'README.md', title = `Read ${path}`, kind = 'read', rawInput = { path }, _meta, updates = [], question = true, known = true, argumentsId }, index) => {
+      const tool = run.seeTool({ toolCallId: remote, title, kind, status: 'pending', rawInput, ...(_meta === undefined ? {} : { _meta }) })
+      for (const update of updates) run.changeTool(tool, update)
       // As the adapter's stream does at the agent's tool call.
       if (known) {
         live.calls.add(callId)
@@ -313,6 +314,29 @@ test('Auto: a call its reviewer allowed is answered allow_once with no approval 
   assert.equal(w.asked.length, 0)
   assert.deepEqual(c.refusals, [])
   assert.equal(c.call.answers.length, 1)
+})
+
+test('Auto: the permission snapshot keeps the Grok image identity after its title changes', async (t) => {
+  const w = await world(t, { spec: { provider: 'acp-grok' }, answer: 'rejected' })
+  const _meta = { 'x.ai/tool': { namespace: 'grok_build', name: 'image_gen' } }
+  const update = { title: 'imagine: a red circle', _meta,
+    rawInput: { variant: 'ImageGen', prompt: 'a red circle', filename: 'red-circle.jpg' } }
+  const c = w.chat('s1', [{
+    title: 'image_gen', kind: 'other', question: false, _meta,
+    rawInput: { prompt: 'a red circle', filename: 'red-circle.jpg' },
+    updates: [update],
+  }])
+  const { tool, block } = c.call
+  const question = c.call.ask(OPTIONS, update)
+  assert.equal(tool.permission.call.imageTool, true)
+  assert.deepEqual(callArguments(tool.permission.call), JSON.parse(block.arguments))
+  const running = c.execute()
+  const answer = await soon(question)
+  c.call.close(answer === 'still waiting' ? CANCELLED : answer)
+  await running
+  assert.deepEqual(answer, picked('yes'))
+  assert.equal(w.reviews.length, 1)
+  assert.equal(w.asked.length, 0)
 })
 
 test('Auto child (auto + never): a step its reviewer allowed runs', async (t) => {

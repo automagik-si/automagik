@@ -292,10 +292,11 @@ export const AGENTS = Object.freeze({
     cli: 'grok',
     installUrl: 'https://docs.grok.com/build/overview',
     cliInstall: Object.freeze({ kind: 'manifest', id: 'grok', manual: true, update: true, managedOnly: true }),
+    // Image tools run on the sign-in (#2465). No `--allow`: Grok must ask, so DSH's approval answers each call.
+    // Never add a tool-wide Edit or Write deny here: on 1.0.104 it also blocks image_gen (LIVE-TEST 2026-12-07).
     launch: Object.freeze({ kind: 'native', args: Object.freeze([
       '--no-auto-update', '--no-subagents', '--permission-mode', 'default',
-      '--deny', 'image_gen', '--deny', 'image_edit', '--deny', 'image_to_video',
-      '--deny', 'reference_to_video',
+      '--deny', 'image_to_video', '--deny', 'reference_to_video',
       'agent', '--no-leader', 'stdio',
     ]) }),
     nativeSwitch: 'args',

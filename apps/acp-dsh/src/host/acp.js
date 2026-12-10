@@ -13,6 +13,7 @@ import { batchSafe } from './batch-spawn.js'
 import { HermesReply } from './hermes-reply.js'
 import { launchCommand, probeEnv, runProbeCommand } from './discover.js'
 import { HOME_ENV, releaseRun, trackRun } from './cli-homes.js'
+import { grokSavedPath } from './grok-image.js'
 import { agyBridgeName, BRIDGE_NAME, HISTORY_TOOL_NAME, isBridgeName, mcpName, ompBridgeName } from './names.js'
 import { processBirth } from './process-identity.js'
 import { descendants, signalTree, snapshotBudget, supportsTree, treeStates }
@@ -196,7 +197,7 @@ export function contentImages(content) {
 // Saved image paths still scrub later replies; the image bytes and other output can go.
 function retiredTool(tool) {
   const record = { id: tool.id, retired: true, unanswerable: true }
-  for (const key of ['title', 'kind', 'status', 'structuredName', 'mcp', 'bridge', 'skillOperation', 'skillBridge', 'skillConflict', 'restrictedIdentity', 'drift', 'refused', 'mirrored']) {
+  for (const key of ['title', 'kind', 'status', 'structuredName', 'mcp', 'bridge', 'skillOperation', 'skillBridge', 'skillConflict', 'restrictedIdentity', 'drift', 'refused', 'mirrored', 'imageTool']) {
     if (tool[key] !== undefined) record[key] = tool[key]
   }
   record.listeners = new Set()
@@ -212,6 +213,11 @@ function retiredTool(tool) {
       record.rawOutput ??= {}
       record.rawOutput[key] = tool.rawOutput[key]
     }
+  }
+  const savedPath = grokSavedPath(tool)
+  if (savedPath !== undefined) {
+    record.rawOutput ??= {}
+    record.rawOutput.savedPath = savedPath
   }
   return record
 }
@@ -1524,6 +1530,12 @@ export class AgentRun {
 
   /** What an update says the call is: its structured name, whether it is MCP, the bridge's. */
   markCall(tool, update, sessionId) {
+    if (this.spec.provider === 'acp-grok') {
+      const meta = update?._meta?.['x.ai/tool']
+      if (meta !== null && typeof meta === 'object') {
+        tool.imageTool = meta.namespace === 'grok_build' && (meta.name === 'image_gen' || meta.name === 'image_edit')
+      }
+    }
     if (this.spec.skillBridge) {
       const identity = skillIdentity(this.spec, tool, update)
       tool.skillConflict ||= identity === 'conflict'
@@ -1860,8 +1872,8 @@ export class AgentRun {
       // A later call update must not change what an answer to this question allows
       // (tool.js reviewHolds). A failed copy leaves this question to be asked as before.
       try {
-        const { id, title, kind, rawInput, content, locations, structuredName, parent } = tool
-        permission.call = structuredClone({ id, title, kind, rawInput, content, locations, structuredName, parent })
+        const { id, title, kind, rawInput, content, locations, structuredName, parent, imageTool } = tool
+        permission.call = structuredClone({ id, title, kind, rawInput, content, locations, structuredName, parent, imageTool })
       } catch {}
       tool.permission = permission
       // The agent took its question back (it cancelled the request, or the connection closed):

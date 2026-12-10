@@ -7,6 +7,8 @@ import { runInNewContext } from 'node:vm'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import jpeg from 'jpeg-js'
+import { PNG as PngCodec } from 'pngjs'
 import { CODEX_IMAGES, CODEX_RECORD, OPENAI_IMAGES, OPENAI_RECORD, createImageGen, install, sseEvents } from '../src/host/imagegen.js'
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64')
@@ -457,4 +459,34 @@ test('the plugin hands acp-dsh its image keeper once the agents service is there
   assert.equal(registered[0], rt.images.agentImages)
   cleanup()
   assert.equal(registered.length, 0)
+})
+
+test('the agent image keeper converts a JPEG to a valid PNG', async (t) => {
+  const dir = folderOf(t)
+  const images = createImageGen({ credentials: () => storeOf({}), folder: () => dir })
+  const data = Buffer.from([255, 0, 0, 255])
+  const base64 = Buffer.from(jpeg.encode({ width: 1, height: 1, data }, 90).data).toString('base64')
+  const kept = await images.agentImages.keep({ callId: 'acp-jpeg', base64, mimeType: 'image/jpeg' })
+  assert.equal(kept.file, join(dir, 'images', kept.id + '.png'))
+  const png = PngCodec.sync.read(readFileSync(kept.file))
+  assert.equal(png.width, 1)
+  assert.equal(png.height, 1)
+  assert.equal(images.progress('acp-jpeg').phase, 'done')
+})
+
+test('the agent image keeper reports a malformed JPEG as a conversion failure', async (t) => {
+  const dir = folderOf(t)
+  const images = createImageGen({ credentials: () => storeOf({}), folder: () => dir })
+  const base64 = Buffer.from('ffd8ff', 'hex').toString('base64')
+  const message = 'The image could not be converted to PNG. Try again.'
+  await assert.rejects(images.agentImages.keep({ callId: 'acp-malformed', base64, mimeType: 'image/jpeg' }), { message })
+  assert.equal(images.progress('acp-malformed').phase, 'failed')
+})
+
+test('the agent image keeper refuses an unsupported image type', async (t) => {
+  const dir = folderOf(t)
+  const images = createImageGen({ credentials: () => storeOf({}), folder: () => dir })
+  await assert.rejects(images.agentImages.keep({ callId: 'acp-webp', base64: PNG, mimeType: 'image/webp' }),
+    { message: 'The agent answered with an unsupported image type.' })
+  assert.equal(images.progress('acp-webp').phase, 'failed')
 })

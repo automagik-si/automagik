@@ -115,3 +115,26 @@ test('retirement replaces the record without stripping a mirror body still holdi
   assert.deepEqual(changed.mock.calls.map(call => call.arguments[0].id), ['current'], 'endPrompt only visits the current turn')
   assert.equal(retired.status, 'pending')
 })
+
+test('retiring a Grok image call keeps the saved path and drops the JSON content', async t => {
+  const p = probe(t, { provider: 'acp-grok' })
+  const end = p.begin()
+  const path = '/isolated/.grok/sessions/cwd/current/images/red-circle.jpg'
+  await p.see('imagine', { title: 'image_gen', kind: 'other',
+    _meta: { 'x.ai/tool': { namespace: 'grok_build', name: 'image_gen' } } })
+  await p.run.onUpdate({
+    sessionUpdate: 'tool_call_update', toolCallId: 'imagine', title: 'imagine: a red circle',
+    status: 'completed', rawOutput: { type: 'ImageGen', path },
+    content: [{ type: 'content', content: { type: 'text', text: JSON.stringify({ path }) } }],
+  })
+  await end()
+
+  const finish = p.begin()
+  const retired = p.run.tools.get('imagine')
+  assert.equal(retired.retired, true)
+  assert.equal(retired.imageTool, true)
+  assert.deepEqual(retired.rawOutput, { savedPath: path })
+  assert.deepEqual(retired.content, [])
+  assert.deepEqual(savedPathsOf(p.run.tools.values()), [path])
+  await finish()
+})
