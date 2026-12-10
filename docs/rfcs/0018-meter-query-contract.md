@@ -171,6 +171,8 @@ A row:
 | `attribution` | `precision`: `branch_window` on a branch row, the repo and branch total over the window (`actor_interval` is a bot row's, and `task_interval` a task row's, RFC 0021); `exclusive`: always false in v1; `shared`; `coverage`: `complete`, or `partial` while `unattributed` is above zero; `actor`, when the meter reports actors (RFC 0021 (d)) |
 | `activity` | `first_hour`, `last_hour`, `hours` (distinct hours with usage, not elapsed time), `harnesses` |
 | `incomplete_sources` | harnesses whose health means this row may undercount |
+| `pr` | optional, branch rows only (issue 2542, additive): the branch's pull request number as Herdr recorded it in the store (`usagemeter outcomes`' `pr` table), whatever the row's state; with several on the branch, the earliest opened, as `outcomes` picks. Absent when the store records none: the meter asks no forge |
+| `cwd_repo` | optional, branch rows only (issue 2542, additive): the repo the row's usage was counted under, as the meter resolved it from each call's working folder, so `query.repo` or one of its `--repo-alias` names. Absent when the row has no usage, when its usage came from more than one of those names (never one guessed), or when the row's bound has no room left once every model is out |
 
 #### Missing, stale, unsupported, partial, unattributed and zero stay apart
 
@@ -698,6 +700,7 @@ genie's side of the boundary, built in genie and named here only so the order is
 | `missing-branch.json` | a window clipped by `counted_from`: one row `missing` | 0 |
 | `stale-source.json` | ingestion 30 hours old, Codex degraded for three days: rows `stale`, with the last known numbers, or all null for a branch with nothing found | 0 |
 | `ambiguous-branch.json` | one branch named by two cards: `requested: 2`, `shared: true` | 0 |
+| `branch-pr.json` | four branch rows: a pull request and usage (`pr` and `cwd_repo`), usage alone (`cwd_repo`), a pull request alone (`pr`, on a vouched zero), and neither (issue 2542) | 0 |
 | `task-rows.json` | `--by task`: two tasks, one worked by a dev and a reviewer, each row naming its actors | 0 |
 | `task-ambiguous.json` | `--by task`: one task id tied to two checkouts of the repo, `missing` with `task_ambiguous`, no checkout path | 0 |
 | `task-no-labels.json` | `--by task` with no task-labelled usage: `ok` with `rows: []`, the branch row a reader falls back to unchanged | 0 |

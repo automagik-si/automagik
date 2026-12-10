@@ -199,7 +199,8 @@
       },
       "incomplete_sources": [
         "legacy-store"
-      ]
+      ],
+      "cwd_repo": "example.com/acme/widgets"
     },
     {
       "branch": "docs/gn-90-readme",

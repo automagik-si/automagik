@@ -434,6 +434,16 @@ struct BranchRow {
     attribution: Attribution,
     activity: Option<Activity>,
     incomplete_sources: Vec<String>,
+    /// The branch's pull request as Herdr recorded it in the store (`pr`, issue 899): with
+    /// several, the earliest opened, as `usagemeter outcomes` picks. Absent when none is recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pr: Option<i64>,
+    /// The repo the row's usage was counted under, as the meter resolved it from each call's
+    /// working folder (`cwd_repo`): `query.repo` or one of its aliases. Absent when the row has
+    /// no usage, when its usage came from more than one of them (never one guessed), or when the
+    /// row's bound has no room left for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cwd_repo: Option<String>,
 }
 
 #[derive(Serialize, Clone, Copy)]
@@ -1447,6 +1457,8 @@ struct Snapshot {
     repo_seen: bool,
     /// The start of per-call evidence; None while the store has kept none.
     evidence_from: Option<i64>,
+    /// Each branch of the repo's pull request, for branch rows ([`branch_prs`]).
+    prs: BTreeMap<String, i64>,
 }
 
 enum Read {
@@ -1930,6 +1942,11 @@ fn read(
     } else {
         Vec::new()
     };
+    let prs = if req.by == By::Branch {
+        branch_prs(c, &repos)?
+    } else {
+        BTreeMap::new()
+    };
     c.execute_batch("COMMIT")?;
     Ok(Read::Snapshot(Box::new(Snapshot {
         version,
@@ -1940,7 +1957,31 @@ fn read(
         task_calls,
         repo_seen,
         evidence_from,
+        prs,
     })))
+}
+
+/// Each branch's pull request in `repos`, as Herdr recorded it (`pr`, which `sync` adds in place;
+/// a store without it knows none). With several on one branch, the earliest opened (an unknown
+/// opening last), ties by number: the one `usagemeter outcomes` reports for the branch.
+fn branch_prs(c: &Connection, repos: &[&str]) -> rusqlite::Result<BTreeMap<String, i64>> {
+    let mut out: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+    if !table_exists(c, "pr")? {
+        return Ok(BTreeMap::new());
+    }
+    let mut st = c.prepare(&format!(
+        "SELECT branch, pr, opened_ms FROM pr WHERE repo IN ({})",
+        placeholders(1, repos.len())
+    ))?;
+    let mut q = st.query(rusqlite::params_from_iter(repos))?;
+    while let Some(r) = q.next()? {
+        let (branch, pr): (String, i64) = (r.get(0)?, r.get(1)?);
+        let key = (r.get::<_, Option<i64>>(2)?.unwrap_or(i64::MAX), pr);
+        if pr > 0 && out.get(&branch).is_none_or(|k| key < *k) {
+            out.insert(branch, key);
+        }
+    }
+    Ok(out.into_iter().map(|(b, (_, pr))| (b, pr)).collect())
 }
 
 /// Reads the usage rows in `from..to`, classified against `evidence_from`, one at a time: the
@@ -2875,6 +2916,8 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
     for b in branches {
         by_branch.entry(b.as_str()).or_default();
     }
+    // The repos (query.repo or an alias) each branch row's usage was counted under.
+    let mut branch_repos: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     // The repo's usage given to no bot, by reason (RFC 0021 (d), delivery 2 D5), whatever the
     // branches named; and, for `--by bot`, the attributed usage per bot key.
     let mut parts: BTreeMap<(u8, &'static str, &'static str), (i64, BTreeSet<String>)> =
@@ -2896,6 +2939,9 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
                     && let Some(acc) = by_branch.get_mut(b)
                 {
                     acc.add(&r.parts(), &table);
+                    if let Some(repo) = r.repo.as_deref() {
+                        branch_repos.entry(b).or_default().insert(repo);
+                    }
                 }
             }
         }
@@ -3052,6 +3098,8 @@ pub fn run(args: &[String], ctx: &Ctx) -> Answer {
                 unattributed,
                 coverage,
                 incomplete: &incomplete,
+                prs: &snap.prs,
+                repos: &branch_repos,
             },
         ),
     };
@@ -3144,6 +3192,8 @@ struct BranchCtx<'a> {
     unattributed: i64,
     coverage: &'static str,
     incomplete: &'a [String],
+    prs: &'a BTreeMap<String, i64>,
+    repos: &'a BTreeMap<&'a str, BTreeSet<&'a str>>,
 }
 
 /// One row per distinct branch, in the order first named (RFC 0018 (a)).
@@ -3250,10 +3300,20 @@ fn branch_rows(
                 },
                 activity,
                 incomplete_sources: c.incomplete.to_vec(),
+                pr: c.prs.get(branch).copied(),
+                cwd_repo: match c.repos.get(branch) {
+                    Some(set) if set.len() == 1 && found => set.first().map(|r| r.to_string()),
+                    _ => None,
+                },
             };
             while json(&row).len() > ROW_BYTES && !row.models.is_empty() {
                 row.models.pop();
                 row.models_omitted += 1;
+            }
+            // A branch and a repo at their longest leave no room for the repo once every model
+            // is out: it goes too, as unknown, never past the row's bound.
+            if json(&row).len() > ROW_BYTES {
+                row.cwd_repo = None;
             }
             Row::Branch(Box::new(row))
         })

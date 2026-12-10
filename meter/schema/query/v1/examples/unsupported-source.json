@@ -192,7 +192,8 @@
       },
       "incomplete_sources": [
         "codex"
-      ]
+      ],
+      "cwd_repo": "example.com/acme/widgets"
     },
     {
       "branch": "chore/gn-61-deps",

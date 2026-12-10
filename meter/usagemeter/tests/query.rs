@@ -449,9 +449,12 @@ fn branch_prefix_leaves_exact_answer_and_hash_byte_identical() {
     let fx = branch_prefix_store();
     let (code, exact) = fx.query_raw(&args(&["feat/w?[]-literal"]));
     assert_eq!(code, 0, "{exact}");
-    // Digest of stdout, including the final line feed, from the pre-pattern query.
+    // Digest of stdout, including the final line feed, from the pre-pattern query; the only
+    // bytes added since are the row's optional `cwd_repo` (issue 2542).
+    let added = format!(r#","cwd_repo":"{REPO}""#);
+    assert_eq!(exact.matches(&added).count(), 1, "{exact}");
     assert_eq!(
-        format!("{:x}", Sha256::digest(&exact)),
+        format!("{:x}", Sha256::digest(exact.replace(&added, ""))),
         "50a61447847bb8640170e533ea8d4d000a4fc1b1db9386fedd93156385395b78"
     );
     let exact_hash = branch_request_hash("feat/w?[]-literal\n");
@@ -4020,11 +4023,20 @@ fn repo_alias_merges_usage_and_tasks_under_primary_repo() {
         assert_eq!(code, 0, "{raw}");
         let v: Value = serde_json::from_str(&raw).unwrap();
         assert!(schema().valid(&v), "{:#?}", schema().errors(&v));
-        assert_eq!(v["rows"], before["rows"]);
+        let by = before["query"]["by"].as_str();
+        // A branch row's `cwd_repo` names the repo its usage was counted under: the alias for
+        // the branch moved to it (issue 2542). Everything else is the primary's answer.
+        if by.is_none() {
+            let cwd: Vec<&Value> = rows_of(&v).iter().map(|r| &r["cwd_repo"]).collect();
+            assert_eq!(cwd, [&json!(OLD), &json!(REPO)]);
+        }
+        assert_eq!(
+            without_cwd_repo(&v["rows"]),
+            without_cwd_repo(&before["rows"])
+        );
         assert_eq!(v["actor_unattributed"], before["actor_unattributed"]);
         assert_eq!(v["query"]["repo"], REPO);
         assert_eq!(v["query"]["repo_aliases"], json!([OLD, OLDER]));
-        let by = before["query"]["by"].as_str();
         let mut hash_input = format!("{REPO}\nalias {OLD}\nalias {OLDER}\nd30\n");
         if let Some(by) = by {
             hash_input.push_str(&format!("by {by}\n"));
@@ -5186,4 +5198,233 @@ fn a_repair_shaped_row_moves_the_window_and_the_whole_hour_interval_by_exactly_i
         208_318_459,
         "the interval agrees: {int_after}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// A branch row's pull request and its working folder's repo (issue 2542): optional fields of
+// contract 1, given where the store knows them.
+
+/// The rows with `cwd_repo` left out, for comparing answers that differ only in it.
+fn without_cwd_repo(rows: &Value) -> Value {
+    let mut rows = rows.clone();
+    for r in rows.as_array_mut().unwrap() {
+        r.as_object_mut().unwrap().remove("cwd_repo");
+    }
+    rows
+}
+
+/// Each row's (`pr`, `cwd_repo`), absent as None.
+fn pr_and_repo(v: &Value) -> Vec<(Option<i64>, Option<String>)> {
+    rows_of(v)
+        .iter()
+        .map(|r| {
+            (
+                r.get("pr").map(int),
+                r.get("cwd_repo").map(|c| c.as_str().unwrap().to_string()),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn branch_rows_carry_pr_and_cwd_repo_where_the_store_knows_them() {
+    let v = example("branch-pr");
+    let repo = Some(REPO.to_string());
+    // Both, the repo alone, the pull request alone, neither. The first branch's pull requests
+    // were 181 (opened first, closed) and 185: the earliest opened is named.
+    assert_eq!(
+        pr_and_repo(&v),
+        [
+            (Some(181), repo.clone()),
+            (None, repo.clone()),
+            (Some(183), None),
+            (None, None)
+        ]
+    );
+    assert_eq!(rows_of(&v)[2]["state"], "zero");
+    // Additive: the answer without them is still a contract 1 answer, as an older reader sees it.
+    let mut older = v.clone();
+    for r in older["rows"].as_array_mut().unwrap() {
+        let r = r.as_object_mut().unwrap();
+        r.remove("pr");
+        r.remove("cwd_repo");
+    }
+    assert!(schema().valid(&older), "{:#?}", schema().errors(&older));
+    // On every example: only branch rows carry them, `cwd_repo` only on a row with tokens, and
+    // always the repo asked for or one of its aliases.
+    for name in example_names() {
+        let v = example(&name);
+        let Some(rows) = v["rows"].as_array() else {
+            continue;
+        };
+        let names: Vec<&Value> = std::iter::once(&v["query"]["repo"])
+            .chain(v["query"]["repo_aliases"].as_array().into_iter().flatten())
+            .collect();
+        for r in rows {
+            if r.get("branch").is_none() {
+                assert!(
+                    r.get("pr").is_none() && r.get("cwd_repo").is_none(),
+                    "{name}"
+                );
+            }
+            if let Some(c) = r.get("cwd_repo") {
+                assert!(names.contains(&c), "{name}: {c}");
+                assert!(r["tokens"]["total"].as_i64().unwrap() > 0, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cwd_repo_names_the_alias_and_never_one_of_two() {
+    const OLD: &str = "example.com/old-acme/widgets";
+    let s = scenes::branch_prs();
+    let names = scenes::BRANCH_PR_BRANCHES;
+    let plain = scenes::args(false, &names);
+    let mut aliased = plain.clone();
+    aliased.extend(["--repo-alias".into(), OLD.into()]);
+    let query = |a: &[String]| {
+        let (code, raw) = s.query(a);
+        assert_eq!(code, 0, "{raw}");
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        assert!(schema().valid(&v), "{:#?}", schema().errors(&v));
+        v
+    };
+    assert!(same(&query(&plain), &example("branch-pr")));
+    let st = s.store();
+    // One hour of the first branch moves to the alias: two repos, so none is named.
+    let moved = st
+        .conn
+        .execute(
+            "UPDATE usage SET repo = ?1 WHERE branch = ?2
+               AND hour_ms = (SELECT min(hour_ms) FROM usage WHERE branch = ?2)",
+            params![OLD, names[0]],
+        )
+        .unwrap();
+    assert!(moved > 0);
+    // The second branch's usage all moves: the alias is the repo it was counted under.
+    let moved = st
+        .conn
+        .execute(
+            "UPDATE usage SET repo = ?1 WHERE branch = ?2",
+            params![OLD, names[1]],
+        )
+        .unwrap();
+    assert!(moved > 0);
+    // The third branch's pull request was recorded under the alias.
+    let moved = st
+        .conn
+        .execute(
+            "UPDATE pr SET repo = ?1 WHERE branch = ?2",
+            params![OLD, names[2]],
+        )
+        .unwrap();
+    assert_eq!(moved, 1);
+    drop(st);
+    let repo = |r: &str| Some(r.to_string());
+    // Without the alias, only what is under the repo asked for.
+    let v = query(&plain);
+    assert_eq!(rows_of(&v)[1]["state"], "zero");
+    assert_eq!(
+        pr_and_repo(&v),
+        [
+            (Some(181), repo(REPO)),
+            (None, None),
+            (None, None),
+            (None, None)
+        ]
+    );
+    let v = query(&aliased);
+    assert_eq!(
+        pr_and_repo(&v),
+        [
+            (Some(181), None),
+            (None, repo(OLD)),
+            (Some(183), None),
+            (None, None)
+        ]
+    );
+    // Bot and task rows carry neither.
+    for by in ["bot", "task"] {
+        let mut a = aliased.clone();
+        a.extend(["--by".into(), by.into()]);
+        let v = query(&a);
+        for r in rows_of(&v) {
+            assert!(r.get("pr").is_none() && r.get("cwd_repo").is_none(), "{by}");
+        }
+    }
+}
+
+#[test]
+fn the_schema_refuses_a_pr_or_cwd_repo_it_cannot_hold() {
+    let s = schema();
+    let v = example("branch-pr");
+    let mut bad = Vec::new();
+    let mut x = v.clone();
+    x["rows"][2]["cwd_repo"] = json!(REPO);
+    bad.push(("cwd_repo on a row with no usage", x));
+    let mut x = v.clone();
+    x["rows"][0]["cwd_repo"] = Value::Null;
+    bad.push(("a null cwd_repo", x));
+    let mut x = v.clone();
+    x["rows"][0]["cwd_repo"] = json!("not a repo");
+    bad.push(("a cwd_repo that is no host/owner/repo", x));
+    let mut x = v.clone();
+    x["rows"][0]["pr"] = json!(0);
+    bad.push(("pull request 0", x));
+    let mut x = v.clone();
+    x["rows"][0]["pr"] = json!("181");
+    bad.push(("a pull request as text", x));
+    let mut x = v.clone();
+    x["rows"][0]["pr"] = Value::Null;
+    bad.push(("a null pull request", x));
+    for (what, v) in bad {
+        assert!(!s.errors(&v).is_empty(), "the schema accepts {what}");
+    }
+}
+
+#[test]
+fn a_row_with_both_at_their_largest_stays_within_its_bound() {
+    let fx = plain_store();
+    let one = vec![quoted_branch(0, query::MAX_BRANCH_BYTES)];
+    worst_store(&fx, &one);
+    let long = format!("example.com/{}", "w".repeat(query::MAX_REPO_BYTES - 12));
+    assert_eq!(long.len(), query::MAX_REPO_BYTES);
+    {
+        let c = Connection::open(fx.db()).unwrap();
+        c.execute("UPDATE usage SET repo = ?1", [&long]).unwrap();
+        c.execute(
+            "INSERT INTO pr(project, branch, pr, repo, state, at_ms) VALUES('/work/widgets', ?1,
+               ?2, ?3, 'open', ?4)",
+            params![one[0], i64::MAX, long, t(SYNCED)],
+        )
+        .unwrap();
+    }
+    let mut a = vec!["--repo".to_string(), long.clone()];
+    a.extend(["--branch".to_string(), one[0].clone(), "--json".to_string()]);
+    let (code, v) = fx.query(&a);
+    assert_eq!(code, 0, "{v}");
+    assert!(schema().valid(&v), "{:#?}", schema().errors(&v));
+    let row = &rows_of(&v)[0];
+    assert_eq!(row["state"], "measured");
+    assert_eq!(row["pr"], json!(i64::MAX));
+    // Every model is out and the repo still does not fit: it is left out, never past the bound.
+    assert_eq!(row["models"], json!([]));
+    assert!(row["models_omitted"].as_u64().unwrap() > 0);
+    assert!(row.get("cwd_repo").is_none(), "{row}");
+    eprintln!("the worst row with a pull request takes {} bytes", len(row));
+    assert!(len(row) <= query::ROW_BYTES, "a row of {} bytes", len(row));
+    // A repo of ordinary length on the same row fits beside the pull request.
+    {
+        let c = Connection::open(fx.db()).unwrap();
+        c.execute("UPDATE usage SET repo = ?1", [REPO]).unwrap();
+        c.execute("UPDATE pr SET repo = ?1", [REPO]).unwrap();
+    }
+    let (code, v) = fx.query(&args(&owned(&one)));
+    assert_eq!(code, 0, "{v}");
+    assert!(schema().valid(&v), "{:#?}", schema().errors(&v));
+    let row = &rows_of(&v)[0];
+    assert_eq!(row["pr"], json!(i64::MAX));
+    assert_eq!(row["cwd_repo"], json!(REPO));
+    assert!(len(row) <= query::ROW_BYTES, "a row of {} bytes", len(row));
 }
