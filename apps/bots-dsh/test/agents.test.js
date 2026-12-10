@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { format } from 'node:util'
 import { apply } from '../index.js'
 import { TEAM_TOOLS } from '../src/host/constants.js'
 import { fakeContext } from './fake-ctx.js'
@@ -2034,4 +2035,97 @@ test('adoption keeps a stored Solver shape and leaves the original agent’s ava
   assert.equal((await call('agent-bot-rollback', { agentId: original.id })).ok, true)
   assert.equal(rt.state.agents[original.id].avatar, avatar)
   assert.deepEqual(avatar, snapshot)
+})
+
+// Job 64: a DSH bot Session's team tools are refused from the start, and the restrict retry ends.
+const preExecute = (ctx, agent, name) => [...ctx.listeners.get('tools/pre-execute') ?? []].reverse()
+  .reduce((downstream, listener) => () => listener({ name, agent, arguments: {}, callId: `call-${name}` }, downstream),
+    () => ({ kind: 'allow' }))()
+const unbuilt = (sessionId, tools = {}) => ({ id: sessionId, session: { id: sessionId }, ctx: { effect: execute => execute(), tools } })
+const ticks = async (t, count) => {
+  for (let tick = 0; tick < count; tick += 1) {
+    t.mock.timers.tick(5_000)
+    await flush()
+  }
+}
+
+test('a DSH bot Session cannot call a team tool before its restriction lands', async (t) => {
+  const { call, stop, ctx, createdAgents } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const team = ctx.provided.get('omniTeam')
+  team.browserToolNames = [...team.browserToolNames ?? [], 'browser_fixture']
+  const entry = (await call('add-agent', { name: 'Notes' })).value
+  const sessionId = entry.sessions[0]
+  // A fresh Agent for the Session, still being put together: no restrict hook, so no deny yet.
+  const early = unbuilt(sessionId)
+  createdAgents({ agent: early })
+  for (const name of ['start_task', 'message_bot', 'remember', 'browser_fixture']) {
+    const decision = await preExecute(ctx, early, name)
+    assert.equal(decision?.kind, 'deny', name)
+    assert.match(decision.reason, /team tool/i, name)
+  }
+  // Its own dsh tools still run, and a Bot keeps its team tools.
+  assert.equal((await preExecute(ctx, early, 'read')).kind, 'allow')
+  assert.equal((await preExecute(ctx, unbuilt('m1'), 'start_task')).kind, 'allow')
+  // Adopted into a Bot, the Session gets the team tools back.
+  const adopted = await call('agent-bot-adopt', { agentId: entry.id })
+  assert.equal(adopted.ok, true, adopted.error?.message)
+  assert.equal((await preExecute(ctx, unbuilt(adopted.value.botId), 'start_task')).kind, 'allow')
+})
+
+test('a DSH bot Session whose profile serves no team tool is not retried', async (t) => {
+  const { call, stop, ctx, createdAgents } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const entry = (await call('add-agent', { name: 'Notes' })).value
+  const probe = unbuilt(entry.sessions[0], { restrict: () => { throw new Error('nothing to deny') } })
+  let reads = 0
+  const schemas = ctx.tools.schemas
+  ctx.tools.schemas = agent => agent === probe ? (reads += 1, [{ name: 'read' }, { name: 'write' }]) : schemas(agent)
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  createdAgents({ agent: probe })
+  await until(() => reads === 1)
+  await ticks(t, 6)
+  assert.equal(reads, 1)
+})
+
+test('a DSH bot Session that never gets its deny stops retrying with one warning', async (t) => {
+  const { call, stop, ctx, createdAgents } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const team = ctx.provided.get('omniTeam')
+  const warnings = []
+  const warn = team.warn
+  team.warn = (...args) => {
+    warnings.push(format(...args))
+    return warn(...args)
+  }
+  const first = (await call('add-agent', { name: 'Notes' })).value.sessions[0]
+  const second = (await call('add-agent', { name: 'Drafts' })).value.sessions[0]
+  // One whose tool list never loads, one whose restrict hook never appears.
+  const empty = unbuilt(first, { restrict: () => () => {} })
+  const hookless = unbuilt(second)
+  const reads = new Map([[empty, 0], [hookless, 0]])
+  const schemas = ctx.tools.schemas
+  ctx.tools.schemas = (agent) => {
+    if (!reads.has(agent)) return schemas(agent)
+    reads.set(agent, reads.get(agent) + 1)
+    return agent === empty ? [] : schemas(agent)
+  }
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  createdAgents({ agent: empty })
+  createdAgents({ agent: hookless })
+  await until(() => reads.get(empty) === 1 && reads.get(hookless) === 1)
+  await ticks(t, 60)
+  const settled = [...reads.values()]
+  assert.ok(settled.every(count => count > 1), 'it retried')
+  await ticks(t, 20)
+  assert.deepEqual([...reads.values()], settled)
+  for (const sessionId of [first, second]) {
+    const named = warnings.filter(line => new RegExp(`\\b${sessionId}\\b`).test(line) && /team tools/.test(line))
+    assert.equal(named.length, 1, named.join('\n'))
+  }
+  // Its team tool calls stay refused.
+  assert.equal((await preExecute(ctx, hookless, 'start_task')).kind, 'deny')
 })
