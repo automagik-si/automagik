@@ -16,7 +16,7 @@ import { onRequest as chatProxy, resetRateLimitForTests } from './functions/api/
 const routes = [
   ['Overview', '/alexandria/', 'Hi, I’m Alex.', 'home', false],
   ['Models', '/alexandria/models/', 'Models', 'models', false],
-  ['Alex-Bench', '/alexandria/benchmarks/', 'Alex-Bench', 'benchmarks', false],
+  ['Alex-Bench', '/alexandria/benchmarks/', 'Meet Alex, in real numbers.', 'benchmarks', false],
   ['GPU Recipes', '/alexandria/recipes/', 'Local Inference Recipes', 'recipes', true],
   ['Rent-vs-Buy Calculator', '/alexandria/calculator/', 'GPU Rent-vs-Buy Calculator', 'calculator', true],
   ['Open Books', '/alexandria/open/', 'Open Books', 'open', false],
@@ -1175,7 +1175,7 @@ async function captureQA(browser, origin) {
   const shots = []
   for (const theme of ['night', 'day']) {
     for (const [width, height] of [[1440, 900], [390, 844]]) {
-      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: width < 600 ? 2 : 1 })
+      const context = await browser.newContext({ locale: 'en-US', viewport: { width, height }, deviceScaleFactor: width < 600 ? 2 : 1 })
       try {
         await context.addInitScript(value => { try { localStorage.setItem('alexandria-theme', value) } catch {} }, theme)
         const page = await context.newPage()
@@ -1255,38 +1255,24 @@ async function captureQA(browser, origin) {
           await shot('models-table')
         }
         await page.goto(origin + '/alexandria/benchmarks/', { waitUntil: 'networkidle' })
-        await page.locator('#frontier-bench-chart svg.frontier-svg').waitFor()
-        await page.locator('#quant-suite-panel svg.quant-svg').waitFor()
+        await page.locator('#bt-pareto-price svg.bt-chart-svg').waitFor()
+        await page.locator('#bt-cap-grid .bt-cap-card').first().waitFor({ state: 'attached' })
         await page.evaluate(() => document.fonts.ready)
         await page.waitForTimeout(300)
         await shot('benchmarks')
         if (width === 1440) {
           await page.evaluate(() => {
             const header = document.querySelector('.site-header').getBoundingClientRect().height
-            window.scrollTo({ top: document.querySelector('#frontier-section').getBoundingClientRect().top + scrollY - header - 8, behavior: 'instant' })
+            window.scrollTo({ top: document.querySelector('#bt-track').getBoundingClientRect().top + scrollY - header - 8, behavior: 'instant' })
           })
-          await page.waitForTimeout(200)
-          await shot('benchmarks-frontier')
-          await page.evaluate(() => {
-            const header = document.querySelector('.site-header').getBoundingClientRect().height
-            window.scrollTo({ top: document.querySelector('#quant-curve-section').getBoundingClientRect().top + scrollY - header - 8, behavior: 'instant' })
-          })
-          await page.waitForTimeout(200)
-          await shot('benchmarks-quant')
-          await page.evaluate(() => {
-            const header = document.querySelector('.site-header').getBoundingClientRect().height
-            window.scrollTo({ top: document.querySelector('#power-trio-section').getBoundingClientRect().top + scrollY - header - 8, behavior: 'instant' })
-          })
-          await page.locator('#powertrio-chart-host svg.powertrio-svg').waitFor()
-          await page.waitForTimeout(200)
-          await shot('benchmarks-powertrio')
-          await page.evaluate(() => {
-            const header = document.querySelector('.site-header').getBoundingClientRect().height
-            window.scrollTo({ top: document.querySelector('#decision-router-section').getBoundingClientRect().top + scrollY - header - 8, behavior: 'instant' })
-          })
-          await page.locator('#router-chart-host svg.router-svg').waitFor()
-          await page.waitForTimeout(200)
-          await shot('benchmarks-routers')
+          await page.waitForTimeout(350)
+          await shot('benchmarks-stage')
+          await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(2).click()
+          await page.waitForTimeout(800)
+          await shot('benchmarks-skills')
+          await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(4).click()
+          await page.waitForTimeout(800)
+          await shot('benchmarks-energy')
         }
         await page.goto(origin + '/alexandria/recipes/', { waitUntil: 'networkidle' })
         await page.locator('#recipes-table-body .recipe-rank-row').first().waitFor()
@@ -1597,274 +1583,179 @@ async function verifyModels(page, context, desktop) {
 }
 
 async function verifyBenchmarks(page, context, desktop, origin) {
-  await page.locator('#frontier-bench-chart svg.frontier-svg').waitFor()
-  await page.locator('#context-tax-host svg.ct-svg').waitFor()
-  await page.locator('#pareto-chart-host svg.pareto-svg').waitFor()
-  await page.locator('#quant-suite-panel svg.quant-svg').waitFor()
-  await page.locator('#thinking-bars svg.thinking-svg').waitFor()
-  await page.locator('#powertrio-chart-host svg.powertrio-svg').waitFor()
-  await page.locator('#router-chart-host svg.router-svg').waitFor()
+  await page.locator('#bt-pareto-price svg.bt-chart-svg').waitFor()
+  await page.locator('#bt-pareto-cost svg.bt-chart-svg').waitFor({ state: 'attached' })
+  await page.locator('#bt-pareto-time svg.bt-chart-svg').waitFor({ state: 'attached' })
+  await page.locator('#bt-cap-grid .bt-cap-card').first().waitFor({ state: 'attached' })
+  await page.locator('#bt-evo-grid .bt-evo-card').first().waitFor({ state: 'attached' })
 
-  // Drawer collapsed by default; zero GPU SKU names, zero "against GPT-6 Luna" hype, zero xhigh closed models.
+  // Drawer collapsed by default; zero GPU SKU names, zero Drama 3 clutter, zero emojis, zero undefined/NaN.
   const drawer = page.locator('#methodology-drawer')
   assert.equal(await drawer.evaluate(el => el.open), false)
   assert.equal(await page.locator('#benchmarks-status').isVisible(), false)
   const visibleMainText = await page.locator('main').innerText()
-  assert.doesNotMatch(visibleMainText, /4,586\.0|30\.4|25\.7|Opus rubric|REJECT — tuning|RTX 5090|RTX PRO 6000|RTX PRO 5000|CMP 170HX|against GPT-6 Luna|\(\s*max\s*\)/i)
+  assert.doesNotMatch(visibleMainText, /Drama\s*3|RTX 5090|RTX PRO 6000|RTX PRO 5000|CMP 170HX|against GPT-6 Luna|\(\s*max\s*\)/i)
   assert.doesNotMatch(visibleMainText, /\bundefined\b|\bNaN\b/)
+  assert.doesNotMatch(visibleMainText, /[\u{1F300}-\u{1FAFF}]/u)
 
-  // 1. Scoreboard plinth
-  // 0. Context Tax Calibrated for Alex (3-tab interactive SVG chart, focus retention, zero SVG clipping)
-  const ctHost = page.locator('#context-tax-host')
-  assert.match(await ctHost.innerText(), /184 \/ 184[\s\S]*99\.1% RULER-4[\s\S]*169× cheaper[\s\S]*99\.3%[\s\S]*100%/)
-  assert.equal(await ctHost.locator('a[href="https://langwatch.ai/blog/context-tax-when-to-compact"]').count(), 1)
-  assert.equal(await ctHost.locator('svg.ct-svg').getAttribute('role'), 'group')
-  const assertNoSvgClip = async label => {
-    const clipped = await ctHost.locator('svg.ct-svg').evaluate(svg => {
-      const vb = svg.viewBox.baseVal
+  // Hero clay sprite loaded cleanly
+  const heroSpriteOk = await page.locator('#bt-hero-orb img').evaluate(img => img.complete && img.naturalWidth > 100)
+  assert.equal(heroSpriteOk, true, 'hero Alex clay sprite loaded')
+
+  // 1. All 6 tour stops exist, aria-current & inert invariants hold, interactive Pareto focus retention, zero SVG clipping
+  assert.equal(await page.locator('#bt-chapter-nav .bt-chapter-btn').count(), 6)
+  assert.equal(await page.locator('#bt-chapter-nav .bt-chapter-btn[aria-current="step"]').count(), 1)
+  assert.equal(await page.locator('.bt-scene[data-scene]').count(), 6)
+  assert.equal(await page.locator('#bt-cap-grid .bt-cap-card').count(), 6)
+  assert.equal(await page.locator('#bt-evo-grid .bt-evo-card').count(), 6)
+
+  const inertState = await page.locator('.bt-scene[data-scene]').evaluateAll(nodes => nodes.map(n => Boolean(n.inert)))
+  if (desktop) {
+    assert.deepEqual(inertState, [false, true, true, true, true, true], 'inactive desktop scenes must be inert')
+  } else {
+    assert.deepEqual(inertState, [false, false, false, false, false, false], 'stacked mobile scenes must remain operable')
+  }
+
+  const assertNoSvgClip = async (selector, label) => {
+    const clipped = await page.locator(selector).evaluateAll(svgs => {
       const bad = []
-      for (const el of svg.querySelectorAll('text')) {
-        const box = el.getBBox()
-        if (box.x < -0.5 || box.x + box.width > vb.width + 0.5) {
-          bad.push({ text: el.textContent, x: Math.round(box.x), right: Math.round(box.x + box.width), max: vb.width })
+      for (const svg of svgs) {
+        const vb = svg.viewBox.baseVal
+        if (!vb || !vb.width) continue
+        for (const el of svg.querySelectorAll('text')) {
+          const box = el.getBBox()
+          if (box.width === 0) continue
+          if (box.x < -1 || box.x + box.width > vb.width + 1) {
+            bad.push({ text: el.textContent, x: Math.round(box.x), right: Math.round(box.x + box.width), max: vb.width })
+          }
         }
       }
       return bad
     })
-    assert.deepEqual(clipped, [], `Context Tax SVG text clipped on ${label}`)
+    assert.deepEqual(clipped, [], `Tour SVG text clipped on ${label}`)
   }
-  await assertNoSvgClip('quality')
-  assert.equal(await ctHost.locator('#context-tax-tabs button[value="quality"]').getAttribute('aria-pressed'), 'true')
 
-  const econBtn = ctHost.locator('#context-tax-tabs button[value="economics"]')
-  await econBtn.focus()
+  // Check Stop 01 Pareto focus retention + zero SVG clipping across all stops
+  const pricePoint = page.locator('#bt-pareto-price [data-pt-id="opus"]')
+  await pricePoint.focus()
   await page.keyboard.press('Enter')
-  assert.equal(await econBtn.getAttribute('aria-pressed'), 'true')
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('value')), 'economics', 'tab click/Enter preserves keyboard focus')
-  await assertNoSvgClip('economics')
-  assert.match(await text(page, '#context-tax-readout'), /169\.2× cheaper[\s\S]*99\.31%/)
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-pt-id')), 'opus', 'Pareto selection preserves keyboard focus')
+  assert.match(await text(page, '#bt-pareto-readout'), /Claude Opus 5\.5[\s\S]*275× Alex price/)
+  await assertNoSvgClip('#bt-pareto-price svg', 'Stop 01 Pareto')
 
-  const firstEconPt = ctHost.locator('svg.ct-svg [data-ct-idx="0"]')
-  await firstEconPt.focus()
-  await page.keyboard.press('Enter')
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-ct-idx')), '0', 'point selection preserves keyboard focus')
-  assert.match(await text(page, '#context-tax-readout'), /29\.5× cheaper[\s\S]*95\.55%/)
+  await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(1).click()
+  assert.equal(await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(1).getAttribute('aria-current'), 'step')
+  await page.locator('#bt-pareto-cost svg.bt-chart-svg').waitFor()
+  await page.locator('#bt-pareto-time svg.bt-chart-svg').waitFor()
+  await assertNoSvgClip('#bt-pareto-cost svg, #bt-pareto-time svg', 'Stop 02 Task Cost & Time')
 
-  const compBtn = ctHost.locator('#context-tax-tabs button[value="compaction"]')
-  await compBtn.click()
-  assert.equal(await compBtn.getAttribute('aria-pressed'), 'true')
-  await assertNoSvgClip('compaction')
-  assert.match(await text(page, '#context-tax-readout'), /4K digest \+ 32K verbatim tail[\s\S]*100%/)
-  await ctHost.locator('#context-tax-tabs button[value="quality"]').click()
+  await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(2).click()
+  await page.locator('#bt-cap-grid .bt-cap-card').first().waitFor()
+  await assertNoSvgClip('#bt-cap-grid svg', 'Stop 03 Real Skills')
 
-  const compositeBanner = await text(page, '#composite-banner')
-  assert.match(compositeBanner, /Alex-Bench Composite[\s\S]*3\/3 Pillars Verified[\s\S]*52\.97[\s\S]*158\.90 \/ 300/i)
-  const scoreboard = await text(page, '#scoreboard-grid')
-  assert.equal(await page.locator('#realism-pillar-status.badge.live').count(), 1)
-  assert.match(scoreboard, /Realism Mark v2\.0[\s\S]*41\.6\s+\/ 100 avg[\s\S]*5\/5 full scenes/)
-  assert.match(scoreboard, /Unfold Bench[\s\S]*92\.3[\s\S]*\+27\.9 vs #1 local[\s\S]*100% PT-BR[\s\S]*24\/24 memory/)
-  assert.match(scoreboard, /Artificial Analysis[\s\S]*25\.0\s+AA v5\.0\.2 \(solo base\)[\s\S]*AIME 2025: 90\.0% \(27\/30\)/)
+  await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(3).click()
+  await page.locator('#context-tax svg.bt-silicon-svg').waitFor()
+  await assertNoSvgClip('#context-tax svg.bt-silicon-svg', 'Stop 04 Silicon')
 
-  // 2. Frontier Reference Chart (high reasoning only for non-open models)
-  const frontier = page.locator('#frontier-bench-chart')
-  assert.equal(await frontier.locator('.frontier-point').count(), 8)
-  await frontier.getByRole('button', { name: 'Intelligence Bars (AA v5.0.2)' }).click()
-  assert.equal(await frontier.locator('.frontier-bar-group').count(), 9)
-  assert.doesNotMatch(await frontier.innerText(), /xhigh|\(\s*max\s*\)/i)
-  await frontier.getByRole('button', { name: 'Intelligence vs Price' }).click()
+  await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(5).click()
+  await page.locator('#bt-evo-grid .bt-evo-card').first().waitFor()
+  await assertNoSvgClip('#bt-evo-grid svg', 'Stop 06 Evolution')
+  await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(0).click()
 
-  // 3. Hardware-agnostic Inference Pareto Frontier SVG
-  const paretoSvg = page.locator('#pareto-chart-host svg.pareto-svg')
-  assert.equal(await paretoSvg.locator('.pareto-point').count(), 6)
-  assert.equal(await paretoSvg.locator('.pareto-curve').count(), 1)
-  await page.locator('#pareto-xaxis').getByRole('button', { name: 'Real-Time FPS' }).click()
-  assert.match(await paretoSvg.textContent(), /Average WebGL Real-Time FPS/)
-  await page.locator('#pareto-xaxis').getByRole('button', { name: 'Hourly Cost ($/hr)' }).click()
-  assert.match(await paretoSvg.textContent(), /Measured Cloud Compute Cost/)
-  await page.locator('#pareto-xaxis').getByRole('button', { name: 'Speed (tok/s)' }).click()
-  await page.locator('#pareto-quant').getByRole('button', { name: 'NVFP4 / BF16 KV' }).click()
-  assert.equal(await paretoSvg.locator('.pareto-point').count(), 2)
-  await page.locator('#pareto-quant').getByRole('button', { name: 'All Quants' }).click()
-  assert.equal(await paretoSvg.locator('.pareto-point').count(), 6)
-  const firstParetoBtn = paretoSvg.getByRole('button').first()
-  const firstParetoId = await firstParetoBtn.getAttribute('data-pareto-id')
-  await firstParetoBtn.focus()
-  await page.keyboard.press('Enter')
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-pareto-id')), firstParetoId)
-  assert.equal(await paretoSvg.getByRole('button').first().evaluate(el => el.classList.contains('is-selected')), true)
-  assert.doesNotMatch(await text(page, '#pareto-readout'), /RTX 5090|RTX PRO 6000|CMP 170HX/i)
+  // 2. Dead-center locked clay Alex (0px shift across idle & interaction)
+  const centerMetrics = await page.evaluate(() => {
+    const head = document.querySelector('.bt-alex-head')?.getBoundingClientRect()
+    const perch = document.querySelector('#bt-alex-perch')?.getBoundingClientRect()
+    if (!head || !perch) return null
+    return {
+      dx: Math.abs((perch.left + perch.width / 2) - (head.left + head.width / 2)),
+      w: Math.round(perch.width),
+      h: Math.round(perch.height),
+    }
+  })
+  assert.ok(centerMetrics && centerMetrics.dx <= 1.5, `Alex perch centered cleanly: ${JSON.stringify(centerMetrics)}`)
 
-  const frontierBtn = page.locator('#frontier-bench-chart [data-point-id="gpt-6.2-sol-high"]')
-  await frontierBtn.focus()
-  await page.keyboard.press('Enter')
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-point-id')), 'gpt-6.2-sol-high')
+  // 3. Full-page SVG flag switcher (PT-BR -> ES -> EN)
+  assert.equal(await page.locator('.bt-flag-btn[data-set-lang]').count(), 3)
+  await page.locator('.bt-flag-btn[data-set-lang="pt-BR"]').click()
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'pt-BR')
+  assert.match(await text(page, '#bt-hero-title'), /Conheça o Alex/)
+  await page.locator('.bt-flag-btn[data-set-lang="es"]').click()
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'es')
+  assert.match(await text(page, '#bt-hero-title'), /Conoce a Alex/)
+  await page.locator('.bt-flag-btn[data-set-lang="en"]').click()
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'en')
+  assert.match(await text(page, '#bt-hero-title'), /Meet Alex/)
 
-  // 4. Visual Quantization Fidelity SVG Bar Chart
-  const quantTabs = page.locator('#quant-suite-tabs button')
-  assert.equal(await quantTabs.count(), 4)
-  assert.equal(await page.locator('#quant-suite-panel .quant-bar-group').count(), 6)
-  assert.match(await text(page, '#quant-suite-panel'), /45\.0%[\s\S]*sha256: 1e4ed6bb/i)
-  await page.locator('#quant-suite-tabs').getByRole('button', { name: 'AIME 2025' }).click()
-  assert.equal(await page.locator('#quant-suite-panel .quant-bar-group').count(), 6)
-  assert.match(await text(page, '#quant-suite-panel'), /90\.0%[\s\S]*27\/30 solved/)
-  await page.locator('#quant-suite-panel .quant-bar-group').nth(1).click()
-  assert.doesNotMatch(await text(page, '#quant-suite-panel'), /undefined/i)
-  assert.match(await text(page, '#quant-suite-panel'), /30\/30 items/)
-  await page.locator('#quant-suite-tabs').getByRole('button', { name: 'GPQA-Diamond' }).click()
-  assert.equal(await page.locator('#quant-suite-panel .quant-bar-group').count(), 8)
-  assert.match(await page.locator('#quant-suite-panel svg.quant-svg').textContent(), /Creator card 86\.9%/)
-  await page.locator('#quant-suite-panel .quant-bar-group').nth(5).click()
-  assert.doesNotMatch(await text(page, '#quant-suite-panel'), /undefined/i)
-  await page.locator('#quant-suite-tabs').getByRole('button', { name: 'Unfold Voice' }).click()
-  assert.equal(await page.locator('#quant-suite-panel .quant-bar-group').count(), 5)
-  assert.match(await text(page, '#quant-suite-panel'), /98\.1% say accuracy[\s\S]*100% PT-BR/)
-  assert.doesNotMatch(await text(page, '#quant-suite-panel'), /undefined/i)
-  assert.match(await text(page, '#sovereign-archive-receipt'), /44 raw JSONL files · 7,214 requests · 26\.81M tokens/)
+  // 4. Stop 03 Try me + composer submit via proxy-shaped SSE (meta/thinking/delta/done with real receipt telemetry)
+  const chatReqs = []
+  const mockTourChat = async route => {
+    const req = route.request()
+    chatReqs.push(JSON.parse(req.postData() || '{}'))
+    const isTryMe = chatReqs.length === 1
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream; charset=utf-8',
+      body: [
+        'data: {"type":"meta","route":"alex-eco","speech_enabled":false,"route_usd_per_1m":{"input":0.023221,"output":0.046587},"wh_per_1m_out":14.45}\n\n',
+        'data: {"type":"thinking"}\n\n',
+        isTryMe
+          ? 'data: {"type":"delta","text":"Solar panels drop in price as factories scale and glass wafers thin. {\\"ok\\":true}"}\n\n'
+          : 'data: {"type":"delta","text":"Alex costs $0.0291/1M blended at 16.6 Wh/1M wall-plug."}\n\n',
+        'data: {"type":"done","route":"alex-eco","elapsed_ms":640,"ttft_ms":180,"prompt_tokens":120,"completion_tokens":32,"tok_per_s":188.4,"list_cost_usd":0.00012,"energy_wh":0.0085,"wh_per_1m_out":14.45}\n\n',
+      ].join(''),
+    })
+  }
+  await context.route(chatURL, mockTourChat)
+  try {
+    // Exercise Stop 03 Try me button (rules card, mode='think')
+    await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(2).click()
+    await page.locator('#bt-cap-grid .bt-cap-card').first().locator('.bt-try-btn').click()
+    await page.locator('#bt-feed .bt-msg.alex .bt-msg-body', { hasText: 'Solar panels drop in price' }).waitFor()
+    assert.equal(await page.locator('#bt-feed details.bt-think-drawer').count(), 0, 'no permanently empty think drawer when proxy strips reasoning text')
+    assert.match(await text(page, '#bt-feed'), /\$0\.00012 · 188\.4 tok\/s[\s\S]*1\.53s brain/)
 
-  // 5. Visual Thinking ON vs OFF SVG Chart
-  const thinkingSvgText = await page.locator('#thinking-bars svg.thinking-svg').textContent()
-  assert.match(thinkingSvgText, /\+9\.7 pts gain[\s\S]*\+13\.8 pts gain[\s\S]*\+10\.8 pts gain/)
-  assert.doesNotMatch(thinkingSvgText, /RTX 5090/i)
+    // Exercise direct composer submit
+    await page.locator('#bt-input').fill('How cheap is Alex?')
+    await page.locator('#bt-form button[type="submit"]').click()
+    await page.locator('#bt-feed .bt-msg.alex .bt-msg-body', { hasText: '$0.0291/1M' }).waitFor()
+    assert.equal(chatReqs.length, 2)
+    assert.match(await text(page, '#bt-feed'), /How cheap is Alex\?[\s\S]*\$0\.0291\/1M/)
+  } finally {
+    await context.unroute(chatURL, mockTourChat)
+  }
 
-  // 5b. Power-Trio Compound Routing (+27.8 pp) & Multimodal Prefix Cache (0% -> 95%)
-  const ptKpis = await text(page, '#powertrio-kpis')
-  assert.match(ptKpis, /\+27\.8 pp[\s\S]*67\.5%[\s\S]*100\.0%[\s\S]*95\.0%/)
-  assert.match(await page.locator('#powertrio-chart-host svg.powertrio-svg').textContent(), /Trio 86\.1%[\s\S]*Solo 58\.3%/)
-  await page.locator('#powertrio-tabs').getByRole('button', { name: /Multimodal Prefix Cache/ }).click()
-  assert.match(await page.locator('#powertrio-chart-host svg.powertrio-svg').textContent(), /After 95\.0%[\s\S]*0\.0% leak verified/)
-  await page.locator('#powertrio-tabs').getByRole('button', { name: /4-Domain Live E2E/ }).click()
-  assert.match(await text(page, '#powertrio-summary'), /82\/84 \(97\.6%\)[\s\S]*225\.3 ms live SSE TTFT[\s\S]*Base Qwen4-NVFP4/)
-
-  // 5c. Interactive 9-Model Apache-2.0 Decision Router Shootout (with keyboard focus preservation)
-  const routerSvg = page.locator('#router-chart-host svg.router-svg')
-  assert.equal(await routerSvg.locator('.pareto-point').count(), 9)
-  assert.match(await text(page, '#router-readout'), /newsbang\/adjudex-4b-v7[\s\S]*Production Router \(alex-decide\)[\s\S]*97\.6% live 84-prompt/)
-  const nanoPoint = routerSvg.locator('[data-router-repo="vllm-sr/d3.1-nano"]')
-  await nanoPoint.focus()
-  await page.keyboard.press('Enter')
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-router-repo')), 'vllm-sr/d3.1-nano')
-  assert.match(await text(page, '#router-readout'), /vllm-sr\/d3\.1-nano[\s\S]*Edge Voice Router[\s\S]*100\.0% order invariance/)
-  await page.locator('#router-view-tabs').getByRole('button', { name: 'Ranked Accuracy Bars' }).click()
-  assert.equal(await page.locator('#router-chart-host .quant-bar-group').count(), 9)
-  await page.locator('#router-view-tabs').getByRole('button', { name: 'Accuracy vs. Latency' }).click()
-  assert.doesNotMatch(await text(page, '#decision-router-section'), /RTX 5090|RTX PRO 6000|CMP 170HX/i)
-
-  // 5d. Artificial-Analysis-Style 3-Up, Multi-Model Charts, Pareto Frontier & 14 Coding Harnesses
-  assert.equal(await page.locator('#bench-section-nav a').count(), 9)
-  assert.equal(await page.locator('#aa-3up-host .aa3-card').count(), 3)
-  assert.match(await text(page, '#aa-3up-host'), /86\.9%[\s\S]*74\.9%[\s\S]*69\.2%[\s\S]*34\.2[\s\S]*\$0\.029/)
-
-  const multiHost = page.locator('#aa-multi-model-host')
-  assert.equal(await multiHost.locator('svg.aa-vbar-svg .aa-vbar-col').count(), 22)
-  assert.match(await multiHost.innerText(), /model: alex[\s\S]*Vanilla Qwen4-35B/)
-  await multiHost.getByRole('button', { name: 'IFBench 300' }).click()
-  assert.match(await multiHost.innerText(), /77\.7%[\s\S]*model: alex v2[\s\S]*45\.0%[\s\S]*Vanilla Qwen4 FP8/)
-  await multiHost.getByRole('button', { name: 'Output Tokens (k)' }).click()
-  assert.match(await multiHost.innerText(), /Reasoning Tokens[\s\S]*Answer Tokens[\s\S]*205k/)
-  await multiHost.getByRole('button', { name: 'Alex vs. Vanilla Qwen4 & Local' }).click()
-  await multiHost.getByRole('button', { name: 'All Models' }).click()
-  await multiHost.getByRole('button', { name: 'Intelligence v5.0.2' }).click()
-
-  const aaParetoHost = page.locator('#aa-pareto-host')
-  assert.match(await aaParetoHost.locator('svg.aa-pareto-svg').textContent(), /Most attractive quadrant/)
-  assert.ok(await aaParetoHost.locator('svg.aa-pareto-svg .aa-scatter-pt').count() >= 18)
-  await aaParetoHost.getByRole('button', { name: /Energy \(Wh\/1M\)/ }).click()
-  assert.equal(await aaParetoHost.locator('svg.aa-pareto-svg .aa-scatter-pt').count(), 6)
-  await aaParetoHost.getByRole('button', { name: /Price/ }).click()
-
-  const harnessHost = page.locator('#coding-harnesses-host')
-  assert.equal(await harnessHost.locator('svg.aa-vbar-svg .aa-vbar-col').count(), 14)
-  assert.match(await harnessHost.innerText(), /38\.9[\s\S]*Claude Code[\s\S]*Opencode[\s\S]*alex 0\.5\.0 · Running 66\/66 TB 4\.1/)
-  await harnessHost.getByRole('button', { name: 'Token Usage (Stacked)' }).click()
-  assert.match(await harnessHost.innerText(), /Cached Input[\s\S]*Uncached Input/)
-  await harnessHost.getByRole('button', { name: 'Coding Agent Index' }).click()
-
-  // 5e. Alex Evolution Hero Climb + Ranked Bars + AA v5.0.2 Self-Eval + Unslop v2 & PT-BR Bars
-  const evoHost = page.locator('#alex-evolution-host')
-  assert.match(await evoHost.innerText(), /77\.7%[\s\S]*96\.7%[\s\S]*93\.4[\s\S]*24\.75/)
-  assert.equal(await evoHost.locator('svg.evo-svg .silicon-point').count(), 6)
-  await evoHost.getByRole('button', { name: 'Alex in the Ranking' }).click()
-  assert.match(await evoHost.innerText(), /Flint-v1\.1-NVFP4[\s\S]*80\.7%[\s\S]*model: alex \(Power-Trio v2\)[\s\S]*77\.7%[\s\S]*Qwen4-35B-A3B[\s\S]*45\.0%/)
-  await evoHost.getByRole('button', { name: 'GPQA-Diamond' }).click()
-  assert.match(await evoHost.innerText(), /86\.9%[\s\S]*model: alex \(Power-Trio\)[\s\S]*86\.4%[\s\S]*GLM-5\.3-Flash[\s\S]*81\.3%[\s\S]*76\.3%/)
-  await evoHost.getByRole('button', { name: 'AIME 2025' }).click()
-  assert.match(await evoHost.innerText(), /96\.7%[\s\S]*93\.3%[\s\S]*86\.7%[\s\S]*GLM-5\.3-Flash[\s\S]*76\.7%/)
-  await evoHost.getByRole('button', { name: 'ENEM 200 (PT-BR)' }).click()
-  assert.match(await evoHost.innerText(), /96\.0%[\s\S]*model: alex \(Power-Trio v2\)[\s\S]*94\.5%[\s\S]*86\.0%[\s\S]*81\.5%/)
-  await evoHost.getByRole('button', { name: /AA v5\.0\.2/ }).click()
-  assert.equal(await evoHost.locator('.evo-bar-row').count(), 10)
-  assert.equal(await evoHost.locator('.evo-bar-row.is-alex').count(), 2)
-  assert.match(await evoHost.innerText(), /Self-Evaluated · Unverified[\s\S]*24\.75[\s\S]*15% \/ 55%[\s\S]*45% private frozen/)
-  await evoHost.getByRole('button', { name: 'Intelligence Climb' }).click()
-
-  assert.equal(await page.locator('#unslop-policy-panel .unslop-signal-card').count(), 4)
-  assert.equal(await page.locator('#unslop-policy-panel .evo-bar-row').count(), 6)
-  assert.match(await text(page, '#unslop-policy-panel'), /Zero Hardcoded Word Lists[\s\S]*100\.0[\s\S]*94\.6[\s\S]*93\.4[\s\S]*Anti-Lobotomy Guardrail[\s\S]*2\.0 pp/)
-  assert.equal(await page.locator('#ptbr-bench-panel .ptbr-card').count(), 8)
-  assert.equal(await page.locator('#ptbr-bench-panel .ptbr-card.is-live').count(), 5)
-  assert.match(await text(page, '#ptbr-bench-panel'), /0% Weight in Global Composite[\s\S]*ENEM[\s\S]*94\.5%[\s\S]*BLUEX[\s\S]*91\.0%[\s\S]*OAB[\s\S]*58\.5%[\s\S]*ASSIN 2[\s\S]*96\.5%[\s\S]*90\.9%[\s\S]*Revalida[\s\S]*Poeta/)
-
-  // 6. Creator Model-Card Visual Mini-Bar Strip & Knowledge Areas
-  assert.equal(await page.locator('#creator-fidelity-strip .fidelity-tile').count(), 12)
-  assert.equal(await page.locator('#knowledge-areas-bench .ka-card').count(), 8)
-
-  // 7. Collapsed Methodology, Hardware Gate & Open Receipts Drawer
-  await page.locator('a[href="#methodology-drawer"]').first().click()
+  // 5. Collapsed Receipts & Methodology drawer + quiet Fish Audio attribution
+  await drawer.locator('summary').click()
   assert.equal(await drawer.evaluate(el => el.open), true)
-  assert.doesNotMatch(await text(page, '#feed-status'), /undefined/i)
+  assert.match(await text(page, '#methodology-drawer'), /Built with Fish Audio/)
   assert.match(await text(page, '#feed-status'), /Alex-Bench v2\.0 · receipts updated 2026-/)
-  const gate = page.locator('#speed-rows tr')
-  assert.equal(await gate.count(), 5)
-  assert.deepEqual(await gate.locator('th').allTextContents(), ['alex', 'alex-free', 'alex-fast', 'alex-cx', 'alex-decide'])
-  assert.match(await gate.nth(4).innerText(), /82\/84[\s\S]*Single-pass[\s\S]*104\.99 ms co-res/)
-  assert.match(await text(page, '#alex-bench-policy'), /gemini-4-neon-medium[\s\S]*158\.9 \/ 300 \(52\.97 mean\)/)
 
   if (!desktop) {
     await drawer.locator('summary').click()
     return
   }
 
+  // 6. GitHub refresh with mutated alex-bench.json updates DOM visibly (banner, pulse, wake, cards)
   const requested = []
   const mockBenchmarks = async route => {
     const file = new URL(route.request().url()).pathname.split('/').pop()
     requested.push(file)
     const data = await localData(file)
-    if (file === 'engine-quality-ranking.json') {
-      const doneRun = structuredClone(data.in_progress_partial_runs[0])
-      doneRun.rank = 1
-      doneRun.full_suite = true
-      doneRun.scenes_completed = 5
-      doneRun.scenes_passed = 5
-      doneRun.score = 4800.0
-      doneRun.avg_judge_score = 54.0
-      doneRun.scenes = doneRun.scenes.map(scene => ({
-        ...scene, completed: true, passed: true, judge_score: 54, judge_model: 'gemini-4-neon-medium',
-      }))
-      const existingFull = data.ranked_full_runs.map((run, idx) => ({ ...run, rank: idx + 2 }))
-      data.ranked_full_runs = [doneRun, ...existingFull]
-      data.full_runs_count = data.ranked_full_runs.length
-      data.in_progress_partial_runs = data.in_progress_partial_runs.slice(1)
-      data.partial_runs_count = data.in_progress_partial_runs.length
-    }
     if (file === 'alex-bench.json') {
-      const doneStack = structuredClone(data.models[0].pillars.realism_mark.in_progress_stacks[0])
-      doneStack.rank = 1
-      doneStack.scenes_completed = 5
-      doneStack.scenes_passed = 5
-      doneStack.composite_score = 4800.0
-      doneStack.judge_rubric_0_100 = 54.0
-      data.pillars.realism_mark.status = 'live_verified'
-      data.pillars.realism_mark.full_5_of_5_runs = 3
-      data.models[0].pillars.realism_mark.status = 'live_verified'
-      data.models[0].pillars.realism_mark.full_5_of_5_stacks_evaluated = 3
-      data.models[0].pillars.realism_mark.best_judge_rubric_0_100 = 54.0
-      data.models[0].pillars.realism_mark.stacks = [
-        doneStack,
-        ...data.models[0].pillars.realism_mark.stacks.map((s, idx) => ({ ...s, rank: idx + 2 })),
-      ]
-      data.models[0].pillars_complete = '3/3'
-      data.models[0].alex_bench_sum_300 = 171.3
-      data.models[0].alex_bench_mean_100 = 57.1
+      data.updated_at_utc = '2026-12-09T12:00:00Z'
+      data.alex_evolution.milestones.push({
+        id: 'U6',
+        short_label: 'U6 · Verified Mutated',
+        date: '2026-12-09',
+        status: 'live_verified',
+        ifbench_300_strict_pct: 84.5,
+        aime_2025_pct: 96.7,
+        gpqa_diamond_pct: 88.4,
+        ptbr_enem_200_pct: 96.0,
+        unslop_clarity_pct: 91.2,
+        wh_per_1m_out: 34.2,
+      })
     }
     await route.fulfill({ json: data })
   }
@@ -1872,17 +1763,26 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   try {
     await page.getByRole('button', { name: 'Refresh from GitHub' }).click()
     await page.getByText('GitHub catalogs', { exact: false }).waitFor()
-    assert.match(await text(page, '#realism-hero-score'), /^54\.0\s+\/ 100 avg$/)
-    assert.match(await text(page, '#alex-bench-policy'), /171\.3 \/ 300 \(57\.10 mean\)/)
-    assert.deepEqual(requested.sort(), [
-      'alex-bench.json', 'decision-routers.json', 'engine-quality-ranking.json', 'model-cards.json', 'power-trio-bench.json',
-    ])
+    assert.deepEqual(requested, ['alex-bench.json'])
+    assert.match(await text(page, '#bt-hero-pulse-text'), /\+6\.8 pts IFBench/)
+    assert.match(await page.locator('#bt-hero-wake').textContent(), /\+6\.8 pts IFBench/)
+    await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(5).click()
+    await page.locator('#bt-evo-grid .bt-evo-card').first().waitFor()
+    assert.match(await text(page, '#bt-today-banner'), /2026-12-09/)
+    assert.match(await text(page, '#bt-evo-grid'), /84\.5%/)
   } finally {
     await context.unroute(refreshURL, mockBenchmarks)
     await drawer.locator('summary').click()
   }
 
-  // Confirm bundled load failure surfaces a visible alert banner outside the collapsed drawer
+  // 7. Deep links (#context-tax and #knowledge-areas) jump cleanly via hashchange
+  await page.evaluate(() => { window.location.hash = '#context-tax' })
+  assert.equal(await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(3).getAttribute('aria-current'), 'step')
+  await page.evaluate(() => { window.location.hash = '#knowledge-areas' })
+  assert.equal(await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(2).getAttribute('aria-current'), 'step')
+  await page.evaluate(() => { history.replaceState(null, '', window.location.pathname) })
+
+  // 7. Bundled load failure surfaces visible alert banner outside collapsed drawer
   const errorPage = await context.newPage()
   try {
     await errorPage.route('**/alexandria/data/alex-bench.json', route =>
@@ -2065,7 +1965,7 @@ async function verifyOpenBooks(page, origin) {
 export async function verifyAlexandria(browser, origin, evidence, pass = console.log) {
   if (qaDir) await mkdir(qaDir, { recursive: true })
   for (const [width, height] of [[1280, 900], [390, 844]]) {
-    const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width, height }, reducedMotion: 'reduce' })
     try {
       const outside = []
       await context.route('**/*', route => {
@@ -2106,7 +2006,7 @@ export async function verifyAlexandria(browser, origin, evidence, pass = console
       const ready = {
         home: '#highlights dd',
         models: '#lb-rows tr.aa-row',
-        benchmarks: '#frontier-bench-chart svg.frontier-svg',
+        benchmarks: '#bt-pareto-price svg.bt-chart-svg',
         recipes: '#recipes-table-body .recipe-rank-row',
         calculator: '#verdict h2',
         open: '#open-ledger dd',

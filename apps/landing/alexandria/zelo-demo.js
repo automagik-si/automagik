@@ -1,7 +1,7 @@
 // Interactive live demo for weunfold/zelo v3 (4.54B Apache-2.0 omni-modal System-1 guard).
 // Wired 1:1 to GET /api/zelo/status.json and POST /api/zelo/inspect (SSE or JSON).
 // Never fabricates a model reply while live is false or when the endpoint returns 503.
-import { badge, byId, choiceButton, link, node } from './dom.js?v=93081821'
+import { badge, byId, choiceButton, link, node } from './dom.js?v=faa1e565'
 
 export const ZELO_STATUS_ENDPOINT = '/api/zelo/status.json'
 export const ZELO_INSPECT_ENDPOINT = '/api/zelo/inspect'
