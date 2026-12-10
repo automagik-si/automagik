@@ -15,6 +15,13 @@ export function coverLegacyOmni(bot, denyLimit) {
   return { ...bot, ...covered, legacyOmniDenials: added }
 }
 
+// The chief (any Main Bot) and a Bot with the Orchestrator role keep full access while
+// Omni is linked: they are never legacy Omni operators (RFC 0050, "Saved Omni linkage").
+// Only kind omni Bots keep the legacy strip until a certified provider takes over.
+export const holdsOrchestratorRole = bot => Array.isArray(bot?.roles) && bot.roles.some(pin => pin?.id === 'orchestrator')
+export const fullAccessSeat = (state, id) => state.mainBotIds?.includes(id) === true
+  || holdsOrchestratorRole(state.bots?.[id])
+
 export const hasLegacyOmniCoverage = bot => filesMirrorState(bot) === 'off'
   && LEGACY_OMNI_DENIALS.every(name => bot.denyTools?.includes(name))
 
@@ -28,7 +35,7 @@ export function migratePositions(state, { linked, provider, source, denyLimit })
   if (linked === undefined || (linked && !provider)) return { status: 'unknown-omni-linkage' }
   const kinds = Object.fromEntries(Object.entries(state.bots).map(([id, bot]) => [id, bot.kind ?? null]))
   const eligible = Object.keys(kinds).filter(id => members.includes(id) || kinds[id] === 'omni')
-  const operators = linked ? eligible : []
+  const operators = linked ? eligible.filter(id => kinds[id] === 'omni' && !fullAccessSeat(state, id)) : []
   const legacyTaskStart = eligible.filter(id => !linked && eligibleChief(state, id) && !state.bots[id].denyTools?.includes('start_task'))
   const bots = { ...state.bots }
   for (const id of operators) bots[id] = coverLegacyOmni(bots[id], denyLimit)
@@ -40,4 +47,30 @@ export function migratePositions(state, { linked, provider, source, denyLimit })
       legacyTaskStart,
     },
   }
+}
+
+// What the legacy strip left on a full-access seat, and the Bot without it. Only the names
+// the strip recorded as its own come off: `legacyOmniDenials`, and the Files mirror's
+// `added` while its digest still matches the list. A stale mirror (the owner edited the
+// list since) keeps every file denial and its mirror for the owner to review. An
+// owner-written denial always stays.
+export const carriesLegacyOmniStrip = (state, id) => {
+  const bot = state.bots?.[id]
+  return bot !== undefined && (Object.hasOwn(bot, 'legacyOmniDenials') || bot.legacyOmniCovered === true
+    || state.positionsFrom?.omni?.operators?.includes(id) === true)
+}
+
+export function releaseLegacyOmni(bot) {
+  const mirror = filesMirrorState(bot)
+  const recorded = Array.isArray(bot.legacyOmniDenials) ? bot.legacyOmniDenials : []
+  const strip = new Set([...recorded, ...(mirror === 'off' ? bot.filesMirror.added : [])])
+  const next = { ...bot }
+  const denyTools = (Array.isArray(bot.denyTools) ? bot.denyTools : []).filter(name => !strip.has(name))
+  if (denyTools.length > 0) next.denyTools = denyTools
+  else delete next.denyTools
+  if (mirror === 'off') delete next.filesMirror
+  delete next.legacyOmniDenials
+  delete next.legacyOmniCovered
+  next.permissionRev = (Number.isInteger(bot.permissionRev) ? bot.permissionRev : 0) + 1
+  return { bot: next, staleFiles: mirror === 'stale' && bot.filesMirror !== undefined }
 }

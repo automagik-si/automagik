@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { callerService, multiuserMode } from './multiuser.js'
 import { refusal } from './refusal.js'
 import { NATIVE_TOOLS_CHANGED_TEXT } from '../shared/held.js'
-import { effectiveMarkOf, NATIVE_AGENTS, nativeToolsOn, restrictedBot } from '../shared/native-tools.js'
+import { effectiveMarkOf, NATIVE_AGENTS, nativeAgentOf, nativeToolsOn, restrictedBot } from '../shared/native-tools.js'
 
 export const NATIVE_OFF_TEXT = 'Native tools were turned off for this Bot, so this answer stopped. Send your message again.'
 export const NATIVE_TOOLS_BLOCK_TEXT = Object.freeze({
@@ -41,6 +41,17 @@ export function install(rt) {
   const defaultMode = bot => bot.permission === undefined ? ctx.get('sandboxPolicy')?.defaultMode
     : ctx.get('permissionPresets')?.resolve?.(bot.permission)?.sandbox
 
+  // The chief and an Orchestrator at full access run their CLI with its own tools until the
+  // owner turns the switch off (stored as `nativeTools: false`): the screen and the Session
+  // read the same ON.
+  const nativeByDefault = bot => {
+    if (bot?.nativeTools !== undefined || rt.fullAccessSeat?.(bot.id) !== true) return false
+    if (!NATIVE_AGENTS.includes(effectiveMarkOf(bot))) return false
+    try { return defaultMode(bot) === 'danger-full-access' } catch { return false }
+  }
+  const onFor = bot => nativeToolsOn(bot) || nativeByDefault(bot)
+  const agentFor = bot => nativeAgentOf(bot) ?? (nativeByDefault(bot) ? effectiveMarkOf(bot) : undefined)
+
   function sandboxBlock(bot) {
     try {
       const session = sessionOf(bot)
@@ -62,7 +73,7 @@ export function install(rt) {
   // configured counts here too, read from the saved link, so the upgrade writes its ON off once
   // even while `omniLinked()` still reads false at host start (before `omniChannels` registers).
   function lockOf(bot, liveShare) {
-    if (rt.isMain(bot.id) && (rt.omniLinked?.() === true || typeof rt.config?.omni?.url === 'string'
+    if (rt.isMain(bot.id) && rt.fullAccessSeat?.(bot.id) !== true && (rt.omniLinked?.() === true || typeof rt.config?.omni?.url === 'string'
       || (typeof rt.home === 'string' && existsSync(join(rt.home, 'omni.json'))))) return 'shared'
     const people = bot.people
     if (people !== undefined && (people?.mode !== 'owners' || !Array.isArray(people.allow)
@@ -124,8 +135,9 @@ export function install(rt) {
     if (multiuserMode() || callerService(ctx)) return 'multiuser'
     if (modelKept(bot)) return 'model-kept'
     const omniPolicyReady = rt.omniRolePolicyReady?.(bot.id) === true
-    if ((bot.kind !== undefined && (bot.kind !== 'omni' || !omniPolicyReady))
-      || (!omniPolicyReady && rt.isMain(bot.id) && rt.omniLinked?.())) return 'managed'
+    // The chief and an Orchestrator keep their CLI's tools while Omni is linked: they are
+    // never legacy Omni operators (positions.js fullAccessSeat).
+    if (bot.kind !== undefined && (bot.kind !== 'omni' || !omniPolicyReady)) return 'managed'
     // Until the upgrade has run, a Bot in the removed lock keeps it, as before.
     if (rt.state?.nativeToolsLocksRetired !== true) {
       try {
@@ -240,7 +252,7 @@ export function install(rt) {
       if (rt.botOf(id) !== bot || effectiveMarkOf(bot) !== mark) throw refusal('The Bot team changed. Try again.')
     }
     // An ON saved for another agent is not ON here: turning it on writes this agent.
-    const previous = on ? nativeToolsOn(bot) : bot.nativeTools === true
+    const previous = on ? onFor(bot) : bot.nativeTools === true || nativeByDefault(bot)
     const saved = { nativeTools: bot.nativeTools, nativeToolsAgent: bot.nativeToolsAgent, nativeToolsKept: bot.nativeToolsKept }
     const untagged = saved.nativeToolsKept === undefined && (on || saved.nativeToolsAgent === undefined)
     if (previous === on && untagged && !pending.has(bot)) return bot
@@ -250,6 +262,8 @@ export function install(rt) {
       delete bot.nativeTools
       delete bot.nativeToolsAgent
       delete bot.nativeToolsKept
+      // OFF on a seat whose default is ON is the owner's choice and stays.
+      if (nativeByDefault(bot)) bot.nativeTools = false
       endNativeTools(bot)
     }
     try {
@@ -274,15 +288,15 @@ export function install(rt) {
   // blocks it (a managed Bot, one that operates Omni included, always reads false).
   const nativeToolsBotOn = botId => {
     const bot = rt.botOf(botId)
-    return bot !== undefined && policyBlock(bot) === undefined && nativeToolsOn(bot)
+    return bot !== undefined && policyBlock(bot) === undefined && onFor(bot)
   }
 
   Object.assign(rt, {
     setNativeTools, endNativeTools, endNativeSession, nativeToolsBlock, nativeToolsEligible,
-    nativeToolsBotOn, nativeToolsNewBotBlock,
+    nativeToolsBotOn, nativeToolsNewBotBlock, nativeToolsDefaultOn: nativeByDefault, nativeAgentFor: agentFor,
     nativeModelKeepsTools: bot => modelKept(bot)
       || (effectiveMarkOf(bot) === 'acp-antigravity' && !argsSwitchOffered('acp-antigravity')),
     nativeToolsFor: sessionId =>
-      nativeToolsEligible(sessionId) && nativeToolsOn(sessionBot(sessionId)),
+      nativeToolsEligible(sessionId) && onFor(sessionBot(sessionId)),
   })
 }

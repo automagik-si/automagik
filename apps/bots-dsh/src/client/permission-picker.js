@@ -218,7 +218,7 @@ export function PermissionList({ catalog, saved, onPick, repick = false, disable
 }
 
 // Details keeps the pick and its save queue mounted while the explained menu opens and closes.
-export function PermissionSelect({ catalog, saved, onPick, repick = false, disabled = false, name, cli, remote = false, askedOf, replaced, judge }) {
+export function PermissionSelect({ catalog, saved, onPick, repick = false, disabled = false, name, cli, note, remote = false, askedOf, replaced, judge }) {
   const { current, pick, confirming, asks, cancel } = usePermissionPick({ saved, onPick, askedOf, repick, confirmFull: true })
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu({ minWidth: Math.min(380, window.innerWidth - 24) })
   useEffect(() => {
@@ -265,8 +265,9 @@ export function PermissionSelect({ catalog, saved, onPick, repick = false, disab
     }
   }
   const level = presetName(current, catalog)
-  const text = catalog.options.some(option => option.value === current) ? presetText(current, catalog, cli, remote) : ''
   const danger = presetDanger(current)
+  // `note`: the tools this Bot does not get, said instead of a full-access promise.
+  const text = danger && note ? note : catalog.options.some(option => option.value === current) ? presetText(current, catalog, cli, remote) : ''
   return h(Fragment, null,
     h('button', {
       ref: button, className: 'bt-model-trigger', 'data-wide': true, type: 'button',

@@ -492,7 +492,8 @@ export function BotSettingsForm({ bot, roster = {}, actions, run }) {
       h(SwitchRow, {
         label: t('Shell access'),
         hint: t('A Bot with shell access can read what the operating-system user can read.'),
-        on: bot.shell !== false,
+        // The effective deny list: a denied bash reads off, and turning it on lifts that denial.
+        on: bot.shell !== false && !(Array.isArray(bot.denyTools) && bot.denyTools.includes('bash')),
         onChange: value => save({ shell: value }),
       }),
       h('div', { className: 'bt-bs-shell-note' },

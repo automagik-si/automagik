@@ -1126,6 +1126,18 @@ export function install(rt) {
     return model || setup ? withModelChange(id, run, speed || effortOnly || hasCompanion || setup || options?.admit !== undefined || actorId !== undefined) : run()
   }
 
+  // Terminal on lifts an owner bash denial: the switch reads it (switchesOf), so one source
+  // of truth. Files keeps its own mirror rules (filesDenyMirror, filesMirrorState).
+  function switchOnDenials(bot, settings) {
+    const denied = Array.isArray(bot.denyTools) ? bot.denyTools : []
+    if (settings.shell !== true || !denied.includes('bash')) return undefined
+    const mirror = filesMirrorState(bot)
+    if (mirror === 'stale') return undefined
+    const explicit = mirror === 'off' ? denied.filter(name => !bot.filesMirror.added.includes(name)) : denied
+    const next = explicit.filter(name => name !== 'bash')
+    return next.length > 0 ? next : null
+  }
+
   function submittedDenials(bot, value) {
     const names = cleanDenyTools(value)
     if (!Array.isArray(names) || filesMirrorState(bot) !== 'off') return names
@@ -1142,7 +1154,8 @@ export function install(rt) {
     const omniHeldDenials = id => rt.recordedOmniOperator?.(id)
       || (state.positions === 1 && (rt.legacyOmniRestrictions?.(id) || rt.omniPolicyUnavailable?.(id)))
     const settings = switchPatch(patch)
-    const replacement = submittedDenials(bot, patch.denyTools)
+    const replacement = patch.denyTools === undefined && !omniHeldDenials(bot.id)
+      ? switchOnDenials(bot, settings) : submittedDenials(bot, patch.denyTools)
     if (replacement !== undefined && omniHeldDenials(bot.id)
       && LEGACY_OMNI_DENIALS.some(name => !(replacement ?? []).includes(name))) {
       throw refusal('Update Omni or unlink it before changing the required denied tools.')
@@ -1304,9 +1317,10 @@ export function install(rt) {
     const browserGrants = patch.browserGrants === undefined ? undefined : cleanBrowserGrants(patch.browserGrants)
     // The tool deny list is checked with the rest, before anything is written: a name this
     // DSH does not serve refuses the update, so a typo cannot quietly weaken the list.
-    const explicitDeny = submittedDenials(bot, patch.denyTools)
     const heldDenials = rt.recordedOmniOperator?.(bot.id)
       || (state.positions === 1 && (rt.legacyOmniRestrictions?.(bot.id) || rt.omniPolicyUnavailable?.(bot.id)))
+    const explicitDeny = patch.denyTools === undefined && patch.shell === true && actorId === undefined && !heldDenials
+      ? switchOnDenials(bot, { shell: true }) : submittedDenials(bot, patch.denyTools)
     if (explicitDeny !== undefined && heldDenials
       && LEGACY_OMNI_DENIALS.some(name => !(explicitDeny ?? []).includes(name))) {
       throw refusal('Update Omni or unlink it before changing the required denied tools.')
@@ -1496,7 +1510,7 @@ export function install(rt) {
       if (!bot.permissionAuto && bot.permissionRev === revBefore
         && (markOf(bot.model) !== markBefore || (clearsAuto && deferEmptyRev))) rt.movePermissionRev(bot)
     }
-    if (patch.denyTools !== undefined && bot.permissionRev === revBefore) rt.movePermissionRev(bot)
+    if (denyTools !== undefined && bot.permissionRev === revBefore) rt.movePermissionRev(bot)
     const modelChanged = patch.model !== undefined || patch.effort !== undefined || patch.speed !== undefined
     const modelBefore = modelChanged ? (optimisticModels.has(bot.id) ? { ...optimisticModels.get(bot.id).before } : modelFields(bot)) : undefined
     const switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, modelWriteToken: undefined, confirmedWriteToken: undefined, modelBefore, movedSessions: new Map() }

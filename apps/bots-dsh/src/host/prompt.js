@@ -54,7 +54,7 @@ export function install(rt) {
       // The agent the saved ON is for: acp-dsh starts an agent with its own tools only for
       // its own.
       nativeToolsAgent: {
-        get: () => rt.nativeToolsEligible(sessionId) ? nativeAgentOf(bot) : undefined,
+        get: () => rt.nativeToolsEligible(sessionId) ? (rt.nativeAgentFor?.(bot) ?? nativeAgentOf(bot)) : undefined,
       },
     })
     const off = sub.acpAgents?.botIdentity?.((sessionId, { policy = false } = {}) => {

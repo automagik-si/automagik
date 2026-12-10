@@ -1,10 +1,7 @@
 import { createHash } from 'node:crypto'
+import { FILE_TOOLS } from './file-tools.js'
 
-// DSH 0.2.2-rc.2 and rc.3 register these filesystem, editor and Office tools.
-export const FILE_TOOLS = Object.freeze([
-  'apply_patch', 'edit', 'glob', 'grep', 'office_convert', 'office_recalculate',
-  'office_render', 'read', 'read_image', 'str_replace_editor', 'write',
-])
+export { FILE_TOOLS }
 
 const LEVELS = ['off', 'view', 'background', 'foreground']
 const owns = (object, key) => Object.hasOwn(object, key)
@@ -12,9 +9,13 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 const text = value => typeof value === 'string' && value.trim() !== ''
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
+// The switches read the effective deny list, so the screen equals what the Session
+// receives: Terminal is on only while bash is not denied. Files already reads the list
+// (filesMirrorState: every file tool denied without a valid mirror is stale, so off).
 export function switchesOf(bot) {
+  const denied = denyList(bot)
   return {
-    terminal: bot?.shell !== false,
+    terminal: bot?.shell !== false && !denied.includes('bash'),
     files: filesMirrorState(bot) === 'on',
     computerUse: LEVELS.includes(bot?.computer?.level) ? bot.computer.level : 'off',
   }
