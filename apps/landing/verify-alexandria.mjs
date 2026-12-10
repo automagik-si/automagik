@@ -1697,7 +1697,7 @@ async function verifyBenchmarks(page, context, desktop, origin) {
       status: 200,
       contentType: 'text/event-stream; charset=utf-8',
       body: [
-        'data: {"type":"meta","route":"alex-eco","speech_enabled":false,"route_usd_per_1m":{"input":0.022,"output":0.088},"wh_per_1m_out":14.45}\n\n',
+        'data: {"type":"meta","route":"alex-eco","speech_enabled":false,"route_usd_per_1m":{"input":0.023221,"output":0.046587},"wh_per_1m_out":14.45}\n\n',
         'data: {"type":"thinking"}\n\n',
         isTryMe
           ? 'data: {"type":"delta","text":"Solar panels drop in price as factories scale and glass wafers thin. {\\"ok\\":true}"}\n\n'

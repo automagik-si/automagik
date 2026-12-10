@@ -2,10 +2,10 @@
 // routing automatically through `alex-decide` to specialized open-weight experts.
 // Every metric is computed directly from bundled model-cards.json, open.json, alex-bench.json,
 // and gpu-economics.json receipts.
-import { isLiveVerified, licenseLabels, stageLabels } from './catalogs.js?v=5c96648b'
-import { badge, link, node, number } from './dom.js?v=5c96648b'
-import { price } from './frontier-chart.js?v=5c96648b'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=5c96648b'
+import { isLiveVerified, licenseLabels, stageLabels } from './catalogs.js?v=faa1e565'
+import { badge, link, node, number } from './dom.js?v=faa1e565'
+import { price } from './frontier-chart.js?v=faa1e565'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=faa1e565'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {

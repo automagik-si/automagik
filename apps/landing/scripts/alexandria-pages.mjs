@@ -479,7 +479,7 @@ const benchmarks = `    <canvas id="bt-field" class="bt-field" aria-hidden="true
             <button id="refresh-feeds" type="button" disabled>Refresh from GitHub</button>
             <p id="feed-status" class="muted" role="status"></p>
           </div>
-          <p><strong>Live data:</strong> Fetched dynamically from <a href="/api/alexandria/metrics">Live Metrics DB API</a> with bundled fallback in <code>alex-bench.json</code>. Every tour narration and every <em>Try me</em> answer runs live against <code>model: alex</code> — zero canned answers, zero mocked reasoning traces.</p>
+          <p><strong>Live data &amp; narration:</strong> Benchmark receipts are fetched dynamically from <a href="/api/alexandria/metrics">Live Metrics DB API</a> with bundled fallback in <code>alex-bench.json</code>. Alex’s AA v5.0.2 score (<code>24.75</code>) is self-evaluated and unverified (15%/55% public benchmark delta over official solo base <code>24.71</code>). Voice-tour narrations, chat questions, and <em>Try me</em> tasks run live against <code>model: alex</code>; quiet-mode initial stop summaries and offline error fallbacks display static receipt facts from <code>alex-bench.json</code>.</p>
           <p><strong>Physical equivalents:</strong> Metered wall-plug power is 14.45 Wh/1M output tokens × 1.15 PUE = 16.6 Wh/1M. Cooling water uses 1.8 mL/Wh WUE; gasoline uses 8.9 Wh/mL thermal energy; phone battery uses 15 Wh; human brain uses 20 W.</p>
           <div class="methodology-feeds">
             <h3>Raw Canonical Feeds</h3>

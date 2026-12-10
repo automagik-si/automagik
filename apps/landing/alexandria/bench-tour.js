@@ -1,6 +1,6 @@
-import { isAlexBench, loadAlexBench } from './catalogs.js?v=5c96648b'
-import { byId } from './dom.js?v=5c96648b'
-import { mountRefresh } from './refresh.js?v=5c96648b'
+import { isAlexBench, loadAlexBench } from './catalogs.js?v=faa1e565'
+import { byId } from './dom.js?v=faa1e565'
+import { mountRefresh } from './refresh.js?v=faa1e565'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -526,7 +526,12 @@ function makePlayIcon(paused = false) {
   return s
 }
 
-function computeTelemetry(promptTok, outTok, ttftMs, elapsedMs, doneMeta = null, routeMeta = null) {
+const ROUTE_FALLBACK_RATES = {
+  'alex-eco': { input: 0.023221, output: 0.046587, whPer1m: 14.45 },
+  'alex-voice': { input: 0.02763, output: 0.125517, whPer1m: 109.96 },
+}
+
+function computeTelemetry(promptTok, outTok, ttftMs, elapsedMs, doneMeta = null, routeMeta = null, requestedRoute = 'alex-voice') {
   const pTok = Math.max(0, Number(doneMeta?.prompt_tokens ?? promptTok ?? 0))
   const oTok = Math.max(1, Number(doneMeta?.completion_tokens ?? outTok ?? 1))
   const totalMs = Math.max(1, Number(doneMeta?.elapsed_ms ?? elapsedMs ?? 1))
@@ -534,15 +539,17 @@ function computeTelemetry(promptTok, outTok, ttftMs, elapsedMs, doneMeta = null,
   const tokPerS = Number.isFinite(doneMeta?.tok_per_s) && doneMeta.tok_per_s > 0
     ? +doneMeta.tok_per_s.toFixed(1)
     : +(oTok / sec).toFixed(1)
+  const routeKey = doneMeta?.route ?? routeMeta?.route ?? requestedRoute
+  const fallbackRate = ROUTE_FALLBACK_RATES[routeKey] ?? ROUTE_FALLBACK_RATES['alex-voice']
   const prices = doneMeta?.route_usd_per_1m ?? routeMeta?.route_usd_per_1m
   const realCostUsd = Number.isFinite(doneMeta?.list_cost_usd) && doneMeta.list_cost_usd >= 0
     ? doneMeta.list_cost_usd
     : (prices && Number.isFinite(prices.input) && Number.isFinite(prices.output)
       ? (pTok * prices.input + oTok * prices.output) / 1_000_000
-      : (pTok * 0.022 + oTok * 0.088) / 1_000_000)
+      : (pTok * fallbackRate.input + oTok * fallbackRate.output) / 1_000_000)
   const whPer1m = Number.isFinite(doneMeta?.wh_per_1m_out) && doneMeta.wh_per_1m_out > 0
     ? doneMeta.wh_per_1m_out
-    : (Number.isFinite(routeMeta?.wh_per_1m_out) && routeMeta.wh_per_1m_out > 0 ? routeMeta.wh_per_1m_out : 14.45)
+    : (Number.isFinite(routeMeta?.wh_per_1m_out) && routeMeta.wh_per_1m_out > 0 ? routeMeta.wh_per_1m_out : fallbackRate.whPer1m)
   const energyWh = Number.isFinite(doneMeta?.energy_wh) && doneMeta.energy_wh > 0
     ? doneMeta.energy_wh
     : ((oTok + 0.35 * pTok) / 1_000_000) * whPer1m * 1.15
@@ -864,7 +871,9 @@ export async function mountBenchTour() {
       if (speechAbort === ac) speechAbort = null
       if (mySeq !== speakSeq) return
       if (res.status === 503) {
-        speechAvailable = false
+        const errBody = await res.json().catch(() => null)
+        if (errBody?.error === 'hero_tts_unconfigured') speechAvailable = false
+        if (mySeq !== speakSeq) return
         alexPet.setWhisper(idleWhisperText())
         if (onEnded) {
           fallbackSpeechTimer = window.setTimeout(() => {
@@ -929,11 +938,11 @@ export async function mountBenchTour() {
         try { URL.revokeObjectURL(blobUrl) } catch { /* ignore */ }
       }
       if (currentAudio && currentAudio._blobUrl === blobUrl) currentAudio = null
-      disconnectAudioNodes()
-      pumping = false
-      voiceLevel = 0
-      alexPet.setSpeakingAmplitude(0)
       if (mySeq === speakSeq) {
+        disconnectAudioNodes()
+        pumping = false
+        voiceLevel = 0
+        alexPet.setSpeakingAmplitude(0)
         alexPet.setWhisper(idleWhisperText())
         if (onEnded) onEnded()
       }
@@ -1231,7 +1240,7 @@ export async function mountBenchTour() {
       const ttftMs = doneMeta.ttft_ms ?? (firstAt ? Math.round(firstAt - t0) : elapsedMs)
       const pTok = doneMeta.prompt_tokens ?? usage?.prompt_tokens ?? Math.max(80, Math.round(fullUserMsg.length / 4))
       const oTok = doneMeta.completion_tokens ?? usage?.completion_tokens ?? Math.max(12, Math.round((answerText.length + thinkText.length) / 4))
-      const tel = computeTelemetry(pTok, oTok, ttftMs, elapsedMs, doneMeta, routeMeta)
+      const tel = computeTelemetry(pTok, oTok, ttftMs, elapsedMs, doneMeta, routeMeta, apiModel)
       renderer.finish(() => renderTelemetry(a.tel, tel))
       alexPet.setExpression('pleased')
       alexPet.setWhisper(idleWhisperText())
@@ -1358,7 +1367,7 @@ export async function mountBenchTour() {
       if (!doneMeta || !reply) throw new Error('incomplete_stream')
       const elapsedMs = Math.max(1, Math.round(doneMeta.elapsed_ms ?? (performance.now() - t0)))
       const ttftMs = doneMeta.ttft_ms ?? (firstAt ? Math.round(firstAt - t0) : elapsedMs)
-      const tel = computeTelemetry(doneMeta.prompt_tokens ?? 190, doneMeta.completion_tokens ?? Math.max(12, Math.round(reply.length / 4)), ttftMs, elapsedMs, doneMeta, routeMeta)
+      const tel = computeTelemetry(doneMeta.prompt_tokens ?? 190, doneMeta.completion_tokens ?? Math.max(12, Math.round(reply.length / 4)), ttftMs, elapsedMs, doneMeta, routeMeta, 'alex-voice')
       renderer.finish(() => renderTelemetry(card.tel, tel))
       alexPet.setExpression(stop.id === 'evolution' ? 'delighted' : 'pleased')
       alexPet.setWhisper(idleWhisperText())
@@ -1383,9 +1392,11 @@ export async function mountBenchTour() {
       }
     } catch {
       if (seq === activeSeq) {
+        clear(card.body)
         const fallback = STOP_FACTS[stop.id].replace(/^Stop \d+ \([^)]+\):\s*/, '')
-        renderer.push(fallback)
-        renderer.finish()
+        const fallbackRenderer = createSentenceRenderer(card.body)
+        fallbackRenderer.push(fallback)
+        fallbackRenderer.finish()
         alexPet.setExpression('calm')
         alexPet.setWhisper(L.whisperOn(stop.num, stopLbl))
       }
@@ -1474,7 +1485,7 @@ export async function mountBenchTour() {
 
   function jumpToStop(idx, { autoNext = false, instant = false } = {}) {
     const clamped = Math.max(0, Math.min(STOP_DEFS.length - 1, idx))
-    const behavior = (instant || reduceMotion) ? 'auto' : 'smooth'
+    const behavior = (instant || reduceMotion) ? 'instant' : 'smooth'
     programmaticScrollUntil = instant ? 0 : performance.now() + 750
     if (window.innerWidth <= 1120) {
       panels[clamped]?.scrollIntoView({ behavior, block: 'start' })
@@ -1615,7 +1626,7 @@ export async function mountBenchTour() {
       logX: true, xMin: 0.02, xMax: 12, yMin: 15, yMax: 65,
       xTicks: [0.03, 0.1, 0.5, 1, 3, 8], fmtX: v => (v < 1 ? `$${v.toFixed(2)}` : `$${v}`),
       points: [
-        { id: 'alex', name: 'Alex', x: 0.0291, y: 24.75, color: COLORS.alex, frontier: true, dx: 0, dy: -13, anchor: 'start', note: '275× cheaper than Opus 5.5 · 137× cheaper than Sonnet 5.5 & Sol · 18× cheaper than DeepSeek Flash · 4.6× cheaper than Qwen 4 35B-A3B.' },
+        { id: 'alex', name: 'Alex', x: 0.0291, y: 24.75, color: COLORS.alex, frontier: true, dx: 0, dy: -13, anchor: 'start', note: 'AA 24.75 (self-evaluated · unverified, 15%/55% public delta over official solo base 24.71) · 275× cheaper than Opus 5.5 · 137× cheaper than Sonnet 5.5 & Sol · 18× cheaper than DeepSeek Flash · 4.6× cheaper than Qwen 4 35B-A3B.' },
         { id: 'qwen', name: 'Qwen 4 35B-A3B', x: 0.135, y: 24.71, color: COLORS.qwen, frontier: false, dx: 0, dy: 17, anchor: 'middle', note: '4.6× pricier per token than Alex (and 32.7 pts behind on strict rules).' },
         { id: 'deepseek', name: 'DeepSeek V4.1 Flash', x: 0.525, y: 29.0, color: COLORS.deepseek, frontier: true, note: '+4.3 pts higher general index at 18× higher token price.' },
         { id: 'step5', name: 'Step 5', x: 1.425, y: 40.4, color: COLORS.other, frontier: true, note: '$1.43/1M (49× Alex price).' },
@@ -2000,6 +2011,7 @@ export async function mountBenchTour() {
   })
   byId('bt-form')?.addEventListener('submit', (ev) => {
     ev.preventDefault()
+    if (chatInFlight) return
     const inp = byId('bt-input')
     const q = inp?.value.trim() || ''
     if (!q) return
