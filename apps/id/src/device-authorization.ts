@@ -26,6 +26,12 @@ export const DEVICE_CODE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 /** The code lifetime and the polling interval the service hands out (RFC 8628 3.2). */
 export const DEVICE_CODE_EXPIRES_IN = '10m';
 export const DEVICE_CODE_INTERVAL = '5s';
+/**
+ * Rate limit for `/oauth2/token`: Better Auth's DB limiter resets only after `window` seconds of
+ * inactivity, so `max` must cover a full 10m / 5s = 120-poll RFC 8628 ceremony with 2x headroom
+ * for concurrent clients or refreshes behind one IP, while still capping floods in D1.
+ */
+export const DEVICE_CODE_TOKEN_RATE_LIMIT = { window: 60, max: 240 } as const;
 /** The longest user code the service reads; its own codes are eight characters. */
 export const USER_CODE_MAX_LENGTH = 64;
 

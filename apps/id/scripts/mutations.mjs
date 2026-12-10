@@ -397,6 +397,16 @@ const mutations = [
     edits: [['pages/id.js', "if (recoveryLink) await call('/api/auth/sign-out', {});", '']],
   },
   {
+    name: 'restore the provider default token rate limit',
+    test: 'device polling from one IP can continue for the full code lifetime',
+    edits: [['src/auth.ts', '        rateLimit: { token: DEVICE_CODE_TOKEN_RATE_LIMIT },\n', '']],
+  },
+  {
+    name: 'disable the provider token rate limit',
+    test: 'the token route allows 240 requests per IP and returns 429 across D1 isolates',
+    edits: [['src/auth.ts', 'rateLimit: { token: DEVICE_CODE_TOKEN_RATE_LIMIT }', 'rateLimit: { token: false }']],
+  },
+  {
     name: 'let a WhatsApp session claim and approve a device code',
     test: 'only a live passkey session claims and approves a code',
     edits: [['src/device-authorization.ts', "if (action !== 'deny' && current.session.signInMethod !== 'passkey') {",

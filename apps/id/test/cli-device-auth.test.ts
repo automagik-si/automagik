@@ -20,24 +20,27 @@ type DeviceCodes = {
   device_code: string; user_code: string; verification_uri: string; verification_uri_complete: string;
   expires_in: number; interval: number;
 };
+type DeviceRequestOptions = { headers?: Record<string, string>; runtime?: ReturnType<typeof id.isolate> };
 
 async function oauthError(response: WorkerResponse, status: number, error: string) {
   const body = await response.text();
   expect(response.status, body).toBe(status);
   expect(JSON.parse(body).error, body).toBe(error);
 }
-const deviceCode = (fields: Record<string, string> = {}, json = false) => id.request('/api/auth/device/code', {
-  session: false, [json ? 'json' : 'form']: { client_id: alex.client_id, scope: identity, resource: llm, ...fields },
-});
+const deviceCode = (fields: Record<string, string> = {}, json = false, options: DeviceRequestOptions = {}) =>
+  id.request('/api/auth/device/code', {
+    ...options, session: false, [json ? 'json' : 'form']: { client_id: alex.client_id, scope: identity, resource: llm, ...fields },
+  });
 // One poll as the client makes it. `pollNow` first forgets the last poll, so a test need not wait
 // out the five-second interval; `slow_down` itself is tested with `pollAsIs`.
-const pollAsIs = (codes: DeviceCodes) => id.request('/api/auth/oauth2/token', { session: false, form: {
-  grant_type: deviceGrant, client_id: alex.client_id, device_code: codes.device_code,
-} });
-async function pollNow(codes: DeviceCodes) {
+const pollAsIs = (codes: DeviceCodes, options: DeviceRequestOptions = {}) =>
+  id.request('/api/auth/oauth2/token', { ...options, session: false, form: {
+    grant_type: deviceGrant, client_id: alex.client_id, device_code: codes.device_code,
+  } });
+async function pollNow(codes: DeviceCodes, options?: DeviceRequestOptions) {
   await (await id.db()).prepare('UPDATE deviceCode SET lastPolledAt = NULL WHERE deviceCode = ?')
     .bind(codes.device_code).run();
-  return pollAsIs(codes);
+  return pollAsIs(codes, options);
 }
 type Decision = 'claim' | 'approve' | 'deny';
 const decide = (action: Decision, userCode: string, options: { session?: boolean; headers?: Record<string, string> } = {}) =>
@@ -202,6 +205,43 @@ test('a device code, in a form or JSON, points at the service\'s own /device pag
   }
   const stored = await (await id.db()).prepare('SELECT clientId, oauthClientId, scope, resources, status, userId FROM deviceCode LIMIT 1').first();
   expect(stored).toEqual({ clientId: 'alex-cli', oauthClientId: 'alex-cli', scope: identity, resources: JSON.stringify([llm]), status: 'pending', userId: null });
+});
+
+test('device polling from one IP can continue for the full code lifetime and redeem after approval', async () => {
+  const options = { headers: { 'cf-connecting-ip': '203.0.113.20' } };
+  const codes = await jsonOK<DeviceCodes>(await deviceCode({}, false, options));
+  for (let poll = 0; poll < 125; poll++) {
+    await oauthError(await pollNow(codes, options), 400, 'authorization_pending');
+  }
+
+  await id.signup();
+  await jsonOK(await claim(codes.user_code));
+  await jsonOK(await approve(codes.user_code));
+  const tokens = await jsonOK<Tokens>(await pollNow(codes, options));
+  const access = await expectLlmAccess(tokens.access_token, true);
+  const idToken = await expectIdToken(tokens.id_token!, true);
+  expect(idToken.sub).toBe(access.sub);
+  expect(tokens.refresh_token).toBeTruthy();
+});
+
+test('the token route allows 240 requests per IP and returns 429 across D1 isolates on the next poll', async () => {
+  const ip = '203.0.113.21';
+  const options = { headers: { 'cf-connecting-ip': ip } };
+  const codes = await jsonOK<DeviceCodes>(await deviceCode({}, false, options));
+  await oauthError(await pollNow(codes, options), 400, 'authorization_pending');
+
+  const db = await id.db();
+  const key = `${ip}|/oauth2/token`;
+  const count = () => db.prepare('SELECT count FROM rateLimit WHERE key = ?').bind(key).first<number>('count');
+  expect(await count()).toBe(1);
+  // Keep the real request timestamp and advance only the persisted count to the last free slot.
+  await db.prepare('UPDATE rateLimit SET count = ? WHERE key = ?').bind(239, key).run();
+  await oauthError(await pollNow(codes, options), 400, 'authorization_pending');
+  expect(await count()).toBe(240);
+
+  const refused = await pollNow(codes, { ...options, runtime: id.isolate() });
+  expect(refused.status).toBe(429);
+  expect(await count()).toBe(240);
 });
 
 test('only a reviewed, enabled client registered for the device grant gets a code', async () => {
