@@ -1,8 +1,8 @@
 //! Codex: the thread list from its state database, usage from each thread's rollout JSONL.
 //!
 //! - `~/.codex/state_<N>.sqlite` (the highest N) is opened read-only for one indexed SELECT over
-//!   `threads` changed since the last run, then closed. Its other databases (thread history, logs,
-//!   memories) are never opened.
+//!   `threads` changed since the last run and one over the spawn edges of those threads, then
+//!   closed. Its other databases (thread history, logs, memories) are never opened.
 //! - A rollout's `event_msg` lines of type `token_count` carry `info.total_token_usage`: a running
 //!   total per thread in which cached input is inside `input_tokens` and reasoning is inside
 //!   `output_tokens`. The meter keeps the last total per thread (keyed by thread id, not path, as
@@ -270,10 +270,17 @@ pub enum State {
     Unreadable(String),
     Threads {
         threads: Vec<Thread>,
-        /// child thread id → parent thread id.
+        /// child thread id → parent thread id, for the threads above only.
         parents: HashMap<String, String>,
+        /// Why the read is partial: the threads or the edges read reached [`ROW_BOUND`]. Empty
+        /// when nothing was cut; the source is degraded otherwise.
+        cut: Vec<String>,
     },
 }
+
+/// The most rows one sync reads from `threads`, and from `thread_spawn_edges`. Lowered under
+/// test so a store past it needs only a few rows.
+pub const ROW_BOUND: usize = if cfg!(test) { 4 } else { 200_000 };
 
 /// The columns the meter reads. If Codex renames any of them, nothing is counted and the source
 /// says so, instead of counting zeros.
@@ -329,7 +336,9 @@ fn columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
     rows.collect()
 }
 
-/// Threads updated at or after `since_ms`, oldest first. Read-only, one short query, then closed.
+/// Threads updated at or after `since_ms`, oldest first, at most [`ROW_BOUND`] of them, and the
+/// spawn edges whose child is one of those threads. Read-only, both reads in one snapshot, then
+/// closed.
 pub fn read_state(db: &Path, since_ms: i64) -> State {
     let conn = match Connection::open_with_flags(
         uri(db),
@@ -360,15 +369,21 @@ pub fn read_state(db: &Path, since_ms: i64) -> State {
                 missing.join(", ")
             )));
         }
+        // One snapshot for both reads, so the edges' child set is exactly the threads read.
+        let _snapshot = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        // One row past the bound tells a cut read from one that just fits.
+        let over = i64::try_from(ROW_BOUND + 1).map_err(|e| e.to_string())?;
+        let bound = over - 1;
+        let mut cut = Vec::new();
         let mut st = conn
             .prepare(
                 "SELECT id, rollout_path, tokens_used, cwd, model, git_branch, git_origin_url,
                         updated_at_ms, archived
-                 FROM threads WHERE updated_at_ms >= ?1 ORDER BY updated_at_ms, id LIMIT 200000",
+                 FROM threads WHERE updated_at_ms >= ?1 ORDER BY updated_at_ms, id LIMIT ?2",
             )
             .map_err(|e| e.to_string())?;
-        let threads = st
-            .query_map([since_ms], |r| {
+        let mut threads = st
+            .query_map(rusqlite::params![since_ms, over], |r| {
                 Ok(Thread {
                     id: r.get(0)?,
                     rollout_path: r.get(1)?,
@@ -383,24 +398,48 @@ pub fn read_state(db: &Path, since_ms: i64) -> State {
             })
             .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
             .map_err(|e| e.to_string())?;
+        if threads.len() > ROW_BOUND {
+            threads.truncate(ROW_BOUND);
+            cut.push(format!(
+                "the threads read reached its bound of {ROW_BOUND}; the rest wait for a later sync"
+            ));
+        }
         let mut parents = HashMap::new();
         let edge_cols = columns(&conn, "thread_spawn_edges").map_err(|e| e.to_string())?;
         if ["parent_thread_id", "child_thread_id"]
             .iter()
             .all(|c| edge_cols.iter().any(|x| x == c))
         {
+            // Only the edges whose child is a thread read above: the same rows, same snapshot.
             let mut st = conn
                 .prepare(
-                    "SELECT child_thread_id, parent_thread_id FROM thread_spawn_edges LIMIT 200000",
+                    "SELECT child_thread_id, parent_thread_id FROM thread_spawn_edges
+                     WHERE child_thread_id IN (
+                       SELECT id FROM threads WHERE updated_at_ms >= ?1
+                       ORDER BY updated_at_ms, id LIMIT ?2)
+                     LIMIT ?3",
                 )
                 .map_err(|e| e.to_string())?;
-            let rows = st
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            let mut rows = st
+                .query_map(rusqlite::params![since_ms, bound, over], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
                 .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
                 .map_err(|e| e.to_string())?;
+            if rows.len() > ROW_BOUND {
+                rows.truncate(ROW_BOUND);
+                cut.push(format!(
+                    "the spawn edges read reached its bound of {ROW_BOUND}; \
+                     some subagents may lack their parent"
+                ));
+            }
             parents.extend(rows);
         }
-        Ok(State::Threads { threads, parents })
+        Ok(State::Threads {
+            threads,
+            parents,
+            cut,
+        })
     };
     let out = run().unwrap_or_else(|e| State::Unreadable(format!("cannot read threads: {e}")));
     drop(conn);
@@ -479,6 +518,113 @@ fn no_symlinks_below(root: &Path, p: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DAY: i64 = 86_400_000;
+
+    /// A state database with `old` threads updated on day 1, each spawned by `p-old`, and `new`
+    /// threads updated on day 10, each spawned by `p-new`; `dup_edges` gives each new thread a
+    /// second edge (a schema with no key on the child).
+    fn state(dir: &Path, old: usize, new: usize, dup_edges: bool) -> PathBuf {
+        let db = dir.join("state_5.sqlite");
+        let c = Connection::open(&db).unwrap();
+        let key = if dup_edges { "" } else { " PRIMARY KEY" };
+        c.execute_batch(&format!(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, tokens_used INTEGER,
+               cwd TEXT, model TEXT, git_branch TEXT, git_origin_url TEXT,
+               updated_at_ms INTEGER, archived INTEGER);
+             CREATE TABLE thread_spawn_edges (parent_thread_id TEXT NOT NULL,
+               child_thread_id TEXT NOT NULL{key});"
+        ))
+        .unwrap();
+        let add = |id: String, at: i64, parent: &str, edges: usize| {
+            c.execute(
+                "INSERT INTO threads(id, tokens_used, updated_at_ms, archived) VALUES(?1, 1, ?2, 0)",
+                rusqlite::params![id, at],
+            )
+            .unwrap();
+            for _ in 0..edges {
+                c.execute(
+                    "INSERT INTO thread_spawn_edges VALUES(?1, ?2)",
+                    rusqlite::params![parent, id],
+                )
+                .unwrap();
+            }
+        };
+        for i in 0..old {
+            add(format!("old-{i:03}"), DAY, "p-old", 1);
+        }
+        for i in 0..new {
+            add(
+                format!("new-{i:03}"),
+                10 * DAY,
+                "p-new",
+                1 + usize::from(dup_edges),
+            );
+        }
+        db
+    }
+
+    fn threads(s: State) -> (Vec<Thread>, HashMap<String, String>, Vec<String>) {
+        match s {
+            State::Threads {
+                threads,
+                parents,
+                cut,
+            } => (threads, parents, cut),
+            other => panic!("not read: {other:?}"),
+        }
+    }
+
+    /// #2539: the store's edges, all of them for threads this sync does not fetch, run far past
+    /// the bound; the edges of the threads it fetches are still all read, and nothing is cut.
+    #[test]
+    fn edges_are_read_for_the_fetched_threads_only_whatever_the_store_holds() {
+        let d = tempfile::tempdir().unwrap();
+        let db = state(d.path(), ROW_BOUND * 5, 2, false);
+        let (threads, parents, cut) = threads(read_state(&db, 10 * DAY));
+        assert_eq!(threads.len(), 2);
+        assert!(cut.is_empty(), "{cut:?}");
+        assert_eq!(parents.len(), 2);
+        for t in &threads {
+            assert_eq!(parents.get(&t.id).map(String::as_str), Some("p-new"));
+        }
+    }
+
+    /// Exactly the bound fits; one thread past it is cut, said, and read on a later sync.
+    #[test]
+    fn a_threads_read_past_its_bound_is_cut_and_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let fits = state(d.path(), 0, ROW_BOUND, false);
+        let (threads_read, parents, cut) = threads(read_state(&fits, 0));
+        assert_eq!((threads_read.len(), parents.len()), (ROW_BOUND, ROW_BOUND));
+        assert!(cut.is_empty(), "{cut:?}");
+        let d = tempfile::tempdir().unwrap();
+        let past = state(d.path(), 0, ROW_BOUND + 1, false);
+        let (threads_read, parents, cut) = threads(read_state(&past, 0));
+        assert_eq!(threads_read.len(), ROW_BOUND);
+        assert_eq!(parents.len(), ROW_BOUND);
+        assert!(
+            parents
+                .keys()
+                .all(|c| threads_read.iter().any(|t| &t.id == c))
+        );
+        assert_eq!(cut.len(), 1, "{cut:?}");
+        assert!(cut[0].contains("threads read reached its bound"), "{cut:?}");
+    }
+
+    /// Edges past the bound for the fetched threads themselves: cut and said, never silent.
+    #[test]
+    fn an_edges_read_past_its_bound_is_cut_and_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let db = state(d.path(), 0, ROW_BOUND, true);
+        let (threads_read, _, cut) = threads(read_state(&db, 0));
+        assert_eq!(threads_read.len(), ROW_BOUND);
+        assert_eq!(cut.len(), 1, "{cut:?}");
+        assert!(
+            cut[0].contains("spawn edges read reached its bound"),
+            "{cut:?}"
+        );
+    }
 
     fn line(ts: &str, input: i64, cached: i64, output: i64, reasoning: i64) -> String {
         format!(
