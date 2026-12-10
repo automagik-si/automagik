@@ -315,6 +315,8 @@ test('(h) narrowing a default-on seat ends its running native Sessions', async t
     Object.assign(team, {
       version: 4, stateActivations: ['w1-positions-v1', 'w1-registry-pin-v1'], positions: 1,
       nativeToolsLocksRetired: true, chiefId: 'a', mainBotIds: ['a', 'm', 's'], legacyTaskStart: [], teams: {},
+      positionsFrom: { mainBotIds: ['a', 'm', 's'], kinds: { a: null, m: null, s: null, o: null },
+        omni: { linked: false, operators: [] } },
       bots: {
         a: { ...team.bots.a, ...claude },
         m: { ...peer, id: 'm', name: 'Main', sessionId: 'm', createdAt: 2 },
