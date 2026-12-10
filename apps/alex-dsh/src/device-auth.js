@@ -1,6 +1,6 @@
 // Automagik ID OIDC device-code login flow for provisioning personal llm.automagik.si virtual keys.
 import { DEFAULT_GATEWAY_ORIGIN, DEFAULT_IDENTITY_ISSUER } from './models.js'
-import { validateApiKey, validateGatewayOrigin } from './provider.js'
+import { validateApiKey, validateBaseURL, validateGatewayOrigin } from './provider.js'
 
 export const DEFAULT_CLIENT_NAME = 'alex-dsh'
 export const DEFAULT_CLIENT_VERSION = '0.0.0'
@@ -15,6 +15,7 @@ export const MAX_RESPONSE_BYTES = 64 * 1024
 const SLOW_DOWN_INCREMENT_SEC = 5
 
 const DEVICE_CODE_RE = /^[\x21-\x7E]{4,512}$/
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
 function hasControlChars(text) {
   for (let i = 0; i < text.length; i += 1) {
@@ -100,6 +101,36 @@ export function validateVerificationUri(uri, { gatewayOrigin, identityOrigin = D
   }
 
   return parsed.toString()
+}
+
+/** Validate the API endpoint returned alongside the provisioned key. */
+export function validateReturnedBaseURL(value, { gatewayOrigin = DEFAULT_GATEWAY_ORIGIN, allowLocalHttp = true } = {}) {
+  if (typeof value !== 'string' || value.trim() === '' || /\p{Cc}/u.test(value)) {
+    throw makeError('alex/device-invalid-base-url', 'Device login returned an invalid API base URL')
+  }
+
+  let normalized
+  try {
+    normalized = validateBaseURL(value, { allowLocalHttp })
+  } catch (error) {
+    if (error?.code !== 'alex/invalid-base-url') throw error
+    throw makeError('alex/device-invalid-base-url', 'Device login returned an invalid API base URL')
+  }
+
+  const url = new URL(normalized)
+  // Check the original path as well because URL parsing can collapse dot segments.
+  if (url.pathname !== '/v1' || !/^https?:\/\/[^/\\?#@]+\/v1\/?$/i.test(value.trim())) {
+    throw makeError('alex/device-invalid-base-url', 'Device login API base URL must point to /v1 without credentials, query, or fragment')
+  }
+
+  const host = url.hostname.toLowerCase()
+  const trustedSubdomain = url.protocol === 'https:' && url.port === '' && host.endsWith('.automagik.si')
+    && host.split('.').every(label => DNS_LABEL_RE.test(label))
+  const trustedGatewayOrigin = validateGatewayOrigin(gatewayOrigin, { allowLocalHttp })
+  if (!trustedSubdomain && url.origin !== trustedGatewayOrigin) {
+    throw makeError('alex/device-invalid-base-url', 'Device login API base URL must use a trusted Automagik subdomain or the configured gateway origin')
+  }
+  return normalized
 }
 
 /**
@@ -535,7 +566,17 @@ export function createDeviceAuthFlow({
           throw makeError('alex/device-invalid-key', 'Automagik ID login returned an invalid API key')
         }
         const profile = sanitizeProfile(body.profile ?? body.user ?? body)
-        return { apiKey, profile }
+        const { base_url: snakeCaseBaseURL, baseUrl: camelCaseBaseURL } = body
+        const returnedBaseURL = snakeCaseBaseURL ?? camelCaseBaseURL
+        if (returnedBaseURL == null) return { apiKey, profile }
+
+        const validationOptions = { gatewayOrigin: origin, allowLocalHttp }
+        const baseURL = validateReturnedBaseURL(returnedBaseURL, validationOptions)
+        if (snakeCaseBaseURL != null && camelCaseBaseURL != null
+          && validateReturnedBaseURL(camelCaseBaseURL, validationOptions) !== baseURL) {
+          throw makeError('alex/device-invalid-base-url', 'Device login returned conflicting API base URLs')
+        }
+        return { apiKey, profile, baseURL }
       }
 
       const detail = typeof body.error_description === 'string'

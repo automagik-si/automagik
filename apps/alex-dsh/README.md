@@ -33,6 +33,7 @@ Once loaded through `cordis.patch.yml` (`id: automagik-alex`), the plugin provid
 - `ctx.alex.connectApiKey(apiKey, options?)` — validates and stores `AUTOMAGIK_LLM_API_KEY` and wires `llm-pi-ai.providers.alex`.
 - `ctx.alex.startDeviceLogin(options?)` — initiates an Automagik ID device-code login.
 - `ctx.alex.completeDeviceLogin({ deviceCode, intervalSec, expiresInSec, signal, onStatus })` — polls until approved, stores the provisioned key, and wires `llm-pi-ai.providers.alex`.
+  An optional gateway-returned `base_url` is saved on `llm-pi-ai.providers.alex` after validation against `https://*.automagik.si` or the configured gateway origin and the required `/v1` path.
 - `ctx.alex.disconnect(options?)` — removes the user `alex` route and unsets its unshared writable key.
 - `ctx.alex.playbooks({ lang })` — returns the 6 localized Alex Cyber playbooks.
 - `ctx.alex.buildLaunchSpec(playbookId, { harness, lang, model })` — returns structured `argv`, display `command`, `prompt`, `store: false`, and Automagik deeplink.

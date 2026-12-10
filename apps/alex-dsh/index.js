@@ -1,7 +1,7 @@
 // Native DeepSeek Harness (DSH) provider plugin for Automagik Alex and Alex Cyber playbooks.
 import Schema from '@deepseek-ai/schemastery'
 import { readFileSync } from 'node:fs'
-import { createDeviceAuthFlow, DEFAULT_CLIENT_NAME } from './src/device-auth.js'
+import { createDeviceAuthFlow, DEFAULT_CLIENT_NAME, validateReturnedBaseURL } from './src/device-auth.js'
 import {
   ALEX_MODELS,
   API_KEY_ENV,
@@ -148,12 +148,13 @@ export function apply(ctx, config = {}, deps = {}) {
 
     async completeDeviceLogin({ deviceCode, intervalSec, expiresInSec, signal, onStatus, ...routeOptions } = {}) {
       const outcome = await flow.poll({ deviceCode, intervalSec, expiresInSec, signal, onStatus })
+      const resolvedBaseURL = routeOptions.baseURL !== undefined ? routeOptions.baseURL : (outcome.baseURL ?? baseURL)
       const connected = await withSuppressedCredentialEvents(async () => {
         const result = await connectWithApiKey(ctx, outcome.apiKey, {
-          baseURL,
           apiKeyEnv,
           allowLocalHttp,
           ...routeOptions,
+          baseURL: resolvedBaseURL,
         })
         explicitDisconnectedOverride = false
         return result
@@ -253,4 +254,5 @@ export {
   listAlexModels,
   listCyberPlaybooks,
   PROVIDER_ID,
+  validateReturnedBaseURL,
 }
