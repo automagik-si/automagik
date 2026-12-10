@@ -98,15 +98,18 @@ try {
   browser = await chromium.launch({ executablePath: process.env.LANDING_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true })
   await verifyAlexandria(browser, origin, evidence)
   const checks = []
-  for (const route of routes) for (const colorScheme of ['light', 'dark']) for (const width of [1440, 1024, 880, 390, 320]) checks.push(async (pass, publish) => {
+  for (const route of routes) for (const colorScheme of ['light', 'dark']) for (const width of (route === '/terms/' ? [1440, 1280, 1024, 880, 390, 320] : [1440, 1024, 880, 390, 320])) checks.push(async (pass, publish) => {
     const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, colorScheme, reducedMotion: 'reduce' })
     try {
       const outside = await guard(context)
       await watchShift(context)
       const page = await context.newPage(), responses = [], errors = []
       page.on('response', response => responses.push({ url: response.url().replace(origin, ''), status: response.status(), type: response.request().resourceType(), contentType: response.headers()['content-type'] }))
-      page.on('pageerror', error => errors.push(error.message))
-      await page.goto(origin + route, { waitUntil: 'load' })
+      page.on('pageerror', error => errors.push(`Page error: ${error.message}`))
+      page.on('console', message => { if (message.type() === 'error') errors.push(`Console error: ${message.text()}`) })
+      page.on('requestfailed', request => errors.push(`Failed request: ${request.url()} ${request.failure()?.errorText}`))
+      const documentResponse = await page.goto(origin + route, { waitUntil: 'load' })
+      assert.equal(documentResponse?.status(), 200, route)
       await page.evaluate(() => Promise.all([...document.images].filter(image => !image.closest('.fam, .fam-world')).map(image => { image.loading = 'eager'; return image.decode() })).then(() => document.fonts.ready))
       await page.waitForLoadState('networkidle')
       const report = await page.evaluate(() => ({
@@ -114,6 +117,7 @@ try {
         images: [...document.images].filter(image => !image.closest('.fam, .fam-world')).map(image => ({ src: image.currentSrc.replace(location.origin, ''), ok: image.complete && image.naturalWidth > 0, shown: image.getBoundingClientRect().width })),
         fonts: ['Fredoka', 'DM Sans'].every(family => [...document.fonts].some(font => font.family.replaceAll('"', '') === family && font.status === 'loaded')),
         robots: document.querySelector('meta[name="robots"]')?.content,
+        canonical: document.querySelector('link[rel="canonical"]')?.href,
         h1: document.querySelectorAll('h1').length,
         reducedMotion: [...document.getAnimations()].every(animation => animation.playState !== 'running'),
         background: getComputedStyle(document.body).backgroundColor,
@@ -224,6 +228,15 @@ try {
       assert.ok(report.images.every(image => image.ok), `Every image decodes: ${label}`)
       assert.ok(report.fonts, `Both bundled fonts loaded: ${label}`)
       assert.equal(report.robots, undefined, `No robots meta, the page is indexable: ${label}`); assert.equal(report.h1, 1)
+      assert.equal(report.canonical, `https://automagik.si${route}`, `Canonical URL: ${label}`)
+      if (route === '/') {
+        const company = page.locator('.site-footer nav[aria-label="Company"]')
+        for (const [name, href] of [['Privacy', '/privacy/'], ['Terms', '/terms/']]) {
+          const link = company.getByRole('link', { name, exact: true })
+          assert.equal(await link.getAttribute('href'), href, `Homepage footer links directly to ${href}: ${label}`)
+          assert.ok(await link.isVisible(), `Visible homepage footer link to ${href}: ${label}`)
+        }
+      }
       // Reduced motion: nothing runs, nothing is held back from view, and nothing shifts.
       assert.ok(report.reducedMotion)
       assert.equal(await page.evaluate(() => document.getAnimations().length), 0, `Reduced motion runs no animation: ${label}`)
@@ -231,7 +244,7 @@ try {
       assert.equal(report.background, colorScheme === 'dark' ? 'rgb(30, 25, 35)' : 'rgb(246, 238, 226)')
       for (const src of new Set(report.images.map(image => image.src))) assert.ok(responses.some(response => response.url === src && response.status === 200), `${src} answered 200: ${label}`)
       assert.deepEqual(responses.filter(response => response.status >= 400), [], `No failed request: ${label}`)
-      assert.deepEqual(outside, [], `No external request: ${label}`); assert.deepEqual(errors, [])
+      assert.deepEqual(outside, [], `No external request: ${label}`); assert.deepEqual(errors, [], `No browser errors: ${label}`)
       if (await page.locator('video').count()) {
         const video = page.locator('video'); assert.equal(await video.count(), 1)
         await video.evaluate(async element => { element.muted = true; await element.play() })
@@ -436,7 +449,7 @@ try {
         assert.ok(now.inert && now.ariaHidden === 'true' && now.expanded === 'true' && now.scroll === 'hidden' && now.focus === 'drawer', `The page behind is out of reach and the focus is in the drawer: ${about} ${JSON.stringify(now)}`)
         // What assistive technology is offered: the drawer's own things and nothing of the page.
         const phone = width <= 860
-        const names = ['Automagik', 'Desktop', 'Mobile', ...(phone ? ['Workit', 'Costit', 'Cloud', 'Get the app', 'Privacy'] : []), 'Arca', 'Omni', 'Genie', 'Mykes', 'Support', 'Close']
+        const names = ['Automagik', 'Desktop', 'Mobile', ...(phone ? ['Workit', 'Costit', 'Cloud', 'Get the app', 'Privacy', 'Terms'] : []), 'Arca', 'Omni', 'Genie', 'Mykes', 'Support', 'Close']
         // (The tree lists them in its own order, with a label's capitals as they are drawn.)
         const offered = (await cdp.send('Accessibility.getFullAXTree')).nodes.filter(node => !node.ignored && ['link', 'button'].includes(node.role?.value)).map(node => (node.name?.value ?? '').toLowerCase())
         const unmatched = [...offered]
@@ -489,7 +502,7 @@ try {
         assert.deepEqual(seen.rows, ['Be your own cloud. Infrastructure for AI agents.', 'Your chat apps, connected.', 'A wish, a branch, a report.', 'Coming soon.'], `Each product's line, "Coming soon." under Mykes: ${about}`)
         assert.equal(seen.here, 'Open building blocks of superintelligence.You are here', `The top block is Automagik: ${about}`)
         assert.equal(seen.hereCurrent, route === '/' ? 'page' : 'true')
-        assert.deepEqual(seen.links, phone ? ['/workit/', '/costit/', '/cloud/', '/desktop/#install', '/privacy/'] : [], `The site's other pages show in the drawer only where the header has no room: ${about}`)
+        assert.deepEqual(seen.links, phone ? ['/workit/', '/costit/', '/cloud/', '/desktop/#install', '/privacy/', '/terms/'] : [], `The site's other pages show in the drawer only where the header has no room: ${about}`)
         assert.deepEqual(seen.current, route === '/' ? [] : [route], `The drawer marks the page being read: ${about}`)
         assert.equal(seen.inside, 0, `Nothing in the drawer is wider than it: ${about}`)
         // Opened, the drawer gives an address only to the pictures shown on this ground: the
@@ -544,8 +557,11 @@ try {
         assert.equal(await page.locator('.crumbs [aria-current="page"]').innerText(), 'Omni')
         assert.ok(!(await state()).open, `The drawer is shut on the page it led to: ${about}`)
         if (phone && route === '/') {
-          // One of the site's other pages, from the list under the top block; then a place on
-          // the page being read: the drawer steps aside first, and the page goes there.
+          // The legal pages are in the list under the top block. A link to a place on the
+          // page being read closes the drawer and moves focus to that place.
+          await page.locator('[data-family-open]').click(); await page.locator('[data-family-links] a[href="/terms/"]').click()
+          await page.waitForURL(origin + '/terms/')
+          assert.equal(await page.locator('h1').innerText(), 'Terms of Service')
           await page.locator('[data-family-open]').click(); await page.locator('[data-family-links] a[href="/privacy/"]').click()
           await page.waitForURL(origin + '/privacy/')
           await page.locator('[data-family-open]').click(); await page.locator('[data-family-drawer] .fam-chip[href="/desktop/"]').click()
@@ -580,7 +596,7 @@ try {
   for (const [width, height] of [[1440, 900], [390, 844]]) checks.push(async pass => {
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, reducedMotion: 'reduce' })
     try {
-      const outside = await guard(context), page = await context.newPage(), round = routes.filter(route => route !== '/' && route !== '/privacy/')
+      const outside = await guard(context), page = await context.newPage(), round = routes.filter(route => !['/', '/privacy/', '/terms/'].includes(route))
       for (const [rel, order] of [['next', round], ['prev', [...round].reverse()]]) {
         await page.goto(origin + order[0], { waitUntil: 'load' })
         const walked = [order[0]]
