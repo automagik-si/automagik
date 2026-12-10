@@ -2144,7 +2144,7 @@ function describe(project, bot, view, hcError, projects = null, observation = nu
       rate_limited: { question: rateLimited.question ?? null, ...(rateLimited.resets_at ? { resets_at: rateLimited.resets_at } : {}) } } : {}),
     role: bot.role, rank: bot.rank ?? null, code: bot.code !== false, look: bot.look,
     hcProxy: bot.hcProxy === true,
-    restartAt: shownRestartAt.value, restartAtSource: shownRestartAt.source, pinnedRestartAt: bot.restartAt ?? null,
+    restartAt: shownRestartAt.value, restartAtSource: shownRestartAt.source, pinnedRestartAt: bot.restartAt ?? (shownRestartAt.source === "pinned" ? false : null),
     context_tokens: context && Number.isFinite(context.tokens) ? context.tokens : null,
     autoMode,
     worker,
@@ -3273,12 +3273,15 @@ export function entryFrom(opts, base, project, { creating, listOf = null, saving
   }
   // #1556: the context threshold this seat restarts at, in tokens. --restart-at default drops a
   // stored one (a main bot falls back to its default, a member to its model's, #2541);
-  // --no-restart-at stores false: no threshold, over a member's model default (a main bot
-  // keeps its default).
+  // --no-restart-at drops it too and stores noRestartAt: no threshold, over a member's model
+  // default (applyBotEdit drops it on a main bot, which keeps its default). Never
+  // restartAt: false, which an older am refuses for the whole roster. Either --restart-at
+  // clears noRestartAt.
   if (opts["restart-at"] !== undefined && opts["no-restart-at"]) {
     throw new CliError("Give --restart-at or --no-restart-at, not both.", 2);
   }
-  if (opts["no-restart-at"]) entry.restartAt = false;
+  if (opts["no-restart-at"]) Object.assign(entry, { restartAt: "", noRestartAt: true });
+  if (opts["restart-at"] !== undefined) entry.noRestartAt = false;
   if (opts["restart-at"] === "default") entry.restartAt = "";
   else if (opts["restart-at"] !== undefined) {
     const tokens = opts["restart-at"];

@@ -46,15 +46,16 @@ export function memberRestartAtFor(model) {
 /**
  * The context threshold a bot restarts at (#1556) and where it comes from, as
  * `{ value, source }` in tokens: its own `restartAt` when stored (a positive whole number,
- * source "pinned"); its own `--no-restart-at` (`restartAt: false`) is no threshold, also
- * "pinned"; else a main bot's default ("default"); else a member's default by `model`, the model
+ * source "pinned"); else a main bot's default ("default"); a member's own `--no-restart-at`
+ * (`noRestartAt: true`, with no `restartAt`) is no threshold, also "pinned"; else its default by
+ * `model`, the model
  * it runs (#2541, "model"); else none (`{ value: null, source: null }`). `model` defaults to
  * the bot's own pinned one; the CLI passes the model the seat runs now.
  */
 export function restartAtSourceOf(bot, model = bot?.model) {
   if (Number.isInteger(bot?.restartAt) && bot.restartAt > 0) return { value: bot.restartAt, source: "pinned" };
   if (bot?.kind === "main") return { value: DEFAULT_MAIN_RESTART_AT, source: "default" };
-  if (bot?.restartAt === false) return { value: null, source: "pinned" };
+  if (bot?.noRestartAt === true) return { value: null, source: "pinned" };
   const byModel = memberRestartAtFor(model);
   return byModel === null ? { value: null, source: null } : { value: byModel, source: "model" };
 }
@@ -67,12 +68,9 @@ export function restartAtOf(bot, model = bot?.model) {
   return restartAtSourceOf(bot, model).value;
 }
 
-/**
- * Why a `restartAt` can't be used, or null: a positive whole number of tokens, or false (the
- * bot's own "no threshold", which wins over a member's model default).
- */
+/** Why a `restartAt` can't be used, or null: a positive whole number of tokens. */
 export function restartAtProblem(value) {
-  if (value === undefined || value === null || value === "" || value === false) return null;
+  if (value === undefined || value === null || value === "") return null;
   return Number.isInteger(value) && value > 0
     ? null : `restartAt ${JSON.stringify(value)} isn't a positive whole number of tokens`;
 }
@@ -408,6 +406,12 @@ export function parseBots(text) {
     if (bot.restartAt !== undefined && restartWhy) {
       warnings.push(`${where}: ${restartWhy}; ignored`);
       delete bot.restartAt;
+    }
+    // #2541: a member's own "no threshold" is its own key, never `restartAt: false`, which an
+    // older am refuses for the whole roster. A boolean; anything else is ignored.
+    if (bot.noRestartAt !== undefined && typeof bot.noRestartAt !== "boolean") {
+      warnings.push(`${where}: noRestartAt is not a boolean; ignored`);
+      delete bot.noRestartAt;
     }
     if ("wake" in bot) {
       const why = wakeProblem(bot.wake);
@@ -914,6 +918,9 @@ export function checkBots(file, before = null, { project = null, projects = null
     }
     const restartIssue = restartAtProblem(b.restartAt);
     if (restartIssue) errors.push(`${at}: ${restartIssue}`);
+    if (b.noRestartAt !== undefined && typeof b.noRestartAt !== "boolean") {
+      errors.push(`${at}: noRestartAt is not a boolean`);
+    }
     // #1413: a bot's own permission mode is Claude Code's, and one of its own names.
     if (b.permissionMode !== undefined) {
       const why = permissionModeProblem(resolveAgent(b.agent), b.permissionMode);
@@ -1223,9 +1230,12 @@ export function applyBotEdit(raw, entry, newCategory = null, { workerHomeGiven =
     if (k in bot && (bot[k] === undefined || bot[k] === null || bot[k] === "")) delete merged[k];
   }
   // #1556: the context threshold a seat restarts at. A front end that doesn't edit it keeps the
-  // stored one; one that names it empty (--restart-at default) clears it; false
-  // (--no-restart-at, #2541) is kept: the bot's own "no threshold".
+  // stored one; one that names it empty (--restart-at default, --no-restart-at) clears it.
+  // #2541: a member's own "no threshold" is stored only as `noRestartAt: true`; a main bot never
+  // holds it (it keeps its default, as with #1556's --no-restart-at), so turning a member into
+  // the main bot drops it.
   if ("restartAt" in bot && (bot.restartAt === undefined || bot.restartAt === null || bot.restartAt === "")) delete merged.restartAt;
+  if (("noRestartAt" in bot && bot.noRestartAt !== true) || merged.kind === "main") delete merged.noRestartAt;
   if ("wake" in bot && (bot.wake === undefined || bot.wake === null || bot.wake === "")) delete merged.wake;
   if (("crossMembers" in entry || "members" in entry) && !bot.crossMembers) {
     delete merged.crossMembers;

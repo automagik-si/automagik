@@ -1030,8 +1030,9 @@ test("#1556 edit --restart-at sets a seat's threshold and --no-restart-at clears
   assert.equal(s.bots().bots[0].restartAt, 1000);
   assert.equal(s.cli(["show", "Genie", "--json"]).json().restartAt, 1000);
   assert.equal(s.cli(["edit", "Genie", "--no-restart-at"]).code, 0);
-  // #2541: --no-restart-at is kept as the bot's own "none"; a main bot still takes its default.
-  assert.equal(s.bots().bots[0].restartAt, false);
+  // #2541: on a main bot --no-restart-at clears its own, as before: it takes its default and
+  // stores no noRestartAt.
+  assert.deepEqual([s.bots().bots[0].restartAt, s.bots().bots[0].noRestartAt], [undefined, undefined]);
   assert.equal(s.cli(["show", "Genie", "--json"]).json().restartAt, 250_000);
   assert.equal(s.cli(["edit", "Genie", "--restart-at", "default"]).code, 0);
   assert.equal(s.bots().bots[0].restartAt, undefined);
@@ -1072,11 +1073,12 @@ test("#2541 show --json reports a member's threshold by its model and where it c
   assert.deepEqual(shown("Dev"), [90_000, "pinned", 90_000]);
   assert.match(s.cli(["show", "Dev"]).out, /restartAt +90000 tokens\n/);
   assert.equal(s.cli(["edit", "Dev", "--no-restart-at"]).code, 0);
-  assert.equal(s.bots().bots[2].restartAt, false);
+  // Stored as noRestartAt, never restartAt: false (an older am refuses that for the whole roster).
+  assert.deepEqual([s.bots().bots[2].restartAt, s.bots().bots[2].noRestartAt], [undefined, true]);
   assert.deepEqual(shown("Dev"), [null, "pinned", false]);
   assert.match(s.cli(["show", "Dev"]).out, /restartAt +- \(none: --no-restart-at\)/);
   assert.equal(s.cli(["edit", "Dev", "--restart-at", "default"]).code, 0);
-  assert.equal(s.bots().bots[2].restartAt, undefined);
+  assert.deepEqual([s.bots().bots[2].restartAt, s.bots().bots[2].noRestartAt], [undefined, undefined]);
   assert.deepEqual(shown("Dev"), [210_000, "model", null]);
   // Any other model: none, as before.
   assert.equal(s.cli(["edit", "Dev", "--model", "claude-haiku-5-5"]).code, 0);
