@@ -38,7 +38,9 @@ const repo = 'https://github.com/automagik-si/automagik'
 const alexandria = 'https://github.com/automagik-si/alexandria'
 const docs = 'https://docs.automagik.dev'
 const downloads = [...['Mac.dmg', 'Linux.deb', 'Linux.AppImage'].map(name => `${repo}/releases/latest/download/Automagik-${name}`), release.url]
-const allowed = new Set([repo, alexandria, docs, ...downloads, ...routes.map(route => `https://automagik.si${route}`), 'mailto:privacy@automagik.si', weUnfold.url, ...used.map(project => project.href)])
+const googlePolicy = 'https://developers.google.com/terms/api-services-user-data-policy'
+const googlePermissions = 'https://myaccount.google.com/permissions'
+const allowed = new Set([repo, alexandria, docs, ...downloads, ...routes.map(route => `https://automagik.si${route}`), 'mailto:privacy@automagik.si', googlePolicy, googlePermissions, weUnfold.url, ...used.map(project => project.href)])
 // Text as a reader gets it: inline tags vanish, block tags become a space.
 const plain = html => html.replace(/<\/?(?:a|span|strong)\b[^>]*>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 const productOrder = ['/alexandria/', '/desktop/', '/mobile/', '/workit/', '/costit/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
@@ -57,7 +59,7 @@ const familyScript = '<script src="/assets/family/family.js" defer></script>'
 const toastScript = '<script src="/privacy-toast.js" defer></script>'
 const pageScripts = `${familyScript}${toastScript}`
 test('approved umbrella map, one h1 per page, generated sources current, two local deferred scripts', () => {
-  assert.deepEqual(routes, ['/', ...siteProductOrder.filter(route => route !== arcaPath), '/privacy/'])
+  assert.deepEqual(routes, ['/', ...siteProductOrder.filter(route => route !== arcaPath), '/privacy/', '/terms/'])
   for (const route of routes) {
     const html = htmlAt(route)
     assert.equal(html, generated.get(route), `Regenerate ${route}`)
@@ -860,7 +862,7 @@ test('the family drawer on every page: the piece\'s markup with Automagik in the
     let back = drawer
     const undo = (from, to, times = 1) => { assert.equal(back.split(from).length - 1, times, `${route}: ${from}`); back = back.replaceAll(from, to) }
     // 1. The mark on the page being read.
-    if (!['/', '/workit/', '/costit/', '/cloud/', '/privacy/'].includes(route)) undo(`href="${route}" aria-current="page" data-family-product=`, `href="${route}" data-family-product=`)
+    if (route !== '/' && !familyLinks.some(([href]) => href === route)) undo(`href="${route}" aria-current="page" data-family-product=`, `href="${route}" data-family-product=`)
     // 2. The list under the top block: this site's pages, where the piece has Arca's sections.
     const links = familyLinks.map(([href, name]) => { const [path, place] = href.split('#'); return `<li><a href="${place && path === route ? `#${place}` : href}"${href === route ? ' aria-current="page"' : ''}>${name}</a></li>` }).join('')
     undo(`<ul class="fam-links" data-family-links aria-label="Sections">${links}</ul>`, piece.match(/<ul class="fam-links" data-family-links aria-label="Sections">.*?<\/ul>/)[0])
@@ -907,11 +909,11 @@ test('the family drawer on every page: the piece\'s markup with Automagik in the
     assert.doesNotMatch(drawer, /loading="lazy"/, route)
     assert.ok(pictures.length === 12 && pictures.every(file => /^\/assets\/family\/(?:automagik-lockup-three-colours-(?:cream|ink)-(?:48|64|128)\.png|(?:omni|genie|mykes)-wordmark-(?:cream|ink)\.svg)$/.test(file)), `${route} ${pictures}`)
     assert.doesNotMatch(drawer, /assets\/(?:art|brand)\/|triskle|(?:genie|omni|mykes)-lockup|\.webp/, route)
-    // The drawer reaches every page of the site, the docs, the app and the privacy page. A
+    // The drawer reaches every page of the site, the docs and the app. A
     // place on the page being read is a bare #name, so the piece shuts the drawer first.
     const reach = [...drawer.matchAll(/<a\b[^>]*href="([^"]+)"/g)].map(match => match[1])
     for (const page of routes) assert.ok(reach.includes(page), `${route}: the drawer reaches ${page}`)
-    assert.ok(reach.includes(docs) && reach.includes(route === '/desktop/' ? '#install' : '/desktop/#install') && reach.includes('/privacy/'), route)
+    assert.ok(reach.includes(docs) && reach.includes(route === '/desktop/' ? '#install' : '/desktop/#install'), route)
     for (const place of reach.filter(href => href.startsWith('#'))) assert.ok(html.includes(`id="${place.slice(1)}"`), `${route} ${place}`)
     assert.ok(reach.every(href => href === docs || href.startsWith('/') || href.startsWith('#')), `${route}: every other address is this site's own`)
   }
@@ -957,7 +959,8 @@ test('the family drawer, the host is Automagik: its lockup once, Desktop and Mob
     const own = [...menu.matchAll(/<a class="fam-(?:item|chip)[^"]*" href="([^"]+)"/g)].map(match => match[1])
     for (const [href] of familyLinks) assert.ok(!own.includes(href), `${route}: ${href} already has its place in the menu`)
   }
-  assert.deepEqual(familyLinks.map(([href]) => href), ['/workit/', '/costit/', '/cloud/', '/desktop/#install', '/privacy/'])
+  assert.deepEqual(familyLinks.map(([href]) => href), ['/workit/', '/costit/', '/cloud/', '/desktop/#install', '/privacy/', '/terms/'])
+  assert.deepEqual(familyLinks.slice(-2), [['/privacy/', 'Privacy'], ['/terms/', 'Terms']])
   assert.equal(familyHost.arcaLine, arca.line)
   // The two rules this case needs are in the piece's own stylesheet since issue 12 (they were
   // in the package's README before, for the host to add). Here they are, word for word: the
@@ -1042,11 +1045,11 @@ test('navigation: menus, footer sitemap, breadcrumb and previous/next on every p
     assert.deepEqual(hrefs(panel('products')).slice(0, productOrder.length), productOrder, route)
     assert.deepEqual(hrefs(group(footer, 'Products', 'Resources')), productOrder, route)
     // Resources and Company: the same links in the menu and the footer.
-    const resources = hrefs(panel('resources')), company = hrefs(panel('company')).slice(0, 3)
+    const resources = hrefs(panel('resources')), company = hrefs(panel('company').split('</ul>')[0])
     assert.deepEqual(resources, [docs, '/desktop/#install', '/mobile/#install'], route)
-    assert.deepEqual(company, [weUnfold.url, docs, '/privacy/'], route)
+    assert.deepEqual(company, [weUnfold.url, docs, '/privacy/', '/terms/'], route)
     assert.deepEqual(hrefs(group(footer, 'Resources', 'Company')), resources, route)
-    assert.deepEqual(hrefs(group(footer, 'Company')).slice(0, 3), company, route)
+    assert.deepEqual(hrefs(footer.match(/<nav aria-label="Company">.*?<\/nav>/s)[0]), company, route)
     // Every menu entry has a one-line description and its character, mark or glyph.
     for (const source of [panel('products'), panel('resources'), panel('company')]) {
       for (const [item] of source.matchAll(/<a class="menu-item"[\s\S]*?<\/a>/g)) assert.match(item, /<span class="menu-icon">(?:<img|<svg|<picture>|<span class="arca-ark")[\s\S]*<strong>[^<]+[\s\S]*<\/strong><span>[^<]{8,}<\/span>/, `${route} ${item.slice(0, 80)}`)
@@ -1060,7 +1063,7 @@ test('navigation: menus, footer sitemap, breadcrumb and previous/next on every p
       continue
     }
     const name = html.match(/<span aria-current="page">([^<]+)<\/span>/)[1]
-    if (route === '/privacy/') {
+    if (route === '/privacy/' || route === '/terms/') {
       assert.ok(html.includes(`data-here>Company<span class="menu-here"><span class="sr">, current page: </span>${name}</span>`), route)
       for (const source of [panel('company'), drawer, footer]) assert.ok(source.includes(`href="${route}" aria-current="page"`), route)
       assert.equal(current, 4, route)
@@ -1228,7 +1231,7 @@ test('the capture scripts name the companion Pirlim and hold no Pip word', () =>
   assert.match(theme, /scenario: 'Fictional Pirlim, Rowan and Sage/)
 })
 
-test('dedicated /privacy/ page covers GDPR, LGPD, EU AI Act Art. 50 and links from footer and sitemap', () => {
+test('dedicated /privacy/ page covers GDPR, LGPD, EU AI Act Art. 50 and links from the sitemap', () => {
   const html = htmlAt('/privacy/')
   assert.ok(html.includes('<link rel="canonical" href="https://automagik.si/privacy/">'))
   assert.ok(read('sitemap.xml').includes('<url><loc>https://automagik.si/privacy/</loc></url>'))
@@ -1271,10 +1274,39 @@ test('dedicated /privacy/ page covers GDPR, LGPD, EU AI Act Art. 50 and links fr
     'Namastex Labs',
     'ANPD',
   ]) assert.ok(html.includes(phrase), `/privacy/ includes ${phrase}`)
-  for (const route of routes) {
-    const footer = htmlAt(route).slice(htmlAt(route).indexOf('<footer'), htmlAt(route).indexOf('</footer>'))
-    assert.match(footer, /<a href="\/privacy\/"(?: aria-current="page")?>Privacy<\/a>/, `${route} footer links to /privacy/`)
-  }
+})
+
+test('the Google Workspace privacy section discloses Limited Use and Google LLC processing', () => {
+  const html = htmlAt('/privacy/')
+  const workspace = html.match(/<article id="google-workspace" class="privacy-card">.*?<\/article>/s)?.[0]
+  assert.ok(workspace, 'a dedicated Google Workspace policy card exists')
+  assert.match(workspace, /<h2>Google API Services User Data Policy &amp; Limited Use<\/h2>/)
+  assert.ok(workspace.includes(`Automagik’s use and transfer to any other app of information received from Google APIs will adhere to <a href="${googlePolicy}">Google API Services User Data Policy</a>, including the Limited Use requirements.`))
+  for (const phrase of [
+    'Namastex Labs', 'Workit', 'Google OAuth scopes you explicitly approve', 'only when you invoke an action or workflow',
+    'without storing Google OAuth tokens', 'OAuth credentials encrypted at rest',
+    `href="${googlePermissions}"`, 'disconnect inside the Automagik product', 'mailto:privacy@automagik.si',
+    'never sell Google Workspace data', 'never use it for advertising or profiling',
+    'never use Google Workspace user data to train generalized AI or machine learning models',
+  ]) assert.ok(workspace.includes(phrase), phrase)
+  assert.match(html.match(/<article id="infrastructure".*?<\/article>/s)[0], /<strong>Google LLC<\/strong>.*Google OAuth sign-in and Google Workspace APIs/)
+})
+
+test('Terms of Service covers the operator, licensing, acceptable use, integrations, AI and legal rights', () => {
+  const html = htmlAt('/terms/')
+  const main = html.match(/<main id="main">(.*?)<\/main>/s)[1]
+  assert.ok(html.includes('<link rel="canonical" href="https://automagik.si/terms/">'))
+  assert.ok(read('sitemap.xml').includes('<url><loc>https://automagik.si/terms/</loc></url>'))
+  const discovery = read('llms.txt').match(/## Privacy & legal\n([\s\S]*?)\n## /)[1]
+  assert.match(discovery, /\]\(https:\/\/automagik.si\/privacy\/\)/)
+  assert.match(discovery, /\[Terms of Service\]\(https:\/\/automagik.si\/terms\/\)/)
+  assert.match(main, /<h1>Terms of Service<\/h1>/)
+  for (const phrase of [
+    'operated by <strong>Namastex Labs</strong>', 'Apache-2.0', 'hosted Automagik services',
+    'acceptable use', 'passkeys', 'Google sign-in', 'Google Workspace', 'Limited Use',
+    '<a href="/privacy/">Privacy Policy</a>', 'open-weight models', 'non-waivable', 'LGPD',
+    'effective date', 'mailto:privacy@automagik.si',
+  ]) assert.ok(main.includes(phrase), phrase)
 })
 
 test('privacy-toast.js is self-contained, cookie-free, and uses safe DOM creation only', () => {
