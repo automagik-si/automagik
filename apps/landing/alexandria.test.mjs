@@ -2126,7 +2126,7 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
       'data: {"choices":[{"delta":{"reasoning_content":"SECRET_COT_2","content":"Hello"}}]}\n\n',
       'data: {"choices":[{"delta":{"con',
       'tent":" from Alex"}}]}\n\n',
-      'data: {"choices":[{"delta":{"content":"!"}}],"usage":{"prompt_tokens":40,"completion_tokens":25}}\n\n',
+      'data: {"choices":[{"delta":{"content":"!"}}],"usage":{"prompt_tokens":40,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens":25}}\n\n',
       'data: [DONE]\n\n',
     ]
     return new Response(makeSSEStream(chunks), {
@@ -2291,6 +2291,99 @@ test('Alexandria chat proxy streams SSE cleanly, strips CoT reasoning, measures 
   assert.equal(freeSentBody.store, false)
   const freeEvents = parseSSEEvents(await resFree.text())
   assert.equal(freeEvents[0].route, 'alex-free')
+})
+
+test('Alexandria chat telemetry accounts for coalesced tokens and prompt cache reads', async () => {
+  const messages = [{ role: 'user', content: 'Tell me about Alex.' }]
+  async function receipt({ usage, ticks = [0, 1819, 1823], model = 'alex-eco', turns = messages }) {
+    resetRateLimitForTests()
+    const res = await chatOnRequest({
+      request: makeChatRequest({ body: JSON.stringify({ model, effort: 'off', messages: turns }) }),
+      env: { ALEX_HERO_API_KEY: 'test-key-metered' },
+      clock: () => ticks.shift(),
+      fetchImpl: async () => new Response(makeSSEStream([
+        `data: ${JSON.stringify({ choices: [{ delta: { content: 'Here is Alex.' }, finish_reason: 'stop' }], usage })}\n\n`,
+        'data: [DONE]\n\n',
+      ]), { headers: { 'content-type': 'text/event-stream' } }),
+    })
+    assert.equal(res.status, 200)
+    const done = parseSSEEvents(await res.text()).at(-1)
+    assert.equal(done.type, 'done')
+    return done
+  }
+
+  const usage = { prompt_tokens: 1100, completion_tokens: 53 }
+  const estimated = await receipt({ usage })
+  assert.equal(estimated.ttft_ms, 1819)
+  assert.equal(estimated.elapsed_ms, 1823)
+  assert.equal(estimated.tok_per_s, 29.1)
+  assert.equal((await receipt({ usage, ticks: [0, 1, 79] })).tok_per_s, null)
+  assert.equal((await receipt({ usage: { ...usage, completion_tokens: 3 } })).tok_per_s, null)
+  assert.equal((await receipt({ usage, ticks: [0, 1100, 1179] })).tok_per_s, 45)
+  assert.equal((await receipt({ usage, ticks: [0, 1100, 1180] })).tok_per_s, 662.5)
+  const cached = await receipt({ usage: { ...usage, prompt_tokens_details: { cached_tokens: 1000 } } })
+  const uncached = await receipt({ usage: { ...usage, prompt_tokens_details: { cached_tokens: 0 } } })
+  assert.equal(estimated.energy_wh, +((53 + 0.35 * 5 + 0.05 * 1095) * 14.45 * 1.15 / 1e6).toFixed(6))
+  assert.equal(cached.energy_wh, +((53 + 0.35 * 100 + 0.05 * 1000) * 14.45 * 1.15 / 1e6).toFixed(6))
+  assert.equal((await receipt({ usage: { ...usage, cache_read_input_tokens: 1000 } })).energy_wh, cached.energy_wh)
+  assert.equal((await receipt({ usage: { ...usage, cache_read_input_tokens: 1200 } })).energy_wh,
+    (await receipt({ usage: { ...usage, cache_read_input_tokens: 1100 } })).energy_wh)
+  assert.ok(estimated.energy_wh < cached.energy_wh && cached.energy_wh < uncached.energy_wh)
+  assert.ok(cached.co2_g_br > 0)
+  assert.ok((await receipt({ usage: { ...usage, completion_tokens: 100 } })).energy_wh > estimated.energy_wh)
+  assert.ok((await receipt({ usage, model: 'alex-voice' })).energy_wh > estimated.energy_wh)
+  const longerHistory = [{ role: 'user', content: 'Previous question' }, { role: 'assistant', content: 'Previous answer' }, ...messages]
+  assert.ok((await receipt({ usage, turns: longerHistory })).energy_wh > estimated.energy_wh)
+})
+
+test('Alexandria chat serves native Spanish and filters CJK before streaming Latin-script replies', async () => {
+  assert.equal(detectLocale('Hola, ¿cuánto cuesta una respuesta?'), 'es-ES')
+  assert.equal(detectLocale('¿Qué es Alexandria?'), 'es-ES')
+  assert.equal(detectLocale('ok', 'es-ES'), 'es-ES')
+  assert.deepEqual(personaForLocale('es-ES'), { locale: 'es-ES', persona: 'Alex', voice_id: 'alex-es' })
+  assert.ok(Object.isFrozen(personaForLocale('es-ES')))
+
+  for (const [locale, content, voice, effort, voiceMode] of [
+    ['en-US', 'How much does this cost?', 'alex-en', 'off', false],
+    ['pt-BR', 'Quanto custa?', 'alex-ptbr', 'low', true],
+    ['es-ES', '¿Cuánto cuesta?', 'alex-es', 'off', false],
+    ['es-ES', 'Hola, ¿cuánto cuesta?', 'alex-es', 'low', false],
+  ]) {
+    resetRateLimitForTests()
+    const offOrVoice = effort === 'off' || voiceMode
+    let upstreamBody
+    const res = await chatOnRequest({
+      request: makeChatRequest({ body: JSON.stringify({
+        model: 'alex-eco', effort, voice_mode: voiceMode,
+        ...(offOrVoice ? { locale } : {}), messages: [{ role: 'user', content }],
+      }) }),
+      env: { ALEX_HERO_API_KEY: 'test-key-latin' },
+      fetchImpl: async (_url, init) => {
+        upstreamBody = JSON.parse(init.body)
+        return new Response(makeSSEStream([
+          'data: {"choices":[{"delta":{"content":"零㐀豈𠀀あア한"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":"Alex零: 0,0291."},"finish_reason":"stop"}],"usage":{"completion_tokens":12}}\n\n',
+          'data: [DONE]\n\n',
+        ]), { headers: { 'content-type': 'text/event-stream' } })
+      },
+    })
+    assert.equal(res.status, 200, locale)
+    const raw = await res.text()
+    assert.doesNotMatch(raw, /[\u3400-\u9FFF\uF900-\uFAFF]/)
+    const [meta, delta, done] = parseSSEEvents(raw)
+    assert.deepEqual(delta, { type: 'delta', text: 'Alex: 0,0291.' })
+    for (const event of [meta, done]) {
+      assert.equal(event.locale, locale)
+      assert.equal(event.voice_id, voice)
+    }
+    assert.deepEqual(upstreamBody.messages.at(-1), { role: 'user', content })
+    assert.match(upstreamBody.messages[0].content, /(?:Latin script|alfabeto latino)[^\n]*CJK/)
+    if (locale === 'es-ES') assert.match(upstreamBody.messages[0].content, /Eres Alex[\s\S]*24,75[\s\S]*Alex 0\.5\.0/)
+    assert.equal(upstreamBody.reasoning_effort, effort === 'off' ? 'none' : effort)
+    assert.equal(upstreamBody.temperature, offOrVoice ? 0.5 : 0.6)
+    assert.equal(upstreamBody.top_p, offOrVoice ? 0.8 : undefined)
+    assert.equal(upstreamBody.top_k, offOrVoice ? 10 : undefined)
+  }
 })
 
 test('Alexandria chat proxy serves Instant, Fast Think and Deep modes and rejects any other effort', async () => {
@@ -2737,8 +2830,8 @@ test('what Alex and Aléx say about themselves is the published receipts, withou
   assert.ok(Object.isFrozen(SYSTEM_MSG_PT_BR))
   for (const fact of [
     'Qwen/Qwen4-35B-A3B (Apache-2.0 open weights)',
-    `${alex.intelligence.toFixed(1)} on the Artificial Analysis Intelligence Index v5.0.2`,
-    `Alex-Bench composite ${lead.alex_bench_mean_100}/100 with ${lead.pillars_complete} pillars verified`,
+    `${alexBench.aa_v502_self_eval.aa_v5_0_2_self_evaluated_unverified} on the Artificial Analysis Intelligence Index v5.0.2 (self-evaluated and unverified)`,
+    `The published Alex-Bench composite was ${lead.alex_bench_mean_100}/100 with ${lead.pillars_complete} pillars verified`,
     '391–568 tok/s for one stream',
     '4,681 tok/s fleet peak',
     `$${alex.blendedUsd} per 1M tokens blended (about $0.03/1M, 3:1 input:output)`,
@@ -2760,7 +2853,7 @@ test('what Alex and Aléx say about themselves is the published receipts, withou
   assert.doesNotMatch(text, /GPT-6 Luna|RTX 5090|RTX PRO 6000/i, 'no Luna hype or GPU SKU names in chat prompt')
   assert.doesNotMatch(ptText, /GPT-6 Luna|RTX 5090|RTX PRO 6000/i, 'no Luna hype or GPU SKU names in PT-BR prompt')
   for (const fact of [
-    'alex v0.3.0, an 8.57 MiB serverless-first Rust CLI',
+    'Alex 0.5.0, a serverless-first Rust CLI',
     'FishAudio Drama 3 as the primary self-hosted assistant voice',
     'FACL v1.0, first-party assistant use',
     '40.7 ms plain and 52.1 ms cloned time to first audio',
@@ -2774,10 +2867,13 @@ test('what Alex and Aléx say about themselves is the published receipts, withou
     'Qwen/Qwen4-35B-A3B',
     '$0,0291 por 1M',
     '6,38%',
+    '24,75 no Artificial Analysis Intelligence Index v5.0.2 (autoavaliação sem verificação externa)',
+    'Alex 0.5.0',
     'FishAudio Drama 3',
     'store: false',
     '/alexandria/recipes/',
   ]) assert.ok(ptText.includes(fact), fact)
+  assert.doesNotMatch(ptText, /olha só/i)
   assert.doesNotMatch(text, FORBIDDEN_MAX_RE)
   assert.doesNotMatch(ptText, FORBIDDEN_MAX_RE)
   assert.doesNotMatch(text, /sub-400|370–568|used for training/i)
@@ -3327,19 +3423,25 @@ test('Alexandria speech proxy enforces Option A FACL v1.0 isolation, persona voi
   for (const bad of [
     JSON.stringify({ text: '   ' }),
     JSON.stringify({ text: 'x'.repeat(MAX_SPEECH_CHARS + 1) }),
-    JSON.stringify({ text: 'Hello', locale: 'es-ES' }),
+    JSON.stringify({ text: 'Hello', locale: 'fr-FR' }),
     JSON.stringify({ text: 'Hello', format: 'flac' }),
   ]) {
     const res = await speechOnRequest({ request: makeSpeechReq({ body: bad }), env, fetchImpl: neverFetch })
     assert.equal(res.status, 400, bad.slice(0, 60))
   }
   assert.equal(calls, 0)
+  const unsupported = await speechOnRequest({
+    request: makeSpeechReq({ body: JSON.stringify({ text: 'Bonjour', locale: 'fr-FR' }) }),
+    env, fetchImpl: neverFetch,
+  })
+  assert.deepEqual(await unsupported.json(), { error: 'invalid_locale' })
 
-  // Valid PT-BR -> alex-ptbr (Aléx) and EN -> alex-en (Alex) with Option A headers & Fish attribution!
+  // Each supported locale selects its own voice with the same licence scope and attribution.
   const wavStub = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45])
   for (const [locale, expectedVoice, text] of [
     ['pt-BR', 'alex-ptbr', 'Oi, tudo bem por aí?'],
     ['en-US', 'alex-en', 'Hey there, ready to build?'],
+    ['es-ES', 'alex-es', 'Hola, ¿qué tal?'],
   ]) {
     let seenUrl = null
     let seenInit = null
@@ -4662,11 +4764,13 @@ test('Alex-Bench Guided Tour preserves CSP safety, EN/PT-BR/ES SVG flags, clean 
   assert.doesNotMatch(js, /\b(?:innerHTML|outerHTML|insertAdjacentHTML|D[1-9]|GTM|rail|lanes?)\b/i)
   assert.doesNotMatch(js, /[\u{1F300}-\u{1FAFF}]/u)
   assert.doesNotMatch(js, /OAB 91%|Revalida 96\.5%|65\.1% lower energy|energy -58%|US\$ 0,00004 reais|\$0,00004 reales|7\/66/i)
-  assert.doesNotMatch(html, /Drama\s*3|[\u{1F300}-\u{1FAFF}]|~260 Wh/iu)
+  const drawer = html.match(/<details id="methodology-drawer"[\s\S]*?<\/details>/)?.[0]
+  assert.ok(drawer, 'keeps collapsible receipts drawer')
+  assert.match(drawer, /live Drama 3 voice reads curated, receipt-verified scripts/)
+  assert.doesNotMatch(html.replace(drawer, ''), /Drama\s*3|[\u{1F300}-\u{1FAFF}]|~260 Wh/iu)
   assert.ok(html.includes('id="context-tax"'), 'preserves #context-tax deep link anchor')
   assert.ok(html.includes('id="knowledge-areas"'), 'preserves #knowledge-areas deep link anchor')
   assert.ok(html.includes('~300 Wh'), 'Stop 05 bar aligns with 18x (~300 Wh) physical cards')
-  assert.ok(html.includes('id="methodology-drawer"'), 'keeps collapsible receipts drawer')
   assert.ok(html.includes('Built with Fish Audio'), 'keeps quiet Fish Audio attribution in drawer')
   for (const code of ['pt-BR', 'en', 'es']) {
     assert.ok(html.includes(`data-set-lang="${code}"`), `header flag switcher includes ${code}`)

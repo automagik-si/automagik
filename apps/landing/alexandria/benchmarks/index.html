@@ -8,9 +8,9 @@
   <link rel="canonical" href="https://automagik.si/alexandria/benchmarks/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
-  <link rel="stylesheet" href="/alexandria/alexandria.css?v=c7bb0ff5">
-  <script src="/alexandria/theme.js?v=faa1e565"></script>
-  <script type="module" src="/alexandria/alexandria.js?v=faa1e565"></script>
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=f02ac883">
+  <script src="/alexandria/theme.js?v=cf5db0cf"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=cf5db0cf"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -202,10 +202,10 @@
                 <div class="bt-fp-vs"><span>Frontier cloud (~300 Wh): ~20 phone charges</span><strong>1.1 vs 20</strong></div>
               </article>
               <article class="bt-fp-card">
-                <span class="bt-fp-tag">Human brain · 1 reply</span>
-                <p class="bt-fp-val"><em>1.5 sec</em> of human thought</p>
-                <p class="bt-fp-desc">A human brain runs on ~20W. One reply burns 30 joules — 1.5 seconds of thinking.</p>
-                <div class="bt-fp-vs"><span>Shown live on every reply</span><strong>30 J / reply</strong></div>
+                <span class="bt-fp-tag">Human brain · 500-token eco reply</span>
+                <p class="bt-fp-val"><em>~1.5 sec</em> of human thought</p>
+                <p class="bt-fp-desc">At the batched eco rate, 500 output tokens use about 30 joules. A human brain uses that much energy in about 1.5 seconds at 20 W.</p>
+                <div class="bt-fp-vs"><span>Live energy shown on every reply</span><strong>~30 J / 500 tokens</strong></div>
               </article>
             </div>
           </section>
@@ -267,8 +267,8 @@
             <button id="refresh-feeds" type="button" disabled>Refresh from GitHub</button>
             <p id="feed-status" class="muted" role="status"></p>
           </div>
-          <p><strong>Live data &amp; narration:</strong> Benchmark receipts are fetched dynamically from <a href="/api/alexandria/metrics">Live Metrics DB API</a> with bundled fallback in <code>alex-bench.json</code>. Alex’s AA v5.0.2 score (<code>24.75</code>) is self-evaluated and unverified (15%/55% public benchmark delta over official solo base <code>24.71</code>). Voice-tour narrations, chat questions, and <em>Try me</em> tasks run live against <code>model: alex</code>; quiet-mode initial stop summaries and offline error fallbacks display static receipt facts from <code>alex-bench.json</code>.</p>
-          <p><strong>Physical equivalents:</strong> Metered wall-plug power is 14.45 Wh/1M output tokens × 1.15 PUE = 16.6 Wh/1M. Cooling water uses 1.8 mL/Wh WUE; gasoline uses 8.9 Wh/mL thermal energy; phone battery uses 15 Wh; human brain uses 20 W.</p>
+          <p><strong>Live data &amp; narration</strong> Benchmark receipts come from the <a href="/api/alexandria/metrics">Live Metrics DB API</a>, with <code>alex-bench.json</code> as a fallback. Alex’s AA v5.0.2 score (<code>24.75</code>) is self-evaluated and unverified (15%/55% public benchmark delta over official solo base <code>24.71</code>). Alex’s live Drama 3 voice reads curated, receipt-verified scripts for the six guided tour stops. Every chat question and <em>Try me</em> task runs live against <code>model: alex</code> on the <code>alex-eco</code> route.</p>
+          <p><strong>Physical equivalents</strong> The batched eco benchmark measured 14.45 Wh per million output tokens at the GPU, or 16.6 Wh at the wall with 1.15 PUE. Each live reply shows an energy estimate based on the serving route, token usage and cached prompt reads. The physical equivalents use 1.8 mL/Wh for cooling water, 8.9 Wh/mL for gasoline, 15 Wh for a phone charge and 20 W for the human brain.</p>
           <div class="methodology-feeds">
             <h3>Raw Canonical Feeds</h3>
             <ul class="data-links">

@@ -6733,6 +6733,7 @@ td button { font-size: 0.8rem; }
 }
 .bt-msg {
   display: flex;
+  flex: 0 0 auto;
   flex-direction: column;
   gap: 5px;
   max-width: 100%;
