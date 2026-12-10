@@ -278,6 +278,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   }
   const loginPayload = (botId, provider, extra = {}) => ({ botId, provider, ...extra })
   const stopping = options => (options?.stopReply === true ? { stopReply: true } : {})
+  const routeOptions = options => options?.hermesMove === undefined ? stopping(options) : { hermesMove: options.hermesMove }
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   // An action that shows the panel lands the yield with it: when a folded
@@ -298,7 +299,19 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   }
   // `id` opens one Bot (page 'bots') or one group chat (page 'groups').
   const openSettings = (page = 'general', id = null) => { ui.set(state => ({ ...state, settings: { page, id }, menu: null, palette: null, newChat: null })) }
+  let nextMove = 0
   return {
+    hermesRoster: () => roster?.getSnapshot(),
+    openHermesMove: botId => ui.set(state => ({ ...state,
+      hermesMove: { token: ++nextMove, botId, team: roster?.getSnapshot().workspaceId, fromSettings: state.settings }, settings: null, menu: null, palette: null })),
+    closeHermesMove: (sheet, openChat = false) => ui.set(state => state.hermesMove === sheet
+      ? { ...state, hermesMove: null, settings: openChat ? null : sheet.fromSettings }
+      : state),
+    hermesMoveSetup: sheet => {
+      if (ui.getSnapshot().hermesMove === sheet) openSettings('plugin:acp-agents', 'acp-hermes')
+    },
+    returnToHermesMove: () => ui.set(state => state.hermesMove && state.settings?.page === 'plugin:acp-agents'
+      ? { ...state, settings: null } : state),
     // The pane starts at the rail's edge, so a floating drawer would stick out from under it.
     // The instance distinguishes two opens on the same mode and section.
     openNewChat: (mode, sectionId = null) => { ui.set(state => ({ ...state, newChat: mode, newChatInstance: {}, newChatSection: sectionId ?? null, menu: null, palette: null })) },
@@ -449,11 +462,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // reason reply-running while one runs.
     switchRoute: (id, ref, patch = {}, options) => picked(pickFor(id, ref), call('switch-route', { id, ...patch, model: ref, ...stopping(options) })),
     switchRouteInChat: async (id, ref, patch = {}, options) => {
-      try { return await picked(pickFor(id, ref), call('switch-route', { id, ...patch, model: ref, ...stopping(options) })) } catch (error) {
+      try {
+        const request = call('switch-route', { id, ...patch, model: ref, ...routeOptions(options) })
+        return options?.hermesMove === undefined ? await picked(pickFor(id, ref), request) : await after(request)
+      } catch (error) {
         // A signed-out agent opens its sign-in row; the pick is made again after it.
         const provider = signInProviderOf(ref)
-        if (error?.code === 'bot/sign-in-required' && provider && openCliLogin(id, provider)) return undefined
-        if (error?.code === 'bot/account-confirm-required' && provider && openCliLogin(id, provider)) return undefined
+        if (['bot/sign-in-required', 'bot/account-confirm-required'].includes(error?.code) && provider && openCliLogin(id, provider)) {
+          if (options?.hermesMove) ui.set(state => ({ ...state, hermesMove: null }))
+          return undefined
+        }
         throw error
       }
     },

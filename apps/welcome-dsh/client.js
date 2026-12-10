@@ -8964,6 +8964,8 @@ module.exports = __toCommonJS(index_exports);
 // src/client/i18n.js
 var NAMESPACE = "welcome.team";
 var PT_BR = {
+  "Replaces Remote Hermes, which is being retired.": "Substitui o Hermes remoto, que está sendo descontinuado.",
+  "Back to Move to Hermes": "Voltar à migração para o Hermes",
   // Installs and their errors
   "An Omni installation already exists here. If it is running, connect to it. Otherwise, check the server logs.": "Já existe uma instalação do Omni aqui. Se estiver rodando, faça a conexão. Caso contrário, verifique os logs do servidor.",
   "The install was cancelled.": "A instalação foi cancelada.",
@@ -13174,14 +13176,21 @@ function AcpLine({ line, agent, acp, busy, accountControls }) {
     ) : null
   );
 }
-function AcpAgentRow({ agent, acp, accountControls }) {
+function AcpAgentRow({ agent, acp, accountControls, remoteHermes = false, focus = false, rowRef }) {
   const on2 = acp.isOn(agent);
   const busy = acp.busy !== null || accountControls?.busy === true;
   const badge = badgeOf({ ...agent, on: on2 });
   const lines = agentLines({ ...agent, on: on2 }, accountControls?.accounts[agent.id], { settings: true });
   return (0, import_react9.createElement)(
     "div",
-    { className: `oai-ai oai-acp${on2 ? " oai-ai-on" : ""}`, "data-acp": agent.id, "data-state": stateOf({ ...agent, on: on2 }) },
+    {
+      className: `oai-ai oai-acp${on2 ? " oai-ai-on" : ""}`,
+      "data-acp": agent.id,
+      "data-state": stateOf({ ...agent, on: on2 }),
+      ref: rowRef,
+      "data-focus": focus || void 0,
+      tabIndex: rowRef ? -1 : void 0
+    },
     (0, import_react9.createElement)(
       "div",
       { className: "oai-ai-row" },
@@ -13195,16 +13204,21 @@ function AcpAgentRow({ agent, acp, accountControls }) {
       badge ? (0, import_react9.createElement)("em", { className: "oai-found" }, badge) : null,
       (0, import_react9.createElement)("button", { type: "button", role: "switch", className: "oai-switch", "aria-checked": on2 ? "true" : "false", "aria-label": agent.name, disabled: busy, onClick: () => acp.flip(agent) })
     ),
-    (0, import_react9.createElement)("div", { className: "oai-acp-lines" }, lines.map((line, i) => (0, import_react9.createElement)(AcpLine, { key: i, line, agent, acp, busy, accountControls }))),
+    (0, import_react9.createElement)(
+      "div",
+      { className: "oai-acp-lines" },
+      remoteHermes && agent.id === "acp-hermes" ? (0, import_react9.createElement)("p", { className: "oai-muted oai-acp-replacement" }, t("Replaces Remote Hermes, which is being retired.")) : null,
+      lines.map((line, i) => (0, import_react9.createElement)(AcpLine, { key: i, line, agent, acp, busy, accountControls }))
+    ),
     acp.problems[agent.id] ? (0, import_react9.createElement)("p", { className: "oai-error oai-ai-problem", role: "alert" }, acp.problems[agent.id]) : null
   );
 }
-function AcpAgents({ acp, accountControls }) {
+function AcpAgents({ acp, accountControls, remoteHermes, focused, focusId, rowRef }) {
   if (acp.view?.available !== true || acp.view.agents.length === 0) return null;
   return (0, import_react9.createElement)(
     "section",
     { className: "oai-group oai-acp-group", "aria-label": t("Coding agents") },
-    (0, import_react9.createElement)("div", { className: "oai-list" }, acp.view.agents.map((agent) => (0, import_react9.createElement)(AcpAgentRow, { key: agent.id, agent, acp, accountControls })))
+    (0, import_react9.createElement)("div", { className: "oai-list" }, acp.view.agents.map((agent) => (0, import_react9.createElement)(AcpAgentRow, { key: agent.id, agent, acp, accountControls, remoteHermes, focus: agent.id === focused, rowRef: agent.id === focusId ? rowRef : void 0 })))
   );
 }
 var BOTS_CLIENT = "@automagik/bots-dsh/client";
@@ -13220,12 +13234,43 @@ async function readAccounts(load) {
     return null;
   }
 }
-function AcpSettingsSection({ close, load = loadBots } = {}) {
+function AcpSettingsSection({ close, load = loadBots, focusId, backToHermesMove, botRoster } = {}) {
   const acp = useAcp(void 0, { onLoginOpen: () => close?.() });
   const [accountView, setAccountView] = (0, import_react9.useState)(null);
   const [pending, setPending] = (0, import_react9.useState)(null);
   const [busy, setBusy] = (0, import_react9.useState)(false);
   const switchBusy = (0, import_react9.useRef)(false);
+  const [snapshot, setSnapshot] = (0, import_react9.useState)(null);
+  const loadFace = (0, import_react9.useRef)(load);
+  loadFace.current = load;
+  const row = (0, import_react9.useRef)(null);
+  const [focused, setFocused] = (0, import_react9.useState)(null);
+  const suppliedRoster = Boolean(botRoster);
+  const focusReady = acp.view?.agents?.some((agent) => agent.id === focusId) === true;
+  (0, import_react9.useEffect)(() => {
+    if (!focusReady || !row.current) return void 0;
+    const target = row.current;
+    target.scrollIntoView?.({ block: "nearest" });
+    target.focus({ preventScroll: true });
+    setFocused(focusId);
+    const timer = setTimeout(() => setFocused(null), 1200);
+    return () => {
+      clearTimeout(timer);
+      setFocused(null);
+    };
+  }, [focusId, focusReady]);
+  (0, import_react9.useEffect)(() => {
+    if (suppliedRoster) return void 0;
+    try {
+      const source = loadFace.current()?.omni?.face?.()?.hooks?.roster;
+      if (!source) return void 0;
+      const read = () => setSnapshot(source.getSnapshot?.() ?? null);
+      read();
+      return source.subscribe?.(read);
+    } catch {
+      return void 0;
+    }
+  }, [suppliedRoster]);
   (0, import_react9.useEffect)(() => {
     let live = true;
     void readAccounts(load).then((view) => {
@@ -13242,8 +13287,8 @@ function AcpSettingsSection({ close, load = loadBots } = {}) {
     acp.setProblem(agent.id, null);
     try {
       const { face } = accountView;
-      const snapshot = face.hooks?.roster?.getSnapshot?.();
-      const main = [...snapshot?.mainBotIds ?? [], snapshot?.mainBotId].find((id) => id && snapshot.byId?.[id]);
+      const snapshot2 = face.hooks?.roster?.getSnapshot?.();
+      const main = [...snapshot2?.mainBotIds ?? [], snapshot2?.mainBotId].find((id) => id && snapshot2.byId?.[id]);
       if (!main) {
         acp.setProblem(agent.id, t("Sign-in needs a Bot chat. If you have no Bot yet, set one up first."));
         return;
@@ -13278,8 +13323,13 @@ function AcpSettingsSection({ close, load = loadBots } = {}) {
       "div",
       { className: "oai-card" },
       (0, import_react9.createElement)("h1", null, t("Coding agents")),
+      backToHermesMove ? (0, import_react9.createElement)(
+        "div",
+        { className: "bt-action-row" },
+        (0, import_react9.createElement)("button", { type: "button", className: "bt-soft", onClick: backToHermesMove }, t("Back to Move to Hermes"))
+      ) : null,
       (0, import_react9.createElement)("p", null, t("Use the coding agents you already have as models in DSH. Each runs your own CLI, with your own sign-in and settings.")),
-      acp.view === null ? (0, import_react9.createElement)("p", { className: "oai-muted oai-waiting" }, t("Looking at what this computer has…")) : acp.view.available ? (0, import_react9.createElement)(AcpAgents, { acp, accountControls }) : (0, import_react9.createElement)("p", { className: "oai-muted" }, t("The ACP agents plugin is not running in this DSH."))
+      acp.view === null ? (0, import_react9.createElement)("p", { className: "oai-muted oai-waiting" }, t("Looking at what this computer has…")) : acp.view.available ? (0, import_react9.createElement)(AcpAgents, { acp, accountControls, remoteHermes: (botRoster ?? snapshot)?.remoteHermes?.shown === true, focusId, focused, rowRef: row }) : (0, import_react9.createElement)("p", { className: "oai-muted" }, t("The ACP agents plugin is not running in this DSH."))
     )
   );
 }
@@ -13317,6 +13367,9 @@ var ACP_CSS = `
 .oai-acp-details summary{cursor:pointer}
 .oai-acp-diagnostic{max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;background:color-mix(in srgb,var(--oai-ink) 6%,transparent);border-radius:8px;padding:8px;font-size:11.5px}
 .oai-acp-log{margin:0;font-size:12px;overflow-wrap:anywhere}
+html body .oai-acp-page{--st-ring:var(--dsw-focus-ring-color,var(--oai-accent))}
+html body .oai-acp-page .oai-acp[data-focus] { outline:3px solid var(--st-ring); outline-offset:-3px; border-radius:10px }
+.oai-acp-lines .bt-action-row { margin-top:4px }
 .oai-acp-page{padding:8px 0;font-family:var(--oai-font);color:var(--oai-ink)}
 .oai-acp-page .oai-card{max-width:680px}
 .oai-acp-lines{padding:0 14px 12px 60px;display:grid;gap:4px}

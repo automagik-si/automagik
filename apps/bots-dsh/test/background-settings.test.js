@@ -15,17 +15,17 @@ const react = { createElement: (type, props, ...children) => ({ type, props: pro
 runInNewContext(compiled.outputFiles[0].text, { module, exports: module.exports, document: { body: {} }, window: { innerWidth: 1280, innerHeight: 800, matchMedia: () => ({ matches: false, addEventListener() {} }) }, require: name => (name === 'react-dom' ? { createPortal: n => n } : react) })
 const { backgroundChoices, DICTIONARY, installLocale } = module.exports
 
-test('remote Hermes setup remains reachable when DSH owns the provider settings', () => {
-  const tree = module.exports.SettingsDialog({ page: 'hermes-remote', roster: { byId: {}, roomsById: {} }, actions: { closeSettings() {}, openSettings() {}, openHarnessSettings() {} } })
+test('an existing Remote Hermes team keeps its Settings page when DSH owns provider settings', () => {
+  const tree = module.exports.SettingsDialog({ page: 'hermes-remote', roster: { byId: {}, roomsById: {}, remoteHermes: { shown: true } }, actions: { closeSettings() {}, openSettings() {}, openHarnessSettings() {} } })
   const nodes = (node) => !node || typeof node !== 'object' ? [] : [node, ...(node.children ?? []).flatMap(nodes)]
   const all = nodes(tree)
   const pages = all.filter(node => node.type === 'button' && node.props.className === 'bt-settings-item')
-  assert.ok(pages.some(node => node.children.includes('Remote Hermes')))
+  assert.ok(pages.some(node => nodes(node).some(child => child.children?.includes('Remote Hermes'))))
   assert.ok(!pages.some(node => node.children.includes('Models')))
   assert.ok(all.some(node => node.type?.name === 'HermesRemoteSettings'))
 })
 
-const roster = { byId: {}, roomsById: {} }
+const roster = { byId: {}, roomsById: {}, remoteHermes: { shown: true } }
 const PLUGINS = [{ id: 'acp-agents', label: 'Coding agents' }, { id: 'omni', label: 'Omni' }, { id: 'subscriptions', label: 'Subscriptions' }]
 const actionsWith = ({ plugins = PLUGINS, harness = true } = {}) => ({
   closeSettings() {}, openSettings() {}, ...(harness ? { openHarnessSettings() {} } : {}), pluginSettings: () => plugins,
@@ -37,7 +37,7 @@ function navRows(tree) {
   const navs = treeNodes(tree).filter(node => node.type === 'nav' && node.props.className === 'bt-settings-nav')
   assert.equal(navs.length, 1)
   return treeNodes(navs[0]).filter(node => node.type === 'button')
-    .map(node => ({ key: node.props.key, label: node.children.at(-1), current: node.props['aria-current'] === 'page' }))
+    .map(node => ({ key: node.props.key, label: node.children.at(-1)?.children?.[0] ?? node.children.at(-1), current: node.props['aria-current'] === 'page' }))
 }
 // A DSH locale service answering in `active`.
 const localeOf = (active, word = key => key) => ({ register: () => () => {}, bind: () => key => word(key), getLocale: () => ({ active }) })

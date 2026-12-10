@@ -77,7 +77,7 @@ async function renderSettings(t, call, { component = 'HermesRemoteSettings', pro
   const mount = () => flushSync(() => root.render(React.createElement(module.exports[component], {
     key: randomUUID(), run: promise => promise.catch(error => { failures.push(error); return false }),
     Section: ({ children, title }) => React.createElement('section', null, title ? React.createElement('h3', null, title) : null, children),
-    onClose() {}, ...props,
+    onClose() {}, roster: { remoteHermes: { shown: true } }, ...props,
   })))
   mount()
   await waitFor(() => dom.window.document.querySelector(menu ? component === 'ModelLine' ? '.bt-model-line-text' : '.bt-model-trigger' : component === 'HermesRemoteConnect' ? '.bt-hermes-wizard:not([data-status=loading])' : 'section'), 'remote settings to render')
@@ -103,8 +103,8 @@ test('Settings names the saved computer and profile, shows no key, and More open
   assert.match(document.body.textContent, /Profile: sample-profile/)
   assert.doesNotMatch(document.body.textContent, /Key saved|approval/i)
   assert.equal(document.querySelectorAll('input[type="password"]').length, 0)
-  assert.equal(document.querySelectorAll('h3').length, 0, 'the dialog owns the single page title')
-  assert.deepEqual([...document.querySelectorAll('section button')].map(node => node.textContent), ['Change computer', 'More', 'Disconnect'])
+  assert.deepEqual([...document.querySelectorAll('h3')].map(node => node.textContent), ['Remote Hermes is being retired'])
+  assert.deepEqual([...document.querySelectorAll('section button')].map(node => node.textContent), ['Move to Hermes', 'Open Coding agents', 'Change computer', 'More', 'Disconnect'])
   await click('More')
   await waitFor(() => document.querySelector('[data-step=more]'), 'the optional settings')
   const input = await waitFor(() => document.querySelector('input[aria-label="Session token"]'), 'masked replacement')
@@ -141,7 +141,7 @@ test('Settings keeps the Bot pairing beside the computer, and the Hermes home is
   const pair = settings.document.querySelector('select[aria-label="Pair Hermes Bot"]')
   assert.ok(pair, 'the pairing row is in Settings')
   assert.deepEqual([...pair.options].map(option => option.textContent), ['Not paired', 'Sample Bot'])
-  assert.deepEqual([...settings.document.querySelectorAll('section button')].map(node => node.textContent), ['Change computer', 'More', 'Disconnect'])
+  assert.deepEqual([...settings.document.querySelectorAll('section button')].map(node => node.textContent), ['Move to Hermes', 'Open Coding agents', 'Change computer', 'More', 'Disconnect'])
   const first = await startWizard(t, {}, { props: { more: false } })
   assert.ok(first.document.querySelector('[data-step=host]'))
   assert.equal(first.document.querySelectorAll('input[aria-label="Hermes home (optional)"]').length, 0, 'not in front of the person')
@@ -362,7 +362,7 @@ const oneProfile = () => ({ ...testView(), profiles: [{ id: 'sample-profile', na
 test('first Remote Hermes setup from a Bot on another route still offers the route change', async t => {
   const remote = [{ ref: 'hermes-remote/sample-model', provider: 'hermes-remote', providerName: 'Remote Hermes', name: 'Sample model', reasoning: { efforts: [] } }]
   const bot = { id: 'sample-bot', name: 'Sample', model: 'native/sample-model' }
-  const roster = { models: [{ ref: 'native/sample-model', provider: 'native', name: 'Sample model' }, ...remote], prefs: { hermesRemote: { enabled: false, profile: '' } } }
+  const roster = { models: [{ ref: 'native/sample-model', provider: 'native', name: 'Sample model' }, ...remote], remoteHermes: { shown: true }, prefs: { hermesRemote: { enabled: false, profile: '' } } }
   const picked = [], calls = []
   const actions = { refreshModels: async () => {}, updateBot: (...args) => { picked.push(args); return Promise.resolve() }, switchRoute: (...args) => { picked.push(args); return Promise.resolve() } }
   const render = await renderSettings(t, async request => {
@@ -630,7 +630,7 @@ test('the model route opens first-use setup; a saved route lists its models and 
   for (const existing of [false, true]) await t.test(existing ? 'saved route' : 'first use', async sub => {
     const picked = [], calls = []
     const bot = { id: 'sample-profile', name: 'Sample', ...(existing ? { model: 'native/sample-model' } : {}) }
-    const roster = { models: [{ ref: 'native/sample-model', provider: 'native', name: 'Sample model' }, ...remote], prefs: { hermesRemote: { enabled: existing, profile: existing ? 'sample-profile' : '' } } }
+    const roster = { models: [{ ref: 'native/sample-model', provider: 'native', name: 'Sample model' }, ...remote], remoteHermes: { shown: true }, prefs: { hermesRemote: { enabled: existing, profile: existing ? 'sample-profile' : '' } } }
     const actions = { refreshModels: async () => {}, updateBot: (...args) => { picked.push(args); return Promise.resolve() }, switchRoute: (...args) => { picked.push(args); return Promise.resolve() } }
     const render = await renderSettings(sub, async request => {
       calls.push(request)
@@ -640,7 +640,7 @@ test('the model route opens first-use setup; a saved route lists its models and 
     await waitFor(() => render.document.querySelector('.bt-model-menu [data-route="hermes-remote"]'), 'remote route row')
     const route = render.document.querySelector('.bt-model-menu [data-route="hermes-remote"]')
     assert.ok(route.querySelector('.bt-hermes-mark img'))
-    assert.equal(route.querySelector('.bt-menu-hint').textContent, existing ? 'sample-profile' : 'Set up')
+    assert.equal(route.querySelector('.bt-menu-hint').textContent, 'Being retired')
     flushSync(() => route.click())
     if (!existing) {
       await waitFor(() => render.document.querySelector('[data-step=host]'), 'first-use wizard')
@@ -739,7 +739,7 @@ test('Escape fences a saved-route completion while the model catalog refresh is 
   const refresh = deferred(), waiting = deferred(), picked = []
   let refreshes = 0
   const bot = { id: 'sample-profile', name: 'Sample' }
-  const roster = { models: [{ ref: 'native/sample-model', provider: 'native', name: 'Sample model' }] }
+  const roster = { remoteHermes: { shown: true }, models: [{ ref: 'native/sample-model', provider: 'native', name: 'Sample model' }] }
   const actions = {
     refreshModels: () => { if (++refreshes === 1) return Promise.resolve(); waiting.resolve(); return refresh.promise },
     updateBot: (...args) => { picked.push(args); return Promise.resolve() },
@@ -793,7 +793,7 @@ test('parent picker unmount fences a saved-route completion after a deferred cat
     refreshModels: () => { if (++refreshes === 1) return Promise.resolve(); waiting.resolve(); return refresh.promise },
     updateBot: (...args) => { picked.push(args); return Promise.resolve() },
   }
-  const render = await renderSettings(t, async () => connectedView(), { component: 'ModelMenu', menu: true, props: { bot, roster: { models: [] }, actions } })
+  const render = await renderSettings(t, async () => connectedView(), { component: 'ModelMenu', menu: true, props: { bot, roster: { remoteHermes: { shown: true }, models: [] }, actions } })
   flushSync(() => render.document.querySelector('.bt-model-trigger').click())
   const route = await waitFor(() => render.document.querySelector('.bt-model-menu [data-route="hermes-remote"]'), 'saved route')
   flushSync(() => route.click())
@@ -805,13 +805,14 @@ test('parent picker unmount fences a saved-route completion after a deferred cat
   assert.equal(picked.length, 0)
 })
 
-test('the current Remote Hermes picker row names its remembered profile without repeating the route', async t => {
+test('the current Remote Hermes route row shows its retirement and stays checked', async t => {
   const bot = { id: 'sample-profile', name: 'Sample', model: 'hermes-remote/sample-model' }
-  const roster = { models: [{ ref: bot.model, provider: 'hermes-remote', providerName: 'Remote Hermes', name: 'Sample model' }], prefs: { hermesRemote: { enabled: true, profile: 'sample-profile' } } }
+  const roster = { models: [{ ref: bot.model, provider: 'hermes-remote', providerName: 'Remote Hermes', name: 'Sample model' }], remoteHermes: { shown: true }, prefs: { hermesRemote: { enabled: true, profile: 'sample-profile' } } }
   const render = await renderSettings(t, async () => connectedView(), { component: 'ModelMenu', menu: true, props: { bot, roster, actions: { refreshModels: async () => {} } } })
   flushSync(() => render.document.querySelector('.bt-model-trigger').click())
   const route = await waitFor(() => render.document.querySelector('.bt-model-menu [data-route="hermes-remote"]'), 'current remote route')
-  assert.equal(route.querySelector('.bt-menu-hint').textContent, 'sample-profile')
+  assert.equal(route.querySelector('.bt-menu-hint').textContent, 'Being retired')
+  assert.ok(route.hasAttribute('data-current'))
   assert.equal((route.textContent.match(/Remote Hermes/g) ?? []).length, 1)
 })
 
@@ -820,7 +821,7 @@ const remoteModels = [
   { ref: 'hermes-remote/second-model', provider: 'hermes-remote', providerName: 'Remote Hermes', name: 'Second model', reasoning: { efforts: [] } },
   { ref: 'hermes-remote/third-model', provider: 'hermes-remote', providerName: 'Remote Hermes', name: 'Third model', reasoning: { efforts: [] } },
 ]
-const configuredRoster = () => ({ models: remoteModels, prefs: { hermesRemote: { enabled: true, profile: 'sample-profile', models: remoteModels.map(model => ({ id: model.ref.split('/')[1], name: model.name })) } } })
+const configuredRoster = () => ({ models: remoteModels, remoteHermes: { shown: true }, prefs: { hermesRemote: { enabled: true, profile: 'sample-profile', models: remoteModels.map(model => ({ id: model.ref.split('/')[1], name: model.name })) } } })
 
 test('a configured Remote Hermes Bot picks from its model list without reconnecting or taking the first model', async t => {
   const bot = { id: 'sample-profile', name: 'Sample', model: 'hermes-remote/second-model' }
@@ -987,7 +988,7 @@ test('wizard error strips give the action for the actual failure, not another er
 test('Remote Hermes chat line and Details identify the profile after the route only once', async t => {
   for (const component of ['ModelLine', 'ModelMenu']) await t.test(component, async sub => {
     const bot = { id: 'sample-profile', name: 'Sample', model: 'hermes-remote/sample-model' }
-    const roster = { models: [{ ref: bot.model, provider: 'hermes-remote', providerName: 'Remote Hermes', name: 'Sample model' }], prefs: { hermesRemote: { enabled: true, profile: 'sample-profile', address: 'https://example.invalid' } } }
+    const roster = { models: [{ ref: bot.model, provider: 'hermes-remote', providerName: 'Remote Hermes', name: 'Sample model' }], remoteHermes: { shown: true }, prefs: { hermesRemote: { enabled: true, profile: 'sample-profile', address: 'https://example.invalid' } } }
     const render = await renderSettings(sub, async () => connectedView(), { component, menu: true, props: { bot, roster, actions: {} } })
     const summary = render.document.querySelector(component === 'ModelLine' ? '.bt-model-line-text' : '.bt-model-provider').textContent
     assert.equal((summary.match(/Remote Hermes/g) ?? []).length, 1)
@@ -1405,3 +1406,13 @@ for (const [code, kind] of [['bot/hermes-attach-not-running', 'serve-not-running
     assert.equal(Object.hasOwn(rows, 'Serve command'), false)
   })
 }
+
+test('a fresh team sees the local setup fallback without requesting Remote detail', async t => {
+  const calls = [], focus = []
+  const view = await renderSettings(t, request => { calls.push(request.endpoint); return sampleView() }, {
+    props: { roster: { remoteHermes: { shown: false } }, actions: { openSettings: (...args) => focus.push(args) } },
+  })
+  await view.click('Open Coding agents')
+  assert.deepEqual(focus, [['plugin:acp-agents', 'acp-hermes']])
+  assert.deepEqual(calls, [])
+})

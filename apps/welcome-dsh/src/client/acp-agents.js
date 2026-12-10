@@ -441,13 +441,14 @@ export function AcpLine({ line, agent, acp, busy, accountControls }) {
       line.details.logPath ? h('p', { className: 'oai-acp-log' }, t('Log: {path}', { path: line.details.logPath })) : null) : null)
 }
 
-export function AcpAgentRow({ agent, acp, accountControls }) {
+export function AcpAgentRow({ agent, acp, accountControls, remoteHermes = false, focus = false, rowRef }) {
   const on = acp.isOn(agent)
   const busy = acp.busy !== null || accountControls?.busy === true
   const badge = badgeOf({ ...agent, on })
   // The switch as the person just set it: Install follows it at once. This row is Settings'.
   const lines = agentLines({ ...agent, on }, accountControls?.accounts[agent.id], { settings: true })
-  return h('div', { className: `oai-ai oai-acp${on ? ' oai-ai-on' : ''}`, 'data-acp': agent.id, 'data-state': stateOf({ ...agent, on }) },
+  return h('div', { className: `oai-ai oai-acp${on ? ' oai-ai-on' : ''}`, 'data-acp': agent.id, 'data-state': stateOf({ ...agent, on }), ref: rowRef,
+    'data-focus': focus || undefined, tabIndex: rowRef ? -1 : undefined },
     h('div', { className: 'oai-ai-row' },
       h('div', { className: 'oai-logo', 'aria-hidden': true }, LOGO_OF[agent.id] ?? agent.name.slice(0, 1)),
       h('div', { className: 'oai-ai-what' },
@@ -455,15 +456,17 @@ export function AcpAgentRow({ agent, acp, accountControls }) {
         h('span', null, t('Your own {cli} CLI, as a model in DSH', { cli: CLI_OF[agent.id] ?? agent.key }))),
       badge ? h('em', { className: 'oai-found' }, badge) : null,
       h('button', { type: 'button', role: 'switch', className: 'oai-switch', 'aria-checked': on ? 'true' : 'false', 'aria-label': agent.name, disabled: busy, onClick: () => acp.flip(agent) })),
-    h('div', { className: 'oai-acp-lines' }, lines.map((line, i) => h(AcpLine, { key: i, line, agent, acp, busy, accountControls }))),
+    h('div', { className: 'oai-acp-lines' },
+      remoteHermes && agent.id === 'acp-hermes' ? h('p', { className: 'oai-muted oai-acp-replacement' }, t('Replaces Remote Hermes, which is being retired.')) : null,
+      lines.map((line, i) => h(AcpLine, { key: i, line, agent, acp, busy, accountControls }))),
     acp.problems[agent.id] ? h('p', { className: 'oai-error oai-ai-problem', role: 'alert' }, acp.problems[agent.id]) : null)
 }
 
 /** The agents' list, or nothing while loading or without acp-dsh. */
-export function AcpAgents({ acp, accountControls }) {
+export function AcpAgents({ acp, accountControls, remoteHermes, focused, focusId, rowRef }) {
   if (acp.view?.available !== true || acp.view.agents.length === 0) return null
   return h('section', { className: 'oai-group oai-acp-group', 'aria-label': t('Coding agents') },
-    h('div', { className: 'oai-list' }, acp.view.agents.map(agent => h(AcpAgentRow, { key: agent.id, agent, acp, accountControls }))))
+    h('div', { className: 'oai-list' }, acp.view.agents.map(agent => h(AcpAgentRow, { key: agent.id, agent, acp, accountControls, remoteHermes, focus: agent.id === focused, rowRef: agent.id === focusId ? rowRef : undefined }))))
 }
 
 const BOTS_CLIENT = '@automagik/bots-dsh/client'
@@ -483,12 +486,38 @@ async function readAccounts(load) {
 
 /** Settings → Coding agents: the same rows, after onboarding. Signing in closes the
  * settings panel (its `close`), so the Bot's chat with the sign-in row is in view. */
-export function AcpSettingsSection({ close, load = loadBots } = {}) {
+export function AcpSettingsSection({ close, load = loadBots, focusId, backToHermesMove, botRoster } = {}) {
   const acp = useAcp(undefined, { onLoginOpen: () => close?.() })
   const [accountView, setAccountView] = useState(null)
   const [pending, setPending] = useState(null)
   const [busy, setBusy] = useState(false)
   const switchBusy = useRef(false)
+  const [snapshot, setSnapshot] = useState(null)
+  const loadFace = useRef(load)
+  loadFace.current = load
+  const row = useRef(null)
+  const [focused, setFocused] = useState(null)
+  const suppliedRoster = Boolean(botRoster)
+  const focusReady = acp.view?.agents?.some(agent => agent.id === focusId) === true
+  useEffect(() => {
+    if (!focusReady || !row.current) return undefined
+    const target = row.current
+    target.scrollIntoView?.({ block: 'nearest' })
+    target.focus({ preventScroll: true })
+    setFocused(focusId)
+    const timer = setTimeout(() => setFocused(null), 1200)
+    return () => { clearTimeout(timer); setFocused(null) }
+  }, [focusId, focusReady])
+  useEffect(() => {
+    if (suppliedRoster) return undefined
+    try {
+      const source = loadFace.current()?.omni?.face?.()?.hooks?.roster
+      if (!source) return undefined
+      const read = () => setSnapshot(source.getSnapshot?.() ?? null)
+      read()
+      return source.subscribe?.(read)
+    } catch { return undefined }
+  }, [suppliedRoster])
   // Read both accounts when Settings opens, apart from the agent status poll.
   useEffect(() => {
     let live = true
@@ -529,9 +558,11 @@ export function AcpSettingsSection({ close, load = loadBots } = {}) {
   return h('div', { className: 'oai-acp-page' },
     h('div', { className: 'oai-card' },
       h('h1', null, t('Coding agents')),
+      backToHermesMove ? h('div', { className: 'bt-action-row' },
+        h('button', { type: 'button', className: 'bt-soft', onClick: backToHermesMove }, t('Back to Move to Hermes'))) : null,
       h('p', null, t('Use the coding agents you already have as models in DSH. Each runs your own CLI, with your own sign-in and settings.')),
       acp.view === null ? h('p', { className: 'oai-muted oai-waiting' }, t('Looking at what this computer has…'))
-        : acp.view.available ? h(AcpAgents, { acp, accountControls })
+        : acp.view.available ? h(AcpAgents, { acp, accountControls, remoteHermes: (botRoster ?? snapshot)?.remoteHermes?.shown === true, focusId, focused, rowRef: row })
           : h('p', { className: 'oai-muted' }, t('The ACP agents plugin is not running in this DSH.'))))
 }
 
@@ -571,6 +602,9 @@ export const ACP_CSS = `
 .oai-acp-details summary{cursor:pointer}
 .oai-acp-diagnostic{max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;background:color-mix(in srgb,var(--oai-ink) 6%,transparent);border-radius:8px;padding:8px;font-size:11.5px}
 .oai-acp-log{margin:0;font-size:12px;overflow-wrap:anywhere}
+html body .oai-acp-page{--st-ring:var(--dsw-focus-ring-color,var(--oai-accent))}
+html body .oai-acp-page .oai-acp[data-focus] { outline:3px solid var(--st-ring); outline-offset:-3px; border-radius:10px }
+.oai-acp-lines .bt-action-row { margin-top:4px }
 .oai-acp-page{padding:8px 0;font-family:var(--oai-font);color:var(--oai-ink)}
 .oai-acp-page .oai-card{max-width:680px}
 .oai-acp-lines{padding:0 14px 12px 60px;display:grid;gap:4px}

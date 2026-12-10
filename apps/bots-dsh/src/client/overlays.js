@@ -92,7 +92,8 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     menu ? overlay('ContextMenu', menuKey(menu), menu, () => actions.closeMenu(menu),
       h(ContextMenu, { menu, roster, actions, useWork, leaving: menuLeaving }), menuLeaving, actions) : null,
     settings ? overlay('SettingsDialog', 'settings', settings, () => actions.closeSettings(settings),
-      h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, leaving: settingsLeaving }), settingsLeaving, actions) : null,
+      h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, leaving: settingsLeaving,
+        backToHermesMove: !settingsLeaving && Boolean(ui.hermesMove) && settings.page === 'plugin:acp-agents' }), settingsLeaving, actions) : null,
     owner ? overlay('MemoryDialog', owner.id, ui.memoryInstance, () => actions.closeMemory(owner.id, ui.memoryInstance),
       h(MemoryDialog, { owner, actions, leaving: memoryLeaving }), memoryLeaving, actions) : null)
 }

@@ -108,7 +108,7 @@ test('the model line names the model and its provider, and "change" opens the mo
     assert.equal(steps.props.current, 'anthropic/claude-opus-5-5')
     const drawn = steps.type(steps.props)
     const items = nodes(drawn, node => node.type === 'button').map(button => nodes(button, n => n.props.className === 'bt-menu-label')[0]?.children[0] ?? '')
-    assert.deepEqual(items, ['Native', 'ACP', 'Herdr', 'Remote Hermes', 'Models and providers…'])
+    assert.deepEqual(items, ['Native', 'ACP', 'Herdr', 'Models and providers…'])
     // Native's own models stay one list under their provider (drawn here without the folding
     // of provider groups, which groupOpen's own tests cover).
     const native = steps.type({ ...steps.props, folds: undefined, view: { step: 'models', route: 'native' } })
@@ -425,15 +425,15 @@ test('a model that cannot run is marked in the route, the agent, the model row a
     // Step 1: the four routes in order, the Bot's own marked; its agent opens the next step.
     const first = nodes(steps.type(steps.props), node => node.props.role === 'menuitem' && ['menu', 'dialog'].includes(node.props['aria-haspopup']))
     assert.deepEqual(first.map(row => [label(row), hint(row) ?? null]), [
-      ['Native', 'DSH harness'], ['ACP', 'Claude Code'], ['Herdr', 'Not available yet'], ['Remote Hermes', 'Set up'],
+      ['Native', 'DSH harness'], ['ACP', 'Claude Code'], ['Herdr', 'Not available yet'],
     ])
     assert.equal(first[1].props['aria-label'], 'ACP, current model Claude Code')
     assert.equal(first[1].props.title, 'Agent Client Protocol')
     // Step 2: ACP's agents, the current one marked.
-    const agents = nodes(steps.type({ ...steps.props, view: { step: 'agents', route: 'acp' } }), node => node.props.role === 'menuitem' && node.props['aria-haspopup'] === 'menu')
+    const agents = nodes(steps.type({ ...steps.props, view: { step: 'agents', route: 'acp' } }), node => node.props.role === 'menuitem' && (node.props['aria-haspopup'] === 'menu' || node.props['data-setup']))
     assert.deepEqual(agents.map(row => [label(row), hint(row) ?? null, row.props['data-current'] ?? null]), [
       ['Claude Code', 'Needs a sign-in', ''], ['Codex', null, null],
-      ['Hermes', 'Not available yet', null], ['Antigravity', 'Not available yet', null], ['omp', 'Not available yet', null],
+      ['Hermes', 'Set up', null], ['Antigravity', 'Set up', null], ['omp', 'Set up', null], ['Grok Build', 'Set up', null],
     ])
     assert.equal(agents[0].props['aria-label'], 'Claude Code, current model Default')
     assert.equal(nodes(steps.type({ ...steps.props, view: { step: 'agents', route: 'acp' } }), node => node.props.className === 'bt-model-back')[0].props['aria-label'], 'Back to routes')
@@ -494,7 +494,7 @@ const cascade = [
   { ref: 'acp-codex/gpt-6.1-sol', id: 'gpt-6.1-sol', provider: 'acp-codex', providerName: 'Codex', via: 'cli', name: '6.1 Sol' },
 ]
 
-function openMenu({ bot = { id: 'b1', name: 'Ops', model: 'acp-codex/default', appliedModel: 'acp-codex/default', effort: 'high' }, chat = false, onPick, onPickEffort, routePolicy, prefs, models = cascade, more = {} } = {}) {
+function openMenu({ bot = { id: 'b1', name: 'Ops', model: 'acp-codex/default', appliedModel: 'acp-codex/default', effort: 'high' }, chat = false, onPick, onPickEffort, routePolicy, prefs, remoteHermes, models = cascade, more = {} } = {}) {
   const updates = []
   const chosen = []
   const switched = []
@@ -505,7 +505,7 @@ function openMenu({ bot = { id: 'b1', name: 'Ops', model: 'acp-codex/default', a
     openHarnessSettings: () => {},
     ...more,
   }
-  const roster = { ready: true, byId: { [bot.id]: bot }, models, defaultModel: 'deepseek/flash', ...(routePolicy ? { routePolicy } : {}), ...(prefs ? { prefs } : {}) }
+  const roster = { ready: true, byId: { [bot.id]: bot }, models, remoteHermes, defaultModel: 'deepseek/flash', ...(routePolicy ? { routePolicy } : {}), ...(prefs ? { prefs } : {}) }
   menuOpen = true
   try {
     const open = drawMenu({ bot, roster, actions, run: promise => promise, chat, onPick, onPickEffort })
@@ -519,23 +519,22 @@ function openMenu({ bot = { id: 'b1', name: 'Ops', model: 'acp-codex/default', a
 const labelOf = row => nodes(row, node => node.props.className === 'bt-menu-label')[0].children[0]
 const hintOf = row => nodes(row, node => node.props.className === 'bt-menu-hint')[0]?.children[0] ?? null
 
-test('the default opens the allowed route rows for each kind, including disconnected Remote Hermes', () => {
+test('a new team gets only the local route rows its Bot may use', () => {
   for (const kind of [undefined, 'omni', 'genie', 'alex', 'dsh']) {
     const bot = { id: 'b1', name: 'Ops', model: 'deepseek/flash', ...(kind === undefined ? {} : { kind }) }
     const { step } = openMenu({ bot, routePolicy: DEFAULT_ROUTE_POLICY })
     const routes = nodes(step(), node => node.type === 'button' && node.props['data-route'] !== undefined)
-    assert.deepEqual(routes.map(labelOf), kind === 'dsh' ? ['Native', 'Remote Hermes'] : ['Native', 'ACP', 'Remote Hermes'], kind)
-    assert.equal(hintOf(routes.at(-1)), 'Set up', kind)
+    assert.deepEqual(routes.map(labelOf), kind === 'dsh' ? ['Native'] : ['Native', 'ACP'], kind)
   }
 })
 
 test('a saved Remote Hermes connection stays in the default menu for Automagik and DSH', () => {
   for (const kind of [undefined, 'dsh']) {
     const bot = { id: 'b1', name: 'Ops', model: 'deepseek/flash', ...(kind ? { kind } : {}) }
-    const { step } = openMenu({ bot, routePolicy: DEFAULT_ROUTE_POLICY, prefs: { hermesRemote: { enabled: true, profile: 'Lab' } } })
+    const { step } = openMenu({ bot, routePolicy: DEFAULT_ROUTE_POLICY, remoteHermes: { shown: true }, prefs: { hermesRemote: { enabled: false, profile: 'Lab' } } })
     const routes = nodes(step(), node => node.type === 'button' && node.props['data-route'] !== undefined)
     assert.deepEqual(routes.map(labelOf), kind === 'dsh' ? ['Native', 'Remote Hermes'] : ['Native', 'ACP', 'Remote Hermes'])
-    assert.equal(hintOf(routes.at(-1)), 'Lab')
+    assert.equal(hintOf(routes.at(-1)), 'Being retired')
   }
 })
 
@@ -551,13 +550,13 @@ test('with the default policy, hosted Alex still shows its plugin entries and th
   }
 })
 
-test('step 1 lists the four routes in order, marks the one the Bot is on, and ends on the providers', () => {
+test('step 1 lists the available routes in order, marks the one the Bot is on, and ends on the providers', () => {
   const { step, steps } = openMenu()
   assert.equal(steps.props.view.step, 'routes')
   const tree = step()
   const rows = nodes(tree, node => node.type === 'button')
   assert.deepEqual(rows.map(row => [labelOf(row), hintOf(row)]), [
-    ['Native', 'DSH harness'], ['ACP', 'Codex · High'], ['Herdr', 'Not available yet'], ['Remote Hermes', 'Set up'], ['Models and providers…', null],
+    ['Native', 'DSH harness'], ['ACP', 'Codex · High'], ['Herdr', 'Not available yet'], ['Models and providers…', null],
   ])
   assert.deepEqual(rows.slice(0, 3).map(row => [row.props.role, row.props['aria-haspopup'], row.props['data-current'] ?? null]),
     [['menuitem', 'menu', null], ['menuitem', 'menu', ''], ['menuitem', 'menu', null]])
@@ -586,11 +585,11 @@ test('choosing ACP shows its agents, then that agent\'s models with a way back; 
   const agents = step({ step: 'agents', route: 'acp' })
   const [backRow] = nodes(agents, node => node.props.className === 'bt-model-back')
   assert.equal(backRow.props['aria-label'], 'Back to routes')
-  const agentRows = nodes(agents, node => node.props.role === 'menuitem' && node.props['aria-haspopup'] === 'menu')
+  const agentRows = nodes(agents, node => node.props.role === 'menuitem' && (node.props['aria-haspopup'] === 'menu' || node.props['data-setup']))
   assert.deepEqual(agentRows.map(row => [labelOf(row), row.props['data-current'] ?? null]), [
-    ['Claude Code', null], ['Codex', ''], ['Hermes', null], ['Antigravity', null], ['omp', null],
+    ['Claude Code', null], ['Codex', ''], ['Hermes', null], ['Antigravity', null], ['omp', null], ['Grok Build', null],
   ])
-  assert.equal(agentRows[0].props['aria-label'], 'Claude Code · Not available yet')
+  assert.equal(agentRows[0].props['aria-label'], 'Claude Code · Set up on this computer')
   assert.equal(agentRows[1].props['aria-label'], 'Codex, current model Default (6.1 Sol)')
   const tree = step({ step: 'models', route: 'acp', provider: 'acp-codex' })
   const [modelsBack] = nodes(tree, node => node.props.className === 'bt-model-back')
@@ -703,7 +702,7 @@ test('a route crossing in an idle chat reaches the host switch at once, with no 
 test('Herdr is offered, named unavailable, and lists its agents and models until #1007 wires it', () => {
   const { steps, step, updates, switched } = openMenu()
   const root = nodes(step(), node => node.props.role === 'menuitem' && ['menu', 'dialog'].includes(node.props['aria-haspopup']))
-  assert.deepEqual(root.map(labelOf), ['Native', 'ACP', 'Herdr', 'Remote Hermes'])
+  assert.deepEqual(root.map(labelOf), ['Native', 'ACP', 'Herdr'])
   assert.equal(hintOf(root[2]), 'Not available yet')
   const agents = step({ step: 'agents', route: 'herdr' })
   const rows = nodes(agents, node => node.props.role === 'menuitem' && node.props['aria-haspopup'] === 'menu')
@@ -882,4 +881,17 @@ test('the model line says an agent switch is running, and why an own-tools switc
   assert.equal(askFirst('deepseek/v4', 'acp-codex/default', true), 'running')
   assert.equal(askFirst('deepseek/v4', 'hermes-remote/attach', false), 'hermes')
   assert.equal(askFirst('acp-hermes/default', 'deepseek/v4', true), 'hermes')
+})
+
+
+test('every missing ACP CLI opens its own Coding agents card', () => {
+  const opened = []
+  const { step } = openMenu({ models: [], more: { openSettings: (...args) => opened.push(args) } })
+  const rows = nodes(step({ step: 'agents', route: 'acp' }), node => node.props['data-setup'])
+  for (const row of rows) {
+    assert.equal(hintOf(row), 'Set up')
+    assert.equal(row.props['aria-haspopup'], undefined)
+    row.props.onClick()
+  }
+  assert.deepEqual(opened, ['claude', 'codex', 'hermes', 'antigravity', 'omp', 'grok'].map(id => ['plugin:acp-agents', 'acp-' + id]))
 })

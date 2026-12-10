@@ -1,3 +1,5 @@
+import { LocalSetupAction, RemoteSettingsFallback, RemoteSoft, moveText, remoteShown, savedRemote } from './hermes-retirement.js'
+import { RETIREMENT_TITLE } from '../shared/hermes-retirement.js'
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { call as api } from './api.js'
@@ -661,7 +663,13 @@ export function HermesRemoteConnect({ onClose, onConnected, edit = false, more =
       h('main', { className: 'bt-hw-content' }, h('h2', null, heading), content), h('footer', { className: 'bt-hw-foot' }, footer))), document.body)
 }
 
-export function HermesRemoteSettings({ run, Section, actions }) {
+export function HermesRemoteSettings({ roster, run, actions, providers = false }) {
+  return remoteShown(roster) ? h(RemoteConnectionSettings, { run, actions, providers })
+    : h('section', { className: 'bt-setcard bt-retirement', 'data-page': 'hermes-remote', 'data-open': true, 'data-unavailable': '' },
+      h(RemoteSettingsFallback, { actions }))
+}
+
+function RemoteConnectionSettings({ run, actions, providers }) {
   const [view, setView] = useState(null)
   const [pairing, setPairing] = useState(false)
   const [recovering, setRecovering] = useState(false)
@@ -670,12 +678,25 @@ export function HermesRemoteSettings({ run, Section, actions }) {
   useEffect(() => { let on = true; void run(api('hermes-remote').then(next => { if (on) setView(next) })); return () => { on = false } }, [])
   if (!view) return null
   const where = view.mode === 'ssh' ? view.ssh?.host : view.address
-  return h(Fragment, null, h('style', null, HERMES_REMOTE_CSS), h(Section, null,
+  const saved = savedRemote(view)
+  return h(Fragment, null, h('style', null, HERMES_REMOTE_CSS),
+    providers ? null : h('section', { className: 'bt-set-card bt-remote-sunset bt-retirement' },
+      h('header', null, h('h3', null, t(RETIREMENT_TITLE))),
+      h('p', null, saved
+        ? t('This connection keeps working: its chats, history and schedules stay. Hermes on this computer (ACP) replaces it.')
+        : t('No connection is saved. Your chats and history stay. Hermes on this computer (ACP) replaces it.')),
+      h('div', { className: 'bt-action-row' },
+        h(RemoteSoft, { primary: true, onClick: () => actions?.openHermesMove?.(view.pairedBotId) }, moveText()),
+        h(LocalSetupAction, { actions }))),
+    h('section', { className: 'bt-set-card bt-remote-connection bt-retirement', 'aria-label': t('Remote Hermes connection') },
+    providers ? h('div', { className: 'bt-set-row bt-remote-card-head' }, h('div', { className: 'bt-set-copy' },
+      h('strong', null, t('Remote Hermes')), h('span', { className: 'bt-set-hint' }, t('Being retired')))) : null,
     h('div', { className: 'bt-set-row' }, h('div', { className: 'bt-set-copy' }, h('span', null, t('Chat with a Hermes agent on another computer.')), h('span', { className: 'bt-set-hint' }, t('Your bots’ team tools (messages to other bots, secrets, memory, schedules) are not available in these chats.')))),
-    h('div', { className: 'bt-set-row' }, h('div', { className: 'bt-set-copy' }, h('span', null, configured(view) ? where : t('No connection saved')), configured(view) ? h('span', { className: 'bt-set-hint' }, t('Profile: {profile}', { profile: view.profileName || view.profile })) : null,
+    h('div', { className: 'bt-set-row' }, h('div', { className: 'bt-set-copy' }, h('span', null, saved ? (where || view.profile) : t('No connection saved')), configured(view) ? h('span', { className: 'bt-set-hint' }, t('Profile: {profile}', { profile: view.profileName || view.profile })) : null,
       view.attached === true && view.model ? h('span', { className: 'bt-set-hint' }, `${t('Model')}: ${view.model.name}`) : null),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setEditing('host') }, configured(view) ? t('Change computer') : t('Set up connection')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setEditing('more') }, t('More'))),
+      h('div', { className: 'bt-set-control' },
+        h(RemoteSoft, { onClick: () => setEditing('host') }, saved ? t('Change computer') : t('Set up connection')),
+        h(RemoteSoft, { onClick: () => setEditing('more') }, t('More')))),
     configured(view) && (view.sessions ?? []).some(info => info.pendingSubmit || info.uncertain) ? h('div', { className: 'bt-set-row' },
       h('div', { className: 'bt-set-copy' }, h('span', null, t('An unfinished turn from an earlier connection can block changes.')), h('span', { className: 'bt-set-hint' }, t('Clear it to join the Bot Chat; the old turn cannot be resumed.'))),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: recovering, onClick: () => { setRecovering(true); void run(api('hermes-remote-recover').then(next => setView(next)).finally(() => setRecovering(false))) } }, t('Clear old remote turns'))) : null,
@@ -688,8 +709,12 @@ export function HermesRemoteSettings({ run, Section, actions }) {
         } }, h('option', { value: '' }, t('Not paired')),
         (view.bots ?? []).map(bot => h('option', { key: bot.id, value: bot.id, disabled: Boolean(view.pairedBotId && view.pairedBotId !== bot.id) }, bot.name)))),
       h('span', { className: 'bt-set-hint' }, t('Uses this profile’s existing Bot Chat. Other bots, groups and tasks cannot use this pairing. Unpair before changing it.'))) : null,
-    configured(view) ? h('div', { className: 'bt-set-row' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(api('hermes-remote-disconnect').then(next => { if (next) setView(next) })) }, t('Disconnect'))) : null,
-    (view.sessions ?? []).filter(session => session.uncertain || session.pendingSubmit).map(session => h('div', { key: session.sessionId }, h('p', { role: 'status' }, t('Connection lost; remote outcome unknown')), h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(api('hermes-remote-reconcile', { sessionId: session.sessionId }).then(next => { setView(next); setReconciliation(next.reconciliation) })) }, t('Reconnect and reconcile')))),
+    providers || saved ? h('div', { className: 'bt-set-row' }, h('div', { className: 'bt-set-control' },
+      providers ? h(RemoteSoft, { onClick: () => actions.openSettings('hermes-remote') }, t('Open Remote Hermes'))
+        : h(RemoteSoft, { onClick: () => run(api('hermes-remote-disconnect').then(next => { if (next) setView(next) })) }, t('Disconnect')))) : null,
+    (view.sessions ?? []).filter(session => session.uncertain || session.pendingSubmit).map(session => h('div', { key: session.sessionId, className: 'bt-set-row' },
+      h('div', { className: 'bt-set-copy' }, h('span', { role: 'status' }, t('Connection lost; remote outcome unknown'))),
+      h(RemoteSoft, { onClick: () => run(api('hermes-remote-reconcile', { sessionId: session.sessionId }).then(next => { setView(next); setReconciliation(next.reconciliation) })) }, t('Reconnect and reconcile')))),
     reconciliation ? h('div', { role: 'status', className: 'bt-set-hint' }, reconciliation.unknown ? t('Connection lost; remote outcome unknown') : t('Remote session reconciled. Review the remote transcript before sending again.'), reconciliation.gap ? h('p', null, t('Replay gap: showing a fresh remote snapshot.')) : null, h('pre', null, (reconciliation.messages ?? []).map(message => `${message.role}: ${typeof message.text === 'string' ? message.text : typeof message.content === 'string' ? message.content : ''}`).join('\n')), reconciliation.inflight?.assistant ? h('p', null, reconciliation.inflight.assistant) : null) : null),
     editing ? h(HermesRemoteConnect, { key: editing, edit: true, more: editing === 'more', initialView: view, onClose: () => setEditing(null), onSaved: next => { setView(next); void actions?.refreshModels?.() }, onConnected: () => setEditing(null) }) : null)
 }

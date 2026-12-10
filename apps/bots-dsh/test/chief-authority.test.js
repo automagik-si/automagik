@@ -299,3 +299,36 @@ test('single-Main teams stay notice-free across later set-chief handoffs and con
   assert.deepEqual(after.migrationNotices, [])
   assert.equal(after.prefs.theme, 'light')
 })
+
+test('retirement visibility follows unfinished turns and only the owner can dismiss its notice', async t => {
+  const f = fixture(t, { seed: multiMainSeed() })
+  await f.start()
+  const id = 'hermes-remote-retirement'
+  const state = async body => (await f.call('state', body)).value
+  const first = await state({})
+  assert.deepEqual(first.remoteHermes, { shown: false })
+  const cursor = view => ({ since: view.revision, live: view.liveKey })
+  f.rt.state.hermesSessions = { s: { pendingSubmit: { id: 'turn' } } }
+  const pending = await state(cursor(first))
+  assert.deepEqual(pending.remoteHermes, { shown: true })
+  f.rt.state.hermesSessions = {}
+  const finished = await state(cursor(pending))
+  assert.deepEqual(finished.remoteHermes, { shown: false })
+
+  f.rt.state.prefs.hermesRemote = { profile: 'fixture' }
+  await f.rt.save({ required: true })
+  const advertised = await state({})
+  assert.ok(advertised.migrationNotices.some(notice => notice.id === id))
+  const headers = principalHeader(['admin'])
+  const admin = { headers, viewer: (await f.call('whoami', {}, { headers })).value.viewer.id }
+  const adminView = (await f.call('state', {}, admin)).value
+  assert.deepEqual(adminView.remoteHermes, { shown: true })
+  assert.equal(Object.hasOwn(adminView, 'migrationNotices'), false)
+  assert.match((await f.call('dismiss-migration-notice', { id }, admin)).error.message, /Only the owner/)
+  assert.equal((await f.call('dismiss-migration-notice', { id })).ok, true)
+  assert.equal(f.saved().prefs.hermesRemoteNotice.dismissed, true)
+  const dismissed = await state({})
+  assert.deepEqual(dismissed.remoteHermes, { shown: true })
+  assert.ok(!dismissed.migrationNotices.some(notice => notice.id === id))
+  assert.ok(dismissed.migrationNotices.some(notice => notice.id !== id))
+})

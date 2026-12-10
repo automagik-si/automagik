@@ -45,6 +45,7 @@ async function host(t, { scenario, realTrust = false, ...overrides } = {}) {
   t.after(async () => { ctx.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5 }) })
   const call = (name, body) => endpoints.get(name)(body)
   const test = async (ssh, requestId = randomUUID()) => {
+    if (!rt.state.prefs.hermesRemote) rt.state.bots = { seed: { id: 'seed', name: 'Seed', model: 'hermes-remote/seed' } }
     let failure
     await assert.rejects(call('hermes-remote-test', { mode: 'ssh', ssh, requestId }), error => { failure = error; return true })
     return { failure, requestId, view: (await call('hermes-remote-test-status', { requestId })).failure }

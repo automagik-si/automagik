@@ -363,10 +363,8 @@ test('#2134 H5 (6) new Solver excludes omp and an existing omp Solver keeps its 
   assert.doesNotMatch(ui.text(), /Off by default/)
   const own = openAntigravity(ui.modelMenu('new-bot'), 'omp')
   assert.match(text(own.agent), /Not available yet/)
-  for (const row of own.models) {
-    assert.equal(row.props['data-unavailable'], '')
-    row.props.onClick()
-  }
+  assert.equal(own.agent.props.disabled, true)
+  assert.deepEqual(own.models, [])
   assert.equal(ui.modelMenu('new-bot').props.bot.model, KEPT)
   const reviewer = openAntigravity(ui.modelMenu('new-reviewer'), 'omp')
   assert.equal(reviewer.models.find(row => row.props.title === OMP)?.props['data-unavailable'], undefined)
@@ -591,9 +589,9 @@ function openAntigravity(menu, label = 'Antigravity') {
   acp.props.onClick()
   const agent = all(steps(), node => node.props.role === 'menuitem' && text(node).startsWith(label))[0]
   assert.ok(agent)
-  agent.props.onClick()
+  if (!agent.props.disabled) agent.props.onClick()
   const models = all(steps(), node => node.props.role === 'menuitemradio')
-  assert.ok(models.length > 0, 'the agent row opens its model step')
+  if (!agent.props.disabled) assert.ok(models.length > 0, 'the agent row opens its model step')
   return { agent, models }
 }
 
@@ -607,11 +605,8 @@ for (const native of [false, true]) {
     const { agent, models } = openAntigravity(own)
     assert.match(text(agent), /Not available yet/)
     assert.deepEqual(plain(own.props.roster.models.map(row => row.ref)), [CLAUDE, CODEX])
-    for (const model of models) {
-      assert.equal(model.props['data-unavailable'], '')
-      assert.match(text(model), /Not available yet/)
-      model.props.onClick()
-    }
+    assert.equal(agent.props.disabled, true)
+    assert.deepEqual(models, [])
     assert.equal(ui.modelMenu('new-bot').props.bot.model, CLAUDE)
     const reviewer = openAntigravity(ui.modelMenu('new-reviewer'))
     const pick = reviewer.models.find(row => row.props.title === AGY)
@@ -655,11 +650,12 @@ test('round 2 a live catalog refresh disables Create when the last eligible Solv
   assert.deepEqual(ui.actions.calls, [])
 })
 
-test('T3 the existing pending row expands to unavailable models when an agent has no catalog rows', () => {
+test('T3 the Solver’s excluded agent stays unavailable without fabricating models', () => {
   const ui = dialog({ roster: rosterOf({ models: [{ ref: CLAUDE }] }) })
   const { agent, models } = openAntigravity(ui.modelMenu('new-bot'))
   assert.match(text(agent), /Not available yet/)
-  assert.ok(models.every(row => row.props['data-unavailable'] === '' && row.props.title === undefined))
+  assert.equal(agent.props.disabled, true)
+  assert.deepEqual(models, [])
 })
 
 test('T4 an existing Antigravity reviewer remains a separate eligible choice', async () => {
@@ -697,10 +693,8 @@ for (const chat of [false, true]) {
       const props = chat ? { bot, roster, actions, run, chat } : settingsModelPicker({ bot, roster, actions, run })
       const pending = openAntigravity({ type: ModelMenu, props })
       assert.match(text(pending.agent), /Not available yet/)
-      for (const row of pending.models) {
-        assert.equal(row.props['data-unavailable'], '')
-        row.props.onClick()
-      }
+      assert.equal(pending.agent.props.disabled, true)
+      assert.deepEqual(pending.models, [])
     }
     assert.deepEqual(calls, [])
   })

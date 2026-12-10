@@ -9,6 +9,8 @@
 export const NAMESPACE = 'welcome.team'
 
 export const PT_BR = {
+  'Replaces Remote Hermes, which is being retired.': 'Substitui o Hermes remoto, que está sendo descontinuado.',
+  'Back to Move to Hermes': 'Voltar à migração para o Hermes',
   // Installs and their errors
   'An Omni installation already exists here. If it is running, connect to it. Otherwise, check the server logs.': 'Já existe uma instalação do Omni aqui. Se estiver rodando, faça a conexão. Caso contrário, verifique os logs do servidor.',
   'The install was cancelled.': 'A instalação foi cancelada.',

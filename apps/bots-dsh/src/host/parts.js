@@ -1,3 +1,4 @@
+import { hermesSchedules, isLocalHermes, isRemoteHermes } from '../shared/hermes-retirement.js'
 import { grantModelFields, withGrantHold } from './grants.js'
 // Parts: making room in a long conversation (a checkpoint in place, or a switch to a
 // fresh Session), the handoff note and package, and earlier pages for the chat view.
@@ -1611,9 +1612,10 @@ export function install(rt) {
         }
         // An interrupted switch may not have finished moving the tasks over; stop
         // the earlier part only after they sit on the part that replaced it.
-        await rt.moveSchedules?.(sessionId, currentOf(owner))
-        await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
-          .catch(error => rt.warn('omni-ui: earlier part %s not archived: %s', sessionId, error))
+        await rt.moveSchedules?.(sessionId, currentOf(owner), owner.hermesFreshId === undefined ? undefined : { only: owner.hermesSchedules })
+        const archived = ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
+        if (owner.hermesFreshId === undefined) await archived.catch(error => rt.warn('omni-ui: earlier part %s not archived: %s', sessionId, error))
+        else await archived
       } else {
         // An agent switch that stopped a reply and did not move: the reply goes on here, once.
         if (owner.cut !== undefined) {
@@ -1628,6 +1630,10 @@ export function install(rt) {
             })
             agent.inbox.prepend('next-turn', reviewContinuation(sessionId, message, cut.consumedResult))
           }
+        }
+        if (owner.hermesFreshId !== undefined) {
+          await rt.moveSchedules?.(owner.hermesFreshId, sessionId, { only: owner.hermesSchedules })
+          await ctx.workspaceRegistry.archiveSession(owner.hermesFreshId, { stopActivity: true })
         }
         try { wakeKept(agent) } catch (error) { rt.warn('omni-ui: part %s could not be woken for its kept input: %s', sessionId, error) }
       }
@@ -1870,6 +1876,7 @@ export function install(rt) {
       job.done = running.then(() => {}, () => {})
       job.finished = running
         .catch(error => {
+          if (job.crossing?.hermes) job.moveError = error
           if (job.isShare) rt.spoilShare?.(job.botId, job.shareId)
           job.runnerRefused = error?.code === NO_BOT_RUNNER
           const name = rt.botOf(job.botId)?.name ?? rt.roomOf(job.roomId)?.name ?? agent.id
@@ -1895,6 +1902,10 @@ export function install(rt) {
             if (folder) folderRetry.set(agent.id, Date.now() + FOLDER_RETRY_MS)
             if (!job.noteFailed) partBase.set(agent.id, tokensOf(agent.session) ?? 0)
             const back = job.carry.splice(0)
+            if (job.crossing?.hermes && job.kept) {
+              restore(agent, back)
+              return
+            }
             if (job.runnerRefused) {
               restore(agent, back)
               if (job.marked) {
@@ -2296,7 +2307,7 @@ export function install(rt) {
             job.rollback = 'not served'
             return
           }
-          if (rt.answersAside?.(routeRefOf(agent.session, job.crossing.from)) === false) {
+          if (!job.crossing.hermes && rt.answersAside?.(routeRefOf(agent.session, job.crossing.from)) === false) {
             await noteInChat(agent, job)
             await idleFor(agent, job)
           }
@@ -2314,7 +2325,7 @@ export function install(rt) {
       if (job.moved) {
         rt.renewMemory(agent.id)
         try {
-          await rt.moveSchedules(agent.id, currentOf(job))
+          if (!job.crossing?.hermes) await rt.moveSchedules(agent.id, currentOf(job))
         } catch (error) {
           // Keep the restart marker: stopping this part would delete unmoved tasks.
           job.kept = true
@@ -2341,10 +2352,13 @@ export function install(rt) {
       // A part opened without a note waits for its first answer (see `awaiting`, set in
       // moveOn before the fresh part's first turn could start).
       // So does a part an agent switch opened: until the new agent's first real answer.
-      if (job.freshId !== undefined && (job.noNote !== undefined || job.crossing !== undefined)) return
+      if (job.freshId !== undefined && (job.noNote !== undefined || (job.crossing !== undefined && !job.crossing.hermes))) return
       await ctx.workspaceRegistry.archiveSession(agent.id, { stopActivity: true })
         .then(() => rt.releaseSession?.(agent.id, { reason: 'archived' }))
-        .catch(error => rt.warn('omni-ui: earlier part %s not archived: %s', agent.id, error))
+        .catch(error => {
+          if (job.crossing?.hermes) job.kept = true
+          rt.warn('omni-ui: earlier part %s not archived: %s', agent.id, error)
+        })
     }
   }
 
@@ -2766,6 +2780,8 @@ export function install(rt) {
       job.rollback = 'group changed'
       return
     }
+    const hermes = job.crossing.hermes
+    hermes?.checkMove()
     const name = bot.name
     const session = agent.session
     const tokens = tokensOf(session)
@@ -2778,7 +2794,7 @@ export function install(rt) {
     // the conversation. An agent over ACP wrote it in its own chat (noteInChat); a native
     // route writes it on its own route. None within 45 seconds: the latest messages only.
     let written = job.inChatNote
-    if (written === undefined && rt.answersAside?.(routeRefOf(session, job.crossing.from)) !== false && left() > 0) {
+    if (!hermes && written === undefined && rt.answersAside?.(routeRefOf(session, job.crossing.from)) !== false && left() > 0) {
       try {
         written = await writeNote(agent, AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.min(noteTimeoutMs(), left())))]), { own: true })
       } catch (error) {
@@ -2792,8 +2808,8 @@ export function install(rt) {
       rt.warn('ds-bot: the handoff note written for the agent switch of %s is over %d tokens; it moves on with no summary', name, NOTE_MAX_TOKENS)
       written = undefined
     }
-    const noted = written !== undefined ? { note: written.note } : { fallback: 'recent' }
-    const carried = await handoffLines(session, { budget, group: room !== undefined, number })
+    const noted = hermes ? { fallback: 'fresh' } : written !== undefined ? { note: written.note } : { fallback: 'recent' }
+    const carried = hermes ? { recent: [], earlier: [] } : await handoffLines(session, { budget, group: room !== undefined, number })
     if (signal.aborted) throw signal.reason
     const noCommands = job.noCommands || rt.botRunnerRequired?.(session.id, agent) === true
     if (noCommands && commandCapableAgent(job.target)) throw noBotRunner()
@@ -2804,9 +2820,9 @@ export function install(rt) {
     const picked = { ref: job.target, effort }
     const freshId = await rt.createSession(room === undefined ? name : `${name} · ${room.name}`, {
       dir, group: room !== undefined, botId: job.botId, ...(bot.kind === 'dsh' ? { profile: bot.profile ?? null } : {}),
-      readScopeSource: session.id, continueReadScope: true,
+      ...(hermes ? {} : { readScopeSource: session.id, continueReadScope: true }),
     })
-    rt.propagateTaint?.(session.id, freshId, 'crossover')
+    if (!hermes) rt.propagateTaint?.(session.id, freshId, 'crossover')
     const abandon = async (why) => {
       job.rollback = why
       if (awaiting.get(freshId)?.job === job) {
@@ -2818,7 +2834,24 @@ export function install(rt) {
         .then(() => rt.releaseSession?.(freshId, { reason: 'archived' }))
         .catch(error => rt.warn('ds-bot: unused fresh part of %s not archived: %s', name, error))
     }
-    const selected = await selectRoute(bot, freshId, picked, name, { record: false })
+    if (hermes) {
+      state.switching[agent.id].hermesFreshId = freshId
+      state.switching[agent.id].hermesSchedules = hermes.scheduleIds
+      try { await rt.save({ required: true, durable: true }) }
+      catch (error) { await abandon('could not save fresh part'); throw error }
+    }
+    let selected
+    if (hermes) {
+      try {
+        const result = await rt.selectSessionModel(freshId, { ...splitRef(job.target), ...(effort === undefined ? {} : { reasoningEffort: effort }) })
+        const applied = readableRoute(result?.selected)
+        if (applied && `${applied.provider}/${applied.model}` !== job.target) throw refused('stale', 'The fresh chat did not select Hermes.')
+        selected = true
+      } catch (error) {
+        await abandon('selection failed')
+        throw error
+      }
+    } else selected = await selectRoute(bot, freshId, picked, name, { record: false })
     // The fresh part never takes a time-boxed Auto level the pick ended.
     await job.autoCleared
     await rt.applyPermission(bot, freshId, room)
@@ -2862,15 +2895,17 @@ export function install(rt) {
         room, segment, lines, number: number + 1, resume, folder,
         crossing: { from: agentNameOf(job.crossing.from), to: agentNameOf(job.target), group: room !== undefined },
       }))
-      const text = routeOfRef(job.target).route === 'acp' ? capForAcp(build, excerpts) : build(excerpts)
+      const text = hermes ? freshPackage({ number: number + 1 }) : routeOfRef(job.target).route === 'acp' ? capForAcp(build, excerpts) : build(excerpts)
       freshParts.set(freshId, estimateTokens(text))
       // Prepending the handoff does not wake the fresh part.
       const message = createUserMessage({ content: [{ type: 'text', text }], source: handoffSource(job, resume) })
       fresh.inbox.prepend('next-turn', reviewContinuation(freshId, message, resume ? job.consumedResult : undefined))
       await ctx.sessions.flush(fresh.session)
       // Watched from here, before anything can start the fresh part's first turn.
-      awaiting.set(freshId, { oldId: agent.id, botId: job.botId, ...(room === undefined ? {} : { roomId: room.id }), expected: job.target, job })
-      job.awaitingId = freshId
+      if (!hermes) {
+        awaiting.set(freshId, { oldId: agent.id, botId: job.botId, ...(room === undefined ? {} : { roomId: room.id }), expected: job.target, job })
+        job.awaitingId = freshId
+      }
     } catch (error) {
       rt.warn('ds-bot: the handoff of the agent switch of %s failed: %s', name, error?.message ?? error)
       await abandon('handoff failed')
@@ -2889,7 +2924,77 @@ export function install(rt) {
       await abandon('acp_tool denied')
       return
     }
-    const segment = { sessionId: agent.id, endedAt: Date.now(), ...(tokens !== undefined ? { tokens } : {}), ...noted, switchedTo: job.target, archivePending: true }
+    const segment = { sessionId: agent.id, endedAt: Date.now(), ...(tokens !== undefined ? { tokens } : {}), ...noted, switchedTo: job.target,
+      ...(hermes ? { hermesHistory: hermes.history, hermesMoveTo: freshId } : { archivePending: true }) }
+    if (hermes) {
+      let movingSchedules = false
+      let published = false
+      const apply = (record, dryRun = false) => {
+        rt.noteModelChoice?.(record, job.target, { dryRun })
+        record.segments = [...(record.segments ?? []), segment]
+        record.sessionId = freshId
+        record.model = record.appliedModel = job.target
+        if (job.crossing.effort === null) delete record.effort
+        else if (job.crossing.effortGiven && job.crossing.effort !== undefined) record.effort = job.crossing.effort
+        if (effort === undefined) delete record.appliedEffort
+        else record.appliedEffort = effort
+      }
+      const restoreTasks = async () => {
+        if (movingSchedules) await rt.moveSchedules?.(freshId, agent.id, { only: hermes.scheduleIds })
+      }
+      const check = () => { signal.throwIfAborted(); hermes.checkMove() }
+      const checkTransferred = async () => {
+        if (hermesSchedules(await rt.schedulesView?.(), agent.id).length > 0) {
+          throw refused('stale', 'The schedules for this chat changed. Open Move to Hermes again.')
+        }
+        check()
+      }
+      try {
+        await rt.ensureCapabilities(freshId)
+        if (!await stillServed(job)) throw refused('stale', 'This Hermes model is no longer available.')
+        await rt.assertModelAccess?.(job.target)
+        await hermes.checkSchedules()
+        check()
+        movingSchedules = hermes.scheduleIds.length > 0
+        if (movingSchedules) await rt.moveSchedules(agent.id, freshId, { expected: hermes.scheduleIds })
+        await checkTransferred()
+        if (rt.saveCopy) {
+          await rt.saveCopy(copy => apply(copy.bots[bot.id], true), {
+            durable: true,
+            fenceUnconfirmed: true,
+            beforeCommit: checkTransferred,
+            afterPublish: () => { published = true },
+            afterWrite: () => { apply(bot); rt.indexSessions?.() },
+          })
+        } else {
+          apply(bot)
+          await rt.save({ required: true })
+        }
+      } catch (error) {
+        // A renamed but unconfirmed roster may refer to the fresh chat. Both
+        // possible on-disk states carry the marker that finishes it on recovery.
+        if (published) { job.kept = true; throw error }
+        try { await restoreTasks() }
+        catch (rollback) { job.kept = true; throw rollback }
+        await abandon('move cancelled')
+        throw error
+      }
+      rt.endGrants?.(agent.id, 'part')
+      if (bot.permissionAuto) rt.endAuto?.(bot, [agent.id])
+      rt.bumpModelWrite?.(bot.id)
+      rt.bumpConfirmedModelWrite?.(bot.id)
+      job.freshId = freshId
+      job.expected = job.target
+      job.moved = true
+      try {
+        const queued = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+        const sent = await forward(job, [...job.carry, ...queued], agent.id)
+        job.carry.length = 0
+        for (const message of queued) agent.inbox.remove(message.id)
+        if (sent === 0) wakeKept(fresh)
+      } catch (error) { job.kept = true; throw error }
+      return
+    }
     rt.endGrants?.(agent.id, 'part')
     if (room !== undefined) return commitGroup(agent, job, { bot, room, segment, freshId, fresh, written, carried, number })
     ;(bot.segments ??= []).push(segment)
@@ -4451,19 +4556,40 @@ export function install(rt) {
   // An own chat can change harness in place before anyone has said anything (RFC 0030 Q7a).
   // A chat with history moves to a new part with a handoff (RFC 0030, Handoff note,
   // 2026-11-23); a crossing to or from a Hermes route still needs New conversation first.
+  const hermesMoves = new Map()
   function switchRoute(botId, model, effort, options) {
-    return withGrantHold(rt, { botId }, () => grantModelFields(rt.botOf(botId)),
+    const run = () => withGrantHold(rt, { botId }, () => grantModelFields(rt.botOf(botId)),
       () => switchRouteHeld(botId, model, effort, options))
+    const confirmed = options?.hermesMove
+    if (confirmed === undefined) return run()
+    options.checkActor?.()
+    const key = JSON.stringify([model, effort, confirmed])
+    const inFlight = hermesMoves.get(botId)
+    if (inFlight) {
+      if (inFlight.key === key) return inFlight.result
+      throw refused('busy', 'This Bot is already moving to Hermes.')
+    }
+    const result = run().finally(() => hermesMoves.delete(botId))
+    hermesMoves.set(botId, { key, result })
+    return result
   }
 
   // `stopReply`: the person agreed to stop the reply running in the chat (the selector's
   // question); without it a running reply refuses the crossing with reason 'reply-running'.
-  async function switchRouteHeld(botId, model, effort, { entry = 'switch-route', stopReply = false, checkActor } = {}) {
+  async function switchRouteHeld(botId, model, effort, { entry = 'switch-route', stopReply = false, checkActor, hermesMove, signal } = {}) {
     const bot = rt.botOf(botId)
     if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
     if (readOnly()) throw Object.assign(new Error(rt.readOnly()), { code: 'bot/read-only' })
     checkActor?.()
+    const source = bot.model ?? bot.appliedModel
+    const staleMove = () => refused('stale', 'The Remote Hermes chat changed. Open Move to Hermes again.')
+    if (hermesMove !== undefined && (entry !== 'switch-route' || stopReply || hermesMove?.botId !== botId
+      || hermesMove.sessionId !== rt.chatOf(botId) || hermesMove.model !== source
+      || !isRemoteHermes(source) || !isLocalHermes(model) || state.switching?.[hermesMove.sessionId]?.hermesFreshId
+      || !Array.isArray(hermesMove.schedules)
+      || hermesMove.schedules.some(id => typeof id !== 'string'))) throw staleMove()
     if (bot.shellHeld !== undefined) {
+      if (hermesMove !== undefined) throw staleMove()
       if (commandCapableAgent(model)) throw refused('shell', shellHoldText(bot))
       return leaveShellHold(bot, model, effort, entry, checkActor)
     }
@@ -4542,6 +4668,49 @@ export function install(rt) {
       throw refused('busy', `${bot.name}'s conversation changed or is busy. Look again before changing routes.`)
     }
     checkCurrent()
+    if (hermesMove !== undefined) {
+      const scheduleIds = [...hermesMove.schedules].sort()
+      const checkSchedules = async () => {
+        const currentIds = hermesSchedules(await rt.schedulesView?.(), sessionId)
+        if (JSON.stringify(currentIds) !== JSON.stringify(scheduleIds)) {
+          throw refused('stale', 'The schedules for this chat changed. Open Move to Hermes again.')
+        }
+      }
+      const checkMove = () => {
+        signal?.throwIfAborted()
+        checkActor?.()
+        if (rt.botOf(botId) !== bot || rt.chatOf(botId) !== sessionId || (bot.model ?? bot.appliedModel) !== current
+          || bot.sessionPinned === true || bot.shellHeld !== undefined || readOnly()) throw staleMove()
+        assertRouteAllowed(bot, target, entry)
+        checkShell(target)
+        checkOwnTools(target)
+        if (rt.live?.get(sessionId)?.turn !== undefined || agent.status === 'running') {
+          throw Object.assign(refused('refused', 'Wait for the current reply before moving this Bot to Hermes.'), { reason: 'reply-running' })
+        }
+        const goal = ctx.get?.('goals')?.get(agent)
+        if (goal && !['paused', 'blocked', 'complete'].includes(goal.phase)) {
+          throw refused('refused', 'Pause the active goal before moving this Bot to Hermes.')
+        }
+      }
+      if (!isLocalHermes(target) || typeof agent.whenIdle !== 'function' || typeof agent.runMaintenance !== 'function') throw staleMove()
+      await rt.assertReadableRoute?.(bot, target)
+      const selected = readableRoute(agent.model?.current?.())
+      if (!isRemoteHermes(bot.appliedModel ?? current) || (selected && selected.provider !== 'hermes-remote')) throw staleMove()
+      await checkSchedules()
+      checkCurrent()
+      checkMove()
+      const previous = { model: bot.model, effort: bot.effort, appliedModel: bot.appliedModel, appliedEffort: bot.appliedEffort, previousModel: bot.previousModel }
+      const job = startSwitch(agent, { fresh: true, target, crossing: {
+        from: current, to: target, effort: effortId, effortGiven: effort !== undefined, previous, note, entry,
+        hermes: { checkMove, checkSchedules, scheduleIds, history: said },
+      } })
+      if (!job) throw staleMove()
+      await job.finished
+      if (!job.moved || job.kept || rt.botOf(botId) !== bot || rt.chatOf(botId) !== job.freshId || bot.appliedModel !== target) {
+        throw job.moveError ?? refused('refused', 'The Bot could not move to Hermes. Check its current chat and try again.')
+      }
+      return { id: botId, model: target, sessionId: job.freshId, status: 'switched' }
+    }
     if (said && (isHermesRoute(current) || isHermesRoute(target))) {
       // A Hermes route keeps Q7a's refusal (the owner's #2061 amendment leaves it out).
       const { route } = routeOfRef(target)
@@ -4906,12 +5075,19 @@ export function install(rt) {
     const botId = roomId === undefined ? rt.chatOwners.get(sessionId) ?? (past?.roomId === undefined ? past?.botId : undefined) : undefined
     const parts = roomId === undefined ? (botId === undefined ? [] : partsOf(botId)) : partsOf(undefined, roomId)
     const at = parts.findIndex(part => part.sessionId === sessionId)
-    const index = Number.isInteger(cursor?.part) ? cursor.part : at - 1
-    if (at <= 0 || index < 0 || index >= at) return { items: [], cursor: null, startedAt: parts[at]?.startedAt ?? null, switchedTo: parts[at]?.switchedIn ?? null }
-    // Aside cards belong to the part that was current when they were asked, so
-    // they ride along with that part's history instead of the team view.
+    const boundary = parts.findLastIndex((part, index) => index < at && part.hermesMoveTo !== undefined)
+    const historic = typeof cursor?.remoteHistory === 'string'
+    const index = historic ? parts.findIndex(part => part.sessionId === cursor.remoteHistory && part.hermesHistory === true)
+      : Number.isInteger(cursor?.part) ? cursor.part : at - 1
+    if (at <= 0 || index < 0 || index >= at || (!historic && index <= boundary)) {
+      return { items: [], cursor: null, startedAt: parts[at]?.startedAt ?? null, switchedTo: parts[at]?.switchedIn ?? null }
+    }
+    // Aside cards belong to the part that was current when they were asked.
     const btw = botId === undefined ? [] : (await rt.btwPartCards?.(botId, parts[index].sessionId)) ?? []
-    return { ...(await partPage(parts, index, cursor)), btw, startedAt: parts[at].startedAt, switchedTo: parts[at].switchedIn ?? null }
+    const page = await partPage(parts, index, cursor)
+    if (historic) page.cursor = page.cursor?.part === index ? { ...page.cursor, remoteHistory: cursor.remoteHistory } : null
+    else if (page.cursor?.part <= boundary) page.cursor = null
+    return { ...page, btw, startedAt: parts[at].startedAt, switchedTo: parts[at].switchedIn ?? null }
   }
 
   // A Bot's whole own chat, newest page first: the current part, then the earlier

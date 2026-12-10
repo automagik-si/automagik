@@ -110,7 +110,10 @@ test('CR4 the caller projection keeps private team, card and history fields out 
     const body = await reply.json()
     assert.equal(body.ok, true, endpoint)
     assert.doesNotMatch(JSON.stringify(body), /private-|people|instructions|working|lastAt|sessionId|thinking/)
-    if (endpoint === 'state') assert.deepEqual(Object.keys(body.value), ['revision', 'bots', 'viewer'])
+    if (endpoint === 'state') {
+      assert.deepEqual(Object.keys(body.value), ['revision', 'bots', 'remoteHermes', 'viewer'])
+      assert.deepEqual(body.value.remoteHermes, { shown: false })
+    }
     if (endpoint === 'chat' || endpoint === 'earlier') assert.equal(body.value.items[0].text, 'allowed-text')
   }
 })

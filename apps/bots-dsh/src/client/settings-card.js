@@ -1,3 +1,4 @@
+import { remoteShown, RemoteSettingsFallback } from './hermes-retirement.js'
 // The show_settings card: one page of the team's Settings, inside the chat. It draws the
 // same page the Settings dialog draws (SettingsPage), from the live roster, and saves
 // through the same actions, so there is no second way to change a setting and the card
@@ -52,6 +53,13 @@ const run = setError => promise => Promise.resolve(promise)
 export function SettingsCard({ target, note, roster, actions, useUpdate, startOpen = false }) {
   const [open, setOpen] = useState(startOpen)
   const [error, setError] = useState('')
+  if (target.page === 'hermes-remote' && !remoteShown(roster)) {
+    return h('section', { className: 'bt-setcard bt-retirement', 'data-page': target.page, 'data-open': true,
+      'data-unavailable': '', 'aria-label': t('Settings: {title}', { title: target.title }) },
+      h('div', { className: 'bt-setcard-head' }, h('span', { className: 'bt-setcard-kicker' }, t('Settings')),
+        h('span', { className: 'bt-setcard-title' }, target.title)),
+      h(RemoteSettingsFallback, { actions }))
+  }
   const Icon = pages?.PAGE_ICONS[target.page] ?? PlugIcon
   const openInSettings = () => actions.openSettings?.(target.page, target.id)
   return h('section', { className: 'bt-setcard', 'data-page': target.page, 'data-open': open || undefined, 'aria-label': t('Settings: {title}', { title: target.title }) },

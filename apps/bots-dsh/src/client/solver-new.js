@@ -35,7 +35,7 @@ const roleNotes = {
 
 const pick = list => list[Math.floor(Math.random() * list.length)]
 
-export const solverOwnRoster = roster => ({ ...roster, models: roster.models?.filter(row => !isUnofferedSolverModel(row.ref)) })
+export const solverOwnRoster = roster => ({ ...roster, solverOnly: true, models: roster.models?.filter(row => !isUnofferedSolverModel(row.ref)) })
 
 export function NewSolver({ roster, actions, brief = '', sectionId = null, onBack, canGoBack = false, onCreated }) {
   const [look, setLook] = useState(() => solverLook())
