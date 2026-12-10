@@ -1,8 +1,8 @@
 // Artificial-Analysis-inspired multi-model visual chart studio for Alex-Bench.
 // Renders dynamically from intelligence-score/alex-bench.json (`aa_visual_benchmarks`)
 // with strict Zero-Max filtering, safe DOM nodes only, and Night/Day token contrast.
-import { badge, choiceButton, link, node, number } from './dom.js?v=be0b9ce3'
-import { FORBIDDEN_MAX_RE } from './catalogs.js?v=be0b9ce3'
+import { badge, choiceButton, link, node, number } from './dom.js?v=5c96648b'
+import { FORBIDDEN_MAX_RE } from './catalogs.js?v=5c96648b'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {

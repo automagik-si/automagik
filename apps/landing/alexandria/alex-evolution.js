@@ -1,7 +1,7 @@
 // Visual-first Alex Evolution & Artificial-Analysis-style Ranked Bar Charts.
 // Renders dynamically from intelligence-score/alex-bench.json (`alex_evolution` + `aa_v502_self_eval`)
 // so every new distributed Alex update published to the Public Metrics DB updates the climb live.
-import { badge, choiceButton, node, number } from './dom.js?v=be0b9ce3'
+import { badge, choiceButton, node, number } from './dom.js?v=5c96648b'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {

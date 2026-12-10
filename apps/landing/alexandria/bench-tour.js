@@ -1,6 +1,6 @@
-import { isAlexBench, loadAlexBench } from './catalogs.js?v=be0b9ce3'
-import { byId } from './dom.js?v=be0b9ce3'
-import { mountRefresh } from './refresh.js?v=be0b9ce3'
+import { isAlexBench, loadAlexBench } from './catalogs.js?v=5c96648b'
+import { byId } from './dom.js?v=5c96648b'
+import { mountRefresh } from './refresh.js?v=5c96648b'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -65,11 +65,11 @@ const STOP_DEFS = [
 
 const STOP_FACTS = {
   frontier: 'Stop 01 (Price & Speed): Alex costs $0.0291 per 1M blended tokens at ~150 tok/s — 275x cheaper than Claude Opus 5.5, 137x cheaper than Sonnet 5.5 and GPT-6.2 Sol, 18x cheaper than DeepSeek V4.1 Flash, and 4.6x cheaper than Qwen 4 35B-A3B.',
-  'task-econ': 'Stop 02 (Cost & Time per Task): One full benchmark task costs ~$0.12 and takes ~8.5 minutes on Alex versus $3.16-$6.44 and 15-36 minutes on frontier cloud models.',
-  tasks: 'Stop 03 (Real Skills): 77.7% strict rules (IFBench 300), 96.7% AIME 2025 math (29/30), 94.5% ENEM / 91% OAB / 96.5% Revalida in Portuguese, 86.4% GPQA Diamond science, 100% recall across 234K tokens, and honest 10.6% (7/66) on Terminal-Bench 4 where we train hardest.',
-  silicon: 'Stop 04 (Silicon Efficiency): 65.1% lower energy per token, 99.3% warm prefix cache reuse at 239K tokens, 0.34s-0.58s warm first-token latency, 169x cheaper per step than cloud APIs, and 391 tok/s solo peak speed.',
-  energy: 'Stop 05 (Energy Footprint): 16.6 Wh per 1M output tokens (1.15 PUE) — 30 mL cooling water, 1.9 mL gasoline equivalent (22 meters), 1.1 smartphone charges, and 1.5 seconds of human brain thought (30 J) per reply.',
-  evolution: 'Stop 06 (Daily Growth): Dec 5 baseline -> Dec 7 writing clarity +42.3 pts and energy -58% -> Dec 8 strict rules +8.3 pts (77.7%) and ENEM +8.5 pts (94.5%). Every day updates live from signed receipts.',
+  'task-econ': 'Stop 02 (Cost & Time per Task): Frontier cloud models cost $3.16-$6.44 and take 15-36 minutes per full benchmark task; Alex is estimated at ~$0.12 and ~8.5 minutes from measured token speed and pricing pending full AA run.',
+  tasks: 'Stop 03 (Real Skills): 77.7% strict rules (IFBench 300), 96.7% AIME 2025 math (29/30), 94.5% ENEM / 91.0% BLUEX / 58.5% OAB (approved) / 96.5% ASSIN 2 in Portuguese, 86.4% GPQA Diamond science, 100% recall across 234K tokens, and a live 66-task Terminal-Bench 4.1 sweep at 98.5%-99.2% KV cache hit.',
+  silicon: 'Stop 04 (Silicon Efficiency): 65.1% physical memory-bandwidth roofline efficiency (34.9% headroom remaining), 99.3% warm prefix cache reuse at 239K tokens, 0.34s-0.58s warm first-token latency, 169x cheaper per step than cloud APIs, and 391 tok/s solo peak speed.',
+  energy: 'Stop 05 (Energy Footprint): 16.6 Wh wall-plug per 1M output tokens (14.45 Wh batched NVFP4 GPU floor at 1.15 PUE) versus ~300 Wh frontier cloud — 30 mL cooling water, 1.9 mL gasoline equivalent (22 meters), 1.1 smartphone charges, and 1.5 seconds of human brain thought (30 J) per reply.',
+  evolution: 'Stop 06 (Daily Growth): Dec 5 baseline -> Dec 7 writing clarity +42.3 pts (88.7%) and AIME +3.3 pts (96.7%) -> Dec 8 strict rules +8.3 pts (77.7%) and ENEM +8.5 pts (94.5%). Matched GPU energy stays steady at 34.2 Wh/1M.',
 }
 
 const I18N = {
@@ -83,18 +83,21 @@ const I18N = {
     heroPlay: 'Play Alex’s guided tour',
     heroScroll: 'or scroll to explore ↓',
     heroPulsePrefix: 'Alex got smarter',
+    heroPulseSteady: 'Latest signed receipts',
     heroPulseLive: 'Live feed',
-    heroWakeDefault: 'Hey! Did you see I jumped +8.3 pts on strict rules and +8.5 pts on ENEM in my latest run? Tap me or scroll down — I’ll walk you through it.',
+    heroWakeDefault: 'Hey! Tap me or scroll down — I’ll walk you through my latest signed benchmark receipts live.',
+    heroWakeGains: (gainsStr, dateLbl) => `Hey! In my ${dateLbl} receipts I gained ${gainsStr}. Tap me or scroll down — I’ll walk you through the numbers live.`,
+    heroWakeSteady: (dateLbl) => `Hey! My ${dateLbl} signed benchmark receipts are live and verified. Tap me or scroll down — I’ll walk you through them.`,
     sidebarKicker: 'Tour stops',
     autoTour: 'Auto-tour',
     pauseTour: 'Pause tour',
     stops: ['Frontier', 'Task Cost', 'Real Skills', 'Silicon', 'Energy', 'Daily Growth'],
     ctxSnippets: {
       frontier: '$0.03 vs $8/1M blended',
-      'task-econ': '$0.12 & 8.5m per task',
-      tasks: '96.7% math · 94.5% ENEM · 10.6% terminal',
-      silicon: '99.3% cache hit · 169× cheaper',
-      energy: '16.6 Wh · 30 mL water · 1.9 mL fuel',
+      'task-econ': '~$0.12 & ~8.5m est. per task',
+      tasks: '96.7% math · 94.5% ENEM · TB4.1 live',
+      silicon: '65.1% roofline · 99.3% cache · 169× cheaper',
+      energy: '16.6 Wh wall · 30 mL water · 1.9 mL fuel',
       evolution: '+8.3 strict rules · +8.5 ENEM',
     },
     scenes: {
@@ -110,7 +113,7 @@ const I18N = {
         eyebrow: '02 · Real task economics',
         h2Pre: 'What finishing a job costs — and ',
         h2Accent: 'how long you wait',
-        sub: 'Token prices hide rambling. Both charts measure completing an entire benchmark task from start to finish.',
+        sub: 'Token prices hide rambling. Frontier points are measured Artificial Analysis task totals; Alex is estimated from measured speed and pricing pending full AA run.',
         subTitles: ['Total cost per task (USD)', 'Time to finish a task (minutes)'],
         subNotes: ['Left is cheaper · log scale', 'Left is faster · linear scale'],
         corners: ['CHEAPER', 'FASTER'],
@@ -135,13 +138,13 @@ const I18N = {
         eyebrow: '05 · Energy & physical footprint',
         h2Pre: 'Ten novels on ',
         h2Accent: 'half a teaspoon',
-        sub: 'One million output tokens (~10 novels or 2,000 long answers) burns 16.6 Wh at the wall (1.15 PUE). Here is what that looks like in things people actually know:',
+        sub: 'One million output tokens (~10 novels or 2,000 long answers) burns 16.6 Wh at the wall (14.45 Wh batched GPU floor × 1.15 PUE). Here is what that looks like in things people actually know:',
         barTitle: 'Wall-plug electricity per 1M output tokens (left is cleaner)',
         gridFoot: 'Brazil hydro-heavy grid (90 gCO2e/kWh): 1.5 g CO2e per 1M tokens — less than boiling half a cup of tea.',
         fp: [
-          { tag: 'Cooling water · 1M tokens', em: '30 mL', rest: ' — two tablespoons', desc: 'One 500-token answer uses 0.015 mL — a third of a single drop of water.', vsL: 'Frontier cloud: 540 mL bottle', vsR: '18× less water' },
-          { tag: 'Gasoline equivalent · 1M tokens', em: '1.9 mL', rest: ' — half a teaspoon', desc: 'Ten full novels of output equals the fuel to drive an average car 22 meters.', vsL: 'Frontier cloud: ~34 mL (~400 m)', vsR: '18× less fuel' },
-          { tag: 'Phone battery · 1M tokens', em: '1.1', rest: ' smartphone charges', desc: 'One reply costs 0.05% of a phone battery and $0.00004 to serve.', vsL: 'Frontier cloud: ~20 phone charges', vsR: '1.1 vs 20' },
+          { tag: 'Cooling water · 1M tokens', em: '30 mL', rest: ' — two tablespoons', desc: 'One 500-token answer uses 0.015 mL — a third of a single drop of water.', vsL: 'Frontier cloud (~300 Wh): 540 mL bottle', vsR: '18× less water' },
+          { tag: 'Gasoline equivalent · 1M tokens', em: '1.9 mL', rest: ' — half a teaspoon', desc: 'Ten full novels of output equals the fuel to drive an average car 22 meters.', vsL: 'Frontier cloud (~300 Wh): ~34 mL (~400 m)', vsR: '18× less fuel' },
+          { tag: 'Phone battery · 1M tokens', em: '1.1', rest: ' smartphone charges', desc: 'One reply costs 0.05% of a phone battery and $0.00004 to serve.', vsL: 'Frontier cloud (~300 Wh): ~20 phone charges', vsR: '1.1 vs 20' },
           { tag: 'Human brain · 1 reply', em: '1.5 sec', rest: ' of human thought', desc: 'A human brain runs on ~20W. One reply burns 30 joules — 1.5 seconds of thinking.', vsL: 'Shown live on every reply', vsR: '30 J / reply' },
         ],
       },
@@ -151,20 +154,22 @@ const I18N = {
         h2Accent: 'today?',
         sub: 'Fetched live from signed benchmark feeds — each metric tracks its own day-to-day curve automatically (the only place earlier Alex scores appear).',
         todayYes: 'Yes — Alex improved on',
+        todaySteady: 'Holding steady on',
         steady: 'Steady',
         since: 'since',
         updated: 'Live feed · updated',
-        metrics: ['Follows exact rules', 'Portuguese (ENEM)', 'Writing clarity', 'Multi-step math', 'Energy / 1M tokens', 'Graduate science'],
+        metrics: ['Follows exact rules', 'Portuguese (ENEM)', 'Writing clarity', 'Multi-step math', 'Energy / 1M (GPU matched)', 'Graduate science'],
       },
     },
     caps: [
       { title: 'Follows messy, exact rules', desc: 'Give it 8 strict formatting, word-count, and JSON constraints at once without slipping once.' },
       { title: 'Multi-step math without guessing', desc: 'Works through hard Olympiad and financial math step-by-step without dropping a sign halfway.' },
-      { title: 'Natural Portuguese, law & medicine', desc: 'Passes Brazil’s real national university, bar, and medical board exams in natural Brazilian Portuguese.' },
+      { title: 'Natural Brazilian Portuguese & exams', desc: '94.5% on ENEM, 91.0% on BLUEX (FUVEST/UNICAMP), 58.5% on OAB (Bar exam approved >=50%), and 96.5% on ASSIN 2.' },
       { title: 'Hard science & technical depth', desc: 'Solves PhD-level physics, chemistry, and biology questions where quick web search fails.' },
       { title: 'Remembers a 3-hour work session', desc: 'Sends a real noisy 3-hour engineering session log to Alex and asks him to pull 3 buried decisions from hours 1–3.' },
-      { title: 'Working alone in a terminal', desc: 'Fixing real bugs end-to-end inside Linux containers with zero human help. Honest starting line: 1 in 10 today — our #1 training focus.' },
+      { title: 'Working alone in a terminal', desc: 'Live 66-task Terminal-Bench 4.1 Linux container sweep running now at 98.5%–99.2% Radix KV-cache hit. Official score publishes once 66/66 completes.' },
     ],
+    sweepingLbl: 'Sweeping…',
     tryMe: 'Try me ▸',
     inputPlaceholder: 'Ask Alex anything…',
     tryTask: 'Try task',
@@ -186,18 +191,21 @@ const I18N = {
     heroPlay: 'Iniciar tour guiado do Alex',
     heroScroll: 'ou role para explorar ↓',
     heroPulsePrefix: 'Alex ficou mais inteligente',
+    heroPulseSteady: 'Últimos recibos assinados',
     heroPulseLive: 'Ao vivo',
-    heroWakeDefault: 'Oi! Viu que eu subi +8,3 pts em regras estritas e +8,5 pts no ENEM na última rodada? Toque em mim ou role para baixo — eu te mostro tudo ao vivo.',
+    heroWakeDefault: 'Oi! Toque em mim ou role para baixo — eu te mostro meus recibos de benchmark ao vivo.',
+    heroWakeGains: (gainsStr, dateLbl) => `Oi! Nos recibos de ${dateLbl} eu ganhei ${gainsStr}. Toque em mim ou role para baixo — eu te mostro tudo ao vivo.`,
+    heroWakeSteady: (dateLbl) => `Oi! Meus recibos assinados de ${dateLbl} estão no ar e verificados. Toque em mim ou role para baixo — eu te explico tudo.`,
     sidebarKicker: 'Paradas do tour',
     autoTour: 'Auto-tour',
     pauseTour: 'Pausar tour',
     stops: ['Fronteira', 'Custo real', 'Na prática', 'Silício', 'Energia', 'Evolução'],
     ctxSnippets: {
       frontier: '$0,03 vs $8/1M combinados',
-      'task-econ': '$0,12 e 8,5 min por tarefa',
-      tasks: '96,7% mat · 94,5% ENEM · 10,6% terminal',
-      silicon: '99,3% cache · 169× mais barato',
-      energy: '16,6 Wh · 30 mL água · 1,9 mL combustível',
+      'task-econ': '~$0,12 e ~8,5 min est. por tarefa',
+      tasks: '96,7% mat · 94,5% ENEM · TB4.1 ao vivo',
+      silicon: '65,1% roofline · 99,3% cache · 169× mais barato',
+      energy: '16,6 Wh tomada · 30 mL água · 1,9 mL combustível',
       evolution: '+8,3 regras estritas · +8,5 ENEM',
     },
     scenes: {
@@ -213,7 +221,7 @@ const I18N = {
         eyebrow: '02 · Economia por tarefa real',
         h2Pre: 'Quanto custa terminar um trabalho — e ',
         h2Accent: 'quanto você espera',
-        sub: 'Preço por token esconde enrolação. Os dois gráficos medem completar uma tarefa inteira de benchmark do início ao fim.',
+        sub: 'Preço por token esconde enrolação. Os pontos de fronteira são totais medidos pela Artificial Analysis; o Alex é estimado pela velocidade e preço medidos enquanto aguarda a rodada completa.',
         subTitles: ['Custo total por tarefa (USD)', 'Tempo para terminar uma tarefa (min)'],
         subNotes: ['Esquerda é mais barato · escala log', 'Esquerda é mais rápido · linear'],
         corners: ['MAIS BARATO', 'MAIS RÁPIDO'],
@@ -238,13 +246,13 @@ const I18N = {
         eyebrow: '05 · Energia e pegada física',
         h2Pre: 'Dez romances com ',
         h2Accent: 'meia colher de chá',
-        sub: 'Um milhão de tokens gerados (~10 romances ou 2.000 respostas longas) consome 16,6 Wh na tomada (PUE 1,15). Veja em coisas que todo mundo conhece:',
+        sub: 'Um milhão de tokens gerados (~10 romances ou 2.000 respostas longas) consome 16,6 Wh na tomada (14,45 Wh piso GPU em lote × PUE 1,15). Veja em coisas que todo mundo conhece:',
         barTitle: 'Eletricidade na tomada por 1M tokens gerados (esquerda é mais limpo)',
         gridFoot: 'Matriz hidrelétrica do Brasil (90 gCO2e/kWh): 1,5 g CO2e por 1M tokens — menos que ferver meia xícara de chá.',
         fp: [
-          { tag: 'Água de resfriamento · 1M tokens', em: '30 mL', rest: ' — duas colheres de sopa', desc: 'Uma resposta de 500 tokens usa 0,015 mL — um terço de uma única gota d’água.', vsL: 'Nuvem fronteira: garrafa de 540 mL', vsR: '18× menos água' },
-          { tag: 'Equivalente em gasolina · 1M tokens', em: '1,9 mL', rest: ' — meia colher de chá', desc: 'Dez romances inteiros equivalem ao combustível para dirigir um carro por 22 metros.', vsL: 'Nuvem fronteira: ~34 mL (~400 m)', vsR: '18× menos combustível' },
-          { tag: 'Bateria de celular · 1M tokens', em: '1,1', rest: ' carga de smartphone', desc: 'Uma resposta custa 0,05% de bateria e US$ 0,00004 reais para servir.', vsL: 'Nuvem fronteira: ~20 cargas', vsR: '1,1 vs 20' },
+          { tag: 'Água de resfriamento · 1M tokens', em: '30 mL', rest: ' — duas colheres de sopa', desc: 'Uma resposta de 500 tokens usa 0,015 mL — um terço de uma única gota d’água.', vsL: 'Nuvem fronteira (~300 Wh): garrafa de 540 mL', vsR: '18× menos água' },
+          { tag: 'Equivalente em gasolina · 1M tokens', em: '1,9 mL', rest: ' — meia colher de chá', desc: 'Dez romances inteiros equivalem ao combustível para dirigir um carro por 22 metros.', vsL: 'Nuvem fronteira (~300 Wh): ~34 mL (~400 m)', vsR: '18× menos combustível' },
+          { tag: 'Bateria de celular · 1M tokens', em: '1,1', rest: ' carga de smartphone', desc: 'Uma resposta custa 0,05% de bateria e US$ 0,00004 para servir.', vsL: 'Nuvem fronteira (~300 Wh): ~20 cargas', vsR: '1,1 vs 20' },
           { tag: 'Cérebro humano · 1 resposta', em: '1,5 seg', rest: ' de pensamento humano', desc: 'Um cérebro humano opera em ~20W. Uma resposta gasta 30 joules — 1,5 segundo pensando.', vsL: 'Medido ao vivo em cada resposta', vsR: '30 J / resposta' },
         ],
       },
@@ -254,20 +262,22 @@ const I18N = {
         h2Accent: 'hoje?',
         sub: 'Buscado ao vivo de recibos assinados — cada métrica acompanha sua própria curva dia a dia automaticamente (o único lugar onde versões anteriores aparecem).',
         todayYes: 'Sim — o Alex evoluiu em',
+        todaySteady: 'Estável nos recibos de',
         steady: 'Estável',
         since: 'desde',
         updated: 'Ao vivo · atualizado',
-        metrics: ['Segue regras estritas', 'Português (ENEM)', 'Clareza de texto', 'Matemática multi-etapas', 'Energia / 1M tokens', 'Ciência avançada'],
+        metrics: ['Segue regras estritas', 'Português (ENEM)', 'Clareza de texto', 'Matemática multi-etapas', 'Energia / 1M (GPU pareada)', 'Ciência avançada'],
       },
     },
     caps: [
       { title: 'Segue regras exatas sem deslizar', desc: 'Passe 8 restrições rígidas de formato, contagem de palavras e JSON juntas sem errar uma.' },
       { title: 'Matemática complexa passo a passo', desc: 'Resolve questões difíceis de olimpíada e finanças sem chutar nem perder um sinal no meio.' },
-      { title: 'Português natural, direito e medicina', desc: 'Passa nas provas reais do ENEM, OAB e Revalida em português brasileiro natural.' },
+      { title: 'Português brasileiro natural e provas', desc: '94,5% no ENEM, 91,0% no BLUEX (FUVEST/UNICAMP), 58,5% na OAB (aprovado >=50%) e 96,5% no ASSIN 2.' },
       { title: 'Ciência pesada e profundidade técnica', desc: 'Resolve física, química e biologia nível doutorado onde busca rápida na web falha.' },
       { title: 'Lembra de uma sessão de 3 horas', desc: 'Envia um log real ruidoso de 3 horas de engenharia ao Alex e pede 3 decisões enterradas nas horas 1–3.' },
-      { title: 'Trabalhando sozinho no terminal', desc: 'Corrigindo bugs reais ponta a ponta dentro de containers Linux sem ajuda humana. Ponto de partida honesto: 1 em 10 hoje — foco #1 de treino.' },
+      { title: 'Trabalhando sozinho no terminal', desc: 'Rodada completa de 66 tarefas no Terminal-Bench 4.1 em containers Linux em andamento com 98,5%–99,2% de cache Radix. Nota oficial entra ao concluir 66/66.' },
     ],
+    sweepingLbl: 'Em curso…',
     tryMe: 'Testar ▸',
     inputPlaceholder: 'Pergunte qualquer coisa ao Alex…',
     tryTask: 'Testar tarefa',
@@ -289,18 +299,21 @@ const I18N = {
     heroPlay: 'Iniciar tour guiado de Alex',
     heroScroll: 'o desplázate para explorar ↓',
     heroPulsePrefix: 'Alex es más inteligente',
+    heroPulseSteady: 'Últimos recibos firmados',
     heroPulseLive: 'En vivo',
-    heroWakeDefault: '¡Hola! ¿Viste que subí +8,3 pts en reglas estrictas y +8,5 pts en ENEM? Tócame o desliza hacia abajo — te lo muestro en vivo.',
+    heroWakeDefault: '¡Hola! Tócame o desliza hacia abajo — te muestro mis últimos recibos verificados en vivo.',
+    heroWakeGains: (gainsStr, dateLbl) => `¡Hola! En los recibos del ${dateLbl} subí ${gainsStr}. Tócame o desliza hacia abajo — te muestro todo en vivo.`,
+    heroWakeSteady: (dateLbl) => `¡Hola! Mis recibos firmados del ${dateLbl} están verificados y en vivo. Tócame o desliza hacia abajo para explorarlos.`,
     sidebarKicker: 'Paradas del tour',
     autoTour: 'Auto-tour',
     pauseTour: 'Pausar tour',
     stops: ['Frontera', 'Costo real', 'Habilidades', 'Silicio', 'Energía', 'Evolución'],
     ctxSnippets: {
       frontier: '$0,03 vs $8/1M combinados',
-      'task-econ': '$0,12 y 8,5 min por tarea',
-      tasks: '96,7% mat · 94,5% ENEM · 10,6% terminal',
-      silicon: '99,3% caché · 169× más barato',
-      energy: '16,6 Wh · 30 mL agua · 1,9 mL combustible',
+      'task-econ': '~$0,12 y ~8,5 min est. por tarea',
+      tasks: '96,7% mat · 94,5% ENEM · TB4.1 en curso',
+      silicon: '65,1% roofline · 99,3% caché · 169× más barato',
+      energy: '16,6 Wh pared · 30 mL agua · 1,9 mL combustible',
       evolution: '+8,3 reglas estrictas · +8,5 ENEM',
     },
     scenes: {
@@ -316,7 +329,7 @@ const I18N = {
         eyebrow: '02 · Economía por tarea real',
         h2Pre: 'Cuánto cuesta completar un trabajo — y ',
         h2Accent: 'cuánto esperas',
-        sub: 'El precio por token oculta rodeos. Ambos gráficos miden terminar una tarea completa de benchmark de principio a fin.',
+        sub: 'El precio por token oculta rodeos. Los puntos de frontera son totales medidos por Artificial Analysis; Alex es estimado desde velocidad y precio medidos pendiente de corrida completa.',
         subTitles: ['Costo total por tarea (USD)', 'Tiempo para completar una tarea (min)'],
         subNotes: ['Izquierda es más barato · escala log', 'Izquierda es más rápido · lineal'],
         corners: ['MÁS BARATO', 'MÁS RÁPIDO'],
@@ -341,13 +354,13 @@ const I18N = {
         eyebrow: '05 · Energía y huella física',
         h2Pre: 'Diez novelas con ',
         h2Accent: 'media cucharadita',
-        sub: 'Un millón de tokens generados (~10 novelas o 2.000 respuestas largas) consume 16,6 Wh en la pared (PUE 1,15). Así se traduce a cosas cotidianas:',
+        sub: 'Un millón de tokens generados (~10 novelas o 2.000 respuestas largas) consume 16,6 Wh en la pared (14,45 Wh piso GPU en lote × PUE 1,15). Así se traduce a cosas cotidianas:',
         barTitle: 'Electricidad por 1M tokens generados (izquierda es más limpio)',
         gridFoot: 'Red hidroeléctrica de Brasil (90 gCO2e/kWh): 1,5 g CO2e por 1M tokens — menos que hervir media taza de té.',
         fp: [
-          { tag: 'Agua de enfriamiento · 1M tokens', em: '30 mL', rest: ' — dos cucharadas', desc: 'Una respuesta de 500 tokens usa 0,015 mL — un tercio de una sola gota.', vsL: 'Nube frontera: botella de 540 mL', vsR: '18× menos agua' },
-          { tag: 'Equivalente en gasolina · 1M tokens', em: '1,9 mL', rest: ' — media cucharadita', desc: 'Diez novelas completas equivalen al combustible para manejar un auto 22 metros.', vsL: 'Nube frontera: ~34 mL (~400 m)', vsR: '18× menos gasolina' },
-          { tag: 'Batería de teléfono · 1M tokens', em: '1,1', rest: ' cargas de smartphone', desc: 'Una respuesta usa 0,05% de batería y cuesta $0,00004 reales.', vsL: 'Nube frontera: ~20 cargas', vsR: '1,1 vs 20' },
+          { tag: 'Agua de enfriamiento · 1M tokens', em: '30 mL', rest: ' — dos cucharadas', desc: 'Una respuesta de 500 tokens usa 0,015 mL — un tercio de una sola gota.', vsL: 'Nube frontera (~300 Wh): botella de 540 mL', vsR: '18× menos agua' },
+          { tag: 'Equivalente en gasolina · 1M tokens', em: '1,9 mL', rest: ' — media cucharadita', desc: 'Diez novelas completas equivalen al combustible para manejar un auto 22 metros.', vsL: 'Nube frontera (~300 Wh): ~34 mL (~400 m)', vsR: '18× menos gasolina' },
+          { tag: 'Batería de teléfono · 1M tokens', em: '1,1', rest: ' cargas de smartphone', desc: 'Una respuesta usa 0,05% de batería y cuesta US$ 0,00004.', vsL: 'Nube frontera (~300 Wh): ~20 cargas', vsR: '1,1 vs 20' },
           { tag: 'Cerebro humano · 1 respuesta', em: '1,5 seg', rest: ' de pensamiento humano', desc: 'Un cerebro humano funciona a ~20W. Una respuesta consume 30 julios — 1,5 segundos pensando.', vsL: 'Medido en vivo en cada respuesta', vsR: '30 J / respuesta' },
         ],
       },
@@ -357,20 +370,22 @@ const I18N = {
         h2Accent: 'hoy?',
         sub: 'Obtenido en vivo de recibos firmados — cada métrica sigue su propia curva día a día automáticamente (el único lugar donde aparecen versiones previas).',
         todayYes: 'Sí — Alex mejoró el',
+        todaySteady: 'Estable en los recibos del',
         steady: 'Estable',
         since: 'desde',
         updated: 'En vivo · actualizado',
-        metrics: ['Sigue reglas estrictas', 'Portugués (ENEM)', 'Claridad al escribir', 'Matemáticas multi-paso', 'Energía / 1M tokens', 'Ciencia avanzada'],
+        metrics: ['Sigue reglas estrictas', 'Portugués (ENEM)', 'Claridad al escribir', 'Matemáticas multi-paso', 'Energía / 1M (GPU igualada)', 'Ciencia avanzada'],
       },
     },
     caps: [
       { title: 'Sigue reglas exactas sin fallar', desc: 'Dale 8 restricciones de formato, conteo de palabras y JSON a la vez sin cometer ni un desliz.' },
       { title: 'Matemáticas paso a paso sin adivinar', desc: 'Resuelve problemas de olimpiada y finanzas sin perder un signo en el camino.' },
-      { title: 'Portugués natural, derecho y medicina', desc: 'Aprueba exámenes reales de universidad, abogacía y medicina de Brasil en portugués natural.' },
+      { title: 'Portugués brasileño natural y exámenes', desc: '94,5% en ENEM, 91,0% en BLUEX (FUVEST/UNICAMP), 58,5% en OAB (aprobado >=50%) y 96,5% en ASSIN 2.' },
       { title: 'Ciencia difícil y profundidad técnica', desc: 'Resuelve física, química y biología nivel doctorado donde una búsqueda rápida falla.' },
       { title: 'Recuerda una sesión de 3 horas', desc: 'Envía un log real ruidoso de 3 horas de ingeniería a Alex y le pide 3 decisiones enterradas en las horas 1–3.' },
-      { title: 'Trabajando solo en la terminal', desc: 'Arreglando bugs reales dentro de contenedores Linux sin ayuda humana. Punto de partida honesto: 1 de 10 hoy — foco #1.' },
+      { title: 'Trabajando solo en la terminal', desc: 'Barrido en vivo de 66 tareas en Terminal-Bench 4.1 dentro de contenedores Linux con 98,5%–99,2% de caché Radix. La nota oficial se publica al completar 66/66.' },
     ],
+    sweepingLbl: 'En curso…',
     tryMe: 'Probar ▸',
     inputPlaceholder: 'Pregúntale a Alex lo que quieras…',
     tryTask: 'Probar tarea',
@@ -412,15 +427,16 @@ const CAPABILITIES = [
     ],
   },
   {
-    id: 'ptbr', badge: '94.5% ENEM', source: 'ENEM · OAB 91% · Revalida 96.5%', mode: 'instant',
+    id: 'ptbr', badge: '94.5% ENEM', source: 'ENEM 94.5% · BLUEX 91.0% · OAB 58.5% · ASSIN 2 96.5%', mode: 'instant',
     rows: [
       { name: 'GLM-5.3 320B', v: 96.0, color: COLORS.other },
-      { name: 'Alex', v: 94.5, color: COLORS.alex, alex: true },
-      { name: 'Qwen 4 35B-A3B', v: 86.0, color: COLORS.qwen },
+      { name: 'Alex v2', v: 94.5, color: COLORS.alex, alex: true },
+      { name: 'Alex v1', v: 86.0, color: COLORS.sol },
+      { name: 'Flint-v1.1', v: 81.5, color: COLORS.qwen },
     ],
     prompts: [
       'Questão estilo OAB: Um contrato de compra e venda assinado por jovem de 17 anos sem assistência dos pais é nulo ou anulável? Responda em português claro com o artigo do Código Civil.',
-      'Questão estilo Revalida: Paciente de 62 anos hipertenso chega ao pronto-socorro com dor torácica em aperto irradiada para o braço esquerdo há 40 minutos. Quais são as 3 primeiras condutas imediatas?',
+      'Questão estilo ENEM/BLUEX: Por que a matriz elétrica brasileira tem menor intensidade de carbono por kWh do que redes baseadas em carvão, e qual o principal risco climático dessa dependência? Responda em 3 frases objetivas.',
     ],
   },
   {
@@ -448,12 +464,12 @@ const CAPABILITIES = [
     ],
   },
   {
-    id: 'coding', badge: '10.6% · Training', early: true, source: 'Terminal-Bench 4 · 7/66', mode: 'think',
+    id: 'coding', badge: '66-task sweep live', early: true, source: 'Terminal-Bench 4.1 · 98.5–99.2% KV hit', mode: 'think',
     rows: [
-      { name: 'Gemini 4 Neon', v: 65.2, color: COLORS.opus },
-      { name: 'Gemini 4 Hydrogen', v: 55.1, color: COLORS.hydrogen },
-      { name: 'Qwen 4 35B-A3B', v: 21.2, color: COLORS.qwen },
-      { name: 'Alex (today)', v: 10.6, color: COLORS.alex, alex: true },
+      { name: 'Claude Code', v: 42.4, color: COLORS.opus },
+      { name: 'Opencode', v: 40.9, color: COLORS.hydrogen },
+      { name: 'DeepSeek Harness', v: 36.9, color: COLORS.deepseek },
+      { name: 'Alex 0.5.0', v: null, color: COLORS.alex, alex: true },
     ],
     prompts: [
       'A Linux container running as UID 1000 fails with EACCES writing to a mounted `/data/cache` volume owned by root. Give the cleanest 2-line fix without running the app as root.',
@@ -510,16 +526,30 @@ function makePlayIcon(paused = false) {
   return s
 }
 
-function computeTelemetry(promptTok, outTok, ttftMs, totalMs) {
-  const pTok = Math.max(0, Number(promptTok || 0))
-  const oTok = Math.max(1, Number(outTok || 1))
+function computeTelemetry(promptTok, outTok, ttftMs, elapsedMs, doneMeta = null, routeMeta = null) {
+  const pTok = Math.max(0, Number(doneMeta?.prompt_tokens ?? promptTok ?? 0))
+  const oTok = Math.max(1, Number(doneMeta?.completion_tokens ?? outTok ?? 1))
+  const totalMs = Math.max(1, Number(doneMeta?.elapsed_ms ?? elapsedMs ?? 1))
   const sec = Math.max(0.05, totalMs / 1000)
-  const tokPerS = +(oTok / sec).toFixed(1)
-  const realCostUsd = (pTok * 0.022 + oTok * 0.088) / 1_000_000
-  const energyMwh = +((oTok * 16.6 + pTok * 0.9) / 1_000).toFixed(2)
-  const joules = +(energyMwh * 3.6).toFixed(1)
+  const tokPerS = Number.isFinite(doneMeta?.tok_per_s) && doneMeta.tok_per_s > 0
+    ? +doneMeta.tok_per_s.toFixed(1)
+    : +(oTok / sec).toFixed(1)
+  const prices = doneMeta?.route_usd_per_1m ?? routeMeta?.route_usd_per_1m
+  const realCostUsd = Number.isFinite(doneMeta?.list_cost_usd) && doneMeta.list_cost_usd >= 0
+    ? doneMeta.list_cost_usd
+    : (prices && Number.isFinite(prices.input) && Number.isFinite(prices.output)
+      ? (pTok * prices.input + oTok * prices.output) / 1_000_000
+      : (pTok * 0.022 + oTok * 0.088) / 1_000_000)
+  const whPer1m = Number.isFinite(doneMeta?.wh_per_1m_out) && doneMeta.wh_per_1m_out > 0
+    ? doneMeta.wh_per_1m_out
+    : (Number.isFinite(routeMeta?.wh_per_1m_out) && routeMeta.wh_per_1m_out > 0 ? routeMeta.wh_per_1m_out : 14.45)
+  const energyWh = Number.isFinite(doneMeta?.energy_wh) && doneMeta.energy_wh > 0
+    ? doneMeta.energy_wh
+    : ((oTok + 0.35 * pTok) / 1_000_000) * whPer1m * 1.15
+  const energyMwh = +(energyWh * 1_000).toFixed(2)
+  const joules = +(energyWh * 3_600).toFixed(1)
   const brainSeconds = +(joules / 20).toFixed(2)
-  return { promptTok: pTok, outTok: oTok, tokPerS, ttftMs: Math.max(1, Math.round(ttftMs || totalMs)), realCostUsd, energyMwh, joules, brainSeconds }
+  return { promptTok: pTok, outTok: oTok, tokPerS, ttftMs: Math.max(1, Math.round(doneMeta?.ttft_ms ?? ttftMs ?? totalMs)), realCostUsd, energyMwh, joules, brainSeconds }
 }
 
 function detectInitialLang() {
@@ -549,6 +579,10 @@ export async function mountBenchTour() {
   let enteredStageOnce = false
   let programmaticScrollUntil = 0
   let narrateDebounce = null
+  let autoTourTimer = null
+  let fallbackSpeechTimer = null
+  let speechAbort = null
+  let chatInFlight = false
   let activeSeq = 0
   let lastStopKey = ''
   let benchData = null
@@ -557,6 +591,7 @@ export async function mountBenchTour() {
 
   // Audio playback + real frequency-band clay lip-sync
   let audioCtx = null
+  let mediaSourceNode = null
   let analyser = null
   let freqBuf = null
   let currentAudio = null
@@ -713,16 +748,49 @@ export async function mountBenchTour() {
     voiceBtn.classList.toggle('is-on', voiceEnabled)
   }
 
-  function stopAudio() {
+  function idleWhisperText() {
+    const L = I18N[lang] || I18N.en
+    if (currentStopIdx >= 0) {
+      const st = STOP_DEFS[currentStopIdx]
+      return L.whisperOn(st.num, L.stops[currentStopIdx])
+    }
+    return L.whisperIdle
+  }
+
+  function disconnectAudioNodes() {
+    if (mediaSourceNode) {
+      try { mediaSourceNode.disconnect() } catch { /* ignore */ }
+      mediaSourceNode = null
+    }
+    if (analyser) {
+      try { analyser.disconnect() } catch { /* ignore */ }
+      analyser = null
+    }
+    freqBuf = null
+  }
+
+  function stopAudio({ restoreWhisper = true } = {}) {
     speakSeq += 1
+    if (fallbackSpeechTimer) {
+      window.clearTimeout(fallbackSpeechTimer)
+      fallbackSpeechTimer = null
+    }
+    if (speechAbort) {
+      try { speechAbort.abort() } catch { /* ignore */ }
+      speechAbort = null
+    }
     if (currentAudio) {
       try { currentAudio.pause() } catch { /* ignore */ }
-      if (currentAudio._blobUrl) URL.revokeObjectURL(currentAudio._blobUrl)
+      if (currentAudio._blobUrl) {
+        try { URL.revokeObjectURL(currentAudio._blobUrl) } catch { /* ignore */ }
+      }
       currentAudio = null
     }
+    disconnectAudioNodes()
     pumping = false
     voiceLevel = 0
     alexPet.setSpeakingAmplitude(0)
+    if (restoreWhisper) alexPet.setWhisper(idleWhisperText())
   }
 
   function pumpAnalyser() {
@@ -762,41 +830,59 @@ export async function mountBenchTour() {
     window.requestAnimationFrame(pumpAnalyser)
   }
 
-  async function speakText(text, onEnded = null) {
-    if (!speechAvailable) {
-      if (onEnded) window.setTimeout(onEnded, 3600)
-      return
-    }
+  async function speakText(text, onEnded = null, { allowRetry = false } = {}) {
     const clean = String(text || '').replace(/```[\s\S]*?```/g, '').replace(/[`*_#]/g, '').trim().slice(0, 420)
     if (!clean) {
       if (onEnded) onEnded()
       return
     }
-    stopAudio()
+    stopAudio({ restoreWhisper: false })
     const mySeq = ++speakSeq
     const L = I18N[lang] || I18N.en
+    if (!speechAvailable && !allowRetry) {
+      alexPet.setWhisper(idleWhisperText())
+      if (onEnded) {
+        fallbackSpeechTimer = window.setTimeout(() => {
+          fallbackSpeechTimer = null
+          if (mySeq === speakSeq) onEnded()
+        }, 3600)
+      }
+      return
+    }
     alexPet.setWhisper(L.whisperSpeaking)
+    const ac = new AbortController()
+    speechAbort = ac
+    let blobUrl = null
     try {
       const res = await fetch(SPEECH_API_URL, {
         method: 'POST',
         credentials: 'omit',
+        signal: ac.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: clean, locale: L.localeApi, format: 'wav' }),
       })
+      if (speechAbort === ac) speechAbort = null
+      if (mySeq !== speakSeq) return
       if (res.status === 503) {
         speechAvailable = false
-        alexPet.setWhisper(L.whisperIdle)
-        if (onEnded) window.setTimeout(onEnded, 3600)
+        alexPet.setWhisper(idleWhisperText())
+        if (onEnded) {
+          fallbackSpeechTimer = window.setTimeout(() => {
+            fallbackSpeechTimer = null
+            if (mySeq === speakSeq) onEnded()
+          }, 3600)
+        }
         return
       }
-      if (!res.ok || mySeq !== speakSeq) {
-        alexPet.setWhisper(L.whisperIdle)
-        if (onEnded) onEnded()
+      if (!res.ok) {
+        alexPet.setWhisper(idleWhisperText())
+        if (onEnded && mySeq === speakSeq) onEnded()
         return
       }
+      speechAvailable = true
       const blob = await res.blob()
       if (mySeq !== speakSeq) return
-      const blobUrl = URL.createObjectURL(blob)
+      blobUrl = URL.createObjectURL(blob)
       const audio = new Audio(blobUrl)
       audio._blobUrl = blobUrl
       currentAudio = audio
@@ -805,33 +891,57 @@ export async function mountBenchTour() {
         audioCtx = new AC()
       }
       if (audioCtx.state === 'suspended') await audioCtx.resume()
-      const src = audioCtx.createMediaElementSource(audio)
+      if (mySeq !== speakSeq) {
+        stopAudio()
+        return
+      }
+      mediaSourceNode = audioCtx.createMediaElementSource(audio)
       analyser = audioCtx.createAnalyser()
       analyser.fftSize = 128
       freqBuf = new Uint8Array(analyser.frequencyBinCount)
-      src.connect(analyser)
+      mediaSourceNode.connect(analyser)
       analyser.connect(audioCtx.destination)
-      audio.addEventListener('ended', () => {
+      const finishPlayback = () => {
         if (currentAudio === audio) {
-          URL.revokeObjectURL(blobUrl)
+          if (audio._blobUrl) {
+            try { URL.revokeObjectURL(audio._blobUrl) } catch { /* ignore */ }
+          }
           currentAudio = null
+          disconnectAudioNodes()
           pumping = false
           voiceLevel = 0
           alexPet.setSpeakingAmplitude(0)
-          alexPet.setWhisper(L.whisperIdle)
-          if (onEnded) onEnded()
+          alexPet.setWhisper(idleWhisperText())
+          if (onEnded && mySeq === speakSeq) onEnded()
         }
-      })
+      }
+      audio.addEventListener('ended', finishPlayback, { once: true })
+      audio.addEventListener('error', finishPlayback, { once: true })
       await audio.play()
+      if (mySeq !== speakSeq) {
+        stopAudio()
+        return
+      }
       pumpAnalyser()
     } catch {
-      alexPet.setWhisper(L.whisperIdle)
-      if (onEnded) onEnded()
+      if (speechAbort === ac) speechAbort = null
+      if (blobUrl && (!currentAudio || currentAudio._blobUrl === blobUrl)) {
+        try { URL.revokeObjectURL(blobUrl) } catch { /* ignore */ }
+      }
+      if (currentAudio && currentAudio._blobUrl === blobUrl) currentAudio = null
+      disconnectAudioNodes()
+      pumping = false
+      voiceLevel = 0
+      alexPet.setSpeakingAmplitude(0)
+      if (mySeq === speakSeq) {
+        alexPet.setWhisper(idleWhisperText())
+        if (onEnded) onEnded()
+      }
     }
   }
 
   // 3. Safe DOM Message & Sentence Renderer (pure DOM nodes only)
-  function createMsgCard(role, { ctx = null, speakPrompt = '', withThinking = false } = {}) {
+  function createMsgCard(role, { ctx = null, speakPrompt = '' } = {}) {
     const box = el('div', { className: `bt-msg ${role}` })
     if (role === 'alex' && ctx) {
       const q = el('div', { className: 'bt-ctx-reply' }, [
@@ -841,19 +951,41 @@ export async function mountBenchTour() {
       box.append(q)
     }
 
-    let thinkDrawer = null
-    let thinkBody = null
-    if (withThinking) {
-      thinkDrawer = el('details', { className: 'bt-think-drawer' })
-      thinkDrawer.open = true
-      const sum = el('summary', {}, [(I18N[lang] || I18N.en).whisperThinking])
-      thinkBody = el('div', { className: 'bt-think-body' })
-      thinkDrawer.append(sum, thinkBody)
-      box.append(thinkDrawer)
-    }
-
     const body = el('div', { className: 'bt-msg-body' })
     box.append(body)
+
+    let thinkStatus = null
+    let thinkDrawer = null
+    let thinkBody = null
+    const showThinkingStatus = (label) => {
+      if (!thinkStatus && !thinkDrawer) {
+        thinkStatus = el('div', { className: 'bt-think-status' }, [label])
+        box.insertBefore(thinkStatus, body)
+      }
+    }
+    const clearThinkingStatus = () => {
+      if (thinkStatus) {
+        thinkStatus.remove()
+        thinkStatus = null
+      }
+    }
+    const appendReasoningText = (chunk, label) => {
+      clearThinkingStatus()
+      if (!thinkDrawer) {
+        thinkDrawer = el('details', { className: 'bt-think-drawer' })
+        thinkDrawer.open = true
+        const sum = el('summary', {}, [label])
+        thinkBody = el('div', { className: 'bt-think-body' })
+        thinkDrawer.append(sum, thinkBody)
+        box.insertBefore(thinkDrawer, body)
+      }
+      thinkBody.textContent += chunk
+      thinkBody.scrollTop = thinkBody.scrollHeight
+    }
+    const closeThinking = () => {
+      clearThinkingStatus()
+      if (thinkDrawer) thinkDrawer.open = false
+    }
 
     let speakBtn = null
     let tel = null
@@ -871,7 +1003,7 @@ export async function mountBenchTour() {
         voiceEnabled = true
         syncVoiceUI()
         const textToSpeak = speakBtn.dataset.text || speakPrompt
-        if (textToSpeak) speakText(textToSpeak)
+        if (textToSpeak) speakText(textToSpeak, null, { allowRetry: true })
       })
       if (speakPrompt) speakBtn.dataset.text = speakPrompt
       actions.append(speakBtn)
@@ -883,7 +1015,7 @@ export async function mountBenchTour() {
 
     feedEl.append(box)
     feedEl.scrollTop = feedEl.scrollHeight
-    return { box, body, speakBtn, thinkDrawer, thinkBody, tel }
+    return { box, body, speakBtn, tel, showThinkingStatus, appendReasoningText, closeThinking }
   }
 
   function renderTelemetry(telEl, t) {
@@ -1004,23 +1136,27 @@ export async function mountBenchTour() {
   // 4. Live Production Chat Stream via /api/alexandria/chat (SSE, zero-PII, credentials: omit)
   const chatHistory = []
   async function runLiveChat(userPrompt, { ctx = null, mode = 'instant', haystack = false, speakAfter = false } = {}) {
+    if (chatInFlight) return
+    chatInFlight = true
     setAutoTour(false)
-    stopAudio()
+    stopAudio({ restoreWhisper: false })
     const L = I18N[lang] || I18N.en
     const u = createMsgCard('user')
     u.body.textContent = userPrompt
 
     alexPet.setExpression('focused')
     alexPet.setWhisper(L.whisperThinking)
-    const a = createMsgCard('alex', { ctx, withThinking: mode === 'think' })
+    const a = createMsgCard('alex', { ctx })
+    if (mode === 'think') a.showThinkingStatus(L.whisperThinking)
     const renderer = createSentenceRenderer(a.body)
 
     const rawUserMsg = haystack ? `${buildCompactSessionLog()}\n\n---\n${userPrompt}` : userPrompt
     const langPrefix = lang === 'es' ? '[Responde en español natural] ' : ''
     const fullUserMsg = `${langPrefix}${rawUserMsg}`.slice(0, 1180)
-    if (!haystack) chatHistory.push({ role: 'user', content: fullUserMsg })
-    const payloadMsgs = (haystack ? [{ role: 'user', content: fullUserMsg }] : chatHistory.slice(-6))
-      .map(m => ({ role: m.role, content: String(m.content).slice(0, 1180) }))
+    const candidateHistory = haystack
+      ? [{ role: 'user', content: fullUserMsg }]
+      : [...chatHistory, { role: 'user', content: fullUserMsg }].slice(-6)
+    const payloadMsgs = candidateHistory.map(m => ({ role: m.role, content: String(m.content).slice(0, 1180) }))
     const apiModel = mode === 'think' ? 'alex-eco' : 'alex-voice'
     const apiEffort = mode === 'think' ? 'low' : 'off'
 
@@ -1029,6 +1165,7 @@ export async function mountBenchTour() {
     let answerText = ''
     let thinkText = ''
     let usage = null
+    let routeMeta = null
     let doneMeta = null
 
     try {
@@ -1042,73 +1179,83 @@ export async function mountBenchTour() {
       const reader = res.body.getReader()
       const dec = new TextDecoder()
       let buf = ''
+      const processLine = (raw) => {
+        const line = raw.trim()
+        if (!line.startsWith('data:')) return
+        const dataStr = line.slice(5).trim()
+        if (!dataStr || dataStr === '[DONE]') return
+        let ev
+        try { ev = JSON.parse(dataStr) } catch { return }
+        if (ev.type === 'meta') {
+          routeMeta = ev
+          if (ev.speech_enabled === false) speechAvailable = false
+        }
+        if (ev.type === 'thinking') {
+          if (!firstAt) firstAt = performance.now()
+          a.showThinkingStatus(L.whisperThinking)
+        }
+        const rDelta = ev.type === 'reasoning' ? ev.text : ev.choices?.[0]?.delta?.reasoning_content
+        const cDelta = ev.type === 'delta' ? ev.text : ev.choices?.[0]?.delta?.content
+        if (rDelta) {
+          if (!firstAt) firstAt = performance.now()
+          thinkText += rDelta
+          a.appendReasoningText(rDelta, L.whisperThinking)
+        }
+        if (cDelta) {
+          if (!firstAt) firstAt = performance.now()
+          if (!answerText) a.closeThinking()
+          answerText += cDelta
+          renderer.push(cDelta)
+        }
+        if (ev.usage) usage = ev.usage
+        if (ev.type === 'done') {
+          doneMeta = ev
+          if (ev.usage) usage = ev.usage
+        }
+      }
       while (true) {
         const { value, done } = await reader.read()
-        if (done) break
+        if (done) {
+          buf += dec.decode()
+          if (buf) for (const raw of buf.split('\n')) processLine(raw)
+          break
+        }
         buf += dec.decode(value, { stream: true })
         const lines = buf.split('\n')
         buf = lines.pop() || ''
-        for (const raw of lines) {
-          const line = raw.trim()
-          if (!line.startsWith('data:')) continue
-          const dataStr = line.slice(5).trim()
-          if (!dataStr || dataStr === '[DONE]') continue
-          let ev
-          try { ev = JSON.parse(dataStr) } catch { continue }
-          if (ev.type === 'meta' && ev.speech_enabled === false) speechAvailable = false
-          if (ev.type === 'thinking') {
-            if (!firstAt) firstAt = performance.now()
-            if (a.thinkBody && !thinkText) a.thinkBody.textContent = L.whisperThinking
-          }
-          const rDelta = ev.type === 'reasoning' ? ev.text : ev.choices?.[0]?.delta?.reasoning_content
-          const cDelta = ev.type === 'delta' ? ev.text : ev.choices?.[0]?.delta?.content
-          if (rDelta && a.thinkBody) {
-            if (!firstAt) firstAt = performance.now()
-            thinkText += rDelta
-            a.thinkBody.textContent = thinkText
-            a.thinkBody.scrollTop = a.thinkBody.scrollHeight
-          }
-          if (cDelta) {
-            if (!firstAt) firstAt = performance.now()
-            if (!answerText && a.thinkDrawer) {
-              a.thinkDrawer.open = false
-            }
-            answerText += cDelta
-            renderer.push(cDelta)
-          }
-          if (ev.usage) usage = ev.usage
-          if (ev.type === 'done') {
-            doneMeta = ev
-            if (ev.usage) usage = ev.usage
-          }
-        }
+        for (const raw of lines) processLine(raw)
       }
-      const totalMs = doneMeta?.total_ms || Math.max(1, Math.round(performance.now() - t0))
-      const ttftMs = doneMeta?.ttft_ms || (firstAt ? Math.round(firstAt - t0) : totalMs)
-      const pTok = doneMeta?.prompt_tokens || usage?.prompt_tokens || Math.max(80, Math.round(fullUserMsg.length / 4))
-      const oTok = doneMeta?.completion_tokens || usage?.completion_tokens || Math.max(12, Math.round((answerText.length + thinkText.length) / 4))
-      const tel = computeTelemetry(pTok, oTok, ttftMs, totalMs)
-      if (Number.isFinite(doneMeta?.tok_per_s) && doneMeta.tok_per_s > 0) tel.tokPerS = +doneMeta.tok_per_s.toFixed(1)
+      if (!doneMeta || !answerText) throw new Error('incomplete_stream')
+      a.closeThinking()
+      const elapsedMs = Math.max(1, Math.round(doneMeta.elapsed_ms ?? (performance.now() - t0)))
+      const ttftMs = doneMeta.ttft_ms ?? (firstAt ? Math.round(firstAt - t0) : elapsedMs)
+      const pTok = doneMeta.prompt_tokens ?? usage?.prompt_tokens ?? Math.max(80, Math.round(fullUserMsg.length / 4))
+      const oTok = doneMeta.completion_tokens ?? usage?.completion_tokens ?? Math.max(12, Math.round((answerText.length + thinkText.length) / 4))
+      const tel = computeTelemetry(pTok, oTok, ttftMs, elapsedMs, doneMeta, routeMeta)
       renderer.finish(() => renderTelemetry(a.tel, tel))
       alexPet.setExpression('pleased')
-      alexPet.setWhisper(L.whisperIdle)
-      if (answerText) {
-        if (!haystack) chatHistory.push({ role: 'assistant', content: answerText })
-        if (a.speakBtn) {
-          a.speakBtn.dataset.text = answerText
-          a.speakBtn.hidden = false
-        }
-        const looksCode = answerText.includes('```') || answerText.trim().startsWith('{')
-        if (voiceEnabled && speakAfter && !looksCode) speakText(answerText)
+      alexPet.setWhisper(idleWhisperText())
+      if (!haystack) {
+        chatHistory.push({ role: 'user', content: fullUserMsg })
+        chatHistory.push({ role: 'assistant', content: answerText })
       }
+      if (a.speakBtn) {
+        a.speakBtn.dataset.text = answerText
+        a.speakBtn.hidden = false
+      }
+      const looksCode = answerText.includes('```') || answerText.trim().startsWith('{')
+      if (voiceEnabled && speakAfter && !looksCode) speakText(answerText)
     } catch {
+      a.closeThinking()
       alexPet.setExpression('sad')
-      alexPet.setWhisper(L.whisperIdle)
+      alexPet.setWhisper(idleWhisperText())
       a.body.textContent = lang === 'pt-BR'
         ? 'Não consegui alcançar o servidor ao vivo agora. Tente novamente em instantes.'
         : lang === 'es'
           ? 'No pude conectar con el servidor en vivo ahora. Inténtalo de nuevo en un momento.'
           : 'Could not reach the live model right now. Please try again in a moment.'
+    } finally {
+      chatInFlight = false
     }
   }
 
@@ -1153,6 +1300,7 @@ export async function mountBenchTour() {
     const t0 = performance.now()
     let firstAt = 0
     let reply = ''
+    let routeMeta = null
     let doneMeta = null
     try {
       const res = await fetch(CHAT_API_URL, {
@@ -1171,46 +1319,65 @@ export async function mountBenchTour() {
       const reader = res.body.getReader()
       const dec = new TextDecoder()
       let buf = ''
+      const processLine = (raw) => {
+        const line = raw.trim()
+        if (!line.startsWith('data:')) return
+        const d = line.slice(5).trim()
+        if (!d || d === '[DONE]') return
+        let ev
+        try { ev = JSON.parse(d) } catch { return }
+        if (ev.type === 'meta') {
+          routeMeta = ev
+          if (ev.speech_enabled === false) speechAvailable = false
+        }
+        if (ev.type === 'done') doneMeta = ev
+        const chunk = ev.type === 'delta' ? ev.text : ev.choices?.[0]?.delta?.content
+        if (chunk) {
+          if (!firstAt) firstAt = performance.now()
+          reply += chunk
+          renderer.push(chunk)
+        }
+      }
       while (true) {
         const { value, done } = await reader.read()
-        if (done) break
-        if (seq !== activeSeq) return
+        if (seq !== activeSeq) {
+          reader.cancel().catch(() => {})
+          return
+        }
+        if (done) {
+          buf += dec.decode()
+          if (buf) for (const raw of buf.split('\n')) processLine(raw)
+          break
+        }
         buf += dec.decode(value, { stream: true })
         const lines = buf.split('\n')
         buf = lines.pop() || ''
-        for (const raw of lines) {
-          const line = raw.trim()
-          if (!line.startsWith('data:')) continue
-          const d = line.slice(5).trim()
-          if (!d || d === '[DONE]') continue
-          let ev
-          try { ev = JSON.parse(d) } catch { continue }
-          if (ev.type === 'meta' && ev.speech_enabled === false) speechAvailable = false
-          if (ev.type === 'done') doneMeta = ev
-          const chunk = ev.type === 'delta' ? ev.text : ev.choices?.[0]?.delta?.content
-          if (chunk) {
-            if (!firstAt) firstAt = performance.now()
-            reply += chunk
-            renderer.push(chunk)
-          }
-        }
+        for (const raw of lines) processLine(raw)
       }
       if (seq !== activeSeq) return
-      const totalMs = doneMeta?.total_ms || Math.max(1, Math.round(performance.now() - t0))
-      const ttftMs = doneMeta?.ttft_ms || (firstAt ? Math.round(firstAt - t0) : totalMs)
-      const tel = computeTelemetry(doneMeta?.prompt_tokens || 190, doneMeta?.completion_tokens || Math.max(12, Math.round(reply.length / 4)), ttftMs, totalMs)
-      if (Number.isFinite(doneMeta?.tok_per_s) && doneMeta.tok_per_s > 0) tel.tokPerS = +doneMeta.tok_per_s.toFixed(1)
+      if (!doneMeta || !reply) throw new Error('incomplete_stream')
+      const elapsedMs = Math.max(1, Math.round(doneMeta.elapsed_ms ?? (performance.now() - t0)))
+      const ttftMs = doneMeta.ttft_ms ?? (firstAt ? Math.round(firstAt - t0) : elapsedMs)
+      const tel = computeTelemetry(doneMeta.prompt_tokens ?? 190, doneMeta.completion_tokens ?? Math.max(12, Math.round(reply.length / 4)), ttftMs, elapsedMs, doneMeta, routeMeta)
       renderer.finish(() => renderTelemetry(card.tel, tel))
       alexPet.setExpression(stop.id === 'evolution' ? 'delighted' : 'pleased')
-      if (reply && card.speakBtn) {
+      alexPet.setWhisper(idleWhisperText())
+      if (card.speakBtn) {
         card.speakBtn.dataset.text = reply
         card.speakBtn.hidden = false
       }
-      if (reply && voiceEnabled) {
+      if (voiceEnabled) {
         speakText(reply, () => {
-          if (autoTour && autoNext) {
-            if (idx < STOP_DEFS.length - 1) window.setTimeout(() => { if (autoTour) jumpToStop(idx + 1, { autoNext: true }) }, 900)
-            else setAutoTour(false)
+          if (autoTour && autoNext && seq === activeSeq) {
+            if (idx < STOP_DEFS.length - 1) {
+              if (autoTourTimer) window.clearTimeout(autoTourTimer)
+              autoTourTimer = window.setTimeout(() => {
+                autoTourTimer = null
+                if (autoTour && seq === activeSeq) jumpToStop(idx + 1, { autoNext: true })
+              }, 900)
+            } else {
+              setAutoTour(false)
+            }
           }
         })
       }
@@ -1229,7 +1396,11 @@ export async function mountBenchTour() {
   const navUl = byId('bt-chapter-nav')
   clear(navUl)
   STOP_DEFS.forEach((s, idx) => {
-    const btn = el('button', { type: 'button', className: idx === 0 ? 'bt-chapter-btn is-active' : 'bt-chapter-btn' }, [
+    const btn = el('button', {
+      type: 'button',
+      className: idx === 0 ? 'bt-chapter-btn is-active' : 'bt-chapter-btn',
+      'aria-current': idx === 0 ? 'step' : null,
+    }, [
       el('span', { className: 'bt-chapter-icon' }, [makeStopIcon(s.icon)]),
       el('span', { className: 'bt-chapter-meta' }, [
         el('small', {}, [s.num]),
@@ -1242,6 +1413,17 @@ export async function mountBenchTour() {
 
   const panels = [...document.querySelectorAll('.bt-scene[data-scene]')]
 
+  function syncSceneInert() {
+    const isDesktop = window.innerWidth > 1120
+    const activeIdx = Math.max(0, currentStopIdx)
+    panels.forEach((p, i) => {
+      p.inert = isDesktop && i !== activeIdx
+    })
+    if (heroAlex) {
+      heroAlex.inert = isDesktop && heroAlex.classList.contains('is-handed-off')
+    }
+  }
+
   function stopScrollTop(idx) {
     const trackTop = track.getBoundingClientRect().top + window.scrollY
     const usable = Math.max(1, track.offsetHeight - window.innerHeight)
@@ -1249,14 +1431,25 @@ export async function mountBenchTour() {
   }
 
   function setAutoTour(on) {
-    autoTour = on
+    const wasOn = autoTour
+    autoTour = Boolean(on)
+    if (!autoTour) {
+      if (autoTourTimer) {
+        window.clearTimeout(autoTourTimer)
+        autoTourTimer = null
+      }
+      if (wasOn) activeSeq += 1
+    }
     const btn = byId('bt-auto-btn')
     const lbl = byId('bt-auto-label')
     const icoHost = byId('bt-auto-ico')
     const L = I18N[lang] || I18N.en
-    if (btn) btn.classList.toggle('is-on', on)
-    if (lbl) lbl.textContent = on ? L.pauseTour : L.autoTour
-    if (icoHost) icoHost.replaceChildren(makePlayIcon(on))
+    if (btn) {
+      btn.classList.toggle('is-on', autoTour)
+      btn.setAttribute('aria-pressed', String(autoTour))
+    }
+    if (lbl) lbl.textContent = autoTour ? L.pauseTour : L.autoTour
+    if (icoHost) icoHost.replaceChildren(makePlayIcon(autoTour))
   }
 
   function activateStop(idx, { immediate = false, autoNext = false } = {}) {
@@ -1267,8 +1460,11 @@ export async function mountBenchTour() {
     navUl.querySelectorAll('.bt-chapter-btn').forEach((b, i) => {
       b.classList.toggle('is-active', i === idx)
       b.classList.toggle('is-visited', i < idx)
+      if (i === idx) b.setAttribute('aria-current', 'step')
+      else b.removeAttribute('aria-current')
     })
     panels.forEach((p, i) => p.classList.toggle('is-on', i === idx))
+    syncSceneInert()
     window.clearTimeout(narrateDebounce)
     const delay = immediate ? 80 : (voiceEnabled ? 460 : 240)
     narrateDebounce = window.setTimeout(() => {
@@ -1276,15 +1472,17 @@ export async function mountBenchTour() {
     }, delay)
   }
 
-  function jumpToStop(idx, { autoNext = false } = {}) {
+  function jumpToStop(idx, { autoNext = false, instant = false } = {}) {
     const clamped = Math.max(0, Math.min(STOP_DEFS.length - 1, idx))
-    programmaticScrollUntil = performance.now() + 750
+    const behavior = (instant || reduceMotion) ? 'auto' : 'smooth'
+    programmaticScrollUntil = instant ? 0 : performance.now() + 750
     if (window.innerWidth <= 1120) {
-      panels[clamped]?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' })
+      panels[clamped]?.scrollIntoView({ behavior, block: 'start' })
     } else {
-      window.scrollTo({ top: stopScrollTop(clamped), behavior: reduceMotion ? 'auto' : 'smooth' })
+      window.scrollTo({ top: stopScrollTop(clamped), behavior })
     }
     activateStop(clamped, { immediate: true, autoNext })
+    if (instant) onScroll()
   }
 
   function onScroll() {
@@ -1292,7 +1490,11 @@ export async function mountBenchTour() {
     const usable = Math.max(1, track.offsetHeight - window.innerHeight)
     const clamped = Math.max(0, Math.min(1, (-trackRect.top) / usable))
     scrollProgress = clamped
-    if (heroAlex) heroAlex.classList.toggle('is-handed-off', trackRect.top < window.innerHeight * 0.85)
+    if (heroAlex) {
+      const handedOff = trackRect.top < window.innerHeight * 0.85
+      heroAlex.classList.toggle('is-handed-off', handedOff)
+      heroAlex.inert = window.innerWidth > 1120 && handedOff
+    }
     const spineFill = byId('bt-spine-fill')
     if (spineFill) spineFill.style.height = `${(clamped * 100).toFixed(1)}%`
     if (performance.now() < programmaticScrollUntil) return
@@ -1308,8 +1510,13 @@ export async function mountBenchTour() {
     }
   }
   window.addEventListener('scroll', onScroll, { passive: true })
+  window.addEventListener('resize', syncSceneInert, { passive: true })
   window.addEventListener('wheel', () => { if (autoTour) setAutoTour(false) }, { passive: true })
   window.addEventListener('touchstart', () => { if (autoTour) setAutoTour(false) }, { passive: true })
+  window.addEventListener('pagehide', () => {
+    setAutoTour(false)
+    stopAudio({ restoreWhisper: false })
+  })
 
   // 6. Charts (Pareto Frontier, Task Cost/Time, Mini-Lollipop Skill Cards, Daily Growth Sparklines)
   function renderScatter(hostId, readoutId, cfg) {
@@ -1419,11 +1626,11 @@ export async function mountBenchTour() {
       ],
     })
     renderScatter('bt-pareto-cost', null, {
-      W: 350, H: 230, compact: true, pad: { top: 20, right: 16, bottom: 28, left: 34 },
+      W: 350, H: 230, compact: true, pad: { top: 20, right: 20, bottom: 28, left: 34 },
       aria: 'Total cost per task', cornerLabel: L.scenes['task-econ'].corners[0],
       logX: true, xMin: 0.08, xMax: 10, yMin: 15, yMax: 66, xTicks: [0.1, 0.5, 1, 3, 6], fmtX: v => `$${v < 1 ? v.toFixed(2) : v}`,
       points: [
-        { id: 'alex', name: 'Alex ~$0.12', x: 0.12, y: 24.75, color: COLORS.alex, frontier: true, dx: 0, dy: 16, anchor: 'start' },
+        { id: 'alex', name: 'Alex ~$0.12 (est.)', x: 0.12, y: 24.75, color: COLORS.alex, frontier: true, dx: 0, dy: 16, anchor: 'start' },
         { id: 'qwen', name: 'Qwen 4 $0.55', x: 0.55, y: 24.71, color: COLORS.qwen, frontier: false, dx: 0, dy: 16, anchor: 'middle' },
         { id: 'step5', name: 'Step 5', x: 1.48, y: 40.4, color: COLORS.other, frontier: true, dx: 9, dy: 4, anchor: 'start' },
         { id: 'hydrogen', name: 'Hydrogen $3.16', x: 3.16, y: 54.07, color: COLORS.hydrogen, frontier: true, dx: -9, dy: 3, anchor: 'end' },
@@ -1432,13 +1639,13 @@ export async function mountBenchTour() {
       ],
     })
     renderScatter('bt-pareto-time', null, {
-      W: 350, H: 230, compact: true, pad: { top: 20, right: 16, bottom: 28, left: 34 },
+      W: 350, H: 230, compact: true, pad: { top: 20, right: 20, bottom: 28, left: 34 },
       aria: 'Time per task', cornerLabel: L.scenes['task-econ'].corners[1],
       logX: false, xMin: 0, xMax: 40, yMin: 15, yMax: 66, xTicks: [0, 10, 20, 30, 40], fmtX: v => `${v}m`,
       points: [
         { id: 'beam', name: 'Beam', x: 1.6, y: 17.66, color: COLORS.other, frontier: true, dx: 9, dy: 4, anchor: 'start' },
         { id: 'step5', name: 'Step 5', x: 7.7, y: 40.4, color: COLORS.other, frontier: true, dx: 9, dy: 4, anchor: 'start' },
-        { id: 'alex', name: 'Alex ~8.5m', x: 8.5, y: 24.75, color: COLORS.alex, frontier: false, dx: 0, dy: 16, anchor: 'middle' },
+        { id: 'alex', name: 'Alex ~8.5m (est.)', x: 8.5, y: 24.75, color: COLORS.alex, frontier: false, dx: 0, dy: 16, anchor: 'middle' },
         { id: 'qwen', name: 'Qwen 4 15.8m', x: 15.8, y: 24.71, color: COLORS.qwen, frontier: false, dx: 8, dy: 4, anchor: 'start' },
         { id: 'hydrogen', name: 'Hydrogen 15.8m', x: 15.8, y: 54.07, color: COLORS.hydrogen, frontier: true, dx: 9, dy: 3, anchor: 'start' },
         { id: 'neon', name: 'Neon 26.2m', x: 26.2, y: 61.55, color: COLORS.opus, frontier: true, dx: -9, dy: 4, anchor: 'end' },
@@ -1463,20 +1670,24 @@ export async function mountBenchTour() {
       ])
       const rowH = 17
       const padT = 4
-      const W = 310
+      const W = 320
       const H = padT + cap.rows.length * rowH + 2
-      const xStart = 122
-      const xEnd = 266
+      const xStart = 120
+      const xEnd = 250
       const svg = svgEl('svg', { class: 'bt-mini-svg', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${copy.title} comparison` })
       cap.rows.forEach((r, i) => {
         const y = padT + i * rowH + 8.5
-        const px = xStart + (r.v / 100) * (xEnd - xStart)
-        svg.append(svgEl('text', { x: xStart - 8, y: y + 3.5, 'text-anchor': 'end', fill: r.alex ? 'var(--gold-ink)' : 'var(--text-muted)', 'font-family': r.alex ? 'var(--mono)' : 'var(--interface)', 'font-size': 10.2, 'font-weight': r.alex ? 700 : 500 }, [r.name]))
-        svg.append(svgEl('line', { x1: xStart, y1: y, x2: xEnd, y2: y, stroke: 'var(--line)', 'stroke-width': 1.4 }))
-        svg.append(svgEl('line', { x1: xStart, y1: y, x2: px, y2: y, stroke: r.color, 'stroke-width': r.alex ? 2.3 : 1.5, opacity: r.alex ? 0.9 : 0.55 }))
-        if (r.alex) svg.append(svgEl('rect', { x: px - 4.2, y: y - 4.2, width: 8.4, height: 8.4, rx: 1.5, fill: r.color, stroke: 'var(--surface)', 'stroke-width': 1.4, transform: `rotate(45 ${px} ${y})` }))
-        else svg.append(svgEl('circle', { cx: px, cy: y, r: 3.8, fill: r.color }))
-        svg.append(svgEl('text', { x: xEnd + 8, y: y + 3.5, 'text-anchor': 'start', fill: r.alex ? 'var(--gold-ink)' : 'var(--text-muted)', 'font-family': 'var(--mono)', 'font-size': 10.2, 'font-weight': r.alex ? 700 : 500 }, [`${r.v}%`]))
+        svg.append(svgEl('text', { x: xStart - 8, y: y + 3.5, 'text-anchor': 'end', fill: r.alex ? 'var(--gold-ink)' : 'var(--text-muted)', 'font-family': r.alex ? 'var(--mono)' : 'var(--interface)', 'font-size': 10, 'font-weight': r.alex ? 700 : 500 }, [r.name]))
+        svg.append(svgEl('line', { x1: xStart, y1: y, x2: xEnd, y2: y, stroke: 'var(--line)', 'stroke-width': 1.4, 'stroke-dasharray': r.v === null ? '3 3' : null }))
+        if (r.v !== null) {
+          const px = xStart + (r.v / 100) * (xEnd - xStart)
+          svg.append(svgEl('line', { x1: xStart, y1: y, x2: px, y2: y, stroke: r.color, 'stroke-width': r.alex ? 2.3 : 1.5, opacity: r.alex ? 0.9 : 0.55 }))
+          if (r.alex) svg.append(svgEl('rect', { x: px - 4.2, y: y - 4.2, width: 8.4, height: 8.4, rx: 1.5, fill: r.color, stroke: 'var(--surface)', 'stroke-width': 1.4, transform: `rotate(45 ${px} ${y})` }))
+          else svg.append(svgEl('circle', { cx: px, cy: y, r: 3.8, fill: r.color }))
+          svg.append(svgEl('text', { x: xEnd + 8, y: y + 3.5, 'text-anchor': 'start', fill: r.alex ? 'var(--gold-ink)' : 'var(--text-muted)', 'font-family': 'var(--mono)', 'font-size': 10, 'font-weight': r.alex ? 700 : 500 }, [`${r.v}%`]))
+        } else {
+          svg.append(svgEl('text', { x: xEnd + 8, y: y + 3.5, 'text-anchor': 'start', fill: 'var(--gold-ink)', 'font-family': 'var(--mono)', 'font-size': 9.4, 'font-weight': 600 }, [L.sweepingLbl]))
+        }
       })
       const tryBtn = el('button', { type: 'button', className: 'bt-try-btn' }, [L.tryMe])
       tryBtn.addEventListener('click', () => {
@@ -1511,36 +1722,61 @@ export async function mountBenchTour() {
         gpqa: m.gpqa_diamond_pct ?? null,
         enem: m.ptbr_enem_200_pct ?? null,
         clarity: m.unslop_clarity_pct ?? null,
-        wh: m.batched_nvfp4_floor_wh_per_1m ?? m.wh_per_1m_out ?? null,
+        // Keep one consistent GPU-matched serving regime across dates (no mixing with batched NVFP4 floor)
+        wh: m.wh_per_1m_out ?? null,
       })
     }
     const days = [...byDate.values()].sort((a, b) => a.iso.localeCompare(b.iso))
     if (!days.length) return
     const latest = days[days.length - 1]
     const prev = days[days.length - 2] || latest
+    const GAIN_SPECS = [
+      { key: 'ifbench', label: 'IFBench', unit: 'pts', lowerBetter: false },
+      { key: 'enem', label: 'ENEM', unit: 'pts', lowerBetter: false },
+      { key: 'clarity', label: 'Clarity', unit: 'pts', lowerBetter: false },
+      { key: 'aime', label: 'AIME', unit: 'pts', lowerBetter: false },
+      { key: 'gpqa', label: 'GPQA', unit: 'pts', lowerBetter: false },
+      { key: 'wh', label: 'Energy', unit: 'Wh', lowerBetter: true },
+    ]
     const gains = []
-    if (latest.ifbench && prev.ifbench && latest.ifbench > prev.ifbench) gains.push(`+${(latest.ifbench - prev.ifbench).toFixed(1)} pts IFBench`)
-    if (latest.enem && prev.enem && latest.enem > prev.enem) gains.push(`+${(latest.enem - prev.enem).toFixed(1)} pts ENEM`)
+    for (const gs of GAIN_SPECS) {
+      if (latest[gs.key] == null || prev[gs.key] == null) continue
+      const diff = latest[gs.key] - prev[gs.key]
+      const improved = gs.lowerBetter ? diff < -0.05 : diff > 0.05
+      if (improved) {
+        gains.push(`${diff > 0 ? '+' : ''}${diff.toFixed(1)} ${gs.unit} ${gs.label}`)
+      }
+    }
 
     const pulseText = byId('bt-hero-pulse-text')
     if (pulseText) {
       pulseText.replaceChildren(
-        el('strong', {}, [L.heroPulsePrefix]),
-        document.createTextNode(` · ${gains.join(' & ') || L.heroPulseLive}`),
+        el('strong', {}, [gains.length ? L.heroPulsePrefix : L.heroPulseSteady]),
+        document.createTextNode(gains.length ? ` · ${gains.slice(0, 2).join(' & ')}` : ` · ${latest.label}`),
       )
     }
     const pulseDate = byId('bt-hero-pulse-date')
     if (pulseDate) pulseDate.textContent = `${latest.label} · ${L.heroPulseLive}`
+    const heroWake = byId('bt-hero-wake')
+    if (heroWake) {
+      heroWake.textContent = gains.length
+        ? L.heroWakeGains(gains.slice(0, 2).join(' & '), latest.label)
+        : L.heroWakeSteady(latest.label)
+    }
 
     const banner = byId('bt-today-banner')
     if (banner) {
       banner.replaceChildren(
         el('div', { className: 'bt-today-left' }, [
           el('span', { className: 'bt-pulse-dot', 'aria-hidden': 'true' }),
-          el('span', {}, [
-            el('strong', {}, [`${L.scenes.evolution.todayYes} ${latest.label}: `]),
-            document.createTextNode(gains.join(' & ')),
-          ]),
+          el('span', {}, gains.length
+            ? [
+                el('strong', {}, [`${L.scenes.evolution.todayYes} ${latest.label}: `]),
+                document.createTextNode(gains.join(' & ')),
+              ]
+            : [
+                el('strong', {}, [`${L.scenes.evolution.todaySteady} ${latest.label}`]),
+              ]),
         ]),
         el('span', { className: 'bt-today-meta' }, [`${L.scenes.evolution.updated} ${latest.iso}`]),
       )
@@ -1723,7 +1959,7 @@ export async function mountBenchTour() {
     else narrateStop(STOP_DEFS[Math.max(0, currentStopIdx)].id, { forceSpeak: true })
   }
   voiceBtn?.addEventListener('click', toggleVoice)
-  stopVoiceBtn?.addEventListener('click', () => { setAutoTour(false); stopAudio() })
+  stopVoiceBtn?.addEventListener('click', () => { activeSeq += 1; setAutoTour(false); stopAudio() })
   byId('bt-alex-perch')?.addEventListener('click', () => {
     alexPet.touch()
     alexPet.setExpression('pleased')
@@ -1773,6 +2009,7 @@ export async function mountBenchTour() {
 
   applyLanguage(lang)
   syncVoiceUI()
+  syncSceneInert()
   onScroll()
 
   // Load bundled alex-bench.json immediately + silently hydrate live metrics on HTTPS via mountRefresh
@@ -1790,9 +2027,16 @@ export async function mountBenchTour() {
     },
   )
 
-  // Deep link support: /alexandria/benchmarks/#context-tax jumps cleanly to Stop 04 Silicon
-  if (window.location.hash === '#context-tax') {
-    enteredStageOnce = true
-    jumpToStop(3, { autoNext: false })
+  // Deep link support: #context-tax -> Stop 04 Silicon, #knowledge-areas -> Stop 03 Real Skills
+  const handleHash = () => {
+    if (window.location.hash === '#context-tax') {
+      enteredStageOnce = true
+      jumpToStop(3, { autoNext: false, instant: true })
+    } else if (window.location.hash === '#knowledge-areas') {
+      enteredStageOnce = true
+      jumpToStop(2, { autoNext: false, instant: true })
+    }
   }
+  handleHash()
+  window.addEventListener('hashchange', handleHash)
 }

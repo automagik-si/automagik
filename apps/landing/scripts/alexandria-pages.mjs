@@ -293,7 +293,7 @@ const benchmarks = `    <canvas id="bt-field" class="bt-field" aria-hidden="true
           <img src="/alexandria/assets/alex-rest-2x.webp" alt="Alex clay companion" width="216" height="214">
         </button>
         <span id="bt-hero-hint" class="bt-hero-hint">Live · Interactive</span>
-        <p id="bt-hero-wake" class="bt-hero-wake">Hey! Did you see I jumped +8.3 pts on strict rules and +8.5 pts on ENEM in my latest run? Tap me or scroll down — I’ll walk you through it.</p>
+        <p id="bt-hero-wake" class="bt-hero-wake">Hey! Tap me or scroll down — I’ll walk you through my latest signed benchmark receipts live.</p>
       </div>
     </header>
 
@@ -325,7 +325,7 @@ const benchmarks = `    <canvas id="bt-field" class="bt-field" aria-hidden="true
           <section class="bt-scene" data-scene="task-econ" aria-labelledby="bt-h-task-econ">
             <p class="bt-eyebrow">02 · Real task economics</p>
             <h2 id="bt-h-task-econ">What finishing a job costs — and <i>how long you wait</i></h2>
-            <p class="bt-scene-sub">Token prices hide rambling. Both charts measure completing an entire benchmark task from start to finish.</p>
+            <p class="bt-scene-sub">Token prices hide rambling. Frontier points are measured Artificial Analysis task totals; Alex is estimated from measured speed and pricing pending full AA run.</p>
             <div class="bt-dual-grid">
               <div class="bt-chart-card">
                 <div class="bt-sub-head">
@@ -344,7 +344,7 @@ const benchmarks = `    <canvas id="bt-field" class="bt-field" aria-hidden="true
             </div>
           </section>
 
-          <section class="bt-scene" data-scene="tasks" aria-labelledby="bt-h-tasks">
+          <section class="bt-scene" data-scene="tasks" id="knowledge-areas" aria-labelledby="bt-h-tasks">
             <p class="bt-eyebrow">03 · Real-world skills</p>
             <h2 id="bt-h-tasks">What Alex is actually good at — <i>test it live</i></h2>
             <p class="bt-scene-sub">No vanity metrics. Plain human tasks, clean visual comparisons, and a live Try me button that runs a real random test on Alex right now.</p>
@@ -384,13 +384,13 @@ const benchmarks = `    <canvas id="bt-field" class="bt-field" aria-hidden="true
           <section class="bt-scene" data-scene="energy" aria-labelledby="bt-h-energy">
             <p class="bt-eyebrow">05 · Energy &amp; physical footprint</p>
             <h2 id="bt-h-energy">Ten novels on <i>half a teaspoon</i></h2>
-            <p class="bt-scene-sub">One million output tokens (~10 novels or 2,000 long answers) burns 16.6 Wh at the wall (1.15 PUE). Here is what that looks like in things people actually know:</p>
+            <p class="bt-scene-sub">One million output tokens (~10 novels or 2,000 long answers) burns 16.6 Wh at the wall (14.45 Wh batched GPU floor × 1.15 PUE). Here is what that looks like in things people actually know:</p>
             <div class="bt-en-strip">
               <p id="bt-en-bar-title" class="bt-en-strip-title">Wall-plug electricity per 1M output tokens (left is cleaner)</p>
               <div class="bt-en-bars">
                 <div class="bt-en-row is-alex"><span>Alex</span><div class="bt-en-track"><div class="bt-en-fill"></div></div><span>16.6 Wh</span></div>
                 <div class="bt-en-row"><span>Open peer</span><div class="bt-en-track"><div class="bt-en-fill is-peer"></div></div><span>~80 Wh</span></div>
-                <div class="bt-en-row"><span>Frontier cloud</span><div class="bt-en-track"><div class="bt-en-fill is-cloud"></div></div><span>~260 Wh</span></div>
+                <div class="bt-en-row"><span>Frontier cloud</span><div class="bt-en-track"><div class="bt-en-fill is-cloud"></div></div><span>~300 Wh</span></div>
               </div>
               <p id="bt-en-grid-foot" class="bt-en-foot">Brazil hydro-heavy grid (90 gCO2e/kWh): 1.5 g CO2e per 1M tokens — less than boiling half a cup of tea.</p>
             </div>
@@ -399,19 +399,19 @@ const benchmarks = `    <canvas id="bt-field" class="bt-field" aria-hidden="true
                 <span class="bt-fp-tag">Cooling water · 1M tokens</span>
                 <p class="bt-fp-val"><em>30 mL</em> — two tablespoons</p>
                 <p class="bt-fp-desc">One 500-token answer uses 0.015 mL — a third of a single drop of water.</p>
-                <div class="bt-fp-vs"><span>Frontier cloud: 540 mL bottle</span><strong>18× less water</strong></div>
+                <div class="bt-fp-vs"><span>Frontier cloud (~300 Wh): 540 mL bottle</span><strong>18× less water</strong></div>
               </article>
               <article class="bt-fp-card">
                 <span class="bt-fp-tag">Gasoline equivalent · 1M tokens</span>
                 <p class="bt-fp-val"><em>1.9 mL</em> — half a teaspoon</p>
                 <p class="bt-fp-desc">Ten full novels of output equals the fuel to drive an average car 22 meters.</p>
-                <div class="bt-fp-vs"><span>Frontier cloud: ~34 mL (~400 m)</span><strong>18× less fuel</strong></div>
+                <div class="bt-fp-vs"><span>Frontier cloud (~300 Wh): ~34 mL (~400 m)</span><strong>18× less fuel</strong></div>
               </article>
               <article class="bt-fp-card">
                 <span class="bt-fp-tag">Phone battery · 1M tokens</span>
                 <p class="bt-fp-val"><em>1.1</em> smartphone charges</p>
                 <p class="bt-fp-desc">One reply costs 0.05% of a phone battery and $0.00004 to serve.</p>
-                <div class="bt-fp-vs"><span>Frontier cloud: ~20 phone charges</span><strong>1.1 vs 20</strong></div>
+                <div class="bt-fp-vs"><span>Frontier cloud (~300 Wh): ~20 phone charges</span><strong>1.1 vs 20</strong></div>
               </article>
               <article class="bt-fp-card">
                 <span class="bt-fp-tag">Human brain · 1 reply</span>

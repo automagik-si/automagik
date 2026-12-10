@@ -4661,8 +4661,11 @@ test('Alex-Bench Guided Tour preserves CSP safety, EN/PT-BR/ES SVG flags, clean 
   const js = read('./alexandria/bench-tour.js')
   assert.doesNotMatch(js, /\b(?:innerHTML|outerHTML|insertAdjacentHTML|D[1-9]|GTM|rail|lanes?)\b/i)
   assert.doesNotMatch(js, /[\u{1F300}-\u{1FAFF}]/u)
-  assert.doesNotMatch(html, /Drama\s*3|[\u{1F300}-\u{1FAFF}]/iu)
+  assert.doesNotMatch(js, /OAB 91%|Revalida 96\.5%|65\.1% lower energy|energy -58%|US\$ 0,00004 reais|\$0,00004 reales|7\/66/i)
+  assert.doesNotMatch(html, /Drama\s*3|[\u{1F300}-\u{1FAFF}]|~260 Wh/iu)
   assert.ok(html.includes('id="context-tax"'), 'preserves #context-tax deep link anchor')
+  assert.ok(html.includes('id="knowledge-areas"'), 'preserves #knowledge-areas deep link anchor')
+  assert.ok(html.includes('~300 Wh'), 'Stop 05 bar aligns with 18x (~300 Wh) physical cards')
   assert.ok(html.includes('id="methodology-drawer"'), 'keeps collapsible receipts drawer')
   assert.ok(html.includes('Built with Fish Audio'), 'keeps quiet Fish Audio attribution in drawer')
   for (const code of ['pt-BR', 'en', 'es']) {

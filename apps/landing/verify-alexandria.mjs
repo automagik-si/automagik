@@ -1175,7 +1175,7 @@ async function captureQA(browser, origin) {
   const shots = []
   for (const theme of ['night', 'day']) {
     for (const [width, height] of [[1440, 900], [390, 844]]) {
-      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: width < 600 ? 2 : 1 })
+      const context = await browser.newContext({ locale: 'en-US', viewport: { width, height }, deviceScaleFactor: width < 600 ? 2 : 1 })
       try {
         await context.addInitScript(value => { try { localStorage.setItem('alexandria-theme', value) } catch {} }, theme)
         const page = await context.newPage()
@@ -1256,7 +1256,7 @@ async function captureQA(browser, origin) {
         }
         await page.goto(origin + '/alexandria/benchmarks/', { waitUntil: 'networkidle' })
         await page.locator('#bt-pareto-price svg.bt-chart-svg').waitFor()
-        await page.locator('#bt-cap-grid .bt-cap-card').first().waitFor()
+        await page.locator('#bt-cap-grid .bt-cap-card').first().waitFor({ state: 'attached' })
         await page.evaluate(() => document.fonts.ready)
         await page.waitForTimeout(300)
         await shot('benchmarks')
@@ -1584,10 +1584,10 @@ async function verifyModels(page, context, desktop) {
 
 async function verifyBenchmarks(page, context, desktop, origin) {
   await page.locator('#bt-pareto-price svg.bt-chart-svg').waitFor()
-  await page.locator('#bt-pareto-cost svg.bt-chart-svg').waitFor()
-  await page.locator('#bt-pareto-time svg.bt-chart-svg').waitFor()
-  await page.locator('#bt-cap-grid .bt-cap-card').first().waitFor()
-  await page.locator('#bt-evo-grid .bt-evo-card').first().waitFor()
+  await page.locator('#bt-pareto-cost svg.bt-chart-svg').waitFor({ state: 'attached' })
+  await page.locator('#bt-pareto-time svg.bt-chart-svg').waitFor({ state: 'attached' })
+  await page.locator('#bt-cap-grid .bt-cap-card').first().waitFor({ state: 'attached' })
+  await page.locator('#bt-evo-grid .bt-evo-card').first().waitFor({ state: 'attached' })
 
   // Drawer collapsed by default; zero GPU SKU names, zero Drama 3 clutter, zero emojis, zero undefined/NaN.
   const drawer = page.locator('#methodology-drawer')
@@ -1602,17 +1602,65 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   const heroSpriteOk = await page.locator('#bt-hero-orb img').evaluate(img => img.complete && img.naturalWidth > 100)
   assert.equal(heroSpriteOk, true, 'hero Alex clay sprite loaded')
 
-  // 1. All 6 tour stops exist & interactive Pareto focus retention + zero SVG clipping
+  // 1. All 6 tour stops exist, aria-current & inert invariants hold, interactive Pareto focus retention, zero SVG clipping
   assert.equal(await page.locator('#bt-chapter-nav .bt-chapter-btn').count(), 6)
+  assert.equal(await page.locator('#bt-chapter-nav .bt-chapter-btn[aria-current="step"]').count(), 1)
   assert.equal(await page.locator('.bt-scene[data-scene]').count(), 6)
   assert.equal(await page.locator('#bt-cap-grid .bt-cap-card').count(), 6)
   assert.equal(await page.locator('#bt-evo-grid .bt-evo-card').count(), 6)
 
+  const inertState = await page.locator('.bt-scene[data-scene]').evaluateAll(nodes => nodes.map(n => Boolean(n.inert)))
+  if (desktop) {
+    assert.deepEqual(inertState, [false, true, true, true, true, true], 'inactive desktop scenes must be inert')
+  } else {
+    assert.deepEqual(inertState, [false, false, false, false, false, false], 'stacked mobile scenes must remain operable')
+  }
+
+  const assertNoSvgClip = async (selector, label) => {
+    const clipped = await page.locator(selector).evaluateAll(svgs => {
+      const bad = []
+      for (const svg of svgs) {
+        const vb = svg.viewBox.baseVal
+        if (!vb || !vb.width) continue
+        for (const el of svg.querySelectorAll('text')) {
+          const box = el.getBBox()
+          if (box.width === 0) continue
+          if (box.x < -1 || box.x + box.width > vb.width + 1) {
+            bad.push({ text: el.textContent, x: Math.round(box.x), right: Math.round(box.x + box.width), max: vb.width })
+          }
+        }
+      }
+      return bad
+    })
+    assert.deepEqual(clipped, [], `Tour SVG text clipped on ${label}`)
+  }
+
+  // Check Stop 01 Pareto focus retention + zero SVG clipping across all stops
   const pricePoint = page.locator('#bt-pareto-price [data-pt-id="opus"]')
   await pricePoint.focus()
   await page.keyboard.press('Enter')
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-pt-id')), 'opus', 'Pareto selection preserves keyboard focus')
   assert.match(await text(page, '#bt-pareto-readout'), /Claude Opus 5\.5[\s\S]*275× Alex price/)
+  await assertNoSvgClip('#bt-pareto-price svg', 'Stop 01 Pareto')
+
+  await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(1).click()
+  assert.equal(await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(1).getAttribute('aria-current'), 'step')
+  await page.locator('#bt-pareto-cost svg.bt-chart-svg').waitFor()
+  await page.locator('#bt-pareto-time svg.bt-chart-svg').waitFor()
+  await assertNoSvgClip('#bt-pareto-cost svg, #bt-pareto-time svg', 'Stop 02 Task Cost & Time')
+
+  await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(2).click()
+  await page.locator('#bt-cap-grid .bt-cap-card').first().waitFor()
+  await assertNoSvgClip('#bt-cap-grid svg', 'Stop 03 Real Skills')
+
+  await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(3).click()
+  await page.locator('#context-tax svg.bt-silicon-svg').waitFor()
+  await assertNoSvgClip('#context-tax svg.bt-silicon-svg', 'Stop 04 Silicon')
+
+  await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(5).click()
+  await page.locator('#bt-evo-grid .bt-evo-card').first().waitFor()
+  await assertNoSvgClip('#bt-evo-grid svg', 'Stop 06 Evolution')
+  await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(0).click()
 
   // 2. Dead-center locked clay Alex (0px shift across idle & interaction)
   const centerMetrics = await page.evaluate(() => {
@@ -1639,27 +1687,39 @@ async function verifyBenchmarks(page, context, desktop, origin) {
   assert.equal(await page.evaluate(() => document.documentElement.lang), 'en')
   assert.match(await text(page, '#bt-hero-title'), /Meet Alex/)
 
-  // 4. Live chat & Try me wiring through mocked /api/alexandria/chat (zero outbound calls)
+  // 4. Stop 03 Try me + composer submit via proxy-shaped SSE (meta/thinking/delta/done with real receipt telemetry)
   const chatReqs = []
   const mockTourChat = async route => {
     const req = route.request()
     chatReqs.push(JSON.parse(req.postData() || '{}'))
+    const isTryMe = chatReqs.length === 1
     await route.fulfill({
       status: 200,
       contentType: 'text/event-stream; charset=utf-8',
       body: [
-        'data: {"choices":[{"delta":{"content":"Alex costs $0.0291/1M blended at 16.6 Wh/1M."}}]}\n\n',
-        'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":42,"completion_tokens":14}}\n\n',
-        'data: [DONE]\n\n',
+        'data: {"type":"meta","route":"alex-eco","speech_enabled":false,"route_usd_per_1m":{"input":0.022,"output":0.088},"wh_per_1m_out":14.45}\n\n',
+        'data: {"type":"thinking"}\n\n',
+        isTryMe
+          ? 'data: {"type":"delta","text":"Solar panels drop in price as factories scale and glass wafers thin. {\\"ok\\":true}"}\n\n'
+          : 'data: {"type":"delta","text":"Alex costs $0.0291/1M blended at 16.6 Wh/1M wall-plug."}\n\n',
+        'data: {"type":"done","route":"alex-eco","elapsed_ms":640,"ttft_ms":180,"prompt_tokens":120,"completion_tokens":32,"tok_per_s":188.4,"list_cost_usd":0.00012,"energy_wh":0.0085,"wh_per_1m_out":14.45}\n\n',
       ].join(''),
     })
   }
   await context.route(chatURL, mockTourChat)
   try {
+    // Exercise Stop 03 Try me button (rules card, mode='think')
+    await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(2).click()
+    await page.locator('#bt-cap-grid .bt-cap-card').first().locator('.bt-try-btn').click()
+    await page.locator('#bt-feed .bt-msg.alex .bt-msg-body', { hasText: 'Solar panels drop in price' }).waitFor()
+    assert.equal(await page.locator('#bt-feed details.bt-think-drawer').count(), 0, 'no permanently empty think drawer when proxy strips reasoning text')
+    assert.match(await text(page, '#bt-feed'), /\$0\.00012 · 188\.4 tok\/s[\s\S]*1\.53s brain/)
+
+    // Exercise direct composer submit
     await page.locator('#bt-input').fill('How cheap is Alex?')
     await page.locator('#bt-form button[type="submit"]').click()
     await page.locator('#bt-feed .bt-msg.alex .bt-msg-body', { hasText: '$0.0291/1M' }).waitFor()
-    assert.equal(chatReqs.length, 1)
+    assert.equal(chatReqs.length, 2)
     assert.match(await text(page, '#bt-feed'), /How cheap is Alex\?[\s\S]*\$0\.0291\/1M/)
   } finally {
     await context.unroute(chatURL, mockTourChat)
@@ -1676,12 +1736,27 @@ async function verifyBenchmarks(page, context, desktop, origin) {
     return
   }
 
-  // 6. GitHub refresh works on the guided tour
+  // 6. GitHub refresh with mutated alex-bench.json updates DOM visibly (banner, pulse, wake, cards)
   const requested = []
   const mockBenchmarks = async route => {
     const file = new URL(route.request().url()).pathname.split('/').pop()
     requested.push(file)
     const data = await localData(file)
+    if (file === 'alex-bench.json') {
+      data.updated_at_utc = '2026-12-09T12:00:00Z'
+      data.alex_evolution.milestones.push({
+        id: 'U6',
+        short_label: 'U6 · Verified Mutated',
+        date: '2026-12-09',
+        status: 'live_verified',
+        ifbench_300_strict_pct: 84.5,
+        aime_2025_pct: 96.7,
+        gpqa_diamond_pct: 88.4,
+        ptbr_enem_200_pct: 96.0,
+        unslop_clarity_pct: 91.2,
+        wh_per_1m_out: 34.2,
+      })
+    }
     await route.fulfill({ json: data })
   }
   await context.route(refreshURL, mockBenchmarks)
@@ -1689,10 +1764,23 @@ async function verifyBenchmarks(page, context, desktop, origin) {
     await page.getByRole('button', { name: 'Refresh from GitHub' }).click()
     await page.getByText('GitHub catalogs', { exact: false }).waitFor()
     assert.deepEqual(requested, ['alex-bench.json'])
+    assert.match(await text(page, '#bt-hero-pulse-text'), /\+6\.8 pts IFBench/)
+    assert.match(await page.locator('#bt-hero-wake').textContent(), /\+6\.8 pts IFBench/)
+    await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(5).click()
+    await page.locator('#bt-evo-grid .bt-evo-card').first().waitFor()
+    assert.match(await text(page, '#bt-today-banner'), /2026-12-09/)
+    assert.match(await text(page, '#bt-evo-grid'), /84\.5%/)
   } finally {
     await context.unroute(refreshURL, mockBenchmarks)
     await drawer.locator('summary').click()
   }
+
+  // 7. Deep links (#context-tax and #knowledge-areas) jump cleanly via hashchange
+  await page.evaluate(() => { window.location.hash = '#context-tax' })
+  assert.equal(await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(3).getAttribute('aria-current'), 'step')
+  await page.evaluate(() => { window.location.hash = '#knowledge-areas' })
+  assert.equal(await page.locator('#bt-chapter-nav .bt-chapter-btn').nth(2).getAttribute('aria-current'), 'step')
+  await page.evaluate(() => { history.replaceState(null, '', window.location.pathname) })
 
   // 7. Bundled load failure surfaces visible alert banner outside collapsed drawer
   const errorPage = await context.newPage()
@@ -1877,7 +1965,7 @@ async function verifyOpenBooks(page, origin) {
 export async function verifyAlexandria(browser, origin, evidence, pass = console.log) {
   if (qaDir) await mkdir(qaDir, { recursive: true })
   for (const [width, height] of [[1280, 900], [390, 844]]) {
-    const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width, height }, reducedMotion: 'reduce' })
     try {
       const outside = []
       await context.route('**/*', route => {

@@ -6023,6 +6023,7 @@ td button { font-size: 0.8rem; }
 }
 .bt-hero-alex.is-handed-off {
   opacity: 0;
+  visibility: hidden;
   transform: translateY(-18px) scale(0.96);
   pointer-events: none;
 }
@@ -6234,17 +6235,20 @@ td button { font-size: 0.8rem; }
   position: absolute;
   inset: 0;
   padding: 20px 22px;
+  scroll-margin-top: calc(var(--header-height) + 16px);
   display: flex;
   flex-direction: column;
   gap: 12px;
   overflow-y: auto;
   opacity: 0;
+  visibility: hidden;
   transform: translateY(14px);
   pointer-events: none;
-  transition: opacity 260ms ease, transform 260ms ease;
+  transition: opacity 260ms ease, transform 260ms ease, visibility 260ms ease;
 }
 .bt-scene.is-on {
   opacity: 1;
+  visibility: visible;
   transform: translateY(0);
   pointer-events: auto;
 }
@@ -6407,6 +6411,8 @@ td button { font-size: 0.8rem; }
 .bt-try-btn {
   min-height: 0;
   padding: 6px 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   border-radius: 999px;
   border: 1px solid var(--gold-line);
   background: color-mix(in oklab, var(--gold) 14%, var(--surface-raised));
@@ -6491,11 +6497,11 @@ td button { font-size: 0.8rem; }
 }
 .bt-en-row.is-alex .bt-en-fill {
   background: var(--olive);
-  width: 6.4%;
+  width: 5.5%;
 }
 .bt-en-fill.is-peer {
   background: var(--lapis);
-  width: 31%;
+  width: 26.7%;
 }
 .bt-en-fill.is-cloud {
   background: var(--rubric);
@@ -6767,6 +6773,14 @@ td button { font-size: 0.8rem; }
   font-family: var(--mono);
   font-weight: 600;
 }
+.bt-think-status {
+  border-left: 2px solid var(--line-strong);
+  padding-left: 9px;
+  margin-block: 2px;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
 .bt-think-drawer {
   border-left: 2px solid var(--line-strong);
   padding-left: 9px;
@@ -6818,11 +6832,12 @@ td button { font-size: 0.8rem; }
   font: 400 0.75rem/1.45 var(--mono);
   overflow-x: auto;
 }
-.bt-json-card .jk { color: var(--gold); }
-.bt-json-card .js { color: var(--olive); }
-.bt-json-card .jn { color: var(--holo-cyan); }
-.bt-json-card .jb { color: var(--holo-violet); }
-.bt-json-card .jp { color: var(--text-faint); }
+/* High-contrast (>=9.5:1 AAA) syntax tokens on dark --code-ground in both Night and Day themes */
+.bt-json-card .jk { color: #f4d382; }
+.bt-json-card .js { color: #8ae6c1; }
+.bt-json-card .jn { color: #9ad9ff; }
+.bt-json-card .jb { color: #d6b8ff; }
+.bt-json-card .jp { color: #d7ccbc; }
 
 .bt-msg-foot {
   display: flex;
@@ -7019,6 +7034,7 @@ td button { font-size: 0.8rem; }
   }
   .bt-hero-alex.is-handed-off {
     opacity: 1;
+    visibility: visible;
     transform: none;
     pointer-events: auto;
   }
@@ -7055,6 +7071,7 @@ td button { font-size: 0.8rem; }
   .bt-scene {
     position: static;
     opacity: 1;
+    visibility: visible;
     transform: none;
     pointer-events: auto;
     border-radius: 18px;
