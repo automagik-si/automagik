@@ -13,7 +13,8 @@ import { promisify } from "node:util";
 import { state } from "./use-stubs.mjs";
 import { hcFileOps } from "./hc-file-ops.mjs";
 import { scratchRoot } from "./scratch-project.mjs";
-import { PROJECTS_FILE, DEFAULT_MAIN_RESTART_AT, checkBots, parseBots, restartAtOf } from "../mods/am-sidebar/model.js";
+import { PROJECTS_FILE, DEFAULT_MAIN_RESTART_AT, checkBots, memberRestartAtFor, parseBots, restartAtOf, restartAtSourceOf }
+  from "../mods/am-sidebar/model.js";
 import { TimedOut } from "../mods/am-sidebar/discover.js";
 const { discoverProjects, discoverySnapshot, editFolderOf, writeBots, rememberProject, keyOf } = await import("../mods/am-sidebar/bots.js");
 
@@ -546,6 +547,55 @@ test("#1556 restartAtOf: a main bot defaults to 250000, a member has none, a sto
   // A malformed value never reaches a decision.
   assert.equal(restartAtOf({ kind: "main", restartAt: 0 }), 250_000);
   assert.equal(restartAtOf({ kind: "member", restartAt: "1000" }), null);
+});
+
+// ---- #2541: a member's default threshold by its model ----
+
+test("#2541 a member with no threshold of its own takes its model's: one row per model", () => {
+  const rows = [
+    ["claude-opus-5-5", 160_000],
+    ["gemini-4-carbon", 180_000],
+    ["gemini-4-neon", 210_000],
+    ["claude-sonnet-5-5", 210_000],
+    ["gpt-6.2-sol", 210_000],
+  ];
+  for (const [model, tokens] of rows) {
+    assert.equal(memberRestartAtFor(model), tokens, model);
+    assert.deepEqual(restartAtSourceOf({ kind: "member", model }), { value: tokens, source: "model" }, model);
+    // The model the seat runs (the CLI passes it) counts, not only its pin.
+    assert.deepEqual(restartAtSourceOf({ kind: "member" }, model), { value: tokens, source: "model" }, model);
+  }
+  // The spellings a pane or a settings file carries for those models.
+  for (const [model, tokens] of [["claude-opus-5-5[1m]", 160_000], ["anthropic/claude-sonnet-5-5", 210_000],
+    ["gemini-4-carbon-high", 180_000], ["Gemini 4 Neon (High)", 210_000], [" GPT-6.2-Sol ", 210_000]]) {
+    assert.equal(memberRestartAtFor(model), tokens, model);
+  }
+});
+
+test("#2541 any other model keeps a member with none; a main bot's default is unchanged", () => {
+  for (const model of ["claude-haiku-5-5", "claude-opus-5-1", "claude-fable-5-2", "opus", "gpt-6.1-sol", "gpt-6.2-sol-mini",
+    "gemini-4-argon-high", "gemini-4-neonx", "", null, undefined, 5]) {
+    assert.equal(memberRestartAtFor(model), null, String(model));
+    assert.deepEqual(restartAtSourceOf({ kind: "member", model }), { value: null, source: null }, String(model));
+  }
+  assert.deepEqual(restartAtSourceOf({ kind: "member" }), { value: null, source: null });
+  // A main bot keeps 250000 whatever its model, and with its own --no-restart-at (as before).
+  assert.deepEqual(restartAtSourceOf({ kind: "main", model: "claude-opus-5-5" }), { value: 250_000, source: "default" });
+  assert.deepEqual(restartAtSourceOf({ kind: "main", model: "claude-opus-5-5", restartAt: false }), { value: 250_000, source: "default" });
+});
+
+test("#2541 a bot's own --restart-at or --no-restart-at wins over its model's default", () => {
+  assert.deepEqual(restartAtSourceOf({ kind: "member", model: "claude-opus-5-5", restartAt: 90_000 }), { value: 90_000, source: "pinned" });
+  assert.deepEqual(restartAtSourceOf({ kind: "main", model: "claude-opus-5-5", restartAt: 90_000 }), { value: 90_000, source: "pinned" });
+  assert.deepEqual(restartAtSourceOf({ kind: "member", model: "claude-opus-5-5", restartAt: false }), { value: null, source: "pinned" });
+  assert.equal(restartAtOf({ kind: "member", restartAt: false }, "gpt-6.2-sol"), null);
+  // false is a valid stored value: parsed as is, never refused.
+  const file = sample();
+  file.bots[1].restartAt = false;
+  const parsed = parseBots(JSON.stringify(file));
+  assert.equal(parsed.file.bots[1].restartAt, false);
+  assert.deepEqual(parsed.warnings.filter((w) => /restartAt/.test(w)), []);
+  assert.deepEqual(checkBots(file), []);
 });
 
 test("#1556 parseBots drops a malformed restartAt with a warning and checkBots refuses it", () => {

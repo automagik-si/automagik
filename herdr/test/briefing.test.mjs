@@ -1657,6 +1657,10 @@ test("#1556 a seat with a context threshold is told how to hand off; one with no
   // A member with its own threshold is told too.
   const told = { ...member, restartAt: 1000 };
   assert.match(launchBriefingText({ self: told, ...everyone }), /asks for your handoff/);
+  // #2541: a member whose model has a default threshold is told; its own --no-restart-at is not.
+  const opus = { ...member, model: "claude-opus-5-5" };
+  assert.match(launchBriefingText({ self: opus, ...everyone }), /asks for your handoff/);
+  assert.doesNotMatch(launchBriefingText({ self: { ...opus, restartAt: false }, ...everyone }), /asks for your handoff/);
 });
 
 test("only the project's main bot gets self-restart instructions in either briefing", () => {

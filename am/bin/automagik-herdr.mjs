@@ -25,7 +25,7 @@ import { actionError } from "../actionError.js";
 import { coreSocketDiscovery, coreSockets, coreStatus, inTestRoots, inTestRootsReal, machineKey,
   readBoundedFile, realPathPrefix, userCoreSockets } from "../coreSocket.mjs";
 
-import { BOT_LABEL, BOTS_PATH, CHARACTERS, COLOURS, KINDS, MAX_INSTRUCTIONS, OMNI_LOOK, applyBotEdit, checkBots, restartAtOf,
+import { BOT_LABEL, BOTS_PATH, CHARACTERS, COLOURS, KINDS, MAX_INSTRUCTIONS, OMNI_LOOK, applyBotEdit, checkBots, restartAtOf, restartAtSourceOf,
   CATEGORY_ID, PROJECTS_FILE, RANKS, cleanProjectPath, collectProjectMap, crossMemberWarnings, crossMembersOf, defaultLook, descendantsOf, effectiveLead, leadsBackTo, listedProjects, mainBotOf, newBotId, newCategoryId, rateLimitModeOf,
   botsText, isSendGrantRole, paneKeyOf, parseBots, plannedOf, projectKeyOf, projectOf, squadOf, wakeAutomationName, wakeCron, wakeProblem,
   withListedProject, workerAgentOf, workerHomeOf, workerTierClearsOnEdit, workerTierProblem, writeFolderOf } from "../model.js";
@@ -2028,6 +2028,13 @@ function seatContext(project, bot, live, ledger = workerLedgerRows()) {
   return real ? { tokens: contextTokensAt(real), transcript: real } : null;
 }
 
+/** show's restartAt line (#1556, #2541): the threshold and, unless the bot set it, where it comes from. */
+function restartAtText(info) {
+  if (info.restartAt === null) return info.pinnedRestartAt === false ? "- (none: --no-restart-at)" : "-";
+  if (info.restartAtSource === "model") return `${info.restartAt} tokens (default for ${info.model})`;
+  return `${info.restartAt} tokens${info.restartAtSource === "pinned" ? "" : " (default)"}`;
+}
+
 /** One bot as ls and show print it. With hc failing, the bot is still shown, its pane unknown.
  * `observation` is a linked machine's live lookup; `heldOverride` is the live binding a read
  * resolved beyond the selected ledger (#1128); `context` is the measured Claude Code context
@@ -2054,6 +2061,8 @@ function describe(project, bot, view, hcError, projects = null, observation = nu
   const observedArgv = project.machine && (held || hcError)
     ? (Array.isArray(live?.foreground?.argv) ? live.foreground.argv : []) : live?.foreground?.argv;
   const shown = shownModel({ argv: observedArgv, agentKey: bot.agent, pinned: bot.model, fallback });
+  // #2541: a member with no threshold of its own takes its model's default, by the model shown.
+  const shownRestartAt = restartAtSourceOf(bot, shown.model);
   // #1411: the Codex reasoning effort and service tier this bot runs now (its pane's command
   // line), else its own record when it isn't running, else the profile its launch names, else
   // the host's global config, else Codex's own: no effort, the default (standard) tier. A
@@ -2135,7 +2144,7 @@ function describe(project, bot, view, hcError, projects = null, observation = nu
       rate_limited: { question: rateLimited.question ?? null, ...(rateLimited.resets_at ? { resets_at: rateLimited.resets_at } : {}) } } : {}),
     role: bot.role, rank: bot.rank ?? null, code: bot.code !== false, look: bot.look,
     hcProxy: bot.hcProxy === true,
-    restartAt: restartAtOf(bot), pinnedRestartAt: bot.restartAt ?? null,
+    restartAt: shownRestartAt.value, restartAtSource: shownRestartAt.source, pinnedRestartAt: bot.restartAt ?? null,
     context_tokens: context && Number.isFinite(context.tokens) ? context.tokens : null,
     autoMode,
     worker,
@@ -2580,8 +2589,12 @@ Usage: am <command> [options]                   (every command takes --json and 
                                        --json gives a refusal code when a check fails
              [--except-machine M]      with --expect-no-pane, skip bot panes on one linked machine
              [--no-lead-project] [--no-cross-members] [--rank=] [--effort=] [--tier=]
-             [--restart-at N | --no-restart-at]   a context threshold in tokens (#1556):
-                                       a main bot defaults to 250000, a member has none
+             [--restart-at N | --restart-at default | --no-restart-at]   a context threshold in tokens
+                                       (#1556): a main bot defaults to 250000; a member by its model
+                                       (#2541: claude-opus-5-5 160000, gemini-4-carbon 180000,
+                                       gemini-4-neon, claude-sonnet-5-5 and gpt-6.2-sol 210000),
+                                       else none. default drops the bot's own; --no-restart-at
+                                       sets none, over a member's model default
              [--wake daily@HH:MM | --no-wake]   set or clear the bot's daily wake
              [--permission-mode=] [--worker-agent=] [--worker-model=] [--worker-effort=] [--worker-template=]
              [--worker-agent-home=] [--worker-tier=]
@@ -2668,7 +2681,8 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 temp folder. Finish the pane's live helpers and workers first.
   restart --due [--all] [--dry-run] [--json]   Restart from a handoff the seats whose Claude Code
                                 context is over their threshold (restartAt; a main bot defaults
-                                to 250000 tokens). Each due seat is asked to write its handoff to
+                                to 250000 tokens, a member by its model). Each due seat is
+                                asked to write its handoff to
                                 the printed path under <app home>/automagik-herdr/handoff/
                                 <project hash>/<bot>.md and end its turn; an
                                 idle seat restarts from that file now (--fresh --tree), a working
@@ -3257,16 +3271,19 @@ export function entryFrom(opts, base, project, { creating, listOf = null, saving
     if (opts.rank !== "" && !RANKS.includes(opts.rank)) throw new CliError(`--rank is one of ${RANKS.join(", ")} (or --rank= to clear), not "${opts.rank}".`, 2);
     entry.rank = opts.rank;
   }
-  // #1556: the context threshold this seat restarts at, in tokens. --no-restart-at clears a
-  // stored one (a member then has none; a main bot falls back to its default).
+  // #1556: the context threshold this seat restarts at, in tokens. --restart-at default drops a
+  // stored one (a main bot falls back to its default, a member to its model's, #2541);
+  // --no-restart-at stores false: no threshold, over a member's model default (a main bot
+  // keeps its default).
   if (opts["restart-at"] !== undefined && opts["no-restart-at"]) {
     throw new CliError("Give --restart-at or --no-restart-at, not both.", 2);
   }
-  if (opts["no-restart-at"]) entry.restartAt = "";
-  if (opts["restart-at"] !== undefined) {
+  if (opts["no-restart-at"]) entry.restartAt = false;
+  if (opts["restart-at"] === "default") entry.restartAt = "";
+  else if (opts["restart-at"] !== undefined) {
     const tokens = opts["restart-at"];
     if (!/^[1-9][0-9]*$/.test(tokens) || !Number.isSafeInteger(Number(tokens))) {
-      throw new CliError("--restart-at is a positive whole number of tokens (or --no-restart-at to clear).", 2);
+      throw new CliError("--restart-at is a positive whole number of tokens, or default (or --no-restart-at for none).", 2);
     }
     entry.restartAt = Number(tokens);
   }
@@ -4214,7 +4231,7 @@ async function cmdShow(opts, [ref]) {
       + `; waiting on "${info.rate_limited.question}" (Herdr never answers it)`] : []),
     ...(info.attention?.length ? [`  attention    ${info.attention.map((row) => row.text).join("; ")}`] : []),
     `  context      ${info.context_tokens === null ? "-" : `${info.context_tokens} tokens`}`,
-    `  restartAt    ${info.restartAt === null ? "-" : `${info.restartAt} tokens${info.pinnedRestartAt ? "" : " (default)"}`}`,
+    `  restartAt    ${restartAtText(info)}`,
     ...(wake ? [
       `  wake         ${[bot.wake, wake.status.state, wakeNextText(wake.status, project.machine),
         wakeLastText(wake.status, project.machine, true)].filter(Boolean).join(" · ")}`,
@@ -11190,6 +11207,13 @@ async function checkDueLogins(project, botId, pin) {
     _targetPin: pin }, [botId]);
 }
 
+/** The model a local seat runs now, as show reads it (#2541): its pane's command line, its pin, the host's default. */
+function seatModelOf(bot, live) {
+  const io = modelIo();
+  const fallback = bot.agent ? defaultModelFrom(bot.agent, configTexts(io.home, io.read)) : null;
+  return shownModel({ argv: live?.foreground?.argv, agentKey: bot.agent, pinned: bot.model, fallback }).model;
+}
+
 /** The measured, acted-on pass behind `cmdRestartDue` (#1556); `dry` only reports it. */
 async function restartDuePass(opts, keys, dry) {
   // The scheduled sweep establishes holds before deciding which handoffs can be asked for.
@@ -11207,14 +11231,18 @@ async function restartDuePass(opts, keys, dry) {
       if (bot.planned) continue;
       const seen = rate.rate_limited.find(row => isParkedSeat(row, { project: key, id: bot.id }));
       if (seen) notes.push(`${bot.name}: parked on the rate-limit dialog or handled by this sweep; this pass won't ask while held.`);
-      const threshold = restartAtOf(bot);
-      if (threshold === null) continue;
+      // #2541: a Claude Code member with no threshold of its own may take its model's default,
+      // which needs the model its pane runs: it is read once the seat is found.
+      const own = restartAtSourceOf(bot, null);
+      if (own.value === null && (own.source !== null || resolveAgent(bot.agent) !== "claude")) continue;
       let live, located;
       try {
         live = await localSweepSeat(project, bot, view);
         if (live) located = locateQueue(key, bot.id, live.get, view.core, live.home);
       } catch (error) { notes.push(`${bot.name}: ${error.message}`); continue; }
       if (!live) continue;
+      const threshold = own.value ?? restartAtOf(bot, seatModelOf(bot, live.get));
+      if (threshold === null) continue;
       if (process.env.HC_TERMINAL_ID && live.binding.terminal === process.env.HC_TERMINAL_ID) {
         notes.push(`${bot.name}: the pass runs inside its own pane; run it from a timer or another pane.`);
         continue;
