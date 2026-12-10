@@ -13,7 +13,9 @@ import { promisify } from "node:util";
 import { state } from "./use-stubs.mjs";
 import { hcFileOps } from "./hc-file-ops.mjs";
 import { scratchRoot } from "./scratch-project.mjs";
-import { PROJECTS_FILE, DEFAULT_MAIN_RESTART_AT, checkBots, parseBots, restartAtOf } from "../mods/am-sidebar/model.js";
+import { PROJECTS_FILE, DEFAULT_MAIN_RESTART_AT, applyBotEdit, checkBots, memberRestartAtFor, parseBots, restartAtOf,
+  restartAtSourceOf }
+  from "../mods/am-sidebar/model.js";
 import { TimedOut } from "../mods/am-sidebar/discover.js";
 const { discoverProjects, discoverySnapshot, editFolderOf, writeBots, rememberProject, keyOf } = await import("../mods/am-sidebar/bots.js");
 
@@ -546,6 +548,115 @@ test("#1556 restartAtOf: a main bot defaults to 250000, a member has none, a sto
   // A malformed value never reaches a decision.
   assert.equal(restartAtOf({ kind: "main", restartAt: 0 }), 250_000);
   assert.equal(restartAtOf({ kind: "member", restartAt: "1000" }), null);
+});
+
+// ---- #2541: a member's default threshold by its model ----
+
+test("#2541 a member with no threshold of its own takes its model's: one row per model", () => {
+  const rows = [
+    ["claude-opus-5-5", 160_000],
+    ["gemini-4-carbon", 180_000],
+    ["gemini-4-neon", 210_000],
+    ["claude-sonnet-5-5", 210_000],
+    ["gpt-6.2-sol", 210_000],
+  ];
+  for (const [model, tokens] of rows) {
+    assert.equal(memberRestartAtFor(model), tokens, model);
+    assert.deepEqual(restartAtSourceOf({ kind: "member", model }), { value: tokens, source: "model" }, model);
+    // The model the seat runs (the CLI passes it) counts, not only its pin.
+    assert.deepEqual(restartAtSourceOf({ kind: "member" }, model), { value: tokens, source: "model" }, model);
+  }
+  // The spellings a pane or a settings file carries for those models.
+  for (const [model, tokens] of [["claude-opus-5-5[1m]", 160_000], ["anthropic/claude-sonnet-5-5", 210_000],
+    ["gemini-4-carbon-high", 180_000], ["Gemini 4 Neon (High)", 210_000], [" GPT-6.2-Sol ", 210_000]]) {
+    assert.equal(memberRestartAtFor(model), tokens, model);
+  }
+});
+
+test("#2541 any other model keeps a member with none; a main bot's default is unchanged", () => {
+  for (const model of ["claude-haiku-5-5", "claude-opus-5-1", "claude-fable-5-2", "opus", "gpt-6.1-sol", "gpt-6.2-sol-mini",
+    "gemini-4-argon-high", "gemini-4-neonx", "", null, undefined, 5]) {
+    assert.equal(memberRestartAtFor(model), null, String(model));
+    assert.deepEqual(restartAtSourceOf({ kind: "member", model }), { value: null, source: null }, String(model));
+  }
+  assert.deepEqual(restartAtSourceOf({ kind: "member" }), { value: null, source: null });
+  // A main bot keeps 250000 whatever its model, and with its own --no-restart-at (as before).
+  assert.deepEqual(restartAtSourceOf({ kind: "main", model: "claude-opus-5-5" }), { value: 250_000, source: "default" });
+  assert.deepEqual(restartAtSourceOf({ kind: "main", model: "claude-opus-5-5", noRestartAt: true }), { value: 250_000, source: "default" });
+});
+
+test("#2541 a bot's own --restart-at or --no-restart-at wins over its model's default", () => {
+  assert.deepEqual(restartAtSourceOf({ kind: "member", model: "claude-opus-5-5", restartAt: 90_000 }), { value: 90_000, source: "pinned" });
+  assert.deepEqual(restartAtSourceOf({ kind: "main", model: "claude-opus-5-5", restartAt: 90_000 }), { value: 90_000, source: "pinned" });
+  assert.deepEqual(restartAtSourceOf({ kind: "member", model: "claude-opus-5-5", noRestartAt: true }), { value: null, source: "pinned" });
+  assert.equal(restartAtOf({ kind: "member", noRestartAt: true }, "gpt-6.2-sol"), null);
+  // An explicit positive restartAt still wins over noRestartAt (an older am may set one beside it).
+  assert.deepEqual(restartAtSourceOf({ kind: "member", model: "claude-opus-5-5", restartAt: 90_000, noRestartAt: true }),
+    { value: 90_000, source: "pinned" });
+  // noRestartAt is a valid stored boolean: parsed as is, never refused; anything else is.
+  const file = sample();
+  file.bots[1].noRestartAt = true;
+  const parsed = parseBots(JSON.stringify(file));
+  assert.equal(parsed.file.bots[1].noRestartAt, true);
+  assert.deepEqual(parsed.warnings.filter((w) => /restartAt/i.test(w)), []);
+  assert.deepEqual(checkBots(file), []);
+  file.bots[1].noRestartAt = "yes";
+  const odd = parseBots(JSON.stringify(file));
+  assert.equal(odd.file.bots[1].noRestartAt, undefined);
+  assert.ok(odd.warnings.includes(`${ID.dev}: noRestartAt is not a boolean; ignored`), odd.warnings.join("\n"));
+  assert.deepEqual(checkBots(file), [`${ID.dev}: noRestartAt is not a boolean`]);
+  // restartAt: false is refused again, as every older am refuses it (#2541 review).
+  delete file.bots[1].noRestartAt;
+  file.bots[1].restartAt = false;
+  assert.deepEqual(checkBots(file), [`${ID.dev}: restartAt false isn't a positive whole number of tokens`]);
+});
+
+// The restartAt rule an older am (v3.198.0) applies to every bot on every save of the roster,
+// copied as it shipped: a roster holding one bot it refuses can't be saved at all from that am.
+function olderRestartAtProblem(value) {
+  if (value === undefined || value === null || value === "") return null;
+  return Number.isInteger(value) && value > 0
+    ? null : `restartAt ${JSON.stringify(value)} isn't a positive whole number of tokens`;
+}
+const olderCheck = (file) => file.bots.map((b) => olderRestartAtProblem(b.restartAt)).filter(Boolean);
+
+test("#2541 --no-restart-at's record passes an older am's check; each transition keeps or clears it", () => {
+  const edit = (file, id, fields) => applyBotEdit(file, { ...file.bots.find((b) => b.id === id), ...fields });
+  // The entries entryFrom builds: --no-restart-at, --restart-at N, --restart-at default.
+  const none = { restartAt: "", noRestartAt: true };
+  const pin = (n) => ({ restartAt: n, noRestartAt: false });
+  const byDefault = { restartAt: "", noRestartAt: false };
+  const member = (file) => file.bots.find((b) => b.id === ID.dev);
+  const fields = (b) => [b.restartAt, b.noRestartAt];
+
+  let file = edit(sample(), ID.dev, none);
+  assert.deepEqual(fields(member(file)), [undefined, true], "--no-restart-at stores noRestartAt, no restartAt");
+  assert.deepEqual(olderCheck(file), [], "an older am's check accepts the whole roster");
+  assert.deepEqual(checkBots(file), []);
+  assert.equal(restartAtOf(member(file), "claude-opus-5-5"), null);
+  // An edit to another bot, or to this one without the flag, keeps the opt-out.
+  file = edit(file, ID.main, { role: "lead" });
+  assert.deepEqual(fields(member(file)), [undefined, true]);
+  file = edit(file, ID.dev, { role: "dev" });
+  assert.deepEqual(fields(member(file)), [undefined, true]);
+  // --restart-at N clears it and pins N.
+  file = edit(file, ID.dev, pin(90_000));
+  assert.deepEqual(fields(member(file)), [90_000, undefined]);
+  assert.deepEqual(olderCheck(file), []);
+  // --no-restart-at over a pinned threshold clears it.
+  file = edit(file, ID.dev, none);
+  assert.deepEqual(fields(member(file)), [undefined, true]);
+  // --restart-at default clears the opt-out: the model's default again.
+  file = edit(file, ID.dev, byDefault);
+  assert.deepEqual(fields(member(file)), [undefined, undefined]);
+  assert.equal(restartAtOf(member(file), "claude-opus-5-5"), 160_000);
+  // A main bot never stores it: --no-restart-at drops its own threshold, as #1556 did.
+  file = edit(file, ID.main, pin(1000));
+  file = edit(file, ID.main, none);
+  const main = file.bots.find((b) => b.id === ID.main);
+  assert.deepEqual(fields(main), [undefined, undefined]);
+  assert.equal(restartAtOf(main), DEFAULT_MAIN_RESTART_AT);
+  // A member made the main bot (am main) is covered by the CLI test in cli-handoff.test.mjs.
 });
 
 test("#1556 parseBots drops a malformed restartAt with a warning and checkBots refuses it", () => {

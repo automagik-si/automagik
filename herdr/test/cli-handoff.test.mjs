@@ -1030,6 +1030,11 @@ test("#1556 edit --restart-at sets a seat's threshold and --no-restart-at clears
   assert.equal(s.bots().bots[0].restartAt, 1000);
   assert.equal(s.cli(["show", "Genie", "--json"]).json().restartAt, 1000);
   assert.equal(s.cli(["edit", "Genie", "--no-restart-at"]).code, 0);
+  // #2541: on a main bot --no-restart-at clears its own, as before: it takes its default and
+  // stores no noRestartAt.
+  assert.deepEqual([s.bots().bots[0].restartAt, s.bots().bots[0].noRestartAt], [undefined, undefined]);
+  assert.equal(s.cli(["show", "Genie", "--json"]).json().restartAt, 250_000);
+  assert.equal(s.cli(["edit", "Genie", "--restart-at", "default"]).code, 0);
   assert.equal(s.bots().bots[0].restartAt, undefined);
   assert.equal(s.cli(["edit", "Dev", "--restart-at", "500"]).code, 0, "a member may take a threshold");
   assert.equal(s.bots().bots[2].restartAt, 500);
@@ -1040,6 +1045,98 @@ test("#1556 edit --restart-at sets a seat's threshold and --no-restart-at clears
     assert.match(r.err, /restart-at is a positive whole number/, bad);
   }
   assert.equal(s.cli(["edit", "Genie", "--restart-at", "1000", "--no-restart-at"]).code, 2);
+});
+
+// ---- #2541: a member's default threshold by its model ----
+
+test("#2541 show --json reports a member's threshold by its model and where it comes from", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const shown = (name) => {
+    const r = s.cli(["show", name, "--json"]);
+    assert.equal(r.code, 0, r.err);
+    const j = r.json();
+    return [j.restartAt, j.restartAtSource, j.pinnedRestartAt];
+  };
+  assert.deepEqual(shown("Genie"), [250_000, "default", null], "a main bot's default stays");
+  assert.deepEqual(shown("Dev"), [null, null, null], "a member on no model has none");
+  const rows = [["claude-opus-5-5", 160_000], ["claude-sonnet-5-5", 210_000]];
+  for (const [model, tokens] of rows) {
+    assert.equal(s.cli(["edit", "Dev", "--model", model]).code, 0, model);
+    assert.deepEqual(shown("Dev"), [tokens, "model", null], model);
+  }
+  assert.match(s.cli(["show", "Dev"]).out, /restartAt +210000 tokens \(default for claude-sonnet-5-5\)/);
+  assert.equal(s.cli(["edit", "Genie", "--model", "claude-opus-5-5"]).code, 0);
+  assert.deepEqual(shown("Genie"), [250_000, "default", null], "a main bot keeps 250000 on any model");
+  // Its own threshold wins, --no-restart-at gives none, --restart-at default goes back.
+  assert.equal(s.cli(["edit", "Dev", "--restart-at", "90000"]).code, 0);
+  assert.deepEqual(shown("Dev"), [90_000, "pinned", 90_000]);
+  assert.match(s.cli(["show", "Dev"]).out, /restartAt +90000 tokens\n/);
+  assert.equal(s.cli(["edit", "Dev", "--no-restart-at"]).code, 0);
+  // Stored as noRestartAt, never restartAt: false (an older am refuses that for the whole roster).
+  assert.deepEqual([s.bots().bots[2].restartAt, s.bots().bots[2].noRestartAt], [undefined, true]);
+  assert.deepEqual(shown("Dev"), [null, "pinned", false]);
+  assert.match(s.cli(["show", "Dev"]).out, /restartAt +- \(none: --no-restart-at\)/);
+  assert.equal(s.cli(["edit", "Dev", "--restart-at", "default"]).code, 0);
+  assert.deepEqual([s.bots().bots[2].restartAt, s.bots().bots[2].noRestartAt], [undefined, undefined]);
+  assert.deepEqual(shown("Dev"), [210_000, "model", null]);
+  // Any other model: none, as before.
+  assert.equal(s.cli(["edit", "Dev", "--model", "claude-haiku-5-5"]).code, 0);
+  assert.deepEqual(shown("Dev"), [null, null, null]);
+  const ls = s.cli(["ls", "--json"]).json().projects[0].bots.find((b) => b.id === ID.dev);
+  assert.deepEqual([ls.restartAt, ls.restartAtSource], [null, null]);
+});
+
+test("#2541 am main drops a promoted member's --no-restart-at; demoted, it takes its model's default", (t) => {
+  const s = scene(t);
+  s.seed(team());
+  const stored = (id) => {
+    const b = s.bots().bots.find((row) => row.id === id);
+    return [b.kind, b.restartAt, b.noRestartAt];
+  };
+  const shown = (name) => {
+    const j = s.cli(["show", name, "--json"]).json();
+    return [j.restartAt, j.restartAtSource, j.pinnedRestartAt];
+  };
+  assert.equal(s.cli(["edit", "Dev", "--model", "claude-sonnet-5-5"]).code, 0);
+  assert.equal(s.cli(["edit", "Dev", "--no-restart-at"]).code, 0);
+  assert.deepEqual(stored(ID.dev), ["member", undefined, true]);
+  let r = s.cli(["main", "Dev"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(stored(ID.dev), ["main", undefined, undefined], "the promoted main bot holds no noRestartAt");
+  assert.deepEqual(shown("Dev"), [250_000, "default", null]);
+  r = s.cli(["main", "Genie"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(stored(ID.dev), ["member", undefined, undefined], "no stale opt-out comes back");
+  assert.deepEqual(shown("Dev"), [210_000, "model", null], "demoted, it takes its model's default");
+});
+
+test("#2541 restart --due takes a member's threshold from the model its pane runs; --no-restart-at opts out", (t) => {
+  const s = restartScene(t);
+  attachSeat(s, "Genie", "t5");
+  assert.equal(s.cli(["edit", "Genie", "--restart-at", "999999999"]).code, 0);
+  seatTranscript(s, SID, [assistantUsage(10)]);
+  const state = s.hcState();
+  const sid = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  state.terminals.push({ ...term("t6", { bot: ID.cap, cwd: s.project, argv: ["claude", "--model", "claude-opus-5-5"] }),
+    labels: { bot: ID.cap, "agent.session": sid } });
+  writeFileSync(join(s.root, "hc.json"), JSON.stringify(state));
+  attachSeat(s, "Captain", "t6");
+  const due = () => {
+    const dry = s.cli(["restart", "--due", "--dry-run", "--json"]);
+    assert.equal(dry.code, 0, dry.err);
+    return dry.json().due.map((r) => [r.name, r.context_tokens, r.restart_at]);
+  };
+  seatTranscript(s, sid, [assistantUsage(150_000)]);
+  assert.deepEqual(due(), [], "under claude-opus-5-5's 160000");
+  seatTranscript(s, sid, [assistantUsage(170_000)]);
+  assert.deepEqual(due(), [["Captain", 170_000, 160_000]], "the pane's model, with no pin of its own");
+  const show = s.cli(["show", "Captain", "--json"]).json();
+  assert.deepEqual([show.model, show.restartAt, show.restartAtSource], ["claude-opus-5-5", 160_000, "model"]);
+  assert.equal(s.cli(["edit", "Captain", "--no-restart-at"]).code, 0);
+  assert.deepEqual(due(), [], "its own --no-restart-at wins");
+  assert.equal(s.cli(["edit", "Captain", "--restart-at", "100000"]).code, 0);
+  assert.deepEqual(due(), [["Captain", 170_000, 100_000]], "its own --restart-at wins");
 });
 
 test("#1556 restart --due --dry-run names only the seats over their threshold and touches nothing", (t) => {

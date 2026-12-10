@@ -17,13 +17,55 @@ export const KINDS = ["main", "member"];
 export const DEFAULT_MAIN_RESTART_AT = 250_000;
 
 /**
- * The context threshold a bot restarts at (#1556), in tokens: its own `restartAt` when stored
- * (a positive whole number), else a main bot's default, else null (a member's, unset until one
- * is configured). The sidebar, the CLI and the briefing read this one number.
+ * A member seat's context threshold by its model when it has none of its own (#2541), in tokens:
+ * past these sizes a request costs more and the model's answers get worse. Any other model has no
+ * default, so a member running it has no threshold until one is set. The patterns match the
+ * normalized model name (memberModelKey): a Claude id may carry `[1m]`, a Gemini id or label its
+ * thinking level (`gemini-4-carbon-high`, "Gemini 4 Carbon (High)").
  */
-export function restartAtOf(bot) {
-  if (Number.isInteger(bot?.restartAt) && bot.restartAt > 0) return bot.restartAt;
-  return bot?.kind === "main" ? DEFAULT_MAIN_RESTART_AT : null;
+export const MEMBER_RESTART_AT = Object.freeze([
+  [/^claude-opus-5-5(?:\[1m\])?$/, 160_000],
+  [/^gemini-4-carbon(?:-[a-z]+)?$/, 180_000],
+  [/^gemini-4-neon(?:-[a-z]+)?$/, 210_000],
+  [/^claude-sonnet-5-5(?:\[1m\])?$/, 210_000],
+  [/^gpt-6\.2-sol$/, 210_000],
+]);
+
+/** A model name as MEMBER_RESTART_AT reads it: lower case, no provider prefix, words joined by `-`. */
+function memberModelKey(model) {
+  return model.trim().toLowerCase().replace(/^.*\//, "").replace(/[()]/g, " ").trim().replace(/[\s_]+/g, "-");
+}
+
+/** A member's threshold for `model` (MEMBER_RESTART_AT), or null for any other model. */
+export function memberRestartAtFor(model) {
+  if (typeof model !== "string" || !model.trim()) return null;
+  const key = memberModelKey(model);
+  return MEMBER_RESTART_AT.find(([pattern]) => pattern.test(key))?.[1] ?? null;
+}
+
+/**
+ * The context threshold a bot restarts at (#1556) and where it comes from, as
+ * `{ value, source }` in tokens: its own `restartAt` when stored (a positive whole number,
+ * source "pinned"); else a main bot's default ("default"); a member's own `--no-restart-at`
+ * (`noRestartAt: true`, with no `restartAt`) is no threshold, also "pinned"; else its default by
+ * `model`, the model
+ * it runs (#2541, "model"); else none (`{ value: null, source: null }`). `model` defaults to
+ * the bot's own pinned one; the CLI passes the model the seat runs now.
+ */
+export function restartAtSourceOf(bot, model = bot?.model) {
+  if (Number.isInteger(bot?.restartAt) && bot.restartAt > 0) return { value: bot.restartAt, source: "pinned" };
+  if (bot?.kind === "main") return { value: DEFAULT_MAIN_RESTART_AT, source: "default" };
+  if (bot?.noRestartAt === true) return { value: null, source: "pinned" };
+  const byModel = memberRestartAtFor(model);
+  return byModel === null ? { value: null, source: null } : { value: byModel, source: "model" };
+}
+
+/**
+ * The context threshold a bot restarts at (#1556), in tokens, or null (restartAtSourceOf). The
+ * sidebar, the CLI and the briefing read this one number.
+ */
+export function restartAtOf(bot, model = bot?.model) {
+  return restartAtSourceOf(bot, model).value;
 }
 
 /** Why a `restartAt` can't be used, or null: a positive whole number of tokens. */
@@ -364,6 +406,12 @@ export function parseBots(text) {
     if (bot.restartAt !== undefined && restartWhy) {
       warnings.push(`${where}: ${restartWhy}; ignored`);
       delete bot.restartAt;
+    }
+    // #2541: a member's own "no threshold" is its own key, never `restartAt: false`, which an
+    // older am refuses for the whole roster. A boolean; anything else is ignored.
+    if (bot.noRestartAt !== undefined && typeof bot.noRestartAt !== "boolean") {
+      warnings.push(`${where}: noRestartAt is not a boolean; ignored`);
+      delete bot.noRestartAt;
     }
     if ("wake" in bot) {
       const why = wakeProblem(bot.wake);
@@ -870,6 +918,9 @@ export function checkBots(file, before = null, { project = null, projects = null
     }
     const restartIssue = restartAtProblem(b.restartAt);
     if (restartIssue) errors.push(`${at}: ${restartIssue}`);
+    if (b.noRestartAt !== undefined && typeof b.noRestartAt !== "boolean") {
+      errors.push(`${at}: noRestartAt is not a boolean`);
+    }
     // #1413: a bot's own permission mode is Claude Code's, and one of its own names.
     if (b.permissionMode !== undefined) {
       const why = permissionModeProblem(resolveAgent(b.agent), b.permissionMode);
@@ -1179,8 +1230,12 @@ export function applyBotEdit(raw, entry, newCategory = null, { workerHomeGiven =
     if (k in bot && (bot[k] === undefined || bot[k] === null || bot[k] === "")) delete merged[k];
   }
   // #1556: the context threshold a seat restarts at. A front end that doesn't edit it keeps the
-  // stored one; one that names it empty (--no-restart-at) clears it.
+  // stored one; one that names it empty (--restart-at default, --no-restart-at) clears it.
+  // #2541: a member's own "no threshold" is stored only as `noRestartAt: true`; a main bot never
+  // holds it (it keeps its default, as with #1556's --no-restart-at), so turning a member into
+  // the main bot drops it.
   if ("restartAt" in bot && (bot.restartAt === undefined || bot.restartAt === null || bot.restartAt === "")) delete merged.restartAt;
+  if (("noRestartAt" in bot && bot.noRestartAt !== true) || merged.kind === "main") delete merged.noRestartAt;
   if ("wake" in bot && (bot.wake === undefined || bot.wake === null || bot.wake === "")) delete merged.wake;
   if (("crossMembers" in entry || "members" in entry) && !bot.crossMembers) {
     delete merged.crossMembers;
