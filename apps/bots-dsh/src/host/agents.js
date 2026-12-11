@@ -117,21 +117,39 @@ export function install(rt) {
   // A DSH bot or task Session must not offer the team tools: its agent sees only the
   // global dsh surface minus this plugin's registrations. A Session whose deny
   // has not landed yet (schemas not up, restrict hook missing, a transient
-  // throw) stays on the retry list until it sticks or the Session leaves.
+  // throw) stays on the retry list until it sticks, the Session leaves, or
+  // RETRY_LIMIT tries pass; the call gate below refuses its team tools meanwhile.
   const restricted = new WeakSet()
   // Per Session, the disposer of its team-tools restriction: adopting the DSH bot gives
   // those tools back to the Session that becomes a Bot, without a restart.
   /** @type {Map<string, () => void>} */
   const restrictionLifts = new Map()
   const RETRY_MS = 5_000
+  const RETRY_LIMIT = 12
   const pendingRestrict = new Set()
+  /** @type {WeakMap<object, number>} Agent -> restrict tries that did not stick. */
+  const retries = new WeakMap()
   let retryTimer
   const stopRetry = () => {
     if (retryTimer !== undefined) clearInterval(retryTimer)
     retryTimer = undefined
   }
   ctx.effect(() => stopRetry, 'ds-bot: agent tool restrict retry')
-  const scheduleRetry = (agent) => {
+  const settleRetry = (agent) => {
+    pendingRestrict.delete(agent)
+    retries.delete(agent)
+  }
+  const scheduleRetry = (agent, why) => {
+    const tries = (retries.get(agent) ?? 0) + 1
+    retries.set(agent, tries)
+    if (tries > RETRY_LIMIT) {
+      if (!pendingRestrict.delete(agent)) return
+      if (pendingRestrict.size === 0) stopRetry()
+      const dsh = agentOf(agent.session?.id)?.kind === DSH_BOT
+      rt.warn('ds-bot: gave up hiding the team tools from %s Session %s after %d tries (%s)%s',
+        dsh ? 'DSH bot' : 'task', agent.session?.id, RETRY_LIMIT, why, dsh ? '; its team tool calls are refused' : '')
+      return
+    }
     pendingRestrict.add(agent)
     if (retryTimer === undefined) {
       retryTimer = setInterval(() => {
@@ -141,32 +159,48 @@ export function install(rt) {
       retryTimer.unref?.()
     }
   }
+  const teamToolNames = () => [...TEAM_TOOLS, ...rt.browserToolNames ?? []]
   const restrictTeamTools = async (agent) => {
     if (agent === undefined || restricted.has(agent)) return
     if (agentOf(agent.session?.id) === undefined) {
-      pendingRestrict.delete(agent)
+      settleRetry(agent)
       return
     }
     // Unknown names make restrict() throw, so only deny what this profile serves.
     const known = new Set(ctx.tools.schemas(agent).map(schema => schema.name))
     // A Bot's own browser (browser-plugins.js) is the team's too: its tools answer Bots only.
-    const deny = [...TEAM_TOOLS, ...rt.browserToolNames ?? []].filter(name => known.has(name))
-    // An empty list can mean the schemas are not up yet, and a missing restrict
-    // hook means the Agent is still being put together; both retry.
+    const deny = teamToolNames().filter(name => known.has(name))
+    // No schemas at all means they are not up yet: retry. Schemas without a team
+    // tool mean this profile serves none, so there is nothing to deny.
+    if (deny.length === 0 && known.size > 0) {
+      settleRetry(agent)
+      return
+    }
+    // A missing restrict hook means the Agent is still being put together: retry.
     if (deny.length === 0 || typeof agent.ctx?.tools?.restrict !== 'function') {
-      scheduleRetry(agent)
+      scheduleRetry(agent, deny.length === 0 ? 'its tool list never loaded' : 'its Agent has no restrict hook')
       return
     }
     try {
       const lift = agent.ctx.tools.restrict({ deny })
       restricted.add(agent)
-      pendingRestrict.delete(agent)
+      settleRetry(agent)
       if (typeof lift === 'function' && agent.session?.id !== undefined) restrictionLifts.set(agent.session.id, lift)
     } catch (error) {
       rt.warn('ds-bot: team tools stay visible to DSH bot Session %s: %s', agent.session?.id, error)
-      scheduleRetry(agent)
+      scheduleRetry(agent, 'restrict failed')
     }
   }
+  // Fail closed: until its deny is in place (agent/created waits for the team to load,
+  // the restrict hook can come late, and a retry can give up), a DSH bot Session's call
+  // to a team tool is refused here. Task Sessions keep the tools scoped to them (load_skill).
+  ctx.on('tools/pre-execute', async function dshBotTeamToolGate(exec, next) {
+    if (typeof exec?.name !== 'string' || !teamToolNames().includes(exec.name)) return next()
+    await rt.load()
+    const owner = agentOf(exec.agent?.session?.id ?? exec.agent?.id)
+    if (owner?.kind !== DSH_BOT || owner.adoptedBotId !== undefined) return next()
+    return { kind: 'deny', reason: `${exec.name} is a team tool. Team tools answer Bots only, and this Session belongs to the DSH bot ${owner.name}.` }
+  }, { prepend: true })
   // The team tools a DSH bot Session had denied become available again when it is adopted
   // into a Bot. A Session with no live agent has no restriction to lift.
   const liftRestriction = (sessionId, agent) => {

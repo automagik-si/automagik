@@ -260,6 +260,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: folder access context',
     'prompt context ds-bot:folder-access 650',
     'effect ds-bot: agent tool restrict retry',
+    'on tools/pre-execute (prepend)',
     'on agent/created',
     'on session/event',
     'tool start_task',
