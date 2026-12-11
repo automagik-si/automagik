@@ -4,7 +4,7 @@ import net from "node:net";
 import { once } from "node:events";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { CLAUDE_PERSON_SETTINGS } from "../mods/am-sidebar/models.js";
@@ -313,12 +313,12 @@ export const labelBot = (s, labels) => {
   writeFileSync(join(s.root, "hc.json"), JSON.stringify(st));
 };
 
-export function doneScene(t) {
-  const s = scene(t);
+export function doneScene(t, { file, branch: startBranch = "fix/report", task } = {}) {
+  const s = scene(t, file ? { file } : {});
   // The retirement helper requires the core's durable bindings.
   bindIn(s, "t1", ID.dev, s.project);
   bindIn(s, "t4", ID.cap, s.project);
-  const start = s.cli(["worker", "finish", "--branch", "fix/report", "--json"]);
+  const start = s.cli(["worker", "finish", "--branch", startBranch, ...(task ? ["--task", task] : []), "--json"]);
   assert.equal(start.code, 0, start.err);
   const { terminal, worktree, branch } = start.json();
   const pane = () => s.hcState().terminals.find((p) => p.address === terminal);
@@ -360,6 +360,14 @@ export function doneScene(t) {
   const callerToken = createHash("sha256").update(secret).digest("hex");
   return { ...s, terminal, worktree, branch, pane, patch, name, amHome, reports, report, input,
     done, retirement, helperEnv, loginEnv, secret, callerToken };
+}
+
+/** The ae/2 facts in an app home (RFC 0055 (b)), every day file's lines in order, each with its file's name. */
+export function readFacts(app) {
+  const dir = join(app, "automagik-herdr", "facts");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).sort().flatMap((file) => readFileSync(join(dir, file), "utf8").split("\n").filter(Boolean)
+    .map((line) => ({ file, ...JSON.parse(line) })));
 }
 
 export function patchWorkerPaneCommand(s, terminal, patch) {
