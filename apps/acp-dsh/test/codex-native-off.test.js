@@ -1392,7 +1392,8 @@ test('server image marker selects the container route only on Linux outside Desk
   const host = (platform, sandbox = namespaceDenied) => applied(t, { isolated: true, platform, sandbox, profileCheck: () => false })
   const denied = host('linux')
   assert.equal(denied.codex.spawn().containerBoundary, true)
-  const ready = host('linux', '[ "$1" = sandbox ] && [ "$6" = -- ] && [ "$7" = true ] || exit 2\nexec /bin/true')
+  // Shell `exit 0`, not `/bin/true`: macOS has no /bin/true, and a failed exec proves nothing.
+  const ready = host('linux', '[ "$1" = sandbox ] && [ "$6" = -- ] && [ "$7" = true ] || exit 2\nexit 0')
   assert.match(ready.codex.spawn().profileModes['read-only'], /^permission-profile:automagik-read-/)
   assert.equal(ready.codex.spawn().containerBoundary, undefined)
   const missing = applied(t, { isolated: true, platform: 'linux', signedIn: true,
