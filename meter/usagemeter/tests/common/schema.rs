@@ -303,6 +303,15 @@ fn pattern(p: &str) -> fn(&str) -> bool {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         },
         "Z$" => |s| s.ends_with('Z'),
+        r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$" => |s| {
+            let parts: Vec<&str> = s.split('.').collect();
+            parts.len() >= 2
+                && parts.iter().all(|p| {
+                    let mut b = p.bytes();
+                    b.next().is_some_and(|c| c.is_ascii_lowercase())
+                        && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+                })
+        },
         r"^[a-z0-9.-]+(/[^/\s]+)+$" => |s| {
             let mut parts = s.split('/');
             let host = parts.next().unwrap_or("");
