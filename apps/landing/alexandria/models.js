@@ -2,15 +2,16 @@
 // Expert Pool Registry. Powered directly by bundled alex-bench.json, open.json, gpu-economics.json,
 // and model-cards.json (with live fail-closed GitHub refresh for the 25-expert catalog).
 import {
-  accessBreakdown, accessLabels, hydrateFeedsWithMeta, isAlexBench, isGPUCatalog, isLiveVerified, isModelCatalog,
+  AA_SELF_EVAL_BADGE, AA_SELF_EVAL_DISCLOSURE, CUSTOMER_MARGIN_NOTE, DIRECT_GPU_COST_LABEL,
+  accessBreakdown, accessLabels, hydrateFeedsWithMeta, isPublishedAlexBench, isGPUCatalog, isLiveVerified, isModelCatalog,
   isOpenBooks, licenseLabels, loadAlexBench, loadGPUEconomics, loadModelCatalog, loadOpenBooks, stageLabels,
-} from './catalogs.js?v=cf5db0cf'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=cf5db0cf'
-import { mountContextTaxCallout } from './context-tax-chart.js?v=cf5db0cf'
-import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=cf5db0cf'
-import { mergeLiveHydration, mountRefresh } from './refresh.js?v=cf5db0cf'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=cf5db0cf'
-import { mountZeloDemo } from './zelo-demo.js?v=cf5db0cf'
+} from './catalogs.js?v=81231219'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=81231219'
+import { mountContextTaxCallout } from './context-tax-chart.js?v=81231219'
+import { frontierHighEffortModels, parseSpeedSort, price } from './frontier-chart.js?v=81231219'
+import { mergeLiveHydration, mountRefresh } from './refresh.js?v=81231219'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=81231219'
+import { mountZeloDemo } from './zelo-demo.js?v=81231219'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}) {
@@ -83,10 +84,10 @@ function renderLeaderboardRow(row, maxIntel, maxSpeed, maxPrice) {
   intelCell.dataset.label = 'Intelligence (AA v5.0.2)'
   const intelPct = row.intelligence != null && maxIntel > 0 ? (row.intelligence / maxIntel) * 100 : 0
   intelCell.append(
-    node('span', 'aa-val', row.intelligence != null ? number(row.intelligence, 1, 1) : '—'),
+    node('span', 'aa-val', row.intelligence != null ? number(row.intelligence, row.isAlex ? 2 : 1, row.isAlex ? 2 : 1) : '—'),
     inlineBar(intelPct, row.isAlex ? 'alex' : 'intel'),
   )
-  if (row.isAlex) intelCell.append(node('span', 'aa-sub', 'Solo base Qwen4'))
+  if (row.isAlex) intelCell.append(node('span', 'aa-sub', AA_SELF_EVAL_DISCLOSURE))
 
   // 3. Speed (tok/s) + proportional bar
   const speedCell = node('td', 'aa-col-num')
@@ -111,7 +112,7 @@ function renderLeaderboardRow(row, maxIntel, maxSpeed, maxPrice) {
       node('span', `aa-val${row.isAlex ? ' is-best' : ''}`, price(row.blendedUsd)),
       inlineBar(pricePct, row.isAlex ? 'cost-best' : 'cost'),
     )
-    if (row.isAlex) priceCell.append(node('span', 'aa-sub', '$0.00 alex-free'))
+    if (row.isAlex) priceCell.append(node('span', 'aa-sub', `${DIRECT_GPU_COST_LABEL}. ${CUSTOMER_MARGIN_NOTE}`))
   } else {
     priceCell.append(node('span', 'aa-val aa-na', '—'), node('span', 'aa-sub', 'Open reference'))
   }
@@ -141,7 +142,7 @@ function renderLeaderboardRow(row, maxIntel, maxSpeed, maxPrice) {
   // 7. Audit Status
   const auditCell = node('td', 'aa-col-audit')
   auditCell.dataset.label = 'Audit'
-  auditCell.append(badge(row.verified ? 'Alexandria Verified' : 'AA Snapshot', row.verified ? 'live' : 'proposal'))
+  auditCell.append(badge(row.selfEvaluated ? AA_SELF_EVAL_BADGE : 'AA Snapshot', 'proposal'))
   if (row.proofLine) auditCell.append(node('span', 'aa-sub', row.proofLine))
 
   tr.append(modelCell, intelCell, speedCell, priceCell, ioCell, energyCell, auditCell)
@@ -429,12 +430,11 @@ export async function mountModels() {
     const kpiHost = byId('models-kpis')
     if (kpiHost && alexRow) {
       const silicon = buildSiliconEfficiencySeries(cur.economics)
-      const lead = cur.alexBench?.models?.[0]
       kpiHost.replaceChildren(
         kpiCell('Unified API', 'model: alex', `Auto-routed · ${expertEntries.length || 25} open experts`),
-        kpiCell('AA Intelligence v5.0.2', number(alexRow.intelligence, 1, 1),
-          lead?.alex_bench_mean_100 != null ? `Solo base Qwen4 · Alex-Bench ${number(lead.alex_bench_mean_100, 2, 2)}/100` : 'Solo base Qwen4 · Apache-2.0'),
-        kpiCell('At-Cost Blended / 1M', price(alexRow.blendedUsd), '0% launch margin · $0.00 spare capacity'),
+        kpiCell('AA Intelligence v5.0.2', number(alexRow.intelligence, 2, 2), AA_SELF_EVAL_DISCLOSURE),
+        kpiCell(DIRECT_GPU_COST_LABEL, `${price(alexRow.blendedUsd)}/1M`,
+          `${price(alexRow.inputUsd)} in · ${price(alexRow.cacheReadUsd)} cached · ${price(alexRow.outputUsd)} out. ${CUSTOMER_MARGIN_NOTE}`),
         kpiCell('Silicon Efficiency', silicon ? `${number(silicon.current.siliconEfficiencyPct, 1, 1)}%` : '—',
           silicon ? `${number(silicon.current.measuredWhPer1m, 2, 2)} Wh/1M · ${number(silicon.current.physicalHeadroomPct, 1, 1)}% headroom` : 'Measured'),
       )
@@ -445,7 +445,7 @@ export async function mountModels() {
 
   applyLeaderboardFeeds(lbState)
   hydrateFeedsWithMeta({
-    alexBench: { feed: 'alex-bench', valid: isAlexBench },
+    alexBench: { feed: 'alex-bench', valid: isPublishedAlexBench },
     open: { feed: 'open', valid: isOpenBooks },
     economics: { feed: 'gpu-economics', valid: isGPUCatalog },
   }).then(res => {

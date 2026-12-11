@@ -1,4 +1,4 @@
-import { DEFAULT_ECONOMICS } from './gpu-economics.js?v=cf5db0cf'
+import { DEFAULT_ECONOMICS } from './gpu-economics.js?v=81231219'
 
 export const licenseLabels = new Map([
   ['apache-2.0', 'Apache-2.0'],
@@ -273,6 +273,8 @@ export function isEngineRanking(feed) {
 export const ALEX_BENCH_PILLARS = Object.freeze(['realism_mark', 'unfold_bench', 'artificial_analysis'])
 
 export const isVerifiedPillarStatus = status => status === 'live_verified'
+const SELF_EVALUATED_AA = 'self_evaluated_unverified'
+const isAaPillarStatus = status => isVerifiedPillarStatus(status) || status === SELF_EVALUATED_AA
 
 export function alexBenchPillarSummary(entry) {
   const verifiedIds = ALEX_BENCH_PILLARS.filter(key => isVerifiedPillarStatus(entry?.pillars?.[key]?.status))
@@ -313,7 +315,14 @@ const FORBIDDEN_EFFORT_RE = /^\s*max\s*$/i
 const FRONTIER_VERIFICATION_STATUSES = Object.freeze([
   'alexandria_verified',
   'external_aa_unverified_by_alexandria',
+  SELF_EVALUATED_AA,
 ])
+
+export const AA_SELF_EVAL_BADGE = 'Self-Eval (15% measured)'
+export const AA_SELF_EVAL_DISCLOSURE = 'Self-evaluated & unverified. 15% measured: AA-Omniscience accuracy 18.933% → 19.67% (+0.074 points) and non-hallucination 79.564% → 78.84% (−0.036 points). 85% inherited at +0.0 from official solo Qwen4-35B-A3B (24.71): 40% public-runnable pending and 45% private. The +0.04 is an imputed point estimate with no paired uncertainty.'
+export const LUNA_COMPARATOR_FOOTNOTE = 'GPT-6 Luna xhigh is our primary production-effort comparator (AA 23.00). Luna max scores 28.00 on the same AA index.'
+export const DIRECT_GPU_COST_LABEL = 'Direct GPU cost (pre-margin)'
+export const CUSTOMER_MARGIN_NOTE = 'Customer margin is undecided and excluded.'
 const HEADLINE_COMPARISON_NUMERIC_KEYS = Object.freeze([
   'alex_aa_index',
   'comparator_aa_index',
@@ -458,7 +467,7 @@ export function isAlexBench(feed) {
   if (!safeHref(realism.repo) || !Number.isInteger(realism.full_5_of_5_runs) || realism.full_5_of_5_runs < 0
     || !Number.isInteger(realism.in_progress_arms) || realism.in_progress_arms < 0) return false
   if (unfold.status !== 'live_verified' || !safeHref(unfold.repo) || !text(unfold.license) || !record(unfold.upstream_summary)) return false
-  if (aa.status !== 'live_verified') return false
+  if (!isAaPillarStatus(aa.status)) return false
 
   const summary = unfold.upstream_summary
   if (!text(summary.status) || !text(summary.bench_version)
@@ -517,7 +526,7 @@ export function isAlexBench(feed) {
       || ub.memory_decide.decisions_ok < 0 || ub.memory_decide.decisions_ok > ub.memory_decide.decisions_total
       || !nonnegative(ub.memory_decide.exact_pct) || ub.memory_decide.exact_pct > 100) return false
 
-    if (mAA.status !== 'live_verified' || !nonnegative(mAA.intelligence_index_0_100) || mAA.intelligence_index_0_100 > 100
+    if (!isAaPillarStatus(mAA.status) || !nonnegative(mAA.intelligence_index_0_100) || mAA.intelligence_index_0_100 > 100
       || !text(mAA.suite) || (mAA.source_url != null && !safeHref(mAA.source_url))) return false
     if (!Array.isArray(mAA.reference_peers) || !mAA.reference_peers.every(peer => record(peer)
       && text(peer.model) && !FORBIDDEN_MAX_RE.test(peer.model)
@@ -528,8 +537,12 @@ export function isAlexBench(feed) {
       || !Array.isArray(mAA.open_aa_mirror.in_progress_suites)
       || !mAA.open_aa_mirror.in_progress_suites.every(text)) return false
 
-    const { complete, label } = alexBenchPillarSummary(entry)
-    if (entry.pillars_complete !== label) return false
+    const { verifiedCount, total } = alexBenchPillarSummary(entry)
+    // The published composite includes a self-evaluated AA result as a completed input.
+    // Keep it out of the verified pillar count shown to readers.
+    const completedCount = verifiedCount + Number(mAA.status === SELF_EVALUATED_AA)
+    const complete = completedCount === total
+    if (entry.pillars_complete !== `${completedCount}/${total}`) return false
     if (!complete && (entry.alex_bench_sum_300 !== null || entry.alex_bench_mean_100 !== null)) return false
     if (complete && (!nonnegative(entry.alex_bench_sum_300) || entry.alex_bench_sum_300 > 300
       || !nonnegative(entry.alex_bench_mean_100) || entry.alex_bench_mean_100 > 100)) return false
@@ -721,7 +734,12 @@ export const loadModelCatalog = (fresh = false) => loadJSON('./data/model-cards.
   fresh ? 'web/model-cards/model-cards.json' : null)
 export const loadEngineRanking = (fresh = false) => loadJSON('./data/engine-quality-ranking.json', isEngineRanking,
   fresh ? 'intelligence-score/engine-quality-ranking.json' : null)
-export const loadAlexBench = (fresh = false) => loadJSON('./data/alex-bench.json', isAlexBench,
+// Use the bundled diligence snapshot until the live publisher supplies the same AA status.
+export const isPublishedAlexBench = feed =>
+  isAlexBench(feed) && feed.pillars.artificial_analysis.status === SELF_EVALUATED_AA
+  && feed.frontier_landscape?.models.find(row => row.is_alex_served)?.verification_status === SELF_EVALUATED_AA
+
+export const loadAlexBench = (fresh = false) => loadJSON('./data/alex-bench.json', isPublishedAlexBench,
   fresh ? 'intelligence-score/alex-bench.json' : null)
 export const loadDecisionRouters = (fresh = false) => loadJSON('./data/decision-routers.json', isDecisionRouters,
   fresh ? 'intelligence-score/decision-routers.json' : null)

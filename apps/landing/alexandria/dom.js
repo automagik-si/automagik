@@ -1,4 +1,4 @@
-import { safeHref } from './catalogs.js?v=cf5db0cf'
+import { safeHref } from './catalogs.js?v=81231219'
 
 export const byId = id => document.getElementById(id)
 export const number = (value, digits = 1, minimumFractionDigits = 0) => Number.isFinite(value)

@@ -3,7 +3,7 @@
 // session cost law, 220K-240K optimum, 41.9% vs 17.7% post-compaction fog) against live measured
 // Qwen/Qwen4-35B-A3B (NVFP4 + fp4_e4m3_block16 KV + SGLang RadixAttention, 262K ctx) receipts.
 // Uses safe DOM/SVG node creation only (zero raw HTML strings, zero GPU SKU names).
-import { badge, choiceButton, link, node, number } from './dom.js?v=cf5db0cf'
+import { badge, choiceButton, link, node, number } from './dom.js?v=81231219'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 

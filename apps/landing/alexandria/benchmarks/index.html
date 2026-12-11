@@ -8,9 +8,9 @@
   <link rel="canonical" href="https://automagik.si/alexandria/benchmarks/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
-  <link rel="stylesheet" href="/alexandria/alexandria.css?v=f02ac883">
-  <script src="/alexandria/theme.js?v=cf5db0cf"></script>
-  <script type="module" src="/alexandria/alexandria.js?v=cf5db0cf"></script>
+  <link rel="stylesheet" href="/alexandria/alexandria.css?v=2f0a879a">
+  <script src="/alexandria/theme.js?v=81231219"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=81231219"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -62,7 +62,7 @@
       <div class="bt-hero-copy">
         <button id="bt-hero-pulse" class="bt-hero-pulse" type="button">
           <span class="bt-pulse-dot" aria-hidden="true"></span>
-          <span id="bt-hero-pulse-text"><strong>Alex got smarter</strong> · loading live receipts…</span>
+          <span id="bt-hero-pulse-text"><strong>Published benchmark changes</strong> · loading live receipts…</span>
           <span id="bt-hero-pulse-date" class="bt-pulse-date">Live feed</span>
         </button>
         <h1 id="bt-hero-title" class="bt-hero-title">Meet Alex,<br><i>in real numbers.</i></h1>
@@ -73,6 +73,7 @@
             <span>Play Alex’s guided tour</span>
           </button>
           <span id="bt-scroll-hint" class="bt-scroll-hint">or scroll to explore ↓</span>
+          <a class="button bt-architecture-link" href="#architecture">Architecture &amp; receipts ↓</a>
         </div>
       </div>
 
@@ -81,7 +82,7 @@
           <img src="/alexandria/assets/alex-rest-2x.webp" alt="Alex clay companion" width="216" height="214">
         </button>
         <span id="bt-hero-hint" class="bt-hero-hint">Live · Interactive</span>
-        <p id="bt-hero-wake" class="bt-hero-wake">Hey! Tap me or scroll down — I’ll walk you through my latest signed benchmark receipts live.</p>
+        <p id="bt-hero-wake" class="bt-hero-wake">Hey! Tap me or scroll down — I’ll walk you through my latest published benchmark receipts.</p>
       </div>
     </header>
 
@@ -103,17 +104,18 @@
           <section class="bt-scene is-on" data-scene="frontier" aria-labelledby="bt-h-frontier">
             <p class="bt-eyebrow">01 · Efficiency frontier</p>
             <h2 id="bt-h-frontier">Frontier intelligence vs. <i>what you pay</i></h2>
-            <p class="bt-scene-sub">Top-left wins: higher general intelligence for less money per million tokens. Hover or tap any model to compare directly against Alex.</p>
+            <p class="bt-scene-sub">Artificial Analysis index scores and 3:1 blended rates. The hollow diamond marks Alex’s self-evaluated estimate outside the measured frontier.</p>
             <div class="bt-chart-card">
               <div id="bt-pareto-price"></div>
             </div>
+            <p class="bt-diligence-note">GPT-6 Luna xhigh is our primary production-effort comparator (AA 23.00). Luna max scores 28.00 on the same AA index.</p>
             <div id="bt-pareto-readout" class="bt-readout" aria-live="polite"></div>
           </section>
 
           <section class="bt-scene" data-scene="task-econ" aria-labelledby="bt-h-task-econ">
             <p class="bt-eyebrow">02 · Real task economics</p>
             <h2 id="bt-h-task-econ">What finishing a job costs — and <i>how long you wait</i></h2>
-            <p class="bt-scene-sub">Token prices hide rambling. Frontier points are measured Artificial Analysis task totals; Alex is estimated from measured speed and pricing pending full AA run.</p>
+            <p class="bt-scene-sub">Artificial Analysis task figures are weighted per attempt. Alex’s matched Artificial Analysis task cost and time are pending a matched run.</p>
             <div class="bt-dual-grid">
               <div class="bt-chart-card">
                 <div class="bt-sub-head">
@@ -130,6 +132,29 @@
                 <div id="bt-pareto-time"></div>
               </div>
             </div>
+            <p class="bt-diligence-note">GPT-6 Luna xhigh is our primary production-effort comparator (AA 23.00). Luna max scores 28.00 on the same AA index.</p>
+            <article class="bt-diligence-card" aria-labelledby="task-comparators-title">
+              <h3 id="task-comparators-title">Task comparators · 2026-12-11 snapshot</h3>
+              <dl class="bt-data-rows">
+                <div><dt>GPT-6 Luna xhigh</dt><dd>AA 23.00 · $0.10/task · 5.1m</dd></div>
+                <div><dt>Claude Haiku 5.5 xhigh</dt><dd>AA 35.00 · $0.20/1M blended list rate · AA task cost and time breakdown pending</dd></div>
+                <div><dt>Qwen4-35B-A3B</dt><dd>$0.55/task · 27.3m on the comparison page · 22.3m on the model summary · ~205.1K output tokens/task</dd></div>
+                <div><dt>Alex</dt><dd>Task cost and time pending matched run</dd></div>
+              </dl>
+              <p>Sources: <a href="https://artificialanalysis.ai/models/comparisons/qwen4-35b-a3b-vs-gpt-6-luna">Artificial Analysis comparison</a> and <a href="https://artificialanalysis.ai/models/qwen4-35b-a3b">Qwen4 model summary</a>.</p>
+            </article>
+            <article class="bt-diligence-card bt-cost-ledger" aria-labelledby="cost-ledger-title">
+              <h3 id="cost-ledger-title">Cost &amp; Verbosity Ledger</h3>
+              <p><strong>Direct GPU cost (pre-margin) · $0.0291/1M</strong> ($0.0232 in · $0.0023 cached · $0.0466 out). Customer margin is undecided and excluded.</p>
+              <p>At a 3:1 input-to-output blend, GPT-6 Luna xhigh’s $0.20/1M list rate is <strong>6.87×</strong> Alex’s direct GPU cost per blended token before margin and output-token verbosity.</p>
+              <p>Artificial Analysis reports <strong>~205.1K output tokens per weighted task</strong> for stock Qwen4-35B-A3B (160.4K reasoning + 44.7K answer). <strong>USD/solved task = total spend across all attempts ÷ independently passed tasks.</strong> This comparison awaits the matched four-arm run.</p>
+              <h4>Published E0 R7 · k=16 + Eq. 4 · n=210 regression tasks</h4>
+              <dl class="bt-data-rows">
+                <div><dt>High</dt><dd><strong>157/210 (74.76%, PT-BR 85.0%)</strong> · 846.6 mean output tokens (−17.7% vs k=8) · <strong>$0.00117</strong> direct GPU cost/solved (pre-margin), $0.00178 on demand.</dd></div>
+                <div><dt>Xhigh</dt><dd><strong>161/210 (76.67%)</strong> · 1,311.1 mean output tokens (−8.8% vs xhigh standard) · <strong>$0.00180</strong> direct GPU cost/solved (pre-margin), $0.00274 on demand.</dd></div>
+              </dl>
+              <p><strong>AIME25 caveat.</strong> AIME25 dropped from 66.67% (plain k=16 xhigh) to 56.67% (token_alpha k=16 xhigh) on the 30-item AIME slice even as overall n=210 rose from 155/210 (73.81%) to 161/210 (76.67%).</p>
+            </article>
           </section>
 
           <section class="bt-scene" data-scene="tasks" id="knowledge-areas" aria-labelledby="bt-h-tasks">
@@ -213,7 +238,7 @@
           <section class="bt-scene" data-scene="evolution" aria-labelledby="bt-h-evolution">
             <p class="bt-eyebrow">06 · Live daily evolution</p>
             <h2 id="bt-h-evolution">Did Alex improve <i>today?</i></h2>
-            <p class="bt-scene-sub">Fetched live from signed benchmark feeds — each metric tracks its own day-to-day curve automatically (the only place earlier Alex scores appear).</p>
+            <p class="bt-scene-sub">Published feeds (SHA-256 digest) track each benchmark result over time.</p>
             <div id="bt-today-banner" class="bt-today-banner"></div>
             <div id="bt-evo-grid" class="bt-evo-grid"></div>
           </section>
@@ -256,18 +281,137 @@
       </div>
     </div>
 
-    <section class="section bt-drawer-section" aria-label="Signed receipts and methodology">
+    <section class="section bt-architecture" id="architecture" aria-labelledby="architecture-title">
+      <h2 id="architecture-title">Architecture &amp; receipts</h2>
+      <p>Alex runs a Rust harness on inherited Qwen4 weights. The engine can apply the in-layer Eq. 4 hook and load optional modified expert slots.</p>
+      <div class="bt-architecture-paths">
+        <article class="bt-diligence-card">
+          <h3 id="serving-path-title">Serving path</h3>
+          <svg class="bt-architecture-diagram" viewBox="0 0 320 420" role="img" aria-labelledby="serving-path-title serving-path-description">
+            <desc id="serving-path-description">Request → Rust harness &amp; policy (Alex) → Optional request router (Separate request-level infrastructure) → SGLang (Serving engine) → Qwen4-35B-A3B checkpoint (Base weights + in-layer Eq. 4 hook) → Optional modified expert tensors (.axp) (Changes only selected expert slots) → Grader &amp; receipt (Separate evaluation infrastructure)</desc>
+            <g>
+              <rect x="1" y="1" width="318" height="46" rx="8"/>
+              <text x="160" y="29">Request</text>
+              <path d="M160 49v10m-4-4 4 4 4-4"/>
+            </g>
+            <g>
+              <rect x="1" y="63" width="318" height="46" rx="8"/>
+              <text x="160" y="91">Rust harness &amp; policy (Alex)</text>
+              <path d="M160 111v10m-4-4 4 4 4-4"/>
+            </g>
+            <g>
+              <rect x="1" y="125" width="318" height="46" rx="8"/>
+              <text x="160" y="144">Optional request router</text>
+              <text class="bt-architecture-detail" x="160" y="160">Separate request-level infrastructure</text>
+              <path d="M160 173v10m-4-4 4 4 4-4"/>
+            </g>
+            <g>
+              <rect x="1" y="187" width="318" height="46" rx="8"/>
+              <text x="160" y="206">SGLang</text>
+              <text class="bt-architecture-detail" x="160" y="222">Serving engine</text>
+              <path d="M160 235v10m-4-4 4 4 4-4"/>
+            </g>
+            <g>
+              <rect x="1" y="249" width="318" height="46" rx="8"/>
+              <text x="160" y="268">Qwen4-35B-A3B checkpoint</text>
+              <text class="bt-architecture-detail" x="160" y="284">Base weights + in-layer Eq. 4 hook</text>
+              <path d="M160 297v10m-4-4 4 4 4-4"/>
+            </g>
+            <g>
+              <rect x="1" y="311" width="318" height="46" rx="8"/>
+              <text x="160" y="330">Optional modified expert tensors (.axp)</text>
+              <text class="bt-architecture-detail" x="160" y="346">Changes only selected expert slots</text>
+              <path d="M160 359v10m-4-4 4 4 4-4"/>
+            </g>
+            <g>
+              <rect x="1" y="373" width="318" height="46" rx="8"/>
+              <text x="160" y="392">Grader &amp; receipt</text>
+              <text class="bt-architecture-detail" x="160" y="408">Separate evaluation infrastructure</text>
+            </g>
+          </svg>
+        </article>
+        <article class="bt-diligence-card">
+          <h3 id="axp-path-title">.axp build &amp; activation path</h3>
+          <svg class="bt-architecture-diagram" viewBox="0 0 320 234" role="img" aria-labelledby="axp-path-title axp-path-description">
+            <desc id="axp-path-description">.axp build (Package modified expert slots) → Stage (Prepare the derived checkpoint) → fsync (Sync staged files to durable storage) → Atomic pointer swap (Activate the complete checkpoint)</desc>
+            <g>
+              <rect x="1" y="1" width="318" height="46" rx="8"/>
+              <text x="160" y="20">.axp build</text>
+              <text class="bt-architecture-detail" x="160" y="36">Package modified expert slots</text>
+              <path d="M160 49v10m-4-4 4 4 4-4"/>
+            </g>
+            <g>
+              <rect x="1" y="63" width="318" height="46" rx="8"/>
+              <text x="160" y="82">Stage</text>
+              <text class="bt-architecture-detail" x="160" y="98">Prepare the derived checkpoint</text>
+              <path d="M160 111v10m-4-4 4 4 4-4"/>
+            </g>
+            <g>
+              <rect x="1" y="125" width="318" height="46" rx="8"/>
+              <text x="160" y="144">fsync</text>
+              <text class="bt-architecture-detail" x="160" y="160">Sync staged files to durable storage</text>
+              <path d="M160 173v10m-4-4 4 4 4-4"/>
+            </g>
+            <g>
+              <rect x="1" y="187" width="318" height="46" rx="8"/>
+              <text x="160" y="206">Atomic pointer swap</text>
+              <text class="bt-architecture-detail" x="160" y="222">Activate the complete checkpoint</text>
+            </g>
+          </svg>
+        </article>
+      </div>
+      <p><a class="button" href="https://github.com/automagik-si/alexandria/blob/dev/docs/ARCHITECTURE-AND-BENCHMARKS.md">Read the architecture and benchmark guide</a></p>
+      <p>The matched protocol freezes the same base checkpoint and harness. Stock uses native k=8. The calibrated arm adds k=16 and Eq. 4. The specialist arm adds a pinned .axp payload. The Multi-LoRA arm compares a different adaptation on the calibrated base. The optional request router is held off for these arms.</p>
+
+      <h3>Published SHA-256 systems receipts &amp; public code</h3>
+      <p><a href="https://github.com/automagik-si/alexandria/blob/dev/intelligence-score/receipts/MANIFEST.json">MANIFEST.json</a> lists receipt digests. Compare a downloaded file with its listed digest using <code>sha256sum</code>.</p>
+      <div class="bt-receipt-cards">
+        <article class="bt-diligence-card">
+          <h4>Watch Your Norms · k=16 + Eq. 4 · n=210</h4>
+          <p>High solved <strong>157/210 (74.76%)</strong> with 17.7% fewer output tokens and $0.00117 direct GPU cost/solved (pre-margin). Xhigh solved <strong>161/210 (76.67%)</strong> with 8.8% fewer output tokens and $0.00180 direct GPU cost/solved (pre-margin).</p>
+          <p><strong>6/6 E0-C1 proofs</strong> verified <code>observed_k == requested_k</code>. Clean <code>ignore_eos=True</code> decode-step speed from k=8 to k=16 rose +5.41% at B=1, +2.20% at B=8 and +0.83% at B=32.</p>
+          <p><strong>AIME25 caveat.</strong> AIME25 dropped from 66.67% (plain k=16 xhigh) to 56.67% (token_alpha k=16 xhigh) on the 30-item AIME slice even as overall n=210 rose from 155/210 (73.81%) to 161/210 (76.67%).</p>
+          <p>Equal-k hook-off and hook-on timings are needed to isolate hook overhead. The E0-C5 run used <code>ignore_eos=False</code>. Use the clean receipt below for speed comparisons. Regression totals are team-reported and paired significance awaits the frozen item/seed matrix and confirmatory holdout.</p>
+          <p>Eq. 4 scaling is credited to Ebing &amp; Glavas (EMNLP 2026). Alex contributed the in-layer implementation and expansion experiments. <a href="https://arxiv.org/abs/2612.13386">Read the paper</a>.</p>
+          <ul>
+            <li><a href="https://github.com/automagik-si/alexandria/blob/dev/intelligence-score/receipts/exp_e0_r7_pareto_and_e0c5.json">exp_e0_r7_pareto_and_e0c5.json</a> · <code title="e6758a24435e552cbbb88dcb1a67897ec905f69e3a5afea9ad8a891e139b35c7">SHA-256 e6758a24…</code></li>
+            <li><a href="https://github.com/automagik-si/alexandria/blob/dev/intelligence-score/receipts/e0_k16_and_w1_receipt.json">e0_k16_and_w1_receipt.json</a> · <code title="51bafb276bf42e60bf7f80d48eb3067618e0300f06a0d089122e6b19cdb8e304">SHA-256 51bafb27…</code></li>
+            <li><a href="https://github.com/automagik-si/alexandria/blob/dev/intelligence-score/receipts/k16_xhigh_token_alpha_receipt.json">k16_xhigh_token_alpha_receipt.json</a> · <code title="717b8c98804e40a13e66caad40e3930daf395a86fd2cf5b9ce197673aac52eff">SHA-256 717b8c98…</code></li>
+            <li><a href="https://github.com/automagik-si/alexandria/blob/dev/tools/worker-images/sglang_norm_topk_hook.py">sglang_norm_topk_hook.py</a></li>
+            <li><a href="https://github.com/sgl-project/sglang/issues/57122">SGLang #57122</a></li>
+          </ul>
+        </article>
+        <article class="bt-diligence-card">
+          <h4>StemKey-256-Deep · 34.16 MiB</h4>
+          <p>On the 104-item holdout, R@5 was 94.23% vs Qwen3-Embedding-0.6B at 93.27%. Both reached R@10 96.15%. The Spin-Loop Detector caught 200/200 true positives with 0 false positives.</p>
+          <p><strong>Trails at R@1 62.50% vs 79.81% and MRR 0.7663 vs 0.8539.</strong> Use as a Top-5/10 candidate retriever with a downstream reranker. SoftGist M=8 remains <strong>EXPERIMENTAL</strong> (n=40 QA holdout, 17.5% accuracy).</p>
+          <p><a href="https://github.com/automagik-si/alexandria/blob/dev/intelligence-score/receipts/exp_k3b_stemkey_scorecard_v2.json">exp_k3b_stemkey_scorecard_v2.json</a> · <code title="120642d08c8346834da9d63cffb07c3c81b289bb70e100504ba432480e7190e5">SHA-256 120642d0…</code><br>Bundle <code title="a08e814093e0b0bc89dbb9f64d427829ff83d863c3bfa45b21d4806f8e408c94">SHA-256 a08e8140…</code></p>
+        </article>
+        <article class="bt-diligence-card">
+          <h4>Public Apache-2.0 runtime · automagik-si/alex</h4>
+          <ul>
+            <li><a href="https://github.com/automagik-si/alex/blob/dev/plugins/expert/src/splice.rs">splice.rs</a> and <a href="https://github.com/automagik-si/alex/blob/dev/plugins/expert/tests/crash.rs">crash.rs</a> cover checkpoint activation and crash recovery.</li>
+            <li><a href="https://github.com/automagik-si/alex/blob/dev/crates/alex-protocol/src/dataguard.rs">dataguard.rs</a> defines the DataGuard contract. <a href="https://github.com/automagik-si/alex/blob/dev/plugins/vault/src/crypto.rs">vault/crypto.rs</a> implements a FIPS 204 algorithm. Module validation is a separate certification.</li>
+            <li><a href="https://github.com/automagik-si/alex/tree/dev/plugins/simworld">SimWorld</a> contains the simulation and replay code.</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <section class="section bt-drawer-section" aria-label="Published receipts and methodology">
       <div class="bt-drawer-meta">
         <span id="live-metrics-status" class="metrics-pill-host" role="status" aria-live="polite"></span>
       </div>
       <details id="methodology-drawer" class="methodology-drawer">
-        <summary id="bt-drawer-summary">Signed receipts, methodology &amp; voice attribution</summary>
+        <summary id="bt-drawer-summary">Published receipts, methodology &amp; voice attribution</summary>
         <div class="methodology-body">
           <div class="methodology-actions">
             <button id="refresh-feeds" type="button" disabled>Refresh from GitHub</button>
             <p id="feed-status" class="muted" role="status"></p>
           </div>
-          <p><strong>Live data &amp; narration</strong> Benchmark receipts come from the <a href="/api/alexandria/metrics">Live Metrics DB API</a>, with <code>alex-bench.json</code> as a fallback. Alex’s AA v5.0.2 score (<code>24.75</code>) is self-evaluated and unverified (15%/55% public benchmark delta over official solo base <code>24.71</code>). Alex’s live Drama 3 voice reads curated, receipt-verified scripts for the six guided tour stops. Every chat question and <em>Try me</em> task runs live against <code>model: alex</code> on the <code>alex-eco</code> route.</p>
+          <p><strong>Published feeds (SHA-256 digest).</strong> Compare the SHA-256 of the response body to the digest from the <a href="/api/alexandria/metrics">Live Metrics DB API manifest</a> to check which bytes were served. Downloadable signed replay bundles ship separately with their run evidence. The bundled <a href="/alexandria/data/alex-bench.json">Alex-Bench snapshot</a> has SHA-256 <code class="bt-digest">419e9ab4c9e87b9dc9ac18f9c60ff91a1f25598f8cbd7abd1cf855e82b88c8e1</code> and comes from <a href="https://github.com/automagik-si/alexandria/commit/909d5042995d11549c60093252e3b9222f04e60c">the pinned Alexandria commit</a>.</p>
+          <p><strong>Alex’s AA v5.0.2 estimate is 24.75.</strong> Self-evaluated &amp; unverified. 15% measured: AA-Omniscience accuracy 18.933% → 19.67% (+0.074 points) and non-hallucination 79.564% → 78.84% (−0.036 points). 85% inherited at +0.0 from official solo Qwen4-35B-A3B (24.71): 40% public-runnable pending and 45% private. The +0.04 is an imputed point estimate with no paired uncertainty.</p>
+          <p><strong>Live narration.</strong> Alex’s live Drama 3 voice reads curated scripts for the six guided tour stops. Chat questions and <em>Try me</em> tasks run on <code>alex-eco</code>.</p>
           <p><strong>Physical equivalents</strong> The batched eco benchmark measured 14.45 Wh per million output tokens at the GPU, or 16.6 Wh at the wall with 1.15 PUE. Each live reply shows an energy estimate based on the serving route, token usage and cached prompt reads. The physical equivalents use 1.8 mL/Wh for cooling water, 8.9 Wh/mL for gasoline, 15 Wh for a phone charge and 20 W for the human brain.</p>
           <div class="methodology-feeds">
             <h3>Raw Canonical Feeds</h3>

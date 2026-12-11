@@ -2,10 +2,11 @@
 // routing automatically through `alex-decide` to specialized open-weight experts.
 // Every metric is computed directly from bundled model-cards.json, open.json, alex-bench.json,
 // and gpu-economics.json receipts.
-import { isLiveVerified, licenseLabels, stageLabels } from './catalogs.js?v=cf5db0cf'
-import { badge, link, node, number } from './dom.js?v=cf5db0cf'
-import { price } from './frontier-chart.js?v=cf5db0cf'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=cf5db0cf'
+import { isLiveVerified, licenseLabels, stageLabels } from './catalogs.js?v=81231219'
+import { badge, link, node, number } from './dom.js?v=81231219'
+import { CUSTOMER_MARGIN_NOTE, DIRECT_GPU_COST_LABEL } from './catalogs.js?v=81231219'
+import { price } from './frontier-chart.js?v=81231219'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=81231219'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
@@ -70,12 +71,12 @@ export function buildRoutingArchitecture(catalog, open, alexBench, economics, po
       id: 'reasoning',
       title: 'Reasoning & Code',
       trigger: 'Multi-step math, code, architecture, and compound Power-Trio routing',
-      badge: alexBlended != null ? `${price(alexBlended)}/1M` : 'At-cost floor',
+      badge: alexBlended != null ? `${price(alexBlended)}/1M` : DIRECT_GPU_COST_LABEL,
       subline: `${alex?.economics?.wh_per_1m_out != null ? `${number(alex.economics.wh_per_1m_out, 2, 2)} Wh/1M` : '14.45 Wh/1M'}${floorEff != null ? ` · ${number(floorEff, 1, 1)}% silicon` : ''}`,
       primaryCard: alex,
       memberIds: pick(['alex', 'alex-eco', 'alex-code', 'alex-finops', 'alex-cx']).map(c => c.model_id),
       performance: `${alexTps ? `${number(alexTps, 1, 1)} tok/s live` : 'Verified'}${powerTrioGain != null ? ` · +${number(powerTrioGain, 1, 1)} pp Power-Trio` : ''}${aime ? ` · AIME ${number(aime.score_pct, 1, 1)}%` : ''}${gpqa ? ` · GPQA ${number(gpqa.score_pct, 1, 1)}%` : ''}`,
-      economics: `${alexBlended != null ? `${price(alexBlended)}/1M blended` : '—'} · ${alex?.economics?.wh_per_1m_out != null ? `${number(alex.economics.wh_per_1m_out, 2, 2)} Wh/1M` : '—'}`,
+      economics: `${alexBlended != null ? `${DIRECT_GPU_COST_LABEL} · ${price(alexBlended)}/1M blended. ${CUSTOMER_MARGIN_NOTE}` : '—'} · ${alex?.economics?.wh_per_1m_out != null ? `${number(alex.economics.wh_per_1m_out, 2, 2)} Wh/1M` : '—'}`,
     },
     {
       id: 'instant',

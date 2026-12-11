@@ -1,7 +1,14 @@
 {
   "schema_version": "2.0",
   "name": "Alex-Bench",
-  "updated_at_utc": "2026-12-08T03:02:54.774977+00:00",
+  "feed_status": "published",
+  "feed_publication_status": {
+    "status": "published",
+    "verification_wording_policy": "This feed is 'published' with a SHA-256 content digest. The label 'verified' is reserved strictly for specific completed deterministic checks (unit tests, SHA-256 receipt parity, E0-C1 override proofs).",
+    "architecture_guide": "docs/ARCHITECTURE-AND-BENCHMARKS.md",
+    "receipts_manifest": "intelligence-score/receipts/MANIFEST.json"
+  },
+  "updated_at_utc": "2026-12-11T03:41:07.080837+00:00",
   "canonical_repo": "https://github.com/automagik-si/alexandria",
   "platform_spec": "intelligence-score/open-benchmarks-platform-spec.json",
   "reference_gpu_default": "rtx-5090-32gb",
@@ -169,8 +176,8 @@
   },
   "alex_evolution": {
     "schema_version": "1.1",
-    "updated_at_utc": "2026-12-08T02:13:00Z",
-    "source_receipt_commit": "namastex888/inference-recipes@9bccc46",
+    "updated_at_utc": "2026-12-08T09:50:00Z",
+    "source_receipt_commit": "namastex888/inference-recipes@37b09b9",
     "product_model": "alex",
     "thesis": "Grow Open Intelligence by combining and distributing specialized open-weight models, not betting everything on one model.",
     "milestones": [
@@ -368,14 +375,55 @@
         "wh_serving_note": "Matched c=16..32 Pure BF16 KV reasoning pool (34.2 Wh/1M; $0 extra / 0 extra Wh/1M for v2 unlimited IFBench climb)",
         "blended_usd_per_1m": 0.0291,
         "highlight": "Power-Trio v2 IFBench 300 jumped 69.3% -> 77.7% (+8.3 pp vs v1, +32.7 pp vs best solo, +28.0 pp vs 320.8B GLM-5.3, Clarity 93.4 at $0 extra) -> 86.9% 3-suite Open AA-Mirror Mean & 87.2% 2-suite climb (+18.0 pp vs U0)"
+      },
+      {
+        "id": "U6",
+        "short_label": "U6 · Beats Inkling-2",
+        "date": "2026-12-08",
+        "status": "live_verified",
+        "architecture": "1-GPU Power-Trio v2 + Wave 1 proofs (5.14x FP4 KV, 30.8 MiB lm_head Clarity Adapter, 28 MiB mlp.gate DPO)",
+        "experts_count": 3,
+        "open_mirror_mean_2suite_pct": 87.17,
+        "open_mirror_mean_3suite_pct": 86.9,
+        "aime_2025_pct": 96.67,
+        "aime_2025_solved": "29/30 (100% non-truncated, +10.0 pp vs 4-GPU Inkling-2-Small)",
+        "gpqa_diamond_pct": 86.36,
+        "gpqa_diamond_solved": "171/198 (0/198 misroutes; +5.05 pp vs GLM-5.3, -3.03 pp vs 4-GPU Inkling-2)",
+        "ifbench_300_strict_pct": 77.67,
+        "ifbench_300_loose_pct": 79.67,
+        "ptbr_4exam_mean_pct": 85.12,
+        "ptbr_enem_200_pct": 94.5,
+        "ptbr_bluex_200_pct": 91.0,
+        "ptbr_oab_200_pct": 58.5,
+        "ptbr_assin2_200_pct": 96.5,
+        "unfold_voice_score": 90.3,
+        "unfold_memory_pct": 100.0,
+        "unslop_clarity_pct": 88.7,
+        "slop_v2_score": 11.29,
+        "ifbench_slop_v2_score": 6.62,
+        "ifbench_clarity_pct": 93.38,
+        "lm_head_voice_clarity_pct": 100.0,
+        "lm_head_voice_slop_v2": 0.0,
+        "kv_capacity_fp4_block16_131k_sessions": 62.27,
+        "hle_diamond_16k_diagnostic_pct": 4.67,
+        "aa_v5_0_2_score": 24.75,
+        "aa_v5_0_2_measured_public_weight_pct": 15.0,
+        "aa_verification_status": "self_evaluated_unverified",
+        "realism_mark_v2_5of5_mean": 40.84,
+        "realism_mark_v2_5of5_fps": 117.1,
+        "wh_per_1m_out": 34.2,
+        "batched_nvfp4_floor_wh_per_1m": 14.45,
+        "wh_serving_note": "Matched 34.2 Wh/1M (25.8x greener than 4-GPU 211GB Inkling-2-Small 882.7 Wh/1M); native FP4 KV unlocks 5.14x concurrency (62.3 131K sessions @ 3,085.6 tok/s)",
+        "blended_usd_per_1m": 0.0291,
+        "highlight": "1-GPU Alex v2 (86.9% 3-suite mean) beats 4-GPU 211GB Inkling-2-Small (81.0%) by +5.9 pp (+10.0 pp AIME, +10.7 pp IFBench, +1.8 clarity) at 25.8x less Wh/1M; Wave 1 proved 5.14x FP4 KV, 100.0 Clarity lm_head adapter (99.25% Radix share), & +29.2 pp mlp.gate Self-Repair DPO"
       }
     ],
     "next_waves": [
       {
-        "id": "U6",
-        "short_label": "U6 · + Inkling-2 & TB4",
+        "id": "U7",
+        "short_label": "U7 · + Mitosis & TB4",
         "status": "in_progress",
-        "detail": "Inkling-2-Small (Apache-2.0, AA 30.68, 882.7 Wh/1M) Open AA-Mirror & PT-BR shootout + 66-task Terminal-Bench 4.1 (10% AA v5.0.2) running now."
+        "detail": "Edison Hybrid Mitosis (50.0% AIME 25 vs 46.7% base under independent review) + 64K xhigh HLE-Diamond rerun on 256K FP4 KV + 66-task Terminal-Bench 4.1 (10% AA v5.0.2)."
       }
     ],
     "alex_rankings": [
@@ -410,6 +458,13 @@
             "kind": "solo"
           },
           {
+            "name": "Inkling-2-Small (4-GPU · Apache-2.0)",
+            "tag": "Open 4-GPU Ref",
+            "score": 67.0,
+            "detail": "67.0% strict / 70.7% loose · Slop v2 8.4 (Clarity 91.6) · 882.7 Wh/1M — beaten by 1-GPU Alex (+10.7 pp)",
+            "kind": "reference"
+          },
+          {
             "name": "GLM-5.3-Flash 320.8B (MIT)",
             "tag": "Open 320B Ref",
             "score": 49.67,
@@ -441,6 +496,13 @@
         "higher_is_better": true,
         "subtitle": "198/198 graduate science (32K, Pure BF16 KV · 0/198 router misroutes)",
         "entries": [
+          {
+            "name": "Inkling-2-Small (4-GPU · Apache-2.0)",
+            "tag": "Open 4-GPU Ref",
+            "score": 89.39,
+            "detail": "177/198 · 95.7% non-trunc · 4-GPU 882.7 Wh/1M · leads 1-GPU Alex by +3.03 pp at 25.8x higher energy",
+            "kind": "reference"
+          },
           {
             "name": "Qwen4-35B-A3B (Creator Card)",
             "tag": "Creator Card",
@@ -502,6 +564,13 @@
             "kind": "expert"
           },
           {
+            "name": "Inkling-2-Small (4-GPU · Apache-2.0)",
+            "tag": "Open 4-GPU Ref",
+            "score": 86.67,
+            "detail": "26/30 raw · 100% non-trunc · 4-GPU 882.7 Wh/1M — beaten by 1-GPU Alex (+10.0 pp)",
+            "kind": "reference"
+          },
+          {
             "name": "GLM-5.3-Flash 320.8B (MIT)",
             "tag": "Open 320B Ref",
             "score": 76.67,
@@ -526,6 +595,13 @@
         "higher_is_better": true,
         "subtitle": "Brazilian national exam (200/200, 0 errors · dedicated PT-BR track)",
         "entries": [
+          {
+            "name": "Inkling-2-Small (4-GPU · Apache-2.0)",
+            "tag": "Open 4-GPU Ref",
+            "score": 98.5,
+            "detail": "197/200 · 0 errors · 4-GPU 882.7 Wh/1M · leads 1-GPU Alex by +4.0 pp at 25.8x higher energy",
+            "kind": "reference"
+          },
           {
             "name": "GLM-5.3-Flash 320.8B (MIT)",
             "tag": "Open 320B Ref",
@@ -662,6 +738,13 @@
         "subtitle": "Deterministic post-</think> clarity · zero hardcoded word lists",
         "entries": [
           {
+            "name": "model: alex (lm_head Clarity Adapter)",
+            "tag": "Wave 1 · Held-Out 80",
+            "score": 100.0,
+            "detail": "Clarity 100.0 (up from 76.4 base) · Slop v2 = 0.00 · 30.8 MiB · 99.25% Radix sharing · 0 transformer weights modified",
+            "kind": "alex"
+          },
+          {
             "name": "Flint-v1.1-NVFP4 (IFBench Unlimited)",
             "tag": "Solo Tool Expert",
             "score": 99.98,
@@ -679,8 +762,15 @@
             "name": "model: alex (Power-Trio v2 · IFBench)",
             "tag": "Distributed · Live",
             "score": 93.38,
-            "detail": "Slop v2 = 6.62 · 86.8% zero-em-dash responses · +23.9 pts vs 320.8B GLM-5.3",
+            "detail": "Slop v2 = 6.62 · 86.8% zero-em-dash responses · +1.8 pts vs Inkling-2 · +23.9 pts vs GLM-5.3",
             "kind": "alex"
+          },
+          {
+            "name": "Inkling-2-Small (4-GPU · IFBench)",
+            "tag": "Open 4-GPU Ref",
+            "score": 91.6,
+            "detail": "Slop v2 = 8.40 · 5.32 em-dash/1k · 4-GPU 882.7 Wh/1M",
+            "kind": "reference"
           },
           {
             "name": "model: alex-voice (Isolated AntiSlop)",
@@ -883,15 +973,73 @@
         "base_qwen4_pct": 11.1,
         "candidate_pct": null,
         "weighted_delta_pts": 0.0,
-        "status": "pending_public_eval"
+        "status": "measured_16k_truncation_bounded_rerun_64k_xhigh_pending",
+        "diagnostic_16k_cap_pct": 4.67,
+        "diagnostic_16k_note": "1,000/1,000 answered (0 API errors) at max_tokens=16384: 4.67% graded (46/986), 8.23% on 559 non-truncated; 441/1,000 hit 16K cap mid-<think> vs official AA xhigh (64K-128K). Anchored to base until 64K rerun on 256K FP4 KV."
       }
     ]
   },
   "aa_visual_benchmarks": {
-    "schema_version": "1.0",
-    "updated_at_utc": "2026-12-08T02:40:00Z",
-    "source_attribution": "Alexandria locally verified receipts (inference-recipes@9bccc46) paired with Artificial Analysis public Intelligence Index v5.0.2, Evaluation pages, and Coding Agent Index v2.1 (high/xhigh production effort tiers only).",
+    "schema_version": "1.1",
+    "feed_status": "published",
+    "updated_at_utc": "2026-12-11T03:40:00Z",
+    "source_attribution": "Alexandria published local receipts paired with Artificial Analysis public Intelligence Index v5.0.2, Evaluation pages, and Coding Agent Index v2.1 (high/xhigh production effort comparators).",
     "zero_max_policy": true,
+    "luna_max_footnote": "GPT-6 Luna xhigh is our primary production-effort comparator (AA 23.00). Luna max scores 28.00 on the same AA index.",
+    "cost_basis_disclosure": "Direct GPU cost (pre-margin): $0.0232 input / $0.0466 output ($0.0291 3:1 blended). Customer gross margins are undecided and excluded. Raw token-price arithmetic ($0.0291 vs $0.20/1M GPT-6 Luna list = 6.87x on 3:1 blend) excludes margin and output-token verbosity (~205.1K output tokens/task on AA for stock Qwen4-35B-A3B). See verified_systems_receipts for verbosity-adjusted E0 R7 k=16 + Eq. 4 Direct GPU cost per solved task ($0.00117 high at 846.6 mean tok, $0.00180 xhigh at 1,311.1 mean tok).",
+    "task_cost_time_comparisons": {
+      "snapshot_date": "2026-12-11",
+      "luna_max_footnote": "GPT-6 Luna xhigh is our primary production-effort comparator (AA 23.00). Luna max scores 28.00 on the same AA index.",
+      "models": [
+        {
+          "id": "gpt-6-luna-xhigh",
+          "model": "GPT-6 Luna (xhigh)",
+          "aa_v502": 23.0,
+          "aa_task_cost_usd": 0.1,
+          "aa_task_time_min": 5.1,
+          "blended_usd_per_1m": 0.2,
+          "status": "official_aa_comparison_snapshot",
+          "is_frontier": true,
+          "note": "Primary production-effort comparator on AA v5.0.2 comparison snapshot ($0.10 / 5.1 min)."
+        },
+        {
+          "id": "claude-haiku-5.5-xhigh",
+          "model": "Claude Haiku 5.5 (xhigh)",
+          "aa_v502": 35.0,
+          "aa_task_cost_usd": null,
+          "aa_task_time_min": null,
+          "blended_usd_per_1m": 0.2,
+          "status": "official_aa_index_task_breakdown_pending",
+          "is_frontier": true,
+          "note": "Included in production task comparisons at $0.20/1M blended list rate (AA v5.0.2 = 35.0 xhigh)."
+        },
+        {
+          "id": "qwen4-35b-a3b",
+          "model": "Qwen4 35B A3B (Vanilla Base)",
+          "aa_v502": 24.71,
+          "aa_task_cost_usd": 0.55,
+          "aa_task_time_min": 27.3,
+          "aa_task_time_model_summary_min": 22.3,
+          "aa_output_tokens_k": 205.1,
+          "blended_usd_per_1m": 0.135,
+          "status": "official_aa_pinned_snapshot",
+          "is_frontier": false,
+          "note": "Pinned AA snapshot (2026-12-11): $0.55/task, ~205.1K output tokens/task; AA lists 27.3 min on comparison page and 22.3 min on model summary (earlier local snapshot logged 15.8 min) — pin endpoint, snapshot date, and weighting before quoting wall time."
+        },
+        {
+          "id": "model-alex-power-trio-v2",
+          "model": "model: alex (Power-Trio v2)",
+          "aa_v502": 24.75,
+          "aa_task_cost_usd": null,
+          "aa_task_time_min": null,
+          "blended_usd_per_1m": 0.0291,
+          "cost_basis": "direct_gpu_cost_pre_margin",
+          "status": "pending_matched_run",
+          "is_frontier": false,
+          "note": "No matched AA task cost/time run yet; never plotted as a verified frontier point or $0.12 / 8.5m estimate. Direct GPU cost (pre-margin) = $0.0291/1M."
+        }
+      ]
+    },
     "head_to_head_3up": {
       "intelligence_open_mirror": {
         "title": "Open AA-Mirror Intelligence",
@@ -916,6 +1064,12 @@
             "value": 81.2,
             "group": "expert",
             "detail": "AIME 86.7% · GPQA 76.3% · IFBench 80.7%"
+          },
+          {
+            "label": "Inkling-2 Small",
+            "value": 81.0,
+            "group": "open",
+            "detail": "AIME 86.7% · GPQA 89.4% · IFBench 67.0% (4-GPU, 25.8x Wh)"
           },
           {
             "label": "Vanilla Qwen4",
@@ -976,8 +1130,8 @@
         ]
       },
       "cost_usd_per_1m": {
-        "title": "Blended Price / 1M",
-        "subtitle": "Alexandria at-cost launch floor vs external retail API blended 3:1 USD/1M · Lower is better",
+        "title": "Blended Rate / 1M (Direct GPU Cost vs Retail API)",
+        "subtitle": "Alexandria Direct GPU cost (pre-margin) vs external retail API blended 3:1 USD/1M (token-price arithmetic before margin & verbosity) · Lower is better",
         "unit": "$",
         "higher_is_better": false,
         "entries": [
@@ -986,7 +1140,7 @@
             "value": 0.03,
             "display": "$0.029",
             "group": "alex",
-            "detail": "At-cost launch floor ($0.0291/1M)"
+            "detail": "Direct GPU cost (pre-margin): $0.0232 in / $0.0466 out ($0.0291/1M 3:1 blend); margin undecided"
           },
           {
             "label": "Ling 3.2 Flash",
@@ -1007,7 +1161,7 @@
             "value": 0.2,
             "display": "$0.20",
             "group": "frontier",
-            "detail": "Closed API (AA 23.0 xhigh)"
+            "detail": "Closed API (AA 23.00 xhigh · $0.10 / 5.1m AA task; Luna max = 28.00)"
           },
           {
             "label": "Inkling-2 Small",
@@ -1429,8 +1583,10 @@
         "blended_usd_per_1m": 0.2,
         "energy_wh_per_1m": null,
         "cost_per_task_usd": null,
+        "aa_task_cost_usd": null,
         "cost_breakdown_usd": null,
         "time_per_task_min": null,
+        "aa_task_time_min": null,
         "output_tokens_k": null,
         "tb41_pct": null,
         "tb_science_pct": null,
@@ -1442,7 +1598,7 @@
         "ifbench_pct": null,
         "gpqa_pct": null,
         "aime25_pct": null,
-        "note": "Xhigh: 35 | High: 30 | Medium: 25 | Low: 19 on AA v5.0.2 (production high/xhigh only)"
+        "note": "Xhigh: 35 | High: 30 | Medium: 25 | Low: 19 on AA v5.0.2 (production high/xhigh comparator; included in task comparisons at $0.20/1M list rate)"
       },
       {
         "id": "tencent-hy4",
@@ -1555,11 +1711,11 @@
         "omni_non_halluc_pct": 73.3,
         "hle_diamond_pct": 28.7,
         "gdp_pdf_pct": 25.2,
-        "open_mirror_3suite_pct": null,
-        "ifbench_pct": null,
-        "gpqa_pct": null,
-        "aime25_pct": null,
-        "note": "Official Artificial Analysis v5.0.2 (Thinking Machines)."
+        "open_mirror_3suite_pct": 81.02,
+        "ifbench_pct": 67.0,
+        "gpqa_pct": 89.39,
+        "aime25_pct": 86.67,
+        "note": "Official Artificial Analysis v5.0.2 (Thinking Machines) + Alexandria local 4/4 (81.0% Open Mirror mean, ENEM 98.5%, 4-GPU 882.7 Wh/1M)."
       },
       {
         "id": "deepseek-4.1-flash-high",
@@ -1638,14 +1794,22 @@
         "open_weights": true,
         "is_alex": true,
         "is_vanilla_base": false,
+        "is_frontier": false,
+        "status": "pending_matched_run",
         "verification_status": "self_evaluated_unverified",
         "aa_v502": 24.75,
+        "aa_base_anchor_v502": 24.71,
+        "aa_measured_weight_pct": 15.0,
+        "aa_inherited_weight_pct": 85.0,
         "blended_usd_per_1m": 0.0291,
+        "cost_basis": "direct_gpu_cost_pre_margin",
         "energy_wh_per_1m": 34.2,
         "batched_energy_wh_per_1m": 14.45,
         "cost_per_task_usd": null,
+        "aa_task_cost_usd": null,
         "cost_breakdown_usd": null,
         "time_per_task_min": null,
+        "aa_task_time_min": null,
         "output_tokens_k": null,
         "tb41_pct": null,
         "tb_science_pct": null,
@@ -1657,7 +1821,7 @@
         "ifbench_pct": 77.7,
         "gpqa_pct": 86.4,
         "aime25_pct": 96.7,
-        "note": "Self-evaluated on 15%/55% public AA v5.0.2 (AA-Omniscience live measured; 45% private frozen at +0.0). Full 3/3 Open AA-Mirror = 86.9% at $0.029/1M & 34.2 Wh/1M."
+        "note": "Self-evaluated unverified AA v5.0.2 = 24.75 (15% measured AA-Omniscience slice: accuracy 18.933% -> 19.67% [+0.074], non-hallucination 79.564% -> 78.84% [-0.036]; 85% inherited 0.0 delta from official solo base Qwen4-35B-A3B = 24.71, comprising 40% public-runnable pending + 45% private; no paired uncertainty). Direct GPU cost (pre-margin) = $0.0291/1M; matched AA task cost/time pending (is_frontier=false)."
       },
       {
         "id": "qwen4-35b-a3b",
@@ -1673,6 +1837,7 @@
         "blended_usd_per_1m": 0.135,
         "energy_wh_per_1m": 34.2,
         "cost_per_task_usd": 0.55,
+        "aa_task_cost_usd": 0.55,
         "cost_breakdown_usd": {
           "answer": 0.02,
           "reasoning": 0.06,
@@ -1680,7 +1845,11 @@
           "cache_read": 0.06,
           "input": 0.0
         },
-        "time_per_task_min": 15.8,
+        "time_per_task_min": 27.3,
+        "aa_task_time_min": 27.3,
+        "aa_task_time_model_summary_min": 22.3,
+        "aa_task_snapshot_date": "2026-12-11",
+        "aa_task_snapshot_note": "Pinned AA snapshot (2026-12-11): $0.55/task, ~205.1K output tokens/task; AA comparison page shows 27.3 min and model summary shows 22.3 min (earlier snapshot logged 15.8 min) — pin endpoint, snapshot date, and weighting before quoting wall time.",
         "output_tokens_k": {
           "total": 205.1,
           "reasoning": 160.4,
@@ -1696,7 +1865,7 @@
         "ifbench_pct": 45.0,
         "gpqa_pct": 86.9,
         "aime25_pct": 93.3,
-        "note": "Official AA v5.0.2 solo baseline (24.71); Alexandria local strict IFBench 45.0% FP8 / 43.3% NVFP4, AIME 93.3%."
+        "note": "Official AA v5.0.2 solo baseline (24.71, $0.55/task, ~205.1K output tokens/task; pinned 2026-12-11 AA snapshot: 27.3 min comparison / 22.3 min summary); Alexandria local strict IFBench 45.0% FP8 / 43.3% NVFP4, AIME 93.3%."
       },
       {
         "id": "gpt-6-luna-xhigh",
@@ -1711,9 +1880,12 @@
         "aa_v502": 23.0,
         "blended_usd_per_1m": 0.2,
         "energy_wh_per_1m": null,
-        "cost_per_task_usd": null,
+        "cost_per_task_usd": 0.1,
+        "aa_task_cost_usd": 0.1,
         "cost_breakdown_usd": null,
-        "time_per_task_min": null,
+        "time_per_task_min": 5.1,
+        "aa_task_time_min": 5.1,
+        "aa_task_snapshot_date": "2026-12-11",
         "output_tokens_k": null,
         "tb41_pct": null,
         "tb_science_pct": null,
@@ -1725,7 +1897,7 @@
         "ifbench_pct": null,
         "gpqa_pct": null,
         "aime25_pct": null,
-        "note": "Xhigh: 23 on AA v5.0.2 (~119 tok/s median; Alex scores +2 pts higher at 85% lower at-cost launch price and up to 4.8x solo speed)"
+        "note": "GPT-6 Luna xhigh is our primary production-effort comparator (AA 23.00; $0.10/task, 5.1 min/task on AA comparison snapshot 2026-12-11, ~119 tok/s median). Luna max scores 28.00 on the same AA index."
       },
       {
         "id": "k2-horizon-375b-a23b",
@@ -1966,6 +2138,14 @@
             "source": "alexandria_verified"
           },
           {
+            "label": "Inkling-2 Small (4-GPU)",
+            "creator": "Thinking Machines (Local)",
+            "score": 67.0,
+            "open_weights": true,
+            "group": "open",
+            "source": "alexandria_verified"
+          },
+          {
             "label": "GLM-5.3 320B",
             "creator": "Z AI (Local)",
             "score": 49.7,
@@ -2091,6 +2271,14 @@
             "open_weights": false,
             "group": "frontier",
             "source": "external_aa"
+          },
+          {
+            "label": "Inkling-2 Small (4-GPU)",
+            "creator": "Thinking Machines (Local)",
+            "score": 89.4,
+            "open_weights": true,
+            "group": "open",
+            "source": "alexandria_verified"
           },
           {
             "label": "Vanilla Qwen4 Card",
@@ -2252,6 +2440,14 @@
             "source": "alexandria_verified"
           },
           {
+            "label": "Inkling-2 Small (4-GPU)",
+            "creator": "Thinking Machines (Local)",
+            "score": 86.7,
+            "open_weights": true,
+            "group": "open",
+            "source": "alexandria_verified"
+          },
+          {
             "label": "GLM-5.3 320B",
             "creator": "Z AI (Local)",
             "score": 76.7,
@@ -2269,11 +2465,34 @@
       "codex_note": "Artificial Analysis observed telegraphic reasoning from GLM-5.3-Flash in the Codex harness; in all other harnesses it reasons in full prose.",
       "alex_harness_status": {
         "harness": "alex 0.5.0 (Rust Core + 6 Plugins)",
-        "status": "running_66_task_tb4_1",
-        "measured_kv_cache_hit_pct_range": "98.5% - 99.2%",
+        "status": "baseline_66_completed_ineligible",
+        "model": "Qwen/Qwen4-35B-A3B (NVFP4, reasoning_effort=high)",
+        "eligible": false,
+        "critical_vetoes": [
+          {
+            "id": "missing_model_pin",
+            "detail": "7/66 trials lack immutable model attribution"
+          },
+          {
+            "id": "unresolved_infra_errors",
+            "detail": "env_errors=7, exceptions=7, missing_reward=2, llm_error=2, unknown_status=0, fatal_incidents=2; retry infra failures and merge cleanly"
+          }
+        ],
+        "passed": 7,
+        "evaluated_trials": 59,
+        "total_trials": 66,
+        "env_errors": 7,
         "index_score": null,
-        "terminal_bench_4_1_pct": null,
-        "note": "alex 0.5.0 live Terminal-Bench 4.1 sweep (63 CPU + 3 GPU = 66 tasks) is running now with 98.5%-99.2% Radix KV-cache hit rate (higher than any external GLM-5.3 harness's 84%-96% cache hit). Official alex bar activates automatically once 66/66 completes."
+        "terminal_bench_4_1_pct": 10.61,
+        "evaluated_resolve_rate_pct": 11.86,
+        "measured_kv_cache_weighted_hit_pct": 94.79,
+        "measured_kv_cache_hit_pct_range": "94.79% weighted (96.18% median across 513.1M prompt tok)",
+        "edit_success_pct": 91.5,
+        "unslop_v2_score": 72.49,
+        "trace_sha256": "b04b2381e649056544de1e52ad613f4a4d058f70984812f18e218364fa9e9725",
+        "receipt_path": "intelligence-score/baselines/2026-12-09-tb4-full66-base-qwen4-nvfp4-v050.json",
+        "recorded_at_utc": "2026-12-09T04:58:25.932208+00:00",
+        "note": "alex 0.5.0 66/66 Base Qwen/Qwen4-35B-A3B NVFP4 Terminal-Bench 4 baseline complete (single-stack receipt v2.0, eligible=false with 2 vetoes preserved: 7 exceptions/timeouts + 2 transient gateway llm_error): 7/66 (10.61% overall; 7/59 = 11.86% evaluated), 94.79% weighted Radix KV-cache hit (486.4M/513.1M prompt tok), 91.5% edit accuracy (517/565), 72.49/100 Unslop v2 (0 script leaks). Shown for transparency alongside external GLM-5.3-Flash harnesses (not directly comparable across models)."
       },
       "harnesses": [
         {
@@ -2648,9 +2867,9 @@
     "artificial_analysis": {
       "id": "artificial_analysis",
       "title": "Artificial Analysis Intelligence Index v5.0.2 + Open AA-Mirror",
-      "status": "live_verified",
+      "status": "self_evaluated_unverified",
       "url": "https://artificialanalysis.ai/",
-      "what_it_measures": "Official Artificial Analysis Intelligence Index snapshot paired with Alexandria's reproducible Open AA-Mirror (AIME 2025, IFBench, GPQA-Diamond) measured per weight/KV quantization.",
+      "what_it_measures": "Official Artificial Analysis Intelligence Index v5.0.2 solo base anchor (24.71) paired with Alexandria's self-evaluated AA v5.0.2 slice (24.75, 15% measured / 85% inherited base) and reproducible Open AA-Mirror quantization curve.",
       "quant_curve_feed": "intelligence-score/quant_benchmarks.json"
     }
   },
@@ -2670,8 +2889,8 @@
       ],
       "license": "apache-2.0",
       "pillars_complete": "3/3",
-      "alex_bench_sum_300": 158.9,
-      "alex_bench_mean_100": 52.97,
+      "alex_bench_sum_300": 158.65,
+      "alex_bench_mean_100": 52.88,
       "official_model_card_reference": {
         "creator": "Alibaba / Qwen",
         "model_repo": "Qwen/Qwen4-35B-A3B",
@@ -2989,12 +3208,19 @@
           ]
         },
         "artificial_analysis": {
-          "status": "live_verified",
-          "intelligence_index_0_100": 25.0,
+          "status": "self_evaluated_unverified",
+          "intelligence_index_0_100": 24.75,
+          "base_anchor_aa_v5_0_2": 24.71,
+          "measured_public_weight_pct": 15.0,
+          "inherited_base_weight_pct": 85.0,
+          "public_runnable_pending_weight_pct": 40.0,
+          "private_anchored_weight_pct": 45.0,
+          "paired_uncertainty_published": false,
+          "effort_policy": "GPT-6 Luna xhigh is our primary production-effort comparator (AA 23.00). Luna max scores 28.00 on the same AA index.",
           "suite": "Artificial Analysis Intelligence Index v5.0.2",
           "effort": "xhigh",
           "source_url": "https://artificialanalysis.ai/",
-          "snapshot_date": "2026-12-06",
+          "snapshot_date": "2026-12-11",
           "reference_peers": [
             {
               "model": "Claude Opus 5.5 (xhigh)",
@@ -3056,6 +3282,8 @@
               "intelligence_index": 23.0,
               "speed_tok_s": "~119 tok/s",
               "blended_usd_per_1m": 0.2,
+              "aa_task_cost_usd": 0.1,
+              "aa_task_time_min": 5.1,
               "verification_status": "external_aa_unverified_by_alexandria"
             },
             {
@@ -3122,35 +3350,32 @@
     }
   ],
   "frontier_landscape": {
-    "schema_version": "1.1",
-    "updated_at": "2026-12-06",
-    "suite": "Artificial Analysis Intelligence Index v5.0.2 + Official Provider API Pricing (Real-World High / Xhigh Effort Only — Zero Max)",
-    "effort_policy": "Compare strictly against real-world production effort levels (high and xhigh). Max effort tiers are banned from Alexandria benchmarks because nobody runs Max in production due to extreme reasoning-token latency and cost.",
+    "schema_version": "1.2",
+    "updated_at": "2026-12-11",
+    "feed_status": "published",
+    "suite": "Artificial Analysis Intelligence Index v5.0.2 + Official Provider API Pricing (Production High / Xhigh Effort Comparators)",
+    "effort_policy": "Compare against production effort levels (high and xhigh). GPT-6 Luna xhigh is our primary production-effort comparator (AA 23.00). Luna max scores 28.00 on the same AA index.",
+    "luna_max_footnote": "GPT-6 Luna xhigh is our primary production-effort comparator (AA 23.00). Luna max scores 28.00 on the same AA index.",
     "forbid_max_effort": true,
-    "purpose": "Show plainly where Alexandria's served open-weight models sit across the real production frontier landscape — comparing strictly against real-world high and xhigh tiers (never Max) — using Artificial Analysis and official provider pricing transparently, while clearly distinguishing Alexandria-verified runs from unverified external AA numbers.",
-    "blended_price_formula": "(3 * input_usd_per_1m + 1 * output_usd_per_1m) / 4 (standard Artificial Analysis 3:1 input:output ratio)",
-    "headline_comparisons": {
-      "vs_gpt_6_luna_xhigh": {
-        "alex_aa_index": 25.0,
-        "comparator_aa_index": 23.0,
-        "intelligence_delta_pts": 2.0,
-        "alex_solo_peak_tok_s": 568,
-        "comparator_median_tok_s": 119,
-        "solo_speed_ratio": 4.77,
-        "alex_blended_usd_per_1m": 0.0291,
-        "comparator_blended_usd_per_1m": 0.2,
-        "cost_savings_pct": 85.45
-      },
-      "vs_gpt_6_luna_high": {
-        "alex_aa_index": 25.0,
-        "comparator_aa_index": 21.0,
-        "intelligence_delta_pts": 4.0,
-        "alex_solo_peak_tok_s": 568,
-        "comparator_median_tok_s": 119,
-        "solo_speed_ratio": 4.77,
-        "alex_blended_usd_per_1m": 0.0291,
-        "comparator_blended_usd_per_1m": 0.2,
-        "cost_savings_pct": 85.45
+    "purpose": "Show plainly where Alexandria's served open-weight stack sits across production high and xhigh frontier models using Artificial Analysis v5.0.2 and official provider pricing transparently, while separating self-evaluated unverified point estimates from official external AA numbers and Direct GPU cost (pre-margin) from retail API prices.",
+    "blended_price_formula": "(3 * input_usd_per_1m + 1 * output_usd_per_1m) / 4 (standard Artificial Analysis 3:1 input:output ratio; Alex figures are Direct GPU cost (pre-margin), not customer sell prices)",
+    "token_cost_arithmetic_disclosure": {
+      "cost_basis_label": "Direct GPU cost (pre-margin)",
+      "margin_policy": "Customer gross margins are not yet decided and are intentionally omitted here; never treat Direct GPU cost (pre-margin) as a retail sell price or savings claim.",
+      "alex_direct_gpu_input_usd_per_1m": 0.0232,
+      "alex_direct_gpu_output_usd_per_1m": 0.0466,
+      "alex_direct_gpu_blended_3_to_1_usd_per_1m": 0.0291,
+      "gpt_6_luna_list_blended_3_to_1_usd_per_1m": 0.2,
+      "raw_3_to_1_token_ratio_pre_margin_pre_verbosity": 6.87,
+      "verbosity_disclosure": "Artificial Analysis reports ~205.1K output tokens/task for stock Qwen4-35B-A3B. Token-price arithmetic alone ($0.0291 Direct GPU cost pre-margin vs $0.20/1M Luna list = 6.87x on 3:1 blend) excludes customer margin and per-task token verbosity.",
+      "e0_r7_verbosity_adjusted_direct_gpu_cost_per_solved_pre_margin": {
+        "high_k16_eq4_usd": 0.00117,
+        "high_k16_eq4_mean_out_tokens": 846.6,
+        "high_k16_eq4_tokens_delta_vs_k8_pct": -17.7,
+        "xhigh_k16_eq4_usd": 0.0018,
+        "xhigh_k16_eq4_mean_out_tokens": 1311.1,
+        "xhigh_k16_eq4_tokens_delta_vs_xhigh_std_pct": -8.8,
+        "receipt_manifest": "intelligence-score/receipts/MANIFEST.json"
       }
     },
     "models": [
@@ -3163,7 +3388,7 @@
         "tier": "frontier_flagship",
         "effort": "xhigh",
         "aa_intelligence_index_v5_0_2": 58.0,
-        "aa_score_note": "Xhigh: 58 | High: 52 on AA v5.0.2 (non-Max production efforts only)",
+        "aa_score_note": "Xhigh: 58 | High: 52 on AA v5.0.2 (production high/xhigh efforts)",
         "effort_variants": {
           "xhigh": 58.0,
           "high": 52.0
@@ -3191,7 +3416,7 @@
         "tier": "frontier_flagship",
         "effort": "xhigh",
         "aa_intelligence_index_v5_0_2": 56.0,
-        "aa_score_note": "Xhigh: 56 | High: 55 on AA v5.0.2 (1M context window; non-Max only)",
+        "aa_score_note": "Xhigh: 56 | High: 55 on AA v5.0.2 (1M context window; production high/xhigh efforts)",
         "effort_variants": {
           "xhigh": 56.0,
           "high": 55.0
@@ -3249,7 +3474,7 @@
         "tier": "frontier_flagship",
         "effort": "xhigh",
         "aa_intelligence_index_v5_0_2": 50.0,
-        "aa_score_note": "Xhigh: 50 | High: 41 on AA v5.0.2 (non-Max production efforts only)",
+        "aa_score_note": "Xhigh: 50 | High: 41 on AA v5.0.2 (production high/xhigh efforts)",
         "effort_variants": {
           "xhigh": 50.0,
           "high": 41.0
@@ -3277,7 +3502,7 @@
         "tier": "fast_mid",
         "effort": "xhigh",
         "aa_intelligence_index_v5_0_2": 35.0,
-        "aa_score_note": "Xhigh: 35 | High: 30 | Medium: 25 | Low: 19 on AA v5.0.2 (non-Max only)",
+        "aa_score_note": "Xhigh: 35 | High: 30 | Medium: 25 | Low: 19 on AA v5.0.2 (production high/xhigh efforts)",
         "effort_variants": {
           "xhigh": 35.0,
           "high": 30.0,
@@ -3336,21 +3561,30 @@
         "tier": "alex_served_open_weight",
         "effort": "xhigh",
         "is_alex_served": true,
-        "aa_intelligence_index_v5_0_2": 25.0,
-        "aa_score_note": "Xhigh on AA v5.0.2 (beats GPT-6 Luna xhigh 23 & high 21) · Plus Alexandria-verified 3/3 Alex-Bench 52.97/100 (Realism Mark 41.6 #1 on 1x RTX 5090, Unfold 92.3, AIME 2025 32K 83.3%)",
-        "speed_tok_s": "391–568 tok/s solo (1x RTX 5090) · 4,681 tok/s cluster",
+        "is_frontier": false,
+        "aa_intelligence_index_v5_0_2": 24.75,
+        "aa_base_anchor_v5_0_2": 24.71,
+        "aa_measured_weight_pct": 15.0,
+        "aa_inherited_weight_pct": 85.0,
+        "aa_task_cost_usd": null,
+        "aa_task_time_min": null,
+        "aa_task_status": "pending_matched_run",
+        "aa_score_note": "Self-evaluated unverified AA v5.0.2 = 24.75 (15% measured AA-Omniscience slice: accuracy 18.933% -> 19.67% [+0.074], non-hallucination 79.564% -> 78.84% [-0.036]; 85% inherited 0.0 delta from official solo base Qwen4-35B-A3B = 24.71, comprising 40% public-runnable pending + 45% private; no paired uncertainty). Plotted as an unverified estimate outside the verified frontier.",
+        "speed_tok_s": "391–568 tok/s solo peak (1x RTX 5090, condition-specific) · 4,681 tok/s cluster peak",
         "pricing_usd_per_1m": {
           "input": 0.0232,
           "output": 0.0466,
           "blended_3_to_1": 0.0291,
           "cache_read": 0.0023,
-          "notes": "At-cost launch floor (`alex-eco` / `alex`, 0% launch margin on measured RTX PRO 6000 96GB $0.89/h compute floor; applicable taxes & Brazil 6.38% international card IOF itemized transparently at payment checkout); $0.00 on `alex-free` spare capacity; self-hostable on 1x GPU."
+          "cost_basis": "direct_gpu_cost_pre_margin",
+          "label": "Direct GPU cost (pre-margin)",
+          "notes": "Direct GPU cost (pre-margin) on measured RTX PRO 6000 96GB $0.89/h compute floor; customer margin is undecided and excluded. Raw 3:1 token-cost arithmetic ($0.0291 vs $0.20/1M GPT-6 Luna list = 6.87x) is pre-margin and pre-verbosity (AA reports ~205K output tokens/task for stock Qwen4); see verified_systems_receipts for verbosity-adjusted E0 R7 k=16 + Eq. 4 Direct GPU cost per solved task ($0.00117 high at 846.6 mean tok, $0.00180 xhigh at 1,311.1 mean tok). $0.00 on alex-free spare capacity; self-hostable on 1x GPU."
         },
-        "verification_status": "alexandria_verified",
-        "alexandria_audit_status": "verified_3_of_3_pillars_plus_open_aa_mirror",
+        "verification_status": "self_evaluated_unverified",
+        "alexandria_audit_status": "self_evaluated_15pct_measured_85pct_inherited_base",
         "sources": [
-          "Alexandria Alex-Bench v2.0 (Live Verified)",
-          "Artificial Analysis Intelligence Index v5.0.2",
+          "Alexandria Alex-Bench v2.0 (Published Feed)",
+          "Artificial Analysis Intelligence Index v5.0.2 (Solo Base Anchor 24.71)",
           "Alibaba / Qwen Official Hugging Face Model Card"
         ]
       },
@@ -3363,7 +3597,9 @@
         "tier": "fast_mid",
         "effort": "xhigh",
         "aa_intelligence_index_v5_0_2": 23.0,
-        "aa_score_note": "Xhigh: 23 on AA v5.0.2 (~119 tok/s median; Alex scores +2 pts higher at 85% lower at-cost launch price and up to 4.8x solo speed)",
+        "aa_task_cost_usd": 0.1,
+        "aa_task_time_min": 5.1,
+        "aa_score_note": "GPT-6 Luna xhigh is our primary production-effort comparator (AA 23.00; ~119 tok/s median; AA task cost $0.10, task time 5.1 min). Luna max scores 28.00 on the same AA index.",
         "effort_variants": {
           "xhigh": 23.0,
           "high": 21.0,
@@ -3394,7 +3630,7 @@
         "tier": "fast_mid",
         "effort": "high",
         "aa_intelligence_index_v5_0_2": 21.0,
-        "aa_score_note": "High: 21 on AA v5.0.2 (~112–127 tok/s median; Alex scores +4 pts higher at 85.5% lower cost and up to 4.8x solo speed)",
+        "aa_score_note": "High: 21.00 on AA v5.0.2 (~112–127 tok/s median). Primary production-effort comparator is GPT-6 Luna xhigh (AA 23.00); Luna max scores 28.00 on the same AA index.",
         "effort_variants": {
           "high": 21.0,
           "medium": 18.0,
@@ -3452,7 +3688,8 @@
       "terminal_bench_4_1": 21.2,
       "chartography": 27.8,
       "videoindex": 52.9,
-      "aa_intelligence_index_v5_0_2": 25.0
+      "aa_intelligence_index_v5_0_2": 24.71,
+      "aa_intelligence_index_v5_0_2_rounded_display": 25
     },
     "routing_policy": {
       "canonical_gateway_endpoint": "https://llm.automagik.si/v1",
@@ -5204,6 +5441,130 @@
         }
       }
     }
+  },
+  "verified_systems_receipts": {
+    "status": "published",
+    "manifest_path": "intelligence-score/receipts/MANIFEST.json",
+    "architecture_guide_path": "docs/ARCHITECTURE-AND-BENCHMARKS.md",
+    "verification_note": "This manifest is published with SHA-256 digests so any independent party can verify byte-level file integrity (`sha256sum intelligence-score/receipts/*.json`). The term 'verified' is reserved strictly for specific completed deterministic checks (e.g., SHA-256 parity, unit tests, E0-C1 observed_k == requested_k proofs).",
+    "watch_your_norms": {
+      "method": "Qwen4-35B-A3B NVFP4 + k=16 + In-Layer Eq. 4 token_alpha hook",
+      "attribution": "Eq. 4 norm-preserving scaling credited to Ebing & Glavas (EMNLP 2026, arXiv:2612.13386); SGLang in-layer hook and k=16 expansion experiments are Alex contributions.",
+      "paper_url": "https://arxiv.org/abs/2612.13386",
+      "upstream_issue_url": "https://github.com/sgl-project/sglang/issues/57122",
+      "hook_source_url": "https://github.com/automagik-si/alexandria/blob/dev/tools/worker-images/sglang_norm_topk_hook.py",
+      "battery_n": 210,
+      "battery_sha256": "0c507437678bf489f91b1be624a089cae8ff309c875835314e5658fd34b0c7fe",
+      "high_effort": {
+        "solved": 157,
+        "overall_acc_pct": 74.76,
+        "ptbr_acc_pct": 85.0,
+        "mean_out_tokens": 846.6,
+        "mean_out_tokens_delta_vs_k8_pct": -17.7,
+        "direct_gpu_usd_per_solved_rp_pre_margin": 0.00117,
+        "direct_gpu_usd_per_solved_od_pre_margin": 0.00178
+      },
+      "xhigh_effort": {
+        "solved": 161,
+        "n_items": 210,
+        "overall_acc_pct": 76.67,
+        "aime25_acc_pct": 56.67,
+        "gsm8k_acc_pct": 98.33,
+        "polyglot_code_acc_pct": 55.0,
+        "ptbr_acc_pct": 80.0,
+        "tool_json_acc_pct": 77.5,
+        "mean_out_tokens": 1311.1,
+        "mean_out_tokens_delta_vs_xhigh_std_pct": -8.8,
+        "direct_gpu_usd_per_solved_rp_pre_margin": 0.001799,
+        "direct_gpu_usd_per_solved_od_pre_margin": 0.002738,
+        "caveat": "AIME25 dropped from 66.67% (plain k=16 xhigh) to 56.67% (token_alpha k=16 xhigh) on the 30-item AIME slice even as overall n=210 rose from 155/210 (73.81%) to 161/210 (76.67%)."
+      },
+      "clean_ignore_eos_speed_k8_vs_k16": {
+        "b1": {
+          "k8": 9.752,
+          "k16": 10.28,
+          "delta_pct": 5.41
+        },
+        "b8": {
+          "k8": 32.635,
+          "k16": 33.354,
+          "delta_pct": 2.2
+        },
+        "b32": {
+          "k8": 117.941,
+          "k16": 118.924,
+          "delta_pct": 0.83
+        }
+      },
+      "e0_c1_override_proofs_passed": 6,
+      "caveats": [
+        "E0-C5 byte-model check and B=32 speed points in this receipt ran with ignore_eos=False, allowing early EOS completion and producing non-monotonic decode-step timings at B=32. Use e0_k16_and_w1_receipt.json (ignore_eos=True verified across B={1, 8, 32}) for clean decode-step speed comparisons.",
+        "Clean speed rows compare k=8 vs k=16 across batch sizes; isolating pure Eq. 4 hook overhead requires paired hook-off vs hook-on timing at equal k.",
+        "n=210 aggregates are team-reported from a regression battery; paired per-item significance intervals require releasing the frozen item/seed matrix and confirmatory holdout."
+      ]
+    },
+    "stemkey_256_deep": {
+      "receipt_path": "intelligence-score/receipts/exp_k3b_stemkey_scorecard_v2.json",
+      "receipt_sha256": "120642d08c8346834da9d63cffb07c3c81b289bb70e100504ba432480e7190e5",
+      "bundle_mib": 34.16,
+      "bundle_sha256": "a08e814093e0b0bc89dbb9f64d427829ff83d863c3bfa45b21d4806f8e408c94",
+      "holdout_n": 104,
+      "recall_at_5_pct": 94.23,
+      "qwen3_0_6b_recall_at_5_pct": 93.27,
+      "recall_at_10_pct": 96.15,
+      "recall_at_1_pct": 62.5,
+      "qwen3_0_6b_recall_at_1_pct": 79.81,
+      "mrr": 0.7663,
+      "qwen3_0_6b_mrr": 0.8539,
+      "scope_caveat": "StemKey-256-Deep matches/edges Qwen3-Embedding-0.6B at R@5 (94.23% vs 93.27%) and ties R@10 (96.15%), but trails at R@1 (62.50% vs 79.81%) and MRR (0.7663 vs 0.8539). Scope strictly as a 34.16 MiB Top-5/10 candidate retriever paired with a downstream reranker — NOT a standalone R@1 drop-in.",
+      "spin_loop_detector": {
+        "tp": 200,
+        "fn": 0,
+        "fp": 0,
+        "tn": 200,
+        "catch_within_2_retries_pct": 100.0,
+        "false_positive_abort_pct": 0.0
+      },
+      "softgist_m8_status": "EXPERIMENTAL",
+      "softgist_m8_caveat": "SoftGist M=8 QA (bench1b) is held EXPERIMENTAL: small n=40 holdout slice with low absolute accuracy (17.5% vs 15.0% full-text teacher and 10.0% random Gaussian canary); not claimed as production-ready."
+    },
+    "public_runtime_code": {
+      "expert_splice_rs": "https://github.com/automagik-si/alex/blob/dev/plugins/expert/src/splice.rs",
+      "expert_crash_tests_rs": "https://github.com/automagik-si/alex/blob/dev/plugins/expert/tests/crash.rs",
+      "dataguard_rs": "https://github.com/automagik-si/alex/blob/dev/crates/alex-protocol/src/dataguard.rs",
+      "vault_crypto_rs": "https://github.com/automagik-si/alex/blob/dev/plugins/vault/src/crypto.rs",
+      "simworld_dir": "https://github.com/automagik-si/alex/tree/dev/plugins/simworld"
+    },
+    "receipts": [
+      {
+        "id": "exp_e0_r7_pareto_and_e0c5",
+        "path": "intelligence-score/receipts/exp_e0_r7_pareto_and_e0c5.json",
+        "sha256": "e6758a24435e552cbbb88dcb1a67897ec905f69e3a5afea9ad8a891e139b35c7",
+        "bytes": 11016,
+        "schema": "exp_e0_r7_log_extracted_receipt_v1"
+      },
+      {
+        "id": "e0_k16_and_w1_receipt",
+        "path": "intelligence-score/receipts/e0_k16_and_w1_receipt.json",
+        "sha256": "51bafb276bf42e60bf7f80d48eb3067618e0300f06a0d089122e6b19cdb8e304",
+        "bytes": 9450,
+        "schema": "e0_k16_verification_and_w1_watch_your_norms_v1"
+      },
+      {
+        "id": "k16_xhigh_token_alpha_receipt",
+        "path": "intelligence-score/receipts/k16_xhigh_token_alpha_receipt.json",
+        "sha256": "717b8c98804e40a13e66caad40e3930daf395a86fd2cf5b9ce197673aac52eff",
+        "bytes": 1009,
+        "schema": "w1_k16_xhigh_token_alpha_receipt_v1"
+      },
+      {
+        "id": "exp_k3b_stemkey_scorecard_v2",
+        "path": "intelligence-score/receipts/exp_k3b_stemkey_scorecard_v2.json",
+        "sha256": "120642d08c8346834da9d63cffb07c3c81b289bb70e100504ba432480e7190e5",
+        "bytes": 2696,
+        "schema": "exp_k3b_real_zero_stub_scorecard_v2"
+      }
+    ]
   },
   "in_progress_experiments": [
     {
