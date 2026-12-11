@@ -30940,6 +30940,7 @@ var knownTools = /* @__PURE__ */ new Set([
   "show_view",
   "start_task",
   "stop_bot",
+  "stop_task",
   "str_replace_editor",
   "subagent",
   "update_bot",
@@ -33344,6 +33345,9 @@ function toolActivity(name, arg, findBot3, self) {
       const target = findBot3(arg("bot"));
       return { label: target ? t("Stopping {name}", { name: target.name }) : t("Stopping another Bot"), state: "sending" };
     }
+    case "stop_task":
+    case "mcp__dsh__stop_task":
+      return { label: t("Stopping {name}", { name: t("a task") }), state: "sending" };
     case "create_bot":
       return { label: t("Creating {name}", { name: arg("name") ?? t("a Bot") }), state: "sending" };
     case "update_bot": {
@@ -42724,7 +42728,7 @@ var AGENT_ACCESS_CSS = `
 // src/client/team-approval.js
 var import_react85 = require("react");
 var teamToolOf = (name) => String(name ?? "").replace(/^mcp__dsh__/, "");
-var TEAM_TOOLS = /* @__PURE__ */ new Set(["message_bot", "start_task", "stop_bot", "create_bot", "update_bot", "delete_bot", "create_group", "update_group", "delete_group", "post_to_group", "group_relay", "remember", "forget", "save_capability", "delete_capability", "show_view"]);
+var TEAM_TOOLS = /* @__PURE__ */ new Set(["message_bot", "start_task", "stop_bot", "stop_task", "create_bot", "update_bot", "delete_bot", "create_group", "update_group", "delete_group", "post_to_group", "group_relay", "remember", "forget", "save_capability", "delete_capability", "show_view"]);
 var KEEP_WORKING = "keep_working";
 var ladderOf = (pending) => teamToolOf(pending.toolName) === KEEP_WORKING ? "keep" : hostTemplateOf(pending.reason) === "This step is hard to undo: {step}. Allow it once?" ? "hard" : void 0;
 var isTeamApproval = (pending) => pending?.kind === "approval" && (TEAM_TOOLS.has(teamToolOf(pending.toolName)) || ladderOf(pending) !== void 0);
@@ -42737,7 +42741,7 @@ function argsOf2(reason) {
   }
 }
 var text = (value) => typeof value === "string" ? value.trim() : "";
-function approvalView(toolName2, args, from) {
+function approvalView(toolName2, args, from, tasks) {
   const tool = teamToolOf(toolName2);
   const who = from ?? t("This Bot");
   const rows2 = (keys) => keys.map((key) => [key, text(args[key])]).filter(([, value]) => value !== "");
@@ -42748,6 +42752,11 @@ function approvalView(toolName2, args, from) {
       return { title: t("{from} wants to start a task", { from: who }), quote: text(args.brief) || text(args.prompt) || text(args.message), rows: [...rows2(["title", "folder"]), ...text(args.model) ? [["Requested model", text(args.model)]] : []] };
     case "stop_bot":
       return { title: t("{from} wants to stop {to}", { from: who, to: text(args.to) || text(args.name) || t("another Bot") }), to: text(args.to) || text(args.name), quote: text(args.reason), rows: [] };
+    case "stop_task": {
+      const key = text(args.task);
+      const target = (key && tasks && Object.hasOwn(tasks, key) ? text(tasks[key]?.title) : "") || key || t("a task");
+      return { title: t("{from} wants to stop {to}", { from: who, to: target }), quote: text(args.reason), rows: [] };
+    }
     case "create_bot":
       return { title: t("{from} wants to add {name} to the team", { from: who, name: text(args.name) || t("a Bot") }), quote: text(args.instructions), rows: rows2(["role", "model"]) };
     case "update_bot":
@@ -42776,7 +42785,7 @@ function TeamApproval({ matched, useRoster }) {
   const root = (0, import_react85.useRef)(null);
   const fromBot = roster.byId?.[pending.botId] ?? roster.byId?.[pending.sessionId] ?? roster.byId?.[roster.tasks?.[pending.sessionId]?.from];
   const ladder = ladderOf(pending);
-  const view = ladder ? { title: hostText(pending.reason), rows: [], ...ladder === "keep" ? { note: t("Allow once lets it keep working: nothing that was refused runs. Reject stops it here.") } : {} } : approvalView(pending.toolName, argsOf2(pending.reason), fromBot?.name);
+  const view = ladder ? { title: hostText(pending.reason), rows: [], ...ladder === "keep" ? { note: t("Allow once lets it keep working: nothing that was refused runs. Reject stops it here.") } : {} } : approvalView(pending.toolName, argsOf2(pending.reason), fromBot?.name, roster.tasks);
   const quote = view.quote || (pending.child === true ? pending.detail?.code : "");
   const note = view.note || (pending.child === true ? [pending.detail?.text, Object.keys(argsOf2(pending.reason)).length === 0 ? pending.reason : ""].filter(Boolean).join(" · ") : "");
   const toBot = findBot2(roster, view.to);

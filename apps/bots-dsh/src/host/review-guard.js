@@ -35,7 +35,7 @@ export const OPEN_TEAM_TOOLS = Object.freeze([
 // The tools other plugins define (`find_chats`, the automations, Omni's) are not proven read-only
 // here, so they are held too (H5-3).
 export const HELD_TEAM_TOOLS = Object.freeze([
-  'stop_bot', 'create_bot', 'delete_bot', 'create_group', 'update_group', 'delete_group', 'post_to_group',
+  'stop_bot', 'stop_task', 'create_bot', 'delete_bot', 'create_group', 'update_group', 'delete_group', 'post_to_group',
   'group_relay', 'save_capability', 'delete_capability', 'attach_capability', 'detach_capability', 'group_goal',
   'find_chats', 'list_automations', 'save_automation', 'pause_automation', 'delete_automation', 'generate_image',
   'omni_endpoints', 'omni_call', 'omni_channels', 'omni_chats', 'omni_messages', 'omni_send', 'omni_react',

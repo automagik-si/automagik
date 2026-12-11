@@ -10,7 +10,7 @@ import { t, hostText, hostTemplateOf } from './i18n.js'
 // Enter allows and Escape rejects, as on DSH's card. Other tools keep DSH's card.
 
 export const teamToolOf = name => String(name ?? '').replace(/^mcp__dsh__/, '')
-const TEAM_TOOLS = new Set(['message_bot', 'start_task', 'stop_bot', 'create_bot', 'update_bot', 'delete_bot', 'create_group', 'update_group', 'delete_group', 'post_to_group', 'group_relay', 'remember', 'forget', 'save_capability', 'delete_capability', 'show_view'])
+const TEAM_TOOLS = new Set(['message_bot', 'start_task', 'stop_bot', 'stop_task', 'create_bot', 'update_bot', 'delete_bot', 'create_group', 'update_group', 'delete_group', 'post_to_group', 'group_relay', 'remember', 'forget', 'save_capability', 'delete_capability', 'show_view'])
 export const KEEP_WORKING = 'keep_working'
 const ladderOf = pending => teamToolOf(pending.toolName) === KEEP_WORKING ? 'keep'
   : hostTemplateOf(pending.reason) === 'This step is hard to undo: {step}. Allow it once?' ? 'hard' : undefined
@@ -29,7 +29,7 @@ export function argsOf(reason) {
 const text = value => (typeof value === 'string' ? value.trim() : '')
 
 /** What the card says for one call: { title, to?, quote?, rows }. `name(id)` reads a Bot's name. */
-export function approvalView(toolName, args, from) {
+export function approvalView(toolName, args, from, tasks) {
   const tool = teamToolOf(toolName)
   const who = from ?? t('This Bot')
   const rows = (keys) => keys.map(key => [key, text(args[key])]).filter(([, value]) => value !== '')
@@ -37,6 +37,11 @@ export function approvalView(toolName, args, from) {
     case 'message_bot': return { title: t('{from} wants to hand work to {to}', { from: who, to: text(args.to) || t('another Bot') }), to: text(args.to), quote: text(args.message), note: t('{to} works on it in its own chat and reports back.', { to: text(args.to) || t('The Bot') }), rows: [] }
     case 'start_task': return { title: t('{from} wants to start a task', { from: who }), quote: text(args.brief) || text(args.prompt) || text(args.message), rows: [...rows(['title', 'folder']), ...(text(args.model) ? [['Requested model', text(args.model)]] : [])] }
     case 'stop_bot': return { title: t('{from} wants to stop {to}', { from: who, to: text(args.to) || text(args.name) || t('another Bot') }), to: text(args.to) || text(args.name), quote: text(args.reason), rows: [] }
+    case 'stop_task': {
+      const key = text(args.task)
+      const target = (key && tasks && Object.hasOwn(tasks, key) ? text(tasks[key]?.title) : '') || key || t('a task')
+      return { title: t('{from} wants to stop {to}', { from: who, to: target }), quote: text(args.reason), rows: [] }
+    }
     case 'create_bot': return { title: t('{from} wants to add {name} to the team', { from: who, name: text(args.name) || t('a Bot') }), quote: text(args.instructions), rows: rows(['role', 'model']) }
     case 'update_bot': return { title: t('{from} wants to change {name}', { from: who, name: text(args.name) || text(args.to) || t('a Bot') }), quote: text(args.instructions), rows: rows(['role', 'model']) }
     case 'delete_bot': return { title: t('{from} wants to delete {to}', { from: who, to: text(args.bot) || t('another Bot') }), to: text(args.bot), note: t('Deleting archives its memory and conversations, removes it from the team and groups, and deletes its secrets.'), rows: [] }
@@ -61,7 +66,7 @@ export function TeamApproval({ matched, useRoster }) {
   const fromBot = roster.byId?.[pending.botId] ?? roster.byId?.[pending.sessionId] ?? roster.byId?.[roster.tasks?.[pending.sessionId]?.from]
   const ladder = ladderOf(pending)
   const view = ladder ? { title: hostText(pending.reason), rows: [], ...(ladder === 'keep' ? { note: t('Allow once lets it keep working: nothing that was refused runs. Reject stops it here.') } : {}) }
-    : approvalView(pending.toolName, argsOf(pending.reason), fromBot?.name)
+    : approvalView(pending.toolName, argsOf(pending.reason), fromBot?.name, roster.tasks)
   const quote = view.quote || (pending.child === true ? pending.detail?.code : '')
   const note = view.note || (pending.child === true ? [pending.detail?.text, Object.keys(argsOf(pending.reason)).length === 0 ? pending.reason : ''].filter(Boolean).join(' · ') : '')
   const toBot = findBot(roster, view.to)

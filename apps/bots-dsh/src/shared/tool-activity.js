@@ -17,7 +17,7 @@ const knownTools = new Set([
   'glob', 'grep', 'group_relay', 'list_bots', 'list_dir', 'list_groups', 'list_secrets', 'mail_send',
   'message_bot', 'post_to_group', 'propose_bot_change', 'pwsh', 'read', 'read_file', 'read_group_chat', 'read_image',
   'read_own_chat', 'recall', 'remember', 'request_connector', 'request_secret', 'show_settings',
-  'show_view', 'start_task', 'stop_bot', 'str_replace_editor', 'subagent', 'update_bot', 'update_group',
+  'show_view', 'start_task', 'stop_bot', 'stop_task', 'str_replace_editor', 'subagent', 'update_bot', 'update_group',
   'web_fetch', 'web_search', 'write',
 ])
 const acpOperations = new Map([
