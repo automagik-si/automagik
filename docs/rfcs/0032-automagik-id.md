@@ -52,6 +52,8 @@ A small service of our own gives:
 5. **Phone proof is inbound only.** The person sends a browser-issued challenge
    message through WhatsApp; the service never sends first. It is off by default.
 6. **Identity only.** Product roles and entitlements stay in each product.
+   [RFC 0056](0056-id-workload-identity-wag-idjag-wif.md) adds workload and delegated
+   assertions to this boundary while preserving Decided 2 and 6.
 7. **No automatic migration** from another provider's principals.
 8. **The free product stays one human per instance** (owner, 2026-11-18), as RFC 0024's
    Decided 2 says. Many people working together is Cloud.
@@ -337,26 +339,13 @@ Each has a recommendation; the owner's decision is pending.
   removes passkeys, sessions and grants and tells products by a signed event; an
   export of the little the service holds. Needed before the service is opened widely.
 
-## Planned extension (Q1 2027 roadmap)
+## Planned extension (amended by RFC 0056)
 
-`id.automagik.si` plans to issue two OAuth grants to replace long-lived static service
-keys for autonomous bots and delegated enterprise apps.
-
-- **OAuth Workload Authorization Grant (WAG)** (`draft-carleton-workload-authz-grant`).
-  The grant JWT uses the explicit media type `typ="oauth-wag+jwt"` and is exchanged
-  using the RFC 7523 `urn:ietf:params:oauth:grant-type:jwt-bearer` grant type. The
-  RFC 8707 `resource` parameter binds the resulting access token to its intended
-  audience. Access tokens expire within five minutes and cannot be refreshed. The
-  exchange rejects replayed `jti` values. A per-tenant issuer or a required signed
-  tenant claim enforces strict tenant isolation.
-- **Identity Assertion JWT Authorization Grant (ID-JAG / Cross-App Access)**
-  (`draft-ietf-oauth-identity-assertion-authz-grant`, an IETF Standards Track draft)
-  supports delegated cross-application access for enterprise apps.
-
-Passkey step-up remains mandatory for high-privilege human approvals. Interactive
-session sign-in remains Passkey-enforced under this RFC. A dedicated RFC amendment
-will specify the full wire contracts, the schema and bounds for the D1 replay store,
-and record an independent security review before any runtime implementation begins.
+[RFC 0056](0056-id-workload-identity-wag-idjag-wif.md) replaces the Q1 2027 roadmap
+entry with an accepted delivery for OAuth WAG, ID-JAG and RS256 cloud workload
+identity federation. It specifies token issuance, replay protection and the owner
+gate for production activation. Human sign-in stays Passkey-first and high-privilege
+human approvals still require Passkey step-up.
 
 ## Superseded text
 
