@@ -84,3 +84,17 @@ export async function cleanupExpiredGoogleChallenges(db: D1Database, now = Date.
     SELECT stateHash FROM google_challenge
     WHERE expiresAt <= ? ORDER BY expiresAt LIMIT 500)`).bind(now).run();
 }
+
+export async function cleanupExpiredWorkloadJtis(db: D1Database, now = Date.now()) {
+  await db.prepare(`DELETE FROM workload_jti_replay WHERE (issuer, jti) IN (
+    SELECT issuer, jti FROM workload_jti_replay
+    WHERE expiresAt <= ?1 ORDER BY expiresAt, issuer, jti LIMIT 500
+  )`).bind(Math.floor(now / 1000) - 300).run();
+}
+
+export async function cleanupExpiredWorkloadRateLimits(db: D1Database, now = Date.now()) {
+  await db.prepare(`DELETE FROM workload_rate_limit WHERE bucketKey IN (
+    SELECT bucketKey FROM workload_rate_limit
+    WHERE expiresAt <= ?1 ORDER BY expiresAt, bucketKey LIMIT 500
+  )`).bind(Math.floor(now / 1000)).run();
+}

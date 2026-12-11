@@ -17,6 +17,7 @@
     "scripts/configure.ts",
     "scripts/admission.ts",
     "scripts/enterprise-domain.ts",
+    "scripts/workload-issuer.ts",
     "test/**/*.ts",
     "vitest.config.ts"
   ]

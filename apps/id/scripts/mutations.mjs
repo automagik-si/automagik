@@ -819,6 +819,48 @@ const mutations = [
     test: 'avatar uploads and deletes share an atomic per-account rate limit',
     edits: [['src/avatar.ts', '  if (wait) {', '  if (false) {']],
   },
+  {
+    name: 'workload replay receipt bypass',
+    test: 'replay guard allows one concurrent exchange across isolates and refuses later retries across types',
+    edits: [['src/workload-identity.ts', 'if (!receipt.success || receipt.meta.changes !== 1)',
+      'if (!receipt.success)']],
+  },
+  {
+    name: 'workload tenant allowlist bypass',
+    test: 'tenant allowlist refuses a verified assertion for a different tenant',
+    edits: [['src/workload-identity.ts', "  if (!allowed.tenants.includes(tenant)) return error('invalid_grant');", '']],
+  },
+  {
+    name: 'workload assertion lifetime cap bypass',
+    test: 'assertion lifetime cap refuses a valid signature over more than 300 seconds',
+    edits: [['src/workload-identity.ts', ' || exp - iat > MAX_LIFETIME', '']],
+  },
+  {
+    name: 'workload offline access bypass',
+    test: 'offline_access is explicitly refused even if a registered row includes it',
+    edits: [
+      ['src/workload-identity.ts', "  if (requestedScopes.includes('offline_access')) return error('invalid_scope');", ''],
+      ['src/workload-registry.ts', "value !== 'offline_access' && matches(value, scopeToken)", 'matches(value, scopeToken)'],
+    ],
+  },
+  {
+    name: 'workload private RSA JWK leak',
+    test: 'JWKS publishes only public RSA fields alongside the live Ed25519 key',
+    edits: [['src/workload-identity.ts', 'const { jwk } = active;',
+      'const jwk = { ...active.jwk, d: JSON.parse(env.WORKLOAD_SIGNING_KEY).d };']],
+  },
+  {
+    name: 'workload ID-JAG WIF class bypass',
+    test: 'ID-JAG refuses a signed WIF class even for a valid user, actor and API target',
+    edits: [['src/workload-identity.ts', "tokenClass !== undefined && tokenClass !== 'id_jag'",
+      "tokenClass !== undefined && tokenClass !== 'id_jag' && tokenClass !== 'wif'"]],
+  },
+  {
+    name: 'workload API and WIF allowlist overlap',
+    test: 'API and Cloud WIF audience allowlists are disjoint at exchange',
+    edits: [['src/workload-registry.ts',
+      "  if (wifAudiences.some(value => resources.includes(value))) throw new Error('Overlapping workload allowlists');", '']],
+  },
 ];
 
 async function readReport(file) {

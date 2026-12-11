@@ -23,7 +23,9 @@ export const digest = (value: string) => createHash('sha256').update(value).dige
 export const verifier = randomBytes(48).toString('base64url');
 export type WorkerResponse = Awaited<ReturnType<Miniflare['dispatchFetch']>>;
 
-export function p1aWorker({ provisionCli = false } = {}) {
+export function p1aWorker({ provisionCli = false, bindings = () => ({}) }: {
+  provisionCli?: boolean; bindings?: () => Record<string, string>;
+} = {}) {
   let root: string;
   let ticket: Admissions;
   let secret: string;
@@ -34,7 +36,7 @@ export function p1aWorker({ provisionCli = false } = {}) {
   let cookie: string;
   let ip: number;
 
-  function isolate() {
+  function isolate(overrides: Record<string, string> = {}) {
     const runtime = new Miniflare({
       modules: [{ type: 'ESModule', path: 'worker-p1a.mjs', contents: script }],
       compatibilityDate: '2025-11-18', compatibilityFlags: ['nodejs_compat'],
@@ -43,6 +45,7 @@ export function p1aWorker({ provisionCli = false } = {}) {
         BETTER_AUTH_URL: origin, PASSKEY_RP_ID: 'automagik.si', BETTER_AUTH_SECRET: secret,
         ADMISSION_KEYS: ticket.keys, ADMISSION_ISSUER: TEST_ISSUER,
         WHATSAPP_RECEIVING_NUMBER: '+15550001002', OMNI_INBOUND_TOKEN: secret,
+        ...bindings(), ...overrides,
       },
       outboundService: async request => {
         if (request.method === 'GET' && request.url === issuer + '/jwks') return runtime.dispatchFetch(request.url);
