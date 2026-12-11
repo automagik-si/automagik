@@ -89,6 +89,9 @@ Security gaps are named by title only until their fix merges. Details go to a pr
 | [0054](0054-pluggable-memory-provider-seam.md) | Pluggable memory provider seam | Proposed | none (ships outside the five milestones) |
 | [0055](0055-ae2-facts-and-task-leases.md) | ae/2 facts and am task claim leases | Proposed (#2543; judged before any implementation issue is opened) | none (ships outside the five milestones) |
 | [0056](0056-id-workload-identity-wag-idjag-wif.md) | Workload identity, OAuth WAG, ID-JAG & RS256 Cloud WIF | Accepted | none |
+| [0057](0057-id-microsoft-entra-sign-in.md) | Microsoft Entra ID sign-in on Automagik ID | Proposed | none (independent Worker deployment) |
+| [0058](0058-id-github-sign-in.md) | GitHub sign-in on Automagik ID | Proposed | none (independent Worker deployment) |
+| [0059](0059-enterprise-domain-tenant-routing.md) | Scalable domain-based enterprise tenant routing | Proposed | none (ships outside the five milestones) |
 
 Milestones, in the owner's order:
 
