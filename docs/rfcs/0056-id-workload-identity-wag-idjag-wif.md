@@ -101,10 +101,9 @@ formats. This endpoint uses the audience, claims and response rules below.
   the exact issuer and verify with its registered public `kid` and matching algorithm
   (`EdDSA` with Ed25519 or `RS256` with RSA of at least 2048 bits). Reject `alg: none`,
   `HS*` and unconfigured keys. The assertion cannot supply a key or a key URL.
-- `resource` is required and occurs once. It must match an entry in `allowedResourcesJson`
-  verbatim. Accept an HTTPS resource URI under RFC 8707 or an explicitly registered cloud WIF
-  audience identifier. If the assertion includes `resource`, it must be a string identical to
-  the decoded form value byte for byte. No audience normalization or wildcard matching.
+- `resource` is required and occurs once. It must match the output class's allowlist verbatim
+  under the rules below. If the assertion includes `resource`, it must be a string identical
+  to the decoded form value byte for byte. No audience normalization or wildcard matching.
 - `scope` is optional and space-separated. Every requested scope must be in
   `allowedScopesJson`. `offline_access` always returns HTTP 400 `invalid_scope`. Omitted
   scope grants no scopes. Tokens have no refresh grant.
@@ -131,8 +130,7 @@ issuer, or class authorization returns HTTP 400 `invalid_grant`.
   matching `^[a-z0-9][a-z0-9._-]{0,63}$`. Emit
   `workload:${tenant_id}:${workload_name}`, with the tenant and workload segments validated
   independently. The signed `token_class` is optional and defaults to `wag`. Class `wif`
-  additionally requires `allowWifRs256 = 1` and an exact match in
-  `allowedWifAudiencesJson`. The target must appear in both allowlists for WIF.
+  additionally requires `allowWifRs256 = 1`.
 - **ID-JAG / Cross-App Access (`oauth-id-jag+jwt`).** Requires `allowIdJag = 1`. The signed
   `sub` must match an existing, non-deleted `"user"("id")` row in D1 before signing. A
   missing row returns HTTP 400 `invalid_grant`. The required `act` object has a `sub`
@@ -141,8 +139,11 @@ issuer, or class authorization returns HTTP 400 `invalid_grant`.
   client from the reviewed OAuth clients, backed by an enabled `oauthClient.clientId` in D1.
   The output class is `id_jag`. An ID-JAG assertion requesting `wif` is refused.
 
-WAG and ID-JAG can target API resources only. WIF audiences must be external to the
-`id.automagik.si` origin and disjoint from product API resources. Examples are
+For `wag` and `id_jag`, `resource` must be an HTTPS API resource URI under RFC 8707,
+present in `allowedResourcesJson` and absent from `allowedWifAudiencesJson`. For `wif`,
+`resource` must be an external cloud WIF STS audience present in `allowedWifAudiencesJson`
+and absent from `allowedResourcesJson`. WIF audiences must also be outside the
+`id.automagik.si` origin and distinct from every `managedResources` identifier. Examples are
 `sts.amazonaws.com` for AWS IAM OIDC / STS, `api://AzureADTokenExchange` for Azure Entra WIF,
 a Google Cloud WIF audience under `https://iam.googleapis.com/`, and an exact audience
 registered with a standard OIDC STS. Each federation policy binds issuer, audience and
@@ -230,9 +231,11 @@ CREATE INDEX "workload_jti_replay_expiry" ON "workload_jti_replay" ("expiresAt")
 - `jwksJson` holds 1 to 8 public-only Ed25519/EdDSA or RSA/RS256 (2048-bit minimum) keys with
   distinct key IDs. A private field invalidates the row. Keys are taken from D1 exclusively.
 - `allowedTenantsJson` is a nonempty JSON array of up to 64 validated tenant IDs, with no
-  wildcards. `allowedResourcesJson` is a JSON array of up to 64 allowed targets, including
-  RFC 8707 API resources and any explicitly enabled WIF audiences. `allowedWifAudiencesJson`
-  is a JSON array of up to 32 external WIF audiences and is empty by default.
+  wildcards. `allowedResourcesJson` is a JSON array of up to 64 RFC 8707 API resources for
+  WAG and ID-JAG only. `allowedWifAudiencesJson` is a JSON array of up to 32 external cloud
+  WIF STS audiences only and is empty by default. The lists must be strictly disjoint.
+  The CLI rejects overlapping lists at registration, and the Worker fails closed when it
+  reads a row with any overlap.
   `allowedScopesJson` is a JSON array of allowed scopes and never contains `offline_access`.
 - `expiresAt` is `assertion.exp + 30` in Unix seconds, and `consumedAt` is the current Unix
   second. The Worker inserts the receipt atomically after validation and before signing:
@@ -258,6 +261,9 @@ before issuer lookup and up to 30 cryptographically verified attempts per minute
 registered issuer before replay insertion. Admit at most 400 replay writes per UTC hour
 across issuers, below the scheduled sweep capacity. Counter updates must be atomic. Reject
 over-limit requests with HTTP 429 and fail closed on counter storage errors.
+The 400 writes/hour global cap fits the initial hourly 500-row sweep for Delivery 1/2
+bootstrap, and scaling above ~30 active workloads increases the Worker cron sweep cadence
+alongside the quota.
 
 ## Threat model
 
