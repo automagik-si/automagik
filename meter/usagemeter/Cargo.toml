@@ -7,6 +7,11 @@ description = "Counts coding-agent token usage per machine as ae/1 rows and publ
 license = "Apache-2.0"
 publish = false
 
+# ae-schema (RFC 0055) is a member so the crate's gate lints and tests it; never published.
+[workspace]
+members = ["ae-schema"]
+default-members = [".", "ae-schema"]
+
 [[bin]]
 name = "usagemeter"
 path = "src/main.rs"
@@ -28,6 +33,7 @@ sha2 = "0.10"
 libc = "0.2"
 
 [dev-dependencies]
+ae-schema = { path = "ae-schema" }
 tempfile = "3"
 
 [profile.release]

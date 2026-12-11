@@ -1,0 +1,31 @@
+{
+  "schema": "ae/2",
+  "id": "b960d6f2203ad30b050dc35cb6d8475126c341b0691bdd8ea94cd3e89b8e9c71",
+  "type": "gate.result",
+  "ts": 1781003000000,
+  "launch": {
+    "core": "core-example",
+    "terminal": "w-example1",
+    "created_ms": 1780999940000
+  },
+  "actor": {
+    "bot": "b-example",
+    "role": "dev",
+    "harness": "claude",
+    "machine": "machine-example"
+  },
+  "work": {
+    "repo": "github.com/example/app",
+    "branch": "feat/42-example",
+    "task": "task-42"
+  },
+  "trust": "agent",
+  "data": {
+    "pass": true,
+    "check": "example-check-digest",
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "duration_ms": 95000,
+    "tests": 1.5
+  },
+  "idempotency_key": "b960d6f2203ad30b050dc35cb6d8475126c341b0691bdd8ea94cd3e89b8e9c71"
+}

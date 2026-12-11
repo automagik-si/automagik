@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "ae-schema"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -351,6 +359,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "usagemeter"
 version = "3.199.2"
 dependencies = [
+ "ae-schema",
  "libc",
  "memchr",
  "rusqlite",

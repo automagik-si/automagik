@@ -1,0 +1,122 @@
+{
+  "description": "Every fixture under examples/ and refused/. An example parses as its type; a refused fixture is one change from its base and is refused with the named ae-schema refusal. json_schema is false only where fact.schema.json cannot say the rule.",
+  "examples": {
+    "task-bound": "task.bound",
+    "task-bound-no-issue": "task.bound",
+    "lease-claimed": "lease.claimed",
+    "lease-claimed-fenced": "lease.claimed",
+    "lease-claimed-resume": "lease.claimed",
+    "lease-renewed": "lease.renewed",
+    "lease-released": "lease.released",
+    "worker-started": "worker.started",
+    "worker-ended": "worker.ended",
+    "worker-ended-fenced": "worker.ended",
+    "gate-result": "gate.result",
+    "monitor-blocked": "monitor.blocked",
+    "monitor-overridden": "monitor.overridden",
+    "future-type": "example.future",
+    "future-field": "lease.renewed"
+  },
+  "refused": {
+    "ae1-schema": {
+      "base": "task-bound",
+      "refusal": "schema",
+      "json_schema": true
+    },
+    "ts-text": {
+      "base": "task-bound",
+      "refusal": "envelope",
+      "json_schema": true
+    },
+    "no-launch": {
+      "base": "task-bound",
+      "refusal": "envelope",
+      "json_schema": true
+    },
+    "actor-no-machine": {
+      "base": "worker-started",
+      "refusal": "envelope",
+      "json_schema": true
+    },
+    "unknown-trust": {
+      "base": "task-bound",
+      "refusal": "envelope",
+      "json_schema": true
+    },
+    "empty-id": {
+      "base": "task-bound",
+      "refusal": "id",
+      "json_schema": true
+    },
+    "idempotency-key": {
+      "base": "task-bound",
+      "refusal": "idempotency_key",
+      "json_schema": false
+    },
+    "bad-type": {
+      "base": "task-bound",
+      "refusal": "type",
+      "json_schema": true
+    },
+    "gate-trust-am": {
+      "base": "gate-result",
+      "refusal": "trust",
+      "json_schema": true
+    },
+    "lease-trust-agent": {
+      "base": "lease-renewed",
+      "refusal": "trust",
+      "json_schema": true
+    },
+    "lease-no-task": {
+      "base": "lease-renewed",
+      "refusal": "task",
+      "json_schema": true
+    },
+    "task-bound-no-role": {
+      "base": "task-bound",
+      "refusal": "data",
+      "json_schema": true
+    },
+    "task-bound-no-issue": {
+      "base": "task-bound-no-issue",
+      "refusal": "data",
+      "json_schema": true
+    },
+    "lease-released-bad-reason": {
+      "base": "lease-released",
+      "refusal": "data",
+      "json_schema": true
+    },
+    "lease-epoch-negative": {
+      "base": "lease-renewed",
+      "refusal": "data",
+      "json_schema": true
+    },
+    "lease-fenced-no-terminal": {
+      "base": "lease-claimed-fenced",
+      "refusal": "data",
+      "json_schema": true
+    },
+    "worker-ended-bad-how": {
+      "base": "worker-ended",
+      "refusal": "data",
+      "json_schema": true
+    },
+    "gate-tests-fraction": {
+      "base": "gate-result",
+      "refusal": "data",
+      "json_schema": true
+    },
+    "monitor-step-number": {
+      "base": "monitor-blocked",
+      "refusal": "data",
+      "json_schema": true
+    },
+    "future-type-data-array": {
+      "base": "future-type",
+      "refusal": "data",
+      "json_schema": true
+    }
+  }
+}

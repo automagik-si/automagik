@@ -1,0 +1,627 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://automagik.si/schema/meter/ae/v2/fact.schema.json",
+  "title": "ae/2 fact",
+  "description": "One fact am writes while it runs a task (RFC 0055 (a)): one JSON line of <app home>/automagik-herdr/facts/ae2-<YYYY-MM-DD>.jsonl. Unknown fields are allowed everywhere, and a type not listed here is allowed with any object as data (additive). ae-schema also refuses an idempotency_key that is not the id, which this schema cannot say.",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "type",
+    "ts",
+    "launch",
+    "actor",
+    "work",
+    "trust",
+    "data",
+    "idempotency_key"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ae/2"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A hash of the fact's own identity, so a retried append makes the same id."
+    },
+    "type": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+    },
+    "ts": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The event's time in milliseconds, UTC."
+    },
+    "launch": {
+      "$ref": "#/$defs/launch"
+    },
+    "actor": {
+      "type": "object",
+      "description": "Frozen at launch as the ledger's start row has it.",
+      "required": [
+        "bot",
+        "role",
+        "harness",
+        "machine"
+      ],
+      "properties": {
+        "bot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "work": {
+      "type": "object",
+      "description": "task is Genie's task id; never null for task.bound and lease.*.",
+      "required": [
+        "repo",
+        "branch",
+        "task"
+      ],
+      "properties": {
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "trust": {
+      "enum": [
+        "am",
+        "agent"
+      ],
+      "description": "agent for gate.result, am for every other listed type."
+    },
+    "data": {
+      "type": "object"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The id, as in ae/1."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "task.bound"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/task_bound"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "lease.claimed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/lease_claimed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "lease.renewed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/lease_renewed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "lease.released"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/lease_released"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "worker.started"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/worker_started"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "worker.ended"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/worker_ended"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "gate.result"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/gate_result"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "monitor.blocked"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/monitor"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "monitor.overridden"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/monitor"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "gate.result"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "trust": {
+            "const": "agent"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "enum": [
+              "task.bound",
+              "lease.claimed",
+              "lease.renewed",
+              "lease.released",
+              "worker.started",
+              "worker.ended",
+              "monitor.blocked",
+              "monitor.overridden"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "trust": {
+            "const": "am"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "enum": [
+              "task.bound",
+              "lease.claimed",
+              "lease.renewed",
+              "lease.released"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "work": {
+            "properties": {
+              "task": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "launch": {
+      "type": "object",
+      "description": "A launch, keyed as RFC 0021 keys it in the workers ledger.",
+      "required": [
+        "core",
+        "terminal",
+        "created_ms"
+      ],
+      "properties": {
+        "core": {
+          "type": "string"
+        },
+        "terminal": {
+          "type": "string"
+        },
+        "created_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "task_bound": {
+      "type": "object",
+      "required": [
+        "issue",
+        "queued_ms",
+        "role"
+      ],
+      "properties": {
+        "issue": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "queued_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "lease_claimed": {
+      "type": "object",
+      "required": [
+        "epoch",
+        "expires_ms",
+        "resume",
+        "fenced"
+      ],
+      "properties": {
+        "epoch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expires_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resume": {
+          "type": "boolean"
+        },
+        "fenced": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/launch"
+            }
+          ]
+        }
+      }
+    },
+    "lease_renewed": {
+      "type": "object",
+      "required": [
+        "epoch",
+        "expires_ms",
+        "turn"
+      ],
+      "properties": {
+        "epoch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expires_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "turn": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "lease_released": {
+      "type": "object",
+      "required": [
+        "epoch",
+        "reason"
+      ],
+      "properties": {
+        "epoch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "enum": [
+            "done",
+            "blocked",
+            "rate_limited",
+            "sign_in",
+            "restart_threshold",
+            "ended",
+            "by_lead",
+            "fence_failed"
+          ]
+        }
+      }
+    },
+    "worker_started": {
+      "type": "object",
+      "required": [
+        "agent",
+        "model",
+        "template"
+      ],
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "template": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "worker_ended": {
+      "type": "object",
+      "required": [
+        "how",
+        "exit_code",
+        "signal",
+        "restart_threshold"
+      ],
+      "properties": {
+        "how": {
+          "enum": [
+            "done",
+            "blocked",
+            "replaced",
+            "finished",
+            "fenced"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "signal": {
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ]
+        },
+        "restart_threshold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "gate_result": {
+      "type": "object",
+      "required": [
+        "pass",
+        "check",
+        "head",
+        "duration_ms",
+        "tests"
+      ],
+      "properties": {
+        "pass": {
+          "type": "boolean"
+        },
+        "check": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tests": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "monitor": {
+      "type": "object",
+      "description": "step is optional: absent or null when the monitor did not record one.",
+      "required": [
+        "source",
+        "rule_id",
+        "class",
+        "by"
+      ],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "class": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "step": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}
