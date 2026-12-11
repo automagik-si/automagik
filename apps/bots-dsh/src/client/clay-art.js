@@ -1,7 +1,7 @@
 import {
   automagikLockupThreeColoursCreamHeader, automagikLockupThreeColoursInkHeader, automagikWordmarkCream, automagikWordmarkInk,
   genieExpressions, genieLampCream, genieLampInk, lamp, omniExpressions, omniMarkCream32, omniMarkInk32,
-  triskleThreeColours, triskleThreeColours16, triskleThreeColours32, triskleThreeColours64,
+  triskleInk32, triskleCream32, triskleThreeColours, triskleThreeColours16, triskleThreeColours32, triskleThreeColours64,
 } from './art/inline.js'
 
 // -------------------------------------------------------------------------
@@ -22,12 +22,12 @@ export const PRODUCT_MARK_ART = Object.freeze({
   omni: Object.freeze({ ink: omniMarkInk32, cream: omniMarkCream32 }),
   genie: Object.freeze({ ink: genieLampInk, cream: genieLampCream }),
 })
-// The Automagik logo is the approved set's own files (art/brand, byte for byte; SOURCE.json
-// beside them names each one's place in the set and its SHA-256).
-// The mark is the triskle in its three colours, always. Its seam line is drawn to stay about a
-// pixel wide, so there is a drawing per size and a mark takes the one made for the size it is
-// shown at (CSS px), never a larger one scaled down: up to 23, up to 47, up to 99, and the
-// large drawing from 100 up.
+// Official role rows in Settings > Apps use the 32px triskle in ink or cream.
+export const ROLE_MARK_ART = Object.freeze({ ink: triskleInk32, cream: triskleCream32 })
+
+// The Automagik app logo always uses the three-colour triskle from the approved set
+// (art/brand and SOURCE.json). The seam line stays about a pixel wide by using the drawing
+// for the display size in CSS px: up to 23, up to 47, up to 99, and the large drawing from 100 up.
 const MARK_DRAWINGS = Object.freeze([[23, triskleThreeColours16], [47, triskleThreeColours32], [99, triskleThreeColours64]])
 export const markArt = size => (MARK_DRAWINGS.find(([upTo]) => size <= upTo) ?? [0, triskleThreeColours])[1]
 // The mark's frame is square (all four drawings share it); the three arms fill its width and

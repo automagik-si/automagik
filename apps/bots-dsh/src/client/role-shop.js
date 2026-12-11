@@ -50,7 +50,7 @@ function roleAction(row, roster, actions, operation, className) {
   }, record ? t('Uninstall') : t('Install'))
 }
 
-function RoleTile({ row, roster, actions, operation, open }) {
+function RoleTile({ row, roster, actions, operation, open, mark }) {
   const { name, builtIn, provider, record, listed, declarations } = row
   const tag = builtIn ? t('Built in') : listed ? t(listed.installable ? 'Official' : 'Community') : t('Installed')
   const reason = actionReason(row)
@@ -59,6 +59,7 @@ function RoleTile({ row, roster, actions, operation, open }) {
   return h('div', null,
     h('div', { className: 'bt-app', 'data-state': record || builtIn || provider ? 'ready' : 'off' },
       h('button', { type: 'button', className: 'bt-app-main', onClick: () => open(row.key) },
+        mark ? h('span', { className: 'bt-app-icon' }, mark) : null,
         h('span', { className: 'bt-app-text' },
           h('span', { className: 'bt-app-name' }, name, h('span', { className: 'bt-tag' }, tag)),
           status ? h('span', { className: 'bt-app-status' }, status) : null)),
@@ -66,12 +67,8 @@ function RoleTile({ row, roster, actions, operation, open }) {
     reason ? h('div', { className: 'bt-set-hint' }, reason) : null)
 }
 
-export function RoleShopSection({ rows, roster, actions, operation, open }) {
-  if (!rows.length) return null
-  return h('section', { className: 'bt-app-section' },
-    h('div', { className: 'bt-app-section-head' }, h('h3', null, t('Roles'))),
-    h('div', { className: 'bt-app-grid' },
-      rows.map(row => h(RoleTile, { key: row.key, row, roster, actions, operation, open }))))
+export function RoleShopTiles({ rows, roster, actions, operation, open, mark }) {
+  return rows.map(row => h(RoleTile, { key: row.key, row, roster, actions, operation, open, mark }))
 }
 
 function newerVersion(candidate, installed) {

@@ -4430,6 +4430,7 @@ Object.assign(ZH, {
 // The Apps page's Automagik overlay (official.js).
 Object.assign(ZH, {
   'Automagik official': 'Automagik 官方',
+  'Coding agents': '编程助手',
   'Official': '官方',
   'Install': '安装',
   'Installed': '已安装',

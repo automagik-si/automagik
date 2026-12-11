@@ -529,6 +529,7 @@ const pack = createPack({
     "Search apps": "Buscar apps",
     "No apps": "Nenhum app",
     "Automagik official": "Oficiais Automagik",
+    "Coding agents": "Agentes de código",
     "Official": "Oficial",
     "Install": "Instalar",
     "Installed": "Instalado",

@@ -1,14 +1,11 @@
-// Settings → Apps. Automagik's official apps come first, from the overlay that catalog.js never
-// carries, then the upstream catalog as a two-column grid grouped by category, with search and
-// category chips on top and the connected count at the right. An official row expands to what
-// the app is, its real state and the one action the page can take; an upstream tile connects in
-// place when nothing more is needed, and shows the sign-in it started. Anything that needs a form
-// or a choice opens the app's own view, which reuses the rows in connectors.js. Connected apps
-// and the mailbox accounts have their own view.
+// Settings > Apps shows Automagik products and official roles, then ACP coding agents.
+// The grid also shows Custom servers and any upstream tiles enabled in official.js.
+// Search covers the visible rows. A ready connector appears in the Connected view if
+// its tile is visible, and a Bot's connector request can still open its app directly.
 import { createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { OFFICIAL_APPS } from '../host/connectors/official.js'
+import { CODING_AGENTS, OFFICIAL_APPS, OFFICIAL_ROLE_PROVIDERS, UPSTREAM_SHOWN_IDS } from '../host/connectors/official.js'
 import { ConnectorMark, ConnectorRow, MailAccount, MailCatalogRow, MailPending, MailRules, AddMenu, openSignIn, SignInPanel } from './connectors.js'
-import { PRODUCT_MARK_ART } from './clay-art.js'
+import { PRODUCT_MARK_ART, ROLE_MARK_ART } from './clay-art.js'
 import { AgentMark } from './marks.js'
 import { useMorph } from './motion.js'
 import { reserveWindow } from './open-window.js'
@@ -16,8 +13,8 @@ import { ChevronLeftIcon, ChevronRightIcon, CheckIcon, PlusIcon, SearchIcon } fr
 import { hostText, t } from './i18n.js'
 import { rolesOn } from '../shared/roles.js'
 import { rolePackageResult, useRolePackageAction } from './bot-settings.js'
-import { RoleShopCard, RoleShopSection, shopRoles } from './role-shop.js'
-import { officialInstall, useEntries } from './extend.js'
+import { RoleShopCard, RoleShopTiles, shopRoles } from './role-shop.js'
+import { officialInstall } from './extend.js'
 
 const NO_SUBSCRIBE = () => () => {}
 const NO_VERSION = () => 0
@@ -131,16 +128,8 @@ function ConnectedSummary({ apps, count, onClick }) {
     t('{count} connected', { count }), h(ChevronRightIcon))
 }
 
-// --- Automagik's official apps --------------------------------------------
-//
-// The rows come from the overlay (src/host/connectors/official.js), never from catalog.js, so
-// upstream's file keeps merging cleanly. Their state is what the page already knows: a Bot of
-// the app's kind on the roster is Installed; Claude and Codex are Installed when the ACP routes
-// the Bot settings model menu reads are there (roster.models), and a signed-out agent is known
-// from its `needsSignIn`. A state the page cannot know yet reads Unknown, never a guess.
-
-const ACP_ROUTE = Object.freeze({ claude: 'acp-claude', codex: 'acp-codex' })
-
+// An Automagik product's installed state comes from the Bots on the roster. A coding
+// agent's state comes from the models on its ACP route and their sign-in status.
 function officialBot(app, roster, installer) {
   const bots = roster?.bots
   if (!Array.isArray(bots)) return undefined
@@ -151,24 +140,19 @@ function officialBot(app, roster, installer) {
 }
 
 function officialAcp(app, roster) {
-  const provider = ACP_ROUTE[app.id]
-  const models = roster?.models
-  if (provider === undefined || !Array.isArray(models)) return undefined
-  return models.filter(model => (model.provider ?? String(model.ref ?? '').split('/')[0]) === provider)
+  if (roster?.ready === false || !Array.isArray(roster?.models)) return 'unknown'
+  const models = roster.models.filter(model => (model.provider ?? String(model.ref ?? '').split('/')[0]) === app.route)
+  if (models.length === 0) return 'missing'
+  return models.some(model => model.needsSignIn === true) ? 'sign-in' : 'installed'
 }
 
 function officialState(app, roster, installer) {
+  if (app.kind === 'acp') return { state: officialAcp(app, roster) }
   if (roster?.ready === false) return { state: 'unknown' }
   if (app.kind === 'agent') {
     if (!Array.isArray(roster?.bots)) return { state: 'unknown' }
     const bot = officialBot(app, roster, installer)
     return bot === undefined ? { state: 'missing' } : { state: 'installed', bot }
-  }
-  if (app.kind === 'acp') {
-    const models = officialAcp(app, roster)
-    if (models === undefined) return { state: 'unknown' }
-    if (models.length === 0) return { state: 'missing' }
-    return { state: models.some(model => model.needsSignIn === true) ? 'sign-in' : 'installed' }
   }
   return { state: 'unknown' }
 }
@@ -183,6 +167,13 @@ function officialStateText(state) {
 // Omni and Genie install in place through the welcome's officialInstall entry, using the
 // team step's own power-on. Without the entry, the team step opens.
 function officialAction(app, resolved, roster, actions, installer, info) {
+  if (app.kind === 'acp') {
+    if (typeof app.route !== 'string' || typeof actions.openSettings !== 'function') return null
+    return {
+      label: t('Open'), done: false,
+      run: () => { actions.openSettings('plugin:acp-agents', app.route) },
+    }
+  }
   if (resolved.state === 'unknown') return null
   if (app.kind === 'agent') {
     if (resolved.state === 'installed') {
@@ -208,43 +199,32 @@ function officialAction(app, resolved, roster, actions, installer, info) {
       run: () => { actions.closeSettings?.(); actions.openHarnessOnboarding('omni-team') },
     }
   }
-  if (app.kind !== 'acp' || resolved.state === 'missing') return null
-  const provider = ACP_ROUTE[app.id]
-  // The ACP agents section signs in through the Bot team's bridge, which opens this row in a
-  // Bot's chat; the Main Bot is the Bot that bridge falls back to.
-  const botId = (roster?.mainBotIds ?? [])[0] ?? roster?.mainBotId ?? roster?.bots?.[0]?.id
-  if (provider === undefined || botId === undefined || typeof actions.openCliLogin !== 'function') return null
-  return {
-    label: resolved.state === 'sign-in' ? t('Sign in') : t('Installed'), done: resolved.state === 'installed',
-    run: () => { actions.closeSettings?.(); actions.openCliLogin(botId, provider) },
-  }
+  return null
 }
 
-// The mark on an official row is the product's own drawing from the brand's logo set, never
-// Automagik's triskle (brand rule 1) and never the clay pet (rule 3): Omni's vortex and Genie's
-// lamp, one colour, ink on a light ground and cream on a dark one. The mark is drawn at the
-// 32px size (rule 6: Omni's small drawing has no smaller version; the lamp has one drawing), so
-// it is never scaled down. The ground is DSH's Appearance setting, read from
-// body[data-ds-dark-theme] the way logo.js reads it.
+// Omni and Genie use their own brand marks. Official role rows use the 32px monochrome
+// triskle. The marks use ink on light grounds and cream on dark grounds according to
+// DSH's Appearance setting on body[data-ds-dark-theme].
 const DARK = 'data-ds-dark-theme'
-const isDark = () => document.body.hasAttribute(DARK)
+const isDark = () => typeof document !== 'undefined' && document.body.hasAttribute(DARK)
 const watchDark = (changed) => {
+  if (typeof document === 'undefined') return NO_SUBSCRIBE()
   const watch = new MutationObserver(changed)
   watch.observe(document.body, { attributes: true, attributeFilter: [DARK] })
   return () => watch.disconnect()
 }
 const useDarkGround = () => useSyncExternalStore(watchDark, isDark, () => false)
 
-function BrandMark({ mark }) {
+function BrandMark({ art }) {
   const dark = useDarkGround()
   return h('img', {
-    className: 'bt-official-brand-mark', src: PRODUCT_MARK_ART[mark][dark ? 'cream' : 'ink'],
+    className: 'bt-official-brand-mark', src: art[dark ? 'cream' : 'ink'],
     width: 32, height: 32, alt: '', 'aria-hidden': true, draggable: false,
   })
 }
 
 function OfficialMark({ app, size = 22 }) {
-  if (app.mark === 'omni' || app.mark === 'genie') return h(BrandMark, { mark: app.mark })
+  if (app.mark === 'omni' || app.mark === 'genie') return h(BrandMark, { art: PRODUCT_MARK_ART[app.mark] })
   return h(AgentMark, { id: app.mark, name: app.name, size })
 }
 
@@ -255,7 +235,7 @@ function OfficialButton({ action }) {
   }, action.done ? h(CheckIcon) : null, action.label)
 }
 
-function OfficialTile({ app, resolved, info, action, expanded, onToggle }) {
+function OfficialTile({ app, official, resolved, info, action, expanded, onToggle }) {
   const text = info?.text ?? officialStateText(resolved.state)
   return h('div', {
     className: 'bt-app', 'data-state': resolved.state === 'installed' ? 'ready' : 'off',
@@ -264,19 +244,19 @@ function OfficialTile({ app, resolved, info, action, expanded, onToggle }) {
     h('button', { type: 'button', className: 'bt-app-main', 'aria-expanded': expanded, onClick: onToggle },
       h('span', { className: 'bt-app-icon' }, h(OfficialMark, { app })),
       h('span', { className: 'bt-app-text' },
-        h('span', { className: 'bt-app-name' }, app.name, h('span', { className: 'bt-tag' }, t('Official'))),
+        h('span', { className: 'bt-app-name' }, app.name, official ? h('span', { className: 'bt-tag' }, t('Official')) : null),
         h('span', { className: 'bt-app-status' }, text))),
     h(OfficialButton, { action }))
 }
 
-function OfficialDetail({ app, resolved, info, action }) {
+function OfficialDetail({ app, official, resolved, info, action }) {
   const text = info?.text ?? officialStateText(resolved.state)
   return h('div', { className: 'bt-set-card bt-connectors-card bt-app-detail bt-app-expanded' },
     h('div', { className: 'bt-connector', 'data-state': resolved.state === 'installed' ? 'ready' : 'off' },
       h('div', { className: 'bt-connector-head' },
         h('span', { className: 'bt-connector-mark' }, h(OfficialMark, { app, size: 20 })),
         h('span', { className: 'bt-connector-text' },
-          h('span', { className: 'bt-connector-name' }, app.name, h('span', { className: 'bt-tag' }, t('Official'))),
+          h('span', { className: 'bt-connector-name' }, app.name, official ? h('span', { className: 'bt-tag' }, t('Official')) : null),
           h('span', { className: 'bt-connector-status' }, t(app.about))),
         action === null ? null : h('span', { className: 'bt-connector-actions' }, h(OfficialButton, { action }))),
       h('div', { className: 'bt-set-row' },
@@ -287,34 +267,50 @@ function OfficialDetail({ app, resolved, info, action }) {
         ? h('div', { className: 'bt-connector-error', role: 'alert' }, info.alert) : null))
 }
 
-function OfficialSection({ apps, roster, actions, expanded, onToggle }) {
-  const installer = useEntries(officialInstall).findLast(e => typeof e.row === 'function') ?? null
+const getInstaller = () => officialInstall.entries().findLast(entry => typeof entry.row === 'function') ?? null
+const noInstaller = () => null
+
+function OfficialSection({ title, hint, official = true, apps, children = null, roster, actions, expanded, onToggle }) {
+  const hasAgent = apps.some(app => app.kind === 'agent')
+  const snapshot = hasAgent ? getInstaller : noInstaller
+  const installer = useSyncExternalStore(hasAgent ? officialInstall.source.subscribe : NO_SUBSCRIBE, snapshot, snapshot)
   const version = installer?.version ?? NO_VERSION
   useSyncExternalStore(installer?.subscribe ?? NO_SUBSCRIBE, version, version)
   useEffect(() => {
     if (installer) void installer.refresh?.()?.catch?.(() => {})
   }, [installer])
-  if (apps.length === 0) return null
+  const extra = (Array.isArray(children) ? children : [children]).flat().filter(Boolean)
+  if (apps.length === 0 && extra.length === 0) return null
   const rows = apps.map((app) => {
     const resolved = officialState(app, roster, installer)
     const info = app.kind === 'agent' && resolved.state === 'missing'
       && installer?.kinds?.includes(app.id) ? installer.row(app.id, { roster, actions }) : null
     const action = officialAction(app, resolved, roster, actions, installer, info)
-    return { app, resolved, info, action }
+    return { app, official, resolved, info, action }
   })
   const open = rows.find(row => row.app.id === expanded)
   return h('section', { className: 'bt-app-section' },
     h('div', { className: 'bt-app-section-head' },
-      h('h3', null, t('Automagik official')),
-      h('span', { className: 'bt-app-status' }, t('Included with Automagik'))),
+      h('h3', null, title),
+      hint === undefined ? null : h('span', { className: 'bt-app-status' }, hint)),
     h('div', { className: 'bt-app-grid' }, rows.map(row => h(OfficialTile, {
-      key: row.app.id, app: row.app, resolved: row.resolved, info: row.info, action: row.action,
-      expanded: row.app.id === expanded, onToggle: () => onToggle(row.app.id),
-    }))),
+      key: row.app.id, ...row, expanded: row.app.id === expanded, onToggle: () => onToggle(row.app.id),
+    })), extra),
     open === undefined ? null : h(OfficialDetail, open))
 }
 
-function AppsPage({ roster, actions, id = null }) {
+const OFFICIAL_APP_IDS = new Set(OFFICIAL_APPS.map(app => app.id))
+const OFFICIAL_PROVIDER_IDS = new Set(OFFICIAL_ROLE_PROVIDERS)
+
+function officialRoleRows(roster) {
+  return shopRoles(roster).filter((row) => {
+    if (OFFICIAL_APP_IDS.has(row.id) || row.builtIn) return false
+    if (row.provider) return OFFICIAL_PROVIDER_IDS.has(row.id)
+    return Boolean(row.record || row.listed?.installable)
+  })
+}
+
+function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS }) {
   const [query, setQuery] = useState('')
   const [selectedCategory, setCategory] = useState('')
   // A connector card opens straight on the app it asks for.
@@ -338,16 +334,13 @@ function AppsPage({ roster, actions, id = null }) {
     requested.current = true
     void run(actions.roleCatalog())
   }, [rolesEnabled, actions.roleCatalog])
-  const roleRows = shopRoles(roster)
+  const roleRows = officialRoleRows(roster)
   const roleView = typeof view === 'string' && view.startsWith('role:')
   const shownRole = roleView ? roleRows.find(row => row.key === view) : undefined
-  const resetRoles = (roleView && !shownRole) || (selectedCategory === 'roles' && roleRows.length === 0)
-  const category = resetRoles ? '' : selectedCategory
+  const resetRoles = roleView && !shownRole
   useEffect(() => {
-    if (!resetRoles) return
-    setCategory('')
-    if (roleView) setView(null)
-  }, [resetRoles, roleView])
+    if (resetRoles) setView(null)
+  }, [resetRoles])
   const data = roster?.connectors ?? { connectors: [], mail: { accounts: [], google: false } }
   const mail = data.mail ?? { accounts: [] }
   const accounts = mail.accounts ?? []
@@ -357,9 +350,18 @@ function AppsPage({ roster, actions, id = null }) {
     account: accounts.length === 1 ? accounts[0].address : accounts.length > 1 ? t('{count} accounts', { count: accounts.length }) : null,
   }
   const apps = [mailbox, ...(data.connectors ?? []).filter(c => c.id !== 'mail')]
-  const connected = apps.filter(app => app.state !== 'off' || app.pending)
-  const marks = [...accounts.map(account => ({ id: `mail-${account.provider}`, name: account.address })), ...connected.filter(app => app.id !== 'mail')]
-  const count = accounts.length + connected.filter(app => app.id !== 'mail').length
+  const allowed = new Set(upstream)
+  const mailAllowed = allowed.has('mail')
+  const tiles = apps.filter(app => app.custom === true || allowed.has(app.id))
+  const shownCategories = CATEGORIES.filter(([id]) => tiles.some(app => app.category === id))
+  const category = shownCategories.some(([id]) => id === selectedCategory) ? selectedCategory : ''
+  useEffect(() => {
+    if (category !== selectedCategory) setCategory('')
+  }, [category, selectedCategory])
+  const readyMailAccounts = mailAllowed ? accounts.filter(account => !account.error) : []
+  const readyRows = tiles.filter(app => app.id !== 'mail' && app.state === 'ready')
+  const marks = [...readyMailAccounts.map(account => ({ id: 'mail-' + account.provider, name: account.address })), ...readyRows]
+  const count = readyMailAccounts.length + readyRows.length
   const open = id => setView({ app: id })
   const back = () => setView(null)
   const banner = error ? h('div', { className: 'bt-connector-error bt-connector-banner', role: 'alert' }, hostText(error)) : null
@@ -384,48 +386,55 @@ function AppsPage({ roster, actions, id = null }) {
       shown.about ? h('p', { className: 'bt-app-about' }, t(shown.about)) : null)
   }
   if (view === 'connected') {
-    const rows = connected.filter(app => app.id !== 'mail')
     return h(Subview, { title: t('Connected'), onBack: back }, banner,
       h('div', { className: 'bt-set-card bt-connectors-card' },
         count === 0 ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No apps connected'))) : null,
-        rows.map(app => h(ConnectorRow, { key: app.id, connector: app, actions })),
-        accounts.map(account => h(MailAccount, { key: account.id, account, actions, run })),
-        (mail.pending ?? []).map(p => h(MailPending, { key: p.address ?? 'google', pending: p })),
-        h(MailRules, { mail, bots: roster?.bots, actions, run })))
+        readyRows.map(app => h(ConnectorRow, { key: app.id, connector: app, actions })),
+        readyMailAccounts.map(account => h(MailAccount, { key: account.id, account, actions, run })),
+        mailAllowed && readyMailAccounts.length > 0 ? h(MailRules, { mail, bots: roster?.bots, actions, run }) : null))
   }
   if (view === 'custom') {
     return h(Subview, { title: t('Other MCP server'), onBack: back }, banner,
       h('div', { className: 'bt-set-card bt-connectors-card' }, h(AddMenu, { actions, run })))
   }
 
-  const inCategory = id => apps.filter(app => app.category === id)
+  const inCategory = id => tiles.filter(app => app.category === id)
+  const customRows = tiles.filter(app => app.custom === true)
   const queryText = query.trim()
   const searching = queryText !== ''
-  // The official apps have no upstream category: they stay in the All view only.
-  const official = category === '' ? OFFICIAL_APPS.filter(app => matches(queryText, app.name, app.about, t(app.about))) : []
-  const foundRoles = category === '' || category === 'roles' ? roleRows.filter(row =>
+  // Products, roles and coding agents have no upstream category.
+  const appMatches = app => matches(queryText, app.name, app.about, t(app.about))
+  const official = category === '' ? OFFICIAL_APPS.filter(appMatches) : []
+  const codingAgents = category === '' ? CODING_AGENTS.filter(appMatches) : []
+  const foundRoles = category === '' ? roleRows.filter(row =>
     matches(queryText, row.name, row.id, row.listed?.name, row.listed?.publisher, row.record?.publisher,
       row.record?.version, row.listed?.version, row.declarations?.description,
-      row.builtIn ? t('Built in') : row.listed ? t(row.listed.installable ? 'Official' : 'Community') : t('Installed'))) : []
-  const rolesSection = foundRoles.length ? h(RoleShopSection, {
+      row.listed ? t(row.listed.installable ? 'Official' : 'Community') : t('Installed'))) : []
+  const roleTiles = foundRoles.length ? h(RoleShopTiles, {
     key: 'roles', rows: foundRoles, roster, actions, operation: roleOperation, open: setView,
+    mark: h(BrandMark, { art: ROLE_MARK_ART }),
   }) : null
-  const found = apps.filter(app => (category === '' || app.category === category) && matches(queryText, app.name, app.about ?? ''))
+  const found = tiles.filter(app => (category === '' || app.category === category) && matches(queryText, app.name, app.about ?? ''))
   const toggle = id => setExpanded(current => (current === id ? null : id))
+  const officialSection = h(OfficialSection, {
+    key: 'official', title: t('Automagik official'), hint: t('Included with Automagik'), apps: official,
+    roster, actions, expanded, onToggle: toggle,
+  }, roleTiles)
+  const codingSection = h(OfficialSection, {
+    key: 'coding-agents', title: t('Coding agents'), official: false, apps: codingAgents,
+    roster, actions, expanded, onToggle: toggle,
+  })
   let body
   if (searching || category !== '') {
-    body = found.length === 0 && official.length === 0 && foundRoles.length === 0
+    body = found.length === 0 && official.length === 0 && foundRoles.length === 0 && codingAgents.length === 0
       ? h('p', { className: 'bt-app-empty' }, t('Nothing matches'))
-      : [
-        official.length === 0 ? null : h(OfficialSection, { key: 'official', apps: official, roster, actions, expanded, onToggle: toggle }),
-        rolesSection,
-        found.length === 0 ? null : h(Grid, { key: 'found', apps: found, actions, open }),
-      ]
+      : [officialSection, codingSection, found.length === 0 ? null : h(Grid, { key: 'found', apps: found, actions, open })]
   } else {
     body = [
-      h(OfficialSection, { key: 'official', apps: official, roster, actions, expanded, onToggle: toggle }),
-      rolesSection,
-      ...CATEGORIES.map(([id, label]) => h(Section, { key: id, title: t(label), apps: inCategory(id), actions, open, onAll: () => setCategory(id) })),
+      officialSection,
+      codingSection,
+      h(Section, { key: 'custom', title: t('Custom'), apps: customRows, actions, open }),
+      ...shownCategories.map(([id, label]) => h(Section, { key: id, title: t(label), apps: inCategory(id), actions, open, onAll: () => setCategory(id) })),
     ]
   }
   return h('div', { className: 'bt-apps' },
@@ -437,28 +446,20 @@ function AppsPage({ roster, actions, id = null }) {
         h('input', { type: 'search', 'aria-label': t('Search apps'), placeholder: t('Search apps'), value: query, onChange: e => setQuery(e.target.value) })),
       h('button', { type: 'button', className: 'bt-app-pill', onClick: () => setView('custom') }, h(PlusIcon), t('Custom')),
       h(ConnectedSummary, { apps: marks, count, onClick: () => setView('connected') })),
-    h('div', { className: 'bt-app-chips', role: 'group', 'aria-label': t('Category') },
-      [['', 'All'], ...(roleRows.length ? [['roles', 'Roles']] : []), ...CATEGORIES].map(([id, label]) => h('button', { key: id || 'all', type: 'button', 'aria-pressed': category === id, onClick: () => setCategory(id) }, t(label)))),
+    shownCategories.length === 0 ? null : h('div', { className: 'bt-app-chips', role: 'group', 'aria-label': t('Category') },
+      [['', 'All'], ...shownCategories].map(([id, label]) => h('button', { key: id || 'all', type: 'button', 'aria-pressed': category === id, onClick: () => setCategory(id) }, t(label)))),
     body)
 }
 
 // --- the mock behind ?mock-apps ------------------------------------------
 //
-// The preview of this page's decided shape: the official rows first, then a sample of the
-// upstream categories, all of it sample data. It reads no roster and calls no action, so it
-// reaches no network and no catalog; every row expands in place and nothing installs. The flag
-// alone selects it, and it is read at render time, so without it the page is the real page.
+// The preview shows sample states for products and coding agents. Each row expands in
+// place, and the sample controls work without using the roster or calling host actions.
 
-const MOCK_STATE = Object.freeze({ omni: 'installed', genie: 'missing', claude: 'sign-in', codex: 'installed' })
-const MOCK_SAMPLE_ROWS = Object.freeze([
-  Object.freeze({ id: 'github', name: 'GitHub', category: 'dev', about: 'Repositories and requests', state: 'ready' }),
-  Object.freeze({ id: 'notion', name: 'Notion', category: 'docs', about: 'Pages and databases', state: 'off' }),
-  Object.freeze({ id: 'linear', name: 'Linear', category: 'work', about: 'Issues, projects, and cycles', state: 'off' }),
-  Object.freeze({ id: 'figma', name: 'Figma', category: 'design', about: 'Design files, components, and comments', state: 'off' }),
-  Object.freeze({ id: 'paypal', name: 'PayPal', category: 'commerce', about: 'Payments, invoices, and customers', state: 'off' }),
-  Object.freeze({ id: 'supabase', name: 'Supabase', category: 'data', about: 'Databases, tables, and project settings', state: 'off' }),
-  Object.freeze({ id: 'exa', name: 'Exa', category: 'search', about: 'Web search for agents', state: 'off' }),
-])
+const MOCK_STATE = Object.freeze({
+  omni: 'installed', genie: 'missing', claude: 'sign-in', codex: 'installed',
+  antigravity: 'missing', grok: 'missing', hermes: 'installed', omp: 'missing',
+})
 
 const mockFlag = () => {
   try {
@@ -469,23 +470,18 @@ const mockFlag = () => {
   }
 }
 
-const mockOfficialRows = () => OFFICIAL_APPS.map((app) => {
+const mockRows = (apps, official, query) => apps.map((app) => {
   const state = MOCK_STATE[app.id] ?? 'missing'
   return {
-    ...app, official: true, state, about: t(app.about), subtitle: officialStateText(state), done: state === 'installed',
-    label: state === 'installed' ? t('Installed') : state === 'sign-in' ? t('Sign in') : t('Install'),
+    ...app, official, state, about: t(app.about), subtitle: officialStateText(state), done: official && state === 'installed',
+    label: official ? (state === 'installed' ? t('Installed') : t('Install')) : t('Open'),
   }
-})
-
-const mockSampleRows = () => MOCK_SAMPLE_ROWS.map(row => ({
-  ...row, official: false, about: t(row.about), subtitle: t(row.about), done: row.state === 'ready',
-  label: row.state === 'ready' ? t('Connected') : t('Connect'),
-}))
+}).filter(app => matches(query, app.name, app.about))
 
 function MockTile({ app, expanded, onToggle }) {
-  return h('div', { className: 'bt-app', 'data-state': app.done ? 'ready' : 'off' },
+  return h('div', { className: 'bt-app', 'data-state': app.state === 'installed' ? 'ready' : 'off' },
     h('button', { type: 'button', className: 'bt-app-main', 'aria-expanded': expanded, onClick: onToggle },
-      h('span', { className: 'bt-app-icon' }, app.official ? h(OfficialMark, { app }) : h(AppIcon, { app })),
+      h('span', { className: 'bt-app-icon' }, h(OfficialMark, { app })),
       h('span', { className: 'bt-app-text' },
         h('span', { className: 'bt-app-name' }, app.name, app.official ? h('span', { className: 'bt-tag' }, t('Official')) : null),
         h('span', { className: 'bt-app-status' }, app.subtitle))),
@@ -496,9 +492,9 @@ function MockTile({ app, expanded, onToggle }) {
 
 function MockDetail({ app }) {
   return h('div', { className: 'bt-set-card bt-connectors-card bt-app-detail bt-app-expanded' },
-    h('div', { className: 'bt-connector', 'data-state': app.done ? 'ready' : 'off' },
+    h('div', { className: 'bt-connector', 'data-state': app.state === 'installed' ? 'ready' : 'off' },
       h('div', { className: 'bt-connector-head' },
-        h('span', { className: 'bt-connector-mark' }, app.official ? h(OfficialMark, { app, size: 20 }) : h(ConnectorMark, { connector: app })),
+        h('span', { className: 'bt-connector-mark' }, h(OfficialMark, { app, size: 20 })),
         h('span', { className: 'bt-connector-text' },
           h('span', { className: 'bt-connector-name' }, app.name, app.official ? h('span', { className: 'bt-tag' }, t('Official')) : null),
           h('span', { className: 'bt-connector-status' }, app.subtitle))),
@@ -512,8 +508,8 @@ function MockSection({ title, hint, rows, expanded, onToggle }) {
   if (rows.length === 0) return null
   const open = rows.find(row => row.id === expanded)
   return h('section', { className: 'bt-app-section' },
-    title === undefined && hint === undefined ? null : h('div', { className: 'bt-app-section-head' },
-      title === undefined ? null : h('h3', null, title),
+    h('div', { className: 'bt-app-section-head' },
+      h('h3', null, title),
       hint === undefined ? null : h('span', { className: 'bt-app-status' }, hint)),
     h('div', { className: 'bt-app-grid' }, rows.map(row => h(MockTile, {
       key: row.id, app: row, expanded: row.id === expanded, onToggle: () => onToggle(row.id),
@@ -523,26 +519,11 @@ function MockSection({ title, hint, rows, expanded, onToggle }) {
 
 function MockAppsPage() {
   const [query, setQuery] = useState('')
-  const [category, setCategory] = useState('')
   const [expanded, setExpanded] = useState('genie')
-  const rows = [...mockOfficialRows(), ...mockSampleRows()]
-  const official = rows.filter(row => row.official)
-  const sample = rows.filter(row => !row.official)
   const queryText = query.trim()
-  const searching = queryText !== '' || category !== ''
-  const officialFound = category === '' ? official.filter(row => matches(queryText, row.name, row.about)) : []
-  const sampleFound = sample.filter(row => (category === '' || row.category === category) && matches(queryText, row.name, row.about))
+  const official = mockRows(OFFICIAL_APPS, true, queryText)
+  const codingAgents = mockRows(CODING_AGENTS, false, queryText)
   const toggle = id => setExpanded(current => (current === id ? null : id))
-  const inCategory = id => sample.filter(row => row.category === id)
-  const sections = searching
-    ? [
-      officialFound.length === 0 ? null : h(MockSection, { key: 'official', title: t('Automagik official'), hint: t('Included with Automagik'), rows: officialFound, expanded, onToggle: toggle }),
-      sampleFound.length === 0 ? null : h(MockSection, { key: 'found', rows: sampleFound, expanded, onToggle: toggle }),
-    ]
-    : [
-      h(MockSection, { key: 'official', title: t('Automagik official'), hint: t('Included with Automagik'), rows: official, expanded, onToggle: toggle }),
-      ...CATEGORIES.map(([id, label]) => h(MockSection, { key: id, title: t(label), rows: inCategory(id), expanded, onToggle: toggle })),
-    ]
   return h('div', { className: 'bt-apps', 'data-mock': 'apps' },
     h('div', { className: 'bt-app-note', role: 'note' },
       h('span', { className: 'bt-tag' }, t('SAMPLE DATA')),
@@ -552,11 +533,12 @@ function MockAppsPage() {
         h(SearchIcon),
         h('input', { type: 'search', 'aria-label': t('Search apps'), placeholder: t('Search apps'), value: query, onChange: e => setQuery(e.target.value) })),
       h('button', { type: 'button', className: 'bt-app-pill', onClick: () => {} }, h(PlusIcon), t('Custom'))),
-    h('div', { className: 'bt-app-chips', role: 'group', 'aria-label': t('Category') },
-      [['', 'All'], ...CATEGORIES].map(([id, label]) => h('button', { key: id || 'all', type: 'button', 'aria-pressed': category === id, onClick: () => setCategory(id) }, t(label)))),
-    searching && officialFound.length === 0 && sampleFound.length === 0
+    official.length === 0 && codingAgents.length === 0
       ? h('p', { className: 'bt-app-empty' }, t('Nothing matches'))
-      : sections)
+      : [
+        h(MockSection, { key: 'official', title: t('Automagik official'), hint: t('Included with Automagik'), rows: official, expanded, onToggle: toggle }),
+        h(MockSection, { key: 'coding-agents', title: t('Coding agents'), rows: codingAgents, expanded, onToggle: toggle }),
+      ])
 }
 
 // The flag is read at render time, so without it the page is the real page, unchanged.

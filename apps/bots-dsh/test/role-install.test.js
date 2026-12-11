@@ -1023,7 +1023,7 @@ async function mountRoleSurfaces() {
     app(props) {
       const page = render({ type: module.exports.ConnectorsPage, props })
       const app = render(page, appSlots)
-      const roleTree = findNode(app, node => node.type?.name === 'RoleShopSection' || node.type?.name === 'RoleShopCard')
+      const roleTree = findNode(app, node => node.type?.name === 'RoleShopTiles' || node.type?.name === 'RoleShopCard')
       return { page: app, roles: expand(roleTree) }
     },
     settings(props) {
@@ -1091,20 +1091,13 @@ test('the real Apps and Bot settings surfaces complete the package flow through 
   assert.deepEqual(posted, [['role-catalog', undefined]])
   const open = name => findNode(app().roles, node => node.props?.className === 'bt-app-main'
     && surfaceText(node).trim().startsWith(name)).props.onClick()
-  const back = () => app().page.props.onBack()
   const install = () => {
     const button = findNode(app().roles, node => node.type === 'button' && surfaceText(node).trim() === 'Install' && !node.props.disabled)
     assert.ok(button)
     return button.props.onClick()
   }
 
-  const community = findNode(app().roles, node => node.type === 'button' && node.props.disabled && surfaceText(node).trim() === 'Install')
-  assert.match(community.props.title, /isolated runtime ships/)
-  assert.match(surfaceText(app().roles), /Community roles can be installed once their isolated runtime ships/)
-  open('Community fixture')
-  assert.equal(surfaceButton(app().roles, 'Install').props.disabled, true)
-  assert.match(surfaceText(app().roles), /Waits for the isolated runtime/)
-  back()
+  assert.doesNotMatch(surfaceText(app().roles), /Community fixture/, 'Apps hides the uninstalled community-fixture role')
 
   await install()
   assert.equal(posted.at(-1)[0], 'role-install')
