@@ -1,6 +1,4 @@
-RFC 0056: Explicit Amendment to RFC 0032: Workload Identity, OAuth WAG, ID-JAG &
-RS256 Cloud WIF Federation
-================================================================================
+# RFC 0056: Workload Identity, OAuth WAG, ID-JAG & RS256 Cloud WIF Federation
 
 | Field | Value |
 |---|---|

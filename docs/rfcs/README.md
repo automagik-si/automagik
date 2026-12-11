@@ -88,9 +88,7 @@ Security gaps are named by title only until their fix merges. Details go to a pr
 | [0053](0053-decisions.md) | Decisions | In delivery (accepted 2026-11-28 by the owner's delegate, #2177; delivery 1 merged in #2187; amended 2026-11-28 in #2188 for admission results and judgment reads, effective on merge) | none |
 | [0054](0054-pluggable-memory-provider-seam.md) | Pluggable memory provider seam | Proposed | none (ships outside the five milestones) |
 | [0055](0055-ae2-facts-and-task-leases.md) | ae/2 facts and am task claim leases | Proposed (#2543; judged before any implementation issue is opened) | none (ships outside the five milestones) |
-| [0056][RFC 0056] | Workload identity, OAuth WAG, ID-JAG & RS256 Cloud WIF | Accepted | none |
-
-[RFC 0056]: 0056-id-workload-identity-wag-idjag-wif.md
+| [0056](0056-id-workload-identity-wag-idjag-wif.md) | Workload identity, OAuth WAG, ID-JAG & RS256 Cloud WIF | Accepted | none |
 
 Milestones, in the owner's order:
 
