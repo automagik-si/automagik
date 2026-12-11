@@ -2,7 +2,7 @@
 // repository name as the meter normalizes it, and the 0700/0600 day files.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -123,7 +123,7 @@ test("a fact is never written through a symlink, and a launch with no key writes
   symlinkSync(elsewhere, factsDir(app));
   assert.match(appendFact(app, workerStarted({ row: ROW, ts: TS })), /isn't a folder/);
   assert.deepEqual(readdirSync(elsewhere), []);
-  rmSync(factsDir(app));
+  unlinkSync(factsDir(app));
   mkdirSync(factsDir(app), { mode: 0o700 });
   const target = join(elsewhere, "target");
   writeFileSync(target, "");
