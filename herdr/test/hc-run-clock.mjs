@@ -31,7 +31,10 @@ if (process.env.HC_TEST_CLOCK) {
     if (!clock.advance && !(options.timeout > 0 && (clock.elapsed >= options.timeout) === clock.timeout)) {
       throw new Error(`hc ${args[0]} deadline ${options.timeout} disagrees with the reply at ${clock.elapsed} ms`);
     }
-    return execFile.call(this, command, args, options, (error, stdout, stderr) => {
+    // A clocked timeout is the clock's to deliver: the real bound is lifted, so a slow or
+    // paused fake finishes its call first (the real kill left #1635's loser with no pane to find).
+    const real = clock.timeout ? { ...options, timeout: 0 } : options;
+    return execFile.call(this, command, args, real, (error, stdout, stderr) => {
       if (error) return callback(error, stdout, stderr);
       writeFileSync(clock.file, String(options.timeout));
       if (clock.advance && !advanced) {
