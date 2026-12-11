@@ -105,6 +105,7 @@ import { APPROVAL_REVIEW, approvalProjectWord, approvedGrant, approvedProxyEnabl
   approvedRootOf, approvedWorkerHome, canonicalProject, commitApproval, escapeForTerminal, MissingApprovedRecord, parseApprovedRecord,
   previewApproval, proxyStateFor, readApprovedRecord, shellWord } from "../approved.js";
 import { hooksNotice } from "../migrateHooks.mjs";
+import { FACTS_DIR, appendFact, repoOf, taskBound, workerEnded, workerRestartAt, workerStarted } from "../aeFacts.mjs";
 import { SPACE_LABEL, plan as tidyPlan, planText } from "../tidy.js";
 import { fixNonVisual, readState, spacesOf } from "./state.mjs";
 import { bindWorkerSkillTeam, fitWorkerSkillArgs, readWorkerSkills, skillName, workerSkillLines } from "../workerSkills.mjs";
@@ -15739,6 +15740,8 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
     if (killed.code !== 0) {
       throw new Error(`Couldn't end ${terminal}. Ask its bot to run am worker kill ${terminal}.`);
     }
+    const unrecorded = await recordWorkerEnded(row, handover.state, killed.endedPane);
+    if (unrecorded) warnings.push(unrecorded);
     if (killed.endedPane && await untrackedWorkerReport(source, worktree)) {
       const current = lstatSync(source, { throwIfNoEntry: false });
       if (current && reportFileIdentity(current) === identity) unlinkSync(source);
@@ -15749,6 +15752,22 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
   } finally {
     dropLock(lock, token);
   }
+}
+
+/**
+ * RFC 0055 (a): the worker.ended fact `am worker done` writes once its pane ended, from the
+ * launch's start row (`row`), in the core's app home its ledger row is in. `how`: the report's
+ * state (done or blocked); `ended`: the pane as hc gave it at the kill, when it did. The
+ * threshold is the bot's own restartAt now (open question 3). A warning, or null.
+ */
+async function recordWorkerEnded(row, how, ended) {
+  let bot = null;
+  try { bot = loadProject(row.project).file.bots.find((b) => b.id === row.botId) ?? null; } catch { /* no threshold */ }
+  const repo = await repoOf(row.project, workerReportGit);
+  const f = workerEnded({ row, repo, ts: Number.isSafeInteger(ended?.finished_ms) ? ended.finished_ms : Date.now(), how,
+    exitCode: ended?.exit_code, signal: ended?.signal, threshold: workerRestartAt(bot) });
+  const why = appendFact(appHome(), f);
+  return why ? `${row.terminal}'s worker.ended fact isn't in ${FACTS_DIR}: ${why}.` : null;
 }
 
 // ---- am watch: read-only forge and pane sweeps ----
@@ -17098,6 +17117,8 @@ async function cmdSkill(opts, [name, ...extra]) {
 
 async function cmdWorker(opts, rest) {
   if (isWorkerDone("worker", rest, opts)) return cmdWorkerDone(opts, rest.slice(1));
+  // RFC 0055 (a): a task.bound fact's queued_ms, when the worker was asked for.
+  const askedAt = Date.now();
   // `worker kill <pane>`: a task call always names --branch or --worktree, so the two never mix.
   if (rest[0] === "kill" && opts.branch === undefined && opts.worktree === undefined) return cmdWorkerKill(opts, rest.slice(1));
   const task = rest.join(" ").trim();
@@ -17477,12 +17498,26 @@ async function cmdWorker(opts, rest) {
     && (replyCreated === null || replyCreated === createdMs) && (!started.name || observed.name === started.name)
     && observed.labels?.[WORKER_OF_LABEL] === bot.id && observed.cwd === place.worktree && observed.parent === me.address
     ? skillTeam : undefined;
-  const unlogged = appendLedger(startRow({ kind: "worker", terminal, pid, botId: bot.id, task: taskId, branch: place.branch,
+  const startedRow = startRow({ kind: "worker", terminal, pid, botId: bot.id, task: taskId, branch: place.branch,
     name: started.name, parent: me.address,
     project: project.key, lead, worktree, base, created: place.created, agent: plan.agent, model: plan.model, effort: plan.effort,
     template: plan.template, role, swap, override, overrideRequested, core, createdMs, env: started.homeEnv, squad: squadOf(project.file, bot.id),
-    session, skillTeam: boundTeam, ...ledgerLogin, ...(chosen ? { agentHome: chosen.home, launch: chosen.launch } : {}) }));
+    session, skillTeam: boundTeam, ...ledgerLogin, ...(chosen ? { agentHome: chosen.home, launch: chosen.launch } : {}) });
+  const unlogged = appendLedger(startedRow);
   if (unlogged) warnings.push(unlogged);
+  // RFC 0055 (a): worker.started beside the start row, and task.bound for a task's worker, with
+  // the row's launch key, in the app home the row went to. A launch hc gave no key for (no
+  // created_ms) writes none: nothing could join it.
+  if (launchKey(startedRow)) {
+    const repo = project.machine ? null : await repoOf(place.worktree, git);
+    const at = Date.now();
+    const facts = [["worker.started", workerStarted({ row: startedRow, repo, ts: at })],
+      ...(taskId !== undefined ? [["task.bound", taskBound({ row: startedRow, repo, ts: at, queuedMs: askedAt })]] : [])];
+    for (const [type, f] of facts) {
+      const why = appendFact(appHome(), f);
+      if (why) warnings.push(`${terminal} runs, but its ${type} fact isn't in ${FACTS_DIR}: ${why}.`);
+    }
+  }
   // An agent that takes no first prompt on its command line (kimi, #1032) started bare: its task
   // goes in as its first message, through the hc that started it, outside the worktree's lock.
   if (messageFirst) {
