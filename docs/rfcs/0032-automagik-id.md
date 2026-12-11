@@ -167,11 +167,18 @@ Content-Security-Policy. Without the `PAGES` binding both routes answer 501.
   The unexpired session that authorized the grant determines the value. Only a passkey
   ceremony supplies `amr: ["webauthn"]`. Only a Google sign-in session with a verified
   Workspace domain from that sign-in supplies `https://id.automagik.si/verified_domain`.
-  A later sign-in with a linked passkey carries no domain proof, so a person who has
-  left the Workspace cannot regain automatic membership by signing in with their passkey.
-  Refresh, expired, unknown and legacy sessions supply none of these claims. Client
-  `claims` parameters cannot set them. Device code approval still requires a live
-  passkey session.
+  For `authorization_code` and `device_code` grants backed by a live passkey session,
+  `https://id.automagik.si/linked_verified_domain` and
+  `https://id.automagik.si/linked_domain_verified_at` describe the Workspace domain
+  last verified by Google and its verification time in integer Unix seconds. Both require
+  an active Google link, a matching enabled `enterprise_domain` row, and verification no
+  more than seven days old or more than 60 seconds in the future. Removing the link,
+  disabling the domain, or receiving a Google sign-in without verified domain evidence
+  suppresses the pair on the next exchange. Automatic Workspace membership still requires
+  `https://id.automagik.si/verified_domain` from a Google sign-in. Refresh grants and
+  expired, unknown and legacy sessions supply none of these claims. Client `claims`
+  parameters and resource policies cannot set them. Device code approval still requires
+  a live passkey session.
 - **The client seed list.** `apps/id/clients.json`: client id, name, type, token
   endpoint auth method, exact redirect URIs, `skipConsent`, `disabled`. Adding or
   changing a client is a reviewed change to that file. Cloud's callback is still an

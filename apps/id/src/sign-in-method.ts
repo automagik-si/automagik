@@ -1,10 +1,17 @@
 import type { OAuthProviderExtension } from '@better-auth/oauth-provider';
 import { DB_NOW, DEVICE_CODE_GRANT } from './device-authorization';
+import { freshLinkedGoogleDomain, LINKED_GOOGLE_DOMAIN_JOIN, type LinkedGoogleDomain } from './google';
 
 export const SIGN_IN_METHOD_CLAIM = 'https://id.automagik.si/sign_in_method';
 export const VERIFIED_DOMAIN_CLAIM = 'https://id.automagik.si/verified_domain';
+export const LINKED_VERIFIED_DOMAIN_CLAIM = 'https://id.automagik.si/linked_verified_domain';
+export const LINKED_DOMAIN_VERIFIED_AT_CLAIM = 'https://id.automagik.si/linked_domain_verified_at';
 
-type SessionProof = { signInMethod: string | null; verifiedDomain: string | null };
+type SessionProof = {
+  signInMethod: string | null;
+  verifiedDomain: string | null;
+  linkedDomain: ReturnType<typeof freshLinkedGoogleDomain>;
+};
 
 type ClaimInput = { sessionId?: string; user?: { id: string } | null; grantType?: string };
 
@@ -25,17 +32,26 @@ export function sessionSignInMethod(db: D1Database): OAuthProviderExtension {
     if (!known.has(key)) {
       // The session must also be unexpired by the database's own clock: an expired row can outlive
       // its expiry until something deletes it, and it proves nothing (Better Auth stores ISO 8601 UTC).
-      known.set(key, db.prepare(`SELECT signInMethod, verifiedDomain FROM session
-        WHERE id = ? AND userId = ? AND expiresAt > ${DB_NOW}`)
-        .bind(sessionId, user.id).first<SessionProof>());
+      known.set(key, db.prepare(`SELECT session.signInMethod, session.verifiedDomain,
+        enterprise.domain AS linkedVerifiedDomain, google.domainVerifiedAt AS linkedDomainVerifiedAt
+        FROM session ${LINKED_GOOGLE_DOMAIN_JOIN}
+        WHERE session.id = ? AND session.userId = ? AND expiresAt > ${DB_NOW}`)
+        .bind(sessionId, user.id).first<Omit<SessionProof, 'linkedDomain'> & LinkedGoogleDomain>()
+        .then(row => row && { ...row, linkedDomain: freshLinkedGoogleDomain(row) }));
     }
     return known.get(key)!;
   }
   async function claims(input: ClaimInput) {
-    const { signInMethod, verifiedDomain } = await method(input) ?? {};
+    const { signInMethod, verifiedDomain, linkedDomain } = await method(input) ?? {};
     // Both paths that record passkey use require successful WebAuthn user verification.
     // The pinned provider patch carries this extension's WebAuthn proof into the signed tokens.
-    if (signInMethod === 'passkey') return { amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey' };
+    if (signInMethod === 'passkey') return {
+      amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey',
+      ...(linkedDomain ? {
+        [LINKED_VERIFIED_DOMAIN_CLAIM]: linkedDomain.linkedVerifiedDomain,
+        [LINKED_DOMAIN_VERIFIED_AT_CLAIM]: Math.floor(linkedDomain.linkedDomainVerifiedAt / 1000),
+      } : {}),
+    };
     if (signInMethod === 'whatsapp') return { [SIGN_IN_METHOD_CLAIM]: 'whatsapp' };
     if (signInMethod === 'google') return {
       [SIGN_IN_METHOD_CLAIM]: 'google',

@@ -1,25 +1,29 @@
 diff --git a/dist/authorize-PV1rSogq.mjs b/dist/authorize-PV1rSogq.mjs
-index a9603d7..d2faca7 100644
+index a9603d726..2eeddc8b1 100644
 --- a/dist/authorize-PV1rSogq.mjs
 +++ b/dist/authorize-PV1rSogq.mjs
-@@ -407,7 +407,9 @@ function stripReservedClaims(claims) {
+@@ -407,7 +407,11 @@ function stripReservedClaims(claims) {
  */
  async function resolveAccessTokenClaims(input) {
  	const { ctx, opts, user, client, scopes, resources, referenceId, metadata, grantType, sessionId, perRequestClaims, resourcePolicyClaims } = input;
 -	const extensionClaims = await collectExtensionAccessTokenClaims(opts, {
 +	const { amr, [SIGN_IN_METHOD_CLAIM]: signInMethod,
-+		[VERIFIED_DOMAIN_CLAIM]: verifiedDomain, ...extensionClaims
++		[VERIFIED_DOMAIN_CLAIM]: verifiedDomain,
++		[LINKED_VERIFIED_DOMAIN_CLAIM]: linkedVerifiedDomain,
++		[LINKED_DOMAIN_VERIFIED_AT_CLAIM]: linkedDomainVerifiedAt, ...extensionClaims
 +	} = await collectExtensionAccessTokenClaims(opts, {
  		ctx,
  		opts,
  		user,
-@@ -426,12 +428,33 @@ async function resolveAccessTokenClaims(input) {
+@@ -426,12 +430,39 @@ async function resolveAccessTokenClaims(input) {
  		referenceId,
  		metadata
  	}) : {};
 -	return stripReservedClaims({
 +	const {
-+		[SIGN_IN_METHOD_CLAIM]: _ignoredMethod, [VERIFIED_DOMAIN_CLAIM]: _ignoredDomain, ...safeClaims
++		[SIGN_IN_METHOD_CLAIM]: _ignoredMethod, [VERIFIED_DOMAIN_CLAIM]: _ignoredDomain,
++		[LINKED_VERIFIED_DOMAIN_CLAIM]: _ignoredLinkedDomain,
++		[LINKED_DOMAIN_VERIFIED_AT_CLAIM]: _ignoredLinkedVerifiedAt, ...safeClaims
 +	} = stripReservedClaims({
  		...extensionClaims,
  		...perRequestClaims ?? {},
@@ -28,12 +32,14 @@ index a9603d7..d2faca7 100644
  	});
 +	// Only the server's access-token extension can supply WebAuthn proof, and only when a user
 +	// signed in for this grant: a code exchange or an approved device code, never a refresh.
-+	// The extension is also the sole source of the sign-in method and verified domain.
++	// The extension is also the sole source of the sign-in method and Workspace claims.
 +	const verifiedMethods = isWebAuthnProof(grantType, amr);
 +	const serverClaims = {
 +		...safeClaims,
 +		...signInMethod === void 0 ? {} : { [SIGN_IN_METHOD_CLAIM]: signInMethod },
-+		...verifiedDomain === void 0 ? {} : { [VERIFIED_DOMAIN_CLAIM]: verifiedDomain }
++		...verifiedDomain === void 0 ? {} : { [VERIFIED_DOMAIN_CLAIM]: verifiedDomain },
++		...linkedVerifiedDomain === void 0 ? {} : { [LINKED_VERIFIED_DOMAIN_CLAIM]: linkedVerifiedDomain },
++		...linkedDomainVerifiedAt === void 0 ? {} : { [LINKED_DOMAIN_VERIFIED_AT_CLAIM]: linkedDomainVerifiedAt }
 +	};
 +	return verifiedMethods ? {
 +		...serverClaims,
@@ -42,13 +48,15 @@ index a9603d7..d2faca7 100644
 +}
 +const SIGN_IN_METHOD_CLAIM = "https://id.automagik.si/sign_in_method";
 +const VERIFIED_DOMAIN_CLAIM = "https://id.automagik.si/verified_domain";
++const LINKED_VERIFIED_DOMAIN_CLAIM = "https://id.automagik.si/linked_verified_domain";
++const LINKED_DOMAIN_VERIFIED_AT_CLAIM = "https://id.automagik.si/linked_domain_verified_at";
 +function isWebAuthnProof(grantType, amr) {
 +	return (grantType === "authorization_code" || grantType === "urn:ietf:params:oauth:grant-type:device_code") &&
 +		Array.isArray(amr) && amr.length === 1 && amr[0] === "webauthn" ? ["webauthn"] : void 0;
  }
  //#endregion
  //#region src/types/zod.ts
-@@ -1556,7 +1579,7 @@ async function computeOidcHash(token, signingAlg) {
+@@ -1556,7 +1587,7 @@ async function computeOidcHash(token, signingAlg) {
  * Creates a user id token in code_authorization with scope of 'openid'
  * and hybrid/implicit (not yet implemented) flows
  */
@@ -57,22 +65,26 @@ index a9603d7..d2faca7 100644
  	const iat = Math.floor(Date.now() / 1e3);
  	const exp = iat + (opts.idTokenExpiresIn ?? 36e3);
  	const resolvedSub = await resolveSubjectIdentifier(user.id, client, opts);
-@@ -1576,6 +1599,9 @@
+@@ -1576,6 +1607,11 @@ async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId,
  		auth_time: authTimeSec,
  		acr: "0",
  		...customClaims,
 +		amr: serverClaims?.amr,
 +		[SIGN_IN_METHOD_CLAIM]: serverClaims?.signInMethod,
 +		[VERIFIED_DOMAIN_CLAIM]: serverClaims?.verifiedDomain,
++		[LINKED_VERIFIED_DOMAIN_CLAIM]: serverClaims?.linkedVerifiedDomain,
++		[LINKED_DOMAIN_VERIFIED_AT_CLAIM]: serverClaims?.linkedDomainVerifiedAt,
  		at_hash: atHash,
  		iss: jwtPluginOptions?.jwt?.issuer ?? ctx.context.baseURL,
  		sub: resolvedSub,
-@@ -2007,20 +2033,28 @@ async function createUserTokens(ctx, opts, params) {
+@@ -2007,20 +2043,32 @@ async function createUserTokens(ctx, opts, params) {
  	const isJwtAccessToken = audienceClaim && !opts.disableJwtPlugin;
  	const isIdToken = user && effectiveScopes.includes("openid");
  	const metadata = parseClientMetadata(client.metadata);
 +	const { amr, [SIGN_IN_METHOD_CLAIM]: signInMethod,
-+		[VERIFIED_DOMAIN_CLAIM]: verifiedDomain, ...extensionIdTokenClaims
++		[VERIFIED_DOMAIN_CLAIM]: verifiedDomain,
++		[LINKED_VERIFIED_DOMAIN_CLAIM]: linkedVerifiedDomain,
++		[LINKED_DOMAIN_VERIFIED_AT_CLAIM]: linkedDomainVerifiedAt, ...extensionIdTokenClaims
 +	} = isIdToken && user ? await collectExtensionIdTokenClaims(opts, {
 +		ctx,
 +		opts,
@@ -86,10 +98,12 @@ index a9603d7..d2faca7 100644
 +		metadata
 +	}) : {};
 +	// Only the server's ID-token extension can supply WebAuthn proof for a code or device exchange,
-+	// as well as the sign-in method and verified Workspace domain.
++	// as well as the sign-in method and Workspace claims.
 +	const verifiedMethods = isWebAuthnProof(grantType, amr);
 +	const { amr: _ignoredAmr, [SIGN_IN_METHOD_CLAIM]: _ignoredMethod,
-+		[VERIFIED_DOMAIN_CLAIM]: _ignoredDomain, ...safeParamClaims } = params.idTokenClaims ?? {};
++		[VERIFIED_DOMAIN_CLAIM]: _ignoredDomain,
++		[LINKED_VERIFIED_DOMAIN_CLAIM]: _ignoredLinkedDomain,
++		[LINKED_DOMAIN_VERIFIED_AT_CLAIM]: _ignoredLinkedVerifiedAt, ...safeParamClaims } = params.idTokenClaims ?? {};
  	const additionalIdTokenClaims = isIdToken && user ? {
 -		...await collectExtensionIdTokenClaims(opts, {
 -			ctx,
@@ -109,7 +123,7 @@ index a9603d7..d2faca7 100644
  	} : void 0;
  	const customFields = opts.customTokenResponseFields ? await opts.customTokenResponseFields({
  		grantType,
-@@ -2073,7 +2107,11 @@ async function createUserTokens(ctx, opts, params) {
+@@ -2073,7 +2121,13 @@ async function createUserTokens(ctx, opts, params) {
  		exp: refreshTokenExp,
  		sid: sessionId
  	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims) : void 0]);
@@ -117,12 +131,14 @@ index a9603d7..d2faca7 100644
 +	const idToken = isIdToken ? await createIdToken(ctx, opts, user, client, effectiveScopes, nonce, sessionId, authTime, accessToken, additionalIdTokenClaims, {
 +		amr: verifiedMethods,
 +		signInMethod,
-+		verifiedDomain
++		verifiedDomain,
++		linkedVerifiedDomain,
++		linkedDomainVerifiedAt
 +	}) : void 0;
  	const responseBody = {
  		...customFields,
  		...params.tokenResponse ?? {},
-@@ -2347,7 +2385,8 @@ async function handleRefreshTokenGrant(ctx, opts) {
+@@ -2347,7 +2401,8 @@ async function handleRefreshTokenGrant(ctx, opts) {
  		error_description: "invalid refresh token",
  		error: "invalid_grant"
  	});
@@ -132,12 +148,16 @@ index a9603d7..d2faca7 100644
  		error_description: "requested resource invalid",
  		error: "invalid_target"
  	});
-@@ -7267,2 +7306,5 @@ const oauthProvider = (options) => {
+@@ -7265,6 +7320,9 @@ const oauthProvider = (options) => {
+ 					let authorizationQuery = removePromptFromQuery(query, "login");
+ 					if (isSessionFreshForSignedQuery(session.session.createdAt, signedQueryIssuedAt)) authorizationQuery = removeMaxAgeFromQuery(authorizationQuery);
  					ctx.query = searchParamsToQuery(authorizationQuery);
 +					if (ctx.path === "/google/finish" && ctx.context.returned?.created === true) {
 +						ctx.query = searchParamsToQuery(removePromptFromQuery(authorizationQuery, "create"));
 +					}
  					return await runOAuth2Authorize(ctx);
+ 				})
+ 			}]
 diff --git a/dist/index.mjs b/dist/index.mjs
 index eb7e57b..fe721d4 100644
 --- a/dist/index.mjs

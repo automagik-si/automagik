@@ -777,6 +777,8 @@ describe('pages: a real browser on the real Worker', () => {
     }
     const google = await googleProvider();
     const { origin, db, invite } = await world({ google });
+    await db.prepare(`INSERT INTO enterprise_domain (domain, createdAt, updatedAt)
+      VALUES ('northwind.example', 0, 0)`).run();
     const { context, page, check } = await visitor(origin, '192.0.2.71');
     try {
       await page.route(googleAuthorization + '?*', async (route: Route) => {
@@ -812,6 +814,16 @@ describe('pages: a real browser on the real Worker', () => {
         .bind('google').first<string>('userId');
       expect(linked === await db.prepare('SELECT userId FROM session').first('userId')).toBe(true);
       expect(await page.locator('#connect-google').isHidden()).toBe(true);
+      const googleStatus = page.locator('#google-status');
+      await expect.poll(() => googleStatus.innerText()).toBe('Google connected · northwind.example');
+      const setEnabled = db.prepare('UPDATE enterprise_domain SET enabled = ?');
+      await setEnabled.bind(0).run();
+      await page.reload();
+      await expect.poll(() => googleStatus.innerText()).toBe('Google connected');
+      await setEnabled.bind(1).run();
+      await db.prepare("UPDATE account SET domainVerifiedAt = 0 WHERE providerId = 'google'").run();
+      await page.reload();
+      await expect.poll(() => googleStatus.innerText()).toBe('Google connected');
       await setCreatedAt.bind(Date.now() - FRESH_SIGN_IN_MS).run();
       await disconnect.click();
       await page.getByText('Sign in again before disconnecting Google.').waitFor();

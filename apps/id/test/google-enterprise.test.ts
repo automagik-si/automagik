@@ -2,8 +2,11 @@ import { expect, test } from 'vitest';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { enterpriseDomainCommand } from '../scripts/enterprise-domain';
 import { cleanupOrphanUsers, cleanupExpiredGoogleChallenges } from '../src/cleanup';
+import { DEVICE_CODE_GRANT } from '../src/device-authorization';
+import { LINKED_DOMAIN_TTL_MS } from '../src/google';
 import { FRESH_SIGN_IN_MS } from '../src/passkeys';
-import { SIGN_IN_METHOD_CLAIM, VERIFIED_DOMAIN_CLAIM } from '../src/sign-in-method';
+import { LINKED_DOMAIN_VERIFIED_AT_CLAIM, LINKED_VERIFIED_DOMAIN_CLAIM,
+  SIGN_IN_METHOD_CLAIM, VERIFIED_DOMAIN_CLAIM } from '../src/sign-in-method';
 import { SoftwareAuthenticator } from './authenticator';
 import { avatarUploads } from './avatar-fixtures';
 import { googleConfig, googleProvider } from './google-provider';
@@ -19,15 +22,20 @@ const workit = 'https://workit.automagik.si';
 const client = { client_id: 'workit-cli', redirect_uri: 'http://127.0.0.1:54321/callback' };
 const invitation = '/sign-in#google_error=invitation';
 const failed = '/sign-in#google_error=failed';
+const workspace = 'northwind.example';
 const photoUrl = 'https://lh3.googleusercontent.com/test-avatar';
 const db = () => runtime.getD1Database('DB');
 const out = (r: { headers: Headers }) => r.headers.get('location');
 const users = async () =>
   (await db()).prepare('SELECT count(*) AS n FROM "user"').first<number>('n');
 const allow = async () => {
-  const command = enterpriseDomainCommand(['--local', 'add', 'northwind.example']);
+  const command = enterpriseDomainCommand(['--local', 'add', workspace]);
   return (await db()).prepare(command.sql).run();
 };
+const googleAccountDomain = async (subject = 'google-subject-1') => (await db()).prepare(`SELECT verifiedDomain, domainVerifiedAt
+  FROM account WHERE providerId = 'google' AND accountId = ?`).bind(subject).first<{
+    verifiedDomain: string | null; domainVerifiedAt: number | null;
+  }>();
 
 async function google(whatsapp = false) {
   const provider = await googleProvider();
@@ -93,6 +101,39 @@ async function verifiedTokens(g: GoogleTest, issued: { id_token: string; access_
   return [id.payload, access.payload];
 }
 
+async function signInWithPasskey(g: GoogleTest, authenticator: SoftwareAuthenticator) {
+  setCookie('');
+  const challenge = await jsonOK(await g.send('/api/auth/passkey/generate-authenticate-options'));
+  await jsonOK(await g.send('/api/auth/passkey/verify-authentication', {
+    response: authenticator.authenticate(challenge, origin),
+  }));
+}
+
+async function linkWorkspace(g: GoogleTest) {
+  await allow();
+  const passkey = await signup();
+  expect(out(await g.complete(await g.begin({}, undefined, link))))
+    .toBe('/account?google=connected');
+  return passkey;
+}
+
+const codeTokens = async (g: GoogleTest, extra = {}) => verifiedTokens(g, await exchange(g, await authorize(g, extra)));
+
+function expectNoLinkedDomain(payload: object) {
+  expect(payload).not.toHaveProperty(LINKED_VERIFIED_DOMAIN_CLAIM);
+  expect(payload).not.toHaveProperty(LINKED_DOMAIN_VERIFIED_AT_CLAIM);
+}
+
+function expectPasskeyDomain(payload: object, verifiedAt?: number) {
+  expect(payload).toMatchObject({ [SIGN_IN_METHOD_CLAIM]: 'passkey', amr: ['webauthn'] });
+  expect(payload).not.toHaveProperty(VERIFIED_DOMAIN_CLAIM);
+  if (verifiedAt === undefined) expectNoLinkedDomain(payload);
+  else expect(payload).toMatchObject({
+    [LINKED_VERIFIED_DOMAIN_CLAIM]: workspace,
+    [LINKED_DOMAIN_VERIFIED_AT_CLAIM]: Math.floor(verifiedAt / 1000),
+  });
+}
+
 test('Google auth surface stays closed until both credentials are set', async () => {
   const configs = [
     {}, { GOOGLE_CLIENT_ID: 'test' }, { GOOGLE_CLIENT_SECRET: 'test' },
@@ -146,6 +187,7 @@ test('Google Workspace admission resumes Workit OAuth and imports a private avat
       [SIGN_IN_METHOD_CLAIM]: 'google', [VERIFIED_DOMAIN_CLAIM]: 'northwind.example',
     });
     expect(payload).not.toHaveProperty('amr');
+    expectNoLinkedDomain(payload);
   }
   const served = await g.send(new URL(local.user.image).pathname);
   expect(served.headers.get('content-type')).toBe(photo.type);
@@ -343,6 +385,7 @@ test('Google links explicitly with one owner and rejects cross-origin mutations'
     .toBe('/account?google=connected');
   expect(await jsonOK(await g.send(methods))).toEqual({
     hasPasskey: true, passkeyCount: 1, googleLinked: true, verifiedDomain: null,
+    linkedVerifiedDomain: workspace, linkedDomainVerifiedAt: (await googleAccountDomain('google-subject-2'))?.domainVerifiedAt,
   });
   const owner = await (await db()).prepare('SELECT userId FROM account WHERE accountId = ?')
     .bind('google-subject-2').first('userId');
@@ -449,13 +492,10 @@ test('a linked passkey session cannot carry the previous Google domain', async (
       [VERIFIED_DOMAIN_CLAIM]: 'northwind.example', [SIGN_IN_METHOD_CLAIM]: 'google',
     });
     expect(payload).not.toHaveProperty('amr');
+    expectNoLinkedDomain(payload);
   }
 
-  setCookie('');
-  const challenge = await jsonOK(await g.send('/api/auth/passkey/generate-authenticate-options'));
-  await jsonOK(await g.send('/api/auth/passkey/verify-authentication', {
-    response: passkey.authenticator.authenticate(challenge, origin),
-  }));
+  await signInWithPasskey(g, passkey.authenticator);
   const passkeySession = await jsonOK(await g.send('/api/auth/get-session'));
   expect(passkeySession.user.id).toBe(passkey.userId);
   // A stale value on a passkey row still cannot authorize Workspace membership.
@@ -466,6 +506,146 @@ test('a linked passkey session cannot carry the previous Google domain', async (
     expect(payload).toMatchObject({ [SIGN_IN_METHOD_CLAIM]: 'passkey', amr: ['webauthn'] });
     expect(payload).not.toHaveProperty(VERIFIED_DOMAIN_CLAIM);
   }
+});
+
+test('a fresh Google link supplies the bounded Workspace claim pair on passkey code exchanges', async () => {
+  const g = await google();
+  const before = Date.now();
+  await linkWorkspace(g);
+  const account = await googleAccountDomain();
+  expect(account).toMatchObject({ verifiedDomain: workspace, domainVerifiedAt: expect.any(Number) });
+  const verifiedAt = account!.domainVerifiedAt!;
+  expect(verifiedAt).toBeGreaterThanOrEqual(before);
+  expect(verifiedAt).toBeLessThanOrEqual(Date.now());
+  expect(await jsonOK(await g.send(methods))).toMatchObject({
+    verifiedDomain: null, linkedVerifiedDomain: workspace, linkedDomainVerifiedAt: verifiedAt,
+  });
+  for (const payload of await codeTokens(g)) expectPasskeyDomain(payload, verifiedAt);
+});
+
+test('passkey enrollment after Google sign-in preserves linked proof until it expires or Google clears it', async () => {
+  const g = await google();
+  await allow();
+  expect(out(await g.complete(await g.begin()))).toBe('/account');
+  const options = await jsonOK(await g.send('/api/auth/passkey/add/generate-register-options'));
+  const authenticator = new SoftwareAuthenticator();
+  await jsonOK(await g.send('/api/auth/passkey/add/verify-registration', {
+    response: authenticator.register(options, origin), createSession: true,
+  }));
+  await signInWithPasskey(g, authenticator);
+  const initial = await googleAccountDomain();
+  expect(initial).toMatchObject({ verifiedDomain: workspace, domainVerifiedAt: expect.any(Number) });
+  for (const payload of await codeTokens(g)) expectPasskeyDomain(payload, initial!.domainVerifiedAt!);
+
+  const stale = Date.now() - LINKED_DOMAIN_TTL_MS - 1_000;
+  await (await db()).prepare("UPDATE account SET domainVerifiedAt = ? WHERE providerId = 'google'")
+    .bind(stale).run();
+  for (const payload of await codeTokens(g)) expectPasskeyDomain(payload);
+  const passkeyCookie = cookie;
+  setCookie('');
+  const reverifiedAfter = Date.now();
+  expect(out(await g.complete(await g.begin()))).toBe('/account');
+  const reverified = await googleAccountDomain();
+  expect(reverified).toMatchObject({ verifiedDomain: workspace, domainVerifiedAt: expect.any(Number) });
+  expect(reverified!.domainVerifiedAt).toBeGreaterThanOrEqual(reverifiedAfter);
+  setCookie(passkeyCookie);
+  for (const payload of await codeTokens(g)) expectPasskeyDomain(payload, reverified!.domainVerifiedAt!);
+
+  setCookie('');
+  expect(out(await g.complete(await g.begin(), { hd: undefined }))).toBe('/account');
+  expect(await googleAccountDomain()).toEqual({ verifiedDomain: null, domainVerifiedAt: null });
+  setCookie(passkeyCookie);
+  for (const payload of await codeTokens(g)) expectPasskeyDomain(payload);
+});
+
+test.each([
+  ['the Workspace domain is disabled', async (database: D1Database) => {
+    await database.prepare('UPDATE enterprise_domain SET enabled = 0 WHERE domain = ?').bind(workspace).run();
+  }],
+  ['verification is too far in the future', async (database: D1Database) => {
+    await database.prepare("UPDATE account SET domainVerifiedAt = ? WHERE providerId = 'google'")
+      .bind(Date.now() + 120_000).run();
+  }],
+  ['verification time is fractional', async (database: D1Database) => {
+    await database.prepare("UPDATE account SET domainVerifiedAt = ? WHERE providerId = 'google'")
+      .bind(Date.now() + 0.5).run();
+  }],
+  ['the stored domain is invalid despite an enabled row', async (database: D1Database) => {
+    const invalid = 'invalid_domain.example';
+    await database.batch([
+      database.prepare('INSERT INTO enterprise_domain (domain, createdAt, updatedAt) VALUES (?, 0, 0)').bind(invalid),
+      database.prepare("UPDATE account SET verifiedDomain = ? WHERE providerId = 'google'").bind(invalid),
+    ]);
+  }],
+] as const)('passkey exchanges omit the linked claim pair when %s', async (_condition, invalidate) => {
+  const g = await google();
+  await linkWorkspace(g);
+  await invalidate(await db());
+  const accountMethods = await jsonOK(await g.send(methods));
+  expect(accountMethods).toMatchObject({ googleLinked: true, verifiedDomain: null });
+  expect(accountMethods).not.toHaveProperty('linkedVerifiedDomain');
+  expect(accountMethods).not.toHaveProperty('linkedDomainVerifiedAt');
+  for (const payload of await codeTokens(g)) expectPasskeyDomain(payload);
+});
+
+test('unlinking Google drops the claim pair before a previously authorized code is exchanged', async () => {
+  const g = await google();
+  await linkWorkspace(g);
+  await (await db()).prepare('UPDATE oauthClient SET skipConsent = 1 WHERE clientId = ?')
+    .bind(client.client_id).run();
+  const code = await authorize(g);
+  expect(code.searchParams.has('code')).toBe(true);
+  await jsonOK(await g.send(unlink, {}));
+  expect(await googleAccountDomain()).toBeNull();
+  for (const payload of await verifiedTokens(g, await exchange(g, code))) expectPasskeyDomain(payload);
+});
+
+test('a passkey-approved device code carries linked Workspace claims and its refresh omits them', async () => {
+  const g = await google();
+  await linkWorkspace(g);
+  const device = await jsonOK(await g.send('/api/auth/device/code', {
+    client_id: client.client_id, scope: 'openid profile offline_access', resource: workit,
+  }, { form: true, cookie: '' }));
+  for (const action of ['claim', 'approve']) {
+    await jsonOK(await g.send(`/api/id/device/${action}`, { user_code: device.user_code }));
+  }
+  const issued = await jsonOK(await g.send('/api/auth/oauth2/token', {
+    client_id: client.client_id, grant_type: DEVICE_CODE_GRANT, device_code: device.device_code,
+  }, { form: true, cookie: '' }));
+  const account = await googleAccountDomain();
+  expect(account?.domainVerifiedAt).toEqual(expect.any(Number));
+  for (const payload of await verifiedTokens(g, issued)) expectPasskeyDomain(payload, account!.domainVerifiedAt!);
+  const renewed = await jsonOK(await g.send('/api/auth/oauth2/token', {
+    client_id: client.client_id, grant_type: 'refresh_token', refresh_token: issued.refresh_token,
+  }, { form: true, cookie: '' }));
+  for (const payload of await verifiedTokens(g, renewed)) {
+    expectNoLinkedDomain(payload);
+    for (const claim of [SIGN_IN_METHOD_CLAIM, VERIFIED_DOMAIN_CLAIM, 'amr']) {
+      expect(payload).not.toHaveProperty(claim);
+    }
+  }
+});
+
+test('client and resource claim sources cannot supply or override the linked Workspace claim pair', async () => {
+  const g = await google();
+  await allow();
+  await signup();
+  const proposed = {
+    [LINKED_VERIFIED_DOMAIN_CLAIM]: 'outsider.example', [LINKED_DOMAIN_VERIFIED_AT_CLAIM]: 1234,
+  };
+  const claims = JSON.stringify({ id_token: Object.fromEntries(
+    Object.entries(proposed).map(([key, value]) => [key, { value }]),
+  ) });
+  await (await db()).prepare('UPDATE oauthResource SET customClaims = ? WHERE identifier = ?')
+    .bind(JSON.stringify({ ...proposed, team: 'example' }), workit).run();
+  const [id, access] = await codeTokens(g, { claims });
+  expect(access).toMatchObject({ team: 'example' });
+  for (const payload of [id, access]) expectPasskeyDomain(payload);
+
+  expect(out(await g.complete(await g.begin({}, undefined, link)))).toBe('/account?google=connected');
+  const account = await googleAccountDomain();
+  expect(account?.domainVerifiedAt).toEqual(expect.any(Number));
+  for (const payload of await codeTokens(g, { claims })) expectPasskeyDomain(payload, account!.domainVerifiedAt!);
 });
 
 test('Google avatar import refuses other hosts, redirects and oversized streams', async () => {

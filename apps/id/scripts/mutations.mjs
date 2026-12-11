@@ -10,9 +10,13 @@ const PROVIDER = 'node_modules/@better-auth/oauth-provider';
 const PLUGIN = `${PROVIDER}/dist/authorize-PV1rSogq.mjs`;
 const DEVICE_GRANT = `${PROVIDER}/dist/index.mjs`;
 const CI_WORKFLOW = '../../.github/workflows/ci.yml';
+const LINKED_DOMAIN_RESOURCE_FILTER = '\t\t[LINKED_VERIFIED_DOMAIN_CLAIM]: _ignoredLinkedDomain,\n';
+const LINKED_TIME_RESOURCE_FILTER = '\t\t[LINKED_DOMAIN_VERIFIED_AT_CLAIM]: _ignoredLinkedVerifiedAt, ';
 const SESSION_RESOURCE_CLAIM_FILTER = `	const {
-		[SIGN_IN_METHOD_CLAIM]: _ignoredMethod, [VERIFIED_DOMAIN_CLAIM]: _ignoredDomain, ...safeClaims
+		[SIGN_IN_METHOD_CLAIM]: _ignoredMethod, [VERIFIED_DOMAIN_CLAIM]: _ignoredDomain,
+${LINKED_DOMAIN_RESOURCE_FILTER}${LINKED_TIME_RESOURCE_FILTER}...safeClaims
 	} = stripReservedClaims({`;
+const LINKED_CLAIM_SOURCE_TEST = 'client and resource claim sources cannot supply or override';
 // The seed's guard that writes a missing link under a fresh row id when another row holds its seed id.
 const SEED_ID_GUARD = 'VALUES (CASE WHEN EXISTS (SELECT 1 FROM "oauthClientResource" WHERE id = ${id})\n' +
   "          THEN ${id} || ':' || lower(hex(randomblob(8))) ELSE ${id} END, ${sqlString(clientId)}";
@@ -45,9 +49,48 @@ const mutations = [
     name: 'emit a stale Google domain from a passkey session',
     test: 'a linked passkey session cannot carry the previous Google domain',
     edits: [['src/sign-in-method.ts',
-      "return { amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey' };",
-      "return { amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey'," +
-        " [VERIFIED_DOMAIN_CLAIM]: verifiedDomain };"]],
+      "amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey',",
+      "amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey', [VERIFIED_DOMAIN_CLAIM]: verifiedDomain,"]],
+  },
+  {
+    name: 'emit linked Workspace claims past the freshness window',
+    test: 'passkey enrollment after Google sign-in preserves linked proof until it expires or Google clears it',
+    edits: [['src/google.ts', 'now - linkedDomainVerifiedAt > LINKED_DOMAIN_TTL_MS ||\n      ', '']],
+  },
+  {
+    name: 'emit linked Workspace claims for a disabled domain',
+    test: 'passkey exchanges omit the linked claim pair when the Workspace domain is disabled',
+    edits: [['src/google.ts', ' AND enterprise.enabled = 1', '']],
+  },
+  {
+    name: 'retain linked Workspace evidence after Google stops verifying it',
+    test: 'passkey enrollment after Google sign-in preserves linked proof until it expires or Google clears it',
+    edits: [['src/google.ts', 'SET verifiedDomain = ?, domainVerifiedAt = ?, updatedAt = ?',
+      'SET verifiedDomain = COALESCE(?, verifiedDomain), domainVerifiedAt = COALESCE(?, domainVerifiedAt), updatedAt = ?']],
+  },
+  {
+    name: 'let a client claims request set the linked domain in the ID token',
+    test: LINKED_CLAIM_SOURCE_TEST,
+    edits: [[PLUGIN, '\t\tlinkedVerifiedDomain,\n\t\tlinkedDomainVerifiedAt\n',
+      '\t\tlinkedVerifiedDomain: parseClaimsRequestValue(verificationValue?.query?.claims)?.id_token?.[LINKED_VERIFIED_DOMAIN_CLAIM]?.value ?? linkedVerifiedDomain,\n\t\tlinkedDomainVerifiedAt\n']],
+  },
+  {
+    name: 'let a client claims request set the linked verification time in the ID token',
+    test: LINKED_CLAIM_SOURCE_TEST,
+    edits: [[PLUGIN, '\t\tlinkedDomainVerifiedAt\n\t}) : void 0;',
+      '\t\tlinkedDomainVerifiedAt: parseClaimsRequestValue(verificationValue?.query?.claims)?.id_token?.[LINKED_DOMAIN_VERIFIED_AT_CLAIM]?.value ?? linkedDomainVerifiedAt\n\t}) : void 0;']],
+  },
+  {
+    name: 'let a resource policy set the linked domain in the access token',
+    test: LINKED_CLAIM_SOURCE_TEST,
+    edits: [[PLUGIN, SESSION_RESOURCE_CLAIM_FILTER,
+      SESSION_RESOURCE_CLAIM_FILTER.replace(LINKED_DOMAIN_RESOURCE_FILTER, '')]],
+  },
+  {
+    name: 'let a resource policy set the linked verification time in the access token',
+    test: LINKED_CLAIM_SOURCE_TEST,
+    edits: [[PLUGIN, SESSION_RESOURCE_CLAIM_FILTER,
+      SESSION_RESOURCE_CLAIM_FILTER.replace(LINKED_TIME_RESOURCE_FILTER, '\t\t')]],
   },
   {
     name: 'give Google sessions WebAuthn proof',
@@ -492,7 +535,7 @@ const mutations = [
     test: 'a redeemed code says passkey only while its approving passkey session',
     edits: [['src/sign-in-method.ts', '    if (!user || !sessionId) return null;\n',
       "    if (!user) return null;\n    if (grantType === DEVICE_CODE_GRANT) " +
-        "return { signInMethod: 'passkey', verifiedDomain: null };\n" +
+        "return { signInMethod: 'passkey', verifiedDomain: null, linkedDomain: null };\n" +
         "    if (!sessionId) return null;\n"]],
   },
   {
