@@ -37,10 +37,10 @@ function team({ group = false } = {}) {
 
 // Services for a full apply(): resolveAgent returns a per-Session agent that
 // records followup/steer/inject/cancel calls.
-async function start(seed) {
+async function start(seed, { services = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-messages-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services })
   const agents = new Map()
   const restricted = []
   const agentOf = (sessionId) => {
@@ -344,6 +344,92 @@ test('stop_bot belongs to a Main Bot', async (t) => {
   await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'b'), { message: 'Only the chief of staff can stop other Bots.' })
   await assert.rejects(tool('stop_bot', { bot: 'Omni' }, 'a'), { message: 'You cannot stop yourself.' })
   await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'a'), { message: 'Writer is not running right now, so there is nothing to stop. Use message_bot to reach it.' })
+})
+
+test('stop_task stops a task its Bot started', async (t) => {
+  const seed = team({ group: true })
+  seed.rooms.r1.sessions.a = 'ga'
+  const taskRecord = (title, from = 'a') => ({ title, from, at: 1, status: 'working' })
+  seed.tasks = { native: taskRecord('Gates'), acp: taskRecord('Gates'), queued: taskRecord('Queued work') }
+  const interrupted = []
+  const killed = []
+  const services = {
+    subagents: { interrupt: async (...args) => { interrupted.push(args) } },
+    jobs: {
+      list: id => id === 'native' ? [{ id: 'job-1', status: 'running' }] : [],
+      kill: async (...args) => { killed.push(args); return 'killed' },
+    },
+  }
+  const { ctx, agents, agentOf, emit, tool, stop } = await start(seed, { services })
+  t.after(stop)
+  services.agents = { list: () => [...agents.values()], get: id => agents.get(id) }
+
+  const native = agentOf('native')
+  native.status = 'running'
+  const child = agentOf('child')
+  child.status = 'running'
+  child.session.header = { parentSession: 'native', origin: 'subagent' }
+  const acp = agentOf('acp')
+  acp.status = 'running'
+  acp.session.requestHeader = () => ({ config: { provider: 'acp-fake' } })
+  const queued = agentOf('queued')
+  queued.inbox.hasPending = true
+  const cancelQueued = queued.cancel.bind(queued)
+  queued.cancel = cause => {
+    cancelQueued(cause)
+    queued.inbox.hasPending = false
+  }
+  const reports = []
+  rt.deliver = async report => { reports.push(report) }
+
+  const noTasks = { message: 'You have no running task, so there is nothing to stop.' }
+  await assert.rejects(tool('stop_task', { task: 'native' }, 'b'), noTasks)
+  rt.state.tasks.foreign = taskRecord('Private work', 'b')
+  await assert.rejects(tool('stop_task', { task: 'Gate' }, 'a'), {
+    message: 'No running task of yours matches "Gate". Your running tasks: "Gates" (native), "Gates" (acp), "Queued work" (queued)',
+  })
+  await assert.rejects(tool('stop_task', { task: 'gates' }, 'a'), {
+    message: 'More than one running task is titled "gates". Pass the session id: "Gates" (native), "Gates" (acp)',
+  })
+
+  const stoppedResult = (title, id) => `Stopped task "${title}" (${id}). Its report, with its last words, comes back to you as a message; do not wait or poll.`
+  const cancel = { kind: 'hook', reason: 'ds-bot/stopped' }
+  const assertReport = (id, reason, expectedText) => {
+    const task = rt.state.tasks[id]
+    assert.equal(task.status, 'stopped')
+    assert.equal(task.summary, `Stopped by Omni: ${reason}`)
+    assert.deepEqual(reports.filter(report => report.taskSessionId === id).map(({ toId, role, text }) => ({ toId, role, text })), [
+      { toId: 'a', role: 'task-done', text: expectedText },
+    ])
+  }
+
+  emit('native', 'assistant/message', { message: { content: [{ type: 'text', text: 'First check finished.' }] } })
+  assert.equal(await tool('stop_task', { task: 'native', reason: '  User\n asked  ' }, 'ga'), stoppedResult('Gates', 'native'))
+  assert.deepEqual(native.calls, [['cancel', cancel]])
+  assert.deepEqual(interrupted, [['child', { kind: 'user', parentSessionId: 'native' }]])
+  assert.deepEqual(child.calls, [['cancel', { kind: 'user' }]])
+  assert.deepEqual(killed, [['job-1', 'native', 'stopped by its Bot']])
+  emit('native', 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: cancel } })
+  assertReport('native', 'User asked', 'You stopped it before it finished. Reason: User asked Its last words: First check finished.')
+
+  assert.equal(await tool('stop_task', { task: '  gAtEs  ', reason: 'ACP stop' }, 'a'), stoppedResult('Gates', 'acp'))
+  assert.deepEqual(acp.calls, [['cancel', cancel]])
+  for (const listener of ctx.listeners.get('session/event') ?? []) {
+    listener(acp.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { code: 'ABORTED', message: 'Stopped' } } } })
+  }
+  assertReport('acp', 'ACP stop', 'You stopped it before it finished. Reason: ACP stop')
+
+  assert.equal(await tool('stop_task', { task: 'queued', reason: 'Skip queued work' }, 'a'), stoppedResult('Queued work', 'queued'))
+  assert.deepEqual(queued.calls, [['cancel', cancel]])
+  assert.equal(queued.inbox.hasPending, false)
+  assertReport('queued', 'Skip queued work', 'You stopped it before it finished. Reason: Skip queued work')
+  await assert.rejects(tool('stop_task', { task: 'native' }, 'a'), noTasks)
+
+  emit('b', 'turn/start', { turn: 1 })
+  agentOf('b')
+  assert.equal(await rt.stopChat('b'), true)
+  assert.deepEqual(agents.get('b').calls, [['cancel', { kind: 'user' }]])
+  await rt.save()
 })
 
 function turnsHost() {

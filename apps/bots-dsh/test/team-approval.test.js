@@ -33,6 +33,17 @@ test('a named task approval shows the requested model', () => {
 })
 const plain = value => JSON.parse(JSON.stringify(value))
 
+test('a stop-task approval names the task and quotes the reason', () => {
+  const tasks = { s1: { title: 'Gates' } }
+  assert.deepEqual(plain(approvalView('mcp__dsh__stop_task', { task: 's1', reason: 'r' }, 'Chief', tasks)), {
+    title: 'Chief wants to stop Gates', quote: 'r', rows: [],
+  })
+  assert.equal(approvalView('stop_task', { task: 'Gates' }, 'Chief', tasks).title, 'Chief wants to stop Gates')
+  assert.equal(approvalView('stop_task', {}, 'Chief', tasks).title, 'Chief wants to stop a task')
+  assert.equal(isTeamApproval({ kind: 'approval', toolName: 'stop_task' }), true)
+  assert.equal(isTeamApproval({ kind: 'approval', toolName: 'mcp__dsh__stop_task' }), true)
+})
+
 test('a Claude Code chat\'s delegation reads as a handoff, with the message as a quote', () => {
   const reason = JSON.stringify({ to: 'Genie', message: 'Create delegation-test.txt, then reply with its path.' })
   const view = approvalView('mcp__dsh__message_bot', argsOf(reason), 'Echo')

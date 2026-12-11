@@ -884,7 +884,7 @@ test('R4-1 & R4-2: injected notices and >550-event turns do not mask chat-token 
   assert.equal(step2Decision.messages.some(m => m.source?.kind === 'agent-access-provenance'), false)
 
   // N1: delegation, task/subagent spawn, cross-bot messaging, group-relay, schedule, and goal tools reject during chat-token turns.
-  for (const blockedTool of ['start_task', 'message_bot', 'post_to_group', 'group_relay', 'subagent', 'schedule_create', 'group_goal', 'mcp__dsh__start_task']) {
+  for (const blockedTool of ['start_task', 'message_bot', 'post_to_group', 'group_relay', 'subagent', 'schedule_create', 'group_goal', 'mcp__dsh__start_task', 'stop_task', 'mcp__dsh__stop_task']) {
     await assert.rejects(
       () => toolExec({ agent: { id: 'pub1', session }, name: blockedTool, arguments: {} }, async () => ({ isError: false })),
       err => err?.code === 'agent/scope',

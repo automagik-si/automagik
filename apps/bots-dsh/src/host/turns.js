@@ -502,6 +502,37 @@ export function install(rt) {
     const jobId = toolJobIdOf(message)
     return typeof jobId === 'string' && stoppedIds.has(jobId)
   }
+  const hasStoppedNotices = id => stoppedSubagentParents.has(id) || stoppedToolJobSessions.has(id) || stoppedJobIdsBySession.has(id)
+
+  function stripStoppedNotices(id, data) {
+    if (!hasStoppedNotices(id)) return
+    for (const inserted of data?.inserted ?? []) {
+      const removeSubagent = stoppedSubagentParents.has(id)
+        && (inserted?.source?.kind === 'subagent-settled' || stoppedSubagents.has(inserted?.source?.senderSessionId))
+      const removeToolJob = isStoppedToolJobNotice(id, inserted)
+      if (removeSubagent || removeToolJob) {
+        void (rt.resolveLiveAgent ?? rt.resolveAgent)(id).then(agent => agent?.inbox?.remove(inserted.id)).catch(() => {})
+      }
+    }
+  }
+
+  function guardStoppedNonBotSession(id, event) {
+    if (!hasStoppedNotices(id)) return
+    if (event.type === 'agent/inbox/spliced') stripStoppedNotices(id, event.data)
+    if (event.type !== 'user/message') return
+    const source = event.data?.source
+    if (source?.kind === 'subagent-settled' || source?.kind === 'agent-message') {
+      if (stoppedSubagentParents.has(id) || (typeof source.senderSessionId === 'string' && stoppedSubagents.has(source.senderSessionId))) {
+        void (rt.resolveLiveAgent ?? rt.resolveAgent)(id).then(agent => agent?.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })).catch(() => {})
+      }
+    } else if (source?.kind === 'tool-jobs' && isStoppedToolJobNotice(id, event.data)) {
+      void (rt.resolveLiveAgent ?? rt.resolveAgent)(id).then(agent => agent?.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })).catch(() => {})
+    } else if (source?.kind === 'user' || source?.kind === SOURCE_KIND) {
+      stoppedSubagentParents.delete(id)
+      stoppedToolJobSessions.delete(id)
+    }
+  }
+
   const clearQueuedToolJobNotices = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return 0
     const agent = ctx.get?.('agents')?.get?.(sessionId)
@@ -855,20 +886,29 @@ export function install(rt) {
     await rt.load()
     const sessionId = rt.chatOf(botId)
     if (sessionId === undefined) return false
+    return stopSessionWork(sessionId, { turnRunning: live.get(sessionId)?.turn !== undefined })
+  }
+
+  async function stopSessionWork(sessionId, {
+    turnRunning = false,
+    queued = false,
+    cancel = { kind: 'user' },
+    jobs = 'stopped by user',
+  } = {}) {
+    if (typeof sessionId !== 'string' || sessionId === '') return false
     const childIds = descendantSubagentIds(sessionId)
-    const turnRunning = live.get(sessionId)?.turn !== undefined
     const subRunning = hasSubagents?.(sessionId) === true || childIds.length > 0
     const jobsRunning = (rt.runningJobs?.(sessionId)?.length ?? 0) > 0
       || childIds.some(childId => (rt.runningJobs?.(childId)?.length ?? 0) > 0)
     const approvalsPending = rt.waitsForApproval?.(sessionId) === true
       || childIds.some(childId => rt.waitsForApproval?.(childId) === true)
-    if (!turnRunning && !subRunning && !jobsRunning && !approvalsPending) return false
+    if (!turnRunning && !queued && !subRunning && !jobsRunning && !approvalsPending) return false
     await stopSubagents(sessionId)
-    if (turnRunning) {
+    if (turnRunning || queued) {
       const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
-      agent?.cancel?.({ kind: 'user' })
+      agent?.cancel?.(cancel)
     }
-    await stopSessionJobs(sessionId, 'stopped by user')
+    await stopSessionJobs(sessionId, jobs)
     rt.cancelApprovals?.(sessionId)
     return true
   }
@@ -884,7 +924,7 @@ export function install(rt) {
   /** @type {Record<string, string>} */
   let activity = {}
   const activityOf = (tool) => {
-    if (/^(message_bot|stop_bot|create_bot|update_bot|delete_bot|create_group|update_group|delete_group|post_to_group)$/.test(tool)) return 'sending'
+    if (/^(message_bot|stop_bot|stop_task|create_bot|update_bot|delete_bot|create_group|update_group|delete_group|post_to_group)$/.test(tool)) return 'sending'
     if (tool === 'group_relay') return 'orbit'
     if (/search|fetch|browse|browser|read|grep|glob|list/i.test(tool)) return 'searching'
     return 'working'
@@ -1369,6 +1409,7 @@ export function install(rt) {
     if (!rt.isBotSession(id) && !rt.roomOf(id)) {
       // A deleted Bot's Session can still be ending its turn; nothing of it stays.
       if (live.delete(id)) setActivity(id, undefined)
+      guardStoppedNonBotSession(id, event)
       return
     }
     const entry = liveOf(id)
@@ -1765,16 +1806,7 @@ export function install(rt) {
             closeRoomCards(roomId, 'replied')
           }
         }
-        if (stoppedSubagentParents.has(id) || stoppedToolJobSessions.has(id) || stoppedJobIdsBySession.has(id)) {
-          for (const inserted of event.data?.inserted ?? []) {
-            const removeSubagent = stoppedSubagentParents.has(id)
-              && (inserted?.source?.kind === 'subagent-settled' || stoppedSubagents.has(inserted?.source?.senderSessionId))
-            const removeToolJob = isStoppedToolJobNotice(id, inserted)
-            if (removeSubagent || removeToolJob) {
-              void (rt.resolveLiveAgent ?? rt.resolveAgent)(id).then(agent => agent?.inbox?.remove(inserted.id)).catch(() => {})
-            }
-          }
-        }
+        stripStoppedNotices(id, event.data)
         // A message the user steered into the running turn is fresh input, like
         // a send that never queued.
         if (event.data?.target === 'next-step' && entry.turn !== undefined
@@ -2223,5 +2255,5 @@ export function install(rt) {
     wrapMethod(controller, 'prompt', admitted, 'omni-ui: prompt rejection reasons')
   }
 
-  Object.assign(rt, { live, liveOf, carriesRequest, roomWaiters, roomProgress, roomInbox, activityView, failedView, workView, roomWorkView, turnsView, steeredView, callDetail, callCapability, doingOf, stopRoomTurn, stopChat, releaseBot, unblockBots, resumeBot, markSteerCut, hasSubagents, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveWork, noteNonRunawayToolCall, pauseBotLoop, clearRunawayGuard, consecutiveFailureCount, clearSessionFailures, memoryReviewBlockedThrough: id => memoryReviewBlockedThrough.get(id), noteMemoryReviewBlocked, failureCounts: () => Object.fromEntries([...failures].map(([k, v]) => [k, v.count])) })
+  Object.assign(rt, { live, liveOf, carriesRequest, roomWaiters, roomProgress, roomInbox, activityView, failedView, workView, roomWorkView, turnsView, steeredView, callDetail, callCapability, doingOf, stopRoomTurn, stopChat, stopSessionWork, releaseBot, unblockBots, resumeBot, markSteerCut, hasSubagents, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveWork, noteNonRunawayToolCall, pauseBotLoop, clearRunawayGuard, consecutiveFailureCount, clearSessionFailures, memoryReviewBlockedThrough: id => memoryReviewBlockedThrough.get(id), noteMemoryReviewBlocked, failureCounts: () => Object.fromEntries([...failures].map(([k, v]) => [k, v.count])) })
 }

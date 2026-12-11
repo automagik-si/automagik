@@ -181,7 +181,7 @@ const effectiveScopes = (identity) => {
 }
 
 const CHAT_OWNER_ONLY_TOOLS = new Set([
-  'create_bot', 'update_bot', 'delete_bot', 'stop_bot',
+  'create_bot', 'update_bot', 'delete_bot', 'stop_bot', 'stop_task',
   'create_group', 'update_group', 'delete_group',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
   'working_directory', 'use_secret', 'request_secret', 'vault_shell', 'bot_shell',

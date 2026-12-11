@@ -145,6 +145,7 @@ export function install(rt) {
   const { ctx, state } = rt
 
   const callerBot = (exec) => rt.botOf(rt.selfOf(exec.agent?.id))
+  const canStopTaskFrom = id => rt.chatOwners?.has(id) || rt.groupOwners?.has(id)
   const solverCaller = exec => {
     const sessionId = exec.agent?.id ?? exec.agent?.session?.id
     const bot = rt.botOfSession?.(sessionId, exec.agent)
@@ -539,6 +540,37 @@ export function install(rt) {
       const why = String(args.reason ?? '').trim() || 'Stop what you are doing; the previous turn was ended on purpose. Acknowledge briefly.'
       await rt.deliver({ fromId: sender.id, fromSessionId: exec.agent?.id, toId: target.id, text: why, role: 'stopped', ...callerRoom(exec) })
       return `Stopped ${target.name} in ${running.map(whereOf).join(' and ')}. It is told why in a new turn, whose reply comes back to you.`
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
+    name: 'stop_task',
+    description: 'Stops a task you started with start_task: its running turn, the subagents and background jobs it started, and anything it waits on. Use it when the user asks you to stop a task, or its work must not go on. Its report, with its last words, comes back to you as a message.',
+    parameters: {
+      task: { type: 'string', required: true, description: "The task's session id from start_task's result, or its exact title" },
+      reason: { type: 'string', description: 'Why it is stopped; shown on the task and in its report' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const sender = callerBot(exec)
+      if (sender === undefined || !canStopTaskFrom(exec.agent?.id)) refuse('Only the Bot that started a task can stop it.')
+      const mine = rt.runningTasksOf(sender.id)
+      if (mine.length === 0) refuse('You have no running task, so there is nothing to stop.')
+      const wanted = String(args.task ?? '').trim()
+      const list = tasks => tasks.map(([id, task]) => `"${task.title}" (${id})`).join(', ')
+      let match = mine.find(([id]) => id === wanted)
+      if (match === undefined) {
+        const matches = mine.filter(([, task]) => String(task.title ?? '').trim().toLowerCase() === wanted.toLowerCase())
+        if (matches.length === 0) refuse(`No running task of yours matches "${wanted}". Your running tasks: ${list(mine)}`)
+        if (matches.length > 1) refuse(`More than one running task is titled "${wanted}". Pass the session id: ${list(matches)}`)
+        match = matches[0]
+      }
+      const [id, task] = match
+      const reason = String(args.reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 500)
+      const stopped = await rt.stopTask(id, { by: sender.id, reason })
+      if (!stopped) refuse(`Task "${task.title}" has nothing running right now, so there is nothing to stop.`)
+      return `Stopped task "${task.title}" (${id}). Its report, with its last words, comes back to you as a message; do not wait or poll.`
     },
   }))
 
@@ -1579,6 +1611,7 @@ export function install(rt) {
     if (!wanted) return
     const definitions = rt.teamTools
       .filter(def => (!relayOnly || def.name === 'group_relay') && (!skillOnly || def.name === SKILL_TOOL))
+      .filter(def => def.name !== 'stop_task' || canStopTaskFrom(id))
     // A live Agent can be scoped while the modules that add tools are still installing:
     // loading the plugin again walks the live Agents from the load the memory module
     // starts, and the tools added after it (memory, secrets, connectors) would never

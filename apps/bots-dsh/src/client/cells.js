@@ -1239,6 +1239,9 @@ function toolActivity(name, arg, findBot, self) {
       const target = findBot(arg('bot'))
       return { label: target ? t('Stopping {name}', { name: target.name }) : t('Stopping another Bot'), state: 'sending' }
     }
+    case 'stop_task':
+    case 'mcp__dsh__stop_task':
+      return { label: t('Stopping {name}', { name: t('a task') }), state: 'sending' }
     case 'create_bot': return { label: t('Creating {name}', { name: arg('name') ?? t('a Bot') }), state: 'sending' }
     case 'update_bot': {
       const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (arg('bot') ? undefined : self)

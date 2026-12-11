@@ -402,6 +402,75 @@ test('Fix 3b: stopSessionJobs suppresses late tool-jobs inbox notices and fresh 
   assert.equal(removed.includes('old-evicted'), false)
 })
 
+test('stopping a task suppresses late child and job notices until fresh user input', async (t) => {
+  const jobs = {
+    list: id => id === 'task' ? [{ id: 'job-1', status: 'running' }] : [],
+    kill: async () => 'killed',
+  }
+  const agentsService = {}
+  const { rt, ctx, agents } = startTeam(t, { services: { jobs, agents: agentsService } })
+  agentsService.list = () => [...agents.values()]
+  agentsService.get = id => agents.get(id)
+  const makeAgent = id => {
+    const cancelled = []
+    const nextStep = []
+    const agent = {
+      id, status: 'running', session: { id, header: {} }, cancelled,
+      cancel: cause => { cancelled.push(cause) },
+      inbox: { nextStep, nextTurn: [], remove: messageId => {
+        const at = nextStep.findIndex(message => message.id === messageId)
+        return at !== -1 && nextStep.splice(at, 1).length === 1
+      } },
+    }
+    agents.set(id, agent)
+    return agent
+  }
+  const task = makeAgent('task')
+  const child = makeAgent('child')
+  child.session.header = { parentSession: 'task', origin: 'subagent' }
+  const foreign = makeAgent('foreign')
+  await rt.load()
+  rt.state.tasks = { task: { title: 'Gates', from: 'lead', at: 1, status: 'working' } }
+  rt.deliver = async () => {}
+  const emit = (agent, type, data) => {
+    for (const listener of ctx.listeners.get('session/event') ?? []) listener(agent.session, { type, data })
+  }
+  const splice = (agent, ...inserted) => {
+    agent.inbox.nextStep.push(...inserted)
+    emit(agent, 'agent/inbox/spliced', { target: 'next-step', inserted })
+  }
+  const settle = { id: 'settled', source: { kind: 'subagent-settled', senderSessionId: 'child' } }
+  const job = { id: 'finished', source: { kind: 'tool-jobs', jobId: 'job-1' } }
+  const cancel = { kind: 'hook', reason: 'ds-bot/stopped' }
+
+  assert.equal(await rt.stopTask('task', { by: 'lead' }), true)
+  assert.deepEqual(task.cancelled, [cancel])
+  emit(task, 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: cancel } })
+
+  splice(task, settle, job)
+  emit(task, 'user/message', settle)
+  emit(task, 'user/message', job)
+  splice(foreign, settle, job)
+  emit(foreign, 'user/message', settle)
+  emit(foreign, 'user/message', job)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(task.inbox.nextStep, [])
+  assert.deepEqual(task.cancelled, [cancel, cancel, cancel])
+  assert.deepEqual(foreign.inbox.nextStep, [settle, job])
+  assert.deepEqual(foreign.cancelled, [])
+
+  emit(task, 'user/message', { source: { kind: 'user' } })
+  const freshSettle = { id: 'new-settled', source: { kind: 'subagent-settled', senderSessionId: 'new-child' } }
+  const freshJob = { id: 'new-finished', source: { kind: 'tool-jobs', jobId: 'job-2' } }
+  splice(task, freshSettle, freshJob, job)
+  emit(task, 'user/message', freshSettle)
+  emit(task, 'user/message', freshJob)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(task.inbox.nextStep, [freshSettle, freshJob])
+  assert.deepEqual(task.cancelled, [cancel, cancel, cancel])
+  await rt.save()
+})
+
 // Fix 4: Per-Bot model selection without mutating DSH profile default
 test('Fix 4: selectSessionModel uses agent.model.select directly when available without mutating profile default', async () => {
   let profileDefault = { provider: 'ollama', model: 'kimi-k3' }
