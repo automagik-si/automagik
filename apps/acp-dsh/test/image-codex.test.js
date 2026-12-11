@@ -124,10 +124,27 @@ test('real Codex: each required switch takes effect, and an invented or unhonour
   const rows = readFeatures(await cli(launch, ['features', 'list', ...configArgs({ features: { image_generation: true, shell_tool: false, view_image: false } })]))
   checkFeatures(rows)
   for (const name of IMAGE_FEATURES_OFF) assert.deepEqual(rows.get(name), { stage: 'stable', on: false })
-  // Codex takes a feature name it does not know without a word: nothing but the list says so.
-  const silent = await cli(launch, ['features', 'list', '-c', 'features={ zz_not_a_feature = false }'])
-  assert.equal(readFeatures(silent).has('zz_not_a_feature'), false)
-  await assert.rejects(imageSetup(launch, { required: [...IMAGE_FEATURES_OFF, 'zz_not_a_feature'] }), error => error.kind === 'unsupported' && /zz_not_a_feature/.test(error.message))
+  // Before 0.175, Codex silently accepted unknown features without listing them.
+  // Since 0.175 it rejects unknown -c fields (#65357). Image setup fails closed in both cases.
+  let probe
+  try {
+    probe = { ok: true, stdout: await cli(launch, ['features', 'list', '-c', 'features={ zz_not_a_feature = false }']) }
+  } catch (error) {
+    probe = { ok: false, error }
+  }
+  if (probe.ok) {
+    assert.equal(readFeatures(probe.stdout).has('zz_not_a_feature'), false)
+    await assert.rejects(
+      imageSetup(launch, { required: [...IMAGE_FEATURES_OFF, 'zz_not_a_feature'] }),
+      error => error.kind === 'unsupported' && /zz_not_a_feature/.test(error.message),
+    )
+  } else {
+    assert.match(String(probe.error?.message ?? ''), /unknown configuration field `features\.zz_not_a_feature`/)
+    await assert.rejects(
+      imageSetup(launch, { required: [...IMAGE_FEATURES_OFF, 'zz_not_a_feature'] }),
+      error => error.kind === 'unsupported' && error.message === 'the feature list could not be read',
+    )
+  }
   const defaults = await cli(launch, ['features', 'list'])
   assert.throws(() => checkFeatures(readFeatures(defaults)), error => error.kind === 'unsupported', 'the defaults do not pass')
 })

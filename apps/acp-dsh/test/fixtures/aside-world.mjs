@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, SERVICE } from '../../index.js'
@@ -13,7 +13,7 @@ export function asideWorld(t, options = {}) {
   const { provider = 'acp-codex', start = CHECKED[0],
     version = provider === 'acp-codex' ? '2.12.0' : AGY_OFF_CHECKED,
     system = false, transform, onEvent, reply = {}, permissionMode, confirm = true, managedVersion } = options
-  const dir = mkdtempSync(join(tmpdir(), 'acp-test-aside-'))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'acp-test-aside-')))
   const traceFile = join(dir, 'trace.ndjson')
   const replyFile = join(dir, 'reply.json')
   const setReply = value => writeFileSync(replyFile, JSON.stringify(value))

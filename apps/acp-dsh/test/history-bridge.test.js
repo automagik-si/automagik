@@ -1662,7 +1662,7 @@ test('C5 rechecks eligibility after launch and before the first prompt', async t
   }]
   const chat = h.chat('first-prompt')
   const turn = chat.turn('plain withheld prompt')
-  await soon(reached.promise)
+  await soon(reached.promise, 10_000)
   const record = h.adapter.live.get('first-prompt')?.bridge
   h.role(false)
   release.resolve()

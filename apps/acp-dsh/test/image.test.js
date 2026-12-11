@@ -252,6 +252,16 @@ test('offered tools: the newest Codex\'s asynchronous message to the user is on 
   assert.throws(() => checkOffered({ ...offered, tools: [...offered.tools, 'functions.send_message_to_user'] }), error => error.kind === 'unsupported' && /does not allow/.test(error.message))
 })
 
+test('offered tools accept the spawn model catalog and refuse unknown tools', () => {
+  const offered = {
+    tools: ['functions.exec', 'functions.wait', 'functions.list_agent_models', 'collaboration.spawn_agent'],
+    nested: ['apply_patch'],
+  }
+  assert.doesNotThrow(() => checkOffered(offered))
+  assert.throws(() => checkOffered({ ...offered, tools: [...offered.tools, 'functions.list_models'] }),
+    error => error.kind === 'unsupported' && /does not allow/.test(error.message))
+})
+
 test('nested tools: one declaration per tool in the one form Codex writes; any other form is refused', () => {
   const one = name => `### \`${name}\`\nWhat it does.\n\nexec tool declaration:\n\`\`\`ts\ndeclare const tools: { ${name}(args: {\n  // It's a comment with a { brace and a "quote.\n  path?: string; kind: "a" | 'b';\n  each?: Array<{ at: number }>;\n}): Promise<{\n  output: string;\n}>; };\n\`\`\``
   assert.deepEqual(nestedTools(`Run JavaScript code, for example \`await tools.exec_command(...)\`.\n${one('apply_patch')}\n## clock\n${one('clock__curr_time')}`), ['apply_patch', 'clock__curr_time'])

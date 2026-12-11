@@ -47,7 +47,13 @@ test('real native image: denied before consent, exact bytes on next user turn, s
     let body; try { body = JSON.parse(raw) } catch { res.writeHead(404).end(); return }
     inputs.push(body.input)
     const action = steps.shift(), n = ++sequence, id = `resp_${n}`
-    const item = action ? { type: 'custom_tool_call', id: `fc_${n}`, call_id: `call_${n}`, name: 'exec', namespace: 'functions', input: `text(await tools.${action.name}(${JSON.stringify(action.args)}));`, status: 'completed' }
+    const item = action ? {
+      type: 'custom_tool_call', id: `fc_${n}`, call_id: `call_${n}`, name: 'exec', namespace: 'functions',
+      input: action.name === 'request_permissions'
+        ? `text(await (tools.permissions__request_permissions ?? tools.request_permissions)(${JSON.stringify(action.args)}));`
+        : `text(await tools.${action.name}(${JSON.stringify(action.args)}));`,
+      status: 'completed',
+    }
       : { type: 'message', id: `msg_${n}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'DONE', annotations: [] }] }
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     const emit = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)

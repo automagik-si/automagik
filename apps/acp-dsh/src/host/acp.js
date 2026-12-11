@@ -1225,9 +1225,12 @@ export class AgentRun {
     this.ending = true
     const child = this.child
     const running = child?.exitCode === null && child?.signalCode === null
-    // No process id (it never started), or one that must never be negated into a group.
-    if (!Number.isInteger(child?.pid) || child.pid <= 1) {
-      try { child?.kill?.('SIGTERM') } catch {}
+    // No valid process id (never started, or 0/negative): never signal; before
+    // nodejs/node#65054, child.kill() on a failed spawn calls kill(0, SIGTERM).
+    if (!Number.isInteger(child?.pid) || child.pid <= 0) return
+    // PID 1 must never be negated into -1 (all user processes).
+    if (child.pid === 1) {
+      try { child.kill?.('SIGTERM') } catch {}
       return
     }
     if (!this.grouped) {
