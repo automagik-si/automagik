@@ -36,6 +36,8 @@ const LAST = "am.markdown.last";
 // Every task this file's views spawn, so a case can wait for its work to finish before the next
 // one resets the shared state. The preview's folder watch never resolves, so the wait is bounded.
 let spawned = [];
+let timers = [];
+let notifies = 0;
 const cxFor = () => {
   const cx = {
     // Run the task now and capture it, as Herdr does: a view relies on it having started (and on
@@ -50,14 +52,24 @@ const cxFor = () => {
       spawned.push(p.catch(() => {}));
       return p;
     },
-    timer: { every: () => ({ cancel() {} }) },
+    timer: {
+      every: (ms, handler) => {
+        const t = { ms, handler, cancelled: false, cancel() { t.cancelled = true; } };
+        timers.push(t);
+        return t;
+      },
+    },
     focus_handle: () => ({ focus() {} }),
     sleep: async () => {},
-    notify: () => {},
+    notify: () => { notifies += 1; },
     stop_propagation: () => {},
   };
   return cx;
 };
+const tick = () => {
+  for (const t of timers.filter((t) => !t.cancelled)) t.handler(cxFor());
+};
+const reads = () => state.hcCalls.filter((a) => a[0] === "read").length;
 
 /** Waits for `predicate` to hold, polling; never a fixed sleep. */
 async function until(predicate, what, timeout = 20000) {
@@ -76,12 +88,15 @@ async function quiesce() {
   await Promise.race([Promise.allSettled(batch), new Promise((r) => setTimeout(r, 2000))]);
 }
 
-async function reset({ props, panes, printed = "" }) {
+async function reset({ props, panes, printed = "", terminals = [] }) {
   await quiesce();
   state.shared.clear();
   state.runs.length = 0;
   state.hcCalls.length = 0;
   state.notes.length = 0;
+  state.terminals = terminals;
+  timers = [];
+  notifies = 0;
   herdr.ui.props = props;
   herdr.ui.panes = panes;
   herdr.ui.closed = 0;
@@ -168,9 +183,9 @@ test("a second click switches the tab's preview in place instead of splitting ag
   await until(() => herdr.ui.closed === 1, "the popup to close");
 });
 
-const open = async (dir, answer, terminal = "t1") => {
+const open = async (dir, answer, terminal = "t1", terminals = []) => {
   const pane = { pane: "p1", tab: "t1", terminal, focused: true, cwd: dir };
-  await reset({ props: { tab: "pane", target: { pane: "p1" } }, panes: [pane] });
+  await reset({ props: { tab: "pane", target: { pane: "p1" } }, panes: [pane], terminals });
   state.hcAnswer = answer;
   state.focused = { tab: "t1", pane: "p1" };
   const view = new MdMenu();
@@ -272,4 +287,221 @@ test("~/ printed by another machine's terminal is expanded and checked on that m
   } finally {
     process.env.HOME = saved;
   }
+});
+
+const deferred = () => {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+};
+const partial = (dir, why = "working") =>
+  JSON.stringify({ text: `see ${dir}/NOTES.md\n`, how: "screen", complete: false, why });
+const whole = (text) => JSON.stringify({ text, how: "stitched", complete: true, why: null });
+
+test("after a partial read, the menu reads again once the pane stops and lists the whole read's files", async () => {
+  const dir = folder();
+  writeFileSync(join(dir, "OLD.md"), "# Old\n");
+  const view = await open(dir, () => ({ code: 0, stdout: partial(dir) }), "t1", [{ address: "t1", status: "working" }]);
+  await until(() => !view.searching && view.marks.length === 1, "the first read");
+  assert.equal(view.note, "Pane is working: only paths on screen");
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 500);
+  assert.equal(timers[0].cancelled, false);
+
+  const callsBefore = state.hcCalls.length;
+  tick();
+  assert.equal(state.hcCalls.length, callsBefore);
+
+  state.terminals = [{ address: "t1", status: "idle" }];
+  const gate = deferred();
+  state.hcAnswer = () => gate.promise;
+  tick();
+  assert.equal(reads(), 2);
+  const [first, second] = state.hcCalls.filter((a) => a[0] === "read");
+  assert.deepEqual(first, ["read", "t1", "--lines", "600", "--json"]);
+  assert.deepEqual(second, first);
+  assert.equal(view.searching, true);
+  const searching = textOf(view.render(cxFor()));
+  assert.match(searching, /NOTES\.md/);
+  assert.match(searching, /Searching…/);
+  assert.doesNotMatch(searching, /only paths on screen/);
+
+  gate.resolve({ code: 0, stdout: whole(`older ${dir}/OLD.md\nsee ${dir}/NOTES.md\n`) });
+  await until(() => !view.searching && view.marks.length === 2, "the whole read");
+  assert.deepEqual(view.marks.map((m) => m.path), [join(dir, "NOTES.md"), join(dir, "OLD.md")]);
+  assert.equal(view.note, null);
+  const rendered = textOf(view.render(cxFor()));
+  assert.match(rendered, /NOTES\.md/);
+  assert.match(rendered, /OLD\.md/);
+  assert.doesNotMatch(rendered, /Searching…|only paths on screen/);
+  assert.ok(timers.every((t) => t.cancelled));
+
+  state.terminals = [{ address: "t1", status: "working" }];
+  tick();
+  state.terminals = [{ address: "t1", status: "idle" }];
+  tick();
+  assert.equal(reads(), 2);
+});
+
+test("the selected file stays selected when the list is replaced", async () => {
+  const dir = folder();
+  const notes = join(dir, "NOTES.md");
+  const newer = join(dir, "NEW.md");
+  writeFileSync(newer, "# New\n");
+
+  const openPartial = async () => {
+    const view = await open(dir, () => ({ code: 0, stdout: partial(dir) }), "t1", [{ address: "t1", status: "working" }]);
+    await until(() => view.marks.length === 1, "the first row");
+    return view;
+  };
+  const selectNotes = (view) => {
+    index(view.render(cxFor()));
+    const [, onKeyDown] = nodes.get("menu").calls.find(([name]) => name === "on_key_down");
+    for (let i = 0; i < view.rows().length && !view.rows()[view.at]?.md; i++) {
+      onKeyDown({ key: "down" }, cxFor());
+    }
+    assert.equal(view.rows()[view.at]?.md?.path, notes);
+  };
+  const replace = async (view, text, count) => {
+    state.terminals = [{ address: "t1", status: "idle" }];
+    state.hcAnswer = () => ({ code: 0, stdout: whole(text) });
+    tick();
+    await until(() => view.marks.length === count, "the replaced rows");
+  };
+  const reordered = `see ${notes}\nwrote ${newer}\n`;
+
+  const moved = await openPartial();
+  selectNotes(moved);
+  await replace(moved, reordered, 2);
+  assert.deepEqual(moved.marks.map((m) => m.path), [newer, notes]);
+  assert.equal(moved.rows()[moved.at].md.path, notes);
+
+  const omitted = await openPartial();
+  selectNotes(omitted);
+  const other = [];
+  for (let i = 1; i <= 12; i++) {
+    const file = join(dir, `F${String(i).padStart(2, "0")}.md`);
+    writeFileSync(file, "# File\n");
+    other.push(file);
+  }
+  await replace(omitted, other.join("\n"), 12);
+  assert.equal(omitted.marks.length, 12);
+  assert.equal(omitted.marks[11].path, notes);
+  assert.equal(omitted.rows()[omitted.at].md.path, notes);
+
+  const command = await openPartial();
+  assert.equal(command.at, 0);
+  await replace(command, reordered, 2);
+  assert.equal(command.at, 0);
+
+  const pointer = await openPartial();
+  index(pointer.render(cxFor()));
+  const beforeRow = nodes.get("mm-0");
+  await replace(pointer, reordered, 2);
+  herdr.ui.panes = [...herdr.ui.panes, { pane: "p2", tab: "t1", mod: "am-markdown" }];
+  beforeRow.click(null, cxFor());
+  await until(() => herdr.ui.closed === 1, "the popup to close");
+  const split = state.runs.find(([name]) => name === "pane.split");
+  assert.equal(split?.[1].props.file, notes);
+});
+
+test("closing the menu before the pane stops leaves nothing running", async () => {
+  const dir = folder();
+  const view = await open(dir, () => ({ code: 0, stdout: partial(dir) }), "t1", [{ address: "t1", status: "working" }]);
+  await until(() => view.marks.length === 1 && timers.length === 1 && !timers[0].cancelled, "the row and live timer");
+  const staleHandler = timers[0].handler;
+  view.close(cxFor());
+  assert.ok(timers.every((t) => t.cancelled));
+  const callsBefore = state.hcCalls.length;
+  const notifiesBefore = notifies;
+
+  state.terminals = [{ address: "t1", status: "idle" }];
+  tick();
+  staleHandler(cxFor());
+  assert.equal(reads(), 1);
+  assert.equal(state.hcCalls.length, callsBefore);
+  assert.equal(view.marks.length, 1);
+  assert.equal(view.note, "Pane is working: only paths on screen");
+  assert.equal(notifies, notifiesBefore);
+});
+
+test("closing during the re-read drops its answer", async () => {
+  const dir = folder();
+  writeFileSync(join(dir, "OLD.md"), "# Old\n");
+  const view = await open(dir, () => ({ code: 0, stdout: partial(dir) }), "t1", [{ address: "t1", status: "working" }]);
+  await until(() => view.marks.length === 1, "the first row");
+  state.terminals = [{ address: "t1", status: "idle" }];
+  const gate = deferred();
+  state.hcAnswer = () => gate.promise;
+  tick();
+  assert.equal(reads(), 2);
+  assert.equal(view.searching, true);
+
+  view.close(cxFor());
+  const notifiesBefore = notifies;
+  gate.resolve({ code: 0, stdout: whole(`older ${dir}/OLD.md\nsee ${dir}/NOTES.md\n`) });
+  await quiesce();
+  assert.equal(view.marks.length, 1);
+  assert.equal(view.marks[0].path, join(dir, "NOTES.md"));
+  assert.equal(view.note, "Pane is working: only paths on screen");
+  assert.equal(notifies, notifiesBefore);
+});
+
+test("a re-read that fails leaves the first list and its note", async () => {
+  const dir = folder();
+  writeFileSync(join(dir, "OLD.md"), "# Old\n");
+  const answers = [
+    () => ({ code: 1, stdout: "", stderr: "no such terminal" }),
+    () => Promise.reject(new Error("hc took longer than 30 s and was stopped")),
+    () => ({ code: 0, stdout: JSON.stringify({ text: `see ${dir}/OLD.md\n`, how: "screen", complete: false, why: "blocked" }) }),
+  ];
+  for (const answer of answers) {
+    const view = await open(dir, () => ({ code: 0, stdout: partial(dir, "working") }), "t1", [{ address: "t1", status: "working" }]);
+    await until(() => view.marks.length === 1, "the first row");
+    state.terminals = [{ address: "t1", status: "idle" }];
+    state.hcAnswer = answer;
+    tick();
+    await until(() => !view.searching, "the re-read to finish");
+    assert.equal(view.marks.length, 1);
+    assert.equal(view.marks[0].path, join(dir, "NOTES.md"));
+    const rendered = textOf(view.render(cxFor()));
+    assert.match(rendered, /Pane is working: only paths on screen/);
+    assert.doesNotMatch(rendered, /Could not read|took longer than 30 s|Pane is blocked/);
+    assert.equal(reads(), 2);
+    assert.equal(timers.length, 1);
+    assert.ok(timers.every((t) => t.cancelled));
+    tick();
+    assert.equal(reads(), 2);
+  }
+});
+
+test("the wait is bounded", async () => {
+  const dir = folder();
+  const working = [{ address: "t1", status: "working" }];
+  const workingAnswer = () => ({ code: 0, stdout: partial(dir) });
+  const waiting = await open(dir, workingAnswer, "t1", working);
+  await until(() => waiting.marks.length === 1, "the first row before the cap");
+  for (let i = 0; i < 239; i++) tick();
+  assert.ok(timers.some((t) => !t.cancelled));
+  assert.equal(reads(), 1);
+  tick();
+  assert.ok(timers.every((t) => t.cancelled));
+  assert.equal(reads(), 1);
+  state.terminals = [{ address: "t1", status: "idle" }];
+  tick();
+  assert.equal(reads(), 1);
+
+  const gone = await open(dir, workingAnswer, "t1", working);
+  await until(() => gone.marks.length === 1, "the first row before the terminal leaves");
+  state.terminals = [];
+  tick();
+  assert.ok(timers.every((t) => t.cancelled));
+  assert.equal(reads(), 1);
+
+  const unknown = await open(dir, () => ({ code: 0, stdout: partial(dir, null) }), "t1", working);
+  await until(() => !unknown.searching, "the partial read with no reason");
+  assert.equal(timers.length, 0);
+  const full = await open(dir, () => ({ code: 0, stdout: whole(`see ${dir}/NOTES.md\n`) }), "t1", working);
+  await until(() => !full.searching, "the whole first read");
+  assert.equal(timers.length, 0);
 });

@@ -16,9 +16,10 @@ verbatim notice is `LICENSE-upstream`).
   pointer, ↑/↓ + Enter over both sections. Under the divider, one `dim` line when there is something
   to say: **Searching…** from the moment the menu opens until the search ends; **Pane is working /
   Pane is blocked / Pane has an error: only paths on screen** when the terminal gave its screen
-  alone (below the rows, or alone when the screen names no file); **Could not read this terminal:
-  …** with `hc read`'s own error; a failed check's message; **No Markdown files in this terminal**
-  only after a whole read that named no file on disk.
+  alone (below the rows, or alone when the screen names no file); **Searching…** again, in that
+  note's place, while the terminal is read once more after the pane stopped; **Could not read this
+  terminal: …** with `hc read`'s own error; a failed check's message; **No Markdown files in this
+  terminal** only after a whole read that named no file on disk.
 - **The preview** (props `{file, on}`): a 32 px header with the file name (semibold), the full path
   in `dim` (`machine:path` for another machine's file) and, on this machine, a **Default app**
   button; the rendered Markdown at 14 px, 20 px side padding, scrollable and selectable;
@@ -35,7 +36,14 @@ verbatim notice is `LICENSE-upstream`).
 - **A partial read**: `hc read --json` answers `complete: false` when it gives the screen alone
   (`why`: `working`, `blocked` or `error`; a full-screen app is not scrolled in those states). The
   screen's paths are still listed, with the note for that `why` (any other `why` reads "Pane was
-  not fully read"). It is not read again when the pane stops: reopen the menu.
+  not fully read"). For those three states the menu, if still open, reads the terminal once more
+  when the pane stops: it looks at the terminal's `status` in Herdr's own list (`terminals()`)
+  twice a second — no process, nothing sent to the terminal's machine — for up to two minutes.
+  While that read runs the rows stay and the line reads **Searching…**; a whole read then replaces
+  the list (the selected file stays selected, and stays listed), and a read that fails or is
+  partial again leaves the first list and its note. One re-read per open. Closing the menu ends
+  the wait; a read already running cannot be stopped (Herdr's `hc()` has no cancel and ends it
+  after 30 s): it finishes by itself and its answer is dropped.
 - **Keeping only real files**: one `sh -c` loop over every candidate, on the terminal's machine
   (`{ on }`): it expands `~/` with that machine's `$HOME` and prints `printed<TAB>resolved` for
   each one `[ -f ]` finds, so a fabricated path in prose never becomes a row and a row carries the
@@ -85,20 +93,25 @@ Layout: the shown layout's root needs `"terminal_menu": "am-markdown"`; previews
   is matched, anything else is dropped.
 - `exec` has a time limit; `hc read` of 600 lines and one `sh` per open are cheap but not free: the
   first whole read of a full-screen app after it changes took about 3 s on another machine (#2041).
-- While a pane is working, blocked or in error, a path that scrolled above its screen is not offered.
+- While a pane is working, blocked or in error, a path that scrolled above its screen is offered only
+  once the pane stops with the menu still open (within two minutes), or when the menu is opened again.
 - Only rows the terminal printed are offered: it is not a file browser. The upstream file-list panel
   was dropped with the merge.
 - `open` on Windows and Linux has never been exercised by this pack.
 
 ## Checked
 
-`test/am-markdown-faces.test.mjs` (12 tests, a stub runtime) is criterion 1's committed check: a printed
+`test/am-markdown-faces.test.mjs` (18 tests, a stub runtime) is criterion 1's committed check: a printed
 `NOTES.md` becomes a row and a path that is not on disk stays hidden; a click splits a pane to the
 right as `am-markdown` with a slot and records `slots`/`show`/`last`; a second click re-points that slot
 in place. And the search (#2041): "Searching…" until it ends; a `complete: false` read lists the
 screen's paths with the note for its `why` (`working`, `blocked`, `error`, none) and never says "No
 Markdown files"; a failed `hc read` and a rejected check show their error; `~/` becomes the resolved
-path, and for another machine's terminal the check is sent with `{ on }`. The in-app click-through on a scratch home belongs to Group 8's end-to-end run.
+path, and for another machine's terminal the check is sent with `{ on }`. And the re-read (#2070):
+once a working pane stops the menu reads once more and replaces the list, keeps the selected file
+selected (and listed) across the swap, stops cleanly when closed before the pane stops or during the
+re-read, keeps the first list and note when a re-read fails or is partial again, and bounds the wait
+to 240 ticks or until the terminal leaves. The in-app click-through on a scratch home belongs to Group 8's end-to-end run.
 
 ## Done when
 

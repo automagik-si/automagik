@@ -12,6 +12,8 @@
 // dialog), then the Markdown files this terminal's text shows, newest first. ↑/↓ move, Enter runs,
 // Esc closes. Clicking a file opens it in a preview pane: the tab's preview switches in place, a
 // new one splits to the right.
+// After a partial read on a working, blocked, or errored pane, the menu watches `terminals()`
+// and re-reads once when the pane stops.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
@@ -57,6 +59,9 @@ const OFFER = 12;
 // state. Any other `why` (a later hc's, or none) is still a partial read.
 const PARTIAL = { working: "Pane is working", blocked: "Pane is blocked", error: "Pane has an error" };
 const partialNote = (why) => `${PARTIAL[why] ?? "Pane was not fully read"}: only paths on screen`;
+const BUSY = new Set(Object.keys(PARTIAL)); // working, blocked, error
+const AGAIN_EVERY = 500;                    // ms between in-memory terminals() checks
+const AGAIN_TICKS = 240;                    // 2 minutes max wait (240 * 500 ms)
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -150,6 +155,8 @@ export default class MdMenu extends View {
     this.marks = [];
     this.note = null;
     this.searching = false;
+    this.closed = false;
+    this.wait = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
     const p = props();
@@ -176,27 +183,40 @@ export default class MdMenu extends View {
     if (term) {
       this.searching = true;
       cx.spawn(async (cx) => {
-        await this.find(term, pane);
+        const first = await this.scan(term, pane);
+        if (this.closed) return;
+        this.marks = first.marks;
+        this.note = first.note;
         this.searching = false;
+        if (first.busy) this.watch(term, pane, cx);
         cx.notify();
       });
     } else this.note = "No terminal in this tab";
   }
 
   // The Markdown files this terminal's text shows, newest first, kept only if they exist.
-  async find(term, pane) {
+  async scan(term, pane) {
     try {
       const on = term.includes("/") ? term.split("/")[0] : null;
       const cwd = pane?.cwd ?? focused()?.cwd ?? null;
       const read = await hc(["read", term, "--lines", String(LINES), "--json"]);
-      if (read?.code !== 0) return void (this.note = `Could not read this terminal: ${String(read?.stderr || `hc read exited ${read?.code}`).trim()}`);
+      if (read?.code !== 0) {
+        return { marks: [], note: `Could not read this terminal: ${String(read?.stderr || `hc read exited ${read?.code}`).trim()}`, whole: false, busy: false };
+      }
       // `--json` says how the pane was read; text that is not JSON is taken as the text itself.
-      let text = read.stdout ?? "", hint = null;
+      let text = read.stdout ?? "", hint = null, whole = true, busy = false;
       try {
         const j = JSON.parse(text);
-        if (j && typeof j.text === "string") ({ text } = j), (hint = j.complete === false ? partialNote(j.why) : null);
+        if (j && typeof j.text === "string") {
+          ({ text } = j);
+          if (j.complete === false) {
+            whole = false;
+            hint = partialNote(j.why);
+            busy = BUSY.has(j.why);
+          }
+        }
       } catch {}
-      if (!cwd) return void (this.note = "No folder for this terminal");
+      if (!cwd) return { marks: [], note: "No folder for this terminal", whole: false, busy: false };
       // A path in output may be relative to the shell's folder or to the repo's root.
       const roots = [cwd];
       const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
@@ -207,7 +227,7 @@ export default class MdMenu extends View {
       for (const raw of markdownCandidates(text).reverse())
         for (const path of raw.startsWith("~/") ? [raw] : resolve(raw, roots, ""))
           if (path && !args.includes(path)) args.push(path);
-      if (!args.length) return void (this.note = hint ?? "No Markdown files in this terminal");
+      if (!args.length) return { marks: [], note: hint ?? "No Markdown files in this terminal", whole, busy };
       // One process for every check, printing `printed<TAB>resolved` for the files that exist:
       // `[ -f ]` exits 1 when the last one isn't, so read stdout only.
       const seen = await exec(
@@ -225,11 +245,62 @@ export default class MdMenu extends View {
         const path = live.get(arg);
         if (path && !found.some((f) => f.path === path)) found.push({ path, rel: label(path, cwd) });
       }
-      this.marks = found.slice(0, OFFER).map((f) => ({ ...f, on }));
-      this.note = this.marks.length ? hint : hint ?? "No Markdown files in this terminal";
+      const marks = found.slice(0, OFFER).map((f) => ({ ...f, on }));
+      return { marks, note: marks.length ? hint : hint ?? "No Markdown files in this terminal", whole, busy };
     } catch (e) {
-      this.note = String(e?.message ?? e);
+      return { marks: [], note: String(e?.message ?? e), whole: false, busy: false };
     }
+  }
+
+  watch(term, pane, cx) {
+    let ticks = 0;
+    this.wait = cx.timer.every(AGAIN_EVERY, (cx) => {
+      if (this.closed || !this.wait) return;
+      const row = terminals().find((t) => t.address === term);
+      if (row && BUSY.has(row.status)) {
+        if (++ticks < AGAIN_TICKS) return;
+        this.wait.cancel();
+        this.wait = null;
+        return;
+      }
+      this.wait.cancel();
+      this.wait = null;
+      if (!row) return;
+      this.reread(term, pane, cx);
+    });
+  }
+
+  reread(term, pane, cx) {
+    this.searching = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const next = await this.scan(term, pane);
+      if (this.closed) return;
+      this.searching = false;
+      if (next.whole) this.replaceMarks(next);
+      cx.notify();
+    });
+  }
+
+  replaceMarks(next) {
+    const picked = this.rows()[this.at]?.md ?? null;
+    let marks = next.marks;
+    if (picked) {
+      let idx = marks.findIndex((m) => m.path === picked.path);
+      if (idx === -1) {
+        marks = [...marks.slice(0, OFFER - 1), picked];
+        idx = marks.length - 1;
+      }
+      this.at = items(props(), this.git).length + idx;
+    }
+    this.marks = marks;
+    this.note = marks.length ? null : next.note;
+  }
+
+  close() {
+    this.closed = true;
+    this.wait?.cancel();
+    this.wait = null;
   }
 
   // Menu items first, then the Markdown files; `at` walks both.
@@ -249,6 +320,8 @@ export default class MdMenu extends View {
 
   // A popup closes only once the work is started: closing it ends its tasks.
   openMark(mark, cx) {
+    this.wait?.cancel();
+    this.wait = null;
     const overlay = props()?.overlay;
     cx.spawn(async (cx) => {
       await this.reveal(mark.path, mark.on, cx);
@@ -307,7 +380,7 @@ export default class MdMenu extends View {
   renderMenu(cx) {
     const t = theme();
     const list = items(props(), this.git);
-    const rows = this.rows();
+    const line = this.searching ? "Searching…" : this.note;
     const commandRow = (it, i) =>
       v_flex()
         .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
@@ -341,7 +414,7 @@ export default class MdMenu extends View {
         .text_color(t.foreground)
         .when(at === this.at, (el) => el.bg(t.selected))
         .hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => this.choose(at, cx))
+        .on_click((_e, cx) => this.openMark(md, cx))
         .child(svg("mods/workspace-chrome/file-text.svg").size(14).flex_none().text_color(t.muted))
         .child(div().flex_1().min_w(0).truncate().child(md.rel))
         .when(Boolean(md.on), (el) => el.child(div().text_size(11).text_color(t.dim).child(md.on)));
@@ -355,8 +428,9 @@ export default class MdMenu extends View {
       .bg(t.popover)
       .text_size(12.8)
       .on_key_down((e, cx) => {
-        if (e.key === "down") this.at = (this.at + 1) % Math.max(1, rows.length);
-        else if (e.key === "up") this.at = (this.at + Math.max(1, rows.length) - 1) % Math.max(1, rows.length);
+        const n = Math.max(1, this.rows().length);
+        if (e.key === "down") this.at = (this.at + 1) % n;
+        else if (e.key === "up") this.at = (this.at + n - 1) % n;
         else if (e.key === "enter") this.choose(this.at, cx);
         else if (e.key === "escape") closeOverlay(props().overlay);
         else return;
@@ -369,10 +443,10 @@ export default class MdMenu extends View {
               div().mx(7).my(4).h(1).bg(t.border),
               div().px(8).py(3).text_size(11).text_color(t.dim).child("Markdown in this terminal"),
               ...this.marks.map(markRow),
-              ...(this.note ? [div().px(8).py(3).text_size(11).text_color(t.dim).child(this.note)] : []),
+              ...(line ? [div().px(8).py(3).text_size(11).text_color(t.dim).child(line)] : []),
             ]
-          : this.searching || this.note
-            ? [div().mx(7).my(4).h(1).bg(t.border), div().px(8).py(3).text_size(11).text_color(t.dim).child(this.searching ? "Searching…" : this.note)]
+          : line
+            ? [div().mx(7).my(4).h(1).bg(t.border), div().px(8).py(3).text_size(11).text_color(t.dim).child(line)]
             : []),
       ]);
   }
