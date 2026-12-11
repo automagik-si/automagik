@@ -91,9 +91,8 @@ let ready = false
 // The update the title bar shows ({ version, state, percent }), once there is one.
 let update = null
 let updates = null
-// The person's Automagik ID sign-in (RFC 0024 delivery 1; sign-in.js, account.js). Off unless
-// <home>/signin.json turns it on, and the app ships no issuer or client id of its own. The
-// access token stays in this process; only status crosses the page's bridge.
+// The person's Automagik ID sign-in (sign-in.js, account.js). The access token stays in this
+// process; only status crosses the page's bridge.
 let account = null
 // The plugin lane (lane.js): plugins staged for the next start, this start's trial, and where
 // the profile and DSH's own version are.
@@ -374,23 +373,12 @@ async function launch() {
   })
 }
 
-// The person's sign-in (sign-in.js, account.js): constructed once, after app ready. With the
-// setting off (the default) no store is opened, no browser is opened, no listener is made and no
-// request leaves; the page only ever sees a status. A secure-token store is created when the
-// setting is on, so Linux's fixed-key fallback is detected by C1.1 and the person is told why
-// they will sign in again at each launch.
+// Constructed once after app ready. When enabled, startup only contacts the provider to restore
+// a saved sign-in. The browser and callback listener are opened by an interactive sign-in.
 const signInLog = line => { try { appendFileSync(join(home, 'logs', 'signin.log'), `${new Date().toISOString()} ${line}\n`) } catch {} }
 function startAccount() {
-  let settings
-  try {
-    settings = readSignInSettings(signInFileOf(home))
-  } catch {
-    settings = { enabled: false, issuer: null, clientId: null, problem: null }
-  }
-  // account-wiring.js makes the store and the flow only when the setting is on and complete, so
-  // with the default (off) nothing here reads safeStorage, binds a port or opens a browser.
   account = beginAccount({
-    settings,
+    settings: readSignInSettings(signInFileOf(home)),
     safeStorage,
     userData: app.getPath('userData'),
     platform: process.platform,

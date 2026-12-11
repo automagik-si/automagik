@@ -1,11 +1,12 @@
 // Acceptance for RFC 0024 delivery 1 / C1.2 (#906), written from the issue and the RFC rather
 // than from sign-in.js's own tests: the throwaway provider, the OIDC negatives, the second
-// loopback request, `automagik://`, the setting off by default, and the page never holding a
+// loopback request, `automagik://`, the default account at launch, and the page never holding a
 // token. It imports only the public API, and its provider, keys and "browser" are its own.
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, randomUUID, sign as signJwt } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
+import { Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -71,7 +72,7 @@ async function provider(t, { broken = {}, mint = null, authorizeWith = null, tok
         grant_types_supported: ['authorization_code', 'refresh_token'],
         code_challenge_methods_supported: broken.noPkce ? ['plain'] : ['S256'],
         token_endpoint_auth_methods_supported: ['none'],
-        scopes_supported: ['openid'],
+        scopes_supported: ['openid', 'profile', 'offline_access'],
       })
     }
     if (url.pathname === '/jwks') return send(200, { keys: [signing.jwk] })
@@ -163,17 +164,28 @@ const refused = async promise => {
 }
 
 test('acceptance 1: against a throwaway provider a sign-in completes, on a port the app bound first', async t => {
-  const first = await provider(t)
+  const first = await provider(t, {
+    mint: ({ origin, clientId, nonce, now }) => ({
+      iss: origin, sub: 'acceptance-person', aud: clientId, exp: now + 300, iat: now, nonce,
+      name: 'Example Person', picture: `${origin}/avatars/person`,
+      'https://id.automagik.si/linked_verified_domain': 'example.test',
+      'https://id.automagik.si/sign_in_method': 'github',
+    }),
+  })
   const flow = flowOf(t, first)
-  const result = await flow.signIn()
-  assert.equal(result.claims.sub, 'acceptance-person')
-  assert.equal(result.claims.aud, CLIENT)
-  assert.ok(result.accessToken && result.refreshToken)
+  const account = createAccount({ settings: { enabled: true, issuer: first.origin }, flow })
+  const result = await account.signIn()
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.status, {
+    enabled: true, signedIn: true, name: 'Example Person', email: null,
+    picture: `${first.origin}/avatars/person`, verifiedDomain: 'example.test', signInMethod: 'github',
+    accountUrl: `${first.origin}/account`, reason: null, secureStore: null,
+  })
 
   const query = first.seen.authorize[0]
   assert.match(query.redirect_uri, /^http:\/\/127\.0\.0\.1:\d+\/callback$/)
   assert.equal(query.redirect_uri, `http://127.0.0.1:${new URL(query.redirect_uri).port}/callback`)
-  assert.equal(query.scope, 'openid')
+  assert.equal(query.scope, 'openid profile offline_access')
   assert.equal(query.code_challenge_method, 'S256')
 
   // A second sign-in binds its own port: no fixed port is promised.
@@ -298,35 +310,32 @@ test('acceptance 4: automagik:// still only opens, and never carries a code or a
   assert.doesNotMatch(source, /deeplink|registerSchemes|setAsDefaultProtocolClient/)
 })
 
-test('acceptance 5: the setting is off by default, with no issuer or client id of the app\'s own', async (t) => {
+test('acceptance 5: the default account waits for a sign-in when no token is saved', async (t) => {
   const dir = tempDir(t)
-  assert.deepEqual(readSignInSettings(settingsFileOf(dir)), { enabled: false, issuer: null, clientId: null, problem: null })
-
-  // The default is not a hidden default: nothing in the source names an issuer or a client id.
-  for (const file of ['sign-in.js', 'account.js']) {
-    const source = readFileSync(fileURLToPath(new URL(`../src/${file}`, import.meta.url)), 'utf8')
-    assert.doesNotMatch(source, /automagik-desktop|id\.example|https:\/\/[a-z]/i, file)
-  }
-
-  // With the setting off, the wiring builds no flow and no store: safeStorage is not read, no
-  // port is bound, no browser opens and no file is written.
-  const calls = { backends: 0, availability: 0 }
+  const settings = readSignInSettings(settingsFileOf(dir))
   const safeStorage = {
-    getSelectedStorageBackend() { calls.backends += 1; return 'gnome_libsecret' },
-    isEncryptionAvailable() { calls.availability += 1; return true },
+    getSelectedStorageBackend: () => 'gnome_libsecret',
+    isEncryptionAvailable: () => true,
   }
-  let opened = 0
-  const built = startAccount({
-    settings: readSignInSettings(settingsFileOf(dir)), safeStorage, userData: dir,
-    openExternal: async () => { opened += 1 },
+  const listen = t.mock.method(Server.prototype, 'listen', () => { throw new Error('unexpected listener') })
+  const fetch = t.mock.fn(async () => { throw new Error('test discovery stops here') })
+  const openExternal = t.mock.fn(async () => {})
+  const { account } = startAccount({
+    settings, safeStorage, userData: dir, platform: 'linux', fetch, openExternal,
   })
-  assert.equal(built.store, null)
-  assert.equal(built.flow, null)
-  assert.equal(built.account.status().enabled, false)
-  assert.equal((await built.account.signIn()).ok, false)
-  assert.deepEqual(calls, { backends: 0, availability: 0 })
-  assert.equal(opened, 0)
+  t.after(() => account.close())
+  const status = await account.start()
+  assert.equal(status.enabled, true)
+  assert.equal(status.signedIn, false)
+  assert.equal(status.accountUrl, 'https://id.automagik.si/account')
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.equal(listen.mock.callCount(), 0)
+  assert.equal(openExternal.mock.callCount(), 0)
   assert.deepEqual(readdirSync(dir), [])
+
+  await account.signIn()
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls[0].arguments[0], 'https://id.automagik.si/api/auth/.well-known/openid-configuration')
 })
 
 test('acceptance 6: the page holds no token, and the bridge has no way to ask for one', () => {

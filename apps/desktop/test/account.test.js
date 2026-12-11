@@ -1,7 +1,7 @@
 // The desktop's signed-in person (src/account.js): what the page may see, what the secure store
 // keeps, and what a launch does with a saved refresh token. The flow and the store are fakes
 // here; the real flow is exercised in sign-in.test.js and the real store in
-// secure-tokens.test.js. The setting is off by default, and an off account must touch nothing.
+// secure-tokens.test.js. An opted-out account must touch nothing.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -79,7 +79,8 @@ test('the setting off: no flow, no store, no listener, and the status says so', 
   const store = fakeStore()
   const account = createAccount({ settings: OFF, flow, store })
   assert.deepEqual(account.status(), {
-    enabled: false, signedIn: false, name: null, email: null, reason: DISABLED_REASON, secureStore: null,
+    enabled: false, signedIn: false, name: null, email: null, picture: null, verifiedDomain: null,
+    signInMethod: null, accountUrl: null, reason: DISABLED_REASON, secureStore: null,
   })
   assert.deepEqual(await account.signIn(), { ok: false, reason: DISABLED_REASON, status: account.status() })
   await account.start()
@@ -103,20 +104,32 @@ test('a setting that is on but has no issuer or client id is refused, not defaul
 })
 
 test('a sign-in shows only the display claims and the store keeps only the refresh token', async () => {
-  const result = tokensOf()
+  const claims = {
+    sub: 'person-1', name: 'Ada', email: 'ada@example.test',
+    picture: `${ISSUER}/avatars/person-1`, verifiedDomain: 'example.test', signInMethod: 'passkey',
+    idToken: 'synthetic-id-token', code: 'synthetic-code', verifier: 'synthetic-verifier',
+  }
+  const result = tokensOf({ claims })
   const flow = fakeFlow({ result })
   const store = fakeStore()
-  const account = createAccount({ settings: ON, flow, store })
+  const changes = []
+  const account = createAccount({ settings: ON, flow, store, onDirty: status => changes.push(status) })
   const answered = await account.signIn()
   assert.equal(answered.ok, true)
   const status = answered.status
   assert.deepEqual(status, {
-    enabled: true, signedIn: true, name: 'Ada', email: 'ada@example.test', reason: null,
+    enabled: true, signedIn: true, name: 'Ada', email: 'ada@example.test',
+    picture: `${ISSUER}/avatars/person-1`, verifiedDomain: 'example.test', signInMethod: 'passkey',
+    accountUrl: `${ISSUER}/account`, reason: null,
     secureStore: { secure: true, backend: 'gnome_libsecret', reason: null },
   })
+  assert.deepEqual(account.status(), status)
+  assert.deepEqual(changes, [status])
   // No token, code or verifier is anywhere in what the page may see.
   const shown = JSON.stringify(status)
-  for (const secret of [result.accessToken, result.refreshToken]) assert.equal(shown.includes(secret), false)
+  for (const secret of [result.accessToken, result.refreshToken, claims.idToken, claims.code, claims.verifier]) {
+    assert.equal(shown.includes(secret), false)
+  }
   assert.deepEqual([...store.memory.values()], [result.refreshToken])
   assert.deepEqual(store.calls, { load: 0, rotate: 1, clear: 0 })
   assert.equal(flow.calls.signIn, 1)

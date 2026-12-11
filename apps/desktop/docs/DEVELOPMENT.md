@@ -53,20 +53,22 @@ downloads the build for this machine from this repository's releases, checks it 
   | `logs/dsh.log`, `logs/update.log` | dsh's output, and the update checks |
 
   It is apart from a dsh you already run (`~/.dsh`) and from the Bot team installed into that dsh (`~/.automagik/bots`). The app sets no `OMNI_HOME`: an Omni sandbox and the Bun Omni's channels download are in Omni's own `~/.omni`.
-- Signing in to a remote Automagik service (`src/sign-in.js`, `src/account.js`) is off unless
-  `~/.automagik/desktop/signin.json` turns it on: `{ "enabled": true, "issuer": "https://…",
-  "clientId": "…" }`. The app ships no issuer, client id or host of its own; with the file missing,
-  `enabled` false, or either value blank, there is no listener, no browser and no token store;
-  the store is opened only when the setting is on and names both values.
+- Automagik ID sign-in is enabled by default with issuer `https://id.automagik.si/api/auth`
+  and client ID `automagik-desktop`. On launch it contacts the issuer only when restoring a
+  saved refresh token. The browser and loopback listener wait until the person selects **Sign in**.
+  Set `{ "enabled": false }` in `~/.automagik/desktop/signin.json` to disable sign-in, or set
+  `{ "enabled": true, "issuer": "https://…", "clientId": "…" }` to use another provider.
+  Unreadable or invalid settings disable the account and report the configuration problem.
   It uses the system browser with PKCE (S256), `state` and `nonce`, an exact
   `http://127.0.0.1:<port>/callback` bound before the browser opens and closed after one request
   or a few minutes, and checks the ID token's issuer, audience, expiry and nonce. The access token
-  stays in the main process; the rotating refresh token goes to `safeStorage`
+  stays in the main process. Sign-in requests `openid profile offline_access` and the rotating
+  refresh token goes to `safeStorage`
   (`src/secure-tokens.js`), or nowhere on a Linux desktop without a secret store, where the person
-  signs in again each launch. The page sees only `window.omniDesktop.account`'s status — never a
-  token, a code or a verifier — and `automagik://` never carries one. Cloud sign-in stays off per
-  OS until the delivery-H mask exists (RFC 0024, Q17): delivery 1 keeps this setting off, and
-  delivery 5 switches it on.
+  signs in again each launch. `window.omniDesktop.account.status()` exposes display fields
+  from the verified ID token, including a same-origin avatar, and the provider's account page URL.
+  Tokens, authorization codes and PKCE verifiers stay in the main process and off the
+  `automagik://` deep link.
 - The window is a plain page: context isolation and the renderer sandbox are on, there is no Node in it, it stays on dsh's origin, and web links (a `wa.me` link, docs) open in your browser. Other schemes are refused.
 - The window's own frame (`src/shell.html`, `shell.css`: the title bar, the update notice and the splash while dsh starts) wears the clay theme of the app inside, light or dark as the system is set (`prefers-color-scheme`). Before dsh's page paints, it and macOS's window show the clay table (`frame.js` `TABLE`, from Electron's `nativeTheme`), so a light system sees no dark flash. macOS has no vibrancy: clay is matte. Manrope and DM Sans are bundled in `src/fonts` with their licences (SIL OFL 1.1).
 - Linux sandbox: Chromium needs user namespaces or a setuid helper, and Ubuntu 24.04+ restricts user namespaces. The deb installs an AppArmor profile that allows them for the app, so the window is sandboxed. An AppImage cannot carry one; on such a system its launcher runs without the sandbox and says so on stderr. Prefer the deb there.

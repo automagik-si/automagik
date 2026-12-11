@@ -4,9 +4,8 @@
 // never shows the sign-in page in its own window and never embeds a browser for it, and the
 // `automagik://` scheme stays open-only: no code or token ever travels on a deep link.
 //
-// The setting is <home>/signin.json, off by default and shipped with no issuer, client id or
-// host of its own (RFC 0024, Contracts: placeholders, never a default config). Delivery 1
-// ships the flow behind that switch with no Cloud switched on; delivery 5 turns it on per OS.
+// Automagik ID is the default provider. <home>/signin.json can switch sign-in off or select
+// another provider.
 //
 // This module is the protocol only. It stores nothing: main.js passes its fetch, the system
 // browser's opener and the clock, and account.js keeps what a sign-in returned. Nothing here
@@ -23,13 +22,19 @@ import { join } from 'node:path'
 export const SETTINGS_FILE = 'signin.json'
 export const settingsFileOf = home => join(home, SETTINGS_FILE)
 
+export const DEFAULT_ISSUER = 'https://id.automagik.si/api/auth'
+export const DEFAULT_CLIENT_ID = 'automagik-desktop'
+export const DEFAULT_SIGN_IN_SETTINGS = Object.freeze({
+  enabled: true, issuer: DEFAULT_ISSUER, clientId: DEFAULT_CLIENT_ID, problem: null,
+})
+
 /** The exact loopback redirect (RFC 8252): the IP literal, never a name, and one path. */
 export const CALLBACK_HOST = '127.0.0.1'
 export const CALLBACK_PATH = '/callback'
 export const callbackUrlOf = port => `http://${CALLBACK_HOST}:${port}${CALLBACK_PATH}`
 
 /** The authorization request's scope. Refresh-token retention is the server's business. */
-export const SCOPE = 'openid'
+export const SCOPE = 'openid profile offline_access'
 
 /** How long the browser has to come back: one request, or a few minutes. */
 export const SIGN_IN_TIMEOUT_MS = 3 * 60 * 1000
@@ -113,9 +118,8 @@ export function issuerProblem(address) {
 }
 
 /**
- * The person's sign-in setting from `file`, `{ enabled, issuer, clientId }`. A missing or
- * unreadable file means off. Off is the default: an absent `enabled` is off, and switching it
- * on without both an issuer and a client id is a problem, never a silent default.
+ * Default to Automagik ID when the file is missing. An existing file controls the account:
+ * `enabled: true` requires a valid issuer and client id, and unreadable settings fail closed.
  */
 export function readSignInSettings(file, read = readFileSync) {
   const off = problem => ({ enabled: false, issuer: null, clientId: null, problem: problem ?? null })
@@ -123,7 +127,7 @@ export function readSignInSettings(file, read = readFileSync) {
   try {
     saved = JSON.parse(read(file, 'utf8'))
   } catch (error) {
-    if (error?.code === 'ENOENT') return off()
+    if (error?.code === 'ENOENT') return DEFAULT_SIGN_IN_SETTINGS
     return off('The sign-in setting could not be read.')
   }
   if (saved === null || typeof saved !== 'object' || Array.isArray(saved)) return off('The sign-in setting is not an object.')
@@ -134,6 +138,25 @@ export function readSignInSettings(file, read = readFileSync) {
   const problem = issuerProblem(issuer)
   if (problem) return { enabled: true, issuer, clientId, problem: `Sign-in is switched on, but ${problem}.` }
   return { enabled: true, issuer, clientId, problem: null }
+}
+
+const DOMAIN_NAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/
+const domainName = value => typeof value === 'string' && DOMAIN_NAME.test(value) ? value : null
+const SIGN_IN_METHODS = ['passkey', 'google', 'microsoft', 'github', 'whatsapp']
+
+function pictureOf(value, issuer) {
+  if (typeof value !== 'string') return null
+  const provider = new URL(issuer)
+  let picture
+  try {
+    picture = new URL(value)
+  } catch {
+    return null
+  }
+  const allowedProtocol = picture.protocol === 'https:' ||
+    (picture.protocol === 'http:' && isLoopbackHost(provider.hostname))
+  if (!allowedProtocol || picture.origin !== provider.origin || picture.username || picture.password) return null
+  return picture.href
 }
 
 /**
@@ -305,7 +328,16 @@ export function createSignInFlow({
     if (!Number.isFinite(payload.iat) || payload.iat > at + CLOCK_SKEW_SECONDS) throw refusal('issued', 'the ID token is not valid yet')
     if (nonce !== null && !sameText(payload.nonce, nonce)) throw refusal('nonce', 'the ID token is for another request')
     if (typeof payload.sub !== 'string' || payload.sub === '') throw refusal('subject', 'the ID token names no person')
-    return payload
+    const method = payload['https://id.automagik.si/sign_in_method']
+    return {
+      sub: payload.sub,
+      name: typeof payload.name === 'string' ? payload.name : null,
+      email: typeof payload.email === 'string' ? payload.email : null,
+      picture: pictureOf(payload.picture, issuer),
+      verifiedDomain: domainName(payload['https://id.automagik.si/verified_domain']) ??
+        domainName(payload['https://id.automagik.si/linked_verified_domain']),
+      signInMethod: SIGN_IN_METHODS.includes(method) ? method : null,
+    }
   }
 
   async function tokenRequest(body) {
