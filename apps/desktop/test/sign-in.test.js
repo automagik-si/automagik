@@ -1,8 +1,8 @@
 // The RFC 8252 sign-in flow (src/sign-in.js) against a throwaway provider on loopback: a real
 // HTTP server that publishes discovery, authorizes, trades the code and serves its keys. The
 // "browser" is a few lines of fetch, so the loopback redirect is exercised for real, and each
-// test gets its own provider and its own key on its own ephemeral port. No real host, issuer or
-// client id appears here (RFC 0024, contracts: placeholders only, also in tests).
+// test gets its own provider and its own key on its own ephemeral port. Default settings are
+// checked without connecting to Automagik ID.
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, randomUUID, sign as signJwt } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -72,7 +72,7 @@ async function startProvider(t, overrides = {}) {
         grant_types_supported: ['authorization_code', 'refresh_token'],
         code_challenge_methods_supported: ['S256'],
         token_endpoint_auth_methods_supported: ['none'],
-        scopes_supported: ['openid', 'offline_access'],
+        scopes_supported: ['openid', 'profile', 'offline_access'],
         ...(overrides.discovery ?? {}),
       }
       return json(response, 200, document)
@@ -216,26 +216,28 @@ function rawRequest(port, host, path) {
   })
 }
 
-test('the setting is off by default: a missing file, a bad file, or no issuer and client id', (t) => {
+test('a missing setting uses Automagik ID and an invalid setting fails closed', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'automagik-signin-settings-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const file = settingsFileOf(dir)
   assert.equal(file, join(dir, 'signin.json'))
-  assert.deepEqual(readSignInSettings(file), { enabled: false, issuer: null, clientId: null, problem: null })
+  assert.deepEqual(readSignInSettings(file), {
+    enabled: true, issuer: 'https://id.automagik.si/api/auth', clientId: 'automagik-desktop', problem: null,
+  })
 
+  const unreadable = { enabled: false, issuer: null, clientId: null, problem: 'The sign-in setting could not be read.' }
   writeFileSync(file, '{ not json')
-  const bad = readSignInSettings(file)
-  assert.equal(bad.enabled, false)
-  assert.match(bad.problem, /could not be read/)
+  assert.deepEqual(readSignInSettings(file), unreadable)
+  assert.deepEqual(readSignInSettings(file, () => { throw Object.assign(new Error(), { code: 'EACCES' }) }), unreadable)
 
   writeFileSync(file, JSON.stringify({ enabled: true }))
   const missing = readSignInSettings(file)
   assert.equal(missing.enabled, true)
   assert.equal(missing.issuer, null)
-  assert.match(missing.problem, /no issuer and client id/)
+  assert.equal(missing.problem, 'Sign-in is switched on, but the setting names no issuer and client id.')
 
   writeFileSync(file, JSON.stringify({ enabled: false, issuer: 'https://id.example', clientId: 'x' }))
-  assert.equal(readSignInSettings(file).enabled, false)
+  assert.deepEqual(readSignInSettings(file), { enabled: false, issuer: null, clientId: null, problem: null })
 
   writeFileSync(file, JSON.stringify({ enabled: true, issuer: 'https://id.example/', clientId: 'x' }))
   assert.match(readSignInSettings(file).problem, /trailing slash/)
@@ -267,9 +269,9 @@ test('a sign-in completes: exact loopback redirect, S256, state, nonce, and the 
   const flow = await flowFor(t, provider)
   const result = await flow.signIn()
 
-  assert.equal(result.claims.sub, 'person-1')
-  assert.equal(result.claims.iss, provider.origin)
-  assert.equal(result.claims.aud, CLIENT_ID)
+  assert.deepEqual(result.claims, {
+    sub: 'person-1', name: null, email: null, picture: null, verifiedDomain: null, signInMethod: null,
+  })
   assert.ok(result.accessToken.startsWith('access-'))
   assert.ok(result.refreshToken.startsWith('refresh-'))
   assert.ok(result.expiresAt > Date.now())
@@ -296,6 +298,53 @@ test('a sign-in completes: exact loopback redirect, S256, state, nonce, and the 
 
   // The listener closed with the one request.
   await assert.rejects(fetch(query.redirect_uri), () => true)
+})
+
+test('verified claims keep same-origin avatars and supported display values', async t => {
+  const issuer = 'https://id.example/api/auth'
+  const origin = new URL(issuer).origin
+  const { privateKey, jwk } = makeKey()
+  const now = Math.floor(Date.now() / 1000)
+  const verifiedDomain = 'https://id.automagik.si/verified_domain'
+  const linkedDomain = 'https://id.automagik.si/linked_verified_domain'
+  const signInMethod = 'https://id.automagik.si/sign_in_method'
+  const cases = [
+    [`${origin}/avatars/person`, 'example.test', 'linked.test', 'passkey', `${origin}/avatars/person`, 'example.test', 'passkey'],
+    ['https://images.example/avatars/person', 'UPPER.test', 'linked.test', 'password', null, 'linked.test', null],
+    ['http://id.example/avatars/person', '-invalid.test', 'also_invalid.test', 42, null, null, null],
+    ['blob:https://id.example/avatar', null, null, null, null, null, null],
+    ['https://user:password@id.example/avatars/person', null, null, null, null, null, null],
+  ]
+  let idToken
+  const discovery = {
+    issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks`,
+    response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'],
+    code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'],
+    scopes_supported: ['openid', 'profile', 'offline_access'],
+  }
+  const flow = createSignInFlow({
+    settings: { enabled: true, issuer, clientId: CLIENT_ID },
+    openExternal: () => assert.fail('refresh must not open a browser'),
+    async fetch(url) {
+      if (url === discovery.token_endpoint) return Response.json({ access_token: 'new-access', id_token: idToken })
+      if (url === discovery.jwks_uri) return Response.json({ keys: [jwk] })
+      assert.equal(url, `${issuer}/.well-known/openid-configuration`)
+      return Response.json(discovery)
+    },
+  })
+  t.after(() => flow.close())
+  for (const [picture, primary, linked, method, expectedPicture, expectedDomain, expectedMethod] of cases) {
+    idToken = jwt({ alg: 'EdDSA', kid: jwk.kid }, {
+      iss: issuer, sub: 'person-1', aud: CLIENT_ID, exp: now + 300, iat: now,
+      name: 'Example Person', email: 'person@example.test', picture,
+      [verifiedDomain]: primary, [linkedDomain]: linked, [signInMethod]: method,
+    }, privateKey)
+    const result = await flow.refresh('saved-refresh')
+    assert.deepEqual(result.claims, {
+      sub: 'person-1', name: 'Example Person', email: 'person@example.test',
+      picture: expectedPicture, verifiedDomain: expectedDomain, signInMethod: expectedMethod,
+    }, picture)
+  }
 })
 
 test('a second loopback request is refused: the port closes after the first', async t => {

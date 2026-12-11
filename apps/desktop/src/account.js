@@ -1,12 +1,10 @@
 // The person signed in to Automagik Cloud or a remote self-hosted instance, in the desktop's main
 // process only. The access token lives here, in memory, and never crosses the IPC bridge or
 // reaches a page; the refresh token goes to C1.1's secure store (secure-tokens.js) and nothing
-// else is written. The page sees this module's `status()` and nothing more: whether the setting
-// is on, whether someone is signed in, the display name and email the ID token carries (display
-// only, never a key), why not, and whether the desktop has a secure store.
+// else is written. The page sees this module's `status()`: whether someone is signed in, the
+// verified token's display fields, the account page URL, and the secure store's availability.
 //
-// Signing in is off unless <home>/signin.json turns it on (sign-in.js readSignInSettings), and
-// this module does nothing at all when it is off: no listener, no browser, no store, no network.
+// With sign-in disabled this module uses no listener, browser, store or network.
 // A saved refresh token is used at the next launch; it rotates on each use and a rotated one
 // presented again revokes the family on the server, so only the newest is stored. On a desktop
 // with no secure store (Linux without a Secret Service) the token stays in memory, the person
@@ -34,13 +32,17 @@ export const REFRESH_EARLY_MS = 30 * 1000
 const text = value => (typeof value === 'string' ? value : null)
 
 /** The sign-in status the page may see. It never carries a token, a code or a verifier. */
-const statusOf = ({ enabled, hasSession, claims, reason, store }) => ({
+const statusOf = ({ enabled, hasSession, claims, accountUrl, reason, store }) => ({
   enabled,
   // A session is a live access token, not the ID token's display claims: a provider may answer a
   // refresh without an ID token, and the person is still signed in.
   signedIn: hasSession === true,
   name: text(claims?.name),
   email: text(claims?.email),
+  picture: text(claims?.picture),
+  verifiedDomain: text(claims?.verifiedDomain),
+  signInMethod: text(claims?.signInMethod),
+  accountUrl,
   reason: reason ?? null,
   secureStore: store ? { secure: store.secure === true, backend: text(store.backend), reason: text(store.reason) } : null,
 })
@@ -87,6 +89,7 @@ const reasonFor = (error) => {
 export function createAccount({ settings, flow = null, store = null, now = Date.now, log = () => {}, onDirty = () => {} } = {}) {
   const enabled = settings?.enabled === true && !settings.problem && flow?.enabled === true
   const issuer = enabled ? settings.issuer : null
+  const accountUrl = issuer ? new URL('/account', issuer).href : null
   let access = null // { token, expiresAt }
   let refreshToken = null
   let claims = null
@@ -102,7 +105,7 @@ export function createAccount({ settings, flow = null, store = null, now = Date.
   // Signed in while the access token works, or while a refresh token can renew it. An expired
   // access token with no refresh token is not a session.
   const signedInNow = () => access !== null && (access.expiresAt > now() || (typeof refreshToken === 'string' && refreshToken !== ''))
-  const status = () => statusOf({ enabled, hasSession: signedInNow(), claims, reason, store: enabled ? store : null })
+  const status = () => statusOf({ enabled, hasSession: signedInNow(), claims, accountUrl, reason, store: enabled ? store : null })
   const dirty = () => { try { onDirty(status()) } catch (error) { log(`account: a status listener failed (${error?.code ?? 'error'})`) } }
 
   /** The tokens just issued become this session; the refresh token alone is persisted. */

@@ -547,10 +547,11 @@ test('the app\'s pages send web links to the system browser; a Bot view keeps it
 
   const page = contentsOf({})
   assert.equal(guard(page), true)
-  assert.deepEqual(page.openHandler({ url: 'https://example.com/' }), { action: 'deny' })
+  const accountUrl = 'https://id.automagik.si/account'
+  assert.deepEqual(page.openHandler({ url: accountUrl }), { action: 'deny' })
   assert.equal(navigate(page, 'https://example.com/next'), true)
   assert.equal(navigate(page, `${origin}/session/1`), false)
-  assert.deepEqual(opened, ['https://example.com/', 'https://example.com/next'])
+  assert.deepEqual(opened, [accountUrl, 'https://example.com/next'])
 
   // A Bot view gets none of it: its links and redirects stay in the view, nothing opens outside.
   const bot = contentsOf(botSession)

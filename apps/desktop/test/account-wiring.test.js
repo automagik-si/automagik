@@ -1,18 +1,18 @@
 // The wiring seam between main.js and the sign-in account (src/account-wiring.js). Its one job
-// that matters here: with <home>/signin.json off (the default) or incomplete, no secure-token
+// that matters here: with <home>/signin.json off or incomplete, no secure-token
 // store is constructed, so safeStorage is not read, no file is written, and no flow exists.
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { startAccount } from '../src/account-wiring.js'
 import { DISABLED_REASON } from '../src/account.js'
+import { readSignInSettings, settingsFileOf } from '../src/sign-in.js'
 
 const ISSUER = 'https://id.example'
 const ON = Object.freeze({ enabled: true, issuer: ISSUER, clientId: 'desktop-client', problem: null })
-const OFF = Object.freeze({ enabled: false, issuer: null, clientId: null, problem: null })
 
 function temporaryFolder(t) {
   const dir = mkdtempSync(join(tmpdir(), 'automagik-account-wiring-'))
@@ -44,10 +44,15 @@ const openExternal = async () => {}
 
 test('the setting off builds no store and no flow, and never reads safeStorage', async (t) => {
   const dir = temporaryFolder(t)
+  const file = settingsFileOf(dir)
+  writeFileSync(file, '{"enabled":false}')
   const safeStorage = fakeSafeStorage()
   let opened = 0
+  let fetched = 0
   const { account, store, flow } = startAccount({
-    settings: OFF, safeStorage, userData: dir, platform: 'linux', openExternal: async () => { opened += 1 },
+    settings: readSignInSettings(file), safeStorage, userData: dir, platform: 'linux',
+    openExternal: async () => { opened += 1 },
+    fetch: async () => { fetched += 1 },
   })
   assert.equal(store, null)
   assert.equal(flow, null)
@@ -57,7 +62,8 @@ test('the setting off builds no store and no flow, and never reads safeStorage',
   await account.signIn()
   assert.deepEqual(safeStorage.calls, { backends: 0, availability: 0, encrypts: 0 })
   assert.equal(opened, 0)
-  assert.deepEqual(readdirSync(dir), [])
+  assert.equal(fetched, 0)
+  assert.deepEqual(readdirSync(dir), ['signin.json'])
 })
 
 test('an on-but-incomplete setting builds nothing either', async (t) => {
