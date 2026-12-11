@@ -4555,6 +4555,25 @@ var ZH2 = {
   "Paste the code on {host} and authorize.": "在 {host} 粘贴这个码并授权。",
   "Add another": "再添加一个",
   "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ、163、126、Gmail、iCloud 等 IMAP 邮箱",
+  "Bearer token (optional)": "Bearer 令牌（可选）",
+  "Header name": "请求头名称",
+  "Add header": "添加请求头",
+  "Environment variables": "环境变量",
+  "Variable name": "变量名称",
+  "Add variable": "添加变量",
+  "Name the connector": "请为连接器命名",
+  "Enter an address or a command": "请输入地址或命令",
+  "Close the quote in the command.": "请补全命令中的引号。",
+  "Enter a valid command and arguments.": "请输入有效的命令和参数。",
+  "Enter valid header names and values.": "请输入有效的请求头名称和值。",
+  "Use each header name only once.": "每个请求头名称只能使用一次。",
+  "This header cannot be set for a connector.": "无法为连接器设置此请求头。",
+  "Use either the bearer token field or an Authorization header.": "请在 Bearer 令牌字段和 Authorization 请求头中任选一种。",
+  "Enter a valid bearer token.": "请输入有效的 Bearer 令牌。",
+  "Enter valid environment variable names and values.": "请输入有效的环境变量名称和值。",
+  "Use each environment variable name only once.": "每个环境变量名称只能使用一次。",
+  "Authentication failed (HTTP 401). Check the server token or headers.": "身份验证失败（HTTP 401）。请检查服务器令牌或请求头。",
+  "Connector addresses must use https:// or loopback http://, without user information": "连接器地址必须使用 https:// 或本机回环 http:// 地址，且不能包含用户信息",
   "Other MCP server": "其他 MCP 服务器",
   "An address, a command, or one from Claude Desktop, Cursor, or VS Code": "填地址或命令，或从 Claude Desktop、Cursor、VS Code 导入",
   "Kind of server": "服务器类型",
@@ -29911,7 +29930,7 @@ function statusText3(connector) {
   if (connector.state === "connecting") return connector.pending ? t("Waiting for sign-in…") : t("Connecting…");
   if (connector.state === "needs-sign-in") return t("Sign in again");
   if (connector.state === "needs-client") return t("This service needs an app client ID");
-  if (connector.state === "error") return t("Could not connect: {error}", { error: connector.error ?? "" });
+  if (connector.state === "error") return t("Could not connect: {error}", { error: hostText(connector.error ?? "") });
   if (connector.state === "ready") {
     const who = connector.account ? t("Connected as {account}", { account: connector.account }) : t("Connected");
     return connector.tools > 0 ? `${who} · ${t("{count} tools", { count: connector.tools })}` : who;
@@ -30357,29 +30376,130 @@ function MailCatalogRow({ mail, actions }) {
     open ? (0, import_react56.createElement)(MailForm, { mail, actions, onClose: () => setOpen(false) }) : null
   );
 }
+var customFieldControls = (text2) => text2.includes("\0") || /[\r\n]/.test(text2);
+function customFormFields(rows2, headers) {
+  const fields = /* @__PURE__ */ new Map();
+  const names = /* @__PURE__ */ new Set();
+  const namePattern = headers ? /^[!#$%&'*+\-.^_`|~A-Za-z0-9]+$/ : /^[A-Za-z_][A-Za-z0-9_]*$/;
+  for (const { name, value } of rows2) {
+    if (name === "" && value === "") continue;
+    if (customFieldControls(name) || !namePattern.test(name) || customFieldControls(value)) {
+      return { error: headers ? t("Enter valid header names and values.") : t("Enter valid environment variable names and values.") };
+    }
+    const key = headers ? name.toLowerCase() : name;
+    if (names.has(key)) return { error: headers ? t("Use each header name only once.") : t("Use each environment variable name only once.") };
+    names.add(key);
+    fields.set(name, value);
+  }
+  return fields.size === 0 ? {} : { fields: Object.fromEntries(fields) };
+}
+function CustomFieldRows({ rows: rows2, setRows, disabled, nextId, label, nameLabel, addLabel }) {
+  const edit = (id, patch) => setRows((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item));
+  const append = () => {
+    const id = nextId.current++;
+    setRows((current) => [...current, { id, name: "", value: "" }]);
+  };
+  return (0, import_react56.createElement)(
+    "div",
+    { role: "group", "aria-label": label, className: "bt-provider-form" },
+    (0, import_react56.createElement)("span", { className: "bt-set-hint" }, label),
+    rows2.map(({ id, name, value }) => (0, import_react56.createElement)(
+      "div",
+      { key: id, role: "group", "aria-label": nameLabel, className: "bt-connector-form-row" },
+      (0, import_react56.createElement)(
+        "div",
+        { className: "bt-provider-pair" },
+        (0, import_react56.createElement)("input", { className: "bt-input", "aria-label": nameLabel, placeholder: nameLabel, disabled, spellCheck: false, autoComplete: "off", value: name, onChange: (e) => edit(id, { name: e.target.value }) }),
+        (0, import_react56.createElement)("label", { className: "bt-q-field bt-secret-field" }, (0, import_react56.createElement)(MaskedInput, { label: t("Value"), value, disabled, onChange: (value2) => edit(id, { value: value2 }) }))
+      ),
+      (0, import_react56.createElement)("button", { className: "bt-connector-link", type: "button", disabled, onClick: () => setRows((current) => current.filter((item) => item.id !== id)) }, t("Remove"))
+    )),
+    (0, import_react56.createElement)(
+      "div",
+      { className: "bt-secret-row-actions" },
+      (0, import_react56.createElement)("button", { className: "bt-soft bt-soft-sm", type: "button", disabled, onClick: append }, addLabel)
+    )
+  );
+}
 function AddMenu({ actions, run: run3 }) {
   const [kind, setKind] = (0, import_react56.useState)(null);
   const [name, setName] = (0, import_react56.useState)("");
   const [url, setUrl] = (0, import_react56.useState)("");
   const [command, setCommand] = (0, import_react56.useState)("");
+  const [args, setArgs] = (0, import_react56.useState)("");
+  const [token, setToken] = (0, import_react56.useState)("");
+  const [headers, setHeaders] = (0, import_react56.useState)([]);
+  const [env, setEnv] = (0, import_react56.useState)([]);
+  const [pending, setPending] = (0, import_react56.useState)(false);
+  const [error, setError] = (0, import_react56.useState)(null);
   const [found, setFound] = (0, import_react56.useState)(null);
   const [picked, setPicked] = (0, import_react56.useState)([]);
   const row2 = (0, import_react56.useRef)(null);
+  const nextId = (0, import_react56.useRef)(0);
+  const draft = (0, import_react56.useRef)(0);
+  const adding = (0, import_react56.useRef)(false);
   useMorph(row2, `${kind}:${found === null}`);
   const reset = () => {
+    draft.current++;
     setKind(null);
     setName("");
     setUrl("");
     setCommand("");
+    setArgs("");
+    setToken("");
+    setHeaders([]);
+    setEnv([]);
+    setError(null);
     setFound(null);
     setPicked([]);
   };
   const choose = (next) => {
     setKind(next);
+    setError(null);
     if (next === "import" && found === null) void Promise.resolve(actions.connectorImportScan()).then((list) => setFound(Array.isArray(list) ? list : list?.items ?? []), () => setFound([]));
   };
   const key = (item) => `${item.source}:${item.name}`;
   const ready = name.trim() !== "" && (kind === "url" ? url.trim() !== "" : command.trim() !== "");
+  const add = () => {
+    if (adding.current || !ready) return;
+    const address = kind === "url";
+    const { fields, error: error2 } = customFormFields(address ? headers : env, address);
+    if (error2 !== void 0) {
+      setError(error2);
+      return;
+    }
+    const payload = { name };
+    if (address) {
+      payload.url = url;
+      if (customFieldControls(token)) {
+        setError(t("Enter a valid bearer token."));
+        return;
+      }
+      if (token.trim() !== "") {
+        if (Object.keys(fields ?? {}).some((name2) => /^authorization$/i.test(name2))) {
+          setError(t("Use either the bearer token field or an Authorization header."));
+          return;
+        }
+        payload.token = token;
+      }
+      if (fields !== void 0) payload.headers = fields;
+    } else {
+      payload.command = command;
+      const argv = args.split(/\r?\n/).filter((line) => line !== "");
+      if (argv.length > 0) payload.args = argv;
+      if (fields !== void 0) payload.env = fields;
+    }
+    adding.current = true;
+    const attempt = draft.current;
+    setPending(true);
+    setError(null);
+    void run3(Promise.resolve().then(() => actions.connectorAdd(payload)), () => {
+      if (draft.current === attempt) reset();
+    }).finally(() => {
+      adding.current = false;
+      setPending(false);
+    });
+  };
   return (0, import_react56.createElement)(
     "div",
     { ref: row2, className: "bt-connector", "data-state": "off" },
@@ -30401,7 +30521,7 @@ function AddMenu({ actions, run: run3 }) {
       (0, import_react56.createElement)(
         Segmented,
         { label: t("Kind of server"), value: kind },
-        [["url", t("Address")], ["command", t("Command")], ["import", t("Import from other apps")]].map(([id, label]) => (0, import_react56.createElement)("button", { key: id, type: "button", "aria-pressed": kind === id, onClick: () => choose(id) }, label))
+        [["url", t("Address")], ["command", t("Command")], ["import", t("Import from other apps")]].map(([id, label]) => (0, import_react56.createElement)("button", { key: id, type: "button", "aria-pressed": kind === id, disabled: pending, onClick: () => choose(id) }, label))
       ),
       kind === "import" ? found === null ? (0, import_react56.createElement)("span", { className: "bt-set-hint" }, t("Scanning…")) : found.length === 0 ? (0, import_react56.createElement)("span", { className: "bt-set-hint" }, t("No MCP servers found in Claude Desktop, Cursor, or VS Code settings.")) : (0, import_react56.createElement)("div", { className: "bt-mail-rules" }, found.map((item) => (0, import_react56.createElement)(
         "div",
@@ -30414,14 +30534,17 @@ function AddMenu({ actions, run: run3 }) {
         ),
         (0, import_react56.createElement)(Switch, { label: item.name, on: picked.some((p) => key(p) === key(item)), onChange: (on) => setPicked((list) => on ? [...list, { source: item.source, name: item.name }] : list.filter((p) => key(p) !== key(item))) })
       ))) : [
-        (0, import_react56.createElement)("input", { key: "name", className: "bt-input", "aria-label": t("Name"), placeholder: t("Name"), value: name, onChange: (e) => setName(e.target.value) }),
-        kind === "url" ? (0, import_react56.createElement)("input", { key: "url", className: "bt-input", "aria-label": t("Server address"), placeholder: "https://…", value: url, spellCheck: false, onChange: (e) => setUrl(e.target.value) }) : (0, import_react56.createElement)("input", { key: "cmd", className: "bt-input", "aria-label": t("Command"), placeholder: t("Command, e.g. npx -y some-mcp"), value: command, spellCheck: false, onChange: (e) => setCommand(e.target.value) })
+        (0, import_react56.createElement)("input", { key: "name", className: "bt-input", "aria-label": t("Name"), placeholder: t("Name"), value: name, disabled: pending, onChange: (e) => setName(e.target.value) }),
+        kind === "url" ? (0, import_react56.createElement)("input", { key: "url", className: "bt-input", "aria-label": t("Server address"), placeholder: "https://…", value: url, disabled: pending, spellCheck: false, onChange: (e) => setUrl(e.target.value) }) : (0, import_react56.createElement)("input", { key: "cmd", className: "bt-input", "aria-label": t("Command"), placeholder: t("Command, e.g. npx -y some-mcp"), value: command, disabled: pending, spellCheck: false, onChange: (e) => setCommand(e.target.value) }),
+        kind === "url" ? (0, import_react56.createElement)("label", { key: "token", className: "bt-q-field bt-secret-field" }, (0, import_react56.createElement)(MaskedInput, { label: t("Bearer token (optional)"), value: token, disabled: pending, onChange: setToken })) : (0, import_react56.createElement)("textarea", { key: "args", className: "bt-textarea", "aria-label": t("Arguments (one per line)"), placeholder: t("Arguments (one per line)"), rows: 3, value: args, disabled: pending, spellCheck: false, onChange: (e) => setArgs(e.target.value) }),
+        kind === "url" ? (0, import_react56.createElement)(CustomFieldRows, { key: "headers", rows: headers, setRows: setHeaders, disabled: pending, nextId, label: t("Headers"), nameLabel: t("Header name"), addLabel: t("Add header") }) : (0, import_react56.createElement)(CustomFieldRows, { key: "env", rows: env, setRows: setEnv, disabled: pending, nextId, label: t("Environment variables"), nameLabel: t("Variable name"), addLabel: t("Add variable") })
       ],
+      error ? (0, import_react56.createElement)("div", { className: "bt-mail-error", role: "alert" }, error) : null,
       (0, import_react56.createElement)(
         "div",
         { className: "bt-secret-row-actions" },
         (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: reset }, t("Cancel")),
-        kind === "import" ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: picked.length === 0, onClick: () => void run3(actions.connectorImport(picked), reset) }, t("Import {count}", { count: picked.length })) : (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !ready, onClick: () => void run3(kind === "url" ? actions.connectorAdd({ name: name.trim(), url: url.trim() }) : actions.connectorAdd({ name: name.trim(), command: command.trim() }), reset) }, t("Add"))
+        kind === "import" ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: picked.length === 0, onClick: () => void run3(actions.connectorImport(picked), reset) }, t("Import {count}", { count: picked.length })) : (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !ready || pending, onClick: add }, t("Add"))
       )
     )
   );

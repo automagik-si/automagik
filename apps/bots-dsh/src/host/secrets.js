@@ -327,8 +327,13 @@ const overlap = (form, table, text) => {
 }
 const reverse = text => text.split('').reverse().join('')
 const uniqueValues = entries => {
-  const seen = new Set()
-  return entries.filter(({ value }) => !seen.has(value) && seen.add(value))
+  const seen = new Map()
+  for (const entry of entries) {
+    const prior = seen.get(entry.value)
+    if (prior === undefined) seen.set(entry.value, entry)
+    else if (entry.forced && !prior.forced) seen.set(entry.value, { ...prior, forced: true })
+  }
+  return [...seen.values()]
 }
 
 // One function that replaces every known value in a string, longest first so a value
@@ -338,10 +343,10 @@ const uniqueValues = entries => {
 // already-quoted answer (the capability probe) pays over-redaction instead of leaking an edge.
 export function redactor(entries, { wholeWords = true } = {}) {
   const pairs = []
-  for (const { name, value } of entries) {
-    if (typeof value !== 'string' || value.length < MIN_VALUE) continue
+  for (const { name, value, forced } of entries) {
+    if (typeof value !== 'string' || value === '' || (!forced && value.length < MIN_VALUE)) continue
     const label = `[secret:${name}]`
-    const short = value.length < WHOLE_VALUE
+    const short = !forced && value.length < WHOLE_VALUE
     const escaped = JSON.stringify(value).slice(1, -1)
     const forms = new Set([value, escaped, escaped.replace(/[^\x00-\x7f]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)])
     // encodeURIComponent throws on a lone surrogate; it cannot sit in a URL anyway.
@@ -956,8 +961,8 @@ export function install(rt) {
       for (const [kind, fields, prefix] of [['headers', headers, 'HEAD_'], ['env', env, '']]) {
         for (const [key, value] of Object.entries(fields ?? {})) {
           const name = envSecretOf(id, `${prefix}${key}`)
-          for (const { forms } of credentialParts(kind, key, value)) {
-            for (const form of forms ?? []) entries.push({ name, value: form })
+          for (const { forms, forced } of credentialParts(kind, key, value)) {
+            for (const form of forms ?? []) entries.push({ name, value: form, forced })
           }
         }
       }

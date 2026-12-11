@@ -32,7 +32,7 @@ function statusText(connector) {
   if (connector.state === 'connecting') return connector.pending ? t('Waiting for sign-in…') : t('Connecting…')
   if (connector.state === 'needs-sign-in') return t('Sign in again')
   if (connector.state === 'needs-client') return t('This service needs an app client ID')
-  if (connector.state === 'error') return t('Could not connect: {error}', { error: connector.error ?? '' })
+  if (connector.state === 'error') return t('Could not connect: {error}', { error: hostText(connector.error ?? '') })
   if (connector.state === 'ready') {
     const who = connector.account ? t('Connected as {account}', { account: connector.account }) : t('Connected')
     return connector.tools > 0 ? `${who} · ${t('{count} tools', { count: connector.tools })}` : who
@@ -397,23 +397,116 @@ export function MailCatalogRow({ mail, actions }) {
     open ? h(MailForm, { mail, actions, onClose: () => setOpen(false) }) : null)
 }
 
+const customFieldControls = text => text.includes('\0') || /[\r\n]/.test(text)
+
+function customFormFields(rows, headers) {
+  const fields = new Map()
+  const names = new Set()
+  const namePattern = headers ? /^[!#$%&'*+\-.^_`|~A-Za-z0-9]+$/ : /^[A-Za-z_][A-Za-z0-9_]*$/
+  for (const { name, value } of rows) {
+    if (name === '' && value === '') continue
+    if (customFieldControls(name) || !namePattern.test(name) || customFieldControls(value)) {
+      return { error: headers ? t('Enter valid header names and values.') : t('Enter valid environment variable names and values.') }
+    }
+    const key = headers ? name.toLowerCase() : name
+    if (names.has(key)) return { error: headers ? t('Use each header name only once.') : t('Use each environment variable name only once.') }
+    names.add(key)
+    fields.set(name, value)
+  }
+  return fields.size === 0 ? {} : { fields: Object.fromEntries(fields) }
+}
+
+function CustomFieldRows({ rows, setRows, disabled, nextId, label, nameLabel, addLabel }) {
+  const edit = (id, patch) => setRows(current => current.map(item => item.id === id ? { ...item, ...patch } : item))
+  const append = () => {
+    const id = nextId.current++
+    setRows(current => [...current, { id, name: '', value: '' }])
+  }
+  return h('div', { role: 'group', 'aria-label': label, className: 'bt-provider-form' },
+    h('span', { className: 'bt-set-hint' }, label),
+    rows.map(({ id, name, value }) => h('div', { key: id, role: 'group', 'aria-label': nameLabel, className: 'bt-connector-form-row' },
+      h('div', { className: 'bt-provider-pair' },
+        h('input', { className: 'bt-input', 'aria-label': nameLabel, placeholder: nameLabel, disabled, spellCheck: false, autoComplete: 'off', value: name, onChange: e => edit(id, { name: e.target.value }) }),
+        h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { label: t('Value'), value, disabled, onChange: value => edit(id, { value }) }))),
+      h('button', { className: 'bt-connector-link', type: 'button', disabled, onClick: () => setRows(current => current.filter(item => item.id !== id)) }, t('Remove')))),
+    h('div', { className: 'bt-secret-row-actions' },
+      h('button', { className: 'bt-soft bt-soft-sm', type: 'button', disabled, onClick: append }, addLabel)))
+}
+
 // Your own MCP servers: an address, a command, or ones found in other apps.
 export function AddMenu({ actions, run }) {
   const [kind, setKind] = useState(null)
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
   const [command, setCommand] = useState('')
+  const [args, setArgs] = useState('')
+  const [token, setToken] = useState('')
+  const [headers, setHeaders] = useState([])
+  const [env, setEnv] = useState([])
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState(null)
   const [found, setFound] = useState(null)
   const [picked, setPicked] = useState([])
   const row = useRef(null)
+  const nextId = useRef(0)
+  const draft = useRef(0)
+  const adding = useRef(false)
   useMorph(row, `${kind}:${found === null}`)
-  const reset = () => { setKind(null); setName(''); setUrl(''); setCommand(''); setFound(null); setPicked([]) }
+  const reset = () => {
+    draft.current++
+    setKind(null)
+    setName('')
+    setUrl('')
+    setCommand('')
+    setArgs('')
+    setToken('')
+    setHeaders([])
+    setEnv([])
+    setError(null)
+    setFound(null)
+    setPicked([])
+  }
   const choose = (next) => {
     setKind(next)
+    setError(null)
     if (next === 'import' && found === null) void Promise.resolve(actions.connectorImportScan()).then(list => setFound(Array.isArray(list) ? list : list?.items ?? []), () => setFound([]))
   }
   const key = (item) => `${item.source}:${item.name}`
   const ready = name.trim() !== '' && (kind === 'url' ? url.trim() !== '' : command.trim() !== '')
+  const add = () => {
+    if (adding.current || !ready) return
+    const address = kind === 'url'
+    const { fields, error } = customFormFields(address ? headers : env, address)
+    if (error !== undefined) { setError(error); return }
+    const payload = { name }
+    if (address) {
+      payload.url = url
+      if (customFieldControls(token)) { setError(t('Enter a valid bearer token.')); return }
+      if (token.trim() !== '') {
+        if (Object.keys(fields ?? {}).some(name => /^authorization$/i.test(name))) {
+          setError(t('Use either the bearer token field or an Authorization header.'))
+          return
+        }
+        payload.token = token
+      }
+      if (fields !== undefined) payload.headers = fields
+    } else {
+      payload.command = command
+      const argv = args.split(/\r?\n/).filter(line => line !== '')
+      if (argv.length > 0) payload.args = argv
+      if (fields !== undefined) payload.env = fields
+    }
+    adding.current = true
+    const attempt = draft.current
+    setPending(true)
+    setError(null)
+    void run(Promise.resolve().then(() => actions.connectorAdd(payload)), () => {
+      if (draft.current === attempt) reset()
+    }).finally(() => {
+      adding.current = false
+      setPending(false)
+    })
+  }
   return h('div', { ref: row, className: 'bt-connector', 'data-state': 'off' },
     h('div', { className: 'bt-connector-head' },
       h('span', { className: 'bt-connector-mark' }, h(ConnectorMark, { connector: { id: 'custom', name: '+' } })),
@@ -423,7 +516,7 @@ export function AddMenu({ actions, run }) {
       kind === null ? h('span', { className: 'bt-connector-actions' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => choose('url') }, t('Add'))) : null),
     kind === null ? null : h('div', { className: 'bt-connector-form' },
       h(Segmented, { label: t('Kind of server'), value: kind },
-        [['url', t('Address')], ['command', t('Command')], ['import', t('Import from other apps')]].map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': kind === id, onClick: () => choose(id) }, label))),
+        [['url', t('Address')], ['command', t('Command')], ['import', t('Import from other apps')]].map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': kind === id, disabled: pending, onClick: () => choose(id) }, label))),
       kind === 'import'
         ? (found === null ? h('span', { className: 'bt-set-hint' }, t('Scanning…'))
           : found.length === 0 ? h('span', { className: 'bt-set-hint' }, t('No MCP servers found in Claude Desktop, Cursor, or VS Code settings.'))
@@ -433,16 +526,23 @@ export function AddMenu({ actions, run }) {
                 h('span', { className: 'bt-connector-status' }, `${item.source} · ${item.url ?? item.command}`)),
               h(Switch, { label: item.name, on: picked.some(p => key(p) === key(item)), onChange: on => setPicked(list => on ? [...list, { source: item.source, name: item.name }] : list.filter(p => key(p) !== key(item))) })))))
         : [
-          h('input', { key: 'name', className: 'bt-input', 'aria-label': t('Name'), placeholder: t('Name'), value: name, onChange: e => setName(e.target.value) }),
+          h('input', { key: 'name', className: 'bt-input', 'aria-label': t('Name'), placeholder: t('Name'), value: name, disabled: pending, onChange: e => setName(e.target.value) }),
           kind === 'url'
-            ? h('input', { key: 'url', className: 'bt-input', 'aria-label': t('Server address'), placeholder: 'https://…', value: url, spellCheck: false, onChange: e => setUrl(e.target.value) })
-            : h('input', { key: 'cmd', className: 'bt-input', 'aria-label': t('Command'), placeholder: t('Command, e.g. npx -y some-mcp'), value: command, spellCheck: false, onChange: e => setCommand(e.target.value) }),
+            ? h('input', { key: 'url', className: 'bt-input', 'aria-label': t('Server address'), placeholder: 'https://…', value: url, disabled: pending, spellCheck: false, onChange: e => setUrl(e.target.value) })
+            : h('input', { key: 'cmd', className: 'bt-input', 'aria-label': t('Command'), placeholder: t('Command, e.g. npx -y some-mcp'), value: command, disabled: pending, spellCheck: false, onChange: e => setCommand(e.target.value) }),
+          kind === 'url'
+            ? h('label', { key: 'token', className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { label: t('Bearer token (optional)'), value: token, disabled: pending, onChange: setToken }))
+            : h('textarea', { key: 'args', className: 'bt-textarea', 'aria-label': t('Arguments (one per line)'), placeholder: t('Arguments (one per line)'), rows: 3, value: args, disabled: pending, spellCheck: false, onChange: e => setArgs(e.target.value) }),
+          kind === 'url'
+            ? h(CustomFieldRows, { key: 'headers', rows: headers, setRows: setHeaders, disabled: pending, nextId, label: t('Headers'), nameLabel: t('Header name'), addLabel: t('Add header') })
+            : h(CustomFieldRows, { key: 'env', rows: env, setRows: setEnv, disabled: pending, nextId, label: t('Environment variables'), nameLabel: t('Variable name'), addLabel: t('Add variable') }),
         ],
+      error ? h('div', { className: 'bt-mail-error', role: 'alert' }, error) : null,
       h('div', { className: 'bt-secret-row-actions' },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: reset }, t('Cancel')),
         kind === 'import'
           ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: picked.length === 0, onClick: () => void run(actions.connectorImport(picked), reset) }, t('Import {count}', { count: picked.length }))
-          : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: () => void run(kind === 'url' ? actions.connectorAdd({ name: name.trim(), url: url.trim() }) : actions.connectorAdd({ name: name.trim(), command: command.trim() }), reset) }, t('Add')))))
+          : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready || pending, onClick: add }, t('Add')))))
 }
 
 // Bot details → Apps: one switch per connected app (default on).

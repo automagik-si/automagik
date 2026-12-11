@@ -20,7 +20,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { MailCatalogRow, MailToolCell, ConnectorToolCell } from './src/client/connectors.js'",
+      "export { AddMenu, MailCatalogRow, MailToolCell, ConnectorToolCell } from './src/client/connectors.js'",
       "export { ConnectorsPage } from './src/client/connectors-page.js'",
       "export { officialInstall } from './src/client/extend.js'",
       "export { installLocale } from './src/client/i18n.js'",
@@ -99,7 +99,7 @@ runInNewContext(outputFiles[0].text, {
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
 const {
-  MailCatalogRow, MailToolCell, ConnectorToolCell, ConnectorsPage, officialInstall, installLocale,
+  AddMenu, MailCatalogRow, MailToolCell, ConnectorToolCell, ConnectorsPage, officialInstall, installLocale,
 } = module.exports
 const render = () => { active = () => expand(MailCatalogRow(props)); rerender() }
 const renderCell = (cellProps) => { slots.length = 0; active = () => expand(MailToolCell(cellProps)); rerender() }
@@ -1286,4 +1286,145 @@ test('Apps falls back to All when the selected category disappears', () => {
   assert.equal(chip('Docs & files'), undefined)
   assert.equal(chip('All').props['aria-pressed'], true)
   assert.deepEqual(headings(), ['Automagik official', 'Coding agents', 'Developer'])
+})
+
+const customInput = (label, at = 0) => collect(node => ['input', 'textarea'].includes(node.type) && node.props['aria-label'] === label)[at]
+const setCustomInput = (label, value, at) => {
+  const input = customInput(label, at)
+  assert.ok(input, label)
+  input.props.onChange({ target: { value } })
+}
+const customButton = label => collect(node => node.type === 'button' && flatten(node).join('') === label)[0]
+const formError = () => flatten(collect(node => node.props?.role === 'alert')[0]).join('')
+const renderAdd = (connectorAdd, onError = assert.fail) => {
+  slots.length = 0
+  active = () => expand(AddMenu({
+    actions: { connectorAdd },
+    run: (task, onDone) => Promise.resolve(task).then(onDone, error => { onError(error.message) }),
+  }))
+  rerender()
+  click('Add')
+}
+const assertMasked = input => {
+  assert.ok(input.props.type === 'password' || input.props['data-masked'] === '')
+  assert.equal(input.props.title, undefined)
+}
+
+test('the custom Address form checks rows before submitting a masked token and headers', async () => {
+  const payloads = []
+  renderAdd(payload => { payloads.push(JSON.parse(JSON.stringify(payload))) })
+  fill('Name', 'Fixture address')
+  fill('Server address', 'https://mcp.example.test')
+  assertMasked(customInput('Bearer token (optional)'))
+  assert.equal(customInput('Header name'), undefined)
+  click('Add header')
+  setCustomInput('Value', 'synthetic-header-value')
+  assertMasked(customInput('Value'))
+  click('Add')
+  assert.equal(formError(), 'Enter valid header names and values.')
+  fill('Header name', 'authorization')
+  fill('Bearer token (optional)', 'synthetic-token')
+  click('Add')
+  assert.equal(formError(), 'Use either the bearer token field or an Authorization header.')
+  fill('Header name', 'X-Mode')
+  click('Add header')
+  setCustomInput('Header name', 'x-mode', 1)
+  click('Add')
+  assert.equal(formError(), 'Use each header name only once.')
+  setCustomInput('Header name', 'X-Empty', 1)
+  click('Add header')
+  assert.deepEqual(payloads, [])
+  click('Add')
+  await flush()
+  assert.deepEqual(payloads, [{
+    name: 'Fixture address', url: 'https://mcp.example.test', token: 'synthetic-token',
+    headers: { 'X-Mode': 'synthetic-header-value', 'X-Empty': '' },
+  }])
+  assert.equal(customInput('Name'), undefined)
+  click('Add')
+  assert.equal(customInput('Bearer token (optional)').props.value, '')
+  assert.equal(customInput('Header name'), undefined)
+})
+
+test('the custom Command form keeps argv lines and row identity and clears only on success or Cancel', async () => {
+  const payloads = []
+  const errors = []
+  let attempt = Promise.withResolvers()
+  renderAdd(payload => {
+    payloads.push(JSON.parse(JSON.stringify(payload)))
+    return attempt.promise
+  }, message => errors.push(message))
+  fill('Bearer token (optional)', 'inactive-token')
+  click('Add header')
+  fill('Header name', 'X-Inactive')
+  click('Command')
+  fill('Name', 'Fixture command')
+  fill('Command', 'node "inline words" --flag')
+  setCustomInput('Arguments (one per line)', 'two words\r\n\r\n " literal " \n  ')
+  click('Add variable')
+  click('Add variable')
+  setCustomInput('Variable name', 'FLAG', 0)
+  setCustomInput('Variable name', 'FLAG', 1)
+  setCustomInput('Value', ' padded ', 1)
+  assertMasked(customInput('Value', 1))
+  click('Add')
+  assert.equal(formError(), 'Use each environment variable name only once.')
+  const rows = () => collect(node => node.props?.role === 'group' && node.props['aria-label'] === 'Variable name')
+  const kept = rows()[1].props.key
+  const [remove] = within(rows()[0], node => node.type === 'button' && flatten(node).join('') === 'Remove')
+  remove.props.onClick()
+  assert.equal(rows()[0].props.key, kept)
+  assert.equal(customInput('Value').props.value, ' padded ')
+  click('Add variable')
+  setCustomInput('Variable name', 'EMPTY', 1)
+  const submit = customButton('Add').props.onClick
+  submit()
+  submit()
+  assert.equal(customButton('Add').props.disabled, true)
+  await flush()
+  assert.deepEqual(payloads, [{
+    name: 'Fixture command', command: 'node "inline words" --flag', args: ['two words', ' " literal " ', '  '],
+    env: { FLAG: ' padded ', EMPTY: '' },
+  }])
+  attempt.reject(new Error('Fixture add failed'))
+  await flush()
+  assert.deepEqual(errors, ['Fixture add failed'])
+  assert.equal(customInput('Value').props.value, ' padded ')
+  assert.equal(customInput('Command').props.value, 'node "inline words" --flag')
+  assert.equal(customButton('Add').props.disabled, false)
+
+  attempt = Promise.withResolvers()
+  click('Add')
+  await flush()
+  click('Cancel')
+  click('Add')
+  assert.equal(customInput('Name').props.value, '')
+  assert.equal(customInput('Bearer token (optional)').props.value, '')
+  assert.equal(customInput('Header name'), undefined)
+  attempt.resolve()
+  await flush()
+  assert.equal(customInput('Server address').props.value, '', 'a stale success leaves the new draft open')
+  click('Command')
+  assert.equal(customInput('Command').props.value, '')
+  assert.equal(customInput('Arguments (one per line)').props.value, '')
+  assert.equal(customInput('Variable name'), undefined)
+})
+
+test('custom 401 detail translates the nested message and offers retry and removal', t => {
+  slots.length = 0
+  let zh
+  t.after(installLocale({
+    register(_namespace, _lang, strings) { zh = strings },
+    bind: () => (key, params) => (zh[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params?.[name] ?? ''),
+  }))
+  const server = {
+    ...customConnector('error', 'Remote fixture'), auth: { kind: 'custom' }, readOnly: false,
+    error: 'Authentication failed (HTTP 401). Check the server token or headers.',
+  }
+  renderPage(officialPage({ connectors: [server] }))
+  mainButton(server.name).props.onClick()
+  const status = collect(node => node.props?.className === 'bt-connector-status')[0]
+  assert.match(flatten(status).join(''), /身份验证失败（HTTP 401）。请检查服务器令牌或请求头。/)
+  assert.ok(actionIn(concrete, zh['Try again']))
+  assert.ok(actionIn(concrete, zh.Remove))
 })

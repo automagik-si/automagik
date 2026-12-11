@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { mailSecretName } from '../src/host/connectors/mail/presets.js'
-import { createGateway } from '../src/host/connectors/gateway.js'
+import { createGateway, CUSTOM_AUTH_FAILED } from '../src/host/connectors/gateway.js'
 import { createSecretStore, STORE_FILE, STORE_PENDING } from '../src/host/secret-store.js'
 import { createRuntime } from '../index.js'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -344,3 +344,162 @@ test('OAuth refresh defers provider rotation while writes are held, including du
   assert.equal(requests.includes('https://as.test/token'), false)
   assert.equal(rt.secretValue('CONNECTOR_NOTION_REFRESH'), 'fixture-original')
 })
+
+test('manual auth and validated legacy headers reach the upstream with gateway-owned framing', { timeout: 15000 }, async t => {
+  const seen = []
+  const upstream = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    seen.push({ headers: req.headers, rawHeaders: req.rawHeaders, body: Buffer.concat(chunks), url: req.url })
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{}')
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(() => upstream.close())
+  const origin = `http://127.0.0.1:${upstream.address().port}`
+  const home = scratch(t)
+  writeFileSync(join(home, 'state.json'), rosterBytes(2))
+  const ctx = fakeContext({ services: { loader: { import: async () => ({}) }, secretSources: {} } })
+  ctx.plugin = () => ({ await: async () => {}, dispose() {} })
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { rt.dispose(); await ctx.dispose() })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', {
+    name: 'Manual', url: `${origin}/mcp?base=1`, token: 'bEaReR fixture-wire-token',
+    headers: { 'X-Mode': 'one', X_Mode: 'two', 'MCP-Session-Id': 'configured', 'Content-Type': 'text/plain' },
+  })
+  const gw = rt.connectorsInternals.gateways.gw
+  const inbound = {
+    ...gw.headers(), 'mcp-session-id': 'live-session', 'mcp-protocol-version': '2025-03-26',
+    'content-type': 'application/json', 'x-inbound-only': 'ignore',
+  }
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'initialize', params: { marker: '日本' } })
+  const send = async id => {
+    const response = await fetch(`${gw.urlFor(id)}/extra?trace=2`, {
+      method: 'POST', headers: inbound, body, signal: AbortSignal.timeout(3000),
+    })
+    assert.equal(response.status, 200)
+    await response.text()
+  }
+  await send('manual')
+  const manual = seen[0]
+  assert.equal(manual.url, '/mcp/extra?base=1&trace=2')
+  assert.equal(manual.headers.authorization, 'Bearer fixture-wire-token')
+  assert.equal(manual.rawHeaders.filter((name, index) => index % 2 === 0 && name.toLowerCase() === 'authorization').length, 1)
+  assert.equal(manual.headers['x-mode'], 'one')
+  assert.equal(manual.headers.x_mode, 'two')
+  assert.equal(manual.headers['mcp-session-id'], inbound['mcp-session-id'])
+  assert.equal(manual.headers['mcp-protocol-version'], inbound['mcp-protocol-version'])
+  assert.equal(manual.headers['content-type'], inbound['content-type'])
+  assert.equal(manual.headers['content-length'], String(Buffer.byteLength(body)))
+  assert.equal(manual.headers.host, new URL(origin).host)
+  assert.equal(manual.headers['x-inbound-only'], undefined)
+  assert.equal(manual.rawHeaders.includes(inbound.Authorization), false)
+  assert.equal(manual.body.toString(), body)
+
+  rt.state.connectors.legacy = { custom: { name: 'Legacy', url: origin, headers: {
+    Host: 'configured.invalid', 'cOnTeNt-LeNgTh': '9999', 'Transfer-Encoding': 'chunked',
+    cOnNeCtIoN: ' x-Drop, content-LENGTH, Mcp-Session-ID ', 'Keep-Alive': 'timeout=10',
+    TE: 'trailers', Trailer: 'x-tail', Upgrade: 'websocket', 'Proxy-Connection': 'close',
+    'X-Drop': 'nominated', 'Mcp-Session-ID': 'configured', 'X-Mode': 'kept',
+  } } }
+  await send('legacy')
+  const legacy = seen[1]
+  for (const name of ['host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive', 'te', 'trailer', 'upgrade', 'proxy-connection']) {
+    assert.equal(legacy.headers[name], manual.headers[name], name)
+  }
+  assert.equal(legacy.headers['mcp-session-id'], 'live-session')
+  assert.equal(legacy.headers['x-mode'], 'kept')
+  assert.equal(legacy.headers['x-drop'], undefined)
+  assert.equal(legacy.headers.authorization, undefined)
+  assert.equal(legacy.body.toString(), body)
+
+  const headers = rt.state.connectors.legacy.custom.headers
+  for (const [name, value] of [['x-mode', 'ambiguous'], ['Invalid Name', 'bad'], ['X-Bad-Value', 'bad\r\n']]) {
+    headers[name] = value
+    const refused = await fetch(gw.urlFor('legacy'), { headers: gw.headers(), signal: AbortSignal.timeout(3000) })
+    assert.equal(refused.status, 502)
+    assert.deepEqual(await refused.json(), { error: 'connector upstream failed' })
+    assert.equal(seen.length, 2)
+    delete headers[name]
+  }
+})
+
+for (const limited of [false, true]) {
+  test(`custom 401 stays actionable through mount settlement and retry${limited ? ' (read-only list)' : ''}`, { timeout: 15000 }, async t => {
+    let authenticated = false
+    const hits = new Map()
+    const upstream = createServer(async (req, res) => {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const rpc = body ? JSON.parse(body) : undefined
+      const operation = rpc?.method ?? req.method
+      hits.set(operation, (hits.get(operation) ?? 0) + 1)
+      res.writeHead(authenticated ? 200 : 401, {
+        'content-type': 'application/json', 'www-authenticate': 'Bearer resource_metadata="https://unused.invalid"',
+      })
+      res.end(authenticated ? JSON.stringify({ jsonrpc: '2.0', id: rpc?.id, result: { tools: [] } }) : 'private upstream diagnostic')
+    })
+    await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+    t.after(() => upstream.close())
+    const request = globalThis.fetch
+    const discovery = t.mock.method(globalThis, 'fetch', () => assert.fail('Custom server tried OAuth discovery or refresh'))
+    const home = scratch(t)
+    writeFileSync(join(home, 'state.json'), rosterBytes(2))
+    const ctx = fakeContext({ services: { loader: { import: async () => ({}) }, secretSources: {} } })
+    const post = (url, headers, method, id) => request(url, {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method }), signal: AbortSignal.timeout(3000),
+    })
+    ctx.plugin = (_plugin, config) => ({
+      await: async () => {
+        const response = await post(config.url, config.headers, 'initialize', 1)
+        assert.equal(response.status, 200)
+        const answer = await response.json()
+        if (answer.error && limited) throw new Error('Mount saw a provider failure')
+      },
+      dispose() {},
+    })
+    const rt = createRuntime(ctx, { home, github: false })
+    t.after(async () => { rt.dispose(); await ctx.dispose() })
+    await rt.load()
+    const stateOf = view => view.connectors.find(row => row.id === 'remote')
+    const view = await rt.connectorEndpoint('connector-add', {
+      name: 'Remote', url: `http://127.0.0.1:${upstream.address().port}/mcp`, token: 'fixture-remote-token',
+    })
+    assert.equal(stateOf(view).state, 'error')
+    assert.equal(stateOf(view).error, CUSTOM_AUTH_FAILED)
+    await rt.connectorStateChanged()
+    assert.equal(stateOf(rt.connectorsView()).error, CUSTOM_AUTH_FAILED)
+    assert.equal(hits.get('initialize'), 1)
+
+    await rt.connectorEndpoint('connector-set', { id: 'remote', readOnly: limited })
+    const gw = rt.connectorsInternals.gateways.gw
+    const method = limited ? 'tools/list' : 'tools/call'
+    const before = readFileSync(rt.statePath)
+    const failed = await post(gw.urlFor('remote'), gw.headers(), method, 'same-id')
+    assert.equal(failed.status, 200)
+    assert.deepEqual(await failed.json(), {
+      jsonrpc: '2.0', id: 'same-id', error: { code: -32001, message: CUSTOM_AUTH_FAILED },
+    })
+    assert.equal(hits.get(method), 1)
+    const nonRpc = await request(gw.urlFor('remote'), { headers: gw.headers(), signal: AbortSignal.timeout(3000) })
+    assert.equal(nonRpc.status, 401)
+    assert.deepEqual(await nonRpc.json(), { error: CUSTOM_AUTH_FAILED })
+    assert.equal(discovery.mock.callCount(), 0)
+    assert.deepEqual(readFileSync(rt.statePath), before)
+    assert.equal(stateOf(rt.connectorsView()).state, 'error')
+
+    authenticated = true
+    const recovered = await rt.connectorEndpoint('connector-retry', { id: 'remote' })
+    assert.equal(stateOf(recovered).state, 'ready')
+    assert.equal(stateOf(recovered).error, undefined)
+    assert.equal(hits.get('initialize'), 2)
+
+    authenticated = false
+    const expired = await post(gw.urlFor('remote'), gw.headers(), method, 3)
+    assert.equal((await expired.json()).error.message, CUSTOM_AUTH_FAILED)
+    assert.equal(hits.get(method), 2)
+    assert.equal(stateOf(rt.connectorsView()).error, CUSTOM_AUTH_FAILED)
+  })
+}
