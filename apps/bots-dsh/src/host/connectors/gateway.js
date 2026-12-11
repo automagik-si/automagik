@@ -4,7 +4,7 @@
 // config. The gateway adds the credential here and streams the answer back.
 // When a connector's read-only switch is on, tools/list answers are filtered to
 // readOnlyHint tools and write tools/call is refused locally.
-import { createServer } from 'node:http'
+import { createServer, validateHeaderName, validateHeaderValue } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { request as httpsRequest } from 'node:https'
 import { request as httpRequest } from 'node:http'
@@ -13,7 +13,13 @@ import { isIPv4 } from 'node:net'
 const FORWARD_HEADERS = ['mcp-session-id', 'mcp-protocol-version', 'last-event-id', 'accept', 'content-type']
 const RETURN_HEADERS = ['content-type', 'mcp-session-id', 'mcp-protocol-version']
 const RETRYABLE = new Set(['GET', 'POST', 'DELETE'])
+const RESERVED_HEADERS = new Set([
+  'host', 'content-length', 'transfer-encoding', 'connection', 'keep-alive',
+  'te', 'trailer', 'upgrade', 'proxy-connection',
+])
 const unmasked = text => text
+export const CUSTOM_AUTH_FAILED = 'Authentication failed (HTTP 401). Check the server token or headers.'
+export const INVALID_HEADERS = 'Enter valid header names and values.'
 
 const nonceMatches = (header, nonce) => {
   const given = /^Bearer\s+(.+)$/i.exec(String(header ?? ''))?.[1] ?? ''
@@ -44,6 +50,36 @@ export function parseConnectorUrl(address) {
     hostname === 'localhost' || hostname === 'localhost.' || hostname === '[::1]' || (isIPv4(hostname) && hostname.startsWith('127.'))
   ))) return url
   return undefined
+}
+
+export const reservedConnectorHeader = name => RESERVED_HEADERS.has(name.toLowerCase())
+
+export function validConnectorHeader(name, value) {
+  if (typeof value !== 'string') return false
+  try {
+    validateHeaderName(name)
+    validateHeaderValue(name, value)
+    return true
+  } catch { return false }
+}
+
+function upstreamHeaders(configured, inbound, body) {
+  const entries = Object.entries(configured ?? {})
+  const nominated = new Set()
+  for (const [name, value] of entries) {
+    if (name.toLowerCase() !== 'connection' || typeof value !== 'string') continue
+    for (const option of value.split(',')) nominated.add(option.trim().toLowerCase())
+  }
+  const outgoing = new Map()
+  for (const [name, value] of entries) {
+    const key = name.toLowerCase()
+    if (reservedConnectorHeader(name) || nominated.has(key)) continue
+    if (outgoing.has(key) || !validConnectorHeader(name, value)) throw new Error(INVALID_HEADERS)
+    outgoing.set(key, [name, value])
+  }
+  for (const name of FORWARD_HEADERS) if (inbound[name] !== undefined) outgoing.set(name, [name, inbound[name]])
+  if (body !== undefined) outgoing.set('content-length', ['content-length', body.length])
+  return Object.fromEntries(outgoing.values())
 }
 
 const readAll = stream => new Promise((resolve, reject) => {
@@ -85,16 +121,24 @@ export function createGateway({ credential, readOnly, onUnauthorized, log = () =
 
   // A 401 that survives the refresh: answer the JSON-RPC request with a reason
   // the Bot can act on, instead of an empty HTTP error.
-  const signInAgain = (id, body, upstream, res) => {
+  const unauthorized = (id, entry, method, body, upstream, res) => {
+    if (upstream.statusCode !== 401) return false
     let rpc
-    try { rpc = JSON.parse(body?.toString('utf8') ?? '') } catch { return false }
-    if (rpc === null || typeof rpc !== 'object' || Array.isArray(rpc) || rpc.id === undefined) return false
+    if (method === 'POST' && body !== undefined) {
+      try { rpc = JSON.parse(body.toString('utf8')) } catch { /* non-RPC request */ }
+    }
+    const identified = rpc !== null && typeof rpc === 'object' && !Array.isArray(rpc) && rpc.id !== undefined
+      && (!entry.custom || rpc.jsonrpc === '2.0' && typeof rpc.method === 'string'
+        && (rpc.id === null || typeof rpc.id === 'string' || typeof rpc.id === 'number'))
+    if (!identified && !entry.custom) return false
     upstream.resume()
-    res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({
+    const message = entry.custom ? CUSTOM_AUTH_FAILED
+      : `The ${id} connector needs sign-in again. Call request_connector with id ${id} so the user can sign in, or ask them to sign in under Settings → Connectors.`
+    res.writeHead(identified ? 200 : 401, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(identified ? {
       jsonrpc: '2.0', id: rpc.id,
-      error: { code: -32001, message: `The ${id} connector needs sign-in again. Call request_connector with id ${id} so the user can sign in, or ask them to sign in under Settings → Connectors.` },
-    }))
+      error: { code: -32001, message },
+    } : { error: message }))
     return true
   }
 
@@ -107,9 +151,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, log = () =
         target.pathname = `${target.pathname.replace(/\/$/, '')}/${suffix.pathname.replace(/^\//, '')}`
       }
       for (const [key, value] of suffix.searchParams) target.searchParams.append(key, value)
-      const outgoing = { ...entry.headers }
-      for (const name of FORWARD_HEADERS) if (headers[name] !== undefined) outgoing[name] = headers[name]
-      if (body !== undefined) outgoing['content-length'] = body.length
+      const outgoing = upstreamHeaders(entry.headers, headers, body)
       const request = target.protocol === 'http:' ? httpRequest : httpsRequest
       const req = request(target, { method, headers: outgoing }, upstream => {
         // This listener must exist before refresh awaits: the response can fail
@@ -123,6 +165,19 @@ export function createGateway({ credential, readOnly, onUnauthorized, log = () =
       if (body !== undefined) req.write(body)
       req.end()
     })
+  }
+
+  async function sendWithRefresh(id, entry, req, path, body) {
+    const { method, headers } = req
+    const upstream = await sendUpstream(id, entry, method, path, headers, body)
+    if (upstream.statusCode === 401) {
+      const retried = await onUnauthorized(id)
+      if (!entry.custom && retried === true) {
+        upstream.resume()
+        return sendUpstream(id, credential(id) ?? entry, method, path, headers, body)
+      }
+    }
+    return upstream
   }
 
   async function handle(id, req, res, redact) {
@@ -157,15 +212,8 @@ export function createGateway({ credential, readOnly, onUnauthorized, log = () =
         return
       }
       if (rpc?.method === 'tools/list') {
-        let upstream = await sendUpstream(id, entry, req.method, path, req.headers, body)
-        if (upstream.statusCode === 401) {
-          const retried = await onUnauthorized(id)
-          if (retried === true) {
-            upstream.resume()
-            upstream = await sendUpstream(id, credential(id) ?? entry, req.method, path, req.headers, body)
-          }
-        }
-        if (upstream.statusCode === 401 && signInAgain(id, body, upstream, res)) return
+        const upstream = await sendWithRefresh(id, entry, req, path, body)
+        if (unauthorized(id, entry, req.method, body, upstream, res)) return
         const raw = await readAll(upstream)
         const isSse = String(upstream.headers['content-type'] ?? '').includes('text/event-stream')
         const payload = isSse ? sseMessage(raw.toString('utf8')) : raw.toString('utf8')
@@ -193,15 +241,8 @@ export function createGateway({ credential, readOnly, onUnauthorized, log = () =
     }
     let upstream
     try {
-      upstream = await sendUpstream(id, entry, req.method, path, req.headers, body)
-      // One refresh + retry when the answer is still unsent.
-      if (upstream.statusCode === 401) {
-        const retried = await onUnauthorized(id)
-        if (retried === true) {
-          upstream.resume()
-          upstream = await sendUpstream(id, credential(id) ?? entry, req.method, path, req.headers, body)
-        }
-      }
+      upstream = await sendWithRefresh(id, entry, req, path, body)
+      if (unauthorized(id, entry, req.method, body, upstream, res)) return
       if (upstream.errored) throw upstream.errored
     } catch (error) {
       log('omni-ui: connector gateway %s: %s', id, redact(String(error?.message ?? error)))
@@ -209,7 +250,6 @@ export function createGateway({ credential, readOnly, onUnauthorized, log = () =
       res.end(JSON.stringify({ error: 'connector upstream failed' }))
       return
     }
-    if (upstream.statusCode === 401 && req.method === 'POST' && signInAgain(id, body, upstream, res)) return
     // tools/list without the read-only filter still feeds the annotation cache.
     const isList = req.method === 'POST' && body !== undefined && (() => { try { return JSON.parse(body.toString('utf8'))?.method === 'tools/list' } catch { return false } })()
     const heads = {}

@@ -12,8 +12,9 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { CATALOG, CONNECTOR_SECRET_REF, entryOf, customId, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
 import { CREDENTIAL_UNAVAILABLE } from './credential-key.js'
 import { credentialParts } from './credential-fields.js'
+import { checkedArguments, hasFieldControls, INVALID_COMMAND, MISSING_COMMAND, normalizeStoredCommand, resolveCommandSpec } from './command-parse.js'
 import * as oauth from './oauth.js'
-import { createGateway, parseConnectorUrl } from './gateway.js'
+import { createGateway, CUSTOM_AUTH_FAILED, INVALID_HEADERS, parseConnectorUrl, reservedConnectorHeader, validConnectorHeader } from './gateway.js'
 import { readLocalGitHub, readLocalLogin } from './github-local.js'
 import { withGitHubApp } from './github-app.js'
 import { sendCallbackPage } from './callback-page.js'
@@ -28,6 +29,59 @@ const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const CHECK_TIMEOUT_MS = 15_000
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000
 const MAX_REQUESTS = 20
+const INVALID_ENV = 'Enter valid environment variable names and values.'
+const INVALID_BEARER = 'Enter a valid bearer token.'
+const ADDRESS_POLICY = 'Connector addresses must use https:// or loopback http://, without user information'
+const CUSTOM_AUTH_ERROR = { state: 'error', error: CUSTOM_AUTH_FAILED }
+const forbiddenField = name => name === '__proto__' || name === 'prototype' || name === 'constructor'
+
+function ownField(record, name, message) {
+  const descriptor = Object.getOwnPropertyDescriptor(record, name)
+  if (descriptor !== undefined && !Object.hasOwn(descriptor, 'value')) throw refusal(message)
+  return descriptor
+}
+
+function customFields(field, kind) {
+  const headers = kind === 'headers'
+  const message = headers ? INVALID_HEADERS : INVALID_ENV
+  const record = field === undefined ? {} : field.value
+  if (record === null || typeof record !== 'object' || Array.isArray(record)) throw refusal(message)
+  const proto = Object.getPrototypeOf(record)
+  if (proto !== Object.prototype && proto !== null) throw refusal(message)
+  const fields = Object.create(null)
+  const names = new Set()
+  for (const name of Reflect.ownKeys(record)) {
+    if (typeof name !== 'string' || forbiddenField(name)) throw refusal(message)
+    const { value } = ownField(record, name, message)
+    if (typeof value !== 'string' || hasFieldControls(name) || hasFieldControls(value)) throw refusal(message)
+    if (headers) {
+      const lower = name.toLowerCase()
+      if (!validConnectorHeader(name, value)) throw refusal(message)
+      if (reservedConnectorHeader(name)) throw refusal('This header cannot be set for a connector.')
+      if (names.has(lower)) throw refusal('Use each header name only once.')
+      names.add(lower)
+    } else if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+      throw refusal(message)
+    }
+    fields[name] = value
+  }
+  return fields
+}
+
+function addBearerHeader(headers, field) {
+  if (field === undefined) return
+  if (typeof field.value !== 'string' || hasFieldControls(field.value)) throw refusal(INVALID_BEARER)
+  const token = field.value.trim()
+  if (token === '') return
+  const value = token.replace(/^Bearer[ \t]+/i, '')
+  const authorization = `Bearer ${value}`
+  if (/^Bearer$/i.test(value) || /\s/.test(value) || !validConnectorHeader('Authorization', authorization)) throw refusal(INVALID_BEARER)
+  if (Object.keys(headers).some(name => /^authorization$/i.test(name))) {
+    throw refusal('Use either the bearer token field or an Authorization header.')
+  }
+  headers.Authorization = authorization
+}
+
 // How often a view may re-read gh's hosts.yml for the login it offers (a file read, no gh run).
 const LOCAL_PROBE_MS = 10_000
 // Said instead of a dead end when this build carries no GitHub sign-in app.
@@ -69,10 +123,14 @@ export function install(rt) {
   const local = { login: null, at: 0, probing: null }
   const pluginP = { p: null }
 
+  const customEntry = (id, custom) => {
+    const stdio = custom.command === undefined ? undefined : normalizeStoredCommand(custom)
+    return { id, name: custom.name, category: 'custom', about: custom.url ?? stdio?.about ?? '', auth: { kind: 'custom' }, custom, stdio }
+  }
   const entries = () => {
     const list = CATALOG.filter(entry => entry.id !== 'github' || options !== null).map(entry => withGitHubApp(entry))
     for (const [id, saved] of Object.entries(state.connectors ?? {})) {
-      if (saved?.custom) list.push({ id, name: saved.custom.name, category: 'custom', about: saved.custom.url ?? saved.custom.command ?? '', auth: { kind: 'custom' }, custom: saved.custom })
+      if (saved?.custom) list.push(customEntry(id, saved.custom))
     }
     return list
   }
@@ -84,7 +142,7 @@ export function install(rt) {
     }
     if (catalog !== undefined) return catalog
     const custom = state.connectors?.[id]?.custom
-    if (custom !== undefined) return { id, name: custom.name, category: 'custom', about: custom.url ?? custom.command ?? '', auth: { kind: 'custom' }, custom }
+    if (custom !== undefined) return customEntry(id, custom)
     return undefined
   }
   const known = (id) => {
@@ -145,7 +203,7 @@ export function install(rt) {
     if (!hasCredential(id)) return undefined
     let url = entry.custom?.url ?? entry.remote?.url
     if (url === undefined) return undefined
-    const headers = { ...(entry.headers ?? {}) }
+    const headers = { __proto__: null, ...entry.headers }
     const cred = credentialOf(id)
     if (entry.auth.kind === 'oauth' && cred !== undefined) Object.assign(headers, cred)
     if (entry.auth.kind === 'key' && cred !== undefined) {
@@ -161,7 +219,7 @@ export function install(rt) {
         headers[name] = resolveRefs(raw)
       }
     }
-    return { url, headers }
+    return { url, headers, ...(entry.custom?.url !== undefined ? { custom: true } : {}) }
   }
 
   const gateway = async () => {
@@ -194,23 +252,19 @@ export function install(rt) {
     return secret
   })
 
-  async function configFor(id) {
-    const entry = entryFor(id)
+  async function configFor(entry) {
+    const { id, stdio } = entry
     checkCredentials(entry)
-    if (entry?.custom !== undefined && entry.custom.command !== undefined) {
+    if (stdio !== undefined) {
+      const { command } = stdio
+      if (typeof command !== 'string' || command.trim() === '' || hasFieldControls(command)) throw refusal(INVALID_COMMAND)
+      const args = checkedArguments(stdio.args)
       const env = {}
       for (const [key, raw] of Object.entries(entry.custom.env ?? {})) env[key] = resolveRefs(raw)
-      return { transport: 'stdio', serverName: id, command: entry.custom.command, args: entry.custom.args ?? [], env }
+      return { transport: 'stdio', serverName: id, command, args, env }
     }
     const gw = await gateway()
     return { transport: 'streamable-http', serverName: id, url: gw.urlFor(id), headers: gw.headers() }
-  }
-
-  // A mount fingerprint covers the config a change must re-mount for; access and
-  // refresh tokens live in the gateway, so changing one never re-mounts.
-  async function fingerprint(id) {
-    const config = await configFor(id)
-    return JSON.stringify(config)
   }
 
   const unmount = async (id) => {
@@ -219,33 +273,37 @@ export function install(rt) {
     try { await mount?.fiber?.dispose() } catch {}
   }
 
-  async function mountOne(id) {
+  async function mountOne(entry) {
     if (stopped) return
+    const { id, stdio } = entry
     let fp
     let mask = rt.connectorDiagnosticRedactor()
-    const attachment = needsVault(entryFor(id)) ? rt.vaultAttachment() : undefined
+    const attachment = needsVault(entry) ? rt.vaultAttachment() : undefined
     try {
-      fp = await fingerprint(id)
+      // Remote credentials live in the gateway and can rotate without a remount.
+      const config = await configFor(entry)
+      fp = JSON.stringify(config)
       if (mounts.get(id)?.fp === fp) return
       await unmount(id)
       statuses.set(id, { state: 'connecting' })
       const plugin = await loadMcpPlugin()
       if (stopped || attachment?.signal.aborted || !hasCredential(id)) return
       mask = rt.connectorDiagnosticRedactor()
-      const config = { ...(await configFor(id)), failOnStartupError: true }
-      if (stopped || attachment?.signal.aborted || !hasCredential(id)) return
-      const fiber = ctx.plugin(plugin, config)
+      const fiber = ctx.plugin(plugin, { ...config, failOnStartupError: true })
       const mount = { fp, fiber }
       mounts.set(id, mount)
       await fiber.await()
       if (stopped || mounts.get(id) !== mount) return
+      if (statuses.get(id) === CUSTOM_AUTH_ERROR) return
       statuses.delete(id)
       await settleRequests(id).catch(error => rt.warn('omni-ui: connector %s settle failed: %s', id, reason(error)))
     } catch (error) {
       if (attachment?.signal.aborted) return
       await unmount(id)
       if (fp !== undefined) mounts.set(id, { fp })
-      statuses.set(id, { state: 'error', error: reason(error, mask) })
+      if (statuses.get(id) !== CUSTOM_AUTH_ERROR) {
+        statuses.set(id, { state: 'error', error: stdio?.ambiguous ? INVALID_COMMAND : reason(error, mask) })
+      }
       rt.warn('omni-ui: connector %s failed: %s', id, statuses.get(id).error)
     }
   }
@@ -256,7 +314,7 @@ export function install(rt) {
     }
     for (const entry of entries()) {
       if (entry.id === 'mail' || !hasCredential(entry.id)) continue
-      await mountOne(entry.id)
+      await mountOne(entry)
     }
   }
   const sync = (force = false) => {
@@ -469,6 +527,10 @@ export function install(rt) {
 
   // One refresh per connector at a time; read-only windows never write.
   function refreshConnector(id) {
+    if (entryFor(id)?.custom?.url !== undefined) {
+      statuses.set(id, CUSTOM_AUTH_ERROR)
+      return false
+    }
     if (refreshes.has(id)) return refreshes.get(id)
     const job = (async () => {
       const saved = state.connectors?.[id]
@@ -628,7 +690,7 @@ export function install(rt) {
 
   const importUrl = spec => typeof spec.url === 'string' ? spec.url : typeof spec.serverUrl === 'string' ? spec.serverUrl : undefined
   const checkAddress = url => {
-    if (parseConnectorUrl(url) === undefined) throw refusal('Connector addresses must use https:// or loopback http://, without user information')
+    if (parseConnectorUrl(url) === undefined) throw refusal(ADDRESS_POLICY)
   }
   const importFiles = () => {
     const home = homedir()
@@ -868,15 +930,26 @@ export function install(rt) {
     },
     async 'connector-add'(body) {
       requireConnectorWrite()
-      const name = String(body.name ?? '').trim()
+      const nameText = ownField(body, 'name', 'Name the connector')?.value
+      const name = typeof nameText === 'string' && !hasFieldControls(nameText) ? nameText.trim() : ''
       if (name === '') throw refusal('Name the connector')
-      const url = typeof body.url === 'string' ? body.url.trim() : undefined
-      const command = typeof body.command === 'string' ? body.command.trim() : undefined
-      if (url !== undefined) checkAddress(url)
-      if (url === undefined && command === undefined) throw refusal('Enter an address or a command')
-      const custom = url !== undefined
-        ? { name, url, headers: body.headers && typeof body.headers === 'object' ? body.headers : {} }
-        : { name, command, args: Array.isArray(body.args) ? body.args.map(String) : [], env: body.env && typeof body.env === 'object' ? body.env : {} }
+      const address = ownField(body, 'url', ADDRESS_POLICY)?.value
+      let custom
+      if (typeof address === 'string') {
+        if (hasFieldControls(address)) throw refusal(ADDRESS_POLICY)
+        const url = address.trim()
+        checkAddress(url)
+        const headers = customFields(ownField(body, 'headers', INVALID_HEADERS), 'headers')
+        addBearerHeader(headers, ownField(body, 'token', INVALID_BEARER))
+        custom = { name, url, headers }
+      } else {
+        const command = ownField(body, 'command', INVALID_COMMAND)
+        if (command === undefined) throw refusal(MISSING_COMMAND)
+        const args = ownField(body, 'args', INVALID_COMMAND)
+        const spec = args === undefined ? resolveCommandSpec(command.value) : resolveCommandSpec(command.value, args.value)
+        const env = customFields(ownField(body, 'env', INVALID_ENV), 'env')
+        custom = { name, ...spec, commandParsed: true, env }
+      }
       let id
       const row = { custom, connectedAt: Date.now() }
       await rt.saveCopy(team => {

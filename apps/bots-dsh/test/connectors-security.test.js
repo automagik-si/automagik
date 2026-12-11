@@ -861,3 +861,182 @@ test('ordinary team import removes only its incomplete state after a write failu
   })
   assert.deepEqual(readFileSync(join(competingHome, 'state.json')), competingBytes)
 })
+
+test('manual commands persist executable and argv and recover legacy commands in memory', async t => {
+  transport(t)
+  const sentinel = 'inline-private-marker'
+  const legacy = {
+    recovered: { custom: { name: 'Recovered', command: `node "${sentinel}" --legacy` } },
+    malformed: { custom: { name: 'Malformed', command: `node "${sentinel}`, args: [] } },
+    controls: { custom: { name: 'Controls', command: 'node', args: ['line\n'] } },
+  }
+  const { path, open } = await team(t, { connectors: legacy }, undefined, { load: false })
+  const { rt, call, mounts, warnings } = await open({ start: config => {
+    if (config.serverName === 'malformed') throw new Error(`spawn ${config.command} ENOENT`)
+  } })
+  const view = await call('add', {
+    name: 'Manual', command: `"node" "${sentinel}" --inline`, args: ['two words', '', ' padded '],
+    env: { DEBUG: '0', EMPTY: '', TOKEN_NUMBER: '12345678', AUTH_MODE: 'production' },
+  })
+  const onDiskConnectors = onDisk(path).connectors
+  const stored = onDiskConnectors.manual.custom
+  assert.deepEqual(stored, {
+    name: 'Manual', command: 'node', args: [sentinel, '--inline', 'two words', '', ' padded '],
+    env: { DEBUG: '0', EMPTY: '', TOKEN_NUMBER: '12345678', AUTH_MODE: 'production' }, commandParsed: true,
+  })
+  for (const id of Object.keys(legacy)) assert.deepEqual(onDiskConnectors[id], legacy[id])
+  assert.deepEqual(mounts.find(mount => mount.serverName === 'manual'), {
+    serverName: 'manual', transport: 'stdio', command: stored.command, args: stored.args, env: stored.env, failOnStartupError: true,
+  })
+  assert.deepEqual(mounts.find(mount => mount.serverName === 'recovered')?.args, [sentinel, '--legacy'])
+  assert.equal(mounts.some(mount => mount.serverName === 'controls'), false)
+  const row = id => view.connectors.find(row => row.id === id)
+  for (const id of ['manual', 'recovered']) assert.equal(row(id).about, 'node')
+  assert.equal(row('malformed').about, '')
+  assert.equal(row('malformed').error, 'Enter a valid command and arguments.')
+  assert.equal(JSON.stringify([view, warnings]).includes(sentinel), false)
+  for (const id of ['manual', 'recovered', 'malformed']) {
+    for (const key of ['command', 'args', 'env', 'headers', 'token', 'key', 'value', 'commandParsed', 'stdio']) {
+      assert.equal(Object.hasOwn(row(id), key), false, key)
+    }
+  }
+  assert.deepEqual(rt.secretsView(), [])
+})
+
+test('invalid manual settings leave the original team, revision, key and mounts alone', async t => {
+  const io = transport(t)
+  const { home, path, rt, mounts, call } = await team(t)
+  const oldBytes = readFileSync(path)
+  const oldConnectors = structuredClone(rt.state.connectors)
+  const oldRevision = rt.state.revision
+  const command = { name: 'Trial', command: 'node' }
+  const address = { name: 'Trial', url: 'https://mcp.example.test' }
+  const invalidEnv = 'Enter valid environment variable names and values.'
+  const invalidHeaders = 'Enter valid header names and values.'
+  const invalidCmd = 'Enter a valid command and arguments.'
+  const invalidToken = 'Enter a valid bearer token.'
+  const getter = { get danger() { return assert.fail('the getter ran') } }
+  const inherited = Object.create({ PATH: 'inherited' })
+  const foreign = new (class { PATH = 'value' })()
+  const sparse = Object.assign(Array(2), { 1: 'only' })
+  const cases = [
+    ...[null, [], undefined, getter, inherited, foreign, { [Symbol('name')]: '' }, { X: 42 }].flatMap(map => [
+      [{ ...command, env: map }, invalidEnv], [{ ...address, headers: map }, invalidHeaders],
+    ]),
+    ...['__proto__', 'prototype', 'constructor'].flatMap(name => {
+      const map = JSON.parse(`{"${name}":"public"}`)
+      return [[{ ...command, env: map }, invalidEnv], [{ ...address, headers: map }, invalidHeaders]]
+    }),
+    ...['Host', 'CONTENT-LENGTH', 'Transfer-Encoding', 'Connection', 'keep-alive', 'TE', 'Trailer', 'Upgrade', 'Proxy-Connection'].map(name =>
+      [{ ...address, headers: { [name]: '' } }, 'This header cannot be set for a connector.']),
+    [{ ...address, headers: { 'X-Mode': 'same', 'x-mode': 'same' } }, 'Use each header name only once.'],
+    [{ ...address, headers: { 'X Mode': '' } }, invalidHeaders],
+    [{ ...address, headers: { 'X-Mode\n': '' } }, invalidHeaders],
+    [{ ...address, headers: { 'X-Mode': '\u0100' } }, invalidHeaders],
+    [{ ...address, headers: { 'X-Mode': '\0' } }, invalidHeaders],
+    [{ ...address, headers: { 'X-Mode': 'x\r' } }, invalidHeaders],
+    [{ ...command, env: { ' NAME': '' } }, invalidEnv],
+    [{ ...command, env: { NAME: 'x\n' } }, invalidEnv],
+    [{ ...command, args: sparse }, invalidCmd],
+    [{ ...command, args: ['x\r'] }, invalidCmd],
+    [{ ...command, command: ' node\r' }, invalidCmd],
+    [{ ...address, url: '\nhttps://mcp.example.test ' }, 'Connector addresses must use https:// or loopback http://, without user information'],
+    [{ ...address, token: 'valid', headers: { AUTHORIZATION: '' } }, 'Use either the bearer token field or an Authorization header.'],
+    ...[null, undefined, ' Bearer ', 'Bearer Bearer', 'Bearer Bearer token', 'two words', 'token\n'].map(token =>
+      [{ ...address, token }, invalidToken]),
+  ]
+  for (const [payload, message] of cases) {
+    await assert.rejects(call('add', payload), { code: 'bot/refused', message })
+    assert.deepEqual(readFileSync(path), oldBytes)
+    assert.deepEqual(rt.state.connectors, oldConnectors)
+    assert.equal(rt.state.revision, oldRevision)
+    assert.deepEqual(mounts, [])
+    assert.deepEqual(io.requests, [])
+    assert.equal(existsSync(join(home, CONNECTOR_KEY)), false)
+  }
+})
+
+test('manual Authorization seals short credentials and masks full and embedded bare forms', async t => {
+  const io = transport(t)
+  const { ctx, rt, call, path, warnings } = await team(t)
+  const url = 'https://mcp.example.test'
+  await call('add', {
+    name: 'Quick', url, command: 'ignored "unterminated', args: null, token: 'Q',
+    headers: Object.assign(Object.create(null), { 'X-Mode': ' padded ', X_Mode: '', 'Proxy-Authorization': '  bAsIc JZ  ' }),
+  })
+  await call('add', { name: 'Numeric', url, token: '  bEaReR 715  ' })
+  await call('add', {
+    name: 'Literal', url, headers: { Authorization: 'Digest fixture with spaces', 'Proxy-Authorization': 'lettersOnly' },
+  })
+  await call('add', { name: 'Padding', url, headers: { Authorization: '   ' } })
+  const saved = onDisk(path).connectors
+  for (const [id, name] of [
+    ['quick', 'Authorization'], ['quick', 'Proxy-Authorization'], ['numeric', 'Authorization'],
+    ['literal', 'Authorization'], ['literal', 'Proxy-Authorization'], ['padding', 'Authorization'],
+  ]) {
+    const field = saved[id].custom.headers[name]
+    assert.equal(field.enc, 'v1')
+    assert.equal(Buffer.from(field.tag, 'base64').length, 16)
+    assert.deepEqual(field.parts, [null])
+    assert.equal(Object.hasOwn(saved[id].custom, 'token'), false)
+  }
+  assert.equal(saved.quick.custom.headers['X-Mode'], ' padded ')
+  assert.equal(saved.quick.custom.headers.X_Mode, '')
+  assert.equal(saved.quick.custom.command, undefined)
+  assert.equal(readFileSync(path, 'utf8').includes('Digest fixture with spaces'), false)
+  assert.deepEqual(rt.secretsView(), [])
+  assert.equal(rt.connectorsInternals.upstreamOf('quick').headers.Authorization, 'Bearer Q')
+  assert.equal(rt.connectorsInternals.upstreamOf('numeric').headers.Authorization, 'Bearer 715')
+  const plain = 'Bearer Q|@Q@|  bAsIc JZ  |bAsIc JZ|@JZ@|@715@|Digest fixture with spaces|lettersOnly|   '
+  const quick = '[secret:CONNECTOR_QUICK_HEAD_AUTHORIZATION]'
+  const proxy = '[secret:CONNECTOR_QUICK_HEAD_PROXY_AUTHORIZATION]'
+  const masked = [
+    quick, `@${quick}@`, proxy, proxy, `@${proxy}@`, '@[secret:CONNECTOR_NUMERIC_HEAD_AUTHORIZATION]@',
+    '[secret:CONNECTOR_LITERAL_HEAD_AUTHORIZATION]', '[secret:CONNECTOR_LITERAL_HEAD_PROXY_AUTHORIZATION]',
+    '[secret:CONNECTOR_PADDING_HEAD_AUTHORIZATION]',
+  ].join('|')
+  const execute = ctx.listeners.get('tools/execute').find(listener => listener.name === 'redactToolResult')
+  assert.deepEqual(await execute({}, async () => ({ message: plain })), { message: masked })
+  const stream = ctx.listeners.get('llm/stream').find(listener => listener.name === 'redactModelRequest')
+  ctx.llm.stream = request => stream(request, () => request)
+  const request = { messages: [{ role: 'user', content: plain }], system: plain }
+  const sent = ctx.llm.stream(request)
+  assert.equal(sent.messages[0].content, masked)
+  assert.equal(sent.system, masked)
+  io.error = () => new Error('Transport marker @Q@')
+  assert.equal((await dispatchTo(io, rt.connectorsInternals.gateways.gw, 'quick')).status, 502)
+  assert.equal(warnings.at(-1).at(-1), `Transport marker @${quick}@`)
+})
+
+test('pure auth references stay visible in storage and resolve at dispatch', async t => {
+  const io = transport(t)
+  const { rt, call, path } = await team(t)
+  const url = 'https://mcp.example.test'
+  const reference = '$DSH_SECRET_SAMPLE_REF'
+  await call('add', { name: 'Reference', url, token: reference, headers: { 'Proxy-Authorization': `  Basic ${reference}  ` } })
+  await call('add', { name: 'Blank', url, token: '  ', headers: { Authorization: '' } })
+  const saved = onDisk(path).connectors
+  assert.deepEqual(saved.reference.custom.headers, { Authorization: `Bearer ${reference}`, 'Proxy-Authorization': `  Basic ${reference}  ` })
+  assert.deepEqual(saved.blank.custom.headers, { Authorization: '' })
+  assert.deepEqual(rt.secretsView(), [])
+  assert.equal(rt.connectorDiagnosticRedactor()?.(`Bearer ${reference}`), undefined)
+  await rt.secretEndpoint('secret-set', { name: 'SAMPLE_REF', value: 'sample-value', scope: [] })
+  await call('retry', { id: 'reference' })
+  assert.equal((await dispatchTo(io, rt.connectorsInternals.gateways.gw, 'reference')).status, 200)
+  assert.equal(io.requests.at(-1).headers.Authorization, 'Bearer sample-value')
+  assert.equal(io.requests.at(-1).headers['Proxy-Authorization'], '  Basic sample-value  ')
+  await rt.secretEndpoint('secret-set', { name: 'SAMPLE_REF', value: 'sample\nvalue', scope: [] })
+  const hits = io.requests.length
+  assert.equal((await dispatchTo(io, rt.connectorsInternals.gateways.gw, 'reference')).status, 502)
+  assert.equal(io.requests.length, hits, 'resolved invalid header never reached the transport')
+})
+
+test('connector authorization keeps the first alias and forces embedded masking for a shared value', async t => {
+  transport(t)
+  const { rt, call } = await team(t)
+  const value = 'pin7'
+  await rt.secretEndpoint('secret-set', { name: 'FIXTURE_ALIAS', value, scope: [] })
+  assert.equal(rt.connectorDiagnosticRedactor()('Xpin7Y'), 'Xpin7Y')
+  await call('add', { name: 'Shared', url: 'https://mcp.example.test', token: value })
+  assert.equal(rt.connectorDiagnosticRedactor()('Xpin7Y'), 'X[secret:FIXTURE_ALIAS]Y')
+})

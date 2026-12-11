@@ -35,7 +35,15 @@ const teamHome = (extra = {}) => {
   writeFileSync(join(home, 'state.json'), JSON.stringify({ ...TEAM, ...extra }))
   return home
 }
-const mounts = ctx => { const list = []; ctx.plugin = (given, config) => { const m = { config, disposed: false }; list.push(m); return { await: async () => {}, dispose: () => { m.disposed = true } } }; return list }
+const mounts = (ctx, start) => {
+  const list = []
+  ctx.plugin = (_plugin, config) => {
+    const mount = { config, disposed: false }
+    list.push(mount)
+    return { await: async () => start?.(config), dispose: () => { mount.disposed = true } }
+  }
+  return list
+}
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } })
 
 const fakeLoopback = (t) => {
@@ -1331,4 +1339,46 @@ test('mail_send refuses attachments outside the working folder', async (t) => {
   const send = rt.teamTools.find(d => d.name === 'mail_send')
   const answer = await send.execute({ to: 'x@y', subject: 'S', body: 'B', attachments: ['../../etc/passwd'] }, { agent: { id: 'm1' }, callId: 'c1', concludeTurn: () => {} })
   assert.match(String(answer), /working folder/)
+})
+
+test('the connector mount passes multi-argument stdio through a real MCP probe', { timeout: 20000 }, async () => {
+  const { probeServer } = await import('@deepseek-ai/dsh-mcp-client')
+  const home = teamHome()
+  const ctx = fakeContext({ services: {
+    loader: { import: async () => ({ name: 'mcp', apply() {} }) },
+    secretSources: {},
+  } })
+  const rt = createRuntime(ctx, { home, github: false })
+  try {
+    const bootstrap = join(home, 'stdio bootstrap.mjs')
+    const marker = 'fixture-argv-and-env'
+    const argv = ['inline words', '--flag', 'appended words', '']
+    const fixture = new URL('./fixtures/mcp-key-server.mjs', import.meta.url)
+    writeFileSync(bootstrap, `
+      import assert from 'node:assert/strict'
+      assert.deepEqual(process.argv.slice(2), ${JSON.stringify(argv)})
+      assert.equal(process.env.MCP_TEST_MARKER, ${JSON.stringify(marker)})
+      await import(${JSON.stringify(fixture.href)})
+    `)
+    let result
+    const list = mounts(ctx, async config => {
+      result = await probeServer(ctx, { ...config, closeTimeoutMs: 5000 }, { timeoutMs: 10000 })
+    })
+    await rt.load()
+    const view = await rt.connectorEndpoint('connector-add', {
+      name: 'Stdio probe', command: `"${process.execPath}" "${bootstrap}" "inline words" --flag`,
+      args: ['appended words', ''], env: { MCP_TEST_MARKER: marker },
+    })
+    assert.equal(list.length, 1)
+    assert.deepEqual(list[0].config.args, [bootstrap, ...argv])
+    assert.deepEqual(list[0].config.env, { MCP_TEST_MARKER: marker })
+    assert.equal(view.connectors.find(row => row.id === 'stdio-probe').state, 'ready')
+    assert.equal(result?.ok, true, JSON.stringify(result))
+    assert.deepEqual(result.toolNames, ['read_key'])
+    assert.equal(result.closeConfirmed, true)
+    assert.equal(result.cleanupError, undefined)
+  } finally {
+    rt.dispose()
+    try { await ctx.dispose() } finally { rmSync(home, { recursive: true, force: true }) }
+  }
 })
