@@ -13,8 +13,9 @@ import {
 } from './passkeys';
 import {
   cleanupExpiredDeviceCodes, cleanupExpiredGoogleChallenges, cleanupExpiredStrictAccess,
-  cleanupOrphanUsers,
+  cleanupExpiredWorkloadJtis, cleanupExpiredWorkloadRateLimits, cleanupOrphanUsers,
 } from './cleanup';
+import { handleWorkloadTokenExchange, withWorkloadJwks, withWorkloadMetadata } from './workload-identity';
 import { authorizeCredential, checkRecovery, checkTicket, passkeyAdmissionFailure, recoveryRefusal,
   recoveryState, refusal } from './gate';
 import { ADMISSION_HEADER, ADMISSION_MESSAGES, DEFAULT_USER_NAME } from './admission';
@@ -295,10 +296,12 @@ const router = {
     }
     if (url.pathname === '/.well-known/openid-configuration' ||
         url.pathname === '/api/auth/.well-known/openid-configuration') {
-      return withStepUpMetadata(await oauthProviderOpenIdConfigMetadata(auth)(request));
+      const response = await withStepUpMetadata(await oauthProviderOpenIdConfigMetadata(auth)(request));
+      return request.method === 'GET' ? withWorkloadMetadata(response, env) : response;
     }
     if (url.pathname === '/.well-known/oauth-authorization-server/api/auth') {
-      return withStepUpMetadata(await oauthProviderAuthServerMetadata(auth)(request));
+      const response = await withStepUpMetadata(await oauthProviderAuthServerMetadata(auth)(request));
+      return request.method === 'GET' ? withWorkloadMetadata(response, env) : response;
     }
     // Expose only the authentication surface we support. Managed client CRUD is server only.
     const allowed = new Set([
@@ -319,6 +322,11 @@ const router = {
     ]);
     if (!url.pathname.startsWith('/api/auth/') || !allowed.has(path)) {
       return new Response('Not found', { status: 404 });
+    }
+    if (path === '/oauth2/token' && request.method === 'POST') {
+      const exchange = await handleWorkloadTokenExchange(request, env);
+      if (exchange instanceof Response) return exchange;
+      request = exchange;
     }
     if (recoverTarget || path === '/passkey/generate-register-options' || path === '/passkey/verify-registration') {
       // Ticket-based enrollment keeps the ceremony cookie and ignores browser session identity.
@@ -447,7 +455,10 @@ const router = {
       const headers = new Headers(response.headers);
       headers.delete('content-length');
       headers.delete('etag');
-      return new Response(JSON.stringify(body), { status: response.status, statusText: response.statusText, headers });
+      const filtered = new Response(JSON.stringify(body), {
+        status: response.status, statusText: response.statusText, headers,
+      });
+      return path === '/jwks' && request.method === 'GET' ? withWorkloadJwks(filtered, env) : filtered;
     }
     return response;
   },
@@ -466,9 +477,10 @@ export default {
   },
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
     // Each sweep runs whatever the others do; a failure is reported after all of them.
-    const [orphans, deviceCodes, strictAccess, googleChallenges] = await Promise.allSettled([
+    const [orphans, deviceCodes, strictAccess, googleChallenges, workloadJtis, workloadLimits] = await Promise.allSettled([
       cleanupOrphanUsers(env.DB), cleanupExpiredDeviceCodes(env.DB), cleanupExpiredStrictAccess(env.DB),
-      cleanupExpiredGoogleChallenges(env.DB),
+      cleanupExpiredGoogleChallenges(env.DB), cleanupExpiredWorkloadJtis(env.DB),
+      cleanupExpiredWorkloadRateLimits(env.DB),
     ]);
     if (orphans.status === 'fulfilled' && orphans.value > 0) {
       console.info('Automagik ID orphan cleanup', { removed: orphans.value });
@@ -485,5 +497,7 @@ export default {
       throw new Error('Automagik ID Google challenge cleanup failed');
     }
     if (strictAccess.status === 'rejected') throw new Error('Automagik ID strict access cleanup failed');
+    if (workloadJtis.status === 'rejected') throw new Error('Automagik ID workload replay cleanup failed');
+    if (workloadLimits.status === 'rejected') throw new Error('Automagik ID workload quota cleanup failed');
   },
 } satisfies ExportedHandler<Env>;

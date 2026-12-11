@@ -310,6 +310,81 @@ Saving a passkey signs the account out on all devices and ends its refresh
 tokens and its device codes, pending or approved, across products. The person can
 then sign in with their new passkey.
 
+## Workload identity
+
+RFC 0056 adds WAG, ID-JAG and Cloud WIF through the JWT bearer grant at
+`/api/auth/oauth2/token`. Apply `0011_workload_identity.sql` through the normal
+D1 migration command before deploying this Worker version. Leave
+`WORKLOAD_SIGNING_KEY` unset until the owner approves production activation
+after independent security review.
+
+Run the operator CLI from `apps/id` with the generated `wrangler.local.toml`.
+Use `--local` to exercise D1 locally and `--remote` for the approved deployment.
+Give `add` an operator-owned JSON file with the issuer's exact HTTPS URL, its
+public Ed25519/EdDSA or RSA/RS256 JWKS and the allowlists. For example, the
+following shell command assembles a definition from an issuer's public JWKS
+file. Its keys need unique `kid` and explicit `alg` values.
+
+```sh
+jq -n --slurpfile jwks issuer-public-jwks.json '{
+  issuer: "https://issuer.example.test/workloads",
+  jwks: $jwks[0],
+  allowedTenants: ["example"],
+  allowedResources: ["https://api.example.test/v1"],
+  allowedWifAudiences: ["sts.amazonaws.com"],
+  allowedScopes: ["api:read"],
+  allowWag: true,
+  allowIdJag: false,
+  allowWifRs256: true
+}' > issuer.json
+bun scripts/workload-issuer.ts --local add issuer.json
+bun scripts/workload-issuer.ts --local list
+bun scripts/workload-issuer.ts --local disable https://issuer.example.test/workloads
+bun scripts/workload-issuer.ts --local enable https://issuer.example.test/workloads
+```
+
+API resources are exact HTTPS resource URIs for WAG and ID-JAG. Cloud WIF
+audiences are exact external identifiers in their own allowlist. The two
+lists must be disjoint, and WIF excludes the ID origin and managed product
+resources. Keep the sets narrow. WIF also requires WAG authorization.
+`allowedScopes` excludes `offline_access`. Re-running `add` updates the issuer
+policy and keys while preserving its enabled status. The Worker caps token
+lifetime at 300 seconds and at the remaining assertion lifetime. The optional
+`WORKLOAD_TOKEN_TTL_SECONDS` variable can lower the 300-second cap.
+
+After activation is approved, generate a signing key in an owner-only
+directory outside the checkout. The command creates a new file with mode
+`0600` and writes a public JWK to stdout.
+
+```sh
+bun scripts/workload-issuer.ts keygen --out "$WORKLOAD_KEY_FILE" > workload-public.jwk
+bun x --no-install wrangler secret put WORKLOAD_SIGNING_KEY --config wrangler.local.toml < "$WORKLOAD_KEY_FILE"
+```
+
+Transfer the private JWK through the Worker secret prompt or stdin. Register
+the issuer and confirm the discovery issuer, RS256, JWT bearer grant and
+public key. Use an approved low-privilege principal to check the selected STS
+accepts its exact audience and rejects a wrong one. Bind provider trust to the
+issuer, audience and canonical workload subject. If the provider cannot check
+the source issuer claim, assign a single source issuer to each federated
+subject and audience. Verify human sign-in before broadening access.
+
+To rotate without interrupting verification, generate a replacement with a
+fresh `wif-` key ID. Publish its public key in `WORKLOAD_VERIFY_KEYS` as
+`{"keys":[...]}` while the old key still signs. Confirm JWKS contains both keys
+and wait for verifier caches to refresh. Before switching the active secret,
+include both public keys in the grace set. Set `WORKLOAD_SIGNING_KEY` to the new
+private JWK, confirm a new token verifies, and keep the old public key until
+all issued tokens have expired and verifier caches have caught up.
+
+For immediate rollback, remove `WORKLOAD_SIGNING_KEY` from the Worker, then
+revert the Worker version if needed. Discovery and JWKS lose the workload
+additions and new JWT bearer exchanges fail closed. Leave migration `0011`
+applied. Disable individual issuers to stop their exchanges. Issued tokens and
+provider credentials follow their own expiry and verifier caches. Provider
+trust can be revoked at the STS. Keep assertions, tokens and private keys out
+of logs and shared records.
+
 ## Scheduled cleanup
 
 `wrangler.toml` carries one cron trigger (`17 * * * *`, hourly) that the deploy
@@ -319,7 +394,9 @@ session: accounts left by a passkey ceremony that was never finished. Their
 sessions, accounts and registration challenges go in the same D1 transaction. A
 larger backlog clears over later runs. The same run removes up to 500 device
 authorization codes past their ten-minute expiry, whatever their state, and up to
-500 expired Google challenges. The trigger needs no extra secret or permission. To pause it,
+500 expired Google challenges. Independent workload sweeps remove up to 500 replay
+receipts after a five-minute grace period and up to 500 expired quota buckets.
+The trigger needs no extra secret or permission. To pause it,
 remove the `[triggers]` table in a reviewed change and
 redeploy; the Worker's cron settings in the dashboard show the next run.
 

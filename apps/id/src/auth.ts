@@ -51,6 +51,9 @@ export interface Env {
   ADMISSION_KEYS?: string;
   /** The issuer every admission ticket must name. */
   ADMISSION_ISSUER?: string;
+  WORKLOAD_SIGNING_KEY?: string;
+  WORKLOAD_VERIFY_KEYS?: string;
+  WORKLOAD_TOKEN_TTL_SECONDS?: string;
   PAGES?: Fetcher;
 }
 
