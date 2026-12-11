@@ -2119,6 +2119,14 @@ var ZH2 = {
   "New Bots": "新 Bot",
   "Default model": "默认模型",
   // Sidebar and account menu
+  "Automagik ID": "Automagik ID",
+  "Signing in…": "正在登录…",
+  "Manage account": "管理账号",
+  "Signing out…": "正在退出登录…",
+  "Sign-in failed. Try again.": "登录失败，请重试。",
+  "Sign-out failed. Try again.": "退出登录失败，请重试。",
+  "This session ends when you close the app.": "关闭应用后，本次会话将结束。",
+  "Verified domain: {domain}": "已验证的域名：{domain}",
   "Bot list": "Bot 列表",
   "Setting up your Main Bot…": "正在设置你的主 Bot…",
   "The Bot team could not start. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "Bot 团队启动失败。原因在引擎的启动输出里——它的控制台，或应用的启动错误框。",
@@ -5262,8 +5270,95 @@ Object.assign(ZH2, {
   "Name each person only once": "每个人只能指定一次",
   "Your sign-in changed; reload this page.": "你的登录状态已更改；请重新加载此页面。"
 });
+var DESKTOP_ACCOUNT_COPY = {
+  "Sign in with Automagik ID": {
+    "pt-br": "Entrar com Automagik ID",
+    de: "Mit Automagik ID anmelden",
+    es: "Iniciar sesión con Automagik ID",
+    fr: "Se connecter avec Automagik ID",
+    ja: "Automagik ID でサインイン",
+    ko: "Automagik ID로 로그인",
+    "zh-tw": "使用 Automagik ID 登入"
+  },
+  "Signing in…": {
+    "pt-br": "Entrando…",
+    de: "Anmeldung läuft…",
+    es: "Iniciando sesión…",
+    fr: "Connexion en cours…",
+    ja: "サインイン中…",
+    ko: "로그인 중…",
+    "zh-tw": "正在登入…"
+  },
+  "Manage account": {
+    "pt-br": "Gerenciar conta",
+    de: "Konto verwalten",
+    es: "Gestionar cuenta",
+    fr: "Gérer le compte",
+    ja: "アカウントを管理",
+    ko: "계정 관리",
+    "zh-tw": "管理帳號"
+  },
+  "Sign out": {
+    "pt-br": "Sair",
+    de: "Abmelden",
+    es: "Cerrar sesión",
+    fr: "Se déconnecter",
+    ja: "サインアウト",
+    ko: "로그아웃",
+    "zh-tw": "登出"
+  },
+  "Signing out…": {
+    "pt-br": "Saindo…",
+    de: "Abmeldung läuft…",
+    es: "Cerrando sesión…",
+    fr: "Déconnexion en cours…",
+    ja: "サインアウト中…",
+    ko: "로그아웃 중…",
+    "zh-tw": "正在登出…"
+  },
+  "Sign-in failed. Try again.": {
+    "pt-br": "Não foi possível entrar. Tente novamente.",
+    de: "Anmeldung fehlgeschlagen. Versuche es erneut.",
+    es: "No se pudo iniciar sesión. Inténtalo de nuevo.",
+    fr: "La connexion a échoué. Réessayez.",
+    ja: "サインインできませんでした。もう一度お試しください。",
+    ko: "로그인에 실패했습니다. 다시 시도하세요.",
+    "zh-tw": "登入失敗，請重試。"
+  },
+  "Sign-out failed. Try again.": {
+    "pt-br": "Não foi possível sair. Tente novamente.",
+    de: "Abmeldung fehlgeschlagen. Versuche es erneut.",
+    es: "No se pudo cerrar sesión. Inténtalo de nuevo.",
+    fr: "La déconnexion a échoué. Réessayez.",
+    ja: "サインアウトできませんでした。もう一度お試しください。",
+    ko: "로그아웃에 실패했습니다. 다시 시도하세요.",
+    "zh-tw": "登出失敗，請重試。"
+  },
+  "This session ends when you close the app.": {
+    "pt-br": "Esta sessão termina quando você fecha o aplicativo.",
+    de: "Diese Sitzung endet, wenn du die App schließt.",
+    es: "Esta sesión termina cuando cierras la aplicación.",
+    fr: "Cette session se termine à la fermeture de l’application.",
+    ja: "アプリを閉じると、このセッションは終了します。",
+    ko: "앱을 닫으면 이 세션이 종료됩니다.",
+    "zh-tw": "關閉應用程式後，本次工作階段將結束。"
+  },
+  "Verified domain: {domain}": {
+    "pt-br": "Domínio verificado: {domain}",
+    de: "Verifizierte Domain: {domain}",
+    es: "Dominio verificado: {domain}",
+    fr: "Domaine vérifié : {domain}",
+    ja: "確認済みドメイン：{domain}",
+    ko: "인증된 도메인: {domain}",
+    "zh-tw": "已驗證的網域：{domain}"
+  }
+};
 function t(key, params) {
-  return bound ? bound(key, params) : fill2(key, params);
+  const translated2 = bound ? bound(key, params) : fill2(key, params);
+  if (!Object.hasOwn(DESKTOP_ACCOUNT_COPY, key) || translated2 !== fill2(key, params)) return translated2;
+  const locale = language().toLowerCase();
+  const copy2 = DESKTOP_ACCOUNT_COPY[key];
+  return fill2(copy2[locale] ?? copy2[locale.split("-")[0]] ?? translated2, params);
 }
 var HOST_TEMPLATES = [
   "Codex already has a pet named {id}; it was left as it is.",
@@ -8113,12 +8208,12 @@ function liveSprings(apply2) {
     const dt = Math.min(0.5, Math.max(1e-3, (now - last) / 1e3));
     last = now;
     const steps = Math.ceil(dt * 240);
-    const h122 = dt / steps;
+    const h123 = dt / steps;
     let moving = false;
     for (const [key, value] of values) {
       for (let index = 0; index < steps; index += 1) {
-        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h122;
-        value.x += value.v * h122;
+        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h123;
+        value.x += value.v * h123;
       }
       if (Math.abs(value.x - value.to) < 0.05 && Math.abs(value.v) < 1) {
         value.x = value.to;
@@ -8468,10 +8563,10 @@ function bodyOf(def, paint, flat = false) {
   }
 }
 var PUPIL = "#0a0f1f";
-var pupilMarkup = ([cx, cy, w, h122, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><g class="bt-eye"><rect x="${-w / 2}" y="${-h122 / 2}" width="${w}" height="${h122}" rx="${w / 2}" fill="${PUPIL}"/><circle cx="${w * 0.12}" cy="${-h122 * 0.24}" r="${w * 0.3}" fill="#fff"/><circle cx="${-w * 0.16}" cy="${h122 * 0.22}" r="${w * 0.12}" fill="#fff" fill-opacity=".7"/></g></g>`;
-var blushMarkup = ([cx, cy, w, h122, tilt]) => `<ellipse cx="${cx}" cy="${cy + h122 * 0.56}" rx="${w * 0.78}" ry="${w * 0.4}" transform="rotate(${tilt} ${cx} ${cy})" fill="#ff5fb8" fill-opacity=".42"/>`;
-var eyeMarkup = ([cx, cy, w, h122, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h122 / 2}" width="${w}" height="${h122}" rx="${w / 2}"/></g>`;
-var happyEyeMarkup = ([cx, cy, w, h122, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><path class="bt-eye-happy" opacity="0" d="M${-w * 0.62} ${h122 * 0.14}Q0 ${-h122 * 0.42} ${w * 0.62} ${h122 * 0.14}" fill="none" stroke="#000" stroke-width="${w * 0.5}" stroke-linecap="round"/></g>`;
+var pupilMarkup = ([cx, cy, w, h123, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><g class="bt-eye"><rect x="${-w / 2}" y="${-h123 / 2}" width="${w}" height="${h123}" rx="${w / 2}" fill="${PUPIL}"/><circle cx="${w * 0.12}" cy="${-h123 * 0.24}" r="${w * 0.3}" fill="#fff"/><circle cx="${-w * 0.16}" cy="${h123 * 0.22}" r="${w * 0.12}" fill="#fff" fill-opacity=".7"/></g></g>`;
+var blushMarkup = ([cx, cy, w, h123, tilt]) => `<ellipse cx="${cx}" cy="${cy + h123 * 0.56}" rx="${w * 0.78}" ry="${w * 0.4}" transform="rotate(${tilt} ${cx} ${cy})" fill="#ff5fb8" fill-opacity=".42"/>`;
+var eyeMarkup = ([cx, cy, w, h123, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h123 / 2}" width="${w}" height="${h123}" rx="${w / 2}"/></g>`;
+var happyEyeMarkup = ([cx, cy, w, h123, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><path class="bt-eye-happy" opacity="0" d="M${-w * 0.62} ${h123 * 0.14}Q0 ${-h123 * 0.42} ${w * 0.62} ${h123 * 0.14}" fill="none" stroke="#000" stroke-width="${w * 0.5}" stroke-linecap="round"/></g>`;
 var maskBox = (size) => `maskUnits="userSpaceOnUse" x="${-size}" y="${-size}" width="${size * 3}" height="${size * 3}"`;
 var holes = (def, eyes) => `<rect x="${-def.size}" y="${-def.size}" width="${def.size * 3}" height="${def.size * 3}" fill="#fff"/>${eyes}`;
 var MASK_ID = "%MASK%";
@@ -60366,8 +60461,264 @@ var MIGRATION_NOTICE_CSS = `
 .bt-migration-card [role=alert]{color:var(--st-bad-strong,var(--bt-danger))}
 `;
 
-// src/client/index.js
+// src/client/desktop-account.js
 var import_react127 = require("react");
+var import_react_dom24 = require("react-dom");
+var ACCOUNT_URL = "https://id.automagik.si/account";
+function useDesktopAccount(fallback) {
+  const bridge = globalThis.omniDesktop?.account ?? fallback ?? null;
+  const [snapshot2, setSnapshot] = (0, import_react127.useState)(null);
+  (0, import_react127.useEffect)(() => {
+    if (!bridge) return void 0;
+    let live = true;
+    let heard = false;
+    const off = bridge.subscribe((status) => {
+      heard = true;
+      if (live) setSnapshot({ bridge, status });
+    });
+    bridge.status().then((status) => {
+      if (live && !heard) setSnapshot({ bridge, status });
+    }, () => {
+    });
+    return () => {
+      live = false;
+      off?.();
+    };
+  }, [bridge]);
+  return { bridge, status: bridge && snapshot2?.bridge === bridge ? snapshot2.status : null };
+}
+function httpsUrl(value) {
+  if (typeof value !== "string" || !/^https:\/\//i.test(value)) return null;
+  const url = URL.parse(value);
+  return url?.protocol === "https:" && !url.username && !url.password ? url.href : null;
+}
+function Avatar({ name, picture }) {
+  const [failed, setFailed] = (0, import_react127.useState)(false);
+  const initials = name?.trim().split(/\s+/u).slice(0, 2).map((word2) => Array.from(word2)[0]).join("").toUpperCase() || "A";
+  return (0, import_react127.createElement)(
+    "span",
+    { className: "bt-desk-account-avatar", "aria-hidden": true },
+    picture && !failed ? (0, import_react127.createElement)("img", { src: picture, alt: "", referrerPolicy: "no-referrer", onError: () => setFailed(true) }) : initials
+  );
+}
+function AccountMenu({ id, name, domain, status, trigger, busy, reason, signOut, close }) {
+  const menu = (0, import_react127.useRef)(null);
+  (0, import_react127.useLayoutEffect)(() => {
+    const place = () => {
+      const rect = trigger.current?.getBoundingClientRect();
+      if (!rect) return;
+      const viewport = window.visualViewport;
+      const top = viewport?.offsetTop ?? 0;
+      const height = window.innerHeight;
+      const box = updatePopoverPlacement(rect, {
+        width: viewport?.width ?? window.innerWidth,
+        height,
+        top,
+        bottom: viewport ? top + viewport.height : height,
+        left: viewport?.offsetLeft
+      });
+      Object.assign(menu.current.style, {
+        left: `${box.left}px`,
+        top: box.top === void 0 ? "" : `${box.top}px`,
+        bottom: box.bottom === void 0 ? "" : `${box.bottom}px`,
+        maxWidth: `${box.maxWidth}px`,
+        maxHeight: `${box.maxHeight}px`
+      });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.visualViewport?.addEventListener("resize", place);
+    window.visualViewport?.addEventListener("scroll", place);
+    menu.current.querySelector('[role="menuitem"]').focus();
+    return () => {
+      window.removeEventListener("resize", place);
+      window.visualViewport?.removeEventListener("resize", place);
+      window.visualViewport?.removeEventListener("scroll", place);
+    };
+  }, [trigger]);
+  const dismiss = (0, import_react127.useCallback)(() => {
+    close();
+    trigger.current?.focus();
+  }, [close, trigger]);
+  (0, import_react127.useEffect)(() => {
+    const outside = (event) => {
+      if (!menu.current?.contains(event.target) && !trigger.current?.contains(event.target)) close();
+    };
+    const escape = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss();
+    };
+    document.addEventListener("click", outside, true);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("click", outside, true);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [close, dismiss, trigger]);
+  const onKeyDown = (event) => {
+    if (event.key === "Tab") {
+      dismiss();
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const items = [...menu.current.querySelectorAll('[role="menuitem"]:not([disabled])')];
+    const current = items.indexOf(document.activeElement);
+    const step2 = event.key === "ArrowUp" ? -1 : 1;
+    const index = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (current + step2 + items.length) % items.length;
+    items[index]?.focus();
+  };
+  return (0, import_react_dom24.createPortal)((0, import_react127.createElement)(
+    "div",
+    {
+      className: "bt-menu bt-desk-account-menu",
+      ref: menu,
+      id,
+      role: "menu",
+      "aria-label": t("Automagik ID"),
+      onKeyDown
+    },
+    (0, import_react127.createElement)(
+      "div",
+      { className: "bt-desk-account-header" },
+      (0, import_react127.createElement)("strong", { className: "bt-desk-account-line", title: name }, name),
+      domain ? (0, import_react127.createElement)("span", { className: "bt-desk-account-domain bt-desk-account-line", title: domain }, domain) : null,
+      status.secureStore?.secure === false ? (0, import_react127.createElement)("div", { className: "bt-desk-account-note" }, t("This session ends when you close the app.")) : null
+    ),
+    (0, import_react127.createElement)("a", {
+      className: "bt-desk-account-link",
+      role: "menuitem",
+      tabIndex: -1,
+      onClick: dismiss,
+      href: httpsUrl(status.accountUrl) ?? ACCOUNT_URL,
+      target: "_blank",
+      rel: "noopener noreferrer"
+    }, t("Manage account")),
+    (0, import_react127.createElement)(
+      "button",
+      { type: "button", role: "menuitem", tabIndex: -1, disabled: busy, "aria-busy": busy || void 0, onClick: signOut },
+      busy ? t("Signing out…") : t("Sign out")
+    ),
+    reason ? (0, import_react127.createElement)("span", { className: "bt-desk-account-note", role: "status" }, t(reason)) : null
+  ), document.body);
+}
+function SignedIn({ status, busy, reason, signOut }) {
+  const [open, setOpen] = (0, import_react127.useState)(false);
+  const trigger = (0, import_react127.useRef)(null);
+  const id = (0, import_react127.useId)();
+  const name = status.name || t("Automagik ID");
+  const picture = httpsUrl(status.picture);
+  const domain = status.verifiedDomain;
+  const close = (0, import_react127.useCallback)(() => setOpen(false), []);
+  return (0, import_react127.createElement)(
+    "div",
+    { className: "bt-desk-account" },
+    (0, import_react127.createElement)(
+      "button",
+      {
+        type: "button",
+        className: "bt-desk-account-row",
+        ref: trigger,
+        title: name,
+        "aria-label": name,
+        "aria-haspopup": "menu",
+        "aria-expanded": open,
+        "aria-controls": open ? id : void 0,
+        onClick: () => setOpen((value) => !value),
+        onKeyDown: (event) => {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }
+      },
+      (0, import_react127.createElement)(Avatar, { key: picture, picture, name: status.name }),
+      (0, import_react127.createElement)(
+        "span",
+        { className: "bt-desk-account-copy" },
+        (0, import_react127.createElement)("span", { className: "bt-desk-account-line" }, name),
+        domain ? (0, import_react127.createElement)("span", { className: "bt-desk-account-domain bt-desk-account-line", title: t("Verified domain: {domain}", { domain }) }, domain) : null
+      ),
+      (0, import_react127.createElement)("span", { className: "bt-desk-account-chevron" }, (0, import_react127.createElement)(ChevronDownIcon))
+    ),
+    open ? (0, import_react127.createElement)(AccountMenu, { id, name, domain, status, trigger, busy, reason, signOut, close }) : null
+  );
+}
+function AccountControl({ bridge, status }) {
+  const [pending, setPending] = (0, import_react127.useState)(null);
+  const [failure, setFailure] = (0, import_react127.useState)(null);
+  const run3 = async (action) => {
+    if (pending) return;
+    setPending(action);
+    setFailure(null);
+    const fallback = action === "signIn" ? t("Sign-in failed. Try again.") : t("Sign-out failed. Try again.");
+    try {
+      const result = await bridge[action]();
+      if (!result?.ok && !result?.cancelled) setFailure({ action, text: result?.reason || fallback });
+    } catch (error) {
+      setFailure({ action, text: error?.reason || fallback });
+    } finally {
+      setPending(null);
+    }
+  };
+  if (status.signedIn === true) return (0, import_react127.createElement)(SignedIn, {
+    status,
+    busy: pending === "signOut",
+    signOut: () => run3("signOut"),
+    reason: failure?.action === "signOut" ? failure.text : null
+  });
+  const busy = pending === "signIn";
+  const label = busy ? t("Signing in…") : t("Sign in with Automagik ID");
+  const reason = failure?.action === "signIn" ? failure.text : status.reason;
+  return (0, import_react127.createElement)(
+    "div",
+    { className: "bt-desk-account" },
+    (0, import_react127.createElement)("button", {
+      type: "button",
+      className: "bt-desk-account-row bt-desk-account-sign-in",
+      title: label,
+      "aria-label": label,
+      "aria-busy": busy || void 0,
+      disabled: pending !== null,
+      onClick: () => run3("signIn")
+    }, (0, import_react127.createElement)(SignInIcon), (0, import_react127.createElement)("span", { className: "bt-desk-account-copy bt-desk-account-line" }, label)),
+    reason ? (0, import_react127.createElement)("div", { className: "bt-desk-account-hint bt-desk-account-line", role: "status", title: t(reason) }, t(reason)) : null
+  );
+}
+function DesktopAccount() {
+  const { bridge, status } = useDesktopAccount();
+  return bridge && status?.enabled === true ? (0, import_react127.createElement)(AccountControl, { bridge, status }) : null;
+}
+var DESKTOP_ACCOUNT_CSS = `
+.bt-desk-account{width:100%;min-width:0;grid-column:1/-1}
+.bt-desk-account-row{box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;min-height:36px;padding:4px 8px;border:1px solid var(--bt-line-2);border-radius:12px;background:var(--bt-card);color:var(--bt-ink);font:600 12px/16px var(--bt-font);text-align:left;cursor:pointer}
+.bt-desk-account-sign-in{background:color-mix(in srgb,var(--bt-accent) 8%,var(--bt-card));color:var(--bt-accent);border-color:color-mix(in srgb,var(--bt-accent) 25%,transparent)}
+.bt-desk-account-row:hover:not(:disabled),.bt-desk-account-row[aria-expanded=true]{background:var(--bt-hover)}
+.bt-desk-account-row:disabled,.bt-desk-account-menu button:disabled{cursor:default;opacity:.65}
+.bt-desk-account-row:focus-visible,.bt-desk-account-menu [role=menuitem]:focus-visible{outline:3px solid var(--st-ring,var(--bt-accent));outline-offset:2px}
+.bt-desk-account-row>svg,.bt-desk-account-chevron{flex:none}
+.bt-desk-account-chevron{display:flex;color:var(--bt-ink-2)}
+.bt-desk-account-copy{display:block;flex:1;min-width:0}
+.bt-desk-account-line{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-desk-account-avatar{display:grid;place-items:center;flex:none;width:26px;height:26px;overflow:hidden;border-radius:50%;background:var(--bt-hover);color:var(--bt-ink)}
+.bt-desk-account-avatar img{width:100%;height:100%;object-fit:cover}
+.bt-desk-account-domain,.bt-desk-account-hint,.bt-desk-account-note{color:var(--bt-ink-2);font:400 11px/15px var(--bt-font)}
+.bt-desk-account-hint{padding:2px 8px 0}
+.bt-menu.bt-desk-account-menu{width:280px;min-width:0;overflow:auto;background:var(--st-paper,var(--bt-card))}
+.bt-desk-account-header{min-width:0;padding:6px 8px;border-bottom:1px solid var(--bt-line);color:var(--bt-ink);font-size:13px}
+.bt-desk-account-header .bt-desk-account-note{margin-top:4px}
+.bt-desk-account-menu>.bt-desk-account-note{padding:4px 8px}
+.bt-desk-account-link{display:flex;align-items:center;min-height:30px;padding:6px 8px;box-sizing:border-box;border-radius:6px;color:var(--bt-accent);font:inherit;font-size:13px;line-height:18px;text-decoration:none}
+.bt-desk-account-link:hover{background:var(--bt-hover)}
+[class*="_collapsed"] .bt-desk-account-row{width:36px;max-width:100%;margin:auto;padding:0;justify-content:center}
+[class*="_collapsed"] .bt-desk-account :is(.bt-desk-account-copy,.bt-desk-account-chevron,.bt-desk-account-hint){display:none}
+`;
+
+// src/client/index.js
+var import_react128 = require("react");
 var inject = ["sessions", "uiWorkspace", "uiConversation", "slots", "theme", "layout"];
 var LIVE_OWN = /* @__PURE__ */ new Set(["revision", "unchanged", "activity", "work", "memoryNews", "memoryReviews", "liveKey", "computerLive"]);
 var ROOM_RAIL = "div:has(+ div > div > [data-chat-flow]) > nav";
@@ -60424,7 +60775,7 @@ function OpeningAwareHeader(props) {
     const { [opened]: _opening, ...turns } = state2[id];
     return select({ ...state2, [id]: turns });
   });
-  return (0, import_react127.createElement)(HeaderPill, { ...props, useSessions: useVisibleSessions, useTurnClock: useVisibleClock });
+  return (0, import_react128.createElement)(HeaderPill, { ...props, useSessions: useVisibleSessions, useTurnClock: useVisibleClock });
 }
 var currentFace = null;
 var roleToolCards = Object.freeze({
@@ -61642,6 +61993,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => installCompiledStyles(SETTINGS_CARD_CSS, "settings-card"),
     () => setSettingsPages({ PAGE_ICONS, PageBoundary, SettingsPage }),
     () => installCompiledStyles(DESKTOP_UPDATE_CSS, "desktop-update"),
+    () => installCompiledStyles(DESKTOP_ACCOUNT_CSS, "desktop-account"),
     () => installCompiledStyles(WORK_CODE_SWITCH_CSS, "work-code-switch"),
     () => installCompiledStyles(PRIVACY_CSS, "privacy"),
     () => installCompiledStyles(AGENT_ACCESS_CSS, "agent-access"),
@@ -61703,6 +62055,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => shadow("sidebar.brand.name", { priority: BOT_PRIORITY }, BrandName),
     // The desktop app's own update, above the account and Channels (desktop-update.js).
     () => shadow("sidebar.footer.action", { id: "bot-desktop-update", order: -300 }, DesktopUpdate),
+    () => shadow("sidebar.footer.action", { id: "bot-desktop-account", order: -250 }, DesktopAccount),
     () => shadow("sidebar.footer.action", { id: "bot-account", order: -200, inject: face }, FooterAccount),
     // Shown only when the team is linked to an Omni without the channels plugin.
     () => shadow("sidebar.footer.action", { id: "bot-channels-moved", order: -100, inject: face }, ChannelsMoved),

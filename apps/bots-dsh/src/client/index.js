@@ -127,6 +127,7 @@ import { installSelfUpdate } from './self-update.js'
 import { installPeopleCard } from './bot-settings.js'
 import * as gatedShared from './gated-shared.js'
 import { MIGRATION_NOTICE_CSS, MigrationNotices, migrationFace } from './migration-notice.js'
+import { DesktopAccount, DESKTOP_ACCOUNT_CSS } from './desktop-account.js'
 
 export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'slots', 'theme', 'layout']
 // What a state answer carries that is not roster data, or is kept apart from it.
@@ -1413,6 +1414,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => installCompiledStyles(SETTINGS_CARD_CSS, 'settings-card'),
     () => setSettingsPages({ PAGE_ICONS, PageBoundary, SettingsPage }),
     () => installCompiledStyles(DESKTOP_UPDATE_CSS, 'desktop-update'),
+    () => installCompiledStyles(DESKTOP_ACCOUNT_CSS, 'desktop-account'),
     () => installCompiledStyles(WORK_CODE_SWITCH_CSS, 'work-code-switch'),
     () => installCompiledStyles(PRIVACY_CSS, 'privacy'),
     () => installCompiledStyles(AGENT_ACCESS_CSS, 'agent-access'),
@@ -1471,6 +1473,7 @@ function applyOwner(ctx, { gated = false } = {}) {
     () => shadow('sidebar.brand.name', { priority: BOT_PRIORITY }, BrandName),
     // The desktop app's own update, above the account and Channels (desktop-update.js).
     () => shadow('sidebar.footer.action', { id: 'bot-desktop-update', order: -300 }, DesktopUpdate),
+    () => shadow('sidebar.footer.action', { id: 'bot-desktop-account', order: -250 }, DesktopAccount),
     () => shadow('sidebar.footer.action', { id: 'bot-account', order: -200, inject: face }, FooterAccount),
     // Shown only when the team is linked to an Omni without the channels plugin.
     () => shadow('sidebar.footer.action', { id: 'bot-channels-moved', order: -100, inject: face }, ChannelsMoved),

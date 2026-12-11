@@ -10738,6 +10738,14 @@ var ZH2 = {
   "New Bots": "新 Bot",
   "Default model": "默认模型",
   // Sidebar and account menu
+  "Automagik ID": "Automagik ID",
+  "Signing in…": "正在登录…",
+  "Manage account": "管理账号",
+  "Signing out…": "正在退出登录…",
+  "Sign-in failed. Try again.": "登录失败，请重试。",
+  "Sign-out failed. Try again.": "退出登录失败，请重试。",
+  "This session ends when you close the app.": "关闭应用后，本次会话将结束。",
+  "Verified domain: {domain}": "已验证的域名：{domain}",
   "Bot list": "Bot 列表",
   "Setting up your Main Bot…": "正在设置你的主 Bot…",
   "The Bot team could not start. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "Bot 团队启动失败。原因在引擎的启动输出里——它的控制台，或应用的启动错误框。",
@@ -13881,8 +13889,95 @@ Object.assign(ZH2, {
   "Name each person only once": "每个人只能指定一次",
   "Your sign-in changed; reload this page.": "你的登录状态已更改；请重新加载此页面。"
 });
+var DESKTOP_ACCOUNT_COPY = {
+  "Sign in with Automagik ID": {
+    "pt-br": "Entrar com Automagik ID",
+    de: "Mit Automagik ID anmelden",
+    es: "Iniciar sesión con Automagik ID",
+    fr: "Se connecter avec Automagik ID",
+    ja: "Automagik ID でサインイン",
+    ko: "Automagik ID로 로그인",
+    "zh-tw": "使用 Automagik ID 登入"
+  },
+  "Signing in…": {
+    "pt-br": "Entrando…",
+    de: "Anmeldung läuft…",
+    es: "Iniciando sesión…",
+    fr: "Connexion en cours…",
+    ja: "サインイン中…",
+    ko: "로그인 중…",
+    "zh-tw": "正在登入…"
+  },
+  "Manage account": {
+    "pt-br": "Gerenciar conta",
+    de: "Konto verwalten",
+    es: "Gestionar cuenta",
+    fr: "Gérer le compte",
+    ja: "アカウントを管理",
+    ko: "계정 관리",
+    "zh-tw": "管理帳號"
+  },
+  "Sign out": {
+    "pt-br": "Sair",
+    de: "Abmelden",
+    es: "Cerrar sesión",
+    fr: "Se déconnecter",
+    ja: "サインアウト",
+    ko: "로그아웃",
+    "zh-tw": "登出"
+  },
+  "Signing out…": {
+    "pt-br": "Saindo…",
+    de: "Abmeldung läuft…",
+    es: "Cerrando sesión…",
+    fr: "Déconnexion en cours…",
+    ja: "サインアウト中…",
+    ko: "로그아웃 중…",
+    "zh-tw": "正在登出…"
+  },
+  "Sign-in failed. Try again.": {
+    "pt-br": "Não foi possível entrar. Tente novamente.",
+    de: "Anmeldung fehlgeschlagen. Versuche es erneut.",
+    es: "No se pudo iniciar sesión. Inténtalo de nuevo.",
+    fr: "La connexion a échoué. Réessayez.",
+    ja: "サインインできませんでした。もう一度お試しください。",
+    ko: "로그인에 실패했습니다. 다시 시도하세요.",
+    "zh-tw": "登入失敗，請重試。"
+  },
+  "Sign-out failed. Try again.": {
+    "pt-br": "Não foi possível sair. Tente novamente.",
+    de: "Abmeldung fehlgeschlagen. Versuche es erneut.",
+    es: "No se pudo cerrar sesión. Inténtalo de nuevo.",
+    fr: "La déconnexion a échoué. Réessayez.",
+    ja: "サインアウトできませんでした。もう一度お試しください。",
+    ko: "로그아웃에 실패했습니다. 다시 시도하세요.",
+    "zh-tw": "登出失敗，請重試。"
+  },
+  "This session ends when you close the app.": {
+    "pt-br": "Esta sessão termina quando você fecha o aplicativo.",
+    de: "Diese Sitzung endet, wenn du die App schließt.",
+    es: "Esta sesión termina cuando cierras la aplicación.",
+    fr: "Cette session se termine à la fermeture de l’application.",
+    ja: "アプリを閉じると、このセッションは終了します。",
+    ko: "앱을 닫으면 이 세션이 종료됩니다.",
+    "zh-tw": "關閉應用程式後，本次工作階段將結束。"
+  },
+  "Verified domain: {domain}": {
+    "pt-br": "Domínio verificado: {domain}",
+    de: "Verifizierte Domain: {domain}",
+    es: "Dominio verificado: {domain}",
+    fr: "Domaine vérifié : {domain}",
+    ja: "確認済みドメイン：{domain}",
+    ko: "인증된 도메인: {domain}",
+    "zh-tw": "已驗證的網域：{domain}"
+  }
+};
 function t(key, params) {
-  return bound ? bound(key, params) : fill2(key, params);
+  const translated = bound ? bound(key, params) : fill2(key, params);
+  if (!Object.hasOwn(DESKTOP_ACCOUNT_COPY, key) || translated !== fill2(key, params)) return translated;
+  const locale = language().toLowerCase();
+  const copy = DESKTOP_ACCOUNT_COPY[key];
+  return fill2(copy[locale] ?? copy[locale.split("-")[0]] ?? translated, params);
 }
 var HOST_TEMPLATES = [
   "Codex already has a pet named {id}; it was left as it is.",
