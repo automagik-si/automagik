@@ -503,7 +503,7 @@
   function renderMethods(account) {
     const enabled = account.settings?.googleEnabled === true && !!account.methods;
     const googleLinked = account.methods?.googleLinked === true;
-    const domain = account.methods?.verifiedDomain;
+    const domain = account.methods?.verifiedDomain ?? account.methods?.linkedVerifiedDomain;
     const google = byId('google-status');
     google.textContent = googleLinked ? (domain ? `Google connected · ${domain}` : 'Google connected') : 'Google available';
     google.hidden = !enabled;
@@ -589,7 +589,10 @@
     await read(response);
     if (current !== account) return;
     account.feedback = ['Google disconnected.', 'wave'];
-    if (account.methods) account.methods = { ...account.methods, googleLinked: false, verifiedDomain: null };
+    if (account.methods) account.methods = {
+      ...account.methods, googleLinked: false, verifiedDomain: null, linkedVerifiedDomain: null,
+      linkedDomainVerifiedAt: null,
+    };
     renderMethods(account);
     await loadMethods(account);
   }, 'Could not disconnect Google. Try again.'));

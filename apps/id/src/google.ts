@@ -18,6 +18,7 @@ export const GOOGLE_CALLBACK = '/callback/google';
 export const GOOGLE_LINK = '/google/link';
 export const GOOGLE_UNLINK = '/google/unlink';
 export const GOOGLE_FINISH = '/google/finish';
+export const LINKED_DOMAIN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const COOKIE = '__Host-automagik-id-google';
 const LIFE_SECONDS = 300;
 const RANDOM_PROOF = /^[A-Za-z0-9_-]{43}(?![\s\S])/;
@@ -30,6 +31,25 @@ const JWKS = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/ce
 const GOOGLE_ACCOUNT = "SELECT 1 FROM account WHERE providerId = 'google'";
 const ACTIVE_SESSION = `SELECT 1 FROM session
   WHERE id = ? AND userId = ? AND expiresAt > ${DB_NOW} AND signInMethod = 'passkey'`;
+
+export const LINKED_GOOGLE_DOMAIN_JOIN = `LEFT JOIN account AS google
+  ON session.signInMethod = 'passkey' AND google.userId = session.userId AND google.providerId = 'google'
+  LEFT JOIN enterprise_domain AS enterprise ON enterprise.domain = google.verifiedDomain AND enterprise.enabled = 1`;
+
+export type LinkedGoogleDomain = {
+  linkedVerifiedDomain: string | null;
+  linkedDomainVerifiedAt: number | null;
+};
+
+export function freshLinkedGoogleDomain(row: LinkedGoogleDomain) {
+  const linkedVerifiedDomain = enterpriseDomain(row.linkedVerifiedDomain);
+  const { linkedDomainVerifiedAt } = row;
+  const now = Date.now();
+  if (!linkedVerifiedDomain || typeof linkedDomainVerifiedAt !== 'number' ||
+      !Number.isInteger(linkedDomainVerifiedAt) || now - linkedDomainVerifiedAt > LINKED_DOMAIN_TTL_MS ||
+      linkedDomainVerifiedAt > now + 60_000) return null;
+  return { linkedVerifiedDomain, linkedDomainVerifiedAt };
+}
 
 type Challenge = {
   verifier: string; nonce: string; oauthQuery: string | null; admissionJti: string | null;
@@ -158,11 +178,10 @@ async function findGoogleUser(db: D1Database, sub: string) {
   return account?.userId;
 }
 
-async function admitGoogleUser(db: D1Database, profile: Profile, challenge: Challenge) {
+async function admitGoogleUser(db: D1Database, profile: Profile, challenge: Challenge, now: number) {
   const existing = await findGoogleUser(db, profile.sub);
   if (existing) return { id: existing, created: false };
   const id = newUserId();
-  const now = Date.now();
   const date = new Date(now).toISOString();
   const autoAdmit = 'EXISTS (SELECT 1 FROM enterprise_domain WHERE domain = ? AND enabled = 1)';
   const unlinked = `NOT EXISTS (${GOOGLE_ACCOUNT} AND accountId = ?)`;
@@ -180,9 +199,11 @@ async function admitGoogleUser(db: D1Database, profile: Profile, challenge: Chal
         AND (${autoAdmit} OR EXISTS (SELECT 1 FROM admission_ticket WHERE jti = ? AND userId = ?))`)
       .bind(id, profile.name, `${crypto.randomUUID()}@id.invalid`, date, date, profile.sub,
         profile.verifiedDomain, challenge.admissionJti, id),
-    db.prepare(`INSERT INTO account (id, accountId, providerId, userId, createdAt, updatedAt)
-      SELECT ?, ?, 'google', id, ?, ? FROM "user" WHERE id = ?`)
-      .bind(newUserId(), profile.sub, date, date, id),
+    db.prepare(`INSERT INTO account
+      (id, accountId, providerId, userId, createdAt, updatedAt, verifiedDomain, domainVerifiedAt)
+      SELECT ?, ?, 'google', id, ?, ?, ?, ? FROM "user" WHERE id = ?`)
+      .bind(newUserId(), profile.sub, date, date, profile.verifiedDomain,
+        profile.verifiedDomain ? now : null, id),
   ]);
   const userId = await findGoogleUser(db, profile.sub);
   return userId && { id: userId, created: inserted.meta.changes === 1 };
@@ -224,14 +245,17 @@ export async function googleAccountMethods(db: D1Database, userId: string, sessi
   const methods = await db.prepare(`SELECT
     (SELECT count(*) FROM passkey WHERE userId = ?1) AS passkeyCount,
     EXISTS (${GOOGLE_ACCOUNT} AND userId = ?1) AS googleLinked,
-    CASE WHEN signInMethod = 'google' THEN verifiedDomain END AS verifiedDomain
-    FROM session WHERE userId = ?1 AND id = ?2 AND expiresAt > ${DB_NOW}`)
-    .bind(userId, sessionId).first<{
+    CASE WHEN session.signInMethod = 'google' THEN session.verifiedDomain END AS verifiedDomain,
+    enterprise.domain AS linkedVerifiedDomain, google.domainVerifiedAt AS linkedDomainVerifiedAt
+    FROM session ${LINKED_GOOGLE_DOMAIN_JOIN}
+    WHERE session.userId = ?1 AND session.id = ?2 AND session.expiresAt > ${DB_NOW}`)
+    .bind(userId, sessionId).first<LinkedGoogleDomain & {
       passkeyCount: number; googleLinked: number; verifiedDomain: string | null;
     }>();
   return methods && {
     hasPasskey: methods.passkeyCount > 0, passkeyCount: methods.passkeyCount,
     googleLinked: Boolean(methods.googleLinked), verifiedDomain: methods.verifiedDomain,
+    ...freshLinkedGoogleDomain(methods),
   };
 }
 
@@ -249,21 +273,26 @@ export function googlePlugin(
     let profile: Profile;
     try { profile = await googleProfile(env, code, challenge); }
     catch { return ctx.json({ googleError: 'failed' }); }
+    const now = Date.now();
+    const date = new Date(now).toISOString();
+    const domainVerifiedAt = profile.verifiedDomain ? now : null;
     if (owner) {
       const { id: userId } = owner.user;
-      const now = new Date().toISOString();
       const linked = await env.DB.prepare(`INSERT INTO account
-        (id, accountId, providerId, userId, createdAt, updatedAt)
-        SELECT ?, ?, 'google', ?, ?, ? WHERE EXISTS (${ACTIVE_SESSION})
-        ON CONFLICT DO NOTHING`).bind(newUserId(), profile.sub, userId, now, now,
-        owner.session.id, userId).run();
+        (id, accountId, providerId, userId, createdAt, updatedAt, verifiedDomain, domainVerifiedAt)
+        SELECT ?, ?, 'google', ?, ?, ?, ?, ? WHERE EXISTS (${ACTIVE_SESSION})
+        ON CONFLICT DO NOTHING`).bind(newUserId(), profile.sub, userId, date, date,
+        profile.verifiedDomain, domainVerifiedAt, owner.session.id, userId).run();
       if (!linked.meta.changes) return ctx.json({ googleError: 'link' });
       await importGoogleAvatar(env, origin, userId, profile.picture);
       return ctx.json({ connected: true });
     }
-    const admission = await admitGoogleUser(env.DB, profile, challenge);
+    const admission = await admitGoogleUser(env.DB, profile, challenge, now);
     if (!admission) return ctx.json({ googleError: 'invitation' });
     const { id: userId, created } = admission;
+    await env.DB.prepare(`UPDATE account SET verifiedDomain = ?, domainVerifiedAt = ?, updatedAt = ?
+      WHERE providerId = 'google' AND accountId = ? AND userId = ?`)
+      .bind(profile.verifiedDomain, domainVerifiedAt, date, profile.sub, userId).run();
     const prompt = new URLSearchParams(challenge.oauthQuery ?? '').get('prompt') ?? '';
     if (prompt.split(' ').includes('create') && !created) {
       return ctx.json({ googleError: 'create' });
