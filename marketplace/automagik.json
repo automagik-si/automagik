@@ -67,6 +67,19 @@
       },
       "versions": [
         {
+          "version": "3.199.1",
+          "publishTimestamp": 1796958413,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/automagik-si/automagik",
+            "commit": "857b1b6e469410d7da042a7e7a60f846e29fdffb",
+            "path": "apps/bots-dsh"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.2 <0.3.0-0"
+          }
+        },
+        {
           "version": "3.199.0",
           "publishTimestamp": 1796949484,
           "source": {
@@ -7868,6 +7881,19 @@
         ]
       },
       "versions": [
+        {
+          "version": "3.199.1",
+          "publishTimestamp": 1796958413,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/automagik-si/automagik",
+            "commit": "857b1b6e469410d7da042a7e7a60f846e29fdffb",
+            "path": "apps/welcome-dsh"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.2 <0.3.0-0"
+          }
+        },
         {
           "version": "3.199.0",
           "publishTimestamp": 1796949484,
@@ -15780,6 +15806,19 @@
       },
       "versions": [
         {
+          "version": "3.199.1",
+          "publishTimestamp": 1796958413,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/automagik-si/automagik",
+            "commit": "857b1b6e469410d7da042a7e7a60f846e29fdffb",
+            "path": "apps/locale-pt-br-dsh"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.2 <0.3.0-0"
+          }
+        },
+        {
           "version": "3.199.0",
           "publishTimestamp": 1796949484,
           "source": {
@@ -22984,6 +23023,19 @@
       },
       "versions": [
         {
+          "version": "3.199.1",
+          "publishTimestamp": 1796958413,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/automagik-si/automagik",
+            "commit": "857b1b6e469410d7da042a7e7a60f846e29fdffb",
+            "path": "apps/acp-dsh"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.2 <0.3.0-0"
+          }
+        },
+        {
           "version": "3.199.0",
           "publishTimestamp": 1796949484,
           "source": {
@@ -29680,6 +29732,19 @@
       },
       "versions": [
         {
+          "version": "3.199.1",
+          "publishTimestamp": 1796958413,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/automagik-si/automagik",
+            "commit": "857b1b6e469410d7da042a7e7a60f846e29fdffb",
+            "path": "apps/vault-dsh"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.2 <0.3.0-0"
+          }
+        },
+        {
           "version": "3.199.0",
           "publishTimestamp": 1796949484,
           "source": {
@@ -32169,6 +32234,19 @@
         ]
       },
       "versions": [
+        {
+          "version": "3.199.1",
+          "publishTimestamp": 1796958413,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/automagik-si/automagik",
+            "commit": "857b1b6e469410d7da042a7e7a60f846e29fdffb",
+            "path": "apps/alex-dsh"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.2 <0.3.0-0"
+          }
+        },
         {
           "version": "3.199.0",
           "publishTimestamp": 1796949484,
