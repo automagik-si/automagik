@@ -422,7 +422,7 @@ export async function drawAgyImage({ launch, check, prompt, size, input, model, 
       dispatch()
       home = launch.env?.[HOME_ENV]
       if (typeof home !== 'string' || launch.env.HOME !== home || agyExtensionRefusal(home)) throw unavailable()
-      cwd = await mkdtemp(join(tmpdir(), `automagik-agy-image-${process.pid}-`))
+      cwd = await realpath(await mkdtemp(join(tmpdir(), `automagik-agy-image-${process.pid}-`)))
       const file = input ? `input.${EXTENSIONS.get(input.mimeType)}` : undefined
       const inputPath = file && join(cwd, file)
       if (inputPath) {

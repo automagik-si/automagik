@@ -9,11 +9,11 @@ export const OPTIONS = [
 export const picked = optionId => ({ outcome: { outcome: 'selected', optionId } })
 
 // A missing answer fails the test rather than leaving its prompt holding the process open.
-export async function soon(promise) {
+export async function soon(promise, ms = 1000) {
   let timer
   try {
     return await Promise.race([promise, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('the answer did not settle')), 1000)
+      timer = setTimeout(() => reject(new Error('the answer did not settle')), ms)
     })])
   } finally {
     clearTimeout(timer)

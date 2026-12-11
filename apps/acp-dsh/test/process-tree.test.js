@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { ChildProcess, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
@@ -536,6 +536,20 @@ test('dispose snapshots before closing stdin', linuxOnly, async t => {
     return end(...args)
   }
   await run.stop()
+})
+
+test('dispose never signals a child that failed to spawn', async t => {
+  const kills = []
+  t.mock.method(ChildProcess.prototype, 'kill', function (...args) {
+    kills.push({ pid: this.pid, args })
+    return false
+  })
+  const run = new AgentRun({ name: 'Missing binary', cwd: process.cwd(), onWarn: () => {} })
+  const { child, gone } = run.spawnChild('/nonexistent/automagik-missing-binary-2159', [])
+  assert.equal(child.pid, undefined)
+  run.dispose()
+  await assert.rejects(gone, { code: 'ENOENT' })
+  assert.deepEqual(kills, [])
 })
 
 test('the Linux parser reads this group without exposing command lines', linuxOnly, () => {
