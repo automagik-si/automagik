@@ -1,6 +1,6 @@
 {
   "set": "final-triskle-seam",
-  "what": "The approved Automagik brand set: the three-colour triskle, the lowercase wordmark and the lockup, with Automagik's violet sparkle, and each product's own one-colour mark, Genie's flat lamp and Omni's tentacle vortex, in ink for light grounds and cream for dark grounds. Each file is a byte copy of the named file of the final set; never edit one, replace it from a new set and record it here.",
+  "what": "The approved Automagik brand set: the three-colour triskle, the lowercase wordmark and the lockup, with Automagik's violet sparkle, and each product's own one-colour mark, Genie's flat lamp and Omni's tentacle vortex, in ink for light grounds and cream for dark grounds. Settings > Apps uses the 32px ink and cream triskles for official role rows. Each file is a byte copy of the named file of the final set; never edit one, replace it from a new set and record it here.",
   "files": {
     "triskle-three-colours.svg": {
       "from": "svg/triskle-three-colours.svg",
@@ -21,6 +21,16 @@
       "from": "svg/triskle-three-colours-16.svg",
       "bytes": 40560,
       "sha256": "db2ac0e038c88e6179656fdda343fa8befdfafb807b9968d5984efc70b251683"
+    },
+    "triskle-ink-32.svg": {
+      "from": "svg/triskle-ink-32.svg",
+      "bytes": 40287,
+      "sha256": "44b89a91438890fb37986b797e59f61990f9db345851029288e5f9d6fe8ca748"
+    },
+    "triskle-cream-32.svg": {
+      "from": "svg/triskle-cream-32.svg",
+      "bytes": 40300,
+      "sha256": "f862a6c1ebe75c9147816ab8d42f7ed14b2643e39b49b756fc3d8a2ac3c4fddc"
     },
     "automagik-lockup-three-colours-ink-header.svg": {
       "from": "lockups/svg/automagik-lockup-three-colours-ink-header.svg",

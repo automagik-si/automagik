@@ -18,6 +18,8 @@ const APPROVED = {
   'triskle-three-colours-64.svg': '160520a72892587e1463d375bfbb7965469139e63c6ead7809db917788920c43',
   'triskle-three-colours-32.svg': '3ce36573385e5c18116e894b77b2aea39594a2763cfd911c553265d7b09abbf9',
   'triskle-three-colours-16.svg': 'db2ac0e038c88e6179656fdda343fa8befdfafb807b9968d5984efc70b251683',
+  'triskle-ink-32.svg': '44b89a91438890fb37986b797e59f61990f9db345851029288e5f9d6fe8ca748',
+  'triskle-cream-32.svg': 'f862a6c1ebe75c9147816ab8d42f7ed14b2643e39b49b756fc3d8a2ac3c4fddc',
   'automagik-lockup-three-colours-ink-header.svg': '4d0f87696e31e5f889e2e60d98c7814d515a85f2f60918f4bd999f298338af2f',
   'automagik-lockup-three-colours-cream-header.svg': 'e8dd0d21e42d7b2722386738972d46432f083895fb2bf00a990ee7588d3561f7',
   'automagik-wordmark-ink.svg': '862047b28e1086337552118196572b8dff69eee255a64b8e12e987c59e1bfa7e',
@@ -89,7 +91,7 @@ test('every logo file is the approved set\'s, byte for byte', () => {
   for (const [name, entry] of Object.entries(source.files)) {
     assert.equal(entry.sha256, APPROVED[name], `SOURCE.json: ${name}`)
     assert.equal(entry.bytes, file(name).length, `SOURCE.json: ${name}`)
-    assert.match(entry.from, name.startsWith('triskle-') ? /^svg\/triskle-three-colours(-\d+)?\.svg$/ : name.startsWith('omni-mark-') || name.startsWith('genie-lamp-') ? /^svg\/(?:omni-mark-(?:ink|cream)-32|genie-lamp-(?:ink|cream))\.svg$/ : /^lockups\/svg\/automagik-/)
+    assert.match(entry.from, name.startsWith('triskle-') ? /^svg\/triskle-(?:three-colours(-\d+)?|(?:ink|cream)-32)\.svg$/ : name.startsWith('omni-mark-') || name.startsWith('genie-lamp-') ? /^svg\/(?:omni-mark-(?:ink|cream)-32|genie-lamp-(?:ink|cream))\.svg$/ : /^lockups\/svg\/automagik-/)
     assert.ok(entry.from.endsWith(`/${name}`), `${name} keeps its name in the set`)
   }
 })
@@ -97,7 +99,7 @@ test('every logo file is the approved set\'s, byte for byte', () => {
 test('the logo is Automagik\'s: three colours, and the violet sparkle', () => {
   // The product files are the brand's own flat marks, never the triskle (brand rule 1) and
   // never a pet (rule 3): one filled shape in ink or cream, no mask, gradient or filter.
-  for (const name of Object.keys(APPROVED)) assert.match(name, /^(?:triskle-three-colours(?:-\d+)?|automagik-[\w-]+|omni-mark-(?:ink|cream)-32|genie-lamp-(?:ink|cream))\.svg$/)
+  for (const name of Object.keys(APPROVED)) assert.match(name, /^(?:triskle-(?:three-colours(?:-\d+)?|(?:ink|cream)-32)|automagik-[\w-]+|omni-mark-(?:ink|cream)-32|genie-lamp-(?:ink|cream))\.svg$/)
   for (const name of ['omni-mark-ink-32.svg', 'omni-mark-cream-32.svg', 'genie-lamp-ink.svg', 'genie-lamp-cream.svg']) {
     assert.doesNotMatch(file(name).toString('utf8'), /<mask|<filter|gradient/i, `${name} is a flat one-colour mark`)
   }

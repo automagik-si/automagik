@@ -8,7 +8,7 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { CATALOG, CATEGORIES } from '../src/host/connectors/catalog.js'
-import { OFFICIAL_APPS, OFFICIAL_IDS } from '../src/host/connectors/official.js'
+import * as official from '../src/host/connectors/official.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 const CATALOG_FILE = 'src/host/connectors/catalog.js'
@@ -25,7 +25,9 @@ const upstreamRef = () => {
 }
 
 test('the official overlay is its own list and shadows no upstream id', () => {
-  assert.deepEqual(OFFICIAL_IDS, ['omni', 'genie', 'claude', 'codex'])
+  const { OFFICIAL_APPS, OFFICIAL_IDS } = official
+  assert.deepEqual(OFFICIAL_IDS, ['omni', 'genie', 'claude', 'codex', 'antigravity', 'grok', 'hermes', 'omp'])
+  assert.deepEqual(OFFICIAL_APPS.map(app => app.id), ['omni', 'genie'])
   const catalogIds = new Set(CATALOG.map(entry => entry.id))
   assert.deepEqual(OFFICIAL_IDS.filter(id => catalogIds.has(id)), [], 'an overlay id is never added to catalog.js')
   assert.deepEqual(CATEGORIES, ['dev', 'docs', 'work', 'design', 'data', 'commerce', 'search', 'mail'], 'the upstream categories stay as upstream has them')
@@ -33,6 +35,20 @@ test('the official overlay is its own list and shadows no upstream id', () => {
     assert.equal(typeof app.about, 'string', `${app.id} has its own one-line text`)
     assert.equal(typeof app.kind, 'string', `${app.id} says what installing it means`)
   }
+})
+
+test('coding agents have their own list in settings order and use the ACP routes', () => {
+  const { CODING_AGENTS } = official
+  assert.ok(Array.isArray(CODING_AGENTS))
+  assert.deepEqual(CODING_AGENTS.map(agent => agent.id), ['claude', 'codex', 'antigravity', 'grok', 'hermes', 'omp'])
+  for (const agent of CODING_AGENTS) assert.equal(agent.route, 'acp-' + agent.id)
+})
+
+test('the official role providers and visible upstream tiles are allow-listed', () => {
+  const { OFFICIAL_ROLE_PROVIDERS, UPSTREAM_SHOWN_IDS } = official
+  assert.deepEqual(OFFICIAL_ROLE_PROVIDERS, ['orchestrator'])
+  assert.deepEqual(UPSTREAM_SHOWN_IDS, [])
+  assert.ok(UPSTREAM_SHOWN_IDS.every(id => CATALOG.some(entry => entry.id === id)))
 })
 
 test('catalog.js has no diff against upstream dev, in the tree and in the commit', (t) => {

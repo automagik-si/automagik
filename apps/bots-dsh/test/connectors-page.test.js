@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { CATALOG } from '../src/host/connectors/catalog.js'
 import { genieLampCream, genieLampInk, lamp, omniExpressions, omniMarkCream32, omniMarkInk32, triskleThreeColours32 } from '../src/client/art/inline.js'
+import * as inlineArt from '../src/client/art/inline.js'
 import { OFFICIAL_APPS } from '../src/host/connectors/official.js'
 
 // jsdom comes from the harness that test/harness-resolve.mjs found, like the dsh packages.
@@ -309,7 +310,11 @@ test('a failed mail add shows the host message inside the form', async () => {
 const githubAuth = { kind: 'oauth', client: { id: 'client' }, token: true }
 const github = extra => ({ id: 'github', name: 'GitHub', category: 'dev', auth: githubAuth, state: 'off', ...extra })
 const devicePending = userCode => ({ state: 'connecting', pending: { kind: 'device', userCode, verificationUri: 'https://github.com/login/device', expiresAt: 4102444800000 } })
-const pageWith = (app, actions = {}) => ({ roster: { connectors: { connectors: [app], mail: { accounts: [] } } }, actions })
+const ALL_UPSTREAM = CATALOG.map(entry => entry.id)
+const pageWith = (app, actions = {}) => ({
+  roster: { connectors: { connectors: [app], mail: { accounts: [] } } },
+  actions, upstream: ALL_UPSTREAM,
+})
 const has = className => collect(n => String(n.props?.className ?? '').split(' ').includes(className))
 const pageText = () => flatten(concrete).join(' ')
 const sectionOf = (node) => {
@@ -422,7 +427,7 @@ test('no client id and gh signed in: the gh account is offered, never the NOT SE
 
 test('a connector card opens the Apps page straight on the app it asks for', () => {
   slots.length = 0
-  renderPage({ ...pageWith(github({ auth: noAppAuth, local: { login: 'octo' } })), id: 'github' })
+  renderPage({ ...pageWith(github({ auth: noAppAuth, local: { login: 'octo' } })), id: 'github', upstream: [] })
   assert.deepEqual(ways(), ['gh', 'token'])
 })
 
@@ -603,31 +608,41 @@ const within = (root, match) => {
   walk(root)
   return out
 }
-const officialTile = name => collect(n => n.props?.className === 'bt-app' && flatten(n).join('').startsWith(name))[0]
+const namesIn = (root, className) => within(root, n => n.props?.className === className).map(n => flatten(n)[0])
+const officialTile = name => collect(n => n.props?.className === 'bt-app' && namesIn(n, 'bt-app-name')[0] === name)[0]
 const actionIn = (tile, label) => within(tile, n => n.type === 'button' && flatten(n).join('') === label)[0]
-const mainButton = name => collect(n => n.type === 'button' && n.props?.className === 'bt-app-main' && flatten(n).join('').startsWith(name))[0]
+const mainButton = name => collect(n => n.type === 'button' && n.props?.className === 'bt-app-main' && namesIn(n, 'bt-app-name')[0] === name)[0]
 
-test('the Automagik overlay comes first and only its rows carry the Official tag', () => {
+const headings = () => collect(n => n.type === 'h3').map(n => flatten(n).join(''))
+const search = value => fill('Search apps', value)
+const agentNames = ['Claude', 'Codex', 'Antigravity', 'Grok Build', 'Hermes', 'omp']
+
+test('Apps hides upstream tiles by default and makes chips for enabled categories only', () => {
   slots.length = 0
-  renderPage(officialPage())
-  const titles = collect(n => n.type === 'h3').map(n => flatten(n).join(''))
-  assert.equal(titles[0], 'Automagik official')
-  const names = collect(n => n.props?.className === 'bt-app-name').map(n => (Array.isArray(n.props.children) ? n.props.children[0] : n.props.children))
-  assert.deepEqual(names.slice(0, OFFICIAL_APPS.length), OFFICIAL_APPS.map(app => app.name))
-  for (const app of OFFICIAL_APPS) {
-    const tile = officialTile(app.name)
-    assert.ok(tile, app.name)
-    assert.match(flatten(tile).join(' '), /Official/, `${app.name} carries the tag`)
-  }
-  assert.doesNotMatch(flatten(officialTile('GitHub')).join(' '), /Official/)
-  assert.equal((pageText().match(/Official/g) ?? []).length, OFFICIAL_APPS.length, 'one tag per official row, none upstream')
+  const page = officialPage()
+  renderPage(page)
+  assert.deepEqual(headings(), ['Automagik official', 'Coding agents'])
+  assert.deepEqual(namesIn(concrete, 'bt-app-name'), ['Omni', 'Genie', ...agentNames])
+  assert.equal(has('bt-app-chips').length, 0)
+  for (const app of OFFICIAL_APPS) assert.equal(flatten(within(officialTile(app.name), n => n.props?.className === 'bt-tag')[0]).join(''), 'Official')
+  search('notion')
+  assert.match(pageText(), /Nothing matches/)
+  search('')
+  click('Custom')
+  assert.deepEqual(headings(), ['Other MCP server'])
+
+  slots.length = 0
+  renderPage({ ...page, upstream: ['notion'] })
+  assert.deepEqual(headings(), ['Automagik official', 'Coding agents', 'Docs & files'])
+  assert.deepEqual(namesIn(concrete, 'bt-app-name'), ['Omni', 'Genie', ...agentNames, 'Notion'])
+  assert.deepEqual(within(has('bt-app-chips')[0], n => n.type === 'button').map(n => flatten(n).join('')), ['All', 'Docs & files'])
+  assert.equal(within(officialTile('Notion'), n => n.props?.className === 'bt-tag').length, 0)
 })
 
 test('the upstream categories render from catalog.js, after the overlay', () => {
   slots.length = 0
-  renderPage(officialPage())
-  const titles = collect(n => n.type === 'h3').map(n => flatten(n).join(''))
-  assert.deepEqual(titles, ['Automagik official', ...Object.values(CATEGORY_LABEL)])
+  renderPage({ ...officialPage(), upstream: ALL_UPSTREAM })
+  assert.deepEqual(headings(), ['Automagik official', 'Coding agents', ...Object.values(CATEGORY_LABEL)])
   for (const [id, label] of Object.entries(CATEGORY_LABEL)) {
     const entries = CATALOG.filter(row => row.id !== 'mail' && row.category === id)
     // Work's preview starts with the mailbox, so one fewer catalog row fits there.
@@ -650,11 +665,6 @@ test('a Bot on the roster is Installed and a kind with no Bot is not installed',
   assert.match(flatten(officialTile('Omni')).join(' '), /Installed/)
   assert.match(flatten(officialTile('Genie')).join(' '), /Not installed/)
   assert.ok(actionIn(officialTile('Genie'), 'Install'), 'a missing Genie offers the team-step install')
-  for (const name of ['Claude', 'Codex']) {
-    const tile = officialTile(name)
-    assert.match(flatten(tile).join(' '), /Not installed/)
-    assert.equal(actionIn(tile, 'Install'), undefined, `${name} has no install flow here`)
-  }
 })
 
 test('an install opens the team setup, and an installed Bot opens its chat', () => {
@@ -801,7 +811,7 @@ test('the official section refreshes on mount and when its provider changes', (t
   t.after(officialInstall.register(first))
   const page = officialPage({ connectors: [] })
   renderPage(page)
-  assert.ok(officialHooks.subscriptions.includes(first.subscribe))
+  assert.equal(officialHooks.subscriptions.filter(subscribe => subscribe === first.subscribe).length, 1)
   runEffects()
   rerender()
   runEffects()
@@ -809,7 +819,7 @@ test('the official section refreshes on mount and when its provider changes', (t
 
   t.after(officialInstall.register(second))
   rerender()
-  assert.ok(officialHooks.subscriptions.includes(second.subscribe))
+  assert.equal(officialHooks.subscriptions.filter(subscribe => subscribe === second.subscribe).length, 1)
   assert.ok(!officialHooks.subscriptions.includes(first.subscribe))
   runEffects()
   rerender()
@@ -870,53 +880,80 @@ test('installed Bots and ACP actions still use the Apps page actions with an ins
     closeSettings: () => calls.push(['close']),
     openSession: id => calls.push(['openSession', id]),
     openCliLogin: (bot, provider) => calls.push(['openCliLogin', bot, provider]),
+    openSettings: (...args) => calls.push(['openSettings', ...args]),
   }
   const bots = [{ id: 'omni', kind: 'omni' }, { id: 'genie', kind: 'genie' }]
   const models = [{ provider: 'acp-claude', needsSignIn: true }, { provider: 'acp-codex' }]
   renderPage(officialPage({ connectors: [], bots, models, actions }))
   actionIn(officialTile('Genie'), 'Installed').props.onClick()
-  actionIn(officialTile('Claude'), 'Sign in').props.onClick()
-  actionIn(officialTile('Codex'), 'Installed').props.onClick()
+  actionIn(officialTile('Claude'), 'Open').props.onClick()
+  actionIn(officialTile('Codex'), 'Open').props.onClick()
   assert.deepEqual(calls, [
     ['close'], ['openSession', 'genie'],
-    ['close'], ['openCliLogin', 'omni', 'acp-claude'],
-    ['close'], ['openCliLogin', 'omni', 'acp-codex'],
+    ['openSettings', 'plugin:acp-agents', 'acp-claude'],
+    ['openSettings', 'plugin:acp-agents', 'acp-codex'],
   ])
 })
 
-test('Claude and Codex follow the ACP routes, open the sign-in the app already uses, and offer no install', () => {
+test('Coding agents lists all six in order and Opens ACP settings in every state', () => {
   const calls = []
   const actions = {
     closeSettings: () => calls.push(['closeSettings']),
-    openCliLogin: (botId, provider) => calls.push(['openCliLogin', botId, provider]),
+    openCliLogin: (...args) => calls.push(['openCliLogin', ...args]),
+    openSettings: (...args) => calls.push(['openSettings', ...args]),
   }
-  const models = [
-    { ref: 'acp-claude/sonnet', provider: 'acp-claude', needsSignIn: true },
-    { ref: 'acp-codex/gpt-5', provider: 'acp-codex' },
-  ]
+  const page = officialPage({ actions, models: [
+    { provider: 'acp-claude' },
+    { provider: 'acp-claude', needsSignIn: true },
+    { provider: 'acp-codex' },
+  ] })
   slots.length = 0
-  renderPage(officialPage({ bots: [{ id: 'main', kind: 'omni', name: 'Omni' }], mainBotId: 'main', models, actions }))
-  assert.match(flatten(officialTile('Claude')).join(' '), /Sign-in needed/)
-  assert.match(flatten(officialTile('Codex')).join(' '), /Installed/)
-  actionIn(officialTile('Claude'), 'Sign in').props.onClick()
-  actionIn(officialTile('Codex'), 'Installed').props.onClick()
-  assert.deepEqual(calls, [
-    ['closeSettings'], ['openCliLogin', 'main', 'acp-claude'],
-    ['closeSettings'], ['openCliLogin', 'main', 'acp-codex'],
-  ])
+  renderPage(page)
+  const section = collect(n => n.type === 'section' && flatten(n)[0] === 'Coding agents')[0]
+  assert.deepEqual(namesIn(section, 'bt-app-name'), agentNames)
+  assert.equal(within(section, n => n.props?.className === 'bt-tag').length, 0)
+  assert.doesNotMatch(flatten(section).join(' '), /Included with Automagik/)
+  for (const [name, state] of agentNames.map((name, index) => [name, ['Sign-in needed', 'Installed'][index] ?? 'Not installed'])) {
+    const tile = officialTile(name)
+    assert.deepEqual(namesIn(tile, 'bt-app-status'), [state])
+    assert.equal(within(tile, n => n.type === 'img' && n.props?.className === 'bt-agent-mark').length, 1)
+    assert.equal(actionIn(tile, 'Open')?.props.className, 'bt-app-btn')
+    assert.equal(actionIn(tile, 'Install'), undefined)
+  }
+
+  page.roster.ready = false
+  renderPage(page)
+  for (const name of agentNames) {
+    assert.deepEqual(namesIn(officialTile(name), 'bt-app-status'), ['Unknown'])
+    assert.ok(actionIn(officialTile(name), 'Open'), name)
+  }
+  actionIn(officialTile('Hermes'), 'Open').props.onClick()
+  assert.deepEqual(calls, [['openSettings', 'plugin:acp-agents', 'acp-hermes']])
+
+  page.roster.ready = true
+  delete page.roster.models
+  delete actions.openSettings
+  renderPage(page)
+  for (const name of agentNames) {
+    assert.deepEqual(namesIn(officialTile(name), 'bt-app-status'), ['Unknown'])
+    assert.equal(actionIn(officialTile(name), 'Open'), undefined)
+  }
+  search('codex')
+  assert.deepEqual(namesIn(concrete, 'bt-app-name'), ['Codex'])
 })
 
-test('the expanded official row keeps what the app is, its state and its one action', () => {
+test('the expanded coding agent row keeps its description, state and Open action', () => {
   slots.length = 0
-  renderPage(officialPage({ bots: [{ id: 'main', kind: 'omni', name: 'Omni' }], models: [] }))
+  const calls = []
+  renderPage(officialPage({ actions: { openSettings: (...args) => calls.push(args) } }))
   mainButton('Claude').props.onClick()
   const detail = has('bt-app-expanded')[0]
   assert.ok(detail, 'the row expands')
-  const text = flatten(detail).join(' ')
-  assert.match(text, /Claude/)
-  assert.match(text, /Claude Code through the Agent Client Protocol/)
-  assert.match(text, /Not installed/)
-  assert.equal(within(detail, n => n.type === 'button').length, 0, 'a missing agent has no action')
+  assert.match(flatten(detail).join(' '), /Claude Code through the Agent Client Protocol.*State Not installed/)
+  assert.equal(within(detail, n => n.props?.className === 'bt-tag').length, 0)
+  assert.equal(within(detail, n => n.type === 'button').length, 1)
+  actionIn(detail, 'Open').props.onClick()
+  assert.deepEqual(calls, [['plugin:acp-agents', 'acp-claude']])
 })
 
 test('the Omni and Genie rows wear their own brand mark, ink or cream, at 32px', () => {
@@ -974,15 +1011,33 @@ test('?mock-apps alone selects the sample preview, and its rows open in place', 
     assert.match(pageText(), /A mock of the Apps page\. Nothing here installs; click a row to expand it\./)
     assert.match(pageText(), /Sample row: nothing is installed from this preview\./)
     assert.doesNotMatch(pageText(), /Roster Only/, 'the mock reads no catalog')
-    const titles = collect(n => n.type === 'h3').map(n => flatten(n).join(''))
-    assert.equal(titles[0], 'Automagik official')
-    for (const name of ['Omni', 'Genie', 'Claude', 'Codex', 'GitHub', 'Notion']) assert.ok(pageText().includes(name), name)
+    assert.deepEqual(headings(), ['Automagik official', 'Coding agents'])
+    assert.equal(has('bt-app-chips').length, 0)
+    for (const name of ['Omni', 'Genie', ...agentNames]) assert.ok(officialTile(name), name)
+    assert.doesNotMatch(pageText(), /GitHub|Notion/)
+    for (const name of agentNames) {
+      const tile = officialTile(name)
+      assert.equal(within(tile, n => n.type === 'img' && n.props?.className === 'bt-agent-mark').length, 1)
+      assert.equal(within(tile, n => n.props?.className === 'bt-tag').length, 0)
+      assert.equal(actionIn(tile, 'Open')?.props.className, 'bt-app-btn')
+    }
     assert.deepEqual(expandedRows(), ['Genie'], 'one sample row starts open')
     mainButton('Claude').props.onClick()
     assert.deepEqual(expandedRows(), ['Claude'], 'a click opens that row only')
     assert.equal((pageText().match(/Sample row: nothing is installed from this preview\./g) ?? []).length, 1, 'one sample row open at a time')
-    click('Install')
-    assert.deepEqual(expandedRows(), ['Genie'], 'a sample control opens its own row and calls no host action')
+    actionIn(officialTile('Hermes'), 'Open').props.onClick()
+    assert.deepEqual(expandedRows(), ['Hermes'], 'a sample control opens its own row and calls no host action')
+    const detail = has('bt-app-expanded')[0]
+    assert.equal(within(detail, n => n.type === 'img' && n.props?.className === 'bt-agent-mark').length, 1)
+    assert.equal(within(detail, n => n.props?.className === 'bt-tag').length, 0)
+    actionIn(officialTile('Hermes'), 'Open').props.onClick()
+    assert.deepEqual(expandedRows(), [])
+    search('codex')
+    assert.deepEqual(namesIn(concrete, 'bt-app-name'), ['Codex'])
+    search('omni')
+    assert.deepEqual(namesIn(concrete, 'bt-app-name'), ['Omni'])
+    search('notion')
+    assert.match(pageText(), /Nothing matches/)
   })
 })
 
@@ -1010,45 +1065,181 @@ test('an unrelated query value is the real page, not the preview', () => {
   assert.doesNotMatch(pageText(), /SAMPLE DATA/)
 })
 
-test('Apps puts the Roles chip and search results between official apps and the upstream catalog', () => {
-  slots.length = 0
-  const page = officialPage({ bots: [{ id: 'genie-fixture', kind: 'genie' }] })
-  page.roster.roles = { genie: { version: '1.0.0', status: 'broken' }, 'installed-fixture': { version: '2.0.0', status: 'ok' } }
+const pageWithRoles = (options) => {
+  const page = officialPage(options)
+  page.roster.roleProviders = [
+    { id: 'orchestrator', name: 'Orchestrator', version: '3.0.0', tools: [], capabilities: [] },
+    { id: 'extra-provider', name: 'Extra provider', version: '1.0.0' },
+  ]
+  page.roster.roles = { voice: { version: '2.0.0', status: 'ok' }, 'installed-fixture': { version: '1.0.0', status: 'ok' } }
   page.roster.roleCatalog = { available: true, roles: [
     { id: 'community', name: 'Community fixture', publisher: 'Fixture', version: '1.0.0', installable: false },
-    { id: 'mail', name: 'Role fixture', publisher: 'automagik', version: '1.0.0', installable: true },
+    { id: 'solver', name: 'Solver', publisher: 'automagik', version: '1.0.0', installable: true },
+    { id: 'voice', name: 'Voice / Mouth', publisher: 'automagik', version: '2.0.0', installable: true },
   ] }
+  return page
+}
+
+test('Automagik official includes official role tiles and deduplicates Genie', () => {
+  slots.length = 0
+  const page = pageWithRoles({
+    bots: [{ id: 'genie-fixture', kind: 'genie' }, { id: 'voice-user', roles: [{ id: 'voice', version: '2.0.0' }] }],
+    actions: { installRole: () => {}, uninstallRole: () => {} },
+  })
+  page.roster.roleProviders.push({ id: 'genie', name: 'Genie', version: '1.0.0' })
+  page.roster.roles.genie = { version: '1.0.0', status: 'broken' }
   renderPage(page)
-  const chip = label => collect(node => node.type === 'button' && node.props['aria-pressed'] !== undefined && flatten(node).join('') === label)[0]
-  const titles = () => collect(node => node.type === 'h3').map(node => flatten(node).join(''))
-  const search = value => collect(node => node.type === 'input' && node.props.type === 'search')[0].props.onChange({ target: { value } })
-  assert.deepEqual(titles().slice(0, 3), ['Automagik official', 'Roles', 'Developer'])
-  assert.ok(pageText().indexOf('Role fixture') < pageText().indexOf('Community fixture'))
-  chip('Roles').props.onClick()
-  assert.deepEqual(titles(), ['Roles'])
-  assert.doesNotMatch(pageText(), /Mailbox|Automagik official/)
-  assert.match(pageText(), /installed-fixture/)
-  assert.ok(mainButton('genie'), 'a legacy installed package has its own row')
-  assert.ok(mainButton('Genie'), 'the built-in has its own row')
-  mainButton('Genie').props.onClick()
-  assert.match(pageText(), /Attach it from a Genie Bot's settings/)
-  assert.doesNotMatch(pageText(), /SHA-256/)
-  collect(node => node.props?.['aria-label'] === 'Back')[0].props.onClick()
-  mainButton('genie').props.onClick()
-  assert.match(pageText(), /Uninstall/)
-  collect(node => node.props?.['aria-label'] === 'Back')[0].props.onClick()
-  search('unmatched text')
-  assert.match(pageText(), /Nothing matches/)
-  assert.ok(chip('Roles'), 'the chip uses unfiltered rows')
-  search('automagik')
-  assert.ok(mainButton('Role fixture'))
-  assert.equal(mainButton('Community fixture'), undefined)
-  mainButton('Role fixture').props.onClick()
-  assert.deepEqual(titles(), ['Role fixture'], 'a role named mail has its own subview')
+  assert.deepEqual(headings(), ['Automagik official', 'Coding agents'])
+  const official = collect(n => n.type === 'section' && flatten(n)[0] === 'Automagik official')[0]
+  assert.deepEqual(namesIn(official, 'bt-app-name'), ['Omni', 'Genie', 'Orchestrator', 'Solver', 'Voice / Mouth', 'installed-fixture'])
+  assert.equal(has('bt-app-chips').length, 0)
+  assert.doesNotMatch(pageText(), /Extra provider|Community fixture|\bgenie\b/)
+  const orchestrator = officialTile('Orchestrator')
+  assert.match(flatten(orchestrator).join(' '), /Installed 3\.0\.0/)
+  assert.equal(within(orchestrator, n => n.props?.className?.includes('bt-app-btn')).length, 0)
+  assert.ok(within(orchestrator, n => n.props?.className === 'bt-tag' && flatten(n).join('') === 'Installed').length)
+  mainButton('Orchestrator').props.onClick()
+  assert.deepEqual(headings(), ['Orchestrator'])
+  assert.match(pageText(), /Attach it from the Bot/)
+  collect(n => n.props?.['aria-label'] === 'Back')[0].props.onClick()
+
+  assert.equal(actionIn(officialTile('Solver'), 'Install').props.disabled, false)
+  assert.match(flatten(officialTile('Solver')).join(' '), /Official/)
+  assert.match(flatten(officialTile('Voice / Mouth')).join(' '), /Official/)
+  assert.match(actionIn(officialTile('Voice / Mouth'), 'Uninstall').props.title, /Detach this role/)
+  mainButton('Voice / Mouth').props.onClick()
+  assert.deepEqual(headings(), ['Voice / Mouth'])
+  assert.ok(actionIn(concrete, 'Uninstall').props.disabled)
+  collect(n => n.props?.['aria-label'] === 'Back')[0].props.onClick()
+
+  search('solver')
+  assert.deepEqual(headings(), ['Automagik official'])
+  assert.deepEqual(namesIn(concrete, 'bt-app-name'), ['Solver'])
+  mainButton('Solver').props.onClick()
+  assert.deepEqual(headings(), ['Solver'])
+  assert.ok(actionIn(concrete, 'Install'))
+})
+
+test('official role rows use the matching 32px monochrome triskle', () => {
+  const { triskleInk32, triskleCream32 } = inlineArt
+  const body = dom.window.document.body
+  for (const [dark, art] of [[false, triskleInk32], [true, triskleCream32]]) {
+    slots.length = 0
+    body.toggleAttribute('data-ds-dark-theme', dark)
+    try {
+      renderPage(pageWithRoles())
+      for (const name of ['Orchestrator', 'Solver', 'Voice / Mouth']) {
+        const mark = within(officialTile(name), n => n.type === 'img' && n.props?.className === 'bt-official-brand-mark')[0]
+        assert.ok(mark, name)
+        assert.deepEqual([mark.props.width, mark.props.height], [32, 32])
+        assert.equal(typeof art, 'string')
+        assert.ok(mark.props.src === art, name + ' uses the triskle for the current theme')
+        assert.notEqual(mark.props.src, triskleThreeColours32)
+      }
+    } finally {
+      body.removeAttribute('data-ds-dark-theme')
+    }
+  }
+})
+
+test('roles disabled keeps Orchestrator visible and does not fetch the role catalog', (t) => {
+  useOfficialHooks(t)
+  const page = pageWithRoles({ actions: { roleCatalog: () => assert.fail('roles are off') } })
   page.roster.prefs = { roles: false }
   renderPage(page)
-  assert.equal(chip('All').props['aria-pressed'], true)
-  assert.equal(chip('Roles'), undefined)
+  runEffects()
+  assert.ok(mainButton('Orchestrator'))
+  assert.ok(mainButton('Hermes'))
+  assert.doesNotMatch(pageText(), /Solver|Voice \/ Mouth|Extra provider/)
+})
+
+const customConnector = (state, name) => ({ id: name.toLowerCase().replaceAll(' ', '-'), name, category: 'custom', custom: true, state })
+const mailAccount = (id, error) => ({ id, address: id + '@example.com', provider: 'gmail', error })
+const connectedNames = () => namesIn(concrete, 'bt-connector-name')
+const openConnected = (label) => {
+  const [pill] = has('bt-app-summary')
+  assert.equal(pill?.props.children[1], label)
+  pill.props.onClick()
+}
+
+test('hidden upstream rows and mailbox accounts contribute nothing to Connected', () => {
+  slots.length = 0
+  const figma = { id: 'figma', name: 'Figma', category: 'design', state: 'needs-client' }
+  const page = officialPage({ connectors: [figma, github({ state: 'ready' })] })
+  page.roster.connectors.mail = { accounts: [mailAccount('hidden-mail')], allowedRecipients: ['hidden-rule@example.com'] }
+  renderPage(page)
+  assert.equal(has('bt-app-summary').length, 0)
+  assert.doesNotMatch(pageText(), /Figma|GitHub|Mailbox|NOT SET UP/)
+
+  page.roster.connectors.connectors.push(customConnector('ready', 'My MCP'))
+  renderPage(page)
+  openConnected('1 connected')
+  assert.deepEqual(connectedNames(), ['My MCP'])
+  assert.equal(has('bt-mail-rules').length, 0)
+})
+
+test('allowed apps and mail contribute only ready rows to Connected', () => {
+  slots.length = 0
+  const states = ['needs-client', 'error', 'connecting', 'needs-sign-in', 'off']
+  const connectors = states.map((state, index) => ({ ...UPSTREAM[index], state }))
+  const page = { ...officialPage({ connectors }), upstream: ['mail', ...connectors.map(app => app.id)] }
+  const mail = page.roster.connectors.mail = {
+    accounts: [mailAccount('broken-mail', 'Offline')],
+    pending: [{ address: 'pending@example.com' }],
+    allowedRecipients: ['allow@example.com'],
+  }
+  renderPage(page)
+  assert.equal(has('bt-app-summary').length, 0)
+
+  mail.accounts.push(mailAccount('ready-mail'))
+  connectors[0] = { ...connectors[0], state: 'ready' }
+  renderPage(page)
+  openConnected('2 connected')
+  assert.deepEqual(connectedNames(), [connectors[0].name, 'ready-mail@example.com'])
+  assert.equal(has('bt-mail-rules').length, 1)
+
+  mail.accounts.pop()
+  connectors[0] = { ...connectors[0], state: 'needs-client' }
+  renderPage(page)
+  assert.match(pageText(), /No apps connected/)
+  assert.deepEqual(connectedNames(), [])
+  assert.equal(has('bt-mail-rules').length, 0)
+})
+
+test('non-ready Custom rows stay in All and search while only ready ones count', () => {
+  slots.length = 0
+  const connectors = [
+    customConnector('ready', 'Ready Custom'),
+    customConnector('error', 'Broken Custom'),
+    customConnector('connecting', 'Connecting Custom'),
+    customConnector('off', 'Off Custom'),
+    customConnector('needs-sign-in', 'Signed-out Custom'),
+    customConnector('needs-client', 'Unconfigured Custom'),
+  ]
+  const page = officialPage({ connectors })
+  renderPage(page)
+  assert.deepEqual(headings(), ['Automagik official', 'Coding agents', 'Custom'])
+  assert.equal(has('bt-app-chips').length, 0)
+  const section = collect(n => n.type === 'section' && flatten(n)[0] === 'Custom')[0]
+  assert.deepEqual(namesIn(section, 'bt-app-name'), connectors.map(app => app.name))
+  const broken = officialTile('Broken Custom')
+  assert.match(flatten(broken).join(' '), /Added.*Could not connect/)
+  assert.ok(actionIn(broken, 'Try again'))
+
+  openConnected('1 connected')
+  assert.deepEqual(connectedNames(), ['Ready Custom'])
+  connectors.shift()
+  renderPage(page)
+  assert.match(pageText(), /No apps connected/)
+  assert.deepEqual(connectedNames(), [])
+  collect(n => n.props?.['aria-label'] === 'Back')[0].props.onClick()
+  assert.equal(has('bt-app-summary').length, 0)
+  search('broken custom')
+  assert.deepEqual(namesIn(concrete, 'bt-app-name'), ['Broken Custom'])
+  mainButton('Broken Custom').props.onClick()
+  assert.deepEqual(headings(), ['Broken Custom'])
+  assert.ok(actionIn(concrete, 'Try again'))
+  assert.ok(actionIn(concrete, 'Remove'))
 })
 
 test('package cards distinguish installed and catalog digests and keep declarations literal', () => {
@@ -1083,20 +1274,16 @@ test('package cards distinguish installed and catalog digests and keep declarati
   assert.match(pageText(), /Automagik official/)
 })
 
-test('the active Roles chip falls back to All when its last role row disappears', () => {
+test('Apps falls back to All when the selected category disappears', () => {
   slots.length = 0
-  const page = officialPage()
-  page.roster.roleCatalog = { available: true, roles: [
-    { id: 'fixture-role', name: 'Fixture role', publisher: 'automagik', version: '1.0.0', installable: true },
-  ] }
-  const chip = label => collect(node => node.type === 'button' && node.props['aria-pressed'] !== undefined
-    && flatten(node).join('') === label)[0]
+  const page = { ...officialPage(), upstream: ['notion', 'github'] }
+  const chip = label => within(has('bt-app-chips')[0], n => n.type === 'button' && flatten(n).join('') === label)[0]
   renderPage(page)
-  chip('Roles').props.onClick()
-  assert.equal(chip('Roles').props['aria-pressed'], true)
-  page.roster.roleCatalog.roles = []
+  chip('Docs & files').props.onClick()
+  assert.equal(chip('Docs & files').props['aria-pressed'], true)
+  page.upstream = ['github']
   renderPage(page)
-  assert.equal(chip('Roles'), undefined)
+  assert.equal(chip('Docs & files'), undefined)
   assert.equal(chip('All').props['aria-pressed'], true)
-  assert.match(pageText(), /Automagik official/)
+  assert.deepEqual(headings(), ['Automagik official', 'Coding agents', 'Developer'])
 })
