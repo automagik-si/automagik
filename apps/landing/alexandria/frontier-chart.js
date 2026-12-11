@@ -1,10 +1,12 @@
-// Shared Frontier Reference models (non-open reference models normalized strictly to `high`
-// reasoning effort — what teams run in production) plus interactive visual SVG charts
+// Shared frontier reference models and interactive SVG comparisons
 // (Intelligence vs Price log-scale scatter & Intelligence bar comparison) and standalone
 // Overview proof figures without direct single-competitor hype or GPU hardware names.
-import { FORBIDDEN_MAX_RE, licenseLabels } from './catalogs.js?v=cf5db0cf'
-import { badge, byId, node, number } from './dom.js?v=cf5db0cf'
-import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=cf5db0cf'
+import {
+  AA_SELF_EVAL_BADGE, AA_SELF_EVAL_DISCLOSURE, CUSTOMER_MARGIN_NOTE, DIRECT_GPU_COST_LABEL,
+  FORBIDDEN_MAX_RE, licenseLabels, LUNA_COMPARATOR_FOOTNOTE,
+} from './catalogs.js?v=81231219'
+import { badge, byId, node, number } from './dom.js?v=81231219'
+import { buildSiliconEfficiencySeries } from './silicon-efficiency.js?v=81231219'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
@@ -40,8 +42,8 @@ export function parseSpeedSort(speedText, peakOverride = null) {
 
 const baseModelName = name => String(name ?? '').replace(/\s*\([^)]*\)\s*$/, '').trim()
 
-// Normalize frontier_landscape models so every non-open reference model uses strictly its `high`
-// reasoning effort (deduplicated per model family), while preserving open-weight models cleanly.
+// Keep the two xhigh production comparators as published. Other closed references use
+// the deduplicated high-effort view.
 export function frontierHighEffortModels(alexBench, open, economics) {
   const landscape = alexBench?.frontier_landscape
   if (!landscape || landscape.forbid_max_effort !== true || !Array.isArray(landscape.models)) return []
@@ -61,6 +63,11 @@ export function frontierHighEffortModels(alexBench, open, economics) {
     if (!item || typeof item.model !== 'string' || FORBIDDEN_MAX_RE.test(item.model)) continue
     const isAlex = item.is_alex_served === true
     const isOpen = Boolean(item.open_weights)
+
+    if (!isOpen && ['gpt-6-luna-xhigh', 'claude-haiku-5.5-xhigh'].includes(item.id)) {
+      ordered.push({ item, family: baseModelName(item.model), score: item.aa_intelligence_index_v5_0_2, effort: 'xhigh' })
+      continue
+    }
 
     if (!isOpen) {
       const family = baseModelName(item.model)
@@ -106,8 +113,8 @@ export function frontierHighEffortModels(alexBench, open, economics) {
       ?? (isOpen ? 'Open Weight' : 'Proprietary')
     const displayModel = isAlex
       ? 'Alex · Qwen/Qwen4-35B-A3B'
-      : (!isOpen ? `${family} (high)` : item.model)
-    const id = !isOpen ? item.id.replace(/-xhigh$/, '-high') : item.id
+      : (!isOpen ? `${family} (${effort})` : item.model)
+    const id = !isOpen && effort === 'high' ? item.id.replace(/-xhigh$/, '-high') : item.id
     const proofLine = isAlex
       ? [
           aime ? `AIME ${number(aime.score_pct, 1, 1)}%` : null,
@@ -119,7 +126,7 @@ export function frontierHighEffortModels(alexBench, open, economics) {
     return {
       id,
       model: displayModel,
-      shortLabel: isAlex ? 'Alex (Qwen4)' : family.replace(/\s*\(high\)\s*$/i, ''),
+      shortLabel: isAlex ? 'Alex (Qwen4)' : !isOpen && effort === 'xhigh' ? `${family} xhigh` : family,
       provider: isAlex ? 'Alexandria' : item.provider,
       openWeights: isOpen,
       isAlex,
@@ -137,7 +144,7 @@ export function frontierHighEffortModels(alexBench, open, economics) {
       siliconEffPct: isAlex && Number.isFinite(silicon?.current?.siliconEfficiencyPct)
         ? silicon.current.siliconEfficiencyPct
         : null,
-      verified: item.verification_status === 'alexandria_verified',
+      selfEvaluated: item.verification_status === 'self_evaluated_unverified',
       proofLine,
       searchable: [id, displayModel, item.provider, licenseDisplay, isAlex ? 'alex open weights' : ''].join(' ').toLowerCase(),
     }
@@ -164,7 +171,7 @@ function renderScatterSvg(rows, selectedId, onSelect) {
     class: 'frontier-svg',
     viewBox: `0 0 ${width} ${height}`,
     role: 'group',
-    'aria-label': 'AA Intelligence Index v5.0.2 versus 3:1 blended price per 1M tokens (log scale), non-open models at high reasoning effort',
+    'aria-label': 'AA Intelligence Index v5.0.2 versus 3:1 blended price per 1M tokens (log scale), high and xhigh reasoning effort',
   })
 
   svg.append(svgNode('rect', { class: 'pareto-bg', x: pad.left, y: pad.top, width: plotW, height: plotH, rx: 6 }))
@@ -188,7 +195,7 @@ function renderScatterSvg(rows, selectedId, onSelect) {
   }
 
   svg.append(
-    svgNode('text', { class: 'pareto-axis-label', x: pad.left + plotW / 2, y: height - 10, 'text-anchor': 'middle' }, '3:1 Blended Price ($ / 1M tokens, log scale · lower is cheaper)'),
+    svgNode('text', { class: 'pareto-axis-label', x: pad.left + plotW / 2, y: height - 10, 'text-anchor': 'middle' }, '3:1 Blended Rate ($ / 1M tokens, log scale)'),
     svgNode('text', {
       class: 'pareto-axis-label',
       x: 16,
@@ -202,7 +209,9 @@ function renderScatterSvg(rows, selectedId, onSelect) {
   // Smart label placement to avoid overlap on close coordinates ($4.00 Sol/Sonnet, $0.20 Haiku/Luna, $3-$8 top cluster)
   const offsets = new Map([
     ['alex-qwen4-35b-a3b', [14, -10, 'start']],
-    ['gpt-6-luna-high', [10, 14, 'start']],
+    ['gpt-6-luna-high', [10, 15, 'start']],
+    ['gpt-6-luna-xhigh', [10, -3, 'start']],
+    ['claude-haiku-5.5-xhigh', [0, -12, 'middle']],
     ['claude-haiku-5.5-high', [0, -12, 'middle']],
     ['deepseek-4.1-flash-high', [11, 5, 'start']],
     ['gemini-4-hydrogen-high', [-11, 4, 'end']],
@@ -221,7 +230,7 @@ function renderScatterSvg(rows, selectedId, onSelect) {
       x: cx + dx,
       y: cy + dy,
       'text-anchor': anchor,
-    }, `${row.shortLabel} (${number(row.intelligence, 0)})`))
+    }, row.isAlex ? `${row.shortLabel} · ${number(row.intelligence, 2, 2)} estimate` : `${row.shortLabel} (${number(row.intelligence, 0)})`))
   }
   svg.append(labelLayer)
 
@@ -236,13 +245,16 @@ function renderScatterSvg(rows, selectedId, onSelect) {
       tabindex: '0',
       'data-point-id': row.id,
       'aria-pressed': String(isSelected),
-      'aria-label': `${row.model}: AA Intelligence ${number(row.intelligence, 1, 1)}, ${price(row.blendedUsd)} per 1M blended`,
+      'aria-label': `${row.model}: AA Intelligence ${number(row.intelligence, row.isAlex ? 2 : 1, row.isAlex ? 2 : 1)}, ${price(row.blendedUsd)} per 1M blended${row.isAlex ? ` · ${DIRECT_GPU_COST_LABEL} · ${AA_SELF_EVAL_DISCLOSURE}` : ''}`,
     })
     g.append(svgNode('circle', { class: 'pareto-hit', cx, cy, r: 16 }))
-    if (row.isAlex || isSelected) {
+    if (isSelected) {
       g.append(svgNode('circle', { class: 'frontier-ring', cx, cy, r: row.isAlex ? 12 : 10 }))
     }
-    g.append(svgNode('circle', { class: 'frontier-dot', cx, cy, r: row.isAlex ? 7 : 5.5 }))
+    g.append(row.isAlex
+      ? svgNode('rect', { x: cx - 6, y: cy - 6, width: 12, height: 12, fill: 'var(--surface)', stroke: 'var(--gold-ink)',
+        'stroke-width': 2, 'stroke-dasharray': '3 2', transform: `rotate(45 ${cx} ${cy})` })
+      : svgNode('circle', { class: 'frontier-dot', cx, cy, r: 5.5 }))
     g.addEventListener('click', () => onSelect(row.id))
     g.addEventListener('keydown', event => {
       if (event.key === 'Enter' || event.key === ' ') {
@@ -286,7 +298,7 @@ function renderBarsSvg(rows, selectedId, onSelect) {
       tabindex: '0',
       'data-point-id': row.id,
       'aria-pressed': String(isSelected),
-      'aria-label': `${row.model}: AA Intelligence ${number(row.intelligence, 1, 1)}${row.blendedUsd != null ? `, ${price(row.blendedUsd)} per 1M` : ''}`,
+      'aria-label': `${row.model}: AA Intelligence ${number(row.intelligence, row.isAlex ? 2 : 1, row.isAlex ? 2 : 1)}${row.blendedUsd != null ? `, ${price(row.blendedUsd)} per 1M` : ''}`,
     })
     g.append(
       svgNode('rect', { class: 'frontier-bar-hit', x: 0, y, width, height: rowH - 2, rx: 5 }),
@@ -294,7 +306,7 @@ function renderBarsSvg(rows, selectedId, onSelect) {
       svgNode('rect', { class: 'frontier-bar-track', x: pad.left, y: y + 7, width: plotW, height: 14, rx: 4 }),
       svgNode('rect', { class: 'frontier-bar-fill', x: pad.left, y: y + 7, width: +barW.toFixed(1), height: 14, rx: 4 }),
       svgNode('text', { class: 'frontier-bar-val', x: pad.left + barW + 8, y: y + 19 },
-        `${number(row.intelligence, 1, 1)}${row.blendedUsd != null ? ` · ${price(row.blendedUsd)}` : ''}`),
+        `${number(row.intelligence, row.isAlex ? 2 : 1, row.isAlex ? 2 : 1)}${row.blendedUsd != null ? ` · ${price(row.blendedUsd)}` : ''}`),
     )
     g.addEventListener('click', () => onSelect(row.id))
     g.addEventListener('keydown', event => {
@@ -316,7 +328,7 @@ function renderFrontierReadout(host, row) {
   titleWrap.append(
     node('strong', '', row.model),
     ' ',
-    badge(row.verified ? 'Alexandria Verified' : 'AA Snapshot (high)', row.verified ? 'live' : 'proposal'),
+    badge(row.selfEvaluated ? AA_SELF_EVAL_BADGE : `AA Snapshot · ${row.effort}`, 'proposal'),
   )
   head.append(titleWrap, node('span', 'silicon-readout-tag', `${row.provider} · ${row.license}`))
 
@@ -327,9 +339,12 @@ function renderFrontierReadout(host, row) {
     return wrap
   }
   grid.append(
-    item('AA Intelligence v5.0.2', number(row.intelligence, 1, 1), row.openWeights ? 'Open-weight model' : 'High reasoning effort'),
-    item('3:1 Blended Price', row.blendedUsd != null ? `${price(row.blendedUsd)} / 1M` : 'Open reference',
-      row.inputUsd != null ? `${price(row.inputUsd)} in / ${price(row.outputUsd)} out` : 'Self-hosted open weights'),
+    item('AA Intelligence v5.0.2', number(row.intelligence, row.isAlex ? 2 : 1, row.isAlex ? 2 : 1),
+      row.isAlex ? AA_SELF_EVAL_DISCLOSURE : `${row.effort} reasoning effort`),
+    item(row.isAlex ? DIRECT_GPU_COST_LABEL : '3:1 Blended Price',
+      row.blendedUsd != null ? `${price(row.blendedUsd)}/1M` : 'Open reference',
+      row.isAlex ? `${price(row.inputUsd)} in · ${price(row.cacheReadUsd)} cached · ${price(row.outputUsd)} out. ${CUSTOMER_MARGIN_NOTE}`
+        : row.inputUsd != null ? `${price(row.inputUsd)} in / ${price(row.outputUsd)} out` : 'Self-hosted open weights'),
     item('Decode Speed', row.speedDisplay ?? '—', row.speedSub ?? (row.openWeights ? 'Measured' : 'AA median')),
     item('Energy & Verification', row.whPer1m != null ? `${number(row.whPer1m, 2, 2)} Wh/1M` : 'Undisclosed',
       row.siliconEffPct != null ? `${number(row.siliconEffPct, 1, 1)}% silicon efficiency` : 'External API'),
@@ -354,9 +369,9 @@ export function mountFrontierChart(host, alexBench, open, economics, { defaultVi
   const legend = node('ul', 'pareto-legend')
   legend.setAttribute('aria-label', 'Frontier chart legend')
   for (const [cls, label] of [
-    ['frontier-swatch-alex', 'Alex Base · Qwen4-35B-A3B (Apache-2.0 · Verified)'],
+    ['frontier-swatch-alex', 'Alex · self-evaluated estimate'],
     ['frontier-swatch-open', 'Other Open Weights'],
-    ['frontier-swatch-closed', 'Closed API (high reasoning only)'],
+    ['frontier-swatch-closed', 'Closed API (high or xhigh)'],
   ]) {
     const li = node('li')
     const sw = node('span', `pareto-swatch ${cls}`)
@@ -366,8 +381,7 @@ export function mountFrontierChart(host, alexBench, open, economics, { defaultVi
   }
   const readout = node('div', 'silicon-readout')
   readout.setAttribute('aria-live', 'polite')
-  const footnote = node('p', 'h2h-notes silicon-note',
-    'Non-open reference models use high reasoning effort only (real-world production default). External AA v5.0.2 plots solo base Qwen4-35B-A3B (25.0; 60% private AA evals — compound Power-Trio is measured via Open AA-Mirror). External scores and API rates are published snapshots and not audited by Alexandria.')
+  const footnote = node('p', 'h2h-notes silicon-note', LUNA_COMPARATOR_FOOTNOTE)
 
   const buttons = [
     ['scatter', 'Intelligence vs Price'],
@@ -429,10 +443,11 @@ export function renderOverviewProof(alexBench, open, economics) {
   if (heroHost && alex) {
     const [, range = ''] = String(alex.speedDisplay ?? '').match(/^([\d.,–-]+)\s*tok\/s/) ?? []
     heroHost.replaceChildren(
-      figure(number(alex.intelligence, 1, 1), 'AA Intelligence v5.0.2', 'Solo base Qwen4 · Apache-2.0 open weights'),
+      figure(number(alex.intelligence, 2, 2), 'AA Intelligence v5.0.2', AA_SELF_EVAL_DISCLOSURE),
       figure(range || `${number(alex.speedSort, 0)}`, 'tok/s · single stream',
-        alex.speedSub ? `${alex.speedSub} saturation` : 'Measured live'),
-      figure(price(alex.blendedUsd), 'per 1M · at-cost launch', '0% launch margin · $0.00 spare capacity'),
+        alex.speedSub ? alex.speedSub : 'Measured live'),
+      figure(`${price(alex.blendedUsd)}/1M`, DIRECT_GPU_COST_LABEL,
+        `${price(alex.inputUsd)} in · ${price(alex.cacheReadUsd)} cached · ${price(alex.outputUsd)} out. ${CUSTOMER_MARGIN_NOTE}`),
       figure(silicon ? `${number(silicon.current.siliconEfficiencyPct, 1, 1)}%` : '—', 'Silicon efficiency',
         silicon ? `${number(silicon.current.measuredWhPer1m, 2, 2)} Wh/1M · ${number(silicon.improvementMultiple, 1, 1)}× energy gain` : 'Measured'),
     )
@@ -452,7 +467,7 @@ export function renderOverviewProof(alexBench, open, economics) {
         `${number(cluster.http_200)}/${number(cluster.requests_total)} HTTP 200 · ${number(cluster.cot_leaks)} reasoning leaks`))
     }
     if (lead) {
-      items.push(figure(`${number(lead.alex_bench_mean_100, 2, 2)}/100`, `Alex-Bench · ${lead.pillars_complete} pillars`,
+      items.push(figure(`${number(lead.alex_bench_mean_100, 2, 2)}/100`, 'Alex-Bench · includes self-evaluated AA',
         `AIME 2025 ${number(aime?.score_pct, 1, 1)}% · Unfold ${number(lead.pillars.unfold_bench?.score_0_100, 1, 1)} · Realism ${number(lead.pillars.realism_mark?.best_judge_rubric_0_100, 1, 1)}`))
     }
     items.push(figure('Apache-2.0', 'Open weights', 'Self-hostable · zero vendor lock-in'))

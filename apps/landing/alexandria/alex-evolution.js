@@ -1,7 +1,8 @@
+import { AA_SELF_EVAL_DISCLOSURE } from './catalogs.js?v=81231219'
 // Visual-first Alex Evolution & Artificial-Analysis-style Ranked Bar Charts.
 // Renders dynamically from intelligence-score/alex-bench.json (`alex_evolution` + `aa_v502_self_eval`)
 // so every new distributed Alex update published to the Public Metrics DB updates the climb live.
-import { badge, choiceButton, node, number } from './dom.js?v=cf5db0cf'
+import { badge, choiceButton, node, number } from './dom.js?v=81231219'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
@@ -368,6 +369,7 @@ function renderAaSelfEvalPanel(model) {
 
   wrap.append(
     strip,
+    node('p', 'evo-suite-meta', AA_SELF_EVAL_DISCLOSURE),
     bars,
     node('p', 'evo-suite-meta', `4 pillars × 25% = ${se.components.length} exact terms (verified across 30 official AA models). Unmeasured/private terms (${number(privatePct, 0)}% private) stay frozen at +0.0 delta until official AA submission.`),
   )
@@ -409,9 +411,7 @@ export function mountAlexEvolution(host, alexBench, state) {
       kpiCell(
         'AA v5.0.2',
         number(aaSelfEval?.aa_v5_0_2_self_evaluated_unverified ?? latest.aa_v5_0_2_score, 2, 2),
-        aaSelfEval
-          ? `Self-eval · ${number(aaSelfEval.measured_public_weight_pct, 0)}%/${number(aaSelfEval.max_public_runnable_weight_pct, 0)}% public`
-          : 'Unverified',
+        AA_SELF_EVAL_DISCLOSURE,
       ),
     )
 

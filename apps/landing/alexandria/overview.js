@@ -1,62 +1,34 @@
-import { mountOrb } from './alex-orb.js?v=cf5db0cf'
+import { mountOrb } from './alex-orb.js?v=81231219'
 import {
-  accessBreakdown, alexBenchPillarSummary, hydrateFeedsWithMeta, isAlexBench, isEngineRanking, isGPUCatalog,
+  AA_SELF_EVAL_DISCLOSURE, CUSTOMER_MARGIN_NOTE, DIRECT_GPU_COST_LABEL, accessBreakdown, alexBenchPillarSummary, hydrateFeedsWithMeta, isPublishedAlexBench, isEngineRanking, isGPUCatalog,
   isLiveVerified, isModelCatalog, isOpenBooks, isPowerTrioBench, loadAlexBench, loadEngineRanking,
   loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=cf5db0cf'
-import { badge, byId, definition, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=cf5db0cf'
-import { price, renderOverviewProof } from './frontier-chart.js?v=cf5db0cf'
-import { mountHeroChat } from './hero-chat.js?v=cf5db0cf'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=cf5db0cf'
-import { mergeLiveHydration } from './refresh.js?v=cf5db0cf'
-import { mountRoutingVisual } from './routing-visual.js?v=cf5db0cf'
-import { mountSiliconEfficiency } from './silicon-efficiency.js?v=cf5db0cf'
+} from './catalogs.js?v=81231219'
+import { badge, byId, definition, link, node, number, renderLiveMetricsBadge } from './dom.js?v=81231219'
+import { price, renderOverviewProof } from './frontier-chart.js?v=81231219'
+import { mountHeroChat } from './hero-chat.js?v=81231219'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=81231219'
+import { mergeLiveHydration } from './refresh.js?v=81231219'
+import { mountRoutingVisual } from './routing-visual.js?v=81231219'
+import { mountSiliconEfficiency } from './silicon-efficiency.js?v=81231219'
 
 const percent = value => `${number(value * 100, 2)}%`
 
-// The at-cost launch as the Open Books page and the home highlight word it, built from
-// open.json's launch_pricing block or canonical fair_economics.pricing_phase === 'launch_at_cost'.
+// The Open Books feed publishes compute inputs for the direct GPU cost disclosure.
 export function launchCopy(open) {
-  const fair = open?.fair_economics
-  const split = fair?.fair_margin_split
-  if (!fair || !split) return null
-  const crypto = open.sustainability_ledger?.zero_crypto_tokens ? ' · 0 crypto tokens' : ''
-  const launch = open?.launch_pricing
-  if (launch?.launch_rate_usd_per_1m && launch?.compute_floor) {
-    const rate = launch.launch_rate_usd_per_1m
-    const floor = launch.compute_floor
-    const steadyMargin = percent(launch.steady_state?.fair_margin_rate ?? fair.steady_state_fair_margin_cap ?? fair.fair_margin_rate)
-    const launchMargin = `${percent(launch.launch_margin_rate)} launch margin`
-    return {
-      value: `At-cost launch · ${price(rate.blended_3_to_1)}/1M blended`,
-      note: `${launchMargin} over our ${usd(floor.raw_blended_3_to_1_usd_per_1m, 3)}/1M production compute floor`
-        + ` (${price(rate.input)} in · ${price(rate.cache_read)} cached · ${price(rate.output)} out).`
-        + ` The steady-state ${steadyMargin} Open Books formula below stays published and applies when the launch ends.`,
-      highlight: `${price(rate.blended_3_to_1)}/1M at-cost launch`,
-      highlightNote: `${launchMargin} · steady-state ${steadyMargin} fair margin`
-        + ` (${percent(split.infrastructure_reserve_rate)} reserve + ${percent(split.commons_training_and_free_energy_rate)} Commons)${crypto}`,
-    }
-  }
-  if (fair.pricing_phase !== 'launch_at_cost') return null
-  const alex = Array.isArray(open.models) ? open.models.find(item => item.model_id === 'alex') : null
-  if (!alex) return null
-  const blended = +((3 * alex.input_usd_per_1m + alex.output_usd_per_1m) / 4).toFixed(4)
-  const steadyMargin = percent(fair.steady_state_fair_margin_cap ?? 0.15)
-  const launchMargin = `${percent(fair.fair_margin_rate)} launch margin`
-  const iof = fair.tax_policy?.brazil_international_card_iof_rate
-  const taxSentence = fair.tax_policy?.mode === 'itemized_at_checkout' && Number.isFinite(iof)
-    ? ` Applicable taxes & ${percent(iof)} Brazil intl card IOF are itemized at checkout.`
-    : ''
-  return {
-    value: `At-cost launch · ${price(blended)}/1M blended`,
-    note: `${launchMargin} over our ${usd(blended, 3)}/1M production compute floor`
-      + ` (${price(alex.input_usd_per_1m)} in · ${price(alex.cache_read_usd_per_1m)} cached · ${price(alex.output_usd_per_1m)} out).`
-      + `${taxSentence}`
-      + ` The steady-state ${steadyMargin} Open Books cap stays published and applies with 30 days’ notice when the launch ends.`,
-    highlight: `${price(blended)}/1M at-cost launch`,
-    highlightNote: `${launchMargin} · ${steadyMargin} steady-state cap`
-      + ` (${percent(split.infrastructure_reserve_rate)} reserve + ${percent(split.commons_training_and_free_energy_rate)} Commons)${crypto}`,
-  }
+  const launchRate = open?.launch_pricing?.launch_rate_usd_per_1m
+  if (!launchRate && open?.fair_economics?.pricing_phase !== 'launch_at_cost') return null
+  const alex = open?.models?.find(item => item.model_id === 'alex')
+  const rate = launchRate ?? (alex && {
+    input: alex.input_usd_per_1m,
+    cache_read: alex.cache_read_usd_per_1m,
+    output: alex.output_usd_per_1m,
+    blended_3_to_1: +((3 * alex.input_usd_per_1m + alex.output_usd_per_1m) / 4).toFixed(4),
+  })
+  if (!rate) return null
+  const value = `${DIRECT_GPU_COST_LABEL} · ${price(rate.blended_3_to_1)}/1M blended`
+  const note = `${price(rate.input)} in · ${price(rate.cache_read)} cached · ${price(rate.output)} out. ${CUSTOMER_MARGIN_NOTE}`
+  return { value, note }
 }
 
 function maxFinite(values) {
@@ -130,20 +102,18 @@ export async function mountHome() {
       definition('Unified API', 'model: alex', `Auto-routed · ${accessBreakdown(models)} · ${live.length} live verified`),
       definition('Local Self-Hosting', 'Single-GPU ready', 'Compare API, rent, and local ownership in Local Models → GPU Recipes & Calculator'),
       definition('Alex-Bench', `${alexBench.composite_policy.total_pillars} Alex-Bench pillars`,
-        `Unfold ${number(leadUnfold.score_0_100, 1, 1)} · AA ${number(leadAA.intelligence_index_0_100, 1, 1)} (solo base) · ${realismSummary} · ${pillarSummary.label} verified`),
+        `Unfold ${number(leadUnfold.score_0_100, 1, 1)} · AA ${number(leadAA.intelligence_index_0_100, 2, 2)} · ${AA_SELF_EVAL_DISCLOSURE} · ${realismSummary} · ${pillarSummary.label} verified`),
       launch
-        ? definition('Open Books', launch.highlight, launch.highlightNote)
+        ? definition('Open Books', launch.value, launch.note)
         : definition('Open Books', `${percent(margin)} fair margin`,
           `${percent(split.infrastructure_reserve_rate)} reserve + ${percent(split.commons_training_and_free_energy_rate)} Commons${crypto}`),
     )
     const activeArms = ranking.full_runs_count + ranking.partial_runs_count
-    const compositeSuffix = pillarSummary.complete && leadModel.alex_bench_mean_100 != null
-      ? ` (${activeArms} clean Wave 3 arms · ${pillarSummary.label} verified · composite ${number(leadModel.alex_bench_mean_100, 2, 2)}/100)`
-      : ` (${activeArms} clean Wave 3 arms · ${pillarSummary.label} verified; composite null until 3/3)`
+    const compositeSuffix = ` (${activeArms} clean Wave 3 arms · ${pillarSummary.label} verified pillars)`
     byId('benchmark-preview').replaceChildren(
       node('strong', '', `Unfold ${number(leadUnfold.score_0_100, 1, 1)}`),
       ' · ',
-      node('strong', '', `AA ${number(leadAA.intelligence_index_0_100, 1, 1)} (solo base)`),
+      node('strong', '', `AA ${number(leadAA.intelligence_index_0_100, 2, 2)} · ${AA_SELF_EVAL_DISCLOSURE}`),
       ' · ',
       node('strong', '', realismSummary),
       compositeSuffix,
@@ -159,7 +129,7 @@ export async function mountHome() {
     economics: { feed: 'gpu-economics', valid: isGPUCatalog },
     ranking: { feed: 'engine-quality-ranking', valid: isEngineRanking },
     open: { feed: 'open', valid: isOpenBooks },
-    alexBench: { feed: 'alex-bench', valid: isAlexBench },
+    alexBench: { feed: 'alex-bench', valid: isPublishedAlexBench },
     powerTrio: { feed: 'power-trio-bench', valid: isPowerTrioBench },
   }).then(res => {
     if (!res) return
@@ -181,10 +151,6 @@ export async function mountOpenBooks() {
     const receipt = ledger.first_public_retirement_receipt_url
     const active = carbon.enabled && Boolean(receipt)
     const launch = launchCopy(curOpen)
-    const isLaunchAtCost = fair.pricing_phase === 'launch_at_cost'
-    const marginLabel = isLaunchAtCost
-      ? `${percent(fair.fair_margin_rate)} at-cost launch (${percent(fair.steady_state_fair_margin_cap ?? 0.15)} steady-state cap)`
-      : percent(fair.fair_margin_rate)
     const iofRate = fair.tax_policy.brazil_international_card_iof_rate
     const taxEntry = fair.tax_policy.mode === 'itemized_at_checkout'
       ? definition(
@@ -195,8 +161,8 @@ export async function mountOpenBooks() {
       )
       : definition('Brazilian por-dentro tax', `${percent(fair.tax_policy.default_tax_rate)} default gross-up rate`, fair.tax_policy.formula)
     byId('open-economics').replaceChildren(
-      ...(launch ? [definition('Launch pricing', launch.value, launch.note)] : []),
-      definition('Fair margin', marginLabel,
+      ...(launch ? [definition('Compute cost', launch.value, launch.note)] : []),
+      definition('Customer margin', 'Undecided',
         `${percent(split.infrastructure_reserve_rate)} infrastructure reserve, capped at ${number(split.reserve_cap_months_runway)} months of runway. ${percent(split.commons_training_and_free_energy_rate)} for Commons training and free energy.`),
       definition('Efficiency savings',
         `${percent(savings.user_price_cut_share_before_reserve_full)} to users / ${percent(savings.reserve_share_before_reserve_full)} to the reserve`,

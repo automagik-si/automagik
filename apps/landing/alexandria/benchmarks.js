@@ -9,19 +9,19 @@
 //   7. Collapsible Methodology, Hardware Gate & Open Receipts drawer
 // Hardware GPU names are intentionally omitted here and live exclusively in Local Models -> GPU Recipes.
 import {
-  alexBenchPillarSummary, isAlexBench, isDecisionRouters, isEngineRanking, isGPUCatalog, isModelCatalog,
+  AA_SELF_EVAL_DISCLOSURE, alexBenchPillarSummary, isPublishedAlexBench, isDecisionRouters, isEngineRanking, isGPUCatalog, isModelCatalog,
   isOpenBooks, isPowerTrioBench, isVerifiedPillarStatus, loadAlexBench, loadDecisionRouters,
   loadEngineRanking, loadGPUEconomics, loadModelCatalog, loadOpenBooks, loadPowerTrioBench,
-} from './catalogs.js?v=cf5db0cf'
-import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=cf5db0cf'
+} from './catalogs.js?v=81231219'
+import { badge, byId, cell, choiceButton, definition, link, node, number, usd } from './dom.js?v=81231219'
 import {
   mountAaParetoStudio, mountCodingHarnessesStudio, mountHeadToHead3Up, mountMultiModelStudio,
-} from './aa-charts.js?v=cf5db0cf'
-import { mountAlexEvolution } from './alex-evolution.js?v=cf5db0cf'
-import { mountContextTaxStudio } from './context-tax-chart.js?v=cf5db0cf'
-import { mountFrontierChart } from './frontier-chart.js?v=cf5db0cf'
-import { renderKnowledgeAreas } from './knowledge-areas.js?v=cf5db0cf'
-import { mountRefresh } from './refresh.js?v=cf5db0cf'
+} from './aa-charts.js?v=81231219'
+import { mountAlexEvolution } from './alex-evolution.js?v=81231219'
+import { mountContextTaxStudio } from './context-tax-chart.js?v=81231219'
+import { mountFrontierChart } from './frontier-chart.js?v=81231219'
+import { renderKnowledgeAreas } from './knowledge-areas.js?v=81231219'
+import { mountRefresh } from './refresh.js?v=81231219'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -308,7 +308,8 @@ function renderScoreboard(alexBench, ranking) {
   const aime = aaMirror.find(r => /^AIME 2025 \(32K\b/.test(r.benchmark))
   const aaHero = byId('aa-hero-score')
   aaHero.replaceChildren(
-    node('strong', 'score-num', number(aa.intelligence_index_0_100, 1, 1)),
+    node('strong', 'score-num', number(aa.intelligence_index_0_100, 2, 2)),
+    node('p', 'muted', AA_SELF_EVAL_DISCLOSURE),
     node('span', 'score-unit', ' AA v5.0.2 (solo base)'),
   )
   byId('aa-hero-meta').textContent = aime
@@ -1636,7 +1637,7 @@ export function mountBenchmarks() {
       alertId: 'benchmarks-status',
       bundledTimestamp: ({ alexBench }) => alexBench?.updated_at_utc ?? null,
       hydrateSpecs: {
-        alexBench: { feed: 'alex-bench', valid: isAlexBench },
+        alexBench: { feed: 'alex-bench', valid: isPublishedAlexBench },
         ranking: { feed: 'engine-quality-ranking', valid: isEngineRanking },
         models: { feed: 'model-cards', valid: isModelCatalog },
         economics: { feed: 'gpu-economics', valid: isGPUCatalog },

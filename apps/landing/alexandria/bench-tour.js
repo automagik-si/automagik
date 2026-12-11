@@ -1,6 +1,8 @@
-import { isAlexBench, loadAlexBench } from './catalogs.js?v=cf5db0cf'
-import { byId } from './dom.js?v=cf5db0cf'
-import { mountRefresh } from './refresh.js?v=cf5db0cf'
+import {
+  AA_SELF_EVAL_DISCLOSURE, CUSTOMER_MARGIN_NOTE, DIRECT_GPU_COST_LABEL, isPublishedAlexBench, loadAlexBench,
+} from './catalogs.js?v=81231219'
+import { byId } from './dom.js?v=81231219'
+import { mountRefresh } from './refresh.js?v=81231219'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -52,6 +54,8 @@ const COLORS = {
   hydrogen: 'var(--lapis)',
   deepseek: 'var(--holo-cyan)',
   qwen: 'var(--text-faint)',
+  luna: 'var(--olive)',
+  haiku: 'var(--bronze)',
   other: 'var(--holo-violet)',
 }
 
@@ -64,39 +68,30 @@ const STOP_DEFS = [
   { id: 'evolution', num: '06', arc: 'olive', icon: 'trend' },
 ]
 
-const TOUR_SCRIPTS = {
+export const TOUR_SCRIPTS = {
   en: {
-    frontier: 'I cost about three cents per million blended tokens. Opus 5.5 costs 275 times as much, and Qwen 4 35B-A3B costs 4.6 times as much. My self-evaluated intelligence index is 24.75.',
-    'task-econ': 'I estimate twelve cents and eight and a half minutes per full task. Frontier cloud models took 15 to 36 minutes and cost 3.16 to 6.44 dollars. My full run is pending.',
-    tasks: 'I scored 77.7% on strict IFBench 300 rules, 96.7% on AIME (29 of 30), 94.5% ENEM, 91% BLUEX, 58.5% OAB (50% to pass), and 96.5% ASSIN 2. I recalled everything through 234,000 tokens. My 66-task Terminal-Bench 4.1 run continues.',
-    silicon: 'At 239,000 tokens I reuse 99.3% of the prefix. A step stays at 0.046 cents, 169 times cheaper than cloud. My warm first token takes 0.34–0.58 seconds. I reach 65.1% silicon efficiency, leaving 34.9% headroom.',
-    energy: 'I use 16.6 watt-hours at the wall per million output tokens, one eighteenth of the cloud’s roughly 300. That’s 30 milliliters of water, 1.9 of fuel, or 1.1 phone charges. My 500-token eco reply takes 30 joules, about 1.5 seconds of human thought.',
-    evolution: (date, gains) => gains
-      ? `In my verified results for ${date}, I gained ${gains}. You can trace each score back through the daily receipts to see when it moved.`
-      : `My verified results for ${date} are in. The daily receipts track each score over time so you can see when it last moved.`,
-    pending: 'I’ll show how my scores change as verified results arrive. The daily receipts record each benchmark so you can compare one run with the next.',
+    frontier: 'My self-evaluated, unverified score is 24.75. I measured fifteen percent and carried the rest over from the 24.71 base. Luna at extra high is my main comparator. Its maximum effort scores 28.',
+    'task-econ': 'Luna at extra high costs ten cents per task and takes 5.1 minutes. My matched run is pending. The token rate here covers direct graphics compute before any customer margin.',
+    tasks: 'I solved 29 of 30 competition math problems and scored 94.5 percent on a Brazilian exam. Pick a skill to try a live demo and see how I respond.',
+    silicon: 'On our regression tasks, Watch Your Norms cut my mean output token count by 17.7 percent at high effort. The ledger shows the solve rates and compute cost for each setting.',
+    energy: 'In the batched test, generating a million output tokens used 14.45 watt-hours at the graphics processor. The facility estimate also accounts for overhead using a published multiplier.',
+    evolution: 'The published receipts let you follow each benchmark over time. Choose a chart point to see the recorded result and the date it came from.',
   },
   'pt-BR': {
-    frontier: 'Custo uns três centavos de dólar por milhão de tokens combinados. O Opus 5.5 custa 275 vezes mais e o Qwen 4 35B-A3B, 4,6 vezes. Meu índice de inteligência autoavaliado é 24,75.',
-    'task-econ': 'Estimo doze centavos de dólar e 8,5 minutos por tarefa completa. Modelos de ponta na nuvem levaram 15 a 36 minutos e custaram 3,16 a 6,44 dólares. Falta minha rodada completa.',
-    tasks: 'Tirei 77,7% nas regras estritas do IFBench 300, 96,7% no AIME (29 de 30), ENEM 94,5%, BLUEX 91%, OAB 58,5% (corte de 50%) e ASSIN 2 96,5%. Lembrei de tudo até 234 mil tokens. Sigo nas 66 tarefas do Terminal-Bench 4.1.',
-    silicon: 'Em 239 mil tokens, reaproveito 99,3% do prefixo. Cada passo fica em 0,046 centavo de dólar, 169 vezes menos que na nuvem. Meu primeiro token com cache leva 0,34–0,58 segundo. Atingo 65,1% de eficiência do silício, com 34,9% de folga.',
-    energy: 'Gasto 16,6 watts-hora na tomada por milhão de tokens gerados, 18 vezes menos que os cerca de 300 da nuvem. São 30 mililitros de água, 1,9 de combustível ou 1,1 carga de celular. Em modo eco, 500 tokens são 30 joules, cerca de 1,5 segundo pensando.',
-    evolution: (date, gains) => gains
-      ? `Nos meus resultados verificados de ${date}, ganhei ${gains}. Dá para ver quando cada nota mudou consultando o histórico diário de resultados.`
-      : `Meus resultados verificados de ${date} já saíram. O histórico diário acompanha cada nota para você ver como ela mudou ao longo dos testes.`,
-    pending: 'Eu mostro como minhas notas mudam à medida que chegam resultados verificados. O histórico diário registra cada teste para você comparar uma rodada com a seguinte.',
+    frontier: 'Minha nota é 24,75, autoavaliada e sem verificação. Medi quinze por cento e herdei o resto da base de 24,71. Comparo principalmente com Luna em esforço extra alto. No máximo, ela marca 28.',
+    'task-econ': 'Luna em esforço extra alto custa dez centavos de dólar por tarefa e leva 5,1 minutos. Meu teste equivalente está pendente. Meu custo direto do processador gráfico por token exclui a margem comercial.',
+    tasks: 'Resolvi 29 de 30 problemas de olimpíada de matemática e acertei 94,5 por cento em um exame brasileiro. Escolha uma habilidade pra testar comigo ao vivo.',
+    silicon: 'Na bateria de regressão, o método Watch Your Norms reduziu minha média de tokens de saída em 17,7 por cento no esforço alto. A tabela mostra acertos e custos.',
+    energy: 'No teste em lotes, gerar um milhão de tokens consumiu 14,45 watts-hora no processador gráfico. A estimativa da instalação também inclui a sobrecarga, usando um fator publicado.',
+    evolution: 'Os recibos publicados mostram como cada benchmark mudou ao longo do tempo. Escolha um ponto do gráfico pra ver o resultado registrado e a data da medição.',
   },
   es: {
-    frontier: 'Cuesto unos tres centavos de dólar por millón de tokens combinados. Opus 5.5 cuesta 275 veces más y Qwen 4 35B-A3B, 4,6 veces. Mi índice de inteligencia autoevaluado es 24,75.',
-    'task-econ': 'Estimo doce centavos de dólar y 8,5 minutos por tarea completa. Los modelos punteros en la nube tardaron de 15 a 36 minutos y costaron de 3,16 a 6,44 dólares. Falta mi prueba completa.',
-    tasks: 'Logré 77,7% en reglas estrictas de IFBench 300, 96,7% en AIME (29 de 30), ENEM 94,5%, BLUEX 91%, OAB 58,5% (se aprueba con 50%) y ASSIN 2 96,5%. Recordé todo hasta 234.000 tokens. Sigo con 66 tareas de Terminal-Bench 4.1.',
-    silicon: 'A los 239.000 tokens reutilizo el 99,3% del prefijo. Cada paso sigue en 0,046 centavos de dólar, 169 veces menos que la nube. Mi primer token con caché tarda 0,34–0,58 segundos. Alcanzo el 65,1% de eficiencia del silicio, con un 34,9% de margen.',
-    energy: 'Uso 16,6 vatios hora en el enchufe por millón de tokens generados, 18 veces menos que los aproximadamente 300 de la nube. Equivale a 30 mililitros de agua, 1,9 de combustible o 1,1 cargas de móvil. En modo eco, 500 tokens son 30 julios, unos 1,5 segundos de actividad cerebral.',
-    evolution: (date, gains) => gains
-      ? `En mis resultados verificados del ${date}, gané ${gains}. En el historial diario puedes seguir cada puntuación para saber en qué fecha cambió.`
-      : `Ya están disponibles mis resultados verificados del ${date}. El historial diario recoge cada puntuación para que puedas ver cómo ha cambiado de una prueba a otra.`,
-    pending: 'Te muestro cómo cambian mis puntuaciones a medida que se verifican los resultados. En el historial diario puedes comparar cada prueba con la del día anterior.',
+    frontier: 'Mi nota autoevaluada y sin verificar es 24,75. Medí quince por ciento y heredé el resto de la base 24,71. Luna con esfuerzo extra alto es la referencia. Al máximo marca 28.',
+    'task-econ': 'Luna con esfuerzo extra alto cuesta diez centavos de dólar por tarea y tarda 5,1 minutos. Mi prueba equivalente está pendiente. Mi coste directo del procesador gráfico por token excluye el margen comercial.',
+    tasks: 'Resolví 29 de 30 problemas de una olimpiada matemática y acerté el 94,5 por ciento en un examen brasileño. Elige una habilidad para probarla conmigo en directo.',
+    silicon: 'En las pruebas de regresión, el método Watch Your Norms redujo mi promedio de tokens de salida un 17,7 por ciento con esfuerzo alto. La tabla muestra aciertos y costes.',
+    energy: 'En la prueba por lotes, generar un millón de tokens consumió 14,45 vatios hora en el procesador gráfico. La estimación de la instalación incluye gastos adicionales mediante un factor publicado.',
+    evolution: 'Los recibos publicados permiten seguir cada prueba a lo largo del tiempo. Elige un punto del gráfico para ver el resultado registrado y la fecha de medición.',
   },
 }
 
@@ -132,19 +127,19 @@ const I18N = {
     heroHint: 'Live · Interactive',
     heroPlay: 'Play Alex’s guided tour',
     heroScroll: 'or scroll to explore ↓',
-    heroPulsePrefix: 'Alex got smarter',
-    heroPulseSteady: 'Latest signed receipts',
+    heroPulsePrefix: 'Published benchmark changes',
+    heroPulseSteady: 'Latest published receipts',
     heroPulseLive: 'Live feed',
-    heroWakeDefault: 'Hey! Tap me or scroll down — I’ll walk you through my latest signed benchmark receipts live.',
+    heroWakeDefault: 'Hey! Tap me or scroll down — I’ll walk you through my latest published benchmark receipts.',
     heroWakeGains: (gainsStr, dateLbl) => `Hey! In my ${dateLbl} receipts I gained ${gainsStr}. Tap me or scroll down — I’ll walk you through the numbers live.`,
-    heroWakeSteady: (dateLbl) => `Hey! My ${dateLbl} signed benchmark receipts are live and verified. Tap me or scroll down — I’ll walk you through them.`,
+    heroWakeSteady: (dateLbl) => `Hey! My ${dateLbl} published benchmark receipts are available. Tap me or scroll down — I’ll walk you through them.`,
     sidebarKicker: 'Tour stops',
     autoTour: 'Auto-tour',
     pauseTour: 'Pause tour',
     stops: ['Frontier', 'Task Cost', 'Real Skills', 'Silicon', 'Energy', 'Daily Growth'],
     ctxSnippets: {
-      frontier: '$0.03 vs $8/1M blended',
-      'task-econ': '~$0.12 & ~8.5m est. per task',
+      frontier: `${DIRECT_GPU_COST_LABEL} · $0.0291/1M`,
+      'task-econ': 'Alex task cost and time pending matched run',
       tasks: '96.7% math · 94.5% ENEM · TB4.1 live',
       silicon: '65.1% roofline · 99.3% cache · 169× cheaper',
       energy: '16.6 Wh wall · 30 mL water · 1.9 mL fuel',
@@ -155,15 +150,15 @@ const I18N = {
         eyebrow: '01 · Efficiency frontier',
         h2Pre: 'Frontier intelligence vs. ',
         h2Accent: 'what you pay',
-        sub: 'Top-left wins: higher general intelligence for less money per million tokens. Hover or tap any model to compare directly against Alex.',
-        xLabel: 'Blended price per 1M tokens (USD, log scale — left is cheaper)',
+        sub: 'Artificial Analysis index scores and 3:1 blended rates. The hollow diamond marks Alex’s self-evaluated estimate outside the measured frontier.',
+        xLabel: '3:1 blended rate per 1M tokens (USD, log scale)',
         corner: 'CHEAPER',
       },
       'task-econ': {
         eyebrow: '02 · Real task economics',
         h2Pre: 'What finishing a job costs — and ',
         h2Accent: 'how long you wait',
-        sub: 'Token prices hide rambling. Frontier points are measured Artificial Analysis task totals; Alex is estimated from measured speed and pricing pending full AA run.',
+        sub: 'Artificial Analysis task figures are weighted per attempt. Alex’s matched Artificial Analysis task cost and time are pending a matched run.',
         subTitles: ['Total cost per task (USD)', 'Time to finish a task (minutes)'],
         subNotes: ['Left is cheaper · log scale', 'Left is faster · linear scale'],
         corners: ['CHEAPER', 'FASTER'],
@@ -202,7 +197,7 @@ const I18N = {
         eyebrow: '06 · Live daily evolution',
         h2Pre: 'Did Alex improve ',
         h2Accent: 'today?',
-        sub: 'Fetched live from signed benchmark feeds — each metric tracks its own day-to-day curve automatically (the only place earlier Alex scores appear).',
+        sub: 'Published feeds (SHA-256 digest) track each benchmark result over time.',
         todayYes: 'Yes — Alex improved on',
         todaySteady: 'Holding steady on',
         steady: 'Steady',
@@ -228,7 +223,10 @@ const I18N = {
     whisperSpeaking: 'Speaking…',
     whisperThinking: 'Thinking…',
     brainUnit: 's brain',
-    footerSummary: 'Signed receipts, methodology & voice attribution',
+    evolutionUpdate: (date, gains) => `On ${date}, my published results gained ${gains}. The benchmark charts include earlier results for each test.`,
+    spokenGainLabels: ['strict rules', 'Brazilian exam', 'clarity', 'math', 'science'],
+    pointUnit: 'points in',
+    footerSummary: 'Published receipts, methodology & voice attribution',
     localeApi: 'en-US',
   },
   'pt-BR': {
@@ -240,19 +238,19 @@ const I18N = {
     heroHint: 'Ao vivo · Interativo',
     heroPlay: 'Iniciar tour guiado do Alex',
     heroScroll: 'ou role para explorar ↓',
-    heroPulsePrefix: 'Alex ficou mais inteligente',
-    heroPulseSteady: 'Últimos recibos assinados',
+    heroPulsePrefix: 'Mudanças publicadas nos testes',
+    heroPulseSteady: 'Últimos recibos publicados',
     heroPulseLive: 'Ao vivo',
-    heroWakeDefault: 'Oi! Toque em mim ou role para baixo — eu te mostro meus recibos de benchmark ao vivo.',
+    heroWakeDefault: 'Oi! Toque em mim ou role para baixo — eu te mostro meus recibos de benchmark publicados.',
     heroWakeGains: (gainsStr, dateLbl) => `Oi! Nos recibos de ${dateLbl} eu ganhei ${gainsStr}. Toque em mim ou role para baixo — eu te mostro tudo ao vivo.`,
-    heroWakeSteady: (dateLbl) => `Oi! Meus recibos assinados de ${dateLbl} estão no ar e verificados. Toque em mim ou role para baixo — eu te explico tudo.`,
+    heroWakeSteady: (dateLbl) => `Oi! Meus recibos publicados de ${dateLbl} estão disponíveis. Toque em mim ou role para baixo — eu te explico tudo.`,
     sidebarKicker: 'Paradas do tour',
     autoTour: 'Auto-tour',
     pauseTour: 'Pausar tour',
     stops: ['Fronteira', 'Custo real', 'Na prática', 'Silício', 'Energia', 'Evolução'],
     ctxSnippets: {
-      frontier: '$0,03 vs $8/1M combinados',
-      'task-econ': '~$0,12 e ~8,5 min est. por tarefa',
+      frontier: 'US$ 0,0291/1M de custo direto, antes da margem',
+      'task-econ': 'Custo e tempo do Alex aguardam teste equivalente',
       tasks: '96,7% mat · 94,5% ENEM · TB4.1 ao vivo',
       silicon: '65,1% roofline · 99,3% cache · 169× mais barato',
       energy: '16,6 Wh tomada · 30 mL água · 1,9 mL combustível',
@@ -263,15 +261,15 @@ const I18N = {
         eyebrow: '01 · Fronteira de eficiência',
         h2Pre: 'Inteligência de fronteira vs. ',
         h2Accent: 'quanto você paga',
-        sub: 'Canto superior esquerdo vence: mais inteligência geral pagando menos por milhão de tokens. Passe o mouse ou toque em qualquer modelo para comparar com o Alex.',
-        xLabel: 'Preço combinado por 1M tokens (USD, escala log — esquerda é mais barato)',
+        sub: 'Notas da Artificial Analysis e valores no mix 3:1. O losango vazado marca a autoavaliação do Alex, fora da fronteira medida.',
+        xLabel: 'Valor combinado 3:1 por 1M de tokens (USD, escala log)',
         corner: 'MAIS BARATO',
       },
       'task-econ': {
         eyebrow: '02 · Economia por tarefa real',
         h2Pre: 'Quanto custa terminar um trabalho — e ',
         h2Accent: 'quanto você espera',
-        sub: 'Preço por token esconde enrolação. Os pontos de fronteira são totais medidos pela Artificial Analysis; o Alex é estimado pela velocidade e preço medidos enquanto aguarda a rodada completa.',
+        sub: 'A Artificial Analysis pondera os números por tentativa. O custo e o tempo por tarefa do Alex aguardam um teste nas mesmas condições.',
         subTitles: ['Custo total por tarefa (USD)', 'Tempo para terminar uma tarefa (min)'],
         subNotes: ['Esquerda é mais barato · escala log', 'Esquerda é mais rápido · linear'],
         corners: ['MAIS BARATO', 'MAIS RÁPIDO'],
@@ -310,7 +308,7 @@ const I18N = {
         eyebrow: '06 · Evolução diária ao vivo',
         h2Pre: 'O Alex melhorou ',
         h2Accent: 'hoje?',
-        sub: 'Buscado ao vivo de recibos assinados — cada métrica acompanha sua própria curva dia a dia automaticamente (o único lugar onde versões anteriores aparecem).',
+        sub: 'Os feeds publicados (resumo SHA-256) acompanham os resultados de cada benchmark ao longo do tempo.',
         todayYes: 'Sim — o Alex evoluiu em',
         todaySteady: 'Estável nos recibos de',
         steady: 'Estável',
@@ -336,7 +334,10 @@ const I18N = {
     whisperSpeaking: 'Falando…',
     whisperThinking: 'Pensando…',
     brainUnit: 's cérebro',
-    footerSummary: 'Recibos assinados, metodologia e atribuição de voz',
+    evolutionUpdate: (date, gains) => `Em ${date}, meus resultados publicados subiram ${gains}. Os gráficos mostram também os resultados anteriores.`,
+    spokenGainLabels: ['regras estritas', 'exame brasileiro', 'clareza', 'matemática', 'ciência'],
+    pointUnit: 'pontos em',
+    footerSummary: 'Recibos publicados, metodologia e atribuição de voz',
     localeApi: 'pt-BR',
   },
   es: {
@@ -349,18 +350,18 @@ const I18N = {
     heroPlay: 'Iniciar tour guiado de Alex',
     heroScroll: 'o desplázate para explorar ↓',
     heroPulsePrefix: 'Alex es más inteligente',
-    heroPulseSteady: 'Últimos recibos firmados',
+    heroPulseSteady: 'Últimos recibos publicados',
     heroPulseLive: 'En vivo',
-    heroWakeDefault: '¡Hola! Tócame o desliza hacia abajo — te muestro mis últimos recibos verificados en vivo.',
+    heroWakeDefault: '¡Hola! Tócame o desliza hacia abajo — te muestro mis últimos recibos publicados.',
     heroWakeGains: (gainsStr, dateLbl) => `¡Hola! En los recibos del ${dateLbl} subí ${gainsStr}. Tócame o desliza hacia abajo — te muestro todo en vivo.`,
-    heroWakeSteady: (dateLbl) => `¡Hola! Mis recibos firmados del ${dateLbl} están verificados y en vivo. Tócame o desliza hacia abajo para explorarlos.`,
+    heroWakeSteady: (dateLbl) => `¡Hola! Mis recibos publicados del ${dateLbl} ya están disponibles. Tócame o desliza hacia abajo para explorarlos.`,
     sidebarKicker: 'Paradas del tour',
     autoTour: 'Auto-tour',
     pauseTour: 'Pausar tour',
     stops: ['Frontera', 'Costo real', 'Habilidades', 'Silicio', 'Energía', 'Evolución'],
     ctxSnippets: {
-      frontier: '$0,03 vs $8/1M combinados',
-      'task-econ': '~$0,12 y ~8,5 min est. por tarea',
+      frontier: 'US$ 0,0291/1M de coste directo, antes del margen',
+      'task-econ': 'Coste y tiempo de Alex pendientes de una prueba equivalente',
       tasks: '96,7% mat · 94,5% ENEM · TB4.1 en curso',
       silicon: '65,1% roofline · 99,3% caché · 169× más barato',
       energy: '16,6 Wh pared · 30 mL agua · 1,9 mL combustible',
@@ -371,15 +372,15 @@ const I18N = {
         eyebrow: '01 · Frontera de eficiencia',
         h2Pre: 'Inteligencia de frontera vs. ',
         h2Accent: 'lo que pagas',
-        sub: 'Arriba a la izquierda gana: más inteligencia general pagando menos por millón de tokens. Toca cualquier modelo para compararlo con Alex.',
-        xLabel: 'Precio combinado por 1M tokens (USD, escala log — izquierda es más barato)',
+        sub: 'Puntuaciones de Artificial Analysis y tarifas con mezcla 3:1. El rombo hueco señala la autoevaluación de Alex, fuera de la frontera medida.',
+        xLabel: 'Tarifa combinada 3:1 por 1M de tokens (USD, escala log)',
         corner: 'MÁS BARATO',
       },
       'task-econ': {
         eyebrow: '02 · Economía por tarea real',
         h2Pre: 'Cuánto cuesta completar un trabajo — y ',
         h2Accent: 'cuánto esperas',
-        sub: 'El precio por token oculta rodeos. Los puntos de frontera son totales medidos por Artificial Analysis; Alex es estimado desde velocidad y precio medidos pendiente de corrida completa.',
+        sub: 'Artificial Analysis pondera las cifras por intento. El coste y el tiempo por tarea de Alex están pendientes de una prueba equivalente.',
         subTitles: ['Costo total por tarea (USD)', 'Tiempo para completar una tarea (min)'],
         subNotes: ['Izquierda es más barato · escala log', 'Izquierda es más rápido · lineal'],
         corners: ['MÁS BARATO', 'MÁS RÁPIDO'],
@@ -418,7 +419,7 @@ const I18N = {
         eyebrow: '06 · Evolución diaria en vivo',
         h2Pre: '¿Mejoró Alex ',
         h2Accent: 'hoy?',
-        sub: 'Obtenido en vivo de recibos firmados — cada métrica sigue su propia curva día a día automáticamente (el único lugar donde aparecen versiones previas).',
+        sub: 'Los feeds publicados (huella SHA-256) muestran los resultados de cada prueba a lo largo del tiempo.',
         todayYes: 'Sí — Alex mejoró el',
         todaySteady: 'Estable en los recibos del',
         steady: 'Estable',
@@ -444,7 +445,10 @@ const I18N = {
     whisperSpeaking: 'Hablando…',
     whisperThinking: 'Pensando…',
     brainUnit: 's cerebro',
-    footerSummary: 'Recibos firmados, metodología y atribución de voz',
+    evolutionUpdate: (date, gains) => `El ${date}, mis resultados publicados subieron ${gains}. Los gráficos también muestran el historial de cada prueba.`,
+    spokenGainLabels: ['reglas estrictas', 'examen brasileño', 'claridad', 'matemáticas', 'ciencia'],
+    pointUnit: 'puntos en',
+    footerSummary: 'Recibos publicados, metodología y atribución de voz',
     localeApi: 'es-ES',
   },
 }
@@ -641,9 +645,9 @@ export async function mountBenchTour() {
   let chatInFlight = false
   let activeSeq = 0
   let lastStopKey = ''
-  const stopCards = new Map()
   let evolutionScript = ''
-  let benchData = null
+  const stopCards = new Map()
+    let benchData = null
   let voiceLevel = 0
   let scrollProgress = 0
 
@@ -1317,9 +1321,7 @@ export async function mountBenchTour() {
     const L = I18N[lang]
     const title = `${stop.num} ${L.stops[idx]}`
     const snippet = L.ctxSnippets[stop.id]
-    const script = stop.id === 'evolution'
-      ? evolutionScript || TOUR_SCRIPTS[lang].pending
-      : TOUR_SCRIPTS[lang][stop.id]
+    const script = (stop.id === 'evolution' && evolutionScript) || TOUR_SCRIPTS[lang][stop.id]
     let card = stopCards.get(stop.id)
     if (!card) {
       card = createMsgCard('alex', { ctx: { title, snippet } })
@@ -1545,10 +1547,12 @@ export async function mountBenchTour() {
           'data-pt-id': p.id,
           tabindex: readout ? '0' : null,
           role: readout ? 'button' : null,
-          'aria-label': `${p.name} ${cfg.fmtX(p.x)} AA ${p.y}`,
+          'data-frontier': String(Boolean(p.frontier)),
+          'data-estimate': p.estimate ? 'true' : null,
+          'aria-label': `${p.name} ${cfg.fmtX(p.x)} AA ${p.y.toFixed(2)}${p.estimate ? ` · ${AA_SELF_EVAL_DISCLOSURE}` : ''}`,
         })
         if (readout && p.id === selId) g.append(svgEl('circle', { cx, cy, r: isAlex ? 13 : 10, fill: 'none', stroke: p.color, 'stroke-width': 2, opacity: 0.5 }))
-        if (isAlex) g.append(svgEl('rect', { x: cx - 6.5, y: cy - 6.5, width: 13, height: 13, rx: 2, fill: p.color, stroke: 'var(--surface)', 'stroke-width': 2, transform: `rotate(45 ${cx} ${cy})` }))
+        if (p.estimate) g.append(svgEl('rect', { x: cx - 6.5, y: cy - 6.5, width: 13, height: 13, rx: 1, fill: 'var(--surface)', stroke: p.color, 'stroke-width': 2, 'stroke-dasharray': '3 2', transform: `rotate(45 ${cx} ${cy})` }))
         else g.append(svgEl('circle', { cx, cy, r: cfg.compact ? 5.2 : 6, fill: p.color, stroke: 'var(--surface)', 'stroke-width': 1.8 }))
         svg.append(svgEl('text', {
           x: cx + (p.dx ?? 10), y: cy + (p.dy ?? 4), 'text-anchor': p.anchor ?? 'start',
@@ -1559,7 +1563,7 @@ export async function mountBenchTour() {
         if (readout) {
           const showP = () => {
             readout.replaceChildren(
-              el('strong', {}, [`${p.name} · ${cfg.fmtX(p.x)} · AA ${p.y}`]),
+              el('strong', {}, [`${p.name} · ${cfg.fmtX(p.x)} · AA ${p.y.toFixed(2)}`]),
               el('span', {}, [p.note]),
             )
           }
@@ -1579,7 +1583,7 @@ export async function mountBenchTour() {
       if (readout) {
         const s = cfg.points.find(p => p.id === selId) || cfg.points[0]
         readout.replaceChildren(
-          el('strong', {}, [`${s.name} · ${cfg.fmtX(s.x)} · AA ${s.y}`]),
+          el('strong', {}, [`${s.name} · ${cfg.fmtX(s.x)} · AA ${s.y.toFixed(2)}`]),
           el('span', {}, [s.note]),
         )
       }
@@ -1594,24 +1598,26 @@ export async function mountBenchTour() {
       cornerLabel: L.scenes.frontier.corner,
       xLabel: L.scenes.frontier.xLabel,
       logX: true, xMin: 0.02, xMax: 12, yMin: 15, yMax: 65,
-      xTicks: [0.03, 0.1, 0.5, 1, 3, 8], fmtX: v => (v < 1 ? `$${v.toFixed(2)}` : `$${v}`),
+      xTicks: [0.03, 0.1, 0.5, 1, 3, 8], fmtX: v => `$${v.toFixed(v === 0.0291 ? 4 : 2)}`,
       points: [
-        { id: 'alex', name: 'Alex', x: 0.0291, y: 24.75, color: COLORS.alex, frontier: true, dx: 0, dy: -13, anchor: 'start', note: 'AA 24.75 (self-evaluated · unverified, 15%/55% public delta over official solo base 24.71) · 275× cheaper than Opus 5.5 · 137× cheaper than Sonnet 5.5 & Sol · 18× cheaper than DeepSeek Flash · 4.6× cheaper than Qwen 4 35B-A3B.' },
-        { id: 'qwen', name: 'Qwen 4 35B-A3B', x: 0.135, y: 24.71, color: COLORS.qwen, frontier: false, dx: 0, dy: 17, anchor: 'middle', note: '4.6× pricier per token than Alex (and 32.7 pts behind on strict rules).' },
-        { id: 'deepseek', name: 'DeepSeek V4.1 Flash', x: 0.525, y: 29.0, color: COLORS.deepseek, frontier: true, note: '+4.3 pts higher general index at 18× higher token price.' },
-        { id: 'step5', name: 'Step 5', x: 1.425, y: 40.4, color: COLORS.other, frontier: true, note: '$1.43/1M (49× Alex price).' },
-        { id: 'hydrogen', name: 'Gemini 4 Hydrogen', x: 3.0, y: 54.07, color: COLORS.hydrogen, frontier: true, dx: -11, dy: 4, anchor: 'end', note: '$3.00/1M (103× Alex price).' },
-        { id: 'sonnet', name: 'Claude Sonnet 5.5', x: 4.0, y: 50.0, color: COLORS.sonnet, frontier: false, dx: 0, dy: 17, anchor: 'middle', note: '$4.00/1M (137× Alex price).' },
-        { id: 'sol', name: 'GPT-6.2 Sol', x: 4.0, y: 56.0, color: COLORS.sol, frontier: true, dx: -10, dy: -8, anchor: 'end', note: '$4.00/1M (137× Alex price).' },
-        { id: 'opus', name: 'Claude Opus 5.5', x: 8.0, y: 58.0, color: COLORS.opus, frontier: true, dx: 4, dy: -12, anchor: 'end', note: '$8.00/1M (275× Alex price).' },
+        { id: 'alex', name: 'Alex estimate', x: 0.0291, y: 24.75, color: COLORS.alex, frontier: false, estimate: true, dx: 0, dy: -13, note: `${DIRECT_GPU_COST_LABEL} per 1M tokens ($0.0232 in · $0.0023 cached · $0.0466 out). ${CUSTOMER_MARGIN_NOTE} ${AA_SELF_EVAL_DISCLOSURE}` },
+        { id: 'qwen', name: 'Qwen4-35B-A3B', x: 0.135, y: 24.71, color: COLORS.qwen, frontier: true, dx: -5, dy: 16, anchor: 'end', note: 'Official solo base score and external API list rate.' },
+        { id: 'luna', name: 'GPT-6 Luna xhigh', x: 0.20, y: 23.00, color: COLORS.luna, frontier: false, dx: 11, dy: 14, note: 'Primary production-effort comparator at the published list rate.' },
+        { id: 'haiku', name: 'Claude Haiku 5.5 xhigh', x: 0.20, y: 35.00, color: COLORS.haiku, frontier: true, dx: 10, dy: -9, note: 'Artificial Analysis score and published API list rate.' },
+        { id: 'deepseek', name: 'DeepSeek V4.1 Flash', x: 0.525, y: 29.0, color: COLORS.deepseek, frontier: false, note: 'Artificial Analysis score and published API list rate.' },
+        { id: 'step5', name: 'Step 5', x: 1.425, y: 40.4, color: COLORS.other, frontier: true, note: '$1.43/1M (49× Alex direct GPU cost).' },
+        { id: 'hydrogen', name: 'Gemini 4 Hydrogen', x: 3.0, y: 54.07, color: COLORS.hydrogen, frontier: true, dx: -11, dy: 4, anchor: 'end', note: '$3.00/1M (103× Alex direct GPU cost).' },
+        { id: 'sonnet', name: 'Claude Sonnet 5.5', x: 4.0, y: 50.0, color: COLORS.sonnet, frontier: false, dx: 0, dy: 17, anchor: 'middle', note: '$4.00/1M (137× Alex direct GPU cost).' },
+        { id: 'sol', name: 'GPT-6.2 Sol', x: 4.0, y: 56.0, color: COLORS.sol, frontier: true, dx: -10, dy: -8, anchor: 'end', note: '$4.00/1M (137× Alex direct GPU cost).' },
+        { id: 'opus', name: 'Claude Opus 5.5', x: 8.0, y: 58.0, color: COLORS.opus, frontier: true, dx: 8, dy: 16, anchor: 'end', note: '$8.00/1M (275× Alex direct GPU cost).' },
       ],
     })
     renderScatter('bt-pareto-cost', null, {
       W: 350, H: 230, compact: true, pad: { top: 20, right: 20, bottom: 28, left: 34 },
       aria: 'Total cost per task', cornerLabel: L.scenes['task-econ'].corners[0],
-      logX: true, xMin: 0.08, xMax: 10, yMin: 15, yMax: 66, xTicks: [0.1, 0.5, 1, 3, 6], fmtX: v => `$${v < 1 ? v.toFixed(2) : v}`,
+      logX: true, xMin: 0.07, xMax: 10, yMin: 15, yMax: 66, xTicks: [0.1, 0.5, 1, 3, 6], fmtX: v => `$${v < 1 ? v.toFixed(2) : v}`,
       points: [
-        { id: 'alex', name: 'Alex ~$0.12 (est.)', x: 0.12, y: 24.75, color: COLORS.alex, frontier: true, dx: 0, dy: 16, anchor: 'start' },
+        { id: 'luna', name: 'Luna xhigh $0.10', x: 0.10, y: 23.00, color: COLORS.luna, frontier: true, dx: 7, dy: -8 },
         { id: 'qwen', name: 'Qwen 4 $0.55', x: 0.55, y: 24.71, color: COLORS.qwen, frontier: false, dx: 0, dy: 16, anchor: 'middle' },
         { id: 'step5', name: 'Step 5', x: 1.48, y: 40.4, color: COLORS.other, frontier: true, dx: 9, dy: 4, anchor: 'start' },
         { id: 'hydrogen', name: 'Hydrogen $3.16', x: 3.16, y: 54.07, color: COLORS.hydrogen, frontier: true, dx: -9, dy: 3, anchor: 'end' },
@@ -1622,12 +1628,12 @@ export async function mountBenchTour() {
     renderScatter('bt-pareto-time', null, {
       W: 350, H: 230, compact: true, pad: { top: 20, right: 20, bottom: 28, left: 34 },
       aria: 'Time per task', cornerLabel: L.scenes['task-econ'].corners[1],
-      logX: false, xMin: 0, xMax: 40, yMin: 15, yMax: 66, xTicks: [0, 10, 20, 30, 40], fmtX: v => `${v}m`,
+      logX: false, xMin: 0, xMax: 40, yMin: 15, yMax: 66, xTicks: [0, 5.1, 10, 20, 30, 40], fmtX: v => `${v}m`,
       points: [
         { id: 'beam', name: 'Beam', x: 1.6, y: 17.66, color: COLORS.other, frontier: true, dx: 9, dy: 4, anchor: 'start' },
         { id: 'step5', name: 'Step 5', x: 7.7, y: 40.4, color: COLORS.other, frontier: true, dx: 9, dy: 4, anchor: 'start' },
-        { id: 'alex', name: 'Alex ~8.5m (est.)', x: 8.5, y: 24.75, color: COLORS.alex, frontier: false, dx: 0, dy: 16, anchor: 'middle' },
-        { id: 'qwen', name: 'Qwen 4 15.8m', x: 15.8, y: 24.71, color: COLORS.qwen, frontier: false, dx: 8, dy: 4, anchor: 'start' },
+        { id: 'luna', name: 'Luna xhigh 5.1m', x: 5.1, y: 23.00, color: COLORS.luna, frontier: true, dx: 8, dy: -7 },
+        { id: 'qwen', name: 'Qwen4 27.3m', x: 27.3, y: 24.71, color: COLORS.qwen, frontier: false, dx: 8, dy: 4, anchor: 'start' },
         { id: 'hydrogen', name: 'Hydrogen 15.8m', x: 15.8, y: 54.07, color: COLORS.hydrogen, frontier: true, dx: 9, dy: 3, anchor: 'start' },
         { id: 'neon', name: 'Neon 26.2m', x: 26.2, y: 61.55, color: COLORS.opus, frontier: true, dx: -9, dy: 4, anchor: 'end' },
         { id: 'kimi', name: 'Kimi 36.4m', x: 36.4, y: 46.55, color: COLORS.other, frontier: false, dx: -9, dy: 4, anchor: 'end' },
@@ -1725,26 +1731,24 @@ export async function mountBenchTour() {
     ]
     const gains = []
     const spokenGains = []
-    const pointUnit = lang === 'en' ? 'points in' : lang === 'pt-BR' ? 'pontos em' : 'puntos en'
-    for (const gs of GAIN_SPECS) {
-      if (latest[gs.key] == null || prev[gs.key] == null) continue
+    GAIN_SPECS.forEach((gs, index) => {
+      if (latest[gs.key] == null || prev[gs.key] == null) return
       const diff = latest[gs.key] - prev[gs.key]
       const improved = gs.lowerBetter ? diff < -0.05 : diff > 0.05
-      if (improved) {
-        gains.push(`${diff > 0 ? '+' : ''}${diff.toFixed(1)} ${gs.unit} ${gs.label}`)
-        if (!gs.lowerBetter) {
-          const label = gs.key === 'clarity' ? L.scenes.evolution.metrics[2].toLowerCase() : gs.label
-          const points = diff.toLocaleString(L.localeApi, { maximumFractionDigits: 1 })
-          spokenGains.push(`${points} ${pointUnit} ${label}`)
-        }
+      if (!improved) return
+      gains.push(`${diff > 0 ? '+' : ''}${diff.toFixed(1)} ${gs.unit} ${gs.label}`)
+      if (!gs.lowerBetter && spokenGains.length < 2) {
+        const points = diff.toLocaleString(L.localeApi, { maximumFractionDigits: 1 })
+        spokenGains.push(`${points} ${L.pointUnit} ${L.spokenGainLabels[index]}`)
       }
+    })
+    if (spokenGains.length) {
+      const date = new Date(`${latest.iso}T12:00:00Z`).toLocaleDateString(L.localeApi, {
+        month: 'long', day: 'numeric', timeZone: 'UTC',
+      })
+      evolutionScript = L.evolutionUpdate(date, new Intl.ListFormat(L.localeApi).format(spokenGains))
     }
 
-    const spokenDate = new Date(`${latest.iso}T12:00:00Z`).toLocaleDateString(L.localeApi, {
-      month: 'long', day: 'numeric', timeZone: 'UTC',
-    })
-    const spokenSummary = new Intl.ListFormat(L.localeApi).format(spokenGains.slice(0, 2))
-    evolutionScript = TOUR_SCRIPTS[lang].evolution(spokenDate, spokenSummary)
     if (stopCards.has('evolution')) renderStopCard(STOP_DEFS.length - 1)
 
     const pulseText = byId('bt-hero-pulse-text')
@@ -2045,7 +2049,7 @@ export async function mountBenchTour() {
     {
       alertId: 'benchmarks-status',
       bundledTimestamp: loaded => loaded?.updated_at_utc ?? null,
-      hydrateSpecs: { feed: 'alex-bench', valid: isAlexBench },
+      hydrateSpecs: { feed: 'alex-bench', valid: isPublishedAlexBench },
     },
   )
 

@@ -1,8 +1,9 @@
+import { AA_SELF_EVAL_DISCLOSURE, DIRECT_GPU_COST_LABEL, LUNA_COMPARATOR_FOOTNOTE } from './catalogs.js?v=81231219'
 // Artificial-Analysis-inspired multi-model visual chart studio for Alex-Bench.
 // Renders dynamically from intelligence-score/alex-bench.json (`aa_visual_benchmarks`)
 // with strict Zero-Max filtering, safe DOM nodes only, and Night/Day token contrast.
-import { badge, choiceButton, link, node, number } from './dom.js?v=cf5db0cf'
-import { FORBIDDEN_MAX_RE } from './catalogs.js?v=cf5db0cf'
+import { badge, choiceButton, link, node, number } from './dom.js?v=81231219'
+import { FORBIDDEN_MAX_RE } from './catalogs.js?v=81231219'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
@@ -357,14 +358,14 @@ export function mountMultiModelStudio(host, alexBench, state) {
 
     if (state.aaMetricTab === 'aa_v502') {
       title = 'Artificial Analysis Intelligence Index v5.0.2 (Zero-Max)'
-      subtitle = 'Official AA v5.0.2 high/xhigh models paired with model: alex (Self-Evaluated · Unverified, 15%/55% public measured) and Vanilla Qwen4-35B · Higher is better'
+      subtitle = AA_SELF_EVAL_DISCLOSURE
       const rows = model.landscape.filter(m => Number.isFinite(m.aa_v502) && scopeFilter(m))
       items = rows.map(m => ({
         label: m.short_name,
         value: m.aa_v502,
         displayValue: number(m.aa_v502, m.is_alex || m.is_vanilla_base ? 2 : 1),
         group: m.color_group,
-        meta: `${m.name} · ${m.creator} · ${m.open_weights ? 'Open weights' : 'Closed API'} · AA v5.0.2 = ${number(m.aa_v502, 2, 2)}${m.blended_usd_per_1m != null ? ` · $${number(m.blended_usd_per_1m, m.blended_usd_per_1m < 0.1 ? 4 : 2)}/1M` : ''} · ${m.note}`,
+        meta: `${m.name} · ${m.creator} · ${m.open_weights ? 'Open weights' : 'Closed API'} · AA v5.0.2 = ${number(m.aa_v502, 2, 2)}${m.blended_usd_per_1m != null ? ` · $${number(m.blended_usd_per_1m, m.blended_usd_per_1m < 0.1 ? 4 : 2)}/1M` : ''} · ${m.is_alex ? `${DIRECT_GPU_COST_LABEL}. ${AA_SELF_EVAL_DISCLOSURE}` : m.note}`,
       }))
       maxVal = 70
       fmt = (v, axis) => axis ? `${number(v, 0)}` : `${number(v, 1)}`
@@ -409,7 +410,7 @@ export function mountMultiModelStudio(host, alexBench, state) {
         ['seg-input', 'Input'],
       ]
       const rows = model.landscape
-        .filter(m => Number.isFinite(m.cost_per_task_usd) && m.cost_per_task_usd > 0 && scopeFilter(m))
+        .filter(m => !m.is_alex && Number.isFinite(m.cost_per_task_usd) && m.cost_per_task_usd > 0 && scopeFilter(m))
         .sort((a, b) => a.cost_per_task_usd - b.cost_per_task_usd)
       items = rows.map(m => {
         const b = m.cost_breakdown_usd ?? {}
@@ -432,9 +433,9 @@ export function mountMultiModelStudio(host, alexBench, state) {
       fmt = (v, axis) => axis ? `$${number(v, 0)}` : `$${number(v, 2, 2)}`
     } else if (state.aaMetricTab === 'time_task') {
       title = 'Time per Intelligence Index Task (Minutes)'
-      subtitle = 'End-to-end output minutes per AA v5.0.2 task (lower is faster) · Vanilla Qwen4-35B = 15.8 min'
+      subtitle = 'End-to-end output minutes per AA v5.0.2 task (lower is faster) · Qwen4-35B-A3B: 27.3 min comparison / 22.3 min model summary (2026-12-11)'
       const rows = model.landscape
-        .filter(m => Number.isFinite(m.time_per_task_min) && m.time_per_task_min > 0 && scopeFilter(m))
+        .filter(m => !m.is_alex && Number.isFinite(m.time_per_task_min) && m.time_per_task_min > 0 && scopeFilter(m))
         .sort((a, b) => a.time_per_task_min - b.time_per_task_min)
       items = rows.map(m => ({
         label: m.short_name,
@@ -569,20 +570,21 @@ export function mountAaParetoStudio(host, alexBench, state) {
     let yFmt = v => `${number(v, 1)}`
 
     if (state.aaParetoMode === 'price') {
-      xLabel = 'Blended Price per 1M Tokens (USD · Log Scale · Lower is better)'
+      xLabel = '3:1 blended rate per 1M tokens (USD, log scale)'
       yLabel = 'AA Intelligence Index v5.0.2'
       useLogX = true
       yMin = 10
       yMax = 68
-      xFmt = v => `$${number(v, v < 0.1 ? 3 : (v < 1 ? 2 : 1))}`
+      xFmt = v => `$${number(v, v < 0.1 ? 4 : (v < 1 ? 2 : 1))}`
       pts = model.landscape
         .filter(m => Number.isFinite(m.aa_v502) && Number.isFinite(m.blended_usd_per_1m) && m.blended_usd_per_1m > 0)
         .map(m => ({
-          label: m.short_name,
+          label: m.is_alex ? 'Alex estimate' : m.short_name,
+          estimate: m.is_alex,
           x: m.blended_usd_per_1m,
           y: m.aa_v502,
           group: m.color_group,
-          meta: `${m.name} (${m.creator}) · AA v5.0.2 = ${number(m.aa_v502, 2, 2)} · $${number(m.blended_usd_per_1m, m.blended_usd_per_1m < 0.1 ? 4 : 2)}/1M · ${m.note}`,
+          meta: `${m.name} (${m.creator}) · AA v5.0.2 = ${number(m.aa_v502, 2, 2)} · $${number(m.blended_usd_per_1m, m.blended_usd_per_1m < 0.1 ? 4 : 2)}/1M · ${m.is_alex ? `${DIRECT_GPU_COST_LABEL}. ${AA_SELF_EVAL_DISCLOSURE}` : m.note}`,
         }))
     } else if (state.aaParetoMode === 'time') {
       xLabel = 'Time per Intelligence Index Task (Minutes · Lower is faster)'
@@ -591,7 +593,7 @@ export function mountAaParetoStudio(host, alexBench, state) {
       yMax = 68
       xFmt = v => `${number(v, 1)}m`
       pts = model.landscape
-        .filter(m => Number.isFinite(m.aa_v502) && Number.isFinite(m.time_per_task_min) && m.time_per_task_min > 0)
+        .filter(m => !m.is_alex && Number.isFinite(m.aa_v502) && Number.isFinite(m.time_per_task_min) && m.time_per_task_min > 0)
         .map(m => ({
           label: m.short_name,
           x: m.time_per_task_min,
@@ -618,7 +620,7 @@ export function mountAaParetoStudio(host, alexBench, state) {
     }
 
     if (state.aaParetoSel >= pts.length) state.aaParetoSel = 0
-    const front = computeParetoPoints(pts, true)
+    const front = computeParetoPoints(pts.filter(point => !point.estimate), true)
 
     const width = 760
     const height = 340
@@ -708,10 +710,13 @@ export function mountAaParetoStudio(host, alexBench, state) {
         'data-pareto-idx': String(idx),
         'aria-label': `${p.label}: ${yFmt(p.y)} at ${xFmt(p.x)}`,
       })
-      if (isSelected || p.group === 'alex') {
+      if (isSelected || (p.group === 'alex' && !p.estimate)) {
         g.append(svgNode('circle', { class: 'aa-scatter-ring', cx: cx.toFixed(1), cy: cy.toFixed(1), r: 10 }))
       }
-      g.append(svgNode('circle', { class: 'aa-scatter-dot', cx: cx.toFixed(1), cy: cy.toFixed(1), r: p.group === 'alex' ? 6.5 : 5 }))
+      g.append(p.estimate
+        ? svgNode('rect', { x: cx - 5, y: cy - 5, width: 10, height: 10, fill: 'var(--surface)', stroke: 'var(--gold-ink)',
+          'stroke-width': 2, 'stroke-dasharray': '3 2', transform: `rotate(45 ${cx} ${cy})` })
+        : svgNode('circle', { class: 'aa-scatter-dot', cx: cx.toFixed(1), cy: cy.toFixed(1), r: p.group === 'alex' ? 6.5 : 5 }))
       if (isKey) {
         const estW = p.label.length * 6.6 + 8
         const rightSide = (cx + 9 + estW) <= (width - pad.right - 2)
@@ -765,6 +770,7 @@ export function mountAaParetoStudio(host, alexBench, state) {
       legend.append(it)
     }
     card.append(legend, svg)
+    if (state.aaParetoMode === 'price') card.append(node('p', 'h2h-notes', LUNA_COMPARATOR_FOOTNOTE))
 
     if (pts[state.aaParetoSel]) {
       const sel = pts[state.aaParetoSel]

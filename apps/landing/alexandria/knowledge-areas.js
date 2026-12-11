@@ -1,9 +1,9 @@
-import { badge, choiceButton, node, number } from './dom.js?v=cf5db0cf'
+import { badge, choiceButton, node, number } from './dom.js?v=81231219'
 
 export const KNOWLEDGE_AREAS_BADGE = 'Illustrative preview · Mocked evolution targets'
 
 export const KNOWLEDGE_AREAS_DISCLOSURE =
-  'Illustrative target scores showing how Alexandria evolves specialized open-weight disciplines against closed frontier models and publishes weights back to Hugging Face. Live 3/3 Alex-Bench composite receipts (52.97/100 for Qwen/Qwen4-35B-A3B) are published separately from Unfold Bench, Realism Mark v2.0, and Artificial Analysis.'
+  'Illustrative target scores showing how Alexandria evolves specialized open-weight disciplines against closed frontier models and publishes weights back to Hugging Face. The published Alex-Bench composite combines Unfold Bench, Realism Mark v2.0, and a self-evaluated Artificial Analysis estimate.'
 
 export const KNOWLEDGE_AREAS = Object.freeze([
   Object.freeze({
