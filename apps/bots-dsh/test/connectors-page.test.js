@@ -589,10 +589,11 @@ const UPSTREAM = CATALOG.filter(entry => entry.id !== 'mail').map(entry => ({
   id: entry.id, name: entry.name, category: entry.category, about: entry.about, auth: entry.auth, state: 'off',
 }))
 const CATEGORY_LABEL = { dev: 'Developer', docs: 'Docs & files', work: 'Work', design: 'Design', data: 'Data', commerce: 'Commerce', search: 'Search' }
-const officialPage = ({ bots = [], models = [], mainBotId = bots[0]?.id ?? null, connectors = UPSTREAM, actions = {} } = {}) => ({
+const officialPage = ({ bots = [], models = [], mainBotId = bots[0]?.id ?? null, omniLinked, connectors = UPSTREAM, actions = {} } = {}) => ({
   roster: {
     ready: true, bots, byId: Object.fromEntries(bots.map(bot => [bot.id, bot])),
     mainBotId, mainBotIds: mainBotId === null ? [] : [mainBotId], models,
+    ...(omniLinked === undefined ? {} : { omniLinked }),
     connectors: { connectors, mail: { accounts: [] } },
   },
   actions,
@@ -832,20 +833,60 @@ test('the official section refreshes on mount and when its provider changes', (t
   assert.deepEqual(reads, ['first', 'second', 'second'])
 })
 
-test('pending Omni takes the Main Bot fallback while an Omni Bot keeps Installed', (t) => {
+test('Omni uses the Main Bot when linked and idle, while an Omni Bot keeps Installed', (t) => {
   useOfficialHooks(t)
+  const calls = []
+  const actions = {
+    closeSettings: () => calls.push(['closeSettings']),
+    openSession: id => calls.push(['openSession', id]),
+    openHarnessOnboarding: id => calls.push(['openHarnessOnboarding', id]),
+  }
   let pending = false
-  let row = { ...noAction, label: 'Install Omni', action: 'install' }
+  let row = noAction
   const installer = installerOf({
     pending: kind => kind === 'omni' && pending,
     row: kind => kind === 'omni' ? row : noAction,
+    act: (kind, ctx) => calls.push(['act', kind, { ...ctx }]),
   })
   t.after(officialInstall.register(installer))
   const main = { id: 'ada', name: 'Ada' }
-  renderPage(officialPage({ connectors: [], bots: [main] }))
-  assert.ok(actionIn(officialTile('Omni'), 'Installed'))
+  const page = officialPage({ connectors: [], bots: [main], omniLinked: false, actions })
+  renderPage(page)
+  let tile = officialTile('Omni')
+  assert.equal(tile.props['data-state'], 'off')
+  assert.deepEqual(namesIn(tile, 'bt-app-status'), ['Not installed'])
+  assert.deepEqual(within(tile, n => n.type === 'button'), [mainButton('Omni')])
 
+  row = { ...noAction, text: 'Powered off', label: 'Power Omni on', action: 'power' }
+  rerender()
+  tile = officialTile('Omni')
+  assert.equal(tile.props['data-state'], 'off')
+  assert.deepEqual(namesIn(tile, 'bt-app-status'), ['Powered off'])
+  actionIn(tile, 'Power Omni on').props.onClick()
+  assert.deepEqual(calls, [['act', 'omni', { roster: page.roster, actions }]])
+  mainButton('Omni').props.onClick()
+  assert.equal(mainButton('Omni').props['aria-expanded'], true)
+  assert.deepEqual(namesIn(has('bt-app-expanded')[0], 'bt-set-hint'), namesIn(tile, 'bt-app-status'))
+
+  calls.length = 0
+  page.roster.omniLinked = true
+  rerender()
+  tile = officialTile('Omni')
+  assert.equal(tile.props['data-state'], 'ready')
+  assert.deepEqual(namesIn(tile, 'bt-app-status'), ['Installed'])
+  actionIn(tile, 'Installed').props.onClick()
+  assert.deepEqual(calls, [['closeSettings'], ['openSession', main.id]])
+
+  page.roster.omniLinked = false
+  rerender()
+  tile = officialTile('Omni')
+  assert.equal(tile.props['data-state'], 'off')
+  assert.deepEqual(namesIn(tile, 'bt-app-status'), ['Powered off'])
+  assert.ok(actionIn(tile, 'Power Omni on'))
+
+  page.roster.omniLinked = true
   pending = true
+  row = { ...noAction, label: 'Install Omni', action: 'install' }
   rerender()
   assert.ok(actionIn(officialTile('Omni'), 'Install'))
   row = { ...noAction, text: 'Installing Omni · 2 of 3 · Omni channels' }
@@ -857,17 +898,72 @@ test('pending Omni takes the Main Bot fallback while an Omni Bot keeps Installed
   assert.ok(actionIn(officialTile('Omni'), 'Installed'))
 })
 
-test('pending Omni pairing takes the Main Bot fallback without an action button', (t) => {
+test('pending Omni pairing suppresses the Main Bot fallback without an action button', (t) => {
   useOfficialHooks(t)
   const text = 'Approve this device on your phone'
   t.after(officialInstall.register(installerOf({
     pending: kind => kind === 'omni',
     row: kind => kind === 'omni' ? { ...noAction, text } : noAction,
   })))
-  renderPage(officialPage({ connectors: [], bots: [{ id: 'ada', name: 'Ada' }] }))
+  renderPage(officialPage({ connectors: [], bots: [{ id: 'ada', name: 'Ada' }], omniLinked: true }))
   const tile = officialTile('Omni')
   assert.ok(flatten(tile).includes(text))
   assert.equal(within(tile, n => n.type === 'button').length, 1)
+})
+
+test('Omni opens team setup unless the roster links a resolvable Main Bot', () => {
+  slots.length = 0
+  const calls = []
+  const actions = {
+    closeSettings: () => calls.push(['closeSettings']),
+    openSession: id => calls.push(['openSession', id]),
+    openHarnessOnboarding: id => calls.push(['openHarnessOnboarding', id]),
+  }
+  const bots = [{ id: 'ada', name: 'Ada' }]
+  const legacy = officialPage({ bots, actions })
+  for (const page of [officialPage({ bots, actions, omniLinked: false }), legacy]) {
+    renderPage(page)
+    const tile = officialTile('Omni')
+    assert.equal(tile.props['data-state'], 'off')
+    assert.deepEqual(namesIn(tile, 'bt-app-status'), ['Not installed'])
+    actionIn(tile, 'Install').props.onClick()
+    assert.deepEqual(calls, [['closeSettings'], ['openHarnessOnboarding', 'omni-team']])
+    calls.length = 0
+  }
+
+  legacy.roster.omniLinked = true
+  rerender()
+  actionIn(officialTile('Omni'), 'Installed').props.onClick()
+  assert.deepEqual(calls, [['closeSettings'], ['openSession', 'ada']])
+
+  renderPage(officialPage({ bots, actions, omniLinked: true, mainBotId: 'missing' }))
+  const tile = officialTile('Omni')
+  assert.equal(tile.props['data-state'], 'off')
+  assert.deepEqual(namesIn(tile, 'bt-app-status'), ['Not installed'])
+  assert.ok(actionIn(tile, 'Install'))
+})
+
+test('official apps skip unavailable crew Bots and open the next usable match', () => {
+  slots.length = 0
+  const cases = [
+    { kind: 'omni', name: 'Omni', omniLinked: true },
+    { kind: 'genie', name: 'Genie' },
+  ]
+  for (const { kind, name, omniLinked } of cases) {
+    const unavailable = { id: `${kind}-unavailable`, kind, name, installed: false }
+    const usable = { id: `${kind}-usable`, kind, name }
+    const sessions = []
+    const actions = { openSession: id => sessions.push(id) }
+    renderPage(officialPage({ bots: [unavailable], omniLinked, actions }))
+    const tile = officialTile(name)
+    assert.equal(tile.props['data-state'], 'off', name)
+    assert.deepEqual(namesIn(tile, 'bt-app-status'), ['Not installed'], name)
+    assert.equal(within(tile, n => n.props.className === 'bt-app-btn bt-app-btn-done').length, 0, name)
+
+    renderPage(officialPage({ bots: [unavailable, usable], omniLinked, actions }))
+    actionIn(officialTile(name), 'Installed').props.onClick()
+    assert.deepEqual(sessions, [usable.id], name)
+  }
 })
 
 test('installed Bots and ACP actions still use the Apps page actions with an installer', (t) => {

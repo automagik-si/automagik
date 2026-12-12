@@ -48010,9 +48010,12 @@ function ConnectedSummary({ apps, count, onClick }) {
 function officialBot(app, roster, installer) {
   const bots = roster?.bots;
   if (!Array.isArray(bots)) return void 0;
-  const own3 = bots.find((bot) => bot.kind === app.id);
+  const own3 = bots.find((bot) => bot.kind === app.id && bot.installed !== false);
   if (own3 !== void 0) return own3;
-  if (app.id === "omni" && !installer?.pending?.("omni")) return roster?.byId?.[roster.mainBotId];
+  if (app.id === "omni" && roster?.omniLinked === true && !installer?.pending?.("omni")) {
+    const main = roster?.byId?.[roster.mainBotId];
+    if (main && main.installed !== false) return main;
+  }
 }
 function officialAcp(app, roster) {
   if (roster?.ready === false || !Array.isArray(roster?.models)) return "unknown";
