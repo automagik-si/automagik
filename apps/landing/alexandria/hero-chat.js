@@ -2,9 +2,9 @@
 // POST /api/alexandria/chat; when the endpoint is down this module says so and never writes a
 // reply of its own. An attached image is shrunk in the browser and sent with its turn only, to
 // the alex-vision route. Voice is the browser's own speech recognition and synthesis (voice.js).
-import { byId, node } from './dom.js?v=81231219'
-import { renderStreamdown } from './streamdown.js?v=81231219'
-import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=81231219'
+import { byId, node } from './dom.js?v=20d998c0'
+import { renderStreamdown } from './streamdown.js?v=20d998c0'
+import { VOICE_LANGS, createVoice, defaultLang, speechChunks, voiceError } from './voice.js?v=20d998c0'
 
 export const ENDPOINT = '/api/alexandria/chat'
 export const SPEECH_ENDPOINT = '/api/alexandria/speech'
@@ -127,7 +127,7 @@ export function formatMeterParts({
       : `Silicon ${fmtNum(siliconEffPct, 1, locale)}% (${fmtNum(headroom, 1, locale)}% headroom)`)
   }
   if (Number.isFinite(voiceSeconds) && voiceSeconds > 0) {
-    if (voiceSource === 'drama3') {
+    if (voiceSource === 'voxcpm2') {
       parts.push(`${pt ? 'Voz' : 'Voice'} ${fmtNum(voiceSeconds, 1, locale)}s`)
       if (attribution) parts.push(attribution)
     } else if (voiceSource === 'browser') {
@@ -1086,9 +1086,9 @@ export function mountHeroChat({ orb } = {}) {
         const buffer = await res.arrayBuffer()
         return {
           buffer,
-          attribution: res.headers.get('x-alex-attribution') ?? 'Built with Fish Audio',
-          whPer1000s: Number.parseFloat(res.headers.get('x-alex-tts-wh-per-1000s') ?? '1.855'),
-          usdPerHr: Number.parseFloat(res.headers.get('x-alex-tts-usd-per-hr') ?? '0.0151'),
+          attribution: res.headers.get('x-alex-attribution') ?? 'openbmb/VoxCPM2 (Apache-2.0)',
+          whPer1000s: Number.parseFloat(res.headers.get('x-alex-tts-wh-per-1000s') ?? '46.7'),
+          usdPerHr: Number.parseFloat(res.headers.get('x-alex-tts-usd-per-hr') ?? '0.108'),
         }
       } catch {
         return null
@@ -1101,8 +1101,8 @@ export function mountHeroChat({ orb } = {}) {
         session.energyWh += energyWh
         session.co2G += (energyWh / 1000) * BR_GRID_GCO2E_PER_KWH
       }
-      if (source === 'drama3') {
-        session.voiceSource = 'drama3'
+      if (source === 'voxcpm2') {
+        session.voiceSource = 'voxcpm2'
         if (attribution) session.attribution = attribution
       } else if (!session.voiceSource && source === 'browser') {
         session.voiceSource = 'browser'

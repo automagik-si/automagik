@@ -1,8 +1,8 @@
 import {
   AA_SELF_EVAL_DISCLOSURE, CUSTOMER_MARGIN_NOTE, DIRECT_GPU_COST_LABEL, isPublishedAlexBench, loadAlexBench,
-} from './catalogs.js?v=81231219'
-import { byId } from './dom.js?v=81231219'
-import { mountRefresh } from './refresh.js?v=81231219'
+} from './catalogs.js?v=20d998c0'
+import { byId } from './dom.js?v=20d998c0'
+import { mountRefresh } from './refresh.js?v=20d998c0'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 

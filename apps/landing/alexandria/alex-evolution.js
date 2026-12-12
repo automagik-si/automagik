@@ -1,8 +1,8 @@
-import { AA_SELF_EVAL_DISCLOSURE } from './catalogs.js?v=81231219'
+import { AA_SELF_EVAL_DISCLOSURE } from './catalogs.js?v=20d998c0'
 // Visual-first Alex Evolution & Artificial-Analysis-style Ranked Bar Charts.
 // Renders dynamically from intelligence-score/alex-bench.json (`alex_evolution` + `aa_v502_self_eval`)
 // so every new distributed Alex update published to the Public Metrics DB updates the climb live.
-import { badge, choiceButton, node, number } from './dom.js?v=81231219'
+import { badge, choiceButton, node, number } from './dom.js?v=20d998c0'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
