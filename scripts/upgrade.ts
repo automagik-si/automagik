@@ -61,7 +61,7 @@ export const DEFAULTS = {
   dshHome: join(HOME, '.automagik', 'web', 'dsh'),
   profile: 'web',
   service: 'automagik-web',
-  publicUrl: 'https://ia.escoladofluxo.com/',
+  publicUrl: '',
   healthUrl: 'http://127.0.0.1:8080',
   backupRoot: join(HOME, 'prod', 'automagik', 'backups'),
 } as const;
@@ -189,7 +189,7 @@ export function pluginsLeftAlone(plugins: ReleasePlugins, dependencies: Record<s
     .sort();
 }
 
-/** A release asset that would carry a prebuilt DSH runtime, if the release ever grows one. */
+/** For display only. Only the signed lane can select an install input. */
 export function runtimeAssetName(assets: ReleaseAsset[]): string | undefined {
   return assets.find((asset) => /(?:^|[-_.])(?:runtime)(?:[-_.]|$)/i.test(asset.name) && /\.(?:tgz|tar\.gz|tar\.zst)$/i.test(asset.name))?.name;
 }
@@ -514,7 +514,7 @@ function downloadTarballs(release: ReleaseInfo, plugins: PluginTarball[], into: 
 
 /**
  * Verify the signed lane, the release tarballs against PLUGINS.SHA256SUMS, and the lane's own
- * sha256/integrity for each file; then check the DSH engines range against the installed DSH.
+ * sha256/integrity for each file; then check the DSH engines range against the DSH that will serve this release.
  */
 function verifyRelease(version: string, dir: string, dshVersion: string, plugins: PluginTarball[]): Lane {
   const lanePath = join(dir, 'lane.json');
@@ -529,6 +529,23 @@ function verifyRelease(version: string, dir: string, dshVersion: string, plugins
   if (manifest.version !== version) throw new Error(`plugins.json is ${manifest.version}, expected ${version}`);
   if (manifest.commit !== lane.commit) throw new Error(`lane commit ${lane.commit} != plugins.json commit ${manifest.commit}`);
   const sums = parseChecksums(readFileSync(join(dir, 'PLUGINS.SHA256SUMS'), 'utf8'));
+  if (lane.host) {
+    const { runtime, requires, platform } = lane.host;
+    if (platform !== `${process.platform}-${process.arch}` ||
+      !semverSatisfies(must('node', ['-p', 'process.versions.node']).trim(), requires.node)) {
+      throw new Error(`Runtime requires ${platform} and Node ${requires.node}`);
+    }
+    dshVersion = runtime.engines.dsh;
+    for (const [kind, asset] of [['dsh-runtime', runtime], ['gate', lane.host.gate]] as const) {
+      const file = `automagik-${kind}-${version}.tgz`;
+      if (!asset.url.endsWith('/' + file) || sums.get(file) !== asset.sha256) throw new Error(`Invalid ${file}`);
+      must('gh', ['release', 'download', tagOf(version), '-R', REPO, '-D', dir, '--clobber', '-p', file]);
+      const path = join(dir, file);
+      if (sha256(path) !== asset.sha256 || integrityOf(path) !== asset.integrity) {
+        throw new Error(`${file}: signed archive mismatch`);
+      }
+    }
+  }
   const laneByName = new Map(lane.plugins.map((plugin) => [plugin.name, plugin]));
   for (const plugin of plugins) {
     const expected = sums.get(plugin.file);
@@ -541,7 +558,7 @@ function verifyRelease(version: string, dir: string, dshVersion: string, plugins
     if (laneEntry.integrity !== integrityOf(join(dir, plugin.file))) throw new Error(`${plugin.file}: integrity != lane integrity`);
     if (manifest.packages[plugin.name]?.integrity !== laneEntry.integrity) throw new Error(`${plugin.name}: plugins.json integrity != lane integrity`);
     if (!semverSatisfies(dshVersion, laneEntry.engines.dsh)) {
-      throw new Error(`${plugin.name} needs DSH ${laneEntry.engines.dsh}; the installed runtime is ${dshVersion}`);
+      throw new Error(`${plugin.name} needs DSH ${laneEntry.engines.dsh}; the target runtime is ${dshVersion}`);
     }
   }
   return lane;
@@ -593,10 +610,10 @@ function backup(state: State, target: string, options: Options): string {
 }
 
 /** Stage `releases/<target>/runtime` without touching the live symlink yet. */
-function stageRuntime(version: string, release: ReleaseInfo, state: State, options: Options, dist: string): string {
+function stageRuntime(version: string, lane: Lane, state: State, options: Options, dist: string): string {
   const releaseDir = join(options.automagikHome, 'releases', version);
   const target = join(releaseDir, 'runtime');
-  if (existsSync(join(target, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))) {
+  if (!lane.host && existsSync(join(target, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))) {
     return target;
   }
   mkdirSync(releaseDir, { recursive: true });
@@ -604,16 +621,10 @@ function stageRuntime(version: string, release: ReleaseInfo, state: State, optio
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(staging, { recursive: true });
   try {
-    const assetName = runtimeAssetName(release.assets ?? []);
-    if (assetName) {
-      // A future release may ship a prebuilt runtime: fetch, verify against SHA256SUMS, extract.
-      must('gh', ['release', 'download', release.tagName, '-R', REPO, '-D', dist, '--clobber', '-p', assetName]);
-      const sumsFile = join(dist, 'SHA256SUMS');
-      if (existsSync(sumsFile)) {
-        const expected = parseChecksums(readFileSync(sumsFile, 'utf8')).get(assetName);
-        if (expected && expected !== sha256(join(dist, assetName))) throw new Error(`${assetName}: sha256 mismatch`);
-      }
-      must('tar', ['-xf', join(dist, assetName), '-C', staging]);
+    if (lane.host) {
+      const path = join(dist, `automagik-dsh-runtime-${version}.tgz`);
+      if (sha256(path) !== lane.host.runtime.sha256) throw new Error('Runtime changed after verification');
+      must('tar', ['-xf', path, '-C', staging]);
     } else {
       // No runtime artifact in the release: carry the running DSH runtime forward unchanged,
       // exactly as the host's own 3.49.0 release directory was built.
@@ -625,7 +636,8 @@ function stageRuntime(version: string, release: ReleaseInfo, state: State, optio
     ].find((candidate) => existsSync(candidate));
     if (!dshPackage) throw new Error('staged runtime has no node_modules/@deepseek-ai/dsh');
     const stagedDsh = (JSON.parse(readFileSync(dshPackage, 'utf8')) as { version: string }).version;
-    if (stagedDsh !== state.dshVersion) throw new Error(`staged runtime has DSH ${stagedDsh}, live runtime has ${state.dshVersion}`);
+    const expected = lane.host?.runtime.engines.dsh ?? state.dshVersion;
+    if (stagedDsh !== expected) throw new Error(`staged runtime has DSH ${stagedDsh}, expected ${expected}`);
     // Move the checked staging tree to its final name; the symlink swap below is the atomic step.
     if (existsSync(target)) throw new Error(`${target} appeared while staging; refusing to overwrite it`);
     renameSync(dshPackage.includes('/runtime/node_modules/') ? join(staging, 'runtime') : staging, target);
@@ -841,7 +853,7 @@ function printCheck(target: ReturnType<typeof resolveTarget>, state: State, opti
     downloadTarballs(target.release, toInstall, tmp);
     const lane = verifyRelease(target.version, tmp, state.dshVersion, toInstall);
     console.log(`lane:          ${lane.version} sequence ${lane.sequence} signed by ${lane.keyId}`);
-    console.log(`runtime:       ${runtimeAssetName(target.release.assets) ? `release asset ${runtimeAssetName(target.release.assets)}` : 'carried forward from the live runtime'}`);
+    console.log(`runtime:       ${lane.host ? `signed DSH ${lane.host.runtime.engines.dsh}` : 'carried forward from the live runtime'}`);
     console.log(`would re-add:  ${toInstall.map((plugin) => `${plugin.name} ${state.installed[plugin.name] ?? '?'} -> ${plugin.version}`).join(', ') || 'nothing'}`);
     const kept = pluginsLeftAlone(manifest, state.dependencies);
     if (kept.length > 0) console.log(`left alone:    ${kept.join(', ')}`);
@@ -886,21 +898,22 @@ function upgrade(target: ReturnType<typeof resolveTarget>, state: State, options
     const plugins = pluginsToInstall(manifest, state.dependencies);
     if (plugins.length === 0) throw new Error(`the ${target.version} release carries none of this profile's plugins`);
     downloadTarballs(target.release, plugins, dist);
-    verifyRelease(target.version, dist, state.dshVersion, plugins);
+    const lane = verifyRelease(target.version, dist, state.dshVersion, plugins);
+    const dsh = lane.host?.runtime.engines.dsh ?? state.dshVersion;
 
     backupDir = backup(state, target.version, options);
     console.log(`backup: ${backupDir}`);
     systemctlStop(options.service);
     mutated = true;
-    stageRuntime(target.version, target.release, state, options, dist);
+    stageRuntime(target.version, lane, state, options, dist);
     repointRuntime(join(releaseDir, 'runtime'), options);
     installPlugins(plugins, target.version, dist, options);
     regenerateCordis(state, backupDir, options);
     systemctlStart(options.service);
     const checks = smoke(state, target.version, plugins, options);
-    writeReceipt(target.version, state.currentVersion, state, backupDir, checks, options);
+    writeReceipt(target.version, state.currentVersion, { ...state, dshVersion: dsh }, backupDir, checks, options);
     const seconds = Math.round((Date.now() - started) / 1000);
-    console.log(resultLine('OK', { target: target.version, from: state.currentVersion, dsh: state.dshVersion, backup: backupDir, downtime: `${seconds}s` }));
+    console.log(resultLine('OK', { target: target.version, from: state.currentVersion, dsh, backup: backupDir, downtime: `${seconds}s` }));
     return 0;
   } catch (error) {
     if (!backupDir || !mutated) {
@@ -974,6 +987,9 @@ function main(): number {
       return 0;
     }
     preflight(options, !options.check && !options.dryRun);
+    if (!options.check && !options.dryRun && !options.publicUrl) {
+      throw new Error('Set AUTOMAGIK_UPGRADE_PUBLIC_URL to the public HTTPS endpoint before upgrading');
+    }
     const state = readState(options);
     if (options.check) {
       printCheck(resolveTarget(options), state, options);

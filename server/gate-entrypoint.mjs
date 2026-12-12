@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Access, Cloud and self-hosted passkey sign-in are exclusive; each keeps DSH behind the gate.
 import { accessConfig, AccessConfigurationError, AccessSignIn } from './gate-access.mjs'
+import { checkGate } from './gate-check.mjs'
 import { cloudConfig, CloudConfigurationError, CloudSignIn } from './gate-cloud.mjs'
 import { createGate, pinOrigin } from './gate.mjs'
 import { writeFileSync } from 'node:fs'
@@ -14,7 +15,7 @@ import { DshCredentials, DSH_HOST } from './gate-upstream.mjs'
 let claimErrors, control, server, bootstrap, decisions, stopping
 const shutdown = () => stopping ??= Promise.all([
   control?.close(), bootstrap?.closeGate(), server?.closeGate(), decisions?.closeDecision(),
-])
+]).finally(() => { if (process.connected) process.disconnect() })
 const listenerFailed = () => {
   if (stopping) return stopping
   console.error('automagik-gate: listener failed')
@@ -93,6 +94,17 @@ try {
   await listen(server, port, selfHosted?.claimed ? published : DSH_HOST)
   if (stopping) await server.closeGate()
   else {
+    // Only the service manager that forked this process can ask the serving gate.
+    // A process started without Node IPC exposes no additional transport.
+    if (cloud && process.send) {
+      process.on('message', async message => {
+        if (message?.type !== 'gate-health' || !/^[a-f0-9-]{36}$/.test(message.id)) return
+        let ok = false
+        try { await checkGate(process.env, credentials); ok = server.listening && !stopping } catch {}
+        if (process.connected) process.send({ type: 'gate-health', id: message.id, ok }, () => {})
+      })
+      process.once('disconnect', shutdown)
+    }
     console.log('automagik-gate: listening on loopback or claimed address')
     server.on('error', listenerFailed)
   }

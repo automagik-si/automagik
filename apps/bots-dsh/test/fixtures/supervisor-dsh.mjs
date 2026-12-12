@@ -98,7 +98,7 @@ if (action === 'plugin') {
     assert.equal(process.env.AUTOMAGIK_SUPERVISOR_ROLLBACK, process.env.AUTOMAGIK_SUPERVISOR_BOOT)
   }
   const installed = read(join(profile, 'node_modules/@automagik/bots-dsh/package.json')).version
-  const candidate = installed === '3.160.3'
+  const candidate = installed === (process.env.SUPERVISOR_CANDIDATE ?? '3.160.3')
   const statePath = join(process.env.AUTOMAGIK_BOTS_HOME, 'state.json')
   const losesTeam = candidate && ['trial-team-missing', 'trial-team-missing-recover'].includes(mode)
   const rosterPresent = fs.existsSync(statePath) && !losesTeam

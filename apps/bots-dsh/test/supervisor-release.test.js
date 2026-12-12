@@ -63,3 +63,20 @@ test('refuses additional npmrc settings even with an explicit registry environme
   assert.equal((await outcome).reason, 'profile-npmrc')
   assert.ok(!calls.includes(REGISTRY + '-/ping'))
 })
+
+test('package admission rejects replays, changed lanes and newer Node before any payload fetch', async t => {
+  const f = fixture(t)
+  const source = lane(f, pointer => {
+    pointer.host = { platform: `${process.platform}-${process.arch}`, requires: { node: '>=999.0.0' } }
+  })
+  for (const [extra, reason] of [
+    [{ current: { lastSequence: 43 } }, 'sequence-lower'],
+    [{ current: { lastSequence: 42 } }, 'not-newer'],
+    [{ expectedDigest: 'f'.repeat(64) }, 'release-changed'],
+    [{}, 'engines-dsh'],
+  ]) {
+    const attempt = inspect(f, source, { packageHost: true, ...extra })
+    assert.equal((await attempt.outcome).reason, reason)
+    assert.deepEqual(attempt.calls, [])
+  }
+})

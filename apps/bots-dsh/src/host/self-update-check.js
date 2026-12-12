@@ -54,7 +54,7 @@ function checkResult(runId, env, state, reason) {
 }
 
 async function runCheck({
-  profileDir, env, inDesktop = inDesktopApp(), readMountInfo,
+  profileDir, env = process.env, inDesktop = inDesktopApp(), readMountInfo,
   ctx, getDshVersion = () => currentDsh(ctx), fetch = globalThis.fetch, source,
   registry = async (dir, staging) => {
     const manager = ctx?.get?.('pluginManager')
@@ -104,6 +104,7 @@ async function runCheck({
         folder.assertIdentity()
         writeFileSync(join(path, MARKER), JSON.stringify({ version: 1, runId, ...owner }), { flag: 'wx', mode: 0o600 })
         const { state, reason, reinstall } = await inspectRelease({
+          bindLane: env.AUTOMAGIK_LOCAL_UPDATES === '1', packageHost: env.AUTOMAGIK_HOST_CLIENT,
           profileDir, current, view, getDshVersion, fetch, source, registry: dir => {
             // A manager-provided registry still cannot make the staging profile reproduce other npmrc settings.
             registryOnlyNpmrc(dir)
@@ -200,6 +201,7 @@ export function savedResult(profileDir) {
     || plugins.some(plugin => !PLUGINS.includes(plugin?.name) || !isLaneVersion(plugin.from) || !isLaneVersion(plugin.to))) return null
   return {
     version: record.version, runId, checkedAt, state, reason, laneVersion, sequence, supervisor,
+    ...(/^[a-f0-9]{64}$/.test(record.laneDigest) ? { laneDigest: record.laneDigest } : {}),
     ...(reinstall ? { reinstall: true } : {}),
     plugins: plugins.map(({ name, from, to, sha256 }) => ({ name, from, to, ...(reinstall ? { sha256 } : {}) })),
   }

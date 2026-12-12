@@ -89,6 +89,10 @@ if (failVerdict || age || cut || pause || undoFsync) {
   fs.renameSync = (source, destination) => {
     if (basename(destination) === 'state.json' && dirname(destination) === join(options.home, 'update', options.profile)) {
       const state = read(source)
+      if (state.phase === 'healthy' && ['before-healthy', 'after-healthy'].includes(cut)) {
+        if (cut === 'after-healthy') rename(source, destination)
+        process.kill(-process.pid, 'SIGKILL')
+      }
       if (state.phase === failVerdict) {
         fs.writeFileSync(join(dirname(destination), 'request.json'), JSON.stringify({
           version: 1, bootId: state.bootId, requestId: 'during-verdict-failure', requestedAt: new Date().toISOString(),
@@ -113,6 +117,10 @@ if (failVerdict || age || cut || pause || undoFsync) {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(pause))
         return
       }
+    }
+    if (failVerdict === 'current' && basename(destination) === 'current.json' && !injected) {
+      injected = true
+      throw Object.assign(new Error('fixture current write failed'), { code: 'EIO' })
     }
     rename(source, destination)
     if (undoFsync && !injected && /stage-[^/]+\/profiles\/web\/(?:node_modules|pnpm-lock\.yaml)$/.test(destination)

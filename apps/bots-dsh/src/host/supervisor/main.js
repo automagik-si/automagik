@@ -10,7 +10,8 @@ import { compareVersions } from '../lane-verify.js'
 import { ACTIVATION_COMPARE } from '../state-format.js'
 import { LISTENER_UNKNOWN, startChild } from './child.js'
 import { checkHealth, healthListener, listenerOf, verifyListener } from './health.js'
-import { copyVersion, executingReinstall, installCopy, refreshCopy, reinstallCopies, runningCopy, SELF_CHECK_OK, supervisorVersion } from './copy.js'
+import { checkCopy, copyVersion, executingReinstall, installCopy, refreshCopy, reinstallCopies, runningCopy, SELF_CHECK_OK, supervisorVersion } from './copy.js'
+import { candidateConfig, hostAction } from './package.js'
 import { checkRelinkConfig, installRegistry } from './pnpm.js'
 import { profileRequirements, profileVersionsMatch } from './profile-health.js'
 import { currentOf, isId, isVersion, REINSTALL_REFUSAL, reinstallRefusalReason, RUNNING, runOf, TERMINAL } from './records.js'
@@ -69,6 +70,8 @@ export async function runSupervisor({
   const { signal } = controller
   const bootEnv = { ...env, DSH_HOME: config.home, AUTOMAGIK_SUPERVISOR_BOOT: bootId, AUTOMAGIK_SUPERVISOR_VERSION: version,
     AUTOMAGIK_SUPERVISOR_ROLLBACK: bootId }
+  const client = env.AUTOMAGIK_HOST_CLIENT
+  const host = action => hostAction(client, action, { ...run, runId: run.requestId }, signal)
   const args = command.slice(2)
   const listener = healthListener(args)
   bootEnv[LISTENER_UNKNOWN] = listener ? '0' : '1'
@@ -240,6 +243,13 @@ export async function runSupervisor({
       windows: typeof healthTimeout === 'number' ? { first: healthTimeout, second: healthTimeout } : healthTimeout,
       ...options,
     })
+    if (result.ok && run.laneDigest && client && run.trialStartedAt) {
+      try {
+        const restoring = run.phase === 'rollingBack'
+        if (dshVersion(command) !== (restoring ? run.previousDsh : run.suppliedDsh)) throw new Error('Wrong runtime')
+        await host(restoring ? 'health-previous' : 'health')
+      } catch { return { ok: false, failed: 'sign-in' } }
+    }
     return result.ok && !options.legacy ? { ...result, versions: expect } : result
   }
 
@@ -320,7 +330,12 @@ export async function runSupervisor({
       })
     }
     await runRollback({
-      config, staging, run, save, signal, stop, start: beforeSpawn => start(true, { beforeSpawn }),
+      config, staging, run, save, signal,
+      stop: async () => {
+        await stop()
+        if (run.laneDigest && client) await host('restore')
+      },
+      start: beforeSpawn => start(true, { beforeSpawn }),
       health, manualRecovery, retry: () => shutdown(1),
       restoreCurrent: () => {
         if (!Object.hasOwn(run, 'priorCurrent')) throw new Error('The prior version record was not saved')
@@ -360,7 +375,7 @@ export async function runSupervisor({
       save({ journal: { ...run.journal, relinking: true } })
       releaseLock()
       released = true
-      await relink(config, signal)
+      await relink(client ? candidateConfig(config, run.to) : config, signal)
       assertRelinked(profileDir, staging)
       if (run.reinstall === true) save({ journal: { ...run.journal, relinked: true } })
     } catch {
@@ -414,6 +429,12 @@ export async function runSupervisor({
       } else {
         save({ phase: 'restarting', reason: null, trialStartedAt: run.trialStartedAt ?? stamp() })
         trial = true
+        if (run.laneDigest && client) {
+          await host('activate')
+          const staged = candidateConfig(config, run.to)
+          if (fs.realpathSync(command[1]) !== fs.realpathSync(staged.command[1])
+            || dshVersion(command) !== run.suppliedDsh) throw new Error('Wrong runtime')
+        }
         candidate = start(true, { compare: comparesActivations(config, run) })
         phase('health')
       }
@@ -489,6 +510,11 @@ export async function runSupervisor({
       return rollBack(staging, run.rollback.failed)
     }
 
+    // No durable healthy verdict means no admission. An interrupted package trial
+    // always restores the old set, including a cut after current.json was replaced.
+    if (run.laneDigest && client && ['restarting', 'health'].includes(run.phase)) {
+      return rollBack(staging, 'exited')
+    }
     const relinked = run.reinstall !== true || run.journal.relinked === true
     // Relink finished before this trial started. Boot the candidate without touching its installer inputs.
     if (['restarting', 'health'].includes(run.phase) && !run.rollback && run.trialStartedAt
@@ -533,7 +559,7 @@ export async function runSupervisor({
     await giveBack(staging, run.journal.undoReason, true)
   }
 
-  async function update(expectedReinstall) {
+  async function update(expectedReinstall, expectedDigest) {
     const staging = stagePaths(store, run.runId, profile)
     let release, restart = false, liveChangesStarted = false
     // A reinstall crosses the early-refusal boundary at the first live installer write or child stop.
@@ -559,6 +585,7 @@ export async function runSupervisor({
       const view = {}
       const result = await inspectRelease({
         profileDir, current, view, source, fetch, signal, requireAccess: requireLock,
+        packageHost: client, expectedDigest,
         allowEqual: !!expectedReinstall, expectedReinstall,
         registry: () => installRegistry(config, staging.root, { signal }), getDshVersion: () => dshVersion(command),
         saveTarball: (plugin, bytes) => fs.writeFileSync(downloadPath(staging, plugin), bytes, { flag: 'wx', mode: 0o600 }),
@@ -572,12 +599,21 @@ export async function runSupervisor({
         if (expectedReinstall) return refuseReinstall(staging, result.reason)
         return await giveBack(staging, result.reason, false)
       }
+      if (client) {
+        if (!expectedDigest || !view.plugins.every(plugin => plugin.from === run.from)) {
+          return await giveBack(staging, 'release-changed', false)
+        }
+        save({ laneDigest: view.laneDigest, previousDsh: dshVersion(command), suppliedDsh: view.suppliedDsh })
+        await host('prepare')
+      }
       const names = view.plugins.map(plugin => plugin.name)
       const versions = new Map(view.plugins.map(plugin => [plugin.name, plugin.from]))
       save({ phase: 'staging', sequence: view.sequence, names, priorKept: current?.kept?.version ?? null,
         priorCurrent: current ?? null, ...(result.reinstall === true ? { reinstall: true } : {}) })
       release = await takeProfileLock(profileDir, signal)
-      await stageInstall(config, staging, result, versions, signal, beginLiveChanges)
+      const installer = client ? candidateConfig(config, run.to) : config
+      if (client && dshVersion(installer.command) !== run.suppliedDsh) throw new Error('Wrong staged runtime')
+      await stageInstall(installer, staging, result, versions, signal, beginLiveChanges)
       signal.throwIfAborted()
       restart = true
       beginLiveChanges()
@@ -638,6 +674,10 @@ export async function runSupervisor({
     if (externalSignal) externalSignal.addEventListener('abort', abort, { once: true })
     else for (const [sig, handler] of Object.entries(forward)) process.on(sig, handler)
     const raw = read('state.json')
+    if (raw?.hostManaged && (!client || (raw.journal && (!/^[a-f0-9]{64}$/.test(raw.laneDigest)
+      || !isLaneVersion(raw.suppliedDsh) || !isLaneVersion(raw.previousDsh))))) {
+      throw new Error('Package recovery requires the host client and release identity')
+    }
     const prior = runOf(raw, [raw?.bootId].filter(isId))
     if (raw !== undefined && prior === null) throw new Error('Invalid state.json in the update store')
     announceListener('unknown')
@@ -686,7 +726,13 @@ export async function runSupervisor({
         run = {
           version: 1, runId: randomUUID(), requestId: request.requestId, bootId,
           phase: 'checking', from: null, to: null, reason: null, startedAt: stamp(), startedBy: 'owner-route',
+          ...(client ? { hostManaged: true } : {}),
           priorCurrent: readCurrent() ?? null,
+        }
+        if (request.settingsRefused) {
+          announce()
+          phase('notUpdated', 'switch-refused')
+          continue
         }
         const fromVersions = baseline(profileDir)
         const updatedAt = stamp()
@@ -700,7 +746,7 @@ export async function runSupervisor({
         }
         save({ fromVersions }, updatedAt)
         announce()
-        active = update(request.reinstall).finally(() => {
+        active = update(request.reinstall, request.laneDigest).finally(() => {
           try {
             if (!verdictFailed && !TERMINAL.has(run.phase)) takeRequest(store, read, bootId, true, seen)
           } finally { active = null }
@@ -722,6 +768,35 @@ export async function runSupervisor({
   return exitCode ?? 0
 }
 
+// Offline maintenance only. Never walk the live profile, supervisor slots or rollback-data.
+async function reclaim({ store, profileDir }) {
+  const lock = storeLock(store)
+  try {
+    const read = file => readJson(() => usableStore(profileDir), store, file)
+    const raw = read('state.json')
+    const state = runOf(raw, [raw?.bootId].filter(isId))
+    const current = currentOf(read('current.json'), [])
+    if (!current?.live || !state || !['healthy', 'rolledBack', 'notUpdated'].includes(state.phase)
+      || (raw.journal && !validTerminalJournal(raw)) || read('request.json') !== undefined) {
+      throw new Error('Cannot reclaim while an update or recovery is pending')
+    }
+    for (const slot of ['current', 'kept']) {
+      const path = join(store, 'supervisor', slot)
+      if (slot === 'current' || identity(path)) await checkCopy(path)
+    }
+    if (!lock.owns()) throw new Error('Lost the update lock')
+    const versions = join(store, 'versions')
+    if (!identity(versions)?.isDirectory()) return
+    const preserve = new Set([current.live.version, current.kept?.version, state.from, state.to])
+    for (const name of fs.readdirSync(versions)) {
+      if (!isLaneVersion(name) || preserve.has(name)) continue
+      const obsolete = join(versions, name)
+      if (identity(obsolete)?.isDirectory()) fs.rmSync(obsolete, { recursive: true })
+    }
+    syncDirectory(versions)
+  } finally { lock.release() }
+}
+
 async function main(args) {
   if (args.length === 1 && args[0] === '--self-check') {
     supervisorVersion()
@@ -730,6 +805,25 @@ async function main(args) {
   }
   const [verb, homeFlag, home, profileFlag, profile, separator, ...command] = args
   if (homeFlag !== '--dsh-home' || profileFlag !== '--profile') throw new Error('Expected --dsh-home and --profile')
+  if (verb === 'reclaim' && args.length === 5) {
+    await reclaim(configure(home, profile))
+    return 0
+  }
+  if (verb === 'direct' && separator === '--') {
+    const { store } = configure(home, profile, command, process.env)
+    const lock = storeLock(store)
+    try {
+      const state = readJson(() => usableStore(join(home, 'profiles', profile)), store, 'state.json')
+      if (state !== undefined && !['healthy', 'notUpdated', 'rolledBack'].includes(state?.phase)) {
+        throw new Error('Pending update recovery requires supervised startup')
+      }
+      const env = { ...process.env, DSH_HOME: home }
+      for (const key of Object.keys(env)) if (key.startsWith('AUTOMAGIK_SUPERVISOR_')) delete env[key]
+      const child = startChild(command, env, () => {})
+      for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(sig, () => child.stop(sig))
+      return (await child.exited).code
+    } finally { lock.release() }
+  }
   if (verb === 'run' && separator === '--') return runSupervisor({ home, profile, command, version: copyVersion() })
   if (verb === 'install-copy' && args.length === 5) {
     const { store } = configure(home, profile)
@@ -737,7 +831,7 @@ async function main(args) {
     try { console.log(await installCopy(store)) } finally { lock.release() }
     return 0
   }
-  throw new Error('Expected run, --self-check, or install-copy')
+  throw new Error('Expected run, direct, reclaim, --self-check, or install-copy')
 }
 
 let invoked = false

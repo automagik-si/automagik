@@ -16,6 +16,9 @@ export function requestOf(value, bootId, now = Date.now()) {
   if (age < 0 || age >= REQUEST_TTL_MS) return null
   const count = Object.keys(value).length
   if (count === REQUEST_KEYS.length) return value
+  if (count === REQUEST_KEYS.length + 1 && value.settingsRefused === true) return value
+  if (count === REQUEST_KEYS.length + 1 && Object.hasOwn(value, 'laneDigest')
+    && typeof value.laneDigest === 'string' && /^[a-f0-9]{64}$/.test(value.laneDigest)) return value
   const reinstall = count === REQUEST_KEYS.length + 1 && Object.hasOwn(value, 'reinstall') && reinstallIntent(value.reinstall)
   return reinstall ? { ...value, reinstall } : null
 }

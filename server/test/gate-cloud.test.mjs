@@ -1686,3 +1686,33 @@ test('G4 a cross-site Cloud open clears storage on both visits, while renewal pr
   assert.equal(opened.status, 303)
   assert.equal(opened.headers['clear-site-data'], undefined)
 })
+
+test('package preflight needs Cloud and local health rejects a stale launch even with a cached cookie', async t => {
+  const { checkCloud, checkGate } = await import('../gate-check.mjs')
+  const { DshCredentials } = await import('../gate-upstream.mjs')
+  const base = { AUTOMAGIK_GATE_ENABLED: '1', AUTOMAGIK_GATE_ORIGIN: ORIGIN }
+  for (const env of [{}, base, { ...base, ...ENV, AUTOMAGIK_GATE_CLOUD_KEYS_URL: '' }]) {
+    assert.throws(() => checkCloud(env))
+  }
+  const env = { ...base, ...ENV }
+  checkCloud(env)
+  const dir = mkdtempSync(join(tmpdir(), 'launch-'))
+  const launchFile = join(dir, 'launch-url')
+  let current = code()
+  const publish = () => writeFileSync(launchFile, `http://localhost/?token=${current}`, { mode: 0o600 })
+  const dsh = http.createServer((req, res) => {
+    if (req.url === `/?token=${current}`) res.writeHead(303, { 'set-cookie': 'session=ok' })
+    else res.writeHead(401)
+    res.end()
+  })
+  t.after(() => { dsh.close(); rmSync(dir, { recursive: true, force: true }) })
+  dsh.listen(0, DSH_HOST)
+  await once(dsh, 'listening')
+  const creds = new DshCredentials({ launchFile, port: dsh.address().port })
+  publish()
+  await checkGate(env, creds)
+  current = code()
+  await assert.rejects(checkGate(env, creds))
+  publish()
+  await checkGate(env, creds)
+})
