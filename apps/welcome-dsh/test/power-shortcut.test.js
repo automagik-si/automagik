@@ -167,6 +167,24 @@ test('several Genie Bots: on, and the row wears the Main one\'s mark', () => {
   const roster = { bots: [GENIE_BOT, { id: 'genie-2', kind: 'genie' }], mainBotId: 'genie-2' }
   assert.equal(row('genie', 'asleep', { roster }).bot.id, 'genie-2')
   assert.equal(row('genie', 'asleep', { roster: { bots: [GENIE_BOT, { id: 'genie-2', kind: 'genie' }] } }).bot.id, 'genie')
+  const unavailable = { ...GENIE_BOT, installed: false }
+  const sibling = { id: 'genie-2', kind: 'genie' }
+  for (const bot of [sibling, { ...sibling, installed: true }]) {
+    const mixed = { bots: [unavailable, bot], mainBotId: unavailable.id }
+    const selected = row('genie', 'asleep', { roster: mixed })
+    assert.deepEqual([selected.state, selected.locked, selected.bot.id], ['on', true, bot.id])
+  }
+})
+
+test('an unavailable Genie roster supersedes cached ready', () => {
+  const roster = { bots: [{ ...GENIE_BOT, installed: false }, OMNI_BOT] }
+  for (const phase of ['asleep', 'ready']) {
+    const power = row('genie', phase, { roster }, phase === 'ready' ? { bot: GENIE_BOT } : null)
+    assert.deepEqual([power.state, power.text, power.action, power.bot, power.pressed, power.locked, power.note],
+      ['off', 'Powered off', 'power', null, false, false, null], phase)
+  }
+  const phaseOnly = row('genie', 'ready')
+  assert.deepEqual([phaseOnly.state, phaseOnly.locked, phaseOnly.bot], ['on', true, null])
 })
 
 test('Alex is a read-only row: on when its Bot is there, with no action', () => {
@@ -386,6 +404,33 @@ test('the card\'s label follows the power state, in the existing words', () => {
   assert.ok(findAll(genie, node => node.props?.className === 'bt-bs-shell-note').some(node => [].concat(node.children).join('') === 'Genie stays on once it joins your team.'))
 })
 
+test('the selected unavailable Genie has a Power switch even when another Genie is ready', (t) => {
+  shortcut.resetPower()
+  t.after(shortcut.resetPower)
+  const bot = { ...GENIE_BOT, installed: false }
+  const sibling = { ...GENIE_BOT, id: 'genie-2', installed: true }
+  const started = []
+  const start = (kind, run) => { started.push([kind, run.name]) }
+  const assertOff = roster => {
+    const tree = drawCard(bot, roster, { start })
+    const sw = switchOf(tree)
+    assert.deepEqual([sw.props.label, sw.props.hint, sw.props.on, sw.props.disabled], ['Power', 'Powered off', false, false])
+    assert.equal(findAll(tree, node => node.props?.className === 'bt-bs-shell-note').length, 0)
+    return sw
+  }
+  const roster = { bots: [bot] }
+  assertOff(roster)
+  shortcut.showPower('genie', 'ready', { bot: GENIE_BOT })
+  assertOff(roster).props.onChange(true)
+  assert.deepEqual(started, [['genie', 'geniePowerOn']])
+  const mixed = { bots: [bot, sibling], mainBotId: bot.id }
+  assertOff(mixed)
+  assertOff({ bots: [sibling] })
+  const healthy = switchOf(drawCard(sibling, mixed))
+  assert.deepEqual([healthy.props.hint, healthy.props.on, healthy.props.disabled], ['On · Ready for a wish', true, true])
+  assert.equal(shortcut.powerOf('genie').phase, 'ready')
+})
+
 test('a read-only team\'s card is text only, with the same state line', () => {
   shortcut.resetPower()
   const tree = drawCard(OMNI_BOT, { bots: [OMNI_BOT], omniLinked: true, readOnly: 'Read only' })
@@ -508,6 +553,45 @@ test('the Apps row waits for a read, then offers install, power or Plugins', () 
       status: { ...OMNI_MISSING, canInstall: false }, actions: { hasPlugins: () => hasPlugins },
     })
     assert.equal(plugins.label, hasPlugins ? 'Open Plugins' : null)
+  }
+})
+
+test('Apps offers recovery for a saved Genie with an unavailable plugin', () => {
+  const roster = { bots: [{ ...GENIE_BOT, installed: false }] }
+  const actions = { hasPlugins: () => true, openPlugins() {} }
+  const disabled = { ready: false, plugin: { installed: true, enabled: false }, canInstall: true }
+  const loadFailed = { ready: false, plugin: { installed: true, enabled: true, error: true }, canInstall: true }
+  const install = { text: null, label: 'Install Genie', alert: null, action: 'install' }
+  const power = { text: 'Powered off', label: 'Power Genie on', alert: null, action: 'power' }
+  const plugins = { text: 'Powered off', label: 'Open Plugins', alert: null, action: 'plugins' }
+
+  for (const phase of ['asleep', 'ready']) {
+    assert.deepEqual(plain(appRow('genie', phase, { roster, status: GENIE_MISSING })), install)
+  }
+  assert.deepEqual(plain(appRow('genie', 'ready', { roster, checked: false })), {
+    text: null, label: null, alert: null, action: null,
+  })
+  assert.deepEqual(plain(appRow('genie', 'asleep', { roster, status: disabled, actions })), power)
+  assert.deepEqual(plain(appRow('genie', 'asleep', { roster, status: loadFailed, actions })), plugins)
+  for (const unavailable of [undefined, { hasPlugins: () => true }, { ...actions, hasPlugins: () => false }]) {
+    assert.deepEqual(plain(appRow('genie', 'asleep', { roster, status: loadFailed, actions: unavailable })), power)
+  }
+  const missingWithError = { ...loadFailed, plugin: { installed: false, enabled: false, error: true } }
+  assert.deepEqual(plain(appRow('genie', 'asleep', { roster, status: missingWithError, actions })), install)
+  const disabledWithError = { ...disabled, plugin: { ...disabled.plugin, error: true } }
+  assert.deepEqual(plain(appRow('genie', 'asleep', { roster, status: disabledWithError, actions })), power)
+  const readOnly = { ...roster, readOnly: true }
+  assert.deepEqual(plain(appRow('genie', 'asleep', { roster: readOnly, status: loadFailed, actions })), {
+    text: 'Powered off', label: null, alert: null, action: null,
+  })
+
+  for (const [status, text, action] of [
+    [GENIE_MISSING, 'Not installed', 'install'],
+    [disabled, 'Powered off', 'power'],
+    [loadFailed, 'Powered off', 'power'],
+  ]) {
+    const idle = row('genie', 'asleep', { roster: { bots: [GENIE_BOT] }, status })
+    assert.deepEqual([idle.state, idle.text, idle.action, idle.locked], ['off', text, action, false])
   }
 })
 

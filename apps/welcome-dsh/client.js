@@ -14656,11 +14656,18 @@ var INSTALL_NOTE = {
   genie: () => t("Adds the Genie plugin to this DSH. Genie then joins your team.")
 };
 function botOf(roster, kind) {
-  const bots = (roster?.bots ?? []).filter((bot) => bot.kind === kind);
+  const bots = (roster?.bots ?? []).filter((bot) => bot.kind === kind && (kind !== "genie" || bot.installed !== false));
   return bots.find((bot) => bot.id === roster?.mainBotId) ?? bots[0] ?? null;
 }
+function powerForRoster(kind, power, roster) {
+  if (kind === "genie" && power?.phase === "ready") {
+    const genies = (roster?.bots ?? []).filter((bot) => bot.kind === "genie");
+    if (genies.length > 0 && genies.every((bot) => bot.installed === false)) return { phase: "asleep", detail: null };
+  }
+  return power ?? { phase: "asleep", detail: null };
+}
 function powerRow(kind, power, { roster = {}, status = null } = {}) {
-  const { phase, detail } = power ?? { phase: "asleep", detail: null };
+  const { phase, detail } = powerForRoster(kind, power, roster);
   const name = NAMES2[kind];
   const bot = botOf(roster, kind);
   const readOnly = Boolean(roster?.readOnly);
@@ -14689,7 +14696,8 @@ function powerRow(kind, power, { roster = {}, status = null } = {}) {
   if (kind === "omni" && CHOOSE.has(phase)) return row("attention", statusText(kind, phase, detail), "choose");
   if (kind === "omni" && phase === "pairing") return row("attention", statusText(kind, phase, detail), "off", { pressed: true });
   const removed = phase === "asleep" && detail?.removed === true;
-  const on2 = kind === "omni" ? !removed && (roster?.omniLinked === true || phase === "linked") : bot !== null || phase === "ready";
+  const genieUnavailable = kind === "genie" && (notInstalled(kind, status) || status?.plugin?.enabled === false || status?.plugin?.error === true);
+  const on2 = kind === "omni" ? !removed && (roster?.omniLinked === true || phase === "linked") : !genieUnavailable && (bot !== null || phase === "ready");
   if (on2) {
     const text = t("On · {status}", { status: kind === "omni" ? statusText(kind, "linked", phase === "linked" ? detail : null) : statusText(kind, "ready") });
     const secondary = bot === null && kind === "omni" && roster?.omniAddable === true ? "add" : null;
@@ -14724,19 +14732,23 @@ var readPlugins = (ask = call) => Promise.all(
   [ask("omni-plugins"), ask("genie-plugin")].map((request2) => Promise.resolve(request2).catch(() => null))
 );
 function officialRow(kind, power, { roster, read, actions }) {
-  const asleep = (power?.phase ?? "asleep") === "asleep";
+  const displayPower = powerForRoster(kind, power, roster);
+  const asleep = (displayPower.phase ?? "asleep") === "asleep";
   if (!read.checked && asleep) {
     return { text: null, label: null, alert: null, action: null };
   }
   const status = asleep ? read.status : null;
-  const row = powerRow(kind, power, { roster, status });
-  if (row.state === "on" && row.action === "off" && notInstalled(kind, status)) {
+  const row = powerRow(kind, displayPower, { roster, status });
+  if (kind === "omni" && row.state === "on" && row.action === "off" && notInstalled(kind, status)) {
     const action2 = "install";
     const label = actionLabel({ ...row, action: action2 });
     return { text: null, label, alert: null, action: action2 };
   }
+  const plugin = status?.plugin;
   let action = null;
-  if (row.action === "install" || row.action === "power" || row.action === "retry") {
+  if (row.action === "power" && kind === "genie" && plugin?.installed === true && plugin.enabled !== false && plugin.error === true && typeof actions?.openPlugins === "function" && actions.hasPlugins?.() === true) {
+    action = "plugins";
+  } else if (row.action === "install" || row.action === "power" || row.action === "retry") {
     action = row.action;
   } else if (row.action === "off" && kind === "omni" && power?.phase === "sandbox" && power.detail?.job) {
     action = "off";
@@ -14770,7 +14782,8 @@ function PowerSettingsCard({ bot, roster, Card, Row: Row2, SwitchRow, start = st
   const kind = POWER_KINDS.has(bot?.kind) ? bot.kind : null;
   const power = usePowerState(kind ?? "omni");
   if (kind === null || typeof Card !== "function" || typeof Row2 !== "function" || typeof SwitchRow !== "function") return null;
-  const row = powerRow(kind, power, { roster });
+  const powerRoster = kind === "genie" && bot.installed === false ? { ...roster, bots: [bot] } : roster;
+  const row = powerRow(kind, power, { roster: powerRoster });
   const readOnly = Boolean(roster?.readOnly);
   const stays = kind !== "omni" && row.bot !== null && row.state === "on";
   const on2 = row.state === "on" || row.pressed === true;
