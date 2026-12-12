@@ -1457,7 +1457,6 @@ export const FR = {
   "Library documentation and code examples": "Documentation de bibliothèques et exemples de code",
   "Microsoft product documentation": "Documentation des produits Microsoft",
   "Cloudflare product documentation": "Documentation des produits Cloudflare",
-  "Maps, places, and routes in China": "Cartes, lieux et itinéraires en Chine",
   "Read and send email over IMAP and SMTP": "Lire et envoyer des e-mails via IMAP et SMTP",
   "IMAP host": "Serveur IMAP",
   "SMTP host": "Serveur SMTP",

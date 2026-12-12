@@ -1479,7 +1479,6 @@ export const DE = {
   'Library documentation and code examples': 'Bibliotheksdokumentation und Codebeispiele',
   'Microsoft product documentation': 'Microsoft-Produktdokumentation',
   'Cloudflare product documentation': 'Cloudflare-Produktdokumentation',
-  'Maps, places, and routes in China': 'Karten, Orte und Routen in China',
   'Read and send email over IMAP and SMTP': 'E-Mails über IMAP und SMTP lesen und senden',
   'IMAP host': 'IMAP-Server',
   'SMTP host': 'SMTP-Server',

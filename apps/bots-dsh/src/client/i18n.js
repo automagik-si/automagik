@@ -3949,7 +3949,6 @@ const ZH = {
   'Library documentation and code examples': '库文档和代码示例',
   'Microsoft product documentation': '微软产品文档',
   'Cloudflare product documentation': 'Cloudflare 产品文档',
-  'Maps, places, and routes in China': '中国地图、地点和路线',
   'Read and send email over IMAP and SMTP': '通过 IMAP 和 SMTP 收发邮件',
   'IMAP host': 'IMAP 服务器',
   'SMTP host': 'SMTP 服务器',

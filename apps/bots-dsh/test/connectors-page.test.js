@@ -640,6 +640,10 @@ test('Apps hides upstream tiles by default and makes chips for enabled categorie
   assert.equal(within(officialTile('Notion'), n => n.props?.className === 'bt-tag').length, 0)
 })
 
+test('Settings Apps excludes Amap from the upstream catalog', () => {
+  assert.ok(!ALL_UPSTREAM.includes('amap'))
+})
+
 test('the upstream categories render from catalog.js, after the overlay', () => {
   slots.length = 0
   renderPage({ ...officialPage(), upstream: ALL_UPSTREAM })
