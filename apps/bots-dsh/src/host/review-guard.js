@@ -9,6 +9,7 @@
 import { guardGroupRefusal, refusal } from './refusal.js'
 import { guardGroupText } from '../shared/guard-groups.js'
 import { reviewGuardReach } from '../shared/review-guard.js'
+import { SECRET_NAME } from './secrets.js'
 import { teamToolOf } from './approvals.js'
 import { cleanTrack, isNotesWrite, planOpenAt } from './review-mark.js'
 import { activeSolverLimit, limitWhat, solverTracked } from './solver-progress.js'
@@ -32,6 +33,7 @@ export const OPEN_TEAM_TOOLS = Object.freeze([
   'update_bot', 'message_bot', 'solver_progress',
 ])
 // The team tools held while the plan waits: they change the team, act outside it or start work.
+// Only a name-only use_secret lookup is exempt (isSecretLookup).
 // The tools other plugins define (`find_chats`, the automations, Omni's) are not proven read-only
 // here, so they are held too (H5-3).
 export const HELD_TEAM_TOOLS = Object.freeze([
@@ -63,6 +65,16 @@ const ATTEMPT_READS = new Set([
 ])
 
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+// Vault still checks the person's grant and returns only a reference. Any extra field
+// (even an empty command) keeps the call classified as work.
+function isSecretLookup(team, args) {
+  if (team !== 'use_secret' || !isRecord(args) || 'command' in args) return false
+  const proto = Object.getPrototypeOf(args)
+  if (proto !== null && proto !== Object.prototype) return false
+  const name = Object.getOwnPropertyDescriptor(args, 'name')?.value
+  return typeof name === 'string' && SECRET_NAME.test(name) && Reflect.ownKeys(args).length === 1
+}
+
 const quoted = name => JSON.stringify(String(name ?? ''))
 
 /**
@@ -95,7 +107,7 @@ export function heldCall(rt, bot, name, args, definition, base) {
     const other = typeof args?.bot === 'string' && args.bot !== '' && rt.findBot?.(args.bot)?.id !== bot.id
     return other || (isRecord(args) && args.model !== undefined && args.model !== null && args.model !== '') ? 'work' : undefined
   }
-  if (OPEN.has(team)) return undefined
+  if (OPEN.has(team) || isSecretLookup(team, args)) return undefined
   // An MCP server's tool marked read-only by its server (the connector gateway's own rule). The
   // installed DeepSeek Harness drops MCP annotations, so today every one of them is held.
   if (/^mcp__[^_]/.test(name) && !name.startsWith('mcp__dsh__') && definition?.annotations?.readOnlyHint === true) return undefined
@@ -167,6 +179,9 @@ export function install(rt) {
   function solverCall(bot, name, args, definition, base) {
     const folder = bot.workDir ?? rt.teamFolder?.()
     const team = teamToolOf(name)
+    if (isSecretLookup(team, args)) {
+      return { relevant: false, checkCommand: false, compareResult: false }
+    }
     const commandInput = isRecord(args?.input) && (Object.hasOwn(args.input, 'command') || Object.hasOwn(args.input, 'cmd'))
     const checkCommand = name === 'acp_tool' ? args?.kind === 'execute' || commandInput : reachesShell(name, definition)
     const notes = isNotesWrite(name, args, folder, base ?? folder)
