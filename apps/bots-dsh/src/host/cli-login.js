@@ -55,9 +55,9 @@ import { isGrokSignInUrl } from '../shared/grok-sign-in-url.js'
 import { crossesHarness } from '../shared/routes.js'
 
 const PROVIDERS = new Set(['acp-codex', 'acp-claude'])
-// Antigravity and Grok Build sign in through acp-dsh and have no account read or consent step.
-const NO_ACCOUNT_READ = new Set(['acp-antigravity', 'acp-grok'])
-const SIGN_IN_PROVIDERS = new Set([...PROVIDERS, ...NO_ACCOUNT_READ])
+// Antigravity and Grok Build sign in through acp-dsh and have display-only identities without consent.
+const NATIVE_ACCOUNTS = new Set(['acp-antigravity', 'acp-grok'])
+const SIGN_IN_PROVIDERS = new Set([...PROVIDERS, ...NATIVE_ACCOUNTS])
 const SIGN_IN_ACTIONS = new Set(['start', 'current', 'status', 'answer', 'cancel'])
 // The address the browser ended on, pasted for Antigravity, that is not printable text.
 export const CALLBACK_REFUSED = 'This link is not from this sign-in.'
@@ -284,6 +284,19 @@ export function cliAccountView(value) {
     ...(org ? { org } : {}),
     ...(plan ? { plan } : {}),
   }
+}
+
+const displayLabel = value => typeof value === 'string' && /^[\p{L}\p{N} ._+&()-]{1,50}$/u.test(value)
+  && !/token|secret|bearer|api.?key|sk-|xai-|[\w-]{25}/i.test(value) ? value.trim() : undefined
+
+function nativeIdentity(account) {
+  if (account?.kind === 'key') return { kind: 'key' }
+  if (account?.kind !== 'account') return
+  const email = typeof account.email === 'string' && account.email.length <= 254
+    && /^[\w.+%-]+@[\w.-]+\.[a-z]{2,63}$/i.test(account.email) && account.email
+  const org = displayLabel(account.org)
+  const plan = displayLabel(account.plan)
+  if (email || org || plan) return { kind: 'account', ...(email && { email }), ...(org && { org }), ...(plan && { plan }) }
 }
 
 const ACTIONS = {
@@ -522,7 +535,7 @@ export function install(rt, reservationDeps) {
 
   async function pendingAccount(provider, { probe }) {
     const service = acp()
-    if (NO_ACCOUNT_READ.has(provider) || typeof service?.account !== 'function') return undefined
+    if (NATIVE_ACCOUNTS.has(provider) || typeof service?.account !== 'function') return undefined
     try {
       if (!probe) {
         const status = await signInStatus(service, provider)
@@ -561,8 +574,33 @@ export function install(rt, reservationDeps) {
     return { id: body.provider, status: 'ready', ...(choice ? { choice } : {}) }
   }
 
+  // Only the owner Fetch route calls this. Never forward raw CLI groups, errors or billing.
+  const details = async (id, identityOnly = false) => {
+    try {
+      const seen = await acp()?.ownerDetails?.(id, { identityOnly })
+      if (!seen) return {}
+      const windows = []
+      for (const row of Array.isArray(seen.windows) ? seen.windows.slice(0, 32) : []) {
+        if (!Number.isFinite(row?.used) || row.used < 0 || row.used > 100) continue
+        const resetAt = row.resetAt
+        if (Number.isFinite(resetAt) && resetAt <= Date.now()) continue
+        const label = displayLabel(row.label)
+        const window = typeof row.window === 'string' && /^(?:\d{1,6}[mhdw]|hourly|daily|weekly|monthly|session)$/i.test(row.window)
+          ? row.window : undefined
+        windows.push({ used: Math.round(row.used * 100) / 100, ...(label && { label }), ...(window && { window }),
+          ...(Number.isSafeInteger(resetAt) && resetAt < 8640000000000000 ? { resetAt } : {}) })
+      }
+      const account = NATIVE_ACCOUNTS.has(id) && nativeIdentity(seen.account)
+      return { windows, ...(account && { account }) }
+    } catch { return {} }
+  }
+
   // The owner card and the one-time carried-consent notice share this list.
   const accounts = async (payload) => {
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)
+      && Object.keys(payload).length === 1 && SIGN_IN_PROVIDERS.has(payload.details)) {
+      return details(payload.details)
+    }
     if (payload !== undefined && payload !== null && (typeof payload !== 'object' || Array.isArray(payload)
       || !(Object.keys(payload).length === 0 || (Object.keys(payload).length === 1 && payload.reservations === true)))) throw invalid()
     // Only the card asks for reservations: each one is another CLI read, and the start-up notice
@@ -582,6 +620,12 @@ export function install(rt, reservationDeps) {
           await check.fresh(id, 'card')
           out[id].machine = { ...check.status(id), claims: reservations?.machineClaims(id) ?? [] }
         }
+      }
+      if (payload?.reservations === true) {
+        await Promise.all([...NATIVE_ACCOUNTS].map(async id => {
+          const { account } = await details(id, true)
+          if (account) out[id] = { signedIn: true, account, displayOnly: true }
+        }))
       }
       return view(out)
     }
@@ -743,7 +787,11 @@ export function install(rt, reservationDeps) {
     // above): the same confirm step, never "done".
     if (view.status === 'ready') {
       let account = await pendingAccount(body.provider, { probe: false })
-      if (account === undefined && (action === 'start' || action === 'status') && !NO_ACCOUNT_READ.has(body.provider)) {
+      if (NATIVE_ACCOUNTS.has(body.provider) && (action === 'start' || action === 'status')) {
+        const identity = await details(body.provider, true)
+        if (identity.account) view.signedInAs = identity.account
+      }
+      if (account === undefined && (action === 'start' || action === 'status') && !NATIVE_ACCOUNTS.has(body.provider)) {
         try {
           const seen = await service.account?.(body.provider)
           if (seen?.id === body.provider && seen.signedIn === true) {
@@ -782,7 +830,7 @@ export function install(rt, reservationDeps) {
       const modelAtContinue = bot.model
       const choiceAtContinue = latest.get(bot.id)
       try {
-        const keep = body.provider !== 'acp-grok' && (body.keep || (body.fresh && !NO_ACCOUNT_READ.has(body.provider)))
+        const keep = body.provider !== 'acp-grok' && (body.keep || (body.fresh && !NATIVE_ACCOUNTS.has(body.provider)))
         const result = await service[method](body.provider, {
           label: body.botId, ...(keep ? { keep: true } : {}), ...(body.fresh ? { fresh: true } : {}),
           ...(body.withoutWarning ? { withoutWarning: true } : {}),

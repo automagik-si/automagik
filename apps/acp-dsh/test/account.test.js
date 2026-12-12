@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
-import { accountEvidenceOf, accountOf, accountView, claudeAccount, codexAccount } from '../src/host/account.js'
+import { accountEvidenceOf, accountOf, accountView, claudeAccount, codexAccount, codexQuota } from '../src/host/account.js'
 import { AGENTS } from '../src/host/agents.js'
 import { CODEX_PLAN_CLASSES, reservationDigests, reservationOutcome } from '../src/host/reservation-evidence.js'
 
@@ -249,4 +249,32 @@ test('Codex accountEvidenceOf classifies each account/read alongside the existin
   assert.notEqual(personal.digests.exact, workspace.digests.exact)
   assert.deepEqual(await accountEvidenceOf(CODEX, cli, options({ unexpected: true })),
     { account: undefined, evidence: undefined })
+})
+
+test('Codex usage reads only rate windows, never credits or invalid percentages', async () => {
+  const server = fakeServer(({ method, id }) => {
+    if (method === 'initialize') return { id, result: {} }
+    if (method === 'account/rateLimits/read') return { id, result: { rateLimits: {
+      primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: 2000000000 },
+      secondary: { usedPercent: 101 }, credits: { balance: 'private' },
+    } } }
+  })
+  assert.deepEqual(await codexQuota('codex', {}, server.spawn), [{ used: 0, window: '5h', resetAt: 2000000000000 }])
+  assert.equal(server.children[0].child.killed, true)
+})
+
+test('Antigravity accepts only a signed-in address and Claude needs explicit utilization', async () => {
+  const { agyAccount, claudeQuota } = await import('../src/host/quota.js')
+  const probe = stdout => agyAccount('agy', {}, async (_, args) => {
+    assert.deepEqual(args, ['login', '--status'])
+    return { ok: true, stdout, stderr: 'private' }
+  })
+  assert.deepEqual(await probe('Signed in as a@example.test (Pro).'), { kind: 'account', email: 'a@example.test' })
+  assert.equal(await probe('contact a@example.test'), undefined)
+  assert.equal(await probe('Signed in as token-secret'), undefined)
+  const info = { rateLimitType: 'five_hour', resetsAt: 2000 }
+  assert.equal(claudeQuota(info, 1), undefined)
+  assert.equal(claudeQuota({ ...info, utilization: 1.1 }, 1), undefined)
+  assert.equal(claudeQuota({ ...info, utilization: 1 }, 2000000), undefined)
+  assert.deepEqual(claudeQuota({ ...info, utilization: 0.72 }, 1), { used: 72, window: '5h', resetAt: 2000000 })
 })

@@ -764,6 +764,7 @@ const accountEntry = (account = { kind: 'account', email: 'a@example.test' }) =>
 })
 
 function accountSettings({
+  cliLoginDetails,
   entries = { 'acp-codex': accountEntry() },
   agents = [agent('acp-codex', { authScope: 'isolated' })],
   foundFace = true,
@@ -777,6 +778,7 @@ function accountSettings({
   const face = {
     hooks: { roster: { getSnapshot: () => snapshot } },
     actions: {
+      cliLoginDetails,
       cliLoginAccounts: async () => { calls.push(['accounts']); return { accounts: entries } },
       cliLoginSwitch: async (...args) => { calls.push(['switch', ...args]); if (refusal) throw new Error(refusal) },
       refreshModels: async () => { calls.push(['refresh']) },
@@ -1023,4 +1025,37 @@ test('direct native-driver Claude and Codex rows keep in-app sign-in and Switch 
     const lines = ui.agentLines(row, { authScope: 'isolated', signedIn: true, account: { kind: 'account', email: 'dev@example.com' } }, { settings: true })
     assert.ok(lines.some(line => line.action === 'switch' && /dev@example\.com/.test(line.text)))
   }
+})
+
+test('only signed-in Settings rows show native identity and quota, retaining native controls', () => {
+  const row = nativeAgent('acp-antigravity', { appSignIn: true, signedIn: true })
+  const entry = { details: { account: { email: 'a@example.test' },
+    windows: [{ used: 72, window: '5h', label: 'Flash', resetAt: 2000000000000 }] } }
+  const lines = ui.agentLines(row, entry, { settings: true })
+  assert.ok(lines.some(line => line.action === 'native-switch' && line.text.includes('a@example.test')))
+  assert.ok(lines.some(line => line.text.includes('Flash · 5h · 72% used · Resets')))
+  for (const hidden of [ui.agentLines(row, entry), ui.agentLines({ ...row, signedIn: false }, entry, { settings: true })]) {
+    assert.doesNotMatch(JSON.stringify(hidden), /a@example.test|72%/)
+  }
+  const grok = agent('acp-grok', { name: 'Grok Build', signedIn: true, signInVia: 'chat' })
+  const unavailable = ui.agentLines(grok, { details: { account: { kind: 'key' }, windows: [] } }, { settings: true })
+  assert.match(JSON.stringify(unavailable), /API key/)
+  assert.match(JSON.stringify(unavailable), /Quota unavailable/)
+})
+
+test('Settings loads quota once per signed-in agent via the owner actions', async () => {
+  const calls = []
+  const section = accountSettings({
+    agents: [nativeAgent('acp-antigravity', { appSignIn: true }), agent('acp-claude', { signedIn: false })],
+    cliLoginDetails: async id => {
+      calls.push(id)
+      return { account: { email: 'a@example.test' }, windows: [{ used: 0 }] }
+    },
+  })
+  try {
+    await section.settle()
+    assert.deepEqual(calls, ['acp-antigravity'])
+    assert.match(textOf(section.tree()), /a@example.test/)
+    assert.match(textOf(section.tree()), /0% used/)
+  } finally { section.done() }
 })

@@ -493,6 +493,10 @@ export class AgentRun {
         }
         const reply = await this.conn.authenticate({ methodId: this.spec.sessionAuth, _meta: { headless: true } })
         this.grokAuthMeta = grokAuthMeta(reply?._meta)
+        if (this.grokAuthMeta && this.spec.onGrokAccount) {
+          const { auth_mode, team_name, subscription_tier, email } = reply._meta
+          this.spec.onGrokAccount({ auth_mode, team_name, subscription_tier, email })
+        }
       }
       if (initializeOnly) return
       // A sign-in run (`authenticate`, a method id the agent offers) or a sign-out run

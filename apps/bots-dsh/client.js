@@ -9243,6 +9243,17 @@ var cliProviderOf = (ref) => {
   return Object.hasOwn(CLI_NAMES, provider) ? provider : void 0;
 };
 var SIGN_IN_NAMES = Object.freeze({ ...CLI_NAMES, "acp-antigravity": "Antigravity", "acp-grok": "Grok Build" });
+function accountRows(accounts) {
+  return Object.entries(accounts).flatMap(([id, entry]) => {
+    if (Object.hasOwn(CLI_NAMES, id)) {
+      return entry.authScope === "isolated" || entry.consent === "given" || entry.consent === "carried" ? [[id, entry]] : [];
+    }
+    if (Object.hasOwn(SIGN_IN_NAMES, id) && entry.displayOnly === true && entry.signedIn === true && entry.account) {
+      return [[id, { signedIn: true, account: entry.account }]];
+    }
+    return [];
+  });
+}
 var signInProviderOf = (ref) => {
   const provider = typeof ref === "string" ? ref.split("/")[0] : void 0;
   return Object.hasOwn(SIGN_IN_NAMES, provider) ? provider : void 0;
@@ -10085,6 +10096,7 @@ function teamActions({
     cliLoginCancel: (botId, provider, attemptId) => call2("cli-login-cancel", loginPayload(botId, provider, { attemptId })),
     cliLoginConnections: () => call2("cli-login-connections", {}),
     cliLoginConfirm: (botId, provider, ref, model) => call2("cli-login-confirm", loginPayload(botId, provider, { ...ref === void 0 ? {} : { ref }, ...model === void 0 ? {} : { model } })),
+    cliLoginDetails: (provider) => call2("cli-login-accounts", { details: provider }),
     cliLoginAccounts: (options) => call2("cli-login-accounts", options?.reservations === true ? { reservations: true } : {}),
     cliLoginReserve: (offerId, label, claim) => call2("cli-login-reserve", {
       offerId,
@@ -28325,7 +28337,7 @@ var validDate = (value) => typeof value === "string" && UTC_DATE.test(value) && 
 
 // src/client/cli-accounts.js
 var import_react52 = require("react");
-var botAccountName = (account) => account?.email ?? account?.org ?? t("Account not shown by the CLI");
+var botAccountName = (account) => account?.kind === "key" ? t("API key") : account?.email ?? account?.org ?? account?.plan ?? t("Account not shown by the CLI");
 var consented = (entry) => entry.consent === "given" || entry.consent === "carried";
 var button = (label, onClick, disabled) => (0, import_react52.createElement)("button", {
   type: "button",
@@ -28389,7 +28401,7 @@ function Reservation({ provider, reservation, machine, actions, refresh, updated
     ...claims.map((claim) => (0, import_react52.createElement)(
       "div",
       { key: claim.claimId },
-      (0, import_react52.createElement)("span", null, t(!claim.mine ? "Reserved by another installation: {label}." : claim.current ? "Reserved for {label}. This holds in this installation only for now; other installations are not checked yet." : state2 === "complete" ? "Also reserved here: {label} (another {vendor} account)." : "Reserved here: {label}.", { label: claim.label, vendor: CLI_NAMES[provider] })),
+      (0, import_react52.createElement)("span", null, t(!claim.mine ? "Reserved by another installation: {label}." : claim.current ? "Reserved for {label}. This holds in this installation only for now; other installations are not checked yet." : state2 === "complete" ? "Also reserved here: {label} (another {vendor} account)." : "Reserved here: {label}.", { label: claim.label, vendor: SIGN_IN_NAMES[provider] })),
       claim.mine && claim.current && offerId ? button("Rename", () => edit(claim), busy || active2 !== null) : null,
       claim.mine ? button(
         "Make shared",
@@ -28402,7 +28414,7 @@ function Reservation({ provider, reservation, machine, actions, refresh, updated
       { key: claim.machineId },
       (0, import_react52.createElement)("span", null, t(claim.current ? MACHINE_MESSAGES.mine : MACHINE_MESSAGES.other, {
         label: claim.label,
-        vendor: CLI_NAMES[provider]
+        vendor: SIGN_IN_NAMES[provider]
       })),
       claim.current && offerId ? button("Rename", () => edit(claim), busy || active2 !== null) : null,
       button(
@@ -28532,7 +28544,7 @@ function CliAccounts({ bot, actions }) {
       setBusy(false);
     }
   };
-  const entries2 = Object.entries(accounts).filter(([id, entry]) => Object.hasOwn(CLI_NAMES, id) && (entry.authScope === "isolated" || consented(entry)));
+  const entries2 = accountRows(accounts);
   if (!entries2.length) return null;
   const isolated = entries2.some(([, entry]) => entry.authScope === "isolated");
   return (0, import_react52.createElement)(
@@ -28557,7 +28569,7 @@ function CliAccounts({ bot, actions }) {
         key: provider,
         className: "bt-set-row bt-bs-row bt-bs-stack"
       },
-      (0, import_react52.createElement)("strong", null, CLI_NAMES[provider]),
+      (0, import_react52.createElement)("strong", null, SIGN_IN_NAMES[provider]),
       (0, import_react52.createElement)("span", null, t("Bots: {account}", {
         account: entry.signedIn || consented(entry) ? botAccountName(entry.account) : t("Sign in again in the app to resume Bots")
       })),
@@ -28586,7 +28598,7 @@ function CliAccounts({ bot, actions }) {
           "div",
           null,
           (0, import_react52.createElement)("p", null, t("This signs {vendor} out for Bots. Sign in again in the app.", {
-            vendor: CLI_NAMES[provider]
+            vendor: SIGN_IN_NAMES[provider]
           })),
           (0, import_react52.createElement)("p", null, t("Bot models and history stay.")),
           (0, import_react52.createElement)("p", null, t("Bot CLI user settings start empty.")),
@@ -56811,7 +56823,7 @@ function Attempt({ bot, row: row2, roster, manager, secretPending, fieldRef }) {
 }
 function accountLabel(account) {
   const who = account?.email ?? account?.org;
-  if (typeof who !== "string" || who === "") return void 0;
+  if (typeof who !== "string" || who === "") return account?.plan || void 0;
   const more = [account.email ? account.org : void 0, account.plan].filter((value) => typeof value === "string" && value !== "").join(", ");
   return more === "" ? who : `${who} (${more})`;
 }
@@ -57127,7 +57139,7 @@ function createCliLogin({ actions, pollMs = 1500, now = Date.now, timers = globa
     if (live(botId, seq)) setRow(botId, { ...rowOf(botId), ...patch });
   };
   const attemptRows = (provider) => Object.values(snapshot2.rows).filter((row2) => row2.provider === provider && row2.stage === "attempt");
-  const accountRows = (provider) => Object.values(snapshot2.rows).filter((row2) => row2.provider === provider && row2.stage === "account");
+  const accountRows2 = (provider) => Object.values(snapshot2.rows).filter((row2) => row2.provider === provider && row2.stage === "account");
   const offered = /* @__PURE__ */ new Map();
   function leaveAfter(botId, seq, ms) {
     timers.clearTimeout(rowTimers.get(botId));
@@ -57180,7 +57192,7 @@ function createCliLogin({ actions, pollMs = 1500, now = Date.now, timers = globa
   function accountTaken(provider, botId, view) {
     void Promise.resolve().then(() => actions.refreshModels?.()).catch(() => {
     });
-    for (const row2 of accountRows(provider)) {
+    for (const row2 of accountRows2(provider)) {
       setRow(row2.botId, { ...row2, stage: "done", taken: true, account: void 0, busy: false, error: null });
       leaveAfter(row2.botId, row2.seq, DONE_MS);
       const choice = row2.botId === botId ? view?.choice : void 0;

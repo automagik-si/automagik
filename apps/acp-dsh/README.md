@@ -556,6 +556,7 @@ A settings page reads the agents through this host service; the plugin stays hos
 | `loginStatus(id, attemptId)` / `loginAnswer(id, attemptId, value)` / `loginCancel(id, attemptId)` | Reads an attempt (an ended one stays readable for 60 seconds), sends Claude's pasted `code#state` to the CLI (which then has 90 seconds to confirm), or ends it. |
 | `loginTextMatches(text)` | Whether a text carries a Claude sign-in state shown in the last 24 hours. Only a boolean: the states are kept as keyed hashes in memory. |
 | `loginActive()` | How many attempts are starting, waiting or settling (a failed Switch account's status read, #2064). |
+| `ownerDetails(id, { identityOnly? })` | Display-only native identity and quota windows for the owner's sign-in and settings views. |
 | `account(id, { fresh? })` | For the DSH owner's views only: `{ id, signedIn?, consent?, ref?, account?: { kind: 'account' \| 'key', email?, org?, plan? }, notice? }`. Who the CLI is signed in as, read from the CLI itself (below); never on a `status()` or `inspect()` row, in a log or in an event. `ref` names the account read and goes back with `accountConfirm`. |
 | `accountConfirm(id, { ref? })` | The person's word that the app may use the account this CLI is signed in to. Asks the CLI again, records the consent and announces `acp-dsh/login-ready`. Another account than `ref` is refused (`acp-account/changed`); a signed-out CLI too (`acp-account/signed-out`). |
 | `accountNoticed(id)` | The one-time notice of a vendor carried through an upgrade was shown. |
@@ -568,6 +569,21 @@ A settings page reads the agents through this host service; the plugin stays hos
 | `holdTurns(gate)` | A veto on agent turns, for a plugin that must keep an agent from acting in a Session (the Bot team: a Session whose permission level could not be set). `gate({ sessionId, agent, provider })` is asked before every model step on an agent's route and again right before a turn's prompt is sent; it answers undefined to let the Session go, or the sentence the step answers with. It can only refuse: a gate that throws, takes longer than ten seconds, or answers anything else holds the Session with a fixed sentence, and a held Session's agent session is ended. Several plugins may register: any refusal wins, and the returned disposer removes only its own gate. With none registered nothing is asked. |
 | `endSession(sessionId, why?)` | Ends one Session's agent session now, a turn under way included: the agent's process is stopped, its bridge credential revoked, and the step answers `why`. The DSH Session and its transcript stay; the next turn starts a fresh agent session, which takes its permission mode again. Answers whether one was live. |
 | `bridge()` | `{ on, probesPass }`: whether `dshTools` is on, and whether a real probe on this machine passes — the per-session bridge gets a fresh credential, answers MCP `initialize` and `tools/list`, and lists at least one tool. A success is cached per installed adapter version; a failure is retried after ten minutes or the next app start. A missing adapter or a failed probe says no. The Bot team reads it before its one-time move of Claude Bots onto `acp-claude`, so no Bot moves onto a route whose bridge cannot work. |
+
+**Coding agents (#2524).** Settings asks the owner-only `cli-login-accounts` route
+for each enabled, signed-in agent on opening the list. Reopen the list for a fresh snapshot.
+The same host reads serve the local app and browser. These reads use the Bot's existing
+sign-in and require no extra token. No identity or quota travels in the shared status poll,
+team state, messages, model input, tools or logs. A missing identity leaves the ordinary
+signed-in line. Missing, disabled, expired or unrecognized windows show “Quota unavailable”
+when no usable window remains. Reset times appear in the viewer's local time when supplied.
+
+| Agent | Identity | Quota source and freshness |
+| --- | --- | --- |
+| Antigravity | From 1.5.28, `agy login --status` if it names an email. An exit code alone gives no identity. | Fresh `agy usage --output-format json` from 1.5.22, or the read-only `-p /usage` equivalent on 1.5.20–21. Each group uses 100 × (1 − remaining fraction). Counts alone give no percentage. |
+| Grok Build | Headless ACP authentication in the installation's Grok home can name an email, team, subscription tier or API key mode. | Unavailable. The existing billing and auto-top-up reads describe credit, billing periods and payment policy. They supply no reliable fraction of included usage or quota reset. |
+| Codex | App-server `account/read`. | On demand via `account/rateLimits/read`. Primary and secondary windows supply percent used and optional reset timestamps. |
+| Claude Code | `auth status --json`. | The last normal stream-json `rate_limit_event` can supply utilization and a reset. The process keeps a reading for up to five minutes for the same account. A status without utilization gives no percentage. Opening Settings starts no model turn. |
 
 **Separate Bot CLI homes (#869).** Claude Code and Codex each use a private home under the
 installation's ACP data, shared by its teams and image runs. Managed and discovered CLIs use

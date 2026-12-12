@@ -41,13 +41,15 @@ test('the account card renders the installation it is in', () => {
   assert.match(source, /accountChangeFailure/)
 })
 
-// #2048 (G6-1, guard): the Bot accounts card lists only the agents with an account read; an
-// `acp-antigravity` entry never shows, even when the host sends one.
-test('the Bot accounts card never lists Antigravity', async () => {
-  const { CLI_NAMES, SIGN_IN_NAMES } = await import('../src/client/cli-login-model.js')
-  assert.equal(Object.hasOwn(CLI_NAMES, 'acp-antigravity'), false)
-  assert.equal(SIGN_IN_NAMES['acp-antigravity'], 'Antigravity')
-  const source = readFileSync(join(here, '..', 'src', 'client', 'cli-accounts.js'), 'utf8')
-  assert.match(source, /Object\.hasOwn\(CLI_NAMES, id\) && \(entry\.authScope === 'isolated' \|\| consented\(entry\)\)/)
-  assert.doesNotMatch(source, /SIGN_IN_NAMES|signInProviderOf/)
+test('native accounts are display-only, even when a host sends account controls', async () => {
+  const { accountRows } = await import('../src/client/cli-login-model.js')
+  const account = { kind: 'account', org: 'Example' }
+  const entry = { signedIn: true, account, authScope: 'isolated', consent: 'given', reservation: {}, terminal: account }
+  for (const id of ['acp-antigravity', 'acp-grok']) {
+    assert.deepEqual(accountRows({ [id]: entry }), [])
+    assert.deepEqual(accountRows({ [id]: { ...entry, displayOnly: true } }), [[id, { signedIn: true, account }]])
+    assert.deepEqual(accountRows({ [id]: { ...entry, displayOnly: true, signedIn: false } }), [])
+  }
+  assert.deepEqual(accountRows({ other: { ...entry, displayOnly: true } }), [])
+  assert.deepEqual(accountRows({ 'acp-codex': entry }), [['acp-codex', entry]])
 })

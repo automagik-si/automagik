@@ -155,19 +155,31 @@ export function agentLines(agent, entry, { settings = false } = {}) {
   })
   if (agent.sharedAccount === true) lines.push(sharedLine(name))
   const app = agent.appSignIn === true
+  const details = settings && agent.signedIn === true && agent.consent !== 'needed' ? entry?.details : undefined
+  const native = details?.account
+  const identity = native?.kind === 'key' ? t('API key') : native?.email ?? native?.org ?? native?.plan
   if (agent.signedIn === true && agent.consent !== 'needed' && app) {
     // Settings switches the account, as Claude Code's and Codex's rows there do; Connect AI signs
     // out. Both retire this installation's home: not where the account is shared (Windows).
-    lines.push({ tone: 'ok', text: t('Signed in to {name}.', { name }), ...(agent.sharedAccount === true ? {} : { action: settings ? 'native-switch' : 'native-sign-out' }) })
+    lines.push({ tone: 'ok', text: identity ? t('Signed in to {name} as {account}.', { name, account: identity })
+      : t('Signed in to {name}.', { name }), ...(agent.sharedAccount === true ? {} : { action: settings ? 'native-switch' : 'native-sign-out' }) })
   } else if (agent.signedIn === true && agent.consent !== 'needed') {
     const canSwitch = isolatedSignIn(agent) && entry?.authScope === 'isolated' && entry.signedIn === true
-    const account = canSwitch && entry.account?.kind === 'account' ? entry.account.email ?? entry.account.org : undefined
+    const account = identity ?? (canSwitch && entry.account?.kind === 'account' ? entry.account.email ?? entry.account.org : undefined)
     lines.push({
       tone: 'ok',
       text: account ? t('Signed in to {name} as {account}.', { name, account }) : t('Signed in to {name}.', { name }),
       ...(canSwitch ? { action: 'switch' } : {}),
     })
     if (canSwitch) lines.push({ tone: 'muted', text: t('Bots in this installation share this account. Your terminal sign-in stays as it is.') })
+  }
+  if (details) {
+    if (!details.windows?.length) lines.push({ tone: 'muted', text: t('Quota unavailable') })
+    for (const row of details.windows ?? []) {
+      const used = t('{percent}% used', { percent: row.used })
+      const reset = row.resetAt ? t('Resets {time}', { time: new Date(row.resetAt).toLocaleString() }) : undefined
+      lines.push({ tone: 'muted', text: [row.label, row.window, used, reset].filter(Boolean).join(' · ') })
+    }
   }
   // Already signed in on this computer (the terminal's sign-in): the Bot's chat shows the
   // account and asks before any Bot uses it.
@@ -446,7 +458,9 @@ export function AcpAgentRow({ agent, acp, accountControls, remoteHermes = false,
   const busy = acp.busy !== null || accountControls?.busy === true
   const badge = badgeOf({ ...agent, on })
   // The switch as the person just set it: Install follows it at once. This row is Settings'.
-  const lines = agentLines({ ...agent, on }, accountControls?.accounts[agent.id], { settings: true })
+  const lines = agentLines({ ...agent, on }, {
+    ...accountControls?.accounts[agent.id], details: accountControls?.details?.[agent.id],
+  }, { settings: true })
   return h('div', { className: `oai-ai oai-acp${on ? ' oai-ai-on' : ''}`, 'data-acp': agent.id, 'data-state': stateOf({ ...agent, on }), ref: rowRef,
     'data-focus': focus || undefined, tabIndex: rowRef ? -1 : undefined },
     h('div', { className: 'oai-ai-row' },
@@ -524,6 +538,21 @@ export function AcpSettingsSection({ close, load = loadBots, focusId, backToHerm
     void readAccounts(load).then(view => { if (live) setAccountView(view) })
     return () => { live = false }
   }, [])
+  // Read each signed-in row independently, outside the shared status poll.
+  const readDetails = accountView?.face.actions.cliLoginDetails
+  const signed = (acp.view?.agents ?? []).filter(agent => agent.on && !agent.signingIn && agent.signedIn === true && agent.consent !== 'needed'
+    && (CHAT_SIGN_IN.has(agent.id) || agent.id === 'acp-antigravity')).map(agent => agent.id).join(',')
+  const [details, setDetails] = useState({})
+  useEffect(() => {
+    let live = true
+    setDetails({})
+    if (readDetails && signed) for (const id of signed.split(',')) {
+      void readDetails(id).catch(() => ({})).then(value => {
+        if (live) setDetails(previous => ({ ...previous, [id]: value }))
+      })
+    }
+    return () => { live = false }
+  }, [readDetails, signed])
   const confirm = async (agent) => {
     if (switchBusy.current) return
     switchBusy.current = true
@@ -551,7 +580,7 @@ export function AcpSettingsSection({ close, load = loadBots, focusId, backToHerm
     }
   }
   const accountControls = accountView === null ? undefined : {
-    accounts: accountView.accounts, pending, busy, confirm,
+    accounts: accountView.accounts, details, pending, busy, confirm,
     ask: agent => { acp.setProblem(agent.id, null); setPending(agent.id) },
     cancel: () => setPending(null),
   }

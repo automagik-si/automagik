@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { AgentRun } from '../src/host/acp.js'
 import { CliHomes, HOME_ENV } from '../src/host/cli-homes.js'
-import { grokLaunch, grokSignedIn } from '../src/host/grok-account.js'
+import { grokAccount, grokLaunch, grokSignedIn } from '../src/host/grok-account.js'
 import { CliLogins, isLoginUrl, LINK_TTL_MS, STARTUP_MS } from '../src/host/login.js'
 import { AGENTS } from '../src/host/agents.js'
 import {
@@ -219,5 +219,6 @@ for (const [label, control, file, expected] of [
       assert.equal(row.headless, true)
     }
     assert.equal(grokLaunch(cli, env).sessionAuth, AGENTS[id].sessionAuth)
+    if (control.authMeta) assert.deepEqual(await grokAccount(cli, env, Run), { kind: 'account', org: 'Test team', plan: 'Test tier' })
   })
 }

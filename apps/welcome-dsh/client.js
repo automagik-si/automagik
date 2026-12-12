@@ -9258,6 +9258,10 @@ var PT_BR = {
   "The {name} installation or update failed: {error}": "A instalação ou atualização do {name} falhou: {error}",
   "The {name} installation or update failed.": "A instalação ou atualização do {name} falhou.",
   "Signed in to {name}.": "Login feito no {name}.",
+  "API key": "Chave de API",
+  "Quota unavailable": "Cota indisponível",
+  "{percent}% used": "{percent}% da cota usada",
+  "Resets {time}": "Renova em {time}",
   "Signed in to {name} as {account}.": "Login feito no {name} como {account}.",
   "Switch account": "Trocar de conta",
   "Bots in this installation share this account. Your terminal sign-in stays as it is.": "Os Bots desta instalação compartilham esta conta. O login no terminal continua como está.",
@@ -12902,17 +12906,28 @@ function agentLines(agent, entry, { settings = false } = {}) {
   });
   if (agent.sharedAccount === true) lines.push(sharedLine(name));
   const app = agent.appSignIn === true;
+  const details = settings && agent.signedIn === true && agent.consent !== "needed" ? entry?.details : void 0;
+  const native = details?.account;
+  const identity = native?.kind === "key" ? t("API key") : native?.email ?? native?.org ?? native?.plan;
   if (agent.signedIn === true && agent.consent !== "needed" && app) {
-    lines.push({ tone: "ok", text: t("Signed in to {name}.", { name }), ...agent.sharedAccount === true ? {} : { action: settings ? "native-switch" : "native-sign-out" } });
+    lines.push({ tone: "ok", text: identity ? t("Signed in to {name} as {account}.", { name, account: identity }) : t("Signed in to {name}.", { name }), ...agent.sharedAccount === true ? {} : { action: settings ? "native-switch" : "native-sign-out" } });
   } else if (agent.signedIn === true && agent.consent !== "needed") {
     const canSwitch = isolatedSignIn(agent) && entry?.authScope === "isolated" && entry.signedIn === true;
-    const account = canSwitch && entry.account?.kind === "account" ? entry.account.email ?? entry.account.org : void 0;
+    const account = identity ?? (canSwitch && entry.account?.kind === "account" ? entry.account.email ?? entry.account.org : void 0);
     lines.push({
       tone: "ok",
       text: account ? t("Signed in to {name} as {account}.", { name, account }) : t("Signed in to {name}.", { name }),
       ...canSwitch ? { action: "switch" } : {}
     });
     if (canSwitch) lines.push({ tone: "muted", text: t("Bots in this installation share this account. Your terminal sign-in stays as it is.") });
+  }
+  if (details) {
+    if (!details.windows?.length) lines.push({ tone: "muted", text: t("Quota unavailable") });
+    for (const row of details.windows ?? []) {
+      const used = t("{percent}% used", { percent: row.used });
+      const reset = row.resetAt ? t("Resets {time}", { time: new Date(row.resetAt).toLocaleString() }) : void 0;
+      lines.push({ tone: "muted", text: [row.label, row.window, used, reset].filter(Boolean).join(" · ") });
+    }
   }
   if (agent.signedIn === true && agent.consent === "needed" && !cliBusy(agent)) lines.push({ tone: "bad", text: t("{name} is signed in on this computer. Confirm its account in a Bot's chat before Bots use it.", { name }), action: "login", label: t("Confirm account") });
   if (app && agent.on && !cliBusy(agent)) lines.push(...appSignInLines(agent, name));
@@ -13180,7 +13195,10 @@ function AcpAgentRow({ agent, acp, accountControls, remoteHermes = false, focus 
   const on2 = acp.isOn(agent);
   const busy = acp.busy !== null || accountControls?.busy === true;
   const badge = badgeOf({ ...agent, on: on2 });
-  const lines = agentLines({ ...agent, on: on2 }, accountControls?.accounts[agent.id], { settings: true });
+  const lines = agentLines({ ...agent, on: on2 }, {
+    ...accountControls?.accounts[agent.id],
+    details: accountControls?.details?.[agent.id]
+  }, { settings: true });
   return (0, import_react9.createElement)(
     "div",
     {
@@ -13280,6 +13298,21 @@ function AcpSettingsSection({ close, load = loadBots, focusId, backToHermesMove,
       live = false;
     };
   }, []);
+  const readDetails = accountView?.face.actions.cliLoginDetails;
+  const signed = (acp.view?.agents ?? []).filter((agent) => agent.on && !agent.signingIn && agent.signedIn === true && agent.consent !== "needed" && (CHAT_SIGN_IN.has(agent.id) || agent.id === "acp-antigravity")).map((agent) => agent.id).join(",");
+  const [details, setDetails] = (0, import_react9.useState)({});
+  (0, import_react9.useEffect)(() => {
+    let live = true;
+    setDetails({});
+    if (readDetails && signed) for (const id of signed.split(",")) {
+      void readDetails(id).catch(() => ({})).then((value) => {
+        if (live) setDetails((previous) => ({ ...previous, [id]: value }));
+      });
+    }
+    return () => {
+      live = false;
+    };
+  }, [readDetails, signed]);
   const confirm2 = async (agent) => {
     if (switchBusy.current) return;
     switchBusy.current = true;
@@ -13307,6 +13340,7 @@ function AcpSettingsSection({ close, load = loadBots, focusId, backToHermesMove,
   };
   const accountControls = accountView === null ? void 0 : {
     accounts: accountView.accounts,
+    details,
     pending,
     busy,
     confirm: confirm2,

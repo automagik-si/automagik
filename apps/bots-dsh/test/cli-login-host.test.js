@@ -1024,3 +1024,29 @@ test('round 2 finding 8: the idle model choice is applied to the intended Bot af
   assert.deepEqual(h.updates, [['a', { model: ref }]])
   assert.equal(h.bots.b.model, 'deepseek/v4')
 })
+
+test('owner details project only display fields and current quota windows', async () => {
+  const h = fixture()
+  const read = h.actions['cli-login-accounts']
+  const resetAt = Date.now() + 60000
+  h.acp.ownerDetails = async () => ({
+    account: { kind: 'account', org: 'Example', token: 'private' }, stderr: 'private',
+    windows: [{ used: 72, window: '5h', resetAt, label: 'Flash', description: 'private' },
+      { used: null }, { used: -1 }, { used: 101 }, { used: 8, resetAt: 1 },
+      { used: 0, label: 'token-secret', window: 'private' }],
+  })
+  assert.deepEqual(await read({ details: 'acp-antigravity' }), {
+    account: { kind: 'account', org: 'Example' },
+    windows: [{ used: 72, window: '5h', resetAt, label: 'Flash' }, { used: 0 }],
+  })
+  await assert.rejects(read({ details: 'other' }), { code: 'bot/invalid' })
+  await assert.rejects(read({ details: 'acp-grok', extra: true }), { code: 'bot/invalid' })
+  h.acp.ownerDetails = async () => ({ account: { kind: 'key', email: 'token-secret' } })
+  assert.deepEqual(await read({ details: 'acp-grok' }), { account: { kind: 'key' }, windows: [] })
+  h.acp.ownerDetails = async () => ({ account: { kind: 'account', plan: 'token-secret', org: 'Bearer private' } })
+  assert.deepEqual(await read({ details: 'acp-grok' }), { windows: [] })
+  h.acp.ownerDetails = async () => { throw nativeError('private') }
+  assert.deepEqual(await read({ details: 'acp-grok' }), {})
+  assert.deepEqual(h.warnings, [])
+  assert.deepEqual(h.updates, [])
+})
