@@ -555,9 +555,6 @@ export function install(rt, host) {
       }
       return true
     },
-    async 'mail-sign-in-code'(body) {
-      return googleCode(body)
-    },
   }
 
   // --- Google sign-in ------------------------------------------------------
@@ -573,7 +570,7 @@ export function install(rt, host) {
     const client = googleClient()
     const discovery = await discover('https://accounts.google.com', { originFallback: true, fetch: rt.config.mail?.fetch ?? fetch })
     dropGooglePending(address)
-    const pending = { discovery, address: address || undefined, key: address }
+    const pending = { discovery, address: address || undefined }
     googlePendings.set(address, pending)
     const { createServer } = await import('node:http')
     const listener = createServer((req, res) => {
@@ -582,13 +579,14 @@ export function install(rt, host) {
       let url
       try { url = new URL(req.url ?? '/', 'http://127.0.0.1') } catch { res.writeHead(400); res.end(); return }
       if (url.pathname !== '/callback') { res.writeHead(404); res.end(); return }
-      if (!url.searchParams.get('code')) {
+      const code = url.searchParams.get('code')
+      if (!code) {
         sendCallbackPage(res, { kind: 'error', title: 'Sign-in incomplete', message: 'Google sign-in did not finish — go back to Omni and try again.' })
         rt.warn('omni-ui: mail Google sign-in failed: %s', url.searchParams.get('error') ?? 'no code')
         return
       }
       sendCallbackPage(res, { kind: 'success', title: 'Signed in', message: 'Signed in — you can close this tab.' })
-      void googleCode({ address, input: url.toString() }).catch(error => rt.warn('omni-ui: mail Google sign-in failed: %s', host.reason(error)))
+      void finishGoogle(address, pending, code, url.searchParams).catch(error => rt.warn('omni-ui: mail Google sign-in failed: %s', host.reason(error)))
     })
     listener.on('error', error => {
       if (listener.listening) rt.warn('omni-ui: mail Google sign-in listener failed: %s', error?.code ?? 'error')
@@ -603,21 +601,14 @@ export function install(rt, host) {
     pending.url = url
     return mailView()
   }
-  async function googleCode(body) {
-    const address = String(body.address ?? '').toLowerCase()
-    const pending = googlePendings.get(address) ?? [...googlePendings.values()][0]
-    if (pending === undefined) throw refusal('No Google sign-in is waiting')
-    const input = String(body.input ?? '').trim()
-    const url = /^https?:\/\//i.test(input) ? URL.parse(input) : null
-    if (url === null) throw refusal('Paste the whole callback address')
-    const code = url.searchParams.get('code')
-    if (!code) throw refusal('The address has no code')
-    const given = url.searchParams.get('state')
-    if (!given || given !== pending.state) throw refusal('The sign-in answer is not for this attempt')
-    googlePendings.delete(pending.key ?? pending.address)
-    pending.listener?.close()
+  async function finishGoogle(address, pending, code, params) {
+    const given = params.get('state')
+    if (googlePendings.get(address) !== pending || !given || given !== pending.state) {
+      throw refusal('The sign-in answer is not for this attempt')
+    }
+    dropGooglePending(address)
     const client = googleClient()
-    const tokens = await exchange(pending.discovery, { client_id: client.id, client_secret: client.secret }, { code, codeVerifier: pending.codeVerifier, redirectUri: pending.redirectUri, iss: url.searchParams.get('iss') ?? undefined }, { fetch: rt.config.mail?.fetch })
+    const tokens = await exchange(pending.discovery, { client_id: client.id, client_secret: client.secret }, { code, codeVerifier: pending.codeVerifier, redirectUri: pending.redirectUri, iss: params.get('iss') ?? undefined }, { fetch: rt.config.mail?.fetch })
     const email = pending.address || await googleEmail(tokens.access_token)
     const id = `g${randomUUID().slice(0, 8)}`
     const account = { id, address: email, provider: 'gmail', auth: 'google', createdAt: Date.now() }
@@ -626,7 +617,6 @@ export function install(rt, host) {
     if (typeof tokens.refresh_token === 'string') await host.secrets.writeSecret(mailSecretName(email, 'REFRESH'), tokens.refresh_token, `Mailbox ${email}`)
     await rt.save()
     syncTools()
-    return mailView()
   }
   async function googleEmail(token) {
     const response = await (rt.config.mail?.fetch ?? fetch)('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${token}` } })

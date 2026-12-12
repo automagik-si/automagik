@@ -10243,7 +10243,6 @@ function teamActions({
     mailAccountRemove: (id) => after(call2("mail-account-remove", { id })),
     mailRuleSet: (payload) => after(call2("mail-rule-set", payload)),
     mailSendAnswer: (requestId, choice, extra = {}) => after(call2("mail-send-answer", { requestId, choice, ...extra })),
-    mailSignInCode: (payload) => after(call2("mail-sign-in-code", payload)),
     skillLibrary: (signal) => call2("skill-library", {}, signal),
     getSkill: (name, signal) => call2("skill-library-get", { name }, signal),
     // The panel-scoped Check refreshes its own rows. Hand it the result before a team pull can delay delivery.
@@ -30288,7 +30287,7 @@ function MailForm({ mail, actions, onClose }) {
   const [error, setError] = (0, import_react56.useState)(null);
   const busyRef = (0, import_react56.useRef)(false);
   const set2 = (key, value) => setFields((current) => ({ ...current, [key]: value }));
-  const chosen = fields.provider || guessProvider(fields.address) || "qq";
+  const chosen = fields.provider || guessProvider(fields.address) || "other";
   const guide = MAIL_GUIDES[chosen];
   const google = chosen === "gmail" && mail?.google === true;
   const go = (task, done) => {
