@@ -68,7 +68,6 @@ test('connector, mail and computer validation answer with their own sentences', 
     ['computer-takeover', { botId: 'nope' }, 'Unknown Bot'],
     ['connector-connect', { id: 'github' }, 'No such connector'],
     ['connector-sign-in-code', { id: 'notion', input: 'x' }, 'No sign-in is waiting'],
-    ['mail-sign-in-code', { input: 'x' }, 'No Google sign-in is waiting'],
   ]) {
     await t.test(endpoint, async () => {
       assert.deepEqual(await call(endpoint, payload), { ok: false, error: { code: 'bot/refused', message, details: {} } })

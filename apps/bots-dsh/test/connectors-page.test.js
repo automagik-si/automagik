@@ -137,6 +137,27 @@ const fill = (label, value) => {
 const addressAt = domain => ['me', domain].join('@')
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 
+test('mail defaults to generic IMAP and SMTP until a provider is detected or selected', () => {
+  props = { mail: { accounts: [] }, actions: {} }
+  slots.length = 0
+  render()
+  click('Connect')
+  const selected = () => collect(n => n.type === 'button' && n.props['aria-pressed'] === true)
+    .map(n => flatten(n).join(''))
+  assert.deepEqual(selected(), ['Other'])
+  assert.equal(collect(n => n.props?.className === 'bt-mail-guide').length, 0)
+  fill('IMAP host', 'imap.example.com')
+  fill('SMTP host', 'smtp.example.com')
+  fill('Email address', addressAt('example.com'))
+  assert.deepEqual(selected(), ['Other'])
+  fill('Email address', addressAt('gmail.com'))
+  assert.deepEqual(selected(), ['Gmail'])
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Sign in with Google').length, 0)
+  click('Other')
+  fill('Email address', addressAt('qq.com'))
+  assert.deepEqual(selected(), ['Other'])
+})
+
 test('the mail form shows the QQ guide with its links and closes after a good add', async () => {
   const adds = []
   const actions = {
@@ -199,9 +220,8 @@ test('a busy mail add blocks a second click and a good add clears the fields', a
   click('Connect')
   assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Email address')[0].props.value, '', 'address cleared')
   assert.equal(collect(n => n.type === 'input' && String(n.props?.className ?? '') === 'bt-secret-input')[0].props.value, '', 'code cleared')
-  const qq = collect(n => n.type === 'button' && flatten(n).join('') === 'QQ')[0]
-  assert.equal(qq.props['aria-pressed'], true, 'provider back to the default')
-  click('Other')
+  const other = collect(n => n.type === 'button' && flatten(n).join('') === 'Other')[0]
+  assert.equal(other.props['aria-pressed'], true, 'provider back to the default')
   assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'IMAP host')[0].props.value, '', 'IMAP host cleared')
   assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'SMTP host')[0].props.value, '', 'SMTP host cleared')
 })

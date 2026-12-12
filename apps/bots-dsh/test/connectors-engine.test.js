@@ -1072,53 +1072,6 @@ test('connector-sign-in-code answers an unusable paste with a coded refusal', as
   assert.ok(rt.connectorsInternals.pendings.has('notion'), 'a refused paste keeps the sign-in waiting')
 })
 
-test('mail-sign-in-code answers an unusable Google answer with a coded refusal', async (t) => {
-  fakeLoopback(t)
-  const oldId = process.env.AUTOMAGIK_GOOGLE_OAUTH_CLIENT_ID
-  const oldSecret = process.env.AUTOMAGIK_GOOGLE_OAUTH_CLIENT_SECRET
-  process.env.AUTOMAGIK_GOOGLE_OAUTH_CLIENT_ID = 'google-test'
-  process.env.AUTOMAGIK_GOOGLE_OAUTH_CLIENT_SECRET = 'google-test-secret'
-  t.after(() => {
-    if (oldId === undefined) delete process.env.AUTOMAGIK_GOOGLE_OAUTH_CLIENT_ID
-    else process.env.AUTOMAGIK_GOOGLE_OAUTH_CLIENT_ID = oldId
-    if (oldSecret === undefined) delete process.env.AUTOMAGIK_GOOGLE_OAUTH_CLIENT_SECRET
-    else process.env.AUTOMAGIK_GOOGLE_OAUTH_CLIENT_SECRET = oldSecret
-  })
-  const home = teamHome()
-  const ctx = fakeContext({ services: { secretSources: {} } })
-  const exchanges = []
-  const rt = createRuntime(ctx, { home, github: false, mail: { fetch: async (url, init) => {
-    const u = String(url)
-    if (u.includes('oauth-authorization-server')) return json(AS)
-    if (u === 'https://as.test/token') {
-      exchanges.push(new URLSearchParams(init.body).get('code_verifier'))
-      return json({ access_token: 'tok-cccc', expires_in: 3600, token_type: 'Bearer' })
-    }
-    if (u.includes('userinfo')) return json({ email: addressAt('gmail.com') })
-    return notFound()
-  } } })
-  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
-  await rt.load()
-  await assert.rejects(rt.connectorEndpoint('mail-sign-in-code', { input: 'C' }), { code: 'bot/refused', message: 'No Google sign-in is waiting' })
-  const view = await rt.connectorEndpoint('mail-account-add', { google: true })
-  const params = new URL(view.pending[0].url).searchParams
-  const callback = new URL(params.get('redirect_uri'))
-  for (const [input, message] of [
-    ['http://x/?code=C', 'The sign-in answer is not for this attempt'],
-    ['C', 'Paste the whole callback address'],
-    ['http://x/?code=C&state=WRONG', 'The sign-in answer is not for this attempt'],
-    [`http://x/?state=${params.get('state')}`, 'The address has no code'],
-  ]) {
-    await assert.rejects(rt.connectorEndpoint('mail-sign-in-code', { input }), { code: 'bot/refused', message })
-  }
-  assert.deepEqual(exchanges, [])
-  callback.search = `?code=C&state=${params.get('state')}`
-  const connected = await rt.connectorEndpoint('mail-sign-in-code', { input: callback.href })
-  assert.deepEqual(connected.accounts.map(account => account.address), [addressAt('gmail.com')])
-  assert.equal(exchanges.length, 1)
-  assert.equal(createHash('sha256').update(exchanges[0]).digest('base64url'), params.get('code_challenge'))
-})
-
 test('OAuth loopback keeps an error listener after binding, including repeated errors', async (t) => {
   const real = globalThis.fetch
   globalThis.fetch = async (url, init) => {
@@ -1186,7 +1139,7 @@ test('Google loopback catches a rejected sign-in callback instead of an unhandle
   await rt.load()
   const view = await rt.connectorEndpoint('mail-account-add', { address: addressAt('gmail.com'), google: true })
   const callback = new URL(view.pending[0].url).searchParams.get('redirect_uri')
-  await fetch(callback) // No code: googleCode rejects.
+  await fetch(callback) // Missing code is handled by the listener.
   await new Promise(resolve => setImmediate(resolve))
   assert.ok((await rt.diagnostics.entries()).some(row => /mail Google sign-in failed/.test(row.text)))
 })
@@ -1205,10 +1158,14 @@ test('Google sign-in retries get a fresh URL and a success clears the pending ro
   })
   const home = teamHome()
   const ctx = fakeContext({ services: { secretSources: {} } })
-  const rt = createRuntime(ctx, { home, github: false, mail: { fetch: async url => {
+  const exchanges = []
+  const rt = createRuntime(ctx, { home, github: false, mail: { fetch: async (url, init) => {
     const u = String(url)
     if (u.includes('oauth-authorization-server')) return json(AS)
-    if (u === 'https://as.test/token') return json({ access_token: 'tok-aaaa', refresh_token: 'ref-bbbb', expires_in: 3600, token_type: 'Bearer' })
+    if (u === 'https://as.test/token') {
+      exchanges.push(new URLSearchParams(init.body).get('code_verifier'))
+      return json({ access_token: 'tok-aaaa', refresh_token: 'ref-bbbb', expires_in: 3600, token_type: 'Bearer' })
+    }
     if (u.includes('userinfo')) return json({ email: `${'retry'}@gmail.com` })
     return notFound()
   } } })
@@ -1228,15 +1185,19 @@ test('Google sign-in retries get a fresh URL and a success clears the pending ro
     listeners.at(-1).emit('request', req, res)
     return html
   }
+  request('')
   request('WRONG')
   await new Promise(resolve => setImmediate(resolve))
   assert.ok((await rt.diagnostics.entries()).some(row => /not for this attempt/.test(row.text)))
+  assert.deepEqual(exchanges, [])
   assert.match(request(url.searchParams.get('state')), /Signed in/)
   for (let i = 0; i < 20; i++) {
     await new Promise(resolve => setImmediate(resolve))
     const view = await rt.connectorEndpoint('mail-rule-set', {})
     if (view.accounts.some(a => a.address === `${'retry'}@gmail.com`)) {
       assert.ok(!view.pending?.length, 'pending row must be gone after a successful sign-in: ' + JSON.stringify({ second: second.pending[0].url, leftover: view.pending }))
+      assert.equal(exchanges.length, 1)
+      assert.equal(createHash('sha256').update(exchanges[0]).digest('base64url'), url.searchParams.get('code_challenge'))
       return
     }
   }

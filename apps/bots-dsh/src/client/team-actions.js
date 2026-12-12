@@ -643,7 +643,6 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     mailAccountRemove: id => after(call('mail-account-remove', { id })),
     mailRuleSet: payload => after(call('mail-rule-set', payload)),
     mailSendAnswer: (requestId, choice, extra = {}) => after(call('mail-send-answer', { requestId, choice, ...extra })),
-    mailSignInCode: payload => after(call('mail-sign-in-code', payload)),
     skillLibrary: signal => call('skill-library', {}, signal),
     getSkill: (name, signal) => call('skill-library-get', { name }, signal),
     // The panel-scoped Check refreshes its own rows. Hand it the result before a team pull can delay delivery.
