@@ -343,14 +343,19 @@ export function createBotTypeActions(ctx, { team, omniProjectOf, env = process.e
     })
   }
 
-  // Ready: the Genie Bot is on the team, which the plugin makes once it runs here.
+  // Ready: the Genie Bot is on the team and, when the inventory is known, its plugin is available.
   async function genieStatus() {
     const install = genieJob === null ? null : { ...genieJob, done: [...genieJob.done] }
     const rows = await bundles()
     const row = rows?.find(bundle => bundle.name === GENIE_PLUGIN.name)
+    const installed = rows === null ? null : present(row)
+    const enabled = row?.enabled ?? null
+    const loadFailed = row?.error !== undefined
     const rt = team()
     if (rt !== undefined) await quietly(() => rt.load?.(), undefined)
     const bot = rt === undefined ? undefined : Object.values(rt.state?.bots ?? {}).find(entry => entry.kind === GENIE_KIND)
+    const ready = bot !== undefined &&
+      (installed === null || (installed && enabled !== false && !loadFailed))
     return {
       plugin: {
         name: GENIE_PLUGIN.name,
@@ -358,10 +363,11 @@ export function createBotTypeActions(ctx, { team, omniProjectOf, env = process.e
         what: GENIE_PLUGIN.what,
         version: (!present(row) ? chosenVersion(genieJob?.release ?? releases?.cachedGenie(), GENIE_PLUGIN.name) : undefined)
           ?? row?.version ?? GENIE_RELEASE.version,
-        installed: rows === null ? null : row !== undefined && row.availability !== 'missing',
-        enabled: row?.enabled ?? null,
+        installed,
+        enabled,
+        ...(loadFailed ? { error: true } : {}),
       },
-      ready: bot !== undefined,
+      ready,
       bot: bot === undefined ? null : { id: bot.id, name: bot.name },
       canInstall: typeof manager()?.installBundle === 'function',
       install,

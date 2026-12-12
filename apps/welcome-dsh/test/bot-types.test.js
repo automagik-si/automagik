@@ -236,6 +236,42 @@ const settleGenie = async (fake) => {
   throw new Error('the Genie install never finished')
 }
 
+test('Genie readiness uses the current inventory and preserves the saved Bot', async () => {
+  const team = { state: { bots: { g1: { id: 'g1', kind: 'genie', name: 'Genie' } } }, async load() {} }
+  const genie = { name: GENIE_PLUGIN.name, availability: 'profile', enabled: true }
+  for (const [name, bundles, ready, installed, enabled, error] of [
+    ['absent', [], false, false, null, undefined],
+    ['marked missing', [{ ...genie, availability: 'missing' }], false, false, true, undefined],
+    ['disabled', [{ ...genie, enabled: false }], false, true, false, undefined],
+    ['load error', [{ ...genie, error: { message: 'failed to load' } }], false, true, true, true],
+    ['null load error', [{ ...genie, error: null }], false, true, true, true],
+    ['healthy', [genie], true, true, true, undefined],
+    ['no inventory', null, true, null, null, undefined],
+  ]) {
+    const fake = bundles === null ? host({ team }) : host({ team, manager: fakeManager({ bundles }) })
+    const status = await value(fake, 'genie-plugin')
+    assert.deepEqual([status.ready, status.plugin.installed, status.plugin.enabled, status.plugin.error],
+      [ready, installed, enabled, error], name)
+    assert.equal(Object.hasOwn(status.plugin, 'error'), error === true, name)
+    assert.deepEqual(status.bot, { id: 'g1', name: 'Genie' }, name)
+  }
+})
+
+test('Genie power-on re-enables its existing bundle and makes the saved Bot ready', async () => {
+  const team = { state: { bots: { g1: { id: 'g1', kind: 'genie', name: 'Genie' } } }, async load() {} }
+  const manager = fakeManager({ bundles: [
+    { name: OMNI_PLUGINS[0].name, availability: 'profile', enabled: true },
+    { name: GENIE_PLUGIN.name, availability: 'profile', enabled: false },
+  ] })
+  const fake = host({ manager, team })
+  assert.equal((await value(fake, 'genie-plugin')).ready, false)
+  await value(fake, 'genie-plugin-install')
+  const status = await settleGenie(fake)
+  assert.deepEqual(manager.calls, [['enable', GENIE_PLUGIN.name, true]])
+  assert.equal(status.install.phase, 'done')
+  assert.equal(status.ready, true)
+})
+
 test('Genie installs from the pinned genie commit, after the Bot team when a plain DSH lacks it', async () => {
   assert.equal(genieSpec(), `git+https://github.com/automagik-si/genie.git#${GENIE_RELEASE.commit}&path:/plugins/genie-dsh`)
   assert.match(GENIE_RELEASE.commit, /^[0-9a-f]{40}$/)
