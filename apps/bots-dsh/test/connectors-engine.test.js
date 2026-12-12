@@ -1119,21 +1119,87 @@ test('mail-sign-in-code answers an unusable Google answer with a coded refusal',
   assert.equal(createHash('sha256').update(exchanges[0]).digest('base64url'), params.get('code_challenge'))
 })
 
-test('OAuth loopback keeps an error listener after binding, including repeated errors', async (t) => {
-  const real = globalThis.fetch
-  globalThis.fetch = async (url, init) => {
+async function browserRuntime(t, register) {
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
     url = String(url?.url ?? url)
-    if (url.includes('oauth-authorization-server')) return json({ ...AS, client_id_metadata_document_supported: true })
-    if (url === 'https://as.test/register') return json({ client_id: 'dcr-local', redirect_uris: JSON.parse(init.body).redirect_uris })
-    if (url.includes('oauth-protected-resource')) return json({ resource: 'https://mcp.notion.com/mcp', authorization_servers: ['https://as.test'] })
+    if (url.includes('oauth-authorization-server')) return json(AS)
+    if (url === AS.registration_endpoint) return register(init)
+    if (url.includes('oauth-protected-resource')) {
+      return json({ resource: 'https://mcp.notion.com/mcp', authorization_servers: [AS.issuer] })
+    }
     return new Response('', { status: 401 })
-  }
-  t.after(() => { globalThis.fetch = real })
+  })
   const home = teamHome()
   const ctx = fakeContext({ services: { secretSources: {} } })
   const rt = createRuntime(ctx, { home, github: false })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   await rt.load()
+  return rt
+}
+
+test('refused registration frees the port for a timed manual retry', async t => {
+  const listen = t.mock.method(Server.prototype, 'listen')
+  let registeredPort
+  const rt = await browserRuntime(t, init => {
+    registeredPort = new URL(JSON.parse(init.body).redirect_uris[0]).port
+    return json({ error: 'invalid_client' }, 403)
+  })
+  const { pendings, statuses } = rt.connectorsInternals
+  const id = 'notion'
+  await rt.connectorEndpoint('connector-connect', { id })
+  assert.equal(statuses.get(id).state, 'needs-client')
+  const first = listen.mock.calls[0].this
+  assert.equal(listen.mock.calls[0].arguments[0], oauth.FIXED_CALLBACK_PORT)
+  assert.equal(first.listening, false)
+  assert.deepEqual(Object.keys(pendings.get(id)), ['discovery'])
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await rt.connectorEndpoint('connector-client', { id, clientId: 'manual-test' })
+  assert.equal(pendings.get(id).kind, 'browser')
+  const retry = pendings.get(id).listener
+  assert.notEqual(retry, first)
+  assert.equal(retry.listening, true)
+  // Another process may already own the fixed port on this machine.
+  if (Number(registeredPort) === oauth.FIXED_CALLBACK_PORT) {
+    assert.equal(retry.address().port, oauth.FIXED_CALLBACK_PORT)
+  }
+  t.mock.timers.tick(10 * 60_000)
+  assert.equal(retry.listening, false)
+  assert.equal(pendings.has(id), false)
+})
+
+test('registration exceptions close the loopback listener immediately', async t => {
+  const listeners = fakeLoopback(t)
+  const rt = await browserRuntime(t, () => { throw new Error('registration failed') })
+  await rt.connectorEndpoint('connector-connect', { id: 'notion' })
+  assert.equal(rt.connectorsInternals.statuses.get('notion').state, 'error')
+  assert.equal(listeners[0].close.mock.callCount(), 1)
+  assert.equal(rt.connectorsInternals.pendings.has('notion'), false)
+})
+
+test('a late registration cannot revive an expired loopback listener', async t => {
+  const listeners = fakeLoopback(t)
+  const started = Promise.withResolvers()
+  const registration = Promise.withResolvers()
+  const rt = await browserRuntime(t, () => {
+    started.resolve()
+    return registration.promise
+  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const connect = rt.connectorEndpoint('connector-connect', { id: 'notion' })
+  await started.promise
+  t.mock.timers.tick(10 * 60_000)
+  registration.resolve(json({ client_id: 'late' }))
+  await connect
+  assert.equal(listeners[0].close.mock.callCount(), 1)
+  assert.equal(rt.connectorsInternals.pendings.has('notion'), false)
+  assert.equal(rt.connectorsInternals.statuses.get('notion').error, 'Sign-in timed out')
+})
+
+test('OAuth loopback handles repeated errors after binding', async (t) => {
+  const rt = await browserRuntime(t, init => json({
+    client_id: 'dcr-local', redirect_uris: JSON.parse(init.body).redirect_uris,
+  }))
   await rt.connectorEndpoint('connector-connect', { id: 'notion' })
   const listener = rt.connectorsInternals.pendings.get('notion').listener
   assert.doesNotThrow(() => {

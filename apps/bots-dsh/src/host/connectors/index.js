@@ -379,11 +379,11 @@ export function install(rt) {
     return typeof body?.[entry.whoami.field] === 'string' ? body[entry.whoami.field] : undefined
   }
 
-  async function endPending(id, status) {
+  function endPending(id, status) {
     const pending = pendings.get(id)
     pendings.delete(id)
     if (pending?.timer !== undefined) clearTimeout(pending.timer)
-    if (pending?.listener !== undefined) await new Promise(resolve => pending.listener.close(resolve)).catch(() => {})
+    pending?.listener?.close()
     if (status !== undefined) statuses.set(id, status)
     else statuses.delete(id)
   }
@@ -420,34 +420,51 @@ export function install(rt) {
   }
 
   async function startBrowserFlow(id, entry, pending) {
-    const { listener, fixed, redirectUri } = await loopback(({ code, state, iss, error, errorDescription }) => completeBrowser(id, { code, state, iss, error, errorDescription }))
+    const current = () => pendings.get(id) === pending
+    const { listener, fixed, redirectUri } = await loopback(async result => {
+      if (current()) await completeBrowser(id, result)
+    })
+    if (!current()) {
+      listener.close()
+      return
+    }
+    // Registration and persistence can stall before a browser URL exists.
+    pending.listener = listener
+    pending.timer = setTimeout(() => {
+      if (current()) expire(id)
+    }, SIGN_IN_TIMEOUT_MS)
     const saved = state.connectors?.[id]
     const persist = async (client) => {
+      if (!current()) return
       const { clientSecret, ...rest } = client
       if (clientSecret !== undefined) await writeSecret(clientSecretOf(id), clientSecret, `${entry.name} connector`)
       await saveState(id, { client: rest })
     }
     const resolved = await oauth.resolveClient(entry, pending.discovery, redirectUri, fixed, saved?.client ? { ...saved.client, clientSecret: rt.secretValue(clientSecretOf(id)) } : undefined, { persist })
+    if (!current()) return
     if (resolved === null) {
-      pendings.set(id, { ...pending, listener, redirectUri })
-      statuses.set(id, { state: 'needs-client', error: 'NOT SET UP: configure an Automagik sign-in app' })
+      // Manual client setup reuses discovery but needs a fresh callback server.
+      endPending(id, {
+        state: 'needs-client', error: 'NOT SET UP: configure an Automagik sign-in app',
+      })
+      pendings.set(id, { discovery: pending.discovery })
       return
     }
     // Refresh needs to know which client signed in; DCR already persisted its result.
     if (resolved.via !== 'dcr') await saveState(id, { client: { via: resolved.via, clientId: resolved.clientInformation.client_id, ...oauth.clientTrustScope(pending.discovery) } })
     const stateParam = randomBytes(16).toString('base64url')
     const { url, codeVerifier } = await oauth.beginBrowser(pending.discovery, resolved.clientInformation, redirectUri, { state: stateParam })
-    pendings.set(id, {
-      ...pending, kind: 'browser', listener, redirectUri, codeVerifier, expectedState: stateParam,
+    if (!current()) return
+    Object.assign(pending, {
+      kind: 'browser', redirectUri, codeVerifier, expectedState: stateParam,
       clientInformation: resolved.clientInformation,
       row: { kind: 'browser', url },
-      timer: setTimeout(() => void expire(id), SIGN_IN_TIMEOUT_MS),
     })
     statuses.set(id, { state: 'connecting' })
   }
 
-  async function expire(id) {
-    await endPending(id, { state: 'off', error: 'Sign-in timed out' })
+  function expire(id) {
+    endPending(id, { state: 'off', error: 'Sign-in timed out' })
   }
 
   async function completeBrowser(id, result) {
@@ -458,11 +475,11 @@ export function install(rt) {
       if (result.state !== pending.expectedState) throw refusal('The sign-in answer did not match this attempt (state mismatch). Try again.')
       const entry = entryFor(id)
       const tokens = await oauth.exchange(pending.discovery, pending.clientInformation, { code: result.code, codeVerifier: pending.codeVerifier, redirectUri: pending.redirectUri, iss: result.iss ?? undefined })
-      await endPending(id)
+      endPending(id)
       await finishTokens(id, entry, tokens)
       await sync(true)
     } catch (error) {
-      await endPending(id, { state: 'error', error: reason(error) })
+      endPending(id, { state: 'error', error: reason(error) })
     }
   }
 
@@ -472,21 +489,24 @@ export function install(rt) {
     const poll = async () => {
       const current = pendings.get(id)
       if (current === undefined || current.kind !== 'device' || stopped) return
-      if (Date.now() >= current.device.expiresAt) { await expire(id); return }
+      if (Date.now() >= current.device.expiresAt) { expire(id); return }
       try {
         const step = await oauth.devicePoll(clientId, current.device, { endpoints: rt.config.github?.endpoints })
         if (step.state === 'done') {
-          await endPending(id)
+          endPending(id)
           await writeSecret(GITHUB_SECRET, step.token, 'GitHub connector')
           const account = await readAccount(id, entry, step.token).catch(() => undefined)
           await saveState(id, { account, connectedAt: Date.now() })
           await sync(true)
           return
         }
-        if (step.state === 'error') { await endPending(id, { state: 'error', error: reason(step.error) }); return }
+        if (step.state === 'error') {
+          endPending(id, { state: 'error', error: reason(step.error) })
+          return
+        }
         if (step.state === 'slow_down') current.interval += 5
       } catch (error) {
-        await endPending(id, { state: 'error', error: reason(error) })
+        endPending(id, { state: 'error', error: reason(error) })
         return
       }
       current.timer = setTimeout(() => void poll(), current.interval * 1000)
@@ -498,30 +518,41 @@ export function install(rt) {
     })
   }
 
-  async function beginSignIn(id) {
+  async function beginSignIn(id, discovery) {
     const entry = known(id)
     if (entry.auth.kind !== 'oauth') throw refusal('This connector does not sign in')
     if (entry.auth.client?.deviceFlow && !entry.auth.client.id) throw refusal(GITHUB_NO_SIGN_IN_PAGE)
     if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
     await rt.loadSecrets()
-    if (pendings.has(id)) await endPending(id)
+    if (stopped) return
+    if (pendings.has(id)) endPending(id)
     statuses.set(id, { state: 'connecting' })
+    const pending = { discovery }
+    pendings.set(id, pending)
     try {
       // GitHub's own flow: device code through github.com, no discovery.
       if (entry.auth.client?.deviceFlow === true) {
         await startDeviceFlow(id, entry, {})
         return
       }
-      const remote = entry.remote?.url
-      if (remote === undefined) throw refusal('This connector has no server address')
-      if (insecure(remote)) throw refusal('Connector addresses must start with https://')
-      const discovery = await oauth.discover(remote)
-      if (discovery.metadata === undefined) throw refusal('This service does not publish OAuth sign-in metadata')
-      await saveState(id, { oauth: { authorizationServerUrl: discovery.authorizationServerUrl, resource: discovery.resource, scope: discovery.scope, ...oauth.clientTrustScope(discovery) } })
-      await startBrowserFlow(id, entry, { discovery })
+      if (!discovery) {
+        const remote = entry.remote?.url
+        if (remote === undefined) throw refusal('This connector has no server address')
+        if (insecure(remote)) throw refusal('Connector addresses must start with https://')
+        discovery = await oauth.discover(remote)
+        if (pendings.get(id) !== pending) return
+        if (discovery.metadata === undefined) {
+          throw refusal('This service does not publish OAuth sign-in metadata')
+        }
+        pending.discovery = discovery
+        const { authorizationServerUrl, resource, scope } = discovery
+        await saveState(id, {
+          oauth: { authorizationServerUrl, resource, scope, ...oauth.clientTrustScope(discovery) },
+        })
+      }
+      if (pendings.get(id) === pending) await startBrowserFlow(id, entry, pending)
     } catch (error) {
-      await endPending(id)
-      statuses.set(id, { state: 'error', error: reason(error) })
+      if (pendings.get(id) === pending) endPending(id, { state: 'error', error: reason(error) })
     }
   }
 
@@ -869,7 +900,7 @@ export function install(rt) {
     async 'connector-disconnect'(body) {
       requireConnectorWrite()
       const entry = known(body.id)
-      await endPending(entry.id)
+      endPending(entry.id)
       await dropSecrets(entry.id)
       if (entry.custom !== undefined || state.connectors?.[entry.id] !== undefined) {
         const remove = team => { delete team.connectors?.[entry.id] }
@@ -889,7 +920,7 @@ export function install(rt) {
     },
     async 'connector-cancel'(body) {
       const entry = known(body.id)
-      await endPending(entry.id, { state: hasCredential(entry.id) ? 'ready' : 'off' })
+      endPending(entry.id, { state: hasCredential(entry.id) ? 'ready' : 'off' })
       return connectorsView()
     },
     async 'connector-sign-in-code'(body) {
@@ -915,7 +946,7 @@ export function install(rt) {
       const pending = pendings.get(entry.id)
       await saveState(entry.id, { client: { via: 'manual', clientId, ...(pending?.discovery ? oauth.clientTrustScope(pending.discovery) : {}) } })
       if (pending !== undefined && pending.discovery !== undefined) {
-        await startBrowserFlow(entry.id, entry, pending)
+        await beginSignIn(entry.id, pending.discovery)
       }
       return connectorsView()
     },
