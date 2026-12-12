@@ -215,16 +215,46 @@ test('G3/G14b/G14c: reads, research, asking the person, the notes file and the r
   await assert.rejects(run(bot, 'apply_patch', { patch: '.solver/notes.md' }), HELD)
 })
 
-test('G3: the plan guard leaves list_secrets open and holds use_secret in both spellings', async (t) => {
+test('G3: the plan guard leaves list_secrets open in both spellings', async (t) => {
   const { run, person, solver, reviewer } = bench(t)
   const ada = await reviewer()
   const bot = await solver({ reviewerId: ada.id })
   person(bot.id, 'Compare two libraries.')
   assert.equal(await run(bot, 'list_secrets'), 'ran')
   assert.equal(await run(bot, 'mcp__dsh__list_secrets'), 'ran')
-  await assert.rejects(run(bot, 'use_secret'), HELD)
-  await assert.rejects(run(bot, 'mcp__dsh__use_secret'), HELD)
 })
+
+for (const tool of ['use_secret', 'mcp__dsh__use_secret']) {
+  test(`G3: only a name-only ${tool} lookup is a read before review`, async t => {
+    const { rt, run, person, solver, reviewer, reply, stops } = bench(t)
+    const ada = await reviewer()
+    const bot = await solver({ reviewerId: ada.id })
+    const name = 'EXAMPLE_KEY'
+    const command = 'echo fixture-command'
+    person(bot.id, 'Check EXAMPLE_KEY.')
+    const definition = rt.teamTools.find(entry => entry.name === 'use_secret')
+    assert.ok(definition)
+    assert.equal(await run(bot, tool, { name }), 'ran')
+    const lookup = rt.solverCall(bot, tool, { name }, definition)
+    assert.equal(lookup.relevant, false)
+    assert.equal(lookup.checkCommand, false)
+
+    for (const args of [
+      {}, { name: '' }, { name: 'invalid name' }, { name: 1 }, [{ name }],
+      { name, command }, { name, command: '' }, { name, command: null },
+      { name, command: false }, { name, command: undefined },
+      { name, cmd: command }, { name, input: { command } }, { name, value: 'fixture-value' },
+      Object.assign(Object.create({ command }), { name }),
+    ]) {
+      assert.equal(rt.solverCall(bot, tool, args, definition).relevant, true)
+      await assert.rejects(run(bot, tool, args), HELD)
+    }
+    assert.doesNotMatch(JSON.stringify(stops), /EXAMPLE_KEY|fixture-command|fixture-value/)
+    await designatePlan(rt, bot, ada, 'vault-plan')
+    await reply(ada.id, bot.id, 'SHIP', { exchangeId: 'vault-plan' })
+    assert.equal(await run(bot, tool, { name, command }), 'ran')
+  })
+}
 
 test('G14: every team tool is on exactly one list', () => {
   const open = new Set(OPEN_TEAM_TOOLS)
