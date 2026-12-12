@@ -8,7 +8,7 @@ import { alexandriaDiscovery, alexandriaPages } from './alexandria-pages.mjs'
 
 // The pages this site builds. /arca/ is not one of them: that address is Arca's own page,
 // served by Arca's Worker (RFC 0027). This site links to it and carries no file there.
-export const routes = ['/', '/desktop/', '/mobile/', '/workit/', '/costit/', '/omni/', '/genie/', '/cloud/', '/mykes/', '/privacy/', '/terms/']
+export const routes = ['/', '/desktop/', '/mobile/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/mykes/', '/privacy/', '/terms/']
 const repo = 'https://github.com/automagik-si/automagik'
 const mac = `${repo}/releases/latest/download/Automagik-Mac.dmg`
 const linux = `${repo}/releases/latest/download/Automagik-Linux.deb`
@@ -142,7 +142,7 @@ const products = [
   { href: '/desktop/', name: 'Desktop', image: 'app-icon', line: 'Your agent team, in your chats.' },
   { href: '/mobile/', name: 'Mobile', image: 'app-icon', line: 'Your agents on your Android phone.' },
   { href: '/workit/', name: 'Workit', glyph: 'terminal', line: 'Your office, from the terminal. Safe Google Workspace CLI.' },
-  { href: '/costit/', name: 'Costit', glyph: 'meter', line: 'Preview · See where every token goes and what each PR costs.' },
+  { href: '/usagemeter/', name: 'usagemeter', glyph: 'meter', line: 'Track coding-agent tokens and estimate costs locally.' },
   { href: '/omni/', name: 'Omni', image: 'omni', mark: productMark('omni'), line: 'Your chat apps, connected.' },
   { href: '/genie/', name: 'Genie', image: 'genie', mark: productMark('genie'), line: 'A wish, a branch, a report.' },
   { href: '/cloud/', name: 'Cloud', image: 'pet', mark: triskle('menu-art', '', { small: true }), line: 'Akasha · Coming soon. Register your interest.' },
@@ -305,7 +305,7 @@ export const familyArt = {
 export const familyHost = { name: 'Automagik', line: 'Open building blocks of superintelligence.', arcaLine: 'Be your own cloud. Infrastructure for AI agents.' }
 // This site's pages with no row in the drawer, for a window whose header has no room for
 // the menus. Docs is the drawer's own Support link; the phone app is on Mobile's page.
-export const familyLinks = [['/workit/', 'Workit'], ['/costit/', 'Costit'], ['/cloud/', 'Cloud'], ['/desktop/#install', 'Get the app'], ['/privacy/', 'Privacy'], ['/terms/', 'Terms']]
+export const familyLinks = [['/workit/', 'Workit'], ['/usagemeter/', 'usagemeter'], ['/cloud/', 'Cloud'], ['/desktop/#install', 'Get the app'], ['/privacy/', 'Privacy'], ['/terms/', 'Terms']]
 const withoutComments = html => html.replace(/<!--[\s\S]*?-->\n?/g, '').trim()
 // The button: the piece's own markup. With script off it is a plain link, and on this site
 // that link goes to the page's own sitemap, the footer, where every page is listed.
@@ -379,7 +379,7 @@ function crumbs(route) {
   const page = company.find(({ href }) => href === route)
   return `<nav class="crumbs wrap" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><span aria-current="page">${page.name}</span></li></ol></nav>`
 }
-const defaultDescription = 'Automagik: AI that belongs to everyone. Alexandria, Desktop, Mobile, Workit, Costit, Omni, Genie, Cloud, Arca and Mykes.'
+const defaultDescription = 'Automagik: AI that belongs to everyone. Alexandria, Desktop, Mobile, Workit, usagemeter, Omni, Genie, Cloud, Arca and Mykes.'
 function frame(route, title, body, description = defaultDescription) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>${title} · Automagik</title><meta name="description" content="${description}"><meta name="theme-color" content="#f6eee2" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1923" media="(prefers-color-scheme: dark)"><link rel="canonical" href="https://automagik.si${route}">${icons}<link rel="preload" href="/assets/brand/fredoka-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/assets/brand/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/assets/family/family.css"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/movement.css"><link rel="stylesheet" href="/privacy.css"></head>
@@ -437,7 +437,7 @@ ${art('workit', 'Workit, Automagik’s clay briefcase helper with a terminal bad
 ${art('omni', 'Omni, Automagik’s clay octopus, smiling.', { cls: 'cast-member cast-omni', eager: true })}
 ${art('pet', 'The Automagik triskelion clay pet, smiling in the centre of the family.', { cls: 'cast-member cast-pet', eager: true })}
 ${art('alex', 'Alex, Alexandria’s cosmic clay scholar holding an open book.', { cls: 'cast-member cast-alex', eager: true })}
-${art('costit', 'Costit, Automagik’s clay token gauge holding a cyan coin.', { cls: 'cast-member cast-costit', eager: true })}
+${art('costit', 'usagemeter, Automagik’s clay token gauge holding a cyan coin.', { cls: 'cast-member cast-usagemeter', eager: true })}
 ${art('arca-clay', 'Arca’s clay ark vessel carrying a cyan passkey charm.', { cls: 'cast-vessel', eager: true })}
 </div>
 <p class="family-caption">Together for the world — use one helper, or bring the whole family together.</p>
@@ -453,7 +453,7 @@ ${art('arca-clay', 'Arca’s clay ark vessel carrying a cyan passkey charm.', { 
 <article class="product-card" data-block="desktop"><div class="tile-copy"><p class="tile-tag">Mac and Linux</p><h3><a href="/desktop/">Automagik Desktop</a></h3><p>Your agent team, in your chats. A place to talk, hand work over and review what comes back.</p><span class="detail-link" aria-hidden="true">Download or install →</span></div><div class="tile-art window">${art('app-review-crop', 'The Automagik app: the team in the sidebar, and a finished wish’s report with the files it changed.', { dark: true, sizes: '(max-width: 700px) 640px, (max-width: 1100px) 92vw, 760px' })}</div></article>
 <article class="product-card" data-block="mobile"><div class="tile-copy"><p class="tile-tag">Android</p><h3><a href="/mobile/">Automagik Mobile</a></h3><p>Your coding agents on your Android phone, paired to your own machines.</p><span class="detail-link" aria-hidden="true">Take your team along →</span></div><div class="tile-art">${phone('chat', 'tile-phone')}</div></article>
 <article class="product-card" data-block="workit"><div class="tile-copy"><p class="tile-tag">Office CLI</p><h3><a href="/workit/">Workit</a></h3><p>Your office, from the terminal. Safe Google Workspace for agents — 18+ services, headless OAuth, read-only and dry-run built in.</p><span class="detail-link" aria-hidden="true">See Workit in practice →</span></div><div class="tile-art">${art('workit', 'Workit, Automagik’s clay briefcase helper.', { cls: 'tile-workit' })}</div></article>
-<article class="product-card" data-block="costit"><div class="tile-copy"><p class="tile-tag soon">Preview · Coming soon</p><h3><a href="/costit/">Costit</a></h3><p>See where every token goes, what each merged PR really costs, and which workloads run cheaper on open models. Local, zero account.</p><span class="detail-link" aria-hidden="true">Preview Costit →</span></div><div class="tile-art">${art('costit', 'Costit, Automagik’s clay token gauge.', { cls: 'tile-costit' })}</div></article>
+<article class="product-card" data-block="usagemeter"><div class="tile-copy"><p class="tile-tag">Open source</p><h3><a href="/usagemeter/">usagemeter</a></h3><p>See how many tokens your coding agents use and what they would cost at API rates. Your logs stay on your machine.</p><span class="detail-link" aria-hidden="true">Explore usagemeter →</span></div><div class="tile-art">${art('costit', 'usagemeter, Automagik’s clay token gauge.', { cls: 'tile-usagemeter' })}</div></article>
 <article class="product-card" data-block="omni"><div class="tile-copy"><p class="tile-tag">Chat apps</p><h3><a href="/omni/">${productLogo('Omni', { small: true })}</a></h3><p>Connect your chat apps to Automagik, with channels and canvases in the same window.</p><span class="detail-link" aria-hidden="true">Meet Omni →</span></div><div class="tile-art">${art('omni', 'Omni, the clay octopus.', { cls: 'tile-omni' })}</div></article>
 <article class="product-card" data-block="genie"><div class="tile-copy"><p class="tile-tag">Wishes</p><h3><a href="/genie/">${productLogo('Genie', { small: true, ground: 'dark' })}</a></h3><p>Turn a wish into a branch, a test run and a report you approve.</p><ol class="wish-steps" aria-label="What a wish becomes"><li>Wish</li><li>Branch</li><li>Test run</li><li>Report</li></ol><span class="detail-link" aria-hidden="true">Meet Genie →</span></div><div class="tile-art">${art('genie', 'Genie, the clay character with magenta hair.', { cls: 'tile-genie' })}${art('lamp', '', { cls: 'tile-lamp' })}</div></article>
 <article class="product-card" data-block="cloud"><div class="tile-art">${art('pet', 'The Automagik triskelion as a clay character with a small face.', { cls: 'tile-pet' })}</div><div class="tile-copy"><p class="tile-tag soon">Coming soon</p><h3><a href="/cloud/">Cloud · Akasha</a></h3><p>Hosted workspaces, shared open compute and one sign-in. Register your interest.</p><span class="detail-link" aria-hidden="true">Explore Cloud →</span></div></article>
@@ -497,9 +497,9 @@ ${usedRow()}
 </ol><p class="caption">Simulated output using fictional Northwind workspace examples; commands and safety flags match Workit’s <code>wk</code> CLI.</p></section>
 <section class="wrap omni-canvas" aria-labelledby="workit-services-title"><div class="canvas-card"><p class="eyebrow">18+ services, one binary</p><h2 id="workit-services-title">Everything your office uses, JSON-first.</h2><p>Discover fields with <code class="flag">--select ""</code>, generate templates with <code class="flag">--generate-input</code>, and edit local DOCX files with <code>wk docx</code> without leaving the terminal.</p><ul class="chips" aria-label="Google Workspace services supported by Workit"><li>Gmail</li><li>Calendar</li><li>Drive</li><li>Docs</li><li>Sheets</li><li>Slides</li><li>Chat</li><li>Tasks</li><li>Contacts</li><li>Local DOCX</li><li>Multi-account</li></ul></div></section>${more('/workit/')}`
 
-  const costit = `<section class="hero split-hero costit-hero"><div class="wrap split"><div class="hero-heading">${heading('<span class="soon-pill">Preview · Coming soon</span>', 'Costit', 'Costit is on the way — a local CLI that prices every request in your coding-agent logs at API rates, showing where your tokens go, what each merged PR costs, and what runs cheaper on open models.')}<div class="actions"><a class="button primary" href="#costit-practice">Preview the ledger ${down}</a><a class="button secondary" href="/alexandria/recipes/">Compare open GPU recipes ${arrow}</a></div><p class="fine">Coming soon as an open-source local CLI. No account, no upload.</p></div><div class="hero-visual clay-hero-visual">${constellation()}${art('costit', 'Costit, Automagik’s clay token gauge holding a cyan coin.', { cls: 'hero-clay', eager: true })}</div></div></section>
-<section id="costit-practice" class="wrap practice-board" aria-labelledby="costit-board-title"><div class="section-heading"><p class="eyebrow">Costit preview</p><h2 id="costit-board-title">See every token, model, and merged PR.</h2><p class="lede">Design preview of the local weekly ledger Costit is built to generate from coding-agent logs on your own machine — zero personal data uploaded.</p></div>
-<div class="demo-panel" role="region" aria-label="Sample Costit weekly efficiency report">
+  const usagemeter = `<section class="hero split-hero usagemeter-hero"><div class="wrap split"><div class="hero-heading">${heading('Open-source token and cost meter', 'usagemeter', 'usagemeter reads coding-agent logs on your machine, counts tokens by model and project, and estimates what that usage would cost at API rates.')}<div class="actions"><a class="button primary" href="#usagemeter-practice">Preview the ledger ${down}</a><a class="button secondary" href="/alexandria/recipes/">Compare open GPU recipes ${arrow}</a></div><p class="fine">No account required. No logs uploaded.</p></div><div class="hero-visual clay-hero-visual">${constellation()}${art('costit', 'usagemeter, Automagik’s clay token gauge holding a cyan coin.', { cls: 'hero-clay', eager: true })}</div></div></section>
+<section id="usagemeter-practice" class="wrap practice-board" aria-labelledby="usagemeter-board-title"><div class="section-heading"><p class="eyebrow">usagemeter preview</p><h2 id="usagemeter-board-title">A week of coding in tokens and dollars.</h2><p class="lede">This sample ledger uses fictional data from Northwind to illustrate how to compare workloads.</p></div>
+<div class="demo-panel" role="region" aria-label="Sample usagemeter weekly efficiency report">
 <div class="demo-head"><span class="demo-pill">Preview · Sample</span><strong>Northwind Weekly Token Ledger</strong><span>Local scan · 0 bytes uploaded</span></div>
 <div class="demo-metrics">
 <div><small>API-equivalent spend</small><strong>$142.80</strong><span>across 18.4M tokens</span></div>
@@ -513,12 +513,12 @@ ${usedRow()}
 <tr><td>Open weights · search, summaries &amp; lint fixes</td><td>8.5M</td><td>$12.50</td><td>Already running at fair open economics</td></tr>
 </tbody></table></div>
 <p class="demo-ask"><strong>Ask your ledger:</strong> “Which day cost the most?” · “What should I move to an open model?”</p>
-</div><p class="caption">Preview using fictional Northwind sample figures. No standalone Costit package is published yet.</p></section>
-<section class="wrap promise" aria-labelledby="costit-why-title"><div class="section-heading center"><p class="eyebrow">Built for honest efficiency</p><h2 id="costit-why-title">Turn logs into better decisions next week.</h2></div><div class="principles promise-grid">
-<article><span class="glyph-chip cyan">${glyph('secret')}</span><h3>100% local, zero account</h3><p>Designed to read the logs your coding agents already keep on your machine. Nothing leaves your laptop.</p></article>
-<article><span class="glyph-chip magenta">${glyph('meter')}</span><h3>Cost per real outcome</h3><p>Pairs token spend with local Git history so you see cost per merged PR and spot stuck retry loops early.</p></article>
-<article><span class="glyph-chip lilac">${glyph('ai')}</span><h3>Bridge to open weights</h3><p>Shows exactly which bulk tasks burn frontier budget so you can move them to verified <a href="/alexandria/recipes/">Alexandria recipes</a>.</p></article>
-</div></section>${more('/costit/')}`
+</div><p class="caption">Preview using fictional Northwind sample figures. Dollar amounts are estimates at API list prices.</p></section>
+<section class="wrap promise" aria-labelledby="usagemeter-why-title"><div class="section-heading center"><p class="eyebrow">How usagemeter works</p><h2 id="usagemeter-why-title">Understand where your tokens go.</h2></div><div class="principles promise-grid">
+<article><span class="glyph-chip cyan">${glyph('secret')}</span><h3>100% local, zero account</h3><p>usagemeter stores token counts locally without saving prompts or replies.</p></article>
+<article><span class="glyph-chip magenta">${glyph('meter')}</span><h3>Compare projects</h3><p>Break down usage by repository and branch to see which projects use the most tokens.</p></article>
+<article><span class="glyph-chip lilac">${glyph('ai')}</span><h3>See gaps in pricing</h3><p>When a model has no known price, usagemeter counts its tokens and marks them as unpriced.</p></article>
+</div></section>${more('/usagemeter/')}`
 
   const omni = `<section class="hero split-hero omni-hero"><div class="wrap split"><div class="hero-heading">${heading('Your chats, connected', productLogo('Omni', { attrs: 'fetchpriority="high" decoding="async"' }), 'The service that links your chat apps to Automagik, with channels and canvases in the same window.')}<div class="actions"><a class="button primary" href="/desktop/">Use it with Desktop ${arrow}</a><a class="button secondary" href="${docs}">Read the docs ${out}</a></div></div><div class="hero-visual omni-visual">${constellation()}${art('omni', 'Omni, Automagik’s clay octopus, smiling.', { cls: 'hero-omni', eager: true })}${art('omni-faces', 'Omni’s seven clay expressions, from pleased to sorry.', { cls: 'faces', eager: true })}</div></div></section>
 <section class="wrap omni-story" aria-labelledby="bring-title"><article class="story-copy"><p class="eyebrow">Channels</p><h2 id="bring-title">Bring your conversations.</h2><p>WhatsApp, Telegram, Slack and other channels sit beside your team. Connect an Omni when you are ready.</p><ul class="chips" aria-label="Channels named here"><li>WhatsApp</li><li>Telegram</li><li>Slack</li><li>Other channels</li></ul></article><figure class="story-art">${art('omni-card', 'The Automagik app’s team step: Omni sleeps until you press its power button.', { dark: true })}<figcaption>In the app, Omni sleeps until you bring it along.</figcaption></figure></section>
@@ -564,7 +564,7 @@ ${usedRow()}
   return new Map([
     ['/', frame('/', 'AI that belongs to everyone', home)],
     ['/desktop/', frame('/desktop/', 'Desktop', desktop)], ['/mobile/', frame('/mobile/', 'Mobile', mobile)],
-    ['/workit/', frame('/workit/', 'Workit', workit)], ['/costit/', frame('/costit/', 'Costit', costit)],
+    ['/workit/', frame('/workit/', 'Workit', workit)], ['/usagemeter/', frame('/usagemeter/', 'usagemeter', usagemeter)],
     ['/omni/', frame('/omni/', 'Omni', omni)], ['/genie/', frame('/genie/', 'Genie', genie)],
     ['/cloud/', frame('/cloud/', 'Cloud', cloud)], ['/mykes/', frame('/mykes/', 'Mykes', coming('Mykes'))],
     ['/privacy/', frame('/privacy/', 'Privacy & AI', privacy, 'How Automagik handles cookies, private chats, Google Workspace data under Limited Use, AI transparency, and your GDPR and LGPD rights.')],
@@ -592,7 +592,7 @@ ${alexandriaDiscovery.map(([path]) => `<url><loc>https://automagik.si${path}</lo
 - [Automagik Desktop](https://automagik.si/desktop/): Mac and Linux downloads; install on Herdr or DSH.
 - [Automagik Mobile](https://automagik.si/mobile/): the Android companion for your own machines.
 - [Workit](https://automagik.si/workit/): safe Google Workspace CLI for agents (18+ services, headless OAuth, read-only & dry-run).
-- [Costit](https://automagik.si/costit/): local token efficiency and cost per merged PR intelligence.
+- [usagemeter](https://automagik.si/usagemeter/): open-source local token and cost meter for coding agents. Estimates costs at API rates.
 - [Omni](https://automagik.si/omni/): connect chat apps to your agent team.
 - [Genie](https://automagik.si/genie/): a wish, a branch, a test run and a report.
 - [Cloud · Akasha](https://automagik.si/cloud/): coming soon; register your interest.

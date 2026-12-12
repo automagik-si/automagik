@@ -449,7 +449,7 @@ try {
         assert.ok(now.inert && now.ariaHidden === 'true' && now.expanded === 'true' && now.scroll === 'hidden' && now.focus === 'drawer', `The page behind is out of reach and the focus is in the drawer: ${about} ${JSON.stringify(now)}`)
         // What assistive technology is offered: the drawer's own things and nothing of the page.
         const phone = width <= 860
-        const names = ['Automagik', 'Desktop', 'Mobile', ...(phone ? ['Workit', 'Costit', 'Cloud', 'Get the app', 'Privacy', 'Terms'] : []), 'Arca', 'Omni', 'Genie', 'Mykes', 'Support', 'Close']
+        const names = ['Automagik', 'Desktop', 'Mobile', ...(phone ? ['Workit', 'usagemeter', 'Cloud', 'Get the app', 'Privacy', 'Terms'] : []), 'Arca', 'Omni', 'Genie', 'Mykes', 'Support', 'Close']
         // (The tree lists them in its own order, with a label's capitals as they are drawn.)
         const offered = (await cdp.send('Accessibility.getFullAXTree')).nodes.filter(node => !node.ignored && ['link', 'button'].includes(node.role?.value)).map(node => (node.name?.value ?? '').toLowerCase())
         const unmatched = [...offered]
@@ -502,7 +502,7 @@ try {
         assert.deepEqual(seen.rows, ['Be your own cloud. Infrastructure for AI agents.', 'Your chat apps, connected.', 'A wish, a branch, a report.', 'Coming soon.'], `Each product's line, "Coming soon." under Mykes: ${about}`)
         assert.equal(seen.here, 'Open building blocks of superintelligence.You are here', `The top block is Automagik: ${about}`)
         assert.equal(seen.hereCurrent, route === '/' ? 'page' : 'true')
-        assert.deepEqual(seen.links, phone ? ['/workit/', '/costit/', '/cloud/', '/desktop/#install', '/privacy/', '/terms/'] : [], `The site's other pages show in the drawer only where the header has no room: ${about}`)
+        assert.deepEqual(seen.links, phone ? ['/workit/', '/usagemeter/', '/cloud/', '/desktop/#install', '/privacy/', '/terms/'] : [], `The site's other pages show in the drawer only where the header has no room: ${about}`)
         assert.deepEqual(seen.current, route === '/' ? [] : [route], `The drawer marks the page being read: ${about}`)
         assert.equal(seen.inside, 0, `Nothing in the drawer is wider than it: ${about}`)
         // Opened, the drawer gives an address only to the pictures shown on this ground: the
