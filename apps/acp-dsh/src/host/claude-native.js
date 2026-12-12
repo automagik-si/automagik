@@ -712,6 +712,10 @@ export function attachClaudeDriver(run) {
     try { msg = JSON.parse(line) } catch { return }
     if (!msg || typeof msg !== 'object') return
 
+    if (msg.type === 'rate_limit_event') {
+      run.spec.onRateLimit?.(msg.rate_limit_info)
+      return
+    }
     if (msg.type === 'control_response') {
       const resp = msg.response
       const waiter = pendingControls.get(resp?.request_id)

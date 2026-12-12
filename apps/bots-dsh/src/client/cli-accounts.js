@@ -1,6 +1,6 @@
 // Account controls stay in the owner's Bot settings, never in team state or a transcript.
 import { createElement as h, useEffect, useRef, useState } from 'react'
-import { CLI_NAMES } from './cli-login-model.js'
+import { SIGN_IN_NAMES } from './cli-login-model.js'
 import {
   ACCOUNT_RECOVERY_CODE, ACCOUNT_RECOVERY_HINT, ACCOUNT_SHARING_HINT, accountChangeFailure,
 } from '../shared/cli-account.js'
@@ -8,7 +8,8 @@ import { reservationMessage } from '../shared/account-reservations.js'
 import { machineNotice, machineRefusal, MACHINE_MESSAGES } from '../shared/machine-reservations.js'
 import { t } from './i18n.js'
 
-const botAccountName = account => account?.email ?? account?.org ?? t('Account not shown by the CLI')
+const botAccountName = account => account?.kind === 'key' ? t('API key')
+  : account?.email ?? account?.org ?? account?.plan ?? t('Account not shown by the CLI')
 const consented = entry => entry.consent === 'given' || entry.consent === 'carried'
 const button = (label, onClick, disabled) => h('button', {
   type: 'button', className: 'bt-soft bt-soft-sm', onClick, disabled,
@@ -64,14 +65,14 @@ function Reservation({ provider, reservation, machine, actions, refresh, updated
       h('span', null, t(!claim.mine ? 'Reserved by another installation: {label}.'
         : claim.current ? 'Reserved for {label}. This holds in this installation only for now; other installations are not checked yet.'
           : state === 'complete' ? 'Also reserved here: {label} (another {vendor} account).'
-            : 'Reserved here: {label}.', { label: claim.label, vendor: CLI_NAMES[provider] })),
+            : 'Reserved here: {label}.', { label: claim.label, vendor: SIGN_IN_NAMES[provider] })),
       claim.mine && claim.current && offerId
         ? button('Rename', () => edit(claim), busy || active !== null) : null,
       claim.mine ? button('Make shared',
         () => void change(() => actions.cliLoginRelease(claim.claimId, claim.rev)), busy || active !== null) : null)),
     ...machineClaims.map(claim => h('div', { key: claim.machineId },
       h('span', null, t(claim.current ? MACHINE_MESSAGES.mine : MACHINE_MESSAGES.other, {
-        label: claim.label, vendor: CLI_NAMES[provider],
+        label: claim.label, vendor: SIGN_IN_NAMES[provider],
       })),
       claim.current && offerId
         ? button('Rename', () => edit(claim), busy || active !== null) : null,
@@ -178,7 +179,7 @@ export function CliAccounts({ bot, actions }) {
     } finally { setBusy(false) }
   }
   const entries = Object.entries(accounts).filter(([id, entry]) => (
-    Object.hasOwn(CLI_NAMES, id) && (entry.authScope === 'isolated' || consented(entry))
+    Object.hasOwn(SIGN_IN_NAMES, id) && (entry.displayOnly || entry.authScope === 'isolated' || consented(entry))
   ))
   if (!entries.length) return null
   const isolated = entries.some(([, entry]) => entry.authScope === 'isolated')
@@ -193,7 +194,7 @@ export function CliAccounts({ bot, actions }) {
     h('div', { className: 'bt-set-card' }, ...entries.map(([provider, entry]) => h('div', {
       key: provider, className: 'bt-set-row bt-bs-row bt-bs-stack',
     },
-    h('strong', null, CLI_NAMES[provider]),
+    h('strong', null, SIGN_IN_NAMES[provider]),
     h('span', null, t('Bots: {account}', {
       account: entry.signedIn || consented(entry) ? botAccountName(entry.account)
         : t('Sign in again in the app to resume Bots'),
@@ -214,7 +215,7 @@ export function CliAccounts({ bot, actions }) {
       h('p', null, t('This stops running Bot work for this account. Continue?')),
       ['reset', 'recover'].includes(pending.action) ? h('div', null,
         h('p', null, t('This signs {vendor} out for Bots. Sign in again in the app.', {
-          vendor: CLI_NAMES[provider],
+          vendor: SIGN_IN_NAMES[provider],
         })),
         h('p', null, t('Bot models and history stay.')),
         h('p', null, t('Bot CLI user settings start empty.')),

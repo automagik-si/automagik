@@ -228,7 +228,7 @@ function Attempt({ bot, row, roster, manager, secretPending, fieldRef }) {
 // CLI says of it. Undefined when the CLI does not show the account.
 export function accountLabel(account) {
   const who = account?.email ?? account?.org
-  if (typeof who !== 'string' || who === '') return undefined
+  if (typeof who !== 'string' || who === '') return account?.plan || undefined
   const more = [account.email ? account.org : undefined, account.plan].filter(value => typeof value === 'string' && value !== '').join(', ')
   return more === '' ? who : `${who} (${more})`
 }

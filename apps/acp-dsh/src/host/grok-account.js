@@ -73,11 +73,29 @@ export function grokLaunch(command, env, { nativeOff = false } = {}) {
   }
 }
 
-export async function grokSignedIn(cli, env, { Run = AgentRun } = {}) {
+export async function grokAccount(cli, env, Run = AgentRun) {
+  let account
+  const onGrokAccount = meta => {
+    if (meta.auth_mode === 'ApiKey') {
+      account = { kind: 'key' }
+      return
+    }
+    const label = value => typeof value === 'string' && /^[\p{L}\p{N} ._+&()-]{1,40}$/u.test(value)
+      && !/(?:token|secret|bearer|api.?key|xai-|sk-|[\w-]{25})/i.test(value) && value.trim()
+    const org = label(meta.team_name)
+    const plan = label(meta.subscription_tier)
+    const email = typeof meta.email === 'string' && meta.email.length <= 254
+      && /^[\w.+%-]+@[\w.-]+\.[a-z]{2,63}$/i.test(meta.email) && meta.email
+    if (email || org || plan) account = { kind: 'account', ...(email && { email }), ...(org && { org }), ...(plan && { plan }) }
+  }
+  if (await grokSignedIn(cli, env, { Run, onGrokAccount }) === true) return account
+}
+
+export async function grokSignedIn(cli, env, { Run = AgentRun, onGrokAccount } = {}) {
   let run
   try {
     const launch = grokLaunch(cli, env, { nativeOff: true })
-    run = new Run({ ...launch, cwd: env[HOME_ENV], name: spec.name, startMs: 15_000 })
+    run = new Run({ ...launch, ...(onGrokAccount && { onGrokAccount }), cwd: env[HOME_ENV], name: spec.name, startMs: 15_000 })
     await run.start({ initializeOnly: true })
     return hasGrokAuthFile(env) ? true : 'outside'
   } catch (error) {

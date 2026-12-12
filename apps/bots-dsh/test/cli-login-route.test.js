@@ -595,3 +595,22 @@ test('reservation route payloads accept only the bounded action fields', async t
   assert.deepEqual(fake.calls, [])
   assert.equal(fs.existsSync(join(h.home, RESERVATION_FILE)), false)
 })
+
+test('native account and quota reads are owner-only and never cached or logged', async t => {
+  const h = await fixture(t)
+  const fetch = reservationFetch(h.route)
+  const payload = { details: 'acp-grok' }
+  let reads = 0
+  h.acp.ownerDetails = async () => {
+    reads++
+    return { account: { kind: 'account', org: 'Example Team', token: 'never-forward' }, windows: [] }
+  }
+  const viewer = { kind: 'share-viewer', shareId: 'share', actor: { providerId: 'p', tenantId: 't', subjectId: 's' } }
+  assert.equal((await fetch('cli-login-accounts', payload, viewer)).status, 403)
+  assert.equal(reads, 0)
+  const response = await fetch('cli-login-accounts', payload)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual((await response.json()).value, { account: { kind: 'account', org: 'Example Team' }, windows: [] })
+  assert.equal(reads, 1)
+  assert.doesNotMatch(JSON.stringify([h.prompts, h.logged]), /Example Team|never-forward/)
+})

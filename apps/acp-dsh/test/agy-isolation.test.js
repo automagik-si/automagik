@@ -1247,3 +1247,30 @@ test('round 2 finding 6: Settings keeps admission between retirement and sign-in
     await pending
   })
 })
+
+test('Antigravity owner details stay in the Bot home and out of status, events and logs', unixOnly, async t => {
+  plant(t)
+  const w = world(t)
+  await w.service.refresh()
+  assert.equal(await w.service.ownerDetails(ID), undefined)
+  await w.service.signInNative(ID)
+  assert.equal((await w.signedIn()).signedIn, true)
+  const original = readFileSync(w.agy, 'utf8')
+  writeFileSync(w.agy, `#!/bin/sh
+case "$*" in
+  --version) echo 1.5.30; exit 0 ;;
+  "login --status"|"usage --output-format json")
+    [ "$HOME" = ${quote(w.home())} ] && [ "$DBUS_SESSION_BUS_ADDRESS" = ${quote(NO_BUS_ADDRESS)} ] || exit 1
+    echo private-output >&2
+    if [ "$1" = login ]; then echo "Signed in as a@example.test."; else
+      echo '{"command":{"data":{"groups":[{"label":"Flash","window":"5h","remaining_fraction":0.25}]}}}'
+    fi
+    exit 0 ;;
+esac
+${original}`)
+  assert.deepEqual(await w.service.ownerDetails(ID), {
+    account: { kind: 'account', email: 'a@example.test' },
+    windows: [{ used: 75, label: 'Flash', window: '5h', resetAt: null }],
+  })
+  assert.doesNotMatch(JSON.stringify([await w.row(), w.logs, w.events]), /a@example.test|private-output|remaining_fraction/)
+})

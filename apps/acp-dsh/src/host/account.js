@@ -89,9 +89,9 @@ function readClaude(cli, { env, run, timeoutMs }) {
   })
 }
 
-// A short-lived app-server over stdio: initialize, then one `account/read` that refreshes
-// nothing, then the process ends. Its stderr is never read (it may hold paths or diagnostics).
-function readCodex(cli, { env, spawn, timeoutMs }) {
+// A short-lived app-server over stdio for one account or rate limit read.
+// Its stderr is never read (it may hold paths or diagnostics).
+function readCodex(cli, { env, spawn, timeoutMs, limits = false }) {
   return new Promise((done) => {
     let child
     let settled = false
@@ -133,10 +133,12 @@ function readCodex(cli, { env, spawn, timeoutMs }) {
         if (message.id === 1) {
           if (message.error) return finish(undefined)
           send({ method: 'initialized' })
-          send({ id: 2, method: 'account/read', params: { refreshToken: false } })
+          send(limits ? { id: 2, method: 'account/rateLimits/read', params: {} }
+            : { id: 2, method: 'account/read', params: { refreshToken: false } })
         } else if (message.id === 2) {
           if (message.error) return finish(undefined)
           const result = message.result
+          if (limits) return finish(result?.rateLimits)
           const answered = result && (Object.hasOwn(result, 'account') || typeof result.requiresOpenaiAuth === 'boolean')
           return finish({ account: codexAccount(result), evidence: answered ? codexReservation(result) : undefined })
         }
@@ -145,6 +147,19 @@ function readCodex(cli, { env, spawn, timeoutMs }) {
     })
     send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'automagik-cli-account', version: '1' }, capabilities: { experimentalApi: false } } })
     return undefined
+  })
+}
+
+export async function codexQuota(cli, env, spawn = spawnProcess) {
+  const limits = await readCodex(cli, { env, spawn, timeoutMs: ACCOUNT_TIMEOUT_MS, limits: true })
+  return [limits?.primary, limits?.secondary].flatMap(limit => {
+    const used = limit?.usedPercent
+    if (!Number.isFinite(used) || used < 0 || used > 100) return []
+    const minutes = limit.windowDurationMins
+    const window = Number.isSafeInteger(minutes) && minutes > 0
+      ? minutes % 1440 === 0 ? `${minutes / 1440}d` : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`
+      : undefined
+    return [{ used, window, resetAt: Number.isFinite(limit.resetsAt) ? limit.resetsAt * 1000 : undefined }]
   })
 }
 

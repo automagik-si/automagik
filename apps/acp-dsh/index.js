@@ -19,7 +19,7 @@ import { delimiter, dirname, join, sep } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import z from '@deepseek-ai/schemastery'
-import { accountEvidenceOf, accountOf, accountView } from './src/host/account.js'
+import { accountEvidenceOf, accountOf, accountView, codexQuota } from './src/host/account.js'
 import { AcpAdapter, aside, BRIDGE_PATH, choose, POLICY_UNAVAILABLE_TEXT, SIDE_MODEL } from './src/host/adapter.js'
 import { AgentRun, isUnanswered } from './src/host/acp.js'
 import { decodeImage } from './src/host/agent-image.js'
@@ -41,7 +41,7 @@ import { createIdentityReaders, IDENTITY_PROVIDERS } from './src/host/identity.j
 import { drawImage, imageRefusal, imageSupport, MAX_IMAGE_BYTES, SIGNED_OUT, UNAVAILABLE, unsupported } from './src/host/image.js'
 import { sweepImageLeftovers } from './src/host/image-leftovers.js'
 import { CliLogins } from './src/host/login.js'
-import { grokLaunch, grokSignedIn } from './src/host/grok-account.js'
+import { grokAccount, grokLaunch, grokSignedIn } from './src/host/grok-account.js'
 import { CREDENTIAL_ENV, URL_ENV } from './src/host/names.js'
 import { writeOmpOverlay } from './src/host/omp-overlay.js'
 import { AGY_OFF_CHECKED, AGY_OFF_SKILLS_NAME, agyExtensions, agyExtensionRefusal, agyOffCheck, agySkillsProofReader, writeAgyOff } from './src/host/agy-off.js'
@@ -51,7 +51,7 @@ import { retiredLine } from './src/host/retired-home.js'
 import { callbackOf, checkCallback, deliverCallback } from './src/host/sign-in-callback.js'
 import { makeSignInOpener, readSignInLinks, removeSignInOpener, sweepSignInOpeners } from './src/host/sign-in-opener.js'
 import { enginesFor, PRESSURE_METHOD, pressureGuard } from './src/host/pressure.js'
-import { QuotaProbes, unsupportedQuota } from './src/host/quota.js'
+import { agyAccount, claudeQuota, compareVersions, QuotaProbes, unsupportedQuota } from './src/host/quota.js'
 import { redactorFor } from './src/host/redact.js'
 import {
   reservationDigests, reservationOutcome, validReservationDigest, validReservationKey,
@@ -411,9 +411,8 @@ export function apply(ctx, config = {}, {
   })
   const consentIds = Object.keys(AGENTS).filter(id => !isNative(AGENTS[id]))
   // The agents that run in this installation's own home (cli-homes.js): Claude Code and Codex,
-  // and a native agent marked `isolatedHome` (Antigravity, #2048). Only the first two have an
-  // account read, a consent and a logout command (`consentIds`); the homed native one signs in
-  // and out in the app only (signInNative, resetAccount).
+  // and native agents marked `isolatedHome` (Antigravity and Grok). Only the first two
+  // use the account consent protocol. Native account details are display-only.
   const homed = spec => homes !== undefined && (!isNative(spec) || spec?.isolatedHome === true)
   const homedNative = spec => homed(spec) && isNative(spec)
   const homeIds = Object.keys(AGENTS).filter(id => homed(AGENTS[id]))
@@ -426,6 +425,8 @@ export function apply(ctx, config = {}, {
   }
   const consentStates = new Map()
   const accountsSeen = new Map()
+  const accountKey = id => consents?.accountKey(id, accountsSeen.get(id))
+  let claudeReading
   // The account reads still running behind an answer already given (`probe`), and a count per
   // agent that a newer read, a sign-out or the person's word moves on, so an older read that
   // lands late changes nothing.
@@ -667,6 +668,15 @@ export function apply(ctx, config = {}, {
         }
         if (containerBoundary) return withDriver({ command, args, env, version, key, containerBoundary })
       }
+      if (spec.key === 'claude' && homes) {
+        const account = accountKey(id)
+        const generation = authVersions.get(id)
+        return withDriver({ command, args, env, version, key, onRateLimit(info) {
+          if (!account || account !== accountKey(id) || generation !== authVersions.get(id)) return
+          const window = claudeQuota(info)
+          claudeReading = window && { account, generation, window, at: Date.now() }
+        } })
+      }
       return withDriver({ command, args, env, version, key })
     },
   })
@@ -722,6 +732,7 @@ export function apply(ctx, config = {}, {
   // has no status command. Only while it is offered: an agent that is off starts nothing.
   const nativeSignedIn = (id, fresh) => Promise.resolve(agents.get(id)?.catalog?.signedIn?.({ fresh })).catch(() => undefined)
   const quotaProbes = new QuotaProbes()
+  const quotaGeneration = new Map()
   const probe = async (id, { fresh = false } = {}) => {
     const spec = specFor(id)
     if (spec === undefined) return
@@ -831,6 +842,40 @@ export function apply(ctx, config = {}, {
     }
   }
   const isolatedAccount = spec => homes !== undefined && spec !== undefined && !isNative(spec)
+  // Owner views only. Never attach identity or usage to inspect(), status(), or a session update.
+  async function ownerDetails(id, { identityOnly = false } = {}) {
+    const spec = AGENTS[id]
+    const cli = clis.get(id)
+    if (!spec || !homed(spec) || !cli || !enabled(spec)) return
+    const generation = authVersions.get(id)
+    const current = () => !disposed && !accountChanging(id, spec) && signIns.get(id) === true
+      && clis.get(id) === cli && generation === authVersions.get(id) && consentStates.get(id) !== 'needed'
+    if (!current()) return
+    const env = { ...process.env, ...cliEnvironment(spec, cliDetails.get(id)) }
+    let account, windows = []
+    if (id === 'acp-grok') account = await grokAccount(cli, env)
+    if (id === 'acp-antigravity') {
+      // Older agy versions have no status subcommand. Never start an interactive login.
+      const version = await cliVersion(cli, { env })
+      if (compareVersions(version, '1.5.28') >= 0 && current()) {
+        account = await agyAccount(cli, env).catch(() => undefined)
+      }
+      if (!identityOnly && current()) {
+        const quota = await service.quota(id, { refresh: true })
+        if (quota.status === 'ok') windows = quota.groups.flatMap(group => group.windows.flatMap(bucket =>
+          bucket.remainingFraction === null || bucket.disabled ? [] : [{
+            label: group.label, window: bucket.window, used: (1 - bucket.remainingFraction) * 100, resetAt: bucket.resetAt,
+          }]))
+      }
+    }
+    if (!identityOnly && id === 'acp-codex') windows = await codexQuota(cli, env)
+    if (!identityOnly && id === 'acp-claude' && claudeReading && claudeReading.account === accountKey(id)
+      && claudeReading.generation === generation && Date.now() - claudeReading.at < 300_000) {
+      windows = [claudeReading.window]
+    }
+    if (current()) return { account, windows }
+  }
+
   const accountChanging = (id, spec) => accountChanges.has(id) || homes.changing(spec.key) || homes.paused(spec.key)
   // A background read can change the decision after a turn was admitted. Read it again at
   // startup boundaries without inspecting the CLI or waiting on an account read.
@@ -2479,6 +2524,7 @@ export function apply(ctx, config = {}, {
     loginActive: () => loginActive(),
     loginActivity: () => loginActivity(),
     prepareRestart,
+    ownerDetails,
     /**
      * Which account an agent's CLI is signed in to, for the DSH owner's views only (#869): never
      * tools, never a status or inspect row, a log or an event. { id, signedIn?, consent?, ref?,
@@ -2801,10 +2847,16 @@ export function apply(ctx, config = {}, {
         return unsupportedQuota(`${spec.defaultName} home is unavailable`)
       }
       const version = detail?.version ?? await cliVersion(cli, { env }).catch(() => undefined)
+      // A new home must never join a pending quota read from the previous account.
+      const generation = authVersions.get(id)
+      if (quotaGeneration.get(id) !== generation) {
+        quotaProbes.invalidate(id)
+        quotaGeneration.set(id, generation)
+      }
       return quotaProbes.read(id, {
         version,
         minVersion: spec.quota.minVersion,
-        probe: signal => spec.quota.probe(cli, { env, signal }),
+        probe: signal => spec.quota.probe(cli, { env, signal, version }),
         refresh,
       })
     },

@@ -508,6 +508,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     cliLoginCancel: (botId, provider, attemptId) => call('cli-login-cancel', loginPayload(botId, provider, { attemptId })),
     cliLoginConnections: () => call('cli-login-connections', {}),
     cliLoginConfirm: (botId, provider, ref, model) => call('cli-login-confirm', loginPayload(botId, provider, { ...(ref === undefined ? {} : { ref }), ...(model === undefined ? {} : { model }) })),
+    cliLoginDetails: provider => call('cli-login-accounts', { details: provider }),
     cliLoginAccounts: options => call('cli-login-accounts', options?.reservations === true ? { reservations: true } : {}),
     cliLoginReserve: (offerId, label, claim) => call('cli-login-reserve', {
       offerId, label, ...(claim?.machineId ? { machineId: claim.machineId }

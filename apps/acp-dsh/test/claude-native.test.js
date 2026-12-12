@@ -123,6 +123,7 @@ rl.on('line', line => {
   if (msg.type === 'user') {
     const content = msg.message?.content
     const text = Array.isArray(content) ? content.map(b => b.text || '').join('') : String(content || '')
+    if (text === 'hello') send({ type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'five_hour', utilization: 0.72 } })
     if (text === '/compact') {
       send({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' } })
       send({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', result: 'Compacted' })
@@ -406,7 +407,9 @@ test('ClaudeNativeRun persistent stream-json lifecycle, steering, fork, compact,
   const { file, argvLog, mcpLog } = fakeClaudeBinary(dir)
   const promptText = 'X'.repeat(APPEND_SYSTEM_PROMPT_INLINE_MAX_POSIX + 10)
   const elicitations = []
+  const limits = []
   const run = new ClaudeNativeRun({
+    onRateLimit: info => limits.push(info),
     name: 'Claude Code',
     driver: 'claude-native',
     command: process.execPath,
@@ -477,6 +480,8 @@ test('ClaudeNativeRun persistent stream-json lifecycle, steering, fork, compact,
     if (ev.type === 'end' || ev.type === 'error') break
   }
   await p1
+  assert.deepEqual(limits, [{ rateLimitType: 'five_hour', utilization: 0.72 }])
+  assert.doesNotMatch(JSON.stringify(events1), /utilization|rate_limit_event/)
   const out1 = events1.filter(e => e.type === 'text').map(e => e.text).join('')
   assert.match(out1, /model=claude-opus-4-6 mode=acceptEdits fast=on text=hello/)
   assert.deepEqual(run.promptUsage.tokens, {
