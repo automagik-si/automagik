@@ -9,6 +9,7 @@ import { htmlPage, privacyNote, supportPrivacy, waitlistForm, waitlistIntro } fr
 import { WHATSAPP_SIGNUPS_OPEN } from './waitlist/lib/shared.js'
 import { themeCss, titleFace, brandFonts, statusNames } from './scripts/sync-theme.mjs'
 import { pages, routes, rootFiles, weUnfold, arca, arcaLogo, arcaArk, oiTag, platforms, offered, used, usedCredit, trademarks, brand as siteLogo, icons, manifest as webManifest, family, familyArt, familyButton, familyHost, familyLinks } from './scripts/build-pages.mjs'
+import { alexandriaPages } from './scripts/alexandria-pages.mjs'
 import { BOX, GEOMETRY, LOGO, TONES, logoInner, tagInner } from './scripts/build-lockup.mjs'
 import { checkArt } from './scripts/build-art.mjs'
 
@@ -43,8 +44,8 @@ const googlePermissions = 'https://myaccount.google.com/permissions'
 const allowed = new Set([repo, alexandria, docs, ...downloads, ...routes.map(route => `https://automagik.si${route}`), 'mailto:privacy@automagik.si', googlePolicy, googlePermissions, weUnfold.url, ...used.map(project => project.href)])
 // Text as a reader gets it: inline tags vanish, block tags become a space.
 const plain = html => html.replace(/<\/?(?:a|span|strong)\b[^>]*>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
-const productOrder = ['/alexandria/', '/desktop/', '/mobile/', '/workit/', '/costit/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
-const siteProductOrder = ['/desktop/', '/mobile/', '/workit/', '/costit/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
+const productOrder = ['/alexandria/', '/desktop/', '/mobile/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
+const siteProductOrder = ['/desktop/', '/mobile/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
 // Arca's page is Arca's own, served by Arca's Worker at this address (RFC 0027): a product in
 // every list here, linked in the same tab, and never a page this site builds.
 const arcaPath = '/arca/'
@@ -959,7 +960,7 @@ test('the family drawer, the host is Automagik: its lockup once, Desktop and Mob
     const own = [...menu.matchAll(/<a class="fam-(?:item|chip)[^"]*" href="([^"]+)"/g)].map(match => match[1])
     for (const [href] of familyLinks) assert.ok(!own.includes(href), `${route}: ${href} already has its place in the menu`)
   }
-  assert.deepEqual(familyLinks.map(([href]) => href), ['/workit/', '/costit/', '/cloud/', '/desktop/#install', '/privacy/', '/terms/'])
+  assert.deepEqual(familyLinks.map(([href]) => href), ['/workit/', '/usagemeter/', '/cloud/', '/desktop/#install', '/privacy/', '/terms/'])
   assert.deepEqual(familyLinks.slice(-2), [['/privacy/', 'Privacy'], ['/terms/', 'Terms']])
   assert.equal(familyHost.arcaLine, arca.line)
   // The two rules this case needs are in the piece's own stylesheet since issue 12 (they were
@@ -1141,6 +1142,21 @@ test('root discovery files allow every crawler including training and preserve A
   for (const line of ['- [Automagik Arca, the page](https://automagik.si/arca/)', '- [Automagik Arca, for an assistant](https://automagik.si/arca/llms.txt)']) assert.ok(read('llms.txt').split('\n').includes(line))
   assert.doesNotMatch(read('_headers'), /X-Robots-Tag|noindex|nofollow/i)
   assert.doesNotMatch(read('llms.txt'), /noindex/i)
+})
+
+test('generated landing content uses usagemeter and keeps the existing clay asset URLs', () => {
+  const paths = [...routes.map(route => `${route.slice(1)}index.html`), ...alexandriaPages(weUnfold).map(([path]) => path).filter(path => path.endsWith('.html')), 'llms.txt', 'sitemap.xml']
+  for (const path of paths) {
+    const copy = read(path).replace(/<img\b[^>]*>/g, tag => tag.replace(/\/assets\/art\/costit(?:-2x)?\.webp\b/g, ''))
+    assert.ok(!/costit/i.test(copy), `${path} contains the legacy product name or route`)
+  }
+  assert.match(htmlAt('/usagemeter/'), /<h1>usagemeter<\/h1>/)
+  assert.match(read('llms.txt'), /\[usagemeter\]\(https:\/\/automagik\.si\/usagemeter\/\)/)
+})
+
+test('the legacy Costit page is replaced by two permanent Pages redirects', () => {
+  assert.ok(!existsSync(resolve(root, 'costit')), 'remove the obsolete Costit directory')
+  assert.equal(read('_redirects'), '/costit /usagemeter/ 301\n/costit/ /usagemeter/ 301\n')
 })
 
 test('the Cloud form offers email only while WhatsApp sign-ups are paused; removal keeps WhatsApp', async () => {
@@ -1346,7 +1362,7 @@ test('privacy.css isolates privacy page and toast rules and follows brand typogr
   assert.doesNotMatch(privacyCss, /overflow-x\s*:\s*hidden/i)
 })
 
-test('movement.css isolates movement homepage and Workit/Costit rules using brand tokens only', () => {
+test('movement.css isolates movement homepage and Workit/usagemeter rules using brand tokens only', () => {
   local('/movement.css')
   for (const route of routes) {
     assert.ok(htmlAt(route).includes('<link rel="stylesheet" href="/movement.css">'), `${route} loads /movement.css`)
