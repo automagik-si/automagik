@@ -67,6 +67,9 @@ for (const [label, options, level, args] of [
     const result = await w.chat('chat').turn('Hello', GROK, [], model)
     assert.match(textOf(result), /SIMULATED Grok reply/)
     assert.deepEqual(w.starts().map(event => event.args), [args])
+    const [start] = w.starts()
+    assert.equal(start.env.GROK_DISABLE_API_KEY_AUTH, '1')
+    assert.equal(start.hasApiKey, false)
     const trace = w.trace()
     assert.equal(trace.some(event => event.method === 'session/set_mode'), false)
     assert.deepEqual(trace.filter(event => event.method === 'session/new').map(event => event._meta),
@@ -157,6 +160,24 @@ test('Grok checks usage again on a resumed turn and a scheduled turn', unixOnly,
   assert.deepEqual(w.trace().filter(({ method }) => method === 'session/prompt' || billingMethods.includes(method))
     .map(({ method }) => method), [...billingMethods, 'session/prompt', ...billingMethods, ...billingMethods])
 })
+
+for (const [label, control, message] of [
+  ['Auto Top-up', { topup: { rule: { enabled: true } } }, GROK_BILLING_TEXT],
+  ['pay-as-you-go', { billing: { config: { ...period, onDemandCap: { val: 1 } } } },
+    GROK_BILLING_TEXT],
+  ['team billing', { authMeta: { ...auth, is_team_principal: true } }, GROK_BILLING_TEXT],
+  ['API key authentication', { authMeta: { ...auth, auth_mode: 'ApiKey' } }, GROK_USAGE_TEXT],
+]) {
+  test(`Grok with native images refuses ${label} before prompting`, unixOnly, async t => {
+    const w = world(t, { control })
+    const result = await w.chat('chat').turn('Draw a circle and make it blue', GROK, [], model)
+    assert.deepEqual(w.starts().map(event => event.args), [onArgs])
+    assert.deepEqual(w.billingReads().map(event => event.method), billingMethods)
+    assert.ok(textOf(result).includes(message))
+    assert.equal(result.at(-1).reason.failure.code, 'acp/grok-unproven')
+    assert.deepEqual(w.prompts(), [])
+  })
+}
 
 test('Grok declines a 1.0.104 billing RPC error before the prompt', unixOnly, async t => {
   const w = world(t, { control: { billingRefused: true } })

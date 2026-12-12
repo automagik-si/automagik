@@ -339,6 +339,26 @@ test('Auto: the permission snapshot keeps the Grok image identity after its titl
   assert.equal(w.asked.length, 0)
 })
 
+test('Grok Manual mode asks separately for image_gen and image_edit in one step', async t => {
+  const w = await world(t, {
+    preset: 'workspace-write', spec: { provider: 'acp-grok' },
+    answer: req => req.mirrorCall.input.prompt === 'Draw a circle' ? 'allowed-once' : 'rejected',
+  })
+  const image = (name, prompt) => ({
+    callId: `acp-${name}`, remote: `remote-${name}`, title: name, kind: 'other',
+    rawInput: { prompt }, _meta: { 'x.ai/tool': { namespace: 'grok_build', name } },
+  })
+  const c = w.chat('s1', [
+    image('image_gen', 'Draw a circle'),
+    image('image_edit', 'Make it blue'),
+  ])
+  await c.execute()
+  assert.deepEqual(w.asked.map(request => request.mirrorCall.input.prompt),
+    ['Draw a circle', 'Make it blue'])
+  assert.deepEqual(c.calls.map(call => call.tool.imageTool), [true, true])
+  assert.deepEqual(c.calls.map(call => call.answers), [[picked('yes')], [picked('no')]])
+})
+
 test('Auto child (auto + never): a step its reviewer allowed runs', async (t) => {
   const w = await world(t, { override: 'never' })
   const c = w.chat('s1')

@@ -452,10 +452,12 @@ Grok Build offers no ACP session modes, so Automagik starts it in ask mode with
 A new Bot starts with native tools off. Automagik launches Grok Build with `--deny '*'`,
 disables web search and subagents, and stops the reply if a tool call still reaches ACP.
 With native tools on, `image_gen` and `image_edit` run on the sign-in under the Bot's level
-and show the image in the chat. Images use the plan's weekly usage. A tool-wide `Edit`
-deny in your own Grok permission rules also blocks image tools. The `image_to_video` and
-`reference_to_video` tools remain denied. Grok Build uses no DSH tool bridge and cannot be
-a Solver.
+and show the image in the chat. A turn can include several image calls. In Manual mode,
+each call needs separate approval. Automagik checks billing before the prompt and cannot
+see API balances on console.x.ai or measure each image's share of weekly usage.
+A tool-wide `Edit` or `Write` deny in your own Grok permission rules also blocks image tools.
+The `image_to_video` and `reference_to_video` tools remain denied. Grok Build uses no DSH
+tool bridge and cannot be a Solver.
 
 `dshTools` (live, no schema default) is the bridge, its DSH approval, the drift detector and live
 switching above. Absent means the per-agent default. `acp-claude` bridges because its adapter can
