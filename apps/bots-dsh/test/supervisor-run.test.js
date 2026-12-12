@@ -1585,6 +1585,8 @@ for (const local of [false, true]) for (const fault of ['none', 'gate', 'previou
   test(`package update (${local ? 'local' : 'Settings'}) switches DSH and checks the gate: ${fault} → ${outcome}`, async t => {
     const f = fixture(t)
     fakeTransport(f)
+    // These runs exercise real child startup and host IPC, not probe deadlines.
+    f.healthTimeout = 3500
     const client = join(f.root, 'host')
     f.env.AUTOMAGIK_HOST_CLIENT = client
     f.env.AUTOMAGIK_LAUNCH_DIR = join(f.root, 'view')
@@ -1689,6 +1691,7 @@ test('ten releases, offline reclaim and a later rollback retain both copies and 
   const f = fixture(t)
   await setup(t, f)
   fakeTransport(f)
+  f.healthTimeout = 3500
   write(join(f.botsHome, 'state.json'), { version: 2, revision: 7, note: 'preserve me' })
   const main = join(f.store, 'supervisor/current/supervisor/main.js')
   const reclaim = () => launch(t, process.execPath, [main, 'reclaim', ...opts(f)], f.env).exit
