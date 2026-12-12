@@ -48263,7 +48263,7 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
     state: accounts.length > 0 ? "ready" : (mail.pending?.length ?? 0) > 0 ? "connecting" : "off",
     account: accounts.length === 1 ? accounts[0].address : accounts.length > 1 ? t("{count} accounts", { count: accounts.length }) : null
   };
-  const apps = [mailbox, ...(data.connectors ?? []).filter((c) => c.id !== "mail")];
+  const apps = [mailbox, ...(data.connectors ?? []).filter((c) => c.id !== "mail" && c.id !== "amap")];
   const allowed2 = new Set(upstream);
   const mailAllowed = allowed2.has("mail");
   const tiles = apps.filter((app) => app.custom === true || allowed2.has(app.id));
