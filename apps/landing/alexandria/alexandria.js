@@ -1,12 +1,12 @@
-import { byId } from './dom.js?v=81231219'
+import { byId } from './dom.js?v=20d998c0'
 
 const pages = {
-  home: async () => (await import('./overview.js?v=81231219')).mountHome(),
-  models: async () => (await import('./models.js?v=81231219')).mountModels(),
-  benchmarks: async () => (await import('./bench-tour.js?v=81231219')).mountBenchTour(),
-  recipes: async () => (await import('./recipes.js?v=81231219')).mountRecipes(),
-  calculator: async () => (await import('./calculator.js?v=81231219')).mountCalculator(),
-  open: async () => (await import('./overview.js?v=81231219')).mountOpenBooks(),
+  home: async () => (await import('./overview.js?v=20d998c0')).mountHome(),
+  models: async () => (await import('./models.js?v=20d998c0')).mountModels(),
+  benchmarks: async () => (await import('./bench-tour.js?v=20d998c0')).mountBenchTour(),
+  recipes: async () => (await import('./recipes.js?v=20d998c0')).mountRecipes(),
+  calculator: async () => (await import('./calculator.js?v=20d998c0')).mountCalculator(),
+  open: async () => (await import('./overview.js?v=20d998c0')).mountOpenBooks(),
 }
 
 // The same key theme.js reads in the head before the first paint.

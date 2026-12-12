@@ -1,11 +1,11 @@
 // Dedicated Inference Alex specialist panel for /alexandria/recipes/.
 // Reuses the live /api/alexandria/chat SSE proxy with validated context: 'recipes',
 // grounded in live verified GPU recipes and gpu-economics telemetry.
-import { byId, node } from './dom.js?v=81231219'
+import { byId, node } from './dom.js?v=20d998c0'
 import {
   ENDPOINT, MAX_CHARS, MODES, buildPayload, createEphemeralSessionId, detectHeroLocale, liveRate, parseSSE,
   presenceLine, receiptParts, renderRichText,
-} from './hero-chat.js?v=81231219'
+} from './hero-chat.js?v=20d998c0'
 
 export const RECIPE_PROMPTS = Object.freeze({
   'en-US': Object.freeze([

@@ -32,7 +32,7 @@ import {
   ALLOWED_METRICS_FEEDS, MAX_METRICS_BODY_BYTES, hasPrivateLeak, onRequest as metricsOnRequest, validateMetricsFeed,
 } from './functions/api/alexandria/metrics/[[feed]].js'
 import {
-  DRAMA3_USD_PER_AUDIO_HR, DRAMA3_WH_PER_1000_AUDIO_S, FISH_ATTRIBUTION, MAX_SPEECH_BODY_BYTES, MAX_SPEECH_CHARS,
+  VOXCPM2_USD_PER_AUDIO_HR, VOXCPM2_WH_PER_1000_AUDIO_S, DEFAULT_VOICE_ATTRIBUTION, MAX_SPEECH_BODY_BYTES, MAX_SPEECH_CHARS,
   onRequest as speechOnRequest, resetSpeechRateLimitForTests,
 } from './functions/api/alexandria/speech.js'
 import { hash } from './waitlist/lib/shared.js'
@@ -2846,6 +2846,7 @@ test('all three chat locales disclose the published AA estimate and the direct G
   assert.doesNotMatch(text, /\$0\.06\b|\$0\.1485|\$0\.1786/, 'no retired price')
   for (const prompt of [SYSTEM_MSG_EN, SYSTEM_MSG_PT_BR, SYSTEM_MSG_ES]) {
     assert.ok(Object.isFrozen(prompt))
+    assert.match(prompt.content, /openbmb\/VoxCPM2 \(Apache-2\.0\).*48 kHz/)
     assert.match(prompt.content, /24[.,]75[\s\S]*15%[\s\S]*85%[\s\S]*24[.,]71[\s\S]*Luna xhigh[\s\S]*Luna max[\s\S]*28[.,]00/)
     assert.match(prompt.content, /0[.,]0291[\s\S]*SHA-256/)
     assert.doesNotMatch(prompt.content, /beats Luna|25\.0 verified|RTX 5090|RTX PRO 6000|0% (?:launch margin|de margem)|15% fair margin/i)
@@ -2853,10 +2854,6 @@ test('all three chat locales disclose the published AA estimate and the direct G
   }
   for (const fact of [
     'Alex 0.5.0, a serverless-first Rust CLI',
-    'FishAudio Drama 3 as the primary self-hosted assistant voice',
-    'FACL v1.0, first-party assistant use',
-    '40.7 ms plain and 52.1 ms cloned time to first audio',
-    '50.4x real time',
     'attach one picture to a message',
     '/alexandria/recipes/',
   ]) assert.ok(text.includes(fact), fact)
@@ -2868,7 +2865,6 @@ test('all three chat locales disclose the published AA estimate and the direct G
     'A margem do cliente está indefinida e excluída',
     '24,75 no índice Artificial Analysis v5.0.2, autoavaliado e sem verificação',
     'Alex 0.5.0',
-    'FishAudio Drama 3',
     'store: false',
     '/alexandria/recipes/',
   ]) assert.ok(ptText.includes(fact), fact)
@@ -3220,11 +3216,11 @@ test('Real-time cost & energy meter, model-generated energy closing note, and au
   assert.doesNotMatch(ENERGY_NOTE_SYSTEM_PT_BR.content, /RTX\s*5090|PRO\s*6000|CMP\s*170HX/i)
   assert.doesNotMatch(read('./alexandria/hero-chat.js'), /Nada se cria, tudo se transforma|Nothing is created, everything is transformed/)
 
-  // Real-time session meter formatting (Drama 3 with Fish Audio attribution vs browser $0 fallback).
+  // Real-time session meter formatting (VoxCPM2 with attribution vs browser $0 fallback).
   assert.deepEqual(formatMeterParts({
-    costUsd: 0.000042, energyWh: 0.025, co2G: 0.00225, siliconEffPct: 65.1, voiceSeconds: 3.5, voiceSource: 'drama3',
-    attribution: FISH_ATTRIBUTION, locale: 'en-US',
-  }), ['Session', 'Cost $0.000042 (free here)', 'Energy 25.0 mWh', 'BR hydro 2.3 mg CO₂e', 'Silicon 65.1% (34.9% headroom)', 'Voice 3.5s', 'Built with Fish Audio'])
+    costUsd: 0.000042, energyWh: 0.025, co2G: 0.00225, siliconEffPct: 65.1, voiceSeconds: 3.5, voiceSource: 'voxcpm2',
+    attribution: DEFAULT_VOICE_ATTRIBUTION, locale: 'en-US',
+  }), ['Session', 'Cost $0.000042 (free here)', 'Energy 25.0 mWh', 'BR hydro 2.3 mg CO₂e', 'Silicon 65.1% (34.9% headroom)', 'Voice 3.5s', 'openbmb/VoxCPM2 (Apache-2.0)'])
   assert.deepEqual(formatMeterParts({
     costUsd: 0.000019, energyWh: 0.0165, co2G: 0.00148, siliconEffPct: 65.1, voiceSeconds: 2.1, voiceSource: 'browser', locale: 'pt-BR',
   }), ['Sessão', 'Custo $0.000019 (grátis aqui)', 'Energia 16,5 mWh', 'Hidro BR 1,5 mg CO₂e', 'Silício 65,1% (34,9% otimizável)', 'Voz local do navegador ($0)'])
@@ -3362,12 +3358,12 @@ test('Real-time cost & energy meter, model-generated energy closing note, and au
   }
 })
 
-test('Alexandria speech proxy enforces Option A FACL v1.0 isolation, persona voice routing, attribution, and quotas', async () => {
+test('Alexandria speech proxy enforces gateway isolation, persona voice routing, attribution, and quotas', async () => {
   resetSpeechRateLimitForTests()
   const bannedRe = /\b(?:D[1-9]|GTM|rail|lanes?)\b/i
   assert.doesNotMatch(read('./functions/api/alexandria/speech.js'), bannedRe)
 
-  // Option A security lock: llm.automagik.si is NEVER accepted as a Drama 3 TTS upstream!
+  // Gateway isolation: llm.automagik.si is NEVER accepted as a VoxCPM2 TTS upstream!
   assert.equal(resolveSpeechUrl('https://llm.automagik.si/v1'), null)
   assert.equal(resolveSpeechUrl('https://llm.automagik.si/v1/audio/speech'), null)
   assert.equal(resolveSpeechUrl('http://evil.example/v1'), null)
@@ -3460,18 +3456,59 @@ test('Alexandria speech proxy enforces Option A FACL v1.0 isolation, persona voi
     assert.equal(seenInit.headers['X-Alex-License-Scope'], 'product-assistant-voice')
     assert.equal(seenInit.headers.Authorization, `Bearer ${secretKey}`)
     assert.deepEqual(JSON.parse(seenInit.body), {
-      model: 'alex-tts-drama3',
+      model: 'alex-tts-voxcpm2',
       input: text,
       voice: expectedVoice,
       response_format: 'wav',
     })
     assert.equal(res.headers.get('x-alex-voice-persona'), expectedVoice)
-    assert.equal(res.headers.get('x-alex-attribution'), FISH_ATTRIBUTION)
-    assert.equal(res.headers.get('x-alex-tts-wh-per-1000s'), String(DRAMA3_WH_PER_1000_AUDIO_S))
-    assert.equal(res.headers.get('x-alex-tts-usd-per-hr'), String(DRAMA3_USD_PER_AUDIO_HR))
+    assert.equal(res.headers.get('x-alex-attribution'), DEFAULT_VOICE_ATTRIBUTION)
+    assert.equal(res.headers.get('x-alex-tts-wh-per-1000s'), String(VOXCPM2_WH_PER_1000_AUDIO_S))
+    assert.equal(res.headers.get('x-alex-tts-usd-per-hr'), String(VOXCPM2_USD_PER_AUDIO_HR))
     assert.equal(res.headers.get('cache-control'), 'no-store')
     assert.equal((await res.arrayBuffer()).byteLength, wavStub.byteLength)
     assert.match(db.calls[0].key, /^alex_tts:h:[a-f0-9]{64}$/)
+  }
+
+  // Stub get directly because Fetch Headers rejects or trims malformed values.
+  for (const [credit, expected] of [
+    [DEFAULT_VOICE_ATTRIBUTION, DEFAULT_VOICE_ATTRIBUTION],
+    ['  Example Voice (MIT)  ', 'Example Voice (MIT)'],
+    ['x'.repeat(120), 'x'.repeat(120)],
+    ['   ', DEFAULT_VOICE_ATTRIBUTION],
+    ['Voice\r\nInjected: value', DEFAULT_VOICE_ATTRIBUTION],
+    ['Voice\x01', DEFAULT_VOICE_ATTRIBUTION],
+    ['x'.repeat(121), DEFAULT_VOICE_ATTRIBUTION],
+  ]) {
+    const res = await speechOnRequest({
+      request: makeSpeechReq(),
+      env,
+      fetchImpl: async () => ({
+        ok: true, body: wavStub,
+        headers: { get: key => key === 'content-type' ? 'audio/wav' : key === 'x-alex-attribution' ? credit : null },
+      }),
+    })
+    assert.equal(res.headers.get('x-alex-attribution'), expected)
+  }
+
+  for (const [usd, wh, expectedUsd, expectedWh] of [
+    ['0.25', '12.5', '0.25', '12.5'],
+    ['0', '12.5', '0.108', '12.5'],
+    ['0.25', '-1', '0.25', '46.7'],
+    ['Infinity', '12Wh', '0.108', '46.7'],
+  ]) {
+    const res = await speechOnRequest({
+      request: makeSpeechReq({ ip: '203.0.113.204' }),
+      env: { ...env, ALEX_HERO_TTS_MODEL: 'example-voice' },
+      fetchImpl: async (_, init) => {
+        assert.equal(JSON.parse(init.body).model, 'example-voice')
+        return new Response(wavStub, { headers: {
+          'Content-Type': 'audio/wav', 'X-Alex-TTS-USD-Per-Hr': usd, 'X-Alex-TTS-Wh-Per-1000s': wh,
+        } })
+      },
+    })
+    assert.equal(res.headers.get('x-alex-tts-usd-per-hr'), expectedUsd)
+    assert.equal(res.headers.get('x-alex-tts-wh-per-1000s'), expectedWh)
   }
 
   // Non-audio 200 upstream is rejected fail-closed with 502 and never leaks secret.
@@ -3498,7 +3535,7 @@ test('Alexandria speech proxy enforces Option A FACL v1.0 isolation, persona voi
   assert.deepEqual(await ttsRedirect.json(), { error: 'tts_upstream_unavailable' })
 })
 
-test('voice controller plays Drama 3 Web Audio with live level & usage, falling back cleanly to browser speech', async () => {
+test('voice controller plays VoxCPM2 Web Audio with live level & usage, falling back cleanly to browser speech', async () => {
   const usage = []
   const events = []
   let sourceStarted = false
@@ -3545,22 +3582,22 @@ test('voice controller plays Drama 3 Web Audio with live level & usage, falling 
     ttsUsage: info => usage.push(info),
     async synthesize(sentence, locale) {
       if (sentence.includes('fallback')) return null
-      return { buffer: new ArrayBuffer(32), attribution: FISH_ATTRIBUTION, whPer1000s: 1.855, usdPerHr: 0.0151, locale }
+      return { buffer: new ArrayBuffer(32), locale }
     },
   }, mockScope)
 
   assert.equal(v.speak('Oi, eu sou o Aléx.', 'pt-BR', { remote: true }), true)
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(sourceStarted, true)
-  assert.ok(v.level() > 0.5, 'Drama 3 AudioContext analyser drives orb level')
+  assert.ok(v.level() > 0.5, 'VoxCPM2 AudioContext analyser drives orb level')
   finishSource()
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(usage.length, 1)
-  assert.equal(usage[0].source, 'drama3')
+  assert.equal(usage[0].source, 'voxcpm2')
   assert.equal(usage[0].seconds, 2.0)
-  assert.equal(usage[0].attribution, FISH_ATTRIBUTION)
-  assert.ok(Math.abs(usage[0].energyWh - (2 / 1000) * 1.855) < 1e-9)
-  assert.ok(Math.abs(usage[0].costUsd - (2 / 3600) * 0.0151) < 1e-9)
+  assert.equal(usage[0].attribution, DEFAULT_VOICE_ATTRIBUTION)
+  assert.ok(Math.abs(usage[0].energyWh - (2 / 1000) * 46.7) < 1e-9)
+  assert.ok(Math.abs(usage[0].costUsd - (2 / 3600) * 0.108) < 1e-9)
   assert.deepEqual(events, ['speaking', 'off', 'spoken'])
 
   // When synthesize returns null, it falls back seamlessly to browser speech with $0 / 0 Wh usage.
@@ -4765,12 +4802,12 @@ test('Alex-Bench Guided Tour preserves CSP safety, EN/PT-BR/ES SVG flags, clean 
   assert.doesNotMatch(js, /OAB 91%|Revalida 96\.5%|65\.1% lower energy|energy -58%|US\$ 0,00004 reais|\$0,00004 reales|7\/66/i)
   const drawer = html.match(/<details id="methodology-drawer"[\s\S]*?<\/details>/)?.[0]
   assert.ok(drawer, 'keeps collapsible receipts drawer')
-  assert.match(drawer, /live Drama 3 voice reads curated scripts/)
+  assert.match(drawer, /live VoxCPM2 voice reads curated scripts/)
   assert.doesNotMatch(html.replace(drawer, ''), /Drama\s*3|[\u{1F300}-\u{1FAFF}]|~260 Wh/iu)
   assert.ok(html.includes('id="context-tax"'), 'preserves #context-tax deep link anchor')
   assert.ok(html.includes('id="knowledge-areas"'), 'preserves #knowledge-areas deep link anchor')
   assert.ok(html.includes('~300 Wh'), 'Stop 05 bar aligns with 18x (~300 Wh) physical cards')
-  assert.ok(html.includes('Built with Fish Audio'), 'keeps quiet Fish Audio attribution in drawer')
+  assert.ok(html.includes('openbmb/VoxCPM2 (Apache-2.0)'), 'keeps quiet VoxCPM2 attribution in drawer')
   for (const code of ['pt-BR', 'en', 'es']) {
     assert.ok(html.includes(`data-set-lang="${code}"`), `header flag switcher includes ${code}`)
   }
