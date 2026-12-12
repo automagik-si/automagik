@@ -12,8 +12,22 @@ export const cliProviderOf = ref => {
 }
 
 // The agents a Bot's chat can sign in to (#2048): Claude Code and Codex, plus Antigravity's app sign-in.
-// Only the sign-in gates read this; permission, account and usage-limit code keep CLI_NAMES.
+// Sign-in and display-only rows use these names. Account controls still require CLI_NAMES.
 export const SIGN_IN_NAMES = Object.freeze({ ...CLI_NAMES, 'acp-antigravity': 'Antigravity', 'acp-grok': 'Grok Build' })
+// Native rows never acquire terminal, consent, reservation or switch controls from a payload.
+export function accountRows(accounts) {
+  return Object.entries(accounts).flatMap(([id, entry]) => {
+    if (Object.hasOwn(CLI_NAMES, id)) {
+      return entry.authScope === 'isolated' || entry.consent === 'given' || entry.consent === 'carried'
+        ? [[id, entry]] : []
+    }
+    if (Object.hasOwn(SIGN_IN_NAMES, id) && entry.displayOnly === true && entry.signedIn === true && entry.account) {
+      return [[id, { signedIn: true, account: entry.account }]]
+    }
+    return []
+  })
+}
+
 export const signInProviderOf = ref => {
   const provider = typeof ref === 'string' ? ref.split('/')[0] : undefined
   return Object.hasOwn(SIGN_IN_NAMES, provider) ? provider : undefined

@@ -9243,6 +9243,17 @@ var cliProviderOf = (ref) => {
   return Object.hasOwn(CLI_NAMES, provider) ? provider : void 0;
 };
 var SIGN_IN_NAMES = Object.freeze({ ...CLI_NAMES, "acp-antigravity": "Antigravity", "acp-grok": "Grok Build" });
+function accountRows(accounts) {
+  return Object.entries(accounts).flatMap(([id, entry]) => {
+    if (Object.hasOwn(CLI_NAMES, id)) {
+      return entry.authScope === "isolated" || entry.consent === "given" || entry.consent === "carried" ? [[id, entry]] : [];
+    }
+    if (Object.hasOwn(SIGN_IN_NAMES, id) && entry.displayOnly === true && entry.signedIn === true && entry.account) {
+      return [[id, { signedIn: true, account: entry.account }]];
+    }
+    return [];
+  });
+}
 var signInProviderOf = (ref) => {
   const provider = typeof ref === "string" ? ref.split("/")[0] : void 0;
   return Object.hasOwn(SIGN_IN_NAMES, provider) ? provider : void 0;
@@ -28533,7 +28544,7 @@ function CliAccounts({ bot, actions }) {
       setBusy(false);
     }
   };
-  const entries2 = Object.entries(accounts).filter(([id, entry]) => Object.hasOwn(SIGN_IN_NAMES, id) && (entry.displayOnly || entry.authScope === "isolated" || consented(entry)));
+  const entries2 = accountRows(accounts);
   if (!entries2.length) return null;
   const isolated = entries2.some(([, entry]) => entry.authScope === "isolated");
   return (0, import_react52.createElement)(
@@ -57128,7 +57139,7 @@ function createCliLogin({ actions, pollMs = 1500, now = Date.now, timers = globa
     if (live(botId, seq)) setRow(botId, { ...rowOf(botId), ...patch });
   };
   const attemptRows = (provider) => Object.values(snapshot2.rows).filter((row2) => row2.provider === provider && row2.stage === "attempt");
-  const accountRows = (provider) => Object.values(snapshot2.rows).filter((row2) => row2.provider === provider && row2.stage === "account");
+  const accountRows2 = (provider) => Object.values(snapshot2.rows).filter((row2) => row2.provider === provider && row2.stage === "account");
   const offered = /* @__PURE__ */ new Map();
   function leaveAfter(botId, seq, ms) {
     timers.clearTimeout(rowTimers.get(botId));
@@ -57181,7 +57192,7 @@ function createCliLogin({ actions, pollMs = 1500, now = Date.now, timers = globa
   function accountTaken(provider, botId, view) {
     void Promise.resolve().then(() => actions.refreshModels?.()).catch(() => {
     });
-    for (const row2 of accountRows(provider)) {
+    for (const row2 of accountRows2(provider)) {
       setRow(row2.botId, { ...row2, stage: "done", taken: true, account: void 0, busy: false, error: null });
       leaveAfter(row2.botId, row2.seq, DONE_MS);
       const choice = row2.botId === botId ? view?.choice : void 0;

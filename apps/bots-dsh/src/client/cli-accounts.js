@@ -1,6 +1,6 @@
 // Account controls stay in the owner's Bot settings, never in team state or a transcript.
 import { createElement as h, useEffect, useRef, useState } from 'react'
-import { SIGN_IN_NAMES } from './cli-login-model.js'
+import { accountRows, SIGN_IN_NAMES } from './cli-login-model.js'
 import {
   ACCOUNT_RECOVERY_CODE, ACCOUNT_RECOVERY_HINT, ACCOUNT_SHARING_HINT, accountChangeFailure,
 } from '../shared/cli-account.js'
@@ -178,9 +178,7 @@ export function CliAccounts({ bot, actions }) {
       } else setError(accountChangeFailure(error) ?? t('Account change failed. Close other app windows and try again.'))
     } finally { setBusy(false) }
   }
-  const entries = Object.entries(accounts).filter(([id, entry]) => (
-    Object.hasOwn(SIGN_IN_NAMES, id) && (entry.displayOnly || entry.authScope === 'isolated' || consented(entry))
-  ))
+  const entries = accountRows(accounts)
   if (!entries.length) return null
   const isolated = entries.some(([, entry]) => entry.authScope === 'isolated')
   return h('section', { className: 'bt-set-section' },
