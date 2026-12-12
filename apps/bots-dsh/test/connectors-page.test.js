@@ -8,7 +8,7 @@ import { build } from 'esbuild'
 import { CATALOG } from '../src/host/connectors/catalog.js'
 import { genieLampCream, genieLampInk, lamp, omniExpressions, omniMarkCream32, omniMarkInk32, triskleThreeColours32 } from '../src/client/art/inline.js'
 import * as inlineArt from '../src/client/art/inline.js'
-import { OFFICIAL_APPS } from '../src/host/connectors/official.js'
+import { OFFICIAL_APPS, UPSTREAM_SHOWN_IDS } from '../src/host/connectors/official.js'
 
 // jsdom comes from the harness that test/harness-resolve.mjs found, like the dsh packages.
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -640,8 +640,15 @@ test('Apps hides upstream tiles by default and makes chips for enabled categorie
   assert.equal(within(officialTile('Notion'), n => n.props?.className === 'bt-tag').length, 0)
 })
 
-test('Settings Apps excludes Amap from the upstream catalog', () => {
-  assert.ok(!ALL_UPSTREAM.includes('amap'))
+test('Apps hides Amap even with every upstream tile enabled or a direct link', () => {
+  assert.ok(ALL_UPSTREAM.includes('amap'))
+  assert.ok(!UPSTREAM_SHOWN_IDS.includes('amap'))
+  for (const id of [null, 'amap']) {
+    slots.length = 0
+    renderPage({ ...officialPage(), upstream: ALL_UPSTREAM, id })
+    assert.ok(officialTile('Exa'))
+    assert.doesNotMatch(pageText(), /Amap/)
+  }
 })
 
 test('the upstream categories render from catalog.js, after the overlay', () => {
@@ -649,7 +656,7 @@ test('the upstream categories render from catalog.js, after the overlay', () => 
   renderPage({ ...officialPage(), upstream: ALL_UPSTREAM })
   assert.deepEqual(headings(), ['Automagik official', 'Coding agents', ...Object.values(CATEGORY_LABEL)])
   for (const [id, label] of Object.entries(CATEGORY_LABEL)) {
-    const entries = CATALOG.filter(row => row.id !== 'mail' && row.category === id)
+    const entries = CATALOG.filter(row => row.id !== 'mail' && row.id !== 'amap' && row.category === id)
     // Work's preview starts with the mailbox, so one fewer catalog row fits there.
     for (const entry of entries.slice(0, id === 'work' ? 5 : 6)) {
       const tile = officialTile(entry.name)

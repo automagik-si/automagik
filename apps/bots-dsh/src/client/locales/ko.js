@@ -1479,6 +1479,7 @@ export const KO = {
   'Library documentation and code examples': '라이브러리 문서 및 코드 예제',
   'Microsoft product documentation': 'Microsoft 제품 문서',
   'Cloudflare product documentation': 'Cloudflare 제품 문서',
+  'Maps, places, and routes in China': '중국 지도, 장소 및 경로',
   'Read and send email over IMAP and SMTP': 'IMAP 및 SMTP로 이메일 읽기 및 보내기',
   'IMAP host': 'IMAP 서버',
   'SMTP host': 'SMTP 서버',

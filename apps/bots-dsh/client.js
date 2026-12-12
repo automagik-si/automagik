@@ -4635,6 +4635,7 @@ var ZH2 = {
   "Library documentation and code examples": "库文档和代码示例",
   "Microsoft product documentation": "微软产品文档",
   "Cloudflare product documentation": "Cloudflare 产品文档",
+  "Maps, places, and routes in China": "中国地图、地点和路线",
   "Read and send email over IMAP and SMTP": "通过 IMAP 和 SMTP 收发邮件",
   "IMAP host": "IMAP 服务器",
   "SMTP host": "SMTP 服务器",
@@ -29876,6 +29877,11 @@ var MslearnMark = () => svg(
   (0, import_react55.createElement)("rect", { x: 2.5, y: 12.75, width: 8.75, height: 8.75, fill: "#00A4EF" }),
   (0, import_react55.createElement)("rect", { x: 12.75, y: 12.75, width: 8.75, height: 8.75, fill: "#FFB900" })
 );
+var AmapMark = mark2(
+  path("M20.6 3.4L2.4 11.9l6.7 2.5L20.6 3.4Z", "#42A5F5"),
+  path("M20.6 3.4L9.1 14.4l1.1 5.8 3.2-3.7 7.2-13.1Z", "#1565C0"),
+  path("M20.6 3.4l-7.2 13.1 4.8 3.9 2.4-17Z", "#1E88E5")
+);
 var envelope = (fill3) => mark2(
   path("M3.2 5.2h17.6c.7 0 1.3.4 1.6 1L12 13.4 1.6 6.2c.3-.6.9-1 1.6-1Z", fill3),
   path("M1.6 8.2l9.7 6.7a1.2 1.2 0 0 0 1.4 0l9.7-6.7v8.6a2 2 0 0 1-2 2H3.6a2 2 0 0 1-2-2V8.2Z", fill3)
@@ -29900,6 +29906,7 @@ var MARKS = {
   deepwiki: DeepwikiMark,
   context7: Context7Mark,
   mslearn: MslearnMark,
+  amap: AmapMark,
   mail: EnvelopeBlue,
   "mail-163": EnvelopeRed,
   "mail-126": EnvelopeRed,
@@ -48256,7 +48263,7 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
     state: accounts.length > 0 ? "ready" : (mail.pending?.length ?? 0) > 0 ? "connecting" : "off",
     account: accounts.length === 1 ? accounts[0].address : accounts.length > 1 ? t("{count} accounts", { count: accounts.length }) : null
   };
-  const apps = [mailbox, ...(data.connectors ?? []).filter((c) => c.id !== "mail")];
+  const apps = [mailbox, ...(data.connectors ?? []).filter((c) => c.id !== "mail" && c.id !== "amap")];
   const allowed2 = new Set(upstream);
   const mailAllowed = allowed2.has("mail");
   const tiles = apps.filter((app) => app.custom === true || allowed2.has(app.id));

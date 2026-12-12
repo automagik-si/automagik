@@ -1457,6 +1457,7 @@ export const JA = {
   "Library documentation and code examples": "ライブラリのドキュメントとコード例",
   "Microsoft product documentation": "Microsoft 製品ドキュメント",
   "Cloudflare product documentation": "Cloudflare 製品ドキュメント",
+  "Maps, places, and routes in China": "中国国内の地図、スポット、ルート検索",
   "Read and send email over IMAP and SMTP": "IMAP と SMTP でメールを送受信",
   "IMAP host": "IMAP サーバー",
   "SMTP host": "SMTP サーバー",

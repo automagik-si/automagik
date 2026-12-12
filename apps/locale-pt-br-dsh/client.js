@@ -3478,6 +3478,7 @@ const pack = createPack({
     "Mailbox": "Caixa de e-mail",
     "Make an app-level token with connections:write.": "Crie um token no nível do app com connections:write.",
     "Manage rules": "Gerenciar regras",
+    "Maps, places, and routes in China": "Mapas, lugares e rotas na China",
     "Memory tidy": "Organização da memória",
     "Microsoft product documentation": "Documentação dos produtos da Microsoft",
     "Models and API keys": "Modelos e chaves de API",
