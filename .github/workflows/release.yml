@@ -4,6 +4,8 @@ name: Release
 # whole repository (3.N, semver 3.N.0, N one above the last release: scripts/version.ts),
 # committed and tagged `v<version>` on dev, published as the GitHub release `v<version>` with
 #
+#   automagik-gate-<version>.tgz          the standalone gate and locked dependencies
+#   automagik-dsh-runtime-<version>.tgz   the patched Linux x64 runtime, pnpm and package tools
 #   automagik-bots-dsh-<version>.tgz      the Bot team (npm pack of apps/bots-dsh)
 #   automagik-welcome-dsh-<version>.tgz   the welcome and Connect AI (apps/welcome-dsh)
 #   automagik-locale-pt-br-dsh-<version>.tgz   Brazilian Portuguese for DSH (apps/locale-pt-br-dsh)
@@ -437,6 +439,7 @@ jobs:
           done
           bun scripts/release-plugins.ts release "${VERSION}" "${SHA}" > release/plugins.json
           cat release/plugins.json
+          env -u GH_TOKEN node scripts/pack-host.mjs release "${VERSION}"
           (cd release && sha256sum -- * > PLUGINS.SHA256SUMS)
 
       - name: Pack the roles
@@ -631,7 +634,7 @@ jobs:
           mkdir -p lane
           bun scripts/lane.ts manifest release/plugins.json "${base}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" release/addons.json > lane/lane.json
           bun scripts/lane.ts sign lane/lane.json > lane/lane.json.sig
-          bun scripts/lane.ts verify lane/lane.json lane/lane.json.sig
+          bun scripts/lane.ts verify lane/lane.json lane/lane.json.sig release
           # A welcome of this version installs nothing without this lane: a transient error gets
           # two more tries, 10 s and then 20 s later, before the cut fails.
           tries=0

@@ -22,6 +22,11 @@ For Automagik's plugins the URLs are:
 `publicKey` in PEM (SPKI). A consumer pins them in its code. Two keys may be listed at once
 while one is rotated.
 
+Package releases also sign `host.gate`, `host.runtime`, `host.serverPlugins`, the target platform,
+required tools and bundled versions. These are separate from the desktop plugin inventory.
+See [Signed package hosts](../docs/upgrade.md#signed-package-hosts) for verification,
+first install, key rotation, replay protection and rollback.
+
 ## lane.json, schemaVersion 1
 
 ```json

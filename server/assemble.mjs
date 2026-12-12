@@ -180,18 +180,7 @@ export function applyRuntimePatches(runtimeDir, patchesDir = PATCHES_SOURCE) {
   return results
 }
 
-export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2', revision = 'unknown', repository = 'https://github.com/automagik-si/automagik', kind = 'release', event = '', manifest = '', fetchExternal = fetchExternalPlugins }) {
-  const input = { kind, event, revision, manifest, repository, version }
-  const source = validateInput(input)
-  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`not a release version: ${version}`)
-  if (compareRelease(version, ADAPTER_SINCE) < 0) {
-    throw new Error(`the image needs ${ADAPTER} ${ADAPTER_SINCE} or later (RFC 0038 delivery 1); release ${version} is older`)
-  }
-  if (kind === 'checkout') verifyCheckoutDirectory(join(HERE, 'checkout-input'), input)
-  const runtimeDir = join(out, 'runtime')
-  const dshHome = join(out, 'dsh-home')
-  const installDir = profileDirOf(dshHome)
-  rmSync(out, { recursive: true, force: true })
+export function assembleRuntime(runtimeDir, dsh) {
   mkdirSync(runtimeDir, { recursive: true })
 
   const runtimePackage = readJson(join(RUNTIME_SOURCE, 'package.json'))
@@ -214,6 +203,23 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
   // The same carried patches the desktop runtime applies, to the same pinned packages: this
   // image serves the web app, so the index cache policy is the one the desktop's patch sets.
   applyRuntimePatches(runtimeDir)
+
+  return { installedDsh, installedPnpm }
+}
+
+export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2', revision = 'unknown', repository = 'https://github.com/automagik-si/automagik', kind = 'release', event = '', manifest = '', fetchExternal = fetchExternalPlugins }) {
+  const input = { kind, event, revision, manifest, repository, version }
+  const source = validateInput(input)
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`not a release version: ${version}`)
+  if (compareRelease(version, ADAPTER_SINCE) < 0) {
+    throw new Error(`the image needs ${ADAPTER} ${ADAPTER_SINCE} or later (RFC 0038 delivery 1); release ${version} is older`)
+  }
+  if (kind === 'checkout') verifyCheckoutDirectory(join(HERE, 'checkout-input'), input)
+  const runtimeDir = join(out, 'runtime')
+  const dshHome = join(out, 'dsh-home')
+  const installDir = profileDirOf(dshHome)
+  rmSync(out, { recursive: true, force: true })
+  const { installedDsh, installedPnpm } = assembleRuntime(runtimeDir, dsh)
 
   say(`fetching profile plugins at ${version}`)
   mkdirSync(installDir, { recursive: true })

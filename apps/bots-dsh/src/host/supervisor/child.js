@@ -1,9 +1,12 @@
 import { execFile, spawn } from 'node:child_process'
+import { chmodSync, lstatSync, mkdirSync, rmSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { isIP } from 'node:net'
 import { constants } from 'node:os'
 import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
 import { promisify } from 'node:util'
+import { writeBytesAtomic } from './store.js'
 
 const CHILD_STOP_MS = 30_000
 const LAUNCH_URL = /dsh web: (https?:\/\/\S*token=\S+)/
@@ -87,11 +90,24 @@ export async function forwardChildOutput(input, output, onLaunchUrl, onLine) {
 }
 
 export function startChild([node, ...args], env, onExit, hooks = {}) {
+  const view = env.AUTOMAGIK_LAUNCH_DIR
+  if (view) {
+    if (!isAbsolute(view)) throw new Error('Expected an absolute launch directory')
+    mkdirSync(view, { recursive: true, mode: 0o700 })
+    const info = lstatSync(view)
+    if (!info.isDirectory() || info.uid !== process.getuid()) throw new Error('Invalid launch directory')
+    chmodSync(view, 0o700)
+    rmSync(join(view, 'launch-url'), { force: true })
+  }
   const processChild = spawn(node, args, { env, stdio: ['inherit', 'pipe', 'pipe'] })
   const child = { launchUrl: null, listener: localListener(args.slice(1)), result: null, expectedExit: false }
   let stopping
   const capture = url => {
-    if (child.launchUrl !== null) return
+    if (child.launchUrl !== null || child.result || child.expectedExit) return
+    if (view) {
+      try { writeBytesAtomic(join(view, 'launch-url'), url + '\n') }
+      catch { processChild.kill('SIGTERM'); return }
+    }
     child.launchUrl = url
     try { hooks.onLaunchUrl?.(url) } catch {}
     return child.onLaunchUrl?.()

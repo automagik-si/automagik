@@ -136,8 +136,8 @@ const INSTALL_FIELDS = ['name', 'dependencies', 'peerDependencies', 'optionalDep
 // The server image (server/: the automagik-web Dockerfile, its build, smoke, scan and
 // entrypoint) is built, scanned and published to ghcr.io by its own workflow
 // (.github/workflows/server-image.yml); no release carries it as an asset (that workflow only
-// adds server-image.json, the pushed image's digest, to the content release), so a server-only
-// change cuts no release. It installs plugins from a pinned release, not from this checkout.
+// adds server-image.json, the pushed image's digest, to the content release), so image-only
+// changes cut no release. HOST_FILES below also ship as package assets.
 // herdr/NOTICE never ships: pack.mjs archives only PACK_MODS and the layout files.
 // The Unfold plugins left this repository for Unfold's own, whose release ships them (RFC 0020).
 // Their apps/unfold- entry stays for good, as a guard: the release measures every path changed since
@@ -298,6 +298,7 @@ export interface Lane {
   /** The desktop release line these plugins run on: an app of another 3.N waits for its own. */
   base: string;
   plugins: LanePlugin[];
+  host?: ReturnType<typeof hostAssets>;
   /** The profile's add-ons at this release's pins (LANE_ADDONS), tarballs on the same release. */
   addons?: LanePlugin[];
 }
@@ -320,7 +321,10 @@ export function sequenceOf(version: string): number {
 
 const LOCKFILE = /(^|\/)(bun\.lock|package-lock\.json|pnpm-lock\.yaml)$/;
 // The pack build is the one herdr/scripts/ file that ships through; everything else there never ships.
-const neverShipped = (path: string) => !HERDR_SHIPPING_SCRIPTS.test(path) && (path === 'marketplace/automagik.json' || NEVER_SHIPPED.some(pattern => pattern.test(path)));
+// The image still ships independently. Changes to files also packed for package hosts
+// need a plugin cut even when no desktop code changed.
+const HOST_FILES = /^server\/(?:gate(?:-[\w-]+)?\.mjs|(?:lib|host-install|host-run|toolchain|profile-(?:state|update|lock|multiuser)|plugin-payload)\.mjs|package\.json|bun\.lock)$/;
+const neverShipped = (path: string) => !HOST_FILES.test(path) && !HERDR_SHIPPING_SCRIPTS.test(path) && (path === 'marketplace/automagik.json' || NEVER_SHIPPED.some(pattern => pattern.test(path)));
 
 /**
  * A file inside a plugin that its package does not carry (not in its package.json `files`), such
@@ -409,7 +413,7 @@ export function kindOf(
   if (changed.length === 0) return 'full';
   for (const path of changed) {
     if (neverShipped(path) || inert(path) || HERDR.test(path) || POCKET.test(path) || METER.test(path) || AM.test(path)) continue;
-    if (SERVER_PLUGINS.some(name => path.startsWith(`apps/${name}/`))) continue;
+    if (HOST_FILES.test(path) || SERVER_PLUGINS.some(name => path.startsWith(`apps/${name}/`))) continue;
     const plugin = PLUGINS.find(name => path.startsWith(`apps/${name}/`));
     if (!plugin) return 'full';
     const inside = path.slice(`apps/${plugin}/`.length);
@@ -523,6 +527,62 @@ export function packAddons(into: string, profile = JSON.parse(readFileSync(join(
   }
   writeFileSync(join(dir, 'addons.json'), `${JSON.stringify(addons, null, 2)}\n`);
   return addons;
+}
+
+type Archive = Pick<LanePlugin, 'url' | 'size' | 'sha256' | 'integrity'>;
+
+function archive(dir: string, version: string, file: string): Archive {
+  if (!/^[\w.-]+\.tgz$/.test(file)) throw new Error('Invalid lane archive name');
+  const bytes = readFileSync(join(dir, file));
+  return {
+    url: `${DOWNLOADS}v${version}/${file}`, size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    integrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}`,
+  };
+}
+
+export function hostAssets(plugins: ReleasePlugins, dir: string, engines: (name: string) => string) {
+  const { version, packages } = plugins;
+  const pins = JSON.parse(readFileSync(join(ROOT, 'apps/desktop/runtime/package.json'), 'utf8')).dependencies;
+  const dsh = pins['@deepseek-ai/dsh'] as string;
+  const { HERDR_CORE_VERSION, HERDR_CORE_SHA256 } = createRequire(import.meta.url)('../server/toolchain.mjs');
+  const serverPlugins = SERVER_PLUGINS.map(id => {
+    const name = `@automagik/${id}`;
+    const entry = packages[name];
+    if (entry?.version !== version) throw new Error(`Missing server package ${name}`);
+    return { name, version, engines: { dsh: engines(name) }, ...archive(dir, version, entry.file) };
+  });
+  return {
+    platform: 'linux-x64',
+    requires: {
+      node: '>=24.9.0', glibc: '>=2.39', tar: '>=1.34', gzip: '>=1.12',
+      herdrCore: { version: HERDR_CORE_VERSION, sha256: HERDR_CORE_SHA256 },
+    },
+    bundled: { pnpm: pins.pnpm as string, dsh },
+    gate: archive(dir, version, `automagik-gate-${version}.tgz`),
+    runtime: { ...archive(dir, version, `automagik-dsh-runtime-${version}.tgz`), engines: { dsh } },
+    serverPlugins,
+  };
+}
+
+/** Called only after verifying the signature. Unsigned checksum files cannot confer trust. */
+export function verifyArchives(lane: Lane, dir: string) {
+  if (!lane.host) throw new Error('No signed host package');
+  const { gate, runtime, serverPlugins } = lane.host;
+  const plugins = [...lane.plugins, ...serverPlugins, ...(lane.addons ?? [])];
+  for (const plugin of plugins) {
+    if (!Bun.semver.satisfies(runtime.engines.dsh, plugin.engines.dsh)) {
+      throw new Error(`${plugin.name} needs DSH ${plugin.engines.dsh}`);
+    }
+  }
+  for (const entry of [gate, runtime, ...plugins]) {
+    const file = entry.url.split('/').at(-1)!;
+    const actual = archive(dir, lane.version, file);
+    if (actual.url !== entry.url || actual.size !== entry.size ||
+      actual.sha256 !== entry.sha256 || actual.integrity !== entry.integrity) {
+      throw new Error(`${file}: signed archive mismatch`);
+    }
+  }
 }
 
 /** lane.json for a release: its plugins.json, each tarball's sha256 and its engines, and its add-ons. */
@@ -746,12 +806,16 @@ if (import.meta.main) {
     const addons = addonsFile ? (JSON.parse(readFileSync(addonsFile, 'utf8')) as Record<string, LaneAddon>) : {};
     const plugins = JSON.parse(readFileSync(file, 'utf8')) as ReleasePlugins;
     const engines = (name: string) => {
-      const dir = PLUGINS.find(plugin => name === `@automagik/${plugin}`);
+      const dir = [...PLUGINS, ...SERVER_PLUGINS].find(plugin => name === `@automagik/${plugin}`);
       const range = dir ? (JSON.parse(readFileSync(join(ROOT, 'apps', dir, 'package.json'), 'utf8')).engines?.dsh as string | undefined) : undefined;
       if (!range) throw new Error(`${name} declares no engines.dsh`);
       return range;
     };
-    console.log(JSON.stringify(manifest(plugins, { base, issuedAt, dir: join(file, '..'), engines, addons }), null, 2));
+    const dir = dirname(file);
+    const lane = manifest(plugins, { base, issuedAt, dir, engines, addons });
+    lane.host = hostAssets(plugins, dir, engines);
+    verifyArchives(lane, dir);
+    console.log(JSON.stringify(lane, null, 2));
   } else if (command === 'pack-roles'
     && ((args.length === 4 && args[3] === '--no-predecessor') || (args.length === 7 && args[3] === '--predecessor'))) {
     const [dir, version, sha, , file, signature, previousVersion] = args;
@@ -797,9 +861,10 @@ if (import.meta.main) {
     const key = process.env.PLUGIN_LANE_KEY;
     if (!key) throw new Error('PLUGIN_LANE_KEY is not set');
     console.log(signLane(readFileSync(args[0]), key));
-  } else if (command === 'verify' && args.length === 2) {
+  } else if (command === 'verify' && (args.length === 2 || args.length === 3)) {
     const keys = JSON.parse(readFileSync(join(ROOT, 'plugin-lane', 'keys.json'), 'utf8')).keys;
     const lane = verifyLane(readFileSync(args[0]), readFileSync(args[1], 'utf8'), keys);
+    if (args[2]) verifyArchives(lane, args[2]);
     console.log(`lane ${lane.version} (sequence ${lane.sequence}) is signed by ${lane.keyId}`);
   } else if (command === 'verify-roles' && args.length === 3) {
     const [file, signature, version] = args;
@@ -817,7 +882,7 @@ if (import.meta.main) {
     if (byId.size) throw new Error('roles.json: catalog omits a staged role package');
     console.log(`roles.json for ${catalog.version} is signed by ${catalog.keyId}`);
   } else {
-    console.error('usage: bun scripts/lane.ts kind <last-full-tag> [<last-tag>] | ships <last-tag> | herdr <last-tag> | pocket <tag> | pocket-since <last-tag> [<lane-version>] | meter <tag> | meter-since <last-tag> [<lane-version> [<prerelease-tag>...]] | next-patch | pack-addons <dir> | manifest <plugins.json> <base> <issuedAt> [addons.json] | pack-roles <dir> <version> <sha> [--predecessor <roles.json> <roles.json.sig> <tag-version> | --no-predecessor] | check-roles [<sha>] | stamp-bundled-solver <version> | roles-manifest <version> <issuedAt> [<dir>] | sign <file> | verify <lane.json> <lane.json.sig> | verify-roles <roles.json> <roles.json.sig> <version>');
+    console.error('usage: bun scripts/lane.ts kind <last-full-tag> [<last-tag>] | ships <last-tag> | herdr <last-tag> | pocket <tag> | pocket-since <last-tag> [<lane-version>] | meter <tag> | meter-since <last-tag> [<lane-version> [<prerelease-tag>...]] | next-patch | pack-addons <dir> | manifest <plugins.json> <base> <issuedAt> [addons.json] | pack-roles <dir> <version> <sha> [--predecessor <roles.json> <roles.json.sig> <tag-version> | --no-predecessor] | check-roles [<sha>] | stamp-bundled-solver <version> | roles-manifest <version> <issuedAt> [<dir>] | sign <file> | verify <lane.json> <lane.json.sig> [archive-dir] | verify-roles <roles.json> <roles.json.sig> <version>');
     process.exit(2);
   }
 }

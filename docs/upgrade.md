@@ -5,18 +5,160 @@ one command, without hand-editing a version or copying steps out of a stale runb
 version-agnostic: the target is whatever `releases/latest` says today (or `--to <tag>`).
 
 This document is the repeatable form of the one-off `3.41.0 -> 3.48.0` runbook. It targets a
-host laid out like `cadu` (the production instance): the DSH runtime under
+host with the DSH runtime under
 `~/prod/automagik/releases/<version>/runtime`, the `runtime` symlink beside it, the `web` DSH
 profile under `~/.automagik/web/dsh/profiles/web`, and the `automagik-web.service` system unit.
 
 > An upgrade is a **host** change, not a repository change. Updating this checkout does nothing
 > to an installed instance: the instance consumes release artifacts only.
 
-## TL;DR
+## Signed package hosts
+
+A plugin or full release carries a Linux x64 package set. Other release kinds leave the
+plugin lane unchanged. A package host has a privileged service manager and one service
+account. These instructions cover a single-user web profile. The separate multiuser adapter
+is signed under `host.serverPlugins` and stays outside the desktop plugin list.
+
+### Trust and download
+
+1. Pin [the publisher's public keys](../plugin-lane/keys.json) from an independently
+   authenticated Automagik checkout when provisioning the host. Never trust a key supplied
+   beside a download. The release process takes no private key into the package build.
+   Test signers are ephemeral and trusted only in isolated fixture directories.
+2. Fetch [the rolling lane and detached signature](../plugin-lane/README.md). Verify Ed25519
+   over the original bytes before trusting any fields. Require schema 1, publisher
+   `automagik`, the expected repository and a strictly newer sequence than the last committed
+   one. Equal is a no-op for package updates. A lower value is refused. A refused preflight
+   does not advance the sequence. Recovery reuses local records and never treats the previous
+   release as a new lane. Keep the sequence through a key change.
+3. Read `host.platform`, `host.requires` and `host.bundled` before downloading. The host supplies
+   Node, glibc, GNU tar, gzip and the specified Herdr core build. Check its archive against
+   `requires.herdrCore.sha256`. DSH and pnpm ship together. Use the DSH version in
+   `host.runtime.engines.dsh` for each selected plugin's `engines.dsh` check.
+4. Fetch the exact URLs in `host.gate`, `host.runtime`, `plugins`, `host.serverPlugins` and
+   `addons`. Verify size, SHA-256 and SHA-512 integrity before extracting. Keep the signed pair
+   with the downloads. The unsigned `PLUGINS.SHA256SUMS` is a transport check only.
+   From a trusted checkout, `bun scripts/lane.ts verify "$dist/lane.json" "$dist/lane.json.sig" "$dist"`
+   verifies the signature and every archive. Omitting the directory checks only the signature.
+5. For rotation, first distribute an authenticated key list containing both keys, then switch
+   signers and retire the old key after clients have updated. A host offline through the overlap
+   must stop on an unknown signer. Refresh the trust bundle and supervisor through the original
+   authenticated provisioning channel before retrying. Do not clear the sequence or disable checks.
+
+### First install
+
+**As root**, create a private staging directory on the release filesystem. Extract
+`automagik-gate-<version>.tgz` under `gate/` and `automagik-dsh-runtime-<version>.tgz` alongside
+it. The latter contains `runtime/`. Publish the complete directory with a rename to
+`$base/releases/$version` and atomically replace `$base/runtime` with a symlink to that release's
+runtime. After interruption reverify and discard only the incomplete staging directory.
+Keep verified code root-owned and readable by the service account. Keep Cloud settings in the
+service manager. Run the gate in its own service under the same uid as DSH, isolated so DSH
+cannot read its environment or write its code. Bind the private launch directory read-only at
+`/dsh-view` in the gate service. Use [Cloud mode](../server/README.md) and the existing
+`POST /_gate/cloud/open` exchange. Start `gate/server/gate-entrypoint.mjs` with Node IPC enabled.
+
+**As the service user**, start with a private data directory and an absent `$DSH_HOME`.
+Set `AUTOMAGIK_BOTS_HOME` to the persistent team folder, `AUTOMAGIK_LAUNCH_DIR` to a dedicated
+private folder outside the profile, `XDG_RUNTIME_DIR` to a short private runtime path and
+`AUTOMAGIK_CORE` to the absolute Herdr core executable. Set the absolute
+`AUTOMAGIK_HOST_CLIENT` described below. Supply model access separately. The first install
+needs the package registry for dependencies. Use absolute paths throughout.
+
+```sh
+export DSH_HOME="$data/dsh" AUTOMAGIK_BOTS_HOME="$data/bots"
+export AUTOMAGIK_LAUNCH_DIR="$data/launch" AUTOMAGIK_LOCAL_UPDATES=1
+export PATH="$base/runtime/node_modules/.bin:$PATH"
+node "$base/runtime/server/host-install.mjs" "$DSH_HOME" "$dist"
+exec node "$base/runtime/server/host-run.mjs" run "$base/runtime"
+```
+
+The installer verifies the signed lane again, installs the selected plugins via `dsh plugin`,
+self-checks the supervisor and publishes the home by rename. Repeat after interruption.
+A matching completed install is left alone. An existing different home is refused. Use
+`direct` instead of `run` to start without update support. Direct startup refuses unresolved
+recovery. Both modes run a private core, clear the previous launch file before each spawn,
+write the new file with mode 0600 in a 0700 folder, and wait for the host's readiness probe.
+Use a service cgroup with `KillMode=control-group` and a stop timeout of at least 45 seconds.
+Expose Open only after `automagik-host: ready`. Restrict DSH to loopback port 3081.
+
+### Host service interface
+
+The host supplies a local IPC client. It runs unprivileged with a minimal PATH. Its peer must
+authenticate the service, independently verify lane and archive bytes, reject arbitrary paths
+and stale requests, and persist idempotent decisions by request ID. Keep its state outside the
+service user's writable directories. Commands exit zero on success. No settings, cookies or
+launch URLs belong in arguments or output.
+
+* `ready SESSION` checks the serving gate and a signed-in tool chat for this workspace.
+  A nonzero exit or a 60-second timeout stops startup. The host supplies this check because
+  it owns the sign-in flow.
+* Other calls use `ACTION REQUEST_ID FROM TO LANE_SHA256`. The digest identifies the exact
+  signed JSON. Each call has a 45-second deadline. Cache verified downloads before a request.
+* `check` runs the verified candidate's `node gate/server/gate-check.mjs settings` with the
+  workspace's Cloud environment and no network. It requires Cloud mode, including a valid
+  origin and enabled gate. An empty environment, Access mode and incomplete settings fail
+  before work is held. The old set continues serving. After correction use a fresh request ID.
+* `prepare` reserves space and publishes the verified immutable release under
+  `$base/releases/$TO` without changing the running set. Retain the old runtime and gate.
+  The supervisor stages plugins using the candidate's DSH and pnpm.
+* `activate` switches the runtime link and gate to the prepared release while DSH is stopped.
+  `restore` restores both from local storage even if activation stopped halfway. Both must be
+  repeatable without network and return only once the requested set is selected.
+* `health` and `health-previous` verify the identity of the running gate for TO and FROM
+  respectively. Send `{ "type": "gate-health", "id": "<fresh UUID>" }` over its private Node
+  IPC channel and require the matching reply with `ok: true`. The gate rechecks its Cloud
+  settings and exchanges the current launch file with loopback DSH, bypassing its cookie cache.
+  The standalone `gate-check.mjs health` checks the same inputs without proving process identity.
+
+### Request, verdict and retention
+
+With the supervised service running, request a version without a leading v. Generate a fresh
+UUID per operation and reuse it for retries of the same request.
+
+```sh
+node "$DSH_HOME/profiles/web/node_modules/@automagik/bots-dsh/src/host/local-update.js" \
+  "$DSH_HOME/profiles/web" "$version" "$request_id"
+```
+
+The result acknowledges admission only. The live team uses the same check, hold and start as
+Settings. The supervisor rechecks the exact lane digest and records the request ID and a
+separate run ID in `$DSH_HOME/update/web/state.json`. No caller can select a URL or key.
+A timeout has an unknown outcome. Check the record before issuing another request.
+A concurrent, repeated, stale or off-lane request is refused. Package mode does not reinstall
+equal versions.
+
+The durable `healthy` verdict commits the serving set. A failed current-record write rolls
+back. A failed verdict publication stops the supervisor for recovery. On restart an interrupted
+package trial without a healthy verdict rolls back, even after the current record changed.
+A completed verdict keeps its set. Failed previous health leaves work held in `manualRecovery`.
+See the recovery procedures below.
+
+Versioned downloads have no scheduled expiry in this lane. Keep the active and previous host
+releases locally through every trial. On a 20 GiB volume, budget space for both, a complete
+staging copy, profile dependencies and recovery data. Refuse `prepare` before switching when
+space is insufficient. Profile staging also checks free space before publishing installer inputs.
+With the service stopped, run the following as the service user.
+
+```sh
+node "$DSH_HOME/update/web/supervisor/current/supervisor/main.js" reclaim \
+  --dsh-home "$DSH_HOME" --profile web
+```
+
+Reclaim takes the supervisor lock, refuses unresolved runs, self-checks the installed copies
+and removes obsolete version directories only. Keep the previous installer and snapshot,
+both supervisor slots, all `rollback-data/<runId>/`, request history and manual backups.
+These have no automatic expiry. Root can remove unused download caches after verification
+and obsolete host releases after checking the live, kept and pending identities. Never remove
+a runtime needed for offline restore. Remove abandoned bootstrap scratch siblings
+`$DSH_HOME.install-*` only while installation is stopped.
+
+## Manual upgrade
 
 ```sh
 # from an SSH shell on the host, as the service user
 cd ~/workspace/repos/automagik
+export AUTOMAGIK_UPGRADE_PUBLIC_URL=https://workspace.example.org/
 bun scripts/upgrade.ts --check      # read-only: current vs latest, signature, tarballs, engines
 bun scripts/upgrade.ts --dry-run    # print every step and command; change nothing
 bun scripts/upgrade.ts              # upgrade to the latest release
@@ -42,7 +184,7 @@ YAML in shell. The host has Bun 1.3.x; the script needs Bun >= 1.2.21 (`Bun.YAML
 
 ## What an upgrade is
 
-A release carries plugin tarballs and their manifests, not a full host image:
+The manual tool handles these pieces of a release. Use the package supervisor above for a coordinated gate switch.
 
 | Piece | Where it lives | What this script does |
 |---|---|---|
@@ -91,8 +233,7 @@ gh api repos/automagik-si/automagik/releases/latest --jq .tag_name
 - Every downloaded tarball against its line in `PLUGINS.SHA256SUMS`.
 - The lane's per-plugin `sha256` and `sha512` `integrity` against the download, and against
   `plugins.json`.
-- `engines.dsh` against the installed DSH version (`Bun.semver`). A release that needs a newer
-  DSH fails loudly here instead of booting a broken profile.
+- `engines.dsh` against the signed runtime version (`Bun.semver`), or the installed DSH for an older lane without host assets.
 
 ### 3. Back up before touching anything
 
@@ -123,21 +264,16 @@ agent jobs) stops. This is the start of the downtime.
 
 ### 5. Stage the runtime and swap the symlink atomically
 
-- If `releases/<version>/runtime` already exists and is a valid DSH tree, it is reused.
-- If the release ships a runtime asset (`*runtime*.tgz`, `*.tar.gz`, `*.tar.zst`), it is
-  downloaded, checked against `SHA256SUMS` when present, and extracted.
-- Otherwise the live runtime is carried forward unchanged into `releases/<version>/runtime` —
-  which is how a plugin-only release like `3.49.0` is installed.
-- The new tree is checked to be a real `node_modules/@deepseek-ai/dsh` runtime.
+- For a signed host release, extract the verified runtime into a fresh staging folder and
+  check the installed DSH package version against the signed version. An existing destination
+  is refused. Keep the live runtime in place until verification succeeds.
+- Legacy lanes without host metadata carry the installed DSH forward.
 - `runtime` is repointed with a fresh temp symlink and `mv -T`, so it is never half-updated:
 
   ```sh
   ln -s .../releases/<version>/runtime .../.runtime-next-<stamp>
   sudo mv -T .../.runtime-next-<stamp> .../runtime
   ```
-
-A DSH version bump (a runtime artifact the release does not carry) is out of scope today: the
-engines check refuses a release the installed DSH cannot run.
 
 ### 6. Re-add every release tarball this profile installs
 
@@ -176,7 +312,7 @@ The script restarts the unit and fails the upgrade unless:
 - `systemctl is-active automagik-web` is `active` and the `MainPID` changed;
 - `http://127.0.0.1:8080/` answers (the auth fence: `401` unauthenticated, `200` with a browser
   cookie — both count as healthy; `000`/5xx/exception does not);
-- `https://ia.escoladofluxo.com/` answers through Caddy (`200`/`401`; TLS and the reverse proxy
+- `$AUTOMAGIK_UPGRADE_PUBLIC_URL` answers through Caddy (`200`/`401`; TLS and the reverse proxy
   are up);
 - every re-added package reports the target version on disk and in the profile pin;
 - every installed plugin that exposes a client bundle has one and is enabled in the composed
@@ -495,7 +631,7 @@ sudo systemctl start automagik-web
 
 # 4. smoke
 curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/
-curl -sS -o /dev/null -w '%{http_code}\n' https://ia.escoladofluxo.com/
+curl -sS -o /dev/null -w '%{http_code}\n' $AUTOMAGIK_UPGRADE_PUBLIC_URL
 jq -r '.version' "$DSH_HOME/profiles/web/node_modules/@automagik/bots-dsh/package.json"
 ```
 
