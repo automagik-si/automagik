@@ -89,9 +89,9 @@ Automagik is a modular family — start with one project or bring them together:
 | **[Alexandria](https://github.com/automagik-si/alexandria)** | Open Intelligence unified model (`alex`), live benchmarks, Open Books & verified consumer-GPU recipes | [automagik-si/alexandria](https://github.com/automagik-si/alexandria) | [automagik.si/alexandria](https://automagik.si/alexandria/) |
 | **[Workit](https://github.com/automagik-si/workit)** | Safe Google Workspace CLI (`wk`) & hosted [Streamable HTTP MCP server](https://workit.automagik.si/mcp) (optional read-only M365 pilot, Automagik ID auth) | [automagik-si/workit](https://github.com/automagik-si/workit) | [automagik.si/workit](https://automagik.si/workit/) |
 
-Also in the family on [automagik.si](https://automagik.si):
+Also in the family:
 
-- **[Costit](https://automagik.si/costit/)** (preview, built on [`usagemeter`](meter/usagemeter/README.md)): local token efficiency and cost-per-merged-PR intelligence — no account, no upload.
+- **[`usagemeter`](meter/usagemeter/README.md)**: local token efficiency and cost intelligence across coding agents — no account, no upload.
 - **[Automagik Cloud](https://automagik.si/cloud/)** (also branded **Arca Cloud**): invite-only early access, not open for public sign-up yet (no prices or dates published; join the waitlist or request a demo via [automagik.si/cloud](https://automagik.si/cloud/)). Not part of the Apache-2.0 open-source license; public contracts live in [RFC 0024](docs/rfcs/0024-automagik-cloud.md) and [RFC 0032](docs/rfcs/0032-automagik-id.md).
 
 ## This repository
