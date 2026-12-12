@@ -1,6 +1,6 @@
 // Phase 2 tests for the native Codex app-server driver (codex-native.js).
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -262,6 +262,34 @@ test('codex-native helpers build user inputs, redact bridge credentials from CLI
   assert.equal(usageLimitOf('acp-codex', classifyCodexError({ message: 'Rate limit reached: usage limit exceeded' })), true)
   assert.equal(isAuthRequired(classifyCodexError({ message: '401 Unauthorized: login required' })), true)
 })
+
+for (const installed of [false, true]) {
+  test(`Codex delegation follows the ACP home multi-agent skill (installed: ${installed})`, async t => {
+    const dir = scratch(t)
+    const { file, argvLog } = fakeCodexBinary(dir)
+    if (installed) {
+      const skill = join(dir, 'skills', 'multi-agent')
+      mkdirSync(skill, { recursive: true })
+      writeFileSync(join(skill, 'SKILL.md'), '---\nname: multi-agent\ndescription: Delegate tasks\n---\nDelegate.')
+    }
+    const run = new CodexNativeRun({
+      name: 'Codex', driver: 'codex-native', command: process.execPath, args: [file], cwd: dir,
+      env: { CODEX_HOME: dir, CODEX_CONFIG: JSON.stringify({ features: { multi_agent: true } }) },
+    })
+    t.after(() => run.dispose())
+    await run.start()
+    const args = JSON.parse(readFileSync(argvLog, 'utf8').trim())
+    const table = args.indexOf('features={ multi_agent = true }')
+    assert.ok(table >= 0)
+    for (const flag of ['features.multi_agent=false', 'features.multi_agent_v2.enabled=false', 'agents.enabled=false']) {
+      if (installed) assert.ok(!args.includes(flag))
+      else {
+        assert.ok(args.indexOf(flag) > table)
+        assert.equal(args[args.indexOf(flag) - 1], '-c')
+      }
+    }
+  })
+}
 
 test('CodexNativeRun app-server lifecycle, Guardian mode, cards, userInput elicitation, steer, fork, compact and resume fallback', async (t) => {
   const dir = scratch(t)

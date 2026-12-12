@@ -1,5 +1,6 @@
 // Prompt: one section whose text depends only on the rendering Session's own Bot
 // record, so the prefix stays byte-stable across turns and roster changes.
+import { genieDetached } from '../shared/roles.js'
 import { nativeAgentOf } from '../shared/native-tools.js'
 import { solverLimitsPart } from '../shared/solver-method.js'
 import { solverTracked } from './solver-progress.js'
@@ -89,8 +90,13 @@ export function install(rt) {
       const solverLimitsPrompt = solverTracked(bot) && rt.chatOwners?.get(sessionId) === bot.id
         ? `<role-prompt id="solver">\n${solverLimitsPart(bot)}\n</role-prompt>` : undefined
       const needsDshTools = roleToolsInDsh(bot, sessionId)
+      const genie = needsDshTools && bot.kind === 'genie' && !genieDetached(bot, rt.state?.prefs)
       const identity = {
-        name, role, instructions,
+        name, role,
+        instructions: genie ? [instructions,
+          'When offered, grant_wish is an Automagik tool, not a Codex multi-agent tool. '
+          + 'It does not require the Codex multi-agent skill.',
+        ].filter(Boolean).join('\n\n') : instructions,
         ...(typeof rolePrompt === 'string' ? { rolePrompt } : {}),
         ...(solverLimitsPrompt ? { solverLimitsPrompt } : {}),
         ...(needsDshTools ? { needsDshTools: true } : {}),

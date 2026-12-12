@@ -484,6 +484,15 @@ export function codexMcpConfigArgs(mcpServers = [], baseEnv = {}) {
   return { args: extraArgs, env: envAdditions, bridgeNames, excludedEnvVars, collisions }
 }
 
+function hasMultiAgentSkill(home) {
+  try {
+    const skill = statSync(join(home, 'skills', 'multi-agent', 'SKILL.md'))
+    return skill.isFile() && skill.size > 0
+  } catch {
+    return false
+  }
+}
+
 function codexConfigFromEnv(env = {}, extraExcluded = []) {
   const raw = env?.CODEX_CONFIG
   let parsed = {}
@@ -797,6 +806,12 @@ export function attachCodexDriver(run) {
     bridgeServerNames = mcp.bridgeNames
     run.bridgeStartup = undefined
     const cfgArgs = codexConfigFromEnv(baseEnv, mcp.excludedEnvVars)
+    // Codex 0.172 can require the multi-agent skill before delegation even in a
+    // fresh ACP home. Keep unrelated features and any stricter own-tools policy.
+    if (baseEnv.CODEX_HOME && !hasMultiAgentSkill(baseEnv.CODEX_HOME)) {
+      cfgArgs.push('-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2.enabled=false',
+        '-c', 'agents.enabled=false')
+    }
     // Remove standalone shell_environment_policy overrides from mcp.args when merged via cfgArgs
     const mcpArgsFiltered = mcp.excludedEnvVars.length > 0
       ? (() => {

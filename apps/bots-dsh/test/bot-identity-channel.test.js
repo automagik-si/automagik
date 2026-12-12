@@ -63,10 +63,15 @@ test('an archived part keeps its Bot identity without asking for DSH tools', t =
 test('a Genie says its role tools live in DSH, and a wish task does not (#1639)', t => {
   const h = host(t)
   const genie = { name: 'Genie', role: 'Grants your wishes', instructions: 'Grant wishes.' }
-  assert.deepEqual(h.read('wish-chat'), { ...genie, needsDshTools: true })
-  assert.deepEqual(h.read('wish-group'), { ...genie, needsDshTools: true })
+  const chat = h.read('wish-chat')
+  assert.equal(chat.needsDshTools, true)
+  assert.match(chat.instructions, /^Grant wishes\.\n\n.*grant_wish is an Automagik tool, not a Codex multi-agent tool/)
+  assert.match(chat.instructions, /does not require the Codex multi-agent skill/)
+  assert.deepEqual(h.read('wish-group'), chat)
   // A task is a wish: it must not grant another, so it keeps its agent's own tools.
   assert.deepEqual(h.read('wish-task'), genie)
+  h.bots.get('genie').roles = []
+  assert.deepEqual(h.read('wish-chat'), { ...genie, needsDshTools: true })
 })
 
 test('unowned sessions receive no identity', t => {
