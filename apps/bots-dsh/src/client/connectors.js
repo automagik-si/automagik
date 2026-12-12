@@ -341,7 +341,7 @@ function MailForm({ mail, actions, onClose }) {
   const [error, setError] = useState(null)
   const busyRef = useRef(false)
   const set = (key, value) => setFields(current => ({ ...current, [key]: value }))
-  const chosen = fields.provider || guessProvider(fields.address) || 'qq'
+  const chosen = fields.provider || guessProvider(fields.address) || 'other'
   const guide = MAIL_GUIDES[chosen]
   const google = chosen === 'gmail' && mail?.google === true
   const go = (task, done) => {

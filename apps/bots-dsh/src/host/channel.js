@@ -1930,7 +1930,6 @@ export function install(rt) {
         case 'mail-account-remove':
         case 'mail-rule-set':
         case 'mail-send-answer':
-        case 'mail-sign-in-code':
           await rt.load()
           return ok(await rt.connectorEndpoint(endpoint, body))
         case 'bot-fresh':
