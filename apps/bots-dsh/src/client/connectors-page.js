@@ -133,10 +133,13 @@ function ConnectedSummary({ apps, count, onClick }) {
 function officialBot(app, roster, installer) {
   const bots = roster?.bots
   if (!Array.isArray(bots)) return undefined
-  const own = bots.find(bot => bot.kind === app.id)
+  const own = bots.find(bot => bot.kind === app.id && bot.installed !== false)
   if (own !== undefined) return own
-  // The Main Bot stands in for Omni unless the installer has a pending Omni row.
-  if (app.id === 'omni' && !installer?.pending?.('omni')) return roster?.byId?.[roster.mainBotId]
+  // A linked Omni can use the Main Bot's chat while no installer row is pending.
+  if (app.id === 'omni' && roster?.omniLinked === true && !installer?.pending?.('omni')) {
+    const main = roster?.byId?.[roster.mainBotId]
+    if (main && main.installed !== false) return main
+  }
 }
 
 function officialAcp(app, roster) {
