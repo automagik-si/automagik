@@ -607,7 +607,7 @@ const benchmarks = `    <canvas id="bt-field" class="bt-field" aria-hidden="true
           </div>
           <p><strong>Published feeds (SHA-256 digest).</strong> Compare the SHA-256 of the response body to the digest from the <a href="/api/alexandria/metrics">Live Metrics DB API manifest</a> to check which bytes were served. Downloadable signed replay bundles ship separately with their run evidence. The bundled <a href="/alexandria/data/alex-bench.json">Alex-Bench snapshot</a> has SHA-256 <code class="bt-digest">${benchDigest}</code> and comes from <a href="https://github.com/automagik-si/alexandria/commit/909d5042995d11549c60093252e3b9222f04e60c">the pinned Alexandria commit</a>.</p>
           <p><strong>Alex’s AA v5.0.2 estimate is 24.75.</strong> ${escapeText(AA_SELF_EVAL_DISCLOSURE)}</p>
-          <p><strong>Live narration.</strong> Alex’s live Drama 3 voice reads curated scripts for the six guided tour stops. Chat questions and <em>Try me</em> tasks run on <code>alex-eco</code>.</p>
+          <p><strong>Live narration.</strong> Alex’s live VoxCPM2 voice reads curated scripts for the six guided tour stops. Chat questions and <em>Try me</em> tasks run on <code>alex-eco</code>.</p>
           <p><strong>Physical equivalents</strong> The batched eco benchmark measured 14.45 Wh per million output tokens at the GPU, or 16.6 Wh at the wall with 1.15 PUE. Each live reply shows an energy estimate based on the serving route, token usage and cached prompt reads. The physical equivalents use 1.8 mL/Wh for cooling water, 8.9 Wh/mL for gasoline, 15 Wh for a phone charge and 20 W for the human brain.</p>
           <div class="methodology-feeds">
             <h3>Raw Canonical Feeds</h3>
@@ -621,7 +621,7 @@ const benchmarks = `    <canvas id="bt-field" class="bt-field" aria-hidden="true
               <li><a href="/api/alexandria/metrics">Live Metrics DB API</a></li>
             </ul>
           </div>
-          <p class="bt-voice-credit">Voice synthesis: Built with Fish Audio.</p>
+          <p class="bt-voice-credit">Voice synthesis: openbmb/VoxCPM2 (Apache-2.0).</p>
         </div>
       </details>
     </section>`

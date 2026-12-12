@@ -9,8 +9,8 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
   <link rel="stylesheet" href="/alexandria/alexandria.css?v=2f0a879a">
-  <script src="/alexandria/theme.js?v=81231219"></script>
-  <script type="module" src="/alexandria/alexandria.js?v=81231219"></script>
+  <script src="/alexandria/theme.js?v=20d998c0"></script>
+  <script type="module" src="/alexandria/alexandria.js?v=20d998c0"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -411,7 +411,7 @@
           </div>
           <p><strong>Published feeds (SHA-256 digest).</strong> Compare the SHA-256 of the response body to the digest from the <a href="/api/alexandria/metrics">Live Metrics DB API manifest</a> to check which bytes were served. Downloadable signed replay bundles ship separately with their run evidence. The bundled <a href="/alexandria/data/alex-bench.json">Alex-Bench snapshot</a> has SHA-256 <code class="bt-digest">419e9ab4c9e87b9dc9ac18f9c60ff91a1f25598f8cbd7abd1cf855e82b88c8e1</code> and comes from <a href="https://github.com/automagik-si/alexandria/commit/909d5042995d11549c60093252e3b9222f04e60c">the pinned Alexandria commit</a>.</p>
           <p><strong>Alex’s AA v5.0.2 estimate is 24.75.</strong> Self-evaluated &amp; unverified. 15% measured: AA-Omniscience accuracy 18.933% → 19.67% (+0.074 points) and non-hallucination 79.564% → 78.84% (−0.036 points). 85% inherited at +0.0 from official solo Qwen4-35B-A3B (24.71): 40% public-runnable pending and 45% private. The +0.04 is an imputed point estimate with no paired uncertainty.</p>
-          <p><strong>Live narration.</strong> Alex’s live Drama 3 voice reads curated scripts for the six guided tour stops. Chat questions and <em>Try me</em> tasks run on <code>alex-eco</code>.</p>
+          <p><strong>Live narration.</strong> Alex’s live VoxCPM2 voice reads curated scripts for the six guided tour stops. Chat questions and <em>Try me</em> tasks run on <code>alex-eco</code>.</p>
           <p><strong>Physical equivalents</strong> The batched eco benchmark measured 14.45 Wh per million output tokens at the GPU, or 16.6 Wh at the wall with 1.15 PUE. Each live reply shows an energy estimate based on the serving route, token usage and cached prompt reads. The physical equivalents use 1.8 mL/Wh for cooling water, 8.9 Wh/mL for gasoline, 15 Wh for a phone charge and 20 W for the human brain.</p>
           <div class="methodology-feeds">
             <h3>Raw Canonical Feeds</h3>
@@ -425,7 +425,7 @@
               <li><a href="/api/alexandria/metrics">Live Metrics DB API</a></li>
             </ul>
           </div>
-          <p class="bt-voice-credit">Voice synthesis: Built with Fish Audio.</p>
+          <p class="bt-voice-credit">Voice synthesis: openbmb/VoxCPM2 (Apache-2.0).</p>
         </div>
       </details>
     </section>

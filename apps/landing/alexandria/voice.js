@@ -233,14 +233,14 @@ export function createVoice(on = {}, scope = globalThis) {
       const decoded = await playAudio.decodeAudioData(result.buffer.slice(0))
       if (born !== cuts) return true
       const seconds = Number.isFinite(decoded.duration) && decoded.duration > 0 ? decoded.duration : 0.5
-      const whPer1000s = Number.isFinite(result.whPer1000s) ? result.whPer1000s : 1.855
-      const usdPerHr = Number.isFinite(result.usdPerHr) ? result.usdPerHr : 0.0151
+      const whPer1000s = Number.isFinite(result.whPer1000s) ? result.whPer1000s : 46.7
+      const usdPerHr = Number.isFinite(result.usdPerHr) ? result.usdPerHr : 0.108
       call('ttsUsage', {
-        source: 'drama3',
+        source: 'voxcpm2',
         seconds,
         costUsd: (seconds / 3600) * usdPerHr,
         energyWh: (seconds / 1000) * whPer1000s,
-        attribution: result.attribution ?? 'Built with Fish Audio',
+        attribution: result.attribution ?? 'openbmb/VoxCPM2 (Apache-2.0)',
       })
       await new Promise(done => {
         const source = playAudio.createBufferSource()
@@ -448,7 +448,7 @@ export function createVoice(on = {}, scope = globalThis) {
     get listening() { return listening },
     get speaking() { return speaking > 0 },
     // The level the orb shows: the microphone while listening, the live Web Audio playback
-    // analyser when Drama 3 audio is playing, or a word pulse for browser speech synthesis.
+    // analyser when VoxCPM2 audio is playing, or a word pulse for browser speech synthesis.
     level() {
       if (speaking > 0) {
         if (playSource && playAnalyser && playSamples) {
@@ -480,7 +480,7 @@ export function createVoice(on = {}, scope = globalThis) {
         // Not started.
       }
     },
-    // Says `text` in `lang`, after whatever is already queued. Uses `on.synthesize` (Drama 3) when
+    // Says `text` in `lang`, after whatever is already queued. Uses `on.synthesize` (VoxCPM2) when
     // `remote` is enabled, falling back seamlessly to browser speech synthesis.
     speak(text, lang, { remote = false } = {}) {
       const clean = String(text ?? '').trim()

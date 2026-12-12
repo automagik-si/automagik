@@ -1893,12 +1893,12 @@ async function verifyBenchmarks(page, context, desktop, origin) {
     await context.unroute(speechURL, mockTourSpeech)
   }
 
-  // 5. Collapsed Receipts & Methodology drawer + quiet Fish Audio attribution
+  // 5. Collapsed Receipts & Methodology drawer + quiet VoxCPM2 attribution
   await drawer.locator('summary').click()
   assert.equal(await drawer.evaluate(el => el.open), true)
-  assert.match(await text(page, '#methodology-drawer'), /Built with Fish Audio/)
+  assert.match(await text(page, '#methodology-drawer'), /openbmb\/VoxCPM2 \(Apache-2\.0\)/)
   assert.match(await text(page, '#methodology-drawer'), /Published feeds \(SHA-256 digest\)[\s\S]*check which bytes were served[\s\S]*Downloadable signed replay bundles ship separately/)
-  assert.match(await text(page, '#methodology-drawer'), /live Drama 3 voice reads curated scripts[\s\S]*Try me tasks run on/)
+  assert.match(await text(page, '#methodology-drawer'), /live VoxCPM2 voice reads curated scripts[\s\S]*Try me tasks run on/)
   assert.match(await text(page, '#feed-status'), /Alex-Bench v2\.0 · receipts updated 2026-/)
 
   if (!desktop) {

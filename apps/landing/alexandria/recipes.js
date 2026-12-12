@@ -4,10 +4,10 @@
 // paired with the dedicated Inference Alex hardware advisor.
 import {
   hydrateFeedsWithMeta, isGPUCatalog, isRecipeCatalog, loadGPUEconomics, loadRecipes, standardGPUIds,
-} from './catalogs.js?v=81231219'
-import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=81231219'
-import { mountRecipesChat } from './recipes-chat.js?v=81231219'
-import { mergeLiveHydration } from './refresh.js?v=81231219'
+} from './catalogs.js?v=20d998c0'
+import { badge, byId, choiceButton, link, node, number, renderLiveMetricsBadge, usd } from './dom.js?v=20d998c0'
+import { mountRecipesChat } from './recipes-chat.js?v=20d998c0'
+import { mergeLiveHydration } from './refresh.js?v=20d998c0'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 

@@ -4,12 +4,15 @@ import { detectLocale, personaForLocale, resolveSpeechUrl } from './chat.js'
 
 export const MAX_SPEECH_BODY_BYTES = 2048
 export const MAX_SPEECH_CHARS = 600
-export const DRAMA3_WH_PER_1000_AUDIO_S = 1.855
-export const DRAMA3_USD_PER_AUDIO_HR = 0.0151
-export const FISH_ATTRIBUTION = 'Built with Fish Audio'
+// VoxCPM2 on one RTX 3090 24GB at concurrency 1, estimated real-time factor 0.48.
+// 350 W TDP × 0.48 × 1000 / 3600 ≈ 46.7 Wh per 1000 audio seconds.
+// $0.2244 per GPU hour × 0.48 ≈ $0.108 per audio hour.
+export const VOXCPM2_WH_PER_1000_AUDIO_S = 46.7
+export const VOXCPM2_USD_PER_AUDIO_HR = 0.108
+export const DEFAULT_VOICE_ATTRIBUTION = 'openbmb/VoxCPM2 (Apache-2.0)'
 const ALLOWED_LOCALES = new Set(['en-US', 'pt-BR', 'es-ES'])
 const ALLOWED_FORMATS = new Set(['wav', 'mp3'])
-const DEFAULT_TTS_MODEL = 'alex-tts-drama3'
+const DEFAULT_TTS_MODEL = 'alex-tts-voxcpm2'
 const UPSTREAM_TIMEOUT_MS = 12000
 const BURST_LIMIT = 18
 const BURST_WINDOW_S = 60
@@ -72,9 +75,19 @@ function parseRetryAfter(headerValue, fallback = BURST_WINDOW_S) {
   return fallback
 }
 
-// Dedicated first-party assistant speech proxy (FACL v1.0 Section III(c)(1) Option A isolation).
-// Routes Brazilian Portuguese to `alex-ptbr` (Aléx) and English to `alex-en` (Alex) on the
-// internal-only FishAudio Drama 3 gateway configured via ALEX_HERO_TTS_URL + ALEX_HERO_TTS_API_KEY.
+function voiceAttribution(value) {
+  // Only printable header bytes. Reject controls before trimming, including trailing CR/LF.
+  if (!value || /[^\x20-\x7e\xa0-\xff]/.test(value)) return DEFAULT_VOICE_ATTRIBUTION
+  const credit = value.trim()
+  return credit && credit.length <= 120 ? credit : DEFAULT_VOICE_ATTRIBUTION
+}
+
+function voiceRate(value, fallback) {
+  const rate = Number(value)
+  return Number.isFinite(rate) && rate > 0 ? String(rate) : String(fallback)
+}
+
+// Dedicated first-party speech gateway. Default to openbmb/VoxCPM2 (Apache-2.0).
 export async function onRequest({ request, env, fetchImpl = fetch, nowFn = now }) {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' })
@@ -198,7 +211,7 @@ export async function onRequest({ request, env, fetchImpl = fetch, nowFn = now }
         'X-Alex-License-Scope': 'product-assistant-voice',
       },
       body: JSON.stringify({
-        model: DEFAULT_TTS_MODEL,
+        model: env.ALEX_HERO_TTS_MODEL?.trim() || DEFAULT_TTS_MODEL,
         input: text,
         voice: persona.voice_id,
         response_format: responseFormat,
@@ -239,9 +252,9 @@ export async function onRequest({ request, env, fetchImpl = fetch, nowFn = now }
       'X-Robots-Tag': 'noindex, nofollow',
       'X-Content-Type-Options': 'nosniff',
       'X-Alex-Voice-Persona': persona.voice_id,
-      'X-Alex-Attribution': FISH_ATTRIBUTION,
-      'X-Alex-TTS-Wh-Per-1000s': String(DRAMA3_WH_PER_1000_AUDIO_S),
-      'X-Alex-TTS-USD-Per-Hr': String(DRAMA3_USD_PER_AUDIO_HR),
+      'X-Alex-Attribution': voiceAttribution(upstream.headers?.get('x-alex-attribution')),
+      'X-Alex-TTS-Wh-Per-1000s': voiceRate(upstream.headers?.get('x-alex-tts-wh-per-1000s'), VOXCPM2_WH_PER_1000_AUDIO_S),
+      'X-Alex-TTS-USD-Per-Hr': voiceRate(upstream.headers?.get('x-alex-tts-usd-per-hr'), VOXCPM2_USD_PER_AUDIO_HR),
     },
   })
 }

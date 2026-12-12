@@ -1,9 +1,9 @@
-import { AA_SELF_EVAL_DISCLOSURE, DIRECT_GPU_COST_LABEL, LUNA_COMPARATOR_FOOTNOTE } from './catalogs.js?v=81231219'
+import { AA_SELF_EVAL_DISCLOSURE, DIRECT_GPU_COST_LABEL, LUNA_COMPARATOR_FOOTNOTE } from './catalogs.js?v=20d998c0'
 // Artificial-Analysis-inspired multi-model visual chart studio for Alex-Bench.
 // Renders dynamically from intelligence-score/alex-bench.json (`aa_visual_benchmarks`)
 // with strict Zero-Max filtering, safe DOM nodes only, and Night/Day token contrast.
-import { badge, choiceButton, link, node, number } from './dom.js?v=81231219'
-import { FORBIDDEN_MAX_RE } from './catalogs.js?v=81231219'
+import { badge, choiceButton, link, node, number } from './dom.js?v=20d998c0'
+import { FORBIDDEN_MAX_RE } from './catalogs.js?v=20d998c0'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function svgNode(tag, attrs = {}, text = '') {
