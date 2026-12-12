@@ -11,6 +11,7 @@ import { directory, readJson, storeDirOf, usableStore, writeBytesAtomic } from '
 const publish = (file, value) => writeBytesAtomic(file, JSON.stringify(value), { exclusive: true, durable: true })
 const refused = reason => ({ started: false, reason })
 const busy = state => RUNNING.has(state?.phase) || state?.phase === 'manualRecovery'
+const resultFile = nonce => `local-result-${nonce}.json`
 
 export async function requestLocal(profileDir, version, id = randomUUID()) {
   if (!isId(id) || !isLaneVersion(version)) return refused('Invalid request ID or release version')
@@ -29,8 +30,12 @@ export async function requestLocal(profileDir, version, id = randomUUID()) {
     return refused('Another update request is pending')
   }
   while (Date.now() < request.expires) {
-    const reply = read('local-result.json')
-    if (reply?.nonce === request.nonce && reply.id === id) return reply.result
+    const file = resultFile(request.nonce)
+    const reply = read(file)
+    if (reply?.nonce === request.nonce && reply.id === id) {
+      unlinkSync(join(store, file))
+      return reply.result
+    }
     await wait(200)
   }
   return refused('Request timed out. Check the supervisor state before retrying')
@@ -42,7 +47,11 @@ export async function admitLocal(rt, profileDir, bootId) {
   if (!store) return
   const request = readJson(check, store, 'local-request.json')
   if (request === undefined) return
-  const { id, version, expires } = request ?? {}
+  const { id, version, expires, nonce } = request ?? {}
+  if (!isId(nonce) || readJson(check, store, resultFile(nonce)) !== undefined) {
+    unlinkSync(join(store, 'local-request.json'))
+    return
+  }
   const valid = () => request?.bootId === bootId && Number.isSafeInteger(expires) && Date.now() < expires
   const answer = async () => {
     if (!isId(id) || !isLaneVersion(version) || !valid()) return refused('Expired or invalid update request')
@@ -64,7 +73,7 @@ export async function admitLocal(rt, profileDir, bootId) {
   }
   const result = await answer().catch(() => refused('Update check failed'))
   if (check() !== store) return
-  writeBytesAtomic(join(store, 'local-result.json'), JSON.stringify({ id, nonce: request?.nonce, result }), { durable: true })
+  publish(join(store, resultFile(nonce)), { id, nonce, result })
   unlinkSync(join(store, 'local-request.json'))
 }
 

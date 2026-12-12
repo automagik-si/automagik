@@ -996,7 +996,15 @@ for (const local of [false, true]) {
       await admitLocal(rt, files.profileDir, bootId)
       return answer
     }
-    if (local) assert.match((await start('wrong-release', '1.2.5')).reason, /verified lane/)
+    if (local) {
+      // Admit the second caller before the first has polled for its reply.
+      const first = requestLocal(files.profileDir, '1.2.5', 'wrong-release')
+      await admitLocal(rt, files.profileDir, bootId)
+      const duplicate = start('wrong-release', '1.2.5')
+      assert.match((await first).reason, /verified lane/)
+      assert.match((await duplicate).reason, /Duplicate/)
+      assert.equal(fs.readdirSync(store).some(name => name.startsWith('local-result-')), false)
+    }
     fs.writeFileSync(client, '#!/bin/sh\nexit 1\n', { mode: 0o700 })
     assert.equal((await start('bad-settings')).reason, 'switch-refused')
     assert.equal(rt.updateHold.closed, false)
