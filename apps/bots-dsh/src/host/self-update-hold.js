@@ -12,6 +12,8 @@ import { CHECK_FRESH_MS } from '../shared/self-update.js'
 import { join, resolve } from 'node:path'
 import { inWebHost, UPDATE_CUT } from './constants.js'
 import { teamHomeOf } from './folders.js'
+import { pollLocal } from './local-update.js'
+import { hostAction } from './supervisor/package.js'
 import { savedResult } from './self-update-check.js'
 import { reinstallCapable, rollbackCapable, supervisorOf, usableStore, writeJsonAtomic } from './self-update.js'
 import { reinstallIntent } from './supervisor/reinstall-intent.js'
@@ -322,12 +324,35 @@ export function install(rt) {
   }
   rt.selfUpdateStartRefusal = (status, force = false) => startEligibility({ status, force }).reason
 
-  rt.selfUpdateStart = async (ownsTeam = () => rt.holdsLock?.() === true, { force, runId, reinstall, automatic } = {}) => {
+  rt.selfUpdateStart = async (ownsTeam = () => rt.holdsLock?.() === true, { force, runId, reinstall, automatic, localId } = {}) => {
     const binding = force ? { runId, reinstall } : automatic ? { runId, reinstall: false } : undefined
     const { reason, profileDir, supervisor, path } = startEligibility({ ownsTeam, force, binding })
     if (reason !== null) return refuse(reason)
 
-    const requestId = randomUUID()
+    const requestId = localId ?? randomUUID()
+    const client = env.AUTOMAGIK_HOST_CLIENT
+    const checked = freshResult(profileDir)
+    const laneDigest = client || localId ? checked?.laneDigest : undefined
+    if ((client || localId) && !laneDigest) return refuse('check-stale')
+    if (client) {
+      if (checked.reinstall) return refuse('reinstall-unsupported')
+      try {
+        await hostAction(client, 'check', { runId: requestId, from: checked.plugins[0].from,
+          to: checked.laneVersion, laneDigest })
+      } catch {
+        // Record the failed check without ever closing admission. A concurrent
+        // owner that already holds the team keeps its own request.
+        if (!hold.closed && ownsTeam() && !rt.updateShuttingDown()) {
+          try {
+            writeJsonAtomic(path, { version: 1, requestId, bootId: supervisor.bootId,
+              requestedAt: new Date().toISOString(), settingsRefused: true }, { profileDir, durable: true })
+          } catch { return refuse('no-store') }
+        }
+        return refuse('switch-refused')
+      }
+      const again = startEligibility({ ownsTeam, force, binding })
+      if (again.reason || freshResult(profileDir)?.laneDigest !== laneDigest) return refuse(again.reason ?? 'check-stale')
+    }
     const stillOwnsTeam = () => !rt.updateShuttingDown() && ownsTeam() && rt.readOnly?.() === undefined
     hold.close(requestId, stillOwnsTeam)
     const giveBack = (reason) => {
@@ -372,6 +397,7 @@ export function install(rt) {
           writeJsonAtomic(path, {
             version: 1, requestId, bootId: supervisor.bootId, requestedAt: new Date().toISOString(),
             ...(intent ? { reinstall: intent } : {}),
+            ...(laneDigest ? { laneDigest } : {}),
           }, { profileDir, durable: true })
         } catch (error) {
           // A directory sync can fail after rename. The supervisor can already see that request.
@@ -395,7 +421,10 @@ export function install(rt) {
     process.prependListener('SIGTERM', shutdown)
     process.prependListener('SIGINT', shutdown)
   }
+  const stopLocal = supervised() && env.AUTOMAGIK_LOCAL_UPDATES === '1'
+    ? pollLocal(rt, profileOf, supervisorOf(env).bootId) : undefined
   return () => {
+    stopLocal?.()
     shuttingDown = true
     process.removeListener('SIGTERM', shutdown)
     process.removeListener('SIGINT', shutdown)

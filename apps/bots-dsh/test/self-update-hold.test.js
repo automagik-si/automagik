@@ -972,3 +972,45 @@ test('hold proof follows the latest owner request in a child started for an earl
   run.phase = 'notUpdated'
   assert.deepEqual(hold.proof(), { state: 'open', run: null })
 })
+
+for (const local of [false, true]) {
+  test(`package ${local ? 'local' : 'Settings'} request checks settings before holding work`, async t => {
+    const { requestLocal, admitLocal } = await import('../src/host/local-update.js')
+    const { files, rt } = await clickBench(t)
+    const store = storeDirOf(files.profileDir)
+    const client = join(store, 'host-client')
+    const previous = process.env.AUTOMAGIK_HOST_CLIENT
+    process.env.AUTOMAGIK_HOST_CLIENT = client
+    t.after(() => {
+      if (previous === undefined) delete process.env.AUTOMAGIK_HOST_CLIENT
+      else process.env.AUTOMAGIK_HOST_CLIENT = previous
+    })
+    const check = { ...JSON.parse(readFileSync(join(store, 'check.json'))), laneDigest: 'a'.repeat(64),
+      plugins: [{ name: '@automagik/bots-dsh', from: '1.2.3', to: '1.2.4' }] }
+    writeJsonAtomic(join(store, 'check.json'), check, { profileDir: files.profileDir })
+    writeJsonAtomic(join(store, 'supervisor.json'), { version: 1, bootId, runId: null }, { profileDir: files.profileDir })
+    rt.selfUpdateCheck = async () => check
+    const start = async (id, version = check.laneVersion) => {
+      if (!local) return rt.selfUpdateStart()
+      const answer = requestLocal(files.profileDir, version, id)
+      await admitLocal(rt, files.profileDir, bootId)
+      return answer
+    }
+    if (local) assert.match((await start('wrong-release', '1.2.5')).reason, /verified lane/)
+    fs.writeFileSync(client, '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+    assert.equal((await start('bad-settings')).reason, 'switch-refused')
+    assert.equal(rt.updateHold.closed, false)
+    assert.equal(requestOf(JSON.parse(readFileSync(files.request)), bootId).settingsRefused, true)
+    rmSync(files.request)
+    fs.writeFileSync(client, '#!/bin/sh\ntest "$1" = check\n')
+    const result = await start('good-settings')
+    assert.equal(result.started, true)
+    const request = requestOf(JSON.parse(readFileSync(files.request)), bootId)
+    assert.equal(request.laneDigest, check.laneDigest)
+    assert.equal(rt.updateHold.closed, true)
+    if (local) {
+      assert.match((await start('good-settings')).reason, /Duplicate/)
+      assert.match((await start('another-request')).reason, /in progress/)
+    }
+  })
+}

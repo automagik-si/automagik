@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { compareVersions, satisfies, verifyLane } from '../lane-verify.js'
 import { boundedGet } from '../bounded-get.js'
 import { isLaneVersion, PLUGINS, reinstallIntent } from './reinstall-intent.js'
+import { suppliedDsh } from './package.js'
 import { regularBytes } from './store.js'
 
 export const LANE_URL = 'https://github.com/automagik-si/automagik/releases/download/plugin-lane/lane.json'
@@ -105,7 +106,7 @@ const deadline = (signal, ms) => signal ? AbortSignal.any([signal, AbortSignal.t
 
 export async function inspectRelease({
   profileDir, current, view, getDshVersion, fetch, source, registry, saveTarball, signal, allowEqual = false, expectedReinstall,
-  requireAccess = () => {}, onPhase = () => {},
+  bindLane, packageHost, expectedDigest, requireAccess = () => {}, onPhase = () => {},
 }) {
   const result = (state, reason) => ({ state, reason })
   const { laneUrl, keys } = source
@@ -129,6 +130,11 @@ export async function inspectRelease({
   }
   if (!isLaneVersion(lane.version) || !Number.isSafeInteger(lane.sequence) || lane.sequence < 0 || !Array.isArray(lane.plugins)) {
     return result('refused', 'lane-invalid')
+  }
+  if (bindLane || packageHost || expectedDigest) {
+    view.laneDigest = createHash('sha256').update(bytes).digest('hex')
+    if (expectedDigest && view.laneDigest !== expectedDigest) return result('refused', 'release-changed')
+    if (lane.sequence === current?.lastSequence) return result('refused', 'not-newer')
   }
   view.laneVersion = lane.version
   view.sequence = lane.sequence
@@ -163,9 +169,10 @@ export async function inspectRelease({
   if (!reinstall && !newer) return result('current', 'not-newer')
 
   let dshVersion
-  try { dshVersion = await getDshVersion() } catch { return result('refused', 'engines-dsh') }
+  try { dshVersion = packageHost ? suppliedDsh(lane) : await getDshVersion() } catch { return result('refused', 'engines-dsh') }
   if (plugins.some(plugin => !satisfies(dshVersion, plugin.engines?.dsh))) return result('refused', 'engines-dsh')
 
+  if (packageHost) view.suppliedDsh = dshVersion
   onPhase('downloading')
   const tarballFailure = await verifyTarballs(plugins, saveTarball, fetch, requireAccess, signal, onPhase)
   if (tarballFailure !== null) return result('refused', tarballFailure)

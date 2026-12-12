@@ -1579,3 +1579,159 @@ test('a public launch URL with the patched 401 verifies its listener and can upd
   running.child.kill('SIGTERM')
   assert.equal((await running.exit).code, 0)
 })
+
+for (const local of [false, true]) for (const fault of ['none', 'gate', 'previous', 'before-healthy', 'after-healthy', 'current']) {
+  const outcome = ['none', 'after-healthy'].includes(fault) ? 'healthy' : fault === 'previous' ? 'manualRecovery' : 'rolledBack'
+  test(`package update (${local ? 'local' : 'Settings'}) switches DSH and checks the gate: ${fault} → ${outcome}`, async t => {
+    const f = fixture(t)
+    fakeTransport(f)
+    const client = join(f.root, 'host')
+    f.env.AUTOMAGIK_HOST_CLIENT = client
+    f.env.AUTOMAGIK_LAUNCH_DIR = join(f.root, 'view')
+    const runtime = join(f.root, 'runtime')
+    const candidate = join(f.root, 'releases', TO, 'runtime')
+    fs.cpSync(runtime, candidate, { recursive: true })
+    write(join(candidate, 'node_modules/@deepseek-ai/dsh/package.json'), { version: '0.3.0', type: 'module' })
+    fs.renameSync(runtime, join(f.root, 'old'))
+    fs.symlinkSync('old', runtime)
+    fs.writeFileSync(client, `#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+echo "$1" >> actions
+case "$1" in
+  activate) ln -sfn releases/${TO}/runtime runtime ;;
+  restore) ln -sfn old runtime ;;
+  health) test "${fault}" != gate && test "${fault}" != previous ;;
+  health-previous) test "${outcome}" != manualRecovery ;;
+esac
+`, { mode: 0o700 })
+    f.signed = lane(f, pointer => {
+      pointer.plugins[0].engines.dsh = '>=0.3.0'
+      const archive = { sha256: 'a'.repeat(64), size: 1 }
+      pointer.host = { platform: `${process.platform}-${process.arch}`, requires: { node: '>=24.9.0' },
+        bundled: { dsh: '0.3.0' }, runtime: { ...archive, engines: { dsh: '0.3.0' } }, gate: archive }
+    })
+    const cut = fault.endsWith('-healthy')
+    if (cut) f.env.SUPERVISOR_CUT_AFTER = fault
+    if (fault === 'current') f.env.SUPERVISOR_VERDICT_FAILURE = fault
+    let running = driver(t, f)
+    await until(() => announced(running), 'missing launch')
+    const bootId = supervisorOf(f).bootId
+    const check = { version: 1, runId: 'package-check', checkedAt: new Date().toISOString(), state: 'available',
+      reason: null, laneVersion: TO, sequence: 42, supervisor: true, plugins: [{ name: BOTS, from: FROM, to: TO }],
+      laneDigest: digest('sha256', fs.readFileSync(f.signed.path)) }
+    write(join(f.store, 'check.json'), check)
+    for (const [key, value] of Object.entries({ AUTOMAGIK_BOTS_HOME: f.botsHome, AUTOMAGIK_SUPERVISOR_BOOT: bootId,
+      AUTOMAGIK_SUPERVISOR_VERSION: FROM, AUTOMAGIK_HOST_CLIENT: client })) {
+      const prior = process.env[key]
+      process.env[key] = value
+      t.after(() => { if (prior === undefined) delete process.env[key]; else process.env[key] = prior })
+    }
+    const rt = {
+      ctx: { get: name => name === 'profileContext' ? { dir: f.profileDir } : undefined },
+      config: { selfUpdate: true }, statePath: join(f.botsHome, 'state.json'), holdsLock: () => true,
+      markUpdateStop: () => true, flushUpdateNotes: publish => publish(), selfUpdateCheck: async () => check,
+      selfUpdateStatus: () => ({ available: true,
+        run: fs.existsSync(join(f.store, 'state.json')) ? stateOf(f) : null }),
+    }
+    t.after(installUpdateHold(rt))
+    if (local) {
+      const { requestLocal, admitLocal } = await import('../src/host/local-update.js')
+      const result = requestLocal(f.profileDir, TO, 'local-request')
+      await admitLocal(rt, f.profileDir, bootId)
+      assert.equal((await result).started, true)
+    } else assert.equal((await rt.selfUpdateStart()).started, true)
+    const calls = []
+    assert.ok(rt.updateHold.closed)
+    const queued = rt.updateHold.wait().then(() => calls.push([stateOf(f).phase, previousVersion(f), fs.readlinkSync(runtime)]))
+    if (cut) {
+      assert.equal((await running.exit).signal, 'SIGKILL')
+      delete f.env.SUPERVISOR_CUT_AFTER
+      running = driver(t, f)
+      await until(() => announced(running), 'no child after power cut')
+    }
+    await until(() => fs.existsSync(join(f.store, 'state.json')) && stateOf(f).phase === outcome, 'missing verdict')
+    const healthy = outcome === 'healthy'
+    assert.equal(fs.readlinkSync(runtime), healthy ? `releases/${TO}/runtime` : 'old')
+    assert.equal(previousVersion(f), healthy ? TO : FROM)
+    rt.updateHold.tick()
+    if (outcome === 'manualRecovery') {
+      assert.ok(rt.updateHold.closed)
+      assert.deepEqual(calls, [])
+    } else {
+      await queued
+      assert.deepEqual(calls, [[outcome, healthy ? TO : FROM, healthy ? `releases/${TO}/runtime` : 'old']])
+    }
+    assert.deepEqual(fs.readFileSync(join(f.root, 'actions'), 'utf8').trim().split('\n'),
+      ['check', 'prepare', 'activate', 'health', ...(healthy ? [] : ['restore', 'health-previous'])])
+    assert.equal(fs.statSync(join(f.root, 'view/launch-url')).mode & 0o777, 0o600)
+    assert.doesNotMatch(running.stdout(), /fixture-token/)
+  })
+}
+
+test('package direct startup clears a stale credential and publishes privately behind the redactor', async t => {
+  const f = fixture(t)
+  fakeTransport(f)
+  const view = join(f.root, 'view')
+  fs.mkdirSync(view)
+  fs.writeFileSync(join(view, 'launch-url'), 'stale')
+  const running = launch(t, process.execPath,
+    [join(HOST, 'supervisor/main.js'), 'direct', ...opts(f), '--', ...f.command],
+    { ...f.env, AUTOMAGIK_LAUNCH_DIR: view })
+  await until(() => announced(running), 'direct child never announced')
+  assert.equal(fs.statSync(view).mode & 0o777, 0o700)
+  assert.equal(fs.statSync(join(view, 'launch-url')).mode & 0o777, 0o600)
+  assert.match(fs.readFileSync(join(view, 'launch-url'), 'utf8'), /fixture-token/)
+  assert.doesNotMatch(running.stdout() + running.stderr(), /fixture-token/)
+})
+
+test('ten releases, offline reclaim and a later rollback retain both copies and trial data', async t => {
+  const f = fixture(t)
+  await setup(t, f)
+  fakeTransport(f)
+  write(join(f.botsHome, 'state.json'), { version: 2, revision: 7, note: 'preserve me' })
+  const main = join(f.store, 'supervisor/current/supervisor/main.js')
+  const reclaim = () => launch(t, process.execPath, [main, 'reclaim', ...opts(f)], f.env).exit
+  let live = FROM
+  let firstTrial, firstBytes
+  for (let i = 0; i <= 10; i++) {
+    const version = '3.160.' + (3 + i)
+    const bytes = Buffer.from('fixture ' + version)
+    const sha256 = digest('sha256', bytes)
+    const url = `https://github.com/example/fixture/releases/download/v${version}/bots-dsh.tgz`
+    f.release = [{ ...f.release[0], version, url, size: bytes.length, sha256,
+      integrity: `sha512-${digest('sha512', bytes, 'base64')}` }]
+    f.tarballs = new Map([[url, bytes]])
+    f.env.SUPERVISOR_PACKAGES = JSON.stringify({ [sha256]: { name: BOTS, version } })
+    f.signed = lane(f, pointer => { pointer.version = version; pointer.sequence = 42 + i })
+    f.env.SUPERVISOR_CANDIDATE = version
+    f.env.SUPERVISOR_MODE = i === 0 ? 'trial-new-format' : i === 10 ? 'trial-exit' : ''
+    const running = driver(t, f)
+    await until(() => announced(running), 'missing child')
+    request(f)
+    if (!i) assert.equal((await reclaim()).code, 1)
+    const verdict = i === 0 || i === 10 ? 'rolledBack' : 'healthy'
+    await until(() => fs.existsSync(join(f.store, 'state.json')) && stateOf(f).to === version &&
+      stateOf(f).phase === verdict, 'missing verdict for ' + version)
+    if (!i) {
+      firstTrial = join(f.store, 'rollback-data', stateOf(f).runId, 'trial-bots-state.json')
+      firstBytes = fs.readFileSync(firstTrial)
+    } else if (i < 10) {
+      live = version
+      await until(() => read(join(f.store, 'supervisor/current/version.json')).version === live, 'copy rotation')
+    }
+    running.child.kill('SIGTERM')
+    await running.exit
+    assert.equal(previousVersion(f), live)
+    if (i === 9) {
+      const stale = join(f.store, 'versions/3.100.1')
+      fs.mkdirSync(stale)
+      const result = await reclaim()
+      assert.equal(result.code, 0, result.stderr)
+      assert.ok(!fs.existsSync(stale))
+      const kept = read(join(f.store, 'current.json')).kept.version
+      assert.ok(fs.existsSync(join(f.store, 'versions', kept, 'data.json')))
+    }
+    assert.deepEqual(fs.readFileSync(firstTrial), firstBytes)
+  }
+})
