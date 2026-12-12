@@ -43,7 +43,6 @@ const noNetwork = async (url) => { throw new Error(`a request left for ${String(
 test('no sign-in client is built in', () => {
   assert.equal(GITHUB_CLIENT_ID, '')
   assert.equal(oauth.CIMD_CLIENT_ID, undefined)
-  assert.equal(CATALOG.some(entry => entry.id === 'figma'), false)
   for (const entry of CATALOG) assert.ok(!entry.auth?.client?.id, `${entry.id} carries a client id`)
 })
 
