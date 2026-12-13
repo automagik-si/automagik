@@ -27,6 +27,11 @@ import jpeg from 'jpeg-js'
 import { PNG } from 'pngjs'
 import { createEditInput } from './image-input.js'
 import { uploadOsText } from './shared-uploads.js'
+import {
+  ENV_KEY_NOTE, GEMINI_IMAGE_MODEL, OPENAI_IMAGE_MODEL, PROMPT_MAX,
+} from './pet-studio/constants.js'
+import { sseEvents } from './pet-studio/sse.js'
+export { sseEvents, ENV_KEY_NOTE, GEMINI_IMAGE_MODEL, OPENAI_IMAGE_MODEL, PROMPT_MAX }
 
 // Where DSH keeps each sign-in (dsh-llm-pi-ai's recordKeyFor): a ChatGPT grant, or a key.
 export const CODEX_RECORD = 'llm-pi-ai/openai-codex'
@@ -47,10 +52,8 @@ export const inheritedKey = resolved => typeof resolved?.value === 'string' && r
 export const CODEX_IMAGES = 'https://chatgpt.com/backend-api/codex/images/generations'
 export const CODEX_IMAGE_MODEL = 'gpt-image-2'
 export const OPENAI_IMAGES = 'https://api.openai.com/v1/images/generations'
-export const OPENAI_IMAGE_MODEL = 'gpt-image-1'
 export const OPENAI_EDITS = 'https://api.openai.com/v1/images/edits'
 export const OPENAI_EDIT_MODEL = 'gpt-image-2.5-sunburst'
-export const GEMINI_IMAGE_MODEL = 'gemini-2.5-flash-image'
 const GOOGLE_RECORD = 'llm-pi-ai/google'
 const GEMINI_IMAGES = 'https://generativelanguage.googleapis.com/v1beta/models/' + GEMINI_IMAGE_MODEL + ':generateContent'
 // The sign-in's own token endpoint and client (pi-ai's openai-codex OAuth).
@@ -64,7 +67,6 @@ const QUALITIES = Object.freeze(['auto', 'low', 'medium', 'high'])
 const BACKGROUNDS = Object.freeze(['auto', 'opaque', 'transparent'])
 const PARTIAL_IMAGES = 2
 export const MAX_IMAGE_BYTES = 12 * 1024 * 1024
-export const PROMPT_MAX = 4000
 // A finished generation's progress is kept a while for a card that polls late.
 const KEEP_MS = 5 * 60_000
 export const IMAGE_ID = /^img-[a-z0-9-]{8,64}$/
@@ -88,7 +90,6 @@ const codexEditDetail = (codex) => {
 }
 // #869 delivery B: why an inherited key did not draw, and where the person's own key goes.
 // Codex stays the first remedy; nothing here suggests getting a key.
-export const ENV_KEY_NOTE = 'an OPENAI_API_KEY inherited from the environment Automagik was started in is not used for images; to use that key, save it in Settings → Models'
 const ENV_KEY_REFUSAL = 'No image service is connected: an OPENAI_API_KEY inherited from the environment Automagik was started in is not used for images. Ask the user to sign in to Codex (from a Bot\'s chat or Connect AI), or to save that key in Settings → Models; then generate_image can draw.'
 // A Codex-specific refusal keeps its own text first; the inherited-key note follows it.
 const withEnvKeyNote = (environmentKey, text) => environmentKey ? `${text} Also, ${ENV_KEY_NOTE}.` : text
@@ -112,31 +113,6 @@ export function accountIdOf(token) {
     return typeof id === 'string' && id !== '' ? id : undefined
   } catch {
     return undefined
-  }
-}
-
-/** Server-sent events from a response body, as { event, data } with data parsed when it is JSON. */
-export async function* sseEvents(body) {
-  const decoder = new TextDecoder()
-  let buffer = ''
-  for await (const chunk of body) {
-    buffer += decoder.decode(chunk, { stream: true })
-    let at
-    while ((at = buffer.search(/\r?\n\r?\n/)) >= 0) {
-      const block = buffer.slice(0, at)
-      buffer = buffer.slice(at).replace(/^\r?\n\r?\n/, '')
-      let event = 'message'
-      const data = []
-      for (const line of block.split(/\r?\n/)) {
-        if (line.startsWith('event:')) event = line.slice(6).trim()
-        else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
-      }
-      if (data.length === 0) continue
-      const text = data.join('\n')
-      let parsed = text
-      try { parsed = JSON.parse(text) } catch { parsed = text }
-      yield { event, data: parsed }
-    }
   }
 }
 

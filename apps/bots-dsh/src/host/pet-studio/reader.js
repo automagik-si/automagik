@@ -1,5 +1,4 @@
 import { abortable } from '../attachment-text.js'
-import { assembleLlmStream } from '../models.js'
 import { REFERENCE_BYTES, readReference, referenceBoard, refuse } from './references.js'
 
 export const READ_CHECK_MS = 60_000
@@ -174,7 +173,12 @@ export function createStudioReader(rt, within) {
           dispatched = true
         }
         const options = { check: live, dispatch: { check: dispatch } }
-        const response = await (rt.assembleLlm ? rt.assembleLlm(request, options) : assembleLlmStream(rt.ctx, request, options))
+        let response
+        if (rt.assembleLlm) response = await rt.assembleLlm(request, options)
+        else {
+          const { assembleLlmStream } = await import('../models.js')
+          response = await assembleLlmStream(rt.ctx, request, options)
+        }
         if (response.finish?.kind !== 'stop') throw refuse(NO_READER)
         result = response.blocks().filter(block => block.type === 'text').map(block => block.text).join('')
       }

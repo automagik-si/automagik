@@ -1,4 +1,5 @@
-import { refuse } from './references.js'
+import { refuse } from './constants.js'
+export { PROMPT_MAX } from './constants.js'
 
 const rgb = hex => [1, 3, 5].map(index => Number.parseInt(hex.slice(index, index + 2), 16))
 export const CHROMA_KEYS = [

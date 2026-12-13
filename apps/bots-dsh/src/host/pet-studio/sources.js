@@ -1,7 +1,7 @@
 import { abortable } from '../attachment-text.js'
 import { connected, READ_CHECK_MS } from './reader.js'
-import { ENV_KEY_NOTE, GEMINI_IMAGE_MODEL, OPENAI_IMAGE_MODEL } from '../imagegen.js'
-import { DRAWING_UNAVAILABLE, refuse } from './references.js'
+import { ENV_KEY_NOTE, GEMINI_IMAGE_MODEL, OPENAI_IMAGE_MODEL } from './constants.js'
+import { DRAWING_UNAVAILABLE, refuse } from './constants.js'
 import { drawSvg } from './svg-draw.js'
 
 const CODEX = 'acp-codex'

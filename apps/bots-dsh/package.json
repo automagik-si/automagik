@@ -31,6 +31,15 @@
     "./web-search": "./web-search.js",
     "./member-wall/fs": "./src/host/member-wall/fs.js",
     "./locale/*.json": "./locale/*.json",
+    "./pet-studio": "./src/host/pet-studio/headless.js",
+    "./pet-studio/prompts": "./src/host/pet-studio/prompts.js",
+    "./pet-studio/compose": "./src/host/pet-studio/compose.js",
+    "./pet-studio/svg-draw": "./src/host/pet-studio/svg-draw.js",
+    "./pet-studio/studio": "./src/host/pet-studio/studio.js",
+    "./pet-studio/references": "./src/host/pet-studio/references.js",
+    "./pet-studio/validator": "./src/host/pet-studio/validator.js",
+    "./pet-studio/http-provider": "./src/host/pet-studio/http-provider.js",
+    "./pet-studio/codec": "./src/host/pet-studio/codec.js",
     "./package.json": "./package.json"
   },
   "files": [

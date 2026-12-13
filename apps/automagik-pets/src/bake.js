@@ -14,7 +14,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, readdir, rename as fsRename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { expandPath, teamHomeOf } from '../../bots-dsh/src/host/folders.js'
-import { sheetVersion, webpSize } from '../../bots-dsh/src/host/pets.js'
+import { validateCodexV2PetFolder } from './validator.js'
 import { CELL, SLEEP, THEME, cellPlan, cellSvg, labelOf, lookParts, parseLookId, rowsManifest } from './art.js'
 
 const PACKAGE = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
@@ -54,20 +54,13 @@ async function sheetOf(width, height, cells) {
 }
 
 const exists = path => stat(path).then(() => true, () => false)
-const isFile = path => stat(path).then(info => info.isFile(), () => false)
 
-/** Whether `dir` holds a whole baked pet `id`: its pet.json, both sheets and every frame it lists. */
+/** Whether the folder holds the complete baked pet, including all frames. */
 export async function isCompletePet(dir, id) {
-  let manifest
-  try { manifest = JSON.parse(await readFile(join(dir, 'pet.json'), 'utf8')) } catch { return false }
-  if (manifest?.id !== id || manifest.spriteVersionNumber !== 2 || typeof manifest.rows !== 'object' || manifest.rows === null) return false
-  try {
-    if (sheetVersion(await readFile(join(dir, 'spritesheet.webp'))) !== 2) return false
-    const sleep = webpSize(await readFile(join(dir, 'sleep.webp')))
-    if (sleep?.[0] !== CELL.width * SLEEP.ms.length || sleep?.[1] !== CELL.height) return false
-  } catch { return false }
-  const files = Object.values(manifest.rows).flatMap(row => (Array.isArray(row?.files) ? row.files : []))
-  return files.length > 0 && (await Promise.all(files.map(file => isFile(join(dir, file))))).every(Boolean)
+  const result = await validateCodexV2PetFolder(dir, {
+    expectedId: id, requireSleep: true, requireFrames: true, requireRows: true,
+  })
+  return result.ok
 }
 
 // What another bake of the same look doing the same moves at the same time makes rename meet.
