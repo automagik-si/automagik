@@ -105,25 +105,6 @@ const rowOf = (scope, value) => scope.querySelector(`.bt-q-opt[data-permission="
 const button = (scope, label) => [...scope.querySelectorAll('button')].find(node => node.textContent.trim() === label)
 const hook = value => select => select(value)
 const BOT = { id: 'omni', name: 'Omni', sessionId: 'omni', model: 'deepseek/v3' }
-const REMOTE_BOT = { ...BOT, model: 'hermes-remote/sample:model', appliedModel: 'hermes-remote/sample:model' }
-const ASK_REMOTE = 'Automagik asks you before answering each Hermes approval question.'
-const FULL_REMOTE = 'Automagik still asks you before answering each Hermes approval question. Full access does not answer for you.'
-const AUTO_REMOTE = `${ASK_REMOTE} Auto review does not review Hermes approval questions.`
-const remoteWords = scope => {
-  assert.match(scope.textContent, /Hermes.*approval question/)
-  assert.match(scope.textContent, /other computer/)
-  assert.doesNotMatch(scope.textContent, /DSH|A model reviews Hermes|model to review Hermes|Changes files inside its folder|It cannot change files unless|Runs commands and changes files anywhere/)
-}
-const remoteList = scope => {
-  remoteWords(scope)
-  assert.equal(scope.querySelectorAll('.bt-remote-permission-note').length, 1)
-  assert.equal(rowOf(scope, 'read-only').querySelector('.bt-q-desc').textContent, ASK_REMOTE)
-  assert.equal(rowOf(scope, 'workspace-write').querySelector('.bt-q-desc').textContent, ASK_REMOTE)
-  assert.equal(rowOf(scope, 'auto').querySelector('.bt-q-desc').textContent, AUTO_REMOTE)
-  assert.equal(rowOf(scope, 'danger-full-access').querySelector('.bt-q-desc').textContent, FULL_REMOTE)
-  for (const row of rows(scope)) assert.doesNotMatch(row.textContent, /own rules|sandbox|Remote chats do not use/)
-  assert.match(scope.querySelector('.bt-remote-permission-note').textContent, /differ only for files on this computer.*Remote chats do not use those files.*own rules.*sandbox/)
-}
 const teamOf = (indexRoster, { bot = BOT, catalog = THREE, readOnly, rooms = [] } = {}) => ({
   ...indexRoster({ bots: [bot], rooms }), permissions: catalog, models: [{ ref: 'deepseek/v3', id: 'v3' }], exchangeTurns: {}, questions: {}, sideChats: {}, memory: false, prefs: {},
   ...(readOnly ? { readOnly } : {}),
@@ -870,113 +851,10 @@ test('in the list, Full access confirmed while another save is open waits its tu
   assert.equal(rowOf(document, 'danger-full-access').getAttribute('aria-pressed'), 'true')
 })
 
-test('Remote Hermes chat levels and both confirmations describe remote approvals, preserving explicit saves', async t => {
-  const { document, render, click, saves } = dock(t, { bot: REMOTE_BOT, catalog: FOUR })
-  await act(render)
-  remoteList(card(document))
-  await click(rowOf(document, 'danger-full-access'))
-  await click(button(card(document), 'Save'))
-  remoteWords(card(document))
-  assert.match(card(document).textContent, /still asks you before answering each Hermes approval question\. Full access does not answer for you/)
-  assert.deepEqual(saves, [])
-  await click(button(card(document), 'Cancel'))
-  await click(rowOf(document, 'auto'))
-  await click(button(card(document), 'Save'))
-  remoteWords(card(document))
-  assert.match(card(document).textContent, /Auto review does not review Hermes approval questions/ )
-  assert.match(card(document).textContent, /asks you before answering each/ )
-  await click(button(card(document), 'Use Auto review'))
-  assert.deepEqual(saves, [{ id: BOT.id, patch: { permission: 'auto' } }])
-})
 
-test('Remote Hermes Details explains remote limits and its full-access confirmation without local file promises', async t => {
-  const { document, render, section, open, popup, click, saves } = details(t, { bot: { ...REMOTE_BOT, permission: 'workspace-write' }, catalog: FOUR })
-  await act(render)
-  remoteWords(section())
-  assert.equal(section().querySelector('.bt-note').textContent, ASK_REMOTE)
-  assert.equal(section().querySelectorAll('.bt-remote-permission-note').length, 1)
-  await open()
-  remoteList(popup())
-  assert.equal(section().querySelectorAll('.bt-remote-permission-note').length, 0, 'the open dropdown owns the shared warning')
-  assert.equal(document.querySelectorAll('.bt-remote-permission-note').length, 1)
-  await click(rowOf(popup(), 'danger-full-access'))
-  remoteWords(popup())
-  assert.match(popup().textContent, /still asks you before answering each Hermes approval question\. Full access does not answer for you/)
-  await click(button(popup(), 'Give full access'))
-  assert.deepEqual(saves, [{ id: BOT.id, patch: { permission: 'danger-full-access' } }])
-  assert.equal(document.querySelectorAll('.bt-perm-confirm').length, 0)
-})
-
-test('Remote Hermes composer levels use the remote explanation for known and custom restrictive levels', async t => {
-  const { document, root, click, ComposerPermission, indexRoster } = mount(t)
-  const catalog = { ...FOUR, options: [...FOUR.options, { value: 'no-ask-custom', name: 'Careful', description: 'Changes files inside its folder.' }] }
-  const roster = teamOf(indexRoster, { bot: REMOTE_BOT, catalog })
-  const { actions, saves } = recorder()
-  await act(() => root.render(React.createElement(ComposerPermission, { sessionId: BOT.id, useRoster: hook(roster), actions })))
-  await click(document.querySelector('.bt-perm-chip'))
-  remoteWords(document.querySelector('.bt-permission-menu'))
-  remoteList(document.querySelector('.bt-permission-menu'))
-  assert.match(rowOf(document, 'no-ask-custom').textContent, /asks you before answering each Hermes approval question/)
-  assert.doesNotMatch(document.querySelector('.bt-permission-menu').textContent, /answers yes|according to this level/)
-  assert.deepEqual(saves, [])
-})
-
-
-for (const [direction, bot] of [
-  ['away from Remote Hermes', { ...REMOTE_BOT, model: BOT.model }],
-  ['toward Remote Hermes', { ...REMOTE_BOT, appliedModel: BOT.model }],
-]) {
-  test(`permission card during a handoff ${direction} explains both routes before confirming Full access`, async t => {
-    const { document, render, click, saves } = dock(t, { bot, catalog: FOUR })
-    await act(render)
-    remoteWords(card(document))
-    assert.equal(card(document).querySelectorAll('.bt-remote-permission-note').length, 1)
-    assert.doesNotMatch(card(document).textContent, /Remote chats do not use those files/)
-    assert.match(card(document).textContent, /On a local route, this level’s file rules apply/)
-    assert.match(card(document).textContent, /changes routes|changing routes/)
-    await click(rowOf(document, 'danger-full-access'))
-    await click(button(card(document), 'Save'))
-    remoteWords(card(document))
-    assert.match(card(document).textContent, /still asks you before answering each Hermes approval question\. A local route runs commands and changes files without asking/)
-    assert.match(card(document).textContent, /still asks you before answering each Hermes approval question/)
-    await click(button(card(document), 'Cancel'))
-    await click(rowOf(document, 'auto'))
-    await click(button(card(document), 'Save'))
-    remoteWords(card(document))
-    assert.match(card(document).textContent, /On a local route, a model reviews each action first/)
-    assert.match(card(document).textContent, /Auto review does not review Hermes approval questions/)
-    assert.deepEqual(saves, [])
-  })
-
-  test(`Details during a handoff ${direction} retains the remote warning and conditional confirmation`, async t => {
-    const { render, section, open, popup, click, saves } = details(t, { bot: { ...bot, permission: 'workspace-write' }, catalog: FOUR })
-    await act(render)
-    remoteWords(section())
-    assert.equal(button(section(), 'Choose in the chat').style.textDecoration, 'underline', 'mixed routes retain the remote affordance')
-    await open()
-    remoteWords(popup())
-    await click(rowOf(popup(), 'danger-full-access'))
-    assert.match(popup().textContent, /still asks you before answering each Hermes approval question\. A local route runs commands and changes files without asking/)
-    assert.match(popup().textContent, /still asks you before answering each Hermes approval question/)
-    assert.deepEqual(saves, [])
-  })
-
-  test(`composer during a handoff ${direction} retains the remote warning`, async t => {
-    const { document, root, click, ComposerPermission, indexRoster } = mount(t)
-    const roster = teamOf(indexRoster, { bot, catalog: FOUR })
-    const { actions, saves } = recorder()
-    await act(() => root.render(React.createElement(ComposerPermission, { sessionId: BOT.id, useRoster: hook(roster), actions })))
-    await click(document.querySelector('.bt-perm-chip'))
-    remoteWords(document.querySelector('.bt-permission-menu'))
-    assert.match(document.querySelector('.bt-permission-menu').textContent, /changes routes|changing routes/)
-    assert.deepEqual(saves, [])
-  })
-}
-
-
-test('Choose in the chat is a visible link that reopens the real permission card from Details', async t => {
+test('Choose in the chat reopens the real permission card from Details', async t => {
   const page = mount(t)
-  const bot = { ...REMOTE_BOT, permission: 'workspace-write' }
+  const bot = { ...BOT, permission: 'workspace-write' }
   const roster = teamOf(page.indexRoster, { bot, catalog: FOUR })
   const { actions, saves } = recorder()
   await act(() => page.root.render(React.createElement(React.Fragment, null,
@@ -984,29 +862,14 @@ test('Choose in the chat is a visible link that reopens the real permission card
     React.createElement(page.PermissionChoiceDock, { sessionId: bot.id, useRoster: hook(roster), actions }))))
   assert.equal(Boolean(card(page.document)), false, 'a saved level has no card until requested')
   const choose = button(page.document.querySelector('.bt-drawer-permission'), 'Choose in the chat')
-  assert.equal(choose.style.textDecoration, 'underline')
+  assert.equal(choose.disabled, false)
   await page.click(choose)
-  remoteList(card(page.document))
+  assert.ok(rowOf(card(page.document), 'workspace-write'))
   await page.click(button(card(page.document), 'Not now'))
   assert.equal(Boolean(card(page.document)), false)
   await page.click(choose)
   assert.ok(card(page.document), 'the Details control also reopens a dismissed card')
   assert.deepEqual(saves, [], 'reopening never changes the saved level')
-})
-
-test('Remote Hermes Details Auto review note matches its row and asks for explicit confirmation', async t => {
-  const { document, render, section, open, popup, click, saves } = details(t, { bot: { ...REMOTE_BOT, permission: 'auto' }, catalog: FOUR })
-  await act(render)
-  assert.equal(section().querySelector('.bt-note').textContent, AUTO_REMOTE)
-  await open()
-  assert.equal(rowOf(popup(), 'auto').querySelector('.bt-q-desc').textContent, AUTO_REMOTE)
-  await click(rowOf(popup(), 'workspace-write'))
-  await open()
-  await click(rowOf(popup(), 'auto'))
-  assert.match(document.querySelector('.bt-perm-confirm').textContent, /asks you before answering each Hermes approval question.*does not review Hermes/)
-  assert.deepEqual(saves, [{ id: BOT.id, patch: { permission: 'workspace-write' } }])
-  await click(button(popup(), 'Use Auto review'))
-  assert.deepEqual(saves, [{ id: BOT.id, patch: { permission: 'workspace-write' } }, { id: BOT.id, patch: { permission: 'auto' } }])
 })
 
 test('Auto question explains the reviewer and retains the revision at opening across renders', async t => {

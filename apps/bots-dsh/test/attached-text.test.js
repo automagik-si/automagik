@@ -421,11 +421,7 @@ test('T10 a failed read yields the exact notice and retries on a fresh request',
   assert.equal(f.reads(), 2)
 })
 
-test('T11 Hermes remote and tagged internal requests each pass through', async () => {
-  const f = await fixture()
-  const rows = [userRow(f.file())]
-  assert.equal((await f.run(rows, { provider: 'hermes-remote' })).request.messages, rows)
-  assert.equal(f.reads(), 0)
+test('T11 tagged internal requests each pass through', async () => {
   const internal = await fixture({ own: true })
   const ownRows = [userRow(internal.file())]
   assert.equal((await internal.run(ownRows)).request.messages, ownRows)

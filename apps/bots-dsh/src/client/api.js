@@ -35,8 +35,8 @@ export const call = async (endpoint, payload, signal) => {
       code: 'NETWORK', ...(!vault ? { cause: error } : {}),
     }))
   }
-  // Only a whoami answer must not apply once its check was aborted; other callers (a cancelled Hermes test that
-  // must still close its late resources) keep the answer that arrives after an abort, as before.
+  // Only a whoami answer must not apply once its check was aborted; other callers
+  // keep the answer that arrives after an abort, as before.
   const whoami = endpoint === 'whoami'
   if (whoami) signal?.throwIfAborted()
   checkViewer(active)

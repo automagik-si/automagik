@@ -1,8 +1,8 @@
 import { routeOfRef } from './routes.js'
 
 export const DEFAULT_ROUTE_POLICY = Object.freeze({
-  default: Object.freeze(['native', 'acp', 'hermes-remote']),
-  dsh: Object.freeze(['native', 'hermes-remote']),
+  default: Object.freeze(['native', 'acp']),
+  dsh: Object.freeze(['native']),
 })
 
 export const TASK_ROUTE_DEFAULT = Object.freeze({
@@ -16,7 +16,7 @@ export const taskRoutes = (bot, policy) => {
   return Array.isArray(routes) ? routes : []
 }
 
-export const routeLabel = ref => ({ native: 'Native', acp: 'ACP', herdr: 'Herdr', 'hermes-remote': 'Remote Hermes' })[routeOfRef(ref).route]
+export const routeLabel = ref => ({ native: 'Native', acp: 'ACP', herdr: 'Herdr' })[routeOfRef(ref).route]
 
 // Match the selector's kind lookup (model-menu.js routesFor).
 export function routeAllowed(bot, ref, policy) {

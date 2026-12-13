@@ -5,9 +5,6 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { createSource, heldCardKey } from '../src/client/sources.js'
 import { teamActions } from '../src/client/team-actions.js'
-import { readFileSync } from 'node:fs'
-import { DICTIONARY } from '../src/client/i18n.js'
-import { remoteApproval } from '../src/host/remote-chat-adapter.js'
 
 // Keep each component's hook state across renders. The tool-cell tests cover where
 // these components appear; this harness checks their edits and async lifetimes.
@@ -19,7 +16,6 @@ const { outputFiles } = await build({
       "export { SecretCard } from './src/client/secret-card.js'",
       "export { PendingView, AnsweredReply } from './src/client/widget-cell.js'",
       "export { AnsweredCell } from './src/client/questions.js'",
-      "export { installLocale } from './src/client/i18n.js'",
       "export { HandoffCall, HandoffDock, PendingHandoff, SettledHandoff } from './src/client/handoff-card.js'",
       "export { CellEmpty } from './src/client/cell-empty.js'",
     ].join('\n'),
@@ -71,7 +67,7 @@ runInNewContext(outputFiles[0].text, {
   HTMLInputElement: class {}, HTMLTextAreaElement: class {}, HTMLSelectElement: class {}, HTMLElement: class {},
   URL,
 })
-const { installLocale, useDockHold, PendingQuestion, QuestionCard, SecretCard, PendingView, AnsweredReply, AnsweredCell, HandoffCall, HandoffDock, PendingHandoff, SettledHandoff, CellEmpty } = module.exports
+const { useDockHold, PendingQuestion, QuestionCard, SecretCard, PendingView, AnsweredReply, AnsweredCell, HandoffCall, HandoffDock, PendingHandoff, SettledHandoff, CellEmpty } = module.exports
 const mount = (Component, props) => {
   const instance = {
     slots: [], effects: [], props,
@@ -211,97 +207,6 @@ test('a permission question offers its fixed answers and nothing to type; any ot
   })
   assert.deepEqual(answers, [{ answers: [{ id: 'sample-question', selected: ['Deny'] }] }])
   ask(undefined, form => assert.ok(field(form), 'a plain question still takes a typed answer'))
-})
-
-test('what Remote Hermes asks reads in the interface language, and the answer still goes back as the host named it', async () => {
-  const zh = DICTIONARY.zh
-  const pt = JSON.parse(readFileSync(new URL('../../locale-pt-br-dsh/src/client/locales/pt-BR/omni-ui.json', import.meta.url), 'utf8'))
-  const written = node => all(node, child => ['bt-q-title', 'bt-q-label', 'bt-q-detail'].includes(child.props?.className)).map(child => [child.props.children].flat(Infinity).join(''))
-  // The question exactly as the host sends it at a level with no approval card.
-  const ask = async (press, params = { request_id: 'approval-1', description: 'Delete the folder build' }) => {
-    let seen
-    const userQuestions = { ask: ({ questions }) => new Promise((resolve) => { seen = { questions, answer: resolve } }) }
-    const answer = remoteApproval({ get: name => (name === 'userQuestions' ? userQuestions : undefined) }, { session: { id: 'ada' } }, params)
-    const card = mount(QuestionCard, { matched: seen }), shown = card.render(), view = mount(shown.type, shown.props)
-    try { return [await press(view.render(), seen.questions[0]), await answer] } finally { view.unmount(); card.unmount() }
-  }
-  const off = installLocale({
-    register: () => () => {},
-    bind: () => (key, params) => (zh[key] ?? key).replace(/\{(\w+)\}/g, (match, name) => (params && name in params ? String(params[name]) : match)),
-    getLocale: () => ({ active: 'zh' }),
-  })
-  try {
-    const [texts, allowed] = await ask((form, question) => {
-      const texts = written(form)
-      for (const key of [question.question, ...question.options.map(option => option.label)]) {
-        assert.ok(zh[key] && zh[key] !== key, `Chinese words ${key}`)
-        assert.ok(pt[key] && pt[key] !== key, `Brazilian Portuguese words ${key}`)
-        assert.equal(texts.includes(key), false, `${key} is not shown in English`)
-      }
-      options(form)[0].props.onClick()
-      return texts
-    })
-    // Hermes's own words stay as Hermes wrote them.
-    assert.deepEqual(texts, [zh['Remote Hermes asks before it runs this. Allow it?'], 'Delete the folder build', zh['Allow once'], zh.Deny])
-    assert.equal(allowed, 'once', 'the translated Allow once still sends the label the host checks')
-    assert.equal((await ask((form) => { options(form)[1].props.onClick() }))[1], 'deny')
-    // A step Hermes sent with no words of its own: the host's stand-in is worded too.
-    const [unnamed] = await ask((form, question) => {
-      assert.ok(zh[question.detail] && pt[question.detail] && pt[question.detail] !== question.detail, `both languages word ${question.detail}`)
-      options(form)[1].props.onClick()
-      return written(form)[1]
-    }, { request_id: 'approval-2' })
-    assert.equal(unnamed, zh['Run a remote tool'])
-    // The answered card in the transcript reads the same way.
-    const question = { id: 'approval-1', question: 'Remote Hermes asks before it runs this. Allow it?', options: [{ label: 'Allow once' }, { label: 'Deny' }], intent: { kind: 'approval' } }
-    const card = node => find(node, child => typeof child.type === 'function')
-    const settled = card(AnsweredCell({ node: { data: { questions: [question], answers: [{ id: 'approval-1', selected: ['Deny'] }] } } }))
-    assert.deepEqual(written(settled.type(settled.props)), [zh[question.question], zh.Deny])
-    // A Bot's own question is its own words: nothing in it is translated.
-    const own = card(AnsweredCell({ node: { data: { questions: [{ ...question, intent: undefined }], answers: [{ id: 'approval-1', selected: ['Deny'] }] } } }))
-    assert.deepEqual(written(own.type(own.props)), [question.question, 'Deny'])
-  } finally { off() }
-})
-
-test('Hermes sandbox consent keeps its target and duration on the open card and in the answered transcript', async () => {
-  const pt = JSON.parse(readFileSync(new URL('../../locale-pt-br-dsh/src/client/locales/pt-BR/omni-ui.json', import.meta.url), 'utf8'))
-  const allow = 'Allow until sandbox is off'
-  const prompts = [
-    ['Allow Remote Hermes to read this folder until its sandbox is turned off?', { kind: 'access', access: 'read', path: 'Run a remote tool' }, 'Run a remote tool'],
-    ['Allow Remote Hermes to read and write this folder until its sandbox is turned off?', { kind: 'access', access: 'read_write', path: '/work/Plan  A', label: 'Update the draft' }, '/work/Plan  A\nUpdate the draft'],
-    ['Allow Remote Hermes to access this site until its sandbox is turned off?', { kind: 'network', host: 'exemplo.test', risk: 'Review {name}' }, 'exemplo.test\nReview {name}'],
-  ]
-  const written = node => all(node, child => ['bt-q-title', 'bt-q-detail', 'bt-q-label'].includes(child.props?.className))
-    .map(child => [child.props.children].flat(Infinity).join(''))
-  for (const [language, dictionary] of [['zh', DICTIONARY.zh], ['pt', pt]]) {
-    const off = installLocale({ register: () => () => {}, bind: () => key => dictionary[key] ?? key, getLocale: () => ({ active: language }) })
-    try {
-      for (const [prompt, params, target] of prompts) {
-        const labels = [allow, 'Deny']
-        for (const key of [prompt, ...labels]) assert.ok(dictionary[key] && dictionary[key] !== key, language + ' ' + key)
-        for (const [index, label] of labels.entries()) {
-          let matched, response
-          const userQuestions = { ask: ({ questions }) => new Promise(resolve => {
-            matched = { questions, answer: value => { response = plain(value); resolve(value) }, dismiss() {} }
-          }) }
-          const outcome = remoteApproval({ get: name => name === 'userQuestions' ? userQuestions : undefined }, { session: { id: 'ada' } }, { request_id: 'scope', choices: ['once', 'deny'], ...params })
-          const card = mount(QuestionCard, { matched }), shown = card.render(), view = mount(shown.type, shown.props)
-          try {
-            const form = view.render()
-            assert.deepEqual(written(form), [dictionary[prompt], target, ...labels.map(option => dictionary[option])])
-            options(form)[index].props.onClick()
-            const id = matched.questions[0].id
-            assert.notEqual(id, 'scope')
-            assert.deepEqual(response, { answers: [{ id, selected: [label] }] })
-            assert.equal(await outcome, index === 0 ? 'once' : 'deny')
-            const data = { questions: [{ id, question: prompt }], text: JSON.stringify({ questions: matched.questions }), answers: response.answers }
-            const settled = find(AnsweredCell({ node: { data } }), child => typeof child.type === 'function')
-            assert.deepEqual(written(settled.type(settled.props)), [dictionary[prompt], target, dictionary[label]])
-          } finally { view.unmount(); card.unmount() }
-        }
-      }
-    } finally { off() }
-  }
 })
 
 // The Bot ask_user card shares the composer preference: while Enter sends, a plain

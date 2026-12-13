@@ -92,13 +92,6 @@ for (const provider of ['acp-claude', 'acp-codex', 'local-test']) test(`${provid
   assert.equal(sent.request.messages[0].content.length, provider.startsWith('acp-') ? 2 : 1)
 })
 
-test('Remote Hermes makes no copy or annotation', async t => {
-  const f = await fixture(t)
-  const result = await f.run(f.rows(), 'hermes-remote')
-  assert.equal(result.request, result.original)
-  assert.equal(f.reads(), 0)
-})
-
 test('no folder keeps the existing OCR response exactly', async t => {
   const f = await fixture(t, { noFolder: true })
   const rows = f.rows()

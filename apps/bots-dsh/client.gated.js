@@ -48,7 +48,7 @@ var import_gated_shared = require("./gated-shared.js");
 
 // src/shared/routes.js
 var CODING_CLIS = Object.freeze(["acp-claude", "acp-codex"]);
-var CONNECTED_BY = Object.freeze(["native", "pi-ai", "claude-code-plugin", "acp", "hermes-remote"]);
+var CONNECTED_BY = Object.freeze(["native", "pi-ai", "claude-code-plugin", "acp"]);
 var HARNESSES = Object.freeze(["dsh", "claude-code", "codex", "gemini"]);
 var SUBSCRIPTION_ROUTES = Object.freeze(["grok", "antigravity"]);
 var ACP_HARNESS = Object.freeze({ claude: "claude-code", codex: "codex", gemini: "gemini" });
@@ -70,7 +70,7 @@ var LEGACY_LOCAL_CLIS = Object.freeze([
   "qwen-code",
   "goose"
 ]);
-var SELECTOR_ROUTES = Object.freeze(["native", "acp", "herdr", "hermes-remote"]);
+var SELECTOR_ROUTES = Object.freeze(["native", "acp", "herdr"]);
 
 // src/shared/skill-activity.js
 var SKILL_ACTIVITY = "skill-activity";

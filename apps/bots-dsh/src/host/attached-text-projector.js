@@ -73,7 +73,7 @@ const headerOf = (ref, name) => `[Attached file ${ref.attachmentId.slice(0, 19)}
 
 export const skipsAttachedText = (rt, options) =>
   options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest(options) ||
-  options.provider === 'hermes-remote' || options.provider === 'acp-hermes'
+  options.provider === 'acp-hermes'
 
 export function attachedTextProjector(rt) {
   const read = (ref, signal) => rt.ctx.get('attachments').readFileStream(ref, signal)

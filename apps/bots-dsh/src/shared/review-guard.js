@@ -112,8 +112,6 @@ export const REVIEW_GUARD_COPY = Object.freeze({
  * @returns {'hard'|'asks'|'level'|'agent'|'readOnly'} the reach.
  */
 export function reviewGuardReach(bot, level, gated = bot?.reviewGuard === true) {
-  const remote = ref => typeof ref === 'string' && ref.startsWith('hermes-remote/')
-  if (remote(bot?.model) || remote(bot?.appliedModel)) return 'agent'
   const mark = effectiveMarkOf(bot)
   if (mark === 'acp-antigravity' || mark === 'acp-hermes') return 'agent'
   if (bot?.nativeToolsBlock === 'model-kept') return gated && mark === 'acp-codex' ? 'readOnly' : 'agent'

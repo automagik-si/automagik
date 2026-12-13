@@ -71,8 +71,7 @@ test('the strong amber and the strong red read at 4.5 to 1 or more on the colour
       const under = sheet === 'stage.js' ? one(block, 'st-stage').match(/#[0-9a-f]{6}/g) : [grounds[sheet][theme].sidebar, one(block, 'clay-lilac')]
       assert.ok(under.length >= 2, `${sheet}, ${theme}: no grounds found for the "asks you" line`)
       for (const ground of under) assert.ok(contrast(amber, ground) >= 4.5, `${sheet}, ${theme}: --st-warn-strong ${amber} on ${ground} is ${contrast(amber, ground).toFixed(2)} to 1`)
-      // Red text off the plain card. A tenth of the status red over the card (a confirm button, the
-      // Hermes error note); the lilac of the selected permission option and of Clay's pressed
+      // Red text off the plain card. A tenth of the status red over the card (a confirm button); the lilac of the selected permission option and of Clay's pressed
       // segment; a field (the hover wash over the card), and the same field open or under the
       // pointer (the active wash over that); the Delete Bot row's confirm tint under the pointer.
       const card = grounds[sheet][theme].card
@@ -97,7 +96,6 @@ test('the texts on coloured, selected and lifted grounds read the strong shade',
   assert.ok(source('clay.js').includes('html body .bt-row[aria-current=page] .bt-row-preview-ask{color:var(--st-warn-strong)}'))
   assert.ok(source('styles.js').includes('.bt-mem-remove[data-confirm]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--st-bad-strong,var(--bt-danger));'))
   assert.ok(source('schedules.js').includes('.bt-task-remove[data-confirm]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--st-bad-strong,var(--bt-danger))}'))
-  assert.ok(source('hermes-remote.js').includes('.bt-hw-error-note{background:color-mix(in srgb,var(--bt-danger) 10%,var(--bt-card));border-color:transparent;color:var(--st-bad-strong,var(--bt-danger))}'))
   // Red text that a selected, pressed or hovered ground can sit under: the Full access option and
   // its field, a red menu item, the pressed Full access segment, Delete Bot, a secret's Delete,
   // the model field's "no model" line.

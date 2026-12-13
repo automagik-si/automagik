@@ -62,7 +62,7 @@ test('show_settings and propose_bot_change are team tools that need no approval'
 
 test('every page the Settings dialog lists can be shown, and only those or a plugin page', () => {
   for (const [id] of SETTINGS_PAGES) assert.ok(isShowablePage(id), id)
-  assert.ok(isShowablePage('hermes-remote'))
+  assert.equal(isShowablePage('hermes-remote'), false)
   assert.ok(isShowablePage('plugin:acp-agents'))
   for (const bad of ['', 'plugin:', 'plugin:../x', 'Bots', 'dsh', undefined, 7]) assert.equal(isShowablePage(bad), false, String(bad))
   assert.equal(new Set(SHOWABLE_PAGES).size, SHOWABLE_PAGES.length)

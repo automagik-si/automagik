@@ -117,7 +117,6 @@ import * as grants from './src/host/grants.js'
 import * as skillLibrary from './src/host/skill-library.js'
 import * as skillLibraryCall from './src/host/skill-library-call.js'
 import * as seatChat from './src/host/seat-chat.js'
-import * as hermesRemote from './src/host/hermes-remote.js'
 import * as officeSkills from './src/host/office-skills.js'
 import * as goalSkills from './src/host/goal-skills.js'
 
@@ -157,7 +156,7 @@ const MODULES = [
   alexLogin,
   sharedUploads, images, attachedText, imagegen,
   avatarLibrary, secrets, connectors, capabilities, learning, schedules, browser, browserPlugins, computer, usage,
-  update, selfUpdate, selfUpdateCheck, selfUpdateHold, selfUpdateAuto, dshUpdate, thinking, agentSpace, feed, codeSide, codeStart, automations, accounts, genui, channel, appManifest, pocketChat, seatChat, hermesRemote,
+  update, selfUpdate, selfUpdateCheck, selfUpdateHold, selfUpdateAuto, dshUpdate, thinking, agentSpace, feed, codeSide, codeStart, automations, accounts, genui, channel, appManifest, pocketChat, seatChat,
   officeSkills, goalSkills, grants, skillLibrary, skillLibraryCall,
 ]
 

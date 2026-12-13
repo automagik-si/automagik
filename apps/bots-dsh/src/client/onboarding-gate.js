@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useSyncExternalStore } from 'react'
 import { createSource } from './sources.js'
 
 const SLOT = 'settings.onboarding'
-const FLAGS = ['companionDone', 'teamDone', 'migrateDone', 'connectAiDone']
+const FLAGS = ['companionDone', 'teamDone', 'connectAiDone']
 function classify(roster, mainId, hasPendingAdoption) {
   if (mainId === undefined) return 'personal'
   if (roster.ready !== true) return 'waiting'

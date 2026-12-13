@@ -15,17 +15,7 @@ const react = { createElement: (type, props, ...children) => ({ type, props: pro
 runInNewContext(compiled.outputFiles[0].text, { module, exports: module.exports, document: { body: {} }, window: { innerWidth: 1280, innerHeight: 800, matchMedia: () => ({ matches: false, addEventListener() {} }) }, require: name => (name === 'react-dom' ? { createPortal: n => n } : react) })
 const { backgroundChoices, DICTIONARY, installLocale } = module.exports
 
-test('an existing Remote Hermes team keeps its Settings page when DSH owns provider settings', () => {
-  const tree = module.exports.SettingsDialog({ page: 'hermes-remote', roster: { byId: {}, roomsById: {}, remoteHermes: { shown: true } }, actions: { closeSettings() {}, openSettings() {}, openHarnessSettings() {} } })
-  const nodes = (node) => !node || typeof node !== 'object' ? [] : [node, ...(node.children ?? []).flatMap(nodes)]
-  const all = nodes(tree)
-  const pages = all.filter(node => node.type === 'button' && node.props.className === 'bt-settings-item')
-  assert.ok(pages.some(node => nodes(node).some(child => child.children?.includes('Remote Hermes'))))
-  assert.ok(!pages.some(node => node.children.includes('Models')))
-  assert.ok(all.some(node => node.type?.name === 'HermesRemoteSettings'))
-})
-
-const roster = { byId: {}, roomsById: {}, remoteHermes: { shown: true } }
+const roster = { byId: {}, roomsById: {} }
 const PLUGINS = [{ id: 'acp-agents', label: 'Coding agents' }, { id: 'omni', label: 'Omni' }, { id: 'subscriptions', label: 'Subscriptions' }]
 const actionsWith = ({ plugins = PLUGINS, harness = true } = {}) => ({
   closeSettings() {}, openSettings() {}, ...(harness ? { openHarnessSettings() {} } : {}), pluginSettings: () => plugins,
@@ -49,7 +39,7 @@ const openRow = rows => rows.filter(row => row.current).map(row => row.label)
 
 // The owner's rule (04/12): the pages above Harness settings and About Automagik read in
 // alphabetical order of their shown label in the active language, General and the plugins'
-// pages included; Remote Hermes no longer sits beside Coding agents.
+// pages included.
 test('English Settings pages read alphabetically above Harness settings and About Automagik', () => {
   const rows = navRows(module.exports.SettingsDialog({ roster, actions: actionsWith() }))
   const labels = assertNavOrder(rows, 'en', ['Harness settings', 'About Automagik'])
@@ -57,7 +47,6 @@ test('English Settings pages read alphabetically above Harness settings and Abou
   assertBefore(labels, 'Feedback', 'General')
   assertBefore(labels, 'General', 'Group chats')
   assertBefore(labels, 'Coding agents', 'Computer use')
-  assertBefore(labels, 'Computer use', 'Remote Hermes')
   for (const label of ['Accounts', 'Automations', 'Omni', 'Subscriptions']) assert.ok(labels.includes(label), label)
 })
 
@@ -72,7 +61,6 @@ test('Portuguese Settings pages read alphabetically by their Portuguese labels, 
   assertBefore(labels, PT_BR.Apps, 'Área de trabalho')
   assertBefore(labels, 'Área de trabalho', PT_BR.Automations)
   assertBefore(labels, 'Agentes de código', PT_BR.Apps)
-  assertBefore(labels, PT_BR.Apps, PT_BR['Remote Hermes'])
   assertBefore(labels, PT_BR.Secrets, 'Subscriptions')
   assertBefore(labels, 'Subscriptions', PT_BR['Scheduled tasks'])
 })

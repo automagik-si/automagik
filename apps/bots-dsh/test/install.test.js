@@ -462,8 +462,6 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'route POST /api/omni-ui',
     'effect omni-ui: load state',
     'effect omni-ui: seat chat',
-    'on agent/created',
-    'effect ds-bot: remote Hermes',
     'effect omni-ui: worker skill snapshots',
     // Skills adds only the outgoing catalog and a checked, authorized body.
     'on agent/pre-step (prepend)',

@@ -280,7 +280,7 @@ test('switching away from the failed provider closes its key editor and keeps Re
   const side = cell({ code: 'AUTH', entries })
   side.buttons(side.render()).find(entry => entry.label === 'Enter the key again').node.props.onClick()
   assert.ok(walk(side.render(), node => node.props?.model !== undefined).length)
-  for (const model of ['acp-claude/opus', 'router/flash', 'deepseek-account/flash', 'hermes-remote/agent', 'claude-code/opus']) {
+  for (const model of ['acp-claude/opus', 'router/flash', 'deepseek-account/flash', 'claude-code/opus']) {
     side.bot.model = model
     const tree = side.render()
     assert.equal(headline(tree), 'DeepSeek did not accept the current API key (401).')

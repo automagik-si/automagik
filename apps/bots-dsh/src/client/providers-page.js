@@ -6,8 +6,6 @@ import { CheckIcon, ChevronRightIcon, TrashIcon } from './icons.js'
 import { KeyIcon, MaskedInput } from './secret-card.js'
 import { Segmented, SPRING_SHAPE } from './motion.js'
 import { hostText, t } from './i18n.js'
-import { remoteShown } from './hermes-retirement.js'
-import { HermesRemoteSettings } from './hermes-remote.js'
 import { AlexSettings } from './alex-card.js'
 
 const PROTOCOL_NAMES = {
@@ -26,7 +24,7 @@ const SHOWN_MODELS = 8
 // A failure in the interface language; the dialog's error line shows it.
 const translated = promise => Promise.resolve(promise).catch((failure) => { throw new Error(hostText(failure?.message ?? String(failure))) })
 
-export function ProvidersPage({ roster, actions, run, Section, advanced = null }) {
+export function ProvidersPage({ actions, run, Section, advanced = null }) {
   const [view, setView] = useState(null)
   const [open, setOpen] = useState(null)
   const [adding, setAdding] = useState(false)
@@ -35,8 +33,6 @@ export function ProvidersPage({ roster, actions, run, Section, advanced = null }
   useEffect(() => { void apply(actions.providers()) }, [])
   const available = view?.available === true
   return [
-    remoteShown(roster) ? h('div', { key: 'hermes-remote', className: 'bt-set-section remote-provider' },
-      h(HermesRemoteSettings, { roster, actions, run, Section, providers: true })) : null,
     h('section', { key: 'list', className: 'bt-set-section', 'aria-label': t('Model providers') },
       h('h3', null, available ? t('Model providers · {count}', { count: view.providers.length }) : t('Model providers')),
       available ? view.providers.map(provider => h(ProviderRow, {

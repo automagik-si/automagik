@@ -279,7 +279,7 @@ function TurnFailure({ node, sessionId, openingSessions, useRoster, useTurnClock
   }, [joining, signedIn, listed])
   const official = failedProvider === OFFICIAL && currentProvider === OFFICIAL
   const keyEligible = (failedProvider === undefined || failedProvider === currentProvider) && currentProvider !== ACCOUNT
-    && !['acp', 'hermes-remote', 'claude-code-plugin'].includes(routeOf(currentProvider).connectedBy)
+    && !['acp', 'claude-code-plugin'].includes(routeOf(currentProvider).connectedBy)
   const canSignIn = current && typeof actions.signIn === 'function' && actions.canSignIn?.() === true
   const keyHere = typeof actions.setProviderKey === 'function' && currentProvider !== undefined
   const keying = keyingProvider === currentProvider

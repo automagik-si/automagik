@@ -2222,7 +2222,6 @@ export function install(rt) {
         return
       }
       const modelWriteBefore = modelWriteOf(bot.id)
-      await rt.assertReadableRoute?.(bot, modelRef === undefined ? bot.model : modelRef)
       // The live list, right before the pick is written (#2026).
       if (patch.model !== undefined && modelRef != null) {
         rt.assertOwnToolsModel?.(bot, { next: modelRef, denyTools: bot.denyTools })
@@ -2294,7 +2293,6 @@ export function install(rt) {
       try {
         await rt.applyModel(bot, {
           force: true,
-          requireReadable: true,
           ...(deferCommit ? { preview, applyDraft: draft => choose(draft, false), commit } : { confirmOptimistic: confirmOpt, superseded }),
           checkChoice: checkSelection,
           selected: (info) => {

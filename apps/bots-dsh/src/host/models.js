@@ -443,6 +443,7 @@ export function install(rt) {
     try { directory = ctx.llm.listConfigurableProviders?.() ?? [] } catch {}
     const piAi = piAiRoutes(directory)
     for (const provider of ctx.llm.listProviders()) {
+      if (provider.id === 'hermes-remote') continue
       if (noCommands && commandCapableAgent(provider.id)) continue
       let models = []
       try { models = await ctx.llm.listModels(provider.id) } catch { continue }
@@ -572,7 +573,7 @@ export function install(rt) {
   // (prefs.backgroundModel, in Settings) when it is served and can run; else DSH's default
   // model (DeepSeek, unless the person chose another there) when that can; else the first
   // account connected here, as for a Bot's default.
-  const answersAside = entry => !['acp', 'hermes-remote'].includes(routeOf(entry.provider).connectedBy)
+  const answersAside = entry => routeOf(entry.provider).connectedBy !== 'acp'
   function pickBackground(entries, canRun = entry => !entry.needsKey && !quotaUntil(entry.provider)) {
     const aside = entries.filter(answersAside)
     const chosen = state.prefs?.backgroundModel
@@ -593,7 +594,7 @@ export function install(rt) {
     return { retryAt: holds.length ? Math.min(...holds) : undefined }
   }
   /** Whether a `provider/model` ref can answer a job beside the chats (not an ACP agent). */
-  const answersAsideRef = ref => typeof ref === 'string' && ref.includes('/') && !['acp', 'hermes-remote'].includes(routeOf(ref.split('/')[0]).connectedBy)
+  const answersAsideRef = ref => typeof ref === 'string' && ref.includes('/') && routeOf(ref.split('/')[0]).connectedBy !== 'acp'
 
   // An explicit reviewer must be usable as selected. Settings Default is the
   // absence of a preference and uses the ordinary background selection once.
@@ -622,6 +623,8 @@ export function install(rt) {
     throw refusal(`A ${plan} plan runs Bots only through ${cli}. Turn ${cli} on, then pick one of its models.`)
   }
 
+  // Saved picks use the ordinary missing-model fallback. Explain explicit attempts to use the retired route.
+  const retiredHermes = 'Remote Hermes is no longer available. Set up local Hermes in Settings → Coding agents.'
   // A full `provider/model` ref, or a model id or name that only one provider serves.
   // `checkAccess`: a model that cannot run now (modelAccess) is refused here, before anything
   // is written. `remember: false` leaves team state alone while validating the pick.
@@ -629,6 +632,7 @@ export function install(rt) {
   async function resolveModel(text, { checkAccess = false, remember = true, keep } = {}) {
     const entries = await catalog({ fresh: true, remember })
     const wanted = String(text ?? '').trim()
+    if (wanted.startsWith('hermes-remote/')) throw refusal(retiredHermes)
     const exact = entries.find(entry => entry.ref === wanted)
     const named = exact ? [] : entries.filter(entry => normalize(entry.id) === normalize(wanted) || normalize(entry.name) === normalize(wanted))
     const picked = exact?.ref ?? (named.length === 1 ? named[0].ref : undefined)
@@ -668,6 +672,7 @@ export function install(rt) {
   // consent, never refuses.
   async function modelAccess(ref) {
     const route = splitRef(ref)
+    if (route?.provider === 'hermes-remote') return { ready: false, code: 'bot/refused', message: retiredHermes }
     if (route === undefined || route.model === '') return { ready: false, code: 'bot/refused', message: 'Choose an available model.' }
     const { provider } = route
     if (routeOf(provider).connectedBy !== 'acp') return { ready: true, provider }
@@ -1000,7 +1005,7 @@ export function install(rt) {
     const { model, effort: savedEffort } = bot
     const noCommands = rt.botRunnerRequired?.(sessionId, agent) === true
     const ref = await desiredModel(bot, { sessionId, session: agent.session, noCommands })
-    if (ref === undefined || await keepsCarriedRoute(sessionId, ref)) return false
+    if (ref === undefined) return false
     // A group conversation whose history ran on another harness keeps its route: it follows
     // an agent switch only with a handoff of its own (RFC 0030, Handoff note).
     if (rt.groupOwners?.has?.(sessionId) && await rt.crossingHistory?.(sessionId, ref)) return false
@@ -1059,33 +1064,6 @@ export function install(rt) {
     }
   }
 
-  // THE RULE: a chat already on a Remote Hermes route never takes the in-place model
-  // switch to the attach row, whatever came before. The attached serve answers on its
-  // one row whatever ref the request names (remote-chat-adapter.js stream), so the
-  // Session keeps its route and the exact-route guard accepts the turn. The decision is
-  // the chat's ACTUAL route: the live Session's request header, or, for an unloaded
-  // chat, the last request/header in its stored log. It is never the history of picks.
-  // An unreadable route blocks a selection without confirming a carried Hermes chat.
-  /** @returns {Promise<boolean | 'unreadable'>} */
-  async function keepsCarriedRoute(sessionId, ref) {
-    if (ref !== 'hermes-remote/attach') return false
-    try {
-      const header = ctx.sessions?.get?.(sessionId)?.requestHeader?.()
-      const route = readableRoute(header?.config)
-      if (header != null) return route ? route.provider === 'hermes-remote' : 'unreadable'
-    } catch { return 'unreadable' }
-    const stored = await storedRoute(sessionId)
-    const route = readableRoute(stored)
-    if (route) return route.provider === 'hermes-remote'
-    // A valid selection before the first request confirms there is no carried route yet.
-    return readableRoute(stored?.pendingSelection) ? false : 'unreadable'
-  }
-
-  const unreadableRouteMessage = bot => `${bot.name} could not switch because its current Session route could not be read.`
-  async function assertReadableRoute(bot, ref) {
-    if (await keepsCarriedRoute(rt.chatOf(bot.id), ref) === 'unreadable') throw refusal(unreadableRouteMessage(bot))
-  }
-
   // The store can replace a Bot while a model choice is in flight.
   const modelTargetLive = bot => bot.shellHeld === undefined
     && (rt.botOf === undefined || rt.botOf(bot.id) === bot)
@@ -1105,7 +1083,7 @@ export function install(rt) {
     if (!from?.provider || !failoverCrosses(from, splitRef(ref))) return false
     return catalogCache.value.some(entry => entry.provider === from.provider)
   }
-  async function applyModelHeld(bot, { force = false, background = false, requireReadable = false, requireSave = false, modelEntry, checkChoice, selected, preview, applyDraft, commit, confirmOptimistic, superseded } = {}) {
+  async function applyModelHeld(bot, { force = false, background = false, requireSave = false, modelEntry, checkChoice, selected, preview, applyDraft, commit, confirmOptimistic, superseded } = {}) {
     const pinned = modelEntry !== undefined
     const guard = !pinned && (typeof checkChoice === 'function' || typeof superseded === 'function')
       ? { check: checkChoice, selected, superseded }
@@ -1190,22 +1168,13 @@ export function install(rt) {
     const ownChanged = force || staying.size > 0 || bot.appliedModel !== ref || (bot.appliedEffort ?? undefined) !== effort
     const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
     const applyOwn = ownChanged && !staying.has(chat)
-    const carried = applyOwn ? await keepsCarriedRoute(chat, ref) : false
     if (applyOwn) {
-      if (carried === 'unreadable') {
-        if (pinned) throw Object.assign(new SettingsSelectionRejected(unreadableRouteMessage(bot)), { code: 'bot/refused' })
-        if (requireReadable) throw refusal(unreadableRouteMessage(bot))
-      } else if (carried === true) {
-        if (pinned) accept()
-      } else {
-        await selectSessionModel(chat, route, pinned ? { check, selected: accept } : undefined, guard)
-      }
+      await selectSessionModel(chat, route, pinned ? { check, selected: accept } : undefined, guard)
     }
     for (const sessionId of rt.groupSessionsOf(bot.id)) {
       if (staying.has(sessionId)) continue
       const applied = sessionSelections.get(sessionId)
       if (!force && applied !== undefined && sameSelection(applied, route)) continue
-      if (await keepsCarriedRoute(sessionId, ref)) continue
       // A group conversation with history on another harness is never moved across in place:
       // it keeps its route until it follows with a handoff of its own (RFC 0030, Handoff note).
       if (await rt.crossingHistory?.(sessionId, ref)) {
@@ -1233,7 +1202,7 @@ export function install(rt) {
     // again, and the Sessions moved here would stay off it. Nothing is returned as applied.
     if (pinned) check()
     else guard?.check?.()
-    if (!modelTargetLive(bot) || carried === 'unreadable' || superseded?.()) return undefined
+    if (!modelTargetLive(bot) || superseded?.()) return undefined
     if (deferSave) {
       if (staying.size > 0 && staying.has(chat)) {
         const clearApplied = bot.appliedModel !== undefined && bot.appliedModel !== ref
@@ -1393,7 +1362,7 @@ export function install(rt) {
     noteAsideQuota: provider => asideQuota.set(provider, Date.now() + QUOTA_HOLD_MS),
     clearAsideQuota: provider => asideQuota.delete(provider),
     skillReviewModel,
-    selectSessionModel, sessionSelectGenOf, reselectOwnRoute, keepsCarriedRoute, assertReadableRoute, storedRouteOf: storedRoute,
+    selectSessionModel, sessionSelectGenOf, reselectOwnRoute, storedRouteOf: storedRoute,
     applyModel, waitForModel, syncModels, routeRefused,
     dropCatalog: () => {
       invalidate()

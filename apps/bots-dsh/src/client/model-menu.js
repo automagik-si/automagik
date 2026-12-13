@@ -1,5 +1,3 @@
-import { isLocalHermes, isRemoteHermes } from '../shared/hermes-retirement.js'
-import { LocalAgentSetup, LOCAL_HERMES, openCodingAgents, RemoteModelMessage, RemoteMoveConfirmation, remoteShown, savedRemote } from './hermes-retirement.js'
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { currentPart } from './text.js'
@@ -15,7 +13,6 @@ import { ACP_NAME, commandCapableAgent, crossesHarness, isHermesRoute, routeOf, 
 import { OWN_TOOLS_MENU_HINT, OWN_TOOLS_MODEL_TEXT, ownToolsRefused } from '../shared/own-tools.js'
 import { hasSolverSetup, isUnofferedSolverModel } from '../shared/solver-agent.js'
 import { HermesMark, HERMES_MARK_CSS } from './hermes-mark.js'
-import { HermesRemoteConnect } from './hermes-remote.js'
 import { AlexChoice } from './alex-card.js'
 
 const MENU_EXIT_MS = 120
@@ -227,15 +224,14 @@ const Tick = ({ on }) => h('span', { className: 'bt-model-tick', 'aria-hidden': 
 // The selector's three routes, in the order they are offered (issue #1016). Native is DSH's
 // own loop; ACP is every agent acp-dsh serves; Herdr is the agent's own terminal on
 // herdr-core, which #1007 wires. The names are UI words; their details say what each means.
-export const ROUTE_ORDER = Object.freeze(['native', 'acp', 'herdr', 'hermes-remote'])
-const ROUTE_NAME = Object.freeze({ native: 'Native', acp: 'ACP', herdr: 'Herdr', 'hermes-remote': 'Remote Hermes' })
-const ROUTE_ICON = Object.freeze({ native: DshMarkIcon, acp: ConnectorIcon, herdr: HerdrMarkIcon, 'hermes-remote': HermesMark })
+export const ROUTE_ORDER = Object.freeze(['native', 'acp', 'herdr'])
+const ROUTE_NAME = Object.freeze({ native: 'Native', acp: 'ACP', herdr: 'Herdr' })
+const ROUTE_ICON = Object.freeze({ native: DshMarkIcon, acp: ConnectorIcon, herdr: HerdrMarkIcon })
 const routeName = route => t(ROUTE_NAME[route] ?? route)
 const routeDetail = (route) => {
   switch (route) {
     case 'acp': return t('Agent Client Protocol')
     case 'herdr': return t('herdr-core terminal')
-    case 'hermes-remote': return 'hermes serve'
     default: return t('DSH harness')
   }
 }
@@ -257,13 +253,11 @@ export function modelRoute(roster, ref) {
   const served = servedOf(roster, ref)
   const provider = providerOf(served ?? { ref })
   const route = served?.route?.connectedBy === 'acp' ? 'acp' : routeOfProvider(provider)
-  const remote = roster.prefs?.hermesRemote
-  const remoteConnection = remote?.profile || (remote?.mode === 'ssh' ? remote.ssh?.host : remote?.address?.replace(/^https?:\/\//, '').replace(/\/$/, ''))
   return {
     provider,
     route,
     harness: served?.route?.harness ?? routeOf(provider).harness,
-    connection: route === 'hermes-remote' ? remoteConnection || routeName(route) : served ? connectionOf(served) : provider,
+    connection: served ? connectionOf(served) : provider,
   }
 }
 
@@ -276,8 +270,7 @@ export const MENU_ROOT = Object.freeze({ step: 'routes' })
 export function routesFor(bot, roster) {
   const policy = roster?.routePolicy
   const named = policy?.[bot?.kind ?? 'automagik'] ?? policy?.default
-  return ROUTE_ORDER.filter(route => (route !== 'hermes-remote' || remoteShown(roster))
-    && (!Array.isArray(named) || named.includes(route)))
+  return ROUTE_ORDER.filter(route => !Array.isArray(named) || named.includes(route))
 }
 
 export function acpAgents(models) {
@@ -386,13 +379,8 @@ export const manualFor = (state, opening) => (state.opening === opening ? state.
 // `folds` (`{manual, onToggle, filtering?}`): the Native route's providers fold, each under a
 // heading that opens and closes it; without it every provider's models show. `levels: false`
 // leaves the level step out, for a pick that has no level of its own.
-export function ModelSteps({ roster, bot, view, current, picked, levelName, go, onModel, onLevel, onManage, onRemote, onMove, onSetup, folds, levels: withLevels = true }) {
+export function ModelSteps({ roster, bot, view, current, picked, levelName, go, onModel, onLevel, onManage, onSetup, folds, levels: withLevels = true }) {
   const models = roster.models ?? []
-  const remote = roster.prefs?.hermesRemote
-  // A saved Remote Hermes profile lists its models directly; setup is for a first
-  // connection, and an explicit manage row below reopens the wizard on purpose.
-  const remoteConfigured = savedRemote(remote)
-  if (view.route === 'hermes-remote' && !remoteShown(roster)) view = MENU_ROOT
   const currentRoute = current === undefined ? undefined : modelRoute(roster, current).route
   const levelModel = view.step === 'levels' ? models.find(entry => entry.ref === view.ref) : undefined
   const levels = levelModel === undefined ? [] : effortRows(knownEfforts(levelModel))
@@ -415,10 +403,9 @@ export function ModelSteps({ roster, bot, view, current, picked, levelName, go, 
     const route = view.route ?? routeOfProvider(view.provider)
     const agent = route === 'acp' ? acpAgents(models).find(entry => entry.provider === view.provider) : undefined
     const list = route === 'native' ? nativeModels(models, current)
-      : route === 'hermes-remote' ? models.filter(model => providerOf(model) === 'hermes-remote')
       : route === 'acp' ? (agent?.models ?? [])
         : herdrAgents().find(entry => entry.id === view.agent)?.models ?? []
-    const direct = route === 'native' || route === 'hermes-remote'
+    const direct = route === 'native'
     const back = direct ? { label: t('Back to routes'), view: MENU_ROOT } : { label: t('Back to agents'), view: { step: 'agents', route } }
     const backLabel = direct ? back.label : t('Back to {agent}', { agent: agent?.name ?? routeName(route) })
     const groups = route === 'native' ? groupModels(list) : list.length === 0 ? [] : [[agent?.name ?? routeName(route), list]]
@@ -428,12 +415,8 @@ export function ModelSteps({ roster, bot, view, current, picked, levelName, go, 
     const currentId = folding ? currentGroupId(groups, current) : undefined
     return h('div', { key: `models:${route}:${view.provider ?? view.agent ?? ''}`, className: 'bt-model-step', role: 'group', 'aria-label': t('Models') },
       stepBack(backLabel, () => go(back.view)),
-      route === 'hermes-remote' ? h(Fragment, null, h(RemoteModelMessage),
-        h('div', { className: 'bt-model-none' }, t("Your bots’ team tools (messages to other bots, secrets, memory, schedules) are not available in these chats."))) : null,
       h('div', { className: 'bt-menu-sep', role: 'separator' }),
-      groups.length === 0 ? h(Fragment, null,
-        route === 'hermes-remote' ? h('div', { className: 'bt-model-group', role: 'presentation' }, routeName(route)) : null,
-        h('div', { className: 'bt-model-none' }, route === 'hermes-remote' ? remoteEmpty(remoteConfigured) : t('No models are set up for this route yet.'))) : null,
+      groups.length === 0 ? h('div', { className: 'bt-model-none' }, t('No models are set up for this route yet.')) : null,
       groups.map(([label, entries], index) => {
         const id = groupIdOf(entries)
         const open = !folding || groupOpen({ id, index, currentId, filtering, manual: folds.manual })
@@ -468,15 +451,7 @@ export function ModelSteps({ roster, bot, view, current, picked, levelName, go, 
           h(Tick, { on: !herdr && !pending && entry.ref === current }),
           more ? h(ChevronRightIcon) : null)
         }) : null)
-      }),
-      // An explicit way back to the wizard once the connection is saved: a model row never
-      // opens it on its own.
-      route === 'hermes-remote' ? h(Fragment, null,
-        h('div', { className: 'bt-menu-sep', role: 'separator' }),
-        onMove ? h('button', { type: 'button', role: 'menuitem', 'data-move-row': '', onClick: onMove },
-          h(AgentMark, { id: LOCAL_HERMES, name: 'Hermes' }), h('span', { className: 'bt-menu-label' }, t('Move to Hermes…'))) : null,
-        onRemote ? h('button', { type: 'button', role: 'menuitem', 'data-manage-connection': '', onClick: () => onRemote(remoteConfigured) },
-          h(SlidersIcon), h('span', { className: 'bt-menu-label' }, remoteConfigured ? t('Manage connection…') : t('Set up connection'))) : null) : null)
+      }))
   }
   if (view.step === 'agents') {
     const route = view.route
@@ -516,17 +491,16 @@ export function ModelSteps({ roster, bot, view, current, picked, levelName, go, 
     routes.length === 0 ? h('div', { className: 'bt-model-none' }, t('No route is available for this Bot.')) : null,
     routes.map((route) => {
       const here = route === currentRoute && current !== undefined
-      const setup = route === 'hermes-remote' && onRemote !== undefined && !remoteConfigured
-      const now = route === 'hermes-remote' ? t('Being retired') : here
+      const now = here
         ? [modelRoute(roster, current).connection, levelName].filter(Boolean).join(' · ')
         : route === 'herdr' ? t('Not available yet') : undefined
       return h('button', {
-        key: route, type: 'button', role: 'menuitem', 'aria-haspopup': setup ? 'dialog' : 'menu', 'data-current': here ? '' : undefined,
+        key: route, type: 'button', role: 'menuitem', 'aria-haspopup': 'menu', 'data-current': here ? '' : undefined,
         'data-route': route, 'data-unavailable': route === 'herdr' ? '' : undefined,
-        title: route === 'hermes-remote' ? remoteLabel() : route === 'acp' ? t('Agent Client Protocol') : route === 'herdr' ? t('Not available yet') : undefined,
-        'aria-label': route === 'hermes-remote' ? remoteLabel() : here ? t('{route}, current model {model}', { route: routeName(route), model: now ?? '' })
+        title: route === 'acp' ? t('Agent Client Protocol') : route === 'herdr' ? t('Not available yet') : undefined,
+        'aria-label': here ? t('{route}, current model {model}', { route: routeName(route), model: now ?? '' })
           : now ? `${routeName(route)} · ${now}` : `${routeName(route)} · ${routeDetail(route)}`,
-        onClick: () => setup ? onRemote() : go(route === 'native' || route === 'hermes-remote' ? { step: 'models', route } : { step: 'agents', route }),
+        onClick: () => go(route === 'native' ? { step: 'models', route } : { step: 'agents', route }),
       },
       h(RouteMark, { route }),
       h('span', { className: 'bt-menu-label' }, routeName(route)),
@@ -635,19 +609,14 @@ export const askFirst = (current, ref, replying) =>
 
 // Confirm a route or agent change while a reply runs (it stops that reply); a Hermes route
 // keeps its new-conversation question.
-export function RouteConfirm({ bot, roster, current, target, ask, onCancel, onConfirm, actions, onMoved }) {
+export function RouteConfirm({ bot, roster, current, target, ask, onCancel, onConfirm }) {
   const from = current === undefined ? undefined : modelRoute(roster, current)
   const to = modelRoute(roster, target.ref)
   const routeChanged = from?.route !== to.route
-  if (ask === 'hermes' && remoteShown(roster) && bot.id && isRemoteHermes(current) && isLocalHermes(target.ref) && actions?.switchRouteInChat) {
-    const fromLabel = [routeName(from.route), from.connection === routeName(from.route) ? undefined : from.connection].filter(Boolean).join(' · ')
-    return h(RemoteMoveConfirmation, { bot, target, actions, fromLabel, toLabel: `${routeName(to.route)} · ${to.connection}`, onCancel, onMoved })
-  }
   // Full access means a different thing on each harness; say which one the Bot is moving to.
   const fullAccess = bot.permission === 'danger-full-access'
   const fullAccessLine = !fullAccess ? undefined
     : to.route === 'native' ? t("Full access: DSH's own tools run without asking.")
-      : to.route === 'hermes-remote' ? t('Full access: Hermes still asks you in the chat when it wants an approval. Its own rules apply there.')
       : to.provider === 'acp-claude' || to.provider === 'acp-codex' ? t("Full access: the CLI's own no-ask mode.")
         : t("Full access: the agent's actions run without asking.")
   const title = routeChanged ? t('Change route?') : t('Change agent?')
@@ -674,9 +643,6 @@ export function RouteConfirm({ bot, roster, current, target, ask, onCancel, onCo
 // and the Standard / Fast switch in a footer when that model offers it. A route the Bot's kind
 // hides is no tab; Herdr and an ACP agent acp-dsh does not serve yet are disabled tabs.
 const setupLabel = agent => t('{agent} · Set up on this computer', { agent })
-const remoteLabel = () => t('Remote Hermes · Being retired')
-const remoteEmpty = configured => configured
-  ? t('No models are known for this connection yet. Manage the connection to list them.') : t('No connection saved')
 
 export function pickerTabs(bot, roster, current) {
   const models = roster.models ?? []
@@ -689,14 +655,9 @@ export function pickerTabs(bot, roster, current) {
         const forbidden = (isSolver(bot) || roster.solverOnly) && isUnofferedSolverModel(agent.provider)
         tabs.push({ id: agent.provider, route, provider: agent.provider, name: agent.name, models: agent.pending || forbidden ? [] : agent.models,
           ...(forbidden ? { disabled: true, why: t('Not available yet') } : agent.pending ? { setup: true, cli: ACP_CLI[agent.provider] } : {}) })
-
       }
-    } else if (route === 'hermes-remote') tabs.push({ id: 'hermes-remote', route, name: routeName(route), models: models.filter(model => providerOf(model) === 'hermes-remote') })
-    else if (route === 'herdr') tabs.push({ id: 'herdr', route, name: routeName('herdr'), models: [], disabled: true, why: t('Not available yet') })
+    } else if (route === 'herdr') tabs.push({ id: 'herdr', route, name: routeName('herdr'), models: [], disabled: true, why: t('Not available yet') })
   }
-  const remote = tabs.findIndex(tab => tab.route === 'hermes-remote')
-  const omp = tabs.findIndex(tab => tab.id === 'acp-omp')
-  if (remote > omp && omp >= 0) tabs.splice(omp, 0, ...tabs.splice(remote, 1))
   // A genuinely unavailable route stays named after the model and setup choices.
   return [...tabs.filter(tab => !tab.disabled), ...tabs.filter(tab => tab.disabled)]
 }
@@ -741,7 +702,7 @@ export function pickerRows({ tabs, tab, query, favorites }) {
 
 const BoltMark = () => h('span', { className: 'bt-mp-bolt', 'aria-hidden': true }, h(BoltIcon))
 const TabMark = ({ tab, size = 18 }) => (tab.route === 'acp' ? h(AgentMark, { id: tab.provider, name: tab.name, size })
-  : tab.route === 'hermes-remote' ? h(HermesMark, { size }) : h(ROUTE_ICON[tab.route] ?? ConnectorIcon, { size }))
+  : h(ROUTE_ICON[tab.route] ?? ConnectorIcon, { size }))
 
 // The levels the right column lists for a model: each level the model serves, the model's own
 // default marked Default (picking it clears the Bot's level, so the Bot follows the model), and
@@ -779,12 +740,20 @@ function askSpeed(ref, actions) {
 }
 export const speedOffered = ref => speedCache.get(ref) ?? null
 
-function DockedPicker({ bot, tabs, state, rows, current, shown, reasoning, picked, speed, favorites, mac, onTab, onQuery, onHighlight, onRowPick, onFavorite, onLevel, onSpeed, onRemote, onManage, onSetup, onMove, onKeyDown, remoteConfigured }) {
+function LocalAgentSetup({ tab, onSetup }) {
+  return h('div', { className: 'bt-mp-setup' },
+    h('span', { className: 'bt-hermes-disc' }, tab.id === 'acp-hermes' ? h(HermesMark, { size: 40 }) : h(AgentMark, { id: tab.id, name: tab.name, size: 40 })),
+    h('h3', null, t('{agent} on this computer', { agent: tab.name })),
+    h('p', null, t('Run your own {cli} CLI here, as a model in DSH.', { cli: tab.cli }), h('br'),
+      t('Install it, sign in, then turn it on.')),
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onSetup(tab.id) }, t('Set up {agent}', { agent: tab.name })))
+}
+
+function DockedPicker({ bot, tabs, state, rows, current, shown, reasoning, picked, speed, favorites, mac, onTab, onQuery, onHighlight, onRowPick, onFavorite, onLevel, onSpeed, onManage, onSetup, onKeyDown }) {
   const tab = tabs.find(entry => entry.id === state.tab)
   const searching = state.query.trim() !== ''
   const setup = !searching && tab?.setup
-  const remote = !searching && tab?.route === 'hermes-remote'
-  const tabLabel = entry => entry.setup ? setupLabel(entry.name) : entry.route === 'hermes-remote' ? remoteLabel()
+  const tabLabel = entry => entry.setup ? setupLabel(entry.name)
     : entry.why ? `${entry.name} · ${entry.why}` : entry.name
   const modelRows = rows.filter(row => row.model)
   const highlighted = modelRows[state.highlight]?.key
@@ -809,10 +778,9 @@ function DockedPicker({ bot, tabs, state, rows, current, shown, reasoning, picke
           'aria-pressed': state.tab === entry.id, disabled: entry.disabled || undefined, tabIndex: state.tab === entry.id ? 0 : -1,
           'aria-label': tabLabel(entry), title: tabLabel(entry), 'data-setup': entry.setup || undefined,
           'data-current': tabOfRef(tabs, current) === entry.id ? '' : undefined,
-          onClick: () => (entry.route === 'hermes-remote' && onRemote && !remoteConfigured ? onRemote() : onTab(entry.id)),
+          onClick: () => onTab(entry.id),
         }, h(TabMark, { tab: entry }),
-        entry.setup ? h('span', { className: 'bt-mp-plus', 'aria-hidden': true }, '+')
-          : entry.route === 'hermes-remote' ? h('span', { className: 'bt-mp-warn', 'aria-hidden': true }) : null)),
+        entry.setup ? h('span', { className: 'bt-mp-plus', 'aria-hidden': true }, '+') : null)),
         onManage ? h('button', { type: 'button', className: 'bt-mp-tab bt-mp-manage', tabIndex: -1, 'aria-label': t('Models and providers…'), title: t('Models and providers…'), onClick: onManage }, h(SlidersIcon)) : null),
       h('div', { className: 'bt-mp-main' },
         h('label', { className: 'bt-mp-search' },
@@ -825,12 +793,9 @@ function DockedPicker({ bot, tabs, state, rows, current, shown, reasoning, picke
           })),
         h('div', { className: 'bt-mp-list', id: `bt-mp-list-${bot.id}`, role: 'listbox', 'aria-label': searching ? t('Models') : tab?.name ?? t('Favorites') },
           setup ? h(LocalAgentSetup, { tab, onSetup }) : null,
-          remote ? h(Fragment, null, h(RemoteModelMessage),
-            h('div', { className: 'bt-mp-note' }, t("Your bots’ team tools (messages to other bots, secrets, memory, schedules) are not available in these chats."))) : null,
           setup || modelRows.length > 0 ? null : h('div', { className: 'bt-mp-empty' },
             searching ? t('No models match your search.')
               : state.tab === FAVORITES ? t('No favorites yet. Star a model to keep it here.')
-                : tab?.route === 'hermes-remote' ? remoteEmpty(remoteConfigured)
                   : t('No models are set up for this route yet.')),
           rows.map((row) => {
             if (row.heading) return h('div', { key: row.key, className: 'bt-mp-heading', role: 'presentation' }, row.heading)
@@ -861,12 +826,7 @@ function DockedPicker({ bot, tabs, state, rows, current, shown, reasoning, picke
               'aria-label': star ? t('Remove {model} from favorites', { model: name }) : t('Add {model} to favorites', { model: name }),
               onClick: (event) => { event.stopPropagation(); onFavorite(model.ref) },
             }, h(StarIcon, { filled: star })))
-          }),
-          remote ? h(Fragment, null,
-            onMove ? h('button', { type: 'button', className: 'bt-mp-action', 'data-move-row': '', onClick: onMove },
-              h(AgentMark, { id: LOCAL_HERMES, name: 'Hermes' }), t('Move to Hermes…')) : null,
-            onRemote ? h('button', { type: 'button', className: 'bt-mp-action bt-mp-manage-row', 'data-manage-connection': '', onClick: () => onRemote(remoteConfigured) },
-              h(SlidersIcon), remoteConfigured ? t('Manage connection…') : t('Set up connection')) : null) : null))),
+          })))),
       h('div', { className: 'bt-mp-effort', 'data-model-picker-effort': '' },
         h('div', { className: 'bt-mp-effort-head' },
           h('span', null, t('Reasoning')),
@@ -902,14 +862,8 @@ function DshModelMenu({ bot, roster, actions, run, wide = false, link = false, c
   const [view, setView] = useState(MENU_ROOT)
   const [dock, setDock] = useState(DOCK_START)
   const [favoriteList, setFavoriteList] = useState(undefined)
-  const [hermes, setHermes] = useState(false)
-  const remote = useRef({ generation: 0, active: false, mounted: true })
   const owner = useRef(bot.id)
   owner.current = bot.id
-  useEffect(() => {
-    remote.current.mounted = true
-    return () => { remote.current.mounted = false; remote.current.active = false; remote.current.generation++ }
-  }, [])
   // A crossing while a reply runs, or to or from Hermes, waits for the person's confirmation;
   // an idle crossing goes at once.
   const [confirm, setConfirm] = useState(undefined)
@@ -940,8 +894,6 @@ function DshModelMenu({ bot, roster, actions, run, wide = false, link = false, c
   const switching = useSyncExternalStore(actions?.subscribeWork ?? noWork, () => typeof actions?.modelStateOf?.(bot.id)?.switching?.to === 'string')
   const shown = modelOf(bot, roster)
   const current = bot.model ?? bot.appliedModel
-  const currentRef = useRef(current)
-  currentRef.current = current
   const currentRoute = current === undefined ? undefined : modelRoute(roster, current)
   const shownRunning = running && bar && current !== undefined && typeof bot.runningModel === 'string' && bot.runningModel !== current
     ? modelOf({ model: bot.runningModel }, roster) : undefined
@@ -1028,7 +980,6 @@ function DshModelMenu({ bot, roster, actions, run, wide = false, link = false, c
   const recovery = ref => saved && bot.shellHeld !== undefined && !commandCapableAgent(ref)
   // The question the pick needs now: a crossing asks only while a reply runs in the Bot's own
   // chat (that pick stops it), or to or from Hermes.
-  const moveToLocal = ref => remoteShown(roster) && isRemoteHermes(current) && isLocalHermes(ref)
   const askFor = ref => askFirst(current, ref, actions?.turnRunning?.(currentPart(bot)) === true)
   // The host saw a reply the menu did not (reason reply-running): the same question opens, and
   // nothing changed. Switch sends the pick again with stopReply.
@@ -1080,7 +1031,7 @@ function DshModelMenu({ bot, roster, actions, run, wide = false, link = false, c
   const commit = (model, effort) => {
     if (switching) return
     let routeChange = model.ref !== undefined && recovery(model.ref)
-    if (moveToLocal(model.ref) || (!routeChange && model.ref !== undefined && crossing(model.ref))) {
+    if (!routeChange && model.ref !== undefined && crossing(model.ref)) {
       const ask = askFor(model.ref)
       if (ask !== null) { setConfirm({ ref: model.ref, effort, ask }); return }
       routeChange = true
@@ -1121,7 +1072,7 @@ function DshModelMenu({ bot, roster, actions, run, wide = false, link = false, c
   const onLevel = (model, effort) => {
     if (switching) return
     let routeChange = recovery(model.ref)
-    if (moveToLocal(model.ref) || (!routeChange && crossing(model.ref))) {
+    if (!routeChange && crossing(model.ref)) {
       const ask = askFor(model.ref)
       if (ask !== null) { setConfirm({ ref: model.ref, effort, ask, level: true }); return }
       routeChange = true
@@ -1147,7 +1098,7 @@ function DshModelMenu({ bot, roster, actions, run, wide = false, link = false, c
     if (switching) return
     if (model.ref === current && bot.model) { setDock(state => ({ ...state, shown: undefined })); showLevels(model.ref); return }
     let routeChange = recovery(model.ref)
-    if (moveToLocal(model.ref) || (!routeChange && crossing(model.ref))) {
+    if (!routeChange && crossing(model.ref)) {
       const ask = askFor(model.ref)
       if (ask !== null) { setConfirm({ ref: model.ref, effort: undefined, ask }); return }
       routeChange = true
@@ -1282,56 +1233,11 @@ function DshModelMenu({ bot, roster, actions, run, wide = false, link = false, c
   else if (effortLabel !== undefined) bits.push(effortLabel)
   const second = bits.length > 0 ? bits.join(' · ') : null
   const confirmView = confirm === undefined ? null : h(RouteConfirm, {
-    bot, roster, current, target: confirm, ask: confirm.ask, actions, onCancel: () => setConfirm(undefined),
-    onMoved: () => { setConfirm(undefined); finish(); actions.openSession?.(bot.id) },
+    bot, roster, current, target: confirm, ask: confirm.ask, onCancel: () => setConfirm(undefined),
     onConfirm: () => { const next = confirm; setConfirm(undefined); finish(); void Promise.resolve(pickModel(next.ref, next.effort, { routeChange: true, level: next.level === true, stopReply: next.ask === 'running' })).catch(() => {}) },
   })
-  const openSetup = provider => { finish(); openCodingAgents(actions, provider) }
-  const openMove = actions?.openHermesMove ? () => { finish(); actions.openHermesMove(bot.id) } : undefined
-  const openRemote = (manage = false) => {
-    if (!remoteShown(roster)) return
-    const generation = ++remote.current.generation
-    remote.current.active = true
-    remote.current.edit = manage === true
-    close()
-    setHermes(generation)
-  }
-  const closeRemote = generation => {
-    if (remote.current.generation !== generation) return
-    remote.current.active = false
-    remote.current.generation++
-    setHermes(false)
-    button.current?.focus()
-  }
-  const remoteConnected = async (next, generation) => {
-    const current = () => remote.current.mounted && remote.current.active && remote.current.generation === generation && owner.current === bot.id
-    if (!current() || typeof next?.modelRef !== 'string') return
-    await Promise.resolve(actions.refreshModels?.()).catch(() => {})
-    if (!current()) return
-    remote.current.active = false
-    remote.current.generation++
-    setHermes(false)
-    // A saved connection comes back naming the model the Bot already runs on: a completed
-    // connect never replaces a pick the person already made on this route. An attached serve
-    // is the exception: its one model row is the bot's own model, so an older remote model
-    // ref must be replaced or the chat would carry a model the new connection cannot serve.
-    // A Bot on another route still gets the crossing question, and one without a model the
-    // first served model.
-    const attached = next.attached === true
-    const onRemoteRoute = currentRef.current !== undefined && modelRoute(roster, currentRef.current).route === 'hermes-remote'
-    if (onRemoteRoute && !attached) { finish(); return }
-    if (crossing(next.modelRef)) {
-      keys.current = true
-      setView(MENU_ROOT)
-      setConfirm({ ref: next.modelRef, effort: undefined, ask: askFor(next.modelRef) ?? 'hermes' })
-      open()
-    } else {
-      finish()
-      void Promise.resolve(pickModel(next.modelRef, undefined)).catch(() => {})
-    }
-  }
+  const openSetup = provider => { finish(); actions?.openSettings?.('plugin:acp-agents', provider) }
   return h(Fragment, null,
-    hermes && remoteShown(roster) ? h(HermesRemoteConnect, { key: hermes, edit: remote.current.edit === true, more: remote.current.edit === true, onClose: () => closeRemote(hermes), onConnected: next => remoteConnected(next, hermes) }) : null,
     link ? h('button', {
       ref: button, type: 'button', className: 'bt-model-change', 'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-busy': switching || undefined,
       'aria-label': t('Change the model of {name}', { name: bot.name }), onClick: toggle,
@@ -1356,19 +1262,19 @@ function DshModelMenu({ bot, roster, actions, run, wide = false, link = false, c
     shownPlace ? createPortal(h('div', {
       ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, role: docked ? 'dialog' : 'menu',
       'aria-label': t('Model for {name}', { name: bot.name }), 'aria-disabled': switching || undefined, style: shownPlace, 'data-leaving': leaving || undefined,
-      'data-docked': docked ? '' : undefined, 'data-hermes-retirement': '', onKeyDown: docked ? (confirm === undefined && keyFor === undefined ? onDockKey : undefined) : onKeyDown,
+      'data-docked': docked ? '' : undefined, onKeyDown: docked ? (confirm === undefined && keyFor === undefined ? onDockKey : undefined) : onKeyDown,
     },
       docked && confirmView ? h('div', { className: 'bt-mp-confirm' }, confirmView) : confirmView ?? (docked ? DockedPicker({
         bot: { ...bot, defaultModel: roster.defaultModel }, tabs, state: dockState, rows: dockRows, current, shown: shownRef, reasoning: shownReasoning, picked,
-        speed: speedOffered(shownRef), favorites, mac, remoteConfigured: savedRemote(roster.prefs?.hermesRemote),
+        speed: speedOffered(shownRef), favorites, mac,
         onTab: dockTo, onQuery: query => setDock(state => ({ ...state, query, highlight: 0 })),
         onHighlight: index => setDock(state => ({ ...state, highlight: index })),
         onRowPick: row => onModel(row.model, row.tab.route), onFavorite: toggleFavorite, onLevel, onSpeed: pickSpeed,
-        onRemote: openRemote, onSetup: openSetup, onMove: openMove, onManage: manage ? () => { finish(); manage() } : undefined,
+        onSetup: openSetup, onManage: manage ? () => { finish(); manage() } : undefined,
       }) : null) ?? h(ModelSteps, {
         roster: solver ? { ...roster, models: models.filter(solverModel) } : roster,
         bot, view, current, picked, levelName: effortLabel, go, onModel, onLevel, folds, levels: withEfforts,
-        onRemote: openRemote, onSetup: openSetup, onMove: openMove,
+        onSetup: openSetup,
         onManage: manage ? () => { finish(); manage() } : undefined,
       }),
       keyFor === undefined ? null : h(ModelKeyCard, { model: keyFor, actions: keyActions })), document.body) : null)
@@ -1640,6 +1546,45 @@ function SignInHost({ entry, actions }) {
 }
 
 export const MODEL_CSS = `${HERMES_MARK_CSS}
+html body .bt-menu.bt-model-menu[data-docked] {
+  position:fixed; z-index:78; width:min(600px,calc(100% - 16px));
+  max-height:calc(100dvh - 130px); margin:0; padding:0; overflow:hidden;
+}
+.bt-mp-model-line { display:flex; align-items:center; min-width:0; flex:none; border-radius:6px }
+.bt-mp-model-line .bt-mp-row { flex:1; min-width:0 }
+html body .bt-menu.bt-model-menu .bt-mp-model-line :is(.bt-mp-row,.bt-favorite) { border-radius:6px }
+html body .bt-menu.bt-model-menu .bt-mp-model-line .bt-favorite { flex:none; width:27px; padding:0; justify-content:center; color:var(--bt-ink-2) }
+html body .bt-menu.bt-model-menu .bt-mp-model-line .bt-favorite[aria-pressed=true] { color:var(--bt-accent) }
+.bt-mp-list .bt-mp-row { width:100%; justify-content:flex-start }
+.bt-mp-list button.bt-mp-row { padding:0 6px 0 8px }
+.bt-mp-list button:disabled { cursor:default; color:var(--bt-ink-2) }
+html body .bt-menu.bt-model-menu .bt-mp-tab { position:relative }
+html body .bt-menu.bt-model-menu .bt-mp-tab[data-setup] .bt-agent-mark { opacity:.55 }
+.bt-mp-plus { position:absolute; inset:4px 3px auto auto; z-index:1 }
+.bt-mp-plus {
+  width:12px; height:12px; display:grid; place-items:center; border-radius:50%;
+  background:var(--st-cyan,var(--bt-accent)); color:var(--st-cyan-ink,var(--bt-accent-ink)); font:var(--weight-strong) 11px/1 var(--bt-head-font);
+}
+.bt-mp-setup {
+  display:grid; justify-items:center; align-content:center; gap:9px; flex:1; min-height:208px;
+  padding:16px 10px; text-align:center;
+}
+.bt-mp-setup h3 { margin:0; font:var(--weight-strong) 17px/1.22 var(--bt-head-font) }
+.bt-mp-setup p { margin:0 0 3px; color:var(--bt-ink-2); font-size:13px; line-height:18px; text-wrap:pretty }
+html body .bt-menu.bt-model-menu .bt-mp-setup .bt-soft { display:inline-flex; width:auto; gap:4px; padding:5px 13px; min-height:34px; border:0; border-radius:6px; text-align:left; font-family:var(--bt-head-font); font-weight:var(--weight-strong); background:var(--bt-ink); color:var(--bt-main) }
+.bt-hermes-disc {
+  box-sizing:border-box; display:grid; place-items:center; flex:none; width:68px; height:68px;
+  border-radius:50%; background:var(--st-stage,var(--bt-tag-bg)); border:1px solid var(--st-line,var(--bt-line));
+}
+body[data-bt-motion=lively] .bt-mp-setup .bt-hermes-disc { animation:hermes-breathe 2.4s ease-in-out infinite }
+@keyframes hermes-breathe { 50% { scale:1.03 } }
+@media (max-width:640px) {
+  html body .bt-menu.bt-model-menu[data-docked] { right:0; width:100%; max-height:calc(100dvh - 175px) }
+  html body .bt-menu.bt-model-menu .bt-mp-body { flex-direction:column; height:auto }
+  html body .bt-menu.bt-model-menu .bt-mp-picker { height:300px; flex:0 1 auto }
+  html body .bt-menu.bt-model-menu .bt-mp-effort { width:auto; height:200px; border-left:0; border-top:1px solid var(--bt-line) }
+  html body .bt-menu.bt-model-menu .bt-mp-kbd { display:none }
+}
 .bt-model-trigger{display:inline-flex;align-items:center;gap:8px;max-width:100%;min-width:0;height:auto;min-height:32px;padding:4px 8px 4px 10px;border:0;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;transition:background-color .12s ease}
 .bt-model-trigger:hover,.bt-model-trigger[aria-expanded=true]{background:var(--bt-active)}
 .bt-model-trigger:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
@@ -1713,7 +1658,6 @@ menus use, with the menu item's hover, focus ring and a caret that points at the
 .bt-route-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;color:var(--bt-ink-2)}
 .bt-route-icon svg{width:16px;height:16px}
 .bt-model-step>[data-route=acp] .bt-route-icon{color:var(--bt-accent)}
-.bt-model-step>[data-route=hermes-remote] .bt-menu-label{flex:none}
 .bt-agent-mark{flex:none;display:block;border-radius:4px;object-fit:contain}
 .bt-agent-initial{flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink-2);font-weight:600;line-height:1}
 .bt-model-menu .bt-model-step .bt-menu-label{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink)}
@@ -1723,7 +1667,6 @@ menus use, with the menu item's hover, focus ring and a caret that points at the
 .bt-model-step>[data-unavailable] .bt-menu-label{color:var(--bt-ink-2);font-weight:500}
 .bt-model-step>[data-unavailable] :is(.bt-route-icon,.bt-agent-mark,.bt-agent-initial){opacity:.6}
 .bt-model-step .bt-menu-hint[data-route-detail]{max-width:64%;overflow:visible;text-align:right;white-space:normal;line-height:14px;font-style:italic}
-.bt-model-step>[data-route=hermes-remote] .bt-menu-hint{flex:1;max-width:none;white-space:nowrap}
 .bt-model-confirm{padding:10px 10px 8px;gap:8px}
 .bt-model-confirm-title{font-size:13px;line-height:18px;font-weight:600;color:var(--bt-ink)}
 .bt-model-confirm-move{font-size:11px;line-height:15px;color:var(--bt-ink-3);overflow-wrap:anywhere}
@@ -1778,9 +1721,7 @@ menus use, with the menu item's hover, focus ring and a caret that points at the
 .bt-mp-row[data-highlighted] .bt-mp-star,.bt-mp-row:hover .bt-mp-star,.bt-mp-star[data-on],.bt-mp-star:focus-visible{opacity:1}
 .bt-model-menu .bt-mp-row .bt-mp-star[data-on]{color:var(--bt-accent)}
 .bt-mp-kbd{flex:none;min-width:24px;padding:2px 5px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-ink-3);font:inherit;font-size:11px;line-height:14px;text-align:center;font-variant-numeric:tabular-nums}
-.bt-mp-note{flex:none;padding:6px 8px;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 .bt-mp-empty{flex:none;padding:8px;color:var(--bt-ink-2)}
-.bt-model-menu .bt-mp-manage-row{flex:none;margin-top:4px;color:var(--bt-ink-2)}
 .bt-mp-effort{flex:none;width:192px;display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--bt-line);background:var(--bt-tag-bg)}
 .bt-mp-effort-head{flex:none;display:flex;align-items:center;gap:8px;margin:10px 12px 0;height:33px;padding-bottom:6px;border-bottom:1px solid var(--bt-line-2);color:var(--bt-ink-2);box-sizing:border-box}
 .bt-mp-effort-model{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--bt-ink-3)}
