@@ -1735,3 +1735,33 @@ test('a restored child picks up sticky work only after the rollback verdict', as
   assert.equal(resumed[0].source.resumedByUpdate, true)
   assert.deepEqual(b.rt.state.restartResumes.chat, daily)
 })
+
+test('native markers own ordinary recovery while update and ACP cuts wait for the verdict', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const home = temp(t)
+  seed(home, { cut: ['update'] })
+  const opened = [], sent = []
+  const agents = new Map(['ordinary', 'queued', 'update', 'acp'].map(id => [id, {
+    session: { id, seq: 1, eventAt: () => ({ type: 'turn/end', time: Date.now(), data: {
+      reason: id === 'update' ? cutReason : id === 'acp' ? { kind: 'error', error: { code: 'AGENT_INTERRUPTED' } } : { kind: 'interrupted' },
+    } }) },
+    followup: message => sent.push([id, message.source]),
+  }]))
+  const b = replayBench(t, home, { agents, before(rt) {
+    rt.ctx.provided.set('sessionAutoResume', {
+      async *watch() { yield { items: [{ sessionId: 'queued', status: 'queued' }] } },
+    })
+    rt.state.agents.dsh = { sessions: [...agents.keys()] }
+    rt.state.tasks = { queued: { status: 'working' }, acp: { status: 'working' } }
+    rt.resolveAgent = async id => { opened.push(id); return agents.get(id) }
+  } })
+  await immediate()
+  t.mock.timers.tick(RESUME_DELAY_MS)
+  assert.deepEqual(opened, [])
+  const done = await finishBoot(t, b)
+  assert.deepEqual(done.resumed, ['acp', 'update'])
+  assert.deepEqual(opened, ['acp', 'update'])
+  assert.deepEqual(sent, [['acp', { kind: 'user', resumed: true }], ['update', { kind: 'user', resumed: true, resumedByUpdate: true }]])
+  assert.equal(b.rt.state.tasks.queued.status, 'working')
+  assert.equal(b.rt.state.restartResumes, undefined)
+})

@@ -1,3 +1,4 @@
+import { nativeCss } from './native-css.js'
 import { reactSource } from './fixtures/react-source.mjs'
 // The sign-in row in a Bot's chat (plan v3, 2.3 and 4.1) over the pinned DSH: its conversation,
 // composer, Lexical editor, draft persistence and transcript are real; the host's cli-login-*
@@ -21,6 +22,7 @@ const nativeBundle = (name, exports) => {
   return text.replace(/return module\.exports;?(?=\}(?:,meta:|\}\);))/, `${exports}; return module.exports;`)
 }
 const scripts = [
+  readFileSync(join(harness, 'dsh-client-ui-slots/lib/client.js'), 'utf8'),
   nativeBundle('dsh-client-ui-renderer', 'exports.fixtureCreateRenderer = createSlotRenderer'),
   nativeBundle('dsh-client-ui-conversation', 'exports.fixture = { SessionInputShell, InputBar, ConversationContent, DefaultConversationViews, createConversationStore, createComposerFileIntake, rootClass: ConversationRoot_module_css_default.root }'),
   nativeBundle('dsh-client-ui-chat', 'exports.fixture = { ChatView, TurnErrorNodeView }'),
@@ -40,9 +42,10 @@ async function fixture(t, { width = 1440, height = 820, dark = false } = {}) {
     : route.abort()))
   await page.goto('https://automagik.test/')
   if (dark) await page.evaluate(() => document.body.setAttribute('data-ds-dark-theme', ''))
+  for (const content of scripts.flatMap(nativeCss)) await page.addStyleTag({ content })
   await page.addScriptTag({ content: seeds.outputFiles[0].text })
   await page.addScriptTag({ content: `window.modules={};window.require=name=>modules[name]??nativeSeeds[name];
-    window.__ModuleLoader__={load({id,factory}){modules[id]=factory(Object.assign(name=>name==='@deepseek-ai/cordis'
+    window.__ModuleLoader__={load({id,factory}){modules[id+"/client"]=modules[id]=factory(Object.assign(name=>name==='@deepseek-ai/cordis'
       ? {...nativeSeeds[name],Service:class{constructor(ctx,key){this.ctx=ctx;ctx[key]=this}}}
       : modules[name]??nativeSeeds[name],{asset:()=>''}));}};` })
   for (const content of [...scripts, app.outputFiles[0].text]) await page.addScriptTag({ content })

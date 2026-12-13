@@ -10526,6 +10526,7 @@ var ZH2 = {
   "GitHub did not say who this token belongs to": "GitHub 没有返回这个 token 的账号",
   "Paste a token first": "请先粘贴 token",
   "GitHub addresses must start with https://": "GitHub 地址必须以 https:// 开头",
+  "The MCP server could not connect.": "MCP 服务器连接失败。",
   "This DSH cannot load connectors": "这个 DSH 不能加载连接器",
   "No such connector": "没有这个连接器",
   "Classic Agent mode": "经典 Agent 模式",

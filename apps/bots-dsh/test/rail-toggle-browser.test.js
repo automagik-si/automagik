@@ -52,6 +52,7 @@ async function fixture(t, { width = 1440, height = 900, html = {}, theme = 'deep
     : route.abort()))
   await page.goto('https://automagik.test/')
   await page.addStyleTag({ content: baseCss })
+  for (const content of nativeCss(sidebarLib)) await page.addStyleTag({ content })
   await page.addScriptTag({ content: seeds.outputFiles[0].text })
   await page.addScriptTag({ content: 'window.require=name=>window.nativeSeeds[name];' })
   await page.addScriptTag({ content: app.outputFiles[0].text })

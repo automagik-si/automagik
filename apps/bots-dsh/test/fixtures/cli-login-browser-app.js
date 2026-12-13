@@ -27,7 +27,7 @@ const roster = createSource(indexRoster({ bots: [], rooms: [], agents: [], model
 const ui = createSource({ toast: null })
 const selected = source([])
 const runtimes = new Map()
-const ctx = { emit() {}, effect(fn) { return fn() ?? (() => {}) }, fiber: { name: 'cli-login-fixture' } }
+const ctx = new window.nativeSeeds['@deepseek-ai/cordis'].Context()
 const slots = new renderer.SlotRegistry(ctx)
 slots.install(renderer.fixtureCreateRenderer())
 const current = source(undefined)
@@ -163,15 +163,17 @@ function makeSession(id, blank) {
     commandAttachments: { serialize: async () => [], release: () => {}, unsupportedNotice: () => '' },
   })
   const useSession = hook(session), useConversation = hook(conversation)
-  const useSessions = constant({ byId: { [id]: { cwd: '/isolated-fixture' } } })
+  const useSessions = constant({ projectionsBySession: {}, byId: { [id]: { cwd: '/isolated-fixture' } } })
   const shared = { sessionId: id, useSession, useInput: hook(shell.state), inputActions: shell.actions }
   // The composer's model cell, as a plain button: it must stay visible and usable.
   const inputSlot = name => (name === 'conversation.input.model'
     ? h('button', { type: 'button', 'data-fixture-selector': id, onClick: () => { window.selectorClicks++ } }, 'Model')
     : null)
   const inputProps = { ...shared, variant: 'composer', keyboard: shell, registerFileIntake, t,
+    useMobile: () => false, useDocumentPortal: () => ({ children }) => children,
     useNotices: hook(shell.notices), useBusyEnter: constant('queue'), useStopShortcut: constant([]), useAccess: () => true,
     useMenuLauncher: constant(null), useProjection: (_name, select) => select?.(undefined), useFileUploads: constant({}), useLexicon: hook(shell.lexicon),
+    renderSlotChain: (_slot, _props, { fallback }) => fallback,
     renderSlot: inputSlot, resolveDraftAttachments: () => [], addFiles: () => null, removeAttachment: () => {}, stop: () => {},
   }
   let position = null
@@ -193,7 +195,7 @@ function makeSession(id, blank) {
   }
   const useViews = constant([{ id: 'chat' }, { id: 'files' }])
   function Views() {
-    return h(native.DefaultConversationViews, { ...shared, useConversation, useConversationViews: useViews, useInspectCall: constant(undefined),
+    return h(native.DefaultConversationViews, { ...shared, useConversation, useConversationViews: useViews, useInspectCall: constant(undefined), useInspectRequest: constant(undefined),
       useStore: hook(view), actions: view.actions, bindDraftPersistence: write => shell.bindDraftPersistence(write), openView: () => {},
       renderSlot: (_name, _props, options) => h('div', { 'data-slot': 'conversation.view', 'data-view-id': options.only },
         options.only === 'files' ? h('div', { 'data-native-files': '' }, 'Files view') : h(ChatView, chatProps)),
