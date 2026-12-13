@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BOARD_BYTES, DRAWING_BYTES, DRAWING_UNAVAILABLE, refuse } from './constants.js'
 import {
@@ -17,7 +18,13 @@ async function sharpModule() {
   const url = available('sharp')
   if (url) return (await import(url)).default
   const pets = createRequire(new URL('../../../../automagik-pets/package.json', import.meta.url))
-  return (await import(pathToFileURL(pets.resolve('sharp')).href)).default
+  let path
+  try { path = pets.resolve('sharp') } catch (error) {
+    if (error.code !== 'MODULE_NOT_FOUND') throw error
+    // A mounted checkout may be separate from the app that installed Sharp.
+    path = createRequire(join(process.cwd(), 'package.json')).resolve('sharp')
+  }
+  return (await import(pathToFileURL(path).href)).default
 }
 
 const raw = ({ data, width, height }) => [

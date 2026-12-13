@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, readdir, rm, unlink } from 'node:fs/promises'
+import { cp, mkdtemp, readdir, rm, unlink } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import sharp from 'sharp'
 import { bakePet } from '@automagik/pets'
 import {
@@ -34,6 +35,19 @@ function cli(dir, valid) {
   assert.equal(run.status, valid ? 0 : 1, run.stderr + run.stdout)
   assert.equal(JSON.parse(run.stdout).ok, valid)
 }
+
+test('a studio outside the checkout resolves Sharp from the working directory', async t => {
+  const source = new URL('../../bots-dsh/src/host/pet-studio/', import.meta.url)
+  const copy = join(await scratch(t), 'pet-studio')
+  await cp(source, copy, { recursive: true })
+  const url = pathToFileURL(join(copy, 'codec.js'))
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', [
+    'const { createWebpCodec } = await import(process.argv[1])',
+    "console.log((await createWebpCodec('sharp')).kind)",
+  ].join('\n'), url.href], { cwd: new URL('../', import.meta.url), encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(run.stdout.trim(), 'sharp')
+})
 
 test('the bake manifest, frame pixels and CLI agree with the shared validator', async t => {
   assert.deepEqual(buildCodexV2RowsManifest({ includeNeutral: true }), rowsManifest())

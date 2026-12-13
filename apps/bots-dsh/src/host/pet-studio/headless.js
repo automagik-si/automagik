@@ -14,7 +14,7 @@ import {
 import { entries, writeDraftFile } from './draft-files.js'
 import { assertImageProvider } from './http-provider.js'
 import { runImageTask } from './image-task.js'
-import { chooseChroma, conceptPrompt, refinePrompt, sheetPrompt } from './prompts.js'
+import { chooseChroma, cleanBrief, conceptPrompt, refinePrompt, sheetPrompt } from './prompts.js'
 import { writeCodexV2PetFolder } from './validator.js'
 import { imageWorker } from './worker.js'
 
@@ -232,12 +232,14 @@ export function createHeadlessPetStudio({
   }
 
   async function draw(step, args, signal) {
-    const { draftId, from, providerId = fallback, model, onPartial, brief } = args
+    const { draftId, from, providerId = fallback, model, onPartial } = args
     const { draft, read, put, save, remove } = await open(draftId)
     const source = sources.get(providerId)
     if (!source) throw refuse('Unknown image provider.')
     const count = step === 'concepts' ? args.count ?? 2 : 1
-    if (!Number.isSafeInteger(count) || count < 1) throw refuse('Invalid drawing count.')
+    if (!Number.isInteger(count) || count < 1 || count > 3) throw refuse('Invalid drawing count.')
+    const brief = step === 'concepts' && args.brief !== undefined
+      ? cleanBrief(args.brief) : undefined
     let input, prior
     if (step === 'concepts') {
       const pictures = []
@@ -251,16 +253,20 @@ export function createHeadlessPetStudio({
       input = await decodeImageAsync(await read(conceptPath(from), prior.sha256), { codec })
     }
     const text = step === 'sheet' ? prior.description
-      : brief && step === 'concepts' ? JSON.stringify(brief) : args.prompt
+      : brief ? JSON.stringify(brief) : args.prompt
     if (typeof text !== 'string' || !text.trim()) throw refuse('Say what to draw.')
-    const style = args.style ?? prior?.style ?? 'freeform'
-    const description = text.trim().slice(0, PROMPT_MAX)
+    const style = (brief?.style ?? args.style ?? prior?.style ?? draft.style) === 'clay'
+      ? 'clay' : 'freeform'
+    const change = text.trim()
+    const description = step === 'refine'
+      ? [prior.description, change].filter(Boolean).join(' ').slice(0, PROMPT_MAX)
+      : change.slice(0, PROMPT_MAX)
     const key = source.nativeAlpha ? undefined
       : chooseChroma(description, input?.pixels, prior?.key)
     const template = value => step === 'sheet' ? sheetPrompt(key)
       : step === 'refine' ? refinePrompt(value, style, key)
       : conceptPrompt(value, style, key, !!input, !!brief)
-    const prompt = template(description.slice(0, PROMPT_MAX - template('').length))
+    const prompt = template(change.slice(0, PROMPT_MAX - template('').length))
     if (step === 'concepts') Object.assign(draft, { prompt: description, style, brief })
     const concepts = []
     for (let i = 0; i < count; i++) {

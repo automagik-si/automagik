@@ -153,7 +153,8 @@ function checkSheet(bytes, kind, lossless = false) {
     if (next > bytes.length || type === 'ANMF') throw invalid()
     if (type === 'VP8L' || type === 'VP8 ') {
       if (found || (lossless && type !== 'VP8L')) throw invalid()
-      const header = Buffer.concat([bytes.subarray(0, 12), bytes.subarray(pos, pos + 18)])
+      const chunk = bytes.subarray(pos, Math.min(pos + 18, pos + 8 + length))
+      const header = Buffer.concat([bytes.subarray(0, 12), chunk])
       if (!equal(webpSize(header), sizes[kind])) throw invalid()
       found = true
     }

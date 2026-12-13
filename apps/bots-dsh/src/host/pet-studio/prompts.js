@@ -1,6 +1,30 @@
 import { refuse } from './constants.js'
 export { PROMPT_MAX } from './constants.js'
 
+export const BAD_BRIEF = 'The model did not return a usable character brief. Try again.'
+
+function textField(value, max) {
+  if (typeof value !== 'string') throw refuse(BAD_BRIEF)
+  const text = value.replace(/\p{Cc}/gu, '').trim()
+  if (!text || text.length > max) throw refuse(BAD_BRIEF)
+  return text
+}
+
+export function cleanBrief(value) {
+  if (!value || !['freeform', 'clay'].includes(value.style) ||
+      !Array.isArray(value.colors) || value.colors.length > 8 ||
+      !Array.isArray(value.features) || value.features.length > 8) throw refuse(BAD_BRIEF)
+  return {
+    name: textField(value.name, 60), description: textField(value.description, 240),
+    colors: value.colors.map(color => {
+      const text = textField(color, 7)
+      if (!/^#[0-9a-f]{6}$/i.test(text)) throw refuse(BAD_BRIEF)
+      return text
+    }),
+    features: value.features.map(feature => textField(feature, 80)), style: value.style,
+  }
+}
+
 const rgb = hex => [1, 3, 5].map(index => Number.parseInt(hex.slice(index, index + 2), 16))
 export const CHROMA_KEYS = [
   ['magenta', '#FF00FF'], ['cyan', '#00FFFF'], ['yellow', '#FFFF00'],

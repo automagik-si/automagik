@@ -6,6 +6,8 @@ import { sseEvents } from './sse.js'
 const jsonLimit = 4 * Math.ceil(DRAWING_BYTES / 3) + 64 * 1024
 const loopback = new Set(['localhost', '127.0.0.1', '[::1]'])
 const binary = new Set(['image/png', 'image/jpeg'])
+const blocked = 'The image was blocked by the drawing service. Change the prompt and try again.'
+const blockedCodes = new Set(['content_policy_violation', 'moderation_blocked', 'safety_violation'])
 
 export function assertImageProvider(provider) {
   if (typeof provider?.id !== 'string' || !provider.id.trim() ||
@@ -48,12 +50,16 @@ function imageResult(value) {
   return item.mimeType ? { base64, mimeType: item.mimeType } : { base64 }
 }
 
-async function readImage(response, onPartial) {
+async function readImage(response, onPartial, fail) {
   const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
   if (type === 'text/event-stream') {
     // Two partials and one full image. Each individual base64 is bounded too.
     for await (const { event, data } of sseEvents(bounded(response.body, 3 * jsonLimit))) {
       const name = data?.type ?? event
+      if (name === 'error' || name.endsWith('.failed')) {
+        const code = data?.error?.code ?? data?.code ?? data?.response?.error?.code
+        fail(blockedCodes.has(code) ? blocked : DRAWING_UNAVAILABLE)
+      }
       if (name.endsWith('partial_image')) {
         onPartial?.(imageResult(data).base64, Number(data.partial_image_index) || 0)
       } else if (name.endsWith('.completed')) return imageResult(data)
@@ -73,7 +79,7 @@ async function failure(response) {
   if (response.status === 400) {
     const bytes = await readBytes(response.body, 64 * 1024)
     if (/content[_ -]?policy|moderation|safety/i.test(bytes.toString('utf8'))) {
-      return 'The image was blocked by the drawing service. Change the prompt and try again.'
+      return blocked
     }
   } else await response.body?.cancel()
   if ([401, 403].includes(response.status)) return 'The drawing service refused authentication.'
@@ -125,6 +131,10 @@ export function createHttpImageProvider(options = {}) {
     const timeout = AbortSignal.timeout(timeoutMs)
     const signal = caller ? AbortSignal.any([caller, timeout]) : timeout
     let message = DRAWING_UNAVAILABLE
+    function fail(reason) {
+      message = reason
+      throw refuse(message)
+    }
     try {
       return await abortable(async () => {
         const requestHeaders = new Headers(headers)
@@ -142,11 +152,8 @@ export function createHttpImageProvider(options = {}) {
         const response = await fetch(input ? edit : generate, {
           method: 'POST', headers: requestHeaders, body, signal, redirect: 'error',
         })
-        if (!response.ok) {
-          message = await failure(response)
-          throw refuse(message)
-        }
-        return readImage(response, onPartial)
+        if (!response.ok) fail(await failure(response))
+        return readImage(response, onPartial, fail)
       }, signal)
     } catch {
       if (caller?.aborted) {

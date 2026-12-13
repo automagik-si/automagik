@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { PNG } from 'pngjs'
 import {
   CHROMA_KEYS, DRAWING_BYTES, assertCodexV2PetFolder, createHeadlessPetStudio,
-  composeAndExportPet, createHttpImageProvider, createWebpCodec,
+  DRAWING_UNAVAILABLE, composeAndExportPet, createHttpImageProvider, createWebpCodec,
   validateCodexV2Manifest, validateCodexV2PetFolder,
   writeCodexV2PetFolder,
 } from '@automagik/bots-dsh/pet-studio'
@@ -34,11 +34,12 @@ async function scratch(t) {
 
 test('public subpaths load in a fresh Node process without a harness or Electron', () => {
   const names = {
-    prompts: ['conceptPrompt', 'PROMPT_MAX'], compose: ['composeFrames'],
+    prompts: ['conceptPrompt', 'PROMPT_MAX', 'cleanBrief'], compose: ['composeFrames'],
     'svg-draw': ['validateSvg'], studio: ['createPetStudio'],
     validator: ['validateCodexV2Manifest'],
     'http-provider': ['createHttpImageProvider'], codec: ['createWebpCodec'],
-    '': ['createHeadlessPetStudio', 'composePet', 'composeAndExportPet', 'mattePreview',
+    '': ['cleanBrief', 'createHeadlessPetStudio', 'composePet', 'composeAndExportPet',
+      'mattePreview',
       'loadSvgDraw', 'writeCodexV2PetFolder', 'validateCodexV2PetFolder', 'assertImageProvider'],
   }
   execFileSync(process.execPath, ['--input-type=module', '-e', [
@@ -119,6 +120,33 @@ test('HTTP generation, multipart and JSON edits, SSE partials and raw PNG', asyn
   assert.deepEqual(await raw.draw({ prompt }), { base64, mimeType: 'image/png' })
 })
 
+test('SSE errors stop the stream and expose only the standard refusal', async () => {
+  const blocked = 'The image was blocked by the drawing service. Change the prompt and try again.'
+  for (const [event, data, message] of [
+    ['error', { code: 'unknown' }, DRAWING_UNAVAILABLE],
+    ['image_generation.failed', { error: { code: 'content_policy_violation' } }, blocked],
+    ['error', { code: 'moderation_blocked' }, blocked],
+    ['message', { type: 'response.failed', response: { error: { code: 'safety_violation' } } },
+      blocked],
+  ]) {
+    let cancelled = false
+    const body = new ReadableStream({
+      start(controller) {
+        const payload = JSON.stringify({ ...data, message: 'internal detail' })
+        controller.enqueue(Buffer.from(`event: ${event}\ndata: ${payload}\n\n`))
+        controller.enqueue(Buffer.from('event: image.completed\ndata: {"base64":"YQ=="}\n\n'))
+      },
+      cancel() { cancelled = true },
+    })
+    const provider = createHttpImageProvider({
+      baseUrl: 'https://example.invalid', stream: true,
+      fetch: async () => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }),
+    })
+    await assert.rejects(provider.draw({ prompt: 'pet' }), { ...refused, message })
+    assert.equal(cancelled, true)
+  }
+})
+
 test('HTTP refuses unsafe endpoints, redirects, remote URLs, oversize and leaks', async t => {
   for (const baseUrl of ['http://example.invalid', 'https://user:pass@example.invalid']) {
     assert.throws(() => createHttpImageProvider({ baseUrl }), refused)
@@ -168,6 +196,51 @@ function drawing({ prompt, step }) {
   }
   return { base64: png(side, bytes).toString('base64') }
 }
+
+test('refinement preserves sheet colors and prompts only for the change', async t => {
+  const prompts = []
+  const provider = { id: 'fixture', draw({ prompt }) {
+    prompts.push(prompt)
+    return { base64 }
+  } }
+  const draftsDir = await scratch(t)
+  const studio = createHeadlessPetStudio({ draftsDir, provider, useWorker: false })
+  t.after(() => studio.dispose())
+  const { draftId } = await studio.start()
+  const { concepts } = await studio.drawConcepts({ draftId, prompt: 'A magenta owl', count: 1 })
+  const { concept } = await studio.refineConcept({
+    draftId, from: concepts[0].id, prompt: ' Small glasses ',
+  })
+  const { key } = await studio.drawSheet({ draftId, from: concept.id })
+  assert.notEqual(key.hex, '#FF00FF')
+  assert.notEqual(concept.key.hex, '#FF00FF')
+  assert.equal(concept.description, 'A magenta owl Small glasses')
+  assert.match(prompts[1], /this change: Small glasses\./)
+  assert.doesNotMatch(prompts[1], /A magenta owl/)
+})
+
+test('concepts validate the count and use the cleaned brief and its style', async t => {
+  const calls = []
+  const provider = { id: 'fixture', nativeAlpha: true, draw(args) {
+    calls.push(args)
+    return { base64 }
+  } }
+  const studio = createHeadlessPetStudio({ draftsDir: await scratch(t), provider })
+  t.after(() => studio.dispose())
+  const { draftId } = await studio.start()
+  const brief = { name: 'Owl', description: 'An owl', colors: [], features: [], style: 'clay' }
+  const args = { draftId, brief, count: 1, style: 'freeform' }
+  for (const count of [0, 1.5, 4]) {
+    await assert.rejects(studio.drawConcepts({ ...args, count }), refused)
+  }
+  await assert.rejects(studio.drawConcepts({ ...args, brief: { ...brief, colors: ['bad'] } }),
+    refused)
+  assert.equal(calls.length, 0)
+  await studio.drawConcepts({ ...args, brief: { ...brief, name: ' Owl ', extra: true } })
+  assert.equal(calls[0].style, 'clay')
+  assert.ok(calls[0].prompt.includes(JSON.stringify(brief)))
+  assert.deepEqual((await studio.getDraft(draftId)).brief, brief)
+})
 
 test('WASM worker exports only checked images and DSH lists the result', async t => {
   const home = await scratch(t)
@@ -229,6 +302,12 @@ test('rejects unsafe layout, missing files, bad headers, rows and frame mismatch
   const sheet = await readFile(join(source, 'spritesheet.webp'))
   const sleep = await readFile(join(source, 'sleep.webp'))
   const args = { id: 'test', displayName: 'Test', sheet, sleep }
+  // Six bytes give VP8L valid dimensions, but the next chunk cannot complete its header.
+  const short = Buffer.concat([sheet.subarray(0, 26), Buffer.from('JUNK'), Buffer.alloc(4)])
+  short.writeUInt32LE(short.length - 8, 4)
+  short.writeUInt32LE(6, 16)
+  await assert.rejects(writeCodexV2PetFolder(dir, { ...args, sheet: short, includeFrames: false }),
+    { ...refused, message: 'Invalid or oversized WebP atlas.' })
   const { manifest } = await writeCodexV2PetFolder(dir, args)
   const invalid = async (options = {}) => {
     const result = await validateCodexV2PetFolder(dir, options)
