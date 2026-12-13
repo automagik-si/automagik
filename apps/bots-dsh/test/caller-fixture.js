@@ -93,7 +93,7 @@ export function fixture(t, { service = serviceStub(), seed, inflight, beforeLoad
       const enqueue = message => event(id, 'user/message', message)
       agents.set(id, {
         id, session: { id, header: { cwd: home }, requestHeader() {}, deriveMessages: () => [] },
-        status: 'idle', ctx: { tools: { register: () => () => {} } },
+        status: 'idle', ctx: { tools: { include: () => () => {} } },
         followup: enqueue, inject: enqueue, steer: enqueue, cancel() {},
         async whenIdle() {},
         async runMaintenance(fn) { return fn(AbortSignal.timeout(60_000)) },

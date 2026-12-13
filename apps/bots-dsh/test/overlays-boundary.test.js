@@ -1,5 +1,5 @@
+import { reactSource } from './fixtures/react-source.mjs'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,12 +12,9 @@ assert.ok(harness, 'DSH_HARNESS must supply DSH’s real React and JSDOM')
 const require = createRequire(join(harness, 'package.json'))
 const { JSDOM } = require('jsdom')
 const assets = join(harness, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seed = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seed, 'the harness supplies its React seed factory')
 // Evaluate only the React seed prefix, as in activity-row-render.test.js.
 const seeds = await build({
-  stdin: { contents: `${frontend.slice(0, seed.index + seed[0].length)}; globalThis.nativeSeeds = ${seed[1]}();`, resolveDir: assets },
+  stdin: { contents: `globalThis.nativeSeeds = ${reactSource};`, resolveDir: assets },
   bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
 })
 const seedDom = new JSDOM('<!doctype html>')

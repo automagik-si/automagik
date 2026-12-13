@@ -1,5 +1,5 @@
+import { reactSource } from './fixtures/react-source.mjs'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
@@ -10,11 +10,8 @@ const harness = process.env.DSH_HARNESS
 const nativeRequire = createRequire(join(harness, 'package.json'))
 const { JSDOM } = nativeRequire('jsdom')
 const assets = join(harness, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const factory = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(factory, 'the DSH frontend supplies its React seed factory')
 const seeds = await build({
-  stdin: { contents: `${frontend.slice(0, factory.index + factory[0].length)}; globalThis.nativeSeeds = ${factory[1]}();`, resolveDir: assets },
+  stdin: { contents: `globalThis.nativeSeeds = ${reactSource};`, resolveDir: assets },
   bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
 })
 const seedDom = new JSDOM('<!doctype html><body></body>')

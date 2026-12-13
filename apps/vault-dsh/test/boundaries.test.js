@@ -31,6 +31,7 @@ test('Vault runtime code imports no provider code', () => {
 test('Vault exports exactly the provider surface of this release', () => {
   assert.deepEqual(manifest('vault-dsh').exports, {
     '.': './index.js',
+    './client': './client.js',
     './run': './src/run.js',
     './lifecycle': './src/lifecycle.js',
     './keychain': './src/keychain/index.js',

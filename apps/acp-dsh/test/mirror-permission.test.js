@@ -1,3 +1,5 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 // A mirrored ACP call through DSH's real tool pipeline: its ToolsService and native executor,
 // the real Auto review plugin and its gate, and this adapter's mirror registered in the agent's
 // own scope, as `registerMirror` does it. Calling the mirror's execute() directly would miss
@@ -17,10 +19,10 @@ import { apply as applyAutoReview } from '@deepseek-ai/dsh-experimental-auto-rev
 import { createAssistantMessage } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import { AgentRun } from '../src/host/acp.js'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { AGENTS, NATIVE_ACP_CLIS } from '../src/host/agents.js'
@@ -72,6 +74,7 @@ async function world(t, { preset = 'auto', decision = ALLOW, override = 'ask', a
     return level === 'auto' && !autoLive ? 'custom' : level
   }
   if (service) {
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(ApprovalService, {})
     ctx.on('approval/request', (request) => {
@@ -119,8 +122,8 @@ async function world(t, { preset = 'auto', decision = ALLOW, override = 'ask', a
    * is a call id the adapter did not create; `argumentsId` is another tool id in its arguments.
    */
   const chat = (id, calls = [{}]) => {
-    const session = Session.create(id)
-    const agent = { session, status: 'idle' }
+    const session = createSession(id)
+    const agent = { session, status: 'idle', model: { current: () => ({ provider: providerId }) } }
     const scope = createScope(agents, agent)
     t.after(() => scope.dispose())
     agent.ctx = scope.ctx
@@ -166,13 +169,10 @@ async function world(t, { preset = 'auto', decision = ALLOW, override = 'ask', a
     // the model the step's tools were admitted for.
     const execute = async ({ signal = new AbortController().signal, only = made, blocks = only.map(one => one.block), provider = providerId } = {}) => {
       // The step's admission, as the agent loop resolves it before the model answers.
-      const toolSet = await ctx.tools.resolve({ agent, modelSelection: { provider, model: 'default' }, signal: new AbortController().signal })
-      try {
-        const batch = await ctx.tools.execute({ calls: blocks, agent, signal, log: { turn: 1, step: 0 }, toolSet, maxParallelToolCalls: 1 })
-        return batch.results.map(entry => entry.result)
-      } finally {
-        toolSet.dispose()
-      }
+      agent.model.current = () => ({ provider })
+      const toolStep = ToolStep.capture(ctx.tools, agent)
+      const batch = await ctx.tools.execute({ calls: blocks, agent, signal, log: { turn: 1, step: 0 }, toolStep, maxParallelToolCalls: 1 })
+      return batch.results.map(entry => entry.result)
     }
     const rows = type => session.snapshotEvents().filter(event => event.type === type)
     return { session, agent, run, live, calls: made, call: made[0], execute, refusals, rows, setLevel: level => levels.set(session, level) }
@@ -1802,7 +1802,7 @@ for (const [name, prepare] of [
 }
 
 function guardedMirror(t, { provider = 'acp-claude', native = true, marked = true, auto = false, questionGuard } = {}) {
-  const session = Session.create('guarded-mirror')
+  const session = createSession('guarded-mirror')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
   const level = auto ? 'auto' : 'danger-full-access'
@@ -2116,7 +2116,7 @@ for (const release of ['current live', 'replacement live at body entry', 'replac
   test('#2132 source dispatch ' + release, async t => {
     const h = guardedMirror(t)
     const parent = await h.prepare()
-    h.exec.toolSet = {}
+    h.exec.toolStep = {}
     h.run.prompting = new Promise(() => {})
     await h.update('child', { kind: 'read', title: 'Read notes', status: 'pending', rawInput: { path: 'notes.txt' } })
     const child = h.run.tools.get('child')

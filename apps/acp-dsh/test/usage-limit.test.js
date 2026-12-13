@@ -116,7 +116,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   send({ id, error: { code: -32601, message: 'Method not found' } })
 })
 `)
-  const dshAgent = { session: { id: 's1', header: { cwd: dir } }, ctx: { tools: { register: () => () => {} } } }
+  const dshAgent = { session: { id: 's1', header: { cwd: dir } }, ctx: { tools: { include: () => () => {} } } }
   const ctx = { agents: { get: id => id === 's1' ? dshAgent : undefined }, get: () => undefined }
   const agent = {
     name: 'Probe agent',

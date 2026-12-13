@@ -1,3 +1,6 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 // The member wall's spelling table: every way of spelling a path down the side, the four ways
 // a member uses a path across (read, list, search, skill load), each cell decided through DSH's
 // real tools on a real cordis context. Imported by member-wall-spelling.test.js, and run by it
@@ -9,7 +12,7 @@ import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as toolFs from '@deepseek-ai/dsh-tool-fs'
@@ -73,6 +76,8 @@ export const ROWS = at => {
 
 export async function world(at) {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(native)
@@ -97,13 +102,9 @@ const agent = cwd => ({ id: 'session-ana', options: {}, session: { id: 'session-
 async function tool(ctx, at, name, args) {
   const a = agent(at.ana)
   const signal = new AbortController().signal
-  const toolSet = await ctx.tools.resolve({ agent: a, signal })
-  try {
-    const { result } = (await ctx.tools.execute({ calls: [{ id: 'c', name, arguments: args }], agent: a, signal, toolSet })).results[0]
-    return result
-  } finally {
-    toolSet.dispose?.()
-  }
+  const toolStep = ToolStep.capture(ctx.tools, a)
+  const { result } = (await ctx.tools.execute({ calls: [{ id: 'c', name, arguments: args }], agent: a, signal, toolStep })).results[0]
+  return result
 }
 
 // One cell. The verdict is the wall's own: for search the real grep tool's policy, for the rest

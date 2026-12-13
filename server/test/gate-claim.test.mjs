@@ -524,7 +524,7 @@ async function entry(t, extra = {}) {
   const bootstrapReserve = http.createServer(), bootstrapPort = await listen(bootstrapReserve)
   await new Promise(resolve => reserve.close(resolve))
   await new Promise(resolve => bootstrapReserve.close(resolve))
-  const child = spawn(process.execPath, ['server/gate-entrypoint.mjs'], {
+  const child = spawn(process.execPath, [join(import.meta.dirname, '../gate-entrypoint.mjs')], {
     env: { PATH: process.env.PATH, TMPDIR: tmpdir(), AUTOMAGIK_GATE_ENABLED: '1', AUTOMAGIK_GATE_IMAGE: '1',
       AUTOMAGIK_GATE_HOME: dir, AUTOMAGIK_GATE_ORIGIN: ORIGIN, AUTOMAGIK_GATE_PORT: String(port), AUTOMAGIK_GATE_BOOTSTRAP_PORT: String(bootstrapPort), ...extra },
     stdio: ['ignore', 'pipe', 'pipe'],

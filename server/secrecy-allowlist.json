@@ -63,20 +63,6 @@
     "reason": "a regexp parser identifier that coincides with a deny-list short machine name"
   },
   {
-    "file": "opt/automagik/runtime/node_modules/@deepseek-ai/libreoffice-kit-wasm/assets/dsoffice.cjs",
-    "rule": "home-path",
-    "match": "/home/web_user",
-    "reason": "the Emscripten LibreOffice runtime's default user, not a host account",
-    "fileSha256": "c9248ef54385015475b15ae2baca41d9f7a8bd0b8538904da6a1fcd16c5305a1"
-  },
-  {
-    "file": "opt/automagik/runtime/node_modules/@deepseek-ai/libreoffice-kit-wasm/assets/dsoffice.data",
-    "rule": "home-path",
-    "match": "/home/eric",
-    "reason": "a LibreOffice fixture path embedded in its data asset, not a host account",
-    "fileSha256": "0bea03629341de18dc90bdfc1e67a2f3b791e31ef9fe22888c288226e8bd5b15"
-  },
-  {
     "file": "opt/automagik/runtime/node_modules/@img/sharp-wasm32/lib/sharp-wasm32-0.35.5.node.js",
     "rule": "home-path",
     "match": "/home/web_user",

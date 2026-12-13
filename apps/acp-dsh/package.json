@@ -40,13 +40,14 @@
     "harness": "bun install --cwd dev/harness --no-save --no-summary"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.2 <0.3.0-0",
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0",
     "node": ">=24.9"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
     "@deepseek-ai/dsh-llm": "*",
     "@deepseek-ai/dsh-session": "*",
+    "@deepseek-ai/dsh-session-store": "*",
     "@deepseek-ai/dsh-tools": "*",
     "@deepseek-ai/schemastery": "*"
   },

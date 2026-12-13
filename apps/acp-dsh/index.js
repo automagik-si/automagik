@@ -2931,11 +2931,8 @@ export function apply(ctx, config = {}, {
     (previous, next) => agentRoute(agents, previous.provider) || agentRoute(agents, next.provider),
   )
   ctx.on?.('session/event', (session, event) => { void carry(session, event) })
-  // The model-switch guard: an agent destination needs no compaction (pressure.js). Adopted when
-  // an agent is created, and again on its requests, so an engine made after the agent (a
-  // reloaded compaction plugin) is covered before its guard prices the next switch. The
-  // request listener is not prepended: compaction-basic's prepended listener calls `next()`
-  // (this one) before it prices the switch.
+  // DSH prices model switches before a step enters. Adopt any reloaded
+  // compaction engine before that listener runs, including for existing agents.
   // A compaction engine without that private method (a DSH update took it away, #871) is
   // said once, as a warning: the switch to an agent then fails as it did without this guard.
   let unguardedSaid = false
@@ -2952,10 +2949,10 @@ export function apply(ctx, config = {}, {
     for (const engine of enginesFor(ctx, agent)) pressure.adopt(engine)
   }
   ctx.on?.('agent/created', ({ agent } = {}) => adoptPressure(agent))
-  ctx.on?.('agent/request', (payload, next) => {
+  ctx.on?.('agent/pre-step', (payload, next) => {
     adoptPressure(payload?.agent)
     return next()
-  })
+  }, { prepend: true })
   const first = setTimeout(() => { required() }, FIRST_CHECK_MS)
   const cliChecks = cliStore ? setInterval(() => required(false), CLI_CHECK_EVERY_MS) : undefined
   // Periodically reconcile discovered CLIs on PATH.

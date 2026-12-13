@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply, SERVICE } from '../index.js'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { AGENTS } from '../src/host/agents.js'
@@ -51,12 +51,12 @@ test('ACP registers both routes and reports an own mode only for Codex', t => {
 for (const bridge of [false, true]) test(`Claude starts a Workspace prompt in default with the bridge ${bridge ? 'on' : 'off'}`, { timeout: 15_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'acp-claude-withheld-'))
   const trace = join(dir, 'trace.jsonl')
-  const session = Session.create('chat', undefined, { version: 4, id: 'chat', createdAt: 0, isSeeded: false, cwd: dir })
+  const session = createSession('chat', undefined, { version: 4, id: 'chat', createdAt: 0, isSeeded: false, cwd: dir })
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
-  const agent = { session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { session, ctx: { tools: { include: () => () => {} } } }
   const services = {
-    tools: { definitions: () => [] },
+    tools: { getAll: () => [] },
     // Workspace as DSH reads it: the stock `ask` policy, so the own-mode branch is reached.
     approval: { effectivePolicy: () => 'ask', request: async () => 'denied' },
     permissionPresets: { current: () => WRITE },

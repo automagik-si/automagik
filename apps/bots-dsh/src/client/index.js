@@ -130,9 +130,8 @@ export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'slots', 'th
 // What a state answer carries that is not roster data, or is kept apart from it.
 const LIVE_OWN = new Set(['revision', 'unchanged', 'activity', 'work', 'memoryNews', 'memoryReviews', 'liveKey', 'computerLive'])
 
-// rc.2 wraps its turn navigation immediately before the transcript's scroll
-// container. Use the flow anchor and virtual row index, which survive locale and CSS builds.
-const ROOM_RAIL = 'div:has(+ div > div > [data-chat-flow]) > nav'
+// DSH may insert a chat aside between the turn rail and the transcript.
+const ROOM_RAIL = 'div:has(~ [data-conversation-overscroll] > div > [data-chat-flow]) > nav'
 const ROOM_OPENING_RAIL_CSS = `
 html[data-bot-opening="rail"] ${ROOM_RAIL},
 html[data-bot-opening="first"] ${ROOM_RAIL} button[data-index="0"] { display: none !important }

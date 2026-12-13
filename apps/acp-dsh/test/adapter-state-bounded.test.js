@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { OPTIONS, picked, probe, soon } from './support/state-probe.js'
 
@@ -11,9 +11,10 @@ function host(t) {
   Object.defineProperty(p.run, 'alive', { get: () => true })
   const tools = new Map()
   const agent = {
-    session: Session.create('bounded-adapter'),
+    session: createSession('bounded-adapter'),
     status: 'idle',
-    ctx: { tools: { register: definition => {
+    ctx: { tools: { include: registry => {
+      const [definition] = registry.getAll()
       tools.set(definition.name, definition)
       return () => tools.delete(definition.name)
     } } },

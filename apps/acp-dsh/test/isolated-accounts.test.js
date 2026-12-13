@@ -11,7 +11,7 @@ import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply, SERVICE } from '../index.js'
 import { accountEvidenceOf } from '../src/host/account.js'
 import { AgentRun } from '../src/host/acp.js'
@@ -66,7 +66,7 @@ function fixture(t, { cold, root: sharedRoot, installation, deps, onEffect } = {
   const ctx = {
     logger: { info: line => logs.push(line), warn() {} },
     agents: { list: () => [], get: () => ({ status: 'idle',
-      ctx: { tools: { register: () => () => {} } }, session: { header: {} } }) },
+      ctx: { tools: { include: () => () => {} } }, session: { header: {} } }) },
     llm: { registerAdapter(ids, value) { adapter = value; return () => {} },
       listProviders: () => [], listModels: () => new Promise(() => {}) },
     on() {}, get() {}, provide(name, value) { if (name === SERVICE) service = value },
@@ -1525,8 +1525,8 @@ async function signOutLifecycleFixture(t) {
   await h.login(PENDING_CLAUDE)
   const { adapter } = h
   const id = 'same-session'
-  const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: h.root })
-  const agent = { id, session, status: 'idle', ctx: { tools: { register: () => () => {} } } }
+  const session = createSession(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: h.root })
+  const agent = { id, session, status: 'idle', ctx: { tools: { include: () => () => {} } } }
   adapter.ctx.agents.get = sessionId => sessionId === id ? agent : undefined
   adapter.ctx.sessions = new Map([[id, session]])
   const services = {

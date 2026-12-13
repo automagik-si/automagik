@@ -99,7 +99,7 @@ test('a non-person relay with added path text passes uploadBlocks without a bloc
   const original = { id: 'forward', role: 'user', source: { kind: 'bot', form: 'relay', role: 'request', senderSessionId: 'test-bot', forwarded: { v: 1 } }, content: [image] }
   const row = { ...original, content: [image, { type: 'text', text: '[Saved picture sha256:aaaaaaaaaaaa: your read-only copy at "/test/picture.png".]' }] }
   const session = { id: 'test-chat', deriveMessages: () => [original] }
-  const agent = { id: session.id, session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { id: session.id, session, ctx: { tools: { include: () => () => {} } } }
   const ctx = { agents: { get: () => agent }, get: () => undefined }
   const adapter = new AcpAdapter(ctx, new Map([['acp-test', { name: 'test', spawn: () => assert.fail('no process') }]]))
   const sent = []

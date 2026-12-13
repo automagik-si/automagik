@@ -78,7 +78,7 @@ export async function stubBridge(backchannel, names, counts) {
   backchannel.ctx = {
     get: name => (name === 'tools'
       ? {
-          definitions: () => tools, executable: toolName => tools.find(entry => entry.name === toolName),
+          getAll: () => tools, get: toolName => tools.find(entry => entry.name === toolName),
           execute: async ({ calls }) => {
             counts.executed.push(...calls.map(call => call.name))
             return { results: calls.map(call => ({ id: call.id, result: { content: [{ type: 'text', text: `ran ${call.name}` }] } })) }

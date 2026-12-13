@@ -35,7 +35,7 @@ async function fixture(t, { wish = true, existingHome } = {}) {
   const filters = new Map()
   const registrations = new Set(['schedule_create', 'schedule_edit', ...(wish ? [WISH] : [])])
   ctx.tools.view = () => ({ restrictableNames: registrations, knownNames: registrations })
-  ctx.tools.schemas = agent => [...registrations].filter(name => ![...(filters.get(agent) ?? [])].some(deny => deny.includes(name))).map(name => ({ name }))
+  ctx.tools.getAll = agent => [...registrations].filter(name => ![...(filters.get(agent) ?? [])].some(deny => deny.includes(name))).map(name => ({ name }))
   ctx.workspaceRegistry = { get: () => ({ id: 'workspace', path: home }), archiveSession: async () => {} }
   ctx.sessions = { get: () => undefined, flush: async () => {} }
   ctx.sessionTitle = { rename: async () => {} }
@@ -67,7 +67,7 @@ async function fixture(t, { wish = true, existingHome } = {}) {
   })).then(response => response.json())
   const call = (endpoint, payload) => post(ROUTE, { endpoint, payload })
   const disk = async () => JSON.parse(await readFile(statePath, 'utf8'))
-  const names = agent => ctx.tools.schemas(agent).map(tool => tool.name)
+  const names = agent => ctx.tools.getAll(agent).map(tool => tool.name)
   const assemble = async (agent) => {
     const layer = ctx.listeners.get('system-prompt/assemble').find(fn => fn.name === 'scopeTeamTools')
     await layer({}, { agent }, async () => ({ sections: [] }))

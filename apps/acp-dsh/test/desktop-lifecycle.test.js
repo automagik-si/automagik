@@ -144,9 +144,9 @@ test('the pinned DSH registry bundle update notifies ACP to check both CLIs with
   // I/O and runtime reload are fixtures; the event name and reason come from pinned DSH.
   const manager = Object.assign(Object.create(PluginManager.prototype), {
     profile: { dir, installAnchor: join(dir, 'package.json') },
-    abort: new AbortController(), installs: new Map(), packageOperations: new Set(), installedFrom: new Map(),
+    abort: new AbortController(), installs: new Map(), managementBundles: new Set(), metas: new Map(), packageOperations: new Set(), installedFrom: new Map(),
     ownerContext: { get() {}, emit: (event, change) => { emitted.push({ event, change }); active.ctx.emit(event, change) } },
-    listBundles: async () => [{ name, version: '1.0.0', installed: true, availability: 'profile', source: `${name}@1.0.0`, enabled: true }],
+    readBundles: () => [{ name, version: '1.0.0', installed: true, availability: 'profile', source: `${name}@1.0.0`, enabled: true }],
     registries: async () => ({ registry: 'https://registry.npmjs.org/', resolved: 'https://registry.npmjs.org/', fallbackRegistries: [] }), registryFor() {},
     askRegistries: async () => ({ status: 'answered', answer: manifest('2.0.0'), registry: 'https://registry.npmjs.org/' }),
     readRestoredFiles: async () => [], restoreFiles: async () => {},
@@ -158,7 +158,7 @@ test('the pinned DSH registry bundle update notifies ACP to check both CLIs with
     },
   })
   const result = await manager.updateBundle(name, '2.0.0')
-  assert.equal(result.result.application, 'restart-required')
+  assert.equal(result.result.application, 'restart-required', JSON.stringify(result))
   assert.equal(result.result.version, '2.0.0')
   assert.deepEqual(emitted, [{ event: 'plugin-manager/changed', change: { reason: 'install' } }])
   assert.deepEqual(active.checks, [{ cli: 'claude', force: true }, { cli: 'codex', force: true }])

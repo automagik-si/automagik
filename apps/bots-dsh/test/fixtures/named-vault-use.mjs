@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import fsPromises from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from '../session-fixture.mjs'
 import { verifiedSecretInput } from './verified-secret-input.mjs'
 
 const digest = value => createHash('sha256').update(value).digest('hex')
@@ -11,8 +11,7 @@ export const managerRefusal = /I can't use .*: its password manager is off\./
 
 export function installFakeShellExecutable(ctx) {
   const shell = new Map(['bash', 'pwsh'].map(name => [name, { name }]))
-  ctx.tools.executable = (name, agent, toolSet) => toolSet === undefined
-    ? shell.get(name) : toolSet.view(agent).get(name)
+  ctx.tools.get = name => shell.get(name) ?? ctx.registeredTools.get(name)
 }
 
 // Exercise named admission, assembly of the shell environment, audit and result
@@ -40,7 +39,7 @@ export function namedVaultUse(ctx, { id, cwd, name, value }) {
   const agents = new Map()
   function agent(sessionId = id) {
     if (!agents.has(sessionId)) {
-      const session = Session.create(sessionId, undefined, { version: 4, id: sessionId, createdAt: 1, isSeeded: false, ...(cwd === undefined ? {} : { cwd }) })
+      const session = createSession(sessionId, undefined, { version: 4, id: sessionId, createdAt: 1, isSeeded: false, ...(cwd === undefined ? {} : { cwd }) })
       agents.set(sessionId, { id: sessionId, session })
     }
     return agents.get(sessionId)
@@ -61,7 +60,7 @@ export function namedVaultUse(ctx, { id, cwd, name, value }) {
     .execute({ name: key, purpose: 'Fixture' }, { agent: agent(sessionId) })
   const execute = async ({ sessionId = id, key = name, command = 'echo "$DSH_SECRET_' + key + '"',
     name: toolName = 'bash', next, caller = agent(sessionId), signal } = {}) => {
-    const exec = { name: toolName, arguments: { command }, agent: caller, signal }
+    const exec = { name: toolName, definition: ctx.tools.get(toolName, caller), arguments: { command }, agent: caller, signal }
     let observed
     let ran = false
     const prepare = ctx.listeners.get('tools/execute').find(listener => listener.name === 'prepareNamedShell')

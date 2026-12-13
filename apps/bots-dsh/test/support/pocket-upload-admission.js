@@ -150,9 +150,9 @@ async function commandClass() {
 }
 
 export async function realAdmission(home) {
-  const [{ Context }, { LocalAttachmentStore }, { FileUploads }, { Session }, SessionCommandController] = await Promise.all([
+  const [{ Context }, { LocalAttachmentStore }, { FileUploads }, { createSession }, SessionCommandController] = await Promise.all([
     import('@deepseek-ai/cordis'), import('@deepseek-ai/dsh-attachment-local'),
-    import('@deepseek-ai/dsh-client-file-upload'), import('@deepseek-ai/dsh-session'), commandClass(),
+    import('@deepseek-ai/dsh-client-file-upload'), import('../session-fixture.mjs'), commandClass(),
   ])
   const store = new LocalAttachmentStore(new Context(), { dshHome: join(home, 'dsh') })
   const agents = new Map()
@@ -168,7 +168,7 @@ export async function realAdmission(home) {
     return event
   }
   for (const id of ['a', 'b']) {
-    const session = Session.create(id)
+    const session = createSession(id)
     agents.set(id, {
       id, session, model: { current: () => ({ provider: 'test', model: 'image' }) },
       followup(message) { append(session, 'user/message', message, { surfaceOp: 'append' }) },

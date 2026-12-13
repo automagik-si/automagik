@@ -4,7 +4,7 @@ import { SCHEDULE_TARGET_REFUSAL } from '../shared/tool-policy-copy.js'
 import { SKILL_TOOL, skillTool } from './skill-library-call.js'
 import { randomUUID } from 'node:crypto'
 import { createEditInput } from './image-input.js'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool, projectToolSchema } from '@deepseek-ai/dsh-tools'
 import { readAvatar } from './avatar.js'
 import { COLORS, EXTRA_COLORS, LONG_HEAD, MESSAGE_INLINE_MAX, REPLY_KIND, ROOM_MODES, SOURCE_KIND } from './constants.js'
 import { within, workingDirectoryCd } from './folders.js'
@@ -18,7 +18,8 @@ import { SHOWABLE_PAGES, isShowablePage } from '../shared/settings-pages.js'
 import { PROPOSAL_FIELDS, proposalLine } from '../shared/proposals.js'
 import { ROLE_MAX } from '../shared/bot-profile.js'
 import { isGuardGroupRefusal, refusal } from './refusal.js'
-import { registerTrustedTool } from './tool-registrations.js'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
+import { declaredTool, registerTeamTool, toolBindings } from './services.js'
 import { deniesAcpTool } from '../shared/own-tools.js'
 import { REVIEW_AFTER_CHECKS, verdictFirstLine } from '../shared/solver-method.js'
 import { approvalPolicyOf } from './approval-policy.js'
@@ -143,6 +144,9 @@ export function install(rt) {
     ...(groupSessionOf(id) ? ['tool:goal'] : []),
   ])
   const { ctx, state } = rt
+  const bindings = toolBindings(ctx)
+  const skillRegistry = ctx.tools?.include ? new AgentToolRegistry() : undefined
+  rt.workerSkillDefinition = (agent, step) => declaredTool(ctx.tools, bindings, SKILL_TOOL, agent, step)
 
   const callerBot = (exec) => rt.botOf(rt.selfOf(exec.agent?.id))
   const canStopTaskFrom = id => rt.chatOwners?.has(id) || rt.groupOwners?.has(id)
@@ -1622,7 +1626,7 @@ export function install(rt) {
           if (def.name === 'solver_progress' && !rt.chatOwners.has(id)) continue
           if (held.added?.has(def.name) === true) continue
           try {
-            const dispose = registerTrustedTool(agent.ctx.tools, def)
+            const dispose = registerTeamTool(agent.ctx.tools, def, def.name === SKILL_TOOL ? skillRegistry : undefined)
             if (typeof dispose === 'function') {
               ;(held.toolLifts ??= new Map()).set(def.name, dispose)
               held.disposers.push(dispose)
@@ -1658,7 +1662,7 @@ export function install(rt) {
       for (const def of definitions) {
         if (def.name === 'solver_progress' && !rt.chatOwners.has(id)) continue
         try {
-          const dispose = registerTrustedTool(agent.ctx.tools, def)
+          const dispose = registerTeamTool(agent.ctx.tools, def, def.name === SKILL_TOOL ? skillRegistry : undefined)
           if (typeof dispose === 'function') {
             disposers.push(dispose)
             ;(held ??= { relay: relayOnly, tools: false, restricted: false, filtered: false, disposers: [], unlisted: new Set() }).toolLifts ??= new Map()
@@ -1803,15 +1807,7 @@ export function install(rt) {
     }
     return false
   }
-  const toolNamesOf = (agent) => {
-    const viewed = ctx.tools?.view?.(agent)
-    if (viewed?.visible instanceof Map) return new Set(viewed.visible.keys())
-    if (viewed?.knownNames instanceof Set) return new Set(viewed.knownNames)
-    if (typeof ctx.tools?.schemas === 'function') {
-      return new Set(ctx.tools.schemas(agent).map(schema => schema.name))
-    }
-    return new Set()
-  }
+  const toolNamesOf = agent => new Set((ctx.tools?.getAll?.(agent) ?? []).map(tool => tool.name))
   const createServedReader = (agent, before = []) => {
     let visible
     let restrictable
@@ -1822,10 +1818,7 @@ export function install(rt) {
       },
       restrictableNames: () => {
         if (restrictable === undefined) {
-          const viewed = ctx.tools?.view?.(agent)
-          restrictable = viewed?.restrictableNames instanceof Set
-            ? viewed.restrictableNames
-            : new Set([...before, ...toolNamesOf(agent)])
+          restrictable = new Set([...before, ...toolNamesOf(agent)])
         }
         return restrictable
       },
@@ -1842,7 +1835,7 @@ export function install(rt) {
   // Per-Bot connector switches (state.connectors[id].offFor): deny the served
   // tools matching each off connector's prefix. Re-applied on tools/change.
   const maskConnectorTools = (agent, held, reader = createServedReader(agent, held.connectorDenied ?? [])) => {
-    if (typeof agent.ctx?.tools?.restrict !== 'function' || (typeof ctx.tools?.view !== 'function' && typeof ctx.tools?.schemas !== 'function')) return
+    if (typeof agent.ctx?.tools?.restrict !== 'function' || typeof ctx.tools?.getAll !== 'function') return
     const botId = rt.selfOf(agent.session?.id)
     const prefixes = rt.connectorOffFor?.(botId) ?? []
     const before = held.connectorDenied ?? new Set()
@@ -1869,8 +1862,8 @@ export function install(rt) {
     })
     reader.invalidate()
   }
-  const maskRoleTools = (agent, held, reader = createServedReader(agent, held.roleDenied ?? [])) => {
-    if (typeof agent.ctx?.tools?.restrict !== 'function' || (typeof ctx.tools?.view !== 'function' && typeof ctx.tools?.schemas !== 'function')) return
+  const maskRoleTools = (agent, held, reader = createServedReader(agent, [...held.roleDenied ?? [], ...held.connectorDenied ?? []])) => {
+    if (typeof agent.ctx?.tools?.restrict !== 'function' || typeof ctx.tools?.getAll !== 'function') return
     const wanted = withheldRoleTools(roleBotOf(agent.session?.id))
     const before = held.roleDenied ?? new Set()
     if (wanted.length === 0 && before.size === 0) return
@@ -1922,7 +1915,7 @@ export function install(rt) {
           const live = agents.get(id)
           if (live !== undefined && live !== held.agent) continue
         }
-        const reader = createServedReader(held.agent, held.roleDenied ?? [])
+        const reader = createServedReader(held.agent, [...held.roleDenied ?? [], ...held.connectorDenied ?? []])
         try { maskConnectorTools(held.agent, held, reader) } catch (error) { rt.warn('omni-ui: connector mask failed: %s', error) }
         try { maskRoleTools(held.agent, held, reader) } catch (error) { rt.warn('omni-ui: role mask failed: %s', error) }
       }
@@ -2001,7 +1994,7 @@ export function install(rt) {
     if (!nativeDshSession(id) && held.restricted !== true && typeof agent.ctx?.tools?.restrict === 'function') {
       runSelfToolOp(() => maskHiddenTools(agent, held, toolNamesOf(agent)))
     }
-    const reader = createServedReader(agent, held.roleDenied ?? [])
+    const reader = createServedReader(agent, [...held.roleDenied ?? [], ...held.connectorDenied ?? []])
     maskConnectorTools(agent, held, reader)
     maskRoleTools(agent, held, reader)
   }
@@ -2009,7 +2002,7 @@ export function install(rt) {
   rt.dropUnavailableWorkerTools = dropUnavailableWorkerTools
   rt.workerSkillInStep = id => {
     const held = scoped.get(id)
-    return held?.stepTools?.view(held.agent).has(SKILL_TOOL) === true
+    return !!held?.agent && rt.workerSkillDefinition(held.agent, held.stepTools) === skill
   }
   rt.canUseWorkerSkillTool = id => {
     const held = scoped.get(id)
@@ -2017,9 +2010,7 @@ export function install(rt) {
     if (!held?.skill || !held.added?.has(SKILL_TOOL) || rt.skillCalls?.workerAvailable(id, agent) !== true) return false
     const agents = ctx.get?.('agents')
     if (typeof agents?.get === 'function' && agents.get(id) !== agent) return false
-    const tools = ctx.get?.('tools') ?? ctx.tools
-    return typeof tools?.executable !== 'function' ||
-      tools.executable(SKILL_TOOL, agent) === rt.teamTools.find(def => def.name === SKILL_TOOL)
+    return rt.workerSkillDefinition(agent) === skill
   }
   ctx.on('tools/change', () => {
     if (isContextDisposing(ctx) || consumeSelfToolOpCredit()) return
@@ -2079,7 +2070,7 @@ export function install(rt) {
     }
     let assembled = await next()
     const held = scoped.get(agent.session?.id)
-    if (held?.skill) held.stepTools = context.toolSet
+    if (held?.skill) held.stepTools = context.toolStep
     if (held?.removedPackages?.size && Array.isArray(assembled.tools)) {
       assembled = { ...assembled, tools: assembled.tools.filter(tool => !held.removedPackages.has(tool.name)) }
       held.removedPackages.clear()
@@ -2095,10 +2086,10 @@ export function install(rt) {
     // every step.
     held.unlisted.clear()
     if ((assembled.tools ?? []).some(tool => tool.name === 'run_code')) return assembled
-    if (typeof ctx.tools?.schemas !== 'function') return assembled
+    if (typeof ctx.tools?.getAll !== 'function') return assembled
     try {
       const wanted = new Set(pending)
-      const current = new Map(ctx.tools.schemas(agent).filter(schema => wanted.has(schema.name)).map(schema => [schema.name, schema]))
+      const current = new Map(ctx.tools.getAll(agent).filter(schema => wanted.has(schema.name)).map(def => [def.name, projectToolSchema(def, false)]))
       let changed = false
       const tools = (assembled.tools ?? []).map((tool) => {
         const schema = current.get(tool.name)
@@ -2175,7 +2166,12 @@ export function install(rt) {
       return ['Shared capabilities:', ...lines].join('\n')
     },
   }))
-  rt.teamTools.push(skillTool(rt))
+  const skill = skillTool(rt)
+  rt.teamTools.push(skill)
+  if (skillRegistry) {
+    skillRegistry.register(skill)
+    ctx.tools.include(skillRegistry)
+  }
   rt.teamTools.push(defineTool({
     name: 'save_capability',
     description: 'Create or update a shared MCP server, skill, or pack. Changes apply from your next message.',

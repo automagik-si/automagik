@@ -1,9 +1,10 @@
+import { reactSource } from './fixtures/react-source.mjs'
 // Settings › Usage end to end with fake ACP turns (#2229): synthetic Session logs go through
 // the usage host into the page, rendered by the React DSH ships. Claude Code (per prompt)
 // shows its tokens; Codex (numbers that may be session totals) shows its turns and its tokens
 // as not reported, never as zero.
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -22,10 +23,7 @@ const require = createRequire(join(harness, 'package.json'))
 const { JSDOM } = require('jsdom')
 // DSH ships React as module-loader seeds (see model-dock-render.test.js): only the seed prefix runs.
 const assets = join(harness, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seed = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seed, 'the declared native harness supplies its React seed factory')
-const seedsBuild = await build({ stdin: { contents: `${frontend.slice(0, seed.index + seed[0].length)}; globalThis.nativeSeeds = ${seed[1]}();`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
+const seedsBuild = await build({ stdin: { contents: `globalThis.nativeSeeds = ${reactSource};`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
 const seedDom = new JSDOM('<!doctype html><html><body></body></html>')
 const seedContext = { window: seedDom.window, document: seedDom.window.document, navigator: seedDom.window.navigator, MutationObserver: seedDom.window.MutationObserver, fetch: async () => { throw new Error('seed bootstrap must not fetch') }, console, setTimeout, clearTimeout, performance, TextEncoder, TextDecoder }
 runInNewContext(seedsBuild.outputFiles[0].text, seedContext)
@@ -105,9 +103,8 @@ const hints = document => [...document.querySelectorAll('.bt-us-accounting p')].
 async function hoverTips(document, targets, tipSelector) {
   const tips = []
   for (const target of document.querySelectorAll(targets)) {
-    target.dispatchEvent(new document.defaultView.MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }))
-    // A hover is a continuous event: React renders it on its next task, not inside dispatch.
-    await new Promise(resolve => setTimeout(resolve, 0))
+    flushSync(() => target.dispatchEvent(new document.defaultView.MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })))
+    await new Promise(resolve => setTimeout(resolve, 10))
     tips.push(document.querySelector(`${tipSelector} .bt-us-tip-total`)?.textContent)
   }
   return tips

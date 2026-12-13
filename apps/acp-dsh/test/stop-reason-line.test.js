@@ -1,3 +1,4 @@
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import assert from 'node:assert/strict'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -6,8 +7,8 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createAssistantMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session } from '@deepseek-ai/dsh-session'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import { createSession } from './session-fixture.mjs'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
 import { apply } from '../index.js'
 import { AcpAdapter, NOTICE_KIND } from '../src/host/adapter.js'
@@ -39,7 +40,7 @@ function nativeHost(t, stopReason) {
   const appended = []
   const agent = {
     session: { id: SESSION, header: { cwd: dir }, append: (type, data) => { appended.push({ type, data }) } },
-    ctx: { tools: { register: () => () => {} } },
+    ctx: { tools: { include: () => () => {} } },
   }
   let adapter
   const ctx = {
@@ -102,7 +103,7 @@ test("an ordinary end_turn only shows the agent's text", unixOnly, async t => {
 async function ownHost(t, stopReason, name = 'Fake agent') {
   const dir = mkdtempSync(join(tmpdir(), 'acp-own-stop-line-'))
   const ctx = new Context()
-  const session = Session.create(SESSION, undefined, { version: 4, id: SESSION, createdAt: 0, isSeeded: false, cwd: dir })
+  const session = createSession(SESSION, undefined, { version: 4, id: SESSION, createdAt: 0, isSeeded: false, cwd: dir })
   const agent = { session, status: 'idle' }
   const spec = {
     name,
@@ -116,7 +117,7 @@ async function ownHost(t, stopReason, name = 'Fake agent') {
   t.after(async () => {
     adapter.dispose()
     await scope?.dispose()
-    await ctx.root.fiber.dispose()
+    await ctx[Symbol.for('cordis.root')].fiber.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
   ctx.provide('systemPrompt', { tools() {}, section() {} })
@@ -140,14 +141,10 @@ async function ownHost(t, stopReason, name = 'Fake agent') {
       message: createAssistantMessage({ content: [block], source: modelSelection }),
     }, { surfaceOp: 'append' })
     const signal = new AbortController().signal
-    const toolSet = await ctx.tools.resolve({ agent, modelSelection, signal })
-    try {
-      const { id, name, arguments: args } = block
-      const batch = await ctx.tools.execute({ calls: [{ id, name, arguments: args }], agent, signal, log: { turn: 1, step: 1 }, toolSet, maxParallelToolCalls: 1 })
-      return { role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: batch.results[0].result.content }
-    } finally {
-      toolSet.dispose()
-    }
+    const toolStep = ToolStep.capture(ctx.tools, agent)
+    const { id, name, arguments: args } = block
+    const batch = await ctx.tools.execute({ calls: [{ id, name, arguments: args }], agent, signal, log: { turn: 1, step: 1 }, toolStep, maxParallelToolCalls: 1 })
+    return { role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: batch.results[0].result.content }
   }
   return { adapter, session, run }
 }

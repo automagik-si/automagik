@@ -137,7 +137,7 @@ for (const provider of ['acp-claude', 'acp-codex']) {
     const registered = new Map()
     const toolCtx = {
       get: name => name === 'attachments' ? attachments : ctx.get(name),
-      inject: (_names, setup) => setup(toolCtx),
+      inject: (names, setup) => names.includes('execHosts') ? undefined : setup(toolCtx),
       tools: { register: tool => registered.set(tool.name, tool) },
       workingDirectory: { ensure: async () => { calls.push('cwd'); return home } },
       fs: {
@@ -178,7 +178,7 @@ for (const provider of ['acp-claude', 'acp-codex']) {
         type: 'image', attachment: image,
       })
     } else {
-      await assert.rejects(read, { code: 'IMAGE_UNSUPPORTED_MODEL' })
+      await assert.rejects(read, { code: 'MODEL_DOES_NOT_SUPPORT_IMAGES' })
       assert.deepEqual(calls, [])
     }
   })

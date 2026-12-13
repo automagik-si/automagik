@@ -106,7 +106,8 @@ export function fakeContext({ services = {} } = {}) {
         id: sessionId,
         session: { id: sessionId },
         ctx: {
-          tools: { register: (tool) => { registeredTools.set(tool.name, tool); return () => {} } },
+          tools: { include: registry => { for (const tool of registry.getAll()) registeredTools.set(tool.name, tool); return () => {} },
+            register: (tool) => { registeredTools.set(tool.name, tool); return () => {} } },
           effect: () => {},
           on: () => () => {},
         },
@@ -132,7 +133,8 @@ export function fakeContext({ services = {} } = {}) {
         guards.push(guard)
         return () => {}
       },
-      schemas: () => [],
+      getAll: () => [],
+      get: name => registeredTools.get(name),
     },
     systemPrompt: {
       context(context) {

@@ -1095,7 +1095,7 @@ test('the entrypoint refuses Access and Cloud together and a partial Cloud setti
     const base = { PATH: process.env.PATH, AUTOMAGIK_GATE_ENABLED: '1', AUTOMAGIK_GATE_ORIGIN: ORIGIN, AUTOMAGIK_GATE_HOME: dir }
     const both = { ...base, ...ENV, AUTOMAGIK_GATE_ACCESS_TEAM_DOMAIN: 'team.invalid', AUTOMAGIK_GATE_ACCESS_AUD: 'aud', AUTOMAGIK_GATE_ACCESS_EMAILS: 'owner@example.invalid' }
     for (const [env, pattern] of [[both, /Access or Cloud sign-in, not both/], [{ ...base, AUTOMAGIK_GATE_CLOUD_WORKSPACE: 'workspace-a' }, /Missing Cloud settings/]]) {
-      assert.throws(() => execFileSync(process.execPath, ['server/gate-entrypoint.mjs'], { env, stdio: 'pipe' }), error => {
+      assert.throws(() => execFileSync(process.execPath, [join(import.meta.dirname, '../gate-entrypoint.mjs')], { env, stdio: 'pipe' }), error => {
         const stderr = error.stderr.toString()
         assert.match(stderr, pattern)
         assert.ok(!stderr.includes('workspace-a') && !stderr.includes('cloud.invalid'))
@@ -1120,7 +1120,7 @@ https.get = denied; https.request = denied; http.get = denied; globalThis.fetch 
   const port = await listen(reservation)
   await new Promise(resolve => reservation.close(resolve))
   const home = join(dir, 'home')
-  const child = spawn(process.execPath, ['--import', pathToFileURL(guard).href, 'server/gate-entrypoint.mjs'], {
+  const child = spawn(process.execPath, ['--import', pathToFileURL(guard).href, join(import.meta.dirname, '../gate-entrypoint.mjs')], {
     env: { PATH: process.env.PATH, TMPDIR: tmpdir(), ...ENV, AUTOMAGIK_GATE_ENABLED: '1', AUTOMAGIK_GATE_ORIGIN: ORIGIN, AUTOMAGIK_GATE_PORT: String(port), AUTOMAGIK_GATE_HOME: home },
     stdio: ['ignore', 'pipe', 'pipe'],
   })

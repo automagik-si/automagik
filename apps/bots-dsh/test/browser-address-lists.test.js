@@ -1,3 +1,6 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 // The address lists on the real tool paths. The default is empty: localhost, LAN and
 // tailnet targets open. A deny entry refuses; a non-empty allow list limits; deny wins.
 // The Bot browser host is real (openBotBrowser -> createSession, its main-frame route and
@@ -18,7 +21,7 @@ import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import {
   apply as applyToolExecutor,
   inject as toolExecutorInject,
-} from '@deepseek-ai/dsh-tool-executor-native'
+} from '@deepseek-ai/dsh-tool-registry-native'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import { toolDefs as refsTools } from '../src/host/browser/refs.js'
 import { toolDefs as scriptTools } from '../src/host/browser/script.js'
@@ -43,6 +46,8 @@ async function harness({ lists = { allow: [], deny: [] }, botId = 'bot-1', tabs 
     writeFileSync(join(home, botId, 'tabs.json'), JSON.stringify(tabs))
   }
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin({ apply: applyToolExecutor, inject: toolExecutorInject })
@@ -210,6 +215,8 @@ test('the person\'s own browser path still opens local and LAN addresses', () =>
 
 async function fetchHarness(lists) {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin({ apply: applyToolExecutor, inject: toolExecutorInject })
@@ -289,6 +296,8 @@ test('the real web_fetch tool allows local by default and refuses a denied addre
   })
   const url = `http://127.0.0.1:${server.address().port}/`
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin({ apply: applyToolExecutor, inject: toolExecutorInject })
@@ -300,6 +309,7 @@ test('the real web_fetch tool allows local by default and refuses a denied addre
     maxRedirects: 5,
     userAgent: DEFAULT_USER_AGENT,
   }))
+  ctx.provide('agents', { list: () => [] })
   applyWebTools(ctx, {
     search: false,
     fetch: true,
@@ -316,18 +326,14 @@ test('the real web_fetch tool allows local by default and refuses a denied addre
 
   // web_fetch is conditional on its provider being ready, so the call needs the step's
   // admitted tool set, as a model step supplies it; a bare call would read as unknown.
-  const agent = { id: 'address-list-test' }
+  const agent = { id: 'address-list-test', model: { current: () => undefined } }
+  await ctx.serial('agent/created', { agent })
   const signal = new AbortController().signal
-  const toolSet = await ctx.tools.resolve({
-    agent,
-    modelSelection: { provider: 'test', model: 'test' },
-    signal,
-  })
-  t.after(() => toolSet.dispose())
+  const toolStep = ToolStep.capture(ctx.tools, agent)
   const fetch = () => ctx.tools.execute({
     signal,
     agent,
-    toolSet,
+    toolStep,
     calls: [{
       type: 'tool-call',
       id: ToolCallId('web_fetch'),

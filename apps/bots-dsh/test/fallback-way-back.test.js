@@ -1,3 +1,5 @@
+import { buildForkSeed, buildSessionHeader } from '@deepseek-ai/dsh-session'
+import { createSession, enterSession } from './session-fixture.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { format } from 'node:util'
@@ -5,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { AgentModel, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { fallbackLeftOn, fallbackNotice, install as installFallback } from '../src/host/fallback.js'
 import { install as installModels } from '../src/host/models.js'
 import { install as installParts } from '../src/host/parts.js'
@@ -63,7 +65,7 @@ async function bench(t, { served = [own, fallback, other], ...options } = {}) {
   const agents = []
   ctx.provide('agents', { list: () => agents })
   const { rt, bot, warnings } = runtime(ctx, options)
-  const session = ctx.sessions.create(chatId)
+  const session = enterSession(ctx.sessions, chatId)
   const agent = agentOf(session)
   agents.push(agent)
   return { ctx, models, rt, bot, warnings, session, agent }
@@ -326,7 +328,11 @@ test('R15: the reload scan waits for the running Agent before writing', { timeou
 test('R16: a fork inherits the evidence and restores only its own route', { timeout }, async t => {
   const { ctx, rt, agent, session } = await bench(t, { sessionId: 'fork', model: ref(other) })
   recordFailure(agent)
-  const fork = ctx.sessions.fork(session, undefined, 'fork')
+  const events = session.snapshotEvents()
+  const fork = createSession('fork', buildForkSeed(events, events.length - 1),
+    buildSessionHeader('fork', { isSeeded: true }), events.length)
+  ctx.effect(() => ctx.sessions.enter(fork))
+  ctx.sessions.announce(fork)
   const forkAgent = agentOf(fork)
   installParts(rt)
   assert.equal(fork.inheritedEventCount, session.snapshotEvents().length)
@@ -355,7 +361,7 @@ test('R17: followup during real Agent creation uses the restored model and effor
   }
   ctx.llm.registerAdapter([own.provider, fallback.provider], new Adapter())
   await mountAgentLoopTestHarness(ctx)
-  const history = ctx.sessions.create('history')
+  const history = enterSession(ctx.sessions, 'history')
   recordFailure(agentOf(history))
   const { rt, warnings } = runtime(ctx, { effort: 'high' })
   installParts(rt)

@@ -355,9 +355,9 @@ test('owner only: the exact stream route refuses a share viewer, and an unauthen
 
   // The HTTP carrier's own admission: a request with no browser cookie and no API peer is 401.
   const admission = {
-    isTrusted: () => true,
+    isTrustedRequest: () => true,
     disposed: false,
-    browserAuth: { isAuthenticated: () => false, authenticateApi: () => undefined },
+    authentication: { authenticate: () => ({ rejection: 401 }) },
     browserPeer: owner,
     owner: { get: () => undefined },
     peers: new Map(),

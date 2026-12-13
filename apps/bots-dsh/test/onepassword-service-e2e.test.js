@@ -172,10 +172,10 @@ async function fixture(t) {
     const named = namedVaultUse(ctx, { id: bot, cwd: home, name: loginKey })
     const waterfall = captureWaterfall(ctx, 'tools/execute')
     const deliveries = []
-    ctx.tools.execute = async ({ calls, agent, signal, toolSet }) => {
+    ctx.tools.execute = async ({ calls, agent, signal, toolStep }) => {
       assert.equal(calls.length, 1)
       const [call] = calls
-      const exec = { name: call.name, callId: call.id, agent, signal, toolSet, arguments: JSON.parse(call.arguments) }
+      const exec = { name: call.name, definition: ctx.tools.get(call.name, agent), callId: call.id, agent, signal, toolStep, arguments: JSON.parse(call.arguments) }
       const result = await waterfall.waterfall(ctx, 'tools/execute', exec, () => {
         const value = named.env(exec)['DSH_SECRET_' + loginKey]
         deliveries.push(value === undefined ? undefined : digest(value))

@@ -11,7 +11,7 @@ import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import { crossed } from '../../acp-dsh/src/host/switch.js'
 import { install, requestedSkills, skillPart, skillTool } from '../src/host/skill-library-call.js'
-import { registerTrustedTool } from '../src/host/tool-registrations.js'
+import { registerTeamTool } from '../src/host/services.js'
 import { SKILL_NOTICE } from '../src/host/skill-message.js'
 import { skillActivityOf } from '../src/shared/skill-activity.js'
 import { appendLegacyRefusal, nativeText, ordinaryText, rawText, refusedName, saveModelInput } from './support/legacy-skill-refusal.js'
@@ -25,7 +25,7 @@ const testRows = requests => requests.flatMap(request => request.messages)
 const text = rows => rows.flatMap(row => row.content?.map(part => part.text) ?? []).join('\n')
 
 test('deferred native Skills activity follows checked dispatch and counts fresh PTC reads', { timeout: 15_000 }, async t => {
-  const f = await fixture(t, { program: 'await tools.load_skill({ name: "marker" }); await tools.load_skill({ name: "marker" }); return {}' })
+  const f = await fixture(t, { program: 'await tools.load_skill({ name: "marker" }); await tools.load_skill({ name: "marker" })' })
   const first = await f.run('a', user('Use the workflow.'), true)
   const activity = () => first.agent.session.snapshotEvents().map(skillActivityOf).filter(Boolean)
   assert.deepEqual(activity().map(row => row.name), ['marker', 'marker'])
@@ -45,7 +45,7 @@ async function fixture(t, { program, siblingProgram, review = false } = {}) {
     root.provide('sandboxPolicy', { defaultMode: 'read-only',
       resolve: ({ session } = {}) => ({ mode: 'read-only', workspaceRoot: process.cwd(), sessionId: session?.id }) })
     root.provide('sandbox', { confine: async argv => ({ argv, enforcement: 'full', denialSignatures: [], runnerFailureRules: [] }) })
-    await root.plugin(NodePtcRuntime)
+    await root.plugin(NodePtcRuntime, siblingProgram ? { executionMode: 'per-call' } : {})
   }
   await mountAgentLoopTestDependencies(root, { workingDirectory: true, ...(program ? { tools: { mode: 'ptc' } } : {}) })
   const requests = []
@@ -65,7 +65,7 @@ async function fixture(t, { program, siblingProgram, review = false } = {}) {
       }
       if (autoload) {
         const probe = autoload === 'probe'
-        const code = probe ? 'return await tools.review_probe({ note: "ordinary pending argument" })' : program
+        const code = probe ? 'inspect(await tools.review_probe({ note: "ordinary pending argument" }))' : program
         autoload = false
         yield { type: 'tool-call-delta', index: 0, id: `fixture-${++call}`,
           name: program ? 'run_code' : probe ? 'review_probe' : 'load_skill',
@@ -174,7 +174,7 @@ test('Skills row 5: the separate DSH Auto reviewer receives ordinary typed histo
   assert.deepEqual(pendingLoad[1], { kind: 'tool-call', role: 'fact', mode: 'native', name: 'load_skill', arguments: '{}' })
   assert.match(text(sent.filter(request => request.purpose === undefined).at(-1).messages), /CHECKED-BODY/)
 
-  const program = 'return await tools["load_skill"]({ name: "marker" })'
+  const program = 'inspect(await tools["load_skill"]({ name: "marker" }))'
   const ptc = await fixture(t, { program, review: true })
   const loaded = await ptc.run('a', user('Do the programmatic read'), true)
   await ptc.run('a', user('Run the ordinary program'), 'probe')
@@ -189,11 +189,11 @@ test('Skills row 5: the separate DSH Auto reviewer receives ordinary typed histo
   assert.match(JSON.parse(lastWrapper.arguments).code, /tools\.review_probe/)
   assert.match(text(loaded.sent.filter(request => request.purpose === undefined).at(-1).messages), /CHECKED-BODY/)
 
-  const programWithLoad = 'const load = tools[["load", "skill"].join("_")]; return await load({ name: "marker" })'
-  const siblingProgram = 'return "ordinary sibling argument"'
+  const programWithLoad = 'const load = tools[["load", "skill"].join("_")]; inspect(await load({ name: "marker" }))'
+  const siblingProgram = 'inspect("ordinary sibling argument")'
   const indirect = await fixture(t, { program: programWithLoad, siblingProgram, review: true })
   // Let the fixture's real scheduler log the sibling before the skill review snapshots.
-  indirect.root.tools.selectExecutor().requirePtcTransport().isConcurrencySafe = () => true
+  indirect.root.tools.get('run_code').isConcurrencySafe = () => true
   const siblingStarted = Promise.withResolvers()
   indirect.root.on('tools/execute', (exec, next) => {
     if (exec.name === 'run_code' && exec.arguments.code === siblingProgram) siblingStarted.resolve()
@@ -242,7 +242,7 @@ test('native request includes only the current catalog and checked calls, while 
 })
 
 test('Skills row 6: programmatic loads keep checked bodies outside program values', { timeout: 15_000 }, async t => {
-  const f = await fixture(t, { program: 'return await tools.load_skill({ name: "marker" })' })
+  const f = await fixture(t, { program: 'inspect(await tools.load_skill({ name: "marker" }))' })
   const permitted = await f.run('a', user('Load the skill through the program'), true)
   const rows = permitted.sent.at(-1).messages
   assert.match(text(rows), /CHECKED-BODY/, 'the checked body reaches the model')
@@ -464,7 +464,7 @@ test('#2164 proof requires the current owner, reviewed assignment and exact trus
   rt.teamTools = [shipped]
   install(rt)
   const prove = () => rt.skillCalls.reviewed?.(session.id, x.name, agent, session)
-  const dispose = registerTrustedTool(agent.ctx.tools, shipped)
+  const dispose = registerTeamTool(agent.ctx.tools, shipped)
   const proof = prove()
   assert.ok(proof, 'a current reviewed assignment yields a proof')
   assert.equal(proof.definition, shipped)
@@ -511,13 +511,13 @@ test('#2164 proof requires the current owner, reviewed assignment and exact trus
   const untrusted = agent.ctx.tools.register(shipped)
   assert.equal(prove(), undefined)
   untrusted()
-  const other = registerTrustedTool(agent.ctx.tools, { ...shipped })
+  const other = registerTeamTool(agent.ctx.tools, { ...shipped })
   assert.equal(prove(), undefined)
   other()
-  const global = registerTrustedTool(root.tools, shipped)
+  const global = registerTeamTool(root.tools, shipped)
   assert.equal(prove(), undefined)
   global()
-  registerTrustedTool(agent.ctx.tools, shipped)
+  registerTeamTool(agent.ctx.tools, shipped)
   assert.equal(prove()?.current(), true)
   assert.equal(proof.current(), false, 'a new trusted registration cannot revive the captured proof')
 })

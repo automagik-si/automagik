@@ -59,7 +59,7 @@ test('private upgrades follow the live adapter owner and refuse unknown or disab
   assert.throws(() => owner.registerUpgrade({ path, handler }), /duplicate reserved route/)
   assert.throws(() => owner.registerUpgrade({ path: publicPath, handler }), /invalid or duplicate reserved route/)
   assert.equal(webServer.upgrades.size, 0)
-  webServer.registerUpgrade({ path: publicPath, handler: publicHandler })
+  webServer.registerUpgrade({ path: publicPath, auth: 'anonymous', handler: publicHandler })
   const send = path => upgrade(webServer.port, path)
   assert.equal(await send(path), switching)
   assert.equal(handler.mock.callCount(), 1)

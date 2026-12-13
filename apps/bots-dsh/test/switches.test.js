@@ -119,7 +119,7 @@ test('a saved Omni link reports its legacy switch limits before provider registr
   assert.equal(terminal(), 'unknown')
   const agent = { id: 'b', session: { id: 'b' } }
   ctx.provide('agents', { get: id => id === 'b' ? agent : undefined })
-  ctx.tools.schemas = viewed => {
+  ctx.tools.getAll = viewed => {
     assert.equal(viewed, agent)
     return [...ctx.registeredTools.values()]
   }
@@ -134,10 +134,10 @@ test('a saved Omni link reports its legacy switch limits before provider registr
   assert.equal(terminal(), false)
   await rt.updateBot('b', { denyTools: FILE_TOOLS })
   assert.equal(terminal(), 'partial')
-  const schemaView = ctx.tools.schemas
-  ctx.tools.schemas = () => { throw new Error('inventory unavailable') }
+  const schemaView = ctx.tools.getAll
+  ctx.tools.getAll = () => { throw new Error('inventory unavailable') }
   assert.equal(terminal(), 'unknown')
-  ctx.tools.schemas = schemaView
+  ctx.tools.getAll = schemaView
   channels.omniNamed = () => false
   assert.equal(terminal(), true)
   channels.omniNamed = () => true
@@ -278,6 +278,9 @@ test('the Advanced editor can echo, add or remove denials while Files is off', a
 test('combined Computer switches contain only narrowing before a failed write and can retry', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-combined-computer-'))
   const path = join(home, 'state.json')
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+  t.after(() => Object.defineProperty(process, 'platform', platform))
   const Editor = { name: 'Editor', grantedAt: 1 }
   const Other = { name: 'Other', grantedAt: 2 }
   writeFileSync(path, JSON.stringify({
@@ -315,7 +318,7 @@ test('combined Computer switches contain only narrowing before a failed write an
   }
   const ctx = fakeContext({ services })
   ctx.sessionController = { resolveAgent: async () => ({ agent }) }
-  ctx.tools.schemas = () => [{ name: 'cua' }, { name: 'bash' }]
+  ctx.tools.getAll = () => [{ name: 'cua' }, { name: 'bash' }]
   ctx.plugin = () => ({ await: async () => {}, dispose: async () => {} })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   const rt = createRuntime(ctx, { home })

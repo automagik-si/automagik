@@ -2674,7 +2674,7 @@ test('late Omni registration retries durable positions and refreshes resolved to
   const get = h.ctx.get
   h.ctx.get = name => name === 'omniChannels' ? provider : name === 'agents' ? { list: () => [omni.agent, chief.agent] } : get(name)
   h.ctx.tools.view = () => ({ restrictableNames: served, knownNames: served })
-  h.ctx.tools.schemas = () => served.filter(name => !hidden(name)).map(name => ({ name }))
+  h.ctx.tools.getAll = () => served.filter(name => !hidden(name)).map(name => ({ name }))
   const path = join(h.home, 'state.json')
   await rt.load()
   const original = readFileSync(path)
@@ -2695,7 +2695,7 @@ test('late Omni registration retries durable positions and refreshes resolved to
   rt.stateWriteProof = proof
   let observerNames
   const stopObserving = rt.onSaved(() => {
-    if (rt.state.positions === 1) observerNames = h.ctx.tools.schemas().map(row => row.name)
+    if (rt.state.positions === 1) observerNames = h.ctx.tools.getAll().map(row => row.name)
   })
   await h.ctx.emitAsync('internal/service', 'omniChannels')
   stopObserving()
@@ -3220,7 +3220,7 @@ test('linking Omni after positions v1 leaves the Chief its tools in-process', as
   const hidden = name => [...masks].some(mask => mask.has(name))
   h.ctx.get = name => name === 'omniChannels' ? provider : name === 'agents' ? { list: () => chiefId ? [agent()] : [] } : get(name)
   h.ctx.tools.view = () => ({ restrictableNames: served, knownNames: served })
-  h.ctx.tools.schemas = () => served.filter(name => !hidden(name)).map(name => ({ name }))
+  h.ctx.tools.getAll = () => served.filter(name => !hidden(name)).map(name => ({ name }))
   await rt.load()
   await rt.bootstrap()
   chiefId = rt.chiefOf()

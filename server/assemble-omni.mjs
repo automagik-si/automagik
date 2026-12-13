@@ -15,7 +15,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import {
   chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
-  readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync,
+  readdirSync, readFileSync, readlinkSync, unlinkSync, realpathSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -195,7 +195,7 @@ export function stripForbiddenFiles(root) {
       target = realpathSync.native(link)
     } catch (error) {
       if (!['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error
-      rmSync(link)
+      unlinkSync(link)
       continue
     }
     if (target !== bundle && !target.startsWith(`${bundle}${sep}`)) {

@@ -25,7 +25,7 @@ export function install(rt) {
           const path = ctx.llm?.fileReadPath?.(ref)
           const mask = rt.connectorDiagnosticRedactor?.()
           if (mask && mask(path) !== path) return false
-          return rt.canReadAttachedPath?.(agent, bot, path, { toolSet: options.toolSet, ref, signal })
+          return rt.canReadAttachedPath?.(agent, bot, path, { toolStep: options.toolStep, ref, signal })
         },
       })
       if (fresh === messages || ctx.get?.('agents')?.get?.(sessionId) !== agent) return yield* next()

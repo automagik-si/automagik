@@ -71,7 +71,7 @@ function host(t, {
       appended.push({ id, type, data, options })
       return { seq: appended.length }
     } },
-    status: 'idle', ctx: { tools: { register: () => () => {} } },
+    status: 'idle', ctx: { tools: { include: () => () => {} } },
   }]))
   const warnings = []
   const reads = []

@@ -1,16 +1,14 @@
+import { reactSource } from './fixtures/react-source.mjs'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { build } from 'esbuild'
 import { sharedBrowserPage } from './browser-guard.js'
 
 const assets = join(process.env.DSH_HARNESS, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seed = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seed, 'the pinned DSH frontend provides React')
 const { outputFiles: [seeds] } = await build({
-  stdin: { contents: frontend.slice(0, seed.index + seed[0].length) + '; const seeds = ' + seed[1] + '(); window.require = name => seeds[name]', resolveDir: assets },
+  stdin: { contents: 'const seeds = ' + reactSource + '; window.require = name => seeds[name]', resolveDir: assets },
   bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
 })
 const { outputFiles: [fixture] } = await build({

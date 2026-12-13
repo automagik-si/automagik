@@ -1,3 +1,4 @@
+import { reactSource } from './fixtures/react-source.mjs'
 // The image viewer (image-viewer.js) in a real browser: a finished image in the chat opens over
 // the whole window from a click on it or from its Open tool, fits the window without growing past
 // its own size, closes with Escape, Close or a click beside it, takes focus and gives it back,
@@ -6,7 +7,7 @@
 // DSH's; the image route and the host's `send` are fakes in the page.
 // IMAGE_VIEWER_SHOTS=<folder> saves screenshots there.
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
@@ -16,10 +17,7 @@ import { browserGuard } from './browser-guard.js'
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = join(process.env.DSH_HARNESS, 'node_modules/@deepseek-ai')
 const assets = join(harness, 'dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seedFactory = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seedFactory, 'pinned DSH supplies the React seed factory')
-const seeds = await build({ stdin: { contents: `${frontend.slice(0, seedFactory.index + seedFactory[0].length)}; window.nativeSeeds = ${seedFactory[1]}();`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
+const seeds = await build({ stdin: { contents: `window.nativeSeeds = ${reactSource};`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
 const app = await build({
   entryPoints: [join(plugin, 'test/fixtures/image-viewer-browser-app.js')], bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'], loader: { '.css': 'text' },
