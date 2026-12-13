@@ -1,4 +1,3 @@
-import { HERMES_REMOTE_NOTICE, RETIREMENT_DETAIL } from '../shared/hermes-retirement.js'
 // Client channel: the team view the browser renders, and the POST /api/omni-ui endpoints.
 import { teamToolOf } from './approvals.js'
 import { DENY_MAX, isTerminalToolName } from './tool-deny.js'
@@ -148,6 +147,13 @@ export function install(rt) {
 
   // Photos staged by `stage-image`, kept until the message that names them is sent.
   const staged = new Map()
+  // Keep retired connection metadata on disk only, including any legacy credential reference.
+  const publicPrefs = () => {
+    const prefs = { ...state.prefs }
+    delete prefs.hermesRemote
+    delete prefs.hermesRemoteNotice
+    return prefs
+  }
   const ok = value => ({ ok: true, value })
   const okBot = bot => {
     const { reviewTrack, ...view } = publicBot(bot)
@@ -190,14 +196,8 @@ export function install(rt) {
         }
       }
       if (typeof selection?.provider !== 'string' || typeof selection?.model !== 'string') return {}
-      // The attached serve answers on its one row whatever ref the chat carries
-      // (models.js applyModel keeps a carried route; remote-chat-adapter.js serves rows[0]).
-      // Once the Bot's pick is that row, the chat runs on the row, not on the carried-over ref:
-      // reporting the old ref here would label the chat and every answer with a model the Bot
-      // is no longer on, and keep the switch notice up beside it.
-      const carried = selection.provider === 'hermes-remote' && bot.model === 'hermes-remote/attach'
       return {
-        runningModel: carried ? 'hermes-remote/attach' : `${selection.provider}/${selection.model}`,
+        runningModel: `${selection.provider}/${selection.model}`,
         ...(typeof selection.reasoningEffort === 'string' && selection.reasoningEffort !== '' ? { runningEffort: selection.reasoningEffort } : {}),
       }
     } catch { return {} }
@@ -276,23 +276,12 @@ export function install(rt) {
     const installation = rt.installationOf?.(bot)
     return `${bot.id}:${installation?.installed === false ? `0:${installation.reason}` : '1'}`
   }).join('|')
-  const retirementView = () => {
-    const connection = state.prefs?.hermesRemote
-    const bot = rt.botOf(connection?.pairedBotId)
-    const computer = connection?.ssh?.host || connection?.address
-    return { id: HERMES_REMOTE_NOTICE, reason: RETIREMENT_DETAIL,
-      ...(bot && computer ? { pairing: { bot: bot.name, computer } } : {}) }
-  }
   const positionView = (ownerOnly = true) => ({
-    remoteHermes: { shown: rt.hermesRemote?.shown() === true },
     chiefId: rt.chiefOf?.() ?? null,
     positionReadiness: rt.positionReadiness?.() ?? null,
     positionReadinessDetail: rt.positionReadiness?.() == null ? null : rt.positionCredentialReason?.() ?? null,
     teams: state.teams ?? {},
-    ...(ownerOnly ? { migrationNotices: [
-      ...(rt.migrationNoticesView?.() ?? []),
-      ...(rt.hermesRemote?.shown() === true && state.prefs?.hermesRemoteNotice?.dismissed !== true ? [retirementView()] : []),
-    ] } : {}),
+    ...(ownerOnly ? { migrationNotices: rt.migrationNoticesView?.() ?? [] } : {}),
     chiefRecovery: rt.chiefRecovery?.() ? {
       reason: rt.positionCredentialReason?.() ?? 'Pick the chief again.',
       choices: Object.values(state.bots).filter(bot => !bot.private).map(({ id, name }) => ({ id, name })),
@@ -325,13 +314,11 @@ export function install(rt) {
     // that runs this kind is missing, switched off or did not load, and the Bot cannot run.
     bots: Object.values(state.bots).map(source => {
       const { segments, kickoff, reviewTrack, ...bot } = publicBot(source)
-      const history = segments?.findLast(part => part.hermesMoveTo !== undefined)
-      const remoteHermesHistory = history?.hermesHistory === true ? history.sessionId : undefined
       const tail = rt.chatTail(rt.chatOf(bot.id))
       const nativeToolsBlock = rt.nativeToolsBlock(bot)
       const agyNotes = antigravityNotes(bot, nativeToolsBlock)
       return {
-        ...bot, ...(remoteHermesHistory === undefined ? {} : { remoteHermesHistory }), chief: rt.isChief?.(bot.id) === true, teams: [], effectiveSwitches: rt.effectiveBotSwitches(bot), ...(rt.installationOf?.(bot) ?? { installed: true }), sessionId: rt.chatOf(bot.id), parts: (segments ?? []).map(segment => segment.sessionId), cleanParts: (segments ?? []).filter(segment => segment.cleanPart === true).map(segment => segment.sessionId), ...(kickoff ? { waiting: true } : {}),
+        ...bot, chief: rt.isChief?.(bot.id) === true, teams: [], effectiveSwitches: rt.effectiveBotSwitches(bot), ...(rt.installationOf?.(bot) ?? { installed: true }), sessionId: rt.chatOf(bot.id), parts: (segments ?? []).map(segment => segment.sessionId), cleanParts: (segments ?? []).filter(segment => segment.cleanPart === true).map(segment => segment.sessionId), ...(kickoff ? { waiting: true } : {}),
         ...(source.waitingRole?.id === SOLVER_ROLE_ID ? { canCancelSolverWait: true } : {}),
         ...(bot.dshAgentId === undefined ? {} : { adoptionHistoryMatches: rt.adoptionHistoryMatches(bot.id) }),
         ...rt.permissionFallbackOf('bot', bot),
@@ -397,7 +384,7 @@ export function install(rt) {
     newBotPermission: rt.newBotPermission?.() ?? null,
     nativeToolsNew: newBlocks,
     modelsKey: modelsKey(newBlocks),
-    prefs: state.prefs,
+    prefs: publicPrefs(),
     roles,
     // Whether a Desktop window should serve Bot browser reads (see browser.js).
     browser: rt.browserEnabled,
@@ -1515,7 +1502,7 @@ export function install(rt) {
         case 'set-prefs':
           await rt.load()
           await setPrefs(body)
-          return ok(state.prefs)
+          return ok(publicPrefs())
         case 'exchange': {
           await rt.load()
           return ok(rt.exchangesOf(body.a, body.b))
@@ -1675,18 +1662,9 @@ export function install(rt) {
           return ok(await rt.setRoleSettings(body))
         // A model on another route (parts.js): a chat with history moves to a new part with a
         // handoff; while a reply runs, only with `stopReply` (the person's answer).
-        case 'switch-route': {
+        case 'switch-route':
           await rt.load()
-          const args = [String(body?.id ?? ''), String(body?.model ?? ''), body?.effort]
-          if (Object.hasOwn(body, 'hermesMove')) {
-            const team = rt.teamGeneration()
-            const checkActor = () => {
-              if (!rt.sameTeam(team)) throw refusal('The Bot team changed. Open Move to Hermes again.')
-            }
-            return ok(await rt.switchRoute(...args, { hermesMove: body.hermesMove, stopReply: body.stopReply === true, checkActor, signal }))
-          }
-          return ok(await rt.switchRoute(...args, ...(body?.stopReply === true ? [{ stopReply: true }] : [])))
-        }
+          return ok(await rt.switchRoute(String(body?.id ?? ''), String(body?.model ?? ''), body?.effort, ...(body?.stopReply === true ? [{ stopReply: true }] : [])))
         // Give up one wait for a hand-off that will not come back: only that sub-work
         // closes, with an explicit result for the work above it.
         case 'abandon-work':
@@ -1735,8 +1713,7 @@ export function install(rt) {
         case 'dismiss-migration-notice':
           if (caller?.role !== undefined && caller.role !== 'owner') throw refusal('Only the owner can dismiss a Bot team update.')
           await rt.load()
-          if (body.id === HERMES_REMOTE_NOTICE) await rt.dismissRemoteHermesNotice()
-          else await rt.dismissMigrationNotice(String(body.id ?? ''))
+          await rt.dismissMigrationNotice(String(body.id ?? ''))
           return ok(await callerView())
         case 'set_main':
         case 'set-main':

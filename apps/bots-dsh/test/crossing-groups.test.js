@@ -126,7 +126,7 @@ function bench({ model = 'deepseek/v4', groupRoute = 'deepseek/v4', ownEmpty = f
     return owner === undefined ? undefined : { botId: 'b1', roomId: owner.id }
   }
   let fresh = 1
-  const rows = ['deepseek/v4', 'acp-claude/default', 'acp-codex/default', 'acp-antigravity/default', 'hermes-remote/attach', 'acp-hermes/default']
+  const rows = ['deepseek/v4', 'acp-claude/default', 'acp-codex/default', 'acp-antigravity/default', 'acp-hermes/default']
     .map(ref => ({ ref, provider: ref.split('/')[0], ...(ref === 'acp-claude/default' ? { providerName: 'Claude Code' } : {}), ...(ref === 'deepseek/v4' ? { name: 'DeepSeek V4' } : {}) }))
   const rt = {
     ctx, config: {}, state: { switching: {}, bots: { b1: bot }, rooms, questions: {}, views: {}, exchangeTurns: {} },
@@ -165,7 +165,7 @@ function bench({ model = 'deepseek/v4', groupRoute = 'deepseek/v4', ownEmpty = f
     cachedCatalog: () => rows,
     catalog: async () => rows,
     resolveModel: async ref => ref,
-    answersAside: ref => !String(ref).startsWith('acp-') && !String(ref).startsWith('hermes-remote'),
+    answersAside: ref => !String(ref).startsWith('acp-'),
     backgroundModel: async () => { calls.background += 1; return 'deepseek/v4' },
     clearAuto: async () => {},
     modelAccess: async () => ({ ready: true }),
@@ -564,7 +564,7 @@ test('G6 a Session left behind follows the next pick; a change in place makes gr
     assert.deepEqual(selectedOn(b, 's2'), [['s2', 'acp-claude/default']])
     assert.deepEqual(selectedOn(b, 'g1'), [])
   }
-  for (const [model, groupRoute] of [['hermes-remote/attach', 'deepseek/v4'], ['deepseek/v4', 'hermes-remote/attach']]) {
+  for (const [model, groupRoute] of [['acp-hermes/default', 'deepseek/v4'], ['deepseek/v4', 'acp-hermes/default']]) {
     const b = bench({ model, groupRoute })
     t.after(() => b.ctx.dispose())
     await b.rt.followGroups(b.bot)

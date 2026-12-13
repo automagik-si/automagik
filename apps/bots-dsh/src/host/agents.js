@@ -1172,8 +1172,7 @@ export function install(rt) {
     const eligible = []
     const entries = await rt.catalog({ fresh: true, remember: false })
     admission.check()
-    const remote = routeOfRef(snapshot.model ?? snapshot.appliedModel).route === 'hermes-remote'
-    const model = named ? requested : remote ? (snapshot.model ?? snapshot.appliedModel) : rt.taskAskerModel(snapshot, entries)
+    const model = named ? requested : rt.taskAskerModel(snapshot, entries)
     const routes = snapshot.routes.split(',')
     for (const entry of entries) {
       const { ref } = entry
@@ -1187,7 +1186,7 @@ export function install(rt) {
     admission.check()
     const shown = typeof model === 'string' && model.trim() && !/[\r\n]/.test(model) ? model : JSON.stringify(model)
     if (!reasons.has(model)) {
-      const reason = named && routeOfRef(shown).route !== 'hermes-remote'
+      const reason = named
         ? unknownModel(shown) : modelUnavailable(shown ?? snapshot.model ?? 'of this Bot')
       throw modelRefusal(reason, eligible)
     }

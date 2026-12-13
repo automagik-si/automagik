@@ -80,10 +80,6 @@ test('tabs: one per route the Bot may use and per ACP agent, disabled ones last,
     ['acp-hermes', false], ['acp-antigravity', false], ['acp-omp', false], ['acp-grok', false], ['herdr', true],
   ])
   assert.deepEqual(tabs.filter(tab => tab.setup).map(tab => tab.cli), ['hermes', 'agy', 'omp', 'grok'])
-  const remoteRow = { ref: 'hermes-remote/model', name: 'Remote model' }
-  assert.equal(pickerTabs({ id: 'b' }, { models: [remoteRow] }).some(tab => tab.route === 'hermes-remote'), false)
-  const existing = pickerTabs({ id: 'b' }, { models: [remoteRow], remoteHermes: { shown: true } })
-  assert.deepEqual(existing.slice(4, 7).map(tab => tab.id), ['acp-antigravity', 'hermes-remote', 'acp-omp'])
   assert.equal(tabOfRef(tabs, 'acp-codex/gpt'), 'acp-codex')
   assert.equal(tabs[0].models.some(model => model.missing), false, 'an ACP model is never listed as a missing Native one')
   // A Native model no longer served stays listed on Native, marked missing.

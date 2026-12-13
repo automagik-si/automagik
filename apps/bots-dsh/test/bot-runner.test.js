@@ -281,7 +281,7 @@ test('the resolved stream route and each step are checked before model inspectio
   const preStep = ctx.listeners.get('agent/pre-step')[0]
   const next = t.mock.fn(() => 'launched')
   const options = { sessionId: CHAT, model: 'default', messages: [] }
-  for (const provider of ['acp-claude', 'acp-other', 'local-codex', 'claude-code', 'claude-code-box', 'gemini-cli', 'hermes-remote']) {
+  for (const provider of ['acp-claude', 'acp-other', 'local-codex', 'claude-code', 'claude-code-box', 'gemini-cli']) {
     assert.throws(() => stream({ ...options, provider }, next), refusal)
     assert.throws(() => waterfall('agent/pre-step', { agent: bot, modelSelection: { provider } }, next), refusal)
   }

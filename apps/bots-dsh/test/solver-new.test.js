@@ -19,14 +19,13 @@ const CODEX = 'acp-codex/gpt-5.6'
 const KEPT = 'acp-codex/gpt-5.6-kept'
 const OMP = 'acp-omp/default'
 const AGY = 'acp-antigravity/default'
-const HERMES = 'hermes-remote/attach'
-const MODELS = [CLAUDE, FLASH, CODEX, KEPT, OMP, AGY, HERMES].map(ref => ({ ref, name: ref }))
+const MODELS = [CLAUDE, FLASH, CODEX, KEPT, OMP, AGY].map(ref => ({ ref, name: ref }))
 const rosterOf = (extra = {}) => {
   const bots = extra.bots ?? [{ id: 'ann', name: 'Ann', model: CODEX }, { id: 'boss', name: 'Boss', model: FLASH }]
   return {
     bots, byId: Object.fromEntries(bots.map(bot => [bot.id, bot])), mainBotIds: ['boss'], models: MODELS,
     defaultModel: FLASH, prefs: {}, permissions: null, newBotPermission: null,
-    nativeToolsNew: plain({ [CLAUDE]: null, [FLASH]: null, [CODEX]: null, [KEPT]: 'model-kept', [OMP]: null, [AGY]: null, [HERMES]: null }),
+    nativeToolsNew: plain({ [CLAUDE]: null, [FLASH]: null, [CODEX]: null, [KEPT]: 'model-kept', [OMP]: null, [AGY]: null }),
     ...extra,
   }
 }
@@ -373,9 +372,6 @@ test('#2134 H5 (6) new Solver excludes omp and an existing omp Solver keeps its 
   assert.equal(existing.disabled, false)
   assert.match(existing.hint.join(' '), /With this off, omp has no tools at all in any of this Bot's chats, so this Bot can only chat\./)
   assert.doesNotMatch(existing.hint.join(' '), /Off by default/)
-  ui.pickModel(HERMES)
-  assert.match(ui.text(), /This model uses its Hermes profile's own instructions\./)
-  assert.equal(ui.go().props.disabled, true)
 })
 
 test('the Read only default locks the tick with its text; a read-only window cannot create', () => {

@@ -453,7 +453,7 @@ export function AcpLine({ line, agent, acp, busy, accountControls }) {
       line.details.logPath ? h('p', { className: 'oai-acp-log' }, t('Log: {path}', { path: line.details.logPath })) : null) : null)
 }
 
-export function AcpAgentRow({ agent, acp, accountControls, remoteHermes = false, focus = false, rowRef }) {
+export function AcpAgentRow({ agent, acp, accountControls, focus = false, rowRef }) {
   const on = acp.isOn(agent)
   const busy = acp.busy !== null || accountControls?.busy === true
   const badge = badgeOf({ ...agent, on })
@@ -471,16 +471,15 @@ export function AcpAgentRow({ agent, acp, accountControls, remoteHermes = false,
       badge ? h('em', { className: 'oai-found' }, badge) : null,
       h('button', { type: 'button', role: 'switch', className: 'oai-switch', 'aria-checked': on ? 'true' : 'false', 'aria-label': agent.name, disabled: busy, onClick: () => acp.flip(agent) })),
     h('div', { className: 'oai-acp-lines' },
-      remoteHermes && agent.id === 'acp-hermes' ? h('p', { className: 'oai-muted oai-acp-replacement' }, t('Replaces Remote Hermes, which is being retired.')) : null,
       lines.map((line, i) => h(AcpLine, { key: i, line, agent, acp, busy, accountControls }))),
     acp.problems[agent.id] ? h('p', { className: 'oai-error oai-ai-problem', role: 'alert' }, acp.problems[agent.id]) : null)
 }
 
 /** The agents' list, or nothing while loading or without acp-dsh. */
-export function AcpAgents({ acp, accountControls, remoteHermes, focused, focusId, rowRef }) {
+export function AcpAgents({ acp, accountControls, focused, focusId, rowRef }) {
   if (acp.view?.available !== true || acp.view.agents.length === 0) return null
   return h('section', { className: 'oai-group oai-acp-group', 'aria-label': t('Coding agents') },
-    h('div', { className: 'oai-list' }, acp.view.agents.map(agent => h(AcpAgentRow, { key: agent.id, agent, acp, accountControls, remoteHermes, focus: agent.id === focused, rowRef: agent.id === focusId ? rowRef : undefined }))))
+    h('div', { className: 'oai-list' }, acp.view.agents.map(agent => h(AcpAgentRow, { key: agent.id, agent, acp, accountControls, focus: agent.id === focused, rowRef: agent.id === focusId ? rowRef : undefined }))))
 }
 
 const BOTS_CLIENT = '@automagik/bots-dsh/client'
@@ -500,18 +499,14 @@ async function readAccounts(load) {
 
 /** Settings → Coding agents: the same rows, after onboarding. Signing in closes the
  * settings panel (its `close`), so the Bot's chat with the sign-in row is in view. */
-export function AcpSettingsSection({ close, load = loadBots, focusId, backToHermesMove, botRoster } = {}) {
+export function AcpSettingsSection({ close, load = loadBots, focusId } = {}) {
   const acp = useAcp(undefined, { onLoginOpen: () => close?.() })
   const [accountView, setAccountView] = useState(null)
   const [pending, setPending] = useState(null)
   const [busy, setBusy] = useState(false)
   const switchBusy = useRef(false)
-  const [snapshot, setSnapshot] = useState(null)
-  const loadFace = useRef(load)
-  loadFace.current = load
   const row = useRef(null)
   const [focused, setFocused] = useState(null)
-  const suppliedRoster = Boolean(botRoster)
   const focusReady = acp.view?.agents?.some(agent => agent.id === focusId) === true
   useEffect(() => {
     if (!focusReady || !row.current) return undefined
@@ -522,16 +517,6 @@ export function AcpSettingsSection({ close, load = loadBots, focusId, backToHerm
     const timer = setTimeout(() => setFocused(null), 1200)
     return () => { clearTimeout(timer); setFocused(null) }
   }, [focusId, focusReady])
-  useEffect(() => {
-    if (suppliedRoster) return undefined
-    try {
-      const source = loadFace.current()?.omni?.face?.()?.hooks?.roster
-      if (!source) return undefined
-      const read = () => setSnapshot(source.getSnapshot?.() ?? null)
-      read()
-      return source.subscribe?.(read)
-    } catch { return undefined }
-  }, [suppliedRoster])
   // Read both accounts when Settings opens, apart from the agent status poll.
   useEffect(() => {
     let live = true
@@ -587,11 +572,9 @@ export function AcpSettingsSection({ close, load = loadBots, focusId, backToHerm
   return h('div', { className: 'oai-acp-page' },
     h('div', { className: 'oai-card' },
       h('h1', null, t('Coding agents')),
-      backToHermesMove ? h('div', { className: 'bt-action-row' },
-        h('button', { type: 'button', className: 'bt-soft', onClick: backToHermesMove }, t('Back to Move to Hermes'))) : null,
       h('p', null, t('Use the coding agents you already have as models in DSH. Each runs your own CLI, with your own sign-in and settings.')),
       acp.view === null ? h('p', { className: 'oai-muted oai-waiting' }, t('Looking at what this computer has…'))
-        : acp.view.available ? h(AcpAgents, { acp, accountControls, remoteHermes: (botRoster ?? snapshot)?.remoteHermes?.shown === true, focusId, focused, rowRef: row })
+        : acp.view.available ? h(AcpAgents, { acp, accountControls, focusId, focused, rowRef: row })
           : h('p', { className: 'oai-muted' }, t('The ACP agents plugin is not running in this DSH.'))))
 }
 

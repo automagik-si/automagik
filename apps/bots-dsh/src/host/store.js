@@ -1081,23 +1081,6 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     return true
   }
 
-  const dismissRemoteHermesNotice = () => {
-    if (state.prefs?.hermesRemoteNotice?.dismissed === true || !rt.hermesRemote?.shown()) return
-    return writeSnapshot(() => {
-      if (state.prefs?.hermesRemoteNotice?.dismissed === true || !rt.hermesRemote?.shown()) return
-      const copy = credentials.clone(state)
-      copy.prefs = { ...copy.prefs, hermesRemoteNotice: { dismissed: true } }
-      copy.revision = copy.autoStamp = Math.max(state.revision, lastWrittenRevision) + 1
-      return copy
-    }, {
-      required: true, durable: true, admitted: rt.teamGeneration(),
-      afterWrite: data => {
-        state.revision = state.autoStamp = Math.max(state.revision, data.revision)
-        state.prefs = { ...state.prefs, hermesRemoteNotice: data.prefs.hermesRemoteNotice }
-      },
-    })
-  }
-
   // A linked provider may register after the first roster read. A definitive
   // transition can retry through the regular writer, never from the unknown
   // signal and never while required legacy work or trial proof is pending.
@@ -1442,7 +1425,6 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     const posKeys = ['positions', 'chiefId', 'mainBotIds', 'teams', 'positionsFrom', 'legacyTaskStart']
     const modelKeys = ['model', 'effort', 'speed', 'previousModel', 'appliedModel', 'appliedEffort', 'shellHeld', 'blocked']
     const useLiveConnectors = JSON.stringify(copy.connectors) === JSON.stringify(state.connectors)
-    const useLiveHermesNotice = JSON.stringify(copy.prefs?.hermesRemoteNotice) === JSON.stringify(state.prefs?.hermesRemoteNotice)
     const useLiveNotices = JSON.stringify(copy.migrationNotices) === JSON.stringify(state.migrationNotices)
     const useLivePositions = posKeys.every(key => JSON.stringify(copy[key]) === JSON.stringify(state[key]))
     const unchangedBots = new Set()
@@ -1478,9 +1460,6 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
           if (Object.hasOwn(liveBot, key)) copy.bots[id][key] = structuredClone(liveBot[key])
           else delete copy.bots[id][key]
         }
-      }
-      if (useLiveHermesNotice && state.prefs?.hermesRemoteNotice !== undefined) {
-        copy.prefs = { ...copy.prefs, hermesRemoteNotice: state.prefs.hermesRemoteNotice }
       }
       if (useLiveNotices && state.migrationNotices !== undefined) copy.migrationNotices = state.migrationNotices
       if (copy.revision <= lastWrittenRevision || copy.revision < state.revision) {
@@ -2264,7 +2243,6 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
       if (rt.needsLegacyOmniReconcile?.()) await rt.reconcileLegacyOmniCoverage?.()
     }, readOnly,
     migrationNoticesView,
-    dismissRemoteHermesNotice,
     teamLoaded: () => teamLoaded() && !chiefNeedsRecovery(state),
     connectorCredentialsUnavailable: credentials.hasUnavailable,
     retryConnectorCredentials: () => credentials.retry(state.connectors),

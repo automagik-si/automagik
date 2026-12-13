@@ -326,7 +326,6 @@ export function install(rt) {
         if (hex) seen.add(hex)
       }
     }
-    if (provider === 'hermes-remote') return messages
     let changed = false
     const result = []
     for (const message of messages) {

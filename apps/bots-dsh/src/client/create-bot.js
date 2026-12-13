@@ -9,7 +9,7 @@ import { createPayload, freshBotName, startModel } from './bot-draft.js'
 import { ModelMenu } from './model-menu.js'
 import { hostText, t } from './i18n.js'
 import { ROLE_MAX } from '../shared/bot-profile.js'
-import { presetName, remoteOfBot } from './permission-picker.js'
+import { presetName } from './permission-picker.js'
 import { FOLDER_ACCESS_NOTE } from '../shared/folder-access.js'
 import { nameProblem } from '../shared/mentions.js'
 import { Portrait, yoursOf } from './character-select.js'
@@ -179,8 +179,6 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
       }),
       h('div', { className: 'bt-note' },
         t("Part of the Bot's system prompt. You can change it later in its details."))) : null,
-    remoteOfBot({ model }) ? h('div', { className: 'bt-note' },
-      t("This model uses its Hermes profile's own instructions.")) : null,
     folderWarning ? h('div', { className: 'bt-note', role: 'status' }, t(FOLDER_ACCESS_NOTE, { folder: JSON.stringify(folderWarning.folder) })) : null,
     permission == null ? null : h('div', { className: 'bt-note' },
       t('New Bots start at {level}.', { level: presetName(permission, roster.permissions) })),

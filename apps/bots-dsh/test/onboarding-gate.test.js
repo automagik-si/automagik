@@ -90,8 +90,8 @@ const gate = existsSync(gateFile) ? (await build({
   entryPoints: [gateFile], bundle: true, format: 'cjs', platform: 'browser', write: false, external: ['react'],
 })).outputFiles[0].text : undefined
 
-const WELCOME = [['omni-companion', -300], ['omni-team', -270], ['omni-migrate', -230], ['omni-connect-ai', -200]]
-const allDone = { companionDone: true, teamDone: true, migrateDone: true, connectAiDone: true }
+const WELCOME = [['omni-companion', -300], ['omni-team', -270], ['omni-connect-ai', -200]]
+const allDone = { companionDone: true, teamDone: true, connectAiDone: true }
 const empty = { ready: false, rooms: [], roomsById: {}, tasks: {}, byId: {}, agentOf: {} }
 const room = { id: 'room', parts: ['member-session'] }
 const ready = {

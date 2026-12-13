@@ -85,12 +85,11 @@ const S2 = "After the Bot is created, Auto can be turned on in its chat or Detai
 const S3 = "Auto does not count in group chats. A member on Auto works here as Workspace, or at the group's shared level when one is set."
 const R1 = "This Bot runs on its plugin's own engine, so Auto is not offered."
 const R2 = "Auto needs a model chosen for this Bot."
-const R3 = "Auto is not offered on Remote Hermes."
 const R4 = "Auto is not offered for this Bot's model."
 const R5 = "Auto is offered once this Bot's chat runs on the model saved for it."
 const R6 = "On this model, Auto needs a background model, and no connected model can be one. Connect a model with an API key to turn it on."
 const R7 = "Auto is not available for this Bot right now."
-const REASONS = [R1, R2, R3, R4, R5, R6, R7]
+const REASONS = [R1, R2, R4, R5, R6, R7]
 
 const CATALOG = { options: [
   { value: 'read-only', name: 'Read only' },
@@ -120,8 +119,6 @@ test('missing Auto reasons follow the roster, with offered, saved and view-only 
     ['engine', BOT, { hostModels: { [BOT.id]: {} } }, R1],
     ['no model', { ...BOT, model: undefined }, {}, R2],
     ['empty model', { ...BOT, model: '' }, {}, R2],
-    ['Remote Hermes', { ...BOT, model: 'hermes-remote/p:m', appliedModel: undefined }, {}, R3],
-    ['mixed Remote Hermes', { ...BOT, model: 'hermes-remote/p:m' }, {}, R3],
     ['unsupported agent', { ...BOT, model: 'acp-gemini/x' }, {}, R4],
     ['retired route', { ...BOT, model: 'claude-code/opus' }, {}, R4],
     ['not applied', { ...BOT, model: 'deepseek/v3', appliedModel: undefined }, {}, R5],
@@ -215,7 +212,7 @@ for (const empty of [false, true]) {
   })
 }
 
-test('all ten literal lines have exact Chinese and pt-BR translations with matching placeholders', () => {
+test('all nine literal lines have exact Chinese and pt-BR translations with matching placeholders', () => {
   const source = ['permission-picker.js', 'details-drawer.js', 'group-settings.js', 'settings.js', 'create-bot.js']
     .map(file => readFileSync(new URL('../src/client/' + file, import.meta.url), 'utf8')).join('\n')
   const ptBR = JSON.parse(readFileSync(new URL('../../locale-pt-br-dsh/src/client/locales/pt-BR/omni-ui.json', import.meta.url), 'utf8'))
@@ -225,7 +222,6 @@ test('all ten literal lines have exact Chinese and pt-BR translations with match
     [S3, '自动模式在群聊中不生效。使用自动模式的成员在这里按“工作区内修改”运行；如果群聊设置了统一级别，则按该级别运行。', 'O Automático não vale em chats em grupo. Aqui, um membro em Automático funciona como Área de trabalho, ou no nível compartilhado do grupo, quando houver um.'],
     [R1, '此 Bot 运行在其插件自带的引擎上，因此不提供自动模式。', 'Este Bot roda no mecanismo do próprio plugin, então o Automático não é oferecido.'],
     [R2, '自动模式需要先为此 Bot 选择模型。', 'O Automático precisa de um modelo escolhido para este Bot.'],
-    [R3, '远程 Hermes 不提供自动模式。', 'O Automático não é oferecido no Hermes remoto.'],
     [R4, '此 Bot 的模型不提供自动模式。', 'O Automático não é oferecido para o modelo deste Bot.'],
     [R5, '当此 Bot 的对话在为它保存的模型上运行后，才会提供自动模式。', 'O Automático passa a ser oferecido quando a conversa deste Bot rodar no modelo salvo para o Bot.'],
     [R6, '在此模型上，自动模式需要后台模型，但目前没有可用作后台模型的已连接模型。连接一个使用 API 密钥的模型即可开启。', 'Neste modelo, o Automático precisa de um modelo de segundo plano, e nenhum modelo conectado pode ser usado. Conecte um modelo com chave de API para ativá-lo.'],

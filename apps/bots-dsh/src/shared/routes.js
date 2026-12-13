@@ -19,7 +19,7 @@ export const cliRoute = provider => CODING_CLIS.includes(provider)
 /** Whether a move from `from` to `to` leaves a coding CLI for another provider; another model of the same CLI does not. */
 export const leavesCli = (from, to) => cliRoute(from?.provider) && to?.provider !== from.provider
 
-export const CONNECTED_BY = Object.freeze(['native', 'pi-ai', 'claude-code-plugin', 'acp', 'hermes-remote'])
+export const CONNECTED_BY = Object.freeze(['native', 'pi-ai', 'claude-code-plugin', 'acp'])
 export const HARNESSES = Object.freeze(['dsh', 'claude-code', 'codex', 'gemini'])
 
 // The settings namespace DSH's pi-ai adapter (dsh-llm-pi-ai) declares its routes under.
@@ -56,7 +56,6 @@ export const piAiRoutes = directory => new Set([
  */
 export function routeOf(provider, { piAi = new Set(SUBSCRIPTION_ROUTES) } = {}) {
   const id = String(provider ?? '')
-  if (id === 'hermes-remote') return { harness: 'hermes', connectedBy: 'hermes-remote' }
   if (isClaudeCode(id)) return { harness: 'claude-code', connectedBy: 'claude-code-plugin' }
   if (id.startsWith('acp-')) return { harness: ACP_HARNESS[id.slice(4)] ?? id.slice(4), connectedBy: 'acp' }
   if (piAi.has(id)) return { harness: 'dsh', connectedBy: 'pi-ai' }
@@ -64,7 +63,7 @@ export function routeOf(provider, { piAi = new Set(SUBSCRIPTION_ROUTES) } = {}) 
 }
 
 // Providers whose model runs an agent with tools of its own, which can run commands: an
-// ACP agent, the retired Claude Code plugin, Remote Hermes, and bots-dsh's carried local
+// ACP agent, the retired Claude Code plugin, and bots-dsh's carried local
 // agents. A Bot without a shell must not be paired with one, because its own tool policy
 // cannot reach the agent's tools. `opencode` is deliberately absent: it is also a DSH
 // provider whose loop uses DSH's tools.
@@ -86,7 +85,7 @@ export function shellHoldText(bot, cli = bot?.shellHeld?.cli) {
 export function commandCapableAgent(ref) {
   const provider = String(ref ?? '').split('/')[0]
   if (provider === '') return false
-  if (provider === 'hermes-remote' || isClaudeCode(provider)) return true
+  if (isClaudeCode(provider)) return true
   if (provider.startsWith('acp-') || provider.startsWith('local-')) return true
   return LEGACY_LOCAL_CLIS.includes(provider)
 }
@@ -94,11 +93,10 @@ export function commandCapableAgent(ref) {
 // The selector's first level (RFC 0030, issue #1016): the route the person is crossing to.
 // Native is DSH's own loop; ACP is an agent of the person's, over its sign-in; Herdr is the
 // agent's native terminal on herdr-core, wired by #1007. A route is a public word: keep it.
-export const SELECTOR_ROUTES = Object.freeze(['native', 'acp', 'herdr', 'hermes-remote'])
+export const SELECTOR_ROUTES = Object.freeze(['native', 'acp', 'herdr'])
 
 /** The selector route a provider id belongs to: 'native', 'acp' or 'herdr'. */
 export function selectorRouteOf(provider) {
-  if (provider === 'hermes-remote') return 'hermes-remote'
   return routeOf(provider).connectedBy === 'acp' ? 'acp' : 'native'
 }
 
@@ -122,13 +120,12 @@ export function crossesHarness(fromRef, toRef) {
 }
 
 /**
- * Whether a model ref is a Hermes route: Remote Hermes, or Hermes over ACP. A crossing to or
+ * Whether a model ref is Hermes over ACP. A crossing to or
  * from one keeps RFC 0030 Q7a's refusal; every other crossing carries the conversation
  * (RFC 0030, Handoff note, 2026-11-23).
  */
 export function isHermesRoute(ref) {
-  const { provider, route } = routeOfRef(ref)
-  return route === 'hermes-remote' || provider === 'acp-hermes'
+  return routeOfRef(ref).provider === 'acp-hermes'
 }
 
 // How long an agent switch in a Bot's own chat may take before nothing changes: the host

@@ -118,8 +118,8 @@ How they fit:
   of the folder fence for shell commands.
 
   A shell-less Bot cannot be paired with a model whose agent runs its own tools: the Bot
-  team refuses it at creation, at the model pick, at a route switch and at the Remote
-  Hermes pairing, both when the shell is switched off and when the agent is set. The
+  team refuses it at creation, at the model pick, and at a route switch,
+  both when the shell is switched off and when the agent is set. The
   automatic move of a Bot off a retired plan route to its coding CLI skips a shell-less
   Bot, keeps it where it is and says once why (the CLI brings its own shell); if that plan
   route no longer answers, the Bot asks for a model instead of looking like it works. An
@@ -954,147 +954,6 @@ dev/check.sh                             # all checks (see below)
 ## License
 
 [Apache-2.0](LICENSE)
-
-### Remote Hermes (first delivery, #1070)
-
-**Remote Hermes** is its own route after Native, ACP and Herdr, identified by the original
-Hermes girl mark (upstream MIT notice in `NOTICE`). Local Hermes continues to use ACP.
-The route is off by default. Clicking it without a saved connection opens setup; a saved
-working connection opens its remembered profile in one click. Crossing harnesses still uses the
-conversation/handoff confirmation.
-
-Setup is four things: **choose a computer, Connect, pick the bot, chat.**
-
-- **Choose a computer** lists the `Host` entries of the user's SSH config (an `Include` is
-  followed when there is one; wildcard and negated patterns are never offered), with the hosts
-  in `known_hosts` collapsed under them. Typing a host or config name stays possible. Picking or
-  typing another computer starts from that computer's own SSH defaults.
-- **Connect** signs in with the system SSH client and the user's SSH config/agent, then reads
-  what is already there: every Hermes home with a config, each home's own serve record, and its
-  profiles. It never starts, restarts or stops Hermes, and never opens `.env` or auth files.
-- **Pick the bot.** Every Hermes profile found is shown by its own name and state, with its
-  model as a second line. A bot whose serve is not running is shown with the command that
-  starts it there; Automagik never starts it. With one running bot the chat opens at once.
-- Everything optional is behind **More** (Bot settings → Remote Hermes → More, or **More
-  options** on a failure): another user, port, identity-file path, Hermes executable path or
-  Hermes home (its data folder), and a Hermes reached by its **Remote address** over HTTPS (reverse-proxy path prefix
-  included) with its session token, or the dashboard's user and password. That password is
-  used for the sign-in only and is never saved.
-- **Pair Hermes Bot** (Bot settings → Remote Hermes) binds one Bot's own chat to that
-  profile's existing Bot Chat: see [`docs/hermes-bot-pairing.md`](../../docs/hermes-bot-pairing.md).
-  A paired chat opens the same way: no approval setting is read or waited for.
-
-Remote Hermes connects to whatever profile and approval setting that Hermes has, and never
-changes a Hermes setting. The only refusals are real failures, each with what went wrong and
-its one fix in one line; the step that stopped, the exit code and the last lines are behind
-**Details**:
-
-- the computer cannot be reached, or SSH could not sign in. Key authentication must already
-  work; SSH passwords and interactive key passphrases are not accepted.
-- a host this computer has never seen: its key type and SHA256 fingerprint are shown, and
-  **Trust this host** saves exactly that key to the user's known hosts (as `accept-new` would)
-  and connects. A changed host key is always refused: the user checks it in a terminal.
-  Host-key checks are never weakened, and private keys are never uploaded, copied or stored.
-- Hermes is missing, stopped while starting, was not ready in time, reported no port, or did
-  not accept the one-time token; the tunnel did not open; a forward from the SSH config is busy.
-- Hermes is too old. Before it starts anything, the start script reads `hermes --version`. A
-  release older than the minimum (below) gets **Update Hermes on `<host>` to v… or newer**,
-  with the release found there and the update command for that install kind (`hermes update`,
-  the Docker image, the Termux package, or Nix). A build that names no release is reported as
-  that, never guessed.
-- the Hermes sign-in (token, or user and password) was not accepted.
-
-A failed connection also leaves one line in the diagnostics log (Settings → Feedback): the
-step, the kind, the time it took and the last SSH and Hermes lines. The line names no one: the
-host as typed, the remote user, the host name and every IP address are replaced by `<alias>`,
-`<user>`, `<host>` and `<ip>`, and tokens, key material, fingerprints and home folders are
-removed. Only the person's own screen shows the host and what SSH said. Cancel closes pending
-connection resources. Editing a draft does not silently disconnect an unrelated active chat.
-
-SSH requires an existing supported Hermes installation, its working runtime and provider setup,
-an SSH server, a POSIX shell and Python 3 on the remote computer, and a usable local SSH client.
-The connection launches an isolated `hermes serve` on remote loopback and forwards it to an
-OS-assigned local loopback port. It supervises the owned remote process and tunnel and stops
-both when the connection ends or the plugin/app quits, with the same bounded deadlines as the
-chat. This does not prove unrelated remote children were killed. Missing Hermes is an error;
-setup never installs software on the remote computer.
-
-The connection record stores mode, address or SSH overrides, chosen profile, discovered models,
-and a credential reference. Tokens and authenticated session credentials live only in the
-existing mode-0600 Bot secret store, with no Bot scope; saved values are never echoed. An SSH
-identity path is a reference to the user's file, not a copy of its contents. Passwords and key
-bytes are never persisted. Test credentials stay in a bounded transient draft until save/cancel.
-The chat socket opens the way Hermes itself accepts each sign-in. A session token (a saved
-token, or the one-time token of an SSH connection) opens `/api/ws?token=…` with no subprotocol,
-as Hermes Desktop does: Hermes mints no ticket for a session token. A password sign-in keeps
-its cookies out of every address: the transport mints a one-use ticket at
-`POST /api/auth/ws-ticket`, then offers `hermes-gateway-ticket.<ticket>` beside the stable
-`hermes-gateway-v1` WebSocket subprotocol. The address that holds a token goes to the socket
-and nowhere else: it is never kept, and a `token=`, `ticket=` or `internal=` query is removed
-from every row, error and diagnostics line. Streamed chat text is masked as one stream, not
-frame by frame: a secret cut between two frames (inside a known credential, inside `?token=`
-or inside the value after it, a bearer or a gateway ticket) is held until the next frame, so
-no row shows a part of it. No credential enters command arguments or prompts.
-The SSH-generated session credential travels over the encrypted channel, not SSH's argv. On
-the remote computer it is written once, mode 0600, to the folder `hermes serve` reads it from
-(`~/.hermes/desktop-ssh/<random>/`, mode 0700), and Hermes removes it after reading.
-
-The oldest Hermes release that works is **v0.21.5** (`minimumRelease` in
-`src/host/hermes-contract.json`, the one place that names it): the first release with Desktop
-contract 8. v0.21.4 speaks contract 7 and gets the update screen. A newer contract that still
-answers is not an error. A Hermes whose sessions are owned by a gateway (canonical authority)
-cannot be used by this route and says so, with its one fix: connect to a Hermes started with
-`hermes serve`.
-
-**Approvals are Hermes's own.** No approval setting is required, read or waited for. A Hermes
-that approves on its own (yolo, or its allow rules) simply runs its tools. For a command approval, a level that asks (for example, Workspace)
-shows the usual approval card. Full access still asks the person in chat with **Allow once**
-and **Deny**. For a sandbox folder or site, every level uses a chat question that shows the
-folder and requested read or read/write access, or the site. **Allow until sandbox is off**
-reflects the lifetime Hermes assigns to the wire choice `once`. The client declines a
-structured request if it cannot present the target, access or offered choices faithfully.
-It never sends a session-wide or permanent grant. A pending question closes when Hermes
-withdraws it, the chat stops or the connection is lost. Enforcing different boundaries on
-remote actions requires support from the executor and is tracked in
-[#1084](https://github.com/automagik-si/automagik/issues/1084).
-Other server requests (including secret/sudo/clarification) receive an unsupported-method error
-in this delivery.
-
-Text, remote tool cards, Stop and resume share the DSH chat. Stored/runtime session IDs and any
-returned admission ID are saved. An ambiguous submit is never sent again automatically, and
-never falls back to another model. **Connection lost; remote outcome unknown** requires
-**Reconnect and reconcile** in setup. That action only reads: it never answers a pending
-approval. It shows an authoritative snapshot when replay has a gap. Returning to the chat can
-resume the existing remote turn and its DSH approvals; that message is explicitly not submitted
-as a new prompt. Review the recovered result before sending a new turn. Stop requests interrupt,
-waits up to five seconds for terminal confirmation, then detaches; background remote children
-may continue. Startup and control waits are 60 and 15 seconds.
-
-There is no DSH team-tool bridge: `message_bot`, `list_bots`, `create_bot`, `request_secret`,
-DSH memory and schedules are unavailable remotely. Crossing routes uses the existing new
-conversation and handoff confirmation. Model changes within this route use `--session` and do
-not carry history across harnesses. A handoff note needs a configured native background model.
-
-**Every Hermes release needs a contract review before updating this adapter.** The tested source
-is [the generated OpenRPC contract at the pinned upstream commit](https://github.com/NousResearch/hermes-agent/blob/3bcd071226d3d605a2bb3b4f3933e7d583e189d6/apps/shared/src/gateway-contract.openrpc.json).
-`src/host/hermes-contract.json` pins its full normalized digest and the transitive schemas of
-all methods, events and server requests this delivery consumes. Download that generated file
-for the proposed release into scratch, review its upstream diff, and run:
-
-```sh
-node scripts/hermes-contract.mjs <downloaded-generated-contract>
-```
-
-Any change exits nonzero and names the changed surfaces. Do not update the pin solely to make
-the check pass: rerun the disposable fixtures against the reviewed shapes. At run time only a
-contract older than 8 is refused; the checker is what reviews a newer one before this adapter
-names it. The checker is offline and never contacts a Hermes instance.
-
-The minimum release and the socket rule above were proven against real Hermes installs in
-throwaway homes (v0.21.4, v0.21.5, v0.22.7, v0.23.0, v0.23.1 and the pinned commit), with the
-start script run on the same machine and a stand-in model on loopback: no SSH, no other
-computer, no provider key. Repeat that for a new minimum; the fixtures alone cannot show what
-a real Hermes accepts.
 
 ## Agent access (MCP)
 

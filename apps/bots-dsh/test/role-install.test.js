@@ -1885,25 +1885,6 @@ test('D2S an edited or empty unpinned waiter needs a verified Solver role before
   }
 })
 
-test('D2T-2 Duplicate refuses an edited waiter whose copy would use Remote Hermes', async t => {
-  const f = await catalogSolverFixture(t)
-  await f.rt.installRole('solver', { settling: true })
-  const source = f.rt.state.bots[BOT.id]
-  Object.assign(source, {
-    model: 'hermes-remote/attach', waitingRole: waitFor(source.instructions, source.role),
-    instructions: 'Person changed these instructions.',
-  })
-  await f.rt.save()
-  t.mock.method(f.rt, 'catalog', async () => [{ ref: source.model }])
-  t.mock.method(f.rt, 'resolveModel', async ref => ref)
-  t.mock.method(f.rt, 'assertModelAccess', async () => {})
-  const before = await fs.readFile(f.statePath, 'utf8')
-  const copy = await f.call('duplicate-bot', { id: source.id })
-  refused(copy, /uses its Hermes profile's own instructions/)
-  assert.equal(await fs.readFile(f.statePath, 'utf8'), before)
-  assert.deepEqual(Object.keys(f.rt.state.bots), [source.id])
-})
-
 test('D2 B14 a pin-only Researcher copy has a method before and after attach', async t => {
   const source = fixtureBot('researcher', { name: 'Researcher', role: 'Researcher', instructions: '' })
   const f = await catalogSolverFixture(t, { extra: { bots: { [BOT.id]: BOT, [source.id]: source } } })

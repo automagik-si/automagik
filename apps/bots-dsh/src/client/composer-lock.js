@@ -1,4 +1,4 @@
-// The composer lock (header.js's agent switch, cells.js's Remote Hermes history): a leaf module,
+// The composer lock (header.js's agent switch): a leaf module,
 // so both can use it without importing each other.
 
 // The conversation pane a header node belongs to: the nearest ancestor holding the content of

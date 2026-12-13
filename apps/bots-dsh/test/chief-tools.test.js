@@ -328,10 +328,12 @@ test('updateBot refuses model switches when chief authority is lost before or du
     ctx.sessionController.selectModel = origSelect
   })
 
-  // Case 1: chief hands off while assertReadableRoute awaits -> selectModel never runs, blocked stays.
-  const origAssertRoute = rt.assertReadableRoute
-  rt.assertReadableRoute = async () => {
+  // Case 1: chief hands off during model access validation -> selectModel never runs, blocked stays.
+  const origAssertAccess = rt.assertModelAccess
+  rt.assertModelAccess = async (...args) => {
+    const access = await origAssertAccess(...args)
     await rt.setChief('b')
+    return access
   }
   ctx.sessionController.selectModel = async (opts) => {
     selectedRoutes.push(`${opts.provider}/${opts.model}`)
@@ -348,7 +350,7 @@ test('updateBot refuses model switches when chief authority is lost before or du
     assert.equal(gamma.effort, 'medium')
     assert.deepEqual(gamma.blocked, blocked)
   } finally {
-    rt.assertReadableRoute = origAssertRoute
+    rt.assertModelAccess = origAssertAccess
   }
 
   // Case 2: chief hands off inside real applyModel BEFORE selectModel runs -> selectModel never runs, blocked stays.

@@ -37,7 +37,7 @@ export { failoverCrosses }
 // other failure of an agent (ACP_AGENT, or a used-up quota, ACP_CLAUDE_USAGE_LIMIT or
 // ACP_CODEX_USAGE_LIMIT, met in a prompt or as the agent takes its model) can fall back on the
 // same harness, with its notice.
-export const KEEP_CODES = new Set(['CONTEXT_WINDOW_EXCEEDED', 'ABORTED', 'IMAGE_OFFLOAD_REQUIRED', MODEL_ACCESS_REQUIRED, NO_BOT_RUNNER, 'REMOTE_HERMES'])
+export const KEEP_CODES = new Set(['CONTEXT_WINDOW_EXCEEDED', 'ABORTED', 'IMAGE_OFFLOAD_REQUIRED', MODEL_ACCESS_REQUIRED, NO_BOT_RUNNER])
 
 const sameRoute = (a, b) => a?.provider === b?.provider && a?.model === b?.model
 const label = route => `${route.provider}/${route.model}`

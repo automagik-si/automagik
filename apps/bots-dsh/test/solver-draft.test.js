@@ -24,20 +24,17 @@ test('2133 Test 10 Details reports why a visual RESULT was unverified', () => {
 const CLAUDE = 'acp-claude/default'
 const CODEX = 'acp-codex/gpt-5.6'
 const FLASH = 'deepseek/deepseek-v4-flash'
-const HERMES = 'hermes-remote/attach'
 const models = [
   { ref: FLASH, name: 'Flash' },
   { ref: CODEX, name: 'Codex' },
   { ref: CLAUDE, name: 'Claude Code' },
-  { ref: HERMES, name: 'Hermes' },
   { ref: 'acp-omp/default', name: 'omp', needsSignIn: true },
 ]
 const roster = (extra = {}) => ({ models, bots: [], mainBotIds: [], defaultModel: FLASH, prefs: {}, ...extra })
 
-test('the Solver starts on Claude Code when it is set up, else on the form\'s model, never a Hermes remote route', () => {
+test('the Solver starts on Claude Code when it is set up, else on the form\'s model', () => {
   assert.equal(solverStartModel(roster()), CLAUDE)
   assert.equal(solverStartModel(roster({ models: models.filter(model => model.ref !== CLAUDE) })), FLASH)
-  assert.equal(solverStartModel(roster({ models: [{ ref: HERMES }, { ref: FLASH }], defaultModel: HERMES })), FLASH)
   assert.equal(solverStartModel(roster({ models: [{ ref: CLAUDE, needsSignIn: true }, { ref: FLASH }] })), FLASH)
 })
 
@@ -45,7 +42,6 @@ test('reviewer choices: a new reviewer on another agent, Bots that may review, a
   const bots = [
     { id: 'main', name: 'Main', model: CODEX },
     { id: 'omni', name: 'Omni Bot', model: CODEX, kind: 'omni' },
-    { id: 'herm', name: 'Herm', model: HERMES },
     { id: 'off', name: 'Off', model: 'acp-omp/default' },
     { id: 'same', name: 'Same', model: CLAUDE },
     { id: 'zed', name: 'Zed', model: FLASH },
@@ -57,18 +53,17 @@ test('reviewer choices: a new reviewer on another agent, Bots that may review, a
   assert.equal(choices[0].model, FLASH)
   assert.notEqual(choices[0].model, CLAUDE)
   assert.equal(choices[1].name, 'Ann')
-  // Never a Main Bot, a Bot of any kind, a Hermes remote Bot, a Bot on a model not set up, or
+  // Never a Main Bot, a Bot of any kind, a Bot on a model not set up, or
   // one on the Solver's own model.
-  for (const id of ['main', 'omni', 'herm', 'off', 'same', 'nomodel']) assert.equal(choices.some(choice => choice.botId === id), false, id)
+  for (const id of ['main', 'omni', 'off', 'same', 'nomodel']) assert.equal(choices.some(choice => choice.botId === id), false, id)
   assert.equal(choices.some(choice => /none/i.test(choice.key)), false)
   // A Codex Solver: the new reviewer goes to another agent; Bots on another agent come first.
   const codex = reviewerChoices(roster({ bots: [{ id: 'c2', name: 'Alpha', model: CLAUDE }, { id: 'f', name: 'Beta', model: FLASH }] }), CODEX)
   assert.equal(codex[0].model, FLASH)
   assert.equal(codex.at(-1).kind, 'fresh')
   // One model set up: only the fresh session.
-  assert.deepEqual(reviewerChoices(roster({ models: [{ ref: CLAUDE }, { ref: HERMES }] }), CLAUDE).map(choice => choice.kind), ['fresh'])
-  // The new reviewer never runs on a Hermes remote route.
-  assert.deepEqual(reviewerChoices(roster({ models: [{ ref: CLAUDE }, { ref: HERMES }, { ref: FLASH }] }), CLAUDE)[0], { key: 'new', kind: 'new', model: FLASH })
+  assert.deepEqual(reviewerChoices(roster({ models: [{ ref: CLAUDE }] }), CLAUDE).map(choice => choice.kind), ['fresh'])
+  assert.deepEqual(reviewerChoices(roster({ models: [{ ref: CLAUDE }, { ref: FLASH }] }), CLAUDE)[0], { key: 'new', kind: 'new', model: FLASH })
 })
 
 test('the host map decides the new Bot\'s block: null is none, a missing ref fails closed', () => {
@@ -254,7 +249,7 @@ test('how far the guard holds on each route (PLAN-D15 §5 and r1.9)', () => {
   assert.equal(reviewGuardReach({ model: 'acp-omp/default', ...on('acp-omp') }, 'ask'), 'agent')
   assert.equal(reviewGuardReach({ model: CODEX, nativeToolsBlock: 'model-kept' }, 'ask'), 'agent')
   assert.equal(reviewGuardReach({ model: 'acp-antigravity/default' }, 'ask'), 'agent')
-  assert.equal(reviewGuardReach({ model: HERMES }, 'ask'), 'agent')
+  assert.equal(reviewGuardReach({ model: 'acp-hermes/default' }, 'ask'), 'agent')
   assert.equal(guardLevelOf('workspace-write:auto', false), 'auto')
   assert.equal(guardLevelOf('danger-full-access', true), 'full')
   assert.equal(guardLevelOf('workspace-write', false), 'ask')
@@ -333,7 +328,7 @@ test('D2 E3 a lost attach reply needs the exact active pin and empty instruction
     [() => ({ bots: [{ ...bot, instructions: 'Written method' }], roleRuntime }), 'attach'],
     [() => ({ bots: [bot], roleRuntime: { s1: { pin: { ...pin, attachedAt: 'later' } } } }), 'attach'],
     [() => ({ bots: [bot], roleRuntime: { s1: { pin, acp: true } } }), 'attach'],
-    [() => ({ bots: [bot], roleRuntime: { s1: { pin, acp: false, promptWarning: "This model uses its Hermes profile's own instructions." } } }), 'attach'],
+    [() => ({ bots: [bot], roleRuntime: { s1: { pin, acp: false, promptWarning: "The agent cannot use this prompt." } } }), 'attach'],
     [lost, 'attach'],
   ]) {
     const run = solverRun({ attach: lost, read })

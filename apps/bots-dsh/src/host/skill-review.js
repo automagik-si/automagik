@@ -380,7 +380,7 @@ export async function chooseReviewer(rt) {
     if (typeof model !== 'string' || !/^[^/\s]+\/.+$/.test(model) || rt.answersAside?.(model) === false) return
     const slash = model.indexOf('/')
     const provider = model.slice(0, slash)
-    if (['acp', 'hermes-remote'].includes(routeOf(provider).connectedBy)) return
+    if (routeOf(provider).connectedBy === 'acp') return
     return { ref: model, provider, model: model.slice(slash + 1) }
   } catch { /* Unavailable. */ }
 }

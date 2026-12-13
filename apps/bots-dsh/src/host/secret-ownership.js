@@ -24,6 +24,7 @@ export function isFeatureSecret(state, secret) {
   for (const connection of Object.values(state.im?.connections ?? {})) {
     if (Object.values(connection?.secrets ?? {}).includes(name)) return true
   }
+  // Keep legacy connection secrets out of the general-purpose secret picker.
   const remote = state.prefs?.hermesRemote
   return remote != null
     && [remote.credentialRef, 'HERMES_REMOTE_CREDENTIAL', 'HERMES_REMOTE_ATTACH_CREDENTIAL'].includes(name)
