@@ -24,6 +24,9 @@ const assets = join(harness, 'dsh-web-frontend/dist/assets')
 const baseCss = readdirSync(assets).filter(name => name.endsWith('.css')).map(name => readFileSync(join(assets, name), 'utf8')).join('\n')
 const seeds = await build({ stdin: { contents: `window.nativeSeeds = ${reactSource};`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
 const sidebarLib = readFileSync(join(harness, 'dsh-client-ui-sidebar/lib/client.js'), 'utf8')
+// DSH publishes the rail's button dimensions and flex scroll bounds in module metadata.
+const sidebarCss = nativeCss(sidebarLib).find(css => css.includes('_scrollRegion{'))
+assert.ok(sidebarCss, 'pinned DSH sidebar bundle carries the scroll region CSS module')
 const layoutLib = readFileSync(join(harness, 'dsh-client-ui-layout/lib/client.js'), 'utf8')
 // The layout bundle's CSS module, with its hashed class names: the frame is drawn with them.
 const layoutCss = nativeCss(layoutLib).find(css => css.includes('_frame{'))
@@ -52,6 +55,7 @@ async function fixture(t, { width = 1440, height = 900, html = {}, theme = 'deep
     : route.abort()))
   await page.goto('https://automagik.test/')
   await page.addStyleTag({ content: baseCss })
+  await page.addStyleTag({ content: sidebarCss })
   await page.addScriptTag({ content: seeds.outputFiles[0].text })
   await page.addScriptTag({ content: 'window.require=name=>window.nativeSeeds[name];' })
   await page.addScriptTag({ content: app.outputFiles[0].text })

@@ -1,3 +1,4 @@
+import { nativeCss } from './native-css.js'
 import { reactSource } from './fixtures/react-source.mjs'
 // The sign-in row in a Bot's chat (plan v3, 2.3 and 4.1) over the pinned DSH: its conversation,
 // composer, Lexical editor, draft persistence and transcript are real; the host's cli-login-*
@@ -21,10 +22,15 @@ const nativeBundle = (name, exports) => {
   return text.replace(/return module\.exports;?(?=\}(?:,meta:|\}\);))/, `${exports}; return module.exports;`)
 }
 const scripts = [
-  nativeBundle('dsh-client-ui-renderer', 'exports.fixtureCreateRenderer = createSlotRenderer'),
+  readFileSync(join(harness, 'dsh-client-ui-slots/lib/client.js'), 'utf8'),
+  nativeBundle('dsh-client-ui-renderer', `
+    exports.fixtureCreateRenderer = createSlotRenderer
+    exports.fixturePortal = createDocumentPortal(document)
+  `),
   nativeBundle('dsh-client-ui-conversation', 'exports.fixture = { SessionInputShell, InputBar, ConversationContent, DefaultConversationViews, createConversationStore, createComposerFileIntake, rootClass: ConversationRoot_module_css_default.root }'),
   nativeBundle('dsh-client-ui-chat', 'exports.fixture = { ChatView, TurnErrorNodeView }'),
 ]
+const styles = scripts.flatMap(nativeCss).join('\n')
 const app = await build({ entryPoints: [join(plugin, 'test/fixtures/cli-login-browser-app.js')], bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent', external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'] })
 const browserPage = sharedBrowserPage()
 
@@ -39,12 +45,17 @@ async function fixture(t, { width = 1440, height = 820, dark = false } = {}) {
     ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><style>*{box-sizing:border-box}html,body,#root{height:100%;margin:0}body{background:var(--bt-main)}</style><div id="root"></div>' })
     : route.abort()))
   await page.goto('https://automagik.test/')
+  await page.addStyleTag({ content: styles })
   if (dark) await page.evaluate(() => document.body.setAttribute('data-ds-dark-theme', ''))
   await page.addScriptTag({ content: seeds.outputFiles[0].text })
   await page.addScriptTag({ content: `window.modules={};window.require=name=>modules[name]??nativeSeeds[name];
-    window.__ModuleLoader__={load({id,factory}){modules[id]=factory(Object.assign(name=>name==='@deepseek-ai/cordis'
+    window.__ModuleLoader__={load({id,factory}){
+      const resolve = name => name==='@deepseek-ai/cordis'
       ? {...nativeSeeds[name],Service:class{constructor(ctx,key){this.ctx=ctx;ctx[key]=this}}}
-      : modules[name]??nativeSeeds[name],{asset:()=>''}));}};` })
+      : window.require(name)
+      modules[id] = factory(Object.assign(resolve, {asset:()=>''}))
+      modules[id+'/client'] = modules[id]
+    }};` })
   for (const content of [...scripts, app.outputFiles[0].text]) await page.addScriptTag({ content })
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   t.after(() => assert.deepEqual(errors, [], 'the pinned DSH and the row throw nothing'))
