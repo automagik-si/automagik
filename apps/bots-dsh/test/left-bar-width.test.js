@@ -1,8 +1,3 @@
-// The new left bar's column width (left-bar-width.js): DSH opens its sidebar column at 280 and
-// keeps no width, so the bar moves DSH's own drag handle to 336 (a 320 panel 8 px in) whenever the open, wide column
-// stands at 280, and to the width the person dragged to once they did. Pinned against the
-// harness's DSH: the day DSH changes its width or its handle, these fail, and the bar then leaves
-// the column as DSH draws it.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
@@ -13,11 +8,11 @@ import { BAR_WIDTH, DSH_WIDTH, WIDTH_KEY, installBarWidth, keptWidth, widthMove 
 const harness = createRequire(join(process.env.DSH_HARNESS, 'package.json'))
 const { JSDOM } = harness('jsdom')
 
-test('only an open, wide column at DSH\'s own width moves, to the kept width else the bar\'s', () => {
+test('only an open, wide column at DSH\'s own width moves, if DSH has no saved width', () => {
   const at = { width: 280, kept: null, drawer: false, collapsed: false, dragging: false }
   assert.equal(widthMove(at), BAR_WIDTH - DSH_WIDTH)
   assert.equal(widthMove({ ...at, width: 279.6 }), 56, 'a column a fraction off is still DSH\'s')
-  assert.equal(widthMove({ ...at, kept: 360 }), 80, 'the person\'s own width wins over the bar\'s')
+  assert.equal(widthMove({ ...at, kept: 360 }), 0, 'the person\'s own width wins over the bar\'s')
   assert.equal(widthMove({ ...at, kept: 280 }), 0, 'a person who chose 280 keeps 280')
   for (const other of [{ width: 320 }, { width: 300 }, { width: 0 }, { drawer: true }, { collapsed: true }, { dragging: true }]) {
     assert.equal(widthMove({ ...at, ...other }), 0, JSON.stringify(other))
@@ -26,9 +21,9 @@ test('only an open, wide column at DSH\'s own width moves, to the kept width els
 
 test('a kept width is read only when DSH would take it', () => {
   const store = value => ({ getItem: key => (key === WIDTH_KEY ? value : null) })
-  assert.equal(keptWidth(store('360')), 360)
-  assert.equal(keptWidth(store('263')), null)
-  assert.equal(keptWidth(store('421')), null)
+  assert.equal(keptWidth(store('{"sidebar":360}')), 360)
+  assert.equal(keptWidth(store('{"sidebar":0}')), null)
+  assert.equal(keptWidth(store('{"rightbar":421}')), null)
   assert.equal(keptWidth(store('wide')), null)
   assert.equal(keptWidth(store(null)), null)
   assert.equal(keptWidth({ getItem() { throw new Error('blocked') } }), null)
@@ -57,7 +52,7 @@ function shell({ width = 280, handle = true, attrs = '', stuck = false } = {}) {
 }
 const settle = dom => new Promise(done => dom.window.requestAnimationFrame(() => setTimeout(done, 0)))
 const memory = (kept) => {
-  const values = new Map(kept ? [[WIDTH_KEY, String(kept)]] : [])
+  const values = new Map(kept ? [[WIDTH_KEY, JSON.stringify({ sidebar: kept })]] : [])
   return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) }
 }
 
@@ -82,12 +77,12 @@ test('a handle that ignores its release is pressed once, not every frame', async
   assert.equal(sidebar.length, 2, 'one press pair, then quiet')
 })
 
-test('a kept width is restored instead of the bar\'s', async () => {
+test('DSH restores its saved width instead of the bar\'s', async () => {
   const { dom, doc, presses } = shell()
   const off = installBarWidth({ doc, storage: memory(360) })
   await settle(dom)
   off()
-  assert.deepEqual(presses.map(([, type, x]) => [type, x]), [['pointerdown', 284], ['pointerup', 364]])
+  assert.deepEqual(presses, [])
 })
 
 test('nothing moves off DSH\'s width, in a drawer, folded, or with no handle; nothing breaks', async () => {
@@ -120,7 +115,8 @@ test('pinned: DSH opens the column at 280, bounds a drag to 264..420, and sets i
   assert.match(columns, /export const SIDEBAR_MIN = 264\b/)
   assert.match(columns, /export const SIDEBAR_MAX = 420\b/)
   const stores = source('stores.ts')
-  assert.match(stores, /sidebar: SIDEBAR_DEFAULT,/, 'every start seeds DSH\'s width; none is kept')
+  assert.match(stores, /sidebar: widths.sidebar,/)
+  assert.ok(stores.includes(WIDTH_KEY))
   assert.match(stores, /d\.layoutInfo\.sidebar = d\.layoutInfo\.sidebar === 0 \? SIDEBAR_DEFAULT : 0/, 'a reopen goes back to it')
   const frame = source('AppFrame.tsx')
   assert.match(frame, /if \(e\.button !== 0 \|\| capture\.current !== null\) return/)

@@ -1,9 +1,10 @@
+import { reactSource } from './fixtures/react-source.mjs'
 // The composer's model picker in a real browser (T3's layout, model-menu.js DockedPicker), in
 // the Automagik theme, driven with real keys and clicks: the provider rail, the search and its
 // ⌘/Ctrl+1…9 jumps, the reasoning column, the Standard / Fast footer, reopening, a model with no
 // Fast, and the phone width. MODEL_PICKER_SHOTS=<folder> saves the screenshots there.
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
@@ -19,10 +20,7 @@ let bundles
 async function bundled() {
   if (bundles) return bundles
   const assets = join(harness, 'dsh-web-frontend/dist/assets')
-  const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-  const seedFactory = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-  assert.ok(seedFactory, 'pinned DSH supplies the React seed factory')
-  const seeds = await build({ stdin: { contents: `${frontend.slice(0, seedFactory.index + seedFactory[0].length)}; window.nativeSeeds = ${seedFactory[1]}();`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
+  const seeds = await build({ stdin: { contents: `window.nativeSeeds = ${reactSource};`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
   const app = await build({
     entryPoints: [join(plugin, 'test/fixtures/model-picker-browser-app.js')], bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
     external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'], loader: { '.css': 'text' },

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AcpAdapter, choose } from '../src/host/adapter.js'
 import { AgentRun } from '../src/host/acp.js'
 import { AGENTS } from '../src/host/agents.js'
@@ -84,9 +84,9 @@ async function host(t, { env = {}, hostStopping } = {}) {
   ctx.logger.exporter({ export: ({ type, args: [message] }) => {
     if (type === 'info' && typeof message === 'string' && message.startsWith(`acp-dsh: ${PROVIDER}: `)) logs.push(message)
   } })
-  const session = Session.create(SESSION, undefined, { version: 4, id: SESSION, createdAt: 0, isSeeded: false, cwd })
+  const session = createSession(SESSION, undefined, { version: 4, id: SESSION, createdAt: 0, isSeeded: false, cwd })
   const tools = new Map()
-  const agent = { session, ctx: { tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } } } }
+  const agent = { session, ctx: { tools: { include(registry) { const [tool] = registry.getAll(); tools.set(tool.name, tool); return () => tools.delete(tool.name) } } } }
   ctx.provide('agents', { get: id => id === SESSION ? agent : undefined, list: () => [agent] })
   const spawn = () => ({ command: process.execPath, args: [FAKE], env: { FAKE_ACP_NO_DEFAULT_EFFORT: '1', ...env } })
   const probeLogs = []
@@ -95,7 +95,7 @@ async function host(t, { env = {}, hostStopping } = {}) {
   t.after(async () => {
     adapter.dispose()
     catalog.dispose()
-    await ctx.root.fiber.dispose()
+    await ctx[Symbol.for('cordis.root')].fiber.dispose()
     rmSync(cwd, { recursive: true, force: true })
   })
   await ctx.plugin(LlmRuntime)
@@ -263,7 +263,7 @@ test('a default missing from the kept catalog keeps the fallback default efforts
   t.after(async () => {
     adapter.dispose()
     catalog.dispose()
-    await ctx.root.fiber.dispose()
+    await ctx[Symbol.for('cordis.root')].fiber.dispose()
   })
   assert.deepEqual(await catalog.models(), models)
   const entry = AGENT.fallback.find(item => item.id === 'default')
@@ -283,7 +283,7 @@ test('a missing stand-in merges one catalog snapshot, keeps first effort metadat
   let reads = 0
   const catalog = { spec: { fallback: [fallback] }, models: async () => { reads++; return models }, dispose() {} }
   const adapter = new AcpAdapter(ctx, new Map([[PROVIDER, { name: AGENT.name, catalog }]]))
-  t.after(async () => { adapter.dispose(); await ctx.root.fiber.dispose() })
+  t.after(async () => { adapter.dispose(); await ctx[Symbol.for('cordis.root')].fiber.dispose() })
   const found = await adapter.resolveModel(PROVIDER, ALIAS)
   assert.equal(reads, 1)
   assert.equal(found.description, 'Stand-in')

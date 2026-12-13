@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createAssistantMessage, createToolResultMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply } from '../index.js'
 import { AcpAdapter, aside } from '../src/host/adapter.js'
 import { Backchannel } from '../src/host/backchannel.js'
@@ -21,7 +21,7 @@ const TOOLS = [{ name: 'bash', description: 'Run a command', parameters: { type:
 
 // A DSH host as the plugin sees it: one Session, its tools, an approval service that allows.
 function wiring() {
-  const session = Session.create('s1')
+  const session = createSession('s1')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 0 })
   const listeners = new Map()
@@ -30,7 +30,8 @@ function wiring() {
   const provided = {}
   const registered = {}
   const scoped = new Map()
-  const agent = { session, status: 'idle', ctx: { tools: { register: (def) => { scoped.set(def.name, def); return () => scoped.delete(def.name) } } } }
+  const agent = { session, status: 'idle', ctx: { tools: { include: registry => {
+      const [def] = registry.getAll(); scoped.set(def.name, def); return () => scoped.delete(def.name) } } } }
   const ctx = {
     llm: {
       registerAdapter: (providers, adapter) => { for (const id of providers) registered[id] = adapter; return () => {} },
@@ -42,8 +43,8 @@ function wiring() {
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => TOOLS,
-          executable: toolName => TOOLS.find(definition => definition.name === toolName),
+          getAll: () => TOOLS,
+          get: toolName => TOOLS.find(definition => definition.name === toolName),
           execute: async ({ calls }) => ({ results: [{ callId: calls[0].id, result: { content: [{ type: 'text', text: `ran ${calls[0].name}` }], isError: false } }] }),
         }
       }

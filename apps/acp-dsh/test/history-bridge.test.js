@@ -1,3 +1,4 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -11,12 +12,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { PermissionPresetService } from '@deepseek-ai/dsh-permission-presets'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import LocalSpillStore from '@deepseek-ai/dsh-spill-local'
 import { apply as applySpill, inject as spillInject } from '@deepseek-ai/dsh-spill-policy'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { AcpAdapter, BRIDGE_PATH } from '../src/host/adapter.js'
 import { AGY_OFF_CHECKED, AGY_OFF_SKILLS_NAME, agyOffPaths } from '../src/host/agy-off.js'
@@ -37,8 +38,8 @@ const definitions = [HISTORY, SKILL, 'bash', 'update_bot', 'read_group_chat', 'w
 }))
 const attachment = 'a'.repeat(32)
 
-async function dispatchSkill(toolSet, exec, call) {
-  const tool = toolSet.view(exec.agent).get(call.name)
+async function dispatchSkill(toolStep, exec, call) {
+  const tool = toolStep.declarations.find(entry => entry.name === call.name && toolStep.declares(entry))
   assert.ok(tool, 'the per-call tool view admits the fixture skill')
   const args = JSON.parse(call.arguments)
   const value = await tool.execute(args, exec)
@@ -57,7 +58,7 @@ function wire(backchannel, record, id = attachment, path = backchannel.urlFor(re
 }
 
 function world(t, { level = 'manual', only = new Set([HISTORY]), sandbox = level === 'full' ? 'danger-full-access' : 'workspace-write' } = {}) {
-  const session = Session.create('history-chat')
+  const session = createSession('history-chat')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
   session.append('request/header', { header: { config: { provider: OMP, model: 'default' }, tools: definitions }, reason: 'initial' })
@@ -77,12 +78,12 @@ function world(t, { level = 'manual', only = new Set([HISTORY]), sandbox = level
     sandboxPolicy: { resolve: () => ({ mode: sandbox }) },
     permissionPresets: { current: () => level },
     tools: {
-      definitions: () => definitions,
-      async execute({ calls: [call], agent, signal, toolSet }) {
+      getAll: () => definitions,
+      async execute({ calls: [call], agent, signal, toolStep }) {
         await controls.beforeBody({ call, agent, signal })
-        const exec = { agent, callId: call.id, name: call.name, signal }
+        const exec = { agent, callId: call.id, name: call.name, signal, arguments: JSON.parse(call.arguments), definition: toolStep?.declarations[0] }
         const dispatch = async () => {
-          if (call.name === SKILL && toolSet !== undefined) return dispatchSkill(toolSet, exec, call)
+          if (call.name === SKILL && toolStep !== undefined) return dispatchSkill(toolStep, exec, call)
           executed.push(call)
           const value = await controls.body(call)
           return { content: Array.isArray(value) ? value : [{ type: 'text', text: value }], isError: false }
@@ -147,7 +148,7 @@ function omp(t) {
   let skills = false
   h.adapter.dshTools = () => tools
   h.service.botIdentity(() => ({ name: 'Bot', needsDshTools: role, solverPolicy: { state: 'none' } }))
-  h.services.tools = { definitions: () => definitions }
+  h.services.tools = { getAll: () => definitions }
   h.services.omniTeam = { skillCalls: { available: () => skills, catalog: () => undefined, project: options => options, admit() {} } }
   return { ...h, tools: value => { tools = value }, role: value => { role = value }, skills: value => { skills = value } }
 }
@@ -188,11 +189,11 @@ function agyHistory(t, nativeTools, options) {
   h.executed = []
   h.controls.body = () => 'synthetic marker [secret:fixture]'
   h.services.tools = {
-    definitions: () => definitions,
-    execute: t.mock.fn(async ({ calls: [call], agent, signal, toolSet }) => {
-      const exec = { agent, callId: call.id, name: call.name, signal }
+    getAll: () => definitions,
+    execute: t.mock.fn(async ({ calls: [call], agent, signal, toolStep }) => {
+      const exec = { agent, callId: call.id, name: call.name, signal, arguments: JSON.parse(call.arguments), definition: toolStep?.declarations[0] }
       const body = () => h.execute(exec, async () => {
-        if (call.name === SKILL && toolSet !== undefined) return dispatchSkill(toolSet, exec, call)
+        if (call.name === SKILL && toolStep !== undefined) return dispatchSkill(toolStep, exec, call)
         h.executed.push(call)
         const value = await h.controls.body(call)
         return { content: Array.isArray(value) ? value : [{ type: 'text', text: value }], isError: false }
@@ -723,7 +724,7 @@ test('AD2T-1 verifies registered Session identity before approval and release', 
         const loseRegistration = () => {
           if (loss === 'unavailable lookup') ctx.sessions = undefined
           else if (loss === 'missing Session') ctx.sessions.delete(chat.session.id)
-          else ctx.sessions.set(chat.session.id, Session.create(chat.session.id))
+          else ctx.sessions.set(chat.session.id, createSession(chat.session.id))
         }
         let registered
         const observed = observeAgyBridge(t, h, (record, request) => {
@@ -826,7 +827,7 @@ for (const changed of ['Session', 'provider row']) {
     const observed = observeAgyBridge(t, h)
     h.controls.body = () => {
       const live = h.adapter.live.get(chat.session.id)
-      if (changed === 'Session') live.dshAgent.session = Session.create(chat.session.id)
+      if (changed === 'Session') live.dshAgent.session = createSession(chat.session.id)
       else h.adapter.agents.set(AGY, { ...live.providerRow })
       return maskedLine
     }
@@ -1336,6 +1337,7 @@ for (const change of ['during review', 'before the bridge execute guard', 'durin
     harness.provide('approval', { config: { policy: 'ask' } })
     harness.provide('sessions', new Map())
     harness.provide('agents', { list: () => [] })
+    await harness.plugin(MemorySessionDataService)
     await harness.plugin(SessionProjectionRegistry)
     await harness.plugin(PermissionPresetService)
     await harness.plugin(SystemPrompt)
@@ -1437,8 +1439,8 @@ for (const provider of [CLAUDE, 'acp-codex', OMP]) {
       : codexWorld(t, { identity: () => ({ name: 'Fixture Bot' }), dshTools: true })
     if (provider === OMP) w.skills(true)
     w.services.approval.request = team.approval.request
-    w.services.tools.definitions = () => definitions
-    w.services.tools.executable = name => definitions.find(tool => tool.name === name)
+    w.services.tools.getAll = () => definitions
+    w.services.tools.get = name => definitions.find(tool => tool.name === name)
     w.services.tools.execute = async () => {
       bodies++
       return { results: [{ result: { isError: false, content: [{ type: 'text', text: maskedLine }] } }] }
@@ -1532,7 +1534,7 @@ test('C4 a same-ID Session replacement cannot inherit the bridge grant', async t
   h.controls.ask = () => { gate.resolve(); return allowed.promise }
   const pending = h.call('before-session-replacement')
   await soon(gate.promise)
-  h.agent.session = Session.create(h.session.id)
+  h.agent.session = createSession(h.session.id)
   allowed.resolve('allowed-once')
   assert.equal((await pending).error?.code, 'BRIDGE_CANCELLED')
   assert.equal((await h.call('after-session-replacement')).error?.code, 'BRIDGE_CANCELLED')
@@ -1683,7 +1685,7 @@ test('C5 disposal revokes the exact history record and preserves a same-ID repla
   t.after(() => adapter.dispose())
   const old = { session: h.session, dshAgent: h.agent, bridge: h.record, run: { dispose() {} }, provider: OMP }
   adapter.live.set(h.session.id, old)
-  const replacement = { session: Session.create(h.session.id, undefined, { id: h.session.id, cwd, version: 4, createdAt: 0, isSeeded: false }) }
+  const replacement = { session: createSession(h.session.id, undefined, { id: h.session.id, cwd, version: 4, createdAt: 0, isSeeded: false }) }
   const owner = adapter.sessionFiles.owner(replacement, 'acp-codex')
   const grant = { files: [], staged: true }
   owner.grant = grant
@@ -1864,6 +1866,8 @@ test('round 2: revocation during the pinned spill policy leaves only ordinary sp
     rmSync(dir, { recursive: true, force: true })
   })
   const root = join(dir, 'spill')
+  await harness.plugin(MemorySessionDataService)
+  await harness.plugin(SessionProjectionRegistry)
   await harness.plugin(SystemPrompt)
   await harness.plugin(ToolRuntime)
   await harness.plugin({ apply: applyExecutor, inject: executorInject })
@@ -1944,8 +1948,8 @@ for (const provider of [CLAUDE, 'acp-codex']) {
   test(`round 2: ${provider} full-bridge history keeps one approval and the same agent Session`, async t => {
     const w = provider === CLAUDE ? nativeWorld(t, { identity: () => ({ solverPolicy: { state: 'none' } }) })
       : codexWorld(t, { identity: () => ({ name: 'Fake Bot' }), dshTools: true })
-    w.services.tools.definitions = () => definitions
-    w.services.tools.executable = name => definitions.find(tool => tool.name === name)
+    w.services.tools.getAll = () => definitions
+    w.services.tools.get = name => definitions.find(tool => tool.name === name)
     const ask = t.mock.method(w.services.approval, 'request')
     const chat = w.chat('full-history')
     const send = text => provider === CLAUDE ? chat.turn(person(text), provider) : turnOn(w, chat, scheduled(text))
@@ -2053,7 +2057,7 @@ test('round 2: combined bridge rechecks a known call after the originating Sessi
   const end = h.p.begin()
   try {
     await h.seen('old-skills', SKILL)
-    h.ctx.sessions.set(h.session.id, Session.create(h.session.id))
+    h.ctx.sessions.set(h.session.id, createSession(h.session.id))
     assert.equal((await h.call('old-skills', SKILL)).isError, true)
     assert.deepEqual(h.executed, [])
   } finally { await end() }
@@ -2270,7 +2274,7 @@ for (const change of ['provider row', 'DSH Agent', 'Session']) {
       h.adapter.ctx.agents.get = key => key === id ? agent : get(key)
     }
     if (change === 'Session') {
-      const replacement = Session.create(id, undefined, chat.session.header)
+      const replacement = createSession(id, undefined, chat.session.header)
       replacement.append('turn/start', { turn: 1 })
       replacement.append('step/start', { turn: 1, step: 1 })
       before.dshAgent.session = replacement
@@ -2303,7 +2307,7 @@ test('fresh fork after withdrawal of the last Automatic skill', async t => {
     load: () => undefined, admit() {},
   } }
   h.services.tools = {
-    definitions: () => [{ name, description: 'Load a skill', parameters: { type: 'object' } }],
+    getAll: () => [{ name, description: 'Load a skill', parameters: { type: 'object' } }],
     execute: () => assert.fail('a withdrawn skill must never execute'),
   }
   const id = 'withdraw-last-automatic'
@@ -2374,7 +2378,7 @@ test('#2164 omp combined bridge keeps history approval and skips only the review
   assert.deepEqual(h.requests.map(request => request.toolName), [HISTORY])
   assert.deepEqual(loaded, { content: [{ type: 'text', text: part.text }], isError: false })
   assert.equal(count.bodies, 1)
-  assert.equal(count.checks, 2)
+  assert.equal(count.checks, 3, 'check the declaration, the completed call and the returned skill content')
   assert.equal(history.isError, false)
 })
 
@@ -2395,7 +2399,7 @@ test('#2164 Antigravity ON verifies its per-run skill call and still asks for hi
   assert.deepEqual(h.approvals.map(request => request.toolName), [HISTORY])
   assert.ok(textOf(loaded).includes(part.text))
   assert.equal(count.bodies, 1)
-  assert.equal(count.checks, 2)
+  assert.equal(count.checks, 3, 'check the declaration, the completed call and the returned skill content')
   assert.ok(textOf(history).includes('Fixture history'))
 })
 

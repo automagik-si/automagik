@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { registerHooks, syncBuiltinESMExports } from 'node:module'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { ensureCli } from '../../vault-dsh/src/clis/install.js'
 import * as bitwarden from '../../vault-bitwarden-dsh/src/provider.js'
 import * as secretsManager from '../../vault-bitwarden-secrets-dsh/src/provider.js'
@@ -260,15 +260,15 @@ for (const { provider, unverifiedSignout = false } of [
     rt.deliver = async () => {}
     await rt.load()
     await rt.loadSecrets()
-    const agent = { id: bot, session: Session.create(bot) }
-    const otherAgent = { id: otherBot, session: Session.create(otherBot) }
+    const agent = { id: bot, session: createSession(bot) }
+    const otherAgent = { id: otherBot, session: createSession(otherBot) }
     const nameInChat = verifiedSecretInput(rt, new Map([[bot, agent], [otherBot, otherAgent]]))
     const runTool = (tool, name, caller = agent) => rt.teamTools.find(entry => entry.name === tool)
       .execute({ name, purpose: 'Fixture operation' }, { agent: caller, callId: randomUUID(), concludeTurn() {} })
     const needName = /Ask the person in the chat to send the key's name/
     async function shellValue(name, caller = agent) {
       const key = 'DSH_SECRET_' + name
-      const exec = { agent: caller, name: 'bash', arguments: { command: 'echo "$' + key + '"' } }
+      const exec = { agent: caller, name: 'bash', definition: ctx.tools.get('bash'), arguments: { command: 'echo "$' + key + '"' } }
       let valueDigest
       const result = await tools.waterfall(ctx, 'tools/execute', exec, () => {
         const value = shellEnv.resolve(exec)[key]

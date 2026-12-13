@@ -783,9 +783,8 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
   const hasStrip = panelHasStrip(canBrowse, tabState.ids.length, sideChats.length)
   return h('aside', {
     ref: root, id: 'bt-conversation-panel', className: 'bt-panel', tabIndex: -1, 'data-view': view,
-    // React 18 drops a boolean inert; the empty string sets the attribute.
     role: overlay && view === 'details' ? 'dialog' : undefined, 'aria-modal': overlay && view === 'details' && !leaving ? true : undefined,
-    inert: leaving ? '' : undefined,
+    inert: leaving || undefined,
     'aria-label': view === 'browser' && bot ? t("{name}'s browser", { name: bot.name }) : view === 'side' ? t('Side chat') : t('Conversation details'),
     'data-leaving': leaving || undefined, 'aria-hidden': leaving || undefined, 'data-settling': settling || undefined,
     'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': overlay || undefined, style: { '--bt-panel-w': `${panelWidth}px` },

@@ -1,4 +1,5 @@
 // A refusal never becomes a grant: the person only decides whether work continues.
+import { DOCUMENT_RENAMES } from '../shared/file-tools.js'
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import { hardToUndo, hardContext, refusalCounter } from './auto-judge.js'
 import { TEAM_LOOKUPS, hasRoutineSolverApproval, teamToolOf } from './approvals.js'
@@ -6,7 +7,7 @@ import { TEAM_LOOKUPS, hasRoutineSolverApproval, teamToolOf } from './approvals.
 // Office operations create host-owned output files outside the shell sandbox. Read only
 // declines them. User-terminal observations need Full access: they are outside the Bot
 // workspace and may contain secrets.
-export const OFFICE_OUTPUT_TOOLS = new Set(['office_convert', 'office_recalculate', 'office_render'])
+export const OFFICE_OUTPUT_TOOLS = new Set([...DOCUMENT_RENAMES.keys(), ...DOCUMENT_RENAMES.values()])
 export const USER_TERMINAL_TOOLS = new Set(['user_terminal_list', 'user_terminal_read'])
 export const KEEP_WORKING = 'keep_working'
 export const askText = step => `This step is hard to undo: ${step}. Allow it once?`

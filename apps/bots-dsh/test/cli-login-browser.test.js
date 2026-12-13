@@ -1,8 +1,9 @@
+import { reactSource } from './fixtures/react-source.mjs'
 // The sign-in row in a Bot's chat (plan v3, 2.3 and 4.1) over the pinned DSH: its conversation,
 // composer, Lexical editor, draft persistence and transcript are real; the host's cli-login-*
 // endpoints are a fake in the page. No CLI, network or model is involved.
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
@@ -12,15 +13,12 @@ import { sharedBrowserPage } from './browser-guard.js'
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = join(process.env.DSH_HARNESS, 'node_modules/@deepseek-ai')
 const assets = join(harness, 'dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seedFactory = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seedFactory, 'pinned DSH supplies the React seed factory')
-const seeds = await build({ stdin: { contents: `${frontend.slice(0, seedFactory.index + seedFactory[0].length)}; window.nativeSeeds = ${seedFactory[1]}();`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
+const seeds = await build({ stdin: { contents: `window.nativeSeeds = ${reactSource};`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
 // Expose shipped internals in the fixture string only; no installed file changes.
 const nativeBundle = (name, exports) => {
   const text = readFileSync(join(harness, name, 'lib/client.js'), 'utf8')
-  assert.match(text, /return module\.exports;?(?=\s*\}\s*\}\);)/)
-  return text.replace(/return module\.exports;?(?=\s*\}\s*\}\);)/, `${exports}; return module.exports;`)
+  assert.match(text, /return module\.exports;?(?=\}(?:,meta:|\}\);))/)
+  return text.replace(/return module\.exports;?(?=\}(?:,meta:|\}\);))/, `${exports}; return module.exports;`)
 }
 const scripts = [
   nativeBundle('dsh-client-ui-renderer', 'exports.fixtureCreateRenderer = createSlotRenderer'),

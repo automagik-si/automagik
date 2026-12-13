@@ -68,7 +68,7 @@ async function fixture(t, { withTools = true, standalone = false, sessionHeaders
   const opened = []
   let edits = 0
   const ctx = { on: (event, fn) => listeners.set(event, [...listeners.get(event) ?? [], fn]), effect() {}, inject() {},
-    tools: { guard() {}, schemas: () => [] }, sessions: { flush: async () => {}, get: id => agents.get(id)?.session },
+    tools: { guard() {}, getAll: () => [] }, sessions: { flush: async () => {}, get: id => agents.get(id)?.session },
     sessionController: { resolveAgent: async id => ({ agent: agentOf(id) }) },
     get: name => ({
       attachments,

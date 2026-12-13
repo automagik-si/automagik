@@ -701,9 +701,8 @@ test('pinned DSH admits the MCP hop with a cookie and no Origin', () => {
   service.trustedHosts = []
   service.owner = { get: () => ({ host: '127.0.0.1', protocol: 'http:' }) }
   service.browserPeer = { fixture: true }
-  service.browserAuth = {
-    isAuthenticated: request => request.headers.cookie === 'dsh-fixture=value',
-    authenticateApi: () => undefined,
+  service.authentication = {
+    authenticate: request => request.headers.cookie === 'dsh-fixture=value' ? { peer: service.browserPeer } : { rejection: 401 },
   }
   service.peers = new Map()
   const headers = { host: '127.0.0.1:12345', cookie: 'dsh-fixture=value' }

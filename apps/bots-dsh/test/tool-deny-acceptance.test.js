@@ -123,7 +123,7 @@ function startHost(t) {
   writeFileSync(join(home, 'state.json'), JSON.stringify(starterTeam()))
   const ctx = fakeContext()
   const restrictions = []
-  ctx.tools.schemas = () => SERVED.map(name => ({ name }))
+  ctx.tools.getAll = () => SERVED.map(name => ({ name }))
   ctx.tools.view = () => ({ restrictableNames: new Set(SERVED), knownNames: new Set(SERVED) })
   Object.assign(ctx, {
     llm: {

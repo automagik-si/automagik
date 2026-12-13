@@ -6,7 +6,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply as applyAutoReview } from '@deepseek-ai/dsh-experimental-auto-review'
-import { KNOWN_SESSION_EVENT_TYPES, Session, pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import { createSession } from './session-fixture.mjs'
 import { restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { aside } from '../src/host/adapter.js'
 import { Backchannel, offeredTools, positionOf, recordDrift, signatureOf } from '../src/host/backchannel.js'
@@ -21,7 +23,7 @@ const TOOLS = [
 ]
 
 function host({ sandbox = 'workspace-write', policy = 'ask', policyThrows = false, answer = 'allowed-once', tools = TOOLS, preset = 'standard', level, definitions = tools, turn = 3, fail, content, attachments } = {}) {
-  const session = Session.create('s1')
+  const session = createSession('s1')
   session.append('turn/start', { turn })
   session.append('step/start', { turn, step: 1 })
   // Auto review reads the tool schema from the request header; Manual and Full ignore it.
@@ -35,8 +37,8 @@ function host({ sandbox = 'workspace-write', policy = 'ask', policyThrows = fals
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => definitions,
-          executable: toolName => definitions.find(definition => definition.name === toolName),
+          getAll: () => definitions,
+          get: toolName => definitions.find(definition => definition.name === toolName),
           execute: async ({ calls }) => {
             executed.push({ name: calls[0].name, arguments: calls[0].arguments })
             if (fail !== undefined) throw fail
@@ -137,7 +139,7 @@ const failedResult = (callId, decision) => ({
 })
 
 function reviewHost({ sandbox = 'danger-full-access', policy = 'ask', preset = 'auto', override = 'never', answer = 'allowed-once', tools = TOOLS, headerTools = tools, route = true, decisions = [], reviewTimeoutMs = 5000, holdBody = false, holdApproval = false, failCallRow = false } = {}) {
-  const session = Session.create('s1')
+  const session = createSession('s1')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 0 })
   if (route) {
@@ -206,8 +208,8 @@ function reviewHost({ sandbox = 'danger-full-access', policy = 'ask', preset = '
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => tools,
-          executable: toolName => tools.find(definition => definition.name === toolName),
+          getAll: () => tools,
+          get: toolName => tools.find(definition => definition.name === toolName),
           execute: async ({ calls, agent: callAgent, signal }) => {
             const call = calls[0]
             if (signal?.aborted) return abortedResult(call.id)
@@ -1086,7 +1088,7 @@ test('Auto review sees a bridge call over the real stack and allows it', async (
   // bridge adds the one assistant block the reviewer reads, so the review resolves the call.
   const { Context } = await import('@deepseek-ai/cordis')
   const { ToolsService } = await import('@deepseek-ai/dsh-tools')
-  const native = await import('@deepseek-ai/dsh-tool-executor-native')
+  const native = await import('@deepseek-ai/dsh-tool-registry-native')
   const autoReview = await import('@deepseek-ai/dsh-experimental-auto-review')
   const ctx = new Context()
   ctx.provide('systemPrompt', { tools() {}, section() {} })
@@ -1122,7 +1124,7 @@ test('Auto review sees a bridge call over the real stack and allows it', async (
     executeCalls++
     return dispatch(input)
   }
-  const session = Session.create('s1')
+  const session = createSession('s1')
   session.append('turn/start', { turn: 3 })
   session.append('step/start', { turn: 3, step: 1 })
   session.append('request/header', { header: { config: { provider: 'deepseek-official', model: 'deepseek-v4' }, tools: [schema] } })
@@ -1153,7 +1155,7 @@ test('Auto review sees a bridge call over the real stack and allows it', async (
     assert.equal(session.surface.nodes.includes(synthetic.seq), false)
   } finally {
     backchannel.dispose()
-    await ctx.root.fiber.dispose()
+    await ctx[Symbol.for('cordis.root')].fiber.dispose()
   }
 })
 
@@ -1250,7 +1252,7 @@ test('a credential revoked while its approval is pending never runs the tool and
 })
 
 test('drift is a plugin record that replay can carry: plugin:acp-dsh/toolset-drift', () => {
-  const session = Session.create('s1')
+  const session = createSession('s1')
   assert.equal(recordDrift(session, { name: 'Bash', title: 'Bash: ls', provider: 'acp-claude' }), true)
   const record = pluginRecordOf(session.snapshotEvents().at(-1))
   assert.equal(record.type, 'plugin:acp-dsh/toolset-drift')

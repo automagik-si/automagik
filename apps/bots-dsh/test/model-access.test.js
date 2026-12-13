@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 import { install as installModels, ACCESS_MESSAGES } from '../src/host/models.js'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { fakeContext } from './fake-ctx.js'
 
 const TEAM = {
@@ -126,7 +126,7 @@ test('the other refusals: off, installing; an unknown sign-in and a failed check
 
 test('an accepted change is applied before it is saved, and keeps the model that answered as previousModel', async (t) => {
   // Same-harness selection is synchronous even with a real, answered history.
-  const historySession = new Session('chief')
+  const historySession = createSession('chief')
   const order = []
   const h = start({ historySession, agent: { name: 'Codex', on: true, cli: { found: true }, connector: { state: 'ready' }, signedIn: true }, selectModel: async () => { order.push(['select', JSON.parse(readFileSync(join(h.home, 'state.json'), 'utf8')).bots.chief.model]) } })
   t.after(h.stop)

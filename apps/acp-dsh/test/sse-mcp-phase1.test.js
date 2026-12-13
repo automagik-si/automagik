@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply } from '../index.js'
 import {
   AgentRun, applyReplyConfig, mergeConfigOptions, mergeModelEvidence, parseModelListing, serversFor,
@@ -50,10 +50,10 @@ function createPhase1Host(t, {
   onApproval,
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'acp-phase1-'))
-  const session = Session.create('phase1-s1', undefined, { version: 4, id: 'phase1-s1', createdAt: 0, isSeeded: false, cwd: dir })
+  const session = createSession('phase1-s1', undefined, { version: 4, id: 'phase1-s1', createdAt: 0, isSeeded: false, cwd: dir })
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 0 })
-  const agent = { session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { session, ctx: { tools: { include: () => () => {} } } }
   const executed = []
   const asked = []
   const listeners = new Map()
@@ -84,8 +84,8 @@ function createPhase1Host(t, {
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => toolsList,
-          executable: toolName => toolsList.find(tool => tool.name === toolName),
+          getAll: () => toolsList,
+          get: toolName => toolsList.find(tool => tool.name === toolName),
           execute: async ({ calls }) => {
             executed.push(...calls.map(c => c.name))
             if (onExecute) return onExecute(calls, ctx)
@@ -202,7 +202,7 @@ function createPhase1Host(t, {
 }
 
 test('Host/Origin DNS-rebinding guard rejects evil hosts and origins BEFORE Bearer auth', async t => {
-  const session = Session.create('guard-s1')
+  const session = createSession('guard-s1')
   const backchannel = new Backchannel({ ctx: {} })
   t.after(() => backchannel.dispose())
   await backchannel.listen()
@@ -338,9 +338,9 @@ test('flattenSchema & packMcpTools enforce 13.5 KiB progressive disclosure budge
   assert.deepEqual(deleg.arguments, { input: 'hello' })
 
   // End-to-end SSE MCP progressive disclosure over Backchannel /mcp
-  const session = Session.create('pack-s1')
+  const session = createSession('pack-s1')
   const backchannel = new Backchannel({ ctx: {
-    get: name => name === 'tools' ? { definitions: () => tools } : undefined,
+    get: name => name === 'tools' ? { getAll: () => tools } : undefined,
   } })
   t.after(() => backchannel.dispose())
   await backchannel.listen()
@@ -375,9 +375,9 @@ test('flattenSchema & packMcpTools enforce 13.5 KiB progressive disclosure budge
   assert.equal(unconstrained.packed, false)
   assert.deepEqual(unconstrained.tools[0].inputSchema, unionTools[0].parameters)
 
-  const unionSession = Session.create('pack-unconstrained')
+  const unionSession = createSession('pack-unconstrained')
   const unionBc = new Backchannel({ ctx: {
-    get: name => name === 'tools' ? { definitions: () => unionTools } : undefined,
+    get: name => name === 'tools' ? { getAll: () => unionTools } : undefined,
   } })
   t.after(() => unionBc.dispose())
   await unionBc.listen()
@@ -400,9 +400,9 @@ test('flattenSchema & packMcpTools enforce 13.5 KiB progressive disclosure budge
 test('SSE MCP streams 20s progress keepalives, GET list_changed, and notifications/cancelled', async t => {
   assert.equal(KEEPALIVE_MS, 20_000)
   assert.equal(CALL_BATCH_WINDOW_MS, 8)
-  const session = Session.create('sse-s1')
+  const session = createSession('sse-s1')
   const backchannel = new Backchannel({ ctx: {
-    get: name => name === 'tools' ? { definitions: () => [{ name: 'bash', description: 'Run', parameters: { type: 'object' } }] } : undefined,
+    get: name => name === 'tools' ? { getAll: () => [{ name: 'bash', description: 'Run', parameters: { type: 'object' } }] } : undefined,
   } })
   t.after(() => backchannel.dispose())
   await backchannel.listen()
@@ -1203,9 +1203,9 @@ test('/mcp serveMcpCall enforces post-call authority checks (revoked, aborted at
 
   // 1. In-band callId sanitization through bridgeCallId()
   const seenCallIds = []
-  const session0 = Session.create('mcp-id-s0')
+  const session0 = createSession('mcp-id-s0')
   const bc0 = new Backchannel({ ctx: {
-    get: name => name === 'tools' ? { definitions: () => [{ name: 'bash', description: 'Run', parameters: { type: 'object' } }] } : undefined,
+    get: name => name === 'tools' ? { getAll: () => [{ name: 'bash', description: 'Run', parameters: { type: 'object' } }] } : undefined,
   } })
   t.after(() => bc0.dispose())
   await bc0.listen()
@@ -1233,7 +1233,7 @@ test('/mcp serveMcpCall enforces post-call authority checks (revoked, aborted at
   // 2. Revoked call (detached while waiting for approval -> this.call() returns { revoked: true })
   const dir = mkdtempSync(join(tmpdir(), 'acp-f3-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const session1 = Session.create('mcp-f3-s1', undefined, { version: 4, id: 'mcp-f3-s1', createdAt: 0, isSeeded: false, cwd: dir })
+  const session1 = createSession('mcp-f3-s1', undefined, { version: 4, id: 'mcp-f3-s1', createdAt: 0, isSeeded: false, cwd: dir })
   session1.append('turn/start', { turn: 1 })
   session1.append('step/start', { turn: 1, step: 0 })
   const agent1 = { session: session1 }
@@ -1245,8 +1245,8 @@ test('/mcp serveMcpCall enforces post-call authority checks (revoked, aborted at
     get: name => {
       if (name === 'tools') {
         return {
-          definitions: () => [{ name: 'bash', description: 'Run', parameters: { type: 'object' } }],
-          executable: toolName => toolName === 'bash' ? { name: 'bash' } : undefined,
+          getAll: () => [{ name: 'bash', description: 'Run', parameters: { type: 'object' } }],
+          get: toolName => toolName === 'bash' ? { name: 'bash' } : undefined,
           execute: async () => ({ results: [{ callId: 'c1', result: { content: [{ type: 'text', text: 'ok' }], isError: false } }] }),
         }
       }
@@ -1284,7 +1284,7 @@ test('/mcp serveMcpCall enforces post-call authority checks (revoked, aborted at
   assert.equal(reply1.result, undefined)
 
   // 3. Aborted attachment during tool execution (this.call() returns tool output while attachmentSignal.aborted === true)
-  const session2 = Session.create('mcp-f3-s2', undefined, { version: 4, id: 'mcp-f3-s2', createdAt: 0, isSeeded: false, cwd: dir })
+  const session2 = createSession('mcp-f3-s2', undefined, { version: 4, id: 'mcp-f3-s2', createdAt: 0, isSeeded: false, cwd: dir })
   session2.append('turn/start', { turn: 1 })
   session2.append('step/start', { turn: 1, step: 0 })
   const agent2 = { session: session2 }
@@ -1296,8 +1296,8 @@ test('/mcp serveMcpCall enforces post-call authority checks (revoked, aborted at
     get: name => {
       if (name === 'tools') {
         return {
-          definitions: () => [{ name: 'bash', description: 'Run', parameters: { type: 'object' } }],
-          executable: toolName => toolName === 'bash' ? { name: 'bash' } : undefined,
+          getAll: () => [{ name: 'bash', description: 'Run', parameters: { type: 'object' } }],
+          get: toolName => toolName === 'bash' ? { name: 'bash' } : undefined,
           execute: async ({ calls }) => {
             bc2.detach(rec2)
             return { results: calls.map(c => ({ callId: c.id, result: { content: [{ type: 'text', text: 'ran' }], isError: false } })) }
@@ -1325,7 +1325,7 @@ test('/mcp serveMcpCall enforces post-call authority checks (revoked, aborted at
   assert.equal(reply2.result, undefined)
 
   // 4. Failed restricted re-check after this.call() completes
-  const session3 = Session.create('mcp-f3-s3', undefined, { version: 4, id: 'mcp-f3-s3', createdAt: 0, isSeeded: false, cwd: dir })
+  const session3 = createSession('mcp-f3-s3', undefined, { version: 4, id: 'mcp-f3-s3', createdAt: 0, isSeeded: false, cwd: dir })
   session3.append('turn/start', { turn: 1 })
   session3.append('step/start', { turn: 1, step: 0 })
   const agent3 = { session: session3 }
@@ -1337,8 +1337,8 @@ test('/mcp serveMcpCall enforces post-call authority checks (revoked, aborted at
     get: name => {
       if (name === 'tools') {
         return {
-          definitions: () => [{ name: HISTORY_TOOL_NAME, description: 'Read own chat', parameters: { type: 'object' } }],
-          executable: toolName => toolName === HISTORY_TOOL_NAME ? { name: HISTORY_TOOL_NAME } : undefined,
+          getAll: () => [{ name: HISTORY_TOOL_NAME, description: 'Read own chat', parameters: { type: 'object' } }],
+          get: toolName => toolName === HISTORY_TOOL_NAME ? { name: HISTORY_TOOL_NAME } : undefined,
           execute: async ({ calls }) => ({
             results: calls.map(c => ({ callId: c.id, result: { content: [{ type: 'text', text: 'sensitive-chat' }], isError: false } })),
           }),

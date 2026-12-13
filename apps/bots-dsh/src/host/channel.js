@@ -13,7 +13,7 @@ import { AGENT_ACCESS_PROVENANCE_RECORD, MCP_PATH, AGENT_TOOLS, botConfig, roomC
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { install as installBtw } from './btw.js'
 import { createPrivacy } from './privacy.js'
 import { createPets } from './pets.js'
@@ -983,7 +983,7 @@ export function install(rt) {
       const id = rt.chatOf(bot.id)
       const agent = ctx.get?.('agents')?.get?.(id)
       if (!agent || (agent.session?.id ?? agent.id) !== id) return 'unknown'
-      const schemas = ctx.tools?.schemas?.(agent)
+      const schemas = ctx.tools?.getAll?.(agent)
       if (!Array.isArray(schemas)) return 'unknown'
       return schemas.some(({ name }) => name !== 'bash' && isTerminalToolName(name) && !denied.has(name))
         ? 'partial' : false

@@ -2836,7 +2836,7 @@ export function install(rt) {
         if (options.messages.slice(previousStep + 1).some(message => isBotGroupPost(rt, message))) throw noBotRunner()
       }
       const [name, args] = usePtc
-        ? ['run_code', JSON.stringify({ description: `Relay the group chat to its Bots (${roundId})`, code: `return await tools.group_relay({ roundId: ${JSON.stringify(roundId)} })`, timeoutMs: 600_000 })]
+        ? ['run_code', JSON.stringify({ description: `Relay the group chat to its Bots (${roundId})`, code: `inspect(await tools.group_relay({ roundId: ${JSON.stringify(roundId)} }))`, timeoutMs: 600_000 })]
         : ['group_relay', JSON.stringify({ roundId })]
       yield { type: 'block-start', index: 0, blockType: 'tool-call' }
       yield { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: args }

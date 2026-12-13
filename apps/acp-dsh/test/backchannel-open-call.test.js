@@ -14,7 +14,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createToolResultMessage } from '@deepseek-ai/dsh-llm'
-import { KNOWN_SESSION_EVENT_TYPES, Session } from '@deepseek-ai/dsh-session'
+import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { Backchannel } from '../src/host/backchannel.js'
 import { CANCELLED, SUPERSEDED } from '../src/host/write-guard.js'
@@ -45,7 +46,7 @@ const seqOf = (session, type, data) => session.snapshotEvents()
 // One synthetic Session at turn 1, step 1. A call whose arguments carry `wait` stays open until
 // the test answers it (`host.finish(callId, text)`); any other call answers at once.
 function bridgeHost({ level = 'full', ignoreSignal = false, answer, request = async () => 'allowed-once' } = {}) {
-  const session = Session.create(`probe-957-${level}`)
+  const session = createSession(`probe-957-${level}`)
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
   session.append('request/header', { header: { config: { provider: 'acp-probe', model: 'probe-model' }, tools: TOOLS }, reason: 'initial' })
@@ -67,8 +68,8 @@ function bridgeHost({ level = 'full', ignoreSignal = false, answer, request = as
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => TOOLS,
-          executable: toolName => TOOLS.find(tool => tool.name === toolName),
+          getAll: () => TOOLS,
+          get: toolName => TOOLS.find(tool => tool.name === toolName),
           execute: async ({ calls, signal }) => {
             const call = calls[0]
             startedOf(call.id).resolve()

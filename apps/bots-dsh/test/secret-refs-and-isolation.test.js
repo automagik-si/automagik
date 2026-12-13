@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { ADMITTED_TTL_MS, createSecretRefs, isSecretRef, matchSecretRefs } from '../src/host/secret-refs.js'
 import { apply } from '../index.js'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { fakeContext } from './fake-ctx.js'
 import { installFakeShellExecutable } from './fixtures/named-vault-use.mjs'
 import { captureWaterfall } from './support/capture-waterfall.js'
@@ -136,7 +136,7 @@ test('group secret isolation routes group asks privately to Inbox and supports s
       if (!agents.has(sessionId)) {
         agents.set(sessionId, {
           id: sessionId,
-          session: Session.create(sessionId),
+          session: createSession(sessionId),
           ctx: {
             effect(fn) {
               const cleanup = fn?.()
@@ -175,7 +175,7 @@ test('group secret isolation routes group asks privately to Inbox and supports s
     if (!agents.has(sessionId)) {
       agents.set(sessionId, {
         id: sessionId,
-        session: Session.create(sessionId),
+        session: createSession(sessionId),
         ctx: {
           effect(fn) {
             const cleanup = fn?.()
@@ -359,7 +359,7 @@ test('ensurePrivateDir leaves rt.home permissions untouched and secret-allow val
   ctx.provide('loader', { import: async () => ({}), unwrapExports: x => x })
   ctx.sessionController = {
     resolveAgent: async sessionId => ({
-      agent: { id: sessionId, session: Session.create(sessionId), followup: () => {} },
+      agent: { id: sessionId, session: createSession(sessionId), followup: () => {} },
     }),
   }
   ctx.sessions = { flush: async () => {} }
@@ -535,7 +535,7 @@ test('F2/F5/F6/F7/F9/F10/F11: ref-secret scope, subagent/group admission, Vault 
   ctx.sessionController = {
     resolveAgent: async sessionId => {
       if (!agents.has(sessionId)) {
-        agents.set(sessionId, { id: sessionId, session: Session.create(sessionId), ctx: makeAgentCtx(sessionId), followup: () => {} })
+        agents.set(sessionId, { id: sessionId, session: createSession(sessionId), ctx: makeAgentCtx(sessionId), followup: () => {} })
       }
       return { agent: agents.get(sessionId) }
     },
@@ -551,7 +551,7 @@ test('F2/F5/F6/F7/F9/F10/F11: ref-secret scope, subagent/group admission, Vault 
 
   const ensureSession = (id, header) => {
     if (!agents.has(id)) {
-      const s = Session.create(id, undefined, header ?? { version: 4, id, createdAt: 1, isSeeded: false })
+      const s = createSession(id, undefined, header ?? { version: 4, id, createdAt: 1, isSeeded: false })
       agents.set(id, { id, session: s, ctx: makeAgentCtx(id), followup: () => {} })
     }
     return agents.get(id)
@@ -698,7 +698,7 @@ test('F2/F5/F6/F7/F9/F10/F11: ref-secret scope, subagent/group admission, Vault 
   assert.equal(rt.isRefSecret(capSecretName, 'b1'), true)
 
   const runShell = async (agentObj, secretName) => {
-    const exec = { name: 'bash', arguments: { command: `echo "$DSH_SECRET_${secretName}"` }, agent: agentObj }
+    const exec = { name: 'bash', definition: ctx.tools.get('bash'), arguments: { command: `echo "$DSH_SECRET_${secretName}"` }, agent: agentObj }
     let observed
     await waterfall.waterfall(ctx, 'tools/execute', exec, () => {
       observed = shellEnv?.resolve(exec)?.[`DSH_SECRET_${secretName}`]
@@ -782,7 +782,7 @@ test('F2/F5/F6/F7/F9/F10/F11: ref-secret scope, subagent/group admission, Vault 
   vCtx.sessions = { flush: async () => {} }
   vCtx.sessionController = {
     resolveAgent: async sessionId => {
-      if (!vAgents.has(sessionId)) vAgents.set(sessionId, { id: sessionId, session: Session.create(sessionId), followup: () => {} })
+      if (!vAgents.has(sessionId)) vAgents.set(sessionId, { id: sessionId, session: createSession(sessionId), followup: () => {} })
       return { agent: vAgents.get(sessionId) }
     },
   }
@@ -795,7 +795,7 @@ test('F2/F5/F6/F7/F9/F10/F11: ref-secret scope, subagent/group admission, Vault 
   })
   await vRt.load()
   const vEnsure = (id, header) => {
-    if (!vAgents.has(id)) vAgents.set(id, { id, session: Session.create(id, undefined, header ?? { version: 4, id, createdAt: 1, isSeeded: false }), followup: () => {} })
+    if (!vAgents.has(id)) vAgents.set(id, { id, session: createSession(id, undefined, header ?? { version: 4, id, createdAt: 1, isSeeded: false }), followup: () => {} })
     return vAgents.get(id)
   }
   const vb1Chat = vEnsure('s-b1')
@@ -825,7 +825,7 @@ test('F2/F5/F6/F7/F9/F10/F11: ref-secret scope, subagent/group admission, Vault 
     store: vRt.secretStoreView(),
   })
   const runVShell = async (agentObj, secretName) => {
-    const exec = { name: 'bash', arguments: { command: `echo "$DSH_SECRET_${secretName}"` }, agent: agentObj }
+    const exec = { name: 'bash', definition: vCtx.tools.get('bash'), arguments: { command: `echo "$DSH_SECRET_${secretName}"` }, agent: agentObj }
     let observed
     await vWaterfall.waterfall(vCtx, 'tools/execute', exec, () => {
       observed = vShellEnv?.resolve(exec)?.[`DSH_SECRET_${secretName}`]
@@ -907,7 +907,7 @@ test('R2 F2/F3/F5/F6/F7: group seat allow-card for existing key, ref name isolat
     ctx.sessions = { flush: async () => {} }
     ctx.sessionController = {
       resolveAgent: async sessionId => {
-        if (!agents.has(sessionId)) agents.set(sessionId, { id: sessionId, session: Session.create(sessionId), followup: () => {} })
+        if (!agents.has(sessionId)) agents.set(sessionId, { id: sessionId, session: createSession(sessionId), followup: () => {} })
         return { agent: agents.get(sessionId) }
       },
     }
@@ -928,7 +928,7 @@ test('R2 F2/F3/F5/F6/F7: group seat allow-card for existing key, ref name isolat
   await rt.load()
 
   const ensure = id => {
-    if (!agents.has(id)) agents.set(id, { id, session: Session.create(id), followup: () => {} })
+    if (!agents.has(id)) agents.set(id, { id, session: createSession(id), followup: () => {} })
     return agents.get(id)
   }
   const b1Chat = ensure('s-b1')
@@ -951,7 +951,7 @@ test('R2 F2/F3/F5/F6/F7: group seat allow-card for existing key, ref name isolat
   await rt.settingsSecretEndpoint('secret-allow', { requestId: allowExistingReq.id, store: rt.secretStoreView() })
   assert.equal((await rt.humanSecretAdmission.grantsFor('g-b1')).has('OWN_SCOPE_ALL_KEY'), true)
   const runShell = async (agentObj, secretName) => {
-    const exec = { name: 'bash', arguments: { command: `echo "$DSH_SECRET_${secretName}"` }, agent: agentObj }
+    const exec = { name: 'bash', definition: ctx.tools.get('bash'), arguments: { command: `echo "$DSH_SECRET_${secretName}"` }, agent: agentObj }
     let observed
     await waterfall.waterfall(ctx, 'tools/execute', exec, () => {
       observed = shellEnv?.resolve(exec)?.[`DSH_SECRET_${secretName}`]
@@ -1098,7 +1098,7 @@ test('admitCapabilitySecretRef handles malformed vault-sources.json without hang
     ctx.sessions = { flush: async () => {} }
     ctx.sessionController = {
       resolveAgent: async sessionId => {
-        if (!agents.has(sessionId)) agents.set(sessionId, { id: sessionId, session: Session.create(sessionId), followup: () => {} })
+        if (!agents.has(sessionId)) agents.set(sessionId, { id: sessionId, session: createSession(sessionId), followup: () => {} })
         return { agent: agents.get(sessionId) }
       },
     }
@@ -1145,7 +1145,7 @@ test('admitCapabilitySecretRef handles malformed vault-sources.json without hang
     ctx.sessions = { flush: async () => {} }
     ctx.sessionController = {
       resolveAgent: async sessionId => {
-        if (!agents.has(sessionId)) agents.set(sessionId, { id: sessionId, session: Session.create(sessionId), followup: () => {} })
+        if (!agents.has(sessionId)) agents.set(sessionId, { id: sessionId, session: createSession(sessionId), followup: () => {} })
         return { agent: agents.get(sessionId) }
       },
     }
@@ -1189,7 +1189,7 @@ test('admitCapabilitySecretRef handles malformed vault-sources.json without hang
     ctx.sessions = { flush: async () => {} }
     ctx.sessionController = {
       resolveAgent: async sessionId => {
-        if (!agents.has(sessionId)) agents.set(sessionId, { id: sessionId, session: Session.create(sessionId), followup: () => {} })
+        if (!agents.has(sessionId)) agents.set(sessionId, { id: sessionId, session: createSession(sessionId), followup: () => {} })
         return { agent: agents.get(sessionId) }
       },
     }

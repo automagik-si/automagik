@@ -12,7 +12,7 @@ import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { bindTicketDesk } from './grant-ticket.js'
 import { bindGrantDecisions, grantInternals } from './grants.js'
 import { refusal } from './refusal.js'
-import { isTrustedToolRegistration } from './tool-registrations.js'
+import { teamBinding } from './services.js'
 
 const claimers = new WeakMap()
 const grantRefusal = (message, code = 'bot/refused') => Object.assign(new Error(message), { code })
@@ -65,20 +65,17 @@ function bindSolverProgressApproval(rt) {
   const agentOf = id => ctx.get?.('agents')?.get(id)
   const callOf = (session, id) => rt.live?.get(session?.id)?.calls?.get(id)
   const toolsOf = () => ctx.get?.('tools') ?? ctx.tools
-  function bindingOf(agent, name, toolSet) {
+  function bindingOf(agent, name, captured) {
     const tools = toolsOf()
-    const registration = tools?.view?.(agent).registrations?.get(name)
-    if (registration === undefined) return undefined
-    const definition = tools.executable(name, agent, toolSet)
-    if (definition === undefined || definition !== registration.definition) return undefined
-    return { service: tools[symbols.original] ?? tools, registration, definition }
+    const definition = tools?.get?.(name, agent)
+    if (definition === undefined || (arguments.length === 3 && definition !== captured)) return
+    return { service: tools[symbols.original] ?? tools, registration: teamBinding(agent, name), definition }
   }
 
-  function shippedBindingOf(agent, name, toolSet) {
-    const binding = bindingOf(agent, name, toolSet)
-    if (binding !== undefined && binding.definition === shipped && isTrustedToolRegistration(binding.registration)
-      && scopeOf(agent.ctx) === agent
-      && binding.service.layers.peek(agent)?.tools.get(SOLVER_PROGRESS) === binding.registration) return binding
+  function shippedBindingOf(agent, name, ...captured) {
+    const binding = bindingOf(agent, name, ...captured)
+    if (shipped && binding?.definition === shipped && binding.registration?.definition === shipped
+      && scopeOf(agent.ctx) === agent) return binding
   }
 
   function ownSolver(agent, session) {
@@ -155,16 +152,16 @@ function bindSolverProgressApproval(rt) {
     if (!matches()) throw changed()
     receipt.claimed = true
     if (receipt.lifetime === lifetime && ownSolver(agent, session) === bot
-      && sameBinding(shippedBindingOf(agent, exec.name, exec.toolSet), receipt)) return Promise.resolve(next())
+      && sameBinding(shippedBindingOf(agent, exec.name, exec.definition), receipt)) return Promise.resolve(next())
 
     // Ask through DSH as an ordinary request. A policy or a person may decline
     // it, and the body must still be the one that was offered when DSH asked.
-    const current = bindingOf(agent, exec.name, exec.toolSet)
+    const current = bindingOf(agent, exec.name, exec.definition)
     if (current === undefined) throw refusal('The changed Solver progress call is no longer available.')
     const approval = ctx.get?.('approval')
     return Promise.resolve(approval?.request({ agent, callId, toolName: exec.name,
       reason: 'The Solver progress binding changed. Allow this call once?', signal: exec.signal })).then(outcome => {
-      if (outcome !== 'allowed-once' || !matches() || !sameBinding(bindingOf(agent, exec.name, exec.toolSet), current)) {
+      if (outcome !== 'allowed-once' || !matches() || !sameBinding(bindingOf(agent, exec.name, exec.definition), current)) {
         throw refusal('The changed Solver progress call did not receive approval.')
       }
       return next()

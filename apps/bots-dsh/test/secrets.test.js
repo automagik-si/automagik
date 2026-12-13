@@ -1,3 +1,5 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { installFakeShellExecutable } from './fixtures/named-vault-use.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -13,7 +15,7 @@ import { apply } from '../index.js'
 import { encodeUrlComponent, normalizeName, redactDeep, redactor, SECRET_NAME } from '../src/host/secrets.js'
 import { createSecretStore } from '../src/host/secret-store.js'
 import { fakeContext } from './fake-ctx.js'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { verifiedSecretInput } from './fixtures/verified-secret-input.mjs'
 import { captureWaterfall } from './support/capture-waterfall.js'
 
@@ -403,7 +405,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')), warnings
   const agents = new Map()
   const admit = verifiedSecretInput(rt, agents)
   const agentFor = id => {
-    if (!agents.has(id)) agents.set(id, { id, session: Session.create(id) })
+    if (!agents.has(id)) agents.set(id, { id, session: createSession(id) })
     return agents.get(id)
   }
   const request = async (endpoint, payload) => {
@@ -428,7 +430,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')), warnings
   }
   const env = (agentId, command = '') => contributors.filter(entry => entry.live).at(-1)?.resolve({ agent: agentFor(agentId), arguments: { command } }) ?? {}
   const receives = async (id, name, value) => {
-    const exec = { agent: agentFor(id), name: 'bash', arguments: { command: 'fixture "$DSH_SECRET_' + name + '"' } }
+    const exec = { agent: agentFor(id), name: 'bash', definition: ctx.tools.get('bash'), arguments: { command: 'fixture "$DSH_SECRET_' + name + '"' } }
     let actual
     await tools.waterfall(ctx, 'tools/execute', exec, () => {
       actual = contributors.filter(entry => entry.live).at(-1)?.resolve(exec)?.['DSH_SECRET_' + name]
@@ -1784,12 +1786,13 @@ test('merge seams with #1237: tail-rule neighbours, guards, names, inherited Err
 test('actual tool executor composes redaction and the position guard without exposing a synthetic value', async t => {
   const { Context } = await import('@deepseek-ai/cordis')
   const { createScope } = await import('@deepseek-ai/dsh-scope')
-  const { Session } = await import('@deepseek-ai/dsh-session')
   const { default: SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
   const { default: ToolRuntime, defineTool } = await import('@deepseek-ai/dsh-tools')
-  const { apply: applyExecutor, inject } = await import('@deepseek-ai/dsh-tool-executor-native')
+  const { apply: applyExecutor, inject } = await import('@deepseek-ai/dsh-tool-registry-native')
   const { output } = await import('../src/host/tools.js')
   const runtime = new Context()
+  await runtime.plugin(MemorySessionDataService)
+  await runtime.plugin(SessionProjectionRegistry)
   await runtime.plugin(SystemPrompt)
   await runtime.plugin(ToolRuntime)
   await runtime.plugin({ apply: applyExecutor, inject })
@@ -1801,7 +1804,7 @@ test('actual tool executor composes redaction and the position guard without exp
   bench.listeners['tools/execute'].forEach((hook, at) => runtime.on('tools/execute', hook, bench.listenerOptions['tools/execute'][at]))
   let scopeParent
   await runtime.inject(['tools'], ctx => { scopeParent = ctx })
-  const session = Session.create('b2', undefined, { version: 4, id: 'b2', createdAt: 0, isSeeded: false, cwd: bench.home })
+  const session = createSession('b2', undefined, { version: 4, id: 'b2', createdAt: 0, isSeeded: false, cwd: bench.home })
   const agent = { id: 'b2', session }
   agent.ctx = createScope(scopeParent, agent).ctx
   let executed = 0

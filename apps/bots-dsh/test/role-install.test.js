@@ -82,7 +82,7 @@ async function fixture(t, { bytes, entry, extraPackages = [], extra, readOnly, o
     const registrations = new Set(['schedule_create', 'schedule_edit'])
     ctx.connection.fetch.register = route => { routes.set(route.path, route); return () => {} }
     ctx.tools.view = () => ({ restrictableNames: registrations, knownNames: registrations })
-    ctx.tools.schemas = () => [...registrations].map(name => ({ name }))
+    ctx.tools.getAll = () => [...registrations].map(name => ({ name }))
     ctx.workspaceRegistry = { get: () => ({ id: 'fixture', path: home }), archiveSession: async () => {} }
     ctx.sessions = { get: () => undefined, flush: async () => {} }
     ctx.sessionTitle = { rename: async () => {} }
@@ -118,7 +118,7 @@ async function fixture(t, { bytes, entry, extraPackages = [], extra, readOnly, o
       const identity = ctx.sections.get('bot-identity').text({ agent })
       const state = (await call('state')).value
       const bots = state.bots.map(bot => ({ ...bot, lastAt: bot.lastAt ?? 0, preview: bot.preview ?? '' }))
-      return { prompt, identity, tools: ctx.tools.schemas(agent), bots, defaultRole: state.prefs.roles }
+      return { prompt, identity, tools: ctx.tools.getAll(agent), bots, defaultRole: state.prefs.roles }
     }
     return { ctx, rt, call, post, close, botBehavior }
   }

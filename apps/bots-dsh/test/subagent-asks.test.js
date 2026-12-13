@@ -1,7 +1,9 @@
+import { enterSession } from './session-fixture.mjs'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { ApprovalService, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { install as stops } from '../src/host/stops.js'
@@ -15,6 +17,7 @@ async function bench(t) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(ApprovalService)
   const approval = ctx.get('approval')
@@ -60,7 +63,7 @@ async function bench(t) {
   approvals(rt)
   install(rt)
   const parent = (id = 'ada-chat', level = WRITE, policy = specs[level]?.approval ?? 'ask') => {
-    const session = sessions.create(id)
+    const session = enterSession(sessions, id)
     levels.set(id, level)
     modes.set(id, specs[level]?.sandbox ?? WRITE)
     setApprovalPolicy(session, policy)
@@ -68,7 +71,7 @@ async function bench(t) {
   }
   const created = (session, source = 'startup') => ctx.serial('agent/created', { agent: { id: session.id, session }, source })
   const child = async (id = 'child', parentSession = 'ada-chat', { level, mode = modes.get(parentSession), source = 'startup' } = {}) => {
-    const session = sessions.create(id, { meta: { origin: 'subagent', parentSession } })
+    const session = enterSession(sessions, id, { meta: { origin: 'subagent', parentSession } })
     modes.set(id, mode)
     if (level) levels.set(id, level)
     setApprovalPolicy(session, 'never')
@@ -264,7 +267,7 @@ test('context and call details cover ordinary calls and each program sub-call', 
 test('a child at ask that this instance never switched still shows its command and context', async t => {
   const b = await bench(t)
   b.parent()
-  const child = b.sessions.create('reloaded', { meta: { origin: 'subagent', parentSession: 'ada-chat' } })
+  const child = enterSession(b.sessions, 'reloaded', { meta: { origin: 'subagent', parentSession: 'ada-chat' } })
   setApprovalPolicy(child, 'ask')
   assert.equal(b.rt.asksThroughBot('reloaded'), false)
   assert.equal(b.context(child), CHILD_ASKS_CONTEXT)
@@ -286,7 +289,7 @@ test('a child at ask that this instance never switched still shows its command a
 test('a resumed child already at ask is tracked again without a write', async t => {
   const b = await bench(t)
   b.parent()
-  const child = b.sessions.create('resumed', { meta: { origin: 'subagent', parentSession: 'ada-chat' } })
+  const child = enterSession(b.sessions, 'resumed', { meta: { origin: 'subagent', parentSession: 'ada-chat' } })
   setApprovalPolicy(child, 'ask')
   await b.created(child, 'resume')
   assert.deepEqual(b.sets, [])

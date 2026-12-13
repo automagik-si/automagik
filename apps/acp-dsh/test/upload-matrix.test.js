@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createUserMessage, fileHandleText, projectFilesToText } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AgentRun } from '../src/host/acp.js'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { AGENTS } from '../src/host/agents.js'
@@ -41,13 +41,13 @@ function host(t, kind, level, image, { bot, canReadAttachedPath, bridgeRead, acc
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'acp-upload-matrix-')))
   const cwd = join(home, 'workspace')
   mkdirSync(cwd)
-  const session = Session.create('upload-matrix')
+  const session = createSession('upload-matrix')
   session.header = { ...session.header, cwd }
   const rows = []
   const dshAgent = {
     id: session.id, session,
     model: { current: () => ({ provider: kind.provider, model: 'default' }) },
-    ctx: { tools: { register: () => () => {} } },
+    ctx: { tools: { include: () => () => {} } },
     followup: row => {
       rows.push(row)
       session.append('user/message', row, { surfaceOp: 'append' })
@@ -69,7 +69,7 @@ function host(t, kind, level, image, { bot, canReadAttachedPath, bridgeRead, acc
   }
   const agents = new Map([[session.id, dshAgent]])
   const ctx = { agents, get: key => services[key], on() {} }
-  if (bridgeRead) services.tools = { definitions: () => [{ name: 'read' }], executable: () => ({}) }
+  if (bridgeRead) services.tools = { getAll: () => [{ name: 'read' }], executable: () => ({}) }
   if (bot) {
     const members = acceptRoom ? [bot.id] : []
     const room = { id: 'room', members, sessions: { [bot.id]: session.id } }
@@ -363,7 +363,7 @@ test('a failed ACP prompt cannot carry a previously missed room attachment into 
   const start = await h.admit([], 'First Claude prompt.')
   assertTurn(h, await h.step(start.messages))
   const answer = provider => ({ role: 'assistant', source: { kind: 'model', provider }, content: [text('Noted.')] })
-  const room = Session.create('room')
+  const room = createSession('room')
   h.agents.set(room.id, { id: room.id, session: room })
   const ref = await h.services.attachments.saveFile({ name: 'room.txt', data: Buffer.from('REVOKED-ROOM-PAYLOAD') })
   const append = (session, source, content) => {
@@ -393,7 +393,7 @@ test('a failed ACP prompt cannot carry a previously missed room attachment into 
 for (const [acceptRoom, prior] of [[true, 'deepseek-official'], [false, 'deepseek-official'], [true, 'acp-claude']]) {
   test(`ACP replay from ${prior} verifies the room recipient (member=${acceptRoom}) and keeps a Bot-delivered file`, async t => {
     const h = host(t, offClaude, levels[1], true, { bot, acceptRoom })
-    const room = Session.create('room')
+    const room = createSession('room')
     h.agents.set(room.id, { id: room.id, session: room })
     const save = (body, name) => h.services.attachments.saveFile({ data: Buffer.from(body), name })
     const roomFile = await save('ROOM-PAYLOAD', 'room.txt')

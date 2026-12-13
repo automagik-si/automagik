@@ -40,6 +40,7 @@
         "@deepseek-ai/dsh-sandbox-local": "*",
         "@deepseek-ai/dsh-scope": "*",
         "@deepseek-ai/dsh-session": "*",
+        "@deepseek-ai/dsh-session-store": "*",
         "@deepseek-ai/dsh-subprocess-local": "*",
         "@deepseek-ai/dsh-tool-fs": "*",
         "@deepseek-ai/dsh-tool-fs-search": "*",

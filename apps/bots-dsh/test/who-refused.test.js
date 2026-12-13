@@ -1,26 +1,28 @@
+import { enterSession } from './session-fixture.mjs'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { ApprovalService, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { approveEscalation } from '@deepseek-ai/dsh-sandbox'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deepseek-ai/dsh-tool-registry-native'
 import { install as installStops } from '../src/host/stops.js'
 import { approvalPolicyOf, childRefusalNote, install, rewordRefusal } from '../src/host/who-refused.js'
 
 async function pipeline(t, { policy = 'never', answer, owned = true, escalation = false } = {}) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  for (const plugin of [SessionStore, SessionProjectionRegistry, ApprovalService, SystemPrompt, ToolRuntime]) await ctx.plugin(plugin)
+  for (const plugin of [SessionStore, MemorySessionDataService, SessionProjectionRegistry, ApprovalService, SystemPrompt, ToolRuntime]) await ctx.plugin(plugin)
   await ctx.plugin({ apply: applyToolExecutor, inject: toolExecutorInject })
   const rt = { ctx, state: {}, chatOwners: new Map([['ada-chat', 'ada']]), botOf: id => id === 'ada' ? { id } : undefined }
   installStops(rt)
   install(rt)
-  const session = ctx.get('sessions').create(owned ? 'ada-chat' : 'someone')
+  const session = enterSession(ctx.get('sessions'), owned ? 'ada-chat' : 'someone')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 0 })
   setApprovalPolicy(session, policy)

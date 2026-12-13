@@ -1,9 +1,11 @@
 export const namespace = '/_automagik'
 export const reserved = path => path === namespace || path.startsWith(namespace + '/')
+// The gate signs these requests. The reserved handlers validate the assertion
+// themselves before creating a Peer. They never accept a browser login as proof.
 const marker = Symbol.for('automagik.multiuser-dsh.reservation')
 
 function httpRefusal(status) {
-  return { kind: 'prefix', path: namespace, handler(_req, res) {
+  return { kind: 'prefix', path: namespace, auth: 'anonymous', handler(_req, res) {
     res.writeHead(status, { 'content-length': '0' })
     res.end()
   } }
@@ -81,7 +83,7 @@ export function reservationOf(webServer) {
     if (!route) return owner.active() ? missing : unavailable
     const { kind, path } = route
     const table = kind === 'exact' ? owner.exact : owner.prefixes
-    return { kind, path, handler(req, res) {
+    return { kind, path, auth: 'anonymous', handler(req, res) {
       if (live !== owner || table.get(path) !== route || !owner.active()) return unavailable.handler(req, res)
       return route.handler(req, res)
     } }
@@ -90,7 +92,7 @@ export function reservationOf(webServer) {
     if (typeof path !== 'string' || !reserved(path)) return Map.prototype.get.call(this, path)
     const owner = live
     const route = owner?.upgrades.get(path)
-    return { path, handler(req, socket, head) {
+    return { path, auth: 'anonymous', handler(req, socket, head) {
       if (!route || live !== owner || owner.upgrades.get(path) !== route || !owner.active()) return refuseUpgrade(socket, '503 Service Unavailable')
       if (!owner.admitUpgrade()) return refuseUpgrade(socket, '401 Unauthorized')
       return route.handler(req, socket, head)

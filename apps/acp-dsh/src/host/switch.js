@@ -328,6 +328,10 @@ export function renderMessage(message) {
       const body = textOf(message.content)
       return body === '' ? undefined : `Tool result: ${clip(body)}`
     }
+    if (kind === 'agent-message' && message.source.form === 'relay') {
+      const text = textOf(message.content)
+      return text === '' ? undefined : `Agent message: ${clip(text)}`
+    }
     const relay = kind === 'bot' && message.source.form === 'relay' && !message.source.resultReview
     if (!relay && kind !== 'user' && kind !== undefined) return undefined
     const words = []

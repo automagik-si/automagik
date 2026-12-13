@@ -8,7 +8,7 @@
 @@ -37,0 +40,2 @@
 +/** This process's launch URL, kept owner-only in DSH_HOME so a lost stdout can be recovered. */
 +const LAUNCH_URL_FILENAME = "launch-url";
-@@ -127,0 +132,43 @@
+@@ -151,0 +156,43 @@
 +/** The DSH home as dsh resolves it: $DSH_HOME (with ~ expanded), else ~/.dsh. */
 +function dshHome() {
 +	const configured = process.env.DSH_HOME?.trim();
@@ -52,7 +52,7 @@
 +	}
 +	return target;
 +}
-@@ -146,0 +188,11 @@
+@@ -152,0 +200,11 @@
 +	/** The launch URL this process recorded, for the shutdown cleanup below. */
 +	let recorded = null;
 +	ctx.effect(() => () => {
@@ -64,6 +64,9 @@
 +			// The file is already gone or unreadable: nothing is left to remove.
 +		}
 +	});
-@@ -161,0 +214,2 @@
-+			const file = recordLaunchUrl(authenticatedUrl);
-+			if (file !== null) recorded = { file, url: authenticatedUrl };
+@@ -180,0 +239,5 @@
++			const authenticatedUrl = entries.find((item) => item.label === "dsh web" && item.open)?.url;
++			if (authenticatedUrl !== void 0) {
++				const file = recordLaunchUrl(authenticatedUrl);
++				if (file !== null) recorded = { file, url: authenticatedUrl };
++			}

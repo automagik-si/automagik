@@ -31,11 +31,11 @@ test('a scoped show_view shadows the global one inside a Bot session', async t =
     scope.ctx.tools.register(tool('bot'))
 
     assert.equal(tools.get('show_view', bot)?.description, 'bot', 'Bot agent sees its own definition')
-    assert.equal(tools.schemas(bot).find(schema => schema.name === 'show_view')?.description, 'bot')
+    assert.equal(tools.getAll(bot).find(schema => schema.name === 'show_view')?.description, 'bot')
 
     const stranger = {}
     assert.equal(tools.get('show_view', stranger)?.description, 'global', 'other agents keep the global one')
-    assert.equal(tools.schemas(stranger).find(schema => schema.name === 'show_view')?.description, 'global')
+    assert.equal(tools.getAll(stranger).find(schema => schema.name === 'show_view')?.description, 'global')
     assert.equal(tools.get('show_view')?.description, 'global', 'an unscoped lookup is global too')
   })
 })

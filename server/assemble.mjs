@@ -129,6 +129,13 @@ export function pruneExtras(nodeModules) {
 // extras and the other platforms' native prebuilds. npm installs dsh's whole dependency
 // list; the automagik-web tree names none of these entries.
 const RUNTIME_PRUNE = [
+  // Optional bundles absent from the web profile. The file tools still import dsh-fs-exec-host.
+  '@deepseek-ai/dsh-read-aloud-bundle', '@deepseek-ai/dsh-read-aloud', '@deepseek-ai/dsh-client-ui-read-aloud',
+  '@deepseek-ai/dsh-office-frame-forwarding-bundle', '@deepseek-ai/dsh-client-ui-office-frame-forwarding',
+  '@deepseek-ai/dsh-cua-bundle', '@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-cua-animations',
+  '@deepseek-ai/dsh-cua-windows', '@deepseek-ai/dsh-cua-macos', '@deepseek-ai/dsh-cua-mcp',
+  '@deepseek-ai/dsh-exec-host-ssh', '@deepseek-ai/dsh-exec-host-ssh-config',
+  '@deepseek-ai/dsh-client-ui-exec-host', '@deepseek-ai/dsh-tool-exec-host',
   // office-kit is a composed entry (libreoffice-kit-wasm included), so its stack stays
   '@deepseek-ai/dsh-experimental-inspector', '@deepseek-ai/dsh-experimental-inspector-profile',
   '@deepseek-ai/dsh-experimental-session-inspector',
@@ -207,7 +214,7 @@ export function assembleRuntime(runtimeDir, dsh) {
   return { installedDsh, installedPnpm }
 }
 
-export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2', revision = 'unknown', repository = 'https://github.com/automagik-si/automagik', kind = 'release', event = '', manifest = '', fetchExternal = fetchExternalPlugins }) {
+export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.3.0-rc.1', revision = 'unknown', repository = 'https://github.com/automagik-si/automagik', kind = 'release', event = '', manifest = '', fetchExternal = fetchExternalPlugins }) {
   const input = { kind, event, revision, manifest, repository, version }
   const source = validateInput(input)
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`not a release version: ${version}`)
@@ -322,7 +329,7 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.2.2-rc.2
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const args = argsOf(process.argv.slice(2))
-    if (!args.out) throw new Error('usage: node assemble.mjs --out <dir> [--version 3.160.6] [--dsh 0.2.2-rc.2] [--repository <url>]')
+    if (!args.out) throw new Error('usage: node assemble.mjs --out <dir> [--version 3.160.6] [--dsh 0.3.0-rc.1] [--repository <url>]')
     const result = await assemble({ out: resolve(args.out), version: args.version, dsh: args.dsh, revision: args.revision, repository: args.repository, kind: args['input-kind'], event: args.event, manifest: args['input-manifest'] })
     console.log(`[assemble] ready: dsh ${result.dsh}, automagik ${result.version}`)
   } catch (error) {

@@ -6,7 +6,7 @@ import test from 'node:test'
 import {
   createAssistantMessage, createToolResultMessage, createUserMessage, markAgentLoopRequest,
 } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply } from '../index.js'
 import { SYNTHETIC_KIND } from '../src/host/names.js'
 import { TOOL_NAME } from '../src/host/tool.js'
@@ -25,14 +25,15 @@ const advertisement = () => createAssistantMessage({
 async function betweenMirrors(t) {
   const dir = mkdtempSync(join(tmpdir(), 'acp-context-step-'))
   const trace = join(dir, 'trace.ndjson')
-  const session = Session.create('context-step', undefined, {
+  const session = createSession('context-step', undefined, {
     version: 4, id: 'context-step', createdAt: 0, isSeeded: false, cwd: dir,
   })
   const disposers = []
   const tools = new Map()
   const agent = {
     session, model: { current: () => MODEL }, options: { provider: MODEL.provider }, status: 'idle',
-    ctx: { tools: { register: definition => {
+    ctx: { tools: { include: registry => {
+      const [definition] = registry.getAll()
       tools.set(definition.name, definition)
       return () => tools.delete(definition.name)
     } } },

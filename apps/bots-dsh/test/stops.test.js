@@ -1,7 +1,9 @@
+import { enterSession } from './session-fixture.mjs'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { ApprovalService, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { install, STOP_WHYS, STOP_KEEP_MS, STOPS_MAX, CALLS_MAX, WHY_EN, stopLineEn } from '../src/host/stops.js'
@@ -226,6 +228,7 @@ test('DSH’s own approval service: a never ask is one stop under its Bot', asyn
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(ApprovalService)
   const rt = {
@@ -233,7 +236,7 @@ test('DSH’s own approval service: a never ask is one stop under its Bot', asyn
     botOf: id => (id === 'ada' ? { id, name: 'ada' } : undefined), noteFailure: () => {},
   }
   install(rt)
-  const session = ctx.get('sessions').create('ada-chat')
+  const session = enterSession(ctx.get('sessions'), 'ada-chat')
   session.append('turn/start', { turn: 1 })
   setApprovalPolicy(session, 'never')
   assert.equal(await ctx.get('approval').request({ agent: { session }, toolName: 'bash', callId: 'x' }), 'rejected')

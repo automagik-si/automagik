@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from '../session-fixture.mjs'
 import { apply, SERVICE } from '../../index.js'
 import { AgentRun } from '../../src/host/acp.js'
 import { adaptersHome, AdapterStore } from '../../src/host/install.js'
@@ -101,10 +101,10 @@ export function ompWorld(t, { sandbox = true, overlay, storeHome = true, otherPr
     }
   }
   function chat(id = 'chat') {
-    const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
+    const session = createSession(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
     session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 1 })
-    const agent = { session, ctx: { tools: { register: () => () => {} } } }
+    const agent = { session, ctx: { tools: { include: () => () => {} } } }
     agents.set(id, agent)
     const history = []
     async function stream({ model = 'default', provider = OMP, messages = session.deriveMessages(), signal } = {}) {

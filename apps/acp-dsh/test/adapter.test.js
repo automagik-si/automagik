@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { ToolNotFoundError } from '@deepseek-ai/dsh-tools'
 import { createAssistantMessage, createToolResultMessage, isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session, pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import { createSession } from './session-fixture.mjs'
 import { apply } from '../index.js'
 import { USAGE_RECORD } from '../src/host/continuity.js'
 import { structuredNameOf } from '../src/host/acp.js'
@@ -55,13 +56,14 @@ function host({ answer = 'allowed-once' } = {}) {
       status: 'idle',
       ctx: {
         tools: {
-          register: (def, options = {}) => {
+          include: registry => {
+            const [def] = registry.getAll()
             // dsh-tools refuses a second registration of one name in one scope: this is the
             // "already registered in this scope" failure a plugin reload used to hit (#667).
             if (tools.has(def.name)) throw new Error(`already registered in this scope: ${def.name}`)
             names.push(def.name)
             tools.set(def.name, def)
-            conditions.set(def.name, options.when)
+            conditions.set(def.name, registry)
             let live = true
             const dispose = () => {
               if (!live) return
@@ -82,18 +84,15 @@ function host({ answer = 'allowed-once' } = {}) {
     scopes.set(id, { tools, names, conditions })
     return agent
   }
-  // What dsh-agent-loop's preStep resolves before the adapter streams a step: the scope's
-  // visible tools whose registration condition admits this step's model selection, the way
-  // dsh-tools' ToolsService.resolve evaluates `when`.
+  // Capture the agent's scoped entries with the model selected for this step.
   const admit = async (id, modelSelection) => {
-    const { tools, conditions } = scopes.get(id)
-    const admitted = new Map()
-    for (const [name, definition] of tools) {
-      const when = conditions.get(name)
-      const context = { agent: agents.get(id), modelSelection, signal: new AbortController().signal }
-      if (when === undefined || await when(context)) admitted.set(name, definition)
-    }
-    return admitted
+    const agent = agents.get(id)
+    const previous = agent.model
+    agent.model = { current: () => modelSelection }
+    try {
+      return new Map([...scopes.get(id).conditions.values()].flatMap(registry =>
+        registry.getAll(agent).map(tool => [tool.name, tool])))
+    } finally { agent.model = previous }
   }
   const agent = addAgent('s1')
   const ctx = {
@@ -536,7 +535,7 @@ test('an agent that cannot start fails the step with its reason', async () => {
   const registered = {}
   // The Session's agent exists (scope finds it); the agent's process is what cannot start.
   // The old path, explicitly: dshTools defaults on, so the failure is the agent's spawn.
-  const agent = { session: { id: 's9' }, ctx: { tools: { register: () => () => {} } } }
+  const agent = { session: { id: 's9' }, ctx: { tools: { include: () => () => {} } } }
   const ctx = { llm: { registerAdapter: (providers, adapter) => { for (const id of providers) registered[id] = adapter } }, agents: { get: id => (id === 's9' ? agent : undefined) }, get: () => undefined }
   const fake = join(import.meta.dirname, 'fixtures', 'no-such-agent.mjs')
   apply(ctx, { fakeAgent: fake, claude: false, codex: false, dshTools: false })
@@ -964,21 +963,21 @@ function dshHost({
   toolsOn = true, preset = 'standard', provider = 'acp-fake', base = {}, definitions: served,
   botIdentity,
 } = {}) {
-  const session = Session.create('s1', undefined, preset === 'standard' ? undefined : { version: 4, id: 's1', createdAt: 0, isSeeded: false, agentPreset: preset })
+  const session = createSession('s1', undefined, preset === 'standard' ? undefined : { version: 4, id: 's1', createdAt: 0, isSeeded: false, agentPreset: preset })
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 0 })
   const definitions = served
     ?? (preset === 'cordis' ? [...bridgeTools(), ...cordisTools()] : bridgeTools())
   const asked = []
   const executed = []
-  const agent = { session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { session, ctx: { tools: { include: () => () => {} } } }
   const ctx = {
     agents: { get: () => agent, turnBoundaryOf: () => ({ lastTurn: 1 }) },
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => [...definitions, { name: TOOL_NAME, description: 'mirror', parameters: { type: 'object' } }],
-          executable: toolName => definitions.find(definition => definition.name === toolName),
+          getAll: () => [...definitions, { name: TOOL_NAME, description: 'mirror', parameters: { type: 'object' } }],
+          get: toolName => definitions.find(definition => definition.name === toolName),
           execute: async ({ calls }) => {
             executed.push(calls[0].name)
             return { results: [{ callId: calls[0].id, result: { content: [{ type: 'text', text: `ran ${calls[0].name}` }], isError: false } }] }
@@ -1614,12 +1613,12 @@ test('a Session moving to an agent carries its transcript redacted, and each cro
 // The plugin's own wiring (apply), with DSH's tools service behind the bridge: what a real
 // DSH tools call needs, and the one place `dshTools` is read from Config.
 function bridgeWiring() {
-  const session = Session.create('s1')
+  const session = createSession('s1')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 0 })
   const asked = []
   const listeners = new Map()
-  const agent = { session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { session, ctx: { tools: { include: () => () => {} } } }
   const definitions = bridgeTools()
   const ctx = {
     llm: { registerAdapter: () => () => {} },
@@ -1627,8 +1626,8 @@ function bridgeWiring() {
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => definitions,
-          executable: toolName => definitions.find(definition => definition.name === toolName),
+          getAll: () => definitions,
+          get: toolName => definitions.find(definition => definition.name === toolName),
           execute: async ({ calls }) => ({ results: [{ callId: calls[0].id, result: { content: [{ type: 'text', text: `ran ${calls[0].name}` }], isError: false } }] }),
         }
       }
@@ -2048,8 +2047,8 @@ test('with dshTools off the agent\'s stream is logged as it arrived', async () =
 })
 
 test('dshTools false is the kill switch: own tools, no bridge spawned', async () => {
-  const session = Session.create('s1')
-  const agent = { session, ctx: { tools: { register: () => () => {} } } }
+  const session = createSession('s1')
+  const agent = { session, ctx: { tools: { include: () => () => {} } } }
   const ctx = {
     llm: { registerAdapter: () => () => {} },
     agents: { get: () => agent, turnBoundaryOf: () => ({ lastTurn: 1 }) },

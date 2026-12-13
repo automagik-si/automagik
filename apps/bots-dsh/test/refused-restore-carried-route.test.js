@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createRuntime } from '../index.js'
 import { install as installModels } from '../src/host/models.js'
@@ -23,7 +23,7 @@ async function until(predicate, what) {
 }
 
 function carriedSession(id, route = CURRENT) {
-  const session = new Session(id)
+  const session = createSession(id)
   session.append('turn/start', { turn: 1 })
   session.append('request/header', { header: { config: route }, reason: 'initial' })
   for (let index = 0; index < 400; index += 1) {
@@ -108,7 +108,7 @@ async function partsBench(t, { group = false, route = CURRENT, full = false } = 
     },
     createSession: async () => {
       const id = `fresh${sessions.size}`
-      makeAgent(new Session(id))
+      makeAgent(createSession(id))
       return id
     },
   }

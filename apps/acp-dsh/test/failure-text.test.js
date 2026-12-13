@@ -80,7 +80,7 @@ function turnOn(t, source, agentFields = {}, model = 'default') {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const script = join(dir, 'agent.mjs')
   writeFileSync(script, source)
-  const dshAgent = { session: { id: 's1', header: { cwd: dir } }, ctx: { tools: { register: () => () => {} } } }
+  const dshAgent = { session: { id: 's1', header: { cwd: dir } }, ctx: { tools: { include: () => () => {} } } }
   const logs = []
   const ctx = { agents: { get: id => (id === 's1' ? dshAgent : undefined) }, get: () => undefined, logger: { warn: message => logs.push(message), info: () => {} } }
   const agent = {

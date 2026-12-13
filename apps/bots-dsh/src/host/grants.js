@@ -332,7 +332,7 @@ export function install(rt) {
     || scope.heldIds.has(binding.sessionId))
 
   const dispatchedDefinition = exec =>
-    ctx.get('tools')?.executable?.(exec.name, exec.agent, exec.toolSet)
+    ctx.get('tools')?.get?.(exec.name, exec.agent) === exec.definition ? exec.definition : undefined
 
   function liveDispatch(call, callId) {
     const { dispatch, start, args, session, tool } = call ?? {}
@@ -825,7 +825,7 @@ export function install(rt) {
       case 'permission/preset':
       case 'sandbox/mode':
       case 'approval/policy':
-      case 'working-directory/change':
+      case 'workspace-root/change':
         dropGrantsForSession(sessionId)
         break
     }

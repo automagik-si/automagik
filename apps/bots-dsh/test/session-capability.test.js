@@ -1,3 +1,5 @@
+import { enterSession } from './session-fixture.mjs'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 // A capability mounted into one Session (rt.mountCapability) for another plugin's thread, and
 // an exact live grant for its references. The tool registry, its scopes, the tool pipeline and the
 // MCP client are DSH's own from the pinned harness; the MCP server is a real stdio process.
@@ -13,12 +15,12 @@ import { test } from 'node:test'
 import { setImmediate as immediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deepseek-ai/dsh-tool-registry-native'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { createRuntime } from '../index.js'
 import { credentialShapes } from '../src/host/redact.js'
@@ -71,7 +73,7 @@ function savedSecret(home, name) {
 async function realDsh(t) {
   const dsh = new Context()
   t.after(() => dsh.fiber.dispose())
-  for (const plugin of [SessionStore, SessionProjectionRegistry, ApprovalService, SystemPrompt, ToolRuntime]) await dsh.plugin(plugin)
+  for (const plugin of [SessionStore, MemorySessionDataService, SessionProjectionRegistry, ApprovalService, SystemPrompt, ToolRuntime]) await dsh.plugin(plugin)
   await dsh.plugin({ apply: applyToolExecutor, inject: toolExecutorInject })
   return dsh
 }
@@ -116,7 +118,7 @@ async function setup(t, { home = makeHome(), dsh } = {}) {
     nameInChat,
     // A new Agent for a Session, as DSH makes one on load, a clear or a compaction.
     async open(sessionId) {
-      const agent = { id: sessionId, session: dsh.get('sessions').get(sessionId) ?? dsh.get('sessions').create(sessionId) }
+      const agent = { id: sessionId, session: dsh.get('sessions').get(sessionId) ?? enterSession(dsh.get('sessions'), sessionId) }
       const scope = createScope(dsh, agent)
       agent.ctx = scope.ctx
       agent.close = () => scope.dispose()
@@ -131,7 +133,7 @@ async function setup(t, { home = makeHome(), dsh } = {}) {
       live.delete(agent.id)
       ctx.emit('session/disposed', agent.session)
     },
-    tools: agent => dsh.tools.definitions(agent).map(definition => definition.name),
+    tools: agent => dsh.tools.getAll(agent).map(definition => definition.name),
     async call(agent, name = TOOL) {
       const batch = await dsh.tools.execute({ calls: [{ id: `call-${agent.id}`, name, arguments: '{}' }], agent, signal: new AbortController().signal })
       return batch.results[0].result

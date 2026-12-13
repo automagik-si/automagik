@@ -407,7 +407,7 @@ test('a quiet window lets its typing attach go on its own (idle lease)', async (
   receiver.trustedHosts = []
   receiver.disposed = false
   receiver.owner = { get: () => ({ host: '127.0.0.1', protocol: 'http:' }) }
-  receiver.browserAuth = { isAuthenticated: () => false, authenticateApi: () => undefined }
+  receiver.authentication = { authenticate: () => ({ rejection: 401 }) }
   receiver.browserPeer = { id: 'owner' }
   receiver.peers = new Map()
   assert.equal(HostConnectionService.prototype.admit.call(receiver, { headers: { host: '127.0.0.1' } }).rejection, 401, 'the real admit refuses a batch with no owner cookie')

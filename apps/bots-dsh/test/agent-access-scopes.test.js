@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { ENDPOINT_FILE } from '../src/host/agent-access.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -37,7 +37,7 @@ function makeEnv(t, { openaiCompat = true } = {}) {
   const envSessions = new Map()
   const sessionFor = (id) => {
     if (!envSessions.has(id)) {
-      envSessions.set(id, Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: workDir }))
+      envSessions.set(id, createSession(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: workDir }))
     }
     return envSessions.get(id)
   }
@@ -503,7 +503,6 @@ test('F5 & F6: group access requires all members whitelisted + admin checked, an
 })
 
 test('N2: persisted agent-access session-log provenance survives in-memory gaps and is excluded from auto-judge verified owner rows', async (t) => {
-  const { Session } = await import('@deepseek-ai/dsh-session')
 
   const { rt, ctx, home, call } = makeEnv(t, { openaiCompat: true })
   await rt.load()
@@ -512,7 +511,7 @@ test('N2: persisted agent-access session-log provenance survives in-memory gaps 
   rt.autoWhy = () => undefined
   rt.backgroundModel = async () => 'deepseek/deepseek-v4'
 
-  const session = Session.create('pub1', undefined, { version: 4, id: 'pub1', createdAt: 0, isSeeded: false, cwd: home })
+  const session = createSession('pub1', undefined, { version: 4, id: 'pub1', createdAt: 0, isSeeded: false, cwd: home })
   const streamedPayloads = []
   let nextJudgeReply = ''
   ctx.llm.resolveModelInfo = async () => ({})
@@ -602,7 +601,7 @@ test('N2: persisted agent-access session-log provenance survives in-memory gaps 
 
   // Simulate host restart (replayed serialized session + new agent-access instance with empty maps):
   // both pre-step provenance notice and tools/execute admin-tool block still trigger from persisted log records!
-  const replayed = Session.create(session.id, JSON.parse(JSON.stringify(session.snapshotEvents())), session.header)
+  const replayed = createSession(session.id, JSON.parse(JSON.stringify(session.snapshotEvents())), session.header)
   const { createAgentAccess } = await import('../src/host/agent-access.js')
   const ctx2 = fakeContext({ services: { secretSources: {} } })
   const access2 = createAgentAccess({ ...rt, ctx: ctx2 }, async () => ({ ok: true }))
@@ -621,7 +620,6 @@ test('N2: persisted agent-access session-log provenance survives in-memory gaps 
 })
 
 test('F1 & F3: agent chat enforces readOnly host gate, loginTextMatches guard, and fail-closed provenance persistence', async (t) => {
-  const { Session } = await import('@deepseek-ai/dsh-session')
   const { rt, ctx, home, call } = makeEnv(t, { openaiCompat: true })
   await rt.load()
 
@@ -674,7 +672,7 @@ test('F1 & F3: agent chat enforces readOnly host gate, loginTextMatches guard, a
 
   // 3. F3 & R4-4: provenance flush failure or missing live session refuses fail-closed before prompt.
   rt.readOnly = () => undefined
-  const realSession = Session.create('pub1', undefined, { version: 4, id: 'pub1', createdAt: 0, isSeeded: false, cwd: home })
+  const realSession = createSession('pub1', undefined, { version: 4, id: 'pub1', createdAt: 0, isSeeded: false, cwd: home })
   ctx.sessions.get = id => (id === 'pub1' ? realSession : undefined)
   ctx.sessions.flush = async () => false
   const flushFail = await rpc(endpointDoc.mcpUrl, chatRes.token, 'tools/call', {
@@ -706,7 +704,7 @@ test('F1 & F3: agent chat enforces readOnly host gate, loginTextMatches guard, a
 })
 
 test('F2: non-owner schedule, goal, and agent-message turns after a chat-token turn are not blocked by agent/scope', async (t) => {
-  const { Session, appendPluginRecord } = await import('@deepseek-ai/dsh-session')
+  const { appendPluginRecord } = await import('@deepseek-ai/dsh-session-store')
   const { AGENT_ACCESS_PROVENANCE_RECORD, createAgentAccess } = await import('../src/host/agent-access.js')
 
   const f2Home = mkdtempSync(join(tmpdir(), 'f2-sched-'))
@@ -718,7 +716,7 @@ test('F2: non-owner schedule, goal, and agent-message turns after a chat-token t
     rmSync(f2Home, { recursive: true, force: true, maxRetries: 5 })
   })
 
-  const session = Session.create('pub1', undefined, { version: 4, id: 'pub1', createdAt: 0, isSeeded: false, cwd: tmpdir() })
+  const session = createSession('pub1', undefined, { version: 4, id: 'pub1', createdAt: 0, isSeeded: false, cwd: tmpdir() })
   const chatReqId = 'chat-req-1'
   appendPluginRecord(session, AGENT_ACCESS_PROVENANCE_RECORD, {
     requestId: chatReqId,
@@ -798,7 +796,7 @@ test('F2: non-owner schedule, goal, and agent-message turns after a chat-token t
 })
 
 test('R4-1 & R4-2: injected notices and >550-event turns do not mask chat-token provenance on real Session', async (t) => {
-  const { Session, appendPluginRecord } = await import('@deepseek-ai/dsh-session')
+  const { appendPluginRecord } = await import('@deepseek-ai/dsh-session-store')
   const { AGENT_ACCESS_PROVENANCE_RECORD, createAgentAccess } = await import('../src/host/agent-access.js')
 
   const r4Home = mkdtempSync(join(tmpdir(), 'r4-notices-'))
@@ -810,7 +808,7 @@ test('R4-1 & R4-2: injected notices and >550-event turns do not mask chat-token 
     rmSync(r4Home, { recursive: true, force: true, maxRetries: 5 })
   })
 
-  const session = Session.create('pub1', undefined, { version: 4, id: 'pub1', createdAt: 0, isSeeded: false, cwd: tmpdir() })
+  const session = createSession('pub1', undefined, { version: 4, id: 'pub1', createdAt: 0, isSeeded: false, cwd: tmpdir() })
   const chatReqId = 'chat-r4-1'
   appendPluginRecord(session, AGENT_ACCESS_PROVENANCE_RECORD, {
     requestId: chatReqId,

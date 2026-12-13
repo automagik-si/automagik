@@ -26,7 +26,7 @@
 //   state while listing (in parallel, a short timeout; failures keep the idle row), so Home sees a
 //   question before anyone opens the chat (#752). With writes on, the open request's text is the
 //   row's line. State and open requests are memory only.
-// - No import of a DSH package. The Session API is DSH 0.2.2's Session Controller (`follow`,
+// - No import of a DSH package. The Session API is DSH's Session Controller (`follow`,
 //   `events`, `state`, `observeState`; `prompt` and `cancel` for writes), reached through
 //   `ctx.sessionController`, behind a capability check and a lazy import of the adapter
 //   (pocket-chat-adapter.js). On a runtime without the read methods the source is absent.
@@ -52,7 +52,7 @@ import { homeRegistryPathOf, shownReader } from './shown.js'
 import { SOURCE_KIND, STEER_CUT } from './constants.js'
 import { opensTurn } from './turns.js'
 
-/** The Session Controller methods this source needs (DSH 0.2.2); all of them, or none is used. */
+/** The Session Controller methods this source needs (DSH); all of them, or none is used. */
 export const SESSION_METHODS = Object.freeze(['follow', 'events', 'state', 'observeState'])
 export const hasSessionApi = controller => controller != null && SESSION_METHODS.every(name => typeof controller[name] === 'function')
 /** The methods the writes need besides the reads; without both, the source stays read only. */
@@ -924,7 +924,7 @@ export class DshChatSource {
       if (!projection.some(row => row.blocks?.some(part => part.type === 'image' && part.block === block))) return refused('not-found')
       const ref = event.data.content[block].attachment
       for (const { edge, bytes } of THUMBNAILS) {
-        const thumbnail = await store.readImageRequest(ref, { width: edge, height: edge, maxBytes: bytes }, active)
+        const thumbnail = await store.readImageRequest(ref, { width: edge, height: edge, maxImageBytes: bytes, imageTargetBytes: bytes }, active)
         active.throwIfAborted()
         const { data, mediaType, width, height } = thumbnail ?? {}
         if (!(data instanceof Uint8Array) || data.byteLength === 0 || !imageType(mediaType) || !positiveInt(width) || !positiveInt(height)) return refused('unavailable')
@@ -1335,7 +1335,7 @@ function ownSettings(rt, reader) {
 }
 
 /**
- * Wire the source when the runtime has DSH 0.2.2's Session API and the team has a home; else
+ * Wire the source when the runtime has DSH's Session API and the team has a home; else
  * register nothing (the source is absent, and Pocket Link lists no DSH chats). With DSH's prompt
  * and cancel too, the answerer listeners are wired and the source takes writes; they reach DSH
  * only through a socket subscription (pocket-socket.js), never as a tool or for an automation.

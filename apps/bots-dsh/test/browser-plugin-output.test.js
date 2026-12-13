@@ -1,11 +1,13 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createToolResultMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deepseek-ai/dsh-tool-registry-native'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import { toolDefs as refsTools } from '../src/host/browser/refs.js'
 
@@ -17,6 +19,8 @@ const runTool = (ctx, name, args = {}) => ctx.tools.execute({
 
 test('browser handoff and resume return valid DSH outputs and clear the Bot hold', async t => {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   // dsh 0.2.2 runs tools only through a mounted executor.
@@ -92,6 +96,8 @@ test('browser handoff and resume return valid DSH outputs and clear the Bot hold
 
 test('a screenshot degrades to text when no attachments service is mounted', async t => {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   // dsh 0.2.2 runs tools only through a mounted executor.
@@ -124,12 +130,14 @@ test('a screenshot degrades to text when no attachments service is mounted', asy
 
 test('a stored browser screenshot is repaired before the next step and survives reload', async t => {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   // dsh 0.2.2 runs tools only through a mounted executor.
   await ctx.plugin({ apply: applyToolExecutor, inject: toolExecutorInject })
   t.after(async () => ctx.fiber.dispose())
-  const session = Session.create('old-browser-chat')
+  const session = createSession('old-browser-chat')
   const call = session.append('tool/call', { turn: 1, step: 1, callId: 'shot', name: 'browser_screenshot', arguments: '{}' })
   session.append('tool/result', {
     turn: 1, step: 1,
@@ -152,7 +160,7 @@ test('a stored browser screenshot is repaired before the next step and survives 
   const step = () => ctx.waterfall('agent/pre-step', { agent: { id: 'bot-1', session } }, async () => 'next')
   await step()
   assert.ok(flushed, 'the repair is durable before the model sees it')
-  const restored = Session.create('old-browser-chat', flushed)
+  const restored = createSession('old-browser-chat', flushed)
   assert.deepEqual(restored.deriveMessages()[0].content, [
     { type: 'text', text: 'Old screenshot' }, { type: 'image', attachment: ref, offloaded: true },
   ])
@@ -163,6 +171,8 @@ test('a stored browser screenshot is repaired before the next step and survives 
 
 test('browser tools refuse every operation while a user hold is active', async t => {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   // dsh 0.2.2 runs tools only through a mounted executor.
@@ -203,6 +213,8 @@ test('browser tools refuse every operation while a user hold is active', async t
 
 test('browser endpoint connection uses the execution Bot identity, not tool arguments', async t => {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   // dsh 0.2.2 runs tools only through a mounted executor.
@@ -235,6 +247,8 @@ test('browser endpoint connection uses the execution Bot identity, not tool argu
 
 test('a channel user hold closes the cached Playwright session and give-back reconnects', async t => {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   // dsh 0.2.2 runs tools only through a mounted executor.

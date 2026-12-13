@@ -1,19 +1,23 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PNG } from 'pngjs'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import * as readScope from '../src/host/read-scope.js'
 import * as scopeFiles from '../src/host/read-scope-files.js'
 import * as scopeSearch from '../src/host/read-scope-search.js'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { childSessionMeta } from '@deepseek-ai/dsh-subagent'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import * as ptc from '@deepseek-ai/dsh-tool-executor-ptc'
+import * as ptc from '@deepseek-ai/dsh-tool-registry-ptc'
 import NodePtcRuntime from '@deepseek-ai/dsh-ptc-runtime-node'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
@@ -24,7 +28,7 @@ import { fakeContext } from './fake-ctx.js'
 const allow = { kind: 'allow' }
 const cases = [['user_terminal_read', /Only Full access/], ['office_render', /Read only/]]
 const argsOf = name => name.endsWith('office_render') ? { input: 'document.xlsx' } : {}
-const session = (id, cwd, meta = {}) => Session.create(id, [], {
+const session = (id, cwd, meta = {}) => createSession(id, [], {
   version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), cwd, isSeeded: false, ...meta,
 })
 
@@ -83,7 +87,7 @@ test("a Read only Bot's sub-agent is refused the user terminal and Office tools,
   await rt.setPermission(bot, 'read-only')
   const botSession = sessions.get(bot.id)
   const child = (id, parent, depth) => {
-    const value = session(id, home, childSessionMeta({ session: parent, ctx }, depth, false))
+    const value = session(id, home, childSessionMeta({ session: parent, ctx }, depth))
     sessions.set(id, value)
     return value
   }
@@ -142,6 +146,8 @@ function world(ctx) {
 test('a run_code program from a Read only Bot is refused the user terminal and Office tools', async t => {
   const home = mkdtempSync(join(tmpdir(), 'ladder-ptc-'))
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   let mode = 'read-only'
@@ -167,9 +173,8 @@ test('a run_code program from a Read only Bot is refused the user terminal and O
     execute: async () => { bodies[name]++; return `${name} ran` } }))
   const agent = { session: session('ada', home), ctx }
   const signal = new AbortController().signal
-  const toolSet = await ctx.tools.resolve({ agent, signal })
+  const toolStep = ToolStep.capture(ctx.tools, agent)
   // Cleanups run in registration order: the tool set before the context that owns it.
-  t.after(() => toolSet.dispose())
   t.after(async () => { await ctx.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
   // PTC returns tool values and throws ToolCallError for a denied nested call.
   const code = `
@@ -178,13 +183,13 @@ test('a run_code program from a Read only Bot is refused the user terminal and O
     catch (error) { results.user_terminal_read = { isError: true, message: error.message }; }
     try { results.office_render = { value: await tools.office_render({ input: 'document.xlsx' }) }; }
     catch (error) { results.office_render = { isError: true, message: error.message }; }
-    return results;
+    inspect(JSON.stringify(results));
   `
   const run = async id => {
-    const batch = await ctx.tools.execute({ calls: [{ id, name: 'run_code', arguments: { code, description: 'Read a terminal and render a document' } }], agent, signal, toolSet })
+    const batch = await ctx.tools.execute({ calls: [{ id, name: 'run_code', arguments: { code, description: 'Read a terminal and render a document' } }], agent, signal, toolStep })
     const result = batch.results[0].result
     assert.equal(result.isError, false, JSON.stringify(result))
-    return result.value.result
+    return JSON.parse(result.value.logs[0])
   }
   const denied = await run('read-only')
   assert.deepEqual(bodies, { user_terminal_read: 0, office_render: 0 })
@@ -239,6 +244,8 @@ function scopeFixture() {
 
 async function scopedHost(t, executor, f) {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   ctx.provide('sandboxPolicy', { defaultMode: 'danger-full-access', resolve: ({ session } = {}) => ({ mode: 'danger-full-access', workspaceRoot: f.base, sessionId: session?.id }) })
@@ -251,6 +258,7 @@ async function scopedHost(t, executor, f) {
   ctx.provide('llm', { resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }) })
   ctx.provide('attachments', {
     imageLimits: { mediaTypes: ['image/png'], maxImageBytes: 1 << 20, maxMessageImageBytes: 1 << 20, maxImageDimension: 4096, maxImagePixels: 1 << 24 },
+    imageHostPath: () => f.targets.inside.image,
     saveImage: async ({ data, mediaType, name }) => ({ attachmentId: 'fixture', mediaType, bytes: data.length, width: 1, height: 1, name }),
   })
   await ctx.plugin(scopeFiles, { applyPatch: false })
@@ -270,27 +278,24 @@ async function scopedHost(t, executor, f) {
   const call = async (agentSession, name, args) => {
     const agent = { session: agentSession, ctx, options: { provider: 'fixture', model: 'vision' } }
     const signal = new AbortController().signal
-    const toolSet = await ctx.tools.resolve({ agent, signal })
-    try {
-      const id = `${executor}-${++serial}`
-      if (executor === 'native') {
-        const result = (await ctx.tools.execute({ calls: [{ id, name, arguments: args }], agent, signal, toolSet })).results[0].result
-        return result.isError ? { refused: JSON.stringify(result) } : { value: JSON.stringify(result.value) }
-      }
-      const code = `try { return { value: JSON.stringify(await tools[${JSON.stringify(name)}](${JSON.stringify(args)})) } }
-        catch (error) { return { refused: error.message } }`
-      const result = (await ctx.tools.execute({ calls: [{ id, name: 'run_code', arguments: { code, description: 'Read a fixture' } }], agent, signal, toolSet })).results[0].result
-      assert.equal(result.isError, false, JSON.stringify(result))
-      return result.value.result
-    } finally { toolSet.dispose() }
+    const toolStep = ToolStep.capture(ctx.tools, agent)
+    const id = `${executor}-${++serial}`
+    if (executor === 'native') {
+      const result = (await ctx.tools.execute({ calls: [{ id, name, arguments: args }], agent, signal, toolStep })).results[0].result
+      return result.isError ? { refused: JSON.stringify(result) } : { value: JSON.stringify(result.value) }
+    }
+    const code = `try { inspect(JSON.stringify({ value: JSON.stringify(await tools[${JSON.stringify(name)}](${JSON.stringify(args)})) })) }
+      catch (error) { inspect(JSON.stringify({ refused: error.message })) }`
+    const result = (await ctx.tools.execute({ calls: [{ id, name: 'run_code', arguments: { code, description: 'Read a fixture' } }], agent, signal, toolStep })).results[0].result
+    assert.equal(result.isError, false, JSON.stringify(result))
+    return JSON.parse(result.value.logs[0])
   }
   async function attachmentReadable(session, path) {
     const agent = { session, ctx, options: { provider: 'fixture', model: 'vision' } }
-    const toolSet = await ctx.tools.resolve({ agent, signal: new AbortController().signal })
-    try { return await rt.readScopeAllowsAttachment(agent, path, toolSet) }
-    finally { toolSet.dispose() }
+    const toolStep = ToolStep.capture(ctx.tools, agent)
+    return rt.readScopeAllowsAttachment(agent, path, toolStep)
   }
-  return { rt, endpoints, stops, add, call, attachmentReadable, child: (id, parent) => add(id, childSessionMeta({ session: parent, ctx }, 1, false)),
+  return { rt, endpoints, stops, add, call, attachmentReadable, child: (id, parent) => add(id, childSessionMeta({ session: parent, ctx }, 1)),
     setLoaded: value => { loaded = value } }
 }
 

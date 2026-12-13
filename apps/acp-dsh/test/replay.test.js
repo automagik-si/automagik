@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AcpAdapter, NOTICE_KIND, promptOf } from '../src/host/adapter.js'
 import { Backchannel } from '../src/host/backchannel.js'
 import { SYNTHETIC_KIND } from '../src/host/names.js'
@@ -42,16 +42,16 @@ const ACK = 'Noted. I have my handoff note and carry on from here.'
 
 function fixture({ cli, toolsOn, dir, name = 'fake' }) {
   const trace = join(dir, `${name}.ndjson`)
-  const session = Session.create('s1')
+  const session = createSession('s1')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 0 })
-  const agent = { session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { session, ctx: { tools: { include: () => () => {} } } }
   const ctx = {
     agents: { get: () => agent, turnBoundaryOf: () => ({ lastTurn: 1 }) },
     get: (key) => {
       if (key === 'tools') {
         const definitions = [{ name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: {} } }]
-        return { definitions: () => definitions, executable: n => definitions.find(d => d.name === n), execute: async () => ({ results: [] }) }
+        return { getAll: () => definitions, get: n => definitions.find(d => d.name === n), execute: async () => ({ results: [] }) }
       }
       if (key === 'approval') return { effectivePolicy: () => 'ask', request: async () => 'allowed-once' }
       if (key === 'sandboxPolicy') return { resolve: () => ({ mode: 'workspace-write' }) }

@@ -327,7 +327,7 @@ test('(h) narrowing a default-on seat ends its running native Sessions', async t
     })
   }
   const beforeLoad = rt => {
-    rt.ctx.tools.schemas = () => [
+    rt.ctx.tools.getAll = () => [
       { name: 'web_search', description: '', parameters: {} },
       { name: 'bash', description: '', parameters: {} },
     ]

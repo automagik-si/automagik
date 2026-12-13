@@ -8,11 +8,10 @@ import { setImmediate } from 'node:timers/promises'
 import { Context, symbols } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import { scopeOf } from '@deepseek-ai/dsh-scope'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { Backchannel } from '../../acp-dsh/src/host/backchannel.js'
 import { apply } from '../index.js'
-import { isTrustedToolRegistration, registerTrustedTool } from '../src/host/tool-registrations.js'
+import { teamBinding, registerTeamTool } from '../src/host/services.js'
 import { CLEAN_REVIEW, isDescriptionRequest } from './fixtures/skill-review-model.js'
 
 const botId = 'b-aaaaaaaaaa'
@@ -108,20 +107,12 @@ async function fixture(t, { assigned = true, selfOpened = false, allow = false, 
   }
 
   const tools = root.tools[symbols.original] ?? root.tools
-  const registry = Object.getPrototypeOf(tools)
-  const register = registry.register
-  let disposeSkill
-  t.mock.method(registry, 'register', function (definition, ...options) {
-    const dispose = register.call(this, definition, ...options)
-    if (definition.name === toolName && scopeOf(this.ctx)?.session?.id === sessionId) disposeSkill = dispose
-    return dispose
-  })
   const agent = await harness.create(sessionId, route, { cwd: home })
   const session = agent.session
-  const registration = () => tools.view(agent).registrations.get(toolName)
+  const registration = () => teamBinding(agent, toolName)
   const shipped = registration()?.definition
-  assert.ok(isTrustedToolRegistration(registration()))
-  assert.equal(typeof disposeSkill, 'function')
+  assert.ok(Boolean(registration()))
+  assert.equal(typeof registration().dispose, 'function')
   const count = { wrapper: 0, rejected: 0, shipped: 0, alternate: 0 }
   const execute = shipped.execute
   t.mock.method(shipped, 'execute', async function (args, exec) {
@@ -136,35 +127,28 @@ async function fixture(t, { assigned = true, selfOpened = false, allow = false, 
   } }
   const replace = (definition, trusted = false) => {
     const before = registration()
-    disposeSkill()
-    if (trusted) registerTrustedTool(agent.ctx.tools, definition)
+    before.dispose()
+    if (trusted) registerTeamTool(agent.ctx.tools, definition)
     else agent.ctx.tools.register(definition)
     assert.notEqual(registration(), before)
-    assert.equal(registration().definition, definition)
-    assert.equal(isTrustedToolRegistration(registration()), trusted)
+    assert.equal(tools.get(toolName, agent), definition)
+    assert.equal(Boolean(registration()), trusted)
   }
   agent.ctx.tools.register({ ...alternate, name: 'fixture_note' })
   root.on('tools/execute', async (exec, next) => {
     if (exec.callId !== callId) return next()
     assert.equal(exec.agent, agent)
     await controls.beforeDispatch()
-    if (exec.toolSet !== undefined) {
-      const view = exec.toolSet.view
-      exec.toolSet.view = scope => {
-        const defs = view(scope)
-        const wrapped = defs.get(toolName)
-        if (wrapped === undefined) return defs
-        return new Map([[toolName, { ...wrapped, execute(args, execution) {
-          count.wrapper++
-          assert.equal(execution.callId, callId)
-          assert.equal(execution.name, toolName)
-          assert.equal(execution.agent, agent)
-          try { return wrapped.execute(args, execution) }
-          catch (error) { count.rejected++; throw error }
-        } }]])
-      }
+    if (!exec.toolStep) return next()
+    count.wrapper++
+    try {
+      const result = await next()
+      if (result.isError) count.rejected++
+      return result
+    } catch (error) {
+      count.rejected++
+      throw error
     }
-    return next()
   }, { prepend: true })
 
   if (!selfOpened) {
@@ -319,7 +303,7 @@ for (const selfOpened of [false, true]) {
   const path = selfOpened ? 'self-opened' : 'in-step'
   for (const [label, replace] of [
     ['E9', f => f.replace(f.alternate)],
-    ['note 1 Session', f => { f.agent.session = Session.create(f.session.id) }],
+    ['note 1 Session', f => { f.agent.session = createSession(f.session.id) }],
   ]) {
     test(`#2164 ${label} ${path} substitution before dispatch runs neither body`, async t => {
       const f = await fixture(t, { selfOpened })

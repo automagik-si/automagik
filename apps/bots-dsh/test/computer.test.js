@@ -637,7 +637,7 @@ function withProvider(ctx, services, { providerName } = {}) {
     const entry = { module, config }
     fibers.push(entry)
     // The registry mount brings the service up; only the provider mount names a provider.
-    if (String(module?.name ?? '').includes('experimental')) {
+    if (String(module?.name ?? '').includes('dsh-cua-')) {
       services.computerUse ??= { providerName: undefined }
       services.computerUse.providerName = providerName ?? 'fake-provider'
     } else services.computerUse ??= { providerName: undefined }
@@ -649,7 +649,28 @@ function withProvider(ctx, services, { providerName } = {}) {
   return fibers
 }
 
+function platformOf(t, value) {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { ...platform, value })
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+}
+
+test('Linux refuses computer use without loading a provider', async t => {
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  platformOf(t, 'linux')
+  const services = { loader: { import: () => assert.fail('unsupported platform') } }
+  ctx.get = name => services[name]
+  const fibers = withProvider(ctx, services)
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+  assert.deepEqual(rt.computerStatus(), { state: 'unsupported' })
+  assert.deepEqual(fibers, [])
+})
+
 test('the provider mounts when the switch comes on and reports its status', async (t) => {
+  platformOf(t, 'win32')
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   const services = {}
@@ -665,7 +686,7 @@ test('the provider mounts when the switch comes on and reports its status', asyn
   assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'fake-provider' })
   // registry + provider fibers mounted, provider with the platform config
   assert.equal(fibers.length, 2)
-  assert.deepEqual(fibers[1].config, process.platform === 'darwin' ? { agentPreset: false } : {})
+  assert.deepEqual(fibers[1].config, { agentPreset: 'ptc' })
   // switching off disposes the provider
   await rt.computerEndpoint('set-enabled', { enabled: false })
   assert.deepEqual(rt.computerStatus(), { state: 'off' })
@@ -673,6 +694,7 @@ test('the provider mounts when the switch comes on and reports its status', asyn
 })
 
 test('provider status: occupied, missing, unsupported, error and retry', async (t) => {
+  platformOf(t, 'win32')
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   const services = {}
@@ -697,7 +719,7 @@ test('provider status: occupied, missing, unsupported, error and retry', async (
   // the status says what to install, at the running DSH's version (#1050)
   const { install } = rt.computerStatus()
   assert.equal(install.packages.length, 1)
-  assert.match(install.packages[0], /^@deepseek-ai\/dsh-experimental-[\w-]+@\d/)
+  assert.match(install.packages[0], /^@deepseek-ai\/dsh-cua-windows@\d/)
   assert.equal(install.command, `pnpm add ${install.packages[0]}`)
   // without the registry both packages are missing, and the profile folder is named
   services.profileContext = { dir: '/profiles/desktop' }
@@ -715,6 +737,7 @@ test('provider status: occupied, missing, unsupported, error and retry', async (
 })
 
 test('masking: non-Bot agents and off Bots lose the tools and the sections', async (t) => {
+  platformOf(t, 'win32')
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   const denied = []
@@ -735,11 +758,11 @@ test('masking: non-Bot agents and off Bots lose the tools and the sections', asy
   await rt.computerEndpoint('provider-retry', {})
   const w1 = makeAgent('w1')
   const plain = makeAgent('plain')
-  ctx.tools.schemas = () => [{ name: 'cua' }, { name: 'bash' }]
+  ctx.tools.getAll = () => [{ name: 'cua' }, { name: 'cua_run_code' }, { name: 'bash' }]
   services.agents = { list: () => [w1, plain] }
   await rt.computerEndpoint('set-level', { botId: 'w1', level: 'off' })
   // both masked: w1 is off, plain is not a Bot
-  assert.deepEqual(denied.map(([id, deny]) => [id, deny]), [['w1', ['cua']], ['plain', ['cua']]])
+  assert.deepEqual(denied.map(([id, deny]) => [id, deny]), [['w1', ['cua']], ['w1', ['cua_run_code']], ['plain', ['cua']], ['plain', ['cua_run_code']]])
   // w1 at view loses its mask but keeps the handoff tool off until background
   const registeredBefore = ctx.registeredTools.size
   await rt.computerEndpoint('set-level', { botId: 'w1', level: 'view' })
@@ -767,7 +790,7 @@ test('a plain Session keeps DSH\'s own computer use while the Omni switch is off
   const services = { agents: { list: () => [] } }
   ctx.get = name => services[name]
   await rt.load()
-  ctx.tools.schemas = () => [{ name: 'cua' }, { name: 'bash' }]
+  ctx.tools.getAll = () => [{ name: 'cua' }, { name: 'bash' }]
   const call = gateOf(ctx)
   assert.equal(await call('plain', 'cua', { method: 'click', params: {} }), 'allowed')
   assert.equal((await call('w1', 'cua', { method: 'click', params: {} })).kind, 'deny')
@@ -777,6 +800,7 @@ test('a plain Session keeps DSH\'s own computer use while the Omni switch is off
 })
 
 test('with DSH\'s own provider in place Bots are refused and a plain Session is not', async (t) => {
+  platformOf(t, 'win32')
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   const services = { loader: { import: async name => ({ name }) }, agents: { list: () => [] }, computerUse: { providerName: 'dsh-cua' } }
@@ -791,6 +815,7 @@ test('with DSH\'s own provider in place Bots are refused and a plain Session is 
 })
 
 test('a plain Session is refused on the provider Omni mounted', async (t) => {
+  platformOf(t, 'win32')
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   const services = { loader: { import: async name => ({ name }) }, agents: { list: () => [] } }
@@ -801,6 +826,35 @@ test('a plain Session is refused on the provider Omni mounted', async (t) => {
   await rt.computerEndpoint('provider-retry', {})
   assert.equal(rt.computerStatus().state, 'ready')
   assert.equal((await gateOf(ctx)('plain', 'cua', { method: 'click', params: {} })).kind, 'deny')
+})
+
+test('cua_run_code requires a live Bot level and the same captured definition through dispatch', async t => {
+  platformOf(t, 'win32')
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const services = { loader: { import: async name => ({ name }) }, agents: { list: () => [] } }
+  ctx.get = name => services[name]
+  withProvider(ctx, services)
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+  const gate = ctx.listeners.get('tools/pre-execute').find(fn => fn.name === 'computerGate')
+  const track = ctx.listeners.get('tools/execute').find(fn => fn.name === 'computerTrack')
+  const definition = { name: 'cua_run_code' }
+  ctx.tools.get = name => name === definition.name ? definition : undefined
+  const call = () => ({ name: definition.name, agent: { id: 'w1' }, arguments: { code: 'inspect(1)' }, definition })
+  const run = call()
+  assert.equal(await gate(run, () => ({ kind: 'allow' })).then(answer => answer.kind), 'allow')
+  assert.equal(await track(run, () => 'ran'), 'ran')
+  const stale = call()
+  assert.equal(await gate(stale, () => ({ kind: 'allow' })).then(answer => answer.kind), 'allow')
+  stale.definition = { ...definition }
+  assert.equal((await track(stale, assert.fail)).isError, true)
+  const pending = call()
+  await gate(pending, () => ({ kind: 'allow' }))
+  await rt.computerEndpoint('set-level', { botId: 'w1', level: 'off' })
+  assert.equal((await track(pending, assert.fail)).isError, true)
+  assert.equal((await gate(call(), assert.fail)).kind, 'deny')
 })
 
 test('Windows Bots that can operate apps are told how input really lands', async (t) => {
@@ -815,10 +869,11 @@ test('Windows Bots that can operate apps are told how input really lands', async
   await rt.computerEndpoint('set-enabled', { enabled: true })
   await rt.computerEndpoint('provider-retry', {})
   const text = () => ctx.sections.get('computer-use:ds-bot').text({ agent: { id: 'w1' } })
-  assert.match(text(), /If the text field supports set_value/)
+  assert.match(text(), /If the text field supports setValue/)
   await rt.computerEndpoint('set-level', { botId: 'w1', level: 'view' })
-  assert.doesNotMatch(text(), /set_value/)
-  assert.doesNotMatch(text(), /appHandle/)
+  assert.doesNotMatch(text(), /setValue|set_value/)
+  assert.match(text(), /already recorded appHandle/)
+  assert.match(text(), /Selecting an app with getApp requires background control/)
 })
 
 test('macOS view guidance explains the handle prerequisite and discovery still works', async (t) => {
@@ -844,6 +899,7 @@ test('the helper is protected by its real bundle id', async () => {
 })
 
 test('the ds-bot section is empty for a non-Bot, off, or provider-not-ready agent', async (t) => {
+  platformOf(t, 'win32')
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   const services = { loader: { import: async name => ({ name }) }, agents: { list: () => [] } }
@@ -1064,6 +1120,7 @@ test('the Windows path also asks consent for observe calls on a known app', asyn
 })
 
 test('computer_handoff: the hold answers done, skip and takeover', async (t) => {
+  platformOf(t, 'win32')
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   const services = { loader: { import: async name => ({ name }) }, agents: { list: () => [] } }
@@ -1177,6 +1234,7 @@ test("the macOS consent answerer is prepended ahead of DSH answerer", async (t) 
 })
 
 test('a provider status change saves, so the view reaches the next poll', async (t) => {
+  platformOf(t, 'win32')
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   const services = { loader: { import: async name => ({ name }) }, agents: { list: () => [] } }
@@ -1195,6 +1253,7 @@ test('a provider status change saves, so the view reaches the next poll', async 
 })
 
 test('a group computer_handoff docks by its hold id and the answer reaches the Bot chat', async (t) => {
+  platformOf(t, 'win32')
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   const services = { loader: { import: async name => ({ name }) }, agents: { list: () => [] } }

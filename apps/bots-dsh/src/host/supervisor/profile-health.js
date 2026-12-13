@@ -98,7 +98,7 @@ export async function profileRequirements({ profileDir, profile, home, command, 
     const context = {
       name: profile, dir: loaded.dir, patchPath: loaded.patchPath, installAnchor, cwd: process.cwd(), home,
       startedBundles: loaded.layers.map(layer => layer.packageName),
-      overlays: overlayFiles(command.slice(2)).flatMap(file => appBoot.loadOverlayPatches('dsh', file)),
+      overlayPaths: overlayFiles(command.slice(2)),
       telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED,
     }
     const rows = appBoot.composeEntries([appBoot.readProfilePatches('dsh', context, loaded)])
