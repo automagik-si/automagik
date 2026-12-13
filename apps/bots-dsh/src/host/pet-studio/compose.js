@@ -1,7 +1,7 @@
 import { BODY, CELL, DIRECTIONS, FLOOR, LOOK_ROW, POSES, ROWS, SLEEP, rest, sleepPose, sleepZ } from '../../client/pet-poses.js'
 import { isSleepStrip, sheetVersion, validStudioManifest } from '../pets.js'
 import { distanceSquared } from './prompts.js'
-import { DRAWING_BYTES, refuse } from './references.js'
+import { DRAWING_BYTES, refuse } from './constants.js'
 
 const { width: CELL_WIDTH, height: CELL_HEIGHT, columns: COLUMNS } = CELL
 const SHEET_SIZE = [COLUMNS * CELL_WIDTH, (LOOK_ROW + DIRECTIONS / COLUMNS) * CELL_HEIGHT]

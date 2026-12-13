@@ -16,6 +16,36 @@ and a key of `INKS` (inks.js). It matches `[a-z0-9-]` and is the pet's id. With 
 stdout line is `{"ok":true,"dir":"..."}` or `{"ok":false,"error":"..."}`. Diagnostics go to
 stderr. A failure exits 1 and a wrong command line exits 2.
 
+## Validate a pet
+
+```sh
+automagik-pets validate <dir> [--id <id>] [--require-frames] [--no-require-sleep] \
+  [--strict-layout] [--verify-pixels] [--json]
+```
+
+Validation checks the Codex v2 manifest, image dimensions, file types and size limits.
+The sleep strip is required by default. Rows or a frames folder trigger a full frame list
+check. Use `--strict-layout` to reject extra files and `--verify-pixels` to decode the images,
+check transparent pixels and compare every frame to its cell. JSON includes `ok`, `checks`
+and `errors`. Exit codes are 0 for valid, 1 for invalid and 2 for usage errors.
+
+## Headless studio on Node 22+
+
+Import `createHeadlessPetStudio` and `createHttpImageProvider` from
+`@automagik/pets/pet-studio`. Supply a private `draftsDir`, a provider and `codec: 'sharp'`.
+The HTTP provider accepts an HTTPS `baseUrl` and an optional `getToken` callback for each
+request. Call `start`, `addReference` if needed, `drawConcepts`, optionally `refineConcept`,
+then `drawSheet`, `compose` and `exportPet`. Pass the draft ID throughout and the chosen
+concept ID as `from` for edits. Use a separate output directory. Export replaces that folder
+and removes the draft unless `keepDraft` is true. Call `dispose()` to cancel pending work.
+
+With drawings already in hand, `composeAndExportPet` accepts `base` and `sheet` PNG or JPEG
+bytes, optional chroma keys, `targetDir`, `id` and `displayName`. Studio exports include 79
+frames by default. The bake also includes the neutral cell. Both use the same folder checks,
+available as `validateCodexV2PetFolder` and `assertCodexV2PetFolder` from
+`@automagik/pets/validator`. The studio and validator are also available under
+`@automagik/bots-dsh/pet-studio` and its `/validator` subpath.
+
 ## Where it bakes
 
 `<bots home>/pets/<character>-<colour>/`. The bots home is `--home`, else what the Bot team's

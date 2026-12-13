@@ -14,6 +14,12 @@
   },
   "license": "Apache-2.0",
   "type": "module",
+  "exports": {
+    ".": "./src/bake.js",
+    "./validator": "./src/validator.js",
+    "./pet-studio": "./src/pet-studio.js",
+    "./package.json": "./package.json"
+  },
   "bin": {
     "automagik-pets": "bin/automagik-pets.js"
   },

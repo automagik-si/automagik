@@ -1,8 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Worker } from 'node:worker_threads'
-import { PROMPT_MAX } from '../imagegen.js'
+import { LIMIT_MESSAGE, entries, writeDraftFile, writePrivate } from './draft-files.js'
+import { composeInWorker, matteInWorker } from './worker.js'
+import { DRAFT_LIMITS, PROMPT_MAX } from './constants.js'
 import { validStudioManifest } from '../pets.js'
 import { BAD_BACKGROUND } from './compose.js'
 import { chooseChroma, conceptPrompt, refinePrompt, sheetPrompt } from './prompts.js'
@@ -15,8 +16,7 @@ import { ACP_READERS, READ_CHECK_MS, cleanBrief, connected, createStudioReader, 
 
 const DRAFT_ID = /^d-[a-z0-9]{16}$/
 const DRAFT_AGE = 7 * 24 * 60 * 60 * 1000
-const REF_LIMIT = 4
-const LIMIT_MESSAGE = 'This draft has reached its 64 MiB storage limit.'
+const REF_LIMIT = DRAFT_LIMITS.references
 const REF_MESSAGE = 'Use a PNG reference up to 4 MiB, 2048 pixels per side and 4 megapixels.'
 const WINDOW_CHANGED = 'This draft belongs to another window.'
 const CANCELLED = 'The drawing was stopped.'
@@ -26,7 +26,7 @@ const SOURCES_UNAVAILABLE = 'The drawing sources could not be read. Try again.'
 const CATALOG_CHECK_MS = 20_000
 const QUICK_PART_MS = 750
 const JOB_PHASES = new Set(['queued', 'drawing', 'cutting-out', 'animating', 'checking'])
-export const DRAFT_LIMITS = Object.freeze({ drafts: 5, bytes: 64 * 1024 * 1024, references: REF_LIMIT, referenceBytes: REFERENCE_BYTES })
+export { DRAFT_LIMITS, composeInWorker }
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const json = value => Buffer.from(JSON.stringify(value) + '\n')
@@ -41,79 +41,6 @@ function abortable(work, signal) {
     else signal.addEventListener('abort', stop, { once: true })
     work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
   })
-}
-
-async function imageWorker(input, { signal, onPhase = () => {} }) {
-  signal?.throwIfAborted()
-  const worker = new Worker(new URL('./compose-worker.js', import.meta.url), {
-    resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 64 },
-  })
-  try {
-    const work = new Promise((resolve, reject) => {
-      worker.on('message', message => {
-        if (message.phase) onPhase(message.phase)
-        else if (message.error) reject(refuse(message.error))
-        else resolve(message)
-      })
-      worker.once('error', reject)
-      worker.once('exit', () => reject(refuse(ASSEMBLY_FAILED)))
-      worker.postMessage(input)
-    })
-    return await (signal ? abortable(work, signal) : work)
-  } catch (error) {
-    if (signal?.aborted) throw signal.reason
-    throw currentError(error, ASSEMBLY_FAILED)
-  } finally {
-    await worker.terminate()
-  }
-}
-
-export async function composeInWorker(input, options = {}) {
-  const { sheet, sleep, report } = await imageWorker(input, options)
-  return { sheet: Buffer.from(sheet), sleep: Buffer.from(sleep), report }
-}
-
-async function matteInWorker(base, baseKey, { signal, maxSide = 512, byteLimit = BOARD_BYTES } = {}) {
-  const { png } = await imageWorker({ mode: 'matte', base, baseKey, maxSide, byteLimit }, { signal })
-  return Buffer.from(png)
-}
-
-async function entries(path) {
-  try { return await readdir(path, { withFileTypes: true }) } catch (error) {
-    if (error?.code !== 'ENOENT') throw error
-    return []
-  }
-}
-
-async function fileBytes(path) {
-  try { return (await lstat(path)).size } catch (error) {
-    if (error?.code !== 'ENOENT') throw error
-    return 0
-  }
-}
-
-async function diskBytes(path) {
-  let size = 0
-  for (const entry of await entries(path)) {
-    const file = join(path, entry.name)
-    size += entry.isDirectory() ? await diskBytes(file) : await fileBytes(file)
-  }
-  return size
-}
-
-async function writePrivate(file, bytes) {
-  const stage = file + '.' + randomUUID() + '.tmp'
-  try {
-    await writeFile(stage, bytes, { mode: 0o600, flag: 'wx' })
-    await rename(stage, file)
-  } finally {
-    await rm(stage, { force: true })
-  }
-}
-
-async function writeDraftFile(dir, file, bytes) {
-  if (await diskBytes(dir) + bytes.length - await fileBytes(file) > DRAFT_LIMITS.bytes) throw refuse(LIMIT_MESSAGE)
-  await writePrivate(file, bytes)
 }
 
 const draftFile = dir => join(dir, 'draft.json')

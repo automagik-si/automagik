@@ -33,7 +33,42 @@ function parse(argv) {
   return options
 }
 
+async function validate(argv) {
+  const json = argv.includes('--json')
+  const options = { requireSleep: true }
+  const positional = []
+  const usage = () => {
+    const error = 'usage: automagik-pets validate <dir> [--id <id>] [--require-frames] '
+      + '[--no-require-sleep] [--strict-layout] [--verify-pixels] [--json]'
+    if (json) console.log(JSON.stringify({ ok: false, error }))
+    else console.error(error)
+    return 2
+  }
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--json') continue
+    if (arg === '--id') {
+      const id = argv[++i]
+      if (!id || id.startsWith('-')) return usage()
+      options.expectedId = id
+    } else if (arg === '--require-frames') options.requireFrames = true
+    else if (arg === '--no-require-sleep') options.requireSleep = false
+    else if (arg === '--strict-layout') options.strictLayout = true
+    else if (arg === '--verify-pixels') options.verifyPixels = true
+    else if (arg.startsWith('-')) return usage()
+    else positional.push(arg)
+  }
+  if (positional.length !== 1) return usage()
+  const { validateCodexV2PetFolder } = await import('../src/validator.js')
+  const result = await validateCodexV2PetFolder(positional[0], options)
+  if (json) console.log(JSON.stringify(result))
+  else if (result.ok) console.log(result.dir)
+  else for (const { path, message } of result.errors) console.error(path, message)
+  return result.ok ? 0 : 1
+}
+
 async function main(argv) {
+  if (argv[0] === 'validate') return validate(argv.slice(1))
   const options = parse(argv)
   const say = (result, human) => {
     if (options.json) process.stdout.write(`${JSON.stringify(result)}\n`)
