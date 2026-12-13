@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { HANDOFF_ACK } from '../src/host/constants.js'
 import { ACP_PROVENANCE, foldCalls } from '../src/host/usage.js'
 import { ACP_PART_PROVENANCE } from '../src/shared/usage-stats.js'
 import { summarize, RANGES, tokensUnreported } from '../src/client/usage-data.js'
@@ -527,7 +528,7 @@ test('a mark an older host still open on the file moved is not trusted: the log 
   db.prepare('INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0)').run(key, 's-w', time, 'acp-claude', 'sonnet', 'turn')
   db.prepare("INSERT INTO usage_details (key, session_id, request_id, turn_id, attempt_id, turn, step, retry_ordinal, provenance) VALUES (?, ?, ?, ?, ?, 2, 3, 0, 'unknown')").run(key, 's-w', `r${key}`, 't2', `a${key}`)
   db.prepare("UPDATE marks SET through = ?, fold = ? WHERE session = 's-w'").run(full.length - 1, JSON.stringify({ provider: 'acp-claude', model: 'sonnet' }))
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 6)
   db.close()
 
   const second = usageHost(home, logs)
@@ -754,4 +755,75 @@ test('Bot Advanced Stats\' last request is the step that sent the latest prompt,
     }
   }
   assert.deepEqual(wrong, [])
+})
+
+const userMessage = (source, text) => ({ type: 'user/message', data: { role: 'user', source, content: [{ type: 'text', text }] } })
+const bareHandoff = userMessage({ kind: 'bot', role: 'handoff', handoff: true }, 'Handoff package')
+
+test('an ACP handoff turn Omni answers itself with HANDOFF_ACK adds no attempt or call', async (t) => {
+  const time = Date.now() - HOUR
+  const ack = (turn, step) => {
+    const event = settled(turn, step, { time })
+    event.data.message.content = [{ type: 'text', text: HANDOFF_ACK }]
+    event.data.message.source = { provider: 'acp-claude', model: 'sonnet' }
+    return event
+  }
+  const log = [
+    turnStart(1), stepStart(1, 1),
+    bareHandoff, userMessage({ kind: 'runtime-context' }, 'Runtime context'),
+    header('acp-claude', 'sonnet'), ack(1, 1),
+    turnStart(2), stepStart(2, 2),
+    record('acp-claude', 'run-h', 1, 'per-prompt', acpTokens(120, 45, 30, 10), time),
+    ack(2, 2),
+  ].map((event, seq) => ({ ...event, seq }))
+
+  const cut = log.findIndex(event => event.type === 'assistant/message')
+  const from = JSON.parse(JSON.stringify(foldCalls(log.slice(0, cut)).state))
+  const local = foldCalls([log[cut]], from)
+  assert.deepEqual(local.rows, [])
+  assert.deepEqual(local.state.prompt, { open: true })
+
+  const { rows } = foldCalls(log.slice(cut + 1), local.state)
+  assert.deepEqual(rows.map(fields), [['2:acp', 'acp-claude', 'sonnet', 120, 30, 10, 45]])
+  assert.equal(rows[0].provenance, ACP_PROVENANCE)
+  assert.equal(rows[0].totalTokens, 205)
+  assert.equal(rows[0].outcome, 'message')
+  const send = log.find(event => event.type === 'step/start' && event.data.turn === 2)
+  assert.deepEqual([rows[0].step, rows[0].sourceSeq], [send.data.step, send.seq])
+
+  const home = homeFor(t)
+  const host = usageHost(home, { 's-w': log.map(event => ({ ...event })) })
+  try {
+    const view = await host.rt.usageView({ timeZone: 'UTC' })
+    assert.deepEqual(byOwnerModel(view), { 'Writer/acp-claude/sonnet': [120, 30, 10, 45, 1, 0] })
+    const stats = (await host.rt.usageStats('w')).scopes
+    assert.deepEqual(
+      [stats.bot.allIn.attempts, stats.bot.allIn.input, stats.bot.allIn.cacheRead, stats.bot.allIn.cacheWrite, stats.bot.allIn.output],
+      [1, 120, 30, 10, 45],
+    )
+  } finally {
+    host.close()
+  }
+})
+
+test('a real ACP echo of HANDOFF_ACK counts before and after a late record', () => {
+  const ordinary = userMessage({ kind: 'user' }, HANDOFF_ACK)
+  const late = record('acp-claude', 'run-late', 1, 'per-prompt', acpTokens(3, 4, 0, 0))
+  Object.assign(late.data, { turn: 1, step: 1 })
+  const cases = [
+    { openers: [ordinary, bareHandoff], tool: false },
+    { openers: [bareHandoff], tool: true },
+  ]
+
+  for (const { openers, tool } of cases) {
+    const echo = settled(1, 1, { tool })
+    echo.data.message.content.unshift({ type: 'text', text: HANDOFF_ACK })
+    const first = foldCalls([header('acp-claude', 'sonnet'), turnStart(1), stepStart(1, 1), ...openers, echo])
+    assert.deepEqual(first.rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', null, null, null, null]])
+    assert.deepEqual([first.rows[0].provenance, first.rows[0].outcome], [ACP_PROVENANCE, 'message'])
+
+    const rest = foldCalls([turnStart(2), late], first.state)
+    assert.deepEqual(rest.rows.map(fields), [['1:acp', 'acp-claude', 'sonnet', 3, 0, 0, 4]])
+    assert.deepEqual([rest.rows[0].provenance, rest.rows[0].outcome], [ACP_PROVENANCE, 'message'])
+  }
 })

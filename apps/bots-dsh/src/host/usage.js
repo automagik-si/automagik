@@ -18,10 +18,12 @@ import { join } from 'node:path'
 import { ACP_PART_PROVENANCE, normalizeUsage, buildUsageStatsIterated, scopeFromAggregates, usageStatsResult } from '../shared/usage-stats.js'
 import { stableCacheKey } from './cache-key.js'
 import { isPrefixReusableCompaction } from './cache-prefix.js'
+import { HANDOFF_ACK, SOURCE_KIND } from './constants.js'
 import { serviceOf } from './services.js'
+import { opensTurn } from './turns.js'
 
-// 5: an ACP turn is one row with its prompt records' tokens (#2229), so every log is read again.
-const LEDGER_VERSION = 5
+// 6: an ACP handoff turn Omni answers itself is no call (#2229), so every log is read again.
+const LEDGER_VERSION = 6
 const PAGE_MESSAGES = 2_000
 const PAGE_TIMEOUT_MS = 20_000
 const SCAN_TIMEOUT_MS = 180_000
@@ -151,6 +153,8 @@ export function foldCalls(events, from = {}) {
   const state = {
     provider: from.provider ?? '', model: from.model ?? '', retry: from.retry ?? null,
     ...(Number.isSafeInteger(from.turn) ? { turn: from.turn, step: Number.isSafeInteger(from.step) ? from.step : null } : {}),
+    // Only evidence about the current batch, as classified by the local handoff reply in parts.js.
+    ...(from.openerBatch === 'bare-handoff' || from.openerBatch === 'disqualified' ? { openerBatch: from.openerBatch } : {}),
     // A copy: the fold changes its ACP turn in place, and the caller's state is never changed.
     ...(from.acp && typeof from.acp === 'object' ? { acp: structuredClone(from.acp) } : {}),
     // The ACP turns before it a late record can still reach, kept across scans as the turn is.
@@ -248,11 +252,28 @@ export function foldCalls(events, from = {}) {
         if (state.turn !== before && Number.isSafeInteger(before) && state.sends?.turn === before && state.acp?.turn === before) state.acp.sends = { ...state.sends }
         // A turn's first step sends its prompt, and so does the first step after a prompt ended;
         // a step after a mirrored tool goes on with the prompt already sent.
-        if (event.type === 'turn/start' || state.turn !== before) state.prompt = { open: true }
+        if (event.type === 'turn/start' || state.turn !== before) {
+          state.prompt = { open: true }
+          delete state.openerBatch
+        }
         if (event.type === 'step/start' && (state.prompt === undefined || state.prompt.open)) send(seqOf(event))
         else if (event.type === 'step/start' && Number.isSafeInteger(state.step)) note(seqOf(event))
         break
       }
+      case 'user/message': {
+        if (state.openerBatch === 'disqualified') break
+        const source = data.source
+        if (source?.role === 'handoff-note') state.openerBatch = 'disqualified'
+        else if (opensTurn(data)) {
+          state.openerBatch = source.kind === SOURCE_KIND && source.handoff === true && source.resume !== true
+            ? 'bare-handoff'
+            : 'disqualified'
+        }
+        break
+      }
+      case 'tool/result':
+        delete state.openerBatch
+        break
       case ACP_USAGE_RECORD: {
         if (event.ignorable !== true) break
         const late = lateTurn(data)
@@ -339,13 +360,23 @@ export function foldCalls(events, from = {}) {
           state.earlier = []
           state.sends = undefined
           state.prompt = { open: true }
+          delete state.openerBatch
         }
         break
       case 'assistant/message':
       case 'assistant/attempt': {
+        const bareHandoff = event.type === 'assistant/message' && state.openerBatch === 'bare-handoff'
+        if (event.type === 'assistant/message') delete state.openerBatch
         if (!Number.isSafeInteger(data.turn) || !Number.isSafeInteger(data.step)) break
         const provider = data.message?.source?.provider ?? state.provider
         if (isAcp(provider)) {
+          const content = data.message?.content
+          if (bareHandoff && state.acp?.turn !== data.turn && Array.isArray(content) && content.length === 1
+            && content[0]?.type === 'text' && content[0].text === HANDOFF_ACK) {
+            // Omni answered locally. The next real step opens its own ACP prompt.
+            state.prompt = { open: true }
+            break
+          }
           const acp = acpAt(data.turn, data.step, time)
           Object.assign(acp, { provider, model: data.message?.source?.model ?? state.model, seq: event.seq ?? acp.seq })
           if (event.type === 'assistant/message') acp.outcome = data.interrupted ? 'interrupted' : 'message'
@@ -355,7 +386,7 @@ export function foldCalls(events, from = {}) {
           // each prompt the agent got, with no counts when it reported none.
           // A step that ends with no mirrored tool call ends its prompt, record or not: the next
           // step (or a retry) sends a new one.
-          if (!(data.message?.content ?? []).some(block => block?.type === 'tool-call')) state.prompt = { open: true }
+          if (!(content ?? []).some(block => block?.type === 'tool-call')) state.prompt = { open: true }
           for (const row of acpRows(acp)) rows.set(row.key, row)
           break
         }

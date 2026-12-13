@@ -254,7 +254,7 @@ test('additive v2 migration preserves auxiliary history/owners/kinds with legacy
   assert.equal(after.prepare('SELECT COUNT(*) AS n FROM calls').get().n, 1)
   assert.equal(after.prepare('SELECT kind FROM kinds WHERE session = ?').get('s').kind, 'group')
   // The store version after the merge: Automagik's and v0.3.6's additions together.
-  assert.equal(after.prepare('PRAGMA user_version').get().user_version, 5)
+  assert.equal(after.prepare('PRAGMA user_version').get().user_version, 6)
   after.close()
 })
 

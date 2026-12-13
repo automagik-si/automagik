@@ -372,7 +372,7 @@ test('usage v4 upgrades both v3 schemas, preserving details and live rows, and m
     await runtime.call('usage', { timeZone: 'Asia/Shanghai' })
     const { DatabaseSync } = await import('node:sqlite')
     const db = new DatabaseSync(join(home, 'usage.sqlite'))
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 6)
     assert.equal(db.prepare('SELECT live, input, output FROM calls WHERE key = ?').get('live-1').live, 1)
     // A mark is a cursor over the Session's log, not a record: the upgrade resets it and the replay makes it
     // again, with the listed column in both shapes. An open Session is unsealed, so its watermark is empty.
