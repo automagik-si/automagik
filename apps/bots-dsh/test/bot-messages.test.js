@@ -1662,6 +1662,8 @@ test('replies that arrive while the Bot is working wait and then share one turn'
   emit('a', 'turn/start', { turn: 1 })
   const first = rt.deliver({ fromId: 'b', toId: 'a', role: 'reply', text: 'first answer', exchangeId: 'r1', replyTo: 'q1' })
   const second = rt.deliver({ fromId: 'b', toId: 'a', role: 'reply', text: 'second answer', exchangeId: 'r2', replyTo: 'q2' })
+  // The exchange must reach disk before delivery resolves its Agent.
+  await settled(() => agents.has('a'))
   await delay(60)
   assert.equal(agents.get('a').calls.length, 0)
   emit('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -1703,6 +1705,8 @@ test('replies waiting for a busy Bot reach its new part after a part switch', as
   emit('a', 'turn/start', { turn: 1 })
   const first = rt.deliver({ fromId: 'b', toId: 'a', role: 'reply', text: 'first answer', exchangeId: 'r1', replyTo: 'q1' })
   const second = rt.deliver({ fromId: 'b', toId: 'a', role: 'reply', text: 'second answer', exchangeId: 'r2', replyTo: 'q2' })
+  // The exchange must reach disk before delivery resolves its Agent.
+  await settled(() => agents.has('a'))
   await delay(60)
   assert.equal(agents.get('a').calls.length, 0)
   // The switch moves the Bot's chat to 'a2' the way parts.js does, then ends the old turn.

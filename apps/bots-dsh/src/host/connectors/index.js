@@ -3,7 +3,7 @@
 // gateway (gateway.js), so every Bot gets mcp__<id>__* tools while credentials
 // stay Omni secrets that never reach the mcp-client config. OAuth sign-in is
 // in oauth.js, the service list in catalog.js, mail in mail/.
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { homedir, platform } from 'node:os'
@@ -95,7 +95,7 @@ export async function signIn(token, { api = 'https://api.github.com', fetch: req
   try {
     response = await request(`${api.replace(/\/$/, '')}/user`, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'automagik-bots', 'X-GitHub-Api-Version': '2022-11-28' },
-      signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+      redirect: 'error', signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
     })
   } catch {
     throw refusal('Could not reach GitHub')
@@ -121,11 +121,10 @@ export function install(rt) {
   const gateways = { gw: null }
   // The login gh is signed in to on this machine (never its token): { login, at, probing }.
   const local = { login: null, at: 0, probing: null }
-  const pluginP = { p: null }
 
   const customEntry = (id, custom) => {
     const stdio = custom.command === undefined ? undefined : normalizeStoredCommand(custom)
-    return { id, name: custom.name, category: 'custom', about: custom.url ?? stdio?.about ?? '', auth: { kind: 'custom' }, custom, stdio }
+    return { id, name: custom.name, category: 'custom', about: parseConnectorUrl(custom.url)?.origin ?? stdio?.about ?? '', auth: { kind: 'custom' }, custom, stdio }
   }
   const entries = () => {
     const list = CATALOG.filter(entry => entry.id !== 'github' || options !== null).map(entry => withGitHubApp(entry))
@@ -152,7 +151,8 @@ export function install(rt) {
   }
   const reason = (error, mask = rt.connectorDiagnosticRedactor()) => {
     const text = [error, error?.cause].filter(Boolean).map(part => String(part?.message ?? part)).join(': ') || 'error'
-    return (mask?.(text) ?? text).slice(0, 300)
+    const safe = gateways.gw ? text.replaceAll(gateways.gw.nonce, '[redacted]') : text
+    return (mask?.(safe) ?? safe).slice(0, 300)
   }
   const checkCredentials = (entry) => {
     if (rt.connectorCredentialsUnavailable(entry?.custom)) throw refusal(CREDENTIAL_UNAVAILABLE)
@@ -234,16 +234,6 @@ export function install(rt) {
     return gateways.gw
   }
 
-  const loadMcpPlugin = async () => {
-    pluginP.p ??= (async () => {
-      const loader = ctx.get?.('loader')
-      if (typeof loader?.import !== 'function') throw refusal('This DSH cannot load connectors')
-      const mod = await loader.import(MCP_CLIENT)
-      return loader.unwrapExports?.(mod) ?? mod?.default ?? mod
-    })()
-    return pluginP.p
-  }
-
   const resolveRefs = (value) => String(value).replace(CONNECTOR_SECRET_REF, (_match, name) => {
     const unavailable = rt.secretSourceReason(name)
     if (unavailable !== undefined) throw refusal(unavailable)
@@ -261,44 +251,87 @@ export function install(rt) {
       const args = checkedArguments(stdio.args)
       const env = {}
       for (const [key, raw] of Object.entries(entry.custom.env ?? {})) env[key] = resolveRefs(raw)
-      return { transport: 'stdio', serverName: id, command, args, env }
+      return { transport: 'stdio', command, args, env }
     }
     const gw = await gateway()
-    return { transport: 'streamable-http', serverName: id, url: gw.urlFor(id), headers: gw.headers() }
+    return { transport: 'streamable-http', url: gw.urlFor(id), headers: gw.headers() }
   }
 
   const unmount = async (id) => {
     const mount = mounts.get(id)
     mounts.delete(id)
-    try { await mount?.fiber?.dispose() } catch {}
+    try { await mount?.dispose?.() } catch {}
   }
 
-  async function mountOne(entry) {
-    if (stopped) return
+  // Only a live registration can settle a request. Never forward server diagnostics
+  // from the shared fleet, or let a reconnect clear a gateway sign-in failure.
+  function connectionChanged(id, status) {
+    const mount = mounts.get(id)
+    if (!mount || stopped || pendings.has(id) || statuses.get(id) === CUSTOM_AUTH_ERROR
+      || statuses.get(id)?.state === 'needs-sign-in') return
+    if (status.state === 'connected') {
+      mount.tools = status.toolCount
+      statuses.delete(id)
+      return settleRequests(id).catch(error => rt.warn('omni-ui: connector %s settle failed: %s', id, reason(error)))
+    }
+    statuses.set(id, ['connecting', 'reconnecting'].includes(status.state)
+      ? { state: 'connecting' } : { state: 'error', error: 'The MCP server could not connect.' })
+  }
+  ctx.on('mcp-manager/status', (id, status) => {
+    if (mounts.get(id)?.manager) return connectionChanged(id, status)
+  })
+
+  async function mountOne(entry, retry) {
     const { id, stdio } = entry
     let fp
-    let mask = rt.connectorDiagnosticRedactor()
+    const mask = rt.connectorDiagnosticRedactor()
     const attachment = needsVault(entry) ? rt.vaultAttachment() : undefined
+    const stale = () => stopped || attachment?.signal.aborted || !hasCredential(id)
     try {
-      // Remote credentials live in the gateway and can rotate without a remount.
+      if (stale()) return
       const config = await configFor(entry)
-      fp = JSON.stringify(config)
-      if (mounts.get(id)?.fp === fp) return
+      // Don't retain resolved stdio secrets in the reconciliation key.
+      fp = createHash('sha256').update(JSON.stringify(config)).digest('hex')
+      const current = mounts.get(id)
+      if (current?.fp === fp) {
+        if (!retry) return
+        if (current.manager) {
+          statuses.set(id, { state: 'connecting' })
+          await current.manager.restart(id)
+          return
+        }
+      }
       await unmount(id)
+      if (stale()) return
       statuses.set(id, { state: 'connecting' })
-      const plugin = await loadMcpPlugin()
-      if (stopped || attachment?.signal.aborted || !hasCredential(id)) return
-      mask = rt.connectorDiagnosticRedactor()
-      const fiber = ctx.plugin(plugin, { ...config, failOnStartupError: true })
-      const mount = { fp, fiber }
+      // The manager expands DSH credential templates. Only give it our loopback
+      // endpoint and nonce. A Bot command needs literal argv and a private env.
+      const manager = !stdio && ctx.get?.('mcpManager')
+      if (manager) {
+        const dispose = manager.register(id, config)
+        mounts.set(id, { fp, manager, dispose })
+        return
+      }
+      const input = { ...config, serverName: id, failOnStartupError: true }
+      const host = ctx.get?.('mcpClientHost')
+      let instance
+      if (host) {
+        instance = host.mount(host.validate({ ...input, expandTemplates: false }, ['connectors', id]))
+      } else {
+        // Minimal profiles without the fleet can still supply the client directly.
+        const loader = ctx.get?.('loader')
+        if (!loader?.import) throw refusal('This DSH cannot load connectors')
+        const mod = await loader.import(MCP_CLIENT)
+        if (stale()) return
+        const fiber = ctx.plugin(loader.unwrapExports?.(mod) ?? mod.default ?? mod, input)
+        instance = { ready: fiber.await(), dispose: () => fiber.dispose() }
+      }
+      const mount = { fp, dispose: () => instance.dispose() }
       mounts.set(id, mount)
-      await fiber.await()
-      if (stopped || mounts.get(id) !== mount) return
-      if (statuses.get(id) === CUSTOM_AUTH_ERROR) return
-      statuses.delete(id)
-      await settleRequests(id).catch(error => rt.warn('omni-ui: connector %s settle failed: %s', id, reason(error)))
+      await instance.ready
+      if (!stale() && mounts.get(id) === mount) await connectionChanged(id, { state: 'connected' })
     } catch (error) {
-      if (attachment?.signal.aborted) return
+      if (stopped || attachment?.signal.aborted) return
       await unmount(id)
       if (fp !== undefined) mounts.set(id, { fp })
       if (statuses.get(id) !== CUSTOM_AUTH_ERROR) {
@@ -308,20 +341,12 @@ export function install(rt) {
     }
   }
 
-  async function reconcile() {
-    for (const id of mounts.keys()) {
-      if (!hasCredential(id)) await unmount(id)
-    }
-    for (const entry of entries()) {
-      if (entry.id === 'mail' || !hasCredential(entry.id)) continue
-      await mountOne(entry)
-    }
-  }
-  const sync = (force = false) => {
+  const sync = retry => {
     queue = queue.then(async () => {
-      if (force === true) { for (const id of mounts.keys()) await unmount(id) }
-      else if (typeof force === 'string') await unmount(force)
-      await reconcile()
+      for (const id of mounts.keys()) if (!hasCredential(id)) await unmount(id)
+      for (const entry of entries()) {
+        if (entry.id !== 'mail' && hasCredential(entry.id)) await mountOne(entry, retry === entry.id)
+      }
     }).catch(error => rt.warn('omni-ui: connectors: %s', reason(error)))
     return queue
   }
@@ -373,7 +398,7 @@ export function install(rt) {
   async function readAccount(id, entry, token) {
     if (entry.whoami === undefined) return undefined
     if (id === 'github') return (await signIn(token, { api: options.api })).login
-    const response = await fetch(entry.whoami.url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) })
+    const response = await fetch(entry.whoami.url, { redirect: 'error', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) })
     if (!response.ok) return undefined
     const body = await response.json().catch(() => ({}))
     return typeof body?.[entry.whoami.field] === 'string' ? body[entry.whoami.field] : undefined
@@ -477,7 +502,7 @@ export function install(rt) {
       const tokens = await oauth.exchange(pending.discovery, pending.clientInformation, { code: result.code, codeVerifier: pending.codeVerifier, redirectUri: pending.redirectUri, iss: result.iss ?? undefined })
       endPending(id)
       await finishTokens(id, entry, tokens)
-      await sync(true)
+      await sync(id)
     } catch (error) {
       endPending(id, { state: 'error', error: reason(error) })
     }
@@ -497,7 +522,7 @@ export function install(rt) {
           await writeSecret(GITHUB_SECRET, step.token, 'GitHub connector')
           const account = await readAccount(id, entry, step.token).catch(() => undefined)
           await saveState(id, { account, connectedAt: Date.now() })
-          await sync(true)
+          await sync(id)
           return
         }
         if (step.state === 'error') {
@@ -733,43 +758,20 @@ export function install(rt) {
     ]
     return files
   }
-  const importScan = async () => {
-    const found = []
-    for (const file of importFiles()) {
+  // The native importer owns Claude Code and Codex. These desktop apps
+  // store headers and environment values that must stay in the Bot vault.
+  async function* importEntries() {
+    for (const { path, key, source } of importFiles()) {
       let parsed
-      try { parsed = JSON.parse(await readFile(file.path, 'utf8')) } catch { continue }
-      const servers = parsed?.[file.key]
-      if (servers === null || typeof servers !== 'object' || Array.isArray(servers)) continue
+      try { parsed = JSON.parse(await readFile(path, 'utf8')) } catch { continue }
+      const servers = parsed?.[key]
+      if (!servers || typeof servers !== 'object' || Array.isArray(servers)) continue
       for (const [name, spec] of Object.entries(servers)) {
-        if (spec === null || typeof spec !== 'object') continue
+        if (!spec || typeof spec !== 'object') continue
         const url = importUrl(spec)
-        const command = typeof spec.command === 'string' ? spec.command : undefined
-        if (url === undefined && command === undefined) continue
-        found.push({
-          source: file.source,
-          name,
-          ...(url !== undefined ? { url } : { command, args: Array.isArray(spec.args) ? spec.args.filter(arg => typeof arg === 'string') : [] }),
-          envNames: Object.keys(spec.env ?? {}),
-          headersNames: Object.keys(spec.headers ?? {}),
-        })
+        if (url !== undefined || typeof spec.command === 'string') yield { source, name, url, spec }
       }
     }
-    return found
-  }
-  const importPick = async (items) => {
-    const scanned = await importScan()
-    const wanted = new Set((Array.isArray(items) ? items : []).map(item => `${item?.source ?? ''}:${item?.name ?? ''}`))
-    const picked = []
-    for (const file of importFiles()) {
-      let parsed
-      try { parsed = JSON.parse(await readFile(file.path, 'utf8')) } catch { continue }
-      const servers = parsed?.[file.key] ?? {}
-      for (const [name, spec] of Object.entries(servers)) {
-        if (!wanted.has(`${file.source}:${name}`) || spec === null || typeof spec !== 'object') continue
-        if (scanned.some(entry => entry.source === file.source && entry.name === name)) picked.push({ name, spec, url: importUrl(spec) })
-      }
-    }
-    return picked
   }
 
   // --- view & endpoints ---------------------------------------------------
@@ -792,9 +794,8 @@ export function install(rt) {
       ...(status?.error !== undefined ? { error: status.error } : {}),
       account: saved?.account ?? (id => id === 'github' ? saved?.login : undefined)(entry.id) ?? null,
       ...(remote && connected && entry.auth.kind !== 'none' ? { readOnly: saved?.readOnly === true } : {}),
-      ...(remote && connected && (entry.auth.kind === 'oauth' || entry.auth.kind === 'key') ? { readOnly: saved?.readOnly === true } : {}),
       offFor: saved?.offFor ?? [],
-      tools: gateways.gw?.toolCount?.(entry.id) ?? 0,
+      tools: mounts.get(entry.id)?.tools ?? gateways.gw?.toolCount?.(entry.id) ?? 0,
       ...(entry.custom !== undefined ? { custom: true } : {}),
       ...(pendings.has(entry.id) ? { pending: pendings.get(entry.id).row } : {}),
       ...(localLogin ? { local: { login: localLogin } } : {}),
@@ -915,7 +916,7 @@ export function install(rt) {
       statuses.delete(entry.id)
       await rt.loadSecrets()
       rt.retryConnectorCredentials()
-      await sync(true)
+      await sync(entry.id)
       return connectorsView()
     },
     async 'connector-cancel'(body) {
@@ -990,7 +991,7 @@ export function install(rt) {
         CONNECTOR_IDS.add(id)
         state.connectors = { ...state.connectors, [id]: row }
       } })
-      await sync(true)
+      await sync()
       return connectorsView()
     },
     async 'connector-remove'(body) {
@@ -1000,39 +1001,37 @@ export function install(rt) {
       return connectorsView()
     },
     async 'connector-import-scan'() {
-      return importScan()
+      const found = []
+      for await (const { source, name, spec } of importEntries()) {
+        // Even a command or URL can contain an inline key.
+        found.push({ source, name, envNames: Object.keys(spec.env ?? {}), headersNames: Object.keys(spec.headers ?? {}) })
+      }
+      return found
     },
     async 'connector-import'(body) {
       requireConnectorWrite()
-      const picked = await importPick(body.items)
+      const wanted = new Set((Array.isArray(body.items) ? body.items : []).map(item => `${item?.source}:${item?.name}`))
+      const picked = []
+      for await (const item of importEntries()) if (wanted.has(`${item.source}:${item.name}`)) picked.push(item)
       for (const { url } of picked) if (url !== undefined) checkAddress(url)
       const created = []
       for (const { name, spec, url } of picked) {
         const taken = new Set(Object.keys(state.connectors ?? {}))
         const id = customId(name, taken)
-        const custom = { name }
-        if (url !== undefined) {
-          custom.url = url
-          custom.headers = {}
-          for (const [header, raw] of Object.entries(spec.headers ?? {})) {
-            const secretName = envSecretOf(id, `HEAD_${header}`)
-            await writeSecret(secretName, String(raw), `${name} connector`)
-            custom.headers[header] = `$DSH_SECRET_${secretName}`
-          }
-        } else if (typeof spec.command === 'string') {
-          custom.command = spec.command
-          custom.args = Array.isArray(spec.args) ? spec.args.map(String) : []
-          custom.env = {}
-          for (const [envName, raw] of Object.entries(spec.env ?? {})) {
-            const secretName = envSecretOf(id, envName)
-            await writeSecret(secretName, String(raw), `${name} connector`)
-            custom.env[envName] = `$DSH_SECRET_${secretName}`
-          }
-        } else continue
+        const remote = url !== undefined
+        const kind = remote ? 'headers' : 'env'
+        const fields = {}
+        const custom = remote ? { name, url, headers: fields }
+          : { name, command: spec.command, args: Array.isArray(spec.args) ? spec.args.map(String) : [], env: fields }
+        for (const [key, raw] of Object.entries(spec[kind] ?? {})) {
+          const secretName = envSecretOf(id, remote ? `HEAD_${key}` : key)
+          await writeSecret(secretName, String(raw), `${name} connector`)
+          fields[key] = `$DSH_SECRET_${secretName}`
+        }
         await saveState(id, { custom, connectedAt: Date.now() })
         created.push(id)
       }
-      await sync(true)
+      await sync()
       return { view: connectorsView(), created }
     },
     async 'connector-request-cancel'(body) {
@@ -1073,8 +1072,7 @@ export function install(rt) {
       for (const pending of pendings.values()) if (pending.timer !== undefined) clearTimeout(pending.timer)
       for (const pending of pendings.values()) pending.listener?.close()
       pendings.clear()
-      const closing = [...mounts.values()].map(mount => Promise.resolve().then(() => mount.fiber?.dispose()).catch(() => {}))
-      mounts.clear()
+      const closing = [...mounts.keys()].map(unmount)
       const gw = gateways.gw
       gateways.gw = null
       return Promise.all([...closing, gw?.close(), mailApi.dispose()])
