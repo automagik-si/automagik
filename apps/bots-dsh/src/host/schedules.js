@@ -1065,25 +1065,17 @@ export function install(rt) {
 
   // A fresh part takes over the earlier part's active tasks: each is created again on
   // the fresh Session before the old one goes, so a failure leaves it where it was.
-  async function moveSchedules(fromId, toId, { expected, only } = {}) {
+  async function moveSchedules(fromId, toId) {
     if (service === null) return
     const fromTainted = rt.isSessionTainted?.(fromId) === true
     // A task changes its target in place and keeps its next firing; a paused one
     // moves too, so it resumes in the Bot's current part.
-    const entries = (await service.catalog()).filter(entry => entry.status !== 'ended' && targetSessionOf(entry) === fromId)
-    if (expected !== undefined && JSON.stringify(entries.map(entry => entry.id).sort()) !== JSON.stringify(expected)) {
-      throw refusal('The schedules for this chat changed. Open Move to Hermes again.')
-    }
-    for (const entry of entries) {
-      if (only !== undefined && !only.includes(entry.id)) continue
+    for (const entry of await service.catalog()) {
+      if (entry.status === 'ended' || targetSessionOf(entry) !== fromId) continue
       if (fromTainted || entry.involvedSessionIds?.some(id => rt.isSessionTainted?.(id) === true)) {
         rt.markTaintedSchedule?.(entry.id, true)
       }
       await service.edit({ id: entry.id, action: 'update', patch: { target: { kind: 'session', sessionId: toId } } })
-    }
-    if (expected !== undefined) {
-      const targets = new Map((await service.catalog()).map(entry => [entry.id, targetSessionOf(entry)]))
-      if (expected.some(id => targets.get(id) !== toId)) throw refusal('A schedule could not be moved. Check the Bot’s schedules and try again.')
     }
   }
 
@@ -1164,7 +1156,6 @@ export function install(rt) {
   Object.assign(rt, {
     scheduleEndpoint: (endpoint, body) => endpoints[endpoint](body ?? {}),
     moveSchedules,
-    schedulesView,
     revokeNewSchedules,
   })
 }

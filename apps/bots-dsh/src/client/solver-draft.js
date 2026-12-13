@@ -40,9 +40,6 @@ export function solverLook({ looks = SOLVER_LOOKS, pets = [], random = Math.rand
 /** The avatar a look sends to create-bot, unchanged. */
 export const avatarOfLook = look => (look.pet ? { pet: look.pet } : { shape: look.shape })
 
-// A Hermes remote route reads its profile's own instructions, so the method never reaches it.
-export const isHermesRemote = ref => typeof ref === 'string' && ref.startsWith('hermes-remote/')
-
 // The agent a model runs on: a local agent's mark, else the provider.
 export const agentOf = (ref) => {
   const mark = markOf(ref)
@@ -50,8 +47,8 @@ export const agentOf = (ref) => {
 }
 export const modelOfBot = bot => bot?.model ?? bot?.appliedModel
 
-// Set up now (a key, a sign-in, a signed-in agent) and not a Hermes remote route.
-const usableModels = roster => (roster.models ?? []).filter(model => setUp(model) && !isHermesRemote(model.ref))
+// Set up now (a key, a sign-in, a signed-in agent).
+const usableModels = roster => (roster.models ?? []).filter(setUp)
 
 // The normal catalog keeps raw routes for existing callers. In this dialog an
 // affiliated alias shares the concrete row and only that row is offered.
@@ -70,13 +67,13 @@ export function solverStartModel(roster) {
   const claude = models.filter(model => markOf(model.ref) === 'acp-claude')
   const first = claude.find(model => model.ref === roster.prefs?.defaultBotModel) ?? claude.find(model => model.superseded !== true) ?? claude[0]
   if (first) return first.ref
-  return startModel({ ...roster, models: (roster.models ?? []).filter(model => !isHermesRemote(model.ref)) })
+  return startModel(roster)
 }
 
 /**
  * The reviewer choices for a Solver on `solverModel`, the default first:
  * a new reviewer on another model when one is set up; each existing Bot that may review (not a
- * Main Bot, no `kind`, on a set-up model other than the Solver's, not a Hermes remote route),
+ * Main Bot, no `kind`, on a set-up model other than the Solver's),
  * another agent first; and always, last, a fresh session. Never a "none".
  */
 export function reviewerChoices(roster, solverModel) {
@@ -92,7 +89,7 @@ export function reviewerChoices(roster, solverModel) {
   const bots = (roster.bots ?? []).filter((bot) => {
     const ref = modelOfBot(bot)
     return !mains.has(bot.id) && bot.kind === undefined && typeof ref === 'string'
-      && !isHermesRemote(ref) && refs.has(ref) && chosenIdentityOf(ref) !== identity
+      && refs.has(ref) && chosenIdentityOf(ref) !== identity
   })
   const away = bot => (agentOf(modelOfBot(bot)) !== agentOf(solverModel) ? 0 : 1)
   bots.sort((a, b) => away(a) - away(b) || a.name.localeCompare(b.name))

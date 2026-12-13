@@ -22,7 +22,6 @@ function parseBrief(text) {
 }
 
 export const connected = model => !model.needsKey && !model.needsSignIn && !model.needsAccount && !model.covered
-  && model.route?.connectedBy !== 'hermes-remote'
 
 const readerRank = row => row.reads ? 0 : row.pending ? 1 : 2
 export const orderReaders = rows => rows.sort((a, b) => readerRank(a) - readerRank(b))

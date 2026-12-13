@@ -23,7 +23,7 @@ const FULL = 'danger-full-access'
 const grants = ['task-start', 'route-policy']
 const models = [
   { ref: 'native-a/one' }, { ref: 'acp-codex/two' }, { ref: 'native-b/key', needsKey: true },
-  { ref: 'hermes-remote/h' }, { ref: 'native-b/ready-but-signed-out' }, { ref: 'acp-claude/x' },
+  { ref: 'native-b/ready-but-signed-out' }, { ref: 'acp-claude/x' },
   { ref: 'native-b/covered', covered: true },
   ...Array.from({ length: 21 }, (_, index) => ({ ref: `native-c/m${String(index).padStart(2, '0')}` })),
 ]
@@ -271,9 +271,8 @@ test('grant ordering, one awaited retry list and a real named retry, with legacy
     const refused = await h.execute('solver', { ...task, model })
     assert.match(refused, /is not in the list of models/)
     assert.match(refused, /Models you may name: acp-claude\/x, acp-codex\/two, native-a\/one, .* and 4 more\.$/)
-    assert.doesNotMatch(refused, /native-b|hermes-remote/)
+    assert.doesNotMatch(refused, /native-b/)
   }
-  assert.match(await h.execute('solver', { ...task, model: 'hermes-remote/h' }), /cannot run a task now/)
   assert.match(await h.execute('solver', { ...task, model: 'native-b/covered' }), /only through its coding CLI/)
   const result = await h.execute('solver', { ...task, model: 'acp-codex/two' })
   assert.match(result, /under your row\. It runs on acp-codex\/two\./)
@@ -406,8 +405,8 @@ test('equal opener cap persists, live room tasks narrow, and unproven or unappli
   assert.equal(h.rt.state.tasks[h.created.at(-1)].status, 'failed')
 })
 
-test('Full access admits only the same coding CLI and Remote Hermes cannot run an unnamed task', async t => {
-  const h = await fixture(t, { routePolicy: { default: ['native', 'acp', 'hermes-remote'] } })
+test('Full access admits only the same coding CLI', async t => {
+  const h = await fixture(t, { routePolicy: { default: ['native', 'acp'] } })
   const bot = h.rt.botOf('solver')
   await h.attach()
   for (const capability of grants) await h.grant('solver', capability)
@@ -417,10 +416,6 @@ test('Full access admits only the same coding CLI and Remote Hermes cannot run a
   const refused = await h.execute('solver', { ...task, model: 'native-a/one' })
   assert.match(refused, /Full access on its coding CLI/)
   assert.match(refused, /\nModels you may name: acp-claude\/x\.$/)
-  bot.model = 'hermes-remote/h'
-  assert.match(await h.execute('solver'), /hermes-remote\/h cannot run a task now/)
-  await h.grant('solver', 'route-policy', false)
-  assert.match(await h.execute('solver'), none)
   assert.deepEqual(h.created, [])
 })
 

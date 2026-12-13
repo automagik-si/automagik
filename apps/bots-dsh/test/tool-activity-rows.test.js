@@ -475,7 +475,7 @@ test('fake E2E ACP Claude: two mirror calls reach desktop and Pocket in order, t
   })
 })
 
-test('AT-5 mirrors on all other ACP routes, the remote route, and a successful bridge receipt', { timeout: 25_000 }, async t => {
+test('AT-5 mirrors on all other ACP routes and a successful bridge receipt', { timeout: 25_000 }, async t => {
   const observed = []
   for (const route of ['acp-codex', 'acp-antigravity', 'acp-omp', 'acp-hermes']) {
     const session = Session.create(route)
@@ -498,12 +498,9 @@ test('AT-5 mirrors on all other ACP routes, the remote route, and a successful b
       assert.deepEqual(safePocket(pocket(session.snapshotEvents(), turn => turn === 1)), [])
     }
   }
-  const remote = call(2, 'remote', 'remote_hermes_tool', { id: 'remote', title: marker, input: shellArgs })
-  observed.push(rowText(draw(remote)))
-  observed.push(safePocket(pocket([turnStart(0), personOpener(1), remote])))
   assert.deepEqual(observed, [
     ['Tool: read · notes.md'], ['Tool: list_bots'], ['Tool: read · notes.md'],
-    ['Tool: read · notes.md'], ['Tool: read · notes.md'], ['Tool: tool'], ['Tool: tool'],
+    ['Tool: read · notes.md'], ['Tool: read · notes.md'],
   ])
 })
 

@@ -1352,27 +1352,6 @@ test('D2U-2 a retained Session that moves to ACP while Phase B is queued keeps t
   assert.match(result.error.message, /role changed/)
 })
 
-test('D2T-2 settlement retains the written method and identifies the Remote Hermes route', async t => {
-  const f = await solverFixture(t)
-  const h = await f.start()
-  await h.ok('role-install', { id: 'solver' })
-  const bot = h.rt.state.bots[FIRST]
-  const text = bot.instructions
-  const waiting = { id: 'solver', role: bot.role, instructions: createHash('sha256').update(text).digest('hex') }
-  bot.waitingRole = waiting
-  h.agentOf(FIRST).model = { current: () => ({ provider: 'hermes-remote', model: 'attach' }) }
-  assert.deepEqual(await h.ok('role-attach', { id: FIRST, role: 'solver' }), { pending: true })
-  const saved = (await f.disk()).bots[FIRST]
-  assert.equal(saved.instructions, text)
-  assert.deepEqual(saved.waitingRole, waiting)
-  const runtime = (await h.ok('state')).roleRuntime[FIRST]
-  assert.equal(runtime.acp, false)
-  assert.match(runtime.promptWarning, /uses its Hermes profile's own instructions/)
-  assert.doesNotMatch(h.prompt(FIRST), solverPart)
-  const card = await mountRoleSettings(t, h, FIRST)
-  assert.match(card.text(), /uses its Hermes profile's own instructions/)
-})
-
 test('D2S a detached Solver turn never sends saved review material to a matching display name', async t => {
   const f = await solverFixture(t)
   const h = await f.start()

@@ -218,15 +218,6 @@ test('R9: Full access stays on an unserved coding CLI', { timeout }, async t => 
   assert.ok(b.warnings.some(warning => warning.includes('stays on it where it has Full access')))
 })
 
-test('R10: a carried Hermes route stays on its model', { timeout }, async t => {
-  const attach = { provider: 'hermes-remote', model: 'attach' }
-  const carried = { provider: 'hermes-remote', model: 'carried' }
-  const b = await bench(t, { model: ref(attach), served: [attach, carried] })
-  recordFailure(b.agent, { on: attach, backup: carried, notice: true })
-  assert.equal(await b.rt.keepsCarriedRoute(chatId, ref(attach)), true)
-  await leavesSelectionAlone(b)
-})
-
 test('R11: an existing live return is found by Session id', { timeout }, async t => {
   const b = await bench(t)
   recordFailure(b.agent)

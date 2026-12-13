@@ -234,7 +234,7 @@ test('never installed: Settings, FILL and feature writers cannot store or use va
   }), gate)
   const state = await h.state()
   assert.equal(state.secrets.find(row => row.name === savedName).unavailable, true)
-  assert.equal(h.rt.secretValue(hermesName), undefined, 'Remote Hermes uses the same stored-credential boundary')
+  assert.equal(h.rt.secretValue(hermesName), undefined, 'legacy Remote Hermes credentials stay protected')
   const named = h.rt.connectorsView().connectors.find(row => row.name === 'Named')
   assert.equal(h.rt.connectorsInternals.upstreamOf(named.id), undefined)
   await h.send()

@@ -18,7 +18,7 @@ import { isUnofferedSolverModel } from '../shared/solver-agent.js'
 import { nameProblem } from '../shared/mentions.js'
 import { nativeSwitchView, nativeToolsCopy, nativeToolsZh } from './native-tools-copy.js'
 import {
-  SOLVER_LOOKS, createSolver, guardLevelOf, isHermesRemote, reviewerChoices, reviewerModels, reviewerName,
+  SOLVER_LOOKS, createSolver, guardLevelOf, reviewerChoices, reviewerModels, reviewerName,
   reviewerPayload, solverAutoHint, solverCandidate, solverCatalog, solverLook, solverPayload, solverStartModel, uncertain,
 } from './solver-draft.js'
 import { CHOOSE_DIFFERENT, chosenIdentityOf } from '../shared/solver-model.js'
@@ -77,14 +77,13 @@ export function NewSolver({ roster, actions, brief = '', sectionId = null, onBac
   const unticked = model ? nativeSwitchView(solverCandidate(roster, model, false), roster) : null
   const native = ticked && unticked !== null && !unticked.disabled
   const shownView = native ? nativeSwitchView(solverCandidate(roster, model, true), roster) : unticked
-  const hermes = isHermesRemote(model) || (choice.kind === 'new' && isHermesRemote(newModel))
   const permission = roster.newBotPermission ?? roster.prefs?.permission ?? roster.permissions?.defaultPreset
   const designated = choice.kind !== 'fresh'
   const solverIdentity = chosenIdentityOf(model)
   const reviewerIdentity = chosenIdentityOf(choice.kind === 'new' ? newModel : choice.model)
   const modelProblem = designated && solverIdentity && solverIdentity === reviewerIdentity ? CHOOSE_DIFFERENT : undefined
   const modelOffered = ownRoster.models?.some(row => row.ref === model)
-  const blocked = Boolean(modelProblem) || busy || made !== null || clash || Boolean(problem) || !modelOffered || Boolean(roster.readOnly) || hermes
+  const blocked = Boolean(modelProblem) || busy || made !== null || clash || Boolean(problem) || !modelOffered || Boolean(roster.readOnly)
   const intendsInstall = rolesOn(roster.prefs) && !Object.hasOwn(roster.roles ?? {}, SOLVER_ROLE_ID)
   const create = async () => {
     if (blocked || inFlight.current) return
@@ -172,8 +171,7 @@ export function NewSolver({ roster, actions, brief = '', sectionId = null, onBac
             : clash ? h('span', { className: 'bt-note bt-danger' }, t('A Bot named {name} already exists', { name: finalName })) : null),
         h('div', { className: 'bt-field' },
           h('span', { className: 'bt-field-label' }, t('Model')),
-          h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: model || undefined, effort }, roster: ownRoster, actions, wide: true, onPick: (ref) => { setModel(ref); setEffort(undefined) }, onPickEffort: picked => setEffort(picked ?? null) }),
-          isHermesRemote(model) ? h('span', { className: 'bt-note bt-danger' }, t("This model uses its Hermes profile's own instructions.")) : null),
+          h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: model || undefined, effort }, roster: ownRoster, actions, wide: true, onPick: (ref) => { setModel(ref); setEffort(undefined) }, onPickEffort: picked => setEffort(picked ?? null) })),
         h('div', { className: 'bt-field' },
           h('span', { className: 'bt-field-label' }, t('Project folder')),
           h(FolderMenu, { value: folder || undefined, actions, run, onPick: (path) => { setError(''); setFolder(path) }, wide: true })),
@@ -189,7 +187,6 @@ export function NewSolver({ roster, actions, brief = '', sectionId = null, onBac
             // The reviewer is another model: the Solver's own is not a pick. It has no level of its own.
             onPick: (ref) => { if (ref !== model) setReviewerModel(ref) },
           }) : null,
-          choice.kind === 'new' && isHermesRemote(newModel) ? h('span', { className: 'bt-note bt-danger' }, t("This model uses its Hermes profile's own instructions.")) : null,
           h('span', { className: 'bt-note' }, reviewerNote),
           modelProblem ? h('span', { className: 'bt-note bt-danger' }, t(modelProblem)) : null),
         shownView === null ? null : h('div', { className: 'bt-field' },

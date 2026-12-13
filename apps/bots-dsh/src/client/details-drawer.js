@@ -18,7 +18,7 @@ import { ScheduleSummary } from './schedules.js'
 import { useGlide, useMorph } from './motion.js'
 import { MemberApprovals, MemberState, StopMemberWork, StopRoomWork, useMemberWork, workState } from './member-status.js'
 import { canSetGoal, goalView, hasGoalAdmin } from './goal.js'
-import { AutoMissingNote, remoteOfBot, savedLevelOf, levelsOf, pickLevel, cliOfBot, PermissionFallback, PermissionSelect, presetDanger, presetName, presetText } from './permission-picker.js'
+import { AutoMissingNote, savedLevelOf, levelsOf, pickLevel, cliOfBot, PermissionFallback, PermissionSelect, presetDanger, presetName, presetText } from './permission-picker.js'
 import { reopenPermissionChoice } from './permission-card.js'
 import { BotConnectors } from './connectors.js'
 import { ComputerView } from './computer.js'
@@ -111,10 +111,10 @@ export function PermissionRow({ bot, roster, actions, run }) {
     h('div', { className: 'bt-section-title' }, t('Permissions')),
     // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
     // The select explains the current level; its menu lets even a view-only window read every level.
-    h(PermissionSelect, { judge: { ...bot.autoJudge, agent: String(bot.model ?? '').split('/')[0] }, catalog: levelsOf(catalog, bot), name: bot.name, saved: savedLevelOf(bot, catalog), askedOf: () => ({ id: bot.id, rev: bot.permissionRev ?? 0 }), replaced: presetName(bot.permission ?? catalog.defaultPreset, catalog), repick: bot.permission === undefined, disabled: Boolean(roster.readOnly), cli: copy.cli, note: copy.note, remote: remoteOfBot(bot), onPick: (permission, asked) => run(pickLevel(actions, bot, permission, asked)) }),
+    h(PermissionSelect, { judge: { ...bot.autoJudge, agent: String(bot.model ?? '').split('/')[0] }, catalog: levelsOf(catalog, bot), name: bot.name, saved: savedLevelOf(bot, catalog), askedOf: () => ({ id: bot.id, rev: bot.permissionRev ?? 0 }), replaced: presetName(bot.permission ?? catalog.defaultPreset, catalog), repick: bot.permission === undefined, disabled: Boolean(roster.readOnly), cli: copy.cli, note: copy.note, onPick: (permission, asked) => run(pickLevel(actions, bot, permission, asked)) }),
     h(PermissionFallback, { fallback: bot.permissionFallback, owner: bot, catalog }),
     h(AutoMissingNote, { bot, roster }),
-    roster.readOnly ? null : h('button', { type: 'button', className: 'bt-more', style: remoteOfBot(bot) ? { textDecoration: 'underline', textUnderlineOffset: '0.2em' } : undefined, onClick: () => reopenPermissionChoice(bot.id) }, t('Choose in the chat')))
+    roster.readOnly ? null : h('button', { type: 'button', className: 'bt-more', onClick: () => reopenPermissionChoice(bot.id) }, t('Choose in the chat')))
 }
 
 // The current part's turns, speed, cache hits and context, for a window without DSH's

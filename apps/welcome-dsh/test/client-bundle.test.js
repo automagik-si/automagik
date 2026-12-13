@@ -166,7 +166,6 @@ test('client.js registers its three onboarding steps on settings.onboarding, in 
     'omni-ai: team step copy',
     'omni-ai: omni-companion on the rail',
     'omni-ai: omni-team on the rail',
-    'omni-ai: omni-migrate on the rail',
     'omni-ai: omni-connect-ai on the rail',
     'omni-ai: Claude Code and Codex in Settings',
   ])
@@ -178,11 +177,10 @@ test('client.js registers its three onboarding steps on settings.onboarding, in 
   // The team step's copy goes to DSH's locale service as welcome.team.
   runs.get('omni-ai: team step copy')()
   assert.deepEqual(registers, [['welcome.team', ['en', 'pt', 'pt-BR', 'zh']]])
-  assert.deepEqual(injected, ['settings.onboarding', 'settings.onboarding', 'settings.onboarding', 'settings.onboarding'])
+  assert.deepEqual(injected, ['settings.onboarding', 'settings.onboarding', 'settings.onboarding'])
   assert.deepEqual(registered, [
     { name: 'settings.onboarding', id: 'omni-companion', order: -300, component: 'function' },
     { name: 'settings.onboarding', id: 'omni-team', order: -270, component: 'function' },
-    { name: 'settings.onboarding', id: 'omni-migrate', order: -230, component: 'function' },
     { name: 'settings.onboarding', id: 'omni-connect-ai', order: -200, component: 'function' },
   ])
 })

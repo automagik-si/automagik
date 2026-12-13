@@ -16,7 +16,6 @@ const DISPLAY_READ_LIMIT = 4
 const inactive = "This Bot's role changed. Try again."
 const cancelled = 'Voice / Mouth speech was cancelled.'
 const acpWarning = 'ACP coding agents do not receive this role’s prompt.'
-const hermesWarning = "This model uses its Hermes profile's own instructions."
 const routeUnavailable = 'Model selection is unavailable.'
 const promptOnly = manifest => manifest.tools.length === 0 && manifest.settings.length === 0
 const validSpeech = text => typeof text === 'string' && text.length <= 2000 && Boolean(text.trim())
@@ -303,7 +302,6 @@ export function createRoleRuntime(rt, packages, { fs } = {}) {
   const connectionOf = provider => routeOf(provider).connectedBy
   function providerWarning(provider) {
     const connection = connectionOf(provider)
-    if (connection === 'hermes-remote') return hermesWarning
     if (connection === 'acp' && rt.acpRolePromptProviders?.includes?.(provider) !== true) return acpWarning
   }
   const savedWarning = bot => [bot.appliedModel, bot.model].map(providerOf).map(providerWarning).find(Boolean)
@@ -390,7 +388,7 @@ export function createRoleRuntime(rt, packages, { fs } = {}) {
     if (!bot) return undefined
     const provider = readableRoute(agent?.model?.current?.())?.provider ?? liveProvider(sessionId, agent?.session)
       ?? providerOf(bot.appliedModel ?? bot.model)
-    if (['acp', 'hermes-remote'].includes(connectionOf(provider))) return undefined
+    if (connectionOf(provider) === 'acp') return undefined
     return partFor(sessionId, id)
   }
   function acpPrompt(sessionId, botId) {

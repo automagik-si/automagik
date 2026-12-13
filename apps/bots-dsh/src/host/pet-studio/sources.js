@@ -113,7 +113,7 @@ export function createStudioSources({ rt, platform = process.platform, within })
     for (const model of models) {
       const id = model.provider
       if (typeof id !== 'string' || id.startsWith('acp-') || seen.has(id) || LEGACY.has(id) ||
-          model.needsKey || model.needsSignIn || model.needsAccount || model.route?.connectedBy === 'hermes-remote') continue
+          model.needsKey || model.needsSignIn || model.needsAccount) continue
       seen.add(id)
       rows.push(row(id, model.providerName ?? id, "Can't draw"))
     }

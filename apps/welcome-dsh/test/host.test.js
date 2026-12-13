@@ -169,7 +169,7 @@ test('done writes the step flag in the plugin entry', async () => {
 test('state reports the flags and whether an AI is already connected', async () => {
   const fresh = await host({ deps: { platform: 'linux', env: {} } }).handle('state')
   assert.deepEqual(JSON.parse(JSON.stringify(fresh.value)), {
-    companionDone: false, teamDone: false, welcomeDone: false, migrateDone: false, connectAiDone: false, connectOmniSkipped: false,
+    companionDone: false, teamDone: false, welcomeDone: false, connectAiDone: false, connectOmniSkipped: false,
     companionImage: false, teamOmni: true, teamGenie: false, deepseek: false, piAiRoutes: [], aiConnected: false, preload: null,
     machine: { os: 'linux' },
   })

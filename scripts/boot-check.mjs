@@ -28,7 +28,7 @@ const require = createRequire(join(ROOT, 'package.json'))
 const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, arg, i, all) => (arg.startsWith('--') ? [...pairs, [arg.slice(2), all[i + 1]]] : pairs), []))
 // The welcome's onboarding steps (welcome-dsh host endpoint.js FLAGS): marking each done is what
 // finishing it does, so the second page is the app after onboarding.
-const DONE_STEPS = ['omni-companion', 'omni-team', 'omni-welcome', 'omni-migrate', 'omni-connect', 'omni-connect-ai']
+const DONE_STEPS = ['omni-companion', 'omni-team', 'omni-welcome', 'omni-connect', 'omni-connect-ai']
 const say = line => console.log(`[boot-check] ${line}`)
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'))
 const env = { ...process.env, DO_NOT_TRACK: '1', npm_config_fund: 'false', npm_config_audit: 'false', npm_config_update_notifier: 'false' }

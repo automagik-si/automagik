@@ -247,7 +247,7 @@ export function install(rt) {
             if (block?.type === 'image' && /^sha256:[a-f0-9]{64}$/.test(block.attachment?.attachmentId)) grants.add(block.attachment.attachmentId.slice(7))
           }
         }
-        if (options.provider !== 'hermes-remote') messages = await rt.sharedUploads.withPaths(messages, options.sessionId, options.provider, options.signal)
+        messages = await rt.sharedUploads.withPaths(messages, options.sessionId, options.provider, options.signal)
       }
       const textOnly = rt.roomOf(options.sessionId) === undefined && !(await readsImages(options.provider, options.model))
       if ((!textOnly || !messages.some(liveImages)) && messages === options.messages) {

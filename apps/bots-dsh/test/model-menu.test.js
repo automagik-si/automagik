@@ -494,7 +494,7 @@ const cascade = [
   { ref: 'acp-codex/gpt-6.1-sol', id: 'gpt-6.1-sol', provider: 'acp-codex', providerName: 'Codex', via: 'cli', name: '6.1 Sol' },
 ]
 
-function openMenu({ bot = { id: 'b1', name: 'Ops', model: 'acp-codex/default', appliedModel: 'acp-codex/default', effort: 'high' }, chat = false, onPick, onPickEffort, routePolicy, prefs, remoteHermes, models = cascade, more = {} } = {}) {
+function openMenu({ bot = { id: 'b1', name: 'Ops', model: 'acp-codex/default', appliedModel: 'acp-codex/default', effort: 'high' }, chat = false, onPick, onPickEffort, routePolicy, prefs, models = cascade, more = {} } = {}) {
   const updates = []
   const chosen = []
   const switched = []
@@ -505,7 +505,7 @@ function openMenu({ bot = { id: 'b1', name: 'Ops', model: 'acp-codex/default', a
     openHarnessSettings: () => {},
     ...more,
   }
-  const roster = { ready: true, byId: { [bot.id]: bot }, models, remoteHermes, defaultModel: 'deepseek/flash', ...(routePolicy ? { routePolicy } : {}), ...(prefs ? { prefs } : {}) }
+  const roster = { ready: true, byId: { [bot.id]: bot }, models, defaultModel: 'deepseek/flash', ...(routePolicy ? { routePolicy } : {}), ...(prefs ? { prefs } : {}) }
   menuOpen = true
   try {
     const open = drawMenu({ bot, roster, actions, run: promise => promise, chat, onPick, onPickEffort })
@@ -528,13 +528,12 @@ test('a new team gets only the local route rows its Bot may use', () => {
   }
 })
 
-test('a saved Remote Hermes connection stays in the default menu for Automagik and DSH', () => {
+test('legacy connection preferences do not change the routes offered to Automagik or DSH', () => {
   for (const kind of [undefined, 'dsh']) {
     const bot = { id: 'b1', name: 'Ops', model: 'deepseek/flash', ...(kind ? { kind } : {}) }
-    const { step } = openMenu({ bot, routePolicy: DEFAULT_ROUTE_POLICY, remoteHermes: { shown: true }, prefs: { hermesRemote: { enabled: false, profile: 'Lab' } } })
+    const { step } = openMenu({ bot, routePolicy: DEFAULT_ROUTE_POLICY, prefs: { hermesRemote: { enabled: false, profile: 'Lab' } } })
     const routes = nodes(step(), node => node.type === 'button' && node.props['data-route'] !== undefined)
-    assert.deepEqual(routes.map(labelOf), kind === 'dsh' ? ['Native', 'Remote Hermes'] : ['Native', 'ACP', 'Remote Hermes'])
-    assert.equal(hintOf(routes.at(-1)), 'Being retired')
+    assert.deepEqual(routes.map(labelOf), kind === 'dsh' ? ['Native'] : ['Native', 'ACP'])
   }
 })
 
@@ -674,7 +673,7 @@ test('crossing a route while a reply runs asks first with Cancel and Switch; a H
   assert.deepEqual(asked, ['cancel', 'confirm'])
   // To or from a Hermes route the question is the one it always was (RFC 0030 Q7a).
   const hermes = RouteConfirm({
-    bot: { ...bot, model: 'hermes-remote/attach' }, roster, current: 'hermes-remote/attach', target: { ref: 'deepseek/flash' }, ask: 'hermes',
+    bot: { ...bot, model: 'acp-hermes/default' }, roster, current: 'acp-hermes/default', target: { ref: 'deepseek/flash' }, ask: 'hermes',
     onCancel: () => {}, onConfirm: () => {},
   })
   assert.equal(text(hermes).children[0], 'Change route?')
@@ -879,7 +878,7 @@ test('the model line says an agent switch is running, and why an own-tools switc
   // What a crossing pick asks first.
   assert.equal(askFirst('deepseek/v4', 'acp-codex/default', false), null)
   assert.equal(askFirst('deepseek/v4', 'acp-codex/default', true), 'running')
-  assert.equal(askFirst('deepseek/v4', 'hermes-remote/attach', false), 'hermes')
+  assert.equal(askFirst('deepseek/v4', 'acp-hermes/default', false), 'hermes')
   assert.equal(askFirst('acp-hermes/default', 'deepseek/v4', true), 'hermes')
 })
 

@@ -472,34 +472,24 @@ test('a shell-off Bot cannot be paired with a command-capable agent, either way 
   }
 })
 
-test('a shell-off Bot cannot be paired with Remote Hermes', async (t) => {
-  // A stored Bot put on Hermes before its shell went off (a state the update path now
-  // refuses): the saved team holds it, and the normal load adopts it held (#1488).
+test('a saved team with retired Hermes preferences and model refs still loads', async t => {
   const stored = storedBefore()
+  const ref = 'hermes-remote/attach'
   stored.bots.hermes = {
     id: 'hermes', name: 'Hermes Bot', role: '', instructions: '', createdAt: 2, capabilities: [],
-    shell: false, model: 'hermes-remote/default',
+    model: ref, appliedModel: ref,
   }
   stored.prefs = { hermesRemote: { enabled: true, profile: 'p', models: [] } }
-  const { rt, create, call } = team(t, { storedTeam: stored })
-  await rt.load()
-  assert.deepEqual(rt.botOf('hermes').shellHeld, { cli: 'hermes-remote', model: 'hermes-remote/default' })
-  const refused = await call('hermes-remote-pair', { botId: 'hermes' })
-  assert.equal(refused.ok, false)
-  assert.equal(refused.error.code, 'bot/hermes-shell')
-  assert.match(refused.error.message, /has no shell, so it cannot be paired with Remote Hermes, whose own tools can run commands\. Turn its shell on first\./)
-  // Nothing was paired.
-  assert.equal(rt.state.prefs.hermesRemote.pairedBotId, undefined)
-  // Turning the model on a shell-less Bot is refused earlier, at the model boundary.
-  const other = await create({ shell: false })
-  const resolve = rt.resolveModel
-  rt.resolveModel = async ref => String(ref)
-  try {
-    await assert.rejects(() => rt.updateBot(other.id, { model: 'hermes-remote/default' }),
-      /has no shell, so it cannot run on hermes-remote/)
-  } finally {
-    rt.resolveModel = resolve
-  }
+  const { rt, call } = team(t, { storedTeam: stored })
+  const state = await call('state', {})
+  assert.equal(state.ok, true)
+  assert.equal(state.value.prefs.hermesRemote, undefined)
+  assert.equal(rt.botOf('hermes').model, ref)
+  assert.equal(rt.botOf('hermes').appliedModel, ref)
+  assert.equal(rt.hermesRemote, undefined)
+  const access = await rt.modelAccess(ref)
+  assert.equal(access.ready, false)
+  assert.match(access.message, /local Hermes.*Coding agents/)
 })
 
 test('an MCP command tool is refused before and after the switch', async (t) => {

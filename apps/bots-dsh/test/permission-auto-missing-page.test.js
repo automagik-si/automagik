@@ -95,12 +95,11 @@ const panelProps = { room: 1200, useSessions: hook({ byId: {} }), useSessionStat
 const S3 = "Auto does not count in group chats. A member on Auto works here as Workspace, or at the group's shared level when one is set."
 const R1 = "This Bot runs on its plugin's own engine, so Auto is not offered."
 const R2 = "Auto needs a model chosen for this Bot."
-const R3 = "Auto is not offered on Remote Hermes."
 const R4 = "Auto is not offered for this Bot's model."
 const R5 = "Auto is offered once this Bot's chat runs on the model saved for it."
 const R6 = "On this model, Auto needs a background model, and no connected model can be one. Connect a model with an API key to turn it on."
 const R7 = "Auto is not available for this Bot right now."
-const REASONS = [R1, R2, R3, R4, R5, R6, R7]
+const REASONS = [R1, R2, R4, R5, R6, R7]
 
 test('Details explains a model not applied yet, offers no Auto and writes nothing', async (t) => {
   const { document, root, click, BotPanel, indexRoster } = mount(t)

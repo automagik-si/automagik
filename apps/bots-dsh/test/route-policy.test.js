@@ -10,7 +10,6 @@ import { fakeContext } from './fake-ctx.js'
 
 const NATIVE = 'deepseek/flash'
 const ACP = 'acp-claude/sonnet'
-const HERMES = 'hermes-remote/default'
 const bot = (id, fields = {}) => ({ id, name: id, role: '', instructions: '', createdAt: 1, ...fields })
 
 async function team(t, { bots = [], routePolicy } = {}) {
@@ -76,13 +75,12 @@ function refusalEntries(diagnostics) {
   return diagnostics.map(({ level, where, text }) => [level, where, text])
 }
 
-test('Q13 defaults allow Native and Remote Hermes for every kind, and ACP outside DSH', () => {
-  assert.deepEqual(DEFAULT_ROUTE_POLICY, { default: ['native', 'acp', 'hermes-remote'], dsh: ['native', 'hermes-remote'] })
+test('Q13 defaults allow Native for every kind, and ACP outside DSH', () => {
+  assert.deepEqual(DEFAULT_ROUTE_POLICY, { default: ['native', 'acp'], dsh: ['native'] })
   for (const kind of [undefined, 'automagik', 'omni', 'genie', 'alex', 'dsh']) {
     const allowed = ref => routeAllowed({ kind }, ref, DEFAULT_ROUTE_POLICY)
     assert.equal(allowed(NATIVE), true, kind)
     assert.equal(allowed(ACP), kind !== 'dsh', kind)
-    assert.equal(allowed(HERMES), true, kind)
   }
 })
 
@@ -134,7 +132,7 @@ test('update-bot checks the first pick even without a prior model or applied sel
 
 test('a shell-held Bot cannot recover to a Native model when the configured policy excludes it', async t => {
   const { rt, call, calls, diagnostics } = await team(t, {
-    routePolicy: { dsh: ['hermes-remote'] },
+    routePolicy: { dsh: [] },
     bots: [bot('Held', { kind: 'dsh', model: ACP, appliedModel: ACP, shell: false, sessionPinned: true })],
   })
   const before = structuredClone(rt.botOf('Held'))
@@ -220,7 +218,7 @@ test('first pick, shell recovery, and explicit creation refuse before model acce
   assert.deepEqual(first.calls, [])
 
   const held = await team(t, {
-    routePolicy: { dsh: ['hermes-remote'] },
+    routePolicy: { dsh: [] },
     bots: [bot('Held', { kind: 'dsh', model: ACP, appliedModel: ACP, shell: false, sessionPinned: true })],
   })
   const heldAccess = guardAccess(held)
