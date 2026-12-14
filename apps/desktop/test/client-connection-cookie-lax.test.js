@@ -19,9 +19,9 @@ const PACKAGE = '@deepseek-ai/dsh-host-authentication-token'
 const FILE = 'lib/index.js'
 const PATCH = 'client-connection-cookie-lax.patch'
 // The release this patch is carried for, as the PR promises: dsh and the package are both
-// 0.3.0-rc.1. The runtime pins must agree, and the fixture must be the file they were made on.
-const DSH = '0.3.0-rc.1'
-const VERSION = '0.3.0-rc.1'
+// 0.3.0-rc.2. The runtime pins must agree, and the fixture must be the file they were made on.
+const DSH = '0.3.0-rc.2'
+const VERSION = '0.3.0-rc.2'
 // The Host the fake requests carry; the cookie audience is derived from it (and, on TLS, from
 // its https origin), exactly as requestAudience reads a real node:http request.
 const HOST = '127.0.0.1:3773'
@@ -72,7 +72,7 @@ function authorize(connection, { url = '/', method = 'GET', headers = {}, secure
   return { allowed, ...response }
 }
 
-test('patches.json pins the real 0.3.0-rc.1 file to the desktop runtime', () => {
+test('patches.json pins the real 0.3.0-rc.2 file to the desktop runtime', () => {
   const patch = entry()
   assert.equal(patch.dsh, DSH)
   assert.equal(readJson(join(APP, 'runtime', 'package.json')).dependencies['@deepseek-ai/dsh'], DSH)

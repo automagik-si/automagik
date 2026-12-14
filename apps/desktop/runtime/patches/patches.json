@@ -2,11 +2,11 @@
   {
     "patch": "client-connection-cookie-lax.patch",
     "about": "Connection: the browser-session cookie is SameSite=Lax instead of Strict. A launch link opened from a phone camera or QR is a top-level cross-site navigation, and the redirected ./ request withholds a Strict cookie, so authorizeIndex answers the 401 failed-authentication page; Lax sends the cookie on that navigation (#632). HttpOnly, the computed Secure attribute and the 303 are unchanged. A request without a valid cookie names $DSH_HOME/launch-url in its 401, where dsh web records the launch URL for recovery (#361). Delete it in the DSH release whose browser-session cookie is Lax.",
-    "dsh": "0.3.0-rc.1",
+    "dsh": "0.3.0-rc.2",
     "files": [
       {
         "package": "@deepseek-ai/dsh-host-authentication-token",
-        "version": "0.3.0-rc.1",
+        "version": "0.3.0-rc.2",
         "file": "lib/index.js",
         "before": "f70255ffe4c006212f6c09f55612dab95043639f13189e1b00ba713479b9b7aa",
         "after": "d2e14924bd5a6cba702571d0a1539ac348ba5571699a0a33628c5a2edf21387b"
@@ -16,11 +16,11 @@
   {
     "patch": "web-launch-token-persistence.patch",
     "about": "Web: dsh web records its launch URL (token included) in $DSH_HOME/launch-url, mode 0600, replacing the previous start's file without partial content (a brief absence is possible while it is replaced) and removing it on shutdown, so --no-open with stdout lost is recoverable without a restart. A failed write is reported and returns null, so the launch URL line still prints, even when cleaning up the temporary file also fails. The connection patch that owns its file names it in the 401, and the desktop launcher reads it when dsh's output is unavailable. It is a credential: never log or commit it. Delete it in the DSH release that persists the launch URL itself.",
-    "dsh": "0.3.0-rc.1",
+    "dsh": "0.3.0-rc.2",
     "files": [
       {
         "package": "@deepseek-ai/dsh-web-app",
-        "version": "0.3.0-rc.1",
+        "version": "0.3.0-rc.2",
         "file": "lib/index.js",
         "before": "9b86e3c0311c8124cbe54495614604444a4778b95ae214b372802cf4ca67440c",
         "after": "62f7b7981d4742234bb6784d72329aea4d4b3921162a811e6c594283fd683f2c"
@@ -30,11 +30,11 @@
   {
     "patch": "session-scan-tolerance.patch",
     "about": "Session listing: one bad folder in the sessions tree aborted the whole scan, so a backup copy of a session (a sibling folder carrying the original header, e.g. <session>.backup-<timestamp>), a misnamed folder or a stray .jsonl file left the desktop on its startup screen and none of the registered workspaces started (#861). The listing (list(), through listGenerations and listArtifacts) now reports each skipped path once with console.warn and goes on, for named cases only: a flat session file; a project or session folder that is gone or not readable (ENOENT, ENOTDIR, EACCES, EPERM); a header that is an unsupported format, a corrupt log, or does not identify its path (the identity check's plain \"corrupt session log \\\"<path>\\\": ...\" Error); and a duplicate session id, which keeps the copy first in sorted sourcePath order (code-unit order, not readdir order) and reports the others. Any other failure (EIO, EMFILE, an abort) still fails the listing. The root encoding check stays fail-closed: a session of the other compression still throws its encoding mismatch and an unreadable root still fails, and a flat file is left to the listing. A project or session folder the check cannot read (gone or not readable, the same four codes) is reported and skipped there too, so the registry activates (#885), but a pass that skipped a folder is never cached: every later call checks the root again, and the folder fails the root with the mismatch once it is readable and holds the other compression. One rule for files and folders: an unreadable log and an unreadable folder are both skipped and reported from the first listing on, so a session behind one is not listed (and not known to the workspace registry) until it is readable; the skip line is the record of that storage fault. The migration child catalog (prepareStoredMigration's children()) lists strictly, as upstream, so a child cannot drop out of a catalog. A backend instance prints at most 20 skip lines and then one summary line per listing with the count of the rest, so a tree with many bad folders cannot flood the log. A backup-shaped skip says session backups belong outside the sessions tree, in the app home's session-backups/ directory. The valid sessions still list, the root itself still fails closed, and the scan stays read-only: no event, header or file is rewritten, moved or deleted. Delete it in the DSH release whose listing tolerates a bad folder.",
-    "dsh": "0.3.0-rc.1",
+    "dsh": "0.3.0-rc.2",
     "files": [
       {
         "package": "@deepseek-ai/dsh-session-persistence-jsonl",
-        "version": "0.3.0-rc.1",
+        "version": "0.3.0-rc.2",
         "file": "lib/index.js",
         "before": "062bedf05da1c2963f1549e2dcdff875cee774e92aeef1493078df1309a3ff05",
         "after": "4eca6d02079e3207f68329ec7e447cf830216229d62fdfc82b55e4a2eeaeedfc"
@@ -44,11 +44,11 @@
   {
     "patch": "mcp-client-no-redirect.patch",
     "about": "MCP client: a remote (streamable-http) MCP server's transport is built with redirect: \"error\" beside the configured headers, so a redirecting server is refused instead of followed (#475). @modelcontextprotocol/client 2.2.0, which this dsh pins, spreads requestInit into every fetch and leaves redirect at fetch's default: a 307 to another origin re-sent the server's custom headers there (fetch strips only Authorization across origins), and a 302 turned the JSON-RPC POST into a GET at the target. The save path already refuses a 3xx (#474); this covers every later connect. stdio servers are unchanged. Client 2.3.0 and later refuse such redirects by default (redirectPolicy 'same-origin'). Delete it in the DSH release whose dsh-mcp-client uses @modelcontextprotocol/client 2.3.0 or later, or passes its own redirect policy.",
-    "dsh": "0.3.0-rc.1",
+    "dsh": "0.3.0-rc.2",
     "files": [
       {
         "package": "@deepseek-ai/dsh-mcp-client",
-        "version": "0.3.0-rc.1",
+        "version": "0.3.0-rc.2",
         "file": "lib/index.js",
         "before": "2b75e7f32dd32674cc634eaadd62d51a2686c38eafc5cf9504089472cb39cd5b",
         "after": "a27dfc13767fa72af76bd98447912e953a5975b0f5fd7edfc30ea0d25f1a9e7c"

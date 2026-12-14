@@ -228,7 +228,7 @@ function wallValid(config, { fs, env, dshHome, cwd: workspace, imageProfile, wal
   if (!plainObject(config) || Object.hasOwn(config, '__jsExpr') || config.members !== true || config.bots !== true ||
       !absolutePath(config.membersRoot) || config.principalsFile !== join(dshHome, 'multiuser-dsh', 'principals.json') ||
       (config.instanceId !== undefined && config.instanceId !== '' && config.instanceId !== env.AUTOMAGIK_INSTANCE_ID)) return false
-  // Match the LocalFileSystem schema and constructor in dsh 0.3.0-rc.1.
+  // Match the LocalFileSystem schema and constructor in dsh 0.3.0-rc.2.
   const { cwd, diffBasisMaxBytes } = config
   if (cwd !== undefined && (typeof cwd !== 'string' || cwd.includes('\0'))) return false
   if (diffBasisMaxBytes !== undefined && (!Number.isSafeInteger(diffBasisMaxBytes) || diffBasisMaxBytes <= 0 ||
