@@ -643,6 +643,7 @@ describe('security headers', () => {
     const { origin } = await world();
     const routes: [string, RequestInit, number][] = [
       ['/sign-in?state=opaque', {}, 200], ['/consent', {}, 200], ['/account', {}, 200],
+      ['/robots.txt', {}, 200],
       ['/account.html', {}, 404],
       ['/device?user_code=ABCD-EFGH', {}, 200], ['/signed-in?app=alex-cli', {}, 200],
       ['/device.html', {}, 404], ['/signed-in.html', {}, 404],
@@ -680,6 +681,52 @@ describe('security headers', () => {
       expect(response.headers.get('cache-control'), page).toBe('no-store');
       expect(await response.text(), page).toBe(await read(`${page}.html`));
     }
+  });
+
+  test('robots.txt serves crawler directives with security headers and sign-in has meta description', async () => {
+    const { origin } = await world();
+    const expected = [
+      'User-agent: *',
+      'Disallow: /api/',
+      'Disallow: /oauth2/',
+      'Disallow: /consent',
+      'Disallow: /device',
+      'Disallow: /account',
+      'Disallow: /signed-in',
+      'Disallow: /avatars/',
+      'Allow: /sign-in',
+      '',
+    ].join('\n');
+
+    const getResponse = await fetch(`${origin}/robots.txt`, { redirect: 'manual' });
+    expect(getResponse.status).toBe(200);
+    expect(getResponse.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    secured(getResponse, 'GET /robots.txt');
+    expect(await getResponse.text()).toBe(expected);
+
+    const headResponse = await fetch(`${origin}/robots.txt`, { method: 'HEAD', redirect: 'manual' });
+    expect(headResponse.status).toBe(200);
+    expect(headResponse.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    secured(headResponse, 'HEAD /robots.txt');
+    expect(await headResponse.text()).toBe('');
+
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      const rejected = await fetch(`${origin}/robots.txt`, { method, redirect: 'manual' });
+      expect(rejected.status, `${method} /robots.txt`).toBe(405);
+      expect(rejected.headers.get('allow'), `${method} /robots.txt`).toBe('GET, HEAD');
+      expect(rejected.headers.get('cache-control'), `${method} /robots.txt`).toBe('no-store');
+      secured(rejected, `${method} /robots.txt`);
+      await rejected.arrayBuffer();
+    }
+
+    const signIn = await fetch(`${origin}/sign-in`, { redirect: 'manual' });
+    expect(signIn.status).toBe(200);
+    secured(signIn, 'GET /sign-in');
+    const html = await signIn.text();
+    expect(html).toContain(
+      '<meta name="description" content="Sign in to Automagik ID with a passkey or verified account across Automagik and Arca services.">',
+    );
+    expect(html).toContain('<meta name="robots" content="noindex,nofollow">');
   });
 
   test('security headers keep Better Auth redirects and cookies as they were', async () => {

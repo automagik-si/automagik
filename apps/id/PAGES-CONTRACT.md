@@ -3,8 +3,9 @@
 The Worker serves `pages/sign-in.html`, `pages/consent.html`, `pages/device.html`,
 `pages/signed-in.html`, and `pages/account.html` at `/sign-in`, `/consent`, `/device`,
 `/signed-in`, and `/account`, respectively. GET and HEAD at `/` redirect to
-`/account` with `Cache-Control: no-store`. An absent page returns plain text
-`501 page not built yet`.
+`/account` with `Cache-Control: no-store`. GET and HEAD at `/robots.txt` return
+`text/plain; charset=utf-8` crawler rules; other methods answer `405`. An absent
+page returns plain text `501 page not built yet`.
 Scripts and styles are served from the same origin. No third-party scripts,
 analytics, external fonts, or tokens in browser storage are needed.
 
