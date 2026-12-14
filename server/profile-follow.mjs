@@ -112,7 +112,7 @@ export function reuseInstalledIndexes(store) {
 
 /** The profile is only ever installed through DSH, with all resolution pinned and offline. */
 export function installOffline({ dshBin, profile, dshHome }) {
-  execFileSync(process.execPath, [dshBin, 'plugin', '--profile', PROFILE, 'install', '--offline', '--frozen-lockfile', '--prod', '--ignore-scripts'], {
+  execFileSync(process.execPath, [dshBin, 'plugin', '--profile', PROFILE, 'install', '--offline', '--frozen-lockfile', '--prod', '--ignore-scripts', '--force'], {
     cwd: profile, env: { ...process.env, DSH_HOME: dshHome, DO_NOT_TRACK: '1' },
     stdio: 'ignore', timeout: 120_000,
   })
@@ -256,7 +256,9 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
     mergeReadScopePatch(source, profile, readScope)
     mergeImageRows(source, profile)
     materializePlugins({ source, target: profile, build, lock, previousFiles })
-    rmSync(join(profile, 'node_modules'), { recursive: true, force: true })
+    // Keep staged node_modules intact: DSH 0.3 reads installedBefore from it so untouched
+    // workspace plugins never block image updates, while pnpm --force still rebuilds
+    // node_modules against the pinned runtime store and purges stale entries.
     pinStore(profile, dshHome)
     await overlayStore(store, join(dshHome, 'pnpm-store'))
     reuseInstalledIndexes(join(dshHome, 'pnpm-store'))
