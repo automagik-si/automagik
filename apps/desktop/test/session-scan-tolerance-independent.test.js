@@ -1,8 +1,8 @@
 // Independent rows for issue #861: the repaired session-scan tolerance patch.
 //
 // The tests run the real pinned bytes, never a stand-in for the listing: the unmodified
-// lib/index.js of @deepseek-ai/dsh-session-persistence-jsonl 0.3.0-rc.1 and of
-// @deepseek-ai/dsh-workspace 0.3.0-rc.1 (both checked in under fixtures/session-scan-tolerance,
+// lib/index.js of @deepseek-ai/dsh-session-persistence-jsonl 0.3.0-rc.2 and of
+// @deepseek-ai/dsh-workspace 0.3.0-rc.2 (both checked in under fixtures/session-scan-tolerance,
 // pinned by the hashes below) are copied into an ephemeral runtime, and the carried
 // runtime/patches/session-scan-tolerance.patch is applied there by the real
 // scripts/runtime-patches.mjs. Nothing in this repository is patched or written: every tree is
@@ -50,12 +50,12 @@ const PATCH = 'session-scan-tolerance.patch'
 const PERSIST = '@deepseek-ai/dsh-session-persistence-jsonl'
 const WORKSPACE = '@deepseek-ai/dsh-workspace'
 const LIB = 'lib/index.js'
-const DSH = '0.3.0-rc.1'
-const VERSION = '0.3.0-rc.1'
+const DSH = '0.3.0-rc.2'
+const VERSION = '0.3.0-rc.2'
 // patches.json's session-scan-tolerance entry: the published bytes and the carried result.
 const BEFORE = '062bedf05da1c2963f1549e2dcdff875cee774e92aeef1493078df1309a3ff05'
 const AFTER = '4eca6d02079e3207f68329ec7e447cf830216229d62fdfc82b55e4a2eeaeedfc'
-// The workspace fixture is unchanged 0.3.0-rc.1 activation glue: it has no patches.json entry,
+// The workspace fixture is unchanged 0.3.0-rc.2 activation glue: it has no patches.json entry,
 // so this rows its bytes independently of the persistence pin.
 const WORKSPACE_SHA256 = 'cfdcbf33f6b672a99d07447db36b7bb6a6eb18848813ba4854f4ed9a5b11cda5'
 // The cordis stand-in registers Service.init under this key; the real registry fixture extends it.
@@ -400,8 +400,8 @@ test('row 1: the fixture bytes are the pinned before-images; the patch yields th
   assert.match(file.before, /^[0-9a-f]{64}$/)
   assert.match(file.after, /^[0-9a-f]{64}$/)
   assert.notEqual(file.before, file.after)
-  assert.equal(sha256(readFileSync(PERSIST_FIXTURE)), BEFORE, 'the persistence fixture is the pinned 0.3.0-rc.1 before-image')
-  assert.equal(sha256(readFileSync(WORKSPACE_FIXTURE)), WORKSPACE_SHA256, 'the workspace fixture is the unchanged 0.3.0-rc.1 glue')
+  assert.equal(sha256(readFileSync(PERSIST_FIXTURE)), BEFORE, 'the persistence fixture is the pinned 0.3.0-rc.2 before-image')
+  assert.equal(sha256(readFileSync(WORKSPACE_FIXTURE)), WORKSPACE_SHA256, 'the workspace fixture is the unchanged 0.3.0-rc.2 glue')
   assert.match(readFileSync(LICENSE_FIXTURE, 'utf8'), /^MIT License\n/)
   assert.ok(
     !readJson(join(PATCHES, 'patches.json')).some(item => item.files?.some(changed => changed.package === WORKSPACE)),

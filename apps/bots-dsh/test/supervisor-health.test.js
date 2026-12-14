@@ -381,7 +381,7 @@ test('verifies the actual 401 from the carried DSH connection patch', async t =>
     fs.writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, type: 'module', ...fields }))
     return dir
   }
-  const pin = { version: '0.3.0-rc.1' }
+  const pin = { version: '0.3.0-rc.2' }
   writePackage('@deepseek-ai/dsh', pin)
   const connectionDir = writePackage('@deepseek-ai/dsh-host-authentication-token', pin)
   const connectionFile = join(connectionDir, 'lib', 'index.js')

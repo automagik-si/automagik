@@ -15,6 +15,6 @@ export function apply(ctx, config) {
     service: 'fs',
     prototypes,
     memberWall: MemberWallFileSystem.prototype,
-    verified: [toolPackage, localPackage, sandboxPackage].every(pkg => pkg.version === '0.3.0-rc.1'),
+    verified: [toolPackage, localPackage, sandboxPackage].every(pkg => pkg.version === '0.3.0-rc.2'),
   })
 }

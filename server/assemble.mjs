@@ -214,7 +214,7 @@ export function assembleRuntime(runtimeDir, dsh) {
   return { installedDsh, installedPnpm }
 }
 
-export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.3.0-rc.1', revision = 'unknown', repository = 'https://github.com/automagik-si/automagik', kind = 'release', event = '', manifest = '', fetchExternal = fetchExternalPlugins }) {
+export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.3.0-rc.2', revision = 'unknown', repository = 'https://github.com/automagik-si/automagik', kind = 'release', event = '', manifest = '', fetchExternal = fetchExternalPlugins }) {
   const input = { kind, event, revision, manifest, repository, version }
   const source = validateInput(input)
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`not a release version: ${version}`)
@@ -329,7 +329,7 @@ export async function assemble({ out, version = ADAPTER_SINCE, dsh = '0.3.0-rc.1
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const args = argsOf(process.argv.slice(2))
-    if (!args.out) throw new Error('usage: node assemble.mjs --out <dir> [--version 3.160.6] [--dsh 0.3.0-rc.1] [--repository <url>]')
+    if (!args.out) throw new Error('usage: node assemble.mjs --out <dir> [--version 3.160.6] [--dsh 0.3.0-rc.2] [--repository <url>]')
     const result = await assemble({ out: resolve(args.out), version: args.version, dsh: args.dsh, revision: args.revision, repository: args.repository, kind: args['input-kind'], event: args.event, manifest: args['input-manifest'] })
     console.log(`[assemble] ready: dsh ${result.dsh}, automagik ${result.version}`)
   } catch (error) {
