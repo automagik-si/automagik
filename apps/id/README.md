@@ -144,7 +144,13 @@ enabled, linked resource whose `allowedScopes` explicitly permits them — rejec
 resourceless requests, explicit `/oauth2/userinfo`, multiple distinct origins and
 non-Omni resources such as `https://llm.automagik.si`. Omni's one-time pairing
 requests a single origin and the exact four `omni:*` scopes without `openid` or
-`offline_access`, keeping `aud` scalar and preserving initial passkey proof.
+`offline_access`, keeping `aud` scalar and preserving initial passkey proof. In
+`scripts/omni-resource.ts`, `--id-origin` takes precedence over shell
+`BETTER_AUTH_URL` strictly for issuer hostname-collision checks (while always
+reserving `https://id.automagik.si` and managed resources); Omni Connect pairing
+itself targets the canonical `https://id.automagik.si/api/auth` issuer (see
+[DEPLOY.md](DEPLOY.md#per-origin-omni-connect-resources) and its
+[device authorization request section](DEPLOY.md#initial-device-authorization-request-for-omni-pairing)).
 
 Omni install (`omni-device`) is a public client for headless installs. It pairs
 through the RFC 8628 flow above with explicit passkey approval and supports the

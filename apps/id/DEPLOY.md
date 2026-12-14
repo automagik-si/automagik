@@ -241,19 +241,26 @@ the `op:omni:<origin>` row without modifying any `seed:*` resource, and links
 `alex-cli` (pass `--client alex-cli` explicitly if desired). Re-running
 `scripts/seed-clients.ts` preserves all `op:omni:*` resources and links.
 
-For an alternate ID deployment whose issuer origin is not `https://id.automagik.si`,
-pass `--id-origin <origin>` or set `BETTER_AUTH_URL` in the shell when invoking
-`scripts/omni-resource.ts`:
+Omni Connect pairing is supported on the canonical issuer
+`https://id.automagik.si/api/auth`: `apps/id` fixes the passkey claim URI at
+`https://id.automagik.si/sign_in_method` per RFC 0032, which matches Omni's
+`<issuer-origin>/sign_in_method` check only on the canonical issuer.
+
+In `scripts/omni-resource.ts`, `--id-origin <origin>` and shell
+`BETTER_AUTH_URL` are hostname-collision checks only — they prevent registering
+a staging or preview issuer host under `automagik.si` as an Omni resource, and
+do not enable Omni Connect pairing on a non-canonical issuer.
+`scripts/configure.ts` maps `ID_WORKER_ORIGIN` (which must be `automagik.si` or
+a subdomain of it) to `BETTER_AUTH_URL` inside `wrangler.local.toml`, whereas
+`scripts/omni-resource.ts` validates inputs before launching Wrangler by reading
+`--id-origin` (or shell `BETTER_AUTH_URL` when `--id-origin` is omitted) while
+always reserving `https://id.automagik.si` and managed resources.
+Collision-check example only (for a staging subdomain under `automagik.si`):
 
 ```sh
-bun scripts/omni-resource.ts --remote add https://omni.example.com --id-origin https://id.custom.example
+# Collision-check example only (staging issuer host under automagik.si):
+bun scripts/omni-resource.ts --remote add https://omni.example.com --id-origin https://id-staging.automagik.si
 ```
-
-`scripts/configure.ts` maps `ID_WORKER_ORIGIN` to `BETTER_AUTH_URL` inside
-`wrangler.local.toml`, whereas `scripts/omni-resource.ts` validates inputs before
-launching Wrangler by reading `--id-origin` (or shell `BETTER_AUTH_URL` when the
-flag is omitted) and always reserves the default `https://id.automagik.si` issuer
-as well.
 
 ### Initial device authorization request for Omni pairing
 
