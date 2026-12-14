@@ -63,6 +63,7 @@ export function formFrom({ mode = "create", bot = null, file = null, id = null, 
       code: bot.code !== false,
       agyMode: AGY_MODES.includes(bot.agyMode) ? bot.agyMode : AGY_MODE_DEFAULT,
       // Kept as stored for the write-back: the form edits no permission rule (#823).
+      agyDenyProfile: bot.agyDenyProfile,
       agyPermissions: bot.agyPermissions,
       hermesHome: str(bot.hermes?.home), hermesProfile: str(bot.hermes?.profile),
       lead: bot.kind === "main" ? "" : str(bot.lead), category: str(bot.category), catTitle: "", catSub: "",
@@ -278,6 +279,7 @@ export function entryOf(state, file) {
       // Antigravity's launch mode: the default is applied at launch, so only another one is stored.
       agyMode: state.agyMode && state.agyMode !== AGY_MODE_DEFAULT ? state.agyMode : undefined,
       // The form edits no permission rule: a stored field is written back as it was (#823).
+      agyDenyProfile: state.agyDenyProfile,
       agyPermissions: state.agyPermissions,
       // An untouched stale lead is written back as stored; the view keeps warning on it.
       lead: member ? (state.lead && state.lead !== leadId ? state.lead : leadId && leadId !== main?.id ? leadId : undefined) : undefined,

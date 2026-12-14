@@ -198,6 +198,17 @@ test("agyPermissions (#823): the form keeps a stored field it doesn't edit; a cr
   assert.equal(entryOf(create(), FILE).entry.agyPermissions, undefined);
 });
 
+test("Antigravity deny profile and individual exceptions survive an unrelated form edit", () => {
+  const stored = { ...FILE.bots[0], agent: "antigravity", agyDenyProfile: "lead",
+    agyPermissions: { allow: [], deny: ["command(git rebase)"], dropDeny: ["command(gh pr merge)"] } };
+  const file = { ...FILE, bots: [stored] };
+  const state = formFrom({ mode: "edit", bot: stored });
+  const edited = applyBotEdit(file, entryOf({ ...state, name: "Renamed" }, file).entry).bots[0];
+  assert.equal(edited.agyDenyProfile, "lead");
+  assert.deepEqual(edited.agyPermissions, stored.agyPermissions);
+  assert.equal(entryOf(create(), FILE).entry.agyDenyProfile, undefined);
+});
+
 test("entryOf: an untouched edit writes the bot back as stored", () => {
   for (const b of FILE.bots) {
     const out = applyBotEdit(FILE, entryOf(edit(b.id), FILE).entry);

@@ -3,7 +3,9 @@
 // default look. Pure: no `herdr`, `gpui-kit`, `gpui-base` or `fs`, so `node --test` runs it.
 // Apache-2.0.
 
-import { AGY_MODES, LEGACY_AGENTS, agyRuleProblem, antigravityModelRefusal, codexEffortProblem, normalizeAgyPermissions, permissionModeProblem, resolveAgent, tierProblem } from "./models.js";
+import { AGY_MODES, LEGACY_AGENTS, agyDenyProfileProblem, agyDenySeatProblem, agyDropDenyProblem, agyRuleProblem,
+  antigravityModelRefusal, codexEffortProblem, normalizeAgyPermissions, permissionModeProblem, resolveAgent,
+  storedAgyPermissions, tierProblem } from "./models.js";
 import { hermesPairProblem, hermesPairConflict } from "./hermesPair.js";
 
 /** The hc label key that ties a terminal to a bot; its value is the bot id (A9). */
@@ -438,7 +440,17 @@ export function parseBots(text) {
       else if (typeof bot.agyMode !== "string") { warnings.push(`${where}: agyMode is not text; ignored`); delete bot.agyMode; }
       else if (!AGY_MODES.includes(bot.agyMode)) warnings.push(`${where}: agyMode ${JSON.stringify(bot.agyMode)} isn't one of ${AGY_MODES.join(", ")}`);
     }
-    // Antigravity's permission additions (#823): a malformed shape is dropped whole; a bad rule
+    if (bot.agyDenyProfile !== undefined) {
+      if (bot.agyDenyProfile === "") delete bot.agyDenyProfile;
+      else if (typeof bot.agyDenyProfile !== "string") {
+        warnings.push(`${where}: agyDenyProfile is not text; ignored`);
+        delete bot.agyDenyProfile;
+      } else {
+        const why = agyDenyProfileProblem(bot.agyDenyProfile);
+        if (why) warnings.push(`${where}: agyDenyProfile ${why}; using strict`);
+      }
+    }
+    // Antigravity's permission rules (#823): a malformed shape is dropped whole; a bad rule
     // is dropped on its own, with a warning, so nothing junk reaches agy.
     if (bot.agyPermissions !== undefined) {
       const normalized = normalizeAgyPermissions(bot.agyPermissions);
@@ -447,10 +459,13 @@ export function parseBots(text) {
         delete bot.agyPermissions;
       } else {
         for (const why of normalized.problems) warnings.push(`${where}: agyPermissions: ${why}`);
-        if (normalized.allow.length || normalized.deny.length) bot.agyPermissions = { allow: normalized.allow, deny: normalized.deny };
+        const stored = storedAgyPermissions(normalized);
+        if (stored) bot.agyPermissions = stored;
         else delete bot.agyPermissions;
       }
     }
+    const seatProblem = agyDenySeatProblem(bot);
+    if (seatProblem) warnings.push(`${where}: ${seatProblem}; ignored here`);
     if (isObject(bot.worker) && bot.worker.agyMode === "") {
       bot.worker = { ...bot.worker };
       delete bot.worker.agyMode;
@@ -940,15 +955,19 @@ export function checkBots(file, before = null, { project = null, projects = null
         ?? (!b.worker.agent && !agentHomeAgent(b.agent) ? "set worker.agent to Claude or Codex, or use its canonical key as the bot agent" : null);
       if (why) errors.push(`${at}: worker.agentHome: ${why}`);
     }
+    const profileProblem = b.agyDenyProfile === null ? "is not text" : agyDenyProfileProblem(b.agyDenyProfile);
+    if (profileProblem) errors.push(`${at}: agyDenyProfile ${profileProblem}`);
+    const seatProblem = agyDenySeatProblem(b);
+    if (seatProblem) errors.push(`${at}: ${seatProblem}`);
     if (b.agyPermissions !== undefined) {
-      if (!isObject(b.agyPermissions)) errors.push(`${at}: agyPermissions is not an object with allow and deny lists`);
+      if (!isObject(b.agyPermissions)) errors.push(`${at}: agyPermissions is not an object with allow, deny or dropDeny lists`);
       else {
         for (const key of Object.keys(b.agyPermissions)) {
-          if (!["allow", "deny"].includes(key)) errors.push(`${at}: agyPermissions ${key} isn't allow or deny`);
+          if (!["allow", "deny", "dropDeny"].includes(key)) errors.push(`${at}: agyPermissions ${key} isn't allow, deny or dropDeny`);
           else if (!Array.isArray(b.agyPermissions[key])) errors.push(`${at}: agyPermissions ${key} is not a list of rules`);
           else {
             for (const rule of b.agyPermissions[key]) {
-              const why = agyRuleProblem(rule);
+              const why = key === "dropDeny" ? agyDropDenyProblem(rule) : agyRuleProblem(rule);
               if (why) errors.push(`${at}: agyPermissions ${key}: ${why}`);
             }
           }
@@ -1221,7 +1240,7 @@ export function applyBotEdit(raw, entry, newCategory = null, { workerHomeGiven =
   // it, and one that names it empty clears it (the loop below).
   if (resolveAgent(merged.agent) !== "claude") delete merged.permissionMode;
   if (Object.hasOwn(bot, "hermes") && bot.hermes === undefined) delete merged.hermes;
-  for (const k of ["planned", "lead", "leadProject", "category", "agent", "model", "agyMode", "agyPermissions"]) {
+  for (const k of ["planned", "lead", "leadProject", "category", "agent", "model", "agyMode", "agyDenyProfile", "agyPermissions"]) {
     if (!(k in bot) || bot[k] === undefined || bot[k] === null || bot[k] === "") delete merged[k];
   }
   // #1411/#1413: a front end with no effort, tier or permission mode field keeps the stored

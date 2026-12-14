@@ -41,6 +41,7 @@ import { PANE_ENV_PATH, agentOnMachine, interpreterPath, paneEnvOf } from "../ag
 import { amPartEntryPath, amPartRunnerPath, briefingFilePath, briefingPath, installHook, launchBriefingText, runnerPath, screenTail, stableBriefingPath, withExclude } from "../briefingText.mjs";
 import { gatherBriefing } from "../briefing.mjs";
 import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, antigravityModelRefusal, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, offeredModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, resolveAgent, resumeAfterTurn, resumesById,
+  AGY_DENY_PROFILE_DEFAULT, agyDenyProfileOf, agyDenyProfileProblem, agyDenySeatProblem, agyDropDenyProblem, mayRelaxAgyDeny, storedAgyPermissions,
   AGY_BRIEFINGS_DIR, promptArgs, promptByMessage, sessionIdArgs, shownModel, withAgyBriefingTrust, withAgySettings, withBriefing, withOverrides } from "../models.js";
 import { AG_MODELS_TIMEOUT_MS, agModelsSpawnResult, refreshAgModelsSync } from "../modelCache.js";
 import { EFFORT_SHAPE, HC_NAME_MAX, LEAD_RANKS, LEAD_SHAPE, LEDGER_FILE, ROLES, WORKER_OF_LABEL, WORKER_ROLE_LABEL, WORKER_TEMPLATE_LABEL, WORKTREES_EXCLUDE,
@@ -2149,6 +2150,7 @@ function describe(project, bot, view, hcError, projects = null, observation = nu
     context_tokens: context && Number.isFinite(context.tokens) ? context.tokens : null,
     autoMode,
     worker,
+    ...(seatAgy ? { agyDenyProfile: seatDenyProfile(bot) } : {}),
     ...(seatAgy ? { agyPermissions: { allow: seatAgy.allow, deny: seatAgy.deny, trustedWorkspaces: seatAgy.trustedWorkspaces } } : {}),
     ...(workerAgy ? { workerAgyPermissions: { allow: workerAgy.allow, deny: workerAgy.deny, trustedWorkspaces: workerTrusted } } : {}),
   };
@@ -2497,6 +2499,7 @@ const OPTIONS = {
   "agy-mode": { type: "string" }, "worker-agy-mode": { type: "string" },
   "hermes-home": { type: "string" }, "hermes-profile": { type: "string" }, "no-hermes": { type: "boolean" },
   "agy-allow": { type: "string", multiple: true }, "agy-deny": { type: "string", multiple: true },
+  "agy-deny-profile": { type: "string" }, "agy-drop-deny": { type: "string", multiple: true },
   "no-agy-permissions": { type: "boolean" },
   "planned-wave": { type: "string" }, "planned-note": { type: "string" }, unplanned: { type: "boolean" },
   space: { type: "string" }, tab: { type: "string" },
@@ -2564,6 +2567,11 @@ Usage: am <command> [options]                   (every command takes --json and 
          [--hermes-home DIR --hermes-profile NAME]  pair an existing Hermes Bot Chat
          [--no-hermes]                   remove a pairing (does not delete the Hermes Bot)
          [--agy-mode accept-edits|auto|plan]   Antigravity's --mode; default auto
+         [--agy-deny-profile strict|lead] [--agy-drop-deny RULE]...
+                                       Only a non-reviewer main Antigravity seat can lift
+                                       lead git/gh rules, all (lead) or individually (repeatable).
+                                       Default strict. Workers and helpers stay strict.
+                                       An explicit --agy-deny always wins.
          [--agy-allow RULE]... [--agy-deny RULE]...
                                        Antigravity permission rules this bot and its workers add
                                        to their launch's own lists (repeatable; never removes a
@@ -2602,7 +2610,9 @@ Usage: am <command> [options]                   (every command takes --json and 
              [--worker-agent-home=] [--worker-tier=]
              [--agy-mode=auto] [--worker-agy-mode=auto]   (empty: cleared; auto is the default)
              [--person-features on|off]   (Claude Code only; default off)
-             [--agy-allow=] [--agy-deny=] [--no-agy-permissions] [--cross-member=]   (empty: cleared)
+             [--agy-deny-profile=] [--agy-drop-deny=]   reset to strict or clear individual drops
+             [--agy-allow=] [--agy-deny=] [--cross-member=]   (empty: cleared)
+             [--no-agy-permissions]   clear allow, deny and dropDeny, keeping the profile
   Effort and tier (Codex): --effort E and --tier fast|standard store the bot's own reasoning
   effort and service tier; every start, restart and revive passes them as per-launch Codex
   overrides, and the global Codex config is never written. What wins: the bot's record, then
@@ -2939,7 +2949,8 @@ under <app home>/automagik-herdr/agy-settings/, and passes it as \`--settings\`:
 list for its scope and the fixed denies --force pushes, hard resets, rm -rf, PR merges,
 releases, flag-first gh api writes, roster edits and restarts (am and automagik-herdr), hc
 keys/interrupt/exec -- plus the
-bot's \`agyPermissions\` additions, never a fixed deny dropped. Where agy can't run --mode auto
+bot's \`agyPermissions\` additions. Only a non-reviewer main seat may lift selected git/gh
+denies with --agy-deny-profile lead or --agy-drop-deny. Where agy can't run --mode auto
 it continues in manual mode, so every launch also passes --dangerously-skip-permissions, only
 ever beside that file: no prompt, and the deny list still refuses what it names (#955).
 Under that flag the allow list does nothing and no classifier runs: whatever the deny list
@@ -3239,6 +3250,10 @@ function autoModeOf(bot, local = true) {
   return { args, note, ...(key === "antigravity" && local ? { sandbox: hostAgySandbox() } : {}) };
 }
 
+function seatDenyProfile(bot) {
+  return mayRelaxAgyDeny(bot) ? agyDenyProfileOf(bot.agyDenyProfile) : AGY_DENY_PROFILE_DEFAULT;
+}
+
 function launchAgyMode(bot, agentKey) {
   if (agentKey !== "antigravity") return null;
   const why = agyModeProblem(bot.agyMode);
@@ -3430,30 +3445,41 @@ export function entryFrom(opts, base, project, { creating, listOf = null, saving
     if (entry.agent !== "antigravity") report(["--agy-mode only applies to Antigravity; this bot's agent will ignore it."]);
     if (mode === AGY_MODE_DEFAULT) delete entry.agyMode; else entry.agyMode = mode;
   }
-  // Antigravity's permission additions (#823): repeatable rules that add to the fixed deny rules
-  // and the launch's own allow list; one empty value clears that list, and --no-agy-permissions
-  // clears both. They only ever add: the fixed denies are added at launch.
-  if (opts["no-agy-permissions"] && (opts["agy-allow"] !== undefined || opts["agy-deny"] !== undefined)) {
-    throw new CliError("Give --no-agy-permissions or --agy-allow/--agy-deny, not both.", 2);
+  if (opts["agy-deny-profile"] !== undefined) {
+    const profile = opts["agy-deny-profile"];
+    const why = agyDenyProfileProblem(profile);
+    if (why) throw new CliError(`--agy-deny-profile: ${why}`, 2);
+    if (entry.agent !== "antigravity") report(["--agy-deny-profile only applies to Antigravity; this bot's agent will ignore it."]);
+    if (agyDenyProfileOf(profile) === AGY_DENY_PROFILE_DEFAULT) delete entry.agyDenyProfile;
+    else entry.agyDenyProfile = profile;
+  }
+  // Replace only the named lists. The profile is independent of --no-agy-permissions.
+  const listsGiven = ["agy-allow", "agy-deny", "agy-drop-deny"].some((flag) => opts[flag] !== undefined);
+  if (opts["no-agy-permissions"] && listsGiven) {
+    throw new CliError("Give --no-agy-permissions or --agy-allow/--agy-deny/--agy-drop-deny, not both.", 2);
   }
   if (opts["no-agy-permissions"]) delete entry.agyPermissions;
-  if (opts["agy-allow"] !== undefined || opts["agy-deny"] !== undefined) {
+  if (listsGiven) {
     const stored = entry.agyPermissions && typeof entry.agyPermissions === "object" && !Array.isArray(entry.agyPermissions)
       ? entry.agyPermissions : {};
-    const pick = (given, kept, flag) => {
+    const pick = (given, kept, flag, problem = agyRuleProblem) => {
       if (given === undefined) return Array.isArray(kept) ? kept.filter((r) => typeof r === "string") : [];
       const rules = given.filter((r) => r.trim() !== "");
       for (const rule of rules) {
-        const why = agyRuleProblem(rule);
+        const why = problem(rule);
         if (why) throw new CliError(`${flag}: ${why}`, 2);
       }
       return [...new Set(rules.map((r) => r.trim()))];
     };
     const allow = pick(opts["agy-allow"], stored.allow, "--agy-allow");
     const deny = pick(opts["agy-deny"], stored.deny, "--agy-deny");
-    if (allow.length || deny.length) entry.agyPermissions = { allow, deny };
+    const dropDeny = pick(opts["agy-drop-deny"], stored.dropDeny, "--agy-drop-deny", agyDropDenyProblem);
+    const permissions = storedAgyPermissions({ allow, deny, dropDeny });
+    if (permissions) entry.agyPermissions = permissions;
     else delete entry.agyPermissions;
   }
+  const seatProblem = agyDenySeatProblem(entry);
+  if (seatProblem) throw new CliError(`${seatProblem}. Clear them with --agy-deny-profile= and --agy-drop-deny=.`, 2);
   workerDefaults(opts, entry, creating ? null : base);
   // Lead (A1): the main bot or another non-planned member in this project, or a non-planned bot
   // in another project (--lead-project), never itself or one of its own.
@@ -4080,7 +4106,8 @@ function lsLines(projects) {
         ? (b.leadProject && b.lead ? `main → ${b.leadName ?? b.lead}${crossLead}` : "main")
         : `→ ${b.leadName ?? "?"}${crossLead}${b.category ? ` [${b.category}]` : ""}`;
       const model = b.model ? `${b.model} (${b.modelSource})` : "-";
-      const agy = b.agyMode ? `  agy-mode ${b.agyMode}` : "";
+      const agy = (b.agyMode ? `  agy-mode ${b.agyMode}` : "")
+        + (b.agyDenyProfile === "lead" ? "  agy-deny-profile lead" : "");
       const perms = b.agyPermissions || b.workerAgyPermissions
         ? `  agy-allow ${(b.agyPermissions ?? b.workerAgyPermissions).allow.length} deny ${(b.agyPermissions ?? b.workerAgyPermissions).deny.length}` : "";
       const playing = b.machine || p.machine;
@@ -4226,6 +4253,7 @@ async function cmdShow(opts, [ref]) {
         ? [`  permission   not named by its live command line (${info.pinnedPermissionMode
           ? `its record's ${info.pinnedPermissionMode} applies to its next start` : "the pack's auto mode applies to its next start"})`]
         : []),
+    ...(info.agyDenyProfile === "lead" ? ["  agy deny profile  lead"] : []),
     ...(info.agyMode ? [`  agy mode     ${info.agyMode}`] : []),
     ...(info.briefing ? [`  briefing     ${info.briefing}`] : []),
     ...(info.autoMode ? [`  auto mode    ${info.autoMode.args.length ? `${info.autoMode.args.join(" ")} (${info.autoMode.note})` : `none: ${info.autoMode.note}`}`] : []),
@@ -4462,6 +4490,14 @@ async function cmdMain(opts, [ref]) {
     if (promoted || explicitLead) delete next.category;
     // #2541: a main bot never holds a member's --no-restart-at opt-out.
     if (promoted) delete next.noRestartAt;
+    else {
+      delete next.agyDenyProfile;
+      if (row.agyPermissions?.dropDeny !== undefined) {
+        next.agyPermissions = { ...row.agyPermissions };
+        delete next.agyPermissions.dropDeny;
+        if (!next.agyPermissions.allow?.length && !next.agyPermissions.deny?.length) delete next.agyPermissions;
+      }
+    }
     changes.push(promoted ? `${describe(row)} becomes the main bot.`
       : `${describe(row)} becomes a member reporting to ${describe(lead)}.`);
     return next;
@@ -18625,7 +18661,8 @@ export async function cmdDshTui(opts, [verb, ...rest], io = {}) {
       const ok = !bot.applicable || (!needsApproval
         && (state.approved !== true || !bot.terminal || bot.up));
       const agent = byId.get(bot.id);
-      const agy = agent?.agent === "antigravity" ? `agy mode ${agyModeOf(agent.agyMode)}; ` : "";
+      const profile = agent?.agent === "antigravity" ? seatDenyProfile(agent) : null;
+      const agy = profile ? `agy mode ${agyModeOf(agent.agyMode)}; ` + (profile === "lead" ? "agy deny profile lead; " : "") : "";
       // The effective allow and deny lists each Antigravity launch of this bot carries: its
       // seat's, and its worker defaults' (a task's worktree is added to a worker's at launch).
       const seatAgy = agent?.agent === "antigravity" && projectKey
@@ -18638,6 +18675,7 @@ export async function cmdDshTui(opts, [verb, ...rest], io = {}) {
       // #884 M1/#1046: a review worker is read-only, but its own worktree is trusted like any
       // writer's; the worktree is only known at launch, so the plan names it as such.
       const workerTrusted = ["<worktree>"];
+      if (profile === "lead") bot.agyDenyProfile = profile;
       if (seatAgy) bot.agyPermissions = { allow: seatAgy.allow, deny: seatAgy.deny, trustedWorkspaces: seatAgy.trustedWorkspaces };
       if (workerAgy) bot.workerAgyPermissions = { allow: workerAgy.allow, deny: workerAgy.deny, trustedWorkspaces: workerTrusted };
       const perms = [
@@ -18654,6 +18692,7 @@ export async function cmdDshTui(opts, [verb, ...rest], io = {}) {
         + "agent do anything" : "";
       r.checks.push({ check: `hc-proxy:${bot.id}`, ok, warning: bot.warning === true,
         detail: `${bot.name}: ${agy}${perms ? `${perms}; ${guardrail}; ` : ""}hcProxy ${proxyStateText(state)}; ${bot.detail}`,
+        ...(profile === "lead" ? { agyDenyProfile: profile } : {}),
         ...(seatAgy ? { agyPermissions: { allow: seatAgy.allow, deny: seatAgy.deny, trustedWorkspaces: seatAgy.trustedWorkspaces } } : {}),
         ...(workerAgy ? { workerAgyPermissions: { allow: workerAgy.allow, deny: workerAgy.deny, trustedWorkspaces: workerTrusted } } : {}),
         fix: needsApproval ? "am proxy approve (review the preview, then --confirm), then restart"
@@ -20017,6 +20056,10 @@ async function dispatch(argv, io) {
   }
   const { values: opts, positionals, tokens } = parsed;
   const [command, ...rest] = positionals;
+  if (!["create", "edit"].includes(command) && (opts["agy-deny-profile"] !== undefined || opts["agy-drop-deny"] !== undefined)) {
+    report(["--agy-deny-profile and --agy-drop-deny go with am create or am edit only."]);
+    return 2;
+  }
   if (opts["except-machine"] !== undefined && (!opts["expect-no-pane"] || !["rm", "edit"].includes(command)
       || !MACHINE_NAME.test(opts["except-machine"]) || tokens.filter((t) => t.name === "except-machine").length !== 1)) {
     const error = "Use --except-machine M once with am edit or am rm --expect-no-pane (hc machine ls).";
