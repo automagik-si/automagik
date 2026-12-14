@@ -3,7 +3,8 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { parse } from 'yaml'
 import { ADAPTER, compareRelease, LEGACY_PLUGINS, pluginsOf, validBuild } from './profile-state.mjs'
@@ -21,6 +22,21 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 250))
 const nodeIn = (script, ...args) => docker(['exec', container, '/nodejs/bin/node', '-e', script, ...args])
 const installed = (actual, names, version) => Object.keys(actual).sort().join() === names.join() &&
   names.every(name => actual[name] === version)
+
+export function expectedRollbackCallerStatus(companionDsh, candidateDsh) {
+  const parseMajorMinor = (value) => {
+    if (typeof value !== 'string') return null
+    const match = /^(\d+)\.(\d+)\./.exec(value)
+    return match ? [Number(match[1]), Number(match[2])] : null
+  }
+  const companion = parseMajorMinor(companionDsh)
+  const candidate = parseMajorMinor(candidateDsh)
+  if (!companion || !candidate) return 401
+  const [major, minor] = companion
+  const [cMajor, cMinor] = candidate
+  const sameSeries = major === 0 ? cMajor === 0 && minor === cMinor : major === cMajor
+  return sameSeries ? 401 : 404
+}
 
 async function imageVersions(image) {
   const result = await docker(['run', '--rm', '--network', 'none', '--entrypoint', '/nodejs/bin/node', image,
@@ -46,6 +62,7 @@ async function buildCompanion(scratch) {
   const label = await docker(['image', 'inspect', companion, '--format', '{{index .Config.Labels "org.opencontainers.image.revision"}}'])
   check(versions.automagik === pin.version && versions.revision === pin.revision && label.stdout.trim() === pin.revision &&
     installed(versions.plugins, pin.plugins, pin.version), 'companion image identity')
+  return versions
 }
 
 async function start(image, { online = false, reason = 'matching-image' } = {}) {
@@ -95,84 +112,99 @@ async function welcomePlugins(install = false) {
   `])
   return JSON.parse(result.stdout)
 }
-let scratch
-try {
-  check(pin.plugins.join() === LEGACY_PLUGINS.join(), 'companion plugin set')
-  const build = await imageVersions(candidate)
-  const { automagik: newVersion } = build, names = pluginsOf(build)
-  check(validBuild(build) && compareRelease(newVersion, pin.version) > 0,
-    'candidate must be newer than the three-plugin companion')
-  scratch = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), 'automagik-follow-'))
-  await buildCompanion(scratch)
-  await docker(['volume', 'create', volume])
-  const initial = await start(companion, { online: true })
-  check(initial.followsImage && installed(initial.plugins, LEGACY_PLUGINS, pin.version), 'old image did not seed its actual release')
-  const added = (await welcomePlugins(true)).filter(row => !names.includes(row.name))
-  check(added.length === 2 && added.every(row => row.installed && row.enabled), 'welcome did not install Omni')
-  const oldDigests = (await nodeIn(`
-    const fs = require('node:fs'), [profile, override] = process.argv.slice(1)
-    const { createHash } = require('node:crypto')
-    fs.writeFileSync(profile + '/follow-smoke-owner-setting', 'preserve')
-    const file = profile + '/cordis.patch.yml'
-    fs.appendFileSync(file, override)
-    fs.copyFileSync(file, profile + '/follow-smoke-owner-patch')
-    const digests = ['package.json', 'pnpm-lock.yaml'].map(name => {
-      const bytes = fs.readFileSync(profile + '/' + name)
-      if (!bytes.length) throw new Error('old profile input is empty: ' + name)
-      return createHash('sha256').update(bytes).digest('hex')
-    })
-    console.log(JSON.stringify(digests))
-  `, profile, override)).stdout.trim()
-  await stop()
+async function main() {
+  let scratch
+  try {
+    check(pin.plugins.join() === LEGACY_PLUGINS.join(), 'companion plugin set')
+    const build = await imageVersions(candidate)
+    const { automagik: newVersion } = build, names = pluginsOf(build)
+    check(validBuild(build) && compareRelease(newVersion, pin.version) > 0,
+      'candidate must be newer than the three-plugin companion')
+    scratch = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), 'automagik-follow-'))
+    const companionBuild = await buildCompanion(scratch)
+    await docker(['volume', 'create', volume])
+    const initial = await start(companion, { online: true })
+    check(initial.followsImage && installed(initial.plugins, LEGACY_PLUGINS, pin.version), 'old image did not seed its actual release')
+    const added = (await welcomePlugins(true)).filter(row => !names.includes(row.name))
+    check(added.length === 2 && added.every(row => row.installed && row.enabled), 'welcome did not install Omni')
+    const oldDigests = (await nodeIn(`
+      const fs = require('node:fs'), [profile, override] = process.argv.slice(1)
+      const { createHash } = require('node:crypto')
+      fs.writeFileSync(profile + '/follow-smoke-owner-setting', 'preserve')
+      const file = profile + '/cordis.patch.yml'
+      fs.appendFileSync(file, override)
+      fs.copyFileSync(file, profile + '/follow-smoke-owner-patch')
+      const digests = ['package.json', 'pnpm-lock.yaml'].map(name => {
+        const bytes = fs.readFileSync(profile + '/' + name)
+        if (!bytes.length) throw new Error('old profile input is empty: ' + name)
+        return createHash('sha256').update(bytes).digest('hex')
+      })
+      console.log(JSON.stringify(digests))
+    `, profile, override)).stdout.trim()
+    await stop()
 
-  const upgraded = await start(candidate)
-  check(upgraded.followsImage && installed(upgraded.plugins, names, newVersion), 'plugins did not follow the new image')
-  check(JSON.stringify((await welcomePlugins()).filter(row => !names.includes(row.name))) === JSON.stringify(added), 'Omni changed during image upgrade')
-  await nodeIn(`
-    const assert = require('node:assert/strict'), fs = require('node:fs')
-    const { createHash } = require('node:crypto')
-    const [profile, override, adapter, digests] = process.argv.slice(1)
-    const expected = JSON.parse(digests)
-    const read = (dir, file) => fs.readFileSync(dir + '/' + file, 'utf8')
-    assert.equal(read(profile, 'follow-smoke-owner-setting'), 'preserve')
-    const oldPatch = read(profile, 'follow-smoke-owner-patch')
-    const patch = read(profile, 'cordis.patch.yml')
-    assert.ok(oldPatch.endsWith(override))
-    assert.ok(patch.includes(oldPatch) && patch.includes(adapter))
-    const backups = '/data/dsh/backups'
-    const dirs = fs.readdirSync(backups).map(dir => backups + '/' + dir + '/automagik-web')
-    assert.ok(dirs.some(dir => ['package.json', 'pnpm-lock.yaml'].every((name, i) => {
-      const bytes = fs.readFileSync(dir + '/' + name)
-      return bytes.length > 0 && createHash('sha256').update(bytes).digest('hex') === expected[i]
-    }) && !Object.hasOwn(JSON.parse(read(dir, 'package.json')).dependencies, adapter) &&
-      !read(dir, 'pnpm-lock.yaml').includes(adapter) && read(dir, 'cordis.patch.yml') === oldPatch))
-  `, profile, override, ADAPTER, oldDigests)
-  const config = parse((await docker(['exec', container, 'dsh', '--profile', 'automagik-web', '--dump-config'])).stdout, { logLevel: 'error' })
-  const adapter = config.filter(row => row.id === 'multiuser-dsh' && row.name === ADAPTER)
-  check(adapter.length === 1 && (adapter[0].disabled === undefined || adapter[0].disabled === false), 'adapter did not compose enabled')
-  const logs = await docker(['logs', container])
-  check(`${logs.stdout}${logs.stderr}`.includes('image follow: updated; matching-image'), 'startup did not report the real update')
-  await stop()
+    const upgraded = await start(candidate)
+    check(upgraded.followsImage && installed(upgraded.plugins, names, newVersion), 'plugins did not follow the new image')
+    check(JSON.stringify((await welcomePlugins()).filter(row => !names.includes(row.name))) === JSON.stringify(added), 'Omni changed during image upgrade')
+    await nodeIn(`
+      const assert = require('node:assert/strict'), fs = require('node:fs')
+      const { createHash } = require('node:crypto')
+      const [profile, override, adapter, digests] = process.argv.slice(1)
+      const expected = JSON.parse(digests)
+      const read = (dir, file) => fs.readFileSync(dir + '/' + file, 'utf8')
+      assert.equal(read(profile, 'follow-smoke-owner-setting'), 'preserve')
+      const oldPatch = read(profile, 'follow-smoke-owner-patch')
+      const patch = read(profile, 'cordis.patch.yml')
+      assert.ok(oldPatch.endsWith(override))
+      assert.ok(patch.includes(oldPatch) && patch.includes(adapter))
+      const backups = '/data/dsh/backups'
+      const dirs = fs.readdirSync(backups).map(dir => backups + '/' + dir + '/automagik-web')
+      assert.ok(dirs.some(dir => ['package.json', 'pnpm-lock.yaml'].every((name, i) => {
+        const bytes = fs.readFileSync(dir + '/' + name)
+        return bytes.length > 0 && createHash('sha256').update(bytes).digest('hex') === expected[i]
+      }) && !Object.hasOwn(JSON.parse(read(dir, 'package.json')).dependencies, adapter) &&
+        !read(dir, 'pnpm-lock.yaml').includes(adapter) && read(dir, 'cordis.patch.yml') === oldPatch))
+    `, profile, override, ADAPTER, oldDigests)
+    const config = parse((await docker(['exec', container, 'dsh', '--profile', 'automagik-web', '--dump-config'])).stdout, { logLevel: 'error' })
+    const adapter = config.filter(row => row.id === 'multiuser-dsh' && row.name === ADAPTER)
+    check(adapter.length === 1 && (adapter[0].disabled === undefined || adapter[0].disabled === false), 'adapter did not compose enabled')
+    const logs = await docker(['logs', container])
+    check(`${logs.stdout}${logs.stderr}`.includes('image follow: updated; matching-image'), 'startup did not report the real update')
+    await stop()
 
-  const restarted = await start(candidate)
-  check(restarted.followsImage && installed(restarted.plugins, names, newVersion), 'updated profile did not survive restart')
-  check(JSON.stringify((await welcomePlugins()).filter(row => !names.includes(row.name))) === JSON.stringify(added), 'Omni did not survive restart')
-  await stop()
+    const restarted = await start(candidate)
+    check(restarted.followsImage && installed(restarted.plugins, names, newVersion), 'updated profile did not survive restart')
+    check(JSON.stringify((await welcomePlugins()).filter(row => !names.includes(row.name))) === JSON.stringify(added), 'Omni did not survive restart')
+    await nodeIn(`
+      fetch('http://127.0.0.1:3081/_automagik/caller/api/x', { signal: AbortSignal.timeout(5000) }).then(async response => {
+        if (response.status !== 401 || (await response.arrayBuffer()).byteLength !== 0) throw new Error('candidate-caller-route')
+      })
+    `)
+    await stop()
 
-  const older = await start(companion, { reason: 'newer-than-image' })
-  check(!older.followsImage && LEGACY_PLUGINS.every(name => older.plugins[name] === newVersion), 'old image downgraded installed plugins')
-  await nodeIn(`
-    fetch('http://127.0.0.1:3081/_automagik/caller/api/x', { signal: AbortSignal.timeout(5000) }).then(async response => {
-      if (response.status !== 401 || (await response.arrayBuffer()).byteLength !== 0) throw new Error('rollback-caller-route')
-    })
-  `)
-  console.log(`FOLLOW SMOKE OK old=${pin.version} new=${newVersion} plugins=${names.length} omni=${JSON.stringify(added)} upgrade_network=none backup=yes restart=yes newer-than-image=yes`)
-} catch (error) {
-  console.error(`FOLLOW SMOKE FAILED: ${error.message}`)
-  process.exitCode = 1
-} finally {
-  await stop()
-  await docker(['volume', 'rm', '--force', volume]).catch(() => {})
-  await docker(['image', 'rm', companion]).catch(() => {})
-  if (scratch) rmSync(scratch, { recursive: true, force: true })
+    const older = await start(companion, { reason: 'newer-than-image' })
+    check(!older.followsImage && LEGACY_PLUGINS.every(name => older.plugins[name] === newVersion), 'old image downgraded installed plugins')
+    const rollbackStatus = expectedRollbackCallerStatus(companionBuild.dsh, build.dsh)
+    await nodeIn(`
+      const expected = Number(process.argv[1])
+      fetch('http://127.0.0.1:3081/_automagik/caller/api/x', { signal: AbortSignal.timeout(5000) }).then(async response => {
+        const bytes = (await response.arrayBuffer()).byteLength
+        if (response.status !== expected || bytes !== 0) {
+          throw new Error('rollback-caller-route: expected ' + expected + ' got ' + response.status + ' bytes=' + bytes)
+        }
+      })
+    `, String(rollbackStatus))
+    console.log(`FOLLOW SMOKE OK old=${pin.version} new=${newVersion} plugins=${names.length} omni=${JSON.stringify(added)} upgrade_network=none backup=yes restart=yes newer-than-image=yes`)
+  } catch (error) {
+    console.error(`FOLLOW SMOKE FAILED: ${error.message}`)
+    process.exitCode = 1
+  } finally {
+    await stop()
+    await docker(['volume', 'rm', '--force', volume]).catch(() => {})
+    await docker(['image', 'rm', companion]).catch(() => {})
+    if (scratch) rmSync(scratch, { recursive: true, force: true })
+  }
 }
+
+const isMain = Boolean(process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))
+if (isMain) await main()

@@ -104,6 +104,16 @@ async function waitForHealthy() {
   throw new Error(`Docker's health check did not turn healthy\n${await logsOf()}`)
 }
 
+async function waitForStartupLine(timeoutMs = 15_000) {
+  const started = Date.now()
+  for (;;) {
+    const logs = await logsOf()
+    if (/automagik-web: startup: http:\/\/127\.0\.0\.1:3081\//.test(logs)) return logs
+    if (Date.now() - started >= timeoutMs) throw new Error('no startup line')
+    await sleep(250)
+  }
+}
+
 async function smokeMultiuser(content) {
   const runnerUid = 2200, runnerGid = 2201
   const env = {
@@ -352,8 +362,7 @@ async function main() {
     check().catch(error => { console.error(error.message); process.exitCode = 1 })
   `])
 
-  const logs = await logsOf()
-  check(/automagik-web: startup: http:\/\/127\.0\.0\.1:3081\//.test(logs), 'no startup line')
+  const logs = await waitForStartupLine()
   const socket = herdrCoreSocket(SMOKE_HC_SESSION)
   check(logs.includes(`automagik-web: herdr-core: serving on ${socket}`), `herdr-core did not start on ${socket}`)
   check(!/(?<![A-Za-z0-9_])token=(?!<redacted>)\S+/.test(logs), 'the launch token is in the log')
