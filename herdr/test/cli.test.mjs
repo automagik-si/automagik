@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { checkBots, MAX_INSTRUCTIONS, parseBots, PROJECTS_FILE } from "../mods/am-sidebar/model.js";
 import { writeBotsFile, findBot, CliError, listProject, main } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
 import { GUARD_DIR, ledgerPath, readLedger } from "../mods/am-sidebar/workers.js";
-import { AGY_FIXED_DENY, AGY_KILL_DENY, AGY_SHELL_READ, agySettingsDir, agySettingsFile } from "../mods/am-sidebar/models.js";
+import { AGY_FIXED_DENY, AGY_KILL_DENY, AGY_MERGE_DENY, AGY_SHELL_READ, agySettingsDir, agySettingsFile } from "../mods/am-sidebar/models.js";
 import { amPartHookCommand, launchBriefingText } from "../mods/am-sidebar/briefingText.mjs";
 import { loginFixture } from "./login-fixture.mjs";
 import { attachPath as attachFile, foldAttach as foldRows, readAttach as readRows } from "../mods/am-sidebar/attach.js";
@@ -1141,7 +1141,7 @@ test("Antigravity #823: a symlinked permission folder or file is refused, never 
 
 test("Antigravity deny profile: create, inspect, override, reset and clear individual lists", (t) => {
   const s = scene(t);
-  const merge = "command(gh pr merge)", rebase = "command(git rebase)";
+  const merge = "command(gh pr merge)", stash = "command(git stash)", rebase = "command(git rebase)";
   const saved = () => s.bots().bots[0];
   const edit = (...args) => {
     const r = s.cli(["edit", "Genie", ...args]);
@@ -1150,11 +1150,12 @@ test("Antigravity deny profile: create, inspect, override, reset and clear indiv
   const help = s.cli(["--help"]).out;
   assert.match(help, /--agy-deny-profile strict\|lead/);
   assert.match(help, /--agy-drop-deny RULE/);
+  assert.match(help, /non-reviewer main, captain or integrator/);
   const made = s.cli(["create", "--name", "Genie", "--agent", "antigravity", "--agy-deny-profile", "lead",
-    "--agy-deny", rebase, "--agy-drop-deny", merge, "--agy-drop-deny", rebase, "--json"]);
+    "--agy-deny", rebase, "--agy-drop-deny", stash, "--agy-drop-deny", rebase, "--json"]);
   assert.equal(made.code, 0, made.err);
   assert.equal(saved().agyDenyProfile, "lead");
-  assert.deepEqual(saved().agyPermissions, { allow: [], deny: [rebase], dropDeny: [merge, rebase] });
+  assert.deepEqual(saved().agyPermissions, { allow: [], deny: [rebase], dropDeny: [stash, rebase] });
   const human = s.cli(["show", "Genie"]).out;
   assert.match(human, /agy deny profile +lead/);
   assert.match(human, /worker agy deny .*command\(gh pr merge\)/);
@@ -1167,19 +1168,25 @@ test("Antigravity deny profile: create, inspect, override, reset and clear indiv
     assert.equal(row.agyDenyProfile, "lead");
     assert.ok(row.agyPermissions.allow.includes(merge));
     assert.ok(!row.agyPermissions.deny.includes(merge));
+    assert.ok(row.agyPermissions.allow.includes(stash));
+    assert.ok(!row.agyPermissions.deny.includes(stash));
     assert.ok(row.agyPermissions.deny.includes(rebase));
     assert.ok(!row.agyPermissions.allow.includes(rebase));
-    assert.deepEqual(row.workerAgyPermissions.deny, [...AGY_FIXED_DENY, ...AGY_KILL_DENY]);
+    assert.deepEqual(row.workerAgyPermissions.deny, [...AGY_FIXED_DENY, ...AGY_MERGE_DENY, ...AGY_KILL_DENY]);
+    assert.equal(row.workerAgyPermissions.allow.includes(merge), false);
   }
-  edit("--agy-deny-profile=", "--agy-drop-deny", merge, "--agy-drop-deny", merge, "--agy-deny=");
+  edit("--agy-deny-profile=", "--agy-drop-deny", stash, "--agy-drop-deny", stash, "--agy-deny=");
   assert.equal(saved().agyDenyProfile, undefined);
-  assert.deepEqual(saved().agyPermissions, { allow: [], deny: [], dropDeny: [merge] });
-  assert.deepEqual(show().agyPermissions.deny, AGY_FIXED_DENY.filter((r) => r !== merge));
+  assert.deepEqual(saved().agyPermissions, { allow: [], deny: [], dropDeny: [stash] });
+  assert.deepEqual(show().agyPermissions.deny, AGY_FIXED_DENY.filter((r) => r !== stash));
+  assert.ok(show().agyPermissions.allow.includes(merge));
   edit("--agy-allow", "command(npm publish)");
-  assert.deepEqual(saved().agyPermissions.dropDeny, [merge]);
+  assert.deepEqual(saved().agyPermissions.dropDeny, [stash]);
   edit("--agy-drop-deny=");
   assert.deepEqual(saved().agyPermissions, { allow: ["command(npm publish)"], deny: [] });
   edit("--agy-deny-profile", "lead", "--agy-drop-deny", rebase, "--agy-deny", merge);
+  assert.ok(show().agyPermissions.deny.includes(merge));
+  assert.equal(show().agyPermissions.allow.includes(merge), false);
   edit("--no-agy-permissions");
   assert.equal(saved().agyPermissions, undefined);
   assert.equal(saved().agyDenyProfile, "lead");
@@ -1187,13 +1194,14 @@ test("Antigravity deny profile: create, inspect, override, reset and clear indiv
   assert.equal(saved().agyDenyProfile, undefined);
   assert.equal(show().agyDenyProfile, "strict");
   assert.deepEqual(show().agyPermissions.deny, AGY_FIXED_DENY);
+  assert.ok(show().agyPermissions.allow.includes(merge));
   assert.doesNotMatch(s.cli(["ls"]).out, /agy-deny-profile/);
 });
 
-test("Antigravity deny profile: invalid settings and reviewer changes fail before save", (t) => {
+test("Antigravity deny profile: captain/integrator seats opt in; invalid settings, plain members and reviewers fail before save", (t) => {
   const s = scene(t);
   s.seed(team());
-  const merge = "command(gh pr merge)";
+  const merge = "command(gh pr merge)", stash = "command(git stash)";
   const refused = (args, pattern) => {
     const before = s.bots();
     const result = s.cli(args);
@@ -1201,18 +1209,30 @@ test("Antigravity deny profile: invalid settings and reviewer changes fail befor
     assert.match(result.err, pattern);
     assert.deepEqual(s.bots(), before);
   };
-  for (const args of [["--agy-deny-profile", "lead"], ["--agy-drop-deny", merge]]) {
-    refused(["create", "--name", "Member", "--agent", "antigravity", ...args], /non-reviewer main bot seat/);
-    refused(["edit", "Captain", ...args], /non-reviewer main bot seat/);
-    refused(["edit", "Genie", "--rank", "reviewer", ...args], /non-reviewer main bot seat/);
+  for (const args of [["--agy-deny-profile", "lead"], ["--agy-drop-deny", stash]]) {
+    refused(["create", "--name", "Member", "--agent", "antigravity", ...args], /non-reviewer main, captain or integrator bot seat/);
+    refused(["create", "--name", "DevSeat", "--agent", "antigravity", "--rank", "dev", ...args], /non-reviewer main, captain or integrator bot seat/);
+    refused(["edit", "Captain", ...args], /non-reviewer main, captain or integrator bot seat/);
+    refused(["edit", "Genie", "--rank", "reviewer", ...args], /non-reviewer main, captain or integrator bot seat/);
+  }
+  for (const rank of ["captain", "integrator"]) {
+    const made = s.cli(["create", "--name", `Lead-${rank}`, "--agent", "antigravity", "--rank", rank,
+      "--agy-deny-profile", "lead", "--agy-drop-deny", stash, "--json"]);
+    assert.equal(made.code, 0, made.err);
+    const info = s.cli(["show", `Lead-${rank}`, "--json"]).json();
+    assert.equal(info.agyDenyProfile, "lead");
+    assert.ok(info.agyPermissions.allow.includes(merge));
+    assert.ok(!info.agyPermissions.deny.includes(merge));
+    assert.ok(!info.agyPermissions.deny.includes(stash));
+    assert.deepEqual(info.workerAgyPermissions.deny, [...AGY_FIXED_DENY, ...AGY_MERGE_DENY, ...AGY_KILL_DENY]);
   }
   refused(["edit", "Genie", "--agy-deny-profile", "other"], /strict, lead/);
   refused(["edit", "Genie", "--agy-drop-deny", "bad"], /isn't a rule/);
   refused(["edit", "Genie", "--agy-drop-deny=", "--no-agy-permissions"], /--no-agy-permissions.*--agy-drop-deny/);
-  for (const cmd of ["rm -rf", "git push --force", "am edit", "gh release"]) {
-    refused(["edit", "Genie", "--agy-drop-deny", `command(${cmd})`], /lead-workflow.*gh pr merge/);
+  for (const cmd of ["gh pr merge", "rm -rf", "git push --force", "git reset --hard", "am edit", "gh release", "hc keys"]) {
+    refused(["edit", "Genie", "--agy-drop-deny", `command(${cmd})`], /lead-workflow.*git stash/);
   }
-  const warned = s.cli(["edit", "Genie", "--agy-deny-profile", "lead", "--agy-drop-deny", merge]);
+  const warned = s.cli(["edit", "Genie", "--agy-deny-profile", "lead", "--agy-drop-deny", stash]);
   assert.equal(warned.code, 0, warned.err);
   assert.match(warned.err, /--agy-deny-profile only applies to Antigravity/);
   const reviewer = ["edit", "Genie", "--rank", "reviewer"];
@@ -1224,12 +1244,13 @@ test("Antigravity deny profile: invalid settings and reviewer changes fail befor
   assert.deepEqual(checkBots(s.bots()), []);
 });
 
-test("Antigravity deny profile: main handover removes only the old main's exceptions", (t) => {
-  for (const keep of [undefined, { allow: ["command(npm publish)"], deny: ["command(git stash)"] }]) {
+test("Antigravity deny profile: main handover removes exceptions only when the demoted bot cannot keep them", (t) => {
+  const stash = "command(git stash)";
+  for (const keep of [undefined, { allow: ["command(npm publish)"], deny: ["command(git rebase)"] }]) {
     const s = scene(t);
     const file = team();
     Object.assign(file.bots[0], { agent: "antigravity", agyDenyProfile: "lead",
-      agyPermissions: { allow: [], deny: [], ...keep, dropDeny: ["command(gh pr merge)"] } });
+      agyPermissions: { allow: [], deny: [], ...keep, dropDeny: [stash] } });
     s.seed(file);
     const r = s.cli(["main", "Captain", "--json"]);
     assert.equal(r.code, 0, r.err);
@@ -1237,6 +1258,20 @@ test("Antigravity deny profile: main handover removes only the old main's except
     assert.equal(old.kind, "member");
     assert.equal(old.agyDenyProfile, undefined);
     assert.deepEqual(old.agyPermissions, keep);
+    assert.deepEqual(checkBots(s.bots()), []);
+  }
+  for (const rank of ["captain", "integrator"]) {
+    const s = scene(t);
+    const file = team();
+    Object.assign(file.bots[0], { agent: "antigravity", rank, agyDenyProfile: "lead",
+      agyPermissions: { allow: [], deny: [], dropDeny: [stash] } });
+    s.seed(file);
+    const r = s.cli(["main", "Captain", "--json"]);
+    assert.equal(r.code, 0, r.err);
+    const old = s.bots().bots[0];
+    assert.equal(old.kind, "member");
+    assert.equal(old.agyDenyProfile, "lead");
+    assert.deepEqual(old.agyPermissions, { allow: [], deny: [], dropDeny: [stash] });
     assert.deepEqual(checkBots(s.bots()), []);
   }
 });
