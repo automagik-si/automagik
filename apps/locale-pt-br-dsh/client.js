@@ -593,6 +593,7 @@ const pack = createPack({
     "GitHub did not say who this token belongs to": "O GitHub não informou a quem este token pertence",
     "Paste a token first": "Cole um token primeiro",
     "GitHub addresses must start with https://": "Endereços do GitHub precisam começar com https://",
+    "The MCP server could not connect.": "Não foi possível conectar ao servidor MCP.",
     "This DSH cannot load connectors": "Este DSH não consegue carregar conectores",
     "No such connector": "Esse conector não existe",
     "Classic Agent mode": "Modo Agente clássico",

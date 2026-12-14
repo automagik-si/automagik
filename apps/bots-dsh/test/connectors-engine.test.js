@@ -161,6 +161,7 @@ test('browser PKCE carries state, code challenge, and resource; tokens exchange 
   assert.equal(auth.searchParams.get('code_challenge_method'), 'S256')
   let grant
   const request = async (u, init) => {
+    assert.equal(init.redirect, 'error')
     u = String(u?.url ?? u)
     if (u === 'https://as.test/token') { grant = Object.fromEntries(new URLSearchParams(init.body)); return json({ access_token: 'AT', refresh_token: 'RT', expires_in: 3600, token_type: 'Bearer' }) }
     throw new Error(`unfaked ${u}`)
@@ -472,7 +473,7 @@ test('import scan returns env names only and never writes the source files', asy
   const dirs = [join(fakeHome, 'Library', 'Application Support', 'Claude'), join(fakeHome, '.config', 'Claude'), join(appData, 'Claude')]
   for (const dir of dirs) mkdirSync(dir, { recursive: true })
   const configPath = join(dirs[0], 'claude_desktop_config.json')
-  for (const dir of dirs) writeFileSync(join(dir, 'claude_desktop_config.json'), JSON.stringify({ mcpServers: { jira: { command: 'npx', args: ['-y', 'jira-mcp'], env: { JIRA_TOKEN: 'RAW-SECRET' } }, docs: { url: 'https://docs.example.com/mcp' } } }))
+  for (const dir of dirs) writeFileSync(join(dir, 'claude_desktop_config.json'), JSON.stringify({ mcpServers: { jira: { command: 'npx', args: ['-y', 'jira-mcp'], env: { JIRA_TOKEN: 'RAW-SECRET' } }, docs: { url: 'https://docs.example.com/mcp?token=RAW-SECRET' }, other: { command: 'client RAW-SECRET' } } }))
   const before = readFileSync(configPath, 'utf8')
   const home = teamHome()
   const ctx = fakeContext({ services: { secretSources: {} } })

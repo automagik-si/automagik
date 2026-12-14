@@ -689,7 +689,8 @@ for (const [scenario, phase, corrupt] of [
     assert.deepEqual(read(join(f.botsHome, 'state.json')), roster)
     const manifest = read(join(f.profileDir, 'package.json'))
     assert.deepEqual(manifest.dsh.profile.bundles, [
-      '@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', BOTS, WELCOME, acp,
+      '@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', BOTS,
+      '@deepseek-ai/dsh-session-auto-resume', '@deepseek-ai/dsh-client-ui-connectors', WELCOME, acp,
     ])
     assert.equal(manifest.dependencies[multiuser], f.manifest.dependencies[multiuser])
     const inventory = eventsOf(f).filter(event => event.endpoint === 'pluginInventory/list')

@@ -86,7 +86,7 @@ const scheduleNotice = message => message?.source?.kind === 'schedule'
 // A step containing a handoff and any other opener needs a model reply.
 export const opensTurn = message => {
   const source = message?.source
-  return source?.kind === 'user' || source?.kind === 'retry' || source?.kind === REPLY_KIND
+  return source?.kind === 'user' || source?.kind === 'session-auto-resume' || source?.kind === 'retry' || source?.kind === REPLY_KIND
     || (source?.kind === 'schedule' && !scheduleNotice(message)) || source?.kind === SOURCE_KIND || opensByItself(source)
 }
 
@@ -1555,7 +1555,8 @@ export function install(rt) {
         }
         break
       case 'user/message': {
-        const source = event.data?.source
+        const original = event.data?.source
+        const source = original?.kind === 'session-auto-resume' ? rt.nativeResumeTrigger?.(id) ?? original : original
         let consumedResult
         // A batch can include the review reply after the turn's first input.
         if (entry.turn !== undefined && source?.kind === SOURCE_KIND) {

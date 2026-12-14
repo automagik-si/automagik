@@ -383,6 +383,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on tools/execute',
     'on llm/stream',
     'effect ds-bot: load secrets',
+    'on mcp-manager/status',
     'effect omni-ui: connectors',
     'on agent/created',
     'on session/disposed',

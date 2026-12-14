@@ -48,6 +48,8 @@
     "src/shared/",
     "src/office/",
     "src/client/pet-poses.js",
+    "src/client/art/brand/automagik-lockup-three-colours-cream-header.svg",
+    "src/client/art/brand/automagik-lockup-three-colours-ink-header.svg",
     "roles/solver/",
     "scripts/seed-registry.mjs",
     "client.js",

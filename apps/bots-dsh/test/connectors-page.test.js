@@ -651,6 +651,7 @@ test('Apps hides upstream tiles by default and makes chips for enabled categorie
   search('')
   click('Custom')
   assert.deepEqual(headings(), ['Other MCP server'])
+  assert.ok(customInput('Server address'))
 
   slots.length = 0
   renderPage({ ...page, upstream: ['notion'] })
@@ -1424,13 +1425,17 @@ const setCustomInput = (label, value, at) => {
 const customButton = label => collect(node => node.type === 'button' && flatten(node).join('') === label)[0]
 const formError = () => flatten(collect(node => node.props?.role === 'alert')[0]).join('')
 const renderAdd = (connectorAdd, onError = assert.fail) => {
-  slots.length = 0
-  active = () => expand(AddMenu({
-    actions: { connectorAdd },
-    run: (task, onDone) => Promise.resolve(task).then(onDone, error => { onError(error.message) }),
-  }))
-  rerender()
-  click('Add')
+  const open = () => {
+    slots.length = 0
+    active = () => expand(AddMenu({
+      actions: { connectorAdd },
+      onClose: () => { active = () => null; rerender() },
+      run: (task, onDone) => Promise.resolve(task).then(onDone, error => { onError(error.message) }),
+    }))
+    rerender()
+  }
+  open()
+  return open
 }
 const assertMasked = input => {
   assert.ok(input.props.type === 'password' || input.props['data-masked'] === '')
@@ -1439,7 +1444,7 @@ const assertMasked = input => {
 
 test('the custom Address form checks rows before submitting a masked token and headers', async () => {
   const payloads = []
-  renderAdd(payload => { payloads.push(JSON.parse(JSON.stringify(payload))) })
+  const reopen = renderAdd(payload => { payloads.push(JSON.parse(JSON.stringify(payload))) })
   fill('Name', 'Fixture address')
   fill('Server address', 'https://mcp.example.test')
   assertMasked(customInput('Bearer token (optional)'))
@@ -1468,7 +1473,7 @@ test('the custom Address form checks rows before submitting a masked token and h
     headers: { 'X-Mode': 'synthetic-header-value', 'X-Empty': '' },
   }])
   assert.equal(customInput('Name'), undefined)
-  click('Add')
+  reopen()
   assert.equal(customInput('Bearer token (optional)').props.value, '')
   assert.equal(customInput('Header name'), undefined)
 })
@@ -1477,7 +1482,7 @@ test('the custom Command form keeps argv lines and row identity and clears only 
   const payloads = []
   const errors = []
   let attempt = Promise.withResolvers()
-  renderAdd(payload => {
+  const reopen = renderAdd(payload => {
     payloads.push(JSON.parse(JSON.stringify(payload)))
     return attempt.promise
   }, message => errors.push(message))
@@ -1524,7 +1529,7 @@ test('the custom Command form keeps argv lines and row identity and clears only 
   click('Add')
   await flush()
   click('Cancel')
-  click('Add')
+  reopen()
   assert.equal(customInput('Name').props.value, '')
   assert.equal(customInput('Bearer token (optional)').props.value, '')
   assert.equal(customInput('Header name'), undefined)

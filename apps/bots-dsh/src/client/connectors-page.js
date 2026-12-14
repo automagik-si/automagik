@@ -399,7 +399,7 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   }
   if (view === 'custom') {
     return h(Subview, { title: t('Other MCP server'), onBack: back }, banner,
-      h('div', { className: 'bt-set-card bt-connectors-card' }, h(AddMenu, { actions, run })))
+      h('div', { className: 'bt-set-card bt-connectors-card' }, h(AddMenu, { actions, run, onClose: back })))
   }
 
   const inCategory = id => tiles.filter(app => app.category === id)
