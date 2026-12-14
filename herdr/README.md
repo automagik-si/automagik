@@ -726,6 +726,7 @@ am worker "<task>" (--branch B [--base REF] | --worktree DIR)
        [--task ID [--lead BOT]] [--agent-home DIR]
 am worker kill <pane>   # end a worker you started with am worker. Plain hc run cleanup belongs to the project's main bot.
 am worker done --report <file> [--state done|blocked]  # finish your own worker pane
+am gate record (--pass | --fail) --duration-ms N [--tests N] [--head COMMIT] -- <gate command...>  # record a gate's result (a worker's pane)
 am update [--check | --rollback | --retry-skipped]
 am meter install [--machine M | --linked | --local] | meter uninstall
 am machines [update [--machine M | --linked | --local] | --auto on|off|status [--machine M]]

@@ -105,7 +105,7 @@ import { APPROVAL_REVIEW, approvalProjectWord, approvedGrant, approvedProxyEnabl
   approvedRootOf, approvedWorkerHome, canonicalProject, commitApproval, escapeForTerminal, MissingApprovedRecord, parseApprovedRecord,
   previewApproval, proxyStateFor, readApprovedRecord, shellWord } from "../approved.js";
 import { hooksNotice } from "../migrateHooks.mjs";
-import { FACTS_DIR, appendFact, repoOf, taskBound, workerEnded, workerRestartAt, workerStarted } from "../aeFacts.mjs";
+import { FACTS_DIR, appendFact, gateCheck, gateCheckKey, gateResult, repoOf, taskBound, workerEnded, workerRestartAt, workerStarted } from "../aeFacts.mjs";
 import { SPACE_LABEL, plan as tidyPlan, planText } from "../tidy.js";
 import { fixNonVisual, readState, spacesOf } from "./state.mjs";
 import { bindWorkerSkillTeam, fitWorkerSkillArgs, readWorkerSkills, skillName, workerSkillLines } from "../workerSkills.mjs";
@@ -2477,7 +2477,8 @@ function writeAgySettingsFile(settings, bot) {
 // ---- arguments ----
 
 const OPTIONS = {
-  pass: { type: "boolean" },
+  pass: { type: "boolean" }, fail: { type: "boolean" },
+  "duration-ms": { type: "string" }, tests: { type: "string" }, head: { type: "string" },
   json: { type: "boolean" }, all: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean" },
   project: { type: "string" }, "app-home": { type: "boolean" }, name: { type: "string" }, agent: { type: "string" }, kind: { type: "string" },
   role: { type: "string" }, instructions: { type: "string" }, "instructions-file": { type: "string" },
@@ -2816,6 +2817,12 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 from a worker's pane: save its Markdown report, notify its task
                                 lead and end this worker. Use a clean worktree for done. Put
                                 the report in the worktree or the system temp folder (64 KiB).
+  gate record (--pass | --fail) --duration-ms N [--tests N] [--head COMMIT] -- <gate command...>
+                                from a worker's pane, after its gate ran: record the result as a
+                                gate.result fact (RFC 0055). It records; it never runs the gate.
+                                The command's words are kept only as a keyed digest. --head: the
+                                commit tested (default: the worktree's HEAD). Exit 0 recorded,
+                                2 usage, 1 not recorded
   skill [name]                  from a worker's pane: list its Bot's Automatic skills or load one body
   reap                          explicitly check all ended workers' created worktrees, across
                                 repositories. Remove only with verified ownership and current
@@ -15770,6 +15777,86 @@ async function recordWorkerEnded(row, how, ended) {
   return why ? `${row.terminal}'s worker.ended fact isn't in ${FACTS_DIR}: ${why}.` : null;
 }
 
+const GATE_USAGE = "Usage: am gate record (--pass | --fail) --duration-ms <n> [--tests <n>] [--head <commit>] [--json] -- <gate command...>";
+const GATE_OPTS = new Set(["pass", "fail", "duration-ms", "tests", "head", "json"]);
+const GATE_INT = /^(0|[1-9][0-9]{0,14})$/;
+const GATE_HEAD = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * `am gate record` (RFC 0055 delivery 4): record a worker's gate result as a `gate.result`
+ * (`trust: agent`) fact. It records; it never runs the gate, and never stores or prints the
+ * gate's command words.
+ */
+async function cmdGate(opts, rest) {
+  if (rest[0] !== "record") throw new CliError(GATE_USAGE, 2);
+  if (Object.keys(opts).some((k) => !GATE_OPTS.has(k))) throw new CliError(GATE_USAGE, 2);
+  const pass = opts.pass === true;
+  const fail = opts.fail === true;
+  if (pass === fail) throw new CliError(GATE_USAGE, 2);
+  if (typeof opts["duration-ms"] !== "string" || !GATE_INT.test(opts["duration-ms"])) {
+    throw new CliError(GATE_USAGE, 2);
+  }
+  const durationMs = Number(opts["duration-ms"]);
+  let tests = null;
+  if (opts.tests !== undefined) {
+    if (typeof opts.tests !== "string" || !GATE_INT.test(opts.tests)) throw new CliError(GATE_USAGE, 2);
+    tests = Number(opts.tests);
+  }
+  if (opts.head !== undefined && (typeof opts.head !== "string" || !GATE_HEAD.test(opts.head))) {
+    throw new CliError(GATE_USAGE, 2);
+  }
+  const words = rest.slice(1);
+  if (words.length < 1 || words.length > 64 || words.some((w) => !w)) throw new CliError(GATE_USAGE, 2);
+  const wordBytes = words.reduce((n, w) => n + Buffer.byteLength(w, "utf8"), 0);
+  if (wordBytes > 4096) throw new CliError(GATE_USAGE, 2);
+
+  const terminal = process.env.HC_TERMINAL_ID;
+  if (!isHcTerminalId(terminal)) {
+    throw new CliError("am gate record runs in a worker's own pane: HC_TERMINAL_ID isn't set here. Nothing was recorded.");
+  }
+  const route = process.env.HC_SOCKET || process.env.HC_TERMINAL_SOCKET;
+  if (route && (await linkedOriginRpc({ socket: route }, "proxy.status"))?.v === 1) {
+    throw new CliError("This pane is behind the per-pane hc proxy, which gives no core id. Nothing was recorded.");
+  }
+  let core = null;
+  let pane = null;
+  try {
+    core = await rowCore();
+    if (core) pane = await hcGet(terminal);
+  } catch { pane = null; }
+  if (!core || pane?.address !== terminal || !Number.isSafeInteger(pane.created_ms)) {
+    throw new CliError("Couldn't read this pane's launch from hc. Nothing was recorded.");
+  }
+  const row = workerStartForLaunch(workerLedgerRows(), launchKey({ core, terminal, created_ms: pane.created_ms }));
+  if (!row) {
+    throw new CliError("No worker launch for this pane is in automagik-herdr/workers.jsonl: am gate record is for a pane am worker started. Nothing was recorded.");
+  }
+  let head = opts.head ?? null;
+  if (!head) {
+    const raw = typeof row.worktree === "string" && row.worktree
+      ? (await workerReportGit(["rev-parse", "--verify", "HEAD^{commit}"], row.worktree))?.trim() ?? ""
+      : "";
+    if (!GATE_HEAD.test(raw)) throw new CliError("Couldn't read HEAD in the worktree; pass --head <commit>.");
+    head = raw;
+  }
+  const homeDir = appHome();
+  let key;
+  try { key = gateCheckKey(homeDir); } catch (e) { throw new CliError(e?.message ?? String(e)); }
+  const check = gateCheck(key, words);
+  const repo = await repoOf(row.worktree, workerReportGit);
+  const ts = Date.now();
+  const f = gateResult({ row, repo, ts, pass, check, head, durationMs, tests });
+  const why = appendFact(homeDir, f);
+  if (why) throw new CliError(`gate.result wasn't recorded in ${FACTS_DIR}: ${why}.`);
+  if (opts.json) {
+    return {
+      recorded: true, id: f.id, ts: f.ts,
+      pass: f.data.pass, check: f.data.check, head: f.data.head, duration_ms: f.data.duration_ms, tests: f.data.tests,
+    };
+  }
+  return `gate.result recorded: ${pass ? "pass" : "fail"}, head ${head.slice(0, 12)}, ${durationMs} ms.`;
+}
+
 // ---- am watch: read-only forge and pane sweeps ----
 
 const WATCH_BUDGET = 120_000;
@@ -19882,7 +19969,7 @@ function cmdLoginEnv(opts, rest) {
 
 const COMMANDS = { ls: cmdLs, show: cmdShow, models: cmdModels, create: cmdCreate, edit: cmdEdit, main: cmdMain, rm: cmdRm, stop: cmdStop, category: cmdCategory,
   start: cmdStart, restart: cmdRestart, attach: cmdAttach, detach: cmdDetach, import: cmdImport, whois: cmdWhois, history: cmdHistory, brief: cmdBrief, update: cmdUpdate,
-  tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, workers: cmdWorkers, watch: cmdWatch, skill: cmdSkill,
+  tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, workers: cmdWorkers, gate: cmdGate, watch: cmdWatch, skill: cmdSkill,
   reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
   proxy: cmdProxy, "launch-path": cmdLaunchPath, accounts: cmdAccounts, revive: cmdRevive, "rate-limit": cmdRateLimit, "delivery-status": cmdDeliveryStatus, holders: cmdHolders, login: cmdLogin, "login-env": cmdLoginEnv };
 const NEEDS_BOT = new Set(["show", "edit", "rm", "start", "restart", "attach", "detach", "history", "workers", "brief"]);
@@ -20002,8 +20089,12 @@ async function dispatch(argv, io) {
       return refusal.code;
     }
   }
-  if (opts.pass !== undefined && command !== "watch") {
-    report(["--pass goes with am watch only."]);
+  if (opts.pass !== undefined && !["watch", "gate"].includes(command)) {
+    report(["--pass goes with am watch or am gate record only."]);
+    return 2;
+  }
+  if (command !== "gate" && (opts.fail !== undefined || opts["duration-ms"] !== undefined || opts.tests !== undefined || opts.head !== undefined)) {
+    report(["--fail, --duration-ms, --tests and --head go with am gate record only."]);
     return 2;
   }
   const preview = opts["dry-run"] && (["rate-limit", "watch"].includes(command)
@@ -20044,7 +20135,7 @@ async function dispatch(argv, io) {
     // nor does the reader's read-only login --check (#1509), nor a linked machine's install (#206).
     // A caller's linked launch may be refused, including after automatic holder selection.
     if (!preview && !readOnly && !callerAction && !endingWorker && !opts["expect-no-pane"] && expectedInstructions === undefined
-        && !["accounts", "models", "proxy", "stop", "watch", "workers"].includes(command)
+        && !["accounts", "gate", "models", "proxy", "stop", "watch", "workers"].includes(command)
         && (command !== "login" || !opts.check))
       io.repairCliLinks?.();
   }

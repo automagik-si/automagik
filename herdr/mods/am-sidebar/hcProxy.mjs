@@ -28,11 +28,12 @@
 
 import net from "node:net";
 import { EventEmitter } from "node:events";
-import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { appendFact, monitorBlocked } from "./aeFacts.mjs";
 import { APPROVAL_REVIEW, approvedSettingsDir, readApprovedRecord, sha256Of } from "./approved.js";
 import { attachPath, foldAttach, modeProblem, readAttach } from "./attach.js";
 import { BOT_LABEL, parseBots, workerHomeOf } from "./model.js";
@@ -42,7 +43,7 @@ import { approvedDataRootProblem, executionPathProblem, shimPathOf } from "./dsh
 import { isSendGrantRole, OWNER_QUESTION_LABEL, sharedSendAllowed, teamOf } from "./hcGuard.mjs";
 import { ROLE_LABEL } from "./launchArgs.js";
 import { DIRECT_LOGIN_PROBLEM, botLoginWords, directLoginVendor, loginLaunchProblem, loginPolicyActive, loginPolicyEnv, loginPolicyWords, loginReadIo, resolveLogin } from "./loginRecord.js";
-import { ENV, guardPathWith, stableGuardDir, stableHelper, stableKillDir, stableRootOf, stableRunner, templateAgent, workerArgs, workerPlan, WORKER_OF_LABEL } from "./workers.js";
+import { ENV, guardPathWith, launchKey, ledgerPath, readLedger, stableGuardDir, stableHelper, stableKillDir, stableRootOf, stableRunner, templateAgent, workerArgs, workerPlan, WORKER_OF_LABEL } from "./workers.js";
 
 /** The exact core versions whose plain-mode wire shapes this proxy speaks. */
 export const HC_SUPPORTED = Object.freeze(["0.1.14", "0.1.21"]);
@@ -90,6 +91,122 @@ const CALLER_METHODS = new Set([
   "terminal.kill", "terminal.rm", "terminal.run",
 ]);
 const ALLOWED = new Set(["terminal.list", "terminal.label", "templates.list", "proxy.workerTransport", "proxy.status", ...CALLER_METHODS]);
+export const MONITOR_SOURCE = "hc_proxy";
+export const MONITOR_FACTS_PER_MINUTE = 30;
+const MONITOR_WINDOW_MS = 60 * 1000;
+const START_ROW_RETRY_MS = 30 * 1000;
+const MAX_LEDGER_BYTES = 16 * 1024 * 1024;
+/** Closed policy-rule map: rule_id -> class (RFC 0055 (a)). */
+export const MONITOR_RULES = Object.freeze({
+  method: "allow_list",
+  param: "allow_list",
+  send_force: "send",
+  machine_target: "target",
+  team: "target",
+  own_worker: "target",
+  label: "target",
+  templates: "worker_start",
+  worker_approval: "worker_start",
+  worker_shape: "worker_start",
+});
+const KNOWN_STEPS = new Set([
+  ...ALLOWED,
+  "hello", "server.status", "rpc.discover", "events.subscribe",
+  "terminal.attach", "terminal.put", "terminal.keys", "terminal.interrupt", "terminal.keep",
+  "doc.get", "doc.set",
+]);
+const KNOWN_STEP_NAMESPACES = new Set([
+  "terminal", "templates", "proxy", "server", "doc", "file", "machine", "events", "rpc",
+]);
+
+/** Closed-vocabulary `step` for monitor.blocked; never returns client-chosen text. */
+export function stepOf(method) {
+  if (typeof method !== "string") return null;
+  if (KNOWN_STEPS.has(method)) return method;
+  const dot = method.indexOf(".");
+  if (dot <= 0 || dot >= method.length - 1) return null;
+  const ns = method.slice(0, dot);
+  return KNOWN_STEP_NAMESPACES.has(ns) ? `${ns}.*` : null;
+}
+
+/** Read the launch's first start row from workers.jsonl (bounded, O_NOFOLLOW, mode-checked), or null. */
+function readStartRowForLaunch(home, key, createdMs) {
+  const path = ledgerPath(home);
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch { return null; }
+  let text;
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > MAX_LEDGER_BYTES || modeProblem(path, info.mode)) return null;
+    text = readFileSync(fd, "utf8");
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+  const needle = String(createdMs);
+  const matched = [];
+  for (const line of text.split("\n")) {
+    if (line.includes('"created_ms"') && line.includes(needle)) matched.push(line);
+  }
+  if (!matched.length) return null;
+  for (const row of readLedger(matched.join("\n"))) {
+    if (row.event === "start" && launchKey(row) === key) return row;
+  }
+  return null;
+}
+
+/** The proxy's monitor.blocked writer (RFC 0055 (a)): one fact per policy refusal, capped, never throwing. */
+export function monitorWriter({ home, core, terminal, createdMs, bot, log = () => {}, now = Date.now }) {
+  const key = launchKey({ core, terminal, created_ms: createdMs });
+  if (!home || !key) return () => {};
+  const fallback = { core, terminal, created_ms: createdMs, botId: bot };
+  let seq = 0;
+  let windowStart = -Infinity;
+  let windowCount = 0;
+  let droppedLogged = false;
+  let cachedRow = null;
+  let lastReadAt = -Infinity;
+  const startRow = (t) => {
+    if (cachedRow) return cachedRow;
+    if (t - lastReadAt < START_ROW_RETRY_MS) return null;
+    lastReadAt = t;
+    cachedRow = readStartRowForLaunch(home, key, createdMs);
+    return cachedRow;
+  };
+  return (rule, method) => {
+    try {
+      const ruleClass = Object.hasOwn(MONITOR_RULES, rule) ? MONITOR_RULES[rule] : null;
+      if (!ruleClass) return;
+      const t = now();
+      if (t - windowStart >= MONITOR_WINDOW_MS) {
+        windowStart = t;
+        windowCount = 0;
+        droppedLogged = false;
+      }
+      if (windowCount >= MONITOR_FACTS_PER_MINUTE) {
+        if (!droppedLogged) {
+          droppedLogged = true;
+          log({ ev: "monitor_dropped" });
+        }
+        return;
+      }
+      windowCount += 1;
+      const row = startRow(t) ?? fallback;
+      const f = monitorBlocked({
+        row, ts: t, seq: seq++, source: MONITOR_SOURCE, ruleId: rule, ruleClass, step: stepOf(method),
+      });
+      if (!f) return;
+      const why = appendFact(home, f);
+      if (why) log({ ev: "fact_unwritten", why });
+    } catch (e) {
+      try { log({ ev: "fact_unwritten", why: oneLine(e?.message ?? e) }); } catch { /* never throw */ }
+    }
+  };
+}
+
 const OWN_WORKER_METHODS = new Set(["terminal.kill", "terminal.rm", "terminal.label"]);
 const TEAM_METHODS = new Set(["terminal.get", "terminal.read", "terminal.wait", "terminal.send"]);
 /** The exact parameters each method may forward; anything else is an unknown parameter. */
@@ -1011,6 +1128,7 @@ export async function startProxy(options = {}) {
     coreId: servingCore.core?.id, coreVersion, approval, approvalEnv: { HOME: env.HOME, XDG_DATA_HOME: env.XDG_DATA_HOME },
     loginEnv: loginPolicyEnv(env) };
   const policy = policyOf(snapshot);
+  const monitor = monitorWriter({ home, core: servingCore.core?.id, terminal, createdMs: callerRecord.created_ms, bot: caller.bot, log });
   log({ ev: "snapshot", caller: caller.bot, project: caller.project, worker: caller.worker, bots: file.bots.length });
 
   // 3. The socket folder: 0700, outside the writable project and the app home.
@@ -1056,7 +1174,7 @@ export async function startProxy(options = {}) {
         () => client.destroy());
       return;
     }
-    const session = new Session({ client, policy, runtime, log, idleTimeoutMs, forwardTimeoutMs, controlTimeoutMs, onClose: () => sessions.delete(session) });
+    const session = new Session({ client, policy, runtime, log, monitor, idleTimeoutMs, forwardTimeoutMs, controlTimeoutMs, onClose: () => sessions.delete(session) });
     sessions.add(session);
     session.start();
   });
@@ -1093,11 +1211,12 @@ export async function startProxy(options = {}) {
 
 /** One downstream client: its own upstream, serial requests, caller overwrite and policy. */
 class Session {
-  constructor({ client, policy, runtime, log, idleTimeoutMs, forwardTimeoutMs, controlTimeoutMs, onClose }) {
+  constructor({ client, policy, runtime, log, monitor = () => {}, idleTimeoutMs, forwardTimeoutMs, controlTimeoutMs, onClose }) {
     this.client = client;
     this.policy = policy;
     this.runtime = runtime;
     this.log = log;
+    this.monitor = monitor;
     this.onClose = onClose;
     this.idleTimeoutMs = idleTimeoutMs;
     this.forwardTimeoutMs = forwardTimeoutMs;
@@ -1212,6 +1331,17 @@ class Session {
     this.writeLine(`${JSON.stringify(refusal(id, why, kind))}\n`).catch(() => {});
   }
 
+  /** Refuse one request: the client's error, the log line and, for a policy rule, one monitor.blocked fact. */
+  refuse(request, method, why, kind, rule) {
+    if (hasId(request)) this.writeError(request.id, why, kind);
+    this.log({ ev: "refused", method, why });
+    if (rule) this.blocked(rule, method);
+  }
+
+  blocked(rule, method) {
+    this.monitor(rule, method);
+  }
+
   /** Write one line, waiting for the client to drain when its buffer is full. */
   async writeLine(line) {
     if (this.runtime.fatal || this.client.destroyed) return;
@@ -1243,18 +1373,15 @@ class Session {
     }
     const method = request.method;
     const id = hasId(request) ? request.id : null;
-    const reply = (why, kind) => {
-      if (hasId(request)) this.writeError(id, why, kind);
-      this.log({ ev: "refused", method, why });
-    };
+    const reply = (why, kind, rule) => this.refuse(request, method, why, kind, rule);
     if (!ALLOWED.has(method)) {
-      reply(methodRefusal(method));
+      reply(methodRefusal(method), undefined, "method");
       return;
     }
     const params = isObject(request.params) ? { ...request.params } : {};
     const unknown = unknownParam(params, method);
     if (unknown !== null) {
-      reply(`${method}: unknown parameter ${unknown}`);
+      reply(`${method}: unknown parameter ${unknown}`, undefined, "param");
       return;
     }
     if (CALLER_METHODS.has(method)) params.caller = this.policy.terminal;
@@ -1292,7 +1419,7 @@ class Session {
         const bot = this.policy.approval ? workerApproval(this.policy) : null;
         const name = bot?.worker?.template;
         if (method === "templates.list" && (!name || !this.policy.bound)) {
-          reply("templates.list: only a bound bot with an approved worker template may list it");
+          reply("templates.list: only a bound bot with an approved worker template may list it", undefined, "templates");
           return;
         }
         if (name) {
@@ -1310,12 +1437,12 @@ class Session {
           return;
         }
       } catch (e) {
-        reply(`${method}: approved worker refused: ${oneLine(e.message)}`);
+        reply(`${method}: approved worker refused: ${oneLine(e.message)}`, undefined, "worker_approval");
         return;
       }
       const why = runProblem(params, this.policy, templates);
       if (why) {
-        reply(`terminal.run: ${why}`);
+        reply(`terminal.run: ${why}`, undefined, "worker_shape");
         return;
       }
       // runProblem above already required parent and worker.of to equal this pane and bot:
@@ -1324,9 +1451,11 @@ class Session {
       return;
     }
     if (method === "terminal.send" && Object.hasOwn(params, "force") && params.force !== false) {
-      reply(params.force === true
-        ? "terminal.send: force is not allowed from a sandboxed pane (it types past a blocked dialog)"
-        : "terminal.send: force is malformed (expected a boolean)");
+      if (params.force === true) {
+        reply("terminal.send: force is not allowed from a sandboxed pane (it types past a blocked dialog)", undefined, "send_force");
+      } else {
+        reply("terminal.send: force is malformed (expected a boolean)");
+      }
       return;
     }
     if (method === "terminal.wait" && params.children != null) {
@@ -1344,7 +1473,7 @@ class Session {
       return;
     }
     if (params.terminal.includes("/")) {
-      reply(`${method}: a linked-machine target (machine/tN) is not allowed`);
+      reply(`${method}: a linked-machine target (machine/tN) is not allowed`, undefined, "machine_target");
       return;
     }
     if (method === "terminal.read" && params.lines !== undefined) {
@@ -1371,16 +1500,17 @@ class Session {
       return;
     }
     if (record.address.includes("/")) {
-      reply(`${method}: a linked-machine target (machine/tN) is not allowed`);
+      reply(`${method}: a linked-machine target (machine/tN) is not allowed`, undefined, "machine_target");
       return;
     }
     let why = null;
+    let rule = null;
     if (OWN_WORKER_METHODS.has(method)) {
       if (method === "terminal.label" && record.address === this.policy.terminal) {
-        why = ownPaneLabelProblem(params.labels);
-      } else if (!isOwnWorkerTarget(record, this.policy)) why = "the target is not the caller's own worker";
+        why = ownPaneLabelProblem(params.labels); if (why) rule = "label";
+      } else if (!isOwnWorkerTarget(record, this.policy)) { why = "the target is not the caller's own worker"; rule = "own_worker"; }
       else if (method === "terminal.label") {
-        why = protectedLabelProblem(params.labels, record);
+        why = protectedLabelProblem(params.labels, record); if (why) rule = "label";
         if (!why) {
           const entries = Object.entries(params.labels);
           const changes = entries.filter(([key]) => !isIdentityLabel(key));
@@ -1393,12 +1523,12 @@ class Session {
         }
       }
     } else if (method === "terminal.send") {
-      if (!sendAllowed(record, this.policy)) why = "the target is not in the caller's team";
+      if (!sendAllowed(record, this.policy)) { why = "the target is not in the caller's team"; rule = "team"; }
     } else if (TEAM_METHODS.has(method)) {
-      if (!teamAllowed(record, this.policy)) why = "the target is not in the caller's team";
+      if (!teamAllowed(record, this.policy)) { why = "the target is not in the caller's team"; rule = "team"; }
     }
     if (why) {
-      reply(`${method}: ${why}`);
+      reply(`${method}: ${why}`, undefined, rule);
       return;
     }
     params.terminal = record.address;
@@ -1424,9 +1554,7 @@ class Session {
     if (method === "terminal.run" && this.policy.approval) {
       try { workerApproval(this.policy); }
       catch (e) {
-        const why = `terminal.run: approved worker refused: ${oneLine(e.message)}`;
-        if (hasId(request)) this.writeError(id, why);
-        this.log({ ev: "refused", method, why });
+        this.refuse(request, method, `terminal.run: approved worker refused: ${oneLine(e.message)}`, undefined, "worker_approval");
         return;
       }
     }
