@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  AGY_DENY_PROFILES, AGY_DENY_PROFILE_DEFAULT, AGY_LEAD_RELAXABLE_DENY, agyDenyProfileOf, agyDenyProfileProblem, mayRelaxAgyDeny,
   AGY_FIXED_DENY, AGY_KILL_DENY, AGY_READ_ALLOW, AGY_SHELL_READ, AGY_WRITE_ALLOW,
   agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsFile, agySettingsPlan,
   agyTrustedWorkspaces, normalizeAgyPermissions, withAgySettings, withoutAgySettings,
@@ -59,8 +60,70 @@ test("normalizeAgyPermissions: trims, dedupes, keeps the good rules and says wha
   assert.equal(bad.problems.length, 3);
   assert.match(bad.problems.join("\n"), /"nope" isn't a rule/);
   assert.match(bad.problems.join("\n"), /deny is not a list/);
-  assert.match(bad.problems.join("\n"), /extra isn't allow or deny/);
+  assert.match(bad.problems.join("\n"), /extra isn't allow, deny or dropDeny/);
+  assert.deepEqual(ok.dropDeny, []);
   assert.match(normalizeAgyPermissions(null).problems[0], /not an object/);
+});
+
+const MAIN = { ...BOT, kind: "main" };
+const MERGE = "command(gh pr merge)";
+const REBASE = "command(git rebase)";
+
+test("Antigravity profiles default to strict and only a non-reviewer main seat can opt in", () => {
+  assert.deepEqual(AGY_DENY_PROFILES, ["strict", "lead"]);
+  assert.equal(AGY_DENY_PROFILE_DEFAULT, "strict");
+  for (const value of [undefined, null, "", "strict", "lead"]) assert.equal(agyDenyProfileProblem(value), null);
+  for (const value of ["Lead", " lead ", 1, ["lead"]]) {
+    assert.equal(agyDenyProfileProblem(value), `${JSON.stringify(value)} isn't one of strict, lead`);
+  }
+  for (const agyDenyProfile of [undefined, null, "", "strict", "Lead", 1, ["lead"]]) {
+    assert.equal(agyDenyProfileOf(agyDenyProfile), "strict");
+    const plan = agyPermissionPlan({ bot: { ...MAIN, agyDenyProfile } });
+    assert.deepEqual(plan.deny, AGY_FIXED_DENY);
+    assert.deepEqual(plan.allow, AGY_WRITE_ALLOW);
+    if (![undefined, "", "strict"].includes(agyDenyProfile)) assert.match(plan.warnings.join(), /agyDenyProfile.*strict/);
+    else assert.deepEqual(plan.warnings, []);
+  }
+  assert.equal(agyDenyProfileOf("lead"), "lead");
+  assert.equal(mayRelaxAgyDeny(MAIN), true);
+  for (const bot of [BOT, { ...BOT, kind: "member" }, { ...MAIN, rank: "reviewer" }]) {
+    assert.equal(mayRelaxAgyDeny(bot), false);
+    const strict = agyPermissionPlan({ bot });
+    for (const config of [{ agyDenyProfile: "lead" }, { agyPermissions: { dropDeny: [MERGE] } }]) {
+      const plan = agyPermissionPlan({ bot: { ...bot, ...config } });
+      assert.deepEqual(plan.deny, strict.deny);
+      assert.deepEqual(plan.allow, strict.allow);
+      assert.match(plan.warnings.join(), /only to a non-reviewer main bot seat/);
+    }
+  }
+});
+
+test("lead lifts exactly 13 git/gh rules, with individual exceptions and explicit denies taking precedence", () => {
+  const lead = ["gh pr merge", "gh api -X", "gh api --method", "gh api -f", "gh api -F", "git branch -D",
+    "git branch --delete --force", "git branch --delete -f", "git branch -d --force", "git branch -d -f",
+    "git -C", "git rebase", "git stash"].map((cmd) => `command(${cmd})`);
+  assert.deepEqual(AGY_LEAD_RELAXABLE_DENY, lead);
+  assert.ok(Object.isFrozen(AGY_LEAD_RELAXABLE_DENY));
+  for (const rule of lead) assert.ok(AGY_FIXED_DENY.includes(rule), rule);
+  const core = AGY_FIXED_DENY.filter((rule) => !lead.includes(rule));
+  const bot = { ...MAIN, agyDenyProfile: "lead" };
+  const plan = agyPermissionPlan({ bot });
+  assert.deepEqual(plan.deny, core);
+  assert.deepEqual(plan.allow, [...AGY_WRITE_ALLOW, ...lead]);
+  const custom = agyPermissionPlan({ bot: { ...MAIN, agyPermissions: { dropDeny: [` ${MERGE} `, MERGE] } } });
+  assert.deepEqual(custom.deny, AGY_FIXED_DENY.filter((rule) => rule !== MERGE));
+  assert.deepEqual(custom.allow, [...AGY_WRITE_ALLOW, MERGE]);
+  for (const agyDenyProfile of ["strict", "lead"]) {
+    const override = agyPermissionPlan({ bot: { ...MAIN, agyDenyProfile, agyPermissions: { deny: [REBASE], dropDeny: [REBASE] } } });
+    assert.deepEqual(override.deny, [...(agyDenyProfile === "lead" ? core : AGY_FIXED_DENY.filter((r) => r !== REBASE)), REBASE]);
+    assert.equal(override.allow.includes(REBASE), false);
+  }
+  const invalid = [...core, "nope", "command(gh)", "write_file(/tmp)"];
+  const normalized = normalizeAgyPermissions({ dropDeny: [...invalid, MERGE, MERGE] });
+  assert.deepEqual(normalized.dropDeny, [MERGE]);
+  assert.equal(normalized.problems.length, invalid.length);
+  assert.match(normalized.problems.join(), /Only lead-workflow rules/);
+  assert.deepEqual(agyPermissionPlan({ bot: { ...bot, agyPermissions: { dropDeny: invalid } } }).deny, core);
 });
 
 test("agyTrustedWorkspaces (#879): only the launch's own absolute folder, trailing slashes stripped, never the root", () => {
@@ -331,7 +394,7 @@ test("agySettingsPlan: a roster allow identical to a fixed deny never cancels th
   }
 });
 
-test("agyPermissionPlan: the roster adds rules and can never drop a fixed deny", () => {
+test("agyPermissionPlan: roster allow and deny additions can never drop a fixed deny", () => {
   const bot = { ...BOT, agyPermissions: { allow: ["command(npm publish)", "command(hc)", "command(gh release)"], deny: ["command(git stash)", "command(gh release)"] } };
   const plan = agyPermissionPlan({ bot, scope: "seat", folder: SEAT });
   assert.ok(plan.allow.includes("command(npm publish)"), "a roster rule is added");
@@ -431,7 +494,7 @@ test("parseBots and checkBots: agyPermissions is normalized on load, refused by 
   assert.deepEqual(checkBots(parsed.file), []);
   const errors = checkBots({ ...parsed.file, bots: [{ ...parsed.file.bots[0], agyPermissions: { allow: ["nope"], exec: [] } }] });
   assert.match(errors.join("\n"), /agyPermissions allow: "nope" isn't a rule/);
-  assert.match(errors.join("\n"), /agyPermissions exec isn't allow or deny/);
+  assert.match(errors.join("\n"), /agyPermissions exec isn't allow, deny or dropDeny/);
 });
 
 test("restartPlan with the launch's file: --settings on the agent's row, its text in agySettings", () => {
@@ -449,7 +512,7 @@ test("restartPlan with the launch's file: --settings on the agent's row, its tex
 
 test("helperPlan with the launch's file: a worker gets its worktree rule and file, a reused command's old file is replaced", () => {
   const agents = { antigravity: { run: ["agy"] } };
-  const bot = { id: BOT.id, name: "Genie", agent: "antigravity", rank: "dev" };
+  const bot = { ...MAIN, rank: "dev", agyDenyProfile: "lead", agyPermissions: { dropDeny: [MERGE] } };
   const worker = helperPlan({ get: { address: "t7", name: "w", cwd: SEAT, labels: { "worker.of": BOT.id, "worker.role": "dev" } },
     worker: { botId: BOT.id, worktree: SEAT, agent: "antigravity" }, session: null, agents,
     agy: { appHomeDir: APP, bot } });
@@ -463,6 +526,9 @@ test("helperPlan with the launch's file: a worker gets its worktree rule and fil
     session: null, agents, agy: { appHomeDir: APP, bot } });
   assert.deepEqual(pane.argv, ["agy", "--mode", "plan", "--settings", agySettingsFile(SETTINGS, BOT.id, "helper", null, SEAT), "--continue"]);
   assert.equal(pane.agySettings.path, agySettingsFile(SETTINGS, BOT.id, "helper", null, SEAT), "its own file, never the seat's");
+  for (const plan of [worker, pane]) {
+    assert.deepEqual(JSON.parse(plan.agySettings.text).permissions.deny, [...AGY_FIXED_DENY, ...AGY_KILL_DENY]);
+  }
   // A shell template that can't take words runs without the list, and the note says so.
   const shell = ["sh", "-c", "agy --mode auto; # no words"];
   const broken = helperPlan({ get: { address: "t10", name: "t", cwd: SEAT, argv: shell, foreground: { argv: ["agy"] } },

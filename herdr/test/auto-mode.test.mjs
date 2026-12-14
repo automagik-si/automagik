@@ -109,7 +109,7 @@ const OLD_DENY = ["command(git push --force)", "command(git push --force-with-le
   "command(git reset --hard)", "command(git branch -D)", "command(git clean)", "command(git rebase)", "command(git stash)",
   "command(git checkout --)", "command(git -C)", "command(rm -rf)", "command(gh pr merge)", "command(gh release)"];
 
-test("Antigravity: the fixed deny list is on a seat and on every worker role, and a roster can't drop a rule", () => {
+test("Antigravity: the default fixed deny list is on a seat and on every worker role, even with roster allows", () => {
   assert.deepEqual([...AGY_FIXED_DENY], [...OLD_DENY, ...NEW_DENY, ...MORE_DENY]);
   assert.equal(new Set(AGY_FIXED_DENY).size, AGY_FIXED_DENY.length, "no rule twice");
   const plans = [
@@ -123,6 +123,23 @@ test("Antigravity: the fixed deny list is on a seat and on every worker role, an
   for (const plan of plans) {
     assert.deepEqual(plan.deny.slice(0, AGY_FIXED_DENY.length), [...AGY_FIXED_DENY]);
     assert.deepEqual(JSON.parse(plan.text).permissions.deny.slice(0, AGY_FIXED_DENY.length), [...AGY_FIXED_DENY], "the file agy reads holds it");
+  }
+});
+
+test("Antigravity main seat exceptions never change a worker or helper settings file", () => {
+  const main = { ...AGY_BOT, kind: "main" };
+  const settings = (bot, scope, role) => agySettingsPlan({ bot, scope, role, folder: "/work/x", settingsDir: agySettingsDir(APP) });
+  const drop = { dropDeny: ["command(gh pr merge)"] };
+  for (const config of [{}, { agyDenyProfile: "strict" }, { agyDenyProfile: "lead" }, { agyPermissions: drop },
+    { agyDenyProfile: "lead", agyPermissions: drop }]) {
+    const bot = { ...main, ...config };
+    for (const role of ["dev", "test", "fix", "review", null]) {
+      const scope = role ? "worker" : "helper";
+      const plan = settings(bot, scope, role);
+      assert.deepEqual(JSON.parse(plan.text).permissions.deny, [...AGY_FIXED_DENY, ...AGY_KILL_DENY]);
+      assert.equal(plan.text, settings(main, scope, role).text);
+      assert.deepEqual(plan.warnings, []);
+    }
   }
 });
 

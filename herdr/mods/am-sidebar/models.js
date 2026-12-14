@@ -1568,7 +1568,8 @@ export function agyModeWarning({ name = "the bot", explicit = null, sandbox = nu
 // agy replaces its saved list field by field, so every launch carries both arrays in full.
 
 /**
- * The rules every Antigravity launch carries; a roster adds rules and can never drop one.
+ * The strict baseline for every Antigravity launch. Only AGY_LEAD_RELAXABLE_DENY can be
+ * lifted, and only on a non-reviewer main seat.
  *
  * This list is a guardrail against accidents, not a security boundary. Every launch runs on
  * --dangerously-skip-permissions (#955), so whatever no rule here names runs with no prompt and
@@ -1664,6 +1665,42 @@ export const AGY_KILL_DENY = Object.freeze(["command(hc kill)", "command(hc --js
 /** Whether a launch of `bot` in `scope` may run `hc kill` itself: a main bot's seat, nothing else. */
 export const mayHcKill = (bot, scope = "seat") => scope === "seat" && bot?.kind === "main";
 
+export const AGY_DENY_PROFILES = Object.freeze(["strict", "lead"]);
+export const AGY_DENY_PROFILE_DEFAULT = "strict";
+export const AGY_LEAD_RELAXABLE_DENY = Object.freeze([
+  "command(gh pr merge)",
+  "command(gh api -X)",
+  "command(gh api --method)",
+  "command(gh api -f)",
+  "command(gh api -F)",
+  "command(git branch -D)",
+  "command(git branch --delete --force)",
+  "command(git branch --delete -f)",
+  "command(git branch -d --force)",
+  "command(git branch -d -f)",
+  "command(git -C)",
+  "command(git rebase)",
+  "command(git stash)",
+]);
+
+export const agyDenyProfileOf = (value) => value === "lead" ? "lead" : AGY_DENY_PROFILE_DEFAULT;
+export const agyDenyProfileProblem = (value) =>
+  value === undefined || value === null || value === "" || AGY_DENY_PROFILES.includes(value) ? null
+    : `${JSON.stringify(value)} isn't one of ${AGY_DENY_PROFILES.join(", ")}`;
+export const mayRelaxAgyDeny = (bot, scope = "seat") =>
+  scope === "seat" && bot?.kind === "main" && bot?.rank !== "reviewer";
+
+export const AGY_DENY_SEAT_ONLY = "Antigravity deny relaxations apply only to a non-reviewer main bot seat";
+export const agyDenySeatProblem = (bot) =>
+  !mayRelaxAgyDeny(bot) && (bot?.agyDenyProfile === "lead" || bot?.agyPermissions?.dropDeny?.length > 0)
+    ? AGY_DENY_SEAT_ONLY : null;
+
+/** Keep the existing roster shape when no individual exceptions are configured. */
+export function storedAgyPermissions({ allow, deny, dropDeny }) {
+  if (!allow.length && !deny.length && !dropDeny.length) return undefined;
+  return { allow, deny, ...(dropDeny.length ? { dropDeny } : {}) };
+}
+
 /** The rule types agy 1.5.3 takes: a command prefix, or a folder its files are written under. */
 export const AGY_RULE_TYPES = Object.freeze(["command", "write_file"]);
 
@@ -1684,19 +1721,26 @@ export function agyRuleProblem(rule) {
   return null;
 }
 
-/** A roster `agyPermissions` value as { allow, deny, problems }: only the rules that pass, deduped. */
+export function agyDropDenyProblem(rule) {
+  const why = agyRuleProblem(rule);
+  if (why) return why;
+  return AGY_LEAD_RELAXABLE_DENY.includes(rule.trim()) ? null
+    : `${JSON.stringify(rule)} cannot be dropped from fixed deny. Only lead-workflow rules may be dropped (${AGY_LEAD_RELAXABLE_DENY.join(", ")}).`;
+}
+
+/** A roster `agyPermissions` value with only the rules that pass, deduped. */
 export function normalizeAgyPermissions(value) {
-  if (!isObject(value)) return { allow: [], deny: [], problems: ["agyPermissions is not an object with allow and deny lists"] };
+  const out = { allow: [], deny: [], dropDeny: [] };
+  if (!isObject(value)) return { ...out, problems: ["agyPermissions is not an object with allow, deny or dropDeny lists"] };
   const problems = [];
-  const out = { allow: [], deny: [] };
-  for (const key of Object.keys(value)) if (!["allow", "deny"].includes(key)) problems.push(`agyPermissions ${key} isn't allow or deny; ignored`);
-  for (const key of ["allow", "deny"]) {
+  for (const key of Object.keys(value)) if (!Object.hasOwn(out, key)) problems.push(`agyPermissions ${key} isn't allow, deny or dropDeny; ignored`);
+  for (const key of Object.keys(out)) {
     const list = value[key];
     if (list === undefined) continue;
     if (!Array.isArray(list)) { problems.push(`agyPermissions ${key} is not a list of rules`); continue; }
     for (const rule of list) {
-      const why = agyRuleProblem(rule);
-      if (why) { problems.push(why); continue; }
+      const why = key === "dropDeny" ? agyDropDenyProblem(rule) : agyRuleProblem(rule);
+      if (why) { problems.push(key === "dropDeny" ? `dropDeny: ${why}` : why); continue; }
       const text = rule.trim();
       if (!out[key].includes(text)) out[key].push(text);
     }
@@ -1805,8 +1849,8 @@ export function agyTrustedWorkspaces(folder, realpath = null, homeDir = null) {
 
 /**
  * The effective allow and deny rules of an Antigravity launch: the defaults its scope and role
- * need, plus the roster's own additions (a bot's `agyPermissions` reaches its workers too).
- * `scope`: "seat" (a bot) or "worker"; `role`: a worker's role (models.js callers pass
+ * need, plus the roster's own additions (allow and deny reach its workers too).
+ * `scope`: "seat" (a bot), "helper" or "worker"; `role`: a worker's role (models.js callers pass
  * workers.js's ROLES: only "review" is read-only); `folder`: the project or worktree that
  * `write_file` opens to a writer and that every launch's settings file trusts (#879, #1046);
  * `realpath` (optional): a `(path) => string` callback that resolves `folder` to its canonical
@@ -1816,8 +1860,8 @@ export function agyTrustedWorkspaces(folder, realpath = null, homeDir = null) {
  * reviewer seat) keeps the read-only `allow` list: no `write_file`, no writer shell tools. It is
  * still trusted for its own folder (#1046), so an unattended `--role review` worker never stops
  * at agy's trust question; its read-only brief, not the allow list, is what bounds it, and the
- * hc-proxy sandbox is the real boundary. The fixed deny rules are always there; nothing drops
- * them. `hc kill` is denied (AGY_KILL_DENY) to every worker and to every seat but a main bot's
+ * hc-proxy sandbox is the real boundary. Only a non-reviewer main seat can relax lead rules.
+ * `hc kill` is denied (AGY_KILL_DENY) to every worker and to every seat but a main bot's
  * (`bot.kind === "main"`). These lists are a guardrail against accidents, not a security
  * boundary: a rule matches word prefixes only, and allowing `node`, `bun` or `git` with any
  * arguments lets a determined agent do anything.
@@ -1834,10 +1878,25 @@ export function agyPermissionPlan({ bot, scope = "seat", role = null, folder = n
     if (why) warnings.push(`${bot?.name ?? bot?.id ?? "the bot"}: ${why}`);
     else allow.push(`write_file(${resolved})`);
   }
-  const roster = bot?.agyPermissions === undefined ? { allow: [], deny: [], problems: [] } : normalizeAgyPermissions(bot.agyPermissions);
+  const roster = normalizeAgyPermissions(bot?.agyPermissions === undefined ? {} : bot.agyPermissions);
   allow.push(...roster.allow);
-  for (const why of roster.problems) warnings.push(`${bot?.name ?? bot?.id ?? "the bot"}: ${why}`);
-  const deny = [...AGY_FIXED_DENY, ...(mayHcKill(bot, scope) ? [] : AGY_KILL_DENY), ...roster.deny];
+  const name = bot?.name ?? bot?.id ?? "the bot";
+  for (const why of roster.problems) warnings.push(`${name}: ${why}`);
+  const profile = bot?.agyDenyProfile;
+  if (profile !== undefined && (typeof profile !== "string" || agyDenyProfileProblem(profile))) {
+    warnings.push(`${name}: invalid agyDenyProfile ${JSON.stringify(profile)}, using strict`);
+  }
+  const canRelax = mayRelaxAgyDeny(bot, scope);
+  const dropped = new Set();
+  if (canRelax) {
+    if (agyDenyProfileOf(profile) === "lead") for (const rule of AGY_LEAD_RELAXABLE_DENY) dropped.add(rule);
+    for (const rule of roster.dropDeny) dropped.add(rule); // already restricted to AGY_LEAD_RELAXABLE_DENY
+    for (const rule of dropped) if (!roster.deny.includes(rule)) allow.push(rule);
+  } else if (scope === "seat" && (profile === "lead" || roster.dropDeny.length)) {
+    warnings.push(`${name}: ${AGY_DENY_SEAT_ONLY}, ignored here`);
+  }
+  const baseDeny = AGY_FIXED_DENY.filter((rule) => !dropped.has(rule));
+  const deny = [...baseDeny, ...(mayHcKill(bot, scope) ? [] : AGY_KILL_DENY), ...roster.deny];
   return { allow: [...new Set(allow)], deny: [...new Set(deny)], trustedWorkspaces, warnings };
 }
 

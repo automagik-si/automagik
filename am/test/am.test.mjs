@@ -650,6 +650,17 @@ test("a reclaimer's reused PID with a different start identity is stale", (t) =>
   assert.deepEqual(readdirSync(s.store), []);
 });
 
+test("am doctor without a part reports the main seat's Antigravity profile and strict worker rules", (t) => {
+  const s = scratch(t);
+  const created = s.am("create", "--name", "Lead", "--agent", "antigravity", "--agy-deny-profile", "lead", "--json");
+  assert.equal(created.status, 0, created.stderr);
+  const doctor = s.am("doctor", "--project", s.root, "--json");
+  const [bot] = json(doctor).bots;
+  assert.equal(bot.agyDenyProfile, "lead");
+  assert.equal(bot.agyPermissions.deny.includes("command(gh pr merge)"), false);
+  assert.ok(bot.workerAgyPermissions.deny.includes("command(gh pr merge)"));
+});
+
 test("Pocket Link dispatch stays in am's own entry", (t) => {
   const s = scratch(t);
   const status = s.am("pocket", "link", "status", "--json");

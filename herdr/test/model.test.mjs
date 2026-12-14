@@ -307,6 +307,39 @@ test("lead: absent means the main bot; a valid lead holds at any depth", () => {
   assert.deepEqual(effectiveLead(file, ID.main), { lead: "" });
 });
 
+test("Antigravity deny profile and dropDeny validate raw rosters and preserve only usable rules on read", () => {
+  const raw = sample();
+  const main = raw.bots[0];
+  for (const value of [null, 1, "unknown"]) {
+    main.agyDenyProfile = value;
+    const parsed = parseBots(text(raw));
+    assert.equal(parsed.file.bots[0].agyDenyProfile, value === "unknown" ? value : undefined);
+    assert.match(parsed.warnings.join(), /agyDenyProfile/);
+    assert.match(checkBots(raw).join(), /agyDenyProfile/);
+  }
+  main.agyDenyProfile = "";
+  assert.equal(parseBots(text(raw)).file.bots[0].agyDenyProfile, undefined);
+  main.agyDenyProfile = "lead";
+  main.agyPermissions = { dropDeny: ["command(gh pr merge)", "command(am edit)", "bad"] };
+  const parsed = parseBots(text(raw));
+  assert.deepEqual(parsed.file.bots[0].agyPermissions, { allow: [], deny: [], dropDeny: ["command(gh pr merge)"] });
+  assert.deepEqual(checkBots(parsed.file), []);
+  for (const messages of [parsed.warnings, checkBots(raw)]) {
+    assert.match(messages.join(), /dropDeny.*lead-workflow/);
+    assert.match(messages.join(), /dropDeny.*isn't a rule/);
+  }
+  main.agyPermissions = { dropDeny: "command(gh pr merge)" };
+  assert.match(checkBots(raw).join(), /dropDeny is not a list/);
+  for (const fields of [{ agyDenyProfile: "lead" }, { agyPermissions: { dropDeny: ["command(git stash)"] } }]) {
+    const file = sample();
+    Object.assign(file.bots[0], { rank: "reviewer" }, fields);
+    Object.assign(file.bots[1], fields);
+    for (const messages of [parseBots(text(file)).warnings, checkBots(file)]) {
+      assert.equal(messages.filter((m) => /only to a non-reviewer main bot seat/.test(m)).length, 2);
+    }
+  }
+});
+
 test("mode #821: empty seat and worker modes mean default on read, validation and save", () => {
   const raw = sample((f) => {
     f.bots[0].agyMode = "";
