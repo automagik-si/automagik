@@ -944,7 +944,12 @@ test('all six Alexandria pages share the public HTML, Local Models dropdown nav,
     assert.doesNotMatch(html, /<style\b|\sstyle\s*=/i, path)
     assert.doesNotMatch(html, /\b(?:src|href)="(?:https?:)?\/\/[^"]+\.(?:js|css|woff2?)\b/i, path)
     assert.match(html, new RegExp(`<main[^>]+data-alex-page="${id}"`))
-    assert.deepEqual([...html.matchAll(/<script\b[^>]*>[\s\S]*?<\/script>/gi)].map(match => match[0]),
+    const scripts = [...html.matchAll(/<script\b[^>]*>[\s\S]*?<\/script>/gi)].map(match => match[0])
+    const ldScripts = scripts.filter(tag => tag.startsWith('<script type="application/ld+json">'))
+    const execScripts = scripts.filter(tag => !tag.startsWith('<script type="application/ld+json">'))
+    assert.equal(ldScripts.length, 1, `${path} carries one JSON-LD block`)
+    assert.doesNotThrow(() => JSON.parse(ldScripts[0].slice('<script type="application/ld+json">'.length, -'</script>'.length)), `${path} valid JSON-LD`)
+    assert.deepEqual(execScripts,
       [
         `<script src="/alexandria/theme.js?v=${version.js}"></script>`,
         `<script type="module" src="/alexandria/alexandria.js?v=${version.js}"></script>`,
