@@ -1861,6 +1861,7 @@ var ZH2 = {
   "GitHub did not say who this token belongs to": "GitHub 没有返回这个 token 的账号",
   "Paste a token first": "请先粘贴 token",
   "GitHub addresses must start with https://": "GitHub 地址必须以 https:// 开头",
+  "The MCP server could not connect.": "MCP 服务器连接失败。",
   "This DSH cannot load connectors": "这个 DSH 不能加载连接器",
   "No such connector": "没有这个连接器",
   "Classic Agent mode": "经典 Agent 模式",
@@ -28282,15 +28283,15 @@ function CustomFieldRows({ rows: rows2, setRows, disabled, nextId, label, nameLa
     )
   );
 }
-function AddMenu({ actions, run: run3 }) {
-  const [kind, setKind] = (0, import_react54.useState)(null);
-  const [name, setName] = (0, import_react54.useState)("");
-  const [url, setUrl] = (0, import_react54.useState)("");
-  const [command, setCommand] = (0, import_react54.useState)("");
-  const [args, setArgs] = (0, import_react54.useState)("");
-  const [token, setToken] = (0, import_react54.useState)("");
-  const [headers, setHeaders] = (0, import_react54.useState)([]);
-  const [env, setEnv] = (0, import_react54.useState)([]);
+var emptyServer = { name: "", url: "", command: "", args: "", token: "", headers: [], env: [] };
+function AddMenu({ actions, run: run3, onClose }) {
+  const [kind, setKind] = (0, import_react54.useState)("url");
+  const [server, setServer] = (0, import_react54.useState)(emptyServer);
+  const { name, url, command, args, token, headers, env } = server;
+  const field = (key2) => (value) => setServer((current) => ({
+    ...current,
+    [key2]: typeof value === "function" ? value(current[key2]) : value
+  }));
   const [pending, setPending] = (0, import_react54.useState)(false);
   const [error, setError] = (0, import_react54.useState)(null);
   const [found, setFound] = (0, import_react54.useState)(null);
@@ -28300,24 +28301,22 @@ function AddMenu({ actions, run: run3 }) {
   const draft = (0, import_react54.useRef)(0);
   const adding = (0, import_react54.useRef)(false);
   useMorph(row2, `${kind}:${found === null}`);
+  (0, import_react54.useEffect)(() => () => {
+    draft.current++;
+  }, []);
   const reset = () => {
     draft.current++;
-    setKind(null);
-    setName("");
-    setUrl("");
-    setCommand("");
-    setArgs("");
-    setToken("");
-    setHeaders([]);
-    setEnv([]);
-    setError(null);
-    setFound(null);
-    setPicked([]);
+    onClose();
   };
   const choose = (next) => {
     setKind(next);
     setError(null);
-    if (next === "import" && found === null) void Promise.resolve(actions.connectorImportScan()).then((list) => setFound(Array.isArray(list) ? list : list?.items ?? []), () => setFound([]));
+    if (next === "import" && found === null) {
+      const attempt = draft.current;
+      void Promise.resolve(actions.connectorImportScan()).catch(() => []).then((list) => {
+        if (attempt === draft.current) setFound(Array.isArray(list) ? list : list?.items ?? []);
+      });
+    }
   };
   const key = (item) => `${item.source}:${item.name}`;
   const ready = name.trim() !== "" && (kind === "url" ? url.trim() !== "" : command.trim() !== "");
@@ -28366,19 +28365,8 @@ function AddMenu({ actions, run: run3 }) {
     { ref: row2, className: "bt-connector", "data-state": "off" },
     (0, import_react54.createElement)(
       "div",
-      { className: "bt-connector-head" },
-      (0, import_react54.createElement)("span", { className: "bt-connector-mark" }, (0, import_react54.createElement)(ConnectorMark, { connector: { id: "custom", name: "+" } })),
-      (0, import_react54.createElement)(
-        "span",
-        { className: "bt-connector-text" },
-        (0, import_react54.createElement)("span", { className: "bt-connector-name" }, t("Other MCP server")),
-        (0, import_react54.createElement)("span", { className: "bt-connector-status" }, t("An address, a command, or one from Claude Desktop, Cursor, or VS Code"))
-      ),
-      kind === null ? (0, import_react54.createElement)("span", { className: "bt-connector-actions" }, (0, import_react54.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => choose("url") }, t("Add"))) : null
-    ),
-    kind === null ? null : (0, import_react54.createElement)(
-      "div",
       { className: "bt-connector-form" },
+      (0, import_react54.createElement)("span", { className: "bt-set-hint" }, t("An address, a command, or one from Claude Desktop, Cursor, or VS Code")),
       (0, import_react54.createElement)(
         Segmented,
         { label: t("Kind of server"), value: kind },
@@ -28391,14 +28379,14 @@ function AddMenu({ actions, run: run3 }) {
           "span",
           { className: "bt-connector-text" },
           (0, import_react54.createElement)("span", { className: "bt-mail-rule-name" }, item.name),
-          (0, import_react54.createElement)("span", { className: "bt-connector-status" }, `${item.source} · ${item.url ?? item.command}`)
+          (0, import_react54.createElement)("span", { className: "bt-connector-status" }, item.source)
         ),
         (0, import_react54.createElement)(Switch, { label: item.name, on: picked.some((p) => key(p) === key(item)), onChange: (on) => setPicked((list) => on ? [...list, { source: item.source, name: item.name }] : list.filter((p) => key(p) !== key(item))) })
       ))) : [
-        (0, import_react54.createElement)("input", { key: "name", className: "bt-input", "aria-label": t("Name"), placeholder: t("Name"), value: name, disabled: pending, onChange: (e) => setName(e.target.value) }),
-        kind === "url" ? (0, import_react54.createElement)("input", { key: "url", className: "bt-input", "aria-label": t("Server address"), placeholder: "https://…", value: url, disabled: pending, spellCheck: false, onChange: (e) => setUrl(e.target.value) }) : (0, import_react54.createElement)("input", { key: "cmd", className: "bt-input", "aria-label": t("Command"), placeholder: t("Command, e.g. npx -y some-mcp"), value: command, disabled: pending, spellCheck: false, onChange: (e) => setCommand(e.target.value) }),
-        kind === "url" ? (0, import_react54.createElement)("label", { key: "token", className: "bt-q-field bt-secret-field" }, (0, import_react54.createElement)(MaskedInput, { label: t("Bearer token (optional)"), value: token, disabled: pending, onChange: setToken })) : (0, import_react54.createElement)("textarea", { key: "args", className: "bt-textarea", "aria-label": t("Arguments (one per line)"), placeholder: t("Arguments (one per line)"), rows: 3, value: args, disabled: pending, spellCheck: false, onChange: (e) => setArgs(e.target.value) }),
-        kind === "url" ? (0, import_react54.createElement)(CustomFieldRows, { key: "headers", rows: headers, setRows: setHeaders, disabled: pending, nextId, label: t("Headers"), nameLabel: t("Header name"), addLabel: t("Add header") }) : (0, import_react54.createElement)(CustomFieldRows, { key: "env", rows: env, setRows: setEnv, disabled: pending, nextId, label: t("Environment variables"), nameLabel: t("Variable name"), addLabel: t("Add variable") })
+        (0, import_react54.createElement)("input", { key: "name", className: "bt-input", "aria-label": t("Name"), placeholder: t("Name"), value: name, disabled: pending, onChange: (e) => field("name")(e.target.value) }),
+        kind === "url" ? (0, import_react54.createElement)("input", { key: "url", className: "bt-input", "aria-label": t("Server address"), placeholder: "https://…", value: url, disabled: pending, spellCheck: false, onChange: (e) => field("url")(e.target.value) }) : (0, import_react54.createElement)("input", { key: "cmd", className: "bt-input", "aria-label": t("Command"), placeholder: t("Command, e.g. npx -y some-mcp"), value: command, disabled: pending, spellCheck: false, onChange: (e) => field("command")(e.target.value) }),
+        kind === "url" ? (0, import_react54.createElement)("label", { key: "token", className: "bt-q-field bt-secret-field" }, (0, import_react54.createElement)(MaskedInput, { label: t("Bearer token (optional)"), value: token, disabled: pending, onChange: field("token") })) : (0, import_react54.createElement)("textarea", { key: "args", className: "bt-textarea", "aria-label": t("Arguments (one per line)"), placeholder: t("Arguments (one per line)"), rows: 3, value: args, disabled: pending, spellCheck: false, onChange: (e) => field("args")(e.target.value) }),
+        kind === "url" ? (0, import_react54.createElement)(CustomFieldRows, { key: "headers", rows: headers, setRows: field("headers"), disabled: pending, nextId, label: t("Headers"), nameLabel: t("Header name"), addLabel: t("Add header") }) : (0, import_react54.createElement)(CustomFieldRows, { key: "env", rows: env, setRows: field("env"), disabled: pending, nextId, label: t("Environment variables"), nameLabel: t("Variable name"), addLabel: t("Add variable") })
       ],
       error ? (0, import_react54.createElement)("div", { className: "bt-mail-error", role: "alert" }, error) : null,
       (0, import_react54.createElement)(
@@ -46115,7 +46103,7 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
       Subview,
       { title: t("Other MCP server"), onBack: back },
       banner,
-      (0, import_react99.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react99.createElement)(AddMenu, { actions, run: run3 }))
+      (0, import_react99.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react99.createElement)(AddMenu, { actions, run: run3, onClose: back }))
     );
   }
   const inCategory = (id2) => tiles.filter((app) => app.category === id2);

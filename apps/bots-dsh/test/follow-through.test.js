@@ -1341,3 +1341,51 @@ test('a no-reply turn cut by a restart goes on owing no reply', async (t) => {
   assert.equal(deliver.mock.calls.some(({ arguments: [args] }) => args.toId === 'a'), false)
   assert.equal(second.agentOf('a').calls.length, 0)
 })
+
+for (const early of [true, false]) test(`native resumption ${early ? 'before' : 'after'} the pass keeps a waiting Bot's reply route`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const home = freshHome(t)
+  const first = await start(home)
+  const request = await askWriter(first, home)
+  await first.stop()
+
+  const second = await start(home)
+  second.ctx.provided.set('sessionAutoResume', {
+    async *watch() { yield { items: [{ sessionId: 'b', status: early ? 'resumed' : 'awaiting-decision' }] } },
+  })
+  const resume = () => run(second, 'b', 2, { source: { kind: 'session-auto-resume' }, content: [] })
+  if (early) resume()
+  t.mock.timers.tick(3000)
+  const outcome = await second.rt.resumesDone
+  assert.equal(outcome.failed, undefined)
+  assert.deepEqual(outcome.resumed, early ? ['b'] : [])
+  assert.equal(second.agentOf('b').calls.length, 0)
+  if (!early) resume()
+  second.emit('b', 'assistant/message', { message: { content: [{ type: 'text', text: 'One plan.' }] } })
+  second.emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await settle(() => second.agentOf('a').calls.length === 1)
+  assert.equal(second.agentOf('a').calls[0].source.replyTo, request.source.exchangeId)
+  assert.match(text(second.agentOf('a').calls[0]), /One plan/)
+  assert.equal(second.agentOf('b').calls.length, 0)
+})
+
+test('a dismissed ordinary chat stays stopped while an ACP Session without a task resumes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const home = freshHome(t)
+  taskTeam(home)
+  const first = await start(home)
+  run(first, 'a', 1, { content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
+  const reason = { kind: 'error', error: { code: 'AGENT_INTERRUPTED' } }
+  first.emit('cut', 'turn/end', { turn: 1, reason })
+  await settle(() => inflight(home).cut?.stoppedBy === 'acp' && inflight(home).a)
+  await first.stop()
+
+  const second = await start(home)
+  second.ctx.provided.set('sessionAutoResume', { async *watch() { yield { items: [] } } })
+  withLog(second, 'cut', [{ type: 'turn/end', time: Date.now(), data: { reason } }])
+  withLog(second, 'a', cutAt(Date.now()))
+  t.mock.timers.tick(3000)
+  assert.deepEqual((await second.rt.resumesDone).resumed, ['cut'])
+  assert.equal(second.agentOf('a').calls.length, 0)
+  assert.equal(second.agentOf('cut').calls.length, 1)
+})
