@@ -921,12 +921,12 @@ export const alexandriaDiscovery = [
 
 const ALEX_OG_IMAGE = 'https://automagik.si/icon-512.png'
 const ALEX_OG_ALT = 'Automagik three-colour triskelion mark on a deep plum ground'
-const ALEX_SAME_AS = [
-  'https://namastex.ai',
-  'https://weunfold.ai',
-  'https://workit.automagik.si',
-  'https://arca.automagik.si',
-  'https://github.com/automagik-si',
+const ALEX_ORG_SAME_AS = ['https://github.com/automagik-si']
+const ALEX_ECOSYSTEM_MENTIONS = [
+  { '@type': 'Organization', name: 'Namastex Labs', url: 'https://namastex.ai' },
+  { '@type': 'Organization', name: 'we unfold', url: 'https://weunfold.ai' },
+  { '@type': 'SoftwareApplication', name: 'Workit', url: 'https://workit.automagik.si' },
+  { '@type': 'SoftwareApplication', name: 'Arca', url: 'https://arca.automagik.si' },
 ]
 const escapeAttr = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 const serializeJsonLd = data => `<script type="application/ld+json">${JSON.stringify(data).replaceAll('<', '\\u003c')}</script>`
@@ -938,30 +938,57 @@ function alexandriaJsonLd({ id, title, description, url }) {
     name: 'Automagik',
     url: 'https://automagik.si/',
     logo: ALEX_OG_IMAGE,
+    description: 'Open building blocks of superintelligence, operated by Namastex Labs and part of we unfold.',
     parentOrganization: { '@type': 'Organization', name: 'Namastex Labs', url: 'https://namastex.ai' },
-    sameAs: ALEX_SAME_AS,
+    memberOf: { '@type': 'Organization', name: 'we unfold', url: 'https://weunfold.ai' },
+    sameAs: ALEX_ORG_SAME_AS,
   }
-  const entity = id === 'home'
-    ? {
-        '@type': 'SoftwareApplication',
-        name: 'Alexandria',
-        url,
-        applicationCategory: 'DeveloperApplication',
-        operatingSystem: 'Web',
-        license: 'https://www.apache.org/licenses/LICENSE-2.0',
-        description,
-        publisher: { '@id': 'https://automagik.si/#organization' },
-        sameAs: ['https://github.com/automagik-si/alexandria', 'https://github.com/automagik-si/alex'],
-      }
-    : {
+  if (id === 'home') {
+    const appId = `${url}#software`
+    return serializeJsonLd({
+      '@context': 'https://schema.org',
+      '@graph': [
+        org,
+        {
+          '@type': 'WebPage',
+          name: 'Alexandria | Open Intelligence',
+          url,
+          description,
+          isPartOf: { '@id': 'https://automagik.si/#website' },
+          publisher: { '@id': 'https://automagik.si/#organization' },
+          mainEntity: { '@id': appId },
+          mentions: ALEX_ECOSYSTEM_MENTIONS,
+        },
+        {
+          '@type': 'SoftwareApplication',
+          '@id': appId,
+          name: 'Alexandria',
+          url,
+          applicationCategory: 'DeveloperApplication',
+          operatingSystem: 'Web',
+          license: 'https://www.apache.org/licenses/LICENSE-2.0',
+          description,
+          publisher: { '@id': 'https://automagik.si/#organization' },
+          sameAs: ['https://github.com/automagik-si/alexandria', 'https://github.com/automagik-si/alex'],
+        },
+      ],
+    })
+  }
+  return serializeJsonLd({
+    '@context': 'https://schema.org',
+    '@graph': [
+      org,
+      {
         '@type': 'WebPage',
         name: `${title} | Alexandria`,
         url,
         description,
         isPartOf: { '@id': 'https://automagik.si/#website' },
         publisher: { '@id': 'https://automagik.si/#organization' },
-      }
-  return serializeJsonLd({ '@context': 'https://schema.org', '@graph': [org, entity] })
+        mentions: ALEX_ECOSYSTEM_MENTIONS,
+      },
+    ],
+  })
 }
 
 export function alexandriaPages(weUnfold) {

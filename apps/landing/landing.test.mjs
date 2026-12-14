@@ -8,7 +8,7 @@ import { fileText, scan } from '../../herdr/scripts/privacy-check.mjs'
 import { htmlPage, privacyNote, supportPrivacy, waitlistForm, waitlistIntro } from './waitlist/lib/ui.js'
 import { WHATSAPP_SIGNUPS_OPEN } from './waitlist/lib/shared.js'
 import { themeCss, titleFace, brandFonts, statusNames } from './scripts/sync-theme.mjs'
-import { pages, routes, rootFiles, weUnfold, arca, arcaLogo, arcaArk, oiTag, platforms, offered, used, usedCredit, trademarks, brand as siteLogo, icons, manifest as webManifest, family, familyArt, familyButton, familyHost, familyLinks, ECOSYSTEM_SAME_AS, OG_IMAGE } from './scripts/build-pages.mjs'
+import { pages, routes, rootFiles, weUnfold, arca, arcaLogo, arcaArk, oiTag, platforms, offered, used, usedCredit, trademarks, brand as siteLogo, icons, manifest as webManifest, family, familyArt, familyButton, familyHost, familyLinks, ORG_SAME_AS, ECOSYSTEM_MENTIONS, OG_IMAGE } from './scripts/build-pages.mjs'
 import { alexandriaPages } from './scripts/alexandria-pages.mjs'
 import { BOX, GEOMETRY, LOGO, TONES, logoInner, tagInner } from './scripts/build-lockup.mjs'
 import { checkArt } from './scripts/build-art.mjs'
@@ -62,6 +62,22 @@ const local = path => {
 const familyScript = '<script src="/assets/family/family.js" defer></script>'
 const toastScript = '<script src="/privacy-toast.js" defer></script>'
 const pageScripts = `${familyScript}${toastScript}`
+const prohibitedDomainOrScheme = /javascript:|automagik\.dev|automagik-dev|\.pages\.dev/i
+const stripAllowedDocs = text => text.replace(/(?<![a-z0-9.-])https:\/\/docs\.automagik\.dev(?![a-z0-9.-])/gi, '')
+const jsonStrings = value => {
+  if (typeof value === 'string') return [value]
+  if (Array.isArray(value)) return value.flatMap(jsonStrings)
+  if (value && typeof value === 'object') return Object.entries(value).flatMap(([key, val]) => [key, ...jsonStrings(val)])
+  return []
+}
+const assertCleanJsonLd = (raw, label) => {
+  let parsed
+  assert.doesNotThrow(() => { parsed = JSON.parse(raw) }, `${label} valid JSON-LD`)
+  for (const text of jsonStrings(parsed)) {
+    assert.doesNotMatch(stripAllowedDocs(text), prohibitedDomainOrScheme, `${label} JSON-LD prohibited domain/scheme: ${text}`)
+  }
+  return parsed
+}
 test('approved umbrella map, one h1 per page, generated sources current, two local deferred scripts', () => {
   assert.deepEqual(routes, ['/', ...siteProductOrder.filter(route => route !== arcaPath), '/privacy/', '/terms/'])
   for (const route of routes) {
@@ -80,7 +96,7 @@ test('approved umbrella map, one h1 per page, generated sources current, two loc
     assert.ok(html.endsWith(`${pageScripts}</body></html>\n`), route)
     const jsonLdBlocks = [...html.matchAll(/<script type="application\/ld\+json">([^<]*)<\/script>/g)]
     assert.ok(jsonLdBlocks.length >= 1, `${route} emits JSON-LD`)
-    for (const [, raw] of jsonLdBlocks) assert.doesNotThrow(() => JSON.parse(raw), `${route} valid JSON-LD`)
+    for (const [, raw] of jsonLdBlocks) assertCleanJsonLd(raw, route)
     const withoutJsonLd = html.replace(/<script type="application\/ld\+json">[^<]*<\/script>/g, '')
     assert.doesNotMatch(withoutJsonLd.replace(pageScripts, '').replaceAll(`href="${docs}"`, ''), /<(?:script|iframe)\b|\bon\w+\s*=|javascript:|automagik\.dev|automagik-dev|\.pages\.dev/i)
     const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1])
@@ -1389,18 +1405,29 @@ test('movement.css isolates movement homepage and Workit/usagemeter rules using 
 })
 
 test('OpenGraph, Twitter Card, and Schema.org JSON-LD entity graph ship on / and every generated page', () => {
-  assert.deepEqual(ECOSYSTEM_SAME_AS, [
+  assert.deepEqual(ORG_SAME_AS, ['https://github.com/automagik-si'])
+  const expectedMentionUrls = [
     'https://namastex.ai',
     'https://weunfold.ai',
     'https://workit.automagik.si',
     'https://arca.automagik.si',
-    'https://github.com/automagik-si',
-  ])
+  ]
+  assert.deepEqual(ECOSYSTEM_MENTIONS.map(entity => entity.url), expectedMentionUrls)
   assert.ok(OG_IMAGE.url.startsWith('https://automagik.si/'))
   const ogLocalPath = OG_IMAGE.url.slice('https://automagik.si'.length)
   local(ogLocalPath)
   const ogBytes = readFileSync(resolve(root, ogLocalPath.slice(1)))
   assert.deepEqual([ogBytes.readUInt32BE(16), ogBytes.readUInt32BE(20)], [OG_IMAGE.width, OG_IMAGE.height])
+
+  // Verify decoded JSON-LD check rejects banned hosts/schemes (even unicode-escaped) while allowing docs.automagik.dev.
+  assert.doesNotThrow(() => assertCleanJsonLd(JSON.stringify({ url: docs }), 'allowed docs'))
+  for (const bad of [
+    '{"url":"java\\u0073cript:alert(1)"}',
+    '{"url":"https://github.com/automagik-dev/automagik"}',
+    '{"url":"https://preview.pages.dev"}',
+    '{"url":"https://automagik.dev"}',
+    '{"url":"https://docs.automagik.dev.evil.example"}',
+  ]) assert.throws(() => assertCleanJsonLd(bad, 'disallowed JSON-LD'))
 
   const allHtmlPages = [
     ...routes.map(route => [route, htmlAt(route)]),
@@ -1424,35 +1451,56 @@ test('OpenGraph, Twitter Card, and Schema.org JSON-LD entity graph ship on / and
 
     const ldMatch = html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)
     assert.ok(ldMatch, `${route} JSON-LD`)
-    const data = JSON.parse(ldMatch[1])
+    const data = assertCleanJsonLd(ldMatch[1], route)
     assert.equal(data['@context'], 'https://schema.org', route)
     assert.ok(Array.isArray(data['@graph']), `${route} @graph`)
     const org = data['@graph'].find(node => node['@type'] === 'Organization')
     assert.ok(org, `${route} Organization`)
-    assert.deepEqual(org.sameAs, ECOSYSTEM_SAME_AS, `${route} sameAs`)
-    assert.equal(org.parentOrganization?.url, 'https://namastex.ai', `${route} parentOrganization`)
+    assert.deepEqual(org.sameAs, ORG_SAME_AS, `${route} Organization.sameAs strictly Automagik identity`)
+    assert.equal(org.parentOrganization?.name, 'Namastex Labs', `${route} parentOrganization.name`)
+    assert.equal(org.parentOrganization?.url, 'https://namastex.ai', `${route} parentOrganization.url`)
+    assert.equal(org.memberOf?.name, 'we unfold', `${route} memberOf.name`)
+    assert.equal(org.memberOf?.url, 'https://weunfold.ai', `${route} memberOf.url`)
+    const container = data['@graph'].find(node => node['@type'] === (route === '/' ? 'WebSite' : 'WebPage'))
+    assert.ok(container, `${route} WebSite/WebPage`)
+    assert.deepEqual(container.mentions?.map(entity => entity.url), expectedMentionUrls, `${route} mentions ecosystem entities`)
   }
 
   const homeGraph = JSON.parse(htmlAt('/').match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph']
   assert.deepEqual(homeGraph.map(node => node['@type']), ['Organization', 'WebSite', 'SoftwareApplication'])
   assert.equal(homeGraph[1].url, 'https://automagik.si/')
   assert.equal(homeGraph[2].name, 'Automagik')
+  assert.deepEqual(homeGraph[2].sameAs, [repo])
+  assert.deepEqual(homeGraph[2].hasPart?.map(part => part.url), ['https://workit.automagik.si', 'https://arca.automagik.si'])
 
   for (const productRoute of ['/desktop/', '/mobile/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/mykes/', '/alexandria/']) {
     const html = productRoute === '/alexandria/' ? read('alexandria/index.html') : htmlAt(productRoute)
     const graph = JSON.parse(html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph']
+    const page = graph.find(node => node['@type'] === 'WebPage')
     const app = graph.find(node => node['@type'] === 'SoftwareApplication')
+    assert.ok(page, `${productRoute} WebPage`)
     assert.ok(app, `${productRoute} SoftwareApplication`)
     assert.equal(app.url, `https://automagik.si${productRoute}`, productRoute)
+    assert.equal(page.mainEntity?.['@id'], app['@id'], `${productRoute} mainEntity`)
   }
 
   const workitGraph = JSON.parse(htmlAt('/workit/').match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph']
   const workitApp = workitGraph.find(node => node['@type'] === 'SoftwareApplication')
   assert.deepEqual(workitApp.sameAs, [
     'https://workit.automagik.si',
-    'https://workit.automagik.si/mcp',
-    'https://workit.automagik.si/llms.txt',
     'https://github.com/automagik-si/workit',
+  ])
+  assert.deepEqual(workitApp.softwareHelp, {
+    '@type': 'CreativeWork',
+    name: 'Workit assistant guide (llms.txt)',
+    url: 'https://workit.automagik.si/llms.txt',
+  })
+  assert.deepEqual(workitApp.mentions, [
+    {
+      '@type': 'WebAPI',
+      name: 'Workit Hosted Streamable HTTP MCP Server',
+      url: 'https://workit.automagik.si/mcp',
+    },
   ])
 })
 

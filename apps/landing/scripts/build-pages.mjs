@@ -10,13 +10,7 @@ import { alexandriaDiscovery, alexandriaPages } from './alexandria-pages.mjs'
 // served by Arca's Worker (RFC 0027). This site links to it and carries no file there.
 export const routes = ['/', '/desktop/', '/mobile/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/mykes/', '/privacy/', '/terms/']
 // Shared ecosystem entity graph and OpenGraph defaults for GEO & AI discovery.
-export const ECOSYSTEM_SAME_AS = [
-  'https://namastex.ai',
-  'https://weunfold.ai',
-  'https://workit.automagik.si',
-  'https://arca.automagik.si',
-  'https://github.com/automagik-si',
-]
+export const ORG_SAME_AS = ['https://github.com/automagik-si']
 export const OG_IMAGE = {
   url: 'https://automagik.si/icon-512.png',
   type: 'image/png',
@@ -29,6 +23,12 @@ const WORKIT_MCP = 'https://workit.automagik.si/mcp'
 const WORKIT_LLMS = 'https://workit.automagik.si/llms.txt'
 const APACHE_LICENSE = 'https://www.apache.org/licenses/LICENSE-2.0'
 const ORG_ID = 'https://automagik.si/#organization'
+export const ECOSYSTEM_MENTIONS = [
+  { '@type': 'Organization', name: 'Namastex Labs', url: 'https://namastex.ai' },
+  { '@type': 'Organization', name: 'we unfold', url: 'https://weunfold.ai' },
+  { '@type': 'SoftwareApplication', name: 'Workit', url: WORKIT_SITE },
+  { '@type': 'SoftwareApplication', name: 'Arca', url: 'https://arca.automagik.si' },
+]
 const escapeAttr = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 const serializeJsonLd = data => `<script type="application/ld+json">${JSON.stringify(data).replaceAll('<', '\\u003c')}</script>`
 export function socialMeta({ title, description, url }) {
@@ -52,7 +52,12 @@ export function organizationEntity() {
       name: 'Namastex Labs',
       url: 'https://namastex.ai',
     },
-    sameAs: ECOSYSTEM_SAME_AS,
+    memberOf: {
+      '@type': 'Organization',
+      name: 'we unfold',
+      url: 'https://weunfold.ai',
+    },
+    sameAs: ORG_SAME_AS,
   }
 }
 
@@ -612,17 +617,31 @@ ${usedRow()}
 </section>`
 
   const org = organizationEntity()
-  const softwareGraph = app => ({
-    '@context': 'https://schema.org',
-    '@graph': [
-      org,
-      {
-        '@type': 'SoftwareApplication',
-        publisher: { '@id': ORG_ID },
-        ...app,
-      },
-    ],
-  })
+  const softwareGraph = app => {
+    const appId = `${app.url}#software`
+    return {
+      '@context': 'https://schema.org',
+      '@graph': [
+        org,
+        {
+          '@type': 'WebPage',
+          name: `${app.name} · Automagik`,
+          url: app.url,
+          description: app.description,
+          isPartOf: { '@id': 'https://automagik.si/#website' },
+          publisher: { '@id': ORG_ID },
+          mainEntity: { '@id': appId },
+          mentions: ECOSYSTEM_MENTIONS,
+        },
+        {
+          '@type': 'SoftwareApplication',
+          '@id': appId,
+          publisher: { '@id': ORG_ID },
+          ...app,
+        },
+      ],
+    }
+  }
   const pageGraph = ({ name, url, description }) => ({
     '@context': 'https://schema.org',
     '@graph': [
@@ -634,6 +653,7 @@ ${usedRow()}
         description,
         isPartOf: { '@id': 'https://automagik.si/#website' },
         publisher: { '@id': ORG_ID },
+        mentions: ECOSYSTEM_MENTIONS,
       },
     ],
   })
@@ -648,6 +668,7 @@ ${usedRow()}
         name: 'Automagik',
         description: defaultDescription,
         publisher: { '@id': ORG_ID },
+        mentions: ECOSYSTEM_MENTIONS,
       },
       {
         '@type': 'SoftwareApplication',
@@ -659,7 +680,11 @@ ${usedRow()}
         license: APACHE_LICENSE,
         description: 'Open-source agent suite including Alexandria, Desktop, Mobile, Workit, usagemeter, Omni, and Genie.',
         publisher: { '@id': ORG_ID },
-        sameAs: [repo, WORKIT_SITE, 'https://arca.automagik.si'],
+        sameAs: [repo],
+        hasPart: [
+          { '@type': 'SoftwareApplication', name: 'Workit', url: WORKIT_SITE },
+          { '@type': 'SoftwareApplication', name: 'Arca', url: 'https://arca.automagik.si' },
+        ],
       },
     ],
   }
@@ -701,7 +726,19 @@ ${usedRow()}
       operatingSystem: 'macOS, Linux, Windows, Web',
       license: APACHE_LICENSE,
       description: workitDesc,
-      sameAs: [WORKIT_SITE, WORKIT_MCP, WORKIT_LLMS, 'https://github.com/automagik-si/workit'],
+      sameAs: [WORKIT_SITE, 'https://github.com/automagik-si/workit'],
+      softwareHelp: {
+        '@type': 'CreativeWork',
+        name: 'Workit assistant guide (llms.txt)',
+        url: WORKIT_LLMS,
+      },
+      mentions: [
+        {
+          '@type': 'WebAPI',
+          name: 'Workit Hosted Streamable HTTP MCP Server',
+          url: WORKIT_MCP,
+        },
+      ],
     }))],
     ['/usagemeter/', frame('/usagemeter/', 'usagemeter', usagemeter, usagemeterDesc, softwareGraph({
       name: 'usagemeter',
