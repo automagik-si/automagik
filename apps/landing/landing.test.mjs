@@ -63,18 +63,72 @@ const familyScript = '<script src="/assets/family/family.js" defer></script>'
 const toastScript = '<script src="/privacy-toast.js" defer></script>'
 const pageScripts = `${familyScript}${toastScript}`
 const prohibitedDomainOrScheme = /javascript:|automagik\.dev|automagik-dev|\.pages\.dev/i
-const stripAllowedDocs = text => text.replace(/(?<![a-z0-9.-])https:\/\/docs\.automagik\.dev(?![a-z0-9.-])/gi, '')
+const prohibitedHostname = /(?:^|\.)automagik\.dev$|automagik-dev|\.pages\.dev$/i
+const disallowedScheme = /^(?:javascript|vbscript|data):$/i
+const embeddedUrlToken = /(?:https?|javascript|vbscript|data):[^\s"'<>)\]]+/gi
+const decodePercent = text => {
+  let current = text
+  for (let i = 0; i < 3; i++) {
+    const next = current.replace(/(?:%[0-9a-f]{2})+/gi, chunk => {
+      try { return decodeURIComponent(chunk) } catch { return chunk }
+    })
+    if (next === current) break
+    current = next
+  }
+  return current
+}
+const tryParseUrl = text => {
+  try { return new URL(text) } catch { return null }
+}
+const isAllowedDocsUrl = url =>
+  url !== null && url.origin === docs && !url.username && !url.password
 const jsonStrings = value => {
   if (typeof value === 'string') return [value]
   if (Array.isArray(value)) return value.flatMap(jsonStrings)
   if (value && typeof value === 'object') return Object.entries(value).flatMap(([key, val]) => [key, ...jsonStrings(val)])
   return []
 }
+const assertCleanUrl = (url, label, source, seen = new Set()) => {
+  if (seen.has(url.href)) return
+  seen.add(url.href)
+  assert.doesNotMatch(url.protocol.toLowerCase(), disallowedScheme, `${label} JSON-LD prohibited scheme: ${source}`)
+  const allowedDocs = isAllowedDocsUrl(url)
+  if (!allowedDocs) {
+    const hostname = url.hostname.toLowerCase().replace(/\.+$/, '')
+    assert.doesNotMatch(hostname, prohibitedHostname, `${label} JSON-LD prohibited hostname: ${source}`)
+  }
+  const checkTarget = allowedDocs ? url.href.slice(docs.length) : url.href
+  assert.doesNotMatch(checkTarget, prohibitedDomainOrScheme, `${label} JSON-LD prohibited URL content: ${source}`)
+  const decodedTarget = decodePercent(checkTarget)
+  assert.doesNotMatch(decodedTarget, prohibitedDomainOrScheme, `${label} JSON-LD prohibited encoded URL content: ${source}`)
+  const pathSearchHash = `${url.pathname}${url.search}${url.hash}`
+  for (const part of [pathSearchHash, decodePercent(pathSearchHash)]) {
+    for (const [token] of part.matchAll(embeddedUrlToken)) {
+      const nested = tryParseUrl(token)
+      if (nested) assertCleanUrl(nested, label, source, seen)
+    }
+  }
+}
 const assertCleanJsonLd = (raw, label) => {
   let parsed
   assert.doesNotThrow(() => { parsed = JSON.parse(raw) }, `${label} valid JSON-LD`)
   for (const text of jsonStrings(parsed)) {
-    assert.doesNotMatch(stripAllowedDocs(text), prohibitedDomainOrScheme, `${label} JSON-LD prohibited domain/scheme: ${text}`)
+    const cleanStandalone = !/[\t\r\n]/.test(text) && text === text.trim() ? tryParseUrl(text) : null
+    if (isAllowedDocsUrl(cleanStandalone)) {
+      assertCleanUrl(cleanStandalone, label, text)
+      continue
+    }
+    const decodedText = decodePercent(text)
+    assert.doesNotMatch(text, prohibitedDomainOrScheme, `${label} JSON-LD prohibited domain/scheme: ${text}`)
+    assert.doesNotMatch(decodedText, prohibitedDomainOrScheme, `${label} JSON-LD prohibited encoded domain/scheme: ${text}`)
+    const parsedUrl = tryParseUrl(text) ?? (text.startsWith('//') ? tryParseUrl(`https:${text}`) : null)
+    if (parsedUrl) assertCleanUrl(parsedUrl, label, text)
+    for (const part of [text, decodedText]) {
+      for (const [token] of part.matchAll(embeddedUrlToken)) {
+        const embedded = tryParseUrl(token)
+        if (embedded) assertCleanUrl(embedded, label, text)
+      }
+    }
   }
   return parsed
 }
@@ -1419,15 +1473,34 @@ test('OpenGraph, Twitter Card, and Schema.org JSON-LD entity graph ship on / and
   const ogBytes = readFileSync(resolve(root, ogLocalPath.slice(1)))
   assert.deepEqual([ogBytes.readUInt32BE(16), ogBytes.readUInt32BE(20)], [OG_IMAGE.width, OG_IMAGE.height])
 
-  // Verify decoded JSON-LD check rejects banned hosts/schemes (even unicode-escaped) while allowing docs.automagik.dev.
-  assert.doesNotThrow(() => assertCleanJsonLd(JSON.stringify({ url: docs }), 'allowed docs'))
+  // Verify decoded + URL-normalized JSON-LD check rejects banned hosts/schemes while allowing exact https://docs.automagik.dev.
+  for (const ok of [
+    JSON.stringify({ url: docs }),
+    JSON.stringify({ url: `${docs}/guide` }),
+  ]) assert.doesNotThrow(() => assertCleanJsonLd(ok, 'allowed docs'))
   for (const bad of [
+    '{"url":"javascript:alert(1)"}',
     '{"url":"java\\u0073cript:alert(1)"}',
+    '{"url":"java\\tscript:alert(1)"}',
+    '{"text":"\\u0061utomagik.dev"}',
+    '{"url":"https://\\u0061utomagik.dev"}',
+    '{"url":"https://%61utomagik.dev"}',
+    '{"url":"https://preview.pages%2edev"}',
+    '{"url":"https://docs.automagik.dev%2eexample.org"}',
+    '{"url":"http://docs.automagik.dev/guide"}',
+    '{"url":"https://docs.automagik.dev/?next=https://automagik.dev"}',
+    '{"url":"https://docs.automagik.dev/%61utomagik.dev"}',
+    '{"url":"https://automagik.si/?r=https://preview.pages.dev"}',
     '{"url":"https://github.com/automagik-dev/automagik"}',
     '{"url":"https://preview.pages.dev"}',
     '{"url":"https://automagik.dev"}',
     '{"url":"https://docs.automagik.dev.evil.example"}',
-  ]) assert.throws(() => assertCleanJsonLd(bad, 'disallowed JSON-LD'))
+    JSON.stringify({ url: `https://user@${docs.slice('https://'.length)}/guide` }),
+    '{"url":"https://ａｕｔｏｍａｇｉｋ.dev"}',
+    '{"description":"See https://%61utomagik.dev for details"}',
+    '{"description":"See https://preview.pages%2edev for details"}',
+    '{"https://%61utomagik.dev":"disallowed key"}',
+  ]) assert.throws(() => assertCleanJsonLd(bad, 'disallowed JSON-LD'), `Expected rejection for ${bad}`)
 
   const allHtmlPages = [
     ...routes.map(route => [route, htmlAt(route)]),
