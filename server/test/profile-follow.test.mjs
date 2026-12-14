@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs, { chmodSync, closeSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import test from 'node:test'
 import { gunzipSync } from 'node:zlib'
 import { createHash } from 'node:crypto'
@@ -15,7 +15,8 @@ import { materializePlugins, packPlugin, PLUGINS } from '../plugin-payload.mjs'
 import { buildOfflineStore } from '../offline-store.mjs'
 import { healthReport } from '../healthcheck.mjs'
 import { readProfileState, writeProfileState } from '../gate-view.mjs'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { VOLUME_LOCK, withVolumeLock } from '../volume-lock.mjs'
 import { parse, stringify } from 'yaml'
@@ -661,7 +662,11 @@ for (const legacy of [false, true]) test(`welcome-added plugins follow newer ima
 test('an update that loses an added plugin rolls back the entire augmented profile', async t => {
   const f = fixture(t); await prepare(f); const { name } = addPlugin(f.target)
   const before = ['package.json', 'pnpm-lock.yaml', SEED_MARKER].map(file => readFileSync(join(f.target, file), 'utf8'))
-  const result = await prepare(f, f.next)
+  const result = await prepare(f, f.next, ({ profile }) => {
+    assert.equal(existsSync(join(profile, 'node_modules', name, 'package.json')), true, 'staged node_modules stays intact before install')
+    rmSync(join(profile, 'node_modules'), { recursive: true, force: true })
+    successful(f.next.source)({ profile })
+  })
   assert.equal(result.result, 'update-rolled-back')
   assert.deepEqual(['package.json', 'pnpm-lock.yaml', SEED_MARKER].map(file => readFileSync(join(f.target, file), 'utf8')), before)
   assert.equal(JSON.parse(readFileSync(join(f.target, 'node_modules', name, 'package.json'))).version, '1.2.3')
@@ -961,11 +966,95 @@ test('unsupported seed records are preserved and cannot turn into a new seed or 
 })
 
 // FOLLOW_ONLINE_INSTALL: omitting offline/frozen flags lets runtime resolution reach the network.
-test('the real installer invokes DSH with offline, frozen, production and no-script arguments', t => {
+test('the real installer invokes DSH with offline, frozen, production, no-script and force arguments', t => {
   const f = fixture(t), bin = join(f.dir, 'fake-dsh.mjs')
   write(bin, `import {writeFileSync} from 'node:fs';writeFileSync(process.env.DSH_HOME+'/argv.json',JSON.stringify(process.argv.slice(2)))`)
   installOffline({ dshBin: bin, profile: f.dshHome, dshHome: f.dshHome })
-  assert.deepEqual(JSON.parse(readFileSync(join(f.dshHome, 'argv.json'), 'utf8')), ['plugin','--profile','automagik-web','install','--offline','--frozen-lockfile','--prod','--ignore-scripts'])
+  assert.deepEqual(JSON.parse(readFileSync(join(f.dshHome, 'argv.json'), 'utf8')), ['plugin','--profile','automagik-web','install','--offline','--frozen-lockfile','--prod','--ignore-scripts','--force'])
+})
+
+test('real DSH 0.3 installOffline upgrades a core tarball while keeping an untouched 0.2.x extra across store changes', { timeout: 60000 }, t => {
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
+  const pnpmBin = join(repoRoot, 'apps/desktop/runtime/node_modules/.bin/pnpm')
+  const appsDir = join(repoRoot, 'apps')
+  const dshBin = existsSync(appsDir)
+    ? readdirSync(appsDir).sort().map(name => join(appsDir, name, 'dev/harness/node_modules/@deepseek-ai/dsh/lib/bin.js')).find(existsSync)
+    : undefined
+  if (!existsSync(pnpmBin) || !dshBin) {
+    t.skip('requires workspace pnpm and DSH 0.3 harness binaries')
+    return
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'automagik-follow-dsh-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const dshHome = join(dir, 'dsh'), profile = profileDirOf(dshHome)
+  const builderStore = join(dir, 'builder-store'), runtimeStore = join(dshHome, 'pnpm-store')
+  const pack = (name, version, dshRange) => {
+    const src = join(dir, 'pkg', `${name.replace('/', '_')}-${version}`)
+    write(join(src, 'package.json'), JSON.stringify({ name, version, main: 'index.js', engines: { dsh: dshRange } }))
+    write(join(src, 'index.js'), `export default ${JSON.stringify(version)}\n`)
+    return packPlugin(src)
+  }
+
+  const core = '@automagik/core-test', extra = '@example/omni-extra'
+  const coreV1 = pack(core, '1.0.0', '>=0.2.2-rc.2 <0.3.0-0')
+  const coreV2 = pack(core, '2.0.0', '>=0.3.0-rc.2 <0.4.0-0')
+  const extraV1 = pack(extra, '1.0.0', '>=0.2.2-rc.2 <0.3.0-0')
+  const coreV1Spec = 'file:vendor/core-1.0.0.tgz', coreV2Spec = 'file:vendor/core-2.0.0.tgz'
+  const extraSpec = 'file:vendor/extra-1.0.0.tgz'
+
+  write(join(profile, 'vendor/core-1.0.0.tgz'), coreV1)
+  write(join(profile, 'vendor/extra-1.0.0.tgz'), extraV1)
+  const pkg = {
+    name: 'automagik-web',
+    private: true,
+    dependencies: { [core]: coreV1Spec, [extra]: extraSpec },
+    dsh: { profile: { bundles: [core, extra] } },
+  }
+  write(join(profile, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
+  write(join(profile, 'pnpm-workspace.yaml'), `packages:\n  - .\nstoreDir: ${JSON.stringify(builderStore)}\n`)
+
+  const envWithPnpm = { ...process.env, PATH: `${dirname(pnpmBin)}${delimiter}${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ''}` }
+  execFileSync(pnpmBin, ['install', '--prod', '--ignore-scripts', '--store-dir', builderStore], {
+    cwd: profile, env: envWithPnpm, stdio: 'pipe', timeout: 60_000,
+  })
+
+  // Confirm initial install recorded the builder store in .modules.yaml.
+  const initialModules = parse(readFileSync(join(profile, 'node_modules/.modules.yaml'), 'utf8'))
+  assert.equal(initialModules.storeDir, join(builderStore, 'v10'))
+
+  // Stage upgrade: update core to 2.0.0 (DSH 0.3), keep extra untouched (DSH 0.2), switch storeDir, add stale dir.
+  write(join(profile, 'vendor/core-2.0.0.tgz'), coreV2)
+  pkg.dependencies[core] = coreV2Spec
+  write(join(profile, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
+
+  const lockPath = join(profile, 'pnpm-lock.yaml')
+  const lock = parse(readFileSync(lockPath, 'utf8'))
+  const coreV2Integrity = `sha512-${createHash('sha512').update(coreV2).digest('base64')}`
+  lock.importers['.'].dependencies[core] = { specifier: coreV2Spec, version: coreV2Spec }
+  delete lock.packages[`${core}@${coreV1Spec}`]
+  delete lock.snapshots[`${core}@${coreV1Spec}`]
+  lock.packages[`${core}@${coreV2Spec}`] = { resolution: { integrity: coreV2Integrity, tarball: coreV2Spec }, version: '2.0.0' }
+  lock.snapshots[`${core}@${coreV2Spec}`] = {}
+  write(lockPath, stringify(lock, { lineWidth: 0 }))
+
+  cpSync(builderStore, runtimeStore, { recursive: true })
+  write(join(profile, 'pnpm-workspace.yaml'), `packages:\n  - .\nstoreDir: ${JSON.stringify(runtimeStore)}\n`)
+  write(join(profile, 'node_modules/stale-orphan/package.json'), JSON.stringify({ name: 'stale-orphan', version: '0.0.1' }))
+
+  const previousPath = process.env.PATH
+  process.env.PATH = envWithPnpm.PATH
+  try {
+    installOffline({ dshBin, profile, dshHome })
+  } finally {
+    process.env.PATH = previousPath
+  }
+
+  assert.equal(readJson(join(profile, 'node_modules', ...core.split('/'), 'package.json'))?.version, '2.0.0')
+  assert.equal(readJson(join(profile, 'node_modules', ...extra.split('/'), 'package.json'))?.version, '1.0.0')
+  assert.equal(existsSync(join(profile, 'node_modules/stale-orphan')), false)
+  const updatedModules = parse(readFileSync(join(profile, 'node_modules/.modules.yaml'), 'utf8'))
+  assert.equal(updatedModules.storeDir, join(runtimeStore, 'v10'))
 })
 
 test('local tarballs contain the inspected plugin files and their exact integrity reaches the lock', t => {
