@@ -8,7 +8,7 @@ import { fileText, scan } from '../../herdr/scripts/privacy-check.mjs'
 import { htmlPage, privacyNote, supportPrivacy, waitlistForm, waitlistIntro } from './waitlist/lib/ui.js'
 import { WHATSAPP_SIGNUPS_OPEN } from './waitlist/lib/shared.js'
 import { themeCss, titleFace, brandFonts, statusNames } from './scripts/sync-theme.mjs'
-import { pages, routes, rootFiles, weUnfold, arca, arcaLogo, arcaArk, oiTag, platforms, offered, used, usedCredit, trademarks, brand as siteLogo, icons, manifest as webManifest, family, familyArt, familyButton, familyHost, familyLinks } from './scripts/build-pages.mjs'
+import { pages, routes, rootFiles, weUnfold, arca, arcaLogo, arcaArk, oiTag, platforms, offered, used, usedCredit, trademarks, brand as siteLogo, icons, manifest as webManifest, family, familyArt, familyButton, familyHost, familyLinks, ECOSYSTEM_SAME_AS, OG_IMAGE } from './scripts/build-pages.mjs'
 import { alexandriaPages } from './scripts/alexandria-pages.mjs'
 import { BOX, GEOMETRY, LOGO, TONES, logoInner, tagInner } from './scripts/build-lockup.mjs'
 import { checkArt } from './scripts/build-art.mjs'
@@ -41,7 +41,10 @@ const docs = 'https://docs.automagik.dev'
 const downloads = [...['Mac.dmg', 'Linux.deb', 'Linux.AppImage'].map(name => `${repo}/releases/latest/download/Automagik-${name}`), release.url]
 const googlePolicy = 'https://developers.google.com/terms/api-services-user-data-policy'
 const googlePermissions = 'https://myaccount.google.com/permissions'
-const allowed = new Set([repo, alexandria, docs, ...downloads, ...routes.map(route => `https://automagik.si${route}`), 'mailto:privacy@automagik.si', googlePolicy, googlePermissions, weUnfold.url, ...used.map(project => project.href)])
+const workitSite = 'https://workit.automagik.si'
+const workitMcp = 'https://workit.automagik.si/mcp'
+const workitLlms = 'https://workit.automagik.si/llms.txt'
+const allowed = new Set([repo, alexandria, docs, workitSite, workitMcp, workitLlms, ...downloads, ...routes.map(route => `https://automagik.si${route}`), 'mailto:privacy@automagik.si', googlePolicy, googlePermissions, weUnfold.url, ...used.map(project => project.href)])
 // Text as a reader gets it: inline tags vanish, block tags become a space.
 const plain = html => html.replace(/<\/?(?:a|span|strong)\b[^>]*>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 const productOrder = ['/alexandria/', '/desktop/', '/mobile/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
@@ -70,11 +73,16 @@ test('approved umbrella map, one h1 per page, generated sources current, two loc
     assert.doesNotMatch(html, /<meta[^>]*name="robots"|noindex|nofollow/i, route)
     assert.match(html, /href="\/theme.css"/)
     // The docs site is the one automagik.dev address the pages name, and only as a link.
-    // No inline script, no handler attribute, no frame: only the drawer and privacy notice scripts.
+    // No executable inline script, no handler attribute, no frame: only JSON-LD data blocks plus
+    // the local deferred drawer and privacy notice scripts.
     assert.equal(html.split(familyScript).length, 2, route)
     assert.equal(html.split(toastScript).length, 2, route)
     assert.ok(html.endsWith(`${pageScripts}</body></html>\n`), route)
-    assert.doesNotMatch(html.replace(pageScripts, '').replaceAll(`href="${docs}"`, ''), /<(?:script|iframe)\b|\bon\w+\s*=|javascript:|automagik\.dev|automagik-dev|\.pages\.dev/i)
+    const jsonLdBlocks = [...html.matchAll(/<script type="application\/ld\+json">([^<]*)<\/script>/g)]
+    assert.ok(jsonLdBlocks.length >= 1, `${route} emits JSON-LD`)
+    for (const [, raw] of jsonLdBlocks) assert.doesNotThrow(() => JSON.parse(raw), `${route} valid JSON-LD`)
+    const withoutJsonLd = html.replace(/<script type="application\/ld\+json">[^<]*<\/script>/g, '')
+    assert.doesNotMatch(withoutJsonLd.replace(pageScripts, '').replaceAll(`href="${docs}"`, ''), /<(?:script|iframe)\b|\bon\w+\s*=|javascript:|automagik\.dev|automagik-dev|\.pages\.dev/i)
     const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1])
     assert.equal(new Set(ids).size, ids.length)
     assert.match(html, /class="skip" href="#main"/)
@@ -728,7 +736,7 @@ test('Open Intelligence is applied as on Arca\'s site: the horizontal tag in the
     // a hero, the favicon or a share picture.
     assert.equal(html.split('automagik-lockup-oi').length, route === '/' ? 7 : 1, route)
     assert.doesNotMatch(html.slice(0, html.indexOf('<main')), /lockup-oi|oi-tag|oi-badge/, route)
-    assert.doesNotMatch(html, /<meta[^>]*(?:og:image|twitter:image)/, route)
+    assert.doesNotMatch(html, /<meta[^>]*(?:og:image|twitter:image)[^>]*(?:lockup-oi|oi-tag|oi-badge)/, route)
   }
   const block = htmlAt('/').match(/<section id="brand" class="wrap kit"[\s\S]*?<\/section>/)[0]
   assert.ok(block.includes('<picture><source media="(prefers-color-scheme: dark)" srcset="/assets/brand/automagik/automagik-lockup-oi-cream.svg"><img src="/assets/brand/automagik/automagik-lockup-oi-ink.svg" width="1628" height="529" alt="The Automagik logo, with the Open Intelligence tag under it at the right" loading="lazy" decoding="async"></picture>'))
@@ -1378,4 +1386,115 @@ test('movement.css isolates movement homepage and Workit/usagemeter rules using 
   assert.ok(motionBlock > 0, 'movement.css guards motion under prefers-reduced-motion:no-preference')
   assert.doesNotMatch(movementCss.slice(0, motionBlock), /\banimation\s*:/i, 'no unguarded animations outside prefers-reduced-motion')
   assert.doesNotMatch(movementCss, /overflow-x\s*:\s*hidden/i)
+})
+
+test('OpenGraph, Twitter Card, and Schema.org JSON-LD entity graph ship on / and every generated page', () => {
+  assert.deepEqual(ECOSYSTEM_SAME_AS, [
+    'https://namastex.ai',
+    'https://weunfold.ai',
+    'https://workit.automagik.si',
+    'https://arca.automagik.si',
+    'https://github.com/automagik-si',
+  ])
+  assert.ok(OG_IMAGE.url.startsWith('https://automagik.si/'))
+  const ogLocalPath = OG_IMAGE.url.slice('https://automagik.si'.length)
+  local(ogLocalPath)
+  const ogBytes = readFileSync(resolve(root, ogLocalPath.slice(1)))
+  assert.deepEqual([ogBytes.readUInt32BE(16), ogBytes.readUInt32BE(20)], [OG_IMAGE.width, OG_IMAGE.height])
+
+  const allHtmlPages = [
+    ...routes.map(route => [route, htmlAt(route)]),
+    ...alexandriaPages(weUnfold)
+      .filter(([path]) => path.endsWith('/index.html'))
+      .map(([path]) => [`/${path.slice(0, -'index.html'.length)}`, read(path)]),
+  ]
+  for (const [route, html] of allHtmlPages) {
+    const url = `https://automagik.si${route}`
+    assert.ok(html.includes('<meta property="og:type" content="website">'), `${route} og:type`)
+    assert.ok(html.includes('<meta property="og:site_name" content="Automagik">'), `${route} og:site_name`)
+    assert.match(html, /<meta property="og:title" content="[^"]+">/, `${route} og:title`)
+    assert.match(html, /<meta property="og:description" content="[^"]+">/, `${route} og:description`)
+    assert.ok(html.includes(`<meta property="og:url" content="${url}">`), `${route} og:url`)
+    assert.ok(html.includes(`<meta property="og:image" content="${OG_IMAGE.url}">`), `${route} og:image`)
+    assert.ok(html.includes(`<meta property="og:image:width" content="${OG_IMAGE.width}">`), `${route} og:image:width`)
+    assert.ok(html.includes(`<meta property="og:image:height" content="${OG_IMAGE.height}">`), `${route} og:image:height`)
+    assert.ok(html.includes(`<meta property="og:image:alt" content="${OG_IMAGE.alt}">`), `${route} og:image:alt`)
+    assert.ok(html.includes('<meta name="twitter:card" content="summary">'), `${route} twitter:card`)
+    assert.ok(html.includes(`<meta name="twitter:image" content="${OG_IMAGE.url}">`), `${route} twitter:image`)
+
+    const ldMatch = html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)
+    assert.ok(ldMatch, `${route} JSON-LD`)
+    const data = JSON.parse(ldMatch[1])
+    assert.equal(data['@context'], 'https://schema.org', route)
+    assert.ok(Array.isArray(data['@graph']), `${route} @graph`)
+    const org = data['@graph'].find(node => node['@type'] === 'Organization')
+    assert.ok(org, `${route} Organization`)
+    assert.deepEqual(org.sameAs, ECOSYSTEM_SAME_AS, `${route} sameAs`)
+    assert.equal(org.parentOrganization?.url, 'https://namastex.ai', `${route} parentOrganization`)
+  }
+
+  const homeGraph = JSON.parse(htmlAt('/').match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph']
+  assert.deepEqual(homeGraph.map(node => node['@type']), ['Organization', 'WebSite', 'SoftwareApplication'])
+  assert.equal(homeGraph[1].url, 'https://automagik.si/')
+  assert.equal(homeGraph[2].name, 'Automagik')
+
+  for (const productRoute of ['/desktop/', '/mobile/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/mykes/', '/alexandria/']) {
+    const html = productRoute === '/alexandria/' ? read('alexandria/index.html') : htmlAt(productRoute)
+    const graph = JSON.parse(html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph']
+    const app = graph.find(node => node['@type'] === 'SoftwareApplication')
+    assert.ok(app, `${productRoute} SoftwareApplication`)
+    assert.equal(app.url, `https://automagik.si${productRoute}`, productRoute)
+  }
+
+  const workitGraph = JSON.parse(htmlAt('/workit/').match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph']
+  const workitApp = workitGraph.find(node => node['@type'] === 'SoftwareApplication')
+  assert.deepEqual(workitApp.sameAs, [
+    'https://workit.automagik.si',
+    'https://workit.automagik.si/mcp',
+    'https://workit.automagik.si/llms.txt',
+    'https://github.com/automagik-si/workit',
+  ])
+})
+
+test('/.well-known/* Pages Function returns crisp 404 JSON instead of SPA HTML', async () => {
+  const { onRequest } = await import('./functions/.well-known/[[path]].js')
+  for (const [method, url] of [
+    ['GET', 'https://automagik.si/.well-known/mcp.json'],
+    ['HEAD', 'https://automagik.si/.well-known/mcp.json'],
+    ['POST', 'https://automagik.si/.well-known/mcp.json'],
+    ['GET', 'https://automagik.si/.well-known/oauth-authorization-server'],
+  ]) {
+    const response = onRequest({ request: new Request(url, { method }) })
+    assert.equal(response.status, 404, `${method} ${url}`)
+    const contentType = response.headers.get('content-type') ?? ''
+    assert.match(contentType, /^application\/json\b/i, `${method} ${url}`)
+    assert.doesNotMatch(contentType, /text\/html/i, `${method} ${url}`)
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff', `${method} ${url}`)
+    assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow', `${method} ${url}`)
+    assert.equal(response.headers.get('cache-control'), 'no-store', `${method} ${url}`)
+    const body = await response.text()
+    if (method === 'HEAD') assert.equal(body, '', `${method} ${url}`)
+    else assert.deepEqual(JSON.parse(body), { error: 'not_found' }, `${method} ${url}`)
+  }
+})
+
+test('/workit/ and /llms.txt document both Workit CLI and hosted Streamable HTTP MCP and cross-link the ecosystem', () => {
+  const workitHtml = htmlAt('/workit/')
+  assert.match(workitHtml, /Google Workspace CLI/)
+  assert.match(workitHtml, /Streamable HTTP MCP/)
+  assert.ok(workitHtml.includes('href="https://workit.automagik.si"'))
+  assert.ok(workitHtml.includes('href="https://workit.automagik.si/mcp"'))
+  assert.ok(workitHtml.includes('href="https://workit.automagik.si/llms.txt"'))
+
+  const llms = read('llms.txt')
+  assert.match(llms, /\[Workit\]\(https:\/\/automagik\.si\/workit\/\):.*Google Workspace CLI.*Streamable HTTP MCP/)
+  for (const url of [
+    'https://workit.automagik.si/mcp',
+    'https://workit.automagik.si/llms.txt',
+    'https://workit.automagik.si',
+    'https://namastex.ai',
+    'https://weunfold.ai',
+    'https://arca.automagik.si',
+    'https://github.com/automagik-si',
+  ]) assert.ok(llms.includes(url), `llms.txt includes ${url}`)
 })

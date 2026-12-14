@@ -9,6 +9,53 @@ import { alexandriaDiscovery, alexandriaPages } from './alexandria-pages.mjs'
 // The pages this site builds. /arca/ is not one of them: that address is Arca's own page,
 // served by Arca's Worker (RFC 0027). This site links to it and carries no file there.
 export const routes = ['/', '/desktop/', '/mobile/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/mykes/', '/privacy/', '/terms/']
+// Shared ecosystem entity graph and OpenGraph defaults for GEO & AI discovery.
+export const ECOSYSTEM_SAME_AS = [
+  'https://namastex.ai',
+  'https://weunfold.ai',
+  'https://workit.automagik.si',
+  'https://arca.automagik.si',
+  'https://github.com/automagik-si',
+]
+export const OG_IMAGE = {
+  url: 'https://automagik.si/icon-512.png',
+  type: 'image/png',
+  width: 512,
+  height: 512,
+  alt: 'Automagik three-colour triskelion mark on a deep plum ground',
+}
+const WORKIT_SITE = 'https://workit.automagik.si'
+const WORKIT_MCP = 'https://workit.automagik.si/mcp'
+const WORKIT_LLMS = 'https://workit.automagik.si/llms.txt'
+const APACHE_LICENSE = 'https://www.apache.org/licenses/LICENSE-2.0'
+const ORG_ID = 'https://automagik.si/#organization'
+const escapeAttr = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+const serializeJsonLd = data => `<script type="application/ld+json">${JSON.stringify(data).replaceAll('<', '\\u003c')}</script>`
+export function socialMeta({ title, description, url }) {
+  const safeTitle = escapeAttr(title)
+  const safeDesc = escapeAttr(description)
+  const safeUrl = escapeAttr(url)
+  const safeImage = escapeAttr(OG_IMAGE.url)
+  const safeAlt = escapeAttr(OG_IMAGE.alt)
+  return `<meta property="og:type" content="website"><meta property="og:site_name" content="Automagik"><meta property="og:title" content="${safeTitle}"><meta property="og:description" content="${safeDesc}"><meta property="og:url" content="${safeUrl}"><meta property="og:image" content="${safeImage}"><meta property="og:image:type" content="${OG_IMAGE.type}"><meta property="og:image:width" content="${OG_IMAGE.width}"><meta property="og:image:height" content="${OG_IMAGE.height}"><meta property="og:image:alt" content="${safeAlt}"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="${safeTitle}"><meta name="twitter:description" content="${safeDesc}"><meta name="twitter:image" content="${safeImage}"><meta name="twitter:image:alt" content="${safeAlt}">`
+}
+export function organizationEntity() {
+  return {
+    '@type': 'Organization',
+    '@id': ORG_ID,
+    name: 'Automagik',
+    url: 'https://automagik.si/',
+    logo: OG_IMAGE.url,
+    description: 'Open building blocks of superintelligence, operated by Namastex Labs and part of we unfold.',
+    parentOrganization: {
+      '@type': 'Organization',
+      name: 'Namastex Labs',
+      url: 'https://namastex.ai',
+    },
+    sameAs: ECOSYSTEM_SAME_AS,
+  }
+}
+
 const repo = 'https://github.com/automagik-si/automagik'
 const mac = `${repo}/releases/latest/download/Automagik-Mac.dmg`
 const linux = `${repo}/releases/latest/download/Automagik-Linux.deb`
@@ -141,7 +188,7 @@ const products = [
   { href: '/alexandria/', name: 'Alexandria', glyph: 'ai', line: 'Live Alex, verified GPU recipes and Open Books.' },
   { href: '/desktop/', name: 'Desktop', image: 'app-icon', line: 'Your agent team, in your chats.' },
   { href: '/mobile/', name: 'Mobile', image: 'app-icon', line: 'Your agents on your Android phone.' },
-  { href: '/workit/', name: 'Workit', glyph: 'terminal', line: 'Your office, from the terminal. Safe Google Workspace CLI.' },
+  { href: '/workit/', name: 'Workit', glyph: 'terminal', line: 'Google Workspace CLI and hosted MCP server for agents.' },
   { href: '/usagemeter/', name: 'usagemeter', glyph: 'meter', line: 'Track coding-agent tokens and estimate costs locally.' },
   { href: '/omni/', name: 'Omni', image: 'omni', mark: productMark('omni'), line: 'Your chat apps, connected.' },
   { href: '/genie/', name: 'Genie', image: 'genie', mark: productMark('genie'), line: 'A wish, a branch, a report.' },
@@ -380,9 +427,12 @@ function crumbs(route) {
   return `<nav class="crumbs wrap" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><span aria-current="page">${page.name}</span></li></ol></nav>`
 }
 const defaultDescription = 'Automagik: AI that belongs to everyone. Alexandria, Desktop, Mobile, Workit, usagemeter, Omni, Genie, Cloud, Arca and Mykes.'
-function frame(route, title, body, description = defaultDescription) {
+function frame(route, title, body, description = defaultDescription, structuredData = null) {
+  const fullTitle = `${title} · Automagik`
+  const url = `https://automagik.si${route}`
+  const ld = structuredData ? serializeJsonLd(structuredData) : ''
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>${title} · Automagik</title><meta name="description" content="${description}"><meta name="theme-color" content="#f6eee2" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1923" media="(prefers-color-scheme: dark)"><link rel="canonical" href="https://automagik.si${route}">${icons}<link rel="preload" href="/assets/brand/fredoka-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/assets/brand/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/assets/family/family.css"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/movement.css"><link rel="stylesheet" href="/privacy.css"></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>${fullTitle}</title><meta name="description" content="${escapeAttr(description)}"><meta name="theme-color" content="#f6eee2" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1923" media="(prefers-color-scheme: dark)"><link rel="canonical" href="${url}">${socialMeta({ title: fullTitle, description, url })}${ld}${icons}<link rel="preload" href="/assets/brand/fredoka-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/assets/brand/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/assets/family/family.css"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/movement.css"><link rel="stylesheet" href="/privacy.css"></head>
 <body><div class="page" data-family-page><a class="skip" href="#main">Skip to content</a>${header(route)}
 <main id="main">${route === '/' ? '' : crumbs(route)}${body}</main>
 ${footer(route)}</div>${getSheets(route) ? `\n${getSheets(route)}` : ''}
@@ -452,7 +502,7 @@ ${art('arca-clay', 'Arca’s clay ark vessel carrying a cyan passkey charm.', { 
 <article class="product-card" data-block="alexandria"><div class="tile-copy"><p class="tile-tag">Open Intelligence · Live now</p><h3><a href="/alexandria/">Alexandria &amp; Alex</a></h3><p>Our Open Intelligence library and living voice. Talk with Alex, compare verified GPU inference recipes, and audit our Open Books.</p><span class="detail-link" aria-hidden="true">Meet Alex →</span></div><div class="tile-art">${art('alex', 'Alex, Alexandria’s cosmic clay scholar holding an open book.', { cls: 'tile-alex' })}</div></article>
 <article class="product-card" data-block="desktop"><div class="tile-copy"><p class="tile-tag">Mac and Linux</p><h3><a href="/desktop/">Automagik Desktop</a></h3><p>Your agent team, in your chats. A place to talk, hand work over and review what comes back.</p><span class="detail-link" aria-hidden="true">Download or install →</span></div><div class="tile-art window">${art('app-review-crop', 'The Automagik app: the team in the sidebar, and a finished wish’s report with the files it changed.', { dark: true, sizes: '(max-width: 700px) 640px, (max-width: 1100px) 92vw, 760px' })}</div></article>
 <article class="product-card" data-block="mobile"><div class="tile-copy"><p class="tile-tag">Android</p><h3><a href="/mobile/">Automagik Mobile</a></h3><p>Your coding agents on your Android phone, paired to your own machines.</p><span class="detail-link" aria-hidden="true">Take your team along →</span></div><div class="tile-art">${phone('chat', 'tile-phone')}</div></article>
-<article class="product-card" data-block="workit"><div class="tile-copy"><p class="tile-tag">Office CLI</p><h3><a href="/workit/">Workit</a></h3><p>Your office, from the terminal. Safe Google Workspace for agents — 18+ services, headless OAuth, read-only and dry-run built in.</p><span class="detail-link" aria-hidden="true">See Workit in practice →</span></div><div class="tile-art">${art('workit', 'Workit, Automagik’s clay briefcase helper.', { cls: 'tile-workit' })}</div></article>
+<article class="product-card" data-block="workit"><div class="tile-copy"><p class="tile-tag">CLI &amp; Hosted MCP</p><h3><a href="/workit/">Workit</a></h3><p>Safe Google Workspace for agents — local CLI (<code>wk</code>) and hosted Streamable HTTP MCP server across 18+ services, with headless OAuth, read-only and dry-run built in.</p><span class="detail-link" aria-hidden="true">See Workit in practice →</span></div><div class="tile-art">${art('workit', 'Workit, Automagik’s clay briefcase helper.', { cls: 'tile-workit' })}</div></article>
 <article class="product-card" data-block="usagemeter"><div class="tile-copy"><p class="tile-tag">Open source</p><h3><a href="/usagemeter/">usagemeter</a></h3><p>See how many tokens your coding agents use and what they would cost at API rates. Your logs stay on your machine.</p><span class="detail-link" aria-hidden="true">Explore usagemeter →</span></div><div class="tile-art">${art('costit', 'usagemeter, Automagik’s clay token gauge.', { cls: 'tile-usagemeter' })}</div></article>
 <article class="product-card" data-block="omni"><div class="tile-copy"><p class="tile-tag">Chat apps</p><h3><a href="/omni/">${productLogo('Omni', { small: true })}</a></h3><p>Connect your chat apps to Automagik, with channels and canvases in the same window.</p><span class="detail-link" aria-hidden="true">Meet Omni →</span></div><div class="tile-art">${art('omni', 'Omni, the clay octopus.', { cls: 'tile-omni' })}</div></article>
 <article class="product-card" data-block="genie"><div class="tile-copy"><p class="tile-tag">Wishes</p><h3><a href="/genie/">${productLogo('Genie', { small: true, ground: 'dark' })}</a></h3><p>Turn a wish into a branch, a test run and a report you approve.</p><ol class="wish-steps" aria-label="What a wish becomes"><li>Wish</li><li>Branch</li><li>Test run</li><li>Report</li></ol><span class="detail-link" aria-hidden="true">Meet Genie →</span></div><div class="tile-art">${art('genie', 'Genie, the clay character with magenta hair.', { cls: 'tile-genie' })}${art('lamp', '', { cls: 'tile-lamp' })}</div></article>
@@ -480,7 +530,7 @@ ${usedRow()}
 <section class="wrap close" aria-labelledby="close-title"><div class="close-copy"><p class="eyebrow">On your phone</p><h2 id="close-title">Keep your agents close.</h2><p class="lede">See which agents need you, open their terminals and answer from your phone. Teams and code spaces come from your own machines.</p></div><div class="close-phones">${phone('chat', 'close-phone')}${phone('code', 'close-phone')}</div></section>
 <section class="wrap pair" aria-labelledby="pair-title"><div class="pair-card"><div class="pair-steps"><h2 id="pair-title">Pair with Pocket Link.</h2><ol class="steps"><li>Add Pocket Link to Herdr on your computer.</li><li>Choose Pair a phone.</li><li>Scan the QR code in Automagik Mobile.</li></ol></div><div class="pair-notes"><p class="pair-free">No Cloud account is needed.</p><p class="fine">Open the APK on your phone and allow your browser to install apps when Android asks. Pocket Link needs Herdr desktop and herdr-core on macOS or Linux.</p><a class="detail-link" href="${docs}">Set up Pocket Link ${out}</a></div></div></section>${more('/mobile/')}`
 
-  const workit = `<section class="hero split-hero workit-hero"><div class="wrap split"><div class="hero-heading">${heading('Your office, from the terminal', 'Workit', 'Agent-native CLI (<code>wk</code>) for Google Workspace. 18+ services, headless OAuth with zero Google Cloud setup, local DOCX editing, and built-in safety guardrails — one single binary.')}<div class="actions"><a class="button primary" href="#workit-practice">See it in practice ${down}</a><a class="button secondary" href="${docs}">Read the docs ${out}</a></div><p class="fine"><code class="command">wk auth add ops@northwind.example --headless</code></p></div><div class="hero-visual clay-hero-visual">${constellation()}${art('workit', 'Workit, Automagik’s clay briefcase helper with a terminal badge.', { cls: 'hero-clay', eager: true })}</div></div></section>
+  const workit = `<section class="hero split-hero workit-hero"><div class="wrap split"><div class="hero-heading">${heading('Your office, from the terminal or MCP', 'Workit', `Agent-native Google Workspace CLI (<code>wk</code>) and hosted Streamable HTTP MCP server at <a href="${WORKIT_MCP}"><code>${WORKIT_MCP}</code></a>. 18+ services, headless OAuth with zero Google Cloud setup, local DOCX editing, and built-in safety guardrails.`)}<div class="actions"><a class="button primary" href="#workit-practice">See it in practice ${down}</a><a class="button secondary" href="${WORKIT_SITE}">Open Workit ${out}</a></div><p class="fine"><code class="command">wk auth add ops@northwind.example --headless</code></p></div><div class="hero-visual clay-hero-visual">${constellation()}${art('workit', 'Workit, Automagik’s clay briefcase helper with a terminal badge.', { cls: 'hero-clay', eager: true })}</div></div></section>
 <section id="workit-practice" class="wrap flow" aria-labelledby="workit-flow-title"><div class="section-heading"><p class="eyebrow">Workit in practice</p><h2 id="workit-flow-title">Three commands, safe by default.</h2><p class="lede">Every flag is built for agents and humans alike: structured JSON, read-only inspection, and dry-run previews before anything sends.</p></div>
 <ol class="flow-steps practice-steps">
 <li><div class="term-shot" role="region" aria-label="Headless OAuth terminal example"><p class="term-bar"><span>1 · Connect</span><code>wk auth add ops@northwind.example --headless --no-input</code></p><pre><code>Open the printed authorization URL on any device
@@ -495,7 +545,7 @@ ${usedRow()}
   Subject: Q4 Review
   Body:    Ready.</code></pre></div><h3>Dry-run before acting</h3><p>Preview the exact action with <code class="flag">--dry-run</code> before an email sends — plus <code class="flag">--command-tier</code> sandboxing.</p></li>
 </ol><p class="caption">Simulated output using fictional Northwind workspace examples; commands and safety flags match Workit’s <code>wk</code> CLI.</p></section>
-<section class="wrap omni-canvas" aria-labelledby="workit-services-title"><div class="canvas-card"><p class="eyebrow">18+ services, one binary</p><h2 id="workit-services-title">Everything your office uses, JSON-first.</h2><p>Discover fields with <code class="flag">--select ""</code>, generate templates with <code class="flag">--generate-input</code>, and edit local DOCX files with <code>wk docx</code> without leaving the terminal.</p><ul class="chips" aria-label="Google Workspace services supported by Workit"><li>Gmail</li><li>Calendar</li><li>Drive</li><li>Docs</li><li>Sheets</li><li>Slides</li><li>Chat</li><li>Tasks</li><li>Contacts</li><li>Local DOCX</li><li>Multi-account</li></ul></div></section>${more('/workit/')}`
+<section class="wrap omni-canvas" aria-labelledby="workit-services-title"><div class="canvas-card"><p class="eyebrow">Local CLI &amp; Hosted MCP</p><h2 id="workit-services-title">Everything your office uses, JSON-first.</h2><p>Run the local <code>wk</code> binary with <code class="flag">--select ""</code>, <code class="flag">--generate-input</code>, and local DOCX editing via <code>wk docx</code> — or connect MCP clients directly to Workit’s hosted Streamable HTTP MCP server at <a href="${WORKIT_MCP}"><code>${WORKIT_MCP}</code></a>.</p><p class="fine">More details at <a href="${WORKIT_SITE}">workit.automagik.si ${out}</a>, the assistant guide at <a href="${WORKIT_LLMS}">workit.automagik.si/llms.txt ${out}</a>, and <a href="${docs}">Automagik docs ${out}</a>.</p><ul class="chips" aria-label="Google Workspace services supported by Workit"><li>Gmail</li><li>Calendar</li><li>Drive</li><li>Docs</li><li>Sheets</li><li>Slides</li><li>Chat</li><li>Tasks</li><li>Contacts</li><li>Local DOCX</li><li>Streamable HTTP MCP</li><li>Multi-account</li></ul></div></section>${more('/workit/')}`
 
   const usagemeter = `<section class="hero split-hero usagemeter-hero"><div class="wrap split"><div class="hero-heading">${heading('Open-source token and cost meter', 'usagemeter', 'usagemeter reads coding-agent logs on your machine, counts tokens by model and project, and estimates what that usage would cost at API rates.')}<div class="actions"><a class="button primary" href="#usagemeter-practice">Preview the ledger ${down}</a><a class="button secondary" href="/alexandria/recipes/">Compare open GPU recipes ${arrow}</a></div><p class="fine">No account required. No logs uploaded.</p></div><div class="hero-visual clay-hero-visual">${constellation()}${art('costit', 'usagemeter, Automagik’s clay token gauge holding a cyan coin.', { cls: 'hero-clay', eager: true })}</div></div></section>
 <section id="usagemeter-practice" class="wrap practice-board" aria-labelledby="usagemeter-board-title"><div class="section-heading"><p class="eyebrow">usagemeter preview</p><h2 id="usagemeter-board-title">A week of coding in tokens and dollars.</h2><p class="lede">This sample ledger uses fictional data from Northwind to illustrate how to compare workloads.</p></div>
@@ -561,14 +611,140 @@ ${usedRow()}
 <article id="contact" class="privacy-card"><span class="glyph-chip cream">${glyph('chat')}</span><div class="privacy-card-body"><h2>Contact</h2><p>For legal questions or questions about these Terms, write to <a href="mailto:privacy@automagik.si">privacy@automagik.si</a>. For details on how we handle personal data and how to exercise your rights, see our <a href="/privacy/">Privacy Policy</a>.</p></div></article>
 </section>`
 
+  const org = organizationEntity()
+  const softwareGraph = app => ({
+    '@context': 'https://schema.org',
+    '@graph': [
+      org,
+      {
+        '@type': 'SoftwareApplication',
+        publisher: { '@id': ORG_ID },
+        ...app,
+      },
+    ],
+  })
+  const pageGraph = ({ name, url, description }) => ({
+    '@context': 'https://schema.org',
+    '@graph': [
+      org,
+      {
+        '@type': 'WebPage',
+        name,
+        url,
+        description,
+        isPartOf: { '@id': 'https://automagik.si/#website' },
+        publisher: { '@id': ORG_ID },
+      },
+    ],
+  })
+  const homeJsonLd = {
+    '@context': 'https://schema.org',
+    '@graph': [
+      org,
+      {
+        '@type': 'WebSite',
+        '@id': 'https://automagik.si/#website',
+        url: 'https://automagik.si/',
+        name: 'Automagik',
+        description: defaultDescription,
+        publisher: { '@id': ORG_ID },
+      },
+      {
+        '@type': 'SoftwareApplication',
+        '@id': 'https://automagik.si/#software',
+        name: 'Automagik',
+        url: 'https://automagik.si/',
+        applicationCategory: 'DeveloperApplication',
+        operatingSystem: 'macOS, Linux, Android',
+        license: APACHE_LICENSE,
+        description: 'Open-source agent suite including Alexandria, Desktop, Mobile, Workit, usagemeter, Omni, and Genie.',
+        publisher: { '@id': ORG_ID },
+        sameAs: [repo, WORKIT_SITE, 'https://arca.automagik.si'],
+      },
+    ],
+  }
+  const desktopDesc = 'Automagik Desktop for Mac and Linux: persistent AI Bots in one window, plus Herdr and DeepSeek Harness installs.'
+  const mobileDesc = 'Automagik Mobile for Android: monitor coding agents, open their terminals, and approve work paired to your own machines.'
+  const workitDesc = 'Workit: safe Google Workspace CLI (wk) and hosted Streamable HTTP MCP server at https://workit.automagik.si/mcp across 18+ services with read-only and dry-run guardrails.'
+  const usagemeterDesc = 'usagemeter: open-source local token and cost meter for coding agents. Counts tokens on your machine and estimates API-rate costs.'
+  const omniDesc = 'Omni: connect WhatsApp, Telegram, Slack, and other chat apps to your Automagik agent team with channels and canvases.'
+  const genieDesc = 'Genie: turn a wish into an isolated git branch, a test run, and a report you approve.'
+  const cloudDesc = 'Automagik Cloud (Akasha): coming soon. Hosted workspaces, shared open compute, and one sign-in.'
+  const mykesDesc = 'Mykes: an Automagik building block, coming soon.'
+  const privacyDesc = 'How Automagik handles cookies, private chats, Google Workspace data under Limited Use, AI transparency, and your GDPR and LGPD rights.'
+  const termsDesc = 'Terms of service for Automagik and its products, operated by Namastex Labs.'
+
   return new Map([
-    ['/', frame('/', 'AI that belongs to everyone', home)],
-    ['/desktop/', frame('/desktop/', 'Desktop', desktop)], ['/mobile/', frame('/mobile/', 'Mobile', mobile)],
-    ['/workit/', frame('/workit/', 'Workit', workit)], ['/usagemeter/', frame('/usagemeter/', 'usagemeter', usagemeter)],
-    ['/omni/', frame('/omni/', 'Omni', omni)], ['/genie/', frame('/genie/', 'Genie', genie)],
-    ['/cloud/', frame('/cloud/', 'Cloud', cloud)], ['/mykes/', frame('/mykes/', 'Mykes', coming('Mykes'))],
-    ['/privacy/', frame('/privacy/', 'Privacy & AI', privacy, 'How Automagik handles cookies, private chats, Google Workspace data under Limited Use, AI transparency, and your GDPR and LGPD rights.')],
-    ['/terms/', frame('/terms/', 'Terms of Service', terms, 'Terms of service for Automagik and its products, operated by Namastex Labs.')],
+    ['/', frame('/', 'AI that belongs to everyone', home, defaultDescription, homeJsonLd)],
+    ['/desktop/', frame('/desktop/', 'Desktop', desktop, desktopDesc, softwareGraph({
+      name: 'Automagik Desktop',
+      url: 'https://automagik.si/desktop/',
+      applicationCategory: 'DeveloperApplication',
+      operatingSystem: 'macOS, Linux',
+      license: APACHE_LICENSE,
+      description: desktopDesc,
+      sameAs: [repo],
+    }))],
+    ['/mobile/', frame('/mobile/', 'Mobile', mobile, mobileDesc, softwareGraph({
+      name: 'Automagik Mobile',
+      url: 'https://automagik.si/mobile/',
+      applicationCategory: 'DeveloperApplication',
+      operatingSystem: 'Android',
+      license: APACHE_LICENSE,
+      description: mobileDesc,
+      sameAs: [repo],
+    }))],
+    ['/workit/', frame('/workit/', 'Workit', workit, workitDesc, softwareGraph({
+      name: 'Workit',
+      url: 'https://automagik.si/workit/',
+      applicationCategory: 'BusinessApplication',
+      operatingSystem: 'macOS, Linux, Windows, Web',
+      license: APACHE_LICENSE,
+      description: workitDesc,
+      sameAs: [WORKIT_SITE, WORKIT_MCP, WORKIT_LLMS, 'https://github.com/automagik-si/workit'],
+    }))],
+    ['/usagemeter/', frame('/usagemeter/', 'usagemeter', usagemeter, usagemeterDesc, softwareGraph({
+      name: 'usagemeter',
+      url: 'https://automagik.si/usagemeter/',
+      applicationCategory: 'DeveloperApplication',
+      operatingSystem: 'macOS, Linux',
+      license: APACHE_LICENSE,
+      description: usagemeterDesc,
+      sameAs: [repo, 'https://github.com/automagik-si/usagemeter'],
+    }))],
+    ['/omni/', frame('/omni/', 'Omni', omni, omniDesc, softwareGraph({
+      name: 'Omni',
+      url: 'https://automagik.si/omni/',
+      applicationCategory: 'CommunicationApplication',
+      operatingSystem: 'macOS, Linux',
+      license: APACHE_LICENSE,
+      description: omniDesc,
+      sameAs: ['https://github.com/automagik-si/omni'],
+    }))],
+    ['/genie/', frame('/genie/', 'Genie', genie, genieDesc, softwareGraph({
+      name: 'Genie',
+      url: 'https://automagik.si/genie/',
+      applicationCategory: 'DeveloperApplication',
+      operatingSystem: 'macOS, Linux',
+      license: APACHE_LICENSE,
+      description: genieDesc,
+      sameAs: ['https://github.com/automagik-si/genie'],
+    }))],
+    ['/cloud/', frame('/cloud/', 'Cloud', cloud, cloudDesc, softwareGraph({
+      name: 'Automagik Cloud',
+      url: 'https://automagik.si/cloud/',
+      applicationCategory: 'DeveloperApplication',
+      operatingSystem: 'Web',
+      description: cloudDesc,
+    }))],
+    ['/mykes/', frame('/mykes/', 'Mykes', coming('Mykes'), mykesDesc, softwareGraph({
+      name: 'Mykes',
+      url: 'https://automagik.si/mykes/',
+      applicationCategory: 'DeveloperApplication',
+      description: mykesDesc,
+    }))],
+    ['/privacy/', frame('/privacy/', 'Privacy & AI', privacy, privacyDesc, pageGraph({ name: 'Privacy & AI · Automagik', url: 'https://automagik.si/privacy/', description: privacyDesc }))],
+    ['/terms/', frame('/terms/', 'Terms of Service', terms, termsDesc, pageGraph({ name: 'Terms of Service · Automagik', url: 'https://automagik.si/terms/', description: termsDesc }))],
   ])
 }
 export function rootFiles() {
@@ -591,7 +767,7 @@ ${alexandriaDiscovery.map(([path]) => `<url><loc>https://automagik.si${path}</lo
 
 - [Automagik Desktop](https://automagik.si/desktop/): Mac and Linux downloads; install on Herdr or DSH.
 - [Automagik Mobile](https://automagik.si/mobile/): the Android companion for your own machines.
-- [Workit](https://automagik.si/workit/): safe Google Workspace CLI for agents (18+ services, headless OAuth, read-only & dry-run).
+- [Workit](https://automagik.si/workit/): safe Google Workspace CLI (\`wk\`) and hosted Streamable HTTP MCP server (\`${WORKIT_MCP}\`) for agents — 18+ services, headless OAuth, read-only & dry-run. Hosted site: [workit.automagik.si](${WORKIT_SITE}) · Assistant guide: [workit.automagik.si/llms.txt](${WORKIT_LLMS}).
 - [usagemeter](https://automagik.si/usagemeter/): open-source local token and cost meter for coding agents. Estimates costs at API rates.
 - [Omni](https://automagik.si/omni/): connect chat apps to your agent team.
 - [Genie](https://automagik.si/genie/): a wish, a branch, a test run and a report.
@@ -600,6 +776,14 @@ ${alexandriaDiscovery.map(([path]) => `<url><loc>https://automagik.si${path}</lo
 - [Automagik Arca, for an assistant](https://automagik.si/arca/llms.txt)
 ${alexandriaDiscovery.map(([path, label, description]) => `- [${label}](https://automagik.si${path}): ${description}`).join('\n')}
 - [Mykes](https://automagik.si/mykes/): coming soon.
+
+## Ecosystem
+
+- [Namastex Labs](https://namastex.ai): parent lab operating Automagik.
+- [we unfold](https://weunfold.ai): home of the Open Intelligence movement.
+- [Workit](${WORKIT_SITE}): hosted Streamable HTTP MCP server (\`${WORKIT_MCP}\`) and assistant guide ([llms.txt](${WORKIT_LLMS})).
+- [Arca](https://arca.automagik.si): infrastructure for AI agents.
+- [Automagik on GitHub](https://github.com/automagik-si): open-source repositories.
 
 ## Privacy & legal
 

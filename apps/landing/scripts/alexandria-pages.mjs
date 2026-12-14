@@ -919,19 +919,83 @@ export const alexandriaDiscovery = [
   [`${base}open.json`, 'Alexandria open.json', 'Machine-readable Open Intelligence transparency feed for Fair Economics, open-weight provenance, and Charter commitments.'],
 ]
 
+const ALEX_OG_IMAGE = 'https://automagik.si/icon-512.png'
+const ALEX_OG_ALT = 'Automagik three-colour triskelion mark on a deep plum ground'
+const ALEX_SAME_AS = [
+  'https://namastex.ai',
+  'https://weunfold.ai',
+  'https://workit.automagik.si',
+  'https://arca.automagik.si',
+  'https://github.com/automagik-si',
+]
+const escapeAttr = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+const serializeJsonLd = data => `<script type="application/ld+json">${JSON.stringify(data).replaceAll('<', '\\u003c')}</script>`
+
+function alexandriaJsonLd({ id, title, description, url }) {
+  const org = {
+    '@type': 'Organization',
+    '@id': 'https://automagik.si/#organization',
+    name: 'Automagik',
+    url: 'https://automagik.si/',
+    logo: ALEX_OG_IMAGE,
+    parentOrganization: { '@type': 'Organization', name: 'Namastex Labs', url: 'https://namastex.ai' },
+    sameAs: ALEX_SAME_AS,
+  }
+  const entity = id === 'home'
+    ? {
+        '@type': 'SoftwareApplication',
+        name: 'Alexandria',
+        url,
+        applicationCategory: 'DeveloperApplication',
+        operatingSystem: 'Web',
+        license: 'https://www.apache.org/licenses/LICENSE-2.0',
+        description,
+        publisher: { '@id': 'https://automagik.si/#organization' },
+        sameAs: ['https://github.com/automagik-si/alexandria', 'https://github.com/automagik-si/alex'],
+      }
+    : {
+        '@type': 'WebPage',
+        name: `${title} | Alexandria`,
+        url,
+        description,
+        isPartOf: { '@id': 'https://automagik.si/#website' },
+        publisher: { '@id': 'https://automagik.si/#organization' },
+      }
+  return serializeJsonLd({ '@context': 'https://schema.org', '@graph': [org, entity] })
+}
+
 export function alexandriaPages(weUnfold) {
   const version = alexandriaAssetVersions()
   const stamped = version.modules.map(([name, source]) => [`alexandria/${name}`, stampModules(source, version.js)])
-  return [...stamped, ...pages.map(({ file, id, title, description, body }) => [
-    `alexandria/${file}index.html`,
-    `<!doctype html>
+  return [...stamped, ...pages.map(({ file, id, title, description, body }) => {
+    const fullTitle = id === 'home' ? 'Alexandria | Open Intelligence' : `${title} | Alexandria`
+    const url = `https://automagik.si${base}${file}`
+    return [
+      `alexandria/${file}index.html`,
+      `<!doctype html>
 <html lang="en" data-theme="night">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${id === 'home' ? 'Alexandria | Open Intelligence' : `${title} | Alexandria`}</title>
-  <meta name="description" content="${description}">
-  <link rel="canonical" href="https://automagik.si${base}${file}">
+  <title>${fullTitle}</title>
+  <meta name="description" content="${escapeAttr(description)}">
+  <link rel="canonical" href="${url}">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Automagik">
+  <meta property="og:title" content="${escapeAttr(fullTitle)}">
+  <meta property="og:description" content="${escapeAttr(description)}">
+  <meta property="og:url" content="${url}">
+  <meta property="og:image" content="${ALEX_OG_IMAGE}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="512">
+  <meta property="og:image:height" content="512">
+  <meta property="og:image:alt" content="${ALEX_OG_ALT}">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="${escapeAttr(fullTitle)}">
+  <meta name="twitter:description" content="${escapeAttr(description)}">
+  <meta name="twitter:image" content="${ALEX_OG_IMAGE}">
+  <meta name="twitter:image:alt" content="${ALEX_OG_ALT}">
+  ${alexandriaJsonLd({ id, title, description, url })}
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#0b0d12">
   <link rel="stylesheet" href="/alexandria/alexandria.css?v=${version.css}">
@@ -987,5 +1051,6 @@ ${body}
 </body>
 </html>
 `,
-  ])]
+    ]
+  })]
 }

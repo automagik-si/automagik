@@ -6,7 +6,7 @@
 
 - [Automagik Desktop](https://automagik.si/desktop/): Mac and Linux downloads; install on Herdr or DSH.
 - [Automagik Mobile](https://automagik.si/mobile/): the Android companion for your own machines.
-- [Workit](https://automagik.si/workit/): safe Google Workspace CLI for agents (18+ services, headless OAuth, read-only & dry-run).
+- [Workit](https://automagik.si/workit/): safe Google Workspace CLI (`wk`) and hosted Streamable HTTP MCP server (`https://workit.automagik.si/mcp`) for agents — 18+ services, headless OAuth, read-only & dry-run. Hosted site: [workit.automagik.si](https://workit.automagik.si) · Assistant guide: [workit.automagik.si/llms.txt](https://workit.automagik.si/llms.txt).
 - [usagemeter](https://automagik.si/usagemeter/): open-source local token and cost meter for coding agents. Estimates costs at API rates.
 - [Omni](https://automagik.si/omni/): connect chat apps to your agent team.
 - [Genie](https://automagik.si/genie/): a wish, a branch, a test run and a report.
@@ -21,6 +21,14 @@
 - [Alexandria Open Books](https://automagik.si/alexandria/open/): Open Intelligence pricing, the Commons, and Charter commitments.
 - [Alexandria open.json](https://automagik.si/alexandria/open.json): Machine-readable Open Intelligence transparency feed for Fair Economics, open-weight provenance, and Charter commitments.
 - [Mykes](https://automagik.si/mykes/): coming soon.
+
+## Ecosystem
+
+- [Namastex Labs](https://namastex.ai): parent lab operating Automagik.
+- [we unfold](https://weunfold.ai): home of the Open Intelligence movement.
+- [Workit](https://workit.automagik.si): hosted Streamable HTTP MCP server (`https://workit.automagik.si/mcp`) and assistant guide ([llms.txt](https://workit.automagik.si/llms.txt)).
+- [Arca](https://arca.automagik.si): infrastructure for AI agents.
+- [Automagik on GitHub](https://github.com/automagik-si): open-source repositories.
 
 ## Privacy & legal
 
