@@ -1159,7 +1159,7 @@ test("Antigravity deny profile: create, inspect, override, reset and clear indiv
   assert.match(human, /agy deny profile +lead/);
   assert.match(human, /worker agy deny .*command\(gh pr merge\)/);
   assert.match(s.cli(["ls"]).out, /agy-deny-profile lead/);
-  const doctor = s.cli(["doctor", "--json"]).json();
+  const doctor = s.cli(["dsh-tui", "doctor", "--json"]).json();
   const check = doctor.checks.find((c) => c.check === `hc-proxy:${made.json().id}`);
   assert.match(check.detail, /agy deny profile lead/);
   const show = () => s.cli(["show", "Genie", "--json"]).json();

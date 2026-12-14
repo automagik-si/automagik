@@ -1810,7 +1810,7 @@ on this computer are labelled. The lead's pane is the one the attach ledger ties
   agy. `create|edit --agy-allow RULE` and `--agy-deny RULE` (repeatable) set a list. An empty
   value clears that list. `--no-agy-permissions` clears all three lists, including `dropDeny`,
   and leaves the profile unchanged. The sidebar form preserves the lists and profile.
-  `show` prints the effective lists, `ls` their counts, and `doctor` (also `dsh-tui doctor`) the lists per bot
+  `show` prints the effective lists, `ls` their counts, and `dsh-tui doctor` the lists per bot
   plus a host-level row saying whether agy's terminal sandbox (and so `--mode`) is available.
 - `agyDenyProfile` defaults to `strict`. Only a non-reviewer main bot's Antigravity seat can
   relax the git and gh rules listed below. Workers, helpers, members and reviewers always

@@ -225,9 +225,7 @@ async function forward(args) {
 
 async function main(args) {
   const [verb, ...rest] = args;
-  // A bare doctor checks the roster in the shared CLI. Keep doctor <part> here.
-  const partVerb = ["install", "uninstall"].includes(verb)
-    || (verb === "doctor" && rest.some((arg, i) => !arg.startsWith("-") && rest[i - 1] !== "--project"));
+  const partVerb = ["install", "uninstall", "doctor"].includes(verb);
   const ownVerb = partVerb || ["update", "rollback", "self", "help", "--help", "-h", "pocket"].includes(verb);
   if (ownVerb
     && rest.some((word) => word === "--local-only" || word.startsWith("--local-only="))) {

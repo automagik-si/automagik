@@ -1692,7 +1692,8 @@ export const mayRelaxAgyDeny = (bot, scope = "seat") =>
 
 export const AGY_DENY_SEAT_ONLY = "Antigravity deny relaxations apply only to a non-reviewer main bot seat";
 export const agyDenySeatProblem = (bot) =>
-  !mayRelaxAgyDeny(bot) && (bot?.agyDenyProfile === "lead" || bot?.agyPermissions?.dropDeny?.length > 0)
+  !mayRelaxAgyDeny(bot) && (bot?.agyDenyProfile === "lead" ||
+    (Array.isArray(bot?.agyPermissions?.dropDeny) && bot.agyPermissions.dropDeny.length > 0))
     ? AGY_DENY_SEAT_ONLY : null;
 
 /** Keep the existing roster shape when no individual exceptions are configured. */

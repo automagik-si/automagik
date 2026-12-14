@@ -2906,7 +2906,6 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 marked done. No dsh on PATH: one honest line, skipped.
   dsh-tui uninstall             dsh-TUI out of the dsh-tui profile and the shim away (sessions,
                                 dsh-TUI's state and the profile stay)
-  doctor                        alias for dsh-tui doctor
   dsh-tui doctor                whether dsh, the dsh-tui profile and the shim are there, and
                                 whether the profile is the pinned one, plus each bot's hcProxy
                                 working and approved settings and whether its attached proxy
@@ -20010,7 +20009,6 @@ function cmdLoginEnv(opts, rest) {
 const COMMANDS = { ls: cmdLs, show: cmdShow, models: cmdModels, create: cmdCreate, edit: cmdEdit, main: cmdMain, rm: cmdRm, stop: cmdStop, category: cmdCategory,
   start: cmdStart, restart: cmdRestart, attach: cmdAttach, detach: cmdDetach, import: cmdImport, whois: cmdWhois, history: cmdHistory, brief: cmdBrief, update: cmdUpdate,
   tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, workers: cmdWorkers, gate: cmdGate, watch: cmdWatch, skill: cmdSkill,
-  doctor: (opts, args) => cmdDshTui(opts, ["doctor", ...args]),
   reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
   proxy: cmdProxy, "launch-path": cmdLaunchPath, accounts: cmdAccounts, revive: cmdRevive, "rate-limit": cmdRateLimit, "delivery-status": cmdDeliveryStatus, holders: cmdHolders, login: cmdLogin, "login-env": cmdLoginEnv };
 const NEEDS_BOT = new Set(["show", "edit", "rm", "start", "restart", "attach", "detach", "history", "workers", "brief"]);
@@ -20180,7 +20178,7 @@ async function dispatch(argv, io) {
     // nor does the reader's read-only login --check (#1509), nor a linked machine's install (#206).
     // A caller's linked launch may be refused, including after automatic holder selection.
     if (!preview && !readOnly && !callerAction && !endingWorker && !opts["expect-no-pane"] && expectedInstructions === undefined
-        && !["accounts", "doctor", "gate", "models", "proxy", "stop", "watch", "workers"].includes(command)
+        && !["accounts", "gate", "models", "proxy", "stop", "watch", "workers"].includes(command)
         && (command !== "login" || !opts.check))
       io.repairCliLinks?.();
   }
