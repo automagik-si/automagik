@@ -74,8 +74,31 @@ const authorized = async (params: Record<string, string | undefined>) => {
   return id.redirect(await id.request('/api/auth/oauth2/authorize?' + query.toString()));
 };
 
+const postAuthorize = (
+  entries: Array<[string, string]>,
+  options: { session?: boolean; accept?: string } = {},
+) => {
+  const form = new URLSearchParams([
+    ['client_id', alex.client_id],
+    ['redirect_uri', alex.redirect_uri],
+    ['response_type', 'code'],
+    ['state', 'post-state'],
+    ['code_challenge', digest('omni-post-verifier')],
+    ['code_challenge_method', 'S256'],
+    ...entries,
+  ]);
+  return id.request('/api/auth/oauth2/authorize', {
+    session: options.session,
+    form,
+    headers: { accept: options.accept ?? 'text/html', 'MF-Sec-Fetch-Mode': 'navigate' },
+  });
+};
+
 async function expectOmniAccessToken(accessToken: string, { scope, passkey }: { scope: string; passkey: boolean }) {
-  expect(decodeProtectedHeader(accessToken)).toMatchObject({ alg: 'EdDSA', typ: 'at+jwt' });
+  const header = decodeProtectedHeader(accessToken);
+  expect(Object.keys(header).sort()).toEqual(['alg', 'kid', 'typ']);
+  expect(header).toMatchObject({ alg: 'EdDSA', typ: 'at+jwt' });
+  expect(typeof header.kid === 'string' && header.kid.length > 0).toBe(true);
   const { payload } = await jwtVerify(accessToken, await id.jwks(), {
     issuer, audience: omniOrigin, typ: 'at+jwt', algorithms: ['EdDSA'],
   });
@@ -84,8 +107,7 @@ async function expectOmniAccessToken(accessToken: string, { scope, passkey }: { 
   expect(payload.client_id).toBe('alex-cli');
   expect(payload.azp).toBe('alex-cli');
   expect(payload.scope).toBe(scope);
-  expect(typeof payload.jti).toBe('string');
-  expect((payload.jti as string).length).toBeGreaterThanOrEqual(16);
+  expect(payload.jti).toMatch(/^[\x21-\x7e]{32}$/);
   expect(typeof payload.iat).toBe('number');
   expect(payload.exp! - payload.iat!).toBe(300);
   if (passkey) {
@@ -187,6 +209,125 @@ test('Omni Connect device ceremony mints a 300s passkey at+jwt without openid an
 
   // Old refresh token is rejected on reuse.
   await oauthError(await refresh(initial.refresh_token!, { resource: omniOrigin }), 400, 'invalid_grant');
+});
+
+test('Omni Connect authorization_code + consent + token + refresh flow mints passkey at+jwt and strips passkey on refresh', async () => {
+  await applySql(omniResourceCommand(['--local', 'add', omniOrigin]).sql);
+  await id.signup();
+  const db = await id.db();
+  const session = (await db.prepare('SELECT id, userId FROM session ORDER BY createdAt DESC LIMIT 1')
+    .first<{ id: string; userId: string }>())!;
+
+  const codeVerifier = 'omni-authcode-pkce-verifier-0123456789abcdef';
+  const start = await id.request('/api/auth/oauth2/authorize?' + new URLSearchParams({
+    ...alex,
+    response_type: 'code',
+    scope: omniScopesOffline,
+    resource: omniOrigin,
+    state: 'authcode-state',
+    code_challenge: digest(codeVerifier),
+    code_challenge_method: 'S256',
+  }).toString());
+  const consentUrl = await id.redirect(start);
+  expect(consentUrl.pathname).toBe('/consent');
+
+  const callbackUrl = await id.redirect(await id.request('/api/auth/oauth2/consent', {
+    json: { accept: true, oauth_query: consentUrl.search.slice(1) },
+  }));
+  expect(callbackUrl.origin + callbackUrl.pathname).toBe(alex.redirect_uri);
+  expect(callbackUrl.searchParams.get('state')).toBe('authcode-state');
+  const code = callbackUrl.searchParams.get('code');
+  expect(code).toBeTruthy();
+
+  const initial = await jsonOK<Tokens>(await id.request('/api/auth/oauth2/token', {
+    session: false,
+    form: {
+      grant_type: 'authorization_code',
+      ...alex,
+      code: code!,
+      code_verifier: codeVerifier,
+      resource: omniOrigin,
+    },
+  }));
+  expect(initial.expires_in).toBe(300);
+  expect(initial.scope).toBe(omniScopesOffline);
+  expect(initial).not.toHaveProperty('id_token');
+  expect(initial.refresh_token).toBeTruthy();
+  const initialPayload = await expectOmniAccessToken(initial.access_token, { scope: omniScopesOffline, passkey: true });
+  expect(initialPayload.sub).toBe(session.userId);
+
+  const renewed = await jsonOK<Tokens>(await refresh(initial.refresh_token!, { resource: omniOrigin }));
+  expect(renewed.expires_in).toBe(300);
+  expect(renewed.scope).toBe(omniScopesOffline);
+  expect(renewed).not.toHaveProperty('id_token');
+  expect(renewed.refresh_token).toBeTruthy();
+  expect(renewed.refresh_token).not.toBe(initial.refresh_token);
+  const renewedPayload = await expectOmniAccessToken(renewed.access_token, { scope: omniScopesOffline, passkey: false });
+  expect(renewedPayload.sub).toBe(session.userId);
+  expect(renewedPayload.jti).not.toBe(initialPayload.jti);
+
+  await oauthError(await refresh(initial.refresh_token!, { resource: omniOrigin }), 400, 'invalid_grant');
+});
+
+test('POST /api/auth/oauth2/authorize preserves form resources without 500 across valid, omitted-scope, resourceless, and repeated-resource requests', async () => {
+  await applySql(omniResourceCommand(['--local', 'add', omniOrigin]).sql);
+
+  // 1. Valid unauthenticated form POST redirects to /sign-in (never 500).
+  const unauthRes = await postAuthorize(
+    [['scope', 'omni:connect'], ['resource', omniOrigin]],
+    { session: false },
+  );
+  expect(unauthRes.status, await unauthRes.clone().text()).toBe(302);
+  const signInUrl = new URL(unauthRes.headers.get('location')!, origin);
+  expect(signInUrl.pathname).toBe('/sign-in');
+
+  // Signed-in valid form POST redirects to /consent (never 500).
+  await id.signup();
+  const signedInRes = await postAuthorize([['scope', 'omni:connect'], ['resource', omniOrigin]]);
+  expect(signedInRes.status).toBe(302);
+  const consentUrl = new URL(signedInRes.headers.get('location')!, origin);
+  expect(consentUrl.pathname).toBe('/consent');
+
+  // 2. Explicit omni:connect with NO resource -> RFC 6749 invalid_target redirect (never 500).
+  const noResourceRes = await postAuthorize([['scope', 'omni:connect']]);
+  expect(noResourceRes.status).toBe(302);
+  const noResourceUrl = new URL(noResourceRes.headers.get('location')!, origin);
+  expect(noResourceUrl.origin + noResourceUrl.pathname).toBe(alex.redirect_uri);
+  expect(noResourceUrl.searchParams.get('error')).toBe('invalid_target');
+  expect(noResourceUrl.searchParams.get('state')).toBe('post-state');
+  expect(noResourceUrl.searchParams.has('code')).toBe(false);
+
+  // 3. Omitted scope (defaults to alex-cli scopes including omni:*) with NO resource or LLM resource.
+  const omittedNoResourceRes = await postAuthorize([]);
+  expect(omittedNoResourceRes.status).toBe(302);
+  const omittedNoResourceUrl = new URL(omittedNoResourceRes.headers.get('location')!, origin);
+  expect(omittedNoResourceUrl.origin + omittedNoResourceUrl.pathname).toBe(alex.redirect_uri);
+  expect(omittedNoResourceUrl.searchParams.get('error')).toBe('invalid_target');
+  expect(omittedNoResourceUrl.searchParams.has('code')).toBe(false);
+
+  const omittedLlmRes = await postAuthorize([['resource', llm]]);
+  expect(omittedLlmRes.status).toBe(302);
+  const omittedLlmUrl = new URL(omittedLlmRes.headers.get('location')!, origin);
+  expect(omittedLlmUrl.origin + omittedLlmUrl.pathname).toBe(alex.redirect_uri);
+  expect(omittedLlmUrl.searchParams.get('error')).toBe('invalid_scope');
+  expect(omittedLlmUrl.searchParams.has('code')).toBe(false);
+
+  // 4. Repeated resource form fields (both orders) must be preserved and rejected with invalid_scope.
+  for (const resources of [[omniOrigin, llm], [llm, omniOrigin]]) {
+    const repeatedRes = await postAuthorize([
+      ['scope', 'openid omni:connect'],
+      ['resource', resources[0]],
+      ['resource', resources[1]],
+    ]);
+    expect(repeatedRes.status, resources.join(',')).toBe(302);
+    const repeatedUrl = new URL(repeatedRes.headers.get('location')!, origin);
+    expect(repeatedUrl.origin + repeatedUrl.pathname).toBe(alex.redirect_uri);
+    expect(repeatedUrl.searchParams.get('error'), resources.join(',')).toBe('invalid_scope');
+    expect(repeatedUrl.searchParams.has('code'), resources.join(',')).toBe(false);
+  }
+
+  const db = await id.db();
+  expect(await db.prepare(`SELECT count(*) AS n FROM verification WHERE json_extract(value, '$.type') = 'authorization_code'`).first('n')).toBe(0);
 });
 
 test('cross-resource and resourceless isolation for Omni Connect', async () => {
@@ -347,9 +488,26 @@ test('omniResourceCommand validates canonical origins, enforces client allowlist
     expect(() => omniResourceCommand(['--remote', 'disable', bad]), `disable ${bad}`).toThrow('Enter a canonical HTTPS Omni origin');
     expect(() => omniResourceCommand(['--local', 'unlink', bad, 'alex-cli']), `unlink ${bad}`).toThrow('Enter a canonical HTTPS Omni origin');
   }
-  // Custom idOrigin collision is also refused.
+  // Custom idOrigin collision is also refused via canonicalOmniOrigin, --id-origin, and BETTER_AUTH_URL.
   expect(canonicalOmniOrigin('https://id.custom.example', 'https://id.custom.example')).toBeNull();
   expect(canonicalOmniOrigin('https://id.custom.example:8443', 'https://id.custom.example/api/auth')).toBeNull();
+  expect(() => omniResourceCommand(['--local', 'add', 'https://id.custom.example', '--id-origin', 'https://id.custom.example']))
+    .toThrow('Enter a canonical HTTPS Omni origin');
+  expect(() => omniResourceCommand(['--local', 'add', 'https://id.custom.example:8443', '--id-origin', 'https://id.custom.example/api/auth']))
+    .toThrow('Enter a canonical HTTPS Omni origin');
+  expect(() => omniResourceCommand(['--remote', 'disable', 'https://id.custom.example', '--id-origin', 'https://id.custom.example']))
+    .toThrow('Enter a canonical HTTPS Omni origin');
+  expect(() => omniResourceCommand(['--local', 'unlink', 'https://id.custom.example', 'alex-cli', '--id-origin', 'https://id.custom.example']))
+    .toThrow('Enter a canonical HTTPS Omni origin');
+  expect(() => omniResourceCommand(['--local', 'add', 'https://id.custom.example'], { BETTER_AUTH_URL: 'https://id.custom.example/api/auth' }))
+    .toThrow('Enter a canonical HTTPS Omni origin');
+  expect(() => omniResourceCommand(['--local', 'add', 'https://id.custom.example:8443'], { BETTER_AUTH_URL: 'https://id.custom.example' }))
+    .toThrow('Enter a canonical HTTPS Omni origin');
+  // Valid Omni origin succeeds with custom --id-origin and with invalid/unset BETTER_AUTH_URL fallback.
+  expect(omniResourceCommand(['--local', 'add', omniOrigin, '--id-origin', 'https://id.custom.example']).origin).toBe(omniOrigin);
+  expect(omniResourceCommand(['--local', 'add', omniOrigin], { BETTER_AUTH_URL: 'not-a-url' }).origin).toBe(omniOrigin);
+  expect(() => omniResourceCommand(['--local', 'add', origin, '--id-origin', 'https://id.custom.example']))
+    .toThrow('Enter a canonical HTTPS Omni origin');
 
   // Unknown / disallowed clients and invalid CLI arguments are rejected.
   for (const clientId of ['automagik-desktop', 'workit-cli', 'workit-mcp', 'omni-device', 'unknown', '']) {
@@ -361,6 +519,8 @@ test('omniResourceCommand validates canonical origins, enforces client allowlist
   for (const args of [
     [], ['--staging', 'list'], ['--local'], ['--local', 'list', 'extra'],
     ['--local', 'add'], ['--local', 'add', omniOrigin, '--other', 'alex-cli'],
+    ['--local', 'add', omniOrigin, '--id-origin'], ['--local', 'add', omniOrigin, '--id-origin', 'not-a-url'],
+    ['--local', 'add', omniOrigin, '--id-origin', 'https://id.a.example', '--id-origin', 'https://id.b.example'],
     ['--local', 'disable'], ['--local', 'unlink', omniOrigin], ['--local', 'delete', omniOrigin],
   ]) {
     expect(() => omniResourceCommand(args), JSON.stringify(args)).toThrow('Usage:');

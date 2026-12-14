@@ -9,7 +9,8 @@ import {
 } from '../src/oauth-resources';
 
 const USAGE = 'Usage: bun scripts/omni-resource.ts (--local | --remote)' +
-  ' (add <origin> [--client <clientId>] | disable <origin> | unlink <origin> <clientId> | list)';
+  ' (add <origin> [--client <clientId>] | disable <origin> | unlink <origin> <clientId> | list)' +
+  ' [--id-origin <origin>]';
 const INVALID_ORIGIN = 'Enter a canonical HTTPS Omni origin';
 const INVALID_CLIENT = 'Client is not allowed for Omni resources';
 const WRANGLER_FAILED = 'Wrangler could not run the Omni resource command';
@@ -17,10 +18,36 @@ const INVALID_LIST = 'Invalid Wrangler list output';
 
 const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
-export function omniResourceCommand(args: string[]) {
-  const [mode, command, input] = args;
+function parseOrigin(value: string | undefined): string | null {
+  if (!value || !URL.canParse(value)) return null;
+  const parsed = new URL(value);
+  return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.origin !== 'null'
+    ? parsed.origin : null;
+}
+
+export function omniResourceCommand(args: string[], env: Record<string, string | undefined> = process.env) {
+  let idOriginArg: string | undefined;
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--id-origin') {
+      if (idOriginArg !== undefined || i + 1 >= args.length || !args[i + 1]) throw new Error(USAGE);
+      idOriginArg = args[++i];
+    } else {
+      positional.push(args[i]);
+    }
+  }
+  let idOrigin: string | undefined;
+  if (idOriginArg !== undefined) {
+    const parsed = parseOrigin(idOriginArg);
+    if (!parsed) throw new Error(USAGE);
+    idOrigin = parsed;
+  } else {
+    idOrigin = parseOrigin(env.BETTER_AUTH_URL) ?? undefined;
+  }
+
+  const [mode, command, input] = positional;
   if (mode !== '--local' && mode !== '--remote') throw new Error(USAGE);
-  if (command === 'list' && args.length === 2) {
+  if (command === 'list' && positional.length === 2) {
     const sql = `SELECT r.id, r.identifier, r.name, r.accessTokenTtl, r.allowedScopes, r.disabled,
       COALESCE(
         (SELECT json_group_array(l.clientId) FROM (
@@ -35,10 +62,10 @@ export function omniResourceCommand(args: string[]) {
     return { mode, command, sql };
   }
   if (command === 'add') {
-    if (args.length !== 3 && !(args.length === 5 && args[3] === '--client')) throw new Error(USAGE);
-    const origin = canonicalOmniOrigin(input);
+    if (positional.length !== 3 && !(positional.length === 5 && positional[3] === '--client')) throw new Error(USAGE);
+    const origin = canonicalOmniOrigin(input, idOrigin);
     if (!origin) throw new Error(INVALID_ORIGIN);
-    const clientId = args.length === 5 ? args[4] : omniConnectClientIds[0];
+    const clientId = positional.length === 5 ? positional[4] : omniConnectClientIds[0];
     if (!omniConnectClientIds.includes(clientId)) throw new Error(INVALID_CLIENT);
     const id = sqlString(omniResourceId(origin));
     const identifier = sqlString(origin);
@@ -65,17 +92,17 @@ export function omniResourceCommand(args: string[]) {
     ].join('\n');
     return { mode, command, origin, clientId, sql };
   }
-  if (command === 'disable' && args.length === 3) {
-    const origin = canonicalOmniOrigin(input);
+  if (command === 'disable' && positional.length === 3) {
+    const origin = canonicalOmniOrigin(input, idOrigin);
     if (!origin) throw new Error(INVALID_ORIGIN);
     const sql = `UPDATE "oauthResource" SET disabled = 1` +
       ` WHERE identifier = ${sqlString(origin)} AND id LIKE 'op:omni:%';`;
     return { mode, command, origin, sql };
   }
-  if (command === 'unlink' && args.length === 4) {
-    const origin = canonicalOmniOrigin(input);
+  if (command === 'unlink' && positional.length === 4) {
+    const origin = canonicalOmniOrigin(input, idOrigin);
     if (!origin) throw new Error(INVALID_ORIGIN);
-    const clientId = args[3];
+    const clientId = positional[3];
     if (!omniConnectClientIds.includes(clientId)) throw new Error(INVALID_CLIENT);
     const sql = `DELETE FROM "oauthClientResource"` +
       ` WHERE resourceId = ${sqlString(origin)} AND clientId = ${sqlString(clientId)}` +
@@ -86,7 +113,7 @@ export function omniResourceCommand(args: string[]) {
 }
 
 async function main(args: string[]) {
-  const { mode, command, sql } = omniResourceCommand(args);
+  const { mode, command, sql } = omniResourceCommand(args, process.env);
   await mkdir('.wrangler', { recursive: true });
   const directory = await mkdtemp('.wrangler/omni-resource-');
   try {

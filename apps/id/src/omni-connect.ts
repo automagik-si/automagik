@@ -27,6 +27,7 @@ type OAuthBindingFailure = {
 };
 
 const isOmniScope = (scope: string) => scope.startsWith('omni:') || omniConnectScopes.includes(scope);
+const capturedFormResources = new WeakMap<Request, string[]>();
 
 function parseJsonStringArray(value: string | null): string[] | null {
   if (!value) return null;
@@ -46,9 +47,17 @@ function parseScopes(value: unknown): string[] {
 }
 
 async function extractFormOrBodyResources(ctx: GenericEndpointContext): Promise<string[]> {
-  const type = ctx.request?.headers.get('content-type')?.toLowerCase() ?? '';
-  if (ctx.request && type.includes('application/x-www-form-urlencoded')) {
-    return new URLSearchParams(await ctx.request.clone().text()).getAll('resource');
+  if (ctx.request) {
+    const captured = capturedFormResources.get(ctx.request);
+    if (captured) return captured;
+    const type = ctx.request.headers.get('content-type')?.toLowerCase() ?? '';
+    if (type.includes('application/x-www-form-urlencoded') && !ctx.request.bodyUsed) {
+      try {
+        return new URLSearchParams(await ctx.request.clone().text()).getAll('resource');
+      } catch {
+        // Fall through to parsed body if the stream cannot be cloned or read.
+      }
+    }
   }
   const raw = (ctx.body as Record<string, unknown> | undefined)?.resource;
   if (typeof raw === 'string') return [raw];
@@ -136,6 +145,22 @@ function redirectError(
 export function omniConnectScopeRules(db: D1Database): BetterAuthPlugin {
   return {
     id: 'automagik-omni-connect-scopes',
+    async onRequest(request, ctx) {
+      if (request.method !== 'POST' || request.bodyUsed) return;
+      const type = request.headers.get('content-type')?.toLowerCase() ?? '';
+      if (!type.includes('application/x-www-form-urlencoded')) return;
+      const pathname = new URL(request.url).pathname;
+      const basePath = new URL(ctx.baseURL).pathname.replace(/\/+$/, '');
+      const path = (basePath && pathname.startsWith(basePath) ? pathname.slice(basePath.length) : pathname)
+        .replace(/\/+$/, '');
+      if (path !== '/oauth2/authorize' && path !== '/device/code') return;
+      try {
+        const text = await request.clone().text();
+        capturedFormResources.set(request, new URLSearchParams(text).getAll('resource'));
+      } catch {
+        // Leave uncaptured; extractFormOrBodyResources falls back to ctx.body.resource.
+      }
+    },
     hooks: {
       before: [{
         matcher: ctx => ctx.path === '/device/code',
