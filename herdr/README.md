@@ -1812,10 +1812,11 @@ on this computer are labelled. The lead's pane is the one the attach ledger ties
   and leaves the profile unchanged. The sidebar form preserves the lists and profile.
   `show` prints the effective lists, `ls` their counts, and `dsh-tui doctor` the lists per bot
   plus a host-level row saying whether agy's terminal sandbox (and so `--mode`) is available.
-- `agyDenyProfile` defaults to `strict`. Only a non-reviewer main bot's Antigravity seat can
-  relax the git and gh rules listed below. Workers, helpers, members and reviewers always
-  keep the full fixed deny list, even with a hand-edited roster. `am main` removes the old
-  main's profile and `agyPermissions.dropDeny` when it becomes a member.
+- `agyDenyProfile` defaults to `strict`. Only a non-reviewer main, captain or integrator
+  bot's Antigravity seat can relax the git and gh rules listed below. Workers, helpers,
+  plain members and reviewers always keep the full fixed deny list, even with a hand-edited
+  roster. `am main` removes the old main's profile and `agyPermissions.dropDeny` when it
+  becomes a member unless its rank still allows relaxations (`captain` or `integrator`).
 - `rank` is optional: one of `captain`, `dev`, `tester`, `reviewer`, `fixer`, `integrator`,
   `pm`, `owner`. It sets the pane's `role=` label (see [Pane labels](#pane-labels)). `main` is not a
   rank: `role=main` belongs to the main bot alone. The free-text `role` is separate and goes
@@ -2234,10 +2235,12 @@ worker's worktree) as `write_file`, `hc`, `git`, `node`, `bun`, the 24 read-only
 and `column`), the writer-only shell tools (`mkdir`, `chmod`, `rg`, `sort`, `uniq`, and
 `sed -n`), the read-only `gh` verbs, `gh pr create`/`gh pr edit`/`gh pr comment`, and the
 repository's own gates (`node --test`, `node --check`, `bun test`, `scripts/privacy-check.mjs`,
-`scripts/am-copies.mjs`, the `version`/`entries`/`parts`/`catalog` checks, …). A read-only
-launch lists only `hc ls`, `hc get`, `hc read`, `hc wait`, `hc send`, the 24 read-only shell
-tools, the test checks, the `gh` reads and a short list of git subcommands (`log`, `diff`,
-`show`, `status`, …). No release verb and no `gh pr merge` is in either default list.
+`scripts/am-copies.mjs`, the `version`/`entries`/`parts`/`catalog` checks, …). Non-reviewer
+seats also allow `gh pr merge` by default unless explicitly denied with `--agy-deny`. A
+read-only launch lists only `hc ls`, `hc get`, `hc read`, `hc wait`, `hc send`, the 24
+read-only shell tools, the test checks, the `gh` reads and a short list of git subcommands
+(`log`, `diff`, `show`, `status`, …). No release verb is in either default list, and workers,
+helpers and reviewer seats never get `gh pr merge`.
 
 Run repository tests only in a checkout you trust. Tests execute checkout code with the access
 available to the test process, so give that process only the files and credentials its work
@@ -2245,7 +2248,7 @@ needs. Before sending a message, check the intended recipient. The proxy restric
 destinations are available, and each recipient handles messages with its own permissions.
 
 By default every seat and worker role carries the same fixed denies. The separate
-`hc kill` rules depend on the seat's kind.
+`gh pr merge` and `hc kill` rules depend on the launch's scope, kind and rank.
 
 - pushes: `git push --force`, `--force-with-lease`, `-f`, `--mirror`, `--delete` right after
   `push`; the same force flags after `origin`, after `-u` (and `--set-upstream --force`), and
@@ -2255,34 +2258,39 @@ By default every seat and worker role carries the same fixed denies. The separat
   `git branch --delete --force` (and `--delete -f`, `-d --force`, `-d -f`), `rm -rf`, `rm -fr`,
   `rm -r -f`, `rm -f -r`, `rm -Rf`, `rm -fR`, `rm -R -f`, `rm --recursive`;
 - git pointed elsewhere: `git -C`, `git -c`, `git --git-dir`;
-- landing and releasing: `gh pr merge`, `gh release`, and `gh api -X`, `gh api --method`,
+- releasing and API writes: `gh release`, and `gh api -X`, `gh api --method`,
   `gh api -f`, `gh api -F` (flag first only);
 - the roster and other bots: `am edit`, `restart`, `rm` and `create`, and the same
   four under `am` (`am edit`, `am restart`, `am rm`, `am create`), which runs the same CLI;
 - other panes: `hc keys`, `hc interrupt` and `hc exec`;
+- `gh pr merge`, for every worker, helper and reviewer seat (even if `kind` is `main`).
+  Non-reviewer seats allow `gh pr merge` by default unless `--agy-deny 'command(gh pr merge)'`
+  denies it for that bot;
 - `hc kill` and `hc --json kill`, for every worker and for every seat whose bot is not the
   project's main bot (see [Ending a worker](#ending-a-worker)). A main bot's seat does not
   carry these two.
 
-**Main seat exceptions.** On `am create` or `am edit`, `--agy-deny-profile strict|lead` sets
-`agyDenyProfile` in `.herdr/bots.json`. The `lead` profile lifts exactly the 13 rules in
-`AGY_LEAD_RELAXABLE_DENY` for a non-reviewer main seat. They cover `gh pr merge`, the four
-flag-first `gh api` forms above, the five forced branch deletion forms, `git -C`, `git rebase`
-and `git stash`. All other fixed denies stay in place.
+**Lead seat exceptions.** On `am create` or `am edit`, `--agy-deny-profile strict|lead` sets
+`agyDenyProfile` in `.herdr/bots.json`. The `lead` profile lifts exactly the 12 rules in
+`AGY_LEAD_RELAXABLE_DENY` for a non-reviewer main, captain or integrator seat. They cover the
+four flag-first `gh api` forms above, the five forced branch deletion forms, `git -C`,
+`git rebase` and `git stash`. All other fixed denies stay in place.
 
 For individual exceptions, keep `strict` and repeat `--agy-drop-deny RULE` to set
-`agyPermissions.dropDeny`, for example `["command(gh pr merge)"]`. Both options add the
+`agyPermissions.dropDeny`, for example `["command(git rebase)"]`. Both options add the
 lifted rules to the seat's allow list. An explicit `--agy-deny` always wins. These examples
-show how to allow just merges, switch to all lead rules except rebase, then restore defaults.
+show how to allow just `git rebase`, switch to all lead rules except rebase, then restore
+defaults.
 
 ```sh
-am edit Genie --agy-drop-deny 'command(gh pr merge)'
+am edit Genie --agy-drop-deny 'command(git rebase)'
 am edit Genie --agy-deny-profile lead --agy-deny 'command(git rebase)'
 am edit Genie --agy-deny-profile= --agy-drop-deny= --agy-deny=
 ```
 
 Each list flag replaces that list. To keep existing entries, include them again. Before
-setting `--rank reviewer`, clear the profile and individual exceptions in the same edit.
+setting `--rank reviewer` or changing away from a lead rank, clear the profile and individual
+exceptions in the same edit.
 
 A rule is whole words from the start of each command in a line, with no wildcard (checked on
 agy 1.5.4: `command(echo * two)` does not match `echo one two`, and a rule for `--flag` does not

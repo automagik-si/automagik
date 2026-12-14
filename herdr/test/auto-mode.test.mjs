@@ -16,7 +16,7 @@ import { join } from "node:path";
 
 import {
   AGENTS, AGY_FIXED_DENY, AGY_READ_ALLOW, AGY_SKIP_PERMISSIONS, AUTO_MODE, AUTO_MODE_NONE,
-  AGY_KILL_DENY, agyGuarded, agyModeWarning, agySettingsDir, agySettingsPlan, autoModeArgs, CLAUDE_PERSON_SETTINGS, launchRun, mayHcKill,
+  AGY_KILL_DENY, AGY_MERGE_DENY, agyGuarded, agyModeWarning, agySettingsDir, agySettingsPlan, autoModeArgs, CLAUDE_PERSON_SETTINGS, launchRun, mayHcKill, mayMergePr,
 } from "../mods/am-sidebar/models.js";
 import { helperPlan, restartPlan } from "../mods/am-sidebar/restart.js";
 import { workerArgs, workerKillRefusal, workerPlan } from "../mods/am-sidebar/workers.js";
@@ -107,7 +107,7 @@ const MORE_DENY = ["command(git push -u --force)", "command(git push -u -f)", "c
 const OLD_DENY = ["command(git push --force)", "command(git push --force-with-lease)", "command(git push -f)",
   "command(git push origin --force)", "command(git push origin -f)", "command(git push --mirror)", "command(git push --delete)",
   "command(git reset --hard)", "command(git branch -D)", "command(git clean)", "command(git rebase)", "command(git stash)",
-  "command(git checkout --)", "command(git -C)", "command(rm -rf)", "command(gh pr merge)", "command(gh release)"];
+  "command(git checkout --)", "command(git -C)", "command(rm -rf)", "command(gh release)"];
 
 test("Antigravity: the default fixed deny list is on a seat and on every worker role, even with roster allows", () => {
   assert.deepEqual([...AGY_FIXED_DENY], [...OLD_DENY, ...NEW_DENY, ...MORE_DENY]);
@@ -126,21 +126,28 @@ test("Antigravity: the default fixed deny list is on a seat and on every worker 
   }
 });
 
-test("Antigravity main seat exceptions never change a worker or helper settings file", () => {
+test("Antigravity lead seat exceptions never change a worker or helper settings file", () => {
   const main = { ...AGY_BOT, kind: "main" };
+  const captain = { ...AGY_BOT, kind: "member", rank: "captain" };
   const settings = (bot, scope, role) => agySettingsPlan({ bot, scope, role, folder: "/work/x", settingsDir: agySettingsDir(APP) });
-  const drop = { dropDeny: ["command(gh pr merge)"] };
-  for (const config of [{}, { agyDenyProfile: "strict" }, { agyDenyProfile: "lead" }, { agyPermissions: drop },
-    { agyDenyProfile: "lead", agyPermissions: drop }]) {
-    const bot = { ...main, ...config };
-    for (const role of ["dev", "test", "fix", "review", null]) {
-      const scope = role ? "worker" : "helper";
-      const plan = settings(bot, scope, role);
-      assert.deepEqual(JSON.parse(plan.text).permissions.deny, [...AGY_FIXED_DENY, ...AGY_KILL_DENY]);
-      assert.equal(plan.text, settings(main, scope, role).text);
-      assert.deepEqual(plan.warnings, []);
+  const drop = { dropDeny: ["command(git stash)"] };
+  for (const owner of [main, captain]) {
+    for (const config of [{}, { agyDenyProfile: "strict" }, { agyDenyProfile: "lead" }, { agyPermissions: drop },
+      { agyDenyProfile: "lead", agyPermissions: drop }]) {
+      const bot = { ...owner, ...config };
+      for (const role of ["dev", "test", "fix", "review", null]) {
+        const scope = role ? "worker" : "helper";
+        const plan = settings(bot, scope, role);
+        const perms = JSON.parse(plan.text).permissions;
+        assert.deepEqual(perms.deny, [...AGY_FIXED_DENY, ...AGY_MERGE_DENY, ...AGY_KILL_DENY]);
+        assert.equal(perms.allow.includes("command(gh pr merge)"), false);
+        assert.equal(plan.text, settings(owner, scope, role).text);
+        assert.deepEqual(plan.warnings, []);
+      }
     }
   }
+  assert.deepEqual([mayMergePr(main, "seat"), mayMergePr(captain, "seat"), mayMergePr(main, "worker"),
+    mayMergePr({ ...main, rank: "reviewer" }, "seat")], [true, true, false, false]);
 });
 
 test("hc kill is for a main bot's seat only (#955): Antigravity's file denies it to every worker and to every other seat", () => {
