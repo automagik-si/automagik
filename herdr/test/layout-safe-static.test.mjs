@@ -217,6 +217,8 @@ export const ALLOWLIST = [
     "the 0600 roster record under <data root>/approved (renameSync, injectable for the failed-write test): never mods/ or layouts/"],
   ["herdr/mods/am-sidebar/approved.js", "unlinkSync(tmp)", 1,
     "the roster record's temp file under <data root>/approved: never mods/ or layouts/"],
+  ["herdr/mods/am-sidebar/aeFacts.mjs", "unlinkSync(tmp)", 1,
+    "the gate check key's own temp file beside gate-check.key under <app home>/automagik-herdr/: never mods/ or layouts/"],
   ["herdr/mods/am-quota/switch.js", "fs.unlink(p)", 1, "am-quota's Codex payload under its data folder (write.js payloadDir)"],
   ["herdr/mods/am-quota/switch.js", "unlink(scratch)", 1, "am-quota's Codex payload under its data folder (write.js payloadDir)"],
   ["am/lib/self.mjs", "cpSync(dir, staging, { recursive: true, verbatimSymlinks: true })", 1, "am's parts store ($AM_HOME/parts: am's own record, versions and links), never Herdr's app home"],

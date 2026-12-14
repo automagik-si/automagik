@@ -12,14 +12,18 @@ import {
   rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { HC_SUPPORTED, coreVersionProblem, MAX_CONNECTIONS, MAX_READ_LINES, MAX_REPLY_BYTES, METHOD_PARAMS, runProblem, socketPathLimit, startProxy } from "../mods/am-sidebar/hcProxy.mjs";
+import {
+  HC_SUPPORTED, coreVersionProblem, MAX_CONNECTIONS, MAX_READ_LINES, MAX_REPLY_BYTES, METHOD_PARAMS,
+  MONITOR_FACTS_PER_MINUTE, MONITOR_RULES, MONITOR_SOURCE, monitorWriter, runProblem, socketPathLimit, startProxy, stepOf,
+} from "../mods/am-sidebar/hcProxy.mjs";
+import { factsDir, factsPath } from "../mods/am-sidebar/aeFacts.mjs";
 import { approveProject, approvedSettingsDir, recordFileOf, sha256Of } from "../mods/am-sidebar/approved.js";
 import { loginFixture } from "./login-fixture.mjs";
 import { botLoginWords } from "../mods/am-sidebar/loginRecord.js";
-import { ENV, GUARD_DIR, KILL_GUARD_DIR, WORKER_OF_LABEL, stableGuardDir, stableHelper, stableKillDir, stableRootOf, stableRunner, templateAgent, workerArgs, workerPlan } from "../mods/am-sidebar/workers.js";
+import { ENV, GUARD_DIR, KILL_GUARD_DIR, WORKER_OF_LABEL, ledgerPath, stableGuardDir, stableHelper, stableKillDir, stableRootOf, stableRunner, startRow, templateAgent, workerArgs, workerPlan } from "../mods/am-sidebar/workers.js";
 import { stableRootProblem, stableRunnerText } from "../mods/am-sidebar/dshTui.mjs";
 import { commandArgv } from "../mods/am-sidebar/restart.js";
 import { agySettingsArgs, agySettingsFile } from "../mods/am-sidebar/models.js";
@@ -2385,4 +2389,124 @@ test("#628 r3 P8 forwards ordinary worker placement", async (t) => {
   const labels = { "herdr.space": "s1", "herdr.tab": "tb1" };
   assert.ok((await label("t141", labels)).result);
   assert.deepEqual(writes(), [{ terminal: "t141", labels }]);
+});
+
+test("monitor steps use the closed method and namespace vocabulary", () => {
+  for (const method of ["terminal.send", "doc.set", "hello"]) assert.equal(stepOf(method), method);
+  assert.equal(stepOf("doc.zzz"), "doc.*");
+  for (const method of ["Evil.x", "x".repeat(500), "nodot", "doc."]) assert.equal(stepOf(method), null);
+});
+
+function monitorLines(app) {
+  const dir = factsDir(app);
+  return readdirSync(dir).sort().flatMap((file) => readFileSync(join(dir, file), "utf8").trimEnd().split("\n"));
+}
+
+test("a proxy refusal writes one private monitor fact with launch metadata and preserves the wire refusal", async (t) => {
+  const extraTerminals = ["t200", "t201", "t202"].map((address, i) => ({
+    address, labels: { [WORKER_OF_LABEL]: ID.dev }, created_ms: 200 + i,
+  }));
+  const { s, start } = await sceneWithCore(t, { proxy: false, extraTerminals });
+  const caller = { bot: ID.dev, project: s.project, worker: true };
+  const row = startRow({
+    kind: "worker", core: "fake-core", terminal: "t200", createdMs: 200, botId: ID.dev,
+    role: "dev", agent: "codex", branch: "fix/monitor", task: "gh-42", project: s.project, worktree: s.worktree,
+  });
+  writeFileSync(ledgerPath(s.app), JSON.stringify(row) + "\n", { mode: 0o600 });
+  const refusedLine = async (proxy) => {
+    const client = await clientFor(proxy.socket);
+    try {
+      client.socket.write('{"jsonrpc":"2.0","id":1,"method":"doc.set"}\n');
+      return await client.next();
+    } finally {
+      client.close();
+    }
+  };
+  const original = await start("t200", { caller });
+  const wire = await refusedLine(original);
+  assert.ok(JSON.parse(wire).error);
+  const lines = monitorLines(s.app);
+  assert.equal(lines.length, 1);
+  const f = JSON.parse(lines[0]);
+  const dir = factsDir(s.app);
+  const day = factsPath(s.app, f.ts);
+  assert.deepEqual(readdirSync(dir), [basename(day)]);
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(statSync(day).mode & 0o777, 0o600);
+  assert.equal(f.type, "monitor.blocked");
+  assert.equal(f.trust, "am");
+  assert.deepEqual(f.launch, { core: "fake-core", terminal: "t200", created_ms: 200 });
+  assert.deepEqual(f.actor, { bot: ID.dev, role: "dev", harness: "codex", machine: "fake-core" });
+  assert.deepEqual(f.work, { repo: null, branch: "fix/monitor", task: "gh-42" });
+  assert.deepEqual(f.data, { source: "hc_proxy", rule_id: "method", class: "allow_list", by: "hc_proxy", step: "doc.set" });
+
+  const fallback = await start("t201", { caller });
+  await refusedLine(fallback);
+  const withFallback = monitorLines(s.app);
+  assert.equal(withFallback.length, 2);
+  const fallbackFact = withFallback.map((line) => JSON.parse(line)).find((fact) => fact.launch.terminal === "t201");
+  assert.ok(fallbackFact);
+  assert.deepEqual(fallbackFact.actor, { bot: ID.dev, role: null, harness: null, machine: "fake-core" });
+  assert.deepEqual(fallbackFact.work, { repo: null, branch: null, task: null });
+
+  renameSync(dir, join(s.app, "saved-facts"));
+  writeFileSync(dir, "occupied\n", { mode: 0o600 });
+  const log = [];
+  const unwritable = await start("t202", { caller, log: (event) => log.push(event) });
+  assert.equal(await refusedLine(unwritable), wire, "a failed append leaves the refusal byte-equal");
+  assert.equal(readFileSync(dir, "utf8"), "occupied\n");
+  assert.equal(log.filter(({ ev }) => ev === "fact_unwritten").length, 1);
+});
+
+test("team and forced-send refusals write monitor facts while transport and malformed requests leave them alone", async (t) => {
+  const { s, start } = await sceneWithCore(t, { proxy: false, extraTerminals: [
+    { address: "t200", labels: { [WORKER_OF_LABEL]: ID.dev }, created_ms: 200 },
+  ] });
+  const proxy = await start("t200", { caller: { bot: ID.dev, project: s.project, worker: true } });
+  const client = await clientFor(proxy.socket);
+  t.after(() => client.close());
+
+  const team = await client.call("terminal.send", { terminal: "t110", text: "request" });
+  assert.match(team.error.message, /not in the caller's team/);
+  const force = await client.call("terminal.send", { terminal: "t101", text: "request", force: true });
+  assert.match(force.error.message, /force is not allowed/);
+  const policyLines = monitorLines(s.app);
+  assert.deepEqual(policyLines.map((line) => {
+    const f = JSON.parse(line);
+    return [f.data.rule_id, f.data.class];
+  }), [["team", "target"], ["send_force", "send"]]);
+
+  const malformed = await client.call("terminal.send", { terminal: "t101", force: "yes" });
+  assert.match(malformed.error.message, /force is malformed/);
+  client.socket.write("{\n");
+  assert.equal(JSON.parse(await client.next()).error.data.kind, "invalid");
+  const unresolved = await client.call("terminal.get", { terminal: "t999" });
+  assert.match(unresolved.error.message, /could not be resolved/);
+  const transport = await client.call("proxy.workerTransport");
+  assert.match(transport.error.message, /only an approved bot pane/);
+  assert.ok((await client.call("terminal.get", { terminal: "t101" })).result);
+  assert.deepEqual(monitorLines(s.app), policyLines);
+});
+
+test("the monitor writer caps facts per pane and resumes in the next window", (t) => {
+  const app = shortSocketDir(t, "hcp-monitor-");
+  const log = [];
+  let now = Date.UTC(2026, 11, 13, 12);
+  const write = monitorWriter({
+    home: app, core: "fake-core", terminal: "t200", createdMs: 200, bot: ID.dev,
+    log: (event) => log.push(event), now: () => now,
+  });
+  assert.equal(MONITOR_FACTS_PER_MINUTE, 30);
+  for (let i = 0; i <= MONITOR_FACTS_PER_MINUTE; i += 1) write("method", "doc.set");
+  const first = monitorLines(app).map((line) => JSON.parse(line));
+  assert.equal(first.length, 30);
+  assert.equal(new Set(first.map((f) => f.id)).size, 30);
+  assert.ok(first.every((f) => f.data.source === MONITOR_SOURCE && f.data.class === MONITOR_RULES.method));
+  assert.deepEqual(log, [{ ev: "monitor_dropped" }]);
+  now += 60_000;
+  write("method", "doc.set");
+  const next = monitorLines(app);
+  assert.equal(next.length, 31);
+  assert.equal(JSON.parse(next.at(-1)).ts, now);
+  assert.deepEqual(log, [{ ev: "monitor_dropped" }]);
 });

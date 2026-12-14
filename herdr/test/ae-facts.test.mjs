@@ -2,12 +2,14 @@
 // repository name as the meter normalizes it, and the 0700/0600 day files.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
-  AE2, ENDED_HOW, appendFact, factId, factsDir, factsPath, normalizeRemote, repoFromRemotes, repoOf, signalText,
-  taskBound, taskIssue, workerEnded, workerRestartAt, workerStarted,
+  AE2, ENDED_HOW, appendFact, checkKeyPath, factId, factsDir, factsPath, gateCheck, gateCheckKey, gateResult,
+  monitorBlocked, monitorOverridden, normalizeRemote, repoFromRemotes, repoOf, signalText, taskBound, taskIssue,
+  workerEnded, workerRestartAt, workerStarted,
 } from "../mods/am-sidebar/aeFacts.mjs";
 
 const ROW = { event: "start", kind: "worker", terminal: "t9", botId: "b-aaaaaaaaaa", task: "gh-42", branch: "fix/gh-42-x",
@@ -130,4 +132,112 @@ test("a fact is never written through a symlink, and a launch with no key writes
   symlinkSync(target, factsPath(app, TS));
   assert.ok(appendFact(app, workerStarted({ row: ROW, ts: TS })));
   assert.equal(readFileSync(target, "utf8"), "");
+});
+
+test("fact ids retain delivery 3 identity and accept extra identity parts", () => {
+  const type = "worker.started";
+  const oldId = createHash("sha256").update("ae/2\x1fworker.started\x1fcore0001\x1ft9\x1f1700000000000\x1f")
+    .digest("hex").slice(0, 32);
+  assert.equal(factId(type, LAUNCH), oldId);
+  const extended = factId(type, LAUNCH, "extra");
+  assert.notEqual(extended, oldId);
+  assert.equal(factId(type, LAUNCH, "extra"), extended);
+});
+
+const GATE = { row: ROW, repo: null, ts: TS, pass: true, check: "a".repeat(32), head: "b".repeat(40), durationMs: 95000 };
+const MONITOR = { row: ROW, ts: TS, seq: 0, source: "hc_proxy", ruleId: "method", ruleClass: "allow_list" };
+
+test("gate.result has agent trust, its own identity and integer counts", () => {
+  const f = gateResult(GATE);
+  assert.deepEqual(Object.keys(f), ["schema", "id", "type", "ts", "launch", "actor", "work", "trust", "data", "idempotency_key"]);
+  assert.equal(f.type, "gate.result");
+  assert.equal(f.trust, "agent");
+  assert.deepEqual(Object.keys(f.data), ["pass", "check", "head", "duration_ms", "tests"]);
+  assert.deepEqual(f.data, { pass: true, check: GATE.check, head: GATE.head, duration_ms: 95000, tests: null });
+  assert.notEqual(gateResult({ ...GATE, ts: TS + 1 }).id, f.id);
+  assert.notEqual(gateResult({ ...GATE, check: "c".repeat(32) }).id, f.id);
+  for (const n of [-1, 1.5]) {
+    assert.throws(() => gateResult({ ...GATE, durationMs: n }), /invalid durationMs/);
+    assert.throws(() => gateResult({ ...GATE, tests: n }), /invalid tests/);
+  }
+});
+
+test("gate checks use a stable private key and keep command words out of digests and errors", (t) => {
+  const app = home(t);
+  const otherApp = home(t);
+  const key = gateCheckKey(app);
+  const keyPath = checkKeyPath(app);
+  const keyInfo = statSync(keyPath);
+  assert.equal(keyInfo.mode & 0o777, 0o600);
+  const keyText = readFileSync(keyPath, "utf8");
+  assert.ok(/^[0-9a-f]{64}\n$/.test(keyText), "the key file holds 32 hex-encoded bytes");
+  assert.ok(key.equals(gateCheckKey(app)), "the same app home reuses its key");
+  assert.equal(statSync(keyPath).ino, keyInfo.ino);
+
+  const words = ["private-command", "private-argument"];
+  const check = gateCheck(key, words);
+  assert.match(check, /^[0-9a-f]{32}$/);
+  assert.equal(gateCheck(key, words), check);
+  assert.notEqual(gateCheck(key, ["other-command"]), check);
+  const otherKey = gateCheckKey(otherApp);
+  assert.notEqual(gateCheck(otherKey, words), check);
+  assert.notEqual(gateCheck(key, ["a b"]), gateCheck(key, ["a", "b"]));
+  for (const word of words) assert.ok(!check.includes(word));
+  assert.ok(!check.includes(keyText.trim()));
+
+  const rejectsKey = (reason) => assert.throws(() => gateCheckKey(app), (err) => {
+    assert.match(err.message, reason);
+    for (const word of words) assert.ok(!err.message.includes(word));
+    assert.ok(!err.message.includes(keyText.trim()));
+    return true;
+  });
+  chmodSync(keyPath, 0o640);
+  rejectsKey(/accessible by group or others/);
+  assert.equal(statSync(keyPath).mode & 0o777, 0o640);
+  assert.ok(readFileSync(keyPath, "utf8") === keyText, "the group-readable key is untouched");
+  chmodSync(keyPath, 0o600);
+  const malformed = "invalid key";
+  writeFileSync(keyPath, malformed);
+  rejectsKey(/malformed/);
+  assert.equal(readFileSync(keyPath, "utf8"), malformed);
+
+  unlinkSync(keyPath);
+  symlinkSync(checkKeyPath(otherApp), keyPath);
+  try {
+    rejectsKey(/must not be a symlink/);
+    assert.equal(readlinkSync(keyPath), checkKeyPath(otherApp));
+    assert.ok(otherKey.equals(gateCheckKey(otherApp)), "the symlink target is untouched");
+  } finally {
+    unlinkSync(keyPath);
+  }
+  assert.deepEqual(readdirSync(dirname(keyPath)), []);
+  assert.deepEqual(readdirSync(dirname(checkKeyPath(otherApp))), ["gate-check.key"]);
+});
+
+test("monitor facts carry a closed rule and a sequence in their identity", () => {
+  const f = monitorBlocked(MONITOR);
+  assert.equal(f.type, "monitor.blocked");
+  assert.equal(f.trust, "am");
+  assert.equal(f.work.repo, null);
+  assert.deepEqual(f.data, { source: "hc_proxy", rule_id: "method", class: "allow_list", by: "hc_proxy", step: null });
+  assert.notEqual(monitorBlocked({ ...MONITOR, seq: 1 }).id, f.id);
+  assert.notEqual(monitorBlocked({ ...MONITOR, ts: TS + 1 }).id, f.id);
+  const override = monitorOverridden({ ...MONITOR, by: "lead", step: "doc.set" });
+  assert.equal(override.type, "monitor.overridden");
+  assert.equal(override.trust, "am");
+  assert.equal(override.data.by, "lead");
+  assert.equal(override.data.step, "doc.set");
+});
+
+test("the new facts have the data keys in the ae/2 examples", () => {
+  for (const [name, f] of [
+    ["gate-result", gateResult(GATE)],
+    ["monitor-blocked", monitorBlocked(MONITOR)],
+    ["monitor-overridden", monitorOverridden({ ...MONITOR, by: "lead" })],
+  ]) {
+    const file = new URL("../../meter/schema/ae/v2/examples/" + name + ".json", import.meta.url);
+    const keys = Object.keys(JSON.parse(readFileSync(file, "utf8")).data);
+    if (name === "monitor-overridden") keys.push("step");
+    assert.deepEqual(Object.keys(f.data), keys, name);
+  }
 });
