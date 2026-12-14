@@ -124,13 +124,24 @@ through a loopback redirect on any port (RFC 8252, S256 PKCE; when it is done it
 may send the browser to `/signed-in?app=alex-cli`) or through the device grant
 (RFC 8628): it asks `/api/auth/device/code` for a code, the person allows it on
 the service's own `/device` page with a passkey session (`/api/id/device/*`, one
-conditional write per answer), and the client polls `/api/auth/oauth2/token`. Its one RFC 8707 resource is the LLM gateway,
-`https://llm.automagik.si` (`identityResources` in `src/oauth-resources.ts`): an
-EdDSA `at+jwt` for 300 seconds carrying the identity scopes, and, when a passkey
-session authorized the code or approved the device code and still exists,
-`amr: ["webauthn"]` and the `https://id.automagik.si/sign_in_method` claim, which a
-refresh never repeats. A refresh never adds a resource its grant did not carry.
-Only Alex CLI and Omni install may request the LLM gateway.
+conditional write per answer), and the client polls `/api/auth/oauth2/token`. Its
+managed RFC 8707 resource is the LLM gateway, `https://llm.automagik.si`
+(`identityResources` in `src/oauth-resources.ts`): an EdDSA `at+jwt` for 300
+seconds carrying the identity scopes, and, when a passkey session authorized the
+code or approved the device code and still exists, `amr: ["webauthn"]` and the
+`https://id.automagik.si/sign_in_method` claim, which a refresh never repeats. A
+refresh never adds a resource its grant did not carry. Only Alex CLI and Omni
+install may request the LLM gateway.
+
+Alex CLI is also the sole client registered for the Omni Connect scopes
+(`omni:connect`, `omni:instances:read`, `omni:messages:send`,
+`omni:webhooks:write`). Omni instances are registered per canonical HTTPS origin
+at runtime via `scripts/omni-resource.ts` (see [DEPLOY.md](DEPLOY.md)) as
+`op:omni:<origin>` rows with a 300-second `EdDSA` `at+jwt` lifetime; `clientSeedSQL`
+re-seeding preserves `op:omni:*` resources and links. Requests carrying `omni:*`
+scopes fail closed (`src/omni-connect.ts`) unless bound to an enabled, linked
+resource whose `allowedScopes` explicitly permits them, so `omni:*` scopes can
+never be minted on a resourceless opaque token or on `https://llm.automagik.si`.
 
 Omni install (`omni-device`) is a public client for headless installs. It pairs
 through the RFC 8628 flow above with explicit passkey approval and supports the

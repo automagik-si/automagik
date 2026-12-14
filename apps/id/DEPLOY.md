@@ -219,6 +219,28 @@ sign in. A fresh signed Google Workspace domain can accompany such a sign-in whi
 Google verifies the person's membership. Other new users need an invitation.
 Keep real domain configuration private and supply it at runtime.
 
+## Per-origin Omni Connect resources
+
+Omni Connect grants `alex-cli` short-lived (300-second) `EdDSA` `at+jwt` access
+tokens carrying `omni:connect`, `omni:instances:read`, `omni:messages:send` and
+`omni:webhooks:write`, audience-bound to an exact canonical HTTPS Omni origin.
+Register each Omni origin at runtime from `apps/id` using `wrangler.local.toml`
+(use `--local` for local D1 and `--remote` for the approved deployment):
+
+```sh
+bun scripts/omni-resource.ts --local add https://omni.example.com
+bun scripts/omni-resource.ts --local list
+bun scripts/omni-resource.ts --local disable https://omni.example.com
+bun scripts/omni-resource.ts --local unlink https://omni.example.com alex-cli
+```
+
+`add` validates a canonical lowercase HTTPS origin with a dotted DNS hostname
+(refusing paths, queries, fragments, default `:443`, userinfo, IP literals,
+loopback/reserved hosts and collisions with ID or managed resources), upserts
+the `op:omni:<origin>` row without modifying any `seed:*` resource, and links
+`alex-cli` (pass `--client alex-cli` explicitly if desired). Re-running
+`scripts/seed-clients.ts` preserves all `op:omni:*` resources and links.
+
 ## Admission keys for sign-up and recovery
 
 Except for enabled Google Workspace domains, sign-up is invite only (RFC 0032, Decided 9).

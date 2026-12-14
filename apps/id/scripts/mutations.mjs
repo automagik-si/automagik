@@ -713,9 +713,9 @@ const mutations = [
   {
     name: 'register Alex CLI for the Workit scopes',
     test: 'cross-client isolation: Alex CLI and the desktop app get neither the Workit resource',
-    edits: [['clients.json', `"scopes": ["openid", "profile", "offline_access"],
+    edits: [['clients.json', `"scopes": ["openid", "profile", "offline_access", "omni:connect", "omni:instances:read", "omni:messages:send", "omni:webhooks:write"],
     "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],`,
-    `"scopes": ["openid", "profile", "offline_access", "workit:read", "workit:write"],
+    `"scopes": ["openid", "profile", "offline_access", "omni:connect", "omni:instances:read", "omni:messages:send", "omni:webhooks:write", "workit:read", "workit:write"],
     "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],`]],
   },
   {
@@ -903,6 +903,33 @@ const mutations = [
     test: 'API and Cloud WIF audience allowlists are disjoint at exchange',
     edits: [['src/workload-registry.ts',
       "  if (wifAudiences.some(value => resources.includes(value))) throw new Error('Overlapping workload allowlists');", '']],
+  },
+  {
+    name: 'grant omni connect scopes to Workit CLI',
+    test: 'cross-client isolation for Omni Connect',
+    edits: [['clients.json', `"scopes": ["openid", "profile", "offline_access", "workit:read", "workit:write"],
+    "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],`,
+    `"scopes": ["openid", "profile", "offline_access", "workit:read", "workit:write", "omni:connect"],
+    "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],`]],
+  },
+  {
+    name: 'accept non-canonical or reserved Omni origins',
+    test: 'omniResourceCommand validates canonical origins, enforces client allowlist, and keeps SQL scoped to op:omni',
+    edits: [['src/oauth-resources.ts',
+      "  if (url.protocol !== 'https:' || url.username || url.password || input !== url.origin || url.port === '0') {",
+      "  if (url.username || url.password) {"]],
+  },
+  {
+    name: 'issue Omni Connect access tokens longer than 300 seconds',
+    test: 'Omni Connect device ceremony mints a 300s passkey',
+    edits: [['src/oauth-resources.ts', 'export const omniAccessTokenTtl = 300;', 'export const omniAccessTokenTtl = 900;']],
+  },
+  {
+    name: 'allow resourceless Omni Connect scope requests',
+    test: 'cross-resource and resourceless isolation for Omni Connect',
+    edits: [['src/omni-connect.ts',
+      "  if (targets.length === 0) {\n    return { error: 'invalid_target', description: 'Omni scopes require a registered Omni resource' };\n  }",
+      '  if (targets.length === 0) return null;']],
   },
 ];
 

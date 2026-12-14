@@ -14,7 +14,7 @@
     "applicationType": "native",
     "tokenEndpointAuthMethod": "none",
     "redirectUris": ["http://127.0.0.1:49152/callback"],
-    "scopes": ["openid", "profile", "offline_access"],
+    "scopes": ["openid", "profile", "offline_access", "omni:connect", "omni:instances:read", "omni:messages:send", "omni:webhooks:write"],
     "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],
     "skipConsent": false,
     "disabled": false

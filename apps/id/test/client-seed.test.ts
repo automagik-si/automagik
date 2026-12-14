@@ -123,7 +123,7 @@ test('seed SQL installs Alex CLI as a public PKCE client with consent, and links
   const sql = clientSeedSQL(cloudHash);
   expect(sql).toContain(
     `VALUES ('seed:alex-cli', 'alex-cli', 'Alex CLI', 'native', 'none', '["http://127.0.0.1:49152/callback"]', ` +
-    `'["openid","profile","offline_access"]', ` +
+    `'["openid","profile","offline_access","omni:connect","omni:instances:read","omni:messages:send","omni:webhooks:write"]', ` +
     `'["authorization_code","urn:ietf:params:oauth:grant-type:device_code","refresh_token"]', 0, 0, NULL, 1, 1, '["code"]')`,
   );
   expect(sql).toContain(`VALUES ('seed:https://llm.automagik.si', 'https://llm.automagik.si', 'Automagik LLM Gateway', 300, ` +
