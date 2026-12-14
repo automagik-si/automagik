@@ -132,7 +132,9 @@ const RUNTIME_PRUNE = [
   // Optional bundles absent from the web profile. The file tools still import dsh-fs-exec-host.
   '@deepseek-ai/dsh-read-aloud-bundle', '@deepseek-ai/dsh-read-aloud', '@deepseek-ai/dsh-client-ui-read-aloud',
   '@deepseek-ai/dsh-office-frame-forwarding-bundle', '@deepseek-ai/dsh-client-ui-office-frame-forwarding',
-  '@deepseek-ai/dsh-cua-bundle', '@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-cua-animations',
+  // @deepseek-ai/dsh-web-app/cua.patch.yml composes cua-runtime (@deepseek-ai/dsh-cua/runtime-group),
+  // so @deepseek-ai/dsh-cua stays while the platform/UI CUA extras remain pruned.
+  '@deepseek-ai/dsh-cua-bundle', '@deepseek-ai/dsh-cua-animations',
   '@deepseek-ai/dsh-cua-windows', '@deepseek-ai/dsh-cua-macos', '@deepseek-ai/dsh-cua-mcp',
   '@deepseek-ai/dsh-exec-host-ssh', '@deepseek-ai/dsh-exec-host-ssh-config',
   '@deepseek-ai/dsh-client-ui-exec-host', '@deepseek-ai/dsh-tool-exec-host',

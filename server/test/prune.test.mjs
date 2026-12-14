@@ -80,3 +80,25 @@ test('server runtime pruning keeps the sharp wasm fallback and its dependencies'
     assert.ok(!existsSync(join(modules, path)), path)
   }
 })
+
+test('server runtime pruning keeps dsh-cua runtime-group while pruning CUA platform and UI extras', () => {
+  const modules = temp()
+  const kept = [
+    ['@deepseek-ai/dsh-cua/package.json', '{}\n'],
+    ['@deepseek-ai/dsh-cua/lib/runtime-group.js', 'export default {}\n'],
+  ]
+  const pruned = [
+    '@deepseek-ai/dsh-cua-bundle',
+    '@deepseek-ai/dsh-cua-animations',
+    '@deepseek-ai/dsh-cua-windows',
+    '@deepseek-ai/dsh-cua-macos',
+    '@deepseek-ai/dsh-cua-mcp',
+  ]
+  for (const [path, content] of kept) write(modules, path, content)
+  for (const pkg of pruned) write(modules, `${pkg}/package.json`, '{}\n')
+
+  pruneRuntime(modules)
+
+  for (const [path] of kept) assert.ok(existsSync(join(modules, path)), path)
+  for (const pkg of pruned) assert.ok(!existsSync(join(modules, pkg)), pkg)
+})
