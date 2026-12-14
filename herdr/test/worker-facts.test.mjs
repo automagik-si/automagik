@@ -132,12 +132,12 @@ test("am gate record refuses invalid invocations and panes without adding a fact
   const fromWorker = { from: s.terminal, cwd: s.worktree };
   const begun = readFacts(s.app);
   const command = ["gate", "record"];
-  const words = ["--", "node", "--test", "x"];
+  const words = ["--", "gatetool", "--secret-word", "x"];
   const valid = [...command, "--pass", "--duration-ms", "1", ...words];
   const refused = (result, code, reason) => {
     assert.equal(result.code, code, result.err);
     assert.match(result.err, reason);
-    for (const word of ["node", "--test"]) assert.ok(!(result.err + result.out).includes(word));
+    for (const word of ["gatetool", "--secret-word"]) assert.ok(!(result.err + result.out).includes(word));
     assert.deepEqual(readFacts(s.app), begun);
   };
   refused(s.cli(valid, { ...fromWorker, from: null }), 1, /HC_TERMINAL_ID isn't set/);
