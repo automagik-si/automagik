@@ -328,6 +328,39 @@ describe('Worker + D1 identity', () => {
     expect(session.user.email).toBeUndefined();
   });
 
+  test('robots.txt is served directly by the Worker for GET and HEAD and refuses other methods', async () => {
+    const get = await request('/robots.txt');
+    expect(get.status).toBe(200);
+    expect(get.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    expect(get.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(get.headers.get('x-frame-options')).toBe('DENY');
+    expect(get.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(get.headers.get('strict-transport-security')).toBe('max-age=31536000; includeSubDomains');
+    expect(get.headers.get('content-security-policy')).toContain("default-src 'none'");
+    const body = await get.text();
+    expect(body).toContain('User-agent: *\n');
+    expect(body).toContain('Disallow: /api/\n');
+    expect(body).toContain('Disallow: /oauth2/\n');
+    expect(body).toContain('Disallow: /consent\n');
+    expect(body).toContain('Disallow: /device\n');
+    expect(body).toContain('Disallow: /account\n');
+    expect(body).toContain('Disallow: /signed-in\n');
+    expect(body).toContain('Disallow: /avatars/\n');
+    expect(body).toContain('Allow: /sign-in\n');
+
+    const head = await request('/robots.txt', undefined, { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    expect(head.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await head.text()).toBe('');
+
+    const post = await request('/robots.txt', undefined, { method: 'POST' });
+    expect(post.status).toBe(405);
+    expect(post.headers.get('allow')).toBe('GET, HEAD');
+    expect(post.headers.get('cache-control')).toBe('no-store');
+    expect(post.headers.get('x-content-type-options')).toBe('nosniff');
+  });
+
   test('pages are owner placeholders; phone routes are off without config', async () => {
     for (const path of ['/sign-in', '/consent']) {
       const response = await request(path);
@@ -427,7 +460,7 @@ describe('passkey site name', () => {
       'https://notautomagik.si', 'https://automagik.si.example.com']) {
       const mf = await instance(false, undefined, true, { BETTER_AUTH_URL: base });
       for (const path of ['/api/auth/get-session', '/api/auth/passkey/generate-register-options',
-        '/api/id/config', '/sign-in', '/.well-known/openid-configuration']) {
+        '/api/id/config', '/sign-in', '/robots.txt', '/.well-known/openid-configuration']) {
         const response = await at(mf, base, path);
         expect(response.status, `${base}${path}`).toBe(500);
         expect(response.headers.get('content-type')).toContain('text/plain');

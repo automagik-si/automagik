@@ -29,6 +29,19 @@ import { clearGoogleCookie, googleAccountMethods, googleEnabled, GOOGLE_BEGIN, G
 // The pages the Worker serves, each at its own address only.
 const PAGES = new Set(['/sign-in', '/consent', '/device', '/signed-in', '/account']);
 
+const ROBOTS_TXT = [
+  'User-agent: *',
+  'Disallow: /api/',
+  'Disallow: /oauth2/',
+  'Disallow: /consent',
+  'Disallow: /device',
+  'Disallow: /account',
+  'Disallow: /signed-in',
+  'Disallow: /avatars/',
+  'Allow: /sign-in',
+  '',
+].join('\n');
+
 // Names a page may show for a native app: the reviewed clients.json entries, nothing typed into
 // an address. A loopback CLI sends the browser to /signed-in?app=<client id> when it is done.
 const NATIVE_APP_NAMES: ReadonlyMap<string, string> = new Map(clients
@@ -177,6 +190,19 @@ const router = {
       });
     }
     const readPage = request.method === 'GET' || request.method === 'HEAD';
+    if (url.pathname === '/robots.txt') {
+      if (!readPage) {
+        return new Response('Method not allowed', { status: 405, headers: {
+          allow: 'GET, HEAD', 'cache-control': 'no-store',
+        } });
+      }
+      return new Response(request.method === 'HEAD' ? null : ROBOTS_TXT, {
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'public, max-age=3600',
+        },
+      });
+    }
     if (url.pathname === '/' && readPage) {
       return new Response(null, { status: 302, headers: { location: '/account', 'cache-control': 'no-store' } });
     }
