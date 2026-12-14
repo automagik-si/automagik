@@ -22,6 +22,7 @@ import { updatePresentation, versionsAnswer } from '../src/frame.js'
 import { startUpdates, updateMode, updatesEnabled, versionFromArtifact } from '../src/update.js'
 
 const { DebUpdater } = updaterModule
+process.env.TEST_UPDATER_ARCH = 'x64' // read by electron-updater only; see debUpdater()
 const CURRENT = '3.203.0'
 const NEXT = '3.204.0'
 const LATER = '3.205.0'
@@ -79,6 +80,10 @@ function debUpdater(dir, feed) {
   }
   writeFileSync(app.appUpdateConfigPath, "updaterCacheDirName: 'automagik-updater'\n")
   const updater = new DebUpdater(null, app)
+  // The computer simulated here is Linux on x64 (the only deb there is) wherever the tests run:
+  // electron-updater names the feed file after the real one otherwise (latest.yml on Windows,
+  // latest-linux-arm64.yml on ARM). Its download and checksum stay the real ones.
+  updater._testOnlyOptions = { platform: 'linux', isUseDifferentialDownload: true }
   updater.httpExecutor = new NodeExecutor()
   updater.feeds = []
   const setFeedURL = updater.setFeedURL.bind(updater)
