@@ -201,6 +201,47 @@ the pack's worker start leaves the tab label for a later call. `workerArgs` sets
 `hc label` once the pane is in the window. Without that call the worker's tab marker could not be
 written from the pane.
 
+## Monitor facts
+
+Policy refusals write an ae/2 `monitor.blocked` fact with `trust: "am"`. Both `source` and
+`by` are `"hc_proxy"`.
+
+| `rule_id` | `class` | Refusal |
+|---|---|---|
+| `method` | `allow_list` | Method outside the allow-list |
+| `param` | `allow_list` | Unknown parameter |
+| `send_force` | `send` | `terminal.send` with `force: true` |
+| `machine_target` | `target` | Linked-machine target in the request or resolved address |
+| `team` | `target` | Target outside the caller's team allowance |
+| `own_worker` | `target` | Target outside the caller's own workers |
+| `label` | `target` | Disallowed label on the caller's pane or its worker |
+| `templates` | `worker_start` | Template listing without the required binding and approval |
+| `worker_approval` | `worker_start` | Approved-worker check failed |
+| `worker_shape` | `worker_start` | Disallowed worker launch shape |
+
+Parse and framing errors, request and read caps, the connection limit, fatal version
+failures, malformed values such as a non-boolean `force`, unresolved targets, failed
+target lookups, upstream forwarding errors, and refusal of the local
+`proxy.workerTransport` probe produce no monitor fact.
+
+`step` uses the closed `KNOWN_STEPS` vocabulary, which includes the allow-list and
+the named core methods the pack recognizes. Other calls under `terminal`, `templates`,
+`proxy`, `server`, `doc`, `file`, `machine`, `events`, or `rpc` use `<ns>.*`.
+All other names yield `null`. The am CLI's identity fallback can call `server.status`
+from a proxied pane. It is refused and recorded under `method` like any other call
+to `server.status`.
+
+The proxy looks up the first matching launch start row lazily in
+`automagik-herdr/workers.jsonl`. It reads only a regular, mode-checked ledger of at most
+16 MiB, without following a symlink. It caches a match and retries a miss at most every
+30 seconds. Until a row is available, it uses the pane's launch key and bot, with
+`role`, `harness`, `branch`, and `task` set to `null`. `work.repo` is always `null`.
+A pane without a launch key writes no fact.
+
+Each pane can write 30 facts per 60-second window. Further refusals still reach the
+client and the refusal log, and the proxy logs `monitor_dropped` once per window.
+An append failure logs `fact_unwritten` and never changes the refusal.
+
 ## Approved template and agent workers
 
 At each worker spawn the proxy calls `readApprovedRecord` again. A missing, unreadable or

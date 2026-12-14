@@ -1,20 +1,20 @@
 /**
  * ae/2 facts (RFC 0055 (a), (b)): small, immutable facts am writes while it runs a task, each
- * at the moment its event happens. This file writes three of them: `task.bound` and
- * `worker.started` from `am worker`, beside its start row, and `worker.ended` from
- * `am worker done`. The envelope and the field names are the RFC's contract (meter/schema/ae/v2):
- * nothing here adds a field it does not list.
+ * at the moment its event happens. This file writes `task.bound`, `worker.started`,
+ * `worker.ended`, `gate.result`, `monitor.blocked`, and `monitor.overridden`.
+ * The envelope and field names follow the RFC's contract (meter/schema/ae/v2).
  *
  * Each fact is one JSON line, one O_APPEND write, in
  * `<app home>/automagik-herdr/facts/ae2-<YYYY-MM-DD>.jsonl` (the UTC day of its `ts`), the same
  * app home the workers ledger row goes to; the folder 0700, each file 0600, as the ledger. No
  * fact holds a prompt, a screen, an error text, a session id, a path or a title.
  *
- * Only the CLI imports this file (Herdr's mod runtime never loads it), so it may use node:.
+ * The CLI and the hc proxy import this file, so it may use node: modules.
  * Apache-2.0.
  */
-import { createHash } from "node:crypto";
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, writeSync, chmodSync } from "node:fs";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
+import { dirname } from "node:path";
 
 export const AE2 = "ae/2";
 export const FACTS_DIR = "automagik-herdr/facts";
@@ -36,13 +36,15 @@ export function launchOf({ core, terminal, created_ms: createdMs }) {
 }
 
 /**
- * A fact's id: a hash of its own identity (its type and its launch key), so an append retried
+ * A fact's id: a hash of its type, launch key and any extra identity parts, so an append retried
  * after a crash makes the same id and the meter counts it once. task.bound, worker.started and
  * worker.ended each happen once per launch.
  */
-export function factId(type, launch) {
+export function factId(type, launch, ...identity) {
   const h = createHash("sha256");
-  for (const part of [AE2, type, launch.core, launch.terminal, String(launch.created_ms)]) h.update(part).update("\x1f");
+  for (const part of [AE2, type, launch.core, launch.terminal, String(launch.created_ms), ...identity]) {
+    h.update(part).update("\x1f");
+  }
   return h.digest("hex").slice(0, 32);
 }
 
@@ -51,18 +53,18 @@ export function factId(type, launch) {
  * `work.task`. `actor` and `work` come from the launch's start row, frozen at launch: `bot`,
  * `role`, `harness` (the row's agent), `machine` (the row's core, the id the meter keys a
  * machine by); `repo` (host/owner/repo, as the meter normalizes a remote), `branch`, `task`.
- * `trust` is `am`: am observed every fact written here itself.
+ * `trust` defaults to `am`. A `gate.result` has `agent` trust.
  */
-export function fact({ type, ts, row, repo, data }) {
+export function fact({ type, ts, row, repo, data, trust = "am", identity = [] }) {
   const launch = launchOf(row);
   if (!launch) return null;
-  const id = factId(type, launch);
+  const id = factId(type, launch, ...identity);
   return {
     schema: AE2, id, type, ts,
     launch,
     actor: { bot: orNull(row.botId), role: orNull(row.role), harness: orNull(row.agent), machine: launch.core },
     work: { repo: orNull(repo), branch: orNull(row.branch), task: orNull(row.task) },
-    trust: "am", data, idempotency_key: id,
+    trust, data, idempotency_key: id,
   };
 }
 
@@ -105,6 +107,113 @@ export function workerEnded({ row, repo, ts, how, exitCode, signal, threshold })
   return fact({ type: "worker.ended", ts, row, repo,
     data: { how, exit_code: ms(exitCode), signal: signalText(signal), restart_threshold: threshold === null ? null : false } });
 }
+
+export const CHECK_KEY_FILE = "automagik-herdr/gate-check.key";
+/** `<app home>/automagik-herdr/gate-check.key`. */
+export const checkKeyPath = (appHome) => `${String(appHome).replace(/\/+$/, "")}/${CHECK_KEY_FILE}`;
+
+function readCheckKey(path) {
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch (e) {
+    if (e?.code === "ENOENT") return null;
+    if (e?.code === "ELOOP") throw new Error(`${CHECK_KEY_FILE} must not be a symlink`);
+    throw e;
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw new Error(`${CHECK_KEY_FILE} is not a regular file`);
+    if (typeof process.getuid === "function" && info.uid !== process.getuid()) {
+      throw new Error(`${CHECK_KEY_FILE} is not owned by this user`);
+    }
+    if ((info.mode & 0o077) !== 0) throw new Error(`${CHECK_KEY_FILE} is accessible by group or others`);
+    if (info.size > 128) throw new Error(`${CHECK_KEY_FILE} is malformed`);
+    const buf = Buffer.alloc(128);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    const text = buf.subarray(0, n).toString("utf8").trim();
+    if (!/^[0-9a-f]{64}$/.test(text)) throw new Error(`${CHECK_KEY_FILE} is malformed`);
+    return Buffer.from(text, "hex");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * The app home's check key (32 random bytes, 0600), created atomically on first use.
+ * Throws with the reason when an existing key is invalid or cannot be read/created; never
+ * prints the key or replaces a bad file.
+ */
+export function gateCheckKey(appHome) {
+  const path = checkKeyPath(appHome);
+  const existing = readCheckKey(path);
+  if (existing) return existing;
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true, mode: FACTS_DIR_MODE });
+  const dirInfo = lstatSync(dir);
+  if (!dirInfo.isDirectory()) throw new Error(`${dir} isn't a folder`);
+  const key = randomBytes(32);
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  let createdTmp = false;
+  try {
+    const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), FACT_MODE);
+    createdTmp = true;
+    try {
+      fchmodSync(fd, FACT_MODE);
+      const body = Buffer.from(`${key.toString("hex")}\n`);
+      if (writeSync(fd, body) < body.length) throw new Error("short write");
+    } finally {
+      closeSync(fd);
+    }
+    try {
+      linkSync(tmp, path);
+      return key;
+    } catch (e) {
+      if (e?.code !== "EEXIST") throw e;
+    }
+  } finally {
+    if (createdTmp) {
+      try { unlinkSync(tmp); } catch { /* already gone */ }
+    }
+  }
+  const winner = readCheckKey(path);
+  if (!winner) throw new Error(`${CHECK_KEY_FILE} disappeared during creation`);
+  return winner;
+}
+
+/** `check`: HMAC-SHA256 of the gate's command words under the key, cut to 128 bits (32 hex digits). */
+export const gateCheck = (key, words) => createHmac("sha256", key)
+  .update(`${AE2}\x1fgate.check\x1f${JSON.stringify(words)}`).digest("hex").slice(0, 32);
+
+/** `gate.result` (`trust: agent`): what the worker says about its own gate run. */
+export function gateResult({ row, repo, ts, pass, check, head, durationMs, tests }) {
+  if (!Number.isSafeInteger(durationMs) || durationMs < 0) {
+    throw new Error(`gate.result: invalid durationMs ${durationMs}`);
+  }
+  const testCount = tests === null || tests === undefined ? null : tests;
+  if (testCount !== null && (!Number.isSafeInteger(testCount) || testCount < 0)) {
+    throw new Error(`gate.result: invalid tests ${tests}`);
+  }
+  return fact({
+    type: "gate.result", ts, row, repo, trust: "agent", identity: [String(ts), check],
+    data: { pass: pass === true, check, head, duration_ms: durationMs, tests: testCount },
+  });
+}
+
+export const MONITOR_TYPES = Object.freeze(["monitor.blocked", "monitor.overridden"]);
+
+function monitorFact({ type, row, ts, seq, source, ruleId, ruleClass, by, step }) {
+  return fact({
+    type, ts, row, repo: null, identity: [String(ts), String(seq)],
+    data: { source, rule_id: ruleId, class: ruleClass, by, step: step ?? null },
+  });
+}
+
+/** `monitor.blocked` (`trust: am`): a monitor refused a worker's step. */
+export const monitorBlocked = (o) => monitorFact({ ...o, type: "monitor.blocked", by: o.source });
+
+/** `monitor.overridden` (`trust: am`): a monitor saw a refused step let through (no call site yet: RFC 0055 (a)). */
+export const monitorOverridden = (o) => monitorFact({ ...o, type: "monitor.overridden" });
 
 // ---- the repository, as the meter names it (meter/usagemeter/src/repo.rs) ----
 
