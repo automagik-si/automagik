@@ -48,18 +48,12 @@ test('tools/change coalesces self-emitted register/dispose/restrict notification
     return agent
   }
 
-  ctx.tools.view = (agent) => {
-    viewCalls += 1
-    const restrictableNames = new Set(baseTools)
-    const visible = new Map()
-    for (const name of baseTools) {
-      if (!agent._denied?.has(name)) visible.set(name, { name })
-    }
-    return { visible, restrictableNames, knownNames: restrictableNames }
-  }
-  ctx.tools.schemas = (agent) => {
-    schemasCalls += 1
-    return [...(agent._visible ?? baseTools)].map(name => ({ name, parameters: { type: 'object' } }))
+  ctx.tools.getAll = agent => {
+    viewCalls++
+    return baseTools.filter(name => !agent?._denied?.has(name)).map(name => ({
+      name,
+      get parameters() { schemasCalls++; return { type: 'object' } },
+    }))
   }
   ctx.get = (name) => {
     if (name === 'agents') return { list: () => liveAgents, get: id => liveAgents.find(a => a.id === id) }
@@ -85,7 +79,7 @@ test('tools/change coalesces self-emitted register/dispose/restrict notification
   // but runSelfToolOp suppresses re-entrant reapplyToolMasks passes completely.
   rt.hideBotUnusedTools(a1)
   rt.hideBotUnusedTools(a2)
-  assert.equal(schemasCalls, 0, 'view() path avoids deep schema cloning during tool masking')
+  assert.equal(schemasCalls, 0, 'getAll() avoids reading schemas during tool masking')
   assert.ok(viewCalls > 0)
 
   // syncPackageTools, addTeamTool, and removeTeamTool emit tools/change from register/dispose

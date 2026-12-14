@@ -32,10 +32,12 @@
     "./clis/ensure": "./src/clis/ensure.js",
     "./clis/versions": "./src/clis/versions.js",
     "./locale/*.json": "./locale/*.json",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./client": "./client.js"
   },
   "files": [
     "index.js",
+    "client.js",
     "locale/",
     "src/",
     "cordis.patch.yml",
@@ -47,10 +49,11 @@
   "scripts": {
     "test": "node --import ./test/harness-resolve.mjs --test \"test/*.test.js\"",
     "lint": "node scripts/lint.mjs",
-    "harness": "bun install --cwd dev/harness --frozen-lockfile --no-summary"
+    "harness": "bun install --cwd dev/harness --frozen-lockfile --no-summary",
+    "build": "node scripts/build-client.mjs"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.2 <0.3.0-0",
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0",
     "node": ">=24.9"
   },
   "peerDependencies": {
@@ -60,6 +63,9 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
     }
   },
   "automagik": {

@@ -6,7 +6,7 @@ import { createServer, request } from 'node:http'
 import { Readable, Writable } from 'node:stream'
 import { finished } from 'node:stream/promises'
 import { Context } from '@deepseek-ai/cordis'
-import { HostConnectionService } from '@deepseek-ai/dsh-client-connection'
+import { ConnectionAuthentication, HostConnectionService } from '@deepseek-ai/dsh-client-connection'
 import { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { createCarrier } from '../src/carrier.js'
 import { createNonces } from '../src/nonces.js'
@@ -42,7 +42,8 @@ export function signingKey() {
 export function runtime(t) {
   const ctx = new Context()
   const webServer = new WebServer(ctx, { host: '127.0.0.1', port: 0 })
-  const connection = new HostConnectionService(ctx, [], {})
+  new ConnectionAuthentication(ctx)
+  const connection = new HostConnectionService(ctx, [])
   t.after(() => ctx.fiber.dispose())
   return { ctx, webServer, connection }
 }
@@ -132,7 +133,8 @@ export function webRuntime(t) {
 }
 
 export function provideConnection(ctx) {
-  return ctx.plugin({ name: 'fixture-connection', apply(ctx) {
-    new HostConnectionService(ctx, [], {})
+  if (!ctx.get('connection.authentication')) new ConnectionAuthentication(ctx)
+  return ctx.plugin({ name: 'fixture-connection', inject: ['connection.authentication'], apply(ctx) {
+    new HostConnectionService(ctx, [])
   } })
 }

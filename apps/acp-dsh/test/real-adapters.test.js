@@ -72,7 +72,7 @@ function home(t, spec, cli) {
 async function bridge(t) {
   const session = { id: 'real-adapter-probe', snapshotEvents: () => [] }
   const agent = { session }
-  const ctx = { get: name => (name === 'tools' ? { definitions: () => TOOLS, executable: toolName => TOOLS.find(tool => tool.name === toolName) } : name === 'agentPresets' ? { presetForSession: () => 'standard' } : undefined) }
+  const ctx = { get: name => (name === 'tools' ? { getAll: () => TOOLS, get: toolName => TOOLS.find(tool => tool.name === toolName) } : name === 'agentPresets' ? { presetForSession: () => 'standard' } : undefined) }
   const backchannel = new Backchannel({ ctx })
   t.after(() => backchannel.dispose())
   await backchannel.listen()

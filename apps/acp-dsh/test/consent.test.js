@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { test } from 'node:test'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply, SERVICE, SIGNED_IN_TTL_MS } from '../index.js'
 import { AgentRun } from '../src/host/acp.js'
 import { AGENTS, isNative } from '../src/host/agents.js'
@@ -235,7 +235,7 @@ function harness(t, { clis = { claude: '/bin/claude', codex: '/bin/codex' }, sig
       listProviders: () => Object.keys(AGENTS).map(id => ({ id, name: id })),
       listModels: () => new Promise(() => {}),
     },
-    agents: { get: () => ({ status: 'idle', ctx: { tools: { register: () => () => {} } }, session: { header: {} } }), list: () => [] },
+    agents: { get: () => ({ status: 'idle', ctx: { tools: { include: () => () => {} } }, session: { header: {} } }), list: () => [] },
     get: () => undefined,
     provide: (name, value) => { services[name] = value },
     on: (name, listener) => listeners.set(name, [...(listeners.get(name) ?? []), listener]),
@@ -690,14 +690,14 @@ async function reforkAccountFixture(t) {
     config: { claude: false, codex: true, dshTools: true },
   })
   const adapter = h.registered.adapter
-  const session = Session.create(id)
+  const session = createSession(id)
   const originalAgent = { ...h.ctx.agents.get(), id, session }
   let agent = originalAgent
   h.ctx.agents.get = sessionId => sessionId === id ? agent : undefined
   h.ctx.sessions = new Map([[id, session]])
   let catalog = { key: 'first', text: 'First fake Skills catalog' }
   const skillCalls = { available: () => true, catalog: () => catalog, project: options => options }
-  const tools = { definitions: () => [{ name: 'load_skill', description: 'Load a fake Skill' }] }
+  const tools = { getAll: () => [{ name: 'load_skill', description: 'Load a fake Skill' }] }
   h.ctx.get = name => name === 'omniTeam' ? { skillCalls } : name === 'tools' ? tools : undefined
   assert.equal(await adapter.access(provider), RECONFIRM_CODEX)
   await h.service.accountConfirm(provider)

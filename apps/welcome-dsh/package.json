@@ -44,7 +44,7 @@
     "harness": "bun install --cwd dev/harness --no-save --no-summary"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.2 <0.3.0-0",
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0",
     "node": ">=24.9"
   },
   "peerDependencies": {
@@ -73,9 +73,9 @@
   "automagik": {
     "omni": {
       "repository": "https://github.com/automagik-si/omni",
-      "version": "2.261212.4",
-      "commit": "3b78ed8e824b945315382868182a142c565cde32",
-      "tree": "4a4039c9513e219993e494a10fbe2c0c716bbba7"
+      "version": "2.261214.2",
+      "commit": "8adaef57f36b32a618671eba9d4dc0b56d7b321c",
+      "tree": "ec277d932535d4bd7d2132eb1d85ce343adf97ab"
     },
     "genie": {
       "repository": "https://github.com/automagik-si/genie",

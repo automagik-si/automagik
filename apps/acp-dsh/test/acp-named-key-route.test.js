@@ -1,3 +1,6 @@
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -8,9 +11,9 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AgentRun } from '../src/host/acp.js'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { Backchannel } from '../src/host/backchannel.js'
@@ -30,7 +33,7 @@ const masked = '[secret:SAMPLE_KEY]'
 const definition = name => ({ name, description: name, parameters: { type: 'object' } })
 
 function restrictedFixture(t, provider, { fullBridge = false, native = false } = {}) {
-  const session = Session.create('named-key-fixture')
+  const session = createSession('named-key-fixture')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
   session.append('request/header', {
@@ -49,7 +52,7 @@ function restrictedFixture(t, provider, { fullBridge = false, native = false } =
     sandboxPolicy: { resolve: () => ({ mode: 'danger-full-access' }) },
     permissionPresets: { current: () => 'full' },
     tools: {
-      definitions: () => [HISTORY, SECRET, 'bash'].map(definition),
+      getAll: () => [HISTORY, SECRET, 'bash'].map(definition),
       async execute({ calls: dispatch, agent: scope }) {
         assert.equal(scope, agent)
         calls.push(...dispatch)
@@ -188,6 +191,8 @@ test('Auto keeps use_secret and its command in the DSH executor and respects bot
   const { namedVaultUse } = await import('../../bots-dsh/test/fixtures/named-vault-use.mjs')
   const runtime = new Context()
   t.after(() => runtime.fiber.dispose())
+  await runtime.plugin(MemorySessionDataService)
+  await runtime.plugin(SessionProjectionRegistry)
   await runtime.plugin(SystemPrompt)
   await runtime.plugin(ToolRuntime)
   await runtime.plugin({ apply: applyExecutor, inject: executorInject })
@@ -236,7 +241,7 @@ test('Auto keeps use_secret and its command in the DSH executor and respects bot
   h.agent.id = id
   shell.agents.set(id, h.agent)
   team.tools.execute = input => runtime.tools.execute(input)
-  team.tools.executable = (...input) => runtime.tools.executable(...input)
+  team.tools.get = (...input) => runtime.tools.get(...input)
   applyTeam(team, { home, github: false, diagnosticsFile: false })
   const rt = team.get('omniTeam')
   await rt.load()
@@ -290,12 +295,9 @@ test('Auto keeps use_secret and its command in the DSH executor and respects bot
   assert.equal(shellRuns, 1)
   assert.equal(reads, 1)
 
-  const toolSet = {
-    view: scope => scope === h.agent ? new Map([[SECRET, runtime.tools.executable(SECRET, scope)]]) : new Map(),
-    dispose() {},
-  }
+  const toolStep = ToolStep.capture({ getAll: scope => [runtime.tools.get(SECRET, scope)] }, h.agent)
   const excluded = await runtime.tools.execute({
-    agent: h.agent, toolSet, signal: t.signal, calls: [{ id: 'only-key', name: SECRET, arguments: JSON.stringify(args) }],
+    agent: h.agent, toolStep, signal: t.signal, calls: [{ id: 'only-key', name: SECRET, arguments: JSON.stringify(args) }],
   })
   assert.match(excluded.results[0].result.content[0].text, /Unknown tool|not available/i)
   assert.equal(shellRuns, 1)
@@ -303,10 +305,11 @@ test('Auto keeps use_secret and its command in the DSH executor and respects bot
   removeShell()
   const unavailable = await invoke(3, args.command)
   assert.match(unavailable.payload.content[0].text, /Unknown tool|not available/i)
-  runtime.tools.register(shellDefinition, { when: () => true })
+  runtime.tools.include({ get: (name, scope) => scope !== h.agent && name === shellName ? shellDefinition : undefined,
+    getAll: scope => scope === h.agent ? [] : [shellDefinition] })
   const conditional = await invoke(4, args.command)
   assert.match(conditional.payload.content[0].text, /Unknown tool|not available/i)
-  assert.equal(runtime.tools.executable(shellName, h.agent), undefined)
+  assert.equal(runtime.tools.get(shellName, h.agent), undefined)
   assert.equal(shellRuns, 1)
   assert.equal(reads, 1)
   assert.equal(readFileSync(auditFile, 'utf8'), audit)
@@ -339,7 +342,7 @@ for (const provider of [OMP, AGY]) {
         name: 'Fixture', nativeTools: false, nativeToolsAgent: provider, needsDshTools: true, solverPolicy: { state: 'none' },
       }))
       h.services.omniTeam = { uiLocale: () => locale }
-      h.services.tools = { definitions: () => [HISTORY, SECRET, 'bash'].map(definition) }
+      h.services.tools = { getAll: () => [HISTORY, SECRET, 'bash'].map(definition) }
       const chat = h.chat()
       const chunks = await chat.turn('plain named key SAMPLE_KEY')
       assert.equal(h.conversation('named key SAMPLE_KEY').prompt, 'plain named key SAMPLE_KEY')
@@ -363,7 +366,7 @@ for (const provider of [OMP, AGY]) {
     h.adapter.ctx.sessions = new Map([[chat.session.id, chat.session]])
     const dispatched = []
     h.services.tools = {
-      definitions: () => [HISTORY, SECRET, 'bash'].map(definition),
+      getAll: () => [HISTORY, SECRET, 'bash'].map(definition),
       async execute({ calls }) {
         dispatched.push(...calls)
         return { results: [{ result: { content: [{ type: 'text', text: masked }], isError: false } }] }

@@ -718,7 +718,7 @@ test('a new conversation takes the second pick in place with opening context and
     },
     streamText: async function* (path) { yield readFileSync(path, 'utf8') },
   })
-  b.ctx.workingDirectory = { ensure: async () => home }
+  b.ctx.workingDirectory = { host: () => undefined, ensure: async () => home }
   b.fresh.session.surface = { nodes: [] }
   b.fresh.session.seq = 0
   b.ctx.tools.get = name => b.ctx.registeredTools.get(name)
@@ -734,6 +734,7 @@ test('a new conversation takes the second pick in place with opening context and
   b.rt.isPrivate = () => false
   b.rt.backgroundModel = async () => undefined
   const hooks = []
+  b.ctx.inject = (names, mount) => names.every(name => b.ctx.get(name)) && mount(b.ctx)
   for (const register of [
     () => instructions.apply(b.ctx, { dshHome: home, agentsHome: home, maxBytes: 4096 }),
     () => skill.apply(b.ctx),

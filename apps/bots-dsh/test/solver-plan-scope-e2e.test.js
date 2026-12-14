@@ -1,3 +1,6 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,11 +13,12 @@ import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-test
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as executor from '@deepseek-ai/dsh-tool-executor-native'
+import * as executor from '@deepseek-ai/dsh-tool-registry-native'
 import * as files from '@deepseek-ai/dsh-tool-fs'
 import * as search from '@deepseek-ai/dsh-tool-fs-search'
 import Tools from '@deepseek-ai/dsh-tools'
-import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { nativeWorld, CLAUDE, CODEX, person } from '../../acp-dsh/test/fixtures/managed-native-world.js'
 import { AGENTS } from '../../acp-dsh/src/host/agents.js'
 import * as profiles from '../../acp-dsh/src/host/codex-chat-profiles.js'
@@ -483,6 +487,8 @@ test('#2134 K9 E-Native real DSH reads and traversals use only synthetic workspa
   const team = await teamOf(t, places, world, { provider: 'dsh' })
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
   await ctx.plugin(executor)
@@ -491,7 +497,7 @@ test('#2134 K9 E-Native real DSH reads and traversals use only synthetic workspa
   await ctx.plugin(LocalSubprocess)
   await ctx.plugin(files, { read: true, readImage: false, write: false, edit: false })
   await ctx.plugin(search, { sampleOverCapGlobResults: false })
-  const makeAgent = (id, cwd, header) => ({ id, session: Session.create(id, [], {
+  const makeAgent = (id, cwd, header) => ({ id, session: createSession(id, [], {
     version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd, ...header,
   }) })
   const register = (agent, stored = agent.session) => {
@@ -507,11 +513,9 @@ test('#2134 K9 E-Native real DSH reads and traversals use only synthetic workspa
   }))
   async function call(id, name, args, agentForCall = agent) {
     const agent = agentForCall
-    const toolSet = await ctx.tools.resolve({ agent, signal: t.signal })
-    try {
-      const batch = await ctx.tools.execute({ calls: [{ id, name, arguments: args }], agent, signal: t.signal, toolSet })
-      return batch.results[0].result
-    } finally { toolSet.dispose() }
+    const toolStep = ToolStep.capture(ctx.tools, agent)
+    const batch = await ctx.tools.execute({ calls: [{ id, name, arguments: args }], agent, signal: t.signal, toolStep })
+    return batch.results[0].result
   }
   for (const phase of ['before', 'after']) {
     if (phase === 'after') team.accept()

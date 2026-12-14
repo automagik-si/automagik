@@ -1,3 +1,4 @@
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 // Which of an ACP agent's actions a `tools/execute` guard can refuse, and which it cannot. The
 // Bot team marks a Session whose permission level could not be set and refuses every tool
 // there in its `tools/execute` guard (bots-dsh, permissions.js `levelHolds`). These tests run
@@ -16,9 +17,9 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createAssistantMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import { apply } from '../index.js'
 import { AcpAdapter, HELD_TEXT } from '../src/host/adapter.js'
 import { ACP_HELD_TEXT } from '../../bots-dsh/src/shared/held.js'
@@ -123,14 +124,14 @@ async function world(t, { level: startLevel = FULL, modes, modeFor, bridge = fal
     for (const pid of pids()) { try { process.kill(pid, 'SIGKILL') } catch {} }
     adapter.dispose()
     backchannel.dispose()
-    await ctx.root.fiber.dispose()
+    await ctx[Symbol.for('cordis.root')].fiber.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
 
   // One chat on the agent: a DSH Session in an open step, its agent scope, the mirror in it.
   const chat = (id) => {
-    const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
-    const agent = { session, status: 'idle' }
+    const session = createSession(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
+    const agent = { session, status: 'idle', model: { current: () => ({ provider: PROVIDER }) } }
     const scope = createScope(scopes, agent)
     t.after(() => scope.dispose())
     agent.ctx = scope.ctx
@@ -156,15 +157,11 @@ async function world(t, { level: startLevel = FULL, modes, modeFor, bridge = fal
         message: createAssistantMessage({ content: [{ type: 'tool-call', id: block.id, name: block.name, arguments: block.arguments }], source: { provider: PROVIDER, model: 'default' } }),
       }, { surfaceOp: 'append' })
       const signal = new AbortController().signal
-      const toolSet = await ctx.tools.resolve({ agent, modelSelection: { provider: PROVIDER, model: 'default' }, signal })
-      try {
-        const batch = await ctx.tools.execute({ calls: [{ id: block.id, name: block.name, arguments: block.arguments }], agent, signal, log: { turn: 1, step: 1 }, toolSet, maxParallelToolCalls: 1 })
-        const result = batch.results[0].result
-        messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content, isError: result.isError === true })
-        return result
-      } finally {
-        toolSet.dispose()
-      }
+      const toolStep = ToolStep.capture(ctx.tools, agent)
+      const batch = await ctx.tools.execute({ calls: [{ id: block.id, name: block.name, arguments: block.arguments }], agent, signal, log: { turn: 1, step: 1 }, toolStep, maxParallelToolCalls: 1 })
+      const result = batch.results[0].result
+      messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content, isError: result.isError === true })
+      return result
     })(), 'the tool call')
     const say = text => messages.push(said(text))
     return { id, session, agent, messages, step, run, say }
@@ -548,7 +545,7 @@ function plugin(t) {
   const registered = {}
   const provided = {}
   const disposers = []
-  const agent = { session: { id: 's1', header: { cwd }, append: () => ({ seq: 1 }) }, status: 'idle', ctx: { tools: { register: () => () => {} } } }
+  const agent = { session: { id: 's1', header: { cwd }, append: () => ({ seq: 1 }) }, status: 'idle', ctx: { tools: { include: () => () => {} } } }
   const ctx = {
     llm: { registerAdapter: (providers, adapter) => { for (const id of providers) registered[id] = adapter; return () => {} } },
     agents: { get: () => agent, list: () => [agent] },

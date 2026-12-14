@@ -143,7 +143,7 @@ test('routes are offered only for CLIs that are here; native drivers list models
   const updates = []
   const store = { binOf: () => undefined, update: async (pkg) => { updates.push(pkg) }, lastError: () => undefined }
   // A live agent for the Session: this test keeps the agent reachable without downloading an adapter.
-  const agent = { session: { id: 's1' }, ctx: { tools: { register: () => () => {} } } }
+  const agent = { session: { id: 's1' }, ctx: { tools: { include: () => () => {} } } }
   const ctx = { llm: { registerAdapter: (providers, adapter) => registered.push({ providers, adapter }) }, agents: { get: id => (id === 's1' ? agent : undefined) }, get: () => undefined, on: () => {} }
   apply(ctx, { codex: false }, { store })
   assert.deepEqual(registered[0].providers, ['acp-claude'])
@@ -531,7 +531,7 @@ test('the service gates the Bot team\'s Claude move on a real bridge probe, cach
       get: (name) => {
         if (name === 'tools') {
           if (toolsMode === 'throw') throw new Error('the tools service is unavailable')
-          return toolsMode === 'ok' ? { definitions: () => { toolReads += 1; return tools }, executable: () => tools[0] } : undefined
+          return toolsMode === 'ok' ? { getAll: () => { toolReads += 1; return tools }, executable: () => tools[0] } : undefined
         }
         if (name === 'approval') return { effectivePolicy: () => 'ask', overrideOf: () => 'never' }
         if (name === 'sandboxPolicy') return { resolve: () => ({ mode: 'workspace-write' }) }
@@ -585,7 +585,7 @@ test('a failed probe is retried after its backoff, and a success is reused', asy
     get: (name) => {
       if (name === 'tools') {
         if (toolsMode === 'throw') throw new Error('the tools service is unavailable')
-        return { definitions: () => tools, executable: () => tools[0] }
+        return { getAll: () => tools, executable: () => tools[0] }
       }
       if (name === 'approval') return { effectivePolicy: () => 'ask', overrideOf: () => 'never' }
       if (name === 'sandboxPolicy') return { resolve: () => ({ mode: 'workspace-write' }) }
@@ -629,7 +629,7 @@ test('a disposed plugin does not start the probe again, even past its backoff', 
     get: (name) => {
       if (name === 'tools') {
         if (toolsMode === 'throw') throw new Error('the tools service is unavailable')
-        return { definitions: () => { toolReads += 1; return tools }, executable: () => tools[0] }
+        return { getAll: () => { toolReads += 1; return tools }, executable: () => tools[0] }
       }
       if (name === 'approval') return { effectivePolicy: () => 'ask', overrideOf: () => 'never' }
       if (name === 'sandboxPolicy') return { resolve: () => ({ mode: 'workspace-write' }) }
@@ -669,7 +669,7 @@ test('the probe child gets only the bridge variables, not this process env', asy
     llm: { registerAdapter: () => () => {}, listProviders: () => [] },
     agents: { get: () => undefined },
     get: (name) => {
-      if (name === 'tools') return { definitions: () => tools, executable: () => tools[0] }
+      if (name === 'tools') return { getAll: () => tools, executable: () => tools[0] }
       if (name === 'approval') return { effectivePolicy: () => 'ask', overrideOf: () => 'never' }
       if (name === 'sandboxPolicy') return { resolve: () => ({ mode: 'workspace-write' }) }
       if (name === 'agentPresets') return { presetForSession: () => 'standard' }

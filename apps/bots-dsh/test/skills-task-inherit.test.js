@@ -106,15 +106,15 @@ async function fixture(t, { program = false, depth, respond, reopen, roster = {}
           yield* response
           return
         }
-        const input = messages.findLast(row => row.source?.kind === 'user')
-        const user = input?.content?.find(part => part.type === 'text')?.text
+        const input = messages.findLast(row => ['user', 'agent-message'].includes(row.source?.kind))
+        const user = input?.content?.find((part, index) => part.type === 'text' && (input.source.kind === 'user' || index > 0))?.text
         const key = JSON.stringify([sessionId, input?.id])
         const pending = !called.has(key)
         const call = user === 'Delegate task.' && pending ? ['start_task', { title: 'Write the report', instructions }]
           : user === 'Delegate child.' && pending ? ['fixture_delegate', { description: 'Write child report', prompt: childPrompt }]
           : pending && (user === instructions || user?.startsWith('Write the child report.'))
             ? program
-              ? ['run_code', { code: 'await tools.load_skill({ name: "task-marker" }); return {}', description: 'Read the checked skill' }]
+              ? ['run_code', { code: 'await tools.load_skill({ name: "task-marker" })', description: 'Read the checked skill' }]
               : ['load_skill', { name: marker.name }]
             : undefined
         if (call) {
@@ -575,7 +575,7 @@ test('2083 a real task fork cannot replay the withdrawn skill through copied rec
 test('2083 the task grants one scoped tool after reload and refuses dispatch if its durable write failed', async t => {
   const f = await fixture(t)
   const a = await f.start(f.a)
-  const definitions = agent => f.root.tools.definitions(agent).map(def => def.name)
+  const definitions = agent => f.root.tools.getAll(agent).map(def => def.name)
   const teamOnly = agent => definitions(agent).filter(name => f.team.teamTools.some(def => def.name === name))
   assert.deepEqual(teamOnly(a), ['load_skill'])
   f.team.addTeamTool(defineTool({ name: 'fixture_late', description: 'Late Bot-only tool', parameters: {},
@@ -605,7 +605,9 @@ test('2083 native programmatic admission and the ACP bridge track child profile 
   assertNativeCatalog(rows[0])
   assert.ok(rows.slice(1).some(request => sentText(request).includes(marker.content)))
   assert.deepEqual(activity(eligible), [marker.name])
-  assert.deepEqual(offeredTools(f.root, eligible, { skillOnly: true }).map(tool => tool.name), ['load_skill'])
+  // ACP can expose direct tools only. The program root offers the checked SDK binding.
+  assert.equal(f.team.workerSkillDefinition(eligible)?.name, 'load_skill')
+  assert.deepEqual(offeredTools(f.root, eligible, { skillOnly: true }), [])
 
   const lifts = []
   const off = f.root.on('agent/pre-step', async ({ agent }, next) => {
@@ -646,7 +648,7 @@ test('source round 2 AW-1/4 group retirement ends fresh access while keeping del
   } })
   const spawn = parent => f.root.subagents.startActivation({ provider: 'spawn', parent,
     label: 'Group member report', prompt: prompt(childPrompt).content, delivery: 'caller', signal: t.signal })
-  const definition = agent => f.root.tools.definitions(agent).find(def => def.name === 'load_skill')
+  const definition = agent => f.root.tools.getAll(agent).find(def => def.name === 'load_skill')
   const read = async (agent, tool = definition(agent)) => ({
     offered: definition(agent)?.name,
     catalog: f.team.skillCalls.catalog(agent.id).text,
@@ -723,7 +725,7 @@ test('source round 2 AW-6 nested ACP replay recognizes its own delegated input a
     assert.ok(requests.every(row => !sentText(row).includes('use the skill manual-one')))
     assert.deepEqual(activity(child), [marker.name])
     const raw = child.session.deriveMessages()
-    assert.ok(raw.some(row => textOf(row) === childPrompt))
+    assert.ok(raw.some(row => row.source?.kind === 'agent-message' && row.content[1]?.text === childPrompt))
     const replay = (agent, messages, capture = agent.session) => JSON.stringify(replayBlocks(
       f.team.skillCalls.project({ sessionId: agent.id, messages },
         { catalog: false, session: capture, historyOnly: true }).messages,

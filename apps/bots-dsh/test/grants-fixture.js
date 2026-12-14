@@ -1,13 +1,17 @@
+import { enterSession } from './session-fixture.mjs'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
+import * as tokenAuthentication from '@deepseek-ai/dsh-host-authentication-token'
+import DeviceHub from '@deepseek-ai/dsh-device-hub'
 import * as connectionPlugin from '@deepseek-ai/dsh-client-connection'
 import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
 import { PermissionPresetService } from '@deepseek-ai/dsh-permission-presets'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import * as persistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
@@ -15,9 +19,8 @@ import { Storage } from '@deepseek-ai/dsh-storage'
 import * as storageDomain from '@deepseek-ai/dsh-storage-domain'
 import * as storageJson from '@deepseek-ai/dsh-storage-json'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
-import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as nativeExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import * as bash from '@deepseek-ai/dsh-tool-bash'
-import * as directoryTool from '@deepseek-ai/dsh-tool-working-directory'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
 import { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 import { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
@@ -44,13 +47,17 @@ async function pinnedConnection(ctx, home) {
   })
   await ctx.plugin(connectionPlugin, { trustedHosts: ['127.0.0.1:7700'] })
   const connection = ctx.get('connection')
-  const url = new URL(connection.authenticatedUrl(DOMAIN))
+  await ctx.plugin(DeviceHub, {})
+  await ctx.plugin(tokenAuthentication, {})
+  const entries = []
+  ctx.emit(ctx.webServer, 'webserver/entry-url', DOMAIN, entries)
+  const url = new URL(entries.find(entry => entry.open).url)
   const response = new Map()
-  connection.authorizeIndex({ url: url.pathname + url.search, method: 'GET',
+  await ctx.waterfall(ctx.webServer, 'webserver/request', { url: url.pathname + url.search, method: 'GET',
     headers: { host: url.host } }, {
     writeHead(code, headers) { response.set('code', code); response.set('headers', headers) },
     end() {},
-  })
+  }, () => assert.fail('login was not handled'))
   assert.equal(response.get('code'), 303)
   const cookie = [response.get('headers')['set-cookie']].flat()[0].split(';')[0]
   assert.ok(cookie)
@@ -118,7 +125,7 @@ export async function bench(t, options = {}) {
   // The persistent executor only needs a registered backend to mount. The test never runs it.
   ctx.provide('terminals', {})
   ctx.provide('sessionTitle', { rename: async () => {} })
-  for (const plugin of [SessionStore, SessionProjectionRegistry, SystemPrompt, ApprovalService,
+  for (const plugin of [SessionStore, MemorySessionDataService, SessionProjectionRegistry, SystemPrompt, ApprovalService,
     ToolsService, nativeExecutor]) await ctx.plugin(plugin)
   await ctx.plugin(PermissionPresetService, { presets: {
     'read-only': { sandbox: 'read-only', approval: 'ask' },
@@ -129,7 +136,6 @@ export async function bench(t, options = {}) {
   await ctx.inject(['tools'], child => { agentParent = child })
   await ctx.plugin(WorkingDirectoryService, { defaultDirectory: folder })
   await ctx.plugin(bash, { enableRunInBackground: false })
-  await ctx.plugin(directoryTool)
 
   const wd = ctx.get('workingDirectory')
   const sessions = ctx.get('sessions')
@@ -270,7 +276,7 @@ export async function bench(t, options = {}) {
     header: { config }, reason: 'epoch',
   })
   function open(id, { cwd = folder, model = ROUTE } = {}) {
-    const session = sessions.create(id, { meta: { cwd } })
+    const session = enterSession(sessions, id, { meta: { cwd } })
     const agent = { id, session, status: 'idle', inbox: { nextStep: [], nextTurn: [] },
       inject() {}, followup() {}, steer() {}, whenIdle: async () => {},
       runMaintenance: run => run(AbortSignal.timeout(3000)),
@@ -322,7 +328,7 @@ export async function bench(t, options = {}) {
     if (typeof input === 'string') {
       try { input = JSON.parse(input) } catch { input = undefined }
     }
-    const exec = { agent: request.agent, name: tool, callId: key, arguments: input,
+    const exec = { agent: request.agent, definition: ctx.get('tools').get(tool, request.agent), name: tool, callId: key, arguments: input,
       signal: abort.signal }
     const body = () => approval.request(request)
     const answer = dispatch ? ctx.waterfall('tools/execute', exec, body) : body()

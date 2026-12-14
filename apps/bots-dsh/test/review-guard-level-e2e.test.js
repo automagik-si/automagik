@@ -1,3 +1,4 @@
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 // The real ACP adapter, Bots guard and DSH tool executor. Only the model steps and
 // the agent at the other end of stdio are driven by the fixture.
 import assert from 'node:assert/strict'
@@ -9,9 +10,9 @@ import { runInNewContext } from 'node:vm'
 import { Context } from '@deepseek-ai/cordis'
 import { createAssistantMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import { apply as applyAcp } from '../../acp-dsh/index.js'
 import { AGENTS } from '../../acp-dsh/src/host/agents.js'
@@ -51,11 +52,11 @@ function replayCard(opening, closed) {
   }
   runInNewContext(bundle, {
     TextEncoder, TextDecoder,
-    window: { __ModuleLoader__: { load: ({ factory }) => { client = factory(name => platform[name]) } } },
+    window: { __ModuleLoader__: { load: ({ factory }) => { client = factory(name => platform[name.replace(/\/client$/, '')]) } } },
   })
   let card
   client.apply({
-    remote: { $host: {} }, plugin() {},
+    remote: { $host: {} }, plugin() {}, on() {},
     slots: { inject: (_slot, install) => install(), register: (_options, view) => { card = view } },
   })
   const call = opening.data
@@ -66,7 +67,7 @@ function replayCard(opening, closed) {
     content: result.message.content, meta: result.meta, isError: result.message.isError, subCalls: [] }
   return textOf(element(card, {
     node: { data: { root: block } }, t: key => key, useContextMenu: () => ({ getTriggerProps: () => ({}) }),
-    useHostInfo: pick => pick({}), renderSlot: (_name, _props, options) => options.fallback,
+    usePresentation: pick => pick({ mode: 'full' }), useHostInfo: pick => pick({}), renderSlot: (_name, _props, options) => options.fallback,
     useDisclosure: () => ({ expanded: true, toggle() {} }),
   }))
 }
@@ -76,8 +77,8 @@ async function world(t, { manual = false, guard = true, attempt, replaceSessionO
   const tracePath = join(dir, 'agent.jsonl')
   const ctx = new Context()
   const sessionId = 'solver-2132'
-  const session = Session.create(sessionId, undefined, { version: 4, id: sessionId, createdAt: 0, isSeeded: false, cwd: dir })
-  const agent = { id: sessionId, session, status: 'idle' }
+  const session = createSession(sessionId, undefined, { version: 4, id: sessionId, createdAt: 0, isSeeded: false, cwd: dir })
+  const agent = { id: sessionId, session, status: 'idle', model: { current: () => MODEL } }
   const approval = {
     effectivePolicy: () => manual ? 'ask' : 'never',
     overrideOf: () => 'ask',
@@ -112,7 +113,7 @@ async function world(t, { manual = false, guard = true, attempt, replaceSessionO
   t.after(async () => {
     adapter?.dispose()
     await scope.dispose()
-    await ctx.root.fiber.dispose()
+    await ctx[Symbol.for('cordis.root')].fiber.dispose()
     await team.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
@@ -123,7 +124,7 @@ async function world(t, { manual = false, guard = true, attempt, replaceSessionO
     const awaitApprovals = adapter.backchannel.awaitApprovals.bind(adapter.backchannel)
     adapter.backchannel.awaitApprovals = async (...args) => {
       await awaitApprovals(...args)
-      registeredSession = Session.create(sessionId, undefined, session.header)
+      registeredSession = createSession(sessionId, undefined, session.header)
     }
   }
   const fake = adapter.agents.get('acp-fake')
@@ -210,15 +211,13 @@ async function world(t, { manual = false, guard = true, attempt, replaceSessionO
     const message = createAssistantMessage({ content: blocks, source: MODEL })
     session.append('assistant/message', { turn: 1, step: 1, stream: [], message }, { surfaceOp: 'append' })
     messages.push(message)
-    const toolSet = await ctx.tools.resolve({ agent, modelSelection: MODEL, signal: t.signal })
-    try {
-      const batch = await ctx.tools.execute({
-        calls: [{ id: call.id, name: call.name, arguments: call.arguments }], agent, signal: t.signal, toolSet, log: { turn: 1, step: 1 },
-      })
-      const result = batch.results[0].result
-      messages.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: result.content })
-      return call.id
-    } finally { toolSet.dispose() }
+    const toolStep = ToolStep.capture(ctx.tools, agent)
+    const batch = await ctx.tools.execute({
+      calls: [{ id: call.id, name: call.name, arguments: call.arguments }], agent, signal: t.signal, toolStep, log: { turn: 1, step: 1 },
+    })
+    const result = batch.results[0].result
+    messages.push({ role: 'tool', toolCallId: call.id, source: { kind: 'tool', callId: call.id }, content: result.content })
+    return call.id
   }
   const trace = () => readFileSync(tracePath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   const stopOf = callId => rt.stopsView().find(stop => stop.calls.some(call => call.sessionId === sessionId && call.callId === callId))
@@ -299,7 +298,7 @@ for (const [label, prompt, command] of [['E6', 'late-command', 'touch late-2132'
     const w = await world(t, { guard: false })
     const callId = await w.execute(prompt)
     assert.equal(w.live().toolIds.get(callId), w.trace().find(event => event.event === 'own-tool-ran')?.toolCallId)
-    const replay = Session.create(w.session.id, JSON.parse(JSON.stringify(w.session.snapshotEvents())), w.session.header)
+    const replay = createSession(w.session.id, JSON.parse(JSON.stringify(w.session.snapshotEvents())), w.session.header)
     const opening = replay.snapshotEvents().find(row => row.type === 'tool/call' && row.data.callId === callId)
     const closed = replay.snapshotEvents().find(row => row.type === 'tool/result' && row.data.message.toolCallId === callId)
     const args = JSON.parse(opening.data.arguments)

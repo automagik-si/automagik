@@ -6,9 +6,9 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { AGENTS } from '../src/host/agents.js'
 import { chatProfileModesFor } from '../src/host/codex-chat-profiles.js'
@@ -46,13 +46,13 @@ async function world(t, { env = {}, own = false, level = 'read-only' } = {}) {
   const adapter = new AcpAdapter(ctx, new Map([[PROVIDER, spec]]), { dshTools: () => false, ownMode: () => () => current.own, fileDrainMs: 300 })
   let scopes
   await ctx.plugin({ name: 'file-test-agents', inject: ['tools'], apply(child) { scopes = child } })
-  const session = Session.create('chat', undefined, { version: 4, id: 'chat', createdAt: 0, isSeeded: false, cwd: join(root, 'ws') })
-  const agent = { id: 'chat', session, status: 'idle' }, scope = createScope(scopes, agent)
+  const session = createSession('chat', undefined, { version: 4, id: 'chat', createdAt: 0, isSeeded: false, cwd: join(root, 'ws') })
+  const agent = { id: 'chat', session, status: 'idle', model: { current: () => ({ provider: PROVIDER }) } }, scope = createScope(scopes, agent)
   agent.ctx = scope.ctx; agents.set('chat', agent); adapter.registerMirror(agent)
   session.append('turn/start', { turn: 1 }); session.append('step/start', { turn: 1, step: 1 })
   const { name, description, parameters } = adapter.tool
   session.append('request/header', { header: { config: { provider: PROVIDER, model: 'default' }, tools: [{ name, description, parameters }] } })
-  t.after(async () => { adapter.dispose(); scope.dispose(); await ctx.root.fiber.dispose(); rmSync(root, { recursive: true, force: true }) })
+  t.after(async () => { adapter.dispose(); scope.dispose(); await ctx[Symbol.for('cordis.root')].fiber.dispose(); rmSync(root, { recursive: true, force: true }) })
   const events = () => existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
   const step = (messages, signal) => collect(adapter.stream(markAgentLoopRequest({ sessionId: 'chat', provider: PROVIDER, model: 'default', messages, signal })))
   const approveMirror = async () => {

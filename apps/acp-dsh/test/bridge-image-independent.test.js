@@ -4,7 +4,7 @@
 // DSH tools service and the attachment store. No real session, id or payload is read or copied.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import * as acp from '../src/host/acp.js'
 import { Backchannel } from '../src/host/backchannel.js'
 import { callArguments, mirrorTool } from '../src/host/tool.js'
@@ -31,7 +31,7 @@ const ACP_IMAGE = { type: 'image', data: PNG, mimeType: 'image/png' }
 // One synthetic Session with an open step, plus the services the bridge reads. The tools
 // service answers with the content this row gives it, so a row is one stub result end to end.
 function bridge({ content = [], attachments, sessionId }) {
-  const session = Session.create(sessionId)
+  const session = createSession(sessionId)
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
   session.append('request/header', {
@@ -45,8 +45,8 @@ function bridge({ content = [], attachments, sessionId }) {
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => TOOLS,
-          executable: toolName => TOOLS.find(tool => tool.name === toolName),
+          getAll: () => TOOLS,
+          get: toolName => TOOLS.find(tool => tool.name === toolName),
           execute: async ({ calls }) => {
             executed.push({ name: calls[0].name, arguments: calls[0].arguments })
             return { results: [{ callId: calls[0].id, result: { content, isError: false } }] }

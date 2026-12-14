@@ -5,13 +5,13 @@
 export const PROVIDERS = { cua: 'cua', driver: 'cua-driver' }
 export const KINDS = ['observe', 'background', 'foreground']
 
-// The macOS provider's single `cua` tool dispatches on params.method. Pure reads and
-// consent-gated selection need no lease; activate, 0.2.2-rc.1's hover, and mouseMove
+// Both native providers dispatch `cua` on method. Pure reads and
+// consent-gated selection need no lease; activate, hover, and mouseMove
 // with useSystemPointer raise an app or move the visible pointer, so they are
 // foreground; permission UI opens on the user's screen. Everything else stays in the
 // app's background.
 const CUA_OBSERVE = new Set([
-  'getCapabilities', 'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'listActions',
+  'getCapabilities', 'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'listActions', 'getActionSchema',
   'screenshot', 'permissionStatus', 'applicationIcons',
 ])
 const CUA_FOREGROUND = new Set(['activate', 'hover', 'requestPermission', 'openPermissionSettings'])
@@ -45,6 +45,7 @@ const DRIVER_BACKGROUND = new Set([
 // Classify one call. Returns undefined for a tool computer use does not own.
 // `args` is the parsed tool-call arguments object (cua: {method, params}).
 export function classify(name, args = {}) {
+  if (name === 'cua_run_code') return { provider: 'program', kind: 'observe', method: 'run' }
   if (name === 'cua') {
     const method = typeof args?.method === 'string' ? args.method : ''
     const kind = method === 'mouseMove'

@@ -1,3 +1,5 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 // RFC 0003 delivery 4, the Bot side: a Bot's team tools are what the ACP bridge offers, a
 // call raises the Bot's own DSH approval and posts, and on Auto the bridge call is refused by
 // auto-review instead of running. The bridge is simulated at its contract boundary (offer,
@@ -11,10 +13,10 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { apply as applyAutoReview } from '@deepseek-ai/dsh-experimental-auto-review'
 import { createAssistantMessage } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyToolExecutor, inject as toolExecutorInject } from '@deepseek-ai/dsh-tool-registry-native'
 import { apply } from '../index.js'
 import { install as installStops } from '../src/host/stops.js'
 import { install as installWhoRefused } from '../src/host/who-refused.js'
@@ -48,7 +50,7 @@ async function start() {
   const agents = new Map()
   const sessionOf = (id) => {
     if (!agents.has(id)) {
-      const session = Session.create(id)
+      const session = createSession(id)
       session.append('turn/start', { turn: 1 })
       session.append('step/start', { turn: 1, step: 0 })
       const calls = []
@@ -120,6 +122,8 @@ const reviewer = text => (async function* () {
 
 async function autoReviewPipeline(tool, agent, decision = 'deny') {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin({ apply: applyToolExecutor, inject: toolExecutorInject })
@@ -210,7 +214,7 @@ test('an Auto Bot\'s team tool goes through auto-review: allow runs, deny refuse
   assert.deepEqual(allow.stops(), [])
   assert.match(JSON.stringify(host.agents.get('r1')?.calls ?? []), /reviewed post/)
 
-  const denySession = Session.create('b-deny')
+  const denySession = createSession('b-deny')
   denySession.append('turn/start', { turn: 1 })
   denySession.append('step/start', { turn: 1, step: 0 })
   const deny = await autoReviewPipeline(tool, { id: 'b', session: denySession }, 'deny')

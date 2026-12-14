@@ -31,7 +31,7 @@ function start(team = TEAM) {
   const restricted = []
   const lifted = []
   let sessions = 0
-  ctx.tools.schemas = () => [...TEAM_TOOLS, 'read', 'write'].map(name => ({ name }))
+  ctx.tools.getAll = () => [...TEAM_TOOLS, 'read', 'write'].map(name => ({ name }))
   Object.assign(ctx, {
     workspaceRegistry: {
       get: id => workspaces.get(id),

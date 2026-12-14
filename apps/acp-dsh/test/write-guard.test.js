@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createToolResultMessage } from '@deepseek-ai/dsh-llm'
-import { pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { SYNTHETIC_KIND } from '../src/host/names.js'
 import { CANCELLED, GUARD_RECORD, NOT_JSON, SUPERSEDED, guardSession, isPlainJson } from '../src/host/write-guard.js'
 import { assertLoadable, bridgeHost, eventsOf, loadError, resultsOf, ticks } from './support/bridge-host.js'

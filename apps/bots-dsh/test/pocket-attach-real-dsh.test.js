@@ -68,7 +68,7 @@ async function imageRoundTrip(h, c, reopen) {
   assert.deepEqual(next.events.find(({ event }) => event.type === 'snapshot').event.rows[0].blocks,
     [{ type: 'image', block: 0, mediaType: ref.mediaType, width: 32, height: 24 }])
   const thumb = await next.request('attachment-read', { channel: 1, phone, row, block: 0 })
-  assert.equal(thumb.ok, true)
+  assert.equal(thumb.ok, true, JSON.stringify(thumb))
   assert.ok(thumb.width <= 512 && thumb.height <= 512 && Buffer.from(thumb.data, 'base64').length <= 131072)
   assert.ok(!JSON.stringify(next.events).includes('attachmentId'))
 }

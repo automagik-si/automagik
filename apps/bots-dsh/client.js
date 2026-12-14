@@ -39978,16 +39978,14 @@ function CodeStartStatus({ current, className = "cs-count" }) {
 // src/client/left-bar-width.js
 var DSH_WIDTH = 280;
 var BAR_WIDTH = 336;
-var MIN = 264;
-var MAX2 = 420;
-var WIDTH_KEY = "automagik.leftBar.width";
+var WIDTH_KEY = "dsh.layout.widths";
 var COLUMN = '[class*="_sidebarCol"]';
 var FRAME2 = '[class*="_frame"]';
 var HANDLE = '[class*="_handle"][data-side="sidebar"]';
 function keptWidth(storage) {
   try {
-    const value = Number(storage?.getItem(WIDTH_KEY));
-    return Number.isFinite(value) && value >= MIN && value <= MAX2 ? Math.round(value) : null;
+    const value = JSON.parse(storage?.getItem(WIDTH_KEY) ?? "null")?.sidebar;
+    return Number.isFinite(value) && value > 0 ? value : null;
   } catch {
     return null;
   }
@@ -39995,7 +39993,7 @@ function keptWidth(storage) {
 function widthMove({ width, kept, drawer, collapsed, dragging }) {
   if (drawer || collapsed || dragging) return 0;
   if (Math.round(width) !== DSH_WIDTH) return 0;
-  return (kept ?? BAR_WIDTH) - DSH_WIDTH;
+  return kept == null ? BAR_WIDTH - DSH_WIDTH : 0;
 }
 function installBarWidth({ doc = globalThis.document, storage = globalThis.localStorage } = {}) {
   const view = doc?.defaultView;
@@ -40050,26 +40048,12 @@ function installBarWidth({ doc = globalThis.document, storage = globalThis.local
     sized = new view.ResizeObserver(later);
     sized.observe(column);
   };
-  const released = (event) => {
-    if (!event.isTrusted || !(event.target instanceof view.Element) || !event.target.closest(HANDLE)) return;
-    view.requestAnimationFrame(() => {
-      const { shell: shell2, column } = parts();
-      if (!shell2 || !column || shell2.hasAttribute("data-sidebar-drawer") || shell2.hasAttribute("data-sidebar-collapsed")) return;
-      tried = null;
-      try {
-        storage?.setItem(WIDTH_KEY, String(Math.round(column.getBoundingClientRect().width)));
-      } catch {
-      }
-    });
-  };
-  doc.addEventListener("pointerup", released, true);
   later();
   return () => {
     if (frame) view.cancelAnimationFrame(frame);
     arrival.disconnect();
     states2.disconnect();
     sized?.disconnect();
-    doc.removeEventListener("pointerup", released, true);
   };
 }
 
@@ -50992,6 +50976,11 @@ function PermissionChoiceDock({ sessionId, useRoster, actions }) {
 }
 
 // src/shared/file-tools.js
+var DOCUMENT_RENAMES = /* @__PURE__ */ new Map([
+  ["office_convert", "document_convert"],
+  ["office_recalculate", "document_recalculate"],
+  ["office_render", "document_render"]
+]);
 var FILE_TOOLS = Object.freeze([
   "apply_patch",
   "edit",
@@ -52463,10 +52452,9 @@ function BotPanel({ pane, leaving, room: room2, overlay: overlay2, roster, actio
       className: "bt-panel",
       tabIndex: -1,
       "data-view": view,
-      // React 18 drops a boolean inert; the empty string sets the attribute.
       role: overlay2 && view === "details" ? "dialog" : void 0,
       "aria-modal": overlay2 && view === "details" && !leaving ? true : void 0,
-      inert: leaving ? "" : void 0,
+      inert: leaving || void 0,
       "aria-label": view === "browser" && bot ? t("{name}'s browser", { name: bot.name }) : view === "side" ? t("Side chat") : t("Conversation details"),
       "data-leaving": leaving || void 0,
       "aria-hidden": leaving || void 0,
@@ -58594,7 +58582,7 @@ var DESKTOP_ACCOUNT_CSS = `
 var import_react126 = require("react");
 var inject = ["sessions", "uiWorkspace", "uiConversation", "slots", "theme", "layout"];
 var LIVE_OWN = /* @__PURE__ */ new Set(["revision", "unchanged", "activity", "work", "memoryNews", "memoryReviews", "liveKey", "computerLive"]);
-var ROOM_RAIL = "div:has(+ div > div > [data-chat-flow]) > nav";
+var ROOM_RAIL = "div:has(~ [data-conversation-overscroll] > div > [data-chat-flow]) > nav";
 var ROOM_OPENING_RAIL_CSS = `
 html[data-bot-opening="rail"] ${ROOM_RAIL},
 html[data-bot-opening="first"] ${ROOM_RAIL} button[data-index="0"] { display: none !important }

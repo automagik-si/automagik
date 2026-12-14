@@ -1,7 +1,9 @@
+import { enterSession } from './session-fixture.mjs'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { ApprovalService, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { install as approvals } from '../src/host/approvals.js'
@@ -19,6 +21,7 @@ async function bench(t) {
     await ctx.fiber.dispose()
   })
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(ApprovalService)
   const approval = ctx.get('approval')
@@ -50,7 +53,7 @@ async function bench(t) {
   rt.onApproval((kind, data) => { if (kind === 'settled') settled.push(data) })
   const rows = () => rt.withdrawnView?.() ?? []
   const parent = (id = 't1', meta) => {
-    const session = sessions.create(id, { meta })
+    const session = enterSession(sessions, id, { meta })
     setApprovalPolicy(session, 'ask')
     session.append('turn/start', { turn: 1 })
     return session

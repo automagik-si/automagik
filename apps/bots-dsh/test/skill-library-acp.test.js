@@ -15,9 +15,9 @@ import { AGY_OFF_ARGS, agyWorld, unixOnly } from '../../acp-dsh/test/fixtures/ag
 import { createSystemMessage, createToolResultMessage, createUserMessage, markAgentLoopRequest, textOnlyImageText } from '@deepseek-ai/dsh-llm'
 import { DeepSeekAdapter, resolveAdapterOptions } from '@deepseek-ai/dsh-llm-deepseek'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { install, skillPart, skillTool } from '../src/host/skill-library-call.js'
-import { attestToolRegistration } from '../src/host/tool-registrations.js'
+import { registerTeamTool } from '../src/host/services.js'
 import { AGY_OFF_SKILLS_NOTICE, SKILL_NOTICE } from '../src/host/skill-message.js'
 import { callerItems } from '../src/host/caller-view.js'
 import { rowsOf } from '../src/host/pocket-chat.js'
@@ -68,7 +68,7 @@ test('Skills row 8: Antigravity OFF with exact eager proof admits only the Sessi
   const unrelated = { name: 'other_fixture_tool' }
   const executions = []
   h.services.tools = {
-    definitions: () => [tool, unrelated],
+    getAll: () => [tool, unrelated],
     async execute({ calls, agent }) {
       const [{ id, name, arguments: input }] = calls
       assert.equal(name, tool.name)
@@ -176,10 +176,10 @@ test('Skills row 8: Antigravity OFF with exact eager proof admits only the Sessi
 function fixture(t, provider, { reforks = false, earlierTurns = 0, probeTurns, addedSkills = [], worker, approvalFixture } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'skill-acp-'))
   const trace = join(dir, 'trace.ndjson')
-  const session = worker === 'subagent' ? Session.create('bot-a', undefined, {
+  const session = worker === 'subagent' ? createSession('bot-a', undefined, {
     version: 4, id: 'bot-a', createdAt: 0, isSeeded: false, origin: 'subagent', parentSession: 'fixture-parent',
-  }) : Session.create('bot-a')
-  const agent = { id: session.id, session, ctx: { tools: { register() {} } } }
+  }) : createSession('bot-a')
+  const agent = { id: session.id, session, ctx: { tools: { include() { return () => {} } } } }
   const active = new Set()
   const other = { name: 'other_fixture_tool' }
   let mode = 'automatic'
@@ -205,19 +205,17 @@ function fixture(t, provider, { reforks = false, earlierTurns = 0, probeTurns, a
   }
   install(rt)
   const tool = skillTool(rt)
-  const registration = { definition: tool }
   const tools = {
-    definitions: () => admitted ? [tool, other] : [other],
-    executable: name => (admitted ? [tool, other] : [other]).find(definition => definition.name === name),
-    view: () => ({ registrations: new Map([[tool.name, registration]]) }),
-    layers: { peek: scope => scope === agent ? { tools: new Map([[tool.name, registration]]) } : undefined },
-    execute: async ({ calls, agent: actual, toolSet, signal }) => {
+    getAll: () => admitted ? [tool, other] : [other],
+    get: name => (admitted ? [tool, other] : [other]).find(definition => definition.name === name),
+    execute: async ({ calls, agent: actual, toolStep, signal }) => {
       const { id, name, arguments: input } = calls[0]
       assert.equal(name, tool.name)
       const args = JSON.parse(input)
       offered = true
-      const selected = toolSet === undefined ? tool : toolSet.view(actual).get(name)
-      const value = await selected.execute(args, { agent: actual, callId: id, name, signal })
+      if (toolStep && !toolStep.declares(tool)) throw new Error("Skill no longer offered")
+      const selected = tool
+      const value = await selected.execute(args, { definition: selected, agent: actual, callId: id, name, signal })
       afterLoad?.(id)
       return { results: [{ callId: id, result: { content: selected.output.render(args, value), isError: false } }] }
     },
@@ -241,8 +239,9 @@ function fixture(t, provider, { reforks = false, earlierTurns = 0, probeTurns, a
   }
   if (approvalFixture) {
     const root = new Context()
+    root.provide('tools', { include() { return () => {} } })
     agent.ctx = createScope(root, agent).ctx
-    attestToolRegistration({ ctx: agent.ctx, layers: tools.layers }, tool)
+    registerTeamTool({ ctx: agent.ctx, register: () => () => {} }, tool)
     const get = rt.ctx.get
     rt.ctx.get = key => key === 'agents' ? ctx.agents : key === 'tools' ? tools : get(key)
     rt.isBotSession = id => id === agent.id
@@ -377,7 +376,7 @@ test('2083 the Antigravity task uses its own OFF route and gives the existing av
     displayReads.push(id)
     return id === 'owner-a' ? { nativeTools: true, nativeToolsAgent: 'acp-antigravity' } : undefined
   })
-  h.services.tools = { definitions: () => [skillTool(rt)] }
+  h.services.tools = { getAll: () => [skillTool(rt)] }
   const result = await chat.turn(initial)
   assert.equal(result.at(-1).reason.kind, 'stop')
   const run = h.conversation('Antigravity worker route check')
@@ -684,7 +683,7 @@ test('person-call order in the serialized native request with a late system snap
     user(earlier), createSystemMessage(late), called,
   ])
   assert.deepEqual(wire, {
-    system: leading + '\n\n' + catalogNames,
+    system: 'Superseded leading snapshot.\n\n' + leading + '\n\n' + catalogNames,
     messages: [
       { role: 'user', content: [text(earlier), text(catalogData), text(manualPrompt), text(manual.content)] },
       { role: 'system', content: [text(late)] },
@@ -705,7 +704,7 @@ test('person-call order in the serialized native request after an earlier assist
     system: leading,
     messages: [
       { role: 'user', content: [text(earlier)] },
-      { role: 'system', content: [text(updated + '\n\n' + catalogNames)] },
+      { role: 'system', content: [text(updated.trimEnd() + '\n\n' + catalogNames)] },
       { role: 'assistant', content: [text('Earlier answer remains')] },
       { role: 'user', content: [text(catalogData), text(manualPrompt), text(manual.content)] },
       { role: 'system', content: [text(late)] },
@@ -824,7 +823,7 @@ test('Skills row 3: first delivery excludes withheld history, retry and interrup
   f.active.clear()
   f.adapter.endSession(f.agent.id)
   const saved = f.agent.session
-  f.agent.session = Session.create(saved.id, JSON.parse(JSON.stringify(saved.snapshotEvents())), saved.header)
+  f.agent.session = createSession(saved.id, JSON.parse(JSON.stringify(saved.snapshotEvents())), saved.header)
   const retry = createUserMessage({ source: { kind: 'retry' }, content: [{ type: 'text', text: 'Continue plain' }] })
   await f.run([person, reply, retry], { record: [retry] })
   const replay = f.events('prompt').at(-1).text

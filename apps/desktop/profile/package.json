@@ -4,7 +4,7 @@
   "description": "The dsh profile the Automagik desktop app starts: dsh's own base and web app, its plugin market, Automagik's plugins (the Bot team, the welcome and ACP agents: Claude Code and Codex through the person's own CLIs, and Automagik Alex, the Alex models provider, inert until an Alex key is connected, from this repository) and Omni's (channels and canvases, from the Omni release omni.json pins), and dsh-subscriptions, the add-on that signs in to the plans DSH doesn't, from a reviewed fork at a pinned commit. Claude comes through DSH's own pi-ai route: a Claude Pro or Max sign-in, or an Anthropic API key.",
   "omni": {
     "addonVersions": {
-      "@goodandready/dsh-subscriptions": "0.7.21-omni.1"
+      "@goodandready/dsh-subscriptions": "0.7.21-omni.2"
     }
   },
   "dependencies": {
@@ -18,7 +18,7 @@
     "@automagik/vault-bitwarden-dsh": "*",
     "@automagik/vault-bitwarden-secrets-dsh": "*",
     "@automagik/vault-onepassword-dsh": "*",
-    "@goodandready/dsh-subscriptions": "github:automagik-genie/dsh-subscriptions#2eff034ede95c9d06ecee290517101e6419c7fee"
+    "@goodandready/dsh-subscriptions": "github:automagik-genie/dsh-subscriptions#5a446c57a69ad119440e98f704bf7b04a7334313"
   },
   "dsh": {
     "profile": {

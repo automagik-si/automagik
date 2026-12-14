@@ -1,3 +1,7 @@
+import { createSession } from './session-fixture.mjs'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 // The member wall's read fence, through DSH's real tools on a real cordis context: read,
 // read_image, grep, glob and skill. A member is refused on an owner-only path and allowed in
 // its own area; the owner, and every session while members are off, are unchanged.
@@ -9,7 +13,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
@@ -62,6 +66,8 @@ function layout() {
 async function world(t, places, { members = true, skillTool = true, cwd = places.ana } = {}) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(native)
@@ -109,14 +115,10 @@ const agentFor = (sessionId, cwd) => ({
 async function call(ctx, sessionId, cwd, name, args) {
   const agent = agentFor(sessionId, cwd)
   const signal = new AbortController().signal
-  const toolSet = await ctx.tools.resolve({ agent, signal })
-  try {
-    const batch = await ctx.tools.execute({ calls: [{ id: 'c1', name, arguments: args }], agent, signal, toolSet })
-    const { result } = batch.results[0]
-    return { error: result.isError === true, text: JSON.stringify(result) }
-  } finally {
-    toolSet.dispose?.()
-  }
+  const toolStep = ToolStep.capture(ctx.tools, agent)
+  const batch = await ctx.tools.execute({ calls: [{ id: 'c1', name, arguments: args }], agent, signal, toolStep })
+  const { result } = batch.results[0]
+  return { error: result.isError === true, text: JSON.stringify(result) }
 }
 
 // Refused by the wall itself, not by some other failure on the way: to a member a path out of
@@ -394,9 +396,9 @@ test("DSH's reads for a session after a tool's result or at a step's end are fen
   // Each emit runs in a scope of its own, as DSH's tool pipeline and agent loop do.
   const signal = new AbortController().signal
   sessionScope.run(undefined, () => ctx.emit('tools/result', { agent: agentFor('session-ana', places.ana), signal }, { isError: false }))
-  sessionScope.run(undefined, () => ctx.emit('session/event', { id: 'session-ana' }, { type: 'step/end' }))
+  sessionScope.run(undefined, () => ctx.emit('session/event', createSession('session-ana'), { type: 'step/end', seq: 0 }))
   sessionScope.run(undefined, () => ctx.emit('tools/result', { agent: agentFor('session-owner', places.owner), signal }, { isError: false }))
-  sessionScope.run(undefined, () => ctx.emit('session/event', { id: 'session-owner' }, { type: 'step/end' }))
+  sessionScope.run(undefined, () => ctx.emit('session/event', createSession('session-owner'), { type: 'step/end', seq: 0 }))
   assert.deepEqual(await Promise.all(reads), ['FS_NOT_FOUND', 'FS_NOT_FOUND', 'read', 'read'])
 })
 
@@ -456,7 +458,7 @@ async function crossWorld(t) {
     return [who, await ctx.fs.readText(target).then(() => 'read', error => error.code)]
   })))
   const result = id => ctx.emit('tools/result', { agent: agentFor(id, places.ana), signal }, { isError: false })
-  const stepEnd = id => ctx.emit('session/event', { id }, { type: 'step/end' })
+  const stepEnd = id => ctx.emit('session/event', createSession(id), { type: 'step/end', seq: 0 })
   const as = (id, work) => sessionScope.run({ sessionId: id }, work)
   return { ctx, places, reads, result, stepEnd, as }
 }

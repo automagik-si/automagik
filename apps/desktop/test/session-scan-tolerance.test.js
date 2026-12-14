@@ -6,9 +6,9 @@
 //
 // These tests run against the real pinned package bytes, not stand-ins:
 // fixtures/session-scan-tolerance/persistence-jsonl.js is the unmodified lib/index.js of
-// @deepseek-ai/dsh-session-persistence-jsonl 0.2.2-rc.2 (the carried patch's target, pinned by
+// @deepseek-ai/dsh-session-persistence-jsonl 0.3.0-rc.2 (the carried patch's target, pinned by
 // sha256 in runtime/patches/patches.json), and workspace.js is the unmodified lib/index.js of
-// @deepseek-ai/dsh-workspace 0.2.2-rc.2 (MIT; LICENSE beside them). Each test applies the carried
+// @deepseek-ai/dsh-workspace 0.3.0-rc.2 (MIT; LICENSE beside them). Each test applies the carried
 // patch to the bytes npm installs, imports the patched listing, and runs it on a synthetic
 // sessions tree made in this file. The unpatched listing is the fail-before control and throws on
 // the same tree; the patched one skips and reports each bad folder, returns the valid snapshot,
@@ -39,8 +39,8 @@ const FIXTURE = join(HERE, 'fixtures', 'session-scan-tolerance')
 const PERSIST_FIXTURE = join(FIXTURE, 'persistence-jsonl.js')
 const WORKSPACE_FIXTURE = join(FIXTURE, 'workspace.js')
 const LICENSE = join(FIXTURE, 'LICENSE')
-const DSH = '0.2.2-rc.2'
-const VERSION = '0.2.2-rc.2'
+const DSH = '0.3.0-rc.2'
+const VERSION = '0.3.0-rc.2'
 const PATCH = 'session-scan-tolerance.patch'
 const PERSIST = '@deepseek-ai/dsh-session-persistence-jsonl'
 const WORKSPACE = '@deepseek-ai/dsh-workspace'
@@ -50,8 +50,8 @@ const SESSION = 'valid-one'
 const BACKUP = `${SESSION}.backup-20260101T000000`
 const STRAY = 'notes.jsonl'
 // The workspace module is unchanged glue, so it has no patches.json entry; this pins the copy
-// the activation test reads to the same published 0.2.2-rc.2 bytes.
-const WORKSPACE_SHA256 = '8964c54f3c3f2fd79ed92e5fb1413d84ba80272c4eb984677aaf70bf4d687848'
+// the activation test reads to the same published 0.3.0-rc.2 bytes.
+const WORKSPACE_SHA256 = 'cfdcbf33f6b672a99d07447db36b7bb6a6eb18848813ba4854f4ed9a5b11cda5'
 // The cordis stand-in registers Service.init under this key; the registry fixture extends it.
 const SERVICE_INIT = Symbol.for('automagik.test.serviceInit')
 
@@ -104,6 +104,7 @@ const STUBS = {
     'export const createSessionFormatCatalogWithChildren = () => sessionFormatCatalog',
     '',
   ].join('\n'),
+  '@deepseek-ai/dsh-session-store': 'export function validateSessionLog() { throw new Error("unexpected replay") }',
   '@deepseek-ai/dsh-session': [
     'export const SESSION_FORMAT_VERSION = 4',
     'export const KNOWN_SESSION_EVENT_TYPES = new Set()',
@@ -344,7 +345,7 @@ function snapshotTree(root) {
   return files
 }
 
-test('patches.json pins the real 0.2.2-rc.2 listing to the desktop runtime', () => {
+test('patches.json pins the real 0.3.0-rc.2 listing to the desktop runtime', () => {
   const patch = entryOf(PATCH)
   assert.equal(patch.dsh, DSH)
   assert.equal(readJson(join(APP, 'runtime', 'package.json')).dependencies['@deepseek-ai/dsh'], DSH)
@@ -359,16 +360,16 @@ test('patches.json pins the real 0.2.2-rc.2 listing to the desktop runtime', () 
   assert.match(file.after, /^[0-9a-f]{64}$/)
   assert.notEqual(file.before, file.after)
   assert.equal(sha256(readFileSync(PERSIST_FIXTURE)), file.before, 'the persistence fixture must be the exact file the entry was made against')
-  assert.equal(sha256(readFileSync(WORKSPACE_FIXTURE)), WORKSPACE_SHA256, 'the workspace fixture must be the pinned 0.2.2-rc.2 bytes')
+  assert.equal(sha256(readFileSync(WORKSPACE_FIXTURE)), WORKSPACE_SHA256, 'the workspace fixture must be the pinned 0.3.0-rc.2 bytes')
   assert.match(readFileSync(LICENSE, 'utf8'), /^MIT License\n/)
   const text = readFileSync(join(PATCHES, PATCH), 'utf8')
   assert.ok(text.startsWith(`--- a/${PERSIST}/${FILE}\n+++ b/${PERSIST}/${FILE}\n`), text.slice(0, 120))
   assert.ok(text.includes('+\tskippedPaths = /* @__PURE__ */ new Set();'), 'the patch adds the per-instance skipped set')
   assert.ok(text.includes('+function warnSkippedSession(kind, path, error) {'), 'the patch adds the one-line reporter')
-  assert.ok(text.includes('this.warnSkipped("session folder", dirname(selected.sourcePath), error ?? "no readable session header");'), 'the header stage reports the skipped folder')
-  assert.ok(text.includes('+\t\t\tskipFlatFiles: true,\n+\t\t\tonUnreadable: () => {'), 'the root encoding check skips only a flat file and an unreadable folder')
-  assert.ok(text.includes('+\t\tif (unreadable) this.rootEncodingCheck = void 0;'), 'a root check that skipped a folder is never cached')
-  assert.ok(text.includes('+\t\t\tconst children = async () => (await this.listArtifacts(signal, { strict: true })).filter('), 'the migration child catalog lists strictly')
+  assert.ok(text.includes('this.warnSkipped("session folder", dirname(selected.sourcePath), outcome.value.error ?? "no readable session header");'), 'the header stage reports the skipped folder')
+  assert.ok(text.includes('this.listGenerations(void 0, { onUnreadable: () => { unreadable = true; } });'), 'the root encoding check skips only a flat file and an unreadable folder')
+  assert.ok(text.includes('+\t\t\tif (unreadable) this.rootEncodingCheck = void 0;'), 'a root check that skipped a folder is never cached')
+  assert.ok(text.includes('+\t\t\tconst children = async () => (await this.listArtifacts(signal, { strict: true })).artifacts.filter('), 'the migration child catalog lists strictly')
   assert.ok(text.includes('session backups belong outside the sessions tree, in session-backups/'), 'the skip warning points backups outside the tree')
 })
 
@@ -468,7 +469,7 @@ test('a duplicate session id keeps the copy first in sorted path order, whatever
     const persistence = await openPersistence(runtime.persist, sessions, `patched-order-${tag}`)
     const listGenerations = persistence.listGenerations.bind(persistence)
     persistence.listGenerations = async (...args) => order(await listGenerations(...args))
-    const { value: artifacts, warnings } = await withWarnings(() => persistence.listArtifacts())
+    const { value: { artifacts }, warnings } = await withWarnings(() => persistence.listArtifacts())
     assert.equal(artifacts.length, 1, tag)
     assert.ok(artifacts[0].path.includes(keptKey) && !artifacts[0].path.includes(otherKey), `${tag}: ${artifacts[0].path}`)
     assert.equal(warnings.length, 1, tag)

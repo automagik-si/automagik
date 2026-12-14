@@ -107,7 +107,7 @@ function world(t, { platform = 'linux', agentEnv = {}, config = {}, deps = {}, h
   const session = { id: 's1', header: { cwd: dir }, append: () => ({ seq: 1 }) }
   const agent = {
     session, model: { current: () => ({ provider: ID, model: 'default' }) }, options: { provider: ID },
-    status: 'idle', ctx: { tools: { register: () => () => {} } },
+    status: 'idle', ctx: { tools: { include: () => () => {} } },
   }
   const ctx = {
     logger: { warn: line => logs.push(line), info: line => logs.push(line) },

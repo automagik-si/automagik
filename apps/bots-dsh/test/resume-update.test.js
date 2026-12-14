@@ -953,6 +953,13 @@ async function slowCancellation(t, failReplay) {
   assert.equal(outcome('input'), 'pending')
   assert.equal(outcome('delivery'), 'pending')
   if (failReplay) {
+    // 0.3 returns unopened claims directly to the inbox before turn/end.
+    // Fail both that write and the host fallback, keeping the durable claim.
+    const splice = agent.inbox.splice.bind(agent.inbox)
+    t.mock.method(agent.inbox, 'splice', (target, start, count, items) => {
+      if (items.some(item => item.id === input.id || item.source.exchangeId === exchangeId)) throw new Error('fixture inbox write failed')
+      return splice(target, start, count, items)
+    })
     const followup = agent.followup.bind(agent)
     t.mock.method(agent, 'followup', message => {
       if (message.id === input.id || message.source?.exchangeId === exchangeId) throw new Error('fixture replay failed')
@@ -1039,8 +1046,11 @@ for (const recovery of ['notUpdated', 'boot']) {
     } else {
       b.verdict('notUpdated', answer.requestId)
       await continuing.promise
-      await until(() => b.delivered.some(args => args.exchangeId === id && args.resent)).catch(reportLoop(t, b))
-      assert.equal(messagesOf(b, 'chat')().some(message => message.source.exchangeId === id), false)
+      // The interrupted turn returns the report to the same inbox. Resending it
+      // through the host here would deliver that report twice.
+      const pending = [...agent.inbox.nextTurn, ...agent.inbox.nextStep, ...messagesOf(b, 'chat')()]
+      assert.equal(pending.filter(message => message.source.exchangeId === id).length, 1)
+      assert.equal(b.delivered.some(args => args.exchangeId === id && args.resent), false)
       const summary = () => readUpdateRecovery(join(home, 'profiles', 'web'), b.rt.selfUpdateStatus().run)
       await until(() => summary()?.complete === true).catch(reportLoop(t, b))
       assert.deepEqual(summary().items.filter(item => item.kind === 'delivery'),
@@ -1060,9 +1070,9 @@ for (const recovery of ['notUpdated', 'boot']) {
     }
     await recovering.rt.flushUpdateNotes()
     assert.equal(messages().filter(message => message.source.exchangeId === id).length, 1)
-    assert.equal(recovering.delivered.filter(args => args.exchangeId === id && args.resent).length, 1)
+    assert.equal(recovering.delivered.filter(args => args.exchangeId === id && args.resent).length, recovery === 'boot' ? 1 : 0)
     const records = readFileSync(join(home, 'wake.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
-    assert.equal(records.filter(item => item.id === id && item.event === 'attempt').length, 1)
+    assert.equal(records.filter(item => item.id === id && item.event === 'attempt').length, recovery === 'boot' ? 1 : 0)
   })
 }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AgentRun } from '../src/host/acp.js'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { Backchannel } from '../src/host/backchannel.js'
@@ -11,15 +11,15 @@ import { TOOL_NAME } from '../src/host/tool.js'
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
 
 function dshHost(t, { toolsOn = true, refresh = 'fork' } = {}) {
-  const session = Session.create('mcp-permission-probe')
+  const session = createSession('mcp-permission-probe')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
   const asked = []
-  const agent = { session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { session, ctx: { tools: { include: () => () => {} } } }
   const ctx = {
     agents: { get: () => agent, turnBoundaryOf: () => ({ lastTurn: 1 }) },
     get: name => {
-      if (name === 'tools') return { definitions: () => [], executable: () => undefined }
+      if (name === 'tools') return { getAll: () => [], executable: () => undefined }
       if (name === 'approval') return {
         effectivePolicy: () => 'ask',
         request: async request => { asked.push(request); return 'allowed-once' },

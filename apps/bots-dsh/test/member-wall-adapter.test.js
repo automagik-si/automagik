@@ -1,3 +1,6 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -10,7 +13,7 @@ import { agentEvents } from '@deepseek-ai/dsh-agent'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import * as toolFs from '@deepseek-ai/dsh-tool-fs'
 import * as adapter from '../../multiuser-dsh/index.js'
 import { provideBotSessions } from '../src/host/bot-sessions.js'
@@ -76,6 +79,8 @@ async function world(t, {
     sharedReadRoots: [shared], denyReadRoots: [dshHome], botsRoot: bots, botDenyRoots: [gate], ...config({ root, record }),
   })
 
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(native)
@@ -108,15 +113,11 @@ async function world(t, {
   const requestTool = async (id, name, args) => {
     const subject = agent(id)
     const signal = new AbortController().signal
-    const toolSet = await ctx.tools.resolve({ agent: subject, signal })
-    try {
-      const { results } = await ctx.tools.execute({
-        calls: [{ id: 'fixture-tool', name, arguments: args }], agent: subject, signal, toolSet,
-      })
-      return results[0].result
-    } finally {
-      toolSet.dispose?.()
-    }
+    const toolStep = ToolStep.capture(ctx.tools, subject)
+    const { results } = await ctx.tools.execute({
+      calls: [{ id: 'fixture-tool', name, arguments: args }], agent: subject, signal, toolStep,
+    })
+    return results[0].result
   }
   const read = (id, file) => requestTool(id, 'read', { file_path: file })
   const seed = (sessions, version = 2, file = record, recordInstance = instance) => {

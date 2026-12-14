@@ -1,16 +1,16 @@
---- a/@deepseek-ai/dsh-client-connection/lib/index.js
-+++ b/@deepseek-ai/dsh-client-connection/lib/index.js
-@@ -271,0 +272,6 @@
+--- a/@deepseek-ai/dsh-host-authentication-token/lib/index.js
++++ b/@deepseek-ai/dsh-host-authentication-token/lib/index.js
+@@ -12,0 +13,6 @@
 +/** Where dsh web records this process's launch URL for a client that lost the printed one. */
 +function launchUrlFile() {
 +	const home = process.env.DSH_HOME?.trim();
 +	if (home === void 0 || home === "") return "~/.dsh/launch-url";
 +	return `${home.replace(/[\\/]+$/u, "")}/launch-url`;
 +}
-@@ -348 +354 @@
+@@ -150 +156 @@
 -	const attributes = `${name}=${value}; Max-Age=${String(maxAgeSeconds)}; Path=/; Expires=${new Date(expiresAt).toUTCString()}; HttpOnly; SameSite=Strict`;
 +	const attributes = `${name}=${value}; Max-Age=${String(maxAgeSeconds)}; Path=/; Expires=${new Date(expiresAt).toUTCString()}; HttpOnly; SameSite=Lax`;
-@@ -576 +582,3 @@
+@@ -465 +471,3 @@
 -		res.end(req.method === "HEAD" ? void 0 : "dsh web authentication required; reopen the URL printed by dsh web.\n");
 +		const location = launchUrlFile();
 +		res.end(req.method === "HEAD" ? void 0

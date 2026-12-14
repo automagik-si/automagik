@@ -1,7 +1,8 @@
 // #2056 (RFC 0048, delivery 1): the Solver's "unreviewed" mark. The host dates a Solver's work
 // calls and its reviewer's verdicts per request and marks each delivery with what it saw. It
 // grants and refuses nothing.
-import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import assert from 'node:assert/strict'
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -147,7 +148,7 @@ function bench(t) {
       create: async options => ({ sessionId: options.sessionId ?? `s${++created}` }),
       resolveAgent: async (sessionId) => {
         if (!agents.has(sessionId)) {
-          const session = sessions.get(sessionId) ?? Session.create(sessionId, [], {
+          const session = sessions.get(sessionId) ?? createSession(sessionId, [], {
             version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: Date.now(), isSeeded: false,
           })
           sessions.set(sessionId, session)
@@ -166,7 +167,7 @@ function bench(t) {
   let route
   const loadPlugin = () => {
     ctx = fakeContext({ services })
-    ctx.tools.schemas = () => ['bash', 'read', 'write', 'edit'].map(name => ({ name }))
+    ctx.tools.getAll = () => ['bash', 'read', 'write', 'edit'].map(name => ({ name }))
     ctx.tools.view = () => ({ restrictableNames: new Set(['bash', 'read', 'write', 'edit']), knownNames: new Set(['bash', 'read', 'write', 'edit']) })
     Object.assign(ctx, props)
     const register = ctx.connection.fetch.register
@@ -532,7 +533,7 @@ test('a subagent under the Solver\'s own chat dates its work; a group Session, a
   planReply(bot, ada)
   await step()
   const childId = 'child-of-solver'
-  sessions.set(childId, Session.create(childId, [], {
+  sessions.set(childId, createSession(childId, [], {
     version: SESSION_FORMAT_VERSION, id: childId, createdAt: Date.now(), cwd: '/tmp', parentSession: bot.id, origin: 'subagent', isSeeded: false,
   }))
   assert.equal(await guard({ name: 'bash', arguments: { command: 'make' }, agent: { id: childId } }), 'ran')

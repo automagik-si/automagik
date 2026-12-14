@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { browserAuth } from '../../desktop/test/browser-auth.mjs'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -381,61 +381,12 @@ test('verifies the actual 401 from the carried DSH connection patch', async t =>
     fs.writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, type: 'module', ...fields }))
     return dir
   }
-  const pin = { version: '0.2.2-rc.2' }
+  const pin = { version: '0.3.0-rc.2' }
   writePackage('@deepseek-ai/dsh', pin)
-  const connectionDir = writePackage('@deepseek-ai/dsh-client-connection', pin)
+  const connectionDir = writePackage('@deepseek-ai/dsh-host-authentication-token', pin)
   const connectionFile = join(connectionDir, 'lib', 'index.js')
   fs.mkdirSync(join(connectionDir, 'lib'))
   fs.copyFileSync(new URL('test/fixtures/client-connection-cookie-lax/index.js', desktop), connectionFile)
-
-  // Use the dependency stubs from desktop/test/web-launch-token.test.js.
-  const stubs = {
-    '@deepseek-ai/schemastery': [
-      'const chain = () => {',
-      '  const callable = () => chain()',
-      '  callable.min = () => callable',
-      '  callable.max = () => callable',
-      '  callable.default = value => value',
-      '  return callable',
-      '}',
-      'export default {',
-      '  object: shape => Object.assign(() => shape, { default: value => value }),',
-      '  array: () => chain(),',
-      '  natural: () => chain(),',
-      '  number: () => chain(),',
-      '  string: () => chain(),',
-      '  boolean: () => chain(),',
-      '  transform: schema => schema,',
-      '}',
-      '',
-    ].join('\n'),
-    '@deepseek-ai/dsh-credentials': [
-      'export const credentialKey = (namespace, key) => `${namespace}:${key}`',
-      '',
-    ].join('\n'),
-    '@deepseek-ai/cordis': [
-      'export class Service {',
-      '  constructor(ctx, name) {',
-      '    this.ctx = ctx',
-      '    if (name !== undefined) ctx[name] = this',
-      '  }',
-      '}',
-      '',
-    ].join('\n'),
-    '@deepseek-ai/dsh-scope': [
-      'export const createScope = (owner, key) => ({ ctx: owner, dispose: async () => {} })',
-      '',
-    ].join('\n'),
-    zod: [
-      'const chain = new Proxy(function () {}, { get: () => chain, apply: () => chain })',
-      'export const z = chain',
-      '',
-    ].join('\n'),
-  }
-  for (const [name, source] of Object.entries(stubs)) {
-    const dir = writePackage(name, { version: '0.0.0-test', main: 'index.js' })
-    fs.writeFileSync(join(dir, 'index.js'), source)
-  }
 
   const desktopPatches = new URL('runtime/patches/', desktop)
   const patch = 'client-connection-cookie-lax.patch'
@@ -448,18 +399,8 @@ test('verifies the actual 401 from the carried DSH connection patch', async t =>
   fs.copyFileSync(new URL(patch, desktopPatches), join(patches, patch))
   patchRuntime(modules, patches)
 
-  const { apply } = await import(pathToFileURL(connectionFile).href)
+  const connection = browserAuth(fs.readFileSync(connectionFile, 'utf8'))
   const { host } = new URL(address)
-  const webServer = { protocol: 'http:', host, register() {} }
-  const ctx = {
-    root: {},
-    credentials: { async modifyRecord(key, modify) { return await modify(undefined) } },
-    get(name) { return name === 'webServer' ? webServer : undefined },
-    effect() { return () => {} },
-    inject() {},
-    on() {},
-  }
-  await apply(ctx, {})
   const home = join(root, 'dsh')
   fs.mkdirSync(home)
   const previousHome = process.env.DSH_HOME
@@ -469,7 +410,7 @@ test('verifies the actual 401 from the carried DSH connection patch', async t =>
     else process.env.DSH_HOME = previousHome
   })
   const response = {}
-  ctx.connection.authorizeIndex({ url: '/', method: 'GET', headers: { host } }, {
+  connection.authorizeIndex({ url: '/', method: 'GET', headers: { host } }, {
     writeHead(status, headers) { Object.assign(response, { status, headers }) },
     end(body) { response.body = body },
   })

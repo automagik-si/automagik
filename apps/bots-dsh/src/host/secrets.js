@@ -3701,7 +3701,7 @@ export function install(rt) {
       try {
         const result = await nestedCalls.run(nested, () => ctx.tools.execute({
           calls: [{ id: callId, name: tool, arguments: JSON.stringify({ description: args.command, command: args.command }) }],
-          agent: exec.agent, signal: exec.signal, toolSet: exec.toolSet,
+          agent: exec.agent, signal: exec.signal, toolStep: exec.toolStep,
         }))
         return result.results[0].result.content.map(block => block.type === 'text' ? block.text : '').join('\n')
       } finally { nested.open = false }
@@ -3831,7 +3831,7 @@ export function install(rt) {
     if (!shellTool(exec.name) || typeof exec.arguments?.command !== 'string') return next()
     // The execute waterfall runs before DSH's final tool lookup. Use the same
     // lookup to avoid reading a key for a command its tool scope cannot run.
-    const shellAdmitted = () => ctx.tools?.executable?.(exec.name, exec.agent, exec.toolSet) !== undefined
+    const shellAdmitted = () => exec.definition !== undefined && ctx.tools?.get?.(exec.name, exec.agent) === exec.definition
     if (!shellAdmitted()) return next()
     const command = exec.arguments.command
     const nested = nestedCalls.getStore()

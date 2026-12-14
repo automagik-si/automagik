@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply } from '../index.js'
 import { mailSecretName } from '../src/host/connectors/mail/presets.js'
 import { createSecretStore } from '../src/host/secret-store.js'
@@ -98,7 +98,7 @@ async function fixture(t, { name = 'NAMED_KEY', installed = true, on = true, leg
     commands.push(args.command)
     const prepare = ctx.listeners.get('tools/execute').find(listener => listener.name === 'prepareNamedShell')
     const redact = ctx.listeners.get('tools/execute').find(listener => listener.name === 'redactToolResult')
-    const exec = { name: call.name, callId: call.id, agent, arguments: args, signal }
+    const exec = { name: call.name, definition: ctx.tools.get(call.name, agent), callId: call.id, agent, arguments: args, signal }
     const result = await prepare(exec, () => redact(exec, () => {
       const secret = shell.env(exec)['DSH_SECRET_' + name]
       assert.equal(secret === value, true)
@@ -190,7 +190,7 @@ test('task and subagent follow the opening conversation', async t => {
     'legacy-task': { from: main },
   }
   for (const [id, parentSession] of [['main-child', 'main-task'], ['other-child', 'other-task']]) {
-    const session = Session.create(id, undefined, { version: 4, id, createdAt: 1, isSeeded: false, origin: 'subagent', parentSession })
+    const session = createSession(id, undefined, { version: 4, id, createdAt: 1, isSeeded: false, origin: 'subagent', parentSession })
     h.agents.set(id, { id, session })
   }
   for (const sessionId of ['main-task', 'main-child']) await h.assertRead({ sessionId })
@@ -282,7 +282,7 @@ test('verified group input opens a key to the group seats and their children onl
   await h.assertRead({ sessionId: 'past-seat', key })
   const child = 'live-subagent'
   const task = 'moving-group-task'
-  const childAgent = { id: child, session: Session.create(child, undefined, {
+  const childAgent = { id: child, session: createSession(child, undefined, {
     version: 4, id: child, createdAt: 1, isSeeded: false, origin: 'subagent', parentSession: task, cwd: h.home,
   }) }
   h.agents.set(child, childAgent)

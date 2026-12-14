@@ -228,7 +228,7 @@ function wallValid(config, { fs, env, dshHome, cwd: workspace, imageProfile, wal
   if (!plainObject(config) || Object.hasOwn(config, '__jsExpr') || config.members !== true || config.bots !== true ||
       !absolutePath(config.membersRoot) || config.principalsFile !== join(dshHome, 'multiuser-dsh', 'principals.json') ||
       (config.instanceId !== undefined && config.instanceId !== '' && config.instanceId !== env.AUTOMAGIK_INSTANCE_ID)) return false
-  // Match the LocalFileSystem schema and constructor in dsh 0.2.2-rc.2.
+  // Match the LocalFileSystem schema and constructor in dsh 0.3.0-rc.2.
   const { cwd, diffBasisMaxBytes } = config
   if (cwd !== undefined && (typeof cwd !== 'string' || cwd.includes('\0'))) return false
   if (diffBasisMaxBytes !== undefined && (!Number.isSafeInteger(diffBasisMaxBytes) || diffBasisMaxBytes <= 0 ||
@@ -403,7 +403,7 @@ function composeProfile(appBoot, { fs, profile, dshHome, cwd, installAnchor, env
     const context = {
       name: PROFILE, dir: loaded.dir, patchPath: loaded.patchPath, installAnchor,
       startedBundles: loaded.layers.map(layer => layer.packageName), cwd, home: dshHome,
-      overlays: [], telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED,
+      overlayPaths: [], telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED,
     }
     return [...entries(appBoot.composeEntries([appBoot.readProfilePatches('dsh', context, loaded)]))]
   } finally {

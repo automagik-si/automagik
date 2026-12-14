@@ -465,7 +465,7 @@ https.request = denied; https.get = denied; globalThis.fetch = denied
     AUTOMAGIK_GATE_CLOUD_REVOCATION_URL: 'https://cloud.invalid/revocations',
   }
   const launch = overrides => {
-    const proc = spawn(process.execPath, ['--import', guard, 'server/gate-entrypoint.mjs'], {
+    const proc = spawn(process.execPath, ['--import', guard, join(import.meta.dirname, '../gate-entrypoint.mjs')], {
       env: { ...env, ...overrides }, stdio: ['ignore', 'pipe', 'pipe'],
     })
     t.after(() => { if (proc.exitCode === null) proc.kill('SIGKILL') })

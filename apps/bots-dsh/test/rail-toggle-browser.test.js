@@ -1,3 +1,5 @@
+import { nativeCss } from './native-css.js'
+import { reactSource } from './fixtures/react-source.mjs'
 // #1502: the sidebar toggle has one seat in each state. In a real browser, with the pinned DSH
 // SidebarRoot around the Bot team's sidebar (fixtures/rail-toggle-browser-app.js): the visible
 // toggle is centred under the tiles with the bar open and centred in the rail's card when folded,
@@ -19,15 +21,15 @@ const browserPage = sharedBrowserPage()
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = join(process.env.DSH_HARNESS, 'node_modules/@deepseek-ai')
 const assets = join(harness, 'dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
 const baseCss = readdirSync(assets).filter(name => name.endsWith('.css')).map(name => readFileSync(join(assets, name), 'utf8')).join('\n')
-const seedFactory = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seedFactory, 'pinned DSH supplies the React seed factory')
-const seeds = await build({ stdin: { contents: `${frontend.slice(0, seedFactory.index + seedFactory[0].length)}; window.nativeSeeds = ${seedFactory[1]}();`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
+const seeds = await build({ stdin: { contents: `window.nativeSeeds = ${reactSource};`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
 const sidebarLib = readFileSync(join(harness, 'dsh-client-ui-sidebar/lib/client.js'), 'utf8')
+// DSH publishes the rail's button dimensions and flex scroll bounds in module metadata.
+const sidebarCss = nativeCss(sidebarLib).find(css => css.includes('_scrollRegion{'))
+assert.ok(sidebarCss, 'pinned DSH sidebar bundle carries the scroll region CSS module')
 const layoutLib = readFileSync(join(harness, 'dsh-client-ui-layout/lib/client.js'), 'utf8')
 // The layout bundle's CSS module, with its hashed class names: the frame is drawn with them.
-const layoutCss = /const css\w*=`([^`]*_frame\{[^`]*)`/.exec(layoutLib)?.[1]
+const layoutCss = nativeCss(layoutLib).find(css => css.includes('_frame{'))
 assert.ok(layoutCss, 'pinned DSH layout bundle carries the frame CSS module')
 const layoutPrefix = /\.([\w-]+)_frame\{/.exec(layoutCss)[1]
 const app = await build({
@@ -53,6 +55,7 @@ async function fixture(t, { width = 1440, height = 900, html = {}, theme = 'deep
     : route.abort()))
   await page.goto('https://automagik.test/')
   await page.addStyleTag({ content: baseCss })
+  await page.addStyleTag({ content: sidebarCss })
   await page.addScriptTag({ content: seeds.outputFiles[0].text })
   await page.addScriptTag({ content: 'window.require=name=>window.nativeSeeds[name];' })
   await page.addScriptTag({ content: app.outputFiles[0].text })

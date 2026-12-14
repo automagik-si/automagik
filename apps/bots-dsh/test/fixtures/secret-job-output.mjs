@@ -1,3 +1,4 @@
+import { enterSession } from '../session-fixture.mjs'
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
@@ -10,11 +11,13 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { LocalBashExecutor } from '@deepseek-ai/dsh-bash-local'
 import { LocalJobRegistry } from '@deepseek-ai/dsh-jobs-local'
 import { PwshLocalExecutor } from '@deepseek-ai/dsh-pwsh-local'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { ShellEnvRegistry } from '@deepseek-ai/dsh-shell-env'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import * as bash from '@deepseek-ai/dsh-tool-bash'
-import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import * as jobs from '@deepseek-ai/dsh-tool-jobs'
 import * as pwsh from '@deepseek-ai/dsh-tool-pwsh'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
@@ -63,14 +66,13 @@ export async function verifyJobOutput(t, tool) {
   })
   const shell = tool === 'bash' ? LocalBashExecutor : PwshLocalExecutor
   for (const [plugin, config] of [
-    [SystemPrompt, {}], [ToolsService, {}], [SessionStore], [Agents], [Directory], [Subprocess],
+    [MemorySessionDataService], [SessionStore], [SessionProjectionRegistry], [SystemPrompt, {}], [ToolsService, {}], [native], [Agents], [Directory], [Subprocess],
     [ShellEnvRegistry, { dshHome: home }],
     [LocalJobRegistry, { pumpPollMs: 5, retainBytes: 2304, settledRetainBytes: 2304 }],
     [shell, { cwd: home, maxOutputBytes: 2304, maxSpillBytes: 65536, pwshPath: process.execPath }],
     [jobs, { inlineOutputBytes: 2048 }], [tool === 'bash' ? bash : pwsh, {}],
   ]) await ctx.plugin(plugin, config).await()
-  ctx.tools.setExecutor(new NativeToolExecutor(ctx))
-  const session = ctx.sessions.create('vault-job-' + tool)
+  const session = enterSession(ctx.sessions, 'vault-job-' + tool)
   const notices = []
   const note = message => { notices.push(message); session.append('user/message', message, { surfaceOp: 'append' }) }
   const agent = { id: session.id, session, ctx, status: 'idle', followup: note, inject: note, inbox: { nextStep: [], remove() {} } }

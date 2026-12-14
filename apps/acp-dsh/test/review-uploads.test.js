@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AgentRun } from '../src/host/acp.js'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { receiptPng } from './support/upload-admission.js'
@@ -13,9 +13,9 @@ import { receiptPng } from './support/upload-admission.js'
 async function prompt(t, { marked = true, authorized = true, changedSource = false, resumed = false } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'review-upload-'))
   t.after(() => rmSync(folder, { recursive: true, force: true }))
-  const session = Session.create('reviewer')
+  const session = createSession('reviewer')
   session.header = { ...session.header, cwd: folder }
-  const agent = { id: session.id, session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { id: session.id, session, ctx: { tools: { include: () => () => {} } } }
   const bytes = receiptPng()
   const attachmentId = `sha256:${createHash('sha256').update(bytes).digest('hex')}`
   const attachment = { attachmentId, mediaType: 'image/png', bytes: bytes.length, width: 622, height: 251, name: 'result.png' }

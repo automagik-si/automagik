@@ -1,9 +1,12 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import * as auto from '../src/host/auto.js'
 import * as judge from '../src/host/auto-judge.js'
 import * as deny from '../src/host/tool-deny.js'
@@ -30,6 +33,8 @@ for (const model of ['acp-codex/default', 'acp-claude/default', 'acp-hermes/defa
 })
 test('#1092 the native executor refuses a denied tool even when Auto allows', async t => {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(native)
@@ -47,9 +52,8 @@ test('#1092 the native executor refuses a denied tool even when Auto allows', as
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     execute: async () => { ran = true; return 'ran' } }))
   const agent = { session }; const signal = new AbortController().signal
-  const toolSet = await ctx.tools.resolve({ agent, signal })
-  t.after(() => toolSet.dispose())
-  const batch = await ctx.tools.execute({ calls: [{ id: 'x', name: 'bash', arguments: { command: 'ls', sandbox_permissions: 'danger-full-access', justification: 'needed' } }], agent, signal, toolSet })
+  const toolStep = ToolStep.capture(ctx.tools, agent)
+  const batch = await ctx.tools.execute({ calls: [{ id: 'x', name: 'bash', arguments: { command: 'ls', sandbox_permissions: 'danger-full-access', justification: 'needed' } }], agent, signal, toolStep })
   assert.equal(bot.permissionAuto, 'api:deepseek/v4')
   assert.equal(rt.autoCounts(session), true)
   assert.equal(ran, false)

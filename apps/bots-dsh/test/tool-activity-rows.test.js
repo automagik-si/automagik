@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
 import { build } from 'esbuild'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { createUserMessage, createToolResultMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { DeepSeekAdapter, resolveAdapterOptions } from '@deepseek-ai/dsh-llm-deepseek'
 import { AcpAdapter } from '../../acp-dsh/src/host/adapter.js'
@@ -383,7 +383,7 @@ for await (const line of createInterface({input: process.stdin})) {
 function fakeAcp(t, session, route, tools = []) {
   const scratch = mkdtempSync(join(tmpdir(), 'tool-activity-acp-'))
   const trace = join(scratch, 'prompt.ndjson')
-  const agent = { id: session.id, session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { id: session.id, session, ctx: { tools: { include: () => () => {} } } }
   const services = {
     approval: { effectivePolicy: () => 'never' },
     sandboxPolicy: { resolve: () => ({ mode: 'danger-full-access' }) },
@@ -453,7 +453,7 @@ const callEvents = session => session.snapshotEvents().filter(event => event.typ
 
 test('fake E2E ACP Claude: two mirror calls reach desktop and Pocket in order, then the final reply', { timeout: 20_000 }, async t => {
   const route = 'acp-claude'
-  const session = Session.create('fixture-acp')
+  const session = createSession('fixture-acp')
   const fake = fakeAcp(t, session, route, acpCalls)
   openTurn(session, 1, user('List the synthetic folder, then open the notes.'))
   const outcome = await playTurn(t, session, fake.adapter, route, 'default', 1, mirror(t, fake))
@@ -478,7 +478,7 @@ test('fake E2E ACP Claude: two mirror calls reach desktop and Pocket in order, t
 test('AT-5 mirrors on all other ACP routes and a successful bridge receipt', { timeout: 25_000 }, async t => {
   const observed = []
   for (const route of ['acp-codex', 'acp-antigravity', 'acp-omp', 'acp-hermes']) {
-    const session = Session.create(route)
+    const session = createSession(route)
     const fake = fakeAcp(t, session, route, [acpCalls[1]])
     openTurn(session, 1, user('Read the synthetic notes.'))
     assert.equal(await playTurn(t, session, fake.adapter, route, 'default', 1, mirror(t, fake)), 'Synthetic final reply.')
@@ -629,7 +629,7 @@ test('fake E2E native and AT-4: recording on versus off preserves wire bytes, AC
     const writer = h.agentOf('gb')
     await until(() => writer.inbox.nextTurn.length > 0, { label: 'production relay reached Writer' })
     const message = writer.inbox.nextTurn.shift()
-    const session = Session.create('gb')
+    const session = createSession('gb')
     openTurn(session, 1, user('Use two synthetic tools.'))
     h.emit('gb', 'turn/start', { turn: 1 })
     h.emit('gb', 'user/message', message)
@@ -680,7 +680,7 @@ test('round 2 AT-1: a real ACP bridge announcement is silent for both caller fee
   const f = fixture(t)
   await f.start()
   const id = await f.open('b', allowlist)
-  const session = Session.create(id)
+  const session = createSession(id)
   openTurn(session, 1, user('A visible request.'))
   for (const event of session.snapshotEvents()) f.event(id, event.type, event.data)
   const readers = await callerReaders(t, f)
@@ -787,7 +787,7 @@ function endBeforeReceipt(session, turn) {
 test('round 2 AT-3/5/7: delayed receipts keep their own visible turn or exact room relay', async t => {
   const f = fixture(t, { seed: team => { team.exchangeTurns.b = [1, 3] } })
   await f.start()
-  const session = Session.create('b')
+  const session = createSession('b')
   const fake = fakeAcp(t, session, 'acp-fixture')
   openTurn(session, 1, privateOpener(0, 'private-origin').data)
   endBeforeReceipt(session, 1)
@@ -805,7 +805,7 @@ test('round 2 AT-3/5/7: delayed receipts keep their own visible turn or exact ro
     h.rt.ledger.append('group-r1', { event: 'anchor', id: anchor, from: 1, time: 0 })
     scopeRoom(h, exchange, anchor)
   }
-  const room = Session.create('gb')
+  const room = createSession('gb')
   const roomFake = fakeAcp(t, room, 'acp-fixture')
   let cursor = 0
   const send = entry => {
@@ -958,9 +958,9 @@ test('round 2 AT-3/5: Pocket deduplicates replays within each invocation of a re
 test('privacy exception 1: a background call needs a confirmed origin for every activity projection', async t => {
   const f = fixture(t)
   await f.start()
-  const session = Session.create('b')
+  const session = createSession('b')
   const fake = fakeAcp(t, session, 'acp-fixture')
-  fake.tools.definitions = () => [{ name: 'list_bots' }]
+  fake.tools.getAll = () => [{ name: 'list_bots' }]
   openTurn(session, 1, privateOpener(0, 'earlier-private').data)
   endBeforeReceipt(session, 1)
   openTurn(session, 2, user('A later visible request.'))
@@ -977,9 +977,9 @@ test('privacy exception 1: a background call needs a confirmed origin for every 
   const h = await pocketGroupHost(t)
   h.rt.ledger.append('group-r1', { event: 'anchor', id: 'room-anchor', from: 1, time: 0 })
   scopeRoom(h, 'later-room', 'room-anchor')
-  const room = Session.create('gb')
+  const room = createSession('gb')
   const roomFake = fakeAcp(t, room, 'acp-fixture')
-  roomFake.tools.definitions = fake.tools.definitions
+  roomFake.tools.getAll = fake.tools.getAll
   openTurn(room, 1, privateOpener(0, 'earlier-room-private').data)
   endBeforeReceipt(room, 1)
   openTurn(room, 2, createUserMessage({ source: roomSource('later-room'), content: [text('A later room request.')] }))

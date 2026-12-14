@@ -74,7 +74,7 @@ function world(t, options = {}) {
 
   function addAgent() {
     const session = { id: ID, header: { cwd }, append() {} }
-    const agent = { session, ctx: { tools: { register() {} } } }
+    const agent = { session, ctx: { tools: { include() {} } } }
     agents.set(ID, agent)
     sessions.set(ID, session)
     return agent

@@ -220,7 +220,8 @@ test('a group round calls group_relay directly when the Session declares it', as
 const runPtc = async block => {
   const args = JSON.parse(block.arguments)
   let inner
-  const value = await Function('tools', `return (async () => { ${args.code} })()`)({ group_relay: async input => { inner = input; return input } })
+  let value
+  await Function('inspect', 'tools', `return (async () => { ${args.code} })()`)(result => { value = result }, { group_relay: async input => { inner = input; return input } })
   return { args, inner, value }
 }
 
@@ -233,7 +234,7 @@ test('a group made under the PTC preset changes the run_code and inner relay arg
     const { args, inner, value } = await runPtc(block)
     const roundId = args.description.match(/^Relay the group chat to its Bots \((\d+-[0-9a-f-]{36})\)$/)?.[1]
     assert.ok(roundId)
-    assert.equal(args.code, `return await tools.group_relay({ roundId: ${JSON.stringify(roundId)} })`)
+    assert.equal(args.code, `inspect(await tools.group_relay({ roundId: ${JSON.stringify(roundId)} }))`)
     assert.equal(args.timeoutMs, 600_000)
     assert.deepEqual(value, { roundId })
     assert.deepEqual(inner, { roundId })
@@ -265,7 +266,7 @@ test('nine consecutive synthesized calls add no repeat-tool reminder', async (t)
   t.after(stop)
   const listeners = []
   repeatReminder.apply({ on: (name, listener) => listeners.push([name, listener]) }, {
-    thresholds: [3, 5, 8], include: [], exclude: [], argumentsPreviewChars: 500,
+    thresholds: [3, 5, 8], restartCountAfter: [], include: [], exclude: [], argumentsPreviewChars: 500,
   })
   const observe = listeners.find(([name]) => name === 'tools/post-execute')[1]
   const agent = { id: 'room' }
