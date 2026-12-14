@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { decodeProtectedHeader, jwtVerify } from 'jose';
-import { identityResources, localDeviceResources } from '../src/oauth-resources';
+import { identityResources, localDeviceResources, omniConnectScopes } from '../src/oauth-resources';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
 import { DEVICE_CODE_BATCH_LIMIT } from '../src/cleanup';
 import { deviceDecision } from '../src/device-authorization';
@@ -111,7 +111,8 @@ test('the seed installs Alex CLI as a reviewed native PKCE client linked to the 
     responseTypes, requirePKCE, skipConsent, disabled, clientSecret FROM oauthClient WHERE clientId = 'alex-cli'`).first();
   expect(row).toEqual({
     id: 'seed:alex-cli', applicationType: 'native', tokenEndpointAuthMethod: 'none',
-    redirectUris: JSON.stringify(['http://127.0.0.1:49152/callback']), scopes: JSON.stringify(identity.split(' ')),
+    redirectUris: JSON.stringify(['http://127.0.0.1:49152/callback']),
+    scopes: JSON.stringify([...identity.split(' '), ...omniConnectScopes]),
     grantTypes: JSON.stringify(['authorization_code', deviceGrant, 'refresh_token']),
     responseTypes: JSON.stringify(['code']), requirePKCE: 1, skipConsent: 0, disabled: 0, clientSecret: null,
   });

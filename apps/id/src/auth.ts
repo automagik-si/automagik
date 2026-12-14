@@ -14,6 +14,7 @@ import { strictOAuthGrants } from './strict-oauth-grants';
 import { sessionSignInMethod } from './sign-in-method';
 import { DEVICE_CODE_EXPIRES_IN, DEVICE_CODE_GRANT, DEVICE_CODE_INTERVAL, DEVICE_CODE_TOKEN_RATE_LIMIT,
   deviceAuthorizationRules } from './device-authorization';
+import { omniConnectScopeRules } from './omni-connect';
 import { avatarClaimUrl } from './avatar';
 import { googleEnabled, googlePlugin, type GoogleCallback } from './google';
 
@@ -158,6 +159,7 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         verificationUri: `${origin}/device`, expiresIn: DEVICE_CODE_EXPIRES_IN, interval: DEVICE_CODE_INTERVAL,
       }),
       deviceAuthorizationRules(env.DB),
+      omniConnectScopeRules(env.DB),
       strictOAuthGrants(env.DB),
       ...(googleEnabled(env) ? [googlePlugin(env, origin, googleCallback)] : []),
       ...(whatsappEnabled(env) ? [whatsappPlugin(env)] : []),
