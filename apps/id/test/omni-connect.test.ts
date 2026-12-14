@@ -9,7 +9,7 @@ import {
 import { DEVICE_CODE_GRANT } from '../src/device-authorization';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
 import { clientSeedSQL } from '../scripts/client-seed';
-import { omniResourceCommand } from '../scripts/omni-resource';
+import { omniResourceCommand, parseOmniResourceList, wranglerExecArgs } from '../scripts/omni-resource';
 import { desktop, digest, issuer, jsonOK, origin, p1aWorker, type Tokens, type WorkerResponse } from './brain-p1a';
 
 const id = p1aWorker();
@@ -535,7 +535,8 @@ test('omniResourceCommand validates canonical origins, enforces client allowlist
   const listQuery = () => db.prepare(omniResourceCommand(['--local', 'list']).sql).all<{
     id: string; identifier: string; name: string; accessTokenTtl: number; allowedScopes: string; disabled: number; clientIds: string;
   }>();
-  expect((await listQuery()).results).toEqual([{
+  const listed = (await listQuery()).results;
+  expect(listed).toEqual([{
     id: `op:omni:${omniOrigin}`,
     identifier: omniOrigin,
     name: 'Omni (omni.example.com)',
@@ -544,6 +545,7 @@ test('omniResourceCommand validates canonical origins, enforces client allowlist
     disabled: 0,
     clientIds: JSON.stringify(['alex-cli']),
   }]);
+  expect(parseOmniResourceList(JSON.stringify([{ results: listed }]))).toEqual(listed);
 
   // Disable sets disabled = 1 only for op:omni:% rows.
   await applySql(omniResourceCommand(['--local', 'disable', omniOrigin]).sql);
@@ -573,4 +575,193 @@ test('omniResourceCommand validates canonical origins, enforces client allowlist
   });
   expect((await db.prepare('SELECT id FROM oauthClientResource WHERE resourceId = ?').bind(seedOrigin).all()).results)
     .toEqual([{ id: 'seed:alex-cli:custom' }]);
+});
+
+test('Omni Connect enforces a single distinct target resource across GET, POST, and device authorization', async () => {
+  const omniA = 'https://omni-a.example.com';
+  const omniB = 'https://omni-b.example.com';
+  const userInfo = `${issuer}/oauth2/userinfo`;
+  await applySql(omniResourceCommand(['--local', 'add', omniA]).sql);
+  await applySql(omniResourceCommand(['--local', 'add', omniB]).sql);
+  await id.signup();
+
+  const getAuthorizeWithResources = async (resources: string[], verifier = 'omni-single-get-verifier-0123456789abcdef') => {
+    const query = new URLSearchParams([
+      ['client_id', alex.client_id],
+      ['redirect_uri', alex.redirect_uri],
+      ['response_type', 'code'],
+      ['scope', omniScopesOnly],
+      ['state', 'single-get-state'],
+      ['code_challenge', digest(verifier)],
+      ['code_challenge_method', 'S256'],
+      ...resources.map((resource): [string, string] => ['resource', resource]),
+    ]);
+    return id.redirect(await id.request('/api/auth/oauth2/authorize?' + query.toString()));
+  };
+
+  const postDeviceWithResources = (resources: string[]) => id.request('/api/auth/device/code', {
+    session: false,
+    form: new URLSearchParams([
+      ['client_id', alex.client_id],
+      ['scope', omniScopesOnly],
+      ...resources.map((resource): [string, string] => ['resource', resource]),
+    ]),
+  });
+
+  // 1. Two registered Omni origins (both orders) and explicit UserInfo alongside an Omni origin (both orders)
+  // MUST be rejected with invalid_target across GET /oauth2/authorize, POST /oauth2/authorize, and POST /device/code.
+  for (const resources of [[omniA, omniB], [omniB, omniA], [omniA, userInfo], [userInfo, omniA]]) {
+    const label = resources.join(', ');
+
+    const getUrl = await getAuthorizeWithResources(resources);
+    expect(getUrl.origin + getUrl.pathname, `GET ${label}`).toBe(alex.redirect_uri);
+    expect(getUrl.searchParams.get('error'), `GET ${label}`).toBe('invalid_target');
+    expect(getUrl.searchParams.has('code'), `GET ${label}`).toBe(false);
+
+    const postRes = await postAuthorize([
+      ['scope', omniScopesOnly],
+      ...resources.map((resource): [string, string] => ['resource', resource]),
+    ]);
+    expect(postRes.status, `POST ${label}`).toBe(302);
+    const postUrl = new URL(postRes.headers.get('location')!, origin);
+    expect(postUrl.origin + postUrl.pathname, `POST ${label}`).toBe(alex.redirect_uri);
+    expect(postUrl.searchParams.get('error'), `POST ${label}`).toBe('invalid_target');
+    expect(postUrl.searchParams.has('code'), `POST ${label}`).toBe(false);
+
+    await oauthError(await postDeviceWithResources(resources), 400, 'invalid_target');
+  }
+
+  // No codes leaked from any refused request.
+  const db = await id.db();
+  expect(await db.prepare('SELECT count(*) AS n FROM deviceCode').first('n')).toBe(0);
+  expect(await db.prepare(`SELECT count(*) AS n FROM verification WHERE json_extract(value, '$.type') = 'authorization_code'`).first('n')).toBe(0);
+
+  // 2. Duplicate identical origin control ([omniA, omniA]) is accepted across GET, POST, and device_code,
+  // and inheriting the grant at token exchange (without repeating resource) produces exact scalar aud === omniA.
+  const assertScalarAudience = async (accessToken: string) => {
+    const { payload } = await jwtVerify(accessToken, await id.jwks(), {
+      issuer, audience: omniA, typ: 'at+jwt', algorithms: ['EdDSA'],
+    });
+    expect(typeof payload.aud).toBe('string');
+    expect(payload.aud).toBe(omniA);
+    expect(payload.scope).toBe(omniScopesOnly);
+    expect(payload.exp! - payload.iat!).toBe(300);
+    expect(payload.amr).toEqual(['webauthn']);
+    expect(payload[SIGN_IN_METHOD_CLAIM]).toBe('passkey');
+  };
+
+  // GET /oauth2/authorize with duplicate [omniA, omniA] -> consent -> token exchange without resource.
+  const getVerifier = 'omni-dup-get-pkce-verifier-0123456789abcdef';
+  const getConsent = await getAuthorizeWithResources([omniA, omniA], getVerifier);
+  expect(getConsent.pathname).toBe('/consent');
+  const getCallback = await id.redirect(await id.request('/api/auth/oauth2/consent', {
+    json: { accept: true, oauth_query: getConsent.search.slice(1) },
+  }));
+  const getCode = getCallback.searchParams.get('code');
+  expect(getCode).toBeTruthy();
+  const getTokens = await jsonOK<Tokens>(await id.request('/api/auth/oauth2/token', {
+    session: false,
+    form: { grant_type: 'authorization_code', ...alex, code: getCode!, code_verifier: getVerifier },
+  }));
+  await assertScalarAudience(getTokens.access_token);
+
+  // POST /oauth2/authorize with duplicate [omniA, omniA] -> consent -> token exchange without resource.
+  await db.prepare('DELETE FROM oauthConsent').run();
+  const postVerifier = 'omni-dup-post-pkce-verifier-0123456789abcdef';
+  const postDupRes = await id.request('/api/auth/oauth2/authorize', {
+    form: new URLSearchParams([
+      ['client_id', alex.client_id],
+      ['redirect_uri', alex.redirect_uri],
+      ['response_type', 'code'],
+      ['scope', omniScopesOnly],
+      ['state', 'dup-post-state'],
+      ['code_challenge', digest(postVerifier)],
+      ['code_challenge_method', 'S256'],
+      ['resource', omniA],
+      ['resource', omniA],
+    ]),
+    headers: { accept: 'text/html', 'MF-Sec-Fetch-Mode': 'navigate' },
+  });
+  expect(postDupRes.status).toBe(302);
+  const postConsent = new URL(postDupRes.headers.get('location')!, origin);
+  expect(postConsent.pathname).toBe('/consent');
+  const postCallback = await id.redirect(await id.request('/api/auth/oauth2/consent', {
+    json: { accept: true, oauth_query: postConsent.search.slice(1) },
+  }));
+  const postCode = postCallback.searchParams.get('code');
+  expect(postCode).toBeTruthy();
+  const postTokens = await jsonOK<Tokens>(await id.request('/api/auth/oauth2/token', {
+    session: false,
+    form: { grant_type: 'authorization_code', ...alex, code: postCode!, code_verifier: postVerifier },
+  }));
+  await assertScalarAudience(postTokens.access_token);
+
+  // POST /device/code with duplicate [omniA, omniA] -> claim -> approve -> poll without resource.
+  const dupCodes = await jsonOK<DeviceCodes>(await postDeviceWithResources([omniA, omniA]));
+  await jsonOK(await decide('claim', dupCodes.user_code));
+  await jsonOK(await decide('approve', dupCodes.user_code));
+  const deviceTokens = await jsonOK<Tokens>(await pollNow(dupCodes));
+  await assertScalarAudience(deviceTokens.access_token);
+});
+
+test('wranglerExecArgs and parseOmniResourceList keep list on --command and reject remote import stats', async () => {
+  const listSql = omniResourceCommand(['--remote', 'list']).sql;
+  const addSql = omniResourceCommand(['--remote', 'add', omniOrigin]).sql;
+  const disableSql = omniResourceCommand(['--remote', 'disable', omniOrigin]).sql;
+  const unlinkSql = omniResourceCommand(['--remote', 'unlink', omniOrigin, 'alex-cli']).sql;
+
+  for (const mode of ['--remote', '--local'] as const) {
+    const listArgs = wranglerExecArgs(mode, 'list', listSql);
+    expect(listArgs).toEqual([
+      'x', '--no-install', 'wrangler', 'd1', 'execute', 'DB', mode,
+      '--config', 'wrangler.local.toml', '--json', '--command', listSql,
+    ]);
+    expect(listArgs).not.toContain('--file');
+
+    for (const [command, sql] of [['add', addSql], ['disable', disableSql], ['unlink', unlinkSql]] as const) {
+      const writeArgs = wranglerExecArgs(mode, command, sql, '/tmp/omni-resource.sql');
+      expect(writeArgs, `${mode} ${command}`).toEqual([
+        'x', '--no-install', 'wrangler', 'd1', 'execute', 'DB', mode,
+        '--config', 'wrangler.local.toml', '--json', '--file', '/tmp/omni-resource.sql',
+      ]);
+      expect(writeArgs, `${mode} ${command}`).not.toContain('--command');
+      expect(writeArgs, `${mode} ${command}`).not.toContain(omniOrigin);
+    }
+  }
+
+  // Empty list output is valid.
+  expect(parseOmniResourceList(JSON.stringify([{ results: [], success: true }]))).toEqual([]);
+
+  // Valid populated row output (matching real D1 SELECT output) is accepted.
+  const validRow = {
+    id: `op:omni:${omniOrigin}`,
+    identifier: omniOrigin,
+    name: 'Omni (omni.example.com)',
+    accessTokenTtl: 300,
+    allowedScopes: JSON.stringify([...identityScopes, ...omniConnectScopes]),
+    disabled: 0,
+    clientIds: JSON.stringify(['alex-cli']),
+  };
+  expect(parseOmniResourceList(JSON.stringify([{ results: [validRow], success: true }]))).toEqual([validRow]);
+
+  // Wrangler remote-import statistics output MUST be rejected with Invalid Wrangler list output.
+  const importStats = JSON.stringify([{
+    results: [{ 'Total queries executed': 1, 'Rows read': 1, 'Rows written': 0 }],
+    success: true,
+  }]);
+  expect(() => parseOmniResourceList(importStats)).toThrow('Invalid Wrangler list output');
+
+  // Other malformed payloads are also rejected.
+  for (const bad of [
+    'not-json',
+    '{}',
+    '[]',
+    JSON.stringify([{ results: null }]),
+    JSON.stringify([{ results: [{ ...validRow, id: 'seed:custom' }] }]),
+    JSON.stringify([{ results: [{ ...validRow, accessTokenTtl: '300' }] }]),
+    JSON.stringify([{ results: [{ ...validRow, disabled: 2 }] }]),
+    JSON.stringify([{ results: [{ ...validRow, clientIds: ['alex-cli'] }] }]),
+  ]) {
+    expect(() => parseOmniResourceList(bad), bad).toThrow('Invalid Wrangler list output');
+  }
 });

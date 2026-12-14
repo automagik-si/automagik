@@ -45,8 +45,9 @@ export function omniResourceCommand(args: string[], env: Record<string, string |
     idOrigin = parseOrigin(env.BETTER_AUTH_URL) ?? undefined;
   }
 
-  const [mode, command, input] = positional;
-  if (mode !== '--local' && mode !== '--remote') throw new Error(USAGE);
+  const [rawMode, command, input] = positional;
+  if (rawMode !== '--local' && rawMode !== '--remote') throw new Error(USAGE);
+  const mode: OmniResourceMode = rawMode;
   if (command === 'list' && positional.length === 2) {
     const sql = `SELECT r.id, r.identifier, r.name, r.accessTokenTtl, r.allowedScopes, r.disabled,
       COALESCE(
@@ -59,7 +60,7 @@ export function omniResourceCommand(args: string[], env: Record<string, string |
       FROM "oauthResource" r
       WHERE r.id LIKE 'op:omni:%'
       ORDER BY r.identifier;`;
-    return { mode, command, sql };
+    return { mode, command: 'list' as const, sql };
   }
   if (command === 'add') {
     if (positional.length !== 3 && !(positional.length === 5 && positional[3] === '--client')) throw new Error(USAGE);
@@ -90,14 +91,14 @@ export function omniResourceCommand(args: string[], env: Record<string, string |
         )
         ON CONFLICT(clientId, resourceId) DO NOTHING;`,
     ].join('\n');
-    return { mode, command, origin, clientId, sql };
+    return { mode, command: 'add' as const, origin, clientId, sql };
   }
   if (command === 'disable' && positional.length === 3) {
     const origin = canonicalOmniOrigin(input, idOrigin);
     if (!origin) throw new Error(INVALID_ORIGIN);
     const sql = `UPDATE "oauthResource" SET disabled = 1` +
       ` WHERE identifier = ${sqlString(origin)} AND id LIKE 'op:omni:%';`;
-    return { mode, command, origin, sql };
+    return { mode, command: 'disable' as const, origin, sql };
   }
   if (command === 'unlink' && positional.length === 4) {
     const origin = canonicalOmniOrigin(input, idOrigin);
@@ -107,9 +108,63 @@ export function omniResourceCommand(args: string[], env: Record<string, string |
     const sql = `DELETE FROM "oauthClientResource"` +
       ` WHERE resourceId = ${sqlString(origin)} AND clientId = ${sqlString(clientId)}` +
       ` AND id LIKE 'op:omni:%';`;
-    return { mode, command, origin, clientId, sql };
+    return { mode, command: 'unlink' as const, origin, clientId, sql };
   }
   throw new Error(USAGE);
+}
+
+export type OmniResourceMode = '--local' | '--remote';
+export type OmniResourceAction = 'add' | 'disable' | 'unlink' | 'list';
+export type OmniResourceRow = {
+  id: string;
+  identifier: string;
+  name: string;
+  accessTokenTtl: number;
+  allowedScopes: string;
+  disabled: number;
+  clientIds: string;
+};
+
+export function wranglerExecArgs(
+  mode: OmniResourceMode,
+  command: OmniResourceAction,
+  sql: string,
+  filePath?: string,
+): string[] {
+  const base = ['x', '--no-install', 'wrangler', 'd1', 'execute', 'DB', mode,
+    '--config', 'wrangler.local.toml', '--json'];
+  if (command === 'list') return [...base, '--command', sql];
+  if (!filePath) throw new Error('Omni resource command requires a SQL file');
+  return [...base, '--file', filePath];
+}
+
+function isOmniResourceRow(value: unknown): value is OmniResourceRow {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.id === 'string' && row.id.startsWith('op:omni:') &&
+    typeof row.identifier === 'string' &&
+    typeof row.name === 'string' &&
+    typeof row.accessTokenTtl === 'number' && Number.isFinite(row.accessTokenTtl) &&
+    typeof row.allowedScopes === 'string' &&
+    typeof row.disabled === 'number' && (row.disabled === 0 || row.disabled === 1) &&
+    typeof row.clientIds === 'string';
+}
+
+export function parseOmniResourceList(stdout: string): OmniResourceRow[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    throw new Error(INVALID_LIST);
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 1 || !parsed[0] || typeof parsed[0] !== 'object') {
+    throw new Error(INVALID_LIST);
+  }
+  const results = (parsed[0] as { results?: unknown }).results;
+  if (!Array.isArray(results) || !results.every(isOmniResourceRow)) {
+    throw new Error(INVALID_LIST);
+  }
+  return results;
 }
 
 async function main(args: string[]) {
@@ -117,19 +172,20 @@ async function main(args: string[]) {
   await mkdir('.wrangler', { recursive: true });
   const directory = await mkdtemp('.wrangler/omni-resource-');
   try {
-    const file = join(directory, 'omni-resource.sql');
-    await writeFile(file, sql, { mode: 0o600 });
+    let file: string | undefined;
+    if (command !== 'list') {
+      file = join(directory, 'omni-resource.sql');
+      await writeFile(file, sql, { mode: 0o600 });
+    }
     const log = join(directory, process.platform === 'win32' ? 'NUL.log' : 'wrangler.log');
     if (process.platform !== 'win32') await symlink(devNull, log);
-    const result = spawnSync('bun', ['x', '--no-install', 'wrangler', 'd1', 'execute', 'DB', mode,
-      '--config', 'wrangler.local.toml', '--json', '--file', file], {
+    const result = spawnSync('bun', wranglerExecArgs(mode, command, sql, file), {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
       env: { ...process.env, WRANGLER_LOG_PATH: log },
     });
     if (result.status !== 0) throw new Error(WRANGLER_FAILED);
     if (command === 'list') {
-      const [{ results }] = JSON.parse(result.stdout);
-      if (!Array.isArray(results)) throw new Error(INVALID_LIST);
+      const results = parseOmniResourceList(result.stdout);
       process.stdout.write(JSON.stringify(results, null, 2) + '\n');
     } else {
       process.stdout.write('Omni resource command applied\n');

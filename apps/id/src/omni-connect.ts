@@ -102,11 +102,12 @@ async function checkOmniScopeBinding(
     return { error: 'invalid_scope', description: 'Client is not authorized for requested Omni scopes' };
   }
   const userInfo = `${baseURL}/oauth2/userinfo`;
-  const targets = [...new Set(rawResources.filter(value => value && value !== userInfo))];
-  if (targets.length === 0) {
+  const unique = [...new Set(rawResources.filter(Boolean))];
+  if (unique.length === 0) {
     return { error: 'invalid_target', description: 'Omni scopes require a registered Omni resource' };
   }
-  for (const target of targets) {
+  for (const target of unique) {
+    if (target === userInfo) continue;
     const row = await db.prepare('SELECT id, disabled, allowedScopes FROM oauthResource WHERE identifier = ?')
       .bind(target).first<{ id: string; disabled: number | null; allowedScopes: string | null }>();
     if (!row || row.disabled) {
@@ -121,6 +122,9 @@ async function checkOmniScopeBinding(
     if (!allowed || omniRequested.some(scope => !allowed.includes(scope))) {
       return { error: 'invalid_scope', description: 'Requested Omni scopes are not allowed for resource' };
     }
+  }
+  if (unique.includes(userInfo) || unique.length !== 1) {
+    return { error: 'invalid_target', description: 'Omni scopes require exactly one target resource' };
   }
   return null;
 }

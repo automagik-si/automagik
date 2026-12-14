@@ -928,8 +928,15 @@ const mutations = [
     name: 'allow resourceless Omni Connect scope requests',
     test: 'cross-resource and resourceless isolation for Omni Connect',
     edits: [['src/omni-connect.ts',
-      "  if (targets.length === 0) {\n    return { error: 'invalid_target', description: 'Omni scopes require a registered Omni resource' };\n  }",
-      '  if (targets.length === 0) return null;']],
+      "  if (unique.length === 0) {\n    return { error: 'invalid_target', description: 'Omni scopes require a registered Omni resource' };\n  }",
+      '  if (unique.length === 0) return null;']],
+  },
+  {
+    name: 'allow multiple distinct target resources for Omni Connect scopes',
+    test: 'Omni Connect enforces a single distinct target resource across GET, POST, and device authorization',
+    edits: [['src/omni-connect.ts',
+      '  if (unique.includes(userInfo) || unique.length !== 1) {',
+      '  if (unique.includes(userInfo)) {']],
   },
 ];
 

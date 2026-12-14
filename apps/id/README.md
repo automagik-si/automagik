@@ -139,9 +139,12 @@ Alex CLI is also the sole client registered for the Omni Connect scopes
 at runtime via `scripts/omni-resource.ts` (see [DEPLOY.md](DEPLOY.md)) as
 `op:omni:<origin>` rows with a 300-second `EdDSA` `at+jwt` lifetime; `clientSeedSQL`
 re-seeding preserves `op:omni:*` resources and links. Requests carrying `omni:*`
-scopes fail closed (`src/omni-connect.ts`) unless bound to an enabled, linked
-resource whose `allowedScopes` explicitly permits them, so `omni:*` scopes can
-never be minted on a resourceless opaque token or on `https://llm.automagik.si`.
+scopes fail closed (`src/omni-connect.ts`) unless bound to exactly one distinct
+enabled, linked resource whose `allowedScopes` explicitly permits them — rejecting
+resourceless requests, explicit `/oauth2/userinfo`, multiple distinct origins and
+non-Omni resources such as `https://llm.automagik.si`. Omni's one-time pairing
+requests a single origin and the exact four `omni:*` scopes without `openid` or
+`offline_access`, keeping `aud` scalar and preserving initial passkey proof.
 
 Omni install (`omni-device`) is a public client for headless installs. It pairs
 through the RFC 8628 flow above with explicit passkey approval and supports the
