@@ -1569,7 +1569,7 @@ export function agyModeWarning({ name = "the bot", explicit = null, sandbox = nu
 
 /**
  * The strict baseline for every Antigravity launch. Only AGY_LEAD_RELAXABLE_DENY can be
- * lifted, and only on a non-reviewer main seat.
+ * lifted, and only on a non-reviewer main, captain or integrator seat.
  *
  * This list is a guardrail against accidents, not a security boundary. Every launch runs on
  * --dangerously-skip-permissions (#955), so whatever no rule here names runs with no prompt and
@@ -1600,7 +1600,6 @@ export const AGY_FIXED_DENY = Object.freeze([
   "command(git checkout --)",
   "command(git -C)",
   "command(rm -rf)",
-  "command(gh pr merge)",
   "command(gh release)",
   // #955: every launch runs with no permission prompt, so what used to stop at one is named
   // here. gh api's writing forms, flag first only (`gh api <endpoint> -X PUT` is not caught):
@@ -1665,10 +1664,19 @@ export const AGY_KILL_DENY = Object.freeze(["command(hc kill)", "command(hc --js
 /** Whether a launch of `bot` in `scope` may run `hc kill` itself: a main bot's seat, nothing else. */
 export const mayHcKill = (bot, scope = "seat") => scope === "seat" && bot?.kind === "main";
 
+/**
+ * `gh pr merge` is allowed on non-reviewer bot seats and denied on disposable workers, helpers
+ * and read-only reviewer seats (even if `kind === "main"`). An explicit `--agy-deny` on a seat
+ * still denies it.
+ */
+export const AGY_MERGE_DENY = Object.freeze(["command(gh pr merge)"]);
+
+/** Whether a launch of `bot` in `scope` may run `gh pr merge` by default: any non-reviewer seat. */
+export const mayMergePr = (bot, scope = "seat") => scope === "seat" && bot?.rank !== "reviewer";
+
 export const AGY_DENY_PROFILES = Object.freeze(["strict", "lead"]);
 export const AGY_DENY_PROFILE_DEFAULT = "strict";
 export const AGY_LEAD_RELAXABLE_DENY = Object.freeze([
-  "command(gh pr merge)",
   "command(gh api -X)",
   "command(gh api --method)",
   "command(gh api -f)",
@@ -1688,9 +1696,10 @@ export const agyDenyProfileProblem = (value) =>
   value === undefined || value === null || value === "" || AGY_DENY_PROFILES.includes(value) ? null
     : `${JSON.stringify(value)} isn't one of ${AGY_DENY_PROFILES.join(", ")}`;
 export const mayRelaxAgyDeny = (bot, scope = "seat") =>
-  scope === "seat" && bot?.kind === "main" && bot?.rank !== "reviewer";
+  scope === "seat" && bot?.rank !== "reviewer"
+  && (bot?.kind === "main" || bot?.rank === "captain" || bot?.rank === "integrator");
 
-export const AGY_DENY_SEAT_ONLY = "Antigravity deny relaxations apply only to a non-reviewer main bot seat";
+export const AGY_DENY_SEAT_ONLY = "Antigravity deny relaxations apply only to a non-reviewer main, captain or integrator bot seat";
 export const agyDenySeatProblem = (bot) =>
   !mayRelaxAgyDeny(bot) && (bot?.agyDenyProfile === "lead" ||
     (Array.isArray(bot?.agyPermissions?.dropDeny) && bot.agyPermissions.dropDeny.length > 0))
@@ -1756,7 +1765,9 @@ const AGY_GH_READ = ["gh pr view", "gh pr list", "gh pr diff", "gh pr checks", "
   "gh issue list", "gh issue status", "gh repo view", "gh run list", "gh run view", "gh workflow list",
   "gh workflow view", "gh label list", "gh search repos", "gh search prs", "gh search issues"];
 // The PR-writing verbs a writer needs to open and update its own PR; a read-only launch gets none.
-// `gh pr merge` stays out of both: the fixed deny names it.
+// `gh pr merge` stays out of AGY_WRITE_ALLOW so workers, helpers and reviewer seats never get it;
+// agyPermissionPlan adds it to non-reviewer seats unless explicitly denied, and adds AGY_MERGE_DENY
+// to workers, helpers and reviewer seats.
 const AGY_GH_WRITE = ["gh pr create", "gh pr edit", "gh pr comment"];
 
 // The repository's own gates (AGENTS.md, the pack's gate): checks and tests that don't write.
@@ -1861,9 +1872,10 @@ export function agyTrustedWorkspaces(folder, realpath = null, homeDir = null) {
  * reviewer seat) keeps the read-only `allow` list: no `write_file`, no writer shell tools. It is
  * still trusted for its own folder (#1046), so an unattended `--role review` worker never stops
  * at agy's trust question; its read-only brief, not the allow list, is what bounds it, and the
- * hc-proxy sandbox is the real boundary. Only a non-reviewer main seat can relax lead rules.
- * `hc kill` is denied (AGY_KILL_DENY) to every worker and to every seat but a main bot's
- * (`bot.kind === "main"`). These lists are a guardrail against accidents, not a security
+ * hc-proxy sandbox is the real boundary. Only a non-reviewer main, captain or integrator seat can
+ * relax lead rules. `gh pr merge` is allowed on non-reviewer seats unless explicitly denied, and
+ * denied (AGY_MERGE_DENY) on workers, helpers and reviewer seats. `hc kill` is denied
+ * (AGY_KILL_DENY) to every worker and to every seat but a main bot's (`bot.kind === "main"`). These lists are a guardrail against accidents, not a security
  * boundary: a rule matches word prefixes only, and allowing `node`, `bun` or `git` with any
  * arguments lets a determined agent do anything.
  * Returns { allow, deny, trustedWorkspaces, warnings }.
@@ -1887,6 +1899,10 @@ export function agyPermissionPlan({ bot, scope = "seat", role = null, folder = n
   if (profile !== undefined && (typeof profile !== "string" || agyDenyProfileProblem(profile))) {
     warnings.push(`${name}: invalid agyDenyProfile ${JSON.stringify(profile)}, using strict`);
   }
+  const canMerge = mayMergePr(bot, scope);
+  if (canMerge) {
+    for (const rule of AGY_MERGE_DENY) if (!roster.deny.includes(rule)) allow.push(rule);
+  }
   const canRelax = mayRelaxAgyDeny(bot, scope);
   const dropped = new Set();
   if (canRelax) {
@@ -1897,7 +1913,12 @@ export function agyPermissionPlan({ bot, scope = "seat", role = null, folder = n
     warnings.push(`${name}: ${AGY_DENY_SEAT_ONLY}, ignored here`);
   }
   const baseDeny = AGY_FIXED_DENY.filter((rule) => !dropped.has(rule));
-  const deny = [...baseDeny, ...(mayHcKill(bot, scope) ? [] : AGY_KILL_DENY), ...roster.deny];
+  const deny = [
+    ...baseDeny,
+    ...(canMerge ? [] : AGY_MERGE_DENY),
+    ...(mayHcKill(bot, scope) ? [] : AGY_KILL_DENY),
+    ...roster.deny,
+  ];
   return { allow: [...new Set(allow)], deny: [...new Set(deny)], trustedWorkspaces, warnings };
 }
 

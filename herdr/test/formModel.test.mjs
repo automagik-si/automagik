@@ -200,7 +200,7 @@ test("agyPermissions (#823): the form keeps a stored field it doesn't edit; a cr
 
 test("Antigravity deny profile and individual exceptions survive an unrelated form edit", () => {
   const stored = { ...FILE.bots[0], agent: "antigravity", agyDenyProfile: "lead",
-    agyPermissions: { allow: [], deny: ["command(git rebase)"], dropDeny: ["command(gh pr merge)"] } };
+    agyPermissions: { allow: [], deny: ["command(git rebase)"], dropDeny: ["command(git stash)"] } };
   const file = { ...FILE, bots: [stored] };
   const state = formFrom({ mode: "edit", bot: stored });
   const edited = applyBotEdit(file, entryOf({ ...state, name: "Renamed" }, file).entry).bots[0];

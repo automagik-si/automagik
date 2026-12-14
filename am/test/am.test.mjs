@@ -650,15 +650,32 @@ test("a reclaimer's reused PID with a different start identity is stale", (t) =>
   assert.deepEqual(readdirSync(s.store), []);
 });
 
-test("am dsh-tui doctor reports the main seat's Antigravity profile and strict worker rules", (t) => {
+test("am dsh-tui doctor reports lead, captain, writer, and reviewer Antigravity rules cleanly", (t) => {
   const s = scratch(t);
   const created = s.am("create", "--name", "Lead", "--agent", "antigravity", "--agy-deny-profile", "lead", "--json");
   assert.equal(created.status, 0, created.stderr);
+  const captain = s.am("create", "--name", "Cap", "--agent", "antigravity", "--rank", "captain",
+    "--agy-deny-profile", "lead", "--json");
+  assert.equal(captain.status, 0, captain.stderr);
+  const writer = s.am("create", "--name", "Writer", "--agent", "antigravity", "--rank", "dev", "--json");
+  assert.equal(writer.status, 0, writer.stderr);
+  const reviewer = s.am("create", "--name", "Rev", "--agent", "antigravity", "--rank", "reviewer", "--json");
+  assert.equal(reviewer.status, 0, reviewer.stderr);
   const doctor = s.am("dsh-tui", "doctor", "--project", s.root, "--json");
-  const [bot] = json(doctor).bots;
-  assert.equal(bot.agyDenyProfile, "lead");
-  assert.equal(bot.agyPermissions.deny.includes("command(gh pr merge)"), false);
-  assert.ok(bot.workerAgyPermissions.deny.includes("command(gh pr merge)"));
+  const byName = Object.fromEntries(json(doctor).bots.map((b) => [b.name, b]));
+  for (const name of ["Lead", "Cap"]) {
+    assert.equal(byName[name].agyDenyProfile, "lead");
+    assert.ok(byName[name].agyPermissions.allow.includes("command(gh pr merge)"));
+    assert.equal(byName[name].agyPermissions.deny.includes("command(gh pr merge)"), false);
+    assert.equal(byName[name].agyPermissions.deny.includes("command(git rebase)"), false);
+    assert.ok(byName[name].workerAgyPermissions.deny.includes("command(gh pr merge)"));
+    assert.ok(byName[name].workerAgyPermissions.deny.includes("command(git rebase)"));
+  }
+  assert.ok(byName.Writer.agyPermissions.allow.includes("command(gh pr merge)"));
+  assert.equal(byName.Writer.agyPermissions.deny.includes("command(gh pr merge)"), false);
+  assert.ok(byName.Writer.workerAgyPermissions.deny.includes("command(gh pr merge)"));
+  assert.equal(byName.Rev.agyPermissions.allow.includes("command(gh pr merge)"), false);
+  assert.ok(byName.Rev.agyPermissions.deny.includes("command(gh pr merge)"));
 });
 
 test("Pocket Link dispatch stays in am's own entry", (t) => {

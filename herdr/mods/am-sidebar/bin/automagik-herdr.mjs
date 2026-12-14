@@ -2568,9 +2568,12 @@ Usage: am <command> [options]                   (every command takes --json and 
          [--no-hermes]                   remove a pairing (does not delete the Hermes Bot)
          [--agy-mode accept-edits|auto|plan]   Antigravity's --mode; default auto
          [--agy-deny-profile strict|lead] [--agy-drop-deny RULE]...
-                                       Only a non-reviewer main Antigravity seat can lift
-                                       lead git/gh rules, all (lead) or individually (repeatable).
-                                       Default strict. Workers and helpers stay strict.
+                                       Only a non-reviewer main, captain or integrator Antigravity
+                                       seat can lift lead git/gh rules, all (lead) or individually
+                                       (repeatable). Default strict. Workers, helpers, reviewers
+                                       and plain members stay strict. gh pr merge is allowed on
+                                       non-reviewer seats (denied on workers, helpers and reviewer
+                                       seats; --agy-deny 'command(gh pr merge)' denies it per bot).
                                        An explicit --agy-deny always wins.
          [--agy-allow RULE]... [--agy-deny RULE]...
                                        Antigravity permission rules this bot and its workers add
@@ -2946,11 +2949,12 @@ last cached list and the refusal says when there is none. Every Antigravity laun
 \`--mode\` (auto, accept-edits or plan): a bot's \`agyMode\` field, else auto; its workers'
 \`worker.agyMode\`, else auto. Each launch also writes its own session permission list, 0600
 under <app home>/automagik-herdr/agy-settings/, and passes it as \`--settings\`: a narrow allow
-list for its scope and the fixed denies --force pushes, hard resets, rm -rf, PR merges,
-releases, flag-first gh api writes, roster edits and restarts (am and automagik-herdr), hc
-keys/interrupt/exec -- plus the
-bot's \`agyPermissions\` additions. Only a non-reviewer main seat may lift selected git/gh
-denies with --agy-deny-profile lead or --agy-drop-deny. Where agy can't run --mode auto
+list for its scope and the fixed denies -- force pushes, hard resets, rm -rf, releases,
+flag-first gh api writes, roster edits and restarts (am and automagik-herdr), hc
+keys/interrupt/exec -- plus the bot's \`agyPermissions\` additions. \`gh pr merge\` is allowed on
+non-reviewer seats (denied on workers, helpers and reviewer seats; \`--agy-deny 'command(gh pr merge)'\`
+still denies it per bot). Only a non-reviewer main, captain or integrator seat may lift
+selected git/gh denies with --agy-deny-profile lead or --agy-drop-deny. Where agy can't run --mode auto
 it continues in manual mode, so every launch also passes --dangerously-skip-permissions, only
 ever beside that file: no prompt, and the deny list still refuses what it names (#955).
 Under that flag the allow list does nothing and no classifier runs: whatever the deny list
@@ -4490,7 +4494,7 @@ async function cmdMain(opts, [ref]) {
     if (promoted || explicitLead) delete next.category;
     // #2541: a main bot never holds a member's --no-restart-at opt-out.
     if (promoted) delete next.noRestartAt;
-    else {
+    else if (!mayRelaxAgyDeny(next)) {
       delete next.agyDenyProfile;
       if (row.agyPermissions?.dropDeny !== undefined) {
         next.agyPermissions = { ...row.agyPermissions };

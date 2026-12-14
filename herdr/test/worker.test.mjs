@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { MAX_INSTRUCTIONS, applyBotEdit, checkBots, parseBots, swapProblem } from "../mods/am-sidebar/model.js";
-import { AGENTS, AGY_FIXED_DENY, AGY_KILL_DENY, AGY_SHELL_READ, CLAUDE_PERSON_SETTINGS, agySettingsDir, agySettingsFile, effortArgs, promptArgs } from "../mods/am-sidebar/models.js";
+import { AGENTS, AGY_FIXED_DENY, AGY_KILL_DENY, AGY_MERGE_DENY, AGY_SHELL_READ, CLAUDE_PERSON_SETTINGS, agySettingsDir, agySettingsFile, effortArgs, promptArgs } from "../mods/am-sidebar/models.js";
 import {
   ENV, GUARD_DIR, WORKER_OF_LABEL, stableGuardDir, stableHelper, stableRunner, baseCandidates,
   hcProxyEnabled, branchNamesTask, branchSlug, parseWorktrees, readLedger, runsTemplate,
@@ -1268,20 +1268,23 @@ test("workerArgs #1032: kimi's hc run ends at its program, with no task word; th
   assert.deepEqual(runArgv(workerArgs({ ...base, argv: ["omp"] })), ["/usr/bin/env", "PATH=/x/bin", "omp", "fix the build"], "no agent named");
 });
 
-test("Antigravity worker spawned by a lead main seat carries every fixed deny and no lead grants", (t) => {
-  const file = team();
-  file.bots[0].kind = "member";
-  Object.assign(file.bots[2], { kind: "main", agent: "antigravity", worker: { agent: "antigravity" },
-    agyDenyProfile: "lead", agyPermissions: { dropDeny: ["command(gh pr merge)"], allow: ["command(npm publish)"] } });
-  const s = scene(t, { file });
-  const r = s.cli(["worker", "check the build", "--branch", "feat/agy-lead", "--json"]);
-  assert.equal(r.code, 0, r.err);
-  const argv = after(s.runs()[0]);
-  assert.ok(argv.includes("--settings"));
-  const { permissions } = JSON.parse(readFileSync(argv[argv.indexOf("--settings") + 1], "utf8"));
-  assert.deepEqual(permissions.deny, [...AGY_FIXED_DENY, ...AGY_KILL_DENY]);
-  assert.ok(permissions.allow.includes("command(npm publish)"));
-  assert.equal(permissions.allow.some((rule) => AGY_FIXED_DENY.includes(rule)), false);
+test("Antigravity worker spawned by a lead main or captain seat carries every fixed deny, merge deny and no lead grants", (t) => {
+  for (const seat of [{ kind: "main" }, { kind: "member", rank: "captain" }]) {
+    const file = team();
+    if (seat.kind === "main") file.bots[0].kind = "member";
+    Object.assign(file.bots[2], { ...seat, agent: "antigravity", worker: { agent: "antigravity" },
+      agyDenyProfile: "lead", agyPermissions: { dropDeny: ["command(git stash)"], allow: ["command(npm publish)"] } });
+    const s = scene(t, { file });
+    const r = s.cli(["worker", "check the build", "--branch", `feat/agy-lead-${seat.rank ?? seat.kind}`, "--json"]);
+    assert.equal(r.code, 0, r.err);
+    const argv = after(s.runs()[0]);
+    assert.ok(argv.includes("--settings"));
+    const { permissions } = JSON.parse(readFileSync(argv[argv.indexOf("--settings") + 1], "utf8"));
+    assert.deepEqual(permissions.deny, [...AGY_FIXED_DENY, ...AGY_MERGE_DENY, ...AGY_KILL_DENY]);
+    assert.ok(permissions.allow.includes("command(npm publish)"));
+    assert.equal(permissions.allow.includes("command(gh pr merge)"), false);
+    assert.equal(permissions.allow.some((rule) => AGY_FIXED_DENY.includes(rule)), false);
+  }
 });
 
 test("worker #823: an Antigravity worker writes its 0600 permission file (its worktree, the roster's rules), a review worker a read-only one", (t) => {
