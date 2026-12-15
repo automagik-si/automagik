@@ -640,7 +640,11 @@ const LOCAL_GOOGLE = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=1-a
 const STAND_IN = drop => `#!/bin/sh
 # Automagik: hands agy's sign-in link to the app. It opens nothing and reads nothing else.
 [ "$#" -eq 1 ] || exit 0
-case "$1" in https://*) ;; *) exit 0 ;; esac
+case "$1" in
+  https://*) ;;
+  'http://127.0.0.1:'*'/onboarding?login=true&acpOnboarding=1') ;;
+  *) exit 0 ;;
+esac
 umask 077
 printf '%s\\n' "$1" >> '${drop}/links'
 exit 0
@@ -708,7 +712,8 @@ test('I10: the stand-in hands over only an https link, and the read never follow
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const script = join(dir, 'xdg-open')
   writeFileSync(script, STAND_IN(dir), { mode: 0o700 })
-  for (const args of [['http://example.com/x'], ['file:///etc/passwd'], [LOCAL_GOOGLE, 'extra'], []]) {
+  for (const args of [['http://example.com/x'], ['file:///etc/passwd'], [LOCAL_GOOGLE, 'extra'], [],
+    ['http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1&x=1'], ['http://localhost:40997/onboarding?login=true&acpOnboarding=1']]) {
     assert.equal(spawnSync(script, args).status, 0)
   }
   assert.equal(existsSync(join(dir, 'links')), false)
@@ -723,6 +728,13 @@ test('I10: the stand-in hands over only an https link, and the read never follow
   assert.deepEqual(readSignInLinks(join(dir, 'linked')), [])
   if (spawnSync('mkfifo', [join(dir, 'fifo')]).status === 0) assert.deepEqual(readSignInLinks(join(dir, 'fifo')), [])
   assert.deepEqual(readSignInLinks(join(dir, 'missing')), [])
+  // agy 1.5.31's own local sign-in page is handed over too, exactly as agy names it.
+  const page = 'http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1'
+  const pageDir = join(dir, 'page')
+  mkdirSync(pageDir)
+  writeFileSync(join(pageDir, 'xdg-open'), STAND_IN(pageDir), { mode: 0o700 })
+  assert.equal(spawnSync(join(pageDir, 'xdg-open'), [page]).status, 0)
+  assert.deepEqual(readSignInLinks(join(pageDir, 'links')), [page])
 })
 
 test('I11: on Linux, no acceptable link soon after authenticate ends the attempt as no-browser', unixOnly, async (t) => {
@@ -1302,9 +1314,11 @@ test('I27: agy 1.5.31 hands over its own sign-in page: the app presses Continue 
 })
 
 test('I28: only agy\'s exact local page is pressed; any other link handed over is neither pressed nor shown', () => {
-  for (const ok of ['http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1', 'http://localhost:1024/onboarding?login=true&acpOnboarding=1',
-    'http://[::1]:65535/onboarding?login=true&acpOnboarding=1']) assert.equal(isAgyOnboardingUrl(ok), true, ok)
+  for (const ok of ['http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1', 'http://127.0.0.1:1024/onboarding?login=true&acpOnboarding=1',
+    'http://127.0.0.1:65535/onboarding?login=true&acpOnboarding=1']) assert.equal(isAgyOnboardingUrl(ok), true, ok)
   for (const bad of [
+    'http://localhost:40997/onboarding?login=true&acpOnboarding=1',
+    'http://[::1]:40997/onboarding?login=true&acpOnboarding=1',
     'https://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1',
     'http://evil.example:40997/onboarding?login=true&acpOnboarding=1',
     'http://127.0.0.1/onboarding?login=true&acpOnboarding=1',

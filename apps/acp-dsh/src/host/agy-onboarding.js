@@ -7,10 +7,15 @@
 // button itself (pressAgyOnboarding) and waits for Google's link as before, which must still pass
 // isSignInUrl (agents.js) to be shown. Nothing but that loopback address is ever contacted, and
 // nothing it answers is kept, logged or shown: the page's CSRF token is used once, for that call.
+//
+// agy gives the page's token only to a page load: a request marked as a script's
+// (`Sec-Fetch-Mode: cors`, which fetch() always adds) gets the page with an empty token. So the
+// page is read with node:http, as a plain GET with no such header.
+import { request } from 'node:http'
 
-// The page agy hands over, exactly: a loopback host, an explicit port of 1024 or above, the
-// `/onboarding` path and this query, nothing else (no account, no fragment, no other parameter).
-const ONBOARDING = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):(\d{4,5})\/onboarding\?login=true&acpOnboarding=1$/
+// The page agy hands over, exactly: 127.0.0.1 (the host agy 1.5.31 names), an explicit port of
+// 1024 or above, the `/onboarding` path and this query, nothing else (no account, no fragment, no other parameter).
+const ONBOARDING = /^http:\/\/(127\.0\.0\.1):(\d{4,5})\/onboarding\?login=true&acpOnboarding=1$/
 // The page's own token for its RPCs (`window.__APP_CONFIG__ = { …, "csrfToken": "<uuid>", … }`).
 const CSRF = /"csrfToken"\s*:\s*"([A-Za-z0-9_-]{8,128})"/
 // What the page's button calls: the language server's Login RPC, Connect JSON, no parameters
@@ -31,60 +36,59 @@ export function isAgyOnboardingUrl(value) {
   return port >= 1024 && port <= 65535
 }
 
-// At most PAGE_LIMIT bytes of the page, as text.
-async function pageText(response) {
-  const reader = response.body?.getReader?.()
-  if (reader === undefined) return ''
-  const chunks = []
-  let size = 0
-  try {
-    while (size < PAGE_LIMIT) {
-      const { done, value } = await reader.read()
-      if (done) break
-      chunks.push(value)
-      size += value.byteLength
-    }
-  } finally {
-    reader.cancel().catch(() => {})
-  }
-  return Buffer.concat(chunks).subarray(0, PAGE_LIMIT).toString('utf8')
+const failure = word => Object.assign(new Error(`agy's sign-in page: ${word}`), { word })
+
+// The page, at most PAGE_LIMIT bytes of it, by a plain GET on 127.0.0.1 (no Sec-Fetch header, no
+// compression asked), within `ms`; only a 200 with no content encoding is read.
+function readPage(port, path, { signal, ms }) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path, method: 'GET', signal, timeout: ms,
+      headers: { accept: 'text/html', 'cache-control': 'no-store' } }, (res) => {
+      if (res.statusCode !== 200 || res.headers['content-encoding'] !== undefined) {
+        res.resume()
+        reject(failure('page'))
+        return
+      }
+      const chunks = []
+      let size = 0
+      res.on('data', (chunk) => {
+        chunks.push(chunk)
+        size += chunk.length
+        if (size >= PAGE_LIMIT) res.destroy()
+      })
+      res.on('close', () => resolve(Buffer.concat(chunks).subarray(0, PAGE_LIMIT).toString('utf8')))
+      res.on('error', () => reject(failure('page')))
+    })
+    req.on('timeout', () => req.destroy(failure('page')))
+    req.on('error', () => reject(failure('page')))
+    req.end()
+  })
 }
 
 /**
  * Presses "Continue with Google" on agy's local sign-in page `url` (isAgyOnboardingUrl): reads
  * the page's CSRF token, then calls its Login RPC on the same loopback origin. The call stays
  * open while agy waits for the person (it answers when the sign-in ends), so it is not awaited:
- * this resolves once the call is made, and `signal` ends it with the attempt. Rejects with an
+ * this resolves once the call is sent, and `signal` ends it with the attempt. Rejects with an
  * Error whose `word` is a fixed class (`not-onboarding`, `page`, `no-token`), never with what
  * the page said.
  * @param {string} url
- * @param {{ signal?: AbortSignal, fetch?: typeof globalThis.fetch, pageMs?: number }} [options]
+ * @param {{ signal?: AbortSignal, pageMs?: number }} [options]
  */
-export async function pressAgyOnboarding(url, { signal, fetch = globalThis.fetch, pageMs = PAGE_MS } = {}) {
-  const fail = word => Object.assign(new Error(`agy's sign-in page: ${word}`), { word })
-  if (!isAgyOnboardingUrl(url)) throw fail('not-onboarding')
-  const { origin } = new URL(url)
-  const page = AbortSignal.any([AbortSignal.timeout(pageMs), ...(signal ? [signal] : [])])
-  let text
-  try {
-    const response = await fetch(url, { redirect: 'manual', cache: 'no-store', signal: page })
-    if (response.status !== 200) {
-      response.body?.cancel?.().catch(() => {})
-      throw fail('page')
-    }
-    text = await pageText(response)
-  } catch (error) {
-    if (error?.word) throw error
-    throw fail('page')
-  }
+export async function pressAgyOnboarding(url, { signal, pageMs = PAGE_MS } = {}) {
+  if (!isAgyOnboardingUrl(url)) throw failure('not-onboarding')
+  const { port, pathname, search, origin } = new URL(url)
+  let text = await readPage(Number(port), `${pathname}${search}`, { signal, ms: pageMs })
   const token = CSRF.exec(text)?.[1]
   text = undefined
-  if (token === undefined) throw fail('no-token')
+  if (token === undefined) throw failure('no-token')
+  if (signal?.aborted) throw failure('page')
   // Not awaited: agy answers it only when the sign-in ends, and the call stays open until then
   // (or until `signal` ends the attempt), as the page's own does. Its answer is never read.
-  fetch(`${origin}${AGY_LOGIN_RPC}`, {
-    method: 'POST', redirect: 'manual', cache: 'no-store', ...(signal ? { signal } : {}),
-    headers: { 'content-type': 'application/json', 'x-codeium-csrf-token': token, origin },
-    body: '{}',
-  }).catch(() => {})
+  const body = '{}'
+  const req = request({ host: '127.0.0.1', port: Number(port), path: AGY_LOGIN_RPC, method: 'POST', signal,
+    headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-codeium-csrf-token': token, origin } },
+  res => res.resume())
+  req.on('error', () => {})
+  req.end(body)
 }

@@ -85,7 +85,7 @@
 // FAKE_ACP_AUTH_ONBOARDING=1 (with FAKE_ACP_AUTH_LISTEN=1) stands for agy 1.5.31: it first serves
 // its own local sign-in page on 127.0.0.1 (another free port) and hands the opener
 // `http://127.0.0.1:<port>/onboarding?login=true&acpOnboarding=1` (test/fixtures/agy-1.5.31-onboarding.html,
-// with a fresh CSRF token); only a POST of its Login RPC carrying that token in
+// with a fresh CSRF token, given only to a GET with no `Sec-Fetch-Mode: cors`, as agy's); only a POST of its Login RPC carrying that token in
 // `x-codeium-csrf-token` (the page's "Continue with Google") then hands the opener Google's link.
 // Each such POST is traced as `onboarding-login` with whether its token was right; the call stays
 // open until `authenticate` ends, as agy's does.
@@ -561,8 +561,9 @@ const implementation = {
         onboarding = createServer((req, res) => {
           const url = new URL(req.url ?? '/', 'http://127.0.0.1')
           if (req.method === 'GET' && url.pathname === '/onboarding') {
+            // As agy: a script's request (`Sec-Fetch-Mode: cors`, fetch()'s) gets no token.
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-            res.end(page)
+            res.end(req.headers['sec-fetch-mode'] === 'cors' ? page.replace(csrf, '') : page)
             return
           }
           if (req.method === 'POST' && url.pathname === '/exa.language_server_pb.LanguageServerService/Login') {
