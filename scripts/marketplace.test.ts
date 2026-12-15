@@ -247,4 +247,28 @@ describe('market index', () => {
     expect(unlisted('@automagik/unfold-bot-dsh')).toBe(true);
     expect(checkIndex(unfoldFromAlex, repoDir)).toContain('@automagik/unfold-bot-dsh: is unlisted, so the index must not carry it');
   });
+
+  test('lists @automagik/workit-dsh from the vetted workit repository', () => {
+    const workitUrl = 'https://github.com/automagik-si/workit';
+    expect(VETTED).toContain(workitUrl);
+    const index = JSON.parse(readFileSync(INDEX_PATH, 'utf8'));
+    const listed = index.plugins.find((plugin: IndexPlugin) => plugin.name === '@automagik/workit-dsh');
+    expect(listed).toMatchObject({
+      name: '@automagik/workit-dsh',
+      versions: [{
+        version: '0.1.0',
+        publishTimestamp: 1797377267,
+        source: {
+          type: 'git',
+          url: workitUrl,
+          commit: '0302d38cb9933342ada4d8f578a527b0ce944ce6',
+          path: 'plugins/workit-dsh',
+        },
+        engines: {
+          dsh: '>=0.3.0-rc.2 <0.4.0-0',
+        },
+      }],
+    });
+    expect(checkIndex(index, repoDir)).toEqual([]);
+  });
 });
