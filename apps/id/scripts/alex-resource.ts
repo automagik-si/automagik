@@ -42,14 +42,15 @@ function isOwnedAlexResource(identifierSql: string): string {
 
 function jsonArrayContains(column: string, valueSql: string): string {
   return `json_valid(${column}) AND json_type(${column}) = 'array' AND ` +
-    `EXISTS (SELECT 1 FROM json_each(${column}) WHERE value = ${valueSql})`;
+    `EXISTS (SELECT 1 FROM json_each(${column}) AS je WHERE je.value = ${valueSql})`;
 }
 
 function verificationTargetsResource(identifierSql: string): string {
   const pathTargets = (path: string) =>
-    `(json_type(value, '${path}') = 'array' AND EXISTS (SELECT 1 FROM json_each(value, '${path}') WHERE value = ${identifierSql}))` +
-    ` OR json_extract(value, '${path}') = ${identifierSql}`;
-  return `json_valid(value) AND json_extract(value, '$.type') = 'authorization_code' AND ` +
+    `(json_type("verification"."value", '${path}') = 'array' AND ` +
+    `EXISTS (SELECT 1 FROM json_each("verification"."value", '${path}') AS je WHERE je.value = ${identifierSql}))` +
+    ` OR json_extract("verification"."value", '${path}') = ${identifierSql}`;
+  return `json_valid("verification"."value") AND json_extract("verification"."value", '$.type') = 'authorization_code' AND ` +
     `(${pathTargets('$.resource')} OR ${pathTargets('$.query.resource')})`;
 }
 

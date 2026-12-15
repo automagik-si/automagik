@@ -1485,6 +1485,15 @@ const mutations = [
         'export const alexMcpAccessTokenTtl = 900;'],
     ],
   },
+  {
+    name: 'use unqualified json_each(value, ...) when retiring Alex MCP verification rows',
+    test: 'retire immediately fails closed on authorize, device/code, in-flight exchanges, links, and stored tokens',
+    edits: [
+      ['scripts/alex-resource.ts',
+        "`EXISTS (SELECT 1 FROM json_each(\"verification\".\"value\", '${path}') AS je WHERE je.value = ${identifierSql}))`",
+        "`EXISTS (SELECT 1 FROM json_each(value, '${path}') WHERE value = ${identifierSql}))`"],
+    ],
+  },
 ];
 
 async function readReport(file) {

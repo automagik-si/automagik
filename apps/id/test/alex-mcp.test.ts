@@ -865,11 +865,33 @@ test('retire immediately fails closed on authorize, device/code, in-flight excha
   expect((await db.prepare('SELECT clientId FROM oauthClientResource WHERE resourceId = ? ORDER BY clientId')
     .bind(instanceA).all()).results).toEqual([{ clientId: 'alex-cli' }, { clientId: cimdClientId }]);
 
-  const consentA = await id.redirect(await authorizeWithCookie(userA.cookie, {
-    scope: 'alex:chat:read', resource: instanceA,
+  // Repeated identical ?resource= on GET /oauth2/authorize stores JSON arrays at both $.resource and $.query.resource.
+  const duplicateAuthorizeQuery = new URLSearchParams([
+    ['client_id', alex.client_id],
+    ['redirect_uri', alex.redirect_uri],
+    ['response_type', 'code'],
+    ['state', 'alex-state'],
+    ['code_challenge', digest(pkceVerifier)],
+    ['code_challenge_method', 'S256'],
+    ['scope', 'alex:chat:read'],
+    ['resource', instanceA],
+    ['resource', instanceA],
+  ]);
+  const consentA = await id.redirect(await id.request('/api/auth/oauth2/authorize?' + duplicateAuthorizeQuery.toString(), {
+    session: false,
+    headers: { cookie: userA.cookie, 'cf-connecting-ip': nextIp() },
   }));
   const inFlightCallback = await id.redirect(await consentWithCookie(userA.cookie, consentA.search.slice(1)));
   const inFlightCode = inFlightCallback.searchParams.get('code')!;
+
+  const controlConsentB = await id.redirect(await authorizeWithCookie(userA.cookie, {
+    scope: 'alex:chat:read', resource: instanceB,
+  }));
+  const controlCallbackB = controlConsentB.pathname === '/consent'
+    ? await id.redirect(await consentWithCookie(userA.cookie, controlConsentB.search.slice(1)))
+    : controlConsentB;
+  expect(controlCallbackB.searchParams.get('code')).toBeTruthy();
+
   const inFlightDevice = await jsonOK<DeviceCodes>(await deviceCodeRequest({
     scope: 'alex:chat:read', resource: instanceA,
   }));
@@ -885,8 +907,34 @@ test('retire immediately fails closed on authorize, device/code, in-flight excha
            ('ref-b', 'rhash-b', 'alex-cli', ?1, ?3, '2099-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '["alex:chat:read"]')`)
     .bind(userA.userId, JSON.stringify([instanceA]), JSON.stringify([instanceB])).run();
 
+  const authCodeRowsFor = async (resource: string) => {
+    const rows = (await db.prepare('SELECT value FROM verification').all<{ value: string }>()).results;
+    return rows.flatMap(row => {
+      try {
+        const parsed = JSON.parse(row.value) as {
+          type?: unknown; resource?: unknown; query?: { resource?: unknown };
+        };
+        if (parsed.type !== 'authorization_code') return [];
+        const has = (value: unknown) =>
+          value === resource || (Array.isArray(value) && value.includes(resource));
+        return has(parsed.resource) || has(parsed.query?.resource) ? [parsed] : [];
+      } catch {
+        return [];
+      }
+    });
+  };
+  const preRetireA = await authCodeRowsFor(instanceA);
+  expect(preRetireA).toHaveLength(1);
+  expect(Array.isArray(preRetireA[0].resource)).toBe(true);
+  expect(Array.isArray(preRetireA[0].query?.resource)).toBe(true);
+  expect(await authCodeRowsFor(instanceB)).toHaveLength(1);
+
   // Retire instanceA.
   await applySql(alexResourceCommand(['--local', 'retire', instanceA]).sql);
+
+  // Matching verification rows for instanceA drop 1 -> 0 immediately; instanceB control row stays 1 -> 1.
+  expect(await authCodeRowsFor(instanceA)).toHaveLength(0);
+  expect(await authCodeRowsFor(instanceB)).toHaveLength(1);
 
   // Links deleted, tokens for instanceA revoked, tokens for instanceB untouched, in-flight codes cleaned.
   expect((await db.prepare('SELECT COUNT(*) AS n FROM oauthClientResource WHERE resourceId = ?')
@@ -919,7 +967,9 @@ test('retire immediately fails closed on authorize, device/code, in-flight excha
   const consentB = await id.redirect(await authorizeWithCookie(userA.cookie, {
     scope: 'alex:chat:read', resource: instanceB,
   }));
-  const callbackB = await id.redirect(await consentWithCookie(userA.cookie, consentB.search.slice(1)));
+  const callbackB = consentB.pathname === '/consent'
+    ? await id.redirect(await consentWithCookie(userA.cookie, consentB.search.slice(1)))
+    : consentB;
   const codeB = callbackB.searchParams.get('code')!;
   const deviceB = await jsonOK<DeviceCodes>(await deviceCodeRequest({ scope: 'alex:chat:read', resource: instanceB }));
   await jsonOK(await deviceDecideWithCookie(userA.cookie, 'claim', deviceB.user_code));
