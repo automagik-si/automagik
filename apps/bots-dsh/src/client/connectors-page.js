@@ -88,12 +88,19 @@ function AppTile({ app, actions, onOpen, onConnect, flight: shared }) {
     clear: () => { if (ownError !== null) setError(null) },
   }
   const busy = flight.busy
-  // A failure is stale once the connector is connecting or connected.
-  const settled = app.state === 'ready' || app.state === 'connecting'
-  const error = settled ? null : flight.error
+  // A failure is stale once the connector is connected, or once it moves into a sign-in from
+  // another state. A failure the sign-in reports while it is already connecting (a pasted
+  // address it refuses) is news, so it stays until the next action. `was` is the state the
+  // last effect saw, so the render that enters connecting hides the old failure at once.
+  const was = useRef(app.state)
+  const ready = app.state === 'ready'
+  const entering = app.state === 'connecting' && was.current !== 'connecting'
+  const error = ready || entering ? null : flight.error
   useEffect(() => {
-    if (settled) flight.clear()
-  }, [settled, flight.error])
+    const before = was.current
+    was.current = app.state
+    if (ready || (app.state === 'connecting' && before !== 'connecting')) flight.clear()
+  }, [app.state, flight.error])
   const fresh = useJustConnected(app.state)
   const run = (task, after, failed) => {
     flight.begin()
@@ -113,7 +120,6 @@ function AppTile({ app, actions, onOpen, onConnect, flight: shared }) {
     }
     return void run(actions.connectorConnect(app.id, {}))
   }
-  const ready = app.state === 'ready'
   const off = app.state === 'off'
   const status = error ? hostText(error) : tileStatus(app) ?? app.subtitle ?? null
   const label = busy ? t('Connecting…') : ready ? t('Connected') : off ? t('Connect') : app.state === 'error' ? t('Try again') : app.state === 'needs-sign-in' ? t('Sign in again') : t('Open')

@@ -45779,11 +45779,15 @@ function AppTile({ app, actions, onOpen, onConnect, flight: shared2 }) {
     }
   };
   const busy = flight.busy;
-  const settled = app.state === "ready" || app.state === "connecting";
-  const error = settled ? null : flight.error;
+  const was = (0, import_react99.useRef)(app.state);
+  const ready = app.state === "ready";
+  const entering = app.state === "connecting" && was.current !== "connecting";
+  const error = ready || entering ? null : flight.error;
   (0, import_react99.useEffect)(() => {
-    if (settled) flight.clear();
-  }, [settled, flight.error]);
+    const before = was.current;
+    was.current = app.state;
+    if (ready || app.state === "connecting" && before !== "connecting") flight.clear();
+  }, [app.state, flight.error]);
   const fresh = useJustConnected(app.state);
   const run3 = (task, after, failed) => {
     flight.begin();
@@ -45806,7 +45810,6 @@ function AppTile({ app, actions, onOpen, onConnect, flight: shared2 }) {
     }
     return void run3(actions.connectorConnect(app.id, {}));
   };
-  const ready = app.state === "ready";
   const off = app.state === "off";
   const status = error ? hostText(error) : tileStatus(app) ?? app.subtitle ?? null;
   const label = busy ? t("Connecting…") : ready ? t("Connected") : off ? t("Connect") : app.state === "error" ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");

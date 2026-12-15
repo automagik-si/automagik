@@ -903,6 +903,61 @@ const runEffects = () => {
   for (const effect of officialHooks.pendingEffects.splice(0)) effect()
 }
 
+// A tile sharing one connector (Workit's services) and a tile of its own (GitHub) clear a failure
+// the same way. Effects run here, so the tile's clearing is exercised, not only its render.
+const SIGN_IN_CASES = [
+  { name: 'Workit', id: 'workit', row: workitRow, others: UPSTREAM, upstream: undefined, tiles: () => serviceTiles() },
+  { name: 'GitHub', id: 'github', row: github, others: UPSTREAM.filter(row => row.id !== 'github'), upstream: ['github'], tiles: () => [officialTile('GitHub')] },
+]
+const signInPage = (app, row, actions) => ({ ...officialPage({ connectors: [...app.others, row], actions }), upstream: app.upstream })
+const browserPending = { state: 'connecting', pending: { kind: 'browser', url: 'https://auth.example.test/authorize' } }
+
+test('a pasted address the sign-in refuses stays on a connecting tile, Workit or GitHub', async (t) => {
+  for (const app of SIGN_IN_CASES) {
+    useOfficialHooks(t)
+    const asked = []
+    renderPage(signInPage(app, app.row(browserPending), {
+      connectorSignInCode: (id, address) => { asked.push([id, address]); return Promise.reject(new Error('Paste the whole callback address')) },
+    }))
+    runEffects()
+    click('Did not come back here?')
+    fill('Paste the address you land on', 'incomplete')
+    click('Finish sign-in')
+    await flush()
+    assert.equal(JSON.stringify(asked), JSON.stringify([[app.id, 'incomplete']]), `${app.name}: one sign-in code`)
+    const shown = () => app.tiles().every(tile => tile.props['data-error'] !== undefined)
+      && /Paste the whole callback address/.test(pageText())
+    assert.ok(shown(), `${app.name}: the refusal shows before effects run`)
+    runEffects()
+    assert.ok(shown(), `${app.name}: and still shows after they run`)
+    assert.equal(asked.length, 1)
+  }
+})
+
+test('a failed connect clears once the connector moves into a sign-in, and stays clear back off', async (t) => {
+  for (const app of SIGN_IN_CASES) {
+    useOfficialHooks(t)
+    const page = signInPage(app, app.row(), { connectorConnect: () => Promise.reject(new Error('offline')) })
+    renderPage(page)
+    runEffects()
+    actionIn(app.tiles()[0], 'Connect').props.onClick()
+    await flush()
+    runEffects()
+    const failed = () => app.tiles().filter(tile => tile.props['data-error'] !== undefined).length
+    assert.equal(failed(), app.tiles().length, `${app.name}: the failure shows`)
+    assert.match(pageText(), /offline/)
+    const turn = (row) => { page.roster.connectors.connectors = [...app.others, row]; rerender() }
+    turn(app.row(browserPending))
+    assert.equal(failed(), 0, `${app.name}: hidden as it enters connecting`)
+    runEffects()
+    assert.equal(failed(), 0, `${app.name}: and cleared by the effect`)
+    turn(app.row())
+    runEffects()
+    assert.equal(failed(), 0, `${app.name}: the old failure does not come back once off`)
+    assert.doesNotMatch(pageText(), /offline/)
+  }
+})
+
 test('an official install runs in the Apps row without leaving Settings', (t) => {
   useOfficialHooks(t)
   const calls = []
