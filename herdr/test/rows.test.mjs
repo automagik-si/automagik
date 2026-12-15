@@ -4,7 +4,7 @@ import {
   ASLEEP_MS, liveFrom, poseOf, nextWake, helpersOf, buildTree, placeTrees, placesOf, withSpaceless, visibleRows, botFold, categoryFold, knownBots, projectId,
   secondLine, modelDefaultsFrom, modelTextsUpdate, argvToAsk, argvEntry, argvAfter, argvReader, heldClickOf, heldTerminalOf, liveOf, paneCounts, listedKeyOf, parentMarkOf, parentMarkText,
   programForApp, needsYouText, NEEDS_YOU, NEEDS_YOU_PERMISSION,
-  NEEDS_OWNER_LABEL, OWNER_QUESTION, ownerQuestionOf, RATE_LIMITED, botTerminals, ledgerSessions, liveBots,
+  NEEDS_OWNER_LABEL, OWNER_QUESTION, ownerQuestionOf, machineAsksOf, machineAsksText, RATE_LIMITED, botTerminals, ledgerSessions, liveBots,
 } from "../mods/am-sidebar/rows.js";
 import { waitsOnPermission } from "../mods/am-sidebar/launchArgs.js";
 import { parseBots } from "../mods/am-sidebar/model.js";
@@ -1061,4 +1061,48 @@ test("#1557 a late sidebar read is ignored and a live episode keeps its first de
     question: found.question, created_ms: 2, resets_at: saved[1].resets_at,
   });
   assert.equal(rateLimitObservation(pane, pane, null, saved), null);
+});
+
+test("a folded machine's head counts the panes on it waiting on the person, permission first", () => {
+  const NOW = 1_800_000_000_000;
+  const spaces = [
+    { id: "s1", name: "movecta", machine: "vm", tabs: [{ id: "a" }] },
+    { id: "s2", name: "nodra", machine: "vm", tabs: [{ id: "b" }] },
+    { id: "s3", name: "khal", tabs: [{ id: "c" }] },
+  ];
+  const term = (address, status, label) => ({ address, state: "live", status, labels: label ? { [NEEDS_OWNER_LABEL]: label } : {} });
+  const rows = new Map([
+    ["vm/t1", term("vm/t1", "done", "publish #36?")],
+    ["vm/t2", term("vm/t2", "idle")],
+    ["vm/t3", term("vm/t3", "working", "stale ask while working")],
+    ["t9", term("t9", "done", "a local question")],
+  ]);
+  const panes = [
+    { pane: "p1", tab: "a", terminal: "vm/t1" },
+    { pane: "p1b", tab: "a", terminal: "vm/t1" }, // one terminal in two panes counts once
+    { pane: "p2", tab: "b", terminal: "vm/t2" },
+    { pane: "p3", tab: "b", terminal: "vm/t3" },
+    { pane: "p9", tab: "c", terminal: "t9" },
+    { pane: "p0", tab: "gone", terminal: "vm/t0" },
+  ];
+  const args = { spaces, panes, machine: "vm", terminalOf: (p) => rows.get(p.terminal) ?? null, now: NOW };
+  // Questions only: the Question chip, one item per waiting terminal, named by its space.
+  let asks = machineAsksOf(args);
+  assert.deepEqual(asks, { blocked: [], owner: ["movecta: publish #36?"] });
+  assert.equal(machineAsksText(asks), OWNER_QUESTION);
+  // A permission prompt wins the chip's word; the count covers both kinds.
+  rows.set("vm/t2", term("vm/t2", "blocked"));
+  asks = machineAsksOf(args);
+  assert.deepEqual(asks, { blocked: ["nodra: Permission"], owner: ["movecta: publish #36?"] });
+  assert.equal(machineAsksText(asks), `${NEEDS_YOU} 2`);
+  // A prompt the scan holds names its question, even while the core says idle.
+  rows.set("vm/t2", term("vm/t2", "idle"));
+  asks = machineAsksOf({ ...args, heldOf: (a) => (a === "vm/t2" ? { question: "Allow edit?" } : null) });
+  assert.deepEqual(asks.blocked, ["nodra: Allow edit?"]);
+  // Another machine's panes, this computer's included, never count.
+  assert.deepEqual(machineAsksOf({ ...args, machine: null }), { blocked: [], owner: ["khal: a local question"] });
+  assert.deepEqual(machineAsksOf({ ...args, machine: "other" }), { blocked: [], owner: [] });
+  // Nothing waiting: no chip.
+  assert.equal(machineAsksText({ blocked: [], owner: [] }), null);
+  assert.equal(machineAsksText(machineAsksOf()), null);
 });
