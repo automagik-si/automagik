@@ -8,7 +8,7 @@ import { build } from 'esbuild'
 import { CATALOG } from '../src/host/connectors/catalog.js'
 import { genieLampCream, genieLampInk, lamp, omniExpressions, omniMarkCream32, omniMarkInk32, triskleThreeColours32 } from '../src/client/art/inline.js'
 import * as inlineArt from '../src/client/art/inline.js'
-import { OFFICIAL_APPS, UPSTREAM_SHOWN_IDS } from '../src/host/connectors/official.js'
+import { OFFICIAL_APPS, OFFICIAL_CONNECTOR_APPS, OFFICIAL_CONNECTORS, UPSTREAM_SHOWN_IDS } from '../src/host/connectors/official.js'
 
 // jsdom comes from the harness that test/harness-resolve.mjs found, like the dsh packages.
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -661,6 +661,178 @@ test('Apps hides upstream tiles by default and makes chips for enabled categorie
   assert.equal(within(officialTile('Notion'), n => n.props?.className === 'bt-tag').length, 0)
 })
 
+// Automagik's own connectors come from the host with `official: true` (official.js), beside
+// upstream's rows, and the page shows them with no allow-listed upstream id.
+const workitRow = (extra = {}) => ({
+  id: 'workit', name: 'Workit', category: 'work', about: OFFICIAL_CONNECTORS[0].about,
+  auth: { kind: 'oauth' }, state: 'off', official: true, ...extra,
+})
+
+const SERVICE_NAMES = ['Gmail', 'Google Drive', 'Google Docs', 'Google Sheets', 'Google Slides', 'Google Calendar', 'Microsoft 365', 'Word (.docx)']
+const serviceTiles = () => collect(n => n.props?.className === 'bt-app' && sectionOf(n) === 'Workspace & OfficeConnect once with Workit')
+const serviceNames = () => serviceTiles().map(tile => namesIn(tile, 'bt-app-name')[0])
+
+test('Workit shows as the services it serves, out of the box, each with its own mark', () => {
+  assert.deepEqual(UPSTREAM_SHOWN_IDS, [])
+  assert.deepEqual(OFFICIAL_CONNECTOR_APPS.map(app => app.name), SERVICE_NAMES)
+  slots.length = 0
+  renderPage(officialPage({ connectors: [...UPSTREAM, workitRow()] }))
+  assert.deepEqual(headings(), ['Automagik official', 'Coding agents', 'Workspace & Office'])
+  assert.deepEqual(namesIn(concrete, 'bt-app-name'), ['Omni', 'Genie', ...agentNames, ...SERVICE_NAMES])
+  assert.equal(officialTile('Workit'), undefined, 'no tile of its own: nobody knows the name')
+  assert.equal(has('bt-app-chips').length, 0, 'no upstream category is opened for it')
+  for (const [index, tile] of serviceTiles().entries()) {
+    const service = OFFICIAL_CONNECTOR_APPS[index]
+    assert.equal(flatten(within(tile, n => n.props?.className === 'bt-tag')[0]).join(''), 'Workit')
+    assert.equal(flatten(within(tile, n => n.props?.className === 'bt-app-status')[0]).join(''), service.about)
+    assert.ok(actionIn(tile, 'Connect'), `${service.name} connects in one click`)
+    // Each draws its own service mark, never Workit's monogram.
+    assert.equal(within(tile, n => n.props?.className === 'bt-connector-mono').length, 0, service.name)
+    assert.equal(within(tile, n => n.type === 'svg').length, 1, service.name)
+  }
+  assert.equal(has('bt-app-summary').length, 0)
+  // Without the host's Workit row (an older host), no service tile is drawn.
+  slots.length = 0
+  renderPage(officialPage())
+  assert.deepEqual(headings(), ['Automagik official', 'Coding agents'])
+})
+
+test('search finds the services by name, text, Workit and the suites', () => {
+  slots.length = 0
+  renderPage(officialPage({ connectors: [...UPSTREAM, workitRow()] }))
+  const cases = [
+    ['workit', SERVICE_NAMES],
+    ['google workspace', SERVICE_NAMES.filter(name => name.startsWith('G'))],
+    ['sheets', ['Google Sheets']],
+    ['docs', ['Google Docs']],
+    ['word', ['Word (.docx)']],
+    ['docx', ['Word (.docx)']],
+    ['outlook', ['Microsoft 365']],
+    ['office', ['Microsoft 365', 'Word (.docx)']],
+    ['spreadsheets', ['Google Sheets']],
+    ['schedule', ['Google Calendar']],
+  ]
+  for (const [query, names] of cases) {
+    search(query)
+    assert.deepEqual(serviceNames(), names, query)
+  }
+  search('notion')
+  assert.match(pageText(), /Nothing matches/)
+})
+
+test('every service tile opens the one Workit view, and a Bot\'s request opens it too', () => {
+  for (const name of SERVICE_NAMES) {
+    slots.length = 0
+    renderPage(officialPage({ connectors: [...UPSTREAM, workitRow()] }))
+    mainButton(name).props.onClick()
+    assert.deepEqual(headings(), ['Workit'], name)
+    assert.deepEqual(namesIn(concrete, 'bt-connector-name'), ['Workit'])
+    assert.ok(collect(n => n.type === 'button' && flatten(n).join('') === 'Connect')[0], 'its view offers Connect')
+    assert.match(pageText(), /Connecting Workit once turns on Gmail, Google Drive, Docs, Sheets, Slides and Calendar, Microsoft 365 Outlook mail and calendar, and live Word \(\.docx\) editing\./)
+  }
+  slots.length = 0
+  renderPage({ ...officialPage({ connectors: [...UPSTREAM, workitRow()] }), id: 'workit' })
+  assert.deepEqual(headings(), ['Workit'])
+})
+
+test('Connect on a service tile signs in to Workit once, the sign-in draws on that tile, and Connected counts Workit once', async () => {
+  slots.length = 0
+  opened.length = 0
+  const url = 'https://auth.workit.test/authorize?client_id=x'
+  const asked = []
+  const page = officialPage({ connectors: [...UPSTREAM, workitRow()], actions: {
+    connectorConnect: (id, body) => { asked.push([id, body]); return Promise.resolve({ connectors: [workitRow({ state: 'connecting', pending: { kind: 'browser', url } })] }) },
+  } })
+  renderPage(page)
+  actionIn(serviceTiles().find(tile => namesIn(tile, 'bt-app-name')[0] === 'Google Sheets'), 'Connect').props.onClick()
+  await flush()
+  assert.equal(JSON.stringify(asked), JSON.stringify([['workit', {}]]))
+  assert.deepEqual(opened, [url])
+  page.roster.connectors.connectors = [...UPSTREAM, workitRow({ state: 'connecting', pending: { kind: 'browser', url } })]
+  rerender()
+  const signing = serviceTiles().filter(tile => tile.props['data-signing'] !== undefined).map(tile => namesIn(tile, 'bt-app-name')[0])
+  assert.deepEqual(signing, ['Google Sheets'], 'one tile draws the sign-in: the one clicked')
+
+  slots.length = 0
+  renderPage(officialPage({ connectors: [...UPSTREAM, workitRow({ state: 'ready', account: 'me@workit.test', tools: 12 })] }))
+  for (const tile of serviceTiles()) {
+    assert.equal(tile.props['data-state'], 'ready')
+    assert.ok(actionIn(tile, 'Connected'))
+  }
+  openConnected('1 connected')
+  assert.deepEqual(connectedNames(), ['Workit'])
+})
+
+const deferred = () => {
+  let resolve, reject
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+const serviceTile = name => serviceTiles().find(tile => namesIn(tile, 'bt-app-name')[0] === name)
+const serviceButtons = () => serviceTiles().map(tile => within(tile, n => n.type === 'button' && n.props?.className?.startsWith('bt-app-btn'))[0])
+
+test('Connect on one service tile holds every Workit tile until it settles: one connect, one window', async () => {
+  slots.length = 0
+  opened.length = 0
+  const url = 'https://auth.workit.test/authorize?client_id=x'
+  const asked = []
+  const pending = deferred()
+  const page = officialPage({ connectors: [...UPSTREAM, workitRow()], actions: {
+    connectorConnect: (id, body) => { asked.push([id, body]); return pending.promise },
+  } })
+  renderPage(page)
+  // Sheets' button as drawn before Gmail's click: a click before the next render is held too.
+  const staleSheets = actionIn(serviceTile('Google Sheets'), 'Connect')
+  actionIn(serviceTile('Gmail'), 'Connect').props.onClick()
+  staleSheets.props.onClick()
+  const sheets = within(serviceTile('Google Sheets'), n => n.type === 'button' && n.props?.className === 'bt-app-btn')[0]
+  sheets.props.onClick()
+  assert.equal(JSON.stringify(asked), JSON.stringify([['workit', {}]]), 'one connectorConnect for the one connector')
+  const buttons = serviceButtons()
+  assert.equal(buttons.length, SERVICE_NAMES.length)
+  for (const button of buttons) assert.equal(button.props.disabled, true, 'every Workit tile is busy')
+
+  pending.resolve({ connectors: [workitRow({ state: 'connecting', pending: { kind: 'browser', url } })] })
+  await flush()
+  assert.deepEqual(opened, [url], 'one browser sign-in')
+  page.roster.connectors.connectors = [...UPSTREAM, workitRow({ state: 'connecting', pending: { kind: 'browser', url } })]
+  rerender()
+  const signing = serviceTiles().filter(tile => tile.props['data-signing'] !== undefined).map(tile => namesIn(tile, 'bt-app-name')[0])
+  assert.deepEqual(signing, ['Gmail'], 'the sign-in stays on the tile that started it')
+  assert.equal(asked.length, 1)
+})
+
+test('a failed Workit connect clears on retry and once the connector is ready', async () => {
+  slots.length = 0
+  opened.length = 0
+  const attempts = []
+  const page = officialPage({ connectors: [...UPSTREAM, workitRow()], actions: {
+    connectorConnect: () => { const next = deferred(); attempts.push(next); return next.promise },
+  } })
+  renderPage(page)
+  const failedTiles = () => serviceTiles().filter(tile => tile.props['data-error'] !== undefined)
+  actionIn(serviceTile('Gmail'), 'Connect').props.onClick()
+  attempts[0].reject(new Error('offline'))
+  await flush()
+  assert.equal(failedTiles().length, SERVICE_NAMES.length, 'the failure shows on every Workit tile')
+  assert.match(pageText(), /offline/)
+  for (const button of serviceButtons()) assert.notEqual(button.props.disabled, true, 'free again for a retry')
+
+  actionIn(serviceTile('Google Sheets'), 'Connect').props.onClick()
+  assert.equal(attempts.length, 2)
+  assert.equal(failedTiles().length, 0, 'a retry clears the failure')
+  attempts[1].reject(new Error('offline'))
+  await flush()
+  assert.equal(failedTiles().length, SERVICE_NAMES.length)
+
+  page.roster.connectors.connectors = [...UPSTREAM, workitRow({ state: 'ready', account: 'me@workit.test', tools: 12 })]
+  rerender()
+  assert.equal(failedTiles().length, 0, 'no stale failure beside Connected')
+  assert.doesNotMatch(pageText(), /offline/)
+  for (const tile of serviceTiles()) assert.ok(actionIn(tile, 'Connected'))
+  assert.equal(attempts.length, 2)
+})
+
 test('Apps hides Amap even with every upstream tile enabled or a direct link', () => {
   assert.ok(ALL_UPSTREAM.includes('amap'))
   assert.ok(!UPSTREAM_SHOWN_IDS.includes('amap'))
@@ -730,6 +902,61 @@ const useOfficialHooks = (t) => {
 const runEffects = () => {
   for (const effect of officialHooks.pendingEffects.splice(0)) effect()
 }
+
+// A tile sharing one connector (Workit's services) and a tile of its own (GitHub) clear a failure
+// the same way. Effects run here, so the tile's clearing is exercised, not only its render.
+const SIGN_IN_CASES = [
+  { name: 'Workit', id: 'workit', row: workitRow, others: UPSTREAM, upstream: undefined, tiles: () => serviceTiles() },
+  { name: 'GitHub', id: 'github', row: github, others: UPSTREAM.filter(row => row.id !== 'github'), upstream: ['github'], tiles: () => [officialTile('GitHub')] },
+]
+const signInPage = (app, row, actions) => ({ ...officialPage({ connectors: [...app.others, row], actions }), upstream: app.upstream })
+const browserPending = { state: 'connecting', pending: { kind: 'browser', url: 'https://auth.example.test/authorize' } }
+
+test('a pasted address the sign-in refuses stays on a connecting tile, Workit or GitHub', async (t) => {
+  for (const app of SIGN_IN_CASES) {
+    useOfficialHooks(t)
+    const asked = []
+    renderPage(signInPage(app, app.row(browserPending), {
+      connectorSignInCode: (id, address) => { asked.push([id, address]); return Promise.reject(new Error('Paste the whole callback address')) },
+    }))
+    runEffects()
+    click('Did not come back here?')
+    fill('Paste the address you land on', 'incomplete')
+    click('Finish sign-in')
+    await flush()
+    assert.equal(JSON.stringify(asked), JSON.stringify([[app.id, 'incomplete']]), `${app.name}: one sign-in code`)
+    const shown = () => app.tiles().every(tile => tile.props['data-error'] !== undefined)
+      && /Paste the whole callback address/.test(pageText())
+    assert.ok(shown(), `${app.name}: the refusal shows before effects run`)
+    runEffects()
+    assert.ok(shown(), `${app.name}: and still shows after they run`)
+    assert.equal(asked.length, 1)
+  }
+})
+
+test('a failed connect clears once the connector moves into a sign-in, and stays clear back off', async (t) => {
+  for (const app of SIGN_IN_CASES) {
+    useOfficialHooks(t)
+    const page = signInPage(app, app.row(), { connectorConnect: () => Promise.reject(new Error('offline')) })
+    renderPage(page)
+    runEffects()
+    actionIn(app.tiles()[0], 'Connect').props.onClick()
+    await flush()
+    runEffects()
+    const failed = () => app.tiles().filter(tile => tile.props['data-error'] !== undefined).length
+    assert.equal(failed(), app.tiles().length, `${app.name}: the failure shows`)
+    assert.match(pageText(), /offline/)
+    const turn = (row) => { page.roster.connectors.connectors = [...app.others, row]; rerender() }
+    turn(app.row(browserPending))
+    assert.equal(failed(), 0, `${app.name}: hidden as it enters connecting`)
+    runEffects()
+    assert.equal(failed(), 0, `${app.name}: and cleared by the effect`)
+    turn(app.row())
+    runEffects()
+    assert.equal(failed(), 0, `${app.name}: the old failure does not come back once off`)
+    assert.doesNotMatch(pageText(), /offline/)
+  }
+})
 
 test('an official install runs in the Apps row without leaving Settings', (t) => {
   useOfficialHooks(t)

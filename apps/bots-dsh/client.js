@@ -4734,6 +4734,18 @@ Object.assign(ZH2, {
   "A mock of the Apps page. Nothing here installs; click a row to expand it.": "应用页面的模型：这里不会安装任何内容；点击一行即可展开。",
   "The Main Bot: your team, channels, and memory": "主 Bot：你的团队、频道和记忆",
   "Plans, works, and reports on wishes": "规划、执行并汇报愿望",
+  "Google Workspace, Microsoft 365, and live DOCX editing": "Google Workspace、Microsoft 365 和实时 DOCX 编辑",
+  "Workspace & Office": "工作区与办公",
+  "Connect once with Workit": "通过 Workit 一次连接",
+  "Search, read, and send email": "搜索、阅读和发送邮件",
+  "Browse, search, and read files": "浏览、搜索和读取文件",
+  "Read and edit documents": "阅读和编辑文档",
+  "Read and update spreadsheets": "读取和更新电子表格",
+  "Read and edit presentations": "阅读和编辑演示文稿",
+  "Check your schedule and create events": "查看日程并创建活动",
+  "Outlook mail and Calendar": "Outlook 邮件和日历",
+  "Edit Word documents with tracked changes": "编辑 Word 文档并保留修订",
+  "Connecting Workit once turns on Gmail, Google Drive, Docs, Sheets, Slides and Calendar, Microsoft 365 Outlook mail and calendar, and live Word (.docx) editing.": "连接一次 Workit，即可使用 Gmail、Google 云端硬盘、文档、表格、幻灯片和日历，Microsoft 365 的 Outlook 邮件和日历，以及实时 Word（.docx）编辑。",
   "Claude Code through the Agent Client Protocol": "通过 Agent Client Protocol 使用 Claude Code",
   "OpenAI Codex through the Agent Client Protocol": "通过 Agent Client Protocol 使用 OpenAI Codex"
 });
@@ -27627,6 +27639,11 @@ var GithubBrandMark = () => (0, import_react53.createElement)(
   (0, import_react53.createElement)("path", { d: GITHUB_D })
 );
 var SI = {
+  googleDrive: ["M12.01 1.485c-2.082 0-3.754.02-3.743.047.01.02 1.708 3.001 3.774 6.62l3.76 6.574h3.76c2.081 0 3.753-.02 3.742-.047-.005-.02-1.708-3.001-3.775-6.62l-3.76-6.574zm-4.76 1.73a789.828 789.861 0 0 0-3.63 6.319L0 15.868l1.89 3.298 1.885 3.297 3.62-6.335 3.618-6.33-1.88-3.287C8.1 4.704 7.255 3.22 7.25 3.214zm2.259 12.653-.203.348c-.114.198-.96 1.672-1.88 3.287a423.93 423.948 0 0 1-1.698 2.97c-.01.026 3.24.042 7.222.042h7.244l1.796-3.157c.992-1.734 1.85-3.23 1.906-3.323l.104-.167h-7.249z", "#4285F4"],
+  googleDocs: ["M14.727 6.727H14V0H4.91c-.905 0-1.637.732-1.637 1.636v20.728c0 .904.732 1.636 1.636 1.636h14.182c.904 0 1.636-.732 1.636-1.636V6.727h-6zm-.545 10.455H7.09v-1.364h7.09v1.364zm2.727-3.273H7.091v-1.364h9.818v1.364zm0-3.273H7.091V9.273h9.818v1.363zM14.727 6h6l-6-6v6z", "#4285F4"],
+  googleSheets: ["M11.318 12.545H7.91v-1.909h3.41v1.91zM14.728 0v6h6l-6-6zm1.363 10.636h-3.41v1.91h3.41v-1.91zm0 3.273h-3.41v1.91h3.41v-1.91zM20.727 6.5v15.864c0 .904-.732 1.636-1.636 1.636H4.909a1.636 1.636 0 0 1-1.636-1.636V1.636C3.273.732 4.005 0 4.909 0h9.318v6.5h6.5zm-3.273 2.773H6.545v7.909h10.91v-7.91zm-6.136 4.636H7.91v1.91h3.41v-1.91z", "#34A853"],
+  googleSlides: ["M16.09 15.273H7.91v-4.637h8.18v4.637zm1.728-8.523h2.91v15.614c0 .904-.733 1.636-1.637 1.636H4.909a1.636 1.636 0 0 1-1.636-1.636V1.636C3.273.732 4.005 0 4.909 0h9.068v6.75h3.841zm-.363 2.523H6.545v7.363h10.91V9.273zm-2.728-5.979V6h6.001l-6-6v3.294z", "#FBBC04"],
+  googleCalendar: ["M18.316 5.684H24v12.632h-5.684V5.684zM5.684 24h12.632v-5.684H5.684V24zM18.316 5.684V0H1.895A1.894 1.894 0 0 0 0 1.895v16.421h5.684V5.684h12.632zm-7.207 6.25v-.065c.272-.144.5-.349.687-.617s.279-.595.279-.982c0-.379-.099-.72-.3-1.025a2.05 2.05 0 0 0-.832-.714 2.703 2.703 0 0 0-1.197-.257c-.6 0-1.094.156-1.481.467-.386.311-.65.671-.793 1.078l1.085.452c.086-.249.224-.461.413-.633.189-.172.445-.257.767-.257.33 0 .602.088.816.264a.86.86 0 0 1 .322.703c0 .33-.12.589-.36.778-.24.19-.535.284-.886.284h-.567v1.085h.633c.407 0 .748.109 1.02.327.272.218.407.499.407.843 0 .336-.129.614-.387.832s-.565.327-.924.327c-.351 0-.651-.103-.897-.311-.248-.208-.422-.502-.521-.881l-1.096.452c.178.616.505 1.082.977 1.401.472.319.984.478 1.538.477a2.84 2.84 0 0 0 1.293-.291c.382-.193.684-.458.902-.794.218-.336.327-.72.327-1.149 0-.429-.115-.797-.344-1.105a2.067 2.067 0 0 0-.881-.689zm2.093-1.931l.602.913L15 10.045v5.744h1.187V8.446h-.827l-2.158 1.557zM22.105 0h-3.289v5.184H24V1.895A1.894 1.894 0 0 0 22.105 0zm-3.289 23.5l4.684-4.684h-4.684V23.5zM0 22.105C0 23.152.848 24 1.895 24h3.289v-5.184H0v3.289z", "#4285F4"],
   notion: ["M4.459 4.208c.746.606 1.026.56 2.428.466l13.215-.793c.28 0 .047-.28-.046-.326L17.86 1.968c-.42-.326-.981-.7-2.055-.607L3.01 2.295c-.466.046-.56.28-.374.466zm.793 3.08v13.904c0 .747.373 1.027 1.214.98l14.523-.84c.841-.046.935-.56.935-1.167V6.354c0-.606-.233-.933-.748-.887l-15.177.887c-.56.047-.747.327-.747.933zm14.337.745c.093.42 0 .84-.42.888l-.7.14v10.264c-.608.327-1.168.514-1.635.514-.748 0-.935-.234-1.495-.933l-4.577-7.186v6.952L12.21 19s0 .84-1.168.84l-3.222.186c-.093-.186 0-.653.327-.746l.84-.233V9.854L7.822 9.76c-.094-.42.14-1.026.793-1.073l3.456-.233 4.764 7.279v-6.44l-1.215-.139c-.093-.514.28-.887.747-.933zM1.936 1.035l13.31-.98c1.634-.14 2.055-.047 3.082.7l4.249 2.986c.7.513.934.653.934 1.213v16.378c0 1.026-.373 1.634-1.68 1.726l-15.458.934c-.98.047-1.448-.093-1.962-.747l-3.129-4.06c-.56-.747-.793-1.306-.793-1.96V2.667c0-.839.374-1.54 1.447-1.632z", "var(--bt-mark-ink)"],
   linear: ["M2.886 4.18A11.982 11.982 0 0 1 11.99 0C18.624 0 24 5.376 24 12.009c0 3.64-1.62 6.903-4.18 9.105L2.887 4.18ZM1.817 5.626l16.556 16.556c-.524.33-1.075.62-1.65.866L.951 7.277c.247-.575.537-1.126.866-1.65ZM.322 9.163l14.515 14.515c-.71.172-1.443.282-2.195.322L0 11.358a12 12 0 0 1 .322-2.195Zm-.17 4.862 9.823 9.824a12.02 12.02 0 0 1-9.824-9.824Z", "#5E6AD2"],
   sentry: ["M13.91 2.505c-.873-1.448-2.972-1.448-3.844 0L6.904 7.92a15.478 15.478 0 0 1 8.53 12.811h-2.221A13.301 13.301 0 0 0 5.784 9.814l-2.926 5.06a7.65 7.65 0 0 1 4.435 5.848H2.194a.365.365 0 0 1-.298-.534l1.413-2.402a5.16 5.16 0 0 0-1.614-.913L.296 19.275a2.182 2.182 0 0 0 .812 2.999 2.24 2.24 0 0 0 1.086.288h6.983a9.322 9.322 0 0 0-3.845-8.318l1.11-1.922a11.47 11.47 0 0 1 4.95 10.24h5.915a17.242 17.242 0 0 0-7.885-15.28l2.244-3.845a.37.37 0 0 1 .504-.13c.255.14 9.75 16.708 9.928 16.9a.365.365 0 0 1-.327.543h-2.287c.029.612.029 1.223 0 1.831h2.297a2.206 2.206 0 0 0 1.922-3.31z", "#6C5FC7"],
@@ -27739,6 +27756,11 @@ var MslearnMark = () => svg(
   (0, import_react53.createElement)("rect", { x: 2.5, y: 12.75, width: 8.75, height: 8.75, fill: "#00A4EF" }),
   (0, import_react53.createElement)("rect", { x: 12.75, y: 12.75, width: 8.75, height: 8.75, fill: "#FFB900" })
 );
+var WordDocxMark = mark2(
+  (0, import_react53.createElement)("path", { d: "M6.5 2.75h7.75L18.75 7.25v13.5a.75.75 0 0 1-.75.75h-11a.75.75 0 0 1-.75-.75V3.5a.75.75 0 0 1 .75-.75Z", fill: "none", stroke: "var(--bt-mark-ink)", strokeWidth: 1.5, strokeLinejoin: "round" }),
+  (0, import_react53.createElement)("path", { d: "M14 2.75v4.5h4.75", fill: "none", stroke: "var(--bt-mark-ink)", strokeWidth: 1.5, strokeLinejoin: "round" }),
+  (0, import_react53.createElement)("path", { d: "M8.5 11.25l1.5 6 2-4.5 2 4.5 1.5-6", fill: "none", stroke: "var(--bt-mark-ink)", strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round" })
+);
 var AmapMark = mark2(
   path("M20.6 3.4L2.4 11.9l6.7 2.5L20.6 3.4Z", "#42A5F5"),
   path("M20.6 3.4L9.1 14.4l1.1 5.8 3.2-3.7 7.2-13.1Z", "#1565C0"),
@@ -27768,6 +27790,13 @@ var MARKS = {
   deepwiki: DeepwikiMark,
   context7: Context7Mark,
   mslearn: MslearnMark,
+  "microsoft-365": MslearnMark,
+  "google-drive": siMarks.googleDrive,
+  "google-docs": siMarks.googleDocs,
+  "google-sheets": siMarks.googleSheets,
+  "google-slides": siMarks.googleSlides,
+  "google-calendar": siMarks.googleCalendar,
+  "word-docx": WordDocxMark,
   amap: AmapMark,
   mail: EnvelopeBlue,
   "mail-163": EnvelopeRed,
@@ -45447,6 +45476,37 @@ var OFFICIAL_APPS = Object.freeze([
     about: "Plans, works, and reports on wishes"
   })
 ]);
+var OFFICIAL_CONNECTORS = Object.freeze([
+  Object.freeze({
+    id: "workit",
+    name: "Workit",
+    category: "work",
+    about: "Google Workspace, Microsoft 365, and live DOCX editing",
+    remote: Object.freeze({ url: "https://workit.automagik.si/mcp" }),
+    auth: Object.freeze({ kind: "oauth" })
+  })
+]);
+var OFFICIAL_CONNECTOR_IDS = Object.freeze(OFFICIAL_CONNECTORS.map((connector) => connector.id));
+var workitApp = (id, name, mark3, about, keywords) => Object.freeze({
+  id,
+  connectorId: "workit",
+  name,
+  mark: mark3,
+  about,
+  keywords: Object.freeze(["workit", ...keywords])
+});
+var GOOGLE = ["google", "google workspace"];
+var MICROSOFT = ["microsoft", "microsoft 365", "office"];
+var OFFICIAL_CONNECTOR_APPS = Object.freeze([
+  workitApp("workit-gmail", "Gmail", "mail-gmail", "Search, read, and send email", [...GOOGLE, "mail", "email"]),
+  workitApp("workit-drive", "Google Drive", "google-drive", "Browse, search, and read files", [...GOOGLE, "drive", "files"]),
+  workitApp("workit-docs", "Google Docs", "google-docs", "Read and edit documents", [...GOOGLE, "docs", "documents"]),
+  workitApp("workit-sheets", "Google Sheets", "google-sheets", "Read and update spreadsheets", [...GOOGLE, "sheets", "spreadsheets"]),
+  workitApp("workit-slides", "Google Slides", "google-slides", "Read and edit presentations", [...GOOGLE, "slides", "presentations"]),
+  workitApp("workit-calendar", "Google Calendar", "google-calendar", "Check your schedule and create events", [...GOOGLE, "calendar"]),
+  workitApp("workit-microsoft-365", "Microsoft 365", "microsoft-365", "Outlook mail and Calendar", [...MICROSOFT, "outlook", "mail", "email", "calendar"]),
+  workitApp("workit-word", "Word (.docx)", "word-docx", "Edit Word documents with tracked changes", [...MICROSOFT, "word", "docx", "documents"])
+]);
 var CODING_AGENTS = Object.freeze([
   Object.freeze({
     id: "claude",
@@ -45667,7 +45727,8 @@ function useJustConnected(state2) {
   return fresh;
 }
 function AppIcon({ app, size = 36 }) {
-  return (0, import_react99.createElement)("span", { className: "bt-app-icon", style: { width: size, height: size } }, (0, import_react99.createElement)(ConnectorMark, { connector: app }));
+  const connector = app.mark ? { id: app.mark, name: app.name } : app;
+  return (0, import_react99.createElement)("span", { className: "bt-app-icon", style: { width: size, height: size } }, (0, import_react99.createElement)(ConnectorMark, { connector }));
 }
 function tileStatus(app) {
   if (app.state === "ready") return app.account ?? null;
@@ -45677,19 +45738,70 @@ function tileStatus(app) {
   if (app.state === "error") return t("Could not connect: {error}", { error: hostText(app.error ?? "") });
   return null;
 }
-function AppTile({ app, actions, onOpen }) {
-  const [busy, setBusy] = (0, import_react99.useState)(false);
-  const [error, setError] = (0, import_react99.useState)(null);
+function useFlights() {
+  const [flights, setFlights] = (0, import_react99.useState)({});
+  const held = (0, import_react99.useRef)(/* @__PURE__ */ new Set());
+  const put2 = (id, value) => setFlights((current) => ({ ...current, [id]: value }));
+  return (id) => ({
+    busy: flights[id]?.busy === true,
+    error: flights[id]?.error ?? null,
+    held: () => held.current.has(id),
+    begin: () => {
+      held.current.add(id);
+      put2(id, { busy: true, error: null });
+    },
+    end: (error = null) => {
+      held.current.delete(id);
+      put2(id, { busy: false, error });
+    },
+    clear: () => {
+      if (flights[id]?.error) put2(id, { busy: flights[id].busy === true, error: null });
+    }
+  });
+}
+function AppTile({ app, actions, onOpen, onConnect, flight: shared2 }) {
+  const [ownBusy, setBusy] = (0, import_react99.useState)(false);
+  const [ownError, setError] = (0, import_react99.useState)(null);
+  const flight = shared2 ?? {
+    busy: ownBusy,
+    error: ownError,
+    held: () => ownBusy,
+    begin: () => {
+      setBusy(true);
+      setError(null);
+    },
+    end: (error2 = null) => {
+      setBusy(false);
+      setError(error2);
+    },
+    clear: () => {
+      if (ownError !== null) setError(null);
+    }
+  };
+  const busy = flight.busy;
+  const was = (0, import_react99.useRef)(app.state);
+  const ready = app.state === "ready";
+  const entering = app.state === "connecting" && was.current !== "connecting";
+  const error = ready || entering ? null : flight.error;
+  (0, import_react99.useEffect)(() => {
+    const before = was.current;
+    was.current = app.state;
+    if (ready || app.state === "connecting" && before !== "connecting") flight.clear();
+  }, [app.state, flight.error]);
   const fresh = useJustConnected(app.state);
   const run3 = (task, after, failed) => {
-    setBusy(true);
-    setError(null);
-    return Promise.resolve(task).then((value) => after?.(value), (failure) => {
+    flight.begin();
+    return Promise.resolve(task).then((value) => {
+      flight.end();
+      after?.(value);
+    }, (failure) => {
       failed?.();
-      setError(failure?.message ?? String(failure));
-    }).finally(() => setBusy(false));
+      flight.end(failure?.message ?? String(failure));
+    });
   };
   const connect = () => {
+    if (flight.held()) return void 0;
+    onConnect?.();
     const auth = app.auth ?? {};
     if (app.id === "mail" || auth.kind === "key" || app.local?.login || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
     if (auth.kind === "oauth") {
@@ -45698,13 +45810,12 @@ function AppTile({ app, actions, onOpen }) {
     }
     return void run3(actions.connectorConnect(app.id, {}));
   };
-  const ready = app.state === "ready";
   const off = app.state === "off";
-  const status = error ? hostText(error) : tileStatus(app);
+  const status = error ? hostText(error) : tileStatus(app) ?? app.subtitle ?? null;
   const label = busy ? t("Connecting…") : ready ? t("Connected") : off ? t("Connect") : app.state === "error" ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
   const press = () => {
     if (off) return connect();
-    if (app.state === "error") return void run3(actions.connectorRetry(app.id));
+    if (app.state === "error") return flight.held() ? void 0 : void run3(actions.connectorRetry(app.id));
     return onOpen();
   };
   const signIn = app.pending?.kind;
@@ -45720,7 +45831,12 @@ function AppTile({ app, actions, onOpen }) {
       (0, import_react99.createElement)(
         "span",
         { className: "bt-app-text" },
-        (0, import_react99.createElement)("span", { className: "bt-app-name" }, app.name, app.custom ? (0, import_react99.createElement)("span", { className: "bt-tag" }, t("Added")) : null),
+        (0, import_react99.createElement)(
+          "span",
+          { className: "bt-app-name" },
+          app.name,
+          app.custom ? (0, import_react99.createElement)("span", { className: "bt-tag" }, t("Added")) : app.via ? (0, import_react99.createElement)("span", { className: "bt-tag" }, app.via) : app.official ? (0, import_react99.createElement)("span", { className: "bt-tag" }, t("Official")) : null
+        ),
         status ? (0, import_react99.createElement)("span", { className: "bt-app-status" }, status) : null
       )
     ),
@@ -45983,6 +46099,7 @@ function OfficialSection({ title, hint: hint3, official = true, apps, children =
   );
 }
 var OFFICIAL_APP_IDS = new Set(OFFICIAL_APPS.map((app) => app.id));
+var SERVICE_CONNECTOR_IDS = new Set(OFFICIAL_CONNECTOR_APPS.map((app) => app.connectorId));
 var OFFICIAL_PROVIDER_IDS = new Set(OFFICIAL_ROLE_PROVIDERS);
 function officialRoleRows(roster) {
   return shopRoles(roster).filter((row2) => {
@@ -46004,6 +46121,8 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   }, [asked2]);
   const [expanded, setExpanded] = (0, import_react99.useState)(null);
   const [error, setError] = (0, import_react99.useState)(null);
+  const [signInTile, setSignInTile] = (0, import_react99.useState)(null);
+  const flightOf = useFlights();
   const run3 = (task, onDone) => Promise.resolve(task).then((value) => {
     setError(null);
     onDone?.(value);
@@ -46038,13 +46157,14 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   const allowed2 = new Set(upstream);
   const mailAllowed = allowed2.has("mail");
   const tiles = apps.filter((app) => app.custom === true || allowed2.has(app.id));
+  const officialConnectors = apps.filter((app) => app.official === true && app.custom !== true);
   const shownCategories = CATEGORIES.filter(([id2]) => tiles.some((app) => app.category === id2));
   const category = shownCategories.some(([id2]) => id2 === selectedCategory) ? selectedCategory : "";
   (0, import_react99.useEffect)(() => {
     if (category !== selectedCategory) setCategory("");
   }, [category, selectedCategory]);
   const readyMailAccounts = mailAllowed ? accounts.filter((account) => !account.error) : [];
-  const readyRows = tiles.filter((app) => app.id !== "mail" && app.state === "ready");
+  const readyRows = [...officialConnectors, ...tiles].filter((app) => app.id !== "mail" && app.state === "ready");
   const marks = [...readyMailAccounts.map((account) => ({ id: "mail-" + account.provider, name: account.address })), ...readyRows];
   const count = readyMailAccounts.length + readyRows.length;
   const open = (id2) => setView({ app: id2 });
@@ -46080,7 +46200,8 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
       Subview,
       { title: shown2.name, onBack: back },
       (0, import_react99.createElement)("div", { className: "bt-set-card bt-connectors-card bt-app-detail" }, (0, import_react99.createElement)(ConnectorRow, { key: shown2.id, connector: shown2, actions })),
-      shown2.about ? (0, import_react99.createElement)("p", { className: "bt-app-about" }, t(shown2.about)) : null
+      shown2.about ? (0, import_react99.createElement)("p", { className: "bt-app-about" }, t(shown2.about)) : null,
+      shown2.id === "workit" && shown2.official ? (0, import_react99.createElement)("p", { className: "bt-app-about" }, t("Connecting Workit once turns on Gmail, Google Drive, Docs, Sheets, Slides and Calendar, Microsoft 365 Outlook mail and calendar, and live Word (.docx) editing.")) : null
     );
   }
   if (view === "connected") {
@@ -46112,6 +46233,40 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   const searching = queryText !== "";
   const appMatches = (app) => matches(queryText, app.name, app.about, t(app.about));
   const official = category === "" ? OFFICIAL_APPS.filter(appMatches) : [];
+  const foundConnectors = category === "" ? officialConnectors.filter((app) => !SERVICE_CONNECTOR_IDS.has(app.id) && appMatches(app)) : [];
+  const connectorTiles = foundConnectors.map((app) => (0, import_react99.createElement)(AppTile, { key: app.id, app, actions, onOpen: () => open(app.id) }));
+  const foundServices = category === "" ? OFFICIAL_CONNECTOR_APPS.flatMap((service2) => {
+    const row2 = officialConnectors.find((app) => app.id === service2.connectorId);
+    if (row2 === void 0) return [];
+    return matches(queryText, service2.name, service2.about, t(service2.about), row2.name, ...service2.keywords) ? [{ service: service2, row: row2 }] : [];
+  }) : [];
+  const signInAt = foundServices.find(({ service: service2 }) => service2.id === signInTile) ?? foundServices[0];
+  const serviceTiles = foundServices.map(({ service: service2, row: row2 }) => (0, import_react99.createElement)(AppTile, {
+    key: service2.id,
+    actions,
+    onOpen: () => open(row2.id),
+    onConnect: () => setSignInTile(service2.id),
+    flight: flightOf(row2.id),
+    app: {
+      ...row2,
+      name: service2.name,
+      mark: service2.mark,
+      via: row2.name,
+      subtitle: t(service2.about),
+      ...signInAt?.service === service2 ? {} : { pending: void 0 }
+    }
+  }));
+  const servicesSection = serviceTiles.length === 0 ? null : (0, import_react99.createElement)(
+    "section",
+    { key: "services", className: "bt-app-section" },
+    (0, import_react99.createElement)(
+      "div",
+      { className: "bt-app-section-head" },
+      (0, import_react99.createElement)("h3", null, t("Workspace & Office")),
+      (0, import_react99.createElement)("span", { className: "bt-app-status" }, t("Connect once with Workit"))
+    ),
+    (0, import_react99.createElement)("div", { className: "bt-app-grid" }, serviceTiles)
+  );
   const codingAgents = category === "" ? CODING_AGENTS.filter(appMatches) : [];
   const foundRoles = category === "" ? roleRows.filter((row2) => matches(
     queryText,
@@ -46145,7 +46300,7 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
     actions,
     expanded,
     onToggle: toggle
-  }, roleTiles);
+  }, connectorTiles, roleTiles);
   const codingSection = (0, import_react99.createElement)(OfficialSection, {
     key: "coding-agents",
     title: t("Coding agents"),
@@ -46158,11 +46313,12 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   });
   let body;
   if (searching || category !== "") {
-    body = found.length === 0 && official.length === 0 && foundRoles.length === 0 && codingAgents.length === 0 ? (0, import_react99.createElement)("p", { className: "bt-app-empty" }, t("Nothing matches")) : [officialSection, codingSection, found.length === 0 ? null : (0, import_react99.createElement)(Grid, { key: "found", apps: found, actions, open })];
+    body = found.length === 0 && official.length === 0 && foundConnectors.length === 0 && foundServices.length === 0 && foundRoles.length === 0 && codingAgents.length === 0 ? (0, import_react99.createElement)("p", { className: "bt-app-empty" }, t("Nothing matches")) : [officialSection, codingSection, servicesSection, found.length === 0 ? null : (0, import_react99.createElement)(Grid, { key: "found", apps: found, actions, open })];
   } else {
     body = [
       officialSection,
       codingSection,
+      servicesSection,
       (0, import_react99.createElement)(Section2, { key: "custom", title: t("Custom"), apps: customRows, actions, open }),
       ...shownCategories.map(([id2, label]) => (0, import_react99.createElement)(Section2, { key: id2, title: t(label), apps: inCategory(id2), actions, open, onAll: () => setCategory(id2) }))
     ];
@@ -58566,6 +58722,44 @@ var DESKTOP_ACCOUNT_CSS = `
 [class*="_collapsed"] .bt-desk-account :is(.bt-desk-account-copy,.bt-desk-account-chevron,.bt-desk-account-hint){display:none}
 `;
 
+// src/client/workspace-file.js
+var PREFIX2 = "dsh-resource://file/session/";
+var CONTROL = /[\u0000-\u001f\u007f]/;
+var encodeSegment = (segment) => encodeURIComponent(segment).replace(/%3A/gi, ":");
+function sessionFileAddress(sessionId, relPath) {
+  if (typeof sessionId !== "string" || sessionId === "" || CONTROL.test(sessionId)) return null;
+  if (typeof relPath !== "string" || CONTROL.test(relPath)) return null;
+  const path2 = relPath.replace(/\\/g, "/");
+  if (path2.startsWith("/")) return null;
+  const segments2 = path2.split("/").filter((segment) => segment !== "" && segment !== ".");
+  if (segments2.length === 0 || segments2.includes("..")) return null;
+  if (/^[A-Za-z]:/.test(segments2[0])) return null;
+  try {
+    return `${PREFIX2}${encodeSegment(sessionId)}/${segments2.map(encodeSegment).join("/")}`;
+  } catch {
+    return null;
+  }
+}
+function workspaceFileOpener(sidebar) {
+  return function openWorkspaceFile(sessionId, relPath, options) {
+    const address = sessionFileAddress(sessionId, relPath);
+    if (address === null) return false;
+    let column;
+    try {
+      column = sidebar();
+    } catch {
+      return false;
+    }
+    if (typeof column?.openResource !== "function") return false;
+    try {
+      column.openResource(address, options);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
 // src/client/index.js
 var import_react126 = require("react");
 var inject = ["sessions", "uiWorkspace", "uiConversation", "slots", "theme", "layout"];
@@ -58627,6 +58821,7 @@ function OpeningAwareHeader(props) {
   return (0, import_react126.createElement)(HeaderPill, { ...props, useSessions: useVisibleSessions, useTurnClock: useVisibleClock });
 }
 var currentFace = null;
+var currentSidebar = null;
 var roleToolCards = Object.freeze({
   ...toolCards,
   register: (names, render, options) => toolCards.register(names, typeof render === "function" ? (props) => {
@@ -58702,7 +58897,11 @@ var omni = Object.freeze({
     })
   }),
   // The roster and actions of the running surface, or null before it runs.
-  face: () => currentFace?.() ?? null
+  face: () => currentFace?.() ?? null,
+  // openWorkspaceFile(sessionId, relPath, options?): open a workspace-relative file of that
+  // Session in DSH's right column (its document preview, which reloads on change). Options go
+  // to the column's openResource. True once opened; false for a refused path or no column.
+  openWorkspaceFile: workspaceFileOpener(() => currentSidebar?.())
 });
 var DSH_SETTINGS = /* @__PURE__ */ new Set(["general", "account", "models", "agent-presets", "plugins"]);
 function apply(ctx) {
@@ -58951,6 +59150,7 @@ function applyOwner(ctx, { gated = false } = {}) {
   const selfUpdateStatusSource = createSource(null);
   if (gated) ctx.effect(() => onRetire(() => {
     currentFace = null;
+    currentSidebar = null;
     for (const [source, empty] of [
       [roster, EMPTY_ROSTER],
       [ui2, emptyUi],
@@ -60085,6 +60285,11 @@ function applyOwner(ctx, { gated = false } = {}) {
   ctx.effect(() => () => {
     if (currentFace === face) currentFace = null;
   }, "ds-bot: face for other Omni plugins");
+  const sidebarRight = () => ctx.get("sidebarRight");
+  currentSidebar = sidebarRight;
+  ctx.effect(() => () => {
+    if (currentSidebar === sidebarRight) currentSidebar = null;
+  }, "ds-bot: right column for other Omni plugins");
   ctx.effect(() => {
     let previous;
     let observed;
