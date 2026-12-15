@@ -1,25 +1,26 @@
-// am-markdown: Herdr's terminal menu, this terminal's Markdown files, and the preview they open in.
+// am-markdown: Herdr's terminal menu, this terminal's Markdown and image files, and the preview they open in.
 // Two faces, chosen by props:
 // - { tab: "pane" | "tab" | "space" | "global", target } (or nothing): the context menu, as a popup,
-//   with the Markdown files the right-clicked terminal printed below Herdr's own items.
-// - { file, on }: that file rendered in a pane, reloaded when it changes, with a button that hands
-//   it to the system's default app (`on` = the machine it lives on, null for this one).
+//   with the Markdown and image files the right-clicked terminal printed below Herdr's own items.
+// - { file, on }: that file rendered (an image drawn) in a pane, reloaded when it changes, with a
+//   button that hands it to the system's default app (`on` = the machine it lives on, null for this one).
 //
 // The preview carries a `slot`, and shared `am.markdown.slots` / `.show` / `.last` (the merged Markdown panel's
 // before the rename, copied over once) let the next file replace the current one in place instead of piling up panes. Only
 // this mod writes them: a preview opened from a shell's own `pane.split` carries no slot.
 // The menu face: Herdr's items (an item is [label, command, args]; "worktree" opens the worktree
-// dialog), then the Markdown files this terminal's text shows, newest first. ↑/↓ move, Enter runs,
+// dialog), then the Markdown and image files this terminal's text shows, newest first. ↑/↓ move, Enter runs,
 // Esc closes. Clicking a file opens it in a preview pane: the tab's preview switches in place, a
 // new one splits to the right.
 // After a partial read on a working, blocked, or errored pane, the menu watches `terminals()`
 // and re-reads once when the pane stops.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, hc, shared, setShared, notify, focused, nextCommand, readTextFile, watchFolder } from "herdr";
-import { markdownCandidates, resolve, label } from "./marks.js";
+import { fileCandidates, resolve, label, isImage } from "./marks.js";
 import { openDefault } from "./open.js";
+import { stamp, fetchBytes, stage, drop } from "./picture.js";
 
 
 // The mod previews are opened into, and the shared state that lets a click switch an existing
@@ -57,6 +58,7 @@ const LINES = 600;
 const OFFER = 12;
 // `hc read --json` answers `complete: false` when it gives the screen alone, and `why`: the pane's
 // state. Any other `why` (a later hc's, or none) is still a partial read.
+const NONE = "No Markdown or image files in this terminal";
 const PARTIAL = { working: "Pane is working", blocked: "Pane is blocked", error: "Pane has an error" };
 const partialNote = (why) => `${PARTIAL[why] ?? "Pane was not fully read"}: only paths on screen`;
 const BUSY = new Set(Object.keys(PARTIAL)); // working, blocked, error
@@ -194,7 +196,7 @@ export default class MdMenu extends View {
     } else this.note = "No terminal in this tab";
   }
 
-  // The Markdown files this terminal's text shows, newest first, kept only if they exist.
+  // The Markdown and image files this terminal's text shows, newest first, kept only if they exist.
   async scan(term, pane) {
     try {
       const on = term.includes("/") ? term.split("/")[0] : null;
@@ -224,10 +226,10 @@ export default class MdMenu extends View {
       if (root && root !== cwd) roots.push(root);
       // `~/` stays as printed: the machine the terminal runs on expands it, in the check below.
       const args = [];
-      for (const raw of markdownCandidates(text).reverse())
+      for (const raw of fileCandidates(text).reverse())
         for (const path of raw.startsWith("~/") ? [raw] : resolve(raw, roots, ""))
           if (path && !args.includes(path)) args.push(path);
-      if (!args.length) return { marks: [], note: hint ?? "No Markdown files in this terminal", whole, busy };
+      if (!args.length) return { marks: [], note: hint ?? NONE, whole, busy };
       // One process for every check, printing `printed<TAB>resolved` for the files that exist:
       // `[ -f ]` exits 1 when the last one isn't, so read stdout only.
       const seen = await exec(
@@ -246,7 +248,7 @@ export default class MdMenu extends View {
         if (path && !found.some((f) => f.path === path)) found.push({ path, rel: label(path, cwd) });
       }
       const marks = found.slice(0, OFFER).map((f) => ({ ...f, on }));
-      return { marks, note: marks.length ? hint : hint ?? "No Markdown files in this terminal", whole, busy };
+      return { marks, note: marks.length ? hint : hint ?? NONE, whole, busy };
     } catch (e) {
       return { marks: [], note: String(e?.message ?? e), whole: false, busy: false };
     }
@@ -303,7 +305,7 @@ export default class MdMenu extends View {
     this.wait = null;
   }
 
-  // Menu items first, then the Markdown files; `at` walks both.
+  // Menu items first, then the files; `at` walks both.
   rows() {
     return [...items(props(), this.git).map((it) => ({ cmd: it })), ...this.marks.map((md) => ({ md }))];
   }
@@ -415,7 +417,7 @@ export default class MdMenu extends View {
         .when(at === this.at, (el) => el.bg(t.selected))
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.openMark(md, cx))
-        .child(svg("mods/workspace-chrome/file-text.svg").size(14).flex_none().text_color(t.muted))
+        .child(svg(`mods/workspace-chrome/${isImage(md.path) ? "files" : "file-text"}.svg`).size(14).flex_none().text_color(t.muted))
         .child(div().flex_1().min_w(0).truncate().child(md.rel))
         .when(Boolean(md.on), (el) => el.child(div().text_size(11).text_color(t.dim).child(md.on)));
     };
@@ -441,7 +443,7 @@ export default class MdMenu extends View {
         ...(this.marks.length
           ? [
               div().mx(7).my(4).h(1).bg(t.border),
-              div().px(8).py(3).text_size(11).text_color(t.dim).child("Markdown in this terminal"),
+              div().px(8).py(3).text_size(11).text_color(t.dim).child("Markdown and images in this terminal"),
               ...this.marks.map(markRow),
               ...(line ? [div().px(8).py(3).text_size(11).text_color(t.dim).child(line)] : []),
             ]
@@ -493,6 +495,10 @@ export default class MdMenu extends View {
   // Show this file from now on, and watch it. The text shown before stays until the new one
   // is read, rather than a "Loading…" flash.
   show({ file, on }, cx) {
+    if (!isImage(file) && this.picture) {
+      drop(this.picture);
+      this.picture = this.pictureFile = null;
+    }
     this.file = file;
     this.on = on ?? null;
     this.error = null;
@@ -510,6 +516,7 @@ export default class MdMenu extends View {
 
   // The newest read wins: a slower, older one (or one for the file shown before) is dropped.
   load(cx) {
+    if (isImage(this.file)) return this.loadImage(cx);
     const request = ++this.request, file = this.file, on = this.on;
     this.reading = true;
     cx.spawn(async (cx) => {
@@ -535,7 +542,43 @@ export default class MdMenu extends View {
     });
   }
 
-  // openDefault checks the file before it starts the app, so a link named *.md never runs.
+  // A picture is copied under the app's folder (picture.js) and drawn from there. Another
+  // machine's is fetched again only when its time or size changed; the copy it replaces is dropped.
+  loadImage(cx) {
+    const request = ++this.request, file = this.file, on = this.on;
+    this.reading = true;
+    cx.spawn(async (cx) => {
+      let picture = null, error = null, mark = null;
+      try {
+        if (on) mark = await stamp(file, on);
+        if (mark && mark === this.mark && file === this.pictureFile && this.picture && !this.error) {
+          if (request === this.request) this.reading = false;
+          return;
+        }
+        const got = await fetchBytes(file, on);
+        if (got.error) error = got.error;
+        else picture = await stage(got.bytes, file);
+      } catch (e) {
+        error = String(e?.message ?? e);
+      }
+      if (request !== this.request || file !== this.file || on !== this.on) return void drop(picture);
+      this.reading = false;
+      if (error) {
+        if (error === this.error) return;
+        this.error = error;
+      } else {
+        const old = this.picture;
+        this.picture = picture;
+        this.pictureFile = file;
+        this.mark = mark;
+        this.error = null;
+        if (old && old !== picture) drop(old);
+      }
+      cx.notify();
+    });
+  }
+
+  // openDefault checks the file before it starts the app, so a link named *.md or *.png never runs.
   openExternally() {
     openDefault(this.file).then((why) => {
       if (why) notify({ title: "Can't open in the default app", body: why, level: "error" });
@@ -556,10 +599,19 @@ export default class MdMenu extends View {
             .child("Default app"))))
       .child(this.error
         ? div().p(16).text_size(12.5).text_color(t.dim).child(this.error)
-        : this.text === null
-          ? div().p(16).text_size(12.5).text_color(t.dim).child("Loading…")
-          : div().flex_1().min_h(0).px(20).py(14).text_size(14)
-            .child(TextView.markdown(`md-body-${this.textFile}`, prose(this.text, this.textFile)).scrollable(true).selectable(true).size_full()));
+        : isImage(this.file)
+          ? this.picture
+            // The frame takes the pane's size from its four sides; the picture fills the frame and
+            // keeps its proportions. image() alone, or with only its sides set, takes the picture's
+            // own size and spills past the pane.
+            ? div().relative().flex_1().min_h(0).overflow_hidden()
+              .child(div().absolute().top(16).left(16).right(16).bottom(16)
+                .child(image(this.picture).size_full()))
+            : div().p(16).text_size(12.5).text_color(t.dim).child("Loading…")
+          : this.text === null
+            ? div().p(16).text_size(12.5).text_color(t.dim).child("Loading…")
+            : div().flex_1().min_h(0).px(20).py(14).text_size(14)
+              .child(TextView.markdown(`md-body-${this.textFile}`, prose(this.text, this.textFile)).scrollable(true).selectable(true).size_full()));
   }
 
   // Which face this copy is.

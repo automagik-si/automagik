@@ -1,7 +1,7 @@
 # am-markdown
 
-Right-click in a terminal and, under Herdr's own items, the Markdown files that terminal's text
-talks about; click one and it renders in a preview pane beside the chat. One mod, two faces.
+Right-click in a terminal and, under Herdr's own items, the Markdown and image files that terminal's
+text talks about; click one and it renders in a preview pane beside the chat. One mod, two faces.
 
 Derived from Herdr's shipped `menu` 0.1.10, with the Markdown renderer from
 [`ohneda/herdr-markdown-browser`](https://github.com/ohneda/herdr-markdown-browser) (MIT; the
@@ -10,27 +10,29 @@ verbatim notice is `LICENSE-upstream`).
 ## What you see
 
 - **The terminal menu** (props `{tab, target}`, or opened by a key): Herdr's items unchanged (split,
-  zoom, right-click routing, park, close), a divider, **Markdown in this terminal**, and up to
-  twelve rows — file icon, path relative to the terminal's folder, `machine` for another machine's
+  zoom, right-click routing, park, close), a divider, **Markdown and images in this terminal**, and up
+  to twelve rows — file icon (`files` for an image), path relative to the terminal's folder, `machine` for another machine's
   file. A popup 380 × 460, `popover` background, 12.8 px text, `selected` on the row under the
   pointer, ↑/↓ + Enter over both sections. Under the divider, one `dim` line when there is something
   to say: **Searching…** from the moment the menu opens until the search ends; **Pane is working /
   Pane is blocked / Pane has an error: only paths on screen** when the terminal gave its screen
   alone (below the rows, or alone when the screen names no file); **Searching…** again, in that
   note's place, while the terminal is read once more after the pane stopped; **Could not read this
-  terminal: …** with `hc read`'s own error; a failed check's message; **No Markdown files in this
-  terminal** only after a whole read that named no file on disk.
+  terminal: …** with `hc read`'s own error; a failed check's message; **No Markdown or image files in
+  this terminal** only after a whole read that named no file on disk.
 - **The preview** (props `{file, on}`): a 32 px header with the file name (semibold), the full path
   in `dim` (`machine:path` for another machine's file) and, on this machine, a **Default app**
-  button; the rendered Markdown at 14 px, 20 px side padding, scrollable and selectable;
-  `Loading…` before the first read, `File not found` when the file is gone.
+  button; the rendered Markdown at 14 px, 20 px side padding, scrollable and selectable, or the image
+  (`.png`, `.jpg`/`.jpeg`, `.gif`, `.webp`, `.svg`) whole, scaled to the pane with 16 px around it;
+  `Loading…` before the first read, `File not found` when the file is gone, and for an image over
+  5 MB the size and the limit.
 
 `mod.json` has `place: "none"`, so nothing is docked: every face is opened with props.
 
 ## How it behaves
 
 - **Finding paths** (menu face): `hc read <terminal> --lines 600 --json`, then one regex over its
-  `text` (`.md|.mdx|.markdown`), newest first. Each match is resolved against the terminal's live
+  `text` (`.md|.mdx|.markdown`, and `.png|.jpg|.jpeg|.gif|.webp|.svg`), newest first. Each match is resolved against the terminal's live
   folder and then the repo's root (`git rev-parse --show-toplevel`); an absolute path as it is, and
   `~/` as printed, for the terminal's machine to expand.
 - **A partial read**: `hc read --json` answers `complete: false` when it gives the screen alone
@@ -57,8 +59,14 @@ verbatim notice is `LICENSE-upstream`).
   started.
 - **Reading and reloading** (preview face): the newest read wins (a slower, older one is dropped);
   local files are watched with `watchFolder`; another machine's are re-read every 3 s while their tab
-  is shown.
-- **Default app**: `sh -c realpath` first (refusing folders and `*.md` links to programs), then
+  is shown (an image only when `stat`'s time or size changed).
+- **Pictures** (`picture.js`): Herdr's `image()` draws only a path under the app's folder, so the
+  preview copies the picture to `<app home>/am-markdown-images/` and draws that copy. A local file
+  is read with `fs.readFile`; another machine's comes through one `sh` there (`wc -c`, then
+  `base64`), checked against its size. Each read is a new file (the image cache keys on the path);
+  the preview removes the copy it replaces, and any copy a day old goes on the next write.
+- **Default app**: `sh -c realpath` first (refusing folders, and `*.md` or image-named links to
+  programs), then
   `open` / `rundll32` / `xdg-open`; `am-markdown.open` reaches every shown preview and the focused one
   acts.
 - **Offered where**: a right-click on a terminal (props `{tab: "pane", target}`) or opened by a key
@@ -76,10 +84,12 @@ nothing; the menu simply opens beside it and takes its place when asked to.
 ## Built from
 
 `main.js` (both faces, the pane bookkeeping), `marks.js` (regex, resolution, labels — no Herdr
-import, so `node` can run it), `open.js` (the default-app check), `mod.json` (`place: "none"`,
+import, so `node` can run it), `picture.js` (an image's copy under the app's folder), `open.js`
+(the default-app check), `mod.json` (`place: "none"`,
 popup 380 × 460), `LICENSE`, `LICENSE-upstream` (MIT). Herdr API: `props`, `run`, `panes`, `focused`,
 `terminals`, `hc`, `exec`, `shared`, `setShared`, `notify`, `closeOverlay`, `openOverlay`,
-`theme`, `keys`, `spaces`, `readTextFile`, `watchFolder`, `nextCommand`.
+`theme`, `keys`, `spaces`, `readTextFile`, `watchFolder`, `nextCommand`, `appHome`; gpui-kit's
+`image`; the runtime's `fs/promises` and `buffer`.
 Layout: the shown layout's root needs `"terminal_menu": "am-markdown"`; previews are split as
 `{mod: "am-markdown", props: {file, on}}`.
 
@@ -98,10 +108,14 @@ Layout: the shown layout's root needs `"terminal_menu": "am-markdown"`; previews
 - Only rows the terminal printed are offered: it is not a file browser. The upstream file-list panel
   was dropped with the merge.
 - `open` on Windows and Linux has never been exercised by this pack.
+- An image over 5 MB is not previewed (`exec` gives at most 8 MiB of output, and base64 adds a
+  third): the pane says so and **Default app** still opens it. Another machine's image needs `sh`,
+  `wc`, `base64` and `stat` there (not a Windows machine). Which formats draw is Herdr's image
+  loader's call. A copy whose preview pane was closed stays in `am-markdown-images/` up to a day.
 
 ## Checked
 
-`test/am-markdown-faces.test.mjs` (18 tests, a stub runtime) is criterion 1's committed check: a printed
+`test/am-markdown-faces.test.mjs` (22 tests, a stub runtime) is criterion 1's committed check: a printed
 `NOTES.md` becomes a row and a path that is not on disk stays hidden; a click splits a pane to the
 right as `am-markdown` with a slot and records `slots`/`show`/`last`; a second click re-points that slot
 in place. And the search (#2041): "Searching…" until it ends; a `complete: false` read lists the
@@ -111,10 +125,15 @@ path, and for another machine's terminal the check is sent with `{ on }`. And th
 once a working pane stops the menu reads once more and replaces the list, keeps the selected file
 selected (and listed) across the swap, stops cleanly when closed before the pane stops or during the
 re-read, keeps the first list and note when a re-read fails or is partial again, and bounds the wait
-to 240 ticks or until the terminal leaves. The in-app click-through on a scratch home belongs to Group 8's end-to-end run.
+to 240 ticks or until the terminal leaves. And images: a printed `.png` is a row with its own icon
+next to the Markdown (newest first, a missing one hidden); its preview copies the bytes under the
+app's folder and draws that copy; another machine's comes through `sh` as base64 once, is not sent
+again while its time and size stay, and when it changes the new copy replaces the old, which is
+removed; a missing or too large image says so, here and there. The in-app click-through on a scratch home belongs to Group 8's end-to-end run.
 
 ## Done when
 
 `herdr-app check mods/am-markdown` passes; right-clicking a terminal that printed a `.md` path lists it;
 clicking it opens (or switches) the preview in the tab; editing the file updates the pane within a
-second; **Default app** opens it.
+second; **Default app** opens it. The same for a printed `.png`: the preview draws the picture, also
+when it is on another machine.
