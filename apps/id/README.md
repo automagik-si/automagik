@@ -225,6 +225,39 @@ the same passkey claims and refresh rules as the gateway's. Neither may ask for
 the LLM gateway or a Brain resource. Each re-seed removes any other client's
 link to a managed resource (`managedResources`: the gateway and Workit).
 
+## Passkeys for confidential clients
+
+Every passkey registration (sign-up, add, recovery) sends the WebAuthn
+`extensions: { prf: {} }` hint, so the browser reports whether the new passkey
+supports PRF. No `eval` or salt is ever sent: no PRF output reaches, or is
+stored or logged by, this service.
+
+Two server-to-server routes (`src/passkey-lookup.ts`) let a confidential client
+that verifies passkey assertions itself read and advance passkeys. Both take
+`POST` only (`405` with `Allow: POST` otherwise), a JSON object of at most 4096
+bytes with no unknown key (`400 invalid_request`), and `client_secret_basic`
+credentials of an enabled client, checked against the seeded SHA-256 digest in
+constant time before any account data is read (`401 invalid_client`). Every
+answer is `Cache-Control: no-store`. Nothing names a client: D1 decides.
+
+- `POST /api/id/passkeys/v1/lookup` with `sub`, `audience`, and optionally
+  `credentialId` and a 16 to 32 byte base64url `nonce`. The audience must be an
+  enabled resource linked to the client (`403 access_denied`). A person who has
+  not consented to the client, an unknown person and an unknown or deleted
+  credential all get the same `404 passkey_not_found`. The answer lists the
+  active passkeys (credential ID, COSE public key, counter, device type, backup
+  state, transports, `prfEnabled: null`) with `iss`, `aud`, `sub`, `rpId`,
+  `userHandleB64Url: null`, the nonce, and a 60-second `proofJws`: the same
+  claims signed with the service's JWKS key (`/api/auth/jwks`) as
+  `typ: id-passkey-lookup+jwt`, never an access or ID token. No name, email,
+  phone number, picture or AAGUID is included.
+- `POST /api/id/passkeys/v1/counter` with `sub`, `credentialId`,
+  `expectedCounter` and `newCounter` (1 to 2^32-1), for a client linked to at
+  least one enabled resource (`403 access_denied`). One conditional write moves
+  the counter only from `expectedCounter` and only forward, for a consented
+  person: `200 {counter}`, else `409 counter_conflict` for a live credential or
+  the same `404 passkey_not_found`.
+
 ## Token lifetimes
 
 These are the contract Desktop and Cloud sessions build on, set as named constants in

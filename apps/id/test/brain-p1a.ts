@@ -117,11 +117,13 @@ export function p1aWorker({ provisionCli = false, bindings = () => ({}), outboun
   async function request(path: string, options: {
     json?: Record<string, unknown>; form?: Record<string, string> | URLSearchParams;
     headers?: Record<string, string>; runtime?: Miniflare; session?: boolean;
+    /** A raw body sent as given; the caller names its content type in `headers`. */
+    body?: string; method?: string;
   } = {}) {
     const { form, json } = options;
-    const body = form ? new URLSearchParams(form).toString() : json ? JSON.stringify(json) : undefined;
+    const body = form ? new URLSearchParams(form).toString() : json ? JSON.stringify(json) : options.body;
     const response = await (options.runtime ?? runtimes[0]).dispatchFetch(origin + path, {
-      method: body === undefined ? 'GET' : 'POST', redirect: 'manual',
+      method: options.method ?? (body === undefined ? 'GET' : 'POST'), redirect: 'manual',
       headers: {
         accept: 'application/json', origin, 'cf-connecting-ip': `2001:db8::${(++ip).toString(16)}`,
         ...(options.session === false ? {} : { cookie }),

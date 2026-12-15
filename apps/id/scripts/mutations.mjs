@@ -20,6 +20,14 @@ const LINKED_CLAIM_SOURCE_TEST = 'client and resource claim sources cannot suppl
 // The seed's guard that writes a missing link under a fresh row id when another row holds its seed id.
 const SEED_ID_GUARD = 'VALUES (CASE WHEN EXISTS (SELECT 1 FROM "oauthClientResource" WHERE id = ${id})\n' +
   "          THEN ${id} || ':' || lower(hex(randomblob(8))) ELSE ${id} END, ${sqlString(clientId)}";
+// Workit RFC v3 Phase 2B: the PRF hint and the passkey service routes (src/passkey-lookup.ts).
+const PRF_HINT_LINE = '          extensions: { prf: {} } as AuthenticationExtensionsClientInputs,\n';
+const PRF_HINT_TEST = 'every registration route asks the browser for the PRF capability';
+const PASSKEY_CLIENT_AUTH_TEST = 'lookup and counter refuse a client that is not an enabled client_secret_basic client';
+const PASSKEY_LOOKUP_404_TEST = 'lookup gives one passkey_not_found answer for every person or credential it cannot show';
+const PASSKEY_COUNTER_404_TEST = 'counter answers passkey_not_found for an unconsented person or a missing credential';
+const PASSKEY_COUNTER_CAS_TEST = 'counter refuses a stale or backward update with counter_conflict and changes nothing';
+const PASSKEY_COUNTER_REQUEST_TEST = 'counter refuses malformed requests and clients serving no enabled resource';
 // A filtered mutation can still exercise a parameterized suite with real D1 or Chromium.
 const MUTATION_TIMEOUT_MS = 5 * 60_000;
 // Real browser and D1 tests can share a capped run with three other mutant workers.
@@ -1239,6 +1247,99 @@ const mutations = [
     edits: [
       ['scripts/client-seed.ts', 'resource(identifier, name, accessTokenTtl, scopes, clientIds, false)),', 'resource(identifier, name, accessTokenTtl, scopes, clientIds, true)),'],
     ],
+  },
+  {
+    name: 'omit the PRF capability hint from passkey registration',
+    test: PRF_HINT_TEST,
+    edits: [['src/auth.ts', PRF_HINT_LINE, '']],
+  },
+  {
+    name: 'ask the authenticator to evaluate PRF during registration',
+    test: PRF_HINT_TEST,
+    edits: [['src/auth.ts', 'extensions: { prf: {} } as',
+      'extensions: { prf: { eval: { first: new Uint8Array(32) } } } as']],
+  },
+  {
+    name: 'accept any secret for a passkey service client',
+    test: PASSKEY_CLIENT_AUTH_TEST,
+    edits: [['src/passkey-lookup.ts', 'return stored !== null && matches ? clientId : null;',
+      'return stored !== null ? clientId : null;']],
+  },
+  {
+    name: 'accept a disabled passkey service client',
+    test: PASSKEY_CLIENT_AUTH_TEST,
+    edits: [['src/passkey-lookup.ts', "AND (disabled IS NULL OR disabled = 0) AND tokenEndpointAuthMethod = 'client_secret_basic'",
+      "AND tokenEndpointAuthMethod = 'client_secret_basic'"]],
+  },
+  {
+    name: 'accept a passkey service client of any authentication method',
+    test: PASSKEY_CLIENT_AUTH_TEST,
+    edits: [['src/passkey-lookup.ts', "AND (disabled IS NULL OR disabled = 0) AND tokenEndpointAuthMethod = 'client_secret_basic'",
+      'AND (disabled IS NULL OR disabled = 0)']],
+  },
+  {
+    name: 'answer a passkey lookup for an audience linked to another client',
+    test: 'lookup answers only for an enabled audience linked to the authenticated client',
+    edits: [['src/passkey-lookup.ts', 'AND link.clientId = ?2`', 'AND (link.clientId = ?2 OR 1)`']],
+  },
+  {
+    name: 'answer a passkey lookup for a disabled audience',
+    test: 'lookup answers only for an enabled audience linked to the authenticated client',
+    edits: [['src/passkey-lookup.ts', 'WHERE resource.identifier = ?1 AND (resource.disabled IS NULL OR resource.disabled = 0)',
+      'WHERE resource.identifier = ?1']],
+  },
+  {
+    name: 'show the passkeys of a person who never consented to the client',
+    test: PASSKEY_LOOKUP_404_TEST,
+    edits: [['src/passkey-lookup.ts',
+      '      AND EXISTS (SELECT 1 FROM oauthConsent WHERE clientId = ?3 AND userId = ?1)\n    ORDER BY', '    ORDER BY']],
+  },
+  {
+    name: 'tell an unconsented person apart from an unknown one on lookup',
+    test: PASSKEY_LOOKUP_404_TEST,
+    edits: [['src/passkey-lookup.ts', 'if (!rows.results.length) return passkeyNotFound();',
+      "if (!rows.results.length) return (await env.DB.prepare('SELECT 1 FROM passkey WHERE userId = ?').bind(sub).first())" +
+        ' ? accessDenied() : passkeyNotFound();']],
+  },
+  {
+    name: 'sign the passkey lookup proof as an access token',
+    test: 'lookup returns the consented person active passkeys with a signed proof minted on first use',
+    edits: [['src/passkey-lookup.ts', 'header: { typ: PASSKEY_LOOKUP_TYP },', "header: { typ: 'at+jwt' },"]],
+  },
+  {
+    name: 'write the counter of a person who never consented to the client',
+    test: PASSKEY_COUNTER_404_TEST,
+    edits: [['src/passkey-lookup.ts',
+      '      AND EXISTS (SELECT 1 FROM oauthConsent WHERE clientId = ?5 AND userId = ?2)\n', '']],
+  },
+  {
+    name: 'tell an unconsented person credential apart on a counter write',
+    test: PASSKEY_COUNTER_404_TEST,
+    edits: [['src/passkey-lookup.ts', 'return live?.live ? counterConflict() : passkeyNotFound();',
+      "return (await env.DB.prepare('SELECT 1 FROM passkey WHERE userId = ?1 AND credentialID = ?2')" +
+        '.bind(sub, credentialId).first()) ? counterConflict() : passkeyNotFound();']],
+  },
+  {
+    name: 'write a counter without comparing the expected value',
+    test: PASSKEY_COUNTER_CAS_TEST,
+    edits: [['src/passkey-lookup.ts', 'AND credentialID = ?3 AND counter = ?4 AND ?1 > counter',
+      'AND credentialID = ?3 AND ?4 IS NOT NULL AND ?1 > counter']],
+  },
+  {
+    name: 'let a counter write stand still or move backward',
+    test: PASSKEY_COUNTER_CAS_TEST,
+    edits: [['src/passkey-lookup.ts', 'AND credentialID = ?3 AND counter = ?4 AND ?1 > counter',
+      'AND credentialID = ?3 AND counter = ?4 AND ?1 IS NOT NULL']],
+  },
+  {
+    name: 'accept a zero counter write',
+    test: PASSKEY_COUNTER_REQUEST_TEST,
+    edits: [['src/passkey-lookup.ts', '!isCounter(newCounter, 1)', '!isCounter(newCounter, 0)']],
+  },
+  {
+    name: 'let a client linked to no enabled resource write counters',
+    test: PASSKEY_COUNTER_REQUEST_TEST,
+    edits: [['src/passkey-lookup.ts', 'WHERE link.clientId = ? AND', 'WHERE (link.clientId = ? OR 1) AND']],
   },
 ];
 
