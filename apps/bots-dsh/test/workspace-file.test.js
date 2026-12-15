@@ -35,6 +35,18 @@ test('absolute, drive, traversal, control-character and empty inputs are refused
   }
 })
 
+test('a drive behind leading `.` segments is refused as a drive, a later colon is not', () => {
+  const DOTTED_DRIVES = ['./C:/example.docx', '././c:/a/b', '.\\C:\\a.docx', './C:relative.docx', './/./Z:x', './/C:']
+  for (const path of DOTTED_DRIVES) assert.equal(sessionFileAddress('s1', path), null, JSON.stringify(path))
+  const opened = []
+  const open = workspaceFileOpener(() => ({ openResource: (...args) => { opened.push(args) } }))
+  for (const path of DOTTED_DRIVES) assert.equal(open('s1', path), false, JSON.stringify(path))
+  assert.equal(opened.length, 0, 'no dotted drive reaches openResource')
+  // A colon in a later segment, or a segment that only starts with letters, stays a file name.
+  assert.equal(sessionFileAddress('s1', './notes/C:x.md'), `${PREFIX}s1/notes/C:x.md`)
+  assert.equal(sessionFileAddress('s1', './ab:c.md'), `${PREFIX}s1/ab:c.md`)
+})
+
 test('the opener hands the address and options to openResource, and answers false instead of throwing', () => {
   const opened = []
   const column = { openResource: (address, options) => { opened.push([address, options]) } }

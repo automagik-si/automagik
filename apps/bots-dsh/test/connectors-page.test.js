@@ -763,6 +763,76 @@ test('Connect on a service tile signs in to Workit once, the sign-in draws on th
   assert.deepEqual(connectedNames(), ['Workit'])
 })
 
+const deferred = () => {
+  let resolve, reject
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+const serviceTile = name => serviceTiles().find(tile => namesIn(tile, 'bt-app-name')[0] === name)
+const serviceButtons = () => serviceTiles().map(tile => within(tile, n => n.type === 'button' && n.props?.className?.startsWith('bt-app-btn'))[0])
+
+test('Connect on one service tile holds every Workit tile until it settles: one connect, one window', async () => {
+  slots.length = 0
+  opened.length = 0
+  const url = 'https://auth.workit.test/authorize?client_id=x'
+  const asked = []
+  const pending = deferred()
+  const page = officialPage({ connectors: [...UPSTREAM, workitRow()], actions: {
+    connectorConnect: (id, body) => { asked.push([id, body]); return pending.promise },
+  } })
+  renderPage(page)
+  // Sheets' button as drawn before Gmail's click: a click before the next render is held too.
+  const staleSheets = actionIn(serviceTile('Google Sheets'), 'Connect')
+  actionIn(serviceTile('Gmail'), 'Connect').props.onClick()
+  staleSheets.props.onClick()
+  const sheets = within(serviceTile('Google Sheets'), n => n.type === 'button' && n.props?.className === 'bt-app-btn')[0]
+  sheets.props.onClick()
+  assert.equal(JSON.stringify(asked), JSON.stringify([['workit', {}]]), 'one connectorConnect for the one connector')
+  const buttons = serviceButtons()
+  assert.equal(buttons.length, SERVICE_NAMES.length)
+  for (const button of buttons) assert.equal(button.props.disabled, true, 'every Workit tile is busy')
+
+  pending.resolve({ connectors: [workitRow({ state: 'connecting', pending: { kind: 'browser', url } })] })
+  await flush()
+  assert.deepEqual(opened, [url], 'one browser sign-in')
+  page.roster.connectors.connectors = [...UPSTREAM, workitRow({ state: 'connecting', pending: { kind: 'browser', url } })]
+  rerender()
+  const signing = serviceTiles().filter(tile => tile.props['data-signing'] !== undefined).map(tile => namesIn(tile, 'bt-app-name')[0])
+  assert.deepEqual(signing, ['Gmail'], 'the sign-in stays on the tile that started it')
+  assert.equal(asked.length, 1)
+})
+
+test('a failed Workit connect clears on retry and once the connector is ready', async () => {
+  slots.length = 0
+  opened.length = 0
+  const attempts = []
+  const page = officialPage({ connectors: [...UPSTREAM, workitRow()], actions: {
+    connectorConnect: () => { const next = deferred(); attempts.push(next); return next.promise },
+  } })
+  renderPage(page)
+  const failedTiles = () => serviceTiles().filter(tile => tile.props['data-error'] !== undefined)
+  actionIn(serviceTile('Gmail'), 'Connect').props.onClick()
+  attempts[0].reject(new Error('offline'))
+  await flush()
+  assert.equal(failedTiles().length, SERVICE_NAMES.length, 'the failure shows on every Workit tile')
+  assert.match(pageText(), /offline/)
+  for (const button of serviceButtons()) assert.notEqual(button.props.disabled, true, 'free again for a retry')
+
+  actionIn(serviceTile('Google Sheets'), 'Connect').props.onClick()
+  assert.equal(attempts.length, 2)
+  assert.equal(failedTiles().length, 0, 'a retry clears the failure')
+  attempts[1].reject(new Error('offline'))
+  await flush()
+  assert.equal(failedTiles().length, SERVICE_NAMES.length)
+
+  page.roster.connectors.connectors = [...UPSTREAM, workitRow({ state: 'ready', account: 'me@workit.test', tools: 12 })]
+  rerender()
+  assert.equal(failedTiles().length, 0, 'no stale failure beside Connected')
+  assert.doesNotMatch(pageText(), /offline/)
+  for (const tile of serviceTiles()) assert.ok(actionIn(tile, 'Connected'))
+  assert.equal(attempts.length, 2)
+})
+
 test('Apps hides Amap even with every upstream tile enabled or a direct link', () => {
   assert.ok(ALL_UPSTREAM.includes('amap'))
   assert.ok(!UPSTREAM_SHOWN_IDS.includes('amap'))

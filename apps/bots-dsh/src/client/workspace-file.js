@@ -20,9 +20,12 @@ export function sessionFileAddress(sessionId, relPath) {
   if (typeof sessionId !== 'string' || sessionId === '' || CONTROL.test(sessionId)) return null
   if (typeof relPath !== 'string' || CONTROL.test(relPath)) return null
   const path = relPath.replace(/\\/g, '/')
-  if (path.startsWith('/') || /^[A-Za-z]:/.test(path)) return null
+  if (path.startsWith('/')) return null
   const segments = path.split('/').filter(segment => segment !== '' && segment !== '.')
   if (segments.length === 0 || segments.includes('..')) return null
+  // A drive is refused on the first segment kept, so `./C:/x` is refused as `C:/x` is; a colon
+  // later in the path is an ordinary file name character.
+  if (/^[A-Za-z]:/.test(segments[0])) return null
   try {
     return `${PREFIX}${encodeSegment(sessionId)}/${segments.map(encodeSegment).join('/')}`
   } catch {

@@ -45738,19 +45738,65 @@ function tileStatus(app) {
   if (app.state === "error") return t("Could not connect: {error}", { error: hostText(app.error ?? "") });
   return null;
 }
-function AppTile({ app, actions, onOpen, onConnect }) {
-  const [busy, setBusy] = (0, import_react99.useState)(false);
-  const [error, setError] = (0, import_react99.useState)(null);
+function useFlights() {
+  const [flights, setFlights] = (0, import_react99.useState)({});
+  const held = (0, import_react99.useRef)(/* @__PURE__ */ new Set());
+  const put2 = (id, value) => setFlights((current) => ({ ...current, [id]: value }));
+  return (id) => ({
+    busy: flights[id]?.busy === true,
+    error: flights[id]?.error ?? null,
+    held: () => held.current.has(id),
+    begin: () => {
+      held.current.add(id);
+      put2(id, { busy: true, error: null });
+    },
+    end: (error = null) => {
+      held.current.delete(id);
+      put2(id, { busy: false, error });
+    },
+    clear: () => {
+      if (flights[id]?.error) put2(id, { busy: flights[id].busy === true, error: null });
+    }
+  });
+}
+function AppTile({ app, actions, onOpen, onConnect, flight: shared2 }) {
+  const [ownBusy, setBusy] = (0, import_react99.useState)(false);
+  const [ownError, setError] = (0, import_react99.useState)(null);
+  const flight = shared2 ?? {
+    busy: ownBusy,
+    error: ownError,
+    held: () => ownBusy,
+    begin: () => {
+      setBusy(true);
+      setError(null);
+    },
+    end: (error2 = null) => {
+      setBusy(false);
+      setError(error2);
+    },
+    clear: () => {
+      if (ownError !== null) setError(null);
+    }
+  };
+  const busy = flight.busy;
+  const settled = app.state === "ready" || app.state === "connecting";
+  const error = settled ? null : flight.error;
+  (0, import_react99.useEffect)(() => {
+    if (settled) flight.clear();
+  }, [settled, flight.error]);
   const fresh = useJustConnected(app.state);
   const run3 = (task, after, failed) => {
-    setBusy(true);
-    setError(null);
-    return Promise.resolve(task).then((value) => after?.(value), (failure) => {
+    flight.begin();
+    return Promise.resolve(task).then((value) => {
+      flight.end();
+      after?.(value);
+    }, (failure) => {
       failed?.();
-      setError(failure?.message ?? String(failure));
-    }).finally(() => setBusy(false));
+      flight.end(failure?.message ?? String(failure));
+    });
   };
   const connect = () => {
+    if (flight.held()) return void 0;
     onConnect?.();
     const auth = app.auth ?? {};
     if (app.id === "mail" || auth.kind === "key" || app.local?.login || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
@@ -45766,7 +45812,7 @@ function AppTile({ app, actions, onOpen, onConnect }) {
   const label = busy ? t("Connecting…") : ready ? t("Connected") : off ? t("Connect") : app.state === "error" ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
   const press = () => {
     if (off) return connect();
-    if (app.state === "error") return void run3(actions.connectorRetry(app.id));
+    if (app.state === "error") return flight.held() ? void 0 : void run3(actions.connectorRetry(app.id));
     return onOpen();
   };
   const signIn = app.pending?.kind;
@@ -46073,6 +46119,7 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   const [expanded, setExpanded] = (0, import_react99.useState)(null);
   const [error, setError] = (0, import_react99.useState)(null);
   const [signInTile, setSignInTile] = (0, import_react99.useState)(null);
+  const flightOf = useFlights();
   const run3 = (task, onDone) => Promise.resolve(task).then((value) => {
     setError(null);
     onDone?.(value);
@@ -46196,6 +46243,7 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
     actions,
     onOpen: () => open(row2.id),
     onConnect: () => setSignInTile(service2.id),
+    flight: flightOf(row2.id),
     app: {
       ...row2,
       name: service2.name,
@@ -58679,9 +58727,10 @@ function sessionFileAddress(sessionId, relPath) {
   if (typeof sessionId !== "string" || sessionId === "" || CONTROL.test(sessionId)) return null;
   if (typeof relPath !== "string" || CONTROL.test(relPath)) return null;
   const path2 = relPath.replace(/\\/g, "/");
-  if (path2.startsWith("/") || /^[A-Za-z]:/.test(path2)) return null;
+  if (path2.startsWith("/")) return null;
   const segments2 = path2.split("/").filter((segment) => segment !== "" && segment !== ".");
   if (segments2.length === 0 || segments2.includes("..")) return null;
+  if (/^[A-Za-z]:/.test(segments2[0])) return null;
   try {
     return `${PREFIX2}${encodeSegment(sessionId)}/${segments2.map(encodeSegment).join("/")}`;
   } catch {

@@ -57,18 +57,52 @@ function tileStatus(app) {
   return null
 }
 
-// `onConnect` hears the tile's own Connect; `subtitle` is the line an idle tile shows.
-function AppTile({ app, actions, onOpen, onConnect }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(null)
+// A connect in flight and its failure, per connector id. The service tiles of one connector
+// share one set, so a second tile cannot start a competing sign-in while the first is busy. The
+// held ids are a ref as well as state, so two clicks before a render still see each other.
+function useFlights() {
+  const [flights, setFlights] = useState({})
+  const held = useRef(new Set())
+  const put = (id, value) => setFlights(current => ({ ...current, [id]: value }))
+  return id => ({
+    busy: flights[id]?.busy === true,
+    error: flights[id]?.error ?? null,
+    held: () => held.current.has(id),
+    begin: () => { held.current.add(id); put(id, { busy: true, error: null }) },
+    end: (error = null) => { held.current.delete(id); put(id, { busy: false, error }) },
+    clear: () => { if (flights[id]?.error) put(id, { busy: flights[id].busy === true, error: null }) },
+  })
+}
+
+// `onConnect` hears the tile's own Connect; `subtitle` is the line an idle tile shows; `flight`
+// is the connector's shared in-flight state, when tiles share one connector.
+function AppTile({ app, actions, onOpen, onConnect, flight: shared }) {
+  const [ownBusy, setBusy] = useState(false)
+  const [ownError, setError] = useState(null)
+  const flight = shared ?? {
+    busy: ownBusy,
+    error: ownError,
+    held: () => ownBusy,
+    begin: () => { setBusy(true); setError(null) },
+    end: (error = null) => { setBusy(false); setError(error) },
+    clear: () => { if (ownError !== null) setError(null) },
+  }
+  const busy = flight.busy
+  // A failure is stale once the connector is connecting or connected.
+  const settled = app.state === 'ready' || app.state === 'connecting'
+  const error = settled ? null : flight.error
+  useEffect(() => {
+    if (settled) flight.clear()
+  }, [settled, flight.error])
   const fresh = useJustConnected(app.state)
   const run = (task, after, failed) => {
-    setBusy(true); setError(null)
-    return Promise.resolve(task).then(value => after?.(value), (failure) => { failed?.(); setError(failure?.message ?? String(failure)) }).finally(() => setBusy(false))
+    flight.begin()
+    return Promise.resolve(task).then((value) => { flight.end(); after?.(value) }, (failure) => { failed?.(); flight.end(failure?.message ?? String(failure)) })
   }
   // Connects in place when no form is needed; a browser sign-in gets its window
   // inside the click so it is not blocked.
   const connect = () => {
+    if (flight.held()) return undefined
     onConnect?.()
     const auth = app.auth ?? {}
     // A choice to make (the machine's GitHub login, a token) opens the app's own view.
@@ -85,7 +119,7 @@ function AppTile({ app, actions, onOpen, onConnect }) {
   const label = busy ? t('Connecting…') : ready ? t('Connected') : off ? t('Connect') : app.state === 'error' ? t('Try again') : app.state === 'needs-sign-in' ? t('Sign in again') : t('Open')
   const press = () => {
     if (off) return connect()
-    if (app.state === 'error') return void run(actions.connectorRetry(app.id))
+    if (app.state === 'error') return flight.held() ? undefined : void run(actions.connectorRetry(app.id))
     return onOpen()
   }
   const signIn = app.pending?.kind
@@ -341,6 +375,7 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   const [error, setError] = useState(null)
   // The service tile whose Connect started the sign-in draws it; the others only show the state.
   const [signInTile, setSignInTile] = useState(null)
+  const flightOf = useFlights()
   const run = (task, onDone) => Promise.resolve(task).then((value) => { setError(null); onDone?.(value) }, failure => setError(failure?.message ?? String(failure)))
   const roleOperation = useRolePackageAction(run)
   const rolesEnabled = rolesOn(roster?.prefs)
@@ -437,7 +472,7 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   }) : []
   const signInAt = foundServices.find(({ service }) => service.id === signInTile) ?? foundServices[0]
   const serviceTiles = foundServices.map(({ service, row }) => h(AppTile, {
-    key: service.id, actions, onOpen: () => open(row.id), onConnect: () => setSignInTile(service.id),
+    key: service.id, actions, onOpen: () => open(row.id), onConnect: () => setSignInTile(service.id), flight: flightOf(row.id),
     app: {
       ...row, name: service.name, mark: service.mark, via: row.name, subtitle: t(service.about),
       ...(signInAt?.service === service ? {} : { pending: undefined }),
